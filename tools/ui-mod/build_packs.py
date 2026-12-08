@@ -1661,14 +1661,26 @@ SERVICES_MAIN = """
 		}
 	}
 	property int scShadowActiveDeck: 0 // this unit's deck on its active layer, as last posted
-	function scLayerPath(role) { return role === "24" || role === "2" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer" }
+	function scLayerPath(role) { return role === "24" || role === "2" || role === "4" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer" }
+	function scSingleRoleLayer(role) { return role === "1" || role === "2" ? 0 : role === "3" || role === "4" ? 1 : -1 }
+	function scPinSingleRoleLayer() {
+		const index = scSingleRoleLayer(scFourDeckRole)
+		if (index < 0) return
+		const layer = root.scTr(scLayerPath(scFourDeckRole))
+		if (layer && layer.index !== index) layer.index = index
+	}
+	Connections {
+		target: root.scFourDeckRole === "" ? null : root.scTr(root.scLayerPath(root.scFourDeckRole))
+		ignoreUnknownSignals: true
+		function onIndexChanged() { root.scPinSingleRoleLayer() }
+	}
 	// role: this unit's 4-deck role; layer: its own side's Layer (0 A, 1 B); decks: the
 	// /shadow reply. Lane 1 is this unit's active deck; lane 2 the other player's deck
 	// on its active layer (active), else (a CDJ, an older EngineX) the first with a
 	// track, else that side's Layer A deck; missing: no other player at all. null: the
 	// role has no such pair (1+2, 3+4 keep the 4-deck view).
 	function scPairedLanes(role, layer, decks) {
-		const peer = {"13": [2, 4], "1": [2, 4], "24": [1, 3], "2": [1, 3]}[role]
+		const peer = {"13": [2, 4], "1": [2, 4], "3": [2, 4], "24": [1, 3], "2": [1, 3], "4": [1, 3]}[role]
 		if (!peer) return null
 		const lane1 = parseInt(role[layer === 1 ? role.length - 1 : 0])
 		let lane2 = 0, seen = false
@@ -1680,7 +1692,8 @@ SERVICES_MAIN = """
 	// Puts the other player's side on its active layer; Engine's 2-deck view follows.
 	function scPairedFollow(decks) {
 		const own = root.scTr(scLayerPath(scFourDeckRole))
-		if (scFourDeckRole.length === 1 && own && own.index !== 0) own.index = 0
+		if (typeof scPinSingleRoleLayer === "function") scPinSingleRoleLayer()
+		else if (scFourDeckRole.length === 1 && own && own.index !== scSingleRoleLayer(scFourDeckRole)) own.index = scSingleRoleLayer(scFourDeckRole)
 		const m = scPairedLanes(scFourDeckRole, own && own.index === 1 ? 1 : 0, decks)
 		if (!m) return
 		const side = root.scTr(m.side)
@@ -2653,7 +2666,7 @@ SERVICES_MAIN = """
 	}
 	property real scShadowBusyAt: 0
 	property bool scShadowRoleDirty: true
-	onScFourDeckRoleChanged: { scShadowRoleDirty = true; if (!scFourDeckRole) scRoleConflict = 0 }
+	onScFourDeckRoleChanged: { scShadowRoleDirty = true; scPinSingleRoleLayer(); if (!scFourDeckRole) scRoleConflict = 0 }
 	function scShadowWake() {
 		scShadowBusyAt = Date.now()
 		if (scShadowTickTimer.interval !== 40) scShadowTickTimer.interval = 40
@@ -2732,6 +2745,8 @@ SERVICES_MAIN = """
 		if (x && x.readyState > 0 && x.readyState < 4) return
 		x = scConsoleAskRequest = new XMLHttpRequest()
 		x.open("GET", "http://127.0.0.1:8080/v1/enginex/consolesend?asked=" + (scConsoleAsked ? 1 : 0))
+		const scLink = typeof scShadowReadLink === "function" ? scShadowReadLink(Date.now()) : scShadowLinkId
+		if (scLink && typeof x.setRequestHeader === "function") x.setRequestHeader("X-EngineX-Link", scLink)
 		x.onreadystatechange = function() {
 			if (x.readyState !== 4 || root.scConsoleAskRequest !== x || !root.scConsoleLine) return
 			let ok = false
@@ -2766,6 +2781,8 @@ SERVICES_MAIN = """
 		if (x && x.readyState > 0 && x.readyState < 4) return
 		x = scShareAskRequest = new XMLHttpRequest()
 		x.open("GET", "http://127.0.0.1:8080/v1/enginex/consolesend?asked=" + (scShareAsked ? 1 : 0) + "&session=" + scShareSession)
+		const scLink = typeof scShadowReadLink === "function" ? scShadowReadLink(Date.now()) : scShadowLinkId
+		if (scLink && typeof x.setRequestHeader === "function") x.setRequestHeader("X-EngineX-Link", scLink)
 		x.onreadystatechange = function() {
 			if (x.readyState !== 4 || root.scShareAskRequest !== x || !root.scShareLive) return
 			let ok = false
@@ -2896,6 +2913,15 @@ SERVICES_MAIN = """
 	property real scShadowFullAt: 0
 	property bool scShadowPostFull: true
 	property real scShadowLinkAt: -Infinity
+	function scShadowReadLink(now) {
+		if (now - scShadowLinkAt < 2000) return scShadowLinkId
+		let t = null
+		try { t = typeof root !== "undefined" && root && typeof root.scTr === "function" ? root.scTr("/Network/NetworkId") : null } catch (e) {}
+		const s = t ? t.string : ""
+		scShadowLinkId = s ? String(s) : ""
+		scShadowLinkAt = now
+		return scShadowLinkId
+	}
 	// The stock phase meter controller of deck d, what this deck's header draws (null before Engine builds it).
 	function scPhaseMeterOf(d) {
 		return typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.getPhaseMeter ? PlanckGUI.views.getPhaseMeter(d - 1) : null
@@ -2937,6 +2963,7 @@ SERVICES_MAIN = """
 		return p
 	}
 	function scShadowTick() {
+		if (typeof scPinSingleRoleLayer === "function") scPinSingleRoleLayer()
 		const now = Date.now()
 		const consoleSend = scFourDeckRole === "" // no role: only a console in stage 2, while a player asks, or Share Decks
 		const share = consoleSend && !!root.scShareLive // a player in the Stock layout, while a Line In console asks (#329)
@@ -3202,7 +3229,8 @@ SERVICES_MAIN = """
 			for (let i = 0; i < mine.length; i++) if (scShadowPrev[mine[i]].playing) { lead = mine[i]; break }
 			if (!lead) lead = mine[0]
 		}
-		if (now - scShadowLinkAt >= 2000) { scShadowLinkId = (root.scTr("/Network/NetworkId") || scShadowEmptyObject).string || ""; scShadowLinkAt = now }
+		if (typeof scShadowReadLink === "function") scShadowReadLink(now)
+		else if (now - scShadowLinkAt >= 2000) { scShadowLinkId = (root.scTr("/Network/NetworkId") || scShadowEmptyObject).string || ""; scShadowLinkAt = now }
 		const link = scShadowLinkId
 		const own = scShadowOwn
 		for (let n = 0; n < mine.length; n++) {
@@ -3298,6 +3326,7 @@ SERVICES_MAIN = """
 		// (stream-sync keeps them live and extrapolated). Full post at least every 5 s.
 		if (!edge && !scShadowPostFull && now - scShadowFullAt < 5000 && own.length === scShadowSent.length) {
 			post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks/alive" + tag)
+			if (link && typeof post.setRequestHeader === "function") post.setRequestHeader("X-EngineX-Link", link)
 			post.send()
 			return
 		}
@@ -3311,6 +3340,7 @@ SERVICES_MAIN = """
 		scShadowSent.length = own.length
 		scShadowFullAt = now; scShadowPostFull = false
 		post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks" + tag)
+		if (link && typeof post.setRequestHeader === "function") post.setRequestHeader("X-EngineX-Link", link)
 		post.send(JSON.stringify(own))
 	}
 	// One request at a time: Go holds it until the other player's state changes
@@ -3374,16 +3404,11 @@ SERVICES_MAIN = """
 		let scLines = null
 		if (root.scConsoleLine && root.scLineMask !== 0) { // the console's Line In view: the channels the mixer says are on Line / AUX
 			for (let d = 1; d <= 4; d++) if ((root.scLineMask >> d) & 1) (scLines || (scLines = [])).push(d)
-		} else if (typeof root !== "undefined" && root && root.scTr) {
-			for (let d = 1; d <= 4; d++) {
-				try {
-					const p = root.scTr(root.scShadowLinePaths[d - 1])
-					if (p && p.state) (scLines || (scLines = [])).push(d)
-				} catch (e) {}
-			}
 		}
 		const scLineQuery = scLines ? "&line=" + scLines.join(",") : ""
 		x.open("GET", "http://127.0.0.1:8080/v1/enginex/shadow?ver=" + scShadowVer + (scShadowIdle ? "&idle=1" : "") + scLineQuery)
+		const scLink = typeof scShadowReadLink === "function" ? scShadowReadLink(Date.now()) : scShadowLinkId
+		if (scLink && typeof x.setRequestHeader === "function") x.setRequestHeader("X-EngineX-Link", scLink)
 		x.send()
 	}
 	// The Engine slots whose track is still on its way: stream-sync copies it, or
@@ -9621,7 +9646,7 @@ FOUR_DECK_ENTRIES = """
 			Layout.preferredHeight: implicitHeight
 			color: "#9a9a9a"
 			// translate() leaves lines with comparisons alone: pick by index.
-			text: ["4 waveforms: all four decks", "2 decks: your deck and the other player's deck", "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2"][root.scLinkedViewNoteIndex] + (root.scOwnDeckLabel ? " · " + "This player: Deck %1".arg(root.scOwnDeckLabel) : "")
+			text: ["4 waveforms: all four decks", "2 decks: your deck and the other player's deck", "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4"][root.scLinkedViewNoteIndex] + (root.scOwnDeckLabel ? " · " + "This player: Deck %1".arg(root.scOwnDeckLabel) : "")
 		},
 		EntryBase.ListEntry {
 			id: scFourDeckRoleEntry
@@ -9629,10 +9654,10 @@ FOUR_DECK_ENTRIES = """
 			text: "Deck Role"
 			entryWidth: 104
 			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			readonly property var ids: root.scDecksTwo ? ["auto", "1", "2"] : ["auto", "13", "24", "12", "34", "1", "2"]
+			readonly property var ids: root.scDecksTwo ? ["auto", "1", "2", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]
 			readonly property string roleChoice: root.scDecksTwo ? (root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting) : root.scFourDeckRoleSetting
 			readonly property int roleIdx: ids.indexOf(roleChoice)
-			values: root.scDecksTwo ? ["Auto", "1", "2"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]
+			values: root.scDecksTwo ? ["Auto", "1", "2", "3", "4"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2", "3", "4"]
 			currentValue: roleIdx >= 0 ? values[roleIdx] : ""
 			onSelected: function(index) { if (ids[index] !== roleChoice) root.scRestartCall("fourDeckRole=" + ids[index]) }
 		},
@@ -16487,12 +16512,30 @@ def edits(dev: bool):
          f"            visible: modelData.visible && !({role} && root.scDeckLocked(modelData.deckIndex))\n"),
     ]
     scaled["Skins/EngineOS/UI/CompositeControls/Deck/MicroDeck.qml"] = [(
+        "    property bool activeDeck: true\n",
+        "    property bool activeDeck: true\n"
+        '    readonly property bool scShadowLineIn: typeof root !== "undefined" && !!root && typeof root.scShadowVisible === "function" && root.scShadowVisible(deckIndex) && !!(root.scShadowData(deckIndex) && root.scShadowData(deckIndex).lineIn)\n',
+    ), (
+        "            when: microDeck.lineIn\n",
+        "            when: microDeck.lineIn && !microDeck.scShadowLineIn\n",
+    ), (
         "                text: microDeck.loadedDeckSongName\n",
         f"                text: ({role} ? microDeck.deckIndex + \" · \" : \"\") + ({role} && root.scShadowHeadOf(microDeck.deckIndex).title || microDeck.loadedDeckSongName)\n"),
         ("                id: albumArt\n",
          "                id: albumArt\n" + art_retry("                ", "microDeck.deckIndex", "microDeck.loadedDeckAlbumArtPath", "albumArt")),
         ("                source: microDeck.loadedDeckAlbumArtPath\n",
          f"                source: {GUARD} ? root.scDeckArtUrl(microDeck.deckIndex, microDeck.loadedDeckAlbumArtPath, albumArt.scArtTick, microDeck.loadedDeckSongName) : microDeck.loadedDeckAlbumArtPath\n")]
+    scaled["Skins/EngineOS/UI/CompositeControls/MediaDeck/MediaDeckLoader.qml"] = [(
+        "    readonly property bool isPlaylistDeck: playlistView && playlistView.isOpen && deckIndex === playlistDeckIndex\n",
+        "    readonly property bool isPlaylistDeck: playlistView && playlistView.isOpen && deckIndex === playlistDeckIndex\n"
+        '    readonly property bool scShadowLineIn: typeof root !== "undefined" && !!root && typeof root.scShadowVisible === "function" && root.scShadowVisible(deckIndex) && !!(root.scShadowData(deckIndex) && root.scShadowData(deckIndex).lineIn)\n',
+    ), (
+        "    active: isPlaylistDeck || isBluetoothDeck || lineIn || (computer && !computerConnected)\n",
+        "    active: isPlaylistDeck || isBluetoothDeck || (lineIn && !scShadowLineIn) || (computer && !computerConnected)\n",
+    ), (
+        "        if (lineIn) return lineInDeckInfo\n",
+        "        if (lineIn && !scShadowLineIn) return lineInDeckInfo\n",
+    )]
     # Layer switches flip activeDeck on the proxy deck.  Stock then toggles an
     # offscreen layer for the whole DeckContent subtree, rebuilding its scene
     # graph (including ShaderEffectSource, Loader and Stems30x30 descendants)
@@ -16832,7 +16875,7 @@ def edits(dev: bool):
             '    readonly property int activeLayerIndex: activeDeckLayer === "A" ? 1 : 2\n'
             '    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/Color".arg(activeLayerIndex))\n',
             '    readonly property QObjProperty pActiveDeckLayer: Planck.getProperty(\n'
-            '        root.scFourDeckRole === "24" || root.scFourDeckRole === "2"\n'
+            '        root.scFourDeckRole === "24" || root.scFourDeckRole === "2" || root.scFourDeckRole === "4"\n'
             '            ? "/GUI/Decks/DeckRight/Layer"\n'
             '            : root.scFourDeckRole !== ""\n'
             '              ? "/GUI/Decks/DeckLeft/Layer"\n'
@@ -16856,7 +16899,7 @@ def edits(dev: bool):
         '            if (p && p.translator) return p.translator\n'
         '            const role = typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : ""\n'
         '            if (!role) return null\n'
-        '            const fb = Planck.getProperty(role === "24" || role === "2" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer")\n'
+        '            const fb = Planck.getProperty(role === "24" || role === "2" || role === "4" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer")\n'
         '            return fb && fb.translator ? fb.translator : null\n'
         '        }\n'
         '        visible: !!scLayerTr && scLayerTr.numEntries === 2\n',
@@ -16929,7 +16972,7 @@ def edits(dev: bool):
             '                            if (p && p.translator) return p.translator\n'
             '                            const role = typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : ""\n'
             '                            if (!role) return null\n'
-            '                            const fb = Planck.getProperty(role === "24" || role === "2" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer")\n'
+            '                            const fb = Planck.getProperty(role === "24" || role === "2" || role === "4" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer")\n'
             '                            return fb && fb.translator ? fb.translator : null\n'
             '                        }\n'
             "                        deckLayer: enabled && scLayerTr && scLayerTr.numEntries - 1 >= index\n"

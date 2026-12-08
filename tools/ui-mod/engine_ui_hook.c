@@ -4028,7 +4028,7 @@ static int four_deck_layout(void) {
 }
 
 // four_deck_role: the decks this player plays on RCA A / RCA B: 13, 24, 12, or a
-// single deck 1 / 2 with RCA B silent. auto (default) is what engine-ui-guard resolved
+// single deck 1 / 2 / 3 / 4 with RCA B silent. auto (default) is what engine-ui-guard resolved
 // from the Engine player number before this start; it also maps the hardware.
 static const char *four_deck_resolved = "/run/enginex-assignments/role";
 static void read_role(const char *path, const char *key, char *role, size_t size) {
@@ -4052,7 +4052,7 @@ static void four_deck_role(void) {
         read_role(four_deck_resolved, "", role, sizeof role);
     }
     static const struct { const char *name; signed char a, b; } roles[] = {
-        {"12", 0, 1}, {"13", 0, 2}, {"24", 1, 3}, {"34", 2, 3}, {"1", 0, -1}, {"2", 1, -1}};
+        {"12", 0, 1}, {"13", 0, 2}, {"24", 1, 3}, {"34", 2, 3}, {"1", 0, -1}, {"2", 1, -1}, {"3", 2, -1}, {"4", 3, -1}};
     four_deck_route[0] = 0, four_deck_route[1] = 2;
     for (size_t i = 0; i < sizeof roles / sizeof *roles; i++)
         if (!strcmp(role, roles[i].name)) four_deck_route[0] = roles[i].a, four_deck_route[1] = roles[i].b;

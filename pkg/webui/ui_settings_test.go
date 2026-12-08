@@ -572,7 +572,12 @@ func TestFourDeckRole(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !strings.Contains(string(b), "four_deck_role=34\n") {
 		t.Fatalf("not saved: %s", b)
 	}
-	if code, _ := uiPost(t, srv.URL, "fourDeckRole=3"); code != 400 {
+	for _, role := range []string{"3", "4"} {
+		if code, v := uiPost(t, srv.URL, "fourDeckRole="+role); code != 200 || v.FourDeckRole != role {
+			t.Fatalf("role %s: %d %q", role, code, v.FourDeckRole)
+		}
+	}
+	if code, _ := uiPost(t, srv.URL, "fourDeckRole=5"); code != 400 {
 		t.Fatalf("bad role accepted: %d", code)
 	}
 	// The UI locks loading by the role the guard applied (auto resolved), with 4 decks on.

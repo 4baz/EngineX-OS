@@ -2868,7 +2868,7 @@ class ShadowDisplayTest(unittest.TestCase):
                  "scBrowserVisible", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
                  "scShadowSeek", "scShadowMirror", "scShadowMirrorOff", "scShadowLink", "scShadowLinkEdge", "scPress", "scGcCheck", "scShadowWake", "scShadowAnyPlaying",
                  "scShadowLine", "scShadowLandingSeek", "scShadowLandingTick", "scShadowBend", "scShadowBendEnd", "scShadowNudgeTick", "scShadowNudgeDrop", "scShadowNudgeEnd", "scShadowLoopTick", "scShadowMasterBack", "scPressWrite", "scMasterPresses",
-                 "scLayerPath", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText", "scShadowHeldBy", "scShadowEngineHeld")
+                 "scLayerPath", "scSingleRoleLayer", "scPinSingleRoleLayer", "scShadowReadLink", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText", "scShadowHeldBy", "scShadowEngineHeld")
         functions = []
         for name in names:
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
@@ -4344,7 +4344,7 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
         self.assertIn('text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"', hint)
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for en in ("Show Linked Player", "Deck Role", "4 waveforms: all four decks", "2 decks: your deck and the other player's deck",
-                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2",
+                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4",
                    "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"):
             self.assertEqual(len(rows.get(en, [])), 3, en)
         self.assertEqual(rows["Show Linked Player"], ["显示联机碟机", "顯示聯機碟機", "Mostrar reproductor vinculado"])
@@ -4368,13 +4368,13 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
             "4 waveforms: all four decks": "Z",
             "2 decks: your deck and the other player's deck": "Y",
             "4 decks, 2 waveforms": "W",
-            "2 decks: needs Deck Role Auto, 1 or 2": "X",
+            "2 decks: needs Deck Role Auto, 1, 2, 3 or 4": "X",
         }
         self.assertIn('["Z", "Y", "W", "X"]', bp.translate(hint, table, set()))
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for en in ("Show Linked Player", "Deck Role", "No paired player", "4 waveforms: all four decks",
                    "2 decks: your deck and the other player's deck",
-                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2"):
+                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4"):
             self.assertIn(en, rows)
             self.assertEqual(len(rows[en]), 3)
         old_root = bp.ROOT
@@ -5276,6 +5276,12 @@ console.log("PASS");
                 old_total = sum(len(json.loads(d)) for d in dictionaries.values())
                 self.assertEqual(entries * len(bp.LANGUAGES), old_total)
                 micro = (Path(tmp) / "packs" / lang / "Skins/EngineOS/UI/CompositeControls/Deck/MicroDeck.qml").read_text()
+                self.assertIn("readonly property bool scShadowLineIn:", micro)
+                self.assertIn("when: microDeck.lineIn && !microDeck.scShadowLineIn", micro)
+                media_loader = (Path(tmp) / "packs" / lang / "Skins/EngineOS/UI/CompositeControls/MediaDeck/MediaDeckLoader.qml").read_text()
+                self.assertIn("readonly property bool scShadowLineIn:", media_loader)
+                self.assertIn("active: isPlaylistDeck || isBluetoothDeck || (lineIn && !scShadowLineIn) || (computer && !computerConnected)", media_loader)
+                self.assertIn("if (lineIn && !scShadowLineIn) return lineInDeckInfo", media_loader)
                 states = re.findall(r"PropertyChanges \{\s+target: albumArt\s+visible: microDeck.albumArtVisible\s+(.*?)\n            \}", micro, re.S)
                 self.assertTrue(states)
                 for state in states:

@@ -588,7 +588,7 @@ static void test_config(void) {
         // answer (none here: 13), anything unknown is 13.
         four_deck_resolved = "/nonexistent/role";
         const struct { const char *role; signed char a, b; } roles[] = {
-            {"24", 1, 3}, {"13", 0, 2}, {"34", 2, 3}, {"2", 1, -1}, {"1", 0, -1}, {"12", 0, 1}, {"auto", 0, 2}, {"9;rm", 0, 2}};
+            {"24", 1, 3}, {"13", 0, 2}, {"34", 2, 3}, {"2", 1, -1}, {"1", 0, -1}, {"3", 2, -1}, {"4", 3, -1}, {"12", 0, 1}, {"auto", 0, 2}, {"9;rm", 0, 2}};
         for (size_t i = 0; i < sizeof roles / sizeof *roles; i++) {
             FILE *f = fopen(path, "w");
             assert(f && fprintf(f, "four_deck_waveform=1\nfour_deck_role=%s\n", roles[i].role) > 0 && !fclose(f));
