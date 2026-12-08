@@ -23,6 +23,8 @@ type Options struct {
 	MinBPM, MaxBPM float64
 	// Ticker 可为 nil。
 	Ticker Ticker
+	// Force permits replacing an existing analysis during library updates.
+	Force bool
 }
 
 func (o *Options) defaults() {

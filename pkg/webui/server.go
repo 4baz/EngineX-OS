@@ -306,6 +306,7 @@ type Server struct {
 	peerServers          peerServersState
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
+	libraryAnalysis      *libraryAnalysisManager
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -334,6 +335,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		onHookFeaturesChange: cfg.OnHookFeaturesChange,
 		onModsChange:         cfg.OnModsChange,
 	}
+	s.libraryAnalysis = newLibraryAnalysisManager()
 	s.uiEpoch = newUIEpoch()
 	s.initUIRev()
 	// A login copy cut off by a power loss is rolled back before anything reads
@@ -458,6 +460,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /api/jobs", s.submit)
 	s.mux.HandleFunc("GET /api/jobs", s.listJobs)
 	s.mux.HandleFunc("GET /api/jobs/{id}/waveform", s.waveform)
+	s.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
+	s.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	s.mux.HandleFunc("POST /api/library/analyze", s.handleLibraryAnalyze)
+	s.mux.HandleFunc("GET /api/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
 	s.mux.HandleFunc("GET /api/bpm", s.bpmConfigGet)
 	s.mux.HandleFunc("POST /api/bpm", s.bpmConfigPost)
 	s.mux.HandleFunc("GET /api/cloud/config", s.cloudConfigGet)
@@ -934,6 +940,9 @@ func (s *Server) Close() {
 	s.httpsWG.Wait()
 	s.stopRekordboxOnDemand()
 	s.stopStreamOverview()
+	if s.libraryAnalysis != nil {
+		s.libraryAnalysis.close()
+	}
 	s.offline.wait()
 }
 

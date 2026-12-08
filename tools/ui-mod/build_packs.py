@@ -139,7 +139,8 @@ FX_CONTROLLER = r'''
         if (scFxSelected >= 0 && !scFxBusy && scFxTypeName !== "Flanger") {
             scFxSelected = -1; scFxIndex = djFxView ? djFxView.selectionIndex : -1
             scFxPublishIndex()
-            root.scCall("fxUnit=" + scFxUnit + "&fxMode=0")
+            const ts = scFxTargets()
+            for (let i = 0; i < ts.length; ++i) root.scCall("fxUnit=" + ts[i].unit + "&fxMode=0")
         }
     }
     onScFxActiveChanged: {
@@ -286,14 +287,21 @@ FX_CONTROLLER = r'''
         scFxSetReady()
     }
     Component.onDestruction: {
-        if (scFxHandshakePhase && scFxMix && scFxMix.translator) scFxMix.translator.value = scFxSavedWet
+        if (scFxHandshakePhase) {
+            if (scFxMix && scFxMix.translator) scFxMix.translator.value = scFxSavedWet
+            for (let i = 0; i < scFxPeerHandshakes.length; ++i) {
+                const p = scFxPeerHandshakes[i]
+                if (p && p.mix && p.mix.translator) p.mix.translator.value = p.savedWet
+            }
+            scFxPeerHandshakes = []
+        }
         if (scFxReady && scFxReady.translator) scFxReady.translator.state = false
     }
     function scFxTurn(delta) {
         if (!scFxEnabled || !djFxView || !delta) return
         const dir = delta > 0 ? 1 : -1
-        const step = Math.max(1, root.scFxKnobStep || 3)
         const continuous = Config.device.hasDJFxContinuousKnobs
+        const step = continuous ? Math.max(1, root.scFxKnobStep || 3) : 1
         let moved = false
         if (!scFxBrowsing) {
             let cur = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : djFxView.selectionIndex)
@@ -350,6 +358,24 @@ FX_CONTROLLER = r'''
             scFxCancelHandshake()
         }
     }
+    function scFxTargets() {
+        const isSharedSingle = typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
+            !(Number(Config.audio.fx.sendEffectSlots) > 0) && !Config.audio.fx.hasDualFx && scFxUnit === 3
+        if (!isSharedSingle) return [{ unit: scFxUnit, path: scFxPath }]
+        const all = [
+            { unit: 3, path: "/Engine/Mixer/Channel1/DJFx/" },
+            { unit: 4, path: "/Engine/Mixer/Channel2/DJFx/" },
+            { unit: 5, path: "/Engine/Mixer/Channel3/DJFx/" },
+            { unit: 6, path: "/Engine/Mixer/Channel4/DJFx/" },
+            { unit: 1, path: "/Engine/Mixer/Main/DJFx/" }
+        ]
+        const found = []
+        for (let i = 0; i < all.length; ++i) {
+            const p = Planck.getProperty(all[i].path + "Mix")
+            if (p && p.translator) found.push(all[i])
+        }
+        return found.length ? found : [{ unit: scFxUnit, path: scFxPath }]
+    }
     function scFxAccept(index) {
         scFxCommit(index, false)
     }
@@ -387,39 +413,66 @@ FX_CONTROLLER = r'''
         scFxIndex = index
         scFxBusy = true
         scFxPublishIndex()
+        const targets = scFxTargets()
+        const replies = []
         // The hook acknowledgement is a barrier: mapping ALWAYS precedes Type.
-        root.scCall("fxUnit=" + scFxUnit + "&fxMode=" + mode, function(reply) {
-            if (request !== scFxRequest) return
-            if (scFxQueued >= 0 || scFxPendingCommit >= 0 || !djFxView) {
-                // The hook applied this mapping, but newer intent wins. Do
-                // not switch Type or start the stale carrier handshake.
-                scFxNeedsUnmap = !!mode
-                if (!mode) scFxSelected = -1
-                scFxFinish()
-                return
-            }
-            scFxNeedsUnmap = false
-            scFxSelected = mode ? index : -1
-            const stayOpen = keep && scFxPopupOpen
-            scFxBrowsing = stayOpen
-            scFxPublishIndex()
-            if (!mode || reply.fxBind) djFxView.selectEffect(mode ? scFxStock.indexOf("Flanger") : index)
-            if (mode && reply.fxBind) {
-                scFxMix = Planck.getProperty(scFxPath + "Mix")
-                if (!scFxMix || !scFxMix.translator) { scFxFinish(); return }
-                scFxSavedWet = scFxMix.translator.value
-                scFxChallengeB = reply.fxChallengeB
-                scFxMix.translator.value = reply.fxChallengeA
-                scFxHandshakePhase = 1
-                scFxHandshake.start()
-            } else scFxFinish()
-            if (!stayOpen) djFxView.abortSelecting()
-        })
+        function armNext(pos) {
+            const t = targets[pos]
+            root.scCall("fxUnit=" + t.unit + "&fxMode=" + mode, function(reply) {
+                if (request !== scFxRequest) return
+                if (scFxQueued >= 0 || scFxPendingCommit >= 0 || !djFxView) {
+                    // The hook applied this mapping, but newer intent wins. Do
+                    // not switch Type or start the stale carrier handshake.
+                    scFxNeedsUnmap = !!mode
+                    if (!mode) scFxSelected = -1
+                    scFxFinish()
+                    return
+                }
+                replies.push({ target: t, reply: reply || {} })
+                if (pos + 1 < targets.length) {
+                    armNext(pos + 1)
+                    return
+                }
+                scFxNeedsUnmap = false
+                scFxSelected = mode ? index : -1
+                const stayOpen = keep && scFxPopupOpen
+                scFxBrowsing = stayOpen
+                scFxPublishIndex()
+                let anyBind = false
+                for (let i = 0; i < replies.length; ++i) if (replies[i].reply.fxBind) anyBind = true
+                if (!mode || anyBind) djFxView.selectEffect(mode ? scFxStock.indexOf("Flanger") : index)
+                if (mode && anyBind) {
+                    const hs = []
+                    for (let i = 0; i < replies.length; ++i) {
+                        const r = replies[i]
+                        if (!r.reply.fxBind) continue
+                        const m = Planck.getProperty(r.target.path + "Mix")
+                        if (!m || !m.translator) continue
+                        hs.push({ mix: m, savedWet: m.translator.value, challengeA: r.reply.fxChallengeA, challengeB: r.reply.fxChallengeB })
+                    }
+                    if (!hs.length) { scFxFinish(); return }
+                    scFxMix = hs[0].mix
+                    scFxSavedWet = hs[0].savedWet
+                    scFxChallengeB = hs[0].challengeB
+                    scFxMix.translator.value = hs[0].challengeA
+                    if (typeof scFxPeerHandshakes !== "undefined") {
+                        scFxPeerHandshakes = hs.slice(1)
+                        for (let i = 0; i < scFxPeerHandshakes.length; ++i)
+                            scFxPeerHandshakes[i].mix.translator.value = scFxPeerHandshakes[i].challengeA
+                    }
+                    scFxHandshakePhase = 1
+                    scFxHandshake.start()
+                } else scFxFinish()
+                if (!stayOpen) djFxView.abortSelecting()
+            })
+        }
+        armNext(0)
     }
     property var scFxMix: null
     property real scFxSavedWet: 0
     property real scFxChallengeB: 0
     property int scFxHandshakePhase: 0
+    property var scFxPeerHandshakes: []
     Connections {
         target: scCtrl.scFxMix ? scCtrl.scFxMix.translator : null
         function onValueChanged() {
@@ -436,11 +489,17 @@ FX_CONTROLLER = r'''
                 if (scCtrl.scFxHandshakePhase) scCtrl.scFxFinish()
                 return
             }
+            const peers = scCtrl.scFxPeerHandshakes || []
             if (scCtrl.scFxHandshakePhase === 1) {
                 scCtrl.scFxMix.translator.value = scCtrl.scFxChallengeB
+                for (let i = 0; i < peers.length; ++i)
+                    if (peers[i] && peers[i].mix && peers[i].mix.translator) peers[i].mix.translator.value = peers[i].challengeB
                 scCtrl.scFxHandshakePhase = 2
             } else {
                 scCtrl.scFxMix.translator.value = scCtrl.scFxSavedWet
+                for (let i = 0; i < peers.length; ++i)
+                    if (peers[i] && peers[i].mix && peers[i].mix.translator) peers[i].mix.translator.value = peers[i].savedWet
+                if (scCtrl.scFxPeerHandshakes !== undefined) scCtrl.scFxPeerHandshakes = []
                 stop(); scCtrl.scFxFinish()
             }
         }
@@ -452,6 +511,13 @@ FX_CONTROLLER = r'''
         // Stop before restoring Mix: the challenge must not continue after
         // the user picks another effect, and Mix must never stay at a token.
         if (scFxMix && scFxMix.translator) scFxMix.translator.value = scFxSavedWet
+        if (typeof scFxPeerHandshakes !== "undefined") {
+            for (let i = 0; i < scFxPeerHandshakes.length; ++i) {
+                const p = scFxPeerHandshakes[i]
+                if (p && p.mix && p.mix.translator) p.mix.translator.value = p.savedWet
+            }
+            scFxPeerHandshakes = []
+        }
         scFxFinish()
     }
     function scFxFinish() {
@@ -497,7 +563,7 @@ FX_CONTROLLER = r'''
 '''
 
 FX_SELECTOR = r'''
-    readonly property int scFxUnit: Config.audio.fx.sendEffectSlots > 0 ? (indicator === "2" ? 2 : 1) : 3
+    readonly property int scFxUnit: Config.audio.fx.sendEffectSlots > 0 ? (indicator === "2" ? 2 : 1) : (indicator === "2" ? 4 : 3)
     readonly property var scFxController: root.scFxControllers[scFxUnit - 1] || null
     readonly property bool scMixFxOpen: Config.audio.fx.hasNHFx && typeof root !== "undefined" && !!root && !!root.scMixstreamFxOpen
     property int scMixFxTargetSlot: 0
@@ -591,6 +657,24 @@ FX_SELECTOR = r'''
                 }
             }
         }
+    }
+    function scFxTargets() {
+        const isSharedSingle = typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
+            !(Number(Config.audio.fx.sendEffectSlots) > 0) && !Config.audio.fx.hasDualFx && scFxUnit === 3
+        if (!isSharedSingle) return [{ unit: scFxUnit, path: scFxPath }]
+        const all = [
+            { unit: 3, path: "/Engine/Mixer/Channel1/DJFx/" },
+            { unit: 4, path: "/Engine/Mixer/Channel2/DJFx/" },
+            { unit: 5, path: "/Engine/Mixer/Channel3/DJFx/" },
+            { unit: 6, path: "/Engine/Mixer/Channel4/DJFx/" },
+            { unit: 1, path: "/Engine/Mixer/Main/DJFx/" }
+        ]
+        const found = []
+        for (let i = 0; i < all.length; ++i) {
+            const p = Planck.getProperty(all[i].path + "Mix")
+            if (p && p.translator) found.push(all[i])
+        }
+        return found.length ? found : [{ unit: scFxUnit, path: scFxPath }]
     }
     function scFxAccept(index) {
         if (scMixFxOpen) {
@@ -692,7 +776,9 @@ FX_ASSIGN_BADGE = r'''    Item {
 '''
 
 FX_KNOB = r'''
-            readonly property int scFxUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1)
+            readonly property bool scFxIsSharedSingle: !fxConfig.hasSendStyleEffects && !(typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasDualFx)
+            readonly property int scFxUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : (scFxIsSharedSingle ? 3 : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1))
+            readonly property bool scFxIsPrimary: !scFxIsSharedSingle || index === 0
             readonly property string scFxBus: "/GUI/Scripted/EngineXFx" + scFxUnit
             readonly property var scFxReady: Planck.getProperty(scFxBus + "Ready")
             property bool scFxPushOwned: false
@@ -701,7 +787,7 @@ FX_KNOB = r'''
                 return ready && ready.state && Planck.getProperty(scFxBus + "Plus").translator &&
                     Planck.getProperty(scFxBus + "Minus").translator && Planck.getProperty(scFxBus + "Accept").translator
             }
-            function scFxAction(suffix) { Planck.getProperty(scFxBus + suffix).translator.state = true }
+            function scFxAction(suffix) { if (scFxIsPrimary) Planck.getProperty(scFxBus + suffix).translator.state = true }
             function scFxMove(direction, amount) {
                 if (!(amount > 0)) return // MIDI zero means no movement.
                 // Stock EffectIndex.translator.incValue/decValue steps one entry per
@@ -11896,6 +11982,165 @@ def art_retry(ind, deck, path, image):
     return "".join(ind + line + "\n" for line in lines)
 
 
+# On-deck Folder Browsing Analyze button (#290), injected into BrowseView/Components/Files.qml.
+FILES_ANALYZE_UI = r'''
+    property string scAnalyzeSelectedPath: ""
+    function scAnalyzeNorm(p) { return String(p || "").replace(/\/+$/, "") }
+    readonly property string scAnalyzeTargetPath: {
+        if (scAnalyzeSelectedPath !== "") return scAnalyzeSelectedPath
+        if (currentSourceModel && currentSourceModel.rootPath) return Planck.resolvePath(currentSourceModel.rootPath)
+        return ""
+    }
+    readonly property bool scAnalyzeCanStart: !songEditMode &&
+        scAnalyzeTargetPath.indexOf("/") === 0 &&
+        scAnalyzeNorm(scAnalyzeTargetPath) !== "" &&
+        scAnalyzeNorm(scAnalyzeTargetPath) !== scAnalyzeNorm(currentDevice) &&
+        scAnalyzeNorm(scAnalyzeTargetPath).indexOf("/Engine Library") < 0
+    property bool scAnalyzeBusy: false
+    property string scAnalyzeJobId: ""
+    property string scAnalyzeState: ""
+    property int scAnalyzePct: 0
+    property var scAnalyzeReq: null
+    function scAnalyzeT(s) { return typeof root !== "undefined" && root && root.scT ? root.scT(s) : s }
+    function scAnalyzeTextFor(state, pct) {
+        if (state === "queued") return scAnalyzeT("Queued")
+        if (state === "waiting") return scAnalyzeT("Waiting")
+        if (state === "running") return scAnalyzeT("Analyzing") + " " + pct + "%"
+        if (state === "done") return scAnalyzeT("Done")
+        if (state === "error" || state === "done-with-errors" || state === "canceled") return scAnalyzeT("Failed")
+        return scAnalyzeT("Analyze")
+    }
+    function scAnalyzeCancelReq() {
+        if (scAnalyzeReq) {
+            const old = scAnalyzeReq
+            scAnalyzeReq = null
+            try { old.abort() } catch (e) {}
+        }
+    }
+    function scStartAnalyze(targetPath) {
+        const path = String(targetPath || "").trim()
+        if (scAnalyzeBusy || !path || path.indexOf("/") !== 0) return
+        scAnalyzeResetTimer.stop()
+        scAnalyzePollTimer.stop()
+        scAnalyzeCancelReq()
+        scAnalyzeBusy = true
+        scAnalyzeState = "queued"
+        scAnalyzePct = 0
+        scAnalyzeJobId = ""
+        const x = new XMLHttpRequest()
+        scAnalyzeReq = x
+        x.onreadystatechange = function() {
+            if (x.readyState !== XMLHttpRequest.DONE || scAnalyzeReq !== x) return
+            scAnalyzeReq = null
+            if (x.status !== 200 && x.status !== 202) {
+                scAnalyzeBusy = false
+                scAnalyzeState = "error"
+                scAnalyzeResetTimer.restart()
+                return
+            }
+            let reply = null
+            try { reply = JSON.parse(x.responseText) } catch (e) {}
+            if (!reply || !reply.id) {
+                scAnalyzeBusy = false
+                scAnalyzeState = "error"
+                scAnalyzeResetTimer.restart()
+                return
+            }
+            scAnalyzeJobId = String(reply.id)
+            scAnalyzeState = reply.state || "queued"
+            scAnalyzePollTimer.start()
+        }
+        x.open("POST", "http://127.0.0.1:8080/v1/enginex/library/analyze", true)
+        x.setRequestHeader("Content-Type", "application/json")
+        x.send(JSON.stringify({ path: path, force: false }))
+    }
+    function scPollAnalyze() {
+        if (!scAnalyzeJobId || scAnalyzeReq) return
+        const x = new XMLHttpRequest()
+        scAnalyzeReq = x
+        x.onreadystatechange = function() {
+            if (x.readyState !== XMLHttpRequest.DONE || scAnalyzeReq !== x) return
+            scAnalyzeReq = null
+            if (x.status !== 200) {
+                scAnalyzePollTimer.stop()
+                scAnalyzeBusy = false
+                scAnalyzeState = "error"
+                scAnalyzeResetTimer.restart()
+                return
+            }
+            let st = null
+            try { st = JSON.parse(x.responseText) } catch (e) {}
+            if (!st) return
+            scAnalyzeState = st.state || "running"
+            scAnalyzePct = Math.max(0, Math.min(100, Math.round(100 * (st.progress || 0))))
+            if (scAnalyzeState === "done" || scAnalyzeState === "done-with-errors" || scAnalyzeState === "error" || scAnalyzeState === "canceled") {
+                scAnalyzePollTimer.stop()
+                scAnalyzeBusy = false
+                scAnalyzeResetTimer.restart()
+            }
+        }
+        x.open("GET", "http://127.0.0.1:8080/v1/enginex/library/analyze/" + encodeURIComponent(scAnalyzeJobId), true)
+        x.send()
+    }
+    Timer {
+        id: scAnalyzePollTimer
+        interval: 500
+        repeat: true
+        onTriggered: scPollAnalyze()
+    }
+    Timer {
+        id: scAnalyzeResetTimer
+        interval: 4000
+        repeat: false
+        onTriggered: {
+            if (!scAnalyzeBusy) {
+                scAnalyzeState = ""
+                scAnalyzePct = 0
+                scAnalyzeJobId = ""
+            }
+        }
+    }
+    Component.onDestruction: {
+        scAnalyzePollTimer.stop()
+        scAnalyzeResetTimer.stop()
+        scAnalyzeCancelReq()
+    }
+    Rectangle {
+        id: scFilesAnalyzeBtn
+        objectName: "EngineX_FilesAnalyzeBtn"
+        z: 10
+        anchors {
+            top: parent.top
+            right: parent.right
+            topMargin: 16
+            rightMargin: 12
+        }
+        height: 48
+        width: Math.max(112, scAnalyzeLabel.implicitWidth + 28)
+        radius: 10
+        visible: !songEditMode && (scAnalyzeCanStart || scAnalyzeBusy || scAnalyzeState !== "")
+        color: scAnalyzeMouse.pressed ? Style.active01Color : (scAnalyzeBusy ? Style.surface03Color : Style.surface02Color)
+        border.width: 2
+        border.color: scAnalyzeState === "error" || scAnalyzeState === "done-with-errors"
+            ? "#e05252"
+            : (scAnalyzeState === "done" ? "#3cc47c" : Style.active01Color)
+        Text {
+            id: scAnalyzeLabel
+            objectName: "EngineX_FilesAnalyzeLabel"
+            anchors.centerIn: parent
+            text: scAnalyzeTextFor(scAnalyzeState, scAnalyzePct)
+            color: scAnalyzeMouse.pressed ? Style.surface01Color : Style.font02Color
+            font: Style.mainFont(18, Font.DemiBold, Font.MixedCase)
+        }
+        MouseArea {
+            id: scAnalyzeMouse
+            anchors.fill: parent
+            enabled: !scAnalyzeBusy && scAnalyzeCanStart
+            onClicked: scStartAnalyze(scAnalyzeTargetPath)
+        }
+    }
+'''
+
 # Multi-service Offline Library overlay injected into BrowseView.qml.
 # Activates ONLY when currentCollectionCategory === CollectionCategoryOfflineLibrary
 # (and not switched to stock TIDAL Offline Library), works 100% offline with zero
@@ -13241,6 +13486,36 @@ def edits(dev: bool):
         prefs + "PreferencesTabView.qml": [("					text: modelData\n", "					text: root.scT(modelData)\n")],
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbViewHeader.qml": [
             ("text: breadcrumbViewHeader.title\n", 'text: ["My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'),
+        ],
+        v + "BrowseView/Components/Files.qml": [
+            ('import "BreadcrumbView"\n', 'import "BreadcrumbView"\nimport EngineOS.UI.Style 1.0\n'),
+            (
+                '    readonly property string currentDevice: pCurrentDevice && pCurrentDevice.translator\n'
+                '        ? pCurrentDevice.translator.string\n'
+                '        : ""\n',
+                '    readonly property string currentDevice: pCurrentDevice && pCurrentDevice.translator\n'
+                '        ? pCurrentDevice.translator.string\n'
+                '        : ""\n' + FILES_ANALYZE_UI,
+            ),
+            (
+                '            if (currentModelIndex) {\n'
+                '                Planck.librarianController.fileBrowserController.selectedFolder = Planck.resolvePath(\n'
+                '                    currentModelIndex.model.data(currentModelIndex, FolderModel.FullPath)\n'
+                '                )\n'
+                '            } else {\n'
+                '                Planck.librarianController.fileBrowserController.selectedFolder = currentDevice\n'
+                '            }\n',
+                '            if (currentModelIndex) {\n'
+                '                const scResolved = Planck.resolvePath(\n'
+                '                    currentModelIndex.model.data(currentModelIndex, FolderModel.FullPath)\n'
+                '                )\n'
+                '                scAnalyzeSelectedPath = scResolved\n'
+                '                Planck.librarianController.fileBrowserController.selectedFolder = scResolved\n'
+                '            } else {\n'
+                '                scAnalyzeSelectedPath = ""\n'
+                '                Planck.librarianController.fileBrowserController.selectedFolder = currentDevice\n'
+                '            }\n',
+            ),
         ],
         v + "BrowserSource/ConnectedSourceDelegate.qml": [(
             "	readonly property bool isSelected: ListView.isCurrentItem || pressed\n",

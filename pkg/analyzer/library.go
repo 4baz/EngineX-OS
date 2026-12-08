@@ -20,6 +20,11 @@ import (
 
 const DefaultDatabase = "/media/enginex-sd-cache/Engine Library/Database2/m.db"
 
+// ErrAnalysisNotPrepared indicates that a commit was asked to write a row
+// whose prepared audio result is unavailable. Callers may force one fresh
+// preparation and retry the short commit transaction.
+var ErrAnalysisNotPrepared = errors.New("library: analysis result was not prepared")
+
 // Library opens an existing Engine 5.0.4 SD library. It never replaces a live
 // database or invents a new schema/identity. SQLite transactions cooperate with
 // Engine's connections; a lock timeout leaves the entire import uncommitted.
@@ -59,14 +64,239 @@ func OpenLibrary(path string) (*Library, error) {
 	}
 	return l, nil
 }
-func (l *Library) Close() error { return l.db.Close() }
+func (l *Library) Close() error {
+	if l == nil || l.db == nil {
+		return nil
+	}
+	return l.db.Close()
+}
 
 // Root is the volume holding this Engine Library.
 func (l *Library) Root() string { return l.root }
 
+// PreparedAnalysis contains decoded analysis blobs ready for the short locked
+// metadata transaction. Audio work completes before any volume lock is acquired.
+type PreparedAnalysis struct {
+	path, root, enginePath, fileName, fileType string
+	fileBytes                                  int64
+	bitrate                                    int
+	result                                     *Result
+	track, overview, beats                     []byte
+}
+
+func (l *Library) resolveExistingPath(path string) (string, string, string, os.FileInfo, error) {
+	if l == nil || l.db == nil {
+		return "", "", "", nil, errors.New("library: closed")
+	}
+	p, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	p, err = filepath.Abs(p)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	root, err := filepath.EvalSymlinks(l.root)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	volumeRel, err := filepath.Rel(root, p)
+	if err != nil || volumeRel == ".." || strings.HasPrefix(volumeRel, ".."+string(filepath.Separator)) {
+		return "", "", "", nil, errors.New("library: audio must reside on the same SD volume")
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", "", "", nil, errors.New("library: audio is not a regular file")
+	}
+	engineRel, err := filepath.Rel(filepath.Join(root, "Engine Library"), p)
+	if err != nil || engineRel == "." || !strings.HasPrefix(engineRel, ".."+string(filepath.Separator)) {
+		return "", "", "", nil, errors.New("library: audio must not be inside Engine Library")
+	}
+	return p, root, filepath.ToSlash(engineRel), st, nil
+}
+
+func (l *Library) lookupExistingTrack(ctx context.Context, root, enginePath string) (int64, bool, bool, error) {
+	dbPath := filepath.Join(root, "Engine Library", "Database2", "m.db")
+	dsn := (&url.URL{Scheme: "file", Path: dbPath}).String() + "?mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return 0, false, false, err
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	var id int64
+	var analyzed bool
+	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, false, nil
+	}
+	return id, true, analyzed, err
+}
+
+// ExistingTrackAnalyzed reports the current Track.isAnalyzed flag for a path
+// without reusing the long-lived startup database handle. Tracks not yet in
+// m.db report false so folder analysis can analyze and insert them (#290).
+func (l *Library) ExistingTrackAnalyzed(ctx context.Context, path string) (bool, error) {
+	_, root, enginePath, _, err := l.resolveExistingPath(path)
+	if err != nil {
+		return false, err
+	}
+	_, _, analyzed, err := l.lookupExistingTrack(ctx, root, enginePath)
+	return analyzed, err
+}
+
 type Import struct {
 	Path, Title, Artist, Album, Comment, Playlist, Format string
 	Result                                                *Result
+}
+
+// PrepareExisting performs decode, DSP, and blob construction once.
+func (l *Library) PrepareExisting(ctx context.Context, path string, opts Options) (*PreparedAnalysis, error) {
+	p, root, enginePath, st, err := l.resolveExistingPath(path)
+	if err != nil {
+		return nil, err
+	}
+	_, _, analyzed, err := l.lookupExistingTrack(ctx, root, enginePath)
+	if err != nil {
+		return nil, err
+	}
+	if analyzed && !opts.Force {
+		return &PreparedAnalysis{path: p, root: root, enginePath: enginePath}, nil
+	}
+	_, result, err := AnalyzeFile(p, opts)
+	if err != nil {
+		return nil, err
+	}
+	track, overview, beats, err := PerformanceBlobs(result)
+	if err != nil {
+		return nil, err
+	}
+	return &PreparedAnalysis{
+		path: p, root: root, enginePath: enginePath, fileName: filepath.Base(p),
+		fileBytes: st.Size(), bitrate: int(math.Round(float64(st.Size()) * 8 / result.Duration / 1000)),
+		fileType: strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), "."), result: result,
+		track: track, overview: overview, beats: beats,
+	}, nil
+}
+
+// CommitExisting performs only the short locked transaction. skipped is true
+// when another writer analyzed the row before this transaction acquired it.
+// Untracked folder files are inserted cleanly so folder browsing analysis (#290)
+// works on tracks that have never been loaded or desktop-imported yet.
+func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis, opts Options) (int64, *Result, bool, error) {
+	if prepared == nil {
+		return 0, nil, false, ErrAnalysisNotPrepared
+	}
+	held, release, err := enginedb.HoldForEdit(ctx, prepared.root)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	defer release()
+	if enginedb.LibraryInUse(prepared.root) {
+		return 0, nil, false, enginedb.ErrLibraryInUse
+	}
+	db, err := enginedb.OpenLibraryRW(held, prepared.root, "_pragma=busy_timeout(1500)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate")
+	if err != nil {
+		return 0, nil, false, err
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	tx, err := db.BeginTx(held, nil)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	defer tx.Rollback()
+	var currentID int64
+	var analyzed, locked bool
+	var currentKey sql.NullInt64
+	var currentBeat []byte
+	var pdbImportKey sql.NullInt64
+	err = tx.QueryRowContext(held, `SELECT t.id,COALESCE(t.isAnalyzed,0),COALESCE(t.isBeatGridLocked,0),t.key,t.pdbImportKey,p.beatData FROM Track t LEFT JOIN PerformanceData p ON p.trackId=t.id WHERE t.path=?`, prepared.enginePath).Scan(&currentID, &analyzed, &locked, &currentKey, &pdbImportKey, &currentBeat)
+	if errors.Is(err, sql.ErrNoRows) {
+		if prepared.result == nil {
+			return 0, nil, false, ErrAnalysisNotPrepared
+		}
+		title := strings.TrimSuffix(prepared.fileName, filepath.Ext(prepared.fileName))
+		res, insErr := tx.ExecContext(held, `INSERT INTO Track(path,filename,title,artist,album,comment,length,bpm,bpmAnalyzed,key,fileBytes,bitrate,fileType,isAnalyzed,isAvailable,isMetadataImported,isBeatGridLocked,dateCreated,dateAdded,lastEditTime)
+ VALUES(?,?,?,'','','',?,?,?,?,?,?,?,1,1,0,0,strftime('%s'),strftime('%s'),strftime('%s'))`, prepared.enginePath, prepared.fileName, title, int(math.Round(prepared.result.Duration)), int(math.Round(prepared.result.BPM)), prepared.result.BPM, int64(prepared.result.Key.EngineID), prepared.fileBytes, prepared.bitrate, prepared.fileType)
+		if insErr != nil {
+			return 0, nil, false, insErr
+		}
+		currentID, err = res.LastInsertId()
+		if err != nil {
+			return 0, nil, false, err
+		}
+		if _, err = tx.ExecContext(held, `INSERT INTO PerformanceData(trackId,trackData,overviewWaveFormData,beatData) VALUES(?,?,?,?) ON CONFLICT(trackId) DO UPDATE SET trackData=excluded.trackData,overviewWaveFormData=excluded.overviewWaveFormData,beatData=excluded.beatData`, currentID, prepared.track, prepared.overview, prepared.beats); err != nil {
+			return 0, nil, false, err
+		}
+		if err = tx.Commit(); err != nil {
+			return 0, nil, false, err
+		}
+		return currentID, prepared.result, false, nil
+	}
+	if err != nil {
+		return 0, nil, false, err
+	}
+	if analyzed && !opts.Force {
+		return currentID, nil, true, nil
+	}
+	if prepared.result == nil {
+		return currentID, nil, false, ErrAnalysisNotPrepared
+	}
+	key := int64(prepared.result.Key.EngineID)
+	if !opts.Force && currentKey.Valid {
+		key = currentKey.Int64
+	}
+	_, err = tx.ExecContext(held, `UPDATE Track SET filename=?,fileBytes=?,bitrate=?,fileType=?,length=?,bpm=CASE WHEN isBeatGridLocked THEN bpm ELSE ? END,bpmAnalyzed=CASE WHEN isBeatGridLocked THEN bpmAnalyzed ELSE ? END,key=?,isAnalyzed=1,isAvailable=1 WHERE id=?`, prepared.fileName, prepared.fileBytes, prepared.bitrate, prepared.fileType, int(math.Round(prepared.result.Duration)), int(math.Round(prepared.result.BPM)), prepared.result.BPM, key, currentID)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	if locked && len(currentBeat) > 0 {
+		_, err = tx.ExecContext(held, `UPDATE PerformanceData SET trackData=?,overviewWaveFormData=? WHERE trackId=?`, prepared.track, prepared.overview, currentID)
+	} else {
+		_, err = tx.ExecContext(held, `INSERT INTO PerformanceData(trackId,trackData,overviewWaveFormData,beatData) VALUES(?,?,?,?) ON CONFLICT(trackId) DO UPDATE SET trackData=excluded.trackData,overviewWaveFormData=excluded.overviewWaveFormData,beatData=excluded.beatData`, currentID, prepared.track, prepared.overview, prepared.beats)
+	}
+	if err != nil {
+		return 0, nil, false, err
+	}
+	// Force explicitly permits clearing a third-party marker. Normal refreshes
+	// preserve rekordbox ownership and all cue/loop columns.
+	if opts.Force && !pdbImportKey.Valid {
+		if _, err = tx.ExecContext(held, `UPDATE PerformanceData SET thirdPartySourceId=NULL WHERE trackId=?`, currentID); err != nil {
+			return 0, nil, false, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, nil, false, err
+	}
+	return currentID, prepared.result, false, nil
+}
+
+// AnalyzeExisting preserves the public one-shot API for callers outside the
+// folder job. Folder retries use PrepareExisting plus CommitExisting directly.
+func (l *Library) AnalyzeExisting(ctx context.Context, path string, opts Options) (int64, *Result, error) {
+	prepared, err := l.PrepareExisting(ctx, path, opts)
+	if err != nil {
+		return 0, nil, err
+	}
+	id, result, _, err := l.CommitExisting(ctx, prepared, opts)
+	if errors.Is(err, ErrAnalysisNotPrepared) && !opts.Force {
+		retryOpts := opts
+		retryOpts.Force = true
+		prepared, err = l.PrepareExisting(ctx, path, retryOpts)
+		if err != nil {
+			return 0, nil, err
+		}
+		id, result, _, err = l.CommitExisting(ctx, prepared, retryOpts)
+	}
+	return id, result, err
 }
 
 // Import atomically links metadata, verified performance blobs and playlist

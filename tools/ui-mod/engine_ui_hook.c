@@ -16,6 +16,8 @@
 #include <limits.h>
 #include <link.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -135,6 +137,110 @@ static void *next_symbol_ver(void **cache, const char *name, const char *ver) {
     }
     return fn;
 }
+
+// Engine Link uses TCP sockets owned by stock gRPC. A cable or address drop can
+// otherwise leave an established socket blackholed until gRPC's callback object
+// is gone, which is the late CallbackWithSuccessTag::Run UAF seen in #360.
+// Bound detection in the kernel, on both armhf and arm64, without running on
+// an audio callback or changing the gRPC object's lifetime.
+static int is_engine(void);
+static void *connect_cache;
+static void *accept_cache;
+static void *accept4_cache;
+
+static void sc_tcp_harden_fd(int fd) {
+    int saved = errno;
+    if (!is_engine()) {
+        errno = saved;
+        return;
+    }
+    int domain = 0;
+    socklen_t domain_len = sizeof domain;
+    if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &domain_len) ||
+        (domain != AF_INET && domain != AF_INET6)) {
+        errno = saved;
+        return;
+    }
+    int type = 0;
+    socklen_t type_len = sizeof type;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) || type != SOCK_STREAM) {
+        errno = saved;
+        return;
+    }
+#ifdef SO_PROTOCOL
+    int protocol = 0;
+    socklen_t protocol_len = sizeof protocol;
+    if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &protocol, &protocol_len) ||
+        (protocol != 0 && protocol != IPPROTO_TCP)) {
+        errno = saved;
+        return;
+    }
+#endif
+    int on = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+#ifdef TCP_KEEPIDLE
+    int idle = 15;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+#endif
+#ifdef TCP_KEEPINTVL
+    int interval = 5;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof interval);
+#endif
+#ifdef TCP_KEEPCNT
+    int count = 4;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof count);
+#endif
+#ifdef TCP_USER_TIMEOUT
+    int timeout_ms = 30000;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &timeout_ms, sizeof timeout_ms);
+#endif
+    errno = saved;
+}
+
+HF_INTERPOSE(HF_ALWAYS)
+int connect(int fd, const struct sockaddr *addr, socklen_t len) {
+    int saved = errno;
+    int (*real)(int, const struct sockaddr *, socklen_t) = __atomic_load_n(&connect_cache, __ATOMIC_ACQUIRE);
+    int rc = real ? real(fd, addr, len) : (int)syscall(SYS_connect, fd, addr, len);
+    int call_errno = errno;
+    if (rc == 0 || (rc < 0 && (call_errno == EINPROGRESS || call_errno == EALREADY))) {
+        sc_tcp_harden_fd(fd);
+        errno = call_errno;
+    }
+    if (rc < 0) errno = call_errno;
+    else errno = saved;
+    return rc;
+}
+
+HF_INTERPOSE(HF_ALWAYS)
+int accept(int fd, struct sockaddr *addr, socklen_t *len) {
+    int saved = errno;
+    int (*real)(int, struct sockaddr *, socklen_t *) = __atomic_load_n(&accept_cache, __ATOMIC_ACQUIRE);
+    int out = real ? real(fd, addr, len) : (int)syscall(SYS_accept, fd, addr, len);
+    int call_errno = errno;
+    if (out >= 0) {
+        sc_tcp_harden_fd(out);
+        errno = call_errno;
+    }
+    errno = out >= 0 ? saved : call_errno;
+    return out;
+}
+
+#ifdef __linux__
+HF_INTERPOSE(HF_ALWAYS)
+int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
+    int saved = errno;
+    int (*real)(int, struct sockaddr *, socklen_t *, int) = __atomic_load_n(&accept4_cache, __ATOMIC_ACQUIRE);
+    int out = real ? real(fd, addr, len, flags) : (int)syscall(SYS_accept4, fd, addr, len, flags);
+    int call_errno = errno;
+    if (out >= 0) {
+        sc_tcp_harden_fd(out);
+        errno = call_errno;
+    }
+    errno = out >= 0 ? saved : call_errno;
+    return out;
+}
+#endif
 
 static uint32_t be32(const uchar *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static uint16_t be16(const uchar *p) { return (uint16_t)(p[0] << 8 | p[1]); }
@@ -1421,12 +1527,30 @@ static int ready_touch(const char *path, const char *body, int *written, char *l
 }
 
 #if !defined(__aarch64__)
-/* Verified Config.audio.fx: JC11 hasDJFx=true; JP07 has neither selector flag.
- * Other products/builds require their own Config/ABI verification. */
+/* Verified armhf DJFx selector products (#195, #342):
+ *  - 5.4.0 (Gen-1): JC11 (PRIME 4), JC16 (PRIME 2), JP11 (PRIME GO)
+ *  - 5.4.0-sclive4 (Gen-2 armhf): JC11S (PRIME 4+), JP11S (PRIME GO+), JP20 (SC LIVE 2), JP21 (SC LIVE 4)
+ * Players (JP07/JP08/JP13/JP14) and Mixstream (NH08/NH08S/NH10, hasNHFx only) stay excluded. */
+static char px_ready_body[32] = "armhf-px-v2 JC11\n";
 static int px_selector_capable(const char *version, const char *product) {
-    return !strcmp(version, "5.4.0") && !strcmp(product, "JC11");
+    if (!version || !product) return 0;
+    if (!strcmp(version, "5.4.0"))
+        return !strcmp(product, "JC11") || !strcmp(product, "JC16") || !strcmp(product, "JP11");
+    if (!strcmp(version, "5.4.0-sclive4"))
+        return !strcmp(product, "JC11S") || !strcmp(product, "JP11S") ||
+               !strcmp(product, "JP20") || !strcmp(product, "JP21");
+    return 0;
 }
-static int px_write_ready(const char *path) { return ready_write(path, "armhf-px-v2 JC11\n"); }
+static int px_write_ready_product(const char *path, const char *product) {
+    if (!product || !product[0]) return 0;
+    char body[32];
+    int n = snprintf(body, sizeof body, "armhf-px-v2 %s\n", product);
+    if (n <= 0 || (size_t)n >= sizeof body) return 0;
+    if (!ready_write(path, body)) return 0;
+    memcpy(px_ready_body, body, (size_t)n + 1);
+    return 1;
+}
+static __attribute__((unused)) int px_write_ready(const char *path) { return ready_write(path, px_ready_body); }
 #endif
 
 /* Color FX on each channel's own filter knob (all-in-ones on 5.3.0, 5.3.0-sclive4, and 5.3.0-az04).
@@ -1671,7 +1795,7 @@ static void fx_selector_poll_mode(int check_req) {
     static unsigned last_bound[SC_PFX_UNITS];
     uint64_t now_ms = mono_ms_now();
     if (!px_ready_state.written || now_ms - px_ready_state.hb_ms >= 850ULL) {
-        if (ready_touch("/run/enginex-fx-selector.ready", "armhf-px-v2 JC11\n",
+        if (ready_touch("/run/enginex-fx-selector.ready", px_ready_body,
                         &px_ready_state.written, px_ready_state.path, sizeof px_ready_state.path)) {
             px_ready_state.hb_ms = now_ms;
         }
@@ -3565,13 +3689,22 @@ static const void *dsp_expected(unsigned slot, size_t *size) {
 #if !defined(__aarch64__)
 AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")
 static int install_px_scope(uintptr_t base, size_t page, const char *version) {
-    if (strcmp(version, "5.4.0")) return 0;
-    const uintptr_t destroy_rva = 0xf56328, lit0_rva = 0xf56e00, lit1_rva = 0xf56e04;
-    const uintptr_t rate_rva = 0xf31670, vt_rva = 0x2c8cf74, fl_rva = 0xfec9d4;
-    char product[8] = {0};
+    uintptr_t destroy_rva, lit0_rva, lit1_rva, rate_rva, vt_rva, fl_rva;
+    if (!strcmp(version, "5.4.0")) {
+        destroy_rva = 0xf56328; lit0_rva = 0xf56e00; lit1_rva = 0xf56e04;
+        rate_rva = 0xf31670; vt_rva = 0x2c8cf74; fl_rva = 0xfec9d4;
+    } else if (!strcmp(version, "5.4.0-sclive4")) {
+        destroy_rva = 0xf69df8; lit0_rva = 0xf6a8d0; lit1_rva = 0xf6a8d4;
+        rate_rva = 0xf41178; vt_rva = 0x2d0e92c; fl_rva = 0xffe908;
+    } else {
+        return 0;
+    }
+    char product[16] = {0};
     FILE *f = fopen("/sys/firmware/devicetree/base/inmusic,product-code", "r");
     size_t n = f ? fread(product, 1, sizeof product - 1, f) : 0;
     if (f) fclose(f);
+    while (n > 0 && (product[n - 1] == '\0' || product[n - 1] == '\n' || product[n - 1] == '\r' || product[n - 1] == ' '))
+        product[--n] = '\0';
     if (n < 4 || !px_selector_capable(version, product)) return 0;
     static const uint32_t prefix[] = {0xe59f1ad0, 0xe59f2ad0};
     uintptr_t entry = base + destroy_rva;
@@ -3579,7 +3712,7 @@ static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     uintptr_t rate = base + rate_rva;
     if (memcmp((void *)rate, dsp_event_prefix, 8)) return 0;
     /* Fail back to legacy master/menu if the device cannot publish readiness. */
-    if (!px_write_ready("/run/enginex-fx-selector.ready")) return 0;
+    if (!px_write_ready_product("/run/enginex-fx-selector.ready", product)) return 0;
     // Both displaced instructions are PC-relative loads. Preserve their values
     // in literal words, then resume at the original +8 (including original PC).
     uint32_t literals[2];
@@ -5075,6 +5208,12 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     if (!is_engine()) return;
     if (!g_hook_initialized) return;
+    /* Resolve libc entry points before any interposed hook can run. */
+    (void)next_symbol(&connect_cache, "connect");
+    (void)next_symbol(&accept_cache, "accept");
+#ifdef __linux__
+    (void)next_symbol(&accept4_cache, "accept4");
+#endif
     initialize_engine_cpus();
     uintptr_t base = 0;
     dl_iterate_phdr(engine_base, &base);

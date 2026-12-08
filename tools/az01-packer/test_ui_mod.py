@@ -1474,6 +1474,137 @@ class UiModSourceTest(unittest.TestCase):
     def test_prime4_lost_px_ack_preserves_queued_stock_402(self):
         self._run_prime4_fx_knob("watchdog")
 
+    def test_prime_go_jet_flanger_shared_channels_and_stepped_knob_342(self):
+        # #342: PRIME GO (JP11 / JP11S) has sendEffectSlots=0, hasDualFx=false, and a single
+        # stepped FX Select encoder driving Channel1 + Channel2. Selecting Jet Flanger (PX)
+        # (mode 6) must arm both unit 3 (Channel1) and unit 4 (Channel2) before selecting the
+        # Flanger carrier, run the Mix challenge handshake on both channels without clobbering
+        # saved Wet/Dry, and step 1 item per physical click without double-firing on Channel2.
+        qml = bp.FX_CONTROLLER
+        self.assertIn("scFxIsSharedSingle", bp.FX_KNOB)
+        self.assertIn("scFxIsPrimary", bp.FX_KNOB)
+        self.assertIn('indicator === "2" ? 4 : 3', bp.FX_SELECTOR)
+
+        def timer(marker):
+            start = qml.index("onTriggered: {", qml.index(marker)) + len("onTriggered: {")
+            end = qml.index("\n        }\n    }", start)
+            return qml[start:end]
+
+        start = qml.index("function scFxTurn(delta) {")
+        end = qml.index("property var scFxMix: null", start)
+        hand_end = qml.index("\n        }\n    }", qml.index("onTriggered: {", qml.index("id: scFxHandshake")))
+        finish_start = qml.index("    function ", hand_end)
+        finish_end = qml.index("ActionTranslatorStateChangeNotifier", finish_start)
+        fn_block = qml[start:end] + qml[finish_start:finish_end]
+        script = f"""
+const assert = require('assert');
+const Config = {{
+    device: {{ name: 'JP11', hasDJFxContinuousKnobs: false }},
+    audio: {{ fx: {{ hasDJFx: true, hasNHFx: false, sendEffectSlots: 0, hasDualFx: false }} }}
+}};
+const root = {{
+    scFxKnobStep: 3,
+    scFxSelectTimeoutMs: 3000,
+    calls: [],
+    scCall(arg, cb) {{ this.calls.push({{ arg, cb }}); }}
+}};
+let selectedCalls = [], abortCalls = 0, selectingCalls = 0;
+const djFxView = {{
+    selectionIndex: 25,
+    selectionPopoutVisible: false,
+    selecting() {{ selectingCalls++; this.selectionPopoutVisible = true; }},
+    selectEffect(idx) {{ selectedCalls.push(idx); this.selectionIndex = idx; this.selectionPopoutVisible = false; }},
+    abortSelecting() {{ abortCalls++; this.selectionPopoutVisible = false; }}
+}};
+let scFxEnabled = true;
+const scFxStock = Array.from({{ length: 26 }}, (_, i) => i === 4 ? "Flanger" : "FX" + i);
+const scFxNames = scFxStock.concat(["Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)"]);
+const scFxUnit = 3;
+const scFxPath = "/Engine/Mixer/Channel1/DJFx/";
+let scFxIndex = -1, scFxSelected = -1, scFxRequest = 0, scFxBusy = false, scFxBrowsing = false;
+let scFxNeedsUnmap = false, scFxPopupOpen = false, scFxPendingCommit = -1, scFxQueued = -1, scFxQueuedKeepPopup = false;
+let scFxTurnAccum = 0, scFxTurnDir = 0, scFxHandshakePhase = 0, scFxSavedWet = 0, scFxChallengeB = 0, scFxMix = null;
+let scFxPeerHandshakes = [];
+let published = [];
+function scFxPublishIndex() {{ published.push(scFxIndex); }}
+const scFxAutoCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scFxPxCommit = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scFxHandshake = {{ running: false, start() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const mixLog = {{ ch1: [], ch2: [] }};
+let wet1 = 0.75, wet2 = 0.4;
+const props = {{
+    "/Engine/Mixer/Channel1/DJFx/Mix": {{ translator: {{ get value() {{ return wet1; }}, set value(v) {{ wet1 = v; mixLog.ch1.push(v); }} }} }},
+    "/Engine/Mixer/Channel2/DJFx/Mix": {{ translator: {{ get value() {{ return wet2; }}, set value(v) {{ wet2 = v; mixLog.ch2.push(v); }} }} }},
+}};
+const Planck = {{ getProperty(p) {{ return props[p] || null; }} }};
+const scCtrl = {{
+    get scFxPopupOpen() {{ return scFxPopupOpen; }}, set scFxPopupOpen(v) {{ scFxPopupOpen = v; }},
+    set scFxBrowsing(v) {{ scFxBrowsing = v; }},
+    set scFxTurnAccum(v) {{ scFxTurnAccum = v; }}, set scFxTurnDir(v) {{ scFxTurnDir = v; }},
+    get djFxView() {{ return djFxView; }},
+    get scFxPendingCommit() {{ return scFxPendingCommit; }}, set scFxPendingCommit(v) {{ scFxPendingCommit = v; }},
+    get scFxQueued() {{ return scFxQueued; }}, set scFxQueued(v) {{ scFxQueued = v; }},
+    set scFxQueuedKeepPopup(v) {{ scFxQueuedKeepPopup = v; }},
+    get scFxRequest() {{ return scFxRequest; }}, set scFxRequest(v) {{ scFxRequest = v; }},
+    get scFxSelected() {{ return scFxSelected; }}, set scFxIndex(v) {{ scFxIndex = v; }},
+    set scFxNeedsUnmap(v) {{ scFxNeedsUnmap = v; }}, set scFxBusy(v) {{ scFxBusy = v; }},
+    scFxPublishIndex, scFxCommit,
+    get scFxMix() {{ return scFxMix; }},
+    get scFxHandshakePhase() {{ return scFxHandshakePhase; }}, set scFxHandshakePhase(v) {{ scFxHandshakePhase = v; }},
+    get scFxChallengeB() {{ return scFxChallengeB; }}, get scFxSavedWet() {{ return scFxSavedWet; }},
+    get scFxPeerHandshakes() {{ return scFxPeerHandshakes; }}, set scFxPeerHandshakes(v) {{ scFxPeerHandshakes = v; }},
+    scFxFinish, scFxCancelHandshake() {{ scFxCancelHandshake(); }},
+}};
+{fn_block}
+function fireHandshake() {{ const stop = () => scFxHandshake.stop(); {timer("id: scFxHandshake")} }}
+
+// 1. Stepped knob moves 1 item per click even when scFxKnobStep=3 (continuous default).
+scFxTurn(1);
+assert.strictEqual(scFxIndex, 26, 'first click steps from last stock (25) to Spiral (26)');
+for (let k = 0; k < 5; ++k) scFxTurn(1);
+assert.strictEqual(scFxIndex, 31, 'five clicks reach Jet Flanger (PX) at index 31');
+assert.strictEqual(scFxNames[scFxIndex], 'Jet Flanger (PX)');
+
+// 2. Accept Jet Flanger (PX) (mode=6): must arm unit 3 (Channel1) then unit 4 (Channel2) before selectEffect.
+scFxAccept(31);
+assert.strictEqual(root.calls.length, 1);
+assert.strictEqual(root.calls[0].arg, 'fxUnit=3&fxMode=6');
+assert.deepStrictEqual(selectedCalls, [], 'must not select Flanger carrier before unit 4 ack');
+root.calls[0].cb({{ fxSelectorReady: true, fxBind: true, fxChallengeA: 1e-6, fxChallengeB: 2e-6 }});
+assert.strictEqual(root.calls.length, 2);
+assert.strictEqual(root.calls[1].arg, 'fxUnit=4&fxMode=6');
+assert.deepStrictEqual(selectedCalls, [], 'barrier holds until all shared channels ack');
+root.calls[1].cb({{ fxSelectorReady: true, fxBind: true, fxChallengeA: 3e-6, fxChallengeB: 4e-6 }});
+assert.deepStrictEqual(selectedCalls, [4], 'selectEffect(Flanger=4) runs once all channels armed');
+assert.deepStrictEqual(mixLog.ch1, [1e-6]);
+assert.deepStrictEqual(mixLog.ch2, [3e-6]);
+
+// 3. Complete 2-phase handshake and verify both channels restore their own saved Wet/Dry.
+fireHandshake();
+assert.deepStrictEqual(mixLog.ch1, [1e-6, 2e-6]);
+assert.deepStrictEqual(mixLog.ch2, [3e-6, 4e-6]);
+fireHandshake();
+assert.strictEqual(wet1, 0.75);
+assert.strictEqual(wet2, 0.4);
+assert.strictEqual(scFxBusy, false);
+assert.strictEqual(scFxSelected, 31);
+assert.deepStrictEqual(scFxPeerHandshakes, []);
+
+// 4. Returning to a stock effect unmaps both unit 3 and unit 4 before selectEffect(0).
+scFxAccept(0);
+assert.strictEqual(root.calls.length, 3);
+assert.strictEqual(root.calls[2].arg, 'fxUnit=3&fxMode=0');
+root.calls[2].cb({{ fxSelectorReady: true, fxBind: false }});
+assert.strictEqual(root.calls.length, 4);
+assert.strictEqual(root.calls[3].arg, 'fxUnit=4&fxMode=0');
+root.calls[3].cb({{ fxSelectorReady: true, fxBind: false }});
+assert.deepStrictEqual(selectedCalls, [4, 0]);
+assert.strictEqual(scFxSelected, -1);
+assert.strictEqual(scFxBusy, false);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def _run_prime4_fx_knob(self, scenario):
         # Execute the real QML functions and the bodies of the four Qt timer
         # handlers; the fixture controls delivery order, not wall-clock time.
@@ -20666,6 +20797,125 @@ for (const board of ['NH08', 'NH08S', 'NH10']) {{
     assert.equal(lateAmt.value, 0.5);
     assert.equal(lateAmt.writes, 1);
 }}
+console.log('OK');
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK", proc.stdout)
+
+
+class Issue290FilesFolderAnalyzeTest(unittest.TestCase):
+    def test_files_qml_analyze_patch_and_state_machine(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        key = "Skins/Embedded/Views/BrowseView/Components/Files.qml"
+        self.assertIn(key, edits)
+        # Apply the patch against stock-shaped Files.qml to verify every anchor matches once.
+        sample = (
+            'import QtQuick 2.0\n'
+            'import Planck 1.0\n'
+            'import StateMap 1.0\n'
+            'import "BreadcrumbView"\n\n'
+            'BreadcrumbView {\n'
+            '    objectName: "Files"\n'
+            '    readonly property QObjProperty pCurrentDevice: Planck.getProperty(\n'
+            '        "/Client/Librarian/DevicesController/CurrentDevice"\n'
+            '    )\n'
+            '    readonly property string currentDevice: pCurrentDevice && pCurrentDevice.translator\n'
+            '        ? pCurrentDevice.translator.string\n'
+            '        : ""\n'
+            '    onCurrentModelIndexChanged: {\n'
+            '        if (enabled && !songEditMode) {\n'
+            '            if (currentModelIndex) {\n'
+            '                Planck.librarianController.fileBrowserController.selectedFolder = Planck.resolvePath(\n'
+            '                    currentModelIndex.model.data(currentModelIndex, FolderModel.FullPath)\n'
+            '                )\n'
+            '            } else {\n'
+            '                Planck.librarianController.fileBrowserController.selectedFolder = currentDevice\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+        )
+        patched = sample
+        for old, new in edits[key]:
+            patched = bp.patch(patched, old, new, key)
+        self.assertIn('objectName: "EngineX_FilesAnalyzeBtn"', patched)
+        self.assertIn('http://127.0.0.1:8080/v1/enginex/library/analyze', patched)
+        self.assertIn('import EngineOS.UI.Style 1.0', patched)
+
+        # Execute the real QML JS helper functions in Node to verify POST/poll/terminal/error/path guards.
+        ui = bp.FILES_ANALYZE_UI
+        fn_norm = re.search(r'function scAnalyzeNorm\(p\)\s*\{[^}]+\}', ui).group(0)
+        fn_t = re.search(r'function scAnalyzeT\(s\)\s*\{[^}]+\}', ui).group(0)
+        fn_text = re.search(r'function scAnalyzeTextFor\(state, pct\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_cancel = re.search(r'function scAnalyzeCancelReq\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_start = re.search(r'function scStartAnalyze\(targetPath\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_poll = re.search(r'function scPollAnalyze\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        script = f"""
+const assert = require('assert');
+const root = {{ scT: s => s }};
+let scAnalyzeBusy = false, scAnalyzeJobId = "", scAnalyzeState = "", scAnalyzePct = 0, scAnalyzeReq = null;
+const pollTimer = {{ running: false, start() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const resetTimer = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+const scAnalyzePollTimer = pollTimer, scAnalyzeResetTimer = resetTimer;
+const requests = [];
+class XMLHttpRequest {{
+    static DONE = 4;
+    open(method, url) {{ this.method = method; this.url = url; this.headers = {{}}; }}
+    setRequestHeader(k, v) {{ this.headers[k] = v; }}
+    send(body) {{ this.body = body; requests.push(this); }}
+    abort() {{ this.aborted = true; }}
+    respond(status, obj) {{ this.status = status; this.responseText = JSON.stringify(obj); this.readyState = 4; this.onreadystatechange(); }}
+}}
+{fn_norm}
+{fn_t}
+{fn_text}
+{fn_cancel}
+{fn_start}
+{fn_poll}
+
+// 1. Bare relative path ignored; valid folder starts POST to /v1/enginex/library/analyze.
+scStartAnalyze('relative/path');
+assert.strictEqual(requests.length, 0);
+scStartAnalyze('/media/USB/House');
+assert.strictEqual(requests.length, 1);
+assert.strictEqual(requests[0].method, 'POST');
+assert.strictEqual(requests[0].url, 'http://127.0.0.1:8080/v1/enginex/library/analyze');
+assert.deepStrictEqual(JSON.parse(requests[0].body), {{ path: '/media/USB/House', force: false }});
+assert.strictEqual(scAnalyzeBusy, true);
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Queued');
+
+// Duplicate click while busy is ignored.
+scStartAnalyze('/media/USB/Techno');
+assert.strictEqual(requests.length, 1);
+
+// 2. Accepted reply starts polling; waiting & running progress update label.
+requests[0].respond(202, {{ id: 'job-42', state: 'queued' }});
+assert.strictEqual(scAnalyzeJobId, 'job-42');
+assert.strictEqual(pollTimer.running, true);
+
+scPollAnalyze();
+assert.strictEqual(requests.length, 2);
+assert.strictEqual(requests[1].url, 'http://127.0.0.1:8080/v1/enginex/library/analyze/job-42');
+requests[1].respond(200, {{ id: 'job-42', state: 'waiting', progress: 0 }});
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Waiting');
+
+scPollAnalyze();
+requests[2].respond(200, {{ id: 'job-42', state: 'running', progress: 0.62 }});
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Analyzing 62%');
+
+// 3. Done stops polling and schedules reset.
+scPollAnalyze();
+requests[3].respond(200, {{ id: 'job-42', state: 'done', progress: 1.0 }});
+assert.strictEqual(pollTimer.running, false);
+assert.strictEqual(scAnalyzeBusy, false);
+assert.strictEqual(resetTimer.running, true);
+assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Done');
 console.log('OK');
 """
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)

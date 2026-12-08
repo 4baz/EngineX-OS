@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -249,6 +251,101 @@ func TestLibraryRejectsUnknownSchemaAndOffVolume(t *testing.T) {
 	if l, err := OpenLibrary(p); err == nil {
 		l.Close()
 		t.Fatal("unknown schema accepted")
+	}
+}
+
+func TestCommitExistingRepreparesAfterAnalyzedTOCTOUAndPreservesZeroKey(t *testing.T) {
+	mdb, root, db := testlibrary.Create(t)
+	lib, err := OpenLibrary(mdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+	path := filepath.Join(root, "toctou.wav")
+	if err := os.WriteFile(path, testaudio.WAV(testaudio.Song(6)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	audio, err := DecodeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := Analyze(audio, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Import(context.Background(), Import{Path: path, Playlist: "Analysis", Result: result}); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := db.QueryRow(`SELECT id FROM Track WHERE path='../toctou.wav'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := lib.PrepareExisting(context.Background(), path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.result != nil {
+		t.Fatal("already analyzed track unexpectedly decoded during preparation")
+	}
+	if _, err := db.Exec(`UPDATE Track SET isAnalyzed=0,key=0 WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := lib.CommitExisting(context.Background(), prepared, Options{}); !errors.Is(err, ErrAnalysisNotPrepared) {
+		t.Fatalf("TOCTOU commit error=%v, want ErrAnalysisNotPrepared", err)
+	}
+	force := Options{Force: true}
+	prepared, err = lib.PrepareExisting(context.Background(), path, force)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := lib.CommitExisting(context.Background(), prepared, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	var key sql.NullInt64
+	if err := db.QueryRow(`SELECT key FROM Track WHERE id=?`, id).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if !key.Valid || key.Int64 != 0 {
+		t.Fatalf("key=%+v, want valid zero", key)
+	}
+}
+
+func TestCommitExistingInsertsUntrackedFolderFile(t *testing.T) {
+	mdb, root, db := testlibrary.Create(t)
+	lib, err := OpenLibrary(mdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+	path := filepath.Join(root, "NewCrate", "untracked.wav")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, testaudio.WAV(testaudio.Song(6)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	analyzed, err := lib.ExistingTrackAnalyzed(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if analyzed {
+		t.Fatal("untracked file reported as already analyzed")
+	}
+	id, res, err := lib.AnalyzeExisting(context.Background(), path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id <= 0 || res == nil || res.BPM <= 0 {
+		t.Fatalf("AnalyzeExisting id=%d res=%+v", id, res)
+	}
+	var title string
+	var isAnalyzed int
+	var trackData, overviewData, beatData []byte
+	if err := db.QueryRow(`SELECT t.title,t.isAnalyzed,p.trackData,p.overviewWaveFormData,p.beatData FROM Track t JOIN PerformanceData p ON p.trackId=t.id WHERE t.id=?`, id).Scan(&title, &isAnalyzed, &trackData, &overviewData, &beatData); err != nil {
+		t.Fatal(err)
+	}
+	if title != "untracked" || isAnalyzed != 1 || len(trackData) == 0 || len(overviewData) == 0 || len(beatData) == 0 {
+		t.Fatalf("inserted row incomplete: title=%q isAnalyzed=%d lens=%d/%d/%d", title, isAnalyzed, len(trackData), len(overviewData), len(beatData))
 	}
 }
 
