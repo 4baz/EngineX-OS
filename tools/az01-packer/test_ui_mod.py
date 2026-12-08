@@ -21101,5 +21101,93 @@ assert.equal(scListCell('0', 'Deezer [127.5 BPM]', 2), '');
         self.assertIn('text: row.modelData.bpm || ""', (self.QRC / self.BPM_CELL).read_text())
 
 
+class RekordboxFolderNavigationQmlTest(unittest.TestCase):
+    """#434: a rekordbox folder opens the next level of the gateway's browse, not a playlist."""
+
+    @staticmethod
+    def breadcrumb(name):
+        return LAB / "5.4.0/qrc/Skins/Embedded/Views/BrowseView/Components/BreadcrumbView" / name
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_folder_and_back_rows_post_the_row_and_enter_the_playlists_again(self):
+        fn = PrimeGoTidalQRTest.function(bp.TIDAL_OPEN_530, "scRbxNavigate")
+        self.assertTrue(fn.isascii(), "the QML must not depend on the file's encoding for the row marks")
+        script = """
+const sent = [];
+const calls = [];
+let xhr;
+globalThis.XMLHttpRequest = class {
+    open(method, url) { this.method = method; this.url = url; xhr = this; }
+    setRequestHeader(k, v) { this.type = v; }
+    send(body) { this.body = body; sent.push(this); }
+};
+globalThis.Planck = {librarianController: {streamingPlaylistsController: {invalidateUI() { calls.push('invalidate'); }}}};
+globalThis.scEnterTimer = {start() { calls.push('enter'); }};
+let scScope = 'rekordbox', scEnterTries = 0;
+""" + fn + """
+// A playlist, a track or nothing is not a row that moves the browse: the stock push goes on.
+assert.equal(scRbxNavigate({index: 2, title: 'Warm up'}), false);
+assert.equal(scRbxNavigate({index: 2, title: ' \u25b8 Mine'}), false, 'a playlist named like a folder has a space first');
+assert.equal(scRbxNavigate(null), false);
+assert.equal(sent.length, 0);
+// A folder, in any of the deck's languages, and the row that goes back up.
+for (const [index, title] of [[1, '\u25b8 Clubs'], [0, '\u2190 Back'], [0, '\u2190 \u8fd4\u56de\u4e0a\u4e00\u7ea7']]) {
+    assert.equal(scRbxNavigate({index, title}), true, title);
+    const req = sent[sent.length - 1];
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, 'http://127.0.0.1:8080/v1/enginex/rekordbox/nav');
+    assert.deepEqual(JSON.parse(req.body), {index, title});
+    assert.deepEqual(calls, [], 'the page is read again only after the gateway answered');
+    req.readyState = 3; req.onreadystatechange();
+    assert.deepEqual(calls, []);
+    req.readyState = 4; req.status = index ? 200 : 409; req.onreadystatechange(); // a refused row shows where the browse is, too
+    assert.deepEqual(calls, ['invalidate', 'enter']);
+    assert.equal(scEnterTries, 8);
+    calls.length = 0; scEnterTries = 0;
+}
+// Only while rekordbox is the source on show.
+scScope = 'deezer';
+assert.equal(scRbxNavigate({index: 1, title: '\u25b8 Clubs'}), false);
+assert.equal(sent.length, 3);
+"""
+        self.run_js(script)
+
+    def run_js(self, script):
+        PrimeGoTidalQRTest.run_js(self, script)
+
+    def test_push_is_where_a_touch_the_encoder_and_enter_all_end(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(True)["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"]
+        finally:
+            bp.ROOT = old_root
+        hooks = [new for old, new in edits if old == "    function push(shouldAnimate = true) {\n"]
+        self.assertEqual(len(hooks), 1)
+        self.assertIn('root.scScope === "rekordbox"', hooks[0])
+        self.assertIn("root.scRbxNavigate({index: currentIndex, title: String(contentContainer.stackView.currentItemTitle", hooks[0])
+        view, stack = self.breadcrumb("BreadcrumbView.qml"), self.breadcrumb("BreadcrumbStackView.qml")
+        if not (view.is_file() and stack.is_file()):
+            self.skipTest("the 5.4.0 QML of the firmware lab is not here")
+        qml = view.read_text()
+        for old, new in edits:
+            qml = bp.patch(qml, old, new, "BreadcrumbView.qml")
+        # The hook is the first thing push() does, before it queues for a transition in progress.
+        body = qml[qml.index("    function push(shouldAnimate = true) {"):]
+        self.assertLess(body.index("scRbxNavigate"), body.index("stackView.busy"))
+        # Every way into a row ends in that one function: a touch and the encoder's press
+        # (selectIndexInDelegate), the Enter and Right keys, a transition's queued push, and
+        # a row's own click.
+        stack_qml = stack.read_text()
+        self.assertGreaterEqual(stack_qml.count("breadcrumbView.push("), 3)
+        self.assertIn("breadcrumbView.push(shouldAnimate)", stack_qml)
+        self.assertIn("push(shouldAnimate)", qml[qml.index("function onBusyChanged()"):])
+        # The encoder's press (FocusAreaItemActionHandler's folder-down) calls breadcrumbView.push().
+        self.assertIn("breadcrumbView.push()", qml[qml.index("onFolderDown:"):])
+        # The page is read again through the signal the streaming playlists view listens to.
+        playlists = LAB / "5.4.0/qrc/Skins/Embedded/Views/Streaming/StreamingPlaylists.qml"
+        self.assertIn("function onInvalidateUI()", playlists.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

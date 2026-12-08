@@ -193,6 +193,8 @@ type tidalGateway struct {
 	webdavGridFix int
 
 	rbxBrowse rbxPrefetchQueue
+	// rbxNav is where the rekordbox browse is, one folder level at a time (#434).
+	rbxNav rbxNavState
 
 	// pause is nil except in tests that pause a load at a point.
 	pause func(point string)
@@ -605,6 +607,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/remote-load", s.remoteLoadPoll)
 	g.mux.HandleFunc("GET /v1/enginex/views", s.viewsGet)
 	g.mux.HandleFunc("POST /v1/enginex/views", s.viewsPost)
+	g.mux.HandleFunc("POST /v1/enginex/rekordbox/nav", g.rbxNavigate) // a folder row of the rekordbox browse (#434)
 	g.mux.HandleFunc("POST /v1/enginex/relocate", s.relocate)
 	g.mux.HandleFunc("GET /v1/enginex/bpm", s.bpmConfigGet)
 	g.mux.HandleFunc("POST /v1/enginex/bpm", s.bpmConfigPost)

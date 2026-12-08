@@ -1105,6 +1105,28 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			scEnterTimer.start()
 		})
 	}
+	// #434: a rekordbox folder row (its title starts with the folder mark, a black right
+	// triangle) or the row that goes back up (a left arrow) is no playlist. The gateway moves
+	// to the level the row leads to, the browser reads the page again and the playlists level
+	// is entered again, as a source's first opening does, so the DJ stays in the browse. The
+	// answer is not looked at: a stale row is refused, and reading the page again then shows
+	// where the browse really is.
+	function scRbxNavigate(item) {
+		if (!item || scScope !== "rekordbox") return false
+		const title = String(item.title || "")
+		if (title.indexOf("\\u25b8 ") !== 0 && title.indexOf("\\u2190 ") !== 0) return false
+		const x = new XMLHttpRequest()
+		x.open("POST", "http://127.0.0.1:8080/v1/enginex/rekordbox/nav")
+		x.setRequestHeader("Content-Type", "application/json")
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			Planck.librarianController.streamingPlaylistsController.invalidateUI()
+			scEnterTries = 8
+			scEnterTimer.start()
+		}
+		x.send(JSON.stringify({index: item.index, title: title}))
+		return true
+	}
 """
 TIDAL_SELECT_530 = """		const tp = scTidalProvider()
 		if ((scScope !== "tidal" || scTidalLoggedIn) && tp && !tp.loggedIn) return false
@@ -13336,6 +13358,13 @@ def edits(dev: bool):
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbView.qml": [(
             "		numberOfEntries: breadcrumbView.rowCount\n",
             "		numberOfEntries: contentContainer.stackView.currentItem && contentContainer.stackView.currentItem.scVisibleRows !== undefined ? contentContainer.stackView.currentItem.scVisibleRows : breadcrumbView.rowCount\n",
+        ), (
+            # #434: every way into a row (a touch, the encoder, Enter, a queued push) ends in push().
+            # A rekordbox folder row, or the one that goes back up, moves the gateway's browse
+            # instead of opening a playlist.
+            "    function push(shouldAnimate = true) {\n",
+            "    function push(shouldAnimate = true) {\n"
+            "        if (isStreamingContent && root.scScope === \"rekordbox\" && currentIndex >= 0 && root.scRbxNavigate({index: currentIndex, title: String(contentContainer.stackView.currentItemTitle || \"\")})) return\n",
         )],
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml": [
             ("			property string name\n			property string path\n",

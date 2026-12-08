@@ -2439,6 +2439,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.Scope = want
+		if s.tidal != nil { // choosing the source opens it at the top, not inside a folder
+			s.tidal.resetRbxNavigation()
+		}
 	}
 	if r.Context().Err() != nil {
 		s.uiMu.Unlock()
