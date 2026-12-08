@@ -312,6 +312,8 @@ func TestCloudConfigEndpointsValidationAndLiveUI(t *testing.T) {
 	// 3. Reject invalid redirect URIs and unknown JSON fields without mutating saved config.
 	for _, bad := range []string{
 		`{"googleDriveRedirectUri":"http://deck.example/oauth/google/callback"}`,
+		`{"googleDriveRedirectUri":"HTTPS://deck.example/oauth/google/callback"}`,
+		`{"googleDriveRedirectUri":"https://deck:/oauth/google/callback"}`,
 		`{"googleDriveRedirectUri":"https://deck.example/wrong/callback"}`,
 		`{"googleDriveRedirectUri":"https://deck.example/oauth/google/callback?a=1"}`,
 		`{"googleDriveRedirectUri":"https://deck.example/oauth/google/callback#frag"}`,
@@ -414,13 +416,27 @@ func TestCloudConfigEndpointsValidationAndLiveUI(t *testing.T) {
 		t.Fatalf("expected env override in cloudAvailable, got %s", rawEnv)
 	}
 
-	// 9. Loopback /v1/enginex/cloud/config honors local-only rules.
-	reqLocal := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/v1/enginex/cloud/config", nil)
-	reqLocal.RemoteAddr = "127.0.0.1:4321"
-	wLocal := httptest.NewRecorder()
-	s.ServeHTTP(wLocal, reqLocal)
-	if wLocal.Code != http.StatusOK {
-		t.Fatalf("loopback GET /v1/enginex/cloud/config: %d %s", wLocal.Code, wLocal.Body.String())
+	// 9. /v1/enginex/cloud/config is not exposed on the unauthenticated loopback gateway
+	// (no QML caller; prevents cross-origin text/plain POST CSRF without auth/Origin checks).
+	t.Setenv("ENGINEX_ONEDRIVE_CLIENT_ID", "")
+	reqGatewayPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/enginex/cloud/config", strings.NewReader(`{"onedriveClientId":"csrf-injected"}`))
+	reqGatewayPost.RemoteAddr = "127.0.0.1:4321"
+	reqGatewayPost.Header.Set("Content-Type", "text/plain")
+	reqGatewayPost.Header.Set("Origin", "https://evil.invalid")
+	wGatewayPost := httptest.NewRecorder()
+	s.ServeHTTP(wGatewayPost, reqGatewayPost)
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("POST /v1/enginex/cloud/config must not persist cloud-config.json: err=%v", err)
+	}
+	if _, rawAfter := getDeckUI(); !strings.Contains(rawAfter, `"cloudAvailable":[]`) {
+		t.Fatalf("POST /v1/enginex/cloud/config mutated cloudAvailable: %s", rawAfter)
+	}
+	reqGatewayGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/v1/enginex/cloud/config", nil)
+	reqGatewayGet.RemoteAddr = "127.0.0.1:4321"
+	wGatewayGet := httptest.NewRecorder()
+	s.ServeHTTP(wGatewayGet, reqGatewayGet)
+	if strings.Contains(wGatewayGet.Body.String(), "onedriveConfigured") || strings.Contains(wGatewayGet.Body.String(), "googleDriveSecretSet") {
+		t.Fatalf("GET /v1/enginex/cloud/config unexpectedly exposed cloud config: %s", wGatewayGet.Body.String())
 	}
 	reqLAN := httptest.NewRequest(http.MethodGet, "http://deck/v1/enginex/cloud/config", nil)
 	reqLAN.RemoteAddr = "192.0.2.9:4321"
@@ -435,6 +451,63 @@ func TestCloudConfigEndpointsValidationAndLiveUI(t *testing.T) {
 	s.ForwardHandler().ServeHTTP(wFwd, reqFwd)
 	if wFwd.Code != http.StatusNotFound {
 		t.Fatalf("ForwardHandler /v1/enginex/cloud/config: got %d, want 404", wFwd.Code)
+	}
+}
+
+func TestCloudSourcesForRestoreDoesNotResurrectAfterConfigEvict(t *testing.T) {
+	clearCloudTestEnv(t)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"clear-onedrive", `{"clearOneDrive":true}`},
+		{"replace-client-id", `{"onedriveClientId":"od-new"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			s := New(Config{StateDir: stateDir, UIDir: t.TempDir(), AccessToken: "testing"}, nil)
+			defer s.Close()
+
+			w := cloudWebReq(s, http.MethodPost, "https://deck/api/cloud/config", `{"onedriveClientId":"od-old"}`, true)
+			if w.Code != http.StatusOK {
+				t.Fatalf("seed cloud config: %d %s", w.Code, w.Body.String())
+			}
+			const owner = `{"ClientID":"od-old","Namespace":"abcdefghijklmnopqrst","OAuth":{"access_token":"fixture","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"}}`
+			if err := os.WriteFile(filepath.Join(stateDir, "onedrive-owner.json"), []byte(owner), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate POST /api/cloud/config committing + evicting after sourcesFor
+			// restored the old *providers.Cloud outside s.mu, before it inserts.
+			ranHook := false
+			testSourcesForBeforeInsertHook = func() {
+				if ranHook {
+					return
+				}
+				ranHook = true
+				resp := cloudWebReq(s, http.MethodPost, "https://deck/api/cloud/config", tc.body, true)
+				if resp.Code != http.StatusOK {
+					t.Errorf("concurrent cloud config update: %d %s", resp.Code, resp.Body.String())
+				}
+			}
+			t.Cleanup(func() { testSourcesForBeforeInsertHook = nil })
+
+			got := s.tidal.sourcesFor(providers.OneDrive)
+			if !ranHook {
+				t.Fatal("expected restore hook to run")
+			}
+			if len(got) != 0 {
+				t.Fatalf("stale OneDrive session resurrected during %s: %+v", tc.name, got)
+			}
+			s.mu.Lock()
+			for _, v := range s.sessions {
+				if v.Provider == providers.OneDrive {
+					s.mu.Unlock()
+					t.Fatalf("stale OneDrive session found in s.sessions after %s", tc.name)
+				}
+			}
+			s.mu.Unlock()
+		})
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -50,14 +51,24 @@ func ValidCloudField(s string) bool {
 	return len(s) <= maxCloudConfigFieldLen && !strings.ContainsAny(s, "\r\n\x00")
 }
 
-// ValidGoogleDriveRedirectURI enforces an exact registered HTTPS callback URL
-// ending in /oauth/google/callback with no credentials, query, or fragment.
+// ValidGoogleDriveRedirectURI enforces an exact registered lowercase https://
+// callback URL ending in /oauth/google/callback with no credentials, bare port
+// colon, invalid port, query, or fragment.
 func ValidGoogleDriveRedirectURI(raw string) bool {
-	if raw == "" || len(raw) > maxCloudConfigFieldLen || strings.ContainsAny(raw, " \t\r\n\x00#") {
+	if raw == "" || len(raw) > maxCloudConfigFieldLen || !strings.HasPrefix(raw, "https://") || strings.ContainsAny(raw, " \t\r\n\x00#") {
 		return false
 	}
 	u, e := url.Parse(raw)
-	return e == nil && u.Scheme == "https" && u.User == nil && u.Opaque == "" && u.Hostname() != "" && u.Fragment == "" && !u.ForceQuery && u.RawQuery == "" && u.EscapedPath() == "/oauth/google/callback"
+	if e != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.Fragment != "" || u.ForceQuery || u.RawQuery != "" || u.EscapedPath() != "/oauth/google/callback" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadCloudAppConfig reads persisted cloud OAuth configuration from path. A
@@ -100,19 +111,30 @@ func SaveCloudAppConfig(path string, cfg CloudAppConfig) error {
 
 // ResolvedCloudAppConfig resolves effective settings with runtime environment
 // variables taking precedence over persisted cloud-config.json values.
+// Google Drive's (ClientID, ClientSecret, RedirectURI) tuple is resolved
+// atomically: if any ENGINEX_GOOGLEDRIVE_* env var is set, all three Google
+// fields come from env so an env client ID can never pair with a persisted
+// secret or redirect URI from a different application.
 func ResolvedCloudAppConfig(persisted CloudAppConfig) CloudAppConfig {
-	pick := func(envKey, fallback string) string {
-		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-			return v
-		}
-		return strings.TrimSpace(fallback)
+	out := CloudAppConfig{
+		OneDriveClientID: strings.TrimSpace(persisted.OneDriveClientID),
 	}
-	return CloudAppConfig{
-		OneDriveClientID:        pick("ENGINEX_ONEDRIVE_CLIENT_ID", persisted.OneDriveClientID),
-		GoogleDriveClientID:     pick("ENGINEX_GOOGLEDRIVE_CLIENT_ID", persisted.GoogleDriveClientID),
-		GoogleDriveClientSecret: pick("ENGINEX_GOOGLEDRIVE_CLIENT_SECRET", persisted.GoogleDriveClientSecret),
-		GoogleDriveRedirectURI:  pick("ENGINEX_GOOGLEDRIVE_REDIRECT_URI", persisted.GoogleDriveRedirectURI),
+	if envOD := strings.TrimSpace(os.Getenv("ENGINEX_ONEDRIVE_CLIENT_ID")); envOD != "" {
+		out.OneDriveClientID = envOD
 	}
+	envGID := strings.TrimSpace(os.Getenv("ENGINEX_GOOGLEDRIVE_CLIENT_ID"))
+	envGSecret := strings.TrimSpace(os.Getenv("ENGINEX_GOOGLEDRIVE_CLIENT_SECRET"))
+	envGRedirect := strings.TrimSpace(os.Getenv("ENGINEX_GOOGLEDRIVE_REDIRECT_URI"))
+	if envGID != "" || envGSecret != "" || envGRedirect != "" {
+		out.GoogleDriveClientID = envGID
+		out.GoogleDriveClientSecret = envGSecret
+		out.GoogleDriveRedirectURI = envGRedirect
+	} else {
+		out.GoogleDriveClientID = strings.TrimSpace(persisted.GoogleDriveClientID)
+		out.GoogleDriveClientSecret = strings.TrimSpace(persisted.GoogleDriveClientSecret)
+		out.GoogleDriveRedirectURI = strings.TrimSpace(persisted.GoogleDriveRedirectURI)
+	}
+	return out
 }
 
 func loadDefaultCloudAppConfig() CloudAppConfig {

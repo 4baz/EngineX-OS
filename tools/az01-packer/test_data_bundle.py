@@ -1248,6 +1248,7 @@ exec REAL "$@"
         ss_text = (units / 'enginex-stream-sync.service').read_text()
         self.assertIn('Environment=GOMEMLIMIT=48MiB', ss_text)
         self.assertIn('Environment=GOGC=50', ss_text)
+        self.assertIn('EnvironmentFile=-/data/enginex/cloud.env', ss_text)
         self.assertNotIn('enginex-deemixd.service', ss_text)
         self.assertNotIn('ExecStart=old', ss_text)
         self.assertEqual([p.name for p in (units / 'engine.service.d').iterdir()], ['99-enginex.conf'])

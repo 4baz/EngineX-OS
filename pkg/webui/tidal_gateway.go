@@ -608,8 +608,6 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/relocate", s.relocate)
 	g.mux.HandleFunc("GET /v1/enginex/bpm", s.bpmConfigGet)
 	g.mux.HandleFunc("POST /v1/enginex/bpm", s.bpmConfigPost)
-	g.mux.HandleFunc("GET /v1/enginex/cloud/config", s.cloudConfigGet)
-	g.mux.HandleFunc("POST /v1/enginex/cloud/config", s.cloudConfigPost)
 	g.mux.HandleFunc("GET /v1/enginex/art", g.art)
 	g.mux.HandleFunc("GET /v1/enginex/art/gen", g.artGenGet)
 	g.mux.HandleFunc("GET /v1/enginex/hotcues", s.handleHotCues)
@@ -1092,6 +1090,10 @@ func (g *tidalGateway) sources() []*Session {
 	return g.sourcesFor("")
 }
 
+// Tests may run a concurrent cloud-config mutation between provider restoration
+// (outside s.mu) and session insertion (under s.mu).
+var testSourcesForBeforeInsertHook func()
+
 // A search only needs the selected service. Do not restore unrelated accounts
 // (or their credentials) on its critical path.
 func (g *tidalGateway) sourcesFor(scope string) []*Session {
@@ -1100,6 +1102,7 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 	// outside s.mu; only the session map is touched under the lock.
 	s.prune()
 	s.mu.Lock()
+	cloudGen := s.cloudCfgGen
 	var restore []string
 	var pendingAM []*Session
 	for _, name := range loginServices {
@@ -1115,7 +1118,7 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 				}
 			}
 		}
-		if !(owned || s.ownerDeleted[name]) {
+		if !(owned || s.ownerDeleted[name] || s.cloudOwnerClosing[name]) {
 			restore = append(restore, name)
 		}
 	}
@@ -1151,10 +1154,16 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 			}
 		}
 	}
+	if testSourcesForBeforeInsertHook != nil {
+		testSourcesForBeforeInsertHook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, f := range found {
-		owned := s.ownerDeleted[f.name]
+		if isCloud(f.name) && s.cloudCfgGen != cloudGen {
+			continue
+		}
+		owned := s.ownerDeleted[f.name] || s.cloudOwnerClosing[f.name]
 		for _, v := range s.sessions {
 			owned = owned || (!v.Guest && v.Provider == f.name)
 		}

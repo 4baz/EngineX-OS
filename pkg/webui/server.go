@@ -233,6 +233,7 @@ type Server struct {
 
 	// Owner logins ended in the console; the deck must not restore them.
 	cloudCfgMu          sync.Mutex      // leaf lock: serializes cloud-config.json read/modify/write only
+	cloudCfgGen         uint64          // protected by mu; incremented on cloud config eviction to block stale restores
 	cloudExtras         atomic.Uint32   // immutable per-search enabled, unselected owner drives
 	cloudOwnerClosing   map[string]bool // protected by mu; disk credential is being deleted
 	spotifyOwnerClosing bool

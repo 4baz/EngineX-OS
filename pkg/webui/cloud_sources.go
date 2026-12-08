@@ -204,6 +204,7 @@ func (s *Server) cloudConfigPost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) evictCloudSessions(oneDrive, googleDrive bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cloudCfgGen++
 	drop := func(kind string) {
 		for id, v := range s.sessions {
 			if v.Provider == kind {

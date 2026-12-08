@@ -144,7 +144,13 @@ func TestValidGoogleDriveRedirectURIMatrix(t *testing.T) {
 	invalid := []string{
 		"",
 		"http://deck.example.com/oauth/google/callback",
+		"HTTPS://deck.example.com/oauth/google/callback",
+		"Https://deck.example.com/oauth/google/callback",
 		"ftp://deck.example.com/oauth/google/callback",
+		"https://deck:/oauth/google/callback",
+		"https://[::1]:/oauth/google/callback",
+		"https://deck:0/oauth/google/callback",
+		"https://deck:65536/oauth/google/callback",
 		"https://deck.example.com/oauth/callback",
 		"https://deck.example.com/oauth/google/callback/",
 		"https://deck.example.com/oauth/google/callback?foo=bar",
@@ -162,4 +168,68 @@ func TestValidGoogleDriveRedirectURIMatrix(t *testing.T) {
 			t.Errorf("expected invalid redirect URI to be rejected: %q", u)
 		}
 	}
+}
+
+func TestCloudConfigGoogleEnvDoesNotMixPersistedSecret(t *testing.T) {
+	persisted := CloudAppConfig{
+		OneDriveClientID:        "persisted-od",
+		GoogleDriveClientID:     "persisted-gd-id",
+		GoogleDriveClientSecret: "persisted-gd-secret",
+		GoogleDriveRedirectURI:  "https://persisted.example/oauth/google/callback",
+	}
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("ENGINEX_ONEDRIVE_CLIENT_ID", "")
+		t.Setenv("ENGINEX_GOOGLEDRIVE_CLIENT_ID", "")
+		t.Setenv("ENGINEX_GOOGLEDRIVE_CLIENT_SECRET", "")
+		t.Setenv("ENGINEX_GOOGLEDRIVE_REDIRECT_URI", "")
+	}
+
+	t.Run("env-client-id-never-pairs-with-persisted-secret", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("ENGINEX_GOOGLEDRIVE_CLIENT_ID", "env-other-id")
+		got := ResolvedCloudAppConfig(persisted)
+		if got.GoogleDriveClientID != "env-other-id" || got.GoogleDriveClientSecret != "" || got.GoogleDriveRedirectURI != "" {
+			t.Fatalf("hybrid Google config leaked persisted secret/redirect: %+v", got)
+		}
+		if CloudConfiguredWith(GoogleDrive, persisted) {
+			t.Fatal("partial Google env must fail closed instead of pairing with persisted secret")
+		}
+		if got.OneDriveClientID != "persisted-od" || !CloudConfiguredWith(OneDrive, persisted) {
+			t.Fatalf("OneDrive persisted config should remain unaffected: %+v", got)
+		}
+	})
+
+	t.Run("env-secret-never-pairs-with-persisted-client", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("ENGINEX_GOOGLEDRIVE_CLIENT_SECRET", "env-secret")
+		got := ResolvedCloudAppConfig(persisted)
+		if got.GoogleDriveClientID != "" || got.GoogleDriveClientSecret != "env-secret" || got.GoogleDriveRedirectURI != "" {
+			t.Fatalf("hybrid Google config leaked persisted client/redirect: %+v", got)
+		}
+		if CloudConfiguredWith(GoogleDrive, persisted) {
+			t.Fatal("partial Google secret env must fail closed")
+		}
+	})
+
+	t.Run("env-redirect-never-hijacks-persisted-client", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("ENGINEX_GOOGLEDRIVE_REDIRECT_URI", "https://env.example/oauth/google/callback")
+		got := ResolvedCloudAppConfig(persisted)
+		if got.GoogleDriveClientID != "" || got.GoogleDriveClientSecret != "" || got.GoogleDriveRedirectURI != "https://env.example/oauth/google/callback" {
+			t.Fatalf("hybrid Google config leaked persisted client/secret: %+v", got)
+		}
+		if CloudConfiguredWith(GoogleDrive, persisted) {
+			t.Fatal("partial Google redirect env must fail closed")
+		}
+	})
+
+	t.Run("onedrive-env-keeps-persisted-google", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("ENGINEX_ONEDRIVE_CLIENT_ID", "env-od")
+		got := ResolvedCloudAppConfig(persisted)
+		if got.OneDriveClientID != "env-od" || !CloudConfiguredWith(GoogleDrive, persisted) || got.GoogleDriveClientSecret != "persisted-gd-secret" {
+			t.Fatalf("OneDrive env unexpectedly altered Google persisted config: %+v", got)
+		}
+	})
 }
