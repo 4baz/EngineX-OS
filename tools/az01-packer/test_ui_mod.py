@@ -7702,7 +7702,7 @@ class MotorizedPlatterRoleTest(unittest.TestCase):
     REL = "ControlSurfaceModules/ControlSurfaceModules/Motorized.qml"
     # engine-ui-guard's scDecks per 4-deck role (tests/test_rootfs_overlay.sh checks the guard), with the decks LAYER walks through.
     ROLES = {"13": ([1, 3], [1, 3, 1]), "24": ([2, 4], [2, 4, 2]), "12": ([1, 2], [1, 2, 1]), "34": ([3, 4], [3, 4, 3]),
-             "1": ([1, 3], [1]), "2": ([2, 4], [2])}
+             "1": ([1, 3], [1]), "2": ([2, 4], [2]), "3": ([3, 1], [3]), "4": ([4, 2], [4])}
 
     def patched(self):
         qrc = LAB / "5.4.0/qrc"

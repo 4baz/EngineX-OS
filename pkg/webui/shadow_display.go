@@ -971,9 +971,13 @@ func (s *Server) peerNetDisplayGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "track not found", http.StatusNotFound)
 		return
 	}
+	expectedKey := fmt.Sprintf("net-%x", fnvSum(np))
 	key := r.URL.Query().Get("key")
 	if key == "" {
-		key = fmt.Sprintf("net-%x", fnvSum(np))
+		key = expectedKey
+	} else if key != expectedKey {
+		http.Error(w, "invalid display key", http.StatusBadRequest)
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
 	defer cancel()

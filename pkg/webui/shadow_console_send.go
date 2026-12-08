@@ -287,11 +287,11 @@ func (sh *shadowState) takeConsole(ip string, decks []deckState, now time.Time) 
 		if preferred := sh.rememberPeerLinkLocked(link, ip, now); preferred != "" {
 			ip = preferred
 		}
-		if len(sh.consoleDecks) > 0 && strings.HasPrefix(ip, "169.254.") && !strings.HasPrefix(sh.consoleIP, "169.254.") {
+		if len(sh.consoleDecks) > 0 && ip != sh.consoleIP {
 			sh.consoleIP = ip
-			for deck, p := range sh.consoleDecks {
+			for n, p := range sh.consoleDecks {
 				p.ip = ip
-				sh.consoleDecks[deck] = p
+				sh.consoleDecks[n] = p
 			}
 		}
 	}
@@ -312,8 +312,12 @@ func (sh *shadowState) takeConsole(ip string, decks []deckState, now time.Time) 
 		if link != "" {
 			sh.consoleLink = link
 		}
-		if sh.consoleIP == "" || !strings.HasPrefix(sh.consoleIP, "169.254.") || strings.HasPrefix(ip, "169.254.") {
+		if ip != sh.consoleIP {
 			sh.consoleIP = ip
+			for n, p := range sh.consoleDecks {
+				p.ip = ip
+				sh.consoleDecks[n] = p
+			}
 		}
 		if seq != 0 {
 			sh.consoleSeq = seq

@@ -782,7 +782,7 @@ func resolveNetPathFile(np, dataRoot, mediaRoot string, engineCache bool) string
 // stableTrackKey removes the per-load session suffix from a source file key.
 func stableTrackKey(key string) string {
 	base, seq, ok := strings.Cut(key, "-")
-	if ok && base != "local" && len(seq) >= 8 {
+	if ok && base != "local" && base != "net" && len(seq) >= 8 {
 		return base
 	}
 	return key
@@ -1942,8 +1942,8 @@ func (sh *shadowState) peerLate(id string, sent int64, now time.Time) float64 {
 	return off - c.off
 }
 
-// takePeer stores a peer's decks unless an update with a newer Seq came first,
-// and wakes the long polls. Called with sh.mu held.
+// rememberPeerLinkLocked records a peer's Link UUID -> IP mapping while
+// preferring wired 169.254.* link-local addresses until expiry. Called with sh.mu held.
 func (sh *shadowState) rememberPeerLinkLocked(id, ip string, now time.Time) string {
 	id = normalizeLinkUUID(id)
 	if len(id) < 8 || ip == "" {
@@ -1962,6 +1962,19 @@ func (sh *shadowState) rememberPeerLinkLocked(id, ip string, now time.Time) stri
 	return sh.peerLinks[id].ip
 }
 
+func samePeerLink(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	na, nb := normalizeLinkUUID(a), normalizeLinkUUID(b)
+	return len(na) >= 8 && na == nb
+}
+
+// takePeer stores a peer's decks unless an update with a newer Seq came first,
+// and wakes the long polls. Called with sh.mu held.
 func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 	var seq int64
 	for _, d := range decks {
@@ -2001,7 +2014,7 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 	sh.peerSeq[id] = seq
 	changed := false
 	for slot, v := range sh.peerDecks {
-		if (v.ip == ip || v.Link != "" && v.Link == id) && !slices.ContainsFunc(decks, func(d deckState) bool { return d.Deck == v.Deck }) {
+		if (v.ip == ip || samePeerLink(v.Link, id)) && !slices.ContainsFunc(decks, func(d deckState) bool { return d.Deck == v.Deck }) {
 			delete(sh.peerDecks, slot) // the peer ejected it, or restarted empty
 			changed = true
 		}
@@ -2014,15 +2027,15 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		}
 		slot := d.Deck
 		for s, v := range sh.peerDecks {
-			if (v.ip == ip || v.Link != "" && v.Link == id) && v.Deck == d.Deck {
+			if (v.ip == ip || samePeerLink(v.Link, id)) && v.Deck == d.Deck {
 				slot = s
 				break
 			}
 		}
-		if cur, ok := sh.peerDecks[slot]; ok && !(cur.Deck == d.Deck && (cur.ip == ip || cur.Link != "" && cur.Link == id)) {
+		if cur, ok := sh.peerDecks[slot]; ok && !(cur.Deck == d.Deck && (cur.ip == ip || samePeerLink(cur.Link, id))) {
 			slot = 0
 			for s := 1; s <= 4; s++ {
-				if c, taken := sh.peerDecks[s]; !taken || c.Deck == d.Deck && (c.ip == ip || c.Link != "" && c.Link == id) {
+				if c, taken := sh.peerDecks[s]; !taken || c.Deck == d.Deck && (c.ip == ip || samePeerLink(c.Link, id)) {
 					slot = s
 					break
 				}
@@ -2044,7 +2057,7 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		d.Sent, d.Rate, d.PhaseAgeMS = 0, 0, 0
 		p := peerDeck{deckState: d, ip: ip, at: now, anchorPos: d.PositionMS, anchorAt: now, phaseAt: phaseAt}
 		old, ok := sh.peerDecks[slot]
-		if ok = ok && (old.ip == ip || old.Link != "" && old.Link == d.Link); ok {
+		if ok = ok && (old.ip == ip || samePeerLink(old.Link, d.Link)); ok {
 			p.skew = old.skew
 		}
 		// A heartbeat must not restart the stability window. A new load,

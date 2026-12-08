@@ -24,6 +24,13 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
+func isolateFourDeckRolePath(t *testing.T) {
+	t.Helper()
+	old := fourDeckRolePath
+	fourDeckRolePath = filepath.Join(t.TempDir(), "four_deck_role")
+	t.Cleanup(func() { fourDeckRolePath = old })
+}
+
 // Both player senders post BOTH role slots, even when neither has a song.
 // Exercise their on-wire replies to real console asks independently of HTTP timing.
 func TestConsole433ThreeUnits(t *testing.T) {
@@ -31,6 +38,7 @@ func TestConsole433ThreeUnits(t *testing.T) {
 	csPost(t, c, 1)
 	left := clNewUnit(t, "jp07", "192.0.2.13")
 	right := clNewUnit(t, "jp07", "192.0.2.24")
+	isolateFourDeckRolePath(t)
 	settings := func(u *clUnit, row bool, mode string) {
 		t.Helper()
 		flag := 0
@@ -206,6 +214,7 @@ func TestConsole433OccupiedSibling(t *testing.T) {
 // the peer version unchanged: the old idle client's next request needs the body.
 func TestConsole433PausedConsoleIsNotIdle(t *testing.T) {
 	u := clNewUnit(t, "jp07", "192.0.2.13")
+	isolateFourDeckRolePath(t)
 	if err := os.WriteFile(fourDeckRolePath, []byte("13"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -291,6 +300,7 @@ func TestConsole433Roles3And4AllFourDecksLoaded(t *testing.T) {
 	csPost(t, c, 1, 2)
 	left := clNewUnit(t, "jp07", "192.0.2.33")
 	right := clNewUnit(t, "jp07", "192.0.2.44")
+	isolateFourDeckRolePath(t)
 	setMode := func(u *clUnit, role, mode string) {
 		t.Helper()
 		conf := fmt.Sprintf("four_deck_waveform=1\nfour_deck_role=%s\nconsole_decks=1\nshadow_mode=%s\n", role, mode)
@@ -450,6 +460,7 @@ func TestConsole433ThirdHostNetDisplayAndZeroDeckDiscovery(t *testing.T) {
 	left.s.shadow.takePeer("192.0.2.44", []deckState{rightDeck}, time.Now())
 	left.s.shadow.mu.Unlock()
 
+	isolateFourDeckRolePath(t)
 	if err := os.WriteFile(fourDeckRolePath, []byte("3"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -576,6 +587,31 @@ func TestConsole433PeerNetDisplayAuthorization(t *testing.T) {
 	var asset shadowDisplayAsset
 	if err := json.Unmarshal(w.Body.Bytes(), &asset); err != nil || asset.Version != 1 {
 		t.Fatalf("bad display asset json: %v %+v", err, asset)
+	}
+
+	// 6. Mismatched client key -> 400 Bad Request, must not poison/thrash source cache.
+	expectedKey := fmt.Sprintf("net-%x", fnvSum(netPath))
+	for _, badKey := range []string{"attacker-poison-key", "net-0000000000000000", expectedKey + "-extra"} {
+		bw := httptest.NewRecorder()
+		breq := httptest.NewRequest("GET", "/peer/net/display?path="+url.QueryEscape(netPath)+"&key="+url.QueryEscape(badKey), nil)
+		s.peerNetDisplayGet(bw, breq)
+		if bw.Code != http.StatusBadRequest {
+			t.Fatalf("bad key %q: got %d, want 400", badKey, bw.Code)
+		}
+		s.shadow.sourceDisplay.mu.Lock()
+		_, poisoned := s.shadow.sourceDisplay.entries[badKey]
+		_, poisonedStable := s.shadow.sourceDisplay.entries[stableTrackKey(badKey)]
+		s.shadow.sourceDisplay.mu.Unlock()
+		if poisoned || poisonedStable {
+			t.Fatalf("bad key %q poisoned source cache", badKey)
+		}
+	}
+	// Matching canonical key succeeds with 200 OK.
+	gw := httptest.NewRecorder()
+	greq := httptest.NewRequest("GET", "/peer/net/display?path="+url.QueryEscape(netPath)+"&key="+url.QueryEscape(expectedKey), nil)
+	s.peerNetDisplayGet(gw, greq)
+	if gw.Code != http.StatusOK {
+		t.Fatalf("canonical key %q: got %d, want 200", expectedKey, gw.Code)
 	}
 }
 
@@ -744,4 +780,186 @@ func TestConsole433PendingDetailReuseAndSourceCompletionWake(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("shadowSourceWorker did not clear pending display retry and bump shadow version")
+}
+
+func TestConsole433TakeConsoleWiredToWiFiFailoverAndClockReset(t *testing.T) {
+	sh := newShadowState()
+	t0 := time.Now()
+	const uuidA = "aaaaaaaa-1111-2222-3333-444444444444"
+	const wiredIP = "169.254.10.20"
+	const wifiIP = "192.168.1.50"
+
+	// 1. Answers arrive over wired 169.254.* first.
+	sh.takeConsole(wiredIP, []deckState{
+		{Deck: 1, Model: "PRIME4", Link: uuidA, Seq: int64(100 * time.Second), Title: "Wired1"},
+		{Deck: 2, Model: "PRIME4", Link: uuidA, Seq: int64(100 * time.Second), Title: "Wired2"},
+	}, t0)
+	if sh.consoleIP != wiredIP || sh.consoleDecks[1].ip != wiredIP || sh.consoleDecks[2].ip != wiredIP {
+		t.Fatalf("initial wired state mismatch: ip=%q d1=%q d2=%q", sh.consoleIP, sh.consoleDecks[1].ip, sh.consoleDecks[2].ip)
+	}
+
+	// 2. While within shadowPeerSeenTimeout, Wi-Fi updates keep consoleAt fresh while keeping wired IP preferred.
+	mid := t0.Add(2 * time.Second)
+	sh.takeConsole(wifiIP, []deckState{
+		{Deck: 1, Model: "PRIME4", Link: uuidA, Seq: int64(102 * time.Second), Title: "WiFiEarly1"},
+		{Deck: 2, Model: "PRIME4", Link: uuidA, Seq: int64(102 * time.Second), Title: "WiFiEarly2"},
+	}, mid)
+	if sh.consoleIP != wiredIP || sh.consoleDecks[1].ip != wiredIP || sh.consoleDecks[2].ip != wiredIP {
+		t.Fatalf("premature failover before peerLink expiry: ip=%q d1=%q d2=%q", sh.consoleIP, sh.consoleDecks[1].ip, sh.consoleDecks[2].ip)
+	}
+	mid2 := t0.Add(4 * time.Second)
+	sh.takeConsole(wifiIP, []deckState{
+		{Deck: 1, Model: "PRIME4", Link: uuidA, Seq: int64(104 * time.Second), Title: "WiFiMid1"},
+		{Deck: 2, Model: "PRIME4", Link: uuidA, Seq: int64(104 * time.Second), Title: "WiFiMid2"},
+	}, mid2)
+	if sh.consoleIP != wiredIP {
+		t.Fatalf("premature failover at 4s: ip=%q", sh.consoleIP)
+	}
+
+	// 3. Past shadowPeerSeenTimeout with only Wi-Fi arriving (and consoleAt never stale),
+	// consoleIP and every consoleDecks[n].ip must fail over cleanly to Wi-Fi.
+	afterExpiry := t0.Add(shadowPeerSeenTimeout + 500*time.Millisecond)
+	sh.takeConsole(wifiIP, []deckState{
+		{Deck: 1, Model: "PRIME4", Link: uuidA, Seq: int64(106 * time.Second), Title: "WiFiFailover1"},
+		{Deck: 2, Model: "PRIME4", Link: uuidA, Seq: int64(106 * time.Second), Title: "WiFiFailover2"},
+	}, afterExpiry)
+	if sh.consoleIP != wifiIP || sh.consoleDecks[1].ip != wifiIP || sh.consoleDecks[2].ip != wifiIP || sh.peerLinks[uuidA].ip != wifiIP {
+		t.Fatalf("wired->wifi failover stayed pinned: ip=%q d1=%q d2=%q peerLink=%+v",
+			sh.consoleIP, sh.consoleDecks[1].ip, sh.consoleDecks[2].ip, sh.peerLinks[uuidA])
+	}
+	if sh.consoleDecks[1].Title != "WiFiFailover1" {
+		t.Fatalf("failover did not apply deck state: %+v", sh.consoleDecks[1])
+	}
+
+	// 4. Stale Seq within 10s behind consoleSeq (with no silence gap) is ignored.
+	sh.takeConsole(wifiIP, []deckState{
+		{Deck: 1, Model: "PRIME4", Link: uuidA, Seq: int64(100 * time.Second), Title: "Stale"},
+	}, afterExpiry.Add(500*time.Millisecond))
+	if sh.consoleDecks[1].Title != "WiFiFailover1" || sh.consoleSeq != int64(106*time.Second) {
+		t.Fatalf("stale seq within 10s should be ignored: title=%q seq=%d", sh.consoleDecks[1].Title, sh.consoleSeq)
+	}
+
+	// 5. NTP clock step-back > 10s (within 2s of last packet) resets ordering and accepts the update.
+	stepBackSeq := int64(50 * time.Second)
+	sh.takeConsole(wifiIP, []deckState{
+		{Deck: 1, Model: "PRIME4", Link: uuidA, Seq: stepBackSeq, Title: "ClockStepBack"},
+	}, afterExpiry.Add(time.Second))
+	if sh.consoleDecks[1].Title != "ClockStepBack" || sh.consoleSeq != stepBackSeq {
+		t.Fatalf("clock step-back (>10s) was not accepted: title=%q seq=%d", sh.consoleDecks[1].Title, sh.consoleSeq)
+	}
+
+	// 6. Silence > 2s resets consoleSeq so a restarted peer with lower Seq is accepted.
+	afterSilence := afterExpiry.Add(4 * time.Second)
+	sh.takeConsole(wifiIP, []deckState{
+		{Deck: 1, Model: "PRIME4", Link: uuidA, Seq: int64(45 * time.Second), Title: "AfterSilence"},
+	}, afterSilence)
+	if sh.consoleDecks[1].Title != "AfterSilence" || sh.consoleSeq != int64(45*time.Second) {
+		t.Fatalf("post-silence lower seq was not accepted: title=%q seq=%d", sh.consoleDecks[1].Title, sh.consoleSeq)
+	}
+}
+
+func TestStableTrackKeyPreservesNetAndLocal(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"net-90ff8acd084ecf4b", "net-90ff8acd084ecf4b"},
+		{"local-90ff8acd084ecf4b", "local-90ff8acd084ecf4b"},
+		{"abcdef1234567890-12345678", "abcdef1234567890"},
+		{"short-1234", "short-1234"},
+	} {
+		if got := stableTrackKey(tc.in); got != tc.want {
+			t.Errorf("stableTrackKey(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestConsole433ThirdHostNetSourceWorkerCompletesDetail(t *testing.T) {
+	mediaRoot, vol, wavPath := makeTestLibraryWav(t, "netdetail.wav")
+	const ownUUID = "44444444-5555-6666-7777-888888888888"
+	netPath := fmt.Sprintf("net://%s/%s/Contents/netdetail.wav", ownUUID, vol)
+	key := fmt.Sprintf("net-%x", fnvSum(netPath))
+
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir(), LinkUUID: ownUUID}, nil)
+	defer s.Close()
+	s.shadow.mediaRoot = mediaRoot
+	s.shadow.dataRoot = t.TempDir()
+
+	// Register active third-host peer deck playing netPath.
+	s.shadow.mu.Lock()
+	s.shadow.peerDecks[4] = peerDeck{deckState: deckState{Deck: 4, Net: netPath}, at: time.Now()}
+	s.shadow.mu.Unlock()
+
+	if !s.shadowSourceLoaded(key) {
+		t.Fatalf("shadowSourceLoaded(%q) = false, want true", key)
+	}
+
+	a, err := s.sourceDisplayAsset(context.Background(), wavPath, key, true)
+	if err != nil {
+		t.Fatalf("sourceDisplayAsset(%q) error: %v", key, err)
+	}
+	if !a.DetailPending {
+		t.Fatalf("expected initial DetailPending=true, got %+v", a)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, err := s.sourceDisplayAsset(context.Background(), wavPath, key, true)
+		if err != nil {
+			t.Fatalf("sourceDisplayAsset poll error: %v", err)
+		}
+		if cur.Detail && cur.Waveform != nil && !cur.DetailPending {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("third-host net- source worker never produced Detail=true for key %q (stayed DetailPending or cancelled)", key)
+}
+
+func TestConsole433TakePeerBracedUUIDAcrossIPFlip(t *testing.T) {
+	sh := newShadowState()
+	t0 := time.Now()
+	const rawUUID = "aabbccdd-1122-3344-5566-778899001122"
+	const bracedUUID = "{AABBCCDD-1122-3344-5566-778899001122}"
+	const wifiIP = "192.168.1.44"
+	const wiredIP = "169.254.10.44"
+
+	// 1. Peer arrives over Wi-Fi with braced uppercase UUID on deck 4.
+	sh.takePeer(wifiIP, []deckState{{Deck: 4, Link: bracedUUID, Seq: 100, Title: "TrackWiFi"}}, t0)
+	if len(sh.peerDecks) != 1 {
+		t.Fatalf("initial peerDecks len = %d, want 1", len(sh.peerDecks))
+	}
+	var slot4 int
+	for s, v := range sh.peerDecks {
+		if v.Deck == 4 {
+			slot4 = s
+			v.skew = 12.5
+			sh.peerDecks[s] = v
+		}
+	}
+	if slot4 == 0 {
+		t.Fatal("missing deck 4 after initial takePeer")
+	}
+
+	// 2. Same peer flips to wired IP with braced UUID: must match existing slot, preserve skew, no duplicate slot.
+	sh.takePeer(wiredIP, []deckState{{Deck: 4, Link: bracedUUID, Seq: 200, Title: "TrackWired"}}, t0.Add(100*time.Millisecond))
+	if len(sh.peerDecks) != 1 {
+		t.Fatalf("wired flip created duplicate slots: %+v", sh.peerDecks)
+	}
+	got := sh.peerDecks[slot4]
+	if got.ip != wiredIP || got.Title != "TrackWired" || got.skew != 12.5 {
+		t.Fatalf("wired flip mismatch: %+v", got)
+	}
+
+	// 3. After wired link expires, peer flips back to Wi-Fi and switches from deck 4 to deck 3:
+	// old deck 4 slot must be removed (matched by normalized UUID even though IP changed back to Wi-Fi).
+	t1 := t0.Add(shadowPeerSeenTimeout + time.Second)
+	sh.takePeer(wifiIP, []deckState{{Deck: 3, Link: rawUUID, Seq: 300, Title: "Deck3Only"}}, t1)
+	if len(sh.peerDecks) != 1 {
+		t.Fatalf("IP flip back to Wi-Fi orphaned old deck 4 slot: %+v", sh.peerDecks)
+	}
+	for _, v := range sh.peerDecks {
+		if v.Deck != 3 || v.ip != wifiIP || v.Title != "Deck3Only" {
+			t.Fatalf("unexpected peerDeck after flip+deck change: %+v", v)
+		}
+	}
 }

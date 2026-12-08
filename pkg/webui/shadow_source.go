@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -121,6 +122,7 @@ func (s *Server) shadowSourceLoaded(key string) bool {
 	default:
 	}
 	stable := stableTrackKey(key)
+	isNet := strings.HasPrefix(stable, "net-")
 	now := time.Now()
 	s.shadow.mu.Lock()
 	defer s.shadow.mu.Unlock()
@@ -129,24 +131,28 @@ func (s *Server) shadowSourceLoaded(key string) bool {
 		if (d.Key == key || stableTrackKey(d.Key) == stable) && d.Path != "" {
 			return true
 		}
-		if d.Net != "" && fmt.Sprintf("net-%x", fnvSum(d.Net)) == stable {
-			return true
-		}
-		if d.rawNet != "" && fmt.Sprintf("net-%x", fnvSum(d.rawNet)) == stable {
-			return true
+		if isNet {
+			if d.Net != "" && fmt.Sprintf("net-%x", fnvSum(d.Net)) == stable {
+				return true
+			}
+			if d.rawNet != "" && fmt.Sprintf("net-%x", fnvSum(d.rawNet)) == stable {
+				return true
+			}
 		}
 	}
 	for _, p := range s.shadow.peerDecks { // a peer's track on our own drive
 		if c := s.shadow.peerLocal[p.Net]; p.Key == "" && c.file != "" && (c.key == key || stableTrackKey(c.key) == stable) {
 			return true
 		}
-		if !p.Stale && now.Sub(p.at) < netDisplayActiveWindow && p.Net != "" && fmt.Sprintf("net-%x", fnvSum(p.Net)) == stable {
+		if isNet && !p.Stale && now.Sub(p.at) < netDisplayActiveWindow && p.Net != "" && fmt.Sprintf("net-%x", fnvSum(p.Net)) == stable {
 			return true
 		}
 	}
-	for _, p := range s.shadow.consoleDecks {
-		if !p.Stale && now.Sub(p.at) < netDisplayActiveWindow && p.Net != "" && fmt.Sprintf("net-%x", fnvSum(p.Net)) == stable {
-			return true
+	if isNet {
+		for _, p := range s.shadow.consoleDecks {
+			if !p.Stale && now.Sub(p.at) < netDisplayActiveWindow && p.Net != "" && fmt.Sprintf("net-%x", fnvSum(p.Net)) == stable {
+				return true
+			}
 		}
 	}
 	return false
