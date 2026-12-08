@@ -20864,6 +20864,7 @@ class Issue290FilesFolderAnalyzeTest(unittest.TestCase):
         # Execute the real QML JS helper functions in Node to verify POST/poll/terminal/error/path guards.
         ui = bp.FILES_ANALYZE_UI
         self.assertIn('running: visible && scAnalyzeBusy && scAnalyzeJobId !== ""', ui)
+        self.assertIn('if (!visible && scAnalyzeJobId !== "") scAnalyzeCancelReq()', ui)
         self.assertNotIn("scAnalyzePollTimer.start()", ui)
         self.assertNotIn("scAnalyzePollTimer.stop()", ui)
         fn_norm = re.search(r'function scAnalyzeNorm\(p\)\s*\{[^}]+\}', ui).group(0)
@@ -20873,6 +20874,7 @@ class Issue290FilesFolderAnalyzeTest(unittest.TestCase):
         fn_cancel = re.search(r'function scAnalyzeCancelReq\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_start = re.search(r'function scStartAnalyze\(targetPath\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_poll = re.search(r'function scPollAnalyze\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        on_vis_body = re.search(r'onVisibleChanged:\s*\{(.*?)\n    \}', ui, re.S).group(1)
         script = f"""
 const assert = require('assert');
 const root = {{ scT: s => s }};
@@ -20899,6 +20901,7 @@ class XMLHttpRequest {{
 {fn_cancel}
 {fn_start}
 {fn_poll}
+function setVisible(v) {{ visible = v; {on_vis_body} }}
 
 // 0. Case-insensitive Engine Library guard (FAT/exFAT) without false positives.
 assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/Engine Library'), true);
@@ -20919,34 +20922,50 @@ assert.deepStrictEqual(JSON.parse(requests[0].body), {{ path: '/media/USB/House'
 assert.strictEqual(scAnalyzeBusy, true);
 assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Queued');
 
+// Hiding while initial POST is in flight (scAnalyzeJobId === "") must NOT abort the POST.
+setVisible(false);
+assert.strictEqual(requests[0].aborted, undefined);
+assert.strictEqual(scAnalyzeReq, requests[0]);
+
 // Duplicate click while busy is ignored.
 scStartAnalyze('/media/USB/Techno');
 assert.strictEqual(requests.length, 1);
 
-// 2. Accepted reply starts polling while visible; hiding pauses polling.
+// 2. Accepted reply while hidden records jobId without polling; showing refreshes immediately.
 requests[0].respond(202, {{ id: 'job-42', state: 'queued' }});
 assert.strictEqual(scAnalyzeJobId, 'job-42');
-assert.strictEqual(pollRunning(), true);
-visible = false;
 assert.strictEqual(pollRunning(), false);
 scPollAnalyze();
 assert.strictEqual(requests.length, 1, 'no polls sent while hidden');
-visible = true;
+setVisible(true);
 assert.strictEqual(pollRunning(), true);
-
-scPollAnalyze();
-assert.strictEqual(requests.length, 2);
+assert.strictEqual(requests.length, 2, 'returning visible triggers immediate refresh');
 assert.strictEqual(requests[1].url, 'http://127.0.0.1:8080/v1/enginex/library/analyze/job-42');
 requests[1].respond(200, {{ id: 'job-42', state: 'waiting', progress: 0 }});
 assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Waiting');
 
-scPollAnalyze();
-requests[2].respond(200, {{ id: 'job-42', state: 'running', progress: 0.62, completed: 3 }});
+// 2b. Healthy long-running analysis resets poll caps even across >MaxTotalPolls identical running polls.
+for (let k = 0; k < 15; ++k) {{
+    scPollAnalyze();
+    const r = requests[requests.length - 1];
+    r.respond(200, {{ id: 'job-42', state: 'running', progress: 0.62, completed: 3 }});
+    assert.strictEqual(scAnalyzeBusy, true, 'running job must not trip stall or total cap');
+    assert.strictEqual(scAnalyzeState, 'running');
+    assert.strictEqual(scAnalyzeStallPolls, 0);
+    assert.strictEqual(scAnalyzeTotalPolls, 0);
+}}
 assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Analyzing 62%');
 
-// 3. Done stops polling and schedules reset.
+// Hiding while a poll GET is in flight aborts the GET cleanly.
 scPollAnalyze();
-requests[3].respond(200, {{ id: 'job-42', state: 'done', progress: 1.0, completed: 5 }});
+const inFlightPoll = requests[requests.length - 1];
+setVisible(false);
+assert.strictEqual(inFlightPoll.aborted, true);
+assert.strictEqual(scAnalyzeReq, null);
+setVisible(true);
+requests[requests.length - 1].respond(200, {{ id: 'job-42', state: 'done', progress: 1.0, completed: 5 }});
+
+// 3. Done stops polling and schedules reset.
 assert.strictEqual(pollRunning(), false);
 assert.strictEqual(scAnalyzeBusy, false);
 assert.strictEqual(resetTimer.running, true);
@@ -20954,10 +20973,11 @@ assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Done');
 
 // 4. Stalled waiting job hits client-side poll cap instead of polling forever.
 scStartAnalyze('/media/USB/Stalled');
-requests[4].respond(202, {{ id: 'job-99', state: 'waiting' }});
+requests[requests.length - 1].respond(202, {{ id: 'job-99', state: 'waiting' }});
 for (let k = 0; k < 4; ++k) {{
+    const before = requests.length;
     scPollAnalyze();
-    if (requests[5 + k]) requests[5 + k].respond(200, {{ id: 'job-99', state: 'waiting', progress: 0, completed: 0 }});
+    if (requests.length > before) requests[requests.length - 1].respond(200, {{ id: 'job-99', state: 'waiting', progress: 0, completed: 0 }});
 }}
 assert.strictEqual(scAnalyzeBusy, false);
 assert.strictEqual(scAnalyzeState, 'error');

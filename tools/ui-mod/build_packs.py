@@ -12047,7 +12047,8 @@ FILES_ANALYZE_UI = r'''
     }
     function scPollAnalyze() {
         if (!visible || !scAnalyzeBusy || !scAnalyzeJobId || scAnalyzeReq) return
-        if (++scAnalyzeTotalPolls > scAnalyzeMaxTotalPolls) {
+        const waitLike = scAnalyzeState === "queued" || scAnalyzeState === "waiting"
+        if (waitLike && ++scAnalyzeTotalPolls > scAnalyzeMaxTotalPolls) {
             scAnalyzeBusy = false
             scAnalyzeState = "error"
             scAnalyzeResetTimer.restart()
@@ -12069,13 +12070,20 @@ FILES_ANALYZE_UI = r'''
             if (!st) return
             scAnalyzeState = st.state || "running"
             scAnalyzePct = Math.max(0, Math.min(100, Math.round(100 * (st.progress || 0))))
-            const sig = scAnalyzeState + ":" + (st.completed || 0) + ":" + scAnalyzePct
-            if (sig === scAnalyzeLastSig) scAnalyzeStallPolls++
-            else { scAnalyzeLastSig = sig; scAnalyzeStallPolls = 0 }
+            const waitingNow = scAnalyzeState === "queued" || scAnalyzeState === "waiting"
+            if (waitingNow) {
+                const sig = scAnalyzeState + ":" + (st.completed || 0) + ":" + scAnalyzePct
+                if (sig === scAnalyzeLastSig) scAnalyzeStallPolls++
+                else { scAnalyzeLastSig = sig; scAnalyzeStallPolls = 0 }
+            } else {
+                scAnalyzeStallPolls = 0
+                scAnalyzeTotalPolls = 0
+                scAnalyzeLastSig = ""
+            }
             if (scAnalyzeState === "done" || scAnalyzeState === "done-with-errors" || scAnalyzeState === "error" || scAnalyzeState === "canceled") {
                 scAnalyzeBusy = false
                 scAnalyzeResetTimer.restart()
-            } else if (scAnalyzeStallPolls >= scAnalyzeMaxStallPolls) {
+            } else if (waitingNow && scAnalyzeStallPolls >= scAnalyzeMaxStallPolls) {
                 scAnalyzeBusy = false
                 scAnalyzeState = "error"
                 scAnalyzeResetTimer.restart()
@@ -12085,8 +12093,8 @@ FILES_ANALYZE_UI = r'''
         x.send()
     }
     onVisibleChanged: {
-        if (!visible) scAnalyzeCancelReq()
-        else if (scAnalyzeBusy && scAnalyzeJobId !== "") scPollAnalyze()
+        if (!visible && scAnalyzeJobId !== "") scAnalyzeCancelReq()
+        else if (visible && scAnalyzeBusy && scAnalyzeJobId !== "") scPollAnalyze()
     }
     Timer {
         id: scAnalyzePollTimer
