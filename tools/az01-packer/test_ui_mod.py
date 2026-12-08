@@ -21251,7 +21251,7 @@ function handler(scope, body) { return new Function('scope', 'with (scope) ' + b
 const rows = {};  // what the current row of the stack holds
 function view(over = {}) {
     const v = Object.assign({
-        objectName: 'StreamingPlaylists', isStreamingContent: true, currentIndex: 1,
+        objectName: runtime.StreamingPlaylists, isStreamingContent: true, currentIndex: 1,
         contentContainer: {stackView: {depth: 2, get currentItemTitle() { return rows.title; }, currentItem: {hasChildren: false}}},
         root: globalThis.rootObject, pushed: 0,
     }, over);
@@ -21259,11 +21259,35 @@ function view(over = {}) {
 }
 """
 
+    STREAMING_VIEWS = ("StreamingPlaylists", "StreamingFiles", "StreamingFilter")
+
+    def runtime_names(self, version="5.4.0"):
+        """The objectName each streaming view has when Engine runs, read from the firmware.
+
+        BrowseView.qml is the only place that creates the three views, and it renames two of
+        them (StreamingPlaylists becomes Browser_Streaming_Playlists, StreamingFiles becomes
+        Streaming_Browser_Files); a view it does not rename keeps the name in its own file. The
+        hooks must gate on what the view is called at run time, not on the name in its file.
+        """
+        views = LAB / version / "qrc/Skins/Embedded/Views"
+        browse = views / "BrowseView/BrowseView.qml"
+        if not browse.is_file():
+            self.skipTest("the %s QML of the firmware lab is not here" % version)
+        qml = browse.read_text()
+        names = {}
+        for view in self.STREAMING_VIEWS:
+            self.assertEqual(len(re.findall(r"\b%s \{" % view, qml)), 1, "%s %s is created in more than one place" % (version, view))
+            own = re.search(r'objectName:\s*"([^"]+)"', (views / "Streaming" / (view + ".qml")).read_text())
+            renamed = re.search(r'\b%s \{\s*(?:id: \w+\s*)?objectName: "([^"]+)"' % view, qml)
+            names[view] = renamed.group(1) if renamed else own.group(1)
+        return names
+
     def handler_script(self):
         view_qml = self.patched("BreadcrumbView.qml")
         fns = PrimeGoTidalQRTest.function
         return (
             self.PRELUDE + self.root_functions() + self.BIND
+            + "const runtime = " + json.dumps(self.runtime_names()) + ";  // what each view is called when Engine runs\n"
             + "globalThis.rootObject = {scRbxNavRow, scRbxNavigate, get scScope() { return scScope; }};\n"
             + "const isNavRow = " + json.dumps(fns(view_qml, "scRbxIsNavRow")) + ";\n"
             + "const openCurrent = " + json.dumps(fns(view_qml, "scRbxOpenCurrent")) + ";\n"
@@ -21310,10 +21334,20 @@ assert.deepEqual(press({}, {hasChildren: true}), ['push']);
 assert.equal(sent.length, 0);
 // Not Engine's streaming playlists below the first level, not the TIDAL carrier of rekordbox: stock.
 rows.title = '\\u25b8 Clubs';
-for (const over of [{objectName: 'StreamingFiles'}, {objectName: 'StreamingFilter'}, {isStreamingContent: false},
+assert.notEqual(runtime.StreamingPlaylists, runtime.StreamingFiles);
+for (const over of [{objectName: runtime.StreamingFiles}, {objectName: runtime.StreamingFilter},
+        {objectName: 'StreamingFiles'}, {objectName: 'Streaming_Browser_Files'}, {objectName: 'StreamingFilter'}, {objectName: ''},
+        {isStreamingContent: false},
         {contentContainer: {stackView: {depth: 1, currentItemTitle: rows.title}}}, {currentIndex: -1}]) {
     assert.deepEqual(press(over, noChildren), ['track list'], JSON.stringify(over));
 }
+// The view Engine really runs, and the name its own file gives it, are the playlists browse.
+for (const name of [runtime.StreamingPlaylists, 'Browser_Streaming_Playlists', 'StreamingPlaylists']) {
+    sent.length = 0;
+    assert.deepEqual(press({objectName: name}, noChildren), [], name);
+    assert.equal(sent.length, 1, name);
+}
+sent.length = 0; // what follows is about requests that must not be sent
 provider = 'Dropbox';
 assert.deepEqual(press({}, noChildren), ['track list'], 'another streaming source');
 provider = 'TIDAL'; scScope = 'deezer';
@@ -21356,9 +21390,13 @@ for (const title of ['\\u25b8 Clubs', '\\u2190 Back']) {
 // "Open" is as it was.
 assert.deepEqual(touch('Warm up', 'Open'), [['clicked', 'focus', 'push'], false]);
 // Not the playlists of the TIDAL carrier: the first touch only selects.
-for (const over of [{objectName: 'StreamingFiles'}, {objectName: 'StreamingFilter'},
+for (const over of [{objectName: runtime.StreamingFiles}, {objectName: runtime.StreamingFilter},
+        {objectName: 'StreamingFiles'}, {objectName: 'Streaming_Browser_Files'}, {objectName: 'StreamingFilter'},
         {contentContainer: {stackView: {depth: 1}}}]) {
     assert.deepEqual(touch('\\u25b8 Clubs', 'Select', over), [['clicked', 'focus'], true], JSON.stringify(over));
+}
+for (const name of [runtime.StreamingPlaylists, 'Browser_Streaming_Playlists', 'StreamingPlaylists']) {
+    assert.deepEqual(touch('\\u25b8 Clubs', 'Select', {objectName: name}), [['clicked', 'focus', 'push'], false], name);
 }
 provider = 'Dropbox';
 assert.deepEqual(touch('\\u25b8 Clubs', 'Select'), [['clicked', 'focus'], true], 'another streaming source');
@@ -21370,7 +21408,7 @@ assert.deepEqual(touch('\\u25b8 Clubs', 'Select'), [['clicked', 'focus'], true],
         hooks = [new for old, new in edits if old == "    function push(shouldAnimate = true) {\n"]
         self.assertEqual(len(hooks), 1)
         # Only Engine's streaming playlists browse, below its first level, on the TIDAL carrier of rekordbox.
-        self.assertIn('objectName === "StreamingPlaylists"', hooks[0])
+        self.assertIn('objectName === "Browser_Streaming_Playlists"', hooks[0])
         self.assertIn("contentContainer.stackView.depth > 1", hooks[0])
         self.assertIn("root.scRbxNavRow(title)", hooks[0])
         self.assertIn("root.scRbxNavigate({index: currentIndex, title: title})", hooks[0])
@@ -21392,13 +21430,32 @@ assert.deepEqual(touch('\\u25b8 Clubs', 'Select'), [['clicked', 'focus'], true],
         # only for a row with children, so the hook sits in front of that test too.
         self.assertIn("breadcrumbView.push()", qml[qml.index("onFolderDown:"):])
         self.assertIn("breadcrumbView.scRbxOpenCurrent()", qml[qml.index("onFolderDown:"):])
-        # The page is read again through the signal the streaming playlists view listens to, and
-        # the view the hooks gate on is the one with that name.
+        # The page is read again through the signal the streaming playlists view listens to.
         playlists = LAB / "5.4.0/qrc/Skins/Embedded/Views/Streaming/StreamingPlaylists.qml"
         self.assertIn("function onInvalidateUI()", playlists.read_text())
-        self.assertIn('objectName: "StreamingPlaylists"', playlists.read_text())
-        for other in ("StreamingFiles", "StreamingFilter"):
-            self.assertIn('objectName: "%s"' % other, (playlists.parent / (other + ".qml")).read_text())
+
+    def test_the_gate_names_the_view_engine_runs_not_the_name_in_its_file(self):
+        """The first version gated on StreamingPlaylists.qml's own objectName, which BrowseView.qml
+        replaces: the gate was never true on a deck and every hook was dead."""
+        edits = self.hooks()["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"]
+        hook = next(new for old, new in edits if old == "    function push(shouldAnimate = true) {\n")
+        gate = hook[hook.index("function scRbxIsNavRow"):hook.index("function scRbxOpenCurrent")]
+        accepted = set(re.findall(r'objectName === \\"([^"\\]+)\\"|objectName === "([^"]+)"', hook.replace('\\"', '"')))
+        accepted = {a or b for a, b in accepted}
+        checked = 0
+        for version in ("5.3.0", "5.4.0"):
+            if not (LAB / version / "qrc/Skins/Embedded/Views/BrowseView/BrowseView.qml").is_file():
+                continue
+            checked += 1
+            names = self.runtime_names(version)
+            with self.subTest(version=version):
+                self.assertEqual(names["StreamingPlaylists"], "Browser_Streaming_Playlists")
+                self.assertEqual(names["StreamingFiles"], "Streaming_Browser_Files")
+                self.assertIn(names["StreamingPlaylists"], accepted, "the gate is false for the view Engine runs: " + gate)
+                self.assertNotIn(names["StreamingFiles"], accepted)
+                self.assertNotIn(names["StreamingFilter"], accepted)
+        if not checked:
+            self.skipTest("no firmware lab QML here")
 
 
 if __name__ == "__main__":

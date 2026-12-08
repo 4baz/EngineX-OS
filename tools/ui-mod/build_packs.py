@@ -13390,9 +13390,11 @@ def edits(dev: bool):
             # instead of opening a playlist. Only Engine's streaming playlists browse, below its
             # first level, carries rekordbox's rows: StreamingFiles, StreamingFilter and the
             # sources Engine streams itself are left alone even while the scope says rekordbox.
+            # BrowseView.qml, the only place that creates it (5.3.0 and 5.4.0), renames that view
+            # Browser_Streaming_Playlists; StreamingPlaylists.qml's own default name is accepted too.
             "    function push(shouldAnimate = true) {\n",
             "    function scRbxIsNavRow(title) {\n"
-            "        return objectName === \"StreamingPlaylists\" && isStreamingContent && contentContainer.stackView.depth > 1 && root.scRbxNavRow(title)\n"
+            "        return (objectName === \"Browser_Streaming_Playlists\" || objectName === \"StreamingPlaylists\") && isStreamingContent && contentContainer.stackView.depth > 1 && root.scRbxNavRow(title)\n"
             "    }\n"
             "    function scRbxOpenCurrent() {\n"
             "        if (currentIndex < 0) return false\n"
