@@ -608,7 +608,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.netease = s.neteaseFor
 		jobs.neteaseDirect = s.neteaseDirect
 		jobs.spotifySource = s.spotifySource
-		jobs.deezerReady = func() bool { return s.savedDeezerOwner().ARL != "" }
+		jobs.deezerReady = s.deezerARLReady
 		jobs.soundcloud = s.ownerSoundCloud
 		jobs.beatport = s.ownerBeatport
 		jobs.spotify = s.ownerSpotify

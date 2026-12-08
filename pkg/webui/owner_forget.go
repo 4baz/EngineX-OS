@@ -17,6 +17,22 @@ var testSoundCloudForgetHook func()
 // next restart (BH2-A5-7). What is not the account stays: SoundCloud's app
 // client ID and secret are settings of the deck.
 func (s *Server) forgetOwner(provider string) error {
+	if provider == "deezer" {
+		s.mu.Lock()
+		if flow := s.logins["deezer"]; flow != nil {
+			flow.deezerARL = ""
+			flow.deezerProfiles = nil
+		}
+		for _, sess := range s.sessions {
+			if !sess.Guest && sess.Provider == "deezer" {
+				if dp, ok := sess.p.(*providers.Deezer); ok {
+					dp.SetOwner("", "")
+					sess.Ready = false
+				}
+			}
+		}
+		s.mu.Unlock()
+	}
 	if s.cfg.StateDir == "" {
 		return nil
 	}

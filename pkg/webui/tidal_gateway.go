@@ -1203,7 +1203,7 @@ func ready(p providers.Provider) bool {
 	case *providers.Netease:
 		return v.LoggedIn()
 	case *providers.Deezer:
-		return v.UserID != ""
+		return v.Ready()
 	case *providers.SoundCloud:
 		// Searching needs no account, so only a bound profile or a user's token is a
 		// login: until then the deck still offers the QR code.

@@ -501,8 +501,11 @@ func cloudLinkedPage(w http.ResponseWriter, r *http.Request) {
 // Existing provider cache keys are unchanged. A re-login to a different cloud
 // account cannot return playlist titles, searches, or IDs from the previous one.
 func cloudCacheSession(session string, p any) string {
-	if c, ok := p.(*providers.Cloud); ok {
-		return session + "@" + c.CacheNamespace()
+	switch v := p.(type) {
+	case *providers.Cloud:
+		return session + "@" + v.CacheNamespace()
+	case *providers.Deezer:
+		return session + "@" + v.CacheNamespace()
 	}
 	return session
 }
