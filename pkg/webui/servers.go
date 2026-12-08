@@ -1231,9 +1231,7 @@ func (g *tidalGateway) serverTracks(w http.ResponseWriter, r *http.Request, id s
 	g.s.cfg.BPM.Enrich(r.Context(), tracks)
 	g.enrichRatingsFromDB(r.Context(), tracks)
 	refs := serverRefs(e.Scope(), tracks)
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	respond(w, page(r, 500, g.refItems(refs)))
 }
 

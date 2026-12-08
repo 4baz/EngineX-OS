@@ -5357,6 +5357,14 @@ SERVICES_MAIN = """
 		if (!label || label.charCodeAt(label.length - 1) !== 93) return scPreviewEmpty
 		return /\\s\\[(\\d+(?:\\.\\d+)?) BPM(?: ([0-9]{1,2}[AB]))?\\]$/.exec(label) || scPreviewEmpty
 	}
+	// A list row's tempo and key cells. A streamed row reaches Engine with "bpm": 0 on purpose (Engine analyses the audio)
+	// and no key, so what Engine gives for it is empty or zero: whatever way that is written, the catalog's value from the
+	// row's label shows instead. Anything else is Engine's own (an analysed or tagged value) and stays.
+	function scListCell(value, label, column) {
+		const v = value === undefined || value === null ? "" : String(value).trim()
+		if (v !== "" && v !== "0" && v !== "0.0" && v !== "0.00" && v !== "-" && v !== "--") return v
+		return scPreview(label)[column] || ""
+	}
 
 	// Deck art for a streamed track: Engine hands the 7" deck / MicroDeck "" or image://streaming/, so ask the gateway by title+artist.
 	// Native song-name bindings invalidate on track changes; retry only while metadata is missing.
@@ -13197,8 +13205,8 @@ def edits(dev: bool):
             '        visible: !!parent && parent.status !== Image.Ready && String(parent.source) !== ""\n'
             "    }\n",
         )],
-        v + "BrowseView/Components/Components/BrowseViewBpm.qml": [('text: row.modelData.bpm || ""', 'text: row.modelData.bpm || root.scPreview(row.modelData.providerName)[1]')],
-        v + "BrowseView/Components/Components/Key.qml": [('text: row.modelData.key || ""', 'text: row.modelData.key || root.scPreview(row.modelData.providerName)[2] || ""')],
+        v + "BrowseView/Components/Components/BrowseViewBpm.qml": [('text: row.modelData.bpm || ""', 'text: root.scListCell(row.modelData.bpm, row.modelData.providerName, 1)')],
+        v + "BrowseView/Components/Components/Key.qml": [('text: row.modelData.key || ""', 'text: root.scListCell(row.modelData.key, row.modelData.providerName, 2)')],
         v + "BrowseView/Components/Components/Song.qml": [('title: row.modelData.song || ""', 'title: root.scPlainTitle(row.modelData.song)')],
         # #305: a streamed row's provider mark is its own service's (scRowIcon), not the slot's TIDAL; a service's own colours, stock's size.
         v + "BrowseView/Components/Components/ProviderIcon.qml": [(
@@ -13364,6 +13372,39 @@ def edits(dev: bool):
                 "        dialog.collectionController = sortRow.collectionController\n"
                 "        dialog.sortRow = sortRow\n",
             ),
+            # #438: Engine's TIDAL client asks for a playlist's items with order=INDEX&orderDirection=ASC, its own
+            # paging order, whatever the menu says, and sorts the rows it already has: they carry neither tempo nor
+            # key. So the gateway orders a streaming list, and the list is loaded from it again once the choice is
+            # saved (a user action: the choice is saved again here, beside the save of scPostSortSettings, only to
+            # know when it is answered; both say the same thing). Pull-to-refresh is this same reload.
+            (
+                "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
+                "    }\n",
+                "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
+                "        scSaveStreamSort()\n"
+                "    }\n"
+                "    function scSaveStreamSort() {\n"
+                "        if (!scSortReady || !isStreamingProviderWithSort) return\n"
+                "        try {\n"
+                "            var scReq = new XMLHttpRequest()\n"
+                '            scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)\n'
+                '            scReq.setRequestHeader("Content-Type", "application/json")\n'
+                "            scReq.onreadystatechange = function() {\n"
+                "                if (scReq.readyState === 4 && scReq.status === 200) scReloadStreamList()\n"
+                "            }\n"
+                "            scReq.send(JSON.stringify({\n"
+                '                "streamSortRole": sortRole === "playOrder" ? "default" : sortRole,\n'
+                '                "streamSortOrder": sortOrder === Qt.DescendingOrder ? "desc" : "asc"\n'
+                "            }))\n"
+                "        } catch (e) {}\n"
+                "    }\n"
+                "    function scReloadStreamList() {\n"
+                "        const scCtrl = Planck.librarianController && Planck.librarianController.streamingInterfaceController\n"
+                "        if (collectionController && collectionController.isCurrentCollectionStreamingPlaylist &&\n"
+                '                scCtrl && typeof scCtrl.refreshStreamingTracklist === "function")\n'
+                "            scCtrl.refreshStreamingTracklist()\n"
+                "    }\n",
+            ),
         ],
         v + "BrowseView/Components/SortMenu/SortMenuDialog.qml": [
             (
@@ -13380,6 +13421,9 @@ def edits(dev: bool):
                 "                            sortRow.sortRole = cell.role\n"
                 "                        }\n"
                 "                        collectionController.sortColumn(cell.role, sortOrder, false)\n"
+                "                        if (sortRow && sortRow.isStreamingProviderWithSort) {\n"
+                "                            sortRow.scSaveStreamSort()\n"
+                "                        }\n"
                 "                        onScreen = false\n",
             ),
         ],
@@ -13457,6 +13501,13 @@ def edits(dev: bool):
         "                                var scReq = new XMLHttpRequest()\n"
         '                                scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)\n'
         '                                scReq.setRequestHeader("Content-Type", "application/json")\n'
+        # #438: the gateway orders the list, so it is loaded again once the choice is saved.
+        "                                scReq.onreadystatechange = function() {\n"
+        "                                    if (scReq.readyState === 4 && scReq.status === 200 && cc.isCurrentCollectionStreamingPlaylist) {\n"
+        "                                        const scCtrl = Planck.librarianController.streamingInterfaceController\n"
+        '                                        if (scCtrl && typeof scCtrl.refreshStreamingTracklist === "function") scCtrl.refreshStreamingTracklist()\n'
+        "                                    }\n"
+        "                                }\n"
         "                                scReq.send(JSON.stringify({\n"
         '                                    "streamSortRole": modelData.field === "playOrder" ? "default" : modelData.field\n'
         "                                }))\n"
@@ -13481,6 +13532,12 @@ def edits(dev: bool):
         "                    var scReq = new XMLHttpRequest()\n"
         '                    scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)\n'
         '                    scReq.setRequestHeader("Content-Type", "application/json")\n'
+        "                    scReq.onreadystatechange = function() {\n"
+        "                        if (scReq.readyState === 4 && scReq.status === 200 && cc.isCurrentCollectionStreamingPlaylist) {\n"
+        "                            const scCtrl = Planck.librarianController.streamingInterfaceController\n"
+        '                            if (scCtrl && typeof scCtrl.refreshStreamingTracklist === "function") scCtrl.refreshStreamingTracklist()\n'
+        "                        }\n"
+        "                    }\n"
         "                    scReq.send(JSON.stringify({\n"
         '                        "streamSortOrder": willBeAsc ? "asc" : "desc"\n'
         "                    }))\n"

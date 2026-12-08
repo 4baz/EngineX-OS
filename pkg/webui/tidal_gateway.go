@@ -1977,10 +1977,81 @@ func camelotRank(k string) (int, bool) {
 	return (n-1)*2 + offset, true
 }
 
+// streamSortRoleKnown names what a list can be sorted by (lower case): the sort menu's roles, with
+// the aliases some callers use.
+var streamSortRoleKnown = map[string]bool{
+	"default": true, "playorder": true, "dateimported": true,
+	"bpm": true, "key": true, "rating": true, "song": true, "title": true, "artist": true, "length": true, "duration": true,
+}
+
+// streamSortRequest says how a list is to be ordered: the sort a request names, else the one chosen in
+// the deck's sort menu (uiRole, uiOrder, from the settings).
+//
+// Engine's TIDAL client puts order=INDEX (playlist items) or order=NAME / DATE (liked tracks) and
+// orderDirection=ASC on every list request. They are TIDAL's own paging order, fixed in Engine 5.0.4, 5.3.0
+// and 5.4.0 alike (found in the code that builds the request's query), and say nothing about the
+// sort menu. Reading "INDEX" as a sort role made every list unsorted and skipped the menu's choice (#438).
+// Only sort=<role>, or order=<role> as older callers wrote it, is a request.
+func streamSortRequest(q url.Values, uiRole, uiOrder string) (role, order string) {
+	role = strings.ToLower(strings.TrimSpace(q.Get("sort")))
+	switch o := strings.ToLower(strings.TrimSpace(q.Get("order"))); {
+	case o == "asc" || o == "desc":
+		order = o
+	case role == "" && streamSortRoleKnown[o]:
+		role = o
+	}
+	fromMenu := role == ""
+	if fromMenu {
+		role = strings.ToLower(strings.TrimSpace(uiRole))
+		if role == "" {
+			role = "default"
+		}
+	}
+	if order == "" && (fromMenu || role == "default") {
+		order = strings.ToLower(strings.TrimSpace(uiOrder))
+	}
+	if order != "desc" {
+		order = "asc"
+	}
+	return role, order
+}
+
+// streamSort is streamSortRequest for a request on the gateway, with the menu's choice from the settings.
+func (g *tidalGateway) streamSort(r *http.Request) (role, order string) {
+	g.s.uiMu.Lock()
+	ui := g.s.loadUI()
+	g.s.uiMu.Unlock()
+	return streamSortRequest(r.URL.Query(), ui.StreamSortRole, ui.StreamSortOrder)
+}
+
+// sortProviderTracks sorts a list of tracks the way sortStreamingTracks sorts refs.
+func sortProviderTracks(tracks []providers.Track, role, order string) {
+	refs := make([]trackRef, len(tracks))
+	for i := range tracks {
+		refs[i] = trackRef{track: tracks[i]}
+	}
+	sortStreamingTracks(refs, role, order)
+	for i := range refs {
+		tracks[i] = refs[i].track
+	}
+}
+
+// sortListTracks orders a list the sort menu offers (liked tracks, an album) as the menu was set. A rating
+// is only read from the library when the list is sorted by it.
+func (g *tidalGateway) sortListTracks(r *http.Request, tracks []providers.Track) {
+	role, order := g.streamSort(r)
+	if role == "rating" {
+		g.enrichRatingsFromDB(r.Context(), tracks)
+	}
+	sortProviderTracks(tracks, role, order)
+}
+
 func sortStreamingTracks(refs []trackRef, role, order string) {
 	role = strings.ToLower(strings.TrimSpace(role))
 	order = strings.ToLower(strings.TrimSpace(order))
 	desc := order == "desc"
+	// "default" and "playOrder" are the list's own order, which has no direction, and a service gives no
+	// date for "dateImported": none of the three reorders anything.
 	switch role {
 	case "bpm":
 		sort.SliceStable(refs, func(i, j int) bool {
@@ -2204,29 +2275,7 @@ func (g *tidalGateway) playlistTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-	sortParam := strings.ToLower(q.Get("sort"))
-	orderParam := strings.ToLower(q.Get("order"))
-	role := sortParam
-	order := orderParam
-	if role == "" && orderParam != "" && orderParam != "asc" && orderParam != "desc" {
-		role = orderParam
-		order = ""
-	}
-	if role == "" || role == "default" {
-		g.s.uiMu.Lock()
-		ui := g.s.loadUI()
-		g.s.uiMu.Unlock()
-		if role == "" {
-			role = strings.ToLower(ui.StreamSortRole)
-		}
-		if order == "" {
-			order = strings.ToLower(ui.StreamSortOrder)
-		}
-	}
-	if order == "" {
-		order = "asc"
-	}
+	role, order := g.streamSort(r)
 
 	if ref.provider == nasScope {
 		g.nasTracks(w, r, id, ref, role, order)
@@ -2255,9 +2304,7 @@ func (g *tidalGateway) playlistTracks(w http.ResponseWriter, r *http.Request) {
 		for i := range refs {
 			refs[i].track.Rating = localTracks[i].Rating
 		}
-		if role != "" && role != "default" {
-			sortStreamingTracks(refs, role, order)
-		}
+		sortStreamingTracks(refs, role, order)
 		respond(w, page(r, 500, g.refItems(refs)))
 		return
 	}
@@ -2312,9 +2359,7 @@ func (g *tidalGateway) playlistTracks(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tracks {
 		refs = append(refs, trackRef{track: t, session: session, guest: guest})
 	}
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	items := g.refItems(refs)
 	if err != nil {
 		items = append(items, g.incompleteTrack(ref.provider, browseKey(ref.provider, session, "tracks", ref.list.ID), err))
@@ -2360,6 +2405,7 @@ func (g *tidalGateway) favoriteTracks(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(tracks) > 0 {
 			g.s.cfg.BPM.Enrich(r.Context(), tracks)
+			g.sortListTracks(r, tracks)
 			items = g.trackItems(v.ID, false, tracks)
 			if err != nil {
 				items = append(items, g.incompleteTrack(scope, browseKey(scope, v.ID, "favorites", ""), err))
@@ -2472,6 +2518,7 @@ func (g *tidalGateway) albumTracks(w http.ResponseWriter, r *http.Request) {
 			}
 			g.s.cfg.BPM.Enrich(r.Context(), tracks)
 			g.enrichRatingsFromDB(r.Context(), tracks)
+			g.sortListTracks(r, tracks)
 			items := g.trackItems(v.ID, v.Guest, tracks)
 			if err != nil {
 				items = append(items, g.incompleteTrack(ref.provider, browseKey(ref.provider, v.ID, "tracks", ref.listID), err))
@@ -2491,6 +2538,7 @@ func (g *tidalGateway) albumTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.s.cfg.BPM.Enrich(r.Context(), tracks)
+	g.sortListTracks(r, tracks)
 	items := g.trackItems(session.ID, false, tracks)
 	if err != nil {
 		items = append(items, g.incompleteTrack("netease", browseKey("netease", session.ID, "tracks", "album:"+idStr), err))

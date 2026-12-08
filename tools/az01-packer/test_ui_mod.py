@@ -20661,5 +20661,229 @@ console.log('OK');
         self.assertIn("OK", proc.stdout)
 
 
+@unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+@unittest.skipUnless(shutil.which("node"), "Node is required to run the QML handlers")
+class StreamingSortAndListCellsIssue438Test(unittest.TestCase):
+    """#438: choosing a sort in a streaming playlist changed nothing, and streamed rows showed no tempo or key.
+
+    Engine's TIDAL client asks a playlist for order=INDEX&orderDirection=ASC (its own paging order, found in
+    the 5.4.0 binary) and sorts the rows it already has, which carry neither tempo nor key, so the gateway
+    orders the list and the QML saves the choice, and only then loads the list again.
+    """
+
+    QRC = LAB / "5.4.0/qrc"
+    BROWSE = "Skins/Embedded/Views/BrowseView/Components/"
+    SORT_MENU = BROWSE + "SortMenu/SortMenu.qml"
+    SORT_DIALOG = BROWSE + "SortMenu/SortMenuDialog.qml"
+    UIKIT_DIALOG = "Skins/UIKit/Elements/StatusBar/SortMenuDialog.qml"
+    UIKIT_ORDER = "Skins/UIKit/Elements/StatusBar/SortOrderButton.qml"
+    BPM_CELL = BROWSE + "Components/BrowseViewBpm.qml"
+    KEY_CELL = BROWSE + "Components/Key.qml"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.edits = bp.edits(True)
+
+    def patched(self, rel):
+        stock = self.QRC / rel
+        self.assertTrue(stock.is_file(), f"{rel} is not in the 5.4.0 QRC")
+        text = stock.read_text()
+        for old, new in self.edits[rel]:
+            text = bp.patch(text, old, new, rel)
+        return text
+
+    @staticmethod
+    def function(qml, name):
+        start = qml.index("function " + name + "(")
+        brace = qml.index("{", start)
+        depth, end = 1, brace + 1
+        while depth:
+            depth += (qml[end] == "{") - (qml[end] == "}")
+            end += 1
+        return qml[start:end]
+
+    def run_js(self, script):
+        result = subprocess.run(["node", "-e", "const assert=require('node:assert/strict');\n" + script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    XHR = """
+const reqs = [];
+class XMLHttpRequest {
+    open(m, u, a) { this.m = m; this.u = u; this.async = a; }
+    setRequestHeader(k, v) { this.h = Object.assign({}, this.h, {[k]: v}); }
+    send(b) { this.body = JSON.parse(b); reqs.push(this); }
+}
+let refreshes = 0;
+const refresher = { refreshStreamingTracklist() { refreshes++; return true; } };
+"""
+
+    def test_stock_5_4_0_sort_roles_are_the_ones_the_gateway_accepts(self):
+        """The roles the 5.4.0 sort menu emits are all roles the settings accept (a refusal is silent in the QML)."""
+        menu = (self.QRC / self.SORT_MENU).read_text()
+        roles = re.search(r"var result = \[(.*?)\]", menu, re.S).group(1)
+        stock = set(re.findall(r'"(\w+)"', roles))
+        self.assertEqual(stock, {"song", "bpm", "artist", "key", "rating", "length", "year", "dateImported", "genre", "comment"})
+        # What a streaming list's menu offers after the pack: all of them are accepted, "playOrder" as "default".
+        patched = self.patched(self.SORT_MENU)
+        offered = re.search(r'if \(isStreamingProviderWithSort\) return showPlayOrderRole \? \[(.*?)\] :', patched).group(1)
+        for role in re.findall(r'"(\w+)"', offered):
+            posted = "default" if role == "playOrder" else role
+            self.assertIn(posted, ("default", "song", "bpm", "artist", "key", "rating", "length", "dateImported"), role)
+        go = (REPO / "pkg/webui/ui_settings.go").read_text()
+        accepted = re.search(r"uiStreamSortRoles\s*=\s*\[\]string\{(.*?)\}", go).group(1)
+        for role in ("default", "bpm", "key", "rating", "song", "artist", "length", "dateImported"):
+            self.assertIn('"%s"' % role, accepted)
+
+    def test_the_menu_saves_the_choice_and_reloads_only_a_streaming_playlist_once_it_is_saved(self):
+        menu = self.patched(self.SORT_MENU)
+        fns = self.function(menu, "scSaveStreamSort") + "\n" + self.function(menu, "scReloadStreamList")
+        self.run_js(self.XHR + """
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+let scSortReady = false, isStreamingProviderWithSort = true, sortRole = "bpm", sortOrder = 1;
+let collectionController = { isCurrentCollectionStreamingPlaylist: true };
+const Planck = { librarianController: { streamingInterfaceController: refresher } };
+""" + fns + """
+scSaveStreamSort();
+assert.equal(reqs.length, 0, 'nothing is saved while the QML starts up');
+scSortReady = true; isStreamingProviderWithSort = false; scSaveStreamSort();
+assert.equal(reqs.length, 0, 'a local list has no gateway to tell');
+isStreamingProviderWithSort = true; scSaveStreamSort();
+assert.equal(reqs.length, 1);
+const r = reqs[0];
+assert.equal(r.m, 'POST'); assert.equal(r.u, 'http://127.0.0.1:8080/v1/enginex/ui'); assert.equal(r.async, true);
+assert.equal(r.h['Content-Type'], 'application/json');
+assert.deepEqual(r.body, { streamSortRole: 'bpm', streamSortOrder: 'desc' }, 'both halves of the choice, always');
+assert.equal(refreshes, 0, 'the list must not be loaded again before the choice is saved');
+r.readyState = 3; r.status = 200; r.onreadystatechange(); assert.equal(refreshes, 0);
+r.readyState = 4; r.status = 400; r.onreadystatechange(); assert.equal(refreshes, 0, 'a refused save does not reload');
+r.readyState = 4; r.status = 0; r.onreadystatechange(); assert.equal(refreshes, 0, 'an unreachable gateway does not reload');
+r.status = 200; r.onreadystatechange(); assert.equal(refreshes, 1, 'the saved choice loads the playlist again');
+// Play Order is the gateway's "default"; ascending is the arrow up.
+sortRole = 'playOrder'; sortOrder = 0; scSaveStreamSort();
+assert.deepEqual(reqs[1].body, { streamSortRole: 'default', streamSortOrder: 'asc' });
+// Liked tracks and an album are not streaming playlists (no pull to refresh): the next open uses the choice.
+collectionController = { isCurrentCollectionStreamingPlaylist: false };
+reqs[1].readyState = 4; reqs[1].status = 200; reqs[1].onreadystatechange(); assert.equal(refreshes, 1);
+// An Engine without the call does not break the menu.
+collectionController = { isCurrentCollectionStreamingPlaylist: true };
+Planck.librarianController.streamingInterfaceController = {};
+reqs[1].onreadystatechange(); assert.equal(refreshes, 1);
+""")
+
+    def test_toggling_the_order_and_picking_a_role_still_sort_in_engine_and_then_save(self):
+        menu = self.patched(self.SORT_MENU)
+        toggle = self.function(menu, "toggleDirection")
+        self.assertLess(toggle.index("collectionController.sortColumn("), toggle.index("scSaveStreamSort()"))
+        self.run_js("""
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+const log = [];
+let sortOrder = 1;
+const sortRow = { sortRole: 'key', get sortOrder() { return sortOrder; } };
+const collectionController = { sortColumn(r, o, a) { log.push(['sortColumn', r, o, a]); } };
+function scSaveStreamSort() { log.push('save'); }
+""" + toggle + """
+toggleDirection();
+assert.equal(sortOrder, 0);
+assert.deepEqual(log, [['sortColumn', 'key', 0, false], 'save'], 'Engine sorts its rows as before, then the choice is saved');
+""")
+        dialog = self.patched(self.SORT_DIALOG)
+        click = extract_qml_js_block(dialog, "onClicked:")
+        for streaming in ("true", "false"):
+            self.run_js("""
+const log = [];
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+let hybridMode = false, sortController = null, sortOrder = 1, onScreen = true;
+const cell = { role: 'bpm' };
+const sortRow = { isStreamingProviderWithSort: %s, sortRole: 'song', scSaveStreamSort() { log.push(['save', this.sortRole]); } };
+const collectionController = { sortColumn(r, o, a) { log.push(['sortColumn', r, o, a]); } };
+function click() """ % streaming + click + """
+click();
+assert.equal(onScreen, false);
+if (%s) assert.deepEqual(log, [['sortColumn', 'bpm', 1, false], ['save', 'bpm']], 'the role is set, Engine sorts, the choice is saved');
+else assert.deepEqual(log, [['sortColumn', 'bpm', 1, false]], 'a local list is sorted by Engine alone');
+""" % streaming)
+
+    def test_the_one_library_menu_reloads_a_streaming_playlist_after_it_saved_the_choice(self):
+        dialog = self.patched(self.UIKIT_DIALOG)
+        click = extract_qml_js_block(dialog, "onClicked:")
+        self.assertLess(dialog.index("http://127.0.0.1:8080/v1/enginex/ui"), dialog.index("selectField"))
+        for field, posted, playlist in (("bpm", "bpm", True), ("playOrder", "default", True), ("key", "key", False)):
+            self.run_js(self.XHR + """
+const log = [];
+const cc = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: %s };
+const Planck = { librarianController: { currentCollectionController: cc, streamingInterfaceController: refresher } };
+const modelData = { field: '%s' };
+let onScreen = true;
+const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(['select', f, reqs.length]); } } };
+function click() """ % ("true" if playlist else "false", field) + click + """
+click();
+assert.equal(reqs.length, 1);
+assert.deepEqual(reqs[0].body, { streamSortRole: '%s' });
+assert.deepEqual(log, [['select', '%s', 1]], 'the menu still selects the field, after the choice was sent');
+assert.equal(refreshes, 0, 'not before it is saved');
+reqs[0].readyState = 4; reqs[0].status = 400; reqs[0].onreadystatechange(); assert.equal(refreshes, 0);
+reqs[0].status = 200; reqs[0].onreadystatechange();
+assert.equal(refreshes, %d);
+""" % (posted, field, 1 if playlist else 0))
+        # A local list posts nothing and is still sorted.
+        self.run_js(self.XHR + """
+const log = [];
+const Planck = { librarianController: { currentCollectionController: { isCurrentCollectionStreaming: false }, streamingInterfaceController: refresher } };
+const modelData = { field: 'bpm' };
+let onScreen = true;
+const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(f); } } };
+function click() """ + click + """
+click();
+assert.equal(reqs.length, 0); assert.deepEqual(log, ['bpm']); assert.equal(onScreen, false);
+""")
+        order = self.patched(self.UIKIT_ORDER)
+        toggle = extract_qml_js_block(order, "onClicked:")
+        self.assertLess(order.index("http://127.0.0.1:8080/v1/enginex/ui"), order.index("toggleOrder"))
+        self.run_js(self.XHR + """
+const log = [];
+const cc = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: true };
+const Planck = { librarianController: { currentCollectionController: cc, streamingInterfaceController: refresher } };
+const sortViewModel = { isAscending: true, toggleOrder() { log.push('toggle'); } };
+function click() """ + toggle + """
+click();
+assert.deepEqual(reqs[0].body, { streamSortOrder: 'desc' }, 'ascending now: the order is about to become descending');
+assert.deepEqual(log, ['toggle']);
+assert.equal(refreshes, 0);
+reqs[0].readyState = 4; reqs[0].status = 200; reqs[0].onreadystatechange();
+assert.equal(refreshes, 1);
+""")
+
+    def test_streamed_rows_show_the_catalog_tempo_and_key_whatever_zero_looks_like(self):
+        main = bp.SERVICES_MAIN
+        self.run_js('const scPreviewEmpty = ["", "", ""];\n' + self.function(main, "scPreview") + "\n" + self.function(main, "scListCell") + """
+const label = 'Deezer [128 BPM 8A]';
+// Engine gives a streamed row no tempo and no key: empty, 0, "0", "0.0" and "--" are all "unknown".
+for (const empty of [undefined, null, '', 0, '0', '0.0', '0.00', ' 0 ', '-', '--']) {
+    assert.equal(scListCell(empty, label, 1), '128', 'tempo for ' + JSON.stringify(empty));
+    assert.equal(scListCell(empty, label, 2), '8A', 'key for ' + JSON.stringify(empty));
+}
+assert.equal(scListCell(0, 'Deezer [127.5 BPM]', 1), '127.5');
+assert.equal(scListCell('', 'Deezer [127.5 BPM]', 2), '', 'a catalog without a key leaves the cell empty');
+// A value Engine has (analysed, tagged, or a rekordbox track's) is never replaced.
+assert.equal(scListCell(124.5, label, 1), '124.5');
+assert.equal(scListCell('126', label, 1), '126');
+assert.equal(scListCell('9B', label, 2), '9B');
+// A row of no streaming service, or a title that merely ends in a bracket, stays blank.
+assert.equal(scListCell(0, 'Local', 1), '');
+assert.equal(scListCell('', 'Local [Tag]', 2), '');
+assert.equal(scListCell(undefined, undefined, 1), '');
+""")
+
+    def test_the_5_4_0_bpm_and_key_columns_use_the_cell_helper(self):
+        bpm = self.patched(self.BPM_CELL)
+        self.assertIn("text: root.scListCell(row.modelData.bpm, row.modelData.providerName, 1)", bpm)
+        self.assertNotIn('row.modelData.bpm || ""', bpm)
+        key = self.patched(self.KEY_CELL)
+        self.assertIn("text: root.scListCell(row.modelData.key, row.modelData.providerName, 2)", key)
+        self.assertNotIn('row.modelData.key || ""', key)
+        # The stock cells are what the pack expects (a changed one raises in patched()).
+        self.assertIn('text: row.modelData.bpm || ""', (self.QRC / self.BPM_CELL).read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

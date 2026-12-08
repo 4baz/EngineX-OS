@@ -748,8 +748,8 @@ func (s *Server) loadUI() uiSettings {
 		case "debug_telemetry":
 			v.DebugTelemetry = val == "1" || strings.EqualFold(val, "true")
 		case "stream_sort_role":
-			if slices.Contains(uiStreamSortRoles, val) {
-				v.StreamSortRole = val
+			if role, ok := canonicalStreamSortRole(val); ok {
+				v.StreamSortRole = role
 			}
 		case "stream_sort_order":
 			if slices.Contains(uiStreamSortOrders, val) {
@@ -1617,6 +1617,31 @@ func parseBoolParam(val string) (bool, bool) {
 	}
 }
 
+// streamSortRoleAliases are the other names a sort menu gives the roles of uiStreamSortRoles (lower case).
+// Engine's classic menu says song, bpm, artist, key, rating, length, dateImported and playOrder; the One
+// Library menu's SortViewModel names its fields itself. A name nobody knows is still refused.
+var streamSortRoleAliases = map[string]string{
+	"playorder": "default", "title": "song", "name": "song", "musicalkey": "key", "camelot": "key",
+	"duration": "length", "dateadded": "dateImported", "dateimported": "dateImported",
+}
+
+// canonicalStreamSortRole is the role of uiStreamSortRoles that a menu's field name stands for.
+func canonicalStreamSortRole(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if slices.Contains(uiStreamSortRoles, name) {
+		return name, true
+	}
+	if role, ok := streamSortRoleAliases[strings.ToLower(name)]; ok {
+		return role, true
+	}
+	for _, role := range uiStreamSortRoles {
+		if strings.EqualFold(role, name) {
+			return role, true
+		}
+	}
+	return "", false
+}
+
 // uiUpdate changes the settings named in the query string. A language only
 // takes effect when Engine starts, so restart=1 restarts it and also leaves
 // safe mode: the user has asked for the UI to be tried again.
@@ -1636,6 +1661,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 				q.Set(k, fmt.Sprint(v))
 			}
 		}
+	}
+	// A sort menu names its fields its own way (canonicalStreamSortRole), and asc/desc in either case.
+	if q.Has("streamSortRole") {
+		if role, ok := canonicalStreamSortRole(q.Get("streamSortRole")); ok {
+			q.Set("streamSortRole", role)
+		}
+	}
+	if q.Has("streamSortOrder") {
+		q.Set("streamSortOrder", strings.ToLower(strings.TrimSpace(q.Get("streamSortOrder"))))
 	}
 	if q.Has("fxUnit") || q.Has("fxMode") {
 		s.fxSelectorUpdate(w, r, q)
