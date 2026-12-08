@@ -2511,3 +2511,33 @@ func TestUIIndexOffersDeckBarRollAndPadModeSlots(t *testing.T) {
 		}
 	}
 }
+
+// #438: uiUpdate saves stream_sort_order in lower case, but a settings.conf edited by hand (or written
+// by another build) may hold "DESC" or " Desc "; loadUI used to drop those and fall back to "asc", so
+// the list ordered the wrong way round. The role already accepted any case.
+func TestLoadUINormalizesTheStreamSortOrderOfAHandEditedFile(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{" DESC ", "desc"}, {"Desc", "desc"}, {"\tdesc", "desc"}, {"desc", "desc"},
+		{"ASC", "asc"}, {" Asc", "asc"}, {"asc", "asc"},
+		// What is not an order still leaves the default, and the role beside it is read as before.
+		{"sideways", "asc"}, {"", "asc"}, {"descending", "asc"},
+	} {
+		t.Run(strings.TrimSpace(tc.raw+"|"+tc.want), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("stream_sort_role= BPM \nstream_sort_order="+tc.raw+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+			t.Cleanup(s.Close)
+			s.uiMu.Lock()
+			v := s.loadUI()
+			s.uiMu.Unlock()
+			if v.StreamSortOrder != tc.want {
+				t.Fatalf("stream_sort_order=%q loaded as %q, want %q", tc.raw, v.StreamSortOrder, tc.want)
+			}
+			if v.StreamSortRole != "bpm" {
+				t.Fatalf("the role beside it was read as %q", v.StreamSortRole)
+			}
+		})
+	}
+}

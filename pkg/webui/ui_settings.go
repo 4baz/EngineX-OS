@@ -752,8 +752,9 @@ func (s *Server) loadUI() uiSettings {
 				v.StreamSortRole = role
 			}
 		case "stream_sort_order":
-			if slices.Contains(uiStreamSortOrders, val) {
-				v.StreamSortOrder = val
+			// uiUpdate saves it lower case; a file edited by hand or written by an older build may not.
+			if order := strings.ToLower(strings.TrimSpace(val)); slices.Contains(uiStreamSortOrders, order) {
+				v.StreamSortOrder = order
 			}
 		case "search_fields":
 			v.SearchFields = parseSearchFieldsFile(val)

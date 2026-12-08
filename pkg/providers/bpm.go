@@ -37,6 +37,9 @@ const (
 	// Per-track catalog lookups are network waits, so a few at a time cost no CPU. Spotify keeps
 	// its own one-at-a-time gate, and Deezer calls are spaced by deezerGap.
 	bpmLookupWorkers = 3
+	// A list or a search typed letter by letter starts a batch each. Only this many run at once; a batch that
+	// finds them all busy is not started, and its tracks take the per-track lookups instead (Enrich).
+	maxBatchWorkers = 2
 	// Preview analysis decodes audio on stream-sync's single background CPU: one at a time.
 	bpmPreviewWorkers = 1
 	// Deezer allows 50 requests per 5 seconds; this keeps the lookup workers well under it.
@@ -96,7 +99,8 @@ type BPMStore struct {
 	workers       sync.WaitGroup
 	// batchBusy maps a ReccoBeats ID to the done channel of the batch asking for it, so the
 	// page requests of one list share one lookup instead of repeating it.
-	batchBusy map[string]chan struct{}
+	batchBusy   map[string]chan struct{}
+	batchActive int // running batch goroutines, at most maxBatchWorkers
 	// Spotify's own rate limit, separate from ReccoBeats'.
 	spotifyWaitTill time.Time
 	spotifyNext     time.Time
@@ -115,6 +119,10 @@ func (b *BPMStore) workerContextLocked() context.Context {
 
 // deezerWait spaces the store's Deezer requests by deezerGap, however many workers ask.
 func (b *BPMStore) deezerWait(ctx context.Context) error {
+	// A cancelled lookup must not take a slot from the ones still running.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	now := time.Now()
 	at := b.deezerNext
@@ -242,10 +250,24 @@ func (b *BPMStore) Enrich(ctx context.Context, tracks []Track) {
 	awaitBatches(ctx, b.startBatch(tracks), bpmListWait)
 	b.Apply(tracks)
 	for _, t := range tracks {
-		if t.BPM == 0 {
+		// A track a batch is still asking about is left to it: when the batch ends, it hands over the ones it
+		// could not answer (startBatch), so a slow answer is not looked up twice at the same time.
+		if t.BPM == 0 && !b.batching(t) {
 			b.enqueue(t)
 		}
 	}
+}
+
+// batching reports whether a batch lookup that has not ended is asking about the track.
+func (b *BPMStore) batching(t Track) bool {
+	id := reccoID(t)
+	if id == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, busy := b.batchBusy[id]
+	return busy
 }
 
 // awaitBatches waits for the batch lookups, but never longer than limit or the caller.
@@ -277,7 +299,9 @@ func reccoID(t Track) string {
 // startBatch asks ReccoBeats about the list's tracks without a tempo, in the background and
 // under the store's own context: the list's request may end before a slow answer arrives, and
 // the answer is cached all the same. A track an earlier request already asked about is not
-// asked again; the returned channels close when the batches covering the list are done.
+// asked again; the returned channels close when the batches covering the list are done. At most
+// maxBatchWorkers batches run: when they are all busy a new one is not started, its tracks are
+// not marked busy, and the caller looks them up one by one.
 func (b *BPMStore) startBatch(tracks []Track) []chan struct{} {
 	var want []Track
 	for _, t := range tracks {
@@ -301,6 +325,10 @@ func (b *BPMStore) startBatch(tracks []Track) []chan struct{} {
 	var fresh []Track
 	seen := map[chan struct{}]bool{}
 	for _, t := range want {
+		// The copy in the caller's list may be older than the cache: a batch that ended since answered it.
+		if b.known[bpmKey(t)].BPM > 0 {
+			continue
+		}
 		if done, busy := b.batchBusy[reccoID(t)]; busy {
 			if !seen[done] {
 				seen[done] = true
@@ -310,28 +338,49 @@ func (b *BPMStore) startBatch(tracks []Track) []chan struct{} {
 		}
 		fresh = append(fresh, t)
 	}
-	if len(fresh) == 0 {
+	if len(fresh) == 0 || b.batchActive >= maxBatchWorkers {
 		return waits
 	}
 	done := make(chan struct{})
 	for _, t := range fresh {
 		b.batchBusy[reccoID(t)] = done
 	}
+	b.batchActive++
 	parent := b.workerContextLocked()
 	b.workers.Add(1)
 	go func() {
 		defer b.workers.Done()
 		ctx, cancel := context.WithTimeout(parent, bpmBatchTimeout)
+		// Whatever ends the batch (an answer, the timeout, Close, a fault in decoding what a catalog sent) has
+		// to free its tracks and its waiters, and a best-effort lookup must never stop the program.
+		defer func() {
+			_ = recover()
+			cancel()
+			b.mu.Lock()
+			for _, t := range fresh {
+				delete(b.batchBusy, reccoID(t))
+			}
+			b.batchActive--
+			b.mu.Unlock()
+			close(done)
+			b.enqueueUnresolved(parent, fresh)
+		}()
 		b.batch(ctx, fresh)
-		cancel()
-		b.mu.Lock()
-		for _, t := range fresh {
-			delete(b.batchBusy, reccoID(t))
-		}
-		b.mu.Unlock()
-		close(done)
 	}()
 	return append(waits, done)
+}
+
+// enqueueUnresolved hands the tracks a finished batch did not answer to the per-track lookups.
+// Nothing is queued once the store is closing.
+func (b *BPMStore) enqueueUnresolved(parent context.Context, tracks []Track) {
+	if parent.Err() != nil {
+		return
+	}
+	for _, t := range tracks {
+		if !b.cached(t) {
+			b.enqueue(t)
+		}
+	}
 }
 
 // cached reports whether the track's tempo is already known.
@@ -420,7 +469,9 @@ func (b *BPMStore) queueLocked(t Track, slot *chan Track, active *int, limit int
 		delete(b.tried, bpmKey(t))
 		return
 	}
-	if *active < limit && *active < len(*slot) {
+	// A worker that finds nothing left retires at once; one that is not started would leave a track waiting
+	// behind a long lookup while a worker is still free.
+	if *active < limit {
 		parent := b.workerContextLocked()
 		*active++
 		b.workers.Add(1)

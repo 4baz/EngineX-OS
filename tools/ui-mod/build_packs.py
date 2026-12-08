@@ -5359,11 +5359,89 @@ SERVICES_MAIN = """
 	}
 	// A list row's tempo and key cells. A streamed row reaches Engine with "bpm": 0 on purpose (Engine analyses the audio)
 	// and no key, so what Engine gives for it is empty or zero: whatever way that is written, the catalog's value from the
-	// row's label shows instead. Anything else is Engine's own (an analysed or tagged value) and stays.
+	// row's label shows instead. Anything else is Engine's own (an analysed or tagged value) and stays. With no catalog
+	// value only a numeric zero is blanked: stock's "-" and "--" mark a row that is not analysed yet, on every list.
 	function scListCell(value, label, column) {
 		const v = value === undefined || value === null ? "" : String(value).trim()
 		if (v !== "" && v !== "0" && v !== "0.0" && v !== "0.00" && v !== "-" && v !== "--") return v
-		return scPreview(label)[column] || ""
+		const p = scPreview(label)[column] || ""
+		if (p) return p
+		return v === "0" || v === "0.0" || v === "0.00" ? "" : v
+	}
+
+	// #438: the sort menus (classic and One Library) save a streaming list's order here, because nothing of theirs outlives
+	// the click: a SlideDialog destroys itself 250 ms after it closes, with the request it made. Engine's own handlers also
+	// assign the role and the order one after the other, so two requests (new role with the old order, then both new) could
+	// reach the gateway in either order and the older would win. So a choice is only queued here: the fields of every choice
+	// made in one turn of the event loop are merged and sent once; a newer request aborts the one before it, and only the
+	// newest answer loads the list again. Every write carries the client id and the next number of the shared write sequence
+	// of /v1/enginex/ui (X-UI-Client-Id, X-UI-Write-Seq), like the settings queue, so the gateway refuses a late one.
+	property int scSaveSeq: 0
+	property int scSortGen: 0
+	property int scSortTries: 0
+	property bool scSortReload: false
+	property var scSortWant: ({})
+	property var scSortXhr: null
+	property var scSortCollection: null
+	function scQueueSortSave(role, order, reload, collection) {
+		const want = scSortWant
+		if (role) want.streamSortRole = role === "playOrder" ? "default" : role
+		if (order) want.streamSortOrder = order === "desc" ? "desc" : "asc"
+		if (reload) {
+			scSortReload = true
+			if (collection) scSortCollection = collection
+		}
+		scSortGen++
+		scSortTries = 0
+		Qt.callLater(scFlushSortSave)
+	}
+	function scFlushSortSave() {
+		const body = {}
+		let any = false
+		for (const k in scSortWant) { body[k] = scSortWant[k]; any = true }
+		if (!any) return
+		const gen = scSortGen
+		const reload = scSortReload
+		const collection = scSortCollection
+		const seq = ++scSaveSeq
+		if (scSortXhr) {
+			const old = scSortXhr
+			scSortXhr = null
+			try { old.abort() } catch (e) {}
+		}
+		try {
+			const x = new XMLHttpRequest()
+			scSortXhr = x
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)
+			x.setRequestHeader("Content-Type", "application/json")
+			if (scClientId) {
+				x.setRequestHeader("X-UI-Client-Id", scClientId)
+				x.setRequestHeader("X-UI-Write-Seq", String(++scUiWriteSeq))
+			}
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4 || seq !== scSaveSeq) return
+				scSortXhr = null
+				// A late write the gateway refused as stale: send it again once under a newer number.
+				if (x.status === 409 && scSortTries++ < 1) { Qt.callLater(scFlushSortSave); return }
+				// A newer choice is already queued: it carries this one too, and loads the list.
+				if (gen !== scSortGen) return
+				// Answered, one way or the other: a refused field (a role the gateway does not know) must not
+				// ride along with every later choice.
+				scSortWant = ({})
+				scSortReload = false
+				scSortCollection = null
+				if (x.status === 200 && reload) scReloadStreamList(collection)
+			}
+			x.send(JSON.stringify(body))
+		} catch (e) {}
+	}
+	function scReloadStreamList(collection) {
+		const lib = typeof Planck !== "undefined" && Planck ? Planck.librarianController : null
+		if (!lib) return
+		const cc = collection || lib.currentCollectionController
+		const ctrl = lib.streamingInterfaceController
+		if (cc && cc.isCurrentCollectionStreamingPlaylist && ctrl && typeof ctrl.refreshStreamingTracklist === "function")
+			ctrl.refreshStreamingTracklist()
 	}
 
 	// Deck art for a streamed track: Engine hands the 7" deck / MicroDeck "" or image://streaming/, so ask the gateway by title+artist.
@@ -13354,17 +13432,16 @@ def edits(dev: bool):
                 "    onSortOrderChanged: {\n"
                 "        scPostSortSettings()\n"
                 "    }\n"
-                "    function scPostSortSettings() {\n"
+                # #438: this menu only queues its choice. The save is root's (scQueueSortSave in the services main), which
+                # merges what is queued in one turn of the event loop, so the role and the order that Engine's own handlers
+                # assign one after the other go out as one request, and it outlives the dialog. scPostSortSettings follows
+                # Engine's own changes (nothing is loaded again); scSaveStreamSort is the user's click (the list is).
+                "    function scPostSortSettings() { scQueueSortChoice(false) }\n"
+                "    function scSaveStreamSort() { scQueueSortChoice(true) }\n"
+                "    function scQueueSortChoice(reload) {\n"
                 "        if (!scSortReady || !isStreamingProviderWithSort) return\n"
-                "        try {\n"
-                "            var scReq = new XMLHttpRequest()\n"
-                '            scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)\n'
-                '            scReq.setRequestHeader("Content-Type", "application/json")\n'
-                "            scReq.send(JSON.stringify({\n"
-                '                "streamSortRole": sortRole === "playOrder" ? "default" : sortRole,\n'
-                '                "streamSortOrder": sortOrder === Qt.DescendingOrder ? "desc" : "asc"\n'
-                "            }))\n"
-                "        } catch (e) {}\n"
+                '        if (typeof root === "undefined" || !root || typeof root.scQueueSortSave !== "function") return\n'
+                '        root.scQueueSortSave(sortRole, sortOrder === Qt.DescendingOrder ? "desc" : "asc", reload, collectionController)\n'
                 "    }\n",
             ),
             (
@@ -13375,34 +13452,12 @@ def edits(dev: bool):
             # #438: Engine's TIDAL client asks for a playlist's items with order=INDEX&orderDirection=ASC, its own
             # paging order, whatever the menu says, and sorts the rows it already has: they carry neither tempo nor
             # key. So the gateway orders a streaming list, and the list is loaded from it again once the choice is
-            # saved (a user action: the choice is saved again here, beside the save of scPostSortSettings, only to
-            # know when it is answered; both say the same thing). Pull-to-refresh is this same reload.
+            # saved (a user action: scSaveStreamSort). Pull-to-refresh is this same reload.
             (
                 "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
                 "    }\n",
                 "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
                 "        scSaveStreamSort()\n"
-                "    }\n"
-                "    function scSaveStreamSort() {\n"
-                "        if (!scSortReady || !isStreamingProviderWithSort) return\n"
-                "        try {\n"
-                "            var scReq = new XMLHttpRequest()\n"
-                '            scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)\n'
-                '            scReq.setRequestHeader("Content-Type", "application/json")\n'
-                "            scReq.onreadystatechange = function() {\n"
-                "                if (scReq.readyState === 4 && scReq.status === 200) scReloadStreamList()\n"
-                "            }\n"
-                "            scReq.send(JSON.stringify({\n"
-                '                "streamSortRole": sortRole === "playOrder" ? "default" : sortRole,\n'
-                '                "streamSortOrder": sortOrder === Qt.DescendingOrder ? "desc" : "asc"\n'
-                "            }))\n"
-                "        } catch (e) {}\n"
-                "    }\n"
-                "    function scReloadStreamList() {\n"
-                "        const scCtrl = Planck.librarianController && Planck.librarianController.streamingInterfaceController\n"
-                "        if (collectionController && collectionController.isCurrentCollectionStreamingPlaylist &&\n"
-                '                scCtrl && typeof scCtrl.refreshStreamingTracklist === "function")\n'
-                "            scCtrl.refreshStreamingTracklist()\n"
                 "    }\n",
             ),
         ],
@@ -13487,6 +13542,9 @@ def edits(dev: bool):
         "        }\n"
         "    }\n",
     )]
+    # #438: both One Library controls hand the choice to root (scQueueSortSave in the services main) and do not make a request of
+    # their own: the dialog destroys itself 250 ms after it closes (SlideDialog), and a request made in it dies with it before
+    # the gateway answers, so the list would never be loaded again. Planck is guarded: no library controller, no save.
     out["Skins/UIKit/Elements/StatusBar/SortMenuDialog.qml"] = [(
         "                    onClicked: {\n"
         "                        if (sortMenuDialog.sortViewModel) {\n"
@@ -13495,24 +13553,10 @@ def edits(dev: bool):
         "                        onScreen = false\n"
         "                    }\n",
         "                    onClicked: {\n"
-        "                        const cc = Planck.librarianController.currentCollectionController\n"
-        "                        if (cc && cc.isCurrentCollectionStreaming) {\n"
-        "                            try {\n"
-        "                                var scReq = new XMLHttpRequest()\n"
-        '                                scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)\n'
-        '                                scReq.setRequestHeader("Content-Type", "application/json")\n'
-        # #438: the gateway orders the list, so it is loaded again once the choice is saved.
-        "                                scReq.onreadystatechange = function() {\n"
-        "                                    if (scReq.readyState === 4 && scReq.status === 200 && cc.isCurrentCollectionStreamingPlaylist) {\n"
-        "                                        const scCtrl = Planck.librarianController.streamingInterfaceController\n"
-        '                                        if (scCtrl && typeof scCtrl.refreshStreamingTracklist === "function") scCtrl.refreshStreamingTracklist()\n'
-        "                                    }\n"
-        "                                }\n"
-        "                                scReq.send(JSON.stringify({\n"
-        '                                    "streamSortRole": modelData.field === "playOrder" ? "default" : modelData.field\n'
-        "                                }))\n"
-        "                            } catch (e) {}\n"
-        "                        }\n"
+        "                        const scLib = Planck && Planck.librarianController\n"
+        "                        const cc = scLib ? scLib.currentCollectionController : null\n"
+        '                        if (cc && cc.isCurrentCollectionStreaming && typeof root !== "undefined" && root && typeof root.scQueueSortSave === "function")\n'
+        '                            root.scQueueSortSave(modelData.field, "", true)\n'
         "                        if (sortMenuDialog.sortViewModel) {\n"
         "                            sortMenuDialog.sortViewModel.selectField(modelData.field)\n"
         "                        }\n"
@@ -13525,23 +13569,11 @@ def edits(dev: bool):
         "    }\n",
         "    onClicked: {\n"
         "        if (sortViewModel) {\n"
-        "            const cc = Planck.librarianController.currentCollectionController\n"
-        "            if (cc && cc.isCurrentCollectionStreaming) {\n"
+        "            const scLib = Planck && Planck.librarianController\n"
+        "            const cc = scLib ? scLib.currentCollectionController : null\n"
+        '            if (cc && cc.isCurrentCollectionStreaming && typeof root !== "undefined" && root && typeof root.scQueueSortSave === "function") {\n'
         "                var willBeAsc = !sortViewModel.isAscending\n"
-        "                try {\n"
-        "                    var scReq = new XMLHttpRequest()\n"
-        '                    scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)\n'
-        '                    scReq.setRequestHeader("Content-Type", "application/json")\n'
-        "                    scReq.onreadystatechange = function() {\n"
-        "                        if (scReq.readyState === 4 && scReq.status === 200 && cc.isCurrentCollectionStreamingPlaylist) {\n"
-        "                            const scCtrl = Planck.librarianController.streamingInterfaceController\n"
-        '                            if (scCtrl && typeof scCtrl.refreshStreamingTracklist === "function") scCtrl.refreshStreamingTracklist()\n'
-        "                        }\n"
-        "                    }\n"
-        "                    scReq.send(JSON.stringify({\n"
-        '                        "streamSortOrder": willBeAsc ? "asc" : "desc"\n'
-        "                    }))\n"
-        "                } catch (e) {}\n"
+        '                root.scQueueSortSave("", willBeAsc ? "asc" : "desc", true)\n'
         "            }\n"
         "            sortViewModel.toggleOrder()\n"
         "        }\n"

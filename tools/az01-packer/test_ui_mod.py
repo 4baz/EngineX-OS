@@ -10757,22 +10757,28 @@ assert.equal(tp.loggedIn,true); assert.equal(scTidalLogoutPending,false);
             bp.ROOT = old_root
         self.assertIn("property bool scSortReady: false", sort_qml)
         self.assertIn("Component.onCompleted: scSortReady = true", sort_qml)
-        post_sort = self.function(sort_qml, "scPostSortSettings")
+        # #438 (QA): the menu no longer makes a request of its own, it queues its choice on root (scQueueSortSave).
+        self.assertNotIn("XMLHttpRequest", sort_qml)
+        post_sort = self.function(sort_qml, "scPostSortSettings") + "\n" + self.function(sort_qml, "scQueueSortChoice")
         self.run_js("""
-let sortPosts = 0;
+let sortPosts = 0, xhrs = 0;
 const Qt = { DescendingOrder: 1 };
 let scSortReady = false, isStreamingProviderWithSort = true, sortRole = "bpm", sortOrder = 0;
+const collectionController = {};
 function XMLHttpRequest() {
+    xhrs++;
     this.open = () => {};
     this.setRequestHeader = () => {};
     this.send = () => { sortPosts++; };
 }
+const root = { scQueueSortSave() { sortPosts++; } };
 """ + post_sort + """
 scPostSortSettings();
-assert.equal(sortPosts, 0, 'SortMenu must not POST during QML startup before Component.onCompleted');
+assert.equal(sortPosts, 0, 'SortMenu must not save during QML startup before Component.onCompleted');
 scSortReady = true;
 scPostSortSettings();
-assert.equal(sortPosts, 1, 'SortMenu should POST once ready');
+assert.equal(sortPosts, 1, 'SortMenu should save once ready');
+assert.equal(xhrs, 0, 'and it makes no request of its own');
 """)
         for label, open_code in (("5.4.0", bp.TIDAL_OPEN_530),):
             with self.subTest(version=label):
@@ -20709,13 +20715,32 @@ class StreamingSortAndListCellsIssue438Test(unittest.TestCase):
     XHR = """
 const reqs = [];
 class XMLHttpRequest {
+    constructor() { this.h = {}; this.readyState = 0; this.status = 0; this.aborted = false; }
     open(m, u, a) { this.m = m; this.u = u; this.async = a; }
-    setRequestHeader(k, v) { this.h = Object.assign({}, this.h, {[k]: v}); }
+    setRequestHeader(k, v) { this.h[k] = v; }
     send(b) { this.body = JSON.parse(b); reqs.push(this); }
+    // Qt reports an aborted request as a finished one first (readyState 4, status 0).
+    abort() { this.aborted = true; if (this.onreadystatechange) { this.readyState = 4; this.status = 0; this.onreadystatechange(); } this.readyState = 0; }
+    answer(status) { this.readyState = 4; this.status = status; this.onreadystatechange(); }
 }
 let refreshes = 0;
 const refresher = { refreshStreamingTracklist() { refreshes++; return true; } };
 """
+
+    # root's saver (the services main) with a Qt.callLater that merges calls of the same function, like Qt's.
+    SAVER_HARNESS = """
+const later = new Set();
+const Qt = { AscendingOrder: 0, DescendingOrder: 1, callLater(f) { later.add(f); } };
+function turn() { const fs = [...later]; later.clear(); fs.forEach(f => f()); }
+let scSaveSeq = 0, scSortGen = 0, scSortTries = 0, scSortReload = false, scSortWant = {}, scSortXhr = null, scSortCollection = null;
+let scClientId = 'qml-test-1', scUiWriteSeq = 5;
+let playlist = { isCurrentCollectionStreamingPlaylist: true };
+const Planck = { librarianController: { currentCollectionController: playlist, streamingInterfaceController: refresher } };
+"""
+
+    def saver(self):
+        main = bp.SERVICES_MAIN
+        return "\n".join(self.function(main, f) for f in ("scQueueSortSave", "scFlushSortSave", "scReloadStreamList"))
 
     def test_stock_5_4_0_sort_roles_are_the_ones_the_gateway_accepts(self):
         """The roles the 5.4.0 sort menu emits are all roles the settings accept (a refusal is silent in the QML)."""
@@ -20734,40 +20759,157 @@ const refresher = { refreshStreamingTracklist() { refreshes++; return true; } };
         for role in ("default", "bpm", "key", "rating", "song", "artist", "length", "dateImported"):
             self.assertIn('"%s"' % role, accepted)
 
-    def test_the_menu_saves_the_choice_and_reloads_only_a_streaming_playlist_once_it_is_saved(self):
+    def test_no_sort_control_makes_a_request_of_its_own_root_alone_saves(self):
+        """A SlideDialog destroys itself 250 ms after it closes, and a request made in it dies with it (QA, #438)."""
+        for rel in (self.SORT_MENU, self.SORT_DIALOG, self.UIKIT_DIALOG, self.UIKIT_ORDER):
+            text = self.patched(rel)
+            self.assertNotIn("XMLHttpRequest", text, rel)
+            self.assertNotIn("onreadystatechange", text, rel)
+        main = bp.SERVICES_MAIN
+        saver = self.function(main, "scFlushSortSave")
+        self.assertIn('x.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)', saver)
+        self.assertIn("abort()", saver)
+        self.assertIn("seq !== scSaveSeq", saver)
+        self.assertIn("X-UI-Client-Id", saver)
+        self.assertIn("X-UI-Write-Seq", saver)
+        self.assertIn("Qt.callLater(scFlushSortSave)", self.function(main, "scQueueSortSave"))
+
+    def test_the_classic_menu_only_queues_its_choice_on_root(self):
         menu = self.patched(self.SORT_MENU)
-        fns = self.function(menu, "scSaveStreamSort") + "\n" + self.function(menu, "scReloadStreamList")
-        self.run_js(self.XHR + """
+        # One saver: the settings mirror (Engine's own changes) and the click both end in the same queue.
+        self.assertEqual(menu.count("root.scQueueSortSave("), 1)
+        fns = "\n".join(self.function(menu, n) for n in ("scPostSortSettings", "scSaveStreamSort", "scQueueSortChoice"))
+        script = """
 const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
-let scSortReady = false, isStreamingProviderWithSort = true, sortRole = "bpm", sortOrder = 1;
-let collectionController = { isCurrentCollectionStreamingPlaylist: true };
-const Planck = { librarianController: { streamingInterfaceController: refresher } };
+let scSortReady = false, isStreamingProviderWithSort = true, sortRole = 'bpm', sortOrder = 1;
+const collectionController = { id: 'cc' };
+const calls = [];
+const root = { scQueueSortSave(...a) { calls.push(a); } };
 """ + fns + """
+scPostSortSettings(); scSaveStreamSort();
+assert.equal(calls.length, 0, 'nothing is saved while the QML starts up');
+scSortReady = true; isStreamingProviderWithSort = false; scPostSortSettings(); scSaveStreamSort();
+assert.equal(calls.length, 0, 'a local list has no gateway to tell');
+isStreamingProviderWithSort = true;
+scPostSortSettings();
+assert.deepEqual(calls.pop(), ['bpm', 'desc', false, collectionController], 'Engine changing the sort saves, and loads nothing');
 scSaveStreamSort();
-assert.equal(reqs.length, 0, 'nothing is saved while the QML starts up');
-scSortReady = true; isStreamingProviderWithSort = false; scSaveStreamSort();
-assert.equal(reqs.length, 0, 'a local list has no gateway to tell');
-isStreamingProviderWithSort = true; scSaveStreamSort();
-assert.equal(reqs.length, 1);
+assert.deepEqual(calls.pop(), ['bpm', 'desc', true, collectionController], 'the click saves and loads the list');
+sortRole = 'playOrder'; sortOrder = 0; scSaveStreamSort();
+assert.deepEqual(calls.pop(), ['playOrder', 'asc', true, collectionController], 'root turns Play Order into the gateway default');
+""" 
+        self.run_js(script)
+        # A root without the saver (another pack) does not break the menu.
+        self.run_js("""
+const Qt = { AscendingOrder: 0, DescendingOrder: 1 };
+let scSortReady = true, isStreamingProviderWithSort = true, sortRole = 'bpm', sortOrder = 1;
+const collectionController = {};
+""" + fns + """
+scPostSortSettings(); scSaveStreamSort();
+var root = null; scSaveStreamSort();
+root = {}; scSaveStreamSort();
+""")
+
+    def test_root_sends_one_request_for_the_choices_of_one_turn_and_shows_the_write_sequence(self):
+        """Engine's handlers assign the role, then the order: (new role, old order) must never be a request of its own."""
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+// onSortRoleChanged, onSortOrderChanged, and the click's own save, in one turn of the event loop.
+scQueueSortSave('bpm', 'asc', false, playlist);
+scQueueSortSave('bpm', 'desc', false, playlist);
+scQueueSortSave('bpm', 'desc', true, playlist);
+assert.equal(reqs.length, 0, 'nothing is sent inside the turn');
+turn();
+assert.equal(reqs.length, 1, 'three queued choices, one request');
 const r = reqs[0];
 assert.equal(r.m, 'POST'); assert.equal(r.u, 'http://127.0.0.1:8080/v1/enginex/ui'); assert.equal(r.async, true);
 assert.equal(r.h['Content-Type'], 'application/json');
-assert.deepEqual(r.body, { streamSortRole: 'bpm', streamSortOrder: 'desc' }, 'both halves of the choice, always');
+assert.deepEqual(r.body, { streamSortRole: 'bpm', streamSortOrder: 'desc' }, 'the new role with the new order, never the old order');
+assert.equal(r.h['X-UI-Client-Id'], 'qml-test-1');
+assert.equal(r.h['X-UI-Write-Seq'], '6', 'the next number of the shared /v1/enginex/ui sequence');
+assert.equal(scUiWriteSeq, 6);
+turn(); assert.equal(reqs.length, 1, 'a turn with nothing queued sends nothing');
 assert.equal(refreshes, 0, 'the list must not be loaded again before the choice is saved');
 r.readyState = 3; r.status = 200; r.onreadystatechange(); assert.equal(refreshes, 0);
-r.readyState = 4; r.status = 400; r.onreadystatechange(); assert.equal(refreshes, 0, 'a refused save does not reload');
-r.readyState = 4; r.status = 0; r.onreadystatechange(); assert.equal(refreshes, 0, 'an unreachable gateway does not reload');
-r.status = 200; r.onreadystatechange(); assert.equal(refreshes, 1, 'the saved choice loads the playlist again');
-// Play Order is the gateway's "default"; ascending is the arrow up.
-sortRole = 'playOrder'; sortOrder = 0; scSaveStreamSort();
-assert.deepEqual(reqs[1].body, { streamSortRole: 'default', streamSortOrder: 'asc' });
+r.answer(200); assert.equal(refreshes, 1, 'the saved choice loads the playlist again');
+// The next choice has the next number and only what it says.
+scQueueSortSave('', 'asc', true, null); turn();
+assert.deepEqual(reqs[1].body, { streamSortOrder: 'asc' });
+assert.equal(reqs[1].h['X-UI-Write-Seq'], '7');
+reqs[1].answer(200);
+// Play Order is the gateway's "default".
+scQueueSortSave('playOrder', '', false, null); turn();
+assert.deepEqual(reqs[2].body, { streamSortRole: 'default' });
+// Without a client id there are no sequence headers (the gateway then does not order writes).
+scClientId = ''; reqs[2].answer(200);
+scQueueSortSave('key', 'asc', false, null); turn();
+assert.equal(reqs[3].h['X-UI-Write-Seq'], undefined);
+""")
+
+    def test_a_newer_choice_aborts_the_older_request_and_only_the_newest_answer_reloads(self):
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+// A role is picked, and the order is flipped before the gateway answered.
+scQueueSortSave('bpm', '', true, playlist); turn();
+const first = reqs[0];
+scQueueSortSave('', 'desc', true, playlist); turn();
+assert.equal(first.aborted, true, 'the older request is aborted');
+assert.equal(reqs.length, 2);
+assert.deepEqual(reqs[1].body, { streamSortRole: 'bpm', streamSortOrder: 'desc' }, 'what the aborted request carried is not lost');
+assert.ok(Number(reqs[1].h['X-UI-Write-Seq']) > Number(first.h['X-UI-Write-Seq']));
+assert.equal(refreshes, 0, 'aborting the older request (reported as finished, status 0) loads nothing');
+first.answer(200); assert.equal(refreshes, 0, 'a late answer of a request that was replaced is ignored');
+reqs[1].answer(200); assert.equal(refreshes, 1, 'the newest answer loads the list, once');
+// A choice queued after the request left, before its answer: the answer waits for the choice that carries both.
+scQueueSortSave('key', 'asc', true, playlist); turn();
+const inFlight = reqs[2];
+scQueueSortSave('rating', '', true, playlist);
+inFlight.answer(200);
+assert.equal(refreshes, 1, 'a newer choice is queued: this answer does not load the list');
+turn();
+assert.deepEqual(reqs[3].body, { streamSortRole: 'rating', streamSortOrder: 'asc' });
+reqs[3].answer(200); assert.equal(refreshes, 2);
+""")
+
+    def test_root_clears_what_was_answered_and_reloads_only_a_streaming_playlist(self):
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+// A refused save (a role the gateway does not know) neither reloads nor rides along with the next choice.
+scQueueSortSave('genre', 'asc', true, playlist); turn();
+reqs[0].answer(400); assert.equal(refreshes, 0, 'a refused save does not reload');
+scQueueSortSave('bpm', '', true, playlist); turn();
+assert.deepEqual(reqs[1].body, { streamSortRole: 'bpm' }, 'the refused role and order are not sent again');
+reqs[1].answer(0); assert.equal(refreshes, 0, 'an unreachable gateway does not reload');
+scQueueSortSave('key', '', true, playlist); turn();
+assert.deepEqual(reqs[2].body, { streamSortRole: 'key' });
+reqs[2].answer(200); assert.equal(refreshes, 1);
 // Liked tracks and an album are not streaming playlists (no pull to refresh): the next open uses the choice.
-collectionController = { isCurrentCollectionStreamingPlaylist: false };
-reqs[1].readyState = 4; reqs[1].status = 200; reqs[1].onreadystatechange(); assert.equal(refreshes, 1);
-// An Engine without the call does not break the menu.
-collectionController = { isCurrentCollectionStreamingPlaylist: true };
+const album = { isCurrentCollectionStreamingPlaylist: false };
+scQueueSortSave('key', 'desc', true, album); turn(); reqs[3].answer(200); assert.equal(refreshes, 1);
+// With no collection given, root asks the library for the current one.
+playlist.isCurrentCollectionStreamingPlaylist = true;
+scQueueSortSave('key', 'asc', true, null); turn(); reqs[4].answer(200); assert.equal(refreshes, 2);
+// A change that Engine makes by itself saves and loads nothing.
+scQueueSortSave('key', 'desc', false, null); turn(); reqs[5].answer(200); assert.equal(refreshes, 2);
+// An Engine without the call, or without a library controller, does not break the menu.
 Planck.librarianController.streamingInterfaceController = {};
-reqs[1].onreadystatechange(); assert.equal(refreshes, 1);
+scQueueSortSave('key', 'asc', true, null); turn(); reqs[6].answer(200); assert.equal(refreshes, 2);
+Planck.librarianController = null;
+scQueueSortSave('key', 'desc', true, null); turn(); reqs[7].answer(200); assert.equal(refreshes, 2);
+""")
+
+    def test_root_sends_a_write_the_gateway_called_stale_once_more_and_then_gives_up(self):
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+scQueueSortSave('bpm', 'desc', true, playlist); turn();
+reqs[0].answer(409);
+assert.equal(reqs.length, 1); turn();
+assert.equal(reqs.length, 2, 'a stale write is sent again');
+assert.deepEqual(reqs[1].body, { streamSortRole: 'bpm', streamSortOrder: 'desc' });
+assert.ok(Number(reqs[1].h['X-UI-Write-Seq']) > Number(reqs[0].h['X-UI-Write-Seq']), 'under a newer number');
+reqs[1].answer(409); turn();
+assert.equal(reqs.length, 2, 'but only once');
+assert.equal(refreshes, 0);
+// And the choice that follows starts afresh.
+scQueueSortSave('key', 'asc', true, playlist); turn(); reqs[2].answer(200);
+assert.deepEqual(reqs[2].body, { streamSortRole: 'key', streamSortOrder: 'asc' });
+assert.equal(refreshes, 1);
 """)
 
     def test_toggling_the_order_and_picking_a_role_still_sort_in_engine_and_then_save(self):
@@ -20803,54 +20945,111 @@ if (%s) assert.deepEqual(log, [['sortColumn', 'bpm', 1, false], ['save', 'bpm']]
 else assert.deepEqual(log, [['sortColumn', 'bpm', 1, false]], 'a local list is sorted by Engine alone');
 """ % streaming)
 
-    def test_the_one_library_menu_reloads_a_streaming_playlist_after_it_saved_the_choice(self):
+    def test_the_one_library_controls_queue_their_choice_on_root_and_guard_the_library_controller(self):
         dialog = self.patched(self.UIKIT_DIALOG)
         click = extract_qml_js_block(dialog, "onClicked:")
-        self.assertLess(dialog.index("http://127.0.0.1:8080/v1/enginex/ui"), dialog.index("selectField"))
-        for field, posted, playlist in (("bpm", "bpm", True), ("playOrder", "default", True), ("key", "key", False)):
-            self.run_js(self.XHR + """
+        # The choice is queued before the menu selects the field and closes (and is destroyed 250 ms later).
+        self.assertLess(dialog.index("root.scQueueSortSave("), dialog.index("selectField"))
+        self.assertIn("Planck && Planck.librarianController", dialog)
+        for field, streaming in (("bpm", True), ("playOrder", True), ("key", False)):
+            self.run_js("""
 const log = [];
-const cc = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: %s };
-const Planck = { librarianController: { currentCollectionController: cc, streamingInterfaceController: refresher } };
+const cc = { isCurrentCollectionStreaming: %s };
+const Planck = { librarianController: { currentCollectionController: cc } };
+const root = { scQueueSortSave(...a) { log.push(['queue', ...a]); } };
 const modelData = { field: '%s' };
 let onScreen = true;
-const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(['select', f, reqs.length]); } } };
-function click() """ % ("true" if playlist else "false", field) + click + """
+const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(['select', f]); } } };
+function click() """ % ("true" if streaming else "false", field) + click + """
 click();
-assert.equal(reqs.length, 1);
-assert.deepEqual(reqs[0].body, { streamSortRole: '%s' });
-assert.deepEqual(log, [['select', '%s', 1]], 'the menu still selects the field, after the choice was sent');
-assert.equal(refreshes, 0, 'not before it is saved');
-reqs[0].readyState = 4; reqs[0].status = 400; reqs[0].onreadystatechange(); assert.equal(refreshes, 0);
-reqs[0].status = 200; reqs[0].onreadystatechange();
-assert.equal(refreshes, %d);
-""" % (posted, field, 1 if playlist else 0))
-        # A local list posts nothing and is still sorted.
-        self.run_js(self.XHR + """
+assert.equal(onScreen, false);
+if (%s) assert.deepEqual(log, [['queue', '%s', '', true], ['select', '%s']], 'the choice is queued first, and the menu still selects the field');
+else assert.deepEqual(log, [['select', '%s']], 'a local list is sorted by Engine alone');
+""" % ("true" if streaming else "false", field, field, field))
+        # No library controller, no Planck, no saver on root (another pack): the menu still selects the field and closes.
+        throwing = "{ scQueueSortSave() { throw new Error('queued'); } }"
+        streaming_cc = "{ librarianController: { currentCollectionController: { isCurrentCollectionStreaming: true } } }"
+        for planck, root in (("{ librarianController: null }", throwing),
+                             ("{ librarianController: { currentCollectionController: null } }", throwing),
+                             ("null", throwing),
+                             (streaming_cc, "{}"),
+                             (streaming_cc, "null")):
+            self.run_js("""
 const log = [];
-const Planck = { librarianController: { currentCollectionController: { isCurrentCollectionStreaming: false }, streamingInterfaceController: refresher } };
+const Planck = %s;
+const root = %s;
+const modelData = { field: 'bpm' };
+let onScreen = true;
+const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(f); } } };
+function click() """ % (planck, root) + click + """
+click();
+assert.deepEqual(log, ['bpm']); assert.equal(onScreen, false);
+""")
+        # Without any root at all (the id is not there).
+        self.run_js("""
+const log = [];
+const Planck = { librarianController: { currentCollectionController: { isCurrentCollectionStreaming: true } } };
 const modelData = { field: 'bpm' };
 let onScreen = true;
 const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(f); } } };
 function click() """ + click + """
 click();
-assert.equal(reqs.length, 0); assert.deepEqual(log, ['bpm']); assert.equal(onScreen, false);
+assert.deepEqual(log, ['bpm']); assert.equal(onScreen, false);
 """)
+
         order = self.patched(self.UIKIT_ORDER)
         toggle = extract_qml_js_block(order, "onClicked:")
-        self.assertLess(order.index("http://127.0.0.1:8080/v1/enginex/ui"), order.index("toggleOrder"))
-        self.run_js(self.XHR + """
+        self.assertLess(order.index("root.scQueueSortSave("), order.index("toggleOrder"))
+        self.assertIn("Planck && Planck.librarianController", order)
+        for ascending, posted in ((True, "desc"), (False, "asc")):
+            self.run_js("""
+const log = [];
+const cc = { isCurrentCollectionStreaming: true };
+const Planck = { librarianController: { currentCollectionController: cc } };
+const root = { scQueueSortSave(...a) { log.push(['queue', ...a]); } };
+const sortViewModel = { isAscending: %s, toggleOrder() { log.push(['toggle']); } };
+function click() """ % ("true" if ascending else "false") + toggle + """
+click();
+assert.deepEqual(log, [['queue', '', '%s', true], ['toggle']], 'the order that is about to be is queued, then the order is toggled');
+""" % posted)
+        # A local list, no library controller or no saver: only the toggle.
+        local_cc = "{ librarianController: { currentCollectionController: { isCurrentCollectionStreaming: false } } }"
+        for planck, root in ((local_cc, throwing),
+                             ("{ librarianController: null }", throwing),
+                             ("null", throwing),
+                             (streaming_cc, "{}")):
+            self.run_js("""
+const log = [];
+const Planck = %s;
+const root = %s;
+const sortViewModel = { isAscending: true, toggleOrder() { log.push('toggle'); } };
+function click() """ % (planck, root) + toggle + """
+click();
+assert.deepEqual(log, ['toggle']);
+""")
+
+    def test_the_save_outlives_the_dialog_that_asked_for_it(self):
+        """SlideDialog destroys itself 250 ms after onScreen = false; the request and the reload are root's, not its."""
+        dialog = self.patched(self.UIKIT_DIALOG)
+        click = extract_qml_js_block(dialog, "onClicked:")
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
 const log = [];
 const cc = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: true };
-const Planck = { librarianController: { currentCollectionController: cc, streamingInterfaceController: refresher } };
-const sortViewModel = { isAscending: true, toggleOrder() { log.push('toggle'); } };
-function click() """ + toggle + """
-click();
-assert.deepEqual(reqs[0].body, { streamSortOrder: 'desc' }, 'ascending now: the order is about to become descending');
-assert.deepEqual(log, ['toggle']);
-assert.equal(refreshes, 0);
-reqs[0].readyState = 4; reqs[0].status = 200; reqs[0].onreadystatechange();
-assert.equal(refreshes, 1);
+Planck.librarianController.currentCollectionController = cc;
+const root = { scQueueSortSave };
+(function () {
+    const modelData = { field: 'bpm' };
+    let onScreen = true;
+    const sortMenuDialog = { sortViewModel: { selectField(f) { log.push(f); } } };
+    function click() """ + click + """
+    click();
+})();
+// The delegate, its context and everything it created are gone now; root's timer and request are not.
+turn();
+assert.equal(reqs.length, 1);
+assert.deepEqual(reqs[0].body, { streamSortRole: 'bpm' });
+reqs[0].answer(200);
+assert.equal(refreshes, 1, 'the playlist is loaded again although the dialog is gone');
 """)
 
     def test_streamed_rows_show_the_catalog_tempo_and_key_whatever_zero_looks_like(self):
@@ -20872,6 +21071,23 @@ assert.equal(scListCell('9B', label, 2), '9B');
 assert.equal(scListCell(0, 'Local', 1), '');
 assert.equal(scListCell('', 'Local [Tag]', 2), '');
 assert.equal(scListCell(undefined, undefined, 1), '');
+// Stock's own "-" and "--" mark a row that is not analysed yet: with no catalog value they stay, on every list.
+for (const label of ['Local', undefined, '', 'Local [Tag]', 'Remote Library']) {
+    assert.equal(scListCell('-', label, 1), '-', 'placeholder in ' + label);
+    assert.equal(scListCell('--', label, 2), '--', 'placeholder in ' + label);
+    assert.equal(scListCell(' -- ', label, 1), '--');
+}
+// Only numeric zeros are blanked when there is no catalog value.
+for (const zero of [0, '0', '0.0', '0.00', ' 0 ']) {
+    assert.equal(scListCell(zero, 'Local', 1), '', 'zero ' + JSON.stringify(zero));
+    assert.equal(scListCell(zero, 'Local [Tag]', 2), '');
+}
+// A catalog value is shown for what stock leaves empty, "-" and "--" included.
+assert.equal(scListCell('-', 'Deezer [128 BPM 8A]', 1), '128');
+assert.equal(scListCell('--', 'Deezer [128 BPM 8A]', 2), '8A');
+// A catalog without a key leaves the placeholder alone, and a zero empty.
+assert.equal(scListCell('--', 'Deezer [127.5 BPM]', 2), '--');
+assert.equal(scListCell('0', 'Deezer [127.5 BPM]', 2), '');
 """)
 
     def test_the_5_4_0_bpm_and_key_columns_use_the_cell_helper(self):
