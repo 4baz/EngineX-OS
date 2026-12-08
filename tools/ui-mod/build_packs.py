@@ -1111,18 +1111,41 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 	// is entered again, as a source's first opening does, so the DJ stays in the browse. The
 	// answer is not looked at: a stale row is refused, and reading the page again then shows
 	// where the browse really is.
+	//
+	// scScope alone does not say rekordbox is on show: it stays "rekordbox" while the DJ opens
+	// one of Engine's own streaming sources. So every step asks scRbxShowing(), which also needs
+	// the TIDAL carrier the gateway answers through, and the hooks in BreadcrumbView ask for the
+	// playlists browse itself (never StreamingFiles or StreamingFilter). Only the latest request
+	// reads the page again, and only while rekordbox is still on show: a double tap or a source
+	// switched while the request was out must not read or re-enter a page that is not ours.
+	function scRbxShowing() {
+		if (scScope !== "rekordbox") return false
+		const ic = Planck.librarianController.streamingInterfaceController
+		return !!ic && String(ic.selectedProviderName || "").toUpperCase() === "TIDAL"
+	}
+	function scRbxNavRow(title) {
+		if (!scRbxShowing()) return false
+		title = String(title || "")
+		return title.indexOf("\\u25b8 ") === 0 || title.indexOf("\\u2190 ") === 0
+	}
 	function scRbxNavigate(item) {
-		if (!item || scScope !== "rekordbox") return false
-		const title = String(item.title || "")
-		if (title.indexOf("\\u25b8 ") !== 0 && title.indexOf("\\u2190 ") !== 0) return false
+		if (!item || !scRbxNavRow(item.title)) return false
+		const title = String(item.title)
+		const seq = ++scRbxNavSeq
+		const before = scRbxNavXhr
+		scRbxNavXhr = null
+		if (before) before.abort() // best effort; a late answer is ignored by its sequence number
 		const x = new XMLHttpRequest()
+		scRbxNavXhr = x
 		x.open("POST", "http://127.0.0.1:8080/v1/enginex/rekordbox/nav")
 		x.setRequestHeader("Content-Type", "application/json")
 		x.onreadystatechange = function() {
-			if (x.readyState !== 4) return
+			if (x.readyState !== 4 || seq !== scRbxNavSeq) return
+			scRbxNavXhr = null
+			if (!scRbxShowing()) return
 			Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
-			scEnterTimer.start()
+			scEnterTimer.restart()
 		}
 		x.send(JSON.stringify({index: item.index, title: title}))
 		return true
@@ -7502,6 +7525,9 @@ SERVICES_MAIN = """
 	// The playlists are one level down; open them so a source never looks empty.
 	property int scEnterTries: 0
 	property bool scSelectPending: false
+	// #434: the latest rekordbox navigation request (see scRbxNavigate) and its sequence number.
+	property int scRbxNavSeq: 0
+	property var scRbxNavXhr: null
 @TIDAL_LOGIN_PENDING@
 	// The row may not exist yet right after the provider is re-enabled, and a
 	// delegate can be recycled, so find it in the model rather than the view.
@@ -13361,12 +13387,33 @@ def edits(dev: bool):
         ), (
             # #434: every way into a row (a touch, the encoder, Enter, a queued push) ends in push().
             # A rekordbox folder row, or the one that goes back up, moves the gateway's browse
-            # instead of opening a playlist.
+            # instead of opening a playlist. Only Engine's streaming playlists browse, below its
+            # first level, carries rekordbox's rows: StreamingFiles, StreamingFilter and the
+            # sources Engine streams itself are left alone even while the scope says rekordbox.
             "    function push(shouldAnimate = true) {\n",
+            "    function scRbxIsNavRow(title) {\n"
+            "        return objectName === \"StreamingPlaylists\" && isStreamingContent && contentContainer.stackView.depth > 1 && root.scRbxNavRow(title)\n"
+            "    }\n"
+            "    function scRbxOpenCurrent() {\n"
+            "        if (currentIndex < 0) return false\n"
+            "        const title = String(contentContainer.stackView.currentItemTitle || \"\")\n"
+            "        return scRbxIsNavRow(title) && root.scRbxNavigate({index: currentIndex, title: title})\n"
+            "    }\n"
             "    function push(shouldAnimate = true) {\n"
-            "        if (isStreamingContent && root.scScope === \"rekordbox\" && currentIndex >= 0 && root.scRbxNavigate({index: currentIndex, title: String(contentContainer.stackView.currentItemTitle || \"\")})) return\n",
+            "        if (scRbxOpenCurrent()) return\n",
+        ), (
+            # The encoder's press: the stock handler opens a row only when it has children, and a
+            # rekordbox folder row has none, so the press fell through to the track list and did
+            # nothing. A row that moves the browse is taken before that test.
+            "            onFolderDown: {\n",
+            "            onFolderDown: {\n"
+            "                if (breadcrumbView.scRbxOpenCurrent()) return\n",
         )],
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml": [
+            # #434: with Collection Browse Behavior on "Select" the first touch on a row only selects
+            # it. A row that moves the browse opens on the first touch, as it does with "Open".
+            ('                    if (shouldEnterCurrentItem || breadcrumbView.browseBehavior === "Open" || clickedOnce) {\n',
+             '                    if (shouldEnterCurrentItem || breadcrumbView.browseBehavior === "Open" || clickedOnce || breadcrumbView.scRbxIsNavRow(title)) {\n'),
             ("			property string name\n			property string path\n",
              "			property string name\n"
              "			property string path\n"

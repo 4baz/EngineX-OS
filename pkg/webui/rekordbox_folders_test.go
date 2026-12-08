@@ -7,10 +7,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
@@ -231,5 +234,158 @@ func TestRekordboxSourceOpensAtTheTopAgain(t *testing.T) {
 	resp.Body.Close()
 	if got := e.playlistTitles(t); got[0] != "Tracks" {
 		t.Fatalf("the source did not open at the top (%d): %v", resp.StatusCode, got)
+	}
+}
+
+// rbxHold is a read of a level that waits until the test lets it go: the page it belongs to is
+// in flight while the browse moves.
+type rbxHold struct {
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+// rbxHoldLink holds the first read after the hold is armed, then answers as rbxTreeLink does.
+type rbxHoldLink struct {
+	rbxTreeLink
+	hold *rbxHold
+}
+
+func (l rbxHoldLink) Playlists(folder uint32) ([]prolink.RekordboxItem, error) {
+	if l.hold.armed.CompareAndSwap(true, false) {
+		l.hold.entered <- struct{}{}
+		<-l.hold.release
+	}
+	return l.rbxTreeLink.Playlists(folder)
+}
+
+func newHoldEnv(t *testing.T) (*rbxEnv, *rbxHold) {
+	e, reads := newTreeEnv(t)
+	hold := &rbxHold{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	dialRekordbox = func(context.Context, net.IP, byte) (rbxLink, error) {
+		return rbxHoldLink{rbxTreeLink{read: reads}, hold}, nil
+	}
+	return e, hold
+}
+
+// startPage asks for the page and returns once its read is held, with a way to wait for the
+// answer.
+func (e *rbxEnv) startPage(t *testing.T, hold *rbxHold) (wait func()) {
+	t.Helper()
+	hold.armed.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		resp, err := http.Get(e.base + "/v1/users/1/playlists")
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	<-hold.entered
+	return func() {
+		t.Helper()
+		close(hold.release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// #434 review: a page is read slowly (a player's medium, a big library) while the DJ can open a
+// row. The page that finishes late must not put the browse back where the DJ just left.
+func TestRekordboxLatePageCannotUndoANewerNavigation(t *testing.T) {
+	e, hold := newHoldEnv(t)
+	e.playlistTitles(t) // the top, and the rows a DJ can open
+	before, genBefore := e.s.tidal.rbxPlace()
+	wait := e.startPage(t, hold) // a second read of the top, held in its read
+	if status, out := e.navigate(t, 1, "▸ Clubs"); status != 200 {
+		t.Fatalf("opening Clubs while a page is being read: %d %s", status, out)
+	}
+	wait()
+	loc, gen := e.s.tidal.rbxPlace()
+	if len(loc.path) != 1 || loc.path[0] != 1 || gen == genBefore || len(before.path) != 0 {
+		t.Fatalf("the late page of the top moved the browse: %+v (gen %d, was %d)", loc, gen, genBefore)
+	}
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Warm up|▸ 2026" {
+		t.Fatalf("not inside Clubs after the late page: %v", got)
+	}
+}
+
+// Choosing the source again opens it at the top; a page of the folder the DJ was in that is
+// still being read must not bring the folder back.
+func TestRekordboxLatePageCannotUndoAReset(t *testing.T) {
+	e, hold := newHoldEnv(t)
+	e.open(t, "▸ Clubs")
+	wait := e.startPage(t, hold) // the page of Clubs, held in its read
+	e.s.tidal.resetRbxNavigation()
+	wait()
+	if loc, _ := e.s.tidal.rbxPlace(); loc.key != "" || len(loc.path) != 0 {
+		t.Fatalf("the late page of Clubs undid the reset: %+v", loc)
+	}
+	if got := e.playlistTitles(t); got[0] != "Tracks" {
+		t.Fatalf("the source did not stay at the top: %v", got)
+	}
+}
+
+// A client that gave up leaves a page that may be cut short (its dial failed with the request);
+// it must not replace the rows of the page the deck still shows, so the DJ's next tap lands.
+func TestRekordboxCanceledPageKeepsTheRowsOfTheShownPage(t *testing.T) {
+	e, _ := newTreeEnv(t)
+	e.playlistTitles(t)
+	g := e.s.tidal
+	g.rbxNav.mu.Lock()
+	rows := slices.Clone(g.rbxNav.rows)
+	g.rbxNav.mu.Unlock()
+	if len(rows) == 0 {
+		t.Fatal("the top has a folder row")
+	}
+	e.open(t, "▸ Clubs") // browse is in Clubs; the rows are still those of the top page
+	dialRekordbox = func(ctx context.Context, _ net.IP, _ byte) (rbxLink, error) { return nil, ctx.Err() }
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/v1/users/1/playlists", nil).WithContext(ctx)
+	cancel()
+	g.rbxPlaylistsPage(httptest.NewRecorder(), req)
+	g.rbxNav.mu.Lock()
+	after, loc := slices.Clone(g.rbxNav.rows), g.rbxNav.loc
+	g.rbxNav.mu.Unlock()
+	if !reflect.DeepEqual(after, rows) {
+		t.Fatalf("a canceled page replaced the rows: %+v, want %+v", after, rows)
+	}
+	if len(loc.path) != 1 || loc.path[0] != 1 {
+		t.Fatalf("a canceled page moved the browse: %+v", loc)
+	}
+}
+
+// The moves of the browse and the pages read for it, all at once, leave a place that is one of
+// the places a DJ asked for (run with -race).
+func TestRekordboxNavigationStateIsRaceFree(t *testing.T) {
+	e, _ := newTreeEnv(t)
+	e.playlistTitles(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(3)
+		go func() { defer wg.Done(); e.s.tidal.resetRbxNavigation() }()
+		go func() {
+			defer wg.Done()
+			resp, err := http.Get(e.base + "/v1/users/1/playlists")
+			if err == nil {
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			body, _ := json.Marshal(map[string]any{"index": 1, "title": "▸ Clubs"})
+			resp, err := http.Post(e.base+"/v1/enginex/rekordbox/nav", "application/json", bytes.NewReader(body))
+			if err == nil {
+				resp.Body.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	loc, _ := e.s.tidal.rbxPlace()
+	if !(loc.key == "" && len(loc.path) == 0) && !(len(loc.path) == 1 && loc.path[0] == 1) {
+		t.Fatalf("a place nobody asked for: %+v", loc)
 	}
 }

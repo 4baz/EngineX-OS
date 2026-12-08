@@ -21104,34 +21104,70 @@ assert.equal(scListCell('0', 'Deezer [127.5 BPM]', 2), '');
 class RekordboxFolderNavigationQmlTest(unittest.TestCase):
     """#434: a rekordbox folder opens the next level of the gateway's browse, not a playlist."""
 
+    ROOT_FUNCTIONS = ("scRbxShowing", "scRbxNavRow", "scRbxNavigate")
+
     @staticmethod
     def breadcrumb(name):
         return LAB / "5.4.0/qrc/Skins/Embedded/Views/BrowseView/Components/BreadcrumbView" / name
 
-    @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_folder_and_back_rows_post_the_row_and_enter_the_playlists_again(self):
-        fn = PrimeGoTidalQRTest.function(bp.TIDAL_OPEN_530, "scRbxNavigate")
-        self.assertTrue(fn.isascii(), "the QML must not depend on the file's encoding for the row marks")
-        script = """
+    @staticmethod
+    def hooks():
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            return bp.edits(True)
+        finally:
+            bp.ROOT = old_root
+
+    def patched(self, name):
+        """The real 5.4.0 file with the UI mod's edits applied, or the test is skipped."""
+        path = self.breadcrumb(name)
+        if not path.is_file():
+            self.skipTest("the 5.4.0 QML of the firmware lab is not here")
+        qml = path.read_text()
+        for old, new in self.hooks()["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/" + name]:
+            qml = bp.patch(qml, old, new, name)
+        return qml
+
+    def root_functions(self):
+        fn = PrimeGoTidalQRTest.function
+        return "\n".join(fn(bp.TIDAL_OPEN_530, name) for name in self.ROOT_FUNCTIONS)
+
+    def run_js(self, script):
+        PrimeGoTidalQRTest.run_js(self, script)
+
+    # What the root of EmbeddedMain.qml does, run on its own source. The stubs stand for the
+    # parts of Engine it talks to.
+    PRELUDE = """
 const sent = [];
 const calls = [];
-let xhr;
+let aborted = 0;
 globalThis.XMLHttpRequest = class {
-    open(method, url) { this.method = method; this.url = url; xhr = this; }
+    open(method, url) { this.method = method; this.url = url; }
     setRequestHeader(k, v) { this.type = v; }
     send(body) { this.body = body; sent.push(this); }
+    abort() { aborted++; this.aborted = true; }
 };
-globalThis.Planck = {librarianController: {streamingPlaylistsController: {invalidateUI() { calls.push('invalidate'); }}}};
-globalThis.scEnterTimer = {start() { calls.push('enter'); }};
-let scScope = 'rekordbox', scEnterTries = 0;
-""" + fn + """
+let provider = 'TIDAL';
+globalThis.Planck = {librarianController: {
+    streamingInterfaceController: {get selectedProviderName() { return provider; }},
+    streamingPlaylistsController: {invalidateUI() { calls.push('invalidate'); }},
+}};
+globalThis.scEnterTimer = {start() { calls.push('start'); }, restart() { calls.push('enter'); }};
+let scScope = 'rekordbox', scEnterTries = 0, scRbxNavSeq = 0, scRbxNavXhr = null;
+"""
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_folder_and_back_rows_post_the_row_and_enter_the_playlists_again(self):
+        self.assertTrue(self.root_functions().isascii(), "the QML must not depend on the file's encoding for the row marks")
+        script = self.PRELUDE + self.root_functions() + """
 // A playlist, a track or nothing is not a row that moves the browse: the stock push goes on.
 assert.equal(scRbxNavigate({index: 2, title: 'Warm up'}), false);
-assert.equal(scRbxNavigate({index: 2, title: ' \u25b8 Mine'}), false, 'a playlist named like a folder has a space first');
+assert.equal(scRbxNavigate({index: 2, title: ' \\u25b8 Mine'}), false, 'a playlist named like a folder has a space first');
 assert.equal(scRbxNavigate(null), false);
 assert.equal(sent.length, 0);
 // A folder, in any of the deck's languages, and the row that goes back up.
-for (const [index, title] of [[1, '\u25b8 Clubs'], [0, '\u2190 Back'], [0, '\u2190 \u8fd4\u56de\u4e0a\u4e00\u7ea7']]) {
+for (const [index, title] of [[1, '\\u25b8 Clubs'], [0, '\\u2190 Back'], [0, '\\u2190 \\u8fd4\\u56de\\u4e0a\\u4e00\\u7ea7']]) {
     assert.equal(scRbxNavigate({index, title}), true, title);
     const req = sent[sent.length - 1];
     assert.equal(req.method, 'POST');
@@ -21145,36 +21181,206 @@ for (const [index, title] of [[1, '\u25b8 Clubs'], [0, '\u2190 Back'], [0, '\u21
     assert.equal(scEnterTries, 8);
     calls.length = 0; scEnterTries = 0;
 }
+assert.equal(aborted, 0, 'a request that was answered is not aborted by the next');
 // Only while rekordbox is the source on show.
 scScope = 'deezer';
-assert.equal(scRbxNavigate({index: 1, title: '\u25b8 Clubs'}), false);
+assert.equal(scRbxNavigate({index: 1, title: '\\u25b8 Clubs'}), false);
 assert.equal(sent.length, 3);
 """
         self.run_js(script)
 
-    def run_js(self, script):
-        PrimeGoTidalQRTest.run_js(self, script)
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_other_streaming_sources_are_never_taken_for_rekordbox(self):
+        # root.scScope stays "rekordbox" while the DJ opens one of Engine's own sources; the
+        # provider the browser shows tells them apart.
+        script = self.PRELUDE + self.root_functions() + """
+for (provider of ['Dropbox', 'Apple Music', 'Amazon Music', 'Beatsource', 'SoundCloud', '', undefined, null]) {
+    assert.equal(scRbxShowing(), false, String(provider));
+    assert.equal(scRbxNavRow('\\u25b8 Clubs'), false, String(provider));
+    assert.equal(scRbxNavigate({index: 1, title: '\\u25b8 Clubs'}), false, String(provider));
+}
+assert.equal(sent.length, 0);
+for (provider of ['TIDAL', 'Tidal', 'tidal']) assert.equal(scRbxShowing(), true, provider);
+provider = 'TIDAL';
+globalThis.Planck.librarianController.streamingInterfaceController = null;
+assert.equal(scRbxShowing(), false, 'no interface controller yet');
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_double_tap_and_source_switch_never_read_a_page_that_is_not_ours(self):
+        script = self.PRELUDE + self.root_functions() + """
+const clubs = {index: 1, title: '\\u25b8 Clubs'}, back = {index: 0, title: '\\u2190 Back'};
+const answer = (x, status = 200) => { x.readyState = 4; x.status = status; x.onreadystatechange(); };
+// A double tap sends twice, aborts the first request and reads the page once, for the second.
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(sent.length, 2);
+assert.equal(aborted, 1);
+assert.equal(sent[0].aborted, true);
+assert.equal(sent[1].aborted, undefined);
+answer(sent[0], 0); // the abort's own callback, or a late answer
+assert.deepEqual(calls, [], 'a request that is not the latest reads nothing');
+answer(sent[1]);
+assert.deepEqual(calls, ['invalidate', 'enter']);
+calls.length = 0;
+assert.equal(scRbxNavXhr, null);
+// A late answer of an older request cannot undo the newer: two rows, answered in the wrong order.
+sent.length = 0;
+scRbxNavigate(clubs); scRbxNavigate(back);
+answer(sent[1]); answer(sent[0]);
+assert.deepEqual(calls, ['invalidate', 'enter'], 'once, for the latest row only');
+calls.length = 0;
+// The source changes while the request is out: nothing is read, nothing re-entered.
+for (const leave of [() => { scScope = 'deezer'; }, () => { provider = 'Dropbox'; }]) {
+    scScope = 'rekordbox'; provider = 'TIDAL'; scEnterTries = 0; sent.length = 0;
+    assert.equal(scRbxNavigate(clubs), true);
+    leave();
+    answer(sent[0]);
+    assert.deepEqual(calls, []);
+    assert.equal(scEnterTries, 0);
+}
+"""
+        self.run_js(script)
+
+    # The stock handlers the UI mod hooks, run on the real 5.4.0 source with the edits applied.
+    BIND = """
+// A QML function or handler as part of its object: a name is looked up on the object first.
+function bind(scope, src) { return new Function('scope', 'with (scope) { return ' + src + ' }')(scope); }
+function handler(scope, body) { return new Function('scope', 'with (scope) ' + body).bind(null, scope); }
+const rows = {};  // what the current row of the stack holds
+function view(over = {}) {
+    const v = Object.assign({
+        objectName: 'StreamingPlaylists', isStreamingContent: true, currentIndex: 1,
+        contentContainer: {stackView: {depth: 2, get currentItemTitle() { return rows.title; }, currentItem: {hasChildren: false}}},
+        root: globalThis.rootObject, pushed: 0,
+    }, over);
+    return v;
+}
+"""
+
+    def handler_script(self):
+        view_qml = self.patched("BreadcrumbView.qml")
+        fns = PrimeGoTidalQRTest.function
+        return (
+            self.PRELUDE + self.root_functions() + self.BIND
+            + "globalThis.rootObject = {scRbxNavRow, scRbxNavigate, get scScope() { return scScope; }};\n"
+            + "const isNavRow = " + json.dumps(fns(view_qml, "scRbxIsNavRow")) + ";\n"
+            + "const openCurrent = " + json.dumps(fns(view_qml, "scRbxOpenCurrent")) + ";\n"
+            + "const pushSource = " + json.dumps(fns(view_qml, "push")) + ";\n"
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_encoder_press_opens_a_folder_row_that_has_no_children(self):
+        view_qml = self.patched("BreadcrumbView.qml")
+        start = view_qml.index("onFolderDown:")
+        brace = view_qml.index("{", start)
+        depth, end = 1, brace + 1
+        while depth:
+            depth += (view_qml[end] == "{") - (view_qml[end] == "}")
+            end += 1
+        handler = view_qml[brace:end]
+        # FocusAreaItemActionHandler's folder-down: a row without children used to end in
+        # tryMoveFocusToTrackList(), which does nothing for a page whose rows hold no tracks.
+        self.assertLess(handler.index("scRbxOpenCurrent()"), handler.index("hasChildren"))
+        self.assertLess(handler.index("scRbxOpenCurrent()"), handler.index("tryMoveFocusToTrackList()"))
+        script = self.handler_script() + "const folderDown = " + json.dumps(handler) + ";\n" + """
+function press(over, childModel) {
+    const log = [];
+    const v = view(over);
+    v.scRbxIsNavRow = bind(v, isNavRow);
+    v.scRbxOpenCurrent = bind(v, openCurrent);
+    v.push = () => log.push('push');
+    handler({breadcrumbView: v, currentItemChildModel: childModel, contentContainer: v.contentContainer,
+        tryMoveFocusToTrackList: () => log.push('track list')}, folderDown)();
+    return log;
+}
+const noChildren = {hasChildren: false};
+// A folder row and the back row have no children in Engine's model: the press must still open them.
+for (const [index, title] of [[1, '\\u25b8 Clubs'], [0, '\\u2190 Back']]) {
+    rows.title = title; sent.length = 0;
+    assert.deepEqual(press({currentIndex: index}, noChildren), [], title + ': neither the track list nor a stock push');
+    assert.equal(sent.length, 1, title);
+    assert.deepEqual(JSON.parse(sent[0].body), {index, title});
+}
+// A playlist keeps the stock behaviour.
+rows.title = 'Warm up'; sent.length = 0;
+assert.deepEqual(press({}, noChildren), ['track list']);
+assert.deepEqual(press({}, {hasChildren: true}), ['push']);
+assert.equal(sent.length, 0);
+// Not Engine's streaming playlists below the first level, not the TIDAL carrier of rekordbox: stock.
+rows.title = '\\u25b8 Clubs';
+for (const over of [{objectName: 'StreamingFiles'}, {objectName: 'StreamingFilter'}, {isStreamingContent: false},
+        {contentContainer: {stackView: {depth: 1, currentItemTitle: rows.title}}}, {currentIndex: -1}]) {
+    assert.deepEqual(press(over, noChildren), ['track list'], JSON.stringify(over));
+}
+provider = 'Dropbox';
+assert.deepEqual(press({}, noChildren), ['track list'], 'another streaming source');
+provider = 'TIDAL'; scScope = 'deezer';
+assert.deepEqual(press({}, noChildren), ['track list'], 'another source of the carrier');
+assert.equal(sent.length, 0);
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_one_touch_opens_a_folder_row_when_browsing_selects_first(self):
+        stack_qml = self.patched("BreadcrumbStackView.qml")
+        marker = "                onClicked: {\n                    breadcrumbView.itemClicked("
+        start = stack_qml.index(marker)
+        brace = stack_qml.index("{", start)
+        depth, end = 1, brace + 1
+        while depth:
+            depth += (stack_qml[end] == "{") - (stack_qml[end] == "}")
+            end += 1
+        handler = stack_qml[brace:end]
+        self.assertIn('breadcrumbView.browseBehavior === "Open"', handler)
+        self.assertIn("clickedOnce || breadcrumbView.scRbxIsNavRow(title)", handler)
+        script = self.handler_script() + "const clicked = " + json.dumps(handler) + ";\n" + """
+function touch(title, behavior, over = {}) {
+    const log = [];
+    const v = view(over);
+    v.scRbxIsNavRow = bind(v, isNavRow);
+    v.browseBehavior = behavior;
+    v.itemClicked = () => log.push('clicked');
+    const scope = {breadcrumbView: v, breadcrumbViewListEntryDelegate: {}, title, shouldEnterCurrentItem: false, clickedOnce: false,
+        forceActiveFocus: () => log.push('focus'), push: () => log.push('push')};
+    handler(scope, clicked)();
+    return [log, scope.clickedOnce];
+}
+// "Select": the first touch of a playlist only selects it, as in stock.
+assert.deepEqual(touch('Warm up', 'Select'), [['clicked', 'focus'], true]);
+// ... but a folder row and the back row open on the first touch.
+for (const title of ['\\u25b8 Clubs', '\\u2190 Back']) {
+    assert.deepEqual(touch(title, 'Select'), [['clicked', 'focus', 'push'], false], title);
+}
+// "Open" is as it was.
+assert.deepEqual(touch('Warm up', 'Open'), [['clicked', 'focus', 'push'], false]);
+// Not the playlists of the TIDAL carrier: the first touch only selects.
+for (const over of [{objectName: 'StreamingFiles'}, {objectName: 'StreamingFilter'},
+        {contentContainer: {stackView: {depth: 1}}}]) {
+    assert.deepEqual(touch('\\u25b8 Clubs', 'Select', over), [['clicked', 'focus'], true], JSON.stringify(over));
+}
+provider = 'Dropbox';
+assert.deepEqual(touch('\\u25b8 Clubs', 'Select'), [['clicked', 'focus'], true], 'another streaming source');
+"""
+        self.run_js(script)
 
     def test_push_is_where_a_touch_the_encoder_and_enter_all_end(self):
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            edits = bp.edits(True)["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"]
-        finally:
-            bp.ROOT = old_root
+        edits = self.hooks()["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"]
         hooks = [new for old, new in edits if old == "    function push(shouldAnimate = true) {\n"]
         self.assertEqual(len(hooks), 1)
-        self.assertIn('root.scScope === "rekordbox"', hooks[0])
-        self.assertIn("root.scRbxNavigate({index: currentIndex, title: String(contentContainer.stackView.currentItemTitle", hooks[0])
+        # Only Engine's streaming playlists browse, below its first level, on the TIDAL carrier of rekordbox.
+        self.assertIn('objectName === "StreamingPlaylists"', hooks[0])
+        self.assertIn("contentContainer.stackView.depth > 1", hooks[0])
+        self.assertIn("root.scRbxNavRow(title)", hooks[0])
+        self.assertIn("root.scRbxNavigate({index: currentIndex, title: title})", hooks[0])
         view, stack = self.breadcrumb("BreadcrumbView.qml"), self.breadcrumb("BreadcrumbStackView.qml")
         if not (view.is_file() and stack.is_file()):
             self.skipTest("the 5.4.0 QML of the firmware lab is not here")
-        qml = view.read_text()
-        for old, new in edits:
-            qml = bp.patch(qml, old, new, "BreadcrumbView.qml")
+        qml = self.patched("BreadcrumbView.qml")
         # The hook is the first thing push() does, before it queues for a transition in progress.
         body = qml[qml.index("    function push(shouldAnimate = true) {"):]
-        self.assertLess(body.index("scRbxNavigate"), body.index("stackView.busy"))
+        self.assertLess(body.index("scRbxOpenCurrent()"), body.index("stackView.busy"))
         # Every way into a row ends in that one function: a touch and the encoder's press
         # (selectIndexInDelegate), the Enter and Right keys, a transition's queued push, and
         # a row's own click.
@@ -21182,11 +21388,17 @@ assert.equal(sent.length, 3);
         self.assertGreaterEqual(stack_qml.count("breadcrumbView.push("), 3)
         self.assertIn("breadcrumbView.push(shouldAnimate)", stack_qml)
         self.assertIn("push(shouldAnimate)", qml[qml.index("function onBusyChanged()"):])
-        # The encoder's press (FocusAreaItemActionHandler's folder-down) calls breadcrumbView.push().
+        # The encoder's press (FocusAreaItemActionHandler's folder-down) calls breadcrumbView.push()
+        # only for a row with children, so the hook sits in front of that test too.
         self.assertIn("breadcrumbView.push()", qml[qml.index("onFolderDown:"):])
-        # The page is read again through the signal the streaming playlists view listens to.
+        self.assertIn("breadcrumbView.scRbxOpenCurrent()", qml[qml.index("onFolderDown:"):])
+        # The page is read again through the signal the streaming playlists view listens to, and
+        # the view the hooks gate on is the one with that name.
         playlists = LAB / "5.4.0/qrc/Skins/Embedded/Views/Streaming/StreamingPlaylists.qml"
         self.assertIn("function onInvalidateUI()", playlists.read_text())
+        self.assertIn('objectName: "StreamingPlaylists"', playlists.read_text())
+        for other in ("StreamingFiles", "StreamingFilter"):
+            self.assertIn('objectName: "%s"' % other, (playlists.parent / (other + ".qml")).read_text())
 
 
 if __name__ == "__main__":

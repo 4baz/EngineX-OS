@@ -58,29 +58,45 @@ type rbxNavRow struct {
 }
 
 // rbxNavState is the browse's place and the rows of the page that was sent for it.
+//
+// A page is read while the browse can move: reading a level takes as long as the player or the
+// computer needs, and a DJ can open a row, or choose the source again, in that time. gen counts
+// those moves. A page read remembers the gen it started at and may record its rows only if the
+// browse has not moved since, so a page that finished late (or that its client gave up on)
+// never puts the browse back where it was.
 type rbxNavState struct {
 	mu   sync.Mutex
 	loc  rbxLocation
 	rows []rbxNavRow
+	gen  uint64
 }
 
-func (g *tidalGateway) rbxLocation() rbxLocation {
+// rbxPlace is where the browse is, and the count of moves to hand to setRbxPage with the page
+// that is read for it.
+func (g *tidalGateway) rbxPlace() (rbxLocation, uint64) {
 	g.rbxNav.mu.Lock()
 	defer g.rbxNav.mu.Unlock()
-	return g.rbxNav.loc
+	return g.rbxNav.loc, g.rbxNav.gen
 }
 
 // resetRbxNavigation puts the browse back at the top: opening the source starts there.
 func (g *tidalGateway) resetRbxNavigation() {
 	g.rbxNav.mu.Lock()
 	g.rbxNav.loc, g.rbxNav.rows = rbxLocation{}, nil
+	g.rbxNav.gen++
 	g.rbxNav.mu.Unlock()
 }
 
-func (g *tidalGateway) setRbxPage(loc rbxLocation, rows []rbxNavRow) {
+// setRbxPage records the rows of a page read for the place rbxPlace gave at gen. It reports
+// whether they were kept: a page whose browse moved on meanwhile is dropped whole.
+func (g *tidalGateway) setRbxPage(loc rbxLocation, rows []rbxNavRow, gen uint64) bool {
 	g.rbxNav.mu.Lock()
+	defer g.rbxNav.mu.Unlock()
+	if g.rbxNav.gen != gen {
+		return false
+	}
 	g.rbxNav.loc, g.rbxNav.rows = loc, rows
-	g.rbxNav.mu.Unlock()
+	return true
 }
 
 // rbxNavList reports whether a rekordbox list id is a row that moves the browse and holds no
@@ -139,5 +155,6 @@ func (g *tidalGateway) rbxNavigate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.rbxNav.loc = g.rbxNav.rows[found].target
+	g.rbxNav.gen++ // a page that is being read for the place left is out of date
 	respond(w, map[string]any{"ok": true})
 }

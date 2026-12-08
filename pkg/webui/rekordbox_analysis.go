@@ -1308,6 +1308,9 @@ func rbxAnalysisWithSource(link rbxLink, id uint32) (*rekordbox.Analysis, rbxFin
 		}
 		binary.BigEndian.PutUint32(out[8:], uint32(len(out)))
 		if s, err := rekordbox.ParseAnalysis(out); err == nil {
+			// A waveform of zeros is how rekordbox answers a track it has not analysed: kept, it
+			// would end the questions and publish a flat overview as the complete one.
+			s.Waveforms = slices.DeleteFunc(s.Waveforms, func(w rekordbox.Waveform) bool { return !rbxWaveHasData(w) })
 			a.Merge(s)
 		}
 	}

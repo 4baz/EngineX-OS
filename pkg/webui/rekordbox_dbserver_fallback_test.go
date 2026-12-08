@@ -181,17 +181,46 @@ func rbxWaveBytes(n int) []byte {
 	return b
 }
 
+// rbxDetailReply is what a dbserver answers 0x2904 with: 19 bytes in front of the entries
+// (beat-link's WaveformDetail.LEADING_DBSERVER_JUNK_BYTES). They are not zero, so that an
+// all-zero waveform behind them cannot pass for one.
+func rbxDetailReply(entries []byte) []byte {
+	junk := bytes.Repeat([]byte{0x1f}, 19)
+	return append(junk, entries...)
+}
+
 func TestRbxDetailWaveformShapes(t *testing.T) {
-	raw := rbxWaveBytes(1500)
+	entries := rbxWaveBytes(1500)
+	raw := rbxDetailReply(entries)
 	w, ok := rbxDetailWaveform(raw)
-	if !ok || w.Tag != "PWV3" || w.EntryBytes != 1 || !bytes.Equal(w.Data, raw) {
-		t.Fatalf("raw detail: %v %+v", ok, w.Tag)
+	if !ok || w.Tag != "PWV3" || w.EntryBytes != 1 || !bytes.Equal(w.Data, entries) {
+		t.Fatalf("raw detail: %v %+v (%d bytes, want the %d after the 19 of the dbserver)", ok, w.Tag, len(w.Data), len(entries))
+	}
+	// The 19 bytes are not entries: the first column is the first byte after them.
+	if w.Data[0] != entries[0] || len(w.Data) != len(raw)-19 {
+		t.Fatalf("the dbserver's leading bytes were read as heights: %v", w.Data[:3])
+	}
+	// Zeros behind the junk (whose own low bits are not zero) are the answer of a track rekordbox
+	// has not analysed, however the 19 bytes look.
+	if _, ok := rbxDetailWaveform(rbxDetailReply(make([]byte, 1500))); ok {
+		t.Fatal("a waveform of zeros behind the dbserver's bytes was taken")
 	}
 	if _, ok := rbxDetailWaveform(make([]byte, 1500)); ok {
 		t.Fatal("a waveform of zeros is the answer of a track rekordbox has not analysed")
 	}
+	// Whiteness without a height draws nothing.
+	white := bytes.Repeat([]byte{0xe0}, 1500)
+	if _, ok := rbxDetailWaveform(rbxDetailReply(white)); ok {
+		t.Fatal("whiteness alone was taken for a waveform")
+	}
 	if _, ok := rbxDetailWaveform(raw[:40]); ok {
 		t.Fatal("less than a second of detail was taken")
+	}
+	if _, ok := rbxDetailWaveform(raw[:19+149]); ok {
+		t.Fatal("under a second of entries behind the 19 bytes was taken")
+	}
+	if _, ok := rbxDetailWaveform(raw[:19+150]); !ok {
+		t.Fatal("a second of entries behind the 19 bytes was refused")
 	}
 	// The reply as an analysis section: PWV5 with its own header, behind padding.
 	sec := make([]byte, 24+2*300)
@@ -210,20 +239,55 @@ func TestRbxDetailWaveformShapes(t *testing.T) {
 }
 
 func TestRbxPreviewWaveformShapes(t *testing.T) {
-	// A player's reply: 400 columns of two layers, then the 100-byte compact preview.
+	// A player's reply: 400 columns of two bytes, a height (0 to 31) and then its whiteness
+	// (0 to 7), then the 100-byte compact preview (beat-link's segmentHeight and segmentColor).
 	b := make([]byte, 900)
 	for i := 0; i < 400; i++ {
-		b[2*i] = byte(i%24) | 0x20 // the front layer: a height and the whiteness above it
-		b[2*i+1] = byte(i%24)/2 | 0x40
+		b[2*i] = byte(i % 24)
+		b[2*i+1] = byte(i % 8)
+	}
+	for i := 800; i < 900; i++ {
+		b[i] = 0xff // the compact preview is not a column
 	}
 	w, ok := rbxPreviewWaveform(b)
 	if !ok || w.Tag != "PWAV" || w.EntryBytes != 1 || len(w.Data) != 400 {
 		t.Fatalf("900 bytes: %v %+v", ok, w)
 	}
+	// A column is packed as PWAV has it: the height in the low five bits, the whiteness above.
 	for i, v := range w.Data {
-		if v != byte(i%24) {
-			t.Fatalf("column %d is %d, want %d", i, v, i%24)
+		if want := byte(i%24) | byte(i%8)<<5; v != want {
+			t.Fatalf("column %d is %#x, want %#x", i, v, want)
 		}
+	}
+	// The whiteness is not a height: quiet columns keep their height however white they are.
+	quiet := make([]byte, 900)
+	for i := 0; i < 400; i++ {
+		quiet[2*i] = byte(i % 3) // 0, 1 or 2
+		quiet[2*i+1] = 7
+	}
+	if w, ok = rbxPreviewWaveform(quiet); !ok {
+		t.Fatal("a quiet preview was refused")
+	}
+	for i, v := range w.Data {
+		if v&0x1f != byte(i%3) || v>>5 != 7 {
+			t.Fatalf("quiet column %d: height %d whiteness %d, want %d and 7", i, v&0x1f, v>>5, i%3)
+		}
+	}
+	// No height anywhere with the whiteness all up is a track rekordbox has not analysed.
+	white := make([]byte, 900)
+	for i := 0; i < 400; i++ {
+		white[2*i+1] = 7
+	}
+	if _, ok = rbxPreviewWaveform(white); ok {
+		t.Fatal("whiteness without a height was taken for a preview")
+	}
+	// Bits above the five of a height are not a height either.
+	high := make([]byte, 800)
+	for i := 0; i < 400; i++ {
+		high[2*i] = 0xe0
+	}
+	if _, ok = rbxPreviewWaveform(high); ok {
+		t.Fatal("the bits above a height were taken for one")
 	}
 	if w, ok = rbxPreviewWaveform(rbxWaveBytes(400)); !ok || w.Tag != "PWAV" || len(w.Data) != 400 {
 		t.Fatalf("400 bytes: %v %+v", ok, w.Tag)
@@ -307,7 +371,7 @@ func TestRbxAnalysisTakesWaveformAndCuesFromTheCDJRequests(t *testing.T) {
 		tag     string
 		asked   []string
 	}{
-		{"detail", rbxWaveBytes(450), nil, "PWV3", []string{"2904", "2b04", "2104"}},
+		{"detail", rbxDetailReply(rbxWaveBytes(450)), nil, "PWV3", []string{"2904", "2b04", "2104"}},
 		{"preview", nil, append(rbxWaveBytes(800), make([]byte, 100)...), "PWAV", []string{"2904", "2004", "2b04", "2104"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -407,7 +471,7 @@ func TestRekordboxLoadLeavesWaveformAndCuesWhere0x2c04AndTheColouredListAreEmpty
 	link := &rb73Link{
 		analysedRbxLink: analysedRbxLink{fakeRbxLink{paths}},
 		legacy:          append(rbxLegacyEntry(0, 1, 1, 300, 0), rbxLegacyEntry(1, 1, 0, 600, 750)...),
-		detail:          rbxWaveBytes(450),
+		detail:          rbxDetailReply(rbxWaveBytes(450)),
 	}
 	dialRekordbox = func(context.Context, net.IP, byte) (rbxLink, error) { return link, nil }
 	old := rbxAnalysisDir
@@ -488,5 +552,273 @@ func TestRekordboxManifestRefreshesALoopEndWithItsCues(t *testing.T) {
 	}
 	if !bytes.Equal(was[3], got[3]) {
 		t.Fatal("the quick cues changed with a loop end")
+	}
+}
+
+// #434 review: rekordbox 7.3 answers the coloured list empty for tracks that have cues, so an
+// empty list says "no cues" only when the plain list says the same. If the plain list fails (a
+// dropped session, a cut reply) nothing is known, and the refresh at a load must keep the cues
+// it has rather than replace them with none.
+func TestRbxReadCuesKnowsNothingWhenThePlainListFailsAfterAnEmptyColouredOne(t *testing.T) {
+	legacy := append(rbxLegacyEntry(0, 1, 1, 300, 0), rbxLegacyEntry(0, 1, 0, 1500, 0)...)
+	errNo := context.DeadlineExceeded
+	for _, tc := range []struct {
+		name string
+		l    *cueLink
+	}{
+		{"empty coloured list, plain list refused", &cueLink{legacyErr: errNo}},
+		{"padded coloured list, plain list refused", &cueLink{ext: make([]byte, 12), legacyErr: errNo}},
+		{"empty coloured list, plain list cut", &cueLink{legacy: legacy[:50]}},
+		{"empty coloured list, plain list with stray bytes", &cueLink{legacy: append(bytes.Clone(legacy), 1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cues, hash, ok := rbxReadCues(tc.l, 1)
+			if ok || len(cues) != 0 || hash != [sha256.Size]byte{} {
+				t.Fatalf("ok=%v cues=%+v hash=%x: nothing was learned, so nothing may be said", ok, cues, hash)
+			}
+			// The fingerprint of the cues stays what it was: the refresh sees no change.
+			var previous rbxFingerprint
+			for i := range previous {
+				previous[i] = 0xaa
+			}
+			a, next := rbxReadSourceEdits(tc.l, 1, previous)
+			if len(a.Cues) != 0 || !bytes.Equal(next[sha256.Size:], previous[sha256.Size:]) {
+				t.Fatalf("cues %+v, fingerprint changed: %v", a.Cues, !bytes.Equal(next[sha256.Size:], previous[sha256.Size:]))
+			}
+		})
+	}
+	// Both lists answering validly and empty is still a track without cues, as before.
+	l := &cueLink{}
+	if cues, hash, ok := rbxReadCues(l, 1); !ok || len(cues) != 0 || hash != sha256.Sum256(nil) {
+		t.Fatalf("a track without cues: ok=%v cues=%+v", ok, cues)
+	}
+	// And a valid plain list after an empty coloured one still gives its cues.
+	if cues, _, ok := rbxReadCues(&cueLink{legacy: legacy}, 1); !ok || len(cues) != 2 {
+		t.Fatalf("plain list after an empty coloured one: ok=%v cues=%+v", ok, cues)
+	}
+}
+
+// rbxFlakyCueLink is rekordbox 7.3 with a plain cue list that drops out: 0x2b04 is always empty.
+type rbxFlakyCueLink struct {
+	analysedRbxLink
+	failing *atomic.Bool
+}
+
+func (rbxFlakyCueLink) Analysis(uint32, string, string) ([]byte, error) { return nil, nil }
+func (rbxFlakyCueLink) CuesExtended(uint32) ([]byte, error)             { return nil, nil }
+func (l rbxFlakyCueLink) Cues(uint32) ([]byte, error) {
+	if l.failing.Load() {
+		return nil, context.DeadlineExceeded
+	}
+	return append(rbxLegacyEntry(0, 1, 1, 300, 0), rbxLegacyEntry(0, 1, 0, 1500, 0)...), nil
+}
+
+func TestRekordboxRefreshKeepsCachedCuesWhenThePlainListDropsOut(t *testing.T) {
+	paths := map[uint32]string{1: "/Users/dj/Music/x.m4a"}
+	e := newRbxEnv(t, paths)
+	if err := os.WriteFile(filepath.Join(e.share, "x.m4a"), testfixture.AACWithPriming(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := rbxAnalysisDir
+	rbxAnalysisDir = t.TempDir()
+	t.Cleanup(func() { rbxAnalysisDir = old })
+	t.Cleanup(rbxAnalysisJobs.Wait)
+	var failing atomic.Bool
+	link := rbxFlakyCueLink{analysedRbxLink{fakeRbxLink{paths}}, &failing}
+	dialRekordbox = func(context.Context, net.IP, byte) (rbxLink, error) { return link, nil }
+	ids, _ := e.trackIDs(t, "Tracks")
+	rbxAnalysisJobs.Wait()
+	id := ids["First"]
+	before, err := os.ReadFile(rbxAnalysisPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rbxTestBlobs(t, before)[3]) == 0 {
+		t.Fatal("the cues of the plain list were not published at the first load")
+	}
+	source, _ := os.ReadFile(rbxAnalysisPath(id) + ".source")
+	failing.Store(true) // 0x2104 now fails; 0x2b04 is still empty
+	tidalGet(t, e.base, fmt.Sprintf("/v1/tracks/%d/playbackinfopostpaywall", id), 200, nil)
+	after, err := os.ReadFile(rbxAnalysisPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the refresh replaced the cached cues (%d quick-cue bytes) with %d", len(rbxTestBlobs(t, before)[3]), len(rbxTestBlobs(t, after)[3]))
+	}
+	if now, _ := os.ReadFile(rbxAnalysisPath(id) + ".source"); !bytes.Equal(source, now) {
+		t.Fatal("the fingerprint moved on a failed read")
+	}
+}
+
+// rbxSection is a section as 0x2c04 hands it out: the header, then count entries of width
+// bytes, each byte given by fill.
+func rbxSection(tag string, width, count uint32, fill func(i int) byte) []byte {
+	h := 24
+	if tag == "PWAV" {
+		h = 20 // PWAV has no entry width: one byte each, the count at 12
+	}
+	sec := make([]byte, h+int(width*count))
+	copy(sec, tag)
+	binary.BigEndian.PutUint32(sec[4:], uint32(h))
+	binary.BigEndian.PutUint32(sec[8:], uint32(len(sec)))
+	if tag == "PWAV" {
+		binary.BigEndian.PutUint32(sec[12:], count)
+	} else {
+		binary.BigEndian.PutUint32(sec[12:], width)
+		binary.BigEndian.PutUint32(sec[16:], count)
+	}
+	for i := h; i < len(sec); i++ {
+		sec[i] = fill(i - h)
+	}
+	return sec
+}
+
+// #434 review: a track rekordbox has not analysed answers 0x2c04 with waveform sections of zeros.
+// They are no waveform: kept, they end the questions at the best tag and the deck is given a flat
+// overview as the complete one, never trying the scrolling waveform or the preview.
+func TestRbxSectionWaveformRefusesWhatIsSilent(t *testing.T) {
+	zero := func(int) byte { return 0 }
+	loud := func(i int) byte { return byte(i%30 + 1) }
+	whiteOnly := func(int) byte { return 0xe0 } // the whiteness bits set, no height
+	for _, tc := range []struct {
+		tag          string
+		width, count uint32
+	}{
+		{"PWAV", 1, 400}, {"PWV3", 1, 300}, {"PWV4", 6, 100}, {"PWV5", 2, 300}, {"PWV7", 3, 200},
+	} {
+		if _, ok := rbxSectionWaveform(rbxSection(tc.tag, tc.width, tc.count, zero)); ok {
+			t.Errorf("%s of zeros was taken for a waveform", tc.tag)
+		}
+		if w, ok := rbxSectionWaveform(rbxSection(tc.tag, tc.width, tc.count, loud)); !ok || w.Tag != tc.tag {
+			t.Errorf("%s with heights was refused: %v %+v", tc.tag, ok, w.Tag)
+		}
+		// One entry that is not silent is a waveform.
+		one := func(i int) byte {
+			if i == 1 {
+				return 3
+			}
+			return 0
+		}
+		if _, ok := rbxSectionWaveform(rbxSection(tc.tag, tc.width, tc.count, one)); !ok {
+			t.Errorf("%s with one height was refused", tc.tag)
+		}
+	}
+	// PWAV and PWV3 entries carry the whiteness above the height, which is no column on its own.
+	for _, tag := range []string{"PWAV", "PWV3"} {
+		if _, ok := rbxSectionWaveform(rbxSection(tag, 1, 400, whiteOnly)); ok {
+			t.Errorf("%s with whiteness and no height was taken", tag)
+		}
+	}
+	if !rbxHasWave(&rekordbox.Analysis{Waveforms: []rekordbox.Waveform{{Tag: "PWV5", EntryBytes: 2, Data: []byte{0, 0, 0, 4}}}}) {
+		t.Error("a PWV5 with a non-zero entry has a waveform")
+	}
+	if rbxHasWave(&rekordbox.Analysis{Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: make([]byte, 60)}, {Tag: "PWAV", EntryBytes: 1, Data: bytes.Repeat([]byte{0xe0}, 400)}}}) {
+		t.Error("waveforms of zeros and of whiteness alone count as a waveform")
+	}
+}
+
+// sectionsLink answers 0x2c04 with the sections the test names, by tag, in the framing of rekordbox 7.
+type sectionsLink struct {
+	rb73Link
+	sections map[string][]byte
+}
+
+func (l *sectionsLink) Analysis(id uint32, tag, file string) ([]byte, error) {
+	l.mu.Lock()
+	l.tags = append(l.tags, tag)
+	l.mu.Unlock()
+	if sec := l.sections[tag]; sec != nil {
+		return append(binary.LittleEndian.AppendUint32(nil, uint32(len(sec))), sec...), nil
+	}
+	return nil, nil
+}
+
+func TestRbxAnalysisPassesOverASilentWaveformSection(t *testing.T) {
+	zero := func(int) byte { return 0 }
+	loud := func(i int) byte { return byte(i%30 + 1) }
+	// The best tags answer with zeros, a lower one has the waveform: it is the one used.
+	l := &sectionsLink{sections: map[string][]byte{
+		"PWV7": rbxSection("PWV7", 3, 20, zero),
+		"PWV5": rbxSection("PWV5", 2, 300, zero),
+		"PWV3": rbxSection("PWV3", 1, 300, loud),
+	}}
+	a := rbxAnalysis(l, 1)
+	if len(a.Waveforms) != 1 || a.Waveforms[0].Tag != "PWV3" {
+		t.Fatalf("waveforms: %+v", a.Waveforms)
+	}
+	if want := []string{"PQTZ", "PCO2", "PCOB", "PWV7", "PWV5", "PWV4", "PWV3"}; !equalStrings(l.tags, want) {
+		t.Fatalf("0x2c04 asked %v, want %v", l.tags, want)
+	}
+	for _, k := range l.asked {
+		if k == "2904" || k == "2004" {
+			t.Fatalf("a CDJ waveform request was made with PWV3 in hand: %v", l.asked)
+		}
+	}
+	// Zeros at every tag: the scrolling waveform is asked, and what it answers is the overview.
+	l = &sectionsLink{sections: map[string][]byte{
+		"PWV7": rbxSection("PWV7", 3, 20, zero),
+		"PWV5": rbxSection("PWV5", 2, 300, zero),
+		"PWV4": rbxSection("PWV4", 6, 100, zero),
+		"PWV3": rbxSection("PWV3", 1, 300, zero),
+		"PWAV": rbxSection("PWAV", 1, 400, zero),
+	}}
+	l.detail = rbxDetailReply(rbxWaveBytes(450))
+	a = rbxAnalysis(l, 1)
+	if len(a.Waveforms) != 1 || a.Waveforms[0].Tag != "PWV3" || len(a.Waveforms[0].Data) != 450 {
+		t.Fatalf("the scrolling waveform was not used after zeros: %+v", a.Waveforms)
+	}
+	p, err := enginedb.EncodePerformance(rbxTestTrack(), a)
+	if err != nil || !p.Complete || len(p.Overview) == 0 {
+		t.Fatalf("complete=%v overview=%d err=%v", p.Complete, len(p.Overview), err)
+	}
+	// Zeros everywhere and nothing from the CDJ requests: no waveform is made up, and the deck
+	// is left to analyse the track (before, the zeros were published as a complete analysis).
+	l = &sectionsLink{sections: map[string][]byte{
+		"PWV7": rbxSection("PWV7", 3, 20, zero),
+		"PWAV": rbxSection("PWAV", 1, 400, zero),
+	}}
+	a = rbxAnalysis(l, 1)
+	if rbxHasWave(a) || len(a.Waveforms) != 0 {
+		t.Fatalf("waveforms from zeros: %+v", a.Waveforms)
+	}
+	if p, err = enginedb.EncodePerformance(rbxTestTrack(), a); err != nil || p.Complete || len(p.Overview) != 0 {
+		t.Fatalf("zeros were published as a complete analysis: complete=%v overview=%d err=%v", p.Complete, len(p.Overview), err)
+	}
+	if want := []string{"2904", "2004", "2b04", "2104"}; !equalStrings(l.asked, want) {
+		t.Fatalf("requests %v, want %v", l.asked, want)
+	}
+}
+
+// #434 review: a position of 0x2104 is half frames in a uint32, and its milliseconds need more
+// than 32 bits from 644245095 on; wrapping put such a cue at a time nobody set.
+func TestRbxHalfFrameMSRefusesWhatDoesNotFit(t *testing.T) {
+	const last = 644245094 // the largest count whose milliseconds fit in 32 bits
+	if ms, ok := rbxHalfFrameMS(last); !ok || uint64(ms) != (uint64(last)*100+7)/15 {
+		t.Fatalf("%d half frames: %d %v", last, ms, ok)
+	}
+	if ms, ok := rbxHalfFrameMS(300); !ok || ms != 2000 {
+		t.Fatalf("2 s: %d %v", ms, ok)
+	}
+	for _, h := range []uint32{last + 1, 0x80000000, 0xfffffffe} {
+		if ms, ok := rbxHalfFrameMS(h); ok {
+			t.Fatalf("%#x half frames were converted to %d ms", h, ms)
+		}
+	}
+	var b []byte
+	b = append(b, rbxLegacyEntry(0, 1, 1, 300, 0)...)                 // hot cue A at 2 s
+	b = append(b, rbxLegacyEntry(0, 1, 2, 0x80000000, 0)...)          // hot cue B past 32 bits of ms
+	b = append(b, rbxLegacyEntry(1, 1, 3, 600, 0x80000000)...)        // a loop that ends past it
+	b = append(b, rbxLegacyEntry(1, 1, 4, 0x80000000, 0x80000001)...) // a loop that starts past it
+	b = append(b, rbxLegacyEntry(0, 1, 0, last, 0)...)                // a memory cue at the last position that fits
+	cues, valid := rbxParseLegacyCueList(b)
+	if !valid || len(cues) != 2 {
+		t.Fatalf("valid=%v cues=%+v", valid, cues)
+	}
+	if cues[0].HotCue != 1 || cues[0].TimeMS != 2000 {
+		t.Fatalf("cue A: %+v", cues[0])
+	}
+	if want := uint32((uint64(last)*100 + 7) / 15); cues[1].HotCue != 0 || cues[1].TimeMS != want {
+		t.Fatalf("the last cue that fits: %+v, want %d ms", cues[1], want)
 	}
 }

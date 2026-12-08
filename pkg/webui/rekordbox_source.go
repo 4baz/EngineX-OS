@@ -211,7 +211,8 @@ func (g *tidalGateway) rbxPlaylistsPage(w http.ResponseWriter, r *http.Request) 
 	favorites := strings.HasSuffix(r.URL.Path, "/favorites/playlists")
 	items := []any{}
 	var rows []rbxNavRow
-	loc := g.rbxPlaylists(r.Context(), g.rbxLocation(), func(v map[string]any, leads *rbxLocation) {
+	here, gen := g.rbxPlace()
+	loc := g.rbxPlaylists(r.Context(), here, func(v map[string]any, leads *rbxLocation) {
 		if leads != nil {
 			title, _ := v["title"].(string)
 			rows = append(rows, rbxNavRow{index: len(items), title: title, target: *leads})
@@ -226,7 +227,11 @@ func (g *tidalGateway) rbxPlaylistsPage(w http.ResponseWriter, r *http.Request) 
 		}
 		items = append(items, v)
 	})
-	g.setRbxPage(loc, rows)
+	// A client that went away leaves a page that may be cut short (the dial failed with it), and
+	// one the browse has moved on from is out of date: neither may change where the browse is.
+	if r.Context().Err() == nil {
+		g.setRbxPage(loc, rows, gen)
+	}
 	respond(w, page(r, 100, items))
 }
 
