@@ -142,11 +142,55 @@ static void test_non_engine_skip(void) {
     close(listener);
 }
 
+static void test_link_tcp_feature_disable(void) {
+    char conf[] = "/tmp/enginex-link-tcp-XXXXXX";
+    int fd = mkstemp(conf);
+    assert(fd >= 0);
+    assert(write(fd, "link-tcp\n", 9) == 9);
+    assert(!close(fd));
+
+    const char *prev_path = hf_path;
+    hf_path = conf;
+    hf_reload();
+    assert(!hf_on(HF_LINK_TCP));
+
+    struct sockaddr_in addr;
+    int listener = inet_listener(&addr);
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    assert(client >= 0);
+    errno = ENOENT;
+    assert(!connect(client, (const struct sockaddr *)&addr, sizeof addr));
+    assert(errno == ENOENT);
+    assert(opt_int(client, SOL_SOCKET, SO_KEEPALIVE) == 0);
+    int peer = accept(listener, NULL, NULL);
+    assert(peer >= 0);
+    assert(opt_int(peer, SOL_SOCKET, SO_KEEPALIVE) == 0);
+    close(peer);
+    close(client);
+
+    client = inet_client(&addr);
+    assert(opt_int(client, SOL_SOCKET, SO_KEEPALIVE) == 0);
+    peer = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+    assert(peer >= 0);
+    assert(opt_int(peer, SOL_SOCKET, SO_KEEPALIVE) == 0);
+    close(peer);
+    close(client);
+    close(listener);
+
+    unlink(conf);
+    hf_path = prev_path;
+    hf_reload();
+    assert(hf_on(HF_LINK_TCP));
+}
+
 int main(void) {
+    hf_path = "/dev/null";
+    hf_reload();
     test_tcp_and_accept4();
     test_nonblocking_connect_errno();
     test_non_tcp_sockets();
     test_non_engine_skip();
+    test_link_tcp_feature_disable();
     puts("link TCP bounds and socket guards: PASS");
     return 0;
 }

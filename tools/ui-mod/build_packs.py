@@ -658,24 +658,6 @@ FX_SELECTOR = r'''
             }
         }
     }
-    function scFxTargets() {
-        const isSharedSingle = typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
-            !(Number(Config.audio.fx.sendEffectSlots) > 0) && !Config.audio.fx.hasDualFx && scFxUnit === 3
-        if (!isSharedSingle) return [{ unit: scFxUnit, path: scFxPath }]
-        const all = [
-            { unit: 3, path: "/Engine/Mixer/Channel1/DJFx/" },
-            { unit: 4, path: "/Engine/Mixer/Channel2/DJFx/" },
-            { unit: 5, path: "/Engine/Mixer/Channel3/DJFx/" },
-            { unit: 6, path: "/Engine/Mixer/Channel4/DJFx/" },
-            { unit: 1, path: "/Engine/Mixer/Main/DJFx/" }
-        ]
-        const found = []
-        for (let i = 0; i < all.length; ++i) {
-            const p = Planck.getProperty(all[i].path + "Mix")
-            if (p && p.translator) found.push(all[i])
-        }
-        return found.length ? found : [{ unit: scFxUnit, path: scFxPath }]
-    }
     function scFxAccept(index) {
         if (scMixFxOpen) {
             const fxName = (index >= 0 && index < scFxNames.length) ? scFxNames[index] : ""
@@ -9381,7 +9363,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		},
 		EntryBase.ListEntry {
 			text: "FX Knob Sensitivity"
-			visible: root.scFxSelectorAvailable && !root.scOff("dsp-guards")
+			visible: root.scFxSelectorAvailable && !root.scOff("dsp-guards") && Config.device.hasDJFxContinuousKnobs
 			readonly property var ids: [6, 4, 3, 2, 1]
 			values: ["Slowest", "Slow", "Normal", "Fast", "Fastest"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scFxKnobStep))]
@@ -11986,6 +11968,9 @@ def art_retry(ind, deck, path, image):
 FILES_ANALYZE_UI = r'''
     property string scAnalyzeSelectedPath: ""
     function scAnalyzeNorm(p) { return String(p || "").replace(/\/+$/, "") }
+    function scAnalyzeIsEngineLib(p) {
+        return (scAnalyzeNorm(p).toLowerCase() + "/").indexOf("/engine library/") >= 0
+    }
     readonly property string scAnalyzeTargetPath: {
         if (scAnalyzeSelectedPath !== "") return scAnalyzeSelectedPath
         if (currentSourceModel && currentSourceModel.rootPath) return Planck.resolvePath(currentSourceModel.rootPath)
@@ -11995,11 +11980,16 @@ FILES_ANALYZE_UI = r'''
         scAnalyzeTargetPath.indexOf("/") === 0 &&
         scAnalyzeNorm(scAnalyzeTargetPath) !== "" &&
         scAnalyzeNorm(scAnalyzeTargetPath) !== scAnalyzeNorm(currentDevice) &&
-        scAnalyzeNorm(scAnalyzeTargetPath).indexOf("/Engine Library") < 0
+        !scAnalyzeIsEngineLib(scAnalyzeTargetPath)
     property bool scAnalyzeBusy: false
     property string scAnalyzeJobId: ""
     property string scAnalyzeState: ""
     property int scAnalyzePct: 0
+    property int scAnalyzeStallPolls: 0
+    property int scAnalyzeTotalPolls: 0
+    property string scAnalyzeLastSig: ""
+    readonly property int scAnalyzeMaxStallPolls: 300
+    readonly property int scAnalyzeMaxTotalPolls: 1440
     property var scAnalyzeReq: null
     function scAnalyzeT(s) { return typeof root !== "undefined" && root && root.scT ? root.scT(s) : s }
     function scAnalyzeTextFor(state, pct) {
@@ -12019,14 +12009,16 @@ FILES_ANALYZE_UI = r'''
     }
     function scStartAnalyze(targetPath) {
         const path = String(targetPath || "").trim()
-        if (scAnalyzeBusy || !path || path.indexOf("/") !== 0) return
+        if (scAnalyzeBusy || !path || path.indexOf("/") !== 0 || scAnalyzeIsEngineLib(path)) return
         scAnalyzeResetTimer.stop()
-        scAnalyzePollTimer.stop()
         scAnalyzeCancelReq()
         scAnalyzeBusy = true
         scAnalyzeState = "queued"
         scAnalyzePct = 0
         scAnalyzeJobId = ""
+        scAnalyzeStallPolls = 0
+        scAnalyzeTotalPolls = 0
+        scAnalyzeLastSig = ""
         const x = new XMLHttpRequest()
         scAnalyzeReq = x
         x.onreadystatechange = function() {
@@ -12048,21 +12040,25 @@ FILES_ANALYZE_UI = r'''
             }
             scAnalyzeJobId = String(reply.id)
             scAnalyzeState = reply.state || "queued"
-            scAnalyzePollTimer.start()
         }
         x.open("POST", "http://127.0.0.1:8080/v1/enginex/library/analyze", true)
         x.setRequestHeader("Content-Type", "application/json")
         x.send(JSON.stringify({ path: path, force: false }))
     }
     function scPollAnalyze() {
-        if (!scAnalyzeJobId || scAnalyzeReq) return
+        if (!visible || !scAnalyzeBusy || !scAnalyzeJobId || scAnalyzeReq) return
+        if (++scAnalyzeTotalPolls > scAnalyzeMaxTotalPolls) {
+            scAnalyzeBusy = false
+            scAnalyzeState = "error"
+            scAnalyzeResetTimer.restart()
+            return
+        }
         const x = new XMLHttpRequest()
         scAnalyzeReq = x
         x.onreadystatechange = function() {
             if (x.readyState !== XMLHttpRequest.DONE || scAnalyzeReq !== x) return
             scAnalyzeReq = null
             if (x.status !== 200) {
-                scAnalyzePollTimer.stop()
                 scAnalyzeBusy = false
                 scAnalyzeState = "error"
                 scAnalyzeResetTimer.restart()
@@ -12073,19 +12069,30 @@ FILES_ANALYZE_UI = r'''
             if (!st) return
             scAnalyzeState = st.state || "running"
             scAnalyzePct = Math.max(0, Math.min(100, Math.round(100 * (st.progress || 0))))
+            const sig = scAnalyzeState + ":" + (st.completed || 0) + ":" + scAnalyzePct
+            if (sig === scAnalyzeLastSig) scAnalyzeStallPolls++
+            else { scAnalyzeLastSig = sig; scAnalyzeStallPolls = 0 }
             if (scAnalyzeState === "done" || scAnalyzeState === "done-with-errors" || scAnalyzeState === "error" || scAnalyzeState === "canceled") {
-                scAnalyzePollTimer.stop()
                 scAnalyzeBusy = false
+                scAnalyzeResetTimer.restart()
+            } else if (scAnalyzeStallPolls >= scAnalyzeMaxStallPolls) {
+                scAnalyzeBusy = false
+                scAnalyzeState = "error"
                 scAnalyzeResetTimer.restart()
             }
         }
         x.open("GET", "http://127.0.0.1:8080/v1/enginex/library/analyze/" + encodeURIComponent(scAnalyzeJobId), true)
         x.send()
     }
+    onVisibleChanged: {
+        if (!visible) scAnalyzeCancelReq()
+        else if (scAnalyzeBusy && scAnalyzeJobId !== "") scPollAnalyze()
+    }
     Timer {
         id: scAnalyzePollTimer
         interval: 500
         repeat: true
+        running: visible && scAnalyzeBusy && scAnalyzeJobId !== ""
         onTriggered: scPollAnalyze()
     }
     Timer {
@@ -12101,7 +12108,8 @@ FILES_ANALYZE_UI = r'''
         }
     }
     Component.onDestruction: {
-        scAnalyzePollTimer.stop()
+        scAnalyzeBusy = false
+        scAnalyzeJobId = ""
         scAnalyzeResetTimer.stop()
         scAnalyzeCancelReq()
     }
@@ -17893,7 +17901,8 @@ def edits(dev: bool):
     ]
     out["ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"] = [
         ("import QtQuick 2.12", "import QtQuick 2.12\nimport Planck 1.0"),
-        ("                readonly property string fxType: fxConfig.channel[modelData].fxType", """                readonly property int scUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1)
+        ("                readonly property string fxType: fxConfig.channel[modelData].fxType", """                readonly property bool scFxIsSharedSingle: !fxConfig.hasSendStyleEffects && !(typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasDualFx)
+                readonly property int scUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : (scFxIsSharedSingle ? 3 : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1))
                 readonly property var scPxProp: Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")
                 readonly property int scPxIndex: scPxProp && scPxProp.translator && scPxProp.translator.value > 0 ? Math.round(scPxProp.translator.value * 32.0) - 1 : -1
                 readonly property var scAllNames: [

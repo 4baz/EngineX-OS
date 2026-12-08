@@ -150,7 +150,7 @@ static void *accept4_cache;
 
 static void sc_tcp_harden_fd(int fd) {
     int saved = errno;
-    if (!is_engine()) {
+    if (!is_engine() || !hf_on(HF_LINK_TCP)) {
         errno = saved;
         return;
     }
@@ -197,7 +197,7 @@ static void sc_tcp_harden_fd(int fd) {
     errno = saved;
 }
 
-HF_INTERPOSE(HF_ALWAYS)
+HF_INTERPOSE(HF_LINK_TCP)
 int connect(int fd, const struct sockaddr *addr, socklen_t len) {
     int saved = errno;
     int (*real)(int, const struct sockaddr *, socklen_t) = __atomic_load_n(&connect_cache, __ATOMIC_ACQUIRE);
@@ -212,7 +212,7 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len) {
     return rc;
 }
 
-HF_INTERPOSE(HF_ALWAYS)
+HF_INTERPOSE(HF_LINK_TCP)
 int accept(int fd, struct sockaddr *addr, socklen_t *len) {
     int saved = errno;
     int (*real)(int, struct sockaddr *, socklen_t *) = __atomic_load_n(&accept_cache, __ATOMIC_ACQUIRE);
@@ -227,7 +227,7 @@ int accept(int fd, struct sockaddr *addr, socklen_t *len) {
 }
 
 #ifdef __linux__
-HF_INTERPOSE(HF_ALWAYS)
+HF_INTERPOSE(HF_LINK_TCP)
 int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
     int saved = errno;
     int (*real)(int, struct sockaddr *, socklen_t *, int) = __atomic_load_n(&accept4_cache, __ATOMIC_ACQUIRE);

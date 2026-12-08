@@ -22,10 +22,16 @@ import (
 const libraryAnalyzeRoute = "/v1/enginex/library/analyze"
 
 const (
-	maxLibraryAnalysisJobs    = 100
-	maxLibraryAnalysisHistory = 100
-	maxAnalysisWalkDepth      = 16
-	maxAnalysisVisited        = 10000
+	maxLibraryAnalysisJobs           = 100
+	maxLibraryAnalysisHistory        = 100
+	maxAnalysisWalkDepth             = 16
+	maxAnalysisVisited               = 10000
+	defaultLibraryAnalyzeInUseWindow = 2 * time.Minute
+)
+
+var (
+	errLibraryAnalysisClosed    = errors.New("server is stopping")
+	errLibraryAnalysisQueueFull = errors.New("library analysis queue is full")
 )
 
 type existingLibraryAnalyzer interface {
@@ -60,41 +66,83 @@ type libraryAnalyzeJob struct {
 }
 
 type libraryAnalysisManager struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	sem    chan struct{}
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	jobs   map[string]*libraryAnalyzeJob
-	order  []string
-	active int
+	ctx          context.Context
+	cancel       context.CancelFunc
+	sem          chan struct{}
+	wg           sync.WaitGroup
+	mu           sync.Mutex
+	closed       bool
+	inUseTimeout time.Duration
+	jobs         map[string]*libraryAnalyzeJob
+	order        []string
+	active       int
 }
 
 func newLibraryAnalysisManager() *libraryAnalysisManager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &libraryAnalysisManager{ctx: ctx, cancel: cancel, sem: make(chan struct{}, 1), jobs: make(map[string]*libraryAnalyzeJob)}
+	return &libraryAnalysisManager{
+		ctx:          ctx,
+		cancel:       cancel,
+		sem:          make(chan struct{}, 1),
+		inUseTimeout: defaultLibraryAnalyzeInUseWindow,
+		jobs:         make(map[string]*libraryAnalyzeJob),
+	}
+}
+
+func (m *libraryAnalysisManager) setInUseTimeout(d time.Duration) {
+	m.mu.Lock()
+	m.inUseTimeout = d
+	m.mu.Unlock()
+}
+
+func (m *libraryAnalysisManager) inUseWaitTimeout() time.Duration {
+	m.mu.Lock()
+	d := m.inUseTimeout
+	m.mu.Unlock()
+	if d <= 0 {
+		return defaultLibraryAnalyzeInUseWindow
+	}
+	return d
 }
 
 func (m *libraryAnalysisManager) close() {
 	if m == nil {
 		return
 	}
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
 	m.cancel()
 	m.wg.Wait()
 }
 
 func (m *libraryAnalysisManager) create(path string) (*libraryAnalyzeJob, libraryAnalyzeStatus, bool) {
+	j, st, err := m.createJob(path, false)
+	return j, st, err == nil
+}
+
+func (m *libraryAnalysisManager) start(path string) (*libraryAnalyzeJob, libraryAnalyzeStatus, error) {
+	return m.createJob(path, true)
+}
+
+func (m *libraryAnalysisManager) createJob(path string, trackWG bool) (*libraryAnalyzeJob, libraryAnalyzeStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return nil, libraryAnalyzeStatus{}, errLibraryAnalysisClosed
+	}
 	if m.active >= maxLibraryAnalysisJobs {
-		return nil, libraryAnalyzeStatus{}, false
+		return nil, libraryAnalyzeStatus{}, errLibraryAnalysisQueueFull
 	}
 	id := providers.RandomID()
 	j := &libraryAnalyzeJob{status: libraryAnalyzeStatus{ID: id, Path: path, State: "queued"}}
 	m.jobs[id] = j
 	m.order = append(m.order, id)
 	m.active++
-	return j, j.status, true
+	if trackWG {
+		m.wg.Add(1)
+	}
+	return j, j.status, nil
 }
 
 func (m *libraryAnalysisManager) finish(id string) {
@@ -172,12 +220,15 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("path must be absolute"))
 		return
 	}
-	j, st, ok := s.libraryAnalysis.create(filepath.Clean(req.Path))
-	if !ok {
-		fail(w, http.StatusTooManyRequests, errors.New("library analysis queue is full"))
+	j, st, startErr := s.libraryAnalysis.start(filepath.Clean(req.Path))
+	if startErr != nil {
+		code := http.StatusTooManyRequests
+		if errors.Is(startErr, errLibraryAnalysisClosed) {
+			code = http.StatusServiceUnavailable
+		}
+		fail(w, code, startErr)
 		return
 	}
-	s.libraryAnalysis.wg.Add(1)
 	go func() {
 		defer s.libraryAnalysis.wg.Done()
 		defer s.libraryAnalysis.finish(st.ID)
@@ -262,9 +313,11 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		var skipped bool
 		failed := false
 		reprepared := false
+		var waitStart time.Time
+		waitLimit := m.inUseWaitTimeout()
 		for delay := 100 * time.Millisecond; ; {
 			if err := m.ctx.Err(); err != nil {
-				m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
+				m.update(j, func(st *libraryAnalyzeStatus) { st.Current, st.State, st.Error = "", "canceled", "server is stopping" })
 				return
 			}
 			id, res, wasSkipped, analyzeErr := lib.CommitExisting(m.ctx, prepared, opts)
@@ -283,7 +336,6 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 					failed = true
 					break
 				}
-				opts = retryOpts
 				reprepared = true
 				continue
 			}
@@ -292,9 +344,25 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 				failed = true
 				break
 			}
+			if waitStart.IsZero() {
+				waitStart = time.Now()
+			}
+			remaining := waitLimit - time.Since(waitStart)
+			if remaining <= 0 {
+				msg := analyzeErr.Error()
+				if errors.Is(analyzeErr, enginedb.ErrLibraryInUse) {
+					msg = "Engine still has this drive's library open"
+				}
+				m.update(j, func(st *libraryAnalyzeStatus) { st.Current, st.State, st.Error = "", "error", msg })
+				return
+			}
+			sleep := delay
+			if sleep > remaining {
+				sleep = remaining
+			}
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State = "waiting" })
-			if err := waitLibraryAnalysis(m.ctx, delay); err != nil {
-				m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
+			if err := waitLibraryAnalysis(m.ctx, sleep); err != nil {
+				m.update(j, func(st *libraryAnalyzeStatus) { st.Current, st.State, st.Error = "", "canceled", "server is stopping" })
 				return
 			}
 			if delay < 2*time.Second {
@@ -410,8 +478,8 @@ func analysisPaths(path, root string) ([]string, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, errors.New("path must be inside the Engine library volume")
 	}
-	engineRoot := filepath.Join(root, "Engine Library")
-	if pathWithin(engineRoot, p) {
+	firstSeg := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
+	if strings.EqualFold(firstSeg, "Engine Library") {
 		return nil, errors.New("path must not be inside Engine Library")
 	}
 	info, err := os.Stat(p)
@@ -449,6 +517,9 @@ func analysisPaths(path, root string) ([]string, error) {
 			return nil
 		}
 		if d.IsDir() {
+			if strings.EqualFold(d.Name(), "Engine Library") {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {

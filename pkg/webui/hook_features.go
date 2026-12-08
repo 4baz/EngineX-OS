@@ -63,6 +63,7 @@ var hookFeatures = []hookFeature{
 	{Name: "vendor-update-block", Group: "data", About: "autoupdate.airmusictech.com is not resolved (no inMusic firmware offers)"},
 	{Name: "stagelinq-wlan", Group: "data", About: "SC LIVE 4: StageLinQ beacons and connections over WLAN (Engine allows only wired interfaces; the deck has no wired port)"},
 	{Name: "stagelinq-timeout", Group: "data", About: "SC LIVE 4: a StageLinQ app is dropped after the chosen StageLinQ Timeout (10, 15, 20 or 30 s) instead of 5 s, so short WLAN stalls on the deck no longer disconnect it; 5 s, the default, leaves Engine stock"},
+	{Name: "link-tcp", Group: "data", About: "#360: bound Engine Link TCP sockets with SO_KEEPALIVE (15s/5s x 4) and TCP_USER_TIMEOUT (30s) so dropped peers fail fast"},
 	{Name: "ui-packs", Group: "ui", About: "EngineX interface (QML packs): all EngineX menus, About, Remote Load; off = stock interface"},
 	{Name: "shadow-paused-follow", Group: "ui", About: "a shadow deck stays paused and its waveform line follows the source deck; off = the shadow deck plays muted as before"},
 	{Name: "rb-bridge", Group: "services", Reboot: true, Service: true, About: "EngineX service: Pro DJ Link (players' announcements and status for CDJ shadow decks, library sharing); CDJ export is the console's, rekordbox Zero-Scan mount-hook's"},

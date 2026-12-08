@@ -1484,6 +1484,19 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn("scFxIsSharedSingle", bp.FX_KNOB)
         self.assertIn("scFxIsPrimary", bp.FX_KNOB)
         self.assertIn('indicator === "2" ? 4 : 3', bp.FX_SELECTOR)
+        self.assertNotIn("function scFxTargets()", bp.FX_SELECTOR)
+        self.assertIn(
+            'visible: root.scFxSelectorAvailable && !root.scOff("dsp-guards") && Config.device.hasDJFxContinuousKnobs',
+            bp.PLAYBACK_ENTRIES,
+        )
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            oled_code = "".join(rep for _, rep in bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"])
+        finally:
+            bp.ROOT = old_root
+        self.assertIn("scFxIsSharedSingle", oled_code)
+        self.assertIn("scFxIsSharedSingle ? 3 :", oled_code)
 
         def timer(marker):
             start = qml.index("onTriggered: {", qml.index(marker)) + len("onTriggered: {")
@@ -20850,7 +20863,11 @@ class Issue290FilesFolderAnalyzeTest(unittest.TestCase):
 
         # Execute the real QML JS helper functions in Node to verify POST/poll/terminal/error/path guards.
         ui = bp.FILES_ANALYZE_UI
+        self.assertIn('running: visible && scAnalyzeBusy && scAnalyzeJobId !== ""', ui)
+        self.assertNotIn("scAnalyzePollTimer.start()", ui)
+        self.assertNotIn("scAnalyzePollTimer.stop()", ui)
         fn_norm = re.search(r'function scAnalyzeNorm\(p\)\s*\{[^}]+\}', ui).group(0)
+        fn_elib = re.search(r'function scAnalyzeIsEngineLib\(p\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_t = re.search(r'function scAnalyzeT\(s\)\s*\{[^}]+\}', ui).group(0)
         fn_text = re.search(r'function scAnalyzeTextFor\(state, pct\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_cancel = re.search(r'function scAnalyzeCancelReq\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
@@ -20859,10 +20876,13 @@ class Issue290FilesFolderAnalyzeTest(unittest.TestCase):
         script = f"""
 const assert = require('assert');
 const root = {{ scT: s => s }};
+let visible = true;
 let scAnalyzeBusy = false, scAnalyzeJobId = "", scAnalyzeState = "", scAnalyzePct = 0, scAnalyzeReq = null;
-const pollTimer = {{ running: false, start() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
+let scAnalyzeStallPolls = 0, scAnalyzeTotalPolls = 0, scAnalyzeLastSig = "";
+const scAnalyzeMaxStallPolls = 3, scAnalyzeMaxTotalPolls = 10;
+const pollRunning = () => visible && scAnalyzeBusy && scAnalyzeJobId !== "";
 const resetTimer = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
-const scAnalyzePollTimer = pollTimer, scAnalyzeResetTimer = resetTimer;
+const scAnalyzeResetTimer = resetTimer;
 const requests = [];
 class XMLHttpRequest {{
     static DONE = 4;
@@ -20873,11 +20893,20 @@ class XMLHttpRequest {{
     respond(status, obj) {{ this.status = status; this.responseText = JSON.stringify(obj); this.readyState = 4; this.onreadystatechange(); }}
 }}
 {fn_norm}
+{fn_elib}
 {fn_t}
 {fn_text}
 {fn_cancel}
 {fn_start}
 {fn_poll}
+
+// 0. Case-insensitive Engine Library guard (FAT/exFAT) without false positives.
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/Engine Library'), true);
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/engine library/Database2'), true);
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/ENGINE LIBRARY/'), true);
+assert.strictEqual(scAnalyzeIsEngineLib('/media/USB/Engine Library Backup'), false);
+scStartAnalyze('/media/USB/engine library');
+assert.strictEqual(requests.length, 0);
 
 // 1. Bare relative path ignored; valid folder starts POST to /v1/enginex/library/analyze.
 scStartAnalyze('relative/path');
@@ -20894,10 +20923,16 @@ assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Queued');
 scStartAnalyze('/media/USB/Techno');
 assert.strictEqual(requests.length, 1);
 
-// 2. Accepted reply starts polling; waiting & running progress update label.
+// 2. Accepted reply starts polling while visible; hiding pauses polling.
 requests[0].respond(202, {{ id: 'job-42', state: 'queued' }});
 assert.strictEqual(scAnalyzeJobId, 'job-42');
-assert.strictEqual(pollTimer.running, true);
+assert.strictEqual(pollRunning(), true);
+visible = false;
+assert.strictEqual(pollRunning(), false);
+scPollAnalyze();
+assert.strictEqual(requests.length, 1, 'no polls sent while hidden');
+visible = true;
+assert.strictEqual(pollRunning(), true);
 
 scPollAnalyze();
 assert.strictEqual(requests.length, 2);
@@ -20906,16 +20941,27 @@ requests[1].respond(200, {{ id: 'job-42', state: 'waiting', progress: 0 }});
 assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Waiting');
 
 scPollAnalyze();
-requests[2].respond(200, {{ id: 'job-42', state: 'running', progress: 0.62 }});
+requests[2].respond(200, {{ id: 'job-42', state: 'running', progress: 0.62, completed: 3 }});
 assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Analyzing 62%');
 
 // 3. Done stops polling and schedules reset.
 scPollAnalyze();
-requests[3].respond(200, {{ id: 'job-42', state: 'done', progress: 1.0 }});
-assert.strictEqual(pollTimer.running, false);
+requests[3].respond(200, {{ id: 'job-42', state: 'done', progress: 1.0, completed: 5 }});
+assert.strictEqual(pollRunning(), false);
 assert.strictEqual(scAnalyzeBusy, false);
 assert.strictEqual(resetTimer.running, true);
 assert.strictEqual(scAnalyzeTextFor(scAnalyzeState, scAnalyzePct), 'Done');
+
+// 4. Stalled waiting job hits client-side poll cap instead of polling forever.
+scStartAnalyze('/media/USB/Stalled');
+requests[4].respond(202, {{ id: 'job-99', state: 'waiting' }});
+for (let k = 0; k < 4; ++k) {{
+    scPollAnalyze();
+    if (requests[5 + k]) requests[5 + k].respond(200, {{ id: 'job-99', state: 'waiting', progress: 0, completed: 0 }});
+}}
+assert.strictEqual(scAnalyzeBusy, false);
+assert.strictEqual(scAnalyzeState, 'error');
+assert.strictEqual(pollRunning(), false);
 console.log('OK');
 """
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)

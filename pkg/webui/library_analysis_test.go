@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,24 +23,32 @@ import (
 )
 
 type retryLibraryAnalyzer struct {
-	root       string
-	busy       atomic.Int32
-	inUse      atomic.Int32
-	prepare    atomic.Int32
-	commits    atomic.Int32
-	toctouOnce atomic.Bool
+	root          string
+	busy          atomic.Int32
+	inUse         atomic.Int32
+	prepare       atomic.Int32
+	prepareForced atomic.Bool
+	commits       atomic.Int32
+	commitForced  atomic.Bool
+	toctouOnce    atomic.Bool
 }
 
 func (l *retryLibraryAnalyzer) Root() string { return l.root }
 func (l *retryLibraryAnalyzer) ExistingTrackAnalyzed(context.Context, string) (bool, error) {
 	return false, nil
 }
-func (l *retryLibraryAnalyzer) PrepareExisting(context.Context, string, analyzer.Options) (*analyzer.PreparedAnalysis, error) {
+func (l *retryLibraryAnalyzer) PrepareExisting(_ context.Context, path string, opts analyzer.Options) (*analyzer.PreparedAnalysis, error) {
 	l.prepare.Add(1)
+	if opts.Force {
+		l.prepareForced.Store(true)
+	}
 	return &analyzer.PreparedAnalysis{}, nil
 }
 func (l *retryLibraryAnalyzer) CommitExisting(_ context.Context, _ *analyzer.PreparedAnalysis, opts analyzer.Options) (int64, *analyzer.Result, bool, error) {
 	l.commits.Add(1)
+	if opts.Force {
+		l.commitForced.Store(true)
+	}
 	if l.toctouOnce.CompareAndSwap(true, false) && !opts.Force {
 		return 0, nil, false, analyzer.ErrAnalysisNotPrepared
 	}
@@ -245,6 +254,13 @@ func TestLibraryAnalysisPathGuards(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "Engine Library", "Database2"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	lowerEngine := filepath.Join(root, "engine library", "nested.wav")
+	if err := os.MkdirAll(filepath.Dir(lowerEngine), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lowerEngine, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	music := filepath.Join(root, "Music")
 	if err := os.MkdirAll(music, 0o755); err != nil {
 		t.Fatal(err)
@@ -260,7 +276,7 @@ func TestLibraryAnalysisPathGuards(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{root, filepath.Join(root, "Engine Library"), link, filepath.Join(root, "..", filepath.Base(root), "missing.wav")} {
+	for _, path := range []string{root, filepath.Join(root, "Engine Library"), filepath.Dir(lowerEngine), lowerEngine, link, filepath.Join(root, "..", filepath.Base(root), "missing.wav")} {
 		if _, err := analysisPaths(path, root); err == nil {
 			t.Errorf("analysisPaths accepted %q", path)
 		}
@@ -568,6 +584,12 @@ func TestLibraryAnalysisTOCTOURepreparesOnce(t *testing.T) {
 			if status.State != "done" || fake.prepare.Load() != 2 {
 				t.Fatalf("TOCTOU status=%+v prepare=%d", status, fake.prepare.Load())
 			}
+			if !fake.prepareForced.Load() {
+				t.Fatal("TOCTOU retry did not pass Force=true to PrepareExisting")
+			}
+			if fake.commitForced.Load() {
+				t.Fatal("non-forced TOCTOU retry escalated CommitExisting to Force=true")
+			}
 			return
 		}
 		if time.Now().After(deadline) {
@@ -622,4 +644,132 @@ func TestLibraryAnalysisCloseCancelsWaitingJob(t *testing.T) {
 		t.Fatalf("waiting job after close=%+v ok=%v", status, ok)
 	}
 	j.Close()
+}
+
+type pathScopedInUseAnalyzer struct {
+	retryLibraryAnalyzer
+	stuckPath string
+}
+
+func (l *pathScopedInUseAnalyzer) PrepareExisting(_ context.Context, path string, opts analyzer.Options) (*analyzer.PreparedAnalysis, error) {
+	l.prepare.Add(1)
+	if path == l.stuckPath {
+		l.inUse.Store(1)
+	} else {
+		l.inUse.Store(0)
+	}
+	return &analyzer.PreparedAnalysis{}, nil
+}
+
+func TestLibraryAnalysisInUseTimeoutReleasesSlotForNextJob(t *testing.T) {
+	root := t.TempDir()
+	stuckDir := filepath.Join(root, "Stuck")
+	freeDir := filepath.Join(root, "Free")
+	if err := os.MkdirAll(stuckDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(freeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stuckTrack := filepath.Join(stuckDir, "busy.wav")
+	freeTrack := filepath.Join(freeDir, "ok.wav")
+	if err := os.WriteFile(stuckTrack, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(freeTrack, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &pathScopedInUseAnalyzer{
+		retryLibraryAnalyzer: retryLibraryAnalyzer{root: root},
+		stuckPath:            stuckTrack,
+	}
+	j := NewJobs(Pipeline{Guard: resourceguard.New(resourceguard.Config{Disabled: true}), Library: fake})
+	defer j.Close()
+	s := New(Config{AccessToken: "test", StateDir: t.TempDir()}, j)
+	defer s.Close()
+	s.libraryAnalysis.setInUseTimeout(180 * time.Millisecond)
+
+	queue := func(dir string) libraryAnalyzeStatus {
+		w := httptest.NewRecorder()
+		s.handleLibraryAnalyze(w, httptest.NewRequest(http.MethodPost, libraryAnalyzeRoute, bytes.NewBufferString(`{"path":"`+dir+`","force":false}`)))
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("queue %s status=%d body=%s", dir, w.Code, w.Body.String())
+		}
+		var st libraryAnalyzeStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	job1 := queue(stuckDir)
+	// Wait until job1 holds the slot and enters waiting state before queueing job2.
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for {
+		st, ok := s.libraryAnalysis.get(job1.ID)
+		if ok && st.State == "waiting" {
+			break
+		}
+		if time.Now().After(waitDeadline) {
+			t.Fatalf("job1 never entered waiting state: %+v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	job2 := queue(freeDir)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		st1, ok1 := s.libraryAnalysis.get(job1.ID)
+		st2, ok2 := s.libraryAnalysis.get(job2.ID)
+		if !ok1 || !ok2 {
+			t.Fatal("jobs disappeared")
+		}
+		if st1.State == "error" && st2.State == "done" {
+			if st1.Error != "Engine still has this drive's library open" {
+				t.Fatalf("job1 error=%q, want Engine in-use message", st1.Error)
+			}
+			if st2.Analyzed != 1 {
+				t.Fatalf("job2 status=%+v, want Analyzed=1", st2)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timeout waiting for job1 error and job2 done: job1=%+v job2=%+v", st1, st2)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestLibraryAnalysisConcurrentSubmitAndClose(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Music", "track.wav")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &retryLibraryAnalyzer{root: root}
+	j := NewJobs(Pipeline{Guard: resourceguard.New(resourceguard.Config{Disabled: true}), Library: fake})
+	defer j.Close()
+	s := New(Config{AccessToken: "test", StateDir: t.TempDir()}, j)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := httptest.NewRecorder()
+			s.handleLibraryAnalyze(w, httptest.NewRequest(http.MethodPost, libraryAnalyzeRoute, bytes.NewBufferString(`{"path":"`+filepath.Dir(path)+`","force":false}`)))
+			if w.Code != http.StatusAccepted && w.Code != http.StatusServiceUnavailable {
+				t.Errorf("unexpected status=%d body=%s", w.Code, w.Body.String())
+			}
+		}()
+	}
+	s.Close()
+	wg.Wait()
+	w := httptest.NewRecorder()
+	s.handleLibraryAnalyze(w, httptest.NewRequest(http.MethodPost, libraryAnalyzeRoute, bytes.NewBufferString(`{"path":"`+filepath.Dir(path)+`","force":false}`)))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("post-close status=%d, want 503", w.Code)
+	}
 }

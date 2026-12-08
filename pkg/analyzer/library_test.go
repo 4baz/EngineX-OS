@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/internal/testaudio"
@@ -290,6 +291,9 @@ func TestCommitExistingRepreparesAfterAnalyzedTOCTOUAndPreservesZeroKey(t *testi
 	if _, err := db.Exec(`UPDATE Track SET isAnalyzed=0,key=0 WHERE id=?`, id); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`UPDATE PerformanceData SET thirdPartySourceId=7 WHERE trackId=?`, id); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, _, err := lib.CommitExisting(context.Background(), prepared, Options{}); !errors.Is(err, ErrAnalysisNotPrepared) {
 		t.Fatalf("TOCTOU commit error=%v, want ErrAnalysisNotPrepared", err)
 	}
@@ -307,6 +311,24 @@ func TestCommitExistingRepreparesAfterAnalyzedTOCTOUAndPreservesZeroKey(t *testi
 	}
 	if !key.Valid || key.Int64 != 0 {
 		t.Fatalf("key=%+v, want valid zero", key)
+	}
+	var thirdParty sql.NullInt64
+	if err := db.QueryRow(`SELECT thirdPartySourceId FROM PerformanceData WHERE trackId=?`, id).Scan(&thirdParty); err != nil {
+		t.Fatal(err)
+	}
+	if !thirdParty.Valid || thirdParty.Int64 != 7 {
+		t.Fatalf("thirdPartySourceId=%+v, want preserved 7 on non-forced TOCTOU commit", thirdParty)
+	}
+	// Case-insensitive Engine Library guard (FAT/exFAT volumes).
+	lowerLib := filepath.Join(root, "engine library", "bad.wav")
+	if err := os.MkdirAll(filepath.Dir(lowerLib), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lowerLib, testaudio.WAV(testaudio.Song(6)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.PrepareExisting(context.Background(), lowerLib, Options{}); err == nil || !strings.Contains(err.Error(), "Engine Library") {
+		t.Fatalf("lowercase engine library path error=%v, want rejection", err)
 	}
 }
 

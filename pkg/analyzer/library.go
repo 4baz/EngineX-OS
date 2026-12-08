@@ -115,6 +115,10 @@ func (l *Library) resolveExistingPath(path string) (string, string, string, os.F
 	if !st.Mode().IsRegular() {
 		return "", "", "", nil, errors.New("library: audio is not a regular file")
 	}
+	firstSeg := strings.SplitN(filepath.ToSlash(volumeRel), "/", 2)[0]
+	if strings.EqualFold(firstSeg, "Engine Library") {
+		return "", "", "", nil, errors.New("library: audio must not be inside Engine Library")
+	}
 	engineRel, err := filepath.Rel(filepath.Join(root, "Engine Library"), p)
 	if err != nil || engineRel == "." || !strings.HasPrefix(engineRel, ".."+string(filepath.Separator)) {
 		return "", "", "", nil, errors.New("library: audio must not be inside Engine Library")
@@ -254,7 +258,7 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	if !opts.Force && currentKey.Valid {
 		key = currentKey.Int64
 	}
-	_, err = tx.ExecContext(held, `UPDATE Track SET filename=?,fileBytes=?,bitrate=?,fileType=?,length=?,bpm=CASE WHEN isBeatGridLocked THEN bpm ELSE ? END,bpmAnalyzed=CASE WHEN isBeatGridLocked THEN bpmAnalyzed ELSE ? END,key=?,isAnalyzed=1,isAvailable=1 WHERE id=?`, prepared.fileName, prepared.fileBytes, prepared.bitrate, prepared.fileType, int(math.Round(prepared.result.Duration)), int(math.Round(prepared.result.BPM)), prepared.result.BPM, key, currentID)
+	_, err = tx.ExecContext(held, `UPDATE Track SET filename=?,fileBytes=?,bitrate=?,fileType=?,length=?,bpm=CASE WHEN isBeatGridLocked AND bpm>0 THEN bpm ELSE ? END,bpmAnalyzed=CASE WHEN isBeatGridLocked AND bpmAnalyzed>0 THEN bpmAnalyzed ELSE ? END,key=?,isAnalyzed=1,isAvailable=1 WHERE id=?`, prepared.fileName, prepared.fileBytes, prepared.bitrate, prepared.fileType, int(math.Round(prepared.result.Duration)), int(math.Round(prepared.result.BPM)), prepared.result.BPM, key, currentID)
 	if err != nil {
 		return 0, nil, false, err
 	}
@@ -279,8 +283,10 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	return currentID, prepared.result, false, nil
 }
 
-// AnalyzeExisting preserves the public one-shot API for callers outside the
-// folder job. Folder retries use PrepareExisting plus CommitExisting directly.
+// AnalyzeExisting prepares and commits analysis for a single track on disk,
+// re-preparing once on a non-forced TOCTOU race while preserving the caller's
+// CommitExisting options (so non-forced runs keep existing key and third-party
+// ownership markers).
 func (l *Library) AnalyzeExisting(ctx context.Context, path string, opts Options) (int64, *Result, error) {
 	prepared, err := l.PrepareExisting(ctx, path, opts)
 	if err != nil {
@@ -294,7 +300,7 @@ func (l *Library) AnalyzeExisting(ctx context.Context, path string, opts Options
 		if err != nil {
 			return 0, nil, err
 		}
-		id, result, _, err = l.CommitExisting(ctx, prepared, retryOpts)
+		id, result, _, err = l.CommitExisting(ctx, prepared, opts)
 	}
 	return id, result, err
 }
