@@ -29,7 +29,7 @@ func (s *Server) forgetOwner(provider string) error {
 	switch provider {
 	case "deezer":
 		return remove(s.deezerOwnerPath())
-	case "netease":
+	case "netease", providers.OneDrive, providers.GoogleDrive:
 		return remove(filepath.Join(s.cfg.StateDir, provider+"-owner.json"))
 	case "applemusic":
 		if s.appleMusic != nil {

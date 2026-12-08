@@ -1808,6 +1808,7 @@ ok 'all-model deterministic boot matrix passed across all 16 Gen-1, Gen-2, and A
     fail 'enginex-deemixd.service must not be enabled as a separate daemon (now inside stream-sync)'
 has 'Environment=GOMEMLIMIT=48MiB' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 has 'Environment=GOGC=50' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+has 'EnvironmentFile=-/data/enginex/cloud.env' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 lacks 'enginex-deemixd.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 ok '3-in-1 stream-sync systemd unit enables memory limits without separate rb-bridge/deemixd daemons'
 

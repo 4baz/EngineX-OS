@@ -232,6 +232,7 @@ type Server struct {
 	updateCache updateStatus
 
 	// Owner logins ended in the console; the deck must not restore them.
+	cloudCfgMu          sync.Mutex      // leaf lock: serializes cloud-config.json read/modify/write only
 	cloudExtras         atomic.Uint32   // immutable per-search enabled, unselected owner drives
 	cloudOwnerClosing   map[string]bool // protected by mu; disk credential is being deleted
 	spotifyOwnerClosing bool
@@ -458,6 +459,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/jobs/{id}/waveform", s.waveform)
 	s.mux.HandleFunc("GET /api/bpm", s.bpmConfigGet)
 	s.mux.HandleFunc("POST /api/bpm", s.bpmConfigPost)
+	s.mux.HandleFunc("GET /api/cloud/config", s.cloudConfigGet)
+	s.mux.HandleFunc("POST /api/cloud/config", s.cloudConfigPost)
 	s.mux.HandleFunc("GET /api/relay", s.relayConfigGet)
 	s.registerAppleMusicHelper(s.mux, "/api/applemusic")
 	s.mux.HandleFunc("GET /m/applemusic/helper-qr", s.appleMusicPhoneHelperQR)

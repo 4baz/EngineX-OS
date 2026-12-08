@@ -757,6 +757,7 @@ After=local-fs.target
 Type=simple
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
+EnvironmentFile=-/data/enginex/cloud.env
 ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 3
 Restart=always
 RestartSec=3

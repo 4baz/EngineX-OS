@@ -613,8 +613,10 @@ func (s *Server) loadUI() uiSettings {
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
+	v.CloudAvailable = []string{}
+	cloudCfg := s.loadCloudAppConfig()
 	for _, k := range []string{providers.GoogleDrive, providers.OneDrive} {
-		if providers.CloudConfigured(k) {
+		if providers.CloudConfiguredWith(k, cloudCfg) {
 			v.CloudAvailable = append(v.CloudAvailable, k)
 		}
 	}
