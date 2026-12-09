@@ -8426,7 +8426,7 @@ SERVICES_MAIN = """
 			if (job.fromCmd) {
 				// Timers only retry. A command job is never completed or acknowledged here.
 				if (job.state === "removing" && now - job.at >= 2000) {
-					// No removal answer: attempt the render anyway; only Engine's queue confirms it.
+					// No removal answer: attempt the render anyway; only the Engine queue confirms it.
 					root.scStemRenderJob(job)
 				} else if (job.state === "rendering" && now - job.at >= 10000) {
 					delete scStemRecalcPending[k]
@@ -8641,6 +8641,7 @@ SERVICES_MAIN = """
 		const isRecalc = c.action === "recalculate"
 		let uid = ""
 		if (isRecalc) {
+			// A command for another stick's track never maps, so it stays pending.
 			// The file is already gone; the universal ID was verified before it was
 			// unlinked and is checked again now. If it no longer maps (the stick was
 			// swapped or renumbered) the command stays pending, never acknowledged.
