@@ -294,7 +294,7 @@ int setenv(const char *name, const char *value, int overwrite) {
         is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK)) {
         if (!strcmp(name, "QML_DISK_CACHE_PATH")) {
             value = UI_ROOT "/qml-cache";
-        } else {
+        } else if (overwrite || !getenv(name)) {
             const char *xdg = getenv("XDG_CACHE_HOME");
             if (xdg && xdg[0] == '/') {
                 size_t len = strlen(xdg);
@@ -313,7 +313,11 @@ int setenv(const char *name, const char *value, int overwrite) {
             } else {
                 value = "/data/enginex/cache/engine/mesa";
             }
-            if (value && value[0] == '/') (void)mkdir(value, 0700);
+            if (value && value[0] == '/') {
+                int saved_errno = errno;
+                (void)mkdir(value, 0700);
+                errno = saved_errno;
+            }
         }
     }
     return real(name, value, overwrite);

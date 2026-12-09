@@ -829,6 +829,8 @@ class BootPhase2AQmlTest(unittest.TestCase):
         self.assertIn("id: scOfflineOverlayLoader", packs.OFFLINE_LIBRARY_OVERLAY)
         self.assertIn("active: browseView.scOfflineActive", packs.OFFLINE_LIBRARY_OVERLAY)
         self.assertIn("id: scOfflineReturnButtonLoader", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertNotIn("width: item ? item.width : 0", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertNotIn("height: item ? item.height : 0", packs.OFFLINE_LIBRARY_OVERLAY)
         self.assertIn("contentItem: Loader {", packs.LOGIN_POPUP_OPEN_530)
         self.assertIn("active: scLoginPopup.visible", packs.LOGIN_POPUP_OPEN_530)
         self.assertIn("triggeredOnStart: true", packs.BOOT_READY)
@@ -841,31 +843,37 @@ class BootPhase2AQmlTest(unittest.TestCase):
         gen_zh = packs.render_language(packs.SERVICES_MAIN, "zh-Hant", dicts)
         self.assertIn('readonly property bool passthrough: root.scLang === "en"', gen_en)
         self.assertIn('readonly property bool passthrough: root.scLang === "zh-Hant"', gen_zh)
-        self.assertIn('(scLang === "en" && "en" === "en") ? ({}) : JSON.parse(scDicts[scLang] || scDicts.en)', gen_en)
+        self.assertIn('readonly property var scDict: JSON.parse(scDicts[scLang] || scDicts.en)', gen_en)
+        self.assertNotIn('? ({})', gen_en)
         script = r"""
 const assert = require("node:assert/strict");
 const dicts = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const zhSettings = JSON.parse(dicts["zh-Hant"])["Settings"];
 for (const packLang of ["en", "zh-Hant"]) {
-    let parses = 0;
+    let scTCalls = 0;
     let scLang = packLang;
     let dictCache = null, dictLang = null;
     function getDict() {
         if (dictLang !== scLang) {
             dictLang = scLang;
-            if (scLang === "en" && packLang === "en") { dictCache = {}; }
-            else { parses++; dictCache = JSON.parse(dicts[scLang] || dicts.en); }
+            dictCache = JSON.parse(dicts[scLang] || dicts.en);
         }
         return dictCache;
     }
-    const scT = s => getDict()[s] || s;
+    const scT = s => { scTCalls++; return getDict()[s] || s; };
     const t = s => (scLang === packLang) ? s : scT(s);
-    const baked = packLang === "en" ? "Settings" : JSON.parse(dicts["zh-Hant"])["Settings"];
+    const baked = packLang === "en" ? "Settings" : zhSettings;
     assert.equal(t(baked), baked);
-    assert.equal(parses, 0, packLang + " boot passthrough must not parse dict");
+    assert.equal(scTCalls, 0, packLang + " boot passthrough must bypass scT()");
+    if (packLang === "en") {
+        // Dynamic mixed-language lookup via root.scT() must still translate to English.
+        assert.equal(scT(zhSettings), "Settings", "en scDict must preserve dynamic reverse translations");
+        scTCalls = 0;
+    }
     scLang = packLang === "en" ? "zh-Hant" : "en";
-    const want = packLang === "en" ? JSON.parse(dicts["zh-Hant"])["Settings"] : "Settings";
+    const want = packLang === "en" ? zhSettings : "Settings";
     assert.equal(t(baked), want, "live switch failed for " + packLang);
-    assert.equal(parses, 1, "live switch parses target dict once");
+    assert.equal(scTCalls, 1, "live switch routes through scT once");
 }
 """
         res = subprocess.run(["node", "-e", script], input=json.dumps(dicts), capture_output=True, text=True)

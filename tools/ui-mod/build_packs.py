@@ -5479,7 +5479,7 @@ SERVICES_MAIN = """
 	// Keep inactive dictionaries as scalar JSON strings. Only the selected language
 	// becomes a JS object/GC root; retain all spellings for live language switching.
 	readonly property var scDicts: (@DICTS@)
-	readonly property var scDict: (scLang === "en" && "@LANG@" === "en") ? ({}) : JSON.parse(scDicts[scLang] || scDicts.en)
+	readonly property var scDict: JSON.parse(scDicts[scLang] || scDicts.en)
 	function scT(s) { return scDict[s] || s }
 	// Translated literals reach this through Math.scI18n: ids here are not visible from every file.
 	QtObject {
@@ -12513,8 +12513,6 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         active: browseView.scOfflineInCategory && browseView.scOfflineStockTidal &&
             !(typeof root !== "undefined" && root && root.scOff && root.scOff("gateway"))
         visible: active
-        width: item ? item.width : 0
-        height: item ? item.height : 0
         sourceComponent: Component {
             Rectangle {
                 id: scOfflineReturnButton

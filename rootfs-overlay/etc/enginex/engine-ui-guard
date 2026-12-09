@@ -1089,7 +1089,7 @@ AWK
                     src_mt=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 1700000000)
                     case $src_mt in ""|*[!0-9]*) src_mt=1700000000 ;; esac
                     assign_ts=$((src_mt > role_off ? src_mt - role_off : 1700000000 - role_off))
-                    touch -d "@$assign_ts" "$p" 2>/dev/null || touch -r "$f" "$p" 2>/dev/null || :
+                    touch -d "@$assign_ts" "$p" 2>/dev/null || :
                     if mount --bind "$p" "$f"; then _bound=1; fi
                 else
                     rm -f "$p"
