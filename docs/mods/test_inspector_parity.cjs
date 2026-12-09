@@ -1,0 +1,89 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { build, inspect, tar, gzip } = require('../site/mods.js');
+const enc = new TextEncoder();
+
+async function checked(manifest, files) {
+  return (await build(manifest, files)).report;
+}
+function qml(data) { return { name: 'main.qml', data: typeof data === 'string' ? enc.encode(data) : data }; }
+function manifest(extra = {}) {
+  return { id: 'parity-test', name: 'Parity Test', version: '1.0.0', qmlFiles: { 'main.qml': 'qrc/Main.qml' }, ...extra };
+}
+function expectError(report, text) {
+  assert.equal(report.ok, false, `expected failure, got ${JSON.stringify(report.errors)}`);
+  assert.match(report.errors.join('\n'), new RegExp(text));
+}
+function retagTar(bytes, type) {
+  const out = new Uint8Array(bytes);
+  out[156] = type.charCodeAt(0);
+  out.fill(32, 148, 156);
+  let sum = 0;
+  for (const b of out.subarray(0, 512)) sum += b;
+  const field = Buffer.from(sum.toString(8).padStart(6, '0') + '\0 ');
+  out.set(field, 148);
+  return out;
+}
+
+(async () => {
+  let report = await checked(manifest(), [qml('Item { width: 1 }')]);
+  assert.equal(report.ok, true, report.errors.join('; '));
+
+  report = await checked(manifest(), [qml(new Uint8Array(524289).fill(65))]);
+  expectError(report, 'exceeds 512 KiB');
+
+  report = await checked(manifest(), [qml(new Uint8Array())]);
+  expectError(report, 'is empty');
+
+  report = await checked(manifest(), [qml(Uint8Array.from([0xff, 0xfe, 0x00]))]);
+  expectError(report, 'not valid UTF-8');
+
+  report = await checked(manifest(), [qml('Item { width: 1')]);
+  expectError(report, 'unclosed');
+  report = await checked(manifest(), [qml('Item { text: "unterminated }')]);
+  expectError(report, 'unclosed string literal');
+  report = await checked(manifest(), [qml('Item { /* unterminated')]);
+  expectError(report, 'unclosed multi-line comment');
+
+  report = await checked(manifest({ qmlFiles: { 'main.qml': 'qrc/Main.qml', 'other.qml': 'qrc/Main.qml' } }), [qml('Item {}'), { name: 'other.qml', data: enc.encode('Item {}') }]);
+  expectError(report, 'duplicate QML destination');
+  report = await checked(manifest({ qmlFiles: { 'main.qml': 'qrc/Main.txt' } }), [qml('Item {}')]);
+  expectError(report, 'must end with .qml');
+
+  report = await checked(manifest({ minEngineVersion: '1.2', maxEngineVersion: '1.0.0' }), [qml('Item {}')]);
+  expectError(report, 'minEngineVersion');
+  report = await checked(manifest({ minEngineVersion: '1.0.0', maxEngineVersion: '2.0.0', supportedBoards: ['prime-4', 'sc6000'] }), [qml('Item {}')]);
+  assert.equal(report.ok, true, report.errors.join('; '));
+  report = await checked(manifest({ supportedBoards: ['ok', 42] }), [qml('Item {}')]);
+  expectError(report, 'supportedBoards');
+
+  const regular = tar([{ name: 'parity-test/mod.json', data: enc.encode(JSON.stringify(manifest())) }, qml('Item {}')]);
+  report = await inspect(await gzip(retagTar(regular, '2')));
+  expectError(report, 'unsupported archive entry type');
+  report = await inspect(await gzip(retagTar(regular, '3')));
+  expectError(report, 'unsupported archive entry type');
+
+  // Dot task 23 r2 finding 1: tar type 7 (contiguous file) is rejected by the deck installer.
+  report = await inspect(await gzip(retagTar(regular, '7')));
+  expectError(report, 'unsupported archive entry type 7');
+
+  // Finding 2: names that differ only by "./" segments extract to the same path on the deck.
+  const mj = { name: 'parity-test/mod.json', data: enc.encode(JSON.stringify(manifest())) };
+  report = await inspect(await gzip(tar([mj, { name: 'parity-test/./main.qml', data: enc.encode('Item {}') }, { name: 'parity-test/main.qml', data: enc.encode('Item {}') }])));
+  expectError(report, 'duplicate archive path');
+  report = await inspect(await gzip(tar([mj, { name: './parity-test/main.qml', data: enc.encode('Item {}') }, { name: 'parity-test/./main.qml', data: enc.encode('Item {}') }])));
+  expectError(report, 'duplicate archive path');
+  report = await inspect(await gzip(tar([mj, { name: 'parity-test/./main.qml', data: enc.encode('Item {}') }])));
+  assert.equal(report.ok, true, report.errors.join('; '));
+
+  const many = [{ name: 'parity-test/mod.json', data: enc.encode(JSON.stringify({ id: 'parity-test', name: 'x', version: '1.0.0', script: 'run.sh' })) }, { name: 'parity-test/run.sh', data: enc.encode('#!/bin/sh') }];
+  for (let i = 0; i < 4095; i++) many.push({ name: `parity-test/assets/${i}.txt`, data: new Uint8Array() });
+  report = await inspect(await gzip(tar(many)));
+  expectError(report, 'too many entries');
+
+  const bomb = [{ name: 'parity-test/mod.json', data: enc.encode(JSON.stringify({ id: 'parity-test', name: 'x', version: '1.0.0', script: 'run.sh' })) }, { name: 'parity-test/run.sh', data: new Uint8Array(33 * 1024 * 1024) }];
+  report = await inspect(await gzip(tar(bomb)));
+  expectError(report, '32 MiB');
+
+  console.log('PASS: 18 Mod Hub validator parity tests');
+})().catch((err) => { console.error(err.stack || err); process.exitCode = 1; });
