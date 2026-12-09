@@ -631,7 +631,7 @@ assert.equal(scStemIsRemoveAction({display: {label: 'Stems', color: '#2ee6d6'}})
 const assert = require('node:assert/strict');
 let calls = [], acks = [], now = 1700000000000;
 Date.now = () => now;
-const Qt = {callLater: fn => fn()};
+const Qt = {callLater: fn => { if (fn) fn(); }};
 class XMLHttpRequest {
     open(m, u) { this.url = u; }
     setRequestHeader() {}
