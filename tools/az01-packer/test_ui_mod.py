@@ -21787,5 +21787,25 @@ assert.deepEqual(touch('\\u25b8 Clubs', 'Select'), [['clicked', 'focus'], true],
         self.assertNotIn("scPlayerColorsQueued", bp.SERVICES_MAIN)
 
 
+
+
+class Issue448RollHideTripletsRestartPromptTest(unittest.TestCase):
+    def test_hide_roll_triplets_prompts_restart_so_disabling_restores_triplets(self):
+        """#448: roll_hide_triplets is read once at Engine boot (__aeabi_atexit), so
+        toggling Hide Roll Triplets on or off must go through scRestartCall."""
+        m = re.search(
+            r"EntryBase\.SwitchEntry\s*\{[^{}]*Hide Roll Triplets \(1/4T, 1/2T\)[^{}]*\}",
+            bp.BEAT_JUMP_ENTRIES,
+        )
+        self.assertIsNotNone(m, "Hide Roll Triplets SwitchEntry missing from BEAT_JUMP_ENTRIES")
+        block = m.group(0)
+        self.assertIn("checkedExternally: !!root.scRollHideTriplets", block)
+        self.assertIn(
+            'onClicked: root.scRestartCall("rollHideTriplets=" + (root.scRollHideTriplets ? 0 : 1))',
+            block,
+        )
+        self.assertNotIn('root.scCall("rollHideTriplets="', block)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9209,13 +9209,13 @@ QUALITY_ENTRY = """
 		},
 """
 
-def switch_entry(text, flag, key, extra=""):
+def switch_entry(text, flag, key, extra="", call="scCall"):
     """An On/Off setting as Engine's own switch row (Entries/Base/SwitchEntry.qml), the
     control stock uses for its two-state preferences. A tap sends the opposite of the
     state stream-sync last reported. Both bases expose checkedExternally."""
     return (f'\n\t\tEntryBase.SwitchEntry {{\n\t\t\ttext: "{text}"\n{extra}'
             f'\t\t\tcheckedExternally: !!root.{flag}\n'
-            f'\t\t\tonClicked: root.scCall("{key}=" + (root.{flag} ? 0 : 1))\n\t\t}},\n')
+            f'\t\t\tonClicked: root.{call}("{key}=" + (root.{flag} ? 0 : 1))\n\t\t}},\n')
 
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
@@ -9479,7 +9479,7 @@ BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJ
 			},
 """
     + mixstream_fx_entries()
-    + switch_entry("Hide Roll Triplets (1/4T, 1/2T)", "scRollHideTriplets", "rollHideTriplets")
+    + switch_entry("Hide Roll Triplets (1/4T, 1/2T)", "scRollHideTriplets", "rollHideTriplets", call="scRestartCall")
     + """
 		@HEADLINE@ {
 			leftPadding: 24; rightPadding: 24
