@@ -3112,6 +3112,8 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(r.URL.Path, "/v4") || strings.EqualFold(r.URL.Query().Get("playbackmode"), "OFFLINE") {
 		now := time.Now().UTC()
+		// Unix seconds, as the gateway test and the checklist gap 30 pin; Engine 5.4.0 treats them as epoch seconds
+		// (still to be confirmed on a real deck, gap 30).
 		payload["offlineValidUntil"] = now.Add(365 * 24 * time.Hour).Unix()
 		payload["offlineRevalidateAt"] = now.Add(30 * 24 * time.Hour).Unix()
 		payload["licenseSecurityToken"] = ""

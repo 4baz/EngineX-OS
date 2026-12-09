@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -388,5 +389,45 @@ func TestAppleMusicHeadStreamDoesNotStreamBody(t *testing.T) {
 	}
 	if w.Body.Len() != 0 {
 		t.Fatalf("HEAD returned %d body bytes, want 0", w.Body.Len())
+	}
+}
+
+// TestTidalRealAuthDecidesRoutingOfRegisteredGatewayTrack discriminates real-auth routing from the
+// unregistered-track case above: the same registered NetEase gateway row is served locally while the
+// deck holds no real TIDAL login, and is proxied upstream only once a real login is stored.
+func TestTidalRealAuthDecidesRoutingOfRegisteredGatewayTrack(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		realLogin bool
+		wantProxy bool
+	}{{"no real auth serves the gateway row locally", false, false}, {"real auth proxies upstream", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"upstream":true}`))
+			}))
+			defer upstream.Close()
+			uiDir, stateDir := t.TempDir(), t.TempDir()
+			if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("scope=tidal\nsources=tidal,netease\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s := New(Config{AccessToken: "code", UIDir: uiDir, StateDir: stateDir, TidalAPIURL: upstream.URL}, nil)
+			t.Cleanup(s.Close)
+			if tc.realLogin {
+				if err := s.tidal.saveRealAuth(tidalAuth{AccessToken: "real-access-token-qa", RefreshToken: "real-refresh-token-qa"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := s.tidal.addTrack(trackRef{track: providers.Track{ID: "1901371647", Title: "t", Artist: "a", Provider: "netease"}})
+			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/tracks/%d/playbackinfopostpaywall/v4?playbackmode=OFFLINE", id), nil)
+			req.Host, req.RemoteAddr = "127.0.0.1:8080", "127.0.0.1:41000"
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if got := hits.Load() > 0; got != tc.wantProxy {
+				t.Fatalf("upstream hit=%v want %v (status=%d body=%s)", got, tc.wantProxy, w.Code, w.Body.String())
+			}
+		})
 	}
 }
