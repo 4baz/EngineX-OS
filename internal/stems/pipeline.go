@@ -798,7 +798,7 @@ type uploader struct {
 type uploadAttempt struct {
 	u   *uploader
 	gen uint64
-	ctx context.Context // nil for the first attempt; a resume attempt's Read also ends when it is cancelled
+	ctx context.Context // every attempt's Read also ends when it is cancelled
 }
 
 func (a *uploadAttempt) Read(b []byte) (int, error) {
@@ -809,10 +809,6 @@ func newUploader(in io.Reader, p *pipeline, limit int) *uploader {
 	u := &uploader{in: in, p: p, limit: limit, gen: 1, over: make(chan struct{})}
 	u.cond = sync.NewCond(&u.mu)
 	return u
-}
-
-func (u *uploader) readerFor(gen uint64) io.Reader {
-	return &uploadAttempt{u: u, gen: gen}
 }
 
 // readerForCtx is readerFor for a request whose Read must stop when ctx ends: net/http waits for the body's

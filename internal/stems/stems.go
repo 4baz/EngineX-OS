@@ -150,7 +150,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	if link != nil {
 		encode = wantEncode
 	}
-	req, e := newEngineRequest(ctx, endpoint, secret, up.readerFor(1), encode)
+	req, e := newEngineRequest(ctx, endpoint, secret, up, 1, encode)
 	if e != nil {
 		return e
 	}
@@ -334,8 +334,11 @@ var (
 // newEngineRequest builds the POST /v1/engine request for both the first attempt and a LAN resume, so a resumed
 // session negotiates exactly what the pipeline already expects (4-stem packing, host/protocol versions).
 // encode is the X-Stems-Encode value, empty for plain packed PCM.
-func newEngineRequest(ctx context.Context, endpoint, secret string, body io.Reader, encode string) (*http.Request, error) {
-	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(body))
+// The body is always the uploader's generation-gen reader that ends with ctx: net/http waits for the body's Read
+// to return before RoundTrip reports a timeout or cancellation, and a Read parked on the uploader's condition
+// variable would otherwise hold a silent or cancelled attempt until Engine sends more.
+func newEngineRequest(ctx context.Context, endpoint, secret string, up *uploader, gen uint64, encode string) (*http.Request, error) {
+	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up.readerForCtx(ctx, gen)))
 	if e != nil {
 		return nil, e
 	}
@@ -372,7 +375,7 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 		up.resume(gen, replay)
 
 		rctx, rcancel := context.WithCancel(callerCtx)
-		req, e := newEngineRequest(rctx, endpoint, secret, up.readerForCtx(rctx, gen), "")
+		req, e := newEngineRequest(rctx, endpoint, secret, up, gen, "")
 		if e != nil {
 			rcancel()
 			return e
