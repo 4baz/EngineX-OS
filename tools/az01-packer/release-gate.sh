@@ -642,11 +642,13 @@ inner() {
             0) pass "image: libraries of $f" ;;
             1) fail "image: libraries of $f"; cat "$W/ldd.txt" ;;
         esac
-    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc)
+    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc; echo /usr/local/lib/enginex/enginex-avdec)
     # The live stream's Shoutcast mode: build-release.sh adds the encoder front end; it must be there
     # and open the AAC encoder of this image's own libavcodec (review of the SHOUTcast mode, finding 2).
     check "image: enginex-aacenc opens the stock AAC encoder" chroot "$R" /usr/local/lib/enginex/enginex-aacenc --check
+    check "image: enginex-avdec opens stock libav 58/56/3" chroot "$R" /usr/local/lib/enginex/enginex-avdec --check
     gen2_aacenc_audit
+    gen2_avdec_audit
     check "image: engine script no longer forces 100 Mbps" bash -c "! grep -Eq 'az01-ethernet-speed[[:space:]]+100([^0-9]|\$)' '$R/usr/Engine/Scripts/engine'"
     for f in "$R"/usr/Engine/Scripts/*.sh "$R/usr/Engine/Scripts/engine" "$R/usr/Engine/Scripts/runengine"; do
         check "image: sh -n ${f#"$R"}" chroot "$R" /bin/sh -n "${f#"$R"}"
