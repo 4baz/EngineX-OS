@@ -9,8 +9,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -683,6 +685,8 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/ping", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("OK")) })
 	g.mux.HandleFunc("GET /v1/sessions", g.session)
 	g.mux.HandleFunc("GET /v1/users/{id}/subscription", g.subscription)
+	g.mux.HandleFunc("POST /v1/users/{id}/clients/offline", g.authorizeOffline)
+	g.mux.HandleFunc("DELETE /v1/users/{id}/clients/offline", g.authorizeOffline)
 	g.mux.HandleFunc("GET /v1/users/{id}/playlists", g.playlists)
 	g.mux.HandleFunc("GET /v1/users/{id}/favorites/playlists", g.playlists)
 	g.mux.HandleFunc("GET /v1/users/{id}/favorites/tracks", g.favoriteTracks)
@@ -695,7 +699,9 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/search", g.search)
 	g.mux.HandleFunc("GET /v1/tracks/{id}", g.trackInfo)
 	g.mux.HandleFunc("GET /v1/tracks/{id}/playbackinfopostpaywall", g.playbackInfo)
+	g.mux.HandleFunc("GET /v1/tracks/{id}/playbackinfopostpaywall/v4", g.playbackInfo)
 	g.mux.HandleFunc("GET /v1/tracks/{id}/streamurl", g.streamURL)
+	g.mux.HandleFunc("POST /v1/report/offlineplays", g.reportOfflinePlays)
 	g.mux.HandleFunc("GET /v1/stream/{file}", g.stream)
 	// Engine reads a category list as a JSON array and fails on anything else.
 	for _, category := range []string{"featured", "genres", "moods", "rising"} {
@@ -1025,7 +1031,7 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	localTrack := false
 	if rest, ok := strings.CutPrefix(clean, "/v1/tracks/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		raw, endpoint, _ := strings.Cut(rest, "/")
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && (endpoint == "" || endpoint == "playbackinfopostpaywall" || endpoint == "streamurl") {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && (endpoint == "" || endpoint == "playbackinfopostpaywall" || endpoint == "playbackinfopostpaywall/v4" || endpoint == "streamurl") {
 			g.mu.Lock()
 			ref, exists := g.tracks[id]
 			localTrack = exists
@@ -1083,7 +1089,21 @@ func (g *tidalGateway) token(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"access_token": "enginex", "refresh_token": "enginex", "token_type": "Bearer", "expires_in": 86400, "user": map[string]any{"userId": 1, "countryCode": "US"}})
 }
 func (g *tidalGateway) session(w http.ResponseWriter, r *http.Request) {
-	respond(w, map[string]any{"sessionId": "enginex-session", "userId": 1, "countryCode": "US"})
+	respond(w, map[string]any{
+		"sessionId":   "enginex-session",
+		"userId":      1,
+		"countryCode": "US",
+		"client": map[string]any{
+			"id":                   1,
+			"authorizedForOffline": true,
+		},
+	})
+}
+func (g *tidalGateway) authorizeOffline(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+func (g *tidalGateway) reportOfflinePlays(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
 }
 func (g *tidalGateway) subscription(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"status": "ACTIVE", "subscription": map[string]any{"type": "PREMIUM_PLUS"}, "highestSoundQuality": "LOSSLESS"})
@@ -3076,7 +3096,27 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=manifest codec=%s mime=%s", id, ref.track.Provider, codec, mime)
-	respond(w, map[string]any{"trackId": id, "assetPresentation": "FULL", "audioMode": "STEREO", "audioQuality": "LOSSLESS", "manifestMimeType": "application/vnd.tidal.bts", "manifestHash": "", "manifest": base64.StdEncoding.EncodeToString(manifest), "albumReplayGain": 0, "albumPeakAmplitude": 1, "trackReplayGain": 0, "trackPeakAmplitude": 1})
+	sum := sha256.Sum256(manifest)
+	payload := map[string]any{
+		"trackId":            id,
+		"assetPresentation":  "FULL",
+		"audioMode":          "STEREO",
+		"audioQuality":       "LOSSLESS",
+		"manifestMimeType":   "application/vnd.tidal.bts",
+		"manifestHash":       hex.EncodeToString(sum[:]),
+		"manifest":           base64.StdEncoding.EncodeToString(manifest),
+		"albumReplayGain":    0,
+		"albumPeakAmplitude": 1,
+		"trackReplayGain":    0,
+		"trackPeakAmplitude": 1,
+	}
+	if strings.HasSuffix(r.URL.Path, "/v4") || strings.EqualFold(r.URL.Query().Get("playbackmode"), "OFFLINE") {
+		now := time.Now().UTC()
+		payload["offlineValidUntil"] = now.Add(365 * 24 * time.Hour).Unix()
+		payload["offlineRevalidateAt"] = now.Add(30 * 24 * time.Hour).Unix()
+		payload["licenseSecurityToken"] = ""
+	}
+	respond(w, payload)
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
@@ -3356,7 +3396,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	// A first play waits for Deemix; lift the server's 2-minute write limit.
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	if ref.track.Provider == "applemusic" && r.Header.Get("Range") == "" {
+	if ref.track.Provider == "applemusic" && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
 		w.Header().Set("Content-Type", "audio/flac")
 		wrote := false
 		flush := func() {
