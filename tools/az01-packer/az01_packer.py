@@ -566,8 +566,8 @@ make_room() {
     # 1. leftovers of interrupted runs
     ls -dtr $e/.prepare.* $e/ui/.install.* $e/bin/enginex-suite.*.tmp $e/Stream/.part-* $e/Stream/.deemix-*.part \
         $e/shadow-v3/*/.fetch-* 2>/dev/null | reap tree
-    # 2. the private QML byte-code cache (Qt compiles it again)
-    echo $e/ui/qml-cache | reap tree
+    # 2. the private QML byte-code and GPU/Qt shader caches (Qt/Mesa build them again)
+    printf '%s\n%s\n' "$e/ui/qml-cache" "$e/cache/engine" | reap tree
     # 3. start-up reports beyond the newest three, never the one the marker names
     room || {
         latest=$(cat $e/ui/boot-report-latest 2>/dev/null || :)
@@ -703,8 +703,8 @@ install_ui() {
         rm -f "$ui/safe-mode" "$ui/mods-quarantined" "$ui/boot-count" "$ui/boot-token" "$ui/boot-ready" \
             "$ui/last-crash" "$ui/boot-failures" "$ui/boot-window" "$ui/boot-progress" "$ui/boot-stage" "$ui/boot-report-latest"
     fi
-    # A .qmlc cached from the old packs must not be read against the new ones, and transient FX/bridge markers must re-validate.
-    rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml" "$ui/qml-cache"
+    # A .qmlc or shader cache from the old packs must not be read against the new ones, and transient FX/bridge markers must re-validate.
+    rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml" "$ui/qml-cache" "${ui%/ui}/cache/engine"
     rm -f "$ui/fx-selector.request" "$ui/fx-selector.ack" "$ui/.rgb-prune-fp" "$ui/.mp3-guard-fp"
     put "$ui/.pack-version" "$version" && put "$ui/.pack-id" "$id" &&
         put "${ENGINEX_VERSION_FILE:-/data/enginex/version.txt}" "$version"

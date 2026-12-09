@@ -21779,6 +21779,13 @@ assert.deepEqual(touch('\\u25b8 Clubs', 'Select'), [['clicked', 'focus'], true],
         if not checked:
             self.skipTest("no firmware lab QML here")
 
+    def test_boot_speed_qml_optimizations(self):
+        # scPlayerColorsSynced must defer color writes via Qt.callLater without reading/mutating
+        # a QML property inside the binding expression (prevents 4x startup binding loops).
+        self.assertIn("readonly property bool scPlayerColorsSynced:", bp.SERVICES_MAIN)
+        self.assertIn("Qt.callLater(scApplyPlayerColors)", bp.SERVICES_MAIN)
+        self.assertNotIn("scPlayerColorsQueued", bp.SERVICES_MAIN)
+
 
 if __name__ == "__main__":
     unittest.main()

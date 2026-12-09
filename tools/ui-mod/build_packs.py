@@ -5419,7 +5419,7 @@ SERVICES_MAIN = """
 		const p = Planck.getProperty("/Client/Preferences/Profile/Application/PlayerColor" + tag)
 		return p && p.translator ? p.translator.color : "transparent"
 	}
-	readonly property bool scPlayerColorsSynced: {
+	function scApplyPlayerColors() {
 		if (!Config.device.isPlayer && root.scIsPlayerBoard && root.scFourDeckRole !== "") {
 			const pp = Planck.getProperty("/Client/Preferences/Player")
 			const pn = (pp && pp.translator && parseInt(pp.translator.string)) || 1
@@ -5436,6 +5436,17 @@ SERVICES_MAIN = """
 				const dc = Planck.getProperty("/Engine/Deck" + d + "/Color")
 				if (dc && dc.translator && dc.translator.color !== c) dc.translator.color = c
 			}
+		}
+	}
+	readonly property bool scPlayerColorsSynced: {
+		if (!Config.device.isPlayer && root.scIsPlayerBoard && root.scFourDeckRole !== "") {
+			const pp = Planck.getProperty("/Client/Preferences/Player")
+			const pn = (pp && pp.translator && parseInt(pp.translator.string)) || 1
+			// Depend on the source player colours without reading/mutating target deck colours inside this binding.
+			void scPlayerColorOf("1A"); void scPlayerColorOf("2A")
+			void scPlayerColorOf("1B"); void scPlayerColorOf("2B")
+			void scPlayerColorOf(pn + "A"); void scPlayerColorOf(pn + "B")
+			Qt.callLater(scApplyPlayerColors)
 		}
 		return true
 	}

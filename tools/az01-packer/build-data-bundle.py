@@ -106,7 +106,7 @@ reclaim_rebuildable() {
         reap_path tree "$rs_p"
     done
     for rs_p in "$rs_d"/ui/.settings-* "$rs_d"/ui/.ui-scale-* "$rs_d"/ui/qml-cache \
-        "$rs_d"/bin/enginex-suite.*.tmp "$rs_d"/cache/browse-v1 \
+        "$rs_d"/bin/enginex-suite.*.tmp "$rs_d"/cache/browse-v1 "$rs_d"/cache/engine \
         "$rs_d"/Stream/.part-* "$rs_d"/Stream/.deemix-*.part "$rs_d"/settings-copy/.settings-copy-*; do
         [ -e "$rs_p" ] || continue
         reap_path tree "$rs_p"
@@ -573,9 +573,11 @@ ExecStart=
 ExecStart=$bin_dir/engine-ui-guard service /usr/Engine/Scripts/runengine
 Environment="QT_LOGGING_CONF=/data/logging.ini"
 Environment=HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M
+Environment=XDG_CACHE_HOME=/data/enginex/cache/engine
 Environment=QML_DISABLE_DISK_CACHE=1
 EnvironmentFile=-/data/enginex/ui-scale.env
 ExecStartPre=/bin/mkdir -p -m 0700 /tmp/enginex-engine-home
+ExecStartPre=-/bin/mkdir -p -m 0700 /data/enginex/cache/engine
 ExecStartPre=-$bin_dir/enginex-sd-highspeed boot
 ExecStartPre=-$bundle_dir/boot-activate.sh --restore-tz
 ExecStartPre=-$bin_dir/engine-ui-guard pre
@@ -1061,7 +1063,7 @@ if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; th
     rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
         "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
 fi
-rm -rf "$dest/ui/qml-cache"
+rm -rf "$dest/ui/qml-cache" "$dest/cache/engine"
 rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/.rgb-prune-fp" "$dest/ui/.mp3-guard-fp"
 if [ -n "${ENGINEX_ENGINE_DATA_DIR:-}" ]; then
     rm -rf "$ENGINEX_ENGINE_DATA_DIR/.cache/qml"
@@ -1196,7 +1198,7 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
           /run/enginex/power-profile-mode "${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}/65-enginex-power.rules"
 fi
 # Bytecode is disposable and must not outlive the resource pack that produced it.
-rm -rf "$dest/ui/qml-cache"
+rm -rf "$dest/ui/qml-cache" "$dest/cache/engine"
 case ${ENGINEX_CUSTOM:-/data/enginex} in
     /data/enginex|${legacy_data}) engine_data=${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine} ;;
     *) engine_data=${ENGINEX_ENGINE_DATA_DIR:-} ;;

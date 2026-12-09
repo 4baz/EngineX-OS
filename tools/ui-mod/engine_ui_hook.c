@@ -5320,6 +5320,415 @@ static void pack_dir(char *out, size_t size) {
     snprintf(out, size, UI_ROOT "/packs/%s", lang);
 }
 
+/* Pre-indexed single-file binary pack cache (<pack_dir>/.pack.bin) for O(1)
+ * zero-copy QRC registration across all 12+ qRegisterResourceData calls.
+ * Built lazily off the critical path on the first boot of a pack; invalidated
+ * automatically whenever UI_ROOT/.pack-id changes or packs/ is replaced. */
+#define PACK_BIN_MAGIC 0x314B5058u /* "XPK1" */
+#define PACK_BIN_MAX_ENTRIES 8192u
+
+struct pack_bin_hdr {
+    uint32_t magic;
+    uint32_t count;
+    uint32_t strings_off;
+    uint32_t strings_len;
+    uint32_t data_off;
+    uint32_t reserved;
+    char pack_id[68];
+};
+
+struct pack_bin_entry {
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t data_off;
+    uint32_t data_len;
+    uint64_t stamp;
+};
+
+struct pack_bin_view {
+    char pack_dir[128];
+    const uchar *map;
+    size_t map_len;
+    const struct pack_bin_entry *entries;
+    uint32_t count;
+    const char *strings;
+    uint32_t strings_len;
+    uint32_t *file_ht;
+    uint32_t file_mask;
+    uint64_t *dir_ht;
+    uint32_t dir_mask;
+    int tried;
+    int valid;
+};
+
+static struct pack_bin_view g_pack_bin;
+static pthread_mutex_t g_pack_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t fnv1a_bytes(const void *data, size_t len) {
+    const uchar *p = (const uchar *)data;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    while (len--) h = (h ^ *p++) * 0x100000001b3ULL;
+    return h;
+}
+
+static void read_pack_id(char *out, size_t sz) {
+    out[0] = 0;
+    int fd = open(UI_ROOT "/.pack-id", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = read(fd, out, sz - 1);
+    close(fd);
+    if (n <= 0) { out[0] = 0; return; }
+    out[n] = 0;
+    out[strcspn(out, "\r\n")] = 0;
+}
+
+static void pack_bin_dir_insert(uint64_t *ht, uint32_t mask, const char *path, size_t len) {
+    /* Insert every non-empty parent directory prefix (e.g. "/Skins", "/Skins/Embedded"). */
+    for (size_t i = 1; i < len; i++) {
+        if (path[i] != '/') continue;
+        uint64_t h = fnv1a_bytes(path, i);
+        if (h == 0) h = 1;
+        uint32_t slot = (uint32_t)h & mask;
+        for (uint32_t probes = 0; probes <= mask; probes++) {
+            if (ht[slot] == 0 || ht[slot] == h) {
+                ht[slot] = h;
+                break;
+            }
+            slot = (slot + 1u) & mask;
+        }
+    }
+}
+
+static int pack_bin_dir_has(const struct pack_bin_view *v, const char *path) {
+    size_t len = strlen(path);
+    if (!len) return 1;
+    uint64_t h = fnv1a_bytes(path, len);
+    if (h == 0) h = 1;
+    uint32_t slot = (uint32_t)h & v->dir_mask;
+    while (v->dir_ht[slot] != 0) {
+        if (v->dir_ht[slot] == h) return 1;
+        slot = (slot + 1u) & v->dir_mask;
+    }
+    return 0;
+}
+
+static const struct pack_bin_entry *pack_bin_find(const struct pack_bin_view *v, const char *path) {
+    size_t len = strlen(path);
+    uint64_t h = fnv1a_bytes(path, len);
+    uint32_t slot = (uint32_t)h & v->file_mask;
+    while (v->file_ht[slot] != 0) {
+        uint32_t idx = v->file_ht[slot] - 1u;
+        const struct pack_bin_entry *e = &v->entries[idx];
+        if (e->path_len == len && memcmp(v->strings + e->path_off, path, len) == 0)
+            return e;
+        slot = (slot + 1u) & v->file_mask;
+    }
+    return NULL;
+}
+
+static void pack_bin_unload(struct pack_bin_view *v) {
+    if (v->map && v->map != MAP_FAILED) munmap((void *)v->map, v->map_len);
+    free(v->file_ht);
+    free(v->dir_ht);
+    memset(v, 0, sizeof *v);
+}
+
+static int pack_bin_try_load(const char *pdir) {
+    pthread_mutex_lock(&g_pack_mu);
+    if (g_pack_bin.tried && strcmp(g_pack_bin.pack_dir, pdir) == 0) {
+        int ok = g_pack_bin.valid;
+        pthread_mutex_unlock(&g_pack_mu);
+        return ok;
+    }
+    pack_bin_unload(&g_pack_bin);
+    snprintf(g_pack_bin.pack_dir, sizeof g_pack_bin.pack_dir, "%s", pdir);
+    g_pack_bin.tried = 1;
+
+    char bin_path[256];
+    if (snprintf(bin_path, sizeof bin_path, "%s/.pack.bin", pdir) >= (int)sizeof bin_path) {
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    int fd = open(bin_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    struct stat st, dir_st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)sizeof(struct pack_bin_hdr) ||
+        st.st_size > 32 * 1024 * 1024) {
+        close(fd);
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    char cur_id[68];
+    read_pack_id(cur_id, sizeof cur_id);
+    if (!cur_id[0] && stat(pdir, &dir_st) == 0 && dir_st.st_mtime > st.st_mtime) {
+        close(fd);
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) {
+        pthread_mutex_unlock(&g_pack_mu);
+        return 0;
+    }
+    (void)madvise(m, (size_t)st.st_size, MADV_WILLNEED);
+    const uchar *base = (const uchar *)m;
+    const struct pack_bin_hdr *hdr = (const struct pack_bin_hdr *)base;
+    size_t flen = (size_t)st.st_size;
+    int ok = 0;
+    if (hdr->magic == PACK_BIN_MAGIC && hdr->count > 0 && hdr->count <= PACK_BIN_MAX_ENTRIES &&
+        hdr->pack_id[sizeof hdr->pack_id - 1] == 0 && strcmp(hdr->pack_id, cur_id) == 0) {
+        size_t ent_end = sizeof(struct pack_bin_hdr) + (size_t)hdr->count * sizeof(struct pack_bin_entry);
+        if (hdr->strings_off >= ent_end && hdr->strings_off <= flen &&
+            hdr->strings_len <= flen - hdr->strings_off &&
+            hdr->data_off >= hdr->strings_off + hdr->strings_len && hdr->data_off <= flen) {
+            const struct pack_bin_entry *ents = (const struct pack_bin_entry *)(base + sizeof(struct pack_bin_hdr));
+            const char *strs = (const char *)(base + hdr->strings_off);
+            ok = 1;
+            for (uint32_t i = 0; i < hdr->count; i++) {
+                if (ents[i].path_len == 0 || ents[i].path_off >= hdr->strings_len ||
+                    ents[i].path_len >= hdr->strings_len - ents[i].path_off ||
+                    strs[ents[i].path_off + ents[i].path_len] != 0 ||
+                    ents[i].data_off < hdr->data_off || ents[i].data_off > flen ||
+                    ents[i].data_len == 0 || (size_t)ents[i].data_len + 4u > flen - ents[i].data_off ||
+                    be32(base + ents[i].data_off) != ents[i].data_len) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                uint32_t fcap = 16u;
+                while (fcap < hdr->count * 2u) fcap <<= 1;
+                uint32_t dcap = fcap < 256u ? 256u : fcap;
+                uint32_t *fht = calloc(fcap, sizeof *fht);
+                uint64_t *dht = calloc(dcap, sizeof *dht);
+                if (fht && dht) {
+                    for (uint32_t i = 0; i < hdr->count; i++) {
+                        const char *p = strs + ents[i].path_off;
+                        uint32_t slot = (uint32_t)fnv1a_bytes(p, ents[i].path_len) & (fcap - 1u);
+                        while (fht[slot] != 0) slot = (slot + 1u) & (fcap - 1u);
+                        fht[slot] = i + 1u;
+                        pack_bin_dir_insert(dht, dcap - 1u, p, ents[i].path_len);
+                    }
+                    g_pack_bin.map = base;
+                    g_pack_bin.map_len = flen;
+                    g_pack_bin.entries = ents;
+                    g_pack_bin.count = hdr->count;
+                    g_pack_bin.strings = strs;
+                    g_pack_bin.strings_len = hdr->strings_len;
+                    g_pack_bin.file_ht = fht;
+                    g_pack_bin.file_mask = fcap - 1u;
+                    g_pack_bin.dir_ht = dht;
+                    g_pack_bin.dir_mask = dcap - 1u;
+                    g_pack_bin.valid = 1;
+                } else {
+                    free(fht);
+                    free(dht);
+                    ok = 0;
+                }
+            }
+        }
+    }
+    if (!ok) munmap(m, flen);
+    pthread_mutex_unlock(&g_pack_mu);
+    return ok;
+}
+
+#ifndef ENGINE_UI_HOOK_TEST
+struct pack_build_rec {
+    char *path;
+    const uchar *blob; /* {be32 len, bytes}, lifetime == Engine process */
+    uint32_t len;
+    uint64_t stamp;
+};
+static struct pack_build_rec *g_pb_recs;
+static uint32_t g_pb_count, g_pb_cap;
+static char g_pb_dir[128];
+static uint64_t g_pb_last_ns;
+static int g_pb_started;
+static pthread_mutex_t g_pb_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t hook_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static int pack_write_all(int fd, const void *buf, size_t len) {
+    const uchar *p = (const uchar *)buf;
+    while (len > 0) {
+        ssize_t w = write(fd, p, len);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (w == 0) return 0;
+        p += w;
+        len -= (size_t)w;
+    }
+    return 1;
+}
+
+static void *pack_build_writer(void *arg) {
+    (void)arg;
+    prctl(PR_SET_NAME, "EngineXPackIdx", 0, 0, 0);
+    setpriority(PRIO_PROCESS, 0, 10);
+    if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) {
+        cpu_set_t cp; CPU_ZERO(&cp); CPU_SET(3, &cp);
+        (void)sched_setaffinity(0, sizeof cp, &cp);
+    }
+    /* Wait until qRegisterResourceData bursts settle (2 s idle after last registration). */
+    for (;;) {
+        usleep(250000);
+        pthread_mutex_lock(&g_pb_mu);
+        uint64_t age = hook_mono_ns() - g_pb_last_ns;
+        uint32_t cnt = g_pb_count;
+        pthread_mutex_unlock(&g_pb_mu);
+        if (cnt > 0 && age >= 2000000000ULL) break;
+    }
+    pthread_mutex_lock(&g_pb_mu);
+    uint32_t cnt = g_pb_count;
+    char dir[128];
+    snprintf(dir, sizeof dir, "%s", g_pb_dir);
+    struct pack_build_rec *recs = g_pb_recs;
+    g_pb_recs = NULL;
+    g_pb_count = 0;
+    g_pb_cap = 0;
+    pthread_mutex_unlock(&g_pb_mu);
+    if (!recs || cnt == 0 || !dir[0]) { free(recs); return NULL; }
+
+    /* Deduplicate paths (later registrations win if any). */
+    size_t strs_len = 0, data_bytes = 0;
+    uint32_t unique = 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        int dup = 0;
+        for (uint32_t j = i + 1; j < cnt; j++) {
+            if (strcmp(recs[i].path, recs[j].path) == 0) { dup = 1; break; }
+        }
+        if (dup) { free(recs[i].path); recs[i].path = NULL; continue; }
+        recs[unique++] = recs[i];
+        strs_len += strlen(recs[unique - 1].path) + 1u;
+        size_t bsz = (4u + (size_t)recs[unique - 1].len + 3u) & ~3u;
+        data_bytes += bsz;
+    }
+    if (unique == 0 || unique > PACK_BIN_MAX_ENTRIES) {
+        for (uint32_t i = 0; i < unique; i++) free(recs[i].path);
+        free(recs);
+        return NULL;
+    }
+    char tmp_path[256], dst_path[256];
+    if (snprintf(tmp_path, sizeof tmp_path, "%s/.pack.bin.tmp.%ld", dir, (long)getpid()) >= (int)sizeof tmp_path ||
+        snprintf(dst_path, sizeof dst_path, "%s/.pack.bin", dir) >= (int)sizeof dst_path) {
+        for (uint32_t i = 0; i < unique; i++) free(recs[i].path);
+        free(recs);
+        return NULL;
+    }
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        struct pack_bin_hdr hdr;
+        memset(&hdr, 0, sizeof hdr);
+        hdr.magic = PACK_BIN_MAGIC;
+        hdr.count = unique;
+        hdr.strings_off = (uint32_t)(sizeof(struct pack_bin_hdr) + (size_t)unique * sizeof(struct pack_bin_entry));
+        hdr.strings_len = (uint32_t)strs_len;
+        hdr.data_off = (uint32_t)((hdr.strings_off + strs_len + 3u) & ~3u);
+        read_pack_id(hdr.pack_id, sizeof hdr.pack_id);
+
+        struct pack_bin_entry *ents = calloc(unique, sizeof *ents);
+        char *strbuf = malloc(strs_len);
+        int ok = (ents != NULL && strbuf != NULL);
+        if (ok) {
+            uint32_t soff = 0, doff = hdr.data_off;
+            for (uint32_t i = 0; i < unique; i++) {
+                uint32_t plen = (uint32_t)strlen(recs[i].path);
+                memcpy(strbuf + soff, recs[i].path, plen + 1u);
+                ents[i].path_off = soff;
+                ents[i].path_len = plen;
+                ents[i].data_off = doff;
+                ents[i].data_len = recs[i].len;
+                ents[i].stamp = recs[i].stamp;
+                soff += plen + 1u;
+                doff += (uint32_t)((4u + (size_t)recs[i].len + 3u) & ~3u);
+            }
+            size_t pad_after_str = hdr.data_off - (hdr.strings_off + hdr.strings_len);
+            static const uchar zeros[4] = {0, 0, 0, 0};
+            if (!pack_write_all(fd, &hdr, sizeof hdr) ||
+                !pack_write_all(fd, ents, (size_t)unique * sizeof *ents) ||
+                !pack_write_all(fd, strbuf, strs_len) ||
+                (pad_after_str && !pack_write_all(fd, zeros, pad_after_str))) {
+                ok = 0;
+            }
+            for (uint32_t i = 0; ok && i < unique; i++) {
+                size_t raw = 4u + (size_t)recs[i].len;
+                size_t pad = ((raw + 3u) & ~3u) - raw;
+                if (!pack_write_all(fd, recs[i].blob, raw) ||
+                    (pad && !pack_write_all(fd, zeros, pad))) {
+                    ok = 0;
+                }
+            }
+        }
+        free(ents);
+        free(strbuf);
+        if (ok && fsync(fd) != 0) ok = 0;
+        if (close(fd) != 0) ok = 0;
+        if (ok && rename(tmp_path, dst_path) == 0) {
+            fprintf(stderr, "engine-ui-hook: indexed %u pack files into %s\n", unique, dst_path);
+        } else {
+            unlink(tmp_path);
+        }
+    }
+    for (uint32_t i = 0; i < unique; i++) free(recs[i].path);
+    free(recs);
+    return NULL;
+}
+
+static void pack_build_record(const char *pdir, const char *path, const uchar *blob, uint32_t len, uint64_t stamp) {
+    if (!blob || len == 0) return;
+    pthread_mutex_lock(&g_pb_mu);
+    if (!g_pb_dir[0]) snprintf(g_pb_dir, sizeof g_pb_dir, "%s", pdir);
+    if (strcmp(g_pb_dir, pdir) == 0 && g_pb_count < PACK_BIN_MAX_ENTRIES) {
+        if (g_pb_count == g_pb_cap) {
+            uint32_t ncap = g_pb_cap ? g_pb_cap * 2u : 512u;
+            if (ncap > PACK_BIN_MAX_ENTRIES) ncap = PACK_BIN_MAX_ENTRIES;
+            struct pack_build_rec *nr = realloc(g_pb_recs, (size_t)ncap * sizeof *nr);
+            if (nr) { g_pb_recs = nr; g_pb_cap = ncap; }
+        }
+        if (g_pb_count < g_pb_cap) {
+            char *cp = strdup(path);
+            if (cp) {
+                g_pb_recs[g_pb_count++] = (struct pack_build_rec){cp, blob, len, stamp};
+                g_pb_last_ns = hook_mono_ns();
+                if (!g_pb_started) {
+                    g_pb_started = 1;
+                    start_thread(pack_build_writer);
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_pb_mu);
+}
+#endif
+
+#ifndef ENGINE_UI_HOOK_TEST
+static int dir_has_entries(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    struct dirent *de;
+    int found = 0;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.' && (de->d_name[1] == 0 || (de->d_name[1] == '.' && de->d_name[2] == 0)))
+            continue;
+        found = 1;
+        break;
+    }
+    closedir(d);
+    return found;
+}
+#endif
+
 // Returns {be32 size, bytes} as rcc lays out an uncompressed file, or NULL.
 static uchar *load_blob(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -5432,7 +5841,7 @@ static int dir_exists(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_overlay) {
+static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_overlay, int use_bin) {
 #if defined(__aarch64__)
     if (w->failed) return; // no address left: the whole pack is dropped anyway
 #endif
@@ -5456,25 +5865,63 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
         int child_overlay = in_overlay;
         if (node != 0) {
             char dir[700];
-            child_pack = in_pack && snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir);
+            if (in_pack) {
+                if (use_bin) {
+                    child_pack = pack_bin_dir_has(&g_pack_bin, path);
+                } else {
+                    child_pack = snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir);
+                }
+            }
             child_overlay = in_overlay && snprintf(dir, sizeof dir, UI_ROOT "/mods-overlay%s", path) < (int)sizeof dir && dir_exists(dir);
             if (!child_pack && !child_overlay)
                 return;
         }
         uint32_t count = be32(e + 6), first = be32(e + 10);
         for (uint32_t i = 0; i < count; i++)
-            apply_pruned(w, first + i, path, depth + 1, child_pack, child_overlay);
+            apply_pruned(w, first + i, path, depth + 1, child_pack, child_overlay, use_bin);
         return;
     }
     char file[700];
     uchar *blob = NULL;
+    uint64_t stamp = 0;
+    int from_bin = 0;
+    int from_overlay = 0;
     // A QML mod's file wins over the pack, which stays untouched (quarantine switches mods off).
-    if (in_overlay && snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path) < (int)sizeof file)
+    if (in_overlay && snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path) < (int)sizeof file) {
         blob = load_blob(file);
-    if (!blob && in_pack && snprintf(file, sizeof file, "%s%s", w->pack, path) < (int)sizeof file)
-        blob = load_blob(file);
+        if (blob) from_overlay = 1;
+    }
+    if (!blob && in_pack) {
+        if (use_bin) {
+            const struct pack_bin_entry *be = pack_bin_find(&g_pack_bin, path);
+            if (be) {
+                stamp = be->stamp;
+#if defined(__aarch64__)
+                size_t raw = 4u + (size_t)be->data_len;
+                blob = malloc(raw);
+                if (blob) memcpy(blob, g_pack_bin.map + be->data_off, raw);
+#else
+                blob = (uchar *)(g_pack_bin.map + be->data_off);
+#endif
+                from_bin = (blob != NULL);
+            }
+        } else if (snprintf(file, sizeof file, "%s%s", w->pack, path) < (int)sizeof file) {
+            blob = load_blob(file);
+        }
+    }
     if (!blob)
         return;
+    uint32_t raw_len = be32(blob);
+    if (!from_bin) {
+        stamp = content_stamp(blob + 4, raw_len);
+#ifndef ENGINE_UI_HOOK_TEST
+        if (!from_overlay && !use_bin) {
+            pack_build_record(w->pack, path, blob, raw_len, stamp);
+        }
+#else
+        (void)from_overlay;
+#endif
+    }
 #if defined(__aarch64__)
     if (!(blob = near_data(blob, w->data))) {
         w->failed = 1;
@@ -5487,7 +5934,6 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
     e[4] = (uchar)((flags & ~(FLAG_COMPRESSED | FLAG_ZSTD)) >> 8);
     e[5] = (uchar)(flags & ~(FLAG_COMPRESSED | FLAG_ZSTD));
     if (w->node_size >= 22) { // rcc v2+: be64 last-modified ms at +14
-        uint64_t stamp = content_stamp(blob + 4, be32(blob));
         put32(e + 14, (uint32_t)(stamp >> 32));
         put32(e + 18, (uint32_t)stamp);
     }
@@ -5496,7 +5942,7 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
 
 #ifdef ENGINE_UI_HOOK_TEST
 static __attribute__((unused)) void apply(struct walk *w, uint32_t node, const char *prefix, int depth) {
-    apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->has_overlay);
+    apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->has_overlay, 0);
 }
 #endif
 
@@ -5504,6 +5950,11 @@ HF_INTERPOSE(HF_ALWAYS)
 int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uchar *names, const uchar *data) {
     static void *cache;
     static int active = -1;
+#ifndef ENGINE_UI_HOOK_TEST
+    static char cached_pack[128];
+    static int cached_has_pack = -1;
+    static int cached_has_overlay = -1;
+#endif
     register_fn real = next_symbol(&cache, "_Z21qRegisterResourceDataiPKhS0_S0_");
     if (!real)
         return 0;
@@ -5512,19 +5963,31 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     if (!active || version < 1 || version > 3)
         return real(version, tree, names, data);
 
-    struct walk w = {.tree = (uchar *)tree, .names = names, .data = data, .node_size = version >= 2 ? 22 : 14,
-                  .has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0};
+    struct walk w = {.tree = (uchar *)tree, .names = names, .data = data, .node_size = version >= 2 ? 22 : 14};
+#ifndef ENGINE_UI_HOOK_TEST
+    if (cached_has_pack < 0) {
+        pack_dir(cached_pack, sizeof cached_pack);
+        cached_has_pack = dir_exists(cached_pack);
+        cached_has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && dir_has_entries(UI_ROOT "/mods-overlay");
+    }
+    snprintf(w.pack, sizeof w.pack, "%s", cached_pack);
+    w.has_overlay = cached_has_overlay;
+    int has_pack = cached_has_pack;
+#else
+    w.has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0;
     pack_dir(w.pack, sizeof w.pack);
     int has_pack = dir_exists(w.pack);
+#endif
     if (!has_pack && !w.has_overlay)
         return real(version, tree, names, data);
+    int use_bin = has_pack ? pack_bin_try_load(w.pack) : 0;
     size_t bytes = (size_t)(max_node(&w, 0) + 1) * w.node_size;
     uchar *copy = malloc(bytes);
     if (!copy)
         return real(version, tree, names, data);
     memcpy(copy, tree, bytes);
     w.tree = copy;
-    apply_pruned(&w, 0, "", 0, has_pack, w.has_overlay);
+    apply_pruned(&w, 0, "", 0, has_pack, w.has_overlay, use_bin);
 #if defined(__aarch64__)
     if (w.failed) {
         fprintf(stderr, "engine-ui-hook: %s: no address for a pack file, stock UI\n", w.pack);
@@ -5535,7 +5998,7 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
         free(copy);
         return real(version, tree, names, data);
     }
-    fprintf(stderr, "engine-ui-hook: %s: %d files\n", w.pack, w.replaced);
+    fprintf(stderr, "engine-ui-hook: %s: %d files%s\n", w.pack, w.replaced, use_bin ? " (pack-bin)" : "");
     return real(version, copy, names, data);
 }
 

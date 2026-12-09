@@ -1814,6 +1814,66 @@ has 'EnvironmentFile=-/data/enginex/cloud.env' "$ROOT/rootfs-overlay/etc/systemd
 lacks 'enginex-deemixd.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 ok '3-in-1 stream-sync systemd unit enables memory limits without separate rb-bridge/deemixd daemons'
 
+# Boot-speed contracts (hardened, zero-power-spike, zero-ordering-risk):
+# persistent XDG_CACHE_HOME (without DefaultDependencies=no), crash/mismatch cache & .pack.bin purge,
+# and board-scoped assignment binds (JP08 shares JP07 display).
+(
+    bs=$TMP/boot-speed-checks
+    mkdir -p "$bs/etc"
+    sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat" --root "$bs"
+    has 'Environment=XDG_CACHE_HOME=/data/enginex/cache/engine' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+    has 'ExecStartPre=-/bin/mkdir -p -m 0700 /data/enginex/cache/engine' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+    lacks 'DefaultDependencies=no' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+    has 'Environment=XDG_CACHE_HOME=/data/enginex/cache/engine' "$bs/etc/systemd/system/engine.service.d/override.conf"
+    lacks 'DefaultDependencies=no' "$bs/etc/systemd/system/engine.service.d/override.conf"
+    # JP08 (SC5000M) must bind JP08 controller + shared JP07 display without touching JP13/JP14.
+    mkdir -p "$bs/assign/JP07" "$bs/assign/JP08" "$bs/assign/JP13" "$bs/bin" "$bs/data/ui/packs/en" "$bs/data/cache/engine" "$bs/engine" "$bs/run" "$bs/state" "$bs/patched"
+    printf 'import airAssignments 1.0\nMidiAssignment {\n    DeckAssignmentConfig {\n        id: deckConfig\n    }\n}\n' > "$bs/assign/JP08/JP08_Controller_Assignments.qml"
+    printf 'Item { property string p: "/GUI/Decks/Deck/ActiveDeck" }\n' > "$bs/assign/JP07/JP07_Display_Assignments.qml"
+    printf 'import airAssignments 1.0\nMidiAssignment {\n    DeckAssignmentConfig {\n        id: deckConfig\n    }\n}\n' > "$bs/assign/JP13/JP13_Controller_Assignments.qml"
+    printf 'JP08\n' > "$bs/pcode"
+    printf 'four_deck_waveform=1\nfour_deck_role=13\n' > "$bs/data/ui/settings.conf"
+    printf 'pack-ok\n' > "$bs/data/ui/.pack-id"
+    mkdir -p "$bs/data/ui/qml-cache"
+    printf 'pack-ok\n' > "$bs/data/ui/qml-cache/.warm"
+    printf 'XPK1' > "$bs/data/ui/packs/en/.pack.bin"
+    printf 'shader' > "$bs/data/cache/engine/s.bin"
+    cat > "$bs/bin/mount" <<'MOCK'
+#!/bin/sh
+echo "mount $*" >> "$BS_LOG"; echo "$3" >> "$BS_LOG.bound"
+MOCK
+    cat > "$bs/bin/umount" <<'MOCK'
+#!/bin/sh
+echo "umount $*" >> "$BS_LOG"
+MOCK
+    cat > "$bs/bin/mountpoint" <<'MOCK'
+#!/bin/sh
+grep -qxF "$2" "$BS_LOG.bound" 2>/dev/null
+MOCK
+    chmod +x "$bs/bin/mount" "$bs/bin/umount" "$bs/bin/mountpoint"
+    : > "$bs/mount.log"
+    run_bs_guard() {
+        BS_LOG=$bs/mount.log ENGINEX_PRODUCT_CODE_FILE=$bs/pcode ENGINEX_UI_DIR=$bs/data/ui ENGINEX_PRIMARY_UI_DIR=$bs/data/ui \
+            ENGINEX_LEGACY_UI_DIR=$bs/data/ui ENGINEX_ENGINE_DATA_DIR=$bs/engine ENGINEX_GUARD_PRE_MARK=$bs/pre-mark \
+            ENGINEX_GUARD_RUN_DIR=$bs/run ENGINEX_STATE_DIR=$bs/state ENGINEX_STREAMING_ACCOUNTS=$bs/accounts.json \
+            ENGINEX_ASSIGNMENT_DIR=$bs/assign ENGINEX_ASSIGNMENT_PATCHED=$bs/patched \
+            ENGINEX_RB_BRIDGE=/bin/true ENGINEX_ENGINE_GUARDIAN=/bin/true PATH=$bs/bin:$PATH sh "$GUARD" "$@"
+    }
+    SERVICE_RESULT=success run_bs_guard stop
+    run_bs_guard pre
+    grep -q 'JP08_Controller_Assignments.qml' "$bs/mount.log" || fail 'JP08 did not bind JP08_Controller_Assignments.qml'
+    grep -q 'JP07_Display_Assignments.qml' "$bs/mount.log" || fail 'JP08 did not bind shared JP07_Display_Assignments.qml'
+    ! grep -q 'JP13_Controller_Assignments.qml' "$bs/mount.log" || fail 'JP08 unnecessarily bound JP13_Controller_Assignments.qml'
+    [[ -f $bs/data/ui/packs/en/.pack.bin && -f $bs/data/cache/engine/s.bin ]] ||
+        fail 'clean warm boot must preserve .pack.bin and persistent XDG_CACHE_HOME'
+    # Crash must purge .pack.bin and persistent XDG_CACHE_HOME alongside qml-cache.
+    SERVICE_RESULT=signal run_bs_guard stop
+    run_bs_guard pre
+    [[ ! -e $bs/data/ui/packs/en/.pack.bin && ! -e $bs/data/cache/engine ]] ||
+        fail 'crash start must purge .pack.bin and persistent XDG_CACHE_HOME'
+)
+ok 'boot-speed contracts: persistent XDG_CACHE_HOME (stock ordering), crash/mismatch cache+.pack.bin purge, board-scoped assignment binds'
+
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
 ok 'host systemctl, pkill, killall, reboot and ip were never called'
