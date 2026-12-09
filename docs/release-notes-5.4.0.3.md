@@ -29,7 +29,6 @@ Built on **official Engine OS 5.4.0** across all 16 Denon DJ, Numark, and Rane s
 - **Rekordbox Pro DJ Link folders, cues and waveforms (#434)**: The rekordbox source opens one level at a time (`▸` folders, `← Back` row) instead of walking the whole tree, and cues and waveforms are read the way a CDJ asks for them when rekordbox 7.3 does not answer the coloured lists. *(real-deck check pending)* (not exercised against a live rekordbox 7.3).
 - **Official Engine DJ Stems worker (PR #440)**: Adds an `engine` / `official` Stems backend and Switch Mode for LAN and remote workers, using the `stems-processor` from your own Engine DJ Desktop install, with exact 4-stem fidelity and hardened extraction. EngineX never bundles or downloads proprietary Stems files.
 - **NetEase swipe-left Stems and Download**: A healthy LAN `htdemucs` server no longer drops to local separation when `aac2` fails to verify, and swipe-left Download works on NetEase in both FLAC and MP3 320k modes.
-- **Stems recalculate, delete and Stems Manager**: `Settings → Services → Stems Click Action` (`Ask` / `Recalculate` / `Off`) controls tapping the Stems icon of an already-split track; a per-drive provenance index and readable map are kept outside `Stems/`, and the Web Console lists, deletes and re-renders Stems files with playing-track protection.
 
 ### Deck UI, FX & Hardware
 - **Fine Tempo Mode needs `Shift` + `-` & `+` (PR #452, #449)**: Unshifted `-` / `+` return to stock Nudge / Beat Jump; stale releases are ignored.
@@ -48,6 +47,9 @@ Built on **official Engine OS 5.4.0** across all 16 Denon DJ, Numark, and Rane s
 
 **Community credits**: PR #452 (Fine Tempo `Shift` chord) by Lewinator56 (Lewis Dixon), PR #439 (`legacy_names.py` packaging) by syntrociety (Syntrociety), PR #370 (Gen-2 32-bit APFS) by Mikefluff (Mikhail Savchenko), and the SoundCloud web-ID cache and `dbhealer` busy warning from PR #392 by Djpd66. Thanks also to everyone who reported #350, #433, #434, #435, #436, #438, #442, #447, #448, #451 and #290.
 
+
+### Moved to 5.4.0.4
+- **Stems recalculate, delete and Stems Manager** (Stems Click Action, provenance map, Web Console Stems Manager): held back until it passes review and real-deck verification of the delete and recalculate paths.
 
 ---
 
