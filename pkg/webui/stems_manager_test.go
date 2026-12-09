@@ -236,10 +236,16 @@ func TestStemsManagerListFilterDeleteBulkAndRecalculate(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, authedReq("GET", "/v1/enginex/stems/commands", "", ""))
 	_ = json.Unmarshal(w.Body.Bytes(), &pre)
-	if len(pre.Commands) != 1 || pre.Commands[0].Phase != stemPhaseIntent || pre.Commands[0].TrackID != 3 || pre.Commands[0].DatabaseUUID != usbUUID {
+	var intents []stemsDeckCommand
+	for _, c := range pre.Commands {
+		if c.Action == "recalculate" {
+			intents = append(intents, c)
+		}
+	}
+	if len(intents) != 1 || intents[0].Phase != stemPhaseIntent || intents[0].TrackID != 3 || intents[0].DatabaseUUID != usbUUID {
 		t.Fatalf("expected one intent command for local track 3 in library %s: %+v", usbUUID, pre.Commands)
 	}
-	vb, _ := json.Marshal(map[string]any{"id": pre.Commands[0].ID, "ok": true, "universalId": "3"})
+	vb, _ := json.Marshal(map[string]any{"id": intents[0].ID, "ok": true, "universalId": "3"})
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, authedReq("POST", "/v1/enginex/stems/commands/verify", string(vb), ""))
 	if w.Code != http.StatusOK {

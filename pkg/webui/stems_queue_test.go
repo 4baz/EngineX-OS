@@ -358,7 +358,7 @@ func TestStemsQueueAckIsDurableAndOnlyForReadyCommands(t *testing.T) {
 		t.Fatalf("an acknowledged command came back after a restart: %+v", got)
 	}
 	// A recalculation that is still waiting for verification cannot be acknowledged.
-	if w := f.recalcA(t); w.Code != http.StatusOK {
+	if w := f.do("POST", "/api/stems/recalculate", fmt.Sprintf(`{"drive":"USB_B","filename":%q}`, r3SameStem)); w.Code != http.StatusOK {
 		t.Fatalf("recalc = %d: %s", w.Code, w.Body.String())
 	}
 	intent := f.poll(t)

@@ -8083,10 +8083,12 @@ SERVICES_MAIN = """
 	}
 	property var scStemActiveIdents: []
 	property var scStemRecalcPending: ({})
-	property var scStemCmdQueue: []
-	property bool scStemCmdActive: false
 	property bool scStemDraining: false
 	property var scStemRetryJob: null
+	// Deck-side state of the write-ahead command queue (see pkg/webui/stems_queue.go).
+	property var scStemVerifySent: ({})
+	property var scStemUnacked: ({})
+	property var scStemBackoff: ({})
 	function scStemPostEvent(payload) {
 		if (typeof XMLHttpRequest !== "function") return
 		try {
@@ -8108,10 +8110,14 @@ SERVICES_MAIN = """
 		function onRenderStemsQueueChanged() {
 			root.scStemHeard++
 			Qt.callLater(root.scStemSettle)
+			root.scStemCheckRendered()
 		}
 		function onEnqueueTrackRenderJob(track) { root.scStemQueued(String(track)) }
 		function onShowStemsFileRemovalWarning() {
-			if (root.scStemRecalcPending && Object.keys(root.scStemRecalcPending).length > 0 && root.scStemQueue && typeof root.scStemQueue.continueStemsFileRemoval === "function") {
+			// Confirm only the removal one of our own jobs is waiting on.
+			const p = root.scStemRecalcPending || {}
+			const waiting = Object.keys(p).some(k => p[k] && (!p[k].fromCmd || p[k].state === "removing"))
+			if (waiting && root.scStemQueue && typeof root.scStemQueue.continueStemsFileRemoval === "function") {
 				root.scStemQueue.continueStemsFileRemoval(true)
 			}
 		}
@@ -8124,6 +8130,12 @@ SERVICES_MAIN = """
 		if (!scStemActiveIdents) scStemActiveIdents = []
 		if (scStemActiveIdents.indexOf(track) < 0) scStemActiveIdents = scStemActiveIdents.concat([track])
 		scStemPostEvent({event: "enqueue", identifier: track, target: root.scStemsTarget || "official"})
+		// Engine queued a render: that confirms the command job it names.
+		for (const k of Object.keys(scStemRecalcPending || {})) {
+			const job = scStemRecalcPending[k]
+			if (job && job.fromCmd && job.state === "rendering" && String(track).indexOf(String(job.uid)) >= 0) job.enqueued = true
+		}
+		root.scStemCheckRendered()
 	}
 	// Our tracks are imported into the internal library (scStemImport).
 	function scStemQueued(track) {
@@ -8193,9 +8205,9 @@ SERVICES_MAIN = """
 		return t
 	}
 	function scStemAnyDeckPlaying() {
-		const decks = root.scDeckList ? root.scDeckList() : [1, 2]
-		for (let i = 0; i < decks.length; ++i) {
-			const d = parseInt(decks[i])
+		// Always all four decks: a deck that does not exist reads as idle, and a
+		// two-deck fallback list would miss deck 3 or 4 on a four-deck unit.
+		for (let d = 1; d <= 4; ++d) {
 			const pPlay = Planck.getProperty("/Engine/Deck" + d + "/PlayState")
 			if (pPlay && pPlay.translator && pPlay.translator.state) return d
 		}
@@ -8211,29 +8223,52 @@ SERVICES_MAIN = """
 		if (m && parseInt(m[1], 16) >= 0xb0 && parseInt(m[2], 16) <= 0x60 && parseInt(m[3], 16) <= 0x60) return true
 		return false
 	}
-	function scStemMatchesCommandTarget(c) {
-		if (!c || !(c.trackId > 0)) return false
-		const wantUuid = String(c.databaseUuid || c.originDatabaseUuid || "").trim().toLowerCase()
-		if (!wantUuid) return true
+	// True only when Engine itself says that universal ID `uid` is the track
+	// (databaseUuid, trackId) of the command: the same library AND the same local
+	// track. A missing, failed or different lookup is not a match.
+	function scStemMapsTo(c, uid) {
+		if (!c || !(c.trackId > 0) || !uid) return false
+		const wantUuid = String(c.databaseUuid || "").trim().toLowerCase()
+		if (!wantUuid) return false
 		try {
-			if (Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds) {
-				const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([c.trackId]) || "")
-				const m = /[?&]databaseUuid=([^&#\\r\\n]+)/.exec(raw)
-				if (m) {
-					const gotUuid = decodeURIComponent(m[1]).trim().toLowerCase()
-					if (gotUuid && gotUuid !== wantUuid) return false
-				}
-			}
-		} catch (e) {}
-		return true
+			const cc = Planck.librarianController && Planck.librarianController.collectionController
+			if (!cc || typeof cc.getTrackUrisFromUniversalIds !== "function") return false
+			const raw = String(cc.getTrackUrisFromUniversalIds([uid]) || "")
+			const m = /[?&]databaseUuid=([^&#\\r\\n]+)/.exec(raw)
+			const t = /[?&]trackId=(\\d+)/.exec(raw)
+			if (!m || !t) return false
+			return decodeURIComponent(m[1]).trim().toLowerCase() === wantUuid && parseInt(t[1]) === c.trackId
+		} catch (e) {
+			return false
+		}
 	}
+	function scStemResolveUniversalId(c) {
+		const cand = c && c.trackId > 0 ? String(c.trackId) : ""
+		return cand && root.scStemMapsTo(c, cand) ? cand : ""
+	}
+	// The command stays unacknowledged (and is re-sent on the next poll) until the
+	// server answers 200: sending the request is not success.
 	function scStemAckCommand(cmdId) {
 		if (!cmdId || typeof XMLHttpRequest !== "function") return
+		scStemUnacked[cmdId] = true
 		try {
 			const ack = new XMLHttpRequest()
 			ack.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/commands/ack")
 			ack.setRequestHeader("Content-Type", "application/json")
+			ack.onreadystatechange = function() {
+				if (ack.readyState !== 4) return
+				if (ack.status === 200) delete scStemUnacked[cmdId]
+			}
 			ack.send(JSON.stringify({ids: [cmdId]}))
+		} catch (e) {}
+	}
+	function scStemPostVerify(cmdId, uid) {
+		if (!cmdId || typeof XMLHttpRequest !== "function") return
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/commands/verify")
+			x.setRequestHeader("Content-Type", "application/json")
+			x.send(JSON.stringify({id: cmdId, ok: !!uid, universalId: uid || ""}))
 		} catch (e) {}
 	}
 	function scStemPlayingDeckFor(absPath, uri, title, artist, deckIdx) {
@@ -8241,7 +8276,7 @@ SERVICES_MAIN = """
 		const wantUri = scStemNormalizePath(uri)
 		const wantTitle = String(title || "").trim().toLowerCase()
 		const wantArtist = String(artist || "").trim().toLowerCase()
-		const decks = root.scDeckList ? root.scDeckList() : [1, 2]
+		const decks = [1, 2, 3, 4]
 		for (let i = 0; i < decks.length; ++i) {
 			const d = parseInt(decks[i])
 			const pPlay = Planck.getProperty("/Engine/Deck" + d + "/PlayState")
@@ -8317,55 +8352,93 @@ SERVICES_MAIN = """
 		if (universalIds && universalIds.length !== undefined) {
 			for (let i = 0; i < universalIds.length; ++i) list.push(String(universalIds[i]))
 		}
-		const keys = list.length ? list : Object.keys(scStemRecalcPending)
-		let advanceCmd = false
-		for (let i = 0; i < keys.length; ++i) {
-			const k = keys[i]
+		// An unknown or empty answer completes nothing: the jobs stay pending and
+		// only the retry timer touches them.
+		if (!list.length) return
+		let ackedHint = false
+		for (let i = 0; i < list.length; ++i) {
+			const k = list[i]
 			const job = scStemRecalcPending[k]
 			if (!job) continue
-			delete scStemRecalcPending[k]
-			if (!job.fromCmd) {
-				scStemPostEvent({event: "removed", identifier: job.meta && job.meta.dbUuid ? (job.meta.localTrackId + " " + job.meta.dbUuid) : ""})
-			}
-			if (job.recalc && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
-				if (!job.fromCmd || root.scStemAnyDeckPlaying() === 0) {
-					root.scStemQueue.startRenderTracks(String(job.uid))
-				}
-			}
 			if (job.fromCmd) {
-				if (job.cmdId) root.scStemAckCommand(job.cmdId)
-				advanceCmd = true
+				if (job.recalc) {
+					root.scStemRenderJob(job)
+				} else {
+					// A delete hint: Engine dropped its entry for the file the server already removed.
+					delete scStemRecalcPending[k]
+					root.scStemAckCommand(job.cmdId)
+					ackedHint = true
+				}
+				continue
+			}
+			delete scStemRecalcPending[k]
+			scStemPostEvent({event: "removed", identifier: job.meta && job.meta.dbUuid ? (job.meta.localTrackId + " " + job.meta.dbUuid) : ""})
+			if (job.recalc && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
+				root.scStemQueue.startRenderTracks(String(job.uid))
 			}
 		}
 		if (!Object.keys(scStemRecalcPending).length) scStemRecalcFallback.stop()
-		if (advanceCmd) {
-			scStemCmdActive = false
-			Qt.callLater(root.scStemProcessNextCommand)
+		if (ackedHint) Qt.callLater(root.scStemDrainCommands)
+	}
+	// Starts the render of a command job once its old file is gone. While any deck
+	// plays the job keeps the distinct "render-ready" state; it is acknowledged
+	// only when Engine has really queued the render (scStemCheckRendered).
+	function scStemRenderJob(job) {
+		const q = root.scStemQueue
+		if (!job || !q || typeof q.startRenderTracks !== "function") return false
+		if (root.scStemAnyDeckPlaying() > 0) {
+			job.state = "render-ready"
+			return false
+		}
+		job.base = {total: q.totalRenderStemsQueueCount || 0, left: q.renderStemsQueueCount || 0}
+		job.enqueued = false
+		job.state = "rendering"
+		job.at = Date.now()
+		try {
+			q.startRenderTracks(String(job.uid))
+		} catch (e) {
+			job.state = "render-ready"
+			return false
+		}
+		scStemRecalcFallback.restart()
+		root.scStemCheckRendered()
+		return true
+	}
+	function scStemCheckRendered() {
+		const q = root.scStemQueue
+		if (!q || !scStemRecalcPending) return
+		for (const k of Object.keys(scStemRecalcPending)) {
+			const job = scStemRecalcPending[k]
+			if (!job || !job.fromCmd || job.state !== "rendering" || !job.base) continue
+			const total = q.totalRenderStemsQueueCount || 0, left = q.renderStemsQueueCount || 0
+			if (job.enqueued || total > job.base.total || left > job.base.left) {
+				delete scStemRecalcPending[k]
+				root.scStemAckCommand(job.cmdId)
+			}
 		}
 	}
 	function scStemFlushFallback() {
 		if (!scStemRecalcPending) return
 		const now = Date.now()
-		let advanceCmd = false
 		for (const k of Object.keys(scStemRecalcPending)) {
 			const job = scStemRecalcPending[k]
-			if (!job || now - job.at < 2000) continue
-			delete scStemRecalcPending[k]
+			if (!job) continue
 			if (job.fromCmd) {
-				// File was already deleted on disk by WebUI; only start render when idle.
-				if (job.recalc && root.scStemAnyDeckPlaying() === 0 && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
-					root.scStemQueue.startRenderTracks(String(job.uid))
+				// Timers only retry. A command job is never completed or acknowledged here.
+				if (job.state === "removing" && now - job.at >= 2000) {
+					// No removal answer: attempt the render anyway; only Engine's queue confirms it.
+					root.scStemRenderJob(job)
+				} else if (job.state === "rendering" && now - job.at >= 10000) {
+					delete scStemRecalcPending[k]
+					scStemBackoff[job.cmdId] = now + 30000
 				}
-				if (job.cmdId) root.scStemAckCommand(job.cmdId)
-				advanceCmd = true
-			} else {
-				scStemGatewayDelete(job.meta, !!job.recalc, job.uid, 0)
+				continue
 			}
+			if (now - job.at < 2000) continue
+			delete scStemRecalcPending[k]
+			scStemGatewayDelete(job.meta, !!job.recalc, job.uid, 0)
 		}
-		if (advanceCmd) {
-			scStemCmdActive = false
-			Qt.callLater(root.scStemProcessNextCommand)
-		}
+		if (Object.keys(scStemRecalcPending).length) scStemRecalcFallback.restart()
 	}
 	Timer {
 		id: scStemRecalcFallback
@@ -8556,64 +8629,76 @@ SERVICES_MAIN = """
 		root.scStemPromptManage(meta)
 		return true
 	}
-	function scStemProcessNextCommand() {
-		if (!scStemCmdQueue || !scStemCmdQueue.length) {
-			scStemCmdActive = false
-			return
+	function scStemHasCmdJob() {
+		for (const k of Object.keys(scStemRecalcPending || {})) {
+			if (scStemRecalcPending[k] && scStemRecalcPending[k].fromCmd) return true
 		}
-		// Never run removeStemsFromDrive / startRenderTracks while ANY deck is playing (P1-4).
-		if (root.scStemAnyDeckPlaying() > 0) {
-			scStemCmdActive = false
-			scStemCmdQueue = []
-			return
+		return false
+	}
+	function scStemStartCommand(c) {
+		const q = root.scStemQueue
+		const now = Date.now()
+		const isRecalc = c.action === "recalculate"
+		let uid = ""
+		if (isRecalc) {
+			// The file is already gone; the universal ID was verified before it was
+			// unlinked and is checked again now. If it no longer maps (the stick was
+			// swapped or renumbered) the command stays pending, never acknowledged.
+			uid = String(c.universalId || "")
+			if (!root.scStemMapsTo(c, uid)) { scStemBackoff[c.id] = now + 30000; return }
+		} else {
+			uid = root.scStemResolveUniversalId(c)
+			if (!uid) { root.scStemAckCommand(c.id); return } // nothing in Engine to drop for a hint
 		}
-		if (scStemRecalcPending && Object.keys(scStemRecalcPending).length > 0) return
-		const c = scStemCmdQueue.shift()
-		if (!c || !c.id) {
-			Qt.callLater(root.scStemProcessNextCommand)
-			return
+		if (!q || typeof q.removeStemsFromDrive !== "function" || scStemRecalcPending[uid]) { scStemBackoff[c.id] = now + 30000; return }
+		scStemRecalcPending[uid] = {
+			uid: uid,
+			recalc: isRecalc,
+			fromCmd: true,
+			cmdId: c.id,
+			state: "removing",
+			meta: {uid: uid, absPath: c.trackPath || "", localTrackId: c.trackId, dbUuid: c.databaseUuid || "", title: c.title || "", artist: c.artist || ""},
+			at: now
 		}
-		scStemCmdActive = true
-		const matched = root.scStemMatchesCommandTarget(c)
-		if (matched && root.scStemQueue && typeof root.scStemQueue.removeStemsFromDrive === "function") {
-			const uid = String(c.trackId)
-			scStemRecalcPending[uid] = {
-				uid: uid,
-				recalc: c.action === "recalculate",
-				fromCmd: true,
-				cmdId: c.id,
-				meta: {
-					uid: uid,
-					absPath: c.trackPath || "",
-					localTrackId: c.trackId,
-					dbUuid: c.databaseUuid || c.originDatabaseUuid || "",
-					title: c.title || "",
-					artist: c.artist || ""
-				},
-				at: Date.now()
+		try {
+			q.removeStemsFromDrive(uid)
+			scStemRecalcFallback.restart()
+		} catch (e) {
+			delete scStemRecalcPending[uid]
+			scStemBackoff[c.id] = now + 30000
+		}
+	}
+	function scStemOnCommands(cmds) {
+		const now = Date.now()
+		// 1. A recalculation waits for the deck to map its track to an Engine
+		// universal ID BEFORE the server unlinks anything; a failed mapping keeps the original.
+		for (let i = 0; i < cmds.length; ++i) {
+			const c = cmds[i]
+			if (!c || !c.id || c.phase !== "intent") continue
+			if (scStemVerifySent[c.id] && now - scStemVerifySent[c.id] < 10000) continue
+			scStemVerifySent[c.id] = now
+			root.scStemPostVerify(c.id, root.scStemResolveUniversalId(c))
+		}
+		// 2. Commands whose file is gone run one at a time, only while no deck plays.
+		if (root.scStemAnyDeckPlaying() > 0) return
+		if (root.scStemHasCmdJob()) {
+			for (const k of Object.keys(scStemRecalcPending)) {
+				const job = scStemRecalcPending[k]
+				if (job && job.fromCmd && job.state === "render-ready") root.scStemRenderJob(job)
 			}
-			// Route strictly through tracksRemoved -> startRenderTracks (never back-to-back!).
-			try {
-				root.scStemQueue.removeStemsFromDrive(uid)
-				scStemRecalcFallback.restart()
-			} catch (e) {
-				delete scStemRecalcPending[uid]
-				root.scStemAckCommand(c.id)
-				scStemCmdActive = false
-				Qt.callLater(root.scStemProcessNextCommand)
-			}
 			return
 		}
-		// No actionable local Engine track ID (or UUID mismatch): ack without touching another stick's track.
-		root.scStemAckCommand(c.id)
-		scStemCmdActive = false
-		Qt.callLater(root.scStemProcessNextCommand)
+		for (let i = 0; i < cmds.length; ++i) {
+			const c = cmds[i]
+			if (!c || !c.id || (c.phase && c.phase !== "ready")) continue
+			if (scStemUnacked[c.id]) { root.scStemAckCommand(c.id); continue } // rendered already: only the ACK is outstanding
+			if (scStemBackoff[c.id] && now < scStemBackoff[c.id]) continue
+			root.scStemStartCommand(c)
+			return
+		}
 	}
 	function scStemDrainCommands() {
-		if (scStemDraining || scStemCmdActive || typeof XMLHttpRequest !== "function") return
-		if (scStemRecalcPending && Object.keys(scStemRecalcPending).length > 0) return
-		// Defer draining delete & recalculate commands until no deck is actively playing.
-		if (root.scStemAnyDeckPlaying() > 0) return
+		if (scStemDraining || typeof XMLHttpRequest !== "function") return
 		scStemDraining = true
 		try {
 			const x = new XMLHttpRequest()
@@ -8625,9 +8710,7 @@ SERVICES_MAIN = """
 				let reply = null
 				try { reply = JSON.parse(x.responseText) } catch (e) {}
 				const cmds = reply && Array.isArray(reply.commands) ? reply.commands : []
-				if (!cmds.length) return
-				scStemCmdQueue = cmds.slice()
-				root.scStemProcessNextCommand()
+				if (cmds.length) root.scStemOnCommands(cmds)
 			}
 			x.send()
 		} catch (e) {
