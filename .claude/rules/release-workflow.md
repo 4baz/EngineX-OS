@@ -56,9 +56,9 @@ python3 -m unittest discover -s tools/az01-packer
 python3 -m unittest discover -s tools/stems
 # C 单测：编译命令写在各文件头部
 #   tools/ui-mod/test_dsp_smooth.c（另跑 ASan/UBSan 与 TSan 各一次）
-#   tools/ui-mod/test_stems_feature.c（arm-linux-gnueabihf-gcc 编译，编译机上原生运行；参数给 5.0.4、5.3.0 与 5.3.0-sclive4 三个底包的 Engine）
+#   tools/ui-mod/test_stems_feature.c（arm-linux-gnueabihf-gcc 编译，编译机上原生运行；参数给 5.4.0、5.4.0-sclive4 与 5.4.0-az04 三个底包的 Engine；5.0.4 与 5.3.0 的 Engine 会被当前 hook 按设计拒绝并 abort，不要再用）
 #   tools/edisksd-hook/test_edisksd_hook.c（--mounts 只在 unshare -m 里跑）
-#   tools/ui-mod/test_az04_hook.c（AZ04 64 位 hook：编译机原生 gcc 编译，参数给 AZ04 的 Engine）
+#   tools/ui-mod/test_az04_hook.c（AZ04 64 位 hook：编译机原生 gcc 编译，参数给 5.4.0-az04 的 Engine；其余 5.4.0 与 5.4.0-sclive4 的 Engine 用于 test_stems_feature.c）
 #   tools/ui-mod/test_rt_budget.c（#237 音频回调实时预算：编译机原生 gcc 与 arm-linux-gnueabihf-gcc 各编译运行一次，退出码须为 0）
 #   tools/ui-mod/test_rt_callback.c（#237 钩子真实音频函数：不得调用分配、加锁、等待、I/O，且每块在预算内；原生与 armhf 各跑一次，再跑 `selftest`，两者退出码均须为 0）
 ```
@@ -68,18 +68,18 @@ JC11S fixture 是独立的官方 PRIME4PLUS rootfs，不能用 SC LIVE 4 或 PRI
 自建的目录后设置 `JC11S_ROOTFS`；不要写入只读的固定实验材料目录。普通 SC LIVE 4
 单独检查不设置此变量时会明确 WARN 跳过 JC11S，**发版不得跳过**。若要同时回归真实
 发布包的安装器回读，设置 `JC11S_RELEASE_BUNDLE` 为已校验 SHA-256 的 PRIME4PLUS
-`*-Update.img`（或旧版 `Data-Bundle.tar.gz` 夹具）后运行 Go 测试；该 fixture 测试覆盖新目录与旧数据目录。
+`*-Update.img`（二代数据包 `Data-Bundle.tar.gz` 自 5.4.0.1 起已退役，仅旧 fixture 可能仍用到）后运行 Go 测试；该 fixture 测试覆盖新目录与旧数据目录。
 
 涉及 Factory Reset、`az01-update --erase-data`、空白 `/data` 首次启动的改动，只在编译机的 `unshare -m` + chroot 沙箱里用解包出的 rootfs 测，**绝不在实机触发**。
 
-## 3. 提交与构建（16 款机型 `*-Update.img` + 8 款二代兼容 `*-Data-Bundle.tar.gz` + 4 平台一键安装器，共 28 个产物）
+## 3. 提交与构建（16 款机型 `*-Update.img` + 4 平台一键安装器，共 20 个产物；`*-Data-Bundle.tar.gz` 自 5.4.0.1 起已退役）
 
 Deck-push comes first, or use `ONLY_GROUP=SC5000` for one image when an image is required; the full package and gates are for a release candidate.
 
 > **二代机分阶段统一迁移规则（#215，维护者确认）**：
-> - **`5.3.0.4`（当前版本）**：同时发布 8 款二代 `*-Update.img` 与 8 款二代 `*-Data-Bundle.tar.gz`（共 **28 个产物**：16 个 `*-Update.img` + 8 个 `*-Data-Bundle.tar.gz` + 4 个 `EngineX-Installer`，连同 `SHA256SUMS.txt` 共上传 29 个文件）。`5.3.0.4` 的 `pkg/webui/update.go` 同时识别两者（优先 `-Update.img`，回退 `-Data-Bundle.tar.gz`），`EngineX-Installer` 默认执行 `[1/2] 一键解锁` + `[2/2] 刷入 *-Update.img`（仍兼容 `.tar.gz`），而仍运行 `5.3.0.2` / 未解锁 `5.3.0.3` 的二代机也能直接通过 Release 中的 `*-Data-Bundle.tar.gz` 在屏幕上无感一键 OTA 升级并自动获得 `.img` 解锁。
-> - **`5.3.0.5`（下一版过渡桥接版本）**：Release 资产最后一次同时保留 `*-Data-Bundle.tar.gz`（供 `5.3.0.2` / `5.3.0.3` / 早期 `5.3.0.4` 二代机一键 OTA 升到 `5.3.0.5`），但 **`5.3.0.5` 自身的 `pkg/webui/update.go` 将切换为仅检测 `*-Update.img`**。
-> - **`5.3.0.6+`（最终完全统一状态）**：从 `build-release.sh` 与 GitHub Release 中彻底退役 `*-Data-Bundle.tar.gz`，全系 16 款机型在 U 盘、屏幕 OTA 与 `EngineX-Installer` 中统一仅使用 `*-Update.img`（届时恢复为 20 个产物）。
+> - **`5.3.0.4`**：同时发布 8 款二代 `*-Update.img` 与 8 款二代 `*-Data-Bundle.tar.gz`（共 28 个产物，连同 `SHA256SUMS.txt` 共上传 29 个文件），`pkg/webui/update.go` 同时识别两者。
+> - **`5.3.0.5`（过渡桥接版本）**：Release 资产最后一次同时保留 `*-Data-Bundle.tar.gz`（供 `5.3.0.2` / `5.3.0.3` / 早期 `5.3.0.4` 二代机一键 OTA 升到 `5.3.0.5`），`5.3.0.5` 自身的 `pkg/webui/update.go` 仅检测 `*-Update.img`。
+> - **`5.4.0.1` 起（当前状态）**：`build-release.sh` 与 GitHub Release 已彻底退役 `*-Data-Bundle.tar.gz`（#215），全系 16 款机型在 U 盘、屏幕 OTA 与 `EngineX-Installer` 中统一仅使用 `*-Update.img`：**20 个产物**（16 个 `*-Update.img` + 4 个 `EngineX-Installer`），连同 `RELEASE-TAG.txt`、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig` 共上传 **23 个文件**（`check-release-manifest.sh` 默认 16 + 0 + 4，v5.4.0.2 Release 即如此）。
 
 1. 改动先提交并推送到 `origin/main`，构建必须对应一个已推送的提交。
 2. 用干净目录构建（`remote-build` 同步不会删除远端已删除的文件，旧目录会带上残留）：
@@ -112,7 +112,7 @@ REMOTE_BUILD_HOST=<build host> remote-build --name enginex-release-<短说明> -
 
 第 3 个参数在公开发布时**必须是 `none`**：公开镜像不能内置任何人的 SSH 公钥（#46）。只有维护者自用的私有镜像才传公钥文件，且私有镜像不能上传到 Release。
 
-输出目录必须不存在、且不在任何 git 工作区里。`5.3.0.4` / `5.3.0.5` 产出 **8 个一代 `*-Update.img`、8 个二代 `*-Update.img`、8 个二代兼容 `*-Data-Bundle.tar.gz`、4 个平台 `EngineX-Installer-<VERSION>-*`、汇总全部 28 个产物的 `SHA256SUMS.txt`，以及它的签名 `SHA256SUMS.txt.sig`**，加上 `RELEASE-TAG.txt`（也在清单里）。上传共 31 个文件：28 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`。
+输出目录必须不存在、且不在任何 git 工作区里。当前版本产出 **8 个一代 `*-Update.img`、8 个二代 `*-Update.img`、4 个平台 `EngineX-Installer-<VERSION>-*`、汇总全部 20 个产物的 `SHA256SUMS.txt`，以及它的签名 `SHA256SUMS.txt.sig`**，加上 `RELEASE-TAG.txt`（也在清单里）。上传共 23 个文件：20 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`。
 
 For 5.3.0.5, run all three build steps in that order: firmware, installer archives, then signing. `sign-release.sh` pins the root-only key path itself; callers do not select another key. `RELEASE-TAG.txt` is written by `build-release.sh` and included in the final signed manifest.
 
@@ -170,20 +170,20 @@ bash tools/az01-packer/release-gate.sh \
 
 ## 5. Tag 与 GitHub Release
 
-在编译机上直接上传全部 31 个文件（28 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`；那边 `gh` 已登录 `Cd1s`，不用把镜像拉回本机）：
+在编译机上直接上传全部 23 个文件（20 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`；那边 `gh` 已登录 `Cd1s`，不用把镜像拉回本机）：
 
 ```sh
-# 资产清单以 SHA256SUMS.txt 为准（5.3.0.4 / 5.3.0.5 共 28 个：16 个 *-Update.img + 8 个 *-Data-Bundle.tar.gz + 4 个 EngineX-Installer-*）
+# 资产清单以 SHA256SUMS.txt 为准（5.4.0.1 起共 20 个：16 个 *-Update.img + 4 个 EngineX-Installer-*）
 # 新版本
 gh release create v<VERSION> --repo Cd1s/EngineX-OS --title "EngineX OS <VERSION>" \
   --notes-file notes.md --target <提交> --latest \
   $(awk '{print $2}' SHA256SUMS.txt) SHA256SUMS.txt SHA256SUMS.txt.sig
-# 同一版本修复重发（注意：--clobber 只覆盖同名文件；5.3.0.6+ 退役 *-Data-Bundle.tar.gz 时若覆盖旧同版本需用 gh release delete-asset 清理残留资产）
+# 同一版本修复重发（注意：--clobber 只覆盖同名文件；清单里已没有 *-Data-Bundle.tar.gz，若覆盖的旧 Release 仍带它们，需用 gh release delete-asset 清理残留资产）
 gh release upload v<VERSION> --repo Cd1s/EngineX-OS \
   $(awk '{print $2}' SHA256SUMS.txt) SHA256SUMS.txt SHA256SUMS.txt.sig --clobber
 ```
 
-- Release Notes 必须包含完整的 **28 个产物 SHA-256 对照表**（8 款一代 `*-Update.img`、8 款二代 `*-Update.img`、8 款二代过渡兼容 `*-Data-Bundle.tar.gz`、4 平台 `EngineX-Installer`；`5.3.0.6+` 退役 `.tar.gz` 后为 20 个），每次重发都要换成新值。
+- Release Notes 必须包含完整的 **20 个产物 SHA-256 对照表**（8 款一代 `*-Update.img`、8 款二代 `*-Update.img`、4 平台 `EngineX-Installer`；`*-Data-Bundle.tar.gz` 自 5.4.0.1 起退役），每次重发都要换成新值。
 - tag 指向记录这次发布的提交：`git tag -f v<VERSION> <提交> && git push -f origin v<VERSION>`（同一版本重发时移动 tag）。
 - 新版本要设为 `--latest`，README 与官网 `enginexdj.com` 的 `releases/latest/download/...` 链接才会指向它。
 
@@ -194,9 +194,9 @@ gh release view v<VERSION> --repo Cd1s/EngineX-OS --json assets -q '.assets[] | 
 ```
 
 - 上传后在别处下载 `SHA256SUMS.txt` 和 `.sig`，用 `go run ./cmd/enginex-sign --verify SHA256SUMS.txt` 验一遍（`5.3.0.5` 起）。
-- 每个资产的 digest 与 `SHA256SUMS.txt`、Release Notes 表格、`docs/ISSUE-FIXES-<VERSION>.md` 完全一致（`5.3.0.4` 共 29 个资产；`5.3.0.5` 起 31 个，多出 `RELEASE-TAG.txt` 和 `SHA256SUMS.txt.sig`）。
+- 每个资产的 digest 与 `SHA256SUMS.txt`、Release Notes 表格、`docs/ISSUE-FIXES-<VERSION>.md` 完全一致（`5.4.0.1` 起共 23 个资产：20 个产物 + `RELEASE-TAG.txt`、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig`）。
 - 新版本时，抽查 README 与官网 `enginexdj.com` 里的下载链接：`curl -sIL <链接> | grep -i "^HTTP"` 最终是 200。
-- 在 `docs/ISSUE-FIXES-<VERSION>.md` 记录：日期、范围、原因、验证、构建提交、全部 28 个产物 sha256、门禁结果、回滚点（上一次构建的提交）、实机影响。
+- 在 `docs/ISSUE-FIXES-<VERSION>.md` 记录：日期、范围、原因、验证、构建提交、全部 20 个产物 sha256、门禁结果、回滚点（上一次构建的提交）、实机影响。
 - 在本次发布解决或包含的所有关联 GitHub Issues 下逐条留言告知 `v<VERSION>` 已发布、修复点摘要与下载/升级方式。
 
 ## 7. 隐私与版权
