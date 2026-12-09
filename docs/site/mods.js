@@ -102,35 +102,59 @@
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 
   /* ───────────── tar.gz：解包、打包、校验（纯函数，Node 22 也能跑） ───────────── */
-  const dec = new TextDecoder(), enc = new TextEncoder();
+  const MAX_ARCHIVE_COMPRESSED = 16 * 1024 * 1024;
+  const MAX_ARCHIVE_UNPACKED = 32 * 1024 * 1024;
+  const MAX_ARCHIVE_CONTENTS = 16 * 1024 * 1024;
+  const MAX_ARCHIVE_ENTRIES = 4096;
+  const MAX_QML_BYTES = 512 * 1024;
+  const dec = new TextDecoder(), utf8 = new TextDecoder("utf-8", { fatal: true }), enc = new TextEncoder();
   const pipe = async (buf, t) => new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(t)).arrayBuffer());
-  const gunzip = (buf) => pipe(buf, new DecompressionStream("gzip"));
+  const gunzip = async (buf) => {
+    if (buf.byteLength > MAX_ARCHIVE_COMPRESSED) throw new Error("archive exceeds 16 MiB");
+    let total = 0;
+    const cap = new TransformStream({
+      transform(chunk, controller) {
+        total += chunk.byteLength;
+        if (total > MAX_ARCHIVE_UNPACKED) throw new Error("archive expands beyond 32 MiB");
+        controller.enqueue(chunk);
+      },
+    });
+    const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip")).pipeThrough(cap);
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  };
   const gzip = (buf) => pipe(buf, new CompressionStream("gzip"));
   const sha256 = async (buf) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
   function untar(u8) {
     const out = [];
-    let off = 0, longName = null;
+    let off = 0, total = 0, longName = null;
     const cstr = (a) => dec.decode(a).replace(/\0[\s\S]*$/, "");
     while (off + 512 <= u8.length) {
+      if (out.length >= MAX_ARCHIVE_ENTRIES) throw new Error("archive has too many entries");
       const h = u8.subarray(off, off + 512);
       if (h.every((b) => b === 0)) break;
       let sum = 0;
       for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
       if (sum !== parseInt(cstr(h.subarray(148, 156)).trim(), 8)) throw new Error("tar header checksum mismatch @" + off);
       const size = parseInt(cstr(h.subarray(124, 136)).trim() || "0", 8);
+      if (!Number.isSafeInteger(size) || size < 0) throw new Error("invalid tar entry size");
       const type = String.fromCharCode(h[156] || 48);
       let name = cstr(h.subarray(0, 100));
       const prefix = cstr(h.subarray(257, 263)).startsWith("ustar") ? cstr(h.subarray(345, 500)) : "";
       if (prefix) name = prefix + "/" + name;
       if (off + 512 + size > u8.length) throw new Error("truncated tar entry " + name);
+      total += size;
+      if (total > MAX_ARCHIVE_CONTENTS) throw new Error("archive contents exceed 16 MiB");
       const data = u8.slice(off + 512, off + 512 + size);
       off += 512 + Math.ceil(size / 512) * 512;
       if (type === "L") { longName = cstr(data); continue; }
       if (type === "x") { const m = dec.decode(data).match(/(?:^|\n)\d+ path=([^\n]*)\n/); if (m) longName = m[1]; continue; }
       if (type === "g") continue;
       if (longName) { name = longName; longName = null; }
-      out.push({ name: name.replace(/^\.\//, ""), type, size, data });
+      // Same set as the deck installer (pkg/mods): regular files and directories only; type 7 (contiguous) is unsupported there.
+      if (type !== "0" && type !== "\0" && type !== "5") throw new Error("unsupported archive entry type " + type + ": " + name);
+      // Drop "." segments like filepath.Join on the deck, so lookups and duplicate checks see the real destination.
+      out.push({ name: name.split("/").filter((seg) => seg !== ".").join("/"), type, size, data });
     }
     return out;
   }
@@ -160,19 +184,67 @@
   // 与 pkg/mods.isSafeRelPath 一致：非空、非绝对、没有 .. 段
   const safeRel = (p) => typeof p === "string" && p !== "" && !/^[\\/]/.test(p) && !/^[a-zA-Z]:/.test(p) && !p.replace(/\\/g, "/").split("/").includes("..");
 
+  function validateQMLBrackets(data) {
+    const stack = [];
+    for (let i = 0; i < data.length;) {
+      const b = data[i];
+      if (b === 47 && data[i + 1] === 47) { i += 2; while (i < data.length && data[i] !== 10) i++; continue; }
+      if (b === 47 && data[i + 1] === 42) {
+        i += 2; let closed = false;
+        while (i + 1 < data.length) { if (data[i] === 42 && data[i + 1] === 47) { i += 2; closed = true; break; } i++; }
+        if (!closed) return "unclosed multi-line comment in QML";
+        continue;
+      }
+      if (b === 34 || b === 39 || b === 96) {
+        const quote = b; i++; let closed = false;
+        while (i < data.length) { if (data[i] === 92 && i + 1 < data.length) { i += 2; continue; } if (data[i] === quote) { i++; closed = true; break; } i++; }
+        if (!closed) return `unclosed string literal (${String.fromCharCode(quote)}) in QML`;
+        continue;
+      }
+      if (b === 123 || b === 40) stack.push(b);
+      else if (b === 125 || b === 41) {
+        const want = b === 125 ? 123 : 40;
+        if (!stack.length) return `unbalanced '${String.fromCharCode(b)}' in QML: unexpected closing`;
+        if (stack[stack.length - 1] !== want) return `mismatched closing '${String.fromCharCode(b)}' in QML`;
+        stack.pop();
+      }
+      i++;
+    }
+    return stack.length ? `unclosed '${String.fromCharCode(stack[stack.length - 1])}' in QML` : "";
+  }
+
+  const isSemver = (v) => typeof v === "string" && /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(v);
+  const validateCompat = (m, errors) => {
+    for (const k of ["minEngineVersion", "maxEngineVersion"]) if (m[k] !== undefined && !isSemver(m[k])) errors.push(`"${k}" must be a semantic version (x.y.z)`);
+    if (m.minEngineVersion !== undefined && m.maxEngineVersion !== undefined && isSemver(m.minEngineVersion) && isSemver(m.maxEngineVersion)) {
+      const a = m.minEngineVersion.split(/[.+-]/)[0].split(".").map(Number), b = m.maxEngineVersion.split(/[.+-]/)[0].split(".").map(Number);
+      if (a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])))) errors.push('"minEngineVersion" cannot exceed "maxEngineVersion"');
+    }
+    if (m.supportedBoards !== undefined && (!Array.isArray(m.supportedBoards) || !m.supportedBoards.length || m.supportedBoards.some((x) => typeof x !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(x)))) errors.push('"supportedBoards" must be a non-empty array of board IDs');
+  };
+
+  const decodeUtf8 = (bytes, label) => { try { return utf8.decode(bytes); } catch { throw new Error(`${label} is not valid UTF-8`); } };
+
   // 返回 { ok, errors, warnings, manifest, root, files }
   function validate(entries) {
     const errors = [], warnings = [];
+    const seen = new Set();
     for (const e of entries) {
       if (!safeRel(e.name)) errors.push("unsafe path in archive: " + e.name);
+      if (e.type !== "5") {
+        // The deck extracts to filepath.Join(stage, name), so "./" and "//" segments collapse to the same destination.
+        const norm = e.name.replace(/\\/g, "/").split("/").filter((s) => s !== "" && s !== ".").join("/");
+        if (seen.has(norm)) errors.push("duplicate archive path: " + e.name);
+        seen.add(norm);
+      }
       if (e.type === "1" || e.type === "2") errors.push("links are not allowed: " + e.name);
     }
-    const files = entries.filter((e) => e.type === "0" || e.type === "\0" || e.type === "7");
+    const files = entries.filter((e) => e.type === "0" || e.type === "\0");
     const mj = files.filter((e) => /^([^/]+\/)?mod\.json$/.test(e.name)).sort((a, b) => a.name.length - b.name.length)[0];
     if (!mj) return { ok: false, errors: [...errors, "mod.json not found (expected mod.json or <id>/mod.json)"], warnings, files };
     const root = mj.name.slice(0, -"mod.json".length);
     let m;
-    try { m = JSON.parse(dec.decode(mj.data)); } catch (err) { errors.push("mod.json is not valid JSON: " + err.message); }
+    try { m = JSON.parse(decodeUtf8(mj.data, "mod.json")); } catch (err) { errors.push("mod.json is not valid JSON: " + err.message); }
     if (m && (typeof m !== "object" || Array.isArray(m))) { errors.push("mod.json must be an object"); m = null; }
     if (m) {
       const has = (p) => files.some((f) => f.name === root + p.replace(/^\.\//, ""));
@@ -183,11 +255,23 @@
       const qml = m.qmlFiles && typeof m.qmlFiles === "object" && !Array.isArray(m.qmlFiles) ? m.qmlFiles : {};
       if (m.qmlFiles !== undefined && qml !== m.qmlFiles) errors.push('"qmlFiles" must be an object { "src.qml": "qrc/target.qml" }');
       if (!Object.keys(qml).length && !m.script) errors.push('mod must define "qmlFiles" or "script"');
+      validateCompat(m, errors);
+      const targets = new Set();
       for (const [src, dst] of Object.entries(qml)) {
         if (!safeRel(src)) errors.push(`unsafe QML source "${src}"`);
         else if (!has(src)) errors.push(`QML source missing from package: ${src}`);
         if (!safeRel(dst)) errors.push(`unsafe QML target "${dst}"`);
-        if (!/\.qml$/i.test(src)) warnings.push(`QML source does not end in .qml: ${src}`);
+        if (!/\.qml$/i.test(dst)) errors.push(`QML destination path must end with .qml: ${dst}`);
+        if (targets.has(dst)) errors.push(`duplicate QML destination target: ${dst}`);
+        targets.add(dst);
+        const source = files.find((f) => f.name === root + src.replace(/^\.\//, ""));
+        if (source) {
+          if (source.size === 0) errors.push(`QML source file "${src}" is empty`);
+          if (source.size > MAX_QML_BYTES) errors.push(`QML source file "${src}" exceeds 512 KiB limit (${source.size} bytes)`);
+          if (source.size <= MAX_QML_BYTES && source.size > 0) {
+            try { decodeUtf8(source.data, `QML source file "${src}"`); const syntax = validateQMLBrackets(source.data); if (syntax) errors.push(`QML source file "${src}" has invalid syntax: ${syntax}`); } catch (err) { errors.push(err.message); }
+          }
+        }
       }
       if (m.script) {
         if (!safeRel(m.script)) errors.push(`unsafe script path "${m.script}"`);
