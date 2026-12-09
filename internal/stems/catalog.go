@@ -104,19 +104,25 @@ type StemFileInfo struct {
 	Album              string `json:"album,omitempty"`
 	TrackPath          string `json:"trackPath,omitempty"`
 	Resolved           bool   `json:"resolved"`
-	SizeBytes          int64  `json:"sizeBytes"`
-	MTimeUnix          int64  `json:"mtimeUnix"`
-	Engine             string `json:"engine"`
-	Backend            string `json:"backend,omitempty"`
-	RequestedBackend   string `json:"requestedBackend,omitempty"`
-	Model              string `json:"model,omitempty"`
-	Target             string `json:"target,omitempty"`
-	Host               string `json:"host,omitempty"`
-	Fallback           bool   `json:"fallback,omitempty"`
-	EngineLabel        string `json:"engineLabel"`
-	CreatedAt          string `json:"createdAt,omitempty"`
-	InUse              bool   `json:"inUse"`
-	Playing            bool   `json:"playing"`
+	// LibraryUUID is the databaseUuid of the m.db the stem lives in (the current
+	// library, not the origin of a copied track). Renderable is true only when
+	// the stem resolved to a Track row of that very database, so that
+	// (LibraryUUID, TrackID) names one track without guessing.
+	LibraryUUID      string `json:"libraryUuid,omitempty"`
+	Renderable       bool   `json:"renderable"`
+	SizeBytes        int64  `json:"sizeBytes"`
+	MTimeUnix        int64  `json:"mtimeUnix"`
+	Engine           string `json:"engine"`
+	Backend          string `json:"backend,omitempty"`
+	RequestedBackend string `json:"requestedBackend,omitempty"`
+	Model            string `json:"model,omitempty"`
+	Target           string `json:"target,omitempty"`
+	Host             string `json:"host,omitempty"`
+	Fallback         bool   `json:"fallback,omitempty"`
+	EngineLabel      string `json:"engineLabel"`
+	CreatedAt        string `json:"createdAt,omitempty"`
+	InUse            bool   `json:"inUse"`
+	Playing          bool   `json:"playing"`
 }
 
 // TrackMeta holds read-only track metadata resolved from m.db or fallback maps.
@@ -477,8 +483,12 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			MTimeUnix:          d.mtimeUnix,
 			Engine:             EngineStock,
 		}
+		if dbLookup != nil {
+			info.LibraryUUID = dbLookup.dbUUID
+		}
 		if parsed {
 			if tm, ok := dbLookup.resolve(originID, originUUID); ok {
+				info.Renderable = tm.TrackID > 0 && dbLookup.dbUUID != ""
 				info.TrackID = tm.TrackID
 				info.Title = tm.Title
 				info.Artist = tm.Artist
@@ -998,6 +1008,29 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	ok = true
 	return nil
+}
+
+// ReadLibraryUUID returns the lower-cased databaseUuid of <libRoot>/Database2/m.db,
+// opened strictly read-only, or "" when it cannot be read.
+func ReadLibraryUUID(ctx context.Context, libRoot string) string {
+	mdb := filepath.Join(libRoot, "Database2", "m.db")
+	if _, err := os.Stat(mdb); err != nil {
+		return ""
+	}
+	if !slices.Contains(sql.Drivers(), "sqlite") {
+		return ""
+	}
+	dsn := (&url.URL{Scheme: "file", Path: mdb}).String() + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var u sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT uuid FROM Information LIMIT 1`).Scan(&u); err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.String))
 }
 
 type trackLookup struct {

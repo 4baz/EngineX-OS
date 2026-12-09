@@ -179,12 +179,16 @@ assert.deepEqual(rRem.calls, [['stockTrigger', 'Remove Stems', 5]]);
             "scStemTargetLabel",
             "scStemAnyDeckPlaying",
             "scStemIsRemoveAction",
-            "scStemMatchesCommandTarget",
+            "scStemMapsTo",
+            "scStemResolveUniversalId",
             "scStemAckCommand",
+            "scStemPostVerify",
             "scStemPlayingDeckFor",
             "scStemShowPlayingBlocked",
             "scStemExtractMeta",
             "scStemHandleRemoved",
+            "scStemRenderJob",
+            "scStemCheckRendered",
             "scStemFlushFallback",
             "scStemGatewayDelete",
             "scStemExecuteAction",
@@ -194,7 +198,9 @@ assert.deepEqual(rRem.calls, [['stockTrigger', 'Remove Stems', 5]]);
             "scStemPromptManage",
             "scStemOnExisting",
             "scStemOnDeckIcon",
-            "scStemProcessNextCommand",
+            "scStemHasCmdJob",
+            "scStemStartCommand",
+            "scStemOnCommands",
             "scStemDrainCommands",
             "scParseSettingsConf",
         ]
@@ -217,6 +223,10 @@ let nextInfoResp = {found: true, file: {engine: 'hpss', engineLabel: 'On Deck (h
 let nextCommandsResp = {commands: []};
 let nextDeleteStatuses = [];
 let queueCalls = [];
+let ackStatus = 200;
+let lookupRaw = null; // null: the default lookup that matches the asked id
+let fakeNow = 1700000000000;
+Date.now = () => fakeNow;
 const Qt = { callLater: fn => fn() };
 
 class XMLHttpRequest {
@@ -231,6 +241,13 @@ class XMLHttpRequest {
         } else if (this.url.includes('/v1/enginex/stems/commands') && this.method === 'GET') {
             this.status = 200;
             this.responseText = JSON.stringify(nextCommandsResp);
+        } else if (this.url.includes('/stems/commands/ack')) {
+            this.status = ackStatus;
+            this.responseText = '{}';
+            if (ackStatus === 200) {
+                const ids = JSON.parse(body).ids;
+                nextCommandsResp = {commands: nextCommandsResp.commands.filter(c => !ids.includes(c.id))};
+            }
         } else if (this.url.includes('/v1/enginex/stems/delete') && nextDeleteStatuses.length) {
             const nxt = nextDeleteStatuses.shift();
             this.status = nxt.status;
@@ -253,7 +270,7 @@ const Planck = {
     },
     librarianController: {
         collectionController: {
-            getTrackUrisFromUniversalIds: ids => 'file:///media/USB/Music/Song.flac?databaseUuid=uuid-usb-1&trackId=' + ids[0],
+            getTrackUrisFromUniversalIds: ids => lookupRaw !== null ? (typeof lookupRaw === 'function' ? lookupRaw(ids) : lookupRaw) : 'file:///media/USB/Music/Song.flac?databaseUuid=uuid-usb-1&trackId=' + ids[0],
         },
     },
 };
@@ -272,17 +289,21 @@ const PlanckGUI = {
 
 const scStemRecalcFallback = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
 const scStemRetryTimer = {running: false, restarts: 0, restart() { this.running = true; this.restarts++; }, stop() { this.running = false; }};
+let renderThrows = false;
 const scStemQueue = {
+    totalRenderStemsQueueCount: 0,
+    renderStemsQueueCount: 0,
     removeStemsFromDrive: id => queueCalls.push(['remove', id]),
-    startRenderTracks: id => queueCalls.push(['render', id]),
+    startRenderTracks: id => { if (renderThrows) throw new Error('boom'); queueCalls.push(['render', id]); },
     continueStemsFileRemoval: ok => queueCalls.push(['continueRemoval', ok]),
 };
 
 var scStemActiveIdents = [];
 var scStemRecalcPending = {};
-var scStemCmdQueue = [];
-var scStemCmdActive = false;
 var scStemDraining = false;
+var scStemVerifySent = {};
+var scStemUnacked = {};
+var scStemBackoff = {};
 var scStemRetryJob = null;
 
 const noop = () => {};
@@ -304,11 +325,11 @@ const root = {
 // Bind all extracted functions onto root as QML does.
 for (const fn of [
     scStemPostEvent, scStemNotifyCompleted, scStemNoteQueued, scStemNormalizePath,
-    scStemTargetLabel, scStemAnyDeckPlaying, scStemIsRemoveAction, scStemMatchesCommandTarget,
-    scStemAckCommand, scStemPlayingDeckFor, scStemShowPlayingBlocked, scStemExtractMeta,
-    scStemHandleRemoved, scStemFlushFallback, scStemGatewayDelete, scStemExecuteAction,
+    scStemTargetLabel, scStemAnyDeckPlaying, scStemIsRemoveAction, scStemMapsTo, scStemResolveUniversalId,
+    scStemAckCommand, scStemPostVerify, scStemPlayingDeckFor, scStemShowPlayingBlocked, scStemExtractMeta,
+    scStemHandleRemoved, scStemRenderJob, scStemCheckRendered, scStemFlushFallback, scStemGatewayDelete, scStemExecuteAction,
     scStemDeleteNow, scStemRecalculateNow, scStemOpenManagePrompt, scStemPromptManage,
-    scStemOnExisting, scStemOnDeckIcon, scStemProcessNextCommand, scStemDrainCommands, scParseSettingsConf,
+    scStemOnExisting, scStemOnDeckIcon, scStemHasCmdJob, scStemStartCommand, scStemOnCommands, scStemDrainCommands, scParseSettingsConf,
 ]) {
     root[fn.name] = fn;
 }
@@ -413,38 +434,154 @@ prompts = [];
 assert.equal(scStemOnDeckIcon(1, 'Around the World', 'Daft Punk'), true);
 assert.equal(prompts[0].cfg.id, 'EngineXManageStems');
 
-// 9. P1-4: WebUI command drain MUST NOT run while ANY deck is playing (neither recalc nor delete)
-playStates[1] = true;
-queueCalls = []; xhrLog = [];
-nextCommandsResp = {
-    commands: [
-        {id: 'cmd-1', action: 'recalculate', trackId: 55, databaseUuid: 'uuid-usb-1', trackPath: '/media/USB/Music/A.flac', title: 'A', artist: 'Art'},
-        {id: 'cmd-2', action: 'delete', trackId: 56, databaseUuid: 'uuid-usb-1', trackPath: '/media/USB/Music/B.flac', title: 'B', artist: 'Art'},
-        {id: 'cmd-wrong-uuid', action: 'recalculate', trackId: 57, databaseUuid: 'uuid-other-stick', trackPath: '/media/USB2/Music/C.flac', title: 'C', artist: 'Art'},
-    ],
+// 9. Command queue: verify before unlink, serial run while idle, ACK only after Engine queued the render.
+const acksOf = () => xhrLog.filter(x => x.url.includes('/commands/ack')).map(x => JSON.parse(x.body).ids[0]);
+const verifiesOf = () => xhrLog.filter(x => x.url.includes('/commands/verify')).map(x => JSON.parse(x.body));
+const resetQ = () => {
+    queueCalls = []; xhrLog = []; ackStatus = 200; lookupRaw = null; renderThrows = false;
+    for (const k of Object.keys(scStemRecalcPending)) delete scStemRecalcPending[k];
+    for (const o of [scStemVerifySent, scStemUnacked, scStemBackoff]) for (const k of Object.keys(o)) delete o[k];
+    scStemQueue.totalRenderStemsQueueCount = 0; scStemQueue.renderStemsQueueCount = 0;
+    playStates = {1: false, 2: false, 3: false, 4: false};
+    fakeNow += 1000000;
 };
-scStemDrainCommands();
-assert.deepEqual(queueCalls, [], 'drain must stay completely idle while a deck is playing');
-assert.equal(xhrLog.length, 0);
+const rc = (id, extra = {}) => Object.assign({id, action: 'recalculate', phase: 'ready', trackId: 55, universalId: '55', databaseUuid: 'uuid-usb-1', trackPath: '/media/USB/Music/A.flac', title: 'A', artist: 'Art'}, extra);
+const feed = cmds => { nextCommandsResp = {commands: cmds}; scStemDrainCommands(); };
 
-// Once decks are paused/idle, drain runs commands SERIALLY via removeStemsFromDrive -> tracksRemoved -> startRenderTracks!
-playStates[1] = false;
-scStemDrainCommands();
-// Step 9a: ONLY remove(55) called so far; NO synchronous startRenderTracks(55) back-to-back!
+// 9a. Four-deck coverage: deck 3 playing while decks 1/2 idle (the unit reports a two-deck list).
+resetQ(); playStates[3] = true;
+feed([rc('c1')]);
+assert.deepEqual(queueCalls, [], 'drain must stay idle while deck 3 plays');
+assert.equal(scStemAnyDeckPlaying(), 3);
+// The verify step is a read-only lookup and is not held back by playback.
+feed([rc('ci', {phase: 'intent', universalId: ''})]);
+assert.deepEqual(verifiesOf(), [{id: 'ci', ok: true, universalId: '55'}]);
+playStates[3] = false;
+
+// 9b. Verification: only a lookup that names the same library AND local track maps.
+for (const [label, raw] of [
+    ['other library', 'f?databaseUuid=uuid-other&trackId=55'],
+    ['other track', 'f?databaseUuid=uuid-usb-1&trackId=56'],
+    ['no uuid', 'f?trackId=55'],
+    ['empty lookup', ''],
+]) {
+    resetQ(); lookupRaw = raw;
+    feed([rc('cv', {phase: 'intent', universalId: ''})]);
+    assert.deepEqual(verifiesOf(), [{id: 'cv', ok: false, universalId: ''}], label);
+}
+resetQ(); lookupRaw = () => { throw new Error('lookup failed'); };
+feed([rc('cv', {phase: 'intent', universalId: ''})]);
+assert.deepEqual(verifiesOf(), [{id: 'cv', ok: false, universalId: ''}], 'a throwing lookup');
+resetQ();
+feed([rc('cv', {phase: 'intent', universalId: ''})]);
+feed([rc('cv', {phase: 'intent', universalId: ''})]);
+assert.equal(verifiesOf().length, 1, 'a verify is not re-sent within 10 s');
+assert.deepEqual(queueCalls, [], 'an intent command touches nothing in Engine');
+
+// 9c. Missing, empty or unrelated removal answers complete nothing; timers only retry; ACK needs Engine's queue.
+resetQ();
+feed([rc('c1')]);
 assert.deepEqual(queueCalls, [['remove', '55']]);
-assert.equal(xhrLog.filter(x => x.url.includes('/commands/ack')).length, 0);
+scStemHandleRemoved(undefined);
+scStemHandleRemoved([]);
+scStemHandleRemoved([99]);
+assert.deepEqual(queueCalls, [['remove', '55']]);
+assert.deepEqual(acksOf(), []);
+fakeNow += 3000;
+scStemFlushFallback();   // retry timer: attempts the render, never completes it
+assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55']]);
+assert.deepEqual(acksOf(), [], 'the timer must not acknowledge');
+scStemQueue.totalRenderStemsQueueCount = 1;   // Engine queued it
+scStemCheckRendered();
+assert.deepEqual(acksOf(), ['c1']);
 
-// Step 9b: Engine emits tracksRemoved([55]) -> triggers render(55), acks cmd-1, and starts remove(56) serially!
+// 9d. A render Engine never queued is released after a while and retried later, still unacknowledged.
+resetQ();
+feed([rc('c1')]);
 scStemHandleRemoved([55]);
-assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55'], ['remove', '56']]);
-let acks = xhrLog.filter(x => x.url.includes('/commands/ack')).map(x => JSON.parse(x.body).ids);
-assert.deepEqual(acks, [['cmd-1']]);
+assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55']]);
+fakeNow += 11000;
+scStemFlushFallback();
+assert.equal(scStemHasCmdJob(), false);
+assert.deepEqual(acksOf(), []);
+feed([rc('c1')]);
+assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55']], 'backoff: not retried at once');
+fakeNow += 31000;
+feed([rc('c1')]);
+assert.deepEqual(queueCalls.slice(2), [['remove', '55']], 'retried after the backoff');
 
-// Step 9c: Engine emits tracksRemoved([56]) -> NO render (action=delete), acks cmd-2, then skips cmd-wrong-uuid (P2-5) without touching track 57!
-scStemHandleRemoved([56]);
-assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55'], ['remove', '56']]);
-acks = xhrLog.filter(x => x.url.includes('/commands/ack')).map(x => JSON.parse(x.body).ids);
-assert.deepEqual(acks, [['cmd-1'], ['cmd-2'], ['cmd-wrong-uuid']]);
+// 9e. An enqueue signal naming the track confirms it.
+resetQ();
+feed([rc('c1')]);
+scStemHandleRemoved([55]);
+scStemNoteQueued('/data/Engine Library/55 uuid-usb-1.stems');
+assert.deepEqual(acksOf(), ['c1']);
+
+// 9f. Playback starts after the removal: the job keeps a ready-to-render state, no ACK, no render.
+resetQ();
+feed([rc('c1')]);
+playStates[2] = true;
+scStemHandleRemoved([55]);
+assert.deepEqual(queueCalls, [['remove', '55']]);
+assert.deepEqual(acksOf(), []);
+assert.equal(scStemRecalcPending['55'].state, 'render-ready');
+feed([rc('c1')]);
+assert.deepEqual(queueCalls, [['remove', '55']], 'still playing: still waiting');
+playStates[2] = false;
+feed([rc('c1')]);
+assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55']]);
+scStemQueue.renderStemsQueueCount = 1;
+scStemCheckRendered();
+assert.deepEqual(acksOf(), ['c1']);
+
+// 9g. A native call that throws leaves the command pending.
+resetQ(); renderThrows = true;
+feed([rc('c1')]);
+scStemHandleRemoved([55]);
+assert.deepEqual(acksOf(), []);
+assert.equal(scStemRecalcPending['55'].state, 'render-ready');
+
+// 9h. A lost ACK: the render is confirmed, the ACK fails, and the next poll only re-sends the ACK.
+resetQ(); ackStatus = 500;
+feed([rc('c1')]);
+scStemHandleRemoved([55]);
+scStemQueue.totalRenderStemsQueueCount = 1;
+scStemCheckRendered();
+assert.deepEqual(acksOf(), ['c1']);
+assert.equal(scStemUnacked['c1'], true);
+queueCalls = [];
+feed([rc('c1')]);
+assert.deepEqual(queueCalls, [], 'no second render for an already rendered command');
+assert.deepEqual(acksOf(), ['c1', 'c1']);
+ackStatus = 200;
+feed([rc('c1')]);
+assert.equal(scStemUnacked['c1'], undefined, 'a 200 clears the outstanding ACK');
+
+// 9i. The stored universal ID must still map (a swapped stick): the command stays pending, nothing is touched.
+resetQ(); lookupRaw = 'f?databaseUuid=uuid-swapped&trackId=55';
+feed([rc('c1')]);
+assert.deepEqual(queueCalls, []);
+assert.deepEqual(acksOf(), []);
+
+// 9j. Delete hints: dropped from Engine's cache once confirmed; an unmappable hint has nothing to drop.
+resetQ();
+feed([rc('h1', {action: 'delete'})]);
+assert.deepEqual(queueCalls, [['remove', '55']]);
+assert.deepEqual(acksOf(), []);
+scStemHandleRemoved([55]);
+assert.deepEqual(queueCalls, [['remove', '55']], 'a delete hint never renders');
+assert.deepEqual(acksOf(), ['h1']);
+resetQ(); lookupRaw = 'f?databaseUuid=uuid-other&trackId=55';
+feed([rc('h2', {action: 'delete'})]);
+assert.deepEqual(queueCalls, []);
+assert.deepEqual(acksOf(), ['h2']);
+
+// 9k. A UI-started job is not completed by an empty answer either.
+resetQ();
+scStemRecalcPending['42'] = {uid: '42', recalc: true, meta: {}, at: fakeNow};
+scStemHandleRemoved([]);
+assert.deepEqual(queueCalls, []);
+assert.ok(scStemRecalcPending['42']);
 
 // 10. P2-10: Gateway 409 open-FD schedules retry when deck is idle; 409 playing blocks immediately
 prompts = []; queueCalls = []; scStemRetryTimer.restarts = 0; root.scStemRetryJob = null;
@@ -477,6 +614,55 @@ assert.equal(scStemIsRemoveAction({display: {label: 'Eliminar Stems', color: '#2
 assert.equal(scStemIsRemoveAction({display: {label: 'Stems', color: '#d93025'}}), true);
 assert.equal(scStemIsRemoveAction({display: {label: 'Stems', color: '#2ee6d6'}}), false);
 """
+        res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_command_job_is_never_completed_by_an_empty_answer_or_a_timer(self):
+        # P1.3. Uses only helpers that exist on the round-2 tip too, so the same
+        # test shows the fail-before behavior there.
+        names = ["scStemPostEvent", "scStemAnyDeckPlaying", "scStemAckCommand", "scStemHandleRemoved", "scStemFlushFallback", "scStemRenderJob", "scStemCheckRendered"]
+        parts = []
+        for n in names:
+            try:
+                parts.append(extract_fn(bp.SERVICES_MAIN, n))
+            except AssertionError:
+                pass
+        extracted = "\n".join(parts)
+        harness = extracted + r"""
+const assert = require('node:assert/strict');
+let calls = [], acks = [], now = 1700000000000;
+Date.now = () => now;
+const Qt = {callLater: fn => { if (fn) fn(); }};
+class XMLHttpRequest {
+    open(m, u) { this.url = u; }
+    setRequestHeader() {}
+    send(b) { if (this.url.includes('/commands/ack')) acks.push(JSON.parse(b).ids[0]); this.readyState = 4; this.status = 200; if (this.onreadystatechange) this.onreadystatechange(); }
+}
+const Planck = {getProperty: () => ({translator: {state: false, string: ''}})};
+const scStemQueue = {totalRenderStemsQueueCount: 0, renderStemsQueueCount: 0, startRenderTracks: id => calls.push(['render', id]), removeStemsFromDrive: id => calls.push(['remove', id])};
+const scStemRecalcFallback = {restart() {}, stop() {}};
+var scStemRecalcPending = {}, scStemActiveIdents = [], scStemUnacked = {}, scStemBackoff = {};
+const root = {scStemQueue, scStemRecalcPending, scDeckList: () => [1, 2]};
+for (const f of [scStemPostEvent, scStemAnyDeckPlaying, scStemAckCommand, scStemHandleRemoved, scStemFlushFallback,
+                 typeof scStemRenderJob === 'function' ? scStemRenderJob : null, typeof scStemCheckRendered === 'function' ? scStemCheckRendered : null]) if (f) root[f.name] = f;
+const job = () => ({uid: '55', recalc: true, fromCmd: true, cmdId: 'c1', state: 'removing', meta: {}, at: now});
+
+// An empty or missing removal answer must not finish pending command jobs.
+scStemRecalcPending['55'] = job();
+scStemHandleRemoved([]);
+scStemHandleRemoved(undefined);
+assert.deepEqual(calls, [], 'an empty tracksRemoved answer started a render');
+assert.deepEqual(acks, [], 'an empty tracksRemoved answer acknowledged a command');
+assert.ok(scStemRecalcPending['55'], 'the job was dropped');
+
+// The retry timer may attempt the render but must never acknowledge it.
+now += 3000;
+scStemFlushFallback();
+assert.deepEqual(acks, [], 'the timer acknowledged a command that Engine never confirmed');
+"""
+        chk = subprocess.run(["node", "--check"], input=harness, capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
         res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
