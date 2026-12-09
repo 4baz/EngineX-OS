@@ -1442,6 +1442,7 @@ SERVICES_MAIN = """
 	property string scNeteaseMode: "official"
 	property string scSpotifySource: "auto"
 	property string scStemsTarget: "official"
+	property string scStemsClickAction: "ask"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
 	property string scPhonoA: "line" // native inverse-RIAA PHONO output Layer A (players only)
@@ -6507,6 +6508,7 @@ SERVICES_MAIN = """
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
 			else if (key === "spotifySource" && val) scSpotifySource = val
 			else if (key === "stemsTarget" && val) scStemsTarget = val
+			else if (key === "stemsClickAction" && val) scStemsClickAction = val
 			else if (key === "broadcast") scBroadcastOn = on
 			else if (key === "prolinkShare") scProlinkShare = on
 			else if (key === "remoteLoad") scRemoteLoad = on
@@ -7033,6 +7035,8 @@ SERVICES_MAIN = """
 		scNeteaseMode = v.neteaseMode || "official"
 		scSpotifySource = v.spotifySource || "auto"
 		scStemsTarget = v.stemsTarget || "official"
+		scStemsClickAction = v.stemsClickAction || "ask"
+		if (v.pendingStemCommands > 0 && root.scStemDrainCommands) root.scStemDrainCommands()
 		scUpdateRepo = v.githubRepo || scUpdateRepo
 		if (v.accessCode) scAccessCode = v.accessCode
 		if (v.consoleUrl !== undefined) scConsoleUrl = v.consoleUrl || ""
@@ -7240,6 +7244,7 @@ SERVICES_MAIN = """
 		root.scReverseJogRight = false
 		root.scSdHighSpeed = false
 		root.scStemsTarget = "official"
+		root.scStemsClickAction = "ask"
 		root.scPhonoA = "line"
 		root.scPhonoB = "line"
 		root.scHotCueParameterStems = false
@@ -7276,6 +7281,7 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
+			else if (key === "stems_click_action") root.scStemsClickAction = ["ask", "recalculate", "off"].indexOf(val) >= 0 ? val : "ask"
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
@@ -8097,16 +8103,53 @@ SERVICES_MAIN = """
 		scStemRefused.restart()
 		Qt.callLater(scStemSettle)
 	}
+	property var scStemActiveIdents: []
+	property var scStemRecalcPending: ({})
+	property var scStemCmdQueue: []
+	property bool scStemCmdActive: false
+	property bool scStemDraining: false
+	property var scStemRetryJob: null
+	function scStemPostEvent(payload) {
+		if (typeof XMLHttpRequest !== "function") return
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/render-event")
+			x.setRequestHeader("Content-Type", "application/json")
+			x.send(JSON.stringify(payload))
+		} catch (e) {}
+	}
+	function scStemNotifyCompleted(clearAll) {
+		if (!scStemActiveIdents || !scStemActiveIdents.length) return
+		const ids = scStemActiveIdents.slice()
+		if (clearAll) scStemActiveIdents = []
+		scStemPostEvent({event: "complete", identifiers: ids, target: root.scStemsTarget || "official"})
+	}
 	Connections {
 		target: root.scStemQueue
+		ignoreUnknownSignals: true
 		function onRenderStemsQueueChanged() {
 			root.scStemHeard++
 			Qt.callLater(root.scStemSettle)
 		}
 		function onEnqueueTrackRenderJob(track) { root.scStemQueued(String(track)) }
+		function onShowStemsFileRemovalWarning() {
+			if (root.scStemRecalcPending && Object.keys(root.scStemRecalcPending).length > 0 && root.scStemQueue && typeof root.scStemQueue.continueStemsFileRemoval === "function") {
+				root.scStemQueue.continueStemsFileRemoval(true)
+			}
+		}
+		function onTracksRemoved(universalIds) {
+			if (root.scStemHandleRemoved) root.scStemHandleRemoved(universalIds)
+		}
+	}
+	function scStemNoteQueued(track) {
+		if (!track) return
+		if (!scStemActiveIdents) scStemActiveIdents = []
+		if (scStemActiveIdents.indexOf(track) < 0) scStemActiveIdents = scStemActiveIdents.concat([track])
+		scStemPostEvent({event: "enqueue", identifier: track, target: root.scStemsTarget || "official"})
 	}
 	// Our tracks are imported into the internal library (scStemImport).
 	function scStemQueued(track) {
+		if (typeof root !== "undefined" && root && root.scStemNoteQueued) root.scStemNoteQueued(track)
 		const lib = "/data/AppDataUser/AIR Music Technology/Engine/Engine Library/"
 		const id = track.indexOf(lib) === 0 ? (/^\\d+/.exec(track.slice(lib.length)) || [""])[0] : ""
 		if (!(id in scStemAsked)) return
@@ -8126,6 +8169,7 @@ SERVICES_MAIN = """
 			scStemMark(Object.keys(scStemRows).filter(id => scStemRows[id] >= 1), "")
 			scStemDone = 0
 			scStemSize = 0
+			if (typeof root !== "undefined" && root && root.scStemNotifyCompleted) root.scStemNotifyCompleted(true)
 		} else {
 			if (total === scStemSize) scStemFinished(total, left)
 			else if (total - left > scStemDone) scStemSteady.restart()
@@ -8144,7 +8188,473 @@ SERVICES_MAIN = """
 	}
 	// Finished tracks of the run from a reading of both counters.
 	function scStemFinished(total, left) {
-		if (left >= 0 && left <= total && total - left > scStemDone) scStemDone = total - left
+		if (left >= 0 && left <= total && total - left > scStemDone) {
+			scStemDone = total - left
+			if (typeof root !== "undefined" && root && root.scStemNotifyCompleted) root.scStemNotifyCompleted(left === 0)
+		}
+	}
+	function scStemNormalizePath(p) {
+		let s = String(p || "").trim()
+		if (!s) return ""
+		if (/^file:\\/\\//i.test(s)) {
+			s = s.slice(7)
+			try { s = decodeURIComponent(s) } catch (e) {}
+		}
+		return s.replace(/\\\\/g, "/")
+	}
+	function scStemTargetLabel(target) {
+		const t = String(target || root.scStemsTarget || "official")
+		if (t === "official") return scT("Official (Engine)")
+		if (t === "auto") return scT("Auto")
+		if (t === "lan") {
+			const host = root.scLanStemsInfo && (root.scLanStemsInfo.hostname || root.scLanStemsInfo.endpoint)
+			return host ? scT("LAN Computer") + " (" + host + ")" : scT("LAN Computer")
+		}
+		if (t === "server") return scT("Server")
+		if (t === "local") return scT("On Deck")
+		return t
+	}
+	function scStemAnyDeckPlaying() {
+		const decks = root.scDeckList ? root.scDeckList() : [1, 2]
+		for (let i = 0; i < decks.length; ++i) {
+			const d = parseInt(decks[i])
+			const pPlay = Planck.getProperty("/Engine/Deck" + d + "/PlayState")
+			if (pPlay && pPlay.translator && pPlay.translator.state) return d
+		}
+		return 0
+	}
+	function scStemIsRemoveAction(act) {
+		if (!act) return false
+		const d = act.display || {}
+		const text = String(d.label || "") + " " + String(d.commitMessage || "") + " " + String(act.objectName || "")
+		if (/(?:remove|delete|删除|刪除|移除|eliminar|quitar|borrar|supprimer|entfernen|rimuovi|削除)/i.test(text)) return true
+		const col = String(d.color || "").toLowerCase()
+		const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/.exec(col)
+		if (m && parseInt(m[1], 16) >= 0xb0 && parseInt(m[2], 16) <= 0x60 && parseInt(m[3], 16) <= 0x60) return true
+		return false
+	}
+	function scStemMatchesCommandTarget(c) {
+		if (!c || !(c.trackId > 0)) return false
+		const wantUuid = String(c.databaseUuid || c.originDatabaseUuid || "").trim().toLowerCase()
+		if (!wantUuid) return true
+		try {
+			if (Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds) {
+				const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([c.trackId]) || "")
+				const m = /[?&]databaseUuid=([^&#\\r\\n]+)/.exec(raw)
+				if (m) {
+					const gotUuid = decodeURIComponent(m[1]).trim().toLowerCase()
+					if (gotUuid && gotUuid !== wantUuid) return false
+				}
+			}
+		} catch (e) {}
+		return true
+	}
+	function scStemAckCommand(cmdId) {
+		if (!cmdId || typeof XMLHttpRequest !== "function") return
+		try {
+			const ack = new XMLHttpRequest()
+			ack.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/commands/ack")
+			ack.setRequestHeader("Content-Type", "application/json")
+			ack.send(JSON.stringify({ids: [cmdId]}))
+		} catch (e) {}
+	}
+	function scStemPlayingDeckFor(absPath, uri, title, artist, deckIdx) {
+		const wantPath = scStemNormalizePath(absPath)
+		const wantUri = scStemNormalizePath(uri)
+		const wantTitle = String(title || "").trim().toLowerCase()
+		const wantArtist = String(artist || "").trim().toLowerCase()
+		const decks = root.scDeckList ? root.scDeckList() : [1, 2]
+		for (let i = 0; i < decks.length; ++i) {
+			const d = parseInt(decks[i])
+			const pPlay = Planck.getProperty("/Engine/Deck" + d + "/PlayState")
+			if (!(pPlay && pPlay.translator && pPlay.translator.state)) continue
+			if (deckIdx > 0 && d === deckIdx) return d
+			const pUri = Planck.getProperty("/Engine/Deck" + d + "/Track/TrackUri")
+			const dUri = scStemNormalizePath(pUri && pUri.translator ? pUri.translator.string : "")
+			if (dUri && ((wantPath && (dUri === wantPath || dUri.endsWith("/" + wantPath.replace(/^\\/+/, "")))) || (wantUri && dUri === wantUri))) return d
+			if (wantTitle) {
+				const pSong = Planck.getProperty("/Engine/Deck" + d + "/Track/SongName")
+				const dSong = String(pSong && pSong.translator ? pSong.translator.string : "").trim().toLowerCase()
+				if (dSong && dSong === wantTitle) {
+					if (!wantArtist) return d
+					const pArt = Planck.getProperty("/Engine/Deck" + d + "/Track/ArtistName")
+					const dArt = String(pArt && pArt.translator ? pArt.translator.string : "").trim().toLowerCase()
+					if (!dArt || dArt === wantArtist) return d
+				}
+			}
+		}
+		return 0
+	}
+	function scStemShowPlayingBlocked(deckNum) {
+		try {
+			const msg = deckNum > 0
+				? scT("Track is currently playing on Deck %1. Pause the deck before recalculating or deleting stems.").arg(deckNum)
+				: scT("Track is currently playing. Pause playback before recalculating or deleting stems.")
+			const p = PlanckGUI.views.prompts.post({
+				id: "EngineXStemsPlayingBlocked",
+				type: Prompt.Warning,
+				title: scT("Manage Stems"),
+				options: Prompt.Ok
+			})
+			if (p) p.message = msg
+		} catch (e) {
+			console.warn("EngineX stems playing-blocked prompt failed:", e)
+		}
+	}
+	function scStemExtractMeta(row) {
+		const md = (row && row.modelData) || {}
+		const uid = md.trackId > 0 ? String(md.trackId) : ""
+		let rawLookup = ""
+		try {
+			if (uid && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds) {
+				rawLookup = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([md.trackId]) || "")
+			}
+		} catch (e) {}
+		const streamMatch = /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.exec(rawLookup)
+			|| /^streaming:\\/\\/TIDAL\\/Track\\/(\\d+)$/.exec(String(md.uri || ""))
+		const dbMatch = /[?&]databaseUuid=([^&#\\r\\n]+)/.exec(rawLookup)
+		const tidMatch = /[?&]trackId=(\\d+)/.exec(rawLookup)
+		let pathFromLookup = ""
+		if (rawLookup) {
+			const qIdx = rawLookup.indexOf("?")
+			const head = qIdx >= 0 ? rawLookup.slice(0, qIdx) : rawLookup.split(/[\\r\\n]/)[0]
+			if (head && !/^streaming:/i.test(head)) pathFromLookup = scStemNormalizePath(head)
+		}
+		return {
+			uid: uid,
+			isStreaming: !!(streamMatch || (row && (row.isStreamingTrack || row.streamingProviderName)) || /^streaming:\\/\\//i.test(String(md.uri || ""))),
+			gid: streamMatch ? streamMatch[1] : "",
+			absPath: scStemNormalizePath((row && row.absolutePath) || md.absolutePath || md.path || pathFromLookup),
+			uri: String(md.uri || (streamMatch ? "streaming://TIDAL/Track/" + streamMatch[1] : "")),
+			dbUuid: dbMatch ? decodeURIComponent(dbMatch[1]) : "",
+			localTrackId: tidMatch ? parseInt(tidMatch[1]) : (md.trackId > 0 ? parseInt(md.trackId) : 0),
+			title: String(md.title || md.songName || md.filename || ""),
+			artist: String(md.artist || ""),
+			deckIdx: 0
+		}
+	}
+	function scStemHandleRemoved(universalIds) {
+		if (!scStemRecalcPending) return
+		const list = []
+		if (universalIds && universalIds.length !== undefined) {
+			for (let i = 0; i < universalIds.length; ++i) list.push(String(universalIds[i]))
+		}
+		const keys = list.length ? list : Object.keys(scStemRecalcPending)
+		let advanceCmd = false
+		for (let i = 0; i < keys.length; ++i) {
+			const k = keys[i]
+			const job = scStemRecalcPending[k]
+			if (!job) continue
+			delete scStemRecalcPending[k]
+			if (!job.fromCmd) {
+				scStemPostEvent({event: "removed", identifier: job.meta && job.meta.dbUuid ? (job.meta.localTrackId + " " + job.meta.dbUuid) : ""})
+			}
+			if (job.recalc && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
+				if (!job.fromCmd || root.scStemAnyDeckPlaying() === 0) {
+					root.scStemQueue.startRenderTracks(String(job.uid))
+				}
+			}
+			if (job.fromCmd) {
+				if (job.cmdId) root.scStemAckCommand(job.cmdId)
+				advanceCmd = true
+			}
+		}
+		if (!Object.keys(scStemRecalcPending).length) scStemRecalcFallback.stop()
+		if (advanceCmd) {
+			scStemCmdActive = false
+			Qt.callLater(root.scStemProcessNextCommand)
+		}
+	}
+	function scStemFlushFallback() {
+		if (!scStemRecalcPending) return
+		const now = Date.now()
+		let advanceCmd = false
+		for (const k of Object.keys(scStemRecalcPending)) {
+			const job = scStemRecalcPending[k]
+			if (!job || now - job.at < 2000) continue
+			delete scStemRecalcPending[k]
+			if (job.fromCmd) {
+				// File was already deleted on disk by WebUI; only start render when idle.
+				if (job.recalc && root.scStemAnyDeckPlaying() === 0 && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
+					root.scStemQueue.startRenderTracks(String(job.uid))
+				}
+				if (job.cmdId) root.scStemAckCommand(job.cmdId)
+				advanceCmd = true
+			} else {
+				scStemGatewayDelete(job.meta, !!job.recalc, job.uid, 0)
+			}
+		}
+		if (advanceCmd) {
+			scStemCmdActive = false
+			Qt.callLater(root.scStemProcessNextCommand)
+		}
+	}
+	Timer {
+		id: scStemRecalcFallback
+		interval: 2500
+		onTriggered: root.scStemFlushFallback()
+	}
+	Timer {
+		id: scStemRetryTimer
+		interval: 600
+		onTriggered: {
+			const j = root.scStemRetryJob
+			root.scStemRetryJob = null
+			if (j) root.scStemGatewayDelete(j.meta, j.recalc, j.fallbackUid, j.attempt)
+		}
+	}
+	function scStemGatewayDelete(meta, recalc, fallbackUid, attempt) {
+		const tries = attempt || 0
+		if (typeof XMLHttpRequest !== "function") {
+			if (recalc && fallbackUid && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
+				root.scStemQueue.startRenderTracks(String(fallbackUid))
+			}
+			return
+		}
+		const x = new XMLHttpRequest()
+		x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/delete")
+		x.setRequestHeader("Content-Type", "application/json")
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			let reply = null
+			try { reply = JSON.parse(x.responseText) } catch (e) {}
+			if (x.status === 409) {
+				const reason = reply && reply.reason ? String(reply.reason) : ""
+				// Distinguish open-FD (Engine still closing file on slow USB) from genuinely playing/loaded deck.
+				if (reason === "open" && tries < 3 && root.scStemPlayingDeckFor(meta.absPath, meta.uri, meta.title, meta.artist, meta.deckIdx || 0) === 0) {
+					root.scStemRetryJob = {meta: meta, recalc: !!recalc, fallbackUid: fallbackUid, attempt: tries + 1}
+					scStemRetryTimer.restart()
+					return
+				}
+				root.scStemShowPlayingBlocked(meta.deckIdx || 0)
+				return
+			}
+			if (!recalc) return
+			if (meta.isStreaming && meta.gid) {
+				if (reply && reply.internalTrackId > 0) {
+					if (root.scStemQueue && typeof root.scStemQueue.removeStemsFromDrive === "function") {
+						try { root.scStemQueue.removeStemsFromDrive(String(reply.internalTrackId)) } catch (e) {}
+					}
+					root.scStemHand(reply.internalTrackId, [meta.gid])
+				} else {
+					root.scStemStream(meta.gid)
+				}
+				return
+			}
+			const renderUid = fallbackUid || (reply && reply.internalTrackId > 0 ? String(reply.internalTrackId) : "") || meta.uid
+			if (renderUid && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
+				root.scStemQueue.startRenderTracks(String(renderUid))
+			}
+		}
+		x.send(JSON.stringify({
+			path: meta.absPath || "",
+			uri: meta.uri || "",
+			trackId: meta.localTrackId || 0,
+			originTrackId: meta.localTrackId || 0,
+			originDatabaseUuid: meta.dbUuid || "",
+			recalculate: !!recalc
+		}))
+	}
+	function scStemExecuteAction(meta, recalc) {
+		const playDeck = root.scStemPlayingDeckFor(meta.absPath, meta.uri, meta.title, meta.artist, meta.deckIdx || 0)
+		if (playDeck > 0) {
+			root.scStemShowPlayingBlocked(playDeck)
+			return "busy"
+		}
+		if (meta.uid && !meta.isStreaming && root.scStemQueue && typeof root.scStemQueue.removeStemsFromDrive === "function") {
+			scStemRecalcPending[String(meta.uid)] = {uid: String(meta.uid), recalc: !!recalc, meta: meta, at: Date.now()}
+			root.scStemQueue.removeStemsFromDrive(String(meta.uid))
+			scStemRecalcFallback.restart()
+			return true
+		}
+		scStemGatewayDelete(meta, !!recalc, meta.uid || "")
+		return true
+	}
+	function scStemDeleteNow(meta) { return scStemExecuteAction(meta, false) }
+	function scStemRecalculateNow(meta) { return scStemExecuteAction(meta, true) }
+	function scStemOpenManagePrompt(meta, currentEngineLabel) {
+		try {
+			const cur = currentEngineLabel || scT("Stock / Unknown")
+			const next = scStemTargetLabel(root.scStemsTarget)
+			const head = meta.title ? (meta.artist ? (meta.artist + " - " + meta.title) : meta.title) : ""
+			const esc = s => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+			const lines = []
+			if (head) lines.push("<b>" + esc(head) + "</b>")
+			lines.push(esc(scT("Current engine:")) + " " + esc(cur))
+			lines.push(esc(scT("Next engine:")) + " " + esc(next))
+			lines.push(esc(scT("Recalculate overwrites the existing stems file using the current Stems Processing engine.")))
+			const p = PlanckGUI.views.prompts.post({
+				id: "EngineXManageStems",
+				type: Prompt.Info,
+				icon: "qrc:/Skins/UIKit/Icons/Stems80x80.png",
+				title: scT("Manage Stems"),
+				options: [
+					{text: scT("Cancel"), role: Prompt.RejectRole},
+					{text: scT("Delete Stems"), role: Prompt.DestructiveRole},
+					{text: scT("Recalculate"), role: Prompt.AcceptRole}
+				]
+			})
+			if (!p || !p.finished || typeof p.finished.connect !== "function") return
+			p.message = lines.join("<br>")
+			p.finished.connect(function(role) {
+				if (role === Prompt.AcceptRole) root.scStemRecalculateNow(meta)
+				else if (role === Prompt.DestructiveRole) root.scStemDeleteNow(meta)
+			})
+		} catch (e) {
+			console.warn("EngineX manage stems prompt failed:", e)
+		}
+	}
+	function scStemPromptManage(meta) {
+		if (typeof XMLHttpRequest !== "function") {
+			scStemOpenManagePrompt(meta, "")
+			return
+		}
+		let opened = false
+		const openOnce = label => { if (opened) return; opened = true; root.scStemOpenManagePrompt(meta, label) }
+		const qs = []
+		if (meta.absPath) qs.push("path=" + encodeURIComponent(meta.absPath))
+		if (meta.uri) qs.push("uri=" + encodeURIComponent(meta.uri))
+		if (meta.localTrackId > 0) qs.push("trackId=" + meta.localTrackId)
+		if (meta.dbUuid) qs.push("dbUuid=" + encodeURIComponent(meta.dbUuid))
+		if (meta.title) qs.push("title=" + encodeURIComponent(meta.title))
+		if (meta.artist) qs.push("artist=" + encodeURIComponent(meta.artist))
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/info?" + qs.join("&"))
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				let label = ""
+				if (x.status === 200) {
+					try {
+						const r = JSON.parse(x.responseText)
+						if (r && r.found && r.file) {
+							if (r.file.playing) { root.scStemShowPlayingBlocked(meta.deckIdx || 0); opened = true; return }
+							label = r.file.engineLabel || r.file.engine || ""
+						}
+					} catch (e) {}
+				}
+				openOnce(label)
+			}
+			x.send()
+		} catch (e) {
+			openOnce("")
+		}
+	}
+	function scStemOnExisting(row) {
+		if (root.scStemsClickAction === "off") return false
+		const meta = root.scStemExtractMeta(row)
+		const playDeck = root.scStemPlayingDeckFor(meta.absPath, meta.uri, meta.title, meta.artist, 0)
+		if (playDeck > 0) {
+			root.scStemShowPlayingBlocked(playDeck)
+			return "busy"
+		}
+		if (root.scStemsClickAction === "recalculate") return root.scStemRecalculateNow(meta)
+		root.scStemPromptManage(meta)
+		return true
+	}
+	function scStemOnDeckIcon(deckIdx, songName, artistName) {
+		if (root.scStemsClickAction === "off" || !(deckIdx > 0)) return false
+		const pPlay = Planck.getProperty("/Engine/Deck" + deckIdx + "/PlayState")
+		if (pPlay && pPlay.translator && pPlay.translator.state) {
+			root.scStemShowPlayingBlocked(deckIdx)
+			return "busy"
+		}
+		const pUri = Planck.getProperty("/Engine/Deck" + deckIdx + "/Track/TrackUri")
+		const uri = String(pUri && pUri.translator ? pUri.translator.string : "")
+		const streamMatch = /^streaming:\\/\\/TIDAL\\/Track\\/(\\d+)$/.exec(uri)
+		const meta = {
+			uid: "",
+			isStreaming: !!streamMatch,
+			gid: streamMatch ? streamMatch[1] : "",
+			absPath: streamMatch ? "" : scStemNormalizePath(uri),
+			uri: uri,
+			dbUuid: "",
+			localTrackId: 0,
+			title: String(songName || ""),
+			artist: String(artistName || ""),
+			deckIdx: deckIdx
+		}
+		if (root.scStemsClickAction === "recalculate") return root.scStemRecalculateNow(meta)
+		root.scStemPromptManage(meta)
+		return true
+	}
+	function scStemProcessNextCommand() {
+		if (!scStemCmdQueue || !scStemCmdQueue.length) {
+			scStemCmdActive = false
+			return
+		}
+		// Never run removeStemsFromDrive / startRenderTracks while ANY deck is playing (P1-4).
+		if (root.scStemAnyDeckPlaying() > 0) {
+			scStemCmdActive = false
+			scStemCmdQueue = []
+			return
+		}
+		if (scStemRecalcPending && Object.keys(scStemRecalcPending).length > 0) return
+		const c = scStemCmdQueue.shift()
+		if (!c || !c.id) {
+			Qt.callLater(root.scStemProcessNextCommand)
+			return
+		}
+		scStemCmdActive = true
+		const matched = root.scStemMatchesCommandTarget(c)
+		if (matched && root.scStemQueue && typeof root.scStemQueue.removeStemsFromDrive === "function") {
+			const uid = String(c.trackId)
+			scStemRecalcPending[uid] = {
+				uid: uid,
+				recalc: c.action === "recalculate",
+				fromCmd: true,
+				cmdId: c.id,
+				meta: {
+					uid: uid,
+					absPath: c.trackPath || "",
+					localTrackId: c.trackId,
+					dbUuid: c.databaseUuid || c.originDatabaseUuid || "",
+					title: c.title || "",
+					artist: c.artist || ""
+				},
+				at: Date.now()
+			}
+			// Route strictly through tracksRemoved -> startRenderTracks (never back-to-back!).
+			try {
+				root.scStemQueue.removeStemsFromDrive(uid)
+				scStemRecalcFallback.restart()
+			} catch (e) {
+				delete scStemRecalcPending[uid]
+				root.scStemAckCommand(c.id)
+				scStemCmdActive = false
+				Qt.callLater(root.scStemProcessNextCommand)
+			}
+			return
+		}
+		// No actionable local Engine track ID (or UUID mismatch): ack without touching another stick's track.
+		root.scStemAckCommand(c.id)
+		scStemCmdActive = false
+		Qt.callLater(root.scStemProcessNextCommand)
+	}
+	function scStemDrainCommands() {
+		if (scStemDraining || scStemCmdActive || typeof XMLHttpRequest !== "function") return
+		if (scStemRecalcPending && Object.keys(scStemRecalcPending).length > 0) return
+		// Defer draining delete & recalculate commands until no deck is actively playing.
+		if (root.scStemAnyDeckPlaying() > 0) return
+		scStemDraining = true
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/commands")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				scStemDraining = false
+				if (x.status !== 200) return
+				let reply = null
+				try { reply = JSON.parse(x.responseText) } catch (e) {}
+				const cmds = reply && Array.isArray(reply.commands) ? reply.commands : []
+				if (!cmds.length) return
+				scStemCmdQueue = cmds.slice()
+				root.scStemProcessNextCommand()
+			}
+			x.send()
+		} catch (e) {
+			scStemDraining = false
+		}
 	}
 	// A reading in which the run grew has held: count what ended in it.
 	Timer {
@@ -9228,6 +9738,13 @@ QUALITY_ENTRY = """
 			values: ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]
 			onSelected: function(index) { root.scCall("stemsTarget=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Stems Click Action"
+			readonly property var ids: ["ask", "recalculate", "off"]
+			values: ["Ask", "Recalculate", "Off"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scStemsClickAction))]
+			onSelected: function(index) { root.scCall("stemsClickAction=" + ids[index]) }
 		},
 """
 
@@ -14353,14 +14870,15 @@ def edits(dev: bool):
             (f"    readonly property list<color> actionColors: {a}.map(action => action.display.color)\n",
              f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : [])\n"),
             (f"        {a}[actionIndex].trigger(row.index)\n",
-             "        if (actionIndex >= leftActions.length || /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\"))) {\n"
+             "        if (actionIndex >= leftActions.length || (!(typeof root !== \"undefined\" && root && root.scStemIsRemoveAction && root.scStemIsRemoveAction(leftActions[actionIndex])) && !/remove|delete|删除|刪除|移除|eliminar|quitar|borrar|supprimer|entfernen|rimuovi|削除/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")) && /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")))) {\n"
              "            // streamed rows go through the gateway; local USB/SD tracks are rendered by Engine itself (also via the stock Stem entry)\n"
              "            scStemBusy = false\n"
-             "            const scStemmed = root.scStemStream(row.modelData.trackId)\n"
+             "            const scExisting = (row.stemState === 3 || (row.modelData && row.modelData.stems === 3)) && typeof root !== \"undefined\" && root && root.scStemOnExisting\n"
+             "            const scStemmed = scExisting ? root.scStemOnExisting(row) : root.scStemStream(row.modelData.trackId)\n"
              "            scStemBusy = scStemmed === \"busy\"\n"
              # Stock read the message before the trigger, when the answer was not known yet.
              "            textCommitValid = actionCommitMessages[actionIndex]\n"
-             '            if (!scStemmed && !(row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) || /uri=streaming:\\/\\//i.test(String(Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds ? Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) : "")))) Planck.librarianController.stemsQueueManager.startRenderTracks(String(row.modelData.trackId))\n'
+             '            if (!scExisting && !scStemmed && !(row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) || /uri=streaming:\\/\\//i.test(String(Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds ? Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) : "")))) Planck.librarianController.stemsQueueManager.startRenderTracks(String(row.modelData.trackId))\n'
              f"        }} else if (scDeck > 0 && /\\d/.test({a}[actionIndex].display.label)) {{\n"
              "            trackList.pCurrentIndex.translator.unnormalized = row.index\n"
              "            Planck.getProperty(\"/Client/Librarian/LoadToDeck%1\".arg(scDeck)).translator.state = true\n"
@@ -16286,7 +16804,27 @@ def edits(dev: bool):
         ("    readonly property bool onlyFileName: view.onlyFileName\n",
          "    readonly property bool onlyFileName: view.onlyFileName && !(scHead && scHead.title)\n"),
         ("    readonly property bool isStemmed: view.stemmed\n",
-         "    readonly property bool isStemmed: scHead && scHead.title ? scHead.stems : view.stemmed\n"),
+         "    readonly property bool isStemmed: scHead && scHead.title ? scHead.stems : view.stemmed\n"
+         "    property double scLastStemTap: 0\n"),
+        ("                        sourceComponent: Icons.Stems30x30 {\n"
+         "                            width: artistSong.iconWidth\n"
+         "                            height: src.width > 0 ? (src.height / src.width) * width : 0\n"
+         "                        }\n",
+         "                        sourceComponent: Icons.Stems30x30 {\n"
+         "                            width: artistSong.iconWidth\n"
+         "                            height: src.width > 0 ? (src.height / src.width) * width : 0\n"
+         "                            MouseArea {\n"
+         "                                objectName: \"EngineX_DeckStemsIconTap\"\n"
+         "                                anchors.fill: parent\n"
+         "                                preventStealing: true\n"
+         "                                enabled: artistSong.isStemmed && artistSong.deckIndex > 0 && !(artistSong.scHead && artistSong.scHead.title) && typeof root !== \"undefined\" && root && !!root.scStemOnDeckIcon && root.scStemsClickAction !== \"off\"\n"
+         "                                onClicked: mouse => {\n"
+         "                                    mouse.accepted = true\n"
+         "                                    artistSong.scLastStemTap = Date.now()\n"
+         "                                    root.scStemOnDeckIcon(artistSong.deckIndex, artistSong.songName, artistSong.artistName)\n"
+         "                                }\n"
+         "                            }\n"
+         "                        }\n"),
         # #305: the deck header's provider mark is the track's own service's, not TIDAL's.
         ("                        source: visible ? `qrc:/streaming/${artistSong.trackSource}/Icon.png` : \"\"\n",
          "                        readonly property string scMark: typeof root !== \"undefined\" && root && root.scSlotIcon ? root.scSlotIcon(artistSong.trackSource, artistSong.deckIndex) : \"\"\n"
@@ -16321,6 +16859,9 @@ def edits(dev: bool):
          "        }\n"
          "    }\n"
          "    TapHandler {\n        id: tapHandler\n        enabled: false\n        onTapped: eventPoint => {\n"
+         "            if (artistSong.scLastStemTap && Date.now() - artistSong.scLastStemTap < 350) {\n"
+         "                return\n"
+         "            }\n"
          "            if (scSkipKeys.visible && eventPoint.position.x >= scSkipKeys.x) {\n"
          "                return\n"
          "            }\n"),
@@ -17556,6 +18097,17 @@ def edits(dev: bool):
         ("readonly property bool renderingInProgress: row.modelData.stems === 2", "readonly property bool renderingInProgress: scStems === 2"),
         ("readonly property bool inStemsQueue: row.modelData.stems === 1", "readonly property bool inStemsQueue: scStems === 1"),
         ("&& row.modelData.stems !== 0", "&& scStems !== 0"),
+        ("        running: renderingInProgress\n    }\n",
+         "        running: renderingInProgress\n    }\n\n"
+         "    MouseArea {\n"
+         "        objectName: \"EngineX_StemsIconTap\"\n"
+         "        anchors.fill: parent\n"
+         "        enabled: isStemmed && typeof root !== \"undefined\" && root && !!root.scStemOnExisting && root.scStemsClickAction !== \"off\"\n"
+         "        onClicked: mouse => {\n"
+         "            mouse.accepted = true\n"
+         "            root.scStemOnExisting(row)\n"
+         "        }\n"
+         "    }\n"),
     ])
     out.setdefault(row_parts + "Length.qml", []).extend([(
         "else if (row.isRenderingStems) {",

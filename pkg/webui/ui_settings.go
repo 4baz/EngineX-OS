@@ -186,12 +186,13 @@ var (
 	uiLanguages = []string{"en", "zh-Hans", "zh-Hant", "es"}
 	uiWaveforms = []string{"denon", "rgb", "3band"}
 	// Built-in services migrate on by default; personal cloud storage requires an explicit opt-in.
-	uiServices       = []string{"tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
-	allUIServices    = append(slices.Clone(uiServices), providers.GoogleDrive, providers.OneDrive)
-	uiQualities      = []string{qualityFLAC, quality320k}
-	uiSpotifySources = []string{"auto", "deezer", "netease", "beatport", "applemusic", "soundcloud"}
-	uiNeteaseModes   = []string{neteaseOfficial, neteaseDeemix}
-	uiStemsTargets   = []string{"official", "auto", "lan", "server", "local"}
+	uiServices          = []string{"tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
+	allUIServices       = append(slices.Clone(uiServices), providers.GoogleDrive, providers.OneDrive)
+	uiQualities         = []string{qualityFLAC, quality320k}
+	uiSpotifySources    = []string{"auto", "deezer", "netease", "beatport", "applemusic", "soundcloud"}
+	uiNeteaseModes      = []string{neteaseOfficial, neteaseDeemix}
+	uiStemsTargets      = []string{"official", "auto", "lan", "server", "local"}
+	uiStemsClickActions = []string{"ask", "recalculate", "off"}
 	// TIDAL logs in through Engine's own flow against TIDAL's servers.
 	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", providers.GoogleDrive, providers.OneDrive}
 
@@ -359,16 +360,17 @@ type usbPrepareStatus struct {
 }
 
 type uiSettings struct {
-	CloudAvailable []string          `json:"cloudAvailable"`
-	SpotifySource  string            `json:"spotifySource"`
-	EngineLighting bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
-	USBPreparing   bool              `json:"usbPreparing,omitempty"`
-	USBPrepare     *usbPrepareStatus `json:"usbPrepare,omitempty"`
-	Version        string            `json:"version,omitempty"`
-	Quality        string            `json:"quality"`
-	NeteaseMode    string            `json:"neteaseMode"`
-	StemsTarget    string            `json:"stemsTarget"`
-	Playhead       float64           `json:"playhead"`
+	CloudAvailable   []string          `json:"cloudAvailable"`
+	SpotifySource    string            `json:"spotifySource"`
+	EngineLighting   bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
+	USBPreparing     bool              `json:"usbPreparing,omitempty"`
+	USBPrepare       *usbPrepareStatus `json:"usbPrepare,omitempty"`
+	Version          string            `json:"version,omitempty"`
+	Quality          string            `json:"quality"`
+	NeteaseMode      string            `json:"neteaseMode"`
+	StemsTarget      string            `json:"stemsTarget"`
+	StemsClickAction string            `json:"stemsClickAction"`
+	Playhead         float64           `json:"playhead"`
 	// AutoAnalyze retains the user's preference (#55). The UI pack currently
 	// fails closed: no automatic analysis until a bounded native adapter is verified.
 	AutoAnalyze bool `json:"autoAnalyze"`
@@ -604,7 +606,7 @@ func uiFxTimeInteger(text string) (int64, error) {
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
 	v := uiSettings{
-		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
+		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", StemsClickAction: "ask", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		AIBeatgrid: true, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
@@ -661,6 +663,10 @@ func (s *Server) loadUI() uiSettings {
 		case "stems_target":
 			if slices.Contains(uiStemsTargets, val) {
 				v.StemsTarget = val
+			}
+		case "stems_click_action":
+			if slices.Contains(uiStemsClickActions, val) {
+				v.StemsClickAction = val
 			}
 		case "playhead":
 			if f, err := strconv.ParseFloat(val, 64); err == nil && validPlayhead(f) {
@@ -999,7 +1005,11 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if !slices.Contains(uiStemsTargets, stemsTarget) {
 		stemsTarget = "official"
 	}
-	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
+	stemsClickAction := v.StemsClickAction
+	if !slices.Contains(uiStemsClickActions, stemsClickAction) {
+		stemsClickAction = "ask"
+	}
+	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nstems_click_action=" + stemsClickAction + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
 	}
@@ -1591,7 +1601,9 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			// ShadowPausedFollow: the running hook moves a paused shadow deck's line;
 			// always sent (also false) so a running UI clears stale true state.
 			ShadowPausedFollow bool `json:"shadowPausedFollow"`
-		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow})
+			// PendingStemCommands: omitted when zero so X-UI-Digest stays constant while idle.
+			PendingStemCommands int `json:"pendingStemCommands,omitempty"`
+		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, len(s.listStemsCommands())})
 		if err != nil {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return
@@ -1723,7 +1735,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("stemsClickAction", q.Get("stemsClickAction"), uiStemsClickActions) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -2240,6 +2252,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("stemsTarget") {
 		v.StemsTarget = q.Get("stemsTarget")
+	}
+	if q.Has("stemsClickAction") {
+		v.StemsClickAction = q.Get("stemsClickAction")
 	}
 	if q.Has("playhead") {
 		f, err := strconv.ParseFloat(q.Get("playhead"), 64)
