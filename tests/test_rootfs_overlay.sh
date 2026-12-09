@@ -1962,6 +1962,230 @@ SH
 )
 ok 'enginex-suite-exec atomically records verified suite-bin marker (including /data-full RAM fallback) and guard honors it'
 
+# ---- Boot Phase 2B: within-boot suite verification cache, warm-boot fork trims, background priorities ----
+# enginex-suite-exec: stream-sync, rb-bridge, deemixd and engine-guardian start together; the full SHA-256 of the
+# read-only archive is computed once per boot (tmpfs cache keyed on the archive's identity, taken under a lock).
+(
+    vc=$TMP/suite-verify exe=$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec
+    mkdir -p "$vc/share" "$vc/tools" "$vc/data-bin" "$vc/ram-bin" "$vc/run"
+    printf '#!/bin/sh\necho vc-v1 "$@"\n' | gzip -nc > "$vc/share/enginex-suite.gz"
+    real_sha=$(command -v sha256sum)
+    cat > "$vc/tools/sha256sum" <<SH
+#!/bin/sh
+printf 'hash\n' >> "$vc/sha.calls"
+sleep 0.3
+exec $real_sha "\$@"
+SH
+    chmod +x "$vc/tools/sha256sum"
+    calls() { if [[ -f $vc/sha.calls ]]; then wc -l < "$vc/sha.calls"; else echo 0; fi; }
+    run_vc() { PATH=$vc/tools:$PATH ENGINEX_SUITE_SHARE=$vc/share ENGINEX_SUITE_DIR=$vc/data-bin ENGINEX_SUITE_RAM_DIR=$vc/ram-bin \
+        ENGINEX_SUITE_VERIFY_DIR=${VC_VERIFY_DIR:-$vc/run} ENGINEX_SUITE_BIN_MARKER=$vc/marker sh "$exe" "$@"; }
+    want=$(sha256sum < "$vc/share/enginex-suite.gz" | cut -d' ' -f1)
+    # Four services at the same moment on a cold tmpfs: one hash of the whole archive, four correct starts.
+    for n in 1 2 3 4; do run_vc "s$n" > "$vc/out$n" 2> "$vc/err$n" & done
+    wait
+    for n in 1 2 3 4; do
+        [[ $(cat "$vc/out$n") == "vc-v1 s$n" && ! -s $vc/err$n ]] || fail "concurrent suite start $n failed: $(cat "$vc/out$n" "$vc/err$n")"
+    done
+    [[ $(calls) == 1 ]] || fail "four concurrent enginex-suite-exec starts hashed the archive $(calls) times, not once"
+    [[ $(awk '{ print $NF }' "$vc/run/suite-verified") == "$want" ]] || fail 'the verified-archive cache does not hold the archive full SHA-256'
+    [[ $(cat "$vc/data-bin/enginex-suite.id") == "$want" ]] || fail 'the suite id on /data is not the full archive SHA-256'
+    run_vc again > "$vc/out" && [[ $(cat "$vc/out") == 'vc-v1 again' && $(calls) == 1 ]] || fail 'a later start in the same boot hashed the archive again'
+    # The archive changes (same size, same mtime, other bytes): the cached digest must not be used for it.
+    printf '#!/bin/sh\necho vc-v2 "$@"\n' | gzip -nc > "$vc/share/new.gz"
+    [[ $(stat -c %s "$vc/share/new.gz") == $(stat -c %s "$vc/share/enginex-suite.gz") ]] || fail 'fixture: replacement archive must have the same size'
+    touch -r "$vc/share/enginex-suite.gz" "$vc/share/new.gz"
+    mv -f "$vc/share/new.gz" "$vc/share/enginex-suite.gz"
+    [[ $(run_vc changed) == 'vc-v2 changed' && $(calls) == 2 ]] || fail 'a replaced archive was started with the cached digest of the old one'
+    [[ $(awk '{ print $NF }' "$vc/run/suite-verified") == $(sha256sum < "$vc/share/enginex-suite.gz" | cut -d' ' -f1) ]] || fail 'the cache was not renewed for the replaced archive'
+    # The same bytes rewritten in place with the mtime put back (only the ctime moves) are hashed again too.
+    cp "$vc/share/enginex-suite.gz" "$vc/share/copy.gz"
+    touch -r "$vc/share/enginex-suite.gz" "$vc/share/copy.gz"
+    cat "$vc/share/copy.gz" > "$vc/share/enginex-suite.gz"; touch -r "$vc/share/copy.gz" "$vc/share/enginex-suite.gz"
+    [[ $(run_vc inplace) == 'vc-v2 inplace' && $(calls) == 3 ]] || fail 'an archive rewritten in place kept the old cached digest'
+    # A cache line for another identity is ignored, and nothing on /data is trusted instead of the archive.
+    printf 'x:y:z:a:b %s\n' "$(printf 'a%.0s' $(seq 64))" > "$vc/run/suite-verified"
+    printf '#!/bin/sh\necho planted "$@"\n' > "$vc/data-bin/enginex-suite"
+    printf '%s\n' "$(printf 'a%.0s' $(seq 64))" > "$vc/data-bin/enginex-suite.id"
+    [[ $(run_vc foreign) == 'vc-v2 foreign' && $(calls) == 4 ]] || fail 'a cache line of another archive, or a planted /data id, was trusted'
+    # No usable tmpfs (a file where the directory should be): every start hashes, as before.
+    : > "$vc/not-a-dir"
+    VC_VERIFY_DIR=$vc/not-a-dir run_vc a > /dev/null; VC_VERIFY_DIR=$vc/not-a-dir run_vc b > /dev/null
+    [[ $(calls) == 6 ]] || fail 'without a writable tmpfs each start must hash the archive itself'
+    # /data takes no more data and three services start at once: one hash, one start from memory each, one notice.
+    rm -rf "$vc/data-bin" "$vc/run" "$vc/ram-bin" "$vc/sha.calls"; mkdir -p "$vc/data-bin" "$vc/run"
+    real_gzip=$(command -v gzip)
+    cat > "$vc/tools/gzip" <<SH
+#!/bin/sh
+case \$(readlink /proc/\$\$/fd/1) in "$vc/data-bin"/*) echo 'gzip: write error: No space left on device' >&2; exit 1 ;; esac
+exec $real_gzip "\$@"
+SH
+    chmod +x "$vc/tools/gzip"
+    for n in 1 2 3; do run_vc "m$n" > "$vc/out$n" 2> "$vc/err$n" & done
+    wait
+    for n in 1 2 3; do [[ $(cat "$vc/out$n") == "vc-v2 m$n" ]] || fail "RAM-fallback start $n: $(cat "$vc/out$n" "$vc/err$n")"; done
+    [[ $(calls) == 1 ]] || fail "three RAM-fallback starts hashed the archive $(calls) times"
+    [[ $(cat "$vc/err1" "$vc/err2" "$vc/err3" | grep -c 'no room on internal storage') == 1 ]] || fail 'the memory fallback must be announced exactly once'
+    [[ $(cat "$vc/marker") == "$vc/ram-bin/enginex-suite" ]] || fail 'the verified-suite marker must name the RAM copy when /data is full'
+)
+has 'VERIFY_DIR=/run/enginex' "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec"
+ok 'enginex-suite-exec hashes the read-only archive once per boot for concurrent services, renews the cache when the archive changes, never trusts /data, and keeps the RAM fallback'
+
+# engine-ui-guard pre: a warm boot (nothing changed) runs no du, date, rm, cat, sed or tr;
+# the 48 MiB cache cap is measured by `watch` once the UI is ready and the next `pre` purges.
+(
+    wb=$TMP/phase2b-guard
+    db2="$wb/engine/Engine Library/Database2"
+    mkdir -p "$wb/ui" "$db2/OverviewData/u1" "$wb/run" "$wb/state" "$wb/assign" "$wb/patched" "$wb/cache" "$wb/shim"
+    python3 -c 'import sys; hdr=bytearray(4096); hdr[:16]=b"SQLite format 3\x00"; open(sys.argv[1],"wb").write(hdr)' "$db2/m.db"
+    cp "$db2/m.db" "$db2/p.db"
+    printf 'v1 candidates=0 corrected=0 unchanged=0 skipped=0\n' > "$db2/.enginex-mp3-grid-stamp"
+    printf '{}\n' > "$db2/.rb-bridge-rgb-verified"
+    printf '0123456789abcdef' > "$db2/OverviewData/u1/1.rgb"
+    printf 'pack-w\n' > "$wb/ui/.pack-id"
+    printf '{\n    "TIDAL": "{\\"accessToken\\":\\"enginex\\"}"\n}\n' > "$wb/accounts.json"
+    printf '#!/bin/sh\necho "$*" >> "%s/rb.log"\n' "$wb" > "$wb/rb-stub"
+    printf '#!/bin/sh\necho "$*" >> "%s/gd.log"\n' "$wb" > "$wb/gd-stub"
+    chmod +x "$wb/rb-stub" "$wb/gd-stub"
+    for tool in du date rm cat sed tr; do
+        real=$(command -v "$tool")
+        printf '#!/bin/sh\nprintf "%s\\n" >> "%s/forks.log"\nexec %s "$@"\n' "$tool" "$wb" "$real" > "$wb/shim/$tool"
+        chmod +x "$wb/shim/$tool"
+    done
+    export ENGINEX_UI_DIR=$wb/ui ENGINEX_PRIMARY_UI_DIR=$wb/ui ENGINEX_LEGACY_UI_DIR=$wb/ui \
+        ENGINEX_ENGINE_DATA_DIR=$wb/engine ENGINEX_GUARD_PRE_MARK=$wb/pre-mark ENGINEX_GUARD_RUN_DIR=$wb/run \
+        ENGINEX_STATE_DIR=$wb/state ENGINEX_STREAMING_ACCOUNTS=$wb/accounts.json ENGINEX_ASSIGNMENT_DIR=$wb/assign \
+        ENGINEX_ASSIGNMENT_PATCHED=$wb/patched ENGINEX_RB_BRIDGE=$wb/rb-stub ENGINEX_ENGINE_GUARDIAN=$wb/gd-stub \
+        ENGINEX_ENGINE_CACHE_DIR=$wb/cache ENGINEX_CUSTOM=$wb/custom ENGINEX_BOOT_POLL_INTERVAL=.1
+    sh "$GUARD" pre; sh "$GUARD" post
+    [[ -s $wb/rb.log && -s $wb/gd.log ]] || fail 'the first boot must run the prune and the guardian and seal their fingerprints'
+    SERVICE_RESULT=success sh "$GUARD" stop
+    rm -f "$wb/rb.log" "$wb/gd.log" "$wb/forks.log"
+    cp -p "$wb/accounts.json" "$wb/accounts.before"
+    PATH=$wb/shim:$PATH sh "$GUARD" pre
+    [[ ! -e $wb/rb.log && ! -e $wb/gd.log ]] || fail 'a warm boot ran rb-bridge or engine-guardian'
+    [[ ! -e $wb/forks.log ]] || fail "a warm boot still forks: $(sort "$wb/forks.log" | uniq -c | tr '\n' ' ')"
+    cmp -s "$wb/accounts.json" "$wb/accounts.before" || fail 'a warm boot rewrote the sign-ins'
+    # Same warm boot with a console switch file present: no sed/tr/cat/grep pipeline for feature_off.
+    mkdir -p "$wb/custom"; printf '# switches\nsso\n' > "$wb/custom/hook-disable.conf"
+    SERVICE_RESULT=success sh "$GUARD" stop; rm -f "$wb/forks.log"
+    PATH=$wb/shim:$PATH sh "$GUARD" pre
+    [[ ! -e $wb/forks.log && ! -e $wb/rb.log && ! -e $wb/gd.log ]] || fail 'feature_off forks again on a warm boot'
+    rm -rf "$wb/custom"
+    # A changed library is still seen (the fast paths did not turn the fingerprints blind).
+    SERVICE_RESULT=success sh "$GUARD" stop
+    python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[24]=7; open(sys.argv[1],"wb").write(b)' "$db2/m.db"
+    sh "$GUARD" pre
+    [[ -s $wb/gd.log && -s $wb/rb.log ]] || fail 'a changed m.db no longer reaches rb-bridge and engine-guardian after the m.db fingerprint was reused'
+    rm -f "$wb/rb.log" "$wb/gd.log"
+    SERVICE_RESULT=success sh "$GUARD" stop
+    # Cache cap: pre never walks the cache; watch measures it once at UI-ready; the next pre purges it.
+    mkdir -p "$wb/cache"; printf shader > "$wb/cache/s.bin"
+    sh "$GUARD" pre; sh "$GUARD" post
+    token=$(cat "$wb/ui/boot-token"); sh "$GUARD" ready "$token"
+    printf '#!/bin/sh\nprintf "10\\t%%s\\n" "$2"\n' > "$wb/shim/du"
+    PATH=$wb/shim:$PATH sh "$GUARD" watch > /dev/null 2>&1 & w=$!; sleep .6; kill "$w" 2>/dev/null || :; wait "$w" 2>/dev/null || :
+    [[ ! -e $wb/ui/engine-cache-oversize && -f $wb/cache/s.bin ]] || fail 'a cache under the cap must be left alone'
+    SERVICE_RESULT=success sh "$GUARD" stop
+    sh "$GUARD" pre; sh "$GUARD" post; token=$(cat "$wb/ui/boot-token"); sh "$GUARD" ready "$token"
+    printf '#!/bin/sh\nprintf "60000\\t%%s\\n" "$2"\n' > "$wb/shim/du"
+    PATH=$wb/shim:$PATH sh "$GUARD" watch > /dev/null 2>&1 & w=$!; sleep .6; kill "$w" 2>/dev/null || :; wait "$w" 2>/dev/null || :
+    [[ -e $wb/ui/engine-cache-oversize && -f $wb/cache/s.bin ]] || fail 'watch must mark an oversize cache and leave the live cache in place'
+    SERVICE_RESULT=success sh "$GUARD" stop; rm -f "$wb/forks.log"
+    PATH=$wb/shim:$PATH sh "$GUARD" pre
+    [[ ! -e $wb/ui/engine-cache-oversize && ! -e $wb/cache/s.bin && -d $wb/cache ]] || fail 'the next pre must purge the oversize cache before Engine opens it, and clear the marker'
+    ! grep -qx du "$wb/forks.log" 2>/dev/null || fail 'pre ran du'
+    # Crashes, safe-mode and a changed pack still purge synchronously in pre (no marker needed).
+    printf shader > "$wb/cache/s.bin"; SERVICE_RESULT=signal sh "$GUARD" stop; sh "$GUARD" pre
+    [[ ! -e $wb/cache/s.bin ]] || fail 'a crash must still purge the persistent cache in pre'
+)
+ok 'engine-ui-guard pre: a warm boot forks no du/date/rm/cat/sed/tr, keeps its fingerprints honest, and the 48 MiB cache cap moved to watch (purge next pre)'
+
+# feature_off without forks equals the old sed | tr | grep -qx pipeline on every spelling.
+(
+    fo=$TMP/feature-off.sh fc=$TMP/feature-off-custom
+    mkdir -p "$fc"
+    sed -n '/^feature_off() {/,/^}/p' "$GUARD" > "$fo"
+    old_feature_off() { # the pipeline it replaced
+        local conf=$fc/hook-disable.conf
+        [[ -f $conf ]] && sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1"
+    }
+    new_feature_off() { ENGINEX_CUSTOM=$fc sh -c '. "$1"; feature_off "$2"; rc=$?; case $- in *f*) echo "noglob left on" >&2; exit 99 ;; esac; exit $rc' sh "$fo" "$1"; }
+    rm -f "$fc/hook-disable.conf"
+    if new_feature_off sso; then fail 'feature_off must be false without hook-disable.conf'; fi
+    cases=(
+        'internal-heal,gateway'
+        '# sso\ngateway\n'
+        'ui-packs # trailing comment\nsso\r\n'
+        'a b\tc,,d\r\ne\n'
+        '*\n'
+        'gateway-extra\n'
+        '  sso  \n'
+        '#sso\n'
+        'sso'
+    )
+    for c in "${cases[@]}"; do
+        printf "$c" > "$fc/hook-disable.conf"
+        for name in sso gateway internal-heal ui-packs a b c d e gateway-extra '*'; do
+            want=1; if old_feature_off "$name"; then want=0; fi
+            got=1; if new_feature_off "$name"; then got=0; fi
+            [[ $want == "$got" ]] || fail "feature_off '$name' differs from the old pipeline for conf: $c (old=$want new=$got)"
+        done
+    done
+    # A name that is a glob must not match files in the working directory.
+    printf '*\n' > "$fc/hook-disable.conf"; : > "$fc/gateway"
+    if (cd "$fc" && ENGINEX_CUSTOM=$fc sh -c '. "$1"; feature_off gateway' sh "$fo"); then fail 'feature_off expanded a glob against the working directory'; fi
+)
+ok 'engine-ui-guard feature_off (no forks) matches the sed | tr | grep -qx pipeline for comments, commas, CR, tabs and globs'
+
+# enginex-sd-highspeed: the default (off) boot on RK3288 does its work with builtins; only flock and the state rename fork.
+(
+    sdhs_fixture
+    for tool in readlink cat tr grep rm sed awk date mkdir dd; do
+        real=$(command -v "$tool") || continue
+        printf '#!/bin/sh\nprintf "%s\\n" >> "%s/forks.log"\nexec %s "$@"\n' "$tool" "$sd_root" "$real" > "$sd_root/bin/$tool"
+        chmod +x "$sd_root/bin/$tool"
+    done
+    run_sdhs boot
+    [[ $(cat "$sd_root/run/sd-highspeed.state") == off && -f $sd_root/run/sd-highspeed.boot-done ]] || fail 'default boot did not settle off'
+    [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/dbg/mmc0/caps") == 0x4000000f && $(cat "$sd_root/dbg/mmc2/caps") == 0x40000001 ]] || fail 'default boot wrote caps'
+    [[ ! -e $sd_root/forks.log ]] || fail "default sd-highspeed boot forks: $(tr '\n' ' ' < "$sd_root/forks.log")"
+    # An explicit zero in the settings file behaves the same.
+    printf 'sd_high_speed=0\nother=1\n' > "$sd_root/ui/settings.conf"; rm -rf "$sd_root/run"/*
+    run_sdhs boot
+    [[ $(cat "$sd_root/run/sd-highspeed.state") == off && ! -e $sd_root/forks.log ]] || fail 'sd_high_speed=0 boot forks or did not settle off'
+    # Off with 0x4 set on the SD slot still clears it, and eMMC / SDIO caps stay untouched.
+    printf '0x80000005\n' > "$sd_root/dbg/mmc1/caps"; rm -rf "$sd_root/run"/*
+    run_sdhs boot
+    [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/run/sd-highspeed.state") == off ]] || fail 'Off boot did not clear 0x4 on the SD slot'
+    [[ $(cat "$sd_root/dbg/mmc0/caps") == 0x4000000f && $(cat "$sd_root/dbg/mmc2/caps") == 0x40000001 ]] || fail 'Off boot touched eMMC or SDIO caps'
+    # RK3588 boards are still skipped (state skip).
+    sdhs_fixture; printf 'inmusic,jp24\0rockchip,rk3588\0' > "$sd_root/compatible"
+    run_sdhs boot
+    [[ $(cat "$sd_root/run/sd-highspeed.state") == skip && -f $sd_root/run/sd-highspeed.boot-done ]] || fail 'RK3588 compat string no longer skips'
+)
+ok 'enginex-sd-highspeed: default boot settles off with builtins only (flock and the state rename are the only forks), still clears a set 0x4 on the SD slot and skips RK3588'
+
+# EngineX-only background helpers keep their low priority; no ordering or dependency changes were made.
+(
+    units=$ROOT/rootfs-overlay/etc/systemd/system
+    has 'Nice=15' "$units/enginex-perf-tune.service"
+    has 'IOSchedulingClass=best-effort' "$units/enginex-perf-tune.service"
+    has 'IOSchedulingPriority=7' "$units/enginex-perf-tune.service"
+    has 'After=local-fs.target enginex-prepare.service' "$units/enginex-perf-tune.service"
+    for u in rb-bridge enginex-deemixd stream-sync; do
+        has 'Nice=19' "$units/$u.service"
+        has 'IOSchedulingClass=idle' "$units/$u.service"
+    done
+    has 'Nice=10' "$units/enginex-debloat.service"
+    has 'After=engine.service enginex-prepare.service' "$units/enginex-debloat.service"
+    has 'ExecStart=/usr/local/bin/enginex-debloat --apply-runtime' "$units/enginex-debloat.service"
+    # engine.service still runs the runtime pass before Engine (enginex-debloat's override.conf); the unit repeats it after the vendor prerequisites (#309).
+    has 'ExecStartPre=/etc/enginex/engine-ui-guard runtime' "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat"
+    if grep -rq 'DefaultDependencies=no' "$ROOT/rootfs-overlay/etc/systemd"; then fail 'a unit set DefaultDependencies=no'; fi
+)
+ok 'background helpers keep Nice/IO priority; perf-tune joins them; ordering unchanged; no DefaultDependencies=no'
+
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
 ok 'host systemctl, pkill, killall, reboot and ip were never called'

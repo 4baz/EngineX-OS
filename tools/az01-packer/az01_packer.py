@@ -541,8 +541,8 @@ umask 077
 # Never touched: the DJ's music, Engine's library and artwork, settings, sign-ins, SSH keys, the HFS+ library
 # generations and their upper directories, staged libraries of other players, Mods and their data.
 floor=${ENGINEX_DATA_FLOOR_KIB:-@FLOOR@}
-free_kib() { set -- $(stat -f -c '%f %S' /data 2>/dev/null); [ $# = 2 ] && echo $(($1 * ($2 / 1024))); }
-room() { kib=$(free_kib) || return 0; [ "$kib" -ge "$floor" ]; }
+# One statfs reading per call, no command substitution around the function (a warm boot calls this once).
+room() { set -- $(stat -f -c '%f %S' /data 2>/dev/null); [ $# = 2 ] || return 0; kib=$(($1 * ($2 / 1024))); [ "$kib" -ge "$floor" ]; }
 # Only what is ours is removed, and only when nothing else hangs on it: a name with no character outside the alphabet our own
 # names have (mountinfo writes the others as escapes), not a link, no mount point on it or below it (rm -rf would empty a
 # mounted file system before it failed). One mount table is read for all of them, only on this path. A removal that fails
@@ -598,7 +598,7 @@ room || { make_room; room || low=${kib:-0}; }
 for path in /data/enginex /data/enginex/authorized_keys /data/enginex/ssh_host_ed25519_key /data/enginex/ssh_host_ed25519_key.pub; do
     [ ! -L "$path" ] || { echo "Refusing persistent SSH symlink: $path" >&2; exit 1; }
 done
-mkdir -p /data/enginex
+[ -d /data/enginex ] || mkdir -p /data/enginex
 chmod 700 /data/enginex
 # A write that cannot be finished for want of room keeps the file it would have replaced: the step goes on and says
 # so once at the end. A failure with room left is not ours to swallow: it stays fatal, as before.
@@ -664,7 +664,8 @@ install_ui() {
     [ ! -f /etc/enginex/version.txt ] || { IFS= read -r version < /etc/enginex/version.txt || [ -n "$version" ]; } 2>/dev/null || version=
     [ -n "$version" ] || version=unknown
     # Releases keep their version (5.0.4.1) across rebuilds: commit to the full archive digest.
-    id=$(sha256sum < "$archive" | cut -d' ' -f1)
+    id=$(sha256sum < "$archive") || id=
+    id=${id%% *}
     pack_ver= pack_id=
     [ ! -f "$ui/.pack-version" ] || { IFS= read -r pack_ver < "$ui/.pack-version" || [ -n "$pack_ver" ]; } 2>/dev/null || pack_ver=
     [ ! -f "$ui/.pack-id" ] || { IFS= read -r pack_id < "$ui/.pack-id" || [ -n "$pack_id" ]; } 2>/dev/null || pack_id=

@@ -307,6 +307,82 @@ class FilesystemTests(unittest.TestCase):
         for name in ('safe-mode', 'mods-quarantined', 'boot-count', 'boot-token', 'last-crash'):
             self.assertFalse((ui/name).exists(), name)
 
+    def test_prepare_warm_boot_forks_no_cut_or_mkdir_and_keeps_its_checks(self):
+        # Boot Phase 2B: a warm boot (same .version and .pack-id) no longer forks cut or mkdir and reads free space
+        # with one command substitution, while the full-archive SHA-256, the SSH host-key check and the key repair
+        # stay: a cold first start and a corrupted host key behave as before.
+        import io, lzma, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            body = b'// warm\nItem {}\n'
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        pack = lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32)
+        seed = self.root/'seed-warm'
+        seed.mkdir()
+        (seed/'authorized_keys').write_bytes(self.key.with_suffix('.pub').read_bytes())
+        (seed/'ui-packs.tar.xz').write_bytes(pack)
+        version = self.root/'version-warm.txt'
+        version.write_text('5.4.0.2\n')
+        data = self.root/'data-warm'
+        shim = self.root/'shim-warm'
+        shim.mkdir()
+        log = self.root/'warm-forks.log'
+        for tool in ('cut', 'mkdir', 'sha256sum', 'chown', 'find'):
+            real = shutil.which(tool)
+            wrapper = shim/tool
+            if tool == 'sha256sum':
+                wrapper.write_text(f'#!/bin/sh\nprintf "sha256sum\\n" >> "{log}"\n_t=$(mktemp)\ncat > "$_t"\n'
+                                   f'wc -c < "$_t" >> "{self.root}/warm-sha.sizes"\n"{real}" < "$_t"\nrm -f "$_t"\n')
+            else:
+                wrapper.write_text(f'#!/bin/sh\nprintf "{tool}\\n" >> "{log}"\nexec "{real}" "$@"\n')
+            wrapper.chmod(0o755)
+        real_keygen = shutil.which('ssh-keygen')
+        (shim/'ssh-keygen').write_text(f'#!/bin/sh\nprintf "ssh-keygen %s\\n" "$*" >> "{log}"\nexec "{real_keygen}" "$@"\n')
+        (shim/'ssh-keygen').chmod(0o755)
+        script = az.PREPARE.replace(b'/data', str(data).encode()).replace(
+            b'/usr/share/enginex', str(seed).encode()).replace(
+            b'/etc/enginex/version.txt', str(version).encode()).replace(
+            b'/usr/bin/ssh-keygen', str(shim/'ssh-keygen').encode())
+        env = {**os.environ, 'PATH': f'{shim}:{os.environ["PATH"]}'}
+        first = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        state = data/'enginex'
+        self.assertEqual((state/'ui/packs/en/Main.qml').read_bytes(), body)
+        self.assertTrue((state/'ssh_host_ed25519_key').is_file())
+        self.assertTrue((state/'ui/.pack-id').is_file())
+        log.unlink()
+        (self.root/'warm-sha.sizes').unlink()
+        warm = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertEqual(warm.returncode, 0, warm.stderr)
+        calls = log.read_text().splitlines()
+        self.assertNotIn('cut', calls, 'warm prepare still forks cut')
+        self.assertNotIn('mkdir', calls, 'warm prepare still forks mkdir')
+        self.assertNotIn('find', calls)
+        self.assertNotIn('chown', calls)
+        self.assertEqual(calls.count('sha256sum'), 1, 'the UI archive is still hashed once per boot')
+        self.assertEqual([int(x) for x in (self.root/'warm-sha.sizes').read_text().split()], [len(pack)],
+                         'warm prepare must hash the complete archive')
+        self.assertTrue(any(c.startswith('ssh-keygen -y') for c in calls), 'the host-key check must stay on a warm boot')
+        # A corrupted host key still stops prepare (the check is not skipped on a warm boot).
+        (state/'ssh_host_ed25519_key').write_text('not a key\n')
+        broken = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertNotEqual(broken.returncode, 0, 'a corrupted host key must still fail prepare')
+        # A changed archive (same version) still reinstalls the packs.
+        (state/'ssh_host_ed25519_key').unlink()
+        (state/'ssh_host_ed25519_key.pub').unlink()
+        buf2 = io.BytesIO()
+        with tarfile.open(fileobj=buf2, mode='w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            body2 = b'// warm2\nItem {}\n'
+            info.size = len(body2)
+            t.addfile(info, io.BytesIO(body2))
+        (seed/'ui-packs.tar.xz').write_bytes(lzma.compress(buf2.getvalue(), check=lzma.CHECK_CRC32))
+        again = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual((state/'ui/packs/en/Main.qml').read_bytes(), body2)
+
     def test_prepare_upgrade_clears_stale_qml_cache_markers_and_version_upgrade_mods_overlay(self):
         import io, lzma, tarfile
         def make_pack_xz(body):
