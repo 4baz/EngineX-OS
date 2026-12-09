@@ -444,6 +444,7 @@ type shadowState struct {
 	copies         map[string]*shadowCopy // track key -> the copy on its way, or how it failed
 	copyRetry      time.Duration          // after a copy's first failure; doubles up to 15 times this
 	copyTimeout    time.Duration
+	copyWorkers    shadowCopyWorkers
 	used           map[string]time.Time // when a shadow deck last wanted a copy
 	polled         time.Time
 	running        bool
@@ -4461,12 +4462,10 @@ func sendShadowRegrid(sockPath string, trackID int64, localPath string) bool {
 // socket with "<trackId>\t<local>" (zero QML analyzer calls).
 // Called with sh.mu held.
 func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
-	select {
-	case <-s.closed:
-		return
-	default:
-	}
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	if sh.copyGridBusy == nil {
 		sh.copyGridBusy = map[string]bool{}
 	}
@@ -4485,9 +4484,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 	sock := sh.regridSockPath
 	cachedID := sh.copyTrackIDs[local]
 	sh.copyGridBusy[key] = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	sh.runCopyWorker(10*time.Second, func(ctx context.Context) {
 		pair, err := fetchShadowAnalysisPair(ctx, perfURL)
 		if err != nil || !validPerf(pair.expf) {
 			sh.mu.Lock()
@@ -4572,7 +4569,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 			sh.bump()
 		}
 		sh.mu.Unlock()
-	}()
+	})
 }
 
 // shadowNotifyPendingRegrid retries resolving the copy's m.db Track.id and
@@ -4582,6 +4579,9 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 // Called with sh.mu held.
 func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	if sh.copyTrackIDBusy == nil {
 		sh.copyTrackIDBusy = map[string]bool{}
 	}
@@ -4604,9 +4604,7 @@ func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 	cachedID := sh.copyTrackIDs[local]
 	sock := sh.regridSockPath
 	sh.copyTrackIDBusy[local] = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+	sh.runCopyWorker(2*time.Second, func(ctx context.Context) {
 		if _, err := os.Stat(local + ".perf.regrid"); os.IsNotExist(err) {
 			sh.mu.Lock()
 			delete(sh.copyTrackIDBusy, local)
@@ -4642,7 +4640,7 @@ func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 			}
 		}
 		sh.mu.Unlock()
-	}()
+	})
 }
 
 // Refresh a cached shadow audio path's analysis without downloading the audio
@@ -4827,6 +4825,40 @@ func (sh *shadowState) copyShown(key string) (float64, string) {
 	return min(1, max(0.01, math.Round(float64(done)/float64(total)*100)/100)), ""
 }
 
+// These workers own files (or their regrid notification) in the shadow cache.
+// Admission and closing are serialized by shadowState.mu. The wait is outside
+// that lock: workers take it to publish results and release their busy keys.
+type shadowCopyWorkers struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	closing bool
+}
+
+// Called with sh.mu held, after checking !sh.copyWorkers.closing.
+func (sh *shadowState) runCopyWorker(timeout time.Duration, work func(context.Context)) {
+	w := &sh.copyWorkers
+	if w.ctx == nil {
+		w.ctx, w.cancel = context.WithCancel(context.Background())
+	}
+	ctx, cancel := context.WithTimeout(w.ctx, timeout)
+	w.wg.Go(func() {
+		defer cancel()
+		work(ctx)
+	})
+}
+
+func (sh *shadowState) stopCopyWorkers() {
+	sh.mu.Lock()
+	w := &sh.copyWorkers
+	w.closing = true
+	if w.cancel != nil {
+		w.cancel()
+	}
+	sh.mu.Unlock()
+	w.wg.Wait()
+}
+
 func (s *Server) shadowFetch(key string, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadowFetchFor(key, "", "", "", fetch)
 }
@@ -4875,6 +4907,9 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI string, streamed bool, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadow.fetchCalls.Add(1)
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	c := sh.copies[key]
 	if sh.busy[key] {
 		return
@@ -4928,9 +4963,7 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 	c.total.Store(0)
 	sh.busy[key] = true
 	s.shadowCleanCopies(key)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sh.copyTimeout)
-		defer cancel()
+	sh.runCopyWorker(sh.copyTimeout, func(ctx context.Context) {
 		path, err := fetch(ctx, c)
 		sh.mu.Lock()
 		defer sh.mu.Unlock()
@@ -4984,7 +5017,7 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 		delete(sh.copies, key)
 		sh.files[key] = path
 		s.shadowCleanCopies(key)
-	}()
+	})
 }
 
 // Called with sh.mu held, before a download too: ENOSPC must not prevent cleanup.
