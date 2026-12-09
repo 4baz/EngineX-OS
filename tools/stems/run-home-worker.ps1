@@ -13,7 +13,8 @@
 param(
     [ValidateSet('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official')][string]$Backend = $(if ($env:ENGINEX_STEMS_BACKEND) { $env:ENGINEX_STEMS_BACKEND } else { 'demucs' }),
     [ValidateSet('auto', 'torch')][string]$Engine = $(if ($env:ENGINEX_STEMS_ENGINE) { $env:ENGINEX_STEMS_ENGINE } elseif ($env:STEMS_DEMUCS_ENGINE) { $env:STEMS_DEMUCS_ENGINE } else { 'auto' }),
-    [string]$EngineStemsBin = $(if ($env:ENGINEX_ENGINE_STEMS_BIN) { $env:ENGINEX_ENGINE_STEMS_BIN } elseif ($env:ENGINEX_NATIVE_STEMS_BIN) { $env:ENGINEX_NATIVE_STEMS_BIN } else { '' }),
+    [Alias('OfficialBin')][string]$EngineStemsBin = $(if ($env:ENGINEX_ENGINE_STEMS_BIN) { $env:ENGINEX_ENGINE_STEMS_BIN } elseif ($env:ENGINEX_STEMS_OFFICIAL_BIN) { $env:ENGINEX_STEMS_OFFICIAL_BIN } elseif ($env:ENGINEX_NATIVE_STEMS_BIN) { $env:ENGINEX_NATIVE_STEMS_BIN } else { '' }),
+    [Alias('FromEngineInstaller', 'FromEngineImg', 'EngineUrl')][string]$EngineStemsPackage = $(if ($env:ENGINEX_ENGINE_STEMS_PACKAGE) { $env:ENGINEX_ENGINE_STEMS_PACKAGE } elseif ($env:ENGINEX_OFFICIAL_STEMS_PACKAGE) { $env:ENGINEX_OFFICIAL_STEMS_PACKAGE } else { '' }),
     [switch]$Switch,
     [switch]$AllowPublicFirewall
 )
@@ -96,14 +97,31 @@ if ($Backend -in 'auto', 'demucs', 'htdemucs') {
         }
     }
 }
-if ($Backend -eq 'engine' -and -not $EngineStemsBin) {
-    $EngineStemsBin = Join-Path $env:LOCALAPPDATA 'AIR Music Technology\EnginePrime\bin\stems-processor.exe'
-}
 if ($Backend -eq 'engine') {
+    $officialDest = Join-Path $home_ 'official'
+    if ($EngineStemsPackage) {
+        Write-Host "EngineX OS: extracting official Engine Stems processor into $officialDest ..."
+        $extractedBin = (& $py $worker --extract-official $EngineStemsPackage --official-dest $officialDest) | Select-Object -Last 1
+        if ($LASTEXITCODE -or -not $extractedBin) { throw 'Failed to extract official Engine Stems processor from the supplied package/URL.' }
+        $EngineStemsBin = $extractedBin.Trim()
+    }
     $engineArgs = @('--backend', 'engine', '--print-engine-bin')
     if ($EngineStemsBin) { $engineArgs += @('--engine-stems-bin', $EngineStemsBin) }
     $resolvedEngineBin = (& $py $worker @engineArgs 2>$null) | Select-Object -Last 1
-    if ($LASTEXITCODE -or -not $resolvedEngineBin) { throw 'Official Engine Stems processor not found. Install Engine DJ Desktop and enable/download Stems, or pass -EngineStemsBin.' }
+    if (($LASTEXITCODE -or -not $resolvedEngineBin) -and -not $EngineStemsBin -and $Switch) {
+        Write-Host 'EngineX OS: no locally installed official Engine DJ Stems processor was found.'
+        $pkgInput = Read-Host 'Path to official Engine DJ installer/package or official download URL (Enter to cancel)'
+        if ($pkgInput) {
+            $extractedBin = (& $py $worker --extract-official $pkgInput --official-dest $officialDest) | Select-Object -Last 1
+            if (-not $LASTEXITCODE -and $extractedBin) {
+                $EngineStemsBin = $extractedBin.Trim()
+                $resolvedEngineBin = (& $py $worker --backend engine --engine-stems-bin $EngineStemsBin --print-engine-bin 2>$null) | Select-Object -Last 1
+            }
+        }
+    }
+    if ($LASTEXITCODE -or -not $resolvedEngineBin) {
+        throw 'Official Engine Stems processor not found. Install Engine DJ Desktop and enable/download Stems, pass -EngineStemsBin, or extract a user-supplied official package/URL with -EngineStemsPackage.'
+    }
     $EngineStemsBin = $resolvedEngineBin.Trim()
     $env:ENGINEX_ENGINE_STEMS_BIN = $EngineStemsBin
 }

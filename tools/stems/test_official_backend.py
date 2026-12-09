@@ -1,0 +1,711 @@
+"""Open-source unit tests for official Engine Stems discovery, extraction, and bridge.
+
+Uses synthetic mock binaries/archives only — never depends on proprietary binaries,
+model weights, or external URLs.
+"""
+import http.server
+import io
+import os
+import shutil
+import socketserver
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+import urllib.error
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+STEMS_DIR = Path(__file__).resolve().parent
+if str(STEMS_DIR) not in sys.path:
+    sys.path.insert(0, str(STEMS_DIR))
+
+import engine_aac
+import official
+import worker
+
+
+def _fake_elf(machine_code, is_64=True):
+    ei_class = 2 if is_64 else 1
+    e_ident = b'\x7fELF' + bytes([ei_class, 1, 1]) + b'\x00' * 9
+    return e_ident + struct.pack('<HH', 3, machine_code) + b'\x00' * 44
+
+
+def _fake_macho(cputype):
+    return b'\xcf\xfa\xed\xfe' + struct.pack('<I', cputype) + b'\x00' * 24
+
+
+def _fake_macho_fat(cputypes):
+    out = b'\xca\xfe\xba\xbe' + struct.pack('>I', len(cputypes))
+    for ct in cputypes:
+        out += struct.pack('>IIIII', ct, 0, 0x1000, 0x100, 12)
+    return out
+
+
+def _fake_pe(machine_code):
+    hdr = bytearray(0x80)
+    hdr[0:2] = b'MZ'
+    struct.pack_into('<I', hdr, 0x3C, 0x40)
+    hdr[0x40:0x44] = b'PE\x00\x00'
+    struct.pack_into('<H', hdr, 0x44, machine_code)
+    return bytes(hdr)
+
+
+def _header_read(src):
+    fields = {}
+    while True:
+        line = src.readline()
+        if not line:
+            return None if not fields else fields
+        if line in (b'\n', b'\r\n'):
+            return fields
+        k, _, v = line.strip().partition(b'=')
+        fields[k] = v
+
+
+def _write_exec(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(0o755)
+
+
+class OfficialDiscoveryAndArchTest(unittest.TestCase):
+    def test_clean_version(self):
+        self.assertEqual(official.clean_version('1.6.0', '0'), '1.6.0')
+        self.assertEqual(official.clean_version(' 2.0 ', '0'), '2.0')
+        self.assertEqual(official.clean_version('1.0;rm -rf /', '1.6.0'), '1.6.0')
+        self.assertEqual(official.clean_version('', '1.0.0'), '1.0.0')
+
+    def test_binary_arch_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            elf_arm64 = t / 'elf-arm64'
+            elf_x64 = t / 'elf-x64'
+            elf_arm32 = t / 'elf-arm32'
+            macho_arm64 = t / 'macho-arm64'
+            macho_fat = t / 'macho-fat'
+            pe_x64 = t / 'pe-x64.exe'
+            script = t / 'mock.sh'
+
+            _write_exec(elf_arm64, _fake_elf(183, is_64=True))
+            _write_exec(elf_x64, _fake_elf(62, is_64=True))
+            _write_exec(elf_arm32, _fake_elf(40, is_64=False))
+            _write_exec(macho_arm64, _fake_macho(0x0100000C))
+            _write_exec(macho_fat, _fake_macho_fat([0x01000007, 0x0100000C]))
+            _write_exec(pe_x64, _fake_pe(0x8664))
+            _write_exec(script, b'#!/bin/sh\nexit 0\n')
+
+            ok, _ = official.check_binary_compatible(str(elf_arm64), 'linux', 'aarch64')
+            self.assertTrue(ok)
+            ok, msg = official.check_binary_compatible(str(elf_arm64), 'linux', 'x86_64')
+            self.assertFalse(ok)
+            self.assertIn('--backend demucs', msg)
+
+            ok, _ = official.check_binary_compatible(str(elf_x64), 'linux', 'x86_64')
+            self.assertTrue(ok)
+            ok, _ = official.check_binary_compatible(str(elf_arm32), 'linux', 'armv7l')
+            self.assertTrue(ok)
+            ok, _ = official.check_binary_compatible(str(elf_arm32), 'linux', 'x86_64')
+            self.assertFalse(ok)
+
+            ok, _ = official.check_binary_compatible(str(macho_arm64), 'darwin', 'arm64')
+            self.assertTrue(ok)
+            ok, _ = official.check_binary_compatible(str(macho_arm64), 'darwin', 'x86_64')
+            self.assertFalse(ok)
+            ok, _ = official.check_binary_compatible(str(macho_fat), 'darwin', 'x86_64')
+            self.assertTrue(ok)
+            ok, _ = official.check_binary_compatible(str(macho_fat), 'darwin', 'arm64')
+            self.assertTrue(ok)
+
+            pe_arm64 = t / 'pe-arm64.exe'
+            _write_exec(pe_arm64, _fake_pe(0xAA64))
+            ok, _ = official.check_binary_compatible(str(pe_x64), 'win32', 'amd64')
+            self.assertTrue(ok)
+            ok, _ = official.check_binary_compatible(str(pe_x64), 'win32', 'arm64')  # Windows ARM64 x64 emulation
+            self.assertTrue(ok)
+            ok, _ = official.check_binary_compatible(str(pe_arm64), 'win32', 'amd64')
+            self.assertFalse(ok)
+            ok, _ = official.check_binary_compatible(str(pe_x64), 'linux', 'x86_64')
+            self.assertFalse(ok)
+
+            ok, _ = official.check_binary_compatible(str(script), 'linux', 'aarch64')
+            self.assertTrue(ok)
+
+    def test_cross_platform_auto_discovery_and_stems_home_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # macOS: ENGINEX_STEMS_HOME must NOT clobber user_home ~/Library/Application Support/...
+            mac_home = t / 'mac_home'
+            mac_stems_home = t / 'custom_stems_home'
+            mac_bin = mac_home / 'Library/Application Support/AIR Music Technology/EnginePrime/bin/stems-processor'
+            _write_exec(mac_bin, _fake_macho(0x0100000C))
+            found = official.find_official_processor(
+                home=str(mac_home),
+                stems_home=str(mac_stems_home),
+                platform_sys='darwin',
+                machine='arm64',
+                env={'ENGINEX_STEMS_HOME': str(mac_stems_home)},
+            )
+            self.assertEqual(found, str(mac_bin))
+
+            # macOS fallback into ~/.enginex-stems/official when Desktop app not installed
+            mac_home2 = t / 'mac_home2'
+            extracted_mac = mac_home2 / '.enginex-stems/official/stems-processor'
+            _write_exec(extracted_mac, _fake_macho_fat([0x01000007, 0x0100000C]))
+            found2 = official.find_official_processor(
+                home=str(mac_home2),
+                platform_sys='darwin',
+                machine='x86_64',
+                env={},
+            )
+            self.assertEqual(found2, str(extracted_mac))
+
+            # Windows: %APPDATA% discovery when %LOCALAPPDATA% has nothing
+            win_home = t / 'win_home'
+            win_local = t / 'win_local'
+            win_roaming = t / 'win_roaming'
+            win_bin = win_roaming / 'AIR Music Technology/bin/stems-processor.exe'
+            _write_exec(win_bin, _fake_pe(0x8664))
+            found_win = official.find_official_processor(
+                home=str(win_home),
+                platform_sys='win32',
+                machine='amd64',
+                env={'LOCALAPPDATA': str(win_local), 'APPDATA': str(win_roaming)},
+            )
+            self.assertEqual(found_win, str(win_bin))
+
+            # Explicit incompatible binary must NOT silently fall back to another discovered binary
+            bad_bin = t / 'wrong-arch-bin'
+            _write_exec(bad_bin, _fake_elf(183))  # Linux ELF on macOS arm64
+            self.assertIsNone(
+                official.find_official_processor(
+                    explicit=str(bad_bin),
+                    home=str(mac_home),
+                    platform_sys='darwin',
+                    machine='arm64',
+                    env={},
+                )
+            )
+
+
+class OfficialExtractionTest(unittest.TestCase):
+    def test_extract_zip_with_siblings_permissions_and_zipslip_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            zpath = t / 'official.zip'
+            with zipfile.ZipFile(zpath, 'w') as zf:
+                zf.writestr('Engine/bin/stems-processor', _fake_elf(183))
+                zf.writestr('Engine/bin/libNNPredictionDispatcher_on.so', b'fake-so')
+                zf.writestr('Engine/bin/readme.md', b'not-a-sidecar')
+            dest = t / 'out'
+            installed = Path(
+                official.extract_official_processor(
+                    str(zpath), dest_dir=str(dest), platform_sys='linux', machine='aarch64'
+                )
+            )
+            self.assertEqual(installed, dest / 'stems-processor')
+            self.assertTrue(installed.is_file())
+            self.assertTrue((dest / 'libNNPredictionDispatcher_on.so').is_file())
+            self.assertFalse((dest / 'readme.md').exists())
+            mode_bin = stat.S_IMODE(installed.stat().st_mode)
+            mode_so = stat.S_IMODE((dest / 'libNNPredictionDispatcher_on.so').stat().st_mode)
+            self.assertEqual(mode_bin & 0o755, 0o755)
+            self.assertEqual(mode_so & 0o644, 0o644)
+
+            # Reject Zip Slip path traversal
+            bad_zip = t / 'evil.zip'
+            with zipfile.ZipFile(bad_zip, 'w') as zf:
+                zf.writestr('../escape/stems-processor', _fake_elf(183))
+            with self.assertRaisesRegex(ValueError, 'path traversal'):
+                official.extract_official_processor(
+                    str(bad_zip), dest_dir=str(t / 'out2'), platform_sys='linux', machine='aarch64'
+                )
+
+    def test_extract_targz_and_tarslip_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            tgz = t / 'official.tar.gz'
+            with tarfile.open(tgz, 'w:gz') as tf:
+                for name, data in (
+                    ('pkg/stems-processor', _fake_elf(183)),
+                    ('pkg/model.onnx', b'weights'),
+                ):
+                    ti = tarfile.TarInfo(name=name)
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+            dest = t / 'dest'
+            installed = Path(
+                official.extract_official_processor(
+                    str(tgz), dest_dir=str(dest), platform_sys='linux', machine='aarch64'
+                )
+            )
+            self.assertTrue(installed.is_file())
+            self.assertTrue((dest / 'model.onnx').is_file())
+
+            bad_tgz = t / 'evil.tar.gz'
+            with tarfile.open(bad_tgz, 'w:gz') as tf:
+                ti = tarfile.TarInfo(name='../../escape')
+                ti.size = 4
+                tf.addfile(ti, io.BytesIO(b'evil'))
+            with self.assertRaisesRegex(ValueError, 'path traversal'):
+                official.extract_official_processor(
+                    str(bad_tgz), dest_dir=str(t / 'dest2'), platform_sys='linux', machine='aarch64'
+                )
+
+    def test_extract_http_url_and_reject_unsafe_redirect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            payload = io.BytesIO()
+            with zipfile.ZipFile(payload, 'w') as zf:
+                zf.writestr('bin/stems-processor', _fake_elf(183))
+            zip_bytes = payload.getvalue()
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def do_GET(self):
+                    if self.path == '/official.zip':
+                        self.send_response(200)
+                        self.send_header('Content-Length', str(len(zip_bytes)))
+                        self.end_headers()
+                        self.wfile.write(zip_bytes)
+                    elif self.path == '/bad-redirect':
+                        self.send_response(302)
+                        self.send_header('Location', 'file:///etc/passwd')
+                        self.end_headers()
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+            with socketserver.TCPServer(('127.0.0.1', 0), Handler) as srv:
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    dest = t / 'from-http'
+                    installed = Path(
+                        official.extract_official_processor(
+                            f'http://127.0.0.1:{port}/official.zip',
+                            dest_dir=str(dest),
+                            platform_sys='linux',
+                            machine='aarch64',
+                        )
+                    )
+                    self.assertEqual(installed, dest / 'stems-processor')
+                    self.assertTrue(installed.is_file())
+
+                    with self.assertRaises((ValueError, urllib.error.HTTPError)):
+                        official.extract_official_processor(
+                            f'http://127.0.0.1:{port}/bad-redirect',
+                            dest_dir=str(t / 'from-bad'),
+                            platform_sys='linux',
+                            machine='aarch64',
+                        )
+                finally:
+                    srv.shutdown()
+
+    def test_extract_signed_sqsh_with_azsi_header(self):
+        if not shutil.which('mksquashfs') or not shutil.which('unsquashfs'):
+            self.skipTest('mksquashfs/unsquashfs not installed')
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            src = t / 'sqsh-src'
+            _write_exec(src / 'stems-processor', _fake_elf(183))
+            (src / 'libNNPredictionDispatcher_on.so').write_bytes(b'nn-lib')
+            raw_sqsh = t / 'raw.sqsh'
+            subprocess.run(['mksquashfs', str(src), str(raw_sqsh), '-quiet', '-noappend'], check=True)
+            signed = t / 'stems-processor.sqsh.signed'
+            signed.write_bytes(b'AZSI' + b'\x00' * 1020 + raw_sqsh.read_bytes())
+
+            dest = t / 'sqsh-out'
+            installed = Path(
+                official.extract_official_processor(
+                    str(signed), dest_dir=str(dest), platform_sys='linux', machine='aarch64'
+                )
+            )
+            self.assertEqual(installed, dest / 'stems-processor')
+            self.assertTrue((dest / 'libNNPredictionDispatcher_on.so').is_file())
+
+    def test_extract_az0x_img_without_stems_processor_gives_clear_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # Minimal synthetic AZ01 header pointing to empty rootfs blob
+            img = t / 'STOCK-5.4.0.img'
+            hdr = bytearray(128)
+            hdr[0:4] = b'AZ01'
+            img.write_bytes(bytes(hdr))
+            with self.assertRaises(ValueError) as ctx:
+                official.extract_official_processor(
+                    str(img), dest_dir=str(t / 'out'), platform_sys='linux', machine='aarch64'
+                )
+            self.assertTrue(str(ctx.exception))
+
+    def test_extract_mocked_macos_dmg_and_windows_msi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            dmg = t / 'EngineDJ.dmg'
+            dmg.write_bytes(b'fake-dmg')
+            mount_dir = t / 'mounted'
+            _write_exec(
+                mount_dir / 'Engine DJ.app/Contents/Resources/stems-processor',
+                _fake_macho(0x0100000C),
+            )
+            plist_bytes = (
+                b'<?xml version="1.0" encoding="UTF-8"?>'
+                b'<plist version="1.0"><dict><key>system-entities</key><array>'
+                b'<dict><key>mount-point</key><string>' + str(mount_dir).encode() + b'</string></dict>'
+                b'</array></dict></plist>'
+            )
+
+            def fake_run(cmd, **kwargs):
+                prog = os.path.basename(cmd[0])
+                if prog == 'hdiutil' and cmd[1] == 'attach':
+                    return subprocess.CompletedProcess(cmd, 0, stdout=plist_bytes, stderr=b'')
+                if prog == 'hdiutil' and cmd[1] == 'detach':
+                    return subprocess.CompletedProcess(cmd, 0, stdout=b'', stderr=b'')
+                raise AssertionError(f'unexpected cmd {cmd}')
+
+            with mock.patch.object(official.shutil, 'which', side_effect=lambda x: '/usr/bin/hdiutil' if x == 'hdiutil' else None), \
+                 mock.patch.object(official.subprocess, 'run', side_effect=fake_run):
+                dest = t / 'mac-out'
+                installed = Path(
+                    official.extract_official_processor(
+                        str(dmg), dest_dir=str(dest), platform_sys='darwin', machine='arm64'
+                    )
+                )
+                self.assertEqual(installed, dest / 'stems-processor')
+                self.assertTrue(installed.is_file())
+
+            # Mocked Windows .msi via msiextract
+            msi = t / 'EngineDJ.msi'
+            msi.write_bytes(b'fake-msi')
+
+            def fake_win_run(cmd, **kwargs):
+                out_dir = Path(cmd[cmd.index('-C') + 1])
+                _write_exec(out_dir / 'bin/stems-processor.exe', _fake_pe(0x8664))
+                (out_dir / 'bin/nn.dll').write_bytes(b'dll')
+                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+            with mock.patch.object(official.shutil, 'which', side_effect=lambda x: '/usr/bin/msiextract' if x == 'msiextract' else None), \
+                 mock.patch.object(official.subprocess, 'run', side_effect=fake_win_run):
+                dest_win = t / 'win-out'
+                installed_win = Path(
+                    official.extract_official_processor(
+                        str(msi), dest_dir=str(dest_win), platform_sys='win32', machine='amd64'
+                    )
+                )
+                self.assertEqual(installed_win, dest_win / 'stems-processor.exe')
+                self.assertTrue((dest_win / 'nn.dll').is_file())
+
+    def test_official_standalone_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            zpath = t / 'cli.zip'
+            with zipfile.ZipFile(zpath, 'w') as zf:
+                zf.writestr('stems-processor', b'#!/bin/sh\nexit 0\n')
+            dest = t / 'cli-dest'
+            r = subprocess.run(
+                [sys.executable, str(STEMS_DIR / 'official.py'), '--extract', str(zpath), '--dest', str(dest)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(Path(r.stdout.strip()), dest / 'stems-processor')
+            self.assertTrue((dest / 'stems-processor').is_file())
+
+
+class OfficialNativeBridgeRegressionTest(unittest.TestCase):
+    def _make_mock_official_child(self, path: Path, *, emit_midstream_zeros=True, non_zero_residual=True, pause_mid=0.0):
+        script = f'''#!{sys.executable}
+import os, struct, sys, time
+import numpy as np
+
+# Record argv to a sidecar file if requested
+argv_log = os.environ.get("MOCK_ARGV_LOG")
+if argv_log:
+    with open(argv_log, "w") as f:
+        f.write("\\n".join(sys.argv[1:]) + "\\n")
+
+out = sys.stdout.buffer
+inp = sys.stdin.buffer
+
+def read_hdr():
+    fields = {{}}
+    while True:
+        line = inp.readline()
+        if not line:
+            return None if not fields else fields
+        if line in (b"\\n", b"\\r\\n"):
+            return fields
+        k, _, v = line.strip().partition(b"=")
+        fields[k] = v
+
+out.write(b"preparing=initialising\\nsession=CAFEBABE12345678\\n\\n")
+out.flush()
+init = read_hdr()
+assert init.get(b"session") == b"DEADBEEF87654321", f"bad proof: {{init}}"
+ch = int(init[b"numChannels"])
+out.write(b"preparing=started\\n\\n")
+out.flush()
+out.write(f"preparing=done\\nnumReturnChannels={{ch * 4}}\\n\\n".encode())
+out.flush()
+
+blocks = 0
+while True:
+    h = read_hdr()
+    if h is None:
+        break
+    act = h.get(b"action")
+    if act == b"block":
+        n = int(h[b"numSamples"])
+        raw = inp.read(n * ch * 4)
+        mix = np.frombuffer(raw, dtype="<f4").reshape(ch, n)
+        blocks += 1
+        if {emit_midstream_zeros!r} and blocks <= 2:
+            # Emulate real Engine 5.4.0 lookahead ticks
+            out.write(b"returnFrames=0\\n\\n")
+            out.flush()
+        # 4 distinct stems: if non_zero_residual, sum != mix (real Engine residual=0 behavior!)
+        v = mix * 0.25
+        b = mix * 0.20
+        d = mix * 0.15
+        m = (mix * 0.10 + 0.12) if {non_zero_residual!r} else (mix - v - b - d)
+        stems = np.concatenate([v, b, d, m], axis=0).astype("<f4")
+        out.write(f"returnFrames={{n}}\\n\\n".encode() + stems.tobytes())
+        out.flush()
+        if {pause_mid!r} > 0 and blocks == 3:
+            time.sleep({pause_mid!r})
+    elif act == b"done":
+        out.write(b"done=true\\n\\n")
+        out.flush()
+        break
+'''
+        _write_exec(path, script.encode('utf-8'))
+
+    def _build_session_input(self, n_blocks=6, block_size=1024, rate=44100):
+        total = n_blocks * block_size
+        t = np.arange(total, dtype=np.float32) / rate
+        x = np.stack((0.35 * np.sin(2 * np.pi * 440 * t), 0.25 * np.cos(2 * np.pi * 330 * t))).astype('<f4')
+        req = (
+            b'version=1.6.0\nnumChannels=2\nsampleRate=%d\nmaxBlockSize=%d\n'
+            b'highQuality=1\nresidual=0\nnumThreads=1\nsession=DEADBEEF87654321\n\n'
+        ) % (rate, block_size)
+        for i in range(0, total, block_size):
+            blk = np.ascontiguousarray(x[:, i:i + block_size])
+            req += b'action=block\nnumSamples=%d\n\n' % blk.shape[1] + blk.tobytes()
+        req += b'action=done\n\n'
+        return req, x
+
+    def test_packed4_preserves_nonzero_residual_4th_stem_and_hv_pv_forwarding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            mock_bin = t / 'stems-processor'
+            argv_log = t / 'argv.txt'
+            self._make_mock_official_child(mock_bin, emit_midstream_zeros=True, non_zero_residual=True)
+
+            req, x = self._build_session_input(n_blocks=5, block_size=512)
+            out = io.BytesIO()
+            env = {
+                'ENGINEX_STEMS_AAC': '0',
+                'ENGINEX_STEMS_PACKED_STEMS': '4',
+                'ENGINEX_STEMS_HV': '1.2.3',
+                'ENGINEX_STEMS_PV': '1.6.0',
+                'MOCK_ARGV_LOG': str(argv_log),
+            }
+            with mock.patch.dict(os.environ, env):
+                worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), out)
+
+            self.assertEqual(argv_log.read_text().splitlines(), ['-s', '-hv', '1.2.3', '-pv', '1.6.0'])
+
+            src = io.BytesIO(out.getvalue())
+            # 1. Exact greeting with session challenge
+            g = _header_read(src)
+            self.assertEqual(g.get(b'session'), b'CAFEBABE12345678')
+            # 2. Collect preparing, numReturnChannels, and replies
+            replies = 0
+            zero_replies = 0
+            stems_chunks = []
+            saw_width = False
+            while (h := _header_read(src)) is not None:
+                if b'numReturnChannels' in h:
+                    saw_width = True
+                    self.assertEqual(int(h[b'numReturnChannels']), 8)
+                elif b'returnFrames' in h:
+                    replies += 1
+                    n = int(h[b'returnFrames'])
+                    if n == 0:
+                        zero_replies += 1
+                    else:
+                        raw = src.read(n * 8 * 4)
+                        self.assertEqual(len(raw), n * 8 * 4)
+                        stems_chunks.append(np.frombuffer(raw, dtype='<f4').reshape(8, n))
+            self.assertTrue(saw_width)
+            # Bug 2 invariant: replies MUST strictly exceed input blocks (5) so deck sets p.final=true!
+            self.assertGreater(replies, 5)
+            self.assertGreaterEqual(zero_replies, 1)
+
+            got = np.concatenate(stems_chunks, axis=1)
+            self.assertEqual(got.shape, (8, x.shape[1]))
+            # Bug 3 invariant: 4th stem (melody = channels 6:8) MUST equal official child's (0.10*x + 0.12),
+            # NOT residual (x - 0.25*x - 0.20*x - 0.15*x = 0.40*x)!
+            expected_melody = x * 0.10 + 0.12
+            np.testing.assert_allclose(got[6:8], expected_melody, atol=1e-5)
+
+            # Verify engine_aac.deck_planes with packed_stems=4 also preserves the 4th stem!
+            dp4 = engine_aac.deck_planes(got.reshape(4, 2, -1), packed_stems=4)
+            np.testing.assert_allclose(dp4[6:8], expected_melody, atol=1e-3)
+
+    def test_aac2_ordering_and_packet_ahead_of_reply_invariant(self):
+        class LookaheadFakeEncoder:
+            """Simulates PyAV AAC MDCT lookahead: emits packets only after 2048 frames buffered."""
+            def __init__(self, fail_after=None):
+                self.buffered = 0
+                self.emitted_end = 0
+                self.fail_after = fail_after
+                self.total = 0
+
+            def session(self):
+                return b'S' + b'\x01' + b'\x00' * 38
+
+            def encode(self, chunk):
+                n = chunk.shape[-1]
+                self.total += n
+                if self.fail_after is not None and self.total > self.fail_after:
+                    raise RuntimeError('boom')
+                self.buffered += n
+                pkts = []
+                while self.buffered >= 2048:
+                    pkt = struct.pack('<cBHIqq', b'P', 0, 0, 8, self.emitted_end, 1024) + b'\x55' * 8
+                    self.emitted_end += 1024
+                    self.buffered -= 1024
+                    pkts.append(pkt)
+                return pkts
+
+            def finish(self):
+                pkts = []
+                while self.buffered > 0:
+                    dur = min(1024, self.buffered)
+                    pkts.append(struct.pack('<cBHIqq', b'P', 0, 0, 8, self.emitted_end, dur) + b'\x55' * 8)
+                    self.emitted_end += dur
+                    self.buffered -= dur
+                pkts.append(struct.pack('<cBHIQ', b'E', 1, 0, 0, self.emitted_end))
+                return pkts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            mock_bin = t / 'stems-processor'
+            # Pause 80ms mid-stream to exercise the 50ms burst-idle flush path!
+            self._make_mock_official_child(mock_bin, emit_midstream_zeros=True, non_zero_residual=True, pause_mid=0.08)
+
+            # 8 blocks * 1024 frames at 8000 Hz = 1.024s; set AAC2_PCM_SECONDS=0.5s so both PCM and pcm=0 happen
+            req, x = self._build_session_input(n_blocks=8, block_size=1024, rate=8000)
+            out = io.BytesIO()
+            with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '2', 'ENGINEX_STEMS_PACKED_STEMS': '4'}), \
+                 mock.patch.object(worker, 'engine_encoder', return_value=LookaheadFakeEncoder()):
+                worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), out)
+
+            src = io.BytesIO(out.getvalue())
+            events = []
+            aac_end = 0
+            replied_frames = 0
+            replies_count = 0
+            saw_num_ch = False
+            saw_session_pkt = False
+            while (h := _header_read(src)) is not None:
+                if b'numReturnChannels' in h:
+                    saw_num_ch = True
+                    # Bug 1 invariant: numReturnChannels MUST arrive BEFORE 'S' packet!
+                    self.assertFalse(saw_session_pkt, 'AAC session packet S arrived before numReturnChannels')
+                    events.append('width')
+                elif b'aac' in h:
+                    msg = src.read(int(h[b'aac']))
+                    if msg[:1] == b'S':
+                        self.assertTrue(saw_num_ch, 'S arrived without numReturnChannels')
+                        saw_session_pkt = True
+                        events.append('S')
+                    elif msg[:1] == b'P':
+                        _, _, _, _, pts, dur = struct.unpack_from('<cBHIqq', msg, 0)
+                        aac_end = max(aac_end, pts + dur)
+                elif b'returnFrames' in h:
+                    replies_count += 1
+                    n = int(h[b'returnFrames'])
+                    if n > 0:
+                        if h.get(b'pcm') != b'0':
+                            raw = src.read(n * 8 * 4)
+                            self.assertEqual(len(raw), n * 8 * 4)
+                        replied_frames += n
+                        # Bug 4 invariant: AAC packets MUST already cover every replied frame!
+                        self.assertGreaterEqual(
+                            aac_end, replied_frames,
+                            f'returnFrames ({replied_frames}) overtook AAC encoder ({aac_end})',
+                        )
+            self.assertEqual(replied_frames, x.shape[1])
+            self.assertGreater(replies_count, 8)
+            self.assertEqual(events[:2], ['width', 'S'])
+
+
+class LauncherOfficialIntegrationTest(unittest.TestCase):
+    def test_run_home_worker_sh_engine_extracts_package_and_skips_demucs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            stems_dir = t / 'stems'
+            stems_dir.mkdir()
+            for name in ('run-home-worker.sh', 'worker.py', 'official.py', 'engine_aac.py'):
+                dst = stems_dir / name
+                dst.write_text((STEMS_DIR / name).read_text(encoding='utf-8'), encoding='utf-8')
+                dst.chmod(0o755)
+
+            # Build a mock official package (.zip) with a runnable script mock
+            pkg_zip = t / 'official-pkg.zip'
+            with zipfile.ZipFile(pkg_zip, 'w') as zf:
+                zf.writestr('Engine/stems-processor', b'#!/bin/sh\nexit 0\n')
+                zf.writestr('Engine/libmock.so', b'so')
+
+            # Wire venv python3 directly to current sys.executable (has numpy) so no pip/network is used
+            home_dir = t / 'home'
+            venv_bin = home_dir / 'venv/bin'
+            venv_bin.mkdir(parents=True)
+            py_wrapper = venv_bin / 'python3'
+            pip_log = t / 'pip.log'
+            py_wrapper.write_text(
+                f'#!/bin/sh\n'
+                f'case "$*" in *"-m pip"*) echo "$*" >> {str(pip_log)!r}; exit 0 ;; esac\n'
+                f'exec {sys.executable!r} "$@"\n',
+                encoding='utf-8',
+            )
+            py_wrapper.chmod(0o755)
+
+            stemsd_log = t / 'stemsd.log'
+            stemsd_mock = stems_dir / 'enginex-stemsd'
+            stemsd_mock.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {str(stemsd_log)!r}\nexit 0\n', encoding='utf-8')
+            stemsd_mock.chmod(0o755)
+
+            env = {k: v for k, v in os.environ.items() if not k.startswith('ENGINEX_')}
+            env['ENGINEX_STEMS_HOME'] = str(home_dir)
+            r = subprocess.run(
+                ['/bin/sh', str(stems_dir / 'run-home-worker.sh'), 'engine', '--engine-stems-package', str(pkg_zip)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            installed = home_dir / 'official/stems-processor'
+            self.assertTrue(installed.is_file(), f'expected extracted binary at {installed}')
+            self.assertTrue((home_dir / 'official/libmock.so').is_file())
+            if pip_log.exists():
+                pip_calls = pip_log.read_text()
+                self.assertNotIn('demucs', pip_calls)
+                self.assertNotIn('torch', pip_calls)
+            args = stemsd_log.read_text().splitlines()
+            self.assertIn('-backend', args)
+            self.assertEqual(args[args.index('-backend') + 1], 'engine')
+            self.assertIn('-engine-stems-bin', args)
+            self.assertEqual(Path(args[args.index('-engine-stems-bin') + 1]), installed)
+
+
+if __name__ == '__main__':
+    unittest.main()

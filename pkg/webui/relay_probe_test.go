@@ -285,3 +285,17 @@ func TestValidRelayURLMatchesStemsValidEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestWebUIAcceptsOfficialEngineBackend(t *testing.T) {
+	if !stems.IsNeural(stems.OfficialEngine) {
+		t.Fatal("stems.IsNeural(OfficialEngine) = false, want true")
+	}
+	html, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := string(html)
+	if !strings.Contains(txt, "stemsHqEngine:") || !strings.Contains(txt, "st.backend==='engine'||st.backend==='official'") {
+		t.Fatal("pkg/webui/index.html missing Official Engine status rendering")
+	}
+}

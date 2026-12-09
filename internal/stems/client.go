@@ -30,7 +30,7 @@ const OfficialEngine = "engine"
 
 // IsNeural reports whether a renderer provides high-quality neural/official stems.
 func IsNeural(backend string) bool {
-	return backend == Neural || backend == OfficialEngine
+	return backend == Neural || backend == OfficialEngine || backend == "official"
 }
 
 // Offer describes what a remote renderer advertises on /healthz.

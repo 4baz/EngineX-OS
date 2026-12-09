@@ -74,10 +74,30 @@ func readStemsTarget(getenv func(string) string) string {
 	return target
 }
 
-// Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; none is
-// needed, and no secret is ever taken from argv.
+func parseChildVersions(args []string) (hv, pv string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-hv" && i+1 < len(args):
+			hv = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-hv="):
+			hv = strings.TrimPrefix(a, "-hv=")
+		case a == "-pv" && i+1 < len(args):
+			pv = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-pv="):
+			pv = strings.TrimPrefix(a, "-pv=")
+		}
+	}
+	return hv, pv
+}
+
+// Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; -hv and
+// -pv are forwarded as HTTP headers for official Engine renderers, and no
+// secret is ever taken from argv.
 func Main(args []string) int {
-	_ = args
+	hv, pv := parseChildVersions(args)
 	target := readStemsTarget(os.Getenv)
 	var client stems.Client
 	if target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer {
@@ -90,6 +110,7 @@ func Main(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx = stems.WithVersions(ctx, hv, pv)
 	local := func(in io.Reader, out io.Writer) error {
 		// Only the deck's own separator is CPU-heavy: split it off on the deck, never at the audio's expense.
 		// The relay and LAN paths run unguarded on purpose, as in v5.3.0.5-r1. They only forward Engine's

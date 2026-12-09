@@ -25,17 +25,18 @@ import (
 var errAACNotVerified = errors.New("stems pipeline: renderer omitted PCM without hook verification")
 
 type pipeline struct {
-	mu       sync.Mutex
-	out      io.Writer // to Engine
-	eng      *Session  // checks what Engine receives
-	up, down stream
-	maxBlock int
-	packed   bool     // replies carry three int16 stems; melody is rebuilt here (assumed until the renderer answers)
-	nplanes  int      // numReturnChannels
-	planes   [][]byte // queued float32 frames per return channel; the first head bytes of each are already with Engine
-	head     int      // bytes of every plane Engine already has (compact drops them)
-	rbuf     []byte   // the reply being assembled, reused
-	input    [][]byte // Engine's float32 frames per channel the renderer has not answered yet (melody is rebuilt
+	mu          sync.Mutex
+	out         io.Writer // to Engine
+	eng         *Session  // checks what Engine receives
+	up, down    stream
+	maxBlock    int
+	packed      bool // replies carry int16 stems (3 stems + melody rebuild by default; all 4 when packedStems == 4)
+	packedStems int
+	nplanes     int      // numReturnChannels
+	planes      [][]byte // queued float32 frames per return channel; the first head bytes of each are already with Engine
+	head        int      // bytes of every plane Engine already has (compact drops them)
+	rbuf        []byte   // the reply being assembled, reused
+	input       [][]byte // Engine's float32 frames per channel the renderer has not answered yet (melody is rebuilt
 	// from them; if the renderer stops, the deck separates them itself); the first inHead bytes of each are answered
 	inHead      int
 	returned    int64  // frames the renderer returned
@@ -121,6 +122,12 @@ func (p *pipeline) decide(packed bool) {
 	p.packed = packed
 }
 
+func (p *pipeline) setPackedStems(n int) {
+	p.mu.Lock()
+	p.packedStems = n
+	p.mu.Unlock()
+}
+
 func (p *pipeline) unpacked() { p.decide(false) }
 
 // compact drops the frames Engine already has from the front of every plane, so a plane's memory is
@@ -160,6 +167,16 @@ func (p *pipeline) queue(data []byte) {
 			p.planes[i] = append(p.planes[i], data[i*n:(i+1)*n]...)
 		}
 		p.answered(n / 4)
+		return
+	}
+	if p.packedStems == 4 {
+		n := len(data) / (p.nplanes * 2) // frames
+		for i := 0; i < p.nplanes; i++ {
+			var dst []byte
+			p.planes[i], dst = extend(p.planes[i], n*4)
+			unpackPlane(dst, data[i*n*2:(i+1)*n*2])
+		}
+		p.answered(n)
 		return
 	}
 	ch := p.nplanes / 4
@@ -433,7 +450,9 @@ func (p *pipeline) end(final bool) {
 // aacArrived re-checks the hold after the link forwarded a renderer packet.
 func (p *pipeline) aacArrived() {
 	p.mu.Lock()
-	p.checkHold(false)
+	if len(p.planes) > 0 {
+		p.checkHold(false)
+	}
 	p.mu.Unlock()
 }
 
@@ -579,7 +598,11 @@ func (p *pipeline) Write(b []byte) (int, error) {
 		}
 		p.want, p.cur = n*p.nplanes*4, p.cur[:0]
 		if p.packed {
-			p.want = n * p.nplanes * 3 / 4 * 2
+			if p.packedStems == 4 {
+				p.want = n * p.nplanes * 2
+			} else {
+				p.want = n * p.nplanes * 3 / 4 * 2
+			}
 		}
 		return int64(p.want), nil
 	})

@@ -271,8 +271,6 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 <div id="notice" role="status"></div>
 <script>
 
-
-
 'use strict';
 const $=id=>document.getElementById(id);let current='',loginSession='',lastWave='',sessions=[],qrTimer=null,qrChecking=false,lastUI=null,lastDrives=[],redrawList=null,lastJobs=null;
 // Every visible string: [English, 简体中文, 繁體中文, Español].
@@ -774,7 +772,7 @@ async function showBpm(){const v=await api('bpm');$('bpmState').textContent='Sou
 async function saveBpm(){const b={};if($('scClient').value)b.soundcloudClientId=$('scClient').value.trim();if($('scSecret').value)b.soundcloudClientSecret=$('scSecret').value.trim();if($('scToken').value)b.soundcloudToken=$('scToken').value.trim();if($('gsbKey').value)b.getSongBpmKey=$('gsbKey').value.trim();await api('bpm',{method:'POST',body:JSON.stringify(b)});$('scClient').value=$('scSecret').value=$('scToken').value=$('gsbKey').value='';await showBpm()}
 const setVal=(id,x)=>{const e=$(id);if(document.activeElement!==e)e.value=x};
 let relayTimer=null,relayUrlDirty=false,relayHydrated=false,relayUrlGen=0,relayPwGen=0,relaySeq=0,relayReq=null,relayFull=false,relayResync=false;
-function stemsLine(st,remote){if(remote===false)return '';const host=st?String(st.hostname||st.endpoint||''):'';if(st&&st.online&&host)return st.backend==='htdemucs'?t('stemsHq',host):st.backend==='engine'?t('stemsHqEngine',host):t('stemsHpss',host);return host?t('stemsDeckUnavail',host):t('stemsDeck')}
+function stemsLine(st,remote){if(remote===false)return '';const host=st?String(st.hostname||st.endpoint||''):'';if(st&&st.online&&host)return st.backend==='htdemucs'?t('stemsHq',host):(st.backend==='engine'||st.backend==='official')?t('stemsHqEngine',host):t('stemsHpss',host);return host?t('stemsDeckUnavail',host):t('stemsDeck')}
 async function showRelay(statusOnly){if(!statusOnly)relayFull=true;if(relayReq)return relayReq;const seq=++relaySeq,urlGen=relayUrlGen;let done=false;const req=(async()=>{try{const v=await api('relay');if(seq!==relaySeq)return;const u=$('relayUrl');if((relayFull||!relayHydrated)&&!relayUrlDirty&&relayUrlGen===urlGen&&document.activeElement!==u){u.value=v.relayUrl||'';relayHydrated=true}const sl=stemsLine(v.lanStems,lastUI&&lastUI.capabilities?lastUI.capabilities.remoteStems:undefined);$('relayState').textContent=(v.deemixPasswordSet?t('pwSet'):t('pwUnset'))+(sl?' · '+sl:'')}catch(e){if(seq===relaySeq)throw e}finally{done=true;if(relayReq===req){relayReq=null;relayFull=false}if(relayResync){relayResync=false;showRelay().catch(()=>{})}}})();if(!done)relayReq=req;else relayFull=false;return req}
 function syncRelayPoll(){clearInterval(relayTimer);relayTimer=null;if(!$('relayCard').open)return;showRelay(true).catch(()=>{});relayTimer=setInterval(()=>{if(!$('relayCard').open){clearInterval(relayTimer);relayTimer=null;return}if(!document.hidden)showRelay(true).catch(()=>{})},5000)}
 $('relayUrl').oninput=()=>{relayUrlDirty=true;relayUrlGen++};

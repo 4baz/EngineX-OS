@@ -9,7 +9,7 @@ PUBLIC_URL=""
 RELAY_BIN=""
 STEMS_MODE=auto
 ENGINE_STEMS_BIN=
-ENGINE_STEMS_SQSH=
+ENGINE_STEMS_PKG=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --public) PUBLIC_URL="${2:?missing --public value}"; shift 2 ;;
@@ -19,10 +19,10 @@ while [ "$#" -gt 0 ]; do
         hpss|demucs|auto|none|engine|official) STEMS_MODE=$2; shift 2 ;;
         *) echo "Invalid --stems value '${2:-}'; expected hpss, demucs, auto, engine or none" >&2; exit 2 ;;
       esac ;;
-    --engine-stems-bin) ENGINE_STEMS_BIN=${2:?missing --engine-stems-bin value}; shift 2 ;;
-    --engine-stems-sqsh) ENGINE_STEMS_SQSH=${2:?missing --engine-stems-sqsh value}; shift 2 ;;
+    --engine-stems-bin|--official-bin) ENGINE_STEMS_BIN=${2:?missing $1 value}; shift 2 ;;
+    --engine-stems-sqsh|--engine-stems-package|--from-engine-img|--engine-url) ENGINE_STEMS_PKG=${2:?missing $1 value}; shift 2 ;;
     -h|--help)
-      echo "Usage: sudo bash $0 [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto|engine|none] [--engine-stems-bin PATH] [--engine-stems-sqsh PATH]"
+      echo "Usage: sudo bash $0 [--public https://relay.example.com] [--relay-bin /path/to/enginex-relay] [--stems hpss|demucs|auto|engine|none] [--engine-stems-bin PATH] [--engine-stems-package PATH_OR_URL] [--engine-stems-sqsh PATH]"
       echo "Default: --stems auto (picks htdemucs with an NVIDIA GPU or >= 8 GB RAM, falls back to hpss otherwise)."
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -86,10 +86,10 @@ if [ "$STEMS_MODE" = none ]; then
 else
   echo "Installing enginex-stemsd (--stems $STEMS_MODE)..."
   (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags='-s -w' -o "$WORK/enginex-stemsd" ./cmd/enginex-stemsd)
-  cp "$REPO_ROOT/tools/stems/worker.py" "$REPO_ROOT/tools/stems/engine_aac.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
+  cp "$REPO_ROOT/tools/stems/worker.py" "$REPO_ROOT/tools/stems/engine_aac.py" "$REPO_ROOT/tools/stems/official.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
   install_args=("$STEMS_MODE")
   [ -n "$ENGINE_STEMS_BIN" ] && install_args+=(--engine-stems-bin "$ENGINE_STEMS_BIN")
-  [ -n "$ENGINE_STEMS_SQSH" ] && install_args+=(--engine-stems-sqsh "$ENGINE_STEMS_SQSH")
+  [ -n "$ENGINE_STEMS_PKG" ] && install_args+=(--engine-stems-package "$ENGINE_STEMS_PKG")
   sh "$SCRIPT_DIR/stems/install-backend.sh" "$WORK" "${install_args[@]}"
 fi
 mkdir -p /etc/systemd/system/enginex-relay.service.d

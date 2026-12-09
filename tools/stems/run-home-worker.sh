@@ -18,7 +18,8 @@ home_dir=${ENGINEX_STEMS_HOME:-$HOME/.enginex-stems}
 venv=$home_dir/venv
 with_tunnel=${ENGINEX_WITH_TUNNEL:-0}
 backend=""
-engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_NATIVE_STEMS_BIN:-}}
+engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_STEMS_OFFICIAL_BIN:-${ENGINEX_NATIVE_STEMS_BIN:-}}}
+engine_stems_pkg=${ENGINEX_ENGINE_STEMS_PACKAGE:-${ENGINEX_OFFICIAL_STEMS_PACKAGE:-}}
 switch_mode=0
 
 engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
@@ -30,9 +31,13 @@ while [ "$#" -gt 0 ]; do
     --switch) switch_mode=1 ;;
     --backend) [ "$#" -gt 0 ] || { echo "missing value for --backend" >&2; exit 2; }; backend=$1; shift ;;
     --backend=*) backend=${arg#*=} ;;
-    --engine-stems-bin) [ "$#" -gt 0 ] || { echo "missing value for --engine-stems-bin" >&2; exit 2; }; engine_stems_bin=$1; shift ;;
-    --engine-stems-bin=*) engine_stems_bin=${arg#*=} ;;
-    --engine-stems-bin*) engine_stems_bin=${arg#--engine-stems-bin} ;;
+    --engine-stems-bin|--official-bin) [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }; engine_stems_bin=$1; shift ;;
+    --engine-stems-bin=*|--official-bin=*) engine_stems_bin=${arg#*=} ;;
+    --engine-stems-package|--from-engine-img|--from-engine-installer|--engine-url)
+      [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }
+      engine_stems_pkg=$1; shift ;;
+    --engine-stems-package=*|--from-engine-img=*|--from-engine-installer=*|--engine-url=*)
+      engine_stems_pkg=${arg#*=} ;;
     --engine)
       [ "$#" -gt 0 ] || { echo "missing value for --engine" >&2; exit 2; }
       engine=$1; shift ;;
@@ -86,10 +91,40 @@ fi
 # #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
 "$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
 if [ "$backend" = engine ]; then
-  if ! engine_bin=$("$py" "$here/worker.py" --backend engine --engine-stems-bin "$engine_stems_bin" --print-engine-bin 2>/dev/null); then
-    echo 'EngineX OS: official Engine Stems processor not found.' >&2
-    echo 'Install official Engine DJ Desktop, enable/download Stems in it, or pass --engine-stems-bin <path>.' >&2
-    exit 1
+  if [ -n "$engine_stems_pkg" ]; then
+    echo "EngineX OS: extracting official Engine Stems processor into $home_dir/official ..." >&2
+    if ! engine_bin=$("$py" "$here/worker.py" --extract-official "$engine_stems_pkg" --official-dest "$home_dir/official"); then
+      echo 'EngineX OS: failed to extract official Engine Stems processor from the supplied package/URL.' >&2
+      exit 1
+    fi
+    engine_stems_bin=$engine_bin
+  fi
+  resolve_engine_bin() {
+    if [ -n "$engine_stems_bin" ]; then
+      "$py" "$here/worker.py" --backend engine --engine-stems-bin "$engine_stems_bin" --print-engine-bin 2>/dev/null
+    else
+      "$py" "$here/worker.py" --backend engine --print-engine-bin 2>/dev/null
+    fi
+  }
+  if ! engine_bin=$(resolve_engine_bin); then
+    if [ -z "$engine_stems_bin" ] && [ "$switch_mode" = 1 ] && [ -t 0 ]; then
+      echo 'EngineX OS: no locally installed official Engine DJ Stems processor was found.' >&2
+      printf 'Path to official Engine DJ installer/package/.img or official download URL (Enter to cancel): ' >&2
+      IFS= read -r pkg_input || pkg_input=
+      if [ -n "$pkg_input" ]; then
+        if engine_bin=$("$py" "$here/worker.py" --extract-official "$pkg_input" --official-dest "$home_dir/official"); then
+          engine_stems_bin=$engine_bin
+          engine_bin=$(resolve_engine_bin) || engine_bin=
+        else
+          engine_bin=
+        fi
+      fi
+    fi
+    if [ -z "${engine_bin:-}" ]; then
+      echo 'EngineX OS: official Engine Stems processor not found.' >&2
+      echo 'Install official Engine DJ Desktop and enable/download Stems, pass --engine-stems-bin <path>, or extract a user-supplied official download/package with --engine-stems-package <path-or-url>.' >&2
+      exit 1
+    fi
   fi
   engine_stems_bin=$engine_bin
 fi

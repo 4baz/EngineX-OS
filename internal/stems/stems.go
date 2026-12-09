@@ -34,6 +34,57 @@ const Protocol = "engine-5.0.4"
 // answers 2, one that only frames answers 1. The relay forwards the value.
 const FramingHeader = "X-Stems-Framing"
 
+// PackedStemsHeader asks a packed (X-Stems-Framing: 2) renderer to send all 4
+// stems as int16 instead of 3 stems plus deck-side residual subtraction. Used
+// by the official Engine backend whose 4th stem is an independent neural output
+// with non-zero residual. Older relays/renderers ignore it and keep 3-stem mode.
+const PackedStemsHeader = "X-Stems-Packed-Stems"
+
+// HostVersionHeader and ProtocolVersionHeader forward Engine's -hv and -pv
+// flags to an official Engine backend worker (strictly validated as [0-9.]+).
+const (
+	HostVersionHeader     = "X-Stems-Host-Version"
+	ProtocolVersionHeader = "X-Stems-Protocol-Version"
+)
+
+type versionsKey struct{}
+
+type childVersions struct {
+	hv, pv string
+}
+
+// cleanVersion accepts bounded numeric dot-versions like "1.0.0" or "1.6.0".
+func cleanVersion(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) == 0 || len(s) > 32 {
+		return ""
+	}
+	hasDigit, prevDot := false, true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			hasDigit, prevDot = true, false
+		} else if c == '.' && !prevDot && i+1 < len(s) {
+			prevDot = true
+		} else {
+			return ""
+		}
+	}
+	if !hasDigit {
+		return ""
+	}
+	return s
+}
+
+// WithVersions attaches validated Engine -hv / -pv flags to ctx for Proxy.
+func WithVersions(ctx context.Context, hv, pv string) context.Context {
+	hv, pv = cleanVersion(hv), cleanVersion(pv)
+	if hv == "" && pv == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, versionsKey{}, childVersions{hv: hv, pv: pv})
+}
+
 const maxFrame = 1 << 20
 
 var startupTimeout = 30 * time.Second
@@ -103,6 +154,15 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Stems-Protocol", Protocol)
 	req.Header.Set(FramingHeader, "2")
+	req.Header.Set(PackedStemsHeader, "4")
+	if v, ok := ctx.Value(versionsKey{}).(childVersions); ok {
+		if v.hv != "" {
+			req.Header.Set(HostVersionHeader, v.hv)
+		}
+		if v.pv != "" {
+			req.Header.Set(ProtocolVersionHeader, v.pv)
+		}
+	}
 	if link != nil {
 		req.Header.Set(EncodeHeader, wantEncode)
 	}
@@ -148,6 +208,10 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		return errors.New("backend protocol mismatch")
 	}
 	sess.Packed = resp.Header.Get(FramingHeader) == "2"
+	if sess.Packed && resp.Header.Get(PackedStemsHeader) == "4" {
+		sess.PackedStems = 4
+		pipe.setPackedStems(4)
+	}
 	pipe.decide(sess.Packed)
 	gotEncode := resp.Header.Get(EncodeHeader)
 	if link != nil && sess.Packed && (gotEncode == EncodeAAC || (wantEncode == EncodeAAC2 && gotEncode == EncodeAAC2)) {
@@ -642,6 +706,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(FramingHeader, framing)
 	}
 	// #197: the deck asked for Engine's encode too; the worker sends it when it can (engine_aac.py).
+	var extraEnv []string
 	enc := r.Header.Get(EncodeHeader)
 	aac := framing == "2" && (enc == EncodeAAC || enc == EncodeAAC2)
 	if aac {
@@ -650,7 +715,21 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if enc == EncodeAAC2 {
 			mode = "2"
 		}
-		cmd.Env = append(os.Environ(), "ENGINEX_STEMS_AAC="+mode)
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_AAC="+mode)
+	}
+	allStems := framing == "2" && b.Name == OfficialEngine && r.Header.Get(PackedStemsHeader) == "4"
+	if allStems {
+		w.Header().Set(PackedStemsHeader, "4")
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_PACKED_STEMS=4")
+	}
+	if hv := cleanVersion(r.Header.Get(HostVersionHeader)); hv != "" {
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_HV="+hv)
+	}
+	if pv := cleanVersion(r.Header.Get(ProtocolVersionHeader)); pv != "" {
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_PV="+pv)
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 	if e = cmd.Start(); e != nil {
 		stdin.Close()
@@ -682,6 +761,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if framing == "2" {
 		pw := newPackWriter(dst)
+		pw.allStems = allStems
 		if aac {
 			fw := dst.(frameWriter)
 			pw.aac = func(m []byte) error { return fw.frame('A', m) }

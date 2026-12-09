@@ -765,14 +765,14 @@ def _aac_mode():
     return 0
 
 
-def engine_encoder(rate, channels):
+def engine_encoder(rate, channels, packed_stems=3):
     """#197: Engine's stems encode on this computer when the deck asked for it (ENGINEX_STEMS_AAC=1|2), else None."""
     if _aac_mode() == 0:
         return None
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from engine_aac import EngineEncoder
-        encoder = EngineEncoder(rate, channels)
+        encoder = EngineEncoder(rate, channels, packed_stems=4) if packed_stems == 4 else EngineEncoder(rate, channels)
     except Exception as e:  # no PyAV, a mono track, an unknown FFmpeg layout: the deck encodes as before
         print('AAC packets for the deck: off (%s)' % e, file=sys.stderr)
         return None
@@ -780,75 +780,26 @@ def engine_encoder(rate, channels):
     return encoder
 
 
+def _official_mod():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import official
+    return official
+
+
 
 def _engine_exe_name():
-    return 'stems-processor.exe' if os.name == 'nt' else 'stems-processor'
+    return _official_mod().exe_name()
 
 
 def _engine_candidates(home=None):
-    exe = _engine_exe_name()
-    home = home or os.path.expanduser('~')
-    out = []
-    explicit_home = os.environ.get('ENGINEX_STEMS_HOME', '').strip()
-    if explicit_home:
-        home = explicit_home
-    out.extend([
-        os.path.join(home, 'engine-native', 'bin', exe),
-        os.path.join(home, 'engine-native', exe),
-    ])
-    if sys.platform == 'darwin':
-        root = os.path.join(home, 'Library', 'Application Support', 'AIR Music Technology', 'EnginePrime')
-        out.extend([os.path.join(root, 'bin', exe), os.path.join(root, exe)])
-    elif os.name == 'nt':
-        local = os.environ.get('LOCALAPPDATA', os.path.join(home, 'AppData', 'Local'))
-        root = os.path.join(local, 'AIR Music Technology', 'EnginePrime')
-        out.extend([os.path.join(root, 'bin', exe), os.path.join(root, exe)])
-    out.extend([
-        '/opt/enginex-stems/engine-native/bin/stems-processor',
-        '/var/lib/enginex-stems/engine-native/bin/stems-processor',
-        '/usr/local/lib/enginex-stems/bin/stems-processor',
-    ])
-    # Desktop installs have changed layout over time. Keep the search bounded.
-    roots = []
-    if sys.platform == 'darwin':
-        roots.append(os.path.join(home, 'Library', 'Application Support', 'AIR Music Technology', 'EnginePrime'))
-    elif os.name == 'nt':
-        local = os.environ.get('LOCALAPPDATA', os.path.join(home, 'AppData', 'Local'))
-        roots.append(os.path.join(local, 'AIR Music Technology', 'EnginePrime'))
-    for root in roots:
-        if os.path.isdir(root):
-            for base, dirs, files in os.walk(root):
-                depth = os.path.relpath(base, root).count(os.sep) + 1
-                dirs[:] = [d for d in dirs if depth < 2]
-                if depth > 2:
-                    continue
-                if exe in files:
-                    out.append(os.path.join(base, exe))
-    return out
+    return _official_mod().candidate_paths(home=home)
 
 
 def find_engine_stems_bin(explicit=None):
     """Find a user-supplied official stems-processor without downloading it."""
-    values = []
-    if explicit:
-        values.append(explicit)
-    for name in ('ENGINEX_ENGINE_STEMS_BIN', 'ENGINEX_NATIVE_STEMS_BIN'):
-        value = os.environ.get(name, '').strip()
-        if value:
-            values.append(value)
-    exe = _engine_exe_name()
-    candidates = []
-    for value in values:
-        value = os.path.expanduser(value)
-        if os.path.isdir(value):
-            candidates.extend((os.path.join(value, exe), os.path.join(value, 'bin', exe)))
-        else:
-            candidates.append(value)
-    candidates.extend(_engine_candidates())
-    for candidate in candidates:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return os.path.abspath(candidate)
-    return None
+    return _official_mod().find_official_processor(explicit=explicit)
 
 
 def _header_raw(stream):
@@ -942,20 +893,30 @@ def _engine_threads():
         return min(4, os.cpu_count() or 1)
 
 
-def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
+def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
     """Relay Engine's stream to a user-installed official stems processor."""
     import subprocess
+    off = _official_mod()
     native_bin = find_engine_stems_bin(native_bin) or native_bin
     if not native_bin or not os.path.isfile(native_bin):
         raise ValueError('official Engine stems-processor was not found; install Engine DJ Desktop Stems or pass --engine-stems-bin')
-    proc = subprocess.Popen([native_bin, '-s', '-hv', hv, '-pv', pv], stdin=subprocess.PIPE,
+    ok, reason = off.check_binary_compatible(native_bin)
+    if not ok:
+        raise ValueError(reason)
+    hv = off.clean_version(hv if hv is not None else os.environ.get('ENGINEX_STEMS_HV'), '1.0.0')
+    pv = off.clean_version(pv if pv is not None else os.environ.get('ENGINEX_STEMS_PV'), '1.6.0')
+    packed_stems = 4 if os.environ.get('ENGINEX_STEMS_PACKED_STEMS', '').strip() == '4' else 3
+    cmd = off.launch_command(native_bin, ['-s', '-hv', hv, '-pv', pv])
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 20,
                             env=_native_env(native_bin))
     started = time.monotonic()
+    prep_done_at = None
     state = {
         'channels': 0,
         'sample_rate': 0.0,
         'max_block': 0,
+        'blocks_in': 0,
         'mix': None,
         'init_ready': threading.Event(),
         'input_error': [],
@@ -965,12 +926,14 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
     encoder = None
     encoder_thread = None
     encoder_jobs = None
+    encoder_flush = object()
     encoder_failed = False
     encoder_last_end = [-1024]
     flushing = [True]
     aac_mode = _aac_mode()
     active_window = None
     pcm_omitted = False
+    pcm_omitted_at = 0.0
     input_thread = None
 
     def write_output(data, flush=True):
@@ -1021,18 +984,45 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
     def encoder_loop():
         pending = []
         pending_frames = 0
+        pending_replies = deque()  # (mode, chunk, raw_header, end_frame)
 
-        def flush_pending():
+        def drain_replies(force_all=False):
+            if not pending_replies:
+                return
+            with encoder_lock:
+                ok = encoder is not None and not encoder_failed
+                last_end = encoder_last_end[0]
+            buf = bytearray()
+            while pending_replies:
+                mode_r, chunk_r, raw_r, end_r = pending_replies[0]
+                if not force_all and ok and end_r > last_end:
+                    break
+                pending_replies.popleft()
+                n_r = chunk_r.shape[-1]
+                if mode_r == 'nopcm' and ok:
+                    buf.extend(b'returnFrames=' + str(n_r).encode() + b'\npcm=0\n\n')
+                else:
+                    buf.extend(raw_r)
+                    buf.extend(chunk_r.astype('<f4', copy=False).tobytes(order='C'))
+            if buf:
+                write_output(bytes(buf), flush=True)
+
+        def flush_pending(force_all=False):
             nonlocal pending, pending_frames
             if pending:
                 encode_batch(np.concatenate(pending, axis=2))
                 pending, pending_frames = [], 0
+            drain_replies(force_all=force_all)
 
         while True:
-            item = encoder_jobs.get()
+            try:
+                item = encoder_jobs.get(timeout=0.05 if pending else None)
+            except queue.Empty:
+                flush_pending()
+                continue
             try:
                 if item is None:
-                    flush_pending()
+                    flush_pending(force_all=False)
                     with encoder_lock:
                         current = encoder
                     if current is not None and not encoder_failed:
@@ -1047,9 +1037,15 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
                                 record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0), flush=True)
                             finally:
                                 disable_encoder()
+                    drain_replies(force_all=True)
                     return
-                pending.append(item)
-                pending_frames += item.shape[-1]
+                if item is encoder_flush:
+                    flush_pending()
+                    continue
+                mode, chunk_item, raw_item, end_frame = item
+                pending.append(chunk_item)
+                pending_frames += chunk_item.shape[-1]
+                pending_replies.append((mode, chunk_item, raw_item, end_frame))
                 if pending_frames >= AAC2_BATCH_FRAMES:
                     flush_pending()
             finally:
@@ -1059,7 +1055,11 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
         nonlocal encoder, encoder_thread, encoder_jobs, active_window
         if encoder_thread is not None or aac_mode == 0 or state['channels'] != 2:
             return
-        current = engine_encoder(state['sample_rate'], state['channels'])
+        try:
+            current = engine_encoder(state['sample_rate'], state['channels'], packed_stems=packed_stems)
+        except TypeError:
+            # Allow test stubs matching the legacy 2-arg engine_encoder(rate, channels) signature.
+            current = engine_encoder(state['sample_rate'], state['channels'])
         if current is None:
             return
         encoder = current
@@ -1082,6 +1082,8 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
         blocks_since_flush = 0
         try:
             fields, raw = _header_raw(src)
+            while fields == {}:  # stray blank lines before init (#38)
+                fields, raw = _header_raw(src)
             if fields is None:
                 return
             channels = int(fields[b'numChannels'])
@@ -1109,8 +1111,10 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
                     if count < 0 or count > max_block:
                         raise ValueError('invalid PCM frame count')
                     payload = read_exact(src, count * channels * 4) if count else b''
+                    state['blocks_in'] += 1
                     if payload:
-                        state['mix'].push(np.frombuffer(payload, dtype='<f4').reshape(channels, count))
+                        if packed_stems != 4:
+                            state['mix'].push(np.frombuffer(payload, dtype='<f4').reshape(channels, count))
                         proc.stdin.write(payload)
                     blocks_since_flush += 1
                 if action == b'done' or blocks_since_flush >= 16 or not src.waiting():
@@ -1132,6 +1136,7 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
         input_thread.start()
         return_channels = 0
         sent_frames = 0
+        replies_out = 0
         pending_zero = False
         renderer_done = False
         while True:
@@ -1139,20 +1144,27 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
             if fields is None:
                 break
             is_done = b'done' in fields
-            if b'numReturnChannels' in fields:
-                if not state['init_ready'].wait(10):
+            has_width = b'numReturnChannels' in fields
+            if has_width:
+                if not state['init_ready'].wait(30):
                     raise TimeoutError('official stems processor did not receive init')
                 if state['input_error']:
                     raise state['input_error'][0]
                 return_channels = int(fields[b'numReturnChannels'])
                 if return_channels != state['channels'] * 4:
                     raise ValueError('official stems processor returned an unsupported channel count')
-                start_encoder()
+                prep_done_at = time.monotonic()
             if b'returnFrames' not in fields:
                 if not is_done:
-                    write_output(raw, flush=encoder_thread is None)
+                    # Control headers (session, preparing, numReturnChannels) must be flushed
+                    # BEFORE start_encoder() emits 'S' so the deck pipeline has p.planes ready.
+                    write_output(raw, flush=True)
+                if has_width:
+                    start_encoder()
                 renderer_done = renderer_done or is_done
                 continue
+            if has_width:
+                start_encoder()
             n = int(fields[b'returnFrames'])
             if return_channels <= 0:
                 raise ValueError('official stems processor returned PCM before numReturnChannels')
@@ -1165,39 +1177,49 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
                 arr = np.frombuffer(payload, dtype='<f4').reshape(return_channels, n).copy()
                 if return_channels == state['channels'] * 4:
                     chunk = arr.reshape(4, state['channels'], n)
-                    mix_n = state['mix'].pop(n)
-                    if mix_n.shape[1] != n:
-                        raise ValueError('official stems processor returned frames before input was queued')
-                    chunk[3] = mix_n - chunk[:3].sum(axis=0)
-                    payload = chunk.astype('<f4', copy=False).tobytes(order='C')
+                    if packed_stems != 4:
+                        mix_n = state['mix'].pop(n)
+                        if mix_n.shape[1] != n:
+                            raise ValueError('official stems processor returned frames before input was queued')
+                        chunk[3] = mix_n - chunk[:3].sum(axis=0)
+                        payload = chunk.astype('<f4', copy=False).tobytes(order='C')
                 sent_frames += n
             if n == 0:
-                if is_done or encoder_thread is not None:
+                if is_done:
                     pending_zero = True
                 else:
-                    write_output(raw)
+                    # Forward mid-stream returnFrames=0 immediately (official lookahead ticks).
+                    write_output(raw, flush=True)
+                    replies_out += 1
                 renderer_done = renderer_done or is_done
                 continue
             omit_pcm = False
             if chunk is not None and encoder_thread is not None:
                 if active_window is not None and not pcm_omitted:
                     if active_window.pcm_stop is not None and sent_frames - n >= active_window.pcm_stop:
+                        encoder_jobs.put(encoder_flush)
                         encoder_jobs.join()
                         with encoder_lock:
                             last_end = encoder_last_end[0]
                             current = encoder
                         if current is not None and active_window.can_omit_pcm(sent_frames - n, last_end):
                             pcm_omitted = True
+                            pcm_omitted_at = (sent_frames - n) / max(state['sample_rate'], 1.0)
                     if not pcm_omitted:
                         active_window.feed(chunk)
-                if encoder is not None:
-                    encoder_jobs.put(chunk)
-                omit_pcm = pcm_omitted
-            if omit_pcm:
-                reply = b'returnFrames=' + str(n).encode() + b'\npcm=0\n\n'
-                write_output(reply, flush=False)
+                with encoder_lock:
+                    enc_alive = encoder is not None and not encoder_failed
+                if enc_alive:
+                    # Emit each reply only AFTER its AAC 'P' packets are already on the wire,
+                    # so Engine can never outrun PyAV's MDCT lookahead during slow neural bursts.
+                    mode = 'nopcm' if pcm_omitted else 'pcm'
+                    encoder_jobs.put((mode, chunk, raw, sent_frames))
+                    omit_pcm = pcm_omitted
+                else:
+                    write_output(raw + (payload if payload else b''), flush=True)
             else:
-                write_output(raw + (payload if payload else b''), flush=encoder_thread is None)
+                write_output(raw + (payload if payload else b''), flush=True)
+            replies_out += 1
             renderer_done = renderer_done or is_done
         input_thread.join(timeout=10)
         if state['input_error']:
@@ -1207,7 +1229,11 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
             raise ValueError('official stems processor exited with status %d' % rc)
         stop_encoder()
         if return_channels > 0 and (renderer_done or pending_zero or sent_frames > 0):
-            write_output(b'returnFrames=0\n\n')
+            # pipeline.go marks p.final when returnFrames=0 arrives with replies > blocks.
+            while replies_out < state['blocks_in']:
+                write_output(b'returnFrames=0\n\n', flush=True)
+                replies_out += 1
+            write_output(b'returnFrames=0\n\n', flush=True)
     finally:
         if input_thread is not None and input_thread.is_alive():
             input_thread.join(timeout=1)
@@ -1218,21 +1244,24 @@ def serve_engine_native(native_bin, src, dst, hv='1.0.0', pv='1.6.0'):
                 encoder_thread.join(timeout=5)
             except Exception:
                 pass
-        try:
-            if proc.stdin and not proc.stdin.closed:
-                proc.stdin.close()
-        except OSError:
-            pass
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                if stream and not stream.closed:
+                    stream.close()
+            except OSError:
+                pass
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)
-        elapsed = time.monotonic() - started
-        print('render: engine prep=0.0 run=%.3f wait_in=0.0 encode=0.0 aac2_at=%.3f' %
-              (elapsed, sent_frames), file=sys.stderr)
+        now = time.monotonic()
+        prep = (prep_done_at - started) if prep_done_at is not None else 0.0
+        elapsed = now - started
+        print('render: engine prep=%.3f run=%.3f aac2_at=%.3f packed_stems=%d frames=%d' %
+              (prep, elapsed, pcm_omitted_at, packed_stems, sent_frames), file=sys.stderr)
 
 def serve(src, dst, backend='hpss'):
     if backend == 'engine':
-        return serve_engine_native(os.environ.get('ENGINEX_ENGINE_STEMS_BIN') or os.environ.get('ENGINEX_NATIVE_STEMS_BIN'), src, dst)
+        return serve_engine_native(os.environ.get('ENGINEX_ENGINE_STEMS_BIN') or os.environ.get('ENGINEX_STEMS_OFFICIAL_BIN') or os.environ.get('ENGINEX_NATIVE_STEMS_BIN'), src, dst)
     # The original parent treats initReply/ack/feedback/reply as log labels;
     # they are not required keys on the wire.
     header_write(dst, session='FFFFFFFFFFFFFFFF')
@@ -1462,8 +1491,13 @@ def main():
     parser.add_argument('-pv')
     parser.add_argument('--backend', default=os.environ.get('ENGINEX_STEMS_BACKEND', 'hpss'),
                         choices=('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official'))
-    parser.add_argument('--engine-stems-bin', help='path to a user-installed official stems-processor')
+    parser.add_argument('--engine-stems-bin', '--official-bin', dest='engine_stems_bin',
+                        help='path to a user-installed official stems-processor')
     parser.add_argument('--print-engine-bin', action='store_true', help='print the detected official stems-processor path')
+    parser.add_argument('--extract-official', metavar='PATH_OR_URL',
+                        help='extract official stems-processor from a user-supplied package/installer/image/URL into --official-dest and print the path')
+    parser.add_argument('--official-dest', metavar='DIR',
+                        help='destination directory for --extract-official (default ~/.enginex-stems/official)')
     parser.add_argument('--engine', choices=('auto', 'torch', 'mlx'),
                         help='HTDemucs implementation; overrides STEMS_DEMUCS_ENGINE')
     parser.add_argument('--print-engine', action='store_true', help='print the available HTDemucs engine and exit')
@@ -1485,6 +1519,11 @@ def main():
             print('the CUDA check failed: %s' % (str(exc).splitlines() or [''])[0])
         return 0
     try:
+        if args.extract_official:
+            installed = _official_mod().extract_official_processor(
+                args.extract_official, dest_dir=args.official_dest)
+            print(installed)
+            return 0
         if args.print_engine_bin:
             path = find_engine_stems_bin(args.engine_stems_bin)
             if not path:

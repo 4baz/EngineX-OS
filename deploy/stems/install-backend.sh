@@ -5,12 +5,12 @@ staging=${1:?path to staged release}
 shift || true
 mode=hpss
 engine_bin=
-engine_sqsh=
+engine_pkg=
 while [ "$#" -gt 0 ]; do
  case "$1" in
   --stems) mode=${2:?missing --stems value}; shift 2 ;;
-  --engine-stems-bin) engine_bin=${2:?missing --engine-stems-bin value}; shift 2 ;;
-  --engine-stems-sqsh) engine_sqsh=${2:?missing --engine-stems-sqsh value}; shift 2 ;;
+  --engine-stems-bin|--official-bin) engine_bin=${2:?missing $1 value}; shift 2 ;;
+  --engine-stems-sqsh|--engine-stems-package|--from-engine-img|--engine-url) engine_pkg=${2:?missing $1 value}; shift 2 ;;
   hpss|demucs|auto|engine|official) mode=$1; shift ;;
   *) echo "Unknown install-backend argument: $1" >&2; exit 2 ;;
  esac
@@ -34,6 +34,7 @@ install -m 755 "$staging/enginex-stemsd" /opt/enginex-stems/enginex-stemsd
 install -m 644 "$staging/worker.py" /opt/enginex-stems/worker.py
 # #197: Engine's stems encode on this host when a deck asks; without it (or PyAV) the deck encodes as before.
 [ ! -f "$staging/engine_aac.py" ] || install -m 644 "$staging/engine_aac.py" /opt/enginex-stems/engine_aac.py
+[ ! -f "$staging/official.py" ] || install -m 644 "$staging/official.py" /opt/enginex-stems/official.py
 install -d -m 700 /etc/enginex-stems
 /usr/bin/python3 - <<'PY'
 import os,secrets
@@ -53,19 +54,24 @@ gpu=no
 if [ "$mode" = engine ]; then
  rm -f "$dropin"
  mkdir -p /opt/enginex-stems/engine-native/bin
- if [ -n "$engine_sqsh" ]; then
-  [ -f "$engine_sqsh" ] || { echo "Official Engine .sqsh file not found: $engine_sqsh" >&2; exit 1; }
-  [ "$(dd if="$engine_sqsh" bs=1 count=4 2>/dev/null)" = AZSI ] || { echo "Invalid official Engine .sqsh.signed file: missing AZSI header" >&2; exit 1; }
-  sqsh_tmp=$(mktemp)
-  trap 'rm -f "$sqsh_tmp"' EXIT
-  dd if="$engine_sqsh" bs=1024 skip=1 of="$sqsh_tmp" status=none
-  command -v unsquashfs >/dev/null || { echo 'unsquashfs is required for --engine-stems-sqsh' >&2; exit 1; }
-  extract_tmp=$(mktemp -d)
-  unsquashfs -quiet -d "$extract_tmp" "$sqsh_tmp"
-  found=$(find "$extract_tmp" -type f -name 'stems-processor*' -perm -111 | head -1)
-  [ -n "$found" ] || { echo 'The supplied .sqsh contains no executable stems-processor' >&2; exit 1; }
-  cp -a "$(dirname "$found")"/. /opt/enginex-stems/engine-native/bin/
-  rm -rf "$extract_tmp" "$sqsh_tmp"
+ if [ -n "$engine_pkg" ]; then
+  if [ -f /opt/enginex-stems/official.py ]; then
+   /usr/bin/python3 /opt/enginex-stems/official.py --extract "$engine_pkg" --dest /opt/enginex-stems/engine-native/bin >/dev/null
+  else
+   [ -f "$engine_pkg" ] || { echo "Official Engine package not found: $engine_pkg" >&2; exit 1; }
+   [ "$(dd if="$engine_pkg" bs=1 count=4 2>/dev/null)" = AZSI ] || { echo "Invalid official Engine .sqsh.signed file: missing AZSI header" >&2; exit 1; }
+   sqsh_tmp=$(mktemp)
+   extract_tmp=$(mktemp -d)
+   trap 'rm -rf "$extract_tmp" "$sqsh_tmp"' EXIT
+   dd if="$engine_pkg" bs=1024 skip=1 of="$sqsh_tmp" status=none
+   command -v unsquashfs >/dev/null || { echo 'unsquashfs is required for --engine-stems-sqsh' >&2; exit 1; }
+   unsquashfs -quiet -d "$extract_tmp" "$sqsh_tmp"
+   found=$(find "$extract_tmp" -type f -name 'stems-processor*' -perm -111 | head -1)
+   [ -n "$found" ] || { echo 'The supplied .sqsh contains no executable stems-processor' >&2; exit 1; }
+   cp -a "$(dirname "$found")"/. /opt/enginex-stems/engine-native/bin/
+   rm -rf "$extract_tmp" "$sqsh_tmp"
+   trap - EXIT
+  fi
  elif [ -n "$engine_bin" ]; then
   if [ -d "$engine_bin" ]; then
    found="$engine_bin/stems-processor"
@@ -76,8 +82,9 @@ if [ "$mode" = engine ]; then
   [ -x "$found" ] || { echo "Official stems-processor binary not executable: $found" >&2; exit 1; }
   cp -a "$(dirname "$found")"/. /opt/enginex-stems/engine-native/bin/
  else
-  [ -x /opt/enginex-stems/engine-native/bin/stems-processor ] || { echo 'Engine mode requires --engine-stems-bin, --engine-stems-sqsh, or an existing /opt/enginex-stems/engine-native installation' >&2; exit 1; }
+  [ -x /opt/enginex-stems/engine-native/bin/stems-processor ] || { echo 'Engine mode requires --engine-stems-bin, --engine-stems-sqsh / --engine-stems-package, or an existing /opt/enginex-stems/engine-native installation' >&2; exit 1; }
  fi
+ chmod -R a+rX /opt/enginex-stems/engine-native
  apt-get install -y -qq python3-venv
  [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
  "$venv/bin/python3" -m pip install -q numpy
@@ -97,6 +104,7 @@ ExecStart=/opt/enginex-stems/enginex-stemsd -listen 127.0.0.1:6596 -token-file %
 Environment=ENGINEX_ENGINE_STEMS_BIN=/opt/enginex-stems/engine-native/bin/stems-processor
 Environment=ENGINEX_ENGINE_STEMS_THREADS=$cpu_threads
 TimeoutStartSec=5min
+TasksMax=128
 UNIT
  } > "$staging/50-engine.conf"
  install -m 644 "$staging/50-engine.conf" "$engine_dropin"
@@ -205,9 +213,8 @@ UNIT
   fi
  } > "$staging/50-demucs.conf"
  install -m 644 "$staging/50-demucs.conf" "$dropin"
-elif [ -e "$dropin" ] || [ -L "$dropin" ]; then
- rm -f "$engine_dropin"
- rm "$dropin"
+elif [ "$mode" != engine ]; then
+ rm -f "$dropin" "$engine_dropin"
  rmdir "$(dirname "$dropin")" 2>/dev/null || :
 fi
 
