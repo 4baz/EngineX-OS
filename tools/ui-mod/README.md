@@ -118,6 +118,7 @@ alive on 4-core decks are never switched off.
 | `deemixd` | service, after a reboot: the Deezer download queue does not start (console Deezer jobs and Deezer tracks through the gateway) |
 | `internal-heal` | at the next Engine start: `engine-ui-guard` no longer rebuilds the internal library's `m.db` without reserved page bytes. Engine 5.4.0 cannot attach other libraries to an `m.db` that reserves them (a `.recover`ed copy). The Engine hook ignores the name |
 | `drive-protect` | Engine's own copy of a loaded local track (`Profile → Safety → Drive Removal Protection`): enforces `/data` headroom and keeps playing cached tracks on `Eject anyway` or surprise drive pulls |
+| `lc6000-usb-hub` | #436: allows up to two Denon LC6000 controllers through a powered USB hub on `JP21` (SC LIVE 4), `JP21X`, `JP22`, `JC11` (PRIME 4) and `JC11S` (PRIME 4+) by rewriting hub-downstream ALSA sysfs `readlink` paths to the stock rear-port topology; off restores stock direct-port rejection |
 
 Needs: `gateway` needs `sso`; `phono-out` needs `dsp-guards`. Switching a feature off in the
 console switches off what needs it as well (the file names both, so the hook and the boot

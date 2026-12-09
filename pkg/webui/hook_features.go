@@ -48,6 +48,7 @@ var hookFeatures = []hookFeature{
 	{Name: "four-deck", Group: "engine", About: "#49: 4-deck layout on players, MASTER rule for shadow decks (Gen-1 5.3.0)"},
 	{Name: "instant-double", Group: "engine", About: "#336 S17: treat missing or zero remote TrackLength as unknown on multi-unit Instant Double so local/Link tracks do not false-trigger Streaming quality mismatch"},
 	{Name: "limiter-menu", Group: "engine", About: "shows the hidden stock Master Limiter menu"},
+	{Name: "lc6000-usb-hub", Group: "engine", About: "#436: allows up to two Denon LC6000 controllers through a powered USB hub on SC LIVE 4 / PRIME 4 / PRIME 4+ (JP21, JP21X, JP22, JC11, JC11S)"},
 	{Name: "filesystems", Group: "drives", About: "unknown file systems and HFS+ allowed, config disableHfsPlus=0"},
 	{Name: "readonly-sticks", Group: "drives", About: "write-protected sticks are not ejected or reported read-only"},
 	{Name: "mount-hook", Group: "drives", Reboot: true, Gen2: true, About: "edisksd preload: converts rekordbox exports and repairs Engine libraries on sticks"},

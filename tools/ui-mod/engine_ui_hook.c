@@ -243,6 +243,69 @@ int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
 }
 #endif
 
+/* Stock Engine derives USBPort from readlink(/sys/class/sound/cardN/device).
+ * Keep this adapter on the non-audio MIDI enumeration path and preserve errno. */
+#ifndef ENGINE_UI_HOOK_TEST
+#include "lc6000_usb_hub.h"
+static void *lc6000_readlink_cache;
+static __thread char lc6000_readlink_buf[LC6000_USB_PATH_MAX];
+static __thread char lc6000_board_buf[32];
+static __thread int lc6000_board_loaded;
+static const char *lc6000_board_code(void) {
+    const char *override = getenv("ENGINEX_TEST_PRODUCT_CODE");
+    if (override && *override) return override;
+    if (lc6000_board_loaded) return lc6000_board_buf;
+    lc6000_board_loaded = 1;
+    int fd = open("/sys/firmware/devicetree/base/inmusic,product-code", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return "";
+    ssize_t n = read(fd, lc6000_board_buf, sizeof lc6000_board_buf - 1u);
+    close(fd);
+    if (n <= 0) { lc6000_board_buf[0] = 0; return ""; }
+    lc6000_board_buf[n] = 0;
+    while (n > 0 && (lc6000_board_buf[n - 1] == '\n' || lc6000_board_buf[n - 1] == '\r'))
+        lc6000_board_buf[--n] = 0;
+    return lc6000_board_buf;
+}
+static int lc6000_sound_device_path(const char *path) {
+    if (!path || strncmp(path, "/sys/class/sound/card", 21)) return 0;
+    const char *p = path + 21;
+    if (!*p) return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    return !strcmp(p, "/device");
+}
+HF_INTERPOSE(HF_LC6000_USB_HUB)
+ssize_t readlink(const char *path, char *buf, size_t size) {
+    int saved = errno;
+    ssize_t (*real)(const char *, char *, size_t) =
+        (ssize_t (*)(const char *, char *, size_t))next_symbol(&lc6000_readlink_cache, "readlink");
+    if (!real) { errno = ENOSYS; return -1; }
+    errno = saved;
+    ssize_t n = real(path, buf, size);
+    if (n <= 0) return n;
+    if (!lc6000_sound_device_path(path) || !hf_on(HF_LC6000_USB_HUB)) {
+        errno = saved;
+        return n;
+    }
+    const char *test_root = getenv("ENGINEX_TEST_SYSFS_ROOT");
+    const char *root = (test_root && *test_root) ? test_root : "/sys";
+    char rewritten[LC6000_USB_PATH_MAX];
+    size_t len = (size_t)n < sizeof rewritten - 1u ? (size_t)n : sizeof rewritten - 1u;
+    memcpy(rewritten, buf, len);
+    rewritten[len] = 0;
+    if (lc6000_rewrite_link(lc6000_board_code(), root, rewritten, lc6000_readlink_buf, sizeof lc6000_readlink_buf)) {
+        size_t out_len = strlen(lc6000_readlink_buf);
+        if (out_len < size) {
+            memcpy(buf, lc6000_readlink_buf, out_len);
+            if ((size_t)n > out_len) memset(buf + out_len, 0, (size_t)n - out_len);
+            errno = saved;
+            return (ssize_t)out_len;
+        }
+    }
+    errno = saved;
+    return n;
+}
+#endif
+
 static uint32_t be32(const uchar *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static uint16_t be16(const uchar *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static void put32(uchar *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
