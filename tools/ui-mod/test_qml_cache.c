@@ -33,8 +33,48 @@ int main(void) {
     stock_fallback = 0;
     hook_test_engine = 0;
     assert(!setenv(key, stock, 1) && !strcmp(getenv(key), stock));
+    /* Verify MESA_SHADER_CACHE_DIR redirection honors XDG_CACHE_HOME and safe-mode isolation. */
+    {
+        const char *mkey = "MESA_SHADER_CACHE_DIR";
+        const char *mstock = "/data/AppDataUser/AIR Music Technology/Engine/.cache/mesa";
+        char xdg_tmp[] = "/tmp/enginex-xdg-test-XXXXXX";
+        assert(mkdtemp(xdg_tmp) != NULL);
+        char want_mesa[256];
+        snprintf(want_mesa, sizeof want_mesa, "%s/mesa", xdg_tmp);
+        char xdg_slash[256];
+        snprintf(xdg_slash, sizeof xdg_slash, "%s///", xdg_tmp);
+
+        unsetenv(mkey);
+        hook_test_engine = 0;
+        assert(!setenv("XDG_CACHE_HOME", xdg_tmp, 1));
+        assert(!setenv(mkey, mstock, 1) && !strcmp(getenv(mkey), mstock));
+
+        hook_test_engine = 1;
+        assert(!setenv(mkey, mstock, 1) && !strcmp(getenv(mkey), want_mesa));
+        struct stat mst;
+        assert(stat(want_mesa, &mst) == 0 && S_ISDIR(mst.st_mode));
+        assert(!setenv(mkey, "other-mesa", 0) && !strcmp(getenv(mkey), want_mesa));
+
+        /* Trailing slashes in XDG_CACHE_HOME normalize cleanly. */
+        assert(!setenv("XDG_CACHE_HOME", xdg_slash, 1));
+        assert(!setenv(mkey, mstock, 1) && !strcmp(getenv(mkey), want_mesa));
+
+        /* Unset XDG_CACHE_HOME falls back to /data/enginex/cache/engine/mesa. */
+        unsetenv("XDG_CACHE_HOME");
+        assert(!setenv(mkey, mstock, 1) && !strcmp(getenv(mkey), "/data/enginex/cache/engine/mesa"));
+
+        /* Safe-mode restores stock MESA_SHADER_CACHE_DIR. */
+        assert(!setenv("XDG_CACHE_HOME", xdg_tmp, 1));
+        stock_fallback = 1;
+        assert(!setenv(mkey, mstock, 1) && !strcmp(getenv(mkey), mstock));
+        stock_fallback = 0;
+        hook_test_engine = 0;
+        unsetenv("XDG_CACHE_HOME");
+        unsetenv(mkey);
+        assert(rmdir(want_mesa) == 0 && rmdir(xdg_tmp) == 0);
+    }
     access_cache = saved_access;
-    puts("QML cache: EngineX isolated; stock fallback, other processes and overwrite contract preserved: PASS");
+    puts("QML+Mesa cache: EngineX isolated; stock fallback, other processes and overwrite contract preserved: PASS");
 
     /* Verify single-read .pack.bin mmap loader: valid load + O(1) dir/file hit,
      * corrupt data-prefix rejection, and stale pack_id rejection (fallback to loose files). */

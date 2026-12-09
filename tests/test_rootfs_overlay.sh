@@ -958,6 +958,19 @@ unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
         fail 'healthy power cut wiped sealed warm qml-cache'
     [[ ! -e $warm_root/ui/qml-cache/trunc.qmlc && ! -e $warm_root/ui/qml-cache/post.qmlc && ! -e $warm_root/ui/qml-cache/scratch.qmlc.tmp ]] ||
         fail 'healthy power cut kept truncated, post-seal or temp qml-cache files'
+    # Clean stop after ui-ready refreshes .warm so post-boot/lazy .qmlc files survive future power cuts.
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/lazy.qmlc"
+    touch -d '2026-01-03 00:00:00Z' "$warm_root/ui/qml-cache/lazy.qmlc"
+    printf 'ui-ready\n' > "$warm_root/ui/boot-stage"
+    touch "$warm_root/pre-mark"
+    SERVICE_RESULT=success sh "$GUARD" stop
+    # Simulate subsequent healthy power cut: lazy.qmlc must now survive while a newer unsealed file is purged.
+    printf '' > "$warm_root/ui/running-sentinel"
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/unsealed.qmlc"
+    touch -d '2099-01-01 00:00:00Z' "$warm_root/ui/qml-cache/unsealed.qmlc"
+    sh "$GUARD" pre
+    [[ -f $warm_root/ui/qml-cache/lazy.qmlc && ! -e $warm_root/ui/qml-cache/unsealed.qmlc ]] ||
+        fail 'clean-stop warm refresh did not preserve sealed lazy.qmlc or purge post-seal file'
     # Pack change must still invalidate sealed warm cache.
     printf 'pack-b\n' > "$warm_root/ui/.pack-id"
     sh "$GUARD" pre
@@ -1123,8 +1136,19 @@ role_case() { # <four_deck_role or ""> <resolved role> <group in the name bindin
     : > "$GUARD_LOG"
 }
 : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+stock_mt=$(stat -c %Y "$assign/JP07/JP07_Controller_Assignments.qml")
 role_case 13 13 '"Left"' stock
+mt_13_a=$(stat -c %Y "$j")
+# Simulated reboot (fresh tmpfs patched dir + distinct wall clock): same role must keep identical mtime for Qt .qmlc cache hit.
+rm -rf "$TMP/assign-patched" "$GUARD_LOG.bound"; sleep 1
+role_case 13 13 '"Left"' stock
+mt_13_b=$(stat -c %Y "$j")
+[[ $mt_13_a == "$mt_13_b" ]] || fail "4-deck assignment mtime drifted across reboot ($mt_13_a vs $mt_13_b)"
+[[ $mt_13_a != "$stock_mt" ]] || fail "4-deck assignment mtime must differ from stock file ($stock_mt)"
 role_case 24 24 '"Right"' stock
+mt_24=$(stat -c %Y "$j")
+[[ $mt_24 != "$mt_13_a" ]] || fail "4-deck role switch (13->24) must change assignment mtime ($mt_13_a)"
+[[ $mt_24 != "$stock_mt" ]] || fail "4-deck role 24 mtime must differ from stock file ($stock_mt)" 
 role_case 12 12 'Planck.getProperty' own
 role_case 34 34 'Planck.getProperty' own
 role_case 1 1 '"Left"' none

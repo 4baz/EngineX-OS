@@ -1072,6 +1072,24 @@ AWK
                 [ ! -f "$p" ] || ! mountpoint -q "$f" || umount "$f" || continue
                 awk -v role="$role" -f "$patched/role.awk" "$f" > "$p"
                 if grep -q 'EngineX #49: 4-deck role' "$p"; then
+                    # Pin mtime deterministically from stock source mtime + role so Qt 6.7.2
+                    # hits its .qmlc disk cache across reboots while still recompiling if
+                    # role, 4-deck toggle, or stock assignment file changes.
+                    case $role in
+                        12) role_off=60 ;;
+                        13) role_off=120 ;;
+                        24) role_off=180 ;;
+                        34) role_off=240 ;;
+                        1)  role_off=300 ;;
+                        2)  role_off=360 ;;
+                        3)  role_off=420 ;;
+                        4)  role_off=480 ;;
+                        *)  role_off=540 ;;
+                    esac
+                    src_mt=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 1700000000)
+                    case $src_mt in ""|*[!0-9]*) src_mt=1700000000 ;; esac
+                    assign_ts=$((src_mt > role_off ? src_mt - role_off : 1700000000 - role_off))
+                    touch -d "@$assign_ts" "$p" 2>/dev/null || touch -r "$f" "$p" 2>/dev/null || :
                     if mount --bind "$p" "$f"; then _bound=1; fi
                 else
                     rm -f "$p"
@@ -1130,6 +1148,24 @@ stop)
         # stop result is recorded. The stock Engine has already written the
         # quit reason, so use that existing handoff instead of a timer.
         if [ "${SERVICE_RESULT:-success}" = success ] || [ -n "$intentional_stop" ]; then
+            # Refresh .warm on clean shutdown after a healthy UI-ready session so lazy
+            # or post-boot .qmlc units compiled during the session survive future power cuts.
+            if [ -d "$UI/qml-cache" ] && [ -f "$UI/qml-cache/.warm" ]; then
+                stop_stage= stop_pack_id= stop_warm_id=
+                read_state_var boot-stage stop_stage
+                read_state_var .pack-id stop_pack_id
+                [ -n "$stop_pack_id" ] || stop_pack_id=1
+                IFS= read -r stop_warm_id 2>/dev/null < "$UI/qml-cache/.warm" || stop_warm_id=
+                if [ "$stop_stage" = ui-ready ] && [ "$stop_warm_id" = "$stop_pack_id" ]; then
+                    has_newer_qmlc=$(find "$UI/qml-cache" -maxdepth 1 -type f -name "*.qmlc" -size +127c -newer "$UI/qml-cache/.warm" 2>/dev/null | head -n 1)
+                    has_tmp_cache=$(find "$UI/qml-cache" -maxdepth 1 -type f ! -name ".warm" ! -name "*.qmlc" 2>/dev/null | head -n 1)
+                    if [ -n "$has_newer_qmlc" ] && [ -z "$has_tmp_cache" ]; then
+                        sync "$UI/qml-cache" 2>/dev/null || sync 2>/dev/null || :
+                        (umask 022 && printf "%s\n" "$stop_pack_id" > "$UI/qml-cache/.warm.$$" && mv -f "$UI/qml-cache/.warm.$$" "$UI/qml-cache/.warm") 2>/dev/null ||
+                            rm -f "$UI/qml-cache/.warm.$$" 2>/dev/null || :
+                    fi
+                fi
+            fi
             clear_marker boot-count boot-token boot-ready boot-progress last-crash boot-failures boot-window
         else
             mkdir -p "$UI" 2>/dev/null || :

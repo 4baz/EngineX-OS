@@ -285,10 +285,37 @@ int setenv(const char *name, const char *value, int overwrite) {
     static void *cache;
     int (*real)(const char *, const char *, int) = next_symbol(&cache, "setenv");
     if (!real) { errno = ENOSYS; return -1; }
-    // Engine overwrites QML_DISK_CACHE_PATH at startup. Keep its compiled
-    // EngineX resources out of the cache a stock reflash will read.
-    if (name && !strcmp(name, "QML_DISK_CACHE_PATH") && is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK))
-        value = UI_ROOT "/qml-cache";
+    // Engine overwrites QML_DISK_CACHE_PATH and MESA_SHADER_CACHE_DIR at startup
+    // into /data/AppDataUser/.../.cache/{qml,mesa}. Keep EngineX bytecode and Mesa
+    // shader caches in EngineX-managed cache directories so XDG_CACHE_HOME is honored,
+    // size caps/purges apply cleanly, and stock caches remain isolated.
+    char mesa_buf[PATH_MAX];
+    if (name && (!strcmp(name, "QML_DISK_CACHE_PATH") || !strcmp(name, "MESA_SHADER_CACHE_DIR")) &&
+        is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK)) {
+        if (!strcmp(name, "QML_DISK_CACHE_PATH")) {
+            value = UI_ROOT "/qml-cache";
+        } else {
+            const char *xdg = getenv("XDG_CACHE_HOME");
+            if (xdg && xdg[0] == '/') {
+                size_t len = strlen(xdg);
+                while (len > 1 && xdg[len - 1] == '/') len--;
+                if (len >= 5 && memcmp(xdg + len - 5, "/mesa", 5) == 0 && len < sizeof mesa_buf) {
+                    memcpy(mesa_buf, xdg, len);
+                    mesa_buf[len] = '\0';
+                    value = mesa_buf;
+                } else if (len + 6 <= sizeof mesa_buf) {
+                    memcpy(mesa_buf, xdg, len);
+                    memcpy(mesa_buf + len, "/mesa", 6);
+                    value = mesa_buf;
+                } else {
+                    value = "/data/enginex/cache/engine/mesa";
+                }
+            } else {
+                value = "/data/enginex/cache/engine/mesa";
+            }
+            if (value && value[0] == '/') (void)mkdir(value, 0700);
+        }
+    }
     return real(name, value, overwrite);
 }
 

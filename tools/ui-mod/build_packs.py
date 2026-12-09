@@ -16,7 +16,7 @@ BOOT_READY = r'''
                         property bool sent: false
                         property var request: null
                         property double requestAt: 0
-                        interval: 1000; repeat: true
+                        interval: 1000; repeat: true; triggeredOnStart: true
                         running: !scBootSplash.active && planckQuickView.isMainScreen && !sent
                         onTriggered: {
                             if (request) {
@@ -5479,12 +5479,13 @@ SERVICES_MAIN = """
 	// Keep inactive dictionaries as scalar JSON strings. Only the selected language
 	// becomes a JS object/GC root; retain all spellings for live language switching.
 	readonly property var scDicts: (@DICTS@)
-	readonly property var scDict: JSON.parse(scDicts[scLang] || scDicts.en)
+	readonly property var scDict: (scLang === "en" && "@LANG@" === "en") ? ({}) : JSON.parse(scDicts[scLang] || scDicts.en)
 	function scT(s) { return scDict[s] || s }
 	// Translated literals reach this through Math.scI18n: ids here are not visible from every file.
 	QtObject {
 		id: scI18n
-		function t(s) { return root.scT(s) }
+		readonly property bool passthrough: root.scLang === "@LANG@"
+		function t(s) { return passthrough ? s : root.scT(s) }
 	}
 	// Evaluated while this file's bindings are enabled, before any Loader below creates its content.
 	readonly property bool scI18nShared: { Math.scI18n = scI18n; return true }
@@ -8564,9 +8565,13 @@ LOGIN_POPUP_OPEN_530 = """
 					}
 				}
 			}
-			contentItem:"""
+			contentItem: Loader {
+				width: scLoginPopup.availableWidth
+				height: scLoginPopup.availableHeight
+				active: scLoginPopup.visible
+				sourceComponent: Component {"""
 
-LOGIN_POPUP_CLOSE_530 = "\n\t\t}"
+LOGIN_POPUP_CLOSE_530 = "\n\t\t\t\t}\n\t\t\t}\n\t\t}"
 
 LOGIN_DIALOG = """
 		Rectangle {
@@ -10860,9 +10865,9 @@ SHADOW_LAYER = r"""
             }
             refreshGeometry()
         }
-        onActiveChanged: refreshGeometry()
-        onParentChanged: if (geometryWatches) watchGeometry()
-        Component.onCompleted: { scReady = true; watchGeometry(); paletteUpdate.restart() }
+        onActiveChanged: { if (active) { watchGeometry(); if (graphical && typeof paletteUpdate !== "undefined") paletteUpdate.restart() } else { unwatchGeometry(); inheritedVisible = false } }
+        onParentChanged: if (active && geometryWatches) watchGeometry()
+        Component.onCompleted: { scReady = true; if (active) { watchGeometry(); if (graphical && typeof paletteUpdate !== "undefined") paletteUpdate.restart() } }
         Component.onDestruction: unwatchGeometry()
         transform: Matrix4x4 { matrix: scDisplay.basis }
         z: {
@@ -11904,6 +11909,19 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
         h_start = raw_layer.index("        Loader {\n            id: scHeaderLoader\n            active: scDisplay.live && !scDisplay.graphical\n")
         h_end = raw_layer.index("@BUSY@")
         raw_layer = raw_layer[:h_start] + raw_layer[h_end:]
+    else:
+        # track/performance headers never render waveforms or overviews: drop scMoving,
+        # the graphical Loader, waveform scroll math, and palette handlers to shrink
+        # bytecode across all 6 DeckTrackData/DeckPerformanceData QML files.
+        g_start = raw_layer.index("        Item {\n            id: scMoving\n")
+        g_end = raw_layer.index("        Loader {\n            id: scHeaderLoader\n")
+        raw_layer = raw_layer[:g_start] + raw_layer[g_end:]
+        rp_start = raw_layer.index("            if (!wave) return\n")
+        rp_end = raw_layer.index("        // Forget the running line")
+        raw_layer = raw_layer[:rp_start] + "        }\n" + raw_layer[rp_end:]
+        pal_start = raw_layer.index("        readonly property bool rgb:")
+        pal_end = raw_layer.index("        width: owner.width\n")
+        raw_layer = raw_layer[:pal_start] + raw_layer[pal_end:]
     layer = raw_layer.replace("@BUSY@", busy).replace("@KIND@", kind).replace("@OWNER@", owner_id).replace("@PALETTE@", "\n        ".join(palette)).replace("@ICONS@", icons).replace("@RGB_SCALE@", str(OVERVIEW_Y_SCALE_RGB)).replace("@BANDS_SCALE@", str(OVERVIEW_Y_SCALE_BANDS))
     if kind == "waveform":
         layer += PAIRED_EMPTY_LABEL
@@ -12482,13 +12500,9 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         }
     }
 
-    // Floating return button when browsing stock Engine TIDAL Offline Library.
-    Rectangle {
-        id: scOfflineReturnButton
-        objectName: "EngineX_OfflineReturnButton"
-        visible: browseView.scOfflineInCategory && browseView.scOfflineStockTidal &&
-            !(typeof root !== "undefined" && root && root.scOff && root.scOff("gateway"))
-        enabled: visible
+    // Floating return button when browsing stock Engine TIDAL Offline Library (lazy-loaded).
+    Loader {
+        id: scOfflineReturnButtonLoader
         z: 25
         anchors {
             top: parent.top
@@ -12496,36 +12510,56 @@ OFFLINE_LIBRARY_OVERLAY = r"""
             topMargin: 10
             rightMargin: 14
         }
-        height: 40
-        width: scOfflineReturnLabel.implicitWidth + 28
-        radius: 10
-        color: scOfflineReturnArea.pressed ? Style.focus02Color : Style.surface02Color
-        border.color: Style.focus02Color
-        border.width: 1
+        active: browseView.scOfflineInCategory && browseView.scOfflineStockTidal &&
+            !(typeof root !== "undefined" && root && root.scOff && root.scOff("gateway"))
+        visible: active
+        width: item ? item.width : 0
+        height: item ? item.height : 0
+        sourceComponent: Component {
+            Rectangle {
+                id: scOfflineReturnButton
+                objectName: "EngineX_OfflineReturnButton"
+                visible: browseView.scOfflineInCategory && browseView.scOfflineStockTidal &&
+                    !(typeof root !== "undefined" && root && root.scOff && root.scOff("gateway"))
+                enabled: visible
+                height: 40
+                width: scOfflineReturnLabel.implicitWidth + 28
+                radius: 10
+                color: scOfflineReturnArea.pressed ? Style.focus02Color : Style.surface02Color
+                border.color: Style.focus02Color
+                border.width: 1
 
-        Text {
-            id: scOfflineReturnLabel
-            anchors.centerIn: parent
-            text: (typeof root !== "undefined" && root && root.scT)
-                ? root.scT("Back to EngineX Offline")
-                : "Back to EngineX Offline"
-            color: Style.font02Color
-            font: Style.fontH3
-        }
+                Text {
+                    id: scOfflineReturnLabel
+                    anchors.centerIn: parent
+                    text: (typeof root !== "undefined" && root && root.scT)
+                        ? root.scT("Back to EngineX Offline")
+                        : "Back to EngineX Offline"
+                    color: Style.font02Color
+                    font: Style.fontH3
+                }
 
-        MouseArea {
-            id: scOfflineReturnArea
-            anchors.fill: parent
-            onClicked: browseView.scOfflineStockTidal = false
+                MouseArea {
+                    id: scOfflineReturnArea
+                    anchors.fill: parent
+                    onClicked: browseView.scOfflineStockTidal = false
+                }
+            }
         }
     }
 
-    // EngineX Multi-Service Offline Library Browser overlay.
+    // EngineX Multi-Service Offline Library Browser overlay (lazy-loaded on category open).
+    Loader {
+        id: scOfflineOverlayLoader
+        anchors.fill: parent
+        z: 20
+        active: browseView.scOfflineActive
+        visible: active
+        sourceComponent: Component {
     Rectangle {
         id: scOfflineOverlay
         objectName: "EngineX_OfflineLibraryOverlay"
         anchors.fill: parent
-        z: 20
         color: Style.surface01Color
         visible: browseView.scOfflineActive
         enabled: visible
@@ -13127,6 +13161,8 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                     }
                 }
             }
+        }
+    }
         }
     }
 """
