@@ -1167,8 +1167,10 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 				scTidalLogoutPending = true
 				Planck.librarianController.streamingInterfaceController.logoutOfProvider(tp)
 			}
-			Planck.librarianController.streamingPlaylistsController.invalidateUI()
+			const si = Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController
+			const wasTidal = !!(si && String(si.selectedProviderName || "").toLowerCase() === "tidal")
 			scSelectPending = !scTidalLoginPending && !scSelectTidal()
+			if (wasTidal && Planck.librarianController.streamingPlaylistsController) Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
 			scEnterTimer.start()
 		})
@@ -4972,6 +4974,26 @@ SERVICES_MAIN = """
 		interval: 250; running: root.scUiLoaded && !root.scBpmDecimalsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncBpmDecimals()
 	}
+	property bool scSyncGuardPctSynced: false
+	readonly property var scSyncGuardPctPropRef: Planck.createProperty("EngineXSyncGuardPct", 0.0, 0)
+	readonly property var scSyncGuardPctProp: scSyncGuardPctPropRef && Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")
+	function scSyncGuardPctCode(pct) {
+		if (pct === 20) return 1.0
+		if (pct === 15) return 0.75
+		if (pct === 10) return 0.5
+		return 0.25
+	}
+	function scSyncGuardPctUpdate() {
+		const p = scSyncGuardPctProp && scSyncGuardPctProp.translator ? scSyncGuardPctProp : Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")
+		if (!p || !p.translator || !scUiLoaded) { scSyncGuardPctSynced = false; return }
+		p.translator.value = scSyncGuardPctCode(scSyncGuardPct)
+		scSyncGuardPctSynced = true
+	}
+	onScSyncGuardPctChanged: scSyncGuardPctUpdate()
+	Timer {
+		interval: 250; running: root.scUiLoaded && !root.scSyncGuardPctSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncGuardPctUpdate()
+	}
 	// #325: the controller engine reads Pad LED Brightness from /GUI/Scripted/EngineXPadBrightness (its 500 ms
 	// timer), so the pads follow the picker within a fraction of a second, not after its 10 s HTTP poll. The level
 	// is published 200 ms after the last change (restarted by each pick): the hook's 80 ms settings poll must hold
@@ -7679,8 +7701,8 @@ SERVICES_MAIN = """
 @TIDAL_PAIRING@
 			if (scSelectPending) scSelectPending = !scSelectTidal()
 			const row = scFindMyPlaylists(uiContainer)
-			if (row) row.push()
-			if (row || --scEnterTries <= 0) stop()
+			if (row && row.enabled !== false) row.push()
+			if ((row && row.enabled !== false) || --scEnterTries <= 0) stop()
 		}
 	}
 	Timer {
@@ -9209,13 +9231,13 @@ QUALITY_ENTRY = """
 		},
 """
 
-def switch_entry(text, flag, key, extra=""):
+def switch_entry(text, flag, key, extra="", call="scCall"):
     """An On/Off setting as Engine's own switch row (Entries/Base/SwitchEntry.qml), the
     control stock uses for its two-state preferences. A tap sends the opposite of the
     state stream-sync last reported. Both bases expose checkedExternally."""
     return (f'\n\t\tEntryBase.SwitchEntry {{\n\t\t\ttext: "{text}"\n{extra}'
             f'\t\t\tcheckedExternally: !!root.{flag}\n'
-            f'\t\t\tonClicked: root.scCall("{key}=" + (root.{flag} ? 0 : 1))\n\t\t}},\n')
+            f'\t\t\tonClicked: root.{call}("{key}=" + (root.{flag} ? 0 : 1))\n\t\t}},\n')
 
 
 # SC LIVE 4 on WLAN: how long a StageLinQ app may stay silent before Engine drops it
@@ -9479,7 +9501,7 @@ BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJ
 			},
 """
     + mixstream_fx_entries()
-    + switch_entry("Hide Roll Triplets (1/4T, 1/2T)", "scRollHideTriplets", "rollHideTriplets")
+    + switch_entry("Hide Roll Triplets (1/4T, 1/2T)", "scRollHideTriplets", "rollHideTriplets", call="scRestartCall")
     + """
 		@HEADLINE@ {
 			leftPadding: 24; rightPadding: 24
@@ -12232,6 +12254,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         if (px && px.readyState > 0 && px.readyState < 4) {
             try { px.abort() } catch (e) {}
         }
+        if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
         scOfflineLoading = false
     }
 
@@ -12331,6 +12354,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
     function scOfflineFetchTracks(serviceId, playlistId) {
         if (!scOfflineActive) return
         if (!serviceId) {
+            if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
             scOfflineTracks = []
             scOfflineLoading = false
             return
@@ -12342,6 +12366,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         }
         scOfflineLoading = true
         scOfflineError = ""
+        if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.restart()
         let url = "http://127.0.0.1:8080/v1/enginex/offline/tracks?service=" + encodeURIComponent(serviceId)
         if (playlistId) url += "&playlist=" + encodeURIComponent(playlistId)
         const x = new XMLHttpRequest()
@@ -12350,6 +12375,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         x.onreadystatechange = function() {
             if (x.readyState !== 4 || !scOfflineActive || scOfflineTracksXhr !== x) return
             scOfflineTracksXhr = null
+            if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
             scOfflineLoading = false
             if (x.status !== 200) {
                 scOfflineTracks = []
@@ -12375,6 +12401,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         scOfflineError = ""
         scOfflineConfirmRemoveKey = ""
         scOfflineConfirmClearAll = false
+        if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.restart()
         const x = new XMLHttpRequest()
         scOfflineOverviewXhr = x
         x.open("GET", "http://127.0.0.1:8080/v1/enginex/offline")
@@ -12382,6 +12409,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
             if (x.readyState !== 4 || !scOfflineActive || scOfflineOverviewXhr !== x) return
             scOfflineOverviewXhr = null
             if (x.status !== 200) {
+                if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
                 scOfflineLoading = false
                 scOfflineServices = []
                 scOfflineTracks = []
@@ -12413,6 +12441,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                 }
                 scOfflineFetchTracks(scOfflineSelectedService, scOfflineSelectedPlaylist)
             } catch (e) {
+                if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
                 scOfflineLoading = false
                 scOfflineError = (typeof root !== "undefined" && root && root.scT)
                     ? root.scT("Offline cache unavailable")
@@ -12481,6 +12510,19 @@ OFFLINE_LIBRARY_OVERLAY = r"""
 
     Component.onCompleted: {
         if (scOfflineActive) scOfflineRefresh()
+    }
+
+    Timer {
+        id: scOfflineLoadTimer
+        interval: 15000
+        repeat: false
+        onTriggered: {
+            if (!browseView.scOfflineLoading) return
+            browseView.scOfflineAbortAll()
+            browseView.scOfflineError = (typeof root !== "undefined" && root && root.scT)
+                ? root.scT("Offline cache unavailable")
+                : "Offline cache unavailable"
+        }
     }
 
     Timer {
@@ -14157,6 +14199,18 @@ def edits(dev: bool):
         "    }\n",
     )]
     out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
+        "            singleTarget: PropertyTarget {\n"
+        "                path: `${deckConfig.activeDeckPath}${actionOutput.propertyName}`\n"
+        "            }\n",
+        "            singleAction: function () {\n"
+        "                const name = actionOutput.propertyName\n"
+        "                if (name === \"Sync\" && globalConfig.scSyncGuardBlocks && globalConfig.scSyncGuardBlocks(deckConfig.activeDeckPath))\n"
+        "                    return\n"
+        "                const p = Planck.getProperty(`${deckConfig.activeDeckPath}${name}`)\n"
+        "                if (p && p.translator && p.translator.editable !== false) p.translator.state = true\n"
+        "            }\n",
+    ))
+    out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
         "                    case Action.InstantDouble:\n                        return deckAction.instantDouble\n",
         f"                    case Action.InstantDouble:\n                        return {id_action(1)}\n",
     ))
@@ -14850,6 +14904,7 @@ def edits(dev: bool):
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
+        '    property int scSyncGuardPct: 0\n'
         '    property var scMixstreamFx: ["Echo", "Flanger", "Delay", "Phaser"]\n'
         '    readonly property var scMixstreamFxAll: ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin", "Brake", "Crush"]\n'
         '    property var pMixstreamFxSlots: !scBeatJumpHardware ? [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxSlot" + i)) : []\n'
@@ -14922,6 +14977,7 @@ def edits(dev: bool):
         '    property var pReverseJogReady: Planck.getProperty("/GUI/Scripted/EngineXJogInvertReady")\n'
         '    property var pPerfLibVisible: Planck.getProperty("/GUI/Scripted/EngineXPerfLibVisible")\n'
         '    property var pBpmDecimals: Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
+        '    property var pSyncGuardPct: Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
         '    readonly property bool scPerformanceLibraryVisible: !!(pPerfLibVisible && pPerfLibVisible.translator && pPerfLibVisible.translator.state)\n'
         '    property bool scReverseJogLeftEffective: false\n'
         '    property bool scReverseJogRightEffective: false\n'
@@ -14933,6 +14989,62 @@ def edits(dev: bool):
         '            scGlobalConfig.pBpmDecimals = Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
         '        const t = scGlobalConfig.pBpmDecimals && scGlobalConfig.pBpmDecimals.translator\n'
         '        return (t && t.value > 0) ? (t.value >= 0.75 ? 2 : 1) : scGlobalConfig.scBpmDecimals\n'
+        '    }\n'
+        '    function scGetSyncGuardPct() {\n'
+        '        if (!scGlobalConfig.pSyncGuardPct || !scGlobalConfig.pSyncGuardPct.translator)\n'
+        '            scGlobalConfig.pSyncGuardPct = Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
+        '        const t = scGlobalConfig.pSyncGuardPct && scGlobalConfig.pSyncGuardPct.translator\n'
+        '        if (t && t.value > 0) {\n'
+        '            if (t.value >= 0.875) return 20\n'
+        '            if (t.value >= 0.625) return 15\n'
+        '            if (t.value >= 0.375) return 10\n'
+        '            return 0\n'
+        '        }\n'
+        '        return scGlobalConfig.scSyncGuardPct\n'
+        '    }\n'
+        '    function scSyncGuardBlocks(deckPath) {\n'
+        '        const pct = scGlobalConfig.scGetSyncGuardPct()\n'
+        '        if (!(pct > 0)) return false\n'
+        '        const tr = function (path) {\n'
+        '            const p = Planck.getProperty(path)\n'
+        '            return p && p.translator ? p.translator : null\n'
+        '        }\n'
+        '        const pLoaded = tr(deckPath + "Track/SongLoaded")\n'
+        '        if (!pLoaded || !pLoaded.state) return false\n'
+        '        const pMaster = tr(deckPath + "DeckIsMaster")\n'
+        '        if (pMaster && pMaster.state) return false\n'
+        '        const readBpm = function (dp) {\n'
+        '            const a = tr(dp + "CurrentBPM"), b = tr(dp + "Track/CurrentBPM"), c = tr(dp + "OriginalBPM")\n'
+        '            return (a && a.unnormalized > 0) ? a.unnormalized : ((b && b.unnormalized > 0) ? b.unnormalized : (c && c.unnormalized > 0 ? c.unnormalized : 0))\n'
+        '        }\n'
+        '        const deckBpm = readBpm(deckPath)\n'
+        '        if (!(deckBpm > 0)) return false\n'
+        '        const pMasterTempo = tr("/Engine/Master/MasterTempo")\n'
+        '        let masterBpm = pMasterTempo ? pMasterTempo.unnormalized : 0\n'
+        '        if (!(masterBpm > 0)) {\n'
+        '            const pLinkOn = tr("/Engine/Sync/Network/EnableAbletonLink")\n'
+        '            if (pLinkOn && pLinkOn.state) {\n'
+        '                const pLinkTempo = tr("/Engine/Sync/Network/AbletonLink/Tempo")\n'
+        '                masterBpm = pLinkTempo ? pLinkTempo.unnormalized : 0\n'
+        '            }\n'
+        '        }\n'
+        '        if (!(masterBpm > 0)) {\n'
+        '            for (let d = 1; d <= 4; d++) {\n'
+        '                const dp = "/Engine/Deck" + d + "/"\n'
+        '                if (dp === deckPath) continue\n'
+        '                const pm = tr(dp + "DeckIsMaster")\n'
+        '                if (pm && pm.state) { masterBpm = readBpm(dp); if (masterBpm > 0) break }\n'
+        '            }\n'
+        '        }\n'
+        '        if (!(masterBpm > 0)) return false\n'
+        '        const mults = [1.0, 0.5, 2.0, 0.25, 4.0]\n'
+        '        let minDiff = 1e9\n'
+        '        for (let i = 0; i < mults.length; i++) {\n'
+        '            const ref = deckBpm * mults[i]\n'
+        '            const d = Math.abs(masterBpm - ref) / ref * 100\n'
+        '            if (d < minDiff) minDiff = d\n'
+        '        }\n'
+        '        return minDiff > (pct + 1e-6)\n'
         '    }\n'
         '    function scSyncPadBrightnessFromState() {\n'
         '        if (!scGlobalConfig.pPadBrightness || !scGlobalConfig.pPadBrightness.translator)\n'
@@ -14994,6 +15106,10 @@ def edits(dev: bool):
         '                        if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
         '                        if (j.bpmDecimals !== undefined)\n'
         '                            scGlobalConfig.scBpmDecimals = parseInt(j.bpmDecimals) === 1 ? 1 : 2\n'
+        '                        if (j.syncGuardPct !== undefined) {\n'
+        '                            const sg = parseInt(j.syncGuardPct)\n'
+        '                            if (!isNaN(sg) && [0, 10, 15, 20].indexOf(sg) >= 0) scGlobalConfig.scSyncGuardPct = sg\n'
+        '                        }\n'
         '                        if (Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4)\n'
         '                            scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
         '                        if (Array.isArray(j.padModeSlots) && j.padModeSlots.length === 4) {\n'
@@ -17221,7 +17337,59 @@ def edits(dev: bool):
             '        ? (pActiveDeckLayer.translator.index === 1 ? "B" : "A")\n'
             '        : "A"\n'
             '    readonly property int activeLayerIndex: activeDeckLayer === "A" ? 1 : 2\n'
-            '    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/Color".arg(root.scFourDeckRole !== "" ? activeDeck : activeLayerIndex))\n',
+            '    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/Color".arg(root.scFourDeckRole !== "" ? activeDeck : activeLayerIndex))\n'
+            '    function scSyncGuardBlocks(deckPath) {\n'
+            '        const gp = Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
+            '        const gv = gp && gp.translator ? gp.translator.value : 0\n'
+            '        const pct = gv > 0 ? (gv >= 0.875 ? 20 : (gv >= 0.625 ? 15 : (gv >= 0.375 ? 10 : 0))) : (typeof scSyncGuardPct === "number" ? scSyncGuardPct : 0)\n'
+            '        if (!(pct > 0)) return false\n'
+            '        const tr = function (path) { const p = Planck.getProperty(path); return p && p.translator ? p.translator : null }\n'
+            '        const pLoaded = tr(deckPath + "Track/SongLoaded")\n'
+            '        if (!pLoaded || !pLoaded.state) return false\n'
+            '        const pMaster = tr(deckPath + "DeckIsMaster")\n'
+            '        if (pMaster && pMaster.state) return false\n'
+            '        const readBpm = function (dp) { const a = tr(dp + "CurrentBPM"), b = tr(dp + "Track/CurrentBPM"), c = tr(dp + "OriginalBPM"); return (a && a.unnormalized > 0) ? a.unnormalized : ((b && b.unnormalized > 0) ? b.unnormalized : (c && c.unnormalized > 0 ? c.unnormalized : 0)) }\n'
+            '        const deckBpm = readBpm(deckPath)\n'
+            '        if (!(deckBpm > 0)) return false\n'
+            '        const pMasterTempo = tr("/Engine/Master/MasterTempo")\n'
+            '        let masterBpm = pMasterTempo ? pMasterTempo.unnormalized : 0\n'
+            '        if (!(masterBpm > 0)) {\n'
+            '            const pLinkOn = tr("/Engine/Sync/Network/EnableAbletonLink")\n'
+            '            if (pLinkOn && pLinkOn.state) {\n'
+            '                const pLinkTempo = tr("/Engine/Sync/Network/AbletonLink/Tempo")\n'
+            '                masterBpm = pLinkTempo ? pLinkTempo.unnormalized : 0\n'
+            '            }\n'
+            '        }\n'
+            '        if (!(masterBpm > 0)) {\n'
+            '            for (let d = 1; d <= 4; d++) {\n'
+            '                const dp = "/Engine/Deck" + d + "/"\n'
+            '                if (dp === deckPath) continue\n'
+            '                const pm = tr(dp + "DeckIsMaster")\n'
+            '                if (pm && pm.state) { masterBpm = readBpm(dp); if (masterBpm > 0) break }\n'
+            '            }\n'
+            '        }\n'
+            '        if (!(masterBpm > 0)) return false\n'
+            '        const mults = [1.0, 0.5, 2.0, 0.25, 4.0]\n'
+            '        let minDiff = 1e9\n'
+            '        for (let i = 0; i < mults.length; i++) { const ref = deckBpm * mults[i]; const d = Math.abs(masterBpm - ref) / ref * 100; if (d < minDiff) minDiff = d }\n'
+            '        return minDiff > (pct + 1e-6)\n'
+            '    }\n',
+        ),
+        (
+            '            var translator = Planck.getProperty("/Engine/Deck%1/Sync".arg(root.activeDeckLeft)).translator\n'
+            '            translator.state = true\n',
+            '            const path = "/Engine/Deck%1/".arg(root.activeDeckLeft)\n'
+            '            if (root.scSyncGuardBlocks && root.scSyncGuardBlocks(path)) return\n'
+            '            var translator = Planck.getProperty(path + "Sync").translator\n'
+            '            translator.state = true\n',
+        ),
+        (
+            '            var translator = Planck.getProperty("/Engine/Deck%1/Sync".arg(root.activeDeckRight)).translator\n'
+            '            translator.state = true\n',
+            '            const path = "/Engine/Deck%1/".arg(root.activeDeckRight)\n'
+            '            if (root.scSyncGuardBlocks && root.scSyncGuardBlocks(path)) return\n'
+            '            var translator = Planck.getProperty(path + "Sync").translator\n'
+            '            translator.state = true\n',
         ),
     ]
     scaled[prefs + "Entries/DeckColorSelect.qml"] = [(

@@ -2361,6 +2361,12 @@ struct engine_build {
     uint32_t load_track_to_deck_fn;
     // #381: Roll pad mode RollEntry[8] table VMA in .bss (for roll_hide_triplets=1).
     uint32_t roll_table;
+    // #350: PowerStatusControl ctor and ScreenBrightnessControl::setOnAcPower(bool).
+    // On battery-powered units (PRIME GO / PRIME GO+), PowerStatusControl initializes
+    // m_isOnAcPowerSource to false while ScreenBrightnessControl starts with m_onAcPower
+    // = true; if the initial sysfs poll sees battery power ("0"), no change signal is
+    // emitted and ScreenBrightnessControl stays stuck in AC mode until AC is toggled.
+    uint32_t power_status_ctor_fn, sbc_set_ac_brightness_fn, sbc_set_battery_brightness_fn, sbc_set_on_ac_power_fn;
 };
 static const struct engine_build *build;
 
@@ -4618,7 +4624,11 @@ static const struct engine_build engine_builds[] = {
      .eject_deck_cb = 0x684d84, .eject_blocker = 0x63a124, .cached_file_map_mutex = 0x2e0943c, .cached_file_map_header = 0x2e09458,
      .cache_factory = 0x18d798c,
      .load_track_to_deck_fn = 0x6cdcac,
-     .roll_table = 0x2e15850},
+     .roll_table = 0x2e15850,
+     .power_status_ctor_fn = 0x1d50cdc,
+     .sbc_set_ac_brightness_fn = 0xe23428,
+     .sbc_set_battery_brightness_fn = 0xe23634,
+     .sbc_set_on_ac_power_fn = 0xe23768},
     {"5.4.0-sclive4", "\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a",
      {0xf410f4, 0xf41120, 0xf411d0, 0xf411fc, 0xf41228, 0xf4114c, 0xf411a4, 0x1883cbc, 0x18861c0,
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
@@ -4649,7 +4659,11 @@ static const struct engine_build engine_builds[] = {
      .eject_deck_cb = 0x69721c, .eject_blocker = 0x64aff8, .cached_file_map_mutex = 0x2e8b990, .cached_file_map_header = 0x2e8b9ac,
      .cache_factory = 0x192b734,
      .load_track_to_deck_fn = 0x6bac2c,
-     .roll_table = 0x2e95a20},
+     .roll_table = 0x2e95a20,
+     .power_status_ctor_fn = 0x1dbe52c,
+     .sbc_set_ac_brightness_fn = 0xe30164,
+     .sbc_set_battery_brightness_fn = 0xe30370,
+     .sbc_set_on_ac_power_fn = 0xe304a4},
 };
 #endif
 
@@ -5030,6 +5044,141 @@ static void install_stems_import_only_hook(uintptr_t base, size_t page) {
 #endif
 }
 
+#if !defined(__aarch64__)
+/* #350: Battery-boot screen brightness stuck at AC max on PRIME GO / PRIME GO+ / Mixstream Pro Go.
+ *
+ * PowerStatusControl owns PowerStatusMonitorPrivate* at *(self + 24) with
+ * m_hasBattery at +12, m_isOnAcPowerSource at +13, and m_isCharging at +14
+ * (ctor arg r2 is hasSuperCap, which is 0 on battery-powered boards).
+ * PowerStatusControl initializes m_isOnAcPowerSource to false and polls
+ * az01-ac-power/online inside its constructor; if the unit boots on battery
+ * ("0"), no change signal is emitted. ScreenBrightnessControl later starts
+ * with m_onAcPower = true and never queries isOnAcPowerSource(), so AC
+ * brightness is applied and battery slider changes are ignored until AC is
+ * plugged and unplugged once. Sync m_onAcPower from PowerStatusMonitorPrivate's
+ * polled state (+12/+13) on the first ScreenBrightnessControl setter call (or
+ * upon ctor completion if setters ran earlier). */
+typedef void (*power_status_ctor_fn_t)(void *self, void *parent, uint32_t has_supercap, uintptr_t a3, uintptr_t a4);
+typedef void (*sbc_set_brightness_fn_t)(void *sbc_iface, uint32_t a1, uint32_t a2);
+typedef void (*sbc_set_on_ac_power_fn_t)(void *sbc_iface, uint32_t on_ac);
+
+static power_status_ctor_fn_t power_status_ctor_original;
+static sbc_set_brightness_fn_t sbc_set_ac_brightness_original;
+static sbc_set_brightness_fn_t sbc_set_battery_brightness_original;
+static sbc_set_on_ac_power_fn_t sbc_set_on_ac_power_original;
+static void *power_status_iface_ptr;
+static void *sbc_iface_ptr;
+static uint8_t power_status_has_battery;
+static uint8_t sbc_ac_power_synced;
+
+static int read_polled_ac_power(uint8_t *on_ac_out) {
+    if (!__atomic_load_n(&power_status_has_battery, __ATOMIC_ACQUIRE)) return 0;
+    void *iface = __atomic_load_n(&power_status_iface_ptr, __ATOMIC_ACQUIRE);
+    if (!iface) return 0;
+    *on_ac_out = *(const uint8_t *)((const char *)iface + 13) != 0;
+    return 1;
+}
+
+static void sync_sbc_ac_power(void *sbc_iface) {
+    if (__atomic_load_n(&sbc_ac_power_synced, __ATOMIC_ACQUIRE)) return;
+    if (sbc_iface) __atomic_store_n(&sbc_iface_ptr, sbc_iface, __ATOMIC_RELEASE);
+    uint8_t on_ac = 1;
+    if (!read_polled_ac_power(&on_ac)) return;
+    if (__atomic_exchange_n(&sbc_ac_power_synced, 1, __ATOMIC_ACQ_REL)) return;
+    sbc_set_on_ac_power_fn_t set_on_ac = __atomic_load_n(&sbc_set_on_ac_power_original, __ATOMIC_ACQUIRE);
+    if (set_on_ac && !on_ac) set_on_ac(sbc_iface, 0);
+}
+
+static void hook_power_status_ctor(void *self, void *parent, uint32_t has_supercap, uintptr_t a3, uintptr_t a4) {
+    power_status_ctor_fn_t orig = __atomic_load_n(&power_status_ctor_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(self, parent, has_supercap, a3, a4);
+    void *iface = *(void **)((char *)self + 24);
+    if (iface && *(const uint8_t *)((const char *)iface + 12) != 0) {
+        __atomic_store_n(&power_status_iface_ptr, iface, __ATOMIC_RELEASE);
+        __atomic_store_n(&power_status_has_battery, 1, __ATOMIC_RELEASE);
+        void *sbc = __atomic_load_n(&sbc_iface_ptr, __ATOMIC_ACQUIRE);
+        if (sbc) sync_sbc_ac_power(sbc);
+    }
+}
+
+static void hook_sbc_set_on_ac_power(void *sbc_iface, uint32_t on_ac) {
+    if (!__atomic_load_n(&sbc_ac_power_synced, __ATOMIC_ACQUIRE)) {
+        if (sbc_iface) __atomic_store_n(&sbc_iface_ptr, sbc_iface, __ATOMIC_RELEASE);
+        uint8_t polled_on_ac = 1;
+        if (read_polled_ac_power(&polled_on_ac) && !__atomic_exchange_n(&sbc_ac_power_synced, 1, __ATOMIC_ACQ_REL)) {
+            on_ac = polled_on_ac;
+        }
+    }
+    sbc_set_on_ac_power_fn_t orig = __atomic_load_n(&sbc_set_on_ac_power_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(sbc_iface, on_ac);
+}
+
+static void hook_sbc_set_ac_brightness(void *sbc_iface, uint32_t a1, uint32_t a2) {
+    sync_sbc_ac_power(sbc_iface);
+    sbc_set_brightness_fn_t orig = __atomic_load_n(&sbc_set_ac_brightness_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(sbc_iface, a1, a2);
+}
+
+static void hook_sbc_set_battery_brightness(void *sbc_iface, uint32_t a1, uint32_t a2) {
+    sync_sbc_ac_power(sbc_iface);
+    sbc_set_brightness_fn_t orig = __atomic_load_n(&sbc_set_battery_brightness_original, __ATOMIC_ACQUIRE);
+    if (orig) orig(sbc_iface, a1, a2);
+}
+
+#endif
+
+AZ04_EXEMPT("Batch 3 / hardware N/A: AZ04 consoles have no battery")
+static void install_battery_brightness_fix(uintptr_t base, size_t page) {
+#if !defined(__aarch64__)
+    if (!build || !build->power_status_ctor_fn || !build->sbc_set_ac_brightness_fn ||
+        !build->sbc_set_battery_brightness_fn || !build->sbc_set_on_ac_power_fn)
+        return;
+    static const uint32_t stock_power_ctor[2] = {0xe16d42f4u, 0xe1cd60f8u};
+    static const uint32_t stock_sbc_setter[2] = {0xe16d41f0u, 0xe58db008u};
+    static const uint32_t stock_set_on_ac[2] = {0xe5d03011u, 0xe1530001u};
+    const struct {
+        uint32_t fn_off;
+        const uint32_t *expected;
+        void *hook_fn;
+        void **orig_out;
+    } hooks[4] = {
+        {build->power_status_ctor_fn, stock_power_ctor, (void *)hook_power_status_ctor, (void **)&power_status_ctor_original},
+        {build->sbc_set_on_ac_power_fn, stock_set_on_ac, (void *)hook_sbc_set_on_ac_power, (void **)&sbc_set_on_ac_power_original},
+        {build->sbc_set_ac_brightness_fn, stock_sbc_setter, (void *)hook_sbc_set_ac_brightness, (void **)&sbc_set_ac_brightness_original},
+        {build->sbc_set_battery_brightness_fn, stock_sbc_setter, (void *)hook_sbc_set_battery_brightness, (void **)&sbc_set_battery_brightness_original},
+    };
+    /* Pre-verify every site before patching any of them (all-or-nothing). */
+    for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
+        const uint32_t *p = (const uint32_t *)(base + hooks[i].fn_off);
+        if (p[0] != hooks[i].expected[0] || p[1] != hooks[i].expected[1])
+            return;
+    }
+    int ok = 1;
+    for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
+        uintptr_t at = base + hooks[i].fn_off;
+        const uint32_t *p = (const uint32_t *)at;
+        uint32_t tramp_code[4] = {p[0], p[1], 0xe51ff004u, (uint32_t)(at + 8)};
+        void *tramp = rx_code(tramp_code, sizeof tramp_code, page);
+        if (!tramp) {
+            ok = 0;
+            continue;
+        }
+        void *prev = __atomic_load_n(hooks[i].orig_out, __ATOMIC_RELAXED);
+        __atomic_store_n(hooks[i].orig_out, tramp, __ATOMIC_RELEASE);
+        uint32_t jump[2] = {0xe51ff004u, (uint32_t)(uintptr_t)hooks[i].hook_fn};
+        if (!try_patch_bytes(HF_ALWAYS, at, jump, sizeof jump, page)) {
+            __atomic_store_n(hooks[i].orig_out, prev, __ATOMIC_RELEASE);
+            munmap(tramp, page);
+            ok = 0;
+        }
+    }
+    if (ok) fprintf(stderr, "engine-ui-hook: battery-boot brightness sync installed\n");
+#else
+    (void)base;
+    (void)page;
+#endif
+}
+
 static void apply_engine_edits(uintptr_t base, size_t page) {
     install_tidal_profile_sso(base, page);
     install_hide_title_stems_fix(base, page);
@@ -5037,6 +5186,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     install_recorder_buffer_guard(base, page);
     install_autoloop_sync_fix(base, page);
     install_waveform_guards(base, page);
+    install_battery_brightness_fix(base, page);
     // A group is applied only if every site of it is stock or already patched.
     int ready[EDIT_GROUP_COUNT];
     for (unsigned i = 0; i < EDIT_GROUP_COUNT; i++) ready[i] = 1;

@@ -2546,3 +2546,39 @@ func TestLoadUINormalizesTheStreamSortOrderOfAHandEditedFile(t *testing.T) {
 		})
 	}
 }
+
+// #448: toggling rollHideTriplets off must prompt for and trigger an Engine restart so
+// the static RollEntry table reverts from straight-only back to stock triplets.
+func TestRollHideTripletsRestartPromptAndEndpoint(t *testing.T) {
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	if !strings.Contains(html, "e.dataset.toggle==='rollHideTriplets'") {
+		t.Fatalf("index.html data-toggle handler must include rollHideTriplets in restart prompt")
+	}
+
+	dir := t.TempDir()
+	restarts := 0
+	srv := httptest.NewServer(New(Config{
+		UIDir:         dir,
+		StateDir:      t.TempDir(),
+		RestartEngine: func() error { restarts++; return nil },
+	}, nil))
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+
+	if code, v := uiPost(t, srv.URL, "rollHideTriplets=1&restart=1"); code != 200 || !v.RollHideTriplets || restarts != 1 {
+		t.Fatalf("enable+restart: code=%d on=%v restarts=%d", code, v.RollHideTriplets, restarts)
+	}
+	if !strings.Contains(conf(), "roll_hide_triplets=1") {
+		t.Fatalf("expected roll_hide_triplets=1 in settings.conf, got %q", conf())
+	}
+	if code, v := uiPost(t, srv.URL, "rollHideTriplets=0&restart=1"); code != 200 || v.RollHideTriplets || restarts != 2 {
+		t.Fatalf("disable+restart: code=%d on=%v restarts=%d", code, v.RollHideTriplets, restarts)
+	}
+	if strings.Contains(conf(), "roll_hide_triplets") {
+		t.Fatalf("expected roll_hide_triplets cleared from settings.conf, got %q", conf())
+	}
+}
