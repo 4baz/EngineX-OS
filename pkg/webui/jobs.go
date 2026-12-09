@@ -1620,7 +1620,7 @@ func (j *Jobs) queueImport(session string, t providers.Track, guest bool, f fetc
 }
 
 // Lossy reports whether Deemix may deliver MP3 instead of FLAC.
-func (j *Jobs) Lossy() bool { return j.p.Deemix != nil && j.p.Deemix.AllowLossy }
+func (j *Jobs) Lossy() bool { return j.p.Deemix != nil && j.p.Deemix.LossyAllowed() }
 func (j *Jobs) Submit(session string, t providers.Track, guest bool) (Job, error) {
 	return j.submit(session, t, guest, providers.Track{}, nil)
 }

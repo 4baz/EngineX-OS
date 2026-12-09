@@ -9908,7 +9908,7 @@ setTimeout(()=>{
         ps_txt = (REPO / "tools/stems/run-home-worker.ps1").read_text(encoding="utf-8")
         self.assertIn("ENGINEX_STEMS_BACKEND:-demucs", sh_txt)
         self.assertIn("else { 'demucs' }", ps_txt)
-        self.assertIn("ValidateSet('auto', 'hpss', 'demucs', 'htdemucs')", ps_txt)
+        self.assertIn("ValidateSet('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official')", ps_txt)
         with tempfile.TemporaryDirectory(prefix="home-worker-test-") as tmp:
             tdir = Path(tmp)
             stems_dir = tdir / "stems"
@@ -9983,7 +9983,7 @@ setTimeout(()=>{
             with tarfile.open(out_dir / "EngineX-Installer-5.3.0.4-linux-amd64.tar.gz", "r:gz") as tf:
                 names = {m.name.lstrip("./") for m in tf.getmembers()}
                 for req in ("enginex-installer", "install-enginex.sh", "stems/enginex-stemsd",
-                            "stems/worker.py", "stems/engine_aac.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
+                            "stems/worker.py", "stems/engine_aac.py", "stems/official.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
                     self.assertIn(req, names)
             for zname, stems_bin in (
                 ("EngineX-Installer-5.3.0.4-macos-arm64.zip", "stems/enginex-stemsd"),
@@ -9992,7 +9992,7 @@ setTimeout(()=>{
             ):
                 with zipfile.ZipFile(out_dir / zname) as zf:
                     znames = set(zf.namelist())
-                    for req in (stems_bin, "stems/worker.py", "stems/engine_aac.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
+                    for req in (stems_bin, "stems/worker.py", "stems/engine_aac.py", "stems/official.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
                         self.assertIn(req, znames)
                     sh_mode = (zf.getinfo("stems/run-home-worker.sh").external_attr >> 16) & 0o777
                     self.assertEqual(sh_mode & 0o111, 0o111)
