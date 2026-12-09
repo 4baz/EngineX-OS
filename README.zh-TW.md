@@ -44,7 +44,7 @@
 
 ## 5.4.0.2 更新內容（基於官方 Engine OS 5.4.0）
 
-- **音訊偏移引擎（`pkg/offsetengine`）與內建 `Beat This!` AI 拍線引擎（`v2s2.ebgw`）**：將所有 rekordbox 與 Engine 音訊偏移統一收口至實測時間線規則（涵蓋 Fraunhofer VBRI MP3、`udta` 前置 M4A 預熱延遲、MP3 前置雜訊位元組重同步與依規則版本錨定的一次性重算），並內建純 Go `Beat This!`（`v2s2.ebgw`）神經網路拍點/重拍分析與拍線稽核修復鏈路。
+- **音訊偏移引擎（`pkg/offsetengine`）與內建 BeatGridX AI 拍線引擎（`model.bgxw`）**：將所有 rekordbox 與 Engine 音訊偏移統一收口至實測時間線規則（涵蓋 Fraunhofer VBRI MP3、`udta` 前置 M4A 預熱延遲、MP3 前置雜訊位元組重同步與依規則版本錨定的一次性重算），並內建 156 KB INT8 DiagSSM BeatGridX（`model.bgxw`）+ Solver v1.3 ARM NEON 串流拍點/重拍分析引擎，搭配 `enginex-avdec` 全格式解碼、AudioTimeline 對齊與拍線稽核修復鏈路。
 - **網頁主控台播放紀錄與 Prepare 清單（#268）、Apple Music 邊下邊播（#362）與 rekordbox 熱標/記憶迴圈回寫修復（#381）**：新增依本機/Pro DJ Link 隔離的遠端播放紀錄與 Prepare 清單載入；Apple Music 改為邊下載解碼邊串流播放，無須等待整首解碼；修復 rekordbox Hot Cue 與 Memory Loop 刪除及回寫語意。
 - **四軌/介面/硬體多項修復（#339、#358、#383、#384、#424、#432、#433）與可選 `usb-4ch-mixer` 官方 Mod（DJM-450）**：修復 PRIME 4 + 雙 SC5000 四軌對應（#433）、AZ04（PRIME 4 G2 / SYSTEM ONE）切換 EngineX 分軌後的 Stems 介面顯示（#432）、拍線編輯重繪掉幀（#358）、Mixstream Beat FX `Amount` 預設 50% 與切效記憶（#424）、NH10 藍牙後 Jog 轉盤失靈（#339）、Hot Cue 模式參數箭頭一鍵人聲/伴奏 Stems（#383）、Beatport 歌單優先與 `[Chart] ` 前綴（#384），並新增支援 Pioneer DJM-450 USB 4 聲道模式的 `usb-4ch-mixer` 官方 Mod 及無鎖 4 聲道音訊 SHM 擷取（`tap4.h`）。
 - **修復 Engine 5.4.0 切層（Layer Switch）卡頓**：於 `Deck.qml` 維持 `layer.enabled: false` 同時保留暗化透明度，徹底消除 2 軌與 4 軌版面切換 Layer 時的離屏 FBO / 場景圖（`QQuickShaderEffectSource` / `Stems30x30`）重建卡頓。
