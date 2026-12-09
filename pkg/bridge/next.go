@@ -199,7 +199,7 @@ func (n *nextBuild) isLoading() bool {
 	if n.loading != nil {
 		return n.loading()
 	}
-	return IsDeckLoading() || IsEngineCopying()
+	return IsDeckLoading() || IsEngineCopying() || (n.mount != "" && IsEngineRecording(n.mount))
 }
 
 func (n *nextBuild) nextPace(took time.Duration) error {
@@ -939,7 +939,7 @@ func TakeDeckRowsChecked(ctx context.Context, mount string) (bool, error) {
 	if _, err = os.Stat(filepath.Join(dir, nextDB)); err != nil {
 		return false, err
 	}
-	pace := newPacer(ctx)
+	pace := newPacer(ctx, filepath.Dir(filepath.Dir(dir)))
 	looked, _, err := carryOverChecked(ctx, dir, &h, newSteps(MountOptions{Full: true}), func(took time.Duration) error { return pace.afterStat(pace.active(), took) })
 	if err != nil {
 		log.Printf("rb-bridge: taking deck rows failed: %v", err)

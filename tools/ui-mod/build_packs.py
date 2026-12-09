@@ -13946,7 +13946,7 @@ def edits(dev: bool):
         "            if (pBlockedByStreaming.translator.state) pBlockedByStreaming.translator.state = false\n"
         "        }\n"
         "    }\n",
-    )]
+    )] + list(REC_MAIN_VIEW_STOP_FEEDBACK)
     # #438: both One Library controls hand the choice to root (scQueueSortSave in the services main) and do not make a request of
     # their own: the dialog destroys itself 250 ms after it closes (SlideDialog), and a request made in it dies with it before
     # the gateway answers, so the list would never be loaded again. Planck is guarded: no library controller, no save.
@@ -17965,6 +17965,7 @@ def edits(dev: bool):
         ("                savedFlash.restart()\n", "                savedFlash.restart()\n                root.scCopyExportDrive()\n"),
     ]
     out[v + "DriveSelect/EjectDialog.qml"] = list(EJECT_DIALOG)
+    out[ROOT + "Items/MessageBoxes/Utility/RecordingQuitHandler.qml"] = list(RECORDING_QUIT_HANDLER)
     return out
 
 
@@ -18020,6 +18021,257 @@ EJECT_DIALOG = [
     }
 }
 """),
+]
+
+
+# When a slow or wedged USB drive stalls RecorderDsp::stopRecording(), stock
+# RecordingQuitHandler.qml sends Stop and waits forever for RecordingViewStateController.state
+# to leave Recording/Paused, so pressing Power Off again re-opens the stuck Recording screen.
+# Add a 10 s watchdog active ONLY while stuck in Recording/Paused after Power Off requested Stop:
+# normal healthy stops transition immediately and cancel the watchdog; a wedged drive resolves the
+# handler so QuitMessageBox shows the Turn Off prompt instead of trapping the unit.
+RECORDING_QUIT_HANDLER = [
+    (
+        "        if (!priv.controller) {\n"
+        "            return false\n"
+        "        }",
+        "        if (!priv.controller || priv.scStopTimedOut) {\n"
+        "            return false\n"
+        "        }",
+    ),
+    (
+        "    onResolved: {\n"
+        "        priv.enableListeners = false",
+        "    onResolved: {\n"
+        "        scStopWatchdog.stop()\n"
+        "        priv.enableListeners = false",
+    ),
+    (
+        "        property bool enableListeners: false\n"
+        "\n"
+        "        function processQuit() {\n"
+        "            pShowRecordingView.translator.state = true\n"
+        "            if (controller.state !== RecordingViewStateController.Normalising) {\n"
+        "                controller.processEvent(RecordingViewStateController.Stop)\n"
+        "            }\n"
+        "        }",
+        "        property bool enableListeners: false\n"
+        "        property bool scStopTimedOut: false\n"
+        "\n"
+        "        Timer {\n"
+        "            id: scStopWatchdog\n"
+        "            interval: 10000\n"
+        "            repeat: false\n"
+        "            onTriggered: priv.scOnStopWatchdogTimeout()\n"
+        "        }\n"
+        "\n"
+        "        function scIsRecordingOrPaused() {\n"
+        "            return !!controller && (\n"
+        "                controller.state === RecordingViewStateController.Recording ||\n"
+        "                controller.state === RecordingViewStateController.Paused\n"
+        "            )\n"
+        "        }\n"
+        "\n"
+        "        function scOnStopWatchdogTimeout() {\n"
+        "            if (enableListeners && scIsRecordingOrPaused()) {\n"
+        "                scStopTimedOut = true\n"
+        "                handler.resolved()\n"
+        "            }\n"
+        "        }\n"
+        "\n"
+        "        function scSyncStopWatchdog() {\n"
+        "            if (!scIsRecordingOrPaused()) {\n"
+        "                scStopWatchdog.stop()\n"
+        "                scStopTimedOut = false\n"
+        "            }\n"
+        "        }\n"
+        "\n"
+        "        function processQuit() {\n"
+        "            pShowRecordingView.translator.state = true\n"
+        "            if (controller.state !== RecordingViewStateController.Normalising) {\n"
+        "                controller.processEvent(RecordingViewStateController.Stop)\n"
+        "            }\n"
+        "            if (scIsRecordingOrPaused()) {\n"
+        "                scStopWatchdog.restart()\n"
+        "            } else {\n"
+        "                scStopWatchdog.stop()\n"
+        "            }\n"
+        "        }",
+    ),
+    (
+        "        Connections {\n"
+        "            enabled: priv.enableListeners\n"
+        "            target: priv.pShowRecordingView.translator\n"
+        "            function onStateChanged() {\n"
+        "                if (!priv.pShowRecordingView.translator.state) {\n"
+        "                    priv.enableListeners = false\n"
+        "                }\n"
+        "            }\n"
+        "        }",
+        "        Connections {\n"
+        "            target: priv.controller\n"
+        "            function onStateChanged() {\n"
+        "                priv.scSyncStopWatchdog()\n"
+        "            }\n"
+        "        }\n"
+        "\n"
+        "        Connections {\n"
+        "            enabled: priv.enableListeners\n"
+        "            target: priv.pShowRecordingView.translator\n"
+        "            function onStateChanged() {\n"
+        "                if (!priv.pShowRecordingView.translator.state) {\n"
+        "                    scStopWatchdog.stop()\n"
+        "                    priv.enableListeners = false\n"
+        "                }\n"
+        "            }\n"
+        "        }",
+    ),
+]
+
+# Show immediate STOPPING... feedback when STOP is tapped on RecMainView.qml, prevent duplicate
+# Stop/Pause taps while stopping, and trigger /Engine/Mixer/Recorder/Abort once after 10 s if a
+# slow/wedged USB still holds Recording/Paused. Healthy USB stops transition out immediately.
+REC_MAIN_VIEW_STOP_FEEDBACK = [
+    (
+        "    readonly property string kStop: \"STOP\"\n",
+        "    readonly property string kStop: \"STOP\"\n"
+        "    readonly property string kStopping: \"STOPPING...\"\n"
+        "    readonly property string kSlowDrive: \"SLOW DRIVE...\"\n",
+    ),
+    (
+        "    signal buttonClicked(int action)\n",
+        "    signal buttonClicked(int action)\n"
+        "    property bool scStopping: false\n"
+        "    property bool scStopStalled: false\n"
+        "\n"
+        "    onRecStateChanged: scSyncStoppingState()\n"
+        "\n"
+        "    function scIsRecordingOrPaused() {\n"
+        "        return recState === RecordingViewStateController.Recording ||\n"
+        "            recState === RecordingViewStateController.Paused\n"
+        "    }\n"
+        "\n"
+        "    function scSyncStoppingState() {\n"
+        "        if (!scIsRecordingOrPaused()) {\n"
+        "            scStopping = false\n"
+        "            scStopStalled = false\n"
+        "            scStopFeedbackTimer.stop()\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    function scHandleRightButtonClick() {\n"
+        "        if (rightButton.action === RecordingViewStateController.Stop) {\n"
+        "            if (scStopping) {\n"
+        "                return\n"
+        "            }\n"
+        "            scStopping = true\n"
+        "            scStopStalled = false\n"
+        "            scStopFeedbackTimer.restart()\n"
+        "            buttonClicked(rightButton.action)\n"
+        "            scSyncStoppingState()\n"
+        "            return\n"
+        "        }\n"
+        "        buttonClicked(rightButton.action)\n"
+        "    }\n"
+        "\n"
+        "    function scOnStopFeedbackTimeout() {\n"
+        "        if (scStopping && scIsRecordingOrPaused()) {\n"
+        "            scStopStalled = true\n"
+        "            var pAbort = Planck.getProperty(\"/Engine/Mixer/Recorder/Abort\")\n"
+        "            if (pAbort && pAbort.translator) {\n"
+        "                pAbort.translator.state = true\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    Timer {\n"
+        "        id: scStopFeedbackTimer\n"
+        "        interval: 10000\n"
+        "        repeat: false\n"
+        "        onTriggered: recMainView.scOnStopFeedbackTimeout()\n"
+        "    }\n",
+    ),
+    (
+        "        NucleusButton {\n"
+        "            id: leftButton\n"
+        "            width: 350\n"
+        "            height: 260\n"
+        "            onClicked: buttonClicked(leftButton.action)\n"
+        "            visible: title !== \"\"\n"
+        "\n"
+        "            property int action\n"
+        "        }\n"
+        "\n"
+        "        NucleusButton {\n"
+        "            id: rightButton\n"
+        "            width: 360\n"
+        "            height: 260\n"
+        "            onClicked: buttonClicked(rightButton.action)\n"
+        "            visible: title !== \"\"\n"
+        "\n"
+        "            property int action\n"
+        "        }",
+        "        NucleusButton {\n"
+        "            id: leftButton\n"
+        "            width: 350\n"
+        "            height: 260\n"
+        "            opacity: recMainView.scStopping ? 0.5 : 1.0\n"
+        "            onClicked: { if (!recMainView.scStopping) buttonClicked(leftButton.action) }\n"
+        "            visible: title !== \"\"\n"
+        "\n"
+        "            property int action\n"
+        "        }\n"
+        "\n"
+        "        NucleusButton {\n"
+        "            id: rightButton\n"
+        "            width: 360\n"
+        "            height: 260\n"
+        "            onClicked: recMainView.scHandleRightButtonClick()\n"
+        "            visible: title !== \"\"\n"
+        "\n"
+        "            property int action\n"
+        "        }",
+    ),
+    (
+        "            PropertyChanges {\n"
+        "                target: leftButton\n"
+        "                title: kPause\n"
+        "                iconUrl: Qt.resolvedUrl(\"img/icon_pause.png\")\n"
+        "                action: RecordingViewStateController.Pause\n"
+        "            }\n"
+        "            PropertyChanges {\n"
+        "                target: rightButton\n"
+        "                title: kStop",
+        "            PropertyChanges {\n"
+        "                target: leftButton\n"
+        "                title: kPause\n"
+        "                iconUrl: Qt.resolvedUrl(\"img/icon_pause.png\")\n"
+        "                action: RecordingViewStateController.Pause\n"
+        "            }\n"
+        "            PropertyChanges {\n"
+        "                target: rightButton\n"
+        "                title: recMainView.scStopping ? (recMainView.scStopStalled ? kSlowDrive : kStopping) : kStop",
+    ),
+    (
+        "            PropertyChanges {\n"
+        "                target: leftButton\n"
+        "                title: kResume\n"
+        "                iconUrl: kStartIconUrl\n"
+        "                action: RecordingViewStateController.Resume\n"
+        "            }\n"
+        "            PropertyChanges {\n"
+        "                target: rightButton\n"
+        "                title: kStop",
+        "            PropertyChanges {\n"
+        "                target: leftButton\n"
+        "                title: kResume\n"
+        "                iconUrl: kStartIconUrl\n"
+        "                action: RecordingViewStateController.Resume\n"
+        "            }\n"
+        "            PropertyChanges {\n"
+        "                target: rightButton\n"
+        "                title: recMainView.scStopping ? (recMainView.scStopStalled ? kSlowDrive : kStopping) : kStop",
+    ),
 ]
 
 

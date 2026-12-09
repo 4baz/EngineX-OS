@@ -33,6 +33,7 @@ var (
 
 	engineProcDir   = "/proc"
 	engineCopiesDir = "/data/inMusicTempFiles/"
+	engineMediaDir  = "/media/"
 	enginePIDMu     sync.Mutex
 	enginePIDProc   string
 	enginePIDAt     time.Time
@@ -108,22 +109,88 @@ func IsEngineCopying() bool {
 	return false
 }
 
+// isEngineWritingWAV reports Engine holding an open writable (O_WRONLY or O_RDWR) .wav
+// file descriptor under prefix, distinguishing active set recording from read-only WAV
+// track playback. If fdinfo cannot be read, it returns false to avoid false positives.
+func isEngineWritingWAV(prefix string) bool {
+	if prefix == "" || prefix == "/" {
+		return false
+	}
+	for _, pid := range engineProcessIDs() {
+		fds, err := os.ReadDir(filepath.Join(engineProcDir, pid, "fd"))
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			target, err := os.Readlink(filepath.Join(engineProcDir, pid, "fd", fd.Name()))
+			if err != nil || !strings.HasPrefix(target, prefix) {
+				continue
+			}
+			trimmed := strings.TrimSuffix(target, " (deleted)")
+			if !strings.HasSuffix(strings.ToLower(trimmed), ".wav") {
+				continue
+			}
+			info, err := os.ReadFile(filepath.Join(engineProcDir, pid, "fdinfo", fd.Name()))
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(info), "\n") {
+				if v, ok := strings.CutPrefix(line, "flags:"); ok {
+					if flags, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32); err == nil && flags&3 != 0 {
+						return true // O_WRONLY or O_RDWR
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// IsEngineRecording reports Engine actively recording a WAV file onto mount.
+func IsEngineRecording(mount string) bool {
+	if strings.TrimSpace(mount) == "" {
+		return false
+	}
+	clean := filepath.Clean(mount)
+	if clean == "/" || clean == "." {
+		return false
+	}
+	return isEngineWritingWAV(clean + "/")
+}
+
+// IsAnyEngineRecording reports Engine actively recording a WAV file onto any /media/* volume.
+func IsAnyEngineRecording() bool {
+	return isEngineWritingWAV(engineMediaDir)
+}
+
 // pacer decides, before each track or stick operation, how the job yields, and counts what the
 // pacing did.
 type pacer struct {
 	ctx     context.Context
 	active  func() bool // IsDeckActive
-	loading func() bool // IsDeckLoading || IsEngineCopying
+	loading func() bool // IsDeckLoading || IsEngineCopying || IsEngineRecording
 	// while a deck played: paced tracks, pauses, the reads' time and the time the stick was left alone
 	tracks, pauses int
 	busy, idle     time.Duration
 }
 
-func newPacer(ctx context.Context) *pacer {
+func newPacer(ctx context.Context, mounts ...string) *pacer {
+	mount := ""
+	if len(mounts) > 0 {
+		mount = mounts[0]
+	}
 	return &pacer{
-		ctx:     ctx,
-		active:  IsDeckActive,
-		loading: func() bool { return IsDeckLoading() || IsEngineCopying() },
+		ctx:    ctx,
+		active: IsDeckActive,
+		loading: func() bool {
+			if IsDeckLoading() || IsEngineCopying() {
+				return true
+			}
+			if mount != "" {
+				return IsEngineRecording(mount)
+			}
+			return IsAnyEngineRecording()
+		},
 	}
 }
 

@@ -108,7 +108,7 @@ func readJobViewPaced(ctx context.Context, r *compat.Resolver, mount, layout, la
 func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillResult, error) {
 	var res FillResult
 	start := time.Now()
-	pace := newPacer(ctx)
+	pace := newPacer(ctx, mount)
 	if err := pace.waitNotLoading(); err != nil {
 		return res, err
 	}

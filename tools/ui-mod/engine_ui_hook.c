@@ -2307,6 +2307,11 @@ struct engine_build {
     uint16_t track_is_demo_slot, track_is_stemmed_slot;
     // #336 S12: RecorderDsp::RecorderDsp site that initializes m_bufferSeconds = 4.0f and m_sleepMs = 100.
     uint32_t recorder_buf_site;
+    // Recording slow-USB stop/overrun livelock guard (HF_DSP_GUARDS):
+    // RecorderDsp worker-run vtable slot + thunk, and wav_write entry + prologue bytes.
+    uint32_t recorder_writer_slot, recorder_writer_fn, recorder_wav_write_fn;
+    uint8_t recorder_wav_write_prefix_size;
+    uchar recorder_wav_write_prefix[16];
     // #336 S9 (t/71431): LoopRegion::isLengthMultipleOf broken zero-rem divide and
     // SyncModifier::onJump entry for integer-beat wrap delta snapping.
     uint32_t loop_mult_div_site, sync_on_jump_site;
@@ -4432,6 +4437,10 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xeec0b0, .hide_stems_feat_slot = 0x3059830,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1abf6b0,
+     .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
+     .recorder_wav_write_prefix_size = 16,
+     .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
+                                   0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
@@ -4567,6 +4576,9 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe2f254, .hide_stems_feat_slot = 0x2e094fc,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1a9ab58,
+     .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
+     .recorder_wav_write_prefix_size = 8,
+     .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
@@ -4595,6 +4607,9 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe3e7e4, .hide_stems_feat_slot = 0x2e8b9e4,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1b1f82c,
+     .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
+     .recorder_wav_write_prefix_size = 8,
+     .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
@@ -4646,6 +4661,7 @@ static int edit_state(uintptr_t base, const struct engine_edit *e) {
 static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
+static void install_recorder_stop_guard(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 #if !defined(__aarch64__)
@@ -5291,6 +5307,7 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     install_uuid_overview_hook(base, page);
     install_drive_protect_hook(base, page);
+    install_recorder_stop_guard(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
@@ -9425,6 +9442,128 @@ static void install_drive_protect_hook(uintptr_t base, size_t page) {
     redirect_function(HF_DRIVE_PROTECT, cb, hook_eject_check_track_on_deck, page);
     __atomic_store_n(&drive_protect_installed, 1, __ATOMIC_RELEASE);
     fprintf(stderr, "engine-ui-hook: drive-protect hooks installed (copy space check, Eject anyway)\n");
+}
+
+/* Recording slow-USB stop/overrun livelock guard (HF_DSP_GUARDS):
+ * Stock RecorderDsp::stopRecording() signals worker->stop_flag and waits in
+ * std::thread::join() BEFORE setting m_state = 1 (Paused). Meanwhile the RT audio
+ * callback RecorderDsp::process() keeps refilling m_ringbuf while m_state == 2,
+ * and RecorderDsp::writeAllAvailable() loops while (m_ringbuf->used > 0) without
+ * checking stop_flag or m_overrun. On a slow FAT USB stick, stopRecording() livelocks
+ * holding RecorderDsp::m_mutex (blocking Stop, Force Eject, and Power Off), and an
+ * overrun after #336 S12's 24 s buffer forces minutes of backlog draining before
+ * emitting onRecorderError(0). Runs strictly on the non-RT writer thread. */
+struct sc_rec_ringbuf {
+    void *data;
+    size_t cap;
+    size_t used;
+    size_t write_pos;
+    size_t read_pos;
+};
+
+#if defined(__aarch64__)
+#define SC_REC_SUBOBJ_DELTA 0x38u
+#define SC_REC_OFF_WORKER   0x40u
+#define SC_REC_OFF_STATE    0x49u
+#define SC_REC_OFF_OVERRUN  0x2c0u
+#define SC_REC_OFF_RINGBUF  0x2c8u
+#else
+#define SC_REC_SUBOBJ_DELTA 0x24u
+#define SC_REC_OFF_WORKER   0x28u
+#define SC_REC_OFF_STATE    0x2du
+#define SC_REC_OFF_OVERRUN  0x18cu
+#define SC_REC_OFF_RINGBUF  0x190u
+#endif
+
+typedef void (*sc_rec_writer_fn_t)(void *subobj);
+typedef _Bool (*sc_rec_wav_write_fn_t)(void *wav, const void *samples, uint32_t count, uint32_t channels);
+
+static sc_rec_writer_fn_t sc_rec_writer_orig;
+static sc_rec_wav_write_fn_t sc_rec_wav_write_orig;
+static uint64_t sc_rec_stop_drain_budget_ns = 5000000000ULL;
+static __thread unsigned char *sc_rec_tls_dsp;
+static __thread uint64_t sc_rec_tls_stop_ns;
+
+static uint64_t sc_rec_now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void sc_rec_drop_ringbuf(unsigned char *dsp) {
+    struct sc_rec_ringbuf *rb = NULL;
+    memcpy(&rb, dsp + SC_REC_OFF_RINGBUF, sizeof rb);
+    if (!rb || !rb->cap) return;
+    size_t avail = __atomic_load_n(&rb->used, __ATOMIC_ACQUIRE);
+    if (!avail) return;
+    if (avail > rb->cap) avail = rb->cap;
+    rb->read_pos = (rb->read_pos + avail) % rb->cap;
+    __atomic_fetch_sub(&rb->used, avail, __ATOMIC_ACQ_REL);
+}
+
+static int sc_rec_check_abort_drain(unsigned char *dsp) {
+    if (!dsp) return 0;
+    if (__atomic_load_n(dsp + SC_REC_OFF_OVERRUN, __ATOMIC_ACQUIRE) != 0) {
+        sc_rec_drop_ringbuf(dsp);
+        return 1;
+    }
+    unsigned char *worker = NULL;
+    memcpy(&worker, dsp + SC_REC_OFF_WORKER, sizeof worker);
+    if (!worker || !__atomic_load_n(worker, __ATOMIC_ACQUIRE)) return 0;
+    uint8_t expected = 2;
+    int transitioned = __atomic_compare_exchange_n(dsp + SC_REC_OFF_STATE, &expected, 1, 0,
+                                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    uint64_t now = sc_rec_now_ns();
+    if (!sc_rec_tls_stop_ns) {
+        sc_rec_tls_stop_ns = now ? now : 1;
+        return 0;
+    }
+    if (transitioned) return 0;
+    uint64_t budget = __atomic_load_n(&sc_rec_stop_drain_budget_ns, __ATOMIC_ACQUIRE);
+    if (now >= sc_rec_tls_stop_ns && (now - sc_rec_tls_stop_ns) >= budget) {
+        sc_rec_drop_ringbuf(dsp);
+        return 1;
+    }
+    return 0;
+}
+
+static void hook_recorder_writer_loop(void *subobj) {
+    unsigned char *prev_dsp = sc_rec_tls_dsp;
+    uint64_t prev_stop = sc_rec_tls_stop_ns;
+    sc_rec_tls_dsp = subobj ? (unsigned char *)subobj - SC_REC_SUBOBJ_DELTA : NULL;
+    sc_rec_tls_stop_ns = 0;
+    sc_rec_writer_orig(subobj);
+    sc_rec_tls_dsp = prev_dsp;
+    sc_rec_tls_stop_ns = prev_stop;
+}
+
+static _Bool hook_wav_write(void *wav, const void *samples, uint32_t count, uint32_t channels) {
+    unsigned char *dsp = sc_rec_tls_dsp;
+    if (dsp && sc_rec_check_abort_drain(dsp)) return 1;
+    _Bool ok = sc_rec_wav_write_orig(wav, samples, count, channels);
+    if (dsp && sc_rec_check_abort_drain(dsp)) return 1;
+    return ok;
+}
+
+static void install_recorder_stop_guard(uintptr_t base, size_t page) {
+    if (!build || !build->recorder_writer_slot || !build->recorder_writer_fn ||
+        !build->recorder_wav_write_fn || !build->recorder_wav_write_prefix_size ||
+        player_board() || !hf_on(HF_DSP_GUARDS))
+        return;
+    uintptr_t *slot = (uintptr_t *)(base + build->recorder_writer_slot);
+    uintptr_t writer_fn = base + build->recorder_writer_fn;
+    uintptr_t wav_fn = base + build->recorder_wav_write_fn;
+    if (*slot != writer_fn) return;
+    if (memcmp((const void *)wav_fn, build->recorder_wav_write_prefix,
+               build->recorder_wav_write_prefix_size) != 0)
+        return;
+    sc_rec_wav_write_fn_t orig_wav = (sc_rec_wav_write_fn_t)function_trampoline(wav_fn, page);
+    if (!orig_wav) return;
+    sc_rec_writer_orig = (sc_rec_writer_fn_t)writer_fn;
+    sc_rec_wav_write_orig = orig_wav;
+    patch_pointer(HF_DSP_GUARDS, slot, (uintptr_t)hook_recorder_writer_loop, page);
+    redirect_function(HF_DSP_GUARDS, wav_fn, hook_wav_write, page);
+    fprintf(stderr, "engine-ui-hook: recorder stop/overrun livelock guard installed\n");
 }
 
 static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]) {

@@ -204,7 +204,7 @@ ok 'coldplug discovery skips partitioned whole disks at once; a superfloppy stic
 
 fixture
 mkdir -p "$ENGINEX_PROC_ROOT/sys/"{vm,fs}
-for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio fs/file-max; do
+for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio vm/dirty_background_bytes vm/dirty_bytes vm/dirty_expire_centisecs fs/file-max; do
     printf '99\n' > "$ENGINEX_PROC_ROOT/sys/$knob"
 done
 for cpu in 0 1 2 3; do
@@ -221,13 +221,22 @@ printf 'performance\n' > "$gpu/governor"
 printf '100000000 200000000 300000000 400000000 600000000\n' > "$gpu/available_frequencies"
 printf '600000000\n' > "$gpu/max_freq"
 printf '600000000\n' > "$gpu/min_freq"
-for dev in sda sdb mmcblk1; do mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue"; done
+for dev in sda sdb mmcblk1; do
+    mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue" "$ENGINEX_SYS_ROOT/block/$dev/bdi"
+    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/bdi/strict_limit"
+    printf '100\n' > "$ENGINEX_SYS_ROOT/block/$dev/bdi/max_ratio"
+done
+mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk1/device"
+printf 'SD\n' > "$ENGINEX_SYS_ROOT/block/mmcblk1/device/type"
 printf '[none] mq-deadline kyber\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 printf '7812500000\n' > "$ENGINEX_SYS_ROOT/block/sdb/size"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sdb/queue/read_ahead_kb"
 printf '[none]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk1/queue/scheduler"
-mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
+mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue" "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi" "$ENGINEX_SYS_ROOT/block/mmcblk0/device" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
+printf 'MMC\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/device/type"
+printf '0\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/strict_limit"
+printf '100\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/max_ratio"
 printf 'none mq-deadline kyber [bfq]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/scheduler"
 for knob in up_threshold sampling_down_factor ignore_nice_load; do printf '0\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/$knob"; done
 mkdir -p "$ENGINEX_SYS_ROOT/devices/virtual/workqueue"
@@ -288,8 +297,22 @@ has 10 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_fact
 has '[bfq]' "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/scheduler"
 has 10 "$ENGINEX_PROC_ROOT/sys/vm/swappiness"
 has 50 "$ENGINEX_PROC_ROOT/sys/vm/vfs_cache_pressure"
-has 5 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_ratio"
+has 51200 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_bytes"
+has 16777216 "$ENGINEX_PROC_ROOT/sys/vm/dirty_bytes"
+has 500 "$ENGINEX_PROC_ROOT/sys/vm/dirty_expire_centisecs"
+has 99 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_ratio"
+has 99 "$ENGINEX_PROC_ROOT/sys/vm/dirty_ratio"
 has 1048576 "$ENGINEX_PROC_ROOT/sys/fs/file-max"
+for dev in sda sdb mmcblk1; do
+    has 1 "$ENGINEX_SYS_ROOT/block/$dev/bdi/strict_limit"
+    has 15 "$ENGINEX_SYS_ROOT/block/$dev/bdi/max_ratio"
+done
+has 0 "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/strict_limit"
+has 100 "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/max_ratio"
+has "vm.dirty_background_bytes = 51200" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
+has "vm.dirty_bytes = 16777216" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
+lacks "vm.dirty_background_ratio" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
+lacks "vm.dirty_ratio" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
 has mq-deadline "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 has 1024 "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 has 2048 "$ENGINEX_SYS_ROOT/block/sdb/queue/read_ahead_kb"
