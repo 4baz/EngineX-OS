@@ -297,9 +297,20 @@ func (s *SoundCloud) web() bool {
 	return s.ClientID == "" || s.Secret == ""
 }
 
+const (
+	scWebIDTTL   = 24 * time.Hour
+	scWebIDRetry = 5 * time.Minute
+)
+
+type scWebIDEntry struct {
+	id         string
+	fetchedAt  time.Time
+	retryAfter time.Time
+}
+
 var (
 	scWebMu      sync.Mutex
-	scWebIDs     = map[string]string{} // by site, shared by every instance
+	scWebIDs     = map[string]scWebIDEntry{} // by site, shared by every instance
 	scScriptRe   = regexp.MustCompile(`<script[^>]+src="(https?://[^"]+\.js)"`)
 	scClientIDRe = regexp.MustCompile(`client_id\s*[:=]\s*"([A-Za-z0-9]{32})"`)
 )
@@ -314,13 +325,44 @@ func (s *SoundCloud) site() string {
 // webClientID finds the public client ID in soundcloud.com's scripts. SoundCloud
 // changes it now and then, so a refused one is looked up again.
 func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	site := s.site()
 	scWebMu.Lock()
-	if id := scWebIDs[site]; id != "" && !renew {
+	cached := scWebIDs[site]
+	scWebMu.Unlock()
+	if !renew && cached.id != "" && (time.Since(cached.fetchedAt) < scWebIDTTL || time.Now().Before(cached.retryAfter)) {
+		return cached.id, nil
+	}
+	id, err := s.scrapeWebClientID(ctx, site)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if err == nil {
+		scWebMu.Lock()
+		scWebIDs[site] = scWebIDEntry{id: id, fetchedAt: time.Now()}
 		scWebMu.Unlock()
 		return id, nil
 	}
-	scWebMu.Unlock()
+	// Age alone doesn't invalidate an ID. The API may remain reachable when the
+	// site's HTML or JS is unavailable. Never hide a failed explicit renewal.
+	if !renew && cached.id != "" {
+		scWebMu.Lock()
+		current := scWebIDs[site]
+		if current == cached {
+			current.retryAfter = time.Now().Add(scWebIDRetry)
+			scWebIDs[site] = current
+		}
+		scWebMu.Unlock()
+		if current.id != "" {
+			return current.id, nil
+		}
+	}
+	return "", err
+}
+
+func (s *SoundCloud) scrapeWebClientID(ctx context.Context, site string) (string, error) {
 	page, err := s.text(ctx, site+"/")
 	if err != nil {
 		return "", err
@@ -333,9 +375,6 @@ func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error
 			continue
 		}
 		if m := scClientIDRe.FindStringSubmatch(js); m != nil {
-			scWebMu.Lock()
-			scWebIDs[site] = m[1]
-			scWebMu.Unlock()
 			return m[1], nil
 		}
 	}
