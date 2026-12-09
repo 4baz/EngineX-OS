@@ -1290,6 +1290,13 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                 replies_out += 1
             write_output(b'returnFrames=0\n\n', flush=True)
     finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
         if input_thread is not None and input_thread.is_alive():
             input_thread.join(timeout=1)
         if encoder_thread is not None and encoder_thread.is_alive():
@@ -1304,13 +1311,6 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                     stream.close()
             except OSError:
                 pass
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
         now = time.monotonic()
         prep = (prep_done_at - started) if prep_done_at is not None else 0.0
         elapsed = now - started

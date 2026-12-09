@@ -600,35 +600,46 @@ def _extract_tar_obj(tf, out_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXT
     os.makedirs(out_real, exist_ok=True)
     file_count = 0
     total_bytes = 0
+    deferred_symlinks = []  # (member_name, target, linkname, lexical_resolved)
+    deferred_hardlinks = []  # (member_name, target, link_src)
+    symlink_paths = set()
+    extracted_paths = set()
+
+    def _has_symlink_ancestor(path_abs):
+        cur = os.path.dirname(path_abs)
+        while cur and cur != out_real and cur.startswith(out_real + os.sep):
+            if cur in symlink_paths:
+                return True
+            nxt = os.path.dirname(cur)
+            if nxt == cur:
+                break
+            cur = nxt
+        return False
+
     for member in tf.getmembers():
         target = _safe_join(out_real, member.name)
         if member.issym():
             linkname = str(member.linkname or '').replace('\\', '/')
-            parts = [p for p in linkname.split('/') if p]
-            if linkname.startswith('/') or '..' in parts:
+            if linkname.startswith('/') or re.match(r'^[A-Za-z]:', linkname):
                 raise _ExtractionSecurityError(
-                    f'refusing escaping or parent-traversing symlink in tar archive: {member.name!r} -> {member.linkname!r}'
+                    f'refusing absolute symlink in tar archive: {member.name!r} -> {member.linkname!r}'
                 )
-            resolved = os.path.realpath(os.path.join(os.path.dirname(target), linkname))
-            if resolved != out_real and not resolved.startswith(out_real + os.sep):
+            resolved = os.path.abspath(os.path.join(os.path.dirname(target), linkname))
+            # Reject symlinks targeting outside out_real OR targeting out_real root itself (e.g. x/a -> ..).
+            if not resolved.startswith(out_real + os.sep):
                 raise _ExtractionSecurityError(
                     f'refusing symlink escaping extraction root: {member.name!r} -> {member.linkname!r}'
                 )
-            # Never create symlinks on disk during package extraction; prevents symlink-chain traversal.
+            symlink_paths.add(target)
+            deferred_symlinks.append((member.name, target, linkname, resolved))
             continue
         if member.islnk():
             link_src = _safe_join(out_real, member.linkname)
-            link_src_real = os.path.realpath(link_src)
-            if (link_src_real != out_real and not link_src_real.startswith(out_real + os.sep)) or os.path.islink(link_src) or not os.path.isfile(link_src):
+            if not link_src.startswith(out_real + os.sep):
                 raise _ExtractionSecurityError(
                     f'refusing unsafe hardlink in tar archive: {member.name!r} -> {member.linkname!r}'
                 )
-            file_count += 1
-            if file_count > max_files:
-                raise _ExtractionSecurityError(f'archive exceeds maximum file count ({max_files})')
-            _safe_mkdir_chain(out_real, os.path.dirname(target))
-            with open(link_src, 'rb') as src, _open_nofollow_write(target) as dst:
-                total_bytes = _copy_stream_bounded(src, dst, total_bytes, max_bytes)
+            deferred_hardlinks.append((member.name, target, link_src))
             continue
         if member.isdev() or member.isfifo():
             raise _ExtractionSecurityError(f'refusing special file in tar archive: {member.name!r}')
@@ -637,6 +648,8 @@ def _extract_tar_obj(tf, out_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXT
             continue
         if not member.isfile():
             continue
+        if _has_symlink_ancestor(target):
+            raise _ExtractionSecurityError(f'refusing member traversing symlink directory: {member.name!r}')
         file_count += 1
         if file_count > max_files:
             raise _ExtractionSecurityError(f'archive exceeds maximum file count ({max_files})')
@@ -654,11 +667,79 @@ def _extract_tar_obj(tf, out_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXT
             except OSError:
                 pass
             raise
+        extracted_paths.add(target)
         if member.mode:
             try:
                 os.chmod(target, member.mode & 0o777)
             except OSError:
                 pass
+
+    # Materialize validated in-root hardlinks as real copies (zero dangling/external links).
+    for member_name, target, link_src in deferred_hardlinks:
+        if _has_symlink_ancestor(target) or _has_symlink_ancestor(link_src):
+            raise _ExtractionSecurityError(f'refusing hardlink traversing symlink: {member_name!r}')
+        link_src_real = os.path.realpath(link_src)
+        if not link_src_real.startswith(out_real + os.sep) or os.path.islink(link_src) or not os.path.isfile(link_src):
+            raise _ExtractionSecurityError(f'refusing unsafe hardlink in tar archive: {member_name!r}')
+        file_count += 1
+        if file_count > max_files:
+            raise _ExtractionSecurityError(f'archive exceeds maximum file count ({max_files})')
+        _safe_mkdir_chain(out_real, os.path.dirname(target))
+        with open(link_src, 'rb') as src, _open_nofollow_write(target) as dst:
+            total_bytes = _copy_stream_bounded(src, dst, total_bytes, max_bytes)
+        extracted_paths.add(target)
+
+    # Materialize validated in-root file symlinks (e.g. SONAME links like libx.so.1 -> libx.so.1.2.3
+    # or bin/libx.so.1 -> ../lib/libx.so.1.2.3) as regular copies while strictly rejecting any
+    # directory-traversing symlink chain or escaping target.
+    sym_map = {t: (name, linkname, res) for name, t, linkname, res in deferred_symlinks}
+    for member_name, target, linkname, resolved in deferred_symlinks:
+        if _has_symlink_ancestor(target):
+            raise _ExtractionSecurityError(f'refusing symlink under symlink directory: {member_name!r}')
+        # Check if any raw path prefix of join(dirname(target), linkname) stepped through another symlink!
+        raw_cur = os.path.dirname(target)
+        for seg in linkname.split('/'):
+            if not seg or seg == '.':
+                continue
+            if seg == '..':
+                raw_cur = os.path.dirname(raw_cur)
+                if raw_cur != out_real and not raw_cur.startswith(out_real + os.sep):
+                    raise _ExtractionSecurityError(
+                        f'refusing symlink escaping extraction root: {member_name!r} -> {linkname!r}'
+                    )
+            else:
+                raw_cur = os.path.join(raw_cur, seg)
+                if raw_cur in sym_map and raw_cur != resolved:
+                    raise _ExtractionSecurityError(
+                        f'refusing symlink-chain traversal in tar archive: {member_name!r} -> {linkname!r}'
+                    )
+        # Follow pure leaf-to-leaf file symlink chains (e.g. libx.so -> libx.so.1 -> libx.so.1.2.3) up to 4 hops.
+        cur_res = resolved
+        seen = {target}
+        for _ in range(4):
+            if cur_res in seen:
+                raise _ExtractionSecurityError(f'refusing cyclic symlink in tar archive: {member_name!r}')
+            if cur_res in sym_map:
+                seen.add(cur_res)
+                _, _, nxt = sym_map[cur_res]
+                cur_res = nxt
+            else:
+                break
+        if cur_res in sym_map or _has_symlink_ancestor(cur_res):
+            raise _ExtractionSecurityError(f'refusing chained symlink in tar archive: {member_name!r} -> {linkname!r}')
+        cur_real = os.path.realpath(cur_res)
+        if not cur_real.startswith(out_real + os.sep):
+            raise _ExtractionSecurityError(f'refusing symlink escaping extraction root: {member_name!r} -> {linkname!r}')
+        if os.path.isdir(cur_res):
+            raise _ExtractionSecurityError(f'refusing directory symlink in tar archive: {member_name!r} -> {linkname!r}')
+        if os.path.isfile(cur_res) and not os.path.islink(cur_res):
+            file_count += 1
+            if file_count > max_files:
+                raise _ExtractionSecurityError(f'archive exceeds maximum file count ({max_files})')
+            _safe_mkdir_chain(out_real, os.path.dirname(target))
+            with open(cur_res, 'rb') as src, _open_nofollow_write(target) as dst:
+                total_bytes = _copy_stream_bounded(src, dst, total_bytes, max_bytes)
+            extracted_paths.add(target)
 
 
 def _extract_tar(archive_path, out_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXTRACT_FILES):
@@ -1075,8 +1156,15 @@ def _unpack_into(source_path, out_dir, tmp_dir, depth=0):
     return found
 
 
-def _should_copy_sibling(entry_name, entry_path):
-    if os.path.islink(entry_path) or not os.path.isfile(entry_path):
+def _should_copy_sibling(entry_name, entry_path, allowed_root=None):
+    if os.path.islink(entry_path):
+        if not allowed_root:
+            return False
+        root_real = os.path.realpath(allowed_root)
+        target_real = os.path.realpath(entry_path)
+        if not target_real.startswith(root_real + os.sep) or not os.path.isfile(target_real):
+            return False
+    elif not os.path.isfile(entry_path):
         return False
     lower = entry_name.lower()
     if '.so.' in lower:
@@ -1115,29 +1203,51 @@ def extract_official_processor(source, dest_dir=None, check_arch=True, platform_
         unpack_dir = os.path.join(tmp_dir, 'unpack')
         os.makedirs(unpack_dir, exist_ok=True)
         found = _unpack_into(local_source, unpack_dir, tmp_dir)
-        if os.path.islink(found):
+        explicit_local_file = (
+            not _is_url(source_str)
+            and os.path.abspath(found) == os.path.abspath(local_source)
+            and os.path.isfile(local_source)
+        )
+        if os.path.islink(found) and not explicit_local_file:
             raise _ExtractionSecurityError(f'refusing symlink stems-processor binary: {found!r}')
 
+        found_real = os.path.realpath(found) if explicit_local_file else found
         if check_arch:
-            ok, reason = check_binary_compatible(found, platform_sys=plat, machine=machine)
+            ok, reason = check_binary_compatible(found_real, platform_sys=plat, machine=machine)
             if not ok:
                 raise ValueError(reason)
 
         os.makedirs(dest, exist_ok=True)
-        src_dir = os.path.dirname(os.path.abspath(found))
+        src_dir = os.path.dirname(os.path.abspath(found_real))
+        # Determine trusted root for validating in-root SONAME symlinks when copying siblings.
+        unpack_real = os.path.realpath(unpack_dir)
+        if os.path.realpath(src_dir).startswith(unpack_real):
+            sibling_root = unpack_real
+        elif os.path.isdir(local_source):
+            sibling_root = os.path.realpath(local_source)
+        else:
+            sibling_root = os.path.realpath(src_dir)
+
         target_name = exe_name(plat)
         if os.path.basename(found).lower().endswith('.exe'):
             target_name = 'stems-processor.exe'
         installed = os.path.join(dest, target_name)
 
-        def _copy_file(src_f, dst_f, make_exec=False):
+        def _copy_file(src_f, dst_f, make_exec=False, allow_inroot_symlink=False):
+            copy_src = src_f
             if os.path.islink(src_f):
-                raise _ExtractionSecurityError(f'refusing to copy symlink: {src_f!r}')
-            if os.path.abspath(src_f) == os.path.abspath(dst_f):
+                if allow_inroot_symlink:
+                    real_src = os.path.realpath(src_f)
+                    if not real_src.startswith(sibling_root + os.sep) or not os.path.isfile(real_src):
+                        raise _ExtractionSecurityError(f'refusing escaping symlink: {src_f!r}')
+                    copy_src = real_src
+                else:
+                    raise _ExtractionSecurityError(f'refusing to copy symlink: {src_f!r}')
+            if os.path.abspath(copy_src) == os.path.abspath(dst_f):
                 return
             tmp_f = dst_f + '.tmp'
             try:
-                shutil.copy2(src_f, tmp_f)
+                shutil.copy2(copy_src, tmp_f)
                 if not plat.startswith('win'):
                     st = os.stat(tmp_f)
                     if make_exec:
@@ -1153,18 +1263,18 @@ def extract_official_processor(source, dest_dir=None, check_arch=True, platform_
                     pass
                 raise
 
-        _copy_file(found, installed, make_exec=True)
+        _copy_file(found_real, installed, make_exec=True)
 
         try:
             entries = sorted(os.listdir(src_dir))
         except OSError:
             entries = []
         for name in entries:
-            if name == os.path.basename(found):
+            if name == os.path.basename(found_real) or name == os.path.basename(found):
                 continue
             cand = os.path.join(src_dir, name)
-            if _should_copy_sibling(name, cand):
-                _copy_file(cand, os.path.join(dest, name), make_exec=False)
+            if _should_copy_sibling(name, cand, allowed_root=sibling_root):
+                _copy_file(cand, os.path.join(dest, name), make_exec=False, allow_inroot_symlink=True)
 
         return os.path.abspath(installed)
 

@@ -989,5 +989,114 @@ while True:
                                      f'replies reordered or lost (fatal={fatal}): {seen_tags}')
 
 
+
+    def test_inroot_soname_symlinks_materialized_and_explicit_local_symlink_allowed(self):
+        """P2-2: valid in-root SONAME symlinks materialize as regular copies; explicit local symlink works."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # 1. Tar with valid SONAME symlinks (same-dir, ../lib relative, and 2-hop leaf chain)
+            soname_tar = t / 'soname.tar'
+            with tarfile.open(soname_tar, 'w') as tf:
+                lib_bytes = b'REAL-SO-PAYLOAD-1.2.3'
+                proc_bytes = _fake_elf(183)
+                for name, data in (
+                    ('lib/libx.so.1.2.3', lib_bytes),
+                    ('bin/stems-processor', proc_bytes),
+                ):
+                    ti = tarfile.TarInfo(name)
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+                for name, linkname in (
+                    ('lib/libx.so.1', 'libx.so.1.2.3'),
+                    ('bin/libx.so.1', '../lib/libx.so.1.2.3'),
+                    ('bin/libx.so', 'libx.so.1'),
+                ):
+                    ti = tarfile.TarInfo(name)
+                    ti.type = tarfile.SYMTYPE
+                    ti.linkname = linkname
+                    tf.addfile(ti)
+
+            dest = t / 'dest-soname'
+            installed = Path(
+                official.extract_official_processor(
+                    str(soname_tar), dest_dir=str(dest), platform_sys='linux', machine='aarch64'
+                )
+            )
+            self.assertEqual(installed.read_bytes(), proc_bytes)
+            for lib_name in ('libx.so.1', 'libx.so'):
+                p = dest / lib_name
+                self.assertTrue(p.is_file(), f'missing materialized SONAME {lib_name}')
+                self.assertFalse(p.is_symlink(), f'{lib_name} should be materialized as regular file')
+                self.assertEqual(p.read_bytes(), lib_bytes)
+
+            # Verify SONAME materialization respects MAX_EXTRACT_BYTES bomb cap!
+            with self.assertRaisesRegex(ValueError, 'safety limit'):
+                official._extract_tar(str(soname_tar), str(t / 'dest-cap'), max_bytes=len(proc_bytes) + len(lib_bytes) + 5)
+
+            # 2. Explicit user-chosen local symlink (e.g. /opt/homebrew/bin/stems-processor -> Cellar/bin/stems-processor)
+            cellar = t / 'cellar/bin'
+            brew_bin = t / 'homebrew/bin'
+            brew_bin.mkdir(parents=True)
+            _write_exec(cellar / 'stems-processor', _fake_macho(0x0100000C))
+            (cellar / 'libnn.dylib').write_bytes(b'cellar-dylib')
+            brew_link = brew_bin / 'stems-processor'
+            os.symlink(str(cellar / 'stems-processor'), str(brew_link))
+
+            dest_brew = t / 'dest-brew'
+            installed_brew = Path(
+                official.extract_official_processor(
+                    str(brew_link), dest_dir=str(dest_brew), platform_sys='darwin', machine='arm64'
+                )
+            )
+            self.assertTrue(installed_brew.is_file())
+            self.assertFalse(installed_brew.is_symlink())
+            self.assertEqual((dest_brew / 'libnn.dylib').read_bytes(), b'cellar-dylib')
+
+    def test_stalled_child_on_failing_dst_cleans_up_promptly(self):
+        """P2-1: stalled child blocked on stdout is terminated BEFORE closing pipes when dst fails."""
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            stalled_bin = t / 'stems-processor'
+            script = fr'''#!{sys.executable}
+import sys
+out, inp = sys.stdout.buffer, sys.stdin.buffer
+out.write(b"preparing=initialising\nsession=AAAABBBBCCCCDDDD\n\n")
+out.flush()
+while True:
+    line = inp.readline()
+    if not line or line in (b"\n", b"\r\n"):
+        break
+out.write(b"preparing=done\nnumReturnChannels=8\n\n")
+out.flush()
+# Spam stdout continuously (would fill pipe buffer and block if parent didn't terminate child first!)
+chunk = b"returnFrames=1024\n\n" + (b"\x00" * (1024 * 8 * 4))
+while True:
+    out.write(chunk)
+    out.flush()
+'''
+            _write_exec(stalled_bin, script.encode('utf-8'))
+
+            class BrokenDst:
+                def __init__(self):
+                    self.writes = 0
+                def write(self, data):
+                    self.writes += 1
+                    if self.writes >= 3:
+                        raise BrokenPipeError('simulated disconnected deck')
+                    return len(data)
+                def flush(self):
+                    pass
+
+            req = b'version=1.6.0\nnumChannels=2\nsampleRate=44100\nmaxBlockSize=1024\nsession=1111\n\naction=done\n\n'
+            t0 = time.monotonic()
+            with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '0', 'ENGINEX_STEMS_PACKED_STEMS': '4'}):
+                with self.assertRaises(BrokenPipeError):
+                    worker.serve_engine_native(str(stalled_bin), worker.Input(io.BytesIO(req)), BrokenDst())
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 3.0, f'cleanup after BrokenPipeError took {elapsed:.2f}s (stalled child not terminated promptly)')
+
+
 if __name__ == '__main__':
     unittest.main()
