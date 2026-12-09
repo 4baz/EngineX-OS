@@ -54,15 +54,16 @@ cached_id() { # set ID from the cache when it names this archive
 }
 ID=
 if [ -n "$VERIFY_DIR" ] && [ ! -L "$VERIFY_DIR" ] && { [ -d "$VERIFY_DIR" ] || mkdir -p "$VERIFY_DIR" 2>/dev/null; } && [ -w "$VERIFY_DIR" ]; then
-    archive_key=$(stat -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || archive_key=
+    archive_key=$(stat -L -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || archive_key=
 fi
 if [ -n "$archive_key" ] && ! cached_id; then
     ID=$(
-        exec 8> "$VERIFY_DIR/suite-verified.lock" || exit 1
+        { exec 8> "$VERIFY_DIR/suite-verified.lock"; } 2>/dev/null || exit 1
         flock 8 || exit 1
         if cached_id; then printf '%s' "$ID"; exit 0; fi
-        _h=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
-        _k=$(stat -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || _k=
+        _h=$(sha256sum < "$ARCHIVE") || _h=
+        _h=${_h%% *}
+        _k=$(stat -L -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || _k=
         if [ "$_k" = "$archive_key" ] && [ "${#_h}" -eq 64 ]; then
             case $_h in
                 *[!0-9a-f]*) ;;
@@ -73,7 +74,10 @@ if [ -n "$archive_key" ] && ! cached_id; then
         printf '%s' "$_h"
     ) || ID=
 fi
-[ -n "$ID" ] || ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
+if [ -z "$ID" ]; then
+    ID=$(sha256sum < "$ARCHIVE") || ID=
+    ID=${ID%% *}
+fi
 stale() {
     cur_id=
     [ -x "$BIN" ] && [ -f "$BIN.id" ] && { IFS= read -r cur_id < "$BIN.id" || [ -n "$cur_id" ]; } 2>/dev/null && [ "$cur_id" = "$ID" ] && return 1

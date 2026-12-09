@@ -102,12 +102,15 @@ record() {
 state() { if [ -f "$run_ui/$1" ]; then cat "$run_ui/$1" 2>/dev/null; elif [ -f "$UI/$1" ]; then cat "$UI/$1" 2>/dev/null; fi; }   # a builtin test, no extra fork
 read_state_var() {
     if [ -f "$run_ui/$1" ]; then
-        IFS= read -r "$2" 2>/dev/null < "$run_ui/$1" || eval "$2="
+        _rs_f=$run_ui/$1
     elif [ -f "$UI/$1" ]; then
-        IFS= read -r "$2" 2>/dev/null < "$UI/$1" || eval "$2="
+        _rs_f=$UI/$1
     else
         eval "$2="
+        return 0
     fi
+    # A last line without a newline still counts (read returns 1 but has filled the variable), as cat gave it.
+    { IFS= read -r "$2" < "$_rs_f" || eval "[ -n \"\$$2\" ]"; } 2>/dev/null || eval "$2="
 }
 has_marker() { [ -e "$UI/$1" ] || [ -e "$run_ui/$1" ]; }
 clear_marker() {
@@ -163,10 +166,15 @@ rgb_overview_fp() {
     [ "${#_rf_ovh}" -eq 64 ] || return 1
     printf '%s|%s|%s|%s\n' "$_rf_d" "$_rf_mfp" "$_rf_vst" "$_rf_ovh"
 }
-# db_reserve_zero FILE: SQLite header byte 20 (reserved bytes per page) is 0. One od with -j/-N; a BusyBox
-# or coreutils od without them falls back to the dd | od pair (slower, same answer).
+# db_reserve_zero FILE: SQLite header byte 20 (reserved bytes per page) is 0. One fork per file: hexdump when the
+# system has it (the deck's BusyBox does; its od rejects -j/-N), else od -j/-N, else the dd | od pair (same answer).
 db_reserve_zero() {
     _dz_f=$1
+    if command -v hexdump >/dev/null 2>&1; then
+        _dz_b=$(hexdump -s 20 -n 1 -e '1/1 "%02x"' "$_dz_f" 2>/dev/null) || return 1
+        [ "$_dz_b" = 00 ]
+        return
+    fi
     set -- $(od -b -j 20 -N 1 "$_dz_f" 2>/dev/null)
     [ "$#" -gt 0 ] || set -- $(dd if="$_dz_f" bs=1 skip=20 count=1 2>/dev/null | od -b 2>/dev/null)
     [ "${2:-}" = 000 ]

@@ -706,7 +706,7 @@ install_ui() {
     fi
     # A .qmlc or shader cache from the old packs must not be read against the new ones, and transient FX/bridge markers must re-validate.
     rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml" "$ui/qml-cache" "${ui%/ui}/cache/engine"
-    rm -f "$ui/fx-selector.request" "$ui/fx-selector.ack" "$ui/.rgb-prune-fp" "$ui/.mp3-guard-fp"
+    rm -f "$ui/fx-selector.request" "$ui/fx-selector.ack" "$ui/.rgb-prune-fp" "$ui/.mp3-guard-fp" "$ui/engine-cache-oversize"
     put "$ui/.pack-version" "$version" && put "$ui/.pack-id" "$id" &&
         put "${ENGINEX_VERSION_FILE:-/data/enginex/version.txt}" "$version"
 }

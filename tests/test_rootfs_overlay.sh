@@ -2186,6 +2186,96 @@ ok 'enginex-sd-highspeed: default boot settles off with builtins only (flock and
 )
 ok 'background helpers keep Nice/IO priority; perf-tune joins them; ordering unchanged; no DefaultDependencies=no'
 
+# ---- Boot Phase 2B r2: db_reserve_zero on a BusyBox whose od has no -j/-N, read_state_var without a trailing newline ----
+(
+    rz=$TMP/reserve-zero
+    mkdir -p "$rz/hexbin" "$rz/nohexbin"
+    sed -n '/^db_reserve_zero() {/,/^}/p' "$GUARD" > "$rz/fn.sh"
+    python3 -c 'import sys; h=bytearray(4096); h[:16]=b"SQLite format 3\x00"; open(sys.argv[1],"wb").write(h)' "$rz/zero.db"
+    python3 -c 'import sys; h=bytearray(4096); h[:16]=b"SQLite format 3\x00"; h[20]=16; open(sys.argv[1],"wb").write(h)' "$rz/res16.db"
+    printf 'short' > "$rz/short.db"
+    real_od=$(command -v od) real_dd=$(command -v dd) real_sh=$(command -v sh)
+    # BusyBox v1.36.1-like od: no -j / -N.
+    for d in hexbin nohexbin; do
+        cat > "$rz/$d/od" <<SH
+#!/bin/sh
+printf 'od\n' >> "$rz/forks.log"
+for a in "\$@"; do case \$a in -j|-N) echo "od: invalid option -- '\${a#-}'" >&2; exit 1 ;; esac; done
+exec $real_od "\$@"
+SH
+        cat > "$rz/$d/dd" <<SH
+#!/bin/sh
+printf 'dd\n' >> "$rz/forks.log"
+exec $real_dd "\$@"
+SH
+        chmod +x "$rz/$d/od" "$rz/$d/dd"
+    done
+    # hexdump -s 20 -n 1 -e '1/1 "%02x"' printed through od (the host may lack hexdump).
+    cat > "$rz/hexbin/hexdump" <<SH
+#!/bin/sh
+printf 'hexdump\n' >> "$rz/forks.log"
+[ "\$1 \$2 \$3 \$4" = "-s 20 -n 1" ] || exit 2
+f=\$(eval echo "\\\${\$#}")
+$real_od -An -tx1 -j 20 -N 1 "\$f" | tr -d ' \n'
+SH
+    chmod +x "$rz/hexbin/hexdump"
+    chk() { PATH=$1 "$real_sh" -c '. "$1"; db_reserve_zero "$2"' sh "$rz/fn.sh" "$2"; }
+    rm -f "$rz/forks.log"
+    chk "$rz/hexbin:/usr/bin:/bin" "$rz/zero.db" || fail 'reserve byte 0 not recognised through hexdump'
+    if chk "$rz/hexbin:/usr/bin:/bin" "$rz/res16.db"; then fail 'a non-zero reserve byte passed through hexdump'; fi
+    if chk "$rz/hexbin:/usr/bin:/bin" "$rz/short.db"; then fail 'a file shorter than 21 bytes passed'; fi
+    [[ $(sort "$rz/forks.log" | uniq -c | tr -s ' ' | tr '\n' ';') == ' 3 hexdump;' || $(sort "$rz/forks.log" | uniq -c | tr -s ' ' | tr '\n' ';') == '3 hexdump;' ]] ||
+        fail "with hexdump present db_reserve_zero must use one hexdump per file and no od/dd: $(tr '\n' ' ' < "$rz/forks.log")"
+    # No hexdump: od -j/-N is tried (rejected here) and dd | od answers the same.
+    rm -f "$rz/forks.log"
+    ln -sf "$real_sh" "$rz/nohexbin/sh"; for t in tr; do ln -sf "$(command -v $t)" "$rz/nohexbin/$t"; done
+    chk "$rz/nohexbin" "$rz/zero.db" || fail 'dd | od fallback did not recognise a zero reserve byte'
+    if chk "$rz/nohexbin" "$rz/res16.db"; then fail 'dd | od fallback passed a non-zero reserve byte'; fi
+    grep -qx dd "$rz/forks.log" || fail 'without hexdump the dd | od fallback must run'
+)
+(
+    rs=$TMP/read-state
+    mkdir -p "$rs/ui" "$rs/run"
+    sed -n '/^read_state_var() {/,/^}/p' "$GUARD" > "$rs/fn.sh"
+    rsv() { sh -c 'UI=$1; run_ui=$2; . "$3"; read_state_var "$4" v; printf "[%s]" "$v"' sh "$rs/ui" "$rs/run" "$rs/fn.sh" "$1"; }
+    printf 7 > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[7]' ]] || fail 'a state file without a trailing newline must still be read'
+    printf '7\n' > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[7]' ]] || fail 'a newline-terminated state file must be read'
+    : > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[]' ]] || fail 'an empty state file must read as empty'
+    printf 'tok' > "$rs/run/boot-failures"; printf '9\n' > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[tok]' ]] || fail 'the run-time copy must win over /data and be read without a newline'
+    [[ $(rsv nothing-here) == '[]' ]] || fail 'a missing state file must read as empty'
+)
+ok 'db_reserve_zero uses one hexdump per DB when present (never dd), falls back to dd | od without it; read_state_var reads files without a trailing newline'
+
+# enginex-suite-exec r2: symlinked archive keys on its target, a lock file that cannot be opened is silent, no cut on the hash path.
+(
+    sl=$TMP/suite-verify-r2 exe=$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec
+    mkdir -p "$sl/share" "$sl/real" "$sl/tools" "$sl/run"
+    printf '#!/bin/sh\necho sl-v1 "$@"\n' | gzip -nc > "$sl/real/a.gz"
+    ln -s ../real/a.gz "$sl/share/enginex-suite.gz"
+    real_sha=$(command -v sha256sum) real_cut=$(command -v cut)
+    printf '#!/bin/sh\necho hash >> "%s/sha.calls"\nexec %s "$@"\n' "$sl" "$real_sha" > "$sl/tools/sha256sum"
+    printf '#!/bin/sh\necho cut >> "%s/cut.calls"\nexec %s "$@"\n' "$sl" "$real_cut" > "$sl/tools/cut"
+    chmod +x "$sl/tools/sha256sum" "$sl/tools/cut"
+    calls() { if [[ -f $sl/sha.calls ]]; then wc -l < "$sl/sha.calls"; else echo 0; fi; }
+    run_sl() { PATH=$sl/tools:$PATH ENGINEX_SUITE_SHARE=$sl/share ENGINEX_SUITE_DIR=$sl/bin ENGINEX_SUITE_RAM_DIR=$sl/ram \
+        ENGINEX_SUITE_VERIFY_DIR=$sl/run ENGINEX_SUITE_BIN_MARKER= sh "$exe" "$@"; }
+    [[ $(run_sl a 2> "$sl/err") == 'sl-v1 a' && ! -s $sl/err && $(calls) == 1 ]] || fail 'symlinked archive: first start'
+    [[ $(run_sl b) == 'sl-v1 b' && $(calls) == 1 ]] || fail 'symlinked archive: warm start must use the cache'
+    # Same size and mtime, other bytes, written through the link target: the key follows the target (stat -L).
+    printf '#!/bin/sh\necho sl-v2 "$@"\n' | gzip -nc > "$sl/real/b.gz"
+    touch -r "$sl/real/a.gz" "$sl/real/b.gz"; cat "$sl/real/b.gz" > "$sl/real/a.gz"; touch -r "$sl/real/b.gz" "$sl/real/a.gz"
+    [[ $(run_sl c) == 'sl-v2 c' && $(calls) == 2 ]] || fail 'a symlinked archive changed behind the link kept the old cached digest'
+    # A lock file that cannot be opened (a directory in its place): quiet fallback to hashing.
+    rm -rf "$sl/run" "$sl/bin" "$sl/sha.calls"; mkdir -p "$sl/run/suite-verified.lock"
+    [[ $(run_sl d 2> "$sl/err") == 'sl-v2 d' && ! -s $sl/err && $(calls) -ge 1 ]] || fail "lock open failure must fall back silently: $(cat "$sl/err")"
+    [[ ! -e $sl/cut.calls ]] || fail 'enginex-suite-exec forks cut on the hash path'
+)
+ok 'enginex-suite-exec keys a symlinked archive on its target, falls back silently when the lock cannot be opened, and forks no cut'
+
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
 ok 'host systemctl, pkill, killall, reboot and ip were never called'

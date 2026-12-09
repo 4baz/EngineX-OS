@@ -416,6 +416,7 @@ class FilesystemTests(unittest.TestCase):
         (ui/'fx-selector.ack').write_text('1 2 0\n')
         (ui/'.rgb-prune-fp').write_text('old-fp\n')
         (ui/'.mp3-guard-fp').write_text('old-fp\n')
+        (ui/'engine-cache-oversize').write_text('')
         keep = {
             ui/'settings.conf': b'color_fx_slot=wash\nui_scale=100\n',
             eng/'ui-scale.env': b'ENGINEX_UI_SCALE=0.9\n',
@@ -433,20 +434,20 @@ class FilesystemTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual((ui/'packs/en/Main.qml').read_text(), '// v5.4.0.1\nItem {}\n')
         for stale in (ui/'qml-cache', shared_qml, ui/'mods-overlay', ui/'fx-selector.request',
-                      ui/'fx-selector.ack', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp'):
+                      ui/'fx-selector.ack', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp', ui/'engine-cache-oversize'):
             self.assertFalse(stale.exists(), f'{stale} must be cleared on firmware version upgrade (#421)')
         for p, raw in keep.items():
             self.assertEqual(p.read_bytes(), raw, f'user/config file altered: {p}')
 
         # Same-version pack rebuild: clear QML cache & transient markers, keep mods-overlay.
         for path in (ui/'qml-cache/stale.qmlc', ui/'mods-overlay/Compat.qml', ui/'fx-selector.request',
-                     ui/'.rgb-prune-fp', ui/'.mp3-guard-fp'):
+                     ui/'.rgb-prune-fp', ui/'.mp3-guard-fp', ui/'engine-cache-oversize'):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('seed')
         (seed/'ui-packs.tar.xz').write_bytes(make_pack_xz(b'// v5.4.0.1-r2\nItem {}\n'))
         res2 = subprocess.run(['sh', '-s'], input=script, capture_output=True)
         self.assertEqual(res2.returncode, 0, res2.stderr)
-        for stale in (ui/'qml-cache', ui/'fx-selector.request', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp'):
+        for stale in (ui/'qml-cache', ui/'fx-selector.request', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp', ui/'engine-cache-oversize'):
             self.assertFalse(stale.exists(), f'{stale} must be cleared on same-version rebuild (#421)')
         self.assertTrue((ui/'mods-overlay/Compat.qml').exists(), 'same-version rebuild keeps mods-overlay')
 
