@@ -11403,6 +11403,16 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
             '                    }\n'
             '                }\n'
             '            }\n'
+            '            ValueNoteAssignment {\n'
+            '                output: IncDecValueOutput {\n'
+            '                    target: PropertyTarget {\n'
+            '                        path: deckConfig.activeDeckPath + "SpeedRange"\n'
+            '                    }\n'
+            '                    changeAmount: 1\n'
+            '                    increaseValue: model.sign === "+"\n'
+            '                    roundRobin: false\n'
+            '                }\n'
+            '            }\n'
             '            Loader {\n'
             '                sourceComponent: OutputAssignment {\n'
             '                    readonly property bool pitchButtonActive: Planck.getProperty(\n'
@@ -11440,7 +11450,7 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
         self.assertIn("visible: root.scIsMixstream", bp.BEAT_JUMP_ENTRIES[range_pos - 100:range_pos])
         self.assertIn("scFineTempoSupported", gac)
         self.assertIn('FINE 0', si)
-        self.assertIn('scHandlePitchButton', pb)
+        self.assertIn('scHandleShiftPitchButton', pb)
         self.assertIn('scTransformFineTempo', ss)
 
         def extract_fn(src, name):
@@ -11460,7 +11470,7 @@ channels[1].index=1; assert.deepEqual(page.current(),page.values);
             "scFineTempoDeckNum", "scGetFineTempoEnabled", "scGetFineTempoRange",
             "scFineTempoPublish", "scEnterFineTempo", "scExitFineTempo",
             "scToggleFineTempo", "scTransformFineTempo",
-        )) + "\n" + extract_fn(pb, "scHandlePitchButton")
+        )) + "\n" + extract_fn(pb, "scStepSpeedRange") + "\n" + extract_fn(pb, "scHandleShiftPitchButton")
 
         script = f"""
 const assert = require("assert");
@@ -11492,7 +11502,7 @@ scGlobalConfig.scToggleFineTempo = scToggleFineTempo;
 scGlobalConfig.scTransformFineTempo = scTransformFineTempo;
 const globalConfig = scGlobalConfig;
 const scBeatJumpActive = false;
-let scMinusDown = false, scPlusDown = false, scFineChordConsumed = false;
+let scShiftMinusDown = false, scShiftPlusDown = false, scFineChordConsumed = false;
 
 const bpm = () => {{
     const s = props["/Engine/Deck1/Speed"].translator.value;
@@ -11501,11 +11511,19 @@ const bpm = () => {{
 }};
 assert.strictEqual(Math.round(bpm()), 120);
 
-// Press - and + together to enter Fine Tempo Mode at 120 BPM.
-scHandlePitchButton("-", "Backward", "JumpBack", 127);
-scHandlePitchButton("+", "Forward", "JumpForward", 127);
-scHandlePitchButton("+", "Forward", "JumpForward", 0);
-scHandlePitchButton("-", "Backward", "JumpBack", 0);
+// Single Shift + + / - still steps SpeedRange on release.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "single Shift + + steps range up");
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "single Shift + - steps range down");
+
+// Hold Shift and press - and + together to enter Fine Tempo Mode at 120 BPM.
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+scHandleShiftPitchButton("-", 0);
 
 assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.25, "waiting for zero");
 assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "50%", "widened range");
@@ -11527,11 +11545,11 @@ assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "still 120 at zero");
 props["/Engine/Deck1/Speed"].translator.value = scTransformFineTempo("/Engine/Deck1/", 1.0, true, false);
 assert.ok(Math.abs(bpm() - 124.0) < 1e-6, "full + deflection reaches 124 BPM");
 
-// Exiting with - and + together restores 120 BPM and +/-20% range.
-scHandlePitchButton("+", "Forward", "JumpForward", 127);
-scHandlePitchButton("-", "Backward", "JumpBack", 127);
-scHandlePitchButton("-", "Backward", "JumpBack", 0);
-scHandlePitchButton("+", "Forward", "JumpForward", 0);
+// Exiting with Shift + - and + together restores 120 BPM and +/-20% range.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+scHandleShiftPitchButton("+", 0);
 assert.strictEqual(props["/GUI/Scripted/EngineXFineTempoDeck1"].translator.value, 0.0, "exited");
 assert.strictEqual(props["/Engine/Deck1/SpeedRange"].translator.string, "20%", "restored range");
 assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "restored 120 BPM");
@@ -11566,6 +11584,149 @@ assert.ok(Math.abs(bpm() - 120.0) < 1e-6, "restored 120 BPM");
         self.assertIn('scSlotFx', fx_patched)
         self.assertIn('pFxType.translator.string = scSlotFx', fx_patched)
         self.assertIn('fxType === scSlotFx', fx_patched)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for fine tempo logic")
+    def test_fine_tempo_shift_pitch_stale_release_and_chord(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        pb = (
+            'Item {\n'
+            '    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n'
+            '    Repeater {\n'
+            '        model: ListModel {\n'
+            '            Component.onCompleted: {\n'
+            '                append({\n'
+            '                    note: module.minusNote,\n'
+            '                    sign: "-",\n'
+            '                    direction: "Backward",\n'
+            '                })\n'
+            '                append({\n'
+            '                    note: module.plusNote,\n'
+            '                    sign: "+",\n'
+            '                    direction: "Forward",\n'
+            '                })\n'
+            '            }\n'
+            '        }\n'
+            '        Item {\n'
+            '            ValueNoteAssignment {\n'
+            '                output: ActionOutput {\n'
+            '                    target: PropertyTarget {\n'
+            '                        path: deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n'
+            '                    }\n'
+            '                }\n'
+            '            }\n'
+            '            ValueNoteAssignment {\n'
+            '                output: IncDecValueOutput {\n'
+            '                    target: PropertyTarget {\n'
+            '                        path: deckConfig.activeDeckPath + "SpeedRange"\n'
+            '                    }\n'
+            '                    changeAmount: 1\n'
+            '                    increaseValue: model.sign === "+"\n'
+            '                    roundRobin: false\n'
+            '                }\n'
+            '            }\n'
+            '            Loader {\n'
+            '                sourceComponent: OutputAssignment {\n'
+            '                    readonly property bool pitchButtonActive: Planck.getProperty(\n'
+            '                        deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n'
+            '                    ).translator.state\n'
+            '                }\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+        )
+        for old, new in edits["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"]:
+            pb = bp.patch(pb, old, new, "PitchBend.qml")
+
+        def extract_fn(src, name):
+            start = src.index(f"function {name}(")
+            i = src.index("{", start)
+            depth = 0
+            for j in range(i, len(src)):
+                if src[j] == "{": depth += 1
+                elif src[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return src[start:j + 1]
+            raise AssertionError(f"unclosed {name}")
+
+        js_fns = extract_fn(pb, "scStepSpeedRange") + "\n" + extract_fn(pb, "scHandleShiftPitchButton")
+        script = f"""
+const assert = require("assert");
+const rangeEntries = ["4%", "8%", "10%", "20%", "50%", "100%"];
+const rangeTranslator = {{
+    entries: rangeEntries,
+    index: 3,
+    get string() {{ return this.entries[this.index]; }},
+}};
+const props = {{
+    "/Engine/Deck1/SpeedRange": {{ translator: rangeTranslator }},
+}};
+const Planck = {{ getProperty: (p) => props[p] || null }};
+const deckConfig = {{ activeDeckPath: "/Engine/Deck1/" }};
+let fineEnabled = true;
+let toggleCalls = 0;
+const globalConfig = {{
+    scGetFineTempoEnabled: () => fineEnabled,
+    scToggleFineTempo: () => {{ toggleCalls++; }},
+}};
+let scShiftMinusDown = false, scShiftPlusDown = false, scFineChordConsumed = false;
+{js_fns}
+
+// 1. Stale release without a prior recorded press must NOT step SpeedRange.
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "stale - release must not step down");
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 3, "stale + release must not step up");
+assert.strictEqual(toggleCalls, 0);
+
+// 2. Normal Shift + tap steps once on release; duplicate release does not step again.
+scHandleShiftPitchButton("+", 127);
+assert.strictEqual(rangeTranslator.index, 3, "press alone does not step while fine tempo enabled");
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 4, "normal + tap steps up on release");
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 4, "duplicate + release does not step again");
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "normal - tap steps down on release");
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "duplicate - release does not step again");
+
+// 3. Shift + (- & +) chord toggles Fine Tempo Mode without stepping SpeedRange.
+scHandleShiftPitchButton("-", 127);
+scHandleShiftPitchButton("+", 127);
+assert.strictEqual(toggleCalls, 1, "chord toggles fine tempo");
+scHandleShiftPitchButton("+", 0);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "chord release does not step SpeedRange");
+assert.strictEqual(scFineChordConsumed, false, "chord state resets when both released");
+
+// 4. Reverse order chord (+ then -) also toggles cleanly and allows subsequent normal tap.
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("-", 127);
+assert.strictEqual(toggleCalls, 2, "reverse chord toggles fine tempo");
+scHandleShiftPitchButton("+", 0);
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "reverse chord release does not step SpeedRange");
+scHandleShiftPitchButton("+", 127);
+scHandleShiftPitchButton("+", 0);
+assert.strictEqual(rangeTranslator.index, 4, "normal tap works after chord");
+
+// 5. Fine Tempo disabled: steps on press immediately, ignores release.
+fineEnabled = false;
+scHandleShiftPitchButton("-", 127);
+assert.strictEqual(rangeTranslator.index, 3, "fineEnabled=false steps on press");
+scHandleShiftPitchButton("-", 0);
+assert.strictEqual(rangeTranslator.index, 3, "fineEnabled=false ignores release");
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
 class ControlCenterFitTest(unittest.TestCase):
