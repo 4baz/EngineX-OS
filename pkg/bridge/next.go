@@ -199,7 +199,7 @@ func (n *nextBuild) isLoading() bool {
 	if n.loading != nil {
 		return n.loading()
 	}
-	return IsDeckLoading() || IsEngineCopying() || (n.mount != "" && IsEngineRecording(n.mount))
+	return IsDeckLoading() || IsEngineCopying()
 }
 
 func (n *nextBuild) nextPace(took time.Duration) error {

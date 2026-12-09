@@ -104,7 +104,7 @@ func readJobViewPaced(ctx context.Context, r *compat.Resolver, mount, layout, la
 // FillInBackground is `rb-bridge --import-path`: the priority queue first, then the view's
 // tracks by path. Each is stat'ed and built into the stage unless the snapshot or the stage has
 // its signature; once the stage verified the stamp, built and staged tracks are not stat'ed
-// again. All compared: MarkVerified. It yields to a playing or loading deck (pace.go).
+// again. All compared: MarkVerified. It yields to a playing, loading, or recording deck (pace.go).
 func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillResult, error) {
 	var res FillResult
 	start := time.Now()

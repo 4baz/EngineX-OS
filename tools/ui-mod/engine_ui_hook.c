@@ -9483,6 +9483,7 @@ static sc_rec_wav_write_fn_t sc_rec_wav_write_orig;
 static uint64_t sc_rec_stop_drain_budget_ns = 5000000000ULL;
 static __thread unsigned char *sc_rec_tls_dsp;
 static __thread uint64_t sc_rec_tls_stop_ns;
+static __thread uint8_t sc_rec_tls_drop_logged;
 
 static uint64_t sc_rec_now_ns(void) {
     struct timespec ts;
@@ -9490,7 +9491,7 @@ static uint64_t sc_rec_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
-static void sc_rec_drop_ringbuf(unsigned char *dsp) {
+static void sc_rec_drop_ringbuf(unsigned char *dsp, const char *reason) {
     struct sc_rec_ringbuf *rb = NULL;
     memcpy(&rb, dsp + SC_REC_OFF_RINGBUF, sizeof rb);
     if (!rb || !rb->cap) return;
@@ -9499,12 +9500,17 @@ static void sc_rec_drop_ringbuf(unsigned char *dsp) {
     if (avail > rb->cap) avail = rb->cap;
     rb->read_pos = (rb->read_pos + avail) % rb->cap;
     __atomic_fetch_sub(&rb->used, avail, __ATOMIC_ACQ_REL);
+    if (!sc_rec_tls_drop_logged) {
+        sc_rec_tls_drop_logged = 1;
+        fprintf(stderr, "engine-ui-hook: recorder dropped %zu bytes of ring-buffer backlog (%s)\n",
+                avail, reason ? reason : "stall");
+    }
 }
 
 static int sc_rec_check_abort_drain(unsigned char *dsp) {
     if (!dsp) return 0;
     if (__atomic_load_n(dsp + SC_REC_OFF_OVERRUN, __ATOMIC_ACQUIRE) != 0) {
-        sc_rec_drop_ringbuf(dsp);
+        sc_rec_drop_ringbuf(dsp, "overrun");
         return 1;
     }
     unsigned char *worker = NULL;
@@ -9521,7 +9527,7 @@ static int sc_rec_check_abort_drain(unsigned char *dsp) {
     if (transitioned) return 0;
     uint64_t budget = __atomic_load_n(&sc_rec_stop_drain_budget_ns, __ATOMIC_ACQUIRE);
     if (now >= sc_rec_tls_stop_ns && (now - sc_rec_tls_stop_ns) >= budget) {
-        sc_rec_drop_ringbuf(dsp);
+        sc_rec_drop_ringbuf(dsp, "stop-timeout");
         return 1;
     }
     return 0;
@@ -9530,11 +9536,14 @@ static int sc_rec_check_abort_drain(unsigned char *dsp) {
 static void hook_recorder_writer_loop(void *subobj) {
     unsigned char *prev_dsp = sc_rec_tls_dsp;
     uint64_t prev_stop = sc_rec_tls_stop_ns;
+    uint8_t prev_logged = sc_rec_tls_drop_logged;
     sc_rec_tls_dsp = subobj ? (unsigned char *)subobj - SC_REC_SUBOBJ_DELTA : NULL;
     sc_rec_tls_stop_ns = 0;
+    sc_rec_tls_drop_logged = 0;
     sc_rec_writer_orig(subobj);
     sc_rec_tls_dsp = prev_dsp;
     sc_rec_tls_stop_ns = prev_stop;
+    sc_rec_tls_drop_logged = prev_logged;
 }
 
 static _Bool hook_wav_write(void *wav, const void *samples, uint32_t count, uint32_t channels) {

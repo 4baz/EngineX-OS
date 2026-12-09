@@ -18027,7 +18027,7 @@ EJECT_DIALOG = [
 # When a slow or wedged USB drive stalls RecorderDsp::stopRecording(), stock
 # RecordingQuitHandler.qml sends Stop and waits forever for RecordingViewStateController.state
 # to leave Recording/Paused, so pressing Power Off again re-opens the stuck Recording screen.
-# Add a 10 s watchdog active ONLY while stuck in Recording/Paused after Power Off requested Stop:
+# Add a 15 s watchdog active ONLY while stuck in Recording/Paused after Power Off requested Stop:
 # normal healthy stops transition immediately and cancel the watchdog; a wedged drive resolves the
 # handler so QuitMessageBox shows the Turn Off prompt instead of trapping the unit.
 RECORDING_QUIT_HANDLER = [
@@ -18060,7 +18060,7 @@ RECORDING_QUIT_HANDLER = [
         "\n"
         "        Timer {\n"
         "            id: scStopWatchdog\n"
-        "            interval: 10000\n"
+        "            interval: 15000\n"
         "            repeat: false\n"
         "            onTriggered: priv.scOnStopWatchdogTimeout()\n"
         "        }\n"
@@ -18129,8 +18129,8 @@ RECORDING_QUIT_HANDLER = [
 ]
 
 # Show immediate STOPPING... feedback when STOP is tapped on RecMainView.qml, prevent duplicate
-# Stop/Pause taps while stopping, and trigger /Engine/Mixer/Recorder/Abort once after 10 s if a
-# slow/wedged USB still holds Recording/Paused. Healthy USB stops transition out immediately.
+# Stop/Pause taps while stopping, and switch to SLOW DRIVE... after 10 s if a slow/wedged USB
+# still holds Recording/Paused (relying on the hook 5 s drain bound and Power-Off watchdog).
 REC_MAIN_VIEW_STOP_FEEDBACK = [
     (
         "    readonly property string kStop: \"STOP\"\n",
@@ -18177,10 +18177,6 @@ REC_MAIN_VIEW_STOP_FEEDBACK = [
         "    function scOnStopFeedbackTimeout() {\n"
         "        if (scStopping && scIsRecordingOrPaused()) {\n"
         "            scStopStalled = true\n"
-        "            var pAbort = Planck.getProperty(\"/Engine/Mixer/Recorder/Abort\")\n"
-        "            if (pAbort && pAbort.translator) {\n"
-        "                pAbort.translator.state = true\n"
-        "            }\n"
         "        }\n"
         "    }\n"
         "\n"

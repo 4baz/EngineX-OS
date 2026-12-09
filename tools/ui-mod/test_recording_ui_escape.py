@@ -4,11 +4,11 @@
 Verifies:
 1. RecordingQuitHandler.qml patches cleanly against stock 5.4.0 QML, preserves normal
    healthy-USB Save/Clear flow (watchdog never triggers once state leaves Recording/Paused),
-   and resolves after the 10 s watchdog if Stop hangs on a slow/wedged USB so Power Off is
+   and resolves after the 15 s watchdog if Stop hangs on a slow/wedged USB so Power Off is
    never permanently trapped on the Recording screen.
 2. RecMainView.qml patches cleanly against stock 5.4.0 QML, displays immediate "STOPPING..."
    feedback, blocks duplicate Stop/Pause clicks while stopping, resets immediately on healthy
-   transitions, and triggers /Engine/Mixer/Recorder/Abort once after 10 s if stalled.
+   transitions, and switches to "SLOW DRIVE..." after 10 s without touching /Engine/Mixer/Recorder/Abort.
 """
 
 from __future__ import annotations
@@ -349,7 +349,7 @@ function buttonClicked(action) {{
 """
         return run_node(harness)
 
-    def test_stop_shows_feedback_blocks_duplicates_and_aborts_on_stall(self):
+    def test_stop_shows_feedback_blocks_duplicates_and_marks_slow_drive_on_stall(self):
         got = self._eval("""
             scHandleRightButtonClick();
             scHandleRightButtonClick(); // duplicate click must be ignored while stopping
@@ -369,7 +369,7 @@ function buttonClicked(action) {{
             "clicks": [100], "abortTriggered": False,
         })
         self.assertEqual(got["onStall"], {
-            "scStopping": True, "scStopStalled": True, "abortTriggered": True,
+            "scStopping": True, "scStopStalled": True, "abortTriggered": False,
         })
         self.assertEqual(got["afterStopped"], {
             "scStopping": False, "scStopStalled": False, "timerRunning": False,
@@ -393,6 +393,12 @@ class RecordingQMLPatchIntegrityTest(unittest.TestCase):
             text = apply_all(rel, stock)
             for a, b in ("{}", "()"):
                 self.assertEqual(text.count(a) - text.count(b), stock.count(a) - stock.count(b), rel)
+
+    def test_watchdog_interval_and_no_abort_property_write(self):
+        qh = apply_all(QH_REL, QH_STOCK)
+        rm = apply_all(RM_REL, RM_STOCK)
+        self.assertIn("interval: 15000", qh)
+        self.assertNotIn("/Engine/Mixer/Recorder/Abort", rm)
 
     @unittest.skipUnless(os.environ.get("ENGINEX_QRC"), "ENGINEX_QRC=<5.4.0 qrc root> checks stock anchors")
     def test_stock_540_qrc_anchors_are_unique(self):

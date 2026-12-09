@@ -87,7 +87,7 @@ func TestIsEngineRecordingDistinguishesWriteFromPlaybackAndMount(t *testing.T) {
 	}
 }
 
-func TestPacerHaltsWhileRecordingOnTargetMount(t *testing.T) {
+func TestPacerPacesGentlyWhileRecordingWithoutHaltingForever(t *testing.T) {
 	mediaRoot := t.TempDir()
 	mountA := filepath.Join(mediaRoot, "RB-USB")
 	mountB := filepath.Join(mediaRoot, "OTHER-USB")
@@ -97,40 +97,76 @@ func TestPacerHaltsWhileRecordingOnTargetMount(t *testing.T) {
 	defer cleanup()
 	engineMediaDir = mediaRoot + "/"
 
-	origGap := loadingPollGap
-	loadingPollGap = 5 * time.Millisecond
-	defer func() { loadingPollGap = origGap }()
+	origRecGap := recordingReadGap
+	origPlayGap := playingReadGap
+	recordingReadGap = 30 * time.Millisecond
+	playingReadGap = 5 * time.Millisecond
+	defer func() {
+		recordingReadGap = origRecGap
+		playingReadGap = origPlayGap
+	}()
 
-	// Pacer on unrelated mountB does not block.
+	// Pacer on unrelated mountB is neither busy nor paced.
 	pB := newPacer(context.Background(), mountB)
-	if pB.isLoading() {
-		t.Fatal("pacer for mountB must not block when recording on mountA")
+	pB.active = func() bool { return false }
+	pB.loading = func() bool { return false }
+	if pB.isBusy() || pB.isRecording() {
+		t.Fatal("pacer for mountB must not report busy/recording when recording on mountA")
+	}
+	if err := pB.afterStat(false, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if pB.pauses != 0 {
+		t.Fatalf("mountB should not pause while recording on mountA, got %d pauses", pB.pauses)
 	}
 
-	// Pacer on mountA blocks until the recording fd closes.
+	// Pacer on mountA must NOT halt indefinitely in waitNotLoading() (multi-hour recording must
+	// still let newly inserted sticks finish playlist import), and flushWindow shrinks to 1 MiB.
 	pA := newPacer(context.Background(), mountA)
-	if !pA.isLoading() {
-		t.Fatal("pacer for mountA must report loading while recording on mountA")
+	pA.active = func() bool { return false }
+	pA.loading = func() bool { return false }
+	if pA.isLoading() {
+		t.Fatal("recording must not set isLoading() or block waitNotLoading() indefinitely")
 	}
-	done := make(chan error, 1)
-	go func() { done <- pA.waitNotLoading() }()
-	select {
-	case err := <-done:
-		t.Fatalf("waitNotLoading returned early while recording was active: %v", err)
-	case <-time.After(25 * time.Millisecond):
+	if err := pA.waitNotLoading(); err != nil {
+		t.Fatalf("waitNotLoading must return immediately while recording: %v", err)
+	}
+	if !pA.isRecording() || !pA.isBusy() {
+		t.Fatal("pacer for mountA must report recording and busy while recording on mountA")
+	}
+	if got := flushWindow(); got != playingFlushBytes {
+		t.Fatalf("flushWindow during recording = %d, want playingFlushBytes (%d)", got, playingFlushBytes)
 	}
 
-	// Close the WAV fd -> pacer resumes immediately.
+	// Gentle pacing: stick I/O pauses for at least max(2*took, recordingReadGap) and returns cleanly.
+	_, paced := pA.readOptions()
+	if !paced {
+		t.Fatal("readOptions must mark paced while recording even with decks paused")
+	}
+	start := time.Now()
+	if err := pA.chunkPause(64<<10, 20*time.Millisecond); err != nil {
+		t.Fatalf("chunkPause failed: %v", err)
+	}
+	elapsed := time.Since(start)
+	if elapsed < 35*time.Millisecond {
+		t.Fatalf("expected gentle recording pause >= ~40ms (2*20ms), got %v", elapsed)
+	}
+	if pA.pauses != 1 || pA.idle < 40*time.Millisecond {
+		t.Fatalf("expected 1 pause with idle >= 40ms, got pauses=%d idle=%v", pA.pauses, pA.idle)
+	}
+
+	// Once recording stops, mountA returns to unpaced idle speed and full flushWindow.
 	if err := os.Remove(filepath.Join(pidDir, "fd", "7")); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("waitNotLoading returned error after recording stopped: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("waitNotLoading did not resume after recording fd closed")
+	if pA.isRecording() || pA.isBusy() {
+		t.Fatal("pacer must clear recording/busy once recording fd closes")
+	}
+	if err := pA.afterStat(false, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if pA.pauses != 1 {
+		t.Fatalf("expected no additional pauses after recording stopped, got %d", pA.pauses)
 	}
 }
 
