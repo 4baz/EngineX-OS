@@ -78,10 +78,10 @@ while True:
 		Worker: []string{"python3", "-u", workerPy},
 		Slot:   make(chan struct{}, 1),
 	}
-	var gotRespHeader string
+	respHeaderCh := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.ServeHTTP(w, r)
-		gotRespHeader = w.Header().Get(PackedStemsHeader)
+		respHeaderCh <- w.Header().Get(PackedStemsHeader)
 	}))
 	defer srv.Close()
 
@@ -129,7 +129,7 @@ while True:
 	if err := <-done; err != nil {
 		t.Fatalf("Proxy failed: %v", err)
 	}
-	if gotRespHeader != "4" {
+	if gotRespHeader := <-respHeaderCh; gotRespHeader != "4" {
 		t.Fatalf("response %s = %q, want 4", PackedStemsHeader, gotRespHeader)
 	}
 

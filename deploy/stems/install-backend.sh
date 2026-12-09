@@ -52,35 +52,13 @@ venv=/opt/enginex-stems/venv
 worker=/opt/enginex-stems/worker.py
 gpu=no
 if [ "$mode" = engine ]; then
+ test -f /opt/enginex-stems/official.py || { echo 'Engine mode requires official.py in staging directory' >&2; exit 1; }
  rm -f "$dropin"
  mkdir -p /opt/enginex-stems/engine-native/bin
  if [ -n "$engine_pkg" ]; then
-  if [ -f /opt/enginex-stems/official.py ]; then
-   /usr/bin/python3 /opt/enginex-stems/official.py --extract "$engine_pkg" --dest /opt/enginex-stems/engine-native/bin >/dev/null
-  else
-   [ -f "$engine_pkg" ] || { echo "Official Engine package not found: $engine_pkg" >&2; exit 1; }
-   [ "$(dd if="$engine_pkg" bs=1 count=4 2>/dev/null)" = AZSI ] || { echo "Invalid official Engine .sqsh.signed file: missing AZSI header" >&2; exit 1; }
-   sqsh_tmp=$(mktemp)
-   extract_tmp=$(mktemp -d)
-   trap 'rm -rf "$extract_tmp" "$sqsh_tmp"' EXIT
-   dd if="$engine_pkg" bs=1024 skip=1 of="$sqsh_tmp" status=none
-   command -v unsquashfs >/dev/null || { echo 'unsquashfs is required for --engine-stems-sqsh' >&2; exit 1; }
-   unsquashfs -quiet -d "$extract_tmp" "$sqsh_tmp"
-   found=$(find "$extract_tmp" -type f -name 'stems-processor*' -perm -111 | head -1)
-   [ -n "$found" ] || { echo 'The supplied .sqsh contains no executable stems-processor' >&2; exit 1; }
-   cp -a "$(dirname "$found")"/. /opt/enginex-stems/engine-native/bin/
-   rm -rf "$extract_tmp" "$sqsh_tmp"
-   trap - EXIT
-  fi
+  /usr/bin/python3 /opt/enginex-stems/official.py --extract "$engine_pkg" --dest /opt/enginex-stems/engine-native/bin >/dev/null
  elif [ -n "$engine_bin" ]; then
-  if [ -d "$engine_bin" ]; then
-   found="$engine_bin/stems-processor"
-   [ -x "$found" ] || found="$engine_bin/bin/stems-processor"
-  else
-   found="$engine_bin"
-  fi
-  [ -x "$found" ] || { echo "Official stems-processor binary not executable: $found" >&2; exit 1; }
-  cp -a "$(dirname "$found")"/. /opt/enginex-stems/engine-native/bin/
+  /usr/bin/python3 /opt/enginex-stems/official.py --extract "$engine_bin" --dest /opt/enginex-stems/engine-native/bin >/dev/null
  else
   [ -x /opt/enginex-stems/engine-native/bin/stems-processor ] || { echo 'Engine mode requires --engine-stems-bin, --engine-stems-sqsh / --engine-stems-package, or an existing /opt/enginex-stems/engine-native installation' >&2; exit 1; }
  fi
@@ -108,8 +86,6 @@ TasksMax=128
 UNIT
  } > "$staging/50-engine.conf"
  install -m 644 "$staging/50-engine.conf" "$engine_dropin"
- [ -e "$dropin" ] || true
- [ -e "$dropin" ] && rm -f "$dropin"
 elif [ "$mode" != hpss ]; then
  if command -v nvidia-smi >/dev/null && devices=$(nvidia-smi -L 2>/dev/null) &&
     printf '%s\n' "$devices" | grep -q '^GPU [0-9]'; then
@@ -249,6 +225,8 @@ if [ "$mode" = demucs ]; then
  invocation=$(systemctl show -p InvocationID --value enginex-stemsd.service)
  cuda=$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" | awk '/^Stems CUDA: / {line=$0} END {print line}')
  echo "${cuda:-Stems CUDA: service did not report a result}"
+elif [ "$mode" = engine ]; then
+ echo 'Stems CUDA: not used by Official Engine'
 else
  echo 'Stems CUDA: not used by HPSS'
 fi

@@ -358,6 +358,7 @@ class OfficialExtractionTest(unittest.TestCase):
                 mount_dir / 'Engine DJ.app/Contents/Resources/stems-processor',
                 _fake_macho(0x0100000C),
             )
+            (mount_dir / 'Engine DJ.app/Contents/Resources/libnn.dylib').write_bytes(b'dylib-data')
             plist_bytes = (
                 b'<?xml version="1.0" encoding="UTF-8"?>'
                 b'<plist version="1.0"><dict><key>system-entities</key><array>'
@@ -370,6 +371,8 @@ class OfficialExtractionTest(unittest.TestCase):
                 if prog == 'hdiutil' and cmd[1] == 'attach':
                     return subprocess.CompletedProcess(cmd, 0, stdout=plist_bytes, stderr=b'')
                 if prog == 'hdiutil' and cmd[1] == 'detach':
+                    # Real macOS detaches & unmounts the volume immediately!
+                    shutil.rmtree(mount_dir, ignore_errors=True)
                     return subprocess.CompletedProcess(cmd, 0, stdout=b'', stderr=b'')
                 raise AssertionError(f'unexpected cmd {cmd}')
 
@@ -381,18 +384,21 @@ class OfficialExtractionTest(unittest.TestCase):
                         str(dmg), dest_dir=str(dest), platform_sys='darwin', machine='arm64'
                     )
                 )
+                self.assertFalse(mount_dir.exists(), 'mock detach must have removed mount_dir')
                 self.assertEqual(installed, dest / 'stems-processor')
                 self.assertTrue(installed.is_file())
+                self.assertTrue((dest / 'libnn.dylib').is_file())
 
-            # Mocked Windows .msi via msiextract
+            # Mocked Windows .msi via msiextract (verify stdout is captured so launcher $(...) stays clean)
             msi = t / 'EngineDJ.msi'
             msi.write_bytes(b'fake-msi')
 
             def fake_win_run(cmd, **kwargs):
+                self.assertEqual(kwargs.get('stdout'), subprocess.PIPE)
                 out_dir = Path(cmd[cmd.index('-C') + 1])
                 _write_exec(out_dir / 'bin/stems-processor.exe', _fake_pe(0x8664))
                 (out_dir / 'bin/nn.dll').write_bytes(b'dll')
-                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+                return subprocess.CompletedProcess(cmd, 0, stdout=b'msi noise', stderr=b'')
 
             with mock.patch.object(official.shutil, 'which', side_effect=lambda x: '/usr/bin/msiextract' if x == 'msiextract' else None), \
                  mock.patch.object(official.subprocess, 'run', side_effect=fake_win_run):
@@ -705,6 +711,282 @@ class LauncherOfficialIntegrationTest(unittest.TestCase):
             self.assertEqual(args[args.index('-backend') + 1], 'engine')
             self.assertIn('-engine-stems-bin', args)
             self.assertEqual(Path(args[args.index('-engine-stems-bin') + 1]), installed)
+
+
+
+
+class OfficialSecurityAndRobustnessTest(unittest.TestCase):
+    def test_tar_symlink_chain_escape_poc_rejected(self):
+        """P1 regression: exact 3-entry chain (x/a -> .., y -> x/a/.., y/evil.txt) must raise ValueError."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            tar_path = t / 'symlink-chain.tar'
+            with tarfile.open(tar_path, 'w') as tf:
+                ti1 = tarfile.TarInfo('x/a')
+                ti1.type = tarfile.SYMTYPE
+                ti1.linkname = '..'
+                tf.addfile(ti1)
+
+                ti2 = tarfile.TarInfo('y')
+                ti2.type = tarfile.SYMTYPE
+                ti2.linkname = 'x/a/..'
+                tf.addfile(ti2)
+
+                ti3 = tarfile.TarInfo('y/evil.txt')
+                data = b'pwned'
+                ti3.size = len(data)
+                tf.addfile(ti3, io.BytesIO(data))
+
+            extract_root = t / 'extract'
+            extract_root.mkdir()
+            with self.assertRaises(ValueError):
+                official._extract_tar(str(tar_path), str(extract_root))
+            self.assertFalse((t / 'evil.txt').exists(), 'symlink-chain wrote outside extraction root!')
+
+            # Also verify _extract_tar_zst re-raises security errors without falling back to system tar!
+            with mock.patch.object(official, '_decompress_zstd', side_effect=lambda s, d, **kw: shutil.copyfile(tar_path, d)), \
+                 mock.patch.object(official.subprocess, 'run') as mock_run:
+                with self.assertRaises(ValueError):
+                    official._extract_tar_zst(str(tar_path), str(t / 'zst-out'), str(t))
+                mock_run.assert_not_called()
+
+    def test_tar_hardlink_safe_copy_and_escape_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            good_tar = t / 'good-hardlink.tar'
+            with tarfile.open(good_tar, 'w') as tf:
+                data = _fake_elf(183)
+                ti1 = tarfile.TarInfo('bin/real-proc')
+                ti1.size = len(data)
+                tf.addfile(ti1, io.BytesIO(data))
+                ti2 = tarfile.TarInfo('bin/stems-processor')
+                ti2.type = tarfile.LNKTYPE
+                ti2.linkname = 'bin/real-proc'
+                tf.addfile(ti2)
+            dest = t / 'out-good'
+            installed = Path(
+                official.extract_official_processor(
+                    str(good_tar), dest_dir=str(dest), platform_sys='linux', machine='aarch64'
+                )
+            )
+            self.assertTrue(installed.is_file())
+            self.assertFalse(installed.is_symlink())
+
+            bad_tar = t / 'bad-hardlink.tar'
+            with tarfile.open(bad_tar, 'w') as tf:
+                ti = tarfile.TarInfo('bin/stems-processor')
+                ti.type = tarfile.LNKTYPE
+                ti.linkname = '../../../etc/passwd'
+                tf.addfile(ti)
+            with self.assertRaises(ValueError):
+                official._extract_tar(str(bad_tar), str(t / 'out-bad'))
+
+    def test_https_only_downgrade_block_and_sha256_pinning(self):
+        import hashlib
+        # Non-loopback plain HTTP must be rejected by default
+        with self.assertRaisesRegex(ValueError, 'insecure http://'):
+            official._validate_download_url('http://example.com/official.zip')
+
+        # HTTPS -> HTTP downgrade redirect must be rejected
+        handler = official._make_redirect_handler('https', allow_insecure_http=False)
+        req = official.urllib.request.Request('https://example.com/official.zip')
+        with self.assertRaisesRegex(ValueError, 'downgrade'):
+            handler.redirect_request(req, None, 302, 'Found', {}, 'http://example.com/official.zip')
+
+        # SHA-256 verification on local file and loopback HTTP download
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            zpath = t / 'pinned.zip'
+            with zipfile.ZipFile(zpath, 'w') as zf:
+                zf.writestr('stems-processor', _fake_elf(183))
+            good_sha = hashlib.sha256(zpath.read_bytes()).hexdigest()
+            bad_sha = '0' * 64
+
+            installed = Path(
+                official.extract_official_processor(
+                    str(zpath), dest_dir=str(t / 'ok'), platform_sys='linux', machine='aarch64',
+                    expected_sha256=good_sha,
+                )
+            )
+            self.assertTrue(installed.is_file())
+
+            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                official.extract_official_processor(
+                    str(zpath), dest_dir=str(t / 'bad'), platform_sys='linux', machine='aarch64',
+                    expected_sha256=bad_sha,
+                )
+
+    def test_post_extraction_symlink_skip_in_tree_and_siblings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            secret = t / 'secret.txt'
+            secret.write_text('do-not-copy', encoding='utf-8')
+            tree = t / 'extracted'
+            (tree / 'a').mkdir(parents=True)
+            (tree / 'b').mkdir(parents=True)
+            # First directory has a malicious symlink named stems-processor -> secret
+            os.symlink(str(secret), str(tree / 'a/stems-processor'))
+            # Second directory has a real stems-processor + a malicious symlink sibling libevil.so -> secret
+            _write_exec(tree / 'b/stems-processor', _fake_elf(183))
+            os.symlink(str(secret), str(tree / 'b/libevil.so'))
+            (tree / 'b/libreal.so').write_bytes(b'real-so')
+
+            dest = t / 'dest'
+            installed = Path(
+                official.extract_official_processor(
+                    str(tree), dest_dir=str(dest), platform_sys='linux', machine='aarch64'
+                )
+            )
+            self.assertEqual(installed.read_bytes(), _fake_elf(183))
+            self.assertTrue((dest / 'libreal.so').is_file())
+            self.assertFalse((dest / 'libevil.so').exists(), 'symlink sibling must never be copied!')
+
+    def test_decompression_bomb_byte_and_file_count_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            zpath = t / 'big.zip'
+            with zipfile.ZipFile(zpath, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr('stems-processor', b'A' * 4096)
+            with self.assertRaisesRegex(ValueError, 'safety limit'):
+                official._extract_zip(str(zpath), str(t / 'zout'), max_bytes=1024)
+
+            tpath = t / 'many.tar'
+            with tarfile.open(tpath, 'w') as tf:
+                for i in range(5):
+                    ti = tarfile.TarInfo(f'f{i}.bin')
+                    ti.size = 4
+                    tf.addfile(ti, io.BytesIO(b'1234'))
+            with self.assertRaisesRegex(ValueError, 'maximum file count'):
+                official._extract_tar(str(tpath), str(t / 'tout'), max_files=3)
+
+            # Streaming zstd bomb check via mocked zstd stdout stream
+            class _FakeProc:
+                def __init__(self):
+                    self.stdout = io.BytesIO(b'Z' * 4096)
+                    self.returncode = 0
+                    self.killed = False
+                def kill(self):
+                    self.killed = True
+                def wait(self, timeout=None):
+                    return 0
+                def communicate(self, timeout=None):
+                    return (b'', b'')
+
+            fp = _FakeProc()
+            zst_file = t / 'bomb.tar.zst'
+            zst_file.write_bytes(official.ZSTD_MAGIC + b'\x00' * 16)
+            with mock.patch.dict(sys.modules, {'compression': None, 'zstandard': None}), \
+                 mock.patch.object(official.shutil, 'which', side_effect=lambda x: '/usr/bin/zstd' if x == 'zstd' else None), \
+                 mock.patch.object(official.subprocess, 'Popen', return_value=fp):
+                with self.assertRaisesRegex(ValueError, 'safety limit'):
+                    official._decompress_zstd(str(zst_file), str(t / 'out.tar'), max_bytes=1024)
+            self.assertTrue(fp.killed)
+            self.assertFalse((t / 'out.tar').exists())
+
+    def test_encoder_failure_preserves_strict_reply_order_and_thread_death_never_deadlocks(self):
+        """P2-2 + P2-3 regression: mid-batch encoder error preserves strict FIFO order; fatal thread death never hangs."""
+        import time
+
+        def make_tagged_child(path: Path):
+            script = fr'''#!{sys.executable}
+import sys
+import numpy as np
+out, inp = sys.stdout.buffer, sys.stdin.buffer
+def read_hdr():
+    fields = {{}}
+    while True:
+        line = inp.readline()
+        if not line:
+            return None if not fields else fields
+        if line in (b"\n", b"\r\n"):
+            return fields
+        k, _, v = line.strip().partition(b"=")
+        fields[k] = v
+
+out.write(b"preparing=initialising\nsession=1111222233334444\n\n")
+out.flush()
+init = read_hdr()
+ch = int(init[b"numChannels"])
+out.write(f"preparing=done\nnumReturnChannels={{ch * 4}}\n\n".encode())
+out.flush()
+idx = 0
+while True:
+    h = read_hdr()
+    if h is None:
+        break
+    if h.get(b"action") == b"block":
+        n = int(h[b"numSamples"])
+        inp.read(n * ch * 4)
+        idx += 1
+        # Encode exact 1-based block index into channel 0 so any reordering is caught immediately!
+        stems = np.full((ch * 4, n), float(idx) * 0.05, dtype="<f4")
+        out.write(f"returnFrames={{n}}\n\n".encode() + stems.tobytes())
+        out.flush()
+    elif h.get(b"action") == b"done":
+        out.write(b"done=true\n\n")
+        out.flush()
+        break
+'''
+            _write_exec(path, script.encode('utf-8'))
+
+        class FailingOrderEncoder:
+            """Delays first batch then raises RuntimeError (or BaseException when fatal=True)."""
+            def __init__(self, fatal=False):
+                self.fatal = fatal
+                self.calls = 0
+
+            def session(self):
+                return b'S' + b'\x01' + b'\x00' * 38
+
+            def encode(self, chunk):
+                self.calls += 1
+                time.sleep(0.06)
+                if self.fatal:
+                    raise SystemExit('simulated fatal encoder thread crash')
+                raise RuntimeError('simulated mid-batch encoder failure')
+
+            def finish(self):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            mock_bin = t / 'stems-processor'
+            make_tagged_child(mock_bin)
+
+            n_blocks = 12
+            block_size = 512
+            req = b'version=1.6.0\nnumChannels=2\nsampleRate=8000\nmaxBlockSize=512\nresidual=0\nsession=AAAA\n\n'
+            zeros = np.zeros((2, block_size), dtype='<f4').tobytes()
+            for _ in range(n_blocks):
+                req += b'action=block\nnumSamples=512\n\n' + zeros
+            req += b'action=done\n\n'
+
+            for fatal in (False, True):
+                with self.subTest(fatal=fatal):
+                    out = io.BytesIO()
+                    t0 = time.monotonic()
+                    with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '2', 'ENGINEX_STEMS_PACKED_STEMS': '4'}), \
+                         mock.patch.object(worker, 'AAC2_BATCH_FRAMES', 1024), \
+                         mock.patch.object(worker, 'engine_encoder', return_value=FailingOrderEncoder(fatal=fatal)):
+                        worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), out)
+                    elapsed = time.monotonic() - t0
+                    self.assertLess(elapsed, 5.0, 'serve_engine_native hung after encoder thread exit')
+
+                    src = io.BytesIO(out.getvalue())
+                    seen_tags = []
+                    while (h := _header_read(src)) is not None:
+                        if b'aac' in h:
+                            src.read(int(h[b'aac']))
+                        elif b'returnFrames' in h:
+                            n = int(h[b'returnFrames'])
+                            if n > 0:
+                                self.assertNotEqual(h.get(b'pcm'), b'0')
+                                raw = src.read(n * 8 * 4)
+                                arr = np.frombuffer(raw, dtype='<f4').reshape(8, n)
+                                tag = int(round(float(arr[0, 0]) / 0.05))
+                                seen_tags.append(tag)
+                    self.assertEqual(seen_tags, list(range(1, n_blocks + 1)),
+                                     f'replies reordered or lost (fatal={fatal}): {seen_tags}')
 
 
 if __name__ == '__main__':

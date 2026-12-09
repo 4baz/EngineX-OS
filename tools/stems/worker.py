@@ -981,6 +981,8 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
             finally:
                 disable_encoder()
 
+    encoder_stopped = threading.Event()
+
     def encoder_loop():
         pending = []
         pending_frames = 0
@@ -1010,46 +1012,102 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
         def flush_pending(force_all=False):
             nonlocal pending, pending_frames
             if pending:
-                encode_batch(np.concatenate(pending, axis=2))
+                with encoder_lock:
+                    ok = encoder is not None and not encoder_failed
+                if ok:
+                    encode_batch(np.concatenate(pending, axis=2))
                 pending, pending_frames = [], 0
             drain_replies(force_all=force_all)
 
-        while True:
-            try:
-                item = encoder_jobs.get(timeout=0.05 if pending else None)
-            except queue.Empty:
-                flush_pending()
-                continue
-            try:
-                if item is None:
-                    flush_pending(force_all=False)
-                    with encoder_lock:
-                        current = encoder
-                    if current is not None and not encoder_failed:
-                        try:
-                            for message in current.finish():
-                                record(message)
-                            with output_lock:
-                                dst.flush()
-                        except Exception as exc:
-                            print('AAC packets for the deck stopped: %s' % exc, file=sys.stderr)
-                            try:
-                                record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0), flush=True)
-                            finally:
-                                disable_encoder()
-                    drain_replies(force_all=True)
-                    return
-                if item is encoder_flush:
+        try:
+            while True:
+                try:
+                    item = encoder_jobs.get(timeout=0.05 if pending else None)
+                except queue.Empty:
                     flush_pending()
                     continue
-                mode, chunk_item, raw_item, end_frame = item
-                pending.append(chunk_item)
-                pending_frames += chunk_item.shape[-1]
-                pending_replies.append((mode, chunk_item, raw_item, end_frame))
-                if pending_frames >= AAC2_BATCH_FRAMES:
-                    flush_pending()
-            finally:
-                encoder_jobs.task_done()
+                try:
+                    if item is None:
+                        flush_pending(force_all=False)
+                        with encoder_lock:
+                            current = encoder
+                            failed = encoder_failed
+                        if current is not None and not failed:
+                            try:
+                                for message in current.finish():
+                                    record(message)
+                                with output_lock:
+                                    dst.flush()
+                            except Exception as exc:
+                                print('AAC packets for the deck stopped: %s' % exc, file=sys.stderr)
+                                try:
+                                    record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0), flush=True)
+                                finally:
+                                    disable_encoder()
+                        drain_replies(force_all=True)
+                        return
+                    if isinstance(item, tuple) and len(item) == 2 and item[0] is encoder_flush:
+                        flush_pending()
+                        item[1].set()
+                        continue
+                    mode, chunk_item, raw_item, end_frame = item
+                    with encoder_lock:
+                        failed = encoder_failed or encoder is None
+                    pending_replies.append((mode, chunk_item, raw_item, end_frame))
+                    if failed:
+                        # Encoder already failed: emit in strict FIFO order without re-encoding.
+                        pending, pending_frames = [], 0
+                        drain_replies(force_all=True)
+                    else:
+                        pending.append(chunk_item)
+                        pending_frames += chunk_item.shape[-1]
+                        if pending_frames >= AAC2_BATCH_FRAMES:
+                            flush_pending()
+                finally:
+                    encoder_jobs.task_done()
+        except BaseException as exc:
+            print('AAC encoder thread exited unexpectedly: %s' % exc, file=sys.stderr)
+            disable_encoder()
+            try:
+                drain_replies(force_all=True)
+            except Exception:
+                pass
+            while True:
+                try:
+                    rem = encoder_jobs.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    if isinstance(rem, tuple) and len(rem) == 2 and rem[0] is encoder_flush:
+                        rem[1].set()
+                    elif isinstance(rem, tuple) and len(rem) == 4:
+                        _, chunk_r, raw_r, _ = rem
+                        try:
+                            write_output(raw_r + chunk_r.astype('<f4', copy=False).tobytes(order='C'), flush=True)
+                        except Exception:
+                            pass
+                finally:
+                    encoder_jobs.task_done()
+        finally:
+            encoder_stopped.set()
+
+    def put_encoder_job(item):
+        while True:
+            if encoder_stopped.is_set() or (encoder_thread is not None and not encoder_thread.is_alive()):
+                return False
+            try:
+                encoder_jobs.put(item, timeout=0.2)
+                return True
+            except queue.Full:
+                continue
+
+    def wait_encoder_flush():
+        ev = threading.Event()
+        if not put_encoder_job((encoder_flush, ev)):
+            return
+        while not ev.wait(0.2):
+            if encoder_stopped.is_set() or (encoder_thread is not None and not encoder_thread.is_alive()):
+                break
 
     def start_encoder():
         nonlocal encoder, encoder_thread, encoder_jobs, active_window
@@ -1065,7 +1123,8 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
         encoder = current
         record(current.session(), flush=True)
         flushing[0] = False
-        encoder_jobs = queue.Queue()
+        encoder_stopped.clear()
+        encoder_jobs = queue.Queue(maxsize=256)
         encoder_thread = threading.Thread(target=encoder_loop, daemon=True)
         encoder_thread.start()
         if aac_mode == 2:
@@ -1074,9 +1133,9 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
     def stop_encoder():
         if encoder_thread is None:
             return
-        encoder_jobs.put(None)
-        encoder_jobs.join()
-        encoder_thread.join()
+        if not encoder_stopped.is_set() and encoder_thread.is_alive():
+            put_encoder_job(None)
+        encoder_thread.join(timeout=10)
 
     def pump_in():
         blocks_since_flush = 0
@@ -1193,12 +1252,10 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                     replies_out += 1
                 renderer_done = renderer_done or is_done
                 continue
-            omit_pcm = False
             if chunk is not None and encoder_thread is not None:
                 if active_window is not None and not pcm_omitted:
                     if active_window.pcm_stop is not None and sent_frames - n >= active_window.pcm_stop:
-                        encoder_jobs.put(encoder_flush)
-                        encoder_jobs.join()
+                        wait_encoder_flush()
                         with encoder_lock:
                             last_end = encoder_last_end[0]
                             current = encoder
@@ -1208,14 +1265,12 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                     if not pcm_omitted:
                         active_window.feed(chunk)
                 with encoder_lock:
-                    enc_alive = encoder is not None and not encoder_failed
-                if enc_alive:
-                    # Emit each reply only AFTER its AAC 'P' packets are already on the wire,
-                    # so Engine can never outrun PyAV's MDCT lookahead during slow neural bursts.
-                    mode = 'nopcm' if pcm_omitted else 'pcm'
-                    encoder_jobs.put((mode, chunk, raw, sent_frames))
-                    omit_pcm = pcm_omitted
-                else:
+                    enc_ok = encoder is not None and not encoder_failed
+                mode = 'nopcm' if (pcm_omitted and enc_ok) else 'pcm'
+                # Always keep replies on the single FIFO encoder queue while encoder_thread is running
+                # so encoder failure mid-batch can never reorder replies on stdout.
+                if not put_encoder_job((mode, chunk, raw, sent_frames)):
+                    encoder_thread.join(timeout=1)
                     write_output(raw + (payload if payload else b''), flush=True)
             else:
                 write_output(raw + (payload if payload else b''), flush=True)
@@ -1239,8 +1294,7 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
             input_thread.join(timeout=1)
         if encoder_thread is not None and encoder_thread.is_alive():
             try:
-                encoder_jobs.put(None)
-                encoder_jobs.join()
+                put_encoder_job(None)
                 encoder_thread.join(timeout=5)
             except Exception:
                 pass
@@ -1252,7 +1306,11 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                 pass
         if proc.poll() is None:
             proc.terminate()
-            proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
         now = time.monotonic()
         prep = (prep_done_at - started) if prep_done_at is not None else 0.0
         elapsed = now - started
@@ -1498,6 +1556,8 @@ def main():
                         help='extract official stems-processor from a user-supplied package/installer/image/URL into --official-dest and print the path')
     parser.add_argument('--official-dest', metavar='DIR',
                         help='destination directory for --extract-official (default ~/.enginex-stems/official)')
+    parser.add_argument('--official-sha256', metavar='HEX',
+                        help='optional expected SHA-256 hex digest for --extract-official')
     parser.add_argument('--engine', choices=('auto', 'torch', 'mlx'),
                         help='HTDemucs implementation; overrides STEMS_DEMUCS_ENGINE')
     parser.add_argument('--print-engine', action='store_true', help='print the available HTDemucs engine and exit')
@@ -1521,7 +1581,8 @@ def main():
     try:
         if args.extract_official:
             installed = _official_mod().extract_official_processor(
-                args.extract_official, dest_dir=args.official_dest)
+                args.extract_official, dest_dir=args.official_dest,
+                expected_sha256=args.official_sha256)
             print(installed)
             return 0
         if args.print_engine_bin:

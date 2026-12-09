@@ -8,6 +8,8 @@ path or runtime-supplied HTTP(S) URL) into a machine-local directory outside the
 repository (default ``~/.enginex-stems/official``).
 """
 import gzip
+import hashlib
+import ipaddress
 import lzma
 import os
 import platform
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -376,43 +379,126 @@ def _is_url(source):
 
 
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB safety cap
+MAX_DOWNLOAD_SECONDS = 900  # 15 min total wall-clock cap
+MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB cumulative extracted bytes cap
+MAX_EXTRACT_FILES = 4096  # max extracted files per archive
+_SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
 
 
-class _HTTPOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        scheme = urllib.parse.urlparse(newurl).scheme.lower()
-        if scheme not in ('http', 'https'):
-            raise ValueError(f'refusing redirect to unsupported URL scheme: {newurl!r}')
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+class _ExtractionSecurityError(ValueError):
+    """Raised on path traversal, symlink escape, downgrade, hash mismatch, or bomb limits."""
 
 
-def _download_to(url, tmp_dir, opener=None):
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
-        raise ValueError(f'unsupported download URL: {url!r}')
+def _is_loopback_host(hostname):
+    if not hostname:
+        return False
+    host = hostname.strip().lower().strip('[]')
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_download_url(url, *, allow_insecure_http=False):
+    parsed = urllib.parse.urlparse(str(url or '').strip())
+    scheme = parsed.scheme.lower()
+    if scheme not in ('http', 'https') or not parsed.netloc:
+        raise _ExtractionSecurityError(f'unsupported download URL: {url!r}')
+    if scheme == 'http' and not allow_insecure_http and not _is_loopback_host(parsed.hostname):
+        raise _ExtractionSecurityError(
+            f'refusing insecure http:// download URL {url!r}; use https:// (or opt in explicitly)'
+        )
+    return parsed
+
+
+def _make_redirect_handler(orig_scheme, allow_insecure_http=False):
+    class _SecureRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            parsed = urllib.parse.urlparse(newurl)
+            new_scheme = parsed.scheme.lower()
+            if new_scheme not in ('http', 'https'):
+                raise _ExtractionSecurityError(f'refusing redirect to unsupported URL scheme: {newurl!r}')
+            if orig_scheme == 'https' and new_scheme != 'https':
+                raise _ExtractionSecurityError(f'refusing HTTPS to HTTP downgrade redirect: {newurl!r}')
+            if new_scheme == 'http' and not allow_insecure_http and not _is_loopback_host(parsed.hostname):
+                raise _ExtractionSecurityError(f'refusing redirect to insecure HTTP URL: {newurl!r}')
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return _SecureRedirectHandler()
+
+
+def _verify_file_sha256(path, expected_sha256):
+    want = str(expected_sha256 or '').strip().lower()
+    if not want:
+        return
+    if not _SHA256_RE.match(want):
+        raise _ExtractionSecurityError(f'invalid SHA-256 digest: {expected_sha256!r}')
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    got = h.hexdigest().lower()
+    if got != want:
+        raise _ExtractionSecurityError(f'SHA-256 mismatch for {path}: got {got}, want {want}')
+
+
+def _download_to(url, tmp_dir, opener=None, *, expected_sha256=None, allow_insecure_http=False,
+                 timeout_total=MAX_DOWNLOAD_SECONDS):
+    parsed = _validate_download_url(url, allow_insecure_http=allow_insecure_http)
+    orig_scheme = parsed.scheme.lower()
+    want_sha = str(expected_sha256 or '').strip().lower()
+    if want_sha and not _SHA256_RE.match(want_sha):
+        raise _ExtractionSecurityError(f'invalid SHA-256 digest: {expected_sha256!r}')
     name = os.path.basename(parsed.path.rstrip('/')) or 'official-stems-package'
     safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_', name)[:128] or 'official-stems-package'
     dst = os.path.join(tmp_dir, safe_name)
     req = urllib.request.Request(url, headers={'User-Agent': 'EngineX-OS-Stems/1.0'})
     if opener is None:
-        open_fn = urllib.request.build_opener(_HTTPOnlyRedirectHandler()).open
+        open_fn = urllib.request.build_opener(_make_redirect_handler(orig_scheme, allow_insecure_http)).open
     else:
         open_fn = opener
     total = 0
-    with open_fn(req, timeout=120) as resp, open(dst, 'wb') as out:
-        final_url = getattr(resp, 'geturl', lambda: url)() or url
-        final_parsed = urllib.parse.urlparse(final_url)
-        if final_parsed.scheme and final_parsed.scheme.lower() not in ('http', 'https'):
-            raise ValueError(f'refusing non-HTTP(S) download response URL: {final_url!r}')
-        final_name = os.path.basename(final_parsed.path.rstrip('/'))
-        while True:
-            chunk = resp.read(1 << 20)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > MAX_DOWNLOAD_BYTES:
-                raise ValueError('downloaded package exceeds 2 GiB safety limit')
-            out.write(chunk)
+    hasher = hashlib.sha256() if want_sha else None
+    deadline = time.monotonic() + float(timeout_total)
+    try:
+        with open_fn(req, timeout=120) as resp, open(dst, 'wb') as out:
+            final_url = getattr(resp, 'geturl', lambda: url)() or url
+            final_parsed = urllib.parse.urlparse(final_url)
+            final_scheme = final_parsed.scheme.lower()
+            if final_scheme and final_scheme not in ('http', 'https'):
+                raise _ExtractionSecurityError(f'refusing non-HTTP(S) download response URL: {final_url!r}')
+            if orig_scheme == 'https' and final_scheme and final_scheme != 'https':
+                raise _ExtractionSecurityError(f'refusing HTTPS to HTTP downgrade response URL: {final_url!r}')
+            if final_scheme == 'http' and not allow_insecure_http and not _is_loopback_host(final_parsed.hostname):
+                raise _ExtractionSecurityError(f'refusing insecure HTTP download response URL: {final_url!r}')
+            final_name = os.path.basename(final_parsed.path.rstrip('/'))
+            while True:
+                if time.monotonic() > deadline:
+                    raise _ExtractionSecurityError('download exceeded total wall-clock deadline')
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_DOWNLOAD_BYTES:
+                    raise _ExtractionSecurityError('downloaded package exceeds 2 GiB safety limit')
+                if hasher is not None:
+                    hasher.update(chunk)
+                out.write(chunk)
+        if hasher is not None and hasher.hexdigest().lower() != want_sha:
+            raise _ExtractionSecurityError(
+                f'SHA-256 mismatch for downloaded package: got {hasher.hexdigest().lower()}, want {want_sha}'
+            )
+    except Exception:
+        try:
+            if os.path.exists(dst):
+                os.unlink(dst)
+        except OSError:
+            pass
+        raise
     if final_name and '.' in final_name and '.' not in safe_name:
         renamed = os.path.join(tmp_dir, re.sub(r'[^A-Za-z0-9._-]+', '_', final_name)[:128])
         os.replace(dst, renamed)
@@ -421,25 +507,86 @@ def _download_to(url, tmp_dir, opener=None):
 
 
 def _safe_join(root, member):
-    root_abs = os.path.abspath(root)
-    target = os.path.abspath(os.path.join(root_abs, member))
-    if target != root_abs and not target.startswith(root_abs + os.sep):
-        raise ValueError(f'refusing path traversal entry in archive: {member!r}')
+    root_real = os.path.realpath(root)
+    norm_member = str(member or '').replace('\\', '/')
+    if norm_member.startswith('/') or re.match(r'^[A-Za-z]:', norm_member):
+        raise _ExtractionSecurityError(f'refusing absolute path entry in archive: {member!r}')
+    target = os.path.abspath(os.path.join(root_real, norm_member))
+    if target != root_real and not target.startswith(root_real + os.sep):
+        raise _ExtractionSecurityError(f'refusing path traversal entry in archive: {member!r}')
     return target
 
 
-def _extract_zip(archive_path, out_dir):
+def _safe_mkdir_chain(out_real, dir_path):
+    """Create directory chain under out_real while forbidding any symlink component."""
+    rel = os.path.relpath(dir_path, out_real)
+    if rel == '..' or rel.startswith('..' + os.sep) or os.path.isabs(rel):
+        raise _ExtractionSecurityError(f'refusing directory outside extraction root: {dir_path!r}')
+    cur = out_real
+    if rel != '.':
+        for part in rel.split(os.sep):
+            if not part or part == '.':
+                continue
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                raise _ExtractionSecurityError(f'refusing symlink directory component: {cur!r}')
+            if not os.path.exists(cur):
+                os.mkdir(cur)
+            elif not os.path.isdir(cur):
+                raise _ExtractionSecurityError(f'refusing non-directory ancestor component: {cur!r}')
+    cur_real = os.path.realpath(cur)
+    if cur_real != out_real and not cur_real.startswith(out_real + os.sep):
+        raise _ExtractionSecurityError(f'refusing resolved directory outside extraction root: {dir_path!r}')
+    return cur
+
+
+def _open_nofollow_write(path):
+    if os.path.islink(path):
+        raise _ExtractionSecurityError(f'refusing to write through symlink: {path!r}')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags, 0o600)
+    return os.fdopen(fd, 'wb')
+
+
+def _copy_stream_bounded(src, dst, total_bytes, max_bytes):
+    while True:
+        chunk = src.read(1 << 20)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > max_bytes:
+            raise _ExtractionSecurityError(f'extracted archive exceeds {max_bytes} byte safety limit')
+        dst.write(chunk)
+    return total_bytes
+
+
+def _extract_zip(archive_path, out_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXTRACT_FILES):
+    out_real = os.path.realpath(out_dir)
+    os.makedirs(out_real, exist_ok=True)
+    file_count = 0
+    total_bytes = 0
     with zipfile.ZipFile(archive_path, 'r') as zf:
         for info in zf.infolist():
             if stat.S_ISLNK(info.external_attr >> 16):
                 continue
-            target = _safe_join(out_dir, info.filename)
+            target = _safe_join(out_real, info.filename)
             if info.is_dir():
-                os.makedirs(target, exist_ok=True)
+                _safe_mkdir_chain(out_real, target)
                 continue
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with zf.open(info, 'r') as src, open(target, 'wb') as dst:
-                shutil.copyfileobj(src, dst)
+            file_count += 1
+            if file_count > max_files:
+                raise _ExtractionSecurityError(f'archive exceeds maximum file count ({max_files})')
+            _safe_mkdir_chain(out_real, os.path.dirname(target))
+            try:
+                with zf.open(info, 'r') as src, _open_nofollow_write(target) as dst:
+                    total_bytes = _copy_stream_bounded(src, dst, total_bytes, max_bytes)
+            except Exception:
+                try:
+                    if os.path.lexists(target) and not os.path.islink(target):
+                        os.unlink(target)
+                except OSError:
+                    pass
+                raise
             mode = (info.external_attr >> 16) & 0o777
             if mode:
                 try:
@@ -448,31 +595,65 @@ def _extract_zip(archive_path, out_dir):
                     pass
 
 
-def _extract_tar_obj(tf, out_dir):
+def _extract_tar_obj(tf, out_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXTRACT_FILES):
+    out_real = os.path.realpath(out_dir)
+    os.makedirs(out_real, exist_ok=True)
+    file_count = 0
+    total_bytes = 0
     for member in tf.getmembers():
-        if member.issym() or member.islnk():
-            target = _safe_join(out_dir, member.name)
-            link_target = os.path.abspath(os.path.join(os.path.dirname(target), member.linkname))
-            out_abs = os.path.abspath(out_dir)
-            if link_target != out_abs and not link_target.startswith(out_abs + os.sep):
-                continue
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            if os.path.lexists(target):
-                os.unlink(target)
-            os.symlink(member.linkname, target)
+        target = _safe_join(out_real, member.name)
+        if member.issym():
+            linkname = str(member.linkname or '').replace('\\', '/')
+            parts = [p for p in linkname.split('/') if p]
+            if linkname.startswith('/') or '..' in parts:
+                raise _ExtractionSecurityError(
+                    f'refusing escaping or parent-traversing symlink in tar archive: {member.name!r} -> {member.linkname!r}'
+                )
+            resolved = os.path.realpath(os.path.join(os.path.dirname(target), linkname))
+            if resolved != out_real and not resolved.startswith(out_real + os.sep):
+                raise _ExtractionSecurityError(
+                    f'refusing symlink escaping extraction root: {member.name!r} -> {member.linkname!r}'
+                )
+            # Never create symlinks on disk during package extraction; prevents symlink-chain traversal.
             continue
-        target = _safe_join(out_dir, member.name)
+        if member.islnk():
+            link_src = _safe_join(out_real, member.linkname)
+            link_src_real = os.path.realpath(link_src)
+            if (link_src_real != out_real and not link_src_real.startswith(out_real + os.sep)) or os.path.islink(link_src) or not os.path.isfile(link_src):
+                raise _ExtractionSecurityError(
+                    f'refusing unsafe hardlink in tar archive: {member.name!r} -> {member.linkname!r}'
+                )
+            file_count += 1
+            if file_count > max_files:
+                raise _ExtractionSecurityError(f'archive exceeds maximum file count ({max_files})')
+            _safe_mkdir_chain(out_real, os.path.dirname(target))
+            with open(link_src, 'rb') as src, _open_nofollow_write(target) as dst:
+                total_bytes = _copy_stream_bounded(src, dst, total_bytes, max_bytes)
+            continue
+        if member.isdev() or member.isfifo():
+            raise _ExtractionSecurityError(f'refusing special file in tar archive: {member.name!r}')
         if member.isdir():
-            os.makedirs(target, exist_ok=True)
+            _safe_mkdir_chain(out_real, target)
             continue
         if not member.isfile():
             continue
-        os.makedirs(os.path.dirname(target), exist_ok=True)
+        file_count += 1
+        if file_count > max_files:
+            raise _ExtractionSecurityError(f'archive exceeds maximum file count ({max_files})')
+        _safe_mkdir_chain(out_real, os.path.dirname(target))
         src = tf.extractfile(member)
         if src is None:
             continue
-        with src, open(target, 'wb') as dst:
-            shutil.copyfileobj(src, dst)
+        try:
+            with src, _open_nofollow_write(target) as dst:
+                total_bytes = _copy_stream_bounded(src, dst, total_bytes, max_bytes)
+        except Exception:
+            try:
+                if os.path.lexists(target) and not os.path.islink(target):
+                    os.unlink(target)
+            except OSError:
+                pass
+            raise
         if member.mode:
             try:
                 os.chmod(target, member.mode & 0o777)
@@ -480,51 +661,62 @@ def _extract_tar_obj(tf, out_dir):
                 pass
 
 
-def _extract_tar(archive_path, out_dir):
+def _extract_tar(archive_path, out_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXTRACT_FILES):
     with tarfile.open(archive_path, 'r:*') as tf:
-        _extract_tar_obj(tf, out_dir)
+        _extract_tar_obj(tf, out_dir, max_bytes=max_bytes, max_files=max_files)
 
 
-def _decompress_zstd(src_path, dst_path):
+def _decompress_zstd(src_path, dst_path, max_bytes=MAX_EXTRACT_BYTES):
     try:
         from compression import zstd as std_zstd  # type: ignore
-        with open(src_path, 'rb') as fin, open(dst_path, 'wb') as fout:
-            fout.write(std_zstd.decompress(fin.read()))
+        with std_zstd.open(src_path, 'rb') as fin, open(dst_path, 'wb') as fout:
+            _copy_stream_bounded(fin, fout, 0, max_bytes)
         return
     except ImportError:
         pass
     try:
         import zstandard  # type: ignore
         dctx = zstandard.ZstdDecompressor()
-        with open(src_path, 'rb') as fin, open(dst_path, 'wb') as fout:
-            dctx.copy_stream(fin, fout)
+        with open(src_path, 'rb') as fin, dctx.stream_reader(fin) as reader, open(dst_path, 'wb') as fout:
+            _copy_stream_bounded(reader, fout, 0, max_bytes)
         return
     except ImportError:
         pass
     zstd_bin = shutil.which('zstd')
     if zstd_bin:
-        subprocess.run([zstd_bin, '-q', '-d', '-f', '-o', dst_path, src_path], check=True)
-        return
-    raise ValueError('extracting .zst/.tar.zst requires zstd (or Python zstandard module)')
-
-
-def _extract_tar_zst(archive_path, out_dir, tmp_dir):
-    tar_bin = shutil.which('tar')
-    zstd_bin = shutil.which('zstd')
-    try:
-        raw_tar = os.path.join(tmp_dir, 'decompressed.tar')
-        _decompress_zstd(archive_path, raw_tar)
-        _extract_tar(raw_tar, out_dir)
-        return
-    except ValueError:
-        if tar_bin:
-            res = subprocess.run([tar_bin, '--zstd', '-xf', archive_path, '-C', out_dir],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if res.returncode == 0:
-                return
-        if zstd_bin:
+        proc = subprocess.Popen([zstd_bin, '-q', '-d', '-c', src_path],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            with open(dst_path, 'wb') as fout:
+                _copy_stream_bounded(proc.stdout, fout, 0, max_bytes)
+            _, err = proc.communicate(timeout=30)
+            if proc.returncode != 0:
+                raise ValueError(f'zstd decompression failed: {(err or b"").decode("utf-8", "replace").strip()}')
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            try:
+                if os.path.exists(dst_path):
+                    os.unlink(dst_path)
+            except OSError:
+                pass
             raise
-        raise ValueError('extracting .tar.zst requires zstd, tar --zstd, or Python zstandard')
+        return
+    raise LookupError('extracting .zst/.tar.zst requires zstd (or Python zstandard module)')
+
+
+def _extract_tar_zst(archive_path, out_dir, tmp_dir, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXTRACT_FILES):
+    raw_tar = os.path.join(tmp_dir, 'decompressed.tar')
+    try:
+        _decompress_zstd(archive_path, raw_tar, max_bytes=max_bytes)
+    except _ExtractionSecurityError:
+        raise
+    except LookupError:
+        raise ValueError('extracting .tar.zst requires zstd or Python zstandard module')
+    _extract_tar(raw_tar, out_dir, max_bytes=max_bytes, max_files=max_files)
 
 
 def _find_squashfs_offset(path):
@@ -549,7 +741,8 @@ def _extract_squashfs(archive_path, out_dir, tmp_dir):
         raise ValueError('extracting .sqsh/.sqsh.signed requires unsquashfs (squashfs-tools)')
     sqsh_out = os.path.join(out_dir, 'sqsh')
     if offset == 0:
-        subprocess.run([unsquashfs, '-q', '-no-xattrs', '-d', sqsh_out, archive_path], check=True)
+        subprocess.run([unsquashfs, '-q', '-no-xattrs', '-d', sqsh_out, archive_path],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         return
     res = subprocess.run([unsquashfs, '-q', '-no-xattrs', '-o', str(offset), '-d', sqsh_out, archive_path],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -560,8 +753,9 @@ def _extract_squashfs(archive_path, out_dir, tmp_dir):
     sliced = os.path.join(tmp_dir, 'payload.sqsh')
     with open(archive_path, 'rb') as src, open(sliced, 'wb') as dst:
         src.seek(offset)
-        shutil.copyfileobj(src, dst, length=1 << 20)
-    subprocess.run([unsquashfs, '-q', '-no-xattrs', '-d', sqsh_out, sliced], check=True)
+        _copy_stream_bounded(src, dst, 0, MAX_EXTRACT_BYTES)
+    subprocess.run([unsquashfs, '-q', '-no-xattrs', '-d', sqsh_out, sliced],
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
 
 
 def _extract_dmg(archive_path, out_dir, tmp_dir, depth=0):
@@ -588,6 +782,26 @@ def _extract_dmg(archive_path, out_dir, tmp_dir, depth=0):
                 '(Engine DJ Desktop downloads the Stems processor on demand when enabled in Stems settings; '
                 'install Engine DJ Desktop and enable Stems, or supply the downloaded stems-processor .tar.zst/.zip archive)'
             )
+        # Copy the found binary + sibling libraries into out_dir BEFORE detaching the DMG!
+        mount_real = os.path.realpath(mount_point)
+        found_real = os.path.realpath(found)
+        if found_real == mount_real or found_real.startswith(mount_real + os.sep):
+            staged_dir = os.path.join(out_dir, f'dmg_{depth}')
+            os.makedirs(staged_dir, exist_ok=True)
+            staged_bin = os.path.join(staged_dir, os.path.basename(found))
+            shutil.copy2(found, staged_bin)
+            src_dir = os.path.dirname(found)
+            try:
+                entries = sorted(os.listdir(src_dir))
+            except OSError:
+                entries = []
+            for name in entries:
+                if name == os.path.basename(found):
+                    continue
+                cand = os.path.join(src_dir, name)
+                if _should_copy_sibling(name, cand):
+                    shutil.copy2(cand, os.path.join(staged_dir, name))
+            return staged_bin
         return found
     finally:
         subprocess.run([hdiutil, 'detach', '-quiet', mount_point],
@@ -598,7 +812,8 @@ def _extract_pkg(archive_path, out_dir):
     pkgutil = shutil.which('pkgutil')
     if pkgutil:
         pkg_out = os.path.join(out_dir, 'pkg')
-        subprocess.run([pkgutil, '--expand-full', archive_path, pkg_out], check=True)
+        subprocess.run([pkgutil, '--expand-full', archive_path, pkg_out],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         return
     raise ValueError('extracting macOS .pkg requires macOS pkgutil')
 
@@ -610,13 +825,17 @@ def _extract_windows_installer(archive_path, out_dir):
         if msiexec and sys.platform.startswith('win'):
             target = os.path.join(out_dir, 'msi')
             os.makedirs(target, exist_ok=True)
-            subprocess.run([msiexec, '/a', os.path.abspath(archive_path), '/qn', f'TARGETDIR={os.path.abspath(target)}'], check=True)
+            subprocess.run(
+                [msiexec, '/a', os.path.abspath(archive_path), '/qn', f'TARGETDIR={os.path.abspath(target)}'],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+            )
             return
         msiextract = shutil.which('msiextract')
         if msiextract:
             target = os.path.join(out_dir, 'msi')
             os.makedirs(target, exist_ok=True)
-            subprocess.run([msiextract, '-C', target, archive_path], check=True)
+            subprocess.run([msiextract, '-C', target, archive_path],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
             return
     sevenz = shutil.which('7z') or shutil.which('7zz')
     if sevenz:
@@ -709,17 +928,20 @@ def _extract_engine_img(img_path, out_dir, tmp_dir):
         src.seek(offset)
         remaining = size
 
+        written_total = 0
+
         def copy_bounded(dst_f, decompressor=None):
-            nonlocal remaining
+            nonlocal remaining, written_total
             while remaining > 0:
                 chunk = src.read(min(remaining, 1 << 20))
                 if not chunk:
                     break
                 remaining -= len(chunk)
-                if decompressor is not None:
-                    dst_f.write(decompressor.decompress(chunk))
-                else:
-                    dst_f.write(chunk)
+                out_chunk = decompressor.decompress(chunk) if decompressor is not None else chunk
+                written_total += len(out_chunk)
+                if written_total > MAX_EXTRACT_BYTES:
+                    raise _ExtractionSecurityError('Engine OS rootfs exceeds 2 GiB safety limit')
+                dst_f.write(out_chunk)
 
         with open(rootfs_path, 'wb') as dst:
             if magic.startswith(XZ_MAGIC):
@@ -729,7 +951,7 @@ def _extract_engine_img(img_path, out_dir, tmp_dir):
                 with open(gz_tmp, 'wb') as gz_out:
                     copy_bounded(gz_out)
                 with gzip.open(gz_tmp, 'rb') as gz_in:
-                    shutil.copyfileobj(gz_in, dst, length=1 << 20)
+                    _copy_stream_bounded(gz_in, dst, 0, MAX_EXTRACT_BYTES)
             else:
                 copy_bounded(dst)
 
@@ -773,21 +995,29 @@ def _extract_engine_img(img_path, out_dir, tmp_dir):
 
 
 def _find_processor_in_tree(root_dir, allow_nested=True, tmp_dir=None, out_dir=None, depth=0):
-    """Search root_dir for stems-processor(.exe), optionally unpacking one nested archive."""
+    """Search root_dir for non-symlink stems-processor(.exe), optionally unpacking one nested archive."""
+    root_real = os.path.realpath(root_dir)
     names = ('stems-processor.exe', 'stems-processor')
     nested_archives = []
-    for base, _dirs, files in os.walk(root_dir):
+    for base, dirs, files in os.walk(root_dir, followlinks=False):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
         for target in names:
             if target in files:
                 full = os.path.join(base, target)
-                if os.path.isfile(full):
-                    return full
+                if os.path.islink(full) or not os.path.isfile(full):
+                    continue
+                full_real = os.path.realpath(full)
+                if full_real != root_real and not full_real.startswith(root_real + os.sep):
+                    continue
+                return full
         if allow_nested and depth < 2:
             for fname in files:
                 lower = fname.lower()
                 if lower.endswith(('.sqsh.signed', '.sqsh', '.tar.zst', '.tar.zstd', '.zip', '.pkg', '.tar.gz', '.tgz', '.tar.xz')):
                     if 'stem' in lower or lower.endswith('.pkg'):
-                        nested_archives.append(os.path.join(base, fname))
+                        full = os.path.join(base, fname)
+                        if not os.path.islink(full) and os.path.isfile(full):
+                            nested_archives.append(full)
     if allow_nested and depth < 2 and tmp_dir and out_dir:
         for idx, arc in enumerate(nested_archives):
             sub_out = os.path.join(out_dir, f'nested_{depth}_{idx}')
@@ -796,6 +1026,8 @@ def _find_processor_in_tree(root_dir, allow_nested=True, tmp_dir=None, out_dir=N
                 found = _unpack_into(arc, sub_out, tmp_dir, depth=depth + 1)
                 if found:
                     return found
+            except _ExtractionSecurityError:
+                raise
             except ValueError:
                 continue
     return None
@@ -844,7 +1076,7 @@ def _unpack_into(source_path, out_dir, tmp_dir, depth=0):
 
 
 def _should_copy_sibling(entry_name, entry_path):
-    if not os.path.isfile(entry_path):
+    if os.path.islink(entry_path) or not os.path.isfile(entry_path):
         return False
     lower = entry_name.lower()
     if '.so.' in lower:
@@ -852,7 +1084,8 @@ def _should_copy_sibling(entry_name, entry_path):
     return any(lower.endswith(ext) for ext in _SIDECAR_EXTS)
 
 
-def extract_official_processor(source, dest_dir=None, check_arch=True, platform_sys=None, machine=None, opener=None):
+def extract_official_processor(source, dest_dir=None, check_arch=True, platform_sys=None, machine=None,
+                               opener=None, expected_sha256=None, allow_insecure_http=False):
     """Extract a user-supplied official stems-processor package/URL into dest_dir.
 
     Copies stems-processor(.exe) and sibling runtime libraries/model files into
@@ -867,15 +1100,23 @@ def extract_official_processor(source, dest_dir=None, check_arch=True, platform_
 
     with tempfile.TemporaryDirectory(prefix='enginex-official-stems-') as tmp_dir:
         if _is_url(source_str):
-            local_source = _download_to(source_str, tmp_dir, opener=opener)
+            local_source = _download_to(
+                source_str, tmp_dir, opener=opener,
+                expected_sha256=expected_sha256,
+                allow_insecure_http=allow_insecure_http,
+            )
         else:
             local_source = os.path.abspath(os.path.expanduser(source_str))
             if not os.path.exists(local_source):
                 raise ValueError(f'official stems source not found: {source_str}')
+            if expected_sha256 and os.path.isfile(local_source):
+                _verify_file_sha256(local_source, expected_sha256)
 
         unpack_dir = os.path.join(tmp_dir, 'unpack')
         os.makedirs(unpack_dir, exist_ok=True)
         found = _unpack_into(local_source, unpack_dir, tmp_dir)
+        if os.path.islink(found):
+            raise _ExtractionSecurityError(f'refusing symlink stems-processor binary: {found!r}')
 
         if check_arch:
             ok, reason = check_binary_compatible(found, platform_sys=plat, machine=machine)
@@ -890,17 +1131,27 @@ def extract_official_processor(source, dest_dir=None, check_arch=True, platform_
         installed = os.path.join(dest, target_name)
 
         def _copy_file(src_f, dst_f, make_exec=False):
+            if os.path.islink(src_f):
+                raise _ExtractionSecurityError(f'refusing to copy symlink: {src_f!r}')
             if os.path.abspath(src_f) == os.path.abspath(dst_f):
                 return
             tmp_f = dst_f + '.tmp'
-            shutil.copy2(src_f, tmp_f)
-            if not plat.startswith('win'):
-                st = os.stat(tmp_f)
-                if make_exec:
-                    os.chmod(tmp_f, (st.st_mode & 0o777) | 0o755)
-                else:
-                    os.chmod(tmp_f, (st.st_mode & 0o777) | 0o644)
-            os.replace(tmp_f, dst_f)
+            try:
+                shutil.copy2(src_f, tmp_f)
+                if not plat.startswith('win'):
+                    st = os.stat(tmp_f)
+                    if make_exec:
+                        os.chmod(tmp_f, (st.st_mode & 0o777) | 0o755)
+                    else:
+                        os.chmod(tmp_f, (st.st_mode & 0o777) | 0o644)
+                os.replace(tmp_f, dst_f)
+            except Exception:
+                try:
+                    if os.path.lexists(tmp_f):
+                        os.unlink(tmp_f)
+                except OSError:
+                    pass
+                raise
 
         _copy_file(found, installed, make_exec=True)
 
@@ -923,8 +1174,10 @@ def _main(argv=None):
     p = argparse.ArgumentParser(description='Locate or extract a user-supplied official Engine stems-processor.')
     p.add_argument('--find', action='store_true', help='Print the discovered local official stems-processor path')
     p.add_argument('--explicit', default='', help='Explicit stems-processor binary or directory')
-    p.add_argument('--extract', default='', help='Extract official stems-processor from a local file or runtime-supplied HTTP(S) URL')
+    p.add_argument('--extract', default='', help='Extract official stems-processor from a local file or runtime-supplied HTTPS URL')
     p.add_argument('--dest', default='', help='Destination directory for --extract (default ~/.enginex-stems/official)')
+    p.add_argument('--sha256', default='', help='Optional expected SHA-256 hex digest of the source file/download')
+    p.add_argument('--allow-insecure-http', action='store_true', help='Allow non-loopback plain HTTP URLs for --extract')
     p.add_argument('--no-arch-check', action='store_true', help='Skip host architecture verification during --extract')
     args = p.parse_args(argv)
     if args.extract:
@@ -933,6 +1186,8 @@ def _main(argv=None):
                 args.extract,
                 dest_dir=args.dest or None,
                 check_arch=not args.no_arch_check,
+                expected_sha256=args.sha256 or None,
+                allow_insecure_http=args.allow_insecure_http,
             )
         except Exception as e:
             print(str(e), file=sys.stderr)

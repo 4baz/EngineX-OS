@@ -83,7 +83,7 @@ func (s *Server) relayStatusView() relayConfigStatus {
 }
 
 func neuralStems(st *stems.LANState) bool {
-	return st != nil && st.Online && st.Backend == stems.Neural
+	return st != nil && st.Online && stems.IsNeural(st.Backend)
 }
 
 // routedStems picks which answer the deck shows, the saved one (stems-lan.json) or

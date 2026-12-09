@@ -299,3 +299,60 @@ func TestWebUIAcceptsOfficialEngineBackend(t *testing.T) {
 		t.Fatal("pkg/webui/index.html missing Official Engine status rendering")
 	}
 }
+
+func TestNeuralAndRoutedStemsAcceptOfficialEngine(t *testing.T) {
+	now := time.Now()
+	lanEngine := &stems.LANState{
+		Endpoint: "http://192.168.1.50:17890",
+		Hostname: "studio-mac",
+		Backend:  stems.OfficialEngine,
+		Online:   true,
+		Checked:  now.Add(-5 * time.Second),
+	}
+	lanOfficialAlias := &stems.LANState{
+		Endpoint: "http://192.168.1.51:17890",
+		Hostname: "studio-win",
+		Backend:  "official",
+		Online:   true,
+		Checked:  now.Add(-5 * time.Second),
+	}
+	relayHPSS := &stems.LANState{
+		Endpoint: "https://relay.example.com",
+		Hostname: "relay.example.com",
+		Backend:  "hpss",
+		Online:   true,
+		Relay:    true,
+		Checked:  now,
+	}
+	relayEngine := &stems.LANState{
+		Endpoint: "https://relay.example.com",
+		Hostname: "relay.example.com",
+		Backend:  stems.OfficialEngine,
+		Online:   true,
+		Relay:    true,
+		Checked:  now,
+	}
+	offlineEngine := &stems.LANState{
+		Endpoint: "http://192.168.1.50:17890",
+		Backend:  stems.OfficialEngine,
+		Online:   false,
+		Checked:  now,
+	}
+
+	if !neuralStems(lanEngine) || !neuralStems(lanOfficialAlias) {
+		t.Fatal("neuralStems must accept online OfficialEngine / official renderers")
+	}
+	if neuralStems(relayHPSS) || neuralStems(offlineEngine) || neuralStems(nil) {
+		t.Fatal("neuralStems accepted non-neural or offline renderer")
+	}
+
+	// Online LAN Official Engine renderer must NOT be replaced by a newer HPSS-only relay answer.
+	if got := routedStems(lanEngine, relayHPSS); got != lanEngine {
+		t.Fatalf("routedStems(lanEngine, relayHPSS) = %+v, want lanEngine", got)
+	}
+	// Newer online relay Official Engine renderer wins over an older LAN HPSS renderer.
+	lanHPSS := &stems.LANState{Endpoint: "http://192.168.1.60:17890", Backend: "hpss", Online: true, Checked: now.Add(-10 * time.Second)}
+	if got := routedStems(lanHPSS, relayEngine); got != relayEngine {
+		t.Fatalf("routedStems(lanHPSS, relayEngine) = %+v, want relayEngine", got)
+	}
+}

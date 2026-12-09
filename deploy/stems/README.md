@@ -31,7 +31,7 @@ separator measured better than HPSS (#238).
 | `internal/stemsproc` | Deck client, run as `enginex-suite stems-processor` (`/usr/local/bin/stems-processor`) |
 | `cmd/enginex-stemsd` | Renderer HTTP service with multi-session support and LAN mDNS/UDP responder |
 | `cmd/enginex-relay` | Public entry point (`POST /v1/engine`, `GET /healthz/stems`) |
-| `tools/stems` | `worker.py`, `run-home-worker.sh`, `run-home-worker.ps1`, `render.py`, `test_worker.py` |
+| `tools/stems` | `worker.py`, `official.py`, `engine_aac.py`, `run-home-worker.sh`, `run-home-worker.ps1`, `render.py`, `test_worker.py`, `test_official_backend.py` |
 
 ## Deck client settings
 
