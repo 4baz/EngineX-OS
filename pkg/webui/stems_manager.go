@@ -63,23 +63,11 @@ type stemsDeckCommand struct {
 	Artist             string `json:"artist,omitempty"`
 	TargetEngine       string `json:"targetEngine,omitempty"`
 	QueuedAt           int64  `json:"queuedAt"`
-	// Phase is "intent", "verified" or "ready" (see stems_queue.go); empty means
-	// ready (records written before phases existed).
-	Phase string `json:"phase,omitempty"`
-	// UniversalID is the Engine universal track ID the deck verified for
-	// (DatabaseUUID, TrackID) before the file was unlinked.
-	UniversalID string `json:"universalId,omitempty"`
-	// FileSize and FileMTimeNs identify the stem file the intent was recorded for.
-	FileSize    int64 `json:"fileSize,omitempty"`
-	FileMTimeNs int64 `json:"fileMtimeNs,omitempty"`
-	// Staging is read only to drop records of a pre-phase draft.
-	Staging bool `json:"staging,omitempty"`
+	Staging            bool   `json:"staging,omitempty"`
 }
 
 type stemsManagerState struct {
 	mu       sync.Mutex
-	opMu     sync.Mutex // serializes mutations and unlink recovery; taken before mu
-	loadErr  error
 	loaded   bool
 	seq      int64
 	inflight []stemsInflightJob
@@ -90,21 +78,12 @@ type stemsFileTarget struct {
 	Drive       string `json:"drive"`
 	Filename    string `json:"filename"`
 	LibraryRoot string `json:"libraryRoot,omitempty"`
-	// Optional identity the console saw in the listing: when present, all of it
-	// must still match at mutation time (a swapped stick or a re-rendered file is
-	// skipped as "changed").
-	LibraryUUID string `json:"libraryUuid,omitempty"`
-	MTimeUnix   int64  `json:"mtimeUnix,omitempty"`
-	SizeBytes   int64  `json:"sizeBytes,omitempty"`
 }
 
 type stemsDeleteRequest struct {
 	Drive       string            `json:"drive"`
 	Filename    string            `json:"filename"`
 	LibraryRoot string            `json:"libraryRoot,omitempty"`
-	LibraryUUID string            `json:"libraryUuid,omitempty"`
-	MTimeUnix   int64             `json:"mtimeUnix,omitempty"`
-	SizeBytes   int64             `json:"sizeBytes,omitempty"`
 	Engine      string            `json:"engine"`
 	All         bool              `json:"all,omitempty"`
 	Items       []stemsFileTarget `json:"items"`
@@ -152,6 +131,14 @@ func (s *Server) stemsStateDir() string {
 		return ""
 	}
 	return "/data/enginex/state"
+}
+
+func (s *Server) stemsCommandsPath() string {
+	dir := s.stemsStateDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, stemsCommandsFile)
 }
 
 func (s *Server) stemsInternalRoot() string {
@@ -304,10 +291,7 @@ type deckSafetySnapshot struct {
 	decks      []deckState
 	anyPlaying bool
 	anyLoaded  bool
-	// unknownLoaded: only the clock feed is fresh and a deck has a track loaded
-	// whose identity that feed does not carry.
-	unknownLoaded bool
-	openFiles     *stemOpenSnapshot
+	openFiles  *stemOpenSnapshot
 }
 
 func (s *Server) captureDeckSafety(withOpenFiles bool) deckSafetySnapshot {
@@ -334,15 +318,7 @@ func (s *Server) captureDeckSafety(withOpenFiles bool) deckSafetySnapshot {
 	}
 	s.shadow.mu.Unlock()
 
-	// A shadow that never heard from the deck tells nothing: it is the same
-	// unknown state as a missing shadow, not an empty one.
-	if !everObserved {
-		snap.failClosed = true
-		snap.failReason = "deck playback state is unknown"
-		snap.failCode = "stale"
-		return snap
-	}
-	if !ownFresh && !clockFresh {
+	if everObserved && !ownFresh && !clockFresh {
 		snap.failClosed = true
 		snap.failReason = "deck playback state is stale"
 		snap.failCode = "stale"
@@ -356,31 +332,14 @@ func (s *Server) captureDeckSafety(withOpenFiles bool) deckSafetySnapshot {
 			snap.anyLoaded = true
 		}
 	}
-	// The clock feed carries play state and "a track is loaded" but not which
-	// track. Without a fresh own-deck feed a loaded deck's identity is unknown, so
-	// a destructive operation cannot prove it is not that deck's file.
-	if !ownFresh {
-		for _, d := range s.clockDecksCopy() {
-			if d.Loaded || d.Playing || d.SongLoading {
-				snap.unknownLoaded = true
-				snap.anyLoaded = true
-			}
-		}
-	}
 	return snap
-}
-
-func (s *Server) clockDecksCopy() []deckState {
-	s.shadow.mu.Lock()
-	defer s.shadow.mu.Unlock()
-	return slices.Clone(s.shadow.clockDecks)
 }
 
 func isDeckLoaded(d deckState) bool {
 	if d.emptyPeer {
 		return false
 	}
-	return d.Playing || d.SongLoading || d.Loaded || strings.TrimSpace(d.Path) != "" || strings.TrimSpace(d.Title) != "" || strings.TrimSpace(d.Key) != "" || strings.TrimSpace(d.ID) != ""
+	return d.Playing || d.SongLoading || strings.TrimSpace(d.Path) != "" || strings.TrimSpace(d.Title) != "" || strings.TrimSpace(d.Key) != "" || strings.TrimSpace(d.ID) != ""
 }
 
 func normalizeDeckComparePath(p string) string {
@@ -427,13 +386,6 @@ func (snap *deckSafetySnapshot) checkSafety(fullPath, driveRoot string, info ste
 	var absTrack string
 	if info.TrackPath != "" && driveRoot != "" && !filepath.IsAbs(info.TrackPath) {
 		absTrack = normalizeDeckComparePath(filepath.Join(driveRoot, filepath.FromSlash(info.TrackPath)))
-	}
-
-	if snap.unknownLoaded {
-		if snap.anyPlaying {
-			return true, true, "a deck is playing and its track cannot be identified", "playing"
-		}
-		return true, false, "a deck has a track loaded that cannot be identified", "loaded"
 	}
 
 	matchedLoaded := false
@@ -578,12 +530,6 @@ func (s *Server) resolveSafeStemFile(libs []stemsLibrary, driveName, libraryRoot
 	if len(matched) == 0 {
 		return stemsLibrary{}, "", nil, http.StatusNotFound, errors.New("drive not found")
 	}
-	type hit struct {
-		lib  stemsLibrary
-		full string
-		fi   os.FileInfo
-	}
-	var hits []hit
 	for _, lib := range matched {
 		stemsDir := filepath.Join(lib.LibRoot, "Stems")
 		if err := stems.VerifyStemsDir(lib.LibRoot, stemsDir); err != nil {
@@ -614,13 +560,7 @@ func (s *Server) resolveSafeStemFile(libs []stemsLibrary, driveName, libraryRoot
 		if lib.ReadOnly {
 			return stemsLibrary{}, "", nil, http.StatusConflict, errors.New("drive is mounted read-only")
 		}
-		hits = append(hits, hit{lib, fullPath, fi})
-	}
-	if len(hits) > 1 {
-		return stemsLibrary{}, "", nil, http.StatusConflict, errors.New("ambiguous: the same stem file exists in several libraries on this drive; specify libraryRoot")
-	}
-	if len(hits) == 1 {
-		return hits[0].lib, hits[0].full, hits[0].fi, http.StatusOK, nil
+		return lib, fullPath, fi, http.StatusOK, nil
 	}
 	return stemsLibrary{}, "", nil, http.StatusNotFound, errors.New("stem file not found")
 }
@@ -662,6 +602,184 @@ func (s *Server) removeStreamingStemEntry(driveRoot, trackPath string) {
 	if changed {
 		_ = saveState(s.stemsFile(), stripStemsAuth(all))
 	}
+}
+
+func (s *Server) ensureStemsCommandsLoadedLocked() {
+	if s.stemsMgr.loaded {
+		return
+	}
+	s.stemsMgr.loaded = true
+	p := s.stemsCommandsPath()
+	if p == "" {
+		return
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var saved []stemsDeckCommand
+	if err := json.Unmarshal(b, &saved); err != nil {
+		return
+	}
+	// Discard any unfinished staging records from an interrupted crash before os.Remove.
+	out := make([]stemsDeckCommand, 0, len(saved))
+	for _, c := range saved {
+		if c.Staging || c.ID == "" {
+			continue
+		}
+		out = append(out, c)
+	}
+	if len(out) > maxStemsCommands {
+		out = out[len(out)-maxStemsCommands:]
+	}
+	s.stemsMgr.commands = out
+}
+
+func (s *Server) saveStemsCommandsLocked() error {
+	p := s.stemsCommandsPath()
+	if p == "" {
+		return nil
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.stemsMgr.commands, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".stems-commands-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	_ = tmp.Chmod(0o644)
+	_ = tmp.Sync()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, p); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func (s *Server) activeStemsCommandsCountLocked() int {
+	n := 0
+	for _, c := range s.stemsMgr.commands {
+		if !c.Staging {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) stageStemsCommand(cmd stemsDeckCommand) (stemsDeckCommand, error) {
+	s.stemsMgr.mu.Lock()
+	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	if cmd.Action == "recalculate" && len(s.stemsMgr.commands) >= maxStemsCommands {
+		return stemsDeckCommand{}, fmt.Errorf("max %d queued recalculations reached", maxStemsCommands)
+	}
+	s.stemsMgr.seq++
+	cmd.ID = fmt.Sprintf("stem-cmd-%d-%d", time.Now().UTC().UnixMilli(), s.stemsMgr.seq)
+	cmd.QueuedAt = time.Now().UTC().Unix()
+	cmd.Staging = true
+	s.stemsMgr.commands = append(s.stemsMgr.commands, cmd)
+	// For non-recalculate cache-drop hints, trim oldest delete hint if over cap
+	// while never evicting a recalculate command.
+	if cmd.Action != "recalculate" && len(s.stemsMgr.commands) > maxStemsCommands {
+		for i, c := range s.stemsMgr.commands {
+			if c.Action != "recalculate" && !c.Staging {
+				s.stemsMgr.commands = append(s.stemsMgr.commands[:i], s.stemsMgr.commands[i+1:]...)
+				break
+			}
+		}
+	}
+	if err := s.saveStemsCommandsLocked(); err != nil {
+		// Roll back in-memory staged entry so nothing is leaked on failure.
+		s.stemsMgr.commands = slices.DeleteFunc(s.stemsMgr.commands, func(c stemsDeckCommand) bool {
+			return c.ID == cmd.ID
+		})
+		return stemsDeckCommand{}, err
+	}
+	return cmd, nil
+}
+
+func (s *Server) commitStemsCommand(id string) (stemsDeckCommand, error) {
+	s.stemsMgr.mu.Lock()
+	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	var committed stemsDeckCommand
+	found := false
+	for i := range s.stemsMgr.commands {
+		if s.stemsMgr.commands[i].ID == id {
+			s.stemsMgr.commands[i].Staging = false
+			committed = s.stemsMgr.commands[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		return stemsDeckCommand{}, errors.New("staged command not found")
+	}
+	return committed, s.saveStemsCommandsLocked()
+}
+
+func (s *Server) rollbackStemsCommand(id string) {
+	s.stemsMgr.mu.Lock()
+	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	s.stemsMgr.commands = slices.DeleteFunc(s.stemsMgr.commands, func(c stemsDeckCommand) bool {
+		return c.ID == id
+	})
+	_ = s.saveStemsCommandsLocked()
+}
+
+func (s *Server) listStemsCommands() []stemsDeckCommand {
+	s.stemsMgr.mu.Lock()
+	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	out := make([]stemsDeckCommand, 0, len(s.stemsMgr.commands))
+	for _, c := range s.stemsMgr.commands {
+		if !c.Staging {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (s *Server) ackStemsCommands(ids []string) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	drop := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		drop[id] = true
+	}
+	s.stemsMgr.mu.Lock()
+	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	before := len(s.stemsMgr.commands)
+	s.stemsMgr.commands = slices.DeleteFunc(s.stemsMgr.commands, func(c stemsDeckCommand) bool {
+		return drop[c.ID]
+	})
+	removed := before - len(s.stemsMgr.commands)
+	if removed > 0 {
+		_ = s.saveStemsCommandsLocked()
+	}
+	return removed
 }
 
 func rejectCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
@@ -782,24 +900,20 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 			Drive:       req.Drive,
 			Filename:    req.Filename,
 			LibraryRoot: req.LibraryRoot,
-			LibraryUUID: req.LibraryUUID,
-			MTimeUnix:   req.MTimeUnix,
-			SizeBytes:   req.SizeBytes,
 		})
 	}
 	targets = append(targets, req.Items...)
-
-	// Mutations and unlink recovery run one at a time, so a poll cannot resume a
-	// command this request has just staged.
-	s.stemsMgr.opMu.Lock()
-	defer s.stemsMgr.opMu.Unlock()
 
 	// Cache stemsLibraries() ONCE per HTTP request (P2-8).
 	libs := s.stemsLibraries()
 	allFiles := s.scanAllStemFilesWithLibs(ctx, libs, false)
 	byFullKey := make(map[string]stems.StemFileInfo, len(allFiles))
+	byDriveFile := make(map[string]stems.StemFileInfo, len(allFiles))
 	for _, f := range allFiles {
 		byFullKey[f.Drive+"\x00"+filepath.Clean(f.LibraryRoot)+"\x00"+f.Filename] = f
+		if _, exists := byDriveFile[f.Drive+"\x00"+f.Filename]; !exists {
+			byDriveFile[f.Drive+"\x00"+f.Filename] = f
+		}
 	}
 
 	if len(targets) == 0 {
@@ -847,15 +961,13 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 
 	safety := s.captureDeckSafety(true)
 	deleted := []stemsDeletedItem{}
-	queued := []stemsDeletedItem{}
 	skipped := []stemsSkippedItem{}
 	errList := []string{}
 	commands := []stemsDeckCommand{}
 	touchedLibs := map[string]stemsLibrary{}
 	var freedBytes int64
 
-	// Phase 1: Validate every target (path containment, identity, safety guard)
-	// BEFORE anything is queued or deleted.
+	// Phase 1: Validate every target (path containment + safety guard) BEFORE deleting anything.
 	planned := make([]plannedStemMutation, 0, len(deduped))
 	for _, t := range deduped {
 		lib, fullPath, fi, code, err := s.resolveSafeStemFile(libs, t.Drive, t.LibraryRoot, t.Filename)
@@ -866,10 +978,11 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 			errList = append(errList, fmt.Sprintf("%s/%s: %v", t.Drive, t.Filename, err))
 			continue
 		}
-		// Exact match only: drive identity + this library + this filename. No
-		// fallback to "the first copy on any drive".
 		info, ok := byFullKey[t.Drive+"\x00"+filepath.Clean(lib.LibRoot)+"\x00"+t.Filename]
 		if !ok {
+			info = byDriveFile[t.Drive+"\x00"+t.Filename]
+		}
+		if info.Filename == "" {
 			info = stems.StemFileInfo{
 				Drive:       lib.DriveName,
 				DriveKind:   lib.DriveKind,
@@ -877,36 +990,6 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 				Filename:    t.Filename,
 				SizeBytes:   fi.Size(),
 			}
-		}
-		skip := func(reason, code string) bool {
-			if singleMode {
-				return true
-			}
-			skipped = append(skipped, stemsSkippedItem{Drive: t.Drive, Filename: t.Filename, Reason: reason, Code: code})
-			return false
-		}
-		// Evidence the console saw must still be true: same library, same file.
-		if t.LibraryUUID != "" && !strings.EqualFold(strings.TrimSpace(t.LibraryUUID), info.LibraryUUID) ||
-			t.MTimeUnix != 0 && t.MTimeUnix != fi.ModTime().UTC().Unix() ||
-			t.SizeBytes != 0 && t.SizeBytes != fi.Size() {
-			if skip("the drive or the stem file changed since the list was loaded", "changed") {
-				return http.StatusConflict, nil, "changed", errors.New("the drive or the stem file changed since the list was loaded; refresh the list")
-			}
-			continue
-		}
-		if enqueue && s.stemsCommandPending(lib.DriveName, lib.LibRoot, t.Filename) {
-			if skip("a command for this stem is already queued", "queued") {
-				return http.StatusConflict, nil, "queued", errors.New("a command for this stem is already queued")
-			}
-			continue
-		}
-		// A recalculation needs one renderable target in this very library. An
-		// unresolved stem would be deleted and could never be re-rendered.
-		if enqueue && recalculate && (!info.Renderable || info.TrackID <= 0 || info.LibraryUUID == "") {
-			if skip("the stem is not linked to a track in its library; it cannot be recalculated", "unresolved") {
-				return http.StatusUnprocessableEntity, nil, "unresolved", errors.New("the stem is not linked to a track in its library; it cannot be recalculated")
-			}
-			continue
 		}
 		inUse, playing, reason, reasonCode := safety.checkSafety(fullPath, lib.DriveRoot, info)
 		if inUse || playing {
@@ -933,17 +1016,32 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 		})
 	}
 
-	if enqueue {
-		// Phase 2: write-ahead. The whole batch is reserved against the cap (delete
-		// hints count too) and persisted durably BEFORE any file is touched; a
-		// refusal here has no side effect.
+	// Phase 2 (P1-1): For queued recalculations, verify command queue capacity
+	// BEFORE deleting any .stems file so we never lose recalculation commands.
+	if enqueue && recalculate && len(planned) > 0 {
+		s.stemsMgr.mu.Lock()
+		s.ensureStemsCommandsLoadedLocked()
+		curCount := len(s.stemsMgr.commands)
+		s.stemsMgr.mu.Unlock()
+		if curCount+len(planned) > maxStemsCommands {
+			return http.StatusConflict, nil, "capacity", fmt.Errorf(
+				"max %d queued recalculations (queued=%d, requested=%d)",
+				maxStemsCommands, curCount, len(planned),
+			)
+		}
+	}
+
+	// Phase 3: Stage+persist command BEFORE os.Remove so a persistence error never
+	// deletes a .stems file without its queued command.
+	for _, p := range planned {
 		action := "delete"
 		if recalculate {
 			action = "recalculate"
 		}
-		batch := make([]stemsDeckCommand, 0, len(planned))
-		for _, p := range planned {
-			batch = append(batch, stemsDeckCommand{
+		var stagedID string
+		if enqueue {
+			dbUUID := p.info.OriginDatabaseUUID
+			staged, err := s.stageStemsCommand(stemsDeckCommand{
 				Action:             action,
 				Drive:              p.lib.DriveName,
 				Filename:           p.target.Filename,
@@ -951,95 +1049,73 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 				TrackID:            p.info.TrackID,
 				OriginTrackID:      p.info.OriginTrackID,
 				OriginDatabaseUUID: p.info.OriginDatabaseUUID,
-				DatabaseUUID:       p.info.LibraryUUID,
+				DatabaseUUID:       dbUUID,
 				TrackPath:          p.info.TrackPath,
 				Title:              p.info.Title,
 				Artist:             p.info.Artist,
 				TargetEngine:       targetEngine,
-				FileSize:           p.fi.Size(),
-				FileMTimeNs:        p.fi.ModTime().UnixNano(),
 			})
-		}
-		staged, err := s.stageStemsCommands(batch)
-		if err != nil {
-			if isStemsCapacityError(err) {
-				return http.StatusConflict, nil, "capacity", err
-			}
-			return http.StatusInternalServerError, nil, "persist", err
-		}
-		// Phase 3: a recalculation only waits for the deck to verify its mapping;
-		// the original stays until then. A delete unlinks now, from the persisted
-		// intent, with every precondition re-read right before the unlink.
-		for i, p := range planned {
-			cmd := staged[i]
-			if recalculate {
-				commands = append(commands, cmd)
-				queued = append(queued, stemsDeletedItem{Drive: p.target.Drive, Filename: p.target.Filename, SizeBytes: p.fi.Size()})
-				continue
-			}
-			res, lib, why, uerr := s.unlinkStemsCommandFile(ctx, libs, cmd)
-			if res == stemUnlinkDone {
-				committed, cerr := s.commitStemsCommand(cmd.ID)
-				stemsCrashPoint("after-commit")
-				if cerr != nil {
-					// The file is gone and the persisted verified record resumes to
-					// ready after a restart; the deck is told as soon as it is ready.
-					errList = append(errList, fmt.Sprintf("%s/%s: queue commit: %v", p.target.Drive, p.target.Filename, cerr))
-				}
-				commands = append(commands, committed)
-				freedBytes += p.fi.Size()
-				deleted = append(deleted, stemsDeletedItem{Drive: p.target.Drive, Filename: p.target.Filename, SizeBytes: p.fi.Size()})
-				touchedLibs[lib.LibRoot] = lib
-				if lib.Internal && p.info.TrackPath != "" {
-					s.removeStreamingStemEntry(p.lib.DriveRoot, p.info.TrackPath)
-				}
-				continue
-			}
-			// The file was not unlinked: take the intent back so nothing stays queued.
-			if rerr := s.rollbackStemsCommand(cmd.ID); rerr != nil {
-				errList = append(errList, fmt.Sprintf("%s/%s: queue rollback: %v", p.target.Drive, p.target.Filename, rerr))
-			}
-			if uerr != nil {
+			if err != nil {
 				if singleMode {
-					return http.StatusInternalServerError, nil, "", uerr
+					code := http.StatusInternalServerError
+					if strings.Contains(err.Error(), "max ") {
+						code = http.StatusConflict
+					}
+					return code, nil, "persist", err
 				}
-				errList = append(errList, fmt.Sprintf("%s/%s: %v", p.target.Drive, p.target.Filename, uerr))
+				errList = append(errList, fmt.Sprintf("%s/%s: queue persist: %v", p.target.Drive, p.target.Filename, err))
 				continue
+			}
+			stagedID = staged.ID
+		}
+
+		if err := os.Remove(p.fullPath); err != nil {
+			if stagedID != "" {
+				s.rollbackStemsCommand(stagedID)
 			}
 			if singleMode {
-				return http.StatusConflict, nil, "in-use", errors.New(cmp.Or(why, "stem file could not be removed"))
+				return http.StatusInternalServerError, nil, "", err
 			}
-			skipped = append(skipped, stemsSkippedItem{Drive: p.target.Drive, Filename: p.target.Filename, Reason: cmp.Or(why, "stem file could not be removed"), Code: "in-use"})
+			errList = append(errList, fmt.Sprintf("%s/%s: %v", p.target.Drive, p.target.Filename, err))
+			continue
 		}
-	} else {
-		// Deck-driven delete: the deck already drives the follow-up, so no command is
-		// queued. Revalidate each file against a fresh guard right before the unlink.
-		for _, p := range planned {
-			if reason, code, ok := s.revalidateStemFile(p); !ok {
-				if singleMode {
-					return http.StatusConflict, nil, code, errors.New(reason)
-				}
-				skipped = append(skipped, stemsSkippedItem{Drive: p.target.Drive, Filename: p.target.Filename, Reason: reason, Code: code})
-				continue
+
+		if stagedID != "" {
+			committed, err := s.commitStemsCommand(stagedID)
+			if err == nil {
+				commands = append(commands, committed)
+			} else {
+				errList = append(errList, fmt.Sprintf("%s/%s: queue commit: %v", p.target.Drive, p.target.Filename, err))
 			}
-			if err := os.Remove(p.fullPath); err != nil {
-				if singleMode {
-					return http.StatusInternalServerError, nil, "", err
-				}
-				errList = append(errList, fmt.Sprintf("%s/%s: %v", p.target.Drive, p.target.Filename, err))
-				continue
-			}
-			freedBytes += p.fi.Size()
-			deleted = append(deleted, stemsDeletedItem{Drive: p.target.Drive, Filename: p.target.Filename, SizeBytes: p.fi.Size()})
-			touchedLibs[p.lib.LibRoot] = p.lib
-			if !recalculate && p.lib.Internal && p.info.TrackPath != "" {
-				s.removeStreamingStemEntry(p.lib.DriveRoot, p.info.TrackPath)
-			}
+		}
+
+		freedBytes += p.fi.Size()
+		deleted = append(deleted, stemsDeletedItem{
+			Drive:     p.target.Drive,
+			Filename:  p.target.Filename,
+			SizeBytes: p.fi.Size(),
+		})
+		touchedLibs[p.lib.LibRoot] = p.lib
+
+		if !recalculate && p.lib.Internal && p.info.TrackPath != "" {
+			s.removeStreamingStemEntry(p.lib.DriveRoot, p.info.TrackPath)
 		}
 	}
 
 	// Refresh enginex-stems-index.json and enginex-stems-map.txt on every modified drive.
-	s.refreshStemsLibs(ctx, touchedLibs)
+	now := time.Now().UTC()
+	receipts := stems.LoadRenderReceipts(s.stemsStateDir())
+	for _, lib := range touchedLibs {
+		_, _ = stems.ScanLibrary(ctx, stems.ScanOptions{
+			LibraryRoot: lib.LibRoot,
+			DriveName:   lib.DriveName,
+			DriveKind:   lib.DriveKind,
+			DriveRoot:   lib.DriveRoot,
+			Receipts:    receipts,
+			WriteMap:    !lib.ReadOnly,
+			Now:         now,
+		})
+	}
 
 	resp := map[string]any{
 		"deleted":      deleted,
@@ -1049,37 +1125,10 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 		"commands":     commands,
 	}
 	if recalculate {
-		// Queued recalculations have not touched their files yet; a deck-driven one
-		// (enqueue=false) has deleted its file and reports it as recalculated.
-		if enqueue {
-			resp["recalculated"] = queued
-		} else {
-			resp["recalculated"] = deleted
-		}
-		resp["queued"] = queued
+		resp["recalculated"] = deleted
 		resp["targetEngine"] = targetEngine
 	}
 	return http.StatusOK, resp, "", nil
-}
-
-// revalidateStemFile re-reads the guard state directly before an unlink: the file
-// must still be the one planned, and a fresh playback/open-file snapshot must
-// still allow it.
-func (s *Server) revalidateStemFile(p plannedStemMutation) (reason, code string, ok bool) {
-	fi, err := os.Lstat(p.fullPath)
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() ||
-		fi.Size() != p.fi.Size() || !fi.ModTime().Equal(p.fi.ModTime()) {
-		return "the stem file changed while the request ran", "changed", false
-	}
-	snap := s.captureDeckSafety(false)
-	inUse, playing, reason, code := snap.checkSafety(p.fullPath, p.lib.DriveRoot, p.info)
-	if inUse || playing {
-		if reason == "" {
-			reason = "stem file is currently in use"
-		}
-		return reason, code, false
-	}
-	return "", "", true
 }
 
 func (s *Server) stemsFilesDelete(w http.ResponseWriter, r *http.Request) {
@@ -1175,134 +1224,102 @@ func (s *Server) tidalLookupTrack(gid string) (trackRef, bool) {
 	return ref, ok
 }
 
-// findMatchingStemInfo is the lenient lookup for the read-only info endpoint.
 func findMatchingStemInfo(all []stems.StemFileInfo, driveRootByLib map[string]string, wantPath string, wantTrackID, wantOriginID int64, wantDBUUID, wantTitle, wantArtist string) *stems.StemFileInfo {
-	hit, _ := matchStemInfo(all, driveRootByLib, wantPath, wantTrackID, wantOriginID, wantDBUUID, wantTitle, wantArtist, false)
-	return hit
-}
-
-// matchStemInfo picks the one stem file that ALL supplied evidence agrees on:
-// the ID pair (the deck's trackId and databaseUuid name a track in one library;
-// an origin pair may be shared by copies on several drives) and the exact
-// absolute track path. Several candidates is ambiguous: it returns nil with
-// ambiguous=true instead of a guess. strict (destructive callers) uses no
-// suffix, trackId-only or title fallbacks, and supplied evidence that matches
-// nothing is a refusal.
-func matchStemInfo(all []stems.StemFileInfo, driveRootByLib map[string]string, wantPath string, wantTrackID, wantOriginID int64, wantDBUUID, wantTitle, wantArtist string, strict bool) (*stems.StemFileInfo, bool) {
-	absOf := func(f *stems.StemFileInfo) string {
-		fp := normalizeDeckComparePath(f.TrackPath)
-		if fp == "" {
-			return ""
-		}
-		if dr := driveRootByLib[f.LibraryRoot]; dr != "" && !filepath.IsAbs(f.TrackPath) {
-			return normalizeDeckComparePath(filepath.Join(dr, filepath.FromSlash(f.TrackPath)))
-		}
-		return fp
-	}
-	pick := func(set []int) (*stems.StemFileInfo, bool) {
-		switch len(set) {
-		case 0:
-			return nil, false
-		case 1:
-			return &all[set[0]], false
-		}
-		return nil, true
-	}
-	var idSet, pathSet []int
-	idEvidence := wantDBUUID != "" && (wantTrackID > 0 || wantOriginID > 0)
-	if idEvidence {
-		// 1. (trackId, databaseUuid) names a track of ONE library.
-		if wantTrackID > 0 {
-			for i := range all {
-				if all[i].TrackID == wantTrackID && strings.EqualFold(all[i].LibraryUUID, wantDBUUID) {
-					idSet = append(idSet, i)
-				}
-			}
-		}
-		// 2. Otherwise the origin pair, which copies on several drives can share.
-		if len(idSet) == 0 {
-			for i := range all {
-				f := &all[i]
-				if !strings.EqualFold(f.OriginDatabaseUUID, wantDBUUID) {
-					continue
-				}
-				if (wantOriginID > 0 && f.OriginTrackID == wantOriginID) || (wantTrackID > 0 && (f.OriginTrackID == wantTrackID || f.TrackID == wantTrackID)) {
-					idSet = append(idSet, i)
-				}
+	// 1. Exact (originTrackId, dbUuid) match
+	if wantOriginID > 0 && wantDBUUID != "" {
+		for i := range all {
+			f := &all[i]
+			if f.OriginTrackID == wantOriginID && strings.EqualFold(f.OriginDatabaseUUID, wantDBUUID) {
+				return f
 			}
 		}
 	}
+	// 2. Exact (trackId, dbUuid) match
+	if wantTrackID > 0 && wantDBUUID != "" {
+		for i := range all {
+			f := &all[i]
+			if (f.TrackID == wantTrackID || f.OriginTrackID == wantTrackID) && strings.EqualFold(f.OriginDatabaseUUID, wantDBUUID) {
+				return f
+			}
+		}
+	}
+	// 3. Path match: exact normalized absolute-path pass FIRST; fall back to
+	// drive-relative suffix match ONLY if there is a single unique match across
+	// all drives (never blindly pick the first drive on ambiguity).
 	if wantPath != "" {
 		wantAbs := filepath.IsAbs(wantPath)
 		for i := range all {
-			if wantAbs && absOf(&all[i]) == wantPath {
-				pathSet = append(pathSet, i)
+			f := &all[i]
+			fp := normalizeDeckComparePath(f.TrackPath)
+			if fp == "" {
+				continue
 			}
-		}
-		if len(pathSet) == 0 && !strict {
-			for i := range all {
-				f := &all[i]
-				fp := normalizeDeckComparePath(f.TrackPath)
-				if fp == "" {
-					continue
+			absFP := fp
+			if dr := driveRootByLib[f.LibraryRoot]; dr != "" && !filepath.IsAbs(f.TrackPath) {
+				absFP = normalizeDeckComparePath(filepath.Join(dr, filepath.FromSlash(f.TrackPath)))
+			}
+			if wantAbs {
+				if wantPath == absFP {
+					return f
 				}
-				if wantPath == fp ||
-					strings.HasSuffix(wantPath, "/"+strings.TrimPrefix(fp, "/")) ||
-					strings.HasSuffix(absOf(f), "/"+strings.TrimPrefix(wantPath, "/")) {
-					pathSet = append(pathSet, i)
-				}
+			} else if wantPath == fp {
+				// Relative wantPath exact match still needs uniqueness across drives.
+				continue
 			}
 		}
-	}
-	switch {
-	case idEvidence && wantPath != "":
-		// Both were supplied: the candidate must satisfy both.
-		var both []int
-		for _, i := range idSet {
-			if slices.Contains(pathSet, i) {
-				both = append(both, i)
+		var suffixHit *stems.StemFileInfo
+		suffixCount := 0
+		for i := range all {
+			f := &all[i]
+			fp := normalizeDeckComparePath(f.TrackPath)
+			if fp == "" {
+				continue
+			}
+			absFP := fp
+			if dr := driveRootByLib[f.LibraryRoot]; dr != "" && !filepath.IsAbs(f.TrackPath) {
+				absFP = normalizeDeckComparePath(filepath.Join(dr, filepath.FromSlash(f.TrackPath)))
+			}
+			if wantPath == fp ||
+				strings.HasSuffix(wantPath, "/"+strings.TrimPrefix(fp, "/")) ||
+				strings.HasSuffix(absFP, "/"+strings.TrimPrefix(wantPath, "/")) {
+				suffixHit = f
+				suffixCount++
 			}
 		}
-		if len(both) > 0 || strict {
-			return pick(both)
+		if suffixCount == 1 {
+			return suffixHit
 		}
-		if len(idSet) == 0 {
-			return pick(pathSet) // the ID pair matched nothing: the path alone decides
-		}
-		return nil, false // the evidence conflicts
-	case idEvidence && len(idSet) > 0:
-		return pick(idSet)
-	case wantPath != "":
-		return pick(pathSet)
 	}
-	if strict {
-		return nil, false
-	}
-	// Lenient fallbacks for the read-only info lookup.
+	// 4. Fallback unique trackId match
 	if wantTrackID > 0 {
-		var set []int
+		var hit *stems.StemFileInfo
+		count := 0
 		for i := range all {
 			if all[i].TrackID == wantTrackID || all[i].OriginTrackID == wantTrackID {
-				set = append(set, i)
+				hit = &all[i]
+				count++
 			}
 		}
-		if len(set) == 1 {
-			return &all[set[0]], false
+		if count == 1 {
+			return hit
 		}
 	}
+	// 5. Fallback unique title+artist match (for deck header taps without path)
 	if wantTitle != "" {
-		var set []int
+		var hit *stems.StemFileInfo
+		count := 0
 		for i := range all {
 			if strings.EqualFold(strings.TrimSpace(all[i].Title), wantTitle) &&
 				(wantArtist == "" || strings.EqualFold(strings.TrimSpace(all[i].Artist), wantArtist)) {
-				set = append(set, i)
+				hit = &all[i]
+				count++
 			}
 		}
-		if len(set) == 1 {
-			return &all[set[0]], false
+		if count == 1 {
+			return hit
 		}
 	}
-	return nil, false
+	return nil
 }
 
 // stemsRenderEventPost handles on-deck QML render lifecycle notifications
@@ -1521,13 +1538,7 @@ func (s *Server) stemsDeckDeletePost(w http.ResponseWriter, r *http.Request) {
 		for _, lib := range libs {
 			driveRootByLib[lib.LibRoot] = lib.DriveRoot
 		}
-		hit, ambiguous := matchStemInfo(all, driveRootByLib, wantPath, req.TrackID, req.OriginTrackID, strings.ToLower(strings.TrimSpace(req.OriginDatabaseUUID)), "", "", true)
-		if ambiguous {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "ambiguous: the same track has stem files on several drives", "reason": "ambiguous"})
-			return
-		}
+		hit := findMatchingStemInfo(all, driveRootByLib, wantPath, req.TrackID, req.OriginTrackID, strings.ToLower(strings.TrimSpace(req.OriginDatabaseUUID)), "", "")
 		if hit == nil {
 			respond(w, map[string]any{"ok": true, "deleted": false, "internalTrackId": 0})
 			return
@@ -1559,8 +1570,6 @@ func (s *Server) stemsDeckDeletePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stemsCommandsGet(w http.ResponseWriter, r *http.Request) {
-	// Every poll also finishes unlinks a restart or a busy deck left pending.
-	s.resumeStemsUnlinks(r.Context())
 	respond(w, map[string]any{"commands": s.listStemsCommands()})
 }
 
@@ -1579,48 +1588,6 @@ func (s *Server) stemsCommandsAckPost(w http.ResponseWriter, r *http.Request) {
 	if body.ID != "" {
 		body.IDs = append(body.IDs, body.ID)
 	}
-	// The answer is success only after the removal is on disk.
-	acked, err := s.ackStemsCommandsErr(body.IDs)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
-		return
-	}
+	acked := s.ackStemsCommands(body.IDs)
 	respond(w, map[string]any{"ok": true, "acked": acked})
-}
-
-// stemsCommandsVerifyPost takes the deck's answer for a recalculation that waits
-// for its mapping (POST /v1/enginex/stems/commands/verify). ok:true carries the
-// Engine universal ID the deck checked against (databaseUuid, trackId); ok:false
-// drops the command and the original stem stays.
-func (s *Server) stemsCommandsVerifyPost(w http.ResponseWriter, r *http.Request) {
-	if rejectCrossOrigin(w, r) {
-		return
-	}
-	var body struct {
-		ID          string `json:"id"`
-		OK          bool   `json:"ok"`
-		UniversalID string `json:"universalId"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	dropped, err := s.verifyStemsCommand(strings.TrimSpace(body.ID), body.OK, body.UniversalID)
-	if err != nil {
-		code := http.StatusInternalServerError
-		switch {
-		case errors.Is(err, errStemsCmdBadID):
-			code = http.StatusBadRequest
-		case errors.Is(err, errStemsCmdNotFound), errors.Is(err, errStemsCmdPhase):
-			code = http.StatusConflict
-		}
-		fail(w, code, err)
-		return
-	}
-	if !dropped {
-		// The mapping is verified: unlink now when the guards allow it, otherwise
-		// the next poll resumes it.
-		s.resumeStemsUnlinks(r.Context())
-	}
-	respond(w, map[string]any{"ok": true, "dropped": dropped})
 }

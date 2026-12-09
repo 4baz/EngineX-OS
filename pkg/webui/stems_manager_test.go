@@ -135,7 +135,6 @@ func TestStemsManagerListFilterDeleteBulkAndRecalculate(t *testing.T) {
 
 	s := New(Config{AccessToken: token, MediaRoot: mediaRoot, StateDir: stateDir, UIDir: uiDir}, nil)
 	defer s.Close()
-	seedIdleShadow(s)
 
 	// Unauthenticated request rejected.
 	w := httptest.NewRecorder()
@@ -226,33 +225,8 @@ func TestStemsManagerListFilterDeleteBulkAndRecalculate(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("recalculate = %d: %s", w.Code, w.Body.String())
 	}
-	// Write-ahead: the old stem stays until the deck verifies its track mapping.
-	if _, err := os.Stat(p3); err != nil {
-		t.Fatalf("recalculate removed %s before the deck verified the mapping: %v", p3, err)
-	}
-	var pre struct {
-		Commands []stemsDeckCommand `json:"commands"`
-	}
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, authedReq("GET", "/v1/enginex/stems/commands", "", ""))
-	_ = json.Unmarshal(w.Body.Bytes(), &pre)
-	var intents []stemsDeckCommand
-	for _, c := range pre.Commands {
-		if c.Action == "recalculate" {
-			intents = append(intents, c)
-		}
-	}
-	if len(intents) != 1 || intents[0].Phase != stemPhaseIntent || intents[0].TrackID != 3 || intents[0].DatabaseUUID != usbUUID {
-		t.Fatalf("expected one intent command for local track 3 in library %s: %+v", usbUUID, pre.Commands)
-	}
-	vb, _ := json.Marshal(map[string]any{"id": intents[0].ID, "ok": true, "universalId": "3"})
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, authedReq("POST", "/v1/enginex/stems/commands/verify", string(vb), ""))
-	if w.Code != http.StatusOK {
-		t.Fatalf("verify = %d: %s", w.Code, w.Body.String())
-	}
 	if _, err := os.Stat(p3); !os.IsNotExist(err) {
-		t.Fatalf("verified recalculate did not remove old stem %s", p3)
+		t.Fatalf("recalculate did not remove old stem %s", p3)
 	}
 
 	// On-deck gateway fetches & acknowledges queued recalculate command.
@@ -321,7 +295,6 @@ func TestStemsManagerPathTraversalAndInUseGuards(t *testing.T) {
 
 	s := New(Config{AccessToken: token, MediaRoot: mediaRoot, StateDir: stateDir, UIDir: uiDir}, nil)
 	defer s.Close()
-	seedIdleShadow(s)
 
 	// 1. Path traversal, non-.stems, and symlink escape MUST be rejected.
 	badBodies := []string{
@@ -437,7 +410,6 @@ func TestStemsGatewayInfoRenderEventsAndClickActionSetting(t *testing.T) {
 
 	s := New(Config{AccessToken: token, MediaRoot: mediaRoot, StateDir: stateDir, UIDir: uiDir}, nil)
 	defer s.Close()
-	seedIdleShadow(s)
 
 	// 1. Non-loopback client cannot hit /v1/enginex/stems/info.
 	rRemote := httptest.NewRequest("GET", "/v1/enginex/stems/info?trackId=7", nil)
@@ -551,20 +523,11 @@ func TestStemsManagerR2CapacityPersistenceCSFRGuardsAndMatching(t *testing.T) {
 	_, _ = dbA.Exec(`INSERT INTO Track(id, path, filename, title, artist, album, originTrackId, originDatabaseUuid) VALUES
 		(1, '../Music/Same.mp3', 'Same.mp3', 'Shared Title', 'Shared Artist', 'Alb', 1, ?),
 		(2, '../Music/Two.mp3', 'Two.mp3', 'Second Song', 'Second Artist', 'Alb', 2, ?)`, uuidA, uuidA)
-	// Every bulk stem except #50 (kept unresolved for the fail-closed test) has a
-	// track row, so 65 of them are renderable and exceed the queue cap.
-	for i := 3; i <= 66; i++ {
-		if i == 50 {
-			continue
-		}
-		_, _ = dbA.Exec(`INSERT INTO Track(id, path, filename, title, artist, album, originTrackId, originDatabaseUuid) VALUES(?, ?, ?, ?, 'Bulk', '', ?, ?)`,
-			i, fmt.Sprintf("../Music/Bulk%d.mp3", i), fmt.Sprintf("Bulk%d.mp3", i), fmt.Sprintf("Bulk %d", i), i, uuidA)
-	}
 	_ = dbA.Close()
 
-	// Create 66 stem files on USB_A for the P1-1 capacity overflow test.
-	bulkItems := make([]stemsFileTarget, 0, 66)
-	for i := 1; i <= 66; i++ {
+	// Create 65 stem files on USB_A for P1-1 capacity overflow test.
+	bulkItems := make([]stemsFileTarget, 0, 65)
+	for i := 1; i <= 65; i++ {
 		fn := fmt.Sprintf("%d %s.stems", i, uuidA)
 		_ = os.WriteFile(filepath.Join(stemsA, fn), []byte("stem-bytes"), 0o644)
 		bulkItems = append(bulkItems, stemsFileTarget{Drive: "USB_A", Filename: fn})
@@ -618,7 +581,6 @@ func TestStemsManagerR2CapacityPersistenceCSFRGuardsAndMatching(t *testing.T) {
 		UIDir:       uiDir,
 	}, nil)
 	defer s.Close()
-	seedIdleShadow(s)
 
 	// Seed streaming-stems.json for P2-6 fallback + cleanup test.
 	s.stemsMu.Lock()
@@ -702,11 +664,8 @@ func TestStemsManagerR2CapacityPersistenceCSFRGuardsAndMatching(t *testing.T) {
 		if len(cmds) != 1 || cmds[0].Action != "recalculate" || cmds[0].DatabaseUUID != uuidA {
 			t.Fatalf("P1-1/P2-5 persisted command mismatch after restart: %+v", cmds)
 		}
-		// The recalculation still waits for the deck to verify it: drop the intent so
-		// later subtests start with a clean queue (the original stem was never touched).
-		if dropped, err := s.verifyStemsCommand(cmds[0].ID, false, ""); err != nil || !dropped {
-			t.Fatalf("drop intent: dropped=%v err=%v", dropped, err)
-		}
+		s2.ackStemsCommands([]string{cmds[0].ID})
+		s.ackStemsCommands([]string{cmds[0].ID})
 	})
 
 	t.Run("P1.1_persist_failure_keeps_file", func(t *testing.T) {

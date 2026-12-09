@@ -1603,7 +1603,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			ShadowPausedFollow bool `json:"shadowPausedFollow"`
 			// PendingStemCommands: omitted when zero so X-UI-Digest stays constant while idle.
 			PendingStemCommands int `json:"pendingStemCommands,omitempty"`
-		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, s.countStemsCommands()})
+		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, len(s.listStemsCommands())})
 		if err != nil {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return
