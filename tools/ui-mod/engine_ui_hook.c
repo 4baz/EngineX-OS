@@ -39,6 +39,7 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/un.h>
+#include <sys/statvfs.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -5322,10 +5323,17 @@ static void pack_dir(char *out, size_t size) {
 
 /* Pre-indexed single-file binary pack cache (<pack_dir>/.pack.bin) for O(1)
  * zero-copy QRC registration across all 12+ qRegisterResourceData calls.
- * Built lazily off the critical path on the first boot of a pack; invalidated
- * automatically whenever UI_ROOT/.pack-id changes or packs/ is replaced. */
+ * Built lazily off the critical path by walking <pack_dir> directly on disk
+ * (never retaining Qt/heap pointers, never affected by mods-overlay shadowing,
+ * and never publishing an incomplete index); invalidated whenever
+ * UI_ROOT/.pack-id changes or packs/ is replaced. */
 #define PACK_BIN_MAGIC 0x314B5058u /* "XPK1" */
 #define PACK_BIN_MAX_ENTRIES 8192u
+#define PACK_BIN_MAX_BYTES (32u * 1024u * 1024u)
+#define PACK_BIN_MAX_FILE_BYTES (16u * 1024u * 1024u)
+#define PACK_BIN_MIN_FREE_PAD (16ULL * 1024ULL * 1024ULL)
+#define PACK_BIN_MAX_DEPTH 32
+#define PACK_BIN_MAX_DIR_CAP (1u << 20)
 
 struct pack_bin_hdr {
     uint32_t magic;
@@ -5334,7 +5342,7 @@ struct pack_bin_hdr {
     uint32_t strings_len;
     uint32_t data_off;
     uint32_t reserved;
-    char pack_id[68];
+    char pack_id[72];
 };
 
 struct pack_bin_entry {
@@ -5345,6 +5353,9 @@ struct pack_bin_entry {
     uint64_t stamp;
 };
 
+_Static_assert(sizeof(struct pack_bin_hdr) % 8 == 0, "pack_bin_hdr must be 8-byte aligned");
+_Static_assert(sizeof(struct pack_bin_entry) % 8 == 0, "pack_bin_entry must be 8-byte aligned");
+
 struct pack_bin_view {
     char pack_dir[128];
     const uchar *map;
@@ -5354,15 +5365,25 @@ struct pack_bin_view {
     const char *strings;
     uint32_t strings_len;
     uint32_t *file_ht;
-    uint32_t file_mask;
+    uint32_t file_cap;
     uint64_t *dir_ht;
-    uint32_t dir_mask;
+    uint32_t dir_cap;
     int tried;
     int valid;
 };
 
 static struct pack_bin_view g_pack_bin;
 static pthread_mutex_t g_pack_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t pack_bin_read_stamp(const struct pack_bin_entry *e) {
+    uint64_t s;
+    memcpy(&s, &e->stamp, sizeof s);
+    return s;
+}
+
+static void pack_bin_write_stamp(struct pack_bin_entry *e, uint64_t s) {
+    memcpy(&e->stamp, &s, sizeof s);
+}
 
 static uint64_t fnv1a_bytes(const void *data, size_t len) {
     const uchar *p = (const uchar *)data;
@@ -5382,46 +5403,59 @@ static void read_pack_id(char *out, size_t sz) {
     out[strcspn(out, "\r\n")] = 0;
 }
 
-static void pack_bin_dir_insert(uint64_t *ht, uint32_t mask, const char *path, size_t len) {
+static int pack_bin_dir_insert(uint64_t *ht, uint32_t cap, const char *path, size_t len) {
+    if (!ht || cap == 0 || (cap & (cap - 1u)) != 0) return 0;
+    uint32_t mask = cap - 1u;
     /* Insert every non-empty parent directory prefix (e.g. "/Skins", "/Skins/Embedded"). */
     for (size_t i = 1; i < len; i++) {
         if (path[i] != '/') continue;
         uint64_t h = fnv1a_bytes(path, i);
         if (h == 0) h = 1;
         uint32_t slot = (uint32_t)h & mask;
-        for (uint32_t probes = 0; probes <= mask; probes++) {
+        int placed = 0;
+        for (uint32_t probes = 0; probes < cap; probes++) {
             if (ht[slot] == 0 || ht[slot] == h) {
                 ht[slot] = h;
+                placed = 1;
                 break;
             }
             slot = (slot + 1u) & mask;
         }
+        if (!placed) return 0;
     }
+    return 1;
 }
 
 static int pack_bin_dir_has(const struct pack_bin_view *v, const char *path) {
     size_t len = strlen(path);
     if (!len) return 1;
+    if (!v->dir_ht || v->dir_cap == 0) return 0;
     uint64_t h = fnv1a_bytes(path, len);
     if (h == 0) h = 1;
-    uint32_t slot = (uint32_t)h & v->dir_mask;
-    while (v->dir_ht[slot] != 0) {
-        if (v->dir_ht[slot] == h) return 1;
-        slot = (slot + 1u) & v->dir_mask;
+    uint32_t mask = v->dir_cap - 1u;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t probes = 0; probes < v->dir_cap; probes++) {
+        uint64_t cur = v->dir_ht[slot];
+        if (cur == 0) return 0;
+        if (cur == h) return 1;
+        slot = (slot + 1u) & mask;
     }
     return 0;
 }
 
 static const struct pack_bin_entry *pack_bin_find(const struct pack_bin_view *v, const char *path) {
+    if (!v->file_ht || v->file_cap == 0) return NULL;
     size_t len = strlen(path);
     uint64_t h = fnv1a_bytes(path, len);
-    uint32_t slot = (uint32_t)h & v->file_mask;
-    while (v->file_ht[slot] != 0) {
-        uint32_t idx = v->file_ht[slot] - 1u;
-        const struct pack_bin_entry *e = &v->entries[idx];
+    uint32_t mask = v->file_cap - 1u;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t probes = 0; probes < v->file_cap; probes++) {
+        uint32_t ent_idx = v->file_ht[slot];
+        if (ent_idx == 0) return NULL;
+        const struct pack_bin_entry *e = &v->entries[ent_idx - 1u];
         if (e->path_len == len && memcmp(v->strings + e->path_off, path, len) == 0)
             return e;
-        slot = (slot + 1u) & v->file_mask;
+        slot = (slot + 1u) & mask;
     }
     return NULL;
 }
@@ -5456,12 +5490,12 @@ static int pack_bin_try_load(const char *pdir) {
     }
     struct stat st, dir_st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)sizeof(struct pack_bin_hdr) ||
-        st.st_size > 32 * 1024 * 1024) {
+        st.st_size > (off_t)PACK_BIN_MAX_BYTES) {
         close(fd);
         pthread_mutex_unlock(&g_pack_mu);
         return 0;
     }
-    char cur_id[68];
+    char cur_id[sizeof(((struct pack_bin_hdr *)0)->pack_id)];
     read_pack_id(cur_id, sizeof cur_id);
     if (!cur_id[0] && stat(pdir, &dir_st) == 0 && dir_st.st_mtime > st.st_mtime) {
         close(fd);
@@ -5487,14 +5521,25 @@ static int pack_bin_try_load(const char *pdir) {
             hdr->data_off >= hdr->strings_off + hdr->strings_len && hdr->data_off <= flen) {
             const struct pack_bin_entry *ents = (const struct pack_bin_entry *)(base + sizeof(struct pack_bin_hdr));
             const char *strs = (const char *)(base + hdr->strings_off);
+            uint64_t slash_count = 0;
             ok = 1;
             for (uint32_t i = 0; i < hdr->count; i++) {
                 if (ents[i].path_len == 0 || ents[i].path_off >= hdr->strings_len ||
                     ents[i].path_len >= hdr->strings_len - ents[i].path_off ||
                     strs[ents[i].path_off + ents[i].path_len] != 0 ||
                     ents[i].data_off < hdr->data_off || ents[i].data_off > flen ||
-                    ents[i].data_len == 0 || (size_t)ents[i].data_len + 4u > flen - ents[i].data_off ||
+                    flen - ents[i].data_off < 4u ||
+                    ents[i].data_len == 0 ||
+                    ents[i].data_len > flen - ents[i].data_off - 4u ||
                     be32(base + ents[i].data_off) != ents[i].data_len) {
+                    ok = 0;
+                    break;
+                }
+                const char *p = strs + ents[i].path_off;
+                for (uint32_t k = 1; k < ents[i].path_len; k++) {
+                    if (p[k] == '/') slash_count++;
+                }
+                if (slash_count > PACK_BIN_MAX_DIR_CAP / 2u) {
                     ok = 0;
                     break;
                 }
@@ -5502,32 +5547,50 @@ static int pack_bin_try_load(const char *pdir) {
             if (ok) {
                 uint32_t fcap = 16u;
                 while (fcap < hdr->count * 2u) fcap <<= 1;
-                uint32_t dcap = fcap < 256u ? 256u : fcap;
-                uint32_t *fht = calloc(fcap, sizeof *fht);
-                uint64_t *dht = calloc(dcap, sizeof *dht);
-                if (fht && dht) {
-                    for (uint32_t i = 0; i < hdr->count; i++) {
-                        const char *p = strs + ents[i].path_off;
-                        uint32_t slot = (uint32_t)fnv1a_bytes(p, ents[i].path_len) & (fcap - 1u);
-                        while (fht[slot] != 0) slot = (slot + 1u) & (fcap - 1u);
-                        fht[slot] = i + 1u;
-                        pack_bin_dir_insert(dht, dcap - 1u, p, ents[i].path_len);
-                    }
-                    g_pack_bin.map = base;
-                    g_pack_bin.map_len = flen;
-                    g_pack_bin.entries = ents;
-                    g_pack_bin.count = hdr->count;
-                    g_pack_bin.strings = strs;
-                    g_pack_bin.strings_len = hdr->strings_len;
-                    g_pack_bin.file_ht = fht;
-                    g_pack_bin.file_mask = fcap - 1u;
-                    g_pack_bin.dir_ht = dht;
-                    g_pack_bin.dir_mask = dcap - 1u;
-                    g_pack_bin.valid = 1;
-                } else {
-                    free(fht);
-                    free(dht);
+                uint32_t dcap = 256u;
+                uint64_t need_dirs = (slash_count + 1ULL) * 2ULL;
+                while ((uint64_t)dcap < need_dirs && dcap < PACK_BIN_MAX_DIR_CAP) dcap <<= 1;
+                if ((uint64_t)dcap < need_dirs) {
                     ok = 0;
+                } else {
+                    uint32_t *fht = calloc(fcap, sizeof *fht);
+                    uint64_t *dht = calloc(dcap, sizeof *dht);
+                    if (fht && dht) {
+                        for (uint32_t i = 0; i < hdr->count; i++) {
+                            const char *p = strs + ents[i].path_off;
+                            uint32_t slot = (uint32_t)fnv1a_bytes(p, ents[i].path_len) & (fcap - 1u);
+                            uint32_t probes = 0;
+                            while (fht[slot] != 0 && probes < fcap) {
+                                slot = (slot + 1u) & (fcap - 1u);
+                                probes++;
+                            }
+                            if (probes >= fcap || !pack_bin_dir_insert(dht, dcap, p, ents[i].path_len)) {
+                                ok = 0;
+                                break;
+                            }
+                            fht[slot] = i + 1u;
+                        }
+                        if (ok) {
+                            g_pack_bin.map = base;
+                            g_pack_bin.map_len = flen;
+                            g_pack_bin.entries = ents;
+                            g_pack_bin.count = hdr->count;
+                            g_pack_bin.strings = strs;
+                            g_pack_bin.strings_len = hdr->strings_len;
+                            g_pack_bin.file_ht = fht;
+                            g_pack_bin.file_cap = fcap;
+                            g_pack_bin.dir_ht = dht;
+                            g_pack_bin.dir_cap = dcap;
+                            g_pack_bin.valid = 1;
+                        } else {
+                            free(fht);
+                            free(dht);
+                        }
+                    } else {
+                        free(fht);
+                        free(dht);
+                        ok = 0;
+                    }
                 }
             }
         }
@@ -5537,25 +5600,8 @@ static int pack_bin_try_load(const char *pdir) {
     return ok;
 }
 
-#ifndef ENGINE_UI_HOOK_TEST
-struct pack_build_rec {
-    char *path;
-    const uchar *blob; /* {be32 len, bytes}, lifetime == Engine process */
-    uint32_t len;
-    uint64_t stamp;
-};
-static struct pack_build_rec *g_pb_recs;
-static uint32_t g_pb_count, g_pb_cap;
-static char g_pb_dir[128];
-static uint64_t g_pb_last_ns;
-static int g_pb_started;
-static pthread_mutex_t g_pb_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static uint64_t hook_mono_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-}
+static uchar *load_blob(const char *path);
+static uint64_t content_stamp(const uchar *p, size_t n);
 
 static int pack_write_all(int fd, const void *buf, size_t len) {
     const uchar *p = (const uchar *)buf;
@@ -5572,6 +5618,221 @@ static int pack_write_all(int fd, const void *buf, size_t len) {
     return 1;
 }
 
+struct pack_walk_item {
+    char *rel_path;
+    uint32_t size;
+};
+
+struct pack_walk_list {
+    struct pack_walk_item *items;
+    uint32_t count;
+    uint32_t cap;
+    uint64_t strs_len;
+    uint64_t data_bytes;
+    int aborted;
+};
+
+static void pack_walk_cleanup_tmps(const char *pdir) {
+    DIR *d = opendir(pdir);
+    if (!d) return;
+    int dfd = dirfd(d);
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strncmp(de->d_name, ".pack.bin.tmp.", 14) == 0) {
+            if (dfd >= 0) (void)unlinkat(dfd, de->d_name, 0);
+        }
+    }
+    closedir(d);
+}
+
+static void pack_walk_collect(const char *pdir, const char *rel_prefix, int depth, struct pack_walk_list *out) {
+    if (out->aborted) return;
+    if (depth > PACK_BIN_MAX_DEPTH) {
+        out->aborted = 1;
+        return;
+    }
+    char full_dir[700];
+    if (snprintf(full_dir, sizeof full_dir, "%s%s", pdir, rel_prefix) >= (int)sizeof full_dir) {
+        out->aborted = 1;
+        return;
+    }
+    DIR *d = opendir(full_dir);
+    if (!d) {
+        out->aborted = 1;
+        return;
+    }
+    struct dirent *de;
+    while (!out->aborted && (de = readdir(d)) != NULL) {
+        const char *name = de->d_name;
+        if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
+            continue;
+        if (depth == 0 && (strcmp(name, ".pack.bin") == 0 || strncmp(name, ".pack.bin.tmp.", 14) == 0))
+            continue;
+        char rel[512], full[700];
+        if (snprintf(rel, sizeof rel, "%s/%s", rel_prefix, name) >= (int)sizeof rel ||
+            snprintf(full, sizeof full, "%s%s", pdir, rel) >= (int)sizeof full) {
+            out->aborted = 1;
+            break;
+        }
+        struct stat st;
+        if (lstat(full, &st) != 0) {
+            out->aborted = 1;
+            break;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            pack_walk_collect(pdir, rel, depth + 1, out);
+        } else if (S_ISREG(st.st_mode)) {
+            if (st.st_size <= 0 || st.st_size >= (off_t)PACK_BIN_MAX_FILE_BYTES) {
+                out->aborted = 1;
+                break;
+            }
+            if (out->count >= PACK_BIN_MAX_ENTRIES) {
+                out->aborted = 1;
+                break;
+            }
+            if (out->count == out->cap) {
+                uint32_t ncap = out->cap ? out->cap * 2u : 512u;
+                if (ncap > PACK_BIN_MAX_ENTRIES) ncap = PACK_BIN_MAX_ENTRIES;
+                struct pack_walk_item *ni = realloc(out->items, (size_t)ncap * sizeof *ni);
+                if (!ni) {
+                    out->aborted = 1;
+                    break;
+                }
+                out->items = ni;
+                out->cap = ncap;
+            }
+            char *cp = strdup(rel);
+            if (!cp) {
+                out->aborted = 1;
+                break;
+            }
+            uint32_t fsz = (uint32_t)st.st_size;
+            out->items[out->count++] = (struct pack_walk_item){cp, fsz};
+            out->strs_len += strlen(cp) + 1ULL;
+            out->data_bytes += (4ULL + (uint64_t)fsz + 3ULL) & ~3ULL;
+        } else {
+            /* Refuse symlinks/special files rather than publishing a partial index. */
+            out->aborted = 1;
+            break;
+        }
+    }
+    closedir(d);
+}
+
+/* Walk <pdir> directly on disk and atomically publish <pdir>/.pack.bin.
+ * Guarantees 100% pack completeness (independent of mods-overlay and Qt registration
+ * order), zero Qt/heap pointer retention (safe on aarch64 near_data), bounded 32 MiB
+ * output size, and >= 2*est_size + 16 MiB free-space safety margin via statvfs. */
+static __attribute__((unused)) int pack_bin_build_dir(const char *pdir) {
+    if (!pdir || !pdir[0]) return 0;
+    pack_walk_cleanup_tmps(pdir);
+
+    struct pack_walk_list list;
+    memset(&list, 0, sizeof list);
+    pack_walk_collect(pdir, "", 0, &list);
+
+    int built = 0;
+    if (!list.aborted && list.count > 0 && list.count <= PACK_BIN_MAX_ENTRIES) {
+        uint64_t ent_end = (uint64_t)sizeof(struct pack_bin_hdr) + (uint64_t)list.count * sizeof(struct pack_bin_entry);
+        uint64_t data_off = (ent_end + list.strs_len + 3ULL) & ~3ULL;
+        uint64_t est_size = data_off + list.data_bytes;
+        struct statvfs sv;
+        int space_ok = 0;
+        if (est_size <= PACK_BIN_MAX_BYTES && statvfs(pdir, &sv) == 0) {
+            uint64_t bsz = sv.f_frsize ? (uint64_t)sv.f_frsize : (uint64_t)sv.f_bsize;
+            uint64_t need_bytes = 2ULL * est_size + PACK_BIN_MIN_FREE_PAD;
+            if (bsz > 0 && (uint64_t)sv.f_bavail >= (need_bytes + bsz - 1ULL) / bsz) {
+                space_ok = 1;
+            }
+        }
+        char tmp_path[256], dst_path[256];
+        if (space_ok &&
+            snprintf(tmp_path, sizeof tmp_path, "%s/.pack.bin.tmp.%ld", pdir, (long)getpid()) < (int)sizeof tmp_path &&
+            snprintf(dst_path, sizeof dst_path, "%s/.pack.bin", pdir) < (int)sizeof dst_path) {
+            int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (fd >= 0) {
+                struct pack_bin_hdr hdr;
+                memset(&hdr, 0, sizeof hdr);
+                hdr.magic = PACK_BIN_MAGIC;
+                hdr.count = list.count;
+                hdr.strings_off = (uint32_t)ent_end;
+                hdr.strings_len = (uint32_t)list.strs_len;
+                hdr.data_off = (uint32_t)data_off;
+                read_pack_id(hdr.pack_id, sizeof hdr.pack_id);
+
+                struct pack_bin_entry *ents = calloc(list.count, sizeof *ents);
+                char *strbuf = malloc((size_t)list.strs_len);
+                int ok = (ents != NULL && strbuf != NULL && lseek(fd, (off_t)data_off, SEEK_SET) == (off_t)data_off);
+                static const uchar zeros[4] = {0, 0, 0, 0};
+                uint32_t soff = 0, doff = hdr.data_off;
+                for (uint32_t i = 0; ok && i < list.count; i++) {
+                    char full[700];
+                    if (snprintf(full, sizeof full, "%s%s", pdir, list.items[i].rel_path) >= (int)sizeof full) {
+                        ok = 0;
+                        break;
+                    }
+                    uchar *blob = load_blob(full);
+                    if (!blob || be32(blob) != list.items[i].size) {
+                        free(blob);
+                        ok = 0;
+                        break;
+                    }
+                    uint32_t plen = (uint32_t)strlen(list.items[i].rel_path);
+                    uint32_t flen = list.items[i].size;
+                    uint64_t stamp = content_stamp(blob + 4, flen);
+                    memcpy(strbuf + soff, list.items[i].rel_path, plen + 1u);
+                    ents[i].path_off = soff;
+                    ents[i].path_len = plen;
+                    ents[i].data_off = doff;
+                    ents[i].data_len = flen;
+                    pack_bin_write_stamp(&ents[i], stamp);
+
+                    size_t raw = 4u + (size_t)flen;
+                    size_t pad = ((raw + 3u) & ~3u) - raw;
+                    if (!pack_write_all(fd, blob, raw) ||
+                        (pad && !pack_write_all(fd, zeros, pad))) {
+                        ok = 0;
+                    }
+                    free(blob);
+                    soff += plen + 1u;
+                    doff += (uint32_t)(raw + pad);
+                }
+                if (ok) {
+                    size_t pad_after_str = (size_t)(hdr.data_off - (hdr.strings_off + hdr.strings_len));
+                    if (lseek(fd, 0, SEEK_SET) != 0 ||
+                        !pack_write_all(fd, &hdr, sizeof hdr) ||
+                        !pack_write_all(fd, ents, (size_t)list.count * sizeof *ents) ||
+                        !pack_write_all(fd, strbuf, (size_t)list.strs_len) ||
+                        (pad_after_str && !pack_write_all(fd, zeros, pad_after_str))) {
+                        ok = 0;
+                    }
+                }
+                free(ents);
+                free(strbuf);
+                if (ok && fsync(fd) != 0) ok = 0;
+                if (close(fd) != 0) ok = 0;
+                if (ok && rename(tmp_path, dst_path) == 0) {
+                    if (!hdr.pack_id[0]) (void)utimensat(AT_FDCWD, dst_path, NULL, 0);
+                    int dfd = open(pdir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                    if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+                    fprintf(stderr, "engine-ui-hook: indexed %u pack files into %s\n", list.count, dst_path);
+                    built = 1;
+                } else {
+                    unlink(tmp_path);
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0; i < list.count; i++) free(list.items[i].rel_path);
+    free(list.items);
+    return built;
+}
+
+#ifndef ENGINE_UI_HOOK_TEST
+static char g_pb_dir[128];
+static int g_pb_started;
+static pthread_mutex_t g_pb_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static void *pack_build_writer(void *arg) {
     (void)arg;
     prctl(PR_SET_NAME, "EngineXPackIdx", 0, 0, 0);
@@ -5580,133 +5841,23 @@ static void *pack_build_writer(void *arg) {
         cpu_set_t cp; CPU_ZERO(&cp); CPU_SET(3, &cp);
         (void)sched_setaffinity(0, sizeof cp, &cp);
     }
-    /* Wait until qRegisterResourceData bursts settle (2 s idle after last registration). */
-    for (;;) {
-        usleep(250000);
-        pthread_mutex_lock(&g_pb_mu);
-        uint64_t age = hook_mono_ns() - g_pb_last_ns;
-        uint32_t cnt = g_pb_count;
-        pthread_mutex_unlock(&g_pb_mu);
-        if (cnt > 0 && age >= 2000000000ULL) break;
-    }
-    pthread_mutex_lock(&g_pb_mu);
-    uint32_t cnt = g_pb_count;
+    /* Wait 3 s so initial cold-boot QRC/QML I/O finishes uncontested. */
+    sleep(3);
     char dir[128];
+    pthread_mutex_lock(&g_pb_mu);
     snprintf(dir, sizeof dir, "%s", g_pb_dir);
-    struct pack_build_rec *recs = g_pb_recs;
-    g_pb_recs = NULL;
-    g_pb_count = 0;
-    g_pb_cap = 0;
     pthread_mutex_unlock(&g_pb_mu);
-    if (!recs || cnt == 0 || !dir[0]) { free(recs); return NULL; }
-
-    /* Deduplicate paths (later registrations win if any). */
-    size_t strs_len = 0, data_bytes = 0;
-    uint32_t unique = 0;
-    for (uint32_t i = 0; i < cnt; i++) {
-        int dup = 0;
-        for (uint32_t j = i + 1; j < cnt; j++) {
-            if (strcmp(recs[i].path, recs[j].path) == 0) { dup = 1; break; }
-        }
-        if (dup) { free(recs[i].path); recs[i].path = NULL; continue; }
-        recs[unique++] = recs[i];
-        strs_len += strlen(recs[unique - 1].path) + 1u;
-        size_t bsz = (4u + (size_t)recs[unique - 1].len + 3u) & ~3u;
-        data_bytes += bsz;
-    }
-    if (unique == 0 || unique > PACK_BIN_MAX_ENTRIES) {
-        for (uint32_t i = 0; i < unique; i++) free(recs[i].path);
-        free(recs);
-        return NULL;
-    }
-    char tmp_path[256], dst_path[256];
-    if (snprintf(tmp_path, sizeof tmp_path, "%s/.pack.bin.tmp.%ld", dir, (long)getpid()) >= (int)sizeof tmp_path ||
-        snprintf(dst_path, sizeof dst_path, "%s/.pack.bin", dir) >= (int)sizeof dst_path) {
-        for (uint32_t i = 0; i < unique; i++) free(recs[i].path);
-        free(recs);
-        return NULL;
-    }
-    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd >= 0) {
-        struct pack_bin_hdr hdr;
-        memset(&hdr, 0, sizeof hdr);
-        hdr.magic = PACK_BIN_MAGIC;
-        hdr.count = unique;
-        hdr.strings_off = (uint32_t)(sizeof(struct pack_bin_hdr) + (size_t)unique * sizeof(struct pack_bin_entry));
-        hdr.strings_len = (uint32_t)strs_len;
-        hdr.data_off = (uint32_t)((hdr.strings_off + strs_len + 3u) & ~3u);
-        read_pack_id(hdr.pack_id, sizeof hdr.pack_id);
-
-        struct pack_bin_entry *ents = calloc(unique, sizeof *ents);
-        char *strbuf = malloc(strs_len);
-        int ok = (ents != NULL && strbuf != NULL);
-        if (ok) {
-            uint32_t soff = 0, doff = hdr.data_off;
-            for (uint32_t i = 0; i < unique; i++) {
-                uint32_t plen = (uint32_t)strlen(recs[i].path);
-                memcpy(strbuf + soff, recs[i].path, plen + 1u);
-                ents[i].path_off = soff;
-                ents[i].path_len = plen;
-                ents[i].data_off = doff;
-                ents[i].data_len = recs[i].len;
-                ents[i].stamp = recs[i].stamp;
-                soff += plen + 1u;
-                doff += (uint32_t)((4u + (size_t)recs[i].len + 3u) & ~3u);
-            }
-            size_t pad_after_str = hdr.data_off - (hdr.strings_off + hdr.strings_len);
-            static const uchar zeros[4] = {0, 0, 0, 0};
-            if (!pack_write_all(fd, &hdr, sizeof hdr) ||
-                !pack_write_all(fd, ents, (size_t)unique * sizeof *ents) ||
-                !pack_write_all(fd, strbuf, strs_len) ||
-                (pad_after_str && !pack_write_all(fd, zeros, pad_after_str))) {
-                ok = 0;
-            }
-            for (uint32_t i = 0; ok && i < unique; i++) {
-                size_t raw = 4u + (size_t)recs[i].len;
-                size_t pad = ((raw + 3u) & ~3u) - raw;
-                if (!pack_write_all(fd, recs[i].blob, raw) ||
-                    (pad && !pack_write_all(fd, zeros, pad))) {
-                    ok = 0;
-                }
-            }
-        }
-        free(ents);
-        free(strbuf);
-        if (ok && fsync(fd) != 0) ok = 0;
-        if (close(fd) != 0) ok = 0;
-        if (ok && rename(tmp_path, dst_path) == 0) {
-            fprintf(stderr, "engine-ui-hook: indexed %u pack files into %s\n", unique, dst_path);
-        } else {
-            unlink(tmp_path);
-        }
-    }
-    for (uint32_t i = 0; i < unique; i++) free(recs[i].path);
-    free(recs);
+    if (dir[0]) (void)pack_bin_build_dir(dir);
     return NULL;
 }
 
-static void pack_build_record(const char *pdir, const char *path, const uchar *blob, uint32_t len, uint64_t stamp) {
-    if (!blob || len == 0) return;
+static void pack_bin_schedule_build(const char *pdir) {
+    if (!pdir || !pdir[0]) return;
     pthread_mutex_lock(&g_pb_mu);
-    if (!g_pb_dir[0]) snprintf(g_pb_dir, sizeof g_pb_dir, "%s", pdir);
-    if (strcmp(g_pb_dir, pdir) == 0 && g_pb_count < PACK_BIN_MAX_ENTRIES) {
-        if (g_pb_count == g_pb_cap) {
-            uint32_t ncap = g_pb_cap ? g_pb_cap * 2u : 512u;
-            if (ncap > PACK_BIN_MAX_ENTRIES) ncap = PACK_BIN_MAX_ENTRIES;
-            struct pack_build_rec *nr = realloc(g_pb_recs, (size_t)ncap * sizeof *nr);
-            if (nr) { g_pb_recs = nr; g_pb_cap = ncap; }
-        }
-        if (g_pb_count < g_pb_cap) {
-            char *cp = strdup(path);
-            if (cp) {
-                g_pb_recs[g_pb_count++] = (struct pack_build_rec){cp, blob, len, stamp};
-                g_pb_last_ns = hook_mono_ns();
-                if (!g_pb_started) {
-                    g_pb_started = 1;
-                    start_thread(pack_build_writer);
-                }
-            }
-        }
+    if (!g_pb_started) {
+        snprintf(g_pb_dir, sizeof g_pb_dir, "%s", pdir);
+        g_pb_started = 1;
+        start_thread(pack_build_writer);
     }
     pthread_mutex_unlock(&g_pb_mu);
 }
@@ -5885,17 +6036,15 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
     uchar *blob = NULL;
     uint64_t stamp = 0;
     int from_bin = 0;
-    int from_overlay = 0;
     // A QML mod's file wins over the pack, which stays untouched (quarantine switches mods off).
     if (in_overlay && snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path) < (int)sizeof file) {
         blob = load_blob(file);
-        if (blob) from_overlay = 1;
     }
     if (!blob && in_pack) {
         if (use_bin) {
             const struct pack_bin_entry *be = pack_bin_find(&g_pack_bin, path);
             if (be) {
-                stamp = be->stamp;
+                stamp = pack_bin_read_stamp(be);
 #if defined(__aarch64__)
                 size_t raw = 4u + (size_t)be->data_len;
                 blob = malloc(raw);
@@ -5911,16 +6060,8 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
     }
     if (!blob)
         return;
-    uint32_t raw_len = be32(blob);
     if (!from_bin) {
-        stamp = content_stamp(blob + 4, raw_len);
-#ifndef ENGINE_UI_HOOK_TEST
-        if (!from_overlay && !use_bin) {
-            pack_build_record(w->pack, path, blob, raw_len, stamp);
-        }
-#else
-        (void)from_overlay;
-#endif
+        stamp = content_stamp(blob + 4, be32(blob));
     }
 #if defined(__aarch64__)
     if (!(blob = near_data(blob, w->data))) {
@@ -5981,6 +6122,10 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     if (!has_pack && !w.has_overlay)
         return real(version, tree, names, data);
     int use_bin = has_pack ? pack_bin_try_load(w.pack) : 0;
+#ifndef ENGINE_UI_HOOK_TEST
+    if (has_pack && !use_bin)
+        pack_bin_schedule_build(w.pack);
+#endif
     size_t bytes = (size_t)(max_node(&w, 0) + 1) * w.node_size;
     uchar *copy = malloc(bytes);
     if (!copy)

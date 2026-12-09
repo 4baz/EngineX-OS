@@ -1837,6 +1837,7 @@ ok '3-in-1 stream-sync systemd unit enables memory limits without separate rb-br
     mkdir -p "$bs/data/ui/qml-cache"
     printf 'pack-ok\n' > "$bs/data/ui/qml-cache/.warm"
     printf 'XPK1' > "$bs/data/ui/packs/en/.pack.bin"
+    printf 'orphan' > "$bs/data/ui/packs/en/.pack.bin.tmp.12345"
     printf 'shader' > "$bs/data/cache/engine/s.bin"
     cat > "$bs/bin/mount" <<'MOCK'
 #!/bin/sh
@@ -1864,15 +1865,79 @@ MOCK
     grep -q 'JP08_Controller_Assignments.qml' "$bs/mount.log" || fail 'JP08 did not bind JP08_Controller_Assignments.qml'
     grep -q 'JP07_Display_Assignments.qml' "$bs/mount.log" || fail 'JP08 did not bind shared JP07_Display_Assignments.qml'
     ! grep -q 'JP13_Controller_Assignments.qml' "$bs/mount.log" || fail 'JP08 unnecessarily bound JP13_Controller_Assignments.qml'
-    [[ -f $bs/data/ui/packs/en/.pack.bin && -f $bs/data/cache/engine/s.bin ]] ||
-        fail 'clean warm boot must preserve .pack.bin and persistent XDG_CACHE_HOME'
-    # Crash must purge .pack.bin and persistent XDG_CACHE_HOME alongside qml-cache.
+    [[ -f $bs/data/ui/packs/en/.pack.bin && ! -e $bs/data/ui/packs/en/.pack.bin.tmp.12345 && -f $bs/data/cache/engine/s.bin ]] ||
+        fail 'clean warm boot must preserve .pack.bin and XDG_CACHE_HOME while reaping stale .pack.bin.tmp.*'
+    # Crash must purge .pack.bin and persistent XDG_CACHE_HOME contents and recreate the cache dir cleanly.
     SERVICE_RESULT=signal run_bs_guard stop
     run_bs_guard pre
-    [[ ! -e $bs/data/ui/packs/en/.pack.bin && ! -e $bs/data/cache/engine ]] ||
-        fail 'crash start must purge .pack.bin and persistent XDG_CACHE_HOME'
+    [[ ! -e $bs/data/ui/packs/en/.pack.bin && ! -e $bs/data/cache/engine/s.bin && -d $bs/data/cache/engine ]] ||
+        fail 'crash start must purge .pack.bin and XDG_CACHE_HOME and recreate cache dir'
+    # Legacy $UI fallback must still derive engine_cache from primary_ui and purge/recreate it.
+    mkdir -p "$bs/legacy-ui" "$bs/data/cache/engine"
+    printf 'shader2' > "$bs/data/cache/engine/s2.bin"
+    : > "$bs/legacy-ui/last-crash"
+    ENGINEX_PRIMARY_UI_DIR=$bs/data/missing/ui ENGINEX_LEGACY_UI_DIR=$bs/legacy-ui ENGINEX_ENGINE_DATA_DIR=$bs/engine \
+        ENGINEX_GUARD_PRE_MARK=$bs/pre-mark-leg ENGINEX_GUARD_RUN_DIR=$bs/run ENGINEX_STATE_DIR=$bs/state \
+        ENGINEX_STREAMING_ACCOUNTS=$bs/accounts.json ENGINEX_ASSIGNMENT_DIR=$bs/assign ENGINEX_ASSIGNMENT_PATCHED=$bs/patched \
+        ENGINEX_RB_BRIDGE=/bin/true ENGINEX_ENGINE_GUARDIAN=/bin/true ENGINEX_ENGINE_CACHE_DIR=$bs/data/cache/engine \
+        sh "$GUARD" pre
+    [[ ! -e $bs/data/cache/engine/s2.bin && -d $bs/data/cache/engine ]] ||
+        fail 'legacy UI fallback must still purge and recreate engine cache'
 )
 ok 'boot-speed contracts: persistent XDG_CACHE_HOME (stock ordering), crash/mismatch cache+.pack.bin purge, board-scoped assignment binds'
+
+# F6 regression: enginex-suite-exec owns the suite-bin marker (including /data-full RAM fallback),
+# and engine-ui-guard honors the marker without pointing at a stale /data binary.
+(
+    f6=$TMP/f6-suite
+    mkdir -p "$f6/share" "$f6/data-bin" "$f6/ram-bin" "$f6/run" "$f6/bin" "$f6/ui" "$f6/engine/Engine Library/Database2/OverviewData" "$f6/state" "$f6/assign" "$f6/patched"
+    : > "$f6/engine/Engine Library/Database2/m.db"
+    # Install a stale binary on /data that must NOT be executed when /data is full.
+    printf '#!/bin/sh\necho "STALE-DATA $*" >> "%s"\n' "$f6/invoked.log" > "$f6/data-bin/enginex-suite"
+    chmod +x "$f6/data-bin/enginex-suite"
+    printf 'old-id\n' > "$f6/data-bin/enginex-suite.id"
+    # Fresh suite archive in share logs RAM-NEW when executed.
+    printf '#!/bin/sh\necho "FRESH-SUITE $*" >> "%s"\n' "$f6/invoked.log" | gzip -c > "$f6/share/enginex-suite.gz"
+    # Simulate /data out-of-space on write under data-bin (gzip fails when writing inside data-bin).
+    real_gzip=$(command -v gzip)
+    cat > "$f6/bin/gzip" <<SH
+#!/bin/sh
+case \$PWD in "$f6/data-bin"*) exit 1 ;; esac
+for arg in "\$@"; do :; done
+if [ -e "$f6/data-bin/.unpack.lock" ] && [ ! -e "$f6/ram-bin/.no-room" ]; then
+    exit 1
+fi
+exec $real_gzip "\$@"
+SH
+    chmod +x "$f6/bin/gzip"
+    # 1. /data full -> enginex-suite-exec falls back to RAM and writes RAM path to ENGINEX_SUITE_BIN_MARKER.
+    PATH=$f6/bin:$PATH ENGINEX_SUITE_SHARE=$f6/share ENGINEX_SUITE_DIR=$f6/data-bin \
+        ENGINEX_SUITE_RAM_DIR=$f6/ram-bin ENGINEX_SUITE_BIN_MARKER=$f6/run/suite-bin \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" probe 2>/dev/null
+    [[ $(cat "$f6/run/suite-bin") == "$f6/ram-bin/enginex-suite" ]] ||
+        fail "suite-bin marker did not record RAM fallback path: $(cat "$f6/run/suite-bin" 2>/dev/null)"
+    # 2. engine-ui-guard pre invokes the RAM binary via marker and never runs stale /data binary.
+    : > "$f6/invoked.log"
+    env -u ENGINEX_RB_BRIDGE -u ENGINEX_ENGINE_GUARDIAN \
+        ENGINEX_UI_DIR=$f6/ui ENGINEX_PRIMARY_UI_DIR=$f6/ui ENGINEX_LEGACY_UI_DIR=$f6/ui \
+        ENGINEX_ENGINE_DATA_DIR=$f6/engine ENGINEX_GUARD_PRE_MARK=$f6/pre-mark \
+        ENGINEX_GUARD_RUN_DIR=$f6/run ENGINEX_STATE_DIR=$f6/state ENGINEX_STREAMING_ACCOUNTS=$f6/accounts.json \
+        ENGINEX_ASSIGNMENT_DIR=$f6/assign ENGINEX_ASSIGNMENT_PATCHED=$f6/patched \
+        ENGINEX_SUITE_DIR=$f6/data-bin ENGINEX_SUITE_RAM_DIR=$f6/ram-bin \
+        ENGINEX_SUITE_BIN_MARKER=$f6/run/suite-bin \
+        sh "$GUARD" pre
+    grep -q 'FRESH-SUITE rb-bridge' "$f6/invoked.log" || fail "guard pre did not use RAM suite marker for rb-bridge: $(cat "$f6/invoked.log")"
+    grep -q 'FRESH-SUITE engine-guardian' "$f6/invoked.log" || fail "guard pre did not use RAM suite marker for engine-guardian: $(cat "$f6/invoked.log")"
+    ! grep -q 'STALE-DATA' "$f6/invoked.log" || fail "guard pre executed stale /data suite binary during RAM fallback"
+    # 3. Normal /data unpack (with room) updates marker to /data path.
+    rm -rf "$f6/ram-bin" "$f6/run/suite-bin"
+    ENGINEX_SUITE_SHARE=$f6/share ENGINEX_SUITE_DIR=$f6/data-bin \
+        ENGINEX_SUITE_RAM_DIR=$f6/ram-bin ENGINEX_SUITE_BIN_MARKER=$f6/run/suite-bin \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" probe2
+    [[ $(cat "$f6/run/suite-bin") == "$f6/data-bin/enginex-suite" ]] ||
+        fail "suite-bin marker did not record /data path on normal unpack"
+)
+ok 'enginex-suite-exec atomically records verified suite-bin marker (including /data-full RAM fallback) and guard honors it'
 
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"

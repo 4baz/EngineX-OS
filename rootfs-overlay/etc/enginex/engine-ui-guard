@@ -463,38 +463,40 @@ pre|settings)
             esac
         done < "$UI/settings.conf"
     fi
-    # Reuse the suite binary already SHA-256-verified on this boot when invoking the default
-    # wrappers, avoiding repeated 8 MiB archive hashing inside engine-ui-guard pre.
-    suite_run_mark=/run/enginex/suite-bin
+    # Reuse the suite binary already SHA-256-verified by enginex-suite-exec on this boot,
+    # avoiding repeated 8 MiB archive hashing inside engine-ui-guard pre. Only enginex-suite-exec
+    # writes the marker (so a /data-full RAM fallback is never shadowed by a stale /data binary).
+    if [ -n "${ENGINEX_SUITE_BIN_MARKER+x}" ]; then
+        suite_run_mark=$ENGINEX_SUITE_BIN_MARKER
+    elif [ -z "${ENGINEX_SUITE_DIR:-}" ] && [ -z "${ENGINEX_SUITE_RAM_DIR:-}" ]; then
+        suite_run_mark=/run/enginex/suite-bin
+    else
+        suite_run_mark=
+    fi
+    suite_marked_bin() {
+        _sb=
+        [ -n "$suite_run_mark" ] && [ -r "$suite_run_mark" ] || return 1
+        IFS= read -r _sb < "$suite_run_mark" 2>/dev/null || _sb=
+        case $_sb in
+            "${ENGINEX_SUITE_DIR:-/data/enginex/bin}/enginex-suite"|"${ENGINEX_SUITE_RAM_DIR:-/tmp/enginex-bin}/enginex-suite")
+                [ -x "$_sb" ] && return 0 ;;
+        esac
+        _sb=
+        return 1
+    }
     run_rb_bridge() {
-        if [ -z "${ENGINEX_RB_BRIDGE:-}" ] && [ -r "$suite_run_mark" ]; then
-            IFS= read -r _sb < "$suite_run_mark" 2>/dev/null || _sb=
-            if [ -n "$_sb" ] && [ -x "$_sb" ]; then
-                "$_sb" rb-bridge "$@"
-                return $?
-            fi
+        if [ -z "${ENGINEX_RB_BRIDGE:-}" ] && suite_marked_bin; then
+            "$_sb" rb-bridge "$@"
+            return $?
         fi
         "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" "$@"
-        _rc=$?
-        if [ "$_rc" -eq 0 ] && [ -z "${ENGINEX_RB_BRIDGE:-}" ] && [ -x /data/enginex/bin/enginex-suite ] && [ -d /run ]; then
-            mkdir -p /run/enginex 2>/dev/null && printf '/data/enginex/bin/enginex-suite\n' > "$suite_run_mark" 2>/dev/null || :
-        fi
-        return $_rc
     }
     run_guardian_tool() {
-        if [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && [ -r "$suite_run_mark" ]; then
-            IFS= read -r _sb < "$suite_run_mark" 2>/dev/null || _sb=
-            if [ -n "$_sb" ] && [ -x "$_sb" ]; then
-                $t "$_sb" engine-guardian "$@"
-                return $?
-            fi
+        if [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && suite_marked_bin; then
+            $t "$_sb" engine-guardian "$@"
+            return $?
         fi
         $t "$guardian" "$@"
-        _rc=$?
-        if [ "$_rc" -eq 0 ] && [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && [ -x /data/enginex/bin/enginex-suite ] && [ -d /run ]; then
-            mkdir -p /run/enginex 2>/dev/null && printf '/data/enginex/bin/enginex-suite\n' > "$suite_run_mark" 2>/dev/null || :
-        fi
-        return $_rc
     }
     if [ "$1" = pre ]; then
     mkdir -p "$UI" 2>/dev/null || :
@@ -539,13 +541,26 @@ pre|settings)
     # A healthy power cut with a warm-sealed cache for the active pack keeps
     # existing valid .qmlc files and removes only newer, truncated or temp files.
     engine_cache=${ENGINEX_ENGINE_CACHE_DIR:-}
-    if [ -z "$engine_cache" ] && [ "${UI##*/}" = ui ]; then
-        engine_cache="${UI%/ui}/cache/engine"
+    if [ -z "$engine_cache" ]; then
+        if [ "${primary_ui##*/}" = ui ]; then
+            engine_cache="${primary_ui%/ui}/cache/engine"
+        elif [ -n "${ENGINEX_UI_DIR:-}" ]; then
+            engine_cache="${UI%/*}/cache/engine"
+        else
+            engine_cache=/data/enginex/cache/engine
+        fi
     fi
+    purge_engine_cache() {
+        [ -n "$engine_cache" ] || return 0
+        rm -rf "$engine_cache"
+        mkdir -p -m 0700 "$engine_cache" 2>/dev/null || :
+    }
+    # Always reap stale .pack.bin.tmp.* orphans left by an interrupted background index build.
+    rm -f "$UI"/packs/*/.pack.bin.tmp.* 2>/dev/null || :
     if [ -n "$crashed" ] || [ "$count" -ge "$failures" ] || safe_mode; then
         rm -rf "$UI/qml-cache"
-        rm -f "$UI"/packs/*/.pack.bin "$UI"/packs/*/.pack.bin.tmp.* 2>/dev/null || :
-        [ -z "$engine_cache" ] || rm -rf "$engine_cache"
+        rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
+        purge_engine_cache
     elif [ -d "$UI/qml-cache" ]; then
         pack_id= warm_id=
         read_state_var .pack-id pack_id
@@ -564,19 +579,19 @@ pre|settings)
                 [ -n "$has_qmlc" ] || rm -rf "$UI/qml-cache"
             else
                 rm -rf "$UI/qml-cache"
-                [ -z "$engine_cache" ] || rm -rf "$engine_cache"
+                purge_engine_cache
             fi
         elif [ -n "$pack_id" ] && { [ ! -f "$UI/qml-cache/.warm" ] || [ "$warm_id" != "$pack_id" ]; }; then
             rm -rf "$UI/qml-cache"
-            rm -f "$UI"/packs/*/.pack.bin "$UI"/packs/*/.pack.bin.tmp.* 2>/dev/null || :
-            [ -z "$engine_cache" ] || rm -rf "$engine_cache"
+            rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
+            purge_engine_cache
         fi
     fi
     # Cap persistent Qt/Mesa XDG cache safely (48 MiB) so /data never fills up.
     if [ -n "$engine_cache" ] && [ -d "$engine_cache" ] && [ ! -L "$engine_cache" ]; then
         ec_kib=$(du -sk "$engine_cache" 2>/dev/null | awk '{print $1}')
         case $ec_kib in ''|*[!0-9]*) ec_kib=0 ;; esac
-        [ "$ec_kib" -le 49152 ] || rm -rf "$engine_cache"
+        [ "$ec_kib" -le 49152 ] || purge_engine_cache
     fi
     if [ "$count" -ge "$failures" ]; then fallback crash-loop; fi
     if safe_mode; then
@@ -735,55 +750,6 @@ pre|settings)
         }' "$gui_state" > "$gui_state.tmp" && [ -s "$gui_state.tmp" ] && mv "$gui_state.tmp" "$gui_state"
         rm -f "$gui_state.tmp"
     fi
-    # Single-pass settings.conf read (zero forks on every boot).
-    cfg_lighting=0 cfg_sources= cfg_has_sources= cfg_known= cfg_scope= cfg_four_deck=0 cfg_four_role=
-    if [ -r "$UI/settings.conf" ]; then
-        while IFS= read -r _sl || [ -n "$_sl" ]; do
-            case $_sl in
-                engine_lighting=1) cfg_lighting=1 ;;
-                engine_lighting=*) cfg_lighting=0 ;;
-                sources=*) cfg_has_sources=1; cfg_sources=${_sl#sources=} ;;
-                known=*) cfg_known=${_sl#known=} ;;
-                scope=*) cfg_scope=${_sl#scope=} ;;
-                four_deck_waveform=1) cfg_four_deck=1 ;;
-                four_deck_waveform=*) cfg_four_deck=0 ;;
-                four_deck_role=*) cfg_four_role=${_sl#four_deck_role=} ;;
-            esac
-        done < "$UI/settings.conf"
-    fi
-    # Reuse the suite binary already SHA-256-verified on this boot when invoking the default
-    # wrappers, avoiding repeated 8 MiB archive hashing inside engine-ui-guard pre.
-    suite_run_mark=/run/enginex/suite-bin
-    run_rb_bridge() {
-        if [ -z "${ENGINEX_RB_BRIDGE:-}" ] && [ -r "$suite_run_mark" ]; then
-            IFS= read -r _sb < "$suite_run_mark" 2>/dev/null || _sb=
-            if [ -n "$_sb" ] && [ -x "$_sb" ]; then
-                "$_sb" rb-bridge "$@"
-                return $?
-            fi
-        fi
-        "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" "$@"
-        _rc=$?
-        if [ "$_rc" -eq 0 ] && [ -z "${ENGINEX_RB_BRIDGE:-}" ] && [ -x /data/enginex/bin/enginex-suite ] && [ -d /run ]; then
-            mkdir -p /run/enginex 2>/dev/null && printf '/data/enginex/bin/enginex-suite\n' > "$suite_run_mark" 2>/dev/null || :
-        fi
-        return $_rc
-    }
-    run_guardian_tool() {
-        if [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && [ -r "$suite_run_mark" ]; then
-            IFS= read -r _sb < "$suite_run_mark" 2>/dev/null || _sb=
-            if [ -n "$_sb" ] && [ -x "$_sb" ]; then
-                $t "$_sb" engine-guardian "$@"
-                return $?
-            fi
-        fi
-        $t "$guardian" "$@"
-        _rc=$?
-        if [ "$_rc" -eq 0 ] && [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && [ -x /data/enginex/bin/enginex-suite ] && [ -d /run ]; then
-            mkdir -p /run/enginex 2>/dev/null && printf '/data/enginex/bin/enginex-suite\n' > "$suite_run_mark" 2>/dev/null || :
-        fi
-        return $_rc
-    }
     if [ "$1" = pre ]; then
     # Engine 5.3.0 cannot ATTACH anything while its internal m.db reserves page bytes
     # (a `.recover`ed copy did): rebuild it with reserve 0 before Engine opens it.
@@ -794,7 +760,7 @@ pre|settings)
     # The console's internal-heal switch (hook-disable.conf) leaves the library alone.
     if feature_off internal-heal; then
         :
-    elif [ -x "$guardian" ]; then
+    elif [ -x "$guardian" ] || { [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && suite_marked_bin; }; then
         db2="${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/Engine Library/Database2"
         run_guard=1
         if cur_mp3_fp=$(mp3_guard_fp "$db2") && [ -f "$UI/.mp3-guard-fp" ]; then

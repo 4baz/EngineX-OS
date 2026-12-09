@@ -76,4 +76,24 @@ if stale; then
         unpack "$TARGET_DIR" say
     fi
 fi
+# Record the verified suite binary path for this boot (including /data-full RAM fallback)
+# so engine-ui-guard pre can invoke it without re-hashing the archive or hitting a stale /data binary.
+if [ -n "${ENGINEX_SUITE_BIN_MARKER+x}" ]; then
+    MARKER=$ENGINEX_SUITE_BIN_MARKER
+elif [ -z "${ENGINEX_SUITE_SHARE:-}" ] && [ -z "${ENGINEX_SUITE_DIR:-}" ] && [ -z "${ENGINEX_SUITE_RAM_DIR:-}" ]; then
+    MARKER=/run/enginex/suite-bin
+else
+    MARKER=
+fi
+if [ -n "$MARKER" ]; then
+    _mdir=${MARKER%/*}
+    if mkdir -p "$_mdir" 2>/dev/null && [ -w "$_mdir" ]; then
+        _mtmp="$MARKER.$$.tmp"
+        if printf '%s\n' "$BIN" > "$_mtmp" 2>/dev/null; then
+            mv -f "$_mtmp" "$MARKER" 2>/dev/null || rm -f "$_mtmp" 2>/dev/null || :
+        else
+            rm -f "$_mtmp" 2>/dev/null || :
+        fi
+    fi
+fi
 exec "$BIN" "$APPLET" "$@"

@@ -86,7 +86,7 @@ int main(void) {
         assert(pack_bin_dir_has(&g_pack_bin, "/Skins/Embedded") == 1);
         assert(pack_bin_dir_has(&g_pack_bin, "/Other") == 0);
         const struct pack_bin_entry *found = pack_bin_find(&g_pack_bin, p1);
-        assert(found != NULL && found->data_len == d1_len && found->stamp == ent.stamp);
+        assert(found != NULL && found->data_len == d1_len && pack_bin_read_stamp(found) == ent.stamp);
         assert(memcmp(g_pack_bin.map + found->data_off + 4, d1, d1_len) == 0);
         assert(pack_bin_find(&g_pack_bin, "/Skins/Embedded/missing.qml") == NULL);
 
@@ -121,9 +121,147 @@ int main(void) {
         pack_bin_unload(&g_pack_bin);
         assert(pack_bin_try_load(tmpdir) == 0);
 
+        /* F4: 32-bit armhf integer wrap when data_len == 0xFFFFFFFCu -> must reject cleanly. */
+        hdr.magic = PACK_BIN_MAGIC;
+        read_pack_id(hdr.pack_id, sizeof hdr.pack_id);
+        ent.data_len = 0xFFFFFFFCu;
+        put32(be_len, 0xFFFFFFFCu);
+        fd = open(bin_path, O_WRONLY | O_TRUNC);
+        assert(fd >= 0);
+        assert(write(fd, &hdr, sizeof hdr) == (ssize_t)sizeof hdr);
+        assert(write(fd, &ent, sizeof ent) == (ssize_t)sizeof ent);
+        assert(write(fd, p1, p1_len + 1u) == (ssize_t)(p1_len + 1u));
+        if (pad) assert(write(fd, zeros, pad) == (ssize_t)pad);
+        assert(write(fd, be_len, 4) == 4);
+        assert(write(fd, d1, d1_len) == (ssize_t)d1_len);
+        close(fd);
+        pack_bin_unload(&g_pack_bin);
+        assert(pack_bin_try_load(tmpdir) == 0);
+
         unlink(bin_path);
         rmdir(tmpdir);
-        puts("pack.bin mmap loader: valid load, O(1) lookup, corrupt/stale fallback: PASS");
+        puts("pack.bin mmap loader: valid load, O(1) lookup, corrupt/stale/wrap fallback: PASS");
+    }
+
+    /* F5: Saturated dir hash table insert returns 0 and lookup terminates in bounded probes. */
+    {
+        uint64_t full_ht[4] = {11u, 22u, 33u, 44u};
+        assert(pack_bin_dir_insert(full_ht, 4u, "/a/b/c", 6u) == 0);
+        struct pack_bin_view sat_v;
+        memset(&sat_v, 0, sizeof sat_v);
+        sat_v.dir_ht = full_ht;
+        sat_v.dir_cap = 4u;
+        assert(pack_bin_dir_has(&sat_v, "/never/present") == 0);
+        puts("pack.bin dir hash table: saturation error & bounded probe loop: PASS");
+    }
+
+    /* F1/F2/F3/F5/F7: Direct pack-directory walker builder (deep dirs > 256 prefixes,
+     * stale .pack.bin.tmp.* reaping, byte-exact match with load_blob/content_stamp,
+     * and fail-closed abort on symlink/0-byte entries so partial indexes are never published). */
+    {
+        char pdir[] = "/tmp/enginex-packbuild-XXXXXX";
+        assert(mkdtemp(pdir) != NULL);
+
+        /* Drop stale temp orphan to confirm builder reaps it. */
+        char stale_tmp[256];
+        snprintf(stale_tmp, sizeof stale_tmp, "%s/.pack.bin.tmp.99999", pdir);
+        int sfd = open(stale_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(sfd >= 0 && write(sfd, "stale", 5) == 5 && close(sfd) == 0);
+
+        /* Create 20 files each nested 16 unique dirs deep => 320 distinct directory prefixes (> 256). */
+        char paths[20][320];
+        char payloads[20][64];
+        for (int f = 0; f < 20; f++) {
+            char cur[384], rel[256];
+            snprintf(cur, sizeof cur, "%s", pdir);
+            rel[0] = 0;
+            for (int d = 0; d < 16; d++) {
+                char seg[32];
+                snprintf(seg, sizeof seg, "/g%02d_d%02d", f, d);
+                strncat(cur, seg, sizeof cur - strlen(cur) - 1);
+                strncat(rel, seg, sizeof rel - strlen(rel) - 1);
+                assert(mkdir(cur, 0755) == 0);
+            }
+            assert(snprintf(paths[f], sizeof paths[f], "%s/view_%02d.qml", rel, f) < (int)sizeof paths[f]);
+            snprintf(payloads[f], sizeof payloads[f], "Item { id: v%02d; property int n: %d }\n", f, f * 17);
+            char full[640];
+            assert(snprintf(full, sizeof full, "%s%s", pdir, paths[f]) < (int)sizeof full);
+            int fd = open(full, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            assert(fd >= 0);
+            size_t plen = strlen(payloads[f]);
+            assert(write(fd, payloads[f], plen) == (ssize_t)plen);
+            assert(close(fd) == 0);
+        }
+
+        assert(pack_bin_build_dir(pdir) == 1);
+        assert(access(stale_tmp, F_OK) != 0);
+
+        pack_bin_unload(&g_pack_bin);
+        assert(pack_bin_try_load(pdir) == 1);
+        assert(g_pack_bin.count == 20u);
+        assert(g_pack_bin.dir_cap >= 1024u);
+        for (int f = 0; f < 20; f++) {
+            char dir_chk[256];
+            dir_chk[0] = 0;
+            for (int d = 0; d < 16; d++) {
+                char seg[32];
+                snprintf(seg, sizeof seg, "/g%02d_d%02d", f, d);
+                strncat(dir_chk, seg, sizeof dir_chk - strlen(dir_chk) - 1);
+                assert(pack_bin_dir_has(&g_pack_bin, dir_chk) == 1);
+            }
+            const struct pack_bin_entry *be = pack_bin_find(&g_pack_bin, paths[f]);
+            assert(be != NULL);
+            size_t plen = strlen(payloads[f]);
+            assert(be->data_len == plen);
+            assert(be32(g_pack_bin.map + be->data_off) == plen);
+            assert(memcmp(g_pack_bin.map + be->data_off + 4, payloads[f], plen) == 0);
+            assert(pack_bin_read_stamp(be) == content_stamp((const uchar *)payloads[f], plen));
+        }
+        assert(pack_bin_dir_has(&g_pack_bin, "/g99_d00") == 0);
+        pack_bin_unload(&g_pack_bin);
+
+        /* Clean up deep tree */
+        char bin_rm[256];
+        snprintf(bin_rm, sizeof bin_rm, "%s/.pack.bin", pdir);
+        assert(unlink(bin_rm) == 0);
+        for (int f = 0; f < 20; f++) {
+            char full[640];
+            assert(snprintf(full, sizeof full, "%s%s", pdir, paths[f]) < (int)sizeof full);
+            assert(unlink(full) == 0);
+            for (int d = 15; d >= 0; d--) {
+                char cur[384];
+                snprintf(cur, sizeof cur, "%s", pdir);
+                for (int k = 0; k <= d; k++) {
+                    char seg[32];
+                    snprintf(seg, sizeof seg, "/g%02d_d%02d", f, k);
+                    strncat(cur, seg, sizeof cur - strlen(cur) - 1);
+                }
+                assert(rmdir(cur) == 0);
+            }
+        }
+        assert(rmdir(pdir) == 0);
+
+        /* Incomplete/unindexable pack (symlink or 0-byte file) must abort without publishing .pack.bin. */
+        char bad_dir[] = "/tmp/enginex-packbad-XXXXXX";
+        assert(mkdtemp(bad_dir) != NULL);
+        char good_f[256], zero_f[256], sym_f[256], bad_bin[256];
+        snprintf(good_f, sizeof good_f, "%s/ok.qml", bad_dir);
+        snprintf(zero_f, sizeof zero_f, "%s/empty.qml", bad_dir);
+        snprintf(sym_f, sizeof sym_f, "%s/link.qml", bad_dir);
+        snprintf(bad_bin, sizeof bad_bin, "%s/.pack.bin", bad_dir);
+        int gfd = open(good_f, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(gfd >= 0 && write(gfd, "Item{}\n", 7) == 7 && close(gfd) == 0);
+        int zfd = open(zero_f, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(zfd >= 0 && close(zfd) == 0);
+        assert(pack_bin_build_dir(bad_dir) == 0);
+        assert(access(bad_bin, F_OK) != 0);
+        assert(unlink(zero_f) == 0);
+        assert(symlink(good_f, sym_f) == 0);
+        assert(pack_bin_build_dir(bad_dir) == 0);
+        assert(access(bad_bin, F_OK) != 0);
+        assert(unlink(sym_f) == 0 && unlink(good_f) == 0 && rmdir(bad_dir) == 0);
+
+        puts("pack.bin direct builder: deep dirs (>256), stale tmp reap, fail-closed abort: PASS");
     }
     return 0;
 }
