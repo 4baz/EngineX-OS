@@ -10,10 +10,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools/ui-mod"))
+sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import build_packs as bp
+import legacy_names as legacy
 
 BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
-QRC_540 = Path(os.environ.get("ENGINEX_QRC", "/root/build/sc5000-lab/5.4.0/qrc"))
+QRC_540 = Path(os.environ.get("ENGINEX_QRC", str(Path(legacy.LAB) / "5.4.0/qrc")))
 
 
 def extract_fn(src: str, name: str) -> str:
