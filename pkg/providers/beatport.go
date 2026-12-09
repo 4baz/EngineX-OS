@@ -283,6 +283,17 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 
 	t, err := b.requestToken(ctx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
 	if err != nil {
+		// If a concurrent SetToken() installed a newer login while refresh was in flight,
+		// use it instead of failing with a stale refresh error or 400/401 login-expired.
+		b.mu.Lock()
+		cur := b.tok
+		b.mu.Unlock()
+		if cur.Access != tok.Access {
+			if cur.Access == "" {
+				return "", fmt.Errorf("beatport: not logged in: %w", StatusError(401))
+			}
+			return cur.Access, nil
+		}
 		if !refused && !tok.Expiry.IsZero() && time.Now().Before(tok.Expiry) {
 			return tok.Access, nil // still valid; the next request tries again
 		}

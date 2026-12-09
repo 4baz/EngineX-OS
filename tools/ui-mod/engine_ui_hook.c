@@ -5080,6 +5080,7 @@ static int read_polled_ac_power(uint8_t *on_ac_out) {
 }
 
 static void sync_sbc_ac_power(void *sbc_iface) {
+    if (__atomic_load_n(&sbc_ac_power_synced, __ATOMIC_ACQUIRE)) return;
     if (sbc_iface) __atomic_store_n(&sbc_iface_ptr, sbc_iface, __ATOMIC_RELEASE);
     uint8_t on_ac = 1;
     if (!read_polled_ac_power(&on_ac)) return;
@@ -5101,10 +5102,12 @@ static void hook_power_status_ctor(void *self, void *parent, uint32_t has_superc
 }
 
 static void hook_sbc_set_on_ac_power(void *sbc_iface, uint32_t on_ac) {
-    if (sbc_iface) __atomic_store_n(&sbc_iface_ptr, sbc_iface, __ATOMIC_RELEASE);
-    uint8_t polled_on_ac = 1;
-    if (read_polled_ac_power(&polled_on_ac) && !__atomic_exchange_n(&sbc_ac_power_synced, 1, __ATOMIC_ACQ_REL)) {
-        on_ac = polled_on_ac;
+    if (!__atomic_load_n(&sbc_ac_power_synced, __ATOMIC_ACQUIRE)) {
+        if (sbc_iface) __atomic_store_n(&sbc_iface_ptr, sbc_iface, __ATOMIC_RELEASE);
+        uint8_t polled_on_ac = 1;
+        if (read_polled_ac_power(&polled_on_ac) && !__atomic_exchange_n(&sbc_ac_power_synced, 1, __ATOMIC_ACQ_REL)) {
+            on_ac = polled_on_ac;
+        }
     }
     sbc_set_on_ac_power_fn_t orig = __atomic_load_n(&sbc_set_on_ac_power_original, __ATOMIC_ACQUIRE);
     if (orig) orig(sbc_iface, on_ac);

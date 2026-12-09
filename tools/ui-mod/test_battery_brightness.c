@@ -289,6 +289,21 @@ int main(int argc, char **argv) {
     assert(((const uint32_t *)(bad_text + fake_build.sbc_set_ac_brightness_fn))[0] == stock_sbc_setter[0]);
     munmap(bad_text, page);
 
+    /* Case G: Post-sync calls must return before touching cached PowerStatusMonitorPrivate*. */
+    reset_state(1);
+    fake_iface[12] = 1;
+    fake_iface[13] = 0;
+    psc_ctor(fake_psc, NULL, 0, 0, 0);
+    sbc_set_ac(g_spy.fake_sbc, 100, 0);
+    assert(g_spy.fake_sbc[17] == 0);
+    /* Poison cached pointer (simulating teardown/UAF); later calls must never dereference it. */
+    __atomic_store_n(&power_status_iface_ptr, (void *)(uintptr_t)0x1, __ATOMIC_RELEASE);
+    sbc_set_ac(g_spy.fake_sbc, 80, 0);
+    sbc_set_batt(g_spy.fake_sbc, 40, 0);
+    sbc_on_ac(g_spy.fake_sbc, 1);
+    assert(g_spy.fake_sbc[17] == 1);
+    __atomic_store_n(&power_status_iface_ptr, NULL, __ATOMIC_RELEASE);
+
     munmap(fake_text, page);
     printf("test_battery_brightness: PASS\n");
     return 0;

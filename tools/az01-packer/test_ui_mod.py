@@ -22079,6 +22079,24 @@ props["/Engine/Deck2/CurrentBPM"] = {{ unnormalized: 130 }};
 scParseSettingsConf("sync_guard_pct=10\\n");
 assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
 assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true);
+
+// 11. Half/double-tempo ratios [1, 0.5, 2, 0.25, 4] (Smart Sync parity)
+props["/Engine/Deck2/DeckIsMaster"].state = false;
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 70;
+props["/Engine/Master/MasterTempo"].unnormalized = 140;
+scParseSettingsConf("sync_guard_pct=10\\n");
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "70 vs 140 BPM (2x) must not be blocked at 10%");
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false, "main.qml: 70 vs 140 BPM (2x) must not be blocked");
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 140;
+props["/Engine/Master/MasterTempo"].unnormalized = 70;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "140 vs 70 BPM (0.5x) must not be blocked at 10%");
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false, "main.qml: 140 vs 70 BPM (0.5x) must not be blocked");
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 70;
+props["/Engine/Master/MasterTempo"].unnormalized = 120;
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true, "70 vs 120 BPM (min 14.3%) must be blocked at 10%");
+assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true, "main.qml: 70 vs 120 BPM must be blocked at 10%");
+scParseSettingsConf("sync_guard_pct=15\\n");
+assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "70 vs 120 BPM (min 14.3%) must be allowed at 15%");
 console.log("OK");
 """
             node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)

@@ -12354,6 +12354,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
     function scOfflineFetchTracks(serviceId, playlistId) {
         if (!scOfflineActive) return
         if (!serviceId) {
+            if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
             scOfflineTracks = []
             scOfflineLoading = false
             return
@@ -15036,7 +15037,14 @@ def edits(dev: bool):
         '            }\n'
         '        }\n'
         '        if (!(masterBpm > 0)) return false\n'
-        '        return (Math.abs(masterBpm - deckBpm) / deckBpm * 100) > (pct + 1e-6)\n'
+        '        const mults = [1.0, 0.5, 2.0, 0.25, 4.0]\n'
+        '        let minDiff = 1e9\n'
+        '        for (let i = 0; i < mults.length; i++) {\n'
+        '            const ref = deckBpm * mults[i]\n'
+        '            const d = Math.abs(masterBpm - ref) / ref * 100\n'
+        '            if (d < minDiff) minDiff = d\n'
+        '        }\n'
+        '        return minDiff > (pct + 1e-6)\n'
         '    }\n'
         '    function scSyncPadBrightnessFromState() {\n'
         '        if (!scGlobalConfig.pPadBrightness || !scGlobalConfig.pPadBrightness.translator)\n'
@@ -17361,7 +17369,10 @@ def edits(dev: bool):
             '            }\n'
             '        }\n'
             '        if (!(masterBpm > 0)) return false\n'
-            '        return (Math.abs(masterBpm - deckBpm) / deckBpm * 100) > (pct + 1e-6)\n'
+            '        const mults = [1.0, 0.5, 2.0, 0.25, 4.0]\n'
+            '        let minDiff = 1e9\n'
+            '        for (let i = 0; i < mults.length; i++) { const ref = deckBpm * mults[i]; const d = Math.abs(masterBpm - ref) / ref * 100; if (d < minDiff) minDiff = d }\n'
+            '        return minDiff > (pct + 1e-6)\n'
             '    }\n',
         ),
         (

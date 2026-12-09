@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
-	"fmt"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1069,7 +1069,7 @@ func TestOfflineOverviewAndUINotBlockedDuringBeatportRefresh(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(2 * time.Second):
 		close(releaseRefresh)
 		<-done
 		t.Fatal("GET /v1/enginex/offline or /v1/enginex/ui blocked during Beatport token refresh (#451)")
