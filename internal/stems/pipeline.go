@@ -134,6 +134,13 @@ func (p *pipeline) decide(packed bool) {
 	p.packed = packed
 }
 
+// wantsPackedStems reports whether the first response negotiated all 4 packed stems, which a resume must repeat.
+func (p *pipeline) wantsPackedStems() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.packedStems == 4
+}
+
 func (p *pipeline) setPackedStems(n int) {
 	p.mu.Lock()
 	p.packedStems = n

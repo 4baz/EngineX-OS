@@ -146,27 +146,14 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	}()
 	up := newUploader(tap{in, sess.FeedIn}, pipe, uploadBuffer)
 	defer up.stop()
-	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up.readerFor(1)))
+	encode := ""
+	if link != nil {
+		encode = wantEncode
+	}
+	req, e := newEngineRequest(ctx, endpoint, secret, up.readerFor(1), encode)
 	if e != nil {
 		return e
 	}
-	req.Header.Set("Authorization", "Bearer "+secret)
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("X-Stems-Protocol", Protocol)
-	req.Header.Set(FramingHeader, "2")
-	req.Header.Set(PackedStemsHeader, "4")
-	if v, ok := ctx.Value(versionsKey{}).(childVersions); ok {
-		if v.hv != "" {
-			req.Header.Set(HostVersionHeader, v.hv)
-		}
-		if v.pv != "" {
-			req.Header.Set(ProtocolVersionHeader, v.pv)
-		}
-	}
-	if link != nil {
-		req.Header.Set(EncodeHeader, wantEncode)
-	}
-	req.Close = true
 	var conn atomic.Pointer[idleConn] // one request per Proxy (req.Close): its connection, for the journal's why
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := dialStems(ctx, network, addr)
@@ -341,6 +328,34 @@ var (
 	lanResumeBusyPoll = 100 * time.Millisecond
 )
 
+// newEngineRequest builds the POST /v1/engine request for both the first attempt and a LAN resume, so a resumed
+// session negotiates exactly what the pipeline already expects (4-stem packing, host/protocol versions).
+// encode is the X-Stems-Encode value, empty for plain packed PCM.
+func newEngineRequest(ctx context.Context, endpoint, secret string, body io.Reader, encode string) (*http.Request, error) {
+	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(body))
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("X-Stems-Protocol", Protocol)
+	req.Header.Set(FramingHeader, "2")
+	req.Header.Set(PackedStemsHeader, "4")
+	if v, ok := ctx.Value(versionsKey{}).(childVersions); ok {
+		if v.hv != "" {
+			req.Header.Set(HostVersionHeader, v.hv)
+		}
+		if v.pv != "" {
+			req.Header.Set(ProtocolVersionHeader, v.pv)
+		}
+	}
+	if encode != "" {
+		req.Header.Set(EncodeHeader, encode)
+	}
+	req.Close = true
+	return req, nil
+}
+
 // resumeLANWithoutAAC2 reconnects to the same LAN renderer in plain packed-PCM mode
 // (Framing=2, no X-Stems-Encode) starting at pipe.returned, briefly retrying 503 while
 // a single-slot enginex-stemsd finishes tearing down the cancelled aac2 worker.
@@ -354,16 +369,11 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 		up.resume(gen, replay)
 
 		rctx, rcancel := context.WithCancel(callerCtx)
-		req, e := http.NewRequestWithContext(rctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up.readerFor(gen)))
+		req, e := newEngineRequest(rctx, endpoint, secret, up.readerFor(gen), "")
 		if e != nil {
 			rcancel()
 			return e
 		}
-		req.Header.Set("Authorization", "Bearer "+secret)
-		req.Header.Set("Content-Type", "application/octet-stream")
-		req.Header.Set("X-Stems-Protocol", Protocol)
-		req.Header.Set(FramingHeader, "2")
-		req.Close = true
 		tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := dialStems(ctx, network, addr)
 			if err != nil {
@@ -406,7 +416,8 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			tr.CloseIdleConnections()
 			return fmt.Errorf("LAN resume status %d", code)
 		}
-		if resp.Header.Get("X-Stems-Protocol") != Protocol || resp.Header.Get(FramingHeader) != "2" {
+		if resp.Header.Get("X-Stems-Protocol") != Protocol || resp.Header.Get(FramingHeader) != "2" ||
+			pipe.wantsPackedStems() != (resp.Header.Get(PackedStemsHeader) == "4") {
 			resp.Body.Close()
 			rcancel()
 			tr.CloseIdleConnections()

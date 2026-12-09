@@ -493,6 +493,7 @@ func TestAAC2HookRejectionResumesOnLANInsteadOfLocalFallback(t *testing.T) {
 
 	var reqCount atomic.Int32
 	var gotEncodes []string
+	var gotHeaders []http.Header
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/engine" {
@@ -503,6 +504,7 @@ func TestAAC2HookRejectionResumesOnLANInsteadOfLocalFallback(t *testing.T) {
 		enc := r.Header.Get(EncodeHeader)
 		mu.Lock()
 		gotEncodes = append(gotEncodes, enc)
+		gotHeaders = append(gotHeaders, r.Header.Clone())
 		mu.Unlock()
 
 		// Simulate single-slot enginex-stemsd briefly returning 503 while tearing down attempt 1.
@@ -639,7 +641,7 @@ func TestAAC2HookRejectionResumesOnLANInsteadOfLocalFallback(t *testing.T) {
 	inR, inW := io.Pipe()
 	defer inW.Close()
 	var out syncBuffer
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(WithVersions(context.Background(), "1.2.3", "1.6.0"), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- ProxyAAC2(ctx, srv.URL, secret, inR, &out) }()
@@ -655,9 +657,19 @@ func TestAAC2HookRejectionResumesOnLANInsteadOfLocalFallback(t *testing.T) {
 	}
 	mu.Lock()
 	encodes := append([]string(nil), gotEncodes...)
+	headers := append([]http.Header(nil), gotHeaders...)
 	mu.Unlock()
 	if len(encodes) < 3 || encodes[0] != EncodeAAC2 || encodes[len(encodes)-1] != "" {
 		t.Fatalf("unexpected LAN encode attempts: %v (want aac2 -> retry without aac2)", encodes)
+	}
+	// A resumed request must negotiate exactly what the first one did (4-stem packing, host/protocol versions);
+	// only X-Stems-Encode may differ, or the pipeline's packedStems expectations desync (#440 overlap).
+	for k := 1; k < len(headers); k++ {
+		for _, h := range []string{"Authorization", "Content-Type", "X-Stems-Protocol", FramingHeader, PackedStemsHeader, HostVersionHeader, ProtocolVersionHeader} {
+			if headers[k].Get(h) != headers[0].Get(h) || headers[0].Get(h) == "" {
+				t.Fatalf("attempt %d header %s = %q, first attempt %q", k, h, headers[k].Get(h), headers[0].Get(h))
+			}
+		}
 	}
 	got := out.Bytes()
 	var seen Session
