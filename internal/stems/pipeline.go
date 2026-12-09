@@ -647,6 +647,9 @@ func (p *pipeline) Write(b []byte) (int, error) {
 			}
 			if !p.resumed {
 				p.write(p.down.raw)
+				if f["preparing"] == "initialising" {
+					p.greeted = true
+				}
 			}
 			return 0, nil
 		}
