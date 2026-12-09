@@ -525,9 +525,19 @@ class ExtFS:
         self.cmd(f'symlink "{path}" "{target}"', True)
 
 
-MIGRATION_SOURCE = Path(__file__).resolve().parents[2] / 'rootfs-overlay/usr/libexec/enginex-migration'
-LEGACY_SHELL = MIGRATION_SOURCE.read_text()
-MIGRATE = LEGACY_SHELL + '\nmigrate_data\n'
+def _find_migration_source():
+    here = Path(__file__).resolve().parent
+    local = here / 'enginex-migration'
+    if local.is_file():
+        return local
+    if len(here.parents) >= 2:
+        return here.parents[1] / 'rootfs-overlay/usr/libexec/enginex-migration'
+    return local
+
+
+MIGRATION_SOURCE = _find_migration_source()
+LEGACY_SHELL = MIGRATION_SOURCE.read_text() if MIGRATION_SOURCE.is_file() else ''
+MIGRATE = (LEGACY_SHELL + '\nmigrate_data\n') if LEGACY_SHELL else ''
 
 
 
@@ -851,7 +861,7 @@ RETIRED_RELEASE_KEY = b'AAAAC3NzaC1lZDI1NTE5AAAAIC6p0NjBPb0vPCGB3XloshlMtXoYgVc6
 # 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still counts as free: 70 MiB, taken as 72.
 DATA_FLOOR_KIB = 72 * 1024
 PREPARE = (PREPARE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
-           .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode()))
+           .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode())) if MIGRATE else b''
 
 # Engine 4.3.4 left copies of these in the /etc overlay upper layer; they
 # shadow the 5.0.4 lower /etc (telemetry hosts blocking connman's online check,
@@ -890,11 +900,12 @@ def etc_reset(epoch='engine-5.0.4', managed=()):
     for name in managed:
         require(re.fullmatch(r'[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*', name) and '..' not in name.split('/'),
                 'unsafe /etc path for reset: ' + name)
+    require(MIGRATE, f'missing migration helper: {MIGRATION_SOURCE}')
     return (ETC_RESET_TEMPLATE.replace('@MIGRATE@', MIGRATE).replace('@EPOCH@', epoch)
             .replace('@MANAGED@', ''.join(' ' + n for n in sorted(managed))).encode())
 
 
-ETC_RESET = etc_reset()
+ETC_RESET = etc_reset() if MIGRATE else b''
 
 SSHD_CONFIG = b'''Port 22
 HostKey /data/enginex/ssh_host_ed25519_key
@@ -998,6 +1009,7 @@ def offline_debloat(fs, script):
             before[path] = data
         script_path = Path(tmp) / 'enginex-debloat'
         script_path.write_bytes(script)
+        require(LEGACY_SHELL, f'missing migration helper: {MIGRATION_SOURCE}')
         (Path(tmp) / 'enginex-migration').write_text(LEGACY_SHELL)
         p = subprocess.run(['sh', str(script_path), '--root', str(root)], capture_output=True, text=True)
         require(p.returncode == 0, 'enginex-debloat --root failed: ' + (p.stdout + p.stderr)[-800:])
@@ -1064,6 +1076,7 @@ def inject(fs, key=None, services=(), overlay=None, version=None):
     if key:  # private builds only; public releases ship no key (#46)
         fs.write('/usr/share/enginex/authorized_keys', key, 0o600)
     fs.write('/usr/share/enginex/sshd_config', SSHD_CONFIG)
+    require(PREPARE, f'missing migration helper: {MIGRATION_SOURCE}')
     fs.write('/usr/libexec/enginex-prepare', PREPARE, 0o755)
     # legacy/stems-runtime-prepare: the live Stems deployment of 2026-11-03 put it
     # in the /etc upper layer; its /usr/local/bin overlay would shadow the image's
