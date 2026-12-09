@@ -8083,7 +8083,10 @@ SERVICES_MAIN = """
 	}
 	property var scStemActiveIdents: []
 	property var scStemRecalcPending: ({})
+	property var scStemCmdQueue: []
+	property bool scStemCmdActive: false
 	property bool scStemDraining: false
+	property var scStemRetryJob: null
 	function scStemPostEvent(payload) {
 		if (typeof XMLHttpRequest !== "function") return
 		try {
@@ -8189,6 +8192,50 @@ SERVICES_MAIN = """
 		if (t === "local") return scT("On Deck")
 		return t
 	}
+	function scStemAnyDeckPlaying() {
+		const decks = root.scDeckList ? root.scDeckList() : [1, 2]
+		for (let i = 0; i < decks.length; ++i) {
+			const d = parseInt(decks[i])
+			const pPlay = Planck.getProperty("/Engine/Deck" + d + "/PlayState")
+			if (pPlay && pPlay.translator && pPlay.translator.state) return d
+		}
+		return 0
+	}
+	function scStemIsRemoveAction(act) {
+		if (!act) return false
+		const d = act.display || {}
+		const text = String(d.label || "") + " " + String(d.commitMessage || "") + " " + String(act.objectName || "")
+		if (/(?:remove|delete|删除|刪除|移除|eliminar|quitar|borrar|supprimer|entfernen|rimuovi|削除)/i.test(text)) return true
+		const col = String(d.color || "").toLowerCase()
+		const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/.exec(col)
+		if (m && parseInt(m[1], 16) >= 0xb0 && parseInt(m[2], 16) <= 0x60 && parseInt(m[3], 16) <= 0x60) return true
+		return false
+	}
+	function scStemMatchesCommandTarget(c) {
+		if (!c || !(c.trackId > 0)) return false
+		const wantUuid = String(c.databaseUuid || c.originDatabaseUuid || "").trim().toLowerCase()
+		if (!wantUuid) return true
+		try {
+			if (Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds) {
+				const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([c.trackId]) || "")
+				const m = /[?&]databaseUuid=([^&#\\r\\n]+)/.exec(raw)
+				if (m) {
+					const gotUuid = decodeURIComponent(m[1]).trim().toLowerCase()
+					if (gotUuid && gotUuid !== wantUuid) return false
+				}
+			}
+		} catch (e) {}
+		return true
+	}
+	function scStemAckCommand(cmdId) {
+		if (!cmdId || typeof XMLHttpRequest !== "function") return
+		try {
+			const ack = new XMLHttpRequest()
+			ack.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/commands/ack")
+			ack.setRequestHeader("Content-Type", "application/json")
+			ack.send(JSON.stringify({ids: [cmdId]}))
+		} catch (e) {}
+	}
 	function scStemPlayingDeckFor(absPath, uri, title, artist, deckIdx) {
 		const wantPath = scStemNormalizePath(absPath)
 		const wantUri = scStemNormalizePath(uri)
@@ -8271,26 +8318,53 @@ SERVICES_MAIN = """
 			for (let i = 0; i < universalIds.length; ++i) list.push(String(universalIds[i]))
 		}
 		const keys = list.length ? list : Object.keys(scStemRecalcPending)
+		let advanceCmd = false
 		for (let i = 0; i < keys.length; ++i) {
 			const k = keys[i]
 			const job = scStemRecalcPending[k]
 			if (!job) continue
 			delete scStemRecalcPending[k]
-			scStemPostEvent({event: "removed", identifier: job.meta && job.meta.dbUuid ? (job.meta.localTrackId + " " + job.meta.dbUuid) : ""})
+			if (!job.fromCmd) {
+				scStemPostEvent({event: "removed", identifier: job.meta && job.meta.dbUuid ? (job.meta.localTrackId + " " + job.meta.dbUuid) : ""})
+			}
 			if (job.recalc && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
-				root.scStemQueue.startRenderTracks(String(job.uid))
+				if (!job.fromCmd || root.scStemAnyDeckPlaying() === 0) {
+					root.scStemQueue.startRenderTracks(String(job.uid))
+				}
+			}
+			if (job.fromCmd) {
+				if (job.cmdId) root.scStemAckCommand(job.cmdId)
+				advanceCmd = true
 			}
 		}
 		if (!Object.keys(scStemRecalcPending).length) scStemRecalcFallback.stop()
+		if (advanceCmd) {
+			scStemCmdActive = false
+			Qt.callLater(root.scStemProcessNextCommand)
+		}
 	}
 	function scStemFlushFallback() {
 		if (!scStemRecalcPending) return
 		const now = Date.now()
+		let advanceCmd = false
 		for (const k of Object.keys(scStemRecalcPending)) {
 			const job = scStemRecalcPending[k]
 			if (!job || now - job.at < 2000) continue
 			delete scStemRecalcPending[k]
-			scStemGatewayDelete(job.meta, !!job.recalc, job.uid)
+			if (job.fromCmd) {
+				// File was already deleted on disk by WebUI; only start render when idle.
+				if (job.recalc && root.scStemAnyDeckPlaying() === 0 && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
+					root.scStemQueue.startRenderTracks(String(job.uid))
+				}
+				if (job.cmdId) root.scStemAckCommand(job.cmdId)
+				advanceCmd = true
+			} else {
+				scStemGatewayDelete(job.meta, !!job.recalc, job.uid, 0)
+			}
+		}
+		if (advanceCmd) {
+			scStemCmdActive = false
+			Qt.callLater(root.scStemProcessNextCommand)
 		}
 	}
 	Timer {
@@ -8298,7 +8372,17 @@ SERVICES_MAIN = """
 		interval: 2500
 		onTriggered: root.scStemFlushFallback()
 	}
-	function scStemGatewayDelete(meta, recalc, fallbackUid) {
+	Timer {
+		id: scStemRetryTimer
+		interval: 600
+		onTriggered: {
+			const j = root.scStemRetryJob
+			root.scStemRetryJob = null
+			if (j) root.scStemGatewayDelete(j.meta, j.recalc, j.fallbackUid, j.attempt)
+		}
+	}
+	function scStemGatewayDelete(meta, recalc, fallbackUid, attempt) {
+		const tries = attempt || 0
 		if (typeof XMLHttpRequest !== "function") {
 			if (recalc && fallbackUid && root.scStemQueue && typeof root.scStemQueue.startRenderTracks === "function") {
 				root.scStemQueue.startRenderTracks(String(fallbackUid))
@@ -8310,12 +8394,19 @@ SERVICES_MAIN = """
 		x.setRequestHeader("Content-Type", "application/json")
 		x.onreadystatechange = function() {
 			if (x.readyState !== 4) return
+			let reply = null
+			try { reply = JSON.parse(x.responseText) } catch (e) {}
 			if (x.status === 409) {
+				const reason = reply && reply.reason ? String(reply.reason) : ""
+				// Distinguish open-FD (Engine still closing file on slow USB) from genuinely playing/loaded deck.
+				if (reason === "open" && tries < 3 && root.scStemPlayingDeckFor(meta.absPath, meta.uri, meta.title, meta.artist, meta.deckIdx || 0) === 0) {
+					root.scStemRetryJob = {meta: meta, recalc: !!recalc, fallbackUid: fallbackUid, attempt: tries + 1}
+					scStemRetryTimer.restart()
+					return
+				}
 				root.scStemShowPlayingBlocked(meta.deckIdx || 0)
 				return
 			}
-			let reply = null
-			try { reply = JSON.parse(x.responseText) } catch (e) {}
 			if (!recalc) return
 			if (meta.isStreaming && meta.gid) {
 				if (reply && reply.internalTrackId > 0) {
@@ -8465,8 +8556,64 @@ SERVICES_MAIN = """
 		root.scStemPromptManage(meta)
 		return true
 	}
+	function scStemProcessNextCommand() {
+		if (!scStemCmdQueue || !scStemCmdQueue.length) {
+			scStemCmdActive = false
+			return
+		}
+		// Never run removeStemsFromDrive / startRenderTracks while ANY deck is playing (P1-4).
+		if (root.scStemAnyDeckPlaying() > 0) {
+			scStemCmdActive = false
+			scStemCmdQueue = []
+			return
+		}
+		if (scStemRecalcPending && Object.keys(scStemRecalcPending).length > 0) return
+		const c = scStemCmdQueue.shift()
+		if (!c || !c.id) {
+			Qt.callLater(root.scStemProcessNextCommand)
+			return
+		}
+		scStemCmdActive = true
+		const matched = root.scStemMatchesCommandTarget(c)
+		if (matched && root.scStemQueue && typeof root.scStemQueue.removeStemsFromDrive === "function") {
+			const uid = String(c.trackId)
+			scStemRecalcPending[uid] = {
+				uid: uid,
+				recalc: c.action === "recalculate",
+				fromCmd: true,
+				cmdId: c.id,
+				meta: {
+					uid: uid,
+					absPath: c.trackPath || "",
+					localTrackId: c.trackId,
+					dbUuid: c.databaseUuid || c.originDatabaseUuid || "",
+					title: c.title || "",
+					artist: c.artist || ""
+				},
+				at: Date.now()
+			}
+			// Route strictly through tracksRemoved -> startRenderTracks (never back-to-back!).
+			try {
+				root.scStemQueue.removeStemsFromDrive(uid)
+				scStemRecalcFallback.restart()
+			} catch (e) {
+				delete scStemRecalcPending[uid]
+				root.scStemAckCommand(c.id)
+				scStemCmdActive = false
+				Qt.callLater(root.scStemProcessNextCommand)
+			}
+			return
+		}
+		// No actionable local Engine track ID (or UUID mismatch): ack without touching another stick's track.
+		root.scStemAckCommand(c.id)
+		scStemCmdActive = false
+		Qt.callLater(root.scStemProcessNextCommand)
+	}
 	function scStemDrainCommands() {
-		if (scStemDraining || typeof XMLHttpRequest !== "function") return
+		if (scStemDraining || scStemCmdActive || typeof XMLHttpRequest !== "function") return
+		if (scStemRecalcPending && Object.keys(scStemRecalcPending).length > 0) return
+		// Defer draining delete & recalculate commands until no deck is actively playing.
+		if (root.scStemAnyDeckPlaying() > 0) return
 		scStemDraining = true
 		try {
 			const x = new XMLHttpRequest()
@@ -8479,27 +8626,8 @@ SERVICES_MAIN = """
 				try { reply = JSON.parse(x.responseText) } catch (e) {}
 				const cmds = reply && Array.isArray(reply.commands) ? reply.commands : []
 				if (!cmds.length) return
-				const ackIds = []
-				for (let i = 0; i < cmds.length; ++i) {
-					const c = cmds[i]
-					if (!c || !c.id) continue
-					if (root.scStemPlayingDeckFor(c.trackPath || "", "", c.title || "", c.artist || "", 0) > 0) continue
-					ackIds.push(c.id)
-					if (c.trackId > 0 && root.scStemQueue) {
-						if (typeof root.scStemQueue.removeStemsFromDrive === "function") {
-							try { root.scStemQueue.removeStemsFromDrive(String(c.trackId)) } catch (e) {}
-						}
-						if (c.action === "recalculate" && typeof root.scStemQueue.startRenderTracks === "function") {
-							root.scStemQueue.startRenderTracks(String(c.trackId))
-						}
-					}
-				}
-				if (ackIds.length) {
-					const ack = new XMLHttpRequest()
-					ack.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/commands/ack")
-					ack.setRequestHeader("Content-Type", "application/json")
-					ack.send(JSON.stringify({ids: ackIds}))
-				}
+				scStemCmdQueue = cmds.slice()
+				root.scStemProcessNextCommand()
 			}
 			x.send()
 		} catch (e) {
@@ -14688,7 +14816,7 @@ def edits(dev: bool):
             (f"    readonly property list<color> actionColors: {a}.map(action => action.display.color)\n",
              f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : [])\n"),
             (f"        {a}[actionIndex].trigger(row.index)\n",
-             "        if (actionIndex >= leftActions.length || (!/remove/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")) && /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")))) {\n"
+             "        if (actionIndex >= leftActions.length || (!(typeof root !== \"undefined\" && root && root.scStemIsRemoveAction && root.scStemIsRemoveAction(leftActions[actionIndex])) && !/remove|delete|删除|刪除|移除|eliminar|quitar|borrar|supprimer|entfernen|rimuovi|削除/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")) && /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")))) {\n"
              "            // streamed rows go through the gateway; local USB/SD tracks are rendered by Engine itself (also via the stock Stem entry)\n"
              "            scStemBusy = false\n"
              "            const scExisting = (row.stemState === 3 || (row.modelData && row.modelData.stems === 3)) && typeof root !== \"undefined\" && root && root.scStemOnExisting\n"

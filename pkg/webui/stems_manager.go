@@ -21,13 +21,16 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 )
 
-// stemOpenElsewhere checks whether another process (Engine) holds an open FD
-// to a .stems file. Overridden in tests for deterministic active-playback checks.
-var stemOpenElsewhere = enginedb.OpenElsewhere
+// stemOpenElsewhere overrides open-FD checks in tests for deterministic
+// active-playback / open-file tests. Nil in production, which uses a single
+// /proc/*/fd snapshot per scan and enginedb.OpenElsewhere for single checks.
+var stemOpenElsewhere func(files ...string) int
 
 const (
-	maxStemsInflight = 64
-	maxStemsCommands = 64
+	maxStemsInflight     = 64
+	maxStemsCommands     = 64
+	stemsCommandsFile    = "stems-commands.json"
+	shadowStaleThreshold = 15 * time.Second
 )
 
 type stemsLibrary struct {
@@ -54,36 +57,43 @@ type stemsDeckCommand struct {
 	TrackID            int64  `json:"trackId,omitempty"`
 	OriginTrackID      int64  `json:"originTrackId,omitempty"`
 	OriginDatabaseUUID string `json:"originDatabaseUuid,omitempty"`
+	DatabaseUUID       string `json:"databaseUuid,omitempty"`
 	TrackPath          string `json:"trackPath,omitempty"`
 	Title              string `json:"title,omitempty"`
 	Artist             string `json:"artist,omitempty"`
 	TargetEngine       string `json:"targetEngine,omitempty"`
 	QueuedAt           int64  `json:"queuedAt"`
+	Staging            bool   `json:"staging,omitempty"`
 }
 
 type stemsManagerState struct {
 	mu       sync.Mutex
+	loaded   bool
 	seq      int64
 	inflight []stemsInflightJob
 	commands []stemsDeckCommand
 }
 
 type stemsFileTarget struct {
-	Drive    string `json:"drive"`
-	Filename string `json:"filename"`
+	Drive       string `json:"drive"`
+	Filename    string `json:"filename"`
+	LibraryRoot string `json:"libraryRoot,omitempty"`
 }
 
 type stemsDeleteRequest struct {
-	Drive    string            `json:"drive"`
-	Filename string            `json:"filename"`
-	Engine   string            `json:"engine"`
-	Items    []stemsFileTarget `json:"items"`
+	Drive       string            `json:"drive"`
+	Filename    string            `json:"filename"`
+	LibraryRoot string            `json:"libraryRoot,omitempty"`
+	Engine      string            `json:"engine"`
+	All         bool              `json:"all,omitempty"`
+	Items       []stemsFileTarget `json:"items"`
 }
 
 type stemsSkippedItem struct {
 	Drive    string `json:"drive"`
 	Filename string `json:"filename"`
 	Reason   string `json:"reason"`
+	Code     string `json:"code,omitempty"`
 }
 
 type stemsDeletedItem struct {
@@ -104,6 +114,7 @@ type stemsRenderEventRequest struct {
 type stemsDeckDeleteRequest struct {
 	Drive              string `json:"drive,omitempty"`
 	Filename           string `json:"filename,omitempty"`
+	LibraryRoot        string `json:"libraryRoot,omitempty"`
 	Path               string `json:"path,omitempty"`
 	URI                string `json:"uri,omitempty"`
 	TrackID            int64  `json:"trackId,omitempty"`
@@ -116,7 +127,18 @@ func (s *Server) stemsStateDir() string {
 	if s.cfg.StateDir != "" {
 		return s.cfg.StateDir
 	}
+	if s.cfg.MediaRoot != "" || s.cfg.DataRoot != "" {
+		return ""
+	}
 	return "/data/enginex/state"
+}
+
+func (s *Server) stemsCommandsPath() string {
+	dir := s.stemsStateDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, stemsCommandsFile)
 }
 
 func (s *Server) stemsInternalRoot() string {
@@ -222,6 +244,21 @@ func (s *Server) stemsLibraries() []stemsLibrary {
 	return out
 }
 
+func stemTrackAbsPath(driveRoot, trackPath string) string {
+	trackPath = strings.TrimSpace(trackPath)
+	if trackPath == "" {
+		return ""
+	}
+	clean := filepath.Clean(filepath.FromSlash(trackPath))
+	if filepath.IsAbs(clean) {
+		return clean
+	}
+	if driveRoot != "" {
+		return filepath.Clean(filepath.Join(driveRoot, clean))
+	}
+	return clean
+}
+
 func (s *Server) streamingStemFallbackMap() map[string]stems.TrackMeta {
 	out := map[string]stems.TrackMeta{}
 	s.stemsMu.Lock()
@@ -233,60 +270,76 @@ func (s *Server) streamingStemFallbackMap() map[string]stems.TrackMeta {
 				continue
 			}
 			clean := filepath.Clean(e.Path)
-			out[clean] = stems.TrackMeta{
+			meta := stems.TrackMeta{
 				Title:     e.Track.Title,
 				Artist:    e.Track.Artist,
 				Album:     e.Track.Album,
 				TrackPath: filepath.ToSlash(clean),
 			}
+			out[clean] = meta
+			out[filepath.ToSlash(clean)] = meta
 		}
 	}
 	return out
 }
 
-// isTrackPlayingOnDeck reports whether any local deck currently playing or
-// loading matches the stem's track path or title/artist.
-func (s *Server) isTrackPlayingOnDeck(driveRoot string, info stems.StemFileInfo) bool {
+// deckSafetySnapshot captures live/stale deck state ONCE per scan or mutation.
+type deckSafetySnapshot struct {
+	failClosed bool
+	failReason string
+	failCode   string
+	decks      []deckState
+	anyPlaying bool
+	anyLoaded  bool
+	openFiles  *stemOpenSnapshot
+}
+
+func (s *Server) captureDeckSafety(withOpenFiles bool) deckSafetySnapshot {
+	snap := deckSafetySnapshot{}
+	if withOpenFiles && stemOpenElsewhere == nil {
+		snap.openFiles = captureStemOpenSnapshot()
+	}
 	if s.shadow == nil {
-		return false
+		snap.failClosed = true
+		snap.failReason = "deck playback state is unavailable"
+		snap.failCode = "stale"
+		return snap
 	}
 	now := time.Now()
 	s.shadow.mu.Lock()
-	var decks []deckState
-	if !s.shadow.ownAt.IsZero() && now.Sub(s.shadow.ownAt) < 15*time.Second {
-		decks = append(decks, s.shadow.own...)
+	ownFresh := !s.shadow.ownAt.IsZero() && now.Sub(s.shadow.ownAt) < shadowStaleThreshold
+	clockFresh := !s.shadow.clockAt.IsZero() && now.Sub(s.shadow.clockAt) < shadowStaleThreshold
+	everObserved := s.shadow.running || !s.shadow.ownAt.IsZero() || !s.shadow.clockAt.IsZero()
+	if ownFresh {
+		snap.decks = append(snap.decks, s.shadow.own...)
 	}
-	if !s.shadow.clockAt.IsZero() && now.Sub(s.shadow.clockAt) < 15*time.Second {
-		decks = append(decks, s.shadow.clockDecks...)
+	if clockFresh {
+		snap.decks = append(snap.decks, s.shadow.clockDecks...)
 	}
 	s.shadow.mu.Unlock()
 
-	normTrack := normalizeDeckComparePath(info.TrackPath)
-	var absTrack string
-	if info.TrackPath != "" && driveRoot != "" && !filepath.IsAbs(info.TrackPath) {
-		absTrack = normalizeDeckComparePath(filepath.Join(driveRoot, filepath.FromSlash(info.TrackPath)))
+	if everObserved && !ownFresh && !clockFresh {
+		snap.failClosed = true
+		snap.failReason = "deck playback state is stale"
+		snap.failCode = "stale"
+		return snap
 	}
+	for _, d := range snap.decks {
+		if d.Playing || d.SongLoading {
+			snap.anyPlaying = true
+			snap.anyLoaded = true
+		} else if isDeckLoaded(d) {
+			snap.anyLoaded = true
+		}
+	}
+	return snap
+}
 
-	for _, d := range decks {
-		if !d.Playing && !d.SongLoading {
-			continue
-		}
-		dPath := normalizeDeckComparePath(d.Path)
-		if dPath != "" {
-			if absTrack != "" && dPath == absTrack {
-				return true
-			}
-			if normTrack != "" && (dPath == normTrack || strings.HasSuffix(dPath, "/"+strings.TrimPrefix(normTrack, "/"))) {
-				return true
-			}
-		}
-		if info.Title != "" && d.Title != "" && strings.EqualFold(strings.TrimSpace(d.Title), strings.TrimSpace(info.Title)) {
-			if info.Artist == "" || d.Artist == "" || strings.EqualFold(strings.TrimSpace(d.Artist), strings.TrimSpace(info.Artist)) {
-				return true
-			}
-		}
+func isDeckLoaded(d deckState) bool {
+	if d.emptyPeer {
+		return false
 	}
-	return false
+	return d.Playing || d.SongLoading || strings.TrimSpace(d.Path) != "" || strings.TrimSpace(d.Title) != "" || strings.TrimSpace(d.Key) != "" || strings.TrimSpace(d.ID) != ""
 }
 
 func normalizeDeckComparePath(p string) string {
@@ -304,39 +357,112 @@ func normalizeDeckComparePath(p string) string {
 	return filepath.ToSlash(filepath.Clean(p))
 }
 
-func (s *Server) checkStemFileSafety(fullPath, driveRoot string, info stems.StemFileInfo) (inUse, playing bool) {
-	if stemOpenElsewhere(fullPath) != 0 {
+// checkSafety evaluates open-FD, playing-deck, paused/loaded-deck, stale-shadow,
+// and unresolved-while-active fail-closed safety rules.
+func (snap *deckSafetySnapshot) checkSafety(fullPath, driveRoot string, info stems.StemFileInfo) (inUse, playing bool, reason, code string) {
+	if stemOpenElsewhere != nil {
+		if stemOpenElsewhere(fullPath) != 0 {
+			inUse = true
+			reason = "stem file is currently open in Engine"
+			code = "open"
+		}
+	} else if snap.openFiles != nil {
+		if snap.openFiles.isOpen(fullPath) {
+			inUse = true
+			reason = "stem file is currently open in Engine"
+			code = "open"
+		}
+	} else if enginedb.OpenElsewhere(fullPath) != 0 {
 		inUse = true
+		reason = "stem file is currently open in Engine"
+		code = "open"
 	}
-	if s.isTrackPlayingOnDeck(driveRoot, info) {
-		playing = true
-		inUse = true
+
+	if snap.failClosed {
+		return true, false, snap.failReason, snap.failCode
 	}
-	return inUse, playing
+
+	normTrack := normalizeDeckComparePath(info.TrackPath)
+	var absTrack string
+	if info.TrackPath != "" && driveRoot != "" && !filepath.IsAbs(info.TrackPath) {
+		absTrack = normalizeDeckComparePath(filepath.Join(driveRoot, filepath.FromSlash(info.TrackPath)))
+	}
+
+	matchedLoaded := false
+	for _, d := range snap.decks {
+		if !isDeckLoaded(d) {
+			continue
+		}
+		matched := false
+		dPath := normalizeDeckComparePath(d.Path)
+		if dPath != "" {
+			if absTrack != "" && dPath == absTrack {
+				matched = true
+			} else if normTrack != "" && (dPath == normTrack || strings.HasSuffix(dPath, "/"+strings.TrimPrefix(normTrack, "/"))) {
+				matched = true
+			}
+		}
+		if !matched && info.Title != "" && d.Title != "" && strings.EqualFold(strings.TrimSpace(d.Title), strings.TrimSpace(info.Title)) {
+			if info.Artist == "" || d.Artist == "" || strings.EqualFold(strings.TrimSpace(d.Artist), strings.TrimSpace(info.Artist)) {
+				matched = true
+			}
+		}
+		if matched {
+			if d.Playing || d.SongLoading {
+				return true, true, "track is currently playing on a deck", "playing"
+			}
+			matchedLoaded = true
+		}
+	}
+	if matchedLoaded {
+		return true, false, "track is currently loaded on a deck", "loaded"
+	}
+
+	// Fail closed for unresolved .stems files while any deck is loaded or playing
+	// because we cannot prove the file does not belong to that loaded deck.
+	if !info.Resolved && info.TrackPath == "" && info.Title == "" && snap.anyLoaded {
+		if snap.anyPlaying {
+			return true, true, "unresolved stem blocked while a deck is playing", "playing"
+		}
+		return true, false, "unresolved stem blocked while a deck has a track loaded", "loaded"
+	}
+
+	return inUse, playing, reason, code
 }
 
 func (s *Server) scanAllStemFiles(ctx context.Context, writeMap bool) ([]stems.StemFileInfo, []stemsLibrary) {
 	libs := s.stemsLibraries()
+	return s.scanAllStemFilesWithLibs(ctx, libs, writeMap), libs
+}
+
+func (s *Server) scanAllStemFilesWithLibs(ctx context.Context, libs []stemsLibrary, writeMap bool) []stems.StemFileInfo {
 	receipts := stems.LoadRenderReceipts(s.stemsStateDir())
 	fallbackMeta := s.streamingStemFallbackMap()
+	safety := s.captureDeckSafety(true)
 	now := time.Now().UTC()
 
 	var all []stems.StemFileInfo
 	for _, lib := range libs {
+		libCopy := lib
 		files, err := stems.ScanLibrary(ctx, stems.ScanOptions{
-			LibraryRoot: lib.LibRoot,
-			DriveName:   lib.DriveName,
-			DriveKind:   lib.DriveKind,
-			DriveRoot:   lib.DriveRoot,
+			LibraryRoot: libCopy.LibRoot,
+			DriveName:   libCopy.DriveName,
+			DriveKind:   libCopy.DriveKind,
+			DriveRoot:   libCopy.DriveRoot,
 			Receipts:    receipts,
-			WriteMap:    writeMap && !lib.ReadOnly,
+			WriteMap:    writeMap && !libCopy.ReadOnly,
 			Now:         now,
 			CheckInUse: func(fullPath string, info stems.StemFileInfo) (bool, bool) {
-				return s.checkStemFileSafety(fullPath, lib.DriveRoot, info)
+				inUse, playing, _, _ := safety.checkSafety(fullPath, libCopy.DriveRoot, info)
+				return inUse, playing
 			},
 			FallbackTrackMeta: func(info stems.StemFileInfo) (stems.TrackMeta, bool) {
-				if !lib.Internal || info.TrackPath == "" {
+				if !libCopy.Internal || info.TrackPath == "" {
 					return stems.TrackMeta{}, false
+				}
+				abs := stemTrackAbsPath(libCopy.DriveRoot, info.TrackPath)
+				if tm, ok := fallbackMeta[abs]; ok {
+					return tm, true
 				}
 				if tm, ok := fallbackMeta[filepath.Clean(info.TrackPath)]; ok {
 					return tm, true
@@ -346,6 +472,15 @@ func (s *Server) scanAllStemFiles(ctx context.Context, writeMap bool) ([]stems.S
 		})
 		if err != nil {
 			continue
+		}
+		// Normalize internal-library TrackPath to full absolute path so callers
+		// (FallbackTrackMeta, removeStreamingStemEntry, deck path matching) compare consistently.
+		if libCopy.Internal {
+			for i := range files {
+				if files[i].TrackPath != "" && !filepath.IsAbs(files[i].TrackPath) {
+					files[i].TrackPath = filepath.ToSlash(stemTrackAbsPath(libCopy.DriveRoot, files[i].TrackPath))
+				}
+			}
 		}
 		all = append(all, files...)
 	}
@@ -359,15 +494,18 @@ func (s *Server) scanAllStemFiles(ctx context.Context, writeMap bool) ([]stems.S
 		if c := strings.Compare(a.Drive, b.Drive); c != 0 {
 			return c
 		}
+		if c := strings.Compare(a.LibraryRoot, b.LibraryRoot); c != 0 {
+			return c
+		}
 		return strings.Compare(a.Filename, b.Filename)
 	})
-	return all, libs
+	return all
 }
 
 // resolveSafeStemFile validates that (driveName, filename) strictly identifies
-// an existing regular .stems file directly inside <libRoot>/Stems/ with zero
-// path traversal or symlink escapes.
-func (s *Server) resolveSafeStemFile(driveName, filename string) (stemsLibrary, string, os.FileInfo, int, error) {
+// an existing regular .stems file directly inside a non-symlink <libRoot>/Stems/
+// with zero path traversal or symlink escapes.
+func (s *Server) resolveSafeStemFile(libs []stemsLibrary, driveName, libraryRoot, filename string) (stemsLibrary, string, os.FileInfo, int, error) {
 	if !stems.IsSafeStemFilename(filename) {
 		return stemsLibrary{}, "", nil, http.StatusBadRequest, errors.New("invalid stem filename")
 	}
@@ -375,18 +513,31 @@ func (s *Server) resolveSafeStemFile(driveName, filename string) (stemsLibrary, 
 	if driveName == "" || strings.ContainsAny(driveName, `/\`) || driveName == "." || driveName == ".." {
 		return stemsLibrary{}, "", nil, http.StatusBadRequest, errors.New("invalid drive name")
 	}
-	libs := s.stemsLibraries()
+	wantLib := strings.TrimSpace(libraryRoot)
+	if wantLib != "" {
+		wantLib = filepath.Clean(wantLib)
+	}
 	var matched []stemsLibrary
 	for _, lib := range libs {
-		if lib.DriveName == driveName {
-			matched = append(matched, lib)
+		if lib.DriveName != driveName {
+			continue
 		}
+		if wantLib != "" && filepath.Clean(lib.LibRoot) != wantLib {
+			continue
+		}
+		matched = append(matched, lib)
 	}
 	if len(matched) == 0 {
 		return stemsLibrary{}, "", nil, http.StatusNotFound, errors.New("drive not found")
 	}
 	for _, lib := range matched {
 		stemsDir := filepath.Join(lib.LibRoot, "Stems")
+		if err := stems.VerifyStemsDir(lib.LibRoot, stemsDir); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return stemsLibrary{}, "", nil, http.StatusBadRequest, err
+		}
 		fullPath := filepath.Join(stemsDir, filename)
 		fi, err := os.Lstat(fullPath)
 		if err != nil {
@@ -414,12 +565,11 @@ func (s *Server) resolveSafeStemFile(driveName, filename string) (stemsLibrary, 
 	return stemsLibrary{}, "", nil, http.StatusNotFound, errors.New("stem file not found")
 }
 
-func (s *Server) removeStreamingStemEntry(trackPath string) {
-	trackPath = strings.TrimSpace(trackPath)
-	if trackPath == "" || s.stemsFile() == "" {
+func (s *Server) removeStreamingStemEntry(driveRoot, trackPath string) {
+	want := stemTrackAbsPath(driveRoot, trackPath)
+	if want == "" || s.stemsFile() == "" {
 		return
 	}
-	want := filepath.Clean(trackPath)
 	wantFI, wantErr := os.Stat(want)
 
 	s.stemsMu.Lock()
@@ -454,23 +604,160 @@ func (s *Server) removeStreamingStemEntry(trackPath string) {
 	}
 }
 
-func (s *Server) enqueueStemsCommand(cmd stemsDeckCommand) stemsDeckCommand {
+func (s *Server) ensureStemsCommandsLoadedLocked() {
+	if s.stemsMgr.loaded {
+		return
+	}
+	s.stemsMgr.loaded = true
+	p := s.stemsCommandsPath()
+	if p == "" {
+		return
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var saved []stemsDeckCommand
+	if err := json.Unmarshal(b, &saved); err != nil {
+		return
+	}
+	// Discard any unfinished staging records from an interrupted crash before os.Remove.
+	out := make([]stemsDeckCommand, 0, len(saved))
+	for _, c := range saved {
+		if c.Staging || c.ID == "" {
+			continue
+		}
+		out = append(out, c)
+	}
+	if len(out) > maxStemsCommands {
+		out = out[len(out)-maxStemsCommands:]
+	}
+	s.stemsMgr.commands = out
+}
+
+func (s *Server) saveStemsCommandsLocked() error {
+	p := s.stemsCommandsPath()
+	if p == "" {
+		return nil
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.stemsMgr.commands, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".stems-commands-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	_ = tmp.Chmod(0o644)
+	_ = tmp.Sync()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, p); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func (s *Server) activeStemsCommandsCountLocked() int {
+	n := 0
+	for _, c := range s.stemsMgr.commands {
+		if !c.Staging {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) stageStemsCommand(cmd stemsDeckCommand) (stemsDeckCommand, error) {
 	s.stemsMgr.mu.Lock()
 	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	if cmd.Action == "recalculate" && len(s.stemsMgr.commands) >= maxStemsCommands {
+		return stemsDeckCommand{}, fmt.Errorf("max %d queued recalculations reached", maxStemsCommands)
+	}
 	s.stemsMgr.seq++
 	cmd.ID = fmt.Sprintf("stem-cmd-%d-%d", time.Now().UTC().UnixMilli(), s.stemsMgr.seq)
 	cmd.QueuedAt = time.Now().UTC().Unix()
+	cmd.Staging = true
 	s.stemsMgr.commands = append(s.stemsMgr.commands, cmd)
-	if len(s.stemsMgr.commands) > maxStemsCommands {
-		s.stemsMgr.commands = s.stemsMgr.commands[len(s.stemsMgr.commands)-maxStemsCommands:]
+	// For non-recalculate cache-drop hints, trim oldest delete hint if over cap
+	// while never evicting a recalculate command.
+	if cmd.Action != "recalculate" && len(s.stemsMgr.commands) > maxStemsCommands {
+		for i, c := range s.stemsMgr.commands {
+			if c.Action != "recalculate" && !c.Staging {
+				s.stemsMgr.commands = append(s.stemsMgr.commands[:i], s.stemsMgr.commands[i+1:]...)
+				break
+			}
+		}
 	}
-	return cmd
+	if err := s.saveStemsCommandsLocked(); err != nil {
+		// Roll back in-memory staged entry so nothing is leaked on failure.
+		s.stemsMgr.commands = slices.DeleteFunc(s.stemsMgr.commands, func(c stemsDeckCommand) bool {
+			return c.ID == cmd.ID
+		})
+		return stemsDeckCommand{}, err
+	}
+	return cmd, nil
+}
+
+func (s *Server) commitStemsCommand(id string) (stemsDeckCommand, error) {
+	s.stemsMgr.mu.Lock()
+	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	var committed stemsDeckCommand
+	found := false
+	for i := range s.stemsMgr.commands {
+		if s.stemsMgr.commands[i].ID == id {
+			s.stemsMgr.commands[i].Staging = false
+			committed = s.stemsMgr.commands[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		return stemsDeckCommand{}, errors.New("staged command not found")
+	}
+	return committed, s.saveStemsCommandsLocked()
+}
+
+func (s *Server) rollbackStemsCommand(id string) {
+	s.stemsMgr.mu.Lock()
+	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
+	s.stemsMgr.commands = slices.DeleteFunc(s.stemsMgr.commands, func(c stemsDeckCommand) bool {
+		return c.ID == id
+	})
+	_ = s.saveStemsCommandsLocked()
 }
 
 func (s *Server) listStemsCommands() []stemsDeckCommand {
 	s.stemsMgr.mu.Lock()
 	defer s.stemsMgr.mu.Unlock()
-	return slices.Clone(s.stemsMgr.commands)
+	s.ensureStemsCommandsLoadedLocked()
+	out := make([]stemsDeckCommand, 0, len(s.stemsMgr.commands))
+	for _, c := range s.stemsMgr.commands {
+		if !c.Staging {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (s *Server) ackStemsCommands(ids []string) int {
@@ -483,11 +770,24 @@ func (s *Server) ackStemsCommands(ids []string) int {
 	}
 	s.stemsMgr.mu.Lock()
 	defer s.stemsMgr.mu.Unlock()
+	s.ensureStemsCommandsLoadedLocked()
 	before := len(s.stemsMgr.commands)
 	s.stemsMgr.commands = slices.DeleteFunc(s.stemsMgr.commands, func(c stemsDeckCommand) bool {
 		return drop[c.ID]
 	})
-	return before - len(s.stemsMgr.commands)
+	removed := before - len(s.stemsMgr.commands)
+	if removed > 0 {
+		_ = s.saveStemsCommandsLocked()
+	}
+	return removed
+}
+
+func rejectCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" {
+		fail(w, http.StatusForbidden, errors.New("cross-origin request forbidden"))
+		return true
+	}
+	return false
 }
 
 func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
@@ -551,55 +851,74 @@ func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// parseStemsDeleteRequest enforces an explicit JSON body on destructive routes;
+// bare query-string selectors (e.g. DELETE /api/stems/files?drive=USB) are rejected.
 func (s *Server) parseStemsDeleteRequest(r *http.Request) (stemsDeleteRequest, error) {
 	var req stemsDeleteRequest
-	if r.Body != nil {
-		b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if err != nil {
-			return req, err
+	if r.Body == nil {
+		return req, errors.New("JSON request body is required")
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return req, err
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return req, errors.New("JSON request body is required")
+	}
+	if err := json.Unmarshal(b, &req); err != nil {
+		return req, err
+	}
+	req.Drive = strings.TrimSpace(req.Drive)
+	req.Filename = strings.TrimSpace(req.Filename)
+	req.LibraryRoot = strings.TrimSpace(req.LibraryRoot)
+	req.Engine = strings.TrimSpace(req.Engine)
+	if req.Filename == "" && len(req.Items) == 0 {
+		if !req.All || (req.Engine == "" && req.Drive == "") {
+			return req, errors.New("specify filename, items, or explicit all:true with engine/drive")
 		}
-		if len(strings.TrimSpace(string(b))) > 0 {
-			if err := json.Unmarshal(b, &req); err != nil {
-				return req, err
-			}
-		}
-	}
-	q := r.URL.Query()
-	if req.Drive == "" {
-		req.Drive = strings.TrimSpace(q.Get("drive"))
-	}
-	if req.Filename == "" {
-		req.Filename = strings.TrimSpace(q.Get("filename"))
-	}
-	if req.Engine == "" {
-		req.Engine = strings.TrimSpace(q.Get("engine"))
 	}
 	return req, nil
 }
 
-func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteRequest, recalculate bool) (int, map[string]any, error) {
-	singleMode := req.Filename != "" && len(req.Items) == 0 && req.Engine == ""
+type plannedStemMutation struct {
+	target   stemsFileTarget
+	lib      stemsLibrary
+	fullPath string
+	fi       os.FileInfo
+	info     stems.StemFileInfo
+}
+
+func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteRequest, recalculate, enqueue bool) (int, map[string]any, string, error) {
+	singleMode := req.Filename != "" && len(req.Items) == 0 && req.Engine == "" && !req.All
 	var targets []stemsFileTarget
 
 	if req.Filename != "" {
 		if req.Drive == "" {
-			return http.StatusBadRequest, nil, errors.New("drive is required when filename is specified")
+			return http.StatusBadRequest, nil, "", errors.New("drive is required when filename is specified")
 		}
-		targets = append(targets, stemsFileTarget{Drive: req.Drive, Filename: req.Filename})
+		targets = append(targets, stemsFileTarget{
+			Drive:       req.Drive,
+			Filename:    req.Filename,
+			LibraryRoot: req.LibraryRoot,
+		})
 	}
 	targets = append(targets, req.Items...)
 
-	// Scan current metadata once for title/artist/trackPath lookup & bulk filtering.
-	allFiles, _ := s.scanAllStemFiles(ctx, false)
-	byKey := make(map[string]stems.StemFileInfo, len(allFiles))
+	// Cache stemsLibraries() ONCE per HTTP request (P2-8).
+	libs := s.stemsLibraries()
+	allFiles := s.scanAllStemFilesWithLibs(ctx, libs, false)
+	byFullKey := make(map[string]stems.StemFileInfo, len(allFiles))
+	byDriveFile := make(map[string]stems.StemFileInfo, len(allFiles))
 	for _, f := range allFiles {
-		byKey[f.Drive+"\x00"+f.Filename] = f
+		byFullKey[f.Drive+"\x00"+filepath.Clean(f.LibraryRoot)+"\x00"+f.Filename] = f
+		if _, exists := byDriveFile[f.Drive+"\x00"+f.Filename]; !exists {
+			byDriveFile[f.Drive+"\x00"+f.Filename] = f
+		}
 	}
 
 	if len(targets) == 0 {
-		// Bulk selection by engine and/or drive. Require at least one explicit selector.
-		if req.Engine == "" && req.Drive == "" {
-			return http.StatusBadRequest, nil, errors.New("specify filename, items, engine, or drive")
+		if !req.All || (req.Engine == "" && req.Drive == "") {
+			return http.StatusBadRequest, nil, "", errors.New("specify filename, items, or explicit all:true with engine/drive")
 		}
 		wantEngine := ""
 		if req.Engine != "" {
@@ -612,15 +931,23 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 			if wantEngine != "" && f.Engine != wantEngine {
 				continue
 			}
-			targets = append(targets, stemsFileTarget{Drive: f.Drive, Filename: f.Filename})
+			targets = append(targets, stemsFileTarget{
+				Drive:       f.Drive,
+				Filename:    f.Filename,
+				LibraryRoot: f.LibraryRoot,
+			})
 		}
 	}
 
-	// Deduplicate targets cleanly while preserving order.
+	// Deduplicate targets including libraryRoot so multiple libraries under one drive never collide.
 	seen := map[string]bool{}
 	deduped := make([]stemsFileTarget, 0, len(targets))
 	for _, t := range targets {
-		key := t.Drive + "\x00" + t.Filename
+		libKey := ""
+		if t.LibraryRoot != "" {
+			libKey = filepath.Clean(t.LibraryRoot)
+		}
+		key := t.Drive + "\x00" + libKey + "\x00" + t.Filename
 		if seen[key] {
 			continue
 		}
@@ -632,6 +959,7 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 	targetEngine := s.loadUI().StemsTarget
 	s.uiMu.Unlock()
 
+	safety := s.captureDeckSafety(true)
 	deleted := []stemsDeletedItem{}
 	skipped := []stemsSkippedItem{}
 	errList := []string{}
@@ -639,16 +967,21 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 	touchedLibs := map[string]stemsLibrary{}
 	var freedBytes int64
 
+	// Phase 1: Validate every target (path containment + safety guard) BEFORE deleting anything.
+	planned := make([]plannedStemMutation, 0, len(deduped))
 	for _, t := range deduped {
-		lib, fullPath, fi, code, err := s.resolveSafeStemFile(t.Drive, t.Filename)
+		lib, fullPath, fi, code, err := s.resolveSafeStemFile(libs, t.Drive, t.LibraryRoot, t.Filename)
 		if err != nil {
 			if singleMode {
-				return code, nil, err
+				return code, nil, "", err
 			}
 			errList = append(errList, fmt.Sprintf("%s/%s: %v", t.Drive, t.Filename, err))
 			continue
 		}
-		info := byKey[t.Drive+"\x00"+t.Filename]
+		info, ok := byFullKey[t.Drive+"\x00"+filepath.Clean(lib.LibRoot)+"\x00"+t.Filename]
+		if !ok {
+			info = byDriveFile[t.Drive+"\x00"+t.Filename]
+		}
 		if info.Filename == "" {
 			info = stems.StemFileInfo{
 				Drive:       lib.DriveName,
@@ -658,59 +991,115 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 				SizeBytes:   fi.Size(),
 			}
 		}
-		inUse, playing := s.checkStemFileSafety(fullPath, lib.DriveRoot, info)
+		inUse, playing, reason, reasonCode := safety.checkSafety(fullPath, lib.DriveRoot, info)
 		if inUse || playing {
-			reason := "stem file is currently open in Engine"
-			if playing {
-				reason = "track is currently playing on a deck"
+			if reason == "" {
+				reason = "stem file is currently in use"
 			}
 			if singleMode {
-				return http.StatusConflict, nil, errors.New(reason)
+				return http.StatusConflict, nil, reasonCode, errors.New(reason)
 			}
 			skipped = append(skipped, stemsSkippedItem{
 				Drive:    t.Drive,
 				Filename: t.Filename,
 				Reason:   reason,
+				Code:     reasonCode,
 			})
 			continue
 		}
-		if err := os.Remove(fullPath); err != nil {
-			if singleMode {
-				return http.StatusInternalServerError, nil, err
-			}
-			errList = append(errList, fmt.Sprintf("%s/%s: %v", t.Drive, t.Filename, err))
-			continue
-		}
-		freedBytes += fi.Size()
-		deleted = append(deleted, stemsDeletedItem{
-			Drive:     t.Drive,
-			Filename:  t.Filename,
-			SizeBytes: fi.Size(),
+		planned = append(planned, plannedStemMutation{
+			target:   t,
+			lib:      lib,
+			fullPath: fullPath,
+			fi:       fi,
+			info:     info,
 		})
-		touchedLibs[lib.LibRoot] = lib
+	}
 
-		if !recalculate && lib.Internal && info.TrackPath != "" {
-			s.removeStreamingStemEntry(info.TrackPath)
+	// Phase 2 (P1-1): For queued recalculations, verify command queue capacity
+	// BEFORE deleting any .stems file so we never lose recalculation commands.
+	if enqueue && recalculate && len(planned) > 0 {
+		s.stemsMgr.mu.Lock()
+		s.ensureStemsCommandsLoadedLocked()
+		curCount := len(s.stemsMgr.commands)
+		s.stemsMgr.mu.Unlock()
+		if curCount+len(planned) > maxStemsCommands {
+			return http.StatusConflict, nil, "capacity", fmt.Errorf(
+				"max %d queued recalculations (queued=%d, requested=%d)",
+				maxStemsCommands, curCount, len(planned),
+			)
 		}
+	}
 
+	// Phase 3: Stage+persist command BEFORE os.Remove so a persistence error never
+	// deletes a .stems file without its queued command.
+	for _, p := range planned {
 		action := "delete"
 		if recalculate {
 			action = "recalculate"
 		}
-		cmd := s.enqueueStemsCommand(stemsDeckCommand{
-			Action:             action,
-			Drive:              lib.DriveName,
-			Filename:           t.Filename,
-			LibraryRoot:        lib.LibRoot,
-			TrackID:            info.TrackID,
-			OriginTrackID:      info.OriginTrackID,
-			OriginDatabaseUUID: info.OriginDatabaseUUID,
-			TrackPath:          info.TrackPath,
-			Title:              info.Title,
-			Artist:             info.Artist,
-			TargetEngine:       targetEngine,
+		var stagedID string
+		if enqueue {
+			dbUUID := p.info.OriginDatabaseUUID
+			staged, err := s.stageStemsCommand(stemsDeckCommand{
+				Action:             action,
+				Drive:              p.lib.DriveName,
+				Filename:           p.target.Filename,
+				LibraryRoot:        p.lib.LibRoot,
+				TrackID:            p.info.TrackID,
+				OriginTrackID:      p.info.OriginTrackID,
+				OriginDatabaseUUID: p.info.OriginDatabaseUUID,
+				DatabaseUUID:       dbUUID,
+				TrackPath:          p.info.TrackPath,
+				Title:              p.info.Title,
+				Artist:             p.info.Artist,
+				TargetEngine:       targetEngine,
+			})
+			if err != nil {
+				if singleMode {
+					code := http.StatusInternalServerError
+					if strings.Contains(err.Error(), "max ") {
+						code = http.StatusConflict
+					}
+					return code, nil, "persist", err
+				}
+				errList = append(errList, fmt.Sprintf("%s/%s: queue persist: %v", p.target.Drive, p.target.Filename, err))
+				continue
+			}
+			stagedID = staged.ID
+		}
+
+		if err := os.Remove(p.fullPath); err != nil {
+			if stagedID != "" {
+				s.rollbackStemsCommand(stagedID)
+			}
+			if singleMode {
+				return http.StatusInternalServerError, nil, "", err
+			}
+			errList = append(errList, fmt.Sprintf("%s/%s: %v", p.target.Drive, p.target.Filename, err))
+			continue
+		}
+
+		if stagedID != "" {
+			committed, err := s.commitStemsCommand(stagedID)
+			if err == nil {
+				commands = append(commands, committed)
+			} else {
+				errList = append(errList, fmt.Sprintf("%s/%s: queue commit: %v", p.target.Drive, p.target.Filename, err))
+			}
+		}
+
+		freedBytes += p.fi.Size()
+		deleted = append(deleted, stemsDeletedItem{
+			Drive:     p.target.Drive,
+			Filename:  p.target.Filename,
+			SizeBytes: p.fi.Size(),
 		})
-		commands = append(commands, cmd)
+		touchedLibs[p.lib.LibRoot] = p.lib
+
+		if !recalculate && p.lib.Internal && p.info.TrackPath != "" {
+			s.removeStreamingStemEntry(p.lib.DriveRoot, p.info.TrackPath)
+		}
 	}
 
 	// Refresh enginex-stems-index.json and enginex-stems-map.txt on every modified drive.
@@ -739,7 +1128,7 @@ func (s *Server) executeStemsMutation(ctx context.Context, req stemsDeleteReques
 		resp["recalculated"] = deleted
 		resp["targetEngine"] = targetEngine
 	}
-	return http.StatusOK, resp, nil
+	return http.StatusOK, resp, "", nil
 }
 
 func (s *Server) stemsFilesDelete(w http.ResponseWriter, r *http.Request) {
@@ -748,7 +1137,7 @@ func (s *Server) stemsFilesDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	code, resp, err := s.executeStemsMutation(r.Context(), req, false)
+	code, resp, _, err := s.executeStemsMutation(r.Context(), req, false, true)
 	if err != nil {
 		fail(w, code, err)
 		return
@@ -762,7 +1151,7 @@ func (s *Server) stemsRecalculatePost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	code, resp, err := s.executeStemsMutation(r.Context(), req, true)
+	code, resp, _, err := s.executeStemsMutation(r.Context(), req, true, true)
 	if err != nil {
 		fail(w, code, err)
 		return
@@ -854,8 +1243,11 @@ func findMatchingStemInfo(all []stems.StemFileInfo, driveRootByLib map[string]st
 			}
 		}
 	}
-	// 3. Path match (exact or drive-relative suffix)
+	// 3. Path match: exact normalized absolute-path pass FIRST; fall back to
+	// drive-relative suffix match ONLY if there is a single unique match across
+	// all drives (never blindly pick the first drive on ambiguity).
 	if wantPath != "" {
+		wantAbs := filepath.IsAbs(wantPath)
 		for i := range all {
 			f := &all[i]
 			fp := normalizeDeckComparePath(f.TrackPath)
@@ -866,9 +1258,36 @@ func findMatchingStemInfo(all []stems.StemFileInfo, driveRootByLib map[string]st
 			if dr := driveRootByLib[f.LibraryRoot]; dr != "" && !filepath.IsAbs(f.TrackPath) {
 				absFP = normalizeDeckComparePath(filepath.Join(dr, filepath.FromSlash(f.TrackPath)))
 			}
-			if wantPath == absFP || wantPath == fp || strings.HasSuffix(wantPath, "/"+strings.TrimPrefix(fp, "/")) || strings.HasSuffix(absFP, "/"+strings.TrimPrefix(wantPath, "/")) {
-				return f
+			if wantAbs {
+				if wantPath == absFP {
+					return f
+				}
+			} else if wantPath == fp {
+				// Relative wantPath exact match still needs uniqueness across drives.
+				continue
 			}
+		}
+		var suffixHit *stems.StemFileInfo
+		suffixCount := 0
+		for i := range all {
+			f := &all[i]
+			fp := normalizeDeckComparePath(f.TrackPath)
+			if fp == "" {
+				continue
+			}
+			absFP := fp
+			if dr := driveRootByLib[f.LibraryRoot]; dr != "" && !filepath.IsAbs(f.TrackPath) {
+				absFP = normalizeDeckComparePath(filepath.Join(dr, filepath.FromSlash(f.TrackPath)))
+			}
+			if wantPath == fp ||
+				strings.HasSuffix(wantPath, "/"+strings.TrimPrefix(fp, "/")) ||
+				strings.HasSuffix(absFP, "/"+strings.TrimPrefix(wantPath, "/")) {
+				suffixHit = f
+				suffixCount++
+			}
+		}
+		if suffixCount == 1 {
+			return suffixHit
 		}
 	}
 	// 4. Fallback unique trackId match
@@ -885,7 +1304,7 @@ func findMatchingStemInfo(all []stems.StemFileInfo, driveRootByLib map[string]st
 			return hit
 		}
 	}
-	// 5. Fallback title+artist match (for deck header taps without path)
+	// 5. Fallback unique title+artist match (for deck header taps without path)
 	if wantTitle != "" {
 		var hit *stems.StemFileInfo
 		count := 0
@@ -907,6 +1326,9 @@ func findMatchingStemInfo(all []stems.StemFileInfo, driveRootByLib map[string]st
 // (POST /v1/enginex/stems/render-event) to keep provenance index and USB map
 // updated immediately after renders and on-deck deletions.
 func (s *Server) stemsRenderEventPost(w http.ResponseWriter, r *http.Request) {
+	if rejectCrossOrigin(w, r) {
+		return
+	}
 	var req stemsRenderEventRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -958,7 +1380,13 @@ func (s *Server) stemsRenderEventPost(w http.ResponseWriter, r *http.Request) {
 
 		receipts := stems.LoadRenderReceipts(s.stemsStateDir())
 		libs := s.stemsLibraries()
-		updated := 0
+
+		// Batch updates per library so N completed tracks trigger only 1 scan + 1 write per drive (P2-11).
+		type libBatch struct {
+			lib     stemsLibrary
+			updates map[string]stems.RenderReceipt
+		}
+		batches := map[string]*libBatch{}
 		for _, ident := range idents {
 			ident = strings.TrimSpace(ident)
 			if ident == "" {
@@ -983,13 +1411,15 @@ func (s *Server) stemsRenderEventPost(w http.ResponseWriter, r *http.Request) {
 			if targetLib == nil || targetLib.ReadOnly {
 				continue
 			}
-			stemPath := filepath.Join(targetLib.LibRoot, "Stems", stemName)
-			fi, err := os.Stat(stemPath)
-			if err != nil || !fi.Mode().IsRegular() {
+			stemsDir := filepath.Join(targetLib.LibRoot, "Stems")
+			if err := stems.VerifyStemsDir(targetLib.LibRoot, stemsDir); err != nil {
 				continue
 			}
-			// Prefer the actual stems-processor receipt matching this file's mtime;
-			// if none exists and target was "official", stamp native Engine Official.
+			stemPath := filepath.Join(stemsDir, stemName)
+			fi, err := os.Lstat(stemPath)
+			if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				continue
+			}
 			jobTarget := configuredTarget
 			var jobStart int64
 			for i := len(inflight) - 1; i >= 0; i-- {
@@ -1003,21 +1433,31 @@ func (s *Server) stemsRenderEventPost(w http.ResponseWriter, r *http.Request) {
 			}
 			rec := pickReceiptForCompletion(receipts, fi.ModTime().UTC().Unix(), jobStart, jobTarget)
 			if rec != nil {
-				_, err := stems.RecordProvenance(r.Context(), stems.ScanOptions{
-					LibraryRoot: targetLib.LibRoot,
-					DriveName:   targetLib.DriveName,
-					DriveKind:   targetLib.DriveKind,
-					DriveRoot:   targetLib.DriveRoot,
-					Receipts:    receipts,
-					Now:         now,
-				}, stemName, *rec)
-				if err == nil {
-					updated++
+				b := batches[targetLib.LibRoot]
+				if b == nil {
+					b = &libBatch{lib: *targetLib, updates: map[string]stems.RenderReceipt{}}
+					batches[targetLib.LibRoot] = b
 				}
+				b.updates[stemName] = *rec
+			}
+		}
+
+		updated := 0
+		for _, b := range batches {
+			_, err := stems.RecordProvenanceBatch(r.Context(), stems.ScanOptions{
+				LibraryRoot: b.lib.LibRoot,
+				DriveName:   b.lib.DriveName,
+				DriveKind:   b.lib.DriveKind,
+				DriveRoot:   b.lib.DriveRoot,
+				Receipts:    receipts,
+				Now:         now,
+			}, b.updates)
+			if err == nil {
+				updated += len(b.updates)
 			}
 		}
 		if updated == 0 {
-			s.scanAllStemFiles(r.Context(), true)
+			s.scanAllStemFilesWithLibs(r.Context(), libs, true)
 		}
 		respond(w, map[string]any{"ok": true, "updated": updated})
 
@@ -1031,7 +1471,7 @@ func (s *Server) stemsRenderEventPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func pickReceiptForCompletion(receipts []stems.RenderReceipt, mtimeUnix, startedAt int64, target string) *stems.RenderReceipt {
-	// Look for the newest untagged stemsproc receipt matching this render's window.
+	// Look for the newest untagged stemsproc receipt matching this render's 120s window.
 	for i := len(receipts) - 1; i >= 0; i-- {
 		r := receipts[i]
 		if r.Identifier != "" {
@@ -1040,9 +1480,9 @@ func pickReceiptForCompletion(receipts []stems.RenderReceipt, mtimeUnix, started
 		if r.CompletedAt > 0 {
 			lo := r.StartedAt
 			if lo == 0 || lo > r.CompletedAt {
-				lo = r.CompletedAt - 30
+				lo = r.CompletedAt - 120
 			}
-			if mtimeUnix >= lo-2 && mtimeUnix <= r.CompletedAt+30 {
+			if mtimeUnix >= lo-2 && mtimeUnix <= r.CompletedAt+120 {
 				cp := r
 				return &cp
 			}
@@ -1065,8 +1505,12 @@ func pickReceiptForCompletion(receipts []stems.RenderReceipt, mtimeUnix, started
 // stemsDeckDeletePost deletes a stem file requested by on-deck QML (e.g.
 // streamed tracks in internal Engine Library or fallback cleanup when
 // Engine's removeStemsFromDrive cannot target an internal track while a
-// streaming collection is active). Enforces identical path & playback guards.
+// streaming collection is active). Enforces identical path & playback guards
+// and NEVER enqueues a deck command back to the deck (P1-3).
 func (s *Server) stemsDeckDeletePost(w http.ResponseWriter, r *http.Request) {
+	if rejectCrossOrigin(w, r) {
+		return
+	}
 	var req stemsDeckDeleteRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -1074,6 +1518,7 @@ func (s *Server) stemsDeckDeletePost(w http.ResponseWriter, r *http.Request) {
 	}
 	drive := strings.TrimSpace(req.Drive)
 	filename := strings.TrimSpace(req.Filename)
+	libRoot := strings.TrimSpace(req.LibraryRoot)
 	var internalTrackID int64
 
 	if drive == "" || filename == "" {
@@ -1100,15 +1545,23 @@ func (s *Server) stemsDeckDeletePost(w http.ResponseWriter, r *http.Request) {
 		}
 		drive = hit.Drive
 		filename = hit.Filename
+		libRoot = hit.LibraryRoot
 		internalTrackID = hit.TrackID
 	}
 
-	code, resp, err := s.executeStemsMutation(r.Context(), stemsDeleteRequest{
-		Drive:    drive,
-		Filename: filename,
-	}, req.Recalculate)
+	// Pass enqueue=false: deck-initiated delete/recalculate is already driven by QML.
+	code, resp, reasonCode, err := s.executeStemsMutation(r.Context(), stemsDeleteRequest{
+		Drive:       drive,
+		Filename:    filename,
+		LibraryRoot: libRoot,
+	}, req.Recalculate, false)
 	if err != nil {
-		fail(w, code, err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":  err.Error(),
+			"reason": reasonCode,
+		})
 		return
 	}
 	resp["ok"] = true
@@ -1121,6 +1574,9 @@ func (s *Server) stemsCommandsGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stemsCommandsAckPost(w http.ResponseWriter, r *http.Request) {
+	if rejectCrossOrigin(w, r) {
+		return
+	}
 	var body struct {
 		ID  string   `json:"id"`
 		IDs []string `json:"ids"`

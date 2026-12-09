@@ -3,9 +3,11 @@ package stems
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -337,5 +339,185 @@ func TestAppendRenderReceiptRingAndRedaction(t *testing.T) {
 	}
 	if last.CompletedAt != int64(1700000000+maxRenderReceipts+9) {
 		t.Fatalf("ring did not keep newest entry: %+v", last)
+	}
+}
+
+func TestCatalogR2FallbackUpgradeBatchLockSanitizeSymlinkAndChunkedDB(t *testing.T) {
+	tmp := t.TempDir()
+	driveRoot := filepath.Join(tmp, "USB_R2")
+	libRoot := filepath.Join(driveRoot, "Engine Library")
+	stemsDir := filepath.Join(libRoot, "Stems")
+	if err := os.MkdirAll(stemsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const dbUUID = "aaaa1111-bbbb-cccc-dddd-eeee22223333"
+	db := createTestEngineDB(t, libRoot, dbUUID)
+	_, _ = db.Exec(`INSERT INTO Track(id, path, filename, title, artist, album, originTrackId, originDatabaseUuid) VALUES
+		(1, '../Music/1.flac', '1.flac', ?, 'Art|ist', 'Alb', 1, ?),
+		(2, '../Music/2.flac', '2.flac', 'Track Two', 'Artist Two', 'Alb', 2, ?)`,
+		"Control\x1b[31mTitle\tOne\nBad", dbUUID, dbUUID)
+	_ = db.Close()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	f1 := "1 " + dbUUID + ".stems"
+	f2 := "2 " + dbUUID + ".stems"
+	for _, fn := range []string{f1, f2} {
+		p := filepath.Join(stemsDir, fn)
+		if err := os.WriteFile(p, []byte("stem-data-"+fn), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, now, now)
+	}
+
+	// Seed a stale temp file (10m old) and a fresh temp file (10s old) outside Stems/.
+	staleTmp := filepath.Join(libRoot, ".enginex-stems-old.tmp")
+	freshTmp := filepath.Join(libRoot, ".enginex-stems-new.tmp")
+	_ = os.WriteFile(staleTmp, []byte("old"), 0o644)
+	_ = os.Chtimes(staleTmp, now.Add(-10*time.Minute), now.Add(-10*time.Minute))
+	_ = os.WriteFile(freshTmp, []byte("new"), 0o644)
+	_ = os.Chtimes(freshTmp, now.Add(-10*time.Second), now.Add(-10*time.Second))
+
+	// 1. Initial scan without receipts writes index with EngineStock and sweeps stale temp.
+	files, err := ScanLibrary(context.Background(), ScanOptions{
+		LibraryRoot: libRoot,
+		DriveName:   "USB_R2",
+		DriveRoot:   driveRoot,
+		WriteMap:    true,
+		Now:         now,
+	})
+	if err != nil || len(files) != 2 {
+		t.Fatalf("initial scan = (%d, %v)", len(files), err)
+	}
+	if files[0].Engine != EngineStock {
+		t.Fatalf("expected stock before receipt, got %q", files[0].Engine)
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected stale temp swept, stat err=%v", err)
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("expected fresh temp preserved, stat err=%v", err)
+	}
+	mapData, _ := os.ReadFile(filepath.Join(libRoot, MapFilename))
+	if strings.Contains(string(mapData), "\x1b") || strings.Contains(string(mapData), "\t") {
+		t.Fatalf("map text retained control chars:\n%q", string(mapData))
+	}
+
+	// 2. P2-11: Indexed "stock" entry MUST upgrade when a matching receipt arrives within 120s!
+	lateReceipt := RenderReceipt{
+		Engine:      EngineHTDemucs,
+		Backend:     "htdemucs",
+		Model:       strings.Repeat("m", 120), // oversized remote model must be capped
+		Target:      "lan",
+		Host:        "http://user:secret@gpu-box.local:9000/stems",
+		CompletedAt: now.Unix() + 90, // inside widened 120s window (outside old 30s window!)
+	}
+	upgraded, err := ScanLibrary(context.Background(), ScanOptions{
+		LibraryRoot: libRoot,
+		DriveName:   "USB_R2",
+		DriveRoot:   driveRoot,
+		Receipts:    []RenderReceipt{lateReceipt},
+		WriteMap:    true,
+		Now:         now.Add(90 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range upgraded {
+		if f.Engine != EngineHTDemucs {
+			t.Fatalf("expected stock entry %s upgraded to htdemucs within 120s, got %q", f.Filename, f.Engine)
+		}
+		if len(f.Model) > maxProvenanceTagLen {
+			t.Fatalf("remote model not capped: len=%d", len(f.Model))
+		}
+		if strings.Contains(f.Host, "secret") {
+			t.Fatalf("host leaked credentials: %q", f.Host)
+		}
+	}
+
+	// 3. P2-11: RecordProvenanceBatch with Fallback=true records local-fallback + RequestedBackend.
+	batched, err := RecordProvenanceBatch(context.Background(), ScanOptions{
+		LibraryRoot: libRoot,
+		DriveName:   "USB_R2",
+		DriveRoot:   driveRoot,
+		Now:         now.Add(2 * time.Minute),
+	}, map[string]RenderReceipt{
+		f1: {Engine: EngineHTDemucs, Backend: "htdemucs", Target: "server", Host: "api.example", Fallback: true, CompletedAt: now.Unix()},
+		f2: {Engine: EngineOfficial, Backend: EngineOfficial, Model: "official", Target: "official", Host: "deck", CompletedAt: now.Unix()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]StemFileInfo{}
+	for _, f := range batched {
+		byName[f.Filename] = f
+	}
+	if byName[f1].Engine != EngineHPSS || byName[f1].Backend != BackendLocalFallback || byName[f1].RequestedBackend != EngineHTDemucs || !byName[f1].Fallback {
+		t.Fatalf("fallback provenance mismatch: %+v", byName[f1])
+	}
+	if byName[f2].Engine != EngineOfficial {
+		t.Fatalf("batch official provenance mismatch: %+v", byName[f2])
+	}
+
+	// 4. P2-11: Concurrent AppendRenderReceipt calls under flock never corrupt JSON.
+	stateDir := filepath.Join(tmp, "state")
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if err := AppendRenderReceipt(stateDir, RenderReceipt{
+					Engine:      EngineHTDemucs,
+					Backend:     "htdemucs",
+					Target:      "lan",
+					CompletedAt: now.Unix() + int64(idx*10+j),
+				}); err != nil {
+					t.Errorf("AppendRenderReceipt: %v", err)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	if got := LoadRenderReceipts(stateDir); len(got) != 40 {
+		t.Fatalf("concurrent AppendRenderReceipt count = %d, want 40", len(got))
+	}
+
+	// 5. P2-1: Symlinked Stems/ directory MUST be rejected by ScanLibrary and VerifyStemsDir.
+	symLib := filepath.Join(tmp, "USB_SYM", "Engine Library")
+	externalDir := filepath.Join(tmp, "outside-stems")
+	_ = os.MkdirAll(symLib, 0o755)
+	_ = os.MkdirAll(externalDir, 0o755)
+	_ = os.WriteFile(filepath.Join(externalDir, f1), []byte("outside"), 0o644)
+	if err := os.Symlink(externalDir, filepath.Join(symLib, "Stems")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ScanLibrary(context.Background(), ScanOptions{LibraryRoot: symLib, DriveName: "USB_SYM"}); err == nil {
+		t.Fatalf("expected ScanLibrary to refuse symlinked Stems/ directory")
+	}
+
+	// 6. P2-8: Chunked IN(...) query resolves >450 tracks cleanly across chunk boundaries.
+	bigDrive := filepath.Join(tmp, "USB_BIG")
+	bigLib := filepath.Join(bigDrive, "Engine Library")
+	bigStems := filepath.Join(bigLib, "Stems")
+	_ = os.MkdirAll(bigStems, 0o755)
+	const totalTracks = 455
+	bigDB := createTestEngineDB(t, bigLib, dbUUID)
+	for i := 0; i < totalTracks; i++ {
+		id := int64(i + 1)
+		_, _ = bigDB.Exec(`INSERT INTO Track(id, path, filename, title, artist, album, originTrackId, originDatabaseUuid) VALUES(?, ?, ?, ?, 'Artist', 'Alb', ?, ?)`,
+			id, fmt.Sprintf("../Music/%d.mp3", id), fmt.Sprintf("%d.mp3", id), fmt.Sprintf("Song %d", id), id, dbUUID)
+		if i == 0 || i == 400 || i == 454 {
+			_ = os.WriteFile(filepath.Join(bigStems, fmt.Sprintf("%d %s.stems", id, dbUUID)), []byte("x"), 0o644)
+		}
+	}
+	_ = bigDB.Close()
+	bigFiles, err := ScanLibrary(context.Background(), ScanOptions{LibraryRoot: bigLib, DriveName: "USB_BIG", DriveRoot: bigDrive})
+	if err != nil || len(bigFiles) != 3 {
+		t.Fatalf("big scan = (%d, %v), want 3", len(bigFiles), err)
+	}
+	for _, f := range bigFiles {
+		if !f.Resolved || !strings.HasPrefix(f.Title, "Song ") {
+			t.Fatalf("chunked lookup failed for %+v", f)
+		}
 	}
 }

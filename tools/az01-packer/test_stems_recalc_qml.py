@@ -108,7 +108,8 @@ class StemsRecalcAndDeleteQmlTest(unittest.TestCase):
                     for side in ("Left", "Right"):
                         swipe_qml = (views / f"BrowseView/Components/Components/Swipe{side}Item.qml").read_text(encoding="utf-8")
                         self.assertIn("root.scStemOnExisting(row)", swipe_qml)
-                        self.assertIn("!/remove/i.test(", swipe_qml)
+                        self.assertIn("scStemIsRemoveAction(", swipe_qml)
+                self.assertIn("!/remove|delete|", swipe_qml)
 
             # 3. Verify SwipeLeftItem onCommit runtime behavior in Node on real built 5.4.0 QML:
             #    - unstemmed row (stems: 0) -> startRenderTracks
@@ -174,6 +175,10 @@ assert.deepEqual(rRem.calls, [['stockTrigger', 'Remove Stems', 5]]);
             "scStemNoteQueued",
             "scStemNormalizePath",
             "scStemTargetLabel",
+            "scStemAnyDeckPlaying",
+            "scStemIsRemoveAction",
+            "scStemMatchesCommandTarget",
+            "scStemAckCommand",
             "scStemPlayingDeckFor",
             "scStemShowPlayingBlocked",
             "scStemExtractMeta",
@@ -187,6 +192,7 @@ assert.deepEqual(rRem.calls, [['stockTrigger', 'Remove Stems', 5]]);
             "scStemPromptManage",
             "scStemOnExisting",
             "scStemOnDeckIcon",
+            "scStemProcessNextCommand",
             "scStemDrainCommands",
             "scParseSettingsConf",
         ]
@@ -207,7 +213,9 @@ let prompts = [];
 let xhrLog = [];
 let nextInfoResp = {found: true, file: {engine: 'hpss', engineLabel: 'On Deck (hpss)', playing: false}};
 let nextCommandsResp = {commands: []};
+let nextDeleteStatuses = [];
 let queueCalls = [];
+const Qt = { callLater: fn => fn() };
 
 class XMLHttpRequest {
     open(method, url) { this.method = method; this.url = url; this.readyState = 1; }
@@ -221,6 +229,10 @@ class XMLHttpRequest {
         } else if (this.url.includes('/v1/enginex/stems/commands') && this.method === 'GET') {
             this.status = 200;
             this.responseText = JSON.stringify(nextCommandsResp);
+        } else if (this.url.includes('/v1/enginex/stems/delete') && nextDeleteStatuses.length) {
+            const nxt = nextDeleteStatuses.shift();
+            this.status = nxt.status;
+            this.responseText = JSON.stringify(nxt.body);
         } else {
             this.status = 200;
             this.responseText = JSON.stringify({ok: true, internalTrackId: 77});
@@ -257,6 +269,7 @@ const PlanckGUI = {
 };
 
 const scStemRecalcFallback = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
+const scStemRetryTimer = {running: false, restarts: 0, restart() { this.running = true; this.restarts++; }, stop() { this.running = false; }};
 const scStemQueue = {
     removeStemsFromDrive: id => queueCalls.push(['remove', id]),
     startRenderTracks: id => queueCalls.push(['render', id]),
@@ -265,7 +278,10 @@ const scStemQueue = {
 
 var scStemActiveIdents = [];
 var scStemRecalcPending = {};
+var scStemCmdQueue = [];
+var scStemCmdActive = false;
 var scStemDraining = false;
+var scStemRetryJob = null;
 
 const noop = () => {};
 const root = {
@@ -286,10 +302,11 @@ const root = {
 // Bind all extracted functions onto root as QML does.
 for (const fn of [
     scStemPostEvent, scStemNotifyCompleted, scStemNoteQueued, scStemNormalizePath,
-    scStemTargetLabel, scStemPlayingDeckFor, scStemShowPlayingBlocked, scStemExtractMeta,
+    scStemTargetLabel, scStemAnyDeckPlaying, scStemIsRemoveAction, scStemMatchesCommandTarget,
+    scStemAckCommand, scStemPlayingDeckFor, scStemShowPlayingBlocked, scStemExtractMeta,
     scStemHandleRemoved, scStemFlushFallback, scStemGatewayDelete, scStemExecuteAction,
     scStemDeleteNow, scStemRecalculateNow, scStemOpenManagePrompt, scStemPromptManage,
-    scStemOnExisting, scStemOnDeckIcon, scStemDrainCommands, scParseSettingsConf,
+    scStemOnExisting, scStemOnDeckIcon, scStemProcessNextCommand, scStemDrainCommands, scParseSettingsConf,
 ]) {
     root[fn.name] = fn;
 }
@@ -394,20 +411,69 @@ prompts = [];
 assert.equal(scStemOnDeckIcon(1, 'Around the World', 'Daft Punk'), true);
 assert.equal(prompts[0].cfg.id, 'EngineXManageStems');
 
-// 9. WebUI command drain skips playing track and executes idle recalculate + acks
+// 9. P1-4: WebUI command drain MUST NOT run while ANY deck is playing (neither recalc nor delete)
 playStates[1] = true;
 queueCalls = []; xhrLog = [];
 nextCommandsResp = {
     commands: [
-        {id: 'cmd-playing', action: 'recalculate', trackId: 42, trackPath: '/media/USB/Music/Song.flac', title: 'Around the World', artist: 'Daft Punk'},
-        {id: 'cmd-idle', action: 'recalculate', trackId: 55, trackPath: '/media/USB/Music/Other.flac', title: 'Other', artist: 'Artist'},
+        {id: 'cmd-1', action: 'recalculate', trackId: 55, databaseUuid: 'uuid-usb-1', trackPath: '/media/USB/Music/A.flac', title: 'A', artist: 'Art'},
+        {id: 'cmd-2', action: 'delete', trackId: 56, databaseUuid: 'uuid-usb-1', trackPath: '/media/USB/Music/B.flac', title: 'B', artist: 'Art'},
+        {id: 'cmd-wrong-uuid', action: 'recalculate', trackId: 57, databaseUuid: 'uuid-other-stick', trackPath: '/media/USB2/Music/C.flac', title: 'C', artist: 'Art'},
     ],
 };
 scStemDrainCommands();
-assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55']]);
-const ackCall = xhrLog.find(x => x.url.includes('/v1/enginex/stems/commands/ack'));
-assert.ok(ackCall, 'expected ack POST');
-assert.deepEqual(JSON.parse(ackCall.body).ids, ['cmd-idle']);
+assert.deepEqual(queueCalls, [], 'drain must stay completely idle while a deck is playing');
+assert.equal(xhrLog.length, 0);
+
+// Once decks are paused/idle, drain runs commands SERIALLY via removeStemsFromDrive -> tracksRemoved -> startRenderTracks!
+playStates[1] = false;
+scStemDrainCommands();
+// Step 9a: ONLY remove(55) called so far; NO synchronous startRenderTracks(55) back-to-back!
+assert.deepEqual(queueCalls, [['remove', '55']]);
+assert.equal(xhrLog.filter(x => x.url.includes('/commands/ack')).length, 0);
+
+// Step 9b: Engine emits tracksRemoved([55]) -> triggers render(55), acks cmd-1, and starts remove(56) serially!
+scStemHandleRemoved([55]);
+assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55'], ['remove', '56']]);
+let acks = xhrLog.filter(x => x.url.includes('/commands/ack')).map(x => JSON.parse(x.body).ids);
+assert.deepEqual(acks, [['cmd-1']]);
+
+// Step 9c: Engine emits tracksRemoved([56]) -> NO render (action=delete), acks cmd-2, then skips cmd-wrong-uuid (P2-5) without touching track 57!
+scStemHandleRemoved([56]);
+assert.deepEqual(queueCalls, [['remove', '55'], ['render', '55'], ['remove', '56']]);
+acks = xhrLog.filter(x => x.url.includes('/commands/ack')).map(x => JSON.parse(x.body).ids);
+assert.deepEqual(acks, [['cmd-1'], ['cmd-2'], ['cmd-wrong-uuid']]);
+
+// 10. P2-10: Gateway 409 open-FD schedules retry when deck is idle; 409 playing blocks immediately
+prompts = []; queueCalls = []; scStemRetryTimer.restarts = 0; root.scStemRetryJob = null;
+nextDeleteStatuses = [
+    {status: 409, body: {error: 'stem file is currently open in Engine', reason: 'open'}},
+    {status: 200, body: {ok: true, internalTrackId: 77}},
+];
+scStemGatewayDelete({absPath: '/media/USB/Music/Song.flac', localTrackId: 42, dbUuid: 'uuid-usb-1'}, true, '42', 0);
+assert.equal(prompts.length, 0, 'open-FD 409 on idle deck should retry instead of showing playing prompt');
+assert.equal(scStemRetryTimer.restarts, 1);
+assert.ok(root.scStemRetryJob && root.scStemRetryJob.attempt === 1);
+// Trigger retry -> gets 200 and starts render!
+const retryJob = root.scStemRetryJob;
+root.scStemRetryJob = null;
+scStemGatewayDelete(retryJob.meta, retryJob.recalc, retryJob.fallbackUid, retryJob.attempt);
+assert.deepEqual(queueCalls, [['render', '42']]);
+
+// Genuinely playing 409 shows prompt immediately without retry
+prompts = []; scStemRetryTimer.restarts = 0;
+nextDeleteStatuses = [{status: 409, body: {error: 'track is currently playing on a deck', reason: 'playing'}}];
+scStemGatewayDelete({absPath: '/media/USB/Music/Song.flac', localTrackId: 42, dbUuid: 'uuid-usb-1'}, true, '42', 0);
+assert.equal(scStemRetryTimer.restarts, 0);
+assert.equal(prompts.length, 1);
+assert.equal(prompts[0].cfg.id, 'EngineXStemsPlayingBlocked');
+
+// 11. P2-10: Multilingual & red-color Remove Stems detection
+assert.equal(scStemIsRemoveAction({display: {label: 'Remove Stems', color: '#2ee6d6'}}), true);
+assert.equal(scStemIsRemoveAction({display: {label: '删除 Stems', color: '#2ee6d6'}}), true);
+assert.equal(scStemIsRemoveAction({display: {label: 'Eliminar Stems', color: '#2ee6d6'}}), true);
+assert.equal(scStemIsRemoveAction({display: {label: 'Stems', color: '#d93025'}}), true);
+assert.equal(scStemIsRemoveAction({display: {label: 'Stems', color: '#2ee6d6'}}), false);
 """
         res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)

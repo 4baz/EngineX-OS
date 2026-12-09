@@ -52,3 +52,44 @@ func TestRunTargetWithReceiptRecordsLocalAndLANEngines(t *testing.T) {
 		t.Fatalf("unexpected LAN receipt: %+v", gotLAN)
 	}
 }
+
+func TestRunTargetWithReceiptFallbackLabelsLocalFallback(t *testing.T) {
+	// Simulate a remote backend that passes /info probe as htdemucs, then breaks
+	// mid-stream after replayable bytes so Proxy triggers stems.Fallback -> on-deck HPSS.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/info" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"backend":"htdemucs","aac2":false,"busy":false}`))
+			return
+		}
+		// Consume enough of the request body so stdinMux commits past replayLimit,
+		// then fail with 500 so stems.Proxy executes stems.Fallback (on-deck local).
+		buf := make([]byte, 32*1024)
+		for {
+			if _, err := r.Body.Read(buf); err != nil {
+				break
+			}
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	var got stems.RenderReceipt
+	client := stems.Client{Endpoint: srv.URL, Source: "server"}
+	if err := runTargetWithReceipt(ctx, stemsTargetServer, client, nil, stems.LocalRender, strings.NewReader(engineInput(2)), &out, func(r stems.RenderReceipt) {
+		got = r
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Engine != stems.EngineHPSS {
+		t.Fatalf("fallback Engine = %q, want %q (receipt=%+v)", got.Engine, stems.EngineHPSS, got)
+	}
+	if got.Fallback {
+		if got.Backend != stems.BackendLocalFallback || got.RequestedBackend != stems.EngineHTDemucs {
+			t.Fatalf("fallback receipt should record Backend=local-fallback and RequestedBackend=htdemucs, got %+v", got)
+		}
+	}
+}

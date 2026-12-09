@@ -29,28 +29,34 @@ const (
 	// RenderHistoryName stores recent stems-processor render receipts in StateDir.
 	RenderHistoryName = "stems-render-history.json"
 
-	EngineHTDemucs = "htdemucs"
-	EngineOfficial = "engine"
-	EngineHPSS     = "hpss"
-	EngineStock    = "stock"
+	EngineHTDemucs       = "htdemucs"
+	EngineOfficial       = "engine"
+	EngineHPSS           = "hpss"
+	EngineStock          = "stock"
+	BackendLocalFallback = "local-fallback"
 
 	provenanceIndexVersion = 1
 	maxRenderReceipts      = 64
 	fatMTimeToleranceSec   = 2
+	receiptWindowSec       = 120
+	maxProvenanceTagLen    = 64
+	staleTempMaxAge        = 5 * time.Minute
+	dbQueryChunkSize       = 400
 )
 
 // RenderReceipt records which actual separation engine produced a render.
 type RenderReceipt struct {
-	ID          string `json:"id,omitempty"`
-	Identifier  string `json:"identifier,omitempty"` // "<libRoot>/<originTrackId> <originDatabaseUuid>" when known
-	Engine      string `json:"engine"`               // canonical: htdemucs | engine | hpss | stock
-	Backend     string `json:"backend,omitempty"`    // raw renderer backend id
-	Model       string `json:"model,omitempty"`      // e.g. htdemucs, official, local-stft
-	Target      string `json:"target,omitempty"`     // official | auto | lan | server | local
-	Host        string `json:"host,omitempty"`       // LAN hostname, redacted endpoint host, or "deck"
-	Fallback    bool   `json:"fallback,omitempty"`   // remote renderer fell back to on-deck local separator
-	StartedAt   int64  `json:"startedAt,omitempty"`  // unix seconds
-	CompletedAt int64  `json:"completedAt"`          // unix seconds
+	ID               string `json:"id,omitempty"`
+	Identifier       string `json:"identifier,omitempty"`       // "<libRoot>/<originTrackId> <originDatabaseUuid>" when known
+	Engine           string `json:"engine"`                     // canonical: htdemucs | engine | hpss | stock
+	Backend          string `json:"backend,omitempty"`          // raw renderer backend id
+	RequestedBackend string `json:"requestedBackend,omitempty"` // original remote backend when Fallback=true
+	Model            string `json:"model,omitempty"`            // e.g. htdemucs, official, local-stft
+	Target           string `json:"target,omitempty"`           // official | auto | lan | server | local
+	Host             string `json:"host,omitempty"`             // LAN hostname, redacted endpoint host, or "deck"
+	Fallback         bool   `json:"fallback,omitempty"`         // remote renderer fell back to on-deck local separator
+	StartedAt        int64  `json:"startedAt,omitempty"`        // unix seconds
+	CompletedAt      int64  `json:"completedAt"`                // unix seconds
 }
 
 // ProvenanceEntry records the resolved track identity and separation engine
@@ -66,6 +72,7 @@ type ProvenanceEntry struct {
 	Album              string `json:"album,omitempty"`
 	Engine             string `json:"engine"`
 	Backend            string `json:"backend,omitempty"`
+	RequestedBackend   string `json:"requestedBackend,omitempty"`
 	Model              string `json:"model,omitempty"`
 	Target             string `json:"target,omitempty"`
 	Host               string `json:"host,omitempty"`
@@ -101,6 +108,7 @@ type StemFileInfo struct {
 	MTimeUnix          int64  `json:"mtimeUnix"`
 	Engine             string `json:"engine"`
 	Backend            string `json:"backend,omitempty"`
+	RequestedBackend   string `json:"requestedBackend,omitempty"`
 	Model              string `json:"model,omitempty"`
 	Target             string `json:"target,omitempty"`
 	Host               string `json:"host,omitempty"`
@@ -129,7 +137,8 @@ type ScanOptions struct {
 	DriveKind         string
 	DriveRoot         string // mount root for making track paths drive-relative when applicable
 	Receipts          []RenderReceipt
-	WriteMap          bool // refresh enginex-stems-index.json and enginex-stems-map.txt when changed
+	ForceReceipts     map[string]RenderReceipt // explicit per-file receipts bypassing existing index entries
+	WriteMap          bool                     // refresh enginex-stems-index.json and enginex-stems-map.txt when changed
 	Now               time.Time
 	CheckInUse        func(fullPath string, info StemFileInfo) (inUse, playing bool)
 	FallbackTrackMeta func(info StemFileInfo) (TrackMeta, bool)
@@ -181,20 +190,46 @@ func ParseStemFilename(name string) (originTrackID int64, originUUID string, ok 
 	return id, uuidPart, true
 }
 
+// SanitizeProvenanceTag strips control characters, trims whitespace, and caps
+// untrusted remote backend/model/target labels to maxProvenanceTagLen runes.
+func SanitizeProvenanceTag(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if r == '|' {
+			r = '/'
+		}
+		b.WriteRune(r)
+		count++
+		if count >= maxProvenanceTagLen {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // NormalizeEngine maps backend/engine strings onto canonical identifiers
 // aligned with EngineX stems backends (htdemucs, engine, hpss, stock).
 func NormalizeEngine(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	clean := strings.ToLower(SanitizeProvenanceTag(raw))
+	switch clean {
 	case "", "stock", "unknown", "untracked":
 		return EngineStock
 	case "htdemucs", "demucs", "neural":
 		return EngineHTDemucs
 	case "engine", "official", "official-engine", "enginedj":
 		return EngineOfficial
-	case "hpss", "local", "local-stft", "on-deck", "deck":
+	case "hpss", "local", "local-stft", "local-fallback", "on-deck", "deck":
 		return EngineHPSS
 	default:
-		return strings.ToLower(strings.TrimSpace(raw))
+		return clean
 	}
 }
 
@@ -268,32 +303,55 @@ func RedactHost(raw string) string {
 
 // AppendRenderReceipt appends r to <stateDir>/stems-render-history.json,
 // keeping the newest maxRenderReceipts entries atomically.
+func normalizeReceipt(r RenderReceipt) RenderReceipt {
+	if r.Fallback {
+		if r.RequestedBackend == "" && r.Backend != "" && !strings.EqualFold(r.Backend, BackendLocalFallback) {
+			r.RequestedBackend = SanitizeProvenanceTag(r.Backend)
+		}
+		r.Engine = EngineHPSS
+		r.Backend = BackendLocalFallback
+		if r.Model == "" || strings.EqualFold(r.Model, EngineHTDemucs) {
+			r.Model = "local-stft"
+		}
+	} else {
+		r.Engine = NormalizeEngine(cmp.Or(r.Engine, r.Backend))
+		r.Backend = SanitizeProvenanceTag(cmp.Or(r.Backend, r.Engine))
+	}
+	r.RequestedBackend = SanitizeProvenanceTag(r.RequestedBackend)
+	r.Model = SanitizeProvenanceTag(r.Model)
+	r.Target = SanitizeProvenanceTag(r.Target)
+	r.Host = SanitizeProvenanceTag(RedactHost(r.Host))
+	return r
+}
+
 func AppendRenderReceipt(stateDir string, r RenderReceipt) error {
 	stateDir = strings.TrimSpace(stateDir)
 	if stateDir == "" {
 		return nil
 	}
-	r.Engine = NormalizeEngine(cmp.Or(r.Engine, r.Backend))
-	r.Host = RedactHost(r.Host)
+	r = normalizeReceipt(r)
 	if r.CompletedAt == 0 {
 		r.CompletedAt = time.Now().UTC().Unix()
 	}
 	if r.StartedAt == 0 || r.StartedAt > r.CompletedAt {
 		r.StartedAt = r.CompletedAt
 	}
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return err
-	}
-	existing := LoadRenderReceipts(stateDir)
-	existing = append(existing, r)
-	if len(existing) > maxRenderReceipts {
-		existing = existing[len(existing)-maxRenderReceipts:]
-	}
-	data, err := json.MarshalIndent(existing, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(stateDir, RenderHistoryName), append(data, '\n'), 0o644)
+	lockPath := filepath.Join(stateDir, ".enginex-stems-history.lock")
+	return withFileLock(lockPath, func() error {
+		if err := os.MkdirAll(stateDir, 0o755); err != nil {
+			return err
+		}
+		existing := LoadRenderReceipts(stateDir)
+		existing = append(existing, r)
+		if len(existing) > maxRenderReceipts {
+			existing = existing[len(existing)-maxRenderReceipts:]
+		}
+		data, err := json.MarshalIndent(existing, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeFileAtomic(filepath.Join(stateDir, RenderHistoryName), append(data, '\n'), 0o644)
+	})
 }
 
 // LoadRenderReceipts reads <stateDir>/stems-render-history.json. Missing or
@@ -355,6 +413,12 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		now = time.Now().UTC()
 	}
 	stemsDir := filepath.Join(opts.LibraryRoot, "Stems")
+	if err := VerifyStemsDir(opts.LibraryRoot, stemsDir); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
 	dirEntries, err := os.ReadDir(stemsDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -391,7 +455,13 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 	}
 
 	idx, _ := LoadProvenanceIndex(opts.LibraryRoot)
-	dbLookup := loadTrackMetadataReadOnly(ctx, opts.LibraryRoot, opts.DriveRoot)
+	neededIDs := make([]int64, 0, len(onDisk))
+	for _, d := range onDisk {
+		if oid, _, ok := ParseStemFilename(d.name); ok && oid > 0 {
+			neededIDs = append(neededIDs, oid)
+		}
+	}
+	dbLookup := loadTrackMetadataReadOnly(ctx, opts.LibraryRoot, opts.DriveRoot, neededIDs)
 
 	files := make([]StemFileInfo, 0, len(onDisk))
 	for _, d := range onDisk {
@@ -440,17 +510,33 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			}
 		}
 
-		// Reconcile provenance: reuse indexed entry when size & mtime still match
-		// (allowing FAT32's 2-second timestamp resolution). Otherwise try matching
-		// recent render receipts before defaulting to stock/unknown.
-		if prev, ok := idx.Entries[d.name]; ok && sameFileStamp(prev.SizeBytes, prev.MTimeUnix, d.sizeBytes, d.mtimeUnix) {
-			info.Engine = NormalizeEngine(cmp.Or(prev.Engine, prev.Backend))
-			info.Backend = prev.Backend
-			info.Model = prev.Model
-			info.Target = prev.Target
-			info.Host = RedactHost(prev.Host)
-			info.Fallback = prev.Fallback
-			info.CreatedAt = prev.CreatedAt
+		// Reconcile provenance:
+		// 1. Explicit forced receipt (from RecordProvenance / RecordProvenanceBatch)
+		//    always replaces prior provenance cleanly without double writes.
+		// 2. Indexed entry when size & mtime still match (2s FAT32 tolerance), EXCEPT
+		//    a previously "stock" entry can be upgraded if a matching non-stock receipt
+		//    arrives within the 120s receipt window.
+		// 3. Matching render receipt from recent history.
+		// 4. Default to stock/unknown.
+		applyReceipt := func(rec RenderReceipt) {
+			rec = normalizeReceipt(rec)
+			info.Engine = rec.Engine
+			info.Backend = rec.Backend
+			info.RequestedBackend = rec.RequestedBackend
+			info.Model = rec.Model
+			info.Target = rec.Target
+			info.Host = rec.Host
+			info.Fallback = rec.Fallback
+			ts := rec.CompletedAt
+			if ts == 0 {
+				ts = d.mtimeUnix
+			}
+			info.CreatedAt = time.Unix(ts, 0).UTC().Format(time.RFC3339)
+		}
+		if forced, ok := opts.ForceReceipts[d.name]; ok {
+			applyReceipt(forced)
+		} else if prev, ok := idx.Entries[d.name]; ok && sameFileStamp(prev.SizeBytes, prev.MTimeUnix, d.sizeBytes, d.mtimeUnix) {
+			prevEngine := NormalizeEngine(cmp.Or(prev.Engine, prev.Backend))
 			// Preserve stored metadata if m.db is temporarily unreadable/locked.
 			if !info.Resolved && (prev.Title != "" || prev.TrackPath != "") {
 				info.TrackID = cmp.Or(info.TrackID, prev.TrackID)
@@ -460,18 +546,25 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 				info.TrackPath = cmp.Or(info.TrackPath, prev.TrackPath)
 				info.Resolved = true
 			}
-		} else if rec, ok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.mtimeUnix); ok {
-			info.Engine = NormalizeEngine(cmp.Or(rec.Engine, rec.Backend))
-			info.Backend = cmp.Or(rec.Backend, info.Engine)
-			info.Model = rec.Model
-			info.Target = rec.Target
-			info.Host = RedactHost(rec.Host)
-			info.Fallback = rec.Fallback
-			ts := rec.CompletedAt
-			if ts == 0 {
-				ts = d.mtimeUnix
+			if prevEngine == EngineStock {
+				if rec, rok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.mtimeUnix); rok && normalizeReceipt(rec).Engine != EngineStock {
+					applyReceipt(rec)
+				} else {
+					info.Engine = EngineStock
+					info.CreatedAt = cmp.Or(prev.CreatedAt, time.Unix(d.mtimeUnix, 0).UTC().Format(time.RFC3339))
+				}
+			} else {
+				info.Engine = prevEngine
+				info.Backend = SanitizeProvenanceTag(prev.Backend)
+				info.RequestedBackend = SanitizeProvenanceTag(prev.RequestedBackend)
+				info.Model = SanitizeProvenanceTag(prev.Model)
+				info.Target = SanitizeProvenanceTag(prev.Target)
+				info.Host = SanitizeProvenanceTag(RedactHost(prev.Host))
+				info.Fallback = prev.Fallback
+				info.CreatedAt = prev.CreatedAt
 			}
-			info.CreatedAt = time.Unix(ts, 0).UTC().Format(time.RFC3339)
+		} else if rec, ok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.mtimeUnix); ok {
+			applyReceipt(rec)
 		} else {
 			info.Engine = EngineStock
 			info.CreatedAt = time.Unix(d.mtimeUnix, 0).UTC().Format(time.RFC3339)
@@ -504,6 +597,9 @@ func SaveProvenanceIndexAndMap(libRoot string, files []StemFileInfo, now time.Ti
 	if libRoot == "" {
 		return nil
 	}
+	pm := procLockFor(filepath.Join(libRoot, IndexFilename))
+	pm.Lock()
+	defer pm.Unlock()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -519,10 +615,11 @@ func SaveProvenanceIndexAndMap(libRoot string, files []StemFileInfo, now time.Ti
 			Artist:             f.Artist,
 			Album:              f.Album,
 			Engine:             NormalizeEngine(f.Engine),
-			Backend:            f.Backend,
-			Model:              f.Model,
-			Target:             f.Target,
-			Host:               RedactHost(f.Host),
+			Backend:            SanitizeProvenanceTag(f.Backend),
+			RequestedBackend:   SanitizeProvenanceTag(f.RequestedBackend),
+			Model:              SanitizeProvenanceTag(f.Model),
+			Target:             SanitizeProvenanceTag(f.Target),
+			Host:               SanitizeProvenanceTag(RedactHost(f.Host)),
 			Fallback:           f.Fallback,
 			CreatedAt:          f.CreatedAt,
 			SizeBytes:          f.SizeBytes,
@@ -530,6 +627,7 @@ func SaveProvenanceIndexAndMap(libRoot string, files []StemFileInfo, now time.Ti
 		}
 	}
 
+	sweepStaleTempFiles(libRoot, now, staleTempMaxAge)
 	idxPath := filepath.Join(libRoot, IndexFilename)
 	mapPath := filepath.Join(libRoot, MapFilename)
 	prevIdx, prevErr := LoadProvenanceIndex(libRoot)
@@ -575,33 +673,45 @@ func SaveProvenanceIndexAndMap(libRoot string, files []StemFileInfo, now time.Ti
 // RecordProvenance stamps a newly rendered stem file with explicit provenance
 // and refreshes <libRoot>/enginex-stems-index.json and enginex-stems-map.txt.
 func RecordProvenance(ctx context.Context, opts ScanOptions, stemFilename string, receipt RenderReceipt) ([]StemFileInfo, error) {
-	if !IsSafeStemFilename(stemFilename) {
-		return nil, fmt.Errorf("invalid stem filename: %q", stemFilename)
+	return RecordProvenanceBatch(ctx, opts, map[string]RenderReceipt{stemFilename: receipt})
+}
+
+// RecordProvenanceBatch stamps multiple newly rendered stem files in a single
+// library scan and single atomic index/map write (preventing N-times flash wear).
+func RecordProvenanceBatch(ctx context.Context, opts ScanOptions, updates map[string]RenderReceipt) ([]StemFileInfo, error) {
+	if len(updates) == 0 {
+		opts.WriteMap = true
+		return ScanLibrary(ctx, opts)
 	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	fullPath := filepath.Join(opts.LibraryRoot, "Stems", stemFilename)
-	fi, err := os.Stat(fullPath)
-	if err != nil {
+	stemsDir := filepath.Join(opts.LibraryRoot, "Stems")
+	if err := VerifyStemsDir(opts.LibraryRoot, stemsDir); err != nil {
 		return nil, err
 	}
-	receipt.Identifier = filepath.Join(opts.LibraryRoot, strings.TrimSuffix(stemFilename, filepath.Ext(stemFilename)))
-	if receipt.CompletedAt == 0 {
-		receipt.CompletedAt = fi.ModTime().UTC().Unix()
-	}
-	// Clear prior entry for this file so explicit new provenance replaces it even
-	// if the new .stems file has matching size/mtime.
-	idx, _ := LoadProvenanceIndex(opts.LibraryRoot)
-	delete(idx.Entries, stemFilename)
-	if _, err := os.Stat(filepath.Join(opts.LibraryRoot, IndexFilename)); err == nil {
-		idx.UpdatedAt = now.UTC().Format(time.RFC3339)
-		if b, err := json.MarshalIndent(idx, "", "  "); err == nil {
-			_ = writeFileAtomic(filepath.Join(opts.LibraryRoot, IndexFilename), append(b, '\n'), 0o644)
+	forced := make(map[string]RenderReceipt, len(updates))
+	for stemFilename, receipt := range updates {
+		if !IsSafeStemFilename(stemFilename) {
+			return nil, fmt.Errorf("invalid stem filename: %q", stemFilename)
 		}
+		fullPath := filepath.Join(stemsDir, stemFilename)
+		fi, err := os.Lstat(fullPath)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("stem target must be a regular file: %q", stemFilename)
+		}
+		receipt = normalizeReceipt(receipt)
+		receipt.Identifier = filepath.Join(opts.LibraryRoot, strings.TrimSuffix(stemFilename, filepath.Ext(stemFilename)))
+		if receipt.CompletedAt == 0 {
+			receipt.CompletedAt = fi.ModTime().UTC().Unix()
+		}
+		forced[stemFilename] = receipt
 	}
-	opts.Receipts = append(slices.Clone(opts.Receipts), receipt)
+	opts.ForceReceipts = forced
 	opts.WriteMap = true
 	opts.Now = now
 	return ScanLibrary(ctx, opts)
@@ -651,10 +761,22 @@ func FormatMapText(files []StemFileInfo, now time.Time) string {
 }
 
 func sanitizeMapField(s string) string {
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "|", "/")
-	return strings.TrimSpace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '|':
+			b.WriteByte('/')
+		case r == '\r' || r == '\n' || r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f:
+			// Strip non-printable ASCII control characters (including ANSI ESC).
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func formatTrackDisplay(artist, title, trackPath, filename string) string {
@@ -758,9 +880,9 @@ func receiptTimeMatches(r RenderReceipt, mtimeUnix int64) bool {
 	}
 	start := r.StartedAt
 	if start <= 0 || start > r.CompletedAt {
-		start = r.CompletedAt - 30
+		start = r.CompletedAt - receiptWindowSec
 	}
-	return mtimeUnix >= start-fatMTimeToleranceSec && mtimeUnix <= r.CompletedAt+30
+	return mtimeUnix >= start-fatMTimeToleranceSec && mtimeUnix <= r.CompletedAt+receiptWindowSec
 }
 
 func equalProvenanceEntries(a, b map[string]ProvenanceEntry) bool {
@@ -796,6 +918,53 @@ func stripUpdatedLine(s string) string {
 	return strings.Join(out, "\n")
 }
 
+// VerifyStemsDir ensures <libRoot>/Stems exists as a real directory (never a
+// symlink) and that resolving it stays directly beneath EvalSymlinks(libRoot).
+func VerifyStemsDir(libRoot, stemsDir string) error {
+	fi, err := os.Lstat(stemsDir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return errors.New("stems directory must not be a symlink")
+	}
+	evalLib, err := filepath.EvalSymlinks(libRoot)
+	if err != nil {
+		return err
+	}
+	evalStems, err := filepath.EvalSymlinks(stemsDir)
+	if err != nil {
+		return err
+	}
+	if evalStems != filepath.Join(evalLib, "Stems") {
+		return errors.New("stems directory escapes library root")
+	}
+	return nil
+}
+
+func sweepStaleTempFiles(dir string, now time.Time, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, ".enginex-stems-") || !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if now.Sub(fi.ModTime()) >= maxAge {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".enginex-stems-*.tmp")
@@ -815,6 +984,10 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		// FAT32/exFAT ignores chmod; ignore permission-change errors on non-POSIX mounts.
+		_ = err
+	}
+	if err := tmp.Sync(); err != nil {
+		// Some virtual/network filesystems reject fsync; ignore non-fatal errors.
 		_ = err
 	}
 	if err := tmp.Close(); err != nil {
@@ -857,7 +1030,10 @@ func (l *trackLookup) resolve(originID int64, originUUID string) (TrackMeta, boo
 // loadTrackMetadataReadOnly opens <libRoot>/Database2/m.db strictly read-only.
 // It never creates or modifies m.db, and degrades gracefully if the sqlite
 // driver is absent, m.db does not exist, or Engine holds an exclusive lock.
-func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string) *trackLookup {
+func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, neededIDs []int64) *trackLookup {
+	if len(neededIDs) == 0 {
+		return nil
+	}
 	mdb := filepath.Join(libRoot, "Database2", "m.db")
 	if _, err := os.Stat(mdb); err != nil {
 		return nil
@@ -881,54 +1057,89 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string) *
 	_ = db.QueryRowContext(ctx, `SELECT uuid FROM Information LIMIT 1`).Scan(&dbUUID)
 	l.dbUUID = strings.ToLower(strings.TrimSpace(dbUUID.String))
 
-	rows, err := db.QueryContext(ctx, `
-		SELECT id,
-		       IFNULL(originTrackId, 0),
-		       IFNULL(originDatabaseUuid, ''),
-		       IFNULL(title, ''),
-		       IFNULL(artist, ''),
-		       IFNULL(album, ''),
-		       IFNULL(path, ''),
-		       IFNULL(filename, '')
-		FROM Track
-	`)
-	if err != nil {
-		return l
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			id, originID int64
-			originUUID   string
-			title        string
-			artist       string
-			album        string
-			relPath      string
-			filename     string
-		)
-		if err := rows.Scan(&id, &originID, &originUUID, &title, &artist, &album, &relPath, &filename); err != nil {
+	// Deduplicate requested track/origin IDs and query only those rows in bounded
+	// chunks (avoiding full-table scans of large 50k-track USB libraries).
+	uniq := make([]int64, 0, len(neededIDs))
+	seen := make(map[int64]struct{}, len(neededIDs))
+	for _, id := range neededIDs {
+		if id <= 0 {
 			continue
 		}
-		resolvedPath := resolveDBTrackPath(libRoot, driveRoot, relPath, filename)
-		tm := TrackMeta{
-			TrackID:            id,
-			OriginTrackID:      originID,
-			OriginDatabaseUUID: strings.TrimSpace(originUUID),
-			Title:              strings.TrimSpace(title),
-			Artist:             strings.TrimSpace(artist),
-			Album:              strings.TrimSpace(album),
-			TrackPath:          resolvedPath,
+		if _, ok := seen[id]; ok {
+			continue
 		}
-		if originID > 0 && tm.OriginDatabaseUUID != "" {
-			l.byOrigin[fmt.Sprintf("%d %s", originID, strings.ToLower(tm.OriginDatabaseUUID))] = tm
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return l
+	}
+
+	for start := 0; start < len(uniq); start += dbQueryChunkSize {
+		end := start + dbQueryChunkSize
+		if end > len(uniq) {
+			end = len(uniq)
 		}
-		if id > 0 && l.dbUUID != "" {
-			l.byLocal[fmt.Sprintf("%d %s", id, l.dbUUID)] = tm
+		chunk := uniq[start:end]
+		ph := strings.Repeat("?,", len(chunk))
+		ph = ph[:len(ph)-1]
+		args := make([]any, 0, len(chunk)*2)
+		for _, id := range chunk {
+			args = append(args, id)
 		}
-		if id > 0 {
-			l.byID[id] = tm
+		for _, id := range chunk {
+			args = append(args, id)
 		}
+		query := `
+			SELECT id,
+			       IFNULL(originTrackId, 0),
+			       IFNULL(originDatabaseUuid, ''),
+			       IFNULL(title, ''),
+			       IFNULL(artist, ''),
+			       IFNULL(album, ''),
+			       IFNULL(path, ''),
+			       IFNULL(filename, '')
+			FROM Track
+			WHERE id IN (` + ph + `) OR originTrackId IN (` + ph + `)
+		`
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var (
+				id, originID int64
+				originUUID   string
+				title        string
+				artist       string
+				album        string
+				relPath      string
+				filename     string
+			)
+			if err := rows.Scan(&id, &originID, &originUUID, &title, &artist, &album, &relPath, &filename); err != nil {
+				continue
+			}
+			resolvedPath := resolveDBTrackPath(libRoot, driveRoot, relPath, filename)
+			tm := TrackMeta{
+				TrackID:            id,
+				OriginTrackID:      originID,
+				OriginDatabaseUUID: strings.TrimSpace(originUUID),
+				Title:              strings.TrimSpace(title),
+				Artist:             strings.TrimSpace(artist),
+				Album:              strings.TrimSpace(album),
+				TrackPath:          resolvedPath,
+			}
+			if originID > 0 && tm.OriginDatabaseUUID != "" {
+				l.byOrigin[fmt.Sprintf("%d %s", originID, strings.ToLower(tm.OriginDatabaseUUID))] = tm
+			}
+			if id > 0 && l.dbUUID != "" {
+				l.byLocal[fmt.Sprintf("%d %s", id, l.dbUUID)] = tm
+			}
+			if id > 0 {
+				l.byID[id] = tm
+			}
+		}
+		_ = rows.Close()
 	}
 	return l
 }

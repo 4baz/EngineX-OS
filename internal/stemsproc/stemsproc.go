@@ -195,15 +195,23 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 		if onDone == nil {
 			return
 		}
+		reqBackend := ""
+		if fallback {
+			reqBackend = stems.SanitizeProvenanceTag(backend)
+			engine = stems.EngineHPSS
+			backend = stems.BackendLocalFallback
+			model = "local-stft"
+		}
 		onDone(stems.RenderReceipt{
-			Engine:      stems.NormalizeEngine(engine),
-			Backend:     backend,
-			Model:       model,
-			Target:      usedTarget,
-			Host:        stems.RedactHost(host),
-			Fallback:    fallback,
-			StartedAt:   startedAt,
-			CompletedAt: time.Now().UTC().Unix(),
+			Engine:           stems.NormalizeEngine(engine),
+			Backend:          stems.SanitizeProvenanceTag(backend),
+			RequestedBackend: reqBackend,
+			Model:            stems.SanitizeProvenanceTag(model),
+			Target:           stems.SanitizeProvenanceTag(usedTarget),
+			Host:             stems.RedactHost(host),
+			Fallback:         fallback,
+			StartedAt:        startedAt,
+			CompletedAt:      time.Now().UTC().Unix(),
 		})
 	}
 	target = normalizeStemsTarget(target)
