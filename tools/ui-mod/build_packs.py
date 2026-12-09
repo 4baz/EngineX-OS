@@ -12254,6 +12254,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         if (px && px.readyState > 0 && px.readyState < 4) {
             try { px.abort() } catch (e) {}
         }
+        if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
         scOfflineLoading = false
     }
 
@@ -12364,6 +12365,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         }
         scOfflineLoading = true
         scOfflineError = ""
+        if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.restart()
         let url = "http://127.0.0.1:8080/v1/enginex/offline/tracks?service=" + encodeURIComponent(serviceId)
         if (playlistId) url += "&playlist=" + encodeURIComponent(playlistId)
         const x = new XMLHttpRequest()
@@ -12372,6 +12374,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         x.onreadystatechange = function() {
             if (x.readyState !== 4 || !scOfflineActive || scOfflineTracksXhr !== x) return
             scOfflineTracksXhr = null
+            if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
             scOfflineLoading = false
             if (x.status !== 200) {
                 scOfflineTracks = []
@@ -12397,6 +12400,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         scOfflineError = ""
         scOfflineConfirmRemoveKey = ""
         scOfflineConfirmClearAll = false
+        if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.restart()
         const x = new XMLHttpRequest()
         scOfflineOverviewXhr = x
         x.open("GET", "http://127.0.0.1:8080/v1/enginex/offline")
@@ -12404,6 +12408,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
             if (x.readyState !== 4 || !scOfflineActive || scOfflineOverviewXhr !== x) return
             scOfflineOverviewXhr = null
             if (x.status !== 200) {
+                if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
                 scOfflineLoading = false
                 scOfflineServices = []
                 scOfflineTracks = []
@@ -12435,6 +12440,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                 }
                 scOfflineFetchTracks(scOfflineSelectedService, scOfflineSelectedPlaylist)
             } catch (e) {
+                if (typeof scOfflineLoadTimer !== "undefined" && scOfflineLoadTimer) scOfflineLoadTimer.stop()
                 scOfflineLoading = false
                 scOfflineError = (typeof root !== "undefined" && root && root.scT)
                     ? root.scT("Offline cache unavailable")
@@ -12503,6 +12509,19 @@ OFFLINE_LIBRARY_OVERLAY = r"""
 
     Component.onCompleted: {
         if (scOfflineActive) scOfflineRefresh()
+    }
+
+    Timer {
+        id: scOfflineLoadTimer
+        interval: 15000
+        repeat: false
+        onTriggered: {
+            if (!browseView.scOfflineLoading) return
+            browseView.scOfflineAbortAll()
+            browseView.scOfflineError = (typeof root !== "undefined" && root && root.scT)
+                ? root.scT("Offline cache unavailable")
+                : "Offline cache unavailable"
+        }
     }
 
     Timer {

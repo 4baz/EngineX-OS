@@ -73,9 +73,10 @@ type Beatport struct {
 	HTTP    *http.Client
 	Path    string
 
-	mu     sync.Mutex
-	loaded bool
-	tok    BeatportToken
+	mu        sync.Mutex
+	refreshMu sync.Mutex // serializes rotating refresh-token HTTP calls without holding mu
+	loaded    bool
+	tok       BeatportToken
 }
 
 func (b *Beatport) base() string {
@@ -242,28 +243,48 @@ func (b *Beatport) requestToken(ctx context.Context, form url.Values) (BeatportT
 
 // access returns a usable access token, renewing it 300 s before it expires. stale is
 // one the API just refused; it is renewed unless another caller already did.
+// Network refresh I/O is serialized by refreshMu while mu is released so Ready(),
+// Token(), SetToken(), Forget(), and local Offline Library / UI status never block (#451).
 func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.load()
-	if b.tok.Access == "" {
+	tok := b.tok
+	b.mu.Unlock()
+	if tok.Access == "" {
 		return "", fmt.Errorf("beatport: not logged in: %w", StatusError(401))
 	}
-	refused := stale != "" && stale == b.tok.Access
-	expiring := !b.tok.Expiry.IsZero() && time.Now().Add(beatportTokenMargin).After(b.tok.Expiry)
+	refused := stale != "" && stale == tok.Access
+	expiring := !tok.Expiry.IsZero() && time.Now().Add(beatportTokenMargin).After(tok.Expiry)
 	if !refused && !expiring {
-		return b.tok.Access, nil
+		return tok.Access, nil
 	}
-	if b.tok.Refresh == "" {
-		if refused || (!b.tok.Expiry.IsZero() && time.Now().After(b.tok.Expiry)) {
+
+	b.refreshMu.Lock()
+	defer b.refreshMu.Unlock()
+
+	b.mu.Lock()
+	b.load()
+	tok = b.tok
+	b.mu.Unlock()
+	if tok.Access == "" {
+		return "", fmt.Errorf("beatport: not logged in: %w", StatusError(401))
+	}
+	refused = stale != "" && stale == tok.Access
+	expiring = !tok.Expiry.IsZero() && time.Now().Add(beatportTokenMargin).After(tok.Expiry)
+	if !refused && !expiring {
+		return tok.Access, nil
+	}
+	if tok.Refresh == "" {
+		if refused || (!tok.Expiry.IsZero() && time.Now().After(tok.Expiry)) {
 			return "", fmt.Errorf("beatport: login expired: %w", StatusError(401))
 		}
-		return b.tok.Access, nil
+		return tok.Access, nil
 	}
-	t, err := b.requestToken(ctx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {b.tok.Refresh}})
+
+	t, err := b.requestToken(ctx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
 	if err != nil {
-		if !refused && time.Now().Before(b.tok.Expiry) {
-			return b.tok.Access, nil // still valid; the next request tries again
+		if !refused && !tok.Expiry.IsZero() && time.Now().Before(tok.Expiry) {
+			return tok.Access, nil // still valid; the next request tries again
 		}
 		var st StatusError
 		if errors.As(err, &st) && (st == 400 || st == 401) {
@@ -272,7 +293,17 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 		return "", err
 	}
 	if t.Refresh == "" {
-		t.Refresh = b.tok.Refresh
+		t.Refresh = tok.Refresh
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// Do not clobber a concurrent SetToken() or Forget() that landed while refreshing.
+	if b.tok.Access != tok.Access {
+		if b.tok.Access == "" {
+			return "", fmt.Errorf("beatport: not logged in: %w", StatusError(401))
+		}
+		return b.tok.Access, nil
 	}
 	b.tok = t
 	if err := SaveJSON(b.Path, t); err != nil {

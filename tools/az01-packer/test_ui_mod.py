@@ -22087,5 +22087,15 @@ console.log("OK");
 
 
 
+
+
+class Issue451OfflineLibraryTimeoutWatchdogTest(unittest.TestCase):
+    def test_offline_library_overlay_has_load_timeout_watchdog(self):
+        """#451: Offline Library XHR must not leave scOfflineLoading stuck true forever."""
+        self.assertIn("id: scOfflineLoadTimer", bp.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("scOfflineLoadTimer.restart()", bp.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("scOfflineLoadTimer.stop()", bp.OFFLINE_LIBRARY_OVERLAY)
+
+
 if __name__ == "__main__":
     unittest.main()
