@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./docs/assets/hero-banner.svg" alt="EngineX OS 5.4.0.2" width="100%">
+<img src="./docs/assets/hero-banner.svg" alt="EngineX OS 5.4.0.3" width="100%">
 
 <br>
 
@@ -18,7 +18,7 @@
 
 <br>
 
-**EngineX OS 5.4.0.2** is a custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Numark, and Rane standalone units:
+**EngineX OS 5.4.0.3** is a custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Numark, and Rane standalone units:
 
 | Generation | Architecture | Models (board) |
 | :--- | :--- | :--- |
@@ -42,11 +42,18 @@ All 16 models use unified `*-Update.img` packages. First-generation units instal
 
 ---
 
-## What's New in 5.4.0.2 (Built on Official Engine OS 5.4.0)
+## What's New in 5.4.0.3 (Built on Official Engine OS 5.4.0)
 
-### 5.4.0.3 Highlights (in development)
+### 5.4.0.3 Highlights
 
-- **BeatGridX AI Beatgrid (`model.bgxw`)**: replaces the 5.4.0.2 `Beat This!` model with the 156 KB INT8 DiagSSM BeatGridX + Solver v1.3 NEON streaming beat/downbeat engine, `enginex-avdec` all-format decode, AudioTimeline alignment, and beatgrid audit & repair.
+- **Faster, steadier boot & slow-USB recording fix**: persistent Qt/Mesa shader cache on `/data` (48 MiB cap, purged on crash, safe mode, upgrade and UI-pack change), a single memory-mapped UI-pack index with fallback to loose files, fewer forks in the warm-boot guard and prepare services, lazily built hidden modals, and deterministic 4-deck QML timestamps so compiled QML survives reboots. Recording to a slow FAT32 USB drive no longer hangs Stop, Force Eject or Power Off (dirty-memory limits, `STOPPING...` / `SLOW DRIVE...` feedback, 15 s Power Off watchdog). Engine Link TCP sockets get bounded keepalive and timeouts (#360).
+- **BeatGridX AI Beatgrid (PR #445, `model.bgxw`)**: replaces the 5.4.0.2 `Beat This!` model with the 156 KB INT8 DiagSSM BeatGridX + Solver v1.3 NEON streaming beat/downbeat engine, `enginex-avdec` all-format decode, AudioTimeline alignment, and beatgrid audit & repair. It is on by default for EngineX imports and streamed tracks; tracks loaded straight from USB/SD still use Engine's own analyzer, and locked or hand-edited grids are never touched. Constant-BPM Rekordbox PQT2 grids are compressed into straight runs (PR #441).
+- **Read-only APFS on 32-bit 2nd-gen decks (PR #370)**: `SC LIVE 4`, `SC LIVE 2`, `PRIME 4+`, `PRIME GO+`, `Mixstream Pro+` and `Mixstream Pro Go` mount Mac `APFS` drives read-only through the same static `apfs-fuse` as 1st-gen decks. `PRIME 4 G2` and `SYSTEM ONE` are not supported (no FUSE in their kernel).
+- **Stems Click Action, Stems Manager & official Stems worker**: `Settings → Services → Stems Click Action` (`Ask` / `Recalculate` / `Off`) controls tapping the Stems icon of an already-split track, and the Web Console Stems Manager lists, deletes and re-renders Stems files with playing-track protection. An `official` Stems backend and Switch Mode (PR #440) use the `stems-processor` from your own Engine DJ Desktop install; EngineX never bundles or downloads it. NetEase swipe-left Stems no longer drops to local separation when `aac2` fails to verify, and swipe-left Download works in FLAC and MP3 320k modes.
+- **Sources & streaming**: OneDrive and Google Drive with your own OAuth app, no SSH (#348, #349); Deezer Family sub-profiles (#442); streaming playlist sort plus tempo/key in streamed rows (#438); rekordbox Pro DJ Link folders opened one level at a time with cues and waveforms (#434); `Analyze` for external-drive folders (#290); Beatport Offline Library/login stall fix (#451) and Beatport switch crash fix on `PRIME 4 G2` (#435).
+- **Deck UI & hardware**: Fine Tempo Mode now needs `Shift` + `-` & `+` (PR #452, #449); `Hide Roll Triplets` applies after an Engine restart prompt (#448); `Sync Guard Tolerance` is enforced (#447); `LC6000` works behind a USB hub (#436, hook feature `lc6000-usb-hub`); PRIME 4 + dual SC5000 single-deck roles `3` and `4` (#433); Pioneer-style `PX` effects on 32-bit DJFx decks (#342); cold boot on battery uses the Battery brightness profile (#350).
+- **Mod Hub & packaging**: community Mod `splash-manager` v1.0.3 (#170), the Mod Hub browser validator now matches the deck installer, shadow-copy workers are joined on shutdown, the SoundCloud web-ID cache and `dbhealer` busy warning (rest of PR #392), and `legacy_names.py` ships in the installer and bundle helper (PR #439).
+- **Community credits**: PR #452 by Lewinator56, PR #439 by syntrociety, PR #370 by Mikefluff, PR #392 by Djpd66. Thanks also to everyone who reported the issues above.
 
 ### 5.4.0.2 Highlights
 
@@ -172,7 +179,7 @@ All 16 models use unified `*-Update.img` packages. First-generation units instal
 
 ## Performance & Footprint (Measured on SC5000)
 
-| Metric | Stock / Earlier Build | `EngineX OS 5.4.0.2` (measured on SC5000) | Practical Result |
+| Metric | Stock / Earlier Build | `EngineX OS 5.4.0.3` (measured on SC5000) | Practical Result |
 | :--- | :--- | :--- | :--- |
 | **Internal Storage Used After Flash** | `~243 MB` on older builds | **`17.2 MB` core + UI** (`45.6 MB` with filesystem drivers) | About `200 MB` more free flash space |
 | **Free RAM (out of `2 GB`)** | `~680 – 780 MB` free | **`1,042 MB` free** (background services use `29.2 MB`) | `~260 MB` more free memory |
@@ -188,10 +195,10 @@ All 16 models use unified `*-Update.img` packages. First-generation units instal
 
 ### 1. Command-Line `EngineX-Installer` (All 16 Models — Required Once on Stock 2nd-Gen)
 
-- [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.2-windows-amd64.zip)
-- [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.2-macos-arm64.zip)
-- [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.2-macos-amd64.zip)
-- [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.2-linux-amd64.tar.gz)
+- [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-windows-amd64.zip)
+- [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-macos-arm64.zip)
+- [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-macos-amd64.zip)
+- [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-linux-amd64.tar.gz)
 
 Extract the archive and run `Install-EngineX.bat` (Windows), `Install-EngineX.command` (macOS), or `./install-enginex.sh` (Linux) in a terminal. The installer finds decks over LAN or in USB Firmware Update Mode, verifies `SHA256SUMS.txt.sig`, and flashes `*-Update.img` natively without Python, fastboot, libusb, or WSL (Windows binds Microsoft's signed WinUSB driver when prompted; Linux USB may need `sudo`).
 **Warning**: update stock 2nd-gen decks to official Engine OS 5.4.0 or newer first with Engine DJ's official updater (check the version in `Settings → About / Update`: the installer requires stock `5.4.0+` and stops on older stock firmware, and 2nd-gen boot activation verifies the 5.4.0 BuildID), unplug USB/SD drives, and back up your deck while it is running—first-time USB unlock on 2nd-gen erases internal storage (LAN install via root SSH preserves it). On `PRIME 4 G2` and `SYSTEM ONE`, power the unit off and back on after USB writing finishes. Never interrupt power or USB during a flash.
@@ -200,31 +207,31 @@ Extract the archive and run `Install-EngineX.bat` (Windows), `Install-EngineX.co
 
 Copy the matching `*-Update.img` unrenamed to the root of a FAT32 or exFAT USB drive, plug it into the deck, and choose **Settings → About / Update → Firmware Update Mode → Options → USB/SD**:
 
-- **Denon DJ SC5000 Prime**: [`SC5000-5.4.0.2-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000-5.4.0.2-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img)
-- **Denon DJ SC5000M Prime**: [`SC5000M-5.4.0.2-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000M-5.4.0.2-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img)
-- **Denon DJ SC6000 Prime**: [`SC6000-5.4.0.2-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000-5.4.0.2-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img)
-- **Denon DJ SC6000M Prime**: [`SC6000M-5.4.0.2-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000M-5.4.0.2-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img)
-- **Denon DJ PRIME 4**: [`PRIME4-5.4.0.2-EngineX-OS-Denon-PRIME-4-JC11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4-5.4.0.2-EngineX-OS-Denon-PRIME-4-JC11-Update.img)
-- **Denon DJ PRIME 2**: [`PRIME2-5.4.0.2-EngineX-OS-Denon-PRIME-2-JC16-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME2-5.4.0.2-EngineX-OS-Denon-PRIME-2-JC16-Update.img)
-- **Denon DJ PRIME GO**: [`PRIMEGO-5.4.0.2-EngineX-OS-Denon-PRIME-GO-JP11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGO-5.4.0.2-EngineX-OS-Denon-PRIME-GO-JP11-Update.img)
-- **Numark Mixstream Pro**: [`MIXSTREAMPRO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPRO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img)
+- **Denon DJ SC5000 Prime**: [`SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img)
+- **Denon DJ SC5000M Prime**: [`SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img)
+- **Denon DJ SC6000 Prime**: [`SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img)
+- **Denon DJ SC6000M Prime**: [`SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img)
+- **Denon DJ PRIME 4**: [`PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img)
+- **Denon DJ PRIME 2**: [`PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img)
+- **Denon DJ PRIME GO**: [`PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img)
+- **Numark Mixstream Pro**: [`MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img)
 
 ### 3. Second-Generation Models — Unified `*-Update.img` & On-Deck OTA
 
-After a stock 2nd-gen deck has been updated to official Engine OS `5.4.0+` and unlocked once with `EngineX-Installer`, update it from a FAT32/exFAT USB drive with `*-Update.img` below, or tap **Settings → About / Update → Update** over Wi-Fi/Ethernet. Already running EngineX `5.3.0.x` on a 2nd-gen deck? Just tap **Settings → About / Update → Update** — `5.4.0.2` automatically downloads, SHA-256-verifies, and flashes the official Engine OS `5.4.0` system base in one step (no PC or data wipe; an official `<PREFIX>-5.4.0-Update.img` on USB also works offline). Legacy `*-Data-Bundle.tar.gz` archives are retired since `5.4.0.1` (#215; Releases ship 20 unified artifacts: `16 *-Update.img` + `4 EngineX-Installer`):
+After a stock 2nd-gen deck has been updated to official Engine OS `5.4.0+` and unlocked once with `EngineX-Installer`, update it from a FAT32/exFAT USB drive with `*-Update.img` below, or tap **Settings → About / Update → Update** over Wi-Fi/Ethernet. Already running EngineX `5.3.0.x` on a 2nd-gen deck? Just tap **Settings → About / Update → Update** — `5.4.0.3` automatically downloads, SHA-256-verifies, and flashes the official Engine OS `5.4.0` system base in one step (no PC or data wipe; an official `<PREFIX>-5.4.0-Update.img` on USB also works offline). Legacy `*-Data-Bundle.tar.gz` archives are retired since `5.4.0.1` (#215; Releases ship 20 unified artifacts: `16 *-Update.img` + `4 EngineX-Installer`):
 
-- **Denon DJ SC LIVE 4**: [`SCLIVE4-5.4.0.2-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE4-5.4.0.2-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img)
-- **Denon DJ SC LIVE 2**: [`SCLIVE2-5.4.0.2-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE2-5.4.0.2-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img)
-- **Denon DJ PRIME 4+**: [`PRIME4PLUS-5.4.0.2-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4PLUS-5.4.0.2-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img)
-- **Denon DJ PRIME GO+**: [`PRIMEGOPLUS-5.4.0.2-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGOPLUS-5.4.0.2-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img)
-- **Numark Mixstream Pro+**: [`MIXSTREAMPROPLUS-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROPLUS-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img)
-- **Numark Mixstream Pro Go**: [`MIXSTREAMPROGO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROGO-5.4.0.2-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img)
-- **Denon DJ PRIME 4 G2**: [`PRIME4G2-5.4.0.2-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4G2-5.4.0.2-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img)
-- **Rane SYSTEM ONE**: [`SYSTEMONE-5.4.0.2-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.2-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
+- **Denon DJ SC LIVE 4**: [`SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img)
+- **Denon DJ SC LIVE 2**: [`SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img)
+- **Denon DJ PRIME 4+**: [`PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img)
+- **Denon DJ PRIME GO+**: [`PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img)
+- **Numark Mixstream Pro+**: [`MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img)
+- **Numark Mixstream Pro Go**: [`MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img)
+- **Denon DJ PRIME 4 G2**: [`PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img)
+- **Rane SYSTEM ONE**: [`SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
 
 ### 4. Restore Official Firmware & Optional Companion Services
 
-- **Restore official Engine OS 5.4.0**: boot `5.4.0.2` on the deck once, connect it to the same LAN as your computer, and run `Restore-Official-Firmware.bat` / `.command` / `.sh` (`enginex-installer --restore-stock`). On 1st-gen units, confirm the cache cleanup, remove drives with update files, enter Computer Update mode (on SC5000/SC6000 hold `MEDIA EJECT + SOURCE + LAYER` while powering on; on other 1st-gen models follow the [official update guide](https://support.enginedj.com/support/solutions/articles/69000797882)), and keep power and USB connected while it flashes official `5.4.0`; if a 1st-gen deck already hangs at the stock logo, flash EngineX and boot it once first. On 2nd-gen units, click `Revert to Stock` in the `:8080` console or run `enginex-installer --uninstall` over LAN (keeps your library and settings).
+- **Restore official Engine OS 5.4.0**: boot `5.4.0.3` on the deck once, connect it to the same LAN as your computer, and run `Restore-Official-Firmware.bat` / `.command` / `.sh` (`enginex-installer --restore-stock`). On 1st-gen units, confirm the cache cleanup, remove drives with update files, enter Computer Update mode (on SC5000/SC6000 hold `MEDIA EJECT + SOURCE + LAYER` while powering on; on other 1st-gen models follow the [official update guide](https://support.enginedj.com/support/solutions/articles/69000797882)), and keep power and USB connected while it flashes official `5.4.0`; if a 1st-gen deck already hangs at the stock logo, flash EngineX and boot it once first. On 2nd-gen units, click `Revert to Stock` in the `:8080` console or run `enginex-installer --uninstall` over LAN (keeps your library and settings).
 - **Computer Stems & Self-Hosted Backend (Two Modes)**:
   - **Mode A — All-in-one server**: run the login relay, optional Apple Music helper, and Stems renderer on one `Debian 12`, `Debian 13`, or `Ubuntu 24.04` server (`amd64`/`arm64`, `systemd`): `sudo bash deploy/one-click-backend.sh` (defaults to `--stems auto`, which picks `htdemucs` on hosts with an NVIDIA GPU or `>= 8 GB` RAM and falls back to `hpss` on smaller servers — r2 decks skip `hpss`-only servers in favor of a LAN worker or on-deck Stems, #238; pass `--stems demucs` to force `htdemucs`). Works anywhere decks can reach the relay URL; bind once with `enginex-installer --setup-backend` or `:8080` (fresh installs start a Quick Tunnel, or pass `--public https://relay.example.com`).
   - **Mode B — Split (lightweight relay + home computer Stems)**: run only the relay and optional Apple Music helper on a small VPS with `sudo bash deploy/one-click-backend.sh --stems none` (the relay console's Stems card shows offline by design; rerunning without `--stems none` restores Stems without re-downloading models or tokens), while a Mac/Windows/Linux computer on the decks' LAN (with Python 3) runs `stems/run-home-worker.command` (macOS Finder), `./stems/run-home-worker.sh` (macOS/Linux), or `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1` (Windows) from the unzipped installer folder (keep the window open while DJing; auto-discovered on the same LAN with no IP or password). On Apple Silicon macOS, the worker accepts `--engine auto|torch|mlx`, while Windows accepts `-Engine auto|torch`.
