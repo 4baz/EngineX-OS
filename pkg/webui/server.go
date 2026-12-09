@@ -886,7 +886,10 @@ func (s *Server) tryExport() bool {
 
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
-	s.closeOnce.Do(func() { close(s.closed) })
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		s.shadow.stopCopyWorkers()
+	})
 	s.historyMu.Lock()
 	if !s.historyClosed {
 		s.historyClosed = true
