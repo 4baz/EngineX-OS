@@ -1167,8 +1167,10 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 				scTidalLogoutPending = true
 				Planck.librarianController.streamingInterfaceController.logoutOfProvider(tp)
 			}
-			Planck.librarianController.streamingPlaylistsController.invalidateUI()
+			const si = Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController
+			const wasTidal = !!(si && String(si.selectedProviderName || "").toLowerCase() === "tidal")
 			scSelectPending = !scTidalLoginPending && !scSelectTidal()
+			if (wasTidal && Planck.librarianController.streamingPlaylistsController) Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
 			scEnterTimer.start()
 		})
@@ -7699,8 +7701,8 @@ SERVICES_MAIN = """
 @TIDAL_PAIRING@
 			if (scSelectPending) scSelectPending = !scSelectTidal()
 			const row = scFindMyPlaylists(uiContainer)
-			if (row) row.push()
-			if (row || --scEnterTries <= 0) stop()
+			if (row && row.enabled !== false) row.push()
+			if ((row && row.enabled !== false) || --scEnterTries <= 0) stop()
 		}
 	}
 	Timer {
