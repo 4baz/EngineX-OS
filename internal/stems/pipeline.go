@@ -12,6 +12,7 @@ package stems
 // queued per plane and every reply to Engine is reassembled plane by plane.
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -790,10 +791,11 @@ type uploader struct {
 type uploadAttempt struct {
 	u   *uploader
 	gen uint64
+	ctx context.Context // nil for the first attempt; a resume attempt's Read also ends when it is cancelled
 }
 
 func (a *uploadAttempt) Read(b []byte) (int, error) {
-	return a.u.readGen(a.gen, b)
+	return a.u.readCtx(a.ctx, a.gen, b)
 }
 
 func newUploader(in io.Reader, p *pipeline, limit int) *uploader {
@@ -804,6 +806,18 @@ func newUploader(in io.Reader, p *pipeline, limit int) *uploader {
 
 func (u *uploader) readerFor(gen uint64) io.Reader {
 	return &uploadAttempt{u: u, gen: gen}
+}
+
+// readerForCtx is readerFor for a request whose Read must stop when ctx ends: net/http waits for the body's
+// Read to return before RoundTrip reports a header timeout, and a Read parked on the condition variable
+// would otherwise hold a silent resume until Engine sends more.
+func (u *uploader) readerForCtx(ctx context.Context, gen uint64) io.Reader {
+	context.AfterFunc(ctx, func() {
+		u.mu.Lock()
+		u.cond.Broadcast()
+		u.mu.Unlock()
+	})
+	return &uploadAttempt{u: u, gen: gen, ctx: ctx}
 }
 
 // resume switches the upload stream to generation gen with replay as its initial
@@ -903,11 +917,18 @@ func (u *uploader) Read(b []byte) (int, error) {
 }
 
 func (u *uploader) readGen(gen uint64, b []byte) (int, error) {
+	return u.readCtx(nil, gen, b)
+}
+
+func (u *uploader) readCtx(ctx context.Context, gen uint64, b []byte) (int, error) {
 	u.start.Do(func() { go u.pump(u.in, u.p) })
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for u.gen == gen && u.r == u.w && u.err == nil && !u.stopped && !u.local {
+	for u.gen == gen && u.r == u.w && u.err == nil && !u.stopped && !u.local && (ctx == nil || ctx.Err() == nil) {
 		u.cond.Wait()
+	}
+	if ctx != nil && ctx.Err() != nil && u.r == u.w {
+		return 0, ctx.Err()
 	}
 	if u.local || u.gen != gen {
 		return 0, io.ErrClosedPipe

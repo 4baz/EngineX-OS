@@ -326,6 +326,9 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 var (
 	lanResumeBusyWait = 3 * time.Second
 	lanResumeBusyPoll = 100 * time.Millisecond
+	// lanResumeHeaderTimeout bounds the wait for the resumed response: the renderer was healthy moments ago, so
+	// a silent accept must not cost the full startupTimeout before the local fallback.
+	lanResumeHeaderTimeout = 8 * time.Second
 )
 
 // newEngineRequest builds the POST /v1/engine request for both the first attempt and a LAN resume, so a resumed
@@ -369,7 +372,7 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 		up.resume(gen, replay)
 
 		rctx, rcancel := context.WithCancel(callerCtx)
-		req, e := newEngineRequest(rctx, endpoint, secret, up.readerFor(gen), "")
+		req, e := newEngineRequest(rctx, endpoint, secret, up.readerForCtx(rctx, gen), "")
 		if e != nil {
 			rcancel()
 			return e
@@ -382,9 +385,9 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			ic := &idleConn{Conn: c}
 			conn.Store(ic)
 			return ic, nil
-		}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: startupTimeout, DisableCompression: true}
+		}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: lanResumeHeaderTimeout, DisableCompression: true}
 		var startupFired atomic.Bool
-		startup := time.AfterFunc(startupTimeout, func() {
+		startup := time.AfterFunc(lanResumeHeaderTimeout, func() {
 			startupFired.Store(true)
 			rcancel()
 		})
