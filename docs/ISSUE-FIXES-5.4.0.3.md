@@ -39,12 +39,17 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 | **#436 LC6000 behind a USB hub** | `engine_ui_hook.c`, `hook_features.h` | 618 | `TBD` | pending real deck |
 | **PR #445 BeatGridX** | `pkg/beatgrid`, `cmd/` | 619 | `TBD` | pending real deck |
 | **PR #370 Gen-2 32-bit APFS (Mikefluff)** | `tools/az01-packer`, buildhost | 620 | `TBD` | pending real deck; AZ04 unsupported |
-| **Stems recalculate/delete and WebUI Stems Manager** | `internal/stems`, `pkg/webui` | 621 | `TBD` | pending real deck |
-| **PR #440 official Engine DJ Stems worker** | `tools/stems`, `internal/stemsproc` | 622 | `TBD` | needs the user's own Engine DJ Desktop |
-| **NetEase swipe-left Stems and Download** | `internal/stems`, `pkg/providers` | 623 | `TBD` | pending real deck |
+| **PR #440 official Engine DJ Stems worker** | `tools/stems`, `internal/stemsproc` | 621 | `TBD` | needs the user's own Engine DJ Desktop |
+| **NetEase swipe-left Stems and Download** | `internal/stems`, `pkg/providers` | 622 | `TBD` | pending real deck |
 | **Shadow copy workers joined on shutdown** | `pkg/webui` | - | `TBD` | - |
 | **PR #392 remainder: SoundCloud web client ID age, `dbhealer` busy warning (Djpd66)** | `pkg/providers`, `pkg/dbhealer` | - | `TBD` | - |
 | **Mod Hub validator parity** | `docs/mods`, `pkg/mods` | - | `TBD` | - |
+
+---
+
+## 1b. Deferred to 5.4.0.4
+
+- **Stems recalculate/delete, provenance map and WebUI Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.
 
 ---
 
@@ -90,7 +95,7 @@ PLACEHOLDER: copy the 20 rows plus `RELEASE-TAG.txt` from the signed `SHA256SUMS
 ## 4. Real-deck verification notes (pending before `--latest` promotion)
 - Boot-time saving, slow-USB recording Stop/Eject/Power Off, Engine Link drop (#360), battery-boot brightness (#350), Beatport switch (#435) and offline library (#451).
 - Fine Tempo `Shift` chord (PR #452), Hide Roll Triplets prompt (#448), Sync Guard (#447), LC6000 behind a hub (#436), PX effects on PRIME GO (#342).
-- APFS read-only on a real 32-bit Gen-2 deck (PR #370), BeatGridX import (PR #445), Stems recalculate/delete (row 621), NetEase swipe-left (row 623).
+- APFS read-only on a real 32-bit Gen-2 deck (PR #370), BeatGridX import (PR #445), NetEase swipe-left (row 622).
 - Standard `[NO AUTOMATED TEST]` items: manual dual-deck `MASTER` handoff, stock `LOAD` streaming playback, physical LED check.
 
 ## 5. Issues commented or closed
