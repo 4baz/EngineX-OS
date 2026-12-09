@@ -133,6 +133,8 @@ class DataBundleTest(unittest.TestCase):
         self.assertIn('/run/systemd/timesyncd.conf.d/10-enginex-ntp.conf', (src / 'uninstall.sh').read_text())
         self.assertTrue((src / '99-enginex.conf').exists())
         self.assertTrue((src / 'host-install-userdata.py').exists())
+        self.assertTrue((src / 'legacy_names.py').exists())
+        self.assertEqual((src / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
         self.assertTrue((src / 'host-install-fastboot.sh').exists())
         self.assertTrue((src / 'host-install-usbupdate.py').stat().st_mode & 0o100)
         code = [l for l in (src / 'boot-activate.sh').read_text().splitlines() if not l.lstrip().startswith('#')]
@@ -2228,7 +2230,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                              env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         args = ['--uninstall', '--image', 'my deck.img']
-        retained = ('az01_packer.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
+        retained = ('az01_packer.py', 'legacy_names.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
                     'third_party/installer/GO-LICENSE',
                     'third_party/installer/xz/LICENSE', 'third_party/installer/purego/LICENSE')
         for t in ('linux-amd64', 'macos-arm64', 'macos-amd64'):
@@ -2237,10 +2239,14 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 if t.startswith('linux'):
                     d.mkdir()
                     with tarfile.open(out_dir / f'EngineX-Installer-5.3.0.4-{t}.tar.gz') as tf:
+                        self.assertEqual(tf.getmember('./legacy_names.py').mode & 0o777, 0o644)
+                        self.assertEqual(tf.getmember('./host-install-userdata.py').mode & 0o777, 0o755)
                         tf.extractall(d)
                     launcher = d / 'install-enginex.sh'
                 else:
                     with zipfile.ZipFile(out_dir / f'EngineX-Installer-5.3.0.4-{t}.zip') as z:
+                        self.assertEqual((z.getinfo('legacy_names.py').external_attr >> 16) & 0o777, 0o644)
+                        self.assertEqual((z.getinfo('host-install-userdata.py').external_attr >> 16) & 0o777, 0o755)
                         z.extractall(d)
                     for f in ('Install-EngineX.command', 'enginex-installer'):
                         (d / f).chmod(0o755)  # extractall drops the mode bits the zip keeps
@@ -2248,6 +2254,12 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 log = self.tmp / f'args-{t}'
                 for member in retained:
                     self.assertTrue((d / member).is_file(), member)
+                # The helpers import legacy_names at start: without that file in the archive
+                # each stops with ModuleNotFoundError before reading its arguments.
+                for helper in ('host-install-userdata.py', 'az01_packer.py'):
+                    res = subprocess.run([sys.executable, '-I', str(d / helper), '--help'],
+                                         cwd=d, capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, f"{t} {helper}: {res.stderr}")
                 res = subprocess.run(['sh', str(launcher), *args], env={**env, 'ARGS_LOG': str(log)},
                                      input='\n', capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -2264,8 +2276,41 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             restore_bat = z.read('Restore-Official-Firmware.bat').decode()
             for member in retained:
                 self.assertIn(member, z.namelist())
+            self.assertEqual((z.getinfo('legacy_names.py').external_attr >> 16) & 0o777, 0o644)
+            self.assertEqual((z.getinfo('host-install-userdata.py').external_attr >> 16) & 0o777, 0o755)
+            wd = self.tmp / 'unpacked-windows-amd64'
+            z.extractall(wd)
+            for helper in ('host-install-userdata.py', 'az01_packer.py'):
+                res = subprocess.run([sys.executable, '-I', str(wd / helper), '--help'],
+                                     cwd=wd, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, f"windows-amd64 {helper}: {res.stderr}")
         self.assertIn('\r\nenginex-installer.exe %*\r\n', bat)
         self.assertIn('\r\nenginex-installer.exe --restore-stock %*\r\n', restore_bat)
+
+    def test_pr439_data_bundle_ships_legacy_names_standalone_and_in_tarball(self):
+        """build-data-bundle.py emits host-install-userdata.py both inside the tarball and
+        as a standalone copy; both must ship legacy_names.py so running standalone works."""
+        result = self.build(out='standalone-helper-check')
+        bundle_path = Path(result['bundle'])
+        out_dir = bundle_path.parent
+        # 1. Standalone emitted files copied to a fresh isolated directory.
+        standalone_iso = self.tmp / 'isolated-standalone'
+        standalone_iso.mkdir()
+        self.assertTrue((out_dir / 'legacy_names.py').is_file())
+        self.assertEqual((out_dir / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
+        self.assertEqual((out_dir / 'host-install-userdata.py').stat().st_mode & 0o777, 0o755)
+        for name in ('host-install-userdata.py', 'legacy_names.py'):
+            shutil.copy2(out_dir / name, standalone_iso / name)
+        res = subprocess.run([sys.executable, '-I', str(standalone_iso / 'host-install-userdata.py'), '--help'],
+                             cwd=standalone_iso, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        # 2. Tarball-extracted bundle in its own isolated directory.
+        tarball_src = self.extract(result)
+        self.assertTrue((tarball_src / 'legacy_names.py').is_file())
+        self.assertEqual((tarball_src / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
+        res = subprocess.run([sys.executable, '-I', str(tarball_src / 'host-install-userdata.py'), '--help'],
+                             cwd=tarball_src, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_236_gen2_background_slice_affinity_and_uninstall(self):
         src = self.extract(self.build())
@@ -2541,6 +2586,22 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 want_state = 'skip' if is_az04 else 'off'
                 self.assertEqual((sd_run / 'sd-highspeed.state').read_text().strip(), want_state)
                 self.assertTrue((sd_run / 'sd-highspeed.boot-done').is_file())
+
+class MissingMigrationHelperTest(unittest.TestCase):
+    def test_build_fails_closed_without_enginex_migration(self):
+        """A damaged checkout must stop the build, not ship empty migration text."""
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'tools/az01-packer'
+            work.mkdir(parents=True)
+            for name in ('build-data-bundle.py', 'az01_packer.py', 'legacy_names.py'):
+                shutil.copy(here / name, work / name)
+            r = subprocess.run([sys.executable, '-I', str(work / 'build-data-bundle.py'), '--help'],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('missing migration helper:', r.stderr)
+            self.assertIn('enginex-migration', r.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

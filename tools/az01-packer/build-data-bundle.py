@@ -23,7 +23,9 @@ import tarfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from az01_packer import MIGRATE, LEGACY_SHELL  # one migration snippet for the image and the bundle
+from az01_packer import MIGRATE, LEGACY_SHELL, MIGRATION_SOURCE  # one migration snippet for the image and the bundle
+if not (MIGRATE and LEGACY_SHELL):  # az01_packer degrades to '' on a damaged checkout; never build a bundle without the helper
+    raise SystemExit(f'missing migration helper: {MIGRATION_SOURCE}')
 
 # ENGINEX_CUSTOM is only set by tests: then dest is not the deck's /data, nothing to migrate.
 MIGRATE_IF_DEFAULT = 'if [ -z "${ENGINEX_CUSTOM:-}" ] || [ "$ENGINEX_CUSTOM" = /data/enginex ]; then\n' + MIGRATE + '\nfi'
@@ -1443,6 +1445,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
                                                         note=AZ04_NOTE if prefix in AZ04 else '', prefix=prefix).encode(), 0o644)
     here = Path(__file__).parent
     files['host-install-userdata.py'] = ((here / 'host-install-userdata.py').read_bytes(), 0o755)
+    files['legacy_names.py'] = ((here / 'legacy_names.py').read_bytes(), 0o644)
     files['host-install-fastboot.sh'] = ((here / 'host-install-fastboot.sh').read_bytes(), 0o755)
     files['host-install-usbupdate.py'] = ((here / 'host-install-usbupdate.py').read_bytes(), 0o755)
     sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, (data, _) in sorted(files.items()))
@@ -1468,6 +1471,8 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     (out / 'SHA256SUMS.txt').write_text(f'{digest}  {bundle.name}\n')
     (out / 'host-install-userdata.py').write_bytes(files['host-install-userdata.py'][0])
     (out / 'host-install-userdata.py').chmod(0o755)
+    (out / 'legacy_names.py').write_bytes(files['legacy_names.py'][0])
+    (out / 'legacy_names.py').chmod(0o644)
     (out / 'host-install-fastboot.sh').write_bytes(files['host-install-fastboot.sh'][0])
     (out / 'host-install-fastboot.sh').chmod(0o755)
     (out / 'host-install-usbupdate.py').write_bytes(files['host-install-usbupdate.py'][0])
