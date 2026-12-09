@@ -615,6 +615,55 @@ assert.equal(scStemIsRemoveAction({display: {label: 'Stems', color: '#2ee6d6'}})
         res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_command_job_is_never_completed_by_an_empty_answer_or_a_timer(self):
+        # P1.3. Uses only helpers that exist on the round-2 tip too, so the same
+        # test shows the fail-before behavior there.
+        names = ["scStemPostEvent", "scStemAnyDeckPlaying", "scStemAckCommand", "scStemHandleRemoved", "scStemFlushFallback", "scStemRenderJob", "scStemCheckRendered"]
+        parts = []
+        for n in names:
+            try:
+                parts.append(extract_fn(bp.SERVICES_MAIN, n))
+            except AssertionError:
+                pass
+        extracted = "\n".join(parts)
+        harness = extracted + r"""
+const assert = require('node:assert/strict');
+let calls = [], acks = [], now = 1700000000000;
+Date.now = () => now;
+const Qt = {callLater: fn => fn()};
+class XMLHttpRequest {
+    open(m, u) { this.url = u; }
+    setRequestHeader() {}
+    send(b) { if (this.url.includes('/commands/ack')) acks.push(JSON.parse(b).ids[0]); this.readyState = 4; this.status = 200; if (this.onreadystatechange) this.onreadystatechange(); }
+}
+const Planck = {getProperty: () => ({translator: {state: false, string: ''}})};
+const scStemQueue = {totalRenderStemsQueueCount: 0, renderStemsQueueCount: 0, startRenderTracks: id => calls.push(['render', id]), removeStemsFromDrive: id => calls.push(['remove', id])};
+const scStemRecalcFallback = {restart() {}, stop() {}};
+var scStemRecalcPending = {}, scStemActiveIdents = [], scStemUnacked = {}, scStemBackoff = {};
+const root = {scStemQueue, scStemRecalcPending, scDeckList: () => [1, 2]};
+for (const f of [scStemPostEvent, scStemAnyDeckPlaying, scStemAckCommand, scStemHandleRemoved, scStemFlushFallback,
+                 typeof scStemRenderJob === 'function' ? scStemRenderJob : null, typeof scStemCheckRendered === 'function' ? scStemCheckRendered : null]) if (f) root[f.name] = f;
+const job = () => ({uid: '55', recalc: true, fromCmd: true, cmdId: 'c1', state: 'removing', meta: {}, at: now});
+
+// An empty or missing removal answer must not finish pending command jobs.
+scStemRecalcPending['55'] = job();
+scStemHandleRemoved([]);
+scStemHandleRemoved(undefined);
+assert.deepEqual(calls, [], 'an empty tracksRemoved answer started a render');
+assert.deepEqual(acks, [], 'an empty tracksRemoved answer acknowledged a command');
+assert.ok(scStemRecalcPending['55'], 'the job was dropped');
+
+// The retry timer may attempt the render but must never acknowledge it.
+now += 3000;
+scStemFlushFallback();
+assert.deepEqual(acks, [], 'the timer acknowledged a command that Engine never confirmed');
+"""
+        chk = subprocess.run(["node", "--check"], input=harness, capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+        res = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
