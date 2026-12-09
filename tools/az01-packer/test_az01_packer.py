@@ -1680,6 +1680,33 @@ class FilesystemTests(unittest.TestCase):
         self.assertIn('TZEnvVar=UTC\n', conf.read_text())
 
 
+class MissingMigrationHelperTests(unittest.TestCase):
+    """A checkout without enginex-migration degrades the import to '' and every use must fail closed."""
+
+    def test_etc_reset_refuses_empty_migration(self):
+        with unittest.mock.patch.object(az, 'MIGRATE', ''):
+            with self.assertRaises(az.SafetyError) as cm:
+                az.etc_reset()
+        self.assertIn('missing migration helper', str(cm.exception))
+
+    def test_offline_debloat_refuses_empty_legacy_shell(self):
+        fs = unittest.mock.MagicMock()
+        fs.path = Path(tempfile.gettempdir()) / 'x.img'
+        fs.read.side_effect = az.SafetyError('absent')
+        with unittest.mock.patch.object(az, 'LEGACY_SHELL', ''):
+            with self.assertRaises(az.SafetyError) as cm:
+                az.offline_debloat(fs, b'#!/bin/sh\n')
+        self.assertIn('missing migration helper', str(cm.exception))
+
+    def test_inject_refuses_empty_prepare(self):
+        fs = unittest.mock.MagicMock()
+        fs.read.side_effect = az.SafetyError('absent')
+        with unittest.mock.patch.object(az, 'PREPARE', b''):
+            with self.assertRaises(az.SafetyError) as cm:
+                az.inject(fs)
+        self.assertIn('missing migration helper', str(cm.exception))
+
+
 class OverlayOrderingTests(unittest.TestCase):
     OVERLAY = Path(__file__).resolve().parents[2]/'rootfs-overlay'
 

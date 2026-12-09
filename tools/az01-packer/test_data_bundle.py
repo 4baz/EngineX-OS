@@ -2587,5 +2587,21 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 self.assertEqual((sd_run / 'sd-highspeed.state').read_text().strip(), want_state)
                 self.assertTrue((sd_run / 'sd-highspeed.boot-done').is_file())
 
+class MissingMigrationHelperTest(unittest.TestCase):
+    def test_build_fails_closed_without_enginex_migration(self):
+        """A damaged checkout must stop the build, not ship empty migration text."""
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'tools/az01-packer'
+            work.mkdir(parents=True)
+            for name in ('build-data-bundle.py', 'az01_packer.py', 'legacy_names.py'):
+                shutil.copy(here / name, work / name)
+            r = subprocess.run([sys.executable, '-I', str(work / 'build-data-bundle.py'), '--help'],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('missing migration helper:', r.stderr)
+            self.assertIn('enginex-migration', r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

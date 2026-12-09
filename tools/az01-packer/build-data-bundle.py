@@ -23,7 +23,9 @@ import tarfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from az01_packer import MIGRATE, LEGACY_SHELL  # one migration snippet for the image and the bundle
+from az01_packer import MIGRATE, LEGACY_SHELL, MIGRATION_SOURCE  # one migration snippet for the image and the bundle
+if not (MIGRATE and LEGACY_SHELL):  # az01_packer degrades to '' on a damaged checkout; never build a bundle without the helper
+    raise SystemExit(f'missing migration helper: {MIGRATION_SOURCE}')
 
 # ENGINEX_CUSTOM is only set by tests: then dest is not the deck's /data, nothing to migrate.
 MIGRATE_IF_DEFAULT = 'if [ -z "${ENGINEX_CUSTOM:-}" ] || [ "$ENGINEX_CUSTOM" = /data/enginex ]; then\n' + MIGRATE + '\nfi'
