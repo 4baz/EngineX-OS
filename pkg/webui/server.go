@@ -180,8 +180,7 @@ type Server struct {
 	stemsMu       sync.Mutex // streaming-stems.json
 	stemsRoot     string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
 	stemsImportMu sync.Mutex // one streamed row at a time is named, recorded and swept
-	stemsMgr      stemsManagerState
-	serverState   // the WebDAV and NAS servers' connections
+	serverState              // the WebDAV and NAS servers' connections
 	// slotUnknown: at start-up nas.json could not be read, or named no server in the
 	// NAS slot, so nothing says which root the slot's saved rows, downloads and Stems
 	// belong to. They are kept as saved and the slot is not served, until a save names
@@ -495,9 +494,6 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/net/display", s.peerNetDisplayGet)
 	s.mux.HandleFunc("POST /api/drop", s.drop)
 	s.mux.HandleFunc("POST /api/relocate", s.relocate)
-	s.mux.HandleFunc("GET /api/stems/files", s.stemsFilesGet)
-	s.mux.HandleFunc("DELETE /api/stems/files", s.stemsFilesDelete)
-	s.mux.HandleFunc("POST /api/stems/recalculate", s.stemsRecalculatePost)
 	s.mux.HandleFunc("GET /api/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("POST /api/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("GET /v1/enginex/bluetooth", s.handleBluetooth)

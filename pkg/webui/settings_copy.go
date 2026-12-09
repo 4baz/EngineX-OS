@@ -21,11 +21,10 @@ var copyUIBools = []string{
 
 var copyUIEnums = map[string][]string{
 	"language": uiLanguages, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
-	"quality":          uiQualities,
-	"spotifySource":    uiSpotifySources,
-	"stemsTarget":      uiStemsTargets,
-	"stemsClickAction": uiStemsClickActions,
-	"streamSortRole":   uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
+	"quality":        uiQualities,
+	"spotifySource":  uiSpotifySources,
+	"stemsTarget":    uiStemsTargets,
+	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
@@ -73,9 +72,6 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	}
 	if string(all["fineTempoRange"]) == "0" {
 		delete(all, "fineTempoRange")
-	}
-	if string(all["stemsClickAction"]) == `""` {
-		delete(all, "stemsClickAction")
 	}
 	return all
 }

@@ -932,14 +932,3 @@ Queued	已排队	已排隊	En cola
 Waiting	等待中	等待中	Esperando
 Analyzing	分析中	分析中	Analizando
 Failed	失败	失敗	Fallido
-Stems Click Action	Stems 点击动作	Stems 點擊動作	Acción al tocar Stems
-Ask	询问	詢問	Preguntar
-Recalculate	重新分轨	重新分軌	Recalcular
-Manage Stems	管理 Stems	管理 Stems	Gestionar Stems
-Delete Stems	删除 Stems	刪除 Stems	Eliminar Stems
-Current engine:	当前引擎：	目前引擎：	Motor actual:
-Next engine:	重算引擎：	重算引擎：	Siguiente motor:
-Stock / Unknown	原厂 / 未知	原廠 / 未知	Original / Desconocido
-Track is currently playing on Deck %1. Pause the deck before recalculating or deleting stems.	曲目正在 Deck %1 播放。请先暂停碟轨再重新分轨或删除 Stems。	曲目正在 Deck %1 播放。請先暫停碟軌再重新分軌或刪除 Stems。	La pista se está reproduciendo en el Deck %1. Pausa el deck antes de recalcular o eliminar Stems.
-Track is currently playing. Pause playback before recalculating or deleting stems.	曲目正在播放。请先暂停播放再重新分轨或删除 Stems。	曲目正在播放。請先暫停播放再重新分軌或刪除 Stems。	La pista se está reproduciendo. Pausa la reproducción antes de recalcular o eliminar Stems.
-Recalculate overwrites the existing stems file using the current Stems Processing engine.	重新分轨将覆盖原有分轨文件，并使用当前设置的 Stems 分轨方式重新计算。	重新分軌將覆蓋原有分軌檔案，並使用目前設定的 Stems 分軌方式重新計算。	Recalcular sobrescribirá el archivo de stems existente usando el motor de Stems actual.
