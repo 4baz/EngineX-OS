@@ -1097,6 +1097,60 @@ while True:
             elapsed = time.monotonic() - t0
             self.assertLess(elapsed, 3.0, f'cleanup after BrokenPipeError took {elapsed:.2f}s (stalled child not terminated promptly)')
 
+    def test_child_ignoring_sigterm_is_killed_within_two_second_wait(self):
+        """The existing stalled-child test passes on the old order too (SIGPIPE ends that child once the pipes
+        close). A child that ignores SIGTERM and SIGPIPE only dies by the kill after terminate's wait, so the
+        cleanup time is bounded by that wait: 2 s now, 5 s before (plus the pipe-close steps)."""
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stubborn_bin = Path(tmp) / 'stems-processor'
+            script = fr'''#!{sys.executable}
+import signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+out, inp = sys.stdout.buffer, sys.stdin.buffer
+out.write(b"preparing=initialising\nsession=AAAABBBBCCCCDDDD\n\n")
+out.flush()
+while True:
+    line = inp.readline()
+    if not line or line in (b"\n", b"\r\n"):
+        break
+out.write(b"preparing=done\nnumReturnChannels=8\n\n")
+out.flush()
+chunk = b"returnFrames=1024\n\n" + (b"\x00" * (1024 * 8 * 4))
+try:
+    for _ in range(4):
+        out.write(chunk)
+        out.flush()
+except BaseException:
+    pass  # a closed pipe (EPIPE) must not end this child: only the kill may
+while True:
+    time.sleep(60)
+'''
+            _write_exec(stubborn_bin, script.encode('utf-8'))
+
+            class BrokenDst:
+                def __init__(self):
+                    self.writes = 0
+
+                def write(self, data):
+                    self.writes += 1
+                    if self.writes >= 3:
+                        raise BrokenPipeError('simulated disconnected deck')
+                    return len(data)
+
+                def flush(self):
+                    pass
+
+            req = b'version=1.6.0\nnumChannels=2\nsampleRate=44100\nmaxBlockSize=1024\nsession=1111\n\naction=done\n\n'
+            t0 = time.monotonic()
+            with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '0', 'ENGINEX_STEMS_PACKED_STEMS': '4'}):
+                with self.assertRaises(BrokenPipeError):
+                    worker.serve_engine_native(str(stubborn_bin), worker.Input(io.BytesIO(req)), BrokenDst())
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 4.0, f'cleanup took {elapsed:.2f}s: terminate must wait 2 s, then kill')
+
 
 if __name__ == '__main__':
     unittest.main()
