@@ -44,11 +44,13 @@ type pipeline struct {
 	want        int    // its payload size
 	inWant      int
 	inGot       int
+	inHdr       []byte // buffered action=block header in packed mode until block payload completes
+	initRaw     []byte // raw init header from Engine, replayed if aac2 resumes on LAN without aac2
 	upOut       []byte // bytes for the renderer from the current read
 	started     bool
 	greeted     bool // an official renderer forwarded a non-reply greeting before width
 	done        bool
-	blocks      int  // blocks sent upstream
+	blocks      int  // complete blocks sent to the current renderer
 	owed        int  // replies due before the renderer said how wide they are
 	replies     int  // renderer replies seen after started
 	final       bool // the renderer's own final reply came
@@ -59,6 +61,8 @@ type pipeline struct {
 	aac2        bool     // renderer may omit post-window PCM (pcm=0) once the hook verified "V"
 	aacVerified bool
 	hold        bool
+	resumed     bool       // true after switching from aac2 to a plain LAN retry: suppress duplicate greeting to Engine
+	resumeGen   uint64     // incremented on every LAN resume so uploader drops pre-resume buffered chunks
 	local       *separator // #197 round 4: the renderer stopped mid-way; the deck separates the rest of the session
 	room        *sync.Cond // the uploader's reader waits on it while maxInFlight seconds are with the renderer
 	closed      bool       // the session is over: nobody waits for room any more
@@ -69,8 +73,13 @@ type pipeline struct {
 // bound Engine waits, so the renderer is never more than this far ahead.
 var maxInFlight = 60.0
 
+// maxInFlightBytes caps kept float32 input bytes so 96/192 kHz tracks stay safely below
+// worker.py's 32 MiB ReadAhead limit (24 MiB float32 = 12 MiB packed int16) while preserving
+// the full 60 s window at 44.1/48 kHz (~20-22 MiB).
+const maxInFlightBytes = 24 << 20
+
 func newPipeline(out io.Writer) *pipeline {
-	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{})}
+	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{}), resumeGen: 1}
 	p.room = sync.NewCond(&p.mu)
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
@@ -92,10 +101,13 @@ func newPipeline(out io.Writer) *pipeline {
 			if p.local != nil {
 				p.separateLocally(p.in, n)
 			} else {
+				p.blocks++
 				for c := range p.input {
 					p.input[c] = append(p.input[c], p.in[c*n:(c+1)*n]...)
 				}
 				if p.packed {
+					p.upOut = append(p.upOut, p.inHdr...)
+					p.inHdr = p.inHdr[:0]
 					at, m := len(p.upOut), len(p.in)/2
 					p.upOut = slices.Grow(p.upOut, m)[:at+m]
 					packSamples(p.upOut[at:], p.in)
@@ -116,7 +128,7 @@ func newPipeline(out io.Writer) *pipeline {
 func (p *pipeline) decide(packed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !packed && p.packed && p.blocks > 0 {
+	if !packed && p.packed && (p.blocks > 0 || p.started) {
 		p.err = fmt.Errorf("stems pipeline: renderer cannot unpack blocks already sent; update enginex-stemsd")
 	}
 	p.packed = packed
@@ -248,10 +260,27 @@ func (p *pipeline) compactInput() {
 	}
 }
 
+func (p *pipeline) inFlightFull() bool {
+	n := p.inFlight()
+	if p.eng.SampleRate > 0 && float64(n) >= p.eng.SampleRate*maxInFlight {
+		return true
+	}
+	return len(p.input) > 0 && n*len(p.input)*4 >= maxInFlightBytes
+}
+
+// needsEngineFrameForAAC reports that aac2 released the hold with queued stem frames
+// ready for Engine while the hook has not yet answered "V" (or given up). Because
+// stems_encode.h only runs se_check() inside avcodec_send_frame() once Engine receives
+// stems, waitRoom must let Engine exchange blocks to drain queued stems even when
+// inFlight is already at maxInFlight.
+func (p *pipeline) needsEngineFrameForAAC() bool {
+	return !p.hold && p.aac != nil && p.aac2 && !p.aacVerified && !p.aac.gone.Load() && !p.aac.verified() && p.queued() > 0
+}
+
 // waitRoom holds the uploader's reader, and so Engine, while maxInFlight seconds are with the renderer.
 func (p *pipeline) waitRoom() {
 	p.mu.Lock()
-	for !p.closed && p.local == nil && !p.ended && p.eng.SampleRate > 0 && float64(p.inFlight()) >= p.eng.SampleRate*maxInFlight {
+	for !p.closed && p.local == nil && !p.ended && p.eng.SampleRate > 0 && p.inFlightFull() && !p.needsEngineFrameForAAC() {
 		p.room.Wait()
 	}
 	p.mu.Unlock()
@@ -427,11 +456,63 @@ func (p *pipeline) holdFor(l *aacLink) {
 func (p *pipeline) checkHold(final bool) {
 	if p.hold && p.aac.hold(p.planes, p.queued(), int(math.Round(p.eng.SampleRate)), final) {
 		p.hold = false
+		p.room.Broadcast()
 		if p.done && !p.ended {
 			p.flush()
 			p.end(false)
 		}
 	}
+}
+
+// prepareLANResume snapshots every unanswered Engine frame into a fresh packed-upload
+// stream (init + blocks from p.inHead onward + optional done) and resets the downstream
+// parser so proxyWithEncode can continue on the same LAN renderer without aac2 instead
+// of falling back to local on-deck separation. Safe to call repeatedly on 503 retries.
+func (p *pipeline) prepareLANResume() (replay []byte, gen uint64, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ch := p.eng.Channels
+	if p.local != nil || p.ended || p.err != nil || !p.packed || p.nplanes == 0 ||
+		p.maxBlock <= 0 || ch <= 0 || len(p.initRaw) == 0 || len(p.input) != ch {
+		return nil, 0, false
+	}
+	p.compactInput()
+	rem := p.inFlight()
+	replay = append(replay, p.initRaw...)
+	replayBlocks := 0
+	var blk []byte
+	for off := 0; off < rem; {
+		n := min(p.maxBlock, rem-off)
+		replay = append(replay, "action=block\nnumSamples="...)
+		replay = strconv.AppendInt(replay, int64(n), 10)
+		replay = append(replay, '\n', '\n')
+		need := n * ch * 4
+		if cap(blk) < need {
+			blk = make([]byte, need)
+		}
+		blk = blk[:need]
+		for c := 0; c < ch; c++ {
+			copy(blk[c*n*4:(c+1)*n*4], p.input[c][p.inHead+off*4:p.inHead+(off+n)*4])
+		}
+		at, m := len(replay), need/2
+		replay = slices.Grow(replay, m)[:at+m]
+		packSamples(replay[at:], blk)
+		off += n
+		replayBlocks++
+	}
+	if p.done {
+		replay = append(replay, "action=done\n\n"...)
+	}
+	p.down = stream{keep: true, data: p.down.data}
+	p.cur, p.want = p.cur[:0], 0
+	p.replies = 0
+	p.blocks = replayBlocks
+	p.final = false
+	p.aac, p.aac2, p.aacVerified, p.hold = nil, false, false, false
+	p.resumed = true
+	p.resumeGen++
+	p.room.Broadcast()
+	return replay, p.resumeGen, true
 }
 
 // end gives Engine its final reply once every frame it sent is back with it (#197 round 3), or with the renderer's
@@ -460,13 +541,19 @@ func (p *pipeline) aacArrived() {
 // the same bytes, or with packing each block's PCM as int16. The result is
 // valid until the next call.
 func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
+	up, _, err := p.fromEngineGen(b)
+	return up, err
+}
+
+func (p *pipeline) fromEngineGen(b []byte) ([]byte, uint64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.eng.FeedIn(b)
 	p.upOut = p.upOut[:0] // reused: the caller copies what it gets before its next call
 	e := p.up.feed(b, func(f map[string]string) (int64, error) {
-		p.upOut = append(p.upOut, p.up.raw...)
 		if p.maxBlock == 0 {
+			p.upOut = append(p.upOut, p.up.raw...)
+			p.initRaw = append(p.initRaw[:0], p.up.raw...)
 			n, err := strconv.Atoi(f["maxBlockSize"])
 			if err != nil || n <= 0 || p.eng.Channels <= 0 {
 				return 0, fmt.Errorf("stems pipeline: bad init %v", f)
@@ -487,16 +574,26 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 				return 0, err
 			}
 			p.started = true
-			p.blocks++
 			if p.input == nil {
 				p.input = make([][]byte, p.eng.Channels)
 			}
 			p.in, p.inGot, p.inWant = p.in[:0], 0, int(n)*p.eng.Channels*4
 			if p.inWant == 0 {
+				if p.local == nil {
+					p.blocks++
+					p.upOut = append(p.upOut, p.up.raw...)
+				}
 				p.finishBlock()
+			} else if p.packed {
+				p.inHdr = append(p.inHdr[:0], p.up.raw...)
+			} else if p.local == nil {
+				p.upOut = append(p.upOut, p.up.raw...)
 			}
 			return int64(p.inWant), nil
 		case "done":
+			if p.local == nil {
+				p.upOut = append(p.upOut, p.up.raw...)
+			}
 			p.done = true
 			if p.local != nil {
 				p.local.drain()
@@ -506,13 +603,17 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 				p.flush()
 				p.end(false)
 			}
+		default:
+			if p.local == nil {
+				p.upOut = append(p.upOut, p.up.raw...)
+			}
 		}
 		return 0, nil
 	})
 	if e == nil {
 		e = p.eng.Err()
 	}
-	return p.upOut, cmpErr(e, p.err)
+	return p.upOut, p.resumeGen, cmpErr(e, p.err)
 }
 
 // Write takes the renderer's stream. Headers other than replies (its
@@ -531,6 +632,12 @@ func (p *pipeline) Write(b []byte) (int, error) {
 				if err != nil || n <= 0 || n > 64 || n%4 != 0 || p.eng.Channels <= 0 || n != 4*p.eng.Channels {
 					return 0, fmt.Errorf("stems pipeline: bad numReturnChannels %q", c)
 				}
+				if p.resumed {
+					if n != p.nplanes {
+						return 0, fmt.Errorf("stems pipeline: resumed numReturnChannels %d != %d", n, p.nplanes)
+					}
+					return 0, nil
+				}
 				p.write(p.down.raw)
 				p.nplanes, p.planes = n, make([][]byte, n)
 				for ; p.owed > 0; p.owed-- {
@@ -538,9 +645,8 @@ func (p *pipeline) Write(b []byte) (int, error) {
 				}
 				return 0, nil
 			}
-			p.write(p.down.raw)
-			if f["preparing"] == "initialising" {
-				p.greeted = true
+			if !p.resumed {
+				p.write(p.down.raw)
 			}
 			return 0, nil
 		}
@@ -576,6 +682,7 @@ func (p *pipeline) Write(b []byte) (int, error) {
 					p.flush()
 				}
 				if !p.aac.verified() {
+					p.room.Broadcast()
 					link := p.aac
 					p.mu.Unlock()
 					ok := link.waitVerified(aacWindowWait)
@@ -660,6 +767,7 @@ type uploader struct {
 	p       *pipeline
 	mu      sync.Mutex
 	cond    *sync.Cond
+	gen     uint64 // active attempt generation; increments on LAN resume so prior attempt readers exit immediately
 	data    []byte // data[r:w] is waiting for the transport
 	r, w    int
 	limit   int
@@ -669,10 +777,40 @@ type uploader struct {
 	over    chan struct{} // closed once Engine's stream has ended
 }
 
+type uploadAttempt struct {
+	u   *uploader
+	gen uint64
+}
+
+func (a *uploadAttempt) Read(b []byte) (int, error) {
+	return a.u.readGen(a.gen, b)
+}
+
 func newUploader(in io.Reader, p *pipeline, limit int) *uploader {
-	u := &uploader{in: in, p: p, limit: limit, over: make(chan struct{})}
+	u := &uploader{in: in, p: p, limit: limit, gen: 1, over: make(chan struct{})}
 	u.cond = sync.NewCond(&u.mu)
 	return u
+}
+
+func (u *uploader) readerFor(gen uint64) io.Reader {
+	return &uploadAttempt{u: u, gen: gen}
+}
+
+// resume switches the upload stream to generation gen with replay as its initial
+// bytes (init header + packed unanswered frames + optional done). Any reader from
+// an older generation returns io.ErrClosedPipe immediately.
+func (u *uploader) resume(gen uint64, replay []byte) {
+	u.mu.Lock()
+	u.gen = gen
+	if cap(u.data) < len(replay) {
+		u.data = make([]byte, len(replay))
+	} else {
+		u.data = u.data[:len(replay)]
+	}
+	copy(u.data, replay)
+	u.r, u.w = 0, len(replay)
+	u.cond.Broadcast()
+	u.mu.Unlock()
 }
 
 func (u *uploader) pump(in io.Reader, p *pipeline) {
@@ -681,12 +819,12 @@ func (u *uploader) pump(in io.Reader, p *pipeline) {
 		p.waitRoom()
 		n, e := in.Read(buf)
 		if n > 0 {
-			up, err := p.fromEngine(buf[:n])
+			up, gen, err := p.fromEngineGen(buf[:n])
 			if err != nil {
 				u.finish(err, true)
 				return
 			}
-			if !u.push(up) {
+			if !u.push(up, gen) {
 				return
 			}
 		}
@@ -697,17 +835,25 @@ func (u *uploader) pump(in io.Reader, p *pipeline) {
 	}
 }
 
-// push queues b, waiting while the buffer is full. It reports false once the upload is stopped.
-func (u *uploader) push(b []byte) bool {
+// push queues b for generation gen, waiting while the buffer is full or resume() is
+// installing replay for gen. Stale chunks (gen < u.gen) are already covered by replay
+// and discarded. Reports false once the upload is stopped.
+func (u *uploader) push(b []byte, gen uint64) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for u.w-u.r >= u.limit && !u.stopped && !u.local {
+	if len(b) == 0 {
+		return !u.stopped
+	}
+	for gen > u.gen && !u.stopped && !u.local {
+		u.cond.Wait()
+	}
+	for u.w-u.r >= u.limit && gen == u.gen && !u.stopped && !u.local {
 		u.cond.Wait()
 	}
 	if u.stopped {
 		return false
 	}
-	if u.local {
+	if u.local || gen < u.gen {
 		return true
 	}
 	if u.w+len(b) > len(u.data) {
@@ -743,13 +889,17 @@ func (u *uploader) finish(err error, drop bool) {
 }
 
 func (u *uploader) Read(b []byte) (int, error) {
+	return u.readGen(1, b)
+}
+
+func (u *uploader) readGen(gen uint64, b []byte) (int, error) {
 	u.start.Do(func() { go u.pump(u.in, u.p) })
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for u.r == u.w && u.err == nil && !u.stopped && !u.local {
+	for u.gen == gen && u.r == u.w && u.err == nil && !u.stopped && !u.local {
 		u.cond.Wait()
 	}
-	if u.local {
+	if u.local || u.gen != gen {
 		return 0, io.ErrClosedPipe
 	}
 	if u.r < u.w {

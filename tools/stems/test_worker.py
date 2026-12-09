@@ -770,6 +770,18 @@ class SpeedupAndAAC2Tests(unittest.TestCase):
         self.assertIsNone(quiet.win_end)
         self.assertFalse(quiet.can_omit_pcm(16 * rate, 16 * rate))
 
+    def test_active_window_tracker_rejects_fs_over_8_lpf_null(self):
+        rate = 8000
+        tr = worker._ActiveWindowTracker(rate, 2)
+        n = np.arange(rate, dtype=np.float32)
+        # Exact fs/8 sine: unfiltered power = 0.08 >> 3e-5, but 8-tap moving-average power == 0!
+        bright = (0.4 * np.sin(2.0 * np.pi * n / 8.0)).astype(np.float32)
+        chunk = np.broadcast_to(bright, (4, 2, rate)).copy()
+        tr.feed(chunk)
+        tr.feed(chunk)
+        self.assertIsNone(tr.win_end)
+        self.assertIsNone(tr.pcm_stop)
+
     def test_aac2_serve_omits_post_window_pcm_and_falls_back_on_encoder_error(self):
         import struct
 

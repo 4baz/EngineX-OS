@@ -206,16 +206,43 @@ func windowMessages(planes [][]byte, from, to int) [][]byte {
 	return out
 }
 
-// active reports whether at least two planes carry sound over [from, to) (mean power above -47 dBFS).
+// active reports whether at least two planes carry sound over [from, to) after the same
+// 8-tap moving-average low-pass filter that tools/ui-mod/stems_encode.h se_check() applies
+// over [from, to - aacLookahead) (mean power above -47 dBFS, +3 dB above se_check's -50 dBFS).
 func active(planes [][]byte, from, to int) bool {
-	busy := 0
-	for c := range planes {
-		var s float64
-		for t := from; t < to; t++ {
-			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(planes[c][t*4:])))
-			s += v * v
+	end := to - aacLookahead
+	if end-from <= 8 {
+		end = to
+	}
+	if end-from <= 8 {
+		busy := 0
+		for c := range planes {
+			var s float64
+			for t := from; t < end; t++ {
+				v := float64(math.Float32frombits(binary.LittleEndian.Uint32(planes[c][t*4:])))
+				s += v * v
+			}
+			if s > 2e-5*float64(end-from) {
+				busy++
+			}
 		}
-		if s > 2e-5*float64(to-from) {
+		return busy >= 2
+	}
+	busy := 0
+	thresh := 2e-5 * float64(end-from-8)
+	for c := range planes {
+		pl := planes[c]
+		var acc, s float64
+		for t := from; t < end; t++ {
+			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(pl[t*4:])))
+			acc += v
+			if t-from >= 8 {
+				old := float64(math.Float32frombits(binary.LittleEndian.Uint32(pl[(t-8)*4:])))
+				acc -= old
+				s += acc * acc / 64
+			}
+		}
+		if s > thresh {
 			busy++
 		}
 	}

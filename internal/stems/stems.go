@@ -146,7 +146,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	}()
 	up := newUploader(tap{in, sess.FeedIn}, pipe, uploadBuffer)
 	defer up.stop()
-	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up))
+	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up.readerFor(1)))
 	if e != nil {
 		return e
 	}
@@ -311,10 +311,148 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 			}
 		default:
 		}
+		// When aac2 hook verification fails (e.g. "F..." verdict or verification timeout)
+		// on a healthy LAN renderer, resume on the same LAN renderer with plain packed PCM
+		// (no aac2) instead of degrading to on-deck local separation. If the LAN retry itself
+		// fails, fall through to local fallback (#197 round 4).
+		if wantEncode == EncodeAAC2 && errors.Is(e, errAACNotVerified) && callerCtx.Err() == nil {
+			cancel()
+			resp.Body.Close()
+			aacResult := ""
+			if link != nil {
+				link.giveUp()
+				aacResult = link.result()
+			}
+			resumeErr := resumeLANWithoutAAC2(callerCtx, endpoint, secret, pipe, up, &conn, &stalled, stall, grace)
+			if resumeErr == nil {
+				fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; resumed on LAN without aac2\n", sess, time.Since(start).Seconds(), aacResult)
+				return nil
+			}
+			e = resumeErr
+		}
 		return fallback(e)
 	}
 	fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s\n", sess, time.Since(start).Seconds(), link.result())
 	return nil
+}
+
+var (
+	lanResumeBusyWait = 3 * time.Second
+	lanResumeBusyPoll = 100 * time.Millisecond
+)
+
+// resumeLANWithoutAAC2 reconnects to the same LAN renderer in plain packed-PCM mode
+// (Framing=2, no X-Stems-Encode) starting at pipe.returned, briefly retrying 503 while
+// a single-slot enginex-stemsd finishes tearing down the cancelled aac2 worker.
+func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration) error {
+	deadline := time.Now().Add(lanResumeBusyWait)
+	for {
+		replay, gen, ok := pipe.prepareLANResume()
+		if !ok {
+			return errAACNotVerified
+		}
+		up.resume(gen, replay)
+
+		rctx, rcancel := context.WithCancel(callerCtx)
+		req, e := http.NewRequestWithContext(rctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up.readerFor(gen)))
+		if e != nil {
+			rcancel()
+			return e
+		}
+		req.Header.Set("Authorization", "Bearer "+secret)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("X-Stems-Protocol", Protocol)
+		req.Header.Set(FramingHeader, "2")
+		req.Close = true
+		tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dialStems(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			ic := &idleConn{Conn: c}
+			conn.Store(ic)
+			return ic, nil
+		}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: startupTimeout, DisableCompression: true}
+		var startupFired atomic.Bool
+		startup := time.AfterFunc(startupTimeout, func() {
+			startupFired.Store(true)
+			rcancel()
+		})
+		resp, e := tr.RoundTrip(req)
+		startup.Stop()
+		if e != nil {
+			rcancel()
+			tr.CloseIdleConnections()
+			if callerCtx.Err() == nil && startupFired.Load() {
+				return fmt.Errorf("%w: %v", ErrUnavailable, e)
+			}
+			return fmt.Errorf("LAN resume connection: %w", e)
+		}
+		if resp.StatusCode == http.StatusServiceUnavailable && time.Now().Before(deadline) && callerCtx.Err() == nil {
+			resp.Body.Close()
+			rcancel()
+			tr.CloseIdleConnections()
+			select {
+			case <-time.After(lanResumeBusyPoll):
+				continue
+			case <-callerCtx.Done():
+				return callerCtx.Err()
+			}
+		}
+		if resp.StatusCode != http.StatusOK {
+			code := resp.StatusCode
+			resp.Body.Close()
+			rcancel()
+			tr.CloseIdleConnections()
+			return fmt.Errorf("LAN resume status %d", code)
+		}
+		if resp.Header.Get("X-Stems-Protocol") != Protocol || resp.Header.Get(FramingHeader) != "2" {
+			resp.Body.Close()
+			rcancel()
+			tr.CloseIdleConnections()
+			return errors.New("LAN resume protocol/framing mismatch")
+		}
+
+		stalled.Store(false)
+		if Fallback != nil {
+			go watchStall(rctx, pipe, stall, stalled, rcancel)
+		}
+		late := make(chan struct{})
+		go func() {
+			select {
+			case <-pipe.endedCh:
+			case <-rctx.Done():
+				return
+			}
+			t := time.NewTimer(grace)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				close(late)
+				rcancel()
+			case <-rctx.Done():
+			}
+		}()
+
+		e = readFramesWith(resp.Body, pipe, nil, nil)
+		resp.Body.Close()
+		rcancel()
+		tr.CloseIdleConnections()
+		if e == nil {
+			e = pipe.Complete()
+		}
+		if e != nil {
+			select {
+			case <-late:
+				if errors.Is(e, context.Canceled) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
+					return nil
+				}
+			default:
+			}
+			return e
+		}
+		return nil
+	}
 }
 
 // Fallback, when set, lets Proxy finish a render with the deck's own separator after the renderer failed or stalled
@@ -395,9 +533,11 @@ func readFramesWith(body io.Reader, out io.Writer, sess *Session, aac func([]byt
 		}
 		switch head[0] {
 		case 'D':
-			sess.FeedOut(buf)
-			if e := sess.Err(); e != nil {
-				return e
+			if sess != nil {
+				sess.FeedOut(buf)
+				if e := sess.Err(); e != nil {
+					return e
+				}
 			}
 			if w, e := out.Write(buf); e != nil || w != len(buf) {
 				return cmp.Or(e, io.ErrShortWrite)
@@ -411,7 +551,10 @@ func readFramesWith(body io.Reader, out io.Writer, sess *Session, aac func([]byt
 			if string(buf) != "ok" {
 				return fmt.Errorf("remote renderer %s", buf)
 			}
-			return sess.Complete()
+			if sess != nil {
+				return sess.Complete()
+			}
+			return nil
 		default:
 			return errors.New("renderer sent an unknown frame")
 		}

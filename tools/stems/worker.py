@@ -724,6 +724,7 @@ class _ActiveWindowTracker:
         self.nplanes = 4 * channels
         self.max_frames = AAC_WINDOW_MAX * self.rate
         self.buckets = np.zeros((AAC_WINDOW_MAX, self.nplanes), dtype=np.float64)
+        self.lpf_tail = np.zeros((self.nplanes, 8), dtype=np.float64)
         self.frames = 0
         self.checked_sec = 0
         self.win_end = None
@@ -732,14 +733,20 @@ class _ActiveWindowTracker:
     def feed(self, chunk):
         if self.win_end is not None or self.frames >= self.max_frames or chunk.shape[-1] == 0:
             return
-        flat = chunk.reshape(self.nplanes, -1)
-        pos, total = 0, flat.shape[1]
+        flat = chunk.reshape(self.nplanes, -1).astype(np.float64, copy=False)
+        # Apply the same 8-tap moving-average low-pass filter as stems_encode.h se_check()
+        # so bright fs/8 intros whose low-pass power is zero are not selected.
+        ext = np.concatenate((self.lpf_tail, flat), axis=1)
+        cs = np.cumsum(ext, axis=1)
+        lpf = (cs[:, 8:] - cs[:, :-8]) / 8.0
+        self.lpf_tail = ext[:, -8:].copy()
+        pos, total = 0, lpf.shape[1]
         while pos < total and self.frames < self.max_frames:
             sec = self.frames // self.rate
             rem = self.rate - (self.frames % self.rate)
             take = min(total - pos, rem, self.max_frames - self.frames)
-            seg = flat[:, pos:pos + take]
-            self.buckets[sec] += np.sum(seg.astype(np.float64) ** 2, axis=1)
+            seg = lpf[:, pos:pos + take]
+            self.buckets[sec] += np.sum(seg * seg, axis=1)
             pos += take
             self.frames += take
             while self.checked_sec + AAC_WINDOW_LEN <= self.frames // self.rate:
@@ -1440,9 +1447,10 @@ def serve(src, dst, backend='hpss'):
     sent_frames = 0
     pcm_omitted = False
     pcm_omitted_at = None
+    win_flushed = False
 
     def reply(frames):
-        nonlocal queued, sent_frames, pcm_omitted, pcm_omitted_at
+        nonlocal queued, sent_frames, pcm_omitted, pcm_omitted_at, win_flushed
         chunk = queued[:, :, :frames]
         queued = queued[:, :, frames:]
         n = chunk.shape[-1]
@@ -1456,14 +1464,18 @@ def serve(src, dst, backend='hpss'):
                 dst.flush()
                 clock['send'] += time.monotonic() - t
             return
-        if win_tracker is not None and not pcm_omitted and win_tracker.pcm_stop is not None and sent_frames >= win_tracker.pcm_stop:
-            if encoder_thread:
-                jobs.join()  # flush check-window AAC packets before switching to pcm=0
-            with lock:
-                last_end = encoder_last_end[0]
-            if encoder is not None and win_tracker.can_omit_pcm(sent_frames, last_end):
-                pcm_omitted = True
-                pcm_omitted_at = sent_frames / sample_rate
+        if win_tracker is not None and not pcm_omitted and win_tracker.win_end is not None:
+            if encoder_thread and not win_flushed and sent_frames >= win_tracker.win_end:
+                jobs.join()  # flush check-window AAC packets 1s before pcm_stop so the deck verifies early
+                win_flushed = True
+            if win_tracker.pcm_stop is not None and sent_frames >= win_tracker.pcm_stop:
+                if encoder_thread:
+                    jobs.join()  # ensure packets through win_end are flushed before switching to pcm=0
+                with lock:
+                    last_end = encoder_last_end[0]
+                if encoder is not None and win_tracker.can_omit_pcm(sent_frames, last_end):
+                    pcm_omitted = True
+                    pcm_omitted_at = sent_frames / sample_rate
         if pcm_omitted:
             if encoder_thread:
                 jobs.put(('nopcm', chunk))
