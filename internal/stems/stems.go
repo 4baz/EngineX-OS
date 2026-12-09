@@ -204,7 +204,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	if link != nil && sess.Packed && (gotEncode == EncodeAAC || (wantEncode == EncodeAAC2 && gotEncode == EncodeAAC2)) {
 		if gotEncode == EncodeAAC2 {
 			sess.AllowNoPCM = true
-			pipe.aac2 = true
+			pipe.setAAC2()
 		}
 		pipe.holdFor(link)
 		defer link.close()

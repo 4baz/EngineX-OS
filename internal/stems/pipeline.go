@@ -453,6 +453,13 @@ func (p *pipeline) flush() {
 	}
 }
 
+// setAAC2 marks the session aac2 under the lock the pump reads it with (needsEngineFrameForAAC).
+func (p *pipeline) setAAC2() {
+	p.mu.Lock()
+	p.aac2 = true
+	p.mu.Unlock()
+}
+
 // holdFor starts holding Engine's stems for an Engine-encoder session (#197), before any reply is read.
 func (p *pipeline) holdFor(l *aacLink) {
 	p.mu.Lock()
