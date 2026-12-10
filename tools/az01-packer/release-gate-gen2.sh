@@ -205,7 +205,24 @@ phase() {
     cp "$REPO/tools/az01-packer/gate-record.sh" "$R/run/gate/record"
     printf '#!/bin/sh\necho "SHIM $0 $*" >> /tmp/gate-shim.log\n' > "$R/run/gate/planck"
     printf '#!/bin/sh\necho "SHIM az01-update $*" >> /tmp/gate-shim.log\ncase " $* " in *" --erase-data "*) echo "SHIM refused $0 $*" >> /tmp/gate-shim.log; exit 1 ;; esac\nexit 0\n' > "$R/run/gate/az01-update"
+    # The stock Engine may fork TestAppLauncher and the chroot's pkill must see those children through the
+    # sandbox /proc.  Keep a narrow deck-side shim ahead of the stock pkill so cleanup cannot affect the host.
+    cat > "$R/run/gate/pkill" <<'SH'
+#!/bin/sh
+[ "$2" = -f ] || exec /usr/bin/pkill "$@"
+rc=1
+for c in /proc/[0-9]*/cmdline; do
+    pid=${c#/proc/}; pid=${pid%/cmdline}
+    cmd=$(tr '\0' ' ' < "$c" 2>/dev/null) || continue
+    [ "$pid" = "$$" ] || ! printf '%s\n' "${cmd% }" | grep -Eq -- "$3" || { kill "$1" "$pid" && rc=0; }
+done
+exit "$rc"
+SH
     chmod 755 "$R/run/gate/"*
+    if [ "$AZ04" = 0 ]; then
+        cp "$W/bin/gen2-identity.so" "$R/run/gate/gen2-identity.so"
+        chmod 755 "$R/run/gate/gen2-identity.so"
+    fi
     local p
     for p in /usr/sbin/kexec /usr/bin/systemctl /bin/systemctl /usr/bin/systemd-run /sbin/reboot /usr/Engine/Scripts/encrypt-fs.sh; do
         p=$(chroot "$R" /bin/readlink -f "$p") && [ -e "$R$p" ] && ! mountpoint -q "$R$p" && mount --bind "$R/run/gate/record" "$R$p" || :
@@ -300,12 +317,14 @@ phase() {
     local -a engine_env
     unit_env_array engine_env "$R$UD/engine.service.d/99-enginex.conf"
     engine_env=("${engine_env[@]}" QT_QPA_PLATFORM=offscreen MALLOC_ARENA_MAX=1 LD_LIBRARY_PATH=/usr/qt/lib)
+    local engine_preload="$B/lib/libengine-ui-hook.so"
+    [ "$AZ04" = 0 ] && engine_preload="/run/gate/gen2-identity.so:$engine_preload"
     local want=0
     if [ "$name" = new ]; then
         # The 5.3.0.1 deck kept the stock UI (2026-11-05): Engine 5.x once ran without the pack, and its forced QML
         # disk cache in /data outlived every later boot with it. Seed that cache with one stock run (safe-mode).
         : > "$ui/safe-mode"
-        in_root "${engine_env[@]}" LD_PRELOAD="$B/lib/libengine-ui-hook.so" /usr/Engine/Engine -d0 > "$W/new-stock-engine.log" 2>&1 &
+        in_root "${engine_env[@]}" LD_PRELOAD="$engine_preload" /usr/Engine/Engine -d0 > "$W/new-stock-engine.log" 2>&1 &
         local stock=$! qmlc
         qmlc=$(printf '%s' :/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/StreamingServices.qml | sha1sum | cut -c1-40).qmlc
         if [ "$AZ04" = 1 ] && ! wait_for 60 bash -c "find '$W/datamnt' -name '$qmlc' | grep -q ."; then
@@ -319,11 +338,14 @@ phase() {
         # /usr/Engine/Engine.  Kill the exact process we started before the real Engine boot, otherwise
         # the second launch sees the stock display lock and exits with "another process running".
         kill -TERM "$stock" 2>/dev/null || :
-        in_root pkill -TERM -f '^/usr/Engine/Engine( |$)' || :
-        (sleep 60; in_root pkill -KILL -f '^/usr/Engine/Engine( |$)') & local reaper=$!
+        in_root /run/gate/pkill -TERM -f '(/usr/Engine/Engine|TestAppLauncher)' || :
+        (sleep 60; in_root /run/gate/pkill -KILL -f '(/usr/Engine/Engine|TestAppLauncher)') & local reaper=$!
         wait "$stock" 2>/dev/null || :
         kill "$reaper" 2>/dev/null || :
         note "new: stale QML cache seeded: $(find "$W/datamnt" -name '*.qmlc' | wc -l) .qmlc files"
+        # Engine's test launcher can leave a display guard under /tmp or /run after the parent exits.
+        # Both trees are sandbox tmpfs mounts, so clear only lock-named files before the next boot.
+        find "$R/tmp" "$R/run" -type f \( -name '*lock*' -o -name '*Lock*' \) -delete 2>/dev/null || :
         rm -f "$ui/safe-mode" "$ui/boot-count" "$ui/boot-token" "$R/tmp/engine_runguard.lock"
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
@@ -354,7 +376,7 @@ phase() {
     read -ra svc_cmd <<< "$(python3 -I "$TOOL" unit-exec "$engine_dropin" --key ExecStart | tail -1 | sed 's/^[-@+!:]*//')"
     # ExecStart= is "<guard> service /usr/Engine/Scripts/runengine"; the sandbox runs the engine script itself,
     # as the Gen-1 gate does: runengine's setup-prerequisites.sh tunes the host.
-    in_root "${engine_env[@]}" "${svc_cmd[0]}" service /usr/Engine/Scripts/engine "$PRODUCT" > "$W/$name-engine.log" 2>&1 & pid[engine]=$!
+    in_root "${engine_env[@]}" LD_PRELOAD="$engine_preload" "${svc_cmd[0]}" service /usr/Engine/Scripts/engine "$PRODUCT" > "$W/$name-engine.log" 2>&1 & pid[engine]=$!
     check "$name: stream-sync listens on :8080" wait_for 120 curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui
     local log=$W/$name-engine.log
     check "$name: UI hook loaded the $LANG_PACK pack" wait_for "$ENGINE_START" grep -aq "packs/$LANG_PACK: [0-9]* files" "$log"
@@ -708,6 +730,11 @@ truncate -s 2G "$W/data.img"; mkfs.ext4 -F -q -L az01-data "$W/data.img"
 
 # Host-side helpers: a stems-probe for the deck's CPU, the Rekordbox fixture, and the internal Engine library.
 [ -r /etc/profile.d/buildtools.sh ] && . /etc/profile.d/buildtools.sh
+if [ "$AZ04" = 0 ]; then
+    command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "missing arm-linux-gnueabihf-gcc for the Gen-2 identity fixture" >&2; exit 2; }
+    arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC \
+        -o "$W/bin/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+fi
 (cd "$REPO" && GOOS=linux GOARCH=$GOARCH_PROBE GOARM=7 CGO_ENABLED=0 go build -trimpath -o "$W/bin/stems-probe" ./cmd/stems-probe)
 (cd "$REPO" && ENGINEX_GATE_EXPORT=$W/usb go test -count=1 -run '^TestGateExport$' ./internal/testfixture >/dev/null)
 (cd "$REPO" && ENGINEX_GATE_LIBRARY=$W/drive go test -count=1 -run '^TestGateLibrary$' ./internal/testlibrary >/dev/null)
