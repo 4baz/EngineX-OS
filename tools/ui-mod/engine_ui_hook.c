@@ -6584,7 +6584,7 @@ bad:
 #define OA_BGX_SOCKET "/run/enginex/analyzer.sock"
 #endif
 #define OA_BGX_MAX_BODY (16 << 20)
-#define OA_BGX_TIMEOUT_MS 20000
+#define OA_BGX_TIMEOUT_MS 120000
 #ifndef SC_UI_SETTINGS
 #define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
 #endif
@@ -6667,7 +6667,7 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     }
     if (!oa_json_quote(qpath, sizeof qpath, path) || !oa_json_quote(qlib, sizeof qlib, library)) return 0;
     int n = snprintf(body, sizeof body,
-                     "{\"library\":%s,\"track_id\":0,\"path\":%s,\"sample_rate\":0,\"format\":\"\",\"source\":\"engine-load\",\"timeout_ms\":19000}",
+                     "{\"library\":%s,\"track_id\":0,\"path\":%s,\"sample_rate\":0,\"format\":\"\",\"source\":\"engine-load\",\"timeout_ms\":0}",
                      qlib, qpath);
     if (n <= 0 || (size_t)n >= sizeof body) return 0;
     size_t request_len = (size_t)n;
