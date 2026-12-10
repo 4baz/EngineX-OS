@@ -28,7 +28,7 @@ func TestProxyWorkerThatNeverSpeaksFallsBackAtStartupTimeout(t *testing.T) {
 	prev := startupTimeout
 	startupTimeout = 400 * time.Millisecond
 	t.Cleanup(func() { startupTimeout = prev })
-	fallbackRun(t, []string{"/bin/sh", "-c", "exec sleep 30"}, 8, 0)
+	fallbackRun(t, []string{"/bin/sh", "-c", "exec cat >/dev/null"}, 8, 0)
 }
 
 // TestProxyWorkerThatNeverSpeaksErrsUnavailableWithoutFallback (P2): with no deck fallback the same worker ends
@@ -37,7 +37,7 @@ func TestProxyWorkerThatNeverSpeaksErrsUnavailableWithoutFallback(t *testing.T) 
 	prev := startupTimeout
 	startupTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { startupTimeout = prev })
-	s := httptest.NewServer(&Backend{Secret: secret, Worker: []string{"/bin/sh", "-c", "exec sleep 30"}, Slot: make(chan struct{}, 1)})
+	s := httptest.NewServer(&Backend{Secret: secret, Worker: []string{"/bin/sh", "-c", "exec cat >/dev/null"}, Slot: make(chan struct{}, 1)})
 	defer s.Close()
 	engine, _ := fallbackEngine(2)
 	in, send := io.Pipe()
