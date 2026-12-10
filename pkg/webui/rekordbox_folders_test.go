@@ -35,7 +35,17 @@ func (e *rbxEnv) playlistTitles(t *testing.T) []string {
 
 func (e *rbxEnv) navigate(t *testing.T, index int, title string) (int, string) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]any{"index": index, "title": title})
+	return e.navigateOn(t, index, title, 0)
+}
+
+// navigateOn is navigate for a client that names the page its row came from (0 does not).
+func (e *rbxEnv) navigateOn(t *testing.T, index int, title string, page uint64) (int, string) {
+	t.Helper()
+	req := map[string]any{"index": index, "title": title}
+	if page != 0 {
+		req["page"] = page
+	}
+	body, _ := json.Marshal(req)
 	resp, err := http.Post(e.base+"/v1/enginex/rekordbox/nav", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -387,5 +397,58 @@ func TestRekordboxNavigationStateIsRaceFree(t *testing.T) {
 	loc, _ := e.s.tidal.rbxPlace()
 	if !(loc.key == "" && len(loc.path) == 0) && !(len(loc.path) == 1 && loc.path[0] == 1) {
 		t.Fatalf("a place nobody asked for: %+v", loc)
+	}
+}
+
+// #434 review (E1): a Back that was issued from a nested page but answered after the DJ's first
+// Back already moved the browse and the parent page was read again carries the same index and
+// title as the parent's own Back. It must be refused, not take the browse up a second level.
+func TestRekordboxDelayedBackOfAnOlderPageIsRefused(t *testing.T) {
+	e, _ := newTreeEnv(t)
+	e.open(t, "▸ Clubs")
+	e.open(t, "▸ 2026") // inside 2026: "← Back|Opening|▸ Summer"
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Opening|▸ Summer" {
+		t.Fatalf("not inside 2026: %v", got)
+	}
+	var nav struct{ Page uint64 }
+	// The client names the page it was shown: the answer to its last move.
+	status, out := e.navigateOn(t, 0, "← Back", 0)
+	if status != 200 {
+		t.Fatalf("back: %d %s", status, out)
+	}
+	json.Unmarshal([]byte(out), &nav)
+	if nav.Page == 0 {
+		t.Fatalf("the answer names no page: %s", out)
+	}
+	stale := nav.Page - 1 // the page the first Back was issued from
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Warm up|▸ 2026" {
+		t.Fatalf("not inside Clubs: %v", got)
+	}
+	if status, _ := e.navigateOn(t, 0, "← Back", stale); status != 409 {
+		t.Fatalf("a Back of an older page: %d", status)
+	}
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Warm up|▸ 2026" {
+		t.Fatalf("the late Back moved the browse: %v", got)
+	}
+	// The page the client was shown is answered, and so is a client that names none.
+	if status, _ := e.navigateOn(t, 0, "← Back", nav.Page); status != 200 {
+		t.Fatalf("a Back of the shown page: %d", status)
+	}
+	if got := e.playlistTitles(t); got[0] != "Tracks" {
+		t.Fatalf("not at the top: %v", got)
+	}
+}
+
+// A page number from before the source was opened again does not lock the new page out.
+func TestRekordboxPageNumberFromBeforeAResetIsNotHeldAgainstANewPage(t *testing.T) {
+	e, _ := newTreeEnv(t)
+	e.playlistTitles(t)
+	_, out := e.navigateOn(t, 1, "▸ Clubs", 0)
+	var nav struct{ Page uint64 }
+	json.Unmarshal([]byte(out), &nav)
+	e.s.tidal.resetRbxNavigation()
+	e.playlistTitles(t)
+	if status, out := e.navigateOn(t, 1, "▸ Clubs", nav.Page); status != 200 {
+		t.Fatalf("an old page number after a reset: %d %s", status, out)
 	}
 }

@@ -69,6 +69,8 @@ type rbxNavState struct {
 	loc  rbxLocation
 	rows []rbxNavRow
 	gen  uint64
+	// rowsGen is the gen the rows were read at, resetGen the gen the last reset gave.
+	rowsGen, resetGen uint64
 }
 
 // rbxPlace is where the browse is, and the count of moves to hand to setRbxPage with the page
@@ -84,6 +86,7 @@ func (g *tidalGateway) resetRbxNavigation() {
 	g.rbxNav.mu.Lock()
 	g.rbxNav.loc, g.rbxNav.rows = rbxLocation{}, nil
 	g.rbxNav.gen++
+	g.rbxNav.resetGen = g.rbxNav.gen
 	g.rbxNav.mu.Unlock()
 }
 
@@ -95,7 +98,7 @@ func (g *tidalGateway) setRbxPage(loc rbxLocation, rows []rbxNavRow, gen uint64)
 	if g.rbxNav.gen != gen {
 		return false
 	}
-	g.rbxNav.loc, g.rbxNav.rows = loc, rows
+	g.rbxNav.loc, g.rbxNav.rows, g.rbxNav.rowsGen = loc, rows, gen
 	return true
 }
 
@@ -117,6 +120,11 @@ func rbxNavUpList(key string, target uint32) string {
 type rbxNavigateRequest struct {
 	Index int    `json:"index"`
 	Title string `json:"title"`
+	// Page names the page the row was shown on: the number the answer to the client's last move
+	// gave. A row of an older page is refused (a Back that was answered late would otherwise
+	// match the Back of the page now shown). 0, or a number from before the source was opened
+	// again, names none.
+	Page uint64 `json:"page"`
 }
 
 // rbxNavigate moves the browse to where the row the DJ opened leads.
@@ -132,6 +140,10 @@ func (g *tidalGateway) rbxNavigate(w http.ResponseWriter, r *http.Request) {
 	}
 	g.rbxNav.mu.Lock()
 	defer g.rbxNav.mu.Unlock()
+	if req.Page != 0 && req.Page >= g.rbxNav.resetGen && req.Page != g.rbxNav.rowsGen {
+		fail(w, http.StatusConflict, errors.New("rekordbox page is out of date"))
+		return
+	}
 	found := -1
 	for i, row := range g.rbxNav.rows {
 		if row.index == req.Index && row.title == req.Title {
@@ -156,5 +168,5 @@ func (g *tidalGateway) rbxNavigate(w http.ResponseWriter, r *http.Request) {
 	}
 	g.rbxNav.loc = g.rbxNav.rows[found].target
 	g.rbxNav.gen++ // a page that is being read for the place left is out of date
-	respond(w, map[string]any{"ok": true})
+	respond(w, map[string]any{"ok": true, "page": g.rbxNav.gen})
 }
