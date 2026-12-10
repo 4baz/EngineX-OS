@@ -496,11 +496,12 @@ func TestAnalysisEngineSettingsConfCarriesAnalysisEngine(t *testing.T) {
 
 type analyzerSocketHarness struct {
 	*analyzerHarness
+	ui     *Server
 	sock   string
 	client *http.Client
 }
 
-func newAnalyzerSocketHarness(t *testing.T) *analyzerSocketHarness {
+func newAnalyzerSocketHarness(t *testing.T, extraRoots ...string) *analyzerSocketHarness {
 	t.Helper()
 	mdb, root, db := testlibrary.Create(t)
 	lib, err := analyzer.OpenLibrary(mdb)
@@ -516,7 +517,7 @@ func newAnalyzerSocketHarness(t *testing.T) *analyzerSocketHarness {
 	}
 	t.Cleanup(func() { os.RemoveAll(sockDir) })
 	sock := filepath.Join(sockDir, "analyzer.sock")
-	s := New(Config{AccessToken: "test", UIDir: t.TempDir(), StateDir: t.TempDir(), AnalyzerSock: sock, AnalyzerRoots: []string{root}}, j)
+	s := New(Config{AccessToken: "test", UIDir: t.TempDir(), StateDir: t.TempDir(), AnalyzerSock: sock, AnalyzerRoots: append([]string{root}, extraRoots...)}, j)
 	t.Cleanup(func() { s.Close() })
 	j.aiBeatgrid = func() bool { return true } // Engine is the default; the socket tests need BeatGridX selected (set after New, which installs the UI setting)
 	client := &http.Client{Transport: &http.Transport{
@@ -525,7 +526,7 @@ func newAnalyzerSocketHarness(t *testing.T) *analyzerSocketHarness {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		},
 	}, Timeout: 40 * time.Second}
-	return &analyzerSocketHarness{analyzerHarness: &analyzerHarness{t: t, jobs: j, lib: lib, db: db, root: root}, sock: sock, client: client}
+	return &analyzerSocketHarness{analyzerHarness: &analyzerHarness{t: t, jobs: j, lib: lib, db: db, root: root}, ui: s, sock: sock, client: client}
 }
 
 func (h *analyzerSocketHarness) post(req map[string]any) (int, []byte) {
@@ -603,21 +604,35 @@ func TestAnalysisEngineSocketServesNativeBlobsAndRefusesAnalyzedRows(t *testing.
 		t.Fatalf("by path: %d %s", code, body)
 	}
 
-	// 409: analyzed, rekordbox, locked or third-party rows stay as they are.
-	for name, q := range map[string]string{
-		"analyzed":  `UPDATE Track SET isAnalyzed=1 WHERE id=%d`,
-		"rekordbox": `UPDATE Track SET isAnalyzed=0,pdbImportKey=9 WHERE id=%d`,
-		"locked":    `UPDATE Track SET isAnalyzed=0,pdbImportKey=NULL,isBeatGridLocked=1 WHERE id=%d`,
+	// 409: analyzed, rekordbox, locked or third-party rows stay as they are. The cases run in this
+	// order, each one starting from a clean row, and the row is reset afterwards: a map here made
+	// the last case random, and a rekordbox row left behind turned the later 1 ms deadline into a 409.
+	for _, c := range []struct{ name, setup, undo string }{
+		{"analyzed", `UPDATE Track SET isAnalyzed=1 WHERE id=%d`, ``},
+		{"rekordbox", `UPDATE Track SET isAnalyzed=0,pdbImportKey=9 WHERE id=%d`, ``},
+		{"locked", `UPDATE Track SET isAnalyzed=0,pdbImportKey=NULL,isBeatGridLocked=1 WHERE id=%d`, ``},
+		{"third-party", `INSERT INTO PerformanceData(trackId,thirdPartySourceId) VALUES(%d,1) ON CONFLICT(trackId) DO UPDATE SET thirdPartySourceId=1`, `UPDATE PerformanceData SET thirdPartySourceId=NULL WHERE trackId=%d`},
 	} {
-		if _, err := h.db.Exec(fmt.Sprintf(q, id)); err != nil {
+		if _, err := h.db.Exec(`UPDATE Track SET isAnalyzed=0,pdbImportKey=NULL,isBeatGridLocked=0 WHERE id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.db.Exec(fmt.Sprintf(c.setup, id)); err != nil {
 			t.Fatal(err)
 		}
 		if code, body := h.post(req); code != 409 {
-			t.Fatalf("%s row: %d %s", name, code, body)
+			t.Fatalf("%s row: %d %s", c.name, code, body)
+		}
+		if c.undo != "" {
+			if _, err := h.db.Exec(fmt.Sprintf(c.undo, id)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	if _, err := h.db.Exec(`UPDATE Track SET isBeatGridLocked=0 WHERE id=?`, id); err != nil {
+	if _, err := h.db.Exec(`UPDATE Track SET isAnalyzed=0,pdbImportKey=NULL,isBeatGridLocked=0 WHERE id=?`, id); err != nil {
 		t.Fatal(err)
+	}
+	if code, body := h.post(req); code != 200 {
+		t.Fatalf("the reset row must be analyzable again: %d %s", code, body)
 	}
 
 	// Engine selected: EngineX does not analyze loads.
@@ -641,7 +656,6 @@ func TestAnalysisEngineSocketServesNativeBlobsAndRefusesAnalyzedRows(t *testing.
 			t.Fatalf("%v: got %d %s, want %d", m, code, body, want)
 		}
 	}
-	h.db.Exec(`UPDATE Track SET isAnalyzed=0 WHERE id=?`, id)
 	bad(404, map[string]any{"path": filepath.Join(h.root, "Music", "missing.wav")})
 	bad(404, map[string]any{"track_id": 99999})
 	bad(404, map[string]any{"library": filepath.Join(h.root, "Nowhere", "Engine Library")})

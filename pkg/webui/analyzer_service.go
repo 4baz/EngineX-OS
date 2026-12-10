@@ -24,8 +24,9 @@ import (
 )
 
 // The single-track analyzer service for the Engine hook (first-load takeover). The contract is
-// lanes-5403/out/analyzer-choice/INTERFACE.md: a mode-0600 Unix HTTP socket, one JSON request,
-// one EXPF reply (or a short JSON error), one request per connection, never an Engine database write.
+// docs/design/analyzer-choice/INTERFACE.md, which the hook lane (lane/analyzer-choice) carries: a
+// mode-0600 Unix HTTP socket, one JSON request, one EXPF reply (or a short JSON error), one request
+// per connection, never an Engine database write.
 const (
 	// AnalyzerTrackRoute is the only route on the analyzer socket.
 	AnalyzerTrackRoute = "/v1/enginex/analyzer/track"
@@ -313,13 +314,12 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, code, msg)
 		return
 	}
-	select {
-	case svc.sem <- struct{}{}:
-		defer func() { <-svc.sem }()
-	case <-ctx.Done():
-		analyzerFail(w, http.StatusServiceUnavailable, "analyzer busy")
+	release, code, msg := takeAnalyzerSlot(ctx, svc.sem)
+	if code != 0 {
+		analyzerFail(w, code, msg)
 		return
 	}
+	defer release()
 	var out *NativeTrackAnalysis
 	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
 		var e error
@@ -354,6 +354,34 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(reply)
 }
 
+// takeAnalyzerSlot takes the one analysis slot (the service runs one analysis at a time, at
+// background priority) and says why it could not.
+//
+// A free slot is taken without waiting, and a deadline that has already passed then answers 408
+// every time. A select over the slot and ctx.Done() picks at random when both are ready, so the same
+// expired request used to answer 503 or 408 by chance. Only a request that finds the slot busy waits
+// for it: it answers 503 ("analyzer busy") if its own deadline ends first. release frees the slot.
+func takeAnalyzerSlot(ctx context.Context, sem chan struct{}) (release func(), code int, msg string) {
+	select {
+	case sem <- struct{}{}:
+	default:
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, http.StatusServiceUnavailable, "analyzer busy"
+		}
+	}
+	release = func() { <-sem }
+	if err := ctx.Err(); err != nil {
+		release()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, http.StatusRequestTimeout, "analysis deadline exceeded"
+		}
+		return nil, http.StatusServiceUnavailable, "analysis canceled"
+	}
+	return release, 0, ""
+}
+
 // checkAnalyzerFile resolves path and refuses anything that is not a regular audio file under an
 // approved root, symlinks that leave the roots included.
 func checkAnalyzerFile(path string, roots []string) (string, int, string) {
@@ -384,13 +412,36 @@ func checkAnalyzerFile(path string, roots []string) (string, int, string) {
 	return resolved, 0, ""
 }
 
+// ownerLibrary returns the Engine Library folder that holds file: the nearest ancestor volume
+// folder, inside the approved roots, with Engine Library/Database2/m.db. "" when there is none.
+func ownerLibrary(file string, roots []string) string {
+	for dir := filepath.Dir(file); within(roots, dir); {
+		lib := filepath.Join(dir, "Engine Library")
+		if st, err := os.Stat(filepath.Join(lib, "Database2", "m.db")); err == nil && st.Mode().IsRegular() {
+			return lib
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
 // checkAnalyzerRow reads the track's row, read-only, and refuses (409) any track that already has
 // an analysis from Engine or a rekordbox export, or whose grid is locked or edited. It never writes.
 func (s *Server) checkAnalyzerRow(ctx context.Context, req analyzerTrackRequest, file string, roots []string) (int, string) {
-	if strings.TrimSpace(req.Library) == "" {
-		return 0, ""
+	lib := strings.TrimSpace(req.Library)
+	if lib == "" {
+		// `library` is optional in the request, but the row guard is not: without it the owning
+		// Engine Library is found from the file's own path. A file no library holds is refused
+		// (404), which leaves it to stock Engine, rather than analyzed unchecked.
+		if lib = ownerLibrary(file, roots); lib == "" {
+			return http.StatusNotFound, "library not found"
+		}
 	}
-	lib := filepath.Clean(strings.TrimSpace(req.Library))
+	lib = filepath.Clean(lib)
 	if resolved, err := filepath.EvalSymlinks(lib); err == nil {
 		lib = resolved
 	}

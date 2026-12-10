@@ -41,9 +41,11 @@ type existingLibraryAnalyzer interface {
 	CommitExisting(context.Context, *analyzer.PreparedAnalysis, analyzer.Options) (int64, *analyzer.Result, bool, error)
 }
 
-// playlistAnalyzer is what a library offers for one-click playlist Analyze.
+// playlistAnalyzer is what a library offers for one-click playlist Analyze: a playlist by its exact
+// title, or by its id. A title is never read as an id.
 type playlistAnalyzer interface {
-	PlaylistTracks(context.Context, string) ([]analyzer.PlaylistTrack, error)
+	PlaylistTracks(ctx context.Context, title string) ([]analyzer.PlaylistTrack, error)
+	PlaylistTracksByID(ctx context.Context, id int64) ([]analyzer.PlaylistTrack, error)
 }
 
 // preparingAnalyzer prepares a track with a caller-supplied analysis (BeatGridX).
@@ -56,10 +58,15 @@ type libraryAnalyzeRequest struct {
 	// holds the playlist (the drive's mount point works).
 	Path  string `json:"path"`
 	Force bool   `json:"force"`
-	// Playlist (an id or an exact title) analyzes every never-analyzed track in that playlist.
-	// Force is ignored: a track that has an analysis is never analyzed again.
-	Playlist string `json:"playlist,omitempty"`
+	// Playlist is the exact title (letter case ignored) of a playlist whose never-analyzed tracks
+	// are analyzed; PlaylistID is its Engine playlist id instead. A title is only ever a title, so a
+	// playlist named "128" is found by "128", and the id goes in PlaylistID. Send one of the two.
+	// Force is ignored for a playlist: a track that has an analysis is never analyzed again.
+	Playlist   string `json:"playlist,omitempty"`
+	PlaylistID *int64 `json:"playlist_id,omitempty"`
 }
+
+func (r libraryAnalyzeRequest) isPlaylist() bool { return r.Playlist != "" || r.PlaylistID != nil }
 
 type libraryAnalyzeStatus struct {
 	ID        string   `json:"id"`
@@ -234,7 +241,15 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Path = strings.TrimSpace(req.Path)
 	req.Playlist = strings.TrimSpace(req.Playlist)
-	if req.Playlist != "" {
+	if req.Playlist != "" && req.PlaylistID != nil {
+		fail(w, http.StatusBadRequest, errors.New("send playlist (a title) or playlist_id, not both"))
+		return
+	}
+	if req.PlaylistID != nil && *req.PlaylistID <= 0 {
+		fail(w, http.StatusBadRequest, errors.New("playlist_id must be a positive Engine playlist id"))
+		return
+	}
+	if req.isPlaylist() {
 		req.Force = false
 	}
 	if req.Path == "" {
@@ -319,7 +334,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		return lib.PrepareExisting(m.ctx, path, opts)
 	}
 	var paths []string
-	if req.Playlist != "" {
+	if req.isPlaylist() {
 		pl, ok := lib.(playlistAnalyzer)
 		if !ok {
 			m.update(j, func(st *libraryAnalyzeStatus) {
@@ -327,7 +342,13 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			})
 			return
 		}
-		tracks, err := pl.PlaylistTracks(m.ctx, req.Playlist)
+		var tracks []analyzer.PlaylistTrack
+		var err error
+		if req.PlaylistID != nil {
+			tracks, err = pl.PlaylistTracksByID(m.ctx, *req.PlaylistID)
+		} else {
+			tracks, err = pl.PlaylistTracks(m.ctx, req.Playlist)
+		}
 		if err != nil {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", err.Error() })
 			return

@@ -62,7 +62,7 @@ const (
 )
 
 // EncodeEXPF is the single-track reply body of the analyzer socket (see
-// lanes-5403/out/analyzer-choice/INTERFACE.md): "EXPF", uint32 version 1, float64 BPM, then
+// docs/design/analyzer-choice/INTERFACE.md of the hook lane): "EXPF", uint32 version 1, float64 BPM, then
 // trackData, beatData and overviewWaveFormData, each as a uint32 length and the raw bytes. All
 // integers and the BPM are little-endian.
 func (a *NativeTrackAnalysis) EncodeEXPF() ([]byte, error) {
