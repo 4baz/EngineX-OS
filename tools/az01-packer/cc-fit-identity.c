@@ -44,6 +44,7 @@ __attribute__((constructor)) static void mock_identity(void) {
     exe[n] = 0;
     if (strcmp(exe, "/usr/Engine/Engine")) return;
     dl_iterate_phdr(identify, NULL);
+    if (is_540) return;
     const uint32_t expected[] = {0xe16d42f4, 0xe3031e54}, replacement[] = {0xe3a00001, 0xe12fff1e}; // mov r0, #1; bx lr
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     void *at = (void *)(base + 0x3a6794);
