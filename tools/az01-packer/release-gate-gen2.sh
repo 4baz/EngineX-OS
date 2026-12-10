@@ -79,6 +79,13 @@ prolink_udp_ports() {
     awk 'NR > 1 { n = split($2, a, ":"); p = toupper(a[n]); if (p == "C350" || p == "C351" || p == "C352") print p }' \
         "$1/proc/net/udp" "$1/proc/net/udp6" 2>/dev/null | sort -u | tr '\n' ' '
 }
+# TCP listeners of the sandbox's own network namespace (its /proc/net): is any of the hex ports (e.g. 1F90) in LISTEN?
+tcp_listening() {
+    awk -v ports="$*" 'BEGIN { n = split(ports, p, " "); for (i = 1; i <= n; i++) want[toupper(p[i])] = 1 }
+        FNR > 1 && $4 == "0A" { m = split($2, a, ":"); if (toupper(a[m]) in want) found = 1 } END { exit !found }' \
+        "$R/proc/net/tcp" "$R/proc/net/tcp6" 2>/dev/null
+}
+stream_sync_ports_free() { ! tcp_listening 1F90 1F91 19C3; }  # 8080 web, 8081 loopback API, 6595 embedded deemixd
 prolink_udp_50000_50002() { local p; p=$(prolink_udp_ports "$1"); grep -qw C350 <<< "$p" && grep -qw C352 <<< "$p"; }
 prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]; }
 
@@ -318,6 +325,12 @@ SH
     local engine_dropin=$R$UD/engine.service.d/99-enginex.conf
     chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile >> "$W/$name-boot.log" 2>&1 || chroot "$R" /usr/bin/dbus-daemon --system --fork || :
 
+    # Outside systemd, boot-activate.sh starts stream-sync (and sshd) itself: that is its chroot branch. On a deck systemd
+    # runs the unit instead, so stop that copy and let the unit's own start take :8080 / :6595 / :8081. Left running, it
+    # wins the bind, the unit's copy exits ("address already in use") and the "still running" check below sees a dead pid.
+    in_root /run/gate/pkill -TERM -f 'enginex-suite stream-sync --listen' || :
+    check "$name: the stream-sync boot-activate.sh started (no systemd here) is stopped before the unit's own start" \
+        wait_for 30 stream_sync_ports_free
     declare -A pid
     run_unit enginex-stream-sync.service > "$W/$name-stream-sync.log" 2>&1 & pid[stream-sync]=$!
     run_unit engine-guardian.service > "$W/$name-boot-guardian.log" 2>&1 & pid[boot-guardian]=$!
