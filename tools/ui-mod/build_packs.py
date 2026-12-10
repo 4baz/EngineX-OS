@@ -8282,6 +8282,227 @@ SERVICES_MAIN = """
 		x.send()
 		return true
 	}
+	// Analyze again (deck-local, one track, started at the deck): Stems tapped on a track that already has them asks first, then uses Engine's
+	// own removal and render for that one track (removeStemsFromDrive -> tracksRemoved -> startRenderTracks). A track without Stems never comes
+	// here: the stock path runs unchanged. Only Engine's own answer naming exactly this track moves the flow on; the timer only ends it with a
+	// message, it never starts the render.
+	property var scReFlow: null // {uid, warned}, plus {render, reqId} for a Web Console request: the one confirmed track waiting for Engine's removal answer
+	function scReUri(uid) {
+		const lines = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "").split("\\n")
+		const m = /(?:^|[?&])uri=([^&#]*)/.exec(lines[0] || "")
+		return m ? m[1] : ""
+	}
+	function scReNorm(u) {
+		let s = String(u || "")
+		try { s = decodeURIComponent(s) } catch (e) {}
+		return s.indexOf("file://") === 0 ? s.slice(7) : s
+	}
+	// "" when no deck holds the track; "loaded" when one does; "unknown" when a deck's state cannot be told. Unknown refuses.
+	function scReOccupancy(uid) {
+		const mine = scReNorm(scReUri(uid))
+		if (!mine) return "unknown"
+		const listed = root.scDeckList()
+		for (let d = 1; d <= 4; ++d) {
+			const loaded = Planck.getProperty("/Engine/Deck" + d + "/Track/SongLoaded")
+			const loading = Planck.getProperty("/Engine/Deck" + d + "/Track/SongLoading")
+			if (!(loaded && loaded.translator) || !(loading && loading.translator)) {
+				if (listed.indexOf(d) >= 0) return "unknown"
+				continue
+			}
+			if (loading.translator.state) return "unknown"
+			if (!loaded.translator.state) continue
+			const uri = Planck.getProperty("/Engine/Deck" + d + "/Track/TrackUri")
+			const id = Planck.getProperty("/Engine/Deck" + d + "/Track/TrackId")
+			const theirs = scReNorm(uri && uri.translator ? uri.translator.string : "")
+			if (!theirs) return "unknown"
+			if (theirs === mine) return "loaded"
+			if (id && id.translator && String(id.translator.string || "") === String(uid)) return "loaded"
+		}
+		return ""
+	}
+	function scReNotice(text) {
+		try {
+			PlanckGUI.views.prompts.post({type: Prompt.Warning, title: scT("Stems"), message: scT(text), options: Prompt.Ok})
+		} catch (e) {
+			console.warn("EngineX stems analyze again: " + text)
+		}
+	}
+	// The swipe's Stems action: `base` is what the stock-compatible path answered. A track without Stems, a streamed track or an answered tap
+	// is returned unchanged.
+	function scReRoute(row, base) {
+		if (base) return base
+		const stemmed = !!row && (row.stemState === 3 || (!!row.modelData && row.modelData.stems === 3))
+		if (!stemmed || row.isStreamingTrack || row.streamingProviderName || !(row.modelData && row.modelData.trackId > 0)) return base
+		const uid = String(row.modelData.trackId)
+		if (scReUri(uid).indexOf("streaming:") === 0) return base
+		return scReAsk(uid)
+	}
+	function scReCheck(uid) {
+		if (scReFlow) { scReNotice("Analyze again is already running. Wait for it to finish."); return false }
+		const busy = scReOccupancy(uid)
+		if (busy === "loaded") { scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again."); return false }
+		if (busy) { scReNotice("A deck's state is unknown. Try again in a moment."); return false }
+		const q = root.scStemQueue
+		if (!q || typeof q.removeStemsFromDrive !== "function" || typeof q.startRenderTracks !== "function") { scReNotice("Analyze again is not available."); return false }
+		return true
+	}
+	function scReAsk(uid) {
+		if (!scReCheck(uid)) return true
+		try {
+			const p = PlanckGUI.views.prompts.post({
+				id: "EngineXAnalyzeAgain",
+				type: Prompt.Warning,
+				title: scT("Analyze Again?"),
+				options: [
+					{text: scT("Cancel"), role: Prompt.RejectRole},
+					{text: scT("Analyze Again"), role: Prompt.AcceptRole}
+				]
+			})
+			if (!p || !p.finished || typeof p.finished.connect !== "function") throw new Error("prompt unavailable")
+			p.message = scT("This track already has Stems. Delete them and analyze the track again?")
+			p.finished.connect(function(role) { if (role === Prompt.AcceptRole) root.scReConfirm(uid) })
+		} catch (e) {
+			console.warn("EngineX stems analyze again prompt failed:", e)
+		}
+		return true
+	}
+	function scReConfirm(uid) {
+		// The deck may have loaded the track while the prompt was open.
+		if (!scReCheck(uid)) return
+		scReBegin(uid, true, "")
+	}
+	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
+	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
+	function scReBegin(uid, render, reqId) {
+		scReFlow = reqId ? {uid: uid, warned: false, render: render, reqId: reqId} : {uid: uid, warned: false}
+		scReTimeout.restart()
+		try {
+			root.scStemQueue.removeStemsFromDrive(uid)
+		} catch (e) {
+			scReTimeout.stop()
+			scReFlow = null
+			if (reqId) scMgrReport(reqId, "failed", "remove_failed")
+			else scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
+		}
+	}
+	// Engine's answer to the removal: the ids it removed. Only a list naming exactly this track counts.
+	function scReRemoved(ids) {
+		const f = scReFlow
+		if (!f || !ids || !(ids.length >= 0)) return
+		let named = false
+		for (let i = 0; i < ids.length; ++i) if ((typeof ids[i] === "number" || typeof ids[i] === "string") && String(ids[i]) === f.uid) named = true
+		if (!named) return
+		scReTimeout.stop()
+		scReFlow = null
+		if (f.render === false) {
+			scMgrReport(f.reqId, "done", "")
+			return
+		}
+		const q = root.scStemQueue
+		if (scReOccupancy(f.uid) !== "" || !q || typeof q.startRenderTracks !== "function") {
+			if (f.reqId) scMgrReport(f.reqId, "failed", "render_not_started")
+			else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+			return
+		}
+		try {
+			q.startRenderTracks(f.uid)
+			if (f.reqId) scMgrReport(f.reqId, "done", "")
+		} catch (e) {
+			if (f.reqId) scMgrReport(f.reqId, "failed", "render_not_started")
+			else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+		}
+	}
+	// Web Console Stems Manager. The console only posts requests to the WebUI server's in-memory list; the deck polls it while idle and runs
+	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that universal id
+	// `trackId` is this library's (databaseUuid, trackId) track. A track on any deck is skipped; an unknown deck state fails closed.
+	function scMgrMaps(req) {
+		const uid = String(req.trackId)
+		const want = String(req.libraryUuid || "").trim().toLowerCase()
+		if (!(req.trackId > 0) || !want) return ""
+		try {
+			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
+			const m = /[?&]databaseUuid=([^&#]+)/.exec(raw)
+			const t = /[?&]trackId=(\\d+)/.exec(raw)
+			if (!m || !t) return ""
+			return decodeURIComponent(m[1]).trim().toLowerCase() === want && parseInt(t[1]) === req.trackId ? uid : ""
+		} catch (e) {
+			return ""
+		}
+	}
+	function scMgrStart(req) {
+		if (!req || !req.id) return
+		if (req.action !== "recalculate" && req.action !== "delete") { scMgrReport(req.id, "failed", "bad_action"); return }
+		if (scReFlow) { scMgrReport(req.id, "failed", "busy"); return }
+		const q = root.scStemQueue
+		if (!q || typeof q.removeStemsFromDrive !== "function" || typeof q.startRenderTracks !== "function") { scMgrReport(req.id, "failed", "unavailable"); return }
+		const uid = scMgrMaps(req)
+		if (!uid) { scMgrReport(req.id, "failed", "identity"); return }
+		const busy = scReOccupancy(uid)
+		if (busy === "loaded") { scMgrReport(req.id, "skipped", "loaded"); return }
+		if (busy) { scMgrReport(req.id, "failed", "deck_unknown"); return }
+		scReBegin(uid, req.action === "recalculate", req.id)
+	}
+	function scMgrReport(reqId, status, reason) {
+		if (!reqId || typeof XMLHttpRequest !== "function") return
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/requests/result")
+			x.setRequestHeader("Content-Type", "application/json")
+			x.send(JSON.stringify({id: reqId, status: status, reason: reason}))
+		} catch (e) {}
+	}
+	function scMgrPoll() {
+		if (scReFlow || scMgrPolling || typeof XMLHttpRequest !== "function") return
+		scMgrPolling = true
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/requests/next")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				scMgrPolling = false
+				if (x.status !== 200) return
+				let req = null
+				try { req = JSON.parse(x.responseText).request } catch (e) {}
+				if (req) root.scMgrStart(req)
+			}
+			x.send()
+		} catch (e) {
+			scMgrPolling = false
+		}
+	}
+	property bool scMgrPolling: false
+	Timer {
+		id: scMgrTimer
+		interval: 5000
+		repeat: true
+		running: !!root.scStemQueue
+		onTriggered: root.scMgrPoll()
+	}
+	// Engine asks before it removes a Stems file: confirmed only for the removal this flow itself started, once.
+	function scReWarning() {
+		const f = scReFlow
+		const q = root.scStemQueue
+		if (!f || f.warned || !q || typeof q.continueStemsFileRemoval !== "function") return
+		f.warned = true
+		q.continueStemsFileRemoval(true)
+	}
+	Timer {
+		id: scReTimeout
+		interval: 20000
+		onTriggered: {
+			if (!root.scReFlow) return
+			const f = root.scReFlow
+			root.scReFlow = null
+			if (f.reqId) root.scMgrReport(f.reqId, "failed", "no_answer")
+			else root.scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
+		}
+	}
+	Connections {
+		target: root.scStemQueue
+		ignoreUnknownSignals: true
+		function onTracksRemoved(universalIds) { root.scReRemoved(universalIds) }
+		function onShowStemsFileRemovalWarning() { root.scReWarning() }
+	}
 	// An import has scStemImport to itself until Engine picks up the file:
 	// the next one starts when it has stopped (or at once when it is idle).
 	function scStemTurn(gid, run) {
@@ -14366,10 +14587,11 @@ def edits(dev: bool):
              "            // streamed rows go through the gateway; local USB/SD tracks are rendered by Engine itself (also via the stock Stem entry)\n"
              "            scStemBusy = false\n"
              "            const scStemmed = root.scStemStream(row.modelData.trackId)\n"
+             "            const scReAsked = !scStemmed && !!root.scReRoute && !!root.scReRoute(row, false)\n"
              "            scStemBusy = scStemmed === \"busy\"\n"
              # Stock read the message before the trigger, when the answer was not known yet.
              "            textCommitValid = actionCommitMessages[actionIndex]\n"
-             '            if (!scStemmed && !(row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) || /uri=streaming:\\/\\//i.test(String(Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds ? Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) : "")))) Planck.librarianController.stemsQueueManager.startRenderTracks(String(row.modelData.trackId))\n'
+             '            if (!scStemmed && !scReAsked && !(row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) || /uri=streaming:\\/\\//i.test(String(Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds ? Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) : "")))) Planck.librarianController.stemsQueueManager.startRenderTracks(String(row.modelData.trackId))\n'
              f"        }} else if (scDeck > 0 && /\\d/.test({a}[actionIndex].display.label)) {{\n"
              "            trackList.pCurrentIndex.translator.unnormalized = row.index\n"
              "            Planck.getProperty(\"/Client/Librarian/LoadToDeck%1\".arg(scDeck)).translator.state = true\n"

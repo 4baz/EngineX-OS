@@ -1,0 +1,194 @@
+"""Deck side of the Web Console Stems Manager (lane stems-manager).
+
+The console posts Recalculate / Delete requests to the WebUI server's in-memory list. The deck UI polls that list
+while it is idle and runs each request through the existing analyze-again flow (removeStemsFromDrive -> tracksRemoved
+-> startRenderTracks). These tests run the generated QML functions from tools/ui-mod/build_packs.py in Node against the
+same Engine mocks as test_stems_reanalyze_qml.py, plus a mock XMLHttpRequest that records the answers the deck sends.
+"""
+import shutil
+import subprocess
+import unittest
+
+from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, timer_body  # noqa: E402  (also puts tools/ui-mod on sys.path)
+
+FUNCS = ["scReUri", "scReNorm", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
+         "scReWarning", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
+
+EXTRA = r"""
+const sent = [];            // answers the deck POSTed: {id, status, reason}
+const gets = [];            // polls
+let pollReply = null;
+let scMgrPolling = false;
+function XMLHttpRequest() {
+  this.open = (m, u) => { this.m = m; this.u = u; };
+  this.setRequestHeader = () => {};
+  this.send = body => {
+    if (this.m === 'POST') { assert.match(this.u, /\/v1\/enginex\/stems\/requests\/result$/); sent.push(JSON.parse(body)); return; }
+    gets.push(this.u);
+    this.readyState = 4; this.status = 200; this.responseText = JSON.stringify({request: pollReply});
+    this.onreadystatechange();
+  };
+}
+root.scMgrStart = r => scMgrStart(r);
+const recalc = () => ({id: 'r1', action: 'recalculate', libraryUuid: 'U', trackId: 42});
+const del = () => ({id: 'r2', action: 'delete', libraryUuid: 'u', trackId: 42});
+"""
+
+
+def run(body):
+    src = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)
+    script = PRELUDE + EXTRA + src + "\n" + body
+    chk = subprocess.run(["node", "--check", "-"], input=script, capture_output=True, text=True)
+    assert chk.returncode == 0, chk.stderr
+    return subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class StemsManagerDeckTest(unittest.TestCase):
+    def js(self, body):
+        res = run(body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_recalculate_removes_then_renders_only_on_the_exact_removed_id(self):
+        self.js(r"""
+scMgrStart(recalc());
+assert.deepEqual(log, [['remove', '42']]);            // removal first, nothing rendered yet
+assert.equal(scReFlow.render, true);
+assert.deepEqual(sent, []);
+scReRemoved([7]);                                     // another track's removal answer: ignored
+scReRemoved([]);
+assert.deepEqual(log, [['remove', '42']]);
+assert.notEqual(scReFlow, null);
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: ''}]);
+assert.equal(scReFlow, null);
+assert.equal(prompts.length, 0);                      // a console request never pops a prompt on the deck
+""")
+
+    def test_delete_never_renders(self):
+        self.js(r"""
+scMgrStart(del());
+assert.equal(scReFlow.render, false);
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42']]);
+assert.deepEqual(sent, [{id: 'r2', status: 'done', reason: ''}]);
+assert.equal(scReFlow, null);
+scReRemoved([42]);                                    // a late repeat changes nothing
+assert.deepEqual(log, [['remove', '42']]); assert.equal(sent.length, 1);
+""")
+
+    def test_track_loaded_on_any_deck_is_skipped(self):
+        self.js(r"""
+for (const d of [1, 2, 3, 4]) {
+  idle(); log.length = 0; sent.length = 0;
+  decks[d] = {loaded: true, loading: false, uri: 'file:///media/USB/Music/Song.flac', id: ''};
+  scMgrStart(recalc());
+  assert.deepEqual(log, [], 'deck ' + d);
+  assert.deepEqual(sent, [{id: 'r1', status: 'skipped', reason: 'loaded'}]);
+  assert.equal(scReFlow, null);
+}
+""")
+
+    def test_unknown_deck_state_fails_closed(self):
+        self.js(r"""
+decks[3] = {loaded: true, loading: false, uri: '', id: ''};      // loaded but its track cannot be told
+scMgrStart(del());
+assert.deepEqual(log, []);
+assert.deepEqual(sent, [{id: 'r2', status: 'failed', reason: 'deck_unknown'}]);
+idle(); sent.length = 0; decks[2].loading = true;                // a track is still loading
+scMgrStart(del());
+assert.deepEqual(log, []); assert.equal(sent[0].reason, 'deck_unknown');
+idle(); sent.length = 0; delete decks[1];                        // a listed deck with no properties
+scMgrStart(del());
+assert.deepEqual(log, []); assert.equal(sent[0].reason, 'deck_unknown');
+""")
+
+    def test_only_the_exact_library_and_track_is_accepted(self):
+        self.js(r"""
+scMgrStart({id: 'x1', action: 'delete', libraryUuid: 'other-library', trackId: 42});
+scMgrStart({id: 'x2', action: 'delete', libraryUuid: '', trackId: 42});
+scMgrStart({id: 'x3', action: 'delete', libraryUuid: 'u', trackId: 0});
+assert.deepEqual(log, []);
+assert.deepEqual(sent.map(s => [s.id, s.status, s.reason]), [['x1', 'failed', 'identity'], ['x2', 'failed', 'identity'], ['x3', 'failed', 'identity']]);
+rowUri = '';                                                     // Engine cannot say who this id is
+sent.length = 0; scMgrStart(del());
+assert.deepEqual(log, []); assert.equal(sent[0].reason, 'identity');
+sent.length = 0; rowUri = 'file:///media/USB/Music/Song.flac';
+scMgrStart({id: 'x4', action: 'purge', libraryUuid: 'u', trackId: 42});
+assert.deepEqual(log, []); assert.equal(sent[0].reason, 'bad_action');
+""")
+
+    def test_timeout_reports_failed_and_never_renders(self):
+        body = timer_body(bp.SERVICES_MAIN)
+        self.assertNotIn("startRenderTracks", body)
+        self.js(r"""
+scMgrStart(recalc());
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice, scMgrReport};
+(function() { const root = bridge; %s })();
+""".replace("%s", body) + r"""
+assert.equal(scReFlow, null);
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'no_answer'}]);
+scReRemoved([42]);                                               // Engine answering late changes nothing
+assert.deepEqual(log, [['remove', '42']]); assert.equal(sent.length, 1);
+assert.equal(prompts.length, 0);
+""")
+
+    def test_track_loaded_while_removing_is_not_rendered(self):
+        self.js(r"""
+scMgrStart(recalc());
+decks[1] = {loaded: true, loading: false, uri: rowUri, id: ''};  // the DJ loaded it meanwhile
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42']]);
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'render_not_started'}]);
+""")
+
+    def test_removal_failure_and_missing_api_are_reported(self):
+        self.js(r"""
+removeThrows = true;
+scMgrStart(recalc());
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'remove_failed'}]);
+assert.equal(scReFlow, null); assert.equal(timerArmed, false);
+removeThrows = false; sent.length = 0;
+queue.startRenderTracks = undefined;
+scMgrStart(recalc());
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'unavailable'}]);
+""")
+
+    def test_a_request_while_another_runs_is_refused(self):
+        self.js(r"""
+scMgrStart(recalc());
+scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'u', trackId: 43});
+assert.deepEqual(log, [['remove', '42']]);
+assert.deepEqual(sent, [{id: 'r9', status: 'failed', reason: 'busy'}]);
+assert.equal(scReFlow.uid, '42');
+""")
+
+    def test_polling_runs_a_request_only_when_idle(self):
+        self.js(r"""
+pollReply = null; scMgrPoll();
+assert.equal(gets.length, 1); assert.deepEqual(log, []);
+pollReply = recalc(); scMgrPoll();
+assert.deepEqual(log, [['remove', '42']]);
+assert.equal(scMgrPolling, false);
+scMgrPoll();                                                     // a flow is running: no request is even asked for
+assert.equal(gets.length, 2);
+""")
+
+    def test_the_deck_flow_still_asks_the_dj_for_its_own_taps(self):
+        self.js(r"""
+scReConfirm('42');                                               // the deck's own "Analyze Again" path
+assert.deepEqual(scReFlow, {uid: '42', warned: false});    // no request id: nothing is reported
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+assert.deepEqual(sent, []);                                      // nothing reported to the console
+""")
+
+    def test_no_go_side_file_deletion_or_journal_in_the_deck_code(self):
+        src = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)
+        for word in ("unlink", "journal", "replay"):
+            self.assertNotIn(word, src.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
