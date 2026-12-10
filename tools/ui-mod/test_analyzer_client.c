@@ -5,7 +5,7 @@
 // Build (on a build host; never on the laptop):
 //   sh tools/ui-mod/test_analyzer_conformance.sh <engine_ui_hook.c from lane/analyzer-choice>
 // which extracts the client part to $OUT/hook_client.inc and compiles:
-//   gcc -O1 -Wall -D_GNU_SOURCE -DENGINE_UI_HOOK_TEST -DHOOK_CLIENT_INC='"hook_client.inc"' \
+//   gcc -O1 -Wall -D_GNU_SOURCE -DENGINE_UI_HOOK_TEST -DHOOK_CLIENT_INC='"hook_client.inc"'
 //       -I$OUT -o $OUT/test_analyzer_client tools/ui-mod/test_analyzer_client.c
 //
 // Usage: test_analyzer_client <socket> <audio path> <out dir>
@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static const char *oa_sock_path;
