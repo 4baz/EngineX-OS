@@ -8,6 +8,7 @@ static char socket_file[4096];
 #define SC_UI_SETTINGS settings_file
 #define OA_BGX_SOCKET socket_file
 #define OA_BGX_TIMEOUT_MS 500
+#define OA_LOADER_MS 300
 #include "engine_ui_hook.c"
 #include <assert.h>
 #include <sys/socket.h>
@@ -138,6 +139,30 @@ int main(void) {
     close(listener);
     unlink(socket_file);
     unlink(settings_file);
+
+    // The loader settle is counted from the start of the request, not from its reply: the loader runs beside
+    // the request, so a service that took longer than the wait has already outlasted the loader and must not
+    // wait a second time (the first-load takeover used to take the service time plus the whole wait).
+    {
+        static char runner[512]; // the BeatDetectionRunner object: OA_STOP is one byte of it
+        uchar short_track[16] = {0x40, 0xe5, 0x88, 0x80, 0, 0, 0, 0}; // 44100 Hz, 0 samples: the wait is OA_LOADER_MS
+        long long t = oa_bgx_now_ms();
+        assert(oa_settle_since(runner, (const char *)short_track, 16, t - 5000)); // started long ago: no wait
+        assert(oa_bgx_now_ms() - t < 100);
+        t = oa_bgx_now_ms();
+        assert(oa_settle_since(runner, (const char *)short_track, 16, t - 200)); // 200 of 300 ms already passed
+        long long took = oa_bgx_now_ms() - t;
+        assert(took >= 70 && took < 250);
+        t = oa_bgx_now_ms();
+        assert(oa_settle(runner, (const char *)short_track, 16)); // the plain call still waits the whole time
+        took = oa_bgx_now_ms() - t;
+        assert(took >= 280 && took < 600);
+        runner[OA_STOP] = 1; // stopBeatDetection(): the replay gives way to stock at once
+        t = oa_bgx_now_ms();
+        assert(!oa_settle_since(runner, (const char *)short_track, 16, t));
+        assert(oa_bgx_now_ms() - t < 100);
+        runner[OA_STOP] = 0;
+    }
     puts("analysis takeover contract: PASS");
     return 0;
 }

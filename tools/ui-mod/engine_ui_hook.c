@@ -6923,7 +6923,10 @@ static int oa_shadow_perf(const char *path, char *out, size_t cap) {
 // then resets an unfinished analysis: grid, overview and peaks sent before it
 // were lost (BPM 120). The stock analysis always ended after the loader, so
 // the replay waits it out (idle, honouring stop) and then sends everything.
-static int oa_settle(void *o, const char *track, uint32_t len) {
+// The wait is counted from started_ms, the moment the replay's work began, not from the moment its data
+// is ready: the loader runs beside the work, so a result that took longer than the wait has already
+// outlasted the loader and must not wait again.
+static int oa_settle_since(void *o, const char *track, uint32_t len, long long started_ms) {
     double rate = 0, seconds = 0;
     uint64_t samples = 0;
     if (len >= 16) {
@@ -6935,11 +6938,17 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
     }
     long wait = OA_LOADER_MS + (long)(seconds * 1000 / 40);
     if (wait > 90000) wait = 90000;
-    for (long t = 0; t < wait; t += 50) {
+    for (;;) {
         if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) return 0;
-        usleep(50000);
+        long long left = started_ms + wait - oa_bgx_now_ms();
+        if (left <= 0) break;
+        usleep(left < 50 ? (useconds_t)left * 1000 : 50000);
     }
     return !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
+}
+
+static int oa_settle(void *o, const char *track, uint32_t len) {
+    return oa_settle_since(o, track, len, oa_bgx_now_ms());
 }
 
 // BeatGridX takeover for a never-analysed direct load. The service owns all
@@ -6948,11 +6957,12 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
 static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     if (!oa_bgx_enabled() || !path || !*path || (prefs && prefs[12])) return 0;
     struct oa_perf p = {0};
+    long long started_ms = oa_bgx_now_ms(); // the loader starts with the analysis, so the wait runs beside the request
     if (!oa_bgx_request(path, &p)) {
         oa_log("bgx-fallback-stock", path, 0);
         return 0;
     }
-    if (!oa_settle(o, p.part[0], p.len[0])) {
+    if (!oa_settle_since(o, p.part[0], p.len[0], started_ms)) {
         free(p.buf);
         oa_log("bgx-stopped-stock", path, 0);
         return 0;
