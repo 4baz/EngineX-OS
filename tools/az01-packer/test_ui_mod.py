@@ -21890,7 +21890,7 @@ for (const [index, title] of [[1, '\\u25b8 Clubs'], [0, '\\u2190 Back']]) {
     rows.title = title; sent.length = 0;
     assert.deepEqual(press({currentIndex: index}, noChildren), [], title + ': neither the track list nor a stock push');
     assert.equal(sent.length, 1, title);
-    assert.deepEqual(JSON.parse(sent[0].body), {index, title});
+    assert.deepEqual(JSON.parse(sent[0].body), {index, title, page: 0});
 }
 // A playlist keeps the stock behaviour.
 rows.title = 'Warm up'; sent.length = 0;
