@@ -45,7 +45,7 @@ int main(void) {
     assert(setting_fd >= 0);
     close(setting_fd);
     snprintf(settings_file, sizeof settings_file, "%s", setting_template);
-    assert(oa_bgx_enabled());
+    assert(!oa_bgx_enabled());
     write_setting("engine");
     assert(!oa_bgx_enabled());
     write_setting("beatgridx");

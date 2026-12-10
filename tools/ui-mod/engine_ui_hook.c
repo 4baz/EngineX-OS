@@ -6616,9 +6616,9 @@ static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
 
 static int oa_bgx_enabled(void) {
     FILE *f = fopen(SC_UI_SETTINGS, "re");
-    if (!f) return 1; // BeatGridX is the product default.
+    if (!f) return 0; // Stock Engine is the default.
     char line[128];
-    int enabled = 1;
+    int enabled = 0;
     while (fgets(line, sizeof line, f)) {
         if (!strncmp(line, "analysis_engine=", 16)) {
             line[strcspn(line, "\r\n")] = 0;
