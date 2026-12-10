@@ -199,3 +199,37 @@ func TestShadowPeerRejectsOversizedAudio(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Shutdown must be admission-atomic (#106): while Close has not yet shut the shadow
+// gate (it waits for sh.mu), nobody may see s.closed closed, because work admitted
+// after that signal is observable. Once Close has returned, nothing is admitted.
+func TestShadowCloseShutsAdmissionBeforeSignal(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "cache-item")
+	s := &Server{closed: make(chan struct{}), shadow: newShadowState()}
+	done := make(chan struct{})
+	s.shadow.mu.Lock()
+	go func() { s.Close(); close(done) }()
+	select {
+	case <-s.closed:
+		// Old order: the signal is visible while admission is still open.
+		s.shadowFetch("late", func(context.Context, *shadowCopy) (string, error) { return "", context.Canceled })
+		s.shadowNotifyPendingRegrid("lateGrid", local)
+		t.Errorf("s.closed was signalled before the shadow gate closed: copy admitted=%t, regrid admitted=%t",
+			s.shadow.busy["late"], s.shadow.copyTrackIDBusy[local])
+	case <-time.After(300 * time.Millisecond):
+	}
+	s.shadow.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not finish")
+	}
+	s.shadow.mu.Lock()
+	s.shadowFetch("after", func(context.Context, *shadowCopy) (string, error) { return "", context.Canceled })
+	s.shadowNotifyPendingRegrid("afterGrid", local)
+	admitted := s.shadow.busy["after"] || s.shadow.copyTrackIDBusy[local]
+	s.shadow.mu.Unlock()
+	if admitted {
+		t.Error("work admitted after Close returned")
+	}
+}
