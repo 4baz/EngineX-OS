@@ -378,8 +378,7 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 	// included, not a per-request allowance.
 	budget := time.Now().Add(lanResumeHeaderTimeout)
 	for {
-		left := time.Until(budget)
-		if left <= 0 {
+		if time.Until(budget) <= 0 {
 			return fmt.Errorf("%w: LAN resume got no answer within %v", ErrUnavailable, lanResumeHeaderTimeout)
 		}
 		replay, gen, ok := pipe.prepareLANResume()
@@ -393,6 +392,13 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 		if e != nil {
 			rcancel()
 			return e
+		}
+		// What is left is read now, after the replay was prepared and queued: preparing takes the pipeline lock,
+		// which an ordinary Engine block acknowledgement can hold for a while (107 round 2).
+		left := time.Until(budget)
+		if left <= 0 {
+			rcancel()
+			return fmt.Errorf("%w: LAN resume got no answer within %v", ErrUnavailable, lanResumeHeaderTimeout)
 		}
 		tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := dialStems(ctx, network, addr)

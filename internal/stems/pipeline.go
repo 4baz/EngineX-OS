@@ -692,13 +692,12 @@ func (p *pipeline) Write(b []byte) (int, error) {
 			return 0, fmt.Errorf("stems pipeline: %d frames returned beyond the input", n)
 		}
 		p.replies++
-		if n == 0 && p.done && p.replies > p.blocks {
-			if p.inFlight() > 0 {
-				// 107 P1: the renderer's final reply while it still owes frames is a short render, not a
-				// completion. End nothing: the error sends the session to the deck's separator, from the first
-				// frame the renderer had not returned, exactly as for a renderer that died.
-				return 0, fmt.Errorf("stems pipeline: final reply with %d frames still owed", p.inFlight())
-			}
+		if n == 0 && p.done && p.replies > p.blocks && p.inFlight() == 0 {
+			// The renderer's final reply once every frame Engine sent is back. A zero reply while frames are
+			// still owed is not final: a lookahead renderer answers 0,4,0,4,0 for two blocks of four (107 round 2),
+			// and a reply count says nothing about completion. A renderer that stops short ends its stream with
+			// frames owed, so Complete fails and the deck's separator takes the rest, from the first frame the
+			// renderer had not returned; a renderer that stalls is caught by the stall watchdog.
 			p.final = true
 		}
 		if f["pcm"] == "0" {
