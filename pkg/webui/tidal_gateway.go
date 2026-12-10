@@ -974,6 +974,9 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 func labelWithBPM(t providers.Track) string {
 	label := providerLabels[gatewayProvider(t.Provider)]
 	if t.BPM <= 0 {
+		if t.Key != "" {
+			return label + " [" + t.Key + "]"
+		}
 		return label
 	}
 	bpm := strconv.Itoa(int(math.Round(t.BPM)))

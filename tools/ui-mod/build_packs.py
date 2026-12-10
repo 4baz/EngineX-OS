@@ -5523,12 +5523,13 @@ SERVICES_MAIN = """
 		if (id.indexOf("webdav:") === 0 || id.indexOf("linkwebdav:") === 0) return "file:///data/enginex/ui/icons/webdav.png" // the entry of a WebDAV server
 		return "file:///data/enginex/ui/icons/" + id + ".png"
 	}
-	// The gateway appends " [128 BPM 8A]" to a row's label; see labelWithBPM.
+	// The gateway appends " [128 BPM 8A]" (or " [8A]" with no tempo) to a row's label; see labelWithBPM.
 	// Catalog previews fill empty columns; rekordbox metadata enters the native Track.
 	readonly property var scPreviewEmpty: ["", "", ""]
 	function scPreview(label) {
 		if (!label || label.charCodeAt(label.length - 1) !== 93) return scPreviewEmpty
-		return /\\s\\[(\\d+(?:\\.\\d+)?) BPM(?: ([0-9]{1,2}[AB]))?\\]$/.exec(label) || scPreviewEmpty
+		const m = /\\s\\[(?:(\\d+(?:\\.\\d+)?) BPM(?: ([0-9]{1,2}[AB]))?|([0-9]{1,2}[AB]))\\]$/.exec(label)
+		return m ? ["", m[1] || "", m[2] || m[3] || ""] : scPreviewEmpty
 	}
 	// A list row's tempo and key cells. A streamed row reaches Engine with "bpm": 0 on purpose (Engine analyses the audio)
 	// and no key, so what Engine gives for it is empty or zero: whatever way that is written, the catalog's value from the

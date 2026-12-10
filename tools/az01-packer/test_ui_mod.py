@@ -21634,6 +21634,12 @@ assert.equal(scListCell('--', 'Deezer [128 BPM 8A]', 2), '8A');
 // A catalog without a key leaves the placeholder alone, and a zero empty.
 assert.equal(scListCell('--', 'Deezer [127.5 BPM]', 2), '--');
 assert.equal(scListCell('0', 'Deezer [127.5 BPM]', 2), '');
+// #438 review: a catalog row with a key and no tempo (Beatport without BPM) still shows its key.
+assert.equal(scListCell(0, 'Beatport [8A]', 2), '8A');
+assert.equal(scListCell('', 'Beatport [8A]', 1), '', 'no tempo cell for a key-only label');
+assert.equal(scListCell(0, 'Beatport', 2), '');
+assert.equal(scListCell(0, 'Beatport [128 BPM 8A]', 1), '128');
+assert.equal(scListCell(0, 'Beatport [128 BPM 8A]', 2), '8A');
 """)
 
     def test_the_5_4_0_bpm_and_key_columns_use_the_cell_helper(self):
