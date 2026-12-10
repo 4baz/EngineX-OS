@@ -318,7 +318,8 @@ SH
     fi
     local -a engine_env
     unit_env_array engine_env "$R$UD/engine.service.d/99-enginex.conf"
-    engine_env=("${engine_env[@]}" QT_QPA_PLATFORM=offscreen MALLOC_ARENA_MAX=1 LD_LIBRARY_PATH=/usr/qt/lib)
+    engine_env=(HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M QML_DISABLE_DISK_CACHE=1
+        QT_QPA_PLATFORM=offscreen MALLOC_ARENA_MAX=1 LD_LIBRARY_PATH=/usr/qt/lib)
     local engine_preload="$B/lib/libengine-ui-hook.so"
     [ "$AZ04" = 0 ] && engine_preload="/run/gate/gen2-identity.so:$engine_preload"
     local want=0
