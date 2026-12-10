@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,31 @@ func AnalyzeLocalFile(path string, opts Options) (*Audio, *Result, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// A grid measured on libav's PCM is on libav's timeline; Engine plays some formats from another
+	// start (an AAC with an edit list is trimmed twice), so it is moved onto Engine's, as BeatGridX's is.
+	if a.Decoder != "" {
+		if tl, terr := ProbeTimeline(path); terr == nil {
+			res.alignToEngine(tl)
+		}
+	}
 	return a, res, nil
+}
+
+// alignToEngine moves the DSP beat grid onto Engine's playback timeline: EngineSample = decoded sample +
+// tl.FFmpegToEngineSamples, when the AudioTimeline rule for the file is exact. Positions inside the
+// track keep their lattice; the first beat stays within the first beat period, like Analyze's own.
+func (r *Result) alignToEngine(tl TimelineInfo) {
+	shift := tl.FFmpegToEngineSec
+	if !tl.Exact || shift == 0 || math.IsNaN(shift) || math.IsInf(shift, 0) || r.BPM <= 0 || r.SampleRate <= 0 {
+		return
+	}
+	period := 60 / r.BPM
+	fb := math.Mod(r.FirstBeat+shift, period)
+	if fb < 0 {
+		fb += period
+	}
+	r.FirstBeat = fb
+	r.Beatgrid = buildBeatgrid(r.BPM, fb, r.SampleRate, r.TotalSamples)
 }
 
 // oggIsVorbis peeks at the first Ogg packet: Vorbis starts with "\x01vorbis", Opus with "OpusHead".
@@ -132,7 +157,7 @@ func readAllMono(s MonoStream) (a *Audio, err error) {
 			a, err = nil, cerr
 		}
 	}()
-	out := &Audio{SampleRate: meta.SampleRate, Channels: meta.Channels, BitsPerSample: meta.BitsPerSample, Format: meta.Format}
+	out := &Audio{SampleRate: meta.SampleRate, Channels: meta.Channels, BitsPerSample: meta.BitsPerSample, Format: meta.Format, Decoder: meta.Decoder}
 	buf := make([]float32, 16384)
 	for {
 		n, rerr := s.ReadMono(buf)

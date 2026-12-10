@@ -530,3 +530,59 @@ func TestAnalyzeFileKeepsItsNativeOnlyDecoders(t *testing.T) {
 		t.Fatalf("AnalyzeFile on an AIFF: %v", err)
 	}
 }
+
+// A DSP grid measured on libav's PCM is moved onto Engine's playback timeline, as BeatGridX's is. Engine
+// trims an AAC's priming twice when the file has an edit list (AudioTimeline rule mp4_aac_elst_engine_double_trim),
+// so the same audio from such an M4A has its first beat earlier than from a WAV; a file with no such
+// rule (WAV, ALAC, an AAC without an edit list) keeps the grid it was measured at.
+func TestAnalyzeLocalFileAlignsHelperGridsToEngineTimeline(t *testing.T) {
+	dir := t.TempDir()
+	song := songFloat(8)
+	fakeHelper(t, t.TempDir(), "aac", testaudio.Rate, song)
+
+	_, wavRes, err := AnalyzeLocalFile(writeFile(t, dir, "plain.wav", testaudio.WAV(testaudio.Song(8))), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withElst := buildTestMP4(buildAudioTrak("mp4a", testaudio.Rate, testaudio.Rate, makeELSTv0([][3]uint32{{1000, 1024, 0x00010000}})))
+	p := writeFile(t, dir, "edit-list.m4a", withElst)
+	tl, err := ProbeTimeline(p)
+	if err != nil || !tl.Exact || tl.FFmpegToEngineSamples != -1024 {
+		t.Fatalf("fixture timeline: %+v %v; the test needs an exact -1024 sample shift", tl, err)
+	}
+	a, res, err := AnalyzeLocalFile(p, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Decoder != "avdec" {
+		t.Fatalf("decoder %q", a.Decoder)
+	}
+	period := 60 / wavRes.BPM
+	want := math.Mod(wavRes.FirstBeat+tl.FFmpegToEngineSec+period, period)
+	if math.Abs(res.BPM-wavRes.BPM) > 0.01 || math.Abs(res.FirstBeat-want) > 0.001 || res.FirstBeat == wavRes.FirstBeat {
+		t.Fatalf("first beat %.4f s (bpm %.3f); the WAV's %.4f s moved by %.4f s should be %.4f s (bpm %.3f)", res.FirstBeat, res.BPM, wavRes.FirstBeat, tl.FFmpegToEngineSec, want, wavRes.BPM)
+	}
+	m := res.Beatgrid
+	if len(m) != 2 || math.Abs(m[0].SampleOffset-(res.FirstBeat*float64(res.SampleRate)-4*60*float64(res.SampleRate)/res.BPM)) > 1 || m[1].SampleOffset < float64(res.TotalSamples) {
+		t.Fatalf("grid anchors: %+v for first beat %.4f, %d samples", m, res.FirstBeat, res.TotalSamples)
+	}
+
+	// No edit list, ALAC and the plain ftyp-only file: the grid stays where it was measured.
+	for name, body := range map[string][]byte{
+		"no-elst.m4a": buildTestMP4(buildAudioTrak("mp4a", testaudio.Rate, testaudio.Rate, nil)),
+		"alac.m4a":    buildTestMP4(buildAudioTrak("alac", testaudio.Rate, testaudio.Rate, makeELSTv0([][3]uint32{{1000, 1024, 0x00010000}}))),
+		"bare.m4a":    ftypM4Atest(),
+	} {
+		_, r, err := AnalyzeLocalFile(writeFile(t, dir, name, body), Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if math.Abs(r.FirstBeat-wavRes.FirstBeat) > 0.001 {
+			t.Errorf("%s: first beat %.4f, want %.4f (no shift applies)", name, r.FirstBeat, wavRes.FirstBeat)
+		}
+	}
+}
+
+func ftypM4Atest() []byte {
+	return append([]byte{0, 0, 0, 0x14, 'f', 't', 'y', 'p', 'M', '4', 'A', ' ', 0, 0, 0, 0, 'M', '4', 'A', ' '}, make([]byte, 64)...)
+}

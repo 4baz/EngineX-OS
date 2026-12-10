@@ -21,8 +21,10 @@ type Audio struct {
 	SampleRate    int
 	Channels      int
 	BitsPerSample int
-	// Format is "wav", "flac", "mp3", or "ogg".
-	Format  string
+	// Format is "wav", "flac", "mp3", "ogg", or what a decoder helper reports ("aac", "alac", ...).
+	Format string
+	// Decoder is "avdec" or "ffmpeg" when libav decoded the file, and "" for the Go decoders.
+	Decoder string
 	Samples []float32
 }
 
