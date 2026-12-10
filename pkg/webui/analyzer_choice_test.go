@@ -30,7 +30,12 @@ import (
 // BeatGridX tests: 128 BPM, first downbeat at 0.45 s.
 func writeBarredWAV(t *testing.T, path string, seconds float64) {
 	t.Helper()
-	a := synthBarredTestTrack(44100, 128.0, 0.45, seconds)
+	writeBarredWAVBPM(t, path, 128.0, seconds)
+}
+
+func writeBarredWAVBPM(t *testing.T, path string, bpm, seconds float64) {
+	t.Helper()
+	a := synthBarredTestTrack(44100, bpm, 0.45, seconds)
 	var b bytes.Buffer
 	b.WriteString("RIFF")
 	binary.Write(&b, binary.LittleEndian, uint32(36+2*len(a.Samples)))

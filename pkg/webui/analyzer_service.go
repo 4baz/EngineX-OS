@@ -3,10 +3,12 @@ package webui
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,12 +31,91 @@ const (
 	// DefaultAnalyzerSock is the hook's local socket.
 	DefaultAnalyzerSock = "/run/enginex/analyzer.sock"
 
-	analyzerSockEnv        = "ENGINEX_ANALYZER_SOCK"
-	analyzerMaxRequest     = 8 << 10
-	analyzerMaxErrorBody   = 1 << 10
-	analyzerDefaultTimeout = 19 * time.Second
-	analyzerMaxTimeout     = 20 * time.Second
+	analyzerSockEnv      = "ENGINEX_ANALYZER_SOCK"
+	analyzerMaxRequest   = 8 << 10
+	analyzerMaxErrorBody = 1 << 10
 )
+
+// Variables only so tests can shrink them to force a 408; production never changes them.
+var (
+	analyzerMinTimeout = 20 * time.Second  // floor of the derived deadline
+	analyzerMaxTimeout = 120 * time.Second // the hook's hard ceiling; also the cap of an explicit timeout_ms
+)
+
+// analyzerDeadline is the analysis deadline. A nonzero timeout_ms is the caller's (capped at the
+// hook's 120 s ceiling). Zero derives it from the track length, as INTERFACE.md says:
+// max(20 s, min(120 s, duration*0.10 + 20 s)).
+func analyzerDeadline(durationSec float64, timeoutMS int) time.Duration {
+	if timeoutMS > 0 {
+		return min(time.Duration(timeoutMS)*time.Millisecond, analyzerMaxTimeout)
+	}
+	if math.IsNaN(durationSec) || durationSec < 0 {
+		durationSec = 0
+	}
+	d := time.Duration(min(durationSec, 3600)*0.10*float64(time.Second)) + analyzerMinTimeout
+	return max(analyzerMinTimeout, min(analyzerMaxTimeout, d))
+}
+
+// estimateAnalyzerDuration is a cheap, header-only length estimate (seconds) used only to size the
+// deadline: exact for PCM WAV, otherwise from the file size at a low typical bitrate, so it errs
+// toward a longer deadline.
+func estimateAnalyzerDuration(path string, size int64) float64 {
+	if strings.EqualFold(filepath.Ext(path), ".wav") {
+		if d := wavDuration(path); d > 0 {
+			return d
+		}
+	}
+	rate := 24000.0 // lossy: about 192 kbit/s
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".flac", ".alac", ".wav", ".aif", ".aiff", ".aifc":
+		rate = 80000 // lossless: about 640 kbit/s
+	}
+	return float64(size) / rate
+}
+
+func wavDuration(path string) float64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var hdr [12]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil || string(hdr[:4]) != "RIFF" || string(hdr[8:12]) != "WAVE" {
+		return 0
+	}
+	var byteRate float64
+	for i := 0; i < 64; i++ {
+		var ck [8]byte
+		if _, err := io.ReadFull(f, ck[:]); err != nil {
+			return 0
+		}
+		n := int64(binary.LittleEndian.Uint32(ck[4:]))
+		switch string(ck[:4]) {
+		case "fmt ":
+			var b [16]byte
+			if n < 16 {
+				return 0
+			}
+			if _, err := io.ReadFull(f, b[:]); err != nil {
+				return 0
+			}
+			byteRate = float64(binary.LittleEndian.Uint32(b[8:12]))
+			n -= 16
+		case "data":
+			if byteRate <= 0 {
+				return 0
+			}
+			if st, err := f.Stat(); err == nil && n > st.Size() {
+				n = st.Size() // streamed or damaged header
+			}
+			return float64(n) / byteRate
+		}
+		if _, err := f.Seek(n+n&1, io.SeekCurrent); err != nil {
+			return 0
+		}
+	}
+	return 0
+}
 
 type analyzerTrackRequest struct {
 	Library    string `json:"library"`
@@ -208,13 +289,7 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, http.StatusUnprocessableEntity, "unknown source")
 		return
 	}
-	timeout := analyzerDefaultTimeout
-	if req.TimeoutMS > 0 {
-		timeout = min(time.Duration(req.TimeoutMS)*time.Millisecond, analyzerMaxTimeout)
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
-
+	started := time.Now()
 	// With Engine selected EngineX does not analyze loads: stock Engine does, unchanged.
 	if req.Source == "engine-load" && !s.jobs.beatGridXSelected() {
 		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
@@ -226,6 +301,13 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, code, msg)
 		return
 	}
+	var size int64
+	if st, err := os.Stat(file); err == nil {
+		size = st.Size()
+	}
+	timeout := analyzerDeadline(estimateAnalyzerDuration(file, size), req.TimeoutMS)
+	ctx, cancel := context.WithDeadline(r.Context(), started.Add(timeout))
+	defer cancel()
 	if code, msg = s.checkAnalyzerRow(ctx, req, file, roots); code != 0 {
 		analyzerFail(w, code, msg)
 		return
