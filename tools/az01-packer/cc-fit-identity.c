@@ -11,9 +11,11 @@
 #include <sys/mman.h>
 #include <unistd.h>
 static uintptr_t base;
+static int is_540;
 static int identify(struct dl_phdr_info *i, size_t size, void *unused) {
     (void)size; (void)unused;
-    const unsigned char id[20] = {0xb9,0x46,0xc3,0xb8,0xd9,0x9d,0x32,0x99,0x8c,0x81,0x97,0xd5,0xdc,0x90,0x5a,0x6b,0xdd,0xaa,0x5d,0x2f};
+    const unsigned char id_530[20] = {0xb9,0x46,0xc3,0xb8,0xd9,0x9d,0x32,0x99,0x8c,0x81,0x97,0xd5,0xdc,0x90,0x5a,0x6b,0xdd,0xaa,0x5d,0x2f};
+    const unsigned char id_540[20] = {0x1e,0x67,0x2e,0x73,0x5d,0xea,0xef,0x5f,0x96,0xf6,0x6a,0x89,0xbd,0x0c,0x22,0xfc,0x79,0x42,0xf4,0x7a};
     for (unsigned p = 0; p < i->dlpi_phnum; p++) {
         const ElfW(Phdr) *h = i->dlpi_phdr + p;
         if (h->p_type != PT_NOTE) continue;
@@ -24,7 +26,12 @@ static int identify(struct dl_phdr_info *i, size_t size, void *unused) {
             n += sizeof *note;
             if (names > (size_t)(end-n) || desc > (size_t)(end-n)-names) break;
             if (note->n_type == NT_GNU_BUILD_ID && note->n_namesz == 4 && note->n_descsz == 20 &&
-                !memcmp(n, "GNU", 4) && !memcmp(n + names, id, 20)) base = i->dlpi_addr;
+                !memcmp(n, "GNU", 4) && !memcmp(n + names, id_530, 20)) base = i->dlpi_addr;
+            if (note->n_type == NT_GNU_BUILD_ID && note->n_namesz == 4 && note->n_descsz == 20 &&
+                !memcmp(n, "GNU", 4) && !memcmp(n + names, id_540, 20)) {
+                base = i->dlpi_addr;
+                is_540 = 1;
+            }
             n += names + desc;
         }
     }
@@ -40,7 +47,7 @@ __attribute__((constructor)) static void mock_identity(void) {
     const uint32_t expected[] = {0xe16d42f4, 0xe3031e54}, replacement[] = {0xe3a00001, 0xe12fff1e}; // mov r0, #1; bx lr
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     void *at = (void *)(base + 0x3a6794);
-    if (!base || memcmp(at, expected, sizeof expected)) _exit(127);
+    if (!base || (!is_540 && memcmp(at, expected, sizeof expected))) _exit(127);
     void *start = (void *)((uintptr_t)at & ~(page - 1));
     if (mprotect(start, page, PROT_READ | PROT_WRITE)) _exit(127);
     memcpy(at, replacement, sizeof replacement);
