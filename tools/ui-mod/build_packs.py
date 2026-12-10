@@ -8376,7 +8376,7 @@ SERVICES_MAIN = """
 		const f = scReFlow
 		if (!f || !ids || !(ids.length >= 0)) return
 		let named = false
-		for (let i = 0; i < ids.length; ++i) if (String(ids[i]) === f.uid) named = true
+		for (let i = 0; i < ids.length; ++i) if ((typeof ids[i] === "number" || typeof ids[i] === "string") && String(ids[i]) === f.uid) named = true
 		if (!named) return
 		scReTimeout.stop()
 		scReFlow = null
