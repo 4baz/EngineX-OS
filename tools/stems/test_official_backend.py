@@ -1153,8 +1153,7 @@ while True:
 
 
     def _run_bridge_with_child(self, frames, post_exit_sleep=0.0, in_blocks=2, block=4):
-        """Run serve_engine_native against a mock child that reads all input, answers `frames` frames in one
-        reply, closes stdout and then sleeps post_exit_sleep seconds. Returns (output, elapsed, error)."""
+        """Run serve_engine_native against a mock child that reads all input, answers `frames` frames in replies of at most one block, closes stdout and then sleeps post_exit_sleep seconds. Returns (output, elapsed, error)."""
         import time
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1165,8 +1164,11 @@ from struct import pack
 sys.stdin.buffer.read()
 a = sys.stdout.buffer
 a.write(b"preparing=done\\nnumReturnChannels=8\\n\\n")
-if {frames} > 0:
-    a.write(b"returnFrames={frames}\\n\\n" + pack("<f", 0.25) * ({frames} * 8))
+left = {frames}
+while left > 0:
+    n = min(left, {block})
+    a.write(b"returnFrames=%d\\n\\n" % n + pack("<f", 0.25) * (n * 8))
+    left -= n
 a.flush()
 os.close(1)
 time.sleep({post_exit_sleep})
