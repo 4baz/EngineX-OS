@@ -1152,5 +1152,62 @@ while True:
             self.assertLess(elapsed, 4.0, f'cleanup took {elapsed:.2f}s: terminate must wait 2 s, then kill')
 
 
+    def _run_bridge_with_child(self, frames, post_exit_sleep=0.0, in_blocks=2, block=4):
+        """Run serve_engine_native against a mock child that reads all input, answers `frames` frames in replies of at most one block, closes stdout and then sleeps post_exit_sleep seconds. Returns (output, elapsed, error)."""
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            child = Path(tmp) / 'stems-processor'
+            script = f'''#!{sys.executable}
+import os, sys, time
+from struct import pack
+sys.stdin.buffer.read()
+a = sys.stdout.buffer
+a.write(b"preparing=done\\nnumReturnChannels=8\\n\\n")
+left = {frames}
+while left > 0:
+    n = min(left, {block})
+    a.write(b"returnFrames=%d\\n\\n" % n + pack("<f", 0.25) * (n * 8))
+    left -= n
+a.flush()
+os.close(1)
+time.sleep({post_exit_sleep})
+'''
+            _write_exec(child, script.encode('utf-8'))
+            packet = b'action=block\nnumSamples=%d\n\n' % block + struct.pack('<%df' % (2 * block), *([0.25] * (2 * block)))
+            req = (b'numChannels=2\nsampleRate=44100\nmaxBlockSize=%d\n\n' % block) + packet * in_blocks + b'action=done\n\n'
+            out = io.BytesIO()
+            err = None
+            t0 = time.monotonic()
+            with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '0', 'ENGINEX_STEMS_PACKED_STEMS': '4'}):
+                try:
+                    worker.serve_engine_native(str(child), worker.Input(io.BytesIO(req)), out)
+                except Exception as exc:  # the test inspects it
+                    err = exc
+            return out.getvalue(), time.monotonic() - t0, err
+
+    def test_short_render_with_exit_zero_is_not_reported_as_success(self):
+        """107 P1: a child that read 8 frames, answered 4 and exited 0 must not get padded replies and a final
+        zero (which tell the deck the render is whole). The bridge fails; the Go side then falls back."""
+        out, _, err = self._run_bridge_with_child(frames=4)
+        self.assertIsInstance(err, ValueError)
+        self.assertIn('4 of 8 frames', str(err))
+        self.assertNotIn(b'returnFrames=0\n\n', out, 'no padding or final reply for a short render')
+
+    def test_complete_render_still_ends_with_its_final_reply(self):
+        """Control for the short-render test: 8 of 8 frames answered is a success with the final zero."""
+        out, _, err = self._run_bridge_with_child(frames=8)
+        self.assertIsNone(err)
+        self.assertTrue(out.endswith(b'returnFrames=0\n\n'))
+
+    def test_child_that_closes_stdout_then_keeps_working_is_bounded(self):
+        """107 P2: after stdout EOF the bridge waited without a bound for the child (3.06 s for a child working
+        3 s). It now waits 2 s, then terminates, as the cleanup does."""
+        out, elapsed, err = self._run_bridge_with_child(frames=8, post_exit_sleep=6.0)
+        self.assertIsNone(err)
+        self.assertLess(elapsed, 3.5, f'bridge held for {elapsed:.2f}s after stdout EOF')
+        self.assertTrue(out.endswith(b'returnFrames=0\n\n'))
+
+
 if __name__ == '__main__':
     unittest.main()

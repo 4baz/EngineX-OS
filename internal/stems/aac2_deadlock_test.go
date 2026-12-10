@@ -1092,6 +1092,208 @@ func TestAAC2ResumeSilentAcceptFallsBackWithinResumeHeaderTimeout(t *testing.T) 
 	}
 }
 
+// TestAAC2ResumeHeaderTimeoutIsOneBudgetAcrossBusyRetries (107 P3): lanResumeHeaderTimeout bounds the whole resume
+// phase. The renderer answers 503 for the first second of the resume, then accepts and stays silent; the local
+// fallback must start within the 400 ms budget (plus teardown) measured from the first resume request, not after
+// 1 s + 400 ms.
+func TestAAC2ResumeHeaderTimeoutIsOneBudgetAcrossBusyRetries(t *testing.T) {
+	oldMaxInFlight := maxInFlight
+	oldWindowWait := aacWindowWait
+	oldHookAddr := hookAddr
+	oldFallback := Fallback
+	oldBusyWait := lanResumeBusyWait
+	oldBusyPoll := lanResumeBusyPoll
+	oldHdr := lanResumeHeaderTimeout
+	maxInFlight = 4.0
+	aacWindowWait = 2 * time.Second
+	lanResumeBusyWait = 2 * time.Second
+	lanResumeBusyPoll = 30 * time.Millisecond
+	lanResumeHeaderTimeout = 400 * time.Millisecond
+	t.Cleanup(func() {
+		maxInFlight = oldMaxInFlight
+		aacWindowWait = oldWindowWait
+		hookAddr = oldHookAddr
+		Fallback = oldFallback
+		lanResumeBusyWait = oldBusyWait
+		lanResumeBusyPoll = oldBusyPoll
+		lanResumeHeaderTimeout = oldHdr
+	})
+
+	sockPath := filepath.Join(t.TempDir(), "stems-aac-silent.sock")
+	ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: sockPath, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	hookAddr = func() string { return sockPath }
+
+	var fallbackCalls atomic.Int32
+	var firstResume, fallbackAt atomic.Int64
+	Fallback = func() { fallbackCalls.Add(1); fallbackAt.Store(time.Now().UnixNano()) }
+
+	go func() {
+		c, err := ln.AcceptUnix()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b := make([]byte, 1<<17)
+		for {
+			_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+			n, err := c.Read(b)
+			if err != nil || n == 0 {
+				return
+			}
+			if b[0] == 'W' && b[1] == 1 {
+				_, _ = c.Write([]byte("Fcheck window too quiet"))
+				return
+			}
+		}
+	}()
+
+	const (
+		rate        = 44100
+		blockSize   = 1024
+		totalBlocks = 160
+		pcmBlocks   = 130
+	)
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reqCount.Add(1) > 1 {
+			firstResume.CompareAndSwap(0, time.Now().UnixNano())
+			if time.Since(time.Unix(0, firstResume.Load())) < time.Second {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+				return
+			}
+			// Accepted but silent: no response header ever arrives (a wedged renderer behind an open socket).
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			http.Error(w, "no full duplex", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Stems-Protocol", Protocol)
+		w.Header().Set(FramingHeader, "2")
+		w.Header().Set(EncodeHeader, EncodeAAC2)
+		w.WriteHeader(200)
+		http.NewResponseController(w).Flush()
+
+		fw := frameWriter{&flushWriter{w: w}}
+		pw := newPackWriter(fw)
+		pw.aac = func(m []byte) error { return fw.frame('A', m) }
+		pw.allowNoPCM = true
+
+		pr, pwPipe := io.Pipe()
+		go func() {
+			u := newUnpackWriter(pwPipe)
+			_, _ = io.Copy(u, r.Body)
+			pwPipe.Close()
+		}()
+		br := bufio.NewReader(pr)
+		readHdr := func() (map[string]string, error) {
+			f := map[string]string{}
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return nil, err
+				}
+				line = strings.TrimRight(line, "\r\n")
+				if line == "" {
+					if len(f) == 0 {
+						continue
+					}
+					return f, nil
+				}
+				k, v, _ := strings.Cut(line, "=")
+				f[k] = v
+			}
+		}
+		if _, err := readHdr(); err != nil {
+			return
+		}
+		_, _ = pw.Write([]byte("session=FFFFFFFFFFFFFFFF\n\npreparing=ready\n\npreparing=ready\nnumReturnChannels=8\n\n"))
+		_, _ = pw.Write(record(aacSession(rate)))
+		inBuf := make([]byte, blockSize*2*4)
+		pts := int64(-blockSize)
+		for sent := 0; ; sent++ {
+			f, err := readHdr()
+			if err != nil || f["action"] == "done" {
+				return
+			}
+			n, _ := strconv.Atoi(f["numSamples"])
+			if _, err := io.ReadFull(br, inBuf[:n*2*4]); err != nil {
+				return
+			}
+			if sent >= pcmBlocks {
+				_, _ = pw.Write(record(aacPacket(pts, int64(n), 64)))
+				_, _ = pw.Write([]byte(fmt.Sprintf("returnFrames=%d\npcm=0\n\n", n)))
+				return
+			}
+			outStems := make([]float32, 8*n)
+			for ch := 0; ch < 2; ch++ {
+				for j := 0; j < n; j++ {
+					v := math.Float32frombits(binary.LittleEndian.Uint32(inBuf[(ch*n+j)*4:]))
+					outStems[ch*n+j] = 0.5 * v
+					outStems[(6+ch)*n+j] = 0.5 * v
+				}
+			}
+			_, _ = pw.Write([]byte(fmt.Sprintf("returnFrames=%d\n\n", n)))
+			_, _ = pw.Write(f32s(outStems))
+			_, _ = pw.Write(record(aacPacket(pts, int64(n), 64)))
+			pts += int64(n)
+		}
+	}))
+	defer srv.Close()
+
+	var engIn bytes.Buffer
+	fmt.Fprintf(&engIn, "numChannels=2\nsampleRate=%d\nmaxBlockSize=%d\n\n", rate, blockSize)
+	inBlk := make([]float32, 2*blockSize)
+	for i := 0; i < blockSize; i++ {
+		v := 0.4 * float32(math.Sin(2*math.Pi*440*float64(i)/rate))
+		inBlk[i], inBlk[blockSize+i] = v, v
+	}
+	inBytes := f32s(inBlk)
+	for i := 0; i < totalBlocks; i++ {
+		fmt.Fprintf(&engIn, "action=block\nnumSamples=%d\n\n", blockSize)
+		engIn.Write(inBytes)
+	}
+	engIn.WriteString("action=done\n\n")
+
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	var out syncBuffer
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	began := time.Now()
+	go func() { done <- ProxyAAC2(ctx, srv.URL, secret, inR, &out) }()
+	go func() { _, _ = inW.Write(engIn.Bytes()) }()
+
+	if err := <-done; err != nil {
+		t.Fatalf("ProxyAAC2 should have succeeded via local fallback when LAN died: %v", err)
+	}
+	if d := time.Since(began); d > 8*time.Second {
+		t.Fatalf("silent resume took %v to fall back; the resume header timeout must bound it", d)
+	}
+	if fallbackCalls.Load() != 1 {
+		t.Fatalf("local Fallback ran %d times; want 1 when LAN resume genuinely failed", fallbackCalls.Load())
+	}
+	if d := time.Duration(fallbackAt.Load() - firstResume.Load()); d > 1200*time.Millisecond {
+		t.Fatalf("the resume phase took %v from its first request; one 400 ms budget must bound it across the 503 retries", d)
+	}
+	var seen Session
+	seen.FeedIn(engIn.Bytes())
+	seen.FeedOut(out.Bytes())
+	if err := seen.Complete(); err != nil {
+		t.Fatalf("Engine session incomplete after local fallback: %v", err)
+	}
+}
+
 // TestAAC2ResumeRejectsPackedStemsMismatch: the first response negotiated all 4 packed stems, so a resume
 // response that does not repeat X-Stems-Packed-Stems: 4 would be misread by the pipeline; it must be rejected and
 // the session must finish through the local fallback, never on the mismatched stream.

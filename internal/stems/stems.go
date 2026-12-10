@@ -170,6 +170,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		startupFired.Store(true)
 		cancel()
 	})
+	reqStart := time.Now()
 	resp, e := tr.RoundTrip(req)
 	startup.Stop()
 	if e != nil {
@@ -212,6 +213,10 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		link.giveUp() // an older renderer or relay: Engine encodes
 		link = nil
 	}
+	// 107 P2: HTTP 200 is not the worker's greeting (the backend flushes the status before it reads the worker's
+	// stdout), and the stall watchdog only runs while frames are owed. The startup bound therefore runs on until
+	// the worker's first bytes of the Stems stream, counted from the request.
+	go watchGreeting(ctx, pipe, startupTimeout-time.Since(reqStart), &startupFired, cancel)
 	// #197 round 4: a renderer that fails or stalls mid-way no longer loses the render (with Fallback set, as on a
 	// deck): the deck's own separator takes the session over from the first frame the renderer had not returned.
 	var stalled atomic.Bool
@@ -223,6 +228,8 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		why := uploadCause(e, conn.Load(), up)
 		if stalled.Load() {
 			why = fmt.Errorf("no stems from the renderer for %v", stall)
+		} else if startupFired.Load() && !pipe.workerHeard() {
+			why = fmt.Errorf("%w: no greeting from the renderer's worker within %v", ErrUnavailable, startupTimeout)
 		}
 		if Fallback == nil || callerCtx.Err() != nil {
 			return why
@@ -367,7 +374,14 @@ func newEngineRequest(ctx context.Context, endpoint, secret string, up *uploader
 // a single-slot enginex-stemsd finishes tearing down the cancelled aac2 worker.
 func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration) error {
 	deadline := time.Now().Add(lanResumeBusyWait)
+	// 107 P3: lanResumeHeaderTimeout is an absolute budget for the whole resume phase, busy (503) retries
+	// included, not a per-request allowance.
+	budget := time.Now().Add(lanResumeHeaderTimeout)
 	for {
+		left := time.Until(budget)
+		if left <= 0 {
+			return fmt.Errorf("%w: LAN resume got no answer within %v", ErrUnavailable, lanResumeHeaderTimeout)
+		}
 		replay, gen, ok := pipe.prepareLANResume()
 		if !ok {
 			return errAACNotVerified
@@ -388,9 +402,9 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			ic := &idleConn{Conn: c}
 			conn.Store(ic)
 			return ic, nil
-		}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: lanResumeHeaderTimeout, DisableCompression: true}
+		}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: left, DisableCompression: true}
 		var startupFired atomic.Bool
-		startup := time.AfterFunc(lanResumeHeaderTimeout, func() {
+		startup := time.AfterFunc(left, func() {
 			startupFired.Store(true)
 			rcancel()
 		})
@@ -409,7 +423,7 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 			rcancel()
 			tr.CloseIdleConnections()
 			select {
-			case <-time.After(lanResumeBusyPoll):
+			case <-time.After(min(lanResumeBusyPoll, max(time.Until(budget), 0))):
 				continue
 			case <-callerCtx.Done():
 				return callerCtx.Err()
@@ -480,6 +494,35 @@ var Fallback func()
 // stallTimeout: a renderer that returns no stems for this long while it owes frames has stalled (#197 round 4). It
 // matches the upload's write deadline, which ends the same wait when the renderer also stops taking the upload.
 var stallTimeout = 30 * time.Second
+
+// watchGreeting cancels the request when the worker has sent nothing of the Stems stream once d has passed. It sets
+// fired so the caller can tell this from a caller cancel. It ends as soon as the worker is heard or ctx is done.
+func watchGreeting(ctx context.Context, pipe *pipeline, d time.Duration, fired *atomic.Bool, cancel func()) {
+	if pipe.workerHeard() {
+		return
+	}
+	t := time.NewTimer(max(d, 0))
+	defer t.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+			if pipe.workerHeard() {
+				return
+			}
+		case <-t.C:
+			if pipe.workerHeard() {
+				return
+			}
+			fired.Store(true)
+			cancel()
+			return
+		}
+	}
+}
 
 // watchStall cancels the request once the renderer has returned nothing for stallTimeout while it owes frames.
 func watchStall(ctx context.Context, pipe *pipeline, stall time.Duration, stalled *atomic.Bool, cancel func()) {
