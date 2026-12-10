@@ -309,8 +309,8 @@ assert.match(notices()[0], /not available/);
 
     def test_swipe_edit_wraps_only_the_stems_answer(self):
         src = BUILD_PACKS.read_text(encoding="utf-8")
-        self.assertIn("const scStemmed = root.scReRoute(row, root.scStemStream(row.modelData.trackId))", src)
-        self.assertEqual(src.count("scReRoute("), 2)  # definition + the one swipe call site
+        self.assertIn("const scReAsked = !scStemmed && !!root.scReRoute && !!root.scReRoute(row, false)", src)
+        self.assertEqual(src.count("root.scReRoute(row, false)"), 1)  # the one swipe call site
         self.assertNotIn("EngineXManageStems", src)  # lane D's manager prompt is not part of this
 
 
@@ -326,7 +326,7 @@ class StemsReanalyzeBuiltQmlTest(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stderr[-2000:])
             for side in ("Left", "Right"):
                 qml = (out / "en/Skins/Embedded/Views/BrowseView/Components/Components" / f"Swipe{side}Item.qml").read_text(encoding="utf-8")
-                self.assertIn("root.scReRoute(row, root.scStemStream(row.modelData.trackId))", qml)
+                self.assertIn("root.scReRoute(row, false)", qml)
             qml = (out / "en/Skins/Embedded/Views/BrowseView/Components/Components/SwipeLeftItem.qml").read_text(encoding="utf-8")
             commit = qml.split("onCommit: (actionIndex, viaButton) => {", 1)[1].split("swipedLeft(", 1)[0]
             body = r"""
