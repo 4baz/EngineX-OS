@@ -40,6 +40,7 @@
 #include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <sys/statvfs.h>
+#include <sys/time.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -6579,6 +6580,130 @@ bad:
     return 0;
 }
 
+#ifndef OA_BGX_SOCKET
+#define OA_BGX_SOCKET "/run/enginex/analyzer.sock"
+#endif
+#define OA_BGX_MAX_BODY (16 << 20)
+#define OA_BGX_TIMEOUT_MS 20000
+#ifndef SC_UI_SETTINGS
+#define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+
+static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
+    uint32_t v;
+    if (!b || !p || size < 28 || memcmp(b, "EXPF", 4)) return 0;
+    memcpy(&v, b + 4, 4);
+    if (v != 1) return 0;
+    memcpy(&p->bpm, b + 8, 8);
+    size_t off = 16;
+    for (int i = 0; i < 3; i++) {
+        if (size - off < 4) return 0;
+        memcpy(&p->len[i], b + off, 4);
+        off += 4;
+        if (p->len[i] > size - off) return 0;
+        p->part[i] = b + off;
+        off += p->len[i];
+    }
+    if (off != size || p->len[0] < 20 || p->len[2] < 27 || !(p->bpm > 0 && p->bpm < 1000)) return 0;
+    p->buf = b;
+    return 1;
+}
+
+static int oa_bgx_enabled(void) {
+    FILE *f = fopen(SC_UI_SETTINGS, "re");
+    if (!f) return 1; // BeatGridX is the product default.
+    char line[128];
+    int enabled = 1;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "analysis_engine=", 16)) {
+            line[strcspn(line, "\r\n")] = 0;
+            enabled = !strcmp(line + 16, "beatgridx");
+            break;
+        }
+    }
+    fclose(f);
+    return enabled;
+}
+
+static size_t oa_json_quote(char *out, size_t cap, const char *s) {
+    size_t n = 0;
+    if (cap < 3) return 0;
+    out[n++] = '"';
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') {
+            if (n + 2 >= cap) return 0;
+            out[n++] = '\\';
+            out[n++] = (char)c;
+        } else if (c < 0x20) {
+            return 0;
+        } else {
+            if (n + 1 >= cap) return 0;
+            out[n++] = (char)c;
+        }
+    }
+    if (n + 2 > cap) return 0;
+    out[n++] = '"';
+    out[n] = 0;
+    return n;
+}
+
+static int oa_bgx_request(const char *path, struct oa_perf *p) {
+    if (!path || !*path || !p) return 0;
+    char library[PATH_MAX], qpath[PATH_MAX * 2], qlib[PATH_MAX * 2], body[PATH_MAX * 4 + 256];
+    const char *root = strstr(path, "/media/");
+    if (root == path) {
+        const char *slash = strchr(path + 7, '/');
+        if (!slash || (size_t)(slash - path) >= sizeof library - 16) return 0;
+        int n = snprintf(library, sizeof library, "%.*s/Engine Library", (int)(slash - path), path);
+        if (n <= 0 || (size_t)n >= sizeof library) return 0;
+    } else {
+        snprintf(library, sizeof library, "%s", "/data/AppDataUser/AIR Music Technology/Engine/Engine Library");
+    }
+    if (!oa_json_quote(qpath, sizeof qpath, path) || !oa_json_quote(qlib, sizeof qlib, library)) return 0;
+    int n = snprintf(body, sizeof body,
+                     "{\"library\":%s,\"track_id\":0,\"path\":%s,\"sample_rate\":0,\"format\":\"\",\"source\":\"engine-load\",\"timeout_ms\":19000}",
+                     qlib, qpath);
+    if (n <= 0 || (size_t)n >= sizeof body) return 0;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    struct timeval tv = {.tv_sec = OA_BGX_TIMEOUT_MS / 1000, .tv_usec = (OA_BGX_TIMEOUT_MS % 1000) * 1000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (strlen(OA_BGX_SOCKET) >= sizeof addr.sun_path) { close(fd); return 0; }
+    strcpy(addr.sun_path, OA_BGX_SOCKET);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) { close(fd); return 0; }
+    char head[512];
+    n = snprintf(head, sizeof head,
+                 "POST /v1/enginex/analyzer/track HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+                 n);
+    if (n <= 0 || (size_t)n >= sizeof head || write(fd, head, (size_t)n) != n || write(fd, body, strlen(body)) != (ssize_t)strlen(body)) {
+        close(fd);
+        return 0;
+    }
+    char *raw = malloc(OA_BGX_MAX_BODY + 8192);
+    if (!raw) { close(fd); return 0; }
+    size_t got = 0;
+    for (;;) {
+        ssize_t r = read(fd, raw + got, OA_BGX_MAX_BODY + 8192 - got);
+        if (r > 0) { got += (size_t)r; continue; }
+        if (r < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(fd);
+    char *sep = got >= 4 ? memmem(raw, got, "\r\n\r\n", 4) : NULL;
+    if (!sep || strncmp(raw, "HTTP/1.1 200 ", 13)) { free(raw); return 0; }
+    size_t header = (size_t)(sep - raw) + 4;
+    size_t body_len = got - header;
+    if (body_len > OA_BGX_MAX_BODY || !oa_read_perf_buffer(raw + header, body_len, p)) {
+        free(raw);
+        return 0;
+    }
+    return 1;
+}
+
 static void oa_emit(void *o, int signal, void *arg) {
     void *args[] = {NULL, arg};
     oa_activate(o, oa_meta, signal, arg ? args : NULL);
@@ -6711,6 +6836,39 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
         usleep(50000);
     }
     return !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
+}
+
+// BeatGridX takeover for a never-analysed direct load. The service owns all
+// decoding and native blob construction. If it cannot answer, return 0 so the
+// caller immediately enters the unchanged stock OfflineAnalyzer path.
+static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
+    if (!oa_bgx_enabled() || !path || !*path || (prefs && prefs[12])) return 0;
+    struct oa_perf p = {0};
+    if (!oa_bgx_request(path, &p)) {
+        oa_log("bgx-fallback-stock", path, 0);
+        return 0;
+    }
+    oa_emit(o, OA_STARTED, NULL);
+    if (!oa_settle(o, p.part[0], p.len[0])) {
+        oa_emit(o, OA_STOPPED, NULL);
+        oa_emit(o, OA_FINISHED, NULL);
+        free(p.buf);
+        oa_log("bgx-stopped-stock", path, 0);
+        return 1;
+    }
+    oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    oa_emit_bytes(o, OA_OVERVIEW, p.part[2], p.len[2]);
+    oa_emit_bytes(o, OA_OVERVIEW_RGB, p.part[2], p.len[2]);
+    double progress = 1.0, bpm = (float)p.bpm;
+    *(float *)((char *)o + OA_PROGRESS) = 1.0f;
+    oa_emit(o, OA_PROGRESS_SIG, &progress);
+    oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    oa_emit(o, OA_DONE, &bpm);
+    oa_emit(o, OA_FINISHED, NULL);
+    free(p.buf);
+    oa_log("bgx-replayed", path, 0);
+    return 1;
 }
 
 // An uncompressed overview of at most 1 MiB whose header's bin counts match its length.
@@ -7063,6 +7221,9 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
     if (hf_on(HF_GATEWAY) && oa_replay_stream_ov(o, path, prefs)) return;
 #endif
     if (hf_on(HF_RB_BRIDGE) && oa_replay(o, path, prefs)) return;
+    char bgx_path[PATH_MAX];
+    if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, bgx_path, sizeof bgx_path) &&
+        !oa_is_shadow_path(bgx_path) && oa_bgx_replay(o, bgx_path, prefs)) return;
     int armed = 0;
     char utf8[PATH_MAX], rpath[PATH_MAX];
     int supported = 0;
