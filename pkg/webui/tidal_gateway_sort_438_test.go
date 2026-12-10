@@ -274,3 +274,21 @@ func TestSortProviderTracksSortsInPlace(t *testing.T) {
 		t.Fatal("the default order must leave the list alone")
 	}
 }
+
+// #438 review: a row with a key but no tempo must still carry its key to the list columns.
+func TestLabelWithBPMCarriesAKeyWithoutATempo(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		t    providers.Track
+		want string
+	}{
+		{"both", providers.Track{Provider: "deezer", BPM: 128, Key: "8A"}, "Deezer [128 BPM 8A]"},
+		{"bpm only", providers.Track{Provider: "deezer", BPM: 127.5}, "Deezer [128 BPM]"},
+		{"key only", providers.Track{Provider: "deezer", Key: "8A"}, "Deezer [8A]"},
+		{"neither", providers.Track{Provider: "deezer"}, "Deezer"},
+	} {
+		if got := labelWithBPM(c.t); got != c.want {
+			t.Errorf("%s: label = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
