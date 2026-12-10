@@ -376,7 +376,8 @@ SH
     read -ra svc_cmd <<< "$(python3 -I "$TOOL" unit-exec "$engine_dropin" --key ExecStart | tail -1 | sed 's/^[-@+!:]*//')"
     # ExecStart= is "<guard> service /usr/Engine/Scripts/runengine"; the sandbox runs the engine script itself,
     # as the Gen-1 gate does: runengine's setup-prerequisites.sh tunes the host.
-    in_root "${engine_env[@]}" LD_PRELOAD="$engine_preload" "${svc_cmd[0]}" service /usr/Engine/Scripts/engine "$PRODUCT" > "$W/$name-engine.log" 2>&1 & pid[engine]=$!
+    in_root "${engine_env[@]}" ENGINEX_UI_HOOK="$engine_preload" LD_PRELOAD="$engine_preload" \
+        "${svc_cmd[0]}" service /usr/Engine/Scripts/engine "$PRODUCT" > "$W/$name-engine.log" 2>&1 & pid[engine]=$!
     check "$name: stream-sync listens on :8080" wait_for 120 curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui
     local log=$W/$name-engine.log
     check "$name: UI hook loaded the $LANG_PACK pack" wait_for "$ENGINE_START" grep -aq "packs/$LANG_PACK: [0-9]* files" "$log"
