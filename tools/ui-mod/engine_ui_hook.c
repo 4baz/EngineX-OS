@@ -6584,7 +6584,11 @@ bad:
 #define OA_BGX_SOCKET "/run/enginex/analyzer.sock"
 #endif
 #define OA_BGX_MAX_BODY (16 << 20)
+#define OA_BGX_MAX_HEADER 8192
+#define OA_BGX_SETUP_MS 1000
+#ifndef OA_BGX_TIMEOUT_MS
 #define OA_BGX_TIMEOUT_MS 120000
+#endif
 #ifndef SC_UI_SETTINGS
 #define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
 #endif
@@ -6610,7 +6614,6 @@ static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
         off += p->len[i];
     }
     if (off != size || p->len[0] < 20 || p->len[2] < 27 || !(p->bpm > 0 && p->bpm < 1000)) return 0;
-    p->buf = b;
     return 1;
 }
 
@@ -6653,6 +6656,72 @@ static size_t oa_json_quote(char *out, size_t cap, const char *s) {
     return n;
 }
 
+static long long oa_bgx_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int oa_bgx_wait(int fd, short events, long long deadline_ms) {
+    for (;;) {
+        long long remaining = deadline_ms - oa_bgx_now_ms();
+        if (remaining <= 0) return 0;
+        struct pollfd pfd = {.fd = fd, .events = events};
+        int timeout = remaining > INT_MAX ? INT_MAX : (int)remaining;
+        int rc = poll(&pfd, 1, timeout);
+        if (rc > 0 && (pfd.revents & (events | POLLERR | POLLHUP))) return 1;
+        if (rc == 0) return 0;
+        if (rc < 0 && errno == EINTR) continue;
+        return 0;
+    }
+}
+
+static int oa_bgx_send(int fd, const char *buf, size_t len, long long deadline_ms) {
+    size_t off = 0;
+    while (off < len) {
+        if (!oa_bgx_wait(fd, POLLOUT, deadline_ms)) return 0;
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int oa_bgx_content_length(const char *head, size_t len, size_t *out) {
+    if (len < 17 || len > OA_BGX_MAX_HEADER || memcmp(head, "HTTP/1.1 200 ", 13)) return 0;
+    const char *end = head + len;
+    const char *status_end = memmem(head, len, "\r\n", 2);
+    if (!status_end || status_end < head + 13) return 0;
+    int found = 0;
+    for (const char *line = status_end + 2; line < end;) {
+        const char *line_end = memmem(line, (size_t)(end - line), "\r\n", 2);
+        if (!line_end) return 0;
+        size_t size = (size_t)(line_end - line);
+        if (!size) return found;
+        if (*line == ' ' || *line == '\t') return 0;
+        if (size >= 18 && !strncasecmp(line, "Transfer-Encoding:", 18)) return 0;
+        if (size >= 15 && !strncasecmp(line, "Content-Length:", 15)) {
+            if (found) return 0;
+            const char *value = line + 15;
+            while (value < line_end && (*value == ' ' || *value == '\t')) value++;
+            if (value == line_end || *value < '0' || *value > '9') return 0;
+            size_t length = 0;
+            while (value < line_end && *value >= '0' && *value <= '9') {
+                length = length * 10 + (size_t)(*value++ - '0');
+                if (length > OA_BGX_MAX_BODY) return 0;
+            }
+            while (value < line_end && (*value == ' ' || *value == '\t')) value++;
+            if (value != line_end || length < 28) return 0;
+            *out = length;
+            found = 1;
+        }
+        line = line_end + 2;
+    }
+    return 0;
+}
+
 static int oa_bgx_request(const char *path, struct oa_perf *p) {
     if (!path || !*path || !p) return 0;
     char library[PATH_MAX], qpath[PATH_MAX * 2], qlib[PATH_MAX * 2], body[PATH_MAX * 4 + 256];
@@ -6672,44 +6741,71 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     if (n <= 0 || (size_t)n >= sizeof body) return 0;
     size_t request_len = (size_t)n;
 
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    long long started_ms = oa_bgx_now_ms();
+    long long deadline_ms = started_ms + OA_BGX_TIMEOUT_MS;
+    long long setup_ms = started_ms + OA_BGX_SETUP_MS;
+    if (setup_ms > deadline_ms) setup_ms = deadline_ms;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0) return 0;
-    struct timeval tv = {.tv_sec = OA_BGX_TIMEOUT_MS / 1000, .tv_usec = (OA_BGX_TIMEOUT_MS % 1000) * 1000};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (strlen(OA_BGX_SOCKET) >= sizeof addr.sun_path) { close(fd); return 0; }
     strcpy(addr.sun_path, OA_BGX_SOCKET);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) { OA_BGX_DEBUG("bgx connect: %s\n", strerror(errno)); close(fd); return 0; }
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0 && errno != EINPROGRESS) {
+        OA_BGX_DEBUG("bgx connect: %s\n", strerror(errno)); close(fd); return 0;
+    }
+    if (!oa_bgx_wait(fd, POLLOUT, setup_ms)) { close(fd); return 0; }
+    int so_error = 0; socklen_t so_len = sizeof so_error;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) || so_error) {
+        OA_BGX_DEBUG("bgx connect completion: %s\n", strerror(so_error ? so_error : errno));
+        close(fd); return 0;
+    }
     char head[512];
     n = snprintf(head, sizeof head,
                  "POST /v1/enginex/analyzer/track HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
                  (int)request_len);
-    if (n <= 0 || (size_t)n >= sizeof head || write(fd, head, (size_t)n) != n || write(fd, body, request_len) != (ssize_t)request_len) {
+    if (n <= 0 || (size_t)n >= sizeof head || !oa_bgx_send(fd, head, (size_t)n, setup_ms) ||
+        !oa_bgx_send(fd, body, request_len, setup_ms)) {
         OA_BGX_DEBUG("bgx write failed errno=%s\n", strerror(errno));
         close(fd);
         return 0;
     }
-    char *raw = malloc(OA_BGX_MAX_BODY + 8192);
-    if (!raw) { close(fd); return 0; }
-    size_t got = 0;
+    char raw_head[OA_BGX_MAX_HEADER];
+    char *raw = NULL;
+    size_t got = 0, response_length = 0;
     for (;;) {
-        ssize_t r = read(fd, raw + got, OA_BGX_MAX_BODY + 8192 - got);
-        if (r > 0) { got += (size_t)r; continue; }
-        if (r < 0 && errno == EINTR) continue;
-        break;
+        if (!oa_bgx_wait(fd, POLLIN, deadline_ms)) break;
+        size_t capacity = raw ? response_length : sizeof raw_head;
+        ssize_t nread = read(fd, (raw ? raw : raw_head) + got, capacity - got);
+        if (nread < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (nread <= 0) break;
+        got += (size_t)nread;
+        if (!raw) {
+            const char *separator = memmem(raw_head, got, "\r\n\r\n", 4);
+            if (!separator) {
+                if (got == sizeof raw_head) break;
+                continue;
+            }
+            size_t header = (size_t)(separator - raw_head) + 4;
+            if (!oa_bgx_content_length(raw_head, header, &response_length) ||
+                got - header > response_length) break;
+            raw = malloc(response_length);
+            if (!raw) break;
+            got -= header;
+            memcpy(raw, raw_head + header, got);
+        }
+        if (got == response_length) {
+            struct oa_perf result = {0};
+            if (oa_bgx_now_ms() >= deadline_ms || !oa_read_perf_buffer(raw, response_length, &result)) break;
+            result.buf = raw;
+            *p = result;
+            close(fd);
+            return 1;
+        }
     }
+    OA_BGX_DEBUG("bgx response rejected or incomplete\n");
     close(fd);
-    char *sep = got >= 4 ? memmem(raw, got, "\r\n\r\n", 4) : NULL;
-    if (!sep || strncmp(raw, "HTTP/1.1 200 ", 13)) { OA_BGX_DEBUG("bgx response bad got=%zu head=%.64s\n", got, raw); free(raw); return 0; }
-    size_t header = (size_t)(sep - raw) + 4;
-    size_t response_len = got - header;
-    if (response_len > OA_BGX_MAX_BODY || !oa_read_perf_buffer(raw + header, response_len, p)) {
-        OA_BGX_DEBUG("bgx body invalid len=%zu\n", response_len);
-        free(raw);
-        return 0;
-    }
-    return 1;
+    free(raw);
+    return 0;
 }
 
 static void oa_emit(void *o, int signal, void *arg) {

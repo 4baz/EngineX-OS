@@ -7,6 +7,7 @@ static char settings_file[4096];
 static char socket_file[4096];
 #define SC_UI_SETTINGS settings_file
 #define OA_BGX_SOCKET socket_file
+#define OA_BGX_TIMEOUT_MS 500
 #include "engine_ui_hook.c"
 #include <assert.h>
 #include <sys/socket.h>
@@ -16,20 +17,54 @@ struct response_server {
     int fd;
     const char *body;
     size_t len;
+    const char *headers;
+    int drip;
 };
 
 static void *serve_response(void *arg) {
     struct response_server *srv = arg;
     int c = accept(srv->fd, NULL, NULL);
     assert(c >= 0);
+    // The whole request, head and body: the client sends them in two writes, and closing after the head alone
+    // would race the second one into EPIPE.
     char req[4096];
-    (void)read(c, req, sizeof req);
+    size_t got = 0;
+    for (;;) {
+        ssize_t r = read(c, req + got, sizeof req - 1 - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+        req[got] = 0;
+        char *sep = strstr(req, "\r\n\r\n");
+        if (sep) {
+            char *cl = strcasestr(req, "Content-Length:");
+            size_t body = cl ? (size_t)strtoul(cl + 15, NULL, 10) : 0;
+            if (got >= (size_t)(sep + 4 - req) + body) break;
+        }
+        if (got >= sizeof req - 1) break;
+    }
     char head[256];
-    int n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", srv->len);
+    int n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\n%s\r\n", srv->headers);
     assert(n > 0 && write(c, head, (size_t)n) == n);
-    assert(write(c, srv->body, srv->len) == (ssize_t)srv->len);
+    if (srv->drip) {
+        for (size_t i = 0; i < srv->len; i++) {
+            usleep(110000);
+            if (send(c, srv->body + i, 1, MSG_NOSIGNAL) != 1) break;
+        }
+    } else {
+        (void)send(c, srv->body, srv->len, MSG_NOSIGNAL);
+    }
     close(c);
     return NULL;
+}
+
+static int run_request(int fd, const char *body, size_t len, const char *headers, int drip,
+                       struct oa_perf *parsed) {
+    pthread_t thread;
+    struct response_server server = {.fd = fd, .body = body, .len = len, .headers = headers, .drip = drip};
+    assert(!pthread_create(&thread, NULL, serve_response, &server));
+    int result = oa_bgx_request("/media/USB/Music/song.wav", parsed);
+    assert(!pthread_join(thread, NULL));
+    return result;
 }
 
 static void write_setting(const char *value) {
@@ -66,8 +101,12 @@ int main(void) {
         off += lens[i];
     }
     struct oa_perf parsed = {0};
-    assert(oa_read_perf_buffer(body, off, &parsed));
+    char *owned = malloc(off);
+    assert(owned);
+    memcpy(owned, body, off);
+    assert(oa_read_perf_buffer(owned, off, &parsed));
     assert(parsed.bpm == 128.0 && parsed.len[0] == sizeof track && parsed.len[2] == sizeof overview);
+    free(owned);
 
     char socket_template[] = "/tmp/enginex-analysis-sock-XXXXXX";
     int tmp = mkstemp(socket_template);
@@ -82,11 +121,20 @@ int main(void) {
     strcpy(addr.sun_path, socket_file);
     assert(!bind(listener, (struct sockaddr *)&addr, sizeof addr));
     assert(!listen(listener, 1));
-    struct response_server srv = {.fd = listener, .body = body, .len = off};
-    pthread_t thread;
-    assert(!pthread_create(&thread, NULL, serve_response, &srv));
-    assert(oa_bgx_request("/media/USB/Music/song.wav", &parsed));
-    assert(!pthread_join(thread, NULL));
+    char headers[128];
+    snprintf(headers, sizeof headers, "Content-Length: %zu\r\n", off);
+    assert(run_request(listener, body, off, headers, 0, &parsed));
+    assert(parsed.bpm == 128.0 && parsed.len[1] == sizeof beats);
+    free(parsed.buf); // The successful HTTP reply must retain its allocation base.
+
+    assert(!run_request(listener, body, off, "", 0, &parsed));
+    assert(!run_request(listener, body, off - 1, headers, 0, &parsed));
+    snprintf(headers, sizeof headers, "Content-Length: %zu\r\nTransfer-Encoding: chunked\r\n", off);
+    assert(!run_request(listener, body, off, headers, 0, &parsed));
+
+    // The peer stays active every 110 ms, but the request expires at 500 ms.
+    snprintf(headers, sizeof headers, "Content-Length: %zu\r\n", off);
+    assert(!run_request(listener, body, off, headers, 1, &parsed));
     close(listener);
     unlink(socket_file);
     unlink(settings_file);
