@@ -6588,6 +6588,11 @@ bad:
 #ifndef SC_UI_SETTINGS
 #define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
 #endif
+#ifdef ENGINE_UI_HOOK_TEST
+#define OA_BGX_DEBUG(...) fprintf(stderr, __VA_ARGS__)
+#else
+#define OA_BGX_DEBUG(...) ((void)0)
+#endif
 
 static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
     uint32_t v;
@@ -6665,6 +6670,7 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
                      "{\"library\":%s,\"track_id\":0,\"path\":%s,\"sample_rate\":0,\"format\":\"\",\"source\":\"engine-load\",\"timeout_ms\":19000}",
                      qlib, qpath);
     if (n <= 0 || (size_t)n >= sizeof body) return 0;
+    size_t request_len = (size_t)n;
 
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return 0;
@@ -6674,12 +6680,13 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (strlen(OA_BGX_SOCKET) >= sizeof addr.sun_path) { close(fd); return 0; }
     strcpy(addr.sun_path, OA_BGX_SOCKET);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) { close(fd); return 0; }
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) { OA_BGX_DEBUG("bgx connect: %s\n", strerror(errno)); close(fd); return 0; }
     char head[512];
     n = snprintf(head, sizeof head,
                  "POST /v1/enginex/analyzer/track HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-                 n);
-    if (n <= 0 || (size_t)n >= sizeof head || write(fd, head, (size_t)n) != n || write(fd, body, strlen(body)) != (ssize_t)strlen(body)) {
+                 (int)request_len);
+    if (n <= 0 || (size_t)n >= sizeof head || write(fd, head, (size_t)n) != n || write(fd, body, request_len) != (ssize_t)request_len) {
+        OA_BGX_DEBUG("bgx write failed errno=%s\n", strerror(errno));
         close(fd);
         return 0;
     }
@@ -6694,10 +6701,11 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     }
     close(fd);
     char *sep = got >= 4 ? memmem(raw, got, "\r\n\r\n", 4) : NULL;
-    if (!sep || strncmp(raw, "HTTP/1.1 200 ", 13)) { free(raw); return 0; }
+    if (!sep || strncmp(raw, "HTTP/1.1 200 ", 13)) { OA_BGX_DEBUG("bgx response bad got=%zu head=%.64s\n", got, raw); free(raw); return 0; }
     size_t header = (size_t)(sep - raw) + 4;
-    size_t body_len = got - header;
-    if (body_len > OA_BGX_MAX_BODY || !oa_read_perf_buffer(raw + header, body_len, p)) {
+    size_t response_len = got - header;
+    if (response_len > OA_BGX_MAX_BODY || !oa_read_perf_buffer(raw + header, response_len, p)) {
+        OA_BGX_DEBUG("bgx body invalid len=%zu\n", response_len);
         free(raw);
         return 0;
     }

@@ -15,6 +15,7 @@ static char socket_file[4096];
 struct response_server {
     int fd;
     const char *body;
+    size_t len;
 };
 
 static void *serve_response(void *arg) {
@@ -24,9 +25,9 @@ static void *serve_response(void *arg) {
     char req[4096];
     (void)read(c, req, sizeof req);
     char head[256];
-    int n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", strlen(srv->body));
+    int n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", srv->len);
     assert(n > 0 && write(c, head, (size_t)n) == n);
-    assert(write(c, srv->body, strlen(srv->body)) == (ssize_t)strlen(srv->body));
+    assert(write(c, srv->body, srv->len) == (ssize_t)srv->len);
     close(c);
     return NULL;
 }
@@ -81,7 +82,7 @@ int main(void) {
     strcpy(addr.sun_path, socket_file);
     assert(!bind(listener, (struct sockaddr *)&addr, sizeof addr));
     assert(!listen(listener, 1));
-    struct response_server srv = {.fd = listener, .body = body};
+    struct response_server srv = {.fd = listener, .body = body, .len = off};
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, serve_response, &srv));
     assert(oa_bgx_request("/media/USB/Music/song.wav", &parsed));
