@@ -37,9 +37,15 @@ type hookClient struct {
 // run executes the hook client for one audio path; ok is true when its validator accepted a 200.
 func (c *hookClient) run(path string) (ok bool, bpm float64, parts [3][]byte) {
 	c.t.Helper()
-	out, err := exec.Command(c.bin, c.sock, path, c.outDir).CombinedOutput()
+	cmd := exec.Command(c.bin, c.sock, path, c.outDir)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr // the hook client's own debug lines
+	out, err := cmd.Output()
+	if stderr.Len() > 0 {
+		c.t.Logf("hook client: %s", strings.TrimSpace(stderr.String()))
+	}
 	if err != nil {
-		c.t.Fatalf("hook client: %v\n%s", err, out)
+		c.t.Fatalf("hook client: %v\n%s%s", err, out, stderr.String())
 	}
 	c.lastOut = strings.TrimSpace(string(out))
 	if c.lastOut == "FAILOPEN" {
