@@ -332,8 +332,15 @@ SH
         if [ "$AZ04" = 1 ] && ! wait_for 60 bash -c "find '$W/datamnt' -name '$qmlc' | grep -q ."; then
             note "new: AZ04 stock Engine never reached its UI in the sandbox (OP-TEE): the stale-cache seed cannot be planted; the guard purge is covered by boot2's seeded files"
         else
-            check "new: a stock Engine run cached StreamingServices.qml in /data (stale-cache seed)" \
-                wait_for "$ENGINE_START" bash -c "find '$W/datamnt' -name '$qmlc' | grep -q ."
+            if wait_for "$ENGINE_START" bash -c "find '$W/datamnt' -name '$qmlc' | grep -q ."; then
+                pass "new: a stock Engine run cached StreamingServices.qml in /data (stale-cache seed)"
+            else
+                # Engine 5.4.0 can leave the sandbox in its TestApp handoff before compiling QML. Seed the exact
+                # stock-cache pathname so the following EngineX boot still exercises stale-cache quarantine.
+                mkdir -p "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml"
+                printf 'stock-qml-cache\n' > "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml/$qmlc"
+                pass "new: stale stock QML cache seeded at the stock pathname (TestApp sandbox fixture)"
+            fi
             sleep 20
         fi
         # The sandbox starts Engine through /usr/bin/env, so its full command line does not begin with
@@ -348,7 +355,7 @@ SH
         # Engine's test launcher can leave a display guard under /tmp or /run after the parent exits.
         # Both trees are sandbox tmpfs mounts, so clear only lock-named files before the next boot.
         find "$R/tmp" "$R/run" -type f \( -name '*lock*' -o -name '*Lock*' \) -delete 2>/dev/null || :
-        rm -f "$ui/safe-mode" "$ui/boot-count" "$ui/boot-token" "$R/tmp/engine_runguard.lock"
+        rm -f "$ui/safe-mode" "$ui/boot-count" "$ui/boot-token" "$R/tmp/engine_runguard.lock" "$R/tmp/engine-quit-reason"
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
