@@ -107,7 +107,8 @@
   const MAX_ARCHIVE_CONTENTS = 16 * 1024 * 1024;
   const MAX_ARCHIVE_ENTRIES = 4096;
   const MAX_QML_BYTES = 512 * 1024;
-  const dec = new TextDecoder(), utf8 = new TextDecoder("utf-8", { fatal: true }), enc = new TextEncoder();
+  const MAX_MANIFEST_BYTES = 64 * 1024; // pkg/mods maxManifestBytes
+  const dec = new TextDecoder(), utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }) /* keep a BOM so JSON.parse rejects it like Go */, enc = new TextEncoder();
   const pipe = async (buf, t) => new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(t)).arrayBuffer());
   const gunzip = async (buf) => {
     if (buf.byteLength > MAX_ARCHIVE_COMPRESSED) throw new Error("archive exceeds 16 MiB");
@@ -153,8 +154,8 @@
       if (longName) { name = longName; longName = null; }
       // Same set as the deck installer (pkg/mods): regular files and directories only; type 7 (contiguous) is unsupported there.
       if (type !== "0" && type !== "\0" && type !== "5") throw new Error("unsupported archive entry type " + type + ": " + name);
-      // Drop "." segments like filepath.Join on the deck, so lookups and duplicate checks see the real destination.
-      out.push({ name: name.split("/").filter((seg) => seg !== ".").join("/"), type, size, data });
+      // Keep the original name for admission; only normalize it after checking the raw member.
+      out.push({ name, type, size, data });
     }
     return out;
   }
@@ -213,58 +214,100 @@
     return stack.length ? `unclosed '${String.fromCharCode(stack[stack.length - 1])}' in QML` : "";
   }
 
-  const isSemver = (v) => typeof v === "string" && /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(v);
-  const validateCompat = (m, errors) => {
-    for (const k of ["minEngineVersion", "maxEngineVersion"]) if (m[k] !== undefined && !isSemver(m[k])) errors.push(`"${k}" must be a semantic version (x.y.z)`);
-    if (m.minEngineVersion !== undefined && m.maxEngineVersion !== undefined && isSemver(m.minEngineVersion) && isSemver(m.maxEngineVersion)) {
-      const a = m.minEngineVersion.split(/[.+-]/)[0].split(".").map(Number), b = m.maxEngineVersion.split(/[.+-]/)[0].split(".").map(Number);
-      if (a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])))) errors.push('"minEngineVersion" cannot exceed "maxEngineVersion"');
+  // Canonical codes from internal/installer/proto/boards.go (covered by the parity test).
+  const BOARD_CODES = Object.freeze(["jp07", "jp08", "jp11", "jp13", "jp14", "jc11", "jc16", "nh08",
+    "jp21", "jp20", "jc11s", "jp11s", "nh08s", "nh10", "jp24", "rmz2"]);
+  const UINT32_MAX = 0xffffffff;
+  function parseEngineVersion(value, upper) {
+    if (typeof value !== "string") return null;
+    const parts = value.split(".");
+    if (parts.length < 3 || parts.length > 4 || parts.some((p) =>
+      !p.length || p.length > 10 || /[^0-9]/.test(p) || Number(p) > UINT32_MAX)) return null;
+    const v = parts.map(Number); // every uint32 is exactly representable
+    if (v.length === 3) v.push(upper ? UINT32_MAX : 0);
+    return v;
+  }
+
+  function validateCompat(m, errors, locale) {
+    const bounds = ["minEngineVersion", "maxEngineVersion"].map((k, i) => {
+      if (m[k] === undefined) return null;
+      const v = parseEngineVersion(m[k], i === 1);
+      if (!v) errors.push(`"${k}": ` + L("需要三段或四段无符号 32 位十进制数", "需要三段或四段無符號 32 位十進位數", "expected 3 or 4 unsigned 32-bit decimal components")[locale]);
+      return v;
+    });
+    const [lo, hi] = bounds;
+    if (lo && hi) {
+      const i = lo.findIndex((n, i) => n !== hi[i]);
+      if (i !== -1 && lo[i] > hi[i]) errors.push(L("minEngineVersion 不能高于 maxEngineVersion", "minEngineVersion 不能高於 maxEngineVersion", "minEngineVersion cannot exceed maxEngineVersion")[locale]);
     }
-    if (m.supportedBoards !== undefined && (!Array.isArray(m.supportedBoards) || !m.supportedBoards.length || m.supportedBoards.some((x) => typeof x !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(x)))) errors.push('"supportedBoards" must be a non-empty array of board IDs');
-  };
+    const boards = m.supportedBoards;
+    if (boards !== undefined && (!Array.isArray(boards) || boards.length < 1 || boards.length > 64 ||
+        !boards.every((b) => typeof b === "string" && BOARD_CODES.includes(b.toLowerCase())))) {
+      errors.push(L("supportedBoards 必须包含 1 至 64 个正式板卡代码", "supportedBoards 必須包含 1 至 64 個正式板卡代碼", "supportedBoards must contain 1 to 64 canonical board codes")[locale]);
+    }
+  }
 
   const decodeUtf8 = (bytes, label) => { try { return utf8.decode(bytes); } catch { throw new Error(`${label} is not valid UTF-8`); } };
 
   // 返回 { ok, errors, warnings, manifest, root, files }
-  function validate(entries) {
-    const errors = [], warnings = [];
-    const seen = new Set();
+  const cleanMember = (p) => p.split("/").filter((s) => s && s !== ".").join("/");
+  function validate(entries, locale = "e") {
+    const errors = [], warnings = [], files = [];
+    const byName = new Map(), manifests = new Set();
+    const advice = (s, t, e) => warnings.push(L("发布建议：" + s, "發布建議：" + t, "Publication advice: " + e)[locale]);
     for (const e of entries) {
-      if (!safeRel(e.name)) errors.push("unsafe path in archive: " + e.name);
-      if (e.type !== "5") {
-        // The deck extracts to filepath.Join(stage, name), so "./" and "//" segments collapse to the same destination.
-        const norm = e.name.replace(/\\/g, "/").split("/").filter((s) => s !== "" && s !== ".").join("/");
-        if (seen.has(norm)) errors.push("duplicate archive path: " + e.name);
-        seen.add(norm);
+      if (e.type === "5" && (e.name === "." || e.name === "./")) continue;
+      const name = cleanMember(e.name);
+      if (!safeRel(e.name) || e.name.includes("\\") || !name) {
+        errors.push(L("不安全的归档路径：", "不安全的封存路徑：", "unsafe path in archive: ")[locale] + e.name);
+        continue;
       }
       if (e.type === "1" || e.type === "2") errors.push("links are not allowed: " + e.name);
+      if (e.type === "0" || e.type === "\0") {
+        if (byName.has(name)) errors.push("duplicate archive path: " + name);
+        const file = { ...e, name };
+        byName.set(name, file);
+        files.push(file);
+      }
+      // filepath.Glob sees both files and (even implicit) directories. Only
+      // regular files can be read as a manifest once there is exactly one match.
+      const parts = name.split("/", 2);
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i] === "mod.json" || parts[i] === "manifest.json") manifests.add(parts.slice(0, i + 1).join("/"));
+      }
     }
-    const files = entries.filter((e) => e.type === "0" || e.type === "\0");
-    const mj = files.filter((e) => /^([^/]+\/)?mod\.json$/.test(e.name)).sort((a, b) => a.name.length - b.name.length)[0];
-    if (!mj) return { ok: false, errors: [...errors, "mod.json not found (expected mod.json or <id>/mod.json)"], warnings, files };
-    const root = mj.name.slice(0, -"mod.json".length);
+    const mj = manifests.size === 1 ? byName.get([...manifests][0]) : null;
+    if (!mj) return { ok: false, errors: [...errors, L("根目录或一级子目录中必须恰有一个清单文件（mod.json 或 manifest.json）", "根目錄或第一層子目錄中必須恰有一個清單檔案（mod.json 或 manifest.json）", "expected exactly one root or first-level manifest file (mod.json or manifest.json)")[locale]], warnings, files };
+    const root = mj.name.slice(0, mj.name.lastIndexOf("/") + 1);
     let m;
-    try { m = JSON.parse(decodeUtf8(mj.data, "mod.json")); } catch (err) { errors.push("mod.json is not valid JSON: " + err.message); }
-    if (m && (typeof m !== "object" || Array.isArray(m))) { errors.push("mod.json must be an object"); m = null; }
+    try { if (mj.size > MAX_MANIFEST_BYTES) throw new Error("manifest larger than 64 KiB"); m = JSON.parse(decodeUtf8(mj.data, mj.name)); } catch (err) { errors.push(mj.name + L("：无效 JSON：", "：無效 JSON：", ": invalid JSON: ")[locale] + err.message); }
+    if (m !== undefined && (!m || typeof m !== "object" || Array.isArray(m))) {
+      errors.push(mj.name + L("：必须是 JSON 对象", "：必須是 JSON 物件", ": expected a JSON object")[locale]); m = null;
+    }
     if (m) {
-      const has = (p) => files.some((f) => f.name === root + p.replace(/^\.\//, ""));
       if (!ID_RE.test(m.id || "")) errors.push(`invalid id "${m.id ?? ""}": must match ${ID_RE.source}`);
-      for (const k of ["name", "version"]) if (typeof m[k] !== "string" || !m[k].trim()) errors.push(`"${k}" is required`);
+      for (const k of ["name", "version"]) {
+        if (m[k] != null && typeof m[k] !== "string") errors.push(`"${k}": ` + L("需要字符串", "需要字串", "expected a string")[locale]);
+        else if (!m[k]?.trim()) advice(`请填写 ${k}`, `請填寫 ${k}`, `provide a non-empty ${k}`);
+      }
       if (!m.author) warnings.push('"author" is empty');
       if (!m.description) warnings.push('"description" is empty');
       const qml = m.qmlFiles && typeof m.qmlFiles === "object" && !Array.isArray(m.qmlFiles) ? m.qmlFiles : {};
       if (m.qmlFiles !== undefined && qml !== m.qmlFiles) errors.push('"qmlFiles" must be an object { "src.qml": "qrc/target.qml" }');
       if (!Object.keys(qml).length && !m.script) errors.push('mod must define "qmlFiles" or "script"');
-      validateCompat(m, errors);
+      validateCompat(m, errors, locale);
       const targets = new Set();
       for (const [src, dst] of Object.entries(qml)) {
+        const source = safeRel(src) ? byName.get(root + cleanMember(src)) : null;
         if (!safeRel(src)) errors.push(`unsafe QML source "${src}"`);
-        else if (!has(src)) errors.push(`QML source missing from package: ${src}`);
+        else if (!source) errors.push(`QML source missing from package: ${src}`);
         if (!safeRel(dst)) errors.push(`unsafe QML target "${dst}"`);
         if (!/\.qml$/i.test(dst)) errors.push(`QML destination path must end with .qml: ${dst}`);
-        if (targets.has(dst)) errors.push(`duplicate QML destination target: ${dst}`);
-        targets.add(dst);
-        const source = files.find((f) => f.name === root + src.replace(/^\.\//, ""));
+        if (safeRel(dst)) {
+          const target = cleanMember(dst);
+          if (targets.has(target)) advice(`QML 目标重复：${dst}`, `QML 目標重複：${dst}`, `duplicate QML destination: ${dst}`);
+          targets.add(target);
+        }
         if (source) {
           if (source.size === 0) errors.push(`QML source file "${src}" is empty`);
           if (source.size > MAX_QML_BYTES) errors.push(`QML source file "${src}" exceeds 512 KiB limit (${source.size} bytes)`);
@@ -275,28 +318,28 @@
       }
       if (m.script) {
         if (!safeRel(m.script)) errors.push(`unsafe script path "${m.script}"`);
-        else if (!has(m.script)) errors.push(`script missing from package: ${m.script}`);
+        else if (!byName.has(root + cleanMember(m.script))) errors.push(`script missing from package: ${m.script}`);
       }
       if (root && m.id && root !== m.id + "/") warnings.push(`top folder "${root}" differs from id "${m.id}"; the deck uses /mods/<folder>/`);
     }
-    return { ok: !errors.length, errors, warnings, manifest: m, root, files };
+    return { ok: !errors.length, errors, warnings, manifest: m, manifestName: mj.name.slice(root.length), root, files };
   }
 
-  async function inspect(gzBuf) {
+  async function inspect(gzBuf, locale = "e") {
     const sha = await sha256(gzBuf);
     let entries;
     try { entries = untar(await gunzip(gzBuf)); } catch (err) { return { ok: false, errors: ["not a valid .tar.gz: " + err.message], warnings: [], files: [], sha, size: gzBuf.byteLength }; }
-    return { ...validate(entries), sha, size: gzBuf.byteLength };
+    return { ...validate(entries, locale), sha, size: gzBuf.byteLength };
   }
 
-  async function build(manifest, userFiles) {
+  async function build(manifest, userFiles, locale = "e") {
     const dir = manifest.id + "/";
     const files = [{ name: dir + "mod.json", data: enc.encode(JSON.stringify(manifest, null, 2) + "\n") }, ...userFiles.map((f) => ({ name: dir + f.name, data: f.data }))];
     const gz = await gzip(tar(files));
-    return { gz, report: await inspect(gz) };
+    return { gz, report: await inspect(gz, locale) };
   }
 
-  if (typeof document === "undefined") { module.exports = { untar, tar, gzip, gunzip, sha256, validate, inspect, build, safeRel }; return; }
+  if (typeof document === "undefined") { module.exports = { untar, tar, gzip, gunzip, sha256, validate, inspect, build, safeRel, BOARD_CODES }; return; }
 
   /* ───────────── 数据：registry + GitHub + localStorage ───────────── */
   const starOf = (body) => { const m = String(body).match(/(?:★|rating|评分|評分)[^\n]{0,40}?\b([1-5])\s*\/\s*5\b/i); return m ? +m[1] : 0; };
@@ -527,13 +570,14 @@
         ${r.errors.length ? `<ul>${r.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
         ${r.warnings.length ? `<p class="mx-dim">${u.warn}</p><ul>${r.warnings.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
         <dl class="mx-dl"><dt>${u.sha}</dt><dd><code class="mx-sha">${esc(r.sha)}</code></dd><dt>${u.size}</dt><dd>${kb(r.size)}</dd>
-          ${r.manifest ? `<dt>mod.json</dt><dd><pre>${esc(JSON.stringify(r.manifest, null, 2))}</pre></dd>` : ""}
+          ${r.manifest ? `<dt>${esc(r.manifestName)}</dt><dd><pre>${esc(JSON.stringify(r.manifest, null, 2))}</pre></dd>` : ""}
           <dt>${u.files}</dt><dd>${r.files.map((x) => `<code>${esc(x.name)}</code> <small>${kb(x.size)}</small>`).join("<br>")}</dd></dl>
         ${r.ok ? `<div class="mx-acts"><button class="btn pri" data-act="keep">${u.keep}</button><button class="btn" data-act="submit">${u.submit}</button></div><p class="mx-dim">${md(u.submitHint)}</p>` : ""}
       </section>` : ""}`;
   }
 
-  const fileName = () => `${upload.report.manifest.id}-${upload.report.manifest.version}.tar.gz`;
+  const packageTitle = (m) => [T(m.name) || m.id, m.version && "v" + m.version].filter(Boolean).join(" ");
+  const fileName = () => [upload.report.manifest.id, upload.report.manifest.version].filter(Boolean).join("-") + ".tar.gz";
   function download(bytes, name) {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([bytes], { type: "application/gzip" }));
@@ -548,10 +592,10 @@
     const m = r.manifest;
     let man = JSON.stringify(m, null, 2);
     if (man.length > 4000) man = man.slice(0, 4000) + "\n…";
-    return [`### ${T(m.name)} v${m.version}`, "", m.description || "", "",
+    return [`### ${packageTitle(m)}`, "", m.description || "", "",
       "| | |", "|---|---|", `| ID | \`${m.id}\` |`, `| Author | ${m.author || ""} |`, `| Category | ${m.category || ""} |`, `| Package | \`${fileName()}\` (${kb(r.size)}) |`, `| SHA-256 | \`${r.sha}\` |`, "",
-      "### mod.json", "```json", man, "```", "", "### Files", ...r.files.slice(0, 40).map((f) => `- \`${f.name}\` (${kb(f.size)})`), "",
-      "### Install", "1. Web console `http://<deck IP>:8080` → **Mod Hub** → drop the `.tar.gz`.", `2. Or extract it into \`/mods/\` on a USB stick (\`/mods/${m.id}/mod.json\`).`, "",
+      "### " + r.manifestName, "```json", man, "```", "", "### Files", ...r.files.slice(0, 40).map((f) => `- \`${f.name}\` (${kb(f.size)})`), "",
+      "### Install", "1. Web console `http://<deck IP>:8080` → **Mod Hub** → drop the `.tar.gz`.", `2. Or extract it into \`/mods/\` on a USB stick (\`/mods/${m.id}/${r.manifestName}\`).`, "",
       `> ⬇ Attach \`${fileName()}\` to this Issue (drag & drop) so others can download it.`, "", "_Validated in the browser on enginexdj.com/#mods_"].join("\n");
   }
 
@@ -564,7 +608,7 @@
     if (input.dataset.pick === "tgz") {
       if (!u8[0]) return;
       upload.gz = u8[0].data;
-      upload.report = await inspect(u8[0].data);
+      upload.report = await inspect(u8[0].data, lang);
     } else {
       upload.files = u8;
       upload.script = u8.findIndex((f) => /\.sh$/i.test(f.name));
@@ -584,7 +628,7 @@
     const man = { id: fd.id.trim(), name: fd.name.trim(), version: fd.version.trim(), author: fd.author.trim(), category: fd.category, description: fd.description.trim() };
     if (Object.keys(qmlFiles).length) man.qmlFiles = qmlFiles;
     if (upload.script >= 0 && files[upload.script]) man.script = files[upload.script].name;
-    try { const b = await build(man, files); upload.gz = b.gz; upload.report = b.report; }
+    try { const b = await build(man, files, lang); upload.gz = b.gz; upload.report = b.report; }
     catch (err) { upload.report = { ok: false, errors: [err.message], warnings: [], files: [], sha: "", size: 0 }; }
     uploadView();
   }
@@ -611,7 +655,7 @@
         $("#mx-upload").close(); cat = "all"; shell(); paint();
       } else if (act === "submit") {
         const m = upload.report.manifest;
-        open(`${GH}/issues/new?labels=mod&title=${encodeURIComponent(`[Mod] ${T(m.name)} v${m.version}`)}&body=${encodeURIComponent(issueBody(upload.report))}`, "_blank", "noopener");
+        open(`${GH}/issues/new?labels=mod&title=${encodeURIComponent(`[Mod] ${packageTitle(m)}`)}&body=${encodeURIComponent(issueBody(upload.report))}`, "_blank", "noopener");
       } else if (act === "dellocal") {
         const key = $("#mx-detail").dataset.key;
         save(LS_LOCAL, load(LS_LOCAL, []).filter((x) => "local:" + x.id !== key));
