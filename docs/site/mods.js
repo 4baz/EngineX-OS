@@ -256,7 +256,7 @@
     for (const e of entries) {
       if (e.type === "5" && (e.name === "." || e.name === "./")) continue;
       const name = cleanMember(e.name);
-      if (!safeRel(e.name) || !name) {
+      if (!safeRel(e.name) || e.name.includes("\\") || !name) {
         errors.push(L("不安全的归档路径：", "不安全的封存路徑：", "unsafe path in archive: ")[locale] + e.name);
         continue;
       }
