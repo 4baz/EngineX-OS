@@ -8278,7 +8278,7 @@ SERVICES_MAIN = """
 	// own removal and render for that one track (removeStemsFromDrive -> tracksRemoved -> startRenderTracks). A track without Stems never comes
 	// here: the stock path runs unchanged. Only Engine's own answer naming exactly this track moves the flow on; the timer only ends it with a
 	// message, it never starts the render.
-	property var scReFlow: null // {uid, warned, render, reqId}: the one confirmed track waiting for Engine's removal answer
+	property var scReFlow: null // {uid, warned}, plus {render, reqId} for a Web Console request: the one confirmed track waiting for Engine's removal answer
 	function scReUri(uid) {
 		const lines = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "").split("\\n")
 		const m = /(?:^|[?&])uri=([^&#]*)/.exec(lines[0] || "")
@@ -8366,7 +8366,7 @@ SERVICES_MAIN = """
 	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
 	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
 	function scReBegin(uid, render, reqId) {
-		scReFlow = {uid: uid, warned: false, render: render, reqId: reqId}
+		scReFlow = reqId ? {uid: uid, warned: false, render: render, reqId: reqId} : {uid: uid, warned: false}
 		scReTimeout.restart()
 		try {
 			root.scStemQueue.removeStemsFromDrive(uid)
@@ -8386,7 +8386,7 @@ SERVICES_MAIN = """
 		if (!named) return
 		scReTimeout.stop()
 		scReFlow = null
-		if (!f.render) {
+		if (f.render === false) {
 			scMgrReport(f.reqId, "done", "")
 			return
 		}

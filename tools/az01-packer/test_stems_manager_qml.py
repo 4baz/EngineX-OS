@@ -178,7 +178,7 @@ assert.equal(gets.length, 2);
     def test_the_deck_flow_still_asks_the_dj_for_its_own_taps(self):
         self.js(r"""
 scReConfirm('42');                                               // the deck's own "Analyze Again" path
-assert.equal(scReFlow.render, true); assert.equal(scReFlow.reqId, '');
+assert.deepEqual(scReFlow, {uid: '42', warned: false});    // no request id: nothing is reported
 scReRemoved([42]);
 assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
 assert.deepEqual(sent, []);                                      // nothing reported to the console
