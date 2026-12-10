@@ -153,8 +153,8 @@
       if (longName) { name = longName; longName = null; }
       // Same set as the deck installer (pkg/mods): regular files and directories only; type 7 (contiguous) is unsupported there.
       if (type !== "0" && type !== "\0" && type !== "5") throw new Error("unsupported archive entry type " + type + ": " + name);
-      // Drop "." segments like filepath.Join on the deck, so lookups and duplicate checks see the real destination.
-      out.push({ name: name.split("/").filter((seg) => seg !== ".").join("/"), type, size, data });
+      // Keep the original name for admission; only normalize it after checking the raw member.
+      out.push({ name, type, size, data });
     }
     return out;
   }
@@ -249,22 +249,32 @@
   const decodeUtf8 = (bytes, label) => { try { return utf8.decode(bytes); } catch { throw new Error(`${label} is not valid UTF-8`); } };
 
   // 返回 { ok, errors, warnings, manifest, root, files }
+  const cleanMember = (p) => p.split("/").filter((s) => s && s !== ".").join("/");
   function validate(entries, locale = "e") {
-    const errors = [], warnings = [];
-    const seen = new Set();
+    const errors = [], warnings = [], files = [];
+    const byName = new Map(), manifests = new Set();
     for (const e of entries) {
-      if (!safeRel(e.name)) errors.push("unsafe path in archive: " + e.name);
-      if (e.type !== "5") {
-        // The deck extracts to filepath.Join(stage, name), so "./" and "//" segments collapse to the same destination.
-        const norm = e.name.replace(/\\/g, "/").split("/").filter((s) => s !== "" && s !== ".").join("/");
-        if (seen.has(norm)) errors.push("duplicate archive path: " + e.name);
-        seen.add(norm);
+      if (e.type === "5" && (e.name === "." || e.name === "./")) continue;
+      const name = cleanMember(e.name);
+      if (!safeRel(e.name) || !name) {
+        errors.push(L("不安全的归档路径：", "不安全的封存路徑：", "unsafe path in archive: ")[locale] + e.name);
+        continue;
       }
       if (e.type === "1" || e.type === "2") errors.push("links are not allowed: " + e.name);
+      if (e.type === "0" || e.type === "\0") {
+        if (byName.has(name)) errors.push("duplicate archive path: " + name);
+        const file = { ...e, name };
+        byName.set(name, file);
+        files.push(file);
+      }
+      // filepath.Glob sees both files and (even implicit) directories. Only
+      // regular files can be read as a manifest once there is exactly one match.
+      const parts = name.split("/", 2);
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i] === "mod.json" || parts[i] === "manifest.json") manifests.add(parts.slice(0, i + 1).join("/"));
+      }
     }
-    const files = entries.filter((e) => e.type === "0" || e.type === "\0");
-    const manifests = files.filter((e) => /^(?:[^/]+\/)?(?:mod|manifest)\.json$/.test(e.name));
-    const mj = manifests.length === 1 ? manifests[0] : null;
+    const mj = manifests.size === 1 ? byName.get([...manifests][0]) : null;
     if (!mj) return { ok: false, errors: [...errors, L("根目录或一级子目录中必须恰有一个清单文件（mod.json 或 manifest.json）", "根目錄或第一層子目錄中必須恰有一個清單檔案（mod.json 或 manifest.json）", "expected exactly one root or first-level manifest file (mod.json or manifest.json)")[locale]], warnings, files };
     const root = mj.name.slice(0, mj.name.lastIndexOf("/") + 1);
     let m;
@@ -273,7 +283,6 @@
       errors.push(mj.name + L("：必须是 JSON 对象", "：必須是 JSON 物件", ": expected a JSON object")[locale]); m = null;
     }
     if (m) {
-      const has = (p) => files.some((f) => f.name === root + p.replace(/^\.\//, ""));
       if (!ID_RE.test(m.id || "")) errors.push(`invalid id "${m.id ?? ""}": must match ${ID_RE.source}`);
       for (const k of ["name", "version"]) if (typeof m[k] !== "string" || !m[k].trim()) errors.push(`"${k}" is required`);
       if (!m.author) warnings.push('"author" is empty');
@@ -284,13 +293,13 @@
       validateCompat(m, errors, locale);
       const targets = new Set();
       for (const [src, dst] of Object.entries(qml)) {
+        const source = safeRel(src) ? byName.get(root + cleanMember(src)) : null;
         if (!safeRel(src)) errors.push(`unsafe QML source "${src}"`);
-        else if (!has(src)) errors.push(`QML source missing from package: ${src}`);
+        else if (!source) errors.push(`QML source missing from package: ${src}`);
         if (!safeRel(dst)) errors.push(`unsafe QML target "${dst}"`);
         if (!/\.qml$/i.test(dst)) errors.push(`QML destination path must end with .qml: ${dst}`);
         if (targets.has(dst)) errors.push(`duplicate QML destination target: ${dst}`);
         targets.add(dst);
-        const source = files.find((f) => f.name === root + src.replace(/^\.\//, ""));
         if (source) {
           if (source.size === 0) errors.push(`QML source file "${src}" is empty`);
           if (source.size > MAX_QML_BYTES) errors.push(`QML source file "${src}" exceeds 512 KiB limit (${source.size} bytes)`);
@@ -301,7 +310,7 @@
       }
       if (m.script) {
         if (!safeRel(m.script)) errors.push(`unsafe script path "${m.script}"`);
-        else if (!has(m.script)) errors.push(`script missing from package: ${m.script}`);
+        else if (!byName.has(root + cleanMember(m.script))) errors.push(`script missing from package: ${m.script}`);
       }
       if (root && m.id && root !== m.id + "/") warnings.push(`top folder "${root}" differs from id "${m.id}"; the deck uses /mods/<folder>/`);
     }

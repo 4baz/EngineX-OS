@@ -115,6 +115,11 @@ async function sharedCorpus() {
   report = await inspect(await gzip(tar([mj, { name: 'parity-test/./main.qml', data: enc.encode('Item {}') }])));
   assert.equal(report.ok, true, report.errors.join('; '));
 
+  // A normalized source is still validated, not merely found by name.
+  report = await checked(manifest({ qmlFiles: { 'a/./main.qml': 'Deck/Main.qml' } }),
+    [{ name: 'a/main.qml', data: enc.encode('Item {') }]);
+  expectError(report, 'unclosed');
+
   const many = [{ name: 'parity-test/mod.json', data: enc.encode(JSON.stringify({ id: 'parity-test', name: 'x', version: '1.0.0', script: 'run.sh' })) }, { name: 'parity-test/run.sh', data: enc.encode('#!/bin/sh') }];
   for (let i = 0; i < 4095; i++) many.push({ name: `parity-test/assets/${i}.txt`, data: new Uint8Array() });
   report = await inspect(await gzip(tar(many)));
