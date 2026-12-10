@@ -41,6 +41,12 @@ struct sc_pioneer_fx {
     /* Zero preserves the legacy AZ04 master effect exactly. */
     int controlled;
     float time, parameter;
+    /* Render rate in Hz of the callback this bank runs in; 0 means 48000 (legacy and Beat FX). Color FX sets it from
+     * the measured master rate (engine_ui_hook.c cfx_render_rate) so cutoffs and delay times are the same in Hz and ms. */
+    unsigned rate, rate_seen;
+    float rate_sc, rate_isc;  /* rate / 48000 and its inverse, clamped to 0.5 .. 2 (the ring holds 500 ms at 96 kHz) */
+    uint32_t coef_cnt;        /* samples until the next coefficient refresh (Color FX styles recompute per block, not per sample) */
+    float c_hc, c_lc;         /* Dub Echo / Space one-pole coefficients at this rate */
 
     /* Spiral: variable fractional delay pitch-shifting feedback delay */
     float spiral_head_a;   /* fractional head offset [0, W) */
@@ -66,11 +72,12 @@ struct sc_pioneer_fx {
     uint32_t dub_fade;
 
     /* Space: multi-tap delay + decorrelated L/R allpass diffusers */
-    float ap1_l[149], ap1_r[173];
+    /* Allpass lengths are 149/173, 373/409 and 541/587 samples at 48 kHz, scaled with the rate (up to 2x). */
+    float ap1_l[298], ap1_r[346];
     uint32_t ap1_pos_l, ap1_pos_r;
-    float ap2_l[373], ap2_r[409];
+    float ap2_l[746], ap2_r[818];
     uint32_t ap2_pos_l, ap2_pos_r;
-    float ap3_l[541], ap3_r[587];
+    float ap3_l[1082], ap3_r[1174];
     uint32_t ap3_pos_l, ap3_pos_r;
     float space_lp_l, space_lp_r;
 
@@ -81,6 +88,8 @@ struct sc_pioneer_fx {
     /* Filter: 2 cascaded 2-pole TPT-SVF stages (24 dB/oct) per channel */
     float flt_ic1_l[2], flt_ic2_l[2];
     float flt_ic1_r[2], flt_ic2_r[2];
+    float flt_a1[2], flt_a2[2], flt_a3[2], flt_k2; /* per-block coefficients of the two stages */
+    int flt_hp;
 };
 
 static inline int sc_pioneer_fx_parse(const char *val)
@@ -238,6 +247,103 @@ static inline float sc_pfx_allpass(float *buf, uint32_t *pos, uint32_t len, floa
     return out;
 }
 
+/* ---- Color FX rate handling (Dub Echo, Space, Filter) ----
+ * Every constant below that was tuned at 48 kHz is a time or a frequency; at another render rate it is rescaled so a
+ * knob position gives the same cutoff in Hz and the same delay in ms. No libm, no allocation. */
+#define SC_PFX_BASE_RATE 48000.0f
+#define SC_PFX_COEF_BLOCK 16u /* coefficient refresh interval in samples (0.33 ms at 48 kHz) */
+
+/* log2(x) for 0 < x <= 1 (result <= 0), from the exponent bits and an atanh series on the mantissa (error < 1e-5). */
+static inline float sc_pfx_log2_unit(float x)
+{
+    if (!(x > 1.0e-30f)) return -99.0f;
+    if (x >= 1.0f) return 0.0f;
+    uint32_t b;
+    memcpy(&b, &x, sizeof b);
+    int e = (int)((b >> 23) & 0xffu) - 127;
+    b = (b & 0x007fffffu) | 0x3f800000u;
+    float m;
+    memcpy(&m, &b, sizeof m);
+    float t = (m - 1.0f) / (m + 1.0f), t2 = t * t;
+    float ln = 2.0f * t * (1.0f + t2 * (0.33333334f + t2 * (0.2f + t2 * 0.14285715f)));
+    return (float)e + ln * 1.442695f;
+}
+
+/* A one-pole coefficient tuned at 48 kHz, moved to another rate: 1 - (1 - c)^(48000 / rate). Same corner frequency. */
+static inline float sc_pfx_pole_rate(float c, float inv_sc)
+{
+    if (inv_sc > 0.9999f && inv_sc < 1.0001f) return c;
+    if (!(c > 0.0f)) return 0.0f;
+    if (c >= 1.0f) return 1.0f;
+    float y = -inv_sc * sc_pfx_log2_unit(1.0f - c);
+    if (y > 15.0f) return 1.0f;
+    return 1.0f - 1.0f / sc_pfx_exp2(y);
+}
+
+/* The render rate a bank runs at: scale 0.5 .. 2 against 48 kHz. Refreshes the cached pair when the rate changes. */
+static inline void sc_pfx_rate_sync(struct sc_pioneer_fx *s)
+{
+    if (s->rate_sc > 0.0f && s->rate == s->rate_seen) return;
+    unsigned r = s->rate ? s->rate : 48000u;
+    float sc = (float)r * (1.0f / SC_PFX_BASE_RATE);
+    if (sc < 0.5f) sc = 0.5f;
+    if (sc > 2.0f) sc = 2.0f;
+    s->rate_sc = sc;
+    s->rate_isc = 1.0f / sc;
+    s->rate_seen = s->rate;
+    s->coef_cnt = 0;
+}
+
+/* ---- Filter law (all frequencies in Hz) ----
+ * The knob's distance from centre, with a 0.5 % neutral dead band each side, is amt 0..1. Low-pass (left) sweeps from
+ * fully open at 20 kHz down to 45 Hz, high-pass (right) from fully open at 20 Hz up to 9 kHz, exponential in amt, so the
+ * first millimetre of travel moves the cutoff a little and there is no dry/filtered crossfade to phase. */
+#define SC_PFX_FLT_DEAD 0.005f
+#define SC_PFX_FLT_LP_TOP 20000.0f
+#define SC_PFX_FLT_LP_OCT 8.7959f /* log2(20000 / 45) */
+#define SC_PFX_FLT_HP_BOTTOM 20.0f
+#define SC_PFX_FLT_HP_OCT 8.8138f /* log2(9000 / 20) */
+#define SC_PFX_FLT_Q_MAX 4.0f
+static inline float sc_pfx_filter_amt(float time)
+{
+    float a = time < 0.5f ? 0.5f - time : time - 0.5f;
+    if (a <= SC_PFX_FLT_DEAD) return 0.0f;
+    a = (a - SC_PFX_FLT_DEAD) * (1.0f / (0.5f - SC_PFX_FLT_DEAD));
+    return a > 1.0f ? 1.0f : a;
+}
+/* Cutoff in Hz for the render rate (never above 0.4 x rate: the tan approximation stops there). */
+static inline float sc_pfx_filter_fc(int hp, float amt, unsigned rate)
+{
+    float fc = hp ? SC_PFX_FLT_HP_BOTTOM * sc_pfx_exp2(SC_PFX_FLT_HP_OCT * amt)
+                  : SC_PFX_FLT_LP_TOP / sc_pfx_exp2(SC_PFX_FLT_LP_OCT * amt);
+    float top = 0.4f * (float)(rate ? rate : 48000u);
+    return fc > top ? top : fc;
+}
+/* Resonance of the second stage: Butterworth at centre, rising with the square of the travel toward the extremes, as on a
+ * DJ mixer. Parameter 0.5 (what the hook sends) reaches Q 2.8 at the ends; the cap keeps the peak under +12 dB. */
+static inline float sc_pfx_filter_q(float amt, float param)
+{
+    float q = 0.7071068f + amt * amt * (0.60f + 3.00f * param);
+    return q > SC_PFX_FLT_Q_MAX ? SC_PFX_FLT_Q_MAX : q;
+}
+static inline void sc_pfx_filter_coefs(struct sc_pioneer_fx *s, float time, float param)
+{
+    float amt = sc_pfx_filter_amt(time);
+    int hp = time > 0.5f;
+    unsigned rate = s->rate ? s->rate : 48000u;
+    float fc = sc_pfx_filter_fc(hp, amt, rate);
+    float g = sc_pfx_tan(3.14159265f * fc / (float)rate);
+    float k1 = 1.4142136f, k2 = 1.0f / sc_pfx_filter_q(amt, param);
+    s->flt_hp = hp;
+    s->flt_k2 = k2;
+    s->flt_a1[0] = 1.0f / (1.0f + g * (g + k1));
+    s->flt_a2[0] = g * s->flt_a1[0];
+    s->flt_a3[0] = g * s->flt_a2[0];
+    s->flt_a1[1] = 1.0f / (1.0f + g * (g + k2));
+    s->flt_a2[1] = g * s->flt_a1[1];
+    s->flt_a3[1] = g * s->flt_a2[1];
+}
+
 static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float *r, unsigned frames, int mode)
 {
     if (!s || !l || frames == 0)
@@ -266,6 +372,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         s->fl_phase = s->fl_lp_l = s->fl_lp_r = 0.0f;
         s->flt_ic1_l[0] = s->flt_ic1_l[1] = s->flt_ic2_l[0] = s->flt_ic2_l[1] = 0.0f;
         s->flt_ic1_r[0] = s->flt_ic1_r[1] = s->flt_ic2_r[0] = s->flt_ic2_r[1] = 0.0f;
+        s->coef_cnt = 0;
         s->ap1_pos_l = s->ap1_pos_r = 0;
         s->ap2_pos_l = s->ap2_pos_r = 0;
         s->ap3_pos_l = s->ap3_pos_r = 0;
@@ -281,6 +388,8 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         memset(s->ap3_r, 0, sizeof(s->ap3_r));
     }
 
+    sc_pfx_rate_sync(s);
+    const float rsc = s->rate_sc, risc = s->rate_isc;
     const float time = s->controlled ? s->time : 0.5f;
     const float param = s->controlled ? s->parameter : 0.5f;
     const float delay = s->controlled ? 4800.0f + time * 38400.0f : 24000.0f;
@@ -292,6 +401,10 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         float in_l = sc_pfx_sanitize(l[i]);
         float in_r = r ? sc_pfx_sanitize(r[i]) : 0.0f;
         float out_l = in_l, out_r = in_r;
+        /* Rate 0 is the legacy path (Beat FX routes, and Color FX until the render rate is measured): Dub Echo and Space
+         * keep their per-sample coefficients bit for bit (test_px_off_golden.c). The Filter always works per block. */
+        const int refresh = s->coef_cnt == 0 || (!s->rate && mode != SC_PFX_FILTER);
+        s->coef_cnt = refresh ? SC_PFX_COEF_BLOCK - 1u : s->coef_cnt - 1u;
 
         switch (mode) {
         case SC_PFX_SPIRAL: {
@@ -439,17 +552,20 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         }
 
         case SC_PFX_DUB_ECHO: {
-            /* Dub Echo: 119.3 ms (5726 samples @ 48kHz, ~135 ms CCW) resonant bandpass + tape saturation */
+            /* Dub Echo: 119.3 ms (5726 samples @ 48 kHz, ~135 ms CCW), the same time in ms at any rate resonant bandpass + tape saturation */
             float ccw = time < 0.5f ? (0.5f - time) * 2.0f : 0.0f;
             float cw = time > 0.5f ? (time - 0.5f) * 2.0f : 0.0f;
             float amt = ccw + cw;
-            float d_samp = (ccw > 0.0f) ? (5726.0f + ccw * 768.0f) : 5726.0f;
+            float d_samp = ((ccw > 0.0f) ? (5726.0f + ccw * 768.0f) : 5726.0f) * rsc;
             float dl = sc_pfx_read_ring(s->buf_l, (float)wpos - d_samp);
-            float dr = sc_pfx_read_ring(s->buf_r, (float)wpos - (d_samp + 24.0f));
+            float dr = sc_pfx_read_ring(s->buf_r, (float)wpos - (d_samp + 24.0f * rsc));
 
             /* Spectral tilt bandpass: warm CCW, bright/tight CW */
-            float hc = 0.014f + cw * 0.16f;
-            float lc = 0.62f - ccw * 0.44f + cw * 0.14f;
+            if (refresh) {
+                s->c_hc = sc_pfx_pole_rate(0.014f + cw * 0.16f, risc);
+                s->c_lc = sc_pfx_pole_rate(0.62f - ccw * 0.44f + cw * 0.14f, risc);
+            }
+            const float hc = s->c_hc, lc = s->c_lc;
             s->dub_hp_l = sc_pfx_state(s->dub_hp_l + hc * (dl - s->dub_hp_l));
             s->dub_hp_r = sc_pfx_state(s->dub_hp_r + hc * (dr - s->dub_hp_r));
             float bpl = dl - s->dub_hp_l;
@@ -462,8 +578,9 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             if (fb < 0.25f) fb = 0.25f;
             if (fb > 0.89f) fb = 0.89f;
             float in_send = 0.92f;
-            if (s->dub_fade < 64u)
-                in_send *= (float)(++s->dub_fade) * (1.0f / 64.0f);
+            const uint32_t fade_n = (uint32_t)(64.0f * rsc);
+            if (s->dub_fade < fade_n)
+                in_send *= (float)(++s->dub_fade) / (float)fade_n;
             s->buf_l[wpos] = sc_pfx_state(in_l * in_send + sc_pfx_soft_clip(s->dub_lp_l) * fb);
             s->buf_r[wpos] = sc_pfx_state(in_r * in_send + sc_pfx_soft_clip(s->dub_lp_r) * fb);
 
@@ -481,31 +598,34 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             float cw = time > 0.5f ? (time - 0.5f) * 2.0f : 0.0f;
             float amt = ccw + cw;
 
-            s->fl_phase += 0.00010f;
+            s->fl_phase += 0.00010f * risc;
             if (s->fl_phase >= 1.0f) s->fl_phase -= 1.0f;
             float tri = (s->fl_phase < 0.5f ? s->fl_phase * 2.0f : (1.0f - s->fl_phase) * 2.0f) - 0.5f;
 
             float ap_g = 0.68f + amt * 0.04f;
-            float dl = sc_pfx_allpass(s->ap1_l, &s->ap1_pos_l, 149, in_l, ap_g);
-            dl = sc_pfx_allpass(s->ap2_l, &s->ap2_pos_l, 373, dl, ap_g - 0.03f);
-            dl = sc_pfx_allpass(s->ap3_l, &s->ap3_pos_l, 541, dl, ap_g - 0.06f);
-            float dr = sc_pfx_allpass(s->ap1_r, &s->ap1_pos_r, 173, in_r, ap_g);
-            dr = sc_pfx_allpass(s->ap2_r, &s->ap2_pos_r, 409, dr, ap_g - 0.03f);
-            dr = sc_pfx_allpass(s->ap3_r, &s->ap3_pos_r, 587, dr, ap_g - 0.06f);
+            float dl = sc_pfx_allpass(s->ap1_l, &s->ap1_pos_l, (uint32_t)(149.0f * rsc + 0.5f), in_l, ap_g);
+            dl = sc_pfx_allpass(s->ap2_l, &s->ap2_pos_l, (uint32_t)(373.0f * rsc + 0.5f), dl, ap_g - 0.03f);
+            dl = sc_pfx_allpass(s->ap3_l, &s->ap3_pos_l, (uint32_t)(541.0f * rsc + 0.5f), dl, ap_g - 0.06f);
+            float dr = sc_pfx_allpass(s->ap1_r, &s->ap1_pos_r, (uint32_t)(173.0f * rsc + 0.5f), in_r, ap_g);
+            dr = sc_pfx_allpass(s->ap2_r, &s->ap2_pos_r, (uint32_t)(409.0f * rsc + 0.5f), dr, ap_g - 0.03f);
+            dr = sc_pfx_allpass(s->ap3_r, &s->ap3_pos_r, (uint32_t)(587.0f * rsc + 0.5f), dr, ap_g - 0.06f);
 
             static const uint32_t tap_l[6] = { 2160, 4800, 8160, 11760, 15600, 19680 };
             static const uint32_t tap_r[6] = { 2640, 5520, 8880, 12480, 16320, 20400 };
             float sl = 0.0f, sr = 0.0f;
             for (int t = 0; t < 6; ++t) {
-                float mod = tri * (float)(8 + t * 4);
+                float mod = tri * (float)(8 + t * 4) * rsc;
                 float g = (t == 1 || t == 2) ? 0.25f : 0.17f;
-                sl += g * sc_pfx_read_ring(s->buf_l, (float)wpos - ((float)tap_l[t] + mod));
-                sr += g * sc_pfx_read_ring(s->buf_r, (float)wpos - ((float)tap_r[t] - mod));
+                sl += g * sc_pfx_read_ring(s->buf_l, (float)wpos - ((float)tap_l[t] * rsc + mod));
+                sr += g * sc_pfx_read_ring(s->buf_r, (float)wpos - ((float)tap_r[t] * rsc - mod));
             }
 
             /* Spectral tilt: warm low-mid tail CCW, airy/bright CW */
-            float hc = 0.010f + cw * 0.20f;
-            float lc = 0.62f - ccw * 0.46f + cw * 0.14f;
+            if (refresh) {
+                s->c_hc = sc_pfx_pole_rate(0.010f + cw * 0.20f, risc);
+                s->c_lc = sc_pfx_pole_rate(0.62f - ccw * 0.46f + cw * 0.14f, risc);
+            }
+            const float hc = s->c_hc, lc = s->c_lc;
             s->dub_hp_l = sc_pfx_state(s->dub_hp_l + hc * (sl - s->dub_hp_l));
             s->dub_hp_r = sc_pfx_state(s->dub_hp_r + hc * (sr - s->dub_hp_r));
             float hpl = sl - s->dub_hp_l, hpr = sr - s->dub_hp_r;
@@ -553,24 +673,15 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         }
 
         case SC_PFX_FILTER: {
-            /* Pioneer DJM Sound Color FX Filter: bipolar 24 dB/oct resonant LPF (CCW) / HPF (CW)
-             * built from two cascaded TPT-SVF stages (Stage 1 Butterworth, Stage 2 resonant Q). */
-            int is_hp = time > 0.5f;
-            float amt = is_hp ? (time - 0.5f) * 2.0f : (0.5f - time) * 2.0f;
-            if (amt > 1.0f) amt = 1.0f;
-            float fc = is_hp
-                ? 30.0f * sc_pfx_exp2(8.228819f * amt)       /* 30 Hz -> 9000 Hz */
-                : 18000.0f / sc_pfx_exp2(8.643856f * amt);   /* 18000 Hz -> 45 Hz */
-            float g = sc_pfx_tan(3.14159265f * fc * (1.0f / 48000.0f));
-            float res_ramp = amt < 0.12f ? (amt * (1.0f / 0.12f)) : 1.0f;
-            float q2 = 0.7071068f + res_ramp * (0.40f + param * 3.40f);
-            float k1 = 1.4142136f;
-            float k2 = 1.0f / q2;
-
-            float a1_1 = 1.0f / (1.0f + g * (g + k1));
-            float a2_1 = g * a1_1, a3_1 = g * a2_1;
-            float a1_2 = 1.0f / (1.0f + g * (g + k2));
-            float a2_2 = g * a1_2, a3_2 = g * a2_2;
+            /* Pioneer DJM Sound Color FX Filter: bipolar 24 dB/oct resonant LPF (CCW) / HPF (CW) built from two
+             * cascaded TPT-SVF stages (stage 1 Butterworth, stage 2 resonant). The cutoff in Hz, the resonance and the
+             * rate come from sc_pfx_filter_*; the six coefficients are computed once per SC_PFX_COEF_BLOCK samples. */
+            if (refresh)
+                sc_pfx_filter_coefs(s, time, param);
+            const int is_hp = s->flt_hp;
+            const float k1 = 1.4142136f, k2 = s->flt_k2;
+            const float a1_1 = s->flt_a1[0], a2_1 = s->flt_a2[0], a3_1 = s->flt_a3[0];
+            const float a1_2 = s->flt_a1[1], a2_2 = s->flt_a2[1], a3_2 = s->flt_a3[1];
 
             /* Left channel: Stage 1 (12 dB/oct) -> soft clip -> Stage 2 (resonant 12 dB/oct) */
             float v3 = in_l - s->flt_ic2_l[0];
@@ -632,6 +743,7 @@ struct sc_pfx_instance {
     float last_l, last_r, from_l, from_r;
     float wet, time, parameter;
     unsigned time_ms;
+    unsigned rate; /* render rate in Hz handed to the banks; 0 = 48000 (see struct sc_pioneer_fx) */
     struct sc_pfx_ms ms;
 };
 
@@ -700,7 +812,7 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         s->wet = sc_pfx_state(s->wet + (wet - s->wet) * (1.0f / 256.0f));
         unsigned current = (unsigned)s->current - 1, previous = current ^ 1;
         struct sc_pioneer_fx *n = &s->bank[current], *o = &s->bank[previous];
-        n->time = s->time; n->parameter = s->parameter;
+        n->time = s->time; n->parameter = s->parameter; n->rate = s->rate;
         sc_pioneer_fx_planar(n, &nl, &nr, 1, mode);
         if (!sc_pfx_replaces_dry(mode)) { nl -= dl; nr -= dr; }
         if (!mode) nl = nr = 0.0f;
@@ -718,6 +830,7 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         if (s->fade) {
             int old_mode = __atomic_load_n(&s->bank_state[previous], __ATOMIC_RELAXED) == SC_PFX_LIVE ? o->active_mode : 0;
             if (old_mode) {
+                o->rate = s->rate;
                 sc_pioneer_fx_planar(o, &ol, &or_, 1, old_mode);
                 if (!sc_pfx_replaces_dry(old_mode)) { ol -= dl; or_ -= dr; }
             } else ol = or_ = 0.0f;

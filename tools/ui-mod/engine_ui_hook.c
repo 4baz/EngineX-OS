@@ -1700,6 +1700,10 @@ static struct cfx_channel {
  * initialiser there would move that whole array, delay banks included, from .bss into the file (+16 MB per .so). */
 static unsigned cfx_knobs[CFX_CHANNELS] = {[0 ... CFX_CHANNELS - 1] = 0x3f000000u};
 static unsigned cfx_types[CFX_CHANNELS]; /* per-channel active SweepFxControl type (CFX_TYPE_*) */
+/* The rate ChannelSweepFx::process runs at, measured on the wall clock by the master callback (bt_measure, snapped to
+ * 44.1 / 48 / 88.2 / 96 kHz): 0 until the first answer, and Color FX then keeps its 48 kHz tuning. The ALSA rate says
+ * nothing about it (a Gen-1 deck renders at 48 kHz into a 96 kHz device), so master_rate is not used here. */
+static unsigned cfx_render_rate;
 typedef void (*cfx_value_fn)(void *, float);
 typedef void (*cfx_process_fn)(void *, int, float **, int, float **, int, void *, void *);
 
@@ -1784,6 +1788,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
             // Let the style ring down over stock's own output, then hand the bank back.
             int rmode = c->dsp.mode ? c->dsp.mode : global;
             float rtime = cfx_uses_knob_time(rmode) ? c->dsp_time : 0.5f;
+            c->dsp.rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
             (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
             if (c->dsp.wet == 0.0f && !c->dsp.fade) {
                 sc_pfx_instance_reset(&c->dsp);
@@ -1802,7 +1807,9 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     float wet;
     float param = 0.5f;
     if (style == SC_PFX_FILTER) {
-        wet = amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f;
+        /* Always fully wet: the filter itself is open at centre (20 kHz / 20 Hz), so the sweep is continuous. The old
+         * 8 % dry/filtered crossfade phased the first part of the travel. */
+        wet = 1.0f;
     } else if (cfx_is_post(style)) {
         /* Dub Echo and Space already shape wet depth & dry ducking from bipolar knob `time`;
          * ramp outer wet to 1.0 over 0..35% travel so the knob isn't double-attenuated (amt^2). */
@@ -1815,6 +1822,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         param = 0.72f + 0.24f * amount;
     }
     c->dsp_time = time;
+    c->dsp.rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
     (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, style, time, param, wet);
 }
 
@@ -3640,8 +3648,12 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     }
     // The sender called during orig is still alive here: hand it the finished output now.
     // Calls without outputs (a player also makes those) add nothing and take nothing away.
+    unsigned render = 0;
+    if (out && out_channels > 0) {
+        render = bt_measure(frames); // one clock read per master block, also for Color FX (cfx_render_rate)
+        if (render) __atomic_store_n(&cfx_render_rate, render, __ATOMIC_RELAXED);
+    }
     if (out && out_channels > 0 && bt_send_orig) {
-        unsigned render = bt_measure(frames);
         if (render && bt_idle < BT_IDLE) {
             bt_capture(out_channels, out, frames, render);
             if (bt_send_seen) bt_flush(bt_send_self);
