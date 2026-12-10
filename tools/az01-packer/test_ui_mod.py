@@ -22285,11 +22285,11 @@ class AnalyzerChoiceDeckTest(unittest.TestCase):
         self.assertIn('values: ["BeatGridX", "Engine"]', entries)
         self.assertIn('root.scCall("analyzer=" + ids[index])', entries)
         src = Path(bp.__file__).read_text(encoding="utf-8")
-        self.assertIn('property string scAnalyzer: "beatgridx"', src)
+        self.assertIn('property string scAnalyzer: "engine"', src)
         # Every path that learns a setting also learns the analyzer: server push, ui JSON, settings.conf.
         self.assertIn('else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val', src)
-        self.assertIn('scAnalyzer = v.analyzer === "engine"', src)
-        self.assertIn('else if (key === "ai_beatgrid") root.scAnalyzer = (val === "0" || val === "false") ? "engine" : "beatgridx"', src)
+        self.assertIn('scAnalyzer = v.analyzer === "beatgridx"', src)
+        self.assertIn('else if (key === "ai_beatgrid") root.scAnalyzer = (val === "1" || val === "true") ? "beatgridx" : "engine"', src)
         # The old on/off wording is not on the deck, and the choice re-analyzes nothing.
         self.assertNotIn("AI Beatgrid", entries)
         self.assertIn("Nothing is re-analyzed", entries)

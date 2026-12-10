@@ -757,7 +757,7 @@ hfd_lc6000_usb_hub:['Allows up to two Denon LC6000 controllers through a powered
 tAnalysisEngine:['Analysis engine','分析引擎','分析引擎','Motor de análisis'],
 analyzerBGX:['BeatGridX','BeatGridX','BeatGridX','BeatGridX'],
 analyzerEngine:['Engine','Engine','Engine','Engine'],
-sAnalysisEngine:['Which analyzer sets the grid and BPM of tracks that have no analysis yet. BeatGridX is the default; Engine keeps the stock result. Tracks that already have an analysis from Engine or rekordbox, and locked or edited grids, are never changed, and switching this re-analyzes nothing.','为尚未分析的曲目选择生成节拍网格与 BPM 的分析引擎。默认为 BeatGridX；选择 Engine 则保持原厂结果。已有 Engine 或 rekordbox 分析的曲目、已锁定或手动编辑的网格永远不会被改动，切换此项也不会重新分析任何曲目。','為尚未分析的曲目選擇產生節拍網格與 BPM 的分析引擎。預設為 BeatGridX；選擇 Engine 則維持原廠結果。已有 Engine 或 rekordbox 分析的曲目、已鎖定或手動編輯的網格永遠不會被改動，切換此項也不會重新分析任何曲目。','Qué analizador fija la cuadrícula y el BPM de las pistas que aún no tienen análisis. BeatGridX es el predeterminado; Engine conserva el resultado de fábrica. Las pistas que ya tienen análisis de Engine o rekordbox y las cuadrículas bloqueadas o editadas nunca se modifican, y cambiar esto no reanaliza nada.'],
+sAnalysisEngine:['Which analyzer sets the grid and BPM of tracks that have no analysis yet. Engine is the default and keeps the stock result; BeatGridX is optional. Tracks that already have an analysis from Engine or rekordbox, and locked or edited grids, are never changed, and switching this re-analyzes nothing.','为尚未分析的曲目选择生成节拍网格与 BPM 的分析引擎。默认为 Engine，保持原厂结果；BeatGridX 为可选项。已有 Engine 或 rekordbox 分析的曲目、已锁定或手动编辑的网格永远不会被改动，切换此项也不会重新分析任何曲目。','為尚未分析的曲目選擇產生節拍網格與 BPM 的分析引擎。預設為 Engine，維持原廠結果；BeatGridX 為可選項。已有 Engine 或 rekordbox 分析的曲目、已鎖定或手動編輯的網格永遠不會被改動，切換此項也不會重新分析任何曲目。','Qué analizador fija la cuadrícula y el BPM de las pistas que aún no tienen análisis. Engine es el predeterminado y conserva el resultado de fábrica; BeatGridX es opcional. Las pistas que ya tienen análisis de Engine o rekordbox y las cuadrículas bloqueadas o editadas nunca se modifican, y cambiar esto no reanaliza nada.'],
 rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).']
 };
 const LANGS=['en','zh-Hans','zh-Hant','es'];
@@ -929,7 +929,7 @@ function showUI(v){lastUI=v;
  setVal('spotifySource',v.spotifySource||'auto');
  setVal('stemsTarget',v.stemsTarget||'official');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
- setVal('analyzer',v.analyzer||'beatgridx');
+ setVal('analyzer',v.analyzer==='beatgridx'?'beatgridx':'engine');
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders

@@ -1890,20 +1890,20 @@ func formatsCompatible(decoded, inspected string) bool {
 
 // analyzeImportFile performs single-pass O(1)-memory streaming analysis of any supported audio
 // format (WAV, FLAC, MP3, OGG, Opus, M4A/MP4/AAC, ALAC, AIFF, WMA) for EngineX imports and
-// streaming tracks. When ai_beatgrid is on (default), BeatGridX replaces DSP tempo detection in
+// streaming tracks. When BeatGridX is selected (opt-in), BeatGridX replaces DSP tempo detection in
 // the same streaming pass and applies verified AudioTimeline Engine 5.3/5.4 sample alignment;
-// legacy DSP tempo stays as fallback only when BeatGridX is disabled or finds no beat structure.
+// legacy DSP tempo stays as fallback when BeatGridX is not selected or finds no beat structure.
 func (j *Jobs) analyzeImportFile(path string, t *resourceguard.Throttle) (analyzer.StreamMeta, *analyzer.Result, error) {
 	return j.analyzeFile(path, t, j.beatGridXSelected())
 }
 
 // beatGridXSelected reports the analyzer choice (Settings > Analysis Engine): true for BeatGridX,
-// the default, false for Engine. The deck, the Web Console and every job read this one value.
+// false for Engine, the default. The deck, the Web Console and every job read this one value.
 func (j *Jobs) beatGridXSelected() bool {
 	j.mu.Lock()
 	onFn := j.aiBeatgrid
 	j.mu.Unlock()
-	return onFn == nil || onFn()
+	return onFn != nil && onFn()
 }
 
 // analyzeFile is the single-pass analysis behind imports, folder and playlist Analyze and the

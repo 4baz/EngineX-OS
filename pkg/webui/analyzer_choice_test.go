@@ -181,10 +181,23 @@ func TestAnalysisEngineSettingDefaultPersistsAndIsShared(t *testing.T) {
 	ui := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, jobs)
 	srv := httptest.NewServer(ui)
 	defer srv.Close()
-	if v := ui.loadUI(); v.Analyzer != "beatgridx" || !jobs.beatGridXSelected() {
-		t.Fatalf("default must be BeatGridX: %+v", v)
+	// Nothing configured: stock Engine. A Jobs with no setting source also means Engine.
+	if v := ui.loadUI(); v.Analyzer != "engine" || v.AIBeatgrid || jobs.beatGridXSelected() {
+		t.Fatalf("default must be Engine: %+v", v)
 	}
-	code, v := uiPost(t, srv.URL, "analyzer=engine")
+	if bare := NewJobs(Pipeline{}); bare.beatGridXSelected() {
+		t.Fatal("a Jobs without a setting must mean Engine")
+	} else {
+		bare.Close()
+	}
+	code, v := uiPost(t, srv.URL, "analyzer=beatgridx")
+	if code != 200 || v.Analyzer != "beatgridx" || !v.AIBeatgrid || !jobs.beatGridXSelected() {
+		t.Fatalf("beatgridx: %d %+v", code, v)
+	}
+	if v := ui.loadUI(); v.Analyzer != "beatgridx" || !jobs.beatGridXSelected() {
+		t.Fatalf("reload: %+v", v)
+	}
+	code, v = uiPost(t, srv.URL, "analyzer=engine")
 	if code != 200 || v.Analyzer != "engine" || v.AIBeatgrid || jobs.beatGridXSelected() {
 		t.Fatalf("engine: %d %+v", code, v)
 	}
@@ -198,6 +211,13 @@ func TestAnalysisEngineSettingDefaultPersistsAndIsShared(t *testing.T) {
 	// The older aiBeatgrid parameter writes the same value.
 	if code, v := uiPost(t, srv.URL, "aiBeatgrid=1"); code != 200 || v.Analyzer != "beatgridx" || !jobs.beatGridXSelected() {
 		t.Fatalf("aiBeatgrid=1: %d %+v", code, v)
+	}
+	// A stored unknown value means Engine.
+	if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("analysis_engine=bogus\nai_beatgrid=maybe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := ui.loadUI(); v.Analyzer != "engine" || jobs.beatGridXSelected() {
+		t.Fatalf("unknown value must mean Engine: %+v", v)
 	}
 	if code, _ := uiPost(t, srv.URL, "analyzer=auto"); code != 400 {
 		t.Fatalf("bad value: %d", code)
