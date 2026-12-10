@@ -508,6 +508,7 @@ func newAnalyzerSocketHarness(t *testing.T) *analyzerSocketHarness {
 	t.Cleanup(func() { lib.Close() })
 	j := NewJobs(Pipeline{Guard: resourceguard.New(resourceguard.Config{Disabled: true}), Library: lib})
 	t.Cleanup(j.Close)
+	j.aiBeatgrid = func() bool { return true } // Engine is the default; the socket tests need BeatGridX selected
 	sockDir, err := os.MkdirTemp("", "ax")
 	if err != nil {
 		t.Fatal(err)

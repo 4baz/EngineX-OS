@@ -103,7 +103,6 @@ func TestHookClientConformance(t *testing.T) {
 		t.Skip("set ENGINEX_HOOK_HARNESS (see tools/ui-mod/test_analyzer_conformance.sh)")
 	}
 	h := newAnalyzerSocketHarness(t)
-	h.jobs.aiBeatgrid = func() bool { return true } // BeatGridX selected: the hook only calls then
 
 	const media = "/media/UNTITLED"
 	if err := os.MkdirAll(media, 0o755); err != nil {
@@ -272,5 +271,25 @@ func TestHookClientConformance(t *testing.T) {
 	}
 	if got := statusOf(t, rawRequest(t, h.sock, httpPost(over))); got != 422 {
 		t.Errorf("8193-byte request: status %d, want 422", got)
+	}
+}
+
+// The hook reads the reply to EOF and does not de-chunk it, so a 200 must carry Content-Length
+// (Go would otherwise send a body over 2 KiB with Transfer-Encoding: chunked).
+func TestAnalyzerSocket200HasContentLengthNotChunked(t *testing.T) {
+	h := newAnalyzerSocketHarness(t)
+	file := filepath.Join(h.root, "Music", "cl.wav")
+	writeBarredWAV(t, file, 12)
+	raw := rawRequest(t, h.sock, httpPost(fmt.Sprintf(`{"path":%q,"source":"engine-load"}`, file)))
+	head, body, _ := bytes.Cut(raw, []byte("\r\n\r\n"))
+	if statusOf(t, raw) != 200 {
+		t.Fatalf("status: %q", head)
+	}
+	low := bytes.ToLower(head)
+	if bytes.Contains(low, []byte("chunked")) || !bytes.Contains(low, []byte(fmt.Sprintf("content-length: %d\r\n", len(body)))) && !bytes.HasSuffix(low, []byte(fmt.Sprintf("content-length: %d", len(body)))) {
+		t.Fatalf("200 head must have Content-Length %d and no chunking: %q", len(body), head)
+	}
+	if len(body) < 2048 || !bytes.HasPrefix(body, []byte("EXPF")) {
+		t.Fatalf("body %d bytes, starts %q", len(body), body[:min(4, len(body))])
 	}
 }
