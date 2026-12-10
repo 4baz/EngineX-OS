@@ -1,0 +1,66 @@
+# BeatGridX analysis interface for the Engine hook
+
+Status: phase-2 contract, 2026-12-10. The hook calls this interface only from the non-real-time `OfflineAnalyzer::process` interception. The audio callback never calls it.
+
+## Transport
+
+The service is the existing EngineX `stream-sync` process. It listens on a mode-0600 Unix HTTP socket at `/run/enginex/analyzer.sock`, following the existing `/run/enginex/rb-ondemand.sock` lifecycle. The endpoint is:
+
+```text
+POST /v1/enginex/analyzer/track
+Content-Type: application/json
+```
+
+The hook connects with an AF_UNIX `SOCK_STREAM` client. It sets a 1-second connect/write budget and a 20-second total response deadline. The service applies the background `resourceguard.DefaultConfig()` before decoding or analysing. The service must close the connection after one response and must not keep request state between calls.
+
+## Request
+
+The JSON object is bounded to 8 KiB and contains:
+
+```json
+{
+  "library": "/media/UNTITLED/Engine Library",
+  "track_id": 123,
+  "path": "/media/UNTITLED/Music/song.flac",
+  "sample_rate": 44100,
+  "format": "flac",
+  "source": "engine-load",
+  "timeout_ms": 19000
+}
+```
+
+`library` is the owning Engine Library root when known. `track_id` is the Engine `Track.id` when known and is zero otherwise. `path` is the canonical regular audio file path. `sample_rate` is zero when unknown. `format` is lowercase and may be empty. `source` is `engine-load` for direct loads and `explicit-analyze` for a user-started job. The hook sends only `engine-load`. The service must reject paths outside approved media/data roots, symlinks that resolve outside them, missing files, and non-regular files.
+
+## Success response
+
+HTTP 200 returns `Content-Type: application/octet-stream` and one bounded binary body in the existing `EXPF` v1 format. All integer fields are little-endian:
+
+```text
+bytes 0..3    ASCII "EXPF"
+bytes 4..7    uint32 version = 1
+bytes 8..15   float64 BPM, finite and 0 < BPM < 1000
+repeat 3 times:
+  uint32 byte length
+  that many raw bytes
+```
+
+The three parts are, in order, uncompressed Engine-native `trackData`, `beatData`, and `overviewWaveFormData`. The body must contain no trailing bytes and be at most 16 MiB. `trackData` is the 68-byte Engine format produced by `analyzer.PerformanceBlobs`: big-endian float64 sample rate, big-endian uint64 total samples, big-endian uint32 Engine key id, followed by three big-endian float64 band peaks and the validated Engine peak trailer. `beatData` is the native `>ddB` header followed by two identical grids of little-endian markers (`float64 sample position`, `int64 beat number`, `uint32 beats to next marker`, `uint32 reserved`) and the native trailer. `overviewWaveFormData` is the native 1024-entry RGB overview envelope with its three-byte band-maxima trailer. The service computes BPM and beatgrid with BeatGridX, and key, RGB/overview and band peaks through the existing single-pass analyzer. The hook emits these parts through the stock `OA_TRACK`, `OA_BEATS`, `OA_OVERVIEW` and `OA_OVERVIEW_RGB` signals, then emits `OA_DONE` with the returned BPM.
+
+The response is therefore the same native payload that `pkg/analyzer.PerformanceBlobs` commits to `PerformanceData`. No SQL write is performed by the hook. Engine remains the owner of `m.db`, `stm.db`, `isAnalyzed`, and the normal load commit.
+
+## Errors and fallback
+
+The service uses these status codes and short JSON error bodies, each capped at 1 KiB:
+
+- `404` missing track or library
+- `409` already analyzed, locked or DJ-edited row
+- `422` unsupported or unsafe path/format
+- `408` analysis deadline exceeded
+- `503` analyzer unavailable or resource guard refusal
+- `500` internal failure or invalid native result
+
+The hook treats connection errors, timeouts, every non-200 status, malformed `EXPF`, non-finite BPM, invalid native lengths, and failed signal emission as **fail-open**. It immediately calls the original stock `OfflineAnalyzer::process`, allowing Engine to finish the load normally. A `409` also falls through because the existing analysis must remain authoritative. The hook never waits without a deadline, never writes a database, and never suppresses stock analysis after a failed BeatGridX attempt.
+
+## Setting
+
+The shared setting key is `analysis_engine=beatgridx` or `analysis_engine=engine` in `/data/enginex/ui/settings.conf`. Missing or invalid values are treated as `beatgridx` by the WebUI default, but the hook takes over only for the exact value `beatgridx`; `engine` always calls stock unchanged. The hook reads the file off the analysis thread's startup/poll path, caches the value with file identity and mtime, and never opens or parses settings from an audio callback. The setting affects only future unanalysed requests. Existing Engine and rekordbox analysis is never re-analyzed.
