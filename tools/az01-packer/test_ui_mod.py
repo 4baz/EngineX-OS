@@ -21706,7 +21706,7 @@ globalThis.Planck = {librarianController: {
     streamingPlaylistsController: {invalidateUI() { calls.push('invalidate'); }},
 }};
 globalThis.scEnterTimer = {start() { calls.push('start'); }, restart() { calls.push('enter'); }};
-let scScope = 'rekordbox', scEnterTries = 0, scRbxNavSeq = 0, scRbxNavXhr = null;
+let scScope = 'rekordbox', scEnterTries = 0, scRbxNavSeq = 0, scRbxNavXhr = null, scRbxPage = 0;
 """
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -21724,7 +21724,7 @@ for (const [index, title] of [[1, '\\u25b8 Clubs'], [0, '\\u2190 Back'], [0, '\\
     const req = sent[sent.length - 1];
     assert.equal(req.method, 'POST');
     assert.equal(req.url, 'http://127.0.0.1:8080/v1/enginex/rekordbox/nav');
-    assert.deepEqual(JSON.parse(req.body), {index, title});
+    assert.deepEqual(JSON.parse(req.body), {index, title, page: 0}, 'no page is known before the first answer');
     assert.deepEqual(calls, [], 'the page is read again only after the gateway answered');
     req.readyState = 3; req.onreadystatechange();
     assert.deepEqual(calls, []);
@@ -21738,6 +21738,25 @@ assert.equal(aborted, 0, 'a request that was answered is not aborted by the next
 scScope = 'deezer';
 assert.equal(scRbxNavigate({index: 1, title: '\\u25b8 Clubs'}), false);
 assert.equal(sent.length, 3);
+"""
+        self.run_js(script)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_the_page_of_an_answer_is_sent_with_the_next_request(self):
+        script = self.PRELUDE + self.root_functions() + """
+const clubs = {index: 1, title: '\\u25b8 Clubs'};
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(JSON.parse(sent[0].body).page, 0);
+sent[0].responseText = JSON.stringify({page: 7});
+sent[0].readyState = 4; sent[0].status = 200; sent[0].onreadystatechange();
+assert.equal(scRbxPage, 7);
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(JSON.parse(sent[1].body).page, 7, 'the next move says which page it was issued from');
+// A refusal forgets the number.
+sent[1].readyState = 4; sent[1].status = 409; sent[1].onreadystatechange();
+assert.equal(scRbxPage, 0);
+assert.equal(scRbxNavigate(clubs), true);
+assert.equal(JSON.parse(sent[2].body).page, 0);
 """
         self.run_js(script)
 
