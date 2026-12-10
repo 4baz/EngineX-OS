@@ -299,9 +299,9 @@ func TestFolderAnalyzeEngineModeKeepsTodaysOutput(t *testing.T) {
 // setting re-analyzes nothing.
 func TestAnalyzeNeverTouchesAnalyzedRekordboxOrLockedRows(t *testing.T) {
 	h := newAnalyzerHarness(t)
-	engineRow := h.importTrack("Crate/engine.wav", "")
-	rbRow := h.importTrack("Crate/rekordbox.wav", "")
-	lockedRow := h.importTrack("Crate/locked.wav", "")
+	engineRow := h.importTrack("Crate/engine.wav", "Imported")
+	rbRow := h.importTrack("Crate/rekordbox.wav", "Imported")
+	lockedRow := h.importTrack("Crate/locked.wav", "Imported")
 	// rekordbox export: grid and BPM from the export; Engine's isAnalyzed flag is not set.
 	if _, err := h.db.Exec(`UPDATE Track SET isAnalyzed=0,pdbImportKey=5 WHERE path='../Crate/rekordbox.wav'`); err != nil {
 		t.Fatal(err)
