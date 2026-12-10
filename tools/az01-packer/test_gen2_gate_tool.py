@@ -216,5 +216,22 @@ class IdentityFixtureTests(unittest.TestCase):
         self.assertGreater(checked, 0)
 
 
+class GateScriptTests(unittest.TestCase):
+    SCRIPT = (HERE / 'release-gate-gen2.sh').read_text()
+
+    def test_live_ui_checks_are_relaxed_only_for_az04(self):
+        """A dead Engine or a missing render probe must fail on the armhf models; only AZ04 (OP-TEE) may report it as not covered."""
+        lines = [l for l in self.SCRIPT.splitlines() if 'ENGINE_UI=0' in l]
+        self.assertTrue(lines, 'the AZ04 relaxation is gone: AZ04 would fail every live-UI check again')
+        for l in lines:
+            self.assertIn('"$AZ04" = 1', l, l)
+            self.assertIn("SCPROBE done|", l, l)  # and only while the render probe never reported
+
+    def test_boot_activate_stream_sync_is_stopped_before_the_unit_starts_its_own(self):
+        i = self.SCRIPT.index("pkill -TERM -f 'enginex-suite stream-sync --listen'")
+        self.assertLess(i, self.SCRIPT.index('run_unit enginex-stream-sync.service >'))
+        self.assertLess(self.SCRIPT.index('wait_for 30 stream_sync_ports_free'), self.SCRIPT.index('run_unit enginex-stream-sync.service >'))
+
+
 if __name__ == '__main__':
     unittest.main()
