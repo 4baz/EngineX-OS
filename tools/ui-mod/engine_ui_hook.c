@@ -6856,14 +6856,12 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
         oa_log("bgx-fallback-stock", path, 0);
         return 0;
     }
-    oa_emit(o, OA_STARTED, NULL);
     if (!oa_settle(o, p.part[0], p.len[0])) {
-        oa_emit(o, OA_STOPPED, NULL);
-        oa_emit(o, OA_FINISHED, NULL);
         free(p.buf);
         oa_log("bgx-stopped-stock", path, 0);
-        return 1;
+        return 0;
     }
+    oa_emit(o, OA_STARTED, NULL);
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
     if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
     oa_emit_bytes(o, OA_OVERVIEW, p.part[2], p.len[2]);
