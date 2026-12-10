@@ -266,6 +266,7 @@ func TestAnalysisEngineConsoleStringsInFourLanguages(t *testing.T) {
 // #290 with BeatGridX selected: BeatGridX's grid and BPM, the import path's key and waveform.
 func TestFolderAnalyzeBeatGridXModeCommitsBeatGridXGrid(t *testing.T) {
 	h := newAnalyzerHarness(t)
+	h.setAnalysisEngine("beatgridx") // opt-in: Engine is the default
 	path := filepath.Join(h.root, "Crate", "barred.wav")
 	writeBarredWAV(t, path, 24)
 	st := h.run(map[string]any{"path": filepath.Dir(path)})
@@ -361,6 +362,7 @@ func TestAnalyzeNeverTouchesAnalyzedRekordboxOrLockedRows(t *testing.T) {
 // One-click playlist Analyze: only the never-analyzed tracks, streaming rows reported, nothing else touched.
 func TestPlaylistAnalyzePicksOnlyNeverAnalyzedTracks(t *testing.T) {
 	h := newAnalyzerHarness(t)
+	h.setAnalysisEngine("beatgridx") // opt-in: Engine is the default
 	h.importTrack("Set/new1.wav", "Friday")
 	h.importTrack("Set/new2.wav", "Friday")
 	h.importTrack("Set/old.wav", "Friday")
