@@ -83,7 +83,7 @@ func newAnalyzerHarness(t *testing.T) *analyzerHarness {
 	return &analyzerHarness{t: t, srv: srv, jobs: j, lib: lib, db: db, root: root}
 }
 
-func (h *analyzerHarness) setAnalyzer(name string) {
+func (h *analyzerHarness) setAnalysisEngine(name string) {
 	h.t.Helper()
 	if code, v := uiPost(h.t, h.srv.URL, "analyzer="+name); code != 200 || v.Analyzer != name {
 		h.t.Fatalf("set analyzer %s: %d %+v", name, code, v)
@@ -174,7 +174,7 @@ func (h *analyzerHarness) blobs(enginePath string) (track, overview, beats []byt
 }
 
 // The analyzer is one setting: the deck and the Web Console read and write the same value.
-func TestAnalyzerSettingDefaultPersistsAndIsShared(t *testing.T) {
+func TestAnalysisEngineSettingDefaultPersistsAndIsShared(t *testing.T) {
 	dir := t.TempDir()
 	jobs := NewJobs(Pipeline{})
 	defer jobs.Close()
@@ -205,7 +205,7 @@ func TestAnalyzerSettingDefaultPersistsAndIsShared(t *testing.T) {
 }
 
 // Four languages for the console strings, and the old two-state switch is gone.
-func TestAnalyzerConsoleStringsInFourLanguages(t *testing.T) {
+func TestAnalysisEngineConsoleStringsInFourLanguages(t *testing.T) {
 	b, err := os.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestAnalyzerConsoleStringsInFourLanguages(t *testing.T) {
 	for _, m := range entry.FindAllStringSubmatch(html, -1) {
 		found[m[1]] = regexp.MustCompile(`'((?:\\'|[^'])*)'`).FindAllString(m[2], -1)
 	}
-	for _, k := range []string{"tAnalyzer", "sAnalyzer", "analyzerBGX", "analyzerEngine", "analyzePlaylistHint", "analyzePlaylistPh", "analyzePlaylistStart", "analyzePlaylistRequired", "analyzeSkippedNote"} {
+	for _, k := range []string{"tAnalysisEngine", "sAnalysisEngine", "analyzerBGX", "analyzerEngine", "analyzePlaylistHint", "analyzePlaylistPh", "analyzePlaylistStart", "analyzePlaylistRequired", "analyzeSkippedNote"} {
 		v := found[k]
 		if len(v) != 4 {
 			t.Fatalf("%s has %d languages", k, len(v))
@@ -233,8 +233,8 @@ func TestAnalyzerConsoleStringsInFourLanguages(t *testing.T) {
 			}
 		}
 	}
-	if found["tAnalyzer"][0] != "'Analysis engine'" || !strings.Contains(found["tAnalyzer"][1], "分析引擎") || !strings.Contains(found["tAnalyzer"][3], "Motor de análisis") {
-		t.Fatalf("title strings: %v", found["tAnalyzer"])
+	if found["tAnalysisEngine"][0] != "'Analysis engine'" || !strings.Contains(found["tAnalysisEngine"][1], "分析引擎") || !strings.Contains(found["tAnalysisEngine"][3], "Motor de análisis") {
+		t.Fatalf("title strings: %v", found["tAnalysisEngine"])
 	}
 }
 
@@ -278,7 +278,7 @@ func TestFolderAnalyzeBeatGridXModeCommitsBeatGridXGrid(t *testing.T) {
 // With Engine selected #290 behaves exactly as before.
 func TestFolderAnalyzeEngineModeKeepsTodaysOutput(t *testing.T) {
 	h := newAnalyzerHarness(t)
-	h.setAnalyzer("engine")
+	h.setAnalysisEngine("engine")
 	path := filepath.Join(h.root, "Crate", "barred.wav")
 	writeBarredWAV(t, path, 24)
 	st := h.run(map[string]any{"path": filepath.Dir(path)})
@@ -319,7 +319,7 @@ func TestAnalyzeNeverTouchesAnalyzedRekordboxOrLockedRows(t *testing.T) {
 		before[p] = h.rowDigest(p)
 	}
 	for _, mode := range []string{"beatgridx", "engine", "beatgridx"} {
-		h.setAnalyzer(mode)
+		h.setAnalysisEngine(mode)
 		st := h.run(map[string]any{"path": filepath.Join(h.root, "Crate")})
 		if st.State != "done" || st.Analyzed != 0 {
 			t.Fatalf("%s job: %+v", mode, st)
@@ -433,7 +433,7 @@ func inflateNative(t *testing.T, b []byte) []byte {
 
 // settings.conf always carries the explicit analysis_engine line the Engine hook reads, and it wins
 // over the older ai_beatgrid line.
-func TestAnalyzerSettingsConfCarriesAnalysisEngine(t *testing.T) {
+func TestAnalysisEngineSettingsConfCarriesAnalysisEngine(t *testing.T) {
 	dir := t.TempDir()
 	jobs := NewJobs(Pipeline{})
 	defer jobs.Close()
@@ -533,7 +533,7 @@ func parseEXPF(t *testing.T, b []byte) (bpm float64, parts [3][]byte) {
 
 // The analyzer socket: mode 0600, one EXPF reply with the selected analyzer's native blobs, and
 // the contract's status codes. Anything that is not a 200 leaves the track to stock Engine.
-func TestAnalyzerSocketServesNativeBlobsAndRefusesAnalyzedRows(t *testing.T) {
+func TestAnalysisEngineSocketServesNativeBlobsAndRefusesAnalyzedRows(t *testing.T) {
 	h := newAnalyzerSocketHarness(t)
 	if st, err := os.Stat(h.sock); err != nil || st.Mode().Perm() != 0o600 || st.Mode()&os.ModeSocket == 0 {
 		t.Fatalf("socket: %v %v", st, err)
