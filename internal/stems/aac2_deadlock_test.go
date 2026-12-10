@@ -1093,8 +1093,9 @@ func TestAAC2ResumeSilentAcceptFallsBackWithinResumeHeaderTimeout(t *testing.T) 
 }
 
 // TestAAC2ResumeHeaderTimeoutIsOneBudgetAcrossBusyRetries (107 P3): lanResumeHeaderTimeout bounds the whole resume
-// phase. The renderer answers 503 for the first 300 ms of the resume, then accepts and stays silent; the local
-// fallback must start within the 600 ms budget measured from the first resume request, not 300 ms + 600 ms.
+// phase. The renderer answers 503 for the first second of the resume, then accepts and stays silent; the local
+// fallback must start within the 400 ms budget (plus teardown) measured from the first resume request, not after
+// 1 s + 400 ms.
 func TestAAC2ResumeHeaderTimeoutIsOneBudgetAcrossBusyRetries(t *testing.T) {
 	oldMaxInFlight := maxInFlight
 	oldWindowWait := aacWindowWait
@@ -1105,9 +1106,9 @@ func TestAAC2ResumeHeaderTimeoutIsOneBudgetAcrossBusyRetries(t *testing.T) {
 	oldHdr := lanResumeHeaderTimeout
 	maxInFlight = 4.0
 	aacWindowWait = 2 * time.Second
-	lanResumeBusyWait = 400 * time.Millisecond
+	lanResumeBusyWait = 2 * time.Second
 	lanResumeBusyPoll = 30 * time.Millisecond
-	lanResumeHeaderTimeout = 600 * time.Millisecond
+	lanResumeHeaderTimeout = 400 * time.Millisecond
 	t.Cleanup(func() {
 		maxInFlight = oldMaxInFlight
 		aacWindowWait = oldWindowWait
@@ -1160,7 +1161,7 @@ func TestAAC2ResumeHeaderTimeoutIsOneBudgetAcrossBusyRetries(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reqCount.Add(1) > 1 {
 			firstResume.CompareAndSwap(0, time.Now().UnixNano())
-			if time.Since(time.Unix(0, firstResume.Load())) < 300*time.Millisecond {
+			if time.Since(time.Unix(0, firstResume.Load())) < time.Second {
 				http.Error(w, "busy", http.StatusServiceUnavailable)
 				return
 			}
@@ -1282,8 +1283,8 @@ func TestAAC2ResumeHeaderTimeoutIsOneBudgetAcrossBusyRetries(t *testing.T) {
 	if fallbackCalls.Load() != 1 {
 		t.Fatalf("local Fallback ran %d times; want 1 when LAN resume genuinely failed", fallbackCalls.Load())
 	}
-	if d := time.Duration(fallbackAt.Load() - firstResume.Load()); d > 760*time.Millisecond {
-		t.Fatalf("the resume phase took %v from its first request; one 600 ms budget must bound it across the 503 retries", d)
+	if d := time.Duration(fallbackAt.Load() - firstResume.Load()); d > 1200*time.Millisecond {
+		t.Fatalf("the resume phase took %v from its first request; one 400 ms budget must bound it across the 503 retries", d)
 	}
 	var seen Session
 	seen.FeedIn(engIn.Bytes())
