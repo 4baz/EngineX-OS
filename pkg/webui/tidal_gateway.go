@@ -657,6 +657,8 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/stems/source", g.stemsSource)
 	g.mux.HandleFunc("GET /v1/enginex/stems/local", g.stemsLocal)
 	g.mux.HandleFunc("GET /v1/enginex/stems/track-id", g.stemsTrackID)
+	g.mux.HandleFunc("GET /v1/enginex/stems/requests/next", s.stemsDeckNext)
+	g.mux.HandleFunc("POST /v1/enginex/stems/requests/result", s.stemsDeckResult)
 	g.mux.HandleFunc("GET /v1/enginex/offline", s.handleOfflineOverview)
 	g.mux.HandleFunc("GET /v1/enginex/offline/tracks", s.handleOfflineTracks)
 	g.mux.HandleFunc("POST /v1/enginex/offline/remove", s.handleOfflineRemove)

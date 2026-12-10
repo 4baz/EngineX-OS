@@ -8278,7 +8278,7 @@ SERVICES_MAIN = """
 	// own removal and render for that one track (removeStemsFromDrive -> tracksRemoved -> startRenderTracks). A track without Stems never comes
 	// here: the stock path runs unchanged. Only Engine's own answer naming exactly this track moves the flow on; the timer only ends it with a
 	// message, it never starts the render.
-	property var scReFlow: null // {uid, warned}: the one confirmed track waiting for Engine's removal answer
+	property var scReFlow: null // {uid, warned, render, reqId}: the one confirmed track waiting for Engine's removal answer
 	function scReUri(uid) {
 		const lines = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "").split("\\n")
 		const m = /(?:^|[?&])uri=([^&#]*)/.exec(lines[0] || "")
@@ -8361,14 +8361,20 @@ SERVICES_MAIN = """
 	function scReConfirm(uid) {
 		// The deck may have loaded the track while the prompt was open.
 		if (!scReCheck(uid)) return
-		scReFlow = {uid: uid, warned: false}
+		scReBegin(uid, true, "")
+	}
+	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
+	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
+	function scReBegin(uid, render, reqId) {
+		scReFlow = {uid: uid, warned: false, render: render, reqId: reqId}
 		scReTimeout.restart()
 		try {
 			root.scStemQueue.removeStemsFromDrive(uid)
 		} catch (e) {
 			scReTimeout.stop()
 			scReFlow = null
-			scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
+			if (reqId) scMgrReport(reqId, "failed", "remove_failed")
+			else scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
 		}
 	}
 	// Engine's answer to the removal: the ids it removed. Only a list naming exactly this track counts.
@@ -8380,16 +8386,89 @@ SERVICES_MAIN = """
 		if (!named) return
 		scReTimeout.stop()
 		scReFlow = null
+		if (!f.render) {
+			scMgrReport(f.reqId, "done", "")
+			return
+		}
 		const q = root.scStemQueue
 		if (scReOccupancy(f.uid) !== "" || !q || typeof q.startRenderTracks !== "function") {
-			scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+			if (f.reqId) scMgrReport(f.reqId, "failed", "render_not_started")
+			else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
 			return
 		}
 		try {
 			q.startRenderTracks(f.uid)
+			if (f.reqId) scMgrReport(f.reqId, "done", "")
 		} catch (e) {
-			scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+			if (f.reqId) scMgrReport(f.reqId, "failed", "render_not_started")
+			else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
 		}
+	}
+	// Web Console Stems Manager. The console only posts requests to the WebUI server's in-memory list; the deck polls it while idle and runs
+	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that universal id
+	// `trackId` is this library's (databaseUuid, trackId) track. A track on any deck is skipped; an unknown deck state fails closed.
+	function scMgrMaps(req) {
+		const uid = String(req.trackId)
+		const want = String(req.libraryUuid || "").trim().toLowerCase()
+		if (!(req.trackId > 0) || !want) return ""
+		try {
+			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
+			const m = /[?&]databaseUuid=([^&#]+)/.exec(raw)
+			const t = /[?&]trackId=(\\d+)/.exec(raw)
+			if (!m || !t) return ""
+			return decodeURIComponent(m[1]).trim().toLowerCase() === want && parseInt(t[1]) === req.trackId ? uid : ""
+		} catch (e) {
+			return ""
+		}
+	}
+	function scMgrStart(req) {
+		if (!req || !req.id) return
+		if (req.action !== "recalculate" && req.action !== "delete") { scMgrReport(req.id, "failed", "bad_action"); return }
+		if (scReFlow) { scMgrReport(req.id, "failed", "busy"); return }
+		const q = root.scStemQueue
+		if (!q || typeof q.removeStemsFromDrive !== "function" || typeof q.startRenderTracks !== "function") { scMgrReport(req.id, "failed", "unavailable"); return }
+		const uid = scMgrMaps(req)
+		if (!uid) { scMgrReport(req.id, "failed", "identity"); return }
+		const busy = scReOccupancy(uid)
+		if (busy === "loaded") { scMgrReport(req.id, "skipped", "loaded"); return }
+		if (busy) { scMgrReport(req.id, "failed", "deck_unknown"); return }
+		scReBegin(uid, req.action === "recalculate", req.id)
+	}
+	function scMgrReport(reqId, status, reason) {
+		if (!reqId || typeof XMLHttpRequest !== "function") return
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/requests/result")
+			x.setRequestHeader("Content-Type", "application/json")
+			x.send(JSON.stringify({id: reqId, status: status, reason: reason}))
+		} catch (e) {}
+	}
+	function scMgrPoll() {
+		if (scReFlow || scMgrPolling || typeof XMLHttpRequest !== "function") return
+		scMgrPolling = true
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/requests/next")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				scMgrPolling = false
+				if (x.status !== 200) return
+				let req = null
+				try { req = JSON.parse(x.responseText).request } catch (e) {}
+				if (req) root.scMgrStart(req)
+			}
+			x.send()
+		} catch (e) {
+			scMgrPolling = false
+		}
+	}
+	property bool scMgrPolling: false
+	Timer {
+		id: scMgrTimer
+		interval: 5000
+		repeat: true
+		running: !!root.scStemQueue
+		onTriggered: root.scMgrPoll()
 	}
 	// Engine asks before it removes a Stems file: confirmed only for the removal this flow itself started, once.
 	function scReWarning() {
@@ -8404,8 +8483,10 @@ SERVICES_MAIN = """
 		interval: 20000
 		onTriggered: {
 			if (!root.scReFlow) return
+			const f = root.scReFlow
 			root.scReFlow = null
-			root.scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
+			if (f.reqId) root.scMgrReport(f.reqId, "failed", "no_answer")
+			else root.scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
 		}
 	}
 	Connections {

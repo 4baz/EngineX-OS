@@ -171,6 +171,22 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="bar"><input id="prepareArtist" data-i18n-ph="prepareArtist" data-i18n-aria="prepareArtist" autocomplete="off"><input id="prepareTitle" data-i18n-ph="prepareTrackTitle" data-i18n-aria="prepareTrackTitle" autocomplete="off"><select id="prepareDeck" data-i18n-aria="prepareDeck"><option value="1">Deck 1</option><option value="2">Deck 2</option><option value="3">Deck 3</option><option value="4">Deck 4</option></select><button class="btn" onclick="action(clearPrepare)" data-i18n="prepareClear"></button></div>
   <div id="prepareRows" class="rows"></div>
  </section>
+ <section class="card" id="stemsManagerCard" style="grid-column:1/-1">
+  <h3><span data-i18n="stemsMgrTitle"></span></h3>
+  <small data-i18n="stemsMgrHint"></small><small id="stemsMgrState" role="status"></small>
+  <div class="bar">
+   <button class="btn primary" id="stemsRefreshBtn" onclick="action(showStemsFiles)" data-i18n="stemsMgrRefresh"></button>
+   <select id="stemsDriveFilter" data-i18n-aria="stemsMgrDrive"></select>
+   <select id="stemsEngineFilter" data-i18n-aria="stemsMgrEngine"></select>
+   <input id="stemsSearch" data-i18n-ph="stemsMgrSearch" data-i18n-aria="stemsMgrSearch" autocomplete="off">
+  </div>
+  <div class="bar">
+   <button class="btn" id="stemsRecalcSelBtn" onclick="action(()=>stemsRequest('recalculate',selectedStemRows()))" data-i18n="stemsMgrRecalcSel" disabled></button>
+   <button class="btn" id="stemsDelSelBtn" onclick="action(()=>stemsRequest('delete',selectedStemRows()))" data-i18n="stemsMgrDelSel" disabled></button>
+  </div>
+  <div id="stemsRows" class="rows"></div>
+  <div id="stemsReqs" class="rows" role="status"></div>
+ </section>
 </div>
 </section>
 <section class="sec" id="s-deck"><h2 class="sech" data-i18n="navDeck"></h2>
@@ -285,6 +301,42 @@ stemsTargetAuto:['Auto','自动','自動','Automático'],
 stemsTargetLan:['LAN Computer','局域网电脑','區域網路電腦','Ordenador LAN'],
 stemsTargetServer:['Server','服务器','伺服器','Servidor'],
 stemsTargetLocal:['On Deck','本机分轨','本機分軌','En reproductor'],
+stemsMgrTitle:['Stems Manager','Stems 管理','Stems 管理','Gestor de Stems'],
+stemsMgrHint:['Stems on the drives and the deck: made by EngineX, by the deck itself or by Engine DJ Desktop. Recalculate deletes a track\'s Stems and renders them again; Delete only deletes them. The deck does the work, and not for a track that is loaded on a deck.','驱动器和碟机上的 Stems：由 EngineX、碟机自身或 Engine DJ Desktop 生成。重新分析会删除曲目的 Stems 并重新生成；删除只删除。由碟机执行，已载入碟轨的曲目不会处理。','隨身碟和碟機上的 Stems：由 EngineX、碟機本身或 Engine DJ Desktop 產生。重新分析會刪除曲目的 Stems 並重新產生；刪除只刪除。由碟機執行，已載入碟軌的曲目不會處理。','Stems en las unidades y el deck: creados por EngineX, por el propio deck o por Engine DJ Desktop. Recalcular borra los Stems de una pista y los genera de nuevo; Eliminar solo los borra. Lo hace el deck, y no con una pista cargada en un deck.'],
+stemsMgrRefresh:['Scan / Refresh','扫描 / 刷新','掃描 / 重新整理','Escanear / Actualizar'],
+stemsMgrDrive:['Filter by drive','按驱动器筛选','按磁碟機篩選','Filtrar por unidad'],
+stemsMgrEngine:['Filter by source','按来源筛选','按來源篩選','Filtrar por origen'],
+stemsMgrAllDrives:['All drives','全部驱动器','全部磁碟機','Todas las unidades'],
+stemsMgrAllEngines:['All sources','全部来源','全部來源','Todos los orígenes'],
+stemsMgrSearch:['Search title, artist, path or file name','搜索标题、艺人、路径或文件名','搜尋標題、藝人、路徑或檔名','Buscar título, artista, ruta o nombre de archivo'],
+stemsMgrRecalcSel:['Recalculate checked','重新分析所选','重新分析所選','Recalcular marcados'],
+stemsMgrDelSel:['Delete checked','删除所选','刪除所選','Eliminar marcados'],
+stemsMgrEmpty:['No Stems found on the drives.','驱动器上没有找到 Stems。','磁碟機上沒有找到 Stems。','No se encontraron Stems en las unidades.'],
+stemsMgrSummary:['{0} Stems file(s) · {1}','{0} 个 Stems 文件 · {1}','{0} 個 Stems 檔案 · {1}','{0} archivo(s) de Stems · {1}'],
+stemsMgrRecalc:['Recalculate','重新分析','重新分析','Recalcular'],
+stemsMgrDel:['Delete','删除','刪除','Eliminar'],
+stemsMgrUnresolved:['Unidentified track (cannot be changed here)','未识别的曲目（不能在此处理）','未識別的曲目（無法在此處理）','Pista sin identificar (no se puede cambiar aquí)'],
+stemsMgrConfirmRecalc:['Delete the Stems of {0} track(s) and render them again on the deck?','删除 {0} 首曲目的 Stems，并在碟机上重新生成？','刪除 {0} 首曲目的 Stems，並在碟機上重新產生？','¿Borrar los Stems de {0} pista(s) y generarlos de nuevo en el deck?'],
+stemsMgrConfirmDel:['Delete the Stems of {0} track(s)? They are not rendered again.','删除 {0} 首曲目的 Stems？不会重新生成。','刪除 {0} 首曲目的 Stems？不會重新產生。','¿Borrar los Stems de {0} pista(s)? No se generan de nuevo.'],
+stemsMgrDesktopWarn:['Some of these Stems were made by Engine DJ Desktop. Recalculating replaces them with the deck\'s own renderer.','其中部分 Stems 由 Engine DJ Desktop 生成。重新分析会改用碟机自己的渲染器替换它们。','其中部分 Stems 由 Engine DJ Desktop 產生。重新分析會改用碟機自己的渲染器取代它們。','Algunos de estos Stems los creó Engine DJ Desktop. Recalcular los sustituye por el renderizador del propio deck.'],
+stemsMgrQueued:['{0} request(s) sent to the deck, {1} not sent.','已向碟机发送 {0} 个请求，{1} 个未发送。','已向碟機傳送 {0} 個請求，{1} 個未傳送。','{0} solicitud(es) enviadas al deck, {1} no enviadas.'],
+stemsMgrIdle:['Press Scan / Refresh to list the Stems.','点按“扫描 / 刷新”列出 Stems。','點按「掃描 / 重新整理」列出 Stems。','Pulsa Escanear / Actualizar para listar los Stems.'],
+stemsMgrReqRecalculate:['Recalculate','重新分析','重新分析','Recalcular'],
+stemsMgrReqDelete:['Delete','删除','刪除','Eliminar'],
+stemsMgrSt_pending:['waiting for the deck','等待碟机','等待碟機','esperando al deck'],
+stemsMgrSt_running:['running','进行中','進行中','en curso'],
+stemsMgrSt_done:['done','完成','完成','hecho'],
+stemsMgrSt_failed:['failed','失败','失敗','falló'],
+stemsMgrSt_skipped:['skipped','已跳过','已跳過','omitido'],
+stemsMgrWhy_loaded:['the track is loaded on a deck','曲目已载入碟轨','曲目已載入碟軌','la pista está cargada en un deck'],
+stemsMgrWhy_deck_unknown:['a deck\'s state is unknown','无法确认碟轨状态','無法確認碟軌狀態','se desconoce el estado de un deck'],
+stemsMgrWhy_identity:['the deck does not know this track','碟机不认得这首曲目','碟機不認得這首曲目','el deck no reconoce esta pista'],
+stemsMgrWhy_no_answer:['the deck did not answer','碟机没有回应','碟機沒有回應','el deck no respondió'],
+stemsMgrWhy_render_not_started:['Stems deleted, new analysis not started','Stems 已删除，但未开始新的分析','Stems 已刪除，但未開始新的分析','Stems borrados, el nuevo análisis no empezó'],
+stemsMgrWhy_remove_failed:['the deck could not delete them','碟机无法删除','碟機無法刪除','el deck no pudo borrarlos'],
+stemsMgrWhy_unavailable:['not available on this deck','此碟机无法使用','此碟機無法使用','no disponible en este deck'],
+stemsMgrWhy_busy:['the deck is busy','碟机正忙','碟機正忙','el deck está ocupado'],
+stemsMgrWhy_bad_action:['unknown action','未知操作','未知操作','acción desconocida'],
 spAudio:['Spotify login, playlists and search remain available. Direct audio is temporarily disabled; connect another service for matching playback.','Spotify 登录、歌单与搜索仍可用。原生音频暂时停用，请连接其他服务匹配播放。','Spotify 登入、歌單與搜尋仍可用。原生音訊暫時停用，請連接其他服務比對播放。','El acceso, las listas y la búsqueda de Spotify siguen disponibles. El audio directo está desactivado temporalmente; conecta otro servicio para reproducir coincidencias.'],
 amHelperTitle:['Apple Music Download Helper','Apple Music 下载助手','Apple Music 下載助手','Asistente de descarga de Apple Music'],
 amHow:['enginex-amd supplies lossless FLAC. Sign in here or scan the helper QR; browse playlists/library from the deck LAN phone page.','enginex-amd 提供无损 FLAC。在此登录或扫描助手二维码；歌单和资料库通过碟机局域网手机页连接。','enginex-amd 提供無損 FLAC。在此登入或掃描助手 QR Code；歌單與資料庫透過碟機區域網路手機頁連接。','enginex-amd proporciona FLAC sin pérdidas. Inicia sesión aquí o escanea el QR del asistente; conecta las listas y la biblioteca desde la página móvil del deck en la red local.'],
@@ -764,7 +816,7 @@ function applyLang(){document.documentElement.lang={en:'en','zh-Hans':'zh-CN','z
  for(const e of document.querySelectorAll('[data-i18n-aria]'))e.setAttribute('aria-label',t(e.dataset.i18nAria));
  for(const e of document.querySelectorAll('[data-i18n-alt]'))e.alt=t(e.dataset.i18nAlt);
  for(const b of document.querySelectorAll('[data-lang]'))b.classList.toggle('on',b.dataset.lang===lang)}
-function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showCloudConfig().catch(()=>{});await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
+function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(lastStemsData)renderStemsFiles();if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showCloudConfig().catch(()=>{});await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
 for(const b of document.querySelectorAll('[data-lang]'))b.onclick=()=>setLang(b.dataset.lang,true);
 async function showNAS(){const v=await api('nas');$('nasProtocol').value=v.protocol||'webdav';const u=v.url?new URL(v.url):null;$('nasHost').value=u?u.protocol+'//'+u.hostname:'';$('nasPort').value=u?.port||'';$('nasPath').value=u?decodeURIComponent(u.pathname):'';$('nasUser').value=v.username||'';$('nasPassword').value='';$('nasPassword').placeholder=t('nasPassword')+((v.hasPassword||v.hasToken)?' ●●●':'');$('nasState').textContent=t(v.enabled?'nasSaved':'nasOff')}
 async function saveNAS(){const protocol=$('nasProtocol').value,host=$('nasHost').value.trim(),u=new URL(host.includes('://')?host:(protocol==='smb'?'smb://':'http://')+host);u.port=$('nasPort').value;u.pathname=$('nasPath').value.trim();const b={protocol,url:u.href,username:$('nasUser').value.trim(),enabled:true};if($('nasPassword').value)b[protocol==='plex'?'token':'password']=$('nasPassword').value;try{await post('nas',b)}finally{$('nasPassword').value=''}await showNAS()}
@@ -1058,6 +1110,32 @@ let lastXruns=null;
 function renderXruns(v){lastXruns=v;const el=$('audioXrunsVal');if(!el||!v)return;const pcm=(v.pcm||[]).map(p=>p.card+'/'+p.device+'/'+p.substream+':'+p.state).join(', ');el.textContent=t('xrunSummary',v.xruns||0,v.ebadfdRecoveries||0,v.rateHz||0)+' · '+t(v.hookActive?'xrunActive':'xrunInactive')+(pcm?' · '+pcm:'')}
 async function showXruns(){renderXruns(await api('audio-xruns'))}
 $('refreshXruns').onclick=()=>action(showXruns);
-applyLang();renderSessions();renderDrives();renderTracklists();
+let lastStemsData=null,stemsLoaded=false,stemsLoading=false,stemsPoll=null;const stemsSelected=new Set();
+function fmtBytes(n){n=Number(n)||0;if(n>=1073741824)return (n/1073741824).toFixed(2)+' GiB';if(n>=1048576)return (n/1048576).toFixed(1)+' MiB';if(n>=1024)return (n/1024).toFixed(1)+' KiB';return n+' B'}
+function stemKey(f){return f.libraryUuid+'\0'+f.trackId}
+function stemItem(f){return{libraryUuid:f.libraryUuid,trackId:f.trackId}}
+function stemRowOk(f){return !!f.renderable&&f.trackId>0&&!!f.libraryUuid}
+function filteredStems(){if(!lastStemsData||!Array.isArray(lastStemsData.files))return [];const d=$('stemsDriveFilter').value,e=$('stemsEngineFilter').value,q=$('stemsSearch').value.trim().toLowerCase();return lastStemsData.files.filter(f=>(!d||f.drive===d)&&(!e||f.engine===e)&&(!q||(f.title+' '+f.artist+' '+f.album+' '+f.trackPath+' '+f.filename+' '+f.engineLabel).toLowerCase().includes(q)))}
+function selectedStemRows(){return filteredStems().filter(f=>stemRowOk(f)&&stemsSelected.has(stemKey(f)))}
+function syncStemsButtons(){const n=selectedStemRows().length;$('stemsRecalcSelBtn').disabled=!n;$('stemsDelSelBtn').disabled=!n}
+function fillStemsFilter(sel,all,vals){const prev=sel.value;sel.replaceChildren();const o0=document.createElement('option');o0.value='';o0.textContent=all;sel.append(o0);for(const v of vals){const o=document.createElement('option');o.value=v;o.textContent=v;sel.append(o)}if([...sel.options].some(o=>o.value===prev))sel.value=prev}
+function renderStemsFiles(){const v=lastStemsData;if(!v)return;fillStemsFilter($('stemsDriveFilter'),t('stemsMgrAllDrives'),v.drives||[]);fillStemsFilter($('stemsEngineFilter'),t('stemsMgrAllEngines'),v.engines||[]);const rows=filteredStems();$('stemsMgrState').textContent=' '+t('stemsMgrSummary',rows.length,fmtBytes(rows.reduce((s,f)=>s+(Number(f.sizeBytes)||0),0)));const box=$('stemsRows');box.replaceChildren();if(!rows.length){const sm=document.createElement('small');sm.textContent=t('stemsMgrEmpty');box.append(sm);syncStemsButtons();return}
+for(const f of rows){const ok=stemRowOk(f),k=stemKey(f),row=document.createElement('div');row.className='row';const cb=document.createElement('input');cb.type='checkbox';cb.style.width='18px';cb.style.minHeight='18px';cb.style.flex='none';cb.disabled=!ok;cb.checked=ok&&stemsSelected.has(k);cb.onchange=()=>{if(cb.checked)stemsSelected.add(k);else stemsSelected.delete(k);syncStemsButtons()};row.append(cb);
+const info=document.createElement('span');const nm=document.createElement('b');nm.textContent=(f.artist&&f.title)?(f.artist+' - '+f.title):(f.title||f.artist||t('stemsMgrUnresolved'));info.append(nm);
+const g=document.createElement('i');g.className='tag';g.style.fontStyle='normal';g.textContent=f.engineLabel||f.engine;info.append(g);const d=document.createElement('i');d.className='tag';d.style.fontStyle='normal';d.textContent=f.drive;info.append(d);
+const sub=document.createElement('small');sub.textContent=[f.trackPath||'',fmtBytes(f.sizeBytes),f.mtimeUnix?new Date(f.mtimeUnix*1000).toLocaleString():''].filter(Boolean).join(' · ');info.append(sub);row.append(info);
+const bRec=document.createElement('button');bRec.className='btn';bRec.textContent=t('stemsMgrRecalc');bRec.disabled=!ok;bRec.onclick=()=>action(()=>stemsRequest('recalculate',[f]));
+const bDel=document.createElement('button');bDel.className='btn';bDel.textContent=t('stemsMgrDel');bDel.disabled=!ok;bDel.onclick=()=>action(()=>stemsRequest('delete',[f]));
+row.append(bRec,bDel);box.append(row)}syncStemsButtons()}
+async function stemsRequest(act,rows){rows=rows.filter(stemRowOk);if(!rows.length)return;let msg=t(act==='recalculate'?'stemsMgrConfirmRecalc':'stemsMgrConfirmDel',rows.length);if(act==='recalculate'&&rows.some(f=>f.engine==='desktop'))msg+='\n\n'+t('stemsMgrDesktopWarn');if(!confirm(msg))return;const r=await api('stems/requests',{method:'POST',body:JSON.stringify({action:act,items:rows.map(stemItem)})});stemsSelected.clear();notice(t('stemsMgrQueued',(r.queued||[]).length,(r.rejected||[]).length));await showStemsRequests()}
+function renderStemsRequests(list){const box=$('stemsReqs');box.replaceChildren();for(const q of list.slice().reverse().slice(0,20)){const row=document.createElement('div');row.className='row';const sp=document.createElement('span');const b=document.createElement('b');b.textContent=q.title||('#'+q.trackId);sp.append(b);const sm=document.createElement('small');sm.textContent=[t('stemsMgrReq'+(q.action==='delete'?'Delete':'Recalculate')),t('stemsMgrSt_'+q.status),q.reason?t('stemsMgrWhy_'+q.reason):''].filter(Boolean).join(' · ');sp.append(sm);row.append(sp);box.append(row)}}
+async function showStemsRequests(){const v=await api('stems/requests');const list=v.requests||[];renderStemsRequests(list);const live=list.some(q=>q.status==='pending'||q.status==='running');clearTimeout(stemsPoll);if(live)stemsPoll=setTimeout(()=>showStemsRequests().catch(()=>{}),3000);else if(stemsLoaded&&list.length)showStemsFiles().catch(()=>{})}
+async function showStemsFiles(){lastStemsData=await api('stems/files');stemsLoaded=true;renderStemsFiles();await showStemsRequests()}
+function ensureStemsLoaded(){if(stemsLoaded||stemsLoading)return;stemsLoading=true;showStemsFiles().catch(()=>{}).finally(()=>{stemsLoading=false})}
+$('stemsDriveFilter').onchange=renderStemsFiles;$('stemsEngineFilter').onchange=renderStemsFiles;$('stemsSearch').oninput=renderStemsFiles;
+const filesNavLink=document.querySelector('a[href$=s-files]');if(filesNavLink)filesNavLink.addEventListener('click',ensureStemsLoaded);
+window.addEventListener('hashchange',()=>{if(location.hash==='#s-files')ensureStemsLoaded()});
+if(typeof IntersectionObserver==='function'&&$('stemsManagerCard')){const stemsObs=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){stemsObs.disconnect();ensureStemsLoaded()}},{rootMargin:'200px'});stemsObs.observe($('stemsManagerCard'))}
+applyLang();renderSessions();renderDrives();renderTracklists();if(!stemsLoaded)$('stemsMgrState').textContent=' '+t('stemsMgrIdle');
 action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showCloudConfig().catch(()=>{});await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showHistory().catch(()=>{});await showPrepare().catch(()=>{});await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
 </script></html>
