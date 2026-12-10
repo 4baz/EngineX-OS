@@ -340,6 +340,9 @@ func (s *Server) checkAnalyzerRow(ctx context.Context, req analyzerTrackRequest,
 			return 0, "" // not in the library yet: a new track
 		}
 	}
+	if ctx.Err() != nil {
+		return http.StatusRequestTimeout, "analysis deadline exceeded"
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return http.StatusNotFound, "track not found"
 	}
