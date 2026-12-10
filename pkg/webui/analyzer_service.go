@@ -455,7 +455,9 @@ func (s *Server) checkAnalyzerRow(ctx context.Context, req analyzerTrackRequest,
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	const cols = `COALESCE(t.isAnalyzed,0), t.pdbImportKey IS NOT NULL, COALESCE(t.isBeatGridLocked,0),
+	// Engine 5.4.0 writes pdbImportKey=0 (not NULL) on every row it adds itself, so only a positive key
+	// marks a rekordbox-converted row; "IS NOT NULL" refused every row a real deck had created (409).
+	const cols = `COALESCE(t.isAnalyzed,0), COALESCE(t.pdbImportKey,0) > 0, COALESCE(t.isBeatGridLocked,0),
  COALESCE((SELECT p.thirdPartySourceId IS NOT NULL FROM PerformanceData p WHERE p.trackId=t.id),0), COALESCE(t.path,'')`
 	var analyzed, rekordbox, locked, thirdParty bool
 	var stored string
