@@ -633,3 +633,32 @@ func TestAnalyzerSocketServesNativeBlobsAndRefusesAnalyzedRows(t *testing.T) {
 	// 408: a deadline that passes before the analysis ends.
 	bad(408, map[string]any{"timeout_ms": 1})
 }
+
+// ENGINEX_TIMING=1 measures the BeatGridX single pass for a 6-minute track under the background
+// resourceguard (SCHED_IDLE, nice 19, idle I/O, CPU 3), the way the service runs it. It is a
+// measurement, not a gate: it only logs, and is skipped unless asked for.
+func TestBeatGridXSixMinuteTrackTiming(t *testing.T) {
+	if os.Getenv("ENGINEX_TIMING") != "1" {
+		t.Skip("set ENGINEX_TIMING=1")
+	}
+	path := filepath.Join(t.TempDir(), "six-minutes.wav")
+	writeBarredWAV(t, path, 360)
+	j := NewJobs(Pipeline{})
+	defer j.Close()
+	guard := resourceguard.New(resourceguard.DefaultConfig())
+	for _, bgx := range []bool{true, false} {
+		for run := 0; run < 2; run++ {
+			start := time.Now()
+			var out *NativeTrackAnalysis
+			err := guard.Run(context.Background(), func(th *resourceguard.Throttle) error {
+				var e error
+				out, e = j.analyzeTrackNative(path, th, bgx)
+				return e
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("TIMING analyzer=%s run=%d wall=%.2fs bpm=%.2f track=360s", analyzerName(bgx), run, time.Since(start).Seconds(), out.BPM)
+		}
+	}
+}
