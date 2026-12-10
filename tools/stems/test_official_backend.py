@@ -1152,7 +1152,7 @@ while True:
             self.assertLess(elapsed, 4.0, f'cleanup took {elapsed:.2f}s: terminate must wait 2 s, then kill')
 
 
-    def _run_bridge_with_child(self, frames, post_exit_sleep=0.0, in_blocks=2, block=4):
+    def _run_bridge_with_child(self, frames, post_exit_sleep=0.0, in_blocks=2, block=4, tail=None):
         """Run serve_engine_native against a mock child that reads all input, answers `frames` frames in replies of at most one block, closes stdout and then sleeps post_exit_sleep seconds. Returns (output, elapsed, error)."""
         import time
 
@@ -1171,7 +1171,7 @@ while left > 0:
     left -= n
 a.flush()
 os.close(1)
-time.sleep({post_exit_sleep})
+{tail if tail is not None else 'time.sleep(%r)' % post_exit_sleep}
 '''
             _write_exec(child, script.encode('utf-8'))
             packet = b'action=block\nnumSamples=%d\n\n' % block + struct.pack('<%df' % (2 * block), *([0.25] * (2 * block)))
@@ -1206,6 +1206,35 @@ time.sleep({post_exit_sleep})
         out, elapsed, err = self._run_bridge_with_child(frames=8, post_exit_sleep=6.0)
         self.assertIsNone(err)
         self.assertLess(elapsed, 3.5, f'bridge held for {elapsed:.2f}s after stdout EOF')
+        self.assertTrue(out.endswith(b'returnFrames=0\n\n'))
+
+    def test_complete_render_then_exit_status_from_term_handler_is_reported(self):
+        """107 round 2, P2: a child that wrote all 8 frames, closed stdout and then reports status 37 from its TERM
+        handler failed on the baseline and must not be turned into a success by the bounded wait."""
+        tail = 'import signal\nsignal.signal(signal.SIGTERM, lambda *a: os._exit(37))\ntime.sleep(30)'
+        out, elapsed, err = self._run_bridge_with_child(frames=8, tail=tail)
+        self.assertIsInstance(err, ValueError)
+        self.assertIn('status 37', str(err))
+        self.assertLess(elapsed, 4.5)
+        self.assertFalse(out.endswith(b'returnFrames=0\n\n'), 'no final reply after a failing child')
+
+    def test_complete_render_then_natural_exit_37_after_the_first_wait_is_reported(self):
+        """107 round 2, P2: the child ignores TERM and exits 37 by itself 3 s after closing stdout (inside the wait
+        that follows TERM): its own status, not our reap."""
+        tail = 'import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(3)\nos._exit(37)'
+        out, elapsed, err = self._run_bridge_with_child(frames=8, tail=tail)
+        self.assertIsInstance(err, ValueError)
+        self.assertIn('status 37', str(err))
+
+    def test_complete_render_reaped_by_our_term_or_kill_is_still_a_success(self):
+        """Control: our own TERM (default handler) or KILL (TERM ignored) ending a complete, lingering child is the
+        bounded cleanup, not a failure."""
+        out, _, err = self._run_bridge_with_child(frames=8, post_exit_sleep=30.0)
+        self.assertIsNone(err)
+        self.assertTrue(out.endswith(b'returnFrames=0\n\n'))
+        tail = 'import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(30)'
+        out, _, err = self._run_bridge_with_child(frames=8, tail=tail)
+        self.assertIsNone(err)
         self.assertTrue(out.endswith(b'returnFrames=0\n\n'))
 
 
