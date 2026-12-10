@@ -156,6 +156,20 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('no-such-stock-tool', out)
 
+    def test_a_tool_the_stock_engine_script_names_without_shipping_it_is_not_a_failure(self):
+        # AZ04 base: the stock UpdateFromUrl branch calls /usr/bin/planck-remote-screen, which the base lacks, and
+        # the bundle's boot-activate.sh only carries a sed pattern for that line.
+        root = self.tree('After=engine.service')
+        engine = Path(root, 'usr/Engine/Scripts/engine')
+        engine.parent.mkdir(parents=True)
+        engine.write_text('#!/bin/sh\n/usr/bin/planck-remote-screen --update "$F"\n')
+        script = Path(root, 'data/enginex/bundle/boot-activate.sh')
+        script.write_text('#!/bin/sh\nsed -i -E "s|/usr/bin/planck-remote-screen|x|" /usr/Engine/Scripts/engine\n')
+        rc, out = run(['audit', root])
+        self.assertEqual((rc, [l for l in out.splitlines() if l.startswith('FAIL')]), (0, []), out)
+        script.write_text('#!/bin/sh\n/usr/bin/no-such-stock-tool --x\n')
+        self.assertEqual(run(['audit', root])[0], 1)
+
     def test_nothing_generated_is_a_failure(self):
         root = self.tree('After=engine.service')
         os.remove(os.path.join(root, 'run/systemd/system/enginex-stream-sync.service'))

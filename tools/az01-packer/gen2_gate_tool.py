@@ -129,12 +129,35 @@ class Gen2Audit(ra.Audit):
     """rootfs_audit.Audit, except that the bundle's own programs count as tools: a script's "$dir/bin/enginex-suite"
     reads as a call to /bin/enginex-suite to the pattern that finds absolute tool paths."""
     bundle_bins = frozenset()
+    in_script = False
 
     def command(self, cmd):
         m = re.fullmatch(r'/s?bin/([A-Za-z0-9._+-]+?)\.?', cmd)
         if m and m.group(1) in self.bundle_bins:
             return self.root + '/data/enginex/bundle/bin/' + m.group(1)
-        return super().command(cmd)
+        found = super().command(cmd)
+        if not found and self.in_script and cmd in self.stock_dangling():
+            return self.root + '/dev/null'  # the stock engine script names it too, and the bundle only rewrites that line
+        return found
+
+    def stock_dangling(self):
+        """Tools the stock engine script itself calls although the base does not ship them (the AZ04 base has no
+        /usr/bin/planck-remote-screen: its stock UpdateFromUrl branch is dangling, and the bundle's sed only rewrites
+        the line when it exists)."""
+        if not hasattr(self, '_dangling'):
+            self._dangling = set()
+            engine = ra.resolve(self.root, '/usr/Engine/Scripts/engine')
+            if engine:
+                with open(engine, 'rb') as f:
+                    self._dangling = set(ra.TOOL_RE.findall(f.read().decode(errors='replace')))
+        return self._dangling
+
+    def script(self, path):
+        self.in_script = True
+        try:
+            return super().script(path)
+        finally:
+            self.in_script = False
 
 
 def cmd_audit(a):
