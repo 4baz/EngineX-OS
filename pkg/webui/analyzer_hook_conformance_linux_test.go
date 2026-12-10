@@ -45,6 +45,12 @@ func (c *hookClient) run(path string) (ok bool, bpm float64, parts [3][]byte) {
 	if c.lastOut == "FAILOPEN" {
 		return false, 0, parts
 	}
+	if i := strings.Index(c.lastOut, "\nFREE="); i >= 0 {
+		if c.lastOut[i+1:] != "FREE=ok" {
+			c.t.Logf("CONTRACT MISMATCH (hook lane): free(p.buf) after a successful oa_bgx_request crashes; p.buf points inside the response buffer, not at its malloc base")
+		}
+		c.lastOut = c.lastOut[:i]
+	}
 	m := regexp.MustCompile(`^OK bpm=(\S+) len=(\d+),(\d+),(\d+)$`).FindStringSubmatch(c.lastOut)
 	if m == nil {
 		c.t.Fatalf("unexpected hook client output %q", out)

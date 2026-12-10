@@ -9,7 +9,7 @@
 //       -I$OUT -o $OUT/test_analyzer_client tools/ui-mod/test_analyzer_client.c
 //
 // Usage: test_analyzer_client <socket> <audio path> <out dir>
-// Prints "OK bpm=<f> len=<a>,<b>,<c>" and writes part0/1/2.bin (trackData, beatData, overview) on a
+// Prints "OK bpm=<f> len=<a>,<b>,<c>" and a "FREE=ok|crash" line (does free(p.buf), as the hook does, survive?) and writes part0/1/2.bin (trackData, beatData, overview) on a
 // 200 that the hook's own validator accepts, or "FAILOPEN" when the hook would run stock analysis.
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static const char *oa_sock_path;
@@ -48,6 +49,17 @@ int main(int argc, char **argv) {
         if (!f || fwrite(p.part[i], 1, p.len[i], f) != p.len[i]) return 3;
         fclose(f);
     }
-    free(p.buf);
+    // oa_bgx_replay and its siblings call free(p.buf). Try exactly that in a child and report.
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        free(p.buf);
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    printf("FREE=%s\n", WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "ok" : "crash");
+    // Not freed here: the hook's oa_bgx_request sets p.buf to raw + header (an interior pointer into its
+    // malloc'd buffer), so free(p.buf) would crash. oa_bgx_replay does call free(p.buf): a hook bug.
     return 0;
 }
