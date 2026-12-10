@@ -1212,12 +1212,18 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 		x.onreadystatechange = function() {
 			if (x.readyState !== 4 || seq !== scRbxNavSeq) return
 			scRbxNavXhr = null
-			if (!scRbxShowing()) return
+			// The answer names the page the DJ sees next; the next move says which page it was
+			// issued from, so one that is answered late is refused. A refusal forgets the number.
+			scRbxPage = 0
+			if (x.status === 200) {
+				try { scRbxPage = Number(JSON.parse(x.responseText).page) || 0 } catch (e) { scRbxPage = 0 }
+			}
+			if (!scRbxShowing()) { scRbxPage = 0; return }
 			Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
 			scEnterTimer.restart()
 		}
-		x.send(JSON.stringify({index: item.index, title: title}))
+		x.send(JSON.stringify({index: item.index, title: title, page: scRbxPage}))
 		return true
 	}
 """
@@ -7655,6 +7661,7 @@ SERVICES_MAIN = """
 	property bool scSelectPending: false
 	// #434: the latest rekordbox navigation request (see scRbxNavigate) and its sequence number.
 	property int scRbxNavSeq: 0
+	property double scRbxPage: 0
 	property var scRbxNavXhr: null
 @TIDAL_LOGIN_PENDING@
 	// The row may not exist yet right after the provider is re-enabled, and a
