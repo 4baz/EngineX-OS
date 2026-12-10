@@ -248,7 +248,7 @@ func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []
 		}
 		return strings.Compare(a.Filename, b.Filename)
 	})
-	return all
+	return all, libs
 }
 
 // rejectCrossOrigin refuses a deck-gateway POST that carries an Origin header:
