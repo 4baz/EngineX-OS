@@ -173,7 +173,8 @@ func (l *Library) PrepareExisting(ctx context.Context, path string, opts Options
 	return l.PrepareExistingWith(ctx, path, opts, nil)
 }
 
-// PrepareExistingWith is PrepareExisting with a caller-supplied analysis (nil means AnalyzeFile).
+// PrepareExistingWith is PrepareExisting with a caller-supplied analysis (nil means AnalyzeLocalFile:
+// the DSP analysis of any audio format Engine plays that the analyzer can decode).
 func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Options, analyze AnalyzeFunc) (*PreparedAnalysis, error) {
 	p, root, enginePath, st, err := l.resolveExistingPath(path)
 	if err != nil {
@@ -193,7 +194,7 @@ func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Opt
 			err = errors.New("library: analysis returned no result")
 		}
 	} else {
-		_, result, err = AnalyzeFile(p, opts)
+		_, result, err = AnalyzeLocalFile(p, opts)
 	}
 	if err != nil {
 		return nil, err

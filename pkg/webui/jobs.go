@@ -1910,13 +1910,28 @@ func (j *Jobs) beatGridXSelected() bool {
 // single-track service. useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview
 // waveform and the band peaks always come from pkg/analyzer in Engine's own blob format.
 func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, false)
+}
+
+// analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze, the
+// single-track service): every format of analyzer.AudioExtensions decodes in both analyzer modes,
+// AAC/M4A/ALAC/Opus through the libav helper. Imports of downloads keep analyzeFile's decoders.
+func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, true)
+}
+
+func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat bool) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
 		tick = t.Tick
 	}
+	dsp := analyzer.AnalyzeFile
+	if anyFormat {
+		dsp = analyzer.AnalyzeLocalFile
+	}
 
 	if !useBGX {
-		audio, res, err := analyzer.AnalyzeFile(path, analyzer.Options{Ticker: t})
+		audio, res, err := dsp(path, analyzer.Options{Ticker: t})
 		if err != nil {
 			return analyzer.StreamMeta{}, nil, err
 		}
@@ -2001,7 +2016,7 @@ func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) 
 	// Fallback when BeatGridX returned ErrNoGrid (e.g. beatless/ambient/corrupt override):
 	// try legacy DSP analyzer if within RAM budget, otherwise attach a neutral 120 BPM grid
 	// while preserving the already-computed streaming waveforms and key.
-	if _, dspRes, derr := analyzer.AnalyzeFile(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
+	if _, dspRes, derr := dsp(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
 		res.BPM = dspRes.BPM
 		res.FirstBeat = dspRes.FirstBeat
 		res.Beatgrid = dspRes.Beatgrid

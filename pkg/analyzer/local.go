@@ -1,0 +1,150 @@
+package analyzer
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// DecodeLocalFile decodes any audio file of AudioExtensions to mono PCM, the way a library
+// Analyze (a folder, a playlist, the single-track service) needs it. WAV, FLAC, MP3, Ogg Vorbis and
+// uncompressed AIFF/AIFC are decoded in Go; AAC/M4A/MP4, ALAC, raw AAC, Opus and compressed AIFC go
+// to the enginex-avdec helper (ffmpeg where that is installed instead). A file is sniffed by its
+// content first, so a misnamed file still decodes, and a damaged native file is an error, never a
+// silent hand-over to the helper. A format nothing here can read fails with ErrUnsupportedAudio and
+// a message that names the reason.
+func DecodeLocalFile(path string, ticker Ticker) (audio *Audio, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			audio, err = nil, fmt.Errorf("analyzer: malformed audio: %v", p)
+		}
+	}()
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	br, kind, err := openSniffedAudio(f, path, ticker)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	switch kind {
+	case sniffWAV:
+		audio, err = DecodeWAV(br)
+	case sniffFLAC:
+		audio, err = DecodeFLAC(br)
+	case sniffMP3Sync:
+		audio, err = DecodeMP3(br)
+	case sniffAIFF:
+		audio, err = DecodeAIFF(br)
+	case sniffOgg:
+		if oggIsVorbis(br) {
+			audio, err = decodeOggVorbis(br, ticker, MaxDecodedSamples)
+		} else {
+			err = fmt.Errorf("%w: Ogg audio that is not Vorbis (Opus)", ErrUnsupportedAudio)
+		}
+	default:
+		// MP4/M4A, ALAC, raw AAC and anything else only the helper can name.
+		err = fmt.Errorf("%w: %s", ErrUnsupportedAudio, containerName(kind, path))
+	}
+	_ = f.Close()
+	if err == nil || !errors.Is(err, ErrUnsupportedAudio) {
+		return audio, err
+	}
+	return decodeViaHelper(path, ticker, err)
+}
+
+// AnalyzeLocalFile is AnalyzeFile for every format of AudioExtensions (see DecodeLocalFile).
+func AnalyzeLocalFile(path string, opts Options) (*Audio, *Result, error) {
+	a, err := DecodeLocalFile(path, opts.Ticker)
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := Analyze(a, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return a, res, nil
+}
+
+// oggIsVorbis peeks at the first Ogg packet: Vorbis starts with "\x01vorbis", Opus with "OpusHead".
+// It reads nothing from br.
+func oggIsVorbis(br interface{ Peek(int) ([]byte, error) }) bool {
+	head, _ := br.Peek(64)
+	return bytes.Contains(head, []byte("\x01vorbis")) || !bytes.Contains(head, []byte("OpusHead"))
+}
+
+func containerName(kind sniffKind, path string) string {
+	switch kind {
+	case sniffMP4:
+		return "MP4/M4A audio (AAC or ALAC)"
+	case sniffADTS:
+		return "raw AAC audio"
+	}
+	if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."); ext != "" {
+		return "." + ext + " audio"
+	}
+	return "this audio"
+}
+
+var errNoHelper = errors.New("no decoder helper")
+
+// decodeViaHelper decodes path with enginex-avdec (stock libav), or with ffmpeg when no helper is
+// installed, reading all of it into mono PCM bounded by MaxDecodedSamples. why is the reason the
+// native decoders could not take the file; when the helper cannot either, the error wraps why
+// (so errors.Is(err, ErrUnsupportedAudio) holds) and says what is missing.
+func decodeViaHelper(path string, ticker Ticker, why error) (*Audio, error) {
+	var s MonoStream
+	var helperErr error
+	if FindAVDecBinary() != "" {
+		if avs, err := OpenAVDecFramed(path, 0, ticker); err == nil {
+			s = avs
+		} else {
+			helperErr = err
+		}
+	}
+	if s == nil {
+		if avs, err := OpenFFmpegStream(path, 0, ticker); err == nil {
+			s = avs
+		} else if helperErr == nil {
+			helperErr = errNoHelper
+		}
+	}
+	if s == nil {
+		if errors.Is(helperErr, errNoHelper) {
+			return nil, fmt.Errorf("%w for %s: enginex-avdec is not installed, so this format cannot be decoded", why, filepath.Base(path))
+		}
+		return nil, fmt.Errorf("%w for %s: the decoder helper could not open it: %v", why, filepath.Base(path), helperErr)
+	}
+	return readAllMono(s)
+}
+
+// readAllMono drains s into an Audio and closes it. A helper that fails part-way is an error: PCM
+// that stops early is never analyzed as if it were the whole track.
+func readAllMono(s MonoStream) (a *Audio, err error) {
+	meta := s.Meta()
+	defer func() {
+		if cerr := s.Close(); err == nil && cerr != nil {
+			a, err = nil, cerr
+		}
+	}()
+	out := &Audio{SampleRate: meta.SampleRate, Channels: meta.Channels, BitsPerSample: meta.BitsPerSample, Format: meta.Format}
+	buf := make([]float32, 16384)
+	for {
+		n, rerr := s.ReadMono(buf)
+		if len(out.Samples)+n > MaxDecodedSamples {
+			return nil, errors.New("analyzer: PCM memory limit exceeded")
+		}
+		out.Samples = append(out.Samples, buf[:n]...)
+		if errors.Is(rerr, io.EOF) {
+			return out, nil
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
@@ -266,11 +267,6 @@ func within(roots []string, p string) bool {
 	return false
 }
 
-var analyzerFormats = map[string]bool{
-	".mp3": true, ".flac": true, ".wav": true, ".aif": true, ".aiff": true, ".aifc": true,
-	".m4a": true, ".mp4": true, ".aac": true, ".alac": true, ".ogg": true, ".oga": true, ".opus": true,
-}
-
 // serveAnalyzerTrack analyzes one track with the selected analyzer and replies with an EXPF body.
 // A reply other than 200 always means "let stock Engine analyze it": the hook fails open.
 func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +330,7 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(runErr, context.Canceled):
 		analyzerFail(w, http.StatusServiceUnavailable, "analysis canceled")
 		return
-	case strings.Contains(runErr.Error(), "unsupported audio format") || strings.Contains(runErr.Error(), "no native stream decoder"):
+	case errors.Is(runErr, analyzer.ErrUnsupportedAudio) || strings.Contains(runErr.Error(), "unsupported audio format") || strings.Contains(runErr.Error(), "no native stream decoder"):
 		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
 		return
 	default:
@@ -406,7 +402,7 @@ func checkAnalyzerFile(path string, roots []string) (string, int, string) {
 	if !st.Mode().IsRegular() {
 		return "", http.StatusUnprocessableEntity, "not a regular file"
 	}
-	if !analyzerFormats[strings.ToLower(filepath.Ext(resolved))] {
+	if !analyzer.IsAudioExt(resolved) {
 		return "", http.StatusUnprocessableEntity, "unsupported format"
 	}
 	return resolved, 0, ""

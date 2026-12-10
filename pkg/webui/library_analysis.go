@@ -327,7 +327,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 	prepare := func(path string, opts analyzer.Options) (*analyzer.PreparedAnalysis, error) {
 		if pl, ok := lib.(preparingAnalyzer); ok && useBGX {
 			return pl.PrepareExistingWith(m.ctx, path, opts, func(p string) (*analyzer.Result, error) {
-				_, res, err := s.jobs.analyzeFile(p, throttle, true)
+				_, res, err := s.jobs.analyzeLocalFile(p, throttle, true)
 				return res, err
 			})
 		}
@@ -584,6 +584,9 @@ func analysisPaths(path, root string) ([]string, error) {
 		return nil, err
 	}
 	if info.Mode().IsRegular() {
+		if !analyzer.IsAudioExt(p) {
+			return nil, fmt.Errorf("%w: %s is not an audio file EngineX can analyze (%s; the extension may be in any letter case)", analyzer.ErrUnsupportedAudio, filepath.Base(p), analyzer.AudioFormatsText)
+		}
 		return []string{p}, nil
 	}
 	if !info.IsDir() {
@@ -622,8 +625,8 @@ func analysisPaths(path, root string) ([]string, error) {
 		if d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {
 			return nil
 		}
-		switch strings.ToLower(filepath.Ext(current)) {
-		case ".wav", ".flac", ".mp3", ".ogg", ".oga":
+		// Every format Engine plays that the analyzer decodes, whatever the extension's letter case.
+		if analyzer.IsAudioExt(current) {
 			paths = append(paths, current)
 		}
 		return nil
