@@ -27,6 +27,7 @@ var errAACNotVerified = errors.New("stems pipeline: renderer omitted PCM without
 
 type pipeline struct {
 	mu          sync.Mutex
+	heard       bool      // the worker sent its first byte of the Stems stream (workerHeard)
 	out         io.Writer // to Engine
 	eng         *Session  // checks what Engine receives
 	up, down    stream
@@ -300,6 +301,14 @@ func (p *pipeline) close() {
 	p.closed = true
 	p.room.Broadcast()
 	p.mu.Unlock()
+}
+
+// workerHeard reports that the renderer's worker has sent at least one byte of the Stems stream (its greeting or
+// data). An HTTP 200 is not that: the backend flushes the status before it reads the worker's stdout (107 P2).
+func (p *pipeline) workerHeard() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.heard
 }
 
 // progress reports the frames the renderer has returned, and whether it owes some (the stall watchdog's view).
@@ -636,6 +645,9 @@ func (p *pipeline) fromEngineGen(b []byte) ([]byte, uint64, error) {
 func (p *pipeline) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(b) > 0 {
+		p.heard = true
+	}
 	if p.local != nil {
 		return len(b), nil // the deck separates the rest: whatever the renderer still sends is not used
 	}
@@ -681,6 +693,12 @@ func (p *pipeline) Write(b []byte) (int, error) {
 		}
 		p.replies++
 		if n == 0 && p.done && p.replies > p.blocks {
+			if p.inFlight() > 0 {
+				// 107 P1: the renderer's final reply while it still owes frames is a short render, not a
+				// completion. End nothing: the error sends the session to the deck's separator, from the first
+				// frame the renderer had not returned, exactly as for a renderer that died.
+				return 0, fmt.Errorf("stems pipeline: final reply with %d frames still owed", p.inFlight())
+			}
 			p.final = true
 		}
 		if f["pcm"] == "0" {

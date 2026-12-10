@@ -924,6 +924,8 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
         'sample_rate': 0.0,
         'max_block': 0,
         'blocks_in': 0,
+        'frames_in': 0,
+        'input_done': False,
         'mix': None,
         'init_ready': threading.Event(),
         'input_error': [],
@@ -1178,11 +1180,14 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                         raise ValueError('invalid PCM frame count')
                     payload = read_exact(src, count * channels * 4) if count else b''
                     state['blocks_in'] += 1
+                    state['frames_in'] += count
                     if payload:
                         if packed_stems != 4:
                             state['mix'].push(np.frombuffer(payload, dtype='<f4').reshape(channels, count))
                         proc.stdin.write(payload)
                     blocks_since_flush += 1
+                if action == b'done':
+                    state['input_done'] = True
                 if action == b'done' or blocks_since_flush >= 16 or not src.waiting():
                     proc.stdin.flush()
                     blocks_since_flush = 0
@@ -1205,6 +1210,7 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
         replies_out = 0
         pending_zero = False
         renderer_done = False
+        returned_frames = 0  # every frame the child answered, whatever its reply carried
         while True:
             fields, raw = _header_raw(proc.stdout)
             if fields is None:
@@ -1236,6 +1242,7 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                 raise ValueError('official stems processor returned PCM before numReturnChannels')
             if n < 0 or n > state['max_block']:
                 raise ValueError('official stems processor returned an invalid frame count')
+            returned_frames += n
             pcm = fields.get(b'pcm') != b'0'
             payload = b'' if not pcm or n == 0 else read_exact(proc.stdout, n * return_channels * 4)
             chunk = None
@@ -1286,9 +1293,26 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
         input_thread.join(timeout=10)
         if state['input_error']:
             raise state['input_error'][0]
-        rc = proc.wait()
+        # Bound the wait after stdout EOF (a child that closed stdout and keeps working must not hold the
+        # bridge): the same 2 s terminate/kill policy as the cleanup below. Once the child has closed its output
+        # the accounting below decides whether the render is whole, so our own termination is not a failure.
+        try:
+            rc = proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+            rc = 0
         if rc != 0:
             raise ValueError('official stems processor exited with status %d' % rc)
+        # The input was complete (Engine sent done) but the child answered fewer frames: this is a short render,
+        # never a success. Raise before any padding or the final zero reply, so the deck's pipeline sees the
+        # renderer end without its final reply and finishes the session itself.
+        if state['input_done'] and returned_frames < state['frames_in']:
+            raise ValueError('official stems processor returned %d of %d frames' % (returned_frames, state['frames_in']))
         stop_encoder()
         if return_channels > 0 and (renderer_done or pending_zero or sent_frames > 0):
             # pipeline.go marks p.final when returnFrames=0 arrives with replies > blocks.
