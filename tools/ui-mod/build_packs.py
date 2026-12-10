@@ -7269,6 +7269,7 @@ SERVICES_MAIN = """
 			if (key === "browser_dual_column") root.scDualColumn = val === "1"
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
 			else if (key === "ai_beatgrid") root.scAnalyzer = (val === "0" || val === "false") ? "engine" : "beatgridx"
+			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"

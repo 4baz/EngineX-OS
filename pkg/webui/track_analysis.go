@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -9,29 +10,28 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
-// NativeTrackAnalysis is one track analyzed with the selected analyzer (BeatGridX or Engine
-// mode, see Jobs.beatGridXSelected), returned as the blobs Engine itself stores: the qCompress'ed
-// trackData (68 bytes uncompressed), overviewWaveFormData and beatData of Engine's Database2
+// NativeTrackAnalysis is one track analyzed with the selected analyzer (BeatGridX or Engine mode,
+// see Jobs.beatGridXSelected), as the blobs Engine itself stores for a track. The blobs are the
+// raw (not qCompress'ed) trackData (68 bytes), beatData and overviewWaveFormData of Engine's
 // PerformanceData row, plus the scalar columns of the Track row. The key, the RGB/overview
 // waveform and the band peaks always come from pkg/analyzer; only the grid and BPM depend on the
 // analyzer, so the deck's display keeps Engine's official look.
 type NativeTrackAnalysis struct {
-	Analyzer     string  `json:"analyzer"` // "beatgridx" or "engine": the analyzer that was asked for
-	BPM          float64 `json:"bpm"`
-	FirstBeat    float64 `json:"firstBeat"` // seconds
-	KeyID        int     `json:"key"`       // Engine's key id (Track.key)
-	Duration     float64 `json:"duration"`  // seconds
-	SampleRate   int     `json:"sampleRate"`
-	TotalSamples int64   `json:"totalSamples"`
-	TrackData    []byte  `json:"trackData"`
-	Overview     []byte  `json:"overviewWaveFormData"`
-	BeatData     []byte  `json:"beatData"`
+	Analyzer     string // "beatgridx" or "engine": the analyzer that was asked for
+	BPM          float64
+	FirstBeat    float64 // seconds
+	KeyID        int     // Engine's key id (Track.key)
+	Duration     float64 // seconds
+	SampleRate   int
+	TotalSamples int64
+	TrackData    []byte
+	BeatData     []byte
+	Overview     []byte // overviewWaveFormData
 }
 
 // AnalyzeTrackNative analyzes the one file at path in a single decode pass. It never touches an
-// Engine database: the caller (the first-load takeover, or any other consumer) decides whether
-// the row may be written, so a track that already has an analysis is never analyzed here.
-// t is the resourceguard throttle (nil for none); background priority is the caller's choice.
+// Engine database: the caller decides whether the row may be written, so a track that already
+// has an analysis is never analyzed here. t is the resourceguard throttle (nil for none).
 func (j *Jobs) AnalyzeTrackNative(path string, t *resourceguard.Throttle) (*NativeTrackAnalysis, error) {
 	return j.analyzeTrackNative(path, t, j.beatGridXSelected())
 }
@@ -44,10 +44,7 @@ func (j *Jobs) analyzeTrackNative(path string, t *resourceguard.Throttle, useBGX
 	if err := checkNativeResult(res); err != nil {
 		return nil, err
 	}
-	track, overview, beats, err := analyzer.PerformanceBlobs(res)
-	if err != nil {
-		return nil, err
-	}
+	track, overview, beats := analyzer.PerformanceBlobsRaw(res)
 	rate := res.SampleRate
 	if rate == 0 {
 		rate = meta.SampleRate
@@ -55,8 +52,43 @@ func (j *Jobs) analyzeTrackNative(path string, t *resourceguard.Throttle, useBGX
 	return &NativeTrackAnalysis{
 		Analyzer: analyzerName(useBGX), BPM: res.BPM, FirstBeat: res.FirstBeat, KeyID: int(res.Key.EngineID),
 		Duration: res.Duration, SampleRate: rate, TotalSamples: res.TotalSamples,
-		TrackData: track, Overview: overview, BeatData: beats,
+		TrackData: track, BeatData: beats, Overview: overview,
 	}, nil
+}
+
+const (
+	expfVersion  = 1
+	expfMaxBytes = 16 << 20
+)
+
+// EncodeEXPF is the single-track reply body of the analyzer socket (see
+// lanes-5403/out/analyzer-choice/INTERFACE.md): "EXPF", uint32 version 1, float64 BPM, then
+// trackData, beatData and overviewWaveFormData, each as a uint32 length and the raw bytes. All
+// integers and the BPM are little-endian.
+func (a *NativeTrackAnalysis) EncodeEXPF() ([]byte, error) {
+	if a == nil || math.IsNaN(a.BPM) || math.IsInf(a.BPM, 0) || a.BPM <= 0 || a.BPM >= 1000 {
+		return nil, errors.New("expf: BPM is not finite or out of range")
+	}
+	parts := [][]byte{a.TrackData, a.BeatData, a.Overview}
+	size := 16
+	for _, p := range parts {
+		if len(p) == 0 {
+			return nil, errors.New("expf: empty blob")
+		}
+		size += 4 + len(p)
+	}
+	if size > expfMaxBytes {
+		return nil, errors.New("expf: reply too large")
+	}
+	out := make([]byte, 0, size)
+	out = append(out, 'E', 'X', 'P', 'F')
+	out = binary.LittleEndian.AppendUint32(out, expfVersion)
+	out = binary.LittleEndian.AppendUint64(out, math.Float64bits(a.BPM))
+	for _, p := range parts {
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(p)))
+		out = append(out, p...)
+	}
+	return out, nil
 }
 
 // checkNativeResult applies the same bounds Library.Import enforces before it writes a row.

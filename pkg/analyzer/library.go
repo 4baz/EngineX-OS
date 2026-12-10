@@ -410,8 +410,23 @@ func qCompress(raw []byte) ([]byte, error) {
 }
 
 // PerformanceBlobs writes Engine 5.3.0's 68-byte trackData (with measured band peaks),
-// overviewWaveFormData (with 3-byte band-max trailer), and beatData blobs.
+// overviewWaveFormData (with 3-byte band-max trailer), and beatData blobs, qCompress'ed as the
+// PerformanceData columns store them.
 func PerformanceBlobs(r *Result) (track, overview, beats []byte, err error) {
+	rawTrack, rawOverview, rawBeats := PerformanceBlobsRaw(r)
+	if track, err = qCompress(rawTrack); err != nil {
+		return
+	}
+	if overview, err = qCompress(rawOverview); err != nil {
+		return
+	}
+	beats, err = qCompress(rawBeats)
+	return
+}
+
+// PerformanceBlobsRaw returns the same three blobs before qCompress: trackData (68 bytes),
+// overviewWaveFormData and beatData, in Engine's native layout.
+func PerformanceBlobsRaw(r *Result) (track, overview, beats []byte) {
 	var top [3]byte
 	for _, p := range r.Overview {
 		top[0] = max(top[0], p.LowValue)
@@ -453,12 +468,5 @@ func PerformanceBlobs(r *Result) (track, overview, beats []byte, err error) {
 		}
 	}
 	b.WriteByte(0)
-	if track, err = qCompress(rawTrack); err != nil {
-		return
-	}
-	if overview, err = qCompress(o.Bytes()); err != nil {
-		return
-	}
-	beats, err = qCompress(b.Bytes())
-	return
+	return rawTrack, o.Bytes(), b.Bytes()
 }

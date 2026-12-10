@@ -607,6 +607,7 @@ func uiFxTimeInteger(text string) (int64, error) {
 // loadUI must be called with uiMu held. Bad or missing values get defaults.
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
+	analysisEngineSeen := false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		AIBeatgrid: true, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
@@ -681,7 +682,15 @@ func (s *Server) loadUI() uiSettings {
 		case "auto_gain":
 			v.AutoGain = val == "1"
 		case "ai_beatgrid":
-			v.AIBeatgrid = val != "0" && !strings.EqualFold(val, "false")
+			if !analysisEngineSeen {
+				v.AIBeatgrid = val != "0" && !strings.EqualFold(val, "false")
+			}
+		case "analysis_engine":
+			// The hook and the deck read this line; it wins over ai_beatgrid, which older files carry alone.
+			if slices.Contains(uiAnalyzers, val) {
+				analysisEngineSeen = true
+				v.AIBeatgrid = val == analyzerBeatGridX
+			}
 		case "phono_a":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiPhonoModes, mode) {
@@ -1074,6 +1083,8 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if !v.AIBeatgrid {
 		text += "ai_beatgrid=0\n"
 	}
+	// Always explicit: the Engine hook takes over analysis only for the exact value beatgridx.
+	text += "analysis_engine=" + analyzerName(v.AIBeatgrid) + "\n"
 	if v.PhonoA != "" && v.PhonoA != "line" {
 		text += "phono_a=" + v.PhonoA + "\n"
 	}

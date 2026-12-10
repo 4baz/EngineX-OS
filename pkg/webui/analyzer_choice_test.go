@@ -369,20 +369,8 @@ func TestPlaylistAnalyzePicksOnlyNeverAnalyzedTracks(t *testing.T) {
 	}
 }
 
-func inflateNative(t *testing.T, b []byte) []byte {
-	t.Helper()
-	r, err := zlib.NewReader(bytes.NewReader(b[4:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := io.ReadAll(r)
-	if err != nil || uint32(len(raw)) != binary.BigEndian.Uint32(b[:4]) {
-		t.Fatalf("qUncompress: %d bytes, header says %d, %v", len(raw), binary.BigEndian.Uint32(b[:4]), err)
-	}
-	return raw
-}
-
-// The single-track service returns blobs in Engine's format, whichever analyzer is selected.
+// The single-track service core returns Engine's raw blobs, whichever analyzer is selected, and the
+// same bytes that PerformanceBlobs qCompress'es into PerformanceData.
 func TestAnalyzeTrackNativeReturnsEngineFormatBlobs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "barred.wav")
 	writeBarredWAV(t, path, 24)
@@ -398,17 +386,28 @@ func TestAnalyzeTrackNativeReturnsEngineFormatBlobs(t *testing.T) {
 		if a.Analyzer != analyzerName(on) || a.SampleRate != 44100 || a.Duration < 23 || a.BPM <= 0 {
 			t.Fatalf("scalars: %+v", a)
 		}
-		tr, ov, bt := inflateNative(t, a.TrackData), inflateNative(t, a.Overview), inflateNative(t, a.BeatData)
-		if len(tr) != 68 || len(ov) != 3099 || len(bt) < 130 {
+		tr, ov, bt := a.TrackData, a.Overview, a.BeatData
+		if len(tr) != 68 || len(ov) != 3099 || len(bt) != 130 {
 			t.Fatalf("blob lengths %d %d %d", len(tr), len(ov), len(bt))
 		}
-		if binary.BigEndian.Uint64(ov[:8]) != uint64(analyzer.OverviewEntries) || binary.BigEndian.Uint64(bt[17:25]) < 2 {
+		if binary.BigEndian.Uint64(ov[:8]) != uint64(analyzer.OverviewEntries) || binary.BigEndian.Uint64(bt[17:25]) != 2 {
 			t.Fatal("wrong byte order or entry count")
 		}
 		if math.Float64frombits(binary.BigEndian.Uint64(tr[:8])) != 44100 || binary.BigEndian.Uint64(tr[8:16]) != uint64(a.TotalSamples) {
 			t.Fatal("trackData units")
 		}
-		grids[i] = a.BeatData
+		_, res, err := j.analyzeFile(path, nil, on)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ct, co, cb, err := analyzer.PerformanceBlobs(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(inflateNative(t, ct), tr) || !bytes.Equal(inflateNative(t, co), ov) || !bytes.Equal(inflateNative(t, cb), bt) {
+			t.Fatal("service blobs are not the PerformanceData blobs before qCompress")
+		}
+		grids[i] = bt
 		if on && math.Abs(a.BPM-128) > 0.2 {
 			t.Fatalf("BeatGridX BPM %.2f", a.BPM)
 		}
@@ -416,4 +415,221 @@ func TestAnalyzeTrackNativeReturnsEngineFormatBlobs(t *testing.T) {
 	if bytes.Equal(grids[0], grids[1]) {
 		t.Fatal("both analyzers returned the same grid")
 	}
+}
+
+func inflateNative(t *testing.T, b []byte) []byte {
+	t.Helper()
+	r, err := zlib.NewReader(bytes.NewReader(b[4:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(r)
+	if err != nil || uint32(len(raw)) != binary.BigEndian.Uint32(b[:4]) {
+		t.Fatalf("qUncompress: %d bytes, header says %d, %v", len(raw), binary.BigEndian.Uint32(b[:4]), err)
+	}
+	return raw
+}
+
+// settings.conf always carries the explicit analysis_engine line the Engine hook reads, and it wins
+// over the older ai_beatgrid line.
+func TestAnalyzerSettingsConfCarriesAnalysisEngine(t *testing.T) {
+	dir := t.TempDir()
+	jobs := NewJobs(Pipeline{})
+	defer jobs.Close()
+	ui := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, jobs)
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+	if code, _ := uiPost(t, srv.URL, "analyzer=beatgridx"); code != 200 || !strings.Contains(conf(), "\nanalysis_engine=beatgridx\n") || strings.Contains(conf(), "ai_beatgrid=0") {
+		t.Fatalf("beatgridx: %q", conf())
+	}
+	if code, _ := uiPost(t, srv.URL, "analyzer=engine"); code != 200 || !strings.Contains(conf(), "\nanalysis_engine=engine\n") || !strings.Contains(conf(), "\nai_beatgrid=0\n") {
+		t.Fatalf("engine: %q", conf())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("ai_beatgrid=0\nanalysis_engine=beatgridx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := ui.loadUI(); v.Analyzer != "beatgridx" {
+		t.Fatalf("analysis_engine must win: %+v", v)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("analysis_engine=engine\nai_beatgrid=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := ui.loadUI(); v.Analyzer != "engine" {
+		t.Fatalf("analysis_engine must win: %+v", v)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("ai_beatgrid=0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := ui.loadUI(); v.Analyzer != "engine" {
+		t.Fatalf("an older file with only ai_beatgrid=0 selects Engine: %+v", v)
+	}
+}
+
+type analyzerSocketHarness struct {
+	*analyzerHarness
+	sock   string
+	client *http.Client
+}
+
+func newAnalyzerSocketHarness(t *testing.T) *analyzerSocketHarness {
+	t.Helper()
+	mdb, root, db := testlibrary.Create(t)
+	lib, err := analyzer.OpenLibrary(mdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lib.Close() })
+	j := NewJobs(Pipeline{Guard: resourceguard.New(resourceguard.Config{Disabled: true}), Library: lib})
+	t.Cleanup(j.Close)
+	sockDir, err := os.MkdirTemp("", "ax")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "analyzer.sock")
+	s := New(Config{AccessToken: "test", UIDir: t.TempDir(), StateDir: t.TempDir(), AnalyzerSock: sock, AnalyzerRoots: []string{root}}, j)
+	t.Cleanup(func() { s.Close() })
+	client := &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		},
+	}, Timeout: 40 * time.Second}
+	return &analyzerSocketHarness{analyzerHarness: &analyzerHarness{t: t, jobs: j, lib: lib, db: db, root: root}, sock: sock, client: client}
+}
+
+func (h *analyzerSocketHarness) post(req map[string]any) (int, []byte) {
+	h.t.Helper()
+	b, _ := json.Marshal(req)
+	resp, err := h.client.Post("http://analyzer"+AnalyzerTrackRoute, "application/json", bytes.NewReader(b))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, body
+}
+
+func parseEXPF(t *testing.T, b []byte) (bpm float64, parts [3][]byte) {
+	t.Helper()
+	if len(b) < 16 || string(b[:4]) != "EXPF" || binary.LittleEndian.Uint32(b[4:8]) != 1 {
+		t.Fatalf("not an EXPF v1 body: %q", b[:min(len(b), 16)])
+	}
+	bpm = math.Float64frombits(binary.LittleEndian.Uint64(b[8:16]))
+	off := 16
+	for i := range parts {
+		n := int(binary.LittleEndian.Uint32(b[off : off+4]))
+		off += 4
+		parts[i] = b[off : off+n]
+		off += n
+	}
+	if off != len(b) {
+		t.Fatalf("%d trailing bytes", len(b)-off)
+	}
+	return
+}
+
+// The analyzer socket: mode 0600, one EXPF reply with the selected analyzer's native blobs, and
+// the contract's status codes. Anything that is not a 200 leaves the track to stock Engine.
+func TestAnalyzerSocketServesNativeBlobsAndRefusesAnalyzedRows(t *testing.T) {
+	h := newAnalyzerSocketHarness(t)
+	if st, err := os.Stat(h.sock); err != nil || st.Mode().Perm() != 0o600 || st.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("socket: %v %v", st, err)
+	}
+	file := filepath.Join(h.root, "Music", "new.wav")
+	writeBarredWAV(t, file, 24)
+	lib := filepath.Join(h.root, "Engine Library")
+	// A track Engine knows but has not analyzed.
+	res, err := h.db.Exec(`INSERT INTO Track(path,filename,title,isAnalyzed,isAvailable) VALUES('../Music/new.wav','new.wav','new',0,1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	req := map[string]any{"library": lib, "track_id": id, "path": file, "source": "engine-load", "format": "wav", "timeout_ms": 19000}
+
+	code, body := h.post(req)
+	if code != 200 {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	bpm, parts := parseEXPF(t, body)
+	want, err := h.jobs.analyzeTrackNative(file, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bpm != want.BPM || !bytes.Equal(parts[0], want.TrackData) || !bytes.Equal(parts[1], want.BeatData) || !bytes.Equal(parts[2], want.Overview) || len(parts[0]) != 68 || math.Abs(bpm-128) > 0.2 {
+		t.Fatalf("EXPF does not carry BeatGridX's native blobs (bpm=%.3f, lens %d/%d/%d)", bpm, len(parts[0]), len(parts[1]), len(parts[2]))
+	}
+	// The service never writes the library.
+	var analyzed int
+	var beats []byte
+	h.db.QueryRow(`SELECT isAnalyzed FROM Track WHERE id=?`, id).Scan(&analyzed)
+	h.db.QueryRow(`SELECT beatData FROM PerformanceData WHERE trackId=?`, id).Scan(&beats)
+	if analyzed != 0 || len(beats) != 0 {
+		t.Fatalf("the service wrote the library: isAnalyzed=%d beatData=%d", analyzed, len(beats))
+	}
+	// Path alone (no track id) finds the same row.
+	req2 := map[string]any{"library": lib, "path": file, "source": "explicit-analyze"}
+	if code, body := h.post(req2); code != 200 {
+		t.Fatalf("by path: %d %s", code, body)
+	}
+
+	// 409: analyzed, rekordbox, locked or third-party rows stay as they are.
+	for name, q := range map[string]string{
+		"analyzed":  `UPDATE Track SET isAnalyzed=1 WHERE id=%d`,
+		"rekordbox": `UPDATE Track SET isAnalyzed=0,pdbImportKey=9 WHERE id=%d`,
+		"locked":    `UPDATE Track SET isAnalyzed=0,pdbImportKey=NULL,isBeatGridLocked=1 WHERE id=%d`,
+	} {
+		if _, err := h.db.Exec(fmt.Sprintf(q, id)); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := h.post(req); code != 409 {
+			t.Fatalf("%s row: %d %s", name, code, body)
+		}
+	}
+	if _, err := h.db.Exec(`UPDATE Track SET isBeatGridLocked=0 WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Engine selected: EngineX does not analyze loads.
+	h.jobs.aiBeatgrid = func() bool { return false }
+	if code, _ := h.post(req); code != 409 {
+		t.Fatalf("engine mode load: %d", code)
+	}
+	h.jobs.aiBeatgrid = func() bool { return true }
+
+	// Errors: missing, unknown track, outside the roots, symlink out of the roots, not audio.
+	bad := func(want int, m map[string]any) {
+		t.Helper()
+		c := map[string]any{}
+		for k, v := range req {
+			c[k] = v
+		}
+		for k, v := range m {
+			c[k] = v
+		}
+		if code, body := h.post(c); code != want {
+			t.Fatalf("%v: got %d %s, want %d", m, code, body, want)
+		}
+	}
+	h.db.Exec(`UPDATE Track SET isAnalyzed=0 WHERE id=?`, id)
+	bad(404, map[string]any{"path": filepath.Join(h.root, "Music", "missing.wav")})
+	bad(404, map[string]any{"track_id": 99999})
+	bad(404, map[string]any{"library": filepath.Join(h.root, "Nowhere", "Engine Library")})
+	outside := filepath.Join(t.TempDir(), "out.wav")
+	writeBarredWAV(t, outside, 6)
+	bad(422, map[string]any{"path": outside})
+	link := filepath.Join(h.root, "Music", "link.wav")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	bad(422, map[string]any{"path": link})
+	txt := filepath.Join(h.root, "Music", "notes.txt")
+	os.WriteFile(txt, []byte("x"), 0o600)
+	bad(422, map[string]any{"path": txt})
+	bad(422, map[string]any{"path": filepath.Join(h.root, "Music")})
+	bad(422, map[string]any{"path": "Music/new.wav"})
+	bad(422, map[string]any{"source": "boot"})
+	// 408: a deadline that passes before the analysis ends.
+	bad(408, map[string]any{"timeout_ms": 1})
 }
