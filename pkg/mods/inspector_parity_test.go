@@ -22,6 +22,7 @@ func TestInspectorArchiveParity(t *testing.T) {
 			Accept  bool
 			Members []string
 			Fields  map[string]json.RawMessage
+			Omit    []string
 		}
 	}
 	data, err := os.ReadFile("../../docs/mods/testdata/inspector-parity.json")
@@ -42,6 +43,9 @@ func TestInspectorArchiveParity(t *testing.T) {
 			}
 			for k, v := range tc.Fields {
 				manifest[k] = v
+			}
+			for _, k := range tc.Omit {
+				delete(manifest, k)
 			}
 			encoded, err := json.Marshal(manifest)
 			if err != nil {

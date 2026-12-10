@@ -34,6 +34,7 @@ async function sharedCorpus() {
   const failed = [];
   for (const tc of corpus.cases) {
     const man = { ...corpus.manifest, ...tc.fields };
+    for (const k of tc.omit || []) delete man[k];
     const blocks = (tc.members || corpus.members).map((name) => {
       const dir = name.endsWith('/');
       const data = enc.encode(dir ? '' : name.endsWith('.json') ? JSON.stringify(man) : 'Item {}\n');
@@ -45,6 +46,18 @@ async function sharedCorpus() {
     try {
       assert.equal(r.ok, tc.accept, 'errors: ' + JSON.stringify(r.errors));
       if (tc.reason) assert.ok(r.errors.some((e) => e.includes(tc.reason)), 'wrong rejection: ' + r.errors.join('; '));
+      if (tc.publication) {
+        for (const [locale, label, duplicate] of [
+          ['e', 'Publication advice', 'duplicate'], ['s', '发布建议', '重复'], ['t', '發布建議', '重複'],
+        ]) {
+          const local = locale === 'e' ? r : await inspect(bytes, locale);
+          assert.equal(local.ok, true);
+          for (const key of tc.publication) {
+            assert.ok(local.warnings.some((w) => w.includes(label) && w.includes(key === 'duplicate' ? duplicate : key)),
+              'missing ' + locale + ' publication advice for ' + key);
+          }
+        }
+      }
       console.log('PASS: ' + tc.case);
     } catch (e) {
       failed.push(tc.case);
@@ -83,7 +96,8 @@ async function sharedCorpus() {
   expectError(report, 'unclosed multi-line comment');
 
   report = await checked(manifest({ qmlFiles: { 'main.qml': 'qrc/Main.qml', 'other.qml': 'qrc/Main.qml' } }), [qml('Item {}'), { name: 'other.qml', data: enc.encode('Item {}') }]);
-  expectError(report, 'duplicate QML destination');
+  assert.equal(report.ok, true, report.errors.join('; '));
+  assert.match(report.warnings.join('\n'), /Publication advice: duplicate QML destination/);
   report = await checked(manifest({ qmlFiles: { 'main.qml': 'qrc/Main.txt' } }), [qml('Item {}')]);
   expectError(report, 'must end with .qml');
 

@@ -253,6 +253,7 @@
   function validate(entries, locale = "e") {
     const errors = [], warnings = [], files = [];
     const byName = new Map(), manifests = new Set();
+    const advice = (s, t, e) => warnings.push(L("发布建议：" + s, "發布建議：" + t, "Publication advice: " + e)[locale]);
     for (const e of entries) {
       if (e.type === "5" && (e.name === "." || e.name === "./")) continue;
       const name = cleanMember(e.name);
@@ -284,7 +285,10 @@
     }
     if (m) {
       if (!ID_RE.test(m.id || "")) errors.push(`invalid id "${m.id ?? ""}": must match ${ID_RE.source}`);
-      for (const k of ["name", "version"]) if (typeof m[k] !== "string" || !m[k].trim()) errors.push(`"${k}" is required`);
+      for (const k of ["name", "version"]) {
+        if (m[k] != null && typeof m[k] !== "string") errors.push(`"${k}": ` + L("需要字符串", "需要字串", "expected a string")[locale]);
+        else if (!m[k]?.trim()) advice(`请填写 ${k}`, `請填寫 ${k}`, `provide a non-empty ${k}`);
+      }
       if (!m.author) warnings.push('"author" is empty');
       if (!m.description) warnings.push('"description" is empty');
       const qml = m.qmlFiles && typeof m.qmlFiles === "object" && !Array.isArray(m.qmlFiles) ? m.qmlFiles : {};
@@ -298,8 +302,11 @@
         else if (!source) errors.push(`QML source missing from package: ${src}`);
         if (!safeRel(dst)) errors.push(`unsafe QML target "${dst}"`);
         if (!/\.qml$/i.test(dst)) errors.push(`QML destination path must end with .qml: ${dst}`);
-        if (targets.has(dst)) errors.push(`duplicate QML destination target: ${dst}`);
-        targets.add(dst);
+        if (safeRel(dst)) {
+          const target = cleanMember(dst);
+          if (targets.has(target)) advice(`QML 目标重复：${dst}`, `QML 目標重複：${dst}`, `duplicate QML destination: ${dst}`);
+          targets.add(target);
+        }
         if (source) {
           if (source.size === 0) errors.push(`QML source file "${src}" is empty`);
           if (source.size > MAX_QML_BYTES) errors.push(`QML source file "${src}" exceeds 512 KiB limit (${source.size} bytes)`);
@@ -568,7 +575,8 @@
       </section>` : ""}`;
   }
 
-  const fileName = () => `${upload.report.manifest.id}-${upload.report.manifest.version}.tar.gz`;
+  const packageTitle = (m) => [T(m.name) || m.id, m.version && "v" + m.version].filter(Boolean).join(" ");
+  const fileName = () => [upload.report.manifest.id, upload.report.manifest.version].filter(Boolean).join("-") + ".tar.gz";
   function download(bytes, name) {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([bytes], { type: "application/gzip" }));
@@ -583,7 +591,7 @@
     const m = r.manifest;
     let man = JSON.stringify(m, null, 2);
     if (man.length > 4000) man = man.slice(0, 4000) + "\n…";
-    return [`### ${T(m.name)} v${m.version}`, "", m.description || "", "",
+    return [`### ${packageTitle(m)}`, "", m.description || "", "",
       "| | |", "|---|---|", `| ID | \`${m.id}\` |`, `| Author | ${m.author || ""} |`, `| Category | ${m.category || ""} |`, `| Package | \`${fileName()}\` (${kb(r.size)}) |`, `| SHA-256 | \`${r.sha}\` |`, "",
       "### " + r.manifestName, "```json", man, "```", "", "### Files", ...r.files.slice(0, 40).map((f) => `- \`${f.name}\` (${kb(f.size)})`), "",
       "### Install", "1. Web console `http://<deck IP>:8080` → **Mod Hub** → drop the `.tar.gz`.", `2. Or extract it into \`/mods/\` on a USB stick (\`/mods/${m.id}/${r.manifestName}\`).`, "",
@@ -646,7 +654,7 @@
         $("#mx-upload").close(); cat = "all"; shell(); paint();
       } else if (act === "submit") {
         const m = upload.report.manifest;
-        open(`${GH}/issues/new?labels=mod&title=${encodeURIComponent(`[Mod] ${T(m.name)} v${m.version}`)}&body=${encodeURIComponent(issueBody(upload.report))}`, "_blank", "noopener");
+        open(`${GH}/issues/new?labels=mod&title=${encodeURIComponent(`[Mod] ${packageTitle(m)}`)}&body=${encodeURIComponent(issueBody(upload.report))}`, "_blank", "noopener");
       } else if (act === "dellocal") {
         const key = $("#mx-detail").dataset.key;
         save(LS_LOCAL, load(LS_LOCAL, []).filter((x) => "local:" + x.id !== key));
