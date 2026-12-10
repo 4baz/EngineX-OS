@@ -452,3 +452,55 @@ func TestRekordboxPageNumberFromBeforeAResetIsNotHeldAgainstANewPage(t *testing.
 		t.Fatalf("an old page number after a reset: %d %s", status, out)
 	}
 }
+
+// The HTTP client may see either answer to a double Back, depending on which
+// tap reaches the gateway first. Both must name the page installed next.
+func TestRekordboxDuplicateBackSharesNextPage(t *testing.T) {
+	for _, order := range []struct {
+		name   string
+		first  int
+		second int
+	}{
+		{"earlier tap handled first", 0, 1},
+		{"later tap handled first", 1, 0},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			e, _ := newTreeEnv(t)
+			e.open(t, "▸ Clubs")
+			e.playlistTitles(t)
+			childPage := navigateRekordboxPage(t, e, 2, "▸ 2026", 0)
+			if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Opening|▸ Summer" {
+				t.Fatalf("not inside 2026: %v", got)
+			}
+			// Refreshing the current page does not invalidate its token.
+			e.playlistTitles(t)
+			var answers [2]uint64
+			answers[order.first] = navigateRekordboxPage(t, e, 0, "← Back", childPage)
+			answers[order.second] = navigateRekordboxPage(t, e, 0, "← Back", childPage)
+			if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Warm up|▸ 2026" {
+				t.Fatalf("double Back moved more than one level: %v", got)
+			}
+			// The QML uses the answer to tap 1, even if the server saw it first.
+			navigateRekordboxPage(t, e, 0, "← Back", answers[1])
+			if answers[0] != answers[1] {
+				t.Fatalf("same-page duplicate returned different tokens: %v", answers)
+			}
+			if got := e.playlistTitles(t); len(got) == 0 || got[0] != "Tracks" {
+				t.Fatalf("deliberate Back did not reach the top: %v", got)
+			}
+		})
+	}
+}
+
+func navigateRekordboxPage(t *testing.T, e *rbxEnv, i int, title string, page uint64) uint64 {
+	t.Helper()
+	status, out := e.navigateOn(t, i, title, page)
+	if status != http.StatusOK {
+		t.Fatalf("navigate %q with page %d: %d %s", title, page, status, out)
+	}
+	var nav struct{ Page uint64 }
+	if err := json.Unmarshal([]byte(out), &nav); err != nil || nav.Page == 0 {
+		t.Fatalf("navigate %q: expected a page token, got %q (%v)", title, out, err)
+	}
+	return nav.Page
+}

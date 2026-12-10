@@ -166,7 +166,12 @@ func (g *tidalGateway) rbxNavigate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, errors.New("rekordbox row is out of date"))
 		return
 	}
-	g.rbxNav.loc = g.rbxNav.rows[found].target
-	g.rbxNav.gen++ // a page that is being read for the place left is out of date
+	target := g.rbxNav.rows[found].target
+	// Until the next page is installed, both taps still refer to the same rows.
+	// A duplicate must return the token for the pending page, not invalidate it.
+	if g.rbxNav.rowsGen == g.rbxNav.gen || target.key != g.rbxNav.loc.key || !slices.Equal(target.path, g.rbxNav.loc.path) {
+		g.rbxNav.loc = target
+		g.rbxNav.gen++ // a page that is being read for the place left is out of date
+	}
 	respond(w, map[string]any{"ok": true, "page": g.rbxNav.gen})
 }
