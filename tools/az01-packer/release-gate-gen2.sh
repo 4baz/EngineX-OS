@@ -189,11 +189,24 @@ phase() {
         mkdir -p "$R/var/volatile/log" "$R/var/volatile/tmp" "$R/var/volatile/cache"
     fi
     for n in null zero full urandom random; do touch "$R/dev/$n"; mount --bind "/dev/$n" "$R/dev/$n"; done
-    mkdir -p "$R/dev/pts" "$R/dev/shm" "$R/run/gate" "$R/sys/firmware/devicetree/base" "$R/sys/devices/system/cpu" "$R/media/az01-internal"
+    mkdir -p "$R/dev/pts" "$R/dev/shm" "$R/run/gate" "$R/sys/firmware/devicetree/base/chosen" \
+        "$R/sys/devices/system/cpu" "$R/sys/devices/platform/ffb10000.efuse" "$R/sys/devices/platform/ffb40000.efuse" \
+        "$R/media/az01-internal"
     printf '%s' "$PRODUCT" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
     printf 'enginex-gate-%s\n' "$PRODUCT" > "$R/sys/firmware/devicetree/base/serial-number"
     printf '1\n' > "$R/sys/firmware/devicetree/base/inmusic,az01-pcb-rev"
-    printf '%s\0rockchip,rk3288\0' "$COMPAT" > "$R/sys/firmware/devicetree/base/compatible"
+    printf 'r1\n' > "$R/sys/firmware/devicetree/base/inmusic,az01-pcb-suffix"
+    printf '1\n' > "$R/sys/firmware/devicetree/base/inmusic,az05-pcb-rev"
+    printf 'r1\n' > "$R/sys/firmware/devicetree/base/inmusic,az05-pcb-suffix"
+    printf '1\n' > "$R/sys/firmware/devicetree/base/chosen/inmusic,internal-sd-fitted"
+    printf 'enginex-gate\n' > "$R/sys/firmware/devicetree/base/chosen/u-boot,version"
+    if [ "$AZ04" = 0 ]; then
+        local second=az05
+        [ "$PREFIX" = PRIME4PLUS ] && second=az01
+        printf '%s\0inmusic,%s\0rockchip,rk3288\0' "$COMPAT" "$second" > "$R/sys/firmware/devicetree/base/compatible"
+    else
+        printf '%s\0rockchip,rk3588\0' "$COMPAT" > "$R/sys/firmware/devicetree/base/compatible"
+    fi
     for f in online possible present; do echo 0-3 > "$R/sys/devices/system/cpu/$f"; done
     mount --bind "$W/datamnt" "$R/data"
     mkdir -p "$W/datamnt/$VARLIB"
