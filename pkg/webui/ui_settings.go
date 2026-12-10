@@ -383,6 +383,10 @@ type uiSettings struct {
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
 	// never touches locked grids or existing analyses. On by default.
 	AIBeatgrid bool `json:"aiBeatgrid"`
+	// Analyzer is the same setting as AIBeatgrid under its user-facing name: "beatgridx" (the
+	// default) or "engine". It is derived on every load and save, never stored on its own, so
+	// the deck and the Web Console cannot disagree.
+	Analyzer string `json:"analyzer"`
 	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -922,7 +926,23 @@ func (s *Server) loadUI() uiSettings {
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
 	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	return v
+}
+
+// Analyzer choices (#290 and every EngineX import): BeatGridX grid and BPM, or Engine's own analysis.
+const (
+	analyzerBeatGridX = "beatgridx"
+	analyzerEngine    = "engine"
+)
+
+var uiAnalyzers = []string{analyzerBeatGridX, analyzerEngine}
+
+func analyzerName(beatGridX bool) string {
+	if beatGridX {
+		return analyzerBeatGridX
+	}
+	return analyzerEngine
 }
 
 func parseUISources(val string) ([]string, error) {
@@ -2286,6 +2306,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.AIBeatgrid = on == "1"
 	}
+	if q.Has("analyzer") {
+		a := q.Get("analyzer")
+		if !slices.Contains(uiAnalyzers, a) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AIBeatgrid = a == analyzerBeatGridX
+	}
 	if q.Has("phonoA") || q.Has("phono_a") {
 		raw := q.Get("phonoA")
 		if !q.Has("phonoA") {
@@ -2477,6 +2506,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	err := s.saveUI(v, q.Has("prolinkShare"))
 	if err == nil && s.isPlayerOrUnmockedBoard() {
 		if pairedParamSet {

@@ -41,9 +41,24 @@ type existingLibraryAnalyzer interface {
 	CommitExisting(context.Context, *analyzer.PreparedAnalysis, analyzer.Options) (int64, *analyzer.Result, bool, error)
 }
 
+// playlistAnalyzer is what a library offers for one-click playlist Analyze.
+type playlistAnalyzer interface {
+	PlaylistTracks(context.Context, string) ([]analyzer.PlaylistTrack, error)
+}
+
+// preparingAnalyzer prepares a track with a caller-supplied analysis (BeatGridX).
+type preparingAnalyzer interface {
+	PrepareExistingWith(context.Context, string, analyzer.Options, analyzer.AnalyzeFunc) (*analyzer.PreparedAnalysis, error)
+}
+
 type libraryAnalyzeRequest struct {
+	// Path is a folder or file to analyze; for a playlist job it is any path on the drive that
+	// holds the playlist (the drive's mount point works).
 	Path  string `json:"path"`
 	Force bool   `json:"force"`
+	// Playlist (an id or an exact title) analyzes every never-analyzed track in that playlist.
+	// Force is ignored: a track that has an analysis is never analyzed again.
+	Playlist string `json:"playlist,omitempty"`
 }
 
 type libraryAnalyzeStatus struct {
@@ -58,6 +73,12 @@ type libraryAnalyzeStatus struct {
 	Skipped   int      `json:"skipped"`
 	Errors    []string `json:"errors,omitempty"`
 	Error     string   `json:"error,omitempty"`
+	// Analyzer is the engine this job used: "beatgridx" or "engine".
+	Analyzer string `json:"analyzer,omitempty"`
+	// Unreachable counts playlist rows the job cannot analyze (streaming rows, files missing
+	// from this drive); Note says so in words.
+	Unreachable int    `json:"unreachable,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
 type libraryAnalyzeJob struct {
@@ -212,6 +233,10 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Path = strings.TrimSpace(req.Path)
+	req.Playlist = strings.TrimSpace(req.Playlist)
+	if req.Playlist != "" {
+		req.Force = false
+	}
 	if req.Path == "" {
 		fail(w, http.StatusBadRequest, errors.New("path is required"))
 		return
@@ -278,10 +303,61 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		return
 	}
 	defer closeLib()
-	paths, err := analysisPaths(req.Path, lib.Root())
-	if err != nil {
-		m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", err.Error() })
-		return
+	// The analyzer is chosen once per job, from the one setting the deck and the console share.
+	// Engine keeps the analyzer EngineX has always used here; BeatGridX takes the grid and BPM
+	// from the single-pass import path and keeps the key, waveform and peaks.
+	useBGX := s.jobs != nil && s.jobs.beatGridXSelected()
+	m.update(j, func(st *libraryAnalyzeStatus) { st.Analyzer = analyzerName(useBGX) })
+	throttle, _ := ticker.(*resourceguard.Throttle)
+	prepare := func(path string, opts analyzer.Options) (*analyzer.PreparedAnalysis, error) {
+		if pl, ok := lib.(preparingAnalyzer); ok && useBGX {
+			return pl.PrepareExistingWith(m.ctx, path, opts, func(p string) (*analyzer.Result, error) {
+				_, res, err := s.jobs.analyzeFile(p, throttle, true)
+				return res, err
+			})
+		}
+		return lib.PrepareExisting(m.ctx, path, opts)
+	}
+	var paths []string
+	if req.Playlist != "" {
+		pl, ok := lib.(playlistAnalyzer)
+		if !ok {
+			m.update(j, func(st *libraryAnalyzeStatus) {
+				st.State, st.Error = "error", "playlist analysis is not available for this library"
+			})
+			return
+		}
+		tracks, err := pl.PlaylistTracks(m.ctx, req.Playlist)
+		if err != nil {
+			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", err.Error() })
+			return
+		}
+		unreachable, kept := 0, 0
+		for _, t := range tracks {
+			if t.Analyzed {
+				kept++
+				continue
+			}
+			if t.File == "" {
+				unreachable++
+				continue
+			}
+			paths = append(paths, t.File)
+		}
+		m.update(j, func(st *libraryAnalyzeStatus) {
+			st.Unreachable = unreachable
+			st.Skipped += kept
+			if unreachable > 0 {
+				st.Note = fmt.Sprintf("%d streaming or unreachable track(s) skipped: they are analyzed when loaded on the deck", unreachable)
+			}
+		})
+	} else {
+		var err error
+		paths, err = analysisPaths(req.Path, lib.Root())
+		if err != nil {
+			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", err.Error() })
+			return
+		}
 	}
 	m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Total = "running", len(paths) })
 	for i, path := range paths {
@@ -303,7 +379,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			}
 		}
 		opts := analyzer.Options{Force: req.Force, Ticker: ticker}
-		prepared, prepareErr := lib.PrepareExisting(m.ctx, path, opts)
+		prepared, prepareErr := prepare(path, opts)
 		if prepareErr != nil {
 			s.recordLibraryAnalysisError(j, path, prepareErr)
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++ })
@@ -330,7 +406,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			if errors.Is(analyzeErr, analyzer.ErrAnalysisNotPrepared) && !opts.Force && !reprepared {
 				retryOpts := opts
 				retryOpts.Force = true
-				prepared, analyzeErr = lib.PrepareExisting(m.ctx, path, retryOpts)
+				prepared, analyzeErr = prepare(path, retryOpts)
 				if analyzeErr != nil {
 					s.recordLibraryAnalysisError(j, path, analyzeErr)
 					failed = true

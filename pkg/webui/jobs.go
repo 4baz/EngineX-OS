@@ -1894,11 +1894,22 @@ func formatsCompatible(decoded, inspected string) bool {
 // the same streaming pass and applies verified AudioTimeline Engine 5.3/5.4 sample alignment;
 // legacy DSP tempo stays as fallback only when BeatGridX is disabled or finds no beat structure.
 func (j *Jobs) analyzeImportFile(path string, t *resourceguard.Throttle) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFile(path, t, j.beatGridXSelected())
+}
+
+// beatGridXSelected reports the analyzer choice (Settings > Analysis Engine): true for BeatGridX,
+// the default, false for Engine. The deck, the Web Console and every job read this one value.
+func (j *Jobs) beatGridXSelected() bool {
 	j.mu.Lock()
 	onFn := j.aiBeatgrid
 	j.mu.Unlock()
-	useBGX := onFn == nil || onFn()
+	return onFn == nil || onFn()
+}
 
+// analyzeFile is the single-pass analysis behind imports, folder and playlist Analyze and the
+// single-track service. useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview
+// waveform and the band peaks always come from pkg/analyzer in Engine's own blob format.
+func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
 		tick = t.Tick

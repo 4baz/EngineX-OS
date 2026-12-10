@@ -137,7 +137,9 @@ func (l *Library) lookupExistingTrack(ctx context.Context, root, enginePath stri
 	defer db.Close()
 	var id int64
 	var analyzed bool
-	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
+	// A rekordbox export keeps the grid and BPM it was exported with: a row imported from one
+	// counts as analyzed even when isAnalyzed is 0 (Analyze never replaces it).
+	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) OR pdbImportKey IS NOT NULL FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, false, nil
 	}
@@ -161,8 +163,18 @@ type Import struct {
 	Result                                                *Result
 }
 
+// AnalyzeFunc replaces the default whole-file analysis when a track is prepared, so a caller can
+// take the grid and BPM from another analyzer (BeatGridX) while the key, waveform and band
+// peaks stay in Engine's format.
+type AnalyzeFunc func(path string) (*Result, error)
+
 // PrepareExisting performs decode, DSP, and blob construction once.
 func (l *Library) PrepareExisting(ctx context.Context, path string, opts Options) (*PreparedAnalysis, error) {
+	return l.PrepareExistingWith(ctx, path, opts, nil)
+}
+
+// PrepareExistingWith is PrepareExisting with a caller-supplied analysis (nil means AnalyzeFile).
+func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Options, analyze AnalyzeFunc) (*PreparedAnalysis, error) {
 	p, root, enginePath, st, err := l.resolveExistingPath(path)
 	if err != nil {
 		return nil, err
@@ -174,7 +186,15 @@ func (l *Library) PrepareExisting(ctx context.Context, path string, opts Options
 	if analyzed && !opts.Force {
 		return &PreparedAnalysis{path: p, root: root, enginePath: enginePath}, nil
 	}
-	_, result, err := AnalyzeFile(p, opts)
+	var result *Result
+	if analyze != nil {
+		result, err = analyze(p)
+		if err == nil && result == nil {
+			err = errors.New("library: analysis returned no result")
+		}
+	} else {
+		_, result, err = AnalyzeFile(p, opts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +268,7 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if analyzed && !opts.Force {
+	if (analyzed || pdbImportKey.Valid) && !opts.Force {
 		return currentID, nil, true, nil
 	}
 	if prepared.result == nil {
