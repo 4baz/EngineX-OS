@@ -370,6 +370,7 @@ SH
         # shellcheck disable=SC2086
         if in_root "${engine_env[@]}" $line >> "$W/$name-boot.log" 2>&1; then :; elif [ $opt = 0 ]; then fail "$name: ExecStartPre $line"; fi
     done < <(python3 -I "$TOOL" unit-exec "$engine_dropin" --key ExecStartPre)
+    rm -f "$R/tmp/engine-quit-reason"
     if [ "$name" = new ]; then
         # #56: without a TIDAL account Engine 5.x opens the Engine DJ Profile login instead of the local gateway.
         check "new: engine-ui-guard pre left Engine a TIDAL account on a fresh /data (#56)" \
@@ -385,15 +386,8 @@ SH
     read -ra svc_cmd <<< "$(python3 -I "$TOOL" unit-exec "$engine_dropin" --key ExecStart | tail -1 | sed 's/^[-@+!:]*//')"
     # ExecStart= is "<guard> service /usr/Engine/Scripts/runengine"; the sandbox runs the engine script itself,
     # as the Gen-1 gate does: runengine's setup-prerequisites.sh tunes the host.
-    if [ "$name" = new ] && [ "$AZ04" = 0 ]; then
-        # The new armhf bundle's launch wrapper hands a sandbox TestApp quit reason back to stock Engine.
-        # The wrapper was already activated and its pre hook was checked above, so run the same Engine entry
-        # directly here to keep the UI probe focused on the release payload.
-        in_root "${engine_env[@]}" LD_PRELOAD="$engine_preload" /usr/Engine/Engine -d0 > "$W/$name-engine.log" 2>&1 & pid[engine]=$!
-    else
-        in_root "${engine_env[@]}" ENGINEX_UI_HOOK="$engine_preload" LD_PRELOAD="$engine_preload" \
-            "${svc_cmd[0]}" service /usr/Engine/Scripts/engine "$PRODUCT" > "$W/$name-engine.log" 2>&1 & pid[engine]=$!
-    fi
+    in_root "${engine_env[@]}" ENGINEX_UI_HOOK="$engine_preload" LD_PRELOAD="$engine_preload" \
+        "${svc_cmd[0]}" service /usr/Engine/Scripts/engine "$PRODUCT" > "$W/$name-engine.log" 2>&1 & pid[engine]=$!
     check "$name: stream-sync listens on :8080" wait_for 120 curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui
     local log=$W/$name-engine.log
     check "$name: UI hook loaded the $LANG_PACK pack" wait_for "$ENGINE_START" grep -aq "packs/$LANG_PACK: [0-9]* files" "$log"
