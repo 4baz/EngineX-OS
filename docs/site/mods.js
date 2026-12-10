@@ -107,7 +107,8 @@
   const MAX_ARCHIVE_CONTENTS = 16 * 1024 * 1024;
   const MAX_ARCHIVE_ENTRIES = 4096;
   const MAX_QML_BYTES = 512 * 1024;
-  const dec = new TextDecoder(), utf8 = new TextDecoder("utf-8", { fatal: true }), enc = new TextEncoder();
+  const MAX_MANIFEST_BYTES = 64 * 1024; // pkg/mods maxManifestBytes
+  const dec = new TextDecoder(), utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }) /* keep a BOM so JSON.parse rejects it like Go */, enc = new TextEncoder();
   const pipe = async (buf, t) => new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(t)).arrayBuffer());
   const gunzip = async (buf) => {
     if (buf.byteLength > MAX_ARCHIVE_COMPRESSED) throw new Error("archive exceeds 16 MiB");
@@ -279,7 +280,7 @@
     if (!mj) return { ok: false, errors: [...errors, L("根目录或一级子目录中必须恰有一个清单文件（mod.json 或 manifest.json）", "根目錄或第一層子目錄中必須恰有一個清單檔案（mod.json 或 manifest.json）", "expected exactly one root or first-level manifest file (mod.json or manifest.json)")[locale]], warnings, files };
     const root = mj.name.slice(0, mj.name.lastIndexOf("/") + 1);
     let m;
-    try { m = JSON.parse(decodeUtf8(mj.data, mj.name)); } catch (err) { errors.push(mj.name + L("：无效 JSON：", "：無效 JSON：", ": invalid JSON: ")[locale] + err.message); }
+    try { if (mj.size > MAX_MANIFEST_BYTES) throw new Error("manifest larger than 64 KiB"); m = JSON.parse(decodeUtf8(mj.data, mj.name)); } catch (err) { errors.push(mj.name + L("：无效 JSON：", "：無效 JSON：", ": invalid JSON: ")[locale] + err.message); }
     if (m !== undefined && (!m || typeof m !== "object" || Array.isArray(m))) {
       errors.push(mj.name + L("：必须是 JSON 对象", "：必須是 JSON 物件", ": expected a JSON object")[locale]); m = null;
     }

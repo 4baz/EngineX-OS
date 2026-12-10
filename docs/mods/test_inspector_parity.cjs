@@ -143,5 +143,14 @@ async function sharedCorpus() {
   report = await inspect(await gzip(tar(bomb)));
   expectError(report, '32 MiB');
 
+  // The deck's json.Unmarshal rejects a BOM and a manifest over 64 KiB.
+  const mjBytes = (data) => ({ name: 'parity-test/mod.json', data });
+  const qmlMember = { name: 'parity-test/main.qml', data: enc.encode('Item {}') };
+  const goodJson = JSON.stringify(manifest());
+  report = await inspect(await gzip(tar([mjBytes(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), enc.encode(goodJson)])), qmlMember])));
+  expectError(report, 'invalid JSON');
+  report = await inspect(await gzip(tar([mjBytes(enc.encode(goodJson.replace('"Parity Test"', '"' + 'x'.repeat(70000) + '"'))), qmlMember])));
+  expectError(report, '64 KiB');
+
   console.log('PASS: board list matches Go; existing inspector regression suite passed');
 })().catch((err) => { console.error(err.stack || err); process.exitCode = 1; });
