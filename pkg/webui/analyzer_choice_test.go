@@ -510,7 +510,6 @@ func newAnalyzerSocketHarness(t *testing.T) *analyzerSocketHarness {
 	t.Cleanup(func() { lib.Close() })
 	j := NewJobs(Pipeline{Guard: resourceguard.New(resourceguard.Config{Disabled: true}), Library: lib})
 	t.Cleanup(j.Close)
-	j.aiBeatgrid = func() bool { return true } // Engine is the default; the socket tests need BeatGridX selected
 	sockDir, err := os.MkdirTemp("", "ax")
 	if err != nil {
 		t.Fatal(err)
@@ -519,6 +518,7 @@ func newAnalyzerSocketHarness(t *testing.T) *analyzerSocketHarness {
 	sock := filepath.Join(sockDir, "analyzer.sock")
 	s := New(Config{AccessToken: "test", UIDir: t.TempDir(), StateDir: t.TempDir(), AnalyzerSock: sock, AnalyzerRoots: []string{root}}, j)
 	t.Cleanup(func() { s.Close() })
+	j.aiBeatgrid = func() bool { return true } // Engine is the default; the socket tests need BeatGridX selected (set after New, which installs the UI setting)
 	client := &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
