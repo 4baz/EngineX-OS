@@ -14,6 +14,10 @@
     {"case":"newline in component","accept":false,"fields":{"maxEngineVersion":"5.4.0\n"},"reason":"maxEngineVersion"},
     {"case":"inverted minor","accept":false,"fields":{"minEngineVersion":"5.10.0","maxEngineVersion":"5.9.255"},"reason":"exceed"},
     {"case":"inverted patch","accept":false,"fields":{"minEngineVersion":"5.4.2","maxEngineVersion":"5.4.1"},"reason":"exceed"},
-    {"case":"inverted fourth","accept":false,"fields":{"minEngineVersion":"5.4.0.10","maxEngineVersion":"5.4.0.2"},"reason":"exceed"}
+    {"case":"inverted fourth","accept":false,"fields":{"minEngineVersion":"5.4.0.10","maxEngineVersion":"5.4.0.2"},"reason":"exceed"},
+    {"case":"canonical mixed case","accept":true,"fields":{"supportedBoards":["jp13","Jc11"]}},
+    {"case":"64 allowed board entries","accept":true,"fields":{"supportedBoards":["jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11"]}},
+    {"case":"marketing alias","accept":false,"fields":{"supportedBoards":["prime-4"]},"reason":"supportedBoards"},
+    {"case":"65 board entries","accept":false,"fields":{"supportedBoards":["jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11"]},"reason":"supportedBoards"}
   ]
 }

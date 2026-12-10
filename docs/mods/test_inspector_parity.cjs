@@ -1,6 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { build, inspect, tar, gzip } = require('../site/mods.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const { build, inspect, tar, gzip, BOARD_CODES } = require('../site/mods.js');
 const enc = new TextEncoder();
 
 async function checked(manifest, files) {
@@ -51,6 +53,12 @@ async function sharedCorpus() {
   }
   console.log('Shared corpus: ' + (corpus.cases.length - failed.length) + '/' + corpus.cases.length);
   assert.deepEqual(failed, [], 'fixture mismatches');
+  // Compare both directions: an omitted Go board and an extra browser alias
+  // must each break the test rather than silently expanding the allowlist.
+  const go = fs.readFileSync(path.join(__dirname, '../../internal/installer/proto/boards.go'), 'utf8');
+  const codes = Array.from(go.matchAll(/\bCode:\s*"([^"]+)"/g), (m) => m[1]);
+  assert.ok(codes.length > 0);
+  assert.deepEqual([...BOARD_CODES].sort(), codes.sort(), 'board allowlist differs from Go');
 }
 
 (async () => {
@@ -82,6 +90,8 @@ async function sharedCorpus() {
   report = await checked(manifest({ minEngineVersion: '1.2', maxEngineVersion: '1.0.0' }), [qml('Item {}')]);
   expectError(report, 'minEngineVersion');
   report = await checked(manifest({ minEngineVersion: '1.0.0', maxEngineVersion: '2.0.0', supportedBoards: ['prime-4', 'sc6000'] }), [qml('Item {}')]);
+  expectError(report, 'supportedBoards');
+  report = await checked(manifest({ minEngineVersion: '1.0.0', maxEngineVersion: '2.0.0', supportedBoards: ['jc11', 'JP13'] }), [qml('Item {}')]);
   assert.equal(report.ok, true, report.errors.join('; '));
   report = await checked(manifest({ supportedBoards: ['ok', 42] }), [qml('Item {}')]);
   expectError(report, 'supportedBoards');
@@ -114,5 +124,5 @@ async function sharedCorpus() {
   report = await inspect(await gzip(tar(bomb)));
   expectError(report, '32 MiB');
 
-  console.log('PASS: existing inspector regression suite passed');
+  console.log('PASS: board list matches Go; existing inspector regression suite passed');
 })().catch((err) => { console.error(err.stack || err); process.exitCode = 1; });

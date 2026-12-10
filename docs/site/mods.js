@@ -213,6 +213,9 @@
     return stack.length ? `unclosed '${String.fromCharCode(stack[stack.length - 1])}' in QML` : "";
   }
 
+  // Canonical codes from internal/installer/proto/boards.go (covered by the parity test).
+  const BOARD_CODES = Object.freeze(["jp07", "jp08", "jp11", "jp13", "jp14", "jc11", "jc16", "nh08",
+    "jp21", "jp20", "jc11s", "jp11s", "nh08s", "nh10", "jp24", "rmz2"]);
   const UINT32_MAX = 0xffffffff;
   function parseEngineVersion(value, upper) {
     if (typeof value !== "string") return null;
@@ -236,7 +239,11 @@
       const i = lo.findIndex((n, i) => n !== hi[i]);
       if (i !== -1 && lo[i] > hi[i]) errors.push(L("minEngineVersion 不能高于 maxEngineVersion", "minEngineVersion 不能高於 maxEngineVersion", "minEngineVersion cannot exceed maxEngineVersion")[locale]);
     }
-    if (m.supportedBoards !== undefined && (!Array.isArray(m.supportedBoards) || !m.supportedBoards.length || m.supportedBoards.some((x) => typeof x !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(x)))) errors.push('"supportedBoards" must be a non-empty array of board IDs');
+    const boards = m.supportedBoards;
+    if (boards !== undefined && (!Array.isArray(boards) || boards.length < 1 || boards.length > 64 ||
+        !boards.every((b) => typeof b === "string" && BOARD_CODES.includes(b.toLowerCase())))) {
+      errors.push(L("supportedBoards 必须包含 1 至 64 个正式板卡代码", "supportedBoards 必須包含 1 至 64 個正式板卡代碼", "supportedBoards must contain 1 to 64 canonical board codes")[locale]);
+    }
   }
 
   const decodeUtf8 = (bytes, label) => { try { return utf8.decode(bytes); } catch { throw new Error(`${label} is not valid UTF-8`); } };
@@ -312,7 +319,7 @@
     return { gz, report: await inspect(gz, locale) };
   }
 
-  if (typeof document === "undefined") { module.exports = { untar, tar, gzip, gunzip, sha256, validate, inspect, build, safeRel }; return; }
+  if (typeof document === "undefined") { module.exports = { untar, tar, gzip, gunzip, sha256, validate, inspect, build, safeRel, BOARD_CODES }; return; }
 
   /* ───────────── 数据：registry + GitHub + localStorage ───────────── */
   const starOf = (body) => { const m = String(body).match(/(?:★|rating|评分|評分)[^\n]{0,40}?\b([1-5])\s*\/\s*5\b/i); return m ? +m[1] : 0; };
