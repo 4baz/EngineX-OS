@@ -20,7 +20,7 @@ import build_packs as bp  # noqa: E402
 BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 QRC_540 = Path(os.environ.get("ENGINEX_QRC", "/root/build/sc5000-lab/5.4.0/qrc"))
 FUNCS = ["scReUri", "scReNorm", "scReOccupancy", "scReNotice", "scReRoute", "scReCheck", "scReAsk",
-         "scReConfirm", "scReRemoved", "scReWarning"]
+         "scReConfirm", "scReBegin", "scReRemoved", "scReWarning"]
 
 
 def extract_fn(src, name):
