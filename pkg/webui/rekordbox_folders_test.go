@@ -439,17 +439,19 @@ func TestRekordboxDelayedBackOfAnOlderPageIsRefused(t *testing.T) {
 	}
 }
 
-// A page number from before the source was opened again does not lock the new page out.
+// Reopening rejects a pre-reset page number without locking out a fresh root tap.
 func TestRekordboxPageNumberFromBeforeAResetIsNotHeldAgainstANewPage(t *testing.T) {
 	e, _ := newTreeEnv(t)
 	e.playlistTitles(t)
-	_, out := e.navigateOn(t, 1, "▸ Clubs", 0)
-	var nav struct{ Page uint64 }
-	json.Unmarshal([]byte(out), &nav)
+	oldPage := navigateRekordboxPage(t, e, 1, "▸ Clubs", 0)
 	e.s.tidal.resetRbxNavigation()
 	e.playlistTitles(t)
-	if status, out := e.navigateOn(t, 1, "▸ Clubs", nav.Page); status != 200 {
+	if status, out := e.navigateOn(t, 1, "▸ Clubs", oldPage); status != http.StatusConflict {
 		t.Fatalf("an old page number after a reset: %d %s", status, out)
+	}
+	navigateRekordboxPage(t, e, 1, "▸ Clubs", 0)
+	if got := strings.Join(e.playlistTitles(t), "|"); got != "← Back|Warm up|▸ 2026" {
+		t.Fatalf("fresh root tap did not enter Clubs: %s", got)
 	}
 }
 
@@ -503,4 +505,44 @@ func navigateRekordboxPage(t *testing.T, e *rbxEnv, i int, title string, page ui
 		t.Fatalf("navigate %q: expected a page token, got %q (%v)", title, out, err)
 	}
 	return nav.Page
+}
+
+// Reopen through the UI endpoint, show a new nested page with the same Back,
+// and deliver the saved Back from before the reset.
+func TestRekordboxDelayedBackAcrossResetIsRefused(t *testing.T) {
+	e, _ := newTreeEnv(t)
+	e.playlistTitles(t)
+	oldClubsPage := navigateRekordboxPage(t, e, 1, "▸ Clubs", 0)
+	e.playlistTitles(t)
+	oldChildPage := navigateRekordboxPage(t, e, 2, "▸ 2026", oldClubsPage)
+	e.playlistTitles(t)
+
+	resp, err := http.Post(e.base+"/v1/enginex/ui?scope=rekordbox", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reopening rekordbox: %d", resp.StatusCode)
+	}
+	if got := e.playlistTitles(t); len(got) == 0 || got[0] != "Tracks" {
+		t.Fatalf("the source did not reopen at the top: %v", got)
+	}
+	clubsPage := navigateRekordboxPage(t, e, 1, "▸ Clubs", 0)
+	e.playlistTitles(t)
+	childPage := navigateRekordboxPage(t, e, 2, "▸ 2026", clubsPage)
+	const child = "← Back|Opening|▸ Summer"
+	if got := strings.Join(e.playlistTitles(t), "|"); got != child {
+		t.Fatalf("not inside the new 2026 page: %s", got)
+	}
+	if status, body := e.navigateOn(t, 0, "← Back", oldChildPage); status != http.StatusConflict {
+		t.Errorf("old-session Back: got %d %s, want 409", status, body)
+	}
+	if got := strings.Join(e.playlistTitles(t), "|"); got != child {
+		t.Fatalf("old-session Back moved the new browse to: %s", got)
+	}
+	navigateRekordboxPage(t, e, 0, "← Back", childPage)
+	if got := strings.Join(e.playlistTitles(t), "|"); got != "← Back|Warm up|▸ 2026" {
+		t.Fatalf("fresh Back did not return one level: %s", got)
+	}
 }
