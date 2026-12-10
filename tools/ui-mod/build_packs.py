@@ -1149,6 +1149,15 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			return
 		}
 		root.scLoginOpen = ""
+		if (id === "rekordbox") {
+			// Reopening starts a new browse. Invalidate the old callback before aborting:
+			// the native carrier may still be visible, and abort may call it immediately.
+			++scRbxNavSeq
+			scRbxPage = 0
+			const before = scRbxNavXhr
+			scRbxNavXhr = null
+			if (before) before.abort()
+		}
 		scAskedAt = Date.now()
 		scScope = id // before Engine's TIDAL client can raise a prompt; scApply confirms it
 		if (id !== "tidal") scTidalLoginPending = false
@@ -1179,8 +1188,8 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 	// triangle) or the row that goes back up (a left arrow) is no playlist. The gateway moves
 	// to the level the row leads to, the browser reads the page again and the playlists level
 	// is entered again, as a source's first opening does, so the DJ stays in the browse. The
-	// answer is not looked at: a stale row is refused, and reading the page again then shows
-	// where the browse really is.
+	// response supplies the next page token. If the gateway refuses a stale row, reading
+	// the page again shows where the browse really is.
 	//
 	// scScope alone does not say rekordbox is on show: it stays "rekordbox" while the DJ opens
 	// one of Engine's own streaming sources. So every step asks scRbxShowing(), which also needs

@@ -21814,6 +21814,57 @@ for (const leave of [() => { scScope = 'deezer'; }, () => { provider = 'Dropbox'
 """
         self.run_js(script)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_double_back_token_and_reopening_the_source(self):
+        open_source = PrimeGoTidalQRTest.function(bp.TIDAL_OPEN_530, "scOpen")
+        for order in ([0, 1], [1, 0]):
+            with self.subTest(response_order=order):
+                script = self.PRELUDE + self.root_functions() + "\n" + open_source + "\n" + """
+const clubs = {index: 1, title: '\\u25b8 Clubs'}, back = {index: 0, title: '\\u2190 Back'};
+const body = i => JSON.parse(sent[i].body);
+const answer = (i, page) => {
+    const xhr = sent[i];
+    xhr.status = 200; xhr.responseText = JSON.stringify({page});
+    xhr.readyState = 4; xhr.onreadystatechange();
+};
+const root = {}, scSources = ['rekordbox'], scLoggedIn = ['rekordbox'];
+const scUiLoaded = true, scScopePending = 0, scopes = [];
+let scAskedAt, scTidalLoginPending;
+function scEnsureTidal() {}
+function scCall(query) { scopes.push(query); }
+
+assert.equal(scRbxNavigate(clubs), true);
+assert.deepEqual(body(0), {...clubs, page: 0});
+answer(0, 10);
+assert.equal(scRbxNavigate(back), true);
+assert.equal(scRbxNavigate(back), true);
+assert.deepEqual(body(1), {...back, page: 10});
+assert.deepEqual(body(2), {...back, page: 10});
+assert.equal(sent[1].aborted, true);
+""" + "const order = " + json.dumps(order) + ";\n" + """
+// The Go test verifies both replies carry the destination token. Exercise both
+// callback orders against the actual QML and then tap the newly shown Back.
+calls.length = 0;
+for (const reply of order) answer(reply + 1, 11);
+assert.deepEqual(calls, ['invalidate', 'enter']);
+assert.equal(scRbxNavigate(back), true);
+assert.deepEqual(body(3), {...back, page: 11});
+
+// Re-select the SAME source, while its Back is in flight and the carrier is
+// still visible. The old callback must not re-enter or put its token back.
+calls.length = 0;
+scOpen('rekordbox');
+assert.deepEqual(scopes, ['scope=rekordbox']);
+assert.equal(scRbxPage, 0, 'reopen clears the token before the scope request returns');
+assert.equal(sent[3].aborted, true);
+answer(3, 12);
+assert.deepEqual(calls, []);
+assert.equal(scRbxPage, 0);
+assert.equal(scRbxNavigate(clubs), true);
+assert.deepEqual(body(4), {...clubs, page: 0});
+"""
+                self.run_js(script)
+
     # The stock handlers the UI mod hooks, run on the real 5.4.0 source with the edits applied.
     BIND = """
 // A QML function or handler as part of its object: a name is looked up on the object first.

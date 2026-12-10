@@ -122,8 +122,8 @@ type rbxNavigateRequest struct {
 	Title string `json:"title"`
 	// Page names the page the row was shown on: the number the answer to the client's last move
 	// gave. A row of an older page is refused (a Back that was answered late would otherwise
-	// match the Back of the page now shown). 0, or a number from before the source was opened
-	// again, names none.
+	// match the Back of the page now shown). The first tap after a source open sends 0,
+	// which names no page; a nonzero token belongs to the source session that issued it.
 	Page uint64 `json:"page"`
 }
 
@@ -140,7 +140,7 @@ func (g *tidalGateway) rbxNavigate(w http.ResponseWriter, r *http.Request) {
 	}
 	g.rbxNav.mu.Lock()
 	defer g.rbxNav.mu.Unlock()
-	if req.Page != 0 && req.Page >= g.rbxNav.resetGen && req.Page != g.rbxNav.rowsGen {
+	if req.Page != 0 && (req.Page < g.rbxNav.resetGen || req.Page != g.rbxNav.rowsGen) {
 		fail(w, http.StatusConflict, errors.New("rekordbox page is out of date"))
 		return
 	}
@@ -166,7 +166,12 @@ func (g *tidalGateway) rbxNavigate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, errors.New("rekordbox row is out of date"))
 		return
 	}
-	g.rbxNav.loc = g.rbxNav.rows[found].target
-	g.rbxNav.gen++ // a page that is being read for the place left is out of date
+	target := g.rbxNav.rows[found].target
+	// Until the next page is installed, both taps still refer to the same rows.
+	// A duplicate must return the token for the pending page, not invalidate it.
+	if g.rbxNav.rowsGen == g.rbxNav.gen || target.key != g.rbxNav.loc.key || !slices.Equal(target.path, g.rbxNav.loc.path) {
+		g.rbxNav.loc = target
+		g.rbxNav.gen++ // a page that is being read for the place left is out of date
+	}
 	respond(w, map[string]any{"ok": true, "page": g.rbxNav.gen})
 }
