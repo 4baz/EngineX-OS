@@ -176,5 +176,45 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(run(['audit', root])[0], 1)
 
 
+class IdentityFixtureTests(unittest.TestCase):
+    """cc-fit-identity.c (sandbox-only LD_PRELOAD) must carry a site for every armhf Gen-2 Engine build the gate boots."""
+    SOURCE = (HERE / 'cc-fit-identity.c').read_text()
+    # build id -> (predicate offset, first two original words), as in the table of the C file
+    BUILDS = {
+        'b946c3b8d99d32998c8197d5dc905a6bddaa5d2f': (0x3a6794, (0xe16d42f4, 0xe3031e54)),
+        '1e672e735deaef5f96f66a89bd0c22fc7942f47a': (0x3d6df4, (0xe16d42f4, 0xe3011971)),
+    }
+
+    def test_source_lists_every_build_with_its_own_site_and_instructions(self):
+        compact = ''.join(self.SOURCE.split())
+        for build_id, (site, words) in self.BUILDS.items():
+            bytes_c = ','.join('0x%02x' % b for b in bytes.fromhex(build_id))
+            self.assertIn(bytes_c, compact, build_id)
+            self.assertIn('0x%x,{0x%08x,0x%08x}' % (site, *words), compact, build_id)
+        # An unknown build must fail loudly (exit 127), never patch or skip silently.
+        self.assertIn('_exit(127)', self.SOURCE)
+        self.assertNotIn('is_540', self.SOURCE, 'a 5.4.0 build must be patched at its own site, not skipped')
+
+    def test_sites_match_the_real_engine_when_one_is_given(self):
+        """GATE_ENGINE_BINARIES=<5.3.0-sclive4 Engine>:<5.4.0 armhf Engine> (either may be empty) checks the live bytes."""
+        spec = os.environ.get('GATE_ENGINE_BINARIES')
+        if not spec:
+            self.skipTest('GATE_ENGINE_BINARIES not set')
+        checked = 0
+        for path in filter(None, spec.split(':')):
+            data = Path(path).read_bytes()
+            build_id = None
+            # PT_NOTE scan is overkill; the build id is a 20-byte GNU note, find it by the known ids.
+            for candidate in self.BUILDS:
+                if bytes.fromhex(candidate) in data[:4096]:
+                    build_id = candidate
+            self.assertIsNotNone(build_id, '%s is not a known armhf Gen-2 Engine build' % path)
+            site, words = self.BUILDS[build_id]
+            got = tuple(int.from_bytes(data[site + 4 * i:site + 4 * i + 4], 'little') for i in range(2))
+            self.assertEqual(got, words, '%s: bytes at 0x%x' % (path, site))
+            checked += 1
+        self.assertGreater(checked, 0)
+
+
 if __name__ == '__main__':
     unittest.main()
