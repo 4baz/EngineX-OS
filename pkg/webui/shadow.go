@@ -4848,7 +4848,8 @@ func (sh *shadowState) runCopyWorker(timeout time.Duration, work func(context.Co
 	})
 }
 
-func (sh *shadowState) stopCopyWorkers() {
+// beginCopyWorkersClose stops admission: once it returns, every admission check under sh.mu sees closing.
+func (sh *shadowState) beginCopyWorkersClose() {
 	sh.mu.Lock()
 	w := &sh.copyWorkers
 	w.closing = true
@@ -4856,7 +4857,11 @@ func (sh *shadowState) stopCopyWorkers() {
 		w.cancel()
 	}
 	sh.mu.Unlock()
-	w.wg.Wait()
+}
+
+func (sh *shadowState) stopCopyWorkers() {
+	sh.beginCopyWorkersClose()
+	sh.copyWorkers.wg.Wait()
 }
 
 func (s *Server) shadowFetch(key string, fetch func(context.Context, *shadowCopy) (string, error)) {

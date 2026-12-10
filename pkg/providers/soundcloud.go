@@ -311,6 +311,7 @@ type scWebIDEntry struct {
 var (
 	scWebMu      sync.Mutex
 	scWebIDs     = map[string]scWebIDEntry{} // by site, shared by every instance
+	scWebGen     = map[string]uint64{}       // publications per site: an older scrape must not overwrite a newer one
 	scScriptRe   = regexp.MustCompile(`<script[^>]+src="(https?://[^"]+\.js)"`)
 	scClientIDRe = regexp.MustCompile(`client_id\s*[:=]\s*"([A-Za-z0-9]{32})"`)
 )
@@ -331,6 +332,7 @@ func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error
 	site := s.site()
 	scWebMu.Lock()
 	cached := scWebIDs[site]
+	startGen := scWebGen[site]
 	scWebMu.Unlock()
 	if !renew && cached.id != "" && (time.Since(cached.fetchedAt) < scWebIDTTL || time.Now().Before(cached.retryAfter)) {
 		return cached.id, nil
@@ -341,8 +343,15 @@ func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error
 	}
 	if err == nil {
 		scWebMu.Lock()
+		defer scWebMu.Unlock()
+		if scWebGen[site] != startGen {
+			// A scrape that began later already published: this one is older, keep the newer ID.
+			if cur := scWebIDs[site]; cur.id != "" {
+				return cur.id, nil
+			}
+		}
+		scWebGen[site]++
 		scWebIDs[site] = scWebIDEntry{id: id, fetchedAt: time.Now()}
-		scWebMu.Unlock()
 		return id, nil
 	}
 	// Age alone doesn't invalidate an ID. The API may remain reachable when the

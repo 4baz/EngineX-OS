@@ -883,6 +883,8 @@ func (s *Server) tryExport() bool {
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
+		// Admission closes first: anything that can see s.closed must also find the shadow gate shut.
+		s.shadow.beginCopyWorkersClose()
 		close(s.closed)
 		s.shadow.stopCopyWorkers()
 	})

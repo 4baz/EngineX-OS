@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -68,4 +69,55 @@ func TestWebID392RotationAndOutage(t *testing.T) {
 			t.Fatal("explicit rejection must not fall back to cached ID")
 		}
 	})
+}
+
+// An older scrape that finishes last must not replace the ID a newer scrape
+// already published (#106).
+func TestSoundCloudWebClientIDOlderScrapeDoesNotOverwriteNewer(t *testing.T) {
+	const site = "https://in-memory-refresh.invalid"
+	const old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const fresh = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	scWebMu.Lock()
+	scWebIDs[site] = scWebIDEntry{id: "stale", fetchedAt: time.Now().Add(-48 * time.Hour)}
+	scWebMu.Unlock()
+	defer func() {
+		scWebMu.Lock()
+		delete(scWebIDs, site)
+		scWebMu.Unlock()
+	}()
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var sites atomic.Int32
+	h := &http.Client{Transport: webID392Transport(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Path {
+		case "/":
+			body = fmt.Sprintf("<script src=\"%s/%d.js\"></script>", site, sites.Add(1))
+		case "/1.js":
+			close(reached)
+			<-release
+			body = fmt.Sprintf("client_id:\"%s\"", old)
+		case "/2.js":
+			body = fmt.Sprintf("client_id:\"%s\"", fresh)
+		default:
+			return nil, fmt.Errorf("unexpected path %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})}
+	sc := &SoundCloud{SiteURL: site, HTTP: h}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = sc.webClientID(context.Background(), false)
+	}()
+	<-reached
+	got, err := sc.webClientID(context.Background(), false)
+	close(release)
+	<-done
+	if got != fresh || err != nil {
+		t.Fatalf("rotation not observed: %q %v", got, err)
+	}
+	if id, err := sc.webClientID(context.Background(), false); id != fresh || err != nil {
+		t.Fatalf("older overlapping success replaced the newer public ID: %q %v (site fetches=%d)", id, err, sites.Load())
+	}
 }

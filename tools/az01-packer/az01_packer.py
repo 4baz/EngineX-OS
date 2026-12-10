@@ -536,7 +536,32 @@ def _find_migration_source():
 
 
 MIGRATION_SOURCE = _find_migration_source()
-LEGACY_SHELL = MIGRATION_SOURCE.read_text() if MIGRATION_SOURCE.is_file() else ''
+
+
+def migration_helper_problem(text):
+    """Why a migration helper text cannot ship, or None. It must hold code, define migrate_data and parse as sh."""
+    if not any(l.strip() and not l.lstrip().startswith('#') for l in text.splitlines()):
+        return 'blank or comment-only'
+    if not re.search(r'^[ \t]*(function[ \t]+)?migrate_data[ \t]*(\([ \t]*\))?[ \t]*\{', text, re.M):
+        return 'does not define migrate_data'
+    try:
+        r = subprocess.run(['sh', '-n'], input=text.encode(), capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f'cannot be syntax-checked: {exc}'
+    if r.returncode:
+        return 'does not parse as sh (truncated?)'
+    return None
+
+
+def _load_migration_shell():
+    # Blank, truncated or function-less text degrades to '' like a missing file, so every user fails closed.
+    if not MIGRATION_SOURCE.is_file():
+        return ''
+    text = MIGRATION_SOURCE.read_text()
+    return '' if migration_helper_problem(text) else text
+
+
+LEGACY_SHELL = _load_migration_shell()
 MIGRATE = (LEGACY_SHELL + '\nmigrate_data\n') if LEGACY_SHELL else ''
 
 

@@ -2695,5 +2695,67 @@ class MissingMigrationHelperTest(unittest.TestCase):
             self.assertIn('enginex-migration', r.stderr)
 
 
+class UnusableMigrationHelperTest(unittest.TestCase):
+    """The helper text selected by the real archive-building path must be real code that defines migrate_data (#106)."""
+    FILES = ('tools/az01-packer/build-data-bundle.py', 'tools/az01-packer/az01_packer.py',
+             'tools/az01-packer/legacy_names.py', 'tools/az01-packer/host-install-userdata.py',
+             'tools/az01-packer/host-install-fastboot.sh', 'tools/az01-packer/host-install-usbupdate.py',
+             'rootfs-overlay/etc/enginex/engine-ui-guard', 'rootfs-overlay/usr/local/bin/enginex-sd-highspeed',
+             'rootfs-overlay/usr/local/bin/enginex-perf-tune',
+             'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf')
+    HELPER = 'rootfs-overlay/usr/libexec/enginex-migration'
+
+    def build(self, helper_bytes):
+        repo = Path(__file__).resolve().parents[2]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name in self.FILES:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo / name, root / name)
+        (root / self.HELPER).parent.mkdir(parents=True, exist_ok=True)
+        (root / self.HELPER).write_bytes(helper_bytes)
+        (root / 'fake.elf').write_bytes(b'\x7fELF' + bytes(14) + b'\x28\x00' + b'fixture')
+        with tarfile.open(root / 'ui.tar', 'w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            body = b'Item {}'
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        r = subprocess.run([sys.executable, '-I', 'tools/az01-packer/build-data-bundle.py', '5.4.0.3', '--suite', 'fake.elf',
+                            '--hook', 'fake.elf', '--ui-packs', 'ui.tar', '--out', 'out'],
+                           cwd=root, capture_output=True, text=True)
+        return r, root / 'out'
+
+    def assert_refused(self, data):
+        r, out = self.build(data)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn('missing migration helper:', r.stderr)
+        self.assertFalse(out.exists() and any(out.iterdir()), 'no artifact may be written')
+
+    def test_whitespace_only_helper_refused(self):
+        self.assert_refused(b'\n  \n')
+
+    def test_shebang_only_helper_refused(self):
+        self.assert_refused(b'#!/bin/sh\n')
+
+    def test_helper_without_migrate_data_refused(self):
+        self.assert_refused(b'#!/bin/sh\nother() { :; }\n')
+
+    def test_truncated_helper_refused(self):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_bytes()
+        cut = real.index(b'new=/data/enginex\n') + len(b'new=/data/enginex\nif [')
+        self.assert_refused(real[:cut])
+
+    def test_real_helper_is_the_positive_control(self):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_bytes()
+        r, out = self.build(real)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        paths = json.loads(r.stdout)
+        with tarfile.open(out.parent / paths['bundle']) as t:
+            for name in ('install.sh', 'boot-activate.sh', 'uninstall.sh'):
+                body = t.extractfile(next(m for m in t.getmembers() if m.name.endswith('/' + name))).read()
+                self.assertIn(b'migrate_data() {', body, name)
+
+
 if __name__ == '__main__':
     unittest.main()
