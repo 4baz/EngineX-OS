@@ -817,6 +817,11 @@ Device Library	Device Library	Device Library	Device Library
 OneLibrary	OneLibrary	OneLibrary	OneLibrary
 Merged Library	合并曲库	合併曲庫	Biblioteca combinada
 Applies at next insert	将在下次插入时生效	將在下次插入時生效	Se aplicará al volver a insertar
+Analysis Engine	分析引擎	分析引擎	Motor de análisis
+BeatGridX	BeatGridX	BeatGridX	BeatGridX
+Applies to tracks without an analysis. Nothing is re-analyzed	适用于尚未分析的曲目，不会重新分析任何曲目	適用於尚未分析的曲目，不會重新分析任何曲目	Se aplica a pistas sin análisis. No se reanaliza nada
+skipped	已跳过	已略過	omitidas
+Analyze Playlist	分析歌单	分析歌單	Analizar lista
 WebDAV Servers	WebDAV 服务器	WebDAV 伺服器	Servidores WebDAV
 Edit	编辑	編輯	Editar
 Tap again to remove	再点一次移除	再點一次移除	Toca otra vez para quitar
