@@ -2746,6 +2746,31 @@ class UnusableMigrationHelperTest(unittest.TestCase):
         cut = real.index(b'new=/data/enginex\n') + len(b'new=/data/enginex\nif [')
         self.assert_refused(real[:cut])
 
+    def _reflowed(self, old, new):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_text()
+        self.assertIn(old, real)
+        return real.replace(old, new, 1).encode()
+
+    def assert_built(self, data):
+        r, out = self.build(data)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(out.iterdir()))
+
+    def test_brace_on_next_line_helper_accepted(self):
+        self.assert_built(self._reflowed('migrate_data() {', 'migrate_data()\n{'))
+
+    def test_space_before_parens_helper_accepted(self):
+        self.assert_built(self._reflowed('migrate_data() {', 'migrate_data ()\n  {'))
+
+    def test_function_keyword_helper_accepted(self):
+        self.assert_built(self._reflowed('migrate_data() {', 'function migrate_data {'))
+
+    def test_command_group_named_migrate_data_is_not_a_definition(self):
+        self.assert_refused(b'#!/bin/sh\nmigrate_data\n{ :; }\n')
+
+    def test_commented_out_definition_refused(self):
+        self.assert_refused(b'#!/bin/sh\n# migrate_data() {\n:\n')
+
     def test_real_helper_is_the_positive_control(self):
         real = (Path(__file__).resolve().parents[2] / self.HELPER).read_bytes()
         r, out = self.build(real)
