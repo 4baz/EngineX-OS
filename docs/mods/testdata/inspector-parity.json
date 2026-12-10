@@ -1,0 +1,19 @@
+{
+  "manifest": {"id":"inspector-test","name":"Parity","version":"1.0.0","author":"Fixture","description":"Host-only fixture","qmlFiles":{"main.qml":"Deck/Main.qml"}},
+  "members": ["mod.json","main.qml"],
+  "cases": [
+    {"case":"four-component requirement","accept":true,"fields":{"minEngineVersion":"5.4.0.1"}},
+    {"case":"numeric four-component range","accept":true,"fields":{"minEngineVersion":"5.4.0.2","maxEngineVersion":"5.4.0.10"}},
+    {"case":"three-component upper bound includes patchlevels","accept":true,"fields":{"minEngineVersion":"5.4.0.10","maxEngineVersion":"5.4.0"}},
+    {"case":"leading zeros","accept":true,"fields":{"minEngineVersion":"05.04.000.0000000010"}},
+    {"case":"uint32 ceiling","accept":true,"fields":{"maxEngineVersion":"4294967295.0.0"}},
+    {"case":"prerelease","accept":false,"fields":{"minEngineVersion":"5.4.0-rc1"},"reason":"minEngineVersion"},
+    {"case":"build metadata","accept":false,"fields":{"maxEngineVersion":"5.4.0+1"},"reason":"maxEngineVersion"},
+    {"case":"component overflow","accept":false,"fields":{"maxEngineVersion":"4294967296.0.0"},"reason":"maxEngineVersion"},
+    {"case":"more than ten digits","accept":false,"fields":{"maxEngineVersion":"00000000005.4.0"},"reason":"maxEngineVersion"},
+    {"case":"newline in component","accept":false,"fields":{"maxEngineVersion":"5.4.0\n"},"reason":"maxEngineVersion"},
+    {"case":"inverted minor","accept":false,"fields":{"minEngineVersion":"5.10.0","maxEngineVersion":"5.9.255"},"reason":"exceed"},
+    {"case":"inverted patch","accept":false,"fields":{"minEngineVersion":"5.4.2","maxEngineVersion":"5.4.1"},"reason":"exceed"},
+    {"case":"inverted fourth","accept":false,"fields":{"minEngineVersion":"5.4.0.10","maxEngineVersion":"5.4.0.2"},"reason":"exceed"}
+  ]
+}

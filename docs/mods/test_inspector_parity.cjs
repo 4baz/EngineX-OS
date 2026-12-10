@@ -25,7 +25,36 @@ function retagTar(bytes, type) {
   return out;
 }
 
+// Shared with pkg/mods.TestInspectorArchiveParity. Render each member separately
+// so directory records use real tar headers without using a system tar binary.
+async function sharedCorpus() {
+  const corpus = require('./testdata/inspector-parity.json');
+  const failed = [];
+  for (const tc of corpus.cases) {
+    const man = { ...corpus.manifest, ...tc.fields };
+    const blocks = (tc.members || corpus.members).map((name) => {
+      const dir = name.endsWith('/');
+      const data = enc.encode(dir ? '' : name.endsWith('.json') ? JSON.stringify(man) : 'Item {}\n');
+      const member = tar([{ name, data }]).subarray(0, 512 + Math.ceil(data.length / 512) * 512);
+      return dir ? retagTar(member, '5') : member;
+    });
+    const bytes = await gzip(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+    const r = await inspect(bytes, 'e');
+    try {
+      assert.equal(r.ok, tc.accept, 'errors: ' + JSON.stringify(r.errors));
+      if (tc.reason) assert.ok(r.errors.some((e) => e.includes(tc.reason)), 'wrong rejection: ' + r.errors.join('; '));
+      console.log('PASS: ' + tc.case);
+    } catch (e) {
+      failed.push(tc.case);
+      console.error('FAIL: ' + tc.case + ': ' + e.message.split('\n')[0]);
+    }
+  }
+  console.log('Shared corpus: ' + (corpus.cases.length - failed.length) + '/' + corpus.cases.length);
+  assert.deepEqual(failed, [], 'fixture mismatches');
+}
+
 (async () => {
+  await sharedCorpus();
   let report = await checked(manifest(), [qml('Item { width: 1 }')]);
   assert.equal(report.ok, true, report.errors.join('; '));
 
@@ -85,5 +114,5 @@ function retagTar(bytes, type) {
   report = await inspect(await gzip(tar(bomb)));
   expectError(report, '32 MiB');
 
-  console.log('PASS: 18 Mod Hub validator parity tests');
+  console.log('PASS: existing inspector regression suite passed');
 })().catch((err) => { console.error(err.stack || err); process.exitCode = 1; });

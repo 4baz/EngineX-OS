@@ -213,20 +213,36 @@
     return stack.length ? `unclosed '${String.fromCharCode(stack[stack.length - 1])}' in QML` : "";
   }
 
-  const isSemver = (v) => typeof v === "string" && /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(v);
-  const validateCompat = (m, errors) => {
-    for (const k of ["minEngineVersion", "maxEngineVersion"]) if (m[k] !== undefined && !isSemver(m[k])) errors.push(`"${k}" must be a semantic version (x.y.z)`);
-    if (m.minEngineVersion !== undefined && m.maxEngineVersion !== undefined && isSemver(m.minEngineVersion) && isSemver(m.maxEngineVersion)) {
-      const a = m.minEngineVersion.split(/[.+-]/)[0].split(".").map(Number), b = m.maxEngineVersion.split(/[.+-]/)[0].split(".").map(Number);
-      if (a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])))) errors.push('"minEngineVersion" cannot exceed "maxEngineVersion"');
+  const UINT32_MAX = 0xffffffff;
+  function parseEngineVersion(value, upper) {
+    if (typeof value !== "string") return null;
+    const parts = value.split(".");
+    if (parts.length < 3 || parts.length > 4 || parts.some((p) =>
+      !p.length || p.length > 10 || /[^0-9]/.test(p) || Number(p) > UINT32_MAX)) return null;
+    const v = parts.map(Number); // every uint32 is exactly representable
+    if (v.length === 3) v.push(upper ? UINT32_MAX : 0);
+    return v;
+  }
+
+  function validateCompat(m, errors, locale) {
+    const bounds = ["minEngineVersion", "maxEngineVersion"].map((k, i) => {
+      if (m[k] === undefined) return null;
+      const v = parseEngineVersion(m[k], i === 1);
+      if (!v) errors.push(`"${k}": ` + L("需要三段或四段无符号 32 位十进制数", "需要三段或四段無符號 32 位十進位數", "expected 3 or 4 unsigned 32-bit decimal components")[locale]);
+      return v;
+    });
+    const [lo, hi] = bounds;
+    if (lo && hi) {
+      const i = lo.findIndex((n, i) => n !== hi[i]);
+      if (i !== -1 && lo[i] > hi[i]) errors.push(L("minEngineVersion 不能高于 maxEngineVersion", "minEngineVersion 不能高於 maxEngineVersion", "minEngineVersion cannot exceed maxEngineVersion")[locale]);
     }
     if (m.supportedBoards !== undefined && (!Array.isArray(m.supportedBoards) || !m.supportedBoards.length || m.supportedBoards.some((x) => typeof x !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(x)))) errors.push('"supportedBoards" must be a non-empty array of board IDs');
-  };
+  }
 
   const decodeUtf8 = (bytes, label) => { try { return utf8.decode(bytes); } catch { throw new Error(`${label} is not valid UTF-8`); } };
 
   // 返回 { ok, errors, warnings, manifest, root, files }
-  function validate(entries) {
+  function validate(entries, locale = "e") {
     const errors = [], warnings = [];
     const seen = new Set();
     for (const e of entries) {
@@ -255,7 +271,7 @@
       const qml = m.qmlFiles && typeof m.qmlFiles === "object" && !Array.isArray(m.qmlFiles) ? m.qmlFiles : {};
       if (m.qmlFiles !== undefined && qml !== m.qmlFiles) errors.push('"qmlFiles" must be an object { "src.qml": "qrc/target.qml" }');
       if (!Object.keys(qml).length && !m.script) errors.push('mod must define "qmlFiles" or "script"');
-      validateCompat(m, errors);
+      validateCompat(m, errors, locale);
       const targets = new Set();
       for (const [src, dst] of Object.entries(qml)) {
         if (!safeRel(src)) errors.push(`unsafe QML source "${src}"`);
@@ -282,18 +298,18 @@
     return { ok: !errors.length, errors, warnings, manifest: m, root, files };
   }
 
-  async function inspect(gzBuf) {
+  async function inspect(gzBuf, locale = "e") {
     const sha = await sha256(gzBuf);
     let entries;
     try { entries = untar(await gunzip(gzBuf)); } catch (err) { return { ok: false, errors: ["not a valid .tar.gz: " + err.message], warnings: [], files: [], sha, size: gzBuf.byteLength }; }
-    return { ...validate(entries), sha, size: gzBuf.byteLength };
+    return { ...validate(entries, locale), sha, size: gzBuf.byteLength };
   }
 
-  async function build(manifest, userFiles) {
+  async function build(manifest, userFiles, locale = "e") {
     const dir = manifest.id + "/";
     const files = [{ name: dir + "mod.json", data: enc.encode(JSON.stringify(manifest, null, 2) + "\n") }, ...userFiles.map((f) => ({ name: dir + f.name, data: f.data }))];
     const gz = await gzip(tar(files));
-    return { gz, report: await inspect(gz) };
+    return { gz, report: await inspect(gz, locale) };
   }
 
   if (typeof document === "undefined") { module.exports = { untar, tar, gzip, gunzip, sha256, validate, inspect, build, safeRel }; return; }
@@ -564,7 +580,7 @@
     if (input.dataset.pick === "tgz") {
       if (!u8[0]) return;
       upload.gz = u8[0].data;
-      upload.report = await inspect(u8[0].data);
+      upload.report = await inspect(u8[0].data, lang);
     } else {
       upload.files = u8;
       upload.script = u8.findIndex((f) => /\.sh$/i.test(f.name));
@@ -584,7 +600,7 @@
     const man = { id: fd.id.trim(), name: fd.name.trim(), version: fd.version.trim(), author: fd.author.trim(), category: fd.category, description: fd.description.trim() };
     if (Object.keys(qmlFiles).length) man.qmlFiles = qmlFiles;
     if (upload.script >= 0 && files[upload.script]) man.script = files[upload.script].name;
-    try { const b = await build(man, files); upload.gz = b.gz; upload.report = b.report; }
+    try { const b = await build(man, files, lang); upload.gz = b.gz; upload.report = b.report; }
     catch (err) { upload.report = { ok: false, errors: [err.message], warnings: [], files: [], sha: "", size: 0 }; }
     uploadView();
   }
