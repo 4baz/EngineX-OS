@@ -263,12 +263,15 @@
       if (e.type === "1" || e.type === "2") errors.push("links are not allowed: " + e.name);
     }
     const files = entries.filter((e) => e.type === "0" || e.type === "\0");
-    const mj = files.filter((e) => /^([^/]+\/)?mod\.json$/.test(e.name)).sort((a, b) => a.name.length - b.name.length)[0];
-    if (!mj) return { ok: false, errors: [...errors, "mod.json not found (expected mod.json or <id>/mod.json)"], warnings, files };
-    const root = mj.name.slice(0, -"mod.json".length);
+    const manifests = files.filter((e) => /^(?:[^/]+\/)?(?:mod|manifest)\.json$/.test(e.name));
+    const mj = manifests.length === 1 ? manifests[0] : null;
+    if (!mj) return { ok: false, errors: [...errors, L("根目录或一级子目录中必须恰有一个清单文件（mod.json 或 manifest.json）", "根目錄或第一層子目錄中必須恰有一個清單檔案（mod.json 或 manifest.json）", "expected exactly one root or first-level manifest file (mod.json or manifest.json)")[locale]], warnings, files };
+    const root = mj.name.slice(0, mj.name.lastIndexOf("/") + 1);
     let m;
-    try { m = JSON.parse(decodeUtf8(mj.data, "mod.json")); } catch (err) { errors.push("mod.json is not valid JSON: " + err.message); }
-    if (m && (typeof m !== "object" || Array.isArray(m))) { errors.push("mod.json must be an object"); m = null; }
+    try { m = JSON.parse(decodeUtf8(mj.data, mj.name)); } catch (err) { errors.push(mj.name + L("：无效 JSON：", "：無效 JSON：", ": invalid JSON: ")[locale] + err.message); }
+    if (m !== undefined && (!m || typeof m !== "object" || Array.isArray(m))) {
+      errors.push(mj.name + L("：必须是 JSON 对象", "：必須是 JSON 物件", ": expected a JSON object")[locale]); m = null;
+    }
     if (m) {
       const has = (p) => files.some((f) => f.name === root + p.replace(/^\.\//, ""));
       if (!ID_RE.test(m.id || "")) errors.push(`invalid id "${m.id ?? ""}": must match ${ID_RE.source}`);
@@ -302,7 +305,7 @@
       }
       if (root && m.id && root !== m.id + "/") warnings.push(`top folder "${root}" differs from id "${m.id}"; the deck uses /mods/<folder>/`);
     }
-    return { ok: !errors.length, errors, warnings, manifest: m, root, files };
+    return { ok: !errors.length, errors, warnings, manifest: m, manifestName: mj.name.slice(root.length), root, files };
   }
 
   async function inspect(gzBuf, locale = "e") {
@@ -550,7 +553,7 @@
         ${r.errors.length ? `<ul>${r.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
         ${r.warnings.length ? `<p class="mx-dim">${u.warn}</p><ul>${r.warnings.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
         <dl class="mx-dl"><dt>${u.sha}</dt><dd><code class="mx-sha">${esc(r.sha)}</code></dd><dt>${u.size}</dt><dd>${kb(r.size)}</dd>
-          ${r.manifest ? `<dt>mod.json</dt><dd><pre>${esc(JSON.stringify(r.manifest, null, 2))}</pre></dd>` : ""}
+          ${r.manifest ? `<dt>${esc(r.manifestName)}</dt><dd><pre>${esc(JSON.stringify(r.manifest, null, 2))}</pre></dd>` : ""}
           <dt>${u.files}</dt><dd>${r.files.map((x) => `<code>${esc(x.name)}</code> <small>${kb(x.size)}</small>`).join("<br>")}</dd></dl>
         ${r.ok ? `<div class="mx-acts"><button class="btn pri" data-act="keep">${u.keep}</button><button class="btn" data-act="submit">${u.submit}</button></div><p class="mx-dim">${md(u.submitHint)}</p>` : ""}
       </section>` : ""}`;
@@ -573,8 +576,8 @@
     if (man.length > 4000) man = man.slice(0, 4000) + "\n…";
     return [`### ${T(m.name)} v${m.version}`, "", m.description || "", "",
       "| | |", "|---|---|", `| ID | \`${m.id}\` |`, `| Author | ${m.author || ""} |`, `| Category | ${m.category || ""} |`, `| Package | \`${fileName()}\` (${kb(r.size)}) |`, `| SHA-256 | \`${r.sha}\` |`, "",
-      "### mod.json", "```json", man, "```", "", "### Files", ...r.files.slice(0, 40).map((f) => `- \`${f.name}\` (${kb(f.size)})`), "",
-      "### Install", "1. Web console `http://<deck IP>:8080` → **Mod Hub** → drop the `.tar.gz`.", `2. Or extract it into \`/mods/\` on a USB stick (\`/mods/${m.id}/mod.json\`).`, "",
+      "### " + r.manifestName, "```json", man, "```", "", "### Files", ...r.files.slice(0, 40).map((f) => `- \`${f.name}\` (${kb(f.size)})`), "",
+      "### Install", "1. Web console `http://<deck IP>:8080` → **Mod Hub** → drop the `.tar.gz`.", `2. Or extract it into \`/mods/\` on a USB stick (\`/mods/${m.id}/${r.manifestName}\`).`, "",
       `> ⬇ Attach \`${fileName()}\` to this Issue (drag & drop) so others can download it.`, "", "_Validated in the browser on enginexdj.com/#mods_"].join("\n");
   }
 

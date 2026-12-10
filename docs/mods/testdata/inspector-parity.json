@@ -18,6 +18,13 @@
     {"case":"canonical mixed case","accept":true,"fields":{"supportedBoards":["jp13","Jc11"]}},
     {"case":"64 allowed board entries","accept":true,"fields":{"supportedBoards":["jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11"]}},
     {"case":"marketing alias","accept":false,"fields":{"supportedBoards":["prime-4"]},"reason":"supportedBoards"},
-    {"case":"65 board entries","accept":false,"fields":{"supportedBoards":["jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11"]},"reason":"supportedBoards"}
+    {"case":"65 board entries","accept":false,"fields":{"supportedBoards":["jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11","jc11"]},"reason":"supportedBoards"},
+    {"case":"root manifest alternate","accept":true,"members":["manifest.json","main.qml"]},
+    {"case":"single wrapper alternate","accept":true,"members":["wrap/manifest.json","wrap/main.qml"]},
+    {"case":"more deeply nested example ignored","accept":true,"members":["mod.json","main.qml","samples/example/mod.json"]},
+    {"case":"two filenames in root","accept":false,"members":["mod.json","manifest.json","main.qml"],"reason":"exactly one"},
+    {"case":"root and first-level candidates","accept":false,"members":["mod.json","wrap/mod.json","main.qml"],"reason":"exactly one"},
+    {"case":"different wrappers","accept":false,"members":["a/mod.json","b/manifest.json","a/main.qml","b/main.qml"],"reason":"exactly one"},
+    {"case":"only deeper candidate","accept":false,"members":["samples/example/mod.json","samples/example/main.qml"],"reason":"exactly one"}
   ]
 }
