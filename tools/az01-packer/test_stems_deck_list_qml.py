@@ -255,7 +255,7 @@ assert.equal(scReRender, null);
 """)
 
     def test_every_deck_string_of_this_lane_is_translated_in_all_languages(self):
-        funcs = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in RE_FUNCS)
+        funcs = present_functions(RE_FUNCS)
         keys = set(re.findall(r'scReNotice\("([^"\n]+)"(?:, true)?\)', funcs + bp.SERVICES_MAIN))
         keys |= set(re.findall(r'scT\("([^"\n]+)"\)', funcs))
         keys |= {"Delete Stems", "Delete Stems?", "Analyze Again", "Analyze Again?", "The Stems were deleted.", "Stems Processing",

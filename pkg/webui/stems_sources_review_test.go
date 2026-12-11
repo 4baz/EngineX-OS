@@ -94,23 +94,18 @@ func TestStemsSourcesFailedScansBackOff(t *testing.T) {
 
 func TestStemsSourcesGapGrowsWithTheScanDuration(t *testing.T) {
 	g := newSSRig(t)
-	// This scan takes a minute of the rig's clock.
-	g.s.stemsSrc.scan = func(ctx context.Context) ([]stems.StemFileInfo, error) {
-		g.calls.Add(1)
-		g.set(func() { g.now = g.now.Add(time.Minute) })
-		defer func() { g.done <- struct{}{} }()
-		return g.files, nil
-	}
+	// The scan that just ended took a minute.
+	g.s.stemsSrc.took = func() time.Duration { return time.Minute }
 	g.get(t, "")
 	g.waitScan(t)
 	// A change comes in: a scan that took 60 s is not started again within 4 x 60 s of its start.
-	g.set(func() { g.sig = "b"; g.now = g.now.Add(170 * time.Second) }) // 230 s after the start
+	g.set(func() { g.sig = "b"; g.now = g.now.Add(239 * time.Second) })
 	g.get(t, "")
 	time.Sleep(20 * time.Millisecond)
 	if got := g.calls.Load(); got != 1 {
-		t.Fatalf("a 60 s scan was repeated after 230 s (scans = %d)", got)
+		t.Fatalf("a 60 s scan was repeated after 239 s (scans = %d)", got)
 	}
-	g.set(func() { g.now = g.now.Add(11 * time.Second) }) // 241 s
+	g.set(func() { g.now = g.now.Add(2 * time.Second) }) // 241 s
 	g.get(t, "")
 	g.waitScan(t)
 	if got := g.calls.Load(); got != 2 {

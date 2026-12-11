@@ -277,7 +277,7 @@ assert.deepEqual(sent, []);                                      // nothing repo
 """)
 
     def test_no_go_side_file_deletion_or_journal_in_the_deck_code(self):
-        src = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)
+        src = present_functions(FUNCS)
         for word in ("unlink", "journal", "replay"):
             self.assertNotIn(word, src.lower())
 

@@ -305,7 +305,7 @@ assert.match(notices()[0], /not available/);
 """)
 
     def test_every_new_string_is_translated_in_all_languages(self):
-        keys = set(re.findall(r'scT\("([^"]+)"\)', "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)))
+        keys = set(re.findall(r'scT\("([^"]+)"\)', present_functions(FUNCS)))
         keys |= set(re.findall(r'scReNotice\("([^"]+)"\)', bp.SERVICES_MAIN))
         keys |= set(re.findall(r'(?:p\.message = scT)\("([^"]+)"\)', bp.SERVICES_MAIN))
         self.assertGreaterEqual(len(keys), 9, keys)

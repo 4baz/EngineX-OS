@@ -61,6 +61,7 @@ type stemsSourceCache struct {
 	scan func(ctx context.Context) ([]stems.StemFileInfo, error)
 	sig  func() string
 	now  func() time.Time
+	took func() time.Duration // test hook: how long the scan that just ended took (the real elapsed time when nil)
 }
 
 // newestStemFiles picks, for every (library, track), the one Stems file in use: rows that name one track unambiguously. When
@@ -308,11 +309,16 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 	if scanFn == nil {
 		scanFn = s.stemsSourcesScanFn
 	}
-	c.maybeScan(sigFn(), nowFn(), func(sig string, started time.Time) {
+	c.maybeScan(sigFn(), nowFn(), func(sig string, _ time.Time) {
 		ctx, cancel := context.WithTimeout(context.Background(), stemsSourcesScanTimeout)
 		defer cancel()
+		began := time.Now() // real time, not the injected clock: the clock decides when to scan, this says what a scan costs
 		files, err := scanFn(ctx)
-		c.finish(sig, files, err, nowFn().Sub(started))
+		took := time.Since(began)
+		if c.took != nil {
+			took = c.took()
+		}
+		c.finish(sig, files, err, took)
 	})
 
 	c.mu.Lock()
