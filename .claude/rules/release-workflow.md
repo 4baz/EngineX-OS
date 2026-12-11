@@ -10,7 +10,7 @@
   - 新建 Release，tag 为 `v<VERSION>-rN`（N 从 2 开始，每次重发加 1），标题 `EngineX OS <VERSION> rN`，`--target` 为这次构建的提交，设为 `--latest`，上传 `SHA256SUMS.txt` 列出的全部产物和 `SHA256SUMS.txt`。碟机读 `releases/latest`，按 tag 里的数字逐段比较，段数多者更新，所以 `<VERSION>` 及更早版本的碟机都会收到；
   - 原来的 `v<VERSION>` Release 保留，tag 不移动：新 Release 建好之后，用 `gh release upload v<VERSION> ... --clobber` 把同名文件换成这次构建的产物，在它的说明开头写明「文件已于 <日期> 换成 <VERSION> rN 的构建，见 `v<VERSION>-rN`」并换上新的 SHA-256 表。它不能再是 Latest：改说明时带 `gh release edit v<VERSION> --latest=false`，最后用 `gh api repos/Cd1s/EngineX-OS/releases/latest -q .tag_name` 确认输出是 `v<VERSION>-rN`；
   - 构建时把 `RELEASE_TAG=v<VERSION>-rN` 写在第 3 步 `remote-build` 单引号里的远端脚本内，紧贴 `build-release.sh`：`RELEASE_TAG=v<VERSION>-rN sh tools/az01-packer/build-release.sh ...`。写在 `remote-build` 命令前面不会传到编译机，产物会不报错地写成默认的 `v<VERSION>`。`build-release.sh` 把它写进镜像的 `/etc/enginex/release-tag` 和二代数据包的 `release-tag`，装上这次构建的碟机用它和 Release 的 tag 比较，不会反复提示同一个重发；不设时默认 `v<VERSION>`；
-  - 门禁的旧镜像用同一版本的上一次构建（`release-<VERSION>/`），并加 `GATE_RELEASE_TAG=v<VERSION>-rN`：门禁会验证旧构建收到这个 tag、新镜像不再被提示同一个 tag、以及下一个版本仍会被提示；
+  - 门禁的旧镜像用同一版本的上一次构建（`release-<VERSION>/`），并加 `GATE_RELEASE_TAG=v<VERSION>-rN`（Gen-2 门禁 `release-gate-gen2.sh` 同样读它）：门禁会验证旧构建收到这个 tag、新镜像不再被提示同一个 tag、以及下一个版本仍会被提示；
   - `-rN` 和热修复的第五段（`<VERSION>.1`）占用同一段数字，同一个 `<VERSION>` 只用其中一种。
 - **新版本**：只有维护者明确要求才升版本号。按全部步骤做，新建 `v<VERSION>` tag 与 Release。
 - **热修复版本**：在已发布版本后加第五段（`5.3.0.1` → `5.3.0.1.1`，tag `v5.3.0.1.1`，标题 `EngineX OS <VERSION> (Hotfix)`），按「新版本」全部步骤做。碟机的 `newerVersion` 逐段比较，前四段相同时段数多者更新，所以已刷 `5.3.0.1` 的机器能收到推送，也不占用 `5.3.0.2`。`az01_packer.py` 的 `VERSION_RE` 最多接受五段，门禁的 `BASE` 取前三段作为官方底包号。
@@ -152,6 +152,26 @@ bash tools/az01-packer/release-gate.sh \
 
 退出码为 0、`results.txt` 里没有 `FAIL`，才能进第 5 步。
 
+- **Second-generation gate (`tools/az01-packer/release-gate-gen2.sh`, required, same pass rule: exit 0 and no `FAIL`)**. The Gen-1 gate above unpacks the image's own rootfs; a Gen-2 deck keeps the official read-only rootfs and its `*-Update.img` is a 128-byte header plus a `/data` bundle, so it has its own script (a `GEN2=1` mode of `release-gate.sh` would have put a conditional into every phase). Run it for one armhf model (SC LIVE 4, `SCLIVE4` JP21; add PRIME 4+, `PRIME4PLUS` JC11S, when it is cheap) and one AZ04 model (`SYSTEMONE` RMZ2 or `PRIME4G2` JP24), every release and every same-version re-release, after step 4 and next to the three Gen-1 runs:
+
+```sh
+# On the build host as root, from the repo root (needs the firmware lab: ENGINEX_LAB, default /root/build/sc5000-lab)
+flock /var/lock/enginex-heavy.lock bash tools/az01-packer/release-gate-gen2.sh \
+  <lab>/release-<OLD>/SCLIVE4-<OLD>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img \
+  <new output dir>/SCLIVE4-<VERSION>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img <VERSION> /var/tmp/enginex-gate2-<short name>
+# SYSTEMONE (RMZ2) or PRIME4G2 (JP24) for AZ04, PRIME4PLUS (JC11S) as the second armhf model; a new work directory each time
+```
+
+  - **Stock base**: the model's official 5.4.0 rootfs is cut out of the lab's stock image (`<lab>/fw-<BASE>-gen2/<PREFIX>-<BASE>-Update.img`, else `<lab>/fw-<BASE>/`; override with `GATE_STOCK_IMG`), mounted read-only, with a real ext4 `/data`. The lab is never written to.
+  - **Baselines**: `<lab>/release-<OLD>/` holds the previous release's Gen-2 images `SCLIVE4`, `PRIME4PLUS`, `PRIME4G2` and `SYSTEMONE` next to the three Gen-1 images. They are the public Release assets, downloaded with `gh release download v<OLD> --repo Cd1s/EngineX-OS -p '<PREFIX>-*'`, checked against that Release's `SHA256SUMS.txt`; the checked lines are kept in `<lab>/release-<OLD>/SHA256SUMS.gen2.txt`.
+  - **Phases**: (0) static: image header, payload digest, `SHA256SUMS`, model, version, release tag and ELF machine of every program of both images; the new bundle is installed on a scratch `/data` and activated, and the units it generates are audited with `rootfs_audit.py`'s rules (no hard `Requires=`/`BindsTo=` on a stock unit, `Wants`/`After` targets and `Exec*` commands exist, script tools exist), `systemd-analyze verify --root` is empty, every dynamic program resolves its libraries in the stock rootfs, `sh -n` of the scripts and of the activated engine script. (1) old: the previous release's `install.sh` on a blank `/data`, activation, boot (stream-sync, guardian, Engine plus hook); a local TLS GitHub mock offers the new release signed by a throwaway key; the previous deck verifies the signature, downloads the image, compares the signed SHA-256 and installs the bundle itself (Gen-2 never hands the file to the stock updater), keeping the SSH key, settings, state and music. (2) new: reboot on the same `/data`, activation, a stock Engine run that plants the stale QML cache, Engine plus hook under the `5.4.0-sclive4` (armhf family) or `5.4.0-az04` table, patch and DSP counts, the QML probe's rendered nodes (About version, Streaming rows, Control Center tiles), daemons, WebUI endpoints, Stems, rb-bridge, the next online update (version +1) offered, then the unsigned, wrong-key, edited-list, tampered-image and old-list-under-new-tag releases (#239), each refused with `install.sh` never run and the bundle unchanged, then a hard power cut. (3) boot2: second boot after the power cut (dirty QML cache purged, no false safe mode, settings and library persist, hooks, daemons, clean stop).
+  - **Expected values**: `GATE_EXPECT_APPLIED` defaults to 36 for the measured 5.4.0.3 RC2 armhf run and 28 for AZ04, with `GATE_EXPECT_DSP` at 21. Change them only when the base or the hook site table changes, and record why.
+  - **Limits, not bugs**: the AZ04 Engine needs the deck's OP-TEE secure element and stops before its UI in a sandbox, so on AZ04 the rendered-screen, Engine-liveness, QML-bytecode and safe-mode checks are reported as not covered, but only for that exact outcome: the Engine quit with the `TestApp` reason and the render probe printed no `SCPROBE` line at all (`engine_ui_reached`). A crash, a probe that started and stopped, an `SCPROBE error|` line or no `TestApp` quit still FAILs on AZ04, and the armhf models never get the exemption. Hook, patches, daemons and endpoints are always checked; the ALSA one-shot activation hook itself stays in `test_sclive4_bootstrap.sh` stage 1 (the gate runs `boot-activate.sh` directly); eMMC flashing, the stock USB/installer flow, a real reboot and the stock updater's own verification are never exercised (real-deck pass, step 8).
+  - **Identity fixture (armhf models, sandbox only)**: the stock armhf Engine exits with `TestApp` before its UI when it cannot read a deck's SoC identity, and the device-tree values the gate writes are not enough for it. The gate builds `tools/az01-packer/cc-fit-identity.c` on the host, preloads it for the armhf models and never ships it: it turns that one predicate into "true" at a per-build site (5.3.0-sclive4 `0x3a6794`, 5.4.0 `0x3d6df4`), only when the Build ID and the original first two instructions both match; any other Engine exits 127. A new base Engine needs its own site (match the predicate's prologue and its single caller against the previous build) and a row in `IdentityFixtureTests`; `GATE_ENGINE_BINARIES=<5.3.0 Engine>:<5.4.0 Engine> python3 -m unittest tools/az01-packer/test_gen2_gate_tool.py` checks the bytes against the real files.
+  - **Same-version `-rN` dry run**: `python3 tools/az01-packer/gen2_gate_tool.py retag-image <img> <out> v<VERSION>-rN` makes a well-formed copy of an image whose bundle `release-tag` is the `-rN` tag (same version, same programs). Feed it as `<new .img>` with the original image as `<previous .img>` and `GATE_RELEASE_TAG=v<VERSION>-rN` (SYSTEM ONE is the quick model, about 6 minutes). The online-update step waits for the new version, the new release tag and a changed `SHA256SUMS`, not for the version alone, which both images already carry.
+  - **Guard tests**: `python3 -m unittest tools/az01-packer/test_gen2_gate_guards.py` cuts the gate's guard functions out of the script and runs them with the situation each exists for, applies a table of mutants (guard inverted, deleted, commented out) that must each fail a scenario, and runs the identity fixture natively on a test PIE (needs gcc; checks the unknown-build exit, the original-instruction check, the page restored to read+execute and that other executables are left alone). Run it after every change to the gate.
+  - **Broken-input control**: `python3 tools/az01-packer/gen2_gate_tool.py break-image <img> <out> requires|corrupt` makes a well-formed image whose generated unit hard-requires `var.mount` (the 5.3.0.1 failure) or an image with one payload byte flipped. Feeding either as `<new .img>` must end in `FAIL`; run it after changing the gate itself.
+
 运行位置：门禁在编译机上原生跑（armhf 直接执行，不经 `qemu-arm`）。旧的 x86 编译机上 Engine 每次启动要 60–90 秒，ARM 编译机上约 2 秒。`release-gate.sh` 在没有注册 `qemu-arm` binfmt 且 `uname -m` 是 `aarch64`/`arm*` 时原生执行；在 x86 上仍要求带 F 标志的 `qemu-arm` binfmt。门禁全部在 `unshare -m -n -p` + chroot 里运行，挂载的是两个镜像解包出的**真实 `rootfs.ext2`**，宿主的 `/proc`、`/sys` 不会被写到：
 
 | 阶段 | 检查 |
@@ -165,8 +185,8 @@ bash tools/az01-packer/release-gate.sh \
 - 预期值随底包变：`GATE_EXPECT_APPLIED`（默认见 `release-gate.sh`：独立播放器 JP07/JP08/JP13/JP14 为 22，一体机为 31，NH08 Mixstream Pro 为 32；一体机多出的是 #206 录音补丁和 #207 Reverb 衰减补丁等。5.4.0.3 候选版三组门禁实测 22/22/31）、`GATE_EXPECT_DSP`（默认 21）、`GATE_LANG`（默认 `zh-Hans`）。一代 5.3.0 的常驻 hook 站点表增加到 20 项，因此同步更新补丁数默认值。只有底包或 hook 站点表变了才改，并写进变更记录。
 - 沙箱里不真正执行、而是由记录 shim 代替的命令：`kexec`、`systemctl`、`reboot`、`encrypt-fs.sh`（对 `/data` 做 fscrypt，失败时会触发 Factory Reset）、`az01-update --erase-data`。`planck-remote-screen` 在沙箱里没有显示，它的 shim 改调 `az01-update --net`，两者用的是同一个 libaz01-prog 下载与校验代码。沙箱里没有 eMMC，`Applying` 之后会报 `unsupported operation`，这是预期结果，记为 INFO。真实刷写和重启仍需按第 8 步在实机上抽查。
 - 另外两处是沙箱本身的限制，不是 bug：qemu-user 下 `/proc/PID/cmdline` 前面多出解释器路径，所以门禁在 `/usr/local/sbin` 放了一个去掉这个前缀的 `pkill`（原生运行时没有前缀，shim 原样匹配）；Engine 会把伪造的 ttyS0（IRQ 41）绑到 CPU 0，门禁用 tmpfs 盖住沙箱里的 `/proc/irq`，否则会改到宿主的 IRQ，宿主没有这个 IRQ 时 Engine 直接 abort；没有 udev 时 edisksd 会自行退出，所以门禁只验证 hook 能在 `LD_BIND_NOW=1` 下预加载，挂载流程由 `test_edisksd_hook.c --mounts` 覆盖。
-- 证据在工作目录：`results.txt`、`audit.txt`、`old-*.log` / `new-*.log`、`*-shim.log`。摘要写进 `docs/ISSUE-FIXES-*.md`。
-- **无回归检查（必做）**：三组门禁通过后、进入第 5 步发布前，必须逐项对照 [`docs/REGRESSION-CHECKLIST.md`](../../docs/REGRESSION-CHECKLIST.md) 核验全部自动化项与沙箱/实机项，并把结果写入 `docs/ISSUE-FIXES-<VERSION>.md`。任何新修复不得破坏旧修复或弱化既有单测；在实机上新发现的 bug 必须在同一轮向 `docs/REGRESSION-CHECKLIST.md` 追加一行。
+- 证据在工作目录：`results.txt`、`audit.txt`、`old-*.log` / `new-*.log`、`*-shim.log`。二代门禁的证据同名（另有 `*-image.json`、`systemd-verify.txt`）。摘要写进 `docs/ISSUE-FIXES-*.md`。
+- **无回归检查（必做）**：三组一代门禁和二代门禁（`release-gate-gen2.sh`）通过后、进入第 5 步发布前，必须逐项对照 [`docs/REGRESSION-CHECKLIST.md`](../../docs/REGRESSION-CHECKLIST.md) 核验全部自动化项与沙箱/实机项，并把结果写入 `docs/ISSUE-FIXES-<VERSION>.md`。任何新修复不得破坏旧修复或弱化既有单测；在实机上新发现的 bug 必须在同一轮向 `docs/REGRESSION-CHECKLIST.md` 追加一行。
 
 ## 5. Tag 与 GitHub Release
 
@@ -224,6 +244,13 @@ cp -f <新输出目录>/SC5000-<VERSION>-EngineX-OS-Denon-SC5000-Prime-JP07-Upda
       <新输出目录>/PRIME4-<VERSION>-EngineX-OS-Denon-PRIME-4-JC11-Update.img \
       <新输出目录>/SHA256SUMS.txt \
       <firmware-lab>/release-<VERSION>/
+# The Gen-2 gate baselines (SCLIVE4, PRIME4PLUS, PRIME4G2, SYSTEMONE) are kept the same way, with their own checksum file.
+cp -f <新输出目录>/SCLIVE4-<VERSION>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img \
+      <新输出目录>/PRIME4PLUS-<VERSION>-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img \
+      <新输出目录>/PRIME4G2-<VERSION>-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img \
+      <新输出目录>/SYSTEMONE-<VERSION>-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img \
+      <firmware-lab>/release-<VERSION>/
+grep -E ' (SCLIVE4|PRIME4PLUS|PRIME4G2|SYSTEMONE)-' <新输出目录>/SHA256SUMS.txt > <firmware-lab>/release-<VERSION>/SHA256SUMS.gen2.txt
 for r in <firmware-lab>/release-* <firmware-lab>/databundle-*; do
   [ "$r" = "<firmware-lab>/release-<VERSION>" ] && continue
   rm -rf "$r"
