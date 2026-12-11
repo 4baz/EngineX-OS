@@ -9,6 +9,7 @@
  * tree): the classic output must be bit for bit that of the base commit. -DCFXN_PRINT=1 prints the measured numbers of every section. */
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
+#include <stddef.h>
 int hook_test_engine;
 static int cfx_audio;
 static size_t cfx_audio_copy_bytes;
