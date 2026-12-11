@@ -5,6 +5,7 @@ while it is idle and runs each request through the existing analyze-again flow (
 -> startRenderTracks). These tests run the generated QML functions from tools/ui-mod/build_packs.py in Node against the
 same Engine mocks as test_stems_reanalyze_qml.py, plus a mock XMLHttpRequest that records the answers the deck sends.
 """
+import re
 import shutil
 import subprocess
 import unittest
@@ -12,7 +13,7 @@ import unittest
 from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, timer_body  # noqa: E402  (also puts tools/ui-mod on sys.path)
 
 FUNCS = ["scReUri", "scReNorm", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
-         "scReWarning", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
+         "scReRenderFailed", "scReQueued", "scReRenderLate", "scReWarning", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
@@ -61,7 +62,9 @@ assert.deepEqual(log, [['remove', '42']]);
 assert.notEqual(scReFlow, null);
 scReRemoved([42]);
 assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
-assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: ''}]);
+assert.deepEqual(sent, []);                           // the render call returned: that is not "done" yet
+scReQueued('/data/AppDataUser/AIR Music Technology/Engine/Engine Library/42 u');   // Engine names the track
+assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: 'render_started'}]);
 assert.equal(scReFlow, null);
 assert.equal(prompts.length, 0);                      // a console request never pops a prompt on the deck
 """)
@@ -77,6 +80,94 @@ assert.equal(scReFlow, null);
 scReRemoved([42]);                                    // a late repeat changes nothing
 assert.deepEqual(log, [['remove', '42']]); assert.equal(sent.length, 1);
 """)
+
+    def test_S2_occupancy_lookup_that_throws_after_the_removal_reports_failed(self):
+        self.js(r"""
+scMgrStart(recalc());
+Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = () => { throw new Error('gone'); };
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42']]);
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'render_not_started'}]);
+assert.equal(scReFlow, null); assert.equal(scReRender, null);
+""")
+
+    def test_S2_a_render_engine_refuses_without_naming_a_track_is_not_reported_done(self):
+        self.js(r"""
+scMgrStart(recalc());
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+assert.deepEqual(sent, []);                           // no "done" while nothing confirms the render
+scReQueued('lib/43 u');                               // another track's job does not confirm it
+assert.deepEqual(sent, []);
+scReRenderLate();                                     // 10 s, Engine never named the track
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'render_not_started'}]);
+scReQueued('lib/42 u'); scReRenderLate();             // late repeats change nothing
+assert.equal(sent.length, 1);
+""")
+
+    def test_S2_a_render_call_that_throws_reports_failed_once(self):
+        self.js(r"""
+renderThrows = true;
+scMgrStart(recalc());
+scReRemoved([42]);
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'render_not_started'}]);
+assert.equal(renderTimerArmed, false);
+""")
+
+    def test_S3_delete_still_reports_plain_done(self):
+        self.js(r"""
+scMgrStart(del());
+scReRemoved([42]);
+assert.deepEqual(sent, [{id: 'r2', status: 'done', reason: ''}]);
+assert.equal(renderTimerArmed, false);
+""")
+
+    def test_S5_delete_warning_with_the_track_loaded_meanwhile_is_declined_and_skipped(self):
+        self.js(r"""
+scMgrStart(del());
+decks[2] = {loaded: true, loading: false, uri: rowUri, id: ''};  // loaded after the removal was asked
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', false]]);
+assert.deepEqual(sent, [{id: 'r2', status: 'skipped', reason: 'loaded'}]);
+assert.equal(scReFlow, null); assert.equal(timerArmed, false);
+// Recalculate with a deck in an unknown state: declined, failed.
+idle(); log.length = 0; sent.length = 0;
+scMgrStart(recalc());
+decks[1].loading = true;
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', false]]);
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'deck_unknown'}]);
+""")
+
+    def test_S10_identity_reads_only_the_fields_before_the_path(self):
+        self.js(r"""
+const lookup = Planck.librarianController.collectionController;
+lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&trackId=' + ids[0] + 'abc&uri=file:///a#x';
+scMgrStart(recalc());                                            // trackId=42abc is not the exact id 42
+assert.deepEqual(log, []); assert.equal(sent.pop().reason, 'identity');
+lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&uri=/media/a&trackId=' + ids[0] + '#x';
+scMgrStart(recalc());                                            // the id only appears inside the file's path
+assert.deepEqual(log, []); assert.equal(sent.pop().reason, 'identity');
+lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&trackId=' + ids[0] + '#x';
+scMgrStart(recalc());                                            // a complete field before a fragment is fine
+assert.deepEqual(log, [['remove', '42']]);
+""")
+
+    def test_polling_and_new_requests_wait_while_a_render_is_unconfirmed(self):
+        self.js(r"""
+scMgrStart(recalc()); scReRemoved([42]);
+pollReply = recalc(); scMgrPoll();
+assert.equal(gets.length, 0);                                    // no request is asked for while a render awaits Engine
+scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'u', trackId: 43});
+assert.deepEqual(sent, [{id: 'r9', status: 'failed', reason: 'busy'}]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+""")
+
+    def test_every_reason_the_deck_sends_is_a_known_code(self):
+        src = (bp.SERVICES_MAIN)
+        reasons = set(re.findall(r'scMgrReport\([^,()]+, "(?:done|failed|skipped)", "([a-z_]+)"\)', src))
+        reasons |= set(re.findall(r'"(?:done|failed|skipped)", "([a-z_]+)"', src))
+        self.assertTrue({"render_started", "render_not_started", "no_answer", "loaded", "deck_unknown"} <= reasons, reasons)
 
     def test_track_loaded_on_any_deck_is_skipped(self):
         self.js(r"""
