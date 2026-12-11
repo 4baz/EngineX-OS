@@ -44,7 +44,7 @@ static const struct cfx_ps_cfg {
     float cut_slew;   /* per control tick (16 samples) share of the way the anti-alias cut-off moves to its target */
     float xfade;      /* cross-fade length as a share of the grain (0.5 = full overlap, sin^2 windows); the head plays alone in between */
     float edge_ramp;  /* a head closer than this to the write point (samples) fades out instead of clamping hard */
-} cfx_ps_cfg = {0.024f, 0.008f, 0.010f, 4u, 0.0015f, 0.012f, 0.02f, 0.005f, 12.0f, 1200.0f, 0.44f, {0.5098f, 0.6013f, 0.8999f, 2.5629f}, 1.0e-7f, 0.06f, 0.5f, 64.0f};
+} cfx_ps_cfg = {0.022f, 0.010f, 0.010f, 4u, 0.0015f, 0.012f, 0.02f, 0.005f, 12.0f, 1200.0f, 0.44f, {0.5098f, 0.6013f, 0.8999f, 2.5629f}, 1.0e-7f, 0.06f, 0.5f, 64.0f};
 
 struct cfx_ps {
     uint32_t rate, nch;
@@ -62,10 +62,8 @@ struct cfx_ps {
 };
 #define CFX_PS_RESET_CLEAR_BYTES (sizeof(((struct cfx_ps *)0)->wet[0]) * 2u + sizeof(((struct cfx_ps *)0)->mon) + sizeof(((struct cfx_ps *)0)->dry[0]) * 2u)
 
-static inline float cfx_ps_clean(float x) {
-    if (!cfx_isfinite(x)) return 0.0f;
-    return cfx_flush(cfx_clampf(x, -1000.0f, 1000.0f));
-}
+/* Guard every source sample before it reaches dry, wet, monitor, or feedback state. */
+static inline float cfx_ps_clean(float x) { return cfx_flush(cfx_in_guard(x)); }
 /* Weight of a head by its distance to the write point: 1 beyond edge_ramp samples, falling to 0 at the 2-sample minimum. */
 static inline float cfx_ps_edge(double d) { return cfx_clampf((float)(d - 2.0) * (1.0f / cfx_ps_cfg.edge_ramp), 0.0f, 1.0f); }
 /* Weight of head A at grain position x (0 .. 1): rises over the first xfade of the grain, flat to the middle, falls over xfade after it; head B is
@@ -217,11 +215,11 @@ static inline void cfx_ps_reposition(struct cfx_ps *ps, double *dx, double dy, f
 
 /* One frame. st: shift in semitones (clamped to +-12); the caller smooths it and makes it exactly 0 when neutral.
  * inr / outr are ignored for a mono instance. */
-static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st, float *outl, float *outr) {
+/* Core assumes inputs have already passed cfx_ps_clean(). */
+static inline void cfx_ps_run_guarded(struct cfx_ps *ps, float inl, float inr, float st, float *outl, float *outr) {
     const uint32_t mask = CFX_PS_BUF - 1u, dmask = CFX_PS_DBUF - 1u;
     const unsigned nch = ps->nch;
-    inl = cfx_ps_clean(inl);
-    inr = nch > 1u ? cfx_ps_clean(inr) : 0.0f;
+    inr = nch > 1u ? inr : 0.0f;
     if (!cfx_isfinite(st)) st = 0.0f;
     const float stc = cfx_clampf(st, -cfx_ps_cfg.st_max, cfx_ps_cfg.st_max);
     const float r = cfx_semitones_to_ratio(stc);
@@ -288,6 +286,10 @@ static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st,
     /* below -200 dBFS the search sees silence: squares of smaller values would be denormal, which armhf computes slowly */
     ps->mon[w & mask] = cfx_absf(ps->lp2) < 1.0e-10f ? 0.0f : ps->lp2;
     ps->w = w + 1u;
+}
+
+static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st, float *outl, float *outr) {
+    cfx_ps_run_guarded(ps, cfx_ps_clean(inl), cfx_ps_clean(inr), st, outl, outr);
 }
 
 /* Helper for the callers that smooth a semitone value: below 0.005 st with a zero target the value is exactly 0. */

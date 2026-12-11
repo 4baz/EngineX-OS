@@ -34,7 +34,7 @@ static const struct cfx_at_cfg {
     float hold_s;          /* the last correction is held through an unvoiced gap this long */
     float max_corr;        /* largest correction, semitones */
     float tune_cents;      /* X2 span: +- half of this */
-} cfx_at_cfg = {127, 128, 0.7f, 0.02f, 0.4f, 7.06f, 0.08f, 2000.0f, 0.5412f, 1.3066f, 0.008f, 75.0f, 1100.0f, 0.12f, 0.004f, 5u, 0.35f, 1.2f, 0.8f, 0.2f, 0.12f, 1.5f, 100.0f};
+} cfx_at_cfg = {127, 128, 0.7f, 0.02f, 0.4f, 7.06f, 0.08f, 2000.0f, 0.5412f, 1.3066f, 0.008f, 110.0f, 1100.0f, 0.08f, 0.004f, 5u, 0.35f, 1.2f, 0.8f, 0.2f, 0.12f, 1.5f, 100.0f};
 
 /* Scales as bit masks over the 12 pitch classes above the key (bit 0 = the key). X0 picks one of the five, nearest wins, so the
  * default 0.5 is chromatic. */
@@ -112,7 +112,8 @@ static inline int cfx_at_yin(struct cfx_auto_tune *a, float *midi) {
             break;
         }
     }
-    if (tau == 0u) return 0;
+    /* A minimum at the edge has no right-hand support and is usually a subharmonic or a mixed partial. */
+    if (tau == 0u || tau + 4u >= tmax) return 0;
     float ta = (float)tau;
     float y0 = a->yin[tau - 1u], y1 = a->yin[tau], y2 = a->yin[tau + 1u];
     float den = y0 - 2.0f * y1 + y2;
@@ -129,9 +130,10 @@ static inline void cfx_at_frame(struct cfx_auto_tune *a) {
     int voiced = cfx_at_yin(a, &m);
     unsigned hold_frames = (unsigned)(c->hold_s / c->hop_s + 0.5f);
     if (voiced) {
-        a->unv_frames = 0;
-        if (a->stable > 0u && cfx_absf(m - a->m_prev) < c->stable_semi) ++a->stable;
+        const int stable_frame = a->stable > 0u && cfx_absf(m - a->m_prev) < c->stable_semi;
+        if (stable_frame) ++a->stable;
         else a->stable = 1u;
+        if (stable_frame && a->stable >= c->stable_frames) a->unv_frames = 0u;
         a->m_prev = m;
         if (a->stable >= c->stable_frames) {
             if (!a->have_note || cfx_absf(m - a->m_s) > c->onset_semi) {
@@ -191,7 +193,8 @@ static inline void cfx_at_setup(struct cfx_auto_tune *a) {
     a->tmax = (unsigned)((float)a->fs_d / c->f_low) + 1u;
     if (a->tmax > CFX_AT_MAXLAG - 1u) a->tmax = CFX_AT_MAXLAG - 1u;
     a->tmin = (unsigned)((float)a->fs_d / c->f_high);
-    a->win = a->tmax;
+    /* Two lag ranges are needed for reliable YIN minima on low notes and mixed material. */
+    a->win = 2u * a->tmax;
     a->hop = (unsigned)(c->hop_s * (float)a->fs_d + 0.5f);
     cfx_bq_set(&a->dlp[0], CFX_BQ_LP, c->dec_hz, c->dec_q1, 0.0f, rate);
     cfx_bq_set(&a->dlp[1], CFX_BQ_LP, c->dec_hz, c->dec_q2, 0.0f, rate);
@@ -230,16 +233,17 @@ static void cfx_auto_tune_process(struct cfx_processor *p, const float *const *i
         cfx_copy_through(p, in, out, frames);
         return;
     }
+    if (frames == 0u) return;
     if (cfx_base_take_fresh(p)) {
         cfx_sm_snap(&e->amount);
         cfx_sm_snap(&e->corr);
     }
     const unsigned nch = p->channels, need = e->win + e->tmax;
     for (unsigned i = 0; i < frames; ++i) {
-        float l = in[0][i], r = nch > 1u ? in[1][i] : 0.0f, ol, orr = 0.0f;
+        float l = cfx_ps_clean(in[0][i]), r = nch > 1u ? cfx_ps_clean(in[1][i]) : 0.0f, ol, orr = 0.0f;
         /* tracker feed: mono sum, low-passed, every dec-th sample into the ring */
-        float s = cfx_ps_clean(l);
-        if (nch > 1u) s = 0.5f * (s + cfx_ps_clean(r));
+        float s = l;
+        if (nch > 1u) s = 0.5f * (s + r);
         s = cfx_bq_run(&e->dlp[1], cfx_bq_run(&e->dlp[0], s));
         if (++e->dcount >= e->dec) {
             e->dcount = 0u;
@@ -255,7 +259,7 @@ static void cfx_auto_tune_process(struct cfx_processor *p, const float *const *i
         }
         float amount = cfx_sm_step(&e->amount);
         float corr = cfx_sm_step(&e->corr);
-        cfx_ps_run(&e->ps, l, r, amount * corr, &ol, &orr);
+        cfx_ps_run_guarded(&e->ps, l, r, amount * corr, &ol, &orr);
         out[0][i] = ol;
         if (nch > 1u) out[1][i] = orr;
     }
