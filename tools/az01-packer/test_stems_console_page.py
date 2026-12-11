@@ -56,7 +56,7 @@ class El{constructor(tag){this.tag=tag;this.children=[];this.style={};this.value
 const els={};const $=id=>els[id]||(els[id]=new El(id));
 const document={createElement:t=>new El(t)};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-let noticeText='';function notice(m){noticeText=m}
+let api;let noticeText='';function notice(m){noticeText=m}
 function all(el){return [el,...el.children.flatMap(all)]}
 """
 
@@ -80,7 +80,7 @@ def run_node(body, timeout=60):
 class PageLoop(unittest.TestCase):
     API = r"""
 let calls={files:0,requests:0};let reqs=[];
-const api=async(p)=>{await sleep(3);if(p==='stems/files'){calls.files++;return{files:[],drives:[],engines:[]}}calls.requests++;return{requests:reqs}};
+api=async(p)=>{await sleep(3);if(p==='stems/files'){calls.files++;return{files:[],drives:[],engines:[]}}calls.requests++;return{requests:reqs}};
 """
 
     def test_finished_request_does_not_loop(self):
@@ -143,7 +143,7 @@ console.log(JSON.stringify(out));""")
     def _desktop_body():
         return """
 let msgs=[];globalThis.confirm=m=>{msgs.push(m);return true};
-const api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[1],rejected:[]};return{requests:[]}};
+api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[1],rejected:[]};return{requests:[]}};
 const W=t('stemsMgrDesktopWarn');
 const desk={libraryUuid:'u',trackId:1,renderable:true,engine:'desktop'},deck={libraryUuid:'u',trackId:2,renderable:true,engine:'deck'};
 const out={};
@@ -154,7 +154,7 @@ console.log(JSON.stringify(out));process.exit(0)"""
     def test_post_is_chunked_at_200(self):
         r = run_node("""
 const sizes=[];globalThis.confirm=()=>true;
-const api=async(p,o)=>{if(o&&o.method==='POST'){const n=JSON.parse(o.body).items.length;sizes.push(n);return{queued:Array(n-1).fill(1),rejected:[1]}}return{requests:[]}};
+api=async(p,o)=>{if(o&&o.method==='POST'){const n=JSON.parse(o.body).items.length;sizes.push(n);return{queued:Array(n-1).fill(1),rejected:[1]}}return{requests:[]}};
 const rows=Array.from({length:450},(_,i)=>({libraryUuid:'u',trackId:i+1,renderable:true,engine:'deck'}));
 await stemsRequest('delete',rows);
 console.log(JSON.stringify({sizes,notice:noticeText}));process.exit(0)""")
