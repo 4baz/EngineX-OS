@@ -215,11 +215,11 @@ static inline void cfx_ps_reposition(struct cfx_ps *ps, double *dx, double dy, f
 
 /* One frame. st: shift in semitones (clamped to +-12); the caller smooths it and makes it exactly 0 when neutral.
  * inr / outr are ignored for a mono instance. */
-static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st, float *outl, float *outr) {
+/* Core assumes inputs have already passed cfx_ps_clean(). */
+static inline void cfx_ps_run_guarded(struct cfx_ps *ps, float inl, float inr, float st, float *outl, float *outr) {
     const uint32_t mask = CFX_PS_BUF - 1u, dmask = CFX_PS_DBUF - 1u;
     const unsigned nch = ps->nch;
-    inl = cfx_ps_clean(inl);
-    inr = nch > 1u ? cfx_ps_clean(inr) : 0.0f;
+    inr = nch > 1u ? inr : 0.0f;
     if (!cfx_isfinite(st)) st = 0.0f;
     const float stc = cfx_clampf(st, -cfx_ps_cfg.st_max, cfx_ps_cfg.st_max);
     const float r = cfx_semitones_to_ratio(stc);
@@ -286,6 +286,10 @@ static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st,
     /* below -200 dBFS the search sees silence: squares of smaller values would be denormal, which armhf computes slowly */
     ps->mon[w & mask] = cfx_absf(ps->lp2) < 1.0e-10f ? 0.0f : ps->lp2;
     ps->w = w + 1u;
+}
+
+static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st, float *outl, float *outr) {
+    cfx_ps_run_guarded(ps, cfx_ps_clean(inl), cfx_ps_clean(inr), st, outl, outr);
 }
 
 /* Helper for the callers that smooth a semitone value: below 0.005 st with a zero target the value is exactly 0. */

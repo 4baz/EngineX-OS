@@ -240,10 +240,10 @@ static void cfx_auto_tune_process(struct cfx_processor *p, const float *const *i
     }
     const unsigned nch = p->channels, need = e->win + e->tmax;
     for (unsigned i = 0; i < frames; ++i) {
-        float l = in[0][i], r = nch > 1u ? in[1][i] : 0.0f, ol, orr = 0.0f;
+        float l = cfx_ps_clean(in[0][i]), r = nch > 1u ? cfx_ps_clean(in[1][i]) : 0.0f, ol, orr = 0.0f;
         /* tracker feed: mono sum, low-passed, every dec-th sample into the ring */
-        float s = cfx_ps_clean(l);
-        if (nch > 1u) s = 0.5f * (s + cfx_ps_clean(r));
+        float s = l;
+        if (nch > 1u) s = 0.5f * (s + r);
         s = cfx_bq_run(&e->dlp[1], cfx_bq_run(&e->dlp[0], s));
         if (++e->dcount >= e->dec) {
             e->dcount = 0u;
@@ -259,7 +259,7 @@ static void cfx_auto_tune_process(struct cfx_processor *p, const float *const *i
         }
         float amount = cfx_sm_step(&e->amount);
         float corr = cfx_sm_step(&e->corr);
-        cfx_ps_run(&e->ps, l, r, amount * corr, &ol, &orr);
+        cfx_ps_run_guarded(&e->ps, l, r, amount * corr, &ol, &orr);
         out[0][i] = ol;
         if (nch > 1u) out[1][i] = orr;
     }
