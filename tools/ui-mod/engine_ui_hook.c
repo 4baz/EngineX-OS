@@ -6675,6 +6675,7 @@ static int oa_bgx_stream_record(const char *record, uint32_t len, struct oa_perf
         free(copy);
         return 0;
     }
+    p->buf = copy;
     oa_bgx_stream_final = 1;
     return 1;
 }
@@ -7220,7 +7221,7 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
 static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long until_ms) {
     uint64_t bins = 0;
     if (!oa_bgx_overview_bins(p->part[2], p->len[2], &bins)) { // not in the stored format: one whole block
-        if (p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
+        if (!oa_bgx_stream_seen && p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
         oa_emit_bytes(o, OA_OVERVIEW, p->part[2], p->len[2]);
         oa_emit_bytes(o, OA_OVERVIEW_RGB, p->part[2], p->len[2]);
         double progress = 1.0;
@@ -7292,10 +7293,9 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
         return 0;
     }
     if (!oa_bgx_stream_started) oa_emit(o, OA_STARTED, NULL);
-    // Progressive records carry only the overview. The final EXPF body still owns the
-    // authoritative beat grid, which Engine must receive before completion.
-    if (oa_bgx_stream_seen && p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
-    oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    // Progressive records carry only the overview. Keep the authoritative final
+    // grid and track data until the loader settle point, as stock does.
+    if (!oa_bgx_stream_seen) oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
     // The strip grows from now on; the run ends no earlier than the loader does, nor than the margin after the reply.
     if ((oa_bgx_stream_bins != OA_BGX_BINS && !oa_bgx_emit_overview(o, &p, finish)) || !oa_wait_until(o, finish)) {
         oa_emit(o, OA_STOPPED, NULL);
@@ -7306,6 +7306,7 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
         return 1;
     }
     double bpm = (float)p.bpm;
+    if (oa_bgx_stream_seen && p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
     oa_emit(o, OA_DONE, &bpm);
     oa_emit(o, OA_FINISHED, NULL);
