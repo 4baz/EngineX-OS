@@ -3,6 +3,7 @@ package analyzer
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -44,6 +45,45 @@ func TestStalledHelperIsInterruptedByTicker(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("stalled helper was not interrupted")
+	}
+}
+
+type pausingTicker struct{}
+
+func (pausingTicker) Tick() error {
+	time.Sleep(20 * time.Millisecond)
+	return nil
+}
+
+func TestHelperReadHonorsTickerBackpressure(t *testing.T) {
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "avdec-progress.sh")
+	script := "#!/bin/sh\nprintf 'EXAD\\104\\254\\0\\0\\1\\0\\0\\0\\20\\0\\0\\0aac\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0'\ndd if=/dev/zero bs=1024 count=1024 2>/dev/null\n"
+	if err := os.WriteFile(helper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENGINEX_AVDEC", helper)
+	stream, err := OpenAVDecFramed(filepath.Join(dir, "audio.m4a"), 0, pausingTicker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	buf := make([]float32, 16384)
+	start := time.Now()
+	for {
+		n, rerr := stream.ReadMono(buf)
+		if n == 0 && rerr != nil {
+			break
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			t.Fatal(rerr)
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 300*time.Millisecond {
+		t.Fatalf("ticker did not back-pressure helper reads: elapsed=%v", elapsed)
 	}
 }
 

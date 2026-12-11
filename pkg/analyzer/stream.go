@@ -36,8 +36,8 @@ type MonoStream interface {
 
 // OpenStream opens any audio file for O(1)-memory streaming mono float32 decoding at its
 // native sample rate. Plain uncompressed RIFF/WAVE uses the zero-fork NEON WAV fast path;
-// all other formats use enginex-avdec (stock libav 58/56/3) when installed, falling back
-// to native pure-Go streaming decoders (FLAC/OGG/MP3) and then ffmpeg CLI.
+// all other formats use enginex-avdec (stock libav 58/56/3) when installed, including MP3,
+// falling back to native pure-Go streaming decoders (FLAC/OGG/MP3) and then ffmpeg CLI.
 func OpenStream(path string, ticker Ticker) (MonoStream, error) {
 	ti, _ := ProbeTimeline(path)
 	if ti.Format == "wav" {

@@ -12,9 +12,10 @@ import (
 )
 
 // DecodeLocalFile decodes any audio file of AudioExtensions to mono PCM, the way a library
-// Analyze (a folder, a playlist, the single-track service) needs it. WAV, FLAC, MP3, Ogg Vorbis and
-// uncompressed AIFF/AIFC are decoded in Go; AAC/M4A/MP4, ALAC, raw AAC, Opus and compressed AIFC go
-// to the enginex-avdec helper (ffmpeg where that is installed instead). A file is sniffed by its
+// Analyze (a folder, a playlist, the single-track service) needs it. WAV, FLAC, Ogg Vorbis and
+// uncompressed AIFF/AIFC are decoded in Go; MP3 uses the stock helper when installed, while
+// AAC/M4A/MP4, ALAC, raw AAC, Opus and compressed AIFC go to the enginex-avdec helper (ffmpeg
+// where that is installed instead). A file is sniffed by its
 // content first, so a misnamed file still decodes, and a damaged native file is an error, never a
 // silent hand-over to the helper. A format nothing here can read fails with ErrUnsupportedAudio and
 // a message that names the reason.

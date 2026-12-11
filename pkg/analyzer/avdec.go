@@ -336,7 +336,7 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 		return nil, fmt.Errorf("analyzer: avdec start: %w", err)
 	}
 	a := &AVDecStream{
-		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, nil),
+		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, ticker),
 		cmd:          cmd,
 		stdout:       stdout,
 		stderr:       stderrBuf,
@@ -461,7 +461,7 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 		return nil, fmt.Errorf("analyzer: ffmpeg start: %w", err)
 	}
 	a := &AVDecStream{
-		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, nil),
+		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, ticker),
 		cmd:          cmd,
 		stdout:       stdout,
 		stderr:       stderrBuf,
