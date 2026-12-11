@@ -1899,7 +1899,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     unsigned fade_ms = CFXN_FADE_MS;
     if (live_rate != rate) {
         target = 0.0f; /* the render rate changed: wet out in about 10 ms, stock meanwhile, a bank at the new rate fades in */
-        fade_ms = CFXN_RATE_FADE_MS;
+        fade_ms = (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE) ? CFXN_FADE_MS : CFXN_RATE_FADE_MS;
     } else if (effect < 0) {
         target = 0.0f;
     } else if (effect != live_effect) {
