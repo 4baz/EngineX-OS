@@ -567,3 +567,38 @@ func TestOggDecodeAnalyzeAndLibraryImport(t *testing.T) {
 		t.Fatalf("integrity: %q %v", integrity, err)
 	}
 }
+
+// Engine keeps trackData's band peaks as 32-bit floats and rounds what it is handed to one, so a result the deck takes
+// over is stored as the rounded bytes. The service sends the rounded value itself, which keeps the stored trackData
+// equal to the delivered one byte for byte (the first-load proof's trackData check).
+func TestPerformanceBlobsRawBandPeaksAreFloat32Exact(t *testing.T) {
+	// Peaks a model computes in float64 are not float32 values: these three are not representable.
+	res := &Result{SampleRate: 44100, TotalSamples: 7938000, BandPeaks: [3]float64{0.42614254, 0.25991391, 0.3190011}}
+	for _, pk := range res.BandPeaks {
+		if pk == float64(float32(pk)) {
+			t.Fatalf("test input %v is already a float32 value", pk)
+		}
+	}
+	track, _, _ := PerformanceBlobsRaw(res)
+	if len(track) != 68 {
+		t.Fatalf("trackData is %d bytes, want 68", len(track))
+	}
+	for b := 0; b < 3; b++ {
+		got := math.Float64frombits(binary.BigEndian.Uint64(track[20+8*b:]))
+		want := float64(float32(res.BandPeaks[b]))
+		if got != want {
+			t.Errorf("band %d peak %v, want the float32 value %v", b, got, want)
+		}
+		if got != float64(float32(got)) {
+			t.Errorf("band %d peak %v is not representable as a float32", b, got)
+		}
+	}
+	// The compressed blobs the library import writes carry the same bytes.
+	compressed, _, _, err := PerformanceBlobs(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(uncompress(t, compressed), track) {
+		t.Error("PerformanceBlobs and PerformanceBlobsRaw disagree on trackData")
+	}
+}
