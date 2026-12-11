@@ -10,6 +10,11 @@
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
+static int cfx_audio;
+static size_t cfx_audio_copy_bytes;
+static size_t cfx_audio_copy_max;
+static size_t cfx_audio_copy_worst;
+static int cfx_audio_copy_over;
 #include "engine_ui_hook.c"
 #include <assert.h>
 #include <math.h>
@@ -63,6 +68,22 @@ static float stock_g(int k) { return stock_g_slot(slot_of(ctl[k].node)); } /* by
 static float *sg_of(int k) { int i = slot_of(ctl[k].node); static float one = 1.0f; return i < 0 ? &one : &sg[i]; }
 static void knob(int k, float v) { hook_cfx_value(&ctl[k], v); assert(stored_knob == v); }
 
+void *__real_memset(void *, int, size_t);
+void *__real_memcpy(void *, const void *, size_t);
+void *__real_memmove(void *, const void *, size_t);
+void *__wrap_memset(void *p, int c, size_t n) {
+    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) cfx_audio_copy_over = 1; }
+    return __real_memset(p, c, n);
+}
+void *__wrap_memcpy(void *d, const void *s, size_t n) {
+    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) cfx_audio_copy_over = 1; }
+    return __real_memcpy(d, s, n);
+}
+void *__wrap_memmove(void *d, const void *s, size_t n) {
+    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) cfx_audio_copy_over = 1; }
+    return __real_memmove(d, s, n);
+}
+
 /* ---- signal ---- */
 static unsigned lcg = 1;
 static float noise(void) { lcg = lcg * 1664525u + 1013904223u; return (float)((int)(lcg >> 8) % 65536 - 32768) / 32768.0f; }
@@ -99,17 +120,25 @@ static void fill7(float *a, float *b, int n) { for (int i = 0; i < n; ++i) a[i] 
 static void cycle_in(int k, int frames, int inplace) {
     float *in[2] = {in_l, in_r}, *mid[2] = {mid_l, mid_r}, *out[2] = {out_l, out_r};
     if (inplace) {
+        cfx_audio = 1; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
         hook_cfx_process(ctl[k].node, 2, in, 2, in, frames, NULL, NULL);
         if (ctl[k].spare) hook_cfx_process(ctl[k].spare, 2, in, 2, in, frames, NULL, NULL);
+        cfx_audio = 0;
+        if (cfx_audio_copy_bytes > cfx_audio_copy_worst) cfx_audio_copy_worst = cfx_audio_copy_bytes;
+        assert(!cfx_audio_copy_over && cfx_audio_copy_bytes <= 65536u);
         memcpy(out_l, in_l, (size_t)frames * 4); memcpy(out_r, in_r, (size_t)frames * 4);
         return;
     }
     fill7(mid_l, mid_r, frames);
+    cfx_audio = 1; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
     hook_cfx_process(ctl[k].node, 2, in, 2, mid, frames, NULL, NULL);
     if (ctl[k].spare) {
         fill7(out_l, out_r, frames);
         hook_cfx_process(ctl[k].spare, 2, mid, 2, out, frames, NULL, NULL);
     } else { memcpy(out_l, mid_l, (size_t)frames * 4); memcpy(out_r, mid_r, (size_t)frames * 4); }
+    cfx_audio = 0;
+    if (cfx_audio_copy_bytes > cfx_audio_copy_worst) cfx_audio_copy_worst = cfx_audio_copy_bytes;
+    assert(!cfx_audio_copy_over && cfx_audio_copy_bytes <= 65536u);
 }
 static int auto_poll = 1;
 static unsigned poll_cnt;
@@ -231,7 +260,7 @@ static uint32_t classic_run(int style, float knob_pos, unsigned rate) {
 }
 /* Pinned from the base commit (armhf, -O2); aarch64 fuses multiply-adds, so there the comparison is against a run of the base
  * (see the header). Index: [style 1,2,3,4,5,7][knob 0.8, 0.2][rate 0, 44100]. */
-static const uint32_t classic_hash[6][2][2] = {
+static const uint32_t classic_hash[6][2][2] __attribute__((unused)) = {
     {{0x084a36a2, 0x14f330eb}, {0x48e68946, 0x873f1152}},
     {{0xa1e5f901, 0xddf52d71}, {0x3258ea01, 0xe4b96be9}},
     {{0x22c31b00, 0x9068e5f0}, {0x6927b645, 0xc06332a9}},
@@ -856,6 +885,6 @@ int main(void) {
     test_settings();
 #endif
     unlink(ready_file);
-    puts("test_color_fx_new PASS");
+    printf("test_color_fx_new PASS (worst callback copy %zu bytes, largest operation %zu bytes)\n", cfx_audio_copy_worst, cfx_audio_copy_max);
     return 0;
 }
