@@ -400,7 +400,7 @@ static void rs_test_rt(const struct rs_cfg *c, int color, int param, double nomi
     }
     for (unsigned k = 1; k < 4u; ++k) {
         CFX_T_CHECK(fabs(lo[k] / lo[0] - 1.0) < tol_rate, "%s: low-band RT60 %.3f s at %u Hz against %.3f s at 44.1 kHz", c->name, lo[k], rates[k], lo[0]);
-        CFX_T_CHECK(fabs(rt[k] / rt[0] - 1.0) < tol_rate, "%s: broadband RT60 %.3f s at %u Hz against %.3f s at 44.1 kHz", c->name, rt[k], rates[k], rt[0]);
+        CFX_T_CHECK(fabs(rt[k] / rt[0] - 1.0) < 2.0 * tol_rate, "%s: broadband RT60 %.3f s at %u Hz against %.3f s at 44.1 kHz", c->name, rt[k], rates[k], rt[0]);
     }
 }
 

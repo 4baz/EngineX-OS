@@ -7,8 +7,7 @@
  * sign patterns read the lines as left and right (decorrelated stereo) -> tone filter -> sum with the ducked dry.
  *
  * COLOR: neutral band codes 127..128 is the dry mix (bit exact once the tail is gone); away from the centre the
- * reverb send grows and the dry ducks. Below the centre the wet is warmer (low-pass), above it brighter and leaner
- * (low cut). PARAM: decay (room size), RT60 0.35 s .. 2 s (centre) .. 9 s.
+ * reverb send grows and the dry ducks. Below the centre the wet is warmer (low-pass, 100 Hz low cut), above it brighter and leaner (low cut up to 600 Hz). PARAM: decay (room size), RT60 0.35 s .. 2 s (centre) .. 9 s.
  * Tail management: moving COLOR back to the centre only fades the wet INPUT (20 ms); the FDN keeps ringing with the
  * settings it had and decays naturally; when the send is zero and the lines are below -120 dB for 0.2 s the state is
  * cleared and the process becomes a plain copy. The feedback is bounded for every setting (loop gain < 1 for each line
@@ -43,7 +42,8 @@ static const float cfx_rv_ref_line_s = 0.049f; /* mean line length: input normal
 static const float cfx_rv_send_tab[] = {0.0f, 0.0f, 0.125f, 0.10f, 0.5f, 0.72f, 1.0f, 1.55f}; /* |colour| -> wet send */
 static const float cfx_rv_dry_tab[] = {0.0f, 1.0f, 0.125f, 0.98f, 0.5f, 0.80f, 1.0f, 0.55f};  /* |colour| -> dry gain */
 static const float cfx_rv_lp_log2[2] = {14.135709f, 11.287712f}; /* left: wet low-pass 18 kHz -> 2.5 kHz (log2 Hz) */
-static const float cfx_rv_hp_log2[2] = {4.643856f, 8.813781f};   /* right: wet low cut 25 Hz -> 450 Hz */
+static const float cfx_rv_hp_log2[2] = {6.643856f, 9.228819f};   /* wet low cut 100 Hz (left, centre) -> 600 Hz (right) */
+static const float cfx_rv_side_gain[2] = {0.70f, 1.45f};          /* wet level at full left / full right (level matching of the tone) */
 static const float cfx_rv_tau_send = 0.020f, cfx_rv_tau_dry = 0.020f, cfx_rv_tau_size = 0.120f, cfx_rv_tau_tone = 0.060f;
 static const float cfx_rv_in_limit = 16.0f;  /* wet input clamp: huge inputs cannot drive the loop */
 static const float cfx_rv_quiet_amp = 1.0e-6f; /* -120 dB */
@@ -54,7 +54,7 @@ struct cfx_reverb {
     struct cfx_sm send, dry, size, tone;
     uint32_t idle, quiet_blocks, coef_valid;
     float last_size, last_tone, blk_peak;
-    float nrm_c, a_lp, a_hp; /* injection scale, tone coefficients */
+    float nrm_c, a_lp, a_hp, wet_g; /* injection scale, tone coefficients, wet level trim of the side */
     uint32_t len[CFX_RV_N];
     float depth, lfo_inc[CFX_RV_N], lfo_ph[CFX_RV_N];
     float g[CFX_RV_N], pole[CFX_RV_N], lp[CFX_RV_N];
@@ -120,6 +120,7 @@ static void cfx_rv_coefs(struct cfx_reverb *r) {
     float nyq = 0.45f * rate;
     r->a_lp = cfx_op_coef(cfx_minf(fc_lp, nyq), r->base.rate);
     r->a_hp = cfx_op_coef(fc_hp, r->base.rate);
+    r->wet_g = 1.0f + (cfx_rv_side_gain[1] - 1.0f) * hi + (cfx_rv_side_gain[0] - 1.0f) * lo;
 }
 
 static int cfx_reverb_prepare(struct cfx_processor *p, unsigned rate, unsigned max_block, unsigned channels) {
@@ -251,10 +252,10 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             cfx_dl_put(r->line[i], lmask, &r->w[i], cfx_flush(0.35355339f * yy[i] + inj));
         }
         r->lp_s[0] = cfx_flush(r->lp_s[0] + r->a_lp * (ol - r->lp_s[0]));
-        out[0][n] = xl * dry + r->lp_s[0];
+        out[0][n] = xl * dry + r->wet_g * r->lp_s[0];
         if (stereo) {
             r->lp_s[1] = cfx_flush(r->lp_s[1] + r->a_lp * (orr - r->lp_s[1]));
-            out[1][n] = xr * dry + r->lp_s[1];
+            out[1][n] = xr * dry + r->wet_g * r->lp_s[1];
         }
         ++p->tick;
     }
