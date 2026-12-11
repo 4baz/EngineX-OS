@@ -1911,6 +1911,8 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
             if (j >= 0 && cfxn_take(n, j)) { n->xf = n->live; n->live = j + 1; n->xt = 0.0f; }
         }
     }
+    if (amount == 0.0f && (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE))
+        target = 0.0f; /* these latency-only processors have no audible tail after the wet fade */
     if (n->post && !post_ok) target = 0.0f; /* the spare node is gone: out from the post-fader side, back in on the main node */
     if (n->idle >= rate / 1000u * CFXN_IDLE_MS) target = 0.0f; /* the tail is over: hand the channel back to stock */
     const int xfading = n->xf != 0;
