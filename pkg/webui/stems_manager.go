@@ -354,12 +354,14 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 	queued := []stemsRequest{}
 	rejected := []map[string]any{}
 	for _, it := range body.Items {
+		// A rejected item carries a stable reason code, never English prose: the page turns it into text in the
+		// Console's language (`stemsMgrWhy_<code>` in pkg/webui/index.html). Codes: not_identified, already_queued.
 		reject := func(reason string) {
 			rejected = append(rejected, map[string]any{"libraryUuid": it.LibraryUUID, "trackId": it.TrackID, "reason": reason})
 		}
 		f, ok := known[stemsKey(it.LibraryUUID, it.TrackID)]
 		if !ok {
-			reject("track not identified")
+			reject("not_identified")
 			continue
 		}
 		dup := false
@@ -369,7 +371,7 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if dup {
-			reject("already queued")
+			reject("already_queued")
 			continue
 		}
 		st.seq++
