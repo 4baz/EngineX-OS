@@ -423,6 +423,15 @@ static void test_every_style(void) {
                     if (d > md) md = d;
                 }
                 fprintf(stderr, "FAIL %s: not handed back after 37 s idle=%u live=%d effect=%d g=%.3f hist_valid=%u latency=%u maxd=%.6g\n", STY[i].name, cfxn[0].idle, cfxn[0].live, cfxn[0].live ? cfxn[0].bank[cfxn[0].live - 1].effect : -1, cfxn[0].g, cfxn[0].hist_valid, lat, md);
+                for (int off = -8; off <= 8; ++off) {
+                    float od = 0.0f;
+                    for (int j = 0; j < N; ++j) {
+                        unsigned pos = (cfxn[0].hist_pos - N + (unsigned)j - lat + off) & (CFXN_HIST_LEN - 1u);
+                        float d = fabsf(cfxn[0].y[0][j] - cfxn[0].hist[0][pos]);
+                        if (d > od) od = d;
+                    }
+                    fprintf(stderr, "  off %+d maxd %.6g\n", off, od);
+                }
                 abort();
             }
             PR("  %-10s side %d: engage after %d blocks, hand-back %.2f s after the knob returned (%.5f steady step)\n", STY[i].name, side, took, back * N / 48000.0, steady.maxstep);
