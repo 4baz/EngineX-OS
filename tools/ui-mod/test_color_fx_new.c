@@ -443,6 +443,10 @@ static void test_every_style(void) {
                     if (od < bestd) { bestd = od; bestoff = off; }
                 }
                 fprintf(stderr, "  broad best off %+d maxd %.6g\n", bestoff, bestd);
+                if (cfxn[0].live && cfxn[0].bank[cfxn[0].live - 1].effect == CFX_PITCH) {
+                    struct cfx_pitch *pp = &cfxn_mem[0][cfxn[0].live - 1].pitch;
+                    fprintf(stderr, "  pitch ps engaged=%d release=%d fade=%.6g st=%.6g target=%.6g\n", pp->ps.engaged, pp->ps.release_realign, pp->ps.fade.y, pp->st.y, pp->st.t);
+                }
                 abort();
             }
             PR("  %-10s side %d: engage after %d blocks, hand-back %.2f s after the knob returned (%.5f steady step)\n", STY[i].name, side, took, back * N / 48000.0, steady.maxstep);
