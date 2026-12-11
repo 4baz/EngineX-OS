@@ -173,7 +173,7 @@ class PageKeys(unittest.TestCase):
         return t
 
     def check_key(self, t, key):
-        self.assertIn(key, t, f"index.html has no {key}")
+        self.assertTrue(key in t, f"index.html has no {key}")
         v = t[key]
         self.assertEqual(len(v), 4, key)
         for i, x in enumerate(v):
@@ -199,6 +199,8 @@ class PageKeys(unittest.TestCase):
                 r'reject\("([^"]*)"\)']
         for p in pats:
             for m in re.finditer(p, src):
+                if m.group(1) in ("failed", "done", "skipped", "pending", "running"):
+                    continue  # a status literal, not a reason
                 (codes if re.fullmatch(r"[a-z][a-z_]*", m.group(1)) else english).add(m.group(1))
         return codes, english
 
