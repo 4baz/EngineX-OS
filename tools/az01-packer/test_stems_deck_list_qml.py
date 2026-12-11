@@ -317,11 +317,15 @@ function run(opts = {}) {
   const row = {index: 7, modelData: Object.assign({trackId: 42, stems: opts.stems === undefined ? 3 : opts.stems}, opts.uri ? {uri: opts.uri} : {}),
                isStreamingTrack: !!opts.streaming, streamingProviderName: opts.provider || ''};
   const trackList = {isStemsList: opts.stemsList !== false};
-  const root = {scT: s => s, scReRoute: (r, base, render) => { calls.push(['route', r === row, base, render]); return true; }};
-  const Planck = {librarianController: {devicesController: {isCurrentDeviceNetworkDrive: !!opts.link}}};
+  const root = {scT: s => s,
+                scReRoute: (r, base, render) => { calls.push(['route', r === row, base, render]); return opts.reroute === undefined ? true : opts.reroute; },
+                scStemStream: id => { calls.push(['stream', id]); return opts.stream === undefined ? true : opts.stream; }};
+  const Planck = {librarianController: {devicesController: {isCurrentDeviceNetworkDrive: !!opts.link},
+                                        stemsQueueManager: {startRenderTracks: id => calls.push(['render', id])},
+                                        collectionController: {getTrackUrisFromUniversalIds: () => ''}}};
   const Style = {systemBlue01Color: 'blue', systemRed01Color: 'red'};
   const scDeck = 0;
-  const scStemBusy = false;
+  let scStemBusy = false;
   const scStem = !!opts.scStem;
   function scLabel(s) { return s; }
   const actions = (opts.labels || STOCK).map((label, i) => ({display: {label, commitMessage: label, color: 'stock' + i}, trigger: index => calls.push(['stock', i, index])}));
@@ -341,7 +345,7 @@ function run(opts = {}) {
     def script(self, side, body):
         qml = self.qml[side]
         # The edit that replaces the stock trigger line is the whole commit body this lane and the stock-Stems patch share.
-        commit = qml[qml.index("        if (scStemsRow && actionIndex"):].split("    textSwipeInvalid:", 1)[0]
+        commit = qml[qml.index(f"        if (actionIndex >= {side}Actions.length || /stem/i.test("):].split("    textSwipeInvalid:", 1)[0]
         names = ("scStemsRow", "actionLabels", "actionCommitMessages", "actionColors")
         exprs = "{" + ", ".join(f"{n}: {self.expr(side, n)!r}" for n in names) + "}"
         h = self.HARNESS.replace("EXPRESSIONS", exprs).replace("SIDEActions", f"{side}Actions").replace("COMMIT", commit)
@@ -395,6 +399,31 @@ for (const opts of [
   assert.equal(r.colors.length, (opts.labels || STOCK).length, JSON.stringify(opts));
 }
 assert.deepEqual(run({stemsList: false, scStem: true}).labels, [...STOCK, 'Stems']);   // the old action is still the old one
+""")
+            self.assertEqual(res.returncode, 0, f"{side}: {res.stderr[-3000:]}")
+
+    def test_the_extra_action_never_renders_and_never_takes_the_stock_stream_path(self):
+        for side in ("left", "right"):
+            res = self.script(side, r"""
+for (const reroute of [true, false, undefined]) {
+  const c = run({commit: 2, reroute});
+  assert.equal(c.calls.filter(x => x[0] === 'render' || x[0] === 'stream').length, 0, 'reroute=' + reroute);   // no render, no stock stream
+  assert.equal(c.calls.filter(x => x[0] === 'route').length, 1);                                                // exactly one question
+  assert.equal(c.textCommitValid, c.labels[2]);                                                                // the swipe still shows its own label
+}
+""")
+            self.assertEqual(res.returncode, 0, f"{side}: {res.stderr[-3000:]}")
+
+    def test_the_stock_stems_action_keeps_the_stream_render_path(self):
+        # The shared branch must still do what it did for the stock Stems action: stream first, ask about a stemmed local
+        # track, and render a local track that has no Stems.
+        for side in ("left", "right"):
+            res = self.script(side, r"""
+const base = {scStem: true, stemsList: false, commit: 2};
+assert.deepEqual(run({...base}).calls, [['stream', 42]]);                                          // streamed and started: done
+assert.deepEqual(run({...base, stream: false}).calls, [['stream', 42], ['route', true, false, undefined]]);   // stemmed local track: asks
+assert.deepEqual(run({...base, stream: false, reroute: false}).calls,
+                 [['stream', 42], ['route', true, false, undefined], ['render', '42']]);           // not stemmed: Engine renders it
 """)
             self.assertEqual(res.returncode, 0, f"{side}: {res.stderr[-3000:]}")
 
@@ -452,7 +481,7 @@ class StemsProcessingRowInLibraryTest(unittest.TestCase):
             self.assertEqual(len(rows[v]), 3)
             self.assertTrue(all(c.strip() for c in rows[v]), v)
 
-    def test_the_row_sits_under_show_stems_list_in_the_library_tab(self):
+    def test_the_row_sits_next_to_show_stems_list_and_the_lan_line_still_follows_the_list(self):
         old = bp.ROOT
         bp.ROOT = "Skins/Embedded/"
         try:
@@ -463,8 +492,10 @@ class StemsProcessingRowInLibraryTest(unittest.TestCase):
         text = "".join(new for _, new in lib)
         self.assertIn('import "Entries/Base" as EntryBase', text)
         stems = text.index("StemsList {},")
-        self.assertLess(stems, text.index('text: "Stems Processing"'))
-        self.assertLess(text.index('text: "Stems Processing"'), text.index("scLanStemsLine"))  # above the LAN renderer line
+        self.assertLess(text.index('text: "Stems Processing"'), stems)           # in front of "Show Stems List"
+        self.assertLess(stems, text.index("scLanStemsLine"))
+        # The LAN renderer line is still the item right after the list (the AZ04 gate test finds it that way).
+        self.assertRegex(text, r"StemsList \{\},\s*Text \{\s*visible:")
         self.assertEqual(text.count('text: "Stems Processing"'), 1)
         # The Services row is still there, unchanged.
         self.assertIn('text: "Stems Processing"', bp.QUALITY_ENTRY)
