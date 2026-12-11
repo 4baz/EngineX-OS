@@ -10234,6 +10234,69 @@ LAYOUT_VIEW_BUTTONS_HEAD = """    }
 
 """
 
+# #453 (UI Scale, long translations): a slider row whose label has no room beside the slider. Stock's slider is 250 px (SliderWidths.Default)
+# and its label runs under it when long ("Tiempo de crossfade del Playlist Deck", "Realimentacion de Fader Echo" at UI Scale 110 % on the 800 px
+# SYSTEM ONE). Stock's own answer for a long label is the smaller slider (SliderWidths.Smaller, 186 px: CrossfaderCurve); where not even that
+# leaves room the row stacks like every other row (ListEntry): the label keeps the upper line and the slider and its value take the lower one.
+# The label is never shortened. A row whose label fits beside the 250 px slider is exactly as stock draws it.
+SLIDER_ROW_FIT = """    // The room a slider and its value take at the right (24 px margin, the value, 8 px gap; no value item: the slider's own 60 px margin).
+    readonly property real scValueRoom: sliderValueLoader.item ? 24 + sliderValueLoader.width + 8 : 60
+    function scFits(sliderWidth) { return scLabelWidth <= width - 48 - 16 - scValueRoom - sliderWidth }
+    readonly property bool scStacked: width > 0 && !scFits(PrefsComponentSizes.SliderWidths.Smaller)
+    readonly property real scSliderWidth: scStacked || scFits(PrefsComponentSizes.SliderWidths.Default) ? PrefsComponentSizes.SliderWidths.Default : PrefsComponentSizes.SliderWidths.Smaller
+    scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0
+    Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default
+"""
+
+# #453 (UI Scale, long translations): the sub-tab bar of Profile and Settings. Stock sizes each tab to its label plus 64 px and lets a
+# RowLayout shrink them when they do not fit; on the 800 px SYSTEM ONE a Spanish bar (and any bar at UI Scale 110 %, a 727 px canvas)
+# is wider than the screen allows and the labels ran into each other. Stock's narrow answer to two things that do not fit side by side is
+# to stack them (OverlayHeader, the tab bar): the tabs take the fewest lines whose columns (each as wide as its widest label plus 16 px,
+# the least a tab gets: scMinWidth) fit the bar, at most three, and a label that still does not fit is elided. One line, as stock,
+# wherever the labels fit it (stock shrinks the 64 px of padding to make them).
+PREFS_TAB_ROWS = """    property bool spreadHeader: narrow
+    function scColWidths(widths, rows) {
+        const n = widths.length
+        const cols = Math.ceil(n / rows)
+        const col = []
+        for (let c = 0; c < cols; ++c) col.push(0)
+        for (let i = 0; i < n; ++i) col[i % cols] = Math.max(col[i % cols], widths[i])
+        return col
+    }
+    function scTotal(col) { return col.reduce(function (a, b) { return a + b }, 0) }
+    function scRowsFor(widths, avail) {
+        for (let rows = 1; rows <= 3; ++rows)
+            if (scTotal(scColWidths(widths, rows)) <= avail) return rows
+        return 3
+    }
+    // The widest a tab may insist on being. Where three lines still do not fit the bar, no tab may ask for more than an equal share of it:
+    // it elides its label instead, so the columns always add up to the bar and the last one never leaves it. Where they fit, no cap.
+    function scCapFor(widths, avail) {
+        const rows = scRowsFor(widths, avail)
+        if (scTotal(scColWidths(widths, rows)) <= avail) return 100000
+        return Math.floor(avail / Math.ceil(widths.length / rows))
+    }
+    readonly property var scMins: {
+        const widths = []
+        for (let i = 0; i < tabBarRepeater.count; ++i) {
+            const tab = tabBarRepeater.itemAt(i)
+            widths.push(tab ? tab.scMinWidth : 0)
+        }
+        return widths
+    }
+    readonly property int scRows: scMins.length > 1 ? scRowsFor(scMins, tabBar.width) : 1
+    readonly property real scCap: scMins.length > 1 ? scCapFor(scMins, tabBar.width) : 100000
+    // Tabs are as wide as their labels unless they fill the bar; a bar whose tabs together are wider than it must let them shrink.
+    readonly property bool scFill: {
+        let total = 0
+        for (let i = 0; i < tabBarRepeater.count; ++i) {
+            const tab = tabBarRepeater.itemAt(i)
+            total += tab ? tab.implicitWidth : 0
+        }
+        return spreadHeader || scRows > 1 || total > tabBar.width
+    }
+"""
+
 # #78: a deck in a booth can be switched off without reaching for the recessed rear
 # button. Engine's own quit path: the "Turn Off" confirmation, recording and library
 # migration guards, then the power-off.
@@ -13720,7 +13783,8 @@ def edits(dev: bool):
             ("	onUpdateAvailableChanged: {\n", "	onUpdateAvailableChanged: {\n		return\n")],
         prefs + "Entries/Version.qml": [(
             "	text: `Engine OS ${versionString} <font color=\\\"${grey}\\\">(${gitHashString})</font>`",
-            "	wrapMode: Text.WordWrap\n"
+            # #453: the line carries the release page and the console URL, which have no place to break; stock wraps such text anywhere (PlaylistDeckTracklist).
+            "	wrapMode: Text.WrapAtWordBoundaryOrAnywhere\n"
             "	Layout.preferredHeight: implicitHeight\n"
             "	text: `EngineX OS ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}<br>${root.scT(\"Access Code\")} ${root.scAccessCode}${(!root.scIsAZ04 || (!!root.scStemsTarget && root.scStemsTarget !== \"official\")) && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`")],
         prefs + "Entries/Analytics.qml": [(
@@ -13824,7 +13888,10 @@ def edits(dev: bool):
              "    readonly property real scSpinNeed: Math.max(220, scMaxNeed + 108)\n"
              "    readonly property bool scForcedSpin: scCount > 8 || (narrow && scCount > 4)\n"
              "    readonly property bool scSpinBeside: scForcedSpin || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
-             "    readonly property bool scStacked: entry.width > 0 && scCount > 1 && scSpinBeside && scSpinNeed > Math.floor(scAvailWidth)\n"
+             # A label that Engine would have to elide beside its control (a long translation) stacks too, and keeps its whole text.
+             "    readonly property real scBesideControl: scSpinBeside ? Math.min(Math.floor(scAvailWidth), scSpinNeed) : (scFixedRowWidth > scAvailWidth ? scCompactRowWidth : scFixedRowWidth)\n"
+             "    readonly property bool scLabelCut: entry.width > 0 && entry.scLabelWidth > Math.max(80, entry.width - 48 - (scBesideControl + 16))\n"
+             "    readonly property bool scStacked: entry.width > 0 && scCount > 1 && ((scSpinBeside && scSpinNeed > Math.floor(scAvailWidth)) || scLabelCut)\n"
              "    readonly property real scLineWidth: scStacked ? Math.max(180, entry.width - entry.rightMargin - 24) : scAvailWidth\n"
              "    readonly property bool scUseSpinBox: scForcedSpin || (scFixedRowWidth > scLineWidth && scCompactRowWidth > scLineWidth)\n"
              "    readonly property bool scCompactRow: !scUseSpinBox && scFixedRowWidth > scLineWidth\n"
@@ -13985,7 +14052,35 @@ def edits(dev: bool):
             ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE),
         ] + CC_FIT_EDITS,
         v + "ControlCenter/ControlCenterTabView.qml": [("text: tabView.hideTabButtonLabel ? \"\" : modelData", "text: tabView.hideTabButtonLabel ? \"\" : root.scT(modelData)")],
-        prefs + "PreferencesTabView.qml": [("					text: modelData\n", "					text: root.scT(modelData)\n")],
+        prefs + "PreferencesTabView.qml": [
+            ("					text: modelData\n", "					text: root.scT(modelData)\n"),
+            ("    property bool spreadHeader: narrow\n", PREFS_TAB_ROWS),
+            ("        currentIndex: 0\n        height: 64\n", "        currentIndex: 0\n        height: 64 * tabView.scRows\n"),
+            ("        contentItem: RowLayout {\n            spacing: 0\n",
+             "        contentItem: GridLayout {\n            rowSpacing: 0\n            columnSpacing: 0\n"
+             "            columns: tabView.scRows === 1 ? tabBarRepeater.count + 1 : Math.ceil(tabBarRepeater.count / tabView.scRows)\n"),
+            ("                visible: !tabView.spreadHeader\n", "                visible: !tabView.scFill\n"),
+            ("                    Layout.fillWidth: tabView.spreadHeader\n", "                    Layout.fillWidth: tabView.scFill\n                    scCap: tabView.scCap\n"),
+        ],
+        # #453: a Section's headline sits in a Loader that is a layout child without fillWidth, so the Loader (and with it the section and
+        # the About page's column) was as wide as the headline's single line. Our version line carries the release page and the console
+        # URL: 1079 px, on an 679 px page. Like every row it fills the width and wraps, and takes the lines it needs.
+        prefs + "Entries/Base/Section.qml": [
+            ("        width: parent.width\n        height: 40\n",
+             "        width: parent.width\n        Layout.fillWidth: true\n"
+             "        Layout.preferredHeight: Math.max(40, headlineLoader.item ? headlineLoader.item.implicitHeight : 40)\n        height: 40\n"),
+        ],
+        prefs + "Base/PreferencesTab.qml": [
+            ("import QtQuick 2.15\n", "import QtQuick 2.15\nimport QtQuick.Layouts 1.12\n"),
+            ("    implicitWidth: implicitContentWidth + 64\n",
+             "    implicitWidth: implicitContentWidth + 64\n    readonly property real scMinWidth: tabTextItem.implicitWidth + 16\n"
+             # The tab bar caps what a tab may insist on when no number of lines fits (PreferencesTabView.scCap); it then elides.
+             "    property real scCap: 100000\n    Layout.minimumWidth: Math.min(scMinWidth, scCap)\n"
+             # One line of the bar is 64 px, whatever the number of lines: a taller tab would push the next line over the page.
+             "    Layout.preferredHeight: 64\n    Layout.maximumHeight: 64\n"),
+            ("            anchors.centerIn: parent\n            text: control.text\n",
+             "            anchors.centerIn: parent\n            width: Math.min(implicitWidth, parent.width - 16)\n            elide: Text.ElideRight\n            text: control.text\n"),
+        ],
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbViewHeader.qml": [
             ("text: breadcrumbViewHeader.title\n", 'text: ["My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'),
         ],
@@ -14846,6 +14941,12 @@ def edits(dev: bool):
         ],
         prefs + "Entries/Base/PrefsSliderEntry.qml": [
             ("            text: entry.sliderValueText\n", "            text: root.scT(entry.sliderValueText)\n"),
+            ("import QtQuick 2.12\n", "import QtQuick 2.12\nimport QtQuick.Layouts 1.12\n"),
+            ("    id: entry\n", "    id: entry\n" + SLIDER_ROW_FIT),
+            ("            rightMargin: sliderValueLoader.item ? 8 : 60\n            verticalCenter: parent.verticalCenter\n        }\n        width: PrefsComponentSizes.SliderWidths.Default\n",
+             "            rightMargin: sliderValueLoader.item ? 8 : 60\n            verticalCenter: parent.verticalCenter\n            verticalCenterOffset: entry.scLineShift\n        }\n        width: entry.scSliderWidth\n"),
+            ("            right: parent.right\n            rightMargin: 24\n            verticalCenter: parent.verticalCenter\n",
+             "            right: parent.right\n            rightMargin: 24\n            verticalCenter: parent.verticalCenter\n            verticalCenterOffset: entry.scLineShift\n"),
         ],
         prefs + "Entries/OutputEQ.qml": [
             ('        buttonText: "Open"\n', '        buttonText: root.scT("Open")\n'),
@@ -18590,6 +18691,9 @@ def edits(dev: bool):
     out[save] = [
         ("    onClicked: pSavePreferences.translator.state = true\n", "    onClicked: { root.scCopySaveDrive = root.scCopyCurrentDrive(); pSavePreferences.translator.state = true }\n"),
         ("                savedFlash.restart()\n", "                savedFlash.restart()\n                root.scCopyExportDrive()\n"),
+        # #453: stock sizes the button to the English strings, so "Guardar en mi unidad" ran out of it; size it to the ones it shows.
+        ('metrics.advanceWidth("Saved")', 'metrics.advanceWidth(root.scT("Saved"))'),
+        ('metrics.advanceWidth("Save to my drive")', 'metrics.advanceWidth(root.scT("Save to my drive"))'),
     ]
     out[v + "DriveSelect/EjectDialog.qml"] = list(EJECT_DIALOG)
     out[ROOT + "Items/MessageBoxes/Utility/RecordingQuitHandler.qml"] = list(RECORDING_QUIT_HANDLER)

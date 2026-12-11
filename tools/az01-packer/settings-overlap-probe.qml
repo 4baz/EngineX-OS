@@ -9,12 +9,20 @@ Item {
     id: probe
     visible: false
     property int tick: 0
-    property var steps: [[1, -1]]
+    property var steps: [[1, -1], [0, -1]]
     property int step: -1
     property int stepTick: 0
     property int openTick: 0
     property int rows: 0
     property int bad: 0
+    property int warn: 0
+    property int texts: 0
+    // doc-shots.sh DOC_SHOT_PAGE_SHOTS=1 turns this on (a sed on the sandbox copy): one screenshot per page checked, for a person to look at.
+    property bool pageShots: false
+    property int shotIndex: 0
+    property int scrollN: 0
+    property int settleTick: 0
+    property int scrolled: 0
     property var counted: ({})
     function walk(o, f) {
         if (!o) return
@@ -133,6 +141,178 @@ Item {
         console.log("OVERLAP-PROBE GEOMETRY " + where + " | screen=" + win.width + "x" + win.height + " narrow=" + PlanckGUI.views.controlCenter.narrow
                     + (pill ? " scale=" + sx(pill, win).toFixed(3) : "") + " checked=" + n)
     }
+    // ---- Text, buttons and headers on every page (#453, UI Scale): found by painted extent, in window pixels --------------------
+    // A control or its value text that is clipped, runs off the screen or sits under another is a failure; text that Engine
+    // elides with "..." is counted as a warning (stock's own answer when a label is long). One short line per finding.
+    function isButton(o) { return o.down !== undefined && o.checkable !== undefined && typeof o.clicked === "function" }
+    // A slider is a control a label must not run under either (Spanish "Realimentacion de Fader Echo" ran under its slider at UI Scale 110 %).
+    function isSlider(o) { return o.objectName === "ControlCenterSlider" }
+    function isText(o) { return typeof o.contentWidth === "number" && typeof o.text === "string" && o.elide !== undefined && o.wrapMode !== undefined }
+    function inside(o, a) {
+        for (let p = o.parent; p; p = p.parent) if (p === a) return true
+        return false
+    }
+    // Where a Text paints: its content (not its box), placed by its alignment and padding, in both directions. A text box is often taller
+    // than its glyphs (a row's label fills the row), so two labels can share a box and still not touch.
+    function painted(t, win) {
+        const b = box(t, win), s = sx(t, win)
+        const w = Math.min(t.contentWidth, 4000) * s
+        const h = typeof t.contentHeight === "number" ? Math.min(t.contentHeight, 4000) * s : b.h
+        const pl = (t.leftPadding || 0) * s, pr = (t.rightPadding || 0) * s, pt = (t.topPadding || 0) * s, pb = (t.bottomPadding || 0) * s
+        const al = t.horizontalAlignment, av = t.verticalAlignment
+        const innerW = b.w - pl - pr, innerH = b.h - pt - pb
+        const x = al === Text.AlignRight ? b.x + b.w - pr - w : (al === Text.AlignHCenter ? b.x + pl + (innerW - w) / 2 : b.x + pl)
+        const y = av === Text.AlignBottom ? b.y + b.h - pb - h : (av === Text.AlignVCenter ? b.y + pt + (innerH - h) / 2 : b.y + pt)
+        return { x: x, r: x + w, y: y, b: y + h, h: h, box: b }
+    }
+    // What a person sees of an item also depends on its ancestors' opacity: a subtree at 0 draws nothing (a cross-fade, a hidden page).
+    function opacityOf(o) {
+        let a = 1
+        for (let p = o; p; p = p.parent) if (typeof p.opacity === "number") a *= p.opacity
+        return a
+    }
+    // What the clipping ancestors (a Flickable, a clipped bar) let through, in window pixels.
+    function view(o, win) {
+        let v = { x: 0, r: win.width, y: 0, b: win.height }
+        for (let p = o.parent; p; p = p.parent) {
+            if (p.clip !== true || !(p.width > 0)) continue
+            const b = box(p, win)
+            v = { x: Math.max(v.x, b.x), r: Math.min(v.r, b.x + b.w), y: Math.max(v.y, b.y), b: Math.min(v.b, b.y + b.h), by: p }
+        }
+        return v
+    }
+    function label(t) { return String(t.text !== undefined ? t.text : t.objectName).replace(/<[^>]*>/g, "").replace(/\s+/g, " ").substring(0, 36) }
+    // A finding is counted once per run: a header (the sub-tab bar) is on every page of its tab, a row only on its own.
+    function tfail(where, what, t, extra) {
+        const key = what + "|" + t + "|" + (extra || "")
+        if (probe.counted[key]) return
+        probe.counted[key] = true
+        probe.bad++
+        probe.pageBad++
+        // Engine's log cuts long messages: the numbers come before the text.
+        if (probe.pageBad <= 40) console.log("OVERLAP-PROBE TEXT FAIL " + what + (extra ? " [" + extra + "]" : "") + " " + where + " | " + t)
+    }
+    function twarn(where, what, t) {
+        const key = "warn|" + what + "|" + t
+        if (probe.counted[key]) return
+        probe.counted[key] = true
+        probe.warn++
+        probe.pageWarn++
+        if (probe.pageWarn <= 12) console.log("OVERLAP-PROBE TEXT WARN " + what + " " + where + " | " + t)
+    }
+    property int pageBad: 0
+    property int pageWarn: 0
+    function scanText(win, where) {
+        probe.pageBad = 0
+        probe.pageWarn = 0
+        const items = [], buttons = []
+        walk(win, function(o) {
+            if (!o.visible || !(o.width > 0) || !(o.height > 0)) return
+            if (opacityOf(o) < 0.05) return
+            if (isText(o) && o.text.length) items.push(o)
+            else if (isButton(o) || isSlider(o)) buttons.push(o)
+        })
+        const texts = []
+        for (const o of items) {
+            const r = painted(o, win), v = view(o, win)
+            // Only what a person can see now: a row scrolled out of its Flickable is not clipped, it is further down.
+            const seen = Math.min(r.b, v.b) - Math.max(r.y, v.y)
+            if (!(seen > 0.5 * r.h) || !(r.r > r.x)) continue
+            texts.push({ o: o, r: r, v: v })
+            probe.texts++
+            const name = label(o)
+            if (r.x < -1 || r.r > win.width + 1)
+                tfail(where, "text off the screen", name, "left=" + Math.round(r.x) + " right=" + Math.round(r.r) + " screen=" + win.width)
+            else if (r.r > v.r + 1 || r.x < v.x - 1)
+                tfail(where, "text clipped by its parent", name, "right=" + Math.round(r.r) + " clip=" + Math.round(v.r) + " by=" + (v.by && v.by.objectName ? v.by.objectName : "item"))
+            else if (o.truncated === true)
+                twarn(where, "text elided", name)
+        }
+        // Text over text (a sub-tab label running into its neighbour).
+        for (let i = 0; i < texts.length; i++)
+            for (let j = i + 1; j < texts.length; j++) {
+                const a = texts[i].r, b = texts[j].r
+                const w = Math.min(a.r, b.r) - Math.max(a.x, b.x)
+                const h = Math.min(a.b, b.b) - Math.max(a.y, b.y)
+                // Two different texts on the same spot are a collision like any other: no pair is exempt by where it sits.
+                if (w > 3 && h > 0.4 * Math.min(a.h, b.h))
+                    tfail(where, "text over text", label(texts[i].o), "and " + label(texts[j].o) + " by " + Math.round(w))
+            }
+        // A button's text lies inside the button (the Profile page's "Guardar en mi unidad" ran 7 px out of its own button).
+        for (const t of texts) {
+            let btn = null
+            for (let p = t.o.parent; p && !btn; p = p.parent) if (isButton(p)) btn = p
+            if (!btn) continue
+            const k = box(btn, win)
+            if (t.r.r > k.x + k.w + 1.5 || t.r.x < k.x - 1.5)
+                tfail(where, "text wider than its button", label(t.o), "over by " + Math.round(Math.max(t.r.r - k.x - k.w, k.x - t.r.x)))
+        }
+        // Text under a button it does not belong to; buttons over buttons.
+        const boxes = []
+        for (const b of buttons) {
+            const k = box(b, win), v = view(b, win)
+            if (Math.min(k.y + k.h, v.b) - Math.max(k.y, v.y) < 0.5 * k.h) continue
+            boxes.push({ b: b, k: k })
+            if (k.x + k.w > win.width + 1 || k.x < -1)
+                tfail(where, "button off the screen", label(b), "left=" + Math.round(k.x) + " right=" + Math.round(k.x + k.w))
+            else if (k.x + k.w > v.r + 1 || k.x < v.x - 1)
+                tfail(where, "button clipped by its parent", label(b), "right=" + Math.round(k.x + k.w) + " clip=" + Math.round(v.r))
+        }
+        for (let i = 0; i < boxes.length; i++) {
+            for (let j = i + 1; j < boxes.length; j++) {
+                const a = boxes[i], b = boxes[j]
+                if (inside(a.b, b.b) || inside(b.b, a.b)) continue
+                const w = Math.min(a.k.x + a.k.w, b.k.x + b.k.w) - Math.max(a.k.x, b.k.x)
+                const h = Math.min(a.k.y + a.k.h, b.k.y + b.k.h) - Math.max(a.k.y, b.k.y)
+                if (w > 3 && h > 3) tfail(where, "buttons over buttons", label(a.b), "and " + label(b.b) + " by " + Math.round(w))
+            }
+            for (const t of texts) {
+                const a = boxes[i]
+                if (inside(t.o, a.b)) continue
+                const w = Math.min(a.k.x + a.k.w, t.r.r) - Math.max(a.k.x, t.r.x)
+                const h = Math.min(a.k.y + a.k.h, t.r.b) - Math.max(a.k.y, t.r.y)
+                if (w > 3 && h > 0.4 * Math.min(t.r.h, a.k.h))
+                    tfail(where, isSlider(a.b) ? "text under a slider" : "text under a button", label(t.o), (isSlider(a.b) ? "slider " : "button ") + label(a.b) + " by " + Math.round(w))
+            }
+        }
+        // The sub-tab bar of Profile and Settings: what each tab wants and how many lines the bar took (once per tab).
+        const bar = first(win, "ControlCenter_SubTabBar")
+        const barKey = "subtabs|" + where.split(" > ")[0]
+        if (bar && !probe.counted[barKey]) {
+            probe.counted[barKey] = true
+            const w = []
+            walk(bar, function(o) { if (o.objectName === "ControlCenter_SubTab" && o.visible) w.push(Math.round(o.implicitWidth)) })
+            const bb = box(bar, win)
+            walk(bar, function(o) {
+                if (o.objectName !== "ControlCenter_SubTab" || !o.visible) return
+                const k = box(o, win)
+                if (k.y + k.h > bb.y + bb.h + 1 || k.y < bb.y - 1)
+                    tfail(where, "tab outside its bar", label(o), "bottom=" + Math.round(k.y + k.h) + " bar=" + Math.round(bb.y + bb.h))
+            })
+            console.log("OVERLAP-PROBE SUBTABS " + where + " | bar=" + Math.round(bar.width) + " implicit=" + w.join(",") + " lines=" + Math.round(bar.height / 64))
+        }
+        console.log("OVERLAP-PROBE TEXTPAGE " + where + " | texts=" + texts.length + " buttons=" + boxes.length + " fail=" + probe.pageBad + " warn=" + probe.pageWarn)
+    }
+    // ---- Scrolling: a page longer than the screen is walked to its end, one viewport at a time ------------------------------------
+    // The scrollable of the page: the visible Flickable (or ListView) with the most content below its viewport. Sections inside it that do not
+    // scroll themselves (interactive: false) are not candidates.
+    function scroller(win) {
+        let best = null, most = 0
+        walk(win, function(o) {
+            if (!o.visible || o.interactive === false || typeof o.contentY !== "number" || typeof o.contentHeight !== "number") return
+            if (!(o.height > 150) || opacityOf(o) < 0.05) return
+            const more = o.contentHeight - o.height
+            if (more > 8 && more > most) { best = o; most = more }
+        })
+        return best
+    }
+    // Where the next look goes: 80 % of a viewport further (so a row at the edge is seen whole once), at most to the end; null at the end.
+    function nextScroll(fl) {
+        const top = fl.originY || 0
+        const end = top + fl.contentHeight - fl.height + (fl.bottomMargin || 0)
+        if (!(fl.contentY < end - 2)) return null
+        return Math.min(fl.contentY + 0.8 * fl.height, end)
+    }
     function open(win, tab, sub) {
         PlanckGUI.views.controlCenter.openTab([ControlCenterTabNameControlCenter, ControlCenterTabNameLayout,
                                                ControlCenterTabNameUserProfile, ControlCenterTabNameSettings][tab])
@@ -168,7 +348,7 @@ Item {
             if (probe.tick < 8) return
             // Engine ignores openTab while its start-up screens close, so ask again on every tick.
             const s = probe.step >= 0 ? probe.steps[probe.step] : (probe.step === -100 ? [1, -1] : null)
-            if (s) probe.open(win, s[0], s[1])
+            if (s && probe.scrollN === 0) probe.open(win, s[0], s[1]) // not while scrolling: opening a tab may reset its scroll
             const opened = PlanckGUI.views.controlCenter.dragPosition >= 0.99
             if (s && !opened) {
                 if (probe.tick > probe.stepTick + 40) {
@@ -181,6 +361,7 @@ Item {
                 }
             }
             if (s && probe.tick < probe.openTick + 4) return
+            if (probe.scrollN > 0 && probe.tick < probe.settleTick + 2) return // a scrolled page settles before it is looked at
             if (probe.step === -100) {
                 // Back on Layout for the screenshot.
                 running = false
@@ -188,24 +369,43 @@ Item {
                 return
             }
             if (probe.step >= 0 && probe.step < probe.steps.length) {
-                const where = probe.pageName(win, s[0], s[1])
+                const page = probe.pageName(win, s[0], s[1])
+                const where = probe.scrollN > 0 ? page + " @" + probe.scrollN : page
                 const before = probe.rows
-                probe.check(win, where)
+                probe.check(win, page)
                 probe.bounds(win, where)
+                probe.scanText(win, where)
                 console.log("OVERLAP-PROBE PAGE " + where + " rows=" + (probe.rows - before))
+                // File names are ASCII (a page name can hold "/" or Chinese): step number, tab, sub-tab and scroll position.
+                if (probe.pageShots) {
+                    const shotName = "/tmp/probe-shots/" + ("0" + probe.shotIndex++).slice(-2) + "-t" + s[0] + "-s" + s[1] + (probe.scrollN > 0 ? "-sc" + probe.scrollN : "") + ".png"
+                    win.grabToImage(function(result) { result.saveToFile(shotName) })
+                }
                 // The Profile and Settings sub-tab counts are known once their tab is open.
-                if (s[1] <= 0) {
+                if (s[1] <= 0 && probe.scrollN === 0) {
                     const n = s[0] === 1 ? 0 : subTabs(win).count
                     for (let i = 1; i < n; i++) probe.steps.push([s[0], i])
                     if (s[0] === 1) probe.steps.push([2, 0])
                     if (s[0] === 2) probe.steps.push([3, 0])
                 }
+                // A page longer than the screen: scroll on and look again (at most 12 viewports), settle, and stay on this step.
+                const fl = probe.scroller(win)
+                const next = fl && probe.scrollN < 12 ? probe.nextScroll(fl) : null
+                if (next !== null) {
+                    fl.contentY = next
+                    probe.scrollN++
+                    probe.scrolled++
+                    probe.settleTick = probe.tick
+                    return
+                }
+                if (probe.scrollN > 0) console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1))
+                probe.scrollN = 0
             }
             probe.step++
             probe.stepTick = probe.tick
             probe.openTick = probe.tick
             if (probe.step >= probe.steps.length) {
-                console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad)
+                console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled)
                 probe.step = -100
             }
         }

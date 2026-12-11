@@ -12049,7 +12049,7 @@ class ListEntryStackTest(unittest.TestCase):
     def test_every_row_width_gives_its_control_the_room_it_needs(self):
         entry = self.patched("ListEntry")
         names = ["scAvailWidth", "scGaps", "scUniformWidth", "scFixedRowWidth", "scCompactRowWidth", "scSpinNeed", "scForcedSpin",
-                 "scSpinBeside", "scStacked", "scLineWidth", "scUseSpinBox", "scCompactRow", "scSpinWidth"]
+                 "scSpinBeside", "scBesideControl", "scLabelCut", "scStacked", "scLineWidth", "scUseSpinBox", "scCompactRow", "scSpinWidth"]
         exprs = {}
         for name in names:
             m = re.search(r"readonly property \w+ " + name + r": (.*)\n", entry)
@@ -12087,6 +12087,10 @@ for (const narrow of [true, false])
             const where = `width ${width} label ${label} need ${need} narrow ${narrow} entryWidth ${entryWidth}`;
             // The control fits where it is: beside the label, or on a line of its own.
             assert.ok(control <= (r.scStacked ? r.scLineWidth : r.scAvailWidth) + 1e-9, `${where}: control ${control} of ${r.scStacked ? r.scLineWidth : r.scAvailWidth}`);
+            // A label keeps its whole text: beside its control there is room for it, else the row stacked and the label has the whole line
+            // (a label longer than that line is elided, as before). Engine's label room is the row less its 24 px margins and the control.
+            if (need.length > 1 && !r.scStacked)
+                assert.ok(label <= Math.max(80, width - 48 - (control + 16)) + 1e-9, `${where}: label ${label} cut beside a ${control} px control`);
             if (r.scUseSpinBox && need.length > 1)
                 // A spin box shows its widest value between its buttons, whenever the row has the room on a line of its own (the bug: capped to
                 // the room beside the label, so the value ran under the buttons).
@@ -12102,6 +12106,395 @@ assert.ok(checked > 3000);
         probe = (REPO / "tools/az01-packer/settings-overlap-probe.qml").read_text(encoding="utf-8")
         self.assertIn('" | stacked"', probe)
         self.assertIn("if (!below && parts[0].x < labelRight + 2)", probe)
+
+
+class TextProbeTest(unittest.TestCase):
+    """#453 (UI Scale): the real-Engine probe (settings-overlap-probe.qml) finds text that is clipped, runs off the screen or sits under another
+    text or button, on every page of the Control Center and its sub-tabs, not only in list rows. The two defects it was written to catch:
+    the Spanish Profile sub-tab labels running into each other at UI Scale 110 % on the 800 px screen, and "Guardar en mi unidad" running
+    out of its own button. Its geometry is checked here on mock items; the real pages are in the doc-shots.sh runs."""
+
+    PROBE = REPO / "tools/az01-packer/settings-overlap-probe.qml"
+    FUNCS = ("walk", "first", "sx", "box", "isButton", "isSlider", "isText", "inside", "painted", "opacityOf", "view", "label", "tfail", "twarn", "scanText",
+             "scroller", "nextScroll")
+
+    def source(self):
+        # Whole-line comments out first: an apostrophe in one would read as the start of a string.
+        text = re.sub(r"(?m)^\s*//.*\n", "", self.PROBE.read_text(encoding="utf-8"))
+        out = []
+        for name in self.FUNCS:
+            marker = f"function {name}("
+            self.assertIn(marker, text, f"the probe has no {name}(): it does not look at text, buttons and headers on every page")
+            start = text.index(marker)
+            out.append(text[start:text.index("{", start)] + extract_qml_js_block(text, marker))
+        return "\n".join(out)
+
+    HARNESS = r"""
+const assert = require('node:assert/strict');
+const Text = {AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, AlignTop: 32, AlignBottom: 64, AlignVCenter: 128};
+const log = [];
+const console_ = {log: (m) => log.push(m)};
+class Item {
+    constructor(x, y, w, h, o) { Object.assign(this, {x, y, width: w, height: h, visible: true, opacity: 1, clip: false, objectName: '', children: [], parent: null}, o || {}); }
+    add(c) { c.parent = this; this.children.push(c); return c; }
+    mapToItem(win, px, py) { let X = px + this.x, Y = py + this.y; for (let p = this.parent; p && p !== win; p = p.parent) { X += p.x; Y += p.y; } return {x: X, y: Y}; }
+}
+const txt = (x, y, w, t, cw, o) => new Item(x, y, w, 24, Object.assign({text: t, contentWidth: cw, contentHeight: 24, elide: 0, wrapMode: 0, horizontalAlignment: Text.AlignLeft, verticalAlignment: Text.AlignTop, truncated: false}, o || {}));
+const btn = (x, y, w, h, o) => new Item(x, y, w, h, Object.assign({down: false, checkable: false, clicked() {}}, o || {}));
+let probe;
+%(source)s
+const run = (build) => {
+    probe = {counted: {}, bad: 0, warn: 0, texts: 0, pageBad: 0, pageWarn: 0};
+    probe.tfail = tfail; probe.twarn = twarn;
+    log.length = 0;
+    const win = new Item(0, 0, 800, 1280);
+    build(win);
+    scanText(win, 'Page');
+    return {bad: probe.bad, warn: probe.warn, log: log.filter(l => l.includes('TEXT FAIL') || l.includes('TEXT WARN')).join('\n')};
+};
+%(cases)s
+"""
+
+    def run_cases(self, cases):
+        script = self.HARNESS % {"source": self.source().replace("console.log", "console_.log"), "cases": cases}
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_finds_the_overlaps_and_clips_it_was_written_for(self):
+        self.run_cases(r"""
+// Spanish sub-tabs at UI Scale 110 %: five 125 px tabs whose 150 px labels run into each other and under the next tab.
+let r = run(win => {
+    const bar = win.add(new Item(26, 230, 750, 64));
+    for (let i = 0; i < 5; i++) { const b = bar.add(btn(i * 125, 0, 125, 64)); b.add(txt(0, 20, 125, 'LABEL' + i, 150, {horizontalAlignment: Text.AlignHCenter})); }
+});
+assert.ok(r.bad >= 4 && r.log.includes('text over text'), 'sub-tab labels over each other: ' + r.log);
+assert.ok(r.log.includes('text under a button'), 'a label under the next tab: ' + r.log);
+// "Guardar en mi unidad": 234 px of text in a 227 px button, 7 px out of it.
+r = run(win => { const b = win.add(btn(545, 180, 227, 40)); b.add(txt(0, 8, 227, 'Guardar en mi unidad', 234, {horizontalAlignment: Text.AlignHCenter})); });
+assert.ok(r.log.includes('text wider than its button'), 'text out of its button: ' + r.log);
+// Text off the right edge of the screen.
+r = run(win => { win.add(txt(790, 100, 100, 'Off', 100)); });
+assert.ok(r.log.includes('text off the screen'), r.log);
+// Text a clipping parent cuts off (a bar narrower than its label).
+r = run(win => { const bar = win.add(new Item(0, 100, 300, 64, {clip: true, objectName: 'Bar'})); bar.add(txt(0, 20, 400, 'Clipped by its bar', 350)); });
+assert.ok(r.log.includes('text clipped by its parent') && r.log.includes('by=Bar'), r.log);
+// A sub-tab that sticks out of its bar (the stacked bar's checked tab was taller than the line).
+r = run(win => {
+    const bar = win.add(new Item(26, 230, 750, 128, {objectName: 'ControlCenter_SubTabBar'}));
+    bar.add(btn(0, 0, 200, 64, {objectName: 'ControlCenter_SubTab', text: 'ONE'}));
+    bar.add(btn(200, 0, 200, 200, {objectName: 'ControlCenter_SubTab', text: 'TWO'}));
+});
+assert.ok(r.log.includes('tab outside its bar'), r.log);
+// A label under a slider: Spanish "Realimentacion de Fader Echo", 300 px of text starting at 26, under a slider that starts 220 px in.
+r = run(win => {
+    win.add(txt(26, 390, 600, 'Realimentacion de Fader Echo', 300));
+    win.add(new Item(220, 380, 250, 40, {objectName: 'ControlCenterSlider'}));
+});
+assert.ok(r.log.includes('text under a slider') && r.log.includes('slider ControlCenterSlider'), 'label under its slider: ' + r.log);
+// Two buttons over each other, and a label under a button.
+r = run(win => { win.add(btn(100, 100, 120, 50)); win.add(btn(200, 100, 120, 50)); });
+assert.ok(r.log.includes('buttons over buttons'), r.log);
+r = run(win => { win.add(btn(300, 100, 120, 50)); win.add(txt(250, 110, 100, 'Label', 100)); });
+assert.ok(r.log.includes('text under a button'), r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_leaves_a_clean_page_and_scrolled_away_rows_alone(self):
+        self.run_cases(r"""
+// Neighbouring tabs that touch, labels inside their tabs, a label and its switch apart: nothing to report.
+let r = run(win => {
+    const bar = win.add(new Item(26, 230, 750, 64));
+    for (let i = 0; i < 5; i++) { const b = bar.add(btn(i * 150, 0, 150, 64)); b.add(txt(0, 20, 150, 'LABEL' + i, 100, {horizontalAlignment: Text.AlignHCenter})); }
+    win.add(txt(50, 400, 300, 'Row label', 120));
+    win.add(btn(600, 390, 100, 50));
+});
+assert.equal(r.bad, 0, r.log);
+assert.equal(r.warn, 0, r.log);
+// A label that stops short of its slider, and the slider's own value text beside it.
+r = run(win => {
+    win.add(txt(26, 390, 190, 'Resonancia del filtro', 190));
+    win.add(new Item(255, 380, 250, 40, {objectName: 'ControlCenterSlider'}));
+    win.add(txt(520, 390, 142, '9', 12));
+});
+assert.equal(r.bad, 0, r.log);
+// A row scrolled out of its Flickable is further down, not clipped or overlapping.
+r = run(win => {
+    const flick = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'Flick'}));
+    flick.add(txt(10, 20, 300, 'Visible row', 100));
+    flick.add(txt(10, 600, 900, 'Row far below, wider than the screen', 900));
+    flick.add(txt(10, 610, 900, 'Another far below', 900));
+});
+assert.equal(r.bad, 0, r.log);
+// Text Engine elided is a warning, not a failure: stock's own answer to a long label.
+r = run(win => { win.add(txt(50, 400, 200, 'Elided lab...', 200, {elide: 3, truncated: true})); });
+assert.equal(r.bad, 0, r.log);
+assert.equal(r.warn, 1, r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_does_not_exempt_texts_by_where_they_sit_and_measures_the_painted_text(self):
+        # Task 159 review: the probe skipped every pair of texts sharing an origin, took the whole Text box for the painted height, ignored
+        # a parent's opacity and never scrolled. Each is a case here.
+        self.run_cases(r"""
+// Two different labels on one spot, and the same shifted by 5 px: both collide.
+let r = run(win => { win.add(txt(50, 400, 200, 'First label', 150)); win.add(txt(50, 400, 200, 'Second label', 150)); });
+assert.ok(r.log.includes('text over text'), 'same origin: ' + r.log);
+r = run(win => { win.add(txt(50, 400, 200, 'First label', 150)); win.add(txt(55, 400, 200, 'Second label', 150)); });
+assert.ok(r.log.includes('text over text'), 'shifted by 5: ' + r.log);
+// Boxes that share a tall row but glyphs that are far apart (top and bottom aligned, 8 px of text in 100 px boxes): nothing touches.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Top text', 150, {height: 100, contentHeight: 8, verticalAlignment: Text.AlignTop}));
+    win.add(txt(50, 400, 200, 'Bottom text', 150, {height: 100, contentHeight: 8, verticalAlignment: Text.AlignBottom}));
+});
+assert.equal(r.bad, 0, 'painted heights: ' + r.log);
+// And vertically centred text 8 px tall in a 100 px box against a top aligned one that overlaps its glyphs.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Top text', 150, {height: 100, contentHeight: 20, verticalAlignment: Text.AlignTop}));
+    win.add(txt(50, 400, 200, 'Middle text', 150, {height: 100, contentHeight: 20, verticalAlignment: Text.AlignVCenter, topPadding: 0}));
+});
+assert.equal(r.bad, 0, 'top and centre in 100 px: ' + r.log);
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Top text', 150, {height: 40, contentHeight: 24, verticalAlignment: Text.AlignTop}));
+    win.add(txt(50, 410, 200, 'Low text', 150, {height: 40, contentHeight: 24, verticalAlignment: Text.AlignTop}));
+});
+assert.ok(r.log.includes('text over text'), 'glyphs that do overlap: ' + r.log);
+// A subtree at opacity 0 draws nothing: its text does not collide with what is shown.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Shown', 150));
+    const hidden = win.add(new Item(0, 0, 800, 1280, {opacity: 0}));
+    hidden.add(txt(50, 400, 200, 'Hidden', 150));
+});
+assert.equal(r.bad, 0, 'opacity 0 parent: ' + r.log);
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Shown', 150));
+    const half = win.add(new Item(0, 0, 800, 1280, {opacity: 0.6}));
+    half.add(txt(50, 400, 200, 'Half visible', 150));
+});
+assert.ok(r.log.includes('text over text'), 'opacity 0.6 parent still draws: ' + r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
+    def test_it_walks_a_long_page_to_its_end_and_finds_what_only_scrolling_shows(self):
+        self.run_cases(r"""
+// A Flickable 400 px high with 1500 px of content; two labels collide 1100 px down, out of sight at the top.
+const build = (win, contentY) => {
+    const flick = win.add(new Item(0, 300, 800, 400, {clip: true, objectName: 'Flick', contentY: contentY, contentHeight: 1500, originY: 0, interactive: true}));
+    const content = flick.add(new Item(0, -contentY, 800, 1500));
+    content.add(txt(10, 100, 300, 'Visible row', 100));
+    content.add(txt(10, 1100, 300, 'Far row A', 150));
+    content.add(txt(10, 1100, 300, 'Far row B', 150));
+    return flick;
+};
+let flick;
+let r = run(win => { flick = build(win, 0); });
+assert.equal(r.bad, 0, 'at the top the collision is out of sight: ' + r.log);
+// The scroller is the Flickable with content below its viewport, and it walks in 80 % steps to the end, then stops.
+const win0 = new Item(0, 0, 800, 1280);
+flick = build(win0, 0);
+assert.equal(scroller(win0), flick);
+const seen = [];
+for (let y = 0, guard = 0; y !== null && guard < 20; guard++) { seen.push(y); flick.contentY = y; y = nextScroll(flick); }
+assert.deepEqual(seen, [0, 320, 640, 960, 1100], JSON.stringify(seen));
+assert.equal(nextScroll(flick), null);
+// Looks at the top and a third of the way down see nothing; the look that reaches the far rows sees the collision.
+const bad = seen.map(y => run(win => { build(win, y); }).bad);
+assert.deepEqual(bad.slice(0, 3), [0, 0, 0], 'out of sight: ' + JSON.stringify(bad));
+assert.ok(bad[3] > 0 && bad[4] > 0, 'only scrolling shows the collision: ' + JSON.stringify(bad));
+// A page that fits its viewport, a list that does not scroll itself, and a hidden Flickable are not scrolled.
+const win1 = new Item(0, 0, 800, 1280);
+win1.add(new Item(0, 300, 800, 400, {contentY: 0, contentHeight: 300, originY: 0}));
+win1.add(new Item(0, 300, 800, 400, {contentY: 0, contentHeight: 900, originY: 0, interactive: false}));
+win1.add(new Item(0, 300, 800, 400, {contentY: 0, contentHeight: 900, originY: 0, visible: false}));
+assert.equal(scroller(win1), null);
+""")
+
+    def test_it_walks_the_control_center_page_too_and_reports_warnings(self):
+        text = self.PROBE.read_text(encoding="utf-8")
+        self.assertIn("property var steps: [[1, -1], [0, -1]]", text)
+        for part in ("probe.scroller(win)", "probe.nextScroll(fl)", "OVERLAP-PROBE SCROLLED", "scrolled=\" + probe.scrolled", "opacityOf(o) < 0.05",
+                     "probe.scanText(win, where)", '"text over text"', '"text off the screen"', '"text clipped by its parent"',
+                     '"text wider than its button"', '"text under a button"', '"buttons over buttons"', '"button clipped by its parent"', '"tab outside its bar"',
+                     "TEXT WARN", "OVERLAP-PROBE SUBTABS", "warn=\" + probe.warn"):
+            self.assertIn(part, text)
+
+    def test_a_person_can_look_at_every_page_the_probe_walks(self):
+        # The probe measures; a screenshot of each page lets a person see what it cannot (a bar that is legal but ugly). Off unless asked.
+        text = self.PROBE.read_text(encoding="utf-8")
+        self.assertIn("property bool pageShots: false", text)
+        self.assertIn('saveToFile(shotName)', text)
+        self.assertIn('"/tmp/probe-shots/"', text)
+        script = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
+        for part in ("DOC_SHOT_PAGE_SHOTS", "property bool pageShots: true", 'mkdir -p "$R/tmp/probe-shots"', "$LANG_PACK-pages", "$pack-pages"):
+            self.assertIn(part, script)
+
+
+class UiScaleTextFitTest(unittest.TestCase):
+    """#453 (UI Scale, long translations): what the real-Engine probe found clipped or overlapping on the Control Center pages, each fixed
+    the way stock handles that kind of control: the Profile / Settings sub-tab bar stacks onto more lines (stock's narrow answer to two
+    things that do not fit side by side), the Profile page's Save button is sized to the text it shows, and the About page's version line
+    wraps anywhere (stock's wrap for text with no break in it). No label is shortened and no control added."""
+
+    PREFS = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+
+    def patched(self, rel):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            table = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        text = (qrc / rel).read_text(encoding="utf-8")
+        for old, new in table[rel]:
+            text = bp.patch(text, old, new, rel)
+        return text
+
+    def test_the_sub_tab_bar_can_stack_and_every_tab_keeps_a_minimum(self):
+        view = self.patched(self.PREFS + "PreferencesTabView.qml")
+        tab = self.patched(self.PREFS + "Base/PreferencesTab.qml")
+        for part in ("function scRowsFor(widths, avail)", "function scCapFor(widths, avail)", "readonly property int scRows:",
+                     "readonly property real scCap:", "readonly property bool scFill:",
+                     "height: 64 * tabView.scRows", "contentItem: GridLayout {", "Layout.fillWidth: tabView.scFill", "scCap: tabView.scCap",
+                     "visible: !tabView.scFill", "widths.push(tab ? tab.scMinWidth : 0)"):
+            self.assertIn(part, view)
+        # A tab insists on its label's width plus 16 px, capped by the bar where no number of lines fits (then it elides): the last column
+        # never leaves the bar.
+        self.assertIn("property real scCap: 100000", tab)
+        self.assertIn("Layout.minimumWidth: Math.min(scMinWidth, scCap)", tab)
+        # Every line of the bar is 64 px: the checked tab was taller than the rest and pushed the second line over the page below.
+        self.assertIn("Layout.preferredHeight: 64", tab)
+        self.assertIn("Layout.maximumHeight: 64", tab)
+        self.assertIn("readonly property real scMinWidth: tabTextItem.implicitWidth + 16", tab)
+        # A label that still does not fit is elided, never painted over its neighbour.
+        self.assertIn("elide: Text.ElideRight", tab)
+        self.assertIn("width: Math.min(implicitWidth, parent.width - 16)", tab)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the sub-tab rule")
+    def test_the_sub_tabs_take_the_fewest_lines_that_fit_the_bar(self):
+        view = self.patched(self.PREFS + "PreferencesTabView.qml")
+        fn = ""
+        for marker in ("function scColWidths(widths, rows)", "function scTotal(col)", "function scRowsFor(widths, avail)", "function scCapFor(widths, avail)"):
+            self.assertIn(marker, view, "the sub-tab bar has no way to stack: long labels run into each other")
+            start = view.index(marker)
+            fn += view[start:view.index("{", start)] + extract_qml_js_block(view, marker) + "\n"
+        # Implicit tab widths measured in the real Engine (OVERLAP-PROBE SUBTABS lines): label + 64 px each.
+        measured = {"en profile": [163, 184, 142, 136, 142, 194], "en settings": [131, 123, 88, 100, 154, 219],
+                    "zh profile": [104, 170, 104, 104, 104, 144], "zh settings": [104, 124, 104, 124, 104, 162],
+                    "es profile": [212, 193, 161, 185, 173, 235], "es settings": [181, 181, 88, 100, 162, 304]}
+        script = fn + r"""
+const assert = require('node:assert/strict');
+const measured = %s;
+const mins = (name) => measured[name].map(w => w - 64 + 16);              // scMinWidth: the label plus 16 px
+// The reported bars: Spanish at UI Scale 110 %% on the 800 px screen (a 679 px bar) stacks onto two lines (Profile at 100 %%, 752 px, too);
+// English and Chinese stay on one, as stock draws them; a 1280 px landscape screen keeps one line for every language.
+for (const bar of [679, 752]) assert.equal(scRowsFor(mins('es profile'), bar), 2, `es profile in ${bar}`);
+assert.equal(scRowsFor(mins('es settings'), 679), 2);
+assert.equal(scRowsFor(mins('es settings'), 752), 1);                      // 728 px of labels fit 752 px on one line
+for (const n of ['en profile', 'en settings', 'zh profile', 'zh settings']) assert.equal(scRowsFor(mins(n), 679), 1, n);
+for (const n of Object.keys(measured)) assert.equal(scRowsFor(mins(n), 1104), 1, n + ' landscape');
+let checked = 0;
+for (const n of Object.keys(measured)) {
+    let last = 4;
+    for (let avail = 300; avail <= 1300; avail += 10) {
+        const rows = scRowsFor(mins(n), avail);
+        const cols = Math.ceil(measured[n].length / rows), col = Array(cols).fill(0);
+        mins(n).forEach((w, i) => { col[i %% cols] = Math.max(col[i %% cols], w); });
+        // Each line's columns fit the bar, unless even three lines do not (then the labels elide).
+        assert.ok(rows === 3 || col.reduce((a, b) => a + b, 0) <= avail, `${n} ${avail}: ${rows} lines`);
+        assert.ok(rows <= last, `${n}: a wider bar never needs more lines (${avail})`);
+        last = rows; checked++;
+    }
+}
+assert.equal(checked, Object.keys(measured).length * 101);
+// The last resort: where three lines do not fit either (a 300 px bar and Spanish labels) the tabs' real widths, each at most the cap, still
+// add up to the bar: the right edge of the last column is the bar's, not 389 px in a 300 px bar. Where a line count fits, no cap bites.
+let capped = 0, uncapped = 0;
+for (const n of Object.keys(measured)) {
+    for (let avail = 120; avail <= 1300; avail += 5) {
+        const rows = scRowsFor(mins(n), avail), cap = scCapFor(mins(n), avail), cols = Math.ceil(measured[n].length / rows);
+        // Layout.minimumWidth of a tab is min(scMinWidth, scCap); a column is as wide as its widest tab.
+        const col = scColWidths(mins(n).map(w => Math.min(w, cap)), rows);
+        const edge = scTotal(col);
+        if (scTotal(scColWidths(mins(n), rows)) <= avail) { assert.equal(cap, 100000, `${n} ${avail}: a bar that fits needs no cap`); uncapped++; }
+        else { assert.ok(edge <= avail, `${n} ${avail}: the last column ends at ${edge}, outside the bar`); assert.ok(cap < 100000); capped++; }
+    }
+}
+assert.ok(capped > 30 && uncapped > 100, `${capped} ${uncapped}`);
+// The reported failure: Spanish Settings in a 300 px bar, three lines of two columns; every column elides to an equal share.
+assert.equal(scRowsFor(mins('es settings'), 300), 3);
+assert.equal(scCapFor(mins('es settings'), 300), 150);
+""" % json.dumps(measured)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the slider rule")
+    def test_a_slider_row_takes_the_smaller_slider_then_stacks_instead_of_running_under_it(self):
+        text = self.patched(self.PREFS + "Entries/Base/PrefsSliderEntry.qml")
+        prop = {}
+        for name in ("scValueRoom", "scStacked", "scSliderWidth"):
+            m = re.search(r"readonly property \w+ " + name + r": (.*)\n", text)
+            self.assertIsNotNone(m, f"the slider row has no {name}: a long label still runs under its slider")
+            prop[name] = m.group(1)
+        fits = re.search(r"function scFits\(sliderWidth\) \{ return (.*) \}\n", text)
+        self.assertIsNotNone(fits, "the slider row cannot tell whether its label fits beside the slider")
+        self.assertIn("scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0", text)
+        self.assertIn("Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default", text)
+        self.assertIn("width: entry.scSliderWidth", text)
+        self.assertEqual(text.count("verticalCenterOffset: entry.scLineShift"), 2, "the slider and its value both follow the stacked line")
+        script = """
+const assert = require('node:assert/strict');
+const PrefsComponentSizes = {SliderWidths: {Default: 250, Smaller: 186}, Heights: {Default: 64}};
+const seen = {stacked: 0, smaller: 0, normal: 0};
+let checked = 0;
+for (const hasValue of [true, false])
+for (const width of [679, 727, 752, 800, 1000, 1104])
+for (let scLabelWidth = 40; scLabelWidth <= 700; scLabelWidth += 3) {
+    const sliderValueLoader = {item: hasValue ? {} : null, width: 142};
+    const scValueRoom = %(scValueRoom)s;
+    const scFits = (sliderWidth) => %(fits)s;
+    const scStacked = %(scStacked)s;
+    const scSliderWidth = %(scSliderWidth)s;
+    const where = `width ${width} label ${scLabelWidth} value ${hasValue}`;
+    checked++;
+    if (scStacked) {
+        seen.stacked++;
+        // Two lines: the label has the upper one, the slider and its value fit the lower one at the stock width.
+        assert.equal(scSliderWidth, 250, where);
+        assert.ok(250 + scValueRoom <= width - 24, where + ': the slider fits its own line');
+        assert.ok(!scFits(186), where + ': stacked only when even the smaller slider leaves no room');
+    } else {
+        // One line: the label ends before the slider starts, with a 16 px gap.
+        assert.ok(scLabelWidth <= width - 48 - 16 - scValueRoom - scSliderWidth + 1e-9, where + ': the label runs under the slider');
+        if (scSliderWidth === 186) { seen.smaller++; assert.ok(!scFits(250), where + ': narrowed without need'); }
+        else { seen.normal++; assert.equal(scSliderWidth, 250, where); assert.ok(scFits(250), where); }
+    }
+}
+// The rule must be exercised: all three outcomes happen, and a short label keeps stock's slider on every width.
+assert.ok(seen.stacked > 100 && seen.smaller > 20 && seen.normal > 100, JSON.stringify(seen));
+assert.ok(checked > 1500);
+""" % {"scValueRoom": prop["scValueRoom"], "fits": fits.group(1), "scStacked": prop["scStacked"], "scSliderWidth": prop["scSliderWidth"]}
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_save_button_is_sized_to_the_text_it_shows(self):
+        text = self.patched(self.PREFS + "Entries/PrefsSavePreferences.qml")
+        # Stock measured "Saved" and "Save to my drive" in English; "Guardar en mi unidad" ran 8 px out of the button.
+        self.assertIn('metrics.advanceWidth(root.scT("Saved"))', text)
+        self.assertIn('metrics.advanceWidth(root.scT("Save to my drive"))', text)
+
+    def test_a_section_headline_fills_the_width_so_a_long_one_wraps(self):
+        # The About version line (release page and console URL, 1079 px on one line) sat in a Loader that was a layout child without
+        # fillWidth: the Loader, the section and the page's column took the line's width and the rest of the page ran off the screen.
+        text = self.patched(self.PREFS + "Entries/Base/Section.qml")
+        self.assertIn("Layout.fillWidth: true\n        Layout.preferredHeight: Math.max(40, headlineLoader.item", text)
+
+    def test_the_about_version_line_wraps_anywhere(self):
+        text = self.patched(self.PREFS + "Entries/Version.qml")
+        self.assertIn("wrapMode: Text.WrapAtWordBoundaryOrAnywhere", text)
+        self.assertNotIn("wrapMode: Text.WordWrap", text)
 
 
 class StreamingSlotIconTest(unittest.TestCase):

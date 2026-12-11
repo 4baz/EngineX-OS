@@ -17,6 +17,8 @@
 #   DOC_SHOT_SCREEN_WIDTH / DOC_SHOT_SCREEN_HEIGHT   Screen size (default 1280x800); 800x1280 is the portrait SYSTEM ONE
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
+#   DOC_SHOT_PAGE_SHOTS=1      With DOC_SHOT_OVERLAP=1 and DOC_SHOT_RAW_DIR: also save one screenshot of every page the check walks,
+#                              in <language>-pages/ (for a person to look at; the pass or fail still comes from the probe)
 #   (default)                  Render About & Update screenshots (06, 06c, shot-about-*)
 #
 # Arguments:
@@ -164,6 +166,7 @@ PY
 
     # Start stream-sync
     mkdir -p "$R/tmp/home"
+    [ "${DOC_SHOT_PAGE_SHOTS:-0}" != 1 ] || mkdir -p "$R/tmp/probe-shots"
     chroot "$R" /usr/local/bin/stream-sync --listen :8080 --cpu 3 > "$W/stream-sync.log" 2>&1 &
     SYNC_PID=$!
 
@@ -217,6 +220,10 @@ PY
     kill "$MOCK_PID" 2>/dev/null || true
     trap - EXIT
 
+    if [ -d "$R/tmp/probe-shots" ]; then
+        rm -rf "$(dirname "$OUT_PNG")/$LANG_PACK-pages"
+        cp -r "$R/tmp/probe-shots" "$(dirname "$OUT_PNG")/$LANG_PACK-pages"
+    fi
     if [ -f "$R/tmp/shot.png" ]; then
         cp "$R/tmp/shot.png" "$OUT_PNG"
         echo "PASS: $OUT_PNG rendered successfully"
@@ -283,12 +290,13 @@ fi
 if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
     echo "==> Checking Control Center list rows for overlap (${DOC_SHOT_BOARD:-JP07})..."
     cp "$REPO/tools/az01-packer/settings-overlap-probe.qml" "$W/probe.qml"
+    [ "${DOC_SHOT_PAGE_SHOTS:-0}" != 1 ] || sed -i 's/property bool pageShots: false/property bool pageShots: true/' "$W/probe.qml"
     status=0
     for pack in ${DOC_SHOT_PACKS:-en zh-Hans zh-Hant es}; do
         DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-overlap.png" || status=1
         grep -a 'OVERLAP-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" || true
         grep -aq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0' "$W/engine-$pack.log" || status=1
-        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; }
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }
     done
     [ "$status" = 0 ] && echo "PASS: no list row overlaps" || echo "FAIL: list rows overlap (lines above)"
     exit "$status"
