@@ -6,6 +6,7 @@
 #   one test:        sh run_tests.sh test_cfx_prim
 # -ffp-contract=off keeps float results identical between armhf and arm64 (no fused multiply-add on one only).
 # The hygiene test links without -lm on purpose: the module must not need libm.
+# test_cfx_work is built with the memset / memcpy / memmove linker wraps (see its header); the other tests are built as before.
 set -eu
 cd "$(dirname "$0")"
 CC=${CC:-gcc}
@@ -17,8 +18,14 @@ fail=0
 for t in $tests; do
     libs="-lm"
     [ "$t" = test_cfx_hygiene ] && libs=""
+    # test_cfx_work counts the bytes memset / memcpy / memmove write inside process(): real calls (-fno-builtin-*) and linker wraps, this test only.
+    wflags=""
+    if [ "$t" = test_cfx_work ]; then
+        wflags="-fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove"
+        libs="-Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -lm"
+    fi
     # shellcheck disable=SC2086
-    if ! $CC $CFLAGS "$t.c" $libs -o "$OUT/$t"; then echo "BUILD FAIL $t"; fail=1; continue; fi
+    if ! $CC $CFLAGS $wflags "$t.c" $libs -o "$OUT/$t"; then echo "BUILD FAIL $t"; fail=1; continue; fi
     if ! "$OUT/$t"; then echo "RUN FAIL $t"; fail=1; fi
 done
 rm -rf "$OUT"

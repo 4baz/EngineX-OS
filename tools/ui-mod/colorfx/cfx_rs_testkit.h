@@ -858,4 +858,131 @@ static void rs_test_golden(const struct rs_cfg *c, const unsigned long long *wan
     }
 }
 
+/* ---- quiet entry and immediate wake (QA finding 1): the idle clear is logical (no buffer is wiped inside process()) ----
+ * Three instances get the same one-frame calls. A is the effect as built. B is a reference that has its buffers really wiped (test
+ * side, outside process) the moment it goes idle, which is what the old code did inside process(): A and B must be bit identical for
+ * the whole run, through the quiet entry and the wake. E is a reference that never goes idle (its quiet counter is held at zero), so
+ * it keeps ringing: A must not cut an audible tail, i.e. match E bit for bit until the entry and stay within 1e-5 of it after (the
+ * tail is below -100 dB there). After the entry a silent input must give exact zeros (no stale tail), and the impulse response of the
+ * woken effect must equal the one of a freshly prepared effect with the same settings. */
+struct rs_wake_ops {
+    uint32_t (*idle)(const struct cfx_processor *);
+    uint32_t (*filled)(const struct cfx_processor *); /* 1 when the buffers are really zero (no logical clear pending) */
+    void (*wipe)(struct cfx_processor *);              /* really wipe the buffers (control thread work, never inside process) */
+    void (*hold_quiet)(struct cfx_processor *);        /* keep the quiet counter at zero (the instance never goes idle) */
+};
+
+static void rs_step3(struct cfx_processor *a, struct cfx_processor *b, struct cfx_processor *e, const struct rs_wake_ops *ops, float xl, float xr, float *oa, float *ob, float *oe) {
+    float il = xl, ir = xr, al[1], ar[1], bl[1], br[1], el[1], er[1];
+    const float *in[2] = {&il, &ir};
+    float *pa[2] = {al, ar}, *pb[2] = {bl, br}, *pe[2] = {el, er};
+    cfx_process(a, in, pa, 1u);
+    cfx_process(b, in, pb, 1u);
+    cfx_process(e, in, pe, 1u);
+    if (ops->idle(b) && !ops->filled(b)) ops->wipe(b);
+    if (e && !ops->idle(e)) ops->hold_quiet(e);
+    oa[0] = al[0]; oa[1] = ar[0]; ob[0] = bl[0]; ob[1] = br[0]; oe[0] = el[0]; oe[1] = er[0];
+}
+
+static void rs_test_wake_one(const struct rs_cfg *c, const struct rs_wake_ops *ops, unsigned rate, int color, int param, double limit_s) {
+    struct cfx_processor *a = cfx_t_make(c->effect, 0, rate, 2u), *b = cfx_t_make(c->effect, 1, rate, 2u), *e = cfx_t_make(c->effect, 2, rate, 2u);
+    if (!a || !b || !e) return;
+    struct cfx_processor *all[3] = {a, b, e};
+    for (unsigned i = 0; i < 3u; ++i) {
+        cfx_set_parameter(all[i], CFX_P_COLOR, rs_code(color));
+        cfx_set_parameter(all[i], CFX_P_PARAM, rs_code(param));
+    }
+    uint32_t seed = 4242u;
+    unsigned bad_ab = 0, bad_ae_pre = 0, bad_ae_post = 0, bad_zero = 0;
+    double max_tail = 0.0;
+    float oa[2], ob[2], oe[2];
+    unsigned long entered = 0, n = 0;
+    const unsigned engaged = rate * 4u / 10u;
+    for (; n < engaged; ++n) {
+        seed = seed * 1664525u + 1013904223u;
+        float x = ((float)(seed >> 8) / 8388608.0f - 1.0f) * 0.3f;
+        rs_step3(a, b, e, ops, x, -x * 0.7f, oa, ob, oe);
+        bad_ab += (oa[0] != ob[0]) + (oa[1] != ob[1]);
+        bad_ae_pre += (oa[0] != oe[0]) + (oa[1] != oe[1]);
+    }
+    for (unsigned i = 0; i < 3u; ++i) cfx_set_parameter(all[i], CFX_P_COLOR, 0.5f); /* the knob back at the neutral centre */
+    const unsigned long cap = (unsigned long)(limit_s * rate);
+    unsigned long after_idle = 0;
+    for (unsigned long k = 0; k < cap; ++k) {
+        rs_step3(a, b, e, ops, 0.0f, 0.0f, oa, ob, oe);
+        bad_ab += (oa[0] != ob[0]) + (oa[1] != ob[1]);
+        if (!entered && ops->idle(a)) entered = k + 1u;
+        if (!entered) {
+            bad_ae_pre += (oa[0] != oe[0]) + (oa[1] != oe[1]);
+        } else {
+            double d = fabs((double)oa[0] - (double)oe[0]);
+            if (fabs((double)oa[1] - (double)oe[1]) > d) d = fabs((double)oa[1] - (double)oe[1]);
+            if (d > max_tail) max_tail = d;
+            bad_ae_post += d > 1.0e-5;
+            if (++after_idle >= rate / 5u) break; /* 0.2 s of idle is enough: the wake comes next */
+        }
+    }
+    CFX_T_CHECK(entered != 0, "%s %u Hz colour %d param %d: the quiet entry never happened within %.0f s", c->name, rate, color, param, limit_s);
+    CFX_T_CHECK(ops->idle(a) && !ops->filled(a), "%s: after the quiet entry the buffers should be logically cleared, not wiped (fill counter 0)", c->name);
+    /* immediate wake: silent input first (exact zeros: no stale tail), then a burst, in lock step with the wiped reference */
+    for (unsigned i = 0; i < 3u; ++i) cfx_set_parameter(all[i], CFX_P_COLOR, rs_code(color));
+    for (unsigned long k = 0; k < (unsigned long)rate / 2u; ++k) {
+        rs_step3(a, b, e, ops, 0.0f, 0.0f, oa, ob, oe);
+        bad_ab += (oa[0] != ob[0]) + (oa[1] != ob[1]);
+        bad_zero += (oa[0] != 0.0f) + (oa[1] != 0.0f);
+    }
+    for (unsigned long k = 0; k < (unsigned long)rate * 2u; ++k) {
+        seed = seed * 1664525u + 1013904223u;
+        float x = k < (unsigned long)rate / 2u ? ((float)(seed >> 8) / 8388608.0f - 1.0f) * 0.5f : 0.0f;
+        rs_step3(a, b, e, ops, x, x * 0.4f, oa, ob, oe);
+        bad_ab += (oa[0] != ob[0]) + (oa[1] != ob[1]);
+    }
+    CFX_T_CHECK(bad_ab == 0, "%s %u Hz colour %d param %d: %u samples differ between the logically cleared effect and the effect with really wiped buffers (stale tail after the wake)", c->name, rate,
+                color, param, bad_ab);
+    CFX_T_CHECK(bad_zero == 0, "%s %u Hz colour %d param %d: %u samples of the woken effect are not zero on silent input (stale tail)", c->name, rate, color, param, bad_zero);
+    CFX_T_CHECK(bad_ae_pre == 0, "%s %u Hz: output differs from the never-idle reference before the quiet entry (%u samples)", c->name, rate, bad_ae_pre);
+    CFX_T_CHECK(bad_ae_post == 0, "%s %u Hz colour %d param %d: the output after the quiet entry differs from the still ringing reference by up to %.3g (an audible tail was cut)", c->name, rate,
+                color, param, max_tail);
+    printf("%s wake %u Hz colour %d param %d: quiet entry %.2f s after the knob returned, tail cut at most %.3g (below -100 dB)\n", c->name, rate, color, param,
+           (double)entered / rate, max_tail);
+
+    /* the impulse response of a woken effect equals the one of a freshly prepared effect with the same settings */
+    struct cfx_processor *w = a, *f = cfx_t_make(c->effect, 1, rate, 2u);
+    if (!f) return;
+    cfx_set_parameter(f, CFX_P_COLOR, rs_code(color));
+    cfx_set_parameter(f, CFX_P_PARAM, rs_code(param));
+    /* a is in the middle of its wake; park it again: knob to the centre, silence until idle, then wake with the same settings as f */
+    cfx_set_parameter(w, CFX_P_COLOR, 0.5f);
+    {
+        float z = 0.0f, o0, o1;
+        const float *in[2] = {&z, &z};
+        float *out[2] = {&o0, &o1};
+        for (unsigned long k = 0; k < (unsigned long)(limit_s * rate) && !(ops->idle(w) && !ops->filled(w)); ++k) cfx_process(w, in, out, 1u);
+        CFX_T_CHECK(ops->idle(w) && !ops->filled(w), "%s %u Hz: second quiet entry did not happen", c->name, rate);
+        cfx_set_parameter(w, CFX_P_COLOR, rs_code(color));
+        unsigned bad = 0, bad_pre = 0, nz = 0;
+        for (unsigned long k = 0; k < (unsigned long)rate * 3u / 2u; ++k) {
+            float x = k == (unsigned long)rate / 2u ? 1.0f : 0.0f, y = x * 0.6f, r0, r1, s0, s1;
+            const float *in2[2] = {&x, &y};
+            float *o2[2] = {&r0, &r1}, *o3[2] = {&s0, &s1};
+            cfx_process(w, in2, o2, 1u);
+            cfx_process(f, in2, o3, 1u);
+            if (k < (unsigned long)rate / 2u) bad_pre += (r0 != 0.0f) + (r1 != 0.0f) + (s0 != 0.0f) + (s1 != 0.0f);
+            else {
+                bad += (r0 != s0) + (r1 != s1);
+                nz += (r0 != 0.0f) + (r1 != 0.0f);
+            }
+        }
+        CFX_T_CHECK(bad_pre == 0, "%s %u Hz: output before the impulse is not silent after the wake (%u samples)", c->name, rate, bad_pre);
+        CFX_T_CHECK(nz > 1000u, "%s %u Hz: impulse response after the wake is empty", c->name, rate);
+        CFX_T_CHECK(bad == 0, "%s %u Hz colour %d param %d: the impulse response after the wake differs from a freshly prepared effect in %u samples", c->name, rate, color, param, bad);
+    }
+}
+
+static void rs_test_wake(const struct rs_cfg *c, const struct rs_wake_ops *ops) {
+    rs_test_wake_one(c, ops, 44100u, 200, 127, 45.0);
+    rs_test_wake_one(c, ops, 44100u, 30, 0, 45.0);
+    rs_test_wake_one(c, ops, 96000u, 255, 255, 60.0);
+}
+
 #endif /* CFX_RS_TESTKIT_H */

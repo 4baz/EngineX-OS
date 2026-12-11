@@ -13,7 +13,8 @@
  * tail is darker (dub-like), above it airier.
  * PARAM: tail brightness (damping), centre = nominal.
  * Tail management: returning to the centre fades only the wet input (20 ms); the combs keep ringing with the size they had
- * and decay naturally; below -120 dB for 0.2 s the state is cleared and process() becomes a plain copy.
+ * and decay naturally; below -120 dB for 0.2 s the state is cleared (logically: the buffers are never wiped inside process(), reads of positions not
+ * written since then return 0, see cfx_revspace.h) and process() becomes a plain copy.
  * See params/space.md. */
 #ifndef CFX_SPACE_H
 #define CFX_SPACE_H
@@ -61,7 +62,7 @@ static const float cfx_sp_quiet_s = 0.2f;
 struct cfx_space {
     struct cfx_processor base;
     struct cfx_sm send, dry, size, tilt, bright;
-    uint32_t idle, quiet_blocks, coef_valid;
+    uint32_t idle, quiet_blocks, coef_valid, fill;
     float last_size, last_tilt, last_bright, blk_peak, a_hp;
     uint32_t clen[2][CFX_SP_COMBS], coff[2][CFX_SP_COMBS], cidx[2][CFX_SP_COMBS];
     float cg[2][CFX_SP_COMBS], cpole[2][CFX_SP_COMBS], cin[2][CFX_SP_COMBS], clp[2][CFX_SP_COMBS];
@@ -73,9 +74,14 @@ struct cfx_space {
 
 static inline float cfx_sp_rt60(float size) { return cfx_exp2f(cfx_pwl(cfx_sp_rt_tab, 3u, size)); }
 
-static void cfx_sp_clear(struct cfx_space *s) {
+/* The big buffers: prepare() and reset() only (never inside process(): 324 KB). */
+static void cfx_sp_wipe(struct cfx_space *s) {
     memset(s->pool, 0, sizeof s->pool);
     memset(s->apb, 0, sizeof s->apb);
+    s->fill = CFX_RS_FILLED;
+}
+/* The small states: also the logical clear on quiet entry (fill = 0: reads of unwritten positions return 0). */
+static void cfx_sp_clear(struct cfx_space *s) {
     memset(s->cidx, 0, sizeof s->cidx);
     memset(s->clp, 0, sizeof s->clp);
     memset(s->apw, 0, sizeof s->apw);
@@ -165,6 +171,7 @@ static int cfx_space_prepare(struct cfx_processor *p, unsigned rate, unsigned ma
     cfx_sm_snap(&s->size);
     cfx_sm_snap(&s->tilt);
     cfx_sm_snap(&s->bright);
+    cfx_sp_wipe(s);
     cfx_sp_clear(s);
     s->idle = 1u;
     s->coef_valid = 0u;
@@ -174,6 +181,7 @@ static void cfx_space_reset(struct cfx_processor *p) {
     struct cfx_space *s = (struct cfx_space *)p;
     cfx_base_reset(p);
     if (!p->rate) return;
+    cfx_sp_wipe(s);
     cfx_sp_clear(s);
     s->idle = 1u;
     s->coef_valid = 0u;
@@ -185,6 +193,7 @@ static void cfx_space_set_parameter(struct cfx_processor *p, int id, float v) {
 
 static void cfx_space_process(struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
     struct cfx_space *s = (struct cfx_space *)p;
+    if (frames == 0u) return; /* an empty call touches nothing (not even the first-block snap or the pointers) */
     if (!p->rate) {
         cfx_copy_through(p, in, out, frames);
         return;
@@ -213,7 +222,8 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
             if (s->idle == 0u) {
                 if (send == 0.0f && s->send.t == 0.0f && s->blk_peak < cfx_sp_quiet_amp) {
                     if (++s->quiet_blocks >= quiet_need) {
-                        cfx_sp_clear(s);
+                        cfx_sp_clear(s); /* small states only; the buffers are cleared logically */
+                        s->fill = 0u;
                         s->idle = 1u;
                     }
                 } else {
@@ -251,7 +261,7 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
             for (unsigned i = 0; i < CFX_SP_COMBS; ++i) {
                 float *buf = s->pool + s->coff[c][i];
                 uint32_t ix = s->cidx[c][i];
-                float y = buf[ix];
+                float y = s->fill >= s->clen[c][i] ? buf[ix] : 0.0f; /* lap 0 after a logical clear: nothing written here yet */
                 s->clp[c][i] = cfx_flush(y + s->cpole[c][i] * (s->clp[c][i] - y));
                 buf[ix] = cfx_flush(x * s->cin[c][i] + s->cg[c][i] * s->clp[c][i]);
                 if (++ix >= s->clen[c][i]) ix = 0u;
@@ -266,7 +276,7 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
                     d_len += s->depth * cfx_rs_para(ph);
                     s->mod_ph[c][k - 2u] = cfx_phase_step(ph, s->mod_inc[c][k - 2u]);
                 }
-                float d = cfx_dl_tap_herm(s->apb[c][k], amask, s->apw[c][k], d_len);
+                float d = cfx_rs_tap_herm(s->apb[c][k], amask, s->apw[c][k], d_len, s->fill);
                 float v = cfx_flush(sum + cfx_sp_ap_g[k] * d);
                 cfx_dl_put(s->apb[c][k], amask, &s->apw[c][k], v);
                 sum = d - cfx_sp_ap_g[k] * v;
@@ -276,6 +286,7 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
         if (pk > s->blk_peak) s->blk_peak = pk;
         out[0][n] = xl * dry + res[0];
         if (stereo) out[1][n] = xr * dry + res[1];
+        cfx_rs_fill_step(&s->fill);
         ++p->tick;
     }
 }

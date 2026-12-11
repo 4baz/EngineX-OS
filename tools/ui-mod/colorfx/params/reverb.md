@@ -33,6 +33,16 @@ Input normalisation `sqrt(1 - g_ref^2)` (g_ref for a 49 ms line) keeps the wet l
   centre is bit identical to the held run for the whole tail.
 - When the send is exactly zero and the lines have been below -120 dB (1e-6) for 0.2 s the state is cleared (step < 2e-5, test
   tolerance; in practice ~1e-6) and process() copies the input: bit exact dry again. Measured 4.3 s after a return at RT60 2 s.
+- The quiet-entry clear never touches a big buffer inside `process()` (QA finding 1: it used to memset 344,376 bytes in one call; the rule is at most
+  64 KB per call). It resets only the small states (write positions, filter states, LFO phases: about 120 bytes) and sets a fill counter to 0.
+  The counter counts the samples written since that logical clear; a read of a position older than the counter returns 0 (`cfx_rs_tap`,
+  `cfx_rs_tap_herm` (every Hermite neighbour is checked on its own), `cfx_rs_allpass` in `cfx_revspace.h`; Space's comb read checks
+  `fill >= length`), which is what a cleared buffer holds there, so a wake-up is bit identical to the old wipe-then-run and to a freshly
+  prepared effect. Once the counter passes the longest delay the plain read is used. `prepare()` and `reset()` still wipe the buffers (control
+  thread). Tested in `test_cfx_work.c` (bytes per call, all twelve effects) and `rs_test_wake` (lock step against a really wiped reference and
+  a never-idle reference, exact zeros on silent input after the wake, impulse response equal to a fresh effect).
+- `process()` with `frames == 0` returns before anything is touched (the first-block snap is not consumed, the pointers may be NULL).
+- PARAM is read only from the canonical stored value `param[CFX_P_PARAM]` (`cfx_base_set` canonicalises it to the 8-bit code); there is no copy of the raw value and no TIME alias.
 - While idle (nothing rings) decay and tone follow their targets at once, so the state on leaving idle depends only on the
   control values, not on how they were approached (this is what makes reset equal to a fresh instance).
 - Stability: loop gain per line <= 0.9995 and < 1 for every PARAM, orthogonal feedback matrix, every state through `cfx_flush`,
@@ -56,4 +66,4 @@ elsewhere, mono and stereo, dying tail into the idle path) and in the conformanc
 
 ## Rates
 Lengths and times derive from seconds; prime length nearest above `round(seconds * rate)`. Same RT60 at 44.1/48/88.2/96 kHz
-within 1.5 % (low band) in the tests. Memory: struct 344584 bytes (8 lines x 8192, pre-delay, diffusers).
+within 1.5 % (low band) in the tests. Memory: struct 344592 bytes (8 lines x 8192, pre-delay, diffusers).
