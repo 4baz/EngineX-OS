@@ -109,7 +109,7 @@ static void rs_fft(double *re, double *im, unsigned n) {
  * h from sample `from`; band 0 = broadband, 1 = low (< 300 Hz), 2 = high (> 5 kHz). */
 static double rs_rt60(const float *h, unsigned n, unsigned from, unsigned rate, int band) {
     static double e[RS_N];
-    struct cfx_biquad a, b;
+    struct cfx_biquad a = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}, b = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     cfx_bq_clear(&a);
     cfx_bq_clear(&b);
     if (band == 1) { cfx_bq_set(&a, CFX_BQ_LP, 300.0f, 0.7071f, 0.0f, rate); b = a; }
