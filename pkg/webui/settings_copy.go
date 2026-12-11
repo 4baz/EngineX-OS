@@ -70,6 +70,11 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 			delete(all, key)
 		}
 	}
+	for key := range copyUIEnums {
+		if string(all[key]) == `""` {
+			delete(all, key)
+		}
+	}
 	if string(all["fineTempoRange"]) == "0" {
 		delete(all, "fineTempoRange")
 	}
