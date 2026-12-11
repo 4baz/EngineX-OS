@@ -39,7 +39,13 @@ func DecodeLocalFile(path string, ticker Ticker) (audio *Audio, err error) {
 	case sniffFLAC:
 		audio, err = DecodeFLAC(br)
 	case sniffMP3Sync:
-		audio, err = DecodeMP3(br)
+		if FindAVDecBinary() == "" {
+			audio, err = DecodeMP3(br)
+		} else {
+			// The stock helper's optimized MP3 decoder is several times faster on
+			// the armhf deck CPU than the pure-Go fallback used without a helper.
+			err = fmt.Errorf("%w: MP3 uses the stock helper when installed", ErrUnsupportedAudio)
+		}
 	case sniffAIFF:
 		audio, err = DecodeAIFF(br)
 	case sniffOgg:
