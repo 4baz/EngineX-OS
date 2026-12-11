@@ -1,0 +1,43 @@
+# Reverb
+
+Design (clean room, from the report's "stereo reverb core with color, parameter, room or decay controls, internal feedback
+and tail management"): COLOR send -> low cut -> 12 ms pre-delay -> 4 all-pass diffusers per channel -> 8-line feedback delay
+network (orthogonal Walsh-Hadamard matrix, prime line lengths 29.7 .. 68.3 ms from seconds, Hermite taps modulated +-0.25 ms
+by 8 deterministic slow LFOs, one-pole damping per line) -> orthogonal sign patterns read the lines as L and R -> tone
+filter -> sum with the ducked dry. All numbers are in the static const block at the top of `cfx_reverb.h`.
+
+| id | meaning | range | centre code | default | smoothing |
+| --- | --- | --- | --- | --- | --- |
+| `CFX_P_COLOR` | reverb amount, away from the centre in either direction | 8-bit code 0..255 | 127 and 128 (neutral band, exactly dry) | 0.5 | send and dry gains 20 ms, tone 60 ms |
+| `CFX_P_PARAM` | decay (room size) | 8-bit code | 127.5 (RT60 2.0 s) | 0.5 | 120 ms |
+
+Other ids are ignored.
+
+## COLOR
+`b = cfx_bipolar8(code, 127, 128)`, `a = |b|`. Wet send = pwl(a): (0, 0), (0.125, 0.10), (0.5, 0.72), (1, 1.55). Dry gain = pwl(a):
+(0, 1), (0.125, 0.98), (0.5, 0.80), (1, 0.55). Below the centre (b < 0) the wet is warmer: low-pass 18 kHz -> 2.5 kHz as a goes
+0 -> 1, wet level trim x0.70 at full left. Above the centre it is brighter and leaner: wet low cut 100 Hz -> 600 Hz, trim x1.45 at
+full right. The wet always has a 100 Hz low cut or higher (bass does not wash out). Measured (white noise 0.3, PARAM centre, wet
+level re input): code 130 -44 dB, 140 -29, 160 -15, 190 -8, 220 -4, 255 -0.2; code 110 -26, 80 -13, 40 -8, 0 -5.
+
+## PARAM
+8-bit code -> log2(RT60): (0, 0.35 s), (0.5, 2.0 s), (1, 9.0 s), piecewise linear in log2 seconds. Each line gets
+`g = 10^(-3 L / RT60)` (DC) and a damping one-pole whose gain at 6 kHz is the DC gain times what gives RT60(6 kHz) = 0.45 x RT60
+(`cfx_rs_loop_design`: defined in Hz, so the same at every rate). Line lengths and the pre-delay never change with PARAM (no
+zipper); only gains and damping poles move, every 16 samples, from the smoothed PARAM.
+Input normalisation `sqrt(1 - g_ref^2)` (g_ref for a 49 ms line) keeps the wet level roughly independent of RT60.
+
+## Tail management
+- COLOR to the neutral band only fades the wet INPUT (20 ms). The network keeps ringing with the decay and tone it had (they
+  are frozen while the control is neutral) and decays naturally. Measured: after a noise burst, the output with a return to the
+  centre is bit identical to the held run for the whole tail.
+- When the send is exactly zero and the lines have been below -120 dB (1e-6) for 0.2 s the state is cleared (step < 2e-5, test
+  tolerance; in practice ~1e-6) and process() copies the input: bit exact dry again. Measured 4.3 s after a return at RT60 2 s.
+- While idle (nothing rings) decay and tone follow their targets at once, so the state on leaving idle depends only on the
+  control values, not on how they were approached (this is what makes reset equal to a fresh instance).
+- Stability: loop gain per line <= 0.9995 and < 1 for every PARAM, orthogonal feedback matrix, every state through `cfx_flush`,
+  wet input sanitised (NaN / inf to 0, clamp +-16). No freeze mode.
+
+## Rates
+Lengths and times derive from seconds; prime length nearest above `round(seconds * rate)`. Same RT60 at 44.1/48/88.2/96 kHz
+within 1.5 % (low band) in the tests. Memory: struct 344584 bytes (8 lines x 8192, pre-delay, diffusers).
