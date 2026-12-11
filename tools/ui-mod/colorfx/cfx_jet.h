@@ -32,10 +32,11 @@ static const float cfx_jet_level_xy[] = {0.00f, 0.00f, 0.50f, 1.00f, 1.00f, 1.30
 #define CFX_JET_PHASE_SPAN 0.15f
 #define CFX_JET_LP_HZ 7500.0f     /* loop low-pass, times (1 - 0.35 |colour|) */
 #define CFX_JET_LP_DARK 0.35f
-#define CFX_JET_HP_HZ 50.0f       /* bass stays out of the comb */
+#define CFX_JET_HP_HZ 80.0f       /* bass stays out of the comb (a kick on a comb peak is what clips) */
 #define CFX_JET_LIM 1.6f
 #define CFX_JET_COMP 0.7f         /* wet compensation sqrt(1 - 0.7 g^2) */
-#define CFX_JET_NORM 0.4f         /* output normalisation 1 / (1 + 0.4 mix) */
+#define CFX_JET_NORM 0.4f         /* output normalisation 1 / (1 + 0.4 mix + 0.4 mix |g|) */
+#define CFX_JET_NORM_FB 0.4f
 #define CFX_JET_TAU_MIX 0.040f
 #define CFX_JET_TAU_FB 0.060f
 #define CFX_JET_TAU_DEPTH 0.120f
@@ -145,7 +146,7 @@ static void cfx_jet_process(struct cfx_processor *p, const float *const *in, flo
         (void)cfx_sm_step(&j->sm_lp);
         if (((p->tick + i) & (CFX_COEF_BLOCK - 1u)) == 0u) cfx_jet_refresh(j);
         const float wet_gain = mix * j->comp;
-        const float norm = 1.0f / (1.0f + CFX_JET_NORM * mix);
+        const float norm = 1.0f / (1.0f + CFX_JET_NORM * mix + CFX_JET_NORM_FB * mix * cfx_absf(q->g));
         for (unsigned ch = 0; ch < chans; ++ch) {
             float phc = j->ph + (ch ? off : 0.0f);
             phc -= (float)(int)phc;

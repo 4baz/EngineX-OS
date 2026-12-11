@@ -116,7 +116,7 @@ static void test_glide_pitch(void) {
             double f = edj_freq(edj_aux[0], w, w + 4800u, rate);
             if (f > 0.0 && f < fmin_) fmin_ = f;
             if (f > fmax_) fmax_ = f;
-            double cr = edj_click_ratio(edj_aux[0], w, w + 4800u, f > 0.0 ? f : 1000.0, rate);
+            double cr = edj_click_ratio(edj_aux[0], w, w + 4800u, dir ? 1000.0 * (1.0 + CFX_ECHO_VMAX) : 1000.0, rate);
             if (cr > worst_click) worst_click = cr;
         }
         double fsettled = edj_freq(edj_aux[0], 8u * rate, 9u * rate, rate);
@@ -126,7 +126,7 @@ static void test_glide_pitch(void) {
         CFX_T_CHECK(fabs(fbefore - 1000.0) < 1.0 && fabs(fsettled - 1000.0) < 1.0, "echo glide: pitch not restored (%.2f, %.2f)", fbefore, fsettled);
         if (dir == 0) CFX_T_CHECK(fmin_ < 800.0, "echo glide: no pitch bend down (min %.1f Hz)", fmin_);
         else CFX_T_CHECK(fmax_ > 1250.0, "echo glide: no pitch bend up (max %.1f Hz)", fmax_);
-        CFX_T_CHECK(worst_click < 1.7, "echo glide: click ratio %.2f", worst_click);
+        CFX_T_CHECK(worst_click < 1.2, "echo glide: click ratio %.2f (re the highest pitch reached)", worst_click);
     }
 }
 

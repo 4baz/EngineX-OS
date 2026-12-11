@@ -144,6 +144,15 @@ static void edj_bands(const float *x, unsigned n, unsigned rate, double out[3]) 
     }
     for (int k = 0; k < 3; ++k) out[k] = edj_db(sqrt(e[k] / (double)n));
 }
+/* FNV-1a over the float bits of both channels: native and armhf renders must print the same value. */
+static uint32_t edj_crc(const float *l, const float *r, unsigned n) {
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0; i < n; ++i) {
+        uint32_t a = cfx_f2u(l[i]), b = cfx_f2u(r[i]);
+        for (int k = 0; k < 4; ++k) { h = (h ^ ((a >> (8 * k)) & 255u)) * 16777619u; h = (h ^ ((b >> (8 * k)) & 255u)) * 16777619u; }
+    }
+    return h;
+}
 static void edj_report(const char *label, const float *l, const float *r, const float *dry, unsigned n, unsigned rate) {
     double b[3], bd[3];
     edj_bands(l, n, rate, b);
@@ -152,6 +161,7 @@ static void edj_report(const char *label, const float *l, const float *r, const 
     unsigned clip = 0;
     for (unsigned i = 0; i < n; ++i)
         if (fabsf(l[i]) >= 1.0f || fabsf(r[i]) >= 1.0f) ++clip;
+    printf("  crc %08x", edj_crc(l, r, n));
     printf("  %-14s peak %.3f rms %.1f dB (dry %.1f) dc %.5f clipped %u  bands <300 %.1f / 300-3k %.1f / >3k %.1f dB (dry %.1f / %.1f / %.1f)\n", label,
            (double)cfx_t_maxabs(l, n) > (double)cfx_t_maxabs(r, n) ? (double)cfx_t_maxabs(l, n) : (double)cfx_t_maxabs(r, n), edj_db(edj_rms(l, 0, n)),
            edj_db(edj_rms(dry, 0, n)), dc, clip, b[0], b[1], b[2], bd[0], bd[1], bd[2]);
