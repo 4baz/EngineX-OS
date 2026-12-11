@@ -238,7 +238,7 @@ static size_t make_stream_reply(char *out, double bpm, const uchar *track, const
         memset(out + at, 0, payload_len);
         for (int k = 0; k < 8; k++) {
             out[at + k] = (uchar)((available - previous) >> (56 - 8 * k));
-            out[at + 8 + k] = (uchar)(TEST_BINS >> (56 - 8 * k));
+            out[at + 8 + k] = (uchar)((uint64_t)TEST_BINS >> (56 - 8 * k));
         }
         memcpy(out + at + 16, ov + 16, 8);
         memcpy(out + at + 24, ov + 24 + 3 * previous, 3 * (available - previous));

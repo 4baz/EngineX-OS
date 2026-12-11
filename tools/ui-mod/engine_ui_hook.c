@@ -6672,6 +6672,7 @@ static int oa_bgx_stream_record(const char *record, uint32_t len, struct oa_perf
     }
     memcpy(copy, payload, payload_len);
     if (!oa_read_perf_buffer(copy, payload_len, p)) {
+        free(copy);
         return 0;
     }
     oa_bgx_stream_final = 1;
