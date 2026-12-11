@@ -10,13 +10,23 @@
  *                                       rate-dependent value and clears all state, as reset() does. Returns 0, or -1
  *                                       when the rate (CFX_MIN_RATE..CFX_MAX_RATE) or the channel count (1 or 2) is not
  *                                       supported; the processor then stays unprepared and process() passes audio through.
+ *                                       A valid channel count (1 or 2) is remembered even when the rate is rejected, so the
+ *                                       pass-through copies the layout the caller asked for (a mono request never reads or
+ *                                       writes channel 1, a stereo request copies both). An invalid count leaves the layout
+ *                                       as it was (one channel before the first valid request).
  *   reset()                             Back to the initial state: delay lines, filters, oscillator phases, envelopes,
  *                                       pitch buffers, smoothers. Parameters keep their last values; the first block after
  *                                       a reset takes them without smoothing (cfx_base_take_fresh()).
- *   set_parameter(id, value)            value is normalised 0..1 (NaN ignored, out of range clamped). Takes effect at the
+ *   set_parameter(id, value)            value is normalised 0..1 (NaN ignored, out of range clamped). CFX_P_PARAM is an
+ *                                       8-bit control like COLOR: it is canonicalised to its code first (cfx_param_canon),
+ *                                       so every value that rounds to the same code sounds the same; code 128 is exactly
+ *                                       0.5, the default. Takes effect at the
  *                                       next sample processed; the effect smooths it with a fixed time in seconds, per
  *                                       sample, so the result does not depend on where the host splits its blocks.
- *   process(in, out, frames)            Any frame count including 0, any block boundary. Planar: in[ch][i], out[ch][i].
+ *   process(in, out, frames)            Any frame count. frames == 0 returns at once, before any state or pointer is
+ *                                       touched (in and out may be NULL): it consumes nothing, not even the first-block
+ *                                       "fresh" snap, so an empty call between prepare / reset and the first parameter
+ *                                       update changes nothing. Any block boundary. Planar: in[ch][i], out[ch][i].
  *                                       in == out (per channel) is allowed and gives the same result as separate buffers;
  *                                       partial overlap is not. With channels == 1 only in[0] / out[0] are touched.
  *                                       Per frame an effect reads its inputs before it writes its outputs.
@@ -127,6 +137,13 @@ static inline int cfx_ctl8(float v) {
 }
 static inline float cfx_ctl8_norm(int code) { return (float)(code < 0 ? 0 : (code > 255 ? 255 : code)) * (1.0f / 255.0f); }
 
+/* The canonical value of the 8-bit PARAM control: every value that rounds to one code gives the same float. Code 128 is exactly 0.5 so
+ * the nominal default (0.5) is the value of its code and no default is retuned. COLOR is quantised by each effect's own curve. */
+static inline float cfx_param_canon(float v) {
+    int code = cfx_ctl8(v);
+    return code == 128 ? 0.5f : cfx_ctl8_norm(code);
+}
+
 /* ---- effect side: the common parts of the five calls ---- */
 static inline void cfx_base_defaults(struct cfx_processor *p) {
     for (unsigned i = 0; i < CFX_P_COUNT; ++i) p->param[i] = 0.5f;
@@ -140,9 +157,9 @@ static inline void cfx_base_attach(struct cfx_processor *p, const struct cfx_vtb
 static inline int cfx_base_prepare(struct cfx_processor *p, unsigned rate, unsigned max_block, unsigned channels) {
     p->rate = 0;
     p->tick = 0;
+    if (channels >= 1u && channels <= CFX_MAX_CHANNELS) p->channels = channels; /* the layout asked for, even if the rate is rejected */
     if (rate < CFX_MIN_RATE || rate > CFX_MAX_RATE || channels < 1u || channels > CFX_MAX_CHANNELS) return -1;
     p->rate = rate;
-    p->channels = channels;
     p->max_block = max_block;
     p->fresh = 1u;
     return 0;
@@ -161,14 +178,16 @@ static inline int cfx_base_take_fresh(struct cfx_processor *p) {
 static inline int cfx_base_set(struct cfx_processor *p, int id, float v) {
     if (id < 0 || id >= CFX_P_COUNT) return 0;
     if (!(v == v)) return 0;
-    p->param[id] = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    p->param[id] = id == CFX_P_PARAM ? cfx_param_canon(v) : v;
     return 1;
 }
 /* process() of an unprepared processor, and the building block of passthrough stubs: out = in, in-place safe. */
 static inline void cfx_copy_through(const struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
-    unsigned chans = p->channels ? p->channels : 1u;
+    unsigned chans = p->channels >= 1u && p->channels <= CFX_MAX_CHANNELS ? p->channels : 1u;
+    if (!frames) return;
     for (unsigned ch = 0; ch < chans; ++ch)
-        if (in[ch] != out[ch] && frames) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+        if (in[ch] != out[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
 }
 
 #endif /* CFX_H */

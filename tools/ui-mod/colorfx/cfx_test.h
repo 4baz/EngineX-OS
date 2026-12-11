@@ -429,6 +429,116 @@ static void cfx_t_conformance_hostile(int effect, unsigned rate, const struct cf
     }
 }
 
+/* Layout after a failed prepare: the pass-through must follow the channel count the caller asked for (a stereo request copies both
+ * channels even though the rate was rejected; after a successful stereo prepare, a rejected mono request must not touch channel 1). */
+static void cfx_t_conformance_layout(int effect) {
+    const char *name = cfx_effect_name(effect);
+    enum { N = 64 };
+    float a[2][N], b[2][N];
+    cfx_t_gen_noise(a[0], N, 0.5f, 5u);
+    cfx_t_gen_noise(a[1], N, 0.5f, 6u);
+    /* 1. fresh instance, stereo request at an unsupported rate */
+    memset(&cfx_t_slot[0], 0, sizeof cfx_t_slot[0]);
+    struct cfx_processor *p = cfx_create(effect, &cfx_t_slot[0], sizeof cfx_t_slot[0]);
+    CFX_T_CHECK(p != NULL, "%s: create", name);
+    if (!p) return;
+    CFX_T_CHECK(cfx_prepare(p, 8000u, 512u, 2u) != 0, "%s: prepare accepted 8000 Hz", name);
+    const float *in2[2] = {a[0], a[1]};
+    float *out2[2] = {b[0], b[1]};
+    memset(b, 0, sizeof b);
+    cfx_process(p, in2, out2, N);
+    CFX_T_CHECK(!memcmp(a[0], b[0], sizeof a[0]) && !memcmp(a[1], b[1], sizeof a[1]), "%s: a stereo request rejected for its rate does not pass both channels through", name);
+    /* 2. after a successful stereo prepare, a mono request at an unsupported rate: channel 1 is never touched (NULL pointers) */
+    CFX_T_CHECK(cfx_prepare(p, 48000u, 512u, 2u) == 0, "%s: stereo prepare", name);
+    CFX_T_CHECK(cfx_prepare(p, 8000u, 512u, 1u) != 0, "%s: prepare accepted 8000 Hz (mono)", name);
+    const float *in1[2] = {a[0], NULL};
+    float *out1[2] = {b[0], NULL};
+    memset(b, 0, sizeof b);
+    cfx_process(p, in1, out1, N);
+    CFX_T_CHECK(!memcmp(a[0], b[0], sizeof a[0]), "%s: a mono request rejected for its rate does not pass channel 0 through", name);
+    /* 3. after a successful mono prepare, a stereo request at an unsupported rate copies both channels */
+    CFX_T_CHECK(cfx_prepare(p, 48000u, 512u, 1u) == 0, "%s: mono prepare", name);
+    CFX_T_CHECK(cfx_prepare(p, 8000u, 512u, 2u) != 0, "%s: prepare accepted 8000 Hz (stereo again)", name);
+    memset(b, 0, sizeof b);
+    cfx_process(p, in2, out2, N);
+    CFX_T_CHECK(!memcmp(a[0], b[0], sizeof a[0]) && !memcmp(a[1], b[1], sizeof a[1]), "%s: stereo request after a mono prepare does not pass both channels through", name);
+    /* 4. an invalid channel count leaves the layout as it was and iterates over nothing untrusted */
+    CFX_T_CHECK(cfx_prepare(p, 48000u, 512u, 7u) != 0 && cfx_prepare(p, 48000u, 512u, 0u) != 0, "%s: prepare accepted a bad channel count", name);
+    memset(b, 0, sizeof b);
+    cfx_process(p, in2, out2, N);
+    CFX_T_CHECK(!memcmp(a[0], b[0], sizeof a[0]) && !memcmp(a[1], b[1], sizeof a[1]), "%s: pass-through after a bad channel count", name);
+}
+
+/* A zero-frame call returns before touching any state or pointer: an empty call between prepare (or reset) and the first parameter
+ * update changes nothing, whatever the first-block snap would have done. */
+static void cfx_t_conformance_zero_first(int effect, const struct cfx_t_opts *o) {
+    const char *name = cfx_effect_name(effect);
+    const unsigned rate = 48000u, n = 12000u;
+    struct cfx_t_ev ev[32];
+    unsigned nev = cfx_t_script(ev, n);
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.5f, 41u);
+    cfx_t_gen_noise(cfx_t_in[1], n, 0.5f, 42u);
+    for (unsigned chans = 1u; chans <= 2u; ++chans) {
+        const float *in[2] = {cfx_t_in[0], chans > 1u ? cfx_t_in[1] : NULL};
+        float *ref[2] = {cfx_t_out[0][0], chans > 1u ? cfx_t_out[0][1] : NULL};
+        float *tst[2] = {cfx_t_out[1][0], chans > 1u ? cfx_t_out[1][1] : NULL};
+        struct cfx_processor *a = cfx_t_make(effect, 0, rate, chans);
+        if (!a) return;
+        cfx_t_render(a, in, ref, n, 225u, ev, nev, 0, 0);
+        for (unsigned variant = 0; variant < 2u; ++variant) {
+            struct cfx_processor *q = cfx_t_make(effect, 1, rate, chans);
+            if (!q) return;
+            if (variant) {
+                cfx_t_render(q, in, tst, 3000u, 225u, ev, nev, 0, 0); /* something to reset away */
+                cfx_reset(q);
+            }
+            cfx_process(q, NULL, NULL, 0u); /* the empty call comes before the first parameter update */
+            cfx_t_render(q, in, tst, n, 225u, ev, nev, 0, 0);
+            for (unsigned ch = 0; ch < chans; ++ch) {
+                float d = cfx_t_maxdiff(cfx_t_out[0][ch], cfx_t_out[1][ch], n);
+                CFX_T_CHECK(d <= o->block_tol, "%s %uch ch%u %s: an empty call before the first parameter update changes the output by %.5g", name, chans, ch,
+                            variant ? "after reset" : "after prepare", (double)d);
+            }
+        }
+    }
+}
+
+/* PARAM (like COLOR) is an 8-bit control: every value that rounds to one code must sound identical, including a change in the middle
+ * of a run. Code 128 is exactly the default 0.5. */
+static void cfx_t_conformance_param_code(int effect, const struct cfx_t_opts *o) {
+    const char *name = cfx_effect_name(effect);
+    const unsigned rate = 48000u, n = 9600u;
+    static const int codes[] = {0, 1, 2, 64, 100, 127, 128, 129, 200, 254, 255};
+    static const float deltas[] = {-0.4f, 0.4f};
+    static const int ids[] = {CFX_P_PARAM, CFX_P_COLOR};
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.5f, 51u);
+    cfx_t_gen_noise(cfx_t_in[1], n, 0.5f, 52u);
+    const float *in[2] = {cfx_t_in[0], cfx_t_in[1]};
+    float *ref[2] = {cfx_t_out[0][0], cfx_t_out[0][1]};
+    float *tst[2] = {cfx_t_out[1][0], cfx_t_out[1][1]};
+    for (unsigned k = 0; k < 2u; ++k) {
+        int id = ids[k], other = id == CFX_P_PARAM ? CFX_P_COLOR : CFX_P_PARAM;
+        for (unsigned c = 0; c < sizeof codes / sizeof codes[0]; ++c) {
+            struct cfx_t_ev ev[3] = {{0, other, 0.8f}, {0, id, 0.3f}, {n / 2u, id, cfx_ctl8_norm(codes[c])}};
+            struct cfx_processor *a = cfx_t_make(effect, 0, rate, 2u);
+            if (!a) return;
+            cfx_t_render(a, in, ref, n, 225u, ev, 3u, 0, 0);
+            for (unsigned d = 0; d < sizeof deltas / sizeof deltas[0]; ++d) {
+                float v = ((float)codes[c] + deltas[d]) * (1.0f / 255.0f);
+                struct cfx_t_ev ev2[3] = {{0, other, 0.8f}, {0, id, 0.3f}, {n / 2u, id, v}};
+                struct cfx_processor *b = cfx_t_make(effect, 1, rate, 2u);
+                if (!b) return;
+                cfx_t_render(b, in, tst, n, 225u, ev2, 3u, 0, 0);
+                for (unsigned ch = 0; ch < 2u; ++ch) {
+                    float diff = cfx_t_maxdiff(cfx_t_out[0][ch], cfx_t_out[1][ch], n);
+                    CFX_T_CHECK(diff <= o->block_tol, "%s: %s code %d given as %.4f differs from the code's own value by %.5g on ch%u", name,
+                                id == CFX_P_PARAM ? "PARAM" : "COLOR", codes[c], (double)v, (double)diff, ch);
+                }
+            }
+        }
+    }
+}
+
 static void cfx_t_conformance(int effect, const struct cfx_t_opts *o) {
     static const unsigned rates[] = {44100u, 48000u, 96000u};
     for (unsigned r = 0; r < 3u; ++r) {
@@ -439,6 +549,9 @@ static void cfx_t_conformance(int effect, const struct cfx_t_opts *o) {
     for (unsigned r = 0; r < 3u; ++r) cfx_t_conformance_hostile(effect, rates[r], o);
     cfx_t_conformance_rate_change(effect, o);
     cfx_t_conformance_edges(effect, o);
+    cfx_t_conformance_layout(effect);
+    cfx_t_conformance_zero_first(effect, o);
+    cfx_t_conformance_param_code(effect, o);
 }
 
 #endif /* CFX_TEST_H */
