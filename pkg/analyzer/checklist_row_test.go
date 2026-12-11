@@ -43,6 +43,12 @@ func TestAnalyzerChecklistRowRunsItsTests(t *testing.T) {
 		"TestAnalyzerSocketServesRowsEngineAddedWithZeroPdbImportKey",
 		"TestOverviewFollowsEngineModel",
 		"TestOverviewStreamMatchesBatch",
+		"TestPerformanceBlobsRawBandPeaksAreFloat32Exact",
+		"TestOverviewProgressPublishesEachBinOnce",
+		"TestOverviewProgressTwentyMinutes",
+		"TestOverviewProgressBinsEqualFinal",
+		"TestOverviewCompactionConservesEnergy",
+		"TestExplicitAnalyzeWithEngineSelectedIgnoresTheStreamRequest",
 		"TestKeyAccuracyFloor",
 	} {
 		if !re.MatchString(name) {
