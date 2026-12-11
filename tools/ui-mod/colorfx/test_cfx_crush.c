@@ -4,7 +4,55 @@
 #define _POSIX_C_SOURCE 200809L
 #include "test_cfx_fcaudio.h"
 
+#define PIN_LEV_R 33u
+#define PIN_RUNS 1.00, 1.26, 2.44, 5.14, 12.84
+#define PIN_ERR {126, 0.5f, -32.0}, {126, 0.0f, -31.6}, {126, 1.0f, -32.5}, {125, 0.5f, -20.5}, {123, 0.5f, -9.6}, {120, 0.5f, -2.4}, {129, 0.5f, -32.1}, {129, 0.0f, -31.6}, {130, 0.5f, -20.7}, {132, 0.5f, -10.0}, {135, 0.5f, -2.9}
+#define PIN_EFF_L 11.64, 9.86, 8.27, 6.13, 4.64, 3.33, 2.07
+#define PIN_EFF_R 12.24, 9.94, 8.34, 6.90, 4.88
+#define PIN_FP 0x3c9d28e8u
+#define PIN_TONE_ENV 0.0607, 0.1404, 0.3865, 0.4978, 0.4575
+#define PIN_GAINS \
+    {48000u, 89, 0.5f, 14000.0, 0.5f, -2.97}, {48000u, 51, 0.5f, 9000.0, 0.7f, -2.94}, {48000u, 0, 0.5f, 5000.0, 0.9f, -3.95}, \
+    {48000u, 89, 0.0f, 6000.0, 0.5f, -13.84}, {48000u, 89, 1.0f, 15000.0, 0.5f, +0.01}, {48000u, 255, 0.5f, 1000.0, 0.8f, -1.01}, \
+    {48000u, 255, 0.0f, 600.0, 0.8f, -3.47}, {48000u, 255, 1.0f, 3000.0, 0.8f, -10.45}, {48000u, 200, 0.5f, 6000.0, 0.8f, -3.17}, \
+    {96000u, 0, 0.5f, 5000.0, 0.9f, -3.82}, {96000u, 255, 0.5f, 3000.0, 0.8f, -2.49}, {22050u, 255, 0.0f, 400.0, 0.8f, -13.84}, \
+    {22050u, 255, 0.0f, 250.0, 0.8f, -2.10}, {44100u, 160, 0.5f, 9000.0, 0.8f, -1.16}
+
 static float code_f(int code) { return (float)code / 255.0f; }
+
+/* Design values written from params/crush.md, independent of the production tables and defines. */
+static const double D_BITS_L_A[6] = {0.00, 0.15, 0.35, 0.60, 0.80, 1.00};
+static const double D_BITS_L[6] = {16.0, 12.5, 9.0, 6.0, 4.0, 2.0};
+static const double D_BITS_R_A[5] = {0.00, 0.20, 0.50, 0.80, 1.00};
+static const double D_BITS_R[5] = {16.0, 14.0, 10.0, 7.0, 5.0};
+static const double D_RATE_R[5] = {1.0, 1.0, 2.5, 6.0, 12.0}; /* at the same a nodes as the right bits */
+#define D_MIX_A 0.08
+#define D_TAU_AMT 0.020
+static double d_interp(const double *x, const double *y, unsigned n, double v) {
+    if (v <= x[0]) return y[0];
+    for (unsigned i = 1; i < n; ++i)
+        if (v <= x[i]) return y[i - 1u] + (y[i] - y[i - 1u]) * (v - x[i - 1u]) / (x[i] - x[i - 1u]);
+    return y[n - 1u];
+}
+static double d_bits(int right, double a) { return right ? d_interp(D_BITS_R_A, D_BITS_R, 5u, a) : d_interp(D_BITS_L_A, D_BITS_L, 6u, a); }
+/* the quantizer in the float domain, from the written design: round to the nearest of 2^bits levels spread over the 16-bit range, ties up */
+static double d_quant(double x, unsigned bits) {
+    double v = x * 32768.0;
+    if (v < -32768.0) v = -32768.0;
+    if (v > 32768.0) v = 32768.0;
+    double i = floor(v + 0.5);
+    if (bits >= 16u) return i / 32768.0;
+    double step = ldexp(1.0, 16 - (int)bits);
+    return (floor((i + 32768.0 + step / 2.0) / step) * step - 32768.0) / 32768.0;
+}
+static double d_quant_f(double x, double bits) {
+    unsigned lo = (unsigned)floor(bits);
+    if (lo > 16u) lo = 16u;
+    double frac = bits - lo, a = d_quant(x, lo);
+    if (frac <= 0.0 || lo >= 16u) return a;
+    return a + frac * (d_quant(x, lo + 1u) - a);
+}
+static double d_smooth(double x) { x = x < 0 ? 0 : (x > 1 ? 1 : x); return x * x * (3.0 - 2.0 * x); }
 
 static void test_conformance(void) {
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -86,21 +134,25 @@ static void test_depth(void) {
     static const int lcodes[] = {110, 90, 70, 50, 30, 15, 0};
     for (unsigned k = 0; k < sizeof lcodes / sizeof lcodes[0]; ++k) {
         int code = lcodes[k];
-        float want = cfx_pwl(cfx_crs_bits_l, CFX_CRS_BITS_L_N, (float)(127 - code) / 127.0f);
+        float want = (float)d_bits(0, (127.0 - code) / 127.0);
         double eff = effective_bits(rate, code, 0.5f);
         printf("  left  code %3d: design %5.2f bits, effective %5.2f bits, %5u levels\n", code, (double)want, eff, count_levels(rate, code, 0.5f));
         if (want <= 8.5f) CFX_T_CHECK(fabs(eff - (double)want) < 0.8, "left code %d: effective %.2f bits for design %.2f", code, eff, (double)want);
+        static const double pin_l[7] = {PIN_EFF_L};
+        CFX_T_CHECK(fabs(eff - pin_l[k]) < 0.12, "left code %d: effective %.2f bits, fixed value %.2f", code, eff, pin_l[k]);
     }
     static const int rcodes[] = {150, 180, 210, 235, 255};
     for (unsigned k = 0; k < sizeof rcodes / sizeof rcodes[0]; ++k) {
         int code = rcodes[k];
-        float want = cfx_pwl(cfx_crs_bits_r, CFX_CRS_BITS_R_N, (float)(code - 128) / 127.0f);
+        float want = (float)d_bits(1, (code - 128.0) / 127.0);
         double eff = effective_bits(rate, code, 0.5f);
         printf("  right code %3d: design %5.2f bits, effective %5.2f bits, %5u levels\n", code, (double)want, eff, count_levels(rate, code, 0.5f));
         if (want <= 8.5f) CFX_T_CHECK(fabs(eff - (double)want) < 0.8, "right code %d: effective %.2f bits for design %.2f", code, eff, (double)want);
+        static const double pin_r[5] = {PIN_EFF_R};
+        CFX_T_CHECK(fabs(eff - pin_r[k]) < 0.12, "right code %d: effective %.2f bits, fixed value %.2f", code, eff, pin_r[k]);
     }
-    CFX_T_CHECK(count_levels(rate, 0, 0.5f) <= 6u, "left end stop: expected about 5 levels (2 bits)");
-    CFX_T_CHECK(count_levels(rate, 255, 0.5f) <= 34u, "right end stop: expected about 33 levels (5 bits)");
+    CFX_T_CHECK(count_levels(rate, 0, 0.5f) == 5u, "left end stop: expected exactly 5 levels (2 bits), got %u", count_levels(rate, 0, 0.5f));
+    CFX_T_CHECK(count_levels(rate, 255, 0.5f) == PIN_LEV_R, "right end stop: expected %u levels (5 bits), got %u", (unsigned)PIN_LEV_R, count_levels(rate, 255, 0.5f));
 }
 
 static double mean_run(const float *x, unsigned n) {
@@ -112,6 +164,7 @@ static void test_hold(void) {
     const unsigned rate = 48000u, n = rate;
     printf("Crush sample-and-hold (right side), noise at 0.8: mean length of an unchanged run, in samples\n");
     static const int codes[] = {129, 160, 190, 220, 255};
+    static const double pin_run[5] = {PIN_RUNS};
     double last = 0.0;
     for (unsigned k = 0; k < 5u; ++k) {
         struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
@@ -122,20 +175,204 @@ static void test_hold(void) {
         cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
         double run = mean_run(cfx_t_out[0][0] + n / 2u, n / 2u);
         float a = (float)(codes[k] - 128) / 127.0f;
-        double R = cfx_pwl(cfx_crs_rate_r, CFX_CRS_RATE_R_N, a);
+        double R = d_interp(D_BITS_R_A, D_RATE_R, 5u, (double)a);
         printf("  code %3d: design ratio %.2f, mean run %.2f\n", codes[k], R, run);
         CFX_T_CHECK(run >= R * 0.9 - 0.15, "code %d: runs of %.2f, design hold ratio %.2f", codes[k], run, R);
+        CFX_T_CHECK(fabs(run - pin_run[k]) < 0.06 * pin_run[k] + 0.03, "code %d: mean run %.2f, fixed value %.2f (hold ratio)", codes[k], run, pin_run[k]);
         CFX_T_CHECK(run >= last - 0.05, "hold length falls with the knob at code %d", codes[k]);
         last = run;
     }
-    /* the left side never holds samples */
+    /* the left side never holds samples: at code 100 (about 11 bits) noise changes on practically every sample */
     struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
     cfx_t_gen_noise(cfx_t_in[0], n, 0.8f, 33u);
     const float *in[2] = {cfx_t_in[0], NULL};
     float *out[2] = {cfx_t_out[0][0], NULL};
-    struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, 0.0f}, {0, CFX_P_PARAM, 1.0f}};
+    struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(100)}, {0, CFX_P_PARAM, 1.0f}};
     cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
-    printf("  left end stop, param 1: mean run %.2f\n", mean_run(cfx_t_out[0][0] + n / 2u, n / 2u));
+    double lrun = mean_run(cfx_t_out[0][0] + n / 2u, n / 2u);
+    printf("  left code 100, param 1: mean run %.2f\n", lrun);
+    CFX_T_CHECK(lrun < 1.05, "the left side holds samples (mean run %.2f)", lrun);
+}
+
+
+/* ---- the quantizer in the float domain, against the written design ---- */
+static void test_quantizer_float(void) {
+    CFX_T_CHECK(cfx_crs_to_int(1.0f) == 32768 && cfx_crs_to_int(-1.0f) == -32768 && cfx_crs_to_int(0.5f) == 16384 && cfx_crs_to_int(-0.5f) == -16384, "integer scale is not 2^15");
+    CFX_T_CHECK(cfx_crs_to_int(1.0f / 32768.0f) == 1 && cfx_crs_to_int(0.4f / 32768.0f) == 0 && cfx_crs_to_int(0.6f / 32768.0f) == 1 && cfx_crs_to_int(-0.6f / 32768.0f) == -1,
+                "integer conversion rounds wrongly");
+    CFX_T_CHECK(cfx_crs_to_int(-1.5f) == -32768 && cfx_crs_to_int(1.5f) == 32768 && cfx_crs_to_int((float)NAN) == -32768, "integer conversion clamps wrongly");
+    uint32_t seed = 4242u;
+    double worst = 0.0;
+    for (int k = 0; k < 4000; ++k) {
+        float x = cfx_rng_f(&seed) * 1.2f; /* includes some beyond full scale */
+        for (unsigned bits = 1; bits <= 16u; ++bits) {
+            double w = d_quant((double)x, bits), g = (double)cfx_crs_quant(x, bits);
+            double d = fabs(w - g);
+            if (d > worst) worst = d;
+            CFX_T_CHECK(d < 1e-9, "quant(%.6f, %u bits) = %.9f, design %.9f", (double)x, bits, g, w);
+        }
+        for (int fb = 0; fb < 6; ++fb) {
+            double bits = 1.0 + (double)(cfx_rng_next(&seed) % 1500u) / 100.0; /* 1 .. 16 */
+            unsigned lo = (unsigned)floor(bits);
+            double g = (double)cfx_crs_quant_f(x, lo, (float)(bits - lo)), w = d_quant_f((double)x, bits);
+            CFX_T_CHECK(fabs(g - w) < 2e-6, "quant_f(%.6f, %.3f bits) = %.9f, design %.9f", (double)x, bits, g, w);
+        }
+    }
+    /* fixed values: 0.3 on 4 bits is 0.25 (levels at multiples of 0.125), -0.3 is -0.25, 0.0625 is a tie and goes up, 3 bits: 0.3 -> 0.25 */
+    CFX_T_CHECK(cfx_crs_quant(0.3f, 4u) == 0.25f && cfx_crs_quant(-0.3f, 4u) == -0.25f && cfx_crs_quant(0.0625f, 4u) == 0.125f && cfx_crs_quant(0.3f, 3u) == 0.25f &&
+                    cfx_crs_quant(0.99f, 1u) == 1.0f && cfx_crs_quant(0.2f, 1u) == 0.0f && cfx_crs_quant(0.3f, 16u) == 9830.0f / 32768.0f,
+                "fixed quantizer values");
+    printf("quantizer (float domain): equal to the written design at 1..16 bits and fractional depths, worst %.3g\n", worst);
+}
+
+/* ---- DC oracle: a constant input passes the input filter unchanged and is not held, so the output after a control step is a closed
+ * formula of the smoothed amount: x (1 - m) + quant_f(x, bits(a)) m with a = target (1 - exp(-n / (tau rate))) ---- */
+static void test_dc_oracle(void) {
+    static const unsigned rates[] = {44100u, 48000u, 96000u};
+    static const double xs[] = {0.3333, -0.7771, 0.0517, 0.9};
+    static const int codes[] = {0, 40, 100, 120, 126, 129, 135, 160, 200, 255};
+    double worst = 0.0;
+    for (unsigned r = 0; r < 3u; ++r) {
+        unsigned rate = rates[r], t0 = rate * 3u / 10u, n = t0 + rate / 5u;
+        for (unsigned xi = 0; xi < 4u; ++xi)
+            for (unsigned ci = 0; ci < sizeof codes / sizeof codes[0]; ++ci) {
+                int code = codes[ci];
+                for (unsigned i = 0; i < n; ++i) cfx_t_in[0][i] = (float)xs[xi];
+                struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
+                const float *in[2] = {cfx_t_in[0], NULL};
+                float *out[2] = {cfx_t_out[0][0], NULL};
+                struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(127)}, {t0, CFX_P_COLOR, code_f(code)}};
+                cfx_t_render(p, in, out, n, 211u, ev, 2u, 0, 0);
+                double b = 0.0;
+                if (code < 127) b = -(127.0 - code) / 127.0; else if (code > 128) b = (code - 128.0) / 127.0;
+                double a_t = fabs(b), x = (double)(float)xs[xi], dmax = 0.0;
+                for (unsigned i = t0 + 2u; i < n; ++i) { /* from the 3rd sample: the very first samples pass through the input filter's step */
+                    double a = a_t * (1.0 - exp(-(double)(i - t0 + 1u) / (D_TAU_AMT * rate)));
+                    double m = d_smooth(a / D_MIX_A);
+                    double want = m == 0.0 ? x : x * (1.0 - m) + d_quant_f(x, d_bits(b > 0.0, a)) * m;
+                    double d = fabs((double)cfx_t_out[0][0][i] - want);
+                    if (d > dmax) dmax = d;
+                }
+                if (dmax > worst) worst = dmax;
+                CFX_T_CHECK(dmax < 3.0e-4, "%u Hz, DC %.4f, code %d: output differs from the closed formula by %.3g", rate, xs[xi], code, dmax);
+            }
+    }
+    printf("DC oracle: amount smoothing 20 ms, wet ramp 0.08 and the bit-depth tables against the written design: worst difference %.3g\n", worst);
+}
+
+/* ---- settle: a smoothed amount that returns to the band is dry only once it is 5e-5 from it (about 216 ms after a full excursion) ---- */
+static void test_settle(void) {
+    const unsigned rate = 48000u, n = rate, t0 = rate / 5u;
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.5f, 55u);
+    struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
+    const float *in[2] = {cfx_t_in[0], NULL};
+    float *out[2] = {cfx_t_out[0][0], NULL};
+    struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, 1.0f}, {t0, CFX_P_COLOR, 0.5f}};
+    cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
+    float d_mid = 0.0f, d_late = 0.0f;
+    for (unsigned i = t0 + rate * 170u / 1000u; i < t0 + rate * 182u / 1000u; ++i) d_mid = fmaxf(d_mid, fabsf(cfx_t_out[0][0][i] - cfx_t_in[0][i]));
+    for (unsigned i = t0 + rate * 260u / 1000u; i < n; ++i) d_late = fmaxf(d_late, fabsf(cfx_t_out[0][0][i] - cfx_t_in[0][i]));
+    printf("settle: |out - dry| at 170..182 ms after the return %.3g (not yet landed), after 260 ms %.3g\n", (double)d_mid, (double)d_late);
+    CFX_T_CHECK(d_mid > 0.0f && d_mid < 1e-4f, "at 175 ms the amount is still above 5e-5 and not exactly dry (diff %.3g)", (double)d_mid);
+    CFX_T_CHECK(d_late == 0.0f, "not exactly dry 260 ms after the return (%.3g)", (double)d_late);
+}
+
+/* ---- the input filter: fixed gains measured once from the unmutated build (steady sine through the whole effect), +-1.0 dB ---- */
+struct gpin { unsigned rate; int code; float param; double freq; float amp; double db; };
+static const struct gpin gpins[] = {PIN_GAINS};
+static void test_input_filter(void) {
+    for (unsigned k = 0; k < sizeof gpins / sizeof gpins[0]; ++k) {
+        const struct gpin *g = &gpins[k];
+        double gain = cfx_fa_gain(CFX_CRUSH, g->rate, code_f(g->code), g->param, g->freq, g->amp), db = 20.0 * log10(gain + 1e-12);
+        printf("  gain pin: %u Hz code %3d param %.2f %6.0f Hz amp %.2f: %+.2f dB (fixed %+.2f)\n", g->rate, g->code, (double)g->param, g->freq, (double)g->amp, db, g->db);
+        CFX_T_CHECK(fabs(db - g->db) < 1.0, "%u Hz code %d param %.2f at %.0f Hz: gain %+.2f dB, fixed value %+.2f", g->rate, g->code, (double)g->param, g->freq, db, g->db);
+    }
+}
+
+/* ---- the tone smoother: a 12 kHz sine's envelope after a tone step 0 -> 1 follows the 25 ms smoothing; fixed values from the unmutated build ---- */
+static void test_tone_smoothing(void) {
+    const unsigned rate = 48000u, t0 = rate * 3u / 10u, n = rate;
+    cfx_t_gen_sine(cfx_t_in[0], n, 12000.0, rate, 0.5f);
+    struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
+    const float *in[2] = {cfx_t_in[0], NULL};
+    float *out[2] = {cfx_t_out[0][0], NULL};
+    struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, code_f(150)}, {0, CFX_P_PARAM, 0.0f}, {t0, CFX_P_PARAM, 1.0f}};
+    cfx_t_render(p, in, out, n, 333u, ev, 3u, 0, 0);
+    static const unsigned ms[] = {3u, 6u, 10u, 14u, 20u};
+    static const double pin[5] = {PIN_TONE_ENV};
+    for (unsigned k = 0; k < 5u; ++k) {
+        float pk = 0.0f;
+        unsigned at = t0 + rate * ms[k] / 1000u;
+        for (unsigned i = at; i < at + 48u; ++i) pk = fmaxf(pk, fabsf(cfx_t_out[0][0][i]));
+        printf("  tone step 0 -> 1: 12 kHz envelope %.4f at %u ms (fixed %.4f)\n", (double)pk, ms[k], pin[k]);
+        CFX_T_CHECK(fabs((double)pk - pin[k]) < 0.06 * pin[k] + 0.003, "tone envelope at %u ms: %.4f, fixed value %.4f", ms[k], (double)pk, pin[k]);
+    }
+}
+
+static void test_hostile(void) {
+    cfx_fa_hostile(CFX_CRUSH, "crush", 16.01f);
+    /* the wet send is clamped to +-16 and quantised at full scale (+-1), the dry path to +-64: at code 126 (a = 1/127) a DC input gives
+     * xf (1 - m) + sign * m with m = smoothstep(a / 0.08) */
+    static const float dcs[] = {0.5f, 12.0f, 40.0f, 100.0f, 1.0e30f, -40.0f};
+    double a = 1.0 / 127.0, m = d_smooth(a / D_MIX_A);
+    for (unsigned k = 0; k < sizeof dcs / sizeof dcs[0]; ++k) {
+        unsigned rate = 48000u, n = rate / 2u;
+        for (unsigned i = 0; i < n; ++i) cfx_t_in[0][i] = dcs[k];
+        struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(126)}, {0, CFX_P_PARAM, 0.5f}};
+        cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
+        double g = dcs[k] > 64.0f ? 64.0 : (dcs[k] < -64.0f ? -64.0 : (double)dcs[k]);
+        double xf = g > 16.0 ? 16.0 : (g < -16.0 ? -16.0 : g), want = xf * (1.0 - m) + d_quant_f(xf, d_bits(0, a)) * m, got = (double)cfx_t_out[0][0][n - 1u];
+        CFX_T_CHECK(fabs(got - want) < 2e-3 * (1.0 + fabs(want)), "DC %.3g at code 126: output %.4f, expected %.4f (wet send clamp +-16)", (double)dcs[k], got, want);
+    }
+    cfx_fa_first_move(CFX_CRUSH, "crush", 20, 1.0f, 0.0f);
+    cfx_fa_first_move(CFX_CRUSH, "crush", 200, 0.9f, 0.1f);
+    cfx_fa_first_move(CFX_CRUSH, "crush", 126, 1.0f, 0.0f);
+}
+
+/* ---- the wet ramp and the tone factor near the band, where wet and dry are nearly the same signal: the error of the output against the
+ * dry input of 0.4 white noise, in dB re the noise RMS, fixed values measured once from the unmutated build, +-1.5 dB ---- */
+struct epin { int code; float param; double db; };
+static const struct epin epins[] = {PIN_ERR};
+static void test_wet_ramp(void) {
+    const unsigned rate = 48000u, n = rate;
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.4f, 17u);
+    double es = 0.0;
+    for (unsigned i = n / 2u; i < n; ++i) es += (double)cfx_t_in[0][i] * cfx_t_in[0][i];
+    for (unsigned k = 0; k < sizeof epins / sizeof epins[0]; ++k) {
+        struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(epins[k].code)}, {0, CFX_P_PARAM, epins[k].param}};
+        cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
+        double ee = 0.0;
+        for (unsigned i = n / 2u; i < n; ++i) { double e = (double)cfx_t_out[0][0][i] - cfx_t_in[0][i]; ee += e * e; }
+        double db = 10.0 * log10((ee + 1e-30) / es);
+        printf("  error pin: code %3d param %.1f: %+.1f dB (fixed %+.1f)\n", epins[k].code, (double)epins[k].param, db, epins[k].db);
+        CFX_T_CHECK(fabs(db - epins[k].db) < 1.5, "code %d param %.1f: error %+.1f dB re the noise, fixed value %+.1f", epins[k].code, (double)epins[k].param, db, epins[k].db);
+    }
+}
+
+/* Engaging from the band is a ramp, not a step: the amount is smoothed (20 ms) even when the target is only a code or two away, so the
+ * error against dry in the first millisecond is far below the settled error (a snap to the target would show it at once). */
+static void test_engage_ramp(void) {
+    const unsigned rate = 48000u, n = rate, t0 = rate / 5u;
+    static const int codes[] = {126, 125, 130, 131};
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.4f, 29u);
+    for (unsigned k = 0; k < 4u; ++k) {
+        struct cfx_processor *p = cfx_t_make(CFX_CRUSH, 0, rate, 1u);
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, 0.5f}, {t0, CFX_P_COLOR, code_f(codes[k])}};
+        cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
+        double e_first = 0.0, e_late = 0.0;
+        for (unsigned i = t0; i < t0 + rate / 1000u; ++i) { double e = (double)cfx_t_out[0][0][i] - cfx_t_in[0][i]; e_first += e * e; }
+        for (unsigned i = n - rate / 1000u; i < n; ++i) { double e = (double)cfx_t_out[0][0][i] - cfx_t_in[0][i]; e_late += e * e; }
+        printf("  engage ramp, code %d: error energy in the first ms is %.1e of the settled error\n", codes[k], e_first / e_late);
+        CFX_T_CHECK(e_late > 0.0 && e_first < 0.02 * e_late, "code %d: the amount steps instead of ramping (first ms %.3g vs settled %.3g)", codes[k], e_first, e_late);
+    }
 }
 
 static void test_neutral(void) {
@@ -267,6 +504,7 @@ static void test_fingerprint(void) {
             for (unsigned i = 0; i < n; ++i) { uint32_t u; memcpy(&u, &cfx_t_out[0][ch][i], 4); h = (h ^ u) * 16777619u; }
     }
     printf("crush fingerprint (FNV-1a of two stereo renders): %08x\n", h);
+    if (!getenv("CFX_NO_FP")) CFX_T_CHECK(h == PIN_FP, "crush fingerprint %08x, fixed value %08x (the signal path changed)", h, (uint32_t)PIN_FP);
 }
 
 static void test_cpu(void) {
@@ -344,6 +582,14 @@ static void test_listen(void) {
 int main(void) {
     test_conformance();
     test_quantizer();
+    test_quantizer_float();
+    test_dc_oracle();
+    test_settle();
+    test_input_filter();
+    test_tone_smoothing();
+    test_hostile();
+    test_wet_ramp();
+    test_engage_ramp();
     test_depth();
     test_hold();
     test_neutral();

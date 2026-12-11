@@ -4,7 +4,7 @@ Source: `cfx_crush.h` (uses the TPT helpers of `cfx_filter.h`). Tests: `test_cfx
 
 ## Design
 
-Per channel: input clamp -> 4th-order Butterworth low-pass (the "anti-alias" input filter) -> sample-and-hold on an integer phase accumulator -> integer quantizer -> crossfade with the dry input.
+Per channel: input guard (`cfx_in_guard()` once per sample: NaN becomes 0, infinities and beyond +-64 clamp to +-64, ordinary audio bit for bit; that value is the dry and neutral output, the wet send is clamped to +-16 further) -> 4th-order Butterworth low-pass (the "anti-alias" input filter) -> sample-and-hold on an integer phase accumulator -> integer quantizer -> crossfade with the dry input.
 
 Quantizer: the sample is clamped to +-1 and scaled to a 16-bit integer (int32, +-32768); a whole number of bits `b` is applied as `u = ((i + 32768 + 2^(15-b)) >> (16-b)) << (16-b)` (round to the nearest level, ties up, mid-tread: 0 and full scale are levels) and scaled back by a power of two, so the result is exact. A non-integer bit depth (the amount is smoothed) crossfades the two neighbouring exact depths, so the amount moves without steps. No libm, no float rounding mode dependence: identical on armhf and arm64 (fingerprint test). Dither: none, by choice (the grit is the effect; dither would add a noise floor under quiet passages and a second thing to tune).
 

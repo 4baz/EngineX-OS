@@ -183,8 +183,8 @@ static void cfx_filter_process(struct cfx_processor *p, const float *const *in, 
         float olp = cfx_sm_step(&f->o_lp), ohp = cfx_sm_step(&f->o_hp), res = cfx_sm_step(&f->res), m = cfx_sm_step(&f->mix);
         if (!f->coef_ok || olp != f->last_olp || ohp != f->last_ohp || res != f->last_res) cfx_filter_coefs(f, olp, ohp, res);
         for (unsigned ch = 0; ch < chans; ++ch) {
-            float x = in[ch][i];
-            float xf = cfx_isfinite(x) ? cfx_clampf(x, -CFX_FLT_IN_CLAMP, CFX_FLT_IN_CLAMP) : 0.0f;
+            float x = cfx_in_guard(in[ch][i]); /* the one place the input is read: dry, neutral and wet all use the guarded value */
+            float xf = cfx_clampf(x, -CFX_FLT_IN_CLAMP, CFX_FLT_IN_CLAMP);
             struct cfx_flt_st *s = f->st[ch];
             float y = cfx_flt_run(&f->lp1, &s[0], xf, 0, 0);
             y = cfx_flt_run(&f->lp2, &s[1], y, 0, 1);

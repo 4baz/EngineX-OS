@@ -173,6 +173,77 @@ static double cfx_fa_gain(int effect, unsigned rate, float colour, float param, 
     return 2.0 * sqrt(sr * sr + si * si) / (w2 * (double)amp);
 }
 
+
+/* FNV-1a over the bit patterns of a float buffer: fixed expected values are pinned with it (identical on armhf and arm64). */
+static uint32_t cfx_fa_fnv(uint32_t h, const float *x, unsigned n) {
+    for (unsigned i = 0; i < n; ++i) { uint32_t u; memcpy(&u, &x[i], 4); h = (h ^ u) * 16777619u; }
+    return h;
+}
+
+/* The hostile-input contract on the dry/neutral path, with fixed expectations written from the contract (cfx_prim.h: |x| <= 64 passes
+ * bit for bit, NaN is 0, anything beyond +-64 and infinities clamp to +-64): at the neutral centre the output is exactly that value;
+ * engaged (any colour, both sides, resonance / tone at the maximum) it stays finite, bounded by 64 + the wet limiter, and clean audio
+ * afterwards is not disturbed beyond the settling of the filter state. */
+static void cfx_fa_hostile(int effect, const char *name, float engaged_bound) {
+    static const float in_v[] = {(float)NAN, (float)INFINITY, -(float)INFINITY, 1.0e30f, -1.0e30f, 3.0e38f, 40.0f, -40.0f, 64.0f, -64.0f, 64.5f, 65.0f, 100.0f, 17.0f, -16.5f};
+    static const float want[] = {0.0f, 64.0f, -64.0f, 64.0f, -64.0f, 64.0f, 40.0f, -40.0f, 64.0f, -64.0f, 64.0f, 64.0f, 64.0f, 17.0f, -16.5f};
+    const unsigned nv = sizeof in_v / sizeof in_v[0];
+    for (unsigned chans = 1u; chans <= 2u; ++chans)
+        for (int centre = 127; centre <= 128; ++centre) {
+            struct cfx_processor *p = cfx_t_make(effect, 0, 48000u, chans);
+            unsigned n = 8u * nv;
+            for (unsigned i = 0; i < n; ++i) { cfx_t_in[0][i] = in_v[(i / 8u) % nv]; cfx_t_in[1][i] = in_v[(i / 8u + 3u) % nv]; }
+            const float *in[2] = {cfx_t_in[0], chans > 1u ? cfx_t_in[1] : NULL};
+            float *out[2] = {cfx_t_out[0][0], chans > 1u ? cfx_t_out[0][1] : NULL};
+            struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, (float)centre / 255.0f}, {0, CFX_P_PARAM, 1.0f}};
+            cfx_t_render(p, in, out, n, 61u, ev, 2u, 0, 0);
+            unsigned bad = 0;
+            for (unsigned i = 0; i < n; ++i) {
+                if (cfx_t_out[0][0][i] != want[(i / 8u) % nv]) ++bad;
+                if (chans > 1u && cfx_t_out[0][1][i] != want[(i / 8u + 3u) % nv]) ++bad;
+            }
+            CFX_T_CHECK(bad == 0u, "%s neutral code %d %uch: %u samples differ from the guarded input (NaN 0, +-inf and |x|>64 -> +-64, else bit for bit)", name, centre, chans, bad);
+        }
+    static const int codes[] = {0, 30, 126, 129, 200, 255};
+    for (unsigned k = 0; k < sizeof codes / sizeof codes[0]; ++k) {
+        struct cfx_processor *p = cfx_t_make(effect, 0, 48000u, 2u);
+        unsigned n = 4800u;
+        for (unsigned i = 0; i < n; ++i) {
+            cfx_t_in[0][i] = 0.3f * (float)sin(i * 0.05);
+            cfx_t_in[1][i] = cfx_t_in[0][i];
+            if ((i & 255u) < 3u) { cfx_t_in[0][i] = in_v[(i / 256u + (i & 255u)) % nv]; cfx_t_in[1][i] = in_v[(i / 256u + (i & 255u) + 5u) % nv]; }
+        }
+        const float *in[2] = {cfx_t_in[0], cfx_t_in[1]};
+        float *out[2] = {cfx_t_out[0][0], cfx_t_out[0][1]};
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, (float)codes[k] / 255.0f}, {0, CFX_P_PARAM, 1.0f}};
+        cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
+        for (unsigned ch = 0; ch < 2u; ++ch) {
+            struct cfx_t_stat st = cfx_t_stat_of(cfx_t_out[0][ch], n);
+            CFX_T_CHECK(st.nonfinite == 0u && st.denormal == 0u && st.peak <= engaged_bound, "%s code %d ch%u: hostile bursts give %u non-finite, %u denormal, peak %.3f (bound %.1f)", name,
+                        codes[k], ch, st.nonfinite, st.denormal, (double)st.peak, (double)engaged_bound);
+        }
+    }
+}
+
+
+/* The first move out of the neutral band must not depend on where PARAM was before: instance A has PARAM at the final value all along,
+ * instance B had another value while neutral and receives the final PARAM together with the colour move. Both outputs must be bit-equal
+ * from that sample on (the resonance / tone smoother takes its value at once while the wet share is 0). */
+static void cfx_fa_first_move(int effect, const char *name, int code, float param_final, float param_before) {
+    const unsigned rate = 48000u, n = rate / 2u, t0 = rate / 4u;
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.4f, 91u);
+    const float *in[2] = {cfx_t_in[0], NULL};
+    for (unsigned k = 0; k < 2u; ++k) {
+        struct cfx_processor *p = cfx_t_make(effect, k, rate, 1u);
+        float *out[2] = {cfx_t_out[k][0], NULL};
+        struct cfx_t_ev ev[4] = {{0, CFX_P_PARAM, k ? param_before : param_final}, {0, CFX_P_COLOR, 0.5f}, {t0, CFX_P_PARAM, param_final}, {t0, CFX_P_COLOR, (float)code / 255.0f}};
+        cfx_t_render(p, in, out, n, 97u, ev, 4u, 0, 0);
+    }
+    unsigned diff = 0;
+    for (unsigned i = t0; i < n; ++i) if (cfx_t_out[0][0][i] != cfx_t_out[1][0][i]) ++diff;
+    CFX_T_CHECK(diff == 0u, "%s: the first move to code %d depends on the earlier PARAM (%u samples differ)", name, code, diff);
+}
+
 static double cfx_fa_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

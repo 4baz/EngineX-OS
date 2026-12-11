@@ -4,16 +4,47 @@
 #define _POSIX_C_SOURCE 200809L
 #include "test_cfx_fcaudio.h"
 
-static double dpwl(const float *xy, unsigned n, double x) {
-    if (x <= xy[0]) return xy[1];
+#define PIN_RES_LP -0.1, 1.6, 4.4, 9.1, 14.8
+#define PIN_RES_HP -0.1, 1.6, 4.4, 9.1, 14.8
+#define PIN_LOUD_PEAK 1.832f
+#define PIN_BASS_PEAK 1.798f
+#define PIN_FP 0xc2a7ce8eu
+
+/* Design values, written from params/filter.md and independent of the production tables and defines: a mutated table moves the code,
+ * not this oracle. Cutoffs are octaves above 20 Hz. */
+#define D_LP_N 7u
+#define D_HP_N 6u
+static const double D_LP_U[D_LP_N] = {0.00, 0.06, 0.25, 0.45, 0.65, 0.85, 1.00};
+/* octaves above 20 Hz of 20 kHz, 14 kHz, 5 kHz, 1.8 kHz, 650 Hz, 200 Hz, 60 Hz (the design values as rounded in params/filter.md terms) */
+static const double D_LP_OCT[D_LP_N] = {9.966, 9.451, 7.966, 6.492, 5.025, 3.322, 1.585};
+static const double D_HP_U[D_HP_N] = {0.00, 0.15, 0.35, 0.55, 0.75, 1.00};
+/* 20 Hz, 60 Hz, 200 Hz, 700 Hz, 2 kHz, 6 kHz */
+static const double D_HP_OCT[D_HP_N] = {0.000, 1.585, 3.322, 5.129, 6.644, 8.229};
+static const double D_Q_P[5] = {0.0, 0.25, 0.5, 0.75, 1.0};
+static const double D_Q_V[5] = {1.307, 1.6, 2.2, 4.0, 9.0};
+#define D_Q_BUTTER 1.307
+#define D_Q1_BASE 0.541
+#define D_Q1_RISE 0.35
+#define D_BASS_FLOOR 0.45
+#define D_BASS_OCT 3.9
+#define D_COMP 0.06
+#define D_TAU_CUT 0.018
+#define D_TAU_RES 0.020
+#define D_TAU_MIX 0.006
+#define D_MIX_U 0.06
+#define D_TOP 0.45
+static double d_interp(const double *x, const double *y, unsigned n, double v) {
+    if (v <= x[0]) return y[0];
     for (unsigned i = 1; i < n; ++i)
-        if (x <= xy[2u * i]) {
-            double x0 = xy[2u * (i - 1u)], x1 = xy[2u * i];
-            double t = (x - x0) / (x1 - x0);
-            return xy[2u * (i - 1u) + 1u] + (xy[2u * i + 1u] - xy[2u * (i - 1u) + 1u]) * t;
+        if (v <= x[i]) {
+            return y[i - 1u] + (y[i] - y[i - 1u]) * (v - x[i - 1u]) / (x[i] - x[i - 1u]);
         }
-    return xy[2u * (n - 1u) + 1u];
+    return y[n - 1u];
 }
+static double d_lp_oct(double u) { return d_interp(D_LP_U, D_LP_OCT, D_LP_N, u); }
+static double d_hp_oct(double u) { return d_interp(D_HP_U, D_HP_OCT, D_HP_N, u); }
+static double d_q(double p) { return d_interp(D_Q_P, D_Q_V, 5u, p); }
+
 static double dsmooth(double x) { x = x < 0 ? 0 : (x > 1 ? 1 : x); return x * x * (3.0 - 2.0 * x); }
 static float code_f(int code) { return (float)code / 255.0f; }
 
@@ -89,12 +120,12 @@ static void test_curves(void) {
     for (unsigned k = 0; k < sizeof lp_codes / sizeof lp_codes[0]; ++k) {
         int code = lp_codes[k], ok;
         float u = (float)(127 - code) / 127.0f;
-        double want = 20.0 * pow(2.0, cfx_pwl(cfx_flt_lp_tab, CFX_FLT_LP_N, u));
+        double want = 20.0 * pow(2.0, d_lp_oct((double)u));
         if (want > 0.45 * rate) want = 0.45 * rate;
         double got = find_fc(rate, code_f(code), 0.0f, &ok);
         printf("  code %3d: table %8.1f Hz, measured %8.1f Hz\n", code, want, got);
         if (code >= 120) continue; /* wet share still ramping near the band; the cutoff is checked from code 110 on */
-        CFX_T_CHECK(ok && fabs(got / want - 1.0) < 0.08, "LP code %d: cutoff %.1f vs table %.1f", code, got, want);
+        CFX_T_CHECK(ok && fabs(got / want - 1.0) < 0.04, "LP code %d: cutoff %.1f vs table %.1f", code, got, want);
         CFX_T_CHECK(got < last, "LP cutoff not falling with the knob at code %d", code);
         last = got;
         double g2 = cfx_fa_gain(CFX_FILTER, rate, code_f(code), 0.0f, got * 2.0, 0.05f);
@@ -105,11 +136,11 @@ static void test_curves(void) {
     for (unsigned k = 0; k < sizeof hp_codes / sizeof hp_codes[0]; ++k) {
         int code = hp_codes[k], ok;
         float u = (float)(code - 128) / 127.0f;
-        double want = 20.0 * pow(2.0, cfx_pwl(cfx_flt_hp_tab, CFX_FLT_HP_N, u));
+        double want = 20.0 * pow(2.0, d_hp_oct((double)u));
         double got = find_fc(rate, code_f(code), 0.0f, &ok);
         printf("  code %3d: table %8.1f Hz, measured %8.1f Hz\n", code, want, got);
         if (code < 150) continue;
-        CFX_T_CHECK(ok && fabs(got / want - 1.0) < 0.08, "HP code %d: cutoff %.1f vs table %.1f", code, got, want);
+        CFX_T_CHECK(ok && fabs(got / want - 1.0) < 0.04, "HP code %d: cutoff %.1f vs table %.1f", code, got, want);
         CFX_T_CHECK(got > last, "HP cutoff not rising with the knob at code %d", code);
         last = got;
         double g2 = cfx_fa_gain(CFX_FILTER, rate, code_f(code), 0.0f, got * 0.5, 0.05f);
@@ -121,8 +152,8 @@ static void test_curves(void) {
         int ok;
         double a = find_fc(rt, code_f(60), 0.0f, &ok), b = find_fc(rt, code_f(190), 0.0f, &ok);
         printf("  rate %u: code 60 -> %.1f Hz, code 190 -> %.1f Hz\n", rt, a, b);
-        double wa = 20.0 * pow(2.0, cfx_pwl(cfx_flt_lp_tab, CFX_FLT_LP_N, (127.0f - 60.0f) / 127.0f)), wb = 20.0 * pow(2.0, cfx_pwl(cfx_flt_hp_tab, CFX_FLT_HP_N, 62.0f / 127.0f));
-        CFX_T_CHECK(fabs(a / wa - 1.0) < 0.08 && fabs(b / wb - 1.0) < 0.08, "cutoff is not rate independent at %u Hz", rt);
+        double wa = 20.0 * pow(2.0, d_lp_oct(67.0 / 127.0)), wb = 20.0 * pow(2.0, d_hp_oct(62.0 / 127.0));
+        CFX_T_CHECK(fabs(a / wa - 1.0) < 0.04 && fabs(b / wb - 1.0) < 0.04, "cutoff is not rate independent at %u Hz", rt);
     }
 }
 
@@ -131,7 +162,7 @@ static void test_resonance(void) {
     static const float ps[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
     for (int side = 0; side < 2; ++side) {
         int code = side ? 190 : 60;
-        double fc = side ? 20.0 * pow(2.0, cfx_pwl(cfx_flt_hp_tab, CFX_FLT_HP_N, 62.0f / 127.0f)) : 20.0 * pow(2.0, cfx_pwl(cfx_flt_lp_tab, CFX_FLT_LP_N, 67.0f / 127.0f));
+        double fc = side ? 20.0 * pow(2.0, d_hp_oct(62.0 / 127.0)) : 20.0 * pow(2.0, d_lp_oct(67.0 / 127.0));
         double last = -100.0;
         printf("Filter resonance, %s code %d (fc %.0f Hz): peak gain by PARAM\n", side ? "HP" : "LP", code, fc);
         for (unsigned k = 0; k < 5u; ++k) {
@@ -144,6 +175,9 @@ static void test_resonance(void) {
             double db = 20.0 * log10(peak);
             printf("  param %.2f: peak %+.1f dB\n", (double)ps[k], db);
             CFX_T_CHECK(db >= last - 0.01, "resonance not monotonic at param %.2f", (double)ps[k]);
+            /* fixed values measured once from the unmutated build (small signal, steady state), +-0.5 dB */
+            static const double pin[2][5] = {{PIN_RES_LP}, {PIN_RES_HP}};
+            CFX_T_CHECK(fabs(db - pin[side][k]) < 0.5, "%s peak gain at param %.2f is %+.2f dB, fixed value %+.2f", side ? "HP" : "LP", (double)ps[k], db, pin[side][k]);
             last = db;
             if (k == 0) CFX_T_CHECK(db < 0.7, "param 0 is not flat (+%.2f dB)", db);
             CFX_T_CHECK(db < 16.0, "peak %+.1f dB too high at param %.2f", db, (double)ps[k]);
@@ -161,6 +195,27 @@ static void test_resonance(void) {
     float pk = cfx_t_maxabs(cfx_t_out[0][0], n);
     printf("full-scale sweep, code 70, resonance 1: output peak %.3f\n", (double)pk);
     CFX_T_CHECK(pk < 2.6f, "resonant peak %.3f beyond the limiter ceiling", (double)pk);
+    CFX_T_CHECK(fabsf(pk - PIN_LOUD_PEAK) < 0.03f, "loud resonant sweep peak %.3f, fixed value %.3f (limiter knees and ceilings)", (double)pk, (double)PIN_LOUD_PEAK);
+    /* the soft limiter itself, against the closed form: identity up to the knee, knee + (ceil - knee) tanh((|x| - knee) / (ceil - knee)), odd */
+    {
+        static const float pts[] = {0.0f, 0.5f, 0.99f, 1.0f, 1.2f, 1.5f, 2.5f, 4.0f, 10.0f, 100.0f};
+        for (unsigned k = 0; k < sizeof pts / sizeof pts[0]; ++k) {
+            double a = pts[k], want = a <= 1.0 ? a : 1.0 + tanh(a - 1.0);
+            CFX_T_CHECK(fabs((double)cfx_flt_lim(pts[k], 1.0f, 2.0f) - want) < 2e-6 && fabs((double)cfx_flt_lim(-pts[k], 1.0f, 2.0f) + want) < 2e-6, "limiter at %.2f: %.6f, closed form %.6f", a,
+                        (double)cfx_flt_lim(pts[k], 1.0f, 2.0f), want);
+        }
+        CFX_T_CHECK(fabs((double)cfx_flt_lim(3.0f, 2.0f, 4.0f) - (2.0 + 2.0 * tanh(0.5))) < 2e-6, "limiter knee 2 ceiling 4");
+    }
+    /* the production limiter settings: a full-scale 100 Hz tone through the open filter at the bass end of full resonance never exceeds the wet ceiling 2 */
+    {
+        struct cfx_processor *q = cfx_t_make(CFX_FILTER, 1, rate, 1u);
+        cfx_t_gen_sine(cfx_t_in[0], n, 70.0, rate, 1.0f);
+        struct cfx_t_ev e2[] = {{0, CFX_P_COLOR, code_f(5)}, {0, CFX_P_PARAM, 1.0f}};
+        cfx_t_render(q, in, out, n, 256u, e2, 2u, 0, 0);
+        float pk2 = cfx_t_maxabs(cfx_t_out[0][0], n);
+        printf("full-scale 70 Hz at code 5, resonance 1: output peak %.3f\n", (double)pk2);
+        CFX_T_CHECK(fabsf(pk2 - PIN_BASS_PEAK) < 0.03f, "bass resonance peak %.3f, fixed value %.3f", (double)pk2, (double)PIN_BASS_PEAK);
+    }
 }
 
 /* ---- the double-precision oracle: the same law, per sample, libm, no limiter ---- */
@@ -181,12 +236,12 @@ static void oracle_targets(int code, double param, double *olp, double *ohp, dou
     if (code < 127) b = -(double)(127 - code) / 127.0; else if (code > 128) b = (double)(code - 128) / 127.0;
     double u = fabs(b);
     *olp = 9.966; *ohp = 0.0;
-    if (b < 0) *olp = dpwl(cfx_flt_lp_tab, CFX_FLT_LP_N, u); else if (b > 0) *ohp = dpwl(cfx_flt_hp_tab, CFX_FLT_HP_N, u);
-    *mix = dsmooth(u / 0.06);
+    if (b < 0) *olp = d_lp_oct(u); else if (b > 0) *ohp = d_hp_oct(u);
+    *mix = dsmooth(u / D_MIX_U);
 }
 static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, const struct cfx_t_ev *ev, unsigned nev, int code0, double p0) {
     struct osm olp, ohp, res, mix;
-    double k_cut = exp(-1.0 / (CFX_FLT_TAU_CUT * rate)), k_res = exp(-1.0 / (CFX_FLT_TAU_RES * rate)), k_mix = exp(-1.0 / (CFX_FLT_TAU_MIX * rate));
+    double k_cut = exp(-1.0 / (D_TAU_CUT * rate)), k_res = exp(-1.0 / (D_TAU_RES * rate)), k_mix = exp(-1.0 / (D_TAU_MIX * rate));
     double a, b, m;
     oracle_targets(code0, p0, &a, &b, &m);
     olp = (struct osm){a, a, 0, k_cut}; ohp = (struct osm){b, b, 0, k_cut}; mix = (struct osm){m, m, 0, k_mix}; res = (struct osm){p0, p0, 0, k_res};
@@ -202,17 +257,17 @@ static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, con
             ++e;
         }
         double o1 = osm_step(&olp), o2 = osm_step(&ohp), r = osm_step(&res), mx = osm_step(&mix);
-        double q2 = dpwl(cfx_flt_q_tab, CFX_FLT_Q_N, r), ex = q2 - CFX_FLT_Q_BUTTER;
+        double q2 = d_q(r), ex = q2 - D_Q_BUTTER;
         double act_lp = 1.0 - dsmooth(o1 - 8.6), act_hp = dsmooth((o2 - 0.3) / 1.2);
-        double s_lp = CFX_FLT_BASS_FLOOR + (1.0 - CFX_FLT_BASS_FLOOR) * fmin(fmax(o1 / CFX_FLT_BASS_OCT, 0.0), 1.0);
-        double s_hp = CFX_FLT_BASS_FLOOR + (1.0 - CFX_FLT_BASS_FLOOR) * fmin(fmax(o2 / CFX_FLT_BASS_OCT, 0.0), 1.0);
-        double q1_lp = CFX_FLT_Q1_BASE + CFX_FLT_Q1_RISE * r * act_lp, q1_hp = CFX_FLT_Q1_BASE + CFX_FLT_Q1_RISE * r * act_hp;
+        double s_lp = D_BASS_FLOOR + (1.0 - D_BASS_FLOOR) * fmin(fmax(o1 / D_BASS_OCT, 0.0), 1.0);
+        double s_hp = D_BASS_FLOOR + (1.0 - D_BASS_FLOOR) * fmin(fmax(o2 / D_BASS_OCT, 0.0), 1.0);
+        double q1_lp = D_Q1_BASE + D_Q1_RISE * r * act_lp, q1_hp = D_Q1_BASE + D_Q1_RISE * r * act_hp;
         double e_lp = ex * act_lp * s_lp, e_hp = ex * act_hp * s_hp;
-        double top = 0.45 * rate;
+        double top = D_TOP * rate;
         double f1 = fmin(20.0 * pow(2.0, o1), top), f2 = fmin(20.0 * pow(2.0, o2), top);
         double g1 = tan(3.14159265358979323846 * f1 / rate), g2 = tan(3.14159265358979323846 * f2 / rate);
-        osvf_set(&l1, g1, q1_lp); osvf_set(&l2, g1, CFX_FLT_Q_BUTTER + e_lp); osvf_set(&h1, g2, q1_hp); osvf_set(&h2, g2, CFX_FLT_Q_BUTTER + e_hp);
-        double gc = 1.0 / (1.0 + CFX_FLT_COMP * fmax(e_lp, e_hp));
+        osvf_set(&l1, g1, q1_lp); osvf_set(&l2, g1, D_Q_BUTTER + e_lp); osvf_set(&h1, g2, q1_hp); osvf_set(&h2, g2, D_Q_BUTTER + e_hp);
+        double gc = 1.0 / (1.0 + D_COMP * fmax(e_lp, e_hp));
         double v = osvf_run(&l1, x[i], 0);
         v = osvf_run(&l2, v, 0);
         v = osvf_run(&h1, v, 1);
@@ -221,27 +276,46 @@ static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, con
     }
 }
 static double oracle_buf[CFX_T_MAXN];
+/* Three scenarios against the double-precision oracle at three rates: (0) fast knob moves over the whole range at middling resonance,
+ * (1) full resonance at the bass end (bass share of the resonance, both sides) and the open path, (2) the neutral-band edges and the
+ * wet crossfade (codes 126, 129 and the codes inside the 0.06 ramp), resonance steps. Inputs stay under the limiters. */
 static void test_oracle(void) {
     static const unsigned rates[] = {44100u, 48000u, 96000u};
+    static const double lim[3] = {5.0e-5, 5.0e-5, 5.0e-5};
+    for (unsigned sc = 0; sc < 3u; ++sc)
     for (unsigned r = 0; r < 3u; ++r) {
         unsigned rate = rates[r], n = rate * 6u / 5u;
-        uint32_t s = 7u;
-        for (unsigned i = 0; i < n; ++i) cfx_t_in[0][i] = 0.04f * cfx_rng_f(&s) + 0.03f * (float)sin(6.283185307179586 * 180.0 * (double)i / rate);
-        struct cfx_t_ev ev[] = {
+        uint32_t s = 7u + sc;
+        float noise = sc == 0u ? 0.04f : 0.02f;
+        for (unsigned i = 0; i < n; ++i) cfx_t_in[0][i] = noise * cfx_rng_f(&s) + 0.03f * (float)sin(6.283185307179586 * 180.0 * (double)i / rate);
+        struct cfx_t_ev ev0[] = {
             {rate / 5u, CFX_P_COLOR, code_f(5)},    {rate * 35u / 100u, CFX_P_COLOR, code_f(126)}, {rate / 2u, CFX_P_COLOR, code_f(250)},
             {rate * 62u / 100u, CFX_P_COLOR, code_f(140)}, {rate * 62u / 100u, CFX_P_PARAM, 0.8f},  {rate * 80u / 100u, CFX_P_COLOR, code_f(128)},
             {rate * 85u / 100u, CFX_P_COLOR, code_f(40)},  {rate * 90u / 100u, CFX_P_COLOR, code_f(200)}, {rate * 95u / 100u, CFX_P_COLOR, code_f(90)},
             {rate * 95u / 100u + 1u, CFX_P_PARAM, 0.1f},
         };
-        unsigned nev = sizeof ev / sizeof ev[0];
+        struct cfx_t_ev ev1[] = {
+            {rate / 10u, CFX_P_COLOR, code_f(4)},   {rate * 25u / 100u, CFX_P_COLOR, code_f(60)},  {rate * 40u / 100u, CFX_P_COLOR, code_f(136)},
+            {rate * 55u / 100u, CFX_P_COLOR, code_f(215)}, {rate * 70u / 100u, CFX_P_PARAM, 0.35f}, {rate * 70u / 100u, CFX_P_COLOR, code_f(20)},
+            {rate * 85u / 100u, CFX_P_COLOR, code_f(131)}, {rate * 85u / 100u, CFX_P_PARAM, 0.65f}, {rate * 95u / 100u, CFX_P_COLOR, code_f(100)},
+        };
+        struct cfx_t_ev ev2[] = {
+            {rate / 10u, CFX_P_COLOR, code_f(126)}, {rate * 20u / 100u, CFX_P_COLOR, code_f(129)}, {rate * 30u / 100u, CFX_P_COLOR, code_f(123)},
+            {rate * 40u / 100u, CFX_P_COLOR, code_f(133)}, {rate * 50u / 100u, CFX_P_COLOR, code_f(119)}, {rate * 60u / 100u, CFX_P_PARAM, 1.0f},
+            {rate * 60u / 100u, CFX_P_COLOR, code_f(121)}, {rate * 70u / 100u, CFX_P_COLOR, code_f(137)}, {rate * 80u / 100u, CFX_P_PARAM, 0.0f},
+            {rate * 85u / 100u, CFX_P_COLOR, code_f(127)}, {rate * 90u / 100u, CFX_P_COLOR, code_f(110)},
+        };
+        const struct cfx_t_ev *ev = sc == 0u ? ev0 : (sc == 1u ? ev1 : ev2);
+        unsigned nev = sc == 0u ? sizeof ev0 / sizeof ev0[0] : (sc == 1u ? sizeof ev1 / sizeof ev1[0] : sizeof ev2 / sizeof ev2[0]);
+        int code0 = sc == 0u ? 100 : (sc == 1u ? 90 : 127);
+        double p0 = sc == 0u ? 0.5 : (sc == 1u ? 1.0 : 0.4);
         struct cfx_processor *p = cfx_t_make(CFX_FILTER, 0, rate, 1u);
         const float *in[2] = {cfx_t_in[0], NULL};
         float *out[2] = {cfx_t_out[0][0], NULL};
-        struct cfx_t_ev first[2] = {{0, CFX_P_COLOR, code_f(100)}, {0, CFX_P_PARAM, 0.5f}};
-        cfx_set_parameter(p, CFX_P_COLOR, code_f(100));
-        (void)first;
+        cfx_set_parameter(p, CFX_P_COLOR, code_f(code0));
+        cfx_set_parameter(p, CFX_P_PARAM, (float)p0);
         cfx_t_render(p, in, out, n, 97u, ev, nev, 0, 0);
-        oracle_run(cfx_t_in[0], oracle_buf, n, rate, ev, nev, 100, 0.5);
+        oracle_run(cfx_t_in[0], oracle_buf, n, rate, ev, nev, code0, p0);
         double worst = 0.0, rms = 0.0;
         float pk = 0.0f;
         for (unsigned i = 0; i < n; ++i) {
@@ -251,9 +325,9 @@ static void test_oracle(void) {
             if (fabsf(cfx_t_out[0][0][i]) > pk) pk = fabsf(cfx_t_out[0][0][i]);
         }
         rms = sqrt(rms / n);
-        printf("oracle %u Hz: fast knob moves, max |filter - oracle| = %.3g (signal rms %.3g, peak %.3f)\n", rate, worst, rms, (double)pk);
+        printf("oracle scenario %u, %u Hz: max |filter - oracle| = %.3g (signal rms %.3g, peak %.3f)\n", sc, rate, worst, rms, (double)pk);
         CFX_T_CHECK(pk < 0.95f, "oracle input is not below the limiter (%.3f)", (double)pk);
-        CFX_T_CHECK(worst < 2.0e-4, "%u Hz: output differs from the per-sample oracle by %.3g", rate, worst);
+        CFX_T_CHECK(worst < lim[sc], "scenario %u, %u Hz: output differs from the per-sample oracle by %.3g", sc, rate, worst);
     }
 }
 
@@ -314,6 +388,50 @@ static void test_stability(void) {
     unsigned bad = 0;
     for (unsigned ch = 0; ch < 2u; ++ch) for (unsigned i = 1000; i < n; ++i) if (!isfinite(cfx_t_out[0][ch][i]) || fabsf(cfx_t_out[0][ch][i]) > 3.0f) ++bad;
     CFX_T_CHECK(bad == 0u, "%u bad samples after NaN / inf / huge input", bad);
+}
+
+static void test_hostile(void) {
+    cfx_fa_hostile(CFX_FILTER, "filter", 16.01f);
+    /* the wet send is clamped to +-16 and the dry path to +-64: at code 126 (wet share m = smoothstep(u / 0.06), u = 1/127) a DC input has no
+     * wet part after the 20 Hz high-pass settles, so the output is the clamped input times (1 - m). */
+    static const float dcs[] = {0.5f, 12.0f, 40.0f, 100.0f, 1.0e30f, -40.0f};
+    double m = dsmooth((1.0 / 127.0) / D_MIX_U);
+    for (unsigned k = 0; k < sizeof dcs / sizeof dcs[0]; ++k) {
+        unsigned rate = 48000u, n = rate / 2u;
+        for (unsigned i = 0; i < n; ++i) cfx_t_in[0][i] = dcs[k];
+        struct cfx_processor *p = cfx_t_make(CFX_FILTER, 0, rate, 1u);
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(126)}, {0, CFX_P_PARAM, 0.5f}};
+        cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
+        double g = dcs[k] > 64.0f ? 64.0 : (dcs[k] < -64.0f ? -64.0 : (double)dcs[k]);
+        double xf = g > 16.0 ? 16.0 : (g < -16.0 ? -16.0 : g), want = xf * (1.0 - m), got = (double)cfx_t_out[0][0][n - 1u];
+        CFX_T_CHECK(fabs(got - want) < 2e-3 * (1.0 + fabs(want)), "DC %.3g at code 126: output %.4f, expected %.4f (wet send clamp +-16)", (double)dcs[k], got, want);
+    }
+    cfx_fa_first_move(CFX_FILTER, "filter", 20, 1.0f, 0.0f);
+    cfx_fa_first_move(CFX_FILTER, "filter", 200, 0.9f, 0.1f);
+    cfx_fa_first_move(CFX_FILTER, "filter", 126, 1.0f, 0.0f);
+}
+
+/* a fixed render, hashed: the whole signal path pinned to the unmutated build (any intended change updates the value on purpose) */
+static void test_fingerprint(void) {
+    const unsigned rate = 48000u, n = rate;
+    uint32_t h = 2166136261u;
+    for (int side = 0; side < 2; ++side) {
+        struct cfx_processor *p = cfx_t_make(CFX_FILTER, 0, rate, 2u);
+        cfx_t_gen_noise(cfx_t_in[0], n, 0.5f, 71u);
+        cfx_t_gen_noise(cfx_t_in[1], n, 0.5f, 72u);
+        const float *in[2] = {cfx_t_in[0], cfx_t_in[1]};
+        float *out[2] = {cfx_t_out[0][0], cfx_t_out[0][1]};
+        static struct cfx_t_ev ev[400];
+        unsigned nev = 0;
+        for (unsigned k = 0; k < 300u; ++k) ev[nev++] = (struct cfx_t_ev){k * 150u, CFX_P_COLOR, code_f(side ? 128 + (int)(k * 127u / 299u) : 127 - (int)(k * 127u / 299u))};
+        for (unsigned k = 0; k < 8u; ++k) ev[nev++] = (struct cfx_t_ev){k * 6000u, CFX_P_PARAM, (float)(k % 5u) * 0.25f};
+        cfx_t_render(p, in, out, n, 225u, ev, nev, 0, 0);
+        for (unsigned ch = 0; ch < 2u; ++ch) h = cfx_fa_fnv(h, cfx_t_out[0][ch], n);
+    }
+    printf("filter fingerprint (FNV-1a of two stereo renders): %08x\n", h);
+    if (!getenv("CFX_NO_FP")) CFX_T_CHECK(h == PIN_FP, "filter fingerprint %08x, fixed value %08x (the signal path changed)", h, (uint32_t)PIN_FP);
 }
 
 /* ---- clicks and zipper ---- */
@@ -457,6 +575,8 @@ int main(void) {
     test_resonance();
     test_oracle();
     test_stability();
+    test_hostile();
+    test_fingerprint();
     test_clicks();
     test_independence();
     test_cpu();
