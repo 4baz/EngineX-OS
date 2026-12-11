@@ -43,14 +43,15 @@ static const float cfx_sp_mod_depth_s = 0.0003f; /* modulation of all-passes 3 a
 static const float cfx_sp_mod_hz[2][2] = {{0.31f, 0.43f}, {0.37f, 0.53f}};
 /* size position 0..1 -> log2(RT60 seconds): 0.45 s, 3 s, 14 s */
 static const float cfx_sp_rt_tab[] = {0.0f, -1.152003f, 0.5f, 1.584963f, 1.0f, 3.807355f};
-static const float cfx_sp_hf_near = 0.50f, cfx_sp_hf_far = 0.14f; /* RT60 at Nyquist relative to the low RT60 */
+static const float cfx_sp_hf_ref_hz = 6000.0f; /* damping is defined at this frequency, the same at every rate */
+static const float cfx_sp_hf_near = 0.60f, cfx_sp_hf_far = 0.22f; /* RT60 at 6 kHz relative to the low RT60 */
 static const float cfx_sp_bright_oct = 1.5f; /* PARAM: +-1.5 octaves of that ratio (as a power of two) */
 static const float cfx_sp_tilt_oct = 0.6f;   /* colour side: darker below the centre, airier above */
 static const float cfx_sp_hf_lo = 0.04f, cfx_sp_hf_hi = 0.9f, cfx_sp_hf_min_s = 0.08f;
 static const float cfx_sp_w_floor = 0.12f, cfx_sp_w_slope = 2.2f; /* comb input weights across the size position */
 static const float cfx_sp_cross = 0.30f;       /* share of the other channel in each side's comb input */
 static const float cfx_sp_hp_hz = 40.0f;
-static const float cfx_sp_send_tab[] = {0.0f, 0.0f, 0.1f, 0.1f, 0.5f, 0.6f, 1.0f, 1.15f}; /* |colour| -> wet send */
+static const float cfx_sp_send_tab[] = {0.0f, 0.0f, 0.1f, 0.12f, 0.5f, 0.85f, 1.0f, 1.7f}; /* |colour| -> wet send */
 static const float cfx_sp_dry_tab[] = {0.0f, 1.0f, 0.1f, 0.98f, 0.5f, 0.72f, 1.0f, 0.45f};  /* |colour| -> dry gain */
 static const float cfx_sp_tau_send = 0.020f, cfx_sp_tau_dry = 0.020f, cfx_sp_tau_size = 0.100f, cfx_sp_tau_misc = 0.060f;
 static const float cfx_sp_in_limit = 16.0f;
@@ -119,7 +120,7 @@ static void cfx_sp_coefs(struct cfx_space *s) {
     for (unsigned c = 0; c < 2u; ++c)
         for (unsigned i = 0; i < CFX_SP_COMBS; ++i) {
             float g, p;
-            cfx_rs_loop_design((float)s->clen[c][i] / rate, rt, rt_hf, &g, &p);
+            cfx_rs_loop_design((float)s->clen[c][i] / rate, rt, rt_hf, s->base.rate, cfx_sp_hf_ref_hz, &g, &p);
             s->cg[c][i] = g;
             s->cpole[c][i] = p;
             s->cin[c][i] = w[i] * norm * cfx_sqrtf(1.0f - g * g);
@@ -220,6 +221,9 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
             }
         }
         if (s->idle) {
+            cfx_sm_snap(&s->size); /* nothing rings: the state on leaving idle depends on the control values only */
+            cfx_sm_snap(&s->tilt);
+            cfx_sm_snap(&s->bright);
             if (s->send.t == 0.0f && send == 0.0f) {
                 out[0][n] = dry == 1.0f ? in[0][n] : xl * dry;
                 if (stereo) out[1][n] = dry == 1.0f ? in[1][n] : xr * dry;
@@ -228,6 +232,8 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
             }
             s->idle = 0u;
             s->quiet_blocks = 0u;
+            s->coef_valid = 0u;
+            cfx_sp_coefs(s);
         }
         float wl = cfx_clampf(cfx_san(xl), -cfx_sp_in_limit, cfx_sp_in_limit) * send;
         float wr = cfx_clampf(cfx_san(xr), -cfx_sp_in_limit, cfx_sp_in_limit) * send;

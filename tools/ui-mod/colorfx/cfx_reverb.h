@@ -36,11 +36,12 @@ static const float cfx_rv_sign_l[CFX_RV_N] = {1.f, 1.f, 1.f, -1.f, 1.f, -1.f, -1
 static const float cfx_rv_sign_r[CFX_RV_N] = {1.f, -1.f, 1.f, 1.f, -1.f, -1.f, 1.f, -1.f};
 /* PARAM (0..1 from the 8-bit code) -> log2(RT60 seconds): 0.35 s, 2 s, 9 s */
 static const float cfx_rv_rt_tab[] = {0.0f, -1.514573f, 0.5f, 1.0f, 1.0f, 3.169925f};
-static const float cfx_rv_hf_ratio = 0.25f;  /* RT60 at the Nyquist frequency relative to the low-frequency RT60 */
+static const float cfx_rv_hf_ref_hz = 6000.0f; /* the damping is defined at this frequency, the same at every rate */
+static const float cfx_rv_hf_ratio = 0.45f;  /* RT60 at 6 kHz relative to the low-frequency RT60 */
 static const float cfx_rv_hf_min_s = 0.08f;  /* ... but never below this */
 static const float cfx_rv_ref_line_s = 0.049f; /* mean line length: input normalisation sqrt(1 - g^2) */
-static const float cfx_rv_send_tab[] = {0.0f, 0.0f, 0.125f, 0.06f, 0.5f, 0.42f, 1.0f, 0.9f}; /* |colour| -> wet send */
-static const float cfx_rv_dry_tab[] = {0.0f, 1.0f, 0.125f, 0.98f, 0.5f, 0.78f, 1.0f, 0.5f};  /* |colour| -> dry gain */
+static const float cfx_rv_send_tab[] = {0.0f, 0.0f, 0.125f, 0.10f, 0.5f, 0.72f, 1.0f, 1.55f}; /* |colour| -> wet send */
+static const float cfx_rv_dry_tab[] = {0.0f, 1.0f, 0.125f, 0.98f, 0.5f, 0.80f, 1.0f, 0.55f};  /* |colour| -> dry gain */
 static const float cfx_rv_lp_log2[2] = {14.135709f, 11.287712f}; /* left: wet low-pass 18 kHz -> 2.5 kHz (log2 Hz) */
 static const float cfx_rv_hp_log2[2] = {4.643856f, 8.813781f};   /* right: wet low cut 25 Hz -> 450 Hz */
 static const float cfx_rv_tau_send = 0.020f, cfx_rv_tau_dry = 0.020f, cfx_rv_tau_size = 0.120f, cfx_rv_tau_tone = 0.060f;
@@ -106,7 +107,7 @@ static void cfx_rv_coefs(struct cfx_reverb *r) {
     float rt_hf = cfx_maxf(rt * cfx_rv_hf_ratio, cfx_rv_hf_min_s);
     for (unsigned i = 0; i < CFX_RV_N; ++i) {
         float p;
-        cfx_rs_loop_design((float)r->len[i] / rate, rt, rt_hf, &r->g[i], &p);
+        cfx_rs_loop_design((float)r->len[i] / rate, rt, rt_hf, r->base.rate, cfx_rv_hf_ref_hz, &r->g[i], &p);
         r->pole[i] = p;
     }
     float gref = cfx_exp2f(-9.9657843f * cfx_rv_ref_line_s / rt);
@@ -196,6 +197,10 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             }
         }
         if (r->idle) {
+            /* nothing rings, so there is no tail to protect: decay time and tone follow their targets at once, which makes the
+             * state on leaving idle a function of the control values alone (not of how they were approached) */
+            cfx_sm_snap(&r->size);
+            cfx_sm_snap(&r->tone);
             if (r->send.t == 0.0f && send == 0.0f) { /* nothing to add: the dry path only */
                 if (dry != 1.0f) {
                     xl *= dry;
@@ -208,6 +213,8 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             }
             r->idle = 0u; /* the state is clear: starting from it is the same as having run silent */
             r->quiet_blocks = 0u;
+            r->coef_valid = 0u;
+            cfx_rv_coefs(r);
         }
         /* wet input: send gain, low cut, pre-delay, diffusion */
         float wl = cfx_clampf(cfx_san(xl), -cfx_rv_in_limit, cfx_rv_in_limit) * send;

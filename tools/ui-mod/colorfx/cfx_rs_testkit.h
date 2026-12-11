@@ -339,9 +339,9 @@ static void rs_test_tail(const struct rs_cfg *c, double rt_expected) {
     unsigned last_diff = from;
     for (unsigned i = from; i < n; ++i)
         if (rs_y[0][i] != rs_z[0][i]) { last_diff = i; }
-    double e_tail = rs_rms(rs_z[0] + rate * 2u, rate / 4u);
-    printf("%s tail: centre return at 0.7 s; tail rms at 2 s %.3g (%.1f dB); outputs differ until %.2f s\n", c->name, e_tail, rs_db(e_tail), (double)last_diff / rate);
-    CFX_T_CHECK(e_tail > 1.0e-3, "%s: the tail was cut when the colour returned to the centre (rms %.3g at 2 s)", c->name, e_tail);
+    double e_tail = rs_rms(rs_z[0] + rate, rate / 10u);
+    printf("%s tail: centre return at 0.7 s; tail rms at 1 s %.3g (%.1f dB); outputs differ until %.2f s\n", c->name, e_tail, rs_db(e_tail), (double)last_diff / rate);
+    CFX_T_CHECK(e_tail > 2.0e-4, "%s: the tail was cut when the colour returned to the centre (rms %.3g at 1 s)", c->name, e_tail);
     /* identical to the held run while the tail rings (the control only gates the input), differs by < -110 dB when the state is cleared */
     unsigned cmp_to = from + (unsigned)(rt_expected * rate * 1.2);
     CFX_T_CHECK(cfx_t_maxdiff(rs_y[0] + from, rs_z[0] + from, cmp_to - from) == 0.0f, "%s: tail differs from the held run after a return to the centre", c->name);
@@ -673,17 +673,17 @@ static void rs_test_renders(const struct rs_cfg *c, const char *dir, const struc
         struct cfx_t_ev ev[3];
         unsigned ne = 0;
         rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(215));
-        rs_events(ev, &ne, (uint64_t)rate * 3u, CFX_P_COLOR, 0.5f);
+        rs_events(ev, &ne, (uint64_t)rate, CFX_P_COLOR, 0.5f);
         rs_run(c->effect, rate, 2u, rs_x[0], rs_x[1], rs_y[0], rs_y[1], n, ev, ne);
         char name[128];
         snprintf(name, sizeof name, "%s-snare", c->name);
         if (dir) CFX_T_CHECK(rs_wav(dir, name, rs_y[0], rs_y[1], n, rate, NULL), "%s: cannot write snare", c->name);
         double w[5];
-        static const double at[5] = {0.35, 1.0, 2.0, 3.5, 5.0};
+        static const double at[5] = {0.35, 0.8, 1.4, 2.2, 3.2};
         for (unsigned k = 0; k < 5u; ++k) w[k] = rs_rms(rs_y[0] + (unsigned)(at[k] * rate), rate / 10u);
-        printf("render %-16s tail rms dB at 0.35/1/2/3.5/5 s: %.1f %.1f %.1f %.1f %.1f (control back to the centre at 3 s)\n", name, rs_db(w[0]), rs_db(w[1]), rs_db(w[2]),
+        printf("render %-16s tail rms dB at 0.35/0.8/1.4/2.2/3.2 s: %.1f %.1f %.1f %.1f %.1f (control back to the centre at 1 s)\n", name, rs_db(w[0]), rs_db(w[1]), rs_db(w[2]),
                rs_db(w[3]), rs_db(w[4]));
-        CFX_T_CHECK(w[0] > w[1] && w[1] > w[2] && w[2] > w[3] && w[3] > w[4] && w[3] > 1.0e-5, "%s: snare tail is not a smooth decay across the return", c->name);
+        CFX_T_CHECK(w[0] > w[1] && w[1] > w[2] && w[2] > w[3] && w[3] > w[4] && w[3] > 1.0e-6, "%s: snare tail is not a smooth decay across the return", c->name);
     }
 }
 

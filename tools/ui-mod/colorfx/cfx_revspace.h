@@ -29,16 +29,27 @@ static inline void cfx_rs_hadamard8(float *v) {
     for (unsigned i = 0; i < 4u; ++i) { float a = v[i], b = v[i + 4u]; v[i] = a + b; v[i + 4u] = a - b; }
 }
 /* Wet damping design shared by both effects: a loop of delay Ls seconds that must lose 60 dB in rt seconds at low
- * frequencies and in rt_hf seconds at the Nyquist frequency. Gives the DC gain g and the one-pole pole p of the loop
- * filter y = (1 - p) x + p y (DC gain 1, Nyquist gain (1 - p) / (1 + p)), so loop gain = g * filter. Rate independent. */
-static inline void cfx_rs_loop_design(float ls, float rt, float rt_hf, float *g, float *p) {
+ * frequencies and in rt_hf seconds at f_ref Hz. Gives the DC gain g of the loop and the pole p of the one-pole damping
+ * filter y = (1 - p) x + p y (DC gain 1) whose gain at f_ref is the right fraction of the DC gain, so the damping is the
+ * same in Hz at every sample rate (it is NOT tied to the Nyquist frequency). */
+static inline void cfx_rs_loop_design(float ls, float rt, float rt_hf, unsigned rate, float f_ref, float *g, float *p) {
     if (rt_hf > rt) rt_hf = rt;
     float lg = -9.9657843f * ls; /* 3 log2(10) Ls: loop gain 10^(-3 Ls / RT) = 2^(lg / RT) */
     float gd = cfx_exp2f(lg / rt);
-    float r = cfx_exp2f(lg * (1.0f / rt_hf - 1.0f / rt)); /* Nyquist gain relative to DC gain, <= 1 */
+    float r = cfx_exp2f(lg * (1.0f / rt_hf - 1.0f / rt)); /* gain at f_ref relative to DC, <= 1 */
     if (gd > 0.9995f) gd = 0.9995f;
     *g = gd;
-    *p = (1.0f - r) / (1.0f + r);
+    float r2 = r * r, c = cfx_cos_turns(cfx_minf(f_ref / (float)rate, 0.49f));
+    float om = 1.0f - r2;
+    if (om < 1.0e-6f) {
+        *p = 0.0f;
+        return;
+    }
+    /* |1 - p| / |1 - p e^{-jw}| = r  =>  p = (a - sqrt(a^2 - (1 - r^2)^2)) / (1 - r^2), a = 1 - r^2 cos(w) */
+    float a = 1.0f - r2 * c;
+    float disc = r2 * (1.0f - c) * (2.0f - r2 * (1.0f + c));
+    float pp = (a - cfx_sqrtf(disc)) / om;
+    *p = cfx_clampf(pp, 0.0f, 0.999f);
 }
 
 #endif /* CFX_REVSPACE_H */
