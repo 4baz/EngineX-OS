@@ -2,7 +2,7 @@
  * cfx_new_service) and the settings reader (lim_poll_once), around a stand-in for stock (a fixed gain, which the processors
  * never produce). Signal chain per channel as in Engine: main node (pre-fader) then spare node (post-fader).
  *   armhf:   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new && /tmp/test_color_fx_new
- *   aarch64: gcc -std=gnu11 -O2 -Wall -Wextra -Werror -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new_a64 && /tmp/test_color_fx_new_a64
+ *   aarch64: gcc -std=gnu11 -O2 -ffp-contract=off -Wall -Wextra -Werror -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new_a64 && /tmp/test_color_fx_new_a64
  *   ASan/UBSan native: gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new_asan && /tmp/test_color_fx_new_asan
  *   ASan/UBSan armhf: arm-linux-gnueabihf-gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new_asan_arm && LD_LIBRARY_PATH=/usr/arm-linux-gnueabihf/lib:/usr/lib/gcc-cross/arm-linux-gnueabihf/14 ASAN_OPTIONS=detect_leaks=0 /tmp/test_color_fx_new_asan_arm
  * -DBASE_API (with -Wno-unused-function -Wno-unused-const-variable) builds only the classic-engine section against a tree from
@@ -91,11 +91,13 @@ void *__wrap_memmove(void *d, const void *s, size_t n) {
 /* ---- signal ---- */
 static unsigned lcg = 1;
 static float noise(void) { lcg = lcg * 1664525u + 1013904223u; return (float)((int)(lcg >> 8) % 65536 - 32768) / 32768.0f; }
-static double ph1, ph2, ph3;
+static double ph1, ph2, ph3, ph4;
+static int bright; /* 1: a bright, full-scale signal (9 kHz and 15 kHz partials, large steps of its own) instead of the music-like one */
 static void gen(float *l, float *r, int n, float amp) {
     for (int i = 0; i < n; ++i) {
         ph1 += 2.0 * M_PI * 110.0 / 48000.0; ph2 += 2.0 * M_PI * 1330.0 / 48000.0; ph3 += 2.0 * M_PI * 61.0 / 48000.0;
         float s = 0.55f * (float)sin(ph1) + 0.25f * (float)sin(ph2) + 0.15f * (float)sin(ph3);
+        if (bright) { ph4 += 2.0 * M_PI * 9000.0 / 48000.0; s = 0.35f * (float)sin(ph1) + 0.40f * (float)sin(ph4) + 0.25f * (float)sin(ph2 * 11.3); }
         l[i] = amp * (s + 0.02f * noise());
         r[i] = amp * (0.9f * s + 0.02f * noise());
     }
@@ -207,7 +209,7 @@ static void world_reset(void) {
     memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
     for (int k = 0; k < 4; ++k) { ctl[k].node = &nodes[2 * k]; ctl[k].spare = &nodes[2 * k + 1]; set_type(k, "Filter"); }
     for (int k = 0; k < 4; ++k) sg[k] = 1.0f;
-    stock_gain = 0.25f; poll_cnt = 0; auto_poll = 1; amp_in = 0.3f;
+    stock_gain = 0.25f; poll_cnt = 0; auto_poll = 1; amp_in = 0.3f; bright = 0;
 }
 #ifndef BASE_API
 /* What lim_poll_step does after reading settings.conf: prepare banks, then publish. */
@@ -252,7 +254,7 @@ static uint32_t classic_run(int style, float knob_pos, unsigned rate) {
     cfx_style = style;
     claim(0);
     for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
-    lcg = 12345; ph1 = ph2 = ph3 = 0;
+    lcg = 12345; ph1 = ph2 = ph3 = ph4 = 0;
     uint32_t h = 2166136261u;
     for (unsigned b = 0; b < 900; ++b) {
         float kv = b < 100 ? 0.5f : (b < 500 ? knob_pos : (b < 600 ? 0.5f + (knob_pos - 0.5f) * (float)(600 - b) / 100.0f : 0.5f));
@@ -304,6 +306,7 @@ static void test_classic_unchanged(void) {
 /* ---- helpers for the new engine ---- */
 static int live(int k) { return cfxn[k].live; }
 static int eng_new(void) { return cfx_engine_new; }
+static unsigned bstate(int k, int b) { return CFXN_STATE(__atomic_load_n(&cfxn[k].bank[b].state, __ATOMIC_ACQUIRE)); } /* the state of a bank, without its generation */
 /* Cycles until channel k has a live new bank (or `limit` blocks); returns the blocks used or -1. */
 static int until_live(int k, unsigned limit, struct meter *m) {
     for (unsigned b = 0; b < limit; ++b) { if (live(k)) return (int)b; run(k, 1, m); }
@@ -415,50 +418,19 @@ static void test_every_style(void) {
             struct meter tail = {{0, 0}, 0, 0, 0, 0, 0, 0};
             int back = until_handed_back(0, 8000, &tail); /* up to 37 s of audio */
             if (back < 0) {
-                unsigned lat = cfxn[0].live ? cfx_get_latency_samples(cfxn_proc(0, cfxn[0].live - 1)) : 0u;
-                float md = 0.0f;
-                for (int j = 0; j < N; ++j) {
-                    unsigned pos = (cfxn[0].hist_pos - N + (unsigned)j - lat) & (CFXN_HIST_LEN - 1u);
-                    float d = fabsf(cfxn[0].y[0][j] - cfxn[0].hist[0][pos]);
-                    if (d > md) md = d;
-                }
-                fprintf(stderr, "FAIL %s: not handed back after 37 s idle=%u live=%d effect=%d g=%.3f hist_valid=%u latency=%u maxd=%.6g\n", STY[i].name, cfxn[0].idle, cfxn[0].live, cfxn[0].live ? cfxn[0].bank[cfxn[0].live - 1].effect : -1, cfxn[0].g, cfxn[0].hist_valid, lat, md);
-                for (int off = -8; off <= 8; ++off) {
-                    float od = 0.0f;
-                    for (int j = 0; j < N; ++j) {
-                        unsigned pos = (cfxn[0].hist_pos - N + (unsigned)j - lat + off) & (CFXN_HIST_LEN - 1u);
-                        float d = fabsf(cfxn[0].y[0][j] - cfxn[0].hist[0][pos]);
-                        if (d > od) od = d;
-                    }
-                    fprintf(stderr, "  off %+d maxd %.6g\n", off, od);
-                }
-                float bestd = 1.0e30f; int bestoff = 0;
-                for (int off = -1200; off <= 1200; off += 10) {
-                    float od = 0.0f;
-                    for (int j = 0; j < N; ++j) {
-                        unsigned pos = (cfxn[0].hist_pos - N + (unsigned)j - lat + off) & (CFXN_HIST_LEN - 1u);
-                        float d = fabsf(cfxn[0].y[0][j] - cfxn[0].hist[0][pos]);
-                        if (d > od) od = d;
-                    }
-                    if (od < bestd) { bestd = od; bestoff = off; }
-                }
-                fprintf(stderr, "  broad best off %+d maxd %.6g\n", bestoff, bestd);
-                if (cfxn[0].live && cfxn[0].bank[cfxn[0].live - 1].effect == CFX_PITCH) {
-                    struct cfx_pitch *pp = &cfxn_mem[0][cfxn[0].live - 1].pitch;
-                    fprintf(stderr, "  pitch ps engaged=%d release=%d fade=%.6g st=%.6g target=%.6g dm=%u y0=%.6g ref=%.6g x0=%.6g\n", pp->ps.engaged, pp->ps.release_realign, pp->ps.fade.y, pp->st.y, pp->st.t, pp->ps.dm, cfxn[0].y[0][0], cfxn[0].hist[0][(cfxn[0].hist_pos - N - lat) & (CFXN_HIST_LEN - 1u)], cfxn[0].x[0][0]);
-                }
+                fprintf(stderr, "FAIL %s: not handed back after 37 s (idle=%u live=%d g=%.3f latency=%u)\n", STY[i].name, cfxn[0].idle, cfxn[0].live, cfxn[0].g,
+                        cfxn[0].live ? cfx_get_latency_samples(cfxn_proc(0, cfxn[0].live - 1)) : 0u);
                 abort();
             }
             PR("  %-10s side %d: engage after %d blocks, hand-back %.2f s after the knob returned (%.5f steady step)\n", STY[i].name, side, took, back * N / 48000.0, steady.maxstep);
             assert(stock_blocks(0, 20));
-            assert(__atomic_load_n(&cfxn[0].bank[0].state, __ATOMIC_ACQUIRE) != SC_PFX_LIVE && __atomic_load_n(&cfxn[0].bank[1].state, __ATOMIC_ACQUIRE) != SC_PFX_LIVE);
+            assert(bstate(0, 0) != SC_PFX_LIVE && bstate(0, 1) != SC_PFX_LIVE);
             snprintf(what, sizeof what, "tail/hand-back %s", STY[i].name);
             bound_steps(what, &tail, steady.maxstep, 0.004f);
             /* and it comes back: the worker prepared a fresh bank, the knob engages it again */
             run(0, 30, NULL);
             knob(0, kv);
             assert(until_live(0, 60, NULL) >= 0);
-            if (!(STY[i].effect == CFX_PITCH || STY[i].effect == CFX_NOISE)) (void)0;
         }
     }
 }
@@ -596,19 +568,226 @@ static void test_rate_changes(void) {
     PR("rate changes 0/48000/96000/44100/88200: fade 10 ms, re-prepare, no step\n");
 }
 
-/* ---- 8. fallbacks ---- */
-static void test_fallbacks(void) {
-    /* A READY bank can be stolen and re-prepared between find and take. The exact effect/rate
-     * validation must reject that ABA interleaving instead of making the wrong style LIVE. */
+/* ---- 7b. a bank taken between find and take: the generation number ---- */
+static int race_fired, race_same;
+static int race_to;
+static void race_hook(struct cfxn_chan *n, int b) { /* the worker acts between the audio thread's find and its take */
+    if (race_fired) return;
+    race_fired = 1;
+    if (race_same) { /* prepared again for the very same effect and rate: only the generation tells it apart */
+        unsigned w = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE);
+        assert(__atomic_compare_exchange_n(&n->bank[b].state, &w, CFXN_WORD(CFXN_GEN(w), SC_PFX_PREPARING), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+        __atomic_store_n(&n->bank[b].state, CFXN_WORD(CFXN_GEN(w) + 1u, SC_PFX_READY), __ATOMIC_RELEASE);
+    } else {
+        cfxn_service_channel(0, race_to, 48000u); /* the other bank is busy: the READY one nobody wants is taken back */
+    }
+}
+static void test_take_race(void) {
+    /* direct: the READY bank is re-prepared into another effect after find_ready read it */
     world_reset();
     claim(0);
-    cfxn[0].bank[0].effect = CFX_FILTER;
-    cfxn[0].bank[0].rate = 48000u;
-    __atomic_store_n(&cfxn[0].bank[0].state, SC_PFX_READY, __ATOMIC_RELEASE);
-    assert(cfxn_find_ready(&cfxn[0], CFX_FILTER, 48000u) == 0);
-    cfxn[0].bank[0].effect = CFX_CRUSH; /* worker re-prepared the READY slot after find */
-    assert(!cfxn_take(&cfxn[0], 0, CFX_FILTER, 48000u));
-    assert(__atomic_load_n(&cfxn[0].bank[0].state, __ATOMIC_ACQUIRE) == SC_PFX_DIRTY);
+    cfxn_service_channel(0, CFX_FILTER, 48000u);
+    assert(bstate(0, 0) == SC_PFX_READY && CFXN_GEN(cfxn[0].bank[0].state) == 1u);
+    __atomic_store_n(&cfxn[0].bank[1].state, CFXN_WORD(0u, SC_PFX_LIVE), __ATOMIC_RELEASE); /* busy: the worker has only bank 0 to take back */
+    unsigned word = 0;
+    assert(cfxn_find_ready(&cfxn[0], CFX_FILTER, 48000u, &word) == 0);
+    race_fired = 0; race_same = 0; race_to = CFX_CRUSH;
+    cfxn_test_before_take = race_hook;
+    assert(!cfxn_take(&cfxn[0], 0, word));
+    cfxn_test_before_take = NULL;
+    assert(race_fired && bstate(0, 0) == SC_PFX_READY && cfxn[0].bank[0].effect == CFX_CRUSH); /* the new bank is kept for its own style */
+    assert(CFXN_GEN(cfxn[0].bank[0].state) == 2u);
+    assert(cfxn_find_ready(&cfxn[0], CFX_FILTER, 48000u, NULL) < 0 && cfxn_find_ready(&cfxn[0], CFX_CRUSH, 48000u, &word) == 0);
+    assert(cfxn_take(&cfxn[0], 0, word) && bstate(0, 0) == SC_PFX_LIVE);
+    /* the same effect and rate prepared again in between: the old word is refused, the next find takes it */
+    world_reset();
+    claim(0);
+    cfxn_service_channel(0, CFX_FILTER, 48000u);
+    assert(cfxn_find_ready(&cfxn[0], CFX_FILTER, 48000u, &word) == 0);
+    race_fired = 0; race_same = 1;
+    cfxn_test_before_take = race_hook;
+    assert(!cfxn_take(&cfxn[0], 0, word));
+    cfxn_test_before_take = NULL;
+    assert(bstate(0, 0) == SC_PFX_READY && CFXN_GEN(cfxn[0].bank[0].state) == CFXN_GEN(word) + 1u);
+    assert(cfxn_find_ready(&cfxn[0], CFX_FILTER, 48000u, &word) == 0 && cfxn_take(&cfxn[0], 0, word));
+    /* through the audio path: a Filter style, the race flips the READY bank to Crush; what plays is never the wrong processor */
+    world_reset();
+    claim(0);
+    auto_poll = 0;
+    publish(1, SC_PFX_FILTER, CFX_SLOT_ALL, 0);
+    __atomic_store_n(&cfxn[0].bank[1].state, CFXN_WORD(0u, SC_PFX_LIVE), __ATOMIC_RELEASE);
+    race_fired = 0; race_same = 0; race_to = CFX_CRUSH;
+    cfxn_test_before_take = race_hook;
+    knob(0, 0.85f);
+    for (unsigned b = 0; b < 400; ++b) {
+        if (b == 20) { auto_poll = 1; poll_cnt = 0; } /* the worker catches up: Filter again in the bank it took back */
+        run(0, 1, NULL);
+        if (live(0)) assert(cfxn[0].bank[live(0) - 1].effect == CFX_FILTER);
+    }
+    cfxn_test_before_take = NULL;
+    assert(race_fired && live(0) && cfxn[0].bank[live(0) - 1].effect == CFX_FILTER && cfxn[0].g == 1.0f);
+}
+
+/* ---- 7c. the failure flags are cleared when a bank can be made again ---- */
+static void test_fail_flags(void) {
+    world_reset();
+    claim(0);
+    cfxn_service_channel(0, 99, 48000u); /* cfx_create fails for an unknown effect */
+    assert(cfxn[0].fail == cfxn_fail_word(99, 48000u) && cfxn_failed_any == 1u);
+    cfxn_service_channel(0, CFX_FILTER, 48000u); /* the next bank is made: no failure is left */
+    assert(cfxn[0].fail == 0u && cfxn_failed_any == 0u && bstate(0, 0) == SC_PFX_READY);
+    /* another channel's failure keeps the flag */
+    world_reset();
+    claim(0);
+    cfxn[1].fail = cfxn_fail_word(CFX_REVERB, 48000u);
+    cfxn_failed_any = 1u;
+    cfxn_service_channel(0, CFX_FILTER, 48000u);
+    assert(cfxn[0].fail == 0u && cfxn_failed_any == 1u);
+    cfxn[1].fail = 0u;
+    cfxn_service_channel(0, CFX_CRUSH, 48000u);
+    assert(cfxn_failed_any == 0u);
+    /* a failed channel falls back (twin or stock); once the failure is gone through a re-prepare it plays the new bank again */
+    world_reset();
+    claim(0);
+    cfxn[0].fail = cfxn_fail_word(CFX_FILTER, 48000u);
+    cfxn_failed_any = 1u;
+    publish(1, SC_PFX_FILTER, CFX_SLOT_ALL, 0);
+    knob(0, 0.85f);
+    run(0, 60, NULL);
+    assert(!live(0));
+    cfxn_reset_failures(); /* what a switch of engine does */
+    cfxn_service_channel(0, CFX_FILTER, 48000u);
+    run(0, 60, NULL);
+    assert(live(0) && cfxn_failed_any == 0u);
+}
+
+/* ---- 7d. hand-back of latency effects (real Pitch and Auto Tune), a zero-latency effect and a long tail (Reverb) ---- */
+static float signal_step(float amp) { /* the largest sample step of the generator's own signal (state restored) */
+    unsigned save = lcg; double a = ph1, b = ph2, c = ph3, d = ph4;
+    float prev, mx = 0.0f;
+    gen(in_l, in_r, 1, amp); prev = in_l[0];
+    for (int j = 0; j < 4000; ++j) { gen(in_l, in_r, 1, amp); float dd = fabsf(in_l[0] - prev); if (dd > mx) mx = dd; prev = in_l[0]; }
+    lcg = save; ph1 = a; ph2 = b; ph3 = c; ph4 = d;
+    return mx;
+}
+static void test_handback_latency(void) {
+    /* max_s: the stated hand-back time after the knob is back at centre. The idle wait (250 ms) and the 30 ms fade are a floor of
+     * 0.28 s; Pitch (0.70 s measured) and Jet-like release ramps add their own, a Reverb its tail (2.6 s measured). */
+    static const struct { int style; int effect; const char *name; int latency; int tail; double max_s; } E[] = {
+        {SC_PFX_PITCH, CFX_PITCH, "pitch", 1, 0, 1.0}, {SC_PFX_AUTO_TUNE, CFX_AUTO_TUNE, "auto_tune", 1, 0, 1.0},
+        {SC_PFX_FILTER, CFX_FILTER, "filter", 0, 0, 0.5}, {SC_PFX_REVERB, CFX_REVERB, "reverb", 0, 1, 6.0},
+    };
+    for (unsigned e = 0; e < sizeof E / sizeof *E; ++e)
+        for (int side = 0; side < 2; ++side) {
+            world_reset();
+            claim(0);
+            publish(1, E[e].style, CFX_SLOT_ALL, 0);
+            run(0, 40, NULL);
+            knob(0, side ? 0.93f : 0.07f);
+            assert(until_live(0, 200, NULL) >= 0);
+            run(0, 100, NULL);
+            assert(live(0) && cfxn[0].g == 1.0f);
+            const unsigned lat = cfx_get_latency_samples(cfxn_proc(0, live(0) - 1));
+            assert(E[e].latency ? (lat >= 600u && lat <= CFX_MAX_LATENCY_SAMPLES) : lat == 0u); /* the real Pitch / Auto Tune report theirs */
+            /* back to centre: the dry input is the reference (stock is transparent there, once its 20 ms smoothing has settled) */
+            knob(0, 0.5f);
+            struct meter tail = {{0, 0}, 0, 0, 0, 0, 0, 0};
+            static float dev_hist[8000], tl_in[8000 * N];
+            int back = -1, last_loud = -1;
+            for (unsigned b = 0; b < 8000 && back < 0; ++b) {
+                tick_worker();
+                gen(in_l, in_r, N, amp_in);
+                memcpy(tl_in + (size_t)b * N, in_l, sizeof(float) * N);
+                cycle_in(0, N, 0);
+                meter_feed(&tail, out_l, out_r, N);
+                /* the reference is the dry input delayed by the effect's own latency (stock is transparent there once its 20 ms
+                 * smoothing has settled): what the processor leaves of a tail is the difference */
+                float dv = 0.0f;
+                for (int i = 0; i < N; ++i) {
+                    const long at = (long)b * N + i - (long)lat;
+                    const float ref = at < 0 ? 0.0f : tl_in[at];
+                    float d1 = fabsf(out_l[i] - ref);
+                    if (d1 > dv) dv = d1;
+                }
+                dev_hist[b] = dv;
+                if (!live(0)) back = (int)b;
+            }
+            assert(back >= 0);
+            const double secs = back * N / 48000.0;
+            assert(secs <= E[e].max_s);
+            assert(secs >= 0.250); /* never earlier than the idle wait */
+            /* the tail is never cut: the output is within -80 dBFS of the dry input for the last blocks before the hand-back, and
+             * the last audible (-60 dBFS) stretch is over before it started */
+            /* The hand-back starts only after 250 ms of silence under -90 dBFS (53 blocks), and the processors' last 30 ms are a
+             * crossfade (a latency effect's moves the audio by its latency, stock's own effect eases in under it: those blocks are judged by the step bound only): the
+             * last audible (-60 dBFS) stretch ends before that, and the output was within -80 dBFS of the reference until then. */
+            const int fade_blocks = 8;
+            for (int b = 8 + (int)lat / N + 1; b <= (back - fade_blocks); ++b)
+                if (dev_hist[b] > 1.0e-3f) last_loud = b; /* -60 dBFS from the reference */
+            if (!(last_loud <= back - 60)) { fprintf(stderr, "FAIL %s side %d: audible tail at block %d, hand-back at %d\n", E[e].name, side, last_loud, back); abort(); }
+            for (int b = back - 60 > 9 + (int)lat / N ? back - 60 : 9 + (int)lat / N; b <= (back - fade_blocks); ++b)
+                if (!(dev_hist[b] < 1.0e-4f)) { fprintf(stderr, "FAIL %s side %d: tail cut, deviation %.6f at block %d of %d\n", E[e].name, side, dev_hist[b], b, back); abort(); }
+            /* handover step against the signal's own largest step */
+            const float ds = signal_step(amp_in);
+            PR("  hand-back %-9s side %d: %.3f s, latency %u samples, max step %.5f (dry signal %.5f)\n", E[e].name, side, secs, lat, tail.maxstep, ds);
+            if (!(tail.maxstep <= 1.5f * ds + 0.004f)) {
+                fprintf(stderr, "FAIL hand-back %s side %d: step %.5f > 1.5 x %.5f + 0.004\n", E[e].name, side, tail.maxstep, ds);
+                abort();
+            }
+            /* idle: no bank live or crossfading, no history, stock bit for bit, the processors no longer called */
+            assert(!cfxn[0].xf && cfxn[0].idle == 0u && cfxn[0].hist_valid == 0u && bstate(0, 0) != SC_PFX_LIVE && bstate(0, 1) != SC_PFX_LIVE);
+            assert(stock_blocks(0, 20));
+            /* and it engages again */
+            knob(0, side ? 0.93f : 0.07f);
+            assert(until_live(0, 200, NULL) >= 0);
+        }
+    PR("hand-back: real Pitch / Auto Tune, Filter and Reverb return to stock, tails intact\n");
+}
+
+/* ---- 7e. handovers on a bright, full-scale signal: engage, back to centre, to Off; every style, both sides ---- */
+static void test_bright_handovers(void) {
+    float worst_ratio = 0.0f;
+    for (unsigned i = 0; i < 12; ++i)
+        for (int side = 0; side < 2; ++side)
+            for (int how = 0; how < 3; ++how) { /* 0 engage, 1 back to centre, 2 style Off with the knob left off centre */
+                world_reset();
+                bright = 1;
+                amp_in = 0.95f;
+                const float kv = side ? 0.93f : 0.07f;
+                claim(0);
+                publish(1, STY[i].style, CFX_SLOT_ALL, 0);
+                run(0, 40, NULL);
+                struct meter m = {{0, 0}, 0, 0, 0, 0, 0, 0};
+                if (how == 0) {
+                    run(0, 20, &m); m.maxstep = 0;
+                    knob(0, kv);
+                    run(0, 30, &m);
+                } else {
+                    knob(0, kv);
+                    assert(until_live(0, 200, NULL) >= 0);
+                    run(0, 120, &m); m.maxstep = 0;
+                    if (how == 1) knob(0, 0.5f); else publish(1, SC_PFX_OFF, CFX_SLOT_ALL, 0);
+                    for (unsigned b = 0; b < (how == 1 ? 8000u : 300u); ++b) {
+                        run(0, 1, &m);
+                        if (how == 1 && !live(0)) break;
+                    }
+                }
+                const float ds = signal_step(amp_in);
+                const float ratio = m.maxstep / ds;
+                if (ratio > worst_ratio) worst_ratio = ratio;
+                PR("  bright %-9s side %d %s: max step %.4f (dry %.4f, x%.2f)\n", STY[i].name, side, how == 0 ? "engage" : (how == 1 ? "to centre" : "to Off"), m.maxstep, ds, ratio);
+                if (!(m.maxstep <= 3.0f * ds)) {
+                    fprintf(stderr, "FAIL bright %s side %d %s: step %.4f > 3 x dry step %.4f\n", STY[i].name, side, how == 0 ? "engage" : (how == 1 ? "to centre" : "to Off"), m.maxstep, ds);
+                    abort();
+                }
+            }
+    PR("bright full-scale handovers: all 12 styles within 3 x the dry signal's step (worst x%.2f)\n", worst_ratio);
+    (void)worst_ratio;
+}
+
+/* ---- 8. fallbacks ---- */
+static void test_fallbacks(void) {
+    test_take_race();
 
     /* unsupported render rate (outside 22.05..96 kHz): the classic twin of Filter / Dub Echo / Space, stock for the rest */
     for (unsigned i = 0; i < 12; ++i) {
@@ -629,14 +808,14 @@ static void test_fallbacks(void) {
     claim(0);
     cfxn_service_channel(0, 99, 48000); /* cfx_create fails for an unknown effect */
     assert(cfxn[0].fail == cfxn_fail_word(99, 48000) && cfxn_failed_any == 1);
-    assert(__atomic_load_n(&cfxn[0].bank[0].state, __ATOMIC_ACQUIRE) == SC_PFX_DIRTY && __atomic_load_n(&cfxn[0].bank[1].state, __ATOMIC_ACQUIRE) == SC_PFX_DIRTY);
+    assert(bstate(0, 0) == SC_PFX_DIRTY && bstate(0, 1) == SC_PFX_DIRTY);
     for (unsigned i = 0; i < 12; ++i) {
         world_reset();
         claim(0);
         cfxn[0].fail = cfxn_fail_word(STY[i].effect, 48000);
         cfxn_failed_any = 1;
         publish(1, STY[i].style, CFX_SLOT_ALL, 0); /* the failure word stops the worker retrying this bank */
-        assert(__atomic_load_n(&cfxn[0].bank[0].state, __ATOMIC_ACQUIRE) == SC_PFX_DIRTY);
+        assert(bstate(0, 0) == SC_PFX_DIRTY);
         knob(0, 0.85f);
         run(0, 80, NULL);
         int twin = STY[i].style == SC_PFX_FILTER || STY[i].style == SC_PFX_DUB_ECHO || STY[i].style == SC_PFX_SPACE;
@@ -917,7 +1096,7 @@ static void test_settings(void) {
     claim(0);
     write_conf(conf, "pioneer_fx=reverb\ncolor_fx_engine=new\nled_brightness=90\n");
     lim_poll_once();
-    assert(cfx_engine_new == 1 && __atomic_load_n(&cfxn[0].bank[0].state, __ATOMIC_ACQUIRE) == SC_PFX_READY && cfxn[0].bank[0].effect == CFX_REVERB);
+    assert(cfx_engine_new == 1 && bstate(0, 0) == SC_PFX_READY && cfxn[0].bank[0].effect == CFX_REVERB);
     write_conf(conf, "pioneer_fx=reverb\nled_brightness=91\n"); /* back to classic: published at once, a stored new style plays stock */
     lim_poll_once();
     assert(cfx_engine_new == 0 && cfx_style == SC_PFX_REVERB && !cfx_any_style());
@@ -949,6 +1128,9 @@ int main(void) {
     test_style_changes();
     test_pending_and_retain();
     test_rate_changes();
+    test_handback_latency();
+    test_bright_handovers();
+    test_fail_flags();
     test_fallbacks();
     test_four_channels();
     test_engine_switch();
