@@ -1937,10 +1937,36 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
         # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 2 #381/Filter Reverb Mixstream sites
         self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=33 ;; *) applied=31 ;; esac", gate)
-        # second generation: SC LIVE 4 measured 36 (incl. 3 AUX sites); NH08S / NH10 have no AUX sites but 2 Mixstream sites (Filter Reverb fix)
-        gate2 = (BUILD_PACKS.parent.parent / "az01-packer/release-gate-gen2.sh").read_text()
-        self.assertIn('elif [ "$PRODUCT" = NH08S ] || [ "$PRODUCT" = NH10 ]; then\n    applied=35\nelse\n    applied=36', gate2)
         self.assertIn("powercut-truncated.qmlc", gate)
+
+    def test_gen2_release_gate_expected_edits_for_each_image(self):
+        # Exercise the gate's own filename validation, product mapping and exported counts, without mounting an image.
+        gate = (BUILD_PACKS.parent.parent / "az01-packer/release-gate-gen2.sh").read_text()
+        model = re.search(r"^model_setup\(\) \{.*?^\}", gate, re.M | re.S).group(0)
+        start = gate.index("[[ $NEW_NAME =~")
+        names = gate[start:gate.index("ELF_NAME=", start)]
+        counts = gate[gate.index("export BOOT2_SECONDS="):gate.index('mkdir -p "$W/bin"')]
+        script = '\n'.join(("set -eu", model, names, counts, 'echo "$PRODUCT $EXPECT_APPLIED $EXPECT_DSP"'))
+
+        cases = (
+            ("SCLIVE4", "JP21", 36), ("SCLIVE2", "JP20", 33),
+            ("PRIME4PLUS", "JC11S", 33), ("PRIMEGOPLUS", "JP11S", 33),
+            ("MIXSTREAMPROPLUS", "NH08S", 35), ("MIXSTREAMPROGO", "NH10", 35),
+            ("PRIME4G2", "JP24", 28), ("SYSTEMONE", "RMZ2", 28),
+            ("SCLIVE2", "JP21", None), ("SCLIVE4X", "JP21", None),
+        )
+        for prefix, product, expected in cases:
+            with self.subTest(prefix=prefix, product=product):
+                def image(version):
+                    return f"{prefix}-{version}-EngineX-OS-Gate-Test-{product}-Update.img"
+                env = dict(os.environ, NEW_NAME=image("5.4.0.3"), OLD_NAME=image("5.4.0.2"), NEWV="5.4.0.3",
+                           GATE_EXPECT_APPLIED="", GATE_EXPECT_DSP="")
+                result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, timeout=5)
+                if expected is None:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f"{product} {expected} 21")
 
     def test_connected_source_disables_listview_sections_to_prevent_demo_polish_loop(self):
         old_root = bp.ROOT
