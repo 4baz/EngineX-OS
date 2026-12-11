@@ -43,7 +43,7 @@ static void cfx_pitch_reset(struct cfx_processor *p) {
     struct cfx_pitch *e = (struct cfx_pitch *)p;
     if (p->rate == 0u) return;
     cfx_base_reset(p);
-    cfx_ps_prepare(&e->ps, p->rate, p->channels);
+    cfx_ps_reset(&e->ps);
     cfx_sm_init(&e->st, cfx_pitch_semitones(p->param[CFX_P_COLOR]), cfx_pitch_glide(p->param[CFX_P_PARAM]), p->rate);
 }
 static void cfx_pitch_set_parameter(struct cfx_processor *p, int id, float v) {

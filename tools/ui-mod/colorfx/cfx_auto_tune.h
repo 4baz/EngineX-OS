@@ -165,8 +165,8 @@ static inline void cfx_at_frame(struct cfx_auto_tune *a) {
 
 static inline void cfx_at_state_clear(struct cfx_auto_tune *a) {
     a->dw = a->dcount = a->hcount = a->filled = 0u;
-    memset(a->ds, 0, sizeof a->ds);
-    memset(a->yin, 0, sizeof a->yin);
+    /* The ring and YIN scratch are overwritten before they can be read after a reset. Keeping the fill count at zero
+     * avoids adding more than the pitch shifter's 64 KiB reset budget on the audio thread. */
     cfx_bq_clear(&a->dlp[0]);
     cfx_bq_clear(&a->dlp[1]);
     a->stable = a->unv_frames = a->have_note = 0u;
@@ -211,7 +211,11 @@ static void cfx_auto_tune_reset(struct cfx_processor *p) {
     struct cfx_auto_tune *e = (struct cfx_auto_tune *)p;
     if (p->rate == 0u) return;
     cfx_base_reset(p);
-    cfx_at_setup(e);
+    cfx_ps_reset(&e->ps);
+    cfx_at_state_clear(e);
+    cfx_at_controls(e);
+    cfx_sm_init(&e->amount, cfx_at_amount(p->param[CFX_P_COLOR]), cfx_at_cfg.amount_s, p->rate);
+    cfx_sm_init(&e->corr, 0.0f, e->retune_s, p->rate);
 }
 static void cfx_auto_tune_set_parameter(struct cfx_processor *p, int id, float v) {
     struct cfx_auto_tune *e = (struct cfx_auto_tune *)p;

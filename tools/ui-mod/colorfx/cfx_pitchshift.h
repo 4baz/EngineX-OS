@@ -60,6 +60,7 @@ struct cfx_ps {
     float mon[CFX_PS_BUF];
     float dry[2][CFX_PS_DBUF];
 };
+#define CFX_PS_RESET_CLEAR_BYTES (sizeof(((struct cfx_ps *)0)->wet[0]) * 2u + sizeof(((struct cfx_ps *)0)->mon) + sizeof(((struct cfx_ps *)0)->dry[0]) * 2u)
 
 static inline float cfx_ps_clean(float x) {
     if (!cfx_isfinite(x)) return 0.0f;
@@ -129,6 +130,23 @@ static inline void cfx_ps_prepare(struct cfx_ps *ps, unsigned rate, unsigned nch
     cfx_sm_init(&ps->fade, 0.0f, c->fade_s, rate);
     cfx_ps_cut_set(ps, 1.0f);
     ps->da = ps->db = (double)ps->dm;
+}
+/* Reset state without the oversized struct clear used by prepare(). The five line clears total exactly 64 KiB,
+ * which keeps an audio-thread reset within the callback budget while preserving the prepared coefficients. */
+static inline void cfx_ps_reset(struct cfx_ps *ps) {
+    memset(ps->wet[0], 0, sizeof ps->wet[0]);
+    memset(ps->wet[1], 0, sizeof ps->wet[1]);
+    memset(ps->mon, 0, sizeof ps->mon);
+    memset(ps->dry[0], 0, sizeof ps->dry[0]);
+    memset(ps->dry[1], 0, sizeof ps->dry[1]);
+    ps->w = ps->ph = 0u;
+    ps->lp1 = ps->lp2 = 0.0f;
+    ps->engaged = 0;
+    ps->da = ps->db = (double)ps->dm;
+    cfx_sm_init(&ps->fade, 0.0f, cfx_ps_cfg.fade_s, ps->rate);
+    cfx_ps_cut_set(ps, 1.0f);
+    for (unsigned ch = 0; ch < 2u; ++ch)
+        for (unsigned k = 0; k < 4u; ++k) cfx_bq_clear(&ps->bq[ch][k]);
 }
 static inline unsigned cfx_ps_latency(const struct cfx_ps *ps) { return ps->dm; }
 
