@@ -17,6 +17,7 @@ peaks stay within a few dB of the input. Every control passes a smoother; the sw
 | other ids (HOLD, TIME, TYPE, TONE, X*) | ignored | | | | |
 
 Neutral: COLOR codes 127 and 128 give exactly the input: mix 0, normalisation 1, bit for bit.
+The sweep phase is exactly 0 at the first sample after prepare or reset (left delay 1.9 ms, right delay at the phase offset). The loop low-pass corner is capped at 0.45 of the sample rate. The first echo of an impulse is `mix sqrt(1 - 0.7 g^2) x tap` times the normalisation (tested through two regeneration trims).
 The sweep keeps running while the mix is 0, so engaging never starts a phase from zero except after reset.
 Input guard: every input sample goes through `cfx_in_guard` once (NaN reads 0, |x| <= 64 passes bit for bit, larger values and infinities clamp
 to +-64), then denormals read 0; the guarded value feeds the dry path and the send. The send path clamps at +-8.
