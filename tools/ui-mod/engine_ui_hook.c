@@ -1773,7 +1773,7 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
 enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
-#define CFXN_MAX_STEP 0.05f
+#define CFXN_MAX_STEP 0.04f
 struct cfxn_chan {
     struct { unsigned state; int effect; unsigned rate; } bank[2]; /* state: SC_PFX_DIRTY.. (atomic); effect, rate: set before READY */
     unsigned fail; /* atomic: ((effect + 1) << 20) | rate of the last bank the worker could not make, 0 = none */
