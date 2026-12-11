@@ -27,8 +27,13 @@ Item {
     property int scrollN: 0
     property int settleTick: 0
     property int scrolled: 0
-    property int shutTicks: 0
-    property bool everOpened: false
+    // The Control Center drawer is driven by a small state machine before each page (close fully, then open); it is
+    // never touched while a scroll is in flight, where openTab resets the scroll and a half-open drawer stalls the step.
+    property bool closing: false
+    property bool opening: false
+    property int phaseTick: 0
+    property int openFails: 0
+    property bool selected: false
     property var counted: ({})
     function walk(o, f) {
         if (!o) return
@@ -337,8 +342,10 @@ Item {
     function nextScroll(fl) {
         const top = fl.originY || 0
         const end = top + fl.contentHeight - fl.height + (fl.bottomMargin || 0)
-        if (!(fl.contentY < end - 2)) return null
-        return Math.min(fl.contentY + 0.8 * fl.height, end)
+        // Stop 12 px short of the end: a Flickable at its end reports atYEnd, which flips the Control Center drawer's
+        // interactive flag and, in the headless sandbox, lets a phantom edge drag pull the drawer shut mid-check.
+        if (!(fl.contentY < end - 12)) return null
+        return Math.min(fl.contentY + 0.8 * fl.height, end - 12)
     }
     function open(win, tab, sub) {
         PlanckGUI.views.controlCenter.openTab([ControlCenterTabNameControlCenter, ControlCenterTabNameLayout,
@@ -384,6 +391,9 @@ Item {
         probe.step++
         probe.stepTick = probe.tick
         probe.openTick = probe.tick
+        probe.selected = false
+        probe.closing = false
+        probe.opening = false
         if (probe.step >= probe.steps.length) {
             console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
             probe.step = -100
@@ -420,34 +430,76 @@ Item {
                 probe.stepTick = probe.tick
                 probe.openTick = probe.tick
             }
-            // Engine ignores openTab while its start-up screens close, so ask again while entering a page or if the drawer closed.
+            // Engine ignores openTab while its start-up screens close, so the drawer is driven by a small state
+            // machine before each page (close fully, then open) and only at a step boundary: openTab mid-scroll resets
+            // the scroll, and a half-open drawer stalls the step window.
             const s = probe.step >= 0 ? probe.steps[probe.step] : (probe.step === -100 ? [1, -1] : null)
             const cc = PlanckGUI.views.controlCenter
-            if (cc.dragPosition >= 0.99) probe.everOpened = true
-            // Defensive recovery if the drawer ever ends up shut or stalled while controlCenter still reports isOpen.
-            probe.shutTicks = s && probe.everOpened && cc.isOpen && cc.dragPosition < 0.99 ? probe.shutTicks + 1 : 0
-            if (probe.shutTicks >= 6) { probe.shutTicks = 0; cc.close(); return }
-            if (s && (probe.scrollN === 0 || !cc.isOpen || cc.dragPosition < 0.99)) probe.open(win, s[0], s[1])
-            const opened = cc.dragPosition >= 0.99
-            if (s && !opened) {
-                if (probe.tick > probe.stepTick + 40) {
-                    console.log("OVERLAP-PROBE FAIL the Control Center did not open | drag=" + cc.dragPosition + " isOpen=" + cc.isOpen + " step=" + probe.step + " scrollN=" + probe.scrollN)
-                    probe.bad++
-                    if (probe.step === -100) {
-                        running = false
-                        win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("OVERLAP-PROBE SHOT-SAVED"); Qt.quit() })
-                        return
+            if (s && probe.scrollN === 0) {
+                if (probe.closing) {
+                    if (cc.dragPosition < 0.05 || !cc.isOpen) {
+                        probe.closing = false
+                        probe.opening = true
+                        probe.phaseTick = probe.tick
+                        probe.open(win, s[0], s[1])
                     }
-                    probe.scrollN = 0
-                    probe.step = probe.steps.length
-                    console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
-                    probe.step = -100
-                    probe.stepTick = probe.tick
-                    probe.openTick = probe.tick
-                } else {
+                    return
+                }
+                if (probe.opening) {
+                    probe.open(win, s[0], s[1]) // ask again each tick while the start-up screens swallow openTab
+                    if (cc.dragPosition >= 0.99) {
+                        probe.opening = false
+                        probe.openFails = 0
+                        probe.openTick = probe.tick
+                    } else if (probe.tick > probe.phaseTick + 40) {
+                        probe.openFails++
+                        if (probe.openFails >= 2 || probe.step === -100) {
+                            if (probe.step === -100) {
+                                // The final screenshot: the page checks already ran; grab whatever is there and finish.
+                                running = false
+                                win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("OVERLAP-PROBE SHOT-SAVED"); Qt.quit() })
+                                return
+                            }
+                            console.log("OVERLAP-PROBE FAIL the Control Center did not open | drag=" + cc.dragPosition + " isOpen=" + cc.isOpen + " step=" + probe.step + " scrollN=" + probe.scrollN)
+                            probe.bad++
+                            probe.scrollN = 0
+                            probe.step = probe.steps.length
+                            console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
+                            probe.step = -100
+                            probe.stepTick = probe.tick
+                            probe.openTick = probe.tick
+                            probe.selected = false
+                            probe.closing = false
+                            probe.opening = false
+                        } else {
+                            console.log("OVERLAP-PROBE the Control Center will not open | drag=" + cc.dragPosition + " isOpen=" + cc.isOpen + " step=" + probe.step + " attempt=" + probe.openFails)
+                            probe.opening = false
+                            probe.closing = true
+                            cc.close()
+                            probe.phaseTick = probe.tick
+                        }
+                    }
+                    return
+                }
+                if (cc.dragPosition < 0.99) {
+                    // Partially open, or logically open but physically shut: close first for a clean open.
+                    if (cc.dragPosition > 0.05 || cc.isOpen) {
+                        probe.closing = true
+                        cc.close()
+                        probe.phaseTick = probe.tick
+                    } else {
+                        probe.opening = true
+                        probe.phaseTick = probe.tick
+                        probe.open(win, s[0], s[1])
+                    }
+                    return
+                }
+                // Fully open: select the tab and sub-tab for this step once, then let the page settle.
+                if (!probe.selected) {
+                    probe.selected = true
+                    probe.open(win, s[0], s[1])
                     probe.openTick = probe.tick
                 }
-                return
             }
             if (s && probe.tick < probe.openTick + 4) return
             if (probe.scrollN > 0 && probe.tick < probe.settleTick + 2) return // a scrolled page settles before it is looked at

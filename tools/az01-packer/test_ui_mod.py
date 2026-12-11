@@ -12329,7 +12329,7 @@ flick = build(win0, 0);
 assert.equal(scroller(win0), flick);
 const seen = [];
 for (let y = 0, guard = 0; y !== null && guard < 20; guard++) { seen.push(y); flick.contentY = y; y = nextScroll(flick); }
-assert.deepEqual(seen, [0, 320, 640, 960, 1100], JSON.stringify(seen));
+assert.deepEqual(seen, [0, 320, 640, 960, 1088], JSON.stringify(seen));
 assert.equal(nextScroll(flick), null);
 // Looks at the top and a third of the way down see nothing; the look that reaches the far rows sees the collision.
 const bad = seen.map(y => run(win => { build(win, y); }).bad);
@@ -12353,6 +12353,7 @@ assert.equal(scroller(win2), null);
         for part in ("probe.scroller(win)", "probe.nextScroll(fl)", "OVERLAP-PROBE SCROLLED", "covered=", "pages=",
                      "scrolled=\" + probe.scrolled", "function walkVisible(o, f, alpha)", "if (a < 0.05) return",
                      "function scopeOf(win)", "if (probe.tick < 8)", "/GUI/CloseDialogs",
+                     "property bool closing", "property bool opening", "probe.selected = false", "if (cc.dragPosition < 0.99)",
                      "scroll hit the viewport cap before the end", "no sub-tabs found",
                      "probe.scanText(win, where)", '"text over text"', '"text off the screen"', '"text clipped by its parent"',
                      '"text wider than its button"', '"text under a button"', '"buttons over buttons"', '"button clipped by its parent"', '"tab outside its bar"',
