@@ -298,7 +298,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	if e != nil {
 		select {
 		case <-late:
-			if errors.Is(e, context.Canceled) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
+			if endGraceCancelled(e) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
 				fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; Engine had every frame, the renderer's end did not come within %v\n",
 					sess, time.Since(start).Seconds(), link.result(), grace)
 				return nil
@@ -481,7 +481,7 @@ func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pi
 		if e != nil {
 			select {
 			case <-late:
-				if errors.Is(e, context.Canceled) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
+				if endGraceCancelled(e) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
 					return nil
 				}
 			default:
@@ -567,6 +567,13 @@ func uploadCause(e error, c *idleConn, up *uploader) error {
 		return fmt.Errorf("%w (the upload stopped first: %v)", e, ue)
 	}
 	return e
+}
+
+// endGraceCancelled reports whether e is what the helper's own cancel() after the end grace makes the response read
+// return. The transport closes the connection, and the read in flight sees either the context's error or the
+// closed connection, depending on which side of its read loop gets there first; both mean "we stopped waiting".
+func endGraceCancelled(e error) bool {
+	return errors.Is(e, context.Canceled) || errors.Is(e, net.ErrClosed)
 }
 
 // readFrames unwraps a framed reply into out. It returns as soon as the
