@@ -1773,16 +1773,16 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
 enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
-#define CFXN_MAX_STEP 0.02f
 struct cfxn_chan {
-    struct { unsigned state; int effect; unsigned rate; } bank[2]; /* state: SC_PFX_DIRTY.. (atomic); effect, rate: set before READY */
+    /* state: (generation << 2) | SC_PFX_DIRTY.. (atomic; the generation counts READY publications, so a bank the worker prepared
+     * again is never mistaken for the one the audio thread looked at); effect, rate: set before READY */
+    struct { unsigned state; int effect; unsigned rate; } bank[2];
     unsigned fail; /* atomic: ((effect + 1) << 20) | rate of the last bank the worker could not make, 0 = none */
     /* audio thread only */
     int live, xf, post; /* 1 + bank index of the processor carrying the wet path / the one fading out of a style change; side (1 = post) */
     float g, xt;        /* wet gain (0 = stock) and style-crossfade position, 0..1 */
+    unsigned warm;      /* samples the bank just taken still has to play before its fade-in starts (its latency: until then its output is the empty delay line) */
     float sk;           /* a post-fader style over stock's pre-fader effect: the weight of that effect still in the main node's output */
-    float last[2];
-    unsigned smooth_left;
     int base_dry;       /* the last block this channel put out skipped stock's effect (dry); 0 when stock ran */
     int from_stock;     /* the live bank is fading in from stock's output (stock played just before it started) */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
@@ -1822,6 +1822,9 @@ static unsigned cfxn_rate_want(void) {
 static int cfxn_rate_ok(unsigned r) { return r >= CFX_MIN_RATE && r <= CFX_MAX_RATE; }
 static unsigned cfxn_fail_word(int effect, unsigned rate) { return ((unsigned)(effect + 1) << 20) | (rate & 0xfffffu); }
 static struct cfx_processor *cfxn_proc(unsigned ci, int bank) { return (struct cfx_processor *)&cfxn_mem[ci][bank]; }
+#define CFXN_STATE(w) ((w) & 3u)
+#define CFXN_GEN(w) ((w) >> 2)
+#define CFXN_WORD(gen, st) ((((gen) << 2) | (st)))
 
 /* Ordinary polling worker only. Makes sure channel ci has a READY or LIVE bank of `effect` at `rate`. */
 static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
@@ -1829,14 +1832,17 @@ static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
     if (effect < 0 || !cfxn_rate_ok(rate)) return;
     if (__atomic_load_n(&n->fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate)) return;
     for (unsigned b = 0; b < 2; ++b) {
-        unsigned st = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE);
+        unsigned st = CFXN_STATE(__atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE));
         if ((st == SC_PFX_READY || st == SC_PFX_LIVE) && n->bank[b].effect == effect && n->bank[b].rate == rate) return;
     }
     int claimed = -1;
+    unsigned gen = 0;
     for (unsigned pass = 0; pass < 2 && claimed < 0; ++pass)
         for (unsigned b = 0; b < 2 && claimed < 0; ++b) {
-            unsigned expected = pass ? SC_PFX_READY : SC_PFX_DIRTY; /* a READY bank nobody wants is taken back */
-            if (__atomic_compare_exchange_n(&n->bank[b].state, &expected, SC_PFX_PREPARING, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            unsigned expected = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE); /* a READY bank nobody wants is taken back */
+            if (CFXN_STATE(expected) != (pass ? SC_PFX_READY : SC_PFX_DIRTY)) continue;
+            gen = CFXN_GEN(expected);
+            if (__atomic_compare_exchange_n(&n->bank[b].state, &expected, CFXN_WORD(gen, SC_PFX_PREPARING), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
                 claimed = (int)b;
         }
     if (claimed < 0) return; /* both banks are playing: retry at the next poll */
@@ -1844,13 +1850,17 @@ static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
     if (!p || cfx_prepare(p, rate, 225u, 2u) != 0) {
         __atomic_store_n(&n->fail, cfxn_fail_word(effect, rate), __ATOMIC_RELEASE);
         __atomic_store_n(&cfxn_failed_any, 1u, __ATOMIC_RELEASE);
-        __atomic_store_n(&n->bank[claimed].state, SC_PFX_DIRTY, __ATOMIC_RELEASE);
+        __atomic_store_n(&n->bank[claimed].state, CFXN_WORD(gen, SC_PFX_DIRTY), __ATOMIC_RELEASE);
         return;
     }
-    n->bank[claimed].effect = effect;
-    n->bank[claimed].rate = rate;
+    __atomic_store_n(&n->bank[claimed].effect, effect, __ATOMIC_RELAXED);
+    __atomic_store_n(&n->bank[claimed].rate, rate, __ATOMIC_RELAXED);
     __atomic_store_n(&n->fail, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&n->bank[claimed].state, SC_PFX_READY, __ATOMIC_RELEASE);
+    /* A bank could be made again: the failure flag is stale once no channel still holds a failed (effect, rate). */
+    int still_failed = 0;
+    for (unsigned c = 0; c < CFX_CHANNELS; ++c) still_failed |= __atomic_load_n(&cfxn[c].fail, __ATOMIC_ACQUIRE) != 0u;
+    if (!still_failed) __atomic_store_n(&cfxn_failed_any, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&n->bank[claimed].state, CFXN_WORD(gen + 1u, SC_PFX_READY), __ATOMIC_RELEASE);
 }
 
 /* Ordinary polling worker only: for each claimed channel, the bank its current style needs. */
@@ -1864,34 +1874,45 @@ static void cfx_new_service(int engine_new, int style, int slot, unsigned overri
     }
 }
 
-/* Audio thread: a READY bank of `effect` at `rate`, or -1. */
-static int cfxn_find_ready(const struct cfxn_chan *n, int effect, unsigned rate) {
-    for (unsigned b = 0; b < 2; ++b)
-        if (__atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE) == SC_PFX_READY && n->bank[b].effect == effect &&
-            n->bank[b].rate == rate) return (int)b;
+/* Audio thread: a READY bank of `effect` at `rate`, or -1; *word is the exact state word it was seen with (effect and rate were
+ * read between that load and the take, and are valid only if the take succeeds on that very word). */
+#ifdef ENGINE_UI_HOOK_TEST
+static void (*cfxn_test_before_take)(struct cfxn_chan *, int); /* test only: the worker acts between find and take */
+#endif
+static int cfxn_find_ready(const struct cfxn_chan *n, int effect, unsigned rate, unsigned *word) {
+    for (unsigned b = 0; b < 2; ++b) {
+        unsigned w = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE);
+        if (CFXN_STATE(w) == SC_PFX_READY && __atomic_load_n(&n->bank[b].effect, __ATOMIC_RELAXED) == effect &&
+            __atomic_load_n(&n->bank[b].rate, __ATOMIC_RELAXED) == rate) {
+            if (word) *word = w;
+            return (int)b;
+        }
+    }
     return -1;
 }
-static int cfxn_take(struct cfxn_chan *n, int b, int effect, unsigned rate) {
-    unsigned expected = SC_PFX_READY;
-    if (!__atomic_compare_exchange_n(&n->bank[b].state, &expected, SC_PFX_LIVE, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
-    if (n->bank[b].effect != effect || n->bank[b].rate != rate) {
-        __atomic_store_n(&n->bank[b].state, SC_PFX_DIRTY, __ATOMIC_RELEASE);
-        return 0;
-    }
-    return 1;
+/* READY to LIVE only if the word is still exactly the one find_ready saw: a bank the worker has prepared again meanwhile (even for
+ * the same style) has a newer generation and is left alone for whoever wants it. */
+static int cfxn_take(struct cfxn_chan *n, int b, unsigned word) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (cfxn_test_before_take) cfxn_test_before_take(n, b);
+#endif
+    return __atomic_compare_exchange_n(&n->bank[b].state, &word, CFXN_WORD(CFXN_GEN(word), SC_PFX_LIVE), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 static void cfxn_release(struct cfxn_chan *n, int live_plus_one) {
-    if (live_plus_one) __atomic_store_n(&n->bank[live_plus_one - 1].state, SC_PFX_DIRTY, __ATOMIC_RELEASE);
+    if (live_plus_one) {
+        unsigned *st = &n->bank[live_plus_one - 1].state; /* LIVE: the audio thread owns it, the generation is its own */
+        __atomic_store_n(st, CFXN_WORD(CFXN_GEN(__atomic_load_n(st, __ATOMIC_RELAXED)), SC_PFX_DIRTY), __ATOMIC_RELEASE);
+    }
 }
 static void cfxn_drop(struct cfxn_chan *n) {
     cfxn_release(n, n->live);
     cfxn_release(n, n->xf);
     n->live = n->xf = 0;
     n->g = n->xt = 0.0f;
+    n->warm = 0;
     n->idle = 0;
     n->from_stock = 0;
     n->sk = 0.0f;
-    n->last[0] = n->last[1] = 0.0f;
     n->hist_pos = n->hist_valid = 0;
 }
 
@@ -1910,16 +1931,16 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     if (live_rate != rate) {
         target = 0.0f; /* the render rate changed: wet out in about 10 ms, stock meanwhile, a bank at the new rate fades in */
         fade_ms = (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE) ? CFXN_FADE_MS : CFXN_RATE_FADE_MS;
-        n->smooth_left = rate / 1000u * CFXN_FADE_MS;
     } else if (effect < 0) {
         target = 0.0f;
     } else if (effect != live_effect) {
         if ((cfxn_is_post(effect) && post_ok) != n->post) {
             /* the other side of the fader: out here, in there, once the worker has the new bank (until then this one plays on) */
-            if (cfxn_find_ready(n, effect, rate) >= 0) target = 0.0f;
+            if (cfxn_find_ready(n, effect, rate, NULL) >= 0) target = 0.0f;
         } else if (!n->xf) {
-            int j = cfxn_find_ready(n, effect, rate);
-            if (j >= 0 && cfxn_take(n, j, effect, rate)) { n->xf = n->live; n->live = j + 1; n->xt = 0.0f; }
+            unsigned word;
+            int j = cfxn_find_ready(n, effect, rate, &word);
+            if (j >= 0 && cfxn_take(n, j, word)) { n->xf = n->live; n->live = j + 1; n->xt = 0.0f; n->warm = cfx_get_latency_samples(cfxn_proc(ci, j)); }
         }
     }
     if (n->post && !post_ok) target = 0.0f; /* the spare node is gone: out from the post-fader side, back in on the main node */
@@ -1938,7 +1959,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
         cfx_process(po, xin, zout, (unsigned)frames);
         const float xs = 1.0f / (0.001f * (float)CFXN_FADE_MS * (float)rate);
         for (int i = 0; i < frames; ++i) {
-            float t = n->xt + xs;
+            float t = n->xt + ((unsigned)i < n->warm ? 0.0f : xs); /* the new bank's empty delay line is not faded in */
             n->xt = t > 1.0f ? 1.0f : t;
             for (int ch = 0; ch < 2; ++ch) n->y[ch][i] = n->z[ch][i] + (n->y[ch][i] - n->z[ch][i]) * n->xt;
         }
@@ -1980,26 +2001,22 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     }
     const float gs = 1.0f / (0.001f * (float)fade_ms * (float)(live_rate ? live_rate : 48000u));
     float g = n->g;
-    const int smooth_step = g > 0.0f && (target < 1.0f || xfading || n->from_stock || n->smooth_left != 0);
     for (int i = 0; i < frames; ++i) {
-        if (g < target) { g += gs; if (g > target) g = target; }
+        if (g < target) { if ((unsigned)i >= n->warm) { g += gs; if (g > target) g = target; } }
         else if (g > target) { g -= gs; if (g < target) g = target; }
         for (int ch = 0; ch < 2; ++ch) {
-            const float base = stock ? out[ch][i] : n->x[ch][i];
-            float wet = (n->y[ch][i] - base) * g;
-            if (smooth_step) {
-                float d = wet - n->last[ch];
-                if (d > CFXN_MAX_STEP) wet = n->last[ch] + CFXN_MAX_STEP;
-                else if (d < -CFXN_MAX_STEP) wet = n->last[ch] - CFXN_MAX_STEP;
+            /* A plain sum-to-one crossfade, never a slew limit: the dry or stock signal passes untouched. Any step left comes
+             * from the processor itself (a latency shift is carried by this crossfade, see COLORFX-NEW-ENGINE-ROLLBACK.md). */
+            float w = n->y[ch][i];
+            if (g < 1.0f) {
+                const float base = stock ? out[ch][i] : n->x[ch][i];
+                w = base + (w - base) * g;
             }
-            float w = base + wet;
-            w = sc_pfx_clamp_out(w);
-            n->last[ch] = wet;
-            out[ch][i] = w;
-            if (n->smooth_left != 0 && ch == 1) --n->smooth_left;
+            out[ch][i] = sc_pfx_clamp_out(w);
         }
     }
     n->g = g;
+    n->warm = n->warm > (unsigned)frames ? n->warm - (unsigned)frames : 0u;
     if (g == 1.0f) n->from_stock = 0;
     n->base_dry = amount > 0.0f && !stock;
     if (g == 0.0f && target == 0.0f) {
@@ -2028,7 +2045,8 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         if (effect < 0) return 0;
         if (amount == 0.0f) return 0; /* stock runs; a classic bank still ringing out does so in the classic path */
         if (c->dsp.current) { *defer = 1; return 0; } /* the classic bank rings down first, over the dry input */
-        const int j = cfxn_find_ready(n, effect, rate);
+        unsigned word = 0;
+        const int j = cfxn_find_ready(n, effect, rate, &word);
         if (j < 0) {
             /* The worker is one poll behind: what was playing goes on until the bank starts, stock if stock was playing (its own
              * effect then eases out under our fade-in), the dry input if it was not (stock's effect would step in and out). */
@@ -2038,13 +2056,14 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
             return 1;
         }
-        if (!cfxn_take(n, j, effect, rate)) return 0;
+        if (!cfxn_take(n, j, word)) return 0;
         /* Started here by whichever node of the pair is called first; the owner's call then runs the processor. */
         n->live = j + 1;
         n->xf = 0;
         n->post = cfxn_is_post(effect) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
         n->g = 0.0f;
         n->xt = 0.0f;
+        n->warm = cfx_get_latency_samples(cfxn_proc(ci, j));
         n->idle = 0;
         n->from_stock = !n->base_dry;
         n->sk = n->post && n->from_stock ? 1.0f : 0.0f;
@@ -2075,6 +2094,22 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         if (frames > CFXN_MAXF) return 0;
         for (unsigned ch = 0; ch < 2; ++ch)
             if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+        return 1;
+    }
+    if (main && !owner_main && amount > 0.0f && to_stock) {
+        /* A post-fader style handed back to stock with the knob still off centre (Off, or a failed bank): the processor on the spare
+         * node takes in what this node puts out, so stock's pre-fader effect must ease in over the same 30 ms as the processor eases
+         * out. Playing it at once would step the processor's own input (the mirror of the engage above). */
+        float *x[2] = {n->z[0], n->z[1]};
+        for (int ch = 0; ch < 2; ++ch) memcpy(x[ch], in[ch], (size_t)frames * sizeof(float));
+        ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
+        const float ks = 1.0f / (0.001f * (float)CFXN_FADE_MS * (float)rate);
+        float sk = n->sk > 1.0f - n->g ? n->sk : 1.0f - n->g; /* never less than what the wet fade has already given up */
+        for (int i = 0; i < frames; ++i) {
+            sk = sk + ks < 1.0f ? sk + ks : 1.0f;
+            for (int ch = 0; ch < 2; ++ch) out[ch][i] = sc_pfx_clamp_out(x[ch][i] + (out[ch][i] - x[ch][i]) * sk);
+        }
+        n->sk = sk;
         return 1;
     }
     return 0; /* stock runs here: in the centre band, and on the way back to it (stock's own effect eases in under the fade) */
