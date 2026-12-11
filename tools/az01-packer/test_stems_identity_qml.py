@@ -166,13 +166,74 @@ assert.equal(renderTimerArmed, true);
 scReQueued('/media/OTHER/Engine Library/42 other-library');   // library V's track 42, not ours
 assert.equal(renderTimerArmed, true); assert.notEqual(scReRender, null);
 assert.deepEqual(notices(), []);
-scReQueued('/media/USB/Engine Library/42');                   // no library uuid in the name: not ours
-scReQueued('/media/USB/Engine Library/42 u extra');
-assert.equal(renderTimerArmed, true);
+for (const other of ['/media/USB/Engine Library/420 u', '/media/USB/Engine Library/4 u', '/media/USB/Engine Library/142 u',
+                     '/media/USB/Engine Library/42x u', '/media/USB/Engine Library/42.stems',
+                     '42 u',                                      // no folder at all: the library cannot be told
+                     '/media/USB/Engine Library/42 v',            // this folder and number, another library's uuid
+                     '/media/USB/Engine Library/42 u2']) {         // not the uuid, nor the start of it
+  scReQueued(other);
+  assert.equal(renderTimerArmed, true, other);
+}
 scReRenderLate();                                             // 10 s later Engine never named our track
 assert.deepEqual(notices(), ['%s']);                          // the existing translated failure still shows
 assert.equal(scReRender, null);
 """ % COULD_NOT_START)
+
+    def test_every_form_engine_may_print_for_the_job_that_did_start_confirms_it(self):
+        # Seen on the shadow twin (2026-11-16): the text can end right after the number because a control character follows it,
+        # and the uuid can be missing or cut. A render that did start must never end with the failure message.
+        self.js(r"""
+const D = '/media/USB/Engine Library/';
+const LONG = '0a1b2c3d-1111-2222-3333-444455556666';
+const cases = [
+  // [world changes, origin map, event, confirms]
+  [{}, null, D + '42 u', true],                                 // the documented shape
+  [{}, null, D + '42', true],                                   // cut right after the number
+  [{}, null, D + '42 ', true],                                  // a separator and no uuid
+  [{}, null, D + '42\u0000', true], [{}, null, D + '42\u0001', true], [{}, null, D + '42\u001f', true], [{}, null, D + '42\u007f', true],
+  [{}, null, D + '42\u0000u', true],                           // a control character as the separator
+  [{}, null, D + '42\u0000u\u0000', true], [{}, null, D + '42\u0000\u0001', true],
+  [{}, null, D + '42 u ', true], [{}, null, D + '42 u\n', true], [{}, null, D + '42 u extra', true],
+  [{}, null, D + '42 U', true],                                 // a uuid has no case
+  [{uuid: LONG}, null, D + '42 ' + LONG, true],
+  [{uuid: LONG}, null, D + '42 0a1b2c3d-11', true],             // a cut uuid
+  [{uuid: LONG}, null, D + '42\u0000' + LONG.slice(0, 6), true],
+  [{uuid: LONG}, null, D + '42 0a1c', false],                   // not the start of it: another library
+  [{uuid: LONG}, null, D + '42 ' + LONG + '9', false],
+  // the number is exact
+  [{}, null, D + '420 u', false], [{}, null, D + '4 u', false], [{}, null, D + '420', false], [{}, null, D + '42x', false],
+  [{}, null, D + '042 u', false],
+  // the folder is exact: it is the library
+  [{}, null, '/media/USB2/Engine Library/42', false], [{}, null, '/media/USB/Engine Library/sub/42 u', false],
+  [{}, null, '42 u', false], [{}, null, '42', false],
+  // a folder spelled with an escape, a real space, or decomposed accents
+  [{db: 'file:///media/A%2520B/Database2/m.db'}, null, '/media/A%20B/42 u', true],     // the folder is really named "A%20B"
+  [{db: 'file:///media/A%2520B/Database2/m.db'}, null, '/media/A B/42 u', false],
+  [{db: 'file:///media/Caf%C3%A9/Database2/m.db'}, null, '/media/Cafe\u0301/42', true],
+  [{db: 'file:///media/Caf%C3%A9/Database2/m.db'}, null, '/media/Cafe/42', false],
+  // no folder known (an address without Database2/m.db): only a readable uuid can tell the library
+  [{db: 'file:///x/m.db'}, null, 'lib/42 u', true], [{db: 'file:///x/m.db'}, null, '42 u', true],
+  [{db: 'file:///x/m.db'}, null, 'lib/42', false], [{db: 'file:///x/m.db'}, null, '42\u0000', false], [{db: 'file:///x/m.db'}, null, 'lib/42 v', false],
+  // an Engine DJ Desktop export: the origin number needs its uuid, which can be cut
+  [{}, {u: {'42': '88 desk-uuid'}}, D + '88 desk-uuid', true], [{}, {u: {'42': '88 desk-uuid'}}, D + '88\u0000desk-uuid', true],
+  [{}, {u: {'42': '88 desk-uuid'}}, D + '88 desk', true],
+  [{}, {u: {'42': '88 desk-uuid'}}, D + '88', false], [{}, {u: {'42': '88 desk-uuid'}}, D + '88 ', false],
+  [{}, {u: {'42': '88 desk-uuid'}}, D + '88 other', false], [{}, {u: {'42': '88 desk-uuid'}}, D + '88 u', false],
+  [{}, {u: {'42': '88 desk-uuid'}}, D + '42', true],           // the track's own number in its own library is this track too
+];
+for (const [change, origin, event, confirms] of cases) {
+  reset();
+  Object.assign(world, change);
+  if (origin) scStemOrigin = origin;
+  startRender();
+  assert.equal(renderTimerArmed, true, 'render started: ' + event);
+  scReQueued(event);
+  assert.equal(renderTimerArmed, !confirms, JSON.stringify(event) + ' ' + JSON.stringify(change));
+  assert.equal(scReRender === null, confirms, JSON.stringify(event));
+  assert.deepEqual(notices(), [], JSON.stringify(event));
+  if (!confirms) { scReRenderLate(); assert.equal(notices().length, 1, JSON.stringify(event)); }   // and the failure message still ends it
+}
+""")
 
     def test_a_copy_of_the_library_in_another_folder_is_another_track(self):
         self.js(r"""
@@ -250,6 +311,39 @@ reset(); sent.length = 0;
 scMgrStart(recalc()); scReRemoved([42]);
 scReQueued('/media/USB/Engine Library/88 desk-uuid');
 assert.deepEqual(sent, []);
+""")
+
+    def test_a_cut_queue_name_still_confirms_a_console_request(self):
+        self.js(r"""
+for (const event of ['/media/USB/Engine Library/42', '/media/USB/Engine Library/42\u0000', '/media/USB/Engine Library/42\u0000u', '/media/USB/Engine Library/42 u']) {
+  reset(); sent.length = 0;
+  scMgrStart(recalc()); scReRemoved([42]);
+  scReQueued(event);
+  assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: 'render_started'}], JSON.stringify(event));
+}
+reset(); sent.length = 0;
+scMgrStart(recalc()); scReRemoved([42]);
+scReQueued('/media/USB/Engine Library/420');
+scReQueued('/media/OTHER/Engine Library/42');
+assert.deepEqual(sent, []);
+""")
+
+    def test_a_console_delete_is_pinned_at_the_warning_and_never_renders(self):
+        self.js(r"""
+reset();
+scMgrStart(del());
+assert.deepEqual(log, [['remove', '42']]);
+world.uuid = 'v';
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', false]]);
+assert.deepEqual(sent, [{id: 'r2', status: 'failed', reason: 'identity'}]);
+reset(); sent.length = 0;
+scMgrStart(del());
+scReWarning();                                                 // unchanged: accepted
+assert.deepEqual(log, [['remove', '42'], ['continue', true]]);
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['continue', true]]);  // a delete never renders
+assert.deepEqual(sent, [{id: 'r2', status: 'done', reason: ''}]);
 """)
 
     def test_a_swap_is_reported_at_each_step_and_nothing_is_removed_or_rendered(self):

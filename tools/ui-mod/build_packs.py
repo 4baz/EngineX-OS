@@ -8346,20 +8346,31 @@ SERVICES_MAIN = """
 	function scReSame(a, b) {
 		return !!a && !!b && a.uid === b.uid && a.uuid === b.uuid && a.tid === b.tid && a.uri === b.uri && a.root === b.root
 	}
-	// Engine names the render job of a track "<library folder>/<number> <library uuid>": the number and library of the Stems file,
-	// which are the track's own, or the origin ones of an Engine DJ Desktop export. Only the track pinned for this flow counts: the
-	// same number in another library (or in another copy of this one) is another song.
+	// Engine names the render job of a track "<library folder>/<number> <library uuid>" (observed on the shadow twin, 2026-11-16: the
+	// text reaching QML can end right after the number, because a control character follows it, and the uuid can be missing or cut).
+	// The number and library are those of the Stems file: the track's own, or the origin ones of an Engine DJ Desktop export. Only the
+	// track pinned for this flow counts:
+	//  - the library folder is exactly the pinned one (when the pin knows it);
+	//  - the number is exactly the track's (a digit boundary: 42 is not 420, and "42x" is no number);
+	//  - the number is followed by nothing, a space or a control character; what follows (the uuid) is checked only when it is there
+	//    and readable, and then it must be, or be the start of, the library's uuid. A cut or missing uuid never fails a render that did start;
+	//  - the origin number of a Desktop export is the same number in another library: it needs its uuid, there is nothing else to tell it by;
+	//  - without a known folder only a readable uuid can tell the library, so a bare number counts for nothing.
 	function scReQueueMatches(pin, track) {
 		if (!pin) return false
 		const s = String(track || "")
 		const cut = s.lastIndexOf("/")
-		const m = /^(\\d+) (\\S+)$/.exec(cut >= 0 ? s.slice(cut + 1) : s)
+		const m = /^(\\d+)(?:$|[ \\x00-\\x1f\\x7f]([^ \\x00-\\x1f\\x7f]*))/.exec(cut >= 0 ? s.slice(cut + 1) : s)
 		if (!m) return false
-		const id = parseInt(m[1]), uuid = m[2].toLowerCase()
-		const own = id === pin.tid && uuid === pin.uuid
-		const named = !!pin.origin && id === pin.origin.id && uuid === pin.origin.uuid
+		const id = m[1], seen = String(m[2] || "").toLowerCase()   // the digits as printed: 042 is not 42
+		// The folder in Engine's name is a plain path (no URL escapes to undo, unlike the pin's, which came out of a URI); only the Unicode
+		// spelling is made the same.
+		const dir = pin.root ? (cut >= 0 && s.slice(0, cut).normalize("NFC").trim() === pin.root) : null
+		if (dir === false) return false
+		const own = id === String(pin.tid) && (!seen || pin.uuid.indexOf(seen) === 0)
+		const named = !!pin.origin && id === String(pin.origin.id) && !!seen && pin.origin.uuid.indexOf(seen) === 0
 		if (!own && !named) return false
-		return !pin.root || (cut >= 0 && scReNorm(s.slice(0, cut)) === pin.root)
+		return dir === true || !!seen
 	}
 	// The track is not the one that was chosen (or Engine cannot say any more): nothing is acted on, and the DJ reopens the track.
 	// `afterRemoval`: its Stems were already removed and only the new analysis was held back.
