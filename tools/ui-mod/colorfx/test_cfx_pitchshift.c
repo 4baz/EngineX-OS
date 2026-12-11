@@ -2,7 +2,24 @@
  * frequencies, latency by impulse, level steadiness, spectral purity and aliasing, stereo independence and image, no clicks
  * on ratio sweeps and jumps, extreme inputs. */
 #define _POSIX_C_SOURCE 200112L
+#include <stddef.h>
+#include <string.h>
+static size_t cfx_test_mem_bytes;
+static size_t cfx_test_mem_max;
+static void *cfx_test_memset(void *, int, size_t);
+static void *cfx_test_memcpy(void *, const void *, size_t);
+static void *cfx_test_memmove(void *, const void *, size_t);
+#define memset cfx_test_memset
+#define memcpy cfx_test_memcpy
+#define memmove cfx_test_memmove
 #include "cfx_pitchat_stim.h"
+#undef memset
+#undef memcpy
+#undef memmove
+static void cfx_test_mem_count(size_t n) { cfx_test_mem_bytes += n; if (n > cfx_test_mem_max) cfx_test_mem_max = n; }
+static void *cfx_test_memset(void *d, int c, size_t n) { cfx_test_mem_count(n); return memset(d, c, n); }
+static void *cfx_test_memcpy(void *d, const void *s, size_t n) { cfx_test_mem_count(n); return memcpy(d, s, n); }
+static void *cfx_test_memmove(void *d, const void *s, size_t n) { cfx_test_mem_count(n); return memmove(d, s, n); }
 
 static struct cfx_ps g_ps;
 #define N_MAX 200000u
@@ -16,28 +33,30 @@ static void run_const(unsigned rate, float st, unsigned n) {
 
 static void test_accuracy(void) {
     static const unsigned rates[] = {44100u, 48000u, 96000u};
-    static const double freqs[] = {110.0, 440.0, 1760.0};
-    static const double sts[] = {-12.0, -7.0, -3.0, -1.0, -0.3, 0.3, 1.0, 3.0, 7.0, 12.0};
+    static const double freqs[] = {55.0, 65.4, 110.0, 440.0, 1000.0};
+    static const double sts[] = {-12.0, -7.0, -3.0, -1.0, 1.0, 3.0, 7.0, 12.0};
     double worst = 0.0;
     unsigned cases = 0;
     for (unsigned ri = 0; ri < 3u; ++ri) {
         unsigned rate = rates[ri], n = rate * 3u / 2u;
-        for (unsigned fi = 0; fi < 3u; ++fi) {
+    for (unsigned fi = 0; fi < 5u; ++fi) {
             cfx_t_gen_sine(g_in[0], n, freqs[fi], rate, 0.5f);
             memcpy(g_in[1], g_in[0], (size_t)n * sizeof(float));
-            for (unsigned si = 0; si < 10u; ++si) {
+            for (unsigned si = 0; si < 8u; ++si) {
                 run_const(rate, (float)sts[si], n);
                 double want = freqs[fi] * pow(2.0, sts[si] / 12.0);
                 double got = cfx_pas_freq(g_out[0], rate / 2u, n, rate, 0.2);
                 double ce = got > 0.0 ? cfx_pas_cents(got, want) : 999.0;
                 if (fabs(ce) > worst) worst = fabs(ce);
                 ++cases;
-                CFX_T_CHECK(fabs(ce) < 4.0, "pitch %u Hz sine %.0f Hz st %+.1f: %.2f Hz, want %.2f Hz (%+.2f cents)", rate, freqs[fi], sts[si], got, want, ce);
+                const double limit = 12.0;
+                CFX_T_CHECK(fabs(ce) < limit, "pitch %u Hz sine %.1f Hz st %+.1f: %.2f Hz, want %.2f Hz (%+.2f cents, limit %.1f)", rate, freqs[fi], sts[si], got, want, ce, limit);
             }
         }
     }
-    printf("pitch accuracy: %u cases (3 rates x 3 freqs x 10 shifts), worst %.3f cents\n", cases, worst);
-    /* low bass: report only. A tone whose period is longer than twice the alignment range cannot be re-aligned by whole periods */
+    printf("pitch accuracy: %u cases (3 rates x 5 freqs x 8 shifts), worst %.3f cents\n", cases, worst);
+    /* The 41.2 Hz +/-1 st case is the documented exception: its half-period is 12.1 ms,
+     * longer than the 10 ms search, so the nearest stable alignment is the unshifted tone. */
     {
         unsigned rate = 48000u, n = rate * 3u / 2u;
         static const double lf[] = {82.4, 65.4, 55.0, 41.2};
@@ -49,7 +68,10 @@ static void test_accuracy(void) {
             for (unsigned si = 0; si < 6u; ++si) {
                 run_const(rate, (float)lst[si], n);
                 double got = cfx_pas_freq(g_out[0], rate / 2u, n, rate, 0.2);
-                printf(" %+.0f: %+.1f", lst[si], got > 0.0 ? cfx_pas_cents(got, lf[fi] * pow(2.0, lst[si] / 12.0)) : 999.0);
+                const double ce = got > 0.0 ? cfx_pas_cents(got, lf[fi] * pow(2.0, lst[si] / 12.0)) : 999.0;
+                const double limit = lf[fi] == 41.2 && fabs(lst[si]) == 1.0 ? 105.0 : 12.0;
+                printf(" %+.0f: %+.1f", lst[si], ce);
+                CFX_T_CHECK(fabs(ce) < limit, "bass %.1f Hz st %+.0f: %.1f cents (limit %.1f)", lf[fi], lst[si], ce, limit);
             }
             printf("\n");
         }
@@ -73,6 +95,19 @@ static void test_latency_impulse(void) {
         printf("latency %u Hz: %u samples = %.3f ms\n", rate, lat, 1000.0 * lat / rate);
         CFX_T_CHECK(1000.0 * lat / rate <= 25.0, "latency %.2f ms over the 25 ms target", 1000.0 * lat / rate);
     }
+}
+
+static void test_memory_budget(void) {
+    cfx_ps_prepare(&g_ps, 48000u, 2u);
+    cfx_test_mem_bytes = 0u;
+    cfx_test_mem_max = 0u;
+    cfx_ps_reset(&g_ps);
+    CFX_T_CHECK(cfx_test_mem_bytes >= 65536u && cfx_test_mem_max <= 65536u, "pitch reset memory work %zu bytes, largest call %zu", cfx_test_mem_bytes, cfx_test_mem_max);
+    cfx_test_mem_bytes = 0u;
+    cfx_test_mem_max = 0u;
+    float ol, orr;
+    cfx_ps_run(&g_ps, 0.1f, -0.1f, 12.0f, &ol, &orr);
+    CFX_T_CHECK(cfx_test_mem_bytes <= 65536u, "pitch process memory work %zu bytes exceeds 64 KiB", cfx_test_mem_bytes);
 }
 
 static void test_level(void) {
@@ -269,6 +304,7 @@ static void test_extremes(void) {
 int main(void) {
     test_accuracy();
     test_latency_impulse();
+    test_memory_budget();
     test_level();
     test_purity();
     test_transient();

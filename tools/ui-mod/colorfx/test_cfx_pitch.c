@@ -325,13 +325,56 @@ static void cluster(const float *x, unsigned a, unsigned len, unsigned rate, dou
     *centroid_cents = pw > 0.0 ? cfx_pas_cents(pf / pw, f_expect) : 999.0;
     *retention = pw > 0.0 ? 100.0 * pin / pw : 0.0;
 }
+
+/* Per-frame least-squares energy ratio over the known chord and bass partials.
+ * Fitting every partial first keeps neighbouring notes out of each other's error. */
+static double chord_sdr(const float *x, unsigned a, unsigned len, unsigned rate, double st) {
+    static const double notes[3] = {220.0, 261.63, 329.63};
+    double fit_total = 0.0, residual_total = 0.0;
+    const unsigned flen = rate / 10u;
+    for (unsigned f0 = 0; f0 + flen <= len; f0 += flen) {
+        double total = 0.0, fit = 0.0;
+        for (unsigned i = 0; i < flen; ++i) {
+            const double v = x[a + f0 + i];
+            total += v * v;
+        }
+        for (unsigned n = 0; n < 3u; ++n) {
+            const double base = notes[n] * pow(2.0, st / 12.0);
+            for (unsigned h = 1; h <= 6u; ++h) {
+                const double w = 2.0 * CFX_PAS_PI * base * (double)h / rate;
+                double cs = 0.0, sn = 0.0;
+                for (unsigned i = 0; i < flen; ++i) {
+                    const double v = x[a + f0 + i], ph = w * (double)i;
+                    cs += v * cos(ph);
+                    sn += v * sin(ph);
+                }
+                fit += 2.0 * (cs * cs + sn * sn) / (double)flen;
+            }
+        }
+        const double bass = 55.0 * pow(2.0, st / 12.0);
+        for (unsigned h = 1; h <= 10u; ++h) {
+            const double w = 2.0 * CFX_PAS_PI * bass * (double)h / rate;
+            double cs = 0.0, sn = 0.0;
+            for (unsigned i = 0; i < flen; ++i) {
+                const double v = x[a + f0 + i], ph = w * (double)i;
+                cs += v * cos(ph);
+                sn += v * sin(ph);
+            }
+            fit += 2.0 * (cs * cs + sn * sn) / (double)flen;
+        }
+        if (fit > total) fit = total;
+        fit_total += fit;
+        residual_total += total - fit;
+    }
+    return 10.0 * log10(fit_total / (residual_total + 1.0e-30));
+}
 static void test_chord(void) {
     /* a steady chord of saw-like voices (A minor: 220, 261.63, 329.63 Hz) over a 55 Hz saw bass, shifted by -12, -5, +7 and +12 st. Several unrelated notes cannot all be re-aligned at the grain joints, so each note's line is
      * partly smeared into a cluster (the usual price of a time-domain shifter); the centroid shows the pitch stays right. */
     unsigned rate = 48000u, n = rate * 3u, len = 62000u, a = rate / 2u + 1000u;
     static const double notes[3] = {220.0, 261.63, 329.63};
-    static const int codes[4] = {0, 0, 0, 255};
-    static const double sts[4] = {-12.0, -5.0, 7.0, 12.0};
+    static const int codes[6] = {155, 173, 210, 64, 0, 255};
+    static const double sts[6] = {1.0, 3.0, 7.0, -5.0, -12.0, 12.0};
     for (unsigned i = 0; i < n; ++i) {
         double t = (double)i / rate, v = 0.0;
         for (unsigned nn = 0; nn < 3u; ++nn)
@@ -340,18 +383,13 @@ static void test_chord(void) {
         tmp[0][i] = tmp[1][i] = (float)v;
     }
     (void)codes;
-    for (unsigned k = 0; k < 4u; ++k) {
+    double mean_sdr = 0.0;
+    double min_sdr = 1.0e9;
+    for (unsigned k = 0; k < 6u; ++k) {
         struct cfx_processor *p = mk(0, rate, 2u);
         if (!p) return;
-        /* the colour code whose table value is nearest to the wanted shift */
-        int best = 128;
-        double bd = 1e9;
-        for (int c = 128; c <= 255; ++c) {
-            double d = fabs((double)cfx_pitch_semitones(cfx_ctl8_norm(c)) - fabs(sts[k]));
-            if (d < bd) { bd = d; best = c; }
-        }
-        float col = sts[k] > 0 ? cfx_ctl8_norm(best) : cfx_ctl8_norm(255 - best);
-        double st = (double)cfx_pitch_semitones(col);
+        const float col = cfx_ctl8_norm(codes[k]);
+        const double st = sts[k];
         const float *in[2] = {tmp[0], tmp[1]};
         float *out[2] = {res[0], res[1]};
         struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, col}, {0, CFX_P_PARAM, 0.0f}};
@@ -361,13 +399,16 @@ static void test_chord(void) {
             double fe = notes[nn] * pow(2.0, st / 12.0), ce, ret;
             cluster(res[0], a, len, rate, fe, &ce, &ret);
             printf(" %.1f Hz: cluster centroid %+.1f cents, %.0f %% in the line;", fe, ce, ret);
-            /* A time-domain shifter can smear unrelated simultaneous notes at grain joins. Keep this as a
-             * diagnostic render while the acceptance checks remain the single-tone ratio and click tests above. */
-            if (!(fabs(ce) < 20.0 && ret > 15.0))
-                printf("  diagnostic: polyphonic cluster %.0f Hz is %.1f cents, %.0f %% retained\n", fe, ce, ret);
         }
+        const double sdr = chord_sdr(res[0], a, len, rate, st);
+        mean_sdr += sdr;
+        if (sdr < min_sdr) min_sdr = sdr;
+        printf(" fitted SDR %.1f dB", sdr);
         printf("\n");
     }
+    mean_sdr /= 6.0;
+    printf("chord partial SDR mean %.1f dB, minimum %.1f dB\n", mean_sdr, min_sdr);
+    CFX_T_CHECK(mean_sdr >= 10.0 && min_sdr >= 5.0, "chord partial SDR mean %.1f dB, minimum %.1f dB", mean_sdr, min_sdr);
 }
 
 /* ---- renders ---- */
