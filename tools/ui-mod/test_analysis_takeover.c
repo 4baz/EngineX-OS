@@ -57,7 +57,15 @@ static void *serve_response(void *arg) {
             if (send(c, srv->body + i, 1, MSG_NOSIGNAL) != 1) break;
         }
     } else {
-        (void)send(c, srv->body, srv->len, MSG_NOSIGNAL);
+        if (strstr(srv->headers, "Transfer-Encoding: chunked")) {
+            char line[32];
+            int ln = snprintf(line, sizeof line, "%zx\r\n", srv->len);
+            assert(ln > 0 && send(c, line, (size_t)ln, MSG_NOSIGNAL) == ln);
+            assert(send(c, srv->body, srv->len, MSG_NOSIGNAL) == (ssize_t)srv->len);
+            assert(send(c, "\r\n0\r\n\r\n", 7, MSG_NOSIGNAL) == 7);
+        } else {
+            (void)send(c, srv->body, srv->len, MSG_NOSIGNAL);
+        }
     }
     close(c);
     return NULL;
@@ -216,6 +224,34 @@ static size_t make_reply(char *out, double bpm, const uchar *track, const uchar 
         memcpy(out + at, pdata[i], plen[i]); at += plen[i];
     }
     return at;
+}
+
+static size_t make_stream_reply(char *out, double bpm, const uchar *track, const uchar *beats, size_t beats_len,
+                                const uchar *ov) {
+    size_t at = 0;
+    for (uint64_t available = TEST_BINS / 2; available <= TEST_BINS; available += TEST_BINS / 2) {
+        uint64_t previous = available - TEST_BINS / 2;
+        uint32_t payload_len = (uint32_t)(24 + 3 * (available - previous) + 3);
+        uint32_t record_len = payload_len + 1;
+        memcpy(out + at, &record_len, 4); at += 4;
+        out[at++] = 1;
+        memset(out + at, 0, payload_len);
+        for (int k = 0; k < 8; k++) {
+            out[at + k] = (uchar)((available - previous) >> (56 - 8 * k));
+            out[at + 8 + k] = (uchar)(TEST_BINS >> (56 - 8 * k));
+        }
+        memcpy(out + at + 16, ov + 16, 8);
+        memcpy(out + at + 24, ov + 24 + 3 * previous, 3 * (available - previous));
+        memcpy(out + at + payload_len - 3, available == TEST_BINS ? ov + 24 + 3 * TEST_BINS : ov + 24 + 3 * TEST_BINS, 3);
+        at += payload_len;
+    }
+    char final[8192];
+    size_t final_len = make_reply(final, bpm, track, beats, beats_len, ov);
+    uint32_t record_len = (uint32_t)final_len + 1;
+    memcpy(out + at, &record_len, 4); at += 4;
+    out[at++] = 2;
+    memcpy(out + at, final, final_len);
+    return at + final_len;
 }
 
 // The stock overview in blocks: contiguous bins of the stored blob, a trailer that is the running band maxima
@@ -430,6 +466,30 @@ int main(void) {
     assert(!run_request(listener, body, off - 1, headers, 0, &parsed));
     snprintf(headers, sizeof headers, "Content-Length: %zu\r\nTransfer-Encoding: chunked\r\n", off);
     assert(!run_request(listener, body, off, headers, 0, &parsed));
+
+    // v1.1 streams contiguous overview blocks before the unchanged final EXPF.
+    {
+        static char streamed[16384], stream_runner[512];
+        size_t streamed_len = make_stream_reply(streamed, 128.0, track, beats, sizeof beats, overview);
+        struct response_server srv = {.fd = listener, .body = streamed, .len = streamed_len,
+                                      .headers = "Content-Type: application/x-enginex-expf-stream\r\nTransfer-Encoding: chunked\r\n"};
+        uchar prefs[16] = {0};
+        write_setting("beatgridx");
+        oa_activate = stub_activate;
+        oa_make_bytes = stub_make_bytes;
+        oa_meta = &qt_meta;
+        oa_log_path = "/dev/null";
+        use_fake_clock(150000);
+        clear_recs();
+        pthread_t stream_thread;
+        assert(!pthread_create(&stream_thread, NULL, serve_response, &srv));
+        assert(oa_bgx_replay(stream_runner, "/media/USB/Music/song.wav", prefs));
+        assert(!pthread_join(stream_thread, NULL));
+        assert(count_sig(OA_STARTED) == 1 && count_sig(OA_OVERVIEW) == 2 && count_sig(OA_OVERVIEW_RGB) == 2);
+        assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 2].val == 128.0);
+        assert(recs[first_sig(OA_OVERVIEW)].at == 150000);
+        use_real_clock();
+    }
 
     // The peer stays active every 110 ms, but the request expires at 500 ms.
     snprintf(headers, sizeof headers, "Content-Length: %zu\r\n", off);
