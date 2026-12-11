@@ -8048,7 +8048,7 @@ SERVICES_MAIN = """
 			const bpm = pBpm && pBpm.unnormalized > 0 ? pBpm.unnormalized : 0
 			const keyName = pKey ? pKey.string || "" : ""
 			const uri = pUri ? pUri.string || "" : ""
-			const isStream = /\/stream\/|tidal|deezer|soundcloud|netease|spotify|beatport/i.test(uri) ? "1" : "0"
+			const isStream = /\\/stream\\/|tidal|deezer|soundcloud|netease|spotify|beatport/i.test(uri) ? "1" : "0"
 			const x = new XMLHttpRequest()
 			x.open("POST", "http://127.0.0.1:8080/v1/enginex/broadcast/metadata?artist=" + encodeURIComponent(artist) +
 				"&title=" + encodeURIComponent(title) + "&deck=" + d + "&bpm=" + encodeURIComponent(bpm ? bpm.toFixed(2) : "") +
