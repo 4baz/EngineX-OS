@@ -73,6 +73,9 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	if string(all["fineTempoRange"]) == "0" {
 		delete(all, "fineTempoRange")
 	}
+	if string(all["fxTimeMs"]) == "0" {
+		delete(all, "fxTimeMs")
+	}
 	return all
 }
 
