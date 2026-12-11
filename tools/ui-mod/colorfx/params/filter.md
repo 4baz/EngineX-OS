@@ -15,7 +15,7 @@ Resonance (PARAM, 0..1, default 0.5): the Q of the second stage from the table b
 - The resonance excess is scaled by `act` (0 for the open path), and by a bass factor that falls from 1 at 300 Hz to 0.45 at the lowest cutoffs, so the boom at 60 Hz stays under control.
 - Wet gain compensation 1 / (1 + 0.06 x excess).
 - Soft limiter (identity up to the knee, tanh towards the ceiling) on the integrator states of the second stage (knee 2, ceiling 4) and on the wet output (knee 1, ceiling 2): a full-scale input at full resonance cannot run away, the output peak stays under 2.
-- Inputs are clamped to +-16 and NaN / infinity become 0 before they enter the recursive part; the states are flushed against denormals.
+- Every input sample goes through `cfx_in_guard()` exactly once, where the process loop reads it (NaN becomes 0, infinities and anything beyond +-64 clamp to +-64, ordinary audio passes bit for bit). That guarded value is the dry path, the neutral band output (the dry input, bit for bit for |x| <= 64) and the source of the wet send; the wet send is further clamped to +-16 before it enters the recursive part, and the states are flushed against denormals. Output bound for any input: 64 at neutral, 16 engaged (the crossfade is convex and the wet limiter ceiling is 2).
 
 ## Parameters
 
