@@ -1,9 +1,10 @@
 /* The new Color FX engine (colorfx/) through the hook's real hook_cfx_value / hook_cfx_process, the worker (cfx_poll,
  * cfx_new_service) and the settings reader (lim_poll_once), around a stand-in for stock (a fixed gain, which the processors
  * never produce). Signal chain per channel as in Engine: main node (pre-fader) then spare node (post-fader).
- *   armhf:   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_new.c -ldl -lpthread -lm -o /tmp/test_color_fx_new && /tmp/test_color_fx_new
- *   aarch64: gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_new.c -ldl -lpthread -lm -o /tmp/test_color_fx_new_a64 && /tmp/test_color_fx_new_a64
- *   sanitizers: add -O1 -g -fsanitize=address,undefined (or -fsanitize=thread) and run again.
+ *   armhf:   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new && /tmp/test_color_fx_new
+ *   aarch64: gcc -std=gnu11 -O2 -Wall -Wextra -Werror -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new_a64 && /tmp/test_color_fx_new_a64
+ *   ASan/UBSan native: gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new_asan && /tmp/test_color_fx_new_asan
+ *   ASan/UBSan armhf: arm-linux-gnueabihf-gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-builtin-memset -fno-builtin-memcpy -fno-builtin-memmove tools/ui-mod/test_color_fx_new.c -Wl,--wrap=memset,--wrap=memcpy,--wrap=memmove -ldl -lpthread -lm -o /tmp/test_color_fx_new_asan_arm && /tmp/test_color_fx_new_asan_arm
  * -DBASE_API (with -Wno-unused-function -Wno-unused-const-variable) builds only the classic-engine section against a tree from
  * before the new engine (eab6bdad2) and prints the hashes pinned in classic_hash[] below (PRINT_HASHES=1 prints them on any
  * tree): the classic output must be bit for bit that of the base commit. -DCFXN_PRINT=1 prints the measured numbers of every section. */
