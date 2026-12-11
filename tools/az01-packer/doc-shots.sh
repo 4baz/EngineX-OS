@@ -14,6 +14,9 @@
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
+#   DOC_SHOT_SCREEN_WIDTH / DOC_SHOT_SCREEN_HEIGHT   Screen size (default 1280x800); 800x1280 is the portrait SYSTEM ONE
+#   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
+#   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
 #   (default)                  Render About & Update screenshots (06, 06c, shot-about-*)
 #
 # Arguments:
@@ -151,6 +154,7 @@ PY
     fi
 
     printf 'lang=%s\n' "$LANG_SETTING" > "$R/data/enginex/ui/settings.conf"
+    [ -z "${DOC_SHOT_UI_SCALE:-}" ] || printf 'ui_scale=%s\n' "$DOC_SHOT_UI_SCALE" >> "$R/data/enginex/ui/settings.conf"
     printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\",\\"refreshToken\\":\\"enginex\\"}"\n}\n' > "$R/data/StreamingAccounts.json"
 
     # Console shots: serve the console of the suite built from this checkout.
@@ -280,7 +284,7 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
     echo "==> Checking Control Center list rows for overlap (${DOC_SHOT_BOARD:-JP07})..."
     cp "$REPO/tools/az01-packer/settings-overlap-probe.qml" "$W/probe.qml"
     status=0
-    for pack in en zh-Hans zh-Hant es; do
+    for pack in ${DOC_SHOT_PACKS:-en zh-Hans zh-Hant es}; do
         DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-overlap.png" || status=1
         grep -a 'OVERLAP-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" || true
         grep -aq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0' "$W/engine-$pack.log" || status=1

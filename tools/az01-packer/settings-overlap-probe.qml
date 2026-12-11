@@ -26,9 +26,14 @@ Item {
         walk(o, function(c) { if (!hit && c.objectName === name && c.visible) hit = c })
         return hit
     }
+    // Window pixels, not the item's own: UI Scale scales uiContainer, so an item is `sx` window pixels per own pixel.
+    function sx(o, win) {
+        return o.mapToItem(win, 1, 0).x - o.mapToItem(win, 0, 0).x
+    }
     function box(o, win) {
         const p = o.mapToItem(win, 0, 0)
-        return { x: p.x, y: p.y, w: o.width, h: o.height }
+        const q = o.mapToItem(win, o.width, o.height)
+        return { x: p.x, y: p.y, w: q.x - p.x, h: q.y - p.y }
     }
     function fail(where, row, what, info) {
         // Engine's log cuts long messages: one short line per fact.
@@ -47,7 +52,7 @@ Item {
             const row = box(e, win)
             let label = null
             walk(e, function(c) { if (!label && c.text === e.text && typeof c.contentWidth === "number" && c !== e) label = c })
-            const labelRight = label ? box(label, win).x + Math.min(label.contentWidth, label.width) : row.x
+            const labelRight = label ? box(label, win).x + Math.min(label.contentWidth, label.width) * sx(label, win) : row.x
             const parts = []
             walk(e, function(c) {
                 if (!c.visible) return
@@ -61,7 +66,7 @@ Item {
                     parts.push({ x: b.x, r: b.x + b.w, name: c.objectName })
                 } else if (c.objectName === "valueItem") {
                     const b = box(c, win)
-                    const shown = Math.min(c.contentWidth, 4000)
+                    const shown = Math.min(c.contentWidth, 4000) * sx(c, win)
                     const x = b.x + (c.horizontalAlignment === Text.AlignLeft ? 0 : c.horizontalAlignment === Text.AlignRight ? b.w - shown : (b.w - shown) / 2)
                     parts.push({ x: x, r: x + shown, name: "value '" + c.text + "'" })
                 }
@@ -79,6 +84,50 @@ Item {
                 if (parts[i - 1].r > parts[i].x + 1)
                     fail(where, e.text, "options cover each other", { a: parts[i - 1].name, b: parts[i].name, aRight: Math.round(parts[i - 1].r), bLeft: Math.round(parts[i].x) })
         })
+    }
+    // #453: every row and control of a page lies inside the screen. A row that cannot shrink (the Layout page's view buttons,
+    // Save View and Reset beside them) makes Qt lay the whole page out wider than the screen, so each right-hand control (switch,
+    // "+", the UI Scale options) sat off the screen edge. Window pixels, so it holds at every UI Scale.
+    readonly property var edgeNames: ["ViewPresetButton", "SaveCurrentViewButton", "ResetCurrentViewButton", "Entry_Switch",
+                                      "ListEntryButton", "decButton", "incButton"]
+    function bounds(win, where) {
+        let n = 0
+        walk(win, function(e) {
+            if (!e.visible || !(e.width > 0) || !(e.height > 0)) return
+            const row = e.objectName === "Preferences_Entry"
+            if (!row && probe.edgeNames.indexOf(e.objectName) < 0) return
+            const b = box(e, win)
+            n++
+            if (b.x >= -1 && b.x + b.w <= win.width + 1) return
+            const key = where + "|edge|" + e.objectName + "|" + (e.text || "") + "|" + Math.round(b.x)
+            if (probe.counted[key]) return
+            probe.counted[key] = true
+            fail(where, e.text || e.objectName, "outside the screen", { object: e.objectName, left: Math.round(b.x), right: Math.round(b.x + b.w),
+                                                                       screenWidth: win.width })
+        })
+        const pill = first(win, "ViewPresetButton")
+        const save = first(win, "SaveCurrentViewButton")
+        const reset = first(win, "ResetCurrentViewButton")
+        if (pill && save && reset) {
+            // The view buttons: window pixels of each, and whether Save View / Reset sit on a second line.
+            const bp = box(pill, win), bs = box(save, win), br = box(reset, win)
+            console.log("OVERLAP-PROBE VIEWROW " + where + " | pill=" + Math.round(bp.w) + " save=" + Math.round(bs.w) + " reset=" + Math.round(br.w)
+                        + " lines=" + (bs.y > bp.y + bp.h / 2 ? 2 : 1))
+            if (br.y > bs.y + bs.h / 2 || bs.x + bs.w > br.x + 1)
+                fail(where, "view buttons", "Save View and Reset Current View overlap", { saveRight: Math.round(bs.x + bs.w), resetLeft: Math.round(br.x) })
+            // The row is as tall as its lines (80 px each, the stock row's height) and no taller: a one-line row that grows to the
+            // page's two-line maximum pushes everything below it down. Only our row has scStacked; stock's RowLayout has none.
+            let tab = pill.parent
+            while (tab && tab.scStacked === undefined) tab = tab.parent
+            if (tab) {
+                const lines = bs.y > bp.y + bp.h / 2 ? 2 : 1
+                console.log("OVERLAP-PROBE VIEWROW height=" + Math.round(tab.height) + " lines=" + lines)
+                if (Math.abs(tab.height - 80 * lines) > 1)
+                    fail(where, "view buttons", "the view row is taller than its lines", { height: Math.round(tab.height), want: 80 * lines })
+            }
+        }
+        console.log("OVERLAP-PROBE GEOMETRY " + where + " | screen=" + win.width + "x" + win.height + " narrow=" + PlanckGUI.views.controlCenter.narrow
+                    + (pill ? " scale=" + sx(pill, win).toFixed(3) : "") + " checked=" + n)
     }
     function open(win, tab, sub) {
         PlanckGUI.views.controlCenter.openTab([ControlCenterTabNameControlCenter, ControlCenterTabNameLayout,
@@ -138,6 +187,7 @@ Item {
                 const where = probe.pageName(win, s[0], s[1])
                 const before = probe.rows
                 probe.check(win, where)
+                probe.bounds(win, where)
                 console.log("OVERLAP-PROBE PAGE " + where + " rows=" + (probe.rows - before))
                 // The Profile and Settings sub-tab counts are known once their tab is open.
                 if (s[1] <= 0) {

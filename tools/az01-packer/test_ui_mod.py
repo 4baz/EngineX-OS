@@ -11895,6 +11895,116 @@ assert.ok(bottom <= uber.y - spacing + 1e-9, `portrait grid ends at ${bottom}, u
         subprocess.run(["node", "-e", script], check=True)
 
 
+class LayoutViewRowFitTest(unittest.TestCase):
+    """#453: on the portrait SYSTEM ONE (RMZ2, 800x1280) the Layout page was wider than the screen and UI Scale could not be reached.
+
+    The page is one column; a column is as wide as its widest child. Stock's view row (three 120 px views and Reset Current View,
+    633 px wide) fits the 800 px screen, but our five 100 px views plus Save View are 948 px: the whole page was laid out 996 px
+    wide (every Layout row ran from x=24 to x=972) and each right-hand control sat past the screen's edge. The row now takes the page
+    width stock gives it and goes onto two lines when one will not fit. Ground truth is the real-Engine render
+    (`DOC_SHOT_OVERLAP=1 DOC_SHOT_SCREEN_WIDTH=800 DOC_SHOT_SCREEN_HEIGHT=1280 doc-shots.sh`); these tests keep the rule honest on its own."""
+
+    ROW = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/LayoutViewTab.qml"
+    TAB = "Skins/Embedded/Views/ControlCenter/Tabs/LayoutManagerTab.qml"
+    # Save View and Reset Current View (width in px at 100 %), measured in the real Engine per language: the OVERLAP-PROBE VIEWROW lines
+    # of `DOC_SHOT_OVERLAP=1 DOC_SHOT_BOARD=JC11 DOC_SHOT_SCREEN_WIDTH=800 DOC_SHOT_SCREEN_HEIGHT=1280 bash tools/az01-packer/doc-shots.sh`.
+    BUTTONS = {"en": (115, 193), "es": (143, 236), "zh-Hans": (104, 144), "zh-Hant": (104, 144)}
+    GEOMETRIES = {"landscape 1280": (1280, False), "portrait 800": (800, True), "small landscape 1024": (1024, False),
+                  "small landscape 1024, narrow": (1024, True)}
+    SCALES = (75, 80, 85, 90, 95, 100, 105, 110)
+
+    def patched(self, rel):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        text = (qrc / rel).read_text(encoding="utf-8")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for old, new in bp.edits(False)[rel]:
+                text = bp.patch(text, old, new, rel)
+        finally:
+            bp.ROOT = old_root
+        return text
+
+    def test_the_row_wraps_instead_of_widening_the_page(self):
+        row = self.patched(self.ROW)
+        self.assertEqual(row.count("{"), row.count("}"), "the restructured row must keep its braces balanced")
+        for part in ("GridLayout {", "id: viewTab", "id: viewPills", "id: viewButtons", "readonly property bool scStacked:",
+                     "columns: scStacked ? 1 : 2", "Layout.preferredHeight: scStacked ? 160 : 80"):
+            self.assertIn(part, row)
+        # The page may give the row two lines (LayoutManagerTab: maximumHeight 160), but a layout fills up to its maximum unless told
+        # not to: without this the one-line row (landscape) was 160 px tall and every row below it sat 80 px lower than stock's.
+        self.assertIn("Layout.fillHeight: false", row)
+        # Stock's wording and the stock row's controls survive; nothing new is added besides the Save View we already had.
+        self.assertIn('text: "View %1".arg(index + 1)', row)
+        self.assertIn('text: "Reset Current View"', row)
+        self.assertEqual(row.count("FlatButton {"), 3)
+        tab = self.patched(self.TAB)
+        self.assertIn("Layout.maximumHeight: 160", tab)
+        self.assertNotIn("Layout.maximumHeight: 80", tab)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the width rule")
+    def test_every_geometry_and_ui_scale_fits_the_page(self):
+        row = self.patched(self.ROW)
+        # The row's own rule, taken from the patched QML, never retyped here: a build without a width rule has no `scStacked`.
+        width = re.search(r"readonly property real scPageWidth: (.*?)\n    readonly property bool", row, re.S)
+        stacked = re.search(r"readonly property bool scStacked: (.*?)\n", row)
+        self.assertIsNotNone(width, "the row has no page-width rule: it stays as wide as its buttons and widens the whole page")
+        self.assertIsNotNone(stacked, "the row has no way to go onto two lines")
+        pill = int(re.search(r"Layout\.preferredWidth: (\d+)", row).group(1))
+        views = int(re.search(r"model: (\d+)", row).group(1))
+        gap = int(re.search(r"id: viewPills.*?spacing: (\d+)", row, re.S).group(1))
+        spacing = int(re.search(r"columnSpacing: (\d+)", row).group(1))
+        script = r"""
+const assert = require('node:assert/strict');
+const [pill, views, gap, spacing, buttons, geometries, scales] = %s;
+const pills = views * pill + views * gap;               // the views, and stock's filler after them: one gap each
+const rule = (screen, scale, narrow, save, reset) => {
+    const root = {transformed: {width: screen * 100 / scale}};            // build_packs.py: defaultScreenSize * 100 / scale
+    const planckQuickView = {defaultScreenSize: {width: screen}};
+    const Layout = {leftMargin: narrow ? 24 : 88, rightMargin: narrow ? 24 : 88};   // stock's LayoutManagerTab
+    const viewPills = {implicitWidth: pills}, viewButtons = {implicitWidth: save + gap + reset}, columnSpacing = spacing;
+    const scPageWidth = %s;
+    const scStacked = %s;
+    return {page: scPageWidth, stacked: scStacked, one: pills + spacing + save + gap + reset, two: Math.max(pills, save + gap + reset)};
+};
+let checked = 0;
+for (const [name, [screen, narrow]] of Object.entries(geometries))
+    for (const [lang, [save, reset]] of Object.entries(buttons))
+        for (const scale of scales) {
+            const r = rule(screen, scale, narrow, save, reset);
+            const where = `${name}, ${lang}, ${scale} %%`;
+            // One line, or two lines that each fit: never wider than the page, so the page is never wider than the screen.
+            assert.ok((r.stacked ? r.two : r.one) <= r.page + 1e-9, `${where}: ${r.stacked ? 'two lines' : 'one line'} need ${r.stacked ? r.two : r.one} of ${r.page}`);
+            // Two lines only where one will not fit: the stock look stays wherever it can.
+            assert.equal(r.stacked, r.one > r.page, `${where}: stacked=${r.stacked}, one line ${r.one} of ${r.page}`);
+            checked++;
+        }
+// The SYSTEM ONE (800 px wide, narrow) needs two lines at 100 %% and above (the reported case: 948 px of buttons on a 752 px page); a
+// 1280 px landscape screen keeps stock's one line at 100 %% and below. At 75 %% the logical canvas is 1067 px wide and one line may fit.
+for (const [lang, [save, reset]] of Object.entries(buttons)) {
+    for (const scale of [100, 105, 110]) assert.equal(rule(800, scale, true, save, reset).stacked, true, `portrait ${lang} ${scale}`);
+    for (const scale of [75, 80, 85, 90, 95, 100]) assert.equal(rule(1280, scale, false, save, reset).stacked, false, `landscape ${lang} ${scale}`);
+}
+assert.equal(checked, Object.keys(geometries).length * Object.keys(buttons).length * scales.length);
+""" % (json.dumps([pill, views, gap, spacing, self.BUTTONS, self.GEOMETRIES, list(self.SCALES)]), width.group(1).strip(), stacked.group(1).strip())
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_overlap_probe_and_doc_shots_reach_the_portrait_screen(self):
+        probe = (REPO / "tools/az01-packer/settings-overlap-probe.qml").read_text(encoding="utf-8")
+        shots = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
+        # A page wider than the screen is a failure of the probe, in window pixels so it holds at every UI Scale.
+        self.assertIn('"outside the screen"', probe)
+        self.assertIn('"the view row is taller than its lines"', probe)
+        self.assertIn("function bounds(win, where)", probe)
+        self.assertIn("ViewPresetButton", probe)
+        self.assertIn("Entry_Switch", probe)
+        for knob in ("DOC_SHOT_SCREEN_WIDTH", "DOC_SHOT_SCREEN_HEIGHT", "DOC_SHOT_UI_SCALE", "DOC_SHOT_PACKS"):
+            self.assertIn(knob, shots)
+
+
 class StreamingSlotIconTest(unittest.TestCase):
     """#305: every service rides Engine's TIDAL slot, so a deck's track reports the source "TIDAL" whoever it comes from."""
     ROOTS = ("Skins/Embedded/Views/MainView/ArtistSong.qml",

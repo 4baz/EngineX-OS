@@ -10184,6 +10184,56 @@ VIEW_ENTRIES = """
 		},
 """ + CUE_COUNTDOWN_ENTRY + UI_SCALE_ENTRY + DUAL_COLUMN_ENTRY + BEAT_JUMP_ENTRIES + FOUR_DECK_ENTRIES + CONSOLE_LINE_ENTRIES + CONSOLE_DECKS_ENTRIES + SHARE_DECKS_ENTRIES
 
+# #453: the Layout page's view buttons (View 1-5, Save View, Reset Current View).
+# Stock's LayoutViewTab is one RowLayout; the Layout page's column takes the width of its widest child, so a row wider than the
+# screen made every row below it, and its right-hand switch or "+" button, wider than the screen too. The row takes the width
+# stock gives it (the Control Center's width less the margins LayoutManagerTab hands it: 24 when `narrow`, the portrait SYSTEM ONE's
+# case, else 88) and goes onto two lines when one will not fit, as stock's OverlayHeader and tab bar stack on a narrow screen:
+# the views on the first line, Save View and Reset Current View, right-aligned as in one row, on the second. It measures the buttons
+# themselves, so the language and the UI Scale (the Control Center is `root.transformed`, defaultScreenSize * 100 / scale, wide) decide right.
+LAYOUT_VIEW_ROW_OLD = "RowLayout {\n    Layout.preferredHeight: 80\n    spacing: 20\n"
+LAYOUT_VIEW_ROW_NEW = """GridLayout {
+    id: viewTab
+
+    readonly property real scPageWidth: (typeof root !== "undefined" && root && root.transformed
+        ? root.transformed.width : planckQuickView.defaultScreenSize.width) - Layout.leftMargin - Layout.rightMargin
+    readonly property bool scStacked: viewPills.implicitWidth + columnSpacing + viewButtons.implicitWidth > scPageWidth
+
+    // LayoutManagerTab lets the row grow to two lines (maximumHeight 160); a layout fills up to its maximum unless told not to,
+    // which would make the one-line row 160 px tall and push the page 80 px down.
+    Layout.preferredHeight: scStacked ? 160 : 80
+    Layout.fillHeight: false
+    columns: scStacked ? 1 : 2
+    columnSpacing: 20
+    rowSpacing: 0
+
+    RowLayout {
+    id: viewPills
+    Layout.fillWidth: true
+    Layout.preferredHeight: 80
+    spacing: 20
+"""
+LAYOUT_VIEW_BUTTONS_HEAD = """    }
+
+    RowLayout {
+        id: viewButtons
+        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+        Layout.preferredHeight: 80
+        spacing: 20
+
+    FlatButton {
+        objectName: "SaveCurrentViewButton"
+        Layout.preferredHeight: 50
+        Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+        text: "Save View"
+        onClicked: root.scViewSave()
+        background: Rectangle {
+            color: Style.surface03Color
+        }
+    }
+
+"""
+
 # #78: a deck in a booth can be switched off without reaching for the recessed rear
 # button. Engine's own quit path: the "Turn Off" confirmation, recording and library
 # migration guards, then the power-off.
@@ -13856,6 +13906,8 @@ def edits(dev: bool):
         v + "ControlCenter/Tabs/LayoutManagerTab.qml": [
             ('import "Preferences/Entries/Base"\n', 'import "Preferences/Entries/Base"\nimport "Preferences/Entries/Base" as EntryBase\n'),
             ("DeckSwap {\n id: deckSwap\n }", "DeckSwap { id: deckSwap }," + VIEW_ENTRIES.replace("@HEADLINE@", "PrefsHeadline").rstrip().rstrip(",")),
+            # #453: the view buttons take two lines where one will not fit the screen (LayoutViewTab).
+            ("        Layout.maximumHeight: 80\n", "        Layout.maximumHeight: 160\n"),
         ],
         prefs + "MixerTabContent.qml": [
             ('import "Entries"\n',
@@ -14450,7 +14502,13 @@ def edits(dev: bool):
         ("            property bool isSelected: modelData === control.currentView\n", "            property bool isSelected: index + 1 === root.scViewActive\n"),
         ("            onClicked: control.currentView = modelData\n", "            onClicked: root.scViewSelect(index + 1)\n"),
         ("        onClicked: control.resetToDefault(control.currentView)\n", "        onClicked: root.scViewReset()\n"),
-        ('    FlatButton {\n        objectName: "ResetCurrentViewButton"\n', '    FlatButton {\n        objectName: "SaveCurrentViewButton"\n        Layout.preferredHeight: 50\n        Layout.alignment: Qt.AlignVCenter | Qt.AlignRight\n        text: "Save View"\n        onClicked: root.scViewSave()\n        background: Rectangle {\n            color: Style.surface03Color\n        }\n    }\n\n    FlatButton {\n        objectName: "ResetCurrentViewButton"\n'),
+        # #453: the page's width. Stock's row (three 120 px views and Reset Current View, 633 px) fits the portrait SYSTEM ONE
+        # (800 px, `narrow`: 24 px margins); five views and Save View are 948 px, and as the widest child of the Layout page's
+        # column they made Qt lay the whole page out 996 px wide, so every right-hand control sat off the screen.
+        (LAYOUT_VIEW_ROW_OLD, LAYOUT_VIEW_ROW_NEW),
+        ('    FlatButton {\n        objectName: "ResetCurrentViewButton"\n', LAYOUT_VIEW_BUTTONS_HEAD + '    FlatButton {\n        objectName: "ResetCurrentViewButton"\n'),
+        ("        onClicked: root.scViewReset()\n        background: Rectangle {\n            color: Style.surface03Color\n        }\n    }\n}\n",
+         "        onClicked: root.scViewReset()\n        background: Rectangle {\n            color: Style.surface03Color\n        }\n    }\n    }\n}\n"),
     ]
     # #49: Engine's own load filter (all load paths: menu, direct, browse knob) also
     # refuses decks that belong to the other player in the 4-deck layout.
