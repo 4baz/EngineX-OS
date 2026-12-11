@@ -357,6 +357,93 @@ static void test_renders(void) {
     }
 }
 
+/* ---- mutation-hardening tests: numbers written from params/jet.md, never read from cfx_jet.h ---- */
+
+/* Smoother times not covered above: sweep rate 150 ms, stereo offset and loop low-pass 120 ms. */
+static void test_smoother_times_more(void) {
+    edj_t_smoother("jet sweep rate", CFX_JET, offsetof(struct cfx_jet, sm_rate), CFX_P_PARAM, 0.5f, 1.0f, 150.0);
+    edj_t_smoother("jet stereo offset", CFX_JET, offsetof(struct cfx_jet, sm_off), CFX_P_COLOR, 0.5f, 1.0f, 120.0);
+    edj_t_smoother("jet loop low-pass", CFX_JET, offsetof(struct cfx_jet, sm_lp), CFX_P_COLOR, 0.5f, 1.0f, 120.0);
+}
+
+/* The sweep phase is 0 at the very first sample after prepare and after a reset: the left delay is the centre 1.9 ms exactly, the right one
+ * (phase offset 0.10 + 0.15 = 0.25 turns at full colour, sine = 1) is 5.3 / 2 octaves above it. */
+static void test_first_sample_phase(void) {
+    const unsigned rate = 48000u;
+    for (unsigned pass = 0; pass < 2u; ++pass) {
+        struct cfx_processor *p = edj_make(CFX_JET, 0, rate, 2u);
+        if (!p) return;
+        const struct cfx_jet *j = (const struct cfx_jet *)p;
+        static float z[4];
+        const float *in[2] = {z, z};
+        float *out[2] = {edj_aux[0], edj_aux[1]};
+        if (pass) {
+            cfx_set_parameter(p, CFX_P_COLOR, 0.2f);
+            cfx_process(p, in, out, 3u);
+            cfx_reset(p);
+        }
+        cfx_set_parameter(p, CFX_P_COLOR, 1.0f);
+        cfx_process(p, in, out, 1u);
+        const double d0 = 0.0019 * (double)rate, d1 = d0 * pow(2.0, 0.5 * 5.3);
+        CFX_T_CHECK(fabs(j->st[0].dt - d0) < 0.003, "jet %s: left delay %.4f samples at the first sample, design %.4f (sweep phase 0)", pass ? "after reset" : "fresh", j->st[0].dt, d0);
+        CFX_T_CHECK(fabs(j->st[1].dt / d1 - 1.0) < 1.0e-3, "jet %s: right delay %.3f samples at the first sample, design %.3f (offset 0.25 turns)", pass ? "after reset" : "fresh", j->st[1].dt, d1);
+    }
+}
+
+/* The wet part is compensated for the regeneration: the first echo of an impulse (before any regeneration has come back) is
+ * mix x sqrt(1 - 0.7 g^2) x the tap, times the output normalisation 1 / (1 + 0.4 mix + 0.4 mix |g|). Two FEEDBACK trims (g 0.425 and the cap 0.92)
+ * give the same tap, so the ratio of their first echoes is the ratio of compensation times normalisation. */
+static void test_wet_compensation_applied(void) {
+    const unsigned rate = 48000u, n = 300u;
+    static float first[300];
+    static const float trims[2] = {0.0f, 1.0f};
+    static const double gs[2] = {0.85 * 0.5, 0.92}; /* regeneration at full colour: 0.85 x (0.5 + trim), capped at 0.92 */
+    for (unsigned k = 0; k < 2u; ++k) {
+        memset(edj_in[0], 0, (size_t)n * sizeof(float));
+        memset(edj_in[1], 0, (size_t)n * sizeof(float));
+        edj_in[0][0] = edj_in[1][0] = 0.5f;
+        struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_PARAM, 0.0f}, {0, CFX_P_FEEDBACK, trims[k]}};
+        edj_run(CFX_JET, rate, ev, 3u, n, 300u);
+        if (k == 0u) { memcpy(first, edj_out[0], (size_t)n * sizeof(float)); continue; }
+        const double mix = 0.95;
+        double want[2];
+        for (unsigned m = 0; m < 2u; ++m) want[m] = sqrt(1.0 - 0.7 * gs[m] * gs[m]) / (1.0 + 0.4 * mix + 0.4 * mix * gs[m]);
+        unsigned used = 0;
+        for (unsigned i = 40u; i < 150u; ++i) {
+            if (fabs((double)edj_out[0][i]) < 1.0e-3) continue;
+            ++used;
+            const double ratio = (double)first[i] / (double)edj_out[0][i], wr = want[0] / want[1];
+            CFX_T_CHECK(fabs(ratio / wr - 1.0) < 0.005, "jet first echo at sample %u: ratio of the two regeneration trims %.4f vs design %.4f", i, ratio, wr);
+        }
+        CFX_T_CHECK(used >= 5u, "jet: the first echo is not found (%u samples)", used);
+    }
+}
+
+/* The loop low-pass corner 7.5 kHz x (1 - 0.35 |colour|) is capped at 0.45 of the rate (the pole coefficient is 1 - exp(-2 pi fc / rate)). */
+static void test_lowpass_corner_at_rate(void) {
+    static const unsigned rates[] = {22050u, 48000u};
+    static const int codes[] = {129, 160, 255};
+    for (unsigned r = 0; r < 2u; ++r) {
+        for (unsigned c = 0; c < 3u; ++c) {
+            struct cfx_processor *p = edj_make(CFX_JET, 0, rates[r], 2u);
+            if (!p) return;
+            const struct cfx_jet *j = (const struct cfx_jet *)p;
+            static float z[480];
+            const float *in[2] = {z, z};
+            float *out[2] = {edj_aux[0], edj_aux[1]};
+            cfx_set_parameter(p, CFX_P_COLOR, cfx_ctl8_norm(codes[c]));
+            cfx_process(p, in, out, 480u);
+            const double fc = fmin(7500.0 * (1.0 - 0.35 * fabs(edj_bip(codes[c]))), 0.45 * (double)rates[r]), want = 1.0 - exp(-6.283185307179586 * fc / (double)rates[r]);
+            CFX_T_CHECK(fabs((double)j->q.a_lp / want - 1.0) < 1.0e-4, "jet %u Hz colour code %d: loop low-pass coefficient %.6f vs %.6f (corner %.1f Hz)", rates[r], codes[c], (double)j->q.a_lp, want, fc);
+        }
+    }
+}
+
+static void test_send_clamp(void) {
+    const struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 0.5f}, {0, CFX_P_PARAM, 0.2f}};
+    edj_t_send_clamp("jet", CFX_JET, ev, 3u, 0);
+}
+
 int main(void) {
     printf("struct sizes: cfx_jet %zu bytes (two 2048-float lines + state); union cfx_any %zu bytes\n", sizeof(struct cfx_jet), sizeof(union cfx_any));
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -378,6 +465,11 @@ int main(void) {
     test_level();
     test_reset_phase();
     test_stability();
+    test_smoother_times_more();
+    test_first_sample_phase();
+    test_wet_compensation_applied();
+    test_lowpass_corner_at_rate();
+    test_send_clamp();
     test_renders();
     {
         struct cfx_t_ev w[4] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_PARAM, 1.0f}, {0, CFX_P_FEEDBACK, 1.0f}, {0, CFX_P_LEVEL, 1.0f}};
