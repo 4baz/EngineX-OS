@@ -60,21 +60,25 @@ Item {
                     const b = box(c, win)
                     const need = c.contentItem ? c.contentItem.implicitWidth + c.leftPadding + c.rightPadding : 0
                     if (need > c.width + 1) fail(where, e.text, "text wider than its button", { text: c.text, need: Math.ceil(need), width: c.width })
-                    parts.push({ x: b.x, r: b.x + b.w, name: c.text })
+                    parts.push({ x: b.x, r: b.x + b.w, y: b.y, name: c.text })
                 } else if (c.objectName === "decButton" || c.objectName === "incButton") {
                     const b = box(c, win)
-                    parts.push({ x: b.x, r: b.x + b.w, name: c.objectName })
+                    parts.push({ x: b.x, r: b.x + b.w, y: b.y, name: c.objectName })
                 } else if (c.objectName === "valueItem") {
                     const b = box(c, win)
                     const shown = Math.min(c.contentWidth, 4000) * sx(c, win)
                     const x = b.x + (c.horizontalAlignment === Text.AlignLeft ? 0 : c.horizontalAlignment === Text.AlignRight ? b.w - shown : (b.w - shown) / 2)
-                    parts.push({ x: x, r: x + shown, name: "value '" + c.text + "'" })
+                    parts.push({ x: x, r: x + shown, y: b.y, name: "value '" + c.text + "'" })
                 }
             })
             if (!parts.length) return
-            console.log("OVERLAP-PROBE ROW " + e.text + " | " + (parts.some(function(p) { return p.name === "incButton" }) ? "spin box" : parts.length + " options"))
+            // A row whose control has no room beside the label stacks (ListEntry.scStacked, stock's narrow way): the control is then a
+            // line below the label and does not have to clear it sideways.
+            const below = label && Math.min.apply(null, parts.map(function(p) { return p.y })) >= box(label, win).y + box(label, win).h - 1
+            console.log("OVERLAP-PROBE ROW " + e.text + " | " + (parts.some(function(p) { return p.name === "incButton" }) ? "spin box" : parts.length + " options")
+                        + (below ? " | stacked" : ""))
             parts.sort(function(a, b) { return a.x - b.x })
-            if (parts[0].x < labelRight + 2)
+            if (!below && parts[0].x < labelRight + 2)
                 fail(where, e.text, "options cover the label", { labelRight: Math.round(labelRight), optionsLeft: Math.round(parts[0].x), first: parts[0].name })
             const screenRight = win.width
             const last = parts[parts.length - 1]

@@ -12005,6 +12005,105 @@ assert.equal(checked, Object.keys(geometries).length * Object.keys(buttons).leng
             self.assertIn(knob, shots)
 
 
+class ListEntryStackTest(unittest.TestCase):
+    """#453 follow-up: Profile > Playback > "Modo de tiempo de delay PX" (PX Delay Time Mode, Spanish) overlapped its spin box's buttons by 5 px
+    at UI Scale 110 % on the 800 px SYSTEM ONE screen.
+
+    Measured in the real Engine (JC11 image, 800x1280, 110 %): the row is 679 px wide, its label 254 px, its widest value
+    "Predeterminado (desactivado)" 269 px (a 296 px button). Beside the label there were 357 px, a spin box needs 404 (the widest value
+    between two 48 px buttons), so it was cut to 357 and the value ran under the buttons. Stock's way on a narrow screen, where two
+    things do not fit side by side, is to stack them (OverlayHeader, the tab bar): the label keeps its line and the control takes the
+    next, with the whole row's width, as a row of buttons again where one fits. No label or translation is shortened."""
+
+    PREFS = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+
+    def patched(self, name):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            table = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        rel = self.PREFS + f"Entries/Base/{name}.qml"
+        text = (qrc / rel).read_text(encoding="utf-8")
+        for old, new in table[rel]:
+            text = bp.patch(text, old, new, rel)
+        return text
+
+    def test_a_row_without_room_beside_its_label_stacks(self):
+        entry = self.patched("ListEntry")
+        base = self.patched("PrefsEntry")
+        for part in ("import QtQuick.Layouts 1.12", "readonly property bool scStacked:", "readonly property real scSpinNeed:",
+                     "readonly property real scLineWidth:", "scLineShift: scStacked ?", "Layout.preferredHeight: scStacked ?",
+                     "verticalCenterOffset: entry.scLineShift", "height: entry.scStacked ? PrefsComponentSizes.Heights.Default : parent.height"):
+            self.assertIn(part, entry)
+        self.assertIn("property real scLineShift: 0", base)
+        self.assertIn("verticalCenterOffset: -entry.scLineShift", base)
+        # The label has the whole width on its own line.
+        self.assertIn("(entry.scLineShift > 0 ? 0 : entry.scRightReserve)", base)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the row rule")
+    def test_every_row_width_gives_its_control_the_room_it_needs(self):
+        entry = self.patched("ListEntry")
+        names = ["scAvailWidth", "scGaps", "scUniformWidth", "scFixedRowWidth", "scCompactRowWidth", "scSpinNeed", "scForcedSpin",
+                 "scSpinBeside", "scStacked", "scLineWidth", "scUseSpinBox", "scCompactRow", "scSpinWidth"]
+        exprs = {}
+        for name in names:
+            m = re.search(r"readonly property \w+ " + name + r": (.*)\n", entry)
+            self.assertIsNotNone(m, f"the row has no {name}: a control without room beside its label is still squeezed (scStacked is the rule)")
+            exprs[name] = m.group(1).strip()
+        script = r"""
+const assert = require('node:assert/strict');
+const exprs = %s;
+const names = %s;
+const rule = (width, label, need, narrow, entryWidth) => {
+    const entry = {width, rightMargin: 24, spacing: 0, entryWidth, scLabelWidth: label};
+    const scCount = need.length, scNeed = need, scMaxNeed = need.length ? Math.max.apply(null, need) : 0;
+    const out = {};
+    let code = '';
+    for (const n of names) code += `const ${n} = ${exprs[n]};\nout.${n} = ${n};\n`;
+    new Function('entry', 'narrow', 'scCount', 'scNeed', 'scMaxNeed', 'out', code)(entry, narrow, scCount, scNeed, scMaxNeed, out);
+    return out;
+};
+// The reported row: PX Delay Time Mode in Spanish at UI Scale 110 %% on the 800 px screen (real Engine: row 679, label 254, values 296 and 176).
+const px = rule(679, 254, [296, 176], true, 232);
+assert.equal(px.scStacked, true, 'the PX row has 357 px beside its label and needs 404: it stacks');
+assert.ok(!px.scUseSpinBox, 'on a line of its own its two buttons (592 px) fit the 631 px line: a row of buttons, as stock draws it');
+assert.ok(Math.max(px.scFixedRowWidth, px.scCompactRowWidth) <= 679 - 24 - 24 || px.scCompactRow);
+// A row of buttons beside its label stays exactly where it was (no stacking) at 100 %% on the same screen.
+assert.equal(rule(752, 254, [296, 176], true, 232).scStacked, false);
+let checked = 0;
+for (const narrow of [true, false])
+  for (const width of [480, 560, 640, 679, 727, 752, 800, 900, 988, 1067, 1104, 1164, 1280])
+    for (const label of [60, 130, 200, 254, 320, 420])
+      for (const need of [[60], [88, 70], [296, 176], [120, 120, 120], [90, 90, 90, 90], [60, 60, 60, 60, 60], [88, 100, 100, 100, 100, 100, 100, 100, 100, 100]])
+        for (const entryWidth of [104, 128, 136, 176, 232]) {
+            const r = rule(width, label, need, narrow, entryWidth);
+            const control = r.scUseSpinBox ? r.scSpinWidth : (r.scCompactRow ? r.scCompactRowWidth : r.scFixedRowWidth);
+            const line = Math.max(180, width - 24 - 24);
+            const where = `width ${width} label ${label} need ${need} narrow ${narrow} entryWidth ${entryWidth}`;
+            // The control fits where it is: beside the label, or on a line of its own.
+            assert.ok(control <= (r.scStacked ? r.scLineWidth : r.scAvailWidth) + 1e-9, `${where}: control ${control} of ${r.scStacked ? r.scLineWidth : r.scAvailWidth}`);
+            if (r.scUseSpinBox && need.length > 1)
+                // A spin box shows its widest value between its buttons, whenever the row has the room on a line of its own (the bug: capped to
+                // the room beside the label, so the value ran under the buttons).
+                assert.ok(r.scSpinWidth >= Math.min(r.scSpinNeed, Math.floor(line)) - 1e-9, `${where}: spin ${r.scSpinWidth} of ${r.scSpinNeed}`);
+            checked++;
+        }
+assert.ok(checked > 3000);
+""" % (json.dumps(exprs), json.dumps(names))
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_overlap_probe_lets_a_stacked_row_sit_below_its_label(self):
+        probe = (REPO / "tools/az01-packer/settings-overlap-probe.qml").read_text(encoding="utf-8")
+        self.assertIn('" | stacked"', probe)
+        self.assertIn("if (!below && parts[0].x < labelRight + 2)", probe)
+
+
 class StreamingSlotIconTest(unittest.TestCase):
     """#305: every service rides Engine's TIDAL slot, so a deck's track reports the source "TIDAL" whoever it comes from."""
     ROOTS = ("Skins/Embedded/Views/MainView/ArtistSong.qml",

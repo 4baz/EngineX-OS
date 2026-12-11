@@ -13786,10 +13786,15 @@ def edits(dev: bool):
             ("    property real iconMaxVerticalFill: 0.75 // Max icon height as fraction of element's total height\n",
              "    property real iconMaxVerticalFill: 0.75 // Max icon height as fraction of element's total height\n"
              "    readonly property real scLabelWidth: textItem.implicitWidth + (iconItem.source != \"\" ? 64 : 0)\n"
-             "    property real scRightReserve: 0\n"),
+             "    property real scRightReserve: 0\n"
+             # #453: a row whose control has no room beside its label stacks (ListEntry.scStacked): the label keeps the
+             # upper line (scLineShift is half a row) and then has the whole width.
+             "    property real scLineShift: 0\n"),
             ("            width: parent.width - x\n",
-             "            width: Math.max(80, parent.width - x - entry.scRightReserve)\n"
+             "            width: Math.max(80, parent.width - x - (entry.scLineShift > 0 ? 0 : entry.scRightReserve))\n"
              "            elide: Text.ElideRight\n"),
+            ("            verticalCenter: parent.verticalCenter\n            left: parent.left\n            right: parent.right\n            margins: 24\n",
+             "            verticalCenter: parent.verticalCenter\n            verticalCenterOffset: -entry.scLineShift\n            left: parent.left\n            right: parent.right\n            margins: 24\n"),
         ],
         prefs + "Entries/Base/ListEntry.qml": [
             ("    property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n",
@@ -13813,11 +13818,25 @@ def edits(dev: bool):
              "    readonly property real scUniformWidth: Math.max(entry.entryWidth, scMaxNeed)\n"
              "    readonly property real scFixedRowWidth: scCount * scUniformWidth + scGaps\n"
              "    readonly property real scCompactRowWidth: scNeed.reduce(function (a, b) { return a + b }, 0) + scGaps\n"
-             "    readonly property bool scUseSpinBox: scCount > 8 || (narrow && scCount > 4) || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
-             "    readonly property bool scCompactRow: !scUseSpinBox && scFixedRowWidth > scAvailWidth\n"
-             "    readonly property real scSpinWidth: Math.min(Math.floor(scAvailWidth), Math.max(220, scMaxNeed + 108))\n"
+             # #453: beside the label there is room for a row of buttons, else for a spin box that shows its widest value between its
+             # buttons (scSpinNeed). Where not even that fits, stock's narrow answer is to stack, as OverlayHeader and the tab bar do:
+             # the label keeps its line and the control takes the next with the whole width (a row of buttons again where one fits).
+             "    readonly property real scSpinNeed: Math.max(220, scMaxNeed + 108)\n"
+             "    readonly property bool scForcedSpin: scCount > 8 || (narrow && scCount > 4)\n"
+             "    readonly property bool scSpinBeside: scForcedSpin || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
+             "    readonly property bool scStacked: entry.width > 0 && scCount > 1 && scSpinBeside && scSpinNeed > Math.floor(scAvailWidth)\n"
+             "    readonly property real scLineWidth: scStacked ? Math.max(180, entry.width - entry.rightMargin - 24) : scAvailWidth\n"
+             "    readonly property bool scUseSpinBox: scForcedSpin || (scFixedRowWidth > scLineWidth && scCompactRowWidth > scLineWidth)\n"
+             "    readonly property bool scCompactRow: !scUseSpinBox && scFixedRowWidth > scLineWidth\n"
+             "    readonly property real scSpinWidth: Math.min(Math.floor(scLineWidth), scSpinNeed)\n"
+             "    scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0\n"
+             "    Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default\n"
              "    scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
              "    property int style: scUseSpinBox ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n"),
+            ("import QtQuick 2.12\n", "import QtQuick 2.12\nimport QtQuick.Layouts 1.12\n"),
+            ("            right: parent.right\n            rightMargin: entry.rightMargin\n        }\n        height: parent.height\n",
+             "            verticalCenterOffset: entry.scLineShift\n            right: parent.right\n            rightMargin: entry.rightMargin\n        }\n"
+             "        height: entry.scStacked ? PrefsComponentSizes.Heights.Default : parent.height\n"),
             ("function isSelected(text) {", "function isSelected(value) {"),
             ("return entry.currentValue === text\n", "return entry.currentValue === value\n"),
             ("entry.currentValue.includes(text)", "entry.currentValue.includes(value)"),
