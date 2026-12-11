@@ -29,24 +29,61 @@ enum sc_pioneer_fx_mode {
     SC_PFX_FILTER = 7      /* Pioneer Sound Color FX Filter: bipolar 24 dB/oct resonant LPF/HPF */
 };
 
-#define SC_PFX_RING_SIZE 48000u
+/* The delay ring holds one second at the highest render rate (96 kHz); the 48 kHz tuning below it is 500 ms .. 1 s of
+ * that. The Slip Roll slice is 12000 frames and its crossfade 64 frames at 48 kHz (250 ms and 1.3 ms), scaled with the
+ * render rate up to 2x, so its buffer holds SC_PFX_ROLL_MAX. */
+#define SC_PFX_RING_SIZE 96000u
 #define SC_PFX_ROLL_FRAMES 12000u
 #define SC_PFX_ROLL_XFADE 64u
+#define SC_PFX_ROLL_MAX (2u * SC_PFX_ROLL_FRAMES)
+
+/* Test builds define SC_PFX_GUARD_ARRAYS: every delay buffer is followed by a guard array (test_color_fx_guards.c poisons
+ * them under ASan and checks them for writes), so an index past a buffer's end is caught inside the struct. */
+#ifdef SC_PFX_GUARD_ARRAYS
+#define SC_PFX_GUARD_LEN 64
+#define SC_PFX_GUARD(n) float n##_guard[SC_PFX_GUARD_LEN];
+#else
+#define SC_PFX_GUARD(n)
+#endif
+
+/* One set of Filter coefficients, side * 2 + stage as the index: a1, a2, a3 of the two TPT-SVF stages of both sides, the
+ * damping of each side's second stage and the weight of the high-pass side (0 .. 1 across the centre dead band). A plain
+ * float array so that the per-sample step is one loop. */
+#define SC_PFX_FLT_N 15
+struct sc_pfx_flt_set {
+    float v[SC_PFX_FLT_N]; /* a1[4], a2[4], a3[4], k2[2], w */
+};
+#define SC_PFX_FLT_A1(set) ((set).v)
+#define SC_PFX_FLT_A2(set) ((set).v + 4)
+#define SC_PFX_FLT_A3(set) ((set).v + 8)
+#define SC_PFX_FLT_K2(set) ((set).v + 12)
+#define SC_PFX_FLT_W(set) ((set).v[14])
 
 struct sc_pioneer_fx {
     float buf_l[SC_PFX_RING_SIZE];
+    SC_PFX_GUARD(buf_l)
     float buf_r[SC_PFX_RING_SIZE];
+    SC_PFX_GUARD(buf_r)
     uint32_t write_pos;
     int active_mode;
     /* Zero preserves the legacy AZ04 master effect exactly. */
     int controlled;
     float time, parameter;
+    /* The same two, one coefficient block (SC_PFX_COEF_BLOCK samples) ahead on the path the smoother is taking to the knob:
+     * the Filter evaluates its law there, so its interpolated coefficients are exactly the law's at every block boundary
+     * and do not trail the knob by a block. Equal to time / parameter when nothing moves. */
+    float time_ahead, param_ahead;
     /* Render rate in Hz of the callback this bank runs in; 0 means 48000 (legacy and Beat FX). Color FX sets it from
      * the measured master rate (engine_ui_hook.c cfx_render_rate) so cutoffs and delay times are the same in Hz and ms. */
     unsigned rate, rate_seen;
     float rate_sc, rate_isc;  /* rate / 48000 and its inverse, clamped to 0.5 .. 2 (the ring holds 500 ms at 96 kHz) */
+    uint32_t ring_len;        /* length of the delay ring in use: 48000 up to a 48 kHz render rate (exactly the legacy ring), 96000 above it */
     uint32_t coef_cnt;        /* samples until the next coefficient refresh (Color FX styles recompute per block, not per sample) */
     float c_hc, c_lc;         /* Dub Echo / Space one-pole coefficients at this rate */
+    float c_pe;               /* Pitch Echo low-pass coefficient at this rate (0.40 at 48 kHz) */
+    float duck;               /* 0 normally; sc_pfx_process raises it to 1 around a rate change: the delay lines are fed by (1 - duck), so
+                               * what they record after the clear fades in and no step comes back out of them later */
+    float flt_ob_lp;          /* octaves between the 20 kHz of the Filter law and its open corner (0.49 x rate) */
 
     /* Spiral: variable fractional delay pitch-shifting feedback delay */
     float spiral_head_a;   /* fractional head offset [0, W) */
@@ -60,8 +97,10 @@ struct sc_pioneer_fx {
     float pe_lp_r;
 
     /* Slip Roll: 12000-frame slice repeater with 64-frame crossfade */
-    float roll_buf_l[SC_PFX_ROLL_FRAMES];
-    float roll_buf_r[SC_PFX_ROLL_FRAMES];
+    float roll_buf_l[SC_PFX_ROLL_MAX];
+    SC_PFX_GUARD(roll_buf_l)
+    float roll_buf_r[SC_PFX_ROLL_MAX];
+    SC_PFX_GUARD(roll_buf_r)
     uint32_t roll_captured; /* number of frames captured, up to SC_PFX_ROLL_FRAMES */
     uint32_t roll_play_pos; /* playback index [0, SC_PFX_ROLL_FRAMES) */
     int roll_active;        /* 1 once slice is fully captured */
@@ -73,11 +112,20 @@ struct sc_pioneer_fx {
 
     /* Space: multi-tap delay + decorrelated L/R allpass diffusers */
     /* Allpass lengths are 149/173, 373/409 and 541/587 samples at 48 kHz, scaled with the rate (up to 2x). */
-    float ap1_l[298], ap1_r[346];
+    float ap1_l[298];
+    SC_PFX_GUARD(ap1_l)
+    float ap1_r[346];
+    SC_PFX_GUARD(ap1_r)
     uint32_t ap1_pos_l, ap1_pos_r;
-    float ap2_l[746], ap2_r[818];
+    float ap2_l[746];
+    SC_PFX_GUARD(ap2_l)
+    float ap2_r[818];
+    SC_PFX_GUARD(ap2_r)
     uint32_t ap2_pos_l, ap2_pos_r;
-    float ap3_l[1082], ap3_r[1174];
+    float ap3_l[1082];
+    SC_PFX_GUARD(ap3_l)
+    float ap3_r[1174];
+    SC_PFX_GUARD(ap3_r)
     uint32_t ap3_pos_l, ap3_pos_r;
     float space_lp_l, space_lp_r;
 
@@ -85,11 +133,19 @@ struct sc_pioneer_fx {
     float fl_phase;
     float fl_lp_l, fl_lp_r;
 
-    /* Filter: 2 cascaded 2-pole TPT-SVF stages (24 dB/oct) per channel */
-    float flt_ic1_l[2], flt_ic2_l[2];
-    float flt_ic1_r[2], flt_ic2_r[2];
-    float flt_a1[2], flt_a2[2], flt_a3[2], flt_k2; /* per-block coefficients of the two stages */
-    int flt_hp;
+    /* Filter: two cascaded 2-pole TPT-SVF stages (24 dB/oct) per channel and per side. Both sides always run, so the one
+     * that engages starts warm: side 0 is the low-pass chain, side 1 the high-pass chain, index side * 2 + stage. The idle
+     * side sits at its open corner (transparent) and follows the input. */
+    float flt_ic1_l[4], flt_ic2_l[4];
+    float flt_ic1_r[4], flt_ic2_r[4];
+    /* Coefficients: the set the filter runs (cur), the set the law asks for at the next block boundary (tgt) and the
+     * per-sample step from one to the other (step). The law is evaluated once per SC_PFX_COEF_BLOCK samples, but the filter
+     * never sees a block's worth of change at once: cur moves in a straight line to tgt over the block, so a fast knob
+     * move gives no step at a block edge (a Filter that applies each new set whole changed one output sample by 0.027 FS
+     * on a 5 kHz tone). flt_live is 0 in a cleared bank, after a style change and after a rate change: the next refresh
+     * then sets cur = tgt, there being no earlier set to move from. */
+    struct sc_pfx_flt_set cur, tgt, step;
+    int flt_live;
 };
 
 static inline int sc_pioneer_fx_parse(const char *val)
@@ -174,18 +230,6 @@ static inline float sc_pfx_exp2(float x)
     return (float)(1u << whole) * (1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f + f * 0.0096181f + f * f * 0.0014444f))));
 }
 
-/* Padé [5/4] tan(x) approximation for 0 < x <= 1.26 (error < 0.03% across 15 Hz..19.2 kHz @ 48 kHz, no libm). */
-static inline float sc_pfx_tan(float x)
-{
-    if (x < 0.0005f) x = 0.0005f;
-    if (x > 1.26f) x = 1.26f;
-    float x2 = x * x;
-    float x4 = x2 * x2;
-    float num = x * (945.0f - 105.0f * x2 + x4);
-    float den = 945.0f - 420.0f * x2 + 15.0f * x4;
-    return den > 1.0f ? (num / den) : 3.2f;
-}
-
 /* #195 Jet Flanger. What the request asks of a flanger, and how each part is met:
  *  - resonance: the delayed signal is fed back (0.30 at Parameter 0 to 0.93 at 1) through the
  *    soft saturation, so the comb's peaks are sharp and a held note cannot run away;
@@ -217,15 +261,15 @@ static inline float sc_pfx_flanger_level(float g)
 }
 
 /* Linear interpolation read from ring buffer */
-static inline float sc_pfx_read_ring(const float *buf, float fpos)
+static inline float sc_pfx_read_ring(const float *buf, uint32_t len, float fpos)
 {
     while (fpos < 0.0f)
-        fpos += (float)SC_PFX_RING_SIZE;
-    while (fpos >= (float)SC_PFX_RING_SIZE)
-        fpos -= (float)SC_PFX_RING_SIZE;
+        fpos += (float)len;
+    while (fpos >= (float)len)
+        fpos -= (float)len;
 
     uint32_t i0 = (uint32_t)fpos;
-    uint32_t i1 = (i0 + 1 == SC_PFX_RING_SIZE) ? 0 : i0 + 1;
+    uint32_t i1 = (i0 + 1 == len) ? 0 : i0 + 1;
     float frac = fpos - (float)i0;
     float s0 = buf[i0];
     float s1 = buf[i1];
@@ -251,6 +295,8 @@ static inline float sc_pfx_allpass(float *buf, uint32_t *pos, uint32_t len, floa
  * Every constant below that was tuned at 48 kHz is a time or a frequency; at another render rate it is rescaled so a
  * knob position gives the same cutoff in Hz and the same delay in ms. No libm, no allocation. */
 #define SC_PFX_BASE_RATE 48000.0f
+#define SC_PFX_FLT_LP_TOP 20000.0f /* the Filter law's low-pass corner at the start of its travel (Hz) */
+#define SC_PFX_FLT_OPEN 0.49f      /* the low-pass open corner as a fraction of the rate */
 #define SC_PFX_COEF_BLOCK 16u /* coefficient refresh interval in samples (0.33 ms at 48 kHz) */
 
 /* log2(x) for 0 < x <= 1 (result <= 0), from the exponent bits and an atanh series on the mantissa (error < 1e-5). */
@@ -288,22 +334,84 @@ static inline void sc_pfx_rate_sync(struct sc_pioneer_fx *s)
     float sc = (float)r * (1.0f / SC_PFX_BASE_RATE);
     if (sc < 0.5f) sc = 0.5f;
     if (sc > 2.0f) sc = 2.0f;
+    /* A second of ring at the render rate. A ring that stays 48000 long up to 48 kHz keeps the legacy sound bit for bit (the
+     * read position's float precision depends on the ring length). */
+    uint32_t nl = sc > 1.0f ? SC_PFX_RING_SIZE : SC_PFX_RING_SIZE / 2u;
+    if (s->rate_sc > 0.0f && sc != s->rate_sc) {
+        /* A real change of rate (sc_pfx_process has faded the wet path out first). What the lines hold was recorded at the
+         * old rate and would come back at the wrong time, with a step where the old write head was: they start empty, the
+         * way a stream that restarts does. Window heads are positions in samples: the same fraction of the new window. */
+        float k = sc / s->rate_sc;
+        memset(s->buf_l, 0, nl * sizeof(float));
+        memset(s->buf_r, 0, nl * sizeof(float));
+        memset(s->ap1_l, 0, sizeof(s->ap1_l));
+        memset(s->ap1_r, 0, sizeof(s->ap1_r));
+        memset(s->ap2_l, 0, sizeof(s->ap2_l));
+        memset(s->ap2_r, 0, sizeof(s->ap2_r));
+        memset(s->ap3_l, 0, sizeof(s->ap3_l));
+        memset(s->ap3_r, 0, sizeof(s->ap3_r));
+        s->write_pos = 0;
+        s->ap1_pos_l = s->ap1_pos_r = s->ap2_pos_l = s->ap2_pos_r = s->ap3_pos_l = s->ap3_pos_r = 0;
+        /* and so do the one-poles that feed them back, or their old value would come out of the lines as a step */
+        s->dub_hp_l = s->dub_hp_r = s->dub_lp_l = s->dub_lp_r = 0.0f;
+        s->space_lp_l = s->space_lp_r = s->pe_lp_l = s->pe_lp_r = s->spiral_lp_l = s->spiral_lp_r = 0.0f;
+        s->spiral_head_a *= k;
+        s->pe_head_fifth *= k;
+        s->pe_head_octave *= k;
+        s->roll_captured = 0;
+        s->roll_play_pos = 0;
+        s->roll_active = 0;
+        s->dub_fade = 0;
+    }
+    s->ring_len = nl;
     s->rate_sc = sc;
     s->rate_isc = 1.0f / sc;
     s->rate_seen = s->rate;
+    s->c_pe = sc_pfx_pole_rate(0.40f, s->rate_isc);
+    {
+        /* log2(0.49 x rate / 20000), only when the open corner is above the law's 20 kHz */
+        float lp_open = SC_PFX_FLT_OPEN * (float)r;
+        s->flt_ob_lp = lp_open > SC_PFX_FLT_LP_TOP ? -sc_pfx_log2_unit(SC_PFX_FLT_LP_TOP / lp_open) : 0.0f;
+    }
     s->coef_cnt = 0;
+    s->flt_live = 0;
+}
+
+/* tan(x) for 0 < x < pi/2 with no libm: the Pade form up to pi/4, and 1 / tan(pi/2 - x) above it, so a cutoff right up
+ * to 0.49 x the rate (x = 1.54) is as accurate as one in the middle of the band (the Pade form alone stops at x = 1.26, 0.4 x the rate). */
+static inline float sc_pfx_tan_pade(float x)
+{
+    float x2 = x * x;
+    float x4 = x2 * x2;
+    return x * (945.0f - 105.0f * x2 + x4) / (945.0f - 420.0f * x2 + 15.0f * x4);
+}
+static inline float sc_pfx_tan_wide(float x)
+{
+    if (x < 1.0e-5f) x = 1.0e-5f;
+    if (x <= 0.7853982f) return sc_pfx_tan_pade(x);
+    float y = 1.5707963f - x;
+    if (y < 1.0e-4f) y = 1.0e-4f;
+    return 1.0f / sc_pfx_tan_pade(y);
 }
 
 /* ---- Filter law (all frequencies in Hz) ----
  * The knob's distance from centre, with a 0.5 % neutral dead band each side, is amt 0..1. Low-pass (left) sweeps from
- * fully open at 20 kHz down to 45 Hz, high-pass (right) from fully open at 20 Hz up to 9 kHz, exponential in amt, so the
- * first millimetre of travel moves the cutoff a little and there is no dry/filtered crossfade to phase. */
+ * fully open down to 45 Hz, high-pass (right) from fully open up to 9 kHz, exponential in amt, so the first millimetre
+ * of travel moves the cutoff a little and there is no dry/filtered crossfade to phase.
+ * "Fully open" is not a corner inside the band: a 24 dB/oct filter with its corner at 20 kHz is already 4 dB down at
+ * 18 kHz. The low-pass opens to 0.49 x the render rate (the bilinear warp puts the whole audible band far below it) and
+ * the high-pass to 1.25 Hz, and each joins the Hz law over the first SC_PFX_FLT_BLEND of the travel (the law's own 20 kHz /
+ * 20 Hz at the end of it), so at 18 kHz or 40 Hz the filter just outside the dead band is flat within 0.1 dB and the
+ * cutoff at a given travel is the same Hz at every rate from then on. */
 #define SC_PFX_FLT_DEAD 0.005f
-#define SC_PFX_FLT_LP_TOP 20000.0f
 #define SC_PFX_FLT_LP_OCT 8.7959f /* log2(20000 / 45) */
 #define SC_PFX_FLT_HP_BOTTOM 20.0f
 #define SC_PFX_FLT_HP_OCT 8.8138f /* log2(9000 / 20) */
+#define SC_PFX_FLT_HP_OPEN_OCT 4.0f /* the high-pass opens 4 octaves below 20 Hz */
+#define SC_PFX_FLT_BLEND 0.10f
 #define SC_PFX_FLT_Q_MAX 4.0f
+#define SC_PFX_FLT_Q_RISE 0.15f /* the resonance reaches its end value over this much of the travel */
+#define SC_PFX_BUTTERWORTH_Q 0.7071068f
 static inline float sc_pfx_filter_amt(float time)
 {
     float a = time < 0.5f ? 0.5f - time : time - 0.5f;
@@ -311,37 +419,94 @@ static inline float sc_pfx_filter_amt(float time)
     a = (a - SC_PFX_FLT_DEAD) * (1.0f / (0.5f - SC_PFX_FLT_DEAD));
     return a > 1.0f ? 1.0f : a;
 }
-/* Cutoff in Hz for the render rate (never above 0.4 x rate: the tan approximation stops there). */
-static inline float sc_pfx_filter_fc(int hp, float amt, unsigned rate)
+/* Cutoff in Hz for the render rate. ob_lp is log2(0.49 x rate / 20000), kept per bank (sc_pfx_rate_sync). */
+static inline float sc_pfx_filter_fc(int hp, float amt, unsigned rate, float ob_lp)
 {
-    float fc = hp ? SC_PFX_FLT_HP_BOTTOM * sc_pfx_exp2(SC_PFX_FLT_HP_OCT * amt)
-                  : SC_PFX_FLT_LP_TOP / sc_pfx_exp2(SC_PFX_FLT_LP_OCT * amt);
-    float top = 0.4f * (float)(rate ? rate : 48000u);
+    float s = amt * (1.0f / SC_PFX_FLT_BLEND);
+    float b = s < 1.0f ? (1.0f - s) * (1.0f - s) : 0.0f; /* 1 at the centre, 0 at the end of the blend */
+    float fc;
+    if (hp) {
+        fc = SC_PFX_FLT_HP_BOTTOM * sc_pfx_exp2(SC_PFX_FLT_HP_OCT * amt);
+        if (b > 0.0f) fc /= sc_pfx_exp2(SC_PFX_FLT_HP_OPEN_OCT * b);
+        return fc;
+    }
+    fc = SC_PFX_FLT_LP_TOP / sc_pfx_exp2(SC_PFX_FLT_LP_OCT * amt);
+    if (b > 0.0f && ob_lp > 0.0f) fc *= sc_pfx_exp2(ob_lp * b);
+    float top = SC_PFX_FLT_OPEN * (float)(rate ? rate : 48000u);
     return fc > top ? top : fc;
 }
-/* Resonance of the second stage: Butterworth at centre, rising with the square of the travel toward the extremes, as on a
- * DJ mixer. Parameter 0.5 (what the hook sends) reaches Q 2.8 at the ends; the cap keeps the peak under +12 dB. */
+/* Resonance of the second stage, "fast plateau": Butterworth at centre, rising to its end value over the first 15 % of
+ * the travel (smoothstep) and holding it to the end, as on a DJ mixer, so a quarter turn already has the character. The
+ * end value is 0.707 + 0.6 + 3 x Parameter: Q 2.8 at Parameter 0.5 (what the hook sends), a +9.3 dB peak at Parameter 1,
+ * capped at Q 4. The smoothstep keeps the sub-bass bump on the high-pass side near zero for the first few percent. */
 static inline float sc_pfx_filter_q(float amt, float param)
 {
-    float q = 0.7071068f + amt * amt * (0.60f + 3.00f * param);
-    return q > SC_PFX_FLT_Q_MAX ? SC_PFX_FLT_Q_MAX : q;
+    float q_end = SC_PFX_BUTTERWORTH_Q + 0.60f + 3.00f * param;
+    if (q_end > SC_PFX_FLT_Q_MAX) q_end = SC_PFX_FLT_Q_MAX;
+    float u = amt * (1.0f / SC_PFX_FLT_Q_RISE);
+    if (u > 1.0f) u = 1.0f;
+    return SC_PFX_BUTTERWORTH_Q + (q_end - SC_PFX_BUTTERWORTH_Q) * (u * u * (3.0f - 2.0f * u));
 }
+static inline void sc_pfx_filter_side(struct sc_pioneer_fx *s, int side, float fc, float k2)
+{
+    unsigned rate = s->rate ? s->rate : 48000u;
+    float g = sc_pfx_tan_wide(3.14159265f * fc / (float)rate);
+    float k1 = 1.4142136f;
+    float *a1 = SC_PFX_FLT_A1(s->tgt) + side * 2, *a2 = SC_PFX_FLT_A2(s->tgt) + side * 2, *a3 = SC_PFX_FLT_A3(s->tgt) + side * 2;
+    SC_PFX_FLT_K2(s->tgt)[side] = k2;
+    a1[0] = 1.0f / (1.0f + g * (g + k1));
+    a2[0] = g * a1[0];
+    a3[0] = g * a2[0];
+    a1[1] = 1.0f / (1.0f + g * (g + k2));
+    a2[1] = g * a1[1];
+    a3[1] = g * a2[1];
+}
+/* The law's coefficients for the knob position, into the target set. */
 static inline void sc_pfx_filter_coefs(struct sc_pioneer_fx *s, float time, float param)
 {
     float amt = sc_pfx_filter_amt(time);
     int hp = time > 0.5f;
     unsigned rate = s->rate ? s->rate : 48000u;
-    float fc = sc_pfx_filter_fc(hp, amt, rate);
-    float g = sc_pfx_tan(3.14159265f * fc / (float)rate);
-    float k1 = 1.4142136f, k2 = 1.0f / sc_pfx_filter_q(amt, param);
-    s->flt_hp = hp;
-    s->flt_k2 = k2;
-    s->flt_a1[0] = 1.0f / (1.0f + g * (g + k1));
-    s->flt_a2[0] = g * s->flt_a1[0];
-    s->flt_a3[0] = g * s->flt_a2[0];
-    s->flt_a1[1] = 1.0f / (1.0f + g * (g + k2));
-    s->flt_a2[1] = g * s->flt_a1[1];
-    s->flt_a3[1] = g * s->flt_a2[1];
+    /* The side the knob is on follows the law; the other stays at its open corner and keeps following the input. */
+    sc_pfx_filter_side(s, hp, sc_pfx_filter_fc(hp, amt, rate, s->flt_ob_lp), 1.0f / sc_pfx_filter_q(amt, param));
+    sc_pfx_filter_side(s, !hp, sc_pfx_filter_fc(!hp, 0.0f, rate, s->flt_ob_lp), 1.0f / SC_PFX_BUTTERWORTH_Q);
+    /* Across the dead band both sides are open and in phase, so the hand-over is a blend of two transparent signals. */
+    float w = (time - (0.5f - SC_PFX_FLT_DEAD)) * (1.0f / (2.0f * SC_PFX_FLT_DEAD));
+    SC_PFX_FLT_W(s->tgt) = w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
+}
+/* A block boundary: the running set lands exactly on the target the last boundary asked for (no drift from the per-sample
+ * adds), the law is evaluated for the knob one block ahead, and the step to it is spread over the next SC_PFX_COEF_BLOCK
+ * samples. Without flt_live (the first block, a reset, a new rate) there is no earlier target: the running set is the law
+ * at the knob as it is now, and it moves toward the one a block ahead all the same. */
+static inline void sc_pfx_filter_block(struct sc_pioneer_fx *s, float time, float param, float time_ahead, float param_ahead)
+{
+    if (!s->flt_live) {
+        sc_pfx_filter_coefs(s, time, param);
+        s->flt_live = 1;
+    }
+    s->cur = s->tgt;
+    sc_pfx_filter_coefs(s, time_ahead, param_ahead);
+    for (int k = 0; k < SC_PFX_FLT_N; ++k)
+        s->step.v[k] = (s->tgt.v[k] - s->cur.v[k]) * (1.0f / (float)SC_PFX_COEF_BLOCK);
+}
+/* One side's two stages for one channel: Butterworth stage 1 -> soft clip -> resonant stage 2. Returns the stage-2
+ * output before the final soft clip, so the sides can be blended first. */
+static inline float sc_pfx_filter_chain(float x, float *ic1, float *ic2, const float *a1, const float *a2, const float *a3,
+                                        float k2, int hp)
+{
+    const float k1 = 1.4142136f;
+    float v3 = x - ic2[0];
+    float v1 = a1[0] * ic1[0] + a2[0] * v3;
+    float v2 = ic2[0] + a2[0] * ic1[0] + a3[0] * v3;
+    ic1[0] = sc_pfx_state(2.0f * v1 - ic1[0]);
+    ic2[0] = sc_pfx_state(2.0f * v2 - ic2[0]);
+    float s1 = sc_pfx_soft_clip(hp ? (x - k1 * v1 - v2) : v2);
+    v3 = s1 - ic2[1];
+    v1 = a1[1] * ic1[1] + a2[1] * v3;
+    v2 = ic2[1] + a2[1] * ic1[1] + a3[1] * v3;
+    ic1[1] = sc_pfx_state(2.0f * v1 - ic1[1]);
+    ic2[1] = sc_pfx_state(2.0f * v2 - ic2[1]);
+    return hp ? (s1 - k2 * v1 - v2) : v2;
 }
 
 static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float *r, unsigned frames, int mode)
@@ -356,6 +521,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         return;
     }
 
+    sc_pfx_rate_sync(s);
     if (mode != s->active_mode) {
         s->active_mode = mode;
         s->spiral_head_a = 0.0f;
@@ -370,16 +536,18 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         s->dub_fade = 0;
         s->space_lp_l = s->space_lp_r = 0.0f;
         s->fl_phase = s->fl_lp_l = s->fl_lp_r = 0.0f;
-        s->flt_ic1_l[0] = s->flt_ic1_l[1] = s->flt_ic2_l[0] = s->flt_ic2_l[1] = 0.0f;
-        s->flt_ic1_r[0] = s->flt_ic1_r[1] = s->flt_ic2_r[0] = s->flt_ic2_r[1] = 0.0f;
+        for (int k = 0; k < 4; ++k)
+            s->flt_ic1_l[k] = s->flt_ic2_l[k] = s->flt_ic1_r[k] = s->flt_ic2_r[k] = 0.0f;
         s->coef_cnt = 0;
+        s->flt_live = 0;
         s->ap1_pos_l = s->ap1_pos_r = 0;
         s->ap2_pos_l = s->ap2_pos_r = 0;
         s->ap3_pos_l = s->ap3_pos_r = 0;
-        memset(s->buf_l, 0, sizeof(s->buf_l));
-        memset(s->buf_r, 0, sizeof(s->buf_r));
-        memset(s->roll_buf_l, 0, sizeof(s->roll_buf_l));
-        memset(s->roll_buf_r, 0, sizeof(s->roll_buf_r));
+        memset(s->buf_l, 0, s->ring_len * sizeof(float));
+        memset(s->buf_r, 0, s->ring_len * sizeof(float));
+        /* The slice is captured whole before it plays, so only the 48 kHz length is cleared (as before) */
+        memset(s->roll_buf_l, 0, SC_PFX_ROLL_FRAMES * sizeof(float));
+        memset(s->roll_buf_r, 0, SC_PFX_ROLL_FRAMES * sizeof(float));
         memset(s->ap1_l, 0, sizeof(s->ap1_l));
         memset(s->ap1_r, 0, sizeof(s->ap1_r));
         memset(s->ap2_l, 0, sizeof(s->ap2_l));
@@ -388,19 +556,25 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         memset(s->ap3_r, 0, sizeof(s->ap3_r));
     }
 
-    sc_pfx_rate_sync(s);
     const float rsc = s->rate_sc, risc = s->rate_isc;
+    const uint32_t rlen = s->ring_len;
     const float time = s->controlled ? s->time : 0.5f;
     const float param = s->controlled ? s->parameter : 0.5f;
-    const float delay = s->controlled ? 4800.0f + time * 38400.0f : 24000.0f;
+    const float time_ahead = s->controlled ? s->time_ahead : 0.5f;
+    const float param_ahead = s->controlled ? s->param_ahead : 0.5f;
+    /* Times tuned at 48 kHz, in samples there: scaled by the render rate (exactly 1.0 at rate 0 and 48 kHz) */
+    const float delay = (s->controlled ? 4800.0f + time * 38400.0f : 24000.0f) * rsc;
     const float feedback = s->controlled ? 0.15f + param * 0.70f : 0.68f;
-    const uint32_t roll_frames = s->controlled ? 512u + (uint32_t)(time * (SC_PFX_ROLL_FRAMES - 512u)) : SC_PFX_ROLL_FRAMES;
+    const uint32_t roll_base = s->controlled ? 512u + (uint32_t)(time * (SC_PFX_ROLL_FRAMES - 512u)) : SC_PFX_ROLL_FRAMES;
+    const uint32_t roll_frames = rsc == 1.0f ? roll_base : (uint32_t)((float)roll_base * rsc + 0.5f);
+    const uint32_t roll_xfade = rsc == 1.0f ? SC_PFX_ROLL_XFADE : (uint32_t)((float)SC_PFX_ROLL_XFADE * rsc + 0.5f);
     uint32_t wpos = s->write_pos;
 
     for (unsigned i = 0; i < frames; i++) {
         float in_l = sc_pfx_sanitize(l[i]);
         float in_r = r ? sc_pfx_sanitize(r[i]) : 0.0f;
         float out_l = in_l, out_r = in_r;
+        const float feed = 1.0f - s->duck;
         /* Rate 0 is the legacy path (Beat FX routes, and Color FX until the render rate is measured): Dub Echo and Space
          * keep their per-sample coefficients bit for bit (test_px_off_golden.c). The Filter always works per block. */
         const int refresh = s->coef_cnt == 0 || (!s->rate && mode != SC_PFX_FILTER);
@@ -410,7 +584,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         case SC_PFX_SPIRAL: {
             /* Spiral: variable fractional delay pitch-shifting recirculation delay */
             const float D = delay;
-            const float W = 4096.0f;
+            const float W = 4096.0f * rsc;
             const float speed = s->controlled ? 0.005f + param * 0.15f : 0.05f; /* pitch upward shift increment per sample */
 
             float pA = s->spiral_head_a / W;
@@ -423,23 +597,25 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             float posA = (float)wpos - D + pA * W;
             float posB = (float)wpos - D + pB * W;
 
-            float dlA = sc_pfx_read_ring(s->buf_l, posA);
-            float dlB = sc_pfx_read_ring(s->buf_l, posB);
+            float dlA = sc_pfx_read_ring(s->buf_l, rlen, posA);
+            float dlB = sc_pfx_read_ring(s->buf_l, rlen, posB);
             float dl = wA * dlA + wB * dlB;
 
-            float drA = sc_pfx_read_ring(s->buf_r, posA);
-            float drB = sc_pfx_read_ring(s->buf_r, posB);
+            float drA = sc_pfx_read_ring(s->buf_r, rlen, posA);
+            float drB = sc_pfx_read_ring(s->buf_r, rlen, posB);
             float dr = wA * drA + wB * drB;
 
             s->spiral_head_a += speed;
             if (s->spiral_head_a >= W)
                 s->spiral_head_a -= W;
+            if (s->spiral_head_a >= W)
+                s->spiral_head_a = 0.0f;
 
             float fb_l = s->controlled ? sc_pfx_soft_clip(dl * feedback) : sc_pfx_soft_sat(dl * feedback);
             float fb_r = s->controlled ? sc_pfx_soft_clip(dr * feedback) : sc_pfx_soft_sat(dr * feedback);
 
-            s->buf_l[wpos] = sc_pfx_state(in_l + fb_l);
-            s->buf_r[wpos] = sc_pfx_state(in_r + fb_r);
+            s->buf_l[wpos] = sc_pfx_state(in_l * feed + fb_l);
+            s->buf_r[wpos] = sc_pfx_state(in_r * feed + fb_r);
 
             out_l = in_l + (s->controlled ? sc_pfx_soft_clip(dl) : dl * 0.70f);
             out_r = in_r + (s->controlled ? sc_pfx_soft_clip(dr) : dr * 0.70f);
@@ -449,8 +625,8 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         case SC_PFX_PITCH_ECHO: {
             /* Pitch Echo: dual harmonic octave/fifth pitch-shifted delay with 1st-order low-pass */
             const float D = delay;
-            const float W1 = 3072.0f; /* Fifth window */
-            const float W2 = 2048.0f; /* Octave window */
+            const float W1 = 3072.0f * rsc; /* Fifth window */
+            const float W2 = 2048.0f * rsc; /* Octave window */
 
             /* Tap 1: Fifth (pitch ratio 1.5) */
             float p1A = s->pe_head_fifth / W1;
@@ -460,12 +636,14 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             float w1B = 1.0f - w1A;
             float pos1A = (float)wpos - D + p1A * W1;
             float pos1B = (float)wpos - D + p1B * W1;
-            float t1_l = w1A * sc_pfx_read_ring(s->buf_l, pos1A) + w1B * sc_pfx_read_ring(s->buf_l, pos1B);
-            float t1_r = w1A * sc_pfx_read_ring(s->buf_r, pos1A) + w1B * sc_pfx_read_ring(s->buf_r, pos1B);
+            float t1_l = w1A * sc_pfx_read_ring(s->buf_l, rlen, pos1A) + w1B * sc_pfx_read_ring(s->buf_l, rlen, pos1B);
+            float t1_r = w1A * sc_pfx_read_ring(s->buf_r, rlen, pos1A) + w1B * sc_pfx_read_ring(s->buf_r, rlen, pos1B);
 
             s->pe_head_fifth += 0.5f;
             if (s->pe_head_fifth >= W1)
                 s->pe_head_fifth -= W1;
+            if (s->pe_head_fifth >= W1)
+                s->pe_head_fifth = 0.0f;
 
             /* Tap 2: Octave (pitch ratio 2.0) */
             float p2A = s->pe_head_octave / W2;
@@ -475,24 +653,26 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             float w2B = 1.0f - w2A;
             float pos2A = (float)wpos - D + p2A * W2;
             float pos2B = (float)wpos - D + p2B * W2;
-            float t2_l = w2A * sc_pfx_read_ring(s->buf_l, pos2A) + w2B * sc_pfx_read_ring(s->buf_l, pos2B);
-            float t2_r = w2A * sc_pfx_read_ring(s->buf_r, pos2A) + w2B * sc_pfx_read_ring(s->buf_r, pos2B);
+            float t2_l = w2A * sc_pfx_read_ring(s->buf_l, rlen, pos2A) + w2B * sc_pfx_read_ring(s->buf_l, rlen, pos2B);
+            float t2_r = w2A * sc_pfx_read_ring(s->buf_r, rlen, pos2A) + w2B * sc_pfx_read_ring(s->buf_r, rlen, pos2B);
 
             s->pe_head_octave += 1.0f;
             if (s->pe_head_octave >= W2)
                 s->pe_head_octave -= W2;
+            if (s->pe_head_octave >= W2)
+                s->pe_head_octave = 0.0f;
 
             float mix_l = 0.5f * t1_l + 0.5f * t2_l;
             float mix_r = 0.5f * t1_r + 0.5f * t2_r;
 
-            s->pe_lp_l = sc_pfx_state(s->pe_lp_l + 0.40f * (mix_l - s->pe_lp_l));
-            s->pe_lp_r = sc_pfx_state(s->pe_lp_r + 0.40f * (mix_r - s->pe_lp_r));
+            s->pe_lp_l = sc_pfx_state(s->pe_lp_l + s->c_pe * (mix_l - s->pe_lp_l));
+            s->pe_lp_r = sc_pfx_state(s->pe_lp_r + s->c_pe * (mix_r - s->pe_lp_r));
 
             float fb_l = s->controlled ? sc_pfx_soft_clip(s->pe_lp_l * feedback) : sc_pfx_soft_sat(s->pe_lp_l * 0.65f);
             float fb_r = s->controlled ? sc_pfx_soft_clip(s->pe_lp_r * feedback) : sc_pfx_soft_sat(s->pe_lp_r * 0.65f);
 
-            s->buf_l[wpos] = sc_pfx_state(in_l + fb_l);
-            s->buf_r[wpos] = sc_pfx_state(in_r + fb_r);
+            s->buf_l[wpos] = sc_pfx_state(in_l * feed + fb_l);
+            s->buf_r[wpos] = sc_pfx_state(in_r * feed + fb_r);
 
             out_l = in_l + (s->controlled ? sc_pfx_soft_clip(s->pe_lp_l) : s->pe_lp_l * 0.65f);
             out_r = in_r + (s->controlled ? sc_pfx_soft_clip(s->pe_lp_r) : s->pe_lp_r * 0.65f);
@@ -503,7 +683,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             /* Slip Roll: 12000-frame slice repeater with 64-frame crossfade & background timeline */
             float mag = (in_l < 0.0f ? -in_l : in_l) + (in_r < 0.0f ? -in_r : in_r);
             if (s->controlled && s->roll_active) {
-                if (roll_frames > s->roll_captured + SC_PFX_ROLL_XFADE) {
+                if (roll_frames > s->roll_captured + roll_xfade) {
                     // A longer slice must capture live audio, rather than play
                     // the zero-filled, never-captured part of the buffer.
                     s->roll_active = 0; s->roll_captured = 0; s->roll_play_pos = 0;
@@ -527,19 +707,19 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
                 out_r = in_r;
             } else {
                 uint32_t p = s->roll_play_pos;
-                if (p >= roll_frames - SC_PFX_ROLL_XFADE) p = 0;
+                if (p >= roll_frames - roll_xfade) p = 0;
                 float rl = s->roll_buf_l[p];
                 float rr = s->roll_buf_r[p];
-                if (p < SC_PFX_ROLL_XFADE) {
-                    float fade_in = (float)p / (float)SC_PFX_ROLL_XFADE;
+                if (p < roll_xfade) {
+                    float fade_in = (float)p / (float)roll_xfade;
                     float fade_out = 1.0f - fade_in;
-                    uint32_t tail_idx = roll_frames - SC_PFX_ROLL_XFADE + p;
+                    uint32_t tail_idx = roll_frames - roll_xfade + p;
                     rl = fade_in * rl + fade_out * s->roll_buf_l[tail_idx];
                     rr = fade_in * rr + fade_out * s->roll_buf_r[tail_idx];
                 }
                 /* Wrap before the tail: its last XFADE frames are only blended into the start,
                  * so the loop stays continuous (wrapping at FRAMES jumped back XFADE-1 samples). */
-                if (++p >= roll_frames - SC_PFX_ROLL_XFADE)
+                if (++p >= roll_frames - roll_xfade)
                     p = 0;
                 s->roll_play_pos = p;
                 out_l = rl;
@@ -557,8 +737,8 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             float cw = time > 0.5f ? (time - 0.5f) * 2.0f : 0.0f;
             float amt = ccw + cw;
             float d_samp = ((ccw > 0.0f) ? (5726.0f + ccw * 768.0f) : 5726.0f) * rsc;
-            float dl = sc_pfx_read_ring(s->buf_l, (float)wpos - d_samp);
-            float dr = sc_pfx_read_ring(s->buf_r, (float)wpos - (d_samp + 24.0f * rsc));
+            float dl = sc_pfx_read_ring(s->buf_l, rlen, (float)wpos - d_samp);
+            float dr = sc_pfx_read_ring(s->buf_r, rlen, (float)wpos - (d_samp + 24.0f * rsc));
 
             /* Spectral tilt bandpass: warm CCW, bright/tight CW */
             if (refresh) {
@@ -603,10 +783,10 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             float tri = (s->fl_phase < 0.5f ? s->fl_phase * 2.0f : (1.0f - s->fl_phase) * 2.0f) - 0.5f;
 
             float ap_g = 0.68f + amt * 0.04f;
-            float dl = sc_pfx_allpass(s->ap1_l, &s->ap1_pos_l, (uint32_t)(149.0f * rsc + 0.5f), in_l, ap_g);
+            float dl = sc_pfx_allpass(s->ap1_l, &s->ap1_pos_l, (uint32_t)(149.0f * rsc + 0.5f), in_l * feed, ap_g);
             dl = sc_pfx_allpass(s->ap2_l, &s->ap2_pos_l, (uint32_t)(373.0f * rsc + 0.5f), dl, ap_g - 0.03f);
             dl = sc_pfx_allpass(s->ap3_l, &s->ap3_pos_l, (uint32_t)(541.0f * rsc + 0.5f), dl, ap_g - 0.06f);
-            float dr = sc_pfx_allpass(s->ap1_r, &s->ap1_pos_r, (uint32_t)(173.0f * rsc + 0.5f), in_r, ap_g);
+            float dr = sc_pfx_allpass(s->ap1_r, &s->ap1_pos_r, (uint32_t)(173.0f * rsc + 0.5f), in_r * feed, ap_g);
             dr = sc_pfx_allpass(s->ap2_r, &s->ap2_pos_r, (uint32_t)(409.0f * rsc + 0.5f), dr, ap_g - 0.03f);
             dr = sc_pfx_allpass(s->ap3_r, &s->ap3_pos_r, (uint32_t)(587.0f * rsc + 0.5f), dr, ap_g - 0.06f);
 
@@ -616,8 +796,8 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             for (int t = 0; t < 6; ++t) {
                 float mod = tri * (float)(8 + t * 4) * rsc;
                 float g = (t == 1 || t == 2) ? 0.25f : 0.17f;
-                sl += g * sc_pfx_read_ring(s->buf_l, (float)wpos - ((float)tap_l[t] * rsc + mod));
-                sr += g * sc_pfx_read_ring(s->buf_r, (float)wpos - ((float)tap_r[t] * rsc - mod));
+                sl += g * sc_pfx_read_ring(s->buf_l, rlen, (float)wpos - ((float)tap_l[t] * rsc + mod));
+                sr += g * sc_pfx_read_ring(s->buf_r, rlen, (float)wpos - ((float)tap_r[t] * rsc - mod));
             }
 
             /* Spectral tilt: warm low-mid tail CCW, airy/bright CW */
@@ -652,8 +832,8 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             const float g = sc_pfx_flanger_feedback(param);
             const float level = sc_pfx_flanger_level(g);
             const float at = (float)wpos - sc_pfx_flanger_delay(s->fl_phase);
-            float dl = sc_pfx_read_ring(s->buf_l, at);
-            float dr = sc_pfx_read_ring(s->buf_r, at);
+            float dl = sc_pfx_read_ring(s->buf_l, rlen, at);
+            float dr = sc_pfx_read_ring(s->buf_r, rlen, at);
             s->fl_phase += sc_pfx_flanger_step(time);
             if (s->fl_phase >= 1.0f) s->fl_phase -= 1.0f;
 
@@ -675,43 +855,24 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         case SC_PFX_FILTER: {
             /* Pioneer DJM Sound Color FX Filter: bipolar 24 dB/oct resonant LPF (CCW) / HPF (CW) built from two
              * cascaded TPT-SVF stages (stage 1 Butterworth, stage 2 resonant). The cutoff in Hz, the resonance and the
-             * rate come from sc_pfx_filter_*; the six coefficients are computed once per SC_PFX_COEF_BLOCK samples. */
+             * rate come from sc_pfx_filter_*; the coefficients are computed once per SC_PFX_COEF_BLOCK samples. Both
+             * sides (low-pass and high-pass chains) run on every sample: the idle one sits at its open corner, so it
+             * carries the signal and is warm when the knob crosses to it, instead of starting from the state of the
+             * other filter (a click on every crossing). Only across the 1 % dead band, where both are transparent and
+             * in phase, does the output hand over from one to the other. */
             if (refresh)
-                sc_pfx_filter_coefs(s, time, param);
-            const int is_hp = s->flt_hp;
-            const float k1 = 1.4142136f, k2 = s->flt_k2;
-            const float a1_1 = s->flt_a1[0], a2_1 = s->flt_a2[0], a3_1 = s->flt_a3[0];
-            const float a1_2 = s->flt_a1[1], a2_2 = s->flt_a2[1], a3_2 = s->flt_a3[1];
-
-            /* Left channel: Stage 1 (12 dB/oct) -> soft clip -> Stage 2 (resonant 12 dB/oct) */
-            float v3 = in_l - s->flt_ic2_l[0];
-            float v1 = a1_1 * s->flt_ic1_l[0] + a2_1 * v3;
-            float v2 = s->flt_ic2_l[0] + a2_1 * s->flt_ic1_l[0] + a3_1 * v3;
-            s->flt_ic1_l[0] = sc_pfx_state(2.0f * v1 - s->flt_ic1_l[0]);
-            s->flt_ic2_l[0] = sc_pfx_state(2.0f * v2 - s->flt_ic2_l[0]);
-            float s1_l = sc_pfx_soft_clip(is_hp ? (in_l - k1 * v1 - v2) : v2);
-
-            v3 = s1_l - s->flt_ic2_l[1];
-            v1 = a1_2 * s->flt_ic1_l[1] + a2_2 * v3;
-            v2 = s->flt_ic2_l[1] + a2_2 * s->flt_ic1_l[1] + a3_2 * v3;
-            s->flt_ic1_l[1] = sc_pfx_state(2.0f * v1 - s->flt_ic1_l[1]);
-            s->flt_ic2_l[1] = sc_pfx_state(2.0f * v2 - s->flt_ic2_l[1]);
-            out_l = sc_pfx_soft_clip(is_hp ? (s1_l - k2 * v1 - v2) : v2);
-
-            /* Right channel: Stage 1 (12 dB/oct) -> soft clip -> Stage 2 (resonant 12 dB/oct) */
-            v3 = in_r - s->flt_ic2_r[0];
-            v1 = a1_1 * s->flt_ic1_r[0] + a2_1 * v3;
-            v2 = s->flt_ic2_r[0] + a2_1 * s->flt_ic1_r[0] + a3_1 * v3;
-            s->flt_ic1_r[0] = sc_pfx_state(2.0f * v1 - s->flt_ic1_r[0]);
-            s->flt_ic2_r[0] = sc_pfx_state(2.0f * v2 - s->flt_ic2_r[0]);
-            float s1_r = sc_pfx_soft_clip(is_hp ? (in_r - k1 * v1 - v2) : v2);
-
-            v3 = s1_r - s->flt_ic2_r[1];
-            v1 = a1_2 * s->flt_ic1_r[1] + a2_2 * v3;
-            v2 = s->flt_ic2_r[1] + a2_2 * s->flt_ic1_r[1] + a3_2 * v3;
-            s->flt_ic1_r[1] = sc_pfx_state(2.0f * v1 - s->flt_ic1_r[1]);
-            s->flt_ic2_r[1] = sc_pfx_state(2.0f * v2 - s->flt_ic2_r[1]);
-            out_r = sc_pfx_soft_clip(is_hp ? (s1_r - k2 * v1 - v2) : v2);
+                sc_pfx_filter_block(s, time, param, time_ahead, param_ahead);
+            else
+                for (int k = 0; k < SC_PFX_FLT_N; ++k)
+                    s->cur.v[k] += s->step.v[k];
+            const float *a1 = SC_PFX_FLT_A1(s->cur), *a2 = SC_PFX_FLT_A2(s->cur), *a3 = SC_PFX_FLT_A3(s->cur), *k2 = SC_PFX_FLT_K2(s->cur);
+            const float w = SC_PFX_FLT_W(s->cur);
+            float lo_l = sc_pfx_filter_chain(in_l, &s->flt_ic1_l[0], &s->flt_ic2_l[0], &a1[0], &a2[0], &a3[0], k2[0], 0);
+            float hi_l = sc_pfx_filter_chain(in_l, &s->flt_ic1_l[2], &s->flt_ic2_l[2], &a1[2], &a2[2], &a3[2], k2[1], 1);
+            float lo_r = sc_pfx_filter_chain(in_r, &s->flt_ic1_r[0], &s->flt_ic2_r[0], &a1[0], &a2[0], &a3[0], k2[0], 0);
+            float hi_r = sc_pfx_filter_chain(in_r, &s->flt_ic1_r[2], &s->flt_ic2_r[2], &a1[2], &a2[2], &a3[2], k2[1], 1);
+            out_l = sc_pfx_soft_clip(w <= 0.0f ? lo_l : (w >= 1.0f ? hi_l : lo_l + w * (hi_l - lo_l)));
+            out_r = sc_pfx_soft_clip(w <= 0.0f ? lo_r : (w >= 1.0f ? hi_r : lo_r + w * (hi_r - lo_r)));
             break;
         }
 
@@ -719,7 +880,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
             break;
         }
 
-        if (++wpos == SC_PFX_RING_SIZE)
+        if (++wpos == rlen)
             wpos = 0;
 
         l[i] = sc_pfx_clamp_out(out_l);
@@ -743,7 +904,15 @@ struct sc_pfx_instance {
     float last_l, last_r, from_l, from_r;
     float wet, time, parameter;
     unsigned time_ms;
-    unsigned rate; /* render rate in Hz handed to the banks; 0 = 48000 (see struct sc_pioneer_fx) */
+    unsigned rate; /* render rate in Hz wanted for the banks; 0 = 48000 (see struct sc_pioneer_fx) */
+    /* The rate the banks run at. It follows `rate` only through a fade: the wet path is faded out over ~10 ms, the banks are
+     * given the new rate while it is silent (delay lengths, windows and corners change unheard), then it fades back in.
+     * 0 -> 48000 is no change at all. The smoothing and fade lengths below are times, in samples at rate_use. */
+    unsigned rate_use;
+    float duck, duck_step;  /* 0 = wet path as selected .. 1 = dry; duck_step is 1 / 10 ms */
+    float k_smooth;         /* per-sample smoothing of time / parameter / wet: 1/256 at 48 kHz, the same 5.3 ms at any rate */
+    float k_ahead;          /* how far the smoother gets in SC_PFX_COEF_BLOCK samples: 1 - (1 - k_smooth)^SC_PFX_COEF_BLOCK */
+    unsigned fade_n;        /* style-change crossfade length: 256 samples at 48 kHz, the same 5.3 ms at any rate; 0 = not set up */
     struct sc_pfx_ms ms;
 };
 
@@ -781,6 +950,24 @@ static inline int sc_pfx_replaces_dry(int mode) {
            mode == SC_PFX_FILTER;
 }
 
+/* Smoothing and fade lengths for the rate the banks run at (rate_use). */
+static inline void sc_pfx_inst_rate_cfg(struct sc_pfx_instance *s)
+{
+    unsigned r = s->rate_use ? s->rate_use : 48000u;
+    float sc = (float)r * (1.0f / SC_PFX_BASE_RATE);
+    if (sc < 0.5f) sc = 0.5f;
+    if (sc > 2.0f) sc = 2.0f;
+    s->k_smooth = sc_pfx_pole_rate(1.0f / 256.0f, 1.0f / sc);
+    {
+        float keep = 1.0f - s->k_smooth, left = 1.0f;
+        for (unsigned i = 0; i < SC_PFX_COEF_BLOCK; ++i)
+            left *= keep;
+        s->k_ahead = 1.0f - left;
+    }
+    s->fade_n = sc == 1.0f ? 256u : (unsigned)(256.0f * sc + 0.5f);
+    s->duck_step = 1.0f / (480.0f * sc); /* 10 ms */
+}
+
 /* Zero means no prepared bank: input is unchanged; override callers keep it dry. */
 static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
                                 unsigned frames, int mode, float time, float param, float wet) {
@@ -788,15 +975,17 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
     time = sc_pfx_unit(time); param = sc_pfx_unit(param); wet = sc_pfx_unit(wet);
     if (mode < SC_PFX_OFF || mode > SC_PFX_FILTER) mode = SC_PFX_OFF;
     if (mode == SC_PFX_OFF) wet = 0.0f;
+    if (!s->fade_n) { s->rate_use = s->rate; sc_pfx_inst_rate_cfg(s); }
     if ((mode != s->mode || !s->current) && !s->fade) {
         int fresh = !s->current;
+        if (fresh) { s->rate_use = s->rate; s->duck = 0.0f; sc_pfx_inst_rate_cfg(s); }
         for (unsigned i = 0; i < 2; ++i) {
             unsigned expected = SC_PFX_READY;
             if (!__atomic_compare_exchange_n(&s->bank_state[i], &expected, SC_PFX_LIVE,
                                              0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
             s->bank[i].active_mode = mode; /* all other state was cleared by worker */
             s->bank[i].controlled = 1;
-            s->current = (int)i + 1; s->mode = mode; s->fade = 256;
+            s->current = (int)i + 1; s->mode = mode; s->fade = s->fade_n;
             if (fresh) { s->time = time; s->parameter = param; }
             s->from_l = s->last_l; s->from_r = s->last_r;
             break;
@@ -807,12 +996,22 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
     mode = s->mode;
     for (unsigned i = 0; i < frames; ++i) {
         float dl = l[i], dr = r[i], nl = dl, nr = dr, ol = dl, or_ = dr;
-        s->time = sc_pfx_state(s->time + (time - s->time) * (1.0f / 256.0f));
-        s->parameter = sc_pfx_state(s->parameter + (param - s->parameter) * (1.0f / 256.0f));
-        s->wet = sc_pfx_state(s->wet + (wet - s->wet) * (1.0f / 256.0f));
+        /* A new render rate: fade the wet path to dry, hand the banks the new rate while it is silent, fade it back. */
+        if ((s->rate ? s->rate : 48000u) != (s->rate_use ? s->rate_use : 48000u)) {
+            s->duck += s->duck_step;
+            if (s->duck >= 1.0f) { s->duck = 1.0f; s->rate_use = s->rate; sc_pfx_inst_rate_cfg(s); }
+        } else if (s->duck > 0.0f) {
+            s->duck -= s->duck_step;
+            if (s->duck < 0.0f) s->duck = 0.0f;
+        }
+        s->time = sc_pfx_state(s->time + (time - s->time) * s->k_smooth);
+        s->parameter = sc_pfx_state(s->parameter + (param - s->parameter) * s->k_smooth);
+        s->wet = sc_pfx_state(s->wet + (wet - s->wet) * s->k_smooth);
         unsigned current = (unsigned)s->current - 1, previous = current ^ 1;
         struct sc_pioneer_fx *n = &s->bank[current], *o = &s->bank[previous];
-        n->time = s->time; n->parameter = s->parameter; n->rate = s->rate;
+        n->time = s->time; n->parameter = s->parameter; n->rate = s->rate_use; n->duck = s->duck;
+        n->time_ahead = s->time + (time - s->time) * s->k_ahead;
+        n->param_ahead = s->parameter + (param - s->parameter) * s->k_ahead;
         sc_pioneer_fx_planar(n, &nl, &nr, 1, mode);
         if (!sc_pfx_replaces_dry(mode)) { nl -= dl; nr -= dr; }
         if (!mode) nl = nr = 0.0f;
@@ -830,11 +1029,12 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         if (s->fade) {
             int old_mode = __atomic_load_n(&s->bank_state[previous], __ATOMIC_RELAXED) == SC_PFX_LIVE ? o->active_mode : 0;
             if (old_mode) {
-                o->rate = s->rate;
+                o->rate = s->rate_use; o->duck = s->duck;
                 sc_pioneer_fx_planar(o, &ol, &or_, 1, old_mode);
                 if (!sc_pfx_replaces_dry(old_mode)) { ol -= dl; or_ -= dr; }
             } else ol = or_ = 0.0f;
-            float a = (float)(256 - s->fade) / 256.0f;
+            float a = ((float)s->fade_n - (float)s->fade) / (float)s->fade_n;
+            if (a < 0.0f) a = 0.0f; /* the rate changed during the fade */
             float old_l = old_mode ? s->from_l + a * (ol - s->from_l) : dl;
             float old_r = old_mode ? s->from_r + a * (or_ - s->from_r) : dr;
             nl = old_l + a * (nl - old_l); nr = old_r + a * (nr - old_r);
@@ -843,8 +1043,9 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         }
         s->last_l = sc_pfx_clamp_out(nl); s->last_r = sc_pfx_clamp_out(nr);
         if (wet == 0.0f && s->wet < 1.0e-6f) { s->wet = 0.0f; continue; }
-        l[i] = sc_pfx_clamp_out(dl * (1.0f - s->wet) + s->last_l * s->wet);
-        r[i] = sc_pfx_clamp_out(dr * (1.0f - s->wet) + s->last_r * s->wet);
+        float wm = s->wet * (1.0f - s->duck);
+        l[i] = sc_pfx_clamp_out(dl * (1.0f - wm) + s->last_l * wm);
+        r[i] = sc_pfx_clamp_out(dr * (1.0f - wm) + s->last_r * wm);
     }
     return 1;
 }

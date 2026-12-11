@@ -1749,6 +1749,19 @@ static void hook_cfx_value(void *control, float v) {
     }
     ((cfx_value_fn)cfx_value_original)(control, v);
 }
+/* Audio thread: the channel's bank rings out over `l`/`r` (wet to 0, about 75 ms) and is handed back when it is silent. Used
+ * when the knob returns to centre or the style is switched off, and when the style moves to the other side of the fader. */
+static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames, int global) {
+    int rmode = c->dsp.mode ? c->dsp.mode : global;
+    float rtime = cfx_uses_knob_time(rmode) ? c->dsp_time : 0.5f;
+    c->dsp.rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+    (void)sc_pfx_process(&c->dsp, l, r, (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
+    if (c->dsp.wet == 0.0f && !c->dsp.fade) {
+        sc_pfx_instance_reset(&c->dsp);
+        c->dsp_post = 0;
+        c->dsp_time = 0.5f;
+    }
+}
 /* Audio thread. No lock, allocation or I/O; banks are cleared by the poll worker. */
 static void hook_cfx_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
     struct cfx_channel *c = NULL;
@@ -1786,21 +1799,23 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (stereo && owner && c->dsp.current) {
             if (!post_owner) c->dsp_post = 0;
             // Let the style ring down over stock's own output, then hand the bank back.
-            int rmode = c->dsp.mode ? c->dsp.mode : global;
-            float rtime = cfx_uses_knob_time(rmode) ? c->dsp_time : 0.5f;
-            c->dsp.rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
-            (void)sc_pfx_process(&c->dsp, out[0], out[1], (unsigned)frames, rmode, rtime, 0.5f, 0.0f);
-            if (c->dsp.wet == 0.0f && !c->dsp.fade) {
-                sc_pfx_instance_reset(&c->dsp);
-                c->dsp_post = 0;
-                c->dsp_time = 0.5f;
-            }
+            cfx_ring_down(c, out[0], out[1], frames, global);
         }
         return;
     }
     int want_post = cfx_is_post(style) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
     for (unsigned ch = 0; ch < 2; ++ch)
         if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+    /* The style moved to the other side of the fader (a pre-fader style to a post-fader one, or back) while a bank is still
+     * playing on the old side. That bank only has what its own side's audio gave it: it must not be crossfaded into the new
+     * side, where a closed fader (silent input) would carry its last samples and its recursion through. The old side's node
+     * fades it out, the new side stays dry, and the style starts on its own side from a clean bank once it is handed back. */
+    if (c->dsp.current && c->dsp_post != want_post) {
+        /* the same owner as the hand-back above: a post-fader bank whose node pointer is gone is rung out on the main node */
+        int post_owner = c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+        if (post_owner ? !main : main) cfx_ring_down(c, out[0], out[1], frames, global);
+        return;
+    }
     if (want_post ? main : !main) return;
     c->dsp_post = want_post;
     float time = cfx_uses_knob_time(style) ? sc_pfx_unit(v) : 0.5f;
@@ -3346,6 +3361,11 @@ static int bt_fade;                            // fade-in frames left
 static unsigned bt_encodes, bt_seen;           // sbc_encode calls (encoder thread); the count at the last callback
 static int bt_idle = BT_IDLE;                  // callbacks since the encoder last ran; BT_IDLE: nobody listens
 static unsigned bt_render, bt_cand;            // the callback's rate, measured on the wall clock (0: not yet), and the last window's
+static unsigned bt_cand_n;                     // how many windows in a row gave bt_cand
+static unsigned bt_stale_n;                    // windows in a row that did not agree with the published bt_render
+static unsigned bt_unknown;                    // 1: bt_render is no longer confirmed (Color FX is told 0); the Bluetooth path keeps using it
+static const void *bt_key;                     // the host whose callbacks are counted: a second host or device calling the same
+static unsigned bt_key_miss;                   // master callback is not another render period; calls since bt_key last called
 static unsigned long long bt_m_ns, bt_m_frames; // that window: its start, and the frames of the callbacks after the first
 static unsigned stream_rate;                   // SBC rate of the A2DP stream: 0 until the first encode, then 16, 32, 44.1 or 48 kHz
 
@@ -3541,27 +3561,85 @@ static unsigned long long bt_now(void) {
 
 // The rate the master callback runs at, from its frames over the wall clock: Engine renders at 48 kHz while ALSA is at
 // 96 kHz on a Gen-1 player (225 frames, 213 times a second), so the device says nothing about it. A half-second window is
-// snapped to the rates Engine uses, and a new value has to come twice in a row, so a callback that stalled once changes
-// nothing. It runs whether or not a speaker listens, so the first one is heard from its first block; 0 until the first answer.
-static unsigned bt_measure(int frames) {
+// snapped to the rates Engine uses. The first answer needs the same value twice in a row; once one is published, a change
+// needs three windows in a row, so a stall that lands in two windows (35 to 58 ms of a callback that did not run reads as
+// 44.1 kHz) changes nothing, and a real 48 -> 96 kHz change still comes within two seconds. Only the host that called
+// first is counted: a callback that runs more than once per render period, for a second output host, would read twice the
+// rate. A host that stops calling (64 calls of another in between) hands the count over.
+// A published value is a measurement and goes stale: four windows in a row (two seconds) that do not agree with it (a
+// cadence that matches no rate, or rates that do not hold) make the rate unknown again, and so does a window that took
+// over 1.5 s to close, which is a render path that stopped and restarted. Unknown (bt_unknown) is what Color FX is told as 0:
+// nothing is claimed about the rate, and Color FX keeps its 48 kHz tuning until two windows in a row answer again. The
+// return value, and so the Bluetooth capture, keeps the last confirmed rate: a speaker is not cut off for a stalled
+// window, and the same rate coming back is not a rate change there. A single stalled window changes nothing.
+// It runs whether or not a speaker listens, so the first one is heard from its first block; 0 until the first answer.
+#define BT_WINDOW_NS 500000000ull
+#define BT_RESTART_NS 1500000000ull
+#define BT_STALE_WINDOWS 4u
+static unsigned bt_measure(const void *host, int frames) {
     if (frames <= 0) return bt_render;
     static const unsigned rates[] = {44100, 48000, 88200, 96000};
+    if (!bt_key || host == bt_key) {
+        bt_key = host;
+        bt_key_miss = 0;
+    } else if (++bt_key_miss <= 64) {
+        return bt_render;
+    } else {
+        bt_key = host;
+        bt_key_miss = 0;
+        bt_m_ns = 0;
+    }
     unsigned long long now = bt_now();
     if (!bt_m_ns) {
         bt_m_ns = now;
         bt_m_frames = 0;
     } else {
         bt_m_frames += (unsigned long long)frames;
-        if (now - bt_m_ns >= 500000000ull) {
+        if (now - bt_m_ns >= BT_WINDOW_NS) {
+            if (now - bt_m_ns > BT_RESTART_NS) {
+                // The callback did not run for over a second: what it measured before says nothing about what comes now.
+                bt_cand = 0;
+                bt_cand_n = bt_stale_n = 0;
+                bt_unknown = 1;
+                bt_m_ns = now;
+                bt_m_frames = 0;
+                return bt_render;
+            }
             unsigned long long hz = bt_m_frames * 1000000000ull / (now - bt_m_ns), snapped = 0;
             for (unsigned i = 0; i < sizeof rates / sizeof *rates; i++)
                 if (hz * 100 > (unsigned long long)rates[i] * 98 && hz * 100 < (unsigned long long)rates[i] * 102) snapped = rates[i];
-            if (snapped && snapped == bt_cand) bt_render = (unsigned)snapped;
+            if (snapped && snapped == bt_cand) {
+                if (bt_cand_n < 3) bt_cand_n++;
+            } else {
+                bt_cand_n = snapped ? 1 : 0;
+            }
             bt_cand = (unsigned)snapped;
+            if (snapped && bt_cand_n >= (bt_render && !bt_unknown ? 3u : 2u)) {
+                bt_render = (unsigned)snapped;
+                bt_unknown = 0;
+            }
+            if (bt_render && !bt_unknown && snapped != bt_render) {
+                if (++bt_stale_n >= BT_STALE_WINDOWS) {
+                    bt_unknown = 1;
+                    bt_stale_n = 0;
+                }
+            } else {
+                bt_stale_n = 0;
+            }
             bt_m_ns = 0;
         }
     }
     return bt_render;
+}
+
+// The master callback's render rate, handed to Color FX (ChannelSweepFx runs at it). Called once per master block. Zero is
+// published too: a rate that went unknown must not stay in cfx_render_rate as if it were fresh. Returns the last confirmed
+// rate (0 until the first answer) for the Bluetooth capture, which is not told about "unknown".
+static unsigned cfx_publish_rate(const void *host, int frames) {
+    unsigned render = bt_measure(host, frames);
+    unsigned known = bt_unknown ? 0 : render;
+    if (__atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED) != known) __atomic_store_n(&cfx_render_rate, known, __ATOMIC_RELAXED);
+    return render;
 }
 
 // After the master callback: the pair bt_out= picks, brought to the stream rate and appended to bt_buf.
@@ -3650,8 +3728,7 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     // Calls without outputs (a player also makes those) add nothing and take nothing away.
     unsigned render = 0;
     if (out && out_channels > 0) {
-        render = bt_measure(frames); // one clock read per master block, also for Color FX (cfx_render_rate)
-        if (render) __atomic_store_n(&cfx_render_rate, render, __ATOMIC_RELAXED);
+        render = cfx_publish_rate(host, frames); // one clock read per master block, also for Color FX (cfx_render_rate)
     }
     if (out && out_channels > 0 && bt_send_orig) {
         if (render && bt_idle < BT_IDLE) {
