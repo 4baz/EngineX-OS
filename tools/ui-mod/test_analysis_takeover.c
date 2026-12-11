@@ -467,6 +467,37 @@ int main(void) {
         assert(oa_settle(runner, (const char *)short_track, 16));
         assert(oa_bgx_now_ms() - t >= OA_LOADER_MS - 2);
     }
+    // A damaged trackData header (an infinite or NaN length, a sample count beyond any file) must neither
+    // overflow nor wrap the loader wait: it is clamped as a double before it becomes an integer, then capped at 90 s.
+    {
+        struct { double rate; uint64_t samples; long long want; const char *what; } cases[] = {
+            {44100.0, 44100ull * 40, OA_LOADER_MS + 1000, "40 s"},
+            {44100.0, 0, OA_LOADER_MS, "no samples"},
+            {44100.0, 44100ull * 14400, 90000, "four hours: the 90 s cap"},
+            {44100.0, 44100ull * 100000000, 90000, "beyond 32 bits of milliseconds (wrapped negative on armhf)"},
+            {1.0, UINT64_MAX, 90000, "every bit set"},
+            {5e-324, 1, 90000, "a rate so small the length is infinite"},
+            {0.0, 44100ull * 40, OA_LOADER_MS, "rate zero"},
+            {-44100.0, 44100ull * 40, OA_LOADER_MS, "negative rate"},
+            {NAN, 44100ull * 40, OA_LOADER_MS, "NaN rate"},
+            {INFINITY, 44100ull * 40, OA_LOADER_MS, "infinite rate"},
+        };
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            uchar head[16];
+            uint64_t bits;
+            memcpy(&bits, &cases[i].rate, 8);
+            for (int k = 0; k < 8; k++) {
+                head[k] = (uchar)(bits >> (56 - 8 * k));
+                head[8 + k] = (uchar)(cases[i].samples >> (56 - 8 * k));
+            }
+            long long got = oa_settle_deadline((const char *)head, 16, 1000) - 1000;
+            if (got != cases[i].want) {
+                fprintf(stderr, "settle wait for %s: %lld ms, want %lld\n", cases[i].what, got, cases[i].want);
+                assert(0);
+            }
+        }
+        assert(oa_settle_deadline("", 0, 1000) == 1000 + OA_LOADER_MS); // no header at all
+    }
     puts("analysis takeover contract: PASS");
     return 0;
 }

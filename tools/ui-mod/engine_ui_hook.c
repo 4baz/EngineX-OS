@@ -6957,7 +6957,12 @@ static long long oa_settle_deadline(const char *track, uint32_t len, long long s
         for (int i = 8; i < 16; i++) samples = samples << 8 | (uchar)track[i];
         if (rate > 0) seconds = (double)samples / rate;
     }
-    long wait = OA_LOADER_MS + (long)(seconds * 1000 / 40);
+    // A damaged header can make this infinite or NaN, and converting a double outside the integer's range is
+    // undefined (it wrapped negative on armhf, where long is 32 bits). Clamp it as a double first.
+    double ms = seconds * 1000 / 40;
+    if (!(ms >= 0)) ms = 0;
+    if (ms > 90000) ms = 90000;
+    long long wait = OA_LOADER_MS + (long long)ms;
     if (wait > 90000) wait = 90000;
     return started_ms + wait;
 }
