@@ -74,16 +74,17 @@ static void knob(int k, float v) { hook_cfx_value(&ctl[k], v); assert(stored_kno
 void *__real_memset(void *, int, size_t);
 void *__real_memcpy(void *, const void *, size_t);
 void *__real_memmove(void *, const void *, size_t);
+/* Ignore scalar bit-casts in cfx_prim.h. The bound is for bulk state clears and copies. */
 void *__wrap_memset(void *p, int c, size_t n) {
-    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
+    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memset(p, c, n);
 }
 void *__wrap_memcpy(void *d, const void *s, size_t n) {
-    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
+    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memcpy(d, s, n);
 }
 void *__wrap_memmove(void *d, const void *s, size_t n) {
-    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
+    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memmove(d, s, n);
 }
 

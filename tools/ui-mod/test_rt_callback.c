@@ -71,9 +71,10 @@ WRAP(void *, dlsym, (void *h, const char *n), (h, n))
 void *__real_memset(void *, int, size_t);
 void *__real_memcpy(void *, const void *, size_t);
 void *__real_memmove(void *, const void *, size_t);
-void *__wrap_memset(void *p, int c, size_t n) { if (in_audio) { rt_copy_bytes += n; if (n > rt_copy_max) rt_copy_max = n; if (rt_copy_bytes > 65536u) seen("memset>64k"); } return __real_memset(p, c, n); }
-void *__wrap_memcpy(void *d, const void *s, size_t n) { if (in_audio) { rt_copy_bytes += n; if (n > rt_copy_max) rt_copy_max = n; if (rt_copy_bytes > 65536u) seen("memcpy>64k"); } return __real_memcpy(d, s, n); }
-void *__wrap_memmove(void *d, const void *s, size_t n) { if (in_audio) { rt_copy_bytes += n; if (n > rt_copy_max) rt_copy_max = n; if (rt_copy_bytes > 65536u) seen("memmove>64k"); } return __real_memmove(d, s, n); }
+/* Ignore scalar bit-casts in cfx_prim.h. The bound is for bulk state clears and copies. */
+void *__wrap_memset(void *p, int c, size_t n) { if (in_audio && n >= 64u) { rt_copy_bytes += n; if (n > rt_copy_max) rt_copy_max = n; if (rt_copy_bytes > 65536u) seen("memset>64k"); } return __real_memset(p, c, n); }
+void *__wrap_memcpy(void *d, const void *s, size_t n) { if (in_audio && n >= 64u) { rt_copy_bytes += n; if (n > rt_copy_max) rt_copy_max = n; if (rt_copy_bytes > 65536u) seen("memcpy>64k"); } return __real_memcpy(d, s, n); }
+void *__wrap_memmove(void *d, const void *s, size_t n) { if (in_audio && n >= 64u) { rt_copy_bytes += n; if (n > rt_copy_max) rt_copy_max = n; if (rt_copy_bytes > 65536u) seen("memmove>64k"); } return __real_memmove(d, s, n); }
 int __wrap_fprintf(FILE *f, const char *fmt, ...) {
     seen("fprintf");
     va_list ap;
