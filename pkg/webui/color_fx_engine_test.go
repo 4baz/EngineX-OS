@@ -129,7 +129,10 @@ func TestColorFXEngineSettingsCopy(t *testing.T) {
 			t.Fatalf("accepted %s", bad)
 		}
 	}
-	old := copyUIExport(uiSettings{PioneerFx: "space", ColorFxSlot: "all"})
+	oldValue := s.loadUI()
+	oldValue.PioneerFx = "space"
+	oldValue.ColorFxSlot = "all"
+	old := copyUIExport(oldValue)
 	if got, _, err := copyUIMerge(s.loadUI(), old, "SCLIVE4"); err != nil || got.ColorFxEngine != "classic" {
 		t.Fatalf("old export: %v %+v", err, got)
 	}
