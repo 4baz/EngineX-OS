@@ -432,6 +432,17 @@ static void test_every_style(void) {
                     }
                     fprintf(stderr, "  off %+d maxd %.6g\n", off, od);
                 }
+                float bestd = 1.0e30f; int bestoff = 0;
+                for (int off = -1200; off <= 1200; off += 10) {
+                    float od = 0.0f;
+                    for (int j = 0; j < N; ++j) {
+                        unsigned pos = (cfxn[0].hist_pos - N + (unsigned)j - lat + off) & (CFXN_HIST_LEN - 1u);
+                        float d = fabsf(cfxn[0].y[0][j] - cfxn[0].hist[0][pos]);
+                        if (d > od) od = d;
+                    }
+                    if (od < bestd) { bestd = od; bestoff = off; }
+                }
+                fprintf(stderr, "  broad best off %+d maxd %.6g\n", bestoff, bestd);
                 abort();
             }
             PR("  %-10s side %d: engage after %d blocks, hand-back %.2f s after the knob returned (%.5f steady step)\n", STY[i].name, side, took, back * N / 48000.0, steady.maxstep);
