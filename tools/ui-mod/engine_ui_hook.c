@@ -6861,7 +6861,7 @@ static int oa_bgx_feed_records(char *buf, size_t *used, size_t cap, struct oa_pe
 }
 
 struct oa_chunk_reader {
-    int state; // 0=size line, 1=data, 2=data CRLF, 3=trailers, 4=done
+    int state; // 0=size line, 1=data, 2=data CR, 5=data LF, 3=trailers, 4=done
     size_t left;
     char line[32];
     size_t line_len;
@@ -6905,9 +6905,15 @@ static int oa_bgx_chunk_feed(struct oa_chunk_reader *r, const char *src, size_t 
             if (!oa_bgx_feed_records(r->body, &r->body_len, r->body_cap, p, final_seen)) return 0;
             continue;
         }
+        // A chunk's closing CRLF can arrive in two reads: the stream is read as it comes, in whatever pieces the
+        // socket hands over, so the CR and the LF are separate states and neither needs the other in the same read.
         if (r->state == 2) {
             if (c != '\r') return 0;
-            if (++i >= len || src[i] != '\n') return 0;
+            r->state = 5;
+            continue;
+        }
+        if (r->state == 5) {
+            if (c != '\n') return 0;
             r->state = 0;
             continue;
         }
@@ -7031,6 +7037,10 @@ static int oa_bgx_request_stop(const uchar *stop, const char *path, struct oa_pe
     close(fd);
     free(raw);
     free(chunks.body);
+    // A stream that dies after its final record was accepted leaves that payload with the caller's result: nothing
+    // reads it any more once the request failed, and stock Engine analyses the track instead.
+    free(p->buf);
+    p->buf = NULL;
     return 0;
 }
 

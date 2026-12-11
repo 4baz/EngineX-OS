@@ -24,7 +24,55 @@ struct response_server {
     const char *headers;
     int drip;
     long long service_ms; // the service takes this long on the fake clock before it replies
+    int per_record; // a v1.1 body sent the way the service sends it: one HTTP chunk per record, flushed one by one
+    int split;      // with per_record: 0 = one write per chunk, 1 = the CR and the LF of every chunk's closing CRLF in
+                    // separate writes, 2 = byte by byte
+    int stop_after; // with per_record: the service dies after this many records (0 = it sends them all)
+    int no_terminator; // with per_record: the service dies after the last record, before the closing 0-chunk
 };
+
+// One write, then a pause long enough for the client to read it on its own, so a split lands where the test puts it.
+static void send_piece(int c, const char *data, size_t n, int pause_us) {
+    (void)send(c, data, n, MSG_NOSIGNAL); // a client that gave up is the caller's assertion, not the server's
+    if (pause_us) usleep((useconds_t)pause_us);
+}
+
+// A v1.1 body (length-prefixed records) as HTTP chunks: the service flushes after every record, and the client reads
+// them in whatever pieces the socket hands over.
+static void send_records_chunked(int c, const char *body, size_t len, int split, int stop_after, int no_terminator) {
+    int sent = 0;
+    for (size_t off = 0; off + 4 <= len;) {
+        if (stop_after && sent == stop_after) return; // the connection closes mid-stream
+        uint32_t rl;
+        memcpy(&rl, body + off, 4);
+        size_t total = 4 + (size_t)rl;
+        assert(off + total <= len);
+        char line[32];
+        int ln = snprintf(line, sizeof line, "%zx\r\n", total);
+        assert(ln > 0);
+        if (split == 0) { // the whole chunk in one write, as the service flushes it
+            static char whole[8192];
+            assert((size_t)ln + total + 2 <= sizeof whole);
+            memcpy(whole, line, (size_t)ln);
+            memcpy(whole + ln, body + off, total);
+            memcpy(whole + ln + total, "\r\n", 2);
+            send_piece(c, whole, (size_t)ln + total + 2, 0);
+        } else if (split == 2) {
+            for (int i = 0; i < ln; i++) send_piece(c, line + i, 1, 100);
+            for (size_t i = 0; i < total; i++) send_piece(c, body + off + i, 1, 100);
+            send_piece(c, "\r", 1, 100);
+            send_piece(c, "\n", 1, 100);
+        } else {
+            send_piece(c, line, (size_t)ln, 0);
+            send_piece(c, body + off, total, 0);
+            send_piece(c, "\r", 1, 3000); // the read ends between the CR and the LF
+            send_piece(c, "\n", 1, 3000);
+        }
+        off += total;
+        sent++;
+    }
+    if (!no_terminator) send_piece(c, "0\r\n\r\n", 5, 0);
+}
 
 static void *serve_response(void *arg) {
     struct response_server *srv = arg;
@@ -57,12 +105,17 @@ static void *serve_response(void *arg) {
             if (send(c, srv->body + i, 1, MSG_NOSIGNAL) != 1) break;
         }
     } else {
-        if (strstr(srv->headers, "Transfer-Encoding: chunked")) {
+        if (srv->per_record) {
+            send_records_chunked(c, srv->body, srv->len, srv->split, srv->stop_after, srv->no_terminator);
+        } else if (strstr(srv->headers, "Transfer-Encoding: chunked")) {
+            // A client that rejects the reply (the Content-Length plus chunked case) closes before these writes: the
+            // verdict is the client's, asserted by the caller, so a server write that finds the peer gone is no failure.
             char line[32];
             int ln = snprintf(line, sizeof line, "%zx\r\n", srv->len);
-            assert(ln > 0 && send(c, line, (size_t)ln, MSG_NOSIGNAL) == ln);
-            assert(send(c, srv->body, srv->len, MSG_NOSIGNAL) == (ssize_t)srv->len);
-            assert(send(c, "\r\n0\r\n\r\n", 7, MSG_NOSIGNAL) == 7);
+            assert(ln > 0);
+            (void)send(c, line, (size_t)ln, MSG_NOSIGNAL);
+            (void)send(c, srv->body, srv->len, MSG_NOSIGNAL);
+            (void)send(c, "\r\n0\r\n\r\n", 7, MSG_NOSIGNAL);
         } else {
             (void)send(c, srv->body, srv->len, MSG_NOSIGNAL);
         }
@@ -487,8 +540,66 @@ int main(void) {
         assert(!pthread_join(stream_thread, NULL));
         assert(count_sig(OA_STARTED) == 1 && count_sig(OA_OVERVIEW) == 2 && count_sig(OA_OVERVIEW_RGB) == 2);
         assert(first_sig(OA_STARTED) > first_sig(OA_OVERVIEW_RGB));
+        // The early pieces cannot complete or advance the analysis: no progress value (stock never reaches 1.0 before
+        // its final trackData either), no trackData and no grid before the loader settle point.
+        assert(count_sig(OA_PROGRESS_SIG) == 0 && first_sig(OA_TRACK) > first_sig(OA_STARTED) &&
+               first_sig(OA_BEATS) > first_sig(OA_STARTED) && first_sig(OA_BEATS) < first_sig(OA_TRACK));
         assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 2].val == 128.0);
         assert(recs[first_sig(OA_OVERVIEW)].at == 150000);
+        use_real_clock();
+    }
+
+    // The same stream sent the way the service sends it, one HTTP chunk per record flushed one by one, and read in
+    // whatever pieces the socket hands over: reads that end between a chunk's CR and LF, and byte by byte. The hook
+    // takes the whole stream each time; a reader that wants the CRLF in one read gives up in the middle and lets
+    // stock Engine analyse a track whose strip was already half drawn from the service.
+    for (int split = 1; split <= 2; split++) {
+        static char pieces[16384], pieces_runner[512];
+        size_t pieces_len = make_stream_reply(pieces, 128.0, track, beats, sizeof beats, overview);
+        struct response_server srv = {.fd = listener, .body = pieces, .len = pieces_len,
+                                      .headers = "Content-Type: application/x-enginex-expf-stream\r\nTransfer-Encoding: chunked\r\n",
+                                      .per_record = 1, .split = split};
+        uchar prefs[16] = {0};
+        write_setting("beatgridx");
+        oa_activate = stub_activate;
+        oa_make_bytes = stub_make_bytes;
+        oa_meta = &qt_meta;
+        oa_log_path = "/dev/null";
+        use_fake_clock(150000);
+        clear_recs();
+        pthread_t piece_thread;
+        assert(!pthread_create(&piece_thread, NULL, serve_response, &srv));
+        assert(oa_bgx_replay(pieces_runner, "/media/USB/Music/song.wav", prefs));
+        assert(!pthread_join(piece_thread, NULL));
+        assert(count_sig(OA_OVERVIEW) == 2 && count_sig(OA_OVERVIEW_RGB) == 2);
+        assert(count_sig(OA_STARTED) == 1 && count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE &&
+               recs[nrecs - 2].val == 128.0);
+        use_real_clock();
+    }
+
+    // A stream that dies after some overview pieces, or after its final record but before the closing chunk, leaves
+    // stock Engine to analyse the track (the request fails). What the early pieces already told Engine must leave it
+    // free to do that: only strip pieces went out, no start, no progress, no result, no end. And no payload leaks.
+    for (int mode = 0; mode < 2; mode++) {
+        static char dying[16384], dying_runner[512];
+        size_t dying_len = make_stream_reply(dying, 128.0, track, beats, sizeof beats, overview);
+        struct response_server srv = {.fd = listener, .body = dying, .len = dying_len,
+                                      .headers = "Content-Type: application/x-enginex-expf-stream\r\nTransfer-Encoding: chunked\r\n",
+                                      .per_record = 1, .split = 0, .stop_after = mode == 0 ? 1 : 0, .no_terminator = mode == 1};
+        uchar prefs[16] = {0};
+        write_setting("beatgridx");
+        oa_activate = stub_activate;
+        oa_make_bytes = stub_make_bytes;
+        oa_meta = &qt_meta;
+        oa_log_path = "/dev/null";
+        use_fake_clock(150000);
+        clear_recs();
+        pthread_t dying_thread;
+        assert(!pthread_create(&dying_thread, NULL, serve_response, &srv));
+        assert(!oa_bgx_replay(dying_runner, "/media/USB/Music/song.wav", prefs)); // stock takes the track
+        assert(!pthread_join(dying_thread, NULL));
+        assert(count_sig(OA_OVERVIEW) == (mode == 0 ? 1 : 2) && count_sig(OA_OVERVIEW_RGB) == count_sig(OA_OVERVIEW));
+        assert(nrecs == count_sig(OA_OVERVIEW) + count_sig(OA_OVERVIEW_RGB)); // nothing else was emitted
         use_real_clock();
     }
 
