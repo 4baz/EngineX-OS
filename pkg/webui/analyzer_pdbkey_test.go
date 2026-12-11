@@ -15,7 +15,7 @@ func TestFolderAndPlaylistAnalyzeTreatPdbImportKeyZeroAsAnEngineRow(t *testing.T
 	}
 	reset := func() {
 		t.Helper()
-		if _, err := h.db.Exec(`UPDATE Track SET isAnalyzed=0, pdbImportKey=CASE title WHEN 'zero' THEN 0 WHEN 'rekordbox' THEN 7 ELSE NULL END`); err != nil {
+		if _, err := h.db.Exec(`UPDATE Track SET isAnalyzed=0, pdbImportKey=CASE WHEN path LIKE '%zero.wav' THEN 0 WHEN path LIKE '%rekordbox.wav' THEN 7 ELSE NULL END`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := h.db.Exec(`DELETE FROM PerformanceData`); err != nil {

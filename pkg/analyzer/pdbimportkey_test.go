@@ -130,7 +130,7 @@ func TestPlaylistTracksReadsPdbImportKeyZeroAsNotRekordbox(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`UPDATE Track SET isAnalyzed=0, pdbImportKey=CASE title WHEN 'zero' THEN 0 WHEN 'rekordbox' THEN 7 ELSE NULL END`); err != nil {
+	if _, err := db.Exec(`UPDATE Track SET isAnalyzed=0, pdbImportKey=CASE WHEN path LIKE '%zero.wav' THEN 0 WHEN path LIKE '%rekordbox.wav' THEN 7 ELSE NULL END`); err != nil {
 		t.Fatal(err)
 	}
 	got, err := lib.PlaylistTracks(ctx, "Mix")
