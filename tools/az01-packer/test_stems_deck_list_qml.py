@@ -205,14 +205,17 @@ assert.deepEqual(notices(), []);                         // the console request 
 
     def test_every_deck_string_of_this_lane_is_translated_in_all_languages(self):
         funcs = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in RE_FUNCS)
-        keys = set(re.findall(r'"([^"\n]+)"', "\n".join(re.findall(r"scReNotice\(([^\n]+)\)", funcs))))
-        keys |= set(re.findall(r'scT\(del \? "([^"]+)" : "([^"]+)"\)', funcs)[0]) if re.findall(r'scT\(del \? "([^"]+)" : "([^"]+)"\)', funcs) else set()
-        for pair in re.findall(r'scT\(del \? "([^"]+)" : "([^"]+)"\)', funcs):
-            keys |= set(pair)
+        keys = set(re.findall(r'scReNotice\("([^"\n]+)"(?:, true)?\)', funcs + bp.SERVICES_MAIN))
+        keys |= set(re.findall(r'scT\("([^"\n]+)"\)', funcs))
         keys |= {"Delete Stems", "Delete Stems?", "Analyze Again", "Analyze Again?", "The Stems were deleted.", "Stems Analysis",
                  "HTDemucs", "Engine", "HPSS", "Deck", "Desktop"}
         keys = {k for k in keys if not k.startswith("EngineX")}
         rows = i18n_rows()
+        for text in ("Delete Stems is already running. Wait for it to finish.", "Delete Stems is not available.",
+                     "Deleting the Stems did not finish. Check the track in the Stems list.",
+                     "This track is loaded on a deck. Eject it from every deck before deleting its Stems.",
+                     "Delete the Stems of this track? They are not analyzed again."):
+            self.assertIn(text, keys | set(re.findall(r'scT\("([^"\n]+)"\)', funcs)), text)
         self.assertGreaterEqual(len(keys), 14, keys)
         for k in sorted(keys):
             self.assertIn(k, rows, f"i18n.tsv misses {k!r}")
@@ -392,7 +395,10 @@ class StemsSourceLabelTest(unittest.TestCase):
 
     FUNCS = ["scStemSrcPoll", "scStemSlot", "scStemSrcTag", "scStemSrcLabel"]
     EXTRA = r"""
-let scStemSrc = {}, scStemSrcVer = 0, scStemSlots = {}, scStemSrcBusy = false;
+// QML functions read and write these as root properties, plain or as root.x: the same storage here.
+root.scStemSrc = {}; root.scStemSrcVer = 0; root.scStemSlots = {}; root.scStemSrcBusy = false;
+for (const k of ['scStemSrc', 'scStemSrcVer', 'scStemSlots', 'scStemSrcBusy'])
+  Object.defineProperty(globalThis, k, {get: () => root[k], set: v => { root[k] = v; }, configurable: true});
 let lookups = 0, now = 1000000;
 const realNow = Date.now; Date.now = () => now;
 const libs = {};                                           // slot -> {uuid, base}
@@ -407,7 +413,7 @@ Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = i
 libs[0] = {uuid: 'aaaa-internal', base: 0};
 libs[1] = {uuid: 'bbbb-usb', base: 281474976710656};
 const U = 281474976710656;
-const apply = (map, ver) => { scStemSrc = map; scStemSrcVer = ver; };
+const apply = (map, ver) => { root.scStemSrc = map; root.scStemSrcVer = ver; };
 // the label function translates through scT and reads these as plain globals
 const reqs = [];
 function XMLHttpRequest() {
@@ -565,8 +571,7 @@ class StemsIconLabelPatchTest(unittest.TestCase):
         )
         text = stock
         for old, new in self.icon:
-            self.assertEqual(text.count(old), 1, old)
-            text = text.replace(old, new)
+            text = bp.patch(text, old, new, "StemsIcon.qml")   # the real matcher: layout-insensitive, exactly one match
         self.assertEqual(text.count("Text {"), 1)
         # braces stay balanced, so the file still parses as QML
         self.assertEqual(text.count("{"), text.count("}"))

@@ -8358,12 +8358,24 @@ SERVICES_MAIN = """
 	}
 	function scReCheck(uid, render) {
 		const del = render === false
-		if (scReFlow || scReRender) { scReNotice(del ? "Delete Stems is already running. Wait for it to finish." : "Analyze again is already running. Wait for it to finish."); return false }
+		if (scReFlow || scReRender) {
+			if (del) scReNotice("Delete Stems is already running. Wait for it to finish.")
+			else scReNotice("Analyze again is already running. Wait for it to finish.")
+			return false
+		}
 		const busy = scReOccupancy(uid)
-		if (busy === "loaded") { scReNotice(del ? "This track is loaded on a deck. Eject it from every deck before deleting its Stems." : "This track is loaded on a deck. Eject it from every deck before analyzing it again."); return false }
+		if (busy === "loaded") {
+			if (del) scReNotice("This track is loaded on a deck. Eject it from every deck before deleting its Stems.")
+			else scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again.")
+			return false
+		}
 		if (busy) { scReNotice("A deck's state is unknown. Try again in a moment."); return false }
 		const q = root.scStemQueue
-		if (!q || typeof q.removeStemsFromDrive !== "function" || (!del && typeof q.startRenderTracks !== "function")) { scReNotice(del ? "Delete Stems is not available." : "Analyze again is not available."); return false }
+		if (!q || typeof q.removeStemsFromDrive !== "function" || (!del && typeof q.startRenderTracks !== "function")) {
+			if (del) scReNotice("Delete Stems is not available.")
+			else scReNotice("Analyze again is not available.")
+			return false
+		}
 		return true
 	}
 	function scReAsk(uid, render) {
@@ -8379,14 +8391,15 @@ SERVICES_MAIN = """
 			const p = PlanckGUI.views.prompts.post({
 				id: "EngineXAnalyzeAgain",
 				type: Prompt.Warning,
-				title: scT(del ? "Delete Stems?" : "Analyze Again?"),
+				title: del ? scT("Delete Stems?") : scT("Analyze Again?"),
 				options: [
 					{text: scT("Cancel"), role: Prompt.RejectRole},
-					{text: scT(del ? "Delete Stems" : "Analyze Again"), role: Prompt.AcceptRole}
+					{text: del ? scT("Delete Stems") : scT("Analyze Again"), role: Prompt.AcceptRole}
 				]
 			})
 			if (!p || !p.finished || typeof p.finished.connect !== "function") throw new Error("prompt unavailable")
-			p.message = scT(del ? "Delete the Stems of this track? They are not analyzed again." : "This track already has Stems. Delete them and analyze the track again?")
+			if (del) p.message = scT("Delete the Stems of this track? They are not analyzed again.")
+			else p.message = scT("This track already has Stems. Delete them and analyze the track again?")
 			p.finished.connect(function(role) {
 				if (scReAsking !== tok) return
 				scReAsking = ""
@@ -8656,7 +8669,8 @@ SERVICES_MAIN = """
 			scReFlow = null
 			delete scReOpenAt[f.uid]
 			if (f.reqId) scMgrReport(f.reqId, busy === "loaded" ? "skipped" : "failed", busy === "loaded" ? "loaded" : "deck_unknown")
-			else if (busy === "loaded") scReNotice(f.render === false ? "This track is loaded on a deck. Eject it from every deck before deleting its Stems." : "This track is loaded on a deck. Eject it from every deck before analyzing it again.")
+			else if (busy === "loaded" && f.render === false) scReNotice("This track is loaded on a deck. Eject it from every deck before deleting its Stems.")
+			else if (busy === "loaded") scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again.")
 			else scReNotice("A deck's state is unknown. Try again in a moment.")
 			return
 		}
@@ -17997,9 +18011,9 @@ def edits(dev: bool):
         # Which engine or model made this track's Stems: a small label right of the icon, inside the icon's own item. Every layout state
         # anchors the title to stemsIcon.right, so a wider icon item moves the title over and nothing else needs to change. The text is
         # read from root.scStemSrcLabel (memory only; see scStemSrcPoll), and only a stemmed row shows it.
-        ("    width: 24\n    height: 24\n    visible: (Planck.hasStemsPreRenderedPlayback() ||",
+        ("    width: 24\n    height: 24\n    visible:",
          "    readonly property string scSrcText: typeof root !== \"undefined\" && root && root.scStemSrcLabel && row.modelData ? root.scStemSrcLabel(row.modelData.trackId) : \"\"\n"
-         "    width: 24 + (scLabel.visible ? scLabel.width + 5 : 0)\n    height: 24\n    visible: (Planck.hasStemsPreRenderedPlayback() ||"),
+         "    width: 24 + (scLabel.visible ? scLabel.width + 5 : 0)\n    height: 24\n    visible:"),
         ("        anchors.centerIn: parent\n        visible: isStemmed || inStemsQueue",
          "        x: 0\n        anchors.verticalCenter: parent.verticalCenter\n        visible: isStemmed || inStemsQueue"),
         ("        anchors.centerIn: parent\n        visible: renderingInProgress",
