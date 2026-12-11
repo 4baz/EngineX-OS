@@ -301,6 +301,24 @@ static void test_extremes(void) {
     printf("extremes: NaN, inf, 1e30, denormal inputs and st up to 1e9 / NaN stay finite and bounded\n");
 }
 
+static void test_antialias_response(void) {
+    const unsigned rate = 48000u, n = 48000u;
+    static const double freqs[2] = {1000.0, 16000.0};
+    cfx_ps_prepare(&g_ps, rate, 2u);
+    cfx_ps_cut_set(&g_ps, 2.0f);
+    for (unsigned fi = 0; fi < 2u; ++fi) {
+        double ei = 0.0, eo = 0.0;
+        for (unsigned i = 0; i < n; ++i) {
+            float x = (float)sin(2.0 * CFX_PAS_PI * freqs[fi] * (double)i / rate);
+            float y = cfx_ps_aa(g_ps.bq[0], x);
+            if (i >= rate / 2u) { ei += (double)x * x; eo += (double)y * y; }
+        }
+        double gain = sqrt(eo / (ei + 1.0e-30));
+        printf("anti-alias response %.0f Hz at ratio 2: %.6f\n", freqs[fi], gain);
+        CFX_T_CHECK(gain >= (fi == 0u ? 0.995 : 0.0) && gain <= (fi == 0u ? 1.005 : 0.01), "anti-alias gain %.6f at %.0f Hz", gain, freqs[fi]);
+    }
+}
+
 int main(void) {
     test_accuracy();
     test_latency_impulse();
@@ -311,5 +329,6 @@ int main(void) {
     test_stereo();
     test_clicks();
     test_extremes();
+    test_antialias_response();
     return cfx_t_done("test_cfx_pitchshift");
 }

@@ -62,10 +62,10 @@ struct cfx_dub_echo {
     uint32_t mask;
     struct cfx_tape_q q;
     struct cfx_tape_st st[2];
-    struct cfx_sm sm_send, sm_fb, sm_ret, sm_hold, sm_lp, sm_lp2, sm_hp, sm_lim, sm_wow, sm_flut, sm_in, sm_vmax;
+    struct cfx_sm sm_send, sm_fb, sm_ret, sm_hold, sm_lp, sm_lp2, sm_hp, sm_lim, sm_wow, sm_flut, sm_in, sm_vmax, sm_taug;
     struct cfx_dub_knob pre, post;
     struct cfx_svf f_pre[2], f_post[2];
-    float tau_g;      /* current glide time constant (switches with the type) */
+    float tau_g;      /* glide time constant the coefficients q.kg / q.av were last derived from (follows sm_taug) */
     float spread;
     float buf[2][CFX_TAPE_LONG_LEN];
 };
@@ -126,9 +126,7 @@ static void cfx_dub_apply(struct cfx_dub_echo *e) {
     cfx_sm_set(&e->sm_wow, v->wow_ms);
     cfx_sm_set(&e->sm_flut, v->flut_ms);
     cfx_sm_set(&e->sm_vmax, v->vmax);
-    e->tau_g = v->tau_g;
-    e->q.kg = 1.0f / (v->tau_g * (float)rate);
-    e->q.av = cfx_sm_coef(v->tau_g * CFX_DUB_TAU_V_RATIO, rate);
+    cfx_sm_set(&e->sm_taug, v->tau_g); /* the glide time constant moves like every other voice value; kg and av follow it on the lattice */
     cfx_dub_knob_apply(&e->pre, p->param[CFX_P_X0]);
     cfx_dub_knob_apply(&e->post, p->param[CFX_P_X1]);
     float t = cfx_pwl(cfx_dub_time_xy, 5u, p->param[CFX_P_TIME]) * (float)rate;
@@ -139,9 +137,18 @@ static void cfx_dub_apply(struct cfx_dub_echo *e) {
     e->st[1].dt = (double)cfx_clampf(tr, 8.0f, e->q.dmax);
 }
 
+/* Glide constants from the (smoothed) time constant: kg = 1 / (tau rate), the speed lag av = tau * CFX_DUB_TAU_V_RATIO. */
+static void cfx_dub_glide(struct cfx_dub_echo *e, float tau) {
+    const unsigned rate = e->base.rate;
+    e->tau_g = tau;
+    e->q.kg = 1.0f / (tau * (float)rate);
+    e->q.av = cfx_sm_coef(tau * CFX_DUB_TAU_V_RATIO, rate);
+}
+
 static void cfx_dub_refresh(struct cfx_dub_echo *e) {
     const unsigned rate = e->base.rate;
     struct cfx_tape_q *q = &e->q;
+    if (e->sm_taug.y != e->tau_g) cfx_dub_glide(e, e->sm_taug.y);
     q->a_hp = cfx_op_coef(e->sm_hp.y, rate);
     q->a_lp = cfx_op_coef(e->sm_lp.y, rate);
     q->a_lp2 = cfx_op_coef(e->sm_lp2.y, rate);
@@ -183,6 +190,8 @@ static void cfx_dub_fresh(struct cfx_dub_echo *e) {
     cfx_sm_snap(&e->sm_flut);
     cfx_sm_snap(&e->sm_in);
     cfx_sm_snap(&e->sm_vmax);
+    cfx_sm_snap(&e->sm_taug);
+    cfx_dub_glide(e, e->sm_taug.y);
     cfx_dub_knob_snap(&e->pre);
     cfx_dub_knob_snap(&e->post);
     for (unsigned ch = 0; ch < 2u; ++ch) e->st[ch].d = e->st[ch].dt;
@@ -209,6 +218,7 @@ static int cfx_dub_echo_prepare(struct cfx_processor *p, unsigned rate, unsigned
     cfx_sm_init(&e->sm_wow, 0.0f, CFX_DUB_TAU_TONE, rate);
     cfx_sm_init(&e->sm_flut, 0.0f, CFX_DUB_TAU_TONE, rate);
     cfx_sm_init(&e->sm_vmax, 0.45f, CFX_DUB_TAU_TONE, rate);
+    cfx_sm_init(&e->sm_taug, 0.110f, CFX_DUB_TAU_TONE, rate);
     cfx_dub_knob_init(&e->pre, rate);
     cfx_dub_knob_init(&e->post, rate);
     cfx_dub_apply(e);
@@ -254,6 +264,7 @@ static void cfx_dub_echo_process(struct cfx_processor *p, const float *const *in
         (void)cfx_sm_step(&e->sm_wow);
         (void)cfx_sm_step(&e->sm_flut);
         (void)cfx_sm_step(&e->sm_vmax);
+        (void)cfx_sm_step(&e->sm_taug);
         cfx_dub_knob_step(&e->pre);
         cfx_dub_knob_step(&e->post);
         if (((p->tick + i) & (CFX_COEF_BLOCK - 1u)) == 0u) cfx_dub_refresh(e);

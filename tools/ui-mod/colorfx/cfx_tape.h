@@ -72,8 +72,10 @@ static inline void cfx_tape_set_glide(struct cfx_tape_q *q, float tau_g, float t
     q->glide = 1;
 }
 
-/* Input guard: NaN, inf and denormals read as silence (the dry path then stays finite and denormal-free too). */
-static inline float cfx_tape_in(float x) { return cfx_san(x); }
+/* Input guard, taken once per input sample by the effect's process loop; the guarded value feeds the dry path, the neutral path
+ * and the send alike. cfx_in_guard (cfx_prim.h): |x| <= 64 passes bit for bit, NaN reads as 0, inf and huge values clamp to
+ * +-64; then denormals read as silence (the dry path stays finite, bounded and denormal-free too). */
+static inline float cfx_tape_in(float x) { return cfx_san(cfx_in_guard(x)); }
 /* The send path takes at most +-8 (18 dB over full scale): a huge but finite input cannot fill the loop with garbage. */
 static inline float cfx_tape_send_in(float x) { return cfx_clampf(x, -8.0f, 8.0f); }
 

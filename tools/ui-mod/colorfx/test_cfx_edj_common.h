@@ -335,17 +335,105 @@ static void edj_t_extremes(const struct edj_cfg *c, float peak_limit) {
     }
     edj_run(c->effect, rate, ev, nev, n, 480u);
     for (unsigned ch = 0; ch < 2u; ++ch) {
-        struct cfx_t_stat st0 = cfx_t_stat_of(edj_out[ch], n); /* the dry path carries a 1e30 input sample straight through: judge the peak after it */
-        struct cfx_t_stat st = cfx_t_stat_of(edj_out[ch] + 6000, n - 6000u);
-        st.nonfinite = st0.nonfinite;
-        st.denormal = st0.denormal;
-        printf("%s extremes ch%u: peak %.3f, %u non-finite, %u denormal\n", c->name, ch, (double)st.peak, st.nonfinite, st.denormal);
-        CFX_T_CHECK(st.nonfinite == 0u && st.denormal == 0u, "%s extremes ch%u: %u non-finite, %u denormal", c->name, ch, st.nonfinite, st.denormal);
+        struct cfx_t_stat st0 = cfx_t_stat_of(edj_out[ch], n);
+        struct cfx_t_stat st = cfx_t_stat_of(edj_out[ch] + 6000, n - 6000u); /* after the hostile samples: the normal level limit */
+        printf("%s extremes ch%u: peak %.3f (whole run %.3f), %u non-finite, %u denormal\n", c->name, ch, (double)st.peak, (double)st0.peak, st0.nonfinite, st0.denormal);
+        CFX_T_CHECK(st0.nonfinite == 0u && st0.denormal == 0u, "%s extremes ch%u: %u non-finite, %u denormal", c->name, ch, st0.nonfinite, st0.denormal);
         CFX_T_CHECK(st.peak < peak_limit, "%s extremes ch%u: peak %.3f over %.1f", c->name, ch, (double)st.peak, (double)peak_limit);
+        /* the hostile samples are bounded too (guard +-64, written from the contract, not read from the define) plus the bounded wet part */
+        CFX_T_CHECK(st0.peak < 64.0f + peak_limit, "%s extremes ch%u: peak %.3f during the hostile samples", c->name, ch, (double)st0.peak);
+    }
+}
+
+/* Hostile input at neutral colour: the dry path carries the guarded sample only. +-64 and below pass bit for bit, NaN reads 0,
+ * infinities and huge finite values clamp to +-64, a denormal reads 0. Stereo and mono, every rate. */
+static void edj_t_hostile_neutral(const struct edj_cfg *c) {
+    static const unsigned rates[] = {22050u, 44100u, 48000u, 96000u};
+    static const float hin[] = {1.0e30f, -1.0e30f, (float)NAN, (float)INFINITY, -(float)INFINITY, 64.0f, -64.0f, 65.0f, -65.0f, 1.0e-40f, 0.5f, 63.99f, 3.0e38f, -3.0e38f};
+    static const float hwant[] = {64.0f, -64.0f, 0.0f, 64.0f, -64.0f, 64.0f, -64.0f, 64.0f, -64.0f, 0.0f, 0.5f, 63.99f, 64.0f, -64.0f};
+    const unsigned nh = (unsigned)(sizeof hin / sizeof hin[0]);
+    for (unsigned r = 0; r < 4u; ++r) {
+        for (unsigned chans = 1; chans <= 2u; ++chans) {
+            struct cfx_processor *p = edj_make(c->effect, 0, rates[r], chans);
+            if (!p) return;
+            cfx_set_parameter(p, CFX_P_COLOR, 0.5f);
+            const unsigned n = 4u * nh;
+            for (unsigned i = 0; i < n; ++i) edj_in[0][i] = edj_in[1][i] = (i % 4u == 0u) ? hin[i / 4u] : 0.25f;
+            const float *in[2] = {edj_in[0], edj_in[1]};
+            float *out[2] = {edj_out[0], edj_out[1]};
+            cfx_process(p, in, out, n);
+            for (unsigned ch = 0; ch < chans; ++ch)
+                for (unsigned i = 0; i < n; ++i) {
+                    const float want = (i % 4u == 0u) ? hwant[i / 4u] : 0.25f;
+                    CFX_T_CHECK(cfx_f2u(edj_out[ch][i]) == cfx_f2u(want), "%s %u Hz %uch ch%u sample %u: hostile %g gave %g, wanted %g", c->name, rates[r], chans, ch, i, (double)edj_in[ch][i],
+                                (double)edj_out[ch][i], (double)want);
+                }
+        }
     }
 }
 
 /* Fill the standard events: a list of (id, value) at sample 0. */
 #define EDJ_EV0(id, v) {0u, (id), (v)}
+
+
+/* ================= independent oracles (written from the params files, never read from the production tables) ================= */
+
+/* Piecewise-linear table of (x, y) pairs, clamped at the ends. */
+static double edj_pwl(const double *xy, unsigned npts, double x) {
+    if (x <= xy[0]) return xy[1];
+    for (unsigned i = 1; i < npts; ++i)
+        if (x <= xy[2u * i]) return xy[2u * i - 1u] + (xy[2u * i + 1u] - xy[2u * i - 1u]) * (x - xy[2u * i - 2u]) / (xy[2u * i] - xy[2u * i - 2u]);
+    return xy[2u * (npts - 1u) + 1u];
+}
+/* The colour of an 8-bit code, -1 .. 1: codes 127 and 128 are the neutral band (params files). */
+static double edj_bip(int code) { return code <= 127 ? -(double)(127 - code) / 127.0 : (code <= 128 ? 0.0 : (double)(code - 128) / 127.0); }
+
+/* Magnitude at f of the loop's linear part: one-pole high-pass hp_hz, one-pole low-passes lp_hz and (if > 0) lp2_hz; the poles are the
+ * discretised y += a (x - y), a = 1 - exp(-2 pi fc / rate), as the effect builds them. */
+static double edj_loop_mag(double f, unsigned rate, double hp_hz, double lp_hz, double lp2_hz) {
+    const double tp = 6.283185307179586, w = tp * f / (double)rate;
+    double a1 = 1.0 - exp(-tp * lp_hz / (double)rate), ah = 1.0 - exp(-tp * hp_hz / (double)rate);
+    double re1 = 1.0 - (1.0 - a1) * cos(w), im1 = (1.0 - a1) * sin(w);
+    double lp = a1 / sqrt(re1 * re1 + im1 * im1);
+    if (lp2_hz > 0.0) {
+        double a2 = 1.0 - exp(-tp * lp2_hz / (double)rate);
+        double re2 = 1.0 - (1.0 - a2) * cos(w), im2 = (1.0 - a2) * sin(w);
+        lp *= a2 / sqrt(re2 * re2 + im2 * im2);
+    }
+    double reh = 1.0 - (1.0 - ah) * cos(w), imh = (1.0 - ah) * sin(w), dh = reh * reh + imh * imh;
+    double hre = ah * reh / dh, him = -ah * imh / dh; /* the low-pass share of the high-pass pole */
+    return lp * sqrt((1.0 - hre) * (1.0 - hre) + him * him);
+}
+
+/* A sine burst of frequency f (raised-cosine edges over 15 ms, 100 ms long, amplitude amp, both channels) at the start of silence; the
+ * effect runs with the events; the peaks of |out - in| around the repeats k * T (k = 1 .. nrep, window -5 ms .. +130 ms) are stored.
+ * The wet part is out - in because the dry path is the input itself. */
+static void edj_burst_peaks(int effect, unsigned rate, const struct cfx_t_ev *ev, unsigned nev, double f, float amp, double T, unsigned nrep, double *peaks) {
+    const unsigned n = (unsigned)((double)(nrep + 1u) * T * (double)rate), blen = rate / 10u, edge = rate * 15u / 1000u;
+    memset(edj_in[0], 0, (size_t)n * sizeof(float));
+    memset(edj_in[1], 0, (size_t)n * sizeof(float));
+    for (unsigned i = 0; i < blen; ++i) {
+        double env = 1.0;
+        if (i < edge) env = 0.5 - 0.5 * cos(3.141592653589793 * (double)i / (double)edge);
+        if (i + edge > blen) env = 0.5 - 0.5 * cos(3.141592653589793 * (double)(blen - i) / (double)edge);
+        edj_in[0][i] = edj_in[1][i] = (float)((double)amp * env * sin(6.283185307179586 * f * (double)i / (double)rate));
+    }
+    edj_run(effect, rate, ev, nev, n, 480u);
+    for (unsigned k = 1; k <= nrep; ++k) {
+        unsigned a = (unsigned)(k * T * (double)rate) - rate / 200u, b = a + rate * 135u / 1000u;
+        double pk = 0.0;
+        for (unsigned i = a; i < b && i < n; ++i) {
+            double v = fabs((double)edj_out[0][i] - (double)edj_in[0][i]);
+            if (v > pk) pk = v;
+        }
+        peaks[k - 1u] = pk;
+    }
+}
+/* Mean of peaks[k+1] / peaks[k] for k = first .. last-1 (0-based). */
+static double edj_ratio(const double *pk, unsigned first, unsigned last) {
+    double s = 0.0;
+    for (unsigned k = first; k < last; ++k) s += pk[k + 1u] / pk[k];
+    return s / (double)(last - first);
+}
 
 #endif /* TEST_CFX_EDJ_COMMON_H */

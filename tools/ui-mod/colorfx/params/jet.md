@@ -18,3 +18,5 @@ peaks stay within a few dB of the input. Every control passes a smoother; the sw
 
 Neutral: COLOR codes 127 and 128 give exactly the input: mix 0, normalisation 1, bit for bit.
 The sweep keeps running while the mix is 0, so engaging never starts a phase from zero except after reset.
+Input guard: every input sample goes through `cfx_in_guard` once (NaN reads 0, |x| <= 64 passes bit for bit, larger values and infinities clamp
+to +-64), then denormals read 0; the guarded value feeds the dry path and the send. The send path clamps at +-8.
