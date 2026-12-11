@@ -315,7 +315,13 @@ int main(int argc, char **argv) {
         static unsigned long long rc_best[RC_BLOCKS];
         unsigned long long rc_budget = (unsigned long long)RC_FRAMES * 1000000000ull / 96000ull, rc_worst = 0;
         unsigned rc_misses = 0;
+        const int saved_engine = __atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE);
+
+        /* Round-2 coverage runs with the classic engine. The merged lane also exercises the new
+         * engine above, so this stage must keep its original classic-bank assertions. */
+        __atomic_store_n(&cfx_engine_new, 0, __ATOMIC_RELEASE);
         for (int pass = 0; pass < RC_PASSES; pass++) {
+            memset(cfxn, 0, sizeof cfxn);
             memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
             __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
             __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
@@ -331,10 +337,13 @@ int main(int argc, char **argv) {
                 phase += RC_FRAMES;
                 sc_pfx_instance_prepare(&cfx_channels[0].dsp);
                 unsigned long long start = now_ns();
+                rt_copy_bytes = 0;
+                rt_copy_max = 0;
                 in_audio = 1;
                 hook_cfx_process(cfx_nodes, 2, pair, 2, pair, RC_FRAMES, NULL, NULL);
                 hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, RC_FRAMES, NULL, NULL); /* Space plays after the fader */
                 in_audio = 0;
+                assert(rt_copy_bytes <= 65536u);
                 unsigned long long elapsed = now_ns() - start;
                 if (!pass || elapsed < rc_best[block]) rc_best[block] = elapsed;
             }
@@ -343,10 +352,58 @@ int main(int argc, char **argv) {
             if (rc_best[block] > rc_budget) rc_misses++;
             if (rc_best[block] > rc_worst) rc_worst = rc_best[block];
         }
+        assert(rc_misses == 0);
         assert(cfx_channels[0].dsp.current && cfx_channels[0].dsp.mode == SC_PFX_SPACE && cfx_channels[0].dsp.wet > 0.5f); /* it really played */
         assert(cfx_channels[0].dsp.rate == 0 && cfx_channels[0].dsp.rate_use == 0 && cfx_channels[0].dsp.duck == 0.0f);
-        printf("rt-callback color-fx rate changes: blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu\n", (unsigned)RC_BLOCKS, rc_misses, rc_worst, rc_budget);
+        printf("rt-callback classic Color FX rate changes: blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu\n", (unsigned)RC_BLOCKS, rc_misses, rc_worst, rc_budget);
         misses += rc_misses;
+
+        /* New-engine coverage uses the same rate sequence and bulk-copy guard. The worker prepares
+         * each requested bank off the audio thread, while the callback only fades between banks. */
+        __atomic_store_n(&cfx_engine_new, 1, __ATOMIC_RELEASE);
+        rc_misses = 0;
+        rc_worst = 0;
+        memset(cfxn, 0, sizeof cfxn);
+        memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+        __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
+        __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
+        cfx_control_type("Filter");
+        hook_cfx_value(&cfx_control, 0.95f);
+        for (int pass = 0; pass < RC_PASSES; pass++) {
+            memset(cfxn, 0, sizeof cfxn);
+            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            hook_cfx_value(&cfx_control, 0.95f);
+            for (unsigned block = 0; block < RC_BLOCKS; block++) {
+                const unsigned rate = block < 360 ? 0u : (block < 720 ? 48000u : (block < 1080 ? 96000u : 44100u));
+                __atomic_store_n(&cfx_render_rate, rate, __ATOMIC_RELAXED);
+                cfx_new_service(1, SC_PFX_SPACE, CFX_SLOT_ALL, 0);
+                for (int ch = 0; ch < 2; ch++)
+                    for (int i = 0; i < RC_FRAMES; i++) buffers[ch][i] = 0.3f * wave[(phase + (unsigned)i * (unsigned)(ch + 3)) & (WAVE - 1)];
+                phase += RC_FRAMES;
+                unsigned long long start = now_ns();
+                rt_copy_bytes = 0;
+                rt_copy_max = 0;
+                in_audio = 1;
+                hook_cfx_process(cfx_nodes, 2, pair, 2, pair, RC_FRAMES, NULL, NULL);
+                hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, RC_FRAMES, NULL, NULL);
+                in_audio = 0;
+                assert(rt_copy_bytes <= 65536u);
+                unsigned long long elapsed = now_ns() - start;
+                if (!pass || elapsed < rc_best[block]) rc_best[block] = elapsed;
+            }
+        }
+        for (unsigned block = 0; block < RC_BLOCKS; block++) {
+            if (rc_best[block] > rc_budget) rc_misses++;
+            if (rc_best[block] > rc_worst) rc_worst = rc_best[block];
+        }
+        assert(rc_misses == 0);
+        assert(cfxn[0].live && cfxn[0].bank[cfxn[0].live - 1].effect == CFX_SPACE);
+        assert(cfxn[0].bank[cfxn[0].live - 1].rate == 44100u);
+        assert(!cfx_channels[0].dsp.current);
+        printf("rt-callback new Color FX rate changes: blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu\n", (unsigned)RC_BLOCKS, rc_misses, rc_worst, rc_budget);
+        misses += rc_misses;
+        __atomic_store_n(&cfx_engine_new, saved_engine, __ATOMIC_RELEASE);
     }
     alsa_pcm_forget_capture(&rt_capture_handle);
     unlink(product_path);

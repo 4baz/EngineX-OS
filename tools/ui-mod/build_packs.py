@@ -7172,8 +7172,8 @@ SERVICES_MAIN = """
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
-		if (v.colorFxEngine !== undefined) scColorFxEngine = v.colorFxEngine === "new" ? "new" : "classic"
-		else if (v.color_fx_engine !== undefined) scColorFxEngine = v.color_fx_engine === "new" ? "new" : "classic"
+			if (v.colorFxEngine !== undefined) scColorFxEngine = v.colorFxEngine === "new" ? "new" : "classic"
+			else if (v.color_fx_engine !== undefined) scColorFxEngine = v.color_fx_engine === "new" ? "new" : "classic"
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
 			else if (v.color_fx_slot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
 			for (const t of ["filter", "noise", "echo", "wash", "reverb"]) {

@@ -35,6 +35,10 @@ union cfx_any {
     void *align_p;
 };
 
+/* Largest latency-backed processor storage. The hook's idle detector derives its history ring from
+ * the pitch shifter's prepared dry-line capacity instead of duplicating a numeric limit. */
+#define CFX_MAX_LATENCY_SAMPLES (CFX_PS_DBUF - 1u)
+
 static inline const struct cfx_vtbl *cfx_vtbl_of(int effect) {
     switch (effect) {
     case CFX_FILTER: return &cfx_filter_vtbl;
