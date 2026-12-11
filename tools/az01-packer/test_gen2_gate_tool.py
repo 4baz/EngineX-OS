@@ -86,6 +86,20 @@ class ImageTests(unittest.TestCase):
         files, _ = tool.bundle_files(payload)
         self.assertIn(b'Requires=var.mount\n', files['boot-activate.sh'])
 
+    def test_retag_image_is_a_well_formed_same_version_re_release(self):
+        """What the -rN dry run feeds the gate: same version, same programs, only the release-tag (and its digest line) differ."""
+        rn = os.path.join(self.tmp.name, 'r2.img')
+        self.assertEqual(run(['retag-image', self.img, rn, 'v9.9.9.9-r2'])[0], 0)
+        j, old = self.info(rn), self.info(self.img)
+        self.assertEqual((j['release_tag'], old['release_tag']), ('v9.9.9.9-r2', 'v9.9.9.9'))
+        self.assertTrue(j['payload_sha256_ok'])
+        self.assertEqual((j['manifest_mismatch'], j['unlisted'], j['version'], j['elf_machines']),
+                         ([], [], '9.9.9.9', {'bin/enginex-suite': 40}))
+        self.assertNotEqual(tool.read_image(rn)[1], tool.read_image(self.img)[1])
+        for bad in ('v9.9.9.9', '9.9.9.9-r2', 'v9.9.9.9-rX'):
+            with self.assertRaises(SystemExit):
+                run(['retag-image', self.img, os.path.join(self.tmp.name, 'x.img'), bad])
+
     def test_requires_fixture_refuses_a_bundle_without_the_unit_it_edits(self):
         plain = os.path.join(self.tmp.name, 'plain.img')
         make_image(plain, needle=False)

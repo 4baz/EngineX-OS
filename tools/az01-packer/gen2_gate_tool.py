@@ -7,6 +7,8 @@
                                                      the values of one key, last unit file wins for ExecStart=
     gen2_gate_tool.py audit <root> [--unit-dir D]...  dependency audit of what boot-activate.sh generated
     gen2_gate_tool.py break-image <img> <out> <mode>  a deliberately broken copy (mode: requires, corrupt)
+    gen2_gate_tool.py retag-image <img> <out> <tag>   a well-formed copy whose bundle release-tag is <tag> (a -rN re-release of
+                                                     the same version, for the gate's GATE_RELEASE_TAG dry run)
 
 The audit reuses rootfs_audit.Audit, the check of the first-generation gate, on the units the bundle's
 boot-activate.sh writes to /run/systemd/system and the scripts it installs under /data/enginex/bundle.
@@ -202,6 +204,47 @@ def write_image(path, payload, head):
         f.write(line.ljust(IMG_HEADER, b'\0') + payload)
 
 
+def repack(files, top):
+    """A gzip tar of {path: bytes} under the top directory, as build-data-bundle.py lays a bundle out."""
+    import gzip
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename='', fileobj=buf, mode='wb', mtime=0) as gz, tarfile.open(fileobj=gz, mode='w', format=tarfile.PAX_FORMAT) as tar:
+        dirs = sorted({'%s/%s' % (top, n) for n in files if '/' in n for n in [n.rsplit('/', 1)[0]]} | {top})
+        for d in dirs:
+            info = tarfile.TarInfo(d)
+            info.type, info.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(info)
+        for n, d in sorted(files.items()):
+            info = tarfile.TarInfo('%s/%s' % (top, n))
+            info.size = len(d)
+            info.mode = 0o755 if n.endswith('.sh') or n.startswith('bin/') or n == 'install.sh' else 0o644
+            tar.addfile(info, io.BytesIO(d))
+    return buf.getvalue()
+
+
+def cmd_retag_image(a):
+    """Same version, same programs, a different release-tag: what a -rN re-release looks like to the gate."""
+    if not re.fullmatch(r'v[0-9]+(\.[0-9]+){3,4}-r[0-9]+', a.tag):
+        raise SystemExit('tag %r is not v<VERSION>-rN' % a.tag)
+    head, payload = read_image(a.img)
+    files, top = bundle_files(payload)
+    if 'release-tag' not in files:
+        raise SystemExit('the bundle has no release-tag file')
+    files['release-tag'] = (a.tag + '\n').encode()
+    sums = files['SHA256SUMS'].decode().splitlines()
+    digest = hashlib.sha256(files['release-tag']).hexdigest()
+    out, seen = [], False
+    for line in sums:
+        if line.endswith('  release-tag'):
+            line, seen = '%s  release-tag' % digest, True
+        out.append(line)
+    if not seen:
+        out.append('%s  release-tag' % digest)
+    files['SHA256SUMS'] = ('\n'.join(out) + '\n').encode()
+    write_image(a.out, repack(files, top), head)
+    return 0
+
+
 def cmd_break_image(a):
     head, payload = read_image(a.img)
     if a.mode == 'corrupt':
@@ -224,20 +267,7 @@ def cmd_break_image(a):
     files['boot-activate.sh'] = script.replace(needle, needle + 'Requires=var.mount\n').encode()
     files['SHA256SUMS'] = ''.join('%s  %s\n' % (hashlib.sha256(d).hexdigest(), n)
                                   for n, d in sorted(files.items()) if n != 'SHA256SUMS').encode()
-    buf = io.BytesIO()
-    import gzip
-    with gzip.GzipFile(filename='', fileobj=buf, mode='wb', mtime=0) as gz, tarfile.open(fileobj=gz, mode='w', format=tarfile.PAX_FORMAT) as tar:
-        dirs = sorted({'%s/%s' % (top, n) for n in files if '/' in n for n in [n.rsplit('/', 1)[0]]} | {top})
-        for d in dirs:
-            info = tarfile.TarInfo(d)
-            info.type, info.mode = tarfile.DIRTYPE, 0o755
-            tar.addfile(info)
-        for n, d in sorted(files.items()):
-            info = tarfile.TarInfo('%s/%s' % (top, n))
-            info.size = len(d)
-            info.mode = 0o755 if n.endswith('.sh') or n.startswith('bin/') or n == 'install.sh' else 0o644
-            tar.addfile(info, io.BytesIO(d))
-    write_image(a.out, buf.getvalue(), head)
+    write_image(a.out, repack(files, top), head)
     return 0
 
 
@@ -249,6 +279,7 @@ def main(argv=None):
     p = sub.add_parser('unit-exec'); p.add_argument('files', nargs='+'); p.add_argument('--key', default='ExecStart'); p.set_defaults(fn=cmd_unit_exec)
     p = sub.add_parser('audit'); p.add_argument('root'); p.add_argument('--unit-dir', action='append')
     p.add_argument('--require-cmd', action='append', default=[]); p.set_defaults(fn=cmd_audit)
+    p = sub.add_parser('retag-image'); p.add_argument('img'); p.add_argument('out'); p.add_argument('tag'); p.set_defaults(fn=cmd_retag_image)
     p = sub.add_parser('break-image'); p.add_argument('img'); p.add_argument('out'); p.add_argument('mode'); p.set_defaults(fn=cmd_break_image)
     a = ap.parse_args(argv)
     return a.fn(a) or 0
