@@ -457,6 +457,7 @@ static void test_style_changes(void) {
                 struct meter tenms = {{0, 0}, 0, 0, 0, 0, 0, 0};
                 tenms.has = m.has; tenms.last[0] = m.last[0]; tenms.last[1] = m.last[1];
                 run(0, 2, &tenms);
+                if (getenv("CFXN_DBG") && tenms.maxstep > 0.05f) fprintf(stderr, "  style dbg from %d to %d side %d b %u g %.4f live %d target effect %d step %.5f at %u\n", pairs[p].from, pairs[p].to, side, b, cfxn[0].g, live(0), cfxn[0].live ? cfxn[0].bank[live(0) - 1].effect : -1, tenms.maxstep, tenms.at);
                 if (b < 12 && tenms.maxstep > m.maxstep) m.maxstep = tenms.maxstep; /* the first 110 ms: the change itself (a classic Spiral has bursts of its own later) */
                 m.last[0] = tenms.last[0]; m.last[1] = tenms.last[1];
                 double r = meter_rms(&tenms);
