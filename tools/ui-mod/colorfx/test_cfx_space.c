@@ -139,8 +139,8 @@ static void test_space_table_impulses(void) {
 
 /* fingerprints of the renders in cfx_rs_testkit.h (rs_gold_cases order), measured on aarch64 and armhf (equal); CFX_PRINT_GOLDEN=1 prints new ones */
 static const unsigned long long golden[RS_GOLDEN_N] = {
-    0xcff892a99beb1170ull, 0x2479cb65f4affd9full, 0xad7525a4fcde85d5ull, 0x312eb6baf3d1e9fcull, 0x04f0595764b3628cull, 0x2b5cef0a71adcc80ull,
-    0xbb5ec444c43c423dull, 0x4531c6434df5e8b2ull, 0x83f92501ab4bb941ull, 0xda40851f142fc22aull, 0x126a765d927a2066ull, 0x3da8fe0ce5c7788aull, 0xd07a3f66b070976aull, 0x0169adfed24d1a12ull, 0x516d24d45a868e59ull};
+    0xf26821b711d52a79ull, 0x5f2b813bbbed0e65ull, 0xed06c694af07a804ull, 0xbb4b3e7ae5ad6597ull, 0x8a0625a65d84222full, 0x1920239e896b345full,
+    0xce07170fdea46655ull, 0xd0dfb87978522041ull, 0x7a21781a11b34452ull, 0xc026c6da87edc329ull, 0x12e0803de91af415ull, 0xa992e84f11841ae4ull, 0x64fd51f972ff0ff0ull, 0x94c3f87f708aad0dull, 0xf6630ea9a4f6c264ull};
 
 int main(void) {
     struct rs_cfg c = {CFX_SPACE, "space", 190, 14.0f};

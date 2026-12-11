@@ -77,8 +77,8 @@ static void test_reverb_modulation_present(void) {
 
 /* fingerprints of the renders in cfx_rs_testkit.h (rs_gold_cases order), measured on aarch64 and armhf (equal); CFX_PRINT_GOLDEN=1 prints new ones */
 static const unsigned long long golden[RS_GOLDEN_N] = {
-    0x13867742c0ad2a7full, 0xa763c528e33994d3ull, 0xdadc234dce43f28aull, 0x773296d20e6726cbull, 0x62f7514054a2d418ull, 0x52ca9e547521c126ull,
-    0xb590323a78a7aa81ull, 0x68c807a8ec87c722ull, 0x1ae8e8277028e0ffull, 0x884f0ebca26f3769ull, 0xa4393a66ba0bd41dull, 0x6d67502242b4052aull, 0xfdb0402043af9544ull, 0xe4701869beca5f9eull, 0x59f21994307ba1ccull};
+    0xeb4d9ad4b9172087ull, 0x48c3acf5639921d6ull, 0x41c9af23f3c3b3c8ull, 0xc023dfb5c1d93d86ull, 0x8e8a518b8873d1f8ull, 0xc64f506d91eb0820ull,
+    0x4e9a4f5b683f3ea8ull, 0x3eb289536f2a7810ull, 0x63ef49bc190cb3ccull, 0xd945ed04dc5cf6b5ull, 0x1a85bc77345bcfd0ull, 0x2bf7aad1d7e50905ull, 0xd41169284a76c082ull, 0xfbda5cc8d1630ec2ull, 0x17c3bc2a55558c35ull};
 
 int main(void) {
     struct rs_cfg c = {CFX_REVERB, "reverb", 255, 9.0f};

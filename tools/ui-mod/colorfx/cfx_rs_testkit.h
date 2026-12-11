@@ -828,7 +828,7 @@ static unsigned long long rs_golden_one(const struct rs_cfg *c, unsigned rate, i
         rs_x[0][i] *= g;
         rs_x[1][i] *= g;
     }
-    for (unsigned i = rate / 2u; i < rate / 2u + 256u; ++i) { rs_x[0][i] *= 100.0f; rs_x[1][i] *= -100.0f; } /* peaks near 30: over the wet clamp */
+    for (unsigned i = rate / 4u + 1000u; i < rate / 4u + 1256u; ++i) { rs_x[0][i] *= 100.0f; rs_x[1][i] *= -100.0f; } /* peaks near 30: over the wet clamp */
     static const int sc[4][2] = {{40, 200}, {215, 20}, {255, 255}, {0, 0}};
     struct cfx_t_ev ev[300];
     unsigned ne = 0;
