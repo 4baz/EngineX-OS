@@ -1,0 +1,277 @@
+"""Stems on the player: a confirmation acts on the track it was about, and Engine's queue event must name that very track.
+
+Fix round after the Task 153 review of the merged Stems code (the QA verdict was FAIL on three counts):
+  P1  the "Analyze Again?" / "Delete Stems?" question held only a number: if the number pointed to another library's track by the
+      time it was accepted (a stick swapped, a slot reused), the other song lost its Stems;
+  P2  Engine's queue event for another library's track with the same number stopped the timer and reported "render started";
+  P2  (page) a failure of an early row of a 21-song batch was never shown: see test_stems_console_page.py.
+The generated QML functions of tools/ui-mod/build_packs.py run in Node against the Engine mocks of test_stems_reanalyze_qml.py.
+"""
+import json
+import shutil
+import unittest
+
+from test_stems_manager_qml import run as manager_run
+from test_stems_reanalyze_qml import run_node
+
+CHANGED = "This track changed or could not be checked. Open it again from the list and try again."
+CHANGED_AFTER = "This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it."
+COULD_NOT_START = "The Stems were removed but the new analysis could not start. Tap Stems to analyze the track."
+
+# Every way the number can come to mean another song after the question opened.
+CHANGES = [
+    ("another library", {"uuid": "v", "uri": "file:///media/OTHER/Music/Different.flac"}),
+    ("another library, same file path", {"uuid": "v"}),
+    ("same library, another track number", {"tid": "43"}),
+    ("same library, another file", {"uri": "file:///media/USB/Music/Other.flac"}),
+    ("another folder of a copied library", {"db": "file:///media/COPY/Engine%20Library/Database2/m.db"}),
+]
+
+
+# One mutable description of where Engine says the track is: the resolver of every test below reads it.
+WORLD = r"""
+const world = {db: 'file:///media/USB/Engine%20Library/Database2/m.db', uuid: 'u', tid: '42', uri: 'file:///media/USB/Music/Song.flac'};
+Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = ids =>
+  world.uri ? (world.db + '?databaseUuid=' + world.uuid + '&trackId=' + world.tid + '&uri=' + world.uri + '#' + encodeURIComponent(world.uri)) : '';
+const reset = () => { idle(); log.length = 0; prompts.length = 0; dropped.length = 0; scReFlow = null; scReFlowPin = null; scReRender = null;
+  scReAsking = ''; scReOpenAt = {}; scReStaleUid = ''; timerArmed = false; renderTimerArmed = false; scStemOrigin = {};
+  Object.assign(world, {db: 'file:///media/USB/Engine%20Library/Database2/m.db', uuid: 'u', tid: '42', uri: 'file:///media/USB/Music/Song.flac'}); };
+const CHANGES = %CHANGES%;
+// A question opened for the track, accepted later: returns the prompt's accept.
+const ask = render => { scReRoute(row(3), false, render); return asks().pop(); };
+// The track is accepted, its removal answered: the render is under way.
+const startRender = () => { ask(true).cb(Prompt.AcceptRole); scReRemoved([42]); };
+"""
+
+WORLD = WORLD.replace("%CHANGES%", json.dumps(CHANGES))
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class PinnedTrackTest(unittest.TestCase):
+    def js(self, body):
+        res = run_node(WORLD + body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_a_number_that_now_means_another_song_is_not_acted_on_for_either_question(self):
+        self.js(r"""
+for (const render of [true, false]) {
+  for (const [name, change] of CHANGES) {
+    reset();
+    const q = ask(render);                                   // the question opens for library U, track 42
+    assert.ok(q, name);
+    Object.assign(world, change);                            // the number now resolves to something else
+    q.cb(Prompt.AcceptRole);
+    assert.deepEqual(log, [], name + ': nothing is removed');
+    assert.equal(scReFlow, null, name); assert.equal(timerArmed, false, name);
+    assert.deepEqual(notices(), ['%s'], name);               // the DJ is told to reopen the track
+  }
+}
+""" % CHANGED)
+
+    def test_a_track_engine_cannot_resolve_any_more_is_not_acted_on(self):
+        self.js(r"""
+reset();
+const q = ask(true);
+world.uri = '';                                              // Engine no longer says what the number is
+q.cb(Prompt.AcceptRole);
+assert.deepEqual(log, []);
+assert.equal(scReFlow, null);
+assert.equal(notices().length, 1);                           // never silent
+// ... and a question cannot even open for a track Engine cannot resolve
+reset(); world.uri = '';
+scReRoute(row(3), false, true);
+assert.equal(asks().length, 0); assert.deepEqual(log, []); assert.equal(notices().length, 1);
+""")
+
+    def test_the_same_track_still_goes_through_whatever_the_spelling(self):
+        self.js(r"""
+reset();
+world.uri = 'file:///media/USB/Music/Caf\u00e9.flac';              // Engine's own spelling (NFC)
+const q = ask(true);
+world.uri = 'file:///media/USB/Music/Cafe\u0301.flac';             // macOS spelling of the same name (NFD, #322)
+q.cb(Prompt.AcceptRole);
+assert.deepEqual(log, [['remove', '42']]);                    // the same file: removal proceeds
+assert.notEqual(scReFlow, null);
+""")
+
+    def test_a_swap_after_the_accept_declines_engines_removal_warning(self):
+        self.js(r"""
+for (const [name, change] of CHANGES) {
+  reset();
+  ask(true).cb(Prompt.AcceptRole);                            // removal asked for U/42
+  assert.deepEqual(log, [['remove', '42']], name);
+  Object.assign(world, change);                               // before Engine's warning is accepted, the number moves
+  prompts.length = 0;
+  scReWarning();
+  assert.deepEqual(log, [['remove', '42'], ['continue', false]], name);   // declined, never continue(true)
+  assert.equal(scReFlow, null, name); assert.equal(timerArmed, false, name);
+  assert.deepEqual(notices(), ['%s'], name);
+}
+// unchanged: the warning is accepted, once
+reset();
+ask(true).cb(Prompt.AcceptRole);
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', true]]);
+""" % CHANGED)
+
+    def test_a_swap_after_the_removal_answer_renders_nothing(self):
+        self.js(r"""
+for (const [name, change] of CHANGES) {
+  reset();
+  ask(true).cb(Prompt.AcceptRole);
+  Object.assign(world, change);                               // the removal was answered, then the number moved
+  scReRemoved([42]);
+  assert.deepEqual(log, [['remove', '42']], name);            // no render of the other song
+  assert.equal(scReRender, null, name); assert.equal(renderTimerArmed, false, name);
+  assert.deepEqual(notices(), ['%s'], name);
+}
+""" % CHANGED_AFTER)
+
+    def test_a_confirmation_without_its_pinned_track_is_not_acted_on(self):
+        self.js(r"""
+reset();
+scReConfirm('42', true);                                      // no pin: not a question this code opened
+scReConfirm('42', true, null);
+assert.deepEqual(log, []); assert.equal(scReFlow, null);
+assert.deepEqual(notices(), ['%s', '%s']);
+""" % (CHANGED, CHANGED))
+
+    def test_a_delete_is_pinned_too_but_never_renders(self):
+        self.js(r"""
+reset();
+const q = ask(false);
+world.uuid = 'v';
+q.cb(Prompt.AcceptRole);
+assert.deepEqual(log, []);
+reset();
+ask(false).cb(Prompt.AcceptRole);
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42']]);                    // unchanged delete: removed once, no render, as before
+""")
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class QueueIdentityTest(unittest.TestCase):
+    """Engine names each render job "<library folder>/<number> <library uuid>"."""
+
+    def js(self, body):
+        res = run_node(WORLD + body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_another_librarys_event_with_the_same_number_leaves_the_timer_running_and_the_failure_message_comes(self):
+        self.js(r"""
+reset(); startRender();
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+assert.equal(renderTimerArmed, true);
+scReQueued('/media/OTHER/Engine Library/42 other-library');   // library V's track 42, not ours
+assert.equal(renderTimerArmed, true); assert.notEqual(scReRender, null);
+assert.deepEqual(notices(), []);
+scReQueued('/media/USB/Engine Library/42');                   // no library uuid in the name: not ours
+scReQueued('/media/USB/Engine Library/42 u extra');
+assert.equal(renderTimerArmed, true);
+scReRenderLate();                                             // 10 s later Engine never named our track
+assert.deepEqual(notices(), ['%s']);                          // the existing translated failure still shows
+assert.equal(scReRender, null);
+""" % COULD_NOT_START)
+
+    def test_a_copy_of_the_library_in_another_folder_is_another_track(self):
+        self.js(r"""
+reset(); startRender();
+scReQueued('/media/COPY/Engine Library/42 u');                // same uuid and number, another stick
+assert.equal(renderTimerArmed, true); assert.notEqual(scReRender, null);
+scReQueued('/media/USB/Engine Library/42 U');                 // this stick; a UUID has no case
+assert.equal(renderTimerArmed, false); assert.equal(scReRender, null);
+assert.deepEqual(notices(), []);
+""")
+
+    def test_an_engine_dj_desktop_export_is_named_after_its_origin(self):
+        self.js(r"""
+// The Stems file of library u's track 42 is named "88 desk-uuid.stems": the server's map says so.
+for (const [event, confirms] of [['/media/USB/Engine Library/88 desk-uuid', true], ['/media/USB/Engine Library/88 DESK-UUID', true],
+                                 ['/media/USB/Engine Library/42 u', true],             // the track's own name is this track as well
+                                 ['/media/USB/Engine Library/88 other-uuid', false],   // another library's track 88
+                                 ['/media/USB/Engine Library/88 u', false],            // origin number with the wrong library
+                                 ['/media/USB/Engine Library/42 desk-uuid', false],
+                                 ['/media/OTHER/Engine Library/88 desk-uuid', false]]) {
+  reset();
+  scStemOrigin = {u: {'42': '88 desk-uuid'}};
+  startRender();
+  scReQueued(event);
+  assert.equal(renderTimerArmed, !confirms, event);
+  assert.equal(scReRender === null, confirms, event);
+}
+// Without the map the origin is unknown: only the track's own name confirms (the timer still ends it with a message).
+reset(); startRender();
+scReQueued('/media/USB/Engine Library/88 desk-uuid');
+assert.equal(renderTimerArmed, true);
+// A map that is not a map is no origin.
+for (const bad of [null, {u: null}, {u: {'42': 'x'}}, {u: {'42': '88'}}, {u: {'42': '88 a b'}}, {constructor: {'42': '88 z'}}]) {
+  reset(); scStemOrigin = bad; startRender();
+  scReQueued('/media/USB/Engine Library/88 z');
+  assert.equal(renderTimerArmed, true, JSON.stringify(bad));
+}
+""")
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class ConsoleIdentityTest(unittest.TestCase):
+    """The same guards for a request that comes from the Web Console."""
+
+    def js(self, body):
+        res = manager_run(WORLD + body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_another_librarys_queue_event_does_not_report_render_started(self):
+        self.js(r"""
+reset();
+scMgrStart(recalc()); scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+scReQueued('/media/OTHER/Engine Library/42 other-library');
+assert.deepEqual(sent, []);                                   // no false "render started"
+assert.equal(renderTimerArmed, true);
+scReRenderLate();
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'render_not_started'}]);
+""")
+
+    def test_the_exact_track_confirms_and_so_does_a_desktop_export_by_its_origin(self):
+        self.js(r"""
+reset();
+scMgrStart(recalc()); scReRemoved([42]);
+scReQueued('/media/USB/Engine Library/42 u');
+assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: 'render_started'}]);
+reset(); sent.length = 0;
+scMgrStart(Object.assign(recalc(), {originTrackId: 88, originUuid: 'DESK-UUID'})); scReRemoved([42]);
+scReQueued('/media/USB/Engine Library/88 other-uuid');
+assert.deepEqual(sent, []);
+scReQueued('/media/USB/Engine Library/88 desk-uuid');
+assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: 'render_started'}]);
+// A request without origin fields (the file carries the track's own name) is matched by the track's own name only.
+reset(); sent.length = 0;
+scMgrStart(recalc()); scReRemoved([42]);
+scReQueued('/media/USB/Engine Library/88 desk-uuid');
+assert.deepEqual(sent, []);
+""")
+
+    def test_a_swap_is_reported_at_each_step_and_nothing_is_removed_or_rendered(self):
+        self.js(r"""
+reset();
+scMgrStart(recalc());
+assert.deepEqual(log, [['remove', '42']]);
+// at Engine's warning
+world.uuid = 'v';
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', false]]);
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'identity'}]);
+// after the removal answer
+reset(); sent.length = 0;
+scMgrStart(recalc());
+world.uuid = 'v';
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42']]);                    // never a render of library V's track
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'render_not_started'}]);
+assert.equal(scReRender, null);
+""")
+
+
+if __name__ == "__main__":
+    unittest.main()

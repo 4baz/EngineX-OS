@@ -10,7 +10,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from test_stems_reanalyze_qml import FUNCS as RE_FUNCS, PRELUDE, REPO, bp, extract_fn, timer_body  # noqa: E402  (puts tools/ui-mod on sys.path)
+from test_stems_reanalyze_qml import FUNCS as RE_FUNCS, PRELUDE, REPO, bp, extract_fn, present_functions, timer_body  # noqa: E402  (puts tools/ui-mod on sys.path)
 
 I18N = REPO / "tools/ui-mod/i18n.tsv"
 SWIPE = "Views/BrowseView/Components/Components/Swipe{}Item.qml"
@@ -26,7 +26,7 @@ def i18n_rows():
 
 
 def run_js(funcs, body, extra=""):
-    src = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in funcs)
+    src = present_functions(funcs)
     script = PRELUDE + extra + src + "\n" + body
     chk = subprocess.run(["node", "--check", "-"], input=script, capture_output=True, text=True)
     assert chk.returncode == 0, chk.stderr
@@ -34,7 +34,7 @@ def run_js(funcs, body, extra=""):
 
 
 DELETE_PRELUDE = r"""
-root.scReConfirm = (u, r) => scReConfirm(u, r);   // the real root passes the question's kind on
+root.scReConfirm = (u, r, p) => scReConfirm(u, r, p);   // the real root passes the question's kind and its pinned track on
 const asksDeleteRow = () => scReRoute(row(3), false, false);
 """
 

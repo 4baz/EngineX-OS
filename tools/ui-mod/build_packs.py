@@ -8296,7 +8296,9 @@ SERVICES_MAIN = """
 	// here: the stock path runs unchanged. Only Engine's own answer naming exactly this track moves the flow on; the timer only ends it with a
 	// message, it never starts the render.
 	property var scReFlow: null // {uid, warned}, plus {render, reqId} for a Web Console request: the one confirmed track waiting for Engine's removal answer
-	property var scReRender: null // {uid, reqId}: startRenderTracks returned; waits for Engine to name this track as queued (scReQueued) or ends with a message
+	property var scReRender: null // {uid, reqId, pin}: startRenderTracks returned; waits for Engine to name this very track as queued (scReQueued) or ends with a message
+	property var scReFlowPin: null // what the confirmed track was when it was chosen (scRePin); the flow acts on nothing else
+	property var scStemOrigin: ({}) // library uuid -> {track id: "<origin track id> <origin library uuid>"}: Stems files named after another library (Engine DJ Desktop exports)
 	property string scReAsking: "" // token (<n>:<track>) of the open "Analyze Again?" prompt; only its own accept starts a flow
 	property int scReAskSeq: 0
 	property var scReOpenAt: ({}) // uid -> when its removal was asked and not answered yet (a timed-out flow leaves one behind)
@@ -8305,6 +8307,66 @@ SERVICES_MAIN = """
 		const lines = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "").split("\\n")
 		const m = /(?:^|[?&])uri=([^&#]*)/.exec(lines[0] || "")
 		return m ? m[1] : ""
+	}
+	// What Engine says a universal track id is right now: its library (database UUID and folder), the library's own number for the track
+	// and the file. null when Engine cannot say. A number can point to another library's track after a stick was swapped, so the
+	// Analyze Again / Delete Stems flow pins this when its question opens and compares again before it removes anything, before it
+	// accepts Engine's warning and before it renders: a confirmation never follows a number to another song.
+	function scReParse(uid) {
+		try {
+			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
+			const line = raw.split("\\n")[0] || ""
+			const head = line.split("&uri=")[0]
+			const m = /[?&]databaseUuid=([^&#]+)/.exec(head)
+			const t = /[?&]trackId=(\\d+)(?:[&#]|$)/.exec(head)
+			const u = /(?:^|[?&])uri=([^&#]*)/.exec(line)
+			if (!m || !t || !u) return null
+			const dir = /^(?:file:\\/\\/)?([^?#]*)\\/Database2\\/m\\.db(?:[?#]|$)/i.exec(head)
+			const uri = scReNorm(u[1])
+			if (!uri) return null
+			return {uid: String(uid), uuid: decodeURIComponent(m[1]).trim().toLowerCase(), tid: parseInt(t[1]), uri: uri, root: dir ? scReNorm(dir[1]) : "", origin: null}
+		} catch (e) {
+			return null
+		}
+	}
+	// The number and library in the track's Stems file name when that names another library (an Engine DJ Desktop export), from the
+	// server's cached map; null when the file is named after the track itself or the map does not know it.
+	function scStemOriginOf(uuid, tid) {
+		const all = scStemOrigin && typeof scStemOrigin === "object" ? scStemOrigin : {}
+		const lib = Object.prototype.hasOwnProperty.call(all, uuid) ? all[uuid] : null
+		const s = lib && typeof lib === "object" && Object.prototype.hasOwnProperty.call(lib, String(tid)) ? String(lib[String(tid)]) : ""
+		const m = /^(\\d+) (\\S+)$/.exec(s)
+		return m ? {id: parseInt(m[1]), uuid: m[2].toLowerCase()} : null
+	}
+	function scRePin(uid, origin) {
+		const p = scReParse(uid)
+		if (p) p.origin = origin || scStemOriginOf(p.uuid, p.tid)
+		return p
+	}
+	function scReSame(a, b) {
+		return !!a && !!b && a.uid === b.uid && a.uuid === b.uuid && a.tid === b.tid && a.uri === b.uri && a.root === b.root
+	}
+	// Engine names the render job of a track "<library folder>/<number> <library uuid>": the number and library of the Stems file,
+	// which are the track's own, or the origin ones of an Engine DJ Desktop export. Only the track pinned for this flow counts: the
+	// same number in another library (or in another copy of this one) is another song.
+	function scReQueueMatches(pin, track) {
+		if (!pin) return false
+		const s = String(track || "")
+		const cut = s.lastIndexOf("/")
+		const m = /^(\\d+) (\\S+)$/.exec(cut >= 0 ? s.slice(cut + 1) : s)
+		if (!m) return false
+		const id = parseInt(m[1]), uuid = m[2].toLowerCase()
+		const own = id === pin.tid && uuid === pin.uuid
+		const named = !!pin.origin && id === pin.origin.id && uuid === pin.origin.uuid
+		if (!own && !named) return false
+		return !pin.root || (cut >= 0 && scReNorm(s.slice(0, cut)) === pin.root)
+	}
+	// The track is not the one that was chosen (or Engine cannot say any more): nothing is acted on, and the DJ reopens the track.
+	// `afterRemoval`: its Stems were already removed and only the new analysis was held back.
+	function scReChanged(reqId, afterRemoval) {
+		if (reqId) scMgrReport(reqId, "failed", afterRemoval ? "render_not_started" : "identity")
+		else if (afterRemoval) scReNotice("This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.")
+		else scReNotice("This track changed or could not be checked. Open it again from the list and try again.")
 	}
 	function scReNorm(u) {
 		let s = String(u || "")
@@ -8381,6 +8443,9 @@ SERVICES_MAIN = """
 	function scReAsk(uid, render) {
 		const del = render === false
 		if (!scReCheck(uid, render)) return true
+		// The question is about this library, this number and this file; accepting it acts on that track and on nothing else.
+		const pin = scRePin(uid)
+		if (!pin) { scReChanged("", false); return true }
 		try {
 			// One open question at a time: an older prompt is dropped, and only the newest one's accept can start a flow.
 			try { PlanckGUI.views.prompts.drop("EngineXAnalyzeAgain") } catch (e) {}
@@ -8403,7 +8468,7 @@ SERVICES_MAIN = """
 			p.finished.connect(function(role) {
 				if (scReAsking !== tok) return
 				scReAsking = ""
-				if (role === Prompt.AcceptRole) root.scReConfirm(uid, render)
+				if (role === Prompt.AcceptRole) root.scReConfirm(uid, render, pin)
 			})
 		} catch (e) {
 			scReAsking = ""
@@ -8415,14 +8480,22 @@ SERVICES_MAIN = """
 		}
 		return true
 	}
-	function scReConfirm(uid, render) {
+	function scReConfirm(uid, render, pin) {
 		// The deck may have loaded the track while the prompt was open.
 		if (!scReCheck(uid, render)) return
-		scReBegin(uid, render !== false, "")
+		// A question without its pin is not acted on.
+		if (!pin) { scReChanged("", false); return }
+		scReBegin(uid, render !== false, "", pin)
 	}
 	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
 	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
-	function scReBegin(uid, render, reqId) {
+	// `pin` is what the open question was about (a deck-started flow); the track must still be exactly that. A Web Console request
+	// brings the origin identity of its Stems file instead (`origin`) and was checked against the library and number by scMgrMaps.
+	function scReBegin(uid, render, reqId, pin, origin) {
+		const cur = scRePin(uid, origin)
+		if (!cur || (pin && !scReSame(pin, cur))) { scReChanged(reqId, false); return }
+		if (pin && pin.origin && !cur.origin) cur.origin = pin.origin
+		scReFlowPin = cur
 		// A deck-started Delete carries render:false too (nothing is analyzed after it); a deck-started Analyze Again keeps {uid, warned}.
 		scReFlow = reqId ? {uid: uid, warned: false, render: render, reqId: reqId} : render === false ? {uid: uid, warned: false, render: false} : {uid: uid, warned: false}
 		// An earlier removal of this track that timed out may still be answered: that answer is not this flow's (scReRemoved).
@@ -8478,8 +8551,15 @@ SERVICES_MAIN = """
 			scReRenderFailed(f.reqId)
 			return
 		}
+		// The number may point to another song by now: nothing is rendered for a track that is not the one that was chosen.
+		let cur = null
+		try { cur = scRePin(f.uid) } catch (e) {}
+		if (!scReSame(scReFlowPin, cur)) {
+			scReChanged(f.reqId, true)
+			return
+		}
 		// Armed before the call: Engine may name the track inside it. Only that naming, or the timer, ends the wait.
-		scReRender = {uid: f.uid, reqId: f.reqId || ""}
+		scReRender = {uid: f.uid, reqId: f.reqId || "", pin: scReFlowPin}
 		scReRenderTimeout.restart()
 		try {
 			q.startRenderTracks(f.uid)
@@ -8494,13 +8574,13 @@ SERVICES_MAIN = """
 		else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
 	}
 	// Engine names each track it queues "<library>/<track id> <library uuid>" (enqueueTrackRenderJob). Only the exact track of the
-	// render just started confirms it; a console request then reports done / render_started. The deck says nothing: its own
-	// track row shows the queue.
+	// render just started confirms it, by library and number (scReQueueMatches); a console request then reports done / render_started.
+	// An event for anything else leaves the timer running, so a refused render still ends with its message. The deck says nothing
+	// on success: its own track row shows the queue.
 	function scReQueued(track) {
 		const r = scReRender
 		if (!r) return
-		const m = /(?:^|\\/)(\\d+) [^\\/]*$/.exec(String(track || ""))
-		if (!m || m[1] !== r.uid) return
+		if (!scReQueueMatches(r.pin, track)) return
 		scReRenderTimeout.stop()
 		scReRender = null
 		if (r.reqId) scMgrReport(r.reqId, "done", "render_started")
@@ -8543,7 +8623,9 @@ SERVICES_MAIN = """
 		const busy = scReOccupancy(uid)
 		if (busy === "loaded") { scMgrReport(req.id, "skipped", "loaded"); return }
 		if (busy) { scMgrReport(req.id, "failed", "deck_unknown"); return }
-		scReBegin(uid, req.action === "recalculate", req.id)
+		// The number and library in the Stems file's own name, when that names another library (an Engine DJ Desktop export).
+		const origin = req.originTrackId > 0 && req.originUuid ? {id: parseInt(req.originTrackId), uuid: String(req.originUuid).trim().toLowerCase()} : null
+		scReBegin(uid, req.action === "recalculate", req.id, null, origin)
 	}
 	function scMgrReport(reqId, status, reason) {
 		if (!reqId || typeof XMLHttpRequest !== "function") return
@@ -8604,6 +8686,7 @@ SERVICES_MAIN = """
 				try { d = JSON.parse(x.responseText) } catch (e) {}
 				if (!d || d.ready !== true || !(d.version > 0) || !d.libraries || typeof d.libraries !== "object") return
 				root.scStemSrcEpoch = typeof d.epoch === "string" ? d.epoch : ""
+				root.scStemOrigin = d.origins && typeof d.origins === "object" ? d.origins : {}
 				root.scStemSrc = d.libraries
 				root.scStemSrcVer = d.version
 			}
@@ -8679,6 +8762,17 @@ SERVICES_MAIN = """
 			else if (busy === "loaded" && f.render === false) scReNotice("This track is loaded on a deck. Eject it from every deck before deleting its Stems.")
 			else if (busy === "loaded") scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again.")
 			else scReNotice("A deck's state is unknown. Try again in a moment.")
+			return
+		}
+		// And the track must still be the one that was chosen: Engine deletes right after this.
+		let cur = null
+		try { cur = scRePin(f.uid) } catch (e) {}
+		if (!scReSame(scReFlowPin, cur)) {
+			q.continueStemsFileRemoval(false)
+			scReTimeout.stop()
+			scReFlow = null
+			delete scReOpenAt[f.uid]
+			scReChanged(f.reqId, false)
 			return
 		}
 		q.continueStemsFileRemoval(true)
