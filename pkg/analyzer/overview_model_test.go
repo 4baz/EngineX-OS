@@ -302,3 +302,155 @@ func BenchmarkOverviewProgress(b *testing.B) {
 		}
 	}
 }
+
+// fillOverviewTestSignal writes a cheap, varied waveform (a deterministic pseudo-noise with a slow beat) at the
+// given absolute position, for the tests that need minutes of input.
+func fillOverviewTestSignal(buf []float32, pos int64) {
+	for i := range buf {
+		n := pos + int64(i)
+		v := float32((n*7919)%2001-1000) / 4000
+		if (n/22050)%2 == 0 {
+			v *= 0.4
+		}
+		buf[i] = v
+	}
+}
+
+// publishedBins feeds a track through the accumulator in chunks of the given sizes (cycled), asks for a progress
+// block after every chunk, and returns every block's bins in order and the bin count of each block.
+func publishedBins(t *testing.T, acc *overviewAcc, total int64, chunkSizes []int) (bins []byte, counts []int) {
+	t.Helper()
+	buf := make([]float32, 0)
+	for pos, k := int64(0), 0; pos < total; k++ {
+		n := min(int64(chunkSizes[k%len(chunkSizes)]), total-pos)
+		if int(n) > cap(buf) {
+			buf = make([]float32, n)
+		}
+		chunk := buf[:n]
+		fillOverviewTestSignal(chunk, pos)
+		acc.process(chunk)
+		pos += n
+		block, ok := acc.progress(total)
+		if !ok {
+			continue
+		}
+		count := binary.BigEndian.Uint64(block[:8])
+		if count == 0 || len(block) != 24+3*int(count)+3 || binary.BigEndian.Uint64(block[8:16]) != OverviewEntries {
+			t.Fatalf("malformed block: count=%d length=%d", count, len(block))
+		}
+		bins = append(bins, block[24:24+3*int(count)]...)
+		counts = append(counts, int(count))
+		if len(bins)/3 > OverviewEntries {
+			t.Fatalf("%d bins published after %d samples, the overview has %d", len(bins)/3, pos, OverviewEntries)
+		}
+	}
+	return bins, counts
+}
+
+// Every bin goes out exactly once, also across the merge of the energy cells: the merge used to reset the count of
+// bins already sent, so the next block started again at bin 0 and a long track sent 1,298 bins of 1,024 (the deck
+// side rejects that and falls back to stock Engine after the strip was drawn).
+func TestOverviewProgressPublishesEachBinOnce(t *testing.T) {
+	old := maxOverviewCells
+	maxOverviewCells = 1 << 9 // a minute of audio reaches the merge many times over
+	defer func() { maxOverviewCells = old }()
+	const total = int64(60 * 44100)
+	acc := newOverviewAccHint(44100, total)
+	bins, _ := publishedBins(t, acc, total, []int{4096 + 77, 1000, 3001})
+	if acc.progressEpoch < 3 {
+		t.Fatalf("only %d merges of the cells: the test does not reach the case", acc.progressEpoch)
+	}
+	if len(bins)/3 != OverviewEntries {
+		t.Fatalf("%d bins published, want %d", len(bins)/3, OverviewEntries)
+	}
+	if _, _, ok := acc.finish(); !ok {
+		t.Fatal("the final overview is refused after the merges")
+	}
+}
+
+// The default limit is reached by a long mix: 20 minutes at 44.1 kHz make 826,000 cells against 524,288 allowed.
+func TestOverviewProgressTwentyMinutes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("20 minutes of audio")
+	}
+	const total = int64(20 * 60 * 44100)
+	acc := newOverviewAccHint(44100, total)
+	bins, counts := publishedBins(t, acc, total, []int{16384})
+	if acc.progressEpoch == 0 {
+		t.Fatal("no merge of the cells: the test does not reach the case")
+	}
+	if len(bins)/3 != OverviewEntries {
+		t.Fatalf("%d bins published in %d blocks, want %d", len(bins)/3, len(counts), OverviewEntries)
+	}
+	if _, _, ok := acc.finish(); !ok {
+		t.Fatal("the final overview is refused")
+	}
+}
+
+// Without a merge, the blocks are the final overview itself, byte for byte, whatever size the decoder's chunks have
+// (the old incremental version integrated the unfinished cell and then skipped its remainder, so chunks that did not
+// end on a cell boundary moved every later bin).
+func TestOverviewProgressBinsEqualFinal(t *testing.T) {
+	const total = int64(90 * 44100)
+	acc := newOverviewAccHint(44100, total)
+	bins, _ := publishedBins(t, acc, total, []int{1000, 3001, 777, 4096, 5})
+	final, _, ok := acc.finish()
+	if !ok || acc.progressEpoch != 0 {
+		t.Fatalf("final ok=%v merges=%d", ok, acc.progressEpoch)
+	}
+	if len(bins)/3 != OverviewEntries {
+		t.Fatalf("%d bins published, want %d", len(bins)/3, OverviewEntries)
+	}
+	for i := 0; i < OverviewEntries; i++ {
+		for b := 0; b < 3; b++ {
+			if got := bins[3*i+b]; got != final[i][b] {
+				t.Fatalf("bin %d band %d: progressive %d, final %d", i, b, got, final[i][b])
+			}
+		}
+	}
+}
+
+// The merge keeps every sample: an odd cell count used to lose the last, unpaired cell at every merge.
+func TestOverviewCompactionConservesEnergy(t *testing.T) {
+	old := maxOverviewCells
+	defer func() { maxOverviewCells = old }()
+	totals := func(a *overviewAcc) (n, sq0, sq1, sq2, abs float64) {
+		all := append(append([]overviewCell{}, a.cells...), a.grp, a.cur)
+		for _, c := range all {
+			n += c.n
+			sq0 += c.sq[0]
+			sq1 += c.sq[1]
+			sq2 += c.sq[2]
+			abs += c.abs
+		}
+		return
+	}
+	const samples = 44100 * 30
+	feed := func(limit int) *overviewAcc {
+		maxOverviewCells = limit
+		a := newOverviewAccHint(44100, samples)
+		buf := make([]float32, 2999)
+		for pos := int64(0); pos < samples; {
+			n := min(int64(len(buf)), samples-pos)
+			fillOverviewTestSignal(buf[:n], pos)
+			a.process(buf[:n])
+			pos += n
+		}
+		return a
+	}
+	ref := feed(1 << 30)
+	merged := feed(1 << 9) // an even limit: every merge starts from an odd count, 513 cells
+	if merged.progressEpoch == 0 {
+		t.Fatal("no merge of the cells")
+	}
+	rn, r0, r1, r2, ra := totals(ref)
+	mn, m0, m1, m2, ma := totals(merged)
+	if mn != rn || mn != samples {
+		t.Fatalf("the merged model represents %v samples, the reference %v, want %d", mn, rn, samples)
+	}
+	for name, pair := range map[string][2]float64{"low": {m0, r0}, "mid": {m1, r1}, "high": {m2, r2}, "abs": {ma, ra}} {
+		if math.Abs(pair[0]-pair[1]) > 1e-6*math.Abs(pair[1]) {
+			t.Errorf("%s energy %v after the merges, %v without", name, pair[0], pair[1])
+		}
+	}
+}

@@ -44,10 +44,12 @@ const (
 	overviewCellSeconds = 64.0 / 44100
 	// bandPeakWindowSeconds is the window over which the band RMS gives trackData's band peak.
 	bandPeakWindowSeconds = 0.0145
-	// maxOverviewCells bounds the energy cells kept per track (about 12 minutes at 44.1 kHz); past it
-	// neighbouring cells merge, which only coarsens where inside a bin the energy is placed.
-	maxOverviewCells = 1 << 19
 )
+
+// maxOverviewCells bounds the energy cells kept per track (about 12 minutes at 44.1 kHz); past it neighbouring
+// cells merge, which only coarsens where inside a bin the energy is placed. A variable so a test can reach the
+// merge with a short signal.
+var maxOverviewCells = 1 << 19
 
 // overviewBandScale is the byte value of a band at full-scale level, per band.
 var overviewBandScale = [3]float64{480, 491, 459}
@@ -176,20 +178,38 @@ func (o *overviewAcc) pushCell() {
 	o.grp = overviewCell{}
 	o.grpN = 0
 	if len(o.cells) > maxOverviewCells {
-		half := len(o.cells) / 2
-		for i := 0; i < half; i++ {
-			a, b := o.cells[2*i], o.cells[2*i+1]
-			for c := 0; c < 3; c++ {
-				a.sq[c] += b.sq[c]
-			}
-			a.abs += b.abs
-			a.n += b.n
-			o.cells[i] = a
-		}
-		o.cells = o.cells[:half]
-		o.grpWant *= 2
-		o.progressEpoch++
+		o.compactCells()
 	}
+}
+
+// compactCells merges neighbouring cells in pairs and doubles the group size. When the count is odd the last cell
+// has no partner: it is carried as the first half of the next, doubled group instead of being dropped, so no
+// sample leaves the model and the track's duration still matches the cells that represent it.
+func (o *overviewAcc) compactCells() {
+	n := len(o.cells)
+	var carry overviewCell
+	carried := n%2 == 1
+	if carried {
+		carry = o.cells[n-1]
+		n--
+	}
+	for i := 0; i < n/2; i++ {
+		a, b := o.cells[2*i], o.cells[2*i+1]
+		for c := 0; c < 3; c++ {
+			a.sq[c] += b.sq[c]
+		}
+		a.abs += b.abs
+		a.n += b.n
+		o.cells[i] = a
+	}
+	o.cells = o.cells[:n/2]
+	was := o.grpWant
+	o.grpWant *= 2
+	if carried {
+		o.grp = carry
+		o.grpN = was
+	}
+	o.progressEpoch++
 }
 
 // finish closes the tail and returns the 1024 overview bytes (low, mid, high per bin) and the three band
@@ -218,6 +238,9 @@ func (o *overviewAcc) binLevels() (lv [OverviewEntries][3]float64, peaks [3]floa
 	}
 	if o.grp.n > 0 {
 		o.pushCell()
+		if o.grp.n > 0 { // a merge carried an unpaired cell: it is the track's last cell
+			o.pushCell()
+		}
 	}
 	if o.total < OverviewEntries {
 		return lv, peaks, false
@@ -229,37 +252,12 @@ func (o *overviewAcc) binLevels() (lv [OverviewEntries][3]float64, peaks [3]floa
 		}
 	}
 	// Per-cell level of each band: mean power (smoothed for low and mid) and mean absolute value (high).
-	taus := [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}
 	var prev [2]float64
 	var sums [OverviewEntries][3]float64
 	total := float64(o.total)
 	start := 0.0
 	for _, c := range o.cells {
-		var level [3]float64
-		if c.n == 0 {
-			start += c.n
-			continue
-		}
-		for b := 0; b < 2; b++ {
-			a := math.Exp(-c.n / taus[b])
-			prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
-			level[b] = prev[b]
-		}
-		level[2] = c.abs / c.n
-		cellStart, cellEnd := start, start+c.n
-		for cellStart < cellEnd {
-			bin := int(cellStart * OverviewEntries / total)
-			if bin >= OverviewEntries {
-				bin = OverviewEntries - 1
-			}
-			binEnd := float64(bin+1) * total / OverviewEntries
-			weight := math.Min(cellEnd, binEnd) - cellStart
-			for b := 0; b < 3; b++ {
-				sums[bin][b] += level[b] * weight
-			}
-			cellStart += weight
-		}
-		start = cellEnd
+		o.integrateCell(c, total, &prev, &start, &sums)
 	}
 	span := total / OverviewEntries
 	for i := range lv {
@@ -302,10 +300,47 @@ func (o *overviewAcc) apply(res *Result) bool {
 	return true
 }
 
-// progress returns the next native overview block once at least one new bin is
-// available. The accumulator is copied before finishing so calling this while
-// decoding never changes the final result. totalHint is the decoder's complete
-// sample count; the block contains only the prefix that has been decoded.
+// integrateCell adds the level of one cell to the bin sums, for a track of total samples. prev is the smoothing
+// state of the low and mid bands and start the position of the cell, both carried from cell to cell.
+func (o *overviewAcc) integrateCell(c overviewCell, total float64, prev *[2]float64, start *float64, sums *[OverviewEntries][3]float64) {
+	if c.n == 0 {
+		return
+	}
+	taus := [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}
+	var level [3]float64
+	for b := 0; b < 2; b++ {
+		a := math.Exp(-c.n / taus[b])
+		prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
+		level[b] = prev[b]
+	}
+	level[2] = c.abs / c.n
+	cellStart, cellEnd := *start, *start+c.n
+	for cellStart < cellEnd {
+		bin := int(cellStart * OverviewEntries / total)
+		if bin >= OverviewEntries {
+			bin = OverviewEntries - 1
+		}
+		binEnd := float64(bin+1) * total / OverviewEntries
+		weight := math.Min(cellEnd, binEnd) - cellStart
+		if weight <= 0 {
+			break
+		}
+		for b := 0; b < 3; b++ {
+			sums[bin][b] += level[b] * weight
+		}
+		cellStart += weight
+	}
+	*start = cellEnd
+}
+
+// progress returns the next native overview block once at least one new bin is complete. totalHint is the
+// decoder's complete sample count; the block holds only bins that no earlier block carried, so every bin goes out
+// exactly once, even across a merge of the cells (which only makes the model integrate the cells again).
+//
+// A bin is complete when the finished cells cover it: the cell still filling is left out, because it changes with
+// every sample and would make a block differ from the final overview. Once every sample is in, the open cell is the
+// track's last and the bins that remain are complete too. Calling this while decoding never changes the final
+// result: nothing here touches the cells, and the pending cell is integrated into a copy.
 func (o *overviewAcc) progress(totalHint int64) ([]byte, bool) {
 	if totalHint <= 0 || o.total <= 0 {
 		return nil, false
@@ -313,77 +348,51 @@ func (o *overviewAcc) progress(totalHint int64) ([]byte, bool) {
 	if totalHint < o.total {
 		totalHint = o.total
 	}
-	available := int((o.total * OverviewEntries) / totalHint)
-	if available > OverviewEntries {
-		available = OverviewEntries
-	}
+	total := float64(totalHint)
 	if o.progressSeenEpoch != o.progressEpoch {
+		// The cells were merged: integrate them again from the start. What was published stays published.
 		o.progressCellIndex = 0
 		o.progressStart = 0
 		o.progressPrev = [2]float64{}
 		o.progressSums = [OverviewEntries][3]float64{}
-		o.progressBins = 0
-		o.progressMax = [3]byte{}
 		o.progressSeenEpoch = o.progressEpoch
 	}
-	clone := *o
-	// Finalize only the pending tail in a shallow snapshot. Completed cells stay
-	// shared, so a progress update never copies the whole track.
-	clone.cells = o.cells
-	if clone.cur.n > 0 {
-		clone.closeCell()
+	for _, c := range o.cells[o.progressCellIndex:] {
+		o.integrateCell(c, total, &o.progressPrev, &o.progressStart, &o.progressSums)
 	}
-	if clone.grp.n > 0 {
-		clone.pushCell()
-	}
-	prev := o.progressPrev
-	start := o.progressStart
-	sums := o.progressSums
-	for _, c := range clone.cells[o.progressCellIndex:] {
-		if c.n == 0 {
-			continue
-		}
-		var level [3]float64
-		for b := 0; b < 2; b++ {
-			a := math.Exp(-c.n / [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}[b])
-			prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
-			level[b] = prev[b]
-		}
-		level[2] = c.abs / c.n
-		cellStart, cellEnd := start, start+c.n
-		for cellStart < cellEnd {
-			bin := int(cellStart * OverviewEntries / float64(totalHint))
-			if bin >= OverviewEntries {
-				bin = OverviewEntries - 1
-			}
-			binEnd := float64(bin+1) * float64(totalHint) / OverviewEntries
-			weight := math.Min(cellEnd, binEnd) - cellStart
-			if weight <= 0 {
-				break
-			}
+	o.progressCellIndex = len(o.cells)
+	sums := &o.progressSums
+	covered := o.progressStart
+	if o.total >= totalHint {
+		tail := o.grp
+		if o.cur.n > 0 {
 			for b := 0; b < 3; b++ {
-				sums[bin][b] += level[b] * weight
+				tail.sq[b] += o.cur.sq[b]
 			}
-			cellStart += weight
+			tail.abs += o.cur.abs
+			tail.n += o.cur.n
 		}
-		start = cellEnd
+		if tail.n > 0 {
+			prev, start := o.progressPrev, o.progressStart
+			local := o.progressSums
+			o.integrateCell(tail, total, &prev, &start, &local)
+			sums, covered = &local, start
+		}
 	}
-	o.progressCellIndex = len(clone.cells)
-	o.progressStart = start
-	o.progressPrev = prev
-	o.progressSums = sums
+	available := int(covered * OverviewEntries / total)
+	if covered >= total || available > OverviewEntries {
+		available = OverviewEntries
+	}
 	if available <= o.progressBins {
 		return nil, false
 	}
 	maxima := o.progressMax
-	span := float64(totalHint) / OverviewEntries
+	span := total / OverviewEntries
 	var bins [OverviewEntries][3]uint8
 	for i := o.progressBins; i < available; i++ {
 		bins[i][0] = overviewByte(math.Sqrt(sums[i][0]/span), 0)
 		bins[i][1] = overviewByte(math.Sqrt(sums[i][1]/span), 1)
 		bins[i][2] = overviewByte(sums[i][2]/span, 2)
-	}
-	for i := o.progressBins; i < available; i++ {
 		maxima[0] = max(maxima[0], bins[i][0])
 		maxima[1] = max(maxima[1], bins[i][1])
 		maxima[2] = max(maxima[2], bins[i][2])
@@ -392,7 +401,7 @@ func (o *overviewAcc) progress(totalHint int64) ([]byte, bool) {
 	var out bytes.Buffer
 	binary.Write(&out, binary.BigEndian, uint64(count))
 	binary.Write(&out, binary.BigEndian, uint64(OverviewEntries))
-	binary.Write(&out, binary.BigEndian, float64(totalHint)/OverviewEntries)
+	binary.Write(&out, binary.BigEndian, total/OverviewEntries)
 	for i := o.progressBins; i < available; i++ {
 		out.Write(bins[i][:])
 	}
