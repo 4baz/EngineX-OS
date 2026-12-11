@@ -6,13 +6,28 @@ BIN=${BIN:?set BIN to the directory with cfx_render and cfx_compare}
 R="$BIN/cfx_render"; C="$BIN/cfx_compare"
 T=$(mktemp -d /tmp/cfx-trender-XXXXXX)
 trap 'rm -rf "$T"' EXIT
+HF=$T/hashfail
 fail=0; n=0
 ok() { n=$((n+1)); if [ "$1" = 0 ]; then :; else echo "FAIL: $2"; fail=$((fail+1)); fi; }
-hash_of() { "$@" --quiet --hash | sed 's/ .*//'; }
+# hash_of <renderer command>: prints the 16-hex hash. The renderer's own exit status and the shape of its output are checked first
+# (no pipeline: its status would be sed's). On any failure it prints nothing and appends a line to $HF, which fails the run
+# at the end (two empty results must never compare equal as "same output").
+hash_of() {
+  if ho=$("$@" --quiet --hash 2>"$T/hash_err"); then hr=0; else hr=$?; fi
+  if [ "$hr" -ne 0 ]; then echo "renderer exit $hr: $*" >> "$HF"; return 1; fi
+  if ! printf '%s\n' "$ho" | grep -Eq '^hash=[0-9a-f]{16} frames=[0-9]+ channels=[0-9]+ rate=[0-9]+$'; then
+    echo "malformed output '$ho': $*" >> "$HF"; return 1
+  fi
+  ho=${ho#hash=}; printf '%s\n' "${ho%% *}"
+}
 num() { sed -n "s/.*\"$2\": \\(-\\?[0-9.e+-]*\\).*/\\1/p" "$1" | head -1; }
 # floating compare: fcmp A OP B
 fcmp() { awk -v a="$1" -v b="$3" "BEGIN{exit !(a $2 b)}"; }
 
+# 0. self-test of hash_of: a failing renderer, an empty one and a malformed one must each be recorded (and return non-zero)
+(HF=$T/hf_self; hash_of sh -c 'echo "hash=0123456789abcdef frames=1 channels=1 rate=1"; exit 3' >/dev/null; hash_of true >/dev/null
+ hash_of sh -c 'echo hash=xyz' >/dev/null; hash_of sh -c 'echo "hash=0123456789abcdef frames=1 channels=1 rate=1"' >/dev/null)
+[ "$(wc -l < $T/hf_self | tr -d ' ')" = 3 ]; ok $? "hash_of self-test: expected 3 recorded failures (exit status, empty, malformed), got $(wc -l < $T/hf_self 2>/dev/null)"
 # 1. block-size invariance, with automation, ramps, a reset and a rate switch, mono and stereo
 for ch in 2 1; do
   base=
@@ -80,8 +95,12 @@ b=$(hash_of $R --effect _test --gen noise --duration 0.5 --set color=127.4c)
 b=$(hash_of $R --effect _test --gen noise --duration 0.5 --set color=128c)
 [ "$a" != "$b" ]; ok $? "code 128 equals code 127"
 # 12. every registry effect renders without non-finite samples and passes through its stub or processes
-for e in $($R --list | grep -v '^_\|^none$'); do
+$R --list > $T/list.txt; ok $? "cfx_render --list failed"
+effects=$(grep -v '^_\|^none$' $T/list.txt || true)
+[ "$(printf '%s\n' "$effects" | wc -l | tr -d ' ')" -ge 12 ]; ok $? "registry lists fewer than 12 effects"
+for e in $effects; do
   $R --quiet --effect $e --gen music --duration 1 --tail 0.5 --set color=0.8 --hash >/dev/null; ok $? "effect $e failed to render"
 done
+[ ! -s $HF ]; ok $? "a hash render failed or printed malformed output: $(cat $HF 2>/dev/null)"
 echo "test_render.sh: $((n-fail))/$n checks passed"
 [ $fail -eq 0 ]

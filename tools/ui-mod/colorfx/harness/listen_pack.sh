@@ -12,12 +12,21 @@ out=$1; shift
 mkdir -p "$out"
 tmp=$(mktemp -d /tmp/cfx-pack-XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-CC=${CC:-gcc} OUT="$tmp" sh "$here/build.sh" cfx_render >/dev/null
+[ -n "${CFX_RENDER_BIN:-}" ] || CC=${CC:-gcc} OUT="$tmp" sh "$here/build.sh" cfx_render >/dev/null
 R="$tmp/cfx_render"
-if [ $# -gt 0 ]; then effects="$*"; else effects=$($R --list | grep -v '^_\|^none$'); fi
+[ -z "${CFX_RENDER_BIN:-}" ] || R=$CFX_RENDER_BIN   # test hook: use this renderer instead of the built one
+if [ $# -gt 0 ]; then
+    effects="$*"
+else
+    # no pipeline: the status of "R --list | grep" would be grep's
+    "$R" --list > "$tmp/list.txt" || { echo "listen_pack: '$R --list' failed" >&2; exit 1; }
+    effects=$(grep -v '^_\|^none$' "$tmp/list.txt" || true)
+    [ -n "$effects" ] || { echo "listen_pack: the renderer lists no effects" >&2; exit 1; }
+fi
 commit=${CFX_COMMIT:-unknown}
 COMMON="--rate 48000 --channels 2 --gen music --duration 8 --block 512 --format pcm16 --quiet"
 $R --effect none $COMMON --out "$out/music-dry.wav"
+[ -s "$out/music-dry.wav" ] || { echo "listen_pack: music-dry.wav is missing or empty" >&2; exit 1; }
 {
 cat <<MD
 # ColorFX listening pack
@@ -51,6 +60,10 @@ for e in $effects; do
     $R --effect "$e" $COMMON --auto "color:ramp:0@0,1@8" --out "$out/$e-sweep-slow.wav"
     $R --effect "$e" $COMMON --set color=0.8 --set param=0 --out "$out/$e-param-min.wav"
     $R --effect "$e" $COMMON --set color=0.8 --set param=1 --out "$out/$e-param-max.wav"
+    for f in centre min max sweep sweep-slow param-min param-max; do
+        [ -s "$out/$e-$f.wav" ] || { echo "listen_pack: $e-$f.wav is missing or empty" >&2; exit 1; }
+    done
     echo "rendered $e"
 done
-echo "pack: $out ($(ls "$out" | wc -l | tr -d ' ') files)"
+n=$(ls "$out" | wc -l | tr -d ' ')
+echo "pack: $out ($n files)"

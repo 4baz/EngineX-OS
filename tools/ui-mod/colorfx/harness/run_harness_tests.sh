@@ -18,6 +18,10 @@ for t in test_harness test_compare test_bench; do
     if ! $CC $CFLAGS "$here/$t.c" -lm -o "$OUT/$t"; then echo "BUILD FAIL $t"; fail=1; continue; fi
     "$OUT/$t" || { echo "RUN FAIL $t"; fail=1; }
 done
+# The negative tests of the scripts themselves must exist (a missing file would otherwise be skipped silently by the glob below).
+for t in test_xarch.sh test_render.sh; do
+    [ -f "$here/$t" ] || { echo "MISSING $t"; fail=1; }
+done
 for t in "$here"/test_*.sh; do
     [ -f "$t" ] || continue
     BIN="$OUT/bin" sh "$t" || { echo "SCRIPT FAIL $(basename "$t")"; fail=1; }
