@@ -76,6 +76,7 @@ static struct sc_tap live_tap; // #50, every Engine build; .bss (512 KiB ring), 
 static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live_tap_drain
 #include "pioneer_fx.h"
 #include "color_fx_route.h"
+#include "colorfx/cfx_all.h" /* the new Color FX engine: the portable processors, glued in below (hook_cfx_process) */
 #if !defined(__aarch64__)
 #include "fx_selector.h"
 #include "stems_folder_row.h"
@@ -1687,6 +1688,8 @@ static int cfx_installed, cfx_style, cfx_slot; /* cfx_style: pioneer_fx=, cfx_sl
 /* pioneer_fx_<type>= styles, one nibble per CFX_TYPE_* (color_fx_route.h); 0 = every button off. Only read with
  * cfx_slot == CFX_SLOT_PER_SWEEP. Written by the settings worker after it prepared the banks, read once per block. */
 static unsigned cfx_overrides;
+/* color_fx_engine=new (players: never): the recreated processors play the styles below; 0 = classic, bit for bit as before. */
+static int cfx_engine_new;
 static void *cfx_value_original, *cfx_process_original;
 static struct cfx_channel {
     void *node, *spare;    /* ChannelSweepFx pair: armhf +0x38/+0x3c, az04 +0x60/+0x68 (pre/post fader) */
@@ -1762,6 +1765,253 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
         c->dsp_time = 0.5f;
     }
 }
+
+/* ---- The new Color FX engine (colorfx/): banks, worker, audio glue ----
+ * Everything the audio thread touches of the processors is fixed storage: two `union cfx_any` slots per channel in zero-
+ * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
+ * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
+ * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
+enum { CFXN_MAXF = 2048, CFXN_FADE_MS = 20, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
+#define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
+struct cfxn_chan {
+    struct { unsigned state; int effect; unsigned rate; } bank[2]; /* state: SC_PFX_DIRTY.. (atomic); effect, rate: set before READY */
+    unsigned fail; /* atomic: ((effect + 1) << 20) | rate of the last bank the worker could not make, 0 = none */
+    /* audio thread only */
+    int live, xf, post; /* 1 + bank index of the processor carrying the wet path / the one fading out of a style change; side (1 = post) */
+    float g, xt;        /* wet gain (0 = stock) and style-crossfade position, 0..1 */
+    unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
+    float x[2][CFXN_MAXF], y[2][CFXN_MAXF], z[2][CFXN_MAXF];
+};
+static union cfx_any cfxn_mem[CFX_CHANNELS][2];
+static struct cfxn_chan cfxn[CFX_CHANNELS];
+static unsigned cfxn_failed_any; /* atomic: a new bank could not be made (the classic twins are prepared as fallback) */
+
+static int cfxn_effect_of(int style) {
+    switch (style) {
+    case SC_PFX_FILTER: return CFX_FILTER;
+    case SC_PFX_DUB_ECHO: return CFX_DUB_ECHO;
+    case SC_PFX_SPACE: return CFX_SPACE;
+    case SC_PFX_FLANGER: return CFX_JET;
+    case SC_PFX_CRUSH: return CFX_CRUSH;
+    case SC_PFX_ECHO: return CFX_ECHO;
+    case SC_PFX_NOISE: return CFX_NOISE;
+    case SC_PFX_PITCH: return CFX_PITCH;
+    case SC_PFX_REVERB: return CFX_REVERB;
+    case SC_PFX_SWEEP: return CFX_SWEEP;
+    case SC_PFX_GATE_COMP: return CFX_GATE_COMP;
+    case SC_PFX_AUTO_TUNE: return CFX_AUTO_TUNE;
+    default: return -1;
+    }
+}
+/* Post-fader (the spare node) so the tail rings out when the channel fader closes. */
+static int cfxn_is_post(int effect) {
+    return effect == CFX_ECHO || effect == CFX_DUB_ECHO || effect == CFX_REVERB || effect == CFX_SPACE;
+}
+static unsigned cfxn_rate_want(void) {
+    unsigned r = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+    return r ? r : 48000u;
+}
+static int cfxn_rate_ok(unsigned r) { return r >= CFX_MIN_RATE && r <= CFX_MAX_RATE; }
+static unsigned cfxn_fail_word(int effect, unsigned rate) { return ((unsigned)(effect + 1) << 20) | (rate & 0xfffffu); }
+static struct cfx_processor *cfxn_proc(unsigned ci, int bank) { return (struct cfx_processor *)&cfxn_mem[ci][bank]; }
+
+/* Ordinary polling worker only. Makes sure channel ci has a READY or LIVE bank of `effect` at `rate`. */
+static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
+    struct cfxn_chan *n = &cfxn[ci];
+    if (effect < 0 || !cfxn_rate_ok(rate)) return;
+    if (__atomic_load_n(&n->fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate)) return;
+    for (unsigned b = 0; b < 2; ++b) {
+        unsigned st = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE);
+        if ((st == SC_PFX_READY || st == SC_PFX_LIVE) && n->bank[b].effect == effect && n->bank[b].rate == rate) return;
+    }
+    int claimed = -1;
+    for (unsigned pass = 0; pass < 2 && claimed < 0; ++pass)
+        for (unsigned b = 0; b < 2 && claimed < 0; ++b) {
+            unsigned expected = pass ? SC_PFX_READY : SC_PFX_DIRTY; /* a READY bank nobody wants is taken back */
+            if (__atomic_compare_exchange_n(&n->bank[b].state, &expected, SC_PFX_PREPARING, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+                claimed = (int)b;
+        }
+    if (claimed < 0) return; /* both banks are playing: retry at the next poll */
+    struct cfx_processor *p = cfx_create(effect, &cfxn_mem[ci][claimed], sizeof cfxn_mem[ci][claimed]);
+    if (!p || cfx_prepare(p, rate, 225u, 2u) != 0) {
+        __atomic_store_n(&n->fail, cfxn_fail_word(effect, rate), __ATOMIC_RELEASE);
+        __atomic_store_n(&cfxn_failed_any, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&n->bank[claimed].state, SC_PFX_DIRTY, __ATOMIC_RELEASE);
+        return;
+    }
+    n->bank[claimed].effect = effect;
+    n->bank[claimed].rate = rate;
+    __atomic_store_n(&n->bank[claimed].state, SC_PFX_READY, __ATOMIC_RELEASE);
+}
+
+/* Ordinary polling worker only: for each claimed channel, the bank its current style needs. */
+static void cfx_new_service(int engine_new, int style, int slot, unsigned overrides) {
+    if (!engine_new) return;
+    unsigned rate = cfxn_rate_want();
+    for (unsigned ci = 0; ci < CFX_CHANNELS; ++ci) {
+        if (!__atomic_load_n(&cfx_channels[ci].node, __ATOMIC_ACQUIRE)) continue;
+        int type = (int)__atomic_load_n(&cfx_types[ci], __ATOMIC_ACQUIRE);
+        cfxn_service_channel(ci, cfxn_effect_of(cfx_type_style(style, slot, overrides, type)), rate);
+    }
+}
+
+/* Audio thread: a READY bank of `effect` at `rate`, or -1. */
+static int cfxn_find_ready(const struct cfxn_chan *n, int effect, unsigned rate) {
+    for (unsigned b = 0; b < 2; ++b)
+        if (__atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE) == SC_PFX_READY && n->bank[b].effect == effect &&
+            n->bank[b].rate == rate) return (int)b;
+    return -1;
+}
+static int cfxn_take(struct cfxn_chan *n, int b) {
+    unsigned expected = SC_PFX_READY;
+    return __atomic_compare_exchange_n(&n->bank[b].state, &expected, SC_PFX_LIVE, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+static void cfxn_release(struct cfxn_chan *n, int live_plus_one) {
+    if (live_plus_one) __atomic_store_n(&n->bank[live_plus_one - 1].state, SC_PFX_DIRTY, __ATOMIC_RELEASE);
+}
+static void cfxn_drop(struct cfxn_chan *n) {
+    cfxn_release(n, n->live);
+    cfxn_release(n, n->xf);
+    n->live = n->xf = 0;
+    n->g = n->xt = 0.0f;
+    n->idle = 0;
+}
+
+/* Audio thread, the node that owns the new engine's wet path (the processor is LIVE on this channel, or just taken).
+ * The processors run on a copy of the input; stock runs too while the knob is in its centre band and during every fade, and
+ * the two are mixed with a sum-to-one gain (every signal here contains the dry input, so equal power would swell by 3 dB). */
+static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, int ins, float **in, int outs, float **out,
+                       int frames, void *a, void *b, int effect, float v, float amount, unsigned rate) {
+    const int lb = n->live - 1;
+    struct cfx_processor *pl = cfxn_proc(ci, lb);
+    const unsigned live_rate = n->bank[lb].rate;
+    const int live_effect = n->bank[lb].effect;
+    const int post_ok = __atomic_load_n(&cfx_channels[ci].spare, __ATOMIC_ACQUIRE) != NULL;
+    float target = 1.0f;
+    unsigned fade_ms = CFXN_FADE_MS;
+    if (live_rate != rate) {
+        target = 0.0f; /* the render rate changed: wet out in about 10 ms, stock meanwhile, a bank at the new rate fades in */
+        fade_ms = CFXN_RATE_FADE_MS;
+    } else if (effect < 0) {
+        target = 0.0f;
+    } else if (effect != live_effect) {
+        if ((cfxn_is_post(effect) && post_ok) != n->post) target = 0.0f; /* the other side of the fader: out here, in there */
+        else if (!n->xf) {
+            int j = cfxn_find_ready(n, effect, rate);
+            if (j >= 0 && cfxn_take(n, j)) { n->xf = n->live; n->live = j + 1; n->xt = 0.0f; }
+        }
+    }
+    if (n->idle >= rate / 1000u * CFXN_IDLE_MS) target = 0.0f; /* the tail is over: hand the channel back to stock */
+    const int xfading = n->xf != 0;
+    pl = cfxn_proc(ci, n->live - 1);
+    struct cfx_processor *po = xfading ? cfxn_proc(ci, n->xf - 1) : NULL;
+    const float color = amount > 0.0f ? sc_pfx_unit(v) : 0.5f;
+    for (int ch = 0; ch < 2; ++ch) memcpy(n->x[ch], in[ch], (size_t)frames * sizeof(float));
+    const float *xin[2] = {n->x[0], n->x[1]};
+    float *yout[2] = {n->y[0], n->y[1]}, *zout[2] = {n->z[0], n->z[1]};
+    cfx_set_parameter(pl, CFX_P_COLOR, color);
+    cfx_process(pl, xin, yout, (unsigned)frames);
+    if (po) {
+        cfx_set_parameter(po, CFX_P_COLOR, color);
+        cfx_process(po, xin, zout, (unsigned)frames);
+        const float xs = 1.0f / (0.001f * (float)CFXN_FADE_MS * (float)rate);
+        for (int i = 0; i < frames; ++i) {
+            float t = n->xt + xs;
+            n->xt = t > 1.0f ? 1.0f : t;
+            for (int ch = 0; ch < 2; ++ch) n->y[ch][i] = n->z[ch][i] + (n->y[ch][i] - n->z[ch][i]) * n->xt;
+        }
+        if (n->xt >= 1.0f) { cfxn_release(n, n->xf); n->xf = 0; }
+    }
+    /* idle detector: the processor's own output against its input (its tail is audible while they differ), only with the
+     * knob in the band and no HOLD. The block max is measured here; 250 ms of blocks under -90 dBFS hands the channel back. */
+    if (amount > 0.0f || pl->param[CFX_P_HOLD] >= 0.5f || n->xf) {
+        n->idle = 0;
+    } else {
+        float d = 0.0f;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < frames; ++i) {
+                float e = n->y[ch][i] - n->x[ch][i];
+                e = e < 0.0f ? -e : e;
+                if (!(e <= d)) d = e; /* NaN counts as a difference */
+            }
+        if (d < CFXN_IDLE_DIFF) n->idle = n->idle > 0x7fff0000u ? n->idle : n->idle + (unsigned)frames;
+        else n->idle = 0;
+    }
+    const int stock = amount == 0.0f || n->g < 1.0f || target < 1.0f;
+    if (stock) {
+        if (!main)
+            for (unsigned ch = 0; ch < 2; ++ch)
+                if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+        ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
+    }
+    const float gs = 1.0f / (0.001f * (float)fade_ms * (float)(live_rate ? live_rate : 48000u));
+    float g = n->g;
+    for (int i = 0; i < frames; ++i) {
+        if (g < target) { g += gs; if (g > target) g = target; }
+        else if (g > target) { g -= gs; if (g < target) g = target; }
+        for (int ch = 0; ch < 2; ++ch) {
+            float w = n->y[ch][i];
+            if (stock) w = out[ch][i] + (w - out[ch][i]) * g;
+            out[ch][i] = sc_pfx_clamp_out(w);
+        }
+    }
+    n->g = g;
+    if (g == 0.0f && target == 0.0f) cfxn_drop(n);
+}
+
+/* Audio thread. 1: this node call is done (output written). 0: the classic path continues with *cstyle (the style the
+ * classic engine plays, 0 = stock). `style` is already filtered for the engine in use. */
+static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, int ins, float **in, int outs, float **out,
+                    int frames, void *a, void *b, int style, float v, float amount, int *cstyle) {
+    struct cfxn_chan *n = &cfxn[ci];
+    unsigned rate = cfxn_rate_want();
+    int effect = cfxn_effect_of(style);
+    *cstyle = effect >= 0 ? 0 : style;
+    int fallback = 0;
+    if (effect >= 0 && (!cfxn_rate_ok(rate) || frames > CFXN_MAXF ||
+                        __atomic_load_n(&n->fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate))) {
+        /* No new bank can play this: the classic twin of Filter, Dub Echo and Space, else stock. */
+        *cstyle = cfx_style_classic_twin(style) ? style : 0;
+        effect = -1;
+        fallback = 1;
+    }
+    if (n->live) {
+        *cstyle = 0;
+        if (frames > CFXN_MAXF) { cfxn_drop(n); return 0; } /* never happens at 225 frames; stock, no fade, rather than a stale scratch */
+        const int owner_main = !(n->post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL);
+        if (owner_main == main) {
+            cfxn_owner(n, ci, main, node, ins, in, outs, out, frames, a, b, fallback ? -1 : effect, v, amount, rate);
+            return 1;
+        }
+        if (amount > 0.0f) {
+            for (unsigned ch = 0; ch < 2; ++ch)
+                if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+            return 1;
+        }
+        return 0;
+    }
+    if (effect < 0) return 0;
+    if (amount == 0.0f) return 0; /* stock runs; a classic bank still ringing out does so in the classic path */
+    if (c->dsp.current) return 0; /* the classic bank rings down first (stock plays meanwhile) */
+    int j = cfxn_find_ready(n, effect, rate);
+    if (j < 0) return 0;          /* the worker is one poll behind: stock until the bank is there */
+    const int want_post = cfxn_is_post(effect) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+    if (want_post ? main : !main) { /* the other node of the pair will play it: this one passes through, as the classic path does */
+        for (unsigned ch = 0; ch < 2; ++ch)
+            if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+        return 1;
+    }
+    if (!cfxn_take(n, j)) return 0;
+    n->live = j + 1;
+    n->xf = 0;
+    n->post = want_post;
+    n->g = 0.0f;
+    n->xt = 0.0f;
+    n->idle = 0;
+    cfxn_owner(n, ci, main, node, ins, in, outs, out, frames, a, b, effect, v, amount, rate);
+    return 1;
+}
+
 /* Audio thread. No lock, allocation or I/O; banks are cleared by the poll worker. */
 static void hook_cfx_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
     struct cfx_channel *c = NULL;
@@ -1787,7 +2037,13 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
      * pioneer_fx= when color_fx_slot= covers it). Every channel has its own banks, so channel 1 on Filter and
      * channel 2 on Dub Echo play two styles at once; a channel whose style changes mid-turn (another button,
      * another setting) crossfades bank to bank in sc_pfx_process, the same path as a style change. */
-    int style = cfx_type_style(global, slot, overrides, type);
+    int engine_new = __atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE);
+    int style = cfx_engine_style(engine_new, cfx_type_style(global, slot, overrides, type));
+    if (stereo && engine_new) {
+        int cstyle;
+        if (cfxn_run(c, ci, main, node, ins, in, outs, out, frames, a, b, style, v, amount, &cstyle)) return;
+        style = cstyle;
+    }
     if (!style || amount == 0.0f) {
         if (stereo && !main) {
             for (unsigned ch = 0; ch < 2; ++ch)
@@ -1845,10 +2101,12 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
  * pkg/webui check before they show Color FX Style. Delay banks in .bss stay unfaulted until
  * a Color FX style is actually enabled. */
 static int cfx_ever_armed;
+static int cfx_classic_armed; /* new engine: the classic banks are wanted too (set by the worker) */
 static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } cfx_ready_state;
 
 static int cfx_any_dirty(void) {
     if (!cfx_installed || !cfx_ever_armed) return 0;
+    if (__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE) && !cfx_classic_armed) return 0; /* classic banks are not wanted */
     for (unsigned i = 0; i < CFX_CHANNELS; ++i)
         for (unsigned b = 0; b < 2; ++b)
             if (__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
@@ -1856,17 +2114,29 @@ static int cfx_any_dirty(void) {
     return 0;
 }
 
-/* A channel knob can play a style: the global one, or with per_sweep a Sweep FX button's own. */
+/* A channel knob can play a style: the global one, or with per_sweep a Sweep FX button's own (of the engine in use). */
 static int cfx_any_style(void) {
-    return cfx_route_plays(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE),
-                           __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
+    return cfx_route_plays_engine(__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE),
+                                  __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
+}
+
+/* The classic banks under the new engine: only for the styles it leaves to them (and the twins, once a new bank failed). */
+static int cfx_classic_wanted(int engine_new, int style, int slot, unsigned overrides) {
+    if (!engine_new) return 1;
+    if (cfx_route_needs_classic(1, (int)__atomic_load_n(&cfxn_failed_any, __ATOMIC_ACQUIRE), style, slot, overrides)) cfx_classic_armed = 1;
+    return cfx_classic_armed;
 }
 
 static void cfx_poll(void) {
     if (!cfx_installed) return;
+    int engine_new = __atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE);
+    int style = __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE), slot = __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE);
+    unsigned overrides = __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE);
     if (cfx_ever_armed || cfx_any_style()) {
         cfx_ever_armed = 1;
-        for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        if (cfx_classic_wanted(engine_new, style, slot, overrides))
+            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        cfx_new_service(engine_new, style, slot, overrides);
     }
     uint64_t now_ms = mono_ms_now();
     if (!cfx_ready_state.written || strcmp(cfx_ready_state.path, cfx_ready_path) != 0 ||
@@ -2074,7 +2344,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
+    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL, engine = 0;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     struct sc_ms_config timing = {500, 0};
@@ -2097,7 +2367,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
                 int n = atoi(line + 15);
                 if (n >= 10 && n <= 100) led = n;
             }
-            else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_pioneer_fx_parse(line + 11);
+            else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_cfx_style_parse(line + 11);
+            else if (!strncmp(line, "color_fx_engine=", 16)) engine = cfx_parse_engine(line + 16);
             else if (!strncmp(line, "color_fx_slot=", 14)) slot = cfx_parse_slot(line + 14);
             else if (!strncmp(line, "pioneer_fx_", 11)) overrides = cfx_override_line(overrides, line);
         }
@@ -2107,10 +2378,13 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int player_bypass = player_board();
     int effective_cfx = player_bypass ? 0 : style;
     unsigned effective_overrides = player_bypass ? 0u : overrides; /* players: no channel knob, stock */
+    int effective_engine = player_bypass ? 0 : engine;
     /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */
-    if (cfx_installed && cfx_route_plays(effective_cfx, slot, effective_overrides)) {
+    if (cfx_installed && cfx_route_plays_engine(effective_engine, effective_cfx, slot, effective_overrides)) {
         cfx_ever_armed = 1;
-        for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        if (cfx_classic_wanted(effective_engine, effective_cfx, slot, effective_overrides))
+            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        cfx_new_service(effective_engine, effective_cfx, slot, effective_overrides);
     }
     if (timing.enabled) {
 #if !defined(__aarch64__)
@@ -2145,6 +2419,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&bt_out_pair, btout, __ATOMIC_RELAXED);
     __atomic_store_n(&pfx_time_ms, timing.enabled ? timing.ms : 0, __ATOMIC_RELEASE);
     /* per-button styles before the slot: entering per_sweep, the first block already sees this file's styles */
+    __atomic_store_n(&cfx_engine_new, effective_engine, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_overrides, effective_overrides, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_slot, slot, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_style, effective_cfx, __ATOMIC_RELEASE); /* never the master output */
