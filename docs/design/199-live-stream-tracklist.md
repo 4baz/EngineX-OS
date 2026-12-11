@@ -53,7 +53,7 @@ DJs need two distinct workflows depending on hardware architecture:
     1. Denon StageLinQ mixer `ChannelOnAir(ch)` (or `/Engine/Deck{d}/ExternalMixerVolume` carried in `deckState` when Engine Connect is active): `1.5 s` debounce, backdated to audibility onset.
     2. Pioneer DJM Pro DJ Link On-Air (`UDP 50001` `0x03`, `fresh < 5 s`): `1.5 s` debounce, backdated to onset.
     3. Analog / unmonitored mixer fallback: continuous `Playing && !Cue` for `>= minPlaySec` (default `10 s`, configurable), backdated to playback start (`now - minPlaySec`).
-  - **Bidirectional Peer Sync (`POST /api/tracklist/peer-sync`)**: session start, stop, and newly committed entries replicate automatically to active EngineX peers (`s.shadow.peers`) over LAN HTTP, deduplicated by `(sessionID, entryKey)` and ordered by `OffsetSec`, so `:8080` on **either** player always displays and exports the identical merged tracklist (`Player 1 · Deck 1`, `Player 2 · Deck 2`, etc.).
+  - **Bidirectional Peer Sync (`POST /peer/tracklist`)**: session start, stop, and newly committed entries replicate automatically to active EngineX peers (`s.shadow.peers`) over LAN HTTP, deduplicated by `(sessionID, entryKey)` and ordered by `OffsetSec`, so `:8080` on **either** player always displays and exports the identical merged tracklist (`Player 1 · Deck 1`, `Player 2 · Deck 2`, etc.).
 
 ### 4.3 Export Formats (`pkg/tracklist`)
 
@@ -67,7 +67,7 @@ DJs need two distinct workflows depending on hardware architecture:
 - **Real-time audio isolation**: zero hooks added to `libengine-ui-hook.so` or the 96 kHz audio thread; all StageLinQ, peer-sync, and file export work runs inside `stream-sync` (`CPU3` / `SCHED_IDLE` guarded for audio capture).
 - **Shadow deck duplicate suppression**: standalone merge reads only `s.shadow.own` (local physical decks) and `s.shadow.peerDecks` (remote physical decks); on all-in-ones, `scDeckLocked(d)` / `scShadowHeldBy(d)` decks are explicitly skipped so muted/mirrored shadow lanes never enter the tracklist.
 - **Release gate & UI translation parity**: preserve `objectName: "ControlCenter_LiveStream"` (`visible: true`), verify `PatchDict` has zero duplicate keys, and update `tools/ui-mod/i18n.tsv` and `pkg/webui/index.html` (`en` / `zh-Hans` / `zh-Hant` / `es`) in the same commit. `docs/site/content.js`, `docs/index.html` and the three `README*.md` files are written at release time, not in this branch (docs-at-release rule).
-- **LAN security**: `/api/tracklist/peer-sync` accepts requests only from private/link-local LAN peers (matching `shadow` peer endpoints), caps body size (`64 KiB`), and sanitizes control characters in exported filenames/CUE strings.
+- **LAN security**: `/peer/tracklist` accepts requests only from private/link-local LAN peers (matching `shadow` peer endpoints), caps body size (`64 KiB`), and sanitizes control characters in exported filenames/CUE strings.
 
 ## 6. Test Plan
 
