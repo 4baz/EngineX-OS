@@ -286,6 +286,12 @@ static void test_classic_unchanged(void) {
                 if (print) printf("CLASSIC %d %d %u 0x%08x\n", styles[s], k, rates[r], h);
 #if defined(__arm__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && !defined(BASE_API)
                 if (!print) assert(h == classic_hash[s][k][r]);
+#elif defined(__aarch64__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && !defined(BASE_API)
+                static const uint32_t classic_hash_a64[6][2][2] = {
+                    {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}},
+                    {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}},
+                };
+                if (!print) assert(h == classic_hash_a64[s][k][r]);
 #endif
             }
 }
@@ -554,6 +560,18 @@ static void test_rate_changes(void) {
 
 /* ---- 8. fallbacks ---- */
 static void test_fallbacks(void) {
+    /* A READY bank can be stolen and re-prepared between find and take. The exact effect/rate
+     * validation must reject that ABA interleaving instead of making the wrong style LIVE. */
+    world_reset();
+    claim(0);
+    cfxn[0].bank[0].effect = CFX_FILTER;
+    cfxn[0].bank[0].rate = 48000u;
+    __atomic_store_n(&cfxn[0].bank[0].state, SC_PFX_READY, __ATOMIC_RELEASE);
+    assert(cfxn_find_ready(&cfxn[0], CFX_FILTER, 48000u) == 0);
+    cfxn[0].bank[0].effect = CFX_CRUSH; /* worker re-prepared the READY slot after find */
+    assert(!cfxn_take(&cfxn[0], 0, CFX_FILTER, 48000u));
+    assert(__atomic_load_n(&cfxn[0].bank[0].state, __ATOMIC_ACQUIRE) == SC_PFX_DIRTY);
+
     /* unsupported render rate (outside 22.05..96 kHz): the classic twin of Filter / Dub Echo / Space, stock for the rest */
     for (unsigned i = 0; i < 12; ++i) {
         world_reset();
@@ -847,6 +865,15 @@ static void test_settings(void) {
     assert(cfx_override_get(cfx_overrides, CFX_TYPE_ECHO) == SC_PFX_AUTO_TUNE && cfx_override_get(cfx_overrides, CFX_TYPE_WASH) == SC_PFX_GATE_COMP &&
            cfx_override_get(cfx_overrides, CFX_TYPE_FILTER) == SC_PFX_FLANGER && cfx_override_get(cfx_overrides, CFX_TYPE_NOISE) == SC_PFX_OFF &&
            cfx_override_get(cfx_overrides, CFX_TYPE_REVERB) == SC_PFX_SWEEP);
+    /* Switching engines clears stale prepare-failure state so a later worker retry can recover. */
+    cfx_engine_new = 0;
+    cfxn_failed_any = 1;
+    cfxn[0].fail = cfxn_fail_word(CFX_FILTER, 48000u);
+    cfx_classic_armed = 1;
+    write_conf(conf, "color_fx_engine=new\npioneer_fx=filter\n");
+    lim_poll_once();
+    assert(cfx_engine_new == 1 && cfxn_failed_any == 0 && cfxn[0].fail == 0 && !cfx_classic_armed);
+
     /* the engine switch alone changes only the engine: banks for it are prepared by the poll before it is published */
     world_reset();
     claim(0);

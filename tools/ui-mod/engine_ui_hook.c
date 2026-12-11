@@ -1771,7 +1771,7 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
-enum { CFXN_MAXF = 2048, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
+enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
 #define CFXN_MAX_STEP 0.05f
 struct cfxn_chan {
@@ -1786,6 +1786,8 @@ struct cfxn_chan {
     int base_dry;       /* the last block this channel put out skipped stock's effect (dry); 0 when stock ran */
     int from_stock;     /* the live bank is fading in from stock's output (stock played just before it started) */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
+    float hist[2][CFXN_HIST_LEN];
+    unsigned hist_pos, hist_valid;
     float x[2][CFXN_MAXF], y[2][CFXN_MAXF], z[2][CFXN_MAXF];
 };
 static union cfx_any cfxn_mem[CFX_CHANNELS][2];
@@ -1847,6 +1849,7 @@ static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
     }
     n->bank[claimed].effect = effect;
     n->bank[claimed].rate = rate;
+    __atomic_store_n(&n->fail, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&n->bank[claimed].state, SC_PFX_READY, __ATOMIC_RELEASE);
 }
 
@@ -1868,9 +1871,14 @@ static int cfxn_find_ready(const struct cfxn_chan *n, int effect, unsigned rate)
             n->bank[b].rate == rate) return (int)b;
     return -1;
 }
-static int cfxn_take(struct cfxn_chan *n, int b) {
+static int cfxn_take(struct cfxn_chan *n, int b, int effect, unsigned rate) {
     unsigned expected = SC_PFX_READY;
-    return __atomic_compare_exchange_n(&n->bank[b].state, &expected, SC_PFX_LIVE, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    if (!__atomic_compare_exchange_n(&n->bank[b].state, &expected, SC_PFX_LIVE, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
+    if (n->bank[b].effect != effect || n->bank[b].rate != rate) {
+        __atomic_store_n(&n->bank[b].state, SC_PFX_DIRTY, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return 1;
 }
 static void cfxn_release(struct cfxn_chan *n, int live_plus_one) {
     if (live_plus_one) __atomic_store_n(&n->bank[live_plus_one - 1].state, SC_PFX_DIRTY, __ATOMIC_RELEASE);
@@ -1884,6 +1892,7 @@ static void cfxn_drop(struct cfxn_chan *n) {
     n->from_stock = 0;
     n->sk = 0.0f;
     n->last[0] = n->last[1] = 0.0f;
+    n->hist_pos = n->hist_valid = 0;
 }
 
 /* Audio thread, the node that owns the new engine's wet path (the processor is LIVE on this channel, or just taken).
@@ -1910,11 +1919,9 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
             if (cfxn_find_ready(n, effect, rate) >= 0) target = 0.0f;
         } else if (!n->xf) {
             int j = cfxn_find_ready(n, effect, rate);
-            if (j >= 0 && cfxn_take(n, j)) { n->xf = n->live; n->live = j + 1; n->xt = 0.0f; }
+            if (j >= 0 && cfxn_take(n, j, effect, rate)) { n->xf = n->live; n->live = j + 1; n->xt = 0.0f; }
         }
     }
-    if (amount == 0.0f && (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE))
-        target = 0.0f; /* these latency-only processors have no audible tail after the wet fade */
     if (n->post && !post_ok) target = 0.0f; /* the spare node is gone: out from the post-fader side, back in on the main node */
     if (n->idle >= rate / 1000u * CFXN_IDLE_MS) target = 0.0f; /* the tail is over: hand the channel back to stock */
     const int xfading = n->xf != 0;
@@ -1937,26 +1944,41 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
         }
         if (n->xt >= 1.0f) { cfxn_release(n, n->xf); n->xf = 0; }
     }
+    const unsigned latency = cfx_get_latency_samples(pl) < CFXN_HIST_LEN ? cfx_get_latency_samples(pl) : CFXN_HIST_LEN - 1u;
     /* idle detector: the processor's own output against its input (its tail is audible while they differ), only with the
      * knob in the band and no HOLD. The block max is measured here; 250 ms of blocks under -90 dBFS hands the channel back. */
-    const int latency_only = (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE) && target == 0.0f && n->g == 0.0f;
     if (amount > 0.0f || pl->param[CFX_P_HOLD] >= 0.5f || n->xf) {
         n->idle = 0;
-    } else if (latency_only) {
-        /* Pitch and Auto Tune keep a fixed dry latency after their wet fade. Their delayed dry output is
-         * transparent once the colour is centred, so compare tail state by the completed fade rather than
-         * against the current, unaligned input block. */
-        n->idle = n->idle > 0x7fff0000u ? n->idle : n->idle + (unsigned)frames;
+    } else if (latency != 0u && n->hist_valid < latency) {
+        n->idle = 0;
     } else {
         float d = 0.0f;
         for (int ch = 0; ch < 2; ++ch)
             for (int i = 0; i < frames; ++i) {
-                float e = n->y[ch][i] - n->x[ch][i];
+                const unsigned pos = n->hist_pos;
+                const float ref = latency == 0u ? n->x[ch][i] : n->hist[ch][(pos - latency) & (CFXN_HIST_LEN - 1u)];
+                float e = n->y[ch][i] - ref;
                 e = e < 0.0f ? -e : e;
                 if (!(e <= d)) d = e; /* NaN counts as a difference */
+                n->hist[ch][pos] = n->x[ch][i];
+                if (ch == 1) {
+                    n->hist_pos = (pos + 1u) & (CFXN_HIST_LEN - 1u);
+                    if (n->hist_valid < CFXN_HIST_LEN) ++n->hist_valid;
+                }
             }
         if (d < CFXN_IDLE_DIFF) n->idle = n->idle > 0x7fff0000u ? n->idle : n->idle + (unsigned)frames;
         else n->idle = 0;
+    }
+    /* The history is advanced even while the knob is active. This keeps the delayed reference aligned
+     * when the channel returns to neutral without clearing a large ring on the callback. */
+    if (amount > 0.0f || pl->param[CFX_P_HOLD] >= 0.5f || n->xf) {
+        for (int i = 0; i < frames; ++i) {
+            const unsigned pos = n->hist_pos;
+            n->hist[0][pos] = n->x[0][i];
+            n->hist[1][pos] = n->x[1][i];
+            n->hist_pos = (pos + 1u) & (CFXN_HIST_LEN - 1u);
+            if (n->hist_valid < CFXN_HIST_LEN) ++n->hist_valid;
+        }
     }
     /* What the wet path is mixed with: the dry input while the knob is off centre (the audio was stock's centre band, which is
      * transparent, until the engage; stock's own effect is skipped as in the classic path, so it must not come back in a fade
@@ -1976,18 +1998,16 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
         if (g < target) { g += gs; if (g > target) g = target; }
         else if (g > target) { g -= gs; if (g < target) g = target; }
         for (int ch = 0; ch < 2; ++ch) {
-            float w = n->y[ch][i];
-            if (g < 1.0f) {
-                float base = stock ? out[ch][i] : n->x[ch][i];
-                w = base + (w - base) * g;
-            }
+            const float base = stock ? out[ch][i] : n->x[ch][i];
+            float wet = (n->y[ch][i] - base) * g;
             if (smooth_step) {
-                float d = w - n->last[ch];
-                if (d > CFXN_MAX_STEP) w = n->last[ch] + CFXN_MAX_STEP;
-                else if (d < -CFXN_MAX_STEP) w = n->last[ch] - CFXN_MAX_STEP;
+                float d = wet - n->last[ch];
+                if (d > CFXN_MAX_STEP) wet = n->last[ch] + CFXN_MAX_STEP;
+                else if (d < -CFXN_MAX_STEP) wet = n->last[ch] - CFXN_MAX_STEP;
             }
+            float w = base + wet;
             w = sc_pfx_clamp_out(w);
-            n->last[ch] = w;
+            n->last[ch] = wet;
             out[ch][i] = w;
             if (n->smooth_left != 0 && ch == 1) --n->smooth_left;
         }
@@ -2031,7 +2051,7 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
             return 1;
         }
-        if (!cfxn_take(n, j)) return 0;
+        if (!cfxn_take(n, j, effect, rate)) return 0;
         /* Started here by whichever node of the pair is called first; the owner's call then runs the processor. */
         n->live = j + 1;
         n->xf = 0;
@@ -2178,6 +2198,13 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
 static int cfx_ever_armed;
 static int cfx_classic_armed; /* new engine: the classic banks are wanted too (set by the worker) */
 static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } cfx_ready_state;
+
+static void cfxn_reset_failures(void) {
+    __atomic_store_n(&cfxn_failed_any, 0u, __ATOMIC_RELEASE);
+    cfx_classic_armed = 0;
+    for (unsigned ci = 0; ci < CFX_CHANNELS; ++ci)
+        __atomic_store_n(&cfxn[ci].fail, 0u, __ATOMIC_RELEASE);
+}
 
 static int cfx_any_dirty(void) {
     if (!cfx_installed || !cfx_ever_armed) return 0;
@@ -2455,6 +2482,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int effective_cfx = player_bypass ? 0 : style;
     unsigned effective_overrides = player_bypass ? 0u : overrides; /* players: no channel knob, stock */
     int effective_engine = player_bypass ? 0 : engine;
+    if (__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE) != effective_engine)
+        cfxn_reset_failures();
     /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */
     if (cfx_installed && cfx_route_plays_engine(effective_engine, effective_cfx, slot, effective_overrides)) {
         cfx_ever_armed = 1;
