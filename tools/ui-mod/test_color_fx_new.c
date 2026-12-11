@@ -105,7 +105,7 @@ static void meter_feed(struct meter *m, const float *l, const float *r, int n) {
     for (int i = 0; i < n; ++i) {
         float v[2] = {l[i], r[i]};
         for (int ch = 0; ch < 2; ++ch) {
-            assert(isfinite(v[ch]) && v[ch] != 7.0f); /* 7.0 = the sentinel the output buffers start with: never left unwritten */
+            if (!(isfinite(v[ch]) && v[ch] != 7.0f)) { fprintf(stderr, "unwritten output n=%u ch=%d v=%f live=%d g=%.4f style=%d engine=%d dsp=%d\n", m->n, ch, v[ch], live(0), cfxn[0].g, cfx_style, cfx_engine_new, cfx_channels[0].dsp.current); abort(); }
             assert(fabsf(v[ch]) <= 4.0f);
             if (m->has) { float d = fabsf(v[ch] - m->last[ch]); if (d > m->maxstep) { m->maxstep = d; m->at = m->n; } }
             m->last[ch] = v[ch];
