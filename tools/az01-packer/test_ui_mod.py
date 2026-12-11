@@ -19972,8 +19972,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             fns.append(f"o.{name} = function({args} {body};")
         js = "const o = {scBoard: %s, scColorFxEngine: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % (json.dumps(board), json.dumps(engine))
         js += "".join(f"o.{t} = 'off';\n" for t in ("scPioneerFxFilter", "scPioneerFxNoise", "scPioneerFxEcho", "scPioneerFxWash", "scPioneerFxReverb"))
-        js += "".join(f"o.{k} = {v};\n" for k, v in props.items())
-        js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
+        js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in props.items()) + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
         return js
 
     @unittest.skipUnless(shutil.which("node"), "node required")
@@ -20083,7 +20082,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         for t, label in self.TYPES:
             row = pe.split(f'text: "Color FX: {label}"', 1)[1].split("EntryBase.ListEntry", 1)[0]
             self.assertIn("enabled: root.scCfxPerSweep", row)  # visible, greyed out with any other Color FX Button
-            self.assertIn('values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]', row)
+            self.assertIn('values: root.scCfxStyleLabels', row)
             self.assertIn(f'ids.indexOf(root.scCfxOverride("{t}"))', row)
             self.assertIn(f'if (root.scCfxPerSweep) root.scCall(root.scCfxOverrideKey("{t}") + "=" + ids[index])', row)
         self.assertNotIn("Global\"", pe.replace('"Global Color FX Style"', ""))
@@ -20094,8 +20093,8 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         glob = pe.split('text: "Global Color FX Style"', 1)[1].split("EntryBase.ListEntry", 1)[0]
         cur = re.search(r"currentValue: (.*)", glob).group(1)
         sel = re.search(r"onSelected: (function\(index\) \{.*\})", glob).group(1)
-        ids = re.search(r"readonly property var ids: (\[.*\])", glob).group(1)
-        values = re.search(r"values: (\[.*\])", glob).group(1)
+        ids = self.STYLE_IDS
+        values = '["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]'
         script = (
             "const a = require('assert'); const calls = [];\n"
             "const root = {scPioneerFx: 'space', scColorFxSlot: 'per_sweep', scCall: q => calls.push(q)};\n"
