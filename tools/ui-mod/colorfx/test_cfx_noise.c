@@ -53,7 +53,7 @@ static void test_conformance(void) {
     struct cfx_t_opts o = cfx_t_opts_default();
     o.generates = 1; /* sound from silence: the tail and neutral checks of the kit do not apply; test_neutral and test_reset cover them */
     o.mono_matches_left = 1;
-    /* the added noise is soft limited at CFX_NZ_LIM_CEIL (1.4) and the kit feeds 0.5-amplitude noise ducked to at least -6 dB: below 1.4 + 0.5 */
+    /* the added noise is soft limited at CFX_NZ_LIM_CEIL (1.4) and the kit feeds 0.5-amplitude noise ducked to at least -7 dB: below 1.4 + 0.5 */
     o.peak_limit = 2.0f;
     cfx_t_conformance(CFX_NOISE, &o);
 }
@@ -338,7 +338,7 @@ static void test_duck_bound(void) {
         CFX_T_CHECK(fabs(db(gain) - want) < 0.15, "code %d: input gain %.2f dB, table %.2f dB", codes[c], db(gain), want);
     }
     /* the duck is monotonic and never deeper than the end stop */
-    CFX_T_CHECK(cfx_nz_duck_tab[2 * (CFX_NZ_DUCK_N - 1u) + 1u] >= -6.01f, "duck deeper than -6 dB at the end stop");
+    CFX_T_CHECK(cfx_nz_duck_tab[2 * (CFX_NZ_DUCK_N - 1u) + 1u] >= -7.01f, "duck deeper than -7 dB at the end stop");
     /* bound: full-scale square and sine inputs over a grid of codes and PARAM, every rate: |out| < duck + noise ceiling */
     double worst = 0.0, worst_margin = 1e9;
     static const unsigned rates[] = {22050u, 48000u, 96000u};
@@ -568,7 +568,7 @@ static void test_stability(void) {
         cfx_t_render(p, in, out, n, 100u + r * 37u, ev, nev, 0, 0);
         for (unsigned ch = 0; ch < 2u; ++ch) {
             struct cfx_t_stat st = cfx_t_stat_of(cfx_t_out[0][ch], n);
-            /* the input here is up to +-2 ducked to at least -6 dB, plus the noise ceiling */
+            /* the input here is up to +-2 ducked to at least -7 dB, plus the noise ceiling */
             CFX_T_CHECK(st.nonfinite == 0u && st.denormal == 0u && st.peak < 3.5f, "random sequence %u Hz ch%u: %u non-finite, %u denormal, peak %.2f", rate, ch, st.nonfinite, st.denormal, (double)st.peak);
         }
     }
@@ -650,6 +650,8 @@ static uint64_t fixed_render_hash(void) {
 static void test_determinism(void) {
     uint64_t h = fixed_render_hash(), h2 = fixed_render_hash();
     CFX_T_CHECK(h == h2, "two identical renders differ");
+    /* the value measured on aarch64 and on armhf (both built with -ffp-contract=off): a change here is a change of the sound */
+    CFX_T_CHECK(h == 0x30bcb0685e3576aeull, "fixed render checksum %016llx differs from the recorded 0x30bcb0685e3576ae (architecture or algorithm change)", (unsigned long long)h);
     printf("determinism: fixed 1 s stereo render checksum %016llx (compare native and armhf with -ffp-contract=off)\n", (unsigned long long)h);
 }
 

@@ -24,11 +24,11 @@
 #define CFX_NZ_FADE_U 0.06f     /* the noise is fully faded in at this knob distance (about 8 codes) */
 /* Level of the added noise in dBFS RMS (after the band-pass), by knob distance u (0 = edge of the neutral band, 1 = end stop).
  * Right side (rising sweep) and left side (dark wash). The fade-in over the first CFX_NZ_FADE_U multiplies these. */
-static const float cfx_nz_lvl_r_tab[] = {0.00f, -54.0f, 0.10f, -47.0f, 0.25f, -39.0f, 0.50f, -28.0f, 0.75f, -20.0f, 1.00f, -14.0f};
-static const float cfx_nz_lvl_l_tab[] = {0.00f, -54.0f, 0.10f, -47.0f, 0.25f, -39.0f, 0.50f, -29.0f, 0.75f, -21.0f, 1.00f, -15.5f};
+static const float cfx_nz_lvl_r_tab[] = {0.00f, -54.0f, 0.10f, -47.0f, 0.25f, -39.5f, 0.50f, -29.0f, 0.75f, -21.0f, 1.00f, -15.0f};
+static const float cfx_nz_lvl_l_tab[] = {0.00f, -54.0f, 0.10f, -47.0f, 0.25f, -39.5f, 0.50f, -30.0f, 0.75f, -22.5f, 1.00f, -16.5f};
 #define CFX_NZ_LVL_N 6u
-/* Input gain in dB (the duck), by u: 0 dB at the neutral band down to -6 dB at the end stop. */
-static const float cfx_nz_duck_tab[] = {0.00f, 0.00f, 0.10f, -0.15f, 0.25f, -0.90f, 0.50f, -2.60f, 0.75f, -4.40f, 1.00f, -6.00f};
+/* Input gain in dB (the duck), by u: 0 dB at the neutral band down to -7 dB at the end stop. */
+static const float cfx_nz_duck_tab[] = {0.00f, 0.00f, 0.10f, -0.15f, 0.25f, -1.00f, 0.50f, -3.00f, 0.75f, -5.00f, 1.00f, -7.00f};
 #define CFX_NZ_DUCK_N 6u
 /* Band centre in octaves above 20 Hz (o = log2(fc / 20)). Right: 80, 300 Hz, 1.5, 5, 13 kHz. Left: 80, 150, 300 Hz. */
 static const float cfx_nz_fc_r_tab[] = {0.00f, 2.000f, 0.25f, 3.907f, 0.50f, 6.229f, 0.75f, 7.966f, 1.00f, 9.344f};

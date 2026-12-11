@@ -35,7 +35,7 @@ static const float cfx_sw_lp_tab[] = {0.00f, 9.966f, 0.12f, 9.00f, 0.30f, 7.30f,
 #define CFX_SW_EDGE_N 6u
 /* PARAM to the window width in octaves (leading edge to trailing edge once closed in) and to the resonance Q of both edges. */
 static const float cfx_sw_w_tab[] = {0.00f, 5.00f, 0.25f, 3.40f, 0.50f, 2.20f, 0.75f, 1.40f, 1.00f, 0.90f};
-static const float cfx_sw_q_tab[] = {0.00f, 0.60f, 0.25f, 0.70f, 0.50f, 0.85f, 0.75f, 1.05f, 1.00f, 1.30f};
+static const float cfx_sw_q_tab[] = {0.00f, 0.60f, 0.25f, 0.70f, 0.50f, 0.80f, 0.75f, 0.98f, 1.00f, 1.15f};
 #define CFX_SW_PAR_N 5u
 #define CFX_SW_Q_FLAT 0.7071f     /* Butterworth: the resonance excess is measured from here */
 #define CFX_SW_TAU_CUT 0.018f     /* seconds: both edges (octave domain) */
@@ -49,10 +49,10 @@ static const float cfx_sw_q_tab[] = {0.00f, 0.60f, 0.25f, 0.70f, 0.50f, 0.85f, 0
 static const float cfx_sw_spec_tab[] = {0.0f, 0.00f, 1.0f, 0.04f, 2.0f, 0.24f, 3.0f, 0.52f, 4.0f, 0.69f, 5.0f, 0.80f, 6.0f, 0.87f, 7.0f, 0.92f, 8.0f, 0.96f, 9.0f, 0.99f, 10.0f, 1.00f};
 #define CFX_SW_SPEC_N 11u
 #define CFX_SW_COMP_EXP 0.30f
-#define CFX_SW_COMP_RES 0.5f      /* wet gain / (1 + this x the larger resonance excess): a resonant window is not louder */
+#define CFX_SW_COMP_RES 0.7f      /* wet gain / (1 + this x the larger resonance excess): a resonant window is not louder */
 #define CFX_SW_COMP_FLOOR 0.03f   /* share used at the least (a window over empty spectrum) */
 #define CFX_SW_COMP_MAX 2.4f      /* wet gain never above this (+7.6 dB) ... */
-#define CFX_SW_PEAK_MAX 2.8f      /* ... and never so much that the estimated response peak exceeds this (+9 dB): resonant, not harsh */
+#define CFX_SW_PEAK_MAX 2.2f      /* ... and never so much that the estimated response peak exceeds this (+6.8 dB): resonant, not harsh */
 #define CFX_SW_OUT_KNEE 1.0f      /* soft limiter on the wet output */
 #define CFX_SW_OUT_CEIL 2.0f
 #define CFX_SW_IN_CLAMP 16.0f     /* absurd inputs are clamped before they enter the recursive part */

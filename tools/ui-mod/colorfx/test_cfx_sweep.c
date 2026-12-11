@@ -141,7 +141,7 @@ static void test_window(void) {
         printf("window code %3d PARAM %.2f: edges %.0f Hz (HP, Q %.2f) / %.0f Hz (LP, Q %.2f), gain comp %+.1f dB; peak %+.1f dB at %.0f Hz; worst deviation from the analytic response %.2f dB\n", cases[c].code,
                (double)cases[c].param, 20.0 * pow(2.0, l.oh), l.qhp, fmin(20.0 * pow(2.0, l.ol), 0.45 * rate), l.qlp, db(law_gc(&l, rate)), db(peak), peak_f, worst);
         if (worst > worst_all) worst_all = worst;
-        CFX_T_CHECK(db(peak) < 9.8, "code %d PARAM %.2f: peak gain %+.1f dB is harsh (limit +9.8 dB)", cases[c].code, (double)cases[c].param, db(peak));
+        CFX_T_CHECK(db(peak) < 8.5, "code %d PARAM %.2f: peak gain %+.1f dB is harsh (limit +8.5 dB)", cases[c].code, (double)cases[c].param, db(peak));
     }
     printf("window: largest deviation from the analytic response %.2f dB\n", worst_all);
     /* the -3 dB point of the leading edge where the second edge is far away (PARAM 0: window 5 octaves) */
@@ -560,6 +560,8 @@ static uint64_t fixed_render_hash(void) {
 static void test_determinism(void) {
     uint64_t h = fixed_render_hash(), h2 = fixed_render_hash();
     CFX_T_CHECK(h == h2, "two identical renders differ");
+    /* the value measured on aarch64 and on armhf (both built with -ffp-contract=off): a change here is a change of the sound */
+    CFX_T_CHECK(h == 0x3fb4a762ede4b084ull, "fixed render checksum %016llx differs from the recorded 0x3fb4a762ede4b084 (architecture or algorithm change)", (unsigned long long)h);
     printf("determinism: fixed 1 s stereo render checksum %016llx (compare native and armhf with -ffp-contract=off)\n", (unsigned long long)h);
 }
 
