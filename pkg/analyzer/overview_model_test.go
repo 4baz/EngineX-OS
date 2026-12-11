@@ -231,3 +231,53 @@ func TestOverviewStreamProgressBlocksAreContiguous(t *testing.T) {
 		t.Fatalf("progressive blocks cover %d bins, want %d", seen, total)
 	}
 }
+
+func TestOverviewAccumulatorPreallocatesBoundedStorage(t *testing.T) {
+	const total = int64(10 * 60 * 44100)
+	acc := newOverviewAccHint(44100, total)
+	want := int((total + int64(acc.cellLen) - 1) / int64(acc.cellLen))
+	if want > maxOverviewCells {
+		want = maxOverviewCells
+	}
+	if got := cap(acc.cells); got != want {
+		t.Fatalf("cell capacity=%d, want bounded preallocation %d", got, want)
+	}
+}
+
+func TestOverviewRateEquivalence(t *testing.T) {
+	const seconds = 8
+	const freq = 800.0
+	makeOverview := func(sampleRate int) [OverviewEntries][3]uint8 {
+		acc := newOverviewAccHint(float64(sampleRate), int64(sampleRate*seconds))
+		chunk := make([]float32, 4096)
+		remaining := sampleRate * seconds
+		position := 0
+		for remaining > 0 {
+			n := min(len(chunk), remaining)
+			for i := 0; i < n; i++ {
+				chunk[i] = float32(0.5 * math.Sin(2*math.Pi*freq*float64(position+i)/float64(sampleRate)))
+			}
+			acc.process(chunk[:n])
+			position += n
+			remaining -= n
+		}
+		bins, _, ok := acc.finish()
+		if !ok {
+			t.Fatalf("sample rate %d did not produce an overview", sampleRate)
+		}
+		return bins
+	}
+
+	base := makeOverview(44100)
+	for _, sampleRate := range []int{48000, 88200, 96000} {
+		got := makeOverview(sampleRate)
+		for i := range base {
+			for band := 0; band < 3; band++ {
+				delta := int(got[i][band]) - int(base[i][band])
+				if delta < -4 || delta > 4 {
+					t.Fatalf("rate %d differs at bin %d band %d by %d bytes", sampleRate, i, band, delta)
+				}
+			}
+		}
+	}
+}

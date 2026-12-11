@@ -12,9 +12,9 @@ import (
 // small waveform in the progress bar, so a library row written by BeatGridX must hold the bytes Engine itself
 // would have written, or the strip looks different (the proof video showed tall white high-band peaks).
 //
-// The model was fitted to Engine 5.4.0's own analysis of the same audio: the 13 real tracks of the SC LIVE 4
-// demo library (100 s clips analysed by Engine in the sandbox as WAV files), a synthetic 3 minute track, and
-// 24 synthetic styles and key progressions (lane report r5). What the fit found, each point against the real
+// The model follows Engine 5.4.0's overview analysis. It uses three rate-correct Butterworth bands, smoothed
+// energy for the low and mid bands, 1024 bins cut by sample position, and per-band maxima in the trailer.
+// It was compared with Engine's own analysis of real and synthetic tracks. What the comparison found, each point against the real
 // blobs:
 //   - the input is the mono mix (L+R)/2, and Engine's three bands are NOT one crossover: the low band is a
 //     low-pass near 200 Hz, the mid band a band-pass from ~150 Hz to ~2 kHz, the high band a high-pass near
@@ -30,9 +30,7 @@ import (
 //   - the three band peaks in trackData are the largest band RMS over a ~14.5 ms window (peak/RMS ratio 1.00
 //     +- 0.05 across the 13 tracks), not the largest sample.
 //
-// The model does not reproduce Engine's bytes exactly. Measured on the 13 real tracks it is within a relative
-// RMSE of 0.08 (low), 0.11 (mid) and 0.10 (high) of Engine's bytes; an exact match needs Engine's own
-// algorithm, which is not known. See docs/ISSUE-FIXES and lanes-5403/out/analyzer-app/r5/REPORT.md.
+// The model does not reproduce Engine's bytes exactly. An exact match needs Engine's own algorithm, which is not known.
 const (
 	overviewLowHz     = 200.0
 	overviewMidLowHz  = 150.0
@@ -41,7 +39,8 @@ const (
 	// Time constants of the band-power smoothing, in seconds (low, mid; the high band has none).
 	overviewTauLow = 0.0272
 	overviewTauMid = 0.0227
-	// overviewCellSeconds is the length of one energy cell: 64 samples at 44.1 kHz.
+	// overviewCellSeconds keeps the energy cell about 64 samples at 44.1 kHz. The duration is constant, so the
+	// sample count changes with the input rate while the filters and smoothing time constants stay in seconds.
 	overviewCellSeconds = 64.0 / 44100
 	// bandPeakWindowSeconds is the window over which the band RMS gives trackData's band peak.
 	bandPeakWindowSeconds = 0.0145
@@ -85,7 +84,18 @@ type overviewAcc struct {
 }
 
 func newOverviewAcc(sampleRate float64) *overviewAcc {
+	return newOverviewAccHint(sampleRate, 0)
+}
+
+func newOverviewAccHint(sampleRate float64, totalHint int64) *overviewAcc {
 	cell := max(8, int(math.Round(overviewCellSeconds*sampleRate)))
+	capacity := 4096
+	if totalHint > 0 {
+		capacity = int((totalHint + int64(cell) - 1) / int64(cell))
+		if capacity > maxOverviewCells {
+			capacity = maxOverviewCells
+		}
+	}
 	return &overviewAcc{
 		sr:       sampleRate,
 		low:      makeLowpassFast(sampleRate, overviewLowHz, butterworthQ),
@@ -95,6 +105,7 @@ func newOverviewAcc(sampleRate float64) *overviewAcc {
 		cellLen:  cell,
 		winCells: max(1, int(math.Round(bandPeakWindowSeconds*sampleRate/float64(cell)))),
 		grpWant:  1,
+		cells:    make([]overviewCell, 0, capacity),
 	}
 }
 
@@ -211,50 +222,43 @@ func (o *overviewAcc) binLevels() (lv [OverviewEntries][3]float64, peaks [3]floa
 		}
 	}
 	// Per-cell level of each band: mean power (smoothed for low and mid) and mean absolute value (high).
-	nc := len(o.cells)
-	level := make([][3]float64, nc)
 	taus := [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}
 	var prev [2]float64
-	for k, c := range o.cells {
+	var sums [OverviewEntries][3]float64
+	total := float64(o.total)
+	start := 0.0
+	for _, c := range o.cells {
+		var level [3]float64
 		if c.n == 0 {
+			start += c.n
 			continue
 		}
 		for b := 0; b < 2; b++ {
 			a := math.Exp(-c.n / taus[b])
 			prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
-			level[k][b] = prev[b]
+			level[b] = prev[b]
 		}
-		level[k][2] = c.abs / c.n
-	}
-	// Cut the bins by sample position: cell k spans [start_k, start_k+n_k), its level held across it.
-	total := float64(o.total)
-	var start float64
-	ci := 0
-	for i := 0; i < OverviewEntries; i++ {
-		lo := float64(i) * total / OverviewEntries
-		hi := float64(i+1) * total / OverviewEntries
-		for ci < nc && start+o.cells[ci].n <= lo {
-			start += o.cells[ci].n
-			ci++
-		}
-		pos, k, s := lo, ci, start
-		var sum [3]float64
-		for k < nc && pos < hi {
-			end := math.Min(hi, s+o.cells[k].n)
-			if end > pos {
-				w := end - pos
-				for b := 0; b < 3; b++ {
-					sum[b] += level[k][b] * w
-				}
+		level[2] = c.abs / c.n
+		cellStart, cellEnd := start, start+c.n
+		for cellStart < cellEnd {
+			bin := int(cellStart * OverviewEntries / total)
+			if bin >= OverviewEntries {
+				bin = OverviewEntries - 1
 			}
-			pos = end
-			s += o.cells[k].n
-			k++
+			binEnd := float64(bin+1) * total / OverviewEntries
+			weight := math.Min(cellEnd, binEnd) - cellStart
+			for b := 0; b < 3; b++ {
+				sums[bin][b] += level[b] * weight
+			}
+			cellStart += weight
 		}
-		span := hi - lo
-		lv[i][0] = math.Sqrt(sum[0] / span)
-		lv[i][1] = math.Sqrt(sum[1] / span)
-		lv[i][2] = sum[2] / span
+		start = cellEnd
+	}
+	span := total / OverviewEntries
+	for i := range lv {
+		lv[i][0] = math.Sqrt(sums[i][0] / span)
+		lv[i][1] = math.Sqrt(sums[i][1] / span)
+		lv[i][2] = sums[i][2] / span
 	}
 	return lv, peaks, true
 }
@@ -310,7 +314,10 @@ func (o *overviewAcc) progress(totalHint int64) ([]byte, bool) {
 		return nil, false
 	}
 	clone := *o
-	clone.cells = append([]overviewCell(nil), o.cells...)
+	// binLevels only reads completed cells. Reuse the slice header so a progress
+	// snapshot never copies the whole track. A pending tail may be appended past
+	// len(o.cells) in the clone and remains invisible to the live accumulator.
+	clone.cells = o.cells
 	clone.total = totalHint
 	bins, _, ok := clone.finish()
 	if !ok {

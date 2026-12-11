@@ -180,7 +180,7 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 	hp1 := makeHighpassFast(sr, 2500, butterworthQ)
 	hp2 := makeHighpassFast(sr, 2500, butterworthQ)
 
-	ov := newOverviewAcc(sr)
+	ov := newOverviewAccHint(sr, meta.TotalFramesHint)
 	var keySt *streamKeyState
 	if !opts.SkipKey {
 		keySt = newStreamKeyState(meta.SampleRate)

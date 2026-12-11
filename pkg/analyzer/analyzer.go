@@ -254,7 +254,7 @@ func computeWaveforms(a *Audio, res *Result, tick func(int) error) error {
 	// Overview: Engine's own model (overview_model.go), so the progress-bar strip and the trackData band
 	// peaks match what Engine writes for the same audio. A signal shorter than the 1024 bins keeps the
 	// nearest-point rule below, which leaves no holes.
-	ov := newOverviewAcc(sr)
+	ov := newOverviewAccHint(sr, int64(len(a.Samples)))
 	for s := 0; s < len(a.Samples); s += tickEvery {
 		ov.process(a.Samples[s:min(s+tickEvery, len(a.Samples))])
 		if err := tick(s); err != nil {
