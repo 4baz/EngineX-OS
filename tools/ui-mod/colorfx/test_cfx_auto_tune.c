@@ -469,10 +469,10 @@ static void test_denormal_speed(void) {
 }
 
 /* ---- renders ---- */
-static void render(const char *name, const float *l, const float *r, const struct cfx_t_ev *ev, unsigned nev, int melody) {
+static uint32_t render(const char *name, const float *l, const float *r, const struct cfx_t_ev *ev, unsigned nev, int melody) {
     unsigned rate = 48000u;
     struct cfx_processor *p = mk(0, rate, 2u);
-    if (!p) return;
+    if (!p) return 0u;
     const float *in[2] = {l, r};
     float *out[2] = {res[0], res[1]};
     cfx_t_render(p, in, out, NM, 480u, ev, nev, 0, 0);
@@ -480,7 +480,7 @@ static void render(const char *name, const float *l, const float *r, const struc
     h = cfx_pas_fnv(res[1], NM, h);
     static const struct { const char *name; uint32_t hash; } goldens[] = {
         {"centre", 0x6dce62a0u}, {"min", 0xddce8305u}, {"max", 0x27fecb8du}, {"sweep", 0x59775311u},
-        {"melody-param50", 0x632ea7e1u}, {"melody-param25", 0x873b6a05u}, {"music-max", 0x6dce62a0u}, {"music-param50", 0x6dce62a0u}, {"melody-cmajor", 0x27fecb8du}
+        {"melody-param50", 0x632ea7e1u}, {"melody-param25", 0xe5005929u}, {"music-max", 0x6dce62a0u}, {"music-param50", 0x6dce62a0u}, {"melody-cmajor", 0x27fecb8du}
     };
     for (unsigned gi = 0; gi < sizeof goldens / sizeof goldens[0]; ++gi)
         if (strcmp(name, goldens[gi].name) == 0 && !getenv("CFX_PRINT_GOLDEN")) CFX_T_CHECK(h == goldens[gi].hash, "Auto Tune golden %s: %08x, expected %08x", name, (unsigned)h, (unsigned)goldens[gi].hash);
@@ -496,6 +496,7 @@ static void render(const char *name, const float *l, const float *r, const struc
     char full[128];
     snprintf(full, sizeof full, "auto_tune-%s", name);
     cfx_pas_wav(full, res[0], res[1], NM, rate);
+    return h;
 }
 static void test_renders(void) {
     struct cfx_t_ev ev[4];
@@ -511,7 +512,15 @@ static void test_renders(void) {
     ev[0] = (struct cfx_t_ev){0, CFX_P_COLOR, 1.0f}; ev[1] = (struct cfx_t_ev){0, CFX_P_PARAM, 0.5f};
     render("melody-param50", mel[0], mel[1], ev, 2u, 1);
     ev[1] = (struct cfx_t_ev){0, CFX_P_PARAM, 0.25f};
-    render("melody-param25", mel[0], mel[1], ev, 2u, 1);
+    uint32_t h25 = render("melody-param25", mel[0], mel[1], ev, 2u, 1);
+    /* PARAM is an 8-bit control: 0.25 rounds to code 64, so the golden of "melody-param25" (re-pinned from 873b6a05 when PARAM was
+     * canonicalised, because it was rendered with the raw 0.25 before) must be exactly the render with the code's own value 64/255,
+     * and a value just under the code must not move it. The old raw-0.25 fingerprint differs from it. */
+    ev[1] = (struct cfx_t_ev){0, CFX_P_PARAM, cfx_ctl8_norm(64)};
+    CFX_T_CHECK(render("melody-param25-code64", mel[0], mel[1], ev, 2u, 0) == h25, "melody PARAM 0.25 differs from its code 64 value");
+    ev[1] = (struct cfx_t_ev){0, CFX_P_PARAM, 63.6f / 255.0f};
+    CFX_T_CHECK(render("melody-param25-code64b", mel[0], mel[1], ev, 2u, 0) == h25, "melody PARAM 63.6/255 differs from code 64");
+    CFX_T_CHECK(h25 != 0x873b6a05u, "melody-param25 still has the pre-canonicalisation fingerprint");
     ev[0] = (struct cfx_t_ev){0, CFX_P_COLOR, 1.0f}; ev[1] = (struct cfx_t_ev){0, CFX_P_PARAM, 1.0f};
     render("music-max", mus[0], mus[1], ev, 2u, 0);
     ev[1] = (struct cfx_t_ev){0, CFX_P_PARAM, 0.5f};
