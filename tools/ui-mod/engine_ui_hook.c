@@ -1935,8 +1935,14 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     }
     /* idle detector: the processor's own output against its input (its tail is audible while they differ), only with the
      * knob in the band and no HOLD. The block max is measured here; 250 ms of blocks under -90 dBFS hands the channel back. */
+    const int latency_only = (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE) && target == 0.0f && n->g == 0.0f;
     if (amount > 0.0f || pl->param[CFX_P_HOLD] >= 0.5f || n->xf) {
         n->idle = 0;
+    } else if (latency_only) {
+        /* Pitch and Auto Tune keep a fixed dry latency after their wet fade. Their delayed dry output is
+         * transparent once the colour is centred, so compare tail state by the completed fade rather than
+         * against the current, unaligned input block. */
+        n->idle = n->idle > 0x7fff0000u ? n->idle : n->idle + (unsigned)frames;
     } else {
         float d = 0.0f;
         for (int ch = 0; ch < 2; ++ch)
