@@ -137,8 +137,9 @@ static void cfx_echo_reset(struct cfx_processor *p) {
 
 static void cfx_echo_set_parameter(struct cfx_processor *p, int id, float v) {
     if (!cfx_base_set(p, id, v)) return;
-    if (id == CFX_P_PARAM) p->param[CFX_P_TIME] = p->param[CFX_P_PARAM]; /* PARAM is the delay time */
-    if (id == CFX_P_TIME) p->param[CFX_P_PARAM] = p->param[CFX_P_TIME];
+    /* PARAM and TIME are one 8-bit control: both hold the canonical value of its code */
+    if (id == CFX_P_TIME) p->param[CFX_P_PARAM] = cfx_param_canon(p->param[CFX_P_TIME]);
+    if (id == CFX_P_PARAM || id == CFX_P_TIME) p->param[CFX_P_TIME] = p->param[CFX_P_PARAM];
     if (p->rate) cfx_echo_apply((struct cfx_echo *)p);
 }
 
@@ -149,6 +150,7 @@ static void cfx_echo_process(struct cfx_processor *p, const float *const *in, fl
         p->tick += frames;
         return;
     }
+    if (!frames) return;
     if (cfx_base_take_fresh(p)) cfx_echo_fresh(e);
     struct cfx_tape_q *q = &e->q;
     const unsigned chans = p->channels;

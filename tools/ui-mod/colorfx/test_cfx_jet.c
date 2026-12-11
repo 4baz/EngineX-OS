@@ -102,7 +102,7 @@ static void test_targets(void) {
             CFX_T_CHECK(fabs((double)j->sm_oct.y - (n > 0.0 ? 1.4 + 3.9 * n : 0.0)) < 1e-5, "jet colour code %d: depth %.4f octaves vs design %.4f", codes[c], (double)j->sm_oct.y, 1.4 + 3.9 * n);
             CFX_T_CHECK(fabs((double)j->sm_off.y - (0.10 + 0.15 * n)) < 1e-5, "jet colour code %d: stereo phase offset %.5f turns vs design %.5f", codes[c], (double)j->sm_off.y, 0.10 + 0.15 * n);
             CFX_T_CHECK(fabs((double)j->sm_lp.y - 7500.0 * (1.0 - 0.35 * n)) < 0.01, "jet colour code %d: loop low-pass %.2f Hz vs design %.2f", codes[c], (double)j->sm_lp.y, 7500.0 * (1.0 - 0.35 * n));
-            CFX_T_CHECK(fabs((double)j->sm_rate.y - 0.08 * pow(2.0, 5.23 * (0.25 * (double)k + 0.1))) < 1e-3, "jet sweep rate %.4f Hz", (double)j->sm_rate.y);
+            CFX_T_CHECK(fabs((double)j->sm_rate.y - 0.08 * pow(2.0, 5.23 * (double)cfx_param_canon(0.25f * (float)k + 0.1f))) < 1e-3, "jet sweep rate %.4f Hz", (double)j->sm_rate.y);
             CFX_T_CHECK(fabs((double)j->comp - sqrt(1.0 - 0.7 * g * g)) < 1e-4, "jet colour code %d: wet compensation %.5f vs design %.5f", codes[c], (double)j->comp, sqrt(1.0 - 0.7 * g * g));
             const double fcl = 7500.0 * (1.0 - 0.35 * n), a = 1.0 - exp(-6.283185307179586 * fcl / (double)rate);
             CFX_T_CHECK(fabs((double)j->q.a_lp - a) < 2e-4 * a + 1e-6, "jet colour code %d: loop low-pass coefficient %.5f vs %.5f", codes[c], (double)j->q.a_lp, a);
@@ -363,6 +363,7 @@ int main(void) {
     o.neutral_centre = 1;
     o.neutral_tol = 0.0f; /* exactly dry: mix is 0 in the neutral band */
     cfx_t_conformance(CFX_JET, &o);
+    edj_t_zero_and_alias(CFX_JET, 0);
     edj_t_curve(&cfg);
     edj_t_clicks(&cfg);
     edj_t_independence_mono(&cfg);

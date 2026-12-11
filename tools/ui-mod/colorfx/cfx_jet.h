@@ -133,6 +133,7 @@ static void cfx_jet_process(struct cfx_processor *p, const float *const *in, flo
         p->tick += frames;
         return;
     }
+    if (!frames) return;
     if (cfx_base_take_fresh(p)) cfx_jet_fresh(j);
     struct cfx_tape_q *q = &j->q;
     const unsigned chans = p->channels;

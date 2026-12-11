@@ -38,7 +38,7 @@ static void test_time_accuracy(void) {
                 float v = fabsf(edj_out[0][i] - edj_in[0][i]);
                 if (v > best) { best = v; at = i; }
             }
-            double want = echo_seconds(params[k]) * (double)rates[r] + 100.0;
+            double want = echo_seconds(cfx_param_canon(params[k])) * (double)rates[r] + 100.0;
             double err = (double)at - want;
             if (fabs(err) > worst) worst = fabs(err);
             CFX_T_CHECK(fabs(err) <= 2.0, "echo %u Hz PARAM %.2f: first repeat at %u, expected %.1f (error %.1f samples)", rates[r], (double)params[k], at, want, err);
@@ -269,7 +269,7 @@ static void test_hold_ten_minutes(void) {
     cfx_set_parameter(p, CFX_P_PARAM, 0.37f); /* a fractional delay: hold rounds it to whole samples */
     cfx_set_parameter(p, CFX_P_FEEDBACK, 0.6f);
     cfx_set_parameter(p, CFX_P_X1, 1.0f); /* wow and flutter on: hold must fade them out */
-    const unsigned T = (unsigned)(echo_seconds(0.37) * rate + 0.5);
+    const unsigned T = (unsigned)(echo_seconds(cfx_param_canon(0.37f)) * rate + 0.5);
     const unsigned win = (unsigned)(10u * rate / T) * T; /* whole loop periods, about 10 s */
     unsigned pos = 0, done = 0;
     double rms_hist[64];
@@ -429,6 +429,7 @@ int main(void) {
     o.neutral_centre = 1;
     o.neutral_tol = 0.0f; /* exactly dry: the send is 0 in the neutral band and the lines are empty */
     cfx_t_conformance(CFX_ECHO, &o);
+    edj_t_zero_and_alias(CFX_ECHO, 1);
     edj_t_curve(&cfg);
     edj_t_clicks(&cfg);
     edj_t_independence_mono(&cfg);

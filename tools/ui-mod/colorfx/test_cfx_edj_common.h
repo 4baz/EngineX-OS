@@ -86,6 +86,46 @@ static void edj_run(int effect, unsigned rate, const struct cfx_t_ev *ev, unsign
     cfx_t_render(p, in, out, n, block, ev, nev, 0, 0);
 }
 
+/* Zero-frame calls with NULL buffers must not touch anything (and must not use up the post-reset snap), and CFX_P_TIME, the alias of
+ * CFX_P_PARAM, must give the sound of the canonical PARAM code whichever of the two is set, however the value is spelled. */
+static void edj_t_zero_and_alias(int effect, int has_alias) {
+    const char *name = cfx_effect_name(effect);
+    const unsigned rate = 48000u, n = 4800u;
+    cfx_t_gen_noise(edj_in[0], n, 0.5f, 61u);
+    cfx_t_gen_noise(edj_in[1], n, 0.5f, 62u);
+    const float *in[2] = {edj_in[0], edj_in[1]};
+    float *ref[2] = {edj_out[0], edj_out[1]};
+    float *aux[2] = {edj_aux[0], edj_aux[1]};
+    struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, 0.9f}, {0, CFX_P_PARAM, 0.3f}, {0, CFX_P_FEEDBACK, 0.6f}};
+    struct cfx_processor *a = edj_make(effect, 0, rate, 2u);
+    if (!a) return;
+    cfx_t_render(a, in, ref, n, 225u, ev, 3u, 0, 0);
+    struct cfx_processor *b = edj_make(effect, 1, rate, 2u);
+    if (!b) return;
+    cfx_process(b, NULL, NULL, 0u);
+    cfx_t_render(b, in, aux, n, 225u, ev, 3u, 0, 0);
+    for (unsigned ch = 0; ch < 2u; ++ch)
+        CFX_T_CHECK(cfx_t_maxdiff(edj_out[ch], edj_aux[ch], n) == 0.0f, "%s: a zero-frame call with NULL buffers changed ch%u", name, ch);
+    static const int codes[] = {0, 64, 100, 128, 200, 255};
+    static const float deltas[] = {-0.4f, 0.0f, 0.4f};
+    for (unsigned c = 0; has_alias && c < sizeof codes / sizeof codes[0]; ++c) {
+        struct cfx_t_ev e1[3] = {{0, CFX_P_COLOR, 0.9f}, {0, CFX_P_FEEDBACK, 0.6f}, {0, CFX_P_PARAM, cfx_ctl8_norm(codes[c])}};
+        struct cfx_processor *r = edj_make(effect, 0, rate, 2u);
+        if (!r) return;
+        cfx_t_render(r, in, ref, n, 225u, e1, 3u, 0, 0);
+        for (unsigned d = 0; d < 3u; ++d) {
+            float v = ((float)codes[c] + deltas[d]) * (1.0f / 255.0f);
+            v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+            struct cfx_t_ev e2[4] = {{0, CFX_P_COLOR, 0.9f}, {0, CFX_P_FEEDBACK, 0.6f}, {0, CFX_P_PARAM, 0.7f}, {0, CFX_P_TIME, v}};
+            struct cfx_processor *t = edj_make(effect, 1, rate, 2u);
+            if (!t) return;
+            cfx_t_render(t, in, aux, n, 225u, e2, 4u, 0, 0);
+            for (unsigned ch = 0; ch < 2u; ++ch)
+                CFX_T_CHECK(cfx_t_maxdiff(edj_out[ch], edj_aux[ch], n) == 0.0f, "%s: TIME code %d given as %.4f differs from PARAM's code value on ch%u", name, codes[c], (double)v, ch);
+        }
+    }
+}
+
 /* ---- measures ---- */
 static double edj_rms(const float *x, unsigned a, unsigned b) {
     double s = 0.0;
