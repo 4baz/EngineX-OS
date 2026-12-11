@@ -13,7 +13,6 @@
 int hook_test_engine;
 static int cfx_audio;
 static size_t cfx_audio_copy_bytes;
-static size_t cfx_audio_copy_max;
 static size_t cfx_audio_copy_worst;
 static int cfx_audio_copy_over;
 static void *cfx_audio_copy_ra;
@@ -76,15 +75,15 @@ void *__real_memcpy(void *, const void *, size_t);
 void *__real_memmove(void *, const void *, size_t);
 /* Ignore scalar bit-casts in cfx_prim.h. The bound is for bulk state clears and copies. */
 void *__wrap_memset(void *p, int c, size_t n) {
-    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
+    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memset(p, c, n);
 }
 void *__wrap_memcpy(void *d, const void *s, size_t n) {
-    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
+    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memcpy(d, s, n);
 }
 void *__wrap_memmove(void *d, const void *s, size_t n) {
-    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
+    if (cfx_audio && n >= 64u) { cfx_audio_copy_bytes += n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memmove(d, s, n);
 }
 
@@ -105,7 +104,7 @@ static void meter_feed(struct meter *m, const float *l, const float *r, int n) {
     for (int i = 0; i < n; ++i) {
         float v[2] = {l[i], r[i]};
         for (int ch = 0; ch < 2; ++ch) {
-            if (!(isfinite(v[ch]) && v[ch] != 7.0f)) { fprintf(stderr, "unwritten output n=%u ch=%d v=%f live=%d g=%.4f style=%d engine=%d dsp=%d\n", m->n, ch, v[ch], cfxn[0].live, cfxn[0].g, cfx_style, cfx_engine_new, cfx_channels[0].dsp.current); abort(); }
+            assert(isfinite(v[ch]) && v[ch] != 7.0f);
             assert(fabsf(v[ch]) <= 4.0f);
             if (m->has) { float d = fabsf(v[ch] - m->last[ch]); if (d > m->maxstep) { m->maxstep = d; m->at = m->n; } }
             m->last[ch] = v[ch];
@@ -124,18 +123,18 @@ static void fill7(float *a, float *b, int n) { for (int i = 0; i < n; ++i) a[i] 
 static void cycle_in(int k, int frames, int inplace) {
     float *in[2] = {in_l, in_r}, *mid[2] = {mid_l, mid_r}, *out[2] = {out_l, out_r};
     if (inplace) {
-        cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0; cfx_audio_copy_ra = NULL;
+        cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_over = 0; cfx_audio_copy_ra = NULL;
         hook_cfx_process(ctl[k].node, 2, in, 2, in, frames, NULL, NULL);
         if (ctl[k].spare) hook_cfx_process(ctl[k].spare, 2, in, 2, in, frames, NULL, NULL);
         cfx_audio = 0;
         if (cfx_audio_copy_bytes > cfx_audio_copy_worst) cfx_audio_copy_worst = cfx_audio_copy_bytes;
-        if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow inplace frames=%d bytes=%zu max=%zu ra=%p\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_max, cfx_audio_copy_ra);
+        if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow inplace frames=%d bytes=%zu ra=%p\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_ra);
         assert(!cfx_audio_copy_over && cfx_audio_copy_bytes <= 65536u);
         memcpy(out_l, in_l, (size_t)frames * 4); memcpy(out_r, in_r, (size_t)frames * 4);
         return;
     }
     fill7(mid_l, mid_r, frames);
-    cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0; cfx_audio_copy_ra = NULL;
+    cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_over = 0; cfx_audio_copy_ra = NULL;
     hook_cfx_process(ctl[k].node, 2, in, 2, mid, frames, NULL, NULL);
     if (ctl[k].spare) {
         fill7(out_l, out_r, frames);
@@ -143,7 +142,7 @@ static void cycle_in(int k, int frames, int inplace) {
     } else { memcpy(out_l, mid_l, (size_t)frames * 4); memcpy(out_r, mid_r, (size_t)frames * 4); }
     cfx_audio = 0;
     if (cfx_audio_copy_bytes > cfx_audio_copy_worst) cfx_audio_copy_worst = cfx_audio_copy_bytes;
-    if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow frames=%d bytes=%zu max=%zu ra=%p\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_max, cfx_audio_copy_ra);
+    if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow frames=%d bytes=%zu ra=%p\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_ra);
     assert(!cfx_audio_copy_over && cfx_audio_copy_bytes <= 65536u);
 }
 static int auto_poll = 1;
@@ -457,7 +456,6 @@ static void test_style_changes(void) {
                 struct meter tenms = {{0, 0}, 0, 0, 0, 0, 0, 0};
                 tenms.has = m.has; tenms.last[0] = m.last[0]; tenms.last[1] = m.last[1];
                 run(0, 2, &tenms);
-                if (getenv("CFXN_DBG") && tenms.maxstep > 0.05f) fprintf(stderr, "  style dbg from %d to %d side %d b %u g %.4f live %d target effect %d step %.5f at %u\n", pairs[p].from, pairs[p].to, side, b, cfxn[0].g, live(0), cfxn[0].live ? cfxn[0].bank[live(0) - 1].effect : -1, tenms.maxstep, tenms.at);
                 if (b < 12 && tenms.maxstep > m.maxstep) m.maxstep = tenms.maxstep; /* the first 110 ms: the change itself (a classic Spiral has bursts of its own later) */
                 m.last[0] = tenms.last[0]; m.last[1] = tenms.last[1];
                 double r = meter_rms(&tenms);
@@ -893,6 +891,6 @@ int main(void) {
     test_settings();
 #endif
     unlink(ready_file);
-    printf("test_color_fx_new PASS (worst callback copy %zu bytes, largest operation %zu bytes)\n", cfx_audio_copy_worst, cfx_audio_copy_max);
+    printf("test_color_fx_new PASS (worst callback bulk copy %zu bytes)\n", cfx_audio_copy_worst);
     return 0;
 }
