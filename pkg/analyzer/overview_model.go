@@ -1,0 +1,286 @@
+package analyzer
+
+import "math"
+
+// Engine's overview model.
+//
+// A track's overviewWaveFormData holds 1024 bins of three bytes (low, mid, high). The deck draws them as the
+// small waveform in the progress bar, so a library row written by BeatGridX must hold the bytes Engine itself
+// would have written, or the strip looks different (the proof video showed tall white high-band peaks).
+//
+// The model was fitted to Engine 5.4.0's own analysis of the same audio: the 13 real tracks of the SC LIVE 4
+// demo library (100 s clips analysed by Engine in the sandbox as WAV files), a synthetic 3 minute track, and
+// 24 synthetic styles and key progressions (lane report r5). What the fit found, each point against the real
+// blobs:
+//   - the input is the mono mix (L+R)/2, and Engine's three bands are NOT one crossover: the low band is a
+//     low-pass near 200 Hz, the mid band a band-pass from ~150 Hz to ~2 kHz, the high band a high-pass near
+//     2.5 kHz (all 2nd-order Butterworth). A crossover with a common corner (200/2500 Hz, 4th order) fits much
+//     worse, and a band edge anywhere between 150 and 300 Hz hardly changes the error;
+//   - a bin's byte is a level, not a peak and not a normalised value: the RMS of the smoothed band power for
+//     low and mid, the mean absolute value for high, times a fixed scale per band, clamped to 255. Engine's
+//     scale varies by less than a few percent between tracks, so nothing is normalised per track;
+//   - the low and mid levels are smoothed with a time constant (one pole on the band power, about 27 ms for
+//     low and 23 ms for mid; the high band is not smoothed). Without it a kick or a hat shows up as a tall
+//     spike that Engine's strip does not have, and the bins lag the audio by 20..30 ms;
+//   - bin i covers samples [i*N/1024, (i+1)*N/1024) and the 3-byte trailer is the largest byte per band;
+//   - the three band peaks in trackData are the largest band RMS over a ~14.5 ms window (peak/RMS ratio 1.00
+//     +- 0.05 across the 13 tracks), not the largest sample.
+//
+// The model does not reproduce Engine's bytes exactly. Measured on the 13 real tracks it is within a relative
+// RMSE of 0.08 (low), 0.11 (mid) and 0.10 (high) of Engine's bytes; an exact match needs Engine's own
+// algorithm, which is not known. See docs/ISSUE-FIXES and lanes-5403/out/analyzer-app/r5/REPORT.md.
+const (
+	overviewLowHz     = 200.0
+	overviewMidLowHz  = 150.0
+	overviewMidHighHz = 2000.0
+	overviewHighHz    = 2500.0
+	// Time constants of the band-power smoothing, in seconds (low, mid; the high band has none).
+	overviewTauLow = 0.0272
+	overviewTauMid = 0.0227
+	// overviewCellSeconds is the length of one energy cell: 64 samples at 44.1 kHz.
+	overviewCellSeconds = 64.0 / 44100
+	// bandPeakWindowSeconds is the window over which the band RMS gives trackData's band peak.
+	bandPeakWindowSeconds = 0.0145
+	// maxOverviewCells bounds the energy cells kept per track (about 12 minutes at 44.1 kHz); past it
+	// neighbouring cells merge, which only coarsens where inside a bin the energy is placed.
+	maxOverviewCells = 1 << 19
+)
+
+// overviewBandScale is the byte value of a band at full-scale level, per band.
+var overviewBandScale = [3]float64{480, 491, 459}
+
+func (f *biquadFast) tick(x float64) float64 {
+	y := f.b0*x + f.z1
+	f.z1 = f.b1*x - f.a1*y + f.z2
+	f.z2 = f.b2*x - f.a2*y
+	return y
+}
+
+// overviewCell is the energy of the three bands (and the absolute sum of the high band) over n samples.
+type overviewCell struct {
+	sq  [3]float64
+	abs float64
+	n   float64
+}
+
+// overviewAcc runs the three overview bands over a mono signal, a chunk at a time, and keeps the energy of
+// each ~1.5 ms cell so that the 1024 bins, whose length is known only at the end, can be cut from it.
+type overviewAcc struct {
+	sr                    float64
+	low, midHP, midLP, hi biquadFast
+	cellLen, winCells     int
+	cur                   overviewCell // the cell being filled
+	win                   overviewCell // the peak window being filled
+	winN, grpN, grpWant   int
+	grp                   overviewCell
+	cells                 []overviewCell
+	peakRMS               [3]float64
+	total                 int64
+}
+
+func newOverviewAcc(sampleRate float64) *overviewAcc {
+	cell := max(8, int(math.Round(overviewCellSeconds*sampleRate)))
+	return &overviewAcc{
+		sr:       sampleRate,
+		low:      makeLowpassFast(sampleRate, overviewLowHz, butterworthQ),
+		midHP:    makeHighpassFast(sampleRate, overviewMidLowHz, butterworthQ),
+		midLP:    makeLowpassFast(sampleRate, overviewMidHighHz, butterworthQ),
+		hi:       makeHighpassFast(sampleRate, overviewHighHz, butterworthQ),
+		cellLen:  cell,
+		winCells: max(1, int(math.Round(bandPeakWindowSeconds*sampleRate/float64(cell)))),
+		grpWant:  1,
+	}
+}
+
+// process feeds the next mono samples.
+func (o *overviewAcc) process(chunk []float32) {
+	for _, v := range chunk {
+		x := float64(v)
+		l := o.low.tick(x)
+		m := o.midLP.tick(o.midHP.tick(x))
+		h := o.hi.tick(x)
+		o.cur.sq[0] += l * l
+		o.cur.sq[1] += m * m
+		o.cur.sq[2] += h * h
+		o.cur.abs += math.Abs(h)
+		o.cur.n++
+		if int(o.cur.n) >= o.cellLen {
+			o.closeCell()
+		}
+	}
+	o.total += int64(len(chunk))
+}
+
+func (o *overviewAcc) closeCell() {
+	c := o.cur
+	if c.n == 0 {
+		return
+	}
+	o.cur = overviewCell{}
+	// peak window: a run of winCells cells
+	for b := 0; b < 3; b++ {
+		o.win.sq[b] += c.sq[b]
+	}
+	o.win.n += c.n
+	o.winN++
+	if o.winN >= o.winCells {
+		o.closeWindow()
+	}
+	// cell list (merged when the track is long)
+	for b := 0; b < 3; b++ {
+		o.grp.sq[b] += c.sq[b]
+	}
+	o.grp.abs += c.abs
+	o.grp.n += c.n
+	o.grpN++
+	if o.grpN >= o.grpWant {
+		o.pushCell()
+	}
+}
+
+func (o *overviewAcc) closeWindow() {
+	if o.win.n >= float64(o.winCells*o.cellLen)/2 { // a short tail would overstate its own RMS
+		for b := 0; b < 3; b++ {
+			o.peakRMS[b] = math.Max(o.peakRMS[b], math.Sqrt(o.win.sq[b]/o.win.n))
+		}
+	}
+	o.win = overviewCell{}
+	o.winN = 0
+}
+
+func (o *overviewAcc) pushCell() {
+	o.cells = append(o.cells, o.grp)
+	o.grp = overviewCell{}
+	o.grpN = 0
+	if len(o.cells) > maxOverviewCells {
+		half := len(o.cells) / 2
+		for i := 0; i < half; i++ {
+			a, b := o.cells[2*i], o.cells[2*i+1]
+			for c := 0; c < 3; c++ {
+				a.sq[c] += b.sq[c]
+			}
+			a.abs += b.abs
+			a.n += b.n
+			o.cells[i] = a
+		}
+		o.cells = o.cells[:half]
+		o.grpWant *= 2
+	}
+}
+
+// finish closes the tail and returns the 1024 overview bytes (low, mid, high per bin) and the three band
+// peaks for trackData (0..1). It returns ok=false when the signal is shorter than OverviewEntries samples,
+// where a bin would hold less than one sample and the caller keeps its own nearest-point rule.
+func (o *overviewAcc) finish() (bins [OverviewEntries][3]uint8, peaks [3]float64, ok bool) {
+	lv, peaks, ok := o.binLevels()
+	if !ok {
+		return bins, peaks, false
+	}
+	for i := range lv {
+		for b := 0; b < 3; b++ {
+			bins[i][b] = overviewByte(lv[i][b], b)
+		}
+	}
+	return bins, peaks, true
+}
+
+// binLevels is finish before the bytes: the level of each band in each bin, in sample units (1.0 = full scale).
+func (o *overviewAcc) binLevels() (lv [OverviewEntries][3]float64, peaks [3]float64, ok bool) {
+	if o.cur.n > 0 {
+		o.closeCell()
+	}
+	if o.win.n > 0 {
+		o.closeWindow()
+	}
+	if o.grp.n > 0 {
+		o.pushCell()
+	}
+	if o.total < OverviewEntries {
+		return lv, peaks, false
+	}
+	for b := 0; b < 3; b++ {
+		peaks[b] = math.Min(1, o.peakRMS[b])
+		if math.IsNaN(peaks[b]) || peaks[b] < 0 {
+			peaks[b] = 0
+		}
+	}
+	// Per-cell level of each band: mean power (smoothed for low and mid) and mean absolute value (high).
+	nc := len(o.cells)
+	level := make([][3]float64, nc)
+	taus := [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}
+	var prev [2]float64
+	for k, c := range o.cells {
+		if c.n == 0 {
+			continue
+		}
+		for b := 0; b < 2; b++ {
+			a := math.Exp(-c.n / taus[b])
+			prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
+			level[k][b] = prev[b]
+		}
+		level[k][2] = c.abs / c.n
+	}
+	// Cut the bins by sample position: cell k spans [start_k, start_k+n_k), its level held across it.
+	total := float64(o.total)
+	var start float64
+	ci := 0
+	for i := 0; i < OverviewEntries; i++ {
+		lo := float64(i) * total / OverviewEntries
+		hi := float64(i+1) * total / OverviewEntries
+		for ci < nc && start+o.cells[ci].n <= lo {
+			start += o.cells[ci].n
+			ci++
+		}
+		pos, k, s := lo, ci, start
+		var sum [3]float64
+		for k < nc && pos < hi {
+			end := math.Min(hi, s+o.cells[k].n)
+			if end > pos {
+				w := end - pos
+				for b := 0; b < 3; b++ {
+					sum[b] += level[k][b] * w
+				}
+			}
+			pos = end
+			s += o.cells[k].n
+			k++
+		}
+		span := hi - lo
+		lv[i][0] = math.Sqrt(sum[0] / span)
+		lv[i][1] = math.Sqrt(sum[1] / span)
+		lv[i][2] = sum[2] / span
+	}
+	return lv, peaks, true
+}
+
+func overviewByte(level float64, band int) uint8 {
+	v := math.Round(level * overviewBandScale[band])
+	switch {
+	case math.IsNaN(v) || v <= 0:
+		return 0
+	case v >= 255:
+		return 255
+	}
+	return uint8(v)
+}
+
+// apply writes the model's bins into res.Overview (value and opacity both hold the byte, as the deck has one
+// value per band) and the three band peaks into res.BandPeaks. It reports false for a signal too short to
+// have a sample in every bin, which keeps the caller's own overview.
+func (o *overviewAcc) apply(res *Result) bool {
+	bins, peaks, ok := o.finish()
+	if !ok {
+		return false
+	}
+	res.Overview = make([]WavePoint, OverviewEntries)
+	for i, b := range bins {
+		res.Overview[i] = WavePoint{
+			LowValue: b[0], LowOpacity: b[0],
+			MidValue: b[1], MidOpacity: b[1],
+			HighValue: b[2], HighOpacity: b[2],
+		}
+	}
+	res.OverviewSamplesPerEntry = float64(o.total) / OverviewEntries
+	res.BandPeaks = peaks
+	return true
+}

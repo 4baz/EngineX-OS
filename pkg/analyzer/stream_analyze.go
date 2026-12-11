@@ -227,6 +227,7 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 	hp1 := makeHighpassFast(sr, 2500, butterworthQ)
 	hp2 := makeHighpassFast(sr, 2500, butterworthQ)
 
+	ov := newOverviewAcc(sr)
 	var keySt *streamKeyState
 	if !opts.SkipKey {
 		keySt = newStreamKeyState(meta.SampleRate)
@@ -359,6 +360,7 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 					nextBoundary = float64(curEntry+1) * spe
 				}
 			}
+			ov.process(chunk)
 			if keySt != nil {
 				keySt.process(chunk)
 			}
@@ -441,6 +443,9 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 		}
 	}
 
+	// Engine's own overview model replaces the nearest-point overview above (see overview_model.go) when
+	// the signal has at least one sample per bin.
+	ov.apply(res)
 	if keySt != nil {
 		res.Key, res.KeyConfidence = keySt.finish()
 	}

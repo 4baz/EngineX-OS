@@ -196,7 +196,10 @@ func TestPerformanceBlobsWritesNonZeroBandPeaksAndTrailer(t *testing.T) {
 	}
 
 	// A quiet 80 Hz sine wave stretches Overview.LowValue to 255, but trackData must carry
-	// the actual measured band peaks (~0.35 low, near-zero mid/high) rather than stretched overview estimates.
+	// the actual measured band peaks (near the sine's RMS 0.25 low, near-zero mid/high) rather than stretched
+	// overview estimates. Engine's band peak is the largest band RMS over ~14.5 ms (overview_model.go), so
+	// a 0.35 sine measures 0.25, not its 0.35 sample peak. Engine's 150 Hz 2nd-order split lets an 80 Hz tone
+	// leak ~0.07 into mid (-11 dB), where the old 200 Hz 4th-order split leaked less than 0.05.
 	bassSamples := make([]float32, 6*testaudio.Rate)
 	for i := range bassSamples {
 		bassSamples[i] = float32(0.35 * math.Sin(2*math.Pi*80*float64(i)/testaudio.Rate))
@@ -213,7 +216,7 @@ func TestPerformanceBlobsWritesNonZeroBandPeaksAndTrailer(t *testing.T) {
 	lowPeak := math.Float64frombits(binary.BigEndian.Uint64(btRaw[20:28]))
 	midPeak := math.Float64frombits(binary.BigEndian.Uint64(btRaw[28:36]))
 	highPeak := math.Float64frombits(binary.BigEndian.Uint64(btRaw[36:44]))
-	if lowPeak < 0.25 || lowPeak > 0.42 || midPeak > 0.05 || highPeak > 0.01 {
+	if lowPeak < 0.20 || lowPeak > 0.42 || midPeak > 0.10 || highPeak > 0.01 {
 		t.Fatalf("trackData band peaks derived from stretched overview instead of measured peaks: low=%.4f mid=%.4f high=%.4f", lowPeak, midPeak, highPeak)
 	}
 
