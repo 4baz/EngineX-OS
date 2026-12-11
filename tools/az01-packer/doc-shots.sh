@@ -327,8 +327,8 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
             if [ "$page" = device ]; then
                 tabs='["Device", "设备", "裝置"]'; rows='["High-speed SD card", "高速 SD 卡模式"]'
             elif [ "$page" = library ]; then
-                # Settings -> Library with the Stems Analysis row under Show Stems List (DOC_SHOT_PAGES=library)
-                tabs='["Library", "曲库", "曲庫"]'; rows='["Stems Analysis", "Stems 分析方式"]'
+                # Settings -> Library with the Stems Processing row under Show Stems List (DOC_SHOT_PAGES=library)
+                tabs='["Library", "曲库", "曲庫"]'; rows='["Stems Processing", "Stems 分轨方式", "Stems 分軌方式"]'
             else
                 tabs='["Services", "服务", "服務"]'; rows='["Remote Load (LAN API)", "远程加载（局域网 API）", "遠端載入（區域網路 API）"]'
             fi
