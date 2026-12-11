@@ -61,6 +61,7 @@ struct cfx_noise {
     struct cfx_lsm o, q, gain, duck; /* centre (octaves), Q, noise gain (linear), input gain (linear) */
     struct cfx_lat c;
     unsigned ready;                  /* coefficients valid */
+    unsigned resnap;                 /* centre and Q were snapped while silent: the filter coefficients follow at the next lattice tick */
     uint32_t seed[2];
     float ic1[2], ic2[2];            /* band-pass state per channel */
 };
@@ -95,6 +96,7 @@ static void cfx_noise_retarget(struct cfx_noise *f) {
     if (f->gain.s.y == 0.0f) {
         cfx_lsm_snap(&f->o);
         cfx_lsm_snap(&f->q);
+        f->resnap = 1u;
     }
 }
 
@@ -125,6 +127,7 @@ static void cfx_noise_clear(struct cfx_noise *f) {
 }
 static void cfx_noise_snap(struct cfx_noise *f) {
     cfx_noise_retarget(f);
+    f->resnap = 0u;
     cfx_lsm_snap(&f->o);
     cfx_lsm_snap(&f->q);
     cfx_lsm_snap(&f->gain);
@@ -158,7 +161,17 @@ static void cfx_noise_set_parameter(struct cfx_processor *p, int id, float v) {
  * smoothers 16 samples ahead. */
 static void cfx_noise_node(struct cfx_noise *f) {
     cfx_lat_begin(&f->c, CFX_NZ_NV);
-    if (f->ready && !cfx_lsm_moving(&f->o) && !cfx_lsm_moving(&f->q) && !cfx_lsm_moving(&f->gain) && !cfx_lsm_moving(&f->duck)) {
+    int force = 0;
+    if (f->resnap) {
+        /* The band-pass takes the snapped centre and Q at once (no noise is running, so nothing is heard), which makes the
+         * start of the noise independent of the Q and centre it had before. */
+        float v[CFX_NZ_NV];
+        cfx_noise_coefs(f, f->o.s.y, f->q.s.y, f->gain.s.y, f->duck.s.y, v);
+        for (unsigned i = CFX_NZ_A1; i <= CFX_NZ_NORM; ++i) f->c.cur[i] = f->c.nxt[i] = v[i];
+        f->resnap = 0u;
+        force = 1;
+    }
+    if (!force && f->ready && !cfx_lsm_moving(&f->o) && !cfx_lsm_moving(&f->q) && !cfx_lsm_moving(&f->gain) && !cfx_lsm_moving(&f->duck)) {
         cfx_lat_hold(&f->c, CFX_NZ_NV);
         return;
     }

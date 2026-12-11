@@ -57,6 +57,7 @@ struct cfx_sweep {
     struct cfx_lsm o_hp, o_lp, res, mix; /* edge positions (octaves), Q, wet share */
     struct cfx_lat c;
     unsigned ready;
+    unsigned resnap;                     /* edges and Q were snapped while the wet share was 0: the filters follow at the next lattice tick */
     float st[2][4];                      /* per channel: hp ic1 ic2, lp ic1 ic2 */
 };
 
@@ -101,6 +102,7 @@ static void cfx_sweep_retarget(struct cfx_sweep *f) {
         cfx_lsm_snap(&f->o_hp);
         cfx_lsm_snap(&f->o_lp);
         cfx_lsm_snap(&f->res);
+        f->resnap = 1u;
     }
 }
 
@@ -134,6 +136,7 @@ static void cfx_sweep_clear(struct cfx_sweep *f) {
 }
 static void cfx_sweep_snap(struct cfx_sweep *f) {
     cfx_sweep_retarget(f);
+    f->resnap = 0u;
     cfx_lsm_snap(&f->o_hp);
     cfx_lsm_snap(&f->o_lp);
     cfx_lsm_snap(&f->res);
@@ -165,7 +168,17 @@ static void cfx_sweep_set_parameter(struct cfx_processor *p, int id, float v) {
 
 static void cfx_sweep_node(struct cfx_sweep *f) {
     cfx_lat_begin(&f->c, CFX_SW_NV);
-    if (f->ready && !cfx_lsm_moving(&f->o_hp) && !cfx_lsm_moving(&f->o_lp) && !cfx_lsm_moving(&f->res) && !cfx_lsm_moving(&f->mix)) {
+    int force = 0;
+    if (f->resnap) {
+        /* The filters take the snapped edges and Q at once (the wet share is still 0 or only just rising), which makes the
+         * first move out of the neutral band independent of where the edges were before. */
+        float v[CFX_SW_NV];
+        cfx_sweep_coefs(f, f->o_hp.s.y, f->o_lp.s.y, f->res.s.y, f->mix.s.y, v);
+        for (unsigned i = 0; i < CFX_SW_GAIN; ++i) f->c.cur[i] = f->c.nxt[i] = v[i];
+        f->resnap = 0u;
+        force = 1;
+    }
+    if (!force && f->ready && !cfx_lsm_moving(&f->o_hp) && !cfx_lsm_moving(&f->o_lp) && !cfx_lsm_moving(&f->res) && !cfx_lsm_moving(&f->mix)) {
         cfx_lat_hold(&f->c, CFX_SW_NV);
         return;
     }

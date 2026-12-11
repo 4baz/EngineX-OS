@@ -177,7 +177,6 @@ static double cfx_ns_gain(int effect, unsigned rate, float colour, float param, 
 /* Welch power spectrum of x[0 .. n) with Hann frames of N = 4096, 50 % overlap: psd[k] (k < N/2) is the mean power per bin, scaled
  * so that white noise of variance s2 gives s2 in every bin. Returns the number of frames. */
 #define CFX_NS_PN 4096u
-static double cfx_ns_psd_buf[CFX_NS_PN / 2u];
 static unsigned cfx_ns_psd(const float *x, unsigned n, double *psd) {
     enum { N = CFX_NS_PN };
     static double re[N], im[N];
