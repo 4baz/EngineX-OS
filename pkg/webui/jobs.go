@@ -84,6 +84,8 @@ type Jobs struct {
 	resultOrder []string
 	files       map[string]fetched
 	fetches     map[string]*downloadFlight
+	fetchWG     sync.WaitGroup // background fetchAt downloads; Close waits for them
+	closed      bool
 	// sources maps trackKey to the file name it was saved as, kept on disk so a
 	// restart finds a Spotify/TIDAL track's Deezer file without asking Deezer.
 	sources map[string]string
@@ -140,6 +142,8 @@ type downloadFlight struct {
 	err  error
 }
 
+var coverEmbedTimeout = 8 * time.Second
+
 func NewJobs(p Pipeline) *Jobs {
 	if p.Guard == nil {
 		p.Guard = resourceguard.New(resourceguard.DefaultConfig())
@@ -149,7 +153,14 @@ func NewJobs(p Pipeline) *Jobs {
 	go j.worker()
 	return j
 }
-func (j *Jobs) Close() { j.cancel(); <-j.done }
+func (j *Jobs) Close() {
+	j.mu.Lock()
+	j.closed = true
+	j.mu.Unlock()
+	j.cancel()
+	<-j.done
+	j.fetchWG.Wait()
+}
 func (j *Jobs) timeout() time.Duration {
 	if j.p.Timeout > 0 {
 		return j.p.Timeout
@@ -781,8 +792,17 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		f, done := j.files[key]
 		busy, ok := j.fetches[key]
 		if !ok && !done && !moved {
+			if err := wait.Err(); err != nil {
+				j.mu.Unlock()
+				return "", err
+			}
+			if j.closed {
+				j.mu.Unlock()
+				return "", context.Canceled
+			}
 			busy = &downloadFlight{done: make(chan struct{})}
 			j.fetches[key] = busy
+			j.fetchWG.Add(1)
 		}
 		j.mu.Unlock()
 		if moved {
@@ -821,15 +841,34 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			return "", wait.Err()
 		}
 	}
-	defer func() {
+	// The download runs on its own goroutine under j.ctx, so the caller that
+	// started it still returns when its wait context ends, and the file lands in
+	// the cache for the next load (S24).
+	go func() {
+		defer j.fetchWG.Done()
+		path, err := j.fetchOwned(key, session, t, guest, gen, skipImport)
+		if path == "" && err == nil {
+			err = errors.New("fetch aborted")
+		}
 		j.mu.Lock()
-		ownerFlight.path, ownerFlight.err = result, resultErr
+		ownerFlight.path, ownerFlight.err = path, err
 		if j.fetches[key] == ownerFlight {
-			close(ownerFlight.done)
 			delete(j.fetches, key)
 		}
 		j.mu.Unlock()
+		close(ownerFlight.done)
 	}()
+	select {
+	case <-ownerFlight.done:
+		return ownerFlight.path, ownerFlight.err
+	case <-wait.Done():
+		return "", wait.Err()
+	}
+}
+
+// fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
+// queue the import.
+func (j *Jobs) fetchOwned(key, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
 	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
 	defer cancel()
 	matched, dl, err := j.acquire(ctx, session, t, guest, nil)
@@ -1277,8 +1316,6 @@ func soundCloudSearch(t providers.Track) string {
 	return strings.TrimSpace(strings.Split(primary, ",")[0] + " " + deemixclient.SearchTitle(t.Title))
 }
 
-// addCover embeds the artwork, which Engine reads from the file for its screens. A
-// missing cover is not worth failing a track over.
 func lookupNAS(f func() *providers.SelfHostedProvider) *providers.SelfHostedProvider {
 	if f == nil {
 		return nil
@@ -1286,10 +1323,15 @@ func lookupNAS(f func() *providers.SelfHostedProvider) *providers.SelfHostedProv
 	return f()
 }
 
+// addCover embeds the artwork, which Engine reads from the file for its screens. A
+// missing or stalled cover is not worth failing or delaying a track load over.
 func (j *Jobs) addCover(ctx context.Context, t providers.Track, dl *deemixclient.Download) {
 	if t.CoverURL == "" {
 		return
 	}
+	coverCtx, cancel := context.WithTimeout(ctx, coverEmbedTimeout)
+	defer cancel()
+	ctx = coverCtx
 	address := t.CoverURL
 	if isNASProvider(t.Provider) { // a saved row's cover holds no credentials: the NAS's are added back (#335)
 		if sh := j.selfHostedFor(t); sh != nil {

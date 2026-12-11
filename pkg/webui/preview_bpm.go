@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/beatgrid"
@@ -21,7 +22,15 @@ const (
 
 // previewClient fetches a preview clip, a public URL a service handed out, under the
 // providers' redirect rule: no redirect carries a Referer (a preview URL can be signed).
-var previewClient = &http.Client{CheckRedirect: providers.CheckRedirect(false, nil)}
+var previewClient = func() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = 10 * time.Second
+	return &http.Client{Timeout: 30 * time.Second, Transport: t, CheckRedirect: providers.CheckRedirect(false, nil)}
+}()
+
+// previewHTTPClient is the bounded client PreviewAnalyzer uses: it has an overall and
+// a response-header timeout, so a stalled preview host cannot hold a BPM job (S24).
+var previewHTTPClient = previewClient
 
 // PreviewAnalyzer estimates tempo and key from a short public preview clip using streaming
 // BeatGridX + streaming Key under the same resource guard as full analysis. Nothing is kept
@@ -32,7 +41,7 @@ func PreviewAnalyzer(guard *resourceguard.Guard) func(context.Context, string) p
 		if err != nil {
 			return providers.BPMInfo{}
 		}
-		resp, err := previewClient.Do(req)
+		resp, err := previewHTTPClient.Do(req)
 		if err != nil {
 			return providers.BPMInfo{}
 		}

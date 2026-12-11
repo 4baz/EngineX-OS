@@ -226,6 +226,9 @@ type tidalGateway struct {
 
 	saving bool       // a save of the track IDs is scheduled
 	saveMu sync.Mutex // keeps saves in order
+
+	proxyTransport     *http.Transport
+	proxyHeaderTimeout time.Duration
 }
 
 // savedRef is a trackRef on disk. Engine keeps a listing's IDs while stream-sync
@@ -722,6 +725,26 @@ func (g *tidalGateway) emptyPage(w http.ResponseWriter, r *http.Request) {
 	respond(w, page(r, 100, []any{}))
 }
 
+var (
+	// Real TIDAL API/auth requests are small JSON payloads (never audio files).
+	// Bound headers and total duration so a stalled upstream returns 502 instead
+	// of leaving Engine stuck waiting on track info.
+	tidalProxyTimeout       = 45 * time.Second
+	tidalProxyHeaderTimeout = 20 * time.Second
+	// Keep manifest-phase cold downloads under Engine 5.3.0's 60 s curl timeout
+	// so the deck receives a clean 502 instead of hanging on PreparingDownload.
+	manifestFetchTimeout = 50 * time.Second
+)
+
+func (g *tidalGateway) closeIdleConnections() {
+	g.mu.Lock()
+	tr := g.proxyTransport
+	g.mu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
 type tidalRetryTransport struct {
 	base    http.RoundTripper
 	backoff time.Duration
@@ -804,6 +827,9 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		fail(w, 500, errors.New("invalid upstream"))
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), tidalProxyTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	isDeviceAuth := r.Method == http.MethodPost && clean == "/au/oauth2/device_authorization"
 	if isDeviceAuth {
 		// Media streaming disables the downstream write deadline. Unlike media,
@@ -964,7 +990,6 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			fail(w, 502, errors.New("could not reach TIDAL"))
 		},
 	}
-	http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	proxy.ServeHTTP(w, r)
 }
 
@@ -3016,8 +3041,11 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			return true
 		}
 	}
-	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	local, err := j.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen)
+	timeout := manifestFetchTimeout
+	fetchCtx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
+	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		fail(w, fetchFailStatus(err), err)
 		return false
