@@ -1969,7 +1969,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     }
     const float gs = 1.0f / (0.001f * (float)fade_ms * (float)(live_rate ? live_rate : 48000u));
     float g = n->g;
-    const int smooth_step = g > 0.0f && (target < 1.0f || xfading);
+    const int smooth_step = g > 0.0f && (target < 1.0f || xfading || n->from_stock);
     for (int i = 0; i < frames; ++i) {
         if (g < target) { g += gs; if (g > target) g = target; }
         else if (g > target) { g -= gs; if (g < target) g = target; }
