@@ -44,7 +44,7 @@ static const struct cfx_ps_cfg {
     float cut_slew;   /* per control tick (16 samples) share of the way the anti-alias cut-off moves to its target */
     float xfade;      /* cross-fade length as a share of the grain (0.5 = full overlap, sin^2 windows); the head plays alone in between */
     float edge_ramp;  /* a head closer than this to the write point (samples) fades out instead of clamping hard */
-} cfx_ps_cfg = {0.024f, 0.008f, 0.010f, 4u, 0.0015f, 0.012f, 0.02f, 0.005f, 12.0f, 1200.0f, 0.44f, {0.5098f, 0.6013f, 0.8999f, 2.5629f}, 1.0e-7f, 0.06f, 0.5f, 64.0f};
+} cfx_ps_cfg = {0.022f, 0.010f, 0.010f, 4u, 0.0015f, 0.012f, 0.02f, 0.005f, 12.0f, 1200.0f, 0.44f, {0.5098f, 0.6013f, 0.8999f, 2.5629f}, 1.0e-7f, 0.06f, 0.5f, 64.0f};
 
 struct cfx_ps {
     uint32_t rate, nch;
@@ -62,10 +62,8 @@ struct cfx_ps {
 };
 #define CFX_PS_RESET_CLEAR_BYTES (sizeof(((struct cfx_ps *)0)->wet[0]) * 2u + sizeof(((struct cfx_ps *)0)->mon) + sizeof(((struct cfx_ps *)0)->dry[0]) * 2u)
 
-static inline float cfx_ps_clean(float x) {
-    if (!cfx_isfinite(x)) return 0.0f;
-    return cfx_flush(cfx_clampf(x, -1000.0f, 1000.0f));
-}
+/* Guard every source sample before it reaches dry, wet, monitor, or feedback state. */
+static inline float cfx_ps_clean(float x) { return cfx_flush(cfx_in_guard(x)); }
 /* Weight of a head by its distance to the write point: 1 beyond edge_ramp samples, falling to 0 at the 2-sample minimum. */
 static inline float cfx_ps_edge(double d) { return cfx_clampf((float)(d - 2.0) * (1.0f / cfx_ps_cfg.edge_ramp), 0.0f, 1.0f); }
 /* Weight of head A at grain position x (0 .. 1): rises over the first xfade of the grain, flat to the middle, falls over xfade after it; head B is

@@ -59,6 +59,7 @@ static void cfx_pitch_process(struct cfx_processor *p, const float *const *in, f
         cfx_copy_through(p, in, out, frames);
         return;
     }
+    if (frames == 0u) return;
     if (cfx_base_take_fresh(p)) cfx_sm_snap(&e->st);
     const unsigned nch = p->channels;
     for (unsigned i = 0; i < frames; ++i) {
