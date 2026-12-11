@@ -1019,3 +1019,6 @@ DVS Deck 4	DVS 碟轨 4	DVS 碟軌 4	DVS Deck 4
 Serato	Serato	Serato	Serato
 Traktor	Traktor	Traktor	Traktor
 Pioneer	Pioneer	Pioneer	Pioneer
+Set Tracklist	歌单记录	歌單記錄
+Auto Tracklist on Record	录音时自动生成歌单	錄音時自動產生歌單
+No internal mixer: records shared set tracklist across linked players (:8080)	独立碟机无内置混音台：开启后自动记录双机合并歌单（在 :8080 查看与导出）	獨立碟機無內建混音器：開啟後自動記錄雙機合併歌單（於 :8080 檢視與匯出）

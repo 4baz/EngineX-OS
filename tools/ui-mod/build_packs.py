@@ -5328,6 +5328,10 @@ SERVICES_MAIN = """
 	}
 	property string scUpdateText: ""
 	property bool scBroadcastOn: false
+	property bool scAutoTracklist: false
+	property var scAudibleSince: ({})
+	property var scReportedTracks: ({})
+	property bool scLastRecorderActive: false
 	property bool scUpfaderEcho: false
 	readonly property bool scHasCrossfaderReverse: @STOCK_FADER_REVERSE@ && scHasMixer && scBoard !== "RMZ2"
 	readonly property var scCrossfaderReverse: scHasCrossfaderReverse ? scTr("/Engine/Mixer/CrossfaderReverse") : null
@@ -7732,6 +7736,8 @@ SERVICES_MAIN = """
 		if (JSON.stringify(v.nas || []) !== JSON.stringify(scNasServers)) scNasServers = v.nas || []
 		if (JSON.stringify(v.linkedServers || []) !== JSON.stringify(scLinkedServers)) scLinkedServers = v.linkedServers || []
 		scBroadcastOn = !!v.broadcastEnabled
+		if (v.autoTracklist !== undefined) scAutoTracklist = !!v.autoTracklist
+		else if (v.auto_tracklist !== undefined) scAutoTracklist = v.auto_tracklist === "1" || v.auto_tracklist === 1 || v.auto_tracklist === true
 		const prevUpfaderEcho = scUpfaderEcho
 		scUpfaderEcho = !!v.upfaderEcho
 		if (scHasMixer && scTransitionFxView && (!scUiLoaded || scUpfaderEcho !== prevUpfaderEcho)) {
@@ -7991,6 +7997,7 @@ SERVICES_MAIN = """
 			else if (key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) root.scNudgeMax = root.scIsPlayerBoard ? val : "100" }
 			else if (key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) root.scSrcMode = root.scIsPlayerBoard ? val : "sinc" }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
+			else if (key === "auto_tracklist") root.scAutoTracklist = val === "1" || val === "true"
 			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
@@ -8008,31 +8015,53 @@ SERVICES_MAIN = """
 		scFxMsApply(fxMode, fxMs)
 		if (typeof scMediaRoSync === "function") scMediaRoSync()
 	}
+	function scDeckAudibleOnMaster(d) {
+		if (root.scDeckLocked(d) || root.scShadowHeldBy(d)) return false
+		const play = root.scTr("/Engine/Deck" + d + "/PlayState")
+		if (!(play && play.state)) return false
+		if (!root.scHasMixer) return true
+		const vol = root.scTr("/Engine/Mixer/Channel" + d + "/Volume/Level")
+		if (vol && typeof vol.unnormalized === "number" && vol.unnormalized <= 0.05) return false
+		const postXf = root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel")
+		if (postXf && typeof postXf.unnormalized === "number" && postXf.unnormalized <= 0.05) return false
+		return true
+	}
 	function scSyncBroadcastMeta() {
-		if (!scBroadcastOn) return
-		const decks = (root.activeDecks || []).map(d => parseInt(d)).concat(root.scDeckList())
-		for (const d of decks) {
-			const play = Planck.getProperty("/Engine/Deck" + d + "/PlayState")
-			if (!(play && play.translator && play.translator.state)) continue
-			const pTitle = Planck.getProperty("/Engine/Deck" + d + "/Track/SongName")
-			const pArtist = Planck.getProperty("/Engine/Deck" + d + "/Track/ArtistName")
-			const title = scPlainTitle(pTitle && pTitle.translator ? pTitle.translator.string : "")
-			const artist = pArtist && pArtist.translator ? pArtist.translator.string : ""
+		if (!root.scHasMixer) return
+		if (!scBroadcastOn && !scAutoTracklist) { scAudibleSince = ({}); scReportedTracks = ({}); return }
+		const now = Date.now()
+		for (let d = 1; d <= 4; d++) {
+			if (!scDeckAudibleOnMaster(d)) { delete scAudibleSince[d]; delete scReportedTracks[d]; continue }
+			const pTitle = root.scTr("/Engine/Deck" + d + "/Track/SongName")
+			const pArtist = root.scTr("/Engine/Deck" + d + "/Track/ArtistName")
+			const title = scPlainTitle(pTitle ? pTitle.string : "")
+			const artist = pArtist ? pArtist.string : ""
 			if (!title && !artist) continue
-			const key = artist + " - " + title
-			if (key === scLastBroadcastTrack) return
-			scLastBroadcastTrack = key
+			const sig = artist + "\t" + title
+			if (!scAudibleSince[d] || scAudibleSince[d].sig !== sig) scAudibleSince[d] = {sig: sig, at: now}
+			if (now - scAudibleSince[d].at < 1500 || scReportedTracks[d] === sig) continue
+			scReportedTracks[d] = sig
+			scLastBroadcastTrack = artist + " - " + title
+			const pBpm = root.scTr("/Engine/Deck" + d + "/CurrentBPM") || root.scTr("/Engine/Deck" + d + "/OriginalBPM")
+			const pKey = root.scTr("/Engine/Deck" + d + "/Track/CurrentKey")
+			const pUri = root.scTr("/Engine/Deck" + d + "/Track/TrackUri")
+			const bpm = pBpm && pBpm.unnormalized > 0 ? pBpm.unnormalized : 0
+			const keyName = pKey ? pKey.string || "" : ""
+			const uri = pUri ? pUri.string || "" : ""
+			const isStream = /\/stream\/|tidal|deezer|soundcloud|netease|spotify|beatport/i.test(uri) ? "1" : "0"
 			const x = new XMLHttpRequest()
-			x.open("POST", "http://127.0.0.1:8080/v1/enginex/broadcast/metadata?artist=" + encodeURIComponent(artist) + "&title=" + encodeURIComponent(title))
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/broadcast/metadata?artist=" + encodeURIComponent(artist) +
+				"&title=" + encodeURIComponent(title) + "&deck=" + d + "&bpm=" + encodeURIComponent(bpm ? bpm.toFixed(2) : "") +
+				"&key=" + encodeURIComponent(keyName) + "&streaming=" + isStream + "&onsetMs=" + scAudibleSince[d].at)
 			x.send()
-			return
 		}
 	}
 	Timer {
-		interval: 2000; repeat: true
-		running: root.scBroadcastOn
+		interval: 1000; repeat: true
+		running: root.scHasMixer && (root.scBroadcastOn || root.scAutoTracklist)
 		onTriggered: root.scSyncBroadcastMeta()
 	}
+
 	// Settings and the Control Center selector both switch the palette here.
 	function scSetWave(id) {
 		if (id === "rgb" && scWave !== "rgb") {
@@ -10943,6 +10972,8 @@ STAGELINQ_TIMEOUT_ENTRY = """
 # for objectName ControlCenter_LiveStream (it was a Control Center tile up to #50).
 SERVICES_ENTRIES = (QUALITY_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
+    + """\t\tText {\n\t\t\tvisible: !root.scHasMixer\n\t\t\tLayout.fillWidth: true\n\t\t\tleftPadding: 24; rightPadding: 24\n\t\t\twrapMode: Text.WordWrap\n\t\t\tcolor: "#9a9a9a"\n\t\t\tfont.pixelSize: 16\n\t\t\ttext: "No internal mixer: records the shared set tracklist across linked players (:8080)"\n\t\t},\n"""
+    + switch_entry("Auto Tracklist on Record", "scAutoTracklist", "autoTracklist", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Pro DJ Link", "scProlinkShare", "prolinkShare", '\t\t\tvisible: !root.scOff("rb-bridge")\n')
     + STAGELINQ_TIMEOUT_ENTRY
     + switch_entry("Remote Load (LAN API)", "scRemoteLoad", "remoteLoad")
