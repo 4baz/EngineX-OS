@@ -1945,41 +1945,28 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
         if (n->xt >= 1.0f) { cfxn_release(n, n->xf); n->xf = 0; }
     }
     const unsigned latency = cfx_get_latency_samples(pl) < CFXN_HIST_LEN ? cfx_get_latency_samples(pl) : CFXN_HIST_LEN - 1u;
-    /* idle detector: the processor's own output against its input (its tail is audible while they differ), only with the
-     * knob in the band and no HOLD. The block max is measured here; 250 ms of blocks under -90 dBFS hands the channel back. */
-    if (amount > 0.0f || pl->param[CFX_P_HOLD] >= 0.5f || n->xf) {
-        n->idle = 0;
-    } else if (latency != 0u && n->hist_valid < latency) {
-        n->idle = 0;
-    } else {
-        float d = 0.0f;
-        for (int ch = 0; ch < 2; ++ch)
-            for (int i = 0; i < frames; ++i) {
-                const unsigned pos = n->hist_pos;
+    /* Compare against the live processor's latency-aligned input while maintaining the history on every block.
+     * The ring advances sample-by-sample so stereo channels share one timeline. */
+    const int check_idle = amount == 0.0f && pl->param[CFX_P_HOLD] < 0.5f && !n->xf &&
+                           (latency == 0u || n->hist_valid >= latency);
+    float d = 0.0f;
+    for (int i = 0; i < frames; ++i) {
+        const unsigned pos = n->hist_pos;
+        for (int ch = 0; ch < 2; ++ch) {
+            if (check_idle) {
                 const float ref = latency == 0u ? n->x[ch][i] : n->hist[ch][(pos - latency) & (CFXN_HIST_LEN - 1u)];
                 float e = n->y[ch][i] - ref;
                 e = e < 0.0f ? -e : e;
                 if (!(e <= d)) d = e; /* NaN counts as a difference */
-                n->hist[ch][pos] = n->x[ch][i];
-                if (ch == 1) {
-                    n->hist_pos = (pos + 1u) & (CFXN_HIST_LEN - 1u);
-                    if (n->hist_valid < CFXN_HIST_LEN) ++n->hist_valid;
-                }
             }
-        if (d < CFXN_IDLE_DIFF) n->idle = n->idle > 0x7fff0000u ? n->idle : n->idle + (unsigned)frames;
-        else n->idle = 0;
-    }
-    /* The history is advanced even while the knob is active. This keeps the delayed reference aligned
-     * when the channel returns to neutral without clearing a large ring on the callback. */
-    if (amount > 0.0f || pl->param[CFX_P_HOLD] >= 0.5f || n->xf) {
-        for (int i = 0; i < frames; ++i) {
-            const unsigned pos = n->hist_pos;
-            n->hist[0][pos] = n->x[0][i];
-            n->hist[1][pos] = n->x[1][i];
-            n->hist_pos = (pos + 1u) & (CFXN_HIST_LEN - 1u);
-            if (n->hist_valid < CFXN_HIST_LEN) ++n->hist_valid;
+            n->hist[ch][pos] = n->x[ch][i];
         }
+        n->hist_pos = (pos + 1u) & (CFXN_HIST_LEN - 1u);
+        if (n->hist_valid < CFXN_HIST_LEN) ++n->hist_valid;
     }
+    if (!check_idle) n->idle = 0;
+    else if (d < CFXN_IDLE_DIFF) n->idle = n->idle > 0x7fff0000u ? n->idle : n->idle + (unsigned)frames;
+    else n->idle = 0;
     /* What the wet path is mixed with: the dry input while the knob is off centre (the audio was stock's centre band, which is
      * transparent, until the engage; stock's own effect is skipped as in the classic path, so it must not come back in a fade
      * into another style), stock's output in the centre band (a bit-exact stock hand-back) and when the style goes to Off or to a
