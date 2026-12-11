@@ -128,6 +128,7 @@ type Server struct {
 	cfg          Config
 	jobs         *Jobs
 	cueWatch     atomic.Pointer[bridge.CueWatcher] // #321: set by WatchCues
+	stemsSrc     stemsSourceCache                  // per-track stem source labels for the deck
 	rbPriorityMu sync.Mutex
 	rbPriority   *bridge.PriorityQueue
 	rbDeckLoaded [5]string // per deck: last prioritized file path
