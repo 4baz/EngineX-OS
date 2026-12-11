@@ -1878,8 +1878,12 @@ static void cfx_new_service(int engine_new, int style, int slot, unsigned overri
  * read between that load and the take, and are valid only if the take succeeds on that very word). */
 #ifdef ENGINE_UI_HOOK_TEST
 static void (*cfxn_test_before_take)(struct cfxn_chan *, int); /* test only: the worker acts between find and take */
+static void (*cfxn_test_before_find)(const struct cfxn_chan *, int, unsigned); /* test only: the worker acts before the audio thread looks */
 #endif
 static int cfxn_find_ready(const struct cfxn_chan *n, int effect, unsigned rate, unsigned *word) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (cfxn_test_before_find) cfxn_test_before_find(n, effect, rate);
+#endif
     for (unsigned b = 0; b < 2; ++b) {
         unsigned w = __atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE);
         if (CFXN_STATE(w) == SC_PFX_READY && __atomic_load_n(&n->bank[b].effect, __ATOMIC_RELAXED) == effect &&
