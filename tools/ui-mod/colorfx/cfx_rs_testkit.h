@@ -696,4 +696,117 @@ static void rs_test_renders(const struct rs_cfg *c, const char *dir, const struc
     }
 }
 
+/* ---- independent oracles (written from the params documents, never read from the production tables) ---- */
+
+/* Smallest prime >= n, by trial division (the test's own; the production helper is not trusted by its own test). */
+static unsigned rs_ref_prime(unsigned n) {
+    if (n < 3u) return 3u;
+    for (;; ++n) {
+        if ((n & 1u) == 0u) continue;
+        int prime = 1;
+        for (unsigned d = 3u; d * d <= n; d += 2u)
+            if (n % d == 0u) { prime = 0; break; }
+        if (prime) return n;
+    }
+}
+/* The size position of a colour code (distance from the neutral band 127..128), 0 .. 1. */
+static double rs_ref_distance(int code) { return code >= 128 ? (double)(code - 128) / 127.0 : (code <= 127 ? (double)(127 - code) / 127.0 : 0.0); }
+/* RT60 from a 3-point curve piecewise linear in log2 seconds (that is: geometric between the corner values), u in 0..1. */
+static double rs_ref_rt(double u, double rt0, double rt_mid, double rt1) {
+    return u <= 0.5 ? rt0 * pow(rt_mid / rt0, u / 0.5) : rt_mid * pow(rt1 / rt_mid, (u - 0.5) / 0.5);
+}
+/* The documented input guard: NaN is 0, |x| above 64 clamps to +-64, everything else is untouched. */
+static float rs_ref_guard(float x) { return x != x ? 0.0f : (x > 64.0f ? 64.0f : (x < -64.0f ? -64.0f : x)); }
+
+/* Hostile input (NaN, +-inf, 1e30 and values just over the guard limit mixed into noise): at the neutral centre the output is the guarded
+ * input bit for bit (the dry path never lets the raw value through), in the first moments of an engaged colour the dry term is the guarded
+ * input times the dry gain, and every setting keeps the output finite, mono and stereo, also while a tail dies away into the neutral path. */
+static void rs_test_hostile(const struct rs_cfg *c) {
+    const unsigned rate = 48000u, n = rate / 2u;
+    static const float bad[] = {(float)NAN, (float)INFINITY, -(float)INFINITY, 1.0e30f, -1.0e30f, 3.0e38f, -3.0e38f, 64.5f, -65.0f, 63.9f, -64.0f};
+    const unsigned nbad = (unsigned)(sizeof bad / sizeof bad[0]);
+    for (unsigned chans = 1u; chans <= 2u; ++chans) {
+        cfx_t_gen_noise(rs_x[0], n, 0.4f, 91u);
+        cfx_t_gen_noise(rs_x[1], n, 0.4f, 92u);
+        unsigned at[64], nat = 0;
+        for (unsigned k = 0; k < 40u; ++k) {
+            at[nat] = 200u + k * 300u;
+            for (unsigned ch = 0; ch < chans; ++ch) rs_x[ch][at[nat]] = bad[(k + 3u * ch) % nbad];
+            ++nat;
+        }
+        /* neutral centre, both codes of the band: bit exact guarded input */
+        for (unsigned a = 0; a < 2u; ++a) {
+            struct cfx_t_ev ev[1];
+            unsigned ne = 0;
+            rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(a ? 128 : 127));
+            rs_run(c->effect, rate, chans, rs_x[0], rs_x[1], rs_y[0], rs_y[1], n, ev, ne);
+            for (unsigned ch = 0; ch < chans; ++ch)
+                for (unsigned i = 0; i < n; ++i)
+                    if (cfx_f2u(rs_y[ch][i]) != cfx_f2u(rs_ref_guard(rs_x[ch][i]))) {
+                        CFX_T_CHECK(0, "%s %uch neutral code %d: sample %u is %g for input %g (guarded input expected)", c->name, chans, a ? 128 : 127, i,
+                                    (double)rs_y[ch][i], (double)rs_x[ch][i]);
+                        break;
+                    }
+        }
+        /* just outside the band the wet is almost nothing: the output is the guarded input times the dry gain (about 1) plus a small wet */
+        for (unsigned a = 0; a < 2u; ++a) {
+            struct cfx_t_ev ev[1];
+            unsigned ne = 0;
+            int code = a ? 129 : 126;
+            rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(code));
+            rs_run(c->effect, rate, chans, rs_x[0], rs_x[1], rs_y[0], rs_y[1], n, ev, ne);
+            for (unsigned ch = 0; ch < chans; ++ch) {
+                struct cfx_t_stat st = cfx_t_stat_of(rs_y[ch], n);
+                CFX_T_CHECK(st.nonfinite == 0u && st.denormal == 0u, "%s %uch code %d: %u non-finite / %u denormal output samples", c->name, chans, code, st.nonfinite,
+                            st.denormal);
+                for (unsigned k = 0; k < nat; ++k) {
+                    double want = (double)rs_ref_guard(rs_x[ch][at[k]]), got = (double)rs_y[ch][at[k]];
+                    CFX_T_CHECK(fabs(got - want) < 0.05 * fabs(want) + 0.1, "%s %uch code %d: input %g gives %g (guarded dry %g)", c->name, chans, code, (double)rs_x[ch][at[k]],
+                                got, want);
+                }
+            }
+        }
+        /* strongly engaged colours, both sides: finite, bounded by the guard times the dry gain plus the clamped wet */
+        static const int codes[] = {0, 20, 60, 200, 235, 255};
+        for (unsigned k = 0; k < 6u; ++k) {
+            struct cfx_t_ev ev[2];
+            unsigned ne = 0;
+            rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(codes[k]));
+            rs_events(ev, &ne, 0, CFX_P_PARAM, 1.0f);
+            rs_run(c->effect, rate, chans, rs_x[0], rs_x[1], rs_y[0], rs_y[1], n, ev, ne);
+            for (unsigned ch = 0; ch < chans; ++ch) {
+                struct cfx_t_stat st = cfx_t_stat_of(rs_y[ch], n);
+                CFX_T_CHECK(st.nonfinite == 0u && st.denormal == 0u && st.peak <= 400.0f, "%s %uch code %d: %u non-finite / %u denormal samples, peak %g", c->name, chans,
+                            codes[k], st.nonfinite, st.denormal, (double)st.peak);
+            }
+        }
+        /* a tail dying away into the neutral path while hostile samples keep coming: the idle path returns the guarded input exactly */
+        {
+            const unsigned m = rate * 7u;
+            cfx_t_gen_noise(rs_x[0], m, 0.4f, 93u);
+            cfx_t_gen_noise(rs_x[1], m, 0.4f, 94u);
+            unsigned lastbad = 0;
+            for (unsigned i = 1000u; i + 1u < m; i += 1500u) {
+                for (unsigned ch = 0; ch < chans; ++ch) rs_x[ch][i] = bad[(i / 1500u + ch) % nbad];
+                lastbad = i;
+            }
+            struct cfx_t_ev ev[3];
+            unsigned ne = 0;
+            rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(130));
+            rs_events(ev, &ne, 0, CFX_P_PARAM, 0.0f);
+            rs_events(ev, &ne, rate / 5u, CFX_P_COLOR, 0.5f);
+            rs_run(c->effect, rate, chans, rs_x[0], rs_x[1], rs_y[0], rs_y[1], m, ev, ne);
+            for (unsigned ch = 0; ch < chans; ++ch) {
+                struct cfx_t_stat st = cfx_t_stat_of(rs_y[ch], m);
+                CFX_T_CHECK(st.nonfinite == 0u && st.denormal == 0u, "%s %uch: hostile input into a dying tail gave %u non-finite / %u denormal samples", c->name, chans,
+                            st.nonfinite, st.denormal);
+                unsigned bad_idle = 0;
+                for (unsigned i = rate * 5u; i < m; ++i)
+                    if (cfx_f2u(rs_y[ch][i]) != cfx_f2u(rs_ref_guard(rs_x[ch][i]))) ++bad_idle;
+                CFX_T_CHECK(lastbad > rate * 5u && bad_idle == 0u, "%s %uch: after the tail the neutral path differs from the guarded input in %u samples", c->name, chans, bad_idle);
+            }
+        }
+    }
+}
+
 #endif /* CFX_RS_TESTKIT_H */
