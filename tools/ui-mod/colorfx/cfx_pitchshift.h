@@ -49,9 +49,9 @@ static const struct cfx_ps_cfg {
 struct cfx_ps {
     uint32_t rate, nch;
     uint32_t grain, half, search, nl, stride, dm;
-    float inv_grain, mon_a, cut_r;
+    float inv_grain, mon_a, cut_r, prev_st;
     uint32_t w, ph; /* samples written since prepare; position in the grain, 0 .. grain - 1 */
-    int engaged;
+    int engaged, release_realign;
     double da, db; /* head delays in samples */
     float lp1, lp2;
     struct cfx_sm fade;
@@ -139,7 +139,9 @@ static inline void cfx_ps_reset(struct cfx_ps *ps) {
     memset(ps->dry[1], 0, sizeof ps->dry[1]);
     ps->w = ps->ph = 0u;
     ps->lp1 = ps->lp2 = 0.0f;
+    ps->prev_st = 0.0f;
     ps->engaged = 0;
+    ps->release_realign = 0;
     ps->da = ps->db = (double)ps->dm;
     cfx_sm_init(&ps->fade, 0.0f, cfx_ps_cfg.fade_s, ps->rate);
     cfx_ps_cut_set(ps, 1.0f);
@@ -229,10 +231,13 @@ static inline void cfx_ps_run_guarded(struct cfx_ps *ps, float inl, float inr, f
         if (ast > cfx_ps_cfg.eng_on) { ps->engaged = 1; cfx_sm_set(&ps->fade, 1.0f); }
     } else if (ast < cfx_ps_cfg.eng_off) {
         ps->engaged = 0;
+        /* Let the fade reduce the wet contribution first, then realign the
+         * heads while their residual contribution is below 20 percent. */
+        ps->release_realign = cfx_absf(ps->prev_st) < cfx_ps_cfg.eng_on;
         cfx_sm_set(&ps->fade, 0.0f);
     }
     const float g = cfx_sm_step(&ps->fade);
-    const int live = ps->engaged || g != 0.0f;
+    const int live = ps->engaged || ps->release_realign || g != 0.0f;
     if ((w & (CFX_COEF_BLOCK - 1u)) == 0u) {
         /* the anti-alias cut-off follows max(ratio, 1) with a slew (about 7 ms), so a ratio jump does not kick the filters */
         const float tgt = r > 1.0f ? r : 1.0f;
@@ -240,7 +245,10 @@ static inline void cfx_ps_run_guarded(struct cfx_ps *ps, float inl, float inr, f
         if (cfx_absf(tgt - cr) < 1.0e-4f) cr = tgt;
         if (cr != ps->cut_r) cfx_ps_cut_set(ps, cr);
     }
-    if (ps->ph == 0u) cfx_ps_reposition(ps, &ps->da, ps->db, r, live);
+    if (ps->ph == 0u && ps->release_realign && g < 0.20f) {
+        ps->da = ps->db = (double)ps->dm;
+        ps->release_realign = 0;
+    } else if (ps->ph == 0u) cfx_ps_reposition(ps, &ps->da, ps->db, r, live && !ps->release_realign);
     else if (ps->ph == ps->half) cfx_ps_reposition(ps, &ps->db, ps->da, r, live);
 
     float dl = ps->dry[0][(w - ps->dm) & dmask];
@@ -285,6 +293,7 @@ static inline void cfx_ps_run_guarded(struct cfx_ps *ps, float inl, float inr, f
     cfx_op_lp(&ps->lp2, ps->mon_a, ps->lp1);
     /* below -200 dBFS the search sees silence: squares of smaller values would be denormal, which armhf computes slowly */
     ps->mon[w & mask] = cfx_absf(ps->lp2) < 1.0e-10f ? 0.0f : ps->lp2;
+    ps->prev_st = st;
     ps->w = w + 1u;
 }
 
