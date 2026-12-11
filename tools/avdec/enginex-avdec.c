@@ -381,7 +381,8 @@ int main(int argc, char **argv) {
     int out_cap = 0;
     int rc = 0;
 
-    while (api.av_read_frame(fmt, pkt) >= 0) {
+    int read_ret;
+    while ((read_ret = api.av_read_frame(fmt, pkt)) >= 0) {
         if (pkt->stream_index == stream_idx) {
             for (;;) {
                 int sret = api.avcodec_send_packet(ctx, pkt);
@@ -414,6 +415,10 @@ int main(int argc, char **argv) {
         }
         api.av_packet_unref(pkt);
         if (rc != 0) break;
+    }
+    if (rc == 0 && read_ret != AVERROR_EOF) {
+        fprintf(stderr, "enginex-avdec: read failed (%d)\n", read_ret);
+        rc = 1;
     }
 
     if (rc == 0) {

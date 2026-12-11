@@ -164,7 +164,7 @@ func decodeAIFFData(r io.Reader, avail int64, comp string, channels, bits, rate 
 	if avail < frames*frame {
 		return nil, errors.New("analyzer: truncated AIFF data")
 	}
-	a := &Audio{SampleRate: rate, Channels: channels, BitsPerSample: bits, Format: "aiff", Samples: make([]float32, 0, frames)}
+	a := &Audio{SampleRate: rate, Channels: channels, BitsPerSample: bits, Format: "aiff", Samples: make([]float32, 0)}
 	buf := make([]byte, int(frame)*4096)
 	inv := 1 / float64(channels)
 	for left := frames; left > 0; {
@@ -176,6 +176,7 @@ func decodeAIFFData(r io.Reader, avail int64, comp string, channels, bits, rate 
 			}
 			return nil, err
 		}
+		decoded := make([]float32, 0, want)
 		for off := 0; off < n; off += int(frame) {
 			sum := 0.0
 			for c := 0; c < channels; c++ {
@@ -189,8 +190,9 @@ func decodeAIFFData(r io.Reader, avail int64, comp string, channels, bits, rate 
 			if math.IsInf(float64(mono), 0) {
 				return nil, errors.New("analyzer: aiff: sample exceeds float32 range")
 			}
-			a.Samples = append(a.Samples, mono)
+			decoded = append(decoded, mono)
 		}
+		a.Samples = appendMonoSamples(a.Samples, decoded)
 		left -= want
 	}
 	return a, nil

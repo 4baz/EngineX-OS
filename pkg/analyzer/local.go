@@ -164,7 +164,7 @@ func readAllMono(s MonoStream) (a *Audio, err error) {
 		if len(out.Samples)+n > MaxDecodedSamples {
 			return nil, errors.New("analyzer: PCM memory limit exceeded")
 		}
-		out.Samples = append(out.Samples, buf[:n]...)
+		out.Samples = appendMonoSamples(out.Samples, buf[:n])
 		if errors.Is(rerr, io.EOF) {
 			return out, nil
 		}
@@ -172,4 +172,27 @@ func readAllMono(s MonoStream) (a *Audio, err error) {
 			return nil, rerr
 		}
 	}
+}
+
+func appendMonoSamples(dst, src []float32) []float32 {
+	need := len(dst) + len(src)
+	if need > cap(dst) {
+		grow := cap(dst) / 8
+		if grow < 16384 {
+			grow = 16384
+		}
+		capacity := cap(dst) + grow
+		if capacity < need {
+			capacity = need
+		}
+		if capacity > MaxDecodedSamples {
+			capacity = MaxDecodedSamples
+		}
+		next := make([]float32, len(dst), capacity)
+		copy(next, dst)
+		dst = next
+	}
+	dst = dst[:need]
+	copy(dst[len(dst)-len(src):], src)
+	return dst
 }
