@@ -70,8 +70,12 @@ type StemFileInfo struct {
 	// library, not the origin of a copied track). Renderable is true only when
 	// the stem resolved to a Track row of that very database, so that
 	// (LibraryUUID, TrackID) names one track without guessing.
-	LibraryUUID      string `json:"libraryUuid,omitempty"`
-	Renderable       bool   `json:"renderable"`
+	LibraryUUID string `json:"libraryUuid,omitempty"`
+	Renderable  bool   `json:"renderable"`
+	// BlockedReason is a machine code for a row that is not actionable although
+	// its track may be known: "twin_library" (two listed libraries report the
+	// same database UUID) or "linked_database" (Database2 or m.db is a symlink).
+	BlockedReason    string `json:"blockedReason,omitempty"`
 	SizeBytes        int64  `json:"sizeBytes"`
 	MTimeUnix        int64  `json:"mtimeUnix"`
 	Engine           string `json:"engine"`
@@ -142,8 +146,10 @@ func ParseStemFilename(name string) (originTrackID int64, originUUID string, ok 
 	if !found {
 		return 0, "", false
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(idPart), 10, 64)
-	if err != nil || id <= 0 {
+	id, err := strconv.ParseInt(idPart, 10, 64)
+	// Only the canonical decimal spelling names a track: Engine never pairs
+	// "010 <uuid>.stems" or "+10 <uuid>.stems" with track 10.
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != idPart {
 		return 0, "", false
 	}
 	uuidPart = strings.TrimSpace(uuidPart)
@@ -393,13 +399,17 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		})
 	}
 
+	linked := LibraryDatabaseLinked(opts.LibraryRoot)
 	neededIDs := make([]int64, 0, len(onDisk))
 	for _, d := range onDisk {
 		if oid, _, ok := ParseStemFilename(d.name); ok && oid > 0 {
 			neededIDs = append(neededIDs, oid)
 		}
 	}
-	dbLookup := loadTrackMetadataReadOnly(ctx, opts.LibraryRoot, opts.DriveRoot, neededIDs)
+	var dbLookup *trackLookup
+	if !linked {
+		dbLookup = loadTrackMetadataReadOnly(ctx, opts.LibraryRoot, opts.DriveRoot, neededIDs)
+	}
 
 	files := make([]StemFileInfo, 0, len(onDisk))
 	for _, d := range onDisk {
@@ -417,6 +427,9 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		}
 		if dbLookup != nil {
 			info.LibraryUUID = dbLookup.dbUUID
+		}
+		if linked {
+			info.BlockedReason = BlockedLinkedDatabase
 		}
 		if parsed {
 			if tm, ok := dbLookup.resolve(originID, originUUID); ok {
@@ -456,7 +469,11 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		// names the EngineX renderer. A stem whose file name carries another
 		// database's UUID was exported by Engine DJ Desktop. The rest was made
 		// by the deck's own stock Engine.
-		if rec, ok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.mtimeUnix); ok {
+		// A receipt without an identifier matches by time window only and carries
+		// no track id, so it must not relabel a file that provably came from
+		// another database (Engine DJ Desktop).
+		foreign := parsed && info.LibraryUUID != "" && !strings.EqualFold(originUUID, info.LibraryUUID)
+		if rec, ok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.mtimeUnix); ok && !(foreign && rec.Identifier == "") {
 			rec = normalizeReceipt(rec)
 			info.Engine = rec.Engine
 			info.Backend = rec.Backend
@@ -468,7 +485,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			info.CreatedAt = time.Unix(cmp.Or(rec.CompletedAt, d.mtimeUnix), 0).UTC().Format(time.RFC3339)
 		} else {
 			info.CreatedAt = time.Unix(d.mtimeUnix, 0).UTC().Format(time.RFC3339)
-			if parsed && info.LibraryUUID != "" && !strings.EqualFold(originUUID, info.LibraryUUID) {
+			if foreign {
 				info.Engine = EngineDesktop
 			}
 		}
@@ -617,10 +634,32 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// Codes for StemFileInfo.BlockedReason.
+const (
+	BlockedTwinLibrary    = "twin_library"
+	BlockedLinkedDatabase = "linked_database"
+)
+
+// LibraryDatabaseLinked reports whether <libRoot>/Database2 or its m.db is a
+// symlink. Such a library could borrow another library's tracks, so its rows
+// are never actionable (the same rule VerifyStemsDir applies to Stems/).
+func LibraryDatabaseLinked(libRoot string) bool {
+	dir := filepath.Join(libRoot, "Database2")
+	for _, p := range []string{dir, filepath.Join(dir, "m.db")} {
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ReadLibraryUUID returns the lower-cased databaseUuid of <libRoot>/Database2/m.db,
 // opened strictly read-only, or "" when it cannot be read.
 func ReadLibraryUUID(ctx context.Context, libRoot string) string {
 	mdb := filepath.Join(libRoot, "Database2", "m.db")
+	if LibraryDatabaseLinked(libRoot) {
+		return ""
+	}
 	if _, err := os.Stat(mdb); err != nil {
 		return ""
 	}

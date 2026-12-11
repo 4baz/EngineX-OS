@@ -214,8 +214,14 @@ func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []
 	receipts := stems.LoadRenderReceipts(s.stemsStateDir())
 	fallbackMeta := s.streamingStemFallbackMap()
 	var all []stems.StemFileInfo
-	for _, lib := range libs {
+	libUUIDs := map[string][]int{} // lower-cased library UUID -> indexes of the listed libraries reporting it
+	for li, lib := range libs {
 		libCopy := lib
+		// A twin without any Stems lists no row, yet the deck can resolve (UUID, track id) to it: count every mounted
+		// library by its own database UUID, not only those that listed a row.
+		if u := strings.ToLower(strings.TrimSpace(stems.ReadLibraryUUID(ctx, libCopy.LibRoot))); u != "" && !slices.Contains(libUUIDs[u], li) {
+			libUUIDs[u] = append(libUUIDs[u], li)
+		}
 		files, err := stems.ScanLibrary(ctx, stems.ScanOptions{
 			LibraryRoot: libCopy.LibRoot,
 			DriveName:   libCopy.DriveName,
@@ -237,7 +243,23 @@ func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []
 		if err != nil {
 			continue
 		}
+		for _, f := range files {
+			if u := strings.ToLower(strings.TrimSpace(f.LibraryUUID)); u != "" && !slices.Contains(libUUIDs[u], li) {
+				libUUIDs[u] = append(libUUIDs[u], li)
+			}
+		}
 		all = append(all, files...)
+	}
+	// Two listed libraries with one database UUID (a copied stick) cannot be told
+	// apart by (UUID, track id): their rows stay visible but are not actionable.
+	for i := range all {
+		u := strings.ToLower(strings.TrimSpace(all[i].LibraryUUID))
+		if u != "" && len(libUUIDs[u]) > 1 {
+			all[i].Renderable = false
+			if all[i].BlockedReason == "" {
+				all[i].BlockedReason = stems.BlockedTwinLibrary
+			}
+		}
 	}
 	slices.SortFunc(all, func(a, b stems.StemFileInfo) int {
 		if c := strings.Compare(a.Drive, b.Drive); c != 0 {
@@ -332,12 +354,14 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 	queued := []stemsRequest{}
 	rejected := []map[string]any{}
 	for _, it := range body.Items {
+		// A rejected item carries a stable reason code, never English prose: the page turns it into text in the
+		// Console's language (`stemsMgrWhy_<code>` in pkg/webui/index.html). Codes: not_identified, already_queued.
 		reject := func(reason string) {
 			rejected = append(rejected, map[string]any{"libraryUuid": it.LibraryUUID, "trackId": it.TrackID, "reason": reason})
 		}
 		f, ok := known[stemsKey(it.LibraryUUID, it.TrackID)]
 		if !ok {
-			reject("track not identified")
+			reject("not_identified")
 			continue
 		}
 		dup := false
@@ -347,7 +371,7 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if dup {
-			reject("already queued")
+			reject("already_queued")
 			continue
 		}
 		st.seq++
@@ -380,7 +404,7 @@ func stemsKey(uuid string, id int64) string {
 func (st *stemsManagerState) expireRunning(now time.Time) {
 	for i := range st.reqs {
 		if st.reqs[i].Status == "running" && now.Sub(time.Unix(st.reqs[i].At, 0)) > stemsRunningDeadline {
-			st.reqs[i].Status, st.reqs[i].Reason = "failed", "the deck did not answer"
+			st.reqs[i].Status, st.reqs[i].Reason = "failed", "no_answer"
 		}
 	}
 }

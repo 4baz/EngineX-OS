@@ -1,0 +1,387 @@
+"""Web Console Stems Manager page (pkg/webui/index.html): the page script runs in Node against stubs.
+
+Covers the stems-fix round: no endless files/requests loop (S1), the render_started text (S3), 200-item POST chunks and
+reason-key coverage (S4), blocked-row text, and the Desktop warning on Delete.
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+INDEX = REPO / "pkg/webui/index.html"
+BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
+STEMS_GO = REPO / "pkg/webui/stems_manager.go"
+CATALOG_GO = REPO / "internal/stems/catalog.go"
+LANGS = ["en", "zh-Hans", "zh-Hant", "es"]
+NODE = shutil.which("node")
+
+
+def page_source():
+    return INDEX.read_text(encoding="utf-8")
+
+
+def extract_fn(src, name):
+    m = re.search(rf"^(?:async )?function {re.escape(name)}\(", src, re.M)
+    assert m is not None, f"missing function {name}"
+    i = src.index("{", m.start())
+    depth = 0
+    for j in range(i, len(src)):
+        if src[j] == "{":
+            depth += 1
+        elif src[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[m.start():j + 1]
+    raise AssertionError(f"unterminated {name}")
+
+
+def i18n_lines(src):
+    return [l for l in src.splitlines() if re.match(r"^stems(Mgr|Block)\w*:\[", l)]
+
+
+def i18n_table(src):
+    t = {}
+    for l in i18n_lines(src):
+        m = re.match(r"^(\w+):\[(.*)\],?$", l)
+        t[m.group(1)] = re.findall(r"'((?:[^'\\]|\\.)*)'", m.group(2))
+    return t
+
+
+FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selectedStemRows", "syncStemsButtons",
+         "fillStemsFilter", "renderStemsFiles", "stemsRequest", "renderStemsRequests", "showStemsRequests",
+         "showStemsFiles"]
+# Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
+# their assertions, not on a missing function) against a page from before the fix.
+OPTIONAL_FUNCS = ["stemsWhy"]
+
+PRELUDE = r"""
+const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
+const T={%(T)s};
+function t(k,...a){const v=T[k];if(!v)return k;return v[Math.max(0,LANGS.indexOf(lang))].replace(/\{(\d)\}/g,(_,i)=>a[i]??'')}
+class El{constructor(tag){this.tag=tag;this.children=[];this.style={};this.value='';this.textContent='';this.disabled=false;this.checked=false;this.className=''}
+ append(...c){this.children.push(...c)}replaceChildren(...c){this.children=c}get options(){return this.children}}
+const els={};const $=id=>els[id]||(els[id]=new El(id));
+const document={createElement:t=>new El(t)};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let api;let noticeText='';function notice(m){noticeText=m}
+function all(el){return [el,...el.children.flatMap(all)]}
+"""
+
+
+def run_node(body, timeout=60):
+    src = page_source()
+    t_body = "\n".join(i18n_lines(src))
+    code = PRELUDE.replace("%(T)s", t_body)
+    code += "let lastStemsData=null,stemsLoaded=false,stemsLoading=false,stemsPoll=null,stemsHadLive=false;const stemsSelected=new Set();\n"
+    code += "\n".join(extract_fn(src, f) for f in FUNCS) + "\n"
+    code += "\n".join(extract_fn(src, f) for f in OPTIONAL_FUNCS if re.search(rf"^function {f}\(", src, re.M)) + "\n"
+    code += "(async()=>{\n" + body + "\n})().catch(e=>{console.log('ERR '+e.stack);process.exit(2)});\n"
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "page.js"
+        p.write_text(code, encoding="utf-8")
+        r = subprocess.run([NODE, str(p)], capture_output=True, text=True, timeout=timeout)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class PageLoop(unittest.TestCase):
+    API = r"""
+let calls={files:0,requests:0};let reqs=[];
+api=async(p)=>{await sleep(3);if(p==='stems/files'){calls.files++;return{files:[],drives:[],engines:[]}}calls.requests++;return{requests:reqs}};
+"""
+
+    def test_finished_request_does_not_loop(self):
+        r = run_node(self.API + """
+reqs=[{status:'done',action:'delete',trackId:1}];
+showStemsFiles().catch(()=>{});await sleep(1000);
+console.log(JSON.stringify(calls));process.exit(0)""")
+        self.assertEqual(r["files"], 1, r)
+        self.assertLessEqual(r["requests"], 2, r)
+
+    def test_live_to_idle_refreshes_files_once(self):
+        r = run_node(self.API + """
+reqs=[{status:'running',action:'delete',trackId:1}];
+showStemsFiles().catch(()=>{});await sleep(200);
+const before={...calls};
+reqs=[{status:'done',action:'delete',trackId:1}];
+await showStemsRequests();await sleep(1000);
+console.log(JSON.stringify({before,calls}));process.exit(0)""")
+        self.assertEqual(r["before"]["files"], 1, r)
+        self.assertEqual(r["calls"]["files"], 2, r)
+
+    def test_empty_list_no_extra_scan(self):
+        r = run_node(self.API + """
+reqs=[];showStemsFiles().catch(()=>{});await sleep(500);
+console.log(JSON.stringify(calls));process.exit(0)""")
+        self.assertEqual(r["files"], 1, r)
+        self.assertEqual(r["requests"], 1, r)
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class PageRows(unittest.TestCase):
+    def test_blocked_rows_show_translated_reason(self):
+        r = run_node("""
+const base={libraryUuid:'u',trackId:5,title:'A',artist:'B',drive:'D',engine:'deck',sizeBytes:10,trackPath:'x.mp3'};
+const out={};
+for(const code of ['twin_library','linked_database']){
+  lastStemsData={drives:['D'],engines:['deck'],files:[{...base,renderable:false,blockedReason:code}]};
+  renderStemsFiles();
+  const txt=all($('stemsRows')).map(e=>e.textContent).join('|');
+  out[code]={ok:txt.includes(t('stemsMgrBlock_'+code)),ok2:stemRowOk(lastStemsData.files[0]),
+    disabled:all($('stemsRows')).filter(e=>e.tag==='input'||e.tag==='button').every(e=>e.disabled)};
+}
+lastStemsData={drives:['D'],engines:['deck'],files:[{...base,renderable:false,blockedReason:'<img src=x>'}]};
+renderStemsFiles();out.unknown=all($('stemsRows')).map(e=>e.textContent).join('|').includes('<img');
+console.log(JSON.stringify(out));""")
+        for code in ("twin_library", "linked_database"):
+            self.assertTrue(r[code]["ok"], r)
+            self.assertFalse(r[code]["ok2"], r)
+            self.assertTrue(r[code]["disabled"], r)
+        self.assertFalse(r["unknown"], r)
+
+    def test_desktop_warning_on_delete_and_recalculate(self):
+        r = run_node(self._desktop_body())
+        self.assertTrue(r["delete/desktop"], r)
+        self.assertFalse(r["delete/deck"], r)
+        self.assertTrue(r["recalculate/desktop"], r)
+        self.assertFalse(r["recalculate/deck"], r)
+
+    @staticmethod
+    def _desktop_body():
+        return """
+let msgs=[];globalThis.confirm=m=>{msgs.push(m);return true};
+api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[1],rejected:[]};return{requests:[]}};
+const W=t('stemsMgrDesktopWarn');
+const desk={libraryUuid:'u',trackId:1,renderable:true,engine:'desktop'},deck={libraryUuid:'u',trackId:2,renderable:true,engine:'deck'};
+const out={};
+for(const [act,row] of [['delete',desk],['delete',deck],['recalculate',desk],['recalculate',deck]]){
+  msgs=[];await stemsRequest(act,[row]);out[act+'/'+row.engine]=msgs[0].includes(W)}
+console.log(JSON.stringify(out));process.exit(0)"""
+
+    def test_post_is_chunked_at_200(self):
+        r = run_node("""
+const sizes=[];globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST'){const n=JSON.parse(o.body).items.length;sizes.push(n);return{queued:Array(n-1).fill(1),rejected:[1]}}return{requests:[]}};
+const rows=Array.from({length:450},(_,i)=>({libraryUuid:'u',trackId:i+1,renderable:true,engine:'deck'}));
+await stemsRequest('delete',rows);
+console.log(JSON.stringify({sizes,notice:noticeText}));process.exit(0)""")
+        self.assertEqual(r["sizes"], [200, 200, 50], r)
+        self.assertIn("447", r["notice"])
+        self.assertIn("3", r["notice"])
+
+    def test_a_failing_later_chunk_still_shows_the_requests_already_queued(self):
+        r = run_node("""
+const sizes=[];let reqPolls=0;globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST'){sizes.push(JSON.parse(o.body).items.length);if(sizes.length===2)throw new Error('link down');return{queued:Array(200).fill(1),rejected:[]}}reqPolls++;return{requests:[{status:'pending',action:'delete',trackId:1}]}};
+const rows=Array.from({length:450},(_,i)=>({libraryUuid:'u',trackId:i+1,renderable:true,engine:'deck'}));
+let err='';try{await stemsRequest('delete',rows)}catch(e){err=e.message}
+clearTimeout(stemsPoll);
+console.log(JSON.stringify({sizes,err,reqPolls}));process.exit(0)""")
+        self.assertEqual(r["sizes"], [200, 200], r)       # stops at the failing chunk
+        self.assertEqual(r["err"], "link down", r)         # the error still reaches the page's notice
+        self.assertGreaterEqual(r["reqPolls"], 1, r)       # but the 200 queued requests are listed
+
+    def test_a_failing_first_chunk_queues_nothing_and_just_fails(self):
+        r = run_node("""
+let reqPolls=0;globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST')throw new Error('link down');reqPolls++;return{requests:[]}};
+const rows=[{libraryUuid:'u',trackId:1,renderable:true,engine:'deck'}];
+let err='';try{await stemsRequest('delete',rows)}catch(e){err=e.message}
+console.log(JSON.stringify({err,reqPolls}));process.exit(0)""")
+        self.assertEqual(r["err"], "link down", r)
+        self.assertEqual(r["reqPolls"], 0, r)
+
+    def test_rejected_request_reasons_read_in_the_consoles_language(self):
+        """The server refuses a request with a code (`not_identified`, `already_queued`); the notice names it in text."""
+        r = run_node("""
+globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[],rejected:[
+  {libraryUuid:'u',trackId:1,reason:'not_identified'},{libraryUuid:'u',trackId:2,reason:'already_queued'},
+  {libraryUuid:'u',trackId:3,reason:'already_queued'}]};return{requests:[]}};
+const row={libraryUuid:'u',trackId:1,renderable:true,engine:'deck'};
+const out={};
+for(const l of LANGS){lang=l;noticeText='';await stemsRequest('delete',[row]);
+  out[l]={notice:noticeText,notIdentified:t('stemsMgrWhy_not_identified'),alreadyQueued:t('stemsMgrWhy_already_queued'),
+    sent:t('stemsMgrQueued',0,3)}}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for i, lang in enumerate(LANGS):
+            o = r[lang]
+            with self.subTest(lang=lang):
+                self.assertTrue(o["notice"].startswith(o["sent"]), o)       # the counts are still first
+                self.assertIn(o["notIdentified"], o["notice"], o)
+                self.assertIn(o["alreadyQueued"], o["notice"], o)
+                self.assertEqual(o["notice"].count(o["alreadyQueued"]), 1, o)  # two refusals, one mention
+                self.assertNotIn("not_identified", o["notice"], o)             # never the bare code
+                self.assertNotIn("already_queued", o["notice"], o)
+                if i:
+                    self.assertNotIn("not identified", o["notice"], o)         # nor the English text
+                    self.assertNotIn("already queued", o["notice"], o)
+
+    def test_rejected_reason_nobody_knows_falls_back_to_its_own_text(self):
+        r = run_node("""
+globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[],rejected:[{libraryUuid:'u',trackId:1,reason:'a brand new reason'},
+  {libraryUuid:'u',trackId:2},{libraryUuid:'u',trackId:3,reason:'__proto__'}]};return{requests:[]}};
+lang='zh-Hans';await stemsRequest('delete',[{libraryUuid:'u',trackId:1,renderable:true,engine:'deck'}]);
+console.log(JSON.stringify({notice:noticeText}));process.exit(0)""")
+        self.assertIn("a brand new reason", r["notice"], r)
+        self.assertIn("__proto__", r["notice"], r)
+
+    def test_a_refusal_without_a_reason_adds_no_text(self):
+        r = run_node("""
+globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[1,2],rejected:[1,{libraryUuid:'u',trackId:1}]};return{requests:[]}};
+await stemsRequest('delete',[{libraryUuid:'u',trackId:1,renderable:true,engine:'deck'}]);
+console.log(JSON.stringify({notice:noticeText,want:t('stemsMgrQueued',2,2)}));process.exit(0)""")
+        self.assertEqual(r["notice"], r["want"], r)
+
+    def test_every_reason_code_reads_in_every_language_in_the_request_list(self):
+        keys = [k[len("stemsMgrWhy_"):] for k in i18n_table(page_source()) if k.startswith("stemsMgrWhy_")]
+        self.assertGreaterEqual(len(keys), 12, keys)
+        r = run_node("""
+const codes=%s;const out={};
+for(const l of LANGS){lang=l;out[l]=codes.map(c=>{
+  renderStemsRequests([{id:'r',status:'failed',action:'delete',trackId:1,reason:c}]);
+  return{code:c,text:all($('stemsReqs')).map(e=>e.textContent).join('|'),want:t('stemsMgrWhy_'+c)}})}
+renderStemsRequests([{id:'x',status:'failed',action:'delete',trackId:1,reason:'<b>odd</b>'}]);
+out.unknown=all($('stemsReqs')).map(e=>e.textContent).join('|');
+console.log(JSON.stringify(out));process.exit(0)""" % json.dumps(keys))
+        for lang in LANGS:
+            for o in r[lang]:
+                with self.subTest(lang=lang, code=o["code"]):
+                    self.assertIn(o["want"], o["text"], o)
+                    self.assertNotIn(o["code"], o["text"].replace(o["want"], ""), o)  # the code itself is not shown
+        self.assertIn("<b>odd</b>", r["unknown"])                    # only an unknown code falls back, as plain text
+
+
+class PageKeys(unittest.TestCase):
+    def table(self):
+        return i18n_table(page_source())
+
+    def check_key(self, t, key):
+        self.assertTrue(key in t, f"index.html has no {key}")
+        v = t[key]
+        self.assertEqual(len(v), 4, key)
+        for i, x in enumerate(v):
+            self.assertTrue(x.strip(), f"{key} {LANGS[i]} empty")
+        for i in (1, 2, 3):
+            self.assertNotEqual(v[i], v[0], f"{key} {LANGS[i]} repeats English")
+
+    @staticmethod
+    def call_args(src, start):
+        """The top-level arguments of the call whose opening parenthesis ends just before `start`."""
+        args, cur, depth, quote, i = [], [], 0, None, start
+        while i < len(src):
+            c = src[i]
+            if quote:
+                cur.append(c)
+                if c == "\\":
+                    i += 1
+                    cur.append(src[i])
+                elif c == quote:
+                    quote = None
+            elif c in "\"'`":
+                quote = c
+                cur.append(c)
+            elif c in "([{":
+                depth += 1
+                cur.append(c)
+            elif c in ")]}":
+                if depth == 0:
+                    args.append("".join(cur).strip())
+                    return args
+                depth -= 1
+                cur.append(c)
+            elif c == "," and depth == 0:
+                args.append("".join(cur).strip())
+                cur = []
+            else:
+                cur.append(c)
+            i += 1
+        raise AssertionError("unterminated call")
+
+    def deck_codes(self):
+        """Every string literal in the reason argument of a scMgrReport(...) call, also inside a `? :` choice."""
+        src = BUILD_PACKS.read_text(encoding="utf-8")
+        codes = set()
+        for m in re.finditer(r"\bscMgrReport\(", src):
+            args = self.call_args(src, m.end())
+            if len(args) == 3:
+                codes.update(c for c in re.findall(r'"([^"]*)"', args[2]) if c)
+        return codes
+
+    def server_codes(self):
+        src = STEMS_GO.read_text(encoding="utf-8")
+        codes, english = set(), set()
+        pats = [r'Reason\s*=\s*"([^"]*)"', r'Reason:\s*"([^"]*)"', r'"reason":\s*"([^"]*)"',
+                r'Reason\s*=\s*"[^"]*",\s*"([^"]*)"', r'Status,\s*[\w.\[\]]*Reason\s*=\s*"[^"]*",\s*"([^"]*)"',
+                r'reject\("([^"]*)"\)']
+        for p in pats:
+            for m in re.finditer(p, src):
+                if m.group(1) in ("failed", "done", "skipped", "pending", "running"):
+                    continue  # a status literal, not a reason
+                (codes if re.fullmatch(r"[a-z][a-z_]*", m.group(1)) else english).add(m.group(1))
+        return codes, english
+
+    def test_deck_reason_codes_have_page_text(self):
+        t = self.table()
+        codes = self.deck_codes()
+        self.assertTrue(codes, "no scMgrReport codes parsed")
+        for c in sorted(codes):
+            with self.subTest(code=c):
+                # the deck spells it deck_unknown; the page key is stemsMgrWhy_deck_unknown
+                self.check_key(t, "stemsMgrWhy_" + c)
+
+    def test_server_reason_codes_have_page_text(self):
+        t = self.table()
+        codes, english = self.server_codes()
+        # the scan must really see the server's codes, or "no English text" would be true of an empty scan
+        self.assertTrue({"not_identified", "already_queued", "no_answer"} <= codes, codes)
+        for c in sorted(codes):
+            with self.subTest(code=c):
+                self.check_key(t, "stemsMgrWhy_" + c)
+        # The page can only translate a code: English prose from the server would show in every language.
+        self.assertEqual(english, set(), "the server emits English reason text instead of codes: %s" % sorted(english))
+
+    def test_blocked_row_codes_have_page_text(self):
+        t = self.table()
+        codes = set(re.findall(r'\bBlocked\w+\s*=\s*"([^"]*)"', CATALOG_GO.read_text(encoding="utf-8")))
+        self.assertTrue({"twin_library", "linked_database"} <= codes, codes)
+        for c in sorted(codes):
+            with self.subTest(code=c):
+                self.assertRegex(c, r"^[a-z][a-z_]*$")
+                self.check_key(t, "stemsMgrBlock_" + c)
+
+    def test_a_rejection_notice_has_its_own_text(self):
+        self.check_key(self.table(), "stemsMgrNotSent")
+
+    def test_new_codes_have_keys(self):
+        t = self.table()
+        for k in ("stemsMgrWhy_render_started", "stemsMgrWhy_no_answer", "stemsMgrWhy_not_identified",
+                  "stemsMgrWhy_already_queued", "stemsMgrBlock_twin_library",
+                  "stemsMgrBlock_linked_database", "stemsMgrDesktopWarn"):
+            with self.subTest(key=k):
+                self.check_key(t, k)
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class PageSyntax(unittest.TestCase):
+    def test_script_parses(self):
+        src = page_source()
+        blocks = re.findall(r"<script[^>]*>(.*?)</script>", src, re.S)
+        self.assertTrue(blocks)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "all.js"
+            p.write_text("\n".join(blocks), encoding="utf-8")
+            r = subprocess.run([NODE, "--check", str(p)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

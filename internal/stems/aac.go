@@ -36,6 +36,8 @@ var (
 	hookAddr = func() string { return "@enginex-stems-aac." + strconv.Itoa(os.Getppid()) }
 	// aacWindowWait bounds how long Engine's stems wait for the packets covering the check window.
 	aacWindowWait = 10 * time.Second
+	// aacDrainWait bounds how long close() waits for the sender to write the queue to the hook.
+	aacDrainWait = 2 * time.Second
 )
 
 const (
@@ -48,6 +50,7 @@ const (
 type aacLink struct {
 	conn        *net.UnixConn
 	q           chan []byte
+	sent        chan struct{} // closed when the sender has returned: the queue is written (or skipped after giveUp)
 	queued      atomic.Int64
 	gone        atomic.Bool
 	verdict     atomic.Value // the hook's answer: "V" (Engine writes the renderer's packets) or "F<reason>"
@@ -77,13 +80,14 @@ func dialHook() *aacLink {
 }
 
 func newLink(c *net.UnixConn) *aacLink {
-	l := &aacLink{conn: c, q: make(chan []byte, 4096), verdictCh: make(chan struct{}), lastEnd: -1024}
+	l := &aacLink{conn: c, q: make(chan []byte, 4096), sent: make(chan struct{}), verdictCh: make(chan struct{}), lastEnd: -1024}
 	go l.send()
 	go l.read()
 	return l
 }
 
 func (l *aacLink) send() {
+	defer close(l.sent)
 	for m := range l.q {
 		if !l.gone.Load() {
 			if _, err := l.conn.Write(m); err != nil {
@@ -302,9 +306,22 @@ func (l *aacLink) hold(planes [][]byte, queued, rate int, final bool) bool {
 // close stops the sender once the response is read: every message has been queued by then, all on the reader's
 // goroutine. The connection itself stays open until this helper exits; the hook closes its end when Engine frees
 // the encoder.
+//
+// close waits for the sender to write what is queued, for at most aacDrainWait. giveUp runs right after it (the
+// defers in proxyWithEncode run close first), and the sender skips whatever is still queued once giveUp has run, so
+// without the wait the tail (the last 'P' packets and the 'E' end record) was lost and the hook let Engine encode
+// that part itself. A hook that stopped reading cannot hold the helper's exit: after the wait giveUp closes the
+// connection and frees the sender.
 func (l *aacLink) close() {
-	if l != nil {
-		close(l.q)
+	if l == nil {
+		return
+	}
+	close(l.q)
+	t := time.NewTimer(aacDrainWait)
+	defer t.Stop()
+	select {
+	case <-l.sent:
+	case <-t.C:
 	}
 }
 

@@ -8296,6 +8296,11 @@ SERVICES_MAIN = """
 	// here: the stock path runs unchanged. Only Engine's own answer naming exactly this track moves the flow on; the timer only ends it with a
 	// message, it never starts the render.
 	property var scReFlow: null // {uid, warned}, plus {render, reqId} for a Web Console request: the one confirmed track waiting for Engine's removal answer
+	property var scReRender: null // {uid, reqId}: startRenderTracks returned; waits for Engine to name this track as queued (scReQueued) or ends with a message
+	property string scReAsking: "" // token (<n>:<track>) of the open "Analyze Again?" prompt; only its own accept starts a flow
+	property int scReAskSeq: 0
+	property var scReOpenAt: ({}) // uid -> when its removal was asked and not answered yet (a timed-out flow leaves one behind)
+	property string scReStaleUid: "" // that uid when a new flow starts while an older removal of it is unanswered: its answer is the old one's
 	function scReUri(uid) {
 		const lines = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "").split("\\n")
 		const m = /(?:^|[?&])uri=([^&#]*)/.exec(lines[0] || "")
@@ -8304,6 +8309,8 @@ SERVICES_MAIN = """
 	function scReNorm(u) {
 		let s = String(u || "")
 		try { s = decodeURIComponent(s) } catch (e) {}
+		// Same spelling rule as the shadow decks (scShadowWrong): macOS-synced cards list NFD, Engine's library NFC (#322).
+		s = s.normalize("NFC").trim()
 		return s.indexOf("file://") === 0 ? s.slice(7) : s
 	}
 	// "" when no deck holds the track; "loaded" when one does; "unknown" when a deck's state cannot be told. Unknown refuses.
@@ -8318,6 +8325,8 @@ SERVICES_MAIN = """
 				if (listed.indexOf(d) >= 0) return "unknown"
 				continue
 			}
+			// An unreadable value is not "idle": only real booleans count.
+			if (typeof loading.translator.state !== "boolean" || typeof loaded.translator.state !== "boolean") return "unknown"
 			if (loading.translator.state) return "unknown"
 			if (!loaded.translator.state) continue
 			const uri = Planck.getProperty("/Engine/Deck" + d + "/Track/TrackUri")
@@ -8347,7 +8356,7 @@ SERVICES_MAIN = """
 		return scReAsk(uid)
 	}
 	function scReCheck(uid) {
-		if (scReFlow) { scReNotice("Analyze again is already running. Wait for it to finish."); return false }
+		if (scReFlow || scReRender) { scReNotice("Analyze again is already running. Wait for it to finish."); return false }
 		const busy = scReOccupancy(uid)
 		if (busy === "loaded") { scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again."); return false }
 		if (busy) { scReNotice("A deck's state is unknown. Try again in a moment."); return false }
@@ -8358,6 +8367,12 @@ SERVICES_MAIN = """
 	function scReAsk(uid) {
 		if (!scReCheck(uid)) return true
 		try {
+			// One open question at a time: an older prompt is dropped, and only the newest one's accept can start a flow.
+			try { PlanckGUI.views.prompts.drop("EngineXAnalyzeAgain") } catch (e) {}
+			// The token names this prompt, not only its track: a dropped older prompt of the same track may report
+			// itself finished late, and must not close the newest one.
+			const tok = String(++scReAskSeq) + ":" + uid
+			scReAsking = tok
 			const p = PlanckGUI.views.prompts.post({
 				id: "EngineXAnalyzeAgain",
 				type: Prompt.Warning,
@@ -8369,8 +8384,13 @@ SERVICES_MAIN = """
 			})
 			if (!p || !p.finished || typeof p.finished.connect !== "function") throw new Error("prompt unavailable")
 			p.message = scT("This track already has Stems. Delete them and analyze the track again?")
-			p.finished.connect(function(role) { if (role === Prompt.AcceptRole) root.scReConfirm(uid) })
+			p.finished.connect(function(role) {
+				if (scReAsking !== tok) return
+				scReAsking = ""
+				if (role === Prompt.AcceptRole) root.scReConfirm(uid)
+			})
 		} catch (e) {
+			scReAsking = ""
 			console.warn("EngineX stems analyze again prompt failed:", e)
 		}
 		return true
@@ -8384,42 +8404,90 @@ SERVICES_MAIN = """
 	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
 	function scReBegin(uid, render, reqId) {
 		scReFlow = reqId ? {uid: uid, warned: false, render: render, reqId: reqId} : {uid: uid, warned: false}
+		// An earlier removal of this track that timed out may still be answered: that answer is not this flow's (scReRemoved).
+		const now = Date.now()
+		scReStaleUid = (scReOpenAt[uid] && now - scReOpenAt[uid] < 60000) ? uid : ""
+		scReOpenAt[uid] = now
 		scReTimeout.restart()
 		try {
 			root.scStemQueue.removeStemsFromDrive(uid)
 		} catch (e) {
 			scReTimeout.stop()
 			scReFlow = null
+			scReStaleUid = ""
+			delete scReOpenAt[uid]
 			if (reqId) scMgrReport(reqId, "failed", "remove_failed")
 			else scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
 		}
 	}
-	// Engine's answer to the removal: the ids it removed. Only a list naming exactly this track counts.
+	// Engine's answer to the removal: the ids it removed. Only a list naming exactly this track counts. Engine's signal is a
+	// QList<int64_t>, which QML delivers as a sequence object (not an Array, not a string).
 	function scReRemoved(ids) {
+		if (!ids || typeof ids !== "object" || !(ids.length >= 0)) return
 		const f = scReFlow
-		if (!f || !ids || !(ids.length >= 0)) return
+		if (!f) {
+			// A late answer of a flow that already timed out: it is spent here, so a retry of that track does not wait for it
+			// and take its own answer for this one (scReStaleUid).
+			for (let i = 0; i < ids.length; ++i) if (typeof ids[i] === "number" || typeof ids[i] === "string") delete scReOpenAt[String(ids[i])]
+			return
+		}
 		let named = false
 		for (let i = 0; i < ids.length; ++i) if ((typeof ids[i] === "number" || typeof ids[i] === "string") && String(ids[i]) === f.uid) named = true
 		if (!named) return
+		if (scReStaleUid === f.uid) {
+			// The late answer of an earlier, timed-out removal of this track: this flow's own removal is still unanswered.
+			scReStaleUid = ""
+			return
+		}
+		delete scReOpenAt[f.uid]
 		scReTimeout.stop()
 		scReFlow = null
 		if (f.render === false) {
 			scMgrReport(f.reqId, "done", "")
 			return
 		}
+		// A lookup that throws is a deck state nobody can tell: it takes the same "could not start" way out, never silence.
+		let busy = "unknown"
+		try { busy = scReOccupancy(f.uid) } catch (e) {}
 		const q = root.scStemQueue
-		if (scReOccupancy(f.uid) !== "" || !q || typeof q.startRenderTracks !== "function") {
-			if (f.reqId) scMgrReport(f.reqId, "failed", "render_not_started")
-			else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+		if (busy !== "" || !q || typeof q.startRenderTracks !== "function") {
+			scReRenderFailed(f.reqId)
 			return
 		}
+		// Armed before the call: Engine may name the track inside it. Only that naming, or the timer, ends the wait.
+		scReRender = {uid: f.uid, reqId: f.reqId || ""}
+		scReRenderTimeout.restart()
 		try {
 			q.startRenderTracks(f.uid)
-			if (f.reqId) scMgrReport(f.reqId, "done", "")
 		} catch (e) {
-			if (f.reqId) scMgrReport(f.reqId, "failed", "render_not_started")
-			else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+			scReRenderTimeout.stop()
+			scReRender = null
+			scReRenderFailed(f.reqId)
 		}
+	}
+	function scReRenderFailed(reqId) {
+		if (reqId) scMgrReport(reqId, "failed", "render_not_started")
+		else scReNotice("The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.")
+	}
+	// Engine names each track it queues "<library>/<track id> <library uuid>" (enqueueTrackRenderJob). Only the exact track of the
+	// render just started confirms it; a console request then reports done / render_started. The deck says nothing: its own
+	// track row shows the queue.
+	function scReQueued(track) {
+		const r = scReRender
+		if (!r) return
+		const m = /(?:^|\\/)(\\d+) [^\\/]*$/.exec(String(track || ""))
+		if (!m || m[1] !== r.uid) return
+		scReRenderTimeout.stop()
+		scReRender = null
+		if (r.reqId) scMgrReport(r.reqId, "done", "render_started")
+	}
+	// Engine never named the track: its answer to startRenderTracks was a refusal (the existing streamed-stems code documents that
+	// Engine answers refusals without naming a track). The Stems are gone and no analysis runs: say so.
+	function scReRenderLate() {
+		const r = scReRender
+		if (!r) return
+		scReRender = null
+		scReRenderFailed(r.reqId)
 	}
 	// Web Console Stems Manager. The console only posts requests to the WebUI server's in-memory list; the deck polls it while idle and runs
 	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that universal id
@@ -8430,8 +8498,10 @@ SERVICES_MAIN = """
 		if (!(req.trackId > 0) || !want) return ""
 		try {
 			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
-			const m = /[?&]databaseUuid=([^&#]+)/.exec(raw)
-			const t = /[?&]trackId=(\\d+)/.exec(raw)
+			// Only the part before "&uri=" names the track; the path after it is the file's and could imitate a field.
+			const head = raw.split("\\n")[0].split("&uri=")[0]
+			const m = /[?&]databaseUuid=([^&#]+)/.exec(head)
+			const t = /[?&]trackId=(\\d+)(?:[&#]|$)/.exec(head)
 			if (!m || !t) return ""
 			return decodeURIComponent(m[1]).trim().toLowerCase() === want && parseInt(t[1]) === req.trackId ? uid : ""
 		} catch (e) {
@@ -8441,7 +8511,7 @@ SERVICES_MAIN = """
 	function scMgrStart(req) {
 		if (!req || !req.id) return
 		if (req.action !== "recalculate" && req.action !== "delete") { scMgrReport(req.id, "failed", "bad_action"); return }
-		if (scReFlow) { scMgrReport(req.id, "failed", "busy"); return }
+		if (scReFlow || scReRender) { scMgrReport(req.id, "failed", "busy"); return }
 		const q = root.scStemQueue
 		if (!q || typeof q.removeStemsFromDrive !== "function" || typeof q.startRenderTracks !== "function") { scMgrReport(req.id, "failed", "unavailable"); return }
 		const uid = scMgrMaps(req)
@@ -8461,7 +8531,7 @@ SERVICES_MAIN = """
 		} catch (e) {}
 	}
 	function scMgrPoll() {
-		if (scReFlow || scMgrPolling || typeof XMLHttpRequest !== "function") return
+		if (scReFlow || scReRender || scMgrPolling || typeof XMLHttpRequest !== "function") return
 		scMgrPolling = true
 		try {
 			const x = new XMLHttpRequest()
@@ -8493,6 +8563,19 @@ SERVICES_MAIN = """
 		const q = root.scStemQueue
 		if (!f || f.warned || !q || typeof q.continueStemsFileRemoval !== "function") return
 		f.warned = true
+		// The accept is the last step before Engine deletes: the decks are looked at once more, right here.
+		let busy = "unknown"
+		try { busy = scReOccupancy(f.uid) } catch (e) {}
+		if (busy !== "") {
+			q.continueStemsFileRemoval(false)
+			scReTimeout.stop()
+			scReFlow = null
+			delete scReOpenAt[f.uid]
+			if (f.reqId) scMgrReport(f.reqId, busy === "loaded" ? "skipped" : "failed", busy === "loaded" ? "loaded" : "deck_unknown")
+			else if (busy === "loaded") scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again.")
+			else scReNotice("A deck's state is unknown. Try again in a moment.")
+			return
+		}
 		q.continueStemsFileRemoval(true)
 	}
 	Timer {
@@ -8506,11 +8589,17 @@ SERVICES_MAIN = """
 			else root.scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
 		}
 	}
+	Timer {
+		id: scReRenderTimeout
+		interval: 10000
+		onTriggered: root.scReRenderLate()
+	}
 	Connections {
 		target: root.scStemQueue
 		ignoreUnknownSignals: true
 		function onTracksRemoved(universalIds) { root.scReRemoved(universalIds) }
 		function onShowStemsFileRemovalWarning() { root.scReWarning() }
+		function onEnqueueTrackRenderJob(track) { root.scReQueued(String(track)) }
 	}
 	// An import has scStemImport to itself until Engine picks up the file:
 	// the next one starts when it has stopped (or at once when it is idle).

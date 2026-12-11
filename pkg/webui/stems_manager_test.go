@@ -129,6 +129,8 @@ type smFile struct {
 	LibraryUUID string `json:"libraryUuid"`
 	TrackID     int64  `json:"trackId"`
 	Renderable  bool   `json:"renderable"`
+	// BlockedReason is the machine code of a visible row that is not actionable.
+	BlockedReason string `json:"blockedReason"`
 }
 
 func (g *smRig) files(t *testing.T, query string) map[string]smFile {

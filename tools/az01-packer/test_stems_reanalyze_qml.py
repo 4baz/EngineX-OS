@@ -21,7 +21,7 @@ import legacy_names as legacy  # noqa: E402
 BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 QRC_540 = Path(os.environ.get("ENGINEX_QRC", str(Path(legacy.LAB) / "5.4.0" / "qrc")))
 FUNCS = ["scReUri", "scReNorm", "scReOccupancy", "scReNotice", "scReRoute", "scReCheck", "scReAsk",
-         "scReConfirm", "scReBegin", "scReRemoved", "scReWarning"]
+         "scReConfirm", "scReBegin", "scReRemoved", "scReRenderFailed", "scReQueued", "scReRenderLate", "scReWarning"]
 
 
 def extract_fn(src, name):
@@ -49,8 +49,11 @@ PRELUDE = r"""
 const assert = require('node:assert/strict');
 const Prompt = {Info: 1, Warning: 2, Ok: 4, RejectRole: 10, AcceptRole: 12};
 let scReFlow = null;
-let timerArmed = false;
+let scReRender = null, scReAsking = '', scReAskSeq = 0, scReOpenAt = {}, scReStaleUid = '';
+let timerArmed = false, renderTimerArmed = false;
 const scReTimeout = {restart() { timerArmed = true; }, stop() { timerArmed = false; }};
+const scReRenderTimeout = {restart() { renderTimerArmed = true; }, stop() { renderTimerArmed = false; }};
+const dropped = [];        // prompt ids dropped before a new post
 const log = [];            // queue calls, in order
 const prompts = [];        // posted prompts
 const decks = {};          // d -> {loaded, loading, uri, id}; a missing deck has no properties
@@ -74,7 +77,7 @@ const Planck = {
     getTrackUrisFromUniversalIds: ids => rowUri ? ('file:///x/m.db?databaseUuid=u&trackId=' + ids[0] + '&uri=' + rowUri + '#' + encodeURIComponent(rowUri)) : ''
   }},
 };
-const PlanckGUI = {views: {prompts: {post(msg) {
+const PlanckGUI = {views: {prompts: {drop(id) { dropped.push(id); }, post(msg) {
   const p = {msg, message: '', finished: {connect(fn) { p.cb = fn; }}};
   prompts.push(p);
   return p;
@@ -313,6 +316,231 @@ assert.match(notices()[0], /not available/);
         self.assertIn("const scReAsked = !scStemmed && !!root.scReRoute && !!root.scReRoute(row, false)", src)
         self.assertEqual(src.count("root.scReRoute(row, false)"), 1)  # the one swipe call site
         self.assertNotIn("EngineXManageStems", src)  # lane D's manager prompt is not part of this
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class StemsReanalyzeFixRoundTest(unittest.TestCase):
+    """Fix round after the QA verdict (S2, S5, S8, S9, S10 and the small batch): every interruption ends with a message,
+    the decks are looked at again right before Engine deletes, unreadable values are not idle."""
+
+    def js(self, body):
+        res = run_node(body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_S2a_occupancy_lookup_that_throws_after_the_removal_is_not_silent(self):
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = () => { throw new Error('collection gone'); };
+scReRemoved([42]);                                      // must not throw out of the signal handler
+assert.deepEqual(log, [['remove', '42']]);              // nothing rendered
+assert.equal(scReFlow, null); assert.equal(timerArmed, false); assert.equal(renderTimerArmed, false);
+assert.match(notices().pop(), /could not start\. Tap Stems to analyze/);
+""")
+
+    def test_S2b_render_the_engine_refuses_without_naming_a_track_ends_with_a_message(self):
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+assert.equal(renderTimerArmed, true);                   // startRenderTracks returned: wait for Engine to name the track
+assert.deepEqual(notices(), []);
+scReQueued('/data/AppDataUser/AIR Music Technology/Engine/Engine Library/43 u');   // another track's job: not ours
+assert.equal(renderTimerArmed, true);
+scReQueued('/data/AppDataUser/AIR Music Technology/Engine/Engine Library/142 u'); // a longer id is another track
+scReQueued('/data/AppDataUser/AIR Music Technology/Engine/Engine Library/42x u');
+assert.equal(renderTimerArmed, true);
+scReRenderLate();                                       // 10 s without Engine naming the track (the timer fired)
+assert.equal(scReRender, null);
+assert.equal(notices().length, 1);
+assert.match(notices()[0], /could not start\. Tap Stems to analyze/);
+scReRenderLate(); scReQueued('lib/42 u');               // late repeats change nothing
+assert.equal(notices().length, 1);
+""")
+
+    def test_S2c_engine_naming_the_exact_track_confirms_the_render_without_a_notice(self):
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+scReRemoved([42]);
+scReQueued('/media/USB/Engine Library/42 0a1b2c3d');    // a USB library: the same shape
+assert.equal(renderTimerArmed, false); assert.equal(scReRender, null);
+scReRenderLate();                                       // the stopped timer never fires; a stray call is harmless
+assert.deepEqual(notices(), []);
+// Engine may name the track inside startRenderTracks itself.
+idle(); log.length = 0; prompts.length = 0;
+queue.startRenderTracks = id => { log.push(['render', id]); scReQueued('/media/USB/Engine Library/' + id + ' 0a1b2c3d'); };
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+assert.equal(renderTimerArmed, false); assert.equal(scReRender, null);
+assert.deepEqual(notices(), []);
+""")
+
+    def test_S2d_a_render_waiting_for_engine_blocks_the_next_flow(self):
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+scReRemoved([42]);                                      // render started, not confirmed yet
+prompts.length = 0;
+assert.equal(scReRoute(row(3, {modelData: {trackId: 43, stems: 3}}), false), true);
+assert.equal(asks().length, 0);
+assert.match(notices()[0], /already running/);
+""")
+
+    def test_S2e_render_call_that_throws_still_says_so_and_stops_the_timer(self):
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+renderThrows = true;
+scReRemoved([42]);
+assert.equal(renderTimerArmed, false); assert.equal(scReRender, null);
+assert.match(notices().pop(), /could not start/);
+""")
+
+    def test_S5_warning_is_declined_when_a_deck_loaded_the_track_meanwhile(self):
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+decks[1].loaded = true; decks[1].uri = 'file:///media/USB/Music/Song.flac';   // loaded after the removal was asked
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', false]]);               // never continue(true)
+assert.equal(scReFlow, null); assert.equal(timerArmed, false);
+assert.match(notices().pop(), /loaded on a deck/);
+scReRemoved([42]);                                                            // a late answer starts nothing
+assert.equal(log.filter(c => c[0] === 'render').length, 0);
+// An unreadable deck state is declined too.
+idle(); log.length = 0; prompts.length = 0;
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+decks[2].loading = true;
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', false]]);
+assert.match(notices().pop(), /unknown/);
+// A lookup that throws is declined as unknown.
+idle(); log.length = 0; prompts.length = 0;
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = () => { throw new Error('gone'); };
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', false]]);
+""")
+
+    def test_S8_unreadable_deck_values_are_not_idle(self):
+        self.js(r"""
+Planck.getProperty = path => {
+  const m = /^\/Engine\/Deck(\d)\/Track\/(\w+)$/.exec(path);
+  if (!m) return null;
+  if (m[1] === '2' && m[2] === 'SongLoaded') return {translator: {state: undefined, string: ''}};
+  if (m[2] === 'SongLoaded' || m[2] === 'SongLoading') return {translator: {state: false, string: ''}};
+  return null;
+};
+assert.equal(scReOccupancy('42'), 'unknown');
+Planck.getProperty = path => /SongLoading$/.test(path) ? {translator: {state: 'false', string: ''}} : {translator: {state: false, string: ''}};
+assert.equal(scReOccupancy('42'), 'unknown');           // a string is not a boolean
+""")
+
+    def test_S9_a_string_or_scalar_is_not_a_removal_list(self):
+        self.js(r"""
+scReBegin('1', true, '');
+scReRemoved('912');                                     // one character of the string is not the id
+scReRemoved(1);
+assert.deepEqual(log, [['remove', '1']]);
+assert.notEqual(scReFlow, null);
+scReRemoved([1]);                                       // the real signal's shape
+assert.deepEqual(log, [['remove', '1'], ['render', '1']]);
+""")
+
+    def test_S10_deck_uri_spellings_compare_as_the_same_file(self):
+        self.js(r"""
+const nfc = 'file:///media/USB/Music/Caf\u00e9.flac', nfd = 'file:///media/USB/Music/Cafe\u0301.flac';
+assert.notEqual(nfc, nfd);
+rowUri = nfc;                                                                   // the library line: NFC
+decks[1] = {loaded: true, loading: false, uri: nfd, id: '7'};                   // the deck: NFD
+assert.equal(scReOccupancy('42'), 'loaded', 'NFD deck uri against NFC library uri');
+decks[1].uri = nfc + '\r';                                                      // a trailing CR
+assert.equal(scReOccupancy('42'), 'loaded', 'trailing CR');
+decks[1].uri = ' ' + nfd + ' ';
+assert.equal(scReOccupancy('42'), 'loaded', 'surrounding blanks');
+decks[1].uri = 'file:///media/USB/Music/Other.flac';
+assert.equal(scReOccupancy('42'), '');
+""")
+
+    def test_small_only_the_newest_prompt_can_start_a_flow(self):
+        self.js(r"""
+scReRoute(row(3), false);
+const first = asks()[0];
+scReRoute(row(3, {modelData: {trackId: 43, stems: 3}}), false);
+assert.deepEqual(dropped, ['EngineXAnalyzeAgain', 'EngineXAnalyzeAgain']);      // the older prompt is dropped before each post
+first.cb(Prompt.AcceptRole);                                                    // the old prompt's accept: not the open question
+assert.deepEqual(log, []); assert.equal(scReFlow, null);
+asks()[1].cb(Prompt.AcceptRole);
+assert.deepEqual(log, [['remove', '43']]);
+asks()[1].cb(Prompt.AcceptRole);                                                // a prompt answers once
+assert.deepEqual(log, [['remove', '43']]);
+// A cancelled prompt leaves nothing armed.
+const roots = () => scReAsking;
+scReRemoved([43]); scReRenderLate(); idle(); log.length = 0; prompts.length = 0;
+scReRoute(row(3), false); asks()[0].cb(Prompt.RejectRole);
+assert.equal(roots(), '');
+asks()[0].cb(Prompt.AcceptRole);
+assert.deepEqual(log, []);
+""")
+
+    def test_small_stale_answer_of_a_timed_out_flow_does_not_start_the_next_flows_render(self):
+        body = timer_body(bp.SERVICES_MAIN)
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice};
+(function() { const root = bridge; %s })();                     // flow 1 times out
+assert.equal(scReFlow, null);
+prompts.length = 0;
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);      // the user taps again: flow 2, removal #2
+assert.equal(log.filter(c => c[0] === 'remove').length, 2);
+scReRemoved([42]);                                              // the late answer of removal #1
+assert.equal(log.filter(c => c[0] === 'render').length, 0);
+assert.notEqual(scReFlow, null);                                // flow 2 is still waiting for its own answer
+scReRemoved([42]);                                              // removal #2's answer
+assert.equal(log.filter(c => c[0] === 'render').length, 1);
+assert.equal(scReFlow, null);
+""".replace("%s", body))
+
+    def test_small_a_clean_second_flow_is_not_mistaken_for_a_stale_one(self):
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+scReRemoved([42]); scReQueued('lib/42 u');
+prompts.length = 0; log.length = 0;
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+scReRemoved([42]);                                              // the first answer of a clean flow counts
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+""")
+
+    def test_small_a_late_answer_with_no_flow_waiting_is_spent_and_does_not_poison_the_retry(self):
+        body = timer_body(bp.SERVICES_MAIN)
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice};
+(function() { const root = bridge; %s })();                     // flow 1 times out: Engine was only slow
+assert.equal(scReFlow, null);
+scReRemoved([42]);                                              // its answer comes after the timeout, with no flow waiting
+assert.equal(log.filter(c => c[0] === 'render').length, 0);     // nothing to run for it
+prompts.length = 0;
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);      // the DJ retries within the minute: flow 2
+scReRemoved([42]);                                              // flow 2's own, first answer
+assert.equal(log.filter(c => c[0] === 'render').length, 1);     // the render starts: the spent late answer is not waited for
+assert.equal(scReFlow, null);
+""".replace("%s", body))
+
+    def test_small_tapping_the_same_track_again_keeps_the_newest_prompt_alive(self):
+        self.js(r"""
+scReRoute(row(3), false);
+const first = asks()[0];
+scReRoute(row(3), false);                                       // the DJ taps the same track again: the first prompt is dropped
+const second = asks()[1];
+assert.deepEqual(dropped, ['EngineXAnalyzeAgain', 'EngineXAnalyzeAgain']);
+first.cb(Prompt.RejectRole);                                    // Engine reports the dropped prompt as finished, late
+second.cb(Prompt.AcceptRole);                                   // the newest prompt's accept must still start the flow
+assert.deepEqual(log, [['remove', '42']]);
+assert.notEqual(scReFlow, null);
+""")
+
+    def test_small_spanish_eject_text_has_no_typo(self):
+        text = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8")
+        self.assertNotIn("Exprúlsala", text)
+        self.assertIn("Expúlsala", text)
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is required")
