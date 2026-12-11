@@ -223,6 +223,7 @@ static inline float cfx_sw_run(const float *co, float *s, float x, int high) {
 }
 
 static void cfx_sweep_process(struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
+    if (frames == 0u) return; /* an empty call touches nothing (buffers may be NULL) */
     struct cfx_sweep *f = (struct cfx_sweep *)p;
     if (!p->rate) {
         cfx_copy_through(p, in, out, frames);

@@ -181,6 +181,7 @@ static void cfx_noise_node(struct cfx_noise *f) {
 }
 
 static void cfx_noise_process(struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
+    if (frames == 0u) return; /* an empty call touches nothing (buffers may be NULL) */
     struct cfx_noise *f = (struct cfx_noise *)p;
     if (!p->rate) {
         cfx_copy_through(p, in, out, frames);

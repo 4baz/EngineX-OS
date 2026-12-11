@@ -470,7 +470,13 @@ static double oracle_soft(double x) {
 }
 static double oracle_buf[CFX_T_MAXN];
 /* quantise: events take effect at the next lattice tick (the documented behaviour); 0 = at the exact sample for the informational run */
+/* Independent expectation of the 8-bit PARAM control (QA item 3): the value of its code, code 128 being exactly 0.5. */
+static double o_param_canon(double v) {
+    int c = v <= 0.0 ? 0 : (v >= 1.0 ? 255 : (int)floor(v * 255.0 + 0.5));
+    return c == 128 ? 0.5 : (double)c / 255.0;
+}
 static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, const struct cfx_t_ev *ev, unsigned nev, int code0, double p0, int quantise) {
+    p0 = o_param_canon(p0);
     double tau_c = FXN_TAU_FC, tau_q = FXN_TAU_Q, tau_g = FXN_TAU_GAIN;
     struct osm o, q, g, d;
     double gt, dt, ot, qt;
@@ -487,7 +493,7 @@ static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, con
     unsigned e = 0;
     for (unsigned i = 0; i < n; ++i) {
         while (e < nev && (quantise ? ((ev[e].at + 15u) & ~15u) : ev[e].at) <= i) {
-            if (ev[e].id == CFX_P_COLOR) code = cfx_ctl8(ev[e].v); else if (ev[e].id == CFX_P_PARAM) param = ev[e].v;
+            if (ev[e].id == CFX_P_COLOR) code = cfx_ctl8(ev[e].v); else if (ev[e].id == CFX_P_PARAM) param = o_param_canon(ev[e].v);
             oracle_targets(code, param, &gt, &dt, &ot, &qt);
             osm_set(&g, gt); osm_set(&d, dt); osm_set(&o, ot); osm_set(&q, qt);
             ++e;
@@ -680,8 +686,8 @@ static uint64_t fixed_render_hash(void) {
 static void test_determinism(void) {
     uint64_t h = fixed_render_hash(), h2 = fixed_render_hash();
     CFX_T_CHECK(h == h2, "two identical renders differ");
-    /* the value measured on aarch64 and on armhf (both built with -ffp-contract=off): a change here is a change of the sound */
-    CFX_T_CHECK(h == 0x30bcb0685e3576aeull, "fixed render checksum %016llx differs from the recorded 0x30bcb0685e3576ae (architecture or algorithm change)", (unsigned long long)h);
+    /* measured on aarch64 and armhf (-ffp-contract=off); re-pinned from 0x30bcb0685e3576ae: PARAM 0.7 is now canonicalised to its 8-bit code (QA item 3) */
+    CFX_T_CHECK(h == 0xecd21379a55846a2ull, "fixed render checksum %016llx differs from the recorded 0xecd21379a55846a2 (architecture or algorithm change)", (unsigned long long)h);
     printf("determinism: fixed 1 s stereo render checksum %016llx (compare native and armhf with -ffp-contract=off)\n", (unsigned long long)h);
 }
 

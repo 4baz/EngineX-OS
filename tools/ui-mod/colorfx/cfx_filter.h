@@ -172,6 +172,7 @@ static void cfx_filter_coefs(struct cfx_filter *f, float olp, float ohp, float r
 }
 
 static void cfx_filter_process(struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
+    if (frames == 0u) return; /* an empty call touches nothing (buffers may be NULL) */
     struct cfx_filter *f = (struct cfx_filter *)p;
     if (!p->rate) {
         cfx_copy_through(p, in, out, frames);
