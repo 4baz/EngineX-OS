@@ -181,20 +181,33 @@ func hookPair(t *testing.T) (*aacLink, *net.UnixConn) {
 	return newLink(conn(fds[0])), conn(fds[1])
 }
 
-// closeAndDrain ends a link the way a finished run does, but only once the sender has written everything queued.
-// close() lets the sender goroutine drain the queue, and the sender skips whatever is still queued once giveUp()
-// has run, so a giveUp() straight after close() raced the sender for the tail ('P' and 'E'): a test that reads the
-// hook's whole stream failed about half the runs without -race (hook got "SPWP"). The checks are unchanged.
-func closeAndDrain(t *testing.T, l *aacLink) {
-	t.Helper()
-	l.close()
-	for deadline := time.Now().Add(5 * time.Second); l.queued.Load() != 0; {
-		if time.Now().After(deadline) {
-			t.Fatalf("the link's sender left %d bytes queued", l.queued.Load())
-		}
-		time.Sleep(time.Millisecond)
+// The end of a render is close() and then, straight after it, giveUp() (the defers in proxyWithEncode run in that
+// order). Everything queued must still reach the hook, even when the hook is slow to read: here the queue is far
+// longer than the socket buffer, so the sender is blocked in Write when the render ends. The sender used to skip
+// what was still queued once giveUp() had run, so the tail ('P' packets and the 'E' end record) was lost and Engine
+// encoded that part itself.
+func TestLinkCloseDeliversTheWholeQueueBeforeGiveUp(t *testing.T) {
+	link, hook := hookPair(t)
+	got := make(chan [][]byte, 1)
+	go func() {
+		time.Sleep(150 * time.Millisecond) // the hook is busy
+		got <- <-readHook(hook)
+	}()
+	const packets = 2000
+	link.message(aacSession(44100))
+	for i := 0; i < packets; i++ {
+		link.message(aacPacket(int64(i-1)*1024, 1024, 1500))
 	}
-	l.giveUp()
+	link.message(aacEnd(uint64(packets * 1024)))
+	link.close()
+	link.giveUp()
+	msgs := <-got
+	if len(msgs) != packets+2 {
+		t.Fatalf("the hook got %d messages, want %d: the queued tail was dropped by giveUp", len(msgs), packets+2)
+	}
+	if msgs[0][0] != 'S' || msgs[len(msgs)-1][0] != 'E' {
+		t.Fatalf("the hook's stream runs %q ... %q, want S ... E", msgs[0][0], msgs[len(msgs)-1][0])
+	}
 }
 
 // readHook collects what the hook receives until the helper's end closes.
@@ -333,7 +346,8 @@ func TestPipelineHoldsStemsUntilTheCheckWindowIsQueued(t *testing.T) {
 	if n := r.framesWithEngine(); n != blocks*1024 {
 		t.Fatalf("Engine got %d frames, want %d", n, blocks*1024)
 	}
-	closeAndDrain(t, link)
+	link.close()
+	link.giveUp()
 	msgs := <-got
 	// S, then packets and the window, then the rest of the packets and E; the window is what Engine received
 	var win []byte
