@@ -809,4 +809,53 @@ static void rs_test_hostile(const struct rs_cfg *c) {
     }
 }
 
+/* ---- golden renders ----
+ * Bit-exact fingerprints of fixed renders (noise with gates and one loud burst; integer-seeded and libm free, so native and armhf agree with
+ * -ffp-contract=off). They pin every tuned number and curve (send and dry tables, damping, smoothing times, interpolation, coefficient lattice, input
+ * clamp, tone filters) that the behaviour checks only bound. They are measured once from the build they describe: an intended change of the design
+ * re-measures them (run the test with CFX_PRINT_GOLDEN=1, which prints the table to paste), an unintended change fails here. */
+#define RS_GOLDEN_N 15u
+struct rs_gold_case { unsigned rate; int scen; };
+static const struct rs_gold_case rs_gold_cases[RS_GOLDEN_N] = {{48000u, 0}, {48000u, 1}, {48000u, 2}, {48000u, 3}, {48000u, 4}, {48000u, 5},
+                                                              {44100u, 0}, {44100u, 1}, {44100u, 3}, {88200u, 0}, {88200u, 1}, {88200u, 3},
+                                                              {96000u, 0}, {96000u, 1}, {96000u, 3}};
+static unsigned long long rs_golden_one(const struct rs_cfg *c, unsigned rate, int scen) {
+    const unsigned n = rate * 3u;
+    cfx_t_gen_noise(rs_x[0], n, 0.3f, 111u);
+    cfx_t_gen_noise(rs_x[1], n, 0.3f, 112u);
+    for (unsigned i = 0; i < n; ++i) {
+        float g = ((i / (rate / 4u)) & 1u) ? 1.0f : 0.15f;
+        rs_x[0][i] *= g;
+        rs_x[1][i] *= g;
+    }
+    for (unsigned i = rate / 2u; i < rate / 2u + 256u; ++i) { rs_x[0][i] *= 100.0f; rs_x[1][i] *= -100.0f; } /* peaks near 30: over the wet clamp */
+    static const int sc[4][2] = {{40, 200}, {215, 20}, {255, 255}, {0, 0}};
+    struct cfx_t_ev ev[300];
+    unsigned ne = 0;
+    if (scen < 4) {
+        rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(sc[scen][0]));
+        rs_events(ev, &ne, 0, CFX_P_PARAM, rs_code(sc[scen][1]));
+    } else if (scen == 4) {
+        for (int code = 0; code <= 255; ++code) rs_events(ev, &ne, (uint64_t)code * (n / 256u), CFX_P_COLOR, rs_code(code));
+        rs_events(ev, &ne, 0, CFX_P_PARAM, rs_code(90));
+    } else {
+        rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(200));
+        rs_events(ev, &ne, rate / 2u, CFX_P_PARAM, rs_code(50));
+        rs_events(ev, &ne, rate, CFX_P_COLOR, 0.5f);
+        rs_events(ev, &ne, rate * 9u / 5u, CFX_P_COLOR, rs_code(60));
+        rs_events(ev, &ne, rate * 12u / 5u, CFX_P_PARAM, rs_code(230));
+    }
+    rs_run(c->effect, rate, 2u, rs_x[0], rs_x[1], rs_y[0], rs_y[1], n, ev, ne);
+    return rs_hash(rs_y[0], rs_y[1], n);
+}
+static void rs_test_golden(const struct rs_cfg *c, const unsigned long long *want) {
+    int print = getenv("CFX_PRINT_GOLDEN") != NULL;
+    for (unsigned k = 0; k < RS_GOLDEN_N; ++k) {
+        unsigned long long h = rs_golden_one(c, rs_gold_cases[k].rate, rs_gold_cases[k].scen);
+        if (print) printf("GOLDEN %s %u %d 0x%016llxull\n", c->name, rs_gold_cases[k].rate, rs_gold_cases[k].scen, h);
+        CFX_T_CHECK(h == want[k], "%s golden render %u (%u Hz, scenario %d): fingerprint %016llx, expected %016llx", c->name, k, rs_gold_cases[k].rate, rs_gold_cases[k].scen, h,
+                    want[k]);
+    }
+}
+
 #endif /* CFX_RS_TESTKIT_H */

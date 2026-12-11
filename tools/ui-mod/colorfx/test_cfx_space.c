@@ -137,6 +137,11 @@ static void test_space_table_impulses(void) {
     }
 }
 
+/* fingerprints of the renders in cfx_rs_testkit.h (rs_gold_cases order), measured on aarch64 and armhf (equal); CFX_PRINT_GOLDEN=1 prints new ones */
+static const unsigned long long golden[RS_GOLDEN_N] = {
+    0xcff892a99beb1170ull, 0x2479cb65f4affd9full, 0xad7525a4fcde85d5ull, 0x312eb6baf3d1e9fcull, 0x04f0595764b3628cull, 0x2b5cef0a71adcc80ull,
+    0xbb5ec444c43c423dull, 0x4531c6434df5e8b2ull, 0x83f92501ab4bb941ull, 0xda40851f142fc22aull, 0x126a765d927a2066ull, 0x3da8fe0ce5c7788aull, 0xd07a3f66b070976aull, 0x0169adfed24d1a12ull, 0x516d24d45a868e59ull};
+
 int main(void) {
     struct rs_cfg c = {CFX_SPACE, "space", 190, 14.0f};
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -162,6 +167,7 @@ int main(void) {
     test_space_tables();
     test_space_table_impulses();
     rs_test_hostile(&c);
+    rs_test_golden(&c, golden);
     rs_test_neutral(&c);
     rs_test_curve(&c);
     rs_test_clicks(&c);

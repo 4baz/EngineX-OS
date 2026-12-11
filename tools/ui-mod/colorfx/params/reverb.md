@@ -38,6 +38,22 @@ Input normalisation `sqrt(1 - g_ref^2)` (g_ref for a 49 ms line) keeps the wet l
 - Stability: loop gain per line <= 0.9995 and < 1 for every PARAM, orthogonal feedback matrix, every state through `cfx_flush`,
   wet input sanitised (NaN / inf to 0, clamp +-16). No freeze mode.
 
+## Design numbers (the test oracle)
+`test_cfx_reverb.c` carries its own copy of these numbers; the production table and the test must both change when the design does.
+- Line lengths (seconds): 0.0297, 0.0371, 0.0411, 0.0437, 0.0509, 0.0563, 0.0617, 0.0683; the sample length is the prime at or above `round(seconds x rate)`.
+- Line modulation: +-0.25 ms, parabolic LFOs at 0.19, 0.27, 0.34, 0.41, 0.52, 0.61, 0.73, 0.89 Hz (turn-fraction start phases i/8). The network is
+  linear but not time invariant: the response to an impulse that arrives 1.37 s later is a clearly different sequence (relative rms difference
+  about 1.4 measured; 0 without modulation), which the test asserts.
+- Diffusers (seconds, left / right): 0.0047, 0.0036, 0.0127, 0.0093 / 0.0051, 0.0039, 0.0121, 0.0097 (primes, gains 0.60, 0.60, 0.50, 0.50); pre-delay 12 ms.
+- Output sign patterns (left, right): + + + - + - - - and + - + + - - + -, orthogonal.
+- RT60 of PARAM code u/255: 0.35 s (u = 0), 2 s (0.5), 9 s (1), geometric between the corners.
+
+## Hostile input
+Every input sample goes through `cfx_in_guard()` once, where the process loop reads it (|x| <= 64 passes bit for bit, NaN becomes 0, infinities and larger
+values clamp to +-64). The guarded value is used for the idle copy, the neutral dry gain, the engaged dry term and the wet send (which keeps its own
++-16 clamp). Ordinary audio is bit identical to before the guard. Tested in `rs_test_hostile` (bit exact guarded input at the centre, finite and bounded
+elsewhere, mono and stereo, dying tail into the idle path) and in the conformance hostile check.
+
 ## Rates
 Lengths and times derive from seconds; prime length nearest above `round(seconds * rate)`. Same RT60 at 44.1/48/88.2/96 kHz
 within 1.5 % (low band) in the tests. Memory: struct 344584 bytes (8 lines x 8192, pre-delay, diffusers).

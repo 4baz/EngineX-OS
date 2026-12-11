@@ -75,6 +75,11 @@ static void test_reverb_modulation_present(void) {
     }
 }
 
+/* fingerprints of the renders in cfx_rs_testkit.h (rs_gold_cases order), measured on aarch64 and armhf (equal); CFX_PRINT_GOLDEN=1 prints new ones */
+static const unsigned long long golden[RS_GOLDEN_N] = {
+    0x13867742c0ad2a7full, 0xa763c528e33994d3ull, 0xdadc234dce43f28aull, 0x773296d20e6726cbull, 0x62f7514054a2d418ull, 0x52ca9e547521c126ull,
+    0xb590323a78a7aa81ull, 0x68c807a8ec87c722ull, 0x1ae8e8277028e0ffull, 0x884f0ebca26f3769ull, 0xa4393a66ba0bd41dull, 0x6d67502242b4052aull, 0xfdb0402043af9544ull, 0xe4701869beca5f9eull, 0x59f21994307ba1ccull};
+
 int main(void) {
     struct rs_cfg c = {CFX_REVERB, "reverb", 255, 9.0f};
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -98,6 +103,7 @@ int main(void) {
     test_reverb_design_numbers();
     test_reverb_modulation_present();
     rs_test_hostile(&c);
+    rs_test_golden(&c, golden);
     rs_test_texture(&c, 130, 127, 0.55, 0.92);
     rs_test_channels(&c);
     rs_test_reset(&c);
