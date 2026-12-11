@@ -50,8 +50,8 @@ static const float cfx_sp_tilt_oct = 0.6f;   /* colour side: darker below the ce
 static const float cfx_sp_hf_lo = 0.04f, cfx_sp_hf_hi = 0.9f, cfx_sp_hf_min_s = 0.08f;
 static const float cfx_sp_w_floor = 0.12f, cfx_sp_w_slope = 2.2f; /* comb input weights across the size position */
 static const float cfx_sp_cross = 0.30f;       /* share of the other channel in each side's comb input */
-static const float cfx_sp_hp_hz = 40.0f;
-static const float cfx_sp_send_tab[] = {0.0f, 0.0f, 0.1f, 0.12f, 0.5f, 0.85f, 1.0f, 1.7f}; /* |colour| -> wet send */
+static const float cfx_sp_hp_hz[2] = {60.0f, 220.0f}; /* wet low cut: small room .. vast space (keeps the bass from washing out) */
+static const float cfx_sp_send_tab[] = {0.0f, 0.0f, 0.1f, 0.12f, 0.5f, 0.75f, 1.0f, 1.15f}; /* |colour| -> wet send */
 static const float cfx_sp_dry_tab[] = {0.0f, 1.0f, 0.1f, 0.98f, 0.5f, 0.72f, 1.0f, 0.45f};  /* |colour| -> dry gain */
 static const float cfx_sp_tau_send = 0.020f, cfx_sp_tau_dry = 0.020f, cfx_sp_tau_size = 0.100f, cfx_sp_tau_misc = 0.060f;
 static const float cfx_sp_in_limit = 16.0f;
@@ -117,6 +117,7 @@ static void cfx_sp_coefs(struct cfx_space *s) {
         norm += w[i] * w[i];
     }
     norm = 1.0f / cfx_sqrtf(norm);
+    s->a_hp = cfx_op_coef(cfx_lerp(cfx_sp_hp_hz[0], cfx_sp_hp_hz[1], x), s->base.rate);
     for (unsigned c = 0; c < 2u; ++c)
         for (unsigned i = 0; i < CFX_SP_COMBS; ++i) {
             float g, p;
@@ -153,7 +154,6 @@ static int cfx_space_prepare(struct cfx_processor *p, unsigned rate, unsigned ma
     s->depth = cfx_sp_mod_depth_s * (float)rate;
     for (unsigned c = 0; c < 2u; ++c)
         for (unsigned k = 0; k < 2u; ++k) s->mod_inc[c][k] = cfx_sp_mod_hz[c][k] / (float)rate;
-    s->a_hp = cfx_op_coef(cfx_sp_hp_hz, rate);
     cfx_sm_init(&s->send, 0.0f, cfx_sp_tau_send, rate);
     cfx_sm_init(&s->dry, 1.0f, cfx_sp_tau_dry, rate);
     cfx_sm_init(&s->size, 0.5f, cfx_sp_tau_size, rate);
