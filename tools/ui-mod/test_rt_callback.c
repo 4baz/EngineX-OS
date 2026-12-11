@@ -284,6 +284,49 @@ int main(int argc, char **argv) {
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
 #endif
     assert(cfx_peak > 0.85f); /* and a channel knob's Color FX */
+    /* A Color FX render-rate change (round-2 review, P2): the banks are emptied in steps of SC_PFX_CLEAR_BUDGET floats per callback while
+     * the wet path is silent, so no block of a rate sequence 96 -> 44.1 -> 48 -> 96 -> 0 kHz does more than the usual work (a one-shot
+     * clear wrote 786 KB in one block). Same rules as above: nothing banned in the callback, every block inside its budget (least of
+     * three passes), and the banks do take the last rate. test_color_fx_work.c counts the bytes. */
+    {
+        enum { RC_FRAMES = 225, RC_BLOCKS = 1800, RC_PASSES = 3 };
+        static const unsigned rc_rates[] = {96000, 44100, 48000, 96000, 0};
+        static unsigned long long rc_best[RC_BLOCKS];
+        unsigned long long rc_budget = (unsigned long long)RC_FRAMES * 1000000000ull / 96000ull, rc_worst = 0;
+        unsigned rc_misses = 0;
+        for (int pass = 0; pass < RC_PASSES; pass++) {
+            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
+            __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
+            cfx_channels[0].dsp_post = 0;
+            cfx_channels[0].dsp_time = 0.5f;
+            cfx_control_type("Filter");
+            hook_cfx_value(&cfx_control, 0.95f);
+            for (unsigned block = 0; block < RC_BLOCKS; block++) {
+                __atomic_store_n(&cfx_render_rate, rc_rates[block / 360 % 5], __ATOMIC_RELAXED);
+                for (int ch = 0; ch < 2; ch++)
+                    for (int i = 0; i < RC_FRAMES; i++) buffers[ch][i] = 0.3f * wave[(phase + (unsigned)i * (unsigned)(ch + 3)) & (WAVE - 1)];
+                phase += RC_FRAMES;
+                sc_pfx_instance_prepare(&cfx_channels[0].dsp);
+                unsigned long long start = now_ns();
+                in_audio = 1;
+                hook_cfx_process(cfx_nodes, 2, pair, 2, pair, RC_FRAMES, NULL, NULL);
+                hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, RC_FRAMES, NULL, NULL); /* Space plays after the fader */
+                in_audio = 0;
+                unsigned long long elapsed = now_ns() - start;
+                if (!pass || elapsed < rc_best[block]) rc_best[block] = elapsed;
+            }
+        }
+        for (unsigned block = 0; block < RC_BLOCKS; block++) {
+            if (rc_best[block] > rc_budget) rc_misses++;
+            if (rc_best[block] > rc_worst) rc_worst = rc_best[block];
+        }
+        assert(cfx_channels[0].dsp.current && cfx_channels[0].dsp.mode == SC_PFX_SPACE && cfx_channels[0].dsp.wet > 0.5f); /* it really played */
+        assert(cfx_channels[0].dsp.rate == 0 && cfx_channels[0].dsp.rate_use == 0 && cfx_channels[0].dsp.duck == 0.0f);
+        printf("rt-callback color-fx rate changes: blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu\n", (unsigned)RC_BLOCKS, rc_misses, rc_worst, rc_budget);
+        misses += rc_misses;
+    }
     alsa_pcm_forget_capture(&rt_capture_handle);
     unlink(product_path);
     printf("rt-callback blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu banned=%u %s\n", blocks, misses, worst, worst_budget, banned, banned_name);

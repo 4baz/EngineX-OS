@@ -84,6 +84,10 @@ struct sc_pioneer_fx {
     float duck;               /* 0 normally; sc_pfx_process raises it to 1 around a rate change: the delay lines are fed by (1 - duck), so
                                * what they record after the clear fades in and no step comes back out of them later */
     float flt_ob_lp;          /* octaves between the 20 kHz of the Filter law and its open corner (0.49 x rate) */
+    /* Incremental clear for a real rate change (sc_pfx_rate_clear): the region being cleared and the offset in it, and
+     * whether the lines are already empty so that sc_pfx_rate_sync must not clear them again in the audio callback. */
+    uint32_t clr_reg, clr_off;
+    int pre_cleared;
 
     /* Spiral: variable fractional delay pitch-shifting feedback delay */
     float spiral_head_a;   /* fractional head offset [0, W) */
@@ -342,14 +346,20 @@ static inline void sc_pfx_rate_sync(struct sc_pioneer_fx *s)
          * old rate and would come back at the wrong time, with a step where the old write head was: they start empty, the
          * way a stream that restarts does. Window heads are positions in samples: the same fraction of the new window. */
         float k = sc / s->rate_sc;
-        memset(s->buf_l, 0, nl * sizeof(float));
-        memset(s->buf_r, 0, nl * sizeof(float));
-        memset(s->ap1_l, 0, sizeof(s->ap1_l));
-        memset(s->ap1_r, 0, sizeof(s->ap1_r));
-        memset(s->ap2_l, 0, sizeof(s->ap2_l));
-        memset(s->ap2_r, 0, sizeof(s->ap2_r));
-        memset(s->ap3_l, 0, sizeof(s->ap3_l));
-        memset(s->ap3_r, 0, sizeof(s->ap3_r));
+        /* Color FX empties the lines in small steps while the wet path is silent (sc_pfx_rate_clear) and sets pre_cleared;
+         * a caller that changes the rate directly (the tests, a bank without an instance) still clears here, in one go. */
+        if (!s->pre_cleared) {
+            memset(s->buf_l, 0, nl * sizeof(float));
+            memset(s->buf_r, 0, nl * sizeof(float));
+            memset(s->ap1_l, 0, sizeof(s->ap1_l));
+            memset(s->ap1_r, 0, sizeof(s->ap1_r));
+            memset(s->ap2_l, 0, sizeof(s->ap2_l));
+            memset(s->ap2_r, 0, sizeof(s->ap2_r));
+            memset(s->ap3_l, 0, sizeof(s->ap3_l));
+            memset(s->ap3_r, 0, sizeof(s->ap3_r));
+        }
+        s->pre_cleared = 0;
+        s->clr_reg = s->clr_off = 0;
         s->write_pos = 0;
         s->ap1_pos_l = s->ap1_pos_r = s->ap2_pos_l = s->ap2_pos_r = s->ap3_pos_l = s->ap3_pos_r = 0;
         /* and so do the one-poles that feed them back, or their old value would come out of the lines as a step */
@@ -910,6 +920,8 @@ struct sc_pfx_instance {
      * 0 -> 48000 is no change at all. The smoothing and fade lengths below are times, in samples at rate_use. */
     unsigned rate_use;
     float duck, duck_step;  /* 0 = wet path as selected .. 1 = dry; duck_step is 1 / 10 ms */
+    int clearing;           /* a rate change is emptying the live banks (sc_pfx_rate_clear); the wet path stays muted until it is done */
+    unsigned clr_rate;      /* the rate the clear in progress is for; a different one restarts it */
     float k_smooth;         /* per-sample smoothing of time / parameter / wet: 1/256 at 48 kHz, the same 5.3 ms at any rate */
     float k_ahead;          /* how far the smoother gets in SC_PFX_COEF_BLOCK samples: 1 - (1 - k_smooth)^SC_PFX_COEF_BLOCK */
     unsigned fade_n;        /* style-change crossfade length: 256 samples at 48 kHz, the same 5.3 ms at any rate; 0 = not set up */
@@ -937,7 +949,7 @@ static inline void sc_pfx_instance_reset(struct sc_pfx_instance *s) {
         if (__atomic_load_n(&s->bank_state[i], __ATOMIC_RELAXED) == SC_PFX_LIVE)
             __atomic_store_n(&s->bank_state[i], SC_PFX_DIRTY, __ATOMIC_RELEASE);
     if (__atomic_load_n(&s->ms.ready, __ATOMIC_ACQUIRE) == 2 && s->ms.blend > 0) s->ms.blend = 0;
-    s->mode = SC_PFX_OFF; s->current = 0; s->fade = 0;
+    s->mode = SC_PFX_OFF; s->current = 0; s->fade = 0; s->clearing = 0;
     s->last_l = s->last_r = s->from_l = s->from_r = 0;
     s->wet = s->time = s->parameter = 0;
 }
@@ -968,6 +980,74 @@ static inline void sc_pfx_inst_rate_cfg(struct sc_pfx_instance *s)
     s->duck_step = 1.0f / (480.0f * sc); /* 10 ms */
 }
 
+/* Most floats one callback clears for a rate change, over both live banks of one instance: 2560 floats = 10 KB. The four
+ * channels see the same rate and may clear in the same audio cycle, so four instances stay under 64 KB together (40 KB plus what the callback writes anyway;
+ * test_color_fx_work.c checks both bounds). One bank at 96 kHz is about 197000 floats: 77 callbacks, about 205 ms of
+ * 128-frame blocks at 48 kHz; two live banks (a style fade in progress) twice that. The wet path is muted meanwhile. */
+#define SC_PFX_CLEAR_BUDGET 2560u
+
+static inline float sc_pfx_scale_of(unsigned rate)
+{
+    float sc = (float)(rate ? rate : 48000u) * (1.0f / SC_PFX_BASE_RATE);
+    return sc < 0.5f ? 0.5f : (sc > 2.0f ? 2.0f : sc);
+}
+
+/* Clear what a real rate change empties (the two rings up to the new ring length and the six allpass lines, the regions
+ * sc_pfx_rate_sync used to memset at once) from where the last call stopped, at most *budget floats. Returns 1 when done. */
+static inline int sc_pfx_bank_clear_step(struct sc_pioneer_fx *b, uint32_t nl, uint32_t *budget)
+{
+    for (;;) {
+        float *p;
+        uint32_t len;
+        switch (b->clr_reg) {
+        case 0: p = b->buf_l; len = nl; break;
+        case 1: p = b->buf_r; len = nl; break;
+        case 2: p = b->ap1_l; len = (uint32_t)(sizeof b->ap1_l / sizeof(float)); break;
+        case 3: p = b->ap1_r; len = (uint32_t)(sizeof b->ap1_r / sizeof(float)); break;
+        case 4: p = b->ap2_l; len = (uint32_t)(sizeof b->ap2_l / sizeof(float)); break;
+        case 5: p = b->ap2_r; len = (uint32_t)(sizeof b->ap2_r / sizeof(float)); break;
+        case 6: p = b->ap3_l; len = (uint32_t)(sizeof b->ap3_l / sizeof(float)); break;
+        case 7: p = b->ap3_r; len = (uint32_t)(sizeof b->ap3_r / sizeof(float)); break;
+        default: return 1;
+        }
+        if (b->clr_off >= len) { b->clr_reg++; b->clr_off = 0; continue; }
+        if (!*budget) return 0;
+        uint32_t n = len - b->clr_off;
+        if (n > *budget) n = *budget;
+        memset(p + b->clr_off, 0, n * sizeof(float));
+        b->clr_off += n;
+        *budget -= n;
+    }
+}
+
+/* Called while the wet path is silent (duck == 1) and the wanted rate differs from the one the banks run at, or a clear is
+ * already in progress. Empties each live bank whose delay lines the new rate would clear, within the callback's budget,
+ * and returns 1 once the banks may take the new rate. The banks are not processed meanwhile (the caller skips them), so
+ * nothing refills a line behind the clear. Once started the clear always finishes, even if the wanted rate goes back;
+ * a different wanted rate restarts it, because the ring length depends on it. */
+static inline int sc_pfx_rate_clear(struct sc_pfx_instance *s, uint32_t *budget)
+{
+    if (!s->clearing || s->clr_rate != s->rate) {
+        s->clearing = 1;
+        s->clr_rate = s->rate;
+        for (unsigned i = 0; i < 2; ++i) s->bank[i].clr_reg = s->bank[i].clr_off = 0, s->bank[i].pre_cleared = 0;
+    }
+    float sc = sc_pfx_scale_of(s->rate);
+    uint32_t nl = sc > 1.0f ? SC_PFX_RING_SIZE : SC_PFX_RING_SIZE / 2u;
+    for (unsigned i = 0; i < 2; ++i) {
+        struct sc_pioneer_fx *b = &s->bank[i];
+        if (__atomic_load_n(&s->bank_state[i], __ATOMIC_RELAXED) != SC_PFX_LIVE) continue;
+        if (!(b->rate_sc > 0.0f) || sc == b->rate_sc || b->pre_cleared) continue;
+        if (!sc_pfx_bank_clear_step(b, nl, budget)) return 0;
+        b->pre_cleared = 1;
+    }
+    /* Done. A bank whose scale does not change (the wanted rate went back) was only emptied: its flag must not outlive this. */
+    for (unsigned i = 0; i < 2; ++i)
+        if (sc == s->bank[i].rate_sc) s->bank[i].pre_cleared = 0;
+    s->clearing = 0;
+    return 1;
+}
+
 /* Zero means no prepared bank: input is unchanged; override callers keep it dry. */
 static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
                                 unsigned frames, int mode, float time, float param, float wet) {
@@ -978,7 +1058,7 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
     if (!s->fade_n) { s->rate_use = s->rate; sc_pfx_inst_rate_cfg(s); }
     if ((mode != s->mode || !s->current) && !s->fade) {
         int fresh = !s->current;
-        if (fresh) { s->rate_use = s->rate; s->duck = 0.0f; sc_pfx_inst_rate_cfg(s); }
+        if (fresh) { s->rate_use = s->rate; s->duck = 0.0f; s->clearing = 0; sc_pfx_inst_rate_cfg(s); }
         for (unsigned i = 0; i < 2; ++i) {
             unsigned expected = SC_PFX_READY;
             if (!__atomic_compare_exchange_n(&s->bank_state[i], &expected, SC_PFX_LIVE,
@@ -994,12 +1074,26 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
     if (!s->current) return 0;
     /* A pending selection must not reset the current bank in planar(). */
     mode = s->mode;
+    uint32_t budget = SC_PFX_CLEAR_BUDGET; /* floats this callback may clear for a rate change */
     for (unsigned i = 0; i < frames; ++i) {
         float dl = l[i], dr = r[i], nl = dl, nr = dr, ol = dl, or_ = dr;
         /* A new render rate: fade the wet path to dry, hand the banks the new rate while it is silent, fade it back. */
-        if ((s->rate ? s->rate : 48000u) != (s->rate_use ? s->rate_use : 48000u)) {
+        if (s->clearing || (s->rate ? s->rate : 48000u) != (s->rate_use ? s->rate_use : 48000u)) {
             s->duck += s->duck_step;
-            if (s->duck >= 1.0f) { s->duck = 1.0f; s->rate_use = s->rate; sc_pfx_inst_rate_cfg(s); }
+            if (s->duck >= 1.0f) {
+                s->duck = 1.0f;
+                if (sc_pfx_rate_clear(s, &budget)) { s->rate_use = s->rate; sc_pfx_inst_rate_cfg(s); }
+                else {
+                    /* The banks are still being emptied, a few thousand floats per callback: they stand still and the output is the
+                     * dry input (the wet weight is 0 at duck 1). */
+                    s->time = sc_pfx_state(s->time + (time - s->time) * s->k_smooth);
+                    s->parameter = sc_pfx_state(s->parameter + (param - s->parameter) * s->k_smooth);
+                    s->wet = sc_pfx_state(s->wet + (wet - s->wet) * s->k_smooth);
+                    if (wet == 0.0f && s->wet < 1.0e-6f) { s->wet = 0.0f; continue; }
+                    l[i] = sc_pfx_clamp_out(dl); r[i] = sc_pfx_clamp_out(dr);
+                    continue;
+                }
+            }
         } else if (s->duck > 0.0f) {
             s->duck -= s->duck_step;
             if (s->duck < 0.0f) s->duck = 0.0f;

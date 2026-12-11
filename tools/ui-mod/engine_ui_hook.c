@@ -3367,6 +3367,11 @@ static unsigned bt_unknown;                    // 1: bt_render is no longer conf
 static const void *bt_key;                     // the host whose callbacks are counted: a second host or device calling the same
 static unsigned bt_key_miss;                   // master callback is not another render period; calls since bt_key last called
 static unsigned long long bt_m_ns, bt_m_frames; // that window: its start, and the frames of the callbacks after the first
+static unsigned long long bt_last_ns;          // the time of the last accepted callback (the counted host's); 0: none since the last invalidation
+static unsigned bt_dirty_n;                    // windows in a row rejected as contaminated (bt_window_dirty)
+#define BT_HIST_BIN_HZ 500u                    // the intervals of a window, as the rate each one gives (its callback's frames over the
+#define BT_HIST_N 512u                         // time since the callback before), in bins of 500 Hz; the last bin is everything above
+static uint32_t bt_hist[BT_HIST_N], bt_hist_n;
 static unsigned stream_rate;                   // SBC rate of the A2DP stream: 0 until the first encode, then 16, 32, 44.1 or 48 kHz
 
 // libsbc reinitialises bitpool to 32; its A2DP parser sets the format but ignores the negotiated bitpool
@@ -3572,59 +3577,125 @@ static unsigned long long bt_now(void) {
 // nothing is claimed about the rate, and Color FX keeps its 48 kHz tuning until two windows in a row answer again. The
 // return value, and so the Bluetooth capture, keeps the last confirmed rate: a speaker is not cut off for a stalled
 // window, and the same rate coming back is not a rate change there. A single stalled window changes nothing.
+// Round-2 review fixes: a callback that has not run for over a second (BT_GAP_NS), and a host taking over, make the rate unknown
+// at the first call, before anything is published; and a window that its own callbacks show to be contaminated (a gap, a burst or
+// duplicate calls: bt_window_dirty) neither changes the published rate nor counts towards a change or towards stale.
 // It runs whether or not a speaker listens, so the first one is heard from its first block; 0 until the first answer.
 #define BT_WINDOW_NS 500000000ull
 #define BT_RESTART_NS 1500000000ull
+// A callback that has not run for over a second is a render path that stopped (the longest legitimate period is a 4096-frame
+// callback at 44.1 kHz, 93 ms: ten times less). What was measured before says nothing about what comes now, so it is dropped at
+// the first call after the pause, not at the end of the next window.
+#define BT_GAP_NS 1000000000ull
 #define BT_STALE_WINDOWS 4u
+#define BT_DIRTY_WINDOWS 6u // contaminated windows in a row (3 s) make the rate unknown: nothing can vouch for it
+
+// Forget what was measured: the published rate becomes unknown (Color FX is told 0; the return value, and so the Bluetooth
+// capture, keeps the last confirmed rate), the candidate history, the stale and contaminated counts and the window start over.
+static void bt_forget(void) {
+    bt_cand = 0;
+    bt_cand_n = bt_stale_n = bt_dirty_n = 0;
+    bt_unknown = 1;
+    bt_m_ns = 0;
+    bt_m_frames = 0;
+}
+
+// Is this window's estimate (frames over time) to be trusted? Each callback after the first gives an instantaneous rate, its
+// frames over the time since the callback before (bt_hist). A clean window is made of intervals that agree with each other
+// and with the estimate. This rejects: a callback that arrives with another one of the same host within a few microseconds
+// (more than 3 % of the intervals above 192 kHz: the same host called twice per render period, or a catch-up burst after a
+// stall), a gap (any interval under 0.4 of the median rate, that is, 2.5 times the period), fewer than 70 % of the intervals
+// within 15 % of the median, and an estimate more than 3 % away from the median (the stalls moved it). It does not recognise
+// every pattern. A second call of the same host that is evenly spaced, half a period after each call, gives intervals of half the
+// period and reads as a doubled rate: nothing in the callbacks themselves tells that from a real 2x render rate. (Same-key
+// duplicates were only simulated, not seen on a deck.) A window of fewer than 8 intervals (huge callbacks) is not judged.
+static int bt_window_dirty(unsigned long long hz) {
+    unsigned n = bt_hist_n;
+    if (n < 8) return 0;
+    unsigned half = (n + 1) / 2, cum = 0, med = 0;
+    for (unsigned k = 0; k < BT_HIST_N; k++) {
+        cum += bt_hist[k];
+        if (cum >= half) { med = k; break; }
+    }
+    unsigned long long mhz = (unsigned long long)med * BT_HIST_BIN_HZ + BT_HIST_BIN_HZ / 2;
+    unsigned fast = 0, slow = 0, agree = 0;
+    for (unsigned k = 0; k < BT_HIST_N; k++) {
+        unsigned long long c = (unsigned long long)k * BT_HIST_BIN_HZ + BT_HIST_BIN_HZ / 2;
+        if (c >= 192000) fast += bt_hist[k];
+        if (c * 5 < mhz * 2) slow += bt_hist[k];
+        if (c * 100 >= mhz * 85 && c * 100 <= mhz * 115) agree += bt_hist[k];
+    }
+    if (fast * 32 > n || slow > 0 || agree * 10 < n * 7) return 1;
+    return hz * 100 < mhz * 97 || hz * 100 > mhz * 103;
+}
+
 static unsigned bt_measure(const void *host, int frames) {
     if (frames <= 0) return bt_render;
     static const unsigned rates[] = {44100, 48000, 88200, 96000};
+    unsigned long long now = bt_now();
+    if (bt_last_ns && now - bt_last_ns > BT_GAP_NS) {
+        // Any host's call after a long gap, before the host filter: the first block after the pause must not publish what was
+        // measured before it.
+        bt_forget();
+        bt_last_ns = 0;
+    }
     if (!bt_key || host == bt_key) {
         bt_key = host;
         bt_key_miss = 0;
     } else if (++bt_key_miss <= 64) {
         return bt_render;
     } else {
+        // The host that was counted stopped calling: a new one takes over, and its cadence is measured from scratch.
         bt_key = host;
         bt_key_miss = 0;
-        bt_m_ns = 0;
+        bt_forget();
+        bt_last_ns = 0;
     }
-    unsigned long long now = bt_now();
+    unsigned long long prev = bt_last_ns;
+    bt_last_ns = now;
     if (!bt_m_ns) {
         bt_m_ns = now;
         bt_m_frames = 0;
+        memset(bt_hist, 0, sizeof bt_hist);
+        bt_hist_n = 0;
     } else {
         bt_m_frames += (unsigned long long)frames;
+        unsigned long long dt = now - prev, r = dt ? (unsigned long long)frames * 1000000000ull / dt : ~0ull;
+        unsigned long long bin = r / BT_HIST_BIN_HZ;
+        bt_hist[bin >= BT_HIST_N ? BT_HIST_N - 1 : bin]++;
+        bt_hist_n++;
         if (now - bt_m_ns >= BT_WINDOW_NS) {
             if (now - bt_m_ns > BT_RESTART_NS) {
-                // The callback did not run for over a second: what it measured before says nothing about what comes now.
-                bt_cand = 0;
-                bt_cand_n = bt_stale_n = 0;
-                bt_unknown = 1;
+                bt_forget();
                 bt_m_ns = now;
-                bt_m_frames = 0;
                 return bt_render;
             }
             unsigned long long hz = bt_m_frames * 1000000000ull / (now - bt_m_ns), snapped = 0;
             for (unsigned i = 0; i < sizeof rates / sizeof *rates; i++)
                 if (hz * 100 > (unsigned long long)rates[i] * 98 && hz * 100 < (unsigned long long)rates[i] * 102) snapped = rates[i];
-            if (snapped && snapped == bt_cand) {
-                if (bt_cand_n < 3) bt_cand_n++;
+            if (bt_window_dirty(hz)) {
+                // A contaminated window changes nothing and counts for nothing: not towards a new rate, not towards stale.
+                if (++bt_dirty_n >= BT_DIRTY_WINDOWS) bt_forget();
             } else {
-                bt_cand_n = snapped ? 1 : 0;
-            }
-            bt_cand = (unsigned)snapped;
-            if (snapped && bt_cand_n >= (bt_render && !bt_unknown ? 3u : 2u)) {
-                bt_render = (unsigned)snapped;
-                bt_unknown = 0;
-            }
-            if (bt_render && !bt_unknown && snapped != bt_render) {
-                if (++bt_stale_n >= BT_STALE_WINDOWS) {
-                    bt_unknown = 1;
+                bt_dirty_n = 0;
+                if (snapped && snapped == bt_cand) {
+                    if (bt_cand_n < 3) bt_cand_n++;
+                } else {
+                    bt_cand_n = snapped ? 1 : 0;
+                }
+                bt_cand = (unsigned)snapped;
+                if (snapped && bt_cand_n >= (bt_render && !bt_unknown ? 3u : 2u)) {
+                    bt_render = (unsigned)snapped;
+                    bt_unknown = 0;
+                }
+                if (bt_render && !bt_unknown && snapped != bt_render) {
+                    if (++bt_stale_n >= BT_STALE_WINDOWS) {
+                        bt_unknown = 1;
+                        bt_stale_n = 0;
+                    }
+                } else {
                     bt_stale_n = 0;
                 }
-            } else {
-                bt_stale_n = 0;
             }
             bt_m_ns = 0;
         }
