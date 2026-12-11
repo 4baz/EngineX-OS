@@ -217,6 +217,11 @@ func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []
 	libUUIDs := map[string][]int{} // lower-cased library UUID -> indexes of the listed libraries reporting it
 	for li, lib := range libs {
 		libCopy := lib
+		// A twin without any Stems lists no row, yet the deck can resolve (UUID, track id) to it: count every mounted
+		// library by its own database UUID, not only those that listed a row.
+		if u := strings.ToLower(strings.TrimSpace(stems.ReadLibraryUUID(ctx, libCopy.LibRoot))); u != "" && !slices.Contains(libUUIDs[u], li) {
+			libUUIDs[u] = append(libUUIDs[u], li)
+		}
 		files, err := stems.ScanLibrary(ctx, stems.ScanOptions{
 			LibraryRoot: libCopy.LibRoot,
 			DriveName:   libCopy.DriveName,

@@ -57,6 +57,30 @@ func TestStemsManagerTwinLibrariesAreNotActionable(t *testing.T) {
 	}
 }
 
+// A twin mounted without any Stems file lists no row, but the deck can still
+// resolve (UUID, track id) to it: the other library's rows must not be actionable.
+func TestStemsManagerTwinLibraryWithoutStemsStillBlocks(t *testing.T) {
+	g := newSMRig(t)
+	smDrive(t, g.media, "EMPTY_CLONE", smUSBUUID, `INSERT INTO Track(id,path,filename,title) VALUES (1,'Music/Other.flac','Other.flac','Other song')`)
+	n := 0
+	for k, f := range g.files(t, "") {
+		if f.LibraryUUID != smUSBUUID {
+			continue
+		}
+		n++
+		if f.Renderable || f.BlockedReason != "twin_library" {
+			t.Fatalf("%s: renderable=%v blockedReason=%q, want false/twin_library", k, f.Renderable, f.BlockedReason)
+		}
+	}
+	if n == 0 {
+		t.Fatal("the fixture's rows must stay visible")
+	}
+	code, r := g.post(t, `{"action":"delete","items":[{"libraryUuid":"`+smUSBUUID+`","trackId":2}]}`)
+	if code != 200 || len(r.Queued) != 0 || len(r.Rejected) != 1 {
+		t.Fatalf("POST for a twin identity = %d %+v, want rejected", code, r)
+	}
+}
+
 // Libraries with different UUIDs stay actionable (the fixture has two libraries).
 func TestStemsManagerDistinctLibrariesStayActionable(t *testing.T) {
 	g := newSMRig(t)
