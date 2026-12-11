@@ -5,6 +5,37 @@
 #define _POSIX_C_SOURCE 200809L
 #include "test_cfx_nsaudio.h"
 
+
+/* Independent fixtures: every number the effect is designed with, copied from params/sweep.md and not read from cfx_sweep.h, so a
+ * mutated table or define in the header cannot move the code and its oracle together. (Update both when the design is tuned.) */
+#define FXS_BAND_LO 127
+#define FXS_BAND_HI 128
+#define FXS_MIX_U 0.06f
+#define FXS_CLOSE_U 0.80f
+#define FXS_O_TOP 9.966f
+#define FXS_MAX_FC 0.45f
+static const float fxs_hp_tab[] = {0.00f, 0.00f, 0.12f, 1.30f, 0.30f, 3.20f, 0.55f, 5.30f, 0.80f, 7.20f, 1.00f, 8.55f};
+static const float fxs_lp_tab[] = {0.00f, 9.966f, 0.12f, 9.00f, 0.30f, 7.30f, 0.55f, 5.10f, 0.80f, 3.70f, 1.00f, 2.90f};
+#define FXS_EDGE_N 6u
+static const float fxs_w_tab[] = {0.00f, 5.00f, 0.25f, 3.40f, 0.50f, 2.20f, 0.75f, 1.40f, 1.00f, 0.90f};
+static const float fxs_q_tab[] = {0.00f, 0.60f, 0.25f, 0.70f, 0.50f, 0.80f, 0.75f, 0.98f, 1.00f, 1.15f};
+#define FXS_PAR_N 5u
+#define FXS_Q_FLAT 0.7071f
+#define FXS_TAU_CUT 0.018f
+#define FXS_TAU_RES 0.020f
+#define FXS_TAU_MIX 0.006f
+#define FXS_BASS_FLOOR 0.45f
+#define FXS_BASS_OCT 3.9f
+static const float fxs_spec_tab[] = {0.0f, 0.00f, 1.0f, 0.04f, 2.0f, 0.24f, 3.0f, 0.52f, 4.0f, 0.69f, 5.0f, 0.80f, 6.0f, 0.87f, 7.0f, 0.92f, 8.0f, 0.96f, 9.0f, 0.99f, 10.0f, 1.00f};
+#define FXS_SPEC_N 11u
+#define FXS_COMP_EXP 0.30f
+#define FXS_COMP_RES 0.7f
+#define FXS_COMP_FLOOR 0.03f
+#define FXS_COMP_MAX 2.4f
+#define FXS_PEAK_MAX 2.2f
+#define FXS_OUT_KNEE 1.0f
+#define FXS_OUT_CEIL 2.0f
+
 static float code_f(int code) { return (float)code / 255.0f; }
 static double db(double x) { return 20.0 * log10(x > 1e-30 ? x : 1e-30); }
 static double dpwl(const float *xy, unsigned n, double x) {
@@ -26,51 +57,51 @@ static struct law law_of(int code, double param) {
     struct law l;
     memset(&l, 0, sizeof l);
     double b = 0.0;
-    if (code < CFX_SW_BAND_LO) b = -(double)(CFX_SW_BAND_LO - code) / (double)CFX_SW_BAND_LO;
-    else if (code > CFX_SW_BAND_HI) b = (double)(code - CFX_SW_BAND_HI) / (double)(255 - CFX_SW_BAND_HI);
+    if (code < FXS_BAND_LO) b = -(double)(FXS_BAND_LO - code) / (double)FXS_BAND_LO;
+    else if (code > FXS_BAND_HI) b = (double)(code - FXS_BAND_HI) / (double)(255 - FXS_BAND_HI);
     l.u = fabs(b);
-    double w = dpwl(cfx_sw_w_tab, CFX_SW_PAR_N, param);
-    l.q = dpwl(cfx_sw_q_tab, CFX_SW_PAR_N, param);
+    double w = dpwl(fxs_w_tab, FXS_PAR_N, param);
+    l.q = dpwl(fxs_q_tab, FXS_PAR_N, param);
     l.oh = 0.0;
-    l.ol = CFX_SW_O_TOP;
+    l.ol = FXS_O_TOP;
     if (b != 0.0) {
-        double s = dsmooth(l.u / CFX_SW_CLOSE_U);
+        double s = dsmooth(l.u / FXS_CLOSE_U);
         if (b > 0.0) {
-            l.oh = dpwl(cfx_sw_hp_tab, CFX_SW_EDGE_N, l.u);
-            double want = fmin(CFX_SW_O_TOP, l.oh + w);
-            l.ol = CFX_SW_O_TOP - s * (CFX_SW_O_TOP - want);
+            l.oh = dpwl(fxs_hp_tab, FXS_EDGE_N, l.u);
+            double want = fmin(FXS_O_TOP, l.oh + w);
+            l.ol = FXS_O_TOP - s * (FXS_O_TOP - want);
         } else {
-            l.ol = dpwl(cfx_sw_lp_tab, CFX_SW_EDGE_N, l.u);
+            l.ol = dpwl(fxs_lp_tab, FXS_EDGE_N, l.u);
             l.oh = s * fmax(0.0, l.ol - w);
         }
     }
-    l.mix = dsmooth(l.u / CFX_SW_MIX_U);
-    double ex = l.q - CFX_SW_Q_FLAT;
+    l.mix = dsmooth(l.u / FXS_MIX_U);
+    double ex = l.q - FXS_Q_FLAT;
     double act_hp = dsmooth((l.oh - 0.3) / 1.2), act_lp = 1.0 - dsmooth(l.ol - 8.6);
-    double s_hp = CFX_SW_BASS_FLOOR + (1.0 - CFX_SW_BASS_FLOOR) * fmin(fmax(l.oh / CFX_SW_BASS_OCT, 0.0), 1.0);
-    double s_lp = CFX_SW_BASS_FLOOR + (1.0 - CFX_SW_BASS_FLOOR) * fmin(fmax(l.ol / CFX_SW_BASS_OCT, 0.0), 1.0);
-    l.qhp = CFX_SW_Q_FLAT + ex * act_hp * s_hp;
-    l.qlp = CFX_SW_Q_FLAT + ex * act_lp * s_lp;
+    double s_hp = FXS_BASS_FLOOR + (1.0 - FXS_BASS_FLOOR) * fmin(fmax(l.oh / FXS_BASS_OCT, 0.0), 1.0);
+    double s_lp = FXS_BASS_FLOOR + (1.0 - FXS_BASS_FLOOR) * fmin(fmax(l.ol / FXS_BASS_OCT, 0.0), 1.0);
+    l.qhp = FXS_Q_FLAT + ex * act_hp * s_hp;
+    l.qlp = FXS_Q_FLAT + ex * act_lp * s_lp;
     return l;
 }
 static double g_of(double oct, unsigned rate) {
-    double fc = fmin(20.0 * pow(2.0, oct), CFX_SW_MAX_FC * rate);
+    double fc = fmin(20.0 * pow(2.0, oct), FXS_MAX_FC * rate);
     return tan(3.14159265358979323846 * fc / rate);
 }
-static double law_ex(const struct law *l) { return fmax(l->qhp - CFX_SW_Q_FLAT, l->qlp - CFX_SW_Q_FLAT); }
+static double law_ex(const struct law *l) { return fmax(l->qhp - FXS_Q_FLAT, l->qlp - FXS_Q_FLAT); }
 /* The level compensation of the effect: window energy share (model spectrum), capped, held back by the estimated response peak. */
 static double law_gc(const struct law *l, unsigned rate) {
-    double share = fmax(dpwl(cfx_sw_spec_tab, CFX_SW_SPEC_N, l->ol) - dpwl(cfx_sw_spec_tab, CFX_SW_SPEC_N, l->oh), CFX_SW_COMP_FLOOR);
-    double gc = fmin(pow(share, -CFX_SW_COMP_EXP), CFX_SW_COMP_MAX);
+    double share = fmax(dpwl(fxs_spec_tab, FXS_SPEC_N, l->ol) - dpwl(fxs_spec_tab, FXS_SPEC_N, l->oh), FXS_COMP_FLOOR);
+    double gc = fmin(pow(share, -FXS_COMP_EXP), FXS_COMP_MAX);
     double ex = law_ex(l);
-    gc /= 1.0 + CFX_SW_COMP_RES * fmax(ex, 0.0);
+    gc /= 1.0 + FXS_COMP_RES * fmax(ex, 0.0);
     double gh = g_of(l->oh, rate), gl = g_of(l->ol, rate), pk = 0.0, kh = 1.0 / l->qhp, kl = 1.0 / l->qlp;
     for (int i = 0; i < 3; ++i) {
         double o = i == 0 ? l->oh + 0.15 : (i == 1 ? 0.5 * (l->oh + l->ol) : l->ol - 0.15), th = g_of(o, rate);
         double wh = th / gh, wl = th / gl, hp2 = wh * wh * wh * wh / ((1.0 - wh * wh) * (1.0 - wh * wh) + kh * kh * wh * wh), lp2 = 1.0 / ((1.0 - wl * wl) * (1.0 - wl * wl) + kl * kl * wl * wl);
         pk = fmax(pk, sqrt(hp2 * lp2));
     }
-    if (pk * gc > CFX_SW_PEAK_MAX) gc = CFX_SW_PEAK_MAX / pk;
+    if (pk * gc > FXS_PEAK_MAX) gc = FXS_PEAK_MAX / pk;
     return gc;
 }
 /* Analytic wet magnitude of the two cascaded TPT stages (no limiter, no crossfade) at f. */
@@ -207,7 +238,7 @@ static double pink_db(unsigned rate, int code, float param) {
 static double model_db(unsigned rate, int code, float param) {
     double acc = 0.0, wsum = 0.0;
     for (int oct = 0; oct < 10; ++oct) {
-        double w = dpwl(cfx_sw_spec_tab, CFX_SW_SPEC_N, oct + 1.0) - dpwl(cfx_sw_spec_tab, CFX_SW_SPEC_N, (double)oct);
+        double w = dpwl(fxs_spec_tab, FXS_SPEC_N, oct + 1.0) - dpwl(fxs_spec_tab, FXS_SPEC_N, (double)oct);
         for (int j = 0; j < 6; ++j) {
             double f = 20.0 * pow(2.0, oct + (j + 0.5) / 6.0);
             if (f > 0.45 * rate) continue;
@@ -293,9 +324,9 @@ static double osvf_run(struct osvf *s, double x, int high) {
     s->c2 = 2.0 * v2 - s->c2;
     return high ? x - s->k * v1 - v2 : v2;
 }
-static double osvf_q(double ex, double act, double sc) { return CFX_SW_Q_FLAT + ex * act * sc; }
+static double osvf_q(double ex, double act, double sc) { return FXS_Q_FLAT + ex * act * sc; }
 static double olim(double x) {
-    double a = fabs(x), k = CFX_SW_OUT_KNEE, c = CFX_SW_OUT_CEIL;
+    double a = fabs(x), k = FXS_OUT_KNEE, c = FXS_OUT_CEIL;
     if (a <= k) return x;
     double y = k + (c - k) * tanh((a - k) / (c - k));
     return x < 0 ? -y : y;
@@ -303,8 +334,8 @@ static double olim(double x) {
 static double oracle_buf[CFX_T_MAXN];
 static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, const struct cfx_t_ev *ev, unsigned nev, int code0, double p0, int quantise) {
     struct law l = law_of(code0, p0);
-    struct osm oh = {l.oh, l.oh, 0, exp(-1.0 / (CFX_SW_TAU_CUT * rate))}, ol = {l.ol, l.ol, 0, exp(-1.0 / (CFX_SW_TAU_CUT * rate))};
-    struct osm res = {l.q, l.q, 0, exp(-1.0 / (CFX_SW_TAU_RES * rate))}, mix = {l.mix, l.mix, 0, exp(-1.0 / (CFX_SW_TAU_MIX * rate))};
+    struct osm oh = {l.oh, l.oh, 0, exp(-1.0 / (FXS_TAU_CUT * rate))}, ol = {l.ol, l.ol, 0, exp(-1.0 / (FXS_TAU_CUT * rate))};
+    struct osm res = {l.q, l.q, 0, exp(-1.0 / (FXS_TAU_RES * rate))}, mix = {l.mix, l.mix, 0, exp(-1.0 / (FXS_TAU_MIX * rate))};
     int code = code0;
     double param = p0;
     struct osvf h = {0}, lp = {0};
@@ -317,12 +348,12 @@ static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, con
             ++e;
         }
         double a = osm_step(&oh), b = osm_step(&ol), q = osm_step(&res), m = osm_step(&mix);
-        double ex = q - CFX_SW_Q_FLAT;
+        double ex = q - FXS_Q_FLAT;
         double act_hp = dsmooth((a - 0.3) / 1.2), act_lp = 1.0 - dsmooth(b - 8.6);
-        double s_hp = CFX_SW_BASS_FLOOR + (1.0 - CFX_SW_BASS_FLOOR) * fmin(fmax(a / CFX_SW_BASS_OCT, 0.0), 1.0);
-        double s_lp = CFX_SW_BASS_FLOOR + (1.0 - CFX_SW_BASS_FLOOR) * fmin(fmax(b / CFX_SW_BASS_OCT, 0.0), 1.0);
-        osvf_set(&h, g_of(a, rate), CFX_SW_Q_FLAT + ex * act_hp * s_hp);
-        osvf_set(&lp, g_of(b, rate), CFX_SW_Q_FLAT + ex * act_lp * s_lp);
+        double s_hp = FXS_BASS_FLOOR + (1.0 - FXS_BASS_FLOOR) * fmin(fmax(a / FXS_BASS_OCT, 0.0), 1.0);
+        double s_lp = FXS_BASS_FLOOR + (1.0 - FXS_BASS_FLOOR) * fmin(fmax(b / FXS_BASS_OCT, 0.0), 1.0);
+        osvf_set(&h, g_of(a, rate), FXS_Q_FLAT + ex * act_hp * s_hp);
+        osvf_set(&lp, g_of(b, rate), FXS_Q_FLAT + ex * act_lp * s_lp);
         double gc;
         {
             struct law tl;
@@ -436,7 +467,7 @@ static void test_stability(void) {
                 CFX_T_CHECK(pk < 2.1f, "%u Hz code %d PARAM %.1f: peak %.3f over the limiter ceiling", rate, code, 0.5 * pi, (double)pk);
             }
     }
-    printf("stability: full-scale log sweep over all codes (step 5) x PARAM x 6 rates: worst peak %.3f (limiter ceiling %.1f)\n", worst_pk, (double)CFX_SW_OUT_CEIL);
+    printf("stability: full-scale log sweep over all codes (step 5) x PARAM x 6 rates: worst peak %.3f (limiter ceiling %.1f)\n", worst_pk, (double)FXS_OUT_CEIL);
     struct cfx_processor *p = cfx_t_make(CFX_SWEEP, 0, 48000u, 2u);
     unsigned n = 4800u;
     for (unsigned i = 0; i < n; ++i) { cfx_t_in[0][i] = 0.3f * (float)sin(i * 0.05); cfx_t_in[1][i] = cfx_t_in[0][i]; }
@@ -638,6 +669,87 @@ static void test_listen(void) {
     render_variant(dir, "sweep-sweep-param0", 0.5f, 0.0f, 1);
     render_variant(dir, "sweep-sweep-param1", 0.5f, 1.0f, 1);
 }
+static int fxs_ok_lim(float x, double want) { return fabs((double)cfx_sw_lim(x) - want) < 2e-5; }
+
+/* ---- independent fixtures: hostile input, the limiter, lattice timing, smoothing time ---- */
+static void test_fixtures(void) {
+    /* 1. hostile input on the neutral path: the guarded value (NaN to 0, |x| over 64 clamped to +-64, everything else bit for bit) */
+    static const float bad[] = {(float)NAN, (float)INFINITY, -(float)INFINITY, 1.0e30f, -1.0e30f, 3.0e38f, 65.0f, -64.5f, 64.0f, 0.25f, -63.0f, 1.0e-30f};
+    static const float want[] = {0.0f, 64.0f, -64.0f, 64.0f, -64.0f, 64.0f, 64.0f, -64.0f, 64.0f, 0.25f, -63.0f, 1.0e-30f};
+    enum { NB = sizeof bad / sizeof bad[0] };
+    static const unsigned rates[3] = {44100u, 48000u, 96000u};
+    for (unsigned r = 0; r < 3u; ++r)
+        for (unsigned chans = 1; chans <= 2u; ++chans)
+            for (int code = 127; code <= 128; ++code)
+                for (unsigned warm = 0; warm < 2u; ++warm) {
+                    struct cfx_processor *p = cfx_t_make(CFX_SWEEP, 0, rates[r], chans);
+                    unsigned n = rates[r], at = n - 64u;
+                    memset(cfx_t_in[0], 0, n * sizeof(float));
+                    memset(cfx_t_in[1], 0, n * sizeof(float));
+                    for (unsigned k = 0; k < NB; ++k) cfx_t_in[0][at + k] = cfx_t_in[1][at + k] = bad[k];
+                    struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(warm ? 250 : code)}, {rates[r] / 4u, CFX_P_COLOR, code_f(code)}};
+                    const float *in[2] = {cfx_t_in[0], chans > 1u ? cfx_t_in[1] : NULL};
+                    float *out[2] = {cfx_t_out[0][0], chans > 1u ? cfx_t_out[0][1] : NULL};
+                    cfx_t_render(p, in, out, n, 225u, ev, warm ? 2u : 1u, 0, 0);
+                    for (unsigned ch = 0; ch < chans; ++ch)
+                        for (unsigned k = 0; k < NB; ++k)
+                            CFX_T_CHECK(cfx_t_out[0][ch][at + k] == want[k], "%u Hz %uch ch%u code %d (%s): hostile input %g gave %g, expected %g", rates[r], chans, ch, code, warm ? "after an excursion" : "cold",
+                                        (double)bad[k], (double)cfx_t_out[0][ch][at + k], (double)want[k]);
+                }
+    /* active, fully engaged (end stops): the wet path only sees the guarded value and ends in the limiter (asymptote 2.0) */
+    for (unsigned a = 0; a < 2u; ++a) {
+        struct cfx_processor *p = cfx_t_make(CFX_SWEEP, 0, 48000u, 2u);
+        unsigned n = 24000u, at = 20000u;
+        memset(cfx_t_in[0], 0, n * sizeof(float));
+        memset(cfx_t_in[1], 0, n * sizeof(float));
+        for (unsigned k = 0; k < NB; ++k) cfx_t_in[0][at + k] = cfx_t_in[1][at + k] = bad[k];
+        struct cfx_t_ev ev[1] = {{0, CFX_P_COLOR, a ? 0.0f : 1.0f}};
+        const float *in[2] = {cfx_t_in[0], cfx_t_in[1]};
+        float *out[2] = {cfx_t_out[0][0], cfx_t_out[0][1]};
+        cfx_t_render(p, in, out, n, 225u, ev, 1u, 0, 0);
+        for (unsigned ch = 0; ch < 2u; ++ch)
+            for (unsigned i = at; i < n; ++i) {
+                double o = (double)cfx_t_out[0][ch][i];
+                CFX_T_CHECK(isfinite(o) && fabs(o) < 2.0001, "end stop %d: hostile input gave %g at +%u", a ? 0 : 255, o, i - at);
+            }
+    }
+    /* 2. the output limiter, fixed values: identity to 1.0, then 1 + tanh(a - 1), bounded by 2.0 */
+    CFX_T_CHECK(fxs_ok_lim(0.0f, 0.0) && fxs_ok_lim(0.5f, 0.5) && fxs_ok_lim(-1.0f, -1.0) && fxs_ok_lim(1.0f, 1.0), "limiter is not the identity up to 1");
+    CFX_T_CHECK(fxs_ok_lim(1.5f, 1.462117) && fxs_ok_lim(-3.0f, -1.964028) && fxs_ok_lim(1.1f, 1.099668), "limiter values: %.6f %.6f %.6f", (double)cfx_sw_lim(1.5f), (double)cfx_sw_lim(-3.0f), (double)cfx_sw_lim(1.1f));
+    CFX_T_CHECK(cfx_sw_lim(100.0f) > 1.9999f && cfx_sw_lim(100.0f) <= 2.0001f && cfx_sw_lim(-1.0e6f) < -1.9999f && cfx_sw_lim(-1.0e6f) >= -2.0001f, "limiter ceiling is not 2.0");
+    /* 3. lattice timing: the colour moves to the end stop after the first sample; the output is the dry input exactly until the wet
+     * share (ramped from the tick at sample 16) is above zero, the first differing sample is index 16 of the following run. */
+    {
+        struct cfx_processor *p = cfx_t_make(CFX_SWEEP, 0, 48000u, 1u);
+        cfx_t_gen_noise(cfx_t_in[0], 512u, 0.5f, 7u);
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        cfx_process(p, in, out, 1u);
+        cfx_set_parameter(p, CFX_P_COLOR, 1.0f);
+        in[0] = cfx_t_in[0] + 1;
+        cfx_process(p, in, out, 200u);
+        unsigned first = 200u;
+        for (unsigned i = 0; i < 200u; ++i) if (cfx_t_out[0][0][i] != cfx_t_in[0][1 + i]) { first = i; break; }
+        printf("lattice: first wet sample %u samples after the control change (tick lattice 16)\n", first);
+        CFX_T_CHECK(first == 16u, "first wet sample at %u, expected 16 (lattice tick at 16, ramp from zero)", first);
+    }
+    /* 4. smoothing time of the wet share (6 ms) and the edges: DC 0.5 through a window that blocks DC: out = dry x (1 - mix), 63.2 % after 6 ms */
+    {
+        const unsigned rate = 48000u, n = rate / 2u;
+        for (unsigned i = 0; i < n; ++i) cfx_t_in[0][i] = 0.5f;
+        struct cfx_processor *p = cfx_t_make(CFX_SWEEP, 0, rate, 1u);
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(128)}, {rate / 4u, CFX_P_COLOR, 1.0f}};
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        cfx_t_render(p, in, out, n, 225u, ev, 2u, 0, 0);
+        unsigned w = 0;
+        for (unsigned i = rate / 4u; i < n; ++i)
+            if (cfx_t_out[0][0][i] <= 0.5f * 0.368f) { w = i - rate / 4u; break; }
+        double ms = (double)w * 1000.0 / (double)rate;
+        printf("smoothing: dry share falls to 36.8 %% after %.2f ms (design: wet share 6 ms)\n", ms);
+        CFX_T_CHECK(ms > 5.0 && ms < 8.0, "wet share smoothing: 63 %% after %.2f ms, design 6 ms", ms);
+    }
+}
 
 int main(void) {
     test_conformance();
@@ -648,6 +760,7 @@ int main(void) {
     test_stability();
     test_clicks();
     test_independence();
+    test_fixtures();
     test_determinism();
     test_cpu();
     test_listen();

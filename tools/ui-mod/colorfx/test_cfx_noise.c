@@ -7,6 +7,36 @@
 
 static float code_f(int code) { return (float)code / 255.0f; }
 static double db(double x) { return 20.0 * log10(x > 1e-30 ? x : 1e-30); }
+
+/* Independent fixtures: every number the effect is designed with, copied from params/noise.md and not read from cfx_noise.h, so a
+ * mutated table or define in the header cannot move the code and its oracle together. (Update both when the design is tuned.) */
+#define FXN_BAND_LO 127
+#define FXN_BAND_HI 128
+#define FXN_FADE_U 0.06f
+static const float fxn_lvl_r_tab[] = {0.00f, -54.0f, 0.10f, -47.0f, 0.25f, -39.5f, 0.50f, -29.0f, 0.75f, -21.0f, 1.00f, -15.0f};
+static const float fxn_lvl_l_tab[] = {0.00f, -54.0f, 0.10f, -47.0f, 0.25f, -39.5f, 0.50f, -30.0f, 0.75f, -22.5f, 1.00f, -16.5f};
+#define FXN_LVL_N 6u
+static const float fxn_duck_tab[] = {0.00f, 0.00f, 0.10f, -0.15f, 0.25f, -1.00f, 0.50f, -3.00f, 0.75f, -5.00f, 1.00f, -7.00f};
+#define FXN_DUCK_N 6u
+static const float fxn_fc_r_tab[] = {0.00f, 2.000f, 0.25f, 3.907f, 0.50f, 6.229f, 0.75f, 7.966f, 1.00f, 9.344f};
+static const float fxn_fc_l_tab[] = {0.00f, 2.000f, 0.50f, 2.907f, 1.00f, 3.907f};
+#define FXN_FC_R_N 5u
+#define FXN_FC_L_N 3u
+static const float fxn_q_tab[] = {0.00f, 0.45f, 0.25f, 0.70f, 0.50f, 1.00f, 0.75f, 2.40f, 1.00f, 8.00f};
+#define FXN_Q_N 5u
+#define FXN_Q_LEFT 0.55f
+#define FXN_Q_MIN 0.25f
+#define FXN_MAX_FC 0.45f
+#define FXN_TAU_FC 0.025f
+#define FXN_TAU_Q 0.025f
+#define FXN_TAU_GAIN 0.012f
+#define FXN_LIM_KNEE 0.9f
+#define FXN_LIM_CEIL 1.4f
+#define FXN_SEED0 0x1f123bb5u
+#define FXN_SEED1 0x6c078965u
+#define FXN_WARMUP 32u
+#define FXN_UNIT 1.7320508f
+
 #define BIGN (8u * 48000u)
 static float big_in[2][BIGN], big_out[2][BIGN];
 
@@ -26,20 +56,20 @@ static double dsmooth(double x) { x = x < 0 ? 0 : (x > 1 ? 1 : x); return x * x 
 static struct law law_of(int code, double param) {
     struct law l;
     double b = 0.0;
-    if (code < CFX_NZ_BAND_LO) b = -(double)(CFX_NZ_BAND_LO - code) / (double)CFX_NZ_BAND_LO;
-    else if (code > CFX_NZ_BAND_HI) b = (double)(code - CFX_NZ_BAND_HI) / (double)(255 - CFX_NZ_BAND_HI);
+    if (code < FXN_BAND_LO) b = -(double)(FXN_BAND_LO - code) / (double)FXN_BAND_LO;
+    else if (code > FXN_BAND_HI) b = (double)(code - FXN_BAND_HI) / (double)(255 - FXN_BAND_HI);
     l.u = fabs(b);
-    if (b == 0.0) { l.fade = 0.0; l.lvl_db = -200.0; l.duck_db = 0.0; l.oct = cfx_nz_fc_r_tab[1]; l.q = dpwl(cfx_nz_q_tab, CFX_NZ_Q_N, param); return l; }
+    if (b == 0.0) { l.fade = 0.0; l.lvl_db = -200.0; l.duck_db = 0.0; l.oct = fxn_fc_r_tab[1]; l.q = dpwl(fxn_q_tab, FXN_Q_N, param); return l; }
     int left = b < 0.0;
-    l.fade = dsmooth(l.u / CFX_NZ_FADE_U);
-    l.lvl_db = dpwl(left ? cfx_nz_lvl_l_tab : cfx_nz_lvl_r_tab, CFX_NZ_LVL_N, l.u);
-    l.duck_db = dpwl(cfx_nz_duck_tab, CFX_NZ_DUCK_N, l.u);
-    l.oct = left ? dpwl(cfx_nz_fc_l_tab, CFX_NZ_FC_L_N, l.u) : dpwl(cfx_nz_fc_r_tab, CFX_NZ_FC_R_N, l.u);
-    l.q = dpwl(cfx_nz_q_tab, CFX_NZ_Q_N, param) * (left ? 1.0 + (CFX_NZ_Q_LEFT - 1.0) * l.u : 1.0);
+    l.fade = dsmooth(l.u / FXN_FADE_U);
+    l.lvl_db = dpwl(left ? fxn_lvl_l_tab : fxn_lvl_r_tab, FXN_LVL_N, l.u);
+    l.duck_db = dpwl(fxn_duck_tab, FXN_DUCK_N, l.u);
+    l.oct = left ? dpwl(fxn_fc_l_tab, FXN_FC_L_N, l.u) : dpwl(fxn_fc_r_tab, FXN_FC_R_N, l.u);
+    l.q = dpwl(fxn_q_tab, FXN_Q_N, param) * (left ? 1.0 + (FXN_Q_LEFT - 1.0) * l.u : 1.0);
     return l;
 }
 static double law_fc(const struct law *l, unsigned rate) {
-    double fc = 20.0 * pow(2.0, l->oct), top = CFX_NZ_MAX_FC * rate;
+    double fc = 20.0 * pow(2.0, l->oct), top = FXN_MAX_FC * rate;
     return fc > top ? top : fc;
 }
 /* Exact white-noise power gain of the bilinear band-pass of unity peak gain, and its squared response at f. */
@@ -53,7 +83,7 @@ static void test_conformance(void) {
     struct cfx_t_opts o = cfx_t_opts_default();
     o.generates = 1; /* sound from silence: the tail and neutral checks of the kit do not apply; test_neutral and test_reset cover them */
     o.mono_matches_left = 1;
-    /* the added noise is soft limited at CFX_NZ_LIM_CEIL (1.4) and the kit feeds 0.5-amplitude noise ducked to at least -7 dB: below 1.4 + 0.5 */
+    /* the added noise is soft limited at FXN_LIM_CEIL (1.4) and the kit feeds 0.5-amplitude noise ducked to at least -7 dB: below 1.4 + 0.5 */
     o.peak_limit = 2.0f;
     cfx_t_conformance(CFX_NOISE, &o);
 }
@@ -122,10 +152,10 @@ static int cmp_u32(const void *a, const void *b) {
     return x < y ? -1 : (x > y);
 }
 static void gen_source(unsigned ch) {
-    uint32_t s = ch ? CFX_NZ_SEED1 : CFX_NZ_SEED0;
-    for (unsigned i = 0; i < CFX_NZ_WARMUP; ++i) (void)cfx_rng_next(&s);
+    uint32_t s = ch ? FXN_SEED1 : FXN_SEED0;
+    for (unsigned i = 0; i < FXN_WARMUP; ++i) (void)cfx_rng_next(&s);
     for (unsigned i = 0; i < SRC_N; ++i) {
-        src[ch][i] = cfx_rng_f(&s) * CFX_NZ_UNIT;
+        src[ch][i] = cfx_rng_f(&s) * FXN_UNIT;
         if (ch == 0u) src_state[i] = s;
     }
 }
@@ -277,7 +307,7 @@ static void test_shape(void) {
     for (unsigned c = 0; c < 5u; ++c) {
         struct law l = law_of(codes[c], params[c]);
         double fc = law_fc(&l, rate);
-        double g = tan(3.14159265358979323846 * fc / rate), k = 1.0 / (l.q > CFX_NZ_Q_MIN ? l.q : CFX_NZ_Q_MIN), pg = bp_pg(g, k);
+        double g = tan(3.14159265358979323846 * fc / rate), k = 1.0 / (l.q > FXN_Q_MIN ? l.q : FXN_Q_MIN), pg = bp_pg(g, k);
         double lvl = l.fade * pow(10.0, l.lvl_db / 20.0);
         struct cfx_processor *p = cfx_t_make(CFX_NOISE, 0, rate, 1u);
         struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(codes[c])}, {0, CFX_P_PARAM, params[c]}};
@@ -338,7 +368,7 @@ static void test_duck_bound(void) {
         CFX_T_CHECK(fabs(db(gain) - want) < 0.15, "code %d: input gain %.2f dB, table %.2f dB", codes[c], db(gain), want);
     }
     /* the duck is monotonic and never deeper than the end stop */
-    CFX_T_CHECK(cfx_nz_duck_tab[2 * (CFX_NZ_DUCK_N - 1u) + 1u] >= -7.01f, "duck deeper than -7 dB at the end stop");
+    CFX_T_CHECK(fxn_duck_tab[2 * (FXN_DUCK_N - 1u) + 1u] >= -7.01f, "duck deeper than -7 dB at the end stop");
     /* bound: full-scale square and sine inputs over a grid of codes and PARAM, every rate: |out| < duck + noise ceiling */
     double worst = 0.0, worst_margin = 1e9;
     static const unsigned rates[] = {22050u, 48000u, 96000u};
@@ -354,7 +384,7 @@ static void test_duck_bound(void) {
                 struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(code)}, {0, CFX_P_PARAM, 0.5f * (float)pi}};
                 cfx_t_render(p, in, out, nn, 512u, ev, 2u, 0, 0);
                 struct law l = law_of(code, 0.5 * pi);
-                double bound = pow(10.0, l.duck_db / 20.0) + CFX_NZ_LIM_CEIL;
+                double bound = pow(10.0, l.duck_db / 20.0) + FXN_LIM_CEIL;
                 for (unsigned ch = 0; ch < 2u; ++ch) {
                     float pk = cfx_t_maxabs(cfx_t_out[0][ch], nn);
                     if (pk > worst) worst = pk;
@@ -363,7 +393,7 @@ static void test_duck_bound(void) {
                 }
             }
     }
-    printf("output bound, full-scale square and 90 Hz sine over all codes (step 5) x PARAM x 22.05/48/96 kHz: worst peak %.3f (bound = duck + %.1f)\n", worst, (double)CFX_NZ_LIM_CEIL);
+    printf("output bound, full-scale square and 90 Hz sine over all codes (step 5) x PARAM x 22.05/48/96 kHz: worst peak %.3f (bound = duck + %.1f)\n", worst, (double)FXN_LIM_CEIL);
 }
 
 /* ---- clicks ---- */
@@ -433,7 +463,7 @@ static void oracle_targets(int code, double param, double *gain, double *duck, d
     *q = l.q;
 }
 static double oracle_soft(double x) {
-    double a = fabs(x), k = CFX_NZ_LIM_KNEE, c = CFX_NZ_LIM_CEIL;
+    double a = fabs(x), k = FXN_LIM_KNEE, c = FXN_LIM_CEIL;
     if (a <= k) return x;
     double y = k + (c - k) * tanh((a - k) / (c - k));
     return x < 0 ? -y : y;
@@ -441,7 +471,7 @@ static double oracle_soft(double x) {
 static double oracle_buf[CFX_T_MAXN];
 /* quantise: events take effect at the next lattice tick (the documented behaviour); 0 = at the exact sample for the informational run */
 static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, const struct cfx_t_ev *ev, unsigned nev, int code0, double p0, int quantise) {
-    double tau_c = CFX_NZ_TAU_FC, tau_q = CFX_NZ_TAU_Q, tau_g = CFX_NZ_TAU_GAIN;
+    double tau_c = FXN_TAU_FC, tau_q = FXN_TAU_Q, tau_g = FXN_TAU_GAIN;
     struct osm o, q, g, d;
     double gt, dt, ot, qt;
     oracle_targets(code0, p0, &gt, &dt, &ot, &qt);
@@ -451,8 +481,8 @@ static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, con
     d = (struct osm){dt, dt, 0, exp(-1.0 / (tau_g * rate))};
     int code = code0;
     double param = p0;
-    uint32_t seed = CFX_NZ_SEED0;
-    for (unsigned i = 0; i < CFX_NZ_WARMUP; ++i) (void)cfx_rng_next(&seed);
+    uint32_t seed = FXN_SEED0;
+    for (unsigned i = 0; i < FXN_WARMUP; ++i) (void)cfx_rng_next(&seed);
     double ic1 = 0, ic2 = 0;
     unsigned e = 0;
     for (unsigned i = 0; i < n; ++i) {
@@ -463,8 +493,8 @@ static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, con
             ++e;
         }
         double oo = osm_step(&o), qq = osm_step(&q), gg = osm_step(&g), dd = osm_step(&d);
-        double fc = fmin(20.0 * pow(2.0, oo), CFX_NZ_MAX_FC * rate);
-        double gcoef = tan(3.14159265358979323846 * fc / rate), k = 1.0 / fmax(qq, (double)CFX_NZ_Q_MIN);
+        double fc = fmin(20.0 * pow(2.0, oo), FXN_MAX_FC * rate);
+        double gcoef = tan(3.14159265358979323846 * fc / rate), k = 1.0 / fmax(qq, (double)FXN_Q_MIN);
         double a1 = 1.0 / (1.0 + gcoef * (gcoef + k)), a2 = gcoef * a1, a3 = gcoef * a2;
         double norm = sqrt(k * (1.0 + gcoef * gcoef + gcoef * k) / gcoef);
         double w = (double)((int32_t)cfx_rng_next(&seed)) * (1.0 / 2147483648.0) * 1.7320508075688772;
@@ -730,6 +760,109 @@ static void test_listen(void) {
     render_variant(dir, "noise-sweep-param1", 0.5f, 1.0f, 1);
 }
 
+/* ---- independent fixtures: hostile input, soft limiter, lattice timing, smoothing time ---- */
+static void test_fixtures(void) {
+    /* 1. hostile input on the neutral path: the guarded value (NaN to 0, |x| over 64 clamped to +-64, everything else bit for bit) */
+    static const float bad[] = {(float)NAN, (float)INFINITY, -(float)INFINITY, 1.0e30f, -1.0e30f, 3.0e38f, 65.0f, -64.5f, 64.0f, 0.25f, -63.0f, 1.0e-30f};
+    static const float want[] = {0.0f, 64.0f, -64.0f, 64.0f, -64.0f, 64.0f, 64.0f, -64.0f, 64.0f, 0.25f, -63.0f, 1.0e-30f};
+    enum { NB = sizeof bad / sizeof bad[0] };
+    static const unsigned rates[3] = {44100u, 48000u, 96000u};
+    for (unsigned r = 0; r < 3u; ++r)
+        for (unsigned chans = 1; chans <= 2u; ++chans)
+            for (int code = 127; code <= 128; ++code)
+                for (unsigned warm = 0; warm < 2u; ++warm) {
+                    struct cfx_processor *p = cfx_t_make(CFX_NOISE, 0, rates[r], chans);
+                    unsigned n = rates[r], at = n - 64u;
+                    memset(cfx_t_in[0], 0, n * sizeof(float));
+                    memset(cfx_t_in[1], 0, n * sizeof(float));
+                    for (unsigned k = 0; k < NB; ++k) cfx_t_in[0][at + k] = cfx_t_in[1][at + k] = bad[k];
+                    struct cfx_t_ev ev[4] = {{0, CFX_P_COLOR, code_f(warm ? 250 : code)}, {rates[r] / 4u, CFX_P_COLOR, code_f(code)}, {0, CFX_P_PARAM, 0.5f}, {0, CFX_P_PARAM, 0.5f}};
+                    const float *in[2] = {cfx_t_in[0], chans > 1u ? cfx_t_in[1] : NULL};
+                    float *out[2] = {cfx_t_out[0][0], chans > 1u ? cfx_t_out[0][1] : NULL};
+                    cfx_t_render(p, in, out, n, 225u, ev, warm ? 2u : 1u, 0, 0);
+                    for (unsigned ch = 0; ch < chans; ++ch)
+                        for (unsigned k = 0; k < NB; ++k)
+                            CFX_T_CHECK(cfx_t_out[0][ch][at + k] == want[k], "%u Hz %uch ch%u code %d (%s): hostile input %g gave %g, expected %g", rates[r], chans, ch, code, warm ? "after an excursion" : "cold",
+                                        (double)bad[k], (double)cfx_t_out[0][ch][at + k], (double)want[k]);
+                }
+    /* active side: the guarded value is what the duck acts on, and the output stays bounded (duck x 64 + the 1.4 noise ceiling) */
+    {
+        static const struct { int code; double duck, bound; } act[3] = {{255, 0.4467, 30.1}, {0, 0.4467, 30.1}, {200, 0.6761, 45.0}}; /* duck from -7 dB / -7 dB / -3.4 dB */
+        for (unsigned a = 0; a < 3u; ++a) {
+            struct cfx_processor *p = cfx_t_make(CFX_NOISE, 0, 48000u, 2u);
+            unsigned n = 24000u, at = 20000u;
+            memset(cfx_t_in[0], 0, n * sizeof(float));
+            memset(cfx_t_in[1], 0, n * sizeof(float));
+            for (unsigned k = 0; k < NB; ++k) cfx_t_in[0][at + k] = cfx_t_in[1][at + k] = bad[k];
+            struct cfx_t_ev ev[1] = {{0, CFX_P_COLOR, code_f(act[a].code)}};
+            const float *in[2] = {cfx_t_in[0], cfx_t_in[1]};
+            float *out[2] = {cfx_t_out[0][0], cfx_t_out[0][1]};
+            cfx_t_render(p, in, out, n, 225u, ev, 1u, 0, 0);
+            for (unsigned ch = 0; ch < 2u; ++ch) {
+                double mx = 0.0;
+                for (unsigned k = 0; k < NB; ++k) {
+                    double o = (double)cfx_t_out[0][ch][at + k];
+                    CFX_T_CHECK(isfinite(o), "code %d: hostile input %g gave a non-finite output", act[a].code, (double)bad[k]);
+                    if (fabs(o) > mx) mx = fabs(o);
+                    /* the duck acts on the guarded value: output within the noise (1.5 at the very most) of duck x want */
+                    CFX_T_CHECK(fabs(o - act[a].duck * (double)want[k]) < 1.5, "code %d: hostile input %g gave %.3f, expected %.3f +- 1.5", act[a].code, (double)bad[k], o, act[a].duck * (double)want[k]);
+                }
+                CFX_T_CHECK(mx < act[a].bound, "code %d: hostile input gave peak %.3f over %.1f", act[a].code, mx, act[a].bound);
+            }
+        }
+    }
+    /* 2. the soft limiter on the noise, fixed values: identity to 0.9, then 0.9 + 0.5 tanh((a - 0.9) / 0.5), bounded by 1.4 */
+    CFX_T_CHECK(cfx_nz_soft(0.0f) == 0.0f && cfx_nz_soft(0.5f) == 0.5f && cfx_nz_soft(-0.9f) == -0.9f && cfx_nz_soft(0.9f) == 0.9f, "soft limiter is not the identity up to 0.9");
+    CFX_T_CHECK(fabs((double)cfx_nz_soft(1.0f) - 0.998688) < 2e-5 && fabs((double)cfx_nz_soft(-2.0f) + 1.38787) < 2e-5 && fabs((double)cfx_nz_soft(1.4f) - 1.28080) < 2e-5,
+                "soft limiter values %.6f %.6f %.6f, expected 0.998688 -1.38787 1.28080", (double)cfx_nz_soft(1.0f), (double)cfx_nz_soft(-2.0f), (double)cfx_nz_soft(1.4f));
+    CFX_T_CHECK(cfx_nz_soft(100.0f) > 1.399f && cfx_nz_soft(100.0f) <= 1.4001f && cfx_nz_soft(-1.0e6f) < -1.399f && cfx_nz_soft(-1.0e6f) >= -1.4001f, "soft limiter ceiling is not 1.4");
+    /* 3. lattice timing (documented: a control change takes effect at the next 16-sample tick, the ramp starts there): silent input,
+     * the colour moves to the end stop after the first sample; the first non-zero output sample is index 16 of the following run. */
+    {
+        struct cfx_processor *p = cfx_t_make(CFX_NOISE, 0, 48000u, 1u);
+        memset(cfx_t_in[0], 0, 512u * sizeof(float));
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        cfx_process(p, in, out, 1u);
+        cfx_set_parameter(p, CFX_P_COLOR, 1.0f);
+        cfx_process(p, in, out, 200u);
+        unsigned first = 200u;
+        for (unsigned i = 0; i < 200u; ++i) if (cfx_t_out[0][0][i] != 0.0f) { first = i; break; }
+        printf("lattice: first non-zero noise sample %u samples after the control change (tick lattice 16)\n", first);
+        CFX_T_CHECK(first == 16u, "first noise sample at %u, expected 16 (lattice tick at 16, ramp from zero)", first);
+        /* and the same for a change at the first sample of a lattice block: the tick that follows is 16 samples later */
+        struct cfx_processor *q = cfx_t_make(CFX_NOISE, 1, 48000u, 1u);
+        cfx_process(q, in, out, 16u);
+        cfx_set_parameter(q, CFX_P_COLOR, 1.0f);
+        cfx_process(q, in, out, 200u);
+        first = 200u;
+        for (unsigned i = 0; i < 200u; ++i) if (cfx_t_out[0][0][i] != 0.0f) { first = i; break; }
+        printf("lattice: change at a tick: first non-zero noise sample %u\n", first);
+        CFX_T_CHECK(first == 1u, "first noise sample at %u after a change exactly at a tick, expected 1", first);
+    }
+    /* 4. smoothing time of the noise gain and the input duck: DC 1.0, the colour jumps 128 -> 255, the duck (1 -> 10^(-7/20) = 0.4467)
+     * reaches 63.2 % of its way after 12 ms (+- 1.5 ms; mean over 1 ms windows, the noise is zero-mean). */
+    {
+        const unsigned rate = 48000u, n = rate / 2u;
+        for (unsigned i = 0; i < n; ++i) cfx_t_in[0][i] = 1.0f;
+        struct cfx_processor *p = cfx_t_make(CFX_NOISE, 0, rate, 1u);
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(128)}, {rate / 4u, CFX_P_COLOR, 1.0f}};
+        const float *in[2] = {cfx_t_in[0], NULL};
+        float *out[2] = {cfx_t_out[0][0], NULL};
+        cfx_t_render(p, in, out, n, 225u, ev, 2u, 0, 0);
+        double target = 1.0 - 0.632 * (1.0 - 0.4467);
+        unsigned w = 0;
+        for (unsigned i = rate / 4u; i + 48u < n; ++i) {
+            double m = 0.0;
+            for (unsigned j = 0; j < 48u; ++j) m += (double)cfx_t_out[0][0][i + j];
+            if (m / 48.0 <= target) { w = i + 24u - rate / 4u; break; }
+        }
+        double ms = (double)w * 1000.0 / (double)rate;
+        printf("smoothing: duck reaches 63 %% after %.2f ms (design 12 ms)\n", ms);
+        CFX_T_CHECK(ms > 10.5 && ms < 14.0, "duck smoothing: 63 %% after %.2f ms, design 12 ms", ms);
+    }
+}
+
 int main(void) {
     test_conformance();
     test_neutral();
@@ -741,6 +874,7 @@ int main(void) {
     test_oracle();
     test_stability();
     test_independence_mono();
+    test_fixtures();
     test_determinism();
     test_cpu();
     test_listen();
