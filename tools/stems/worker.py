@@ -19,6 +19,7 @@ import os
 import platform
 import queue
 import select
+import signal
 import struct
 import sys
 import threading
@@ -1296,16 +1297,24 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
         # Bound the wait after stdout EOF (a child that closed stdout and keeps working must not hold the
         # bridge): the same 2 s terminate/kill policy as the cleanup below. Once the child has closed its output
         # the accounting below decides whether the render is whole, so our own termination is not a failure.
+        # The exit status is kept: only a status that is our own TERM/KILL ending the child (a negative one, or one
+        # still unknown after the waits) counts as success. A positive status the child reports itself, even
+        # from its TERM handler, is its own failure (107 round 2).
+        reap_signals = (-signal.SIGTERM, -signal.SIGKILL)
         try:
             rc = proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             proc.terminate()
             try:
-                proc.wait(timeout=2)
+                rc = proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=2)
-            rc = 0
+                try:
+                    rc = proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    rc = None
+            if rc is None or rc in reap_signals:
+                rc = 0
         if rc != 0:
             raise ValueError('official stems processor exited with status %d' % rc)
         # The input was complete (Engine sent done) but the child answered fewer frames: this is a short render,
