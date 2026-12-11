@@ -305,7 +305,11 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
 		return
 	}
-	streamV11 := strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
+	// The analyzer is chosen once, here, and the whole request follows it. A v1.1 client gets the progressive stream
+	// only from BeatGridX (the blocks are its overview model); with Engine selected an explicit Analyze is answered
+	// the v1 way, with Engine's own analysis, as a v1 client would be.
+	useBGX := s.jobs.beatGridXSelected()
+	streamV11 := useBGX && strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
 	roots := s.analyzerRoots()
 	file, code, msg := checkAnalyzerFile(req.Path, roots)
 	if code != 0 {
@@ -368,7 +372,7 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 				return writeStream(1, block)
 			})
 		} else {
-			out, e = s.jobs.AnalyzeTrackNative(file, t)
+			out, e = s.jobs.analyzeTrackNative(file, t, useBGX)
 		}
 		return e
 	})
