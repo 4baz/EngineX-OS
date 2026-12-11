@@ -36,6 +36,30 @@ func (j *Jobs) AnalyzeTrackNative(path string, t *resourceguard.Throttle) (*Nati
 	return j.analyzeTrackNative(path, t, j.beatGridXSelected())
 }
 
+// AnalyzeTrackNativeProgress is the streaming form used by EXPF v1.1 clients.
+// onOverview is called from the decoder goroutine with contiguous native
+// overview blocks; it must return promptly and should treat the bytes as
+// immutable after returning.
+func (j *Jobs) AnalyzeTrackNativeProgress(path string, t *resourceguard.Throttle, onOverview func([]byte) error) (*NativeTrackAnalysis, error) {
+	meta, res, err := j.analyzeLocalFileProgress(path, t, onOverview)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNativeResult(res); err != nil {
+		return nil, err
+	}
+	track, overview, beats := analyzer.PerformanceBlobsRaw(res)
+	rate := res.SampleRate
+	if rate == 0 {
+		rate = meta.SampleRate
+	}
+	return &NativeTrackAnalysis{
+		Analyzer: analyzerName(true), BPM: res.BPM, FirstBeat: res.FirstBeat, KeyID: int(res.Key.EngineID),
+		Duration: res.Duration, SampleRate: rate, TotalSamples: res.TotalSamples,
+		TrackData: track, BeatData: beats, Overview: overview,
+	}, nil
+}
+
 func (j *Jobs) analyzeTrackNative(path string, t *resourceguard.Throttle, useBGX bool) (*NativeTrackAnalysis, error) {
 	meta, res, err := j.analyzeLocalFile(path, t, useBGX)
 	if err != nil {

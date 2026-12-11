@@ -12,6 +12,12 @@ type StreamAnalyzeOptions struct {
 	// OnChunk, if non-nil, receives every decoded mono float32 chunk at the stream's
 	// native sample rate in the same pass as waveform and key extraction.
 	OnChunk func(chunk []float32) error
+	// OnOverview receives progressive native overview blocks while decoding. The
+	// blocks use the same 24-byte header and RGB bytes as the final overview,
+	// with the first header count set to the number of bins in that block and
+	// the second count set to OverviewEntries. It is only called when the input
+	// has a reliable TotalFramesHint.
+	OnOverview func(block []byte) error
 	// SkipKey disables streaming key detection (leaves Result.Key zero).
 	SkipKey bool
 }
@@ -308,6 +314,13 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 				}
 			}
 			ov.process(chunk)
+			if opts.OnOverview != nil {
+				if block, ok := ov.progress(meta.TotalFramesHint); ok {
+					if err := opts.OnOverview(block); err != nil {
+						return nil, meta, err
+					}
+				}
+			}
 			if keySt != nil {
 				keySt.process(chunk)
 			}

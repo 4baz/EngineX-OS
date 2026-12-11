@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"os"
 	"path/filepath"
@@ -184,5 +185,49 @@ func TestOverviewStreamMatchesBatch(t *testing.T) {
 	}
 	if last := res.Overview[OverviewEntries-1]; last.MidValue == 0 {
 		t.Errorf("the last bin is empty: %+v", last)
+	}
+}
+
+func TestOverviewStreamProgressBlocksAreContiguous(t *testing.T) {
+	song := testaudio.Song(13)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "progress.wav")
+	if err := os.WriteFile(path, testaudio.WAV(song), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenStream(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var blocks [][]byte
+	_, _, err = AnalyzeStream(s, StreamAnalyzeOptions{OnOverview: func(block []byte) error {
+		blocks = append(blocks, append([]byte(nil), block...))
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) < 2 {
+		t.Fatalf("got %d progressive overview blocks, want at least 2", len(blocks))
+	}
+	var total, seen uint64
+	for i, block := range blocks {
+		if len(block) < 27 || (len(block)-27)%3 != 0 {
+			t.Fatalf("block %d has invalid native length %d", i, len(block))
+		}
+		n := binary.BigEndian.Uint64(block[:8])
+		if got := binary.BigEndian.Uint64(block[8:16]); got != OverviewEntries {
+			t.Fatalf("block %d total bins %d, want %d", i, got, OverviewEntries)
+		} else if total == 0 {
+			total = got
+		}
+		if n != uint64((len(block)-27)/3) || n == 0 {
+			t.Fatalf("block %d count=%d length=%d", i, n, len(block))
+		}
+		seen += n
+	}
+	if seen != total {
+		t.Fatalf("progressive blocks cover %d bins, want %d", seen, total)
 	}
 }

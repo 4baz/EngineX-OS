@@ -27,7 +27,9 @@ import (
 // The single-track analyzer service for the Engine hook (first-load takeover). The contract is
 // docs/design/analyzer-choice/INTERFACE.md, which the hook lane (lane/analyzer-choice) carries: a
 // mode-0600 Unix HTTP socket, one JSON request, one EXPF reply (or a short JSON error), one request
-// per connection, never an Engine database write.
+// per connection, never an Engine database write. Clients that opt into v1.1 with
+// X-EngineX-Analyzer: 1.1 receive chunked records containing progressive native overview blocks
+// followed by the same EXPF v1 body.
 const (
 	// AnalyzerTrackRoute is the only route on the analyzer socket.
 	AnalyzerTrackRoute = "/v1/enginex/analyzer/track"
@@ -37,6 +39,8 @@ const (
 	analyzerSockEnv      = "ENGINEX_ANALYZER_SOCK"
 	analyzerMaxRequest   = 8 << 10
 	analyzerMaxErrorBody = 1 << 10
+	analyzerStreamHeader = "X-EngineX-Analyzer"
+	analyzerStreamValue  = "1.1"
 )
 
 // Variables only so tests can shrink them to force a 408; production never changes them.
@@ -293,6 +297,7 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
 		return
 	}
+	streamV11 := strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
 	roots := s.analyzerRoots()
 	file, code, msg := checkAnalyzerFile(req.Path, roots)
 	if code != 0 {
@@ -317,9 +322,42 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	var out *NativeTrackAnalysis
+	var writeStream func(byte, []byte) error
+	if streamV11 {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			analyzerFail(w, http.StatusInternalServerError, "streaming response unavailable")
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-enginex-expf-stream")
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusOK)
+		writeStream = func(kind byte, payload []byte) error {
+			if len(payload) == 0 || len(payload) > expfMaxBytes {
+				return errors.New("invalid streaming analyzer record")
+			}
+			var frame [5]byte
+			binary.LittleEndian.PutUint32(frame[:4], uint32(len(payload)+1))
+			frame[4] = kind
+			if _, err := w.Write(frame[:]); err != nil {
+				return err
+			}
+			if _, err := w.Write(payload); err != nil {
+				return err
+			}
+			flusher.Flush()
+			return nil
+		}
+	}
 	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
 		var e error
-		out, e = s.jobs.AnalyzeTrackNative(file, t)
+		if streamV11 {
+			out, e = s.jobs.AnalyzeTrackNativeProgress(file, t, func(block []byte) error {
+				return writeStream(1, block)
+			})
+		} else {
+			out, e = s.jobs.AnalyzeTrackNative(file, t)
+		}
 		return e
 	})
 	switch {
@@ -342,6 +380,12 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), err)
 		analyzerFail(w, http.StatusInternalServerError, "invalid native result")
+		return
+	}
+	if streamV11 {
+		if err := writeStream(2, reply); err != nil {
+			return
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")

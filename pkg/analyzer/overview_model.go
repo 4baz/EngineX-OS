@@ -1,6 +1,10 @@
 package analyzer
 
-import "math"
+import (
+	"bytes"
+	"encoding/binary"
+	"math"
+)
 
 // Engine's overview model.
 //
@@ -76,6 +80,8 @@ type overviewAcc struct {
 	cells                 []overviewCell
 	peakRMS               [3]float64
 	total                 int64
+	progressBins          int
+	progressMax           [3]byte
 }
 
 func newOverviewAcc(sampleRate float64) *overviewAcc {
@@ -283,4 +289,49 @@ func (o *overviewAcc) apply(res *Result) bool {
 	res.OverviewSamplesPerEntry = float64(o.total) / OverviewEntries
 	res.BandPeaks = peaks
 	return true
+}
+
+// progress returns the next native overview block once at least one new bin is
+// available. The accumulator is copied before finishing so calling this while
+// decoding never changes the final result. totalHint is the decoder's complete
+// sample count; the block contains only the prefix that has been decoded.
+func (o *overviewAcc) progress(totalHint int64) ([]byte, bool) {
+	if totalHint <= 0 || o.total <= 0 {
+		return nil, false
+	}
+	if totalHint < o.total {
+		totalHint = o.total
+	}
+	available := int((o.total * OverviewEntries) / totalHint)
+	if available > OverviewEntries {
+		available = OverviewEntries
+	}
+	if available <= o.progressBins {
+		return nil, false
+	}
+	clone := *o
+	clone.cells = append([]overviewCell(nil), o.cells...)
+	clone.total = totalHint
+	bins, _, ok := clone.finish()
+	if !ok {
+		return nil, false
+	}
+	maxima := o.progressMax
+	for i := o.progressBins; i < available; i++ {
+		maxima[0] = max(maxima[0], bins[i][0])
+		maxima[1] = max(maxima[1], bins[i][1])
+		maxima[2] = max(maxima[2], bins[i][2])
+	}
+	count := available - o.progressBins
+	var out bytes.Buffer
+	binary.Write(&out, binary.BigEndian, uint64(count))
+	binary.Write(&out, binary.BigEndian, uint64(OverviewEntries))
+	binary.Write(&out, binary.BigEndian, float64(totalHint)/OverviewEntries)
+	for i := o.progressBins; i < available; i++ {
+		out.Write(bins[i][:])
+	}
+	out.Write(maxima[:])
+	o.progressBins = available
+	o.progressMax = maxima
+	return out.Bytes(), true
 }
