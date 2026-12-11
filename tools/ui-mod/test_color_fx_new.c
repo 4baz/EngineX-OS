@@ -16,6 +16,7 @@ static size_t cfx_audio_copy_bytes;
 static size_t cfx_audio_copy_max;
 static size_t cfx_audio_copy_worst;
 static int cfx_audio_copy_over;
+static void *cfx_audio_copy_ra;
 static int cfx_bound_enabled;
 #include "engine_ui_hook.c"
 #include <assert.h>
@@ -74,15 +75,15 @@ void *__real_memset(void *, int, size_t);
 void *__real_memcpy(void *, const void *, size_t);
 void *__real_memmove(void *, const void *, size_t);
 void *__wrap_memset(void *p, int c, size_t n) {
-    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) cfx_audio_copy_over = 1; }
+    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memset(p, c, n);
 }
 void *__wrap_memcpy(void *d, const void *s, size_t n) {
-    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) cfx_audio_copy_over = 1; }
+    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memcpy(d, s, n);
 }
 void *__wrap_memmove(void *d, const void *s, size_t n) {
-    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) cfx_audio_copy_over = 1; }
+    if (cfx_audio) { cfx_audio_copy_bytes += n; if (n > cfx_audio_copy_max) cfx_audio_copy_max = n; if (cfx_audio_copy_bytes > 65536u) { cfx_audio_copy_over = 1; if (!cfx_audio_copy_ra) cfx_audio_copy_ra = __builtin_return_address(0); } }
     return __real_memmove(d, s, n);
 }
 
@@ -122,18 +123,18 @@ static void fill7(float *a, float *b, int n) { for (int i = 0; i < n; ++i) a[i] 
 static void cycle_in(int k, int frames, int inplace) {
     float *in[2] = {in_l, in_r}, *mid[2] = {mid_l, mid_r}, *out[2] = {out_l, out_r};
     if (inplace) {
-        cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
+        cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0; cfx_audio_copy_ra = NULL;
         hook_cfx_process(ctl[k].node, 2, in, 2, in, frames, NULL, NULL);
         if (ctl[k].spare) hook_cfx_process(ctl[k].spare, 2, in, 2, in, frames, NULL, NULL);
         cfx_audio = 0;
         if (cfx_audio_copy_bytes > cfx_audio_copy_worst) cfx_audio_copy_worst = cfx_audio_copy_bytes;
-        if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow inplace frames=%d bytes=%zu max=%zu\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_max);
+        if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow inplace frames=%d bytes=%zu max=%zu ra=%p\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_max, cfx_audio_copy_ra);
         assert(!cfx_audio_copy_over && cfx_audio_copy_bytes <= 65536u);
         memcpy(out_l, in_l, (size_t)frames * 4); memcpy(out_r, in_r, (size_t)frames * 4);
         return;
     }
     fill7(mid_l, mid_r, frames);
-    cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
+    cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0; cfx_audio_copy_ra = NULL;
     hook_cfx_process(ctl[k].node, 2, in, 2, mid, frames, NULL, NULL);
     if (ctl[k].spare) {
         fill7(out_l, out_r, frames);
@@ -141,7 +142,7 @@ static void cycle_in(int k, int frames, int inplace) {
     } else { memcpy(out_l, mid_l, (size_t)frames * 4); memcpy(out_r, mid_r, (size_t)frames * 4); }
     cfx_audio = 0;
     if (cfx_audio_copy_bytes > cfx_audio_copy_worst) cfx_audio_copy_worst = cfx_audio_copy_bytes;
-    if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow frames=%d bytes=%zu max=%zu\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_max);
+    if (cfx_audio_copy_over) fprintf(stderr, "callback copy overflow frames=%d bytes=%zu max=%zu ra=%p\n", frames, cfx_audio_copy_bytes, cfx_audio_copy_max, cfx_audio_copy_ra);
     assert(!cfx_audio_copy_over && cfx_audio_copy_bytes <= 65536u);
 }
 static int auto_poll = 1;
