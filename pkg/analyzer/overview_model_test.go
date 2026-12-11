@@ -281,3 +281,24 @@ func TestOverviewRateEquivalence(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkOverviewProgress(b *testing.B) {
+	const sampleRate = 44100
+	const total = int64(180 * sampleRate)
+	chunk := make([]float32, 16384)
+	for n := 0; n < b.N; n++ {
+		acc := newOverviewAccHint(sampleRate, total)
+		for pos := int64(0); pos < total; {
+			count := int64(len(chunk))
+			if count > total-pos {
+				count = total - pos
+			}
+			for i := int64(0); i < count; i++ {
+				chunk[i] = float32(0.5 * math.Sin(2*math.Pi*800*float64(pos+i)/sampleRate))
+			}
+			acc.process(chunk[:int(count)])
+			acc.progress(total)
+			pos += count
+		}
+	}
+}
