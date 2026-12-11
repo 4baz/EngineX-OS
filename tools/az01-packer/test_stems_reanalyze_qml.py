@@ -49,7 +49,7 @@ PRELUDE = r"""
 const assert = require('node:assert/strict');
 const Prompt = {Info: 1, Warning: 2, Ok: 4, RejectRole: 10, AcceptRole: 12};
 let scReFlow = null;
-let scReRender = null, scReAsking = '', scReOpenAt = {}, scReStaleUid = '';
+let scReRender = null, scReAsking = '', scReAskSeq = 0, scReOpenAt = {}, scReStaleUid = '';
 let timerArmed = false, renderTimerArmed = false;
 const scReTimeout = {restart() { timerArmed = true; }, stop() { timerArmed = false; }};
 const scReRenderTimeout = {restart() { renderTimerArmed = true; }, stop() { renderTimerArmed = false; }};
@@ -506,6 +506,35 @@ prompts.length = 0; log.length = 0;
 scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
 scReRemoved([42]);                                              // the first answer of a clean flow counts
 assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+""")
+
+    def test_small_a_late_answer_with_no_flow_waiting_is_spent_and_does_not_poison_the_retry(self):
+        body = timer_body(bp.SERVICES_MAIN)
+        self.js(r"""
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice};
+(function() { const root = bridge; %s })();                     // flow 1 times out: Engine was only slow
+assert.equal(scReFlow, null);
+scReRemoved([42]);                                              // its answer comes after the timeout, with no flow waiting
+assert.equal(log.filter(c => c[0] === 'render').length, 0);     // nothing to run for it
+prompts.length = 0;
+scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);      // the DJ retries within the minute: flow 2
+scReRemoved([42]);                                              // flow 2's own, first answer
+assert.equal(log.filter(c => c[0] === 'render').length, 1);     // the render starts: the spent late answer is not waited for
+assert.equal(scReFlow, null);
+""".replace("%s", body))
+
+    def test_small_tapping_the_same_track_again_keeps_the_newest_prompt_alive(self):
+        self.js(r"""
+scReRoute(row(3), false);
+const first = asks()[0];
+scReRoute(row(3), false);                                       // the DJ taps the same track again: the first prompt is dropped
+const second = asks()[1];
+assert.deepEqual(dropped, ['EngineXAnalyzeAgain', 'EngineXAnalyzeAgain']);
+first.cb(Prompt.RejectRole);                                    // Engine reports the dropped prompt as finished, late
+second.cb(Prompt.AcceptRole);                                   // the newest prompt's accept must still start the flow
+assert.deepEqual(log, [['remove', '42']]);
+assert.notEqual(scReFlow, null);
 """)
 
     def test_small_spanish_eject_text_has_no_typo(self):

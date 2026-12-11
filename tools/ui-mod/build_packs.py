@@ -8297,7 +8297,8 @@ SERVICES_MAIN = """
 	// message, it never starts the render.
 	property var scReFlow: null // {uid, warned}, plus {render, reqId} for a Web Console request: the one confirmed track waiting for Engine's removal answer
 	property var scReRender: null // {uid, reqId}: startRenderTracks returned; waits for Engine to name this track as queued (scReQueued) or ends with a message
-	property string scReAsking: "" // the track the open "Analyze Again?" prompt is about; only its own accept starts a flow
+	property string scReAsking: "" // token (<n>:<track>) of the open "Analyze Again?" prompt; only its own accept starts a flow
+	property int scReAskSeq: 0
 	property var scReOpenAt: ({}) // uid -> when its removal was asked and not answered yet (a timed-out flow leaves one behind)
 	property string scReStaleUid: "" // that uid when a new flow starts while an older removal of it is unanswered: its answer is the old one's
 	function scReUri(uid) {
@@ -8368,7 +8369,10 @@ SERVICES_MAIN = """
 		try {
 			// One open question at a time: an older prompt is dropped, and only the newest one's accept can start a flow.
 			try { PlanckGUI.views.prompts.drop("EngineXAnalyzeAgain") } catch (e) {}
-			scReAsking = uid
+			// The token names this prompt, not only its track: a dropped older prompt of the same track may report
+			// itself finished late, and must not close the newest one.
+			const tok = String(++scReAskSeq) + ":" + uid
+			scReAsking = tok
 			const p = PlanckGUI.views.prompts.post({
 				id: "EngineXAnalyzeAgain",
 				type: Prompt.Warning,
@@ -8381,7 +8385,7 @@ SERVICES_MAIN = """
 			if (!p || !p.finished || typeof p.finished.connect !== "function") throw new Error("prompt unavailable")
 			p.message = scT("This track already has Stems. Delete them and analyze the track again?")
 			p.finished.connect(function(role) {
-				if (scReAsking !== uid) return
+				if (scReAsking !== tok) return
 				scReAsking = ""
 				if (role === Prompt.AcceptRole) root.scReConfirm(uid)
 			})
@@ -8419,8 +8423,14 @@ SERVICES_MAIN = """
 	// Engine's answer to the removal: the ids it removed. Only a list naming exactly this track counts. Engine's signal is a
 	// QList<int64_t>, which QML delivers as a sequence object (not an Array, not a string).
 	function scReRemoved(ids) {
+		if (!ids || typeof ids !== "object" || !(ids.length >= 0)) return
 		const f = scReFlow
-		if (!f || !ids || typeof ids !== "object" || !(ids.length >= 0)) return
+		if (!f) {
+			// A late answer of a flow that already timed out: it is spent here, so a retry of that track does not wait for it
+			// and take its own answer for this one (scReStaleUid).
+			for (let i = 0; i < ids.length; ++i) if (typeof ids[i] === "number" || typeof ids[i] === "string") delete scReOpenAt[String(ids[i])]
+			return
+		}
 		let named = false
 		for (let i = 0; i < ids.length; ++i) if ((typeof ids[i] === "number" || typeof ids[i] === "string") && String(ids[i]) === f.uid) named = true
 		if (!named) return

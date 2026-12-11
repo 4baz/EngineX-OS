@@ -162,6 +162,28 @@ console.log(JSON.stringify({sizes,notice:noticeText}));process.exit(0)""")
         self.assertIn("447", r["notice"])
         self.assertIn("3", r["notice"])
 
+    def test_a_failing_later_chunk_still_shows_the_requests_already_queued(self):
+        r = run_node("""
+const sizes=[];let reqPolls=0;globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST'){sizes.push(JSON.parse(o.body).items.length);if(sizes.length===2)throw new Error('link down');return{queued:Array(200).fill(1),rejected:[]}}reqPolls++;return{requests:[{status:'pending',action:'delete',trackId:1}]}};
+const rows=Array.from({length:450},(_,i)=>({libraryUuid:'u',trackId:i+1,renderable:true,engine:'deck'}));
+let err='';try{await stemsRequest('delete',rows)}catch(e){err=e.message}
+clearTimeout(stemsPoll);
+console.log(JSON.stringify({sizes,err,reqPolls}));process.exit(0)""")
+        self.assertEqual(r["sizes"], [200, 200], r)       # stops at the failing chunk
+        self.assertEqual(r["err"], "link down", r)         # the error still reaches the page's notice
+        self.assertGreaterEqual(r["reqPolls"], 1, r)       # but the 200 queued requests are listed
+
+    def test_a_failing_first_chunk_queues_nothing_and_just_fails(self):
+        r = run_node("""
+let reqPolls=0;globalThis.confirm=()=>true;
+api=async(p,o)=>{if(o&&o.method==='POST')throw new Error('link down');reqPolls++;return{requests:[]}};
+const rows=[{libraryUuid:'u',trackId:1,renderable:true,engine:'deck'}];
+let err='';try{await stemsRequest('delete',rows)}catch(e){err=e.message}
+console.log(JSON.stringify({err,reqPolls}));process.exit(0)""")
+        self.assertEqual(r["err"], "link down", r)
+        self.assertEqual(r["reqPolls"], 0, r)
+
 
 class PageKeys(unittest.TestCase):
     def table(self):
