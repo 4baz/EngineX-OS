@@ -19,7 +19,7 @@ depend on the block size (bit exact in the conformance suite).
 
 ## Signal path
 
-1. `cfx_dy_clean`: NaN and inf become 0, |x| under 1e-20 becomes 0, the rest is clamped to +-64.
+1. `cfx_dy_clean` = the module-wide guard `cfx_in_guard` (NaN becomes 0, infinities and anything beyond +-64 clamp to +-64, the rest passes bit for bit) followed by the flush of |x| under 1e-20 to 0. One sanitiser for every path: the dry and neutral output (so codes 127 and 128 output the guarded input: NaN gives 0, infinity gives +-64), the splitter and the detectors.
 2. Four bands: LR4 at f2 = 1 kHz splits the input; the low half passes the all-pass of f3 (5 kHz) and is split at f1 = 150 Hz; the high
    half passes the all-pass of f1 and is split at f3. 11 TPT state-variable sections per channel. LR4 low-pass plus high-pass is exactly
    the 2nd-order Butterworth all-pass of its crossover point, so the four bands sum to A1 A2 A3: flat magnitude, phase only. Measured
@@ -94,9 +94,27 @@ phase-shifting band sum raises the peaks of a kick-heavy mix by up to 2.4 dB wit
 colour code at PARAM 0, 128, 255 with quiet material followed by full-scale hits: highest peak 1.4858 (gate side), at most 1.0005 from
 code 170 on. The ceiling acts on 0.0 .. 0.35 % of the samples of the music renders.
 
+## Transient peak of the idle phase rotation (measured)
+
+With every band gain at 1 the four-band sum is flat in magnitude but rotates phase, so a waveform with aligned harmonics can peak higher than the dry input (topology unchanged, the ceiling bounds it). Measured by `test_cfx_gate_comp` (`test_fixtures`, 48 kHz, two channels, linked, PARAM centre) as the ratio of the output peak to the dry peak (0.8 full-scale-ish stimuli, 3 s, first 250 ms excluded), identical at the idle codes 124, 126, 129, 131 to within 0.003 and 0.017 lower at code 135 (the compressor engaged but not reducing):
+
+| stimulus | idle (126 .. 131) | code 135 | ceiling in the test |
+| --- | --- | --- | --- |
+| kick train (pitch-falling thump, click, impulse) | 0.958 | 0.958 | 0.99 |
+| square, 60 Hz, 0.8 | 1.663 (+4.4 dB, output 1.33) | 1.644 | 1.70 |
+| saw, 55 Hz, 0.8 | 1.397 (+2.9 dB) | 1.395 | 1.43 |
+| harness music, 0.708 peak | 1.117 | 1.117 | 1.15 |
+| single-sample impulses 0.8 | 0.676 (0.632 .. 0.676) | 0.676 | 0.70 |
+
+Codes 127 and 128 are exactly 1.000 on every stimulus. The hand-over (engaged at code 170, then code 128): in the 250 ms after the return the peak is 1.517 x the dry peak for the 60 Hz square (1.325 for the 55 Hz saw) while the band sum and the dry signal cross-fade, and exactly the dry input afterwards. The kick train does not rise: the real rise comes from sustained, phase-aligned bass (square and saw), which the lax ceiling (knee 1.0) bounds at 1.33 here. Not changed: a quieter near-centre hand-over or an earlier ceiling would trade the kick snap for it, and no listening test has judged it yet.
+
+## Test fixtures
+
+The Gate Comp tests carry fixed numbers written from this file, not read from the production tables: the crossover through an instance (150 / 1000 / 5000 Hz read -6.02 dB in both neighbouring bands, at 44.1, 48 and 96 kHz), the hold times (30 / 20 / 12 / 8 ms at 1x, i.e. 5760 / 3840 / 2304 / 1536 samples at PARAM 255 and 360 / 240 / 144 / 96 at PARAM 0, 48 kHz), the makeup law (13.3 / 13.3 / 11.4 / 6.0 dB at code 255 from the documented thresholds and slopes, cap 14 dB, and a tone at -70 dB lifted by exactly that through the instance), the gate timing (first gain change 46.1 ms after the level drop with hold 20 ms, closing constant 28.1 ms, opening 1.31 ms) and the transient peaks above.
+
 ## Neutral, engaging, resetting
 
-- Codes 127 and 128 are bit exact dry (any PARAM, any link) from the start of a run: the output is the cleaned input.
+- Codes 127 and 128 are bit exact dry (any PARAM, any link) from the start of a run: the output is the guarded input.
 - Off the centre the band sum fades in over 20 ms (the band sum is not phase-aligned with the dry signal, so it is a cross-fade of
   two correlated signals, not a switch). Returning to the centre: the gains go back to 1 (0.05 .. 0.07 s measured from code 255, 190,
   0 and 60), then a 50 ms cross-fade hands over to the dry signal, bit exact afterwards. The splitter and the envelopes keep running
