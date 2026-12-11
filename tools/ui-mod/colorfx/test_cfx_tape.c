@@ -282,7 +282,11 @@ static void test_wow_and_guards(void) {
         if (cfx_absf(y) > worst) worst = cfx_absf(y);
     }
     CFX_T_CHECK(worst == 0.0f, "NaN send left residue %.3g in the loop", (double)worst);
-    CFX_T_CHECK(cfx_tape_in((float)NAN) == 0.0f && cfx_tape_in((float)INFINITY) == 0.0f && cfx_tape_in(0.25f) == 0.25f, "input guard");
+    /* input guard, expectations written from the contract: NaN 0, |x| <= 64 bit for bit, larger or infinite clamps to +-64, denormal 0 */
+    CFX_T_CHECK(cfx_tape_in((float)NAN) == 0.0f && cfx_tape_in(0.25f) == 0.25f, "input guard: NaN or ordinary value");
+    CFX_T_CHECK(cfx_tape_in((float)INFINITY) == 64.0f && cfx_tape_in(-(float)INFINITY) == -64.0f, "input guard: infinity must clamp to +-64");
+    CFX_T_CHECK(cfx_tape_in(1.0e30f) == 64.0f && cfx_tape_in(-1.0e30f) == -64.0f && cfx_tape_in(64.5f) == 64.0f, "input guard: huge values must clamp to +-64");
+    CFX_T_CHECK(cfx_tape_in(64.0f) == 64.0f && cfx_tape_in(-63.999f) == -63.999f && cfx_tape_in(1.0e-40f) == 0.0f, "input guard: values up to 64 pass, denormals read 0");
     CFX_T_CHECK(cfx_tape_send_in(1.0e30f) == 8.0f && cfx_tape_send_in(-1.0e30f) == -8.0f, "send clamp");
 }
 

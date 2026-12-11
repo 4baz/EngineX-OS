@@ -302,6 +302,7 @@ int main(void) {
     edj_t_clicks(&cfg);
     edj_t_independence_mono(&cfg);
     edj_t_extremes(&cfg, 8.0f);
+    edj_t_hostile_neutral(&cfg);
     test_time_accuracy();
     test_tail_vs_feedback();
     test_ring_out();

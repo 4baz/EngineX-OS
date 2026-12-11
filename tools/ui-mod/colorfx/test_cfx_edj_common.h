@@ -335,13 +335,40 @@ static void edj_t_extremes(const struct edj_cfg *c, float peak_limit) {
     }
     edj_run(c->effect, rate, ev, nev, n, 480u);
     for (unsigned ch = 0; ch < 2u; ++ch) {
-        struct cfx_t_stat st0 = cfx_t_stat_of(edj_out[ch], n); /* the dry path carries a 1e30 input sample straight through: judge the peak after it */
-        struct cfx_t_stat st = cfx_t_stat_of(edj_out[ch] + 6000, n - 6000u);
-        st.nonfinite = st0.nonfinite;
-        st.denormal = st0.denormal;
-        printf("%s extremes ch%u: peak %.3f, %u non-finite, %u denormal\n", c->name, ch, (double)st.peak, st.nonfinite, st.denormal);
-        CFX_T_CHECK(st.nonfinite == 0u && st.denormal == 0u, "%s extremes ch%u: %u non-finite, %u denormal", c->name, ch, st.nonfinite, st.denormal);
+        struct cfx_t_stat st0 = cfx_t_stat_of(edj_out[ch], n);
+        struct cfx_t_stat st = cfx_t_stat_of(edj_out[ch] + 6000, n - 6000u); /* after the hostile samples: the normal level limit */
+        printf("%s extremes ch%u: peak %.3f (whole run %.3f), %u non-finite, %u denormal\n", c->name, ch, (double)st.peak, (double)st0.peak, st0.nonfinite, st0.denormal);
+        CFX_T_CHECK(st0.nonfinite == 0u && st0.denormal == 0u, "%s extremes ch%u: %u non-finite, %u denormal", c->name, ch, st0.nonfinite, st0.denormal);
         CFX_T_CHECK(st.peak < peak_limit, "%s extremes ch%u: peak %.3f over %.1f", c->name, ch, (double)st.peak, (double)peak_limit);
+        /* the hostile samples are bounded too (guard +-64, written from the contract, not read from the define) plus the bounded wet part */
+        CFX_T_CHECK(st0.peak < 64.0f + peak_limit, "%s extremes ch%u: peak %.3f during the hostile samples", c->name, ch, (double)st0.peak);
+    }
+}
+
+/* Hostile input at neutral colour: the dry path carries the guarded sample only. +-64 and below pass bit for bit, NaN reads 0,
+ * infinities and huge finite values clamp to +-64, a denormal reads 0. Stereo and mono, every rate. */
+static void edj_t_hostile_neutral(const struct edj_cfg *c) {
+    static const unsigned rates[] = {22050u, 44100u, 48000u, 96000u};
+    static const float hin[] = {1.0e30f, -1.0e30f, (float)NAN, (float)INFINITY, -(float)INFINITY, 64.0f, -64.0f, 65.0f, -65.0f, 1.0e-40f, 0.5f, 63.99f, 3.0e38f, -3.0e38f};
+    static const float hwant[] = {64.0f, -64.0f, 0.0f, 64.0f, -64.0f, 64.0f, -64.0f, 64.0f, -64.0f, 0.0f, 0.5f, 63.99f, 64.0f, -64.0f};
+    const unsigned nh = (unsigned)(sizeof hin / sizeof hin[0]);
+    for (unsigned r = 0; r < 4u; ++r) {
+        for (unsigned chans = 1; chans <= 2u; ++chans) {
+            struct cfx_processor *p = edj_make(c->effect, 0, rates[r], chans);
+            if (!p) return;
+            cfx_set_parameter(p, CFX_P_COLOR, 0.5f);
+            const unsigned n = 4u * nh;
+            for (unsigned i = 0; i < n; ++i) edj_in[0][i] = edj_in[1][i] = (i % 4u == 0u) ? hin[i / 4u] : 0.25f;
+            const float *in[2] = {edj_in[0], edj_in[1]};
+            float *out[2] = {edj_out[0], edj_out[1]};
+            cfx_process(p, in, out, n);
+            for (unsigned ch = 0; ch < chans; ++ch)
+                for (unsigned i = 0; i < n; ++i) {
+                    const float want = (i % 4u == 0u) ? hwant[i / 4u] : 0.25f;
+                    CFX_T_CHECK(cfx_f2u(edj_out[ch][i]) == cfx_f2u(want), "%s %u Hz %uch ch%u sample %u: hostile %g gave %g, wanted %g", c->name, rates[r], chans, ch, i, (double)edj_in[ch][i],
+                                (double)edj_out[ch][i], (double)want);
+                }
+        }
     }
 }
 
