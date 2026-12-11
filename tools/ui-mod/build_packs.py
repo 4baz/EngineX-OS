@@ -8338,34 +8338,37 @@ SERVICES_MAIN = """
 		}
 		return ""
 	}
-	function scReNotice(text) {
+	function scReNotice(text, good) {
 		try {
-			PlanckGUI.views.prompts.post({type: Prompt.Warning, title: scT("Stems"), message: scT(text), options: Prompt.Ok})
+			PlanckGUI.views.prompts.post({type: good ? Prompt.Info : Prompt.Warning, title: scT("Stems"), message: scT(text), options: Prompt.Ok})
 		} catch (e) {
 			console.warn("EngineX stems analyze again: " + text)
 		}
 	}
 	// The swipe's Stems action: `base` is what the stock-compatible path answered. A track without Stems, a streamed track or an answered tap
 	// is returned unchanged.
-	function scReRoute(row, base) {
+	// `render` is false only for the Stems list's Delete Stems (nothing is analyzed afterwards); anything else is Analyze Again.
+	function scReRoute(row, base, render) {
 		if (base) return base
 		const stemmed = !!row && (row.stemState === 3 || (!!row.modelData && row.modelData.stems === 3))
 		if (!stemmed || row.isStreamingTrack || row.streamingProviderName || !(row.modelData && row.modelData.trackId > 0)) return base
 		const uid = String(row.modelData.trackId)
 		if (scReUri(uid).indexOf("streaming:") === 0) return base
-		return scReAsk(uid)
+		return scReAsk(uid, render)
 	}
-	function scReCheck(uid) {
-		if (scReFlow || scReRender) { scReNotice("Analyze again is already running. Wait for it to finish."); return false }
+	function scReCheck(uid, render) {
+		const del = render === false
+		if (scReFlow || scReRender) { scReNotice(del ? "Delete Stems is already running. Wait for it to finish." : "Analyze again is already running. Wait for it to finish."); return false }
 		const busy = scReOccupancy(uid)
-		if (busy === "loaded") { scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again."); return false }
+		if (busy === "loaded") { scReNotice(del ? "This track is loaded on a deck. Eject it from every deck before deleting its Stems." : "This track is loaded on a deck. Eject it from every deck before analyzing it again."); return false }
 		if (busy) { scReNotice("A deck's state is unknown. Try again in a moment."); return false }
 		const q = root.scStemQueue
-		if (!q || typeof q.removeStemsFromDrive !== "function" || typeof q.startRenderTracks !== "function") { scReNotice("Analyze again is not available."); return false }
+		if (!q || typeof q.removeStemsFromDrive !== "function" || (!del && typeof q.startRenderTracks !== "function")) { scReNotice(del ? "Delete Stems is not available." : "Analyze again is not available."); return false }
 		return true
 	}
-	function scReAsk(uid) {
-		if (!scReCheck(uid)) return true
+	function scReAsk(uid, render) {
+		const del = render === false
+		if (!scReCheck(uid, render)) return true
 		try {
 			// One open question at a time: an older prompt is dropped, and only the newest one's accept can start a flow.
 			try { PlanckGUI.views.prompts.drop("EngineXAnalyzeAgain") } catch (e) {}
@@ -8376,18 +8379,18 @@ SERVICES_MAIN = """
 			const p = PlanckGUI.views.prompts.post({
 				id: "EngineXAnalyzeAgain",
 				type: Prompt.Warning,
-				title: scT("Analyze Again?"),
+				title: scT(del ? "Delete Stems?" : "Analyze Again?"),
 				options: [
 					{text: scT("Cancel"), role: Prompt.RejectRole},
-					{text: scT("Analyze Again"), role: Prompt.AcceptRole}
+					{text: scT(del ? "Delete Stems" : "Analyze Again"), role: Prompt.AcceptRole}
 				]
 			})
 			if (!p || !p.finished || typeof p.finished.connect !== "function") throw new Error("prompt unavailable")
-			p.message = scT("This track already has Stems. Delete them and analyze the track again?")
+			p.message = scT(del ? "Delete the Stems of this track? They are not analyzed again." : "This track already has Stems. Delete them and analyze the track again?")
 			p.finished.connect(function(role) {
 				if (scReAsking !== tok) return
 				scReAsking = ""
-				if (role === Prompt.AcceptRole) root.scReConfirm(uid)
+				if (role === Prompt.AcceptRole) root.scReConfirm(uid, render)
 			})
 		} catch (e) {
 			scReAsking = ""
@@ -8395,15 +8398,16 @@ SERVICES_MAIN = """
 		}
 		return true
 	}
-	function scReConfirm(uid) {
+	function scReConfirm(uid, render) {
 		// The deck may have loaded the track while the prompt was open.
-		if (!scReCheck(uid)) return
-		scReBegin(uid, true, "")
+		if (!scReCheck(uid, render)) return
+		scReBegin(uid, render !== false, "")
 	}
 	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
 	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
 	function scReBegin(uid, render, reqId) {
-		scReFlow = reqId ? {uid: uid, warned: false, render: render, reqId: reqId} : {uid: uid, warned: false}
+		// A deck-started Delete carries render:false too (nothing is analyzed after it); a deck-started Analyze Again keeps {uid, warned}.
+		scReFlow = reqId ? {uid: uid, warned: false, render: render, reqId: reqId} : render === false ? {uid: uid, warned: false, render: false} : {uid: uid, warned: false}
 		// An earlier removal of this track that timed out may still be answered: that answer is not this flow's (scReRemoved).
 		const now = Date.now()
 		scReStaleUid = (scReOpenAt[uid] && now - scReOpenAt[uid] < 60000) ? uid : ""
@@ -8417,6 +8421,7 @@ SERVICES_MAIN = """
 			scReStaleUid = ""
 			delete scReOpenAt[uid]
 			if (reqId) scMgrReport(reqId, "failed", "remove_failed")
+			else if (render === false) scReNotice("Deleting the Stems did not finish. Check the track in the Stems list.")
 			else scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
 		}
 	}
@@ -8443,7 +8448,9 @@ SERVICES_MAIN = """
 		scReTimeout.stop()
 		scReFlow = null
 		if (f.render === false) {
-			scMgrReport(f.reqId, "done", "")
+			// Delete never renders. The Web Console hears "done"; the deck tells the DJ, in the player's language.
+			if (f.reqId) scMgrReport(f.reqId, "done", "")
+			else scReNotice("The Stems were deleted.", true)
 			return
 		}
 		// A lookup that throws is a deck state nobody can tell: it takes the same "could not start" way out, never silence.
@@ -8557,6 +8564,83 @@ SERVICES_MAIN = """
 		running: !!root.scStemQueue
 		onTriggered: root.scMgrPoll()
 	}
+	// Which engine or model made a track's Stems, as a small label beside the Stems icon of every stemmed row. The WebUI server keeps one
+	// cached map (library database UUID -> track id -> source tag, GET /v1/enginex/stems/sources) and answers "unchanged" with an empty 204,
+	// so this poll costs one tiny local request every 15 s. A row only reads the in-memory result: no database or file access while scrolling.
+	// The only native call is one getTrackUrisFromUniversalIds per library (not per row), to learn which library a universal id belongs to.
+	property var scStemSrc: ({}) // library uuid -> {track id: tag}
+	property int scStemSrcVer: 0 // the server's version of that map; a row's label binding depends on it
+	property var scStemSlots: ({}) // universal-id library slot -> {uuid, base, at}
+	property bool scStemSrcBusy: false
+	function scStemSrcPoll() {
+		if (scStemSrcBusy || typeof XMLHttpRequest !== "function") return
+		scStemSrcBusy = true
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/sources?since=" + scStemSrcVer)
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				root.scStemSrcBusy = false
+				if (x.status !== 200) return
+				let d = null
+				try { d = JSON.parse(x.responseText) } catch (e) {}
+				if (!d || d.ready !== true || !(d.version > 0) || !d.libraries || typeof d.libraries !== "object") return
+				root.scStemSrc = d.libraries
+				root.scStemSrcVer = d.version
+			}
+			x.send()
+		} catch (e) {
+			scStemSrcBusy = false
+		}
+	}
+	Timer {
+		id: scStemSrcTimer
+		interval: 15000
+		repeat: true
+		triggeredOnStart: true
+		running: !!root.scStemQueue
+		onTriggered: root.scStemSrcPoll()
+	}
+	// Engine's universal track id is (library slot << 48) | the library's own track id. The first row of a library asks Engine once which
+	// database that is; every other row of it is plain arithmetic. A failed lookup is retried after 30 s.
+	function scStemSlot(id) {
+		const slot = Math.floor(id / 281474976710656)
+		const known = scStemSlots[slot]
+		if (known && (known.uuid || Date.now() - known.at < 30000)) return known
+		let uuid = "", base = 0
+		try {
+			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([String(id)]) || "")
+			// Only the part before "&uri=" names the track; the path after it is the file's.
+			const head = raw.split("\\n")[0].split("&uri=")[0]
+			const m = /[?&]databaseUuid=([^&#]+)/.exec(head)
+			const t = /[?&]trackId=(\\d+)(?:[&#]|$)/.exec(head)
+			if (m && t) {
+				uuid = decodeURIComponent(m[1]).trim().toLowerCase()
+				base = id - parseInt(t[1])
+			}
+		} catch (e) {}
+		return scStemSlots[slot] = {uuid: uuid, base: base, at: Date.now()}
+	}
+	// "" when the source of this track's Stems is not known (also for streamed rows, which have no library of their own).
+	function scStemSrcTag(uid) {
+		const ver = scStemSrcVer
+		const id = Number(uid)
+		if (!(ver > 0) || !(id > 0)) return ""
+		const s = scStemSlot(id)
+		const lib = s.uuid ? scStemSrc[s.uuid] : null
+		return lib ? String(lib[String(id - s.base)] || "") : ""
+	}
+	// The label: a model or backend name. A model after the tag's colon (htdemucs:ft) is shown after the name.
+	function scStemSrcLabel(uid) {
+		const tag = scStemSrcTag(uid)
+		if (!tag) return ""
+		const parts = tag.split(":")
+		const names = {htdemucs: "HTDemucs", engine: "Engine", hpss: "HPSS", stock: "Deck", desktop: "Desktop"}
+		if (!Object.prototype.hasOwnProperty.call(names, parts[0])) return ""
+		const name = names[parts[0]]
+		const model = parts.length > 1 ? parts.slice(1).join(":").slice(0, 10) : ""
+		return scT(name) + (model ? " " + model : "")
+	}
 	// Engine asks before it removes a Stems file: confirmed only for the removal this flow itself started, once.
 	function scReWarning() {
 		const f = scReFlow
@@ -8572,7 +8656,7 @@ SERVICES_MAIN = """
 			scReFlow = null
 			delete scReOpenAt[f.uid]
 			if (f.reqId) scMgrReport(f.reqId, busy === "loaded" ? "skipped" : "failed", busy === "loaded" ? "loaded" : "deck_unknown")
-			else if (busy === "loaded") scReNotice("This track is loaded on a deck. Eject it from every deck before analyzing it again.")
+			else if (busy === "loaded") scReNotice(f.render === false ? "This track is loaded on a deck. Eject it from every deck before deleting its Stems." : "This track is loaded on a deck. Eject it from every deck before analyzing it again.")
 			else scReNotice("A deck's state is unknown. Try again in a moment.")
 			return
 		}
@@ -8586,6 +8670,7 @@ SERVICES_MAIN = """
 			const f = root.scReFlow
 			root.scReFlow = null
 			if (f.reqId) root.scMgrReport(f.reqId, "failed", "no_answer")
+			else if (f.render === false) root.scReNotice("Deleting the Stems did not finish. Check the track in the Stems list.")
 			else root.scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
 		}
 	}
@@ -9524,6 +9609,17 @@ ListEntry {
 	onSelected: function(index) { root.scSetWave(ids[index]) }
 }
 """
+
+# Settings -> Library, under "Show Stems List". Same property and same wording as "Stems Processing" below.
+STEMS_ANALYSIS_ENTRY = """
+		EntryBase.ListEntry {
+			text: "Stems Analysis"
+			objectName: "EngineX_StemsAnalysis"
+			readonly property var ids: ["official", "auto", "lan", "server", "local"]
+			values: ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]
+			onSelected: function(index) { root.scCall("stemsTarget=" + ids[index]) }
+		},"""
 
 QUALITY_ENTRY = """
 		EntryBase.ListEntry {
@@ -14304,9 +14400,12 @@ def edits(dev: bool):
             '(rolesToShow.indexOf(role) !== -1 || root.scDualColumn && !trackList.isFileSystemList && (row.modelData.genre || "") !== "")',
         )],
     })
+    # Settings -> Library: the main Stems choice sits under "Show Stems List", where DJs look for Stems. It is the same setting as
+    # Settings -> Services -> Stems Processing (stemsTarget: where and with which backend new Stems are made), not a second one;
+    # the finer options stay in the Web Console.
     out[prefs + "LibraryTabContent.qml"].append((
         "StemsList {},",
-        "StemsList {}," + """
+        "StemsList {}," + STEMS_ANALYSIS_ENTRY + """
 \t\tText {
 \t\t\tvisible: !(""" + az04_official_stems + """)
 \t\t\tLayout.fillWidth: true
@@ -14668,20 +14767,30 @@ def edits(dev: bool):
     # left/right layer deck. Only "Deck N" actions; Prepare List etc. stay stock.
     for side, right in (("left", "false"), ("right", "true")):
         a = side + "Actions"
+        scs_label = "Analyze Again" if side == "left" else "Delete Stems"
+        scs_color = "Style.systemBlue01Color" if side == "left" else "Style.systemRed01Color"
+        scs_render = "true" if side == "left" else "false"
         # #224: share the left-action template with Deck 2, including Stems-list exclusion.
         swipe_edits = [
             (f"    readonly property list<string> actionLabels: {a}.map(action => action.display.label)\n",
              '    property bool scStemBusy: false\n'
              '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
+             # The Stems list (Engine's own list of tracks that have Stems) has no "Stems" action; its stemmed local rows get one of
+             # ours instead: left Analyze Again, right Delete Stems. Both ask first (scReRoute -> scReAsk) and then use Engine's own removal.
+             '    readonly property bool scStemsRow: typeof trackList !== "undefined" && trackList && trackList.isStemsList && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && row.modelData.stems === 3) && !row.isStreamingTrack && !row.streamingProviderName && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
              f"    readonly property int scDeck: root.scSwipeDeck({right})\n"
              "    function scLabel(s) { return scDeck > 0 ? String(s).replace(/\\d+/, scDeck) : s }\n"
-             f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(\"Stems\") : scLabel(action.display.label)).concat(scStem ? [root.scT(\"Stems\")] : [])\n"),
+             f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(\"Stems\") : scLabel(action.display.label)).concat(scStem ? [root.scT(\"Stems\")] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
             (f"    readonly property list<string> actionCommitMessages: {a}.map(action => action.display.commitMessage)\n",
-             f"    readonly property list<string> actionCommitMessages: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : \"Stems\") : scLabel(action.display.commitMessage)).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : \"Stems\")] : [])\n"),
+             f"    readonly property list<string> actionCommitMessages: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : \"Stems\") : scLabel(action.display.commitMessage)).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : \"Stems\")] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
             (f"    readonly property list<color> actionColors: {a}.map(action => action.display.color)\n",
-             f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : [])\n"),
+             f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : []).concat(scStemsRow ? [{scs_color}] : [])\n"),
             (f"        {a}[actionIndex].trigger(row.index)\n",
-             "        if (actionIndex >= leftActions.length || /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\"))) {\n"
+             "        if (scStemsRow && actionIndex >= leftActions.length) {\n"
+             "            // Stems list: the question comes first, nothing is removed until the DJ accepts it\n"
+             "            textCommitValid = actionCommitMessages[actionIndex]\n"
+             f"            if (root.scReRoute) root.scReRoute(row, false, {scs_render})\n"
+             "        } else if (actionIndex >= leftActions.length || /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\"))) {\n"
              "            // streamed rows go through the gateway; local USB/SD tracks are rendered by Engine itself (also via the stock Stem entry)\n"
              "            scStemBusy = false\n"
              "            const scStemmed = root.scStemStream(row.modelData.trackId)\n"
@@ -17885,6 +17994,32 @@ def edits(dev: bool):
         ("readonly property bool renderingInProgress: row.modelData.stems === 2", "readonly property bool renderingInProgress: scStems === 2"),
         ("readonly property bool inStemsQueue: row.modelData.stems === 1", "readonly property bool inStemsQueue: scStems === 1"),
         ("&& row.modelData.stems !== 0", "&& scStems !== 0"),
+        # Which engine or model made this track's Stems: a small label right of the icon, inside the icon's own item. Every layout state
+        # anchors the title to stemsIcon.right, so a wider icon item moves the title over and nothing else needs to change. The text is
+        # read from root.scStemSrcLabel (memory only; see scStemSrcPoll), and only a stemmed row shows it.
+        ("    width: 24\n    height: 24\n    visible: (Planck.hasStemsPreRenderedPlayback() ||",
+         "    readonly property string scSrcText: typeof root !== \"undefined\" && root && root.scStemSrcLabel && row.modelData ? root.scStemSrcLabel(row.modelData.trackId) : \"\"\n"
+         "    width: 24 + (scLabel.visible ? scLabel.width + 5 : 0)\n    height: 24\n    visible: (Planck.hasStemsPreRenderedPlayback() ||"),
+        ("        anchors.centerIn: parent\n        visible: isStemmed || inStemsQueue",
+         "        x: 0\n        anchors.verticalCenter: parent.verticalCenter\n        visible: isStemmed || inStemsQueue"),
+        ("        anchors.centerIn: parent\n        visible: renderingInProgress",
+         "        x: 0\n        anchors.verticalCenter: parent.verticalCenter\n        visible: renderingInProgress"),
+        ("        running: renderingInProgress\n    }\n",
+         "        running: renderingInProgress\n    }\n\n"
+         "    Text {\n"
+         "        id: scLabel\n"
+         "        objectName: \"EngineX_StemsSource\"\n"
+         "        visible: isStemmed && text !== \"\"\n"
+         "        x: 29\n"
+         "        anchors.verticalCenter: parent.verticalCenter\n"
+         "        width: Math.min(implicitWidth, 84)\n"
+         "        elide: Text.ElideRight\n"
+         "        textFormat: Text.PlainText\n"
+         "        text: scSrcText\n"
+         "        color: Style.font02Color\n"
+         "        font.pixelSize: 14\n"
+         "        font.family: (typeof root !== \"undefined\" && root && root.robotoRegularFontLoader) ? root.robotoRegularFontLoader.name : Qt.application.font.family\n"
+         "    }\n"),
     ])
     out.setdefault(row_parts + "Length.qml", []).extend([(
         "else if (row.isRenderingStems) {",
