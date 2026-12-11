@@ -22,16 +22,13 @@
 #include "cfx_prim.h"
 
 #define CFX_DY_BANDS 4u
-#define CFX_DY_IN_LIMIT 64.0f
+#define CFX_DY_IN_LIMIT CFX_IN_LIMIT /* kept for the tests: the one module-wide guard bound */
 /* Butterworth Q: two cascaded 2nd-order sections give a Linkwitz-Riley 4th-order low-pass or high-pass. */
 #define CFX_DY_Q 0.70710678f
 
-/* Input sanitiser: NaN and inf to 0, denormals and anything under 1e-20 (-400 dB) to 0, otherwise clamped to +-CFX_DY_IN_LIMIT
- * (36 dB over full scale). Bit-exact for every signal an audio path carries. */
-static inline float cfx_dy_clean(float x) {
-    if (!cfx_isfinite(x)) return 0.0f;
-    return cfx_flush(cfx_clampf(x, -CFX_DY_IN_LIMIT, CFX_DY_IN_LIMIT));
-}
+/* Input sanitiser: the shared module rule cfx_in_guard() (NaN to 0, +-inf and anything beyond +-CFX_IN_LIMIT clamped to +-64, 36 dB
+ * over full scale), then denormals and anything under 1e-20 (-400 dB) to 0. Bit-exact for every signal an audio path carries. */
+static inline float cfx_dy_clean(float x) { return cfx_flush(cfx_in_guard(x)); }
 /* cfx_sm_step() that does no work once the smoother has settled (e == 0 means y == t). Same result. */
 static inline float cfx_dy_sm(struct cfx_sm *s) {
     if (s->e == 0.0f) {
