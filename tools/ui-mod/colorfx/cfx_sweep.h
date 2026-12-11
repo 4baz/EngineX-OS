@@ -55,7 +55,6 @@ static const float cfx_sw_spec_tab[] = {0.0f, 0.00f, 1.0f, 0.04f, 2.0f, 0.24f, 3
 #define CFX_SW_PEAK_MAX 2.2f      /* ... and never so much that the estimated response peak exceeds this (+6.8 dB): resonant, not harsh */
 #define CFX_SW_OUT_KNEE 1.0f      /* soft limiter on the wet output */
 #define CFX_SW_OUT_CEIL 2.0f
-#define CFX_SW_IN_CLAMP 16.0f     /* absurd inputs are clamped before they enter the recursive part */
 
 #define CFX_SW_NV 10u             /* interpolated values: hp a1 a2 a3 k, lp a1 a2 a3 k, gain, mix */
 enum { CFX_SW_HP = 0, CFX_SW_LP = 4, CFX_SW_GAIN = 8, CFX_SW_MIX = 9 };
@@ -237,12 +236,11 @@ static void cfx_sweep_process(struct cfx_processor *p, const float *const *in, f
         const float *c = f->c.cur;
         float gc = c[CFX_SW_GAIN], m = c[CFX_SW_MIX];
         for (unsigned ch = 0; ch < chans; ++ch) {
-            float x = in[ch][i];
-            float xf = cfx_isfinite(x) ? cfx_clampf(x, -CFX_SW_IN_CLAMP, CFX_SW_IN_CLAMP) : 0.0f; /* the dry copy */
+            float xf = cfx_in_guard(in[ch][i]); /* guarded once (NaN to 0, |x| over 64 clamped): the dry copy and the filter input */
             float y = cfx_sw_run(c + CFX_SW_HP, f->st[ch], xf, 1);
             y = cfx_sw_run(c + CFX_SW_LP, f->st[ch] + 2, y, 0);
             float wet = cfx_sw_lim(y * gc);
-            out[ch][i] = m == 0.0f ? x : xf + m * (wet - xf);
+            out[ch][i] = m == 0.0f ? xf : xf + m * (wet - xf);
         }
         cfx_lat_step(&f->c, CFX_SW_NV);
     }

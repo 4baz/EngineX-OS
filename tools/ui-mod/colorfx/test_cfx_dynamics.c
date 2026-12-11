@@ -222,8 +222,14 @@ static void test_ceiling_clean(void) {
     float y1 = cfx_dy_ceiling(1.001f);
     CFX_T_CHECK(fabsf(y1 - 1.001f) < 1.0e-4f, "ceiling: kink at 1 (%.6f at 1.001)", (double)y1);
     /* sanitiser */
-    CFX_T_CHECK(cfx_dy_clean((float)NAN) == 0.0f && cfx_dy_clean((float)INFINITY) == 0.0f && cfx_dy_clean(-(float)INFINITY) == 0.0f, "clean: NaN / inf not zeroed");
-    CFX_T_CHECK(cfx_dy_clean(1.0e30f) == CFX_DY_IN_LIMIT && cfx_dy_clean(-1.0e30f) == -CFX_DY_IN_LIMIT, "clean: huge not clamped");
+    /* the module-wide input rule (cfx_in_guard), fixed literals: NaN to 0, infinities and huge values to +-64 */
+    CFX_T_CHECK(cfx_dy_clean((float)NAN) == 0.0f && cfx_dy_clean((float)INFINITY) == 64.0f && cfx_dy_clean(-(float)INFINITY) == -64.0f, "clean: NaN not zeroed or inf not clamped to +-64");
+    CFX_T_CHECK(cfx_dy_clean(1.0e30f) == 64.0f && cfx_dy_clean(-1.0e30f) == -64.0f && cfx_dy_clean(64.5f) == 64.0f, "clean: huge not clamped");
+    for (unsigned i = 0; i < 2000u; ++i) { /* one rule: the same value as cfx_in_guard for every sample that is not tiny */
+        float v = ((float)(int)(i * 2654435761u % 20001u) - 10000.0f) * 0.01f;
+        CFX_T_CHECK(cfx_dy_clean(v) == cfx_in_guard(v), "clean differs from cfx_in_guard at %g", (double)v);
+    }
+    CFX_T_CHECK(cfx_dy_clean(1.0e-25f) == 0.0f && cfx_dy_clean(-1.0e-25f) == 0.0f, "clean: tiny value not flushed");
     CFX_T_CHECK(cfx_dy_clean(0.123456f) == 0.123456f && cfx_dy_clean(-63.5f) == -63.5f, "clean: normal values changed");
 }
 

@@ -47,7 +47,6 @@ static const float cfx_nz_q_tab[] = {0.00f, 0.45f, 0.25f, 0.70f, 0.50f, 1.00f, 0
 #define CFX_NZ_TAU_GAIN 0.012f  /* noise gain and input duck */
 #define CFX_NZ_LIM_KNEE 0.9f    /* soft limiter on the noise (identity up to the knee): a hard bound on the added noise */
 #define CFX_NZ_LIM_CEIL 1.4f
-#define CFX_NZ_IN_CLAMP 16.0f   /* absurd inputs are clamped while the effect is active */
 #define CFX_NZ_SEED0 0x1f123bb5u
 #define CFX_NZ_SEED1 0x6c078965u
 #define CFX_NZ_WARMUP 32u
@@ -195,13 +194,13 @@ static void cfx_noise_process(struct cfx_processor *p, const float *const *in, f
         const float *c = f->c.cur;
         float gain = c[CFX_NZ_GAIN], duck = c[CFX_NZ_DUCK];
         for (unsigned ch = 0; ch < chans; ++ch) {
-            float x = in[ch][i];
+            float x = cfx_in_guard(in[ch][i]); /* guarded once: NaN to 0, |x| over 64 clamped; used on every path below */
             float w = cfx_rng_f(&f->seed[ch]) * CFX_NZ_UNIT; /* always drawn: the noise at a given tick never depends on the controls */
             if (gain == 0.0f) {
                 /* no noise: the band-pass restarts from rest at the next engage */
                 f->ic1[ch] = f->ic2[ch] = 0.0f;
                 if (duck == 1.0f) out[ch][i] = x;
-                else out[ch][i] = duck * (cfx_isfinite(x) ? cfx_clampf(x, -CFX_NZ_IN_CLAMP, CFX_NZ_IN_CLAMP) : 0.0f);
+                else out[ch][i] = duck * x;
                 continue;
             }
             float v3 = w - f->ic2[ch];
@@ -210,8 +209,7 @@ static void cfx_noise_process(struct cfx_processor *p, const float *const *in, f
             f->ic1[ch] = cfx_flush(2.0f * v1 - f->ic1[ch]);
             f->ic2[ch] = cfx_flush(2.0f * v2 - f->ic2[ch]);
             float noise = cfx_nz_soft(v1 * c[CFX_NZ_NORM] * gain);
-            float xf = cfx_isfinite(x) ? cfx_clampf(x, -CFX_NZ_IN_CLAMP, CFX_NZ_IN_CLAMP) : 0.0f;
-            out[ch][i] = duck * xf + noise;
+            out[ch][i] = duck * x + noise;
         }
         cfx_lat_step(&f->c, CFX_NZ_NV);
     }
