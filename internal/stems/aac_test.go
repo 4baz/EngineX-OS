@@ -181,6 +181,22 @@ func hookPair(t *testing.T) (*aacLink, *net.UnixConn) {
 	return newLink(conn(fds[0])), conn(fds[1])
 }
 
+// closeAndDrain ends a link the way a finished run does, but only once the sender has written everything queued.
+// close() lets the sender goroutine drain the queue, and the sender skips whatever is still queued once giveUp()
+// has run, so a giveUp() straight after close() raced the sender for the tail ('P' and 'E'): a test that reads the
+// hook's whole stream failed about half the runs without -race (hook got "SPWP"). The checks are unchanged.
+func closeAndDrain(t *testing.T, l *aacLink) {
+	t.Helper()
+	l.close()
+	for deadline := time.Now().Add(5 * time.Second); l.queued.Load() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the link's sender left %d bytes queued", l.queued.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	l.giveUp()
+}
+
 // readHook collects what the hook receives until the helper's end closes.
 func readHook(c *net.UnixConn) chan [][]byte {
 	done := make(chan [][]byte, 1)
@@ -317,8 +333,7 @@ func TestPipelineHoldsStemsUntilTheCheckWindowIsQueued(t *testing.T) {
 	if n := r.framesWithEngine(); n != blocks*1024 {
 		t.Fatalf("Engine got %d frames, want %d", n, blocks*1024)
 	}
-	link.close()
-	link.giveUp()
+	closeAndDrain(t, link)
 	msgs := <-got
 	// S, then packets and the window, then the rest of the packets and E; the window is what Engine received
 	var win []byte
