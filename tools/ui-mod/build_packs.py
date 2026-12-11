@@ -8350,12 +8350,14 @@ SERVICES_MAIN = """
 	// text reaching QML can end right after the number, because a control character follows it, and the uuid can be missing or cut).
 	// The number and library are those of the Stems file: the track's own, or the origin ones of an Engine DJ Desktop export. Only the
 	// track pinned for this flow counts:
-	//  - the library folder is exactly the pinned one (when the pin knows it);
-	//  - the number is exactly the track's (a digit boundary: 42 is not 420, and "42x" is no number);
-	//  - the number is followed by nothing, a space or a control character; what follows (the uuid) is checked only when it is there
-	//    and readable, and then it must be, or be the start of, the library's uuid. A cut or missing uuid never fails a render that did start;
-	//  - the origin number of a Desktop export is the same number in another library: it needs its uuid, there is nothing else to tell it by;
-	//  - without a known folder only a readable uuid can tell the library, so a bare number counts for nothing.
+	//  - the number is exactly the track's, as printed (a digit boundary: 42 is not 420 or 042, and "42x" is no number), followed by
+	//    nothing, a space or a control character;
+	//  - a whole uuid after it that is the library's tells the library by itself, whatever the folder is called: how Engine spells the
+	//    folder of a USB stick is not known, and a render that did start must not end with "could not start" over it;
+	//  - a uuid that is there and readable but is not (the start of) the library's rejects;
+	//  - a missing or cut uuid needs the folder to be exactly the pinned one; with no known folder only the readable start of the uuid
+	//    can tell the library, so a bare number counts for nothing;
+	//  - the origin number of a Desktop export is the same number in another library: it needs its uuid, nothing else can tell it.
 	function scReQueueMatches(pin, track) {
 		if (!pin) return false
 		const s = String(track || "")
@@ -8363,14 +8365,28 @@ SERVICES_MAIN = """
 		const m = /^(\\d+)(?:$|[ \\x00-\\x1f\\x7f]([^ \\x00-\\x1f\\x7f]*))/.exec(cut >= 0 ? s.slice(cut + 1) : s)
 		if (!m) return false
 		const id = m[1], seen = String(m[2] || "").toLowerCase()   // the digits as printed: 042 is not 42
+		// The origin is looked up now, not when the track was pinned: the server's map may have arrived since.
+		const origin = pin.origin || scStemOriginOf(pin.uuid, pin.tid)
+		const own = id === String(pin.tid) && (!seen || pin.uuid.indexOf(seen) === 0)
+		const named = !!origin && id === String(origin.id) && !!seen && origin.uuid.indexOf(seen) === 0
+		if (!own && !named) return false
+		if ((own && seen === pin.uuid) || (named && seen === origin.uuid)) return true
 		// The folder in Engine's name is a plain path (no URL escapes to undo, unlike the pin's, which came out of a URI); only the Unicode
 		// spelling is made the same.
 		const dir = pin.root ? (cut >= 0 && s.slice(0, cut).normalize("NFC").trim() === pin.root) : null
-		if (dir === false) return false
-		const own = id === String(pin.tid) && (!seen || pin.uuid.indexOf(seen) === 0)
-		const named = !!pin.origin && id === String(pin.origin.id) && !!seen && pin.origin.uuid.indexOf(seen) === 0
-		if (!own && !named) return false
-		return dir === true || !!seen
+		return dir === true || (dir === null && !!seen)
+	}
+	// A name for the journal: quotes, control characters and backslashes escaped.
+	function scReEsc(s) {
+		return JSON.stringify(String(s)).replace(/\\x7f/g, "\\\\u007f")
+	}
+	// One journal line for each queue name judged while a render is awaited: the name as Engine printed it (escaped), what the deck
+	// expected, and whether it matched. The real queue names of USB sticks and Desktop exports are read from these lines.
+	function scReQueueLog(r, track, matched, again) {
+		const p = r.pin
+		const origin = p.origin || scStemOriginOf(p.uuid, p.tid)
+		console.warn("EngineX stems queue-name match=" + (matched ? "yes" : "no") + " name=" + scReEsc(track) + " want=" + scReEsc((p.root || "?") + "/" + p.tid + " " + p.uuid) +
+			(origin ? " origin=" + scReEsc(origin.id + " " + origin.uuid) : "") + (again ? " again=1" : "") + (r.reqId ? " request=" + scReEsc(r.reqId) : ""))
 	}
 	// The track is not the one that was chosen (or Engine cannot say any more): nothing is acted on, and the DJ reopens the track.
 	// `afterRemoval`: its Stems were already removed and only the new analysis was held back.
@@ -8457,6 +8473,8 @@ SERVICES_MAIN = """
 		// The question is about this library, this number and this file; accepting it acts on that track and on nothing else.
 		const pin = scRePin(uid)
 		if (!pin) { scReChanged("", false); return true }
+		// The server's map of origins (Desktop exports) is needed to recognise the render job: ask for it now if it has not arrived.
+		if (!(scStemSrcVer > 0) && root.scStemSrcPoll) root.scStemSrcPoll()
 		try {
 			// One open question at a time: an older prompt is dropped, and only the newest one's accept can start a flow.
 			try { PlanckGUI.views.prompts.drop("EngineXAnalyzeAgain") } catch (e) {}
@@ -8570,7 +8588,7 @@ SERVICES_MAIN = """
 			return
 		}
 		// Armed before the call: Engine may name the track inside it. Only that naming, or the timer, ends the wait.
-		scReRender = {uid: f.uid, reqId: f.reqId || "", pin: scReFlowPin}
+		scReRender = {uid: f.uid, reqId: f.reqId || "", pin: scReFlowPin, seen: [], fetched: false}
 		scReRenderTimeout.restart()
 		try {
 			q.startRenderTracks(f.uid)
@@ -8586,23 +8604,79 @@ SERVICES_MAIN = """
 	}
 	// Engine names each track it queues "<library>/<track id> <library uuid>" (enqueueTrackRenderJob). Only the exact track of the
 	// render just started confirms it, by library and number (scReQueueMatches); a console request then reports done / render_started.
-	// An event for anything else leaves the timer running, so a refused render still ends with its message. The deck says nothing
-	// on success: its own track row shows the queue.
+	// An event for anything else leaves the timer running, so a refused render still ends with its message, and is kept: Engine may
+	// print the name of a Desktop export before the server's map of origins has reached the deck (scReRenderLate). Each name judged is
+	// one journal line. The deck says nothing on success: its own track row shows the queue.
 	function scReQueued(track) {
 		const r = scReRender
 		if (!r) return
-		if (!scReQueueMatches(r.pin, track)) return
+		const ok = scReQueueMatches(r.pin, track)
+		scReQueueLog(r, track, ok, false)
+		if (!ok) {
+			if (r.seen.length < 32) r.seen.push(String(track || ""))
+			return
+		}
+		scReRenderConfirmed(r)
+	}
+	function scReRenderConfirmed(r) {
 		scReRenderTimeout.stop()
 		scReRender = null
 		if (r.reqId) scMgrReport(r.reqId, "done", "render_started")
 	}
-	// Engine never named the track: its answer to startRenderTracks was a refusal (the existing streamed-stems code documents that
-	// Engine answers refusals without naming a track). The Stems are gone and no analysis runs: say so.
+	// The wait for Engine to name the track is over. Names that did not match are judged once more, with the map of origins as it is now;
+	// a deck that never got the map is not a reason to say "could not start" (the map is fetched once, and the names judged again).
+	// Only then, if Engine never named the track, its answer to startRenderTracks was a refusal (the existing streamed-stems code
+	// documents that Engine answers refusals without naming a track). The Stems are gone and no analysis runs: say so.
 	function scReRenderLate() {
 		const r = scReRender
 		if (!r) return
+		for (let i = 0; i < r.seen.length; ++i) {
+			if (scReQueueMatches(r.pin, r.seen[i])) {
+				scReQueueLog(r, r.seen[i], true, true)
+				scReRenderConfirmed(r)
+				return
+			}
+		}
+		if (!r.fetched && !r.reqId && !r.pin.origin && !(scStemSrcVer > 0) && typeof root.scStemOriginFetch === "function") {
+			r.fetched = true
+			scReRenderTimeout.restart() // a backstop: the fetch has its own end
+			root.scStemOriginFetch(function() { root.scReRenderLate() })
+			return
+		}
 		scReRender = null
 		scReRenderFailed(r.reqId)
+	}
+	// The server's map, fetched now instead of at the next poll. `done` runs once, whatever the answer.
+	function scStemOriginFetch(done) {
+		let ended = false
+		const end = function() {
+			if (ended) return
+			ended = true
+			done()
+		}
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/sources?since=0")
+			x.timeout = 5000
+			x.ontimeout = end
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				if (x.status === 200) {
+					let d = null
+					try { d = JSON.parse(x.responseText) } catch (e) {}
+					if (d && d.ready === true && d.version > 0 && d.libraries && typeof d.libraries === "object") {
+						root.scStemSrcEpoch = typeof d.epoch === "string" ? d.epoch : ""
+						root.scStemOrigin = d.origins && typeof d.origins === "object" ? d.origins : {}
+						root.scStemSrc = d.libraries
+						root.scStemSrcVer = d.version
+					}
+				}
+				end()
+			}
+			x.send()
+		} catch (e) {
+			end()
+		}
 	}
 	// Web Console Stems Manager. The console only posts requests to the WebUI server's in-memory list; the deck polls it while idle and runs
 	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that universal id

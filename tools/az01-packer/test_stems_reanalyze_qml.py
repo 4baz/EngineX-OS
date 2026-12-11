@@ -20,9 +20,10 @@ import legacy_names as legacy  # noqa: E402
 
 BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 QRC_540 = Path(os.environ.get("ENGINEX_QRC", str(Path(legacy.LAB) / "5.4.0" / "qrc")))
-FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReChanged",
+FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog", "scReChanged",
          "scReOccupancy", "scReNotice", "scReRoute", "scReCheck", "scReAsk",
-         "scReConfirm", "scReBegin", "scReRemoved", "scReRenderFailed", "scReQueued", "scReRenderLate", "scReWarning"]
+         "scReConfirm", "scReBegin", "scReRemoved", "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate",
+         "scStemOriginFetch", "scReWarning"]
 
 
 def extract_fn(src, name):
@@ -56,7 +57,7 @@ def present_functions(names, src=None):
 PRELUDE = r"""
 const assert = require('node:assert/strict');
 const Prompt = {Info: 1, Warning: 2, Ok: 4, RejectRole: 10, AcceptRole: 12};
-let scReFlow = null, scReFlowPin = null, scStemOrigin = {};
+let scReFlow = null, scReFlowPin = null;
 let scReRender = null, scReAsking = '', scReAskSeq = 0, scReOpenAt = {}, scReStaleUid = '';
 let timerArmed = false, renderTimerArmed = false;
 const scReTimeout = {restart() { timerArmed = true; }, stop() { timerArmed = false; }};
@@ -102,6 +103,10 @@ const root = {
   scReConfirm: (u, r, p) => scReConfirm(u, r, p),   // the real root passes the question's kind and its pinned track on
 };
 function scT(s) { return s; }
+// Properties of the root in QML: one storage for root.x and x, as there.
+Object.assign(root, {scStemOrigin: {}, scStemSrc: {}, scStemSrcVer: 0, scStemSrcEpoch: ''});
+for (const k of ['scStemOrigin', 'scStemSrc', 'scStemSrcVer', 'scStemSrcEpoch'])
+  Object.defineProperty(globalThis, k, {get: () => root[k], set: v => { root[k] = v; }, configurable: true});
 function idle() { for (const d of [1, 2, 3, 4]) decks[d] = {loaded: false, loading: false, uri: '', id: ''}; }
 idle();
 const row = (stems, extra) => Object.assign({index: 5, stemState: stems, isStreamingTrack: false, streamingProviderName: '',

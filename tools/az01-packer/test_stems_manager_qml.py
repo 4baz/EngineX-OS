@@ -12,9 +12,10 @@ import unittest
 
 from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, present_functions, timer_body  # noqa: E402  (also puts tools/ui-mod on sys.path)
 
-FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReChanged",
-         "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
-         "scReRenderFailed", "scReQueued", "scReRenderLate", "scReWarning", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
+FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
+         "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
+         "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
+         "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
