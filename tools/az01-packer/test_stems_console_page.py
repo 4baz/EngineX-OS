@@ -57,7 +57,7 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
          "showStemsFiles"]
 # Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
 # their assertions, not on a missing function) against a page from before the fix.
-OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems"]
+OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -317,6 +317,21 @@ console.log(JSON.stringify({quiet,asText:!!el&&el.tag==='b'&&el.children.length=
         self.assertTrue(r["quiet"]["hidden"] and r["quiet"]["empty"], r)
         self.assertEqual(r["quiet"]["recent"], 5, r)
         self.assertTrue(r["asText"], r)                             # set as text, not parsed as HTML
+
+    def test_a_failure_goes_when_a_later_request_for_the_same_track_is_done_and_stays_when_it_is_not(self):
+        r = run_node(self.BATCH + """
+const mk=(id,t,status,reason)=>({action:'recalculate',id,libraryUuid:'u',trackId:t,title:'song'+t,status,reason:reason||''});
+const count=q=>{renderStemsRequests(q);return all($('stemsProblems')).filter(e=>e.className==='row').length};
+const out={};
+out.failedOnly=count([mk('a',1,'failed','render_not_started'),mk('b',2,'done')]);
+out.retryDone=count([mk('a',1,'failed','render_not_started'),mk('b',1,'done')]);
+out.retryRunning=count([mk('a',1,'failed','render_not_started'),mk('b',1,'running')]);
+out.retryFailedAgain=count([mk('a',1,'failed','render_not_started'),mk('b',1,'failed','remove_failed')]);
+out.otherLibrary=count([mk('a',1,'failed','x'),Object.assign(mk('b',1,'done'),{libraryUuid:'v'})]);
+out.doneThenFailed=count([mk('a',1,'done'),mk('b',1,'failed','x')]);
+console.log(JSON.stringify(out));process.exit(0)""")
+        self.assertEqual(r, {"failedOnly": 1, "retryDone": 0, "retryRunning": 1, "retryFailedAgain": 2,
+                             "otherLibrary": 1, "doneThenFailed": 1}, r)
 
     def test_the_request_list_keeps_the_rows_it_showed_before(self):
         r = run_node(self.BATCH + """
