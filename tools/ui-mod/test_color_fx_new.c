@@ -288,8 +288,12 @@ static void test_classic_unchanged(void) {
                 if (!print) assert(h == classic_hash[s][k][r]);
 #elif defined(__aarch64__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && !defined(BASE_API)
                 static const uint32_t classic_hash_a64[6][2][2] = {
-                    {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}},
-                    {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}}, {{0, 0}, {0, 0}},
+                    {{0x084a36a2, 0x14f330eb}, {0x48e68946, 0x873f1152}},
+                    {{0xa1e5f901, 0xddf52d71}, {0x3258ea01, 0xe4b96be9}},
+                    {{0x22c31b00, 0x9068e5f0}, {0x6927b645, 0xc06332a9}},
+                    {{0xe8528c50, 0x5c9be5da}, {0x7fd128c6, 0x8fac2bc5}},
+                    {{0x035b6ac3, 0x934cbf7b}, {0x54479e9a, 0x60ae760b}},
+                    {{0x7332156e, 0x6f3a41b5}, {0x529c36c2, 0x4f75c8c3}},
                 };
                 if (!print) assert(h == classic_hash_a64[s][k][r]);
 #endif
