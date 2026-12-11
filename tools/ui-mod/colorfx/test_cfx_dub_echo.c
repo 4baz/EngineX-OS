@@ -255,6 +255,58 @@ static void test_glide_pitch(void) {
     }
 }
 
+/* A type change in the middle of a delay-time glide must not step the glide dynamics: the delay's speed (state v) is the time derivative
+ * of the delay, its change per sample the acceleration, and the jump of that acceleration the jerk. The old code set the glide time
+ * constant and the speed lag the instant the type changed: the acceleration target jumped, a visible jerk spike. Now they move through
+ * the same 60 ms smoother as every other voice value, so the largest jerk around the change stays at the glide's own level. */
+static void test_type_change_during_glide(void) {
+    const unsigned rate = 48000u, tmove = rate / 5u, total = 3u * rate;
+    static const unsigned from_to[4][2] = {{1u, 2u}, {1u, 0u}, {2u, 0u}, {0u, 2u}};
+    static const unsigned after_ms[4] = {160u, 160u, 160u, 90u}; /* the change comes this long after the delay move starts */
+    /* measured once, jerk added by the change: smoothed 9e-8, 9e-8, 2e-7, 1.0e-6; the old immediate switch 3.0e-6, 1.4e-4, 4.5e-4, 1.2e-5 */
+    static const double limit[4] = {4.0e-7, 4.0e-7, 6.0e-7, 2.5e-6};
+    static double jerk_run[2][4800];
+    for (unsigned k = 0; k < 4u; ++k) {
+        const unsigned tswitch = tmove + after_ms[k] * (rate / 1000u);
+        double vsw = 0.0, arrive = 0.0;
+        for (unsigned run = 0; run < 2u; ++run) { /* run 0: the control, no type change; run 1: the type changes during the glide */
+            struct cfx_processor *p = edj_make(CFX_DUB_ECHO, 0, rate, 2u);
+            if (!p) return;
+            const struct cfx_dub_echo *e = (const struct cfx_dub_echo *)p;
+            cfx_set_parameter(p, CFX_P_COLOR, 1.0f);
+            cfx_set_parameter(p, CFX_P_TYPE, type_val[from_to[k][0]]);
+            cfx_set_parameter(p, CFX_P_PARAM, 0.50f);
+            static float z[1];
+            double vprev = 0.0, aprev = 0.0;
+            for (unsigned i = 0; i < total; ++i) {
+                if (i == tmove) cfx_set_parameter(p, CFX_P_PARAM, 0.52f);
+                if (run == 1u && i == tswitch) cfx_set_parameter(p, CFX_P_TYPE, type_val[from_to[k][1]]);
+                const float *in[2] = {z, z};
+                float *out[2] = {edj_aux[0], edj_aux[1]};
+                cfx_process(p, in, out, 1u);
+                const double v = e->st[0].v, a = v - vprev;
+                if (i >= tswitch - 2u && i < tswitch + 4800u - 2u) jerk_run[run][i - (tswitch - 2u)] = fabs(a - aprev);
+                if (run == 1u && i == tswitch) vsw = v;
+                vprev = v;
+                aprev = a;
+            }
+            if (run == 1u) arrive = fabs(e->st[0].d - e->st[0].dt);
+        }
+        /* the glide's own jerk (control) is subtracted: what is left is what the type change added in the 100 ms after it */
+        double added = 0.0, own = 0.0;
+        for (unsigned i = 0; i < 4800u; ++i) {
+            double d = fabs(jerk_run[1][i] - jerk_run[0][i]);
+            if (d > added) added = d;
+            if (jerk_run[0][i] > own) own = jerk_run[0][i];
+        }
+        printf("dub type change %s -> %s during a glide (speed %.4f at the change): jerk added by the change %.3g (the glide's own %.3g)\n", type_name[from_to[k][0]],
+               type_name[from_to[k][1]], vsw, added, own);
+        CFX_T_CHECK(fabs(vsw) > 0.02, "dub type change %u: the glide is not running at the change (speed %.4f)", k, vsw);
+        CFX_T_CHECK(added < limit[k], "dub type change %s -> %s: glide acceleration steps (jerk added %.3g)", type_name[from_to[k][0]], type_name[from_to[k][1]], added);
+        CFX_T_CHECK(arrive < 0.01, "dub type change %u: glide did not arrive (%.4f samples short)", k, arrive);
+    }
+}
+
 /* Ten minutes of audio with hold on, for each type: the loop neither decays nor grows. */
 static void test_hold_ten_minutes(unsigned ty) {
     const unsigned rate = 48000u;
@@ -423,6 +475,7 @@ int main(void) {
     test_self_oscillation();
     test_ring_out();
     test_glide_pitch();
+    test_type_change_during_glide();
     for (unsigned ty = 0; ty < 3u; ++ty) test_hold_ten_minutes(ty);
     test_renders();
     {
