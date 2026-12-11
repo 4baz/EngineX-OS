@@ -92,6 +92,7 @@ static inline struct cfx_processor *cfx_h_test_create(void *mem, size_t mem_size
     cfx_base_attach(&e->base, &cfx_h_test_vtbl);
     e->base.param[CFX_P_FEEDBACK] = 0.5f;
     e->base.param[CFX_P_TIME] = 0.5f;
+    e->base.param[CFX_P_X0] = 0.0f; /* no pre-delay by default */
     return &e->base;
 }
 
