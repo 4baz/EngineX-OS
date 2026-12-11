@@ -210,7 +210,15 @@ func (s *Server) streamingStemFallbackMap() map[string]stems.TrackMeta {
 
 // scanAllStemFiles lists every stem file with its resolved track.
 func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []stemsLibrary) {
+	all, libs, _ := s.scanAllStemFilesStatus(ctx)
+	return all, libs
+}
+
+// scanAllStemFilesStatus is scanAllStemFiles that also says whether a library could not be scanned at all (the third
+// result): its rows are then missing from the list, which a caller that caches the list must not take for "no Stems".
+func (s *Server) scanAllStemFilesStatus(ctx context.Context) ([]stems.StemFileInfo, []stemsLibrary, bool) {
 	libs := s.stemsLibraries()
+	failed := false
 	receipts := stems.LoadRenderReceipts(s.stemsStateDir())
 	fallbackMeta := s.streamingStemFallbackMap()
 	var all []stems.StemFileInfo
@@ -241,6 +249,7 @@ func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []
 			},
 		})
 		if err != nil {
+			failed = true
 			continue
 		}
 		for _, f := range files {
@@ -270,7 +279,7 @@ func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []
 		}
 		return strings.Compare(a.Filename, b.Filename)
 	})
-	return all, libs
+	return all, libs, failed
 }
 
 // rejectCrossOrigin refuses a deck-gateway POST that carries an Origin header:
