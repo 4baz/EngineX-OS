@@ -7293,6 +7293,9 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     }
     if (!oa_bgx_stream_started) oa_emit(o, OA_STARTED, NULL);
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    // Progressive records carry only the overview. The final EXPF body still owns the
+    // authoritative beat grid, which Engine must receive before completion.
+    if (oa_bgx_stream_seen && p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
     // The strip grows from now on; the run ends no earlier than the loader does, nor than the margin after the reply.
     if ((oa_bgx_stream_bins != OA_BGX_BINS && !oa_bgx_emit_overview(o, &p, finish)) || !oa_wait_until(o, finish)) {
         oa_emit(o, OA_STOPPED, NULL);
