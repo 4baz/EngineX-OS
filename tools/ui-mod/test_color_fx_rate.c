@@ -9,7 +9,11 @@
  * Round 2 review fixes (Dot task 142 on 27d5050e): test_filter_fast_move, test_bt_stale and test_route_switch. All three fail
  * against round 1 (-DR1_API); each fails alone when only its fix is taken out (coefficients applied whole per block / a rate that
  * never goes unknown, or one that also clears the Bluetooth path's / no route handover, or a handover without the post_owner
- * guard). Sanitizer builds skip the pinned rate-0 hashes (they are for the default -O2 code generation). */
+ * guard). Sanitizer builds skip the pinned rate-0 hashes (they are for the default -O2 code generation).
+ * Round-2 review, second pass (task 142 round 2): test_bt_gap (a pause over 1 s or a host takeover makes the rate unknown at the first
+ * call, at both window phases and for both host identities). -DR2_OLD_BT builds the same file against the hook before those fixes (the new
+ * state variables are not reset then): the new checks fail there, and so does the old pinned "three stalled windows publish 44100".
+ * test_color_fx_work.c has the render-rate change work bound. */
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
@@ -687,6 +691,9 @@ static void m_reset(void)
     bt_key = NULL;
     bt_key_miss = 0;
     bt_m_ns = bt_m_frames = 0;
+#if !defined(BASE_API) && !defined(R1_API) && !defined(R2_OLD_BT)
+    bt_last_ns = 0;
+#endif
     SET_RENDER_RATE(0);
     hook_test_clock = sim_clock;
     sim_ns = 5000000000ull;
@@ -946,6 +953,88 @@ static void test_bt_stale(void)
     SET_RENDER_RATE(0);
 }
 
+/* ---- 10b. A long gap in the callbacks, and a host that takes over (Dot review round 2, finding P3 "gap") ----
+ * After a window closes (bt_m_ns is 0) the old code reused the published rate for any pause: 3 s of silence still published the old
+ * rate on the first block and took 1.5 s to publish a new one; with a replacement host it kept the old rate on the first call
+ * and after the 65th call, when that host takes over. The time of the last accepted callback is now tracked on its own (bt_last_ns):
+ * a pause over BT_GAP_NS (1 s, ten times the longest legitimate period, a 4096-frame callback at 44.1 kHz) and a host takeover
+ * make the rate unknown at the first call, at either window phase. The Bluetooth capture keeps its last confirmed rate. */
+static double h_run(int h, unsigned rate, double secs, unsigned *lo, unsigned *hi, unsigned want)
+{
+    double t = 0, first = -1, period = 225.0 / rate;
+    for (; t < secs; t += period) {
+        sim_ns += (unsigned long long)(period * 1e9);
+        m_ret = cfx_publish_rate(&m_host[h], 225);
+        unsigned p = published();
+        if (p) { if (p < *lo || !*lo) *lo = p; if (p > *hi) *hi = p; }
+        if (first < 0 && p == want) first = t;
+    }
+    return first;
+}
+/* phase 0: until the window has just closed (bt_m_ns == 0); phase 1: until the window is 0.2 s old */
+static void settle(int phase, int h, unsigned rate)
+{
+    double period = 225.0 / rate;
+    for (int i = 0; i < 100000; ++i) {
+        if (phase == 0 && !bt_m_ns) return;
+        if (phase == 1 && bt_m_ns && sim_ns - bt_m_ns >= 200000000ull) return;
+        sim_ns += (unsigned long long)(period * 1e9);
+        m_ret = cfx_publish_rate(&m_host[h], 225);
+    }
+    CHECK(0, "settle(%d) never reached its phase", phase);
+}
+static void test_bt_gap(void)
+{
+    for (int phase = 0; phase < 2; ++phase)
+        for (int other = 0; other < 2; ++other) {
+            unsigned lo = 0, hi = 0;
+            m_reset();
+            h_run(0, 96000, 3.0, &lo, &hi, 96000);
+            CHECK(published() == 96000, "gap phase %d: 96 kHz not locked (%u)", phase, published());
+            settle(phase, 0, 96000);
+            CHECK(published() == 96000 && (phase == 0) == !bt_m_ns, "gap phase %d: wrong window phase (bt_m_ns %llu)", phase, bt_m_ns);
+            /* a pause under the threshold changes nothing at the first call (the window it falls in is rejected) */
+            if (!other) {
+                sim_ns += 800000000ull;
+                m_ret = cfx_publish_rate(&m_host[0], 225);
+                CHECK(published() == 96000, "gap phase %d: a 0.8 s pause dropped the rate (%u)", phase, published());
+                h_run(0, 96000, 3.0, &lo, &hi, 96000);
+                settle(phase, 0, 96000);
+            }
+            sim_ns += 3000000000ull;
+            m_ret = cfx_publish_rate(&m_host[other], 225);
+            printf("bt_gap: phase %d, %s host, first call after a 3 s pause: published %u, Bluetooth path %u\n", phase, other ? "replacement" : "same", published(), m_ret);
+            CHECK(published() == 0, "gap phase %d (%s host): the first call after 3 s still published %u (want unknown)", phase, other ? "replacement" : "same", published());
+            CHECK(m_ret == 96000 && bt_render == 96000, "gap phase %d: the Bluetooth path got %u (render %u), want the last confirmed 96000", phase, m_ret, bt_render);
+            /* the stream comes back at 44.1 kHz: never the old rate, and the new one within two windows (1.3 s) */
+            lo = hi = 0;
+            double t = h_run(other, 44100, 3.0, &lo, &hi, 44100);
+            printf("bt_gap: phase %d, %s host: 44.1 kHz published after %.2f s, published %u..%u\n", phase, other ? "replacement" : "same", t, lo, hi);
+            CHECK(t >= 0 && t <= 1.4, "gap phase %d (%s host): 44.1 kHz published after %.2f s (want within 1.4 s)", phase, other ? "replacement" : "same", t);
+            CHECK(hi == 44100 && lo == 44100, "gap phase %d (%s host): published %u..%u after the gap (the old 96000 must not come back)", phase, other ? "replacement" : "same", lo, hi);
+        }
+    /* A replacement host that calls after a short pause, while the first one is still the counted host: 64 calls of it in between
+     * return the last rate (the old host may come back), the 65th takes over and measures from scratch. */
+    {
+        unsigned lo = 0, hi = 0;
+        m_reset();
+        h_run(0, 96000, 3.0, &lo, &hi, 96000);
+        settle(0, 0, 96000);
+        sim_ns += 3000000000ull;
+        lo = hi = 0;
+        for (int i = 0; i < 70; ++i) {
+            sim_ns += 2343750;
+            cfx_publish_rate(&m_host[1], 225);
+            unsigned p = published();
+            CHECK(p == 0, "gap: replacement host call %d publishes %u (want unknown until it measures)", i + 1, p);
+            if (p) break;
+        }
+    }
+    hook_test_clock = NULL;
+    bt_render = bt_cand = 0;
+    SET_RENDER_RATE(0);
+}
+
 /* ---- 11. A style that changes side of the fader does not carry its audio across it (Dot review, finding P2 "route burst") ----
  * Through the hook, both nodes of a channel called in the order of the channel strip: the pre-fader node (ctl.node) and the
  * post-fader node (ctl.spare), 128 frames at 48 kHz. A 500 Hz sine at 0.55 FS goes to the pre-fader node; the fader is closed, so
@@ -1159,6 +1248,7 @@ int main(void)
     test_resonance_v2();
     test_filter_fast_move();
     test_bt_stale();
+    test_bt_gap();
     test_route_switch();
     printf("memory: struct sc_pioneer_fx %zu bytes, sc_pfx_instance %zu bytes, %u Color FX channels\n", sizeof(struct sc_pioneer_fx), sizeof(struct sc_pfx_instance), (unsigned)CFX_CHANNELS);
     if (failures) { printf("%d FAILED\n", failures); return 1; }

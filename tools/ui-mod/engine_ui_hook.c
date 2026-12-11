@@ -3367,6 +3367,7 @@ static unsigned bt_unknown;                    // 1: bt_render is no longer conf
 static const void *bt_key;                     // the host whose callbacks are counted: a second host or device calling the same
 static unsigned bt_key_miss;                   // master callback is not another render period; calls since bt_key last called
 static unsigned long long bt_m_ns, bt_m_frames; // that window: its start, and the frames of the callbacks after the first
+static unsigned long long bt_last_ns;          // the time of the last accepted callback (the counted host's); 0: none since the last invalidation
 static unsigned stream_rate;                   // SBC rate of the A2DP stream: 0 until the first encode, then 16, 32, 44.1 or 48 kHz
 
 // libsbc reinitialises bitpool to 32; its A2DP parser sets the format but ignores the negotiated bitpool
@@ -3572,24 +3573,50 @@ static unsigned long long bt_now(void) {
 // nothing is claimed about the rate, and Color FX keeps its 48 kHz tuning until two windows in a row answer again. The
 // return value, and so the Bluetooth capture, keeps the last confirmed rate: a speaker is not cut off for a stalled
 // window, and the same rate coming back is not a rate change there. A single stalled window changes nothing.
+// Round-2 review fix: a callback that has not run for over a second (BT_GAP_NS), and a host taking over, make the rate unknown
+// at the first call, before anything is published.
 // It runs whether or not a speaker listens, so the first one is heard from its first block; 0 until the first answer.
 #define BT_WINDOW_NS 500000000ull
 #define BT_RESTART_NS 1500000000ull
+// A callback that has not run for over a second is a render path that stopped (the longest legitimate period is a 4096-frame
+// callback at 44.1 kHz, 93 ms: ten times less). What was measured before says nothing about what comes now, so it is dropped at
+// the first call after the pause, not at the end of the next window.
+#define BT_GAP_NS 1000000000ull
 #define BT_STALE_WINDOWS 4u
+
+// Forget what was measured: the published rate becomes unknown (Color FX is told 0; the return value, and so the Bluetooth
+// capture, keeps the last confirmed rate), the candidate history, the stale count and the window start over.
+static void bt_forget(void) {
+    bt_cand = 0;
+    bt_cand_n = bt_stale_n = 0;
+    bt_unknown = 1;
+    bt_m_ns = 0;
+    bt_m_frames = 0;
+}
+
 static unsigned bt_measure(const void *host, int frames) {
     if (frames <= 0) return bt_render;
     static const unsigned rates[] = {44100, 48000, 88200, 96000};
+    unsigned long long now = bt_now();
+    if (bt_last_ns && now - bt_last_ns > BT_GAP_NS) {
+        // Any host's call after a long gap, before the host filter: the first block after the pause must not publish what was
+        // measured before it.
+        bt_forget();
+        bt_last_ns = 0;
+    }
     if (!bt_key || host == bt_key) {
         bt_key = host;
         bt_key_miss = 0;
     } else if (++bt_key_miss <= 64) {
         return bt_render;
     } else {
+        // The host that was counted stopped calling: a new one takes over, and its cadence is measured from scratch.
         bt_key = host;
         bt_key_miss = 0;
-        bt_m_ns = 0;
+        bt_forget();
+        bt_last_ns = 0;
     }
-    unsigned long long now = bt_now();
+    bt_last_ns = now;
     if (!bt_m_ns) {
         bt_m_ns = now;
         bt_m_frames = 0;
@@ -3597,12 +3624,8 @@ static unsigned bt_measure(const void *host, int frames) {
         bt_m_frames += (unsigned long long)frames;
         if (now - bt_m_ns >= BT_WINDOW_NS) {
             if (now - bt_m_ns > BT_RESTART_NS) {
-                // The callback did not run for over a second: what it measured before says nothing about what comes now.
-                bt_cand = 0;
-                bt_cand_n = bt_stale_n = 0;
-                bt_unknown = 1;
+                bt_forget();
                 bt_m_ns = now;
-                bt_m_frames = 0;
                 return bt_render;
             }
             unsigned long long hz = bt_m_frames * 1000000000ull / (now - bt_m_ns), snapped = 0;
