@@ -6920,13 +6920,15 @@ static int oa_shadow_perf(const char *path, char *out, size_t cap) {
 // chunk in the stored format; progress; trackData; detectionFinished(bpm as
 // float); finished. One block covering the whole track is the stored result.
 // Engine's deck loader decodes the whole file (3 s for 4 min on a JP07) and
-// then resets an unfinished analysis: grid, overview and peaks sent before it
-// were lost (BPM 120). The stock analysis always ended after the loader, so
-// the replay waits it out (idle, honouring stop) and then sends everything.
+// then resets an unfinished analysis: a result that finished before the loader
+// did was lost (BPM 120). The stock analysis always ended after the loader, so
+// the replay finishes (trackData, detectionFinished) no earlier than the loader's end.
+// Data sent while the loader still runs is kept, as stock's own blocks are, which is what lets
+// the overview strip grow during the wait.
 // The wait is counted from started_ms, the moment the replay's work began, not from the moment its data
 // is ready: the loader runs beside the work, so a result that took longer than the wait has already
 // outlasted the loader and must not wait again.
-static int oa_settle_since(void *o, const char *track, uint32_t len, long long started_ms) {
+static long long oa_settle_deadline(const char *track, uint32_t len, long long started_ms) {
     double rate = 0, seconds = 0;
     uint64_t samples = 0;
     if (len >= 16) {
@@ -6938,17 +6940,94 @@ static int oa_settle_since(void *o, const char *track, uint32_t len, long long s
     }
     long wait = OA_LOADER_MS + (long)(seconds * 1000 / 40);
     if (wait > 90000) wait = 90000;
+    return started_ms + wait;
+}
+
+// Idle (honouring stop) until the clock reaches until_ms; 0 when stopBeatDetection() came first.
+static int oa_wait_until(void *o, long long until_ms) {
     for (;;) {
         if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) return 0;
-        long long left = started_ms + wait - oa_bgx_now_ms();
+        long long left = until_ms - oa_bgx_now_ms();
         if (left <= 0) break;
         usleep(left < 50 ? (useconds_t)left * 1000 : 50000);
     }
     return !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
 }
 
+static int oa_settle_since(void *o, const char *track, uint32_t len, long long started_ms) {
+    return oa_wait_until(o, oa_settle_deadline(track, len, started_ms));
+}
+
 static int oa_settle(void *o, const char *track, uint32_t len) {
     return oa_settle_since(o, track, len, oa_bgx_now_ms());
+}
+
+// The overview strip of a replayed result grows block by block like Engine's own: stock sends the overview in
+// about 500 blocks of two bins, each with the whole grid, the running band maxima as the 3-byte trailer and
+// the progress. A replay that sends the whole strip at once leaves a blank bar until the loader wait is over.
+#ifndef OA_BGX_BUILD_MIN_MS
+#define OA_BGX_BUILD_MIN_MS 500 // a result that arrives late still builds visibly
+#endif
+#define OA_BGX_BLOCKS 512
+
+// An overview blob is >q bins, >q bins, >d, 3 bytes per bin, then the 3 maxima.
+static int oa_bgx_overview_bins(const char *ov, uint32_t len, uint64_t *bins) {
+    if (len < 27) return 0;
+    uint64_t n = 0, again = 0;
+    for (int i = 0; i < 8; i++) {
+        n = n << 8 | (uchar)ov[i];
+        again = again << 8 | (uchar)ov[8 + i];
+    }
+    if (!n || n != again || (uint64_t)len != 24 + 3 * n + 3) return 0;
+    *bins = n;
+    return 1;
+}
+
+// Emit the grid and the overview in stock-sized blocks, spread over the time left until until_ms (at least
+// OA_BGX_BUILD_MIN_MS). 0 when stopBeatDetection() came first; the caller ends the run.
+static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long until_ms) {
+    uint64_t bins = 0;
+    if (!oa_bgx_overview_bins(p->part[2], p->len[2], &bins)) { // not in the stored format: one whole block
+        if (p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
+        oa_emit_bytes(o, OA_OVERVIEW, p->part[2], p->len[2]);
+        oa_emit_bytes(o, OA_OVERVIEW_RGB, p->part[2], p->len[2]);
+        double progress = 1.0;
+        *(float *)((char *)o + OA_PROGRESS) = 1.0f;
+        oa_emit(o, OA_PROGRESS_SIG, &progress);
+        return 1;
+    }
+    uint64_t step = bins / OA_BGX_BLOCKS;
+    if (step < 2) step = 2;
+    uint64_t blocks = (bins + step - 1) / step;
+    uchar *block = malloc(24 + 3 * step + 3);
+    if (!block) return 1; // out of memory: the whole result still follows
+    const uchar *ov = (const uchar *)p->part[2];
+    long long begin = oa_bgx_now_ms(), span = until_ms - begin;
+    if (span < OA_BGX_BUILD_MIN_MS) span = OA_BGX_BUILD_MIN_MS;
+    uchar maxima[3] = {0, 0, 0};
+    for (uint64_t b = 0; b < blocks; b++) {
+        if (!oa_wait_until(o, begin + span * (long long)b / (long long)blocks)) {
+            free(block);
+            return 0;
+        }
+        uint64_t first = b * step, n = bins - first < step ? bins - first : step;
+        memcpy(block, ov, 24);
+        for (int i = 0; i < 8; i++) block[i] = (uchar)(n >> (56 - 8 * i)); // this block's bins; the total stays at [8..16)
+        memcpy(block + 24, ov + 24 + 3 * first, 3 * n);
+        for (uint64_t i = 0; i < n; i++)
+            for (int k = 0; k < 3; k++)
+                if (ov[24 + 3 * (first + i) + k] > maxima[k]) maxima[k] = ov[24 + 3 * (first + i) + k];
+        memcpy(block + 24 + 3 * n, b + 1 == blocks ? ov + 24 + 3 * bins : maxima, 3);
+        uint32_t len = (uint32_t)(24 + 3 * n + 3);
+        if (p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
+        oa_emit_bytes(o, OA_OVERVIEW, (const char *)block, len);
+        oa_emit_bytes(o, OA_OVERVIEW_RGB, (const char *)block, len);
+        double progress = (double)(first + n) / (double)bins;
+        *(float *)((char *)o + OA_PROGRESS) = (float)progress;
+        oa_emit(o, OA_PROGRESS_SIG, &progress);
+    }
+    free(block);
+    return 1;
 }
 
 // BeatGridX takeover for a never-analysed direct load. The service owns all
@@ -6962,19 +7041,23 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
         oa_log("bgx-fallback-stock", path, 0);
         return 0;
     }
-    if (!oa_settle_since(o, p.part[0], p.len[0], started_ms)) {
+    long long deadline = oa_settle_deadline(p.part[0], p.len[0], started_ms);
+    if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
         free(p.buf);
         oa_log("bgx-stopped-stock", path, 0);
         return 0;
     }
     oa_emit(o, OA_STARTED, NULL);
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
-    if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
-    oa_emit_bytes(o, OA_OVERVIEW, p.part[2], p.len[2]);
-    oa_emit_bytes(o, OA_OVERVIEW_RGB, p.part[2], p.len[2]);
-    double progress = 1.0, bpm = (float)p.bpm;
-    *(float *)((char *)o + OA_PROGRESS) = 1.0f;
-    oa_emit(o, OA_PROGRESS_SIG, &progress);
+    // The strip grows from now on; the run ends no earlier than the loader does.
+    if (!oa_bgx_emit_overview(o, &p, deadline) || !oa_wait_until(o, deadline)) {
+        oa_emit(o, OA_STOPPED, NULL);
+        oa_emit(o, OA_FINISHED, NULL);
+        free(p.buf);
+        oa_log("bgx-stopped", path, 0);
+        return 1;
+    }
+    double bpm = (float)p.bpm;
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
     oa_emit(o, OA_DONE, &bpm);
     oa_emit(o, OA_FINISHED, NULL);
