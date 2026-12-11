@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// INTERFACE.md: with timeout_ms=0 the deadline is max(20s, min(120s, duration*0.10 + 20s)); a
-// nonzero timeout_ms keeps its meaning (the caller's value, capped at the hook's 120 s ceiling).
+// INTERFACE.md: with timeout_ms=0 the deadline is max(20s, duration*0.10 + 20s); a
+// nonzero timeout_ms keeps its meaning. The production deadline has no global cap.
 func TestAnalyzerDeadlineScalesWithDuration(t *testing.T) {
 	for _, c := range []struct {
 		dur  float64
@@ -20,12 +20,13 @@ func TestAnalyzerDeadlineScalesWithDuration(t *testing.T) {
 		{180, 0, 38 * time.Second},
 		{360, 0, 56 * time.Second},
 		{1000, 0, 120 * time.Second},
-		{7200, 0, 120 * time.Second},
+		{7200, 0, 740 * time.Second},
 		{-5, 0, 20 * time.Second},
 		{360, 1, time.Millisecond},
 		{360, 5000, 5 * time.Second},
 		{10, 90000, 90 * time.Second},
-		{10, 600000, 120 * time.Second},
+		{10, 600000, 10 * time.Minute},
+		{3600, 0, 380 * time.Second},
 	} {
 		if got := analyzerDeadline(c.dur, c.ms); got != c.want {
 			t.Errorf("analyzerDeadline(%v, %d) = %v, want %v", c.dur, c.ms, got, c.want)

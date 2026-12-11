@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,6 +237,26 @@ func TestHookClientConformance(t *testing.T) {
 		if got := statusOf(t, rawRequest(t, h.sock, body(c.path))); got != c.want {
 			t.Errorf("%s: status %d, want %d", c.name, got, c.want)
 		}
+	}
+
+	// A stock-libav HE-AAC-like M4A is unavailable on the deck helper. The service must
+	// reject it promptly so the hook falls back to Engine without waiting for the analysis deadline.
+	heaac := filepath.Join(music, "unsupported-heaac.m4a")
+	if err := os.WriteFile(heaac, []byte{
+		0, 0, 0, 24, 'f', 't', 'y', 'p', 'M', '4', 'A', ' ', 0, 0, 0, 0,
+		'M', '4', 'A', ' ', 'm', 'p', '4', '2',
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startUnsupported := time.Now()
+	if ok, _, _ := hc.run(heaac); ok {
+		t.Fatal("unsupported HE-AAC-like M4A was accepted by the hook client")
+	}
+	if got := statusOf(t, rawRequest(t, h.sock, body(heaac))); got != http.StatusUnprocessableEntity {
+		t.Fatalf("unsupported HE-AAC-like M4A status %d, want 422", got)
+	}
+	if elapsed := time.Since(startUnsupported); elapsed > 10*time.Second {
+		t.Fatalf("unsupported HE-AAC-like M4A took %s, want prompt rejection", elapsed)
 	}
 
 	// 3. 408 on deadline (floor forced to 1 ms, timeout_ms=0 as the hook sends): fail-open, no state.

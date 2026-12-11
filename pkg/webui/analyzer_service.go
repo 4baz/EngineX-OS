@@ -45,22 +45,30 @@ const (
 
 // Variables only so tests can shrink them to force a 408; production never changes them.
 var (
-	analyzerMinTimeout = 20 * time.Second  // floor of the derived deadline
-	analyzerMaxTimeout = 120 * time.Second // the hook's hard ceiling; also the cap of an explicit timeout_ms
+	analyzerMinTimeout = 20 * time.Second // floor of the derived deadline
+	analyzerMaxTimeout time.Duration      // optional test cap; production leaves the duration uncapped
 )
 
-// analyzerDeadline is the analysis deadline. A nonzero timeout_ms is the caller's (capped at the
-// hook's 120 s ceiling). Zero derives it from the track length, as INTERFACE.md says:
-// max(20 s, min(120 s, duration*0.10 + 20 s)).
+// analyzerDeadline is the analysis deadline. A nonzero timeout_ms is the caller's value. Zero derives
+// it from the track length as max(20 s, duration*0.10 + 20 s). The watchdog around the decoder helper
+// handles stalled native decoders, so long tracks are allowed to finish instead of falling back after
+// an artificial global ceiling. analyzerMaxTimeout remains a test-only override.
 func analyzerDeadline(durationSec float64, timeoutMS int) time.Duration {
 	if timeoutMS > 0 {
-		return min(time.Duration(timeoutMS)*time.Millisecond, analyzerMaxTimeout)
+		d := time.Duration(timeoutMS) * time.Millisecond
+		if analyzerMaxTimeout > 0 {
+			d = min(d, analyzerMaxTimeout)
+		}
+		return d
 	}
 	if math.IsNaN(durationSec) || durationSec < 0 {
 		durationSec = 0
 	}
-	d := time.Duration(min(durationSec, 3600)*0.10*float64(time.Second)) + analyzerMinTimeout
-	return max(analyzerMinTimeout, min(analyzerMaxTimeout, d))
+	d := time.Duration(durationSec*0.10*float64(time.Second)) + analyzerMinTimeout
+	if analyzerMaxTimeout > 0 {
+		d = min(d, analyzerMaxTimeout)
+	}
+	return max(analyzerMinTimeout, d)
 }
 
 // estimateAnalyzerDuration is a cheap, header-only length estimate (seconds) used only to size the
@@ -196,7 +204,7 @@ func (s *Server) startAnalyzerService() {
 		Handler:           mux,
 		ReadHeaderTimeout: time.Second,
 		ReadTimeout:       time.Second,
-		WriteTimeout:      analyzerMaxTimeout + 2*time.Second,
+		WriteTimeout:      0, // the request context carries the duration-scaled deadline
 		IdleTimeout:       time.Second,
 	}
 	srv.SetKeepAlivesEnabled(false) // one response per connection
