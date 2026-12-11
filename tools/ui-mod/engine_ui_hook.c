@@ -1773,7 +1773,6 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
 enum { CFXN_MAXF = 2048, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
-#define CFXN_MAX_STEP 0.06f
 struct cfxn_chan {
     struct { unsigned state; int effect; unsigned rate; } bank[2]; /* state: SC_PFX_DIRTY.. (atomic); effect, rate: set before READY */
     unsigned fail; /* atomic: ((effect + 1) << 20) | rate of the last bank the worker could not make, 0 = none */
@@ -1781,8 +1780,6 @@ struct cfxn_chan {
     int live, xf, post; /* 1 + bank index of the processor carrying the wet path / the one fading out of a style change; side (1 = post) */
     float g, xt;        /* wet gain (0 = stock) and style-crossfade position, 0..1 */
     float sk;           /* a post-fader style over stock's pre-fader effect: the weight of that effect still in the main node's output */
-    float last[2];
-    int have_last;
     int base_dry;       /* the last block this channel put out skipped stock's effect (dry); 0 when stock ran */
     int from_stock;     /* the live bank is fading in from stock's output (stock played just before it started) */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
@@ -1883,7 +1880,6 @@ static void cfxn_drop(struct cfxn_chan *n) {
     n->idle = 0;
     n->from_stock = 0;
     n->sk = 0.0f;
-    n->have_last = 0;
 }
 
 /* Audio thread, the node that owns the new engine's wet path (the processor is LIVE on this channel, or just taken).
@@ -1971,14 +1967,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
                 float base = stock ? out[ch][i] : n->x[ch][i];
                 w = base + (w - base) * g;
             }
-            if (n->have_last && (target < 1.0f || xfading)) {
-                float d = w - n->last[ch];
-                if (d > CFXN_MAX_STEP) w = n->last[ch] + CFXN_MAX_STEP;
-                else if (d < -CFXN_MAX_STEP) w = n->last[ch] - CFXN_MAX_STEP;
-            }
-            w = sc_pfx_clamp_out(w);
-            n->last[ch] = w;
-            n->have_last = 1;
+            out[ch][i] = sc_pfx_clamp_out(w);
         }
     }
     n->g = g;
