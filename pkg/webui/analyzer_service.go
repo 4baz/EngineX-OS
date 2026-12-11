@@ -337,12 +337,16 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 			analyzerFail(w, http.StatusInternalServerError, "streaming response unavailable")
 			return
 		}
-		w.Header().Set("Content-Type", "application/x-enginex-expf-stream")
-		w.Header().Set("Connection", "close")
-		w.WriteHeader(http.StatusOK)
+		streamStarted := false
 		writeStream = func(kind byte, payload []byte) error {
 			if len(payload) == 0 || len(payload) > expfMaxBytes {
 				return errors.New("invalid streaming analyzer record")
+			}
+			if !streamStarted {
+				w.Header().Set("Content-Type", "application/x-enginex-expf-stream")
+				w.Header().Set("Connection", "close")
+				w.WriteHeader(http.StatusOK)
+				streamStarted = true
 			}
 			var frame [5]byte
 			binary.LittleEndian.PutUint32(frame[:4], uint32(len(payload)+1))
