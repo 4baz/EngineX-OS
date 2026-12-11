@@ -43,8 +43,8 @@ static void test_sweep(void) {
             for (unsigned i = 1; i < k; ++i) if ((d[i - 1u] - 1.9) * (d[i] - 1.9) < 0.0) ++cross; /* around the geometric centre 1.9 ms */
             double hz = (double)cross / 2.0 / 12.0;
             double nn = level ? 1.0 : (double)(cfx_ctl8(colour) - 128) / 127.0;
-            double oct = CFX_JET_OCT_MIN + CFX_JET_OCT_SPAN * nn;
-            double elo = CFX_JET_DMID_MS * pow(2.0, -0.5 * oct), ehi = CFX_JET_DMID_MS * pow(2.0, 0.5 * oct);
+            double oct = 1.4 + 3.9 * nn; /* params/jet.md: sweep depth 1.4 + 3.9 n octaves around 1.9 ms */
+            double elo = 1.9 * pow(2.0, -0.5 * oct), ehi = 1.9 * pow(2.0, 0.5 * oct);
             printf("jet sweep %u Hz, colour %.2f: delay %.2f .. %.2f ms (design %.2f .. %.2f), sweep %.2f Hz (design 0.49)\n", rates[r], (double)colour, lo, hi, elo, ehi, hz);
             CFX_T_CHECK(lo < elo + 0.08 + 0.4 * elo && lo > elo * 0.6 - 0.05, "jet %u Hz: shortest delay %.3f ms vs design %.3f", rates[r], lo, elo);
             CFX_T_CHECK(hi > ehi * 0.93 && hi < ehi * 1.05, "jet %u Hz: longest delay %.3f ms vs design %.3f", rates[r], hi, ehi);
@@ -57,11 +57,179 @@ static void test_sweep(void) {
         unsigned k = measure_sweep(48000u, 1.0f, ps[i], 12u, d, 600u);
         unsigned cross = 0;
         for (unsigned j = 1; j < k; ++j) if ((d[j - 1u] - 1.9) * (d[j] - 1.9) < 0.0) ++cross;
-        double want = CFX_JET_RATE_MIN_HZ * pow(2.0, CFX_JET_RATE_OCT * (double)ps[i]);
+        double want = 0.08 * pow(2.0, 5.23 * (double)ps[i]); /* params/jet.md */
         double hz = (double)cross / 2.0 / 12.0;
         printf("jet rate PARAM %.2f: %.2f Hz measured, %.2f Hz design (impulses every 25 ms resolve it up to about 10 Hz)\n", (double)ps[i], hz, want);
         CFX_T_CHECK(fabs(hz - want) < 0.25 * want + 0.15, "jet PARAM %.2f: rate %.2f Hz vs %.2f", (double)ps[i], hz, want);
     }
+}
+
+
+/* ---- design numbers of params/jet.md, written here independently of cfx_jet.h ---- */
+static const double ref_mix[] = {0.00, 0.00, 0.10, 0.25, 0.40, 0.60, 1.00, 0.95};  /* |colour| -> wet mix */
+static const double ref_level[] = {0.00, 0.00, 0.50, 1.00, 1.00, 1.30};            /* LEVEL -> wet trim */
+static double ref_fb(double n, double fbparam) { /* regeneration magnitude, cap 0.92 */
+    if (n <= 0.0) return 0.0;
+    double g = 0.85 * pow(n, 0.7) * (0.5 + fbparam);
+    return g > 0.92 ? 0.92 : g;
+}
+static double ref_n(int code) { return fabs(edj_bip(code)); }
+
+/* The control targets after a settle, read from the effect's smoothers, against the design law; the compensation too. */
+static void test_targets(void) {
+    const unsigned rate = 48000u;
+    static const int codes[] = {255, 240, 224, 192, 160, 140, 130, 0, 16, 32, 64, 100, 120};
+    static const float lvs[] = {0.5f, 1.0f, 0.25f};
+    static const float fbs[] = {0.5f, 0.0f, 1.0f};
+    for (unsigned c = 0; c < sizeof codes / sizeof codes[0]; ++c) {
+        for (unsigned k = 0; k < 3u; ++k) {
+            struct cfx_processor *p = edj_make(CFX_JET, 0, rate, 2u);
+            if (!p) return;
+            const struct cfx_jet *j = (const struct cfx_jet *)p;
+            cfx_set_parameter(p, CFX_P_COLOR, cfx_ctl8_norm(codes[c]));
+            cfx_set_parameter(p, CFX_P_LEVEL, lvs[k]);
+            cfx_set_parameter(p, CFX_P_FEEDBACK, fbs[k]);
+            cfx_set_parameter(p, CFX_P_PARAM, 0.25f * (float)k + 0.1f);
+            static float z[4800];
+            const float *in[2] = {z, z};
+            float *out[2] = {edj_aux[0], edj_aux[1]};
+            for (unsigned b = 0; b < 8u; ++b) cfx_process(p, in, out, 4800u);
+            const double n = ref_n(codes[c]), sgn = edj_bip(codes[c]) < 0.0 ? -1.0 : 1.0;
+            const double mix = edj_pwl(ref_mix, 4u, n) * edj_pwl(ref_level, 3u, (double)lvs[k]);
+            const double g = sgn * ref_fb(n, (double)fbs[k]);
+            CFX_T_CHECK(fabs((double)j->sm_mix.y - mix) < 1e-5, "jet colour code %d LEVEL %.2f: wet mix %.5f vs design %.5f", codes[c], (double)lvs[k], (double)j->sm_mix.y, mix);
+            CFX_T_CHECK(fabs((double)j->sm_fb.y - g) < 1e-5, "jet colour code %d FEEDBACK %.2f: regeneration %.5f vs design %.5f", codes[c], (double)fbs[k], (double)j->sm_fb.y, g);
+            CFX_T_CHECK(fabs((double)j->sm_oct.y - (n > 0.0 ? 1.4 + 3.9 * n : 0.0)) < 1e-5, "jet colour code %d: depth %.4f octaves vs design %.4f", codes[c], (double)j->sm_oct.y, 1.4 + 3.9 * n);
+            CFX_T_CHECK(fabs((double)j->sm_off.y - (0.10 + 0.15 * n)) < 1e-5, "jet colour code %d: stereo phase offset %.5f turns vs design %.5f", codes[c], (double)j->sm_off.y, 0.10 + 0.15 * n);
+            CFX_T_CHECK(fabs((double)j->sm_lp.y - 7500.0 * (1.0 - 0.35 * n)) < 0.01, "jet colour code %d: loop low-pass %.2f Hz vs design %.2f", codes[c], (double)j->sm_lp.y, 7500.0 * (1.0 - 0.35 * n));
+            CFX_T_CHECK(fabs((double)j->sm_rate.y - 0.08 * pow(2.0, 5.23 * (0.25 * (double)k + 0.1))) < 1e-3, "jet sweep rate %.4f Hz", (double)j->sm_rate.y);
+            CFX_T_CHECK(fabs((double)j->comp - sqrt(1.0 - 0.7 * g * g)) < 1e-4, "jet colour code %d: wet compensation %.5f vs design %.5f", codes[c], (double)j->comp, sqrt(1.0 - 0.7 * g * g));
+            const double fcl = 7500.0 * (1.0 - 0.35 * n), a = 1.0 - exp(-6.283185307179586 * fcl / (double)rate);
+            CFX_T_CHECK(fabs((double)j->q.a_lp - a) < 2e-4 * a + 1e-6, "jet colour code %d: loop low-pass coefficient %.5f vs %.5f", codes[c], (double)j->q.a_lp, a);
+            CFX_T_CHECK(fabs((double)j->q.a_hp - (1.0 - exp(-6.283185307179586 * 80.0 / (double)rate))) < 2e-6, "jet loop high-pass coefficient %.6f", (double)j->q.a_hp);
+            CFX_T_CHECK(j->q.lim == 1.6f, "jet saturator ceiling %.3f vs 1.6", (double)j->q.lim);
+            if (c == 0u && k == 0u) printf("jet targets: colour code 255 -> mix %.4f, regeneration %+.4f, depth %.3f oct, offset %.3f turns, loop low-pass %.0f Hz\n", (double)j->sm_mix.y, (double)j->sm_fb.y, (double)j->sm_oct.y, (double)j->sm_off.y, (double)j->sm_lp.y);
+        }
+    }
+}
+
+/* The first output sample of an impulse is the input times the normalisation 1 / (1 + 0.4 mix + 0.4 mix |g|) (nothing has come back yet). */
+static void test_normalisation(void) {
+    const unsigned rate = 48000u, n = 64u;
+    static const int codes[] = {255, 224, 192, 160, 140, 0, 32, 100};
+    static const float lvs[] = {0.5f, 1.0f, 0.25f};
+    for (unsigned c = 0; c < sizeof codes / sizeof codes[0]; ++c) {
+        for (unsigned k = 0; k < 3u; ++k) {
+            memset(edj_in[0], 0, (size_t)n * sizeof(float));
+            memset(edj_in[1], 0, (size_t)n * sizeof(float));
+            edj_in[0][0] = edj_in[1][0] = 0.5f;
+            struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, cfx_ctl8_norm(codes[c])}, {0, CFX_P_LEVEL, lvs[k]}, {0, CFX_P_FEEDBACK, 0.25f * (float)k + 0.25f}};
+            edj_run(CFX_JET, rate, ev, 3u, n, 64u);
+            const double nn = ref_n(codes[c]), mix = edj_pwl(ref_mix, 4u, nn) * edj_pwl(ref_level, 3u, (double)lvs[k]), g = ref_fb(nn, 0.25 * (double)k + 0.25);
+            const double want = 0.5 / (1.0 + 0.4 * mix + 0.4 * mix * g);
+            CFX_T_CHECK(fabs((double)edj_out[0][0] - want) < 2e-5, "jet colour code %d LEVEL %.2f: first sample %.6f vs design %.6f", codes[c], (double)lvs[k], (double)edj_out[0][0], want);
+        }
+    }
+}
+
+/* The right channel sweeps with a phase offset of 0.10 + 0.15 |colour| turns: delay readings of both channels, fitted to a sine of the
+ * known sweep rate in the log domain; also the depth (+-oct/2 octaves around 1.9 ms) and the centre. */
+static void test_stereo_phase(void) {
+    const unsigned rate = 48000u, secs = 12u, step = rate / 40u, n = secs * rate;
+    static const int codes[] = {255, 200, 160};
+    for (unsigned c = 0; c < 3u; ++c) {
+        memset(edj_in[0], 0, (size_t)n * sizeof(float));
+        memset(edj_in[1], 0, (size_t)n * sizeof(float));
+        for (unsigned i = step; i + step < n; i += step) edj_in[0][i] = edj_in[1][i] = 0.5f;
+        struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, cfx_ctl8_norm(codes[c])}, {0, CFX_P_PARAM, 0.5f}, {0, CFX_P_LEVEL, 1.0f}};
+        edj_run(CFX_JET, rate, ev, 3u, n, 480u);
+        const double f = 0.08 * pow(2.0, 5.23 * 0.5), tp = 6.283185307179586;
+        double a[2], b[2], m0[2];
+        double yy[2][600], tt[600];
+        unsigned k = 0;
+        for (unsigned i = step; i + step < n && k < 600u; i += step, ++k) {
+            unsigned lo = i + (unsigned)(0.00015 * rate), hi = i + (unsigned)(0.014 * rate);
+            for (unsigned ch = 0; ch < 2u; ++ch) {
+                float best = 0.0f;
+                unsigned at = lo;
+                for (unsigned q = lo; q < hi; ++q) {
+                    float v = fabsf(edj_out[ch][q]);
+                    if (v > best) { best = v; at = q; }
+                }
+                yy[ch][k] = log((double)(at - i) * 1000.0 / (double)rate / 1.9) / log(2.0);
+            }
+            tt[k] = (double)i / (double)rate;
+        }
+        for (unsigned ch = 0; ch < 2u; ++ch) { /* least squares y = m + a sin + b cos, normal equations */
+            double M[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+            for (unsigned q = 0; q < k; ++q) {
+                const double bas[3] = {1.0, sin(tp * f * tt[q]), cos(tp * f * tt[q])};
+                for (int r = 0; r < 3; ++r) {
+                    for (int col = 0; col < 3; ++col) M[r][col] += bas[r] * bas[col];
+                    M[r][3] += bas[r] * yy[ch][q];
+                }
+            }
+            for (int i = 0; i < 3; ++i) {
+                for (int r = i + 1; r < 3; ++r) {
+                    double fct = M[r][i] / M[i][i];
+                    for (int col = i; col < 4; ++col) M[r][col] -= fct * M[i][col];
+                }
+            }
+            double cof[3] = {0, 0, 0};
+            for (int i = 2; i >= 0; --i) {
+                double v = M[i][3];
+                for (int col = i + 1; col < 3; ++col) v -= M[i][col] * cof[col];
+                cof[i] = v / M[i][i];
+            }
+            m0[ch] = cof[0]; a[ch] = cof[1]; b[ch] = cof[2];
+        }
+        double ph[2], amp[2];
+        for (unsigned ch = 0; ch < 2u; ++ch) { ph[ch] = atan2(b[ch], a[ch]) / tp; amp[ch] = sqrt(a[ch] * a[ch] + b[ch] * b[ch]); }
+        double dphi = ph[1] - ph[0];
+        if (dphi < 0.0) dphi += 1.0;
+        const double nn = ref_n(codes[c]), want = 0.10 + 0.15 * nn, oct = 1.4 + 3.9 * nn;
+        printf("jet stereo phase, colour code %d: right leads by %.3f turns (design %.3f), depth %.2f / %.2f octaves peak (design %.2f), centre %+.3f / %+.3f octaves\n", codes[c], dphi, want, amp[0], amp[1], 0.5 * oct, m0[0], m0[1]);
+        CFX_T_CHECK(fabs(dphi - want) < 0.03, "jet colour code %d: stereo phase offset %.3f turns vs design %.3f", codes[c], dphi, want);
+        CFX_T_CHECK(fabs(amp[0] - 0.5 * oct) < 0.07 * oct && fabs(amp[1] - 0.5 * oct) < 0.07 * oct, "jet colour code %d: sweep depth %.2f / %.2f vs design %.2f octaves", codes[c], amp[0], amp[1], 0.5 * oct);
+        CFX_T_CHECK(fabs(m0[0]) < 0.12 && fabs(m0[1]) < 0.12, "jet colour code %d: sweep centre off 1.9 ms by %.3f / %.3f octaves", codes[c], m0[0], m0[1]);
+    }
+}
+
+
+/* Smoother times (params/jet.md): after one time constant of a colour step from the centre to full, a smoothed control has covered
+ * 1 - 1/e of the way; reset puts the sweep phase back to 0. */
+static void test_smoothing_and_reset(void) {
+    const unsigned rate = 48000u;
+    struct cfx_processor *p = edj_make(CFX_JET, 0, rate, 2u);
+    if (!p) return;
+    const struct cfx_jet *j = (const struct cfx_jet *)p;
+    static float z[4800];
+    const float *in[2] = {z, z};
+    float *out[2] = {edj_aux[0], edj_aux[1]};
+    cfx_process(p, in, out, 480u);
+    /* mix 40 ms, regeneration 60 ms, depth 120 ms: read at their own time constants (the sample after the step is 1 away) */
+    const struct { const char *name; unsigned ms; double target; const struct cfx_sm *sm; } chk[3] = {
+        {"mix", 40u, 0.95, &j->sm_mix}, {"regeneration", 60u, 0.85, &j->sm_fb}, {"depth", 120u, 5.3, &j->sm_oct}};
+    for (unsigned k = 0; k < 3u; ++k) {
+        struct cfx_processor *q = edj_make(CFX_JET, 1, rate, 2u);
+        if (!q) return;
+        const struct cfx_jet *jq = (const struct cfx_jet *)q;
+        cfx_process(q, in, out, 480u);
+        cfx_set_parameter(q, CFX_P_COLOR, 1.0f);
+        const unsigned want = chk[k].ms * rate / 1000u;
+        for (unsigned i = 0; i < want; ++i) cfx_process(q, in, out, 1u);
+        const struct cfx_sm *sm = k == 0u ? &jq->sm_mix : (k == 1u ? &jq->sm_fb : &jq->sm_oct);
+        const double got = (double)sm->y / chk[k].target;
+        printf("jet smoothing: %s covers %.3f of its step after %u ms (design %.3f)\n", chk[k].name, got, chk[k].ms, 1.0 - exp(-1.0));
+        CFX_T_CHECK(fabs(got - (1.0 - exp(-1.0))) < 0.03, "jet %s smoother: %.3f of the step after %u ms, design 0.632", chk[k].name, got, chk[k].ms);
+    }
+    cfx_reset(p);
+    CFX_T_CHECK(j->ph == 0.0f, "jet: sweep phase %.3f after reset, design 0", (double)j->ph);
+    cfx_set_parameter(p, CFX_P_COLOR, 1.0f);
+    cfx_process(p, in, out, 4800u);
+    CFX_T_CHECK(j->ph > 0.0f, "jet: sweep does not run");
+    cfx_reset(p);
+    CFX_T_CHECK(j->ph == 0.0f, "jet: sweep phase %.3f after a second reset, design 0", (double)j->ph);
 }
 
 /* Ring time of the regeneration: T20 of the impulse response, moderate versus maximum. */
@@ -199,7 +367,12 @@ int main(void) {
     edj_t_clicks(&cfg);
     edj_t_independence_mono(&cfg);
     edj_t_extremes(&cfg, 8.0f);
+    edj_t_hostile_neutral(&cfg);
     test_sweep();
+    test_targets();
+    test_normalisation();
+    test_stereo_phase();
+    test_smoothing_and_reset();
     test_ringing();
     test_level();
     test_reset_phase();

@@ -28,5 +28,11 @@ Voices (loop low-pass, second low-pass, high-pass, saturator ceiling, wow, flutt
 | tape | 5.2 kHz | 16 kHz | 80 Hz | 1.15 | 0.18 ms @ 0.55 Hz | 0.04 ms @ 7.3 Hz | 110 ms | 0.45 |
 | analog (BBD-like) | 2.8 kHz | 4.5 kHz | 120 Hz | 0.75 (dirty) | 0.35 ms | 0.06 ms | 200 ms | 0.30 |
 
-Switching the type moves every voice value through its smoother; the tail is kept.
+Switching the type moves every voice value through its smoother (60 ms): the loop filters, saturator ceiling, wow, flutter, speed
+limit and the glide time constant. The glide constants (`kg = 1 / (tau rate)` and the speed lag, 0.2 tau) are derived on the
+`CFX_COEF_BLOCK` lattice from the smoothed time constant, so a type change in the middle of a delay-time move does not step the
+glide's acceleration (test `test_type_change_during_glide`: largest jerk 1.8e-7 per sample squared, against 2.7e-6 to 4.3e-4 when the
+constants switched at once). The tail is kept.
+Input guard: every input sample goes through `cfx_in_guard` once (NaN reads 0, |x| <= 64 passes bit for bit, larger values and
+infinities clamp to +-64), then denormals read 0; the guarded value feeds the dry path, the send and the filters. The send path clamps at +-8.
 Neutral: COLOR codes 127 and 128 give exactly the input. Reset clears lines, filters (loop and dub), glide state, wow phases.

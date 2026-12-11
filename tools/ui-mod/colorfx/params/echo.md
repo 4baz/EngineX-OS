@@ -28,4 +28,5 @@ Hold with nothing in the loop (COLOR at the centre before it was engaged) freeze
 
 Neutral: COLOR codes 127 and 128 give exactly the input (send 0, empty line, `x + ret * 0`), bit for bit.
 Reset: lines, filters, glide state, wow phases cleared; smoothers snap to the parameters held at that moment.
-Input guard: NaN, inf and denormal inputs read as 0; the send path clamps at +-8.
+Input guard: every input sample goes through `cfx_in_guard` once (NaN reads 0, |x| <= 64 passes bit for bit, larger values and infinities clamp
+to +-64), then denormals read 0; the guarded value feeds the dry path and the send. The send path clamps at +-8.
