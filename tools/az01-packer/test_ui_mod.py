@@ -19959,7 +19959,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         """EmbeddedMain's Color FX state and functions, evaluated by node for one board."""
         main = bp.SERVICES_MAIN
         props = {}
-        for name in ("scCfxSlotIdsAll", "scCfxStyleIds", "scCfxStyleLabels", "scCfxTypesByBoard"):
+        for name in ("scCfxSlotIdsAll", "scCfxStyleIdsClassic", "scCfxStyleLabelsClassic", "scCfxStyleIdsNew", "scCfxStyleLabelsNew", "scCfxStyleIds", "scCfxStyleLabels", "scCfxTypesByBoard"):
             props[name] = re.search(r"readonly property var %s: (.*)" % name, main).group(1)
         derived = []
         for name in ("scCfxTypeIds", "scCfxTypeLabels", "scCfxSlotIds", "scCfxSlotLabels"):
