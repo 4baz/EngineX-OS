@@ -16,6 +16,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import struct
@@ -542,11 +543,15 @@ def migration_helper_problem(text):
     """Why a migration helper text cannot ship, or None. It must hold code, define migrate_data and parse as sh."""
     if not any(l.strip() and not l.lstrip().startswith('#') for l in text.splitlines()):
         return 'blank or comment-only'
-    # Any POSIX layout: `migrate_data() {`, `migrate_data ()` with the body on the next line, a `function` keyword, a subshell body.
+    # Layouts the deck's shell defines: `migrate_data() {`, `migrate_data ()` with the body on the next line, a subshell body,
+    # and the `function` keyword (not POSIX, but the deck's BusyBox ash 1.36 takes it; a dash build host refuses it below).
     if not re.search(r'^[ \t]*(?:function[ \t]+migrate_data(?:[ \t]*\([ \t]*\))?|migrate_data[ \t]*\([ \t]*\))[ \t]*(?:#[^\n]*)?\s*[{(]', text, re.M):
         return 'does not define migrate_data'
+    # The deck runs the helper with its /bin/sh (BusyBox ash). The build host checks it with its own `sh -n`, which can only be
+    # stricter in practice (dash); ENGINEX_MIGRATION_SHELL, e.g. "busybox ash", names the deck's shell for the tests.
     try:
-        r = subprocess.run(['sh', '-n'], input=text.encode(), capture_output=True, timeout=30)
+        r = subprocess.run([*shlex.split(os.environ.get('ENGINEX_MIGRATION_SHELL') or 'sh'), '-n'],
+                           input=text.encode(), capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         return f'cannot be syntax-checked: {exc}'
     if r.returncode:

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -2705,7 +2706,7 @@ class UnusableMigrationHelperTest(unittest.TestCase):
              'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf')
     HELPER = 'rootfs-overlay/usr/libexec/enginex-migration'
 
-    def build(self, helper_bytes):
+    def build(self, helper_bytes, env=None):
         repo = Path(__file__).resolve().parents[2]
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -2723,7 +2724,7 @@ class UnusableMigrationHelperTest(unittest.TestCase):
             t.addfile(info, io.BytesIO(body))
         r = subprocess.run([sys.executable, '-I', 'tools/az01-packer/build-data-bundle.py', '5.4.0.3', '--suite', 'fake.elf',
                             '--hook', 'fake.elf', '--ui-packs', 'ui.tar', '--out', 'out'],
-                           cwd=root, capture_output=True, text=True)
+                           cwd=root, capture_output=True, text=True, env={**os.environ, **(env or {})})
         return r, root / 'out'
 
     def assert_refused(self, data):
@@ -2751,8 +2752,8 @@ class UnusableMigrationHelperTest(unittest.TestCase):
         self.assertIn(old, real)
         return real.replace(old, new, 1).encode()
 
-    def assert_built(self, data):
-        r, out = self.build(data)
+    def assert_built(self, data, env=None):
+        r, out = self.build(data, env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(any(out.iterdir()))
 
@@ -2762,8 +2763,28 @@ class UnusableMigrationHelperTest(unittest.TestCase):
     def test_space_before_parens_helper_accepted(self):
         self.assert_built(self._reflowed('migrate_data() {', 'migrate_data ()\n  {'))
 
-    def test_function_keyword_helper_accepted(self):
-        self.assert_built(self._reflowed('migrate_data() {', 'function migrate_data {'))
+    # `function migrate_data {` is not POSIX. The deck's /bin/sh is BusyBox ash 1.36 (checked on the official 5.4.0 rootfs of
+    # SC5000, SC LIVE 4, SYSTEM ONE and PRIME 4 PLUS) and takes it; dash, the build hosts' sh, does not. So the validator must
+    # follow the shell it runs, and the deck-side claim is tested with a busybox ash.
+    FUNCTION_KEYWORD = ('migrate_data() {', 'function migrate_data {')
+
+    @staticmethod
+    def _accepts_function_keyword(*shell):
+        r = subprocess.run([*shell, '-n'], input=b'function f {\n :\n}\n', capture_output=True)
+        return r.returncode == 0
+
+    def test_function_keyword_helper_follows_the_validating_shell(self):
+        data = self._reflowed(*self.FUNCTION_KEYWORD)
+        if self._accepts_function_keyword(*shlex.split(os.environ.get('ENGINEX_MIGRATION_SHELL') or 'sh')):
+            self.assert_built(data)
+        else:
+            self.assert_refused(data)  # dash on the build hosts: refused loudly, never shipped unparsed
+
+    def test_function_keyword_helper_accepted_by_the_decks_busybox_ash(self):
+        busybox = os.environ.get('DECK_BUSYBOX') or shutil.which('busybox')
+        if not busybox or not self._accepts_function_keyword(busybox, 'ash'):
+            self.skipTest("needs a busybox ash that takes the function keyword (set DECK_BUSYBOX to the deck's busybox)")
+        self.assert_built(self._reflowed(*self.FUNCTION_KEYWORD), {'ENGINEX_MIGRATION_SHELL': f'{busybox} ash'})
 
     def test_command_group_named_migrate_data_is_not_a_definition(self):
         self.assert_refused(b'#!/bin/sh\nmigrate_data\n{ :; }\n')
