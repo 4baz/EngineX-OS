@@ -30,10 +30,10 @@ DJs need two distinct workflows depending on hardware architecture:
 
 - **Single-Switch Live Stream & Settings Sync**:
   - Preserve `Settings -> Services -> Live Stream` (`objectName: "ControlCenter_LiveStream"`, kept out of the top-level Control Center tab so it cannot be tapped by accident mid-set) synchronized with `:8080`.
-  - Toggling `Live Stream` on starts `pkg/broadcast` (Icecast/Shoutcast + `/live.mp3` + `/live.wav`, plus optional local set file recording `RecordSet` writing `<set>.wav` and companion `.txt` / `.cue` / `.mixcloud.txt` / `.json` sidecars) **and** opens an automatic timestamped `tracklist.Session`.
+  - Toggling `Live Stream` on starts `pkg/broadcast` (Icecast/Shoutcast + `/live.mp3` + `/live.wav`, plus the optional local set recording (`recordMix`, written to `<state>/recordings/`) with companion `.txt` / `.cue` / `.mixcloud.txt` / `.json` sidecars) **and** opens an automatic timestamped `tracklist.Session`.
   - Add `Auto Tracklist` (`auto_tracklist`, default `0` = Off) in `Settings -> Services` and `:8080`: when enabled on an all-in-one, starting/stopping the stock Engine recorder (`/Engine/Mixer/Recorder/Active`) also automatically opens/closes a timestamped tracklist session aligned to `00:00` of the recording and writes companion export files to `/data/enginex/state/tracklists/` (and alongside writable media `Sessions/` when present).
 - **Audible ("Played") Rule from Engine's Own Mixer State**:
-  - Exclude shadow slots (`scShadowIsShadowSlot(d)`).
+  - Exclude locked or shadow-held decks (`scDeckLocked(d)` / `scShadowHeldBy(d)` in the UI pack's `scDeckAudibleOnMaster`).
   - Deck `d` (`1..4`) is audible iff `/Engine/Deck{d}/PlayState == true` (true playback, excluding held CUE preview) **and** `/Engine/Mixer/Channel{d}/Volume/Level > 0.05` **and** `/Engine/Mixer/Channel{d}/Crossfader/PostCrossfadeLevel > 0.05` (falling back to `/Engine/Mixer/EnableXfader` + `/Engine/Mixer/CrossfaderPosition` if `PostCrossfadeLevel` is unavailable).
   - Continuous audibility is debounced (`1.5 s`) to ignore momentary scratch cuts while backdating the recorded `OffsetSec` to the exact instant the channel became audible (`±1 s` accuracy).
   - Updates Icecast/Shoutcast metadata (`UpdateMetadata`), appends to the active tracklist session, updates `/live/nowplaying.txt` (OBS text source), and sets `streamingNotice: true` when a streaming-service track plays during an active broadcast.
@@ -65,8 +65,8 @@ DJs need two distinct workflows depending on hardware architecture:
 ## 5. Risks & Mitigations
 
 - **Real-time audio isolation**: zero hooks added to `libengine-ui-hook.so` or the 96 kHz audio thread; all StageLinQ, peer-sync, and file export work runs inside `stream-sync` (`CPU3` / `SCHED_IDLE` guarded for audio capture).
-- **Shadow deck duplicate suppression**: standalone merge reads only `s.shadow.own` (local physical decks) and `s.shadow.peerDecks` (remote physical decks); on all-in-ones, `scShadowIsShadowSlot(d)` is explicitly skipped so muted/mirrored shadow lanes never enter the tracklist.
-- **Release gate & UI translation parity**: preserve `objectName: "ControlCenter_LiveStream"` (`visible: true`), verify `PatchDict` has zero duplicate keys, and update `tools/ui-mod/i18n.tsv`, `pkg/webui/index.html` (`en` / `zh-Hans` / `zh-Hant`), `docs/site/content.js`, and all three `README*.md` files in the same commit.
+- **Shadow deck duplicate suppression**: standalone merge reads only `s.shadow.own` (local physical decks) and `s.shadow.peerDecks` (remote physical decks); on all-in-ones, `scDeckLocked(d)` / `scShadowHeldBy(d)` decks are explicitly skipped so muted/mirrored shadow lanes never enter the tracklist.
+- **Release gate & UI translation parity**: preserve `objectName: "ControlCenter_LiveStream"` (`visible: true`), verify `PatchDict` has zero duplicate keys, and update `tools/ui-mod/i18n.tsv` and `pkg/webui/index.html` (`en` / `zh-Hans` / `zh-Hant` / `es`) in the same commit. `docs/site/content.js`, `docs/index.html` and the three `README*.md` files are written at release time, not in this branch (docs-at-release rule).
 - **LAN security**: `/api/tracklist/peer-sync` accepts requests only from private/link-local LAN peers (matching `shadow` peer endpoints), caps body size (`64 KiB`), and sanitizes control characters in exported filenames/CUE strings.
 
 ## 6. Test Plan
