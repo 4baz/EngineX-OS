@@ -34,7 +34,7 @@ int main(void) {
     rs_test_tail(&c, sp_rt_of_code(c.wet_color));
     /* RT60 against the colour code at the four table rates */
     static const int codes[] = {130, 150, 175, 200};
-    for (unsigned k = 0; k < 4u; ++k) rs_test_rt(&c, codes[k], 127, sp_rt_of_code(codes[k]), 0.12, 0.07);
+    for (unsigned k = 0; k < 4u; ++k) rs_test_rt(&c, codes[k], 127, sp_rt_of_code(codes[k]), 0.12, 0.06);
     /* size grows with the control: decay, wet level */
     {
         const unsigned rate = 48000u;

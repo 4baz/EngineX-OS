@@ -389,9 +389,9 @@ static void rs_test_rt(const struct rs_cfg *c, int color, int param, double nomi
         if (n > RS_N) n = RS_N;
         rs_impulse(c->effect, rates[k], color, param, n);
         unsigned from = (unsigned)(0.05 * rates[k]);
-        rt[k] = rs_rt60(rs_ir[0], n, from, rates[k], 0);
-        lo[k] = rs_rt60(rs_ir[0], n, from, rates[k], 1);
-        hi[k] = rs_rt60(rs_ir[0], n, from, rates[k], 2);
+        rt[k] = 0.5 * (rs_rt60(rs_ir[0], n, from, rates[k], 0) + rs_rt60(rs_ir[1], n, from, rates[k], 0)); /* mean of both channels */
+        lo[k] = 0.5 * (rs_rt60(rs_ir[0], n, from, rates[k], 1) + rs_rt60(rs_ir[1], n, from, rates[k], 1));
+        hi[k] = 0.5 * (rs_rt60(rs_ir[0], n, from, rates[k], 2) + rs_rt60(rs_ir[1], n, from, rates[k], 2));
         if (lo[k] > 0.0 && hi[k] / lo[k] > hf_ratio_max) hf_ratio_max = hi[k] / lo[k];
         printf("%s RT60 colour %d param %d at %u Hz: broadband %.3f s, low band %.3f s, high band %.3f s (design %.3f s)\n", c->name, color, param, rates[k],
                rt[k], lo[k], hi[k], nominal);
