@@ -144,6 +144,7 @@ static void cfx_crush_coefs(struct cfx_crush *c, float b, float tone) {
 }
 
 static void cfx_crush_process(struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
+    if (frames == 0u) return; /* an empty call touches nothing (buffers may be NULL) */
     struct cfx_crush *c = (struct cfx_crush *)p;
     if (!p->rate) {
         cfx_copy_through(p, in, out, frames);

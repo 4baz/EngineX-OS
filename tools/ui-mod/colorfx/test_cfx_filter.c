@@ -239,10 +239,16 @@ static void oracle_targets(int code, double param, double *olp, double *ohp, dou
     if (b < 0) *olp = d_lp_oct(u); else if (b > 0) *ohp = d_hp_oct(u);
     *mix = dsmooth(u / D_MIX_U);
 }
+/* Independent expectation of the 8-bit PARAM control (QA item 3): the value of its code, code 128 being exactly 0.5. */
+static double o_param_canon(double v) {
+    int c = v <= 0.0 ? 0 : (v >= 1.0 ? 255 : (int)floor(v * 255.0 + 0.5));
+    return c == 128 ? 0.5 : (double)c / 255.0;
+}
 static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, const struct cfx_t_ev *ev, unsigned nev, int code0, double p0) {
     struct osm olp, ohp, res, mix;
     double k_cut = exp(-1.0 / (D_TAU_CUT * rate)), k_res = exp(-1.0 / (D_TAU_RES * rate)), k_mix = exp(-1.0 / (D_TAU_MIX * rate));
     double a, b, m;
+    p0 = o_param_canon(p0);
     oracle_targets(code0, p0, &a, &b, &m);
     olp = (struct osm){a, a, 0, k_cut}; ohp = (struct osm){b, b, 0, k_cut}; mix = (struct osm){m, m, 0, k_mix}; res = (struct osm){p0, p0, 0, k_res};
     int code = code0;
@@ -251,7 +257,7 @@ static void oracle_run(const float *x, double *y, unsigned n, unsigned rate, con
     unsigned e = 0;
     for (unsigned i = 0; i < n; ++i) {
         while (e < nev && ev[e].at <= i) {
-            if (ev[e].id == CFX_P_COLOR) code = cfx_ctl8(ev[e].v); else if (ev[e].id == CFX_P_PARAM) param = ev[e].v;
+            if (ev[e].id == CFX_P_COLOR) code = cfx_ctl8(ev[e].v); else if (ev[e].id == CFX_P_PARAM) param = o_param_canon(ev[e].v);
             oracle_targets(code, param, &a, &b, &m);
             osm_set(&olp, a); osm_set(&ohp, b); osm_set(&mix, m); osm_set(&res, param);
             ++e;

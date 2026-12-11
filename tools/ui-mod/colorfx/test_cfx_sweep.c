@@ -591,8 +591,8 @@ static uint64_t fixed_render_hash(void) {
 static void test_determinism(void) {
     uint64_t h = fixed_render_hash(), h2 = fixed_render_hash();
     CFX_T_CHECK(h == h2, "two identical renders differ");
-    /* the value measured on aarch64 and on armhf (both built with -ffp-contract=off): a change here is a change of the sound */
-    CFX_T_CHECK(h == 0x3fb4a762ede4b084ull, "fixed render checksum %016llx differs from the recorded 0x3fb4a762ede4b084 (architecture or algorithm change)", (unsigned long long)h);
+    /* measured on aarch64 and armhf (-ffp-contract=off); re-pinned from 0x3fb4a762ede4b084: PARAM 0.7 is now canonicalised to its 8-bit code (QA item 3) */
+    CFX_T_CHECK(h == 0xa030a65f854bfb0eull, "fixed render checksum %016llx differs from the recorded 0xa030a65f854bfb0e (architecture or algorithm change)", (unsigned long long)h);
     printf("determinism: fixed 1 s stereo render checksum %016llx (compare native and armhf with -ffp-contract=off)\n", (unsigned long long)h);
 }
 
