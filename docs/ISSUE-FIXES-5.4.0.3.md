@@ -44,12 +44,25 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 | **Shadow copy workers joined on shutdown** | `pkg/webui` | - | `TBD` | - |
 | **PR #392 remainder: SoundCloud web client ID age, `dbhealer` busy warning (Djpd66)** | `pkg/providers`, `pkg/dbhealer` | - | `TBD` | - |
 | **Mod Hub validator parity** | `docs/mods`, `pkg/mods` | - | `TBD` | - |
+| **Stems Manager (Web Console) and deck `Analyze Again?` prompt** | `internal/stems`, `internal/stemsproc`, `pkg/webui`, `build_packs.py`, `i18n.tsv` | row owed (integration lane; see section 1b) | `TBD` | pending real deck (JP07 and one Gen-2 deck) |
+| **Boot splash never reuses a stock glyph slot for a different digit (stock 5.4.0 printed `5.4.0.4`)** | `tools/splash/splash_tool.py` | 623 | `TBD` | `TBD` (decode of the three Gen-1 splashes on the final candidate) |
+| **DRAFT(analyzer): analysis engine choice (Engine default, BeatGridX opt-in), Analyze Playlist, all formats (#290)** | `engine_ui_hook.c`, `pkg/analyzer`, `pkg/webui`, `build_packs.py`, `i18n.tsv` | new row (number assigned at merge) | `TBD` | pending real deck: first-load takeover, audio continuity, waveform parity |
+| **DRAFT(colorfx): Color FX at the measured render rate, continuous resonant Filter** | `engine_ui_hook.c`, `pioneer_fx.h`, `test_color_fx_*.c` | (no new row) | `TBD` | pending real deck: sound at 44.1, 48 and 96 kHz |
+| **DRAFT(mixstream): Mixstream Touch FX and six Sweep FX, `sweep-fx` gating** | `engine_ui_hook.c`, `build_packs.py`, `pkg/webui` | new row (number assigned at merge) | `TBD` | pending real deck (`NH08`, `NH08S`, `NH10`) |
+| **DRAFT(streaming): bounded streaming stalls; SoundCloud refresh order (#336, #392)** | `pkg/webui`, `pkg/providers` | new row (number assigned at merge) | `TBD` | - |
+| **DRAFT(gen2-gate): Gen-2 release gate (`release-gate-gen2.sh`), internal tooling, no user-visible change** | `tools/az01-packer`, `.claude/rules/release-workflow.md` | new row (number assigned at merge) | `TBD` | live-UI checks on `AZ04` are not covered by the sandbox |
 
 ---
 
 ## 1b. Deferred to 5.4.0.4
 
-- **Stems recalculate/delete, provenance map and WebUI Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.
+- **Stems Click Action setting, provenance map and queue-based Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.
+
+## 1c. Shipped instead: simple Stems Manager and `Analyze Again?`
+
+- **What ships**: the Web Console `Library → Stems Manager` and the deck prompt `Analyze Again?` (merge of `lane/stems-manager`, which includes `lane/stems-reanalyze`). They follow the maintainer's rule "just delete the existing Stems and recalculate": no new setting and no provenance map. Both use Engine's own `removeStemsFromDrive` → `tracksRemoved` → `startRenderTracks` for one track at a time, matched by exact library UUID and track id, and refuse a track that is loaded on any deck or whose deck state is unknown. `Delete` never renders. Stems made by Engine DJ Desktop stay visible in the Manager and are replaced only after a console warning.
+- **Tests**: `pkg/webui/stems_manager_test.go` (listing, exact-identity requests, cross-origin refusal), `tools/az01-packer/test_stems_manager_qml.py` and `test_stems_reanalyze_qml.py` (the deck flow on mocks), and the real-Engine smoke sandbox `stems-reanalyze-sandbox.sh`.
+- **Open**: no review verdict is recorded yet; a real-deck run with Stems made by Engine DJ Desktop, by the deck and by EngineX (JP07 and one Gen-2 deck); the checklist row for this feature is owed by the integration lane.
 
 ---
 
@@ -63,7 +76,7 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 - Gen-2 `5.4.0` bootstraps (`SCLIVE4`, `PRIME4PLUS` `JC11S`, `PRIME4G2` `AZ04=1`): `TBD`
 
 ### 2.2 Regression checklist walk (rows 612–623 and earlier)
-Rows `612`–`623` are new in this release: `612` #448, `613` #447, `614` #350, `615` #435, `616` #451, `617` PR #441, `618` #436, `619` BeatGridX, `620` Gen-2 APFS, `621` Stems recalculate/Manager, `622` official Stems worker, `623` NetEase swipe-left. Rows `600`–`611` (stack) are also walked. Result per row: `TBD`.
+Rows `612`–`623` are new in this release: `612` #448, `613` #447, `614` #350, `615` #435, `616` #451, `617` PR #441, `618` #436, `619` BeatGridX, `620` Gen-2 APFS, `621` official Stems worker (PR #440), `622` NetEase swipe-left, `623` boot-splash glyph fix. Rows `600`–`611` (stack) are also walked, and so are the rows the late lanes add (analysis engine, Mixstream FX, streaming stalls, Gen-2 gate) plus the owed Stems Manager / `Analyze Again?` row, once the integration lane has numbered them. Result per row: `TBD`.
 
 ### 2.3 Mandatory release gates (`5.4.0.2 -> 5.4.0.3`)
 
@@ -96,6 +109,9 @@ PLACEHOLDER: copy the 20 rows plus `RELEASE-TAG.txt` from the signed `SHA256SUMS
 - Boot-time saving, slow-USB recording Stop/Eject/Power Off, Engine Link drop (#360), battery-boot brightness (#350), Beatport switch (#435) and offline library (#451).
 - Fine Tempo `Shift` chord (PR #452), Hide Roll Triplets prompt (#448), Sync Guard (#447), LC6000 behind a hub (#436), PX effects on PRIME GO (#342).
 - APFS read-only on a real 32-bit Gen-2 deck (PR #370), BeatGridX import (PR #445), NetEase swipe-left (row 622).
+- Stems Manager and `Analyze Again?`: with Stems made by Engine DJ Desktop, by the deck and by EngineX, check that the list labels each source, `Recalculate` removes then renders, `Delete` only removes, a loaded track is skipped, the console shows done, failed or skipped, and the Desktop warning appears before `Recalculate`; on the deck, tap `Stems` on a stemmed track and confirm `Analyze Again?` (JP07 and one Gen-2 deck).
+- DRAFT(analyzer): `Profile → Library → Analysis Engine` with `BeatGridX` selected on JP07, SC LIVE 4 and SYSTEM ONE (first load of a never-analyzed track from USB, no stock grid flashing, no audible interruption, waveform and key parity with Engine); `Analyze Playlist` on an external drive.
+- DRAFT(colorfx), DRAFT(mixstream): listen to Color FX `Dub Echo`, `Space` and `Filter` at 44.1, 48 and 96 kHz; Touch FX and the six Sweep FX on a `Mixstream Pro` with `sweep-fx` on and off.
 - Standard `[NO AUTOMATED TEST]` items: manual dual-deck `MASTER` handoff, stock `LOAD` streaming playback, physical LED check.
 
 ## 5. Issues commented or closed
