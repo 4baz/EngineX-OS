@@ -1164,7 +1164,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for switch handlers")
     def test_both_bases_follow_external_state_after_clicks_in_all_languages(self):
         expected = {
-            "scBroadcastOn": "broadcast", "scProlinkShare": "prolinkShare",
+            "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
