@@ -184,6 +184,30 @@ static int emit_converted(av_api_t *api, struct SwrContext *swr,
     return got;
 }
 
+/* Native-rate frames cannot produce more samples than the input frame plus the
+ * resampler's small delay. Avoid a swr_get_out_samples query for every codec
+ * frame while keeping the same swr_convert path and PCM values. */
+static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
+                                      const uint8_t **in_data, int in_samples,
+                                      float **out_buf, int *out_cap) {
+    int need = in_samples + 256;
+    if (need < 16384) need = 16384;
+    if (need > *out_cap) {
+        if (need > (16 << 20)) return -1;
+        float *nb = (float *)realloc(*out_buf, (size_t)need * sizeof(float));
+        if (!nb) return -1;
+        *out_buf = nb;
+        *out_cap = need;
+    }
+    uint8_t *dst[1] = {(uint8_t *)(*out_buf)};
+    int got = api->swr_convert(swr, dst, *out_cap, in_data, in_samples);
+    if (got < 0) return -1;
+    if (got > 0 && fwrite(*out_buf, sizeof(float), (size_t)got, stdout) != (size_t)got) {
+        return -1;
+    }
+    return got;
+}
+
 static int parse_target_sr(const char *s, int *out_sr) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
@@ -365,7 +389,10 @@ int main(int argc, char **argv) {
                 if (sret >= 0 || sret == AVERROR(EAGAIN)) {
                     while (api.avcodec_receive_frame(ctx, frame) >= 0) {
                         drained = 1;
-                        if (emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap) < 0) {
+                        int emitted = target_sr == ctx->sample_rate
+                            ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap)
+                            : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap);
+                        if (emitted < 0) {
                             rc = 1;
                             api.av_frame_unref(frame);
                             break;
@@ -392,7 +419,10 @@ int main(int argc, char **argv) {
     if (rc == 0) {
         api.avcodec_send_packet(ctx, NULL);
         while (api.avcodec_receive_frame(ctx, frame) >= 0) {
-            if (emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap) < 0) {
+            int emitted = target_sr == ctx->sample_rate
+                ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap)
+                : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap);
+            if (emitted < 0) {
                 rc = 1;
                 api.av_frame_unref(frame);
                 break;
