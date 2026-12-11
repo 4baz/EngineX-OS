@@ -79,6 +79,8 @@ static long long fake_now(void) { return __atomic_load_n(&fake_ms, __ATOMIC_ACQU
 static void *fake_stop_runner;
 static long long fake_stop_at = -1;
 
+// (The request's own waits poll in real time while this clock stands still, so a fake-clock test must have its
+// service answer; one that never replies would spin.)
 static void fake_pause(useconds_t us) {
     __atomic_add_fetch(&fake_ms, (long long)(us / 1000), __ATOMIC_ACQ_REL);
     // stopBeatDetection() comes at a chosen moment: it sets the byte under the runner's mutex
@@ -386,6 +388,18 @@ int main(void) {
         memcpy(bad_ov, overview, sizeof overview);
         bad_ov[15] ^= 1; // the two bin counts disagree
         assert(!accepts(track, 68, beats, sizeof beats, bad_ov, sizeof overview, 128.0));
+        // a header count that only equals the length after 24 + 3 * n + 3 wraps modulo 2^64 (3 is invertible there)
+        {
+            uint64_t wrapped = 3073ull * 0xaaaaaaaaaaaaaaabull; // 3 * wrapped == 3073 (mod 2^64); 3073 is not a multiple of 3
+            uchar odd_ov[3100];
+            memset(odd_ov, 0, sizeof odd_ov);
+            for (int k = 0; k < 8; k++) odd_ov[k] = odd_ov[8 + k] = (uchar)(wrapped >> (56 - 8 * k));
+            assert(24 + 3 * wrapped + 3 == 3100); // the sum does wrap to the length
+            uint64_t bins_out = 0;
+            assert(!oa_bgx_overview_bins((const char *)odd_ov, sizeof odd_ov, &bins_out));
+            assert(!accepts(track, 68, beats, sizeof beats, odd_ov, sizeof odd_ov, 128.0));
+            assert(oa_bgx_overview_bins((const char *)overview, sizeof overview, &bins_out) && bins_out == 1024);
+        }
         // the BPM
         assert(!accepts(track, 68, beats, sizeof beats, overview, sizeof overview, 0.0));
         assert(!accepts(track, 68, beats, sizeof beats, overview, sizeof overview, -1.0));

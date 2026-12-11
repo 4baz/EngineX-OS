@@ -6612,7 +6612,9 @@ static int oa_bgx_overview_bins(const char *ov, uint32_t len, uint64_t *bins) {
         n = n << 8 | (uchar)ov[i];
         again = again << 8 | (uchar)ov[8 + i];
     }
-    if (!n || n != again || (uint64_t)len != 24 + 3 * n + 3) return 0;
+    // The length in the header's terms, without 24 + 3 * n + 3 in uint64: 3 is invertible modulo 2^64, so for every
+    // length some huge n makes that sum wrap to it.
+    if (!n || n != again || (len - 27) % 3 || n != (len - 27) / 3) return 0;
     *bins = n;
     return 1;
 }
@@ -7095,7 +7097,7 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     struct oa_perf p = {0};
     long long started_ms = oa_bgx_now_ms(); // the loader starts with the analysis, so the wait runs beside the request
     if (!oa_bgx_request_stop((const uchar *)o + OA_STOP, path, &p)) {
-        // A stopped load is not the service's fault: stock takes it and finds the stop at once.
+        // A stopped load is not the service's fault: the log says so, and stock takes the load as before.
         oa_log(__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) ? "bgx-stopped-stock" : "bgx-fallback-stock", path, 0);
         return 0;
     }
