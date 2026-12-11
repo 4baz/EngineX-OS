@@ -636,6 +636,124 @@ static void test_renders(void) {
     }
 }
 
+/* ---- mutation-hardening tests: numbers written from params/dub_echo.md, never read from cfx_dub_echo.h ---- */
+
+/* The control tables at their targets on a fine grid that includes every breakpoint (delay length by PARAM and TIME, loop gain, input volume,
+ * return gain, send, colour), to 1e-5 relative: a few percent in one table entry hides inside the burst-level tolerances above. */
+static void test_tables_exact(void) {
+    static const unsigned rates[] = {44100u, 48000u, 96000u};
+    for (unsigned r = 0; r < 3u; ++r) {
+        struct cfx_processor *p = edj_make(CFX_DUB_ECHO, 0, rates[r], 2u);
+        if (!p) return;
+        const struct cfx_dub_echo *e = (const struct cfx_dub_echo *)p;
+        const double dmax = (double)e->q.dmax;
+        for (int code = 0; code <= 255; ++code) {
+            cfx_set_parameter(p, CFX_P_PARAM, cfx_ctl8_norm(code));
+            const double want = fmin(fmax(dub_seconds(cfx_param_canon(cfx_ctl8_norm(code))) * (double)rates[r], 8.0), dmax);
+            CFX_T_CHECK(fabs(e->st[0].dt - want) <= 2.0e-5 * want, "dub %u Hz PARAM code %d: delay target %.4f samples, design %.4f", rates[r], code, e->st[0].dt, want);
+            cfx_set_parameter(p, CFX_P_TIME, cfx_ctl8_norm(code));
+            CFX_T_CHECK(fabs(e->st[0].dt - want) <= 2.0e-5 * want, "dub %u Hz TIME code %d: delay target %.4f samples, design %.4f", rates[r], code, e->st[0].dt, want);
+        }
+    }
+    struct cfx_processor *p = edj_make(CFX_DUB_ECHO, 0, 48000u, 2u);
+    if (!p) return;
+    const struct cfx_dub_echo *e = (const struct cfx_dub_echo *)p;
+    for (int k = 0; k <= 40; ++k) {
+        const float x = (float)k / 40.0f;
+        cfx_set_parameter(p, CFX_P_FEEDBACK, x);
+        double want = edj_pwl(ref_fb, 5u, (double)x);
+        CFX_T_CHECK(fabs((double)e->sm_fb.t - want) <= 1.0e-5 * (want + 0.01), "dub FEEDBACK %.3f: loop gain %.5f, design %.5f", (double)x, (double)e->sm_fb.t, want);
+        cfx_set_parameter(p, CFX_P_LEVEL, x);
+        want = edj_pwl(ref_in, 3u, (double)x);
+        CFX_T_CHECK(fabs((double)e->sm_in.t - want) <= 1.0e-5 * (want + 0.01), "dub LEVEL %.3f: input volume %.5f, design %.5f", (double)x, (double)e->sm_in.t, want);
+        cfx_set_parameter(p, CFX_P_X2, x);
+        want = edj_pwl(ref_ret, 4u, (double)x);
+        CFX_T_CHECK(fabs((double)e->sm_ret.t - want) <= 1.0e-5 * (want + 0.01), "dub X2 %.3f: return gain %.5f, design %.5f", (double)x, (double)e->sm_ret.t, want);
+    }
+    for (int code = 0; code <= 255; ++code) {
+        cfx_set_parameter(p, CFX_P_COLOR, cfx_ctl8_norm(code));
+        const double want = edj_pwl(ref_send, 5u, fabs(edj_bip(code)));
+        CFX_T_CHECK(fabs((double)e->sm_send.t - want) <= 1.0e-5 * (want + 0.01), "dub colour code %d: send %.5f, design %.5f", code, (double)e->sm_send.t, want);
+    }
+}
+
+/* Smoother times of params/dub_echo.md: send and input volume 30 ms, loop gain 50 ms, return 30 ms, hold 40 ms, voice values 60 ms. */
+static void test_smoother_times(void) {
+    edj_t_smoother("dub send", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_send), CFX_P_COLOR, 0.5f, 1.0f, 30.0);
+    edj_t_smoother("dub input volume", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_in), CFX_P_LEVEL, 0.5f, 1.0f, 30.0);
+    edj_t_smoother("dub loop gain", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_fb), CFX_P_FEEDBACK, 0.5f, 1.0f, 50.0);
+    edj_t_smoother("dub return", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_ret), CFX_P_X2, 0.5f, 1.0f, 30.0);
+    edj_t_smoother("dub hold", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_hold), CFX_P_HOLD, 0.0f, 1.0f, 40.0);
+    edj_t_smoother("dub loop low-pass (tone)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_lp), CFX_P_TONE, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("dub second low-pass (tone)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_lp2), CFX_P_TONE, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("dub high-pass (type)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_hp), CFX_P_TYPE, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("dub saturator ceiling (type)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_lim), CFX_P_TYPE, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("dub wow (type)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_wow), CFX_P_TYPE, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("dub flutter (type)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_flut), CFX_P_TYPE, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("dub speed limit (type)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_vmax), CFX_P_TYPE, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("dub glide time constant (type)", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, sm_taug), CFX_P_TYPE, 0.5f, 1.0f, 60.0);
+}
+
+/* The delay glide per type (params/dub_echo.md voices: tau, speed lag 0.2 tau, speed limit) followed to 0.01 samples, and the time lands exactly. */
+static void test_glide_trajectory(void) {
+    for (unsigned ty = 0; ty < 3u; ++ty) {
+        const struct ref_voice *v = &ref_voices[ty];
+        edj_t_glide_trajectory(type_name[ty], CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, st), ref_time, 5u, CFX_P_TYPE, type_val[ty], v->tau_g, 0.2 * v->tau_g, v->vmax, 0.01);
+    }
+}
+
+/* HOLD: whole-sample times on both channels (also with the stereo spread X3), threshold 0.5. */
+static void test_hold_times(void) { edj_t_hold_times("dub", CFX_DUB_ECHO, offsetof(struct cfx_dub_echo, st), CFX_P_X3, ref_time, 5u, 0.8); }
+
+/* The send path clamps at +-8; X2 = 0 (return gain 0) leaves the dry signal bit for bit and the return scales only the wet part. */
+static void test_send_clamp_and_return(void) {
+    const struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 0.5f}, {0, CFX_P_PARAM, 0.2f}};
+    edj_t_send_clamp("dub", CFX_DUB_ECHO, ev, 3u, 1);
+    const unsigned rate = 48000u, n = rate;
+    cfx_t_gen_noise(edj_in[0], n, 0.5f, 93u);
+    cfx_t_gen_noise(edj_in[1], n, 0.5f, 94u);
+    static const float levels[] = {0.0f, 0.25f, 1.0f};
+    for (unsigned k = 0; k < 3u; ++k) {
+        struct cfx_t_ev e2[4] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 0.5f}, {0, CFX_P_PARAM, 0.0f}, {0, CFX_P_X2, levels[k]}};
+        edj_run(CFX_DUB_ECHO, rate, e2, 4u, n, 480u);
+        for (unsigned ch = 0; ch < 2u; ++ch) {
+            if (k == 0u) CFX_T_CHECK(cfx_t_maxdiff(edj_out[ch], edj_in[ch], n) == 0.0f, "dub X2 0 ch%u: the output differs from the input (the dry path must stay whole)", ch);
+            else CFX_T_CHECK(cfx_t_maxdiff(edj_out[ch], edj_in[ch], rate / 30u) == 0.0f, "dub X2 %.2f ch%u: the dry part before the first repeat is changed", (double)levels[k], ch);
+        }
+    }
+}
+
+/* TYPE is the nearest of three (0 digital, 0.5 tape, 1 analog): just either side of the two boundaries at 0.25 and 0.75. */
+static void test_type_boundaries(void) {
+    static const float xs[] = {0.0f, 0.1f, 0.24f, 0.26f, 0.4f, 0.5f, 0.6f, 0.74f, 0.76f, 0.9f, 1.0f};
+    for (unsigned k = 0; k < sizeof xs / sizeof xs[0]; ++k) {
+        struct cfx_processor *p = edj_make(CFX_DUB_ECHO, 0, 48000u, 2u);
+        if (!p) return;
+        const struct cfx_dub_echo *e = (const struct cfx_dub_echo *)p;
+        cfx_set_parameter(p, CFX_P_TYPE, xs[k]);
+        const unsigned ty = xs[k] < 0.25f ? 0u : (xs[k] < 0.75f ? 1u : 2u);
+        CFX_T_CHECK(fabs((double)e->sm_lp.t - ref_voices[ty].lp) < 0.01 && fabs((double)e->sm_lim.t - ref_voices[ty].lim) < 1.0e-5,
+                    "dub TYPE %.2f: loop low-pass %.1f Hz and ceiling %.3f, design %s (%.1f Hz, %.3f)", (double)xs[k], (double)e->sm_lp.t, (double)e->sm_lim.t, type_name[ty], ref_voices[ty].lp, ref_voices[ty].lim);
+    }
+}
+
+/* The filter knobs engage along a smoothstep: points a quarter and three quarters of the way through the engagement band, where a straight
+ * ramp (0.25, 0.75) and the smoothstep (0.156, 0.844) differ. */
+static void test_knob_engagement_shape(void) {
+    static const float xs[] = {0.48125f, 0.51875f, 0.55625f, 0.44375f};
+    for (unsigned k = 0; k < 4u; ++k) {
+        for (unsigned which = 0; which < 2u; ++which) {
+            struct cfx_processor *p = edj_make(CFX_DUB_ECHO, 0, 48000u, 2u);
+            if (!p) return;
+            const struct cfx_dub_echo *e = (const struct cfx_dub_echo *)p;
+            cfx_set_parameter(p, which ? CFX_P_X1 : CFX_P_X0, xs[k]);
+            const struct cfx_dub_knob *kn = which ? &e->post : &e->pre;
+            const double u = fmin(1.0, 2.0 * fabs((double)xs[k] - 0.5)) / 0.15, want = ssmooth(u);
+            CFX_T_CHECK(fabs((double)kn->amt.t - want) < 1.0e-4, "dub %s knob %.5f: engagement %.5f vs smoothstep %.5f at %.3f of the band", which ? "post" : "pre", (double)xs[k], (double)kn->amt.t, want, u);
+        }
+    }
+}
+
 int main(void) {
     printf("struct sizes: cfx_dub_echo %zu bytes (two 1 s lines of %u floats + state); union cfx_any %zu bytes\n", sizeof(struct cfx_dub_echo), CFX_TAPE_LONG_LEN, sizeof(union cfx_any));
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -661,6 +779,13 @@ int main(void) {
     test_spread();
     test_type_change_during_glide();
     for (unsigned ty = 0; ty < 3u; ++ty) test_hold_ten_minutes(ty);
+    test_tables_exact();
+    test_smoother_times();
+    test_glide_trajectory();
+    test_hold_times();
+    test_send_clamp_and_return();
+    test_type_boundaries();
+    test_knob_engagement_shape();
     test_renders();
     {
         struct cfx_t_ev w[9] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 1.0f}, {0, CFX_P_PARAM, 0.9f}, {0, CFX_P_TYPE, 1.0f}, {0, CFX_P_X0, 0.3f}, {0, CFX_P_X1, 0.8f}, {0, CFX_P_X3, 1.0f}, {0, CFX_P_LEVEL, 1.0f}};
