@@ -486,6 +486,7 @@ int main(void) {
         assert(oa_bgx_replay(stream_runner, "/media/USB/Music/song.wav", prefs));
         assert(!pthread_join(stream_thread, NULL));
         assert(count_sig(OA_STARTED) == 1 && count_sig(OA_OVERVIEW) == 2 && count_sig(OA_OVERVIEW_RGB) == 2);
+        assert(first_sig(OA_STARTED) > first_sig(OA_OVERVIEW_RGB));
         assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 2].val == 128.0);
         assert(recs[first_sig(OA_OVERVIEW)].at == 150000);
         use_real_clock();
