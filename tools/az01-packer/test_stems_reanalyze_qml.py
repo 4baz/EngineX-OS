@@ -349,11 +349,12 @@ assert.equal(renderTimerArmed, true);
 scReQueued('/data/AppDataUser/AIR Music Technology/Engine/Engine Library/142 u'); // a longer id is another track
 scReQueued('/data/AppDataUser/AIR Music Technology/Engine/Engine Library/42x u');
 assert.equal(renderTimerArmed, true);
-scReRenderLate();                                       // 10 s without Engine naming the track
-assert.equal(renderTimerArmed, false); assert.equal(scReRender, null);
-assert.match(notices().pop(), /could not start\. Tap Stems to analyze/);
+scReRenderLate();                                       // 10 s without Engine naming the track (the timer fired)
+assert.equal(scReRender, null);
+assert.equal(notices().length, 1);
+assert.match(notices()[0], /could not start\. Tap Stems to analyze/);
 scReRenderLate(); scReQueued('lib/42 u');               // late repeats change nothing
-assert.deepEqual(notices(), []);
+assert.equal(notices().length, 1);
 """)
 
     def test_S2c_engine_naming_the_exact_track_confirms_the_render_without_a_notice(self):

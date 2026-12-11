@@ -148,8 +148,8 @@ assert.deepEqual(log, []); assert.equal(sent.pop().reason, 'identity');
 lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&uri=/media/a&trackId=' + ids[0] + '#x';
 scMgrStart(recalc());                                            // the id only appears inside the file's path
 assert.deepEqual(log, []); assert.equal(sent.pop().reason, 'identity');
-lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&trackId=' + ids[0] + '#x';
-scMgrStart(recalc());                                            // a complete field before a fragment is fine
+lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&trackId=' + ids[0] + '&uri=file:///media/USB/Music/Song.flac#x';
+scMgrStart(recalc());                                            // a complete field before &uri= is fine
 assert.deepEqual(log, [['remove', '42']]);
 """)
 
