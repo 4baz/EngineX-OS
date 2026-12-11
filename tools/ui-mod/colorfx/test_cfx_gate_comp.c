@@ -727,7 +727,9 @@ static void bench_one(const char *label, int colour, int param, int link) {
     const double blk = 1.0e6 * (double)block / (double)rate;
     printf("cpu %-34s: average %.1f us = %.2f %% of the %.2f ms block, p99 %.2f %%, worst %.2f %%\n", label, best_avg, 100.0 * best_avg / blk, blk / 1000.0, 100.0 * best_p99 / blk,
            100.0 * best_worst / blk);
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
     CFX_T_CHECK(best_avg < 0.10 * blk, "cpu %s: %.1f %% of the block on this host (target 10 %%)", label, 100.0 * best_avg / blk);
+#endif
 }
 static void test_cpu(void) {
     gc_music(48000u, 8u);
@@ -848,10 +850,10 @@ static void test_renders(void) {
         {"max-slow", 255, 255, 1}, {"gate-half", 64, 128, 1}, {"comp-half", 192, 128, 1}, {"max-unlinked", 255, 128, 0}};
     for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
         char nm[64];
-        snprintf(nm, sizeof nm, "music-%s", cases[c].name);
+        snprintf(nm, sizeof nm, "%s", cases[c].name);
         render_one(dir, nm, mus_[0], mus_[1], n, rate, cases[c].colour, cases[c].param, cases[c].link, NULL, 0u);
     }
-    render_one(dir, "music-sweep", mus_[0], mus_[1], n, rate, 128, 128, 1, sweep, ns);
+    render_one(dir, "sweep", mus_[0], mus_[1], n, rate, 128, 128, 1, sweep, ns);
     /* the stimulus with deep gaps: the gate is audible and measurable */
     gappy(ref_[0], ref_[1], n, rate);
     /* normalise the stimulus peak to -3 dBFS */
