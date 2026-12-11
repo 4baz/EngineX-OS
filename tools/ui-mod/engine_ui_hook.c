@@ -4245,17 +4245,20 @@ static int player_board(void) {
     }
     return !strncmp(code, "JP07", 4) || !strncmp(code, "JP08", 4) || !strncmp(code, "JP13", 4) || !strncmp(code, "JP14", 4);
 }
-static int mixstream_board_code(const char *code) {
-    return code && (!strncmp(code, "NH08", 4) || !strncmp(code, "NH10", 4));
+// #381 / Filter Reverb: the Mixstream edits apply to exactly three models, each on its own Engine profile: NH08 (MIXSTREAM PRO) on the
+// 5.4.0 first-generation Engine, NH08S and NH10 (Pro+ / Go) on the 5.4.0-sclive4 Engine. The whole code is compared, never a prefix, so a
+// look-alike (NH08X, NH08SX, NH10X, nh08) applies nothing, and a swapped model and profile (NH08 on the sclive4 Engine, NH08S on the
+// 5.4.0 Engine) applies nothing either. The code is read as a trimmed line (the devicetree string ends in NUL, a file may end in a newline).
+static int mixstream_board_for(const char *code, const char *profile) {
+    if (!code || !profile) return 0;
+    if (!strcmp(profile, "5.4.0")) return !strcmp(code, "NH08");
+    if (!strcmp(profile, "5.4.0-sclive4")) return !strcmp(code, "NH08S") || !strcmp(code, "NH10");
+    return 0;
 }
 static int mixstream_board(void) {
-    char code[8] = "";
-    FILE *f = fopen(product_code_path, "r");
-    if (f) {
-        if (!fgets(code, sizeof code, f)) code[0] = 0;
-        fclose(f);
-    }
-    return mixstream_board_code(code);
+    char code[16] = "";
+    if (!build || !alsa_read_trimmed_line(product_code_path, code, sizeof code)) return 0;
+    return mixstream_board_for(code, build->name);
 }
 static int four_deck_layout(void) {
     int v = 0;
@@ -5271,7 +5274,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_AUX] = aux_ready;
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
-    ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381: Mixstream Pro/Pro+/Go only
+    ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381 / Filter Reverb: NH08 on 5.4.0, NH08S / NH10 on 5.4.0-sclive4, nothing else
     for (unsigned i = 0; i < build->edit_count; i++)
         if (!edit_group_stock(base, build->edits[i].group)) ready[build->edits[i].group] = 0;
     for (unsigned i = 0; i < build->edit_count; i++) {
