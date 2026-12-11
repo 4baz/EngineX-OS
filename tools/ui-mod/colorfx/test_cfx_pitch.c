@@ -10,6 +10,18 @@ static struct cfx_t_ev evs[4096];
 
 static struct cfx_processor *mk(unsigned slot, unsigned rate, unsigned ch) { return cfx_t_make(CFX_PITCH, slot, rate, ch); }
 
+static float expected_pitch_code(unsigned code) {
+    if (code == 127u || code == 128u) return 0.0f;
+    float b = code < 127u ? -((float)(127u - code) / 127.0f) : ((float)(code - 128u) / 127.0f);
+    float x = fabsf(b), y;
+    if (x <= 0.1f) y = 3.5f * x;
+    else if (x <= 0.25f) y = 0.35f + (x - 0.1f) * (1.15f / 0.15f);
+    else if (x <= 0.5f) y = 1.5f + (x - 0.25f) * (3.5f / 0.25f);
+    else if (x <= 0.75f) y = 5.0f + (x - 0.5f) * (3.5f / 0.25f);
+    else y = 8.5f + (x - 0.75f) * (3.5f / 0.25f);
+    return b < 0.0f ? -y : y;
+}
+
 static void test_conformance(void) {
     struct cfx_t_opts o = cfx_t_opts_default();
     o.neutral_centre = 1;
@@ -19,6 +31,11 @@ static void test_conformance(void) {
 }
 
 static void test_curve(void) {
+    for (unsigned code = 0u; code < 256u; ++code) {
+        float got = cfx_pitch_semitones(cfx_ctl8_norm((int)code));
+        float want = expected_pitch_code(code);
+        CFX_T_CHECK(fabsf(got - want) < 1.0e-5f, "curve code %u: %.6f, expected %.6f", code, (double)got, (double)want);
+    }
     printf("colour code -> semitones:");
     static const int codes[] = {0, 20, 50, 80, 110, 126, 127, 128, 129, 130, 145, 175, 205, 235, 255};
     float prev = -100.0f;
@@ -40,6 +57,22 @@ static void test_curve(void) {
     printf("curve symmetry: worst |st(127-c) + st(128+c)| = %.3f\n", (double)worst); /* the 8-bit band is 127..128, so one code of asymmetry is the design */
     CFX_T_CHECK(worst < 0.2f, "curve asymmetry %.3f", (double)worst);
     printf("glide time constant: PARAM 0 %.1f ms, 0.5 %.1f ms, 1 %.1f ms\n", 1000.0 * (double)cfx_pitch_glide(0.0f), 1000.0 * (double)cfx_pitch_glide(0.5f), 1000.0 * (double)cfx_pitch_glide(1.0f));
+}
+
+static void test_rate_goldens(void) {
+    static const unsigned rates[3] = {44100u, 48000u, 96000u};
+    static const uint32_t expected[3] = {0x4c1d7921u, 0xc155d501u, 0x35bd09adu};
+    for (unsigned ri = 0; ri < 3u; ++ri) {
+        unsigned rate = rates[ri], n = rate * 2u;
+        struct cfx_processor *p = mk(0, rate, 2u);
+        cfx_t_gen_sine(tmp[0], n, 440.0, rate, 0.5f); memcpy(tmp[1], tmp[0], (size_t)n * sizeof(float));
+        const float *in[2] = {tmp[0], tmp[1]}; float *out[2] = {res[0], res[1]};
+        struct cfx_t_ev ev = {0, CFX_P_COLOR, 1.0f};
+        cfx_t_render(p, in, out, n, 225u, &ev, 1u, 0, 0);
+        uint32_t h = cfx_pas_fnv(res[0], n, 2166136261u); h = cfx_pas_fnv(res[1], n, h);
+        if (getenv("CFX_PRINT_GOLDEN")) printf("Pitch golden %u %08x\n", rate, (unsigned)h);
+        else CFX_T_CHECK(h == expected[ri], "Pitch golden %u: %08x, expected %08x", rate, (unsigned)h, (unsigned)expected[ri]);
+    }
 }
 
 static void test_neutral_and_latency(void) {
@@ -500,6 +533,12 @@ static void render_to(const char *name, const struct cfx_t_ev *ev, unsigned nev,
     cfx_t_render(p, in, out, NM, 480u, ev, nev, 0, 0);
     uint32_t h = cfx_pas_fnv(res[0], NM, 2166136261u);
     h = cfx_pas_fnv(res[1], NM, h);
+    static const struct { const char *name; uint32_t hash; } goldens[] = {
+        {"centre", 0x6dce62a0u}, {"min", 0xbd877d38u}, {"max", 0xb73b8737u}, {"sweep", 0xe29bb844u},
+        {"param0-steps", 0xa3b053a4u}, {"param50-steps", 0x94548e5cu}, {"param100-steps", 0xecb4cf97u}
+    };
+    for (unsigned gi = 0; gi < sizeof goldens / sizeof goldens[0]; ++gi)
+        if (strcmp(name, goldens[gi].name) == 0 && !getenv("CFX_PRINT_GOLDEN")) CFX_T_CHECK(h == goldens[gi].hash, "Pitch golden %s: %08x, expected %08x", name, (unsigned)h, (unsigned)goldens[gi].hash);
     struct cfx_pas_bands bi = cfx_pas_spectrum(mus[0], rate, NM, rate), bo = cfx_pas_spectrum(res[0], rate, NM, rate);
     double g = 20.0 * log10(cfx_pas_rms(res[0], rate, NM) / cfx_pas_rms(mus[0], rate, NM));
     float dc = 0.0f;
@@ -543,6 +582,7 @@ int main(void) {
     cfx_pas_music(mus[0], mus[1], NM, 48000u);
     test_conformance();
     test_curve();
+    test_rate_goldens();
     test_neutral_and_latency();
     test_accuracy();
     test_release();

@@ -13,6 +13,12 @@ static struct cfx_t_ev evs[2048];
 static struct cfx_processor *mk(unsigned slot, unsigned rate, unsigned ch) { return cfx_t_make(CFX_AUTO_TUNE, slot, rate, ch); }
 static struct cfx_auto_tune *at_of(struct cfx_processor *p) { return (struct cfx_auto_tune *)p; }
 
+static float expected_amount_code(unsigned code) {
+    if (code == 127u || code == 128u) return 0.0f;
+    float b = code < 127u ? ((float)(127u - code) / 127.0f) : ((float)(code - 128u) / 127.0f);
+    return b >= 0.7f ? 1.0f : b / 0.7f;
+}
+
 /* Renders in 64-frame blocks (events applied at block starts) and records the shifter's semitone value after each block. */
 static void run_trace(struct cfx_processor *p, const float *l, const float *r, float *ol, float *orr, unsigned n, const struct cfx_t_ev *ev, unsigned nev) {
     unsigned e = 0, k = 0;
@@ -35,6 +41,11 @@ static void test_conformance(void) {
 }
 
 static void test_units(void) {
+    for (unsigned code = 0u; code < 256u; ++code) {
+        float got = cfx_at_amount(cfx_ctl8_norm((int)code));
+        float want = expected_amount_code(code);
+        CFX_T_CHECK(fabsf(got - want) < 1.0e-6f, "amount code %u: %.7f, expected %.7f", code, (double)got, (double)want);
+    }
     /* snapping */
     CFX_T_CHECK(cfx_at_snap(60.4f, 0u, cfx_at_scales[2]) == 60 && cfx_at_snap(60.6f, 0u, cfx_at_scales[2]) == 61, "chromatic snap");
     CFX_T_CHECK(cfx_at_snap(61.0f, 0u, cfx_at_scales[0]) == 60, "C major: 61.0 ties to the lower note 60");
@@ -58,6 +69,22 @@ static void test_units(void) {
     CFX_T_CHECK(at_of(p)->scale == 0u && at_of(p)->key == 1u, "X0 0 -> major, X1 one step up -> C#: scale %u key %u", at_of(p)->scale, at_of(p)->key);
     cfx_set_parameter(p, CFX_P_X2, 1.0f);
     CFX_T_CHECK(cfx_absf(at_of(p)->tune_cents - 50.0f) < 1.0e-3f, "X2 1.0 -> +50 cents");
+}
+
+static void test_rate_goldens(void) {
+    static const unsigned rates[3] = {44100u, 48000u, 96000u};
+    static const uint32_t expected[3] = {0xe01cb475u, 0x3100feedu, 0x00cd4fddu};
+    for (unsigned ri = 0; ri < 3u; ++ri) {
+        unsigned rate = rates[ri], n = rate * 2u;
+        struct cfx_processor *p = mk(0, rate, 2u);
+        cfx_t_gen_sine(tmp[0], n, 460.0, rate, 0.5f); memcpy(tmp[1], tmp[0], (size_t)n * sizeof(float));
+        const float *in[2] = {tmp[0], tmp[1]}; float *out[2] = {res[0], res[1]};
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_PARAM, 1.0f}};
+        cfx_t_render(p, in, out, n, 225u, ev, 2u, 0, 0);
+        uint32_t h = cfx_pas_fnv(res[0], n, 2166136261u); h = cfx_pas_fnv(res[1], n, h);
+        if (getenv("CFX_PRINT_GOLDEN")) printf("Auto Tune golden %u %08x\n", rate, (unsigned)h);
+        else CFX_T_CHECK(h == expected[ri], "Auto Tune golden %u: %08x, expected %08x", rate, (unsigned)h, (unsigned)expected[ri]);
+    }
 }
 
 /* Mean absolute error in cents of the melody notes in y[] against the nearest ideal note, window w0..w1 s into each note (delayed by lat). */
@@ -451,6 +478,12 @@ static void render(const char *name, const float *l, const float *r, const struc
     cfx_t_render(p, in, out, NM, 480u, ev, nev, 0, 0);
     uint32_t h = cfx_pas_fnv(res[0], NM, 2166136261u);
     h = cfx_pas_fnv(res[1], NM, h);
+    static const struct { const char *name; uint32_t hash; } goldens[] = {
+        {"centre", 0x6dce62a0u}, {"min", 0xddce8305u}, {"max", 0x27fecb8du}, {"sweep", 0x59775311u},
+        {"melody-param50", 0x632ea7e1u}, {"melody-param25", 0x873b6a05u}, {"music-max", 0x6dce62a0u}, {"music-param50", 0x6dce62a0u}, {"melody-cmajor", 0x27fecb8du}
+    };
+    for (unsigned gi = 0; gi < sizeof goldens / sizeof goldens[0]; ++gi)
+        if (strcmp(name, goldens[gi].name) == 0 && !getenv("CFX_PRINT_GOLDEN")) CFX_T_CHECK(h == goldens[gi].hash, "Auto Tune golden %s: %08x, expected %08x", name, (unsigned)h, (unsigned)goldens[gi].hash);
     unsigned lat = cfx_get_latency_samples(p);
     double g = 20.0 * log10(cfx_pas_rms(res[0], rate, NM) / cfx_pas_rms(l, rate, NM));
     unsigned clip = 0;
@@ -494,6 +527,7 @@ int main(void) {
     memcpy(mel[1], mel[0], sizeof mel[0]);
     test_conformance();
     test_units();
+    test_rate_goldens();
     test_neutral();
     test_sines();
     test_melody();
