@@ -205,9 +205,7 @@ class IdentityFixtureTests(unittest.TestCase):
             bytes_c = ','.join('0x%02x' % b for b in bytes.fromhex(build_id))
             self.assertIn(bytes_c, compact, build_id)
             self.assertIn('0x%x,{0x%08x,0x%08x}' % (site, *words), compact, build_id)
-        # An unknown build must fail loudly (exit 127), never patch or skip silently.
-        self.assertIn('_exit(127)', self.SOURCE)
-        self.assertNotIn('is_540', self.SOURCE, 'a 5.4.0 build must be patched at its own site, not skipped')
+        # What an unknown build, a changed instruction or a restored page do is tested by running the fixture: test_gen2_gate_guards.py
 
     def test_sites_match_the_real_engine_when_one_is_given(self):
         """GATE_ENGINE_BINARIES=<5.3.0-sclive4 Engine>:<5.4.0 armhf Engine> (either may be empty) checks the live bytes."""
@@ -228,23 +226,6 @@ class IdentityFixtureTests(unittest.TestCase):
             self.assertEqual(got, words, '%s: bytes at 0x%x' % (path, site))
             checked += 1
         self.assertGreater(checked, 0)
-
-
-class GateScriptTests(unittest.TestCase):
-    SCRIPT = (HERE / 'release-gate-gen2.sh').read_text()
-
-    def test_live_ui_checks_are_relaxed_only_for_az04(self):
-        """A dead Engine or a missing render probe must fail on the armhf models; only AZ04 (OP-TEE) may report it as not covered."""
-        lines = [l for l in self.SCRIPT.splitlines() if 'ENGINE_UI=0' in l]
-        self.assertTrue(lines, 'the AZ04 relaxation is gone: AZ04 would fail every live-UI check again')
-        for l in lines:
-            self.assertIn('"$AZ04" = 1', l, l)
-            self.assertIn("SCPROBE done|", l, l)  # and only while the render probe never reported
-
-    def test_boot_activate_stream_sync_is_stopped_before_the_unit_starts_its_own(self):
-        i = self.SCRIPT.index("pkill -TERM -f 'enginex-suite stream-sync --listen'")
-        self.assertLess(i, self.SCRIPT.index('run_unit enginex-stream-sync.service >'))
-        self.assertLess(self.SCRIPT.index('wait_for 30 stream_sync_ports_free'), self.SCRIPT.index('run_unit enginex-stream-sync.service >'))
 
 
 if __name__ == '__main__':

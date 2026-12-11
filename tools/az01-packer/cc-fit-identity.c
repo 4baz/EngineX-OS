@@ -13,6 +13,9 @@
  *   5.4.0          build id 1e672e73...  predicate 0x3d6df4, caller 0x1a2558
  */
 #define _GNU_SOURCE
+#ifndef CC_FIT_ENGINE_PATH  /* only the tests build with another path, to run the fixture on a test program */
+#define CC_FIT_ENGINE_PATH "/usr/Engine/Engine"
+#endif
 #include <link.h>
 #include <stdint.h>
 #include <string.h>
@@ -34,6 +37,14 @@ static const struct engine_build builds[] = {
 
 static uintptr_t base;
 static const struct engine_build *found;
+
+static void refuse(const char *why) {  /* the gate log shows why the Engine is gone, not just that it is */
+    static const char head[] = "cc-fit-identity: ";
+    (void)!write(2, head, sizeof head - 1);
+    (void)!write(2, why, strlen(why));
+    (void)!write(2, "\n", 1);
+    _exit(127);
+}
 
 static int identify(struct dl_phdr_info *i, size_t size, void *unused) {
     (void)size; (void)unused;
@@ -57,20 +68,20 @@ static int identify(struct dl_phdr_info *i, size_t size, void *unused) {
     return 1;
 }
 __attribute__((constructor)) static void mock_identity(void) {
-    char exe[64];
+    char exe[256];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n <= 0) return;
     exe[n] = 0;
-    if (strcmp(exe, "/usr/Engine/Engine")) return;
+    if (strcmp(exe, CC_FIT_ENGINE_PATH)) return;
     dl_iterate_phdr(identify, NULL);
     const uint32_t replacement[] = {0xe3a00001, 0xe12fff1e}; // mov r0, #1; bx lr
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    if (!base || !found) _exit(127);
+    if (!base || !found) refuse("no table entry for this Engine build id");
     void *at = (void *)(base + found->site);
-    if (memcmp(at, found->expected, sizeof found->expected)) _exit(127);
+    if (memcmp(at, found->expected, sizeof found->expected)) refuse("the original instructions differ at the site");
     void *start = (void *)((uintptr_t)at & ~(page - 1));
-    if (mprotect(start, page, PROT_READ | PROT_WRITE)) _exit(127);
+    if (mprotect(start, page, PROT_READ | PROT_WRITE)) refuse("mprotect to read-write failed");
     memcpy(at, replacement, sizeof replacement);
-    if (mprotect(start, page, PROT_READ | PROT_EXEC)) _exit(127);
+    if (mprotect(start, page, PROT_READ | PROT_EXEC)) refuse("mprotect back to read-execute failed");
     __builtin___clear_cache(at, (char *)at + sizeof replacement);
 }

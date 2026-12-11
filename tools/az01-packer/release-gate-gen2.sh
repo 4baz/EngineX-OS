@@ -86,6 +86,55 @@ tcp_listening() {
         "$R/proc/net/tcp" "$R/proc/net/tcp6" 2>/dev/null
 }
 stream_sync_ports_free() { ! tcp_listening 1F90 1F91 19C3; }  # 8080 web, 8081 loopback API, 6595 embedded deemixd
+
+# Outside systemd boot-activate.sh starts stream-sync (and sshd) itself: that is its chroot branch. On a deck systemd runs the
+# unit instead, so stop that copy and let the unit's own start take :8080 / :8081 / :6595. Left running, it wins the bind, the
+# unit's copy exits ("address already in use") and the "still running" check sees a dead pid.
+stop_activator_stream_sync() {
+    in_root /run/gate/pkill -TERM -f 'enginex-suite stream-sync --listen' || :
+    check "$PHASE: the stream-sync boot-activate.sh started (no systemd here) is stopped before the unit's own start" \
+        wait_for 30 stream_sync_ports_free
+}
+
+# Did the Engine get as far as its UI, so that the live-UI checks apply? Always on armhf. The AZ04 Engine stops at the deck's
+# OP-TEE secure element in this sandbox, and only that exact outcome is reported as "not covered": it quit with the TestApp reason
+# and the render probe printed nothing at all. Anything else on AZ04 (a crash, a probe that started and stopped, an error line, no
+# TestApp quit at all) keeps every live-UI check, so it can FAIL.
+engine_ui_reached() { # <engine log>
+    [ "$AZ04" = 1 ] || return 0
+    grep -aq 'SCPROBE' "$1" && return 0
+    grep -aq 'Engine quit with reason: TestApp' "$1" || return 0
+    return 1
+}
+set_engine_ui() { # <engine log>: ENGINE_UI=1 when the live-UI checks apply, 0 when AZ04's Engine demonstrably stopped before its UI
+    if engine_ui_reached "$1"; then ENGINE_UI=1; else ENGINE_UI=0; fi
+}
+
+# The stock QML cache one stock Engine run leaves on /data, which the EngineX boot must purge (the 5.3.0.1 deck kept the stock UI).
+stock_qml_cached() { find "$W/datamnt" -name "$1" | grep -q .; }  # <cache file name>
+stale_cache_seed() { # <cache file name>: 0 = a stock cache is on /data, 1 = AZ04's Engine never got to compile QML (nothing planted)
+    local qmlc=$1
+    if [ "$AZ04" = 1 ] && ! wait_for "${GATE_AZ04_STOCK_WAIT:-60}" stock_qml_cached "$qmlc"; then
+        note "new: AZ04 stock Engine never reached its UI in the sandbox (OP-TEE): the stale-cache seed cannot be planted; the guard purge is covered by boot2's seeded files"
+        return 1
+    fi
+    if wait_for "$ENGINE_START" stock_qml_cached "$qmlc"; then
+        pass "new: a stock Engine run cached StreamingServices.qml in /data (stale-cache seed)"
+    else
+        # A stock Engine that never compiled QML is a failure on the armhf models, not a stale cache. Plant the file anyway, so the
+        # purge that follows is still exercised, but never report the planted file as the real thing.
+        mkdir -p "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml"
+        printf 'stock-qml-cache\n' > "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml/$qmlc"
+        fail "new: the stock Engine run did not cache StreamingServices.qml in /data within ${ENGINE_START}s (a hand-planted file stands in, so the purge is still exercised)"
+    fi
+}
+
+# The online update has installed: the bundle on /data is the new one. The version alone cannot tell on a same-version -rN
+# re-release (old and new both carry <VERSION>), so the release tag and a changed SHA256SUMS decide as well.
+update_installed() { # <SHA256SUMS digest of the bundle before the update>
+    grep -qx "$NEWV" "$D/version.txt" && grep -qx "$NEWV" "$D/bundle/version.txt" &&
+        grep -qx "$RELTAG" "$D/bundle/release-tag" && [ "$1" != "$(sha256sum < "$D/bundle/SHA256SUMS" 2>/dev/null)" ]
+}
 prolink_udp_50000_50002() { local p; p=$(prolink_udp_ports "$1"); grep -qw C350 <<< "$p" && grep -qw C352 <<< "$p"; }
 prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]; }
 
@@ -325,12 +374,7 @@ SH
     local engine_dropin=$R$UD/engine.service.d/99-enginex.conf
     chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile >> "$W/$name-boot.log" 2>&1 || chroot "$R" /usr/bin/dbus-daemon --system --fork || :
 
-    # Outside systemd, boot-activate.sh starts stream-sync (and sshd) itself: that is its chroot branch. On a deck systemd
-    # runs the unit instead, so stop that copy and let the unit's own start take :8080 / :6595 / :8081. Left running, it
-    # wins the bind, the unit's copy exits ("address already in use") and the "still running" check below sees a dead pid.
-    in_root /run/gate/pkill -TERM -f 'enginex-suite stream-sync --listen' || :
-    check "$name: the stream-sync boot-activate.sh started (no systemd here) is stopped before the unit's own start" \
-        wait_for 30 stream_sync_ports_free
+    stop_activator_stream_sync
     declare -A pid
     run_unit enginex-stream-sync.service > "$W/$name-stream-sync.log" 2>&1 & pid[stream-sync]=$!
     run_unit engine-guardian.service > "$W/$name-boot-guardian.log" 2>&1 & pid[boot-guardian]=$!
@@ -356,20 +400,7 @@ SH
         in_root "${engine_env[@]}" LD_PRELOAD="$engine_preload" /usr/Engine/Engine -d0 > "$W/new-stock-engine.log" 2>&1 &
         local stock=$! qmlc
         qmlc=$(printf '%s' :/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/StreamingServices.qml | sha1sum | cut -c1-40).qmlc
-        if [ "$AZ04" = 1 ] && ! wait_for 60 bash -c "find '$W/datamnt' -name '$qmlc' | grep -q ."; then
-            note "new: AZ04 stock Engine never reached its UI in the sandbox (OP-TEE): the stale-cache seed cannot be planted; the guard purge is covered by boot2's seeded files"
-        else
-            if wait_for "$ENGINE_START" bash -c "find '$W/datamnt' -name '$qmlc' | grep -q ."; then
-                pass "new: a stock Engine run cached StreamingServices.qml in /data (stale-cache seed)"
-            else
-                # Engine 5.4.0 can leave the sandbox in its TestApp handoff before compiling QML. Seed the exact
-                # stock-cache pathname so the following EngineX boot still exercises stale-cache quarantine.
-                mkdir -p "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml"
-                printf 'stock-qml-cache\n' > "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml/$qmlc"
-                pass "new: stale stock QML cache seeded at the stock pathname (TestApp sandbox fixture)"
-            fi
-            sleep 20
-        fi
+        ! stale_cache_seed "$qmlc" || sleep 20
         # The sandbox starts Engine through /usr/bin/env, so its full command line does not begin with
         # /usr/Engine/Engine.  Kill the exact process we started before the real Engine boot, otherwise
         # the second launch sees the stock display lock and exits with "another process running".
@@ -426,11 +457,10 @@ SH
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
-    # The AZ04 Engine needs the deck's OP-TEE secure element and stops before its UI in this sandbox ("TestApp"): the
-    # checks that need a live Engine or a rendered screen are then reported as not covered, never as passed. On the
-    # armhf models ENGINE_UI is always 1, so a dead Engine or a missing probe fails there.
+    # The checks that need a live Engine or a rendered screen are "not covered" only when AZ04's Engine demonstrably stopped
+    # before its UI (engine_ui_reached); on the armhf models ENGINE_UI is always 1.
     local ENGINE_UI=1
-    if [ "$AZ04" = 1 ] && ! grep -aq 'SCPROBE done|' "$log"; then ENGINE_UI=0; fi
+    set_engine_ui "$log"
     [ "$name" != new ] || [ "$ENGINE_UI" = 0 ] || : > "$W/new-engine-ui"
     if [ "$name" != old ]; then
         if [ "$ENGINE_UI" = 1 ]; then
@@ -491,8 +521,8 @@ SH
     if [ "$name" = old ]; then
         # Gen-2: the deck verifies the signature, downloads the image itself, compares its SHA-256 with the signed
         # list, unpacks the bundle and runs its install.sh; then it asks systemd to re-activate (shimmed).
-        check "old: the signed update was verified, downloaded and installed (bundle replaced by $NEWV)" \
-            wait_for "$UPDATE_TIMEOUT" bash -c "grep -qx '$NEWV' '$D/version.txt' && grep -qx '$NEWV' '$D/bundle/version.txt'"
+        check "old: the signed update was verified, downloaded and installed (bundle replaced by $NEWV, release tag $RELTAG)" \
+            wait_for "$UPDATE_TIMEOUT" update_installed "$before_sum"
         check "old: the new bundle is the signed one (release tag $RELTAG)" grep -qx "$RELTAG" "$D/bundle/release-tag"
         check "old: SHA256SUMS of the installed bundle changed and verifies" bash -c "[ '$before_sum' != \"\$(sha256sum < '$D/bundle/SHA256SUMS')\" ] && cd '$D/bundle' && grep -v ' bin/enginex-suite\$' SHA256SUMS | sha256sum -c --ignore-missing --quiet"
         check "old: the deck asked systemd to re-activate (shimmed systemd-run)" wait_for 60 grep -q 'systemd-run' "$R/tmp/gate-shim.log"
@@ -529,7 +559,7 @@ engine_checks() { # <phase> <engine log> <want pack files>
     check "$name: embedded deemixd /healthz" json "$W/$name-deemixd.json" "j.get('ok') is True"
     curl -sf http://127.0.0.1:8080/v1/enginex/ui > "$W/$name-ui.json" || :
     check "$name: GET /v1/enginex/ui reports $NEWV" json "$W/$name-ui.json" "j.get('version') == '$NEWV'"
-    if grep -aq 'SCPROBE done|' "$log" || [ "$AZ04" = 0 ]; then
+    if [ "$ENGINE_UI" = 1 ]; then
         check "$name: render probe reported (Settings -> Services, About)" wait_for "$ENGINE_START" grep -aq 'SCPROBE done|' "$log"
         files=$(sed -n "s|.*packs/$LANG_PACK: \([0-9]*\) files.*|\1|p" "$log" | awk '{s += $1} END {print s + 0}')
         check "$name: UI hook replaced all $want pack files + the gate probe (got ${files:-0})" test "${files:-0}" -ge $((want + 1)) -a "$want" -gt 0
