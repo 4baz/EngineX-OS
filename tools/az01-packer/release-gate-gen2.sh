@@ -793,10 +793,12 @@ export LANG_PACK=${GATE_LANG:-zh-Hans} ENGINE_START=${GATE_ENGINE_START:-300} EN
 export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30} UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900}
 # Patch counts are measured from the release candidate on each model family.  The 5.4.0.3 RC2
 # armhf run reports 36 memory edits on SCLIVE4, while the AZ04 bootstrap table remains 28.
+# NH08S / NH10 (Mixstream Pro+ / Go): no SC LIVE 4 AUX sites (-3), plus the 2 board-gated
+# Mixstream sites (Beat FX + Filter Reverb): 36 - 3 + 2 = 35.
 if [ "$AZ04" = 1 ]; then
     applied=28
 elif [ "$PRODUCT" = NH08S ] || [ "$PRODUCT" = NH10 ]; then
-    applied=37
+    applied=35
 else
     applied=36
 fi

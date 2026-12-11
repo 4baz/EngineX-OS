@@ -1937,6 +1937,9 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
         # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 2 #381/Filter Reverb Mixstream sites
         self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=33 ;; *) applied=31 ;; esac", gate)
+        # second generation: SC LIVE 4 measured 36 (incl. 3 AUX sites); NH08S / NH10 have no AUX sites but 2 Mixstream sites (Filter Reverb fix)
+        gate2 = (BUILD_PACKS.parent.parent / "az01-packer/release-gate-gen2.sh").read_text()
+        self.assertIn('elif [ "$PRODUCT" = NH08S ] || [ "$PRODUCT" = NH10 ]; then\n    applied=35\nelse\n    applied=36', gate2)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_connected_source_disables_listview_sections_to_prevent_demo_polish_loop(self):
