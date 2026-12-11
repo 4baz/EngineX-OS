@@ -379,6 +379,11 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(runErr, analyzer.ErrUnsupportedAudio) || strings.Contains(runErr.Error(), "unsupported audio format") || strings.Contains(runErr.Error(), "no native stream decoder"):
 		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
 		return
+	case strings.Contains(runErr.Error(), "ffmpeg failed") || strings.Contains(runErr.Error(), "enginex-avdec failed"):
+		// A decoder that cannot open a supported-container file, such as HE-AAC on
+		// the stock libav build, is an immediate stock-Engine fallback.
+		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
+		return
 	default:
 		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), runErr)
 		analyzerFail(w, http.StatusInternalServerError, "analysis failed")
