@@ -6681,24 +6681,29 @@ static void oa_pause_us(useconds_t us) {
     usleep(us);
 }
 
-static int oa_bgx_wait(int fd, short events, long long deadline_ms) {
+#define OA_BGX_STOP_POLL_MS 50
+
+// Wait for fd until deadline_ms. With a stop byte (the runner's OA_STOP) it waits in slices and gives up at once
+// when stopBeatDetection() has set it, so a stopped load does not sit out a request of up to OA_BGX_TIMEOUT_MS.
+static int oa_bgx_wait(int fd, short events, long long deadline_ms, const uchar *stop) {
     for (;;) {
+        if (stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE)) return 0;
         long long remaining = deadline_ms - oa_bgx_now_ms();
         if (remaining <= 0) return 0;
+        long long slice = stop && remaining > OA_BGX_STOP_POLL_MS ? OA_BGX_STOP_POLL_MS : remaining;
         struct pollfd pfd = {.fd = fd, .events = events};
-        int timeout = remaining > INT_MAX ? INT_MAX : (int)remaining;
+        int timeout = slice > INT_MAX ? INT_MAX : (int)slice;
         int rc = poll(&pfd, 1, timeout);
         if (rc > 0 && (pfd.revents & (events | POLLERR | POLLHUP))) return 1;
-        if (rc == 0) return 0;
-        if (rc < 0 && errno == EINTR) continue;
+        if (rc == 0 || (rc < 0 && errno == EINTR)) continue; // the slice is over or a signal came: look again
         return 0;
     }
 }
 
-static int oa_bgx_send(int fd, const char *buf, size_t len, long long deadline_ms) {
+static int oa_bgx_send(int fd, const char *buf, size_t len, long long deadline_ms, const uchar *stop) {
     size_t off = 0;
     while (off < len) {
-        if (!oa_bgx_wait(fd, POLLOUT, deadline_ms)) return 0;
+        if (!oa_bgx_wait(fd, POLLOUT, deadline_ms, stop)) return 0;
         ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
         if (n > 0) { off += (size_t)n; continue; }
         if (n < 0 && errno == EINTR) continue;
@@ -6741,7 +6746,8 @@ static int oa_bgx_content_length(const char *head, size_t len, size_t *out) {
     return 0;
 }
 
-static int oa_bgx_request(const char *path, struct oa_perf *p) {
+// stop: the runner's OA_STOP byte (or NULL); a set byte ends the request at once.
+static int oa_bgx_request_stop(const uchar *stop, const char *path, struct oa_perf *p) {
     if (!path || !*path || !p) return 0;
     char library[PATH_MAX], qpath[PATH_MAX * 2], qlib[PATH_MAX * 2], body[PATH_MAX * 4 + 256];
     const char *root = strstr(path, "/media/");
@@ -6772,7 +6778,7 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0 && errno != EINPROGRESS) {
         OA_BGX_DEBUG("bgx connect: %s\n", strerror(errno)); close(fd); return 0;
     }
-    if (!oa_bgx_wait(fd, POLLOUT, setup_ms)) { close(fd); return 0; }
+    if (!oa_bgx_wait(fd, POLLOUT, setup_ms, stop)) { close(fd); return 0; }
     int so_error = 0; socklen_t so_len = sizeof so_error;
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) || so_error) {
         OA_BGX_DEBUG("bgx connect completion: %s\n", strerror(so_error ? so_error : errno));
@@ -6782,8 +6788,8 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     n = snprintf(head, sizeof head,
                  "POST /v1/enginex/analyzer/track HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
                  (int)request_len);
-    if (n <= 0 || (size_t)n >= sizeof head || !oa_bgx_send(fd, head, (size_t)n, setup_ms) ||
-        !oa_bgx_send(fd, body, request_len, setup_ms)) {
+    if (n <= 0 || (size_t)n >= sizeof head || !oa_bgx_send(fd, head, (size_t)n, setup_ms, stop) ||
+        !oa_bgx_send(fd, body, request_len, setup_ms, stop)) {
         OA_BGX_DEBUG("bgx write failed errno=%s\n", strerror(errno));
         close(fd);
         return 0;
@@ -6792,7 +6798,7 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     char *raw = NULL;
     size_t got = 0, response_length = 0;
     for (;;) {
-        if (!oa_bgx_wait(fd, POLLIN, deadline_ms)) break;
+        if (!oa_bgx_wait(fd, POLLIN, deadline_ms, stop)) break;
         size_t capacity = raw ? response_length : sizeof raw_head;
         ssize_t nread = read(fd, (raw ? raw : raw_head) + got, capacity - got);
         if (nread < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
@@ -6825,6 +6831,11 @@ static int oa_bgx_request(const char *path, struct oa_perf *p) {
     close(fd);
     free(raw);
     return 0;
+}
+
+// Without a stop byte: the conformance harness and the tests call this one.
+__attribute__((unused)) static int oa_bgx_request(const char *path, struct oa_perf *p) {
+    return oa_bgx_request_stop(NULL, path, p);
 }
 
 static void oa_emit(void *o, int signal, void *arg) {
@@ -7064,8 +7075,9 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     if (!oa_bgx_enabled() || !path || !*path || (prefs && prefs[12])) return 0;
     struct oa_perf p = {0};
     long long started_ms = oa_bgx_now_ms(); // the loader starts with the analysis, so the wait runs beside the request
-    if (!oa_bgx_request(path, &p)) {
-        oa_log("bgx-fallback-stock", path, 0);
+    if (!oa_bgx_request_stop((const uchar *)o + OA_STOP, path, &p)) {
+        // A stopped load is not the service's fault: stock takes it and finds the stop at once.
+        oa_log(__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) ? "bgx-stopped-stock" : "bgx-fallback-stock", path, 0);
         return 0;
     }
     long long reply_ms = oa_bgx_now_ms();

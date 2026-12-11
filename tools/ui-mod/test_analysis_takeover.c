@@ -255,6 +255,41 @@ static void check_blocks(const uchar *ov, const uchar *beats, uint32_t beats_len
     assert(next == TEST_BINS && last == 1.0 && grids == seen);
 }
 
+// A service that takes the request, then stopBeatDetection() comes (the runner's stop byte is set) and no reply follows.
+// It waits up to 3 s for the hook to close the connection and records whether it had to give up on it.
+struct stalled_server {
+    int fd;
+    void *runner;
+    int hook_hung_on; // set when the hook was still on the connection after 3 s
+};
+
+static void *serve_stalled(void *arg) {
+    struct stalled_server *srv = arg;
+    int c = accept(srv->fd, NULL, NULL);
+    assert(c >= 0);
+    char req[4096];
+    size_t got = 0;
+    for (;;) { // the whole request, head and body
+        ssize_t r = read(c, req + got, sizeof req - 1 - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+        req[got] = 0;
+        char *sep = strstr(req, "\r\n\r\n");
+        if (sep) {
+            char *cl = strcasestr(req, "Content-Length:");
+            size_t body = cl ? (size_t)strtoul(cl + 15, NULL, 10) : 0;
+            if (got >= (size_t)(sep + 4 - req) + body) break;
+        }
+    }
+    __atomic_store_n((uchar *)srv->runner + OA_STOP, 1, __ATOMIC_RELEASE);
+    struct pollfd pfd = {.fd = c, .events = POLLIN};
+    int rc = poll(&pfd, 1, 3000); // the hook's close is a readable end of file
+    char probe;
+    if (rc <= 0 || read(c, &probe, 1) > 0) srv->hook_hung_on = 1;
+    close(c);
+    return NULL;
+}
+
 static void write_setting(const char *value) {
     FILE *f = fopen(settings_file, "w");
     assert(f);
@@ -468,6 +503,24 @@ int main(void) {
         }
         test_timeout_ms = 500;
         clear_recs();
+
+        // stopBeatDetection() while the request is out (the real clock: this is about sockets). The request has up to
+        // OA_BGX_TIMEOUT_MS (120 s in production); a stopped load must not sit it out. The hook gives the connection up
+        // within its 50 ms step and falls back to stock, which sees the stop.
+        {
+            use_real_clock();
+            test_timeout_ms = 60000;
+            clear_recs();
+            struct stalled_server stalled = {.fd = listener, .runner = runner};
+            pthread_t stalled_thread;
+            assert(!pthread_create(&stalled_thread, NULL, serve_stalled, &stalled));
+            assert(!oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+            assert(!pthread_join(stalled_thread, NULL));
+            assert(!stalled.hook_hung_on); // it closed the connection after the stop, it did not wait for a reply
+            assert(nrecs == 0);            // nothing emitted: stock takes the load and finds the stop
+            test_timeout_ms = 500;
+            runner[OA_STOP] = 0;
+        }
 
         // The same on the real clock, lower bounds only: the replay does wait for the loader's end.
         use_real_clock();
