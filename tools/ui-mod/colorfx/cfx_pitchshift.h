@@ -42,8 +42,9 @@ static const struct cfx_ps_cfg {
     float q[4];       /* the four sections of the 8th-order Butterworth anti-alias filter */
     float min_energy; /* correlation window energy below which no search is made */
     float cut_slew;   /* per control tick (16 samples) share of the way the anti-alias cut-off moves to its target */
+    float xfade;      /* cross-fade length as a share of the grain (0.5 = full overlap, sin^2 windows); the head plays alone in between */
     float edge_ramp;  /* a head closer than this to the write point (samples) fades out instead of clamping hard */
-} cfx_ps_cfg = {0.024f, 0.008f, 0.010f, 4u, 0.0015f, 0.012f, 0.02f, 0.005f, 12.0f, 1200.0f, 0.44f, {0.5098f, 0.6013f, 0.8999f, 2.5629f}, 1.0e-7f, 0.06f, 64.0f};
+} cfx_ps_cfg = {0.024f, 0.008f, 0.010f, 4u, 0.0015f, 0.012f, 0.02f, 0.005f, 12.0f, 1200.0f, 0.44f, {0.5098f, 0.6013f, 0.8999f, 2.5629f}, 1.0e-7f, 0.06f, 0.5f, 64.0f};
 
 struct cfx_ps {
     uint32_t rate, nch;
@@ -66,6 +67,17 @@ static inline float cfx_ps_clean(float x) {
 }
 /* Weight of a head by its distance to the write point: 1 beyond edge_ramp samples, falling to 0 at the 2-sample minimum. */
 static inline float cfx_ps_edge(double d) { return cfx_clampf((float)(d - 2.0) * (1.0f / cfx_ps_cfg.edge_ramp), 0.0f, 1.0f); }
+/* Weight of head A at grain position x (0 .. 1): rises over the first xfade of the grain, flat to the middle, falls over xfade after it; head B is
+ * the same shifted by half a grain, so the two weights sum to 1. */
+static inline float cfx_ps_window(float x) {
+    const float cf = cfx_ps_cfg.xfade;
+    float u;
+    if (x < cf) u = x / cf;
+    else if (x < 0.5f) return 1.0f;
+    else if (x < 0.5f + cf) u = 1.0f - (x - 0.5f) / cf;
+    else return 0.0f;
+    return 0.5f - 0.5f * cfx_cos_turns(0.5f * u);
+}
 static inline float cfx_ps_aa(struct cfx_biquad *q, float x) {
     return cfx_bq_run(&q[3], cfx_bq_run(&q[2], cfx_bq_run(&q[1], cfx_bq_run(&q[0], x))));
 }
@@ -219,7 +231,7 @@ static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st,
     float dr = nch > 1u ? ps->dry[1][(w - ps->dm) & dmask] : 0.0f;
     float ol = dl, orr = dr;
     if (live) {
-        const float wa = (0.5f - 0.5f * cfx_cos_turns((float)ps->ph * ps->inv_grain)), wb = 1.0f - wa;
+        const float wa = cfx_ps_window((float)ps->ph * ps->inv_grain), wb = 1.0f - wa;
         const float ea = cfx_ps_edge(ps->da), eb = cfx_ps_edge(ps->db);
         const float xa = wa * ea, xb = wb * eb;
         const int32_t ia = cfx_ps_ifloor(ps->da), ib = cfx_ps_ifloor(ps->db);
@@ -255,7 +267,8 @@ static inline void cfx_ps_run(struct cfx_ps *ps, float inl, float inr, float st,
     }
     cfx_op_lp(&ps->lp1, ps->mon_a, s);
     cfx_op_lp(&ps->lp2, ps->mon_a, ps->lp1);
-    ps->mon[w & mask] = ps->lp2;
+    /* below -200 dBFS the search sees silence: squares of smaller values would be denormal, which armhf computes slowly */
+    ps->mon[w & mask] = cfx_absf(ps->lp2) < 1.0e-10f ? 0.0f : ps->lp2;
     ps->w = w + 1u;
 }
 
