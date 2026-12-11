@@ -493,6 +493,48 @@ static void test_style_changes(void) {
     PR("style changes: %zu pairs x 2 sides, steps bounded, never silent\n", sizeof pairs / sizeof *pairs);
 }
 
+/* The style-change crossfade lasts the stated 30 ms (a zero-latency effect: nothing is held back by a warm-up). From the block that takes the
+ * new bank to the block that gives the old one back: 30 ms at 48 kHz is 1440 samples, so 7 blocks of 225; not shorter (a click), not longer (a smear). */
+static void test_crossfade_length(void) {
+    static const struct { int from, to; } pairs[] = {{SC_PFX_FILTER, SC_PFX_CRUSH}, {SC_PFX_CRUSH, SC_PFX_NOISE}, {SC_PFX_ECHO, SC_PFX_DUB_ECHO}};
+    for (unsigned p = 0; p < sizeof pairs / sizeof *pairs; ++p) {
+        world_reset();
+        claim(0);
+        publish(1, pairs[p].from, CFX_SLOT_ALL, 0);
+        knob(0, 0.85f);
+        run(0, 150, NULL);
+        assert(live(0) && cfxn[0].g == 1.0f && !cfxn[0].xf);
+        publish(1, pairs[p].to, CFX_SLOT_ALL, 0);
+        int taken = -1, done = -1;
+        for (int b = 0; b < 100 && done < 0; ++b) {
+            run(0, 1, NULL);
+            if (taken < 0 && cfxn[0].xf) taken = b;
+            if (taken >= 0 && !cfxn[0].xf) done = b;
+        }
+        PR("crossfade %d -> %d: taken at block %d, released at block %d (%d blocks)\n", pairs[p].from, pairs[p].to, taken, done, done - taken + 1);
+        assert(taken >= 0 && done >= 0);
+        assert(done - taken + 1 >= 6 && done - taken + 1 <= 8); /* 7 blocks = 1575 samples for 1440 */
+    }
+}
+
+/* HOLD (a loop the processor keeps playing) is never handed back while it is on, however quiet the output looks: silent input, knob at centre. */
+static void test_hold_is_not_handed_back(void) {
+    world_reset();
+    claim(0);
+    amp_in = 0.0f; /* silence in from the start: the held loop is empty, so output and input are equally quiet, which on its own looks idle */
+    publish(1, SC_PFX_ECHO, CFX_SLOT_ALL, 0);
+    knob(0, 0.85f);
+    run(0, 120, NULL);
+    assert(live(0) && cfxn[0].g == 1.0f);
+    const int lb = live(0) - 1;
+    cfxn_proc(0, lb)->param[CFX_P_HOLD] = 1.0f; /* the glue only writes COLOR: HOLD stays as set */
+    knob(0, 0.5f);
+    run(0, 8 * 48000 / N, NULL);
+    assert(live(0) == lb + 1 && cfxn[0].idle == 0u); /* still there after eight seconds, never counted idle */
+    cfxn_proc(0, lb)->param[CFX_P_HOLD] = 0.0f;
+    assert(until_handed_back(0, 8000, NULL) >= 0); /* released the moment the hold is off and the tail is gone */
+}
+
 /* Pending: a style selected before the worker has made its bank plays stock, and the style in use stays until the bank is there. */
 static void test_pending_and_retain(void) {
     world_reset();
@@ -1126,6 +1168,8 @@ int main(void) {
     test_centre_is_stock();
     test_every_style();
     test_style_changes();
+    test_crossfade_length();
+    test_hold_is_not_handed_back();
     test_pending_and_retain();
     test_rate_changes();
     test_handback_latency();
