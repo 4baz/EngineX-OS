@@ -616,6 +616,38 @@ static void test_hold_partial_model(void) {
     }
 }
 
+/* Wow and flutter fade out linearly with HOLD: the delay is dt + (1 - h) (wow sin + flutter sin). An impulse sent in at sample 0 (muted to 1 - 2h by
+ * the hold) comes back where i - d(i) = 0; the model solves that by fixed-point iteration and the peak of the echo must be within 1.5 samples. */
+static void test_wow_fade_with_hold(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    static const float hs[] = {0.0f, 0.1f, 0.2f, 0.3f, 0.4f};
+    for (unsigned which = 0; which < 2u; ++which) {
+        for (unsigned k = 0; k < sizeof hs / sizeof hs[0]; ++k) {
+            struct cfx_tape_q q;
+            struct cfx_tape_st s;
+            q_neutral(&q, mask);
+            const double depth = which ? 40.0 : 400.0, fm = which ? 7.0 : 0.7, D = which ? 2500.0 : 3000.0;
+            if (which) { q.flut = (float)depth; q.flut_inc = (float)(fm / (double)rate); }
+            else { q.wow = (float)depth; q.wow_inc = (float)(fm / (double)rate); }
+            q.hold = hs[k];
+            cfx_tape_st_clear(&s);
+            memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+            s.dt = D;
+            unsigned at = 0;
+            float best = 0.0f;
+            for (unsigned i = 0; i < 4500u; ++i) {
+                const float y = cfx_tape_run(&s, line, mask, &q, i == 0u ? 1.0f : 0.0f);
+                if (i > 100u && fabsf(y) > best) { best = fabsf(y); at = i; }
+            }
+            double istar = D;
+            for (int it = 0; it < 60; ++it) istar = D + (1.0 - (double)hs[k]) * depth * sin(6.283185307179586 * fm * istar / (double)rate);
+            printf("%s fade with hold h=%.1f: echo peak at %u, model %.2f\n", which ? "flutter" : "wow", (double)hs[k], at, istar);
+            CFX_T_CHECK(best > 0.0f && fabs((double)at - istar) < 1.5, "%s with hold %.1f: the echo comes back at sample %u, design %.2f ((1 - h) fade)", which ? "flutter" : "wow", (double)hs[k], at, istar);
+        }
+    }
+}
+
 int main(void) {
     test_mask();
     test_delay_accuracy();
@@ -631,5 +663,6 @@ int main(void) {
     test_wow_and_guards();
     test_wow_flutter_sum();
     test_hold_partial_model();
+    test_wow_fade_with_hold();
     return cfx_t_done("test_cfx_tape");
 }
