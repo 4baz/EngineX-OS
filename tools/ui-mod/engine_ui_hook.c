@@ -6598,6 +6598,35 @@ bad:
 #define OA_BGX_DEBUG(...) ((void)0)
 #endif
 
+// What INTERFACE.md promises of a takeover reply: 68-byte trackData, a native beatData blob (the >ddB header and a first
+// grid's count at least) and an overview of 1024 bins in the stored format (>q bins, >q bins, >d, 3 bytes per bin, the
+// 3 band maxima). The rekordbox and shadow .perf files (oa_read_perf) have other producers and are not held to it.
+#define OA_BGX_TRACK_LEN 68
+#define OA_BGX_BEATS_MIN 25
+#define OA_BGX_BINS 1024
+
+static int oa_bgx_overview_bins(const char *ov, uint32_t len, uint64_t *bins) {
+    if (len < 27) return 0;
+    uint64_t n = 0, again = 0;
+    for (int i = 0; i < 8; i++) {
+        n = n << 8 | (uchar)ov[i];
+        again = again << 8 | (uchar)ov[8 + i];
+    }
+    if (!n || n != again || (uint64_t)len != 24 + 3 * n + 3) return 0;
+    *bins = n;
+    return 1;
+}
+
+// The grid's >ddB header opens with the sample rate as a big-endian double.
+static int oa_bgx_beats_ok(const char *beats, uint32_t len) {
+    if (len < OA_BGX_BEATS_MIN) return 0;
+    uint64_t bits = 0;
+    for (int i = 0; i < 8; i++) bits = bits << 8 | (uchar)beats[i];
+    double rate;
+    memcpy(&rate, &bits, 8);
+    return rate > 0 && rate < 1e6;
+}
+
 static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
     uint32_t v;
     if (!b || !p || size < 28 || memcmp(b, "EXPF", 4)) return 0;
@@ -6613,7 +6642,10 @@ static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
         p->part[i] = b + off;
         off += p->len[i];
     }
-    if (off != size || p->len[0] < 20 || p->len[2] < 27 || !(p->bpm > 0 && p->bpm < 1000)) return 0;
+    uint64_t bins = 0;
+    if (off != size || p->len[0] != OA_BGX_TRACK_LEN || !oa_bgx_beats_ok(p->part[1], p->len[1]) ||
+        !oa_bgx_overview_bins(p->part[2], p->len[2], &bins) || bins != OA_BGX_BINS || !(p->bpm > 0 && p->bpm < 1000))
+        return 0;
     return 1;
 }
 
@@ -7007,19 +7039,6 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
 #define OA_BGX_MARGIN_MS 1500
 #endif
 #define OA_BGX_BLOCKS 512
-
-// An overview blob is >q bins, >q bins, >d, 3 bytes per bin, then the 3 maxima.
-static int oa_bgx_overview_bins(const char *ov, uint32_t len, uint64_t *bins) {
-    if (len < 27) return 0;
-    uint64_t n = 0, again = 0;
-    for (int i = 0; i < 8; i++) {
-        n = n << 8 | (uchar)ov[i];
-        again = again << 8 | (uchar)ov[8 + i];
-    }
-    if (!n || n != again || (uint64_t)len != 24 + 3 * n + 3) return 0;
-    *bins = n;
-    return 1;
-}
 
 // Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms.
 // 0 when stopBeatDetection() came first; the caller ends the run.

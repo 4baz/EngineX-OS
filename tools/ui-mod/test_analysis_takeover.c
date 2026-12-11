@@ -155,23 +155,25 @@ static int first_sig(int sig) {
     return -1;
 }
 
-// A 1024-bin overview in the stored format: >q bins, >q bins, >d, 3 bytes per bin, the 3 band maxima.
+// An overview of the given number of bins in the stored format: >q bins, >q bins, >d, 3 bytes per bin, the 3 band maxima.
 #define TEST_BINS 1024
 #define TEST_OV_LEN (24 + 3 * TEST_BINS + 3)
-static void make_overview(uchar *ov) {
-    memset(ov, 0, TEST_OV_LEN);
-    for (int i = 0; i < 8; i++) ov[i] = ov[8 + i] = (uchar)((uint64_t)TEST_BINS >> (56 - 8 * i));
+static void make_overview_n(uchar *ov, int bins) {
+    memset(ov, 0, (size_t)(24 + 3 * bins + 3));
+    for (int i = 0; i < 8; i++) ov[i] = ov[8 + i] = (uchar)((uint64_t)bins >> (56 - 8 * i));
     static const uchar third[8] = {0x40, 0xbe, 0x47, 0xf4, 0, 0, 0, 0};
     memcpy(ov + 16, third, 8);
     uchar mx[3] = {0, 0, 0};
-    for (int b = 0; b < TEST_BINS; b++)
+    for (int b = 0; b < bins; b++)
         for (int k = 0; k < 3; k++) {
             uchar v = (uchar)((b * 7 + k * 13 + (b >> 3) * 5) % 251);
             ov[24 + 3 * b + k] = v;
             if (v > mx[k]) mx[k] = v;
         }
-    memcpy(ov + 24 + 3 * TEST_BINS, mx, 3);
+    memcpy(ov + 24 + 3 * bins, mx, 3);
 }
+
+static void make_overview(uchar *ov) { make_overview_n(ov, TEST_BINS); }
 
 // trackData of the given length at 44100 Hz: the loader wait is OA_LOADER_MS + seconds / 40.
 static void make_track_secs(uchar *t, int seconds) {
@@ -290,6 +292,32 @@ static void *serve_stalled(void *arg) {
     return NULL;
 }
 
+// 1 when the hook's reply parser accepts a reply with these parts (lengths and bytes as given) and this BPM.
+static int accepts(const uchar *track, size_t track_len, const uchar *beats, size_t beats_len, const uchar *ov,
+                   size_t ov_len, double bpm) {
+    static char buf[16384];
+    size_t at = 0;
+    memcpy(buf, "EXPF", 4); at += 4;
+    uint32_t one = 1;
+    memcpy(buf + at, &one, 4); at += 4;
+    memcpy(buf + at, &bpm, 8); at += 8;
+    const uchar *data[3] = {track, beats, ov};
+    size_t lens[3] = {track_len, beats_len, ov_len};
+    for (int i = 0; i < 3; i++) {
+        uint32_t l = (uint32_t)lens[i];
+        memcpy(buf + at, &l, 4); at += 4;
+        if (l) memcpy(buf + at, data[i], l);
+        at += l;
+    }
+    char *copy = malloc(at);
+    assert(copy);
+    memcpy(copy, buf, at);
+    struct oa_perf parsed = {0};
+    int ok = oa_read_perf_buffer(copy, at, &parsed);
+    free(copy);
+    return ok;
+}
+
 static void write_setting(const char *value) {
     FILE *f = fopen(settings_file, "w");
     assert(f);
@@ -311,25 +339,59 @@ int main(void) {
     write_setting("invalid");
     assert(!oa_bgx_enabled());
 
-    char body[128];
-    size_t off = 0;
-    memcpy(body + off, "EXPF", 4); off += 4;
-    uint32_t version = 1; memcpy(body + off, &version, 4); off += 4;
-    double bpm = 128.0; memcpy(body + off, &bpm, 8); off += 8;
-    unsigned char track[20] = {0}, beats[4] = {1, 2, 3, 4}, overview[27] = {0};
-    uint32_t lens[] = {sizeof track, sizeof beats, sizeof overview};
-    for (int i = 0; i < 3; i++) {
-        memcpy(body + off, &lens[i], 4); off += 4;
-        memcpy(body + off, i == 0 ? track : i == 1 ? beats : overview, lens[i]);
-        off += lens[i];
-    }
+    // The reply the hook accepts is what INTERFACE.md says: 68-byte trackData, a native beat blob and an overview of
+    // 1024 bins in the stored format. The parser used to take any trackData of 20 bytes or more, any overview of 27
+    // bytes or more and any beatData, including none.
+    static uchar track[80], beats[TEST_BEATS_LEN], overview[TEST_OV_LEN]; // 80: the wrong lengths below read past 68
+    make_track(track);
+    make_beats(beats);
+    make_overview(overview);
+    static char body[8192];
+    size_t off = make_reply(body, 128.0, track, beats, sizeof beats, overview);
     struct oa_perf parsed = {0};
     char *owned = malloc(off);
     assert(owned);
     memcpy(owned, body, off);
     assert(oa_read_perf_buffer(owned, off, &parsed));
-    assert(parsed.bpm == 128.0 && parsed.len[0] == sizeof track && parsed.len[2] == sizeof overview);
+    assert(parsed.bpm == 128.0 && parsed.len[0] == 68 && parsed.len[1] == sizeof beats && parsed.len[2] == sizeof overview);
     free(owned);
+    {
+        static uchar bad_ov[24 + 3 * 2048 + 3], bad_beats[TEST_BEATS_LEN];
+        assert(accepts(track, 68, beats, sizeof beats, overview, sizeof overview, 128.0));
+        assert(accepts(track, 68, beats, 25, overview, sizeof overview, 128.0)); // the header and a grid's count: the least
+        // trackData is 68 bytes
+        static const size_t wrong_track_lens[] = {0, 1, 19, 20, 21, 36, 67, 69, 80};
+        for (size_t i = 0; i < sizeof wrong_track_lens / sizeof wrong_track_lens[0]; i++)
+            assert(!accepts(track, wrong_track_lens[i], beats, sizeof beats, overview, sizeof overview, 128.0));
+        // a native beat blob, not nothing and not a stub
+        assert(!accepts(track, 68, beats, 0, overview, sizeof overview, 128.0));
+        assert(!accepts(track, 68, beats, 4, overview, sizeof overview, 128.0));
+        assert(!accepts(track, 68, beats, 24, overview, sizeof overview, 128.0));
+        memcpy(bad_beats, beats, sizeof beats);
+        memset(bad_beats, 0, 8); // a sample rate of 0
+        assert(!accepts(track, 68, bad_beats, sizeof bad_beats, overview, sizeof overview, 128.0));
+        memcpy(bad_beats, beats, sizeof beats);
+        bad_beats[0] = 0xff; // a NaN sample rate
+        bad_beats[1] = 0xf8;
+        assert(!accepts(track, 68, bad_beats, sizeof bad_beats, overview, sizeof overview, 128.0));
+        // an overview of 1024 bins whose header and length agree
+        assert(!accepts(track, 68, beats, sizeof beats, overview, 27, 128.0));
+        assert(!accepts(track, 68, beats, sizeof beats, overview, sizeof overview - 1, 128.0)); // short of its trailer
+        make_overview_n(bad_ov, 1023);
+        assert(!accepts(track, 68, beats, sizeof beats, bad_ov, 24 + 3 * 1023 + 3, 128.0)); // consistent, but not 1024
+        make_overview_n(bad_ov, 2048);
+        assert(!accepts(track, 68, beats, sizeof beats, bad_ov, 24 + 3 * 2048 + 3, 128.0));
+        make_overview_n(bad_ov, 0);
+        assert(!accepts(track, 68, beats, sizeof beats, bad_ov, 27, 128.0));
+        memcpy(bad_ov, overview, sizeof overview);
+        bad_ov[15] ^= 1; // the two bin counts disagree
+        assert(!accepts(track, 68, beats, sizeof beats, bad_ov, sizeof overview, 128.0));
+        // the BPM
+        assert(!accepts(track, 68, beats, sizeof beats, overview, sizeof overview, 0.0));
+        assert(!accepts(track, 68, beats, sizeof beats, overview, sizeof overview, -1.0));
+        assert(!accepts(track, 68, beats, sizeof beats, overview, sizeof overview, 1000.0));
+        assert(!accepts(track, 68, beats, sizeof beats, overview, sizeof overview, NAN));
+    }
 
     char socket_template[] = "/tmp/enginex-analysis-sock-XXXXXX";
     int tmp = mkstemp(socket_template);
