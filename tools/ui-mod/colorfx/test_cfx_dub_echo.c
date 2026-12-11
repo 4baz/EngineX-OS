@@ -381,6 +381,18 @@ static void test_filter_knobs(void) {
             CFX_T_CHECK(fabs((double)kn->wl.y - wl) < 1e-6, "dub %s knob %.4f: low-pass weight %.3f vs %.3f", which ? "post" : "pre", (double)xs[k], (double)kn->wl.y, wl);
         }
     }
+    { /* the knob smoother is 30 ms: a step to the left end covers 1 - 1/e of the engagement after 30 ms */
+        struct cfx_processor *p = edj_make(CFX_DUB_ECHO, 0, rate, 2u);
+        if (!p) return;
+        const struct cfx_dub_echo *e = (const struct cfx_dub_echo *)p;
+        static float z[1440];
+        const float *in[2] = {z, z};
+        float *out[2] = {edj_aux[0], edj_aux[1]};
+        cfx_process(p, in, out, 480u);
+        cfx_set_parameter(p, CFX_P_X0, 0.0f);
+        cfx_process(p, in, out, 1440u);
+        CFX_T_CHECK(fabs((double)e->pre.amt.y - (1.0 - exp(-1.0))) < 0.03, "dub filter knob smoother: %.3f of the step after 30 ms, design 0.632", (double)e->pre.amt.y);
+    }
     /* on a sine: the engaged filter is a 12 dB band-pass of Q 0.9 (above the centre); the first repeat of a 100 Hz burst is x + amt (H - x) */
     static const float bx[] = {0.5375f, 0.575f, 0.8f};
     double pk[2], base;
