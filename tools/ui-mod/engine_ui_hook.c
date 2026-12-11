@@ -1951,7 +1951,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
      * failed one (stock's own effect is what plays next, so the fade ends on it). */
     const int stock = (amount == 0.0f || to_stock || n->from_stock) && (n->g < 1.0f || target < 1.0f);
     if (stock) {
-        if (!main)
+        if (!main && frames <= CFXN_MAXF)
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
         ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
@@ -2004,6 +2004,7 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
             /* The worker is one poll behind: what was playing goes on until the bank starts, stock if stock was playing (its own
              * effect then eases out under our fade-in), the dry input if it was not (stock's effect would step in and out). */
             if (!n->base_dry) return 0;
+            if (frames > CFXN_MAXF) return 0;
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
             return 1;
@@ -2042,6 +2043,7 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
             n->sk = sk;
             return 1;
         }
+        if (frames > CFXN_MAXF) return 0;
         for (unsigned ch = 0; ch < 2; ++ch)
             if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
         return 1;
@@ -2083,7 +2085,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (defer) {
             /* A classic bank is still playing and a new style is wanted: the bank rings down over the dry input, then it starts. */
             cfxn[ci].base_dry = 1;
-            for (unsigned ch = 0; ch < 2; ++ch)
+            if (frames <= CFXN_MAXF) for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
             int post_owner = c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
             if (post_owner ? !main : main) cfx_ring_down(c, out[0], out[1], frames, global);
@@ -2092,7 +2094,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     }
     if (!style || amount == 0.0f) {
         if (stereo && c) cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
-        if (stereo && !main) {
+        if (stereo && !main && frames <= CFXN_MAXF) {
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
         }
@@ -2107,6 +2109,10 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         return;
     }
     int want_post = cfx_is_post(style) && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
+    if (frames > CFXN_MAXF) {
+        ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
+        return;
+    }
     for (unsigned ch = 0; ch < 2; ++ch)
         if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
     /* The style moved to the other side of the fader (a pre-fader style to a post-fader one, or back) while a bank is still
