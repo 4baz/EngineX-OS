@@ -7,7 +7,16 @@
 static const struct cfx_t_ev base_none[1] = {{0, CFX_P_COLOR, 0.5f}};
 static const struct edj_cfg cfg = {CFX_ECHO, "echo", base_none, 1u, 1.5};
 
-static double echo_seconds(float param) { return (double)cfx_pwl(cfx_echo_time_xy, 5u, param); }
+/* The design numbers of params/echo.md, written here independently of cfx_echo.h: a changed table in the effect must fail a test. */
+static const double ref_time[] = {0.00, 0.060, 0.25, 0.190, 0.50, 0.375, 0.75, 0.620, 1.00, 0.950};  /* PARAM -> seconds */
+static const double ref_fb[] = {0.00, 0.00, 0.50, 0.50, 0.85, 0.92, 1.00, 1.04};                      /* FEEDBACK -> loop gain */
+static const double ref_level[] = {0.00, 0.00, 0.25, 0.25, 0.50, 1.00, 1.00, 1.80};                  /* LEVEL -> return gain */
+static const double ref_send[] = {0.00, 0.00, 0.02, 0.06, 0.20, 0.32, 0.50, 0.62, 1.00, 0.95};       /* |colour| -> send */
+
+static double echo_seconds(float param) { return edj_pwl(ref_time, 5u, (double)param); }
+/* Loop magnitude of Echo at frequency f for the colour b (-1 .. 1): high-pass 90 Hz x 2^(1.6 b), low-pass 5 kHz x 2^b (params/echo.md). */
+static double echo_loop(double f, unsigned rate, double b) { return edj_loop_mag(f, rate, 90.0 * pow(2.0, 1.6 * b), 5000.0 * pow(2.0, b), 0.0); }
+
 
 /* An impulse comes back at the delay time, at every rate, for the whole PARAM range. */
 static void test_time_accuracy(void) {
@@ -42,8 +51,6 @@ static void test_time_accuracy(void) {
 static void test_tail_vs_feedback(void) {
     const unsigned rate = 48000u, n = 40u * rate;
     static const float fbs[] = {0.25f, 0.5f, 0.7f, 0.8f};
-    const float tp = 0.25f; /* delay time 0.19 s .. use PARAM 0.5 -> 0.375 s */
-    (void)tp;
     const double T = echo_seconds(0.5);
     double prev_t60 = 0.0;
     for (unsigned k = 0; k < sizeof fbs / sizeof fbs[0]; ++k) {
@@ -51,7 +58,7 @@ static void test_tail_vs_feedback(void) {
         for (unsigned i = 0; i < rate / 10u; ++i) edj_in[0][i] = edj_in[1][i] = 0.1f * (float)sin(6.283185307179586 * 300.0 * (double)i / (double)rate);
         struct cfx_t_ev ev[4] = {{0, CFX_P_COLOR, 0.0f}, {0, CFX_P_PARAM, 0.5f}, {0, CFX_P_FEEDBACK, fbs[k]}, {0, CFX_P_X1, 0.5f}};
         edj_run(CFX_ECHO, rate, ev, 4u, n, 512u);
-        double g = (double)cfx_pwl(cfx_echo_fb_xy, 4u, fbs[k]);
+        double g = edj_pwl(ref_fb, 4u, (double)fbs[k]);
         double p1 = 0, ratio_sum = 0.0;
         unsigned t60 = 0, nr = 0;
         double first = 0.0;
@@ -124,9 +131,130 @@ static void test_glide_pitch(void) {
         printf("echo time glide %s (%.2f s -> %.2f s): repeat pitch before %.1f Hz, during %.1f .. %.1f Hz, settled %.2f Hz, worst click ratio %.2f\n", dir ? "shorter" : "longer",
                echo_seconds(p0), echo_seconds(p1), fbefore, fmin_, fmax_, fsettled, worst_click);
         CFX_T_CHECK(fabs(fbefore - 1000.0) < 1.0 && fabs(fsettled - 1000.0) < 1.0, "echo glide: pitch not restored (%.2f, %.2f)", fbefore, fsettled);
-        if (dir == 0) CFX_T_CHECK(fmin_ < 800.0, "echo glide: no pitch bend down (min %.1f Hz)", fmin_);
-        else CFX_T_CHECK(fmax_ > 1250.0, "echo glide: no pitch bend up (max %.1f Hz)", fmax_);
+        /* the speed limit 0.45 (params/echo.md): the repeats bend to 1 - 0.45 = 0.55x down and 1.45x up; measured 549.8 and 1450.3 Hz */
+        if (dir == 0) CFX_T_CHECK(fmin_ > 535.0 && fmin_ < 565.0, "echo glide: pitch bend down to %.1f Hz, design 550", fmin_);
+        else CFX_T_CHECK(fmax_ > 1435.0 && fmax_ < 1465.0, "echo glide: pitch bend up to %.1f Hz, design 1450", fmax_);
         CFX_T_CHECK(worst_click < 1.2, "echo glide: click ratio %.2f (re the highest pitch reached)", worst_click);
+    }
+}
+
+
+/* Send curve, return level and loop gain measured on sine bursts and compared with numbers written from params/echo.md and with the
+ * loop filters' analytic response: a changed table, filter corner, colour feedback or level curve fails here. */
+static void test_measured_curves(void) {
+    const unsigned rate = 48000u;
+    static const double T = 0.375;
+    double pk[8];
+    /* first repeat = amp x send(|colour|) x return(LEVEL 0.5 = 1) x one pass through the loop filters */
+    static const int codes[] = {255, 224, 192, 160, 140, 0, 32, 64, 100};
+    for (unsigned c = 0; c < sizeof codes / sizeof codes[0]; ++c) {
+        const double b = edj_bip(codes[c]), n = fabs(b);
+        struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, cfx_ctl8_norm(codes[c])}, {0, CFX_P_FEEDBACK, 0.0f}, {0, CFX_P_PARAM, 0.5f}};
+        edj_burst_peaks(CFX_ECHO, rate, ev, 3u, 300.0, 0.1f, T, 1u, pk);
+        const double want = 0.1 * edj_pwl(ref_send, 5u, n) * echo_loop(300.0, rate, b);
+        printf("echo send: colour code %3d -> first repeat %.5f, design %.5f\n", codes[c], pk[0], want);
+        CFX_T_CHECK(fabs(pk[0] / want - 1.0) < 0.04, "echo send at colour code %d: first repeat %.5f vs design %.5f", codes[c], pk[0], want);
+    }
+    /* return level (LEVEL) */
+    static const float lv[] = {0.0f, 0.25f, 0.375f, 0.5f, 0.75f, 1.0f};
+    for (unsigned k = 0; k < sizeof lv / sizeof lv[0]; ++k) {
+        struct cfx_t_ev ev[4] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 0.0f}, {0, CFX_P_PARAM, 0.5f}, {0, CFX_P_LEVEL, lv[k]}};
+        edj_burst_peaks(CFX_ECHO, rate, ev, 4u, 300.0, 0.1f, T, 1u, pk);
+        const double want = 0.1 * 0.95 * edj_pwl(ref_level, 4u, (double)lv[k]) * echo_loop(300.0, rate, 1.0);
+        printf("echo level: LEVEL %.3f -> first repeat %.5f, design %.5f\n", (double)lv[k], pk[0], want);
+        CFX_T_CHECK(fabs(pk[0] - want) < 0.04 * want + 1.0e-6, "echo LEVEL %.3f: first repeat %.5f vs design %.5f", (double)lv[k], pk[0], want);
+    }
+    /* loop gain: repeat ratio = loop gain x loop filters, at three frequencies (the high-pass, the low-pass and the middle), both colour sides
+     * (the right side adds 0.10 x colour to the loop gain), small signal so the saturator is linear */
+    static const float fbs[] = {0.25f, 0.5f, 0.7f, 0.85f, 1.0f};
+    static const double freqs_side[2][3] = {{100.0, 300.0, 3000.0}, {300.0, 1000.0, 6000.0}}; /* the right side's 273 Hz high-pass would smear a 100 Hz burst */
+    for (unsigned side = 0; side < 2u; ++side) {
+        const int code = side ? 255 : 0;
+        const double b = edj_bip(code);
+        const double *freqs = freqs_side[side];
+        for (unsigned k = 0; k < sizeof fbs / sizeof fbs[0]; ++k) {
+            for (unsigned fi = 0; fi < 3u; ++fi) {
+                struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, cfx_ctl8_norm(code)}, {0, CFX_P_FEEDBACK, fbs[k]}, {0, CFX_P_PARAM, 0.5f}};
+                edj_burst_peaks(CFX_ECHO, rate, ev, 3u, freqs[fi], 0.03f, T, 5u, pk);
+                const double g = edj_pwl(ref_fb, 4u, (double)fbs[k]) + (b > 0.0 ? 0.10 * b : 0.0);
+                const double want = g * echo_loop(freqs[fi], rate, b);
+                const double got = edj_ratio(pk, 1u, 4u);
+                CFX_T_CHECK(fabs(got - want) < 0.03 * want + 0.005, "echo FEEDBACK %.2f colour code %d at %.0f Hz: repeat ratio %.4f vs design %.4f", (double)fbs[k], code, freqs[fi], got, want);
+                if (fi == 0u && (k == 2u || k == 4u)) printf("echo loop gain: colour code %d FEEDBACK %.2f at %.0f Hz: repeat ratio %.4f, design %.4f\n", code, (double)fbs[k], freqs[fi], got, want);
+            }
+        }
+    }
+}
+
+/* X0 spreads the right channel's time by 2^(0.8 (x - 0.5)); measured on impulses. */
+static void test_spread(void) {
+    const unsigned rate = 48000u, n = 2u * rate;
+    static const float xs[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+    for (unsigned k = 0; k < sizeof xs / sizeof xs[0]; ++k) {
+        memset(edj_in[0], 0, (size_t)n * sizeof(float));
+        memset(edj_in[1], 0, (size_t)n * sizeof(float));
+        edj_in[0][100] = edj_in[1][100] = 0.5f;
+        struct cfx_t_ev ev[4] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 0.0f}, {0, CFX_P_PARAM, 0.5f}, {0, CFX_P_X0, xs[k]}};
+        edj_run(CFX_ECHO, rate, ev, 4u, n, 480u);
+        unsigned at[2] = {0, 0};
+        for (unsigned ch = 0; ch < 2u; ++ch) {
+            float best = 0.0f;
+            for (unsigned i = 200; i < n; ++i) {
+                float v = fabsf(edj_out[ch][i] - edj_in[ch][i]);
+                if (v > best) { best = v; at[ch] = i; }
+            }
+        }
+        const double ratio = ((double)at[1] - 100.0) / ((double)at[0] - 100.0), want = pow(2.0, 0.8 * ((double)xs[k] - 0.5));
+        printf("echo spread: X0 %.2f -> right / left time %.4f, design %.4f\n", (double)xs[k], ratio, want);
+        CFX_T_CHECK(fabs(ratio / want - 1.0) < 0.006, "echo X0 %.2f: right / left time %.4f vs design %.4f", (double)xs[k], ratio, want);
+    }
+}
+
+/* Wow and flutter depth at X1 = 1: wow 0.45 ms at 0.6 Hz, flutter 1/7.5 of it (params/echo.md); half at 0.75; none at or below 0.5. Read
+ * from the effect's coefficient block (the depth in samples). */
+static void test_wow_depth(void) {
+    const unsigned rate = 48000u;
+    static const float xs[] = {0.0f, 0.5f, 0.75f, 1.0f};
+    static const double want_ms[] = {0.0, 0.0, 0.225, 0.45};
+    for (unsigned k = 0; k < 4u; ++k) {
+        struct cfx_processor *p = edj_make(CFX_ECHO, 0, rate, 2u);
+        if (!p) return;
+        const struct cfx_echo *e = (const struct cfx_echo *)p;
+        cfx_set_parameter(p, CFX_P_X1, xs[k]);
+        static float z[4800];
+        const float *in[2] = {z, z};
+        float *out[2] = {edj_aux[0], edj_aux[1]};
+        cfx_process(p, in, out, 4800u);
+        const double want = want_ms[k] * 0.001 * (double)rate;
+        printf("echo wow: X1 %.2f -> depth %.3f samples (design %.3f), flutter %.3f\n", (double)xs[k], (double)e->q.wow, want, (double)e->q.flut);
+        CFX_T_CHECK(fabs((double)e->q.wow - want) < 0.01 * want + 1.0e-9, "echo X1 %.2f: wow depth %.4f samples vs %.4f", (double)xs[k], (double)e->q.wow, want);
+        CFX_T_CHECK(fabs((double)e->q.flut - want / 7.5) < 0.01 * want / 7.5 + 1.0e-9, "echo X1 %.2f: flutter depth %.4f samples vs %.4f", (double)xs[k], (double)e->q.flut, want / 7.5);
+        CFX_T_CHECK(fabs((double)e->q.wow_inc * rate - 0.6) < 1.0e-4 && fabs((double)e->q.flut_inc * rate - 6.8) < 1.0e-3, "echo wow / flutter rates %.3f / %.3f Hz", (double)e->q.wow_inc * rate, (double)e->q.flut_inc * rate);
+    }
+}
+
+
+/* The send smoother (30 ms): a colour step from the centre to full, the wet envelope at the output rises as 1 - exp(-t / 30 ms)
+ * after the shortest delay (60 ms) has passed. */
+static void test_send_smoothing(void) {
+    const unsigned rate = 48000u, n = rate;
+    const unsigned t0 = rate / 5u;
+    cfx_t_gen_sine(edj_in[0], n, 300.0, rate, 0.2f);
+    cfx_t_gen_sine(edj_in[1], n, 300.0, rate, 0.2f);
+    struct cfx_t_ev ev[4] = {{0, CFX_P_COLOR, 0.5f}, {0, CFX_P_FEEDBACK, 0.0f}, {0, CFX_P_PARAM, 0.0f}, {t0, CFX_P_COLOR, 1.0f}};
+    edj_run(CFX_ECHO, rate, ev, 4u, n, 300u);
+    const double fin = 0.2 * 0.95 * echo_loop(300.0, rate, 1.0);
+    static const double ms[] = {10.0, 30.0, 60.0, 120.0};
+    for (unsigned k = 0; k < 4u; ++k) {
+        unsigned a = t0 + (unsigned)(0.060 * rate) + (unsigned)(ms[k] * 0.001 * rate); /* the window of one 300 Hz cycle at that moment */
+        double pk = 0.0;
+        for (unsigned i = a; i < a + 160u; ++i) {
+            double v = fabs((double)edj_out[0][i] - (double)edj_in[0][i]);
+            if (v > pk) pk = v;
+        }
+        const double want = fin * (1.0 - exp(-(ms[k] + 1.7) / 30.0)); /* the window's centre is 1.7 ms later */
+        printf("echo send smoothing: %.0f ms after the step the wet envelope is %.4f (design %.4f of the final %.4f)\n", ms[k], pk, want, fin);
+        CFX_T_CHECK(fabs(pk - want) < 0.08 * fin, "echo send smoothing at %.0f ms: %.4f vs %.4f", ms[k], pk, want);
     }
 }
 
@@ -227,6 +355,9 @@ static void test_stability(void) {
            edj_rms(edj_out[0], 30u * rate, n));
     CFX_T_CHECK(s.nonfinite == 0u && s.denormal == 0u, "echo unity feedback: non-finite or denormal samples");
     CFX_T_CHECK(s.peak < 4.0f && held < 3.0f, "echo unity feedback: unbounded (peak %.3f, held %.3f)", (double)s.peak, (double)held);
+    /* loop gain 1.14 against a 1.2 saturator ceiling: the oscillation level is a design number (measured once: 1.396); a lower loop gain
+     * (the 1.04 endpoint) or another ceiling moves it far outside this band */
+    CFX_T_CHECK(held > 1.2f && held < 1.6f, "echo unity feedback: self-oscillation level %.3f outside the measured 1.2 .. 1.6 band", (double)held);
 }
 
 static void render(const char *name, const struct cfx_t_ev *ev, unsigned nev) {
@@ -308,6 +439,10 @@ int main(void) {
     test_ring_out();
     test_glide_pitch();
     test_stability();
+    test_measured_curves();
+    test_spread();
+    test_wow_depth();
+    test_send_smoothing();
     test_hold_ten_minutes();
     test_renders();
     {
