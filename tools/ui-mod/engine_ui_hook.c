@@ -1884,7 +1884,6 @@ static void cfxn_drop(struct cfxn_chan *n) {
     n->from_stock = 0;
     n->sk = 0.0f;
     n->last[0] = n->last[1] = 0.0f;
-    n->smooth_left = 0;
 }
 
 /* Audio thread, the node that owns the new engine's wet path (the processor is LIVE on this channel, or just taken).
