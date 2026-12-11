@@ -12115,7 +12115,7 @@ class TextProbeTest(unittest.TestCase):
     out of its own button. Its geometry is checked here on mock items; the real pages are in the doc-shots.sh runs."""
 
     PROBE = REPO / "tools/az01-packer/settings-overlap-probe.qml"
-    FUNCS = ("walk", "first", "sx", "box", "isButton", "isSlider", "isText", "inside", "painted", "opacityOf", "view", "label", "tfail", "twarn", "scanText",
+    FUNCS = ("walk", "first", "sx", "box", "isButton", "isSlider", "isText", "inside", "painted", "opacityOf", "view", "clipTo", "label", "tfail", "twarn", "scanText",
              "scroller", "nextScroll")
 
     def source(self):
@@ -12259,6 +12259,16 @@ r = run(win => {
     win.add(txt(50, 410, 200, 'Low text', 150, {height: 40, contentHeight: 24, verticalAlignment: Text.AlignTop}));
 });
 assert.ok(r.log.includes('text over text'), 'glyphs that do overlap: ' + r.log);
+// A row scrolled half under the sub-tab bar is clipped by its Flickable: the part that is drawn does not touch the bar's buttons.
+r = run(win => {
+    win.add(btn(100, 240, 200, 60));
+    const flick = win.add(new Item(0, 300, 800, 400, {clip: true}));
+    flick.add(btn(100, -30, 120, 60));
+});
+assert.equal(r.bad, 0, 'clipped part of a scrolled button: ' + r.log);
+// The same button not clipped (no clipping ancestor) does sit over the other one.
+r = run(win => { win.add(btn(100, 240, 200, 60)); win.add(btn(100, 270, 120, 60)); });
+assert.ok(r.log.includes('buttons over buttons'), r.log);
 // A subtree at opacity 0 draws nothing: its text does not collide with what is shown.
 r = run(win => {
     win.add(txt(50, 400, 200, 'Shown', 150));
@@ -12279,7 +12289,7 @@ assert.ok(r.log.includes('text over text'), 'opacity 0.6 parent still draws: ' +
         self.run_cases(r"""
 // A Flickable 400 px high with 1500 px of content; two labels collide 1100 px down, out of sight at the top.
 const build = (win, contentY) => {
-    const flick = win.add(new Item(0, 300, 800, 400, {clip: true, objectName: 'Flick', contentY: contentY, contentHeight: 1500, originY: 0, interactive: true}));
+    const flick = win.add(new Item(0, 300, 800, 400, {clip: true, objectName: 'ControlCenter_TabContent', contentY: contentY, contentHeight: 1500, originY: 0, interactive: true}));
     const content = flick.add(new Item(0, -contentY, 800, 1500));
     content.add(txt(10, 100, 300, 'Visible row', 100));
     content.add(txt(10, 1100, 300, 'Far row A', 150));
@@ -12301,12 +12311,16 @@ assert.equal(nextScroll(flick), null);
 const bad = seen.map(y => run(win => { build(win, y); }).bad);
 assert.deepEqual(bad.slice(0, 3), [0, 0, 0], 'out of sight: ' + JSON.stringify(bad));
 assert.ok(bad[3] > 0 && bad[4] > 0, 'only scrolling shows the collision: ' + JSON.stringify(bad));
-// A page that fits its viewport, a list that does not scroll itself, and a hidden Flickable are not scrolled.
+// A page that fits its viewport is not scrolled; other scrollables (the panel itself, a list that scrolls on its own, a hidden page) are never touched.
 const win1 = new Item(0, 0, 800, 1280);
-win1.add(new Item(0, 300, 800, 400, {contentY: 0, contentHeight: 300, originY: 0}));
-win1.add(new Item(0, 300, 800, 400, {contentY: 0, contentHeight: 900, originY: 0, interactive: false}));
-win1.add(new Item(0, 300, 800, 400, {contentY: 0, contentHeight: 900, originY: 0, visible: false}));
-assert.equal(scroller(win1), null);
+const fits = win1.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 300, originY: 0}));
+assert.equal(scroller(win1), fits);
+assert.equal(nextScroll(fits), null);
+const win2 = new Item(0, 0, 800, 1280);
+win2.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenterPanel', contentY: 0, contentHeight: 900, originY: 0}));
+win2.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0, visible: false}));
+win2.add(new Item(0, 300, 800, 400, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0, opacity: 0}));
+assert.equal(scroller(win2), null);
 """)
 
     def test_it_walks_the_control_center_page_too_and_reports_warnings(self):

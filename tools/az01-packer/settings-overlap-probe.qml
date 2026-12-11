@@ -23,6 +23,8 @@ Item {
     property int scrollN: 0
     property int settleTick: 0
     property int scrolled: 0
+    property int shutTicks: 0
+    property bool everOpened: false
     property var counted: ({})
     function walk(o, f) {
         if (!o) return
@@ -181,6 +183,12 @@ Item {
         }
         return v
     }
+    // The part of a box a clipping ancestor lets through (window pixels): two items collide only where both are drawn, so a row half scrolled
+    // under the tab bar is not "over" the tab bar.
+    function clipTo(k, v) {
+        const x = Math.max(k.x, v.x), y = Math.max(k.y, v.y)
+        return { x: x, y: y, w: Math.max(0, Math.min(k.x + k.w, v.r) - x), h: Math.max(0, Math.min(k.y + k.h, v.b) - y) }
+    }
     function label(t) { return String(t.text !== undefined ? t.text : t.objectName).replace(/<[^>]*>/g, "").replace(/\s+/g, " ").substring(0, 36) }
     // A finding is counted once per run: a header (the sub-tab bar) is on every page of its tab, a row only on its own.
     function tfail(where, what, t, extra) {
@@ -218,7 +226,10 @@ Item {
             // Only what a person can see now: a row scrolled out of its Flickable is not clipped, it is further down.
             const seen = Math.min(r.b, v.b) - Math.max(r.y, v.y)
             if (!(seen > 0.5 * r.h) || !(r.r > r.x)) continue
-            texts.push({ o: o, r: r, v: v })
+            // The drawn part of the text: what the clipping ancestors let through.
+            const rc = { x: Math.max(r.x, v.x), r: Math.min(r.r, v.r), y: Math.max(r.y, v.y), b: Math.min(r.b, v.b) }
+            rc.h = rc.b - rc.y
+            texts.push({ o: o, r: r, rc: rc, v: v })
             probe.texts++
             const name = label(o)
             if (r.x < -1 || r.r > win.width + 1)
@@ -231,7 +242,7 @@ Item {
         // Text over text (a sub-tab label running into its neighbour).
         for (let i = 0; i < texts.length; i++)
             for (let j = i + 1; j < texts.length; j++) {
-                const a = texts[i].r, b = texts[j].r
+                const a = texts[i].rc, b = texts[j].rc
                 const w = Math.min(a.r, b.r) - Math.max(a.x, b.x)
                 const h = Math.min(a.b, b.b) - Math.max(a.y, b.y)
                 // Two different texts on the same spot are a collision like any other: no pair is exempt by where it sits.
@@ -252,7 +263,7 @@ Item {
         for (const b of buttons) {
             const k = box(b, win), v = view(b, win)
             if (Math.min(k.y + k.h, v.b) - Math.max(k.y, v.y) < 0.5 * k.h) continue
-            boxes.push({ b: b, k: k })
+            boxes.push({ b: b, k: k, c: clipTo(k, v) })
             if (k.x + k.w > win.width + 1 || k.x < -1)
                 tfail(where, "button off the screen", label(b), "left=" + Math.round(k.x) + " right=" + Math.round(k.x + k.w))
             else if (k.x + k.w > v.r + 1 || k.x < v.x - 1)
@@ -262,16 +273,16 @@ Item {
             for (let j = i + 1; j < boxes.length; j++) {
                 const a = boxes[i], b = boxes[j]
                 if (inside(a.b, b.b) || inside(b.b, a.b)) continue
-                const w = Math.min(a.k.x + a.k.w, b.k.x + b.k.w) - Math.max(a.k.x, b.k.x)
-                const h = Math.min(a.k.y + a.k.h, b.k.y + b.k.h) - Math.max(a.k.y, b.k.y)
+                const w = Math.min(a.c.x + a.c.w, b.c.x + b.c.w) - Math.max(a.c.x, b.c.x)
+                const h = Math.min(a.c.y + a.c.h, b.c.y + b.c.h) - Math.max(a.c.y, b.c.y)
                 if (w > 3 && h > 3) tfail(where, "buttons over buttons", label(a.b), "and " + label(b.b) + " by " + Math.round(w))
             }
             for (const t of texts) {
                 const a = boxes[i]
                 if (inside(t.o, a.b)) continue
-                const w = Math.min(a.k.x + a.k.w, t.r.r) - Math.max(a.k.x, t.r.x)
-                const h = Math.min(a.k.y + a.k.h, t.r.b) - Math.max(a.k.y, t.r.y)
-                if (w > 3 && h > 0.4 * Math.min(t.r.h, a.k.h))
+                const w = Math.min(a.c.x + a.c.w, t.rc.r) - Math.max(a.c.x, t.rc.x)
+                const h = Math.min(a.c.y + a.c.h, t.rc.b) - Math.max(a.c.y, t.rc.y)
+                if (w > 3 && h > 0.4 * Math.min(t.rc.h, a.c.h))
                     tfail(where, isSlider(a.b) ? "text under a slider" : "text under a button", label(t.o), (isSlider(a.b) ? "slider " : "button ") + label(a.b) + " by " + Math.round(w))
             }
         }
@@ -294,17 +305,11 @@ Item {
         console.log("OVERLAP-PROBE TEXTPAGE " + where + " | texts=" + texts.length + " buttons=" + boxes.length + " fail=" + probe.pageBad + " warn=" + probe.pageWarn)
     }
     // ---- Scrolling: a page longer than the screen is walked to its end, one viewport at a time ------------------------------------
-    // The scrollable of the page: the visible Flickable (or ListView) with the most content below its viewport. Sections inside it that do not
-    // scroll themselves (interactive: false) are not candidates.
+    // The scrollable of the page: stock's own tab content (FlickableTabContent, which registers itself as the control center's current
+    // flickable). Nothing else is scrolled: the Control Center panel and its tiles are not pages (setting their contentY closed the panel).
     function scroller(win) {
-        let best = null, most = 0
-        walk(win, function(o) {
-            if (!o.visible || o.interactive === false || typeof o.contentY !== "number" || typeof o.contentHeight !== "number") return
-            if (!(o.height > 150) || opacityOf(o) < 0.05) return
-            const more = o.contentHeight - o.height
-            if (more > 8 && more > most) { best = o; most = more }
-        })
-        return best
+        const fl = first(win, "ControlCenter_TabContent")
+        return fl && typeof fl.contentY === "number" && typeof fl.contentHeight === "number" && fl.height > 150 && opacityOf(fl) >= 0.05 ? fl : null
     }
     // Where the next look goes: 80 % of a viewport further (so a row at the edge is seen whole once), at most to the end; null at the end.
     function nextScroll(fl) {
@@ -348,12 +353,21 @@ Item {
             if (probe.tick < 8) return
             // Engine ignores openTab while its start-up screens close, so ask again on every tick.
             const s = probe.step >= 0 ? probe.steps[probe.step] : (probe.step === -100 ? [1, -1] : null)
-            if (s && probe.scrollN === 0) probe.open(win, s[0], s[1]) // not while scrolling: opening a tab may reset its scroll
+            // The drawer can end up shut while the control center still says it is open (seen after a page was scrolled): openTab does nothing
+            // then, so toggle it. Closing now and opening on the next tick brings it back.
+            const cc = PlanckGUI.views.controlCenter
+            if (cc.dragPosition >= 0.99) probe.everOpened = true
+            // Only once it has been open: while the start-up screens close, isOpen is true and the drawer still moves in.
+            probe.shutTicks = s && probe.everOpened && cc.isOpen && cc.dragPosition < 0.5 ? probe.shutTicks + 1 : 0
+            if (probe.shutTicks >= 4) { probe.shutTicks = 0; cc.close(); return }
+            // While scrolling only reopen the panel if something closed it (opening a tab every tick is how the page is held open otherwise).
+            if (s && (probe.scrollN === 0 || cc.dragPosition < 0.99)) probe.open(win, s[0], s[1])
             const opened = PlanckGUI.views.controlCenter.dragPosition >= 0.99
             if (s && !opened) {
                 if (probe.tick > probe.stepTick + 40) {
-                    console.log("OVERLAP-PROBE FAIL the Control Center did not open")
+                    console.log("OVERLAP-PROBE FAIL the Control Center did not open | drag=" + PlanckGUI.views.controlCenter.dragPosition + " isOpen=" + PlanckGUI.views.controlCenter.isOpen + " step=" + probe.step + " scrollN=" + probe.scrollN)
                     probe.bad++
+                    probe.scrollN = 0
                     probe.step = probe.steps.length
                 } else {
                     probe.openTick = probe.tick
@@ -375,7 +389,9 @@ Item {
                 probe.check(win, page)
                 probe.bounds(win, where)
                 probe.scanText(win, where)
-                console.log("OVERLAP-PROBE PAGE " + where + " rows=" + (probe.rows - before))
+                const flNow = probe.scroller(win)
+                console.log("OVERLAP-PROBE PAGE " + where + " rows=" + (probe.rows - before)
+                            + (flNow ? " | scroll=" + Math.round(flNow.contentY) + "/" + Math.max(0, Math.round(flNow.contentHeight - flNow.height)) : ""))
                 // File names are ASCII (a page name can hold "/" or Chinese): step number, tab, sub-tab and scroll position.
                 if (probe.pageShots) {
                     const shotName = "/tmp/probe-shots/" + ("0" + probe.shotIndex++).slice(-2) + "-t" + s[0] + "-s" + s[1] + (probe.scrollN > 0 ? "-sc" + probe.scrollN : "") + ".png"
@@ -398,7 +414,10 @@ Item {
                     probe.settleTick = probe.tick
                     return
                 }
-                if (probe.scrollN > 0) console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1))
+                if (probe.scrollN > 0) {
+                    console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1))
+                    if (fl) fl.contentY = fl.originY || 0 // leave the page as it was found
+                }
                 probe.scrollN = 0
             }
             probe.step++
