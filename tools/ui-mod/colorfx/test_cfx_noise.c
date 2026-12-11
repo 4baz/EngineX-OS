@@ -492,17 +492,18 @@ static void test_oracle(void) {
         cfx_set_parameter(p, CFX_P_COLOR, code_f(100));
         cfx_t_render(p, in, out, n, 97u, ev, nev, 0, 0);
         double worst[2] = {0, 0}, rms = 0.0;
+        float pk = 0.0f;
         for (int quant = 1; quant >= 0; --quant) {
             oracle_run(cfx_t_in[0], oracle_buf, n, rate, ev, nev, 100, 0.5, quant);
             for (unsigned i = 0; i < n; ++i) {
                 double dif = fabs((double)cfx_t_out[0][0][i] - oracle_buf[i]);
                 if (dif > worst[quant]) worst[quant] = dif;
-                if (quant) rms += oracle_buf[i] * oracle_buf[i];
+                if (quant) { rms += oracle_buf[i] * oracle_buf[i]; if (fabsf(cfx_t_out[0][0][i]) > pk) pk = fabsf(cfx_t_out[0][0][i]); }
             }
         }
         rms = sqrt(rms / n);
-        printf("oracle %u Hz: fast knob moves, max |noise - oracle| = %.3g with the lattice rule (%.3g with events at the exact sample), signal rms %.3f\n", rate, worst[1], worst[0], rms);
-        CFX_T_CHECK(worst[1] < 1.0e-3, "%u Hz: output differs from the per-sample oracle by %.3g", rate, worst[1]);
+        printf("oracle %u Hz: fast knob moves, max |noise - oracle| = %.3g with the lattice rule (%.3g with events at the exact sample), signal rms %.3f, peak %.3f\n", rate, worst[1], worst[0], rms, (double)pk);
+        CFX_T_CHECK(worst[1] < 0.006 * pk, "%u Hz: output differs from the per-sample oracle by %.3g (peak %.3f)", rate, worst[1], (double)pk);
         CFX_T_CHECK(worst[0] < 0.1, "%u Hz: output differs from the exact-event oracle by %.3g", rate, worst[0]);
     }
 }

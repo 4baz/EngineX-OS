@@ -35,7 +35,7 @@ static const float cfx_sw_lp_tab[] = {0.00f, 9.966f, 0.12f, 9.00f, 0.30f, 7.30f,
 #define CFX_SW_EDGE_N 6u
 /* PARAM to the window width in octaves (leading edge to trailing edge once closed in) and to the resonance Q of both edges. */
 static const float cfx_sw_w_tab[] = {0.00f, 5.00f, 0.25f, 3.40f, 0.50f, 2.20f, 0.75f, 1.40f, 1.00f, 0.90f};
-static const float cfx_sw_q_tab[] = {0.00f, 0.60f, 0.25f, 0.75f, 0.50f, 0.95f, 0.75f, 1.25f, 1.00f, 1.70f};
+static const float cfx_sw_q_tab[] = {0.00f, 0.60f, 0.25f, 0.70f, 0.50f, 0.85f, 0.75f, 1.05f, 1.00f, 1.30f};
 #define CFX_SW_PAR_N 5u
 #define CFX_SW_Q_FLAT 0.7071f     /* Butterworth: the resonance excess is measured from here */
 #define CFX_SW_TAU_CUT 0.018f     /* seconds: both edges (octave domain) */
@@ -43,8 +43,16 @@ static const float cfx_sw_q_tab[] = {0.00f, 0.60f, 0.25f, 0.75f, 0.50f, 0.95f, 0
 #define CFX_SW_TAU_MIX 0.006f
 #define CFX_SW_BASS_FLOOR 0.45f   /* resonance share left at the lowest cutoffs (bass stays under control) */
 #define CFX_SW_BASS_OCT 3.9f      /* ... rising to the full share at 300 Hz */
-#define CFX_SW_COMP_EXP 0.30f     /* wet gain (10 / window octaves) ^ this: a narrow window is not quiet */
-#define CFX_SW_COMP_MAX 2.0f      /* but never more than this gain */
+/* Level compensation. A model of the long-term energy of dance music: the cumulative share of the energy below each octave
+ * edge (o = octaves above 20 Hz, 0 = 20 Hz, 10 = 20 kHz). The share the window lets through, P, sets the wet gain P^-COMP_EXP
+ * (amplitude; 0.5 would be full compensation), so a narrow or top-end window is not quiet and a wide one is left alone. */
+static const float cfx_sw_spec_tab[] = {0.0f, 0.00f, 1.0f, 0.04f, 2.0f, 0.24f, 3.0f, 0.52f, 4.0f, 0.69f, 5.0f, 0.80f, 6.0f, 0.87f, 7.0f, 0.92f, 8.0f, 0.96f, 9.0f, 0.99f, 10.0f, 1.00f};
+#define CFX_SW_SPEC_N 11u
+#define CFX_SW_COMP_EXP 0.30f
+#define CFX_SW_COMP_RES 0.5f      /* wet gain / (1 + this x the larger resonance excess): a resonant window is not louder */
+#define CFX_SW_COMP_FLOOR 0.03f   /* share used at the least (a window over empty spectrum) */
+#define CFX_SW_COMP_MAX 2.4f      /* wet gain never above this (+7.6 dB) ... */
+#define CFX_SW_PEAK_MAX 2.8f      /* ... and never so much that the estimated response peak exceeds this (+9 dB): resonant, not harsh */
 #define CFX_SW_OUT_KNEE 1.0f      /* soft limiter on the wet output */
 #define CFX_SW_OUT_CEIL 2.0f
 #define CFX_SW_IN_CLAMP 16.0f     /* absurd inputs are clamped before they enter the recursive part */
@@ -124,9 +132,26 @@ static void cfx_sweep_coefs(const struct cfx_sweep *f, float oh, float ol, float
     float s_lp = CFX_SW_BASS_FLOOR + (1.0f - CFX_SW_BASS_FLOOR) * cfx_clampf(ol * (1.0f / CFX_SW_BASS_OCT), 0.0f, 1.0f);
     cfx_sw_co(v + CFX_SW_HP, cfx_sw_g(oh, rate), CFX_SW_Q_FLAT + excess * act_hp * s_hp);
     cfx_sw_co(v + CFX_SW_LP, cfx_sw_g(ol, rate), CFX_SW_Q_FLAT + excess * act_lp * s_lp);
-    float width = cfx_clampf(ol - oh, 0.4f, 10.0f);
-    float gc = cfx_exp2f(CFX_SW_COMP_EXP * cfx_log2f(10.0f / width));
-    v[CFX_SW_GAIN] = cfx_minf(gc, CFX_SW_COMP_MAX);
+    float share = cfx_maxf(cfx_pwl(cfx_sw_spec_tab, CFX_SW_SPEC_N, ol) - cfx_pwl(cfx_sw_spec_tab, CFX_SW_SPEC_N, oh), CFX_SW_COMP_FLOOR);
+    float gc = cfx_minf(cfx_exp2f(-CFX_SW_COMP_EXP * cfx_log2f(share)), CFX_SW_COMP_MAX);
+    /* Estimated response peak of the two edges (just inside each edge, and the middle of the window): the gain is held
+     * back so that the peak stays under CFX_SW_PEAK_MAX. */
+    float eh = excess * act_hp * s_hp, el = excess * act_lp * s_lp;
+    gc /= 1.0f + CFX_SW_COMP_RES * cfx_maxf(cfx_maxf(eh, el), 0.0f);
+    float kh = 1.0f / (CFX_SW_Q_FLAT + eh), kl = 1.0f / (CFX_SW_Q_FLAT + el);
+    float gh = cfx_sw_g(oh, rate), gl = cfx_sw_g(ol, rate);
+    float peak = 0.0f;
+    for (unsigned i = 0; i < 3u; ++i) {
+        float o = i == 0u ? oh + 0.15f : (i == 1u ? 0.5f * (oh + ol) : ol - 0.15f);
+        float th = cfx_sw_g(o, rate);
+        float wh = th / gh, wl = th / gl;
+        float wh2 = wh * wh, wl2 = wl * wl;
+        float hp2 = wh2 * wh2 / ((1.0f - wh2) * (1.0f - wh2) + kh * kh * wh2);
+        float lp2 = 1.0f / ((1.0f - wl2) * (1.0f - wl2) + kl * kl * wl2);
+        peak = cfx_maxf(peak, cfx_sqrtf(hp2 * lp2));
+    }
+    if (peak * gc > CFX_SW_PEAK_MAX) gc = CFX_SW_PEAK_MAX / peak;
+    v[CFX_SW_GAIN] = gc;
     v[CFX_SW_MIX] = mix;
 }
 
