@@ -12296,11 +12296,11 @@ r = run(win => {
     cc.add(txt(50, 400, 200, 'Panel', 150));
 });
 assert.equal(r.bad, 0, 'deck behind ControlCenterTabView: ' + r.log);
-// Vertical scaling (sy) scales painted height: 20 px at scaleY=2 spans 40 px and touches text 30 px below.
+// Vertical scaling (sy) scales painted height: 20 px at scaleY=2 spans 40 px and touches text 30 px below its top.
 r = run(win => {
     const scaled = win.add(new Item(0, 0, 800, 640, {scaleY: 2}));
     scaled.add(txt(50, 100, 200, 'Scaled text', 150, {height: 24, contentHeight: 20}));
-    win.add(txt(50, 130, 200, 'Below text', 150));
+    win.add(txt(50, 230, 200, 'Below text', 150));
 });
 assert.ok(r.log.includes('text over text'), 'vertical scale in painted height: ' + r.log);
 // A self-clipping Text whose contentWidth exceeds its box is caught as clipped.
