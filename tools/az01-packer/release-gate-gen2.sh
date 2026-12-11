@@ -139,17 +139,18 @@ prolink_udp_50000_50002() { local p; p=$(prolink_udp_ports "$1"); grep -qw C350 
 prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]; }
 
 # --- the model: what differs between the armhf family and AZ04 ---
-# BOARD is the device-tree board name (inmusic,<board>); PRODUCT is its product code as Engine reads it.
+# BOARD is the device-tree board name; PRODUCT is its uppercase code. The armhf default is 33 edits,
+# plus three AUX sites on JP21 or two Mixstream sites on NH08S/NH10. AZ04 has a separate 28-edit table.
 model_setup() {
     case $PREFIX in
-        SCLIVE4)          BOARD=jp21  ;;
-        SCLIVE2)          BOARD=jp20  ;;
-        PRIME4PLUS)       BOARD=jc11s ;;
-        PRIMEGOPLUS)      BOARD=jp11s ;;
-        MIXSTREAMPROPLUS) BOARD=nh08s ;;
-        MIXSTREAMPROGO)   BOARD=nh10  ;;
-        PRIME4G2)         BOARD=jp24  ;;
-        SYSTEMONE)        BOARD=rmz2  ;;
+        SCLIVE4)          BOARD=jp21;  applied=36 ;;
+        SCLIVE2)          BOARD=jp20;  applied=33 ;;
+        PRIME4PLUS)       BOARD=jc11s; applied=33 ;;
+        PRIMEGOPLUS)      BOARD=jp11s; applied=33 ;;
+        MIXSTREAMPROPLUS) BOARD=nh08s; applied=35 ;;
+        MIXSTREAMPROGO)   BOARD=nh10;  applied=35 ;;
+        PRIME4G2)         BOARD=jp24;  applied=28 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=28 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in
@@ -791,9 +792,6 @@ D=$W/datamnt/enginex
 export W D REPO TOOL OLDV NEWV NEXTV RELTAG PREFIX QEMU_INTERP NEW_IMG OLD_IMG BASE
 export LANG_PACK=${GATE_LANG:-zh-Hans} ENGINE_START=${GATE_ENGINE_START:-300} ENGINE_SECONDS=${GATE_ENGINE_SECONDS:-90}
 export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30} UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900}
-# Patch counts are measured from the release candidate on each model family.  The 5.4.0.3 RC2
-# armhf run reports 36 memory edits on SCLIVE4, while the AZ04 bootstrap table remains 28.
-if [ "$AZ04" = 1 ]; then applied=28; else applied=36; fi
 export EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"
