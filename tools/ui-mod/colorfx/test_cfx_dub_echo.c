@@ -56,7 +56,7 @@ static void test_time_accuracy(void) {
                     float v = fabsf(edj_out[0][i] - edj_in[0][i]);
                     if (v > best) { best = v; at = i; }
                 }
-                double want = dub_seconds(params[k]) * (double)rates[r] + 100.0;
+                double want = dub_seconds(cfx_param_canon(params[k])) * (double)rates[r] + 100.0;
                 double err = (double)at - want;
                 double allow = (ty == 0 ? 2.5 : (ty == 1 ? 5.0 : 11.0)) * (double)rates[r] / 48000.0 + 1.0 /* group delay of the loop poles */
                                + (ref_voices[ty].wow_ms + ref_voices[ty].flut_ms) * 0.001 * (double)rates[r]; /* wow and flutter swing the delay */
@@ -499,7 +499,7 @@ static void test_hold_ten_minutes(unsigned ty) {
     cfx_set_parameter(p, CFX_P_TYPE, type_val[ty]);
     cfx_set_parameter(p, CFX_P_X0, 0.3f); /* pre-filter on */
     cfx_set_parameter(p, CFX_P_X1, 0.7f); /* post-filter on */
-    const unsigned T = (unsigned)(dub_seconds(0.37) * rate + 0.5);
+    const unsigned T = (unsigned)(dub_seconds(cfx_param_canon(0.37f)) * rate + 0.5);
     const unsigned win = (unsigned)(10u * rate / T) * T;
     unsigned pos = 0, done = 0, nw = 0, wcount = 0;
     double rms_hist[64], e = 0.0, level_before = 0.0, level_after = 0.0;
@@ -642,6 +642,7 @@ int main(void) {
     o.neutral_centre = 1;
     o.neutral_tol = 0.0f;
     cfx_t_conformance(CFX_DUB_ECHO, &o);
+    edj_t_zero_and_alias(CFX_DUB_ECHO, 1);
     edj_t_curve(&cfg);
     edj_t_clicks(&cfg);
     edj_t_independence_mono(&cfg);
