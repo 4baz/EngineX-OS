@@ -81,6 +81,12 @@ type overviewAcc struct {
 	total                 int64
 	progressBins          int
 	progressMax           [3]byte
+	progressCellIndex     int
+	progressStart         float64
+	progressPrev          [2]float64
+	progressSums          [OverviewEntries][3]float64
+	progressEpoch         uint64
+	progressSeenEpoch     uint64
 }
 
 func newOverviewAcc(sampleRate float64) *overviewAcc {
@@ -182,6 +188,7 @@ func (o *overviewAcc) pushCell() {
 		}
 		o.cells = o.cells[:half]
 		o.grpWant *= 2
+		o.progressEpoch++
 	}
 }
 
@@ -310,20 +317,72 @@ func (o *overviewAcc) progress(totalHint int64) ([]byte, bool) {
 	if available > OverviewEntries {
 		available = OverviewEntries
 	}
+	if o.progressSeenEpoch != o.progressEpoch {
+		o.progressCellIndex = 0
+		o.progressStart = 0
+		o.progressPrev = [2]float64{}
+		o.progressSums = [OverviewEntries][3]float64{}
+		o.progressBins = 0
+		o.progressMax = [3]byte{}
+		o.progressSeenEpoch = o.progressEpoch
+	}
+	clone := *o
+	// Finalize only the pending tail in a shallow snapshot. Completed cells stay
+	// shared, so a progress update never copies the whole track.
+	clone.cells = o.cells
+	if clone.cur.n > 0 {
+		clone.closeCell()
+	}
+	if clone.grp.n > 0 {
+		clone.pushCell()
+	}
+	prev := o.progressPrev
+	start := o.progressStart
+	sums := o.progressSums
+	for _, c := range clone.cells[o.progressCellIndex:] {
+		if c.n == 0 {
+			continue
+		}
+		var level [3]float64
+		for b := 0; b < 2; b++ {
+			a := math.Exp(-c.n / [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}[b])
+			prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
+			level[b] = prev[b]
+		}
+		level[2] = c.abs / c.n
+		cellStart, cellEnd := start, start+c.n
+		for cellStart < cellEnd {
+			bin := int(cellStart * OverviewEntries / float64(totalHint))
+			if bin >= OverviewEntries {
+				bin = OverviewEntries - 1
+			}
+			binEnd := float64(bin+1) * float64(totalHint) / OverviewEntries
+			weight := math.Min(cellEnd, binEnd) - cellStart
+			if weight <= 0 {
+				break
+			}
+			for b := 0; b < 3; b++ {
+				sums[bin][b] += level[b] * weight
+			}
+			cellStart += weight
+		}
+		start = cellEnd
+	}
+	o.progressCellIndex = len(clone.cells)
+	o.progressStart = start
+	o.progressPrev = prev
+	o.progressSums = sums
 	if available <= o.progressBins {
 		return nil, false
 	}
-	clone := *o
-	// binLevels only reads completed cells. Reuse the slice header so a progress
-	// snapshot never copies the whole track. A pending tail may be appended past
-	// len(o.cells) in the clone and remains invisible to the live accumulator.
-	clone.cells = o.cells
-	clone.total = totalHint
-	bins, _, ok := clone.finish()
-	if !ok {
-		return nil, false
-	}
 	maxima := o.progressMax
+	span := float64(totalHint) / OverviewEntries
+	var bins [OverviewEntries][3]uint8
+	for i := o.progressBins; i < available; i++ {
+		bins[i][0] = overviewByte(math.Sqrt(sums[i][0]/span), 0)
+		bins[i][1] = overviewByte(math.Sqrt(sums[i][1]/span), 1)
+		bins[i][2] = overviewByte(sums[i][2]/span, 2)
+	}
 	for i := o.progressBins; i < available; i++ {
 		maxima[0] = max(maxima[0], bins[i][0])
 		maxima[1] = max(maxima[1], bins[i][1])
