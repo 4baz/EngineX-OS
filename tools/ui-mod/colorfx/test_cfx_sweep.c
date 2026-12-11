@@ -751,6 +751,20 @@ static void test_fixtures(void) {
     }
 }
 
+/* ---- the first move out of the neutral band does not depend on the history while the wet share is 0 ---- */
+static void test_history(void) {
+    const unsigned rate = 48000u, n = 9600u, t = 4800u;
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.3f, 5u);
+    const float *in[2] = {cfx_t_in[0], NULL};
+    float *outa[2] = {cfx_t_out[0][0], NULL}, *outb[2] = {cfx_t_out[1][0], NULL};
+    struct cfx_t_ev ea[3] = {{0, CFX_P_COLOR, code_f(128)}, {0, CFX_P_PARAM, 0.5f}, {t, CFX_P_COLOR, code_f(235)}};
+    struct cfx_t_ev eb[4] = {{0, CFX_P_COLOR, code_f(128)}, {0, CFX_P_PARAM, 1.0f}, {t, CFX_P_PARAM, 0.5f}, {t, CFX_P_COLOR, code_f(235)}};
+    cfx_t_render(cfx_t_make(CFX_SWEEP, 0, rate, 1u), in, outa, n, 480u, ea, 3u, 0, 0);
+    cfx_t_render(cfx_t_make(CFX_SWEEP, 1, rate, 1u), in, outb, n, 480u, eb, 4u, 0, 0);
+    CFX_T_CHECK(cfx_t_maxdiff(cfx_t_out[0][0], cfx_t_out[1][0], n) == 0.0f, "the first move out of the band depends on the PARAM history (difference %.3g)", (double)cfx_t_maxdiff(cfx_t_out[0][0], cfx_t_out[1][0], n));
+    CFX_T_CHECK(cfx_t_maxdiff(cfx_t_out[0][0] + t, cfx_t_in[0] + t, 400u) > 0.0f, "no effect after the move (test setup)");
+}
+
 int main(void) {
     test_conformance();
     test_neutral();
@@ -761,6 +775,7 @@ int main(void) {
     test_clicks();
     test_independence();
     test_fixtures();
+    test_history();
     test_determinism();
     test_cpu();
     test_listen();

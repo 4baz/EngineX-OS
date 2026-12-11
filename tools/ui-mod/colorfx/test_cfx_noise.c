@@ -863,6 +863,53 @@ static void test_fixtures(void) {
     }
 }
 
+/* ---- share of the noise power within half an octave of the centre, against the analytic response (fixture tables) ---- */
+static void test_fraction(void) {
+    static const struct { unsigned rate; int code; float param; } cases[] = {
+        {48000u, 160, 0.25f}, {48000u, 255, 0.0f}, {48000u, 255, 0.75f}, {48000u, 255, 1.0f}, {48000u, 192, 0.5f}, {48000u, 223, 1.0f},
+        {48000u, 64, 0.5f}, {48000u, 0, 1.0f}, {48000u, 20, 0.25f}, {22050u, 255, 1.0f}, {96000u, 255, 1.0f}, {44100u, 140, 1.0f}};
+    const unsigned n = BIGN;
+    static double psd[CFX_NS_PN / 2u];
+    memset(big_in[0], 0, n * sizeof(float));
+    for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
+        unsigned rate = cases[c].rate;
+        struct law l = law_of(cases[c].code, cases[c].param);
+        double fc = law_fc(&l, rate), g = tan(3.14159265358979323846 * fc / rate), k = 1.0 / (l.q > FXN_Q_MIN ? l.q : FXN_Q_MIN);
+        struct cfx_processor *p = cfx_t_make(CFX_NOISE, 0, rate, 1u);
+        const float *in[2] = {big_in[0], NULL};
+        float *out[2] = {big_out[0], NULL};
+        struct cfx_t_ev ev[2] = {{0, CFX_P_COLOR, code_f(cases[c].code)}, {0, CFX_P_PARAM, cases[c].param}};
+        cfx_t_render(p, in, out, n, 480u, ev, 2u, 0, 0);
+        cfx_ns_psd(big_out[0] + 4800, n - 4800u, psd);
+        double in_m = 0.0, tot_m = 0.0, in_e = 0.0, tot_e = 0.0, lsum = 0.0, wsum = 0.0;
+        for (unsigned b = 1; b < CFX_NS_PN / 2u; ++b) {
+            double f = (double)b * rate / CFX_NS_PN, h = bp_h2(g, k, f, rate);
+            int inside = f >= fc / 1.41421356 && f < fc * 1.41421356;
+            tot_m += psd[b];
+            tot_e += h;
+            if (inside) { in_m += psd[b]; in_e += h; lsum += psd[b] * log(f); wsum += psd[b]; }
+        }
+        double centroid = exp(lsum / wsum); /* the response is symmetric in log f about the centre */
+        double got = in_m / tot_m, want = in_e / tot_e;
+        printf("band share within half an octave of %.0f Hz (%u Hz, code %d, PARAM %.2f, Q %.2f): measured %.3f, analytic %.3f\n", fc, rate, cases[c].code, (double)cases[c].param, l.q, got, want);
+        CFX_T_CHECK(fabs(centroid / fc - 1.0) < 0.03, "%u Hz code %d PARAM %.2f: power centroid %.0f Hz, centre %.0f Hz", rate, cases[c].code, (double)cases[c].param, centroid, fc);
+        CFX_T_CHECK(fabs(got - want) < 0.02, "%u Hz code %d PARAM %.2f: %.3f of the noise power within half an octave of %.0f Hz, analytic %.3f", rate, cases[c].code, (double)cases[c].param, got, fc, want);
+    }
+}
+/* ---- the first move out of the neutral band does not depend on the history while no noise was audible ---- */
+static void test_history(void) {
+    const unsigned rate = 48000u, n = 9600u, t = 4800u;
+    cfx_t_gen_noise(cfx_t_in[0], n, 0.3f, 5u);
+    const float *in[2] = {cfx_t_in[0], NULL};
+    float *outa[2] = {cfx_t_out[0][0], NULL}, *outb[2] = {cfx_t_out[1][0], NULL};
+    struct cfx_t_ev ea[3] = {{0, CFX_P_COLOR, code_f(128)}, {0, CFX_P_PARAM, 0.5f}, {t, CFX_P_COLOR, code_f(235)}};
+    struct cfx_t_ev eb[4] = {{0, CFX_P_COLOR, code_f(128)}, {0, CFX_P_PARAM, 1.0f}, {t, CFX_P_PARAM, 0.5f}, {t, CFX_P_COLOR, code_f(235)}};
+    cfx_t_render(cfx_t_make(CFX_NOISE, 0, rate, 1u), in, outa, n, 480u, ea, 3u, 0, 0);
+    cfx_t_render(cfx_t_make(CFX_NOISE, 1, rate, 1u), in, outb, n, 480u, eb, 4u, 0, 0);
+    CFX_T_CHECK(cfx_t_maxdiff(cfx_t_out[0][0], cfx_t_out[1][0], n) == 0.0f, "the start of the noise depends on the PARAM history (difference %.3g)", (double)cfx_t_maxdiff(cfx_t_out[0][0], cfx_t_out[1][0], n));
+    CFX_T_CHECK(cfx_t_maxabs(cfx_t_out[0][0] + t + 40u, 200u) > 0.0f, "no noise after the move (test setup)");
+}
+
 int main(void) {
     test_conformance();
     test_neutral();
@@ -875,6 +922,8 @@ int main(void) {
     test_stability();
     test_independence_mono();
     test_fixtures();
+    test_fraction();
+    test_history();
     test_determinism();
     test_cpu();
     test_listen();

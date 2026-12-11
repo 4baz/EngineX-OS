@@ -12,6 +12,9 @@
 #define GN 400000u
 /* Idle-phase transient peak ceilings: ratio of the output peak to the dry peak, measured once on this build at 48 kHz (kick train 0.958,
  * square 60 Hz 1.663, saw 55 Hz 1.397, music 1.117, impulses 0.676, hand-over window square 1.517 / saw 1.325) plus about 2 to 3 %. */
+/* time from the return to code 128 to the last sample that differs from the dry input: measured 63.6 ms (params/gate_comp.md) */
+#define GC_RETURN_MIN_MS 55.0
+#define GC_RETURN_MAX_MS 72.0
 #define KR_KICK 0.99
 #define KR_SQ 1.70
 #define KR_SAW 1.43
@@ -1001,6 +1004,100 @@ static void test_fixtures(void) {
             double ph = 0.0, g = sine_gain_db(p, fq[k], -70.0, 48000u, 4800u, &ph);
             CFX_T_CHECK(fabs(g - MK[k]) < 0.8, "makeup through the instance, band %u: gain %.2f dB at -70 dB, documented %.2f dB", k, g, MK[k]);
         }
+    }
+    /* 3b. times, from params/gate_comp.md (seconds at 1x, per band low .. high); PARAM code 255 is 4x, code 0 is 0.25x; the detector is not scaled */
+    {
+        static const double c_att[4] = {0.025, 0.006, 0.0025, 0.0012}, c_rel[4] = {0.300, 0.160, 0.100, 0.065};
+        static const double g_open[4] = {0.0015, 0.0008, 0.0004, 0.00025}, g_close[4] = {0.045, 0.028, 0.018, 0.012};
+        static const double d_rel[4] = {0.007, 0.0035, 0.0018, 0.0010};
+        for (unsigned r = 0; r < 2u; ++r)
+            for (unsigned sp = 0; sp < 2u; ++sp) {
+                unsigned rate = r ? 96000u : 48000u;
+                double tf = sp ? 4.0 : 0.25;
+                struct cfx_processor *p = gc_new(0, rate, 2u, 255, sp ? 255 : 0, 1);
+                gc_run(p, in_[0], in_[1], out_[0], out_[1], 16u, 16u, 0);
+                for (unsigned k = 0; k < 4u; ++k) {
+                    const struct cfx_gc_ctl *t = &gc_of(p)->c.ctl[k];
+                    CFX_T_CHECK(fabs(tau_of_coef(t->c_att, rate) / (c_att[k] * tf) - 1.0) < 0.015, "fixture comp attack band %u: %.5f s, documented %.5f", k, tau_of_coef(t->c_att, rate), c_att[k] * tf);
+                    CFX_T_CHECK(fabs(tau_of_coef(t->c_rel, rate) / (c_rel[k] * tf) - 1.0) < 0.015, "fixture comp release band %u: %.5f s, documented %.5f", k, tau_of_coef(t->c_rel, rate), c_rel[k] * tf);
+                    CFX_T_CHECK(fabs(tau_of_coef(t->g_open, rate) / (g_open[k] * tf) - 1.0) < 0.015, "fixture gate opening band %u: %.6f s, documented %.6f", k, tau_of_coef(t->g_open, rate), g_open[k] * tf);
+                    CFX_T_CHECK(fabs(tau_of_coef(t->g_close, rate) / (g_close[k] * tf) - 1.0) < 0.015, "fixture gate closing band %u: %.5f s, documented %.5f", k, tau_of_coef(t->g_close, rate), g_close[k] * tf);
+                    CFX_T_CHECK(fabs(tau_of_coef(t->det_att, rate) / 0.0004 - 1.0) < 0.015, "fixture detector attack band %u: %.6f s, documented 0.0004", k, tau_of_coef(t->det_att, rate));
+                    CFX_T_CHECK(fabs(tau_of_coef(t->det_rel, rate) / d_rel[k] - 1.0) < 0.015, "fixture detector release band %u: %.6f s, documented %.5f", k, tau_of_coef(t->det_rel, rate), d_rel[k]);
+                    /* hysteresis: close threshold 4 dB under the open threshold */
+                    CFX_T_CHECK(fabs(10.0 * log10((double)t->thr_close / (double)t->thr_open) + 4.0) < 0.02, "fixture hysteresis band %u: %.3f dB, documented 4", k, 10.0 * log10((double)t->thr_close / (double)t->thr_open));
+                }
+                CFX_T_CHECK(gc_of(p)->c.engage_n == (unsigned)(0.02 * rate) && gc_of(p)->c.disengage_n == (unsigned)(0.05 * rate), "cross-fade lengths %u / %u samples, documented 20 / 50 ms at %u Hz", gc_of(p)->c.engage_n,
+                            gc_of(p)->c.disengage_n, rate);
+            }
+        /* the speed counts only while engaged: neutral codes keep 1x whatever PARAM says */
+        for (int code = 127; code <= 128; ++code)
+            for (int par = 0; par <= 255; par += 255) {
+                struct cfx_processor *p = gc_new(0, 48000u, 2u, code, par, 1);
+                gc_run(p, in_[0], in_[1], out_[0], out_[1], 16u, 16u, 0);
+                CFX_T_CHECK(gc_of(p)->c.tf == 1.0f, "speed scale %.3f at neutral code %d, PARAM %d, expected 1", (double)gc_of(p)->c.tf, code, par);
+            }
+        /* the control curves of params/gate_comp.md for every colour code: compressor threshold and slope, gate threshold and closed gain, in double precision */
+        static const double c_depth[] = {0.0, -50.0, 0.04, -36.0, 0.08, -8.0, 0.2, 0.0, 0.5, 8.0, 1.0, 16.0}, c_ratio[] = {0.0, 1.0, 0.06, 1.2, 0.25, 2.0, 0.6, 3.5, 1.0, 6.0};
+        static const double g_depth[] = {0.0, 90.0, 0.06, 66.0, 0.5, 26.0, 1.0, 8.0}, g_range[] = {0.0, 0.0, 0.06, -3.0, 0.3, -16.0, 0.65, -34.0, 1.0, -48.0};
+        static const double lref[4] = {-8.0, -12.0, -19.5, -21.0}, lref_g[4] = {-14.0, -21.0, -27.0, -34.0}, w_d[4] = {1.0, 1.0, 0.9, 0.6}, w_r[4] = {1.0, 1.0, 0.95, 0.75}, w_g[4] = {1.0, 1.0, 0.85, 0.6};
+        struct { const double *xy; unsigned n; } cv[4] = {{c_depth, 6u}, {c_ratio, 5u}, {g_depth, 4u}, {g_range, 5u}};
+        double worst = 0.0;
+        for (int code = 0; code <= 255; ++code) {
+            double b = code < 127 ? -(double)(127 - code) / 127.0 : (code > 128 ? (double)(code - 128) / 127.0 : 0.0), a = fabs(b), ga = b < 0.0 ? a : 0.0, ca = b > 0.0 ? a : 0.0, v[4];
+            double arg[4] = {ca, ca, ga, ga};
+            for (unsigned q = 0; q < 4u; ++q) {
+                const double *xy = cv[q].xy;
+                double x = arg[q], y = xy[2u * (cv[q].n - 1u) + 1u];
+                if (x <= xy[0]) y = xy[1];
+                else for (unsigned i = 1; i < cv[q].n; ++i) if (x <= xy[2u * i]) { y = xy[2u * i - 1u] + (xy[2u * i + 1u] - xy[2u * i - 1u]) * (x - xy[2u * i - 2u]) / (xy[2u * i] - xy[2u * i - 2u]); break; }
+                v[q] = y;
+            }
+            struct cfx_processor *p = gc_new(0, 48000u, 2u, code, 128, 1);
+            gc_run(p, in_[0], in_[1], out_[0], out_[1], 16u, 16u, 0);
+            for (unsigned k = 0; k < 4u; ++k) {
+                const struct cfx_gc_ctl *t = &gc_of(p)->c.ctl[k];
+                double tc = lref[k] - v[0] * w_d[k], mc = (1.0 - 1.0 / v[1]) * w_r[k], tg = lref_g[k] - v[2], rg = v[3] * w_g[k];
+                double d[4] = {fabs((double)t->tc.y - tc), fabs((double)t->mc.y - mc) * 20.0, fabs((double)t->tg.y - tg), fabs((double)t->rg.y - rg)};
+                for (unsigned q = 0; q < 4u; ++q) if (d[q] > worst) worst = d[q];
+                CFX_T_CHECK(d[0] < 0.01 && d[1] < 0.01 && d[2] < 0.01 && d[3] < 0.01, "code %d band %u: threshold %.3f (doc %.3f), slope %.4f (doc %.4f), gate %.3f (doc %.3f), range %.3f (doc %.3f)", code, k, (double)t->tc.y, tc,
+                            (double)t->mc.y, mc, (double)t->tg.y, tg, (double)t->rg.y, rg);
+            }
+        }
+        printf("control curves of the documented tables, all 256 codes x 4 bands: worst deviation %.5f\n", worst);
+    }
+    /* 3c. time from the return to the centre until the output is exactly the dry input again (music, code 255 for 2 s, then 128) */
+    {
+        const unsigned rate = 48000u, n = rate * 5u;
+        gc_music(rate, 5u);
+        struct cfx_processor *p = gc_new(0, rate, 2u, 255, 128, 1);
+        gc_run(p, mus_[0], mus_[1], out_[0], out_[1], rate * 2u, 225u, 0);
+        cfx_set_parameter(p, CFX_P_COLOR, cfx_ctl8_norm(128));
+        gc_run(p, mus_[0] + rate * 2u, mus_[1] + rate * 2u, out_[0] + rate * 2u, out_[1] + rate * 2u, n - rate * 2u, 225u, 0);
+        /* idle detection: the hand-over to dry starts only when every band gain is within 2e-4 of 1 (params/gate_comp.md) */
+        {
+            struct cfx_processor *q = gc_new(1, rate, 2u, 255, 128, 1);
+            gc_run(q, mus_[0], mus_[1], alt_[0], alt_[1], rate * 2u, 225u, 0);
+            cfx_set_parameter(q, CFX_P_COLOR, cfx_ctl8_norm(128));
+            unsigned flipped = 0;
+            double dev = 0.0;
+            for (unsigned at = rate * 2u; at + 16u <= n && !flipped; at += 16u) {
+                unsigned was = gc_of(q)->c.wet_on;
+                gc_run(q, mus_[0] + at, mus_[1] + at, alt_[0] + at, alt_[1] + at, 16u, 16u, 0);
+                if (was && !gc_of(q)->c.wet_on) {
+                    flipped = 1;
+                    for (unsigned ch = 0; ch < 2u; ++ch)
+                        for (unsigned k = 0; k < 4u; ++k) dev = fmax(dev, fabs((double)gc_of(q)->c.st[ch][k].gain - 1.0));
+                    printf("idle detection: hand-over started %.1f ms after the return with the largest band gain error %.2e\n", (double)(at - rate * 2u) * 1000.0 / (double)rate, dev);
+                }
+            }
+            CFX_T_CHECK(flipped && dev <= 2.0e-4, "hand-over to dry started with a band gain error of %.2e (idle tolerance 2e-4)", dev);
+        }
+        unsigned last = rate * 2u;
+        for (unsigned i = rate * 2u; i < n; ++i) if (out_[0][i] != mus_[0][i] || out_[1][i] != mus_[1][i]) last = i;
+        double ms = (double)(last + 1u - rate * 2u) * 1000.0 / (double)rate;
+        printf("return to the centre from code 255: the last sample that differs from the dry input is %.1f ms later\n", ms);
+        CFX_T_CHECK(ms > 0.0 && ms < GC_RETURN_MAX_MS && ms > GC_RETURN_MIN_MS, "return to dry took %.1f ms, fixture window %.0f .. %.0f ms", ms, GC_RETURN_MIN_MS, GC_RETURN_MAX_MS);
     }
     /* 4. transient peak of the idle phase rotation (params/gate_comp.md, "Transient peak"): the band sum is flat in magnitude but
      *    rotates phase, so a waveform with aligned harmonics (a square or a saw in the bass, a kick) can peak higher than the dry input
