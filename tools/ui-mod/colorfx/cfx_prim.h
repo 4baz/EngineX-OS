@@ -33,6 +33,16 @@ static inline float cfx_lerp(float a, float b, float t) { return a + (b - a) * t
 static inline int cfx_isfinite(float x) { return (cfx_f2u(x) & 0x7f800000u) != 0x7f800000u; }
 /* Denormals and tiny values to exact zero: apply to every recursive state each sample. */
 static inline float cfx_flush(float x) { return cfx_absf(x) < 1.0e-20f ? 0.0f : x; }
+/* Input guard (apply to every input sample before it is used, and use the guarded value for the dry and neutral paths too):
+ * finite samples with |x| <= CFX_IN_LIMIT pass bit for bit, NaN becomes 0, infinities and absurd finite values are clamped to
+ * +-CFX_IN_LIMIT (+36 dBFS, far above any real mix). One host glitch then cannot poison a feedback loop or leave the processor
+ * as a NaN or unbounded source. */
+#define CFX_IN_LIMIT 64.0f
+static inline float cfx_in_guard(float x) {
+    if (x > CFX_IN_LIMIT) return CFX_IN_LIMIT;
+    if (x < -CFX_IN_LIMIT) return -CFX_IN_LIMIT;
+    return x == x ? x : 0.0f;
+}
 /* NaN / inf to zero, tiny to zero: apply to anything fed back. */
 static inline float cfx_san(float x) { return cfx_isfinite(x) ? cfx_flush(x) : 0.0f; }
 /* floor for |x| < 2^23 (control values, delays, phases). */

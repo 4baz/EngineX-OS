@@ -157,6 +157,7 @@ struct cfx_t_opts {
     float neutral_tol;  /* default 1e-6 */
     unsigned latency_max; /* reported latency must not exceed this (default 8192) */
     int mono_matches_left; /* mono output equals the left channel of a stereo run fed the same left and a silent right */
+    float hostile_limit;   /* output bound for the hostile-input check (default 512: a 64-sample input guard times resonant gain) */
 };
 static struct cfx_t_opts cfx_t_opts_default(void) {
     struct cfx_t_opts o;
@@ -166,6 +167,7 @@ static struct cfx_t_opts cfx_t_opts_default(void) {
     o.tail_floor = 1.0e-5f;
     o.neutral_tol = 1.0e-6f;
     o.latency_max = 8192u;
+    o.hostile_limit = 512.0f;
     return o;
 }
 
@@ -392,6 +394,41 @@ static void cfx_t_conformance_tail_neutral(int effect, unsigned rate, const stru
     }
 }
 
+/* Hostile input: NaN, infinities and absurd finite values inside normal audio must never reach the output as a non-finite or
+ * unbounded sample and must not poison the state (a NaN that enters a feedback loop stays for ever, so the whole run is checked,
+ * not just the burst). Neutral and engaged controls, hold on, stereo and mono. Bit-exact neutral behaviour on ordinary audio is
+ * untouched (cfx_in_guard passes |x| <= CFX_IN_LIMIT unchanged). */
+static void cfx_t_conformance_hostile(int effect, unsigned rate, const struct cfx_t_opts *o) {
+    const char *name = cfx_effect_name(effect);
+    float limit = o->hostile_limit > 0.0f ? o->hostile_limit : 512.0f;
+    static const float bad[] = {(float)NAN, (float)INFINITY, -(float)INFINITY, 1.0e30f, -1.0e30f, 3.0e38f, -3.0e38f, 1.0e10f};
+    static const float colours[] = {0.5f, 0.12f, 0.9f, 0.0f, 1.0f};
+    unsigned n = rate;
+    for (unsigned chans = 1u; chans <= 2u; ++chans) {
+        for (unsigned c = 0; c < sizeof colours / sizeof colours[0]; ++c) {
+            struct cfx_processor *p = cfx_t_make(effect, 0, rate, chans);
+            if (!p) return;
+            cfx_t_gen_noise(cfx_t_in[0], n, 0.5f, 31u + c);
+            cfx_t_gen_noise(cfx_t_in[1], n, 0.5f, 61u + c);
+            for (unsigned k = 0; k < 16u; ++k)
+                for (unsigned ch = 0; ch < chans; ++ch) {
+                    unsigned at = n / 8u + k * (n / 40u);
+                    for (unsigned j = 0; j < 3u; ++j) cfx_t_in[ch][at + j] = bad[(k + ch + j) % (sizeof bad / sizeof bad[0])];
+                }
+            struct cfx_t_ev ev[4] = {{0, CFX_P_COLOR, colours[c]}, {0, CFX_P_PARAM, 0.9f}, {0, CFX_P_HOLD, c == 2u ? 1.0f : 0.0f}, {0, CFX_P_FEEDBACK, 0.9f}};
+            const float *in[2] = {cfx_t_in[0], chans > 1u ? cfx_t_in[1] : NULL};
+            float *out[2] = {cfx_t_out[0][0], chans > 1u ? cfx_t_out[0][1] : NULL};
+            cfx_t_render(p, in, out, n, 225u, ev, 4u, 0, 0);
+            for (unsigned ch = 0; ch < chans; ++ch) {
+                struct cfx_t_stat s = cfx_t_stat_of(cfx_t_out[0][ch], n);
+                CFX_T_CHECK(s.nonfinite == 0u && s.denormal == 0u && s.peak <= limit,
+                            "%s %u Hz %uch colour %.2f ch%u: hostile input gave %u non-finite, %u denormal samples, peak %.4g (limit %.0f)", name, rate, chans,
+                            (double)colours[c], ch, s.nonfinite, s.denormal, (double)s.peak, (double)limit);
+            }
+        }
+    }
+}
+
 static void cfx_t_conformance(int effect, const struct cfx_t_opts *o) {
     static const unsigned rates[] = {44100u, 48000u, 96000u};
     for (unsigned r = 0; r < 3u; ++r) {
@@ -399,6 +436,7 @@ static void cfx_t_conformance(int effect, const struct cfx_t_opts *o) {
         cfx_t_conformance_rate(effect, rates[r], 1u, o);
         cfx_t_conformance_tail_neutral(effect, rates[r], o);
     }
+    for (unsigned r = 0; r < 3u; ++r) cfx_t_conformance_hostile(effect, rates[r], o);
     cfx_t_conformance_rate_change(effect, o);
     cfx_t_conformance_edges(effect, o);
 }

@@ -79,6 +79,9 @@ static void test_math(void) {
     CFX_T_CHECK(rel(cfx_db2lin(-6.0206f), 0.5) < 1e-5 && fabs((double)cfx_lin2db(0.5f) + 6.0206) < 1e-4, "dB conversions");
     CFX_T_CHECK(rel(cfx_semitones_to_ratio(12.0f), 2.0) < 1e-6 && rel(cfx_semitones_to_ratio(-12.0f), 0.5) < 1e-6, "semitone ratio");
     CFX_T_CHECK(cfx_floorf(-0.5f) == -1.0f && cfx_floorf(2.0f) == 2.0f && cfx_floorf(2.9f) == 2.0f && cfx_floorf(-2.0f) == -2.0f, "floor");
+    CFX_T_CHECK(cfx_in_guard(0.25f) == 0.25f && cfx_in_guard(-63.9f) == -63.9f && cfx_in_guard(64.0f) == 64.0f && cfx_in_guard(-0.0f) == 0.0f, "in_guard passes normal samples");
+    CFX_T_CHECK(cfx_in_guard((float)NAN) == 0.0f && cfx_in_guard((float)INFINITY) == CFX_IN_LIMIT && cfx_in_guard(-(float)INFINITY) == -CFX_IN_LIMIT &&
+                    cfx_in_guard(1e30f) == CFX_IN_LIMIT && cfx_in_guard(-3e38f) == -CFX_IN_LIMIT, "in_guard hostile samples");
     CFX_T_CHECK(cfx_flush(1e-30f) == 0.0f && cfx_flush(1e-3f) == 1e-3f && cfx_san((float)NAN) == 0.0f && cfx_san((float)INFINITY) == 0.0f, "flush / san");
 }
 
