@@ -14,9 +14,9 @@ fail=0; n=0
 ok() { n=$((n+1)); if [ "$1" != 0 ]; then echo "FAIL: $2"; fail=$((fail+1)); fi; }
 
 $D --make-synthetic $T/corpus >/dev/null; ok $? "make-synthetic"
-$D --corpus $T/corpus --out $T/report > $T/run.log 2>&1; ok $? "synthetic corpus run (see below)"
+$D --corpus $T/corpus --out $T/report > $T/run.log 2>&1; rc=$?; ok $rc "synthetic corpus run (see below)"
+[ $rc = 0 ] || tail -14 $T/run.log | sed 's/^/  | /'
 [ -f $T/report/REPORT.md ] && [ -f $T/report/_test.md ] && [ -f $T/report/_test.json ]; ok $? "report files missing"
-tail -14 $T/run.log | grep -v "^ok" | sed 's/^/  | /'
 # the report carries what the specification demands
 python3 -I - $T/report/_test.json <<'PY'
 import json,sys

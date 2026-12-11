@@ -200,6 +200,7 @@ int main(int argc, char **argv) {
         double n = (double)((i1 - i0) * w.channels);
         printf("{\"rate\": %u, \"channels\": %u, \"frames\": %zu, \"duration\": %.6f, \"peak\": %.9g, \"rms_db\": %.3f, \"first_active\": %ld, \"last_active\": %ld, \"last_above_floor_sec\": %.6f}\n",
                w.rate, w.channels, w.frames, (double)w.frames / w.rate, pk, n > 0 ? db10(s / n) : -300.0, first_active(&w, 1e-6), last_active(&w, 1e-6), last_above(&w, pow(10.0, tail_floor_db / 20.0)));
+        cfx_wav_free(&w);
         return 0;
     }
     if (!ref || !ours) { fprintf(stderr, "cfx_compare: need REF.wav OURS.wav\n"); return 2; }
@@ -364,5 +365,8 @@ int main(int argc, char **argv) {
         fprintf(f, "]}\n");
         fclose(f);
     }
+    cfx_wav_free(&R);
+    cfx_wav_free(&O);
+    cfx_wav_free(&I);
     return pass ? 0 : 1;
 }
