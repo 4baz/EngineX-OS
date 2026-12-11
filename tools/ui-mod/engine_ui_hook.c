@@ -6599,8 +6599,20 @@ bad:
 #define OA_BGX_MAX_BODY (16 << 20)
 #define OA_BGX_MAX_HEADER 8192
 #define OA_BGX_SETUP_MS 1000
+// One time budget with the service. The service derives its deadline from the track's length (max(20 s, 10 % of the
+// duration + 20 s): 380 s for an hour) and ends a stream that has spent it, so the deck does not set a ceiling of its
+// own over a streaming reply. It holds the stream to a stall watchdog instead: silence for OA_BGX_IDLE_MS ends the
+// request, however long the stream has run, and a stopped load ends it at once. OA_BGX_TIMEOUT_MS bounds what comes
+// before the stream starts (the reply's head) and a reply that does not stream, which cannot show progress.
+// OA_BGX_STREAM_CAP_MS is the backstop for a service that keeps a stream alive for ever.
 #ifndef OA_BGX_TIMEOUT_MS
 #define OA_BGX_TIMEOUT_MS 120000
+#endif
+#ifndef OA_BGX_IDLE_MS
+#define OA_BGX_IDLE_MS 120000
+#endif
+#ifndef OA_BGX_STREAM_CAP_MS
+#define OA_BGX_STREAM_CAP_MS (6 * 3600 * 1000LL)
 #endif
 #ifndef SC_UI_SETTINGS
 #define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
@@ -6977,8 +6989,10 @@ static int oa_bgx_request_stop(const uchar *stop, const char *path, struct oa_pe
     size_t got = 0, response_length = 0;
     int stream = 0, final_seen = 0;
     struct oa_chunk_reader chunks = {0};
+    long long idle_until_ms = 0, cap_ms = started_ms + OA_BGX_STREAM_CAP_MS;
     for (;;) {
-        if (!oa_bgx_wait(fd, POLLIN, deadline_ms, stop)) break;
+        // A stream lives as long as bytes keep coming; everything else is held to the request's own deadline.
+        if (!oa_bgx_wait(fd, POLLIN, stream ? (idle_until_ms < cap_ms ? idle_until_ms : cap_ms) : deadline_ms, stop)) break;
         char input[8192];
         char *dst = stream ? input : (raw ? raw : raw_head);
         size_t capacity = stream ? sizeof input : (raw ? response_length : sizeof raw_head);
@@ -6986,6 +7000,7 @@ static int oa_bgx_request_stop(const uchar *stop, const char *path, struct oa_pe
         if (nread < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (nread <= 0) break;
         if (stream) {
+            idle_until_ms = oa_bgx_now_ms() + OA_BGX_IDLE_MS;
             if (!oa_bgx_chunk_feed(&chunks, input, (size_t)nread, p, &final_seen)) break;
             if (final_seen && chunks.state == 4 && chunks.body_len == 0) {
                 close(fd);
@@ -7004,6 +7019,7 @@ static int oa_bgx_request_stop(const uchar *stop, const char *path, struct oa_pe
             size_t header = (size_t)(separator - raw_head) + 4;
             if (oa_bgx_stream_response(raw_head, header)) {
                 stream = 1;
+                idle_until_ms = oa_bgx_now_ms() + OA_BGX_IDLE_MS;
                 chunks.body_cap = OA_BGX_MAX_BODY;
                 chunks.body = malloc(chunks.body_cap);
                 if (!chunks.body) break;
@@ -7219,8 +7235,9 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
 #endif
 #define OA_BGX_BLOCKS 512
 
-// Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms.
-// 0 when stopBeatDetection() came first; the caller ends the run.
+// Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms. A stream that
+// ended with some bins still unsent leaves the rest to this: it starts after the bins the stream already carried, so
+// every bin goes to Engine exactly once. 0 when stopBeatDetection() came first; the caller ends the run.
 static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long until_ms) {
     uint64_t bins = 0;
     if (!oa_bgx_overview_bins(p->part[2], p->len[2], &bins)) { // not in the stored format: one whole block
@@ -7232,21 +7249,25 @@ static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long unti
         oa_emit(o, OA_PROGRESS_SIG, &progress);
         return 1;
     }
+    uint64_t sent = oa_bgx_stream_bins < bins ? oa_bgx_stream_bins : bins; // bins the stream already carried
     uint64_t step = bins / OA_BGX_BLOCKS;
     if (step < 2) step = 2;
-    uint64_t blocks = (bins + step - 1) / step;
+    uint64_t blocks = (bins - sent + step - 1) / step;
     uchar *block = malloc(24 + 3 * step + 3);
     if (!block) return 1; // out of memory: the whole result still follows
     const uchar *ov = (const uchar *)p->part[2];
     long long begin = oa_bgx_now_ms(), span = until_ms - begin;
     if (span < 1) span = 1;
     uchar maxima[3] = {0, 0, 0};
+    for (uint64_t i = 0; i < sent; i++) // the running maxima carry on from the bins already sent
+        for (int k = 0; k < 3; k++)
+            if (ov[24 + 3 * i + k] > maxima[k]) maxima[k] = ov[24 + 3 * i + k];
     for (uint64_t b = 0; b < blocks; b++) {
         if (!oa_wait_until(o, begin + span * (long long)b / (long long)blocks)) {
             free(block);
             return 0;
         }
-        uint64_t first = b * step, n = bins - first < step ? bins - first : step;
+        uint64_t first = sent + b * step, n = bins - first < step ? bins - first : step;
         memcpy(block, ov, 24);
         for (int i = 0; i < 8; i++) block[i] = (uchar)(n >> (56 - 8 * i)); // this block's bins; the total stays at [8..16)
         memcpy(block + 24, ov + 24 + 3 * first, 3 * n);

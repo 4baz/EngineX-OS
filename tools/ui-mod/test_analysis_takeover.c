@@ -9,6 +9,8 @@ static char socket_file[4096];
 #define OA_BGX_SOCKET socket_file
 static int test_timeout_ms = 500; // the request deadline; the fake-clock tests that simulate a slow service raise it
 #define OA_BGX_TIMEOUT_MS test_timeout_ms
+static int test_idle_ms = 200; // a stream may be silent this long
+#define OA_BGX_IDLE_MS test_idle_ms
 #define OA_LOADER_MS 300
 #include "engine_ui_hook.c"
 #include <assert.h>
@@ -29,6 +31,9 @@ struct response_server {
                     // separate writes, 2 = byte by byte
     int stop_after; // with per_record: the service dies after this many records (0 = it sends them all)
     int no_terminator; // with per_record: the service dies after the last record, before the closing 0-chunk
+    int gap_ms;     // with per_record: the fake clock advances this much before each record (a slow decode)
+    int stall_ms;   // with per_record and stop_after: after the last record sent the service goes silent this long
+                    // on the fake clock and keeps the connection open
 };
 
 // One write, then a pause long enough for the client to read it on its own, so a split lands where the test puts it.
@@ -39,10 +44,23 @@ static void send_piece(int c, const char *data, size_t n, int pause_us) {
 
 // A v1.1 body (length-prefixed records) as HTTP chunks: the service flushes after every record, and the client reads
 // them in whatever pieces the socket hands over.
-static void send_records_chunked(int c, const char *body, size_t len, int split, int stop_after, int no_terminator) {
-    int sent = 0;
+static void send_records_chunked(int c, const struct response_server *srv) {
+    const char *body = srv->body;
+    size_t len = srv->len;
+    int split = srv->split, sent = 0;
     for (size_t off = 0; off + 4 <= len;) {
-        if (stop_after && sent == stop_after) return; // the connection closes mid-stream
+        if (srv->stop_after && sent == srv->stop_after) { // the service stops here
+            if (srv->stall_ms) { // silent, connection open: the clock runs on, the client has to give up by itself
+                usleep(30000);
+                __atomic_add_fetch(&fake_ms, srv->stall_ms, __ATOMIC_ACQ_REL);
+                usleep(400000);
+            }
+            return;
+        }
+        if (srv->gap_ms) { // a slow decode between records; the pause lets the client read the previous record first
+            usleep(30000);
+            __atomic_add_fetch(&fake_ms, srv->gap_ms, __ATOMIC_ACQ_REL);
+        }
         uint32_t rl;
         memcpy(&rl, body + off, 4);
         size_t total = 4 + (size_t)rl;
@@ -71,7 +89,7 @@ static void send_records_chunked(int c, const char *body, size_t len, int split,
         off += total;
         sent++;
     }
-    if (!no_terminator) send_piece(c, "0\r\n\r\n", 5, 0);
+    if (!srv->no_terminator) send_piece(c, "0\r\n\r\n", 5, 0);
 }
 
 static void *serve_response(void *arg) {
@@ -106,7 +124,7 @@ static void *serve_response(void *arg) {
         }
     } else {
         if (srv->per_record) {
-            send_records_chunked(c, srv->body, srv->len, srv->split, srv->stop_after, srv->no_terminator);
+            send_records_chunked(c, srv);
         } else if (strstr(srv->headers, "Transfer-Encoding: chunked")) {
             // A client that rejects the reply (the Content-Length plus chunked case) closes before these writes: the
             // verdict is the client's, asserted by the caller, so a server write that finds the peer gone is no failure.
@@ -301,6 +319,36 @@ static size_t make_stream_reply(char *out, double bpm, const uchar *track, const
     char final[8192];
     size_t final_len = make_reply(final, bpm, track, beats, beats_len, ov);
     uint32_t record_len = (uint32_t)final_len + 1;
+    memcpy(out + at, &record_len, 4); at += 4;
+    out[at++] = 2;
+    memcpy(out + at, final, final_len);
+    return at + final_len;
+}
+
+// A stream whose early pieces stop short of the whole strip (the decoder's length hint was off, or the decode ended
+// between two bins): one block with the first early_bins bins, then the final record.
+static size_t make_partial_stream_reply(char *out, double bpm, const uchar *track, const uchar *beats, size_t beats_len,
+                                        const uchar *ov, uint64_t early_bins) {
+    size_t at = 0;
+    uint32_t payload_len = (uint32_t)(24 + 3 * early_bins + 3), record_len = payload_len + 1;
+    memcpy(out + at, &record_len, 4); at += 4;
+    out[at++] = 1;
+    memset(out + at, 0, payload_len);
+    for (int k = 0; k < 8; k++) {
+        out[at + k] = (uchar)(early_bins >> (56 - 8 * k));
+        out[at + 8 + k] = (uchar)((uint64_t)TEST_BINS >> (56 - 8 * k));
+    }
+    memcpy(out + at + 16, ov + 16, 8);
+    memcpy(out + at + 24, ov + 24, 3 * early_bins);
+    uchar mx[3] = {0, 0, 0};
+    for (uint64_t i = 0; i < early_bins; i++)
+        for (int k = 0; k < 3; k++)
+            if (ov[24 + 3 * i + k] > mx[k]) mx[k] = ov[24 + 3 * i + k];
+    memcpy(out + at + payload_len - 3, mx, 3);
+    at += payload_len;
+    char final[8192];
+    size_t final_len = make_reply(final, bpm, track, beats, beats_len, ov);
+    record_len = (uint32_t)final_len + 1;
     memcpy(out + at, &record_len, 4); at += 4;
     out[at++] = 2;
     memcpy(out + at, final, final_len);
@@ -577,6 +625,74 @@ int main(void) {
         use_real_clock();
     }
 
+    // One time budget with the service. A long track takes longer than the request's own deadline (the service allows
+    // 380 s for an hour, the deck used to stop at 120 s whatever came in): while records keep arriving the stream
+    // lives, however long it has run. Here the decode runs 3 x 180 ms on the fake clock against a deadline of 500 ms
+    // and a stall limit of 200 ms. A stream that goes silent for longer than the stall limit is given up, with the
+    // connection still open: the strip pieces are all that went out and stock takes the track.
+    for (int stall = 0; stall < 2; stall++) {
+        static char slow[16384], slow_runner[512];
+        size_t slow_len = make_stream_reply(slow, 128.0, track, beats, sizeof beats, overview);
+        struct response_server srv = {.fd = listener, .body = slow, .len = slow_len,
+                                      .headers = "Content-Type: application/x-enginex-expf-stream\r\nTransfer-Encoding: chunked\r\n",
+                                      .per_record = 1, .split = 1, .gap_ms = 180,
+                                      .stop_after = stall ? 1 : 0, .stall_ms = stall ? 1000 : 0};
+        uchar prefs[16] = {0};
+        write_setting("beatgridx");
+        oa_activate = stub_activate;
+        oa_make_bytes = stub_make_bytes;
+        oa_meta = &qt_meta;
+        oa_log_path = "/dev/null";
+        use_fake_clock(150000);
+        clear_recs();
+        pthread_t slow_thread;
+        assert(!pthread_create(&slow_thread, NULL, serve_response, &srv));
+        int taken = oa_bgx_replay(slow_runner, "/media/USB/Music/song.wav", prefs);
+        assert(!pthread_join(slow_thread, NULL));
+        assert(fake_now() >= 150000 + (stall ? 180 + 1000 : 3 * 180) && 3 * 180 > test_timeout_ms);
+        if (stall) {
+            assert(!taken && nrecs == count_sig(OA_OVERVIEW) + count_sig(OA_OVERVIEW_RGB));
+        } else {
+            assert(taken && count_sig(OA_DONE) == 1 && recs[nrecs - 2].val == 128.0);
+        }
+        use_real_clock();
+    }
+
+    // Every bin goes to Engine once. Early pieces that stop short of the whole strip leave the rest to the hook, which
+    // sends the bins after them, not the strip again from its first bin (Engine would hold 1,024 plus the early bins).
+    for (int early = 256; early <= 1000; early += 744) {
+        static char part[16384], part_runner[512];
+        size_t part_len = make_partial_stream_reply(part, 128.0, track, beats, sizeof beats, overview, (uint64_t)early);
+        struct response_server srv = {.fd = listener, .body = part, .len = part_len,
+                                      .headers = "Content-Type: application/x-enginex-expf-stream\r\nTransfer-Encoding: chunked\r\n",
+                                      .per_record = 1, .split = 0};
+        uchar prefs[16] = {0};
+        write_setting("beatgridx");
+        oa_activate = stub_activate;
+        oa_make_bytes = stub_make_bytes;
+        oa_meta = &qt_meta;
+        oa_log_path = "/dev/null";
+        use_fake_clock(150000);
+        clear_recs();
+        pthread_t part_thread;
+        assert(!pthread_create(&part_thread, NULL, serve_response, &srv));
+        assert(oa_bgx_replay(part_runner, "/media/USB/Music/song.wav", prefs));
+        assert(!pthread_join(part_thread, NULL));
+        static uchar got[3 * TEST_BINS + 3 * 8];
+        size_t ngot = 0;
+        for (int i = 0; i < nrecs; i++) {
+            if (recs[i].sig != OA_OVERVIEW) continue;
+            uint64_t n = 0;
+            for (int k = 0; k < 8; k++) n = n << 8 | recs[i].data[k];
+            assert(n && recs[i].len == 24 + 3 * n + 3 && ngot + 3 * n <= sizeof got);
+            memcpy(got + ngot, recs[i].data + 24, 3 * n);
+            ngot += 3 * n;
+        }
+        assert(ngot == 3 * TEST_BINS && !memcmp(got, overview + 24, 3 * TEST_BINS)); // each bin once, in order
+        assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 2].val == 128.0);
+        use_real_clock();
+    }
+
     // A stream that dies after some overview pieces, or after its final record but before the closing chunk, leaves
     // stock Engine to analyse the track (the request fails). What the early pieces already told Engine must leave it
     // free to do that: only strip pieces went out, no start, no progress, no result, no end. And no payload leaks.
@@ -622,6 +738,9 @@ int main(void) {
         oa_meta = &qt_meta;
         oa_log_path = "/dev/null";
 
+        // A fresh replay: nothing was streamed yet (oa_bgx_replay resets these; the tests above left their own values).
+        oa_bgx_stream_bins = 0;
+        oa_bgx_stream_seen = 0;
         // 512 blocks spread evenly over the 800 ms left: block b at 800 * b / 512, the first at once.
         use_fake_clock(100000);
         clear_recs();
