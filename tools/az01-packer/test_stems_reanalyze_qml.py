@@ -562,6 +562,7 @@ class StemsReanalyzeBuiltQmlTest(unittest.TestCase):
 const trackList = {pCurrentIndex: {translator: {unnormalized: -1}}};
 let scStemBusy = false, textCommitValid = '';
 const scDeck = 0;
+const scStemsRow = false;                   // an ordinary list row: the Stems list's own actions are not in play
 const leftActions = [{display: {label: 'Prepare', commitMessage: 'p'}, trigger: i => log.push(['stock', i])}];
 const actionCommitMessages = ['p', 'Stems'];
 const streamCalls = [];

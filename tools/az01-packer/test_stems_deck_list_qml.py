@@ -282,7 +282,8 @@ function run(opts = {}) {
 
     def script(self, side, body):
         qml = self.qml[side]
-        commit = qml.split("onCommit: (actionIndex, viaButton) => {", 1)[1].split(f"swiped{side.title()}(", 1)[0]
+        # The edit that replaces the stock trigger line is the whole commit body this lane and the stock-Stems patch share.
+        commit = qml[qml.index("        if (scStemsRow && actionIndex"):].split("    textSwipeInvalid:", 1)[0]
         names = ("scStemsRow", "actionLabels", "actionCommitMessages", "actionColors")
         exprs = "{" + ", ".join(f"{n}: {self.expr(side, n)!r}" for n in names) + "}"
         h = self.HARNESS.replace("EXPRESSIONS", exprs).replace("SIDEActions", f"{side}Actions").replace("COMMIT", commit)
