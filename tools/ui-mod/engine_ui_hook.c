@@ -6656,10 +6656,29 @@ static size_t oa_json_quote(char *out, size_t cap, const char *s) {
     return n;
 }
 
+#ifdef ENGINE_UI_HOOK_TEST
+// The replay's timing is tested on a fake clock: no wall-clock bounds to flake on a loaded host.
+static long long (*oa_test_now)(void);
+static void (*oa_test_pause)(useconds_t);
+#endif
+
 static long long oa_bgx_now_ms(void) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (oa_test_now) return oa_test_now();
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void oa_pause_us(useconds_t us) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (oa_test_pause) {
+        oa_test_pause(us);
+        return;
+    }
+#endif
+    usleep(us);
 }
 
 static int oa_bgx_wait(int fd, short events, long long deadline_ms) {
@@ -6949,7 +6968,7 @@ static int oa_wait_until(void *o, long long until_ms) {
         if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) return 0;
         long long left = until_ms - oa_bgx_now_ms();
         if (left <= 0) break;
-        usleep(left < 50 ? (useconds_t)left * 1000 : 50000);
+        oa_pause_us(left < 50 ? (useconds_t)left * 1000 : 50000);
     }
     return !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
 }

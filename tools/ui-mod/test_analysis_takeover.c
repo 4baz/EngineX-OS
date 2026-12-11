@@ -7,7 +7,8 @@ static char settings_file[4096];
 static char socket_file[4096];
 #define SC_UI_SETTINGS settings_file
 #define OA_BGX_SOCKET socket_file
-#define OA_BGX_TIMEOUT_MS 500
+static int test_timeout_ms = 500; // the request deadline; the fake-clock tests that simulate a slow service raise it
+#define OA_BGX_TIMEOUT_MS test_timeout_ms
 #define OA_LOADER_MS 300
 #define OA_BGX_BUILD_MIN_MS 250
 #include "engine_ui_hook.c"
@@ -15,12 +16,15 @@ static char socket_file[4096];
 #include <sys/socket.h>
 #include <sys/un.h>
 
+static long long fake_ms;
+
 struct response_server {
     int fd;
     const char *body;
     size_t len;
     const char *headers;
     int drip;
+    long long service_ms; // the service takes this long on the fake clock before it replies
 };
 
 static void *serve_response(void *arg) {
@@ -44,6 +48,7 @@ static void *serve_response(void *arg) {
         }
         if (got >= sizeof req - 1) break;
     }
+    if (srv->service_ms) __atomic_add_fetch(&fake_ms, srv->service_ms, __ATOMIC_ACQ_REL);
     char head[256];
     int n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\n%s\r\n", srv->headers);
     assert(n > 0 && write(c, head, (size_t)n) == n);
@@ -67,6 +72,32 @@ static int run_request(int fd, const char *body, size_t len, const char *headers
     int result = oa_bgx_request("/media/USB/Music/song.wav", parsed);
     assert(!pthread_join(thread, NULL));
     return result;
+}
+
+// The replay's time is a fake clock: every wait of the hook advances it by exactly what it asked for, so the tests
+// assert exact moments instead of wall-clock bounds that a loaded host can break.
+static long long fake_now(void) { return __atomic_load_n(&fake_ms, __ATOMIC_ACQUIRE); }
+static void *fake_stop_runner;
+static long long fake_stop_at = -1;
+
+static void fake_pause(useconds_t us) {
+    __atomic_add_fetch(&fake_ms, (long long)(us / 1000), __ATOMIC_ACQ_REL);
+    // stopBeatDetection() comes at a chosen moment: it sets the byte under the runner's mutex
+    if (fake_stop_runner && fake_stop_at >= 0 && fake_now() >= fake_stop_at)
+        __atomic_store_n((uchar *)fake_stop_runner + OA_STOP, 1, __ATOMIC_RELEASE);
+}
+
+static void use_fake_clock(long long start_ms) {
+    __atomic_store_n(&fake_ms, start_ms, __ATOMIC_RELEASE);
+    fake_stop_runner = NULL;
+    fake_stop_at = -1;
+    oa_test_now = fake_now;
+    oa_test_pause = fake_pause;
+}
+
+static void use_real_clock(void) {
+    oa_test_now = NULL;
+    oa_test_pause = NULL;
 }
 
 // Stand-ins for Qt: every signal the replay emits is recorded with its time and, for a QByteArray, its bytes.
@@ -196,18 +227,6 @@ static void check_blocks(const uchar *ov, const uchar *beats, uint32_t beats_len
     assert(next == TEST_BINS && last == 1.0 && grids == seen);
 }
 
-struct stopper {
-    void *runner;
-    int after_ms;
-};
-
-static void *stop_later(void *arg) {
-    struct stopper *s = arg;
-    usleep((useconds_t)s->after_ms * 1000);
-    __atomic_store_n((uchar *)s->runner + OA_STOP, 1, __ATOMIC_RELEASE); // stopBeatDetection() sets it under the runner's mutex
-    return NULL;
-}
-
 static void write_setting(const char *value) {
     FILE *f = fopen(settings_file, "w");
     assert(f);
@@ -292,37 +311,51 @@ int main(void) {
         oa_meta = &qt_meta;
         oa_log_path = "/dev/null";
 
+        // 512 blocks spread evenly over the 800 ms left: block b at 800 * b / 512, the first at once.
+        use_fake_clock(100000);
         clear_recs();
-        long long t = oa_bgx_now_ms();
+        long long t = fake_now();
         assert(oa_bgx_emit_overview(runner, &p, t + 800));
-        long long first = recs[first_sig(OA_OVERVIEW)].at;
-        long long end = recs[nrecs - 1].at;
-        assert(first - t < 150); // the strip starts at once ...
-        assert(end - t >= 700 && end - t < 1500); // ... and fills over the wait, not in one burst
+        int b = 0;
+        for (int i = 0; i < nrecs; i++)
+            if (recs[i].sig == OA_OVERVIEW) {
+                assert(recs[i].at == t + 800 * b / 512);
+                b++;
+            }
+        assert(b == 512 && fake_now() == t + 800 * 511 / 512);
         check_blocks(ov, beats, sizeof beats);
         assert(*(float *)(runner + OA_PROGRESS) == 1.0f);
 
+        // The loader is long over: no wait, but still a visible build over OA_BGX_BUILD_MIN_MS.
         clear_recs();
-        t = oa_bgx_now_ms();
-        assert(oa_bgx_emit_overview(runner, &p, t - 1000)); // the loader is long over: no wait, but still a visible build
-        assert(oa_bgx_now_ms() - t >= OA_BGX_BUILD_MIN_MS - 30 && oa_bgx_now_ms() - t < OA_BGX_BUILD_MIN_MS + 700);
+        t = fake_now();
+        assert(oa_bgx_emit_overview(runner, &p, t - 1000));
+        b = 0;
+        for (int i = 0; i < nrecs; i++)
+            if (recs[i].sig == OA_OVERVIEW) {
+                assert(recs[i].at == t + OA_BGX_BUILD_MIN_MS * b / 512);
+                b++;
+            }
+        assert(b == 512);
         check_blocks(ov, beats, sizeof beats);
 
+        // stopBeatDetection() 200 ms in: the build ends there, with the blocks that were due before it.
         clear_recs();
-        struct stopper stop = {runner, 200};
-        pthread_t thread;
-        assert(!pthread_create(&thread, NULL, stop_later, &stop));
-        assert(!oa_bgx_emit_overview(runner, &p, oa_bgx_now_ms() + 800)); // stopBeatDetection() mid-build
-        assert(!pthread_join(thread, NULL));
-        assert(count_sig(OA_OVERVIEW) > 0 && count_sig(OA_OVERVIEW) < 400);
+        t = fake_now();
+        fake_stop_runner = runner;
+        fake_stop_at = t + 200;
+        assert(!oa_bgx_emit_overview(runner, &p, t + 800));
+        assert(count_sig(OA_OVERVIEW) == 128 && fake_now() == t + 200); // blocks 0..127 are due before 200 ms
         runner[OA_STOP] = 0;
+        fake_stop_runner = NULL;
 
         // Not in the stored format: one whole block, as before.
         clear_recs();
         struct oa_perf odd = p;
         odd.len[2] = 27;
-        assert(oa_bgx_emit_overview(runner, &odd, oa_bgx_now_ms() + 800));
+        assert(oa_bgx_emit_overview(runner, &odd, fake_now() + 800));
         assert(count_sig(OA_OVERVIEW) == 1 && recs[first_sig(OA_OVERVIEW)].len == 27 && count_sig(OA_OVERVIEW_RGB) == 1);
+        use_real_clock();
     }
 
     // The whole takeover through a real socket: started, trackData, the growing strip, and nothing finishes
@@ -351,32 +384,48 @@ int main(void) {
         write_setting("beatgridx");
         uchar prefs[16] = {0};
 
+        // On the fake clock: the service answers at once. The strip starts at once and fills the loader wait
+        // (40 s of audio: OA_LOADER_MS + 1000 ms); nothing finishes before the loader does.
+        oa_activate = stub_activate;
+        oa_make_bytes = stub_make_bytes;
+        oa_meta = &qt_meta;
+        oa_log_path = "/dev/null";
+        use_fake_clock(200000);
         clear_recs();
         pthread_t server;
         struct response_server srv = {.fd = listener, .body = big, .len = at, .headers = hdr, .drip = 0};
         assert(!pthread_create(&server, NULL, serve_response, &srv));
-        long long t = oa_bgx_now_ms();
+        long long t = fake_now();
         assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
         assert(!pthread_join(server, NULL));
         assert(recs[0].sig == OA_STARTED && recs[1].sig == OA_TRACK);
         assert(nrecs > 100 && recs[nrecs - 1].sig == OA_FINISHED && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 3].sig == OA_TRACK);
         assert(recs[nrecs - 2].val == 128.0 && count_sig(OA_STARTED) == 1 && count_sig(OA_DONE) == 1 && count_sig(OA_STOPPED) == 0);
-        assert(recs[first_sig(OA_OVERVIEW)].at - t < 400); // the strip is growing long before the end ...
-        assert(recs[nrecs - 2].at - t >= OA_LOADER_MS + 1000 - 40); // ... and nothing finishes before the loader does
+        assert(recs[first_sig(OA_OVERVIEW)].at == t); // the strip is growing from the first moment ...
+        assert(recs[nrecs - 2].at == t + OA_LOADER_MS + 1000 && recs[nrecs - 1].at == recs[nrecs - 2].at); // ... and nothing finishes before the loader does
         assert(first_sig(OA_BEATS) < first_sig(OA_OVERVIEW));
         check_blocks(ov, beats, sizeof beats);
 
-        // Stop during the build: stopped and finished, never done.
+        // stopBeatDetection() 600 ms in, during the build: stopped and finished, never done.
+        use_fake_clock(300000);
         clear_recs();
-        struct stopper stop = {runner, 600};
-        pthread_t thread;
+        fake_stop_runner = runner;
+        fake_stop_at = fake_now() + 600;
         assert(!pthread_create(&server, NULL, serve_response, &srv));
-        assert(!pthread_create(&thread, NULL, stop_later, &stop));
         assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
-        assert(!pthread_join(server, NULL) && !pthread_join(thread, NULL));
+        assert(!pthread_join(server, NULL));
         assert(recs[nrecs - 1].sig == OA_FINISHED && recs[nrecs - 2].sig == OA_STOPPED);
-        assert(count_sig(OA_DONE) == 0 && count_sig(OA_OVERVIEW) < 512);
+        assert(count_sig(OA_DONE) == 0 && count_sig(OA_OVERVIEW) > 100 && count_sig(OA_OVERVIEW) < 512);
         runner[OA_STOP] = 0;
+        clear_recs();
+
+        // The same on the real clock, lower bounds only: the replay does wait for the loader's end.
+        use_real_clock();
+        assert(!pthread_create(&server, NULL, serve_response, &srv));
+        long long real0 = oa_bgx_now_ms();
+        assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+        assert(!pthread_join(server, NULL));
+        assert(oa_bgx_now_ms() - real0 >= OA_LOADER_MS + 1000 && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 1].sig == OA_FINISHED);
         clear_recs();
     }
     close(listener);
@@ -386,25 +435,37 @@ int main(void) {
     // The loader settle is counted from the start of the request, not from its reply: the loader runs beside
     // the request, so a service that took longer than the wait has already outlasted the loader and must not
     // wait a second time (the first-load takeover used to take the service time plus the whole wait).
+    // On the fake clock every wait is exact.
     {
         static char runner[512]; // the BeatDetectionRunner object: OA_STOP is one byte of it
         uchar short_track[16] = {0x40, 0xe5, 0x88, 0x80, 0, 0, 0, 0}; // 44100 Hz, 0 samples: the wait is OA_LOADER_MS
-        long long t = oa_bgx_now_ms();
+        use_fake_clock(500000);
+        long long t = fake_now();
         assert(oa_settle_since(runner, (const char *)short_track, 16, t - 5000)); // started long ago: no wait
-        assert(oa_bgx_now_ms() - t < 100);
-        t = oa_bgx_now_ms();
+        assert(fake_now() == t);
         assert(oa_settle_since(runner, (const char *)short_track, 16, t - 200)); // 200 of 300 ms already passed
-        long long took = oa_bgx_now_ms() - t;
-        assert(took >= 70 && took < 250);
-        t = oa_bgx_now_ms();
+        assert(fake_now() == t + 100);
+        t = fake_now();
         assert(oa_settle(runner, (const char *)short_track, 16)); // the plain call still waits the whole time
-        took = oa_bgx_now_ms() - t;
-        assert(took >= 280 && took < 600);
+        assert(fake_now() == t + OA_LOADER_MS);
         runner[OA_STOP] = 1; // stopBeatDetection(): the replay gives way to stock at once
-        t = oa_bgx_now_ms();
+        t = fake_now();
         assert(!oa_settle_since(runner, (const char *)short_track, 16, t));
-        assert(oa_bgx_now_ms() - t < 100);
+        assert(fake_now() == t);
         runner[OA_STOP] = 0;
+        // stopBeatDetection() 120 ms into the wait: it is seen at the next 50 ms step, 150 ms in, not at the end
+        fake_stop_runner = runner;
+        fake_stop_at = t + 120;
+        assert(!oa_settle(runner, (const char *)short_track, 16));
+        assert(fake_now() == t + 150);
+        runner[OA_STOP] = 0;
+        fake_stop_runner = NULL;
+
+        // The real clock sleeps at least what was asked (a lower bound holds on any host).
+        use_real_clock();
+        t = oa_bgx_now_ms();
+        assert(oa_settle(runner, (const char *)short_track, 16));
+        assert(oa_bgx_now_ms() - t >= OA_LOADER_MS - 2);
     }
     puts("analysis takeover contract: PASS");
     return 0;
