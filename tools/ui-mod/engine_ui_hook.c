@@ -4245,6 +4245,9 @@ static int player_board(void) {
     }
     return !strncmp(code, "JP07", 4) || !strncmp(code, "JP08", 4) || !strncmp(code, "JP13", 4) || !strncmp(code, "JP14", 4);
 }
+static int mixstream_board_code(const char *code) {
+    return code && (!strncmp(code, "NH08", 4) || !strncmp(code, "NH10", 4));
+}
 static int mixstream_board(void) {
     char code[8] = "";
     FILE *f = fopen(product_code_path, "r");
@@ -4252,7 +4255,7 @@ static int mixstream_board(void) {
         if (!fgets(code, sizeof code, f)) code[0] = 0;
         fclose(f);
     }
-    return !strncmp(code, "NH08", 4) || !strncmp(code, "NH10", 4);
+    return mixstream_board_code(code);
 }
 static int four_deck_layout(void) {
     int v = 0;
@@ -4563,6 +4566,8 @@ static const struct engine_edit edits_540[] = {
     // #381: Mixstream Pro (NH08, hasDJFx==0) falls through to MainFxCollection (all 26 Beat FX).
     // Strictly board-gated via EDIT_MIXSTREAM_FX so non-Mixstream players/consoles stay untouched.
     {0xe658d8u, "\x52\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
+    // Filter Reverb: stock skips ReverbSweepFx construction when its board flag is clear.
+    {0xdfe9f0u, "\x0d\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
     {0xdfd434u, "\xbb\x03\x00\x0a", "\xbb\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x2030618u, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16588d0u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -4615,6 +4620,8 @@ static const struct engine_edit edits_540_sclive[] = {
     // #381: Mixstream Pro+ / Pro Go (NH08S/NH10) falls through to MainFxCollection (all 26 Beat FX).
     // Strictly board-gated via EDIT_MIXSTREAM_FX so SC LIVE / PRIME 4+ stay untouched.
     {0xe76364u, "\x54\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
+    // Filter Reverb: stock skips ReverbSweepFx construction when its board flag is clear.
+    {0xe0e194u, "\x0d\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_MIXSTREAM_FX, HF_SWEEP_FX},
     {0xe0cbf0u, "\xb3\x03\x00\x0a", "\xb3\x03\x00\xea", 4, EDIT_STEMS, HF_SWEEP_FX},
     {0x209efecu, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16cbb28u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
@@ -4764,6 +4771,14 @@ static int edit_state(uintptr_t base, const struct engine_edit *e) {
     if (!memcmp(at, e->replacement, e->size)) return 2;
     if (!memcmp(at, e->expected, e->size)) return 1;
     return 0;
+}
+
+static int edit_group_stock(uintptr_t base, int group) {
+    for (unsigned i = 0; i < build->edit_count; i++) {
+        const struct engine_edit *e = &build->edits[i];
+        if (e->group == group && !edit_state(base, e)) return 0;
+    }
+    return 1;
 }
 
 static void install_sqlite_hooks(uintptr_t base, size_t page);
@@ -5258,7 +5273,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
     ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381: Mixstream Pro/Pro+/Go only
     for (unsigned i = 0; i < build->edit_count; i++)
-        if (!edit_state(base, &build->edits[i])) ready[build->edits[i].group] = 0;
+        if (!edit_group_stock(base, build->edits[i].group)) ready[build->edits[i].group] = 0;
     for (unsigned i = 0; i < build->edit_count; i++) {
         const struct engine_edit *e = &build->edits[i];
         if (e->group != EDIT_ONE && !ready[e->group]) continue;

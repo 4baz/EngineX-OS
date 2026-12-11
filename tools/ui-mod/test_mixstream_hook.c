@@ -15,6 +15,16 @@ static char stems_settings_file[4096];
 
 static uint32_t word(const void *p) { uint32_t v; memcpy(&v, p, sizeof v); return v; }
 
+static void test_mixstream_board_gate(void) {
+    assert(mixstream_board_code("NH08"));
+    assert(mixstream_board_code("NH08S"));
+    assert(mixstream_board_code("NH10"));
+    assert(!mixstream_board_code("JP07"));
+    assert(!mixstream_board_code("JP21"));
+    assert(!mixstream_board_code("JC11"));
+    puts("MIXSTREAM board gate: NH08/NH08S/NH10 only: PASS");
+}
+
 static int stock_processor;
 static int fake_access(const char *path, int mode) {
     assert(mode == X_OK);
@@ -68,23 +78,39 @@ static void test_engine(const char *filename) {
     uchar *id = memmem(image, (size_t)size, build->id, 20); assert(id);
     *id ^= 1; found = 0; engine_base(&info, sizeof info, &found); assert(!found); *id ^= 1;
 
-    const struct engine_edit *sweep = NULL;
+    const struct engine_edit *sweep = NULL, *mfx = NULL, *rev = NULL;
+    const uint32_t want_mfx = !strcmp(build->name, "5.4.0-sclive4") ? 0xe76364u : 0xe658d8u;
+    const uint32_t want_rev = !strcmp(build->name, "5.4.0-sclive4") ? 0xe0e194u : 0xdfe9f0u;
     for (unsigned i = 0; i < build->edit_count; i++) {
         const struct engine_edit *e = &build->edits[i];
         assert(e->offset + e->size <= (size_t)size && edit_state((uintptr_t)image, e) == 1);
         if (e->feature == HF_SWEEP_FX) sweep = e;
+        if (e->feature == HF_SWEEP_FX && e->group == EDIT_MIXSTREAM_FX) {
+            if (e->offset == want_rev) rev = e;
+            else mfx = e;
+        }
     }
     assert(sweep && sweep->group == EDIT_STEMS && sweep->size == 4);
+    assert(mfx && mfx->offset == want_mfx && mfx->size == 4);
+    assert(rev && rev->offset == want_rev && rev->size == 4);
     assert(word(image + sweep->offset - 8) == 0xe5d0312e); // ldrb r3, [r0, #hasNHFx]
     assert(word(image + sweep->offset - 4) == 0xe3530000); // cmp r3, #0
     const uint32_t want_br = !strcmp(build->name, "5.4.0-sclive4") ? 0x0a0003b3u : 0x0a0003bbu;
     assert(word(sweep->expected) == want_br && word(sweep->replacement) == (want_br | 0xe0000000u));
+    assert(word(mfx->replacement) == 0xe320f000u);
+    assert(word(rev->expected) == 0x0a00000du && word(rev->replacement) == 0xe320f000u);
+    assert(word(image + rev->offset - 4) == 0xe3500000u); // cmp r0, #0
+    assert(word(image + rev->offset + 4) == 0xe3a00e86u); // mov r0, #2144 (ReverbSweepFx size)
     memcpy(image + sweep->offset, sweep->replacement, 4);
     assert(edit_state((uintptr_t)image, sweep) == 2);
     image[sweep->offset] ^= 1; assert(!edit_state((uintptr_t)image, sweep));
     memcpy(image + sweep->offset, sweep->expected, 4);
-    printf("%s: BuildID refusal, all %u stock edits, SweepFX 0x%x stock/patched/mismatch: PASS\n",
-           build->name, build->edit_count, sweep->offset);
+    assert(edit_group_stock((uintptr_t)image, EDIT_MIXSTREAM_FX));
+    image[rev->offset] ^= 1;
+    assert(!edit_group_stock((uintptr_t)image, EDIT_MIXSTREAM_FX));
+    image[rev->offset] ^= 1;
+    printf("%s: BuildID refusal, stock bytes, SweepFX 0x%x, MixstreamFX 0x%x, FilterReverb 0x%x, mismatch skip: PASS\n",
+           build->name, sweep->offset, mfx->offset, rev->offset);
 
     prepare_config((uintptr_t)image, page);
     // Return to the test caller after the displaced loads, rather than executing Engine.
@@ -119,6 +145,7 @@ static void test_engine(const char *filename) {
 
 int main(int argc, char **argv) {
     assert(argc >= 3);
+    test_mixstream_board_gate();
     test_processor_delivery();
     for (int i = 1; i < argc; i++) test_engine(argv[i]);
     return 0;

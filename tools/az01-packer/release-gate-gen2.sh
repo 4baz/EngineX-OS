@@ -793,7 +793,13 @@ export LANG_PACK=${GATE_LANG:-zh-Hans} ENGINE_START=${GATE_ENGINE_START:-300} EN
 export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30} UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900}
 # Patch counts are measured from the release candidate on each model family.  The 5.4.0.3 RC2
 # armhf run reports 36 memory edits on SCLIVE4, while the AZ04 bootstrap table remains 28.
-if [ "$AZ04" = 1 ]; then applied=28; else applied=36; fi
+if [ "$AZ04" = 1 ]; then
+    applied=28
+elif [ "$PRODUCT" = NH08S ] || [ "$PRODUCT" = NH10 ]; then
+    applied=37
+else
+    applied=36
+fi
 export EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"
