@@ -1782,6 +1782,7 @@ struct cfxn_chan {
     float g, xt;        /* wet gain (0 = stock) and style-crossfade position, 0..1 */
     float sk;           /* a post-fader style over stock's pre-fader effect: the weight of that effect still in the main node's output */
     float last[2];
+    unsigned smooth_left;
     int base_dry;       /* the last block this channel put out skipped stock's effect (dry); 0 when stock ran */
     int from_stock;     /* the live bank is fading in from stock's output (stock played just before it started) */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
@@ -1883,6 +1884,7 @@ static void cfxn_drop(struct cfxn_chan *n) {
     n->from_stock = 0;
     n->sk = 0.0f;
     n->last[0] = n->last[1] = 0.0f;
+    n->smooth_left = 0;
 }
 
 /* Audio thread, the node that owns the new engine's wet path (the processor is LIVE on this channel, or just taken).
@@ -1900,6 +1902,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     if (live_rate != rate) {
         target = 0.0f; /* the render rate changed: wet out in about 10 ms, stock meanwhile, a bank at the new rate fades in */
         fade_ms = (live_effect == CFX_PITCH || live_effect == CFX_AUTO_TUNE) ? CFXN_FADE_MS : CFXN_RATE_FADE_MS;
+        n->smooth_left = rate / 1000u * CFXN_FADE_MS;
     } else if (effect < 0) {
         target = 0.0f;
     } else if (effect != live_effect) {
@@ -1969,7 +1972,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     }
     const float gs = 1.0f / (0.001f * (float)fade_ms * (float)(live_rate ? live_rate : 48000u));
     float g = n->g;
-    const int smooth_step = g > 0.0f && (target < 1.0f || xfading || n->from_stock);
+    const int smooth_step = g > 0.0f && (target < 1.0f || xfading || n->from_stock || n->smooth_left != 0);
     for (int i = 0; i < frames; ++i) {
         if (g < target) { g += gs; if (g > target) g = target; }
         else if (g > target) { g -= gs; if (g < target) g = target; }
@@ -1987,6 +1990,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
             w = sc_pfx_clamp_out(w);
             n->last[ch] = w;
             out[ch][i] = w;
+            if (n->smooth_left != 0 && ch == 1) --n->smooth_left;
         }
     }
     n->g = g;
