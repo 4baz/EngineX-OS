@@ -167,8 +167,8 @@ static void cfx_crush_process(struct cfx_processor *p, const float *const *in, f
         if (take) c->acc -= CFX_CRS_ONE;
         float m = c->mix;
         for (unsigned ch = 0; ch < chans; ++ch) {
-            float x = in[ch][i];
-            float xf = cfx_isfinite(x) ? cfx_clampf(x, -CFX_FLT_IN_CLAMP, CFX_FLT_IN_CLAMP) : 0.0f;
+            float x = cfx_in_guard(in[ch][i]); /* the one place the input is read: dry, neutral and wet all use the guarded value */
+            float xf = cfx_clampf(x, -CFX_FLT_IN_CLAMP, CFX_FLT_IN_CLAMP);
             struct cfx_flt_st *s = c->st[ch];
             float y = cfx_flt_run(&c->lp1, &s[0], xf, 0, 0);
             y = cfx_flt_run(&c->lp2, &s[1], y, 0, 0);
