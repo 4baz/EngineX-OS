@@ -311,7 +311,8 @@ type scWebIDEntry struct {
 var (
 	scWebMu      sync.Mutex
 	scWebIDs     = map[string]scWebIDEntry{} // by site, shared by every instance
-	scWebGen     = map[string]uint64{}       // publications per site: an older scrape must not overwrite a newer one
+	scWebStarts  = map[string]uint64{}       // refreshes started per site: the start order decides which scrape is newer
+	scWebPubSeq  = map[string]uint64{}       // start number of the refresh whose ID is cached per site
 	scScriptRe   = regexp.MustCompile(`<script[^>]+src="(https?://[^"]+\.js)"`)
 	scClientIDRe = regexp.MustCompile(`client_id\s*[:=]\s*"([A-Za-z0-9]{32})"`)
 )
@@ -332,11 +333,14 @@ func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error
 	site := s.site()
 	scWebMu.Lock()
 	cached := scWebIDs[site]
-	startGen := scWebGen[site]
 	scWebMu.Unlock()
 	if !renew && cached.id != "" && (time.Since(cached.fetchedAt) < scWebIDTTL || time.Now().Before(cached.retryAfter)) {
 		return cached.id, nil
 	}
+	scWebMu.Lock()
+	scWebStarts[site]++
+	mySeq := scWebStarts[site]
+	scWebMu.Unlock()
 	id, err := s.scrapeWebClientID(ctx, site)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
@@ -344,13 +348,13 @@ func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error
 	if err == nil {
 		scWebMu.Lock()
 		defer scWebMu.Unlock()
-		if scWebGen[site] != startGen {
-			// A scrape that began later already published: this one is older, keep the newer ID.
+		if mySeq < scWebPubSeq[site] {
+			// A refresh that STARTED later already published: this one is older, keep the newer ID.
 			if cur := scWebIDs[site]; cur.id != "" {
 				return cur.id, nil
 			}
 		}
-		scWebGen[site]++
+		scWebPubSeq[site] = mySeq
 		scWebIDs[site] = scWebIDEntry{id: id, fetchedAt: time.Now()}
 		return id, nil
 	}
