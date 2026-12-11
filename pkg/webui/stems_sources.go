@@ -44,6 +44,7 @@ type stemsSourceCache struct {
 	epoch     string // names this server process: a bare counter restarts at 1 after a restart and would look unchanged
 	ready     bool
 	libs      map[string]map[string]string // lower-case library UUID -> track id -> tag
+	origins   map[string]map[string]string // lower-case library UUID -> track id -> "<origin track id> <origin library uuid>" (Desktop exports only)
 	builtSig  string                       // signature the cache was built from
 	hasSig    bool
 	scanning  bool
@@ -62,10 +63,9 @@ type stemsSourceCache struct {
 	now  func() time.Time
 }
 
-// stemsSourcesFromFiles builds the label map from a scan: only rows that name
-// one track unambiguously and carry a known engine. When two files belong to
-// one track, the newest one is the one in use, whatever order the rows came in.
-func stemsSourcesFromFiles(files []stems.StemFileInfo) map[string]map[string]string {
+// newestStemFiles picks, for every (library, track), the one Stems file in use: rows that name one track unambiguously. When
+// two files belong to one track the newest one is, whatever order the rows came in.
+func newestStemFiles(files []stems.StemFileInfo) map[string]map[int64]stems.StemFileInfo {
 	newest := map[string]map[int64]stems.StemFileInfo{}
 	for _, f := range files {
 		uuid := strings.ToLower(strings.TrimSpace(f.LibraryUUID))
@@ -80,8 +80,14 @@ func stemsSourcesFromFiles(files []stems.StemFileInfo) map[string]map[string]str
 		}
 		newest[uuid][f.TrackID] = f
 	}
+	return newest
+}
+
+// stemsSourcesFromFiles builds the label map from a scan: only rows that name
+// one track unambiguously and carry a known engine.
+func stemsSourcesFromFiles(files []stems.StemFileInfo) map[string]map[string]string {
 	out := map[string]map[string]string{}
-	for uuid, tracks := range newest {
+	for uuid, tracks := range newestStemFiles(files) {
 		for id, f := range tracks {
 			tag := stems.SourceTag(f)
 			if tag == "" {
@@ -91,6 +97,26 @@ func stemsSourcesFromFiles(files []stems.StemFileInfo) map[string]map[string]str
 				out[uuid] = map[string]string{}
 			}
 			out[uuid][strconv.FormatInt(id, 10)] = tag
+		}
+	}
+	return out
+}
+
+// stemsOriginsFromFiles lists the tracks whose Stems file is named after another library and number (an export of Engine DJ
+// Desktop): "<origin track id> <origin library uuid>". Engine names that track's render job after the file, so the deck
+// compares a queue event with this identity as well as with the track's own. Tracks named after themselves are absent.
+func stemsOriginsFromFiles(files []stems.StemFileInfo) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	for uuid, tracks := range newestStemFiles(files) {
+		for id, f := range tracks {
+			oid, ouuid := stemFileOrigin(f)
+			if oid <= 0 {
+				continue
+			}
+			if out[uuid] == nil {
+				out[uuid] = map[string]string{}
+			}
+			out[uuid][strconv.FormatInt(id, 10)] = strconv.FormatInt(oid, 10) + " " + ouuid
 		}
 	}
 	return out
@@ -196,17 +222,11 @@ func (c *stemsSourceCache) finish(sig string, files []stems.StemFileInfo, err er
 		c.fails++
 		return
 	}
-	next := stemsSourcesFromFiles(files)
+	next, nextOrigins := stemsSourcesFromFiles(files), stemsOriginsFromFiles(files)
 	switch {
 	case partial:
-		merged := maps.Clone(c.libs)
-		if merged == nil {
-			merged = map[string]map[string]string{}
-		}
-		for uuid, labels := range next {
-			merged[uuid] = labels
-		}
-		next = merged
+		next = mergeSourceMaps(c.libs, next, files)
+		nextOrigins = mergeSourceMaps(c.origins, nextOrigins, files)
 		c.builtSig, c.hasSig = "", false
 		c.fails++
 	case len(next) == 0 && len(c.libs) > 0:
@@ -217,10 +237,32 @@ func (c *stemsSourceCache) finish(sig string, files []stems.StemFileInfo, err er
 		c.builtSig, c.hasSig = sig, true
 		c.fails = 0
 	}
-	if !c.ready || !equalSourceMaps(c.libs, next) {
+	if !c.ready || !equalSourceMaps(c.libs, next) || !equalSourceMaps(c.origins, nextOrigins) {
 		c.version++
 	}
-	c.libs, c.ready = next, true
+	c.libs, c.origins, c.ready = next, nextOrigins, true
+}
+
+// mergeSourceMaps overlays a partial scan's maps on the old ones: a library the scan read (any row names its UUID, even one
+// without a usable label) is replaced, every other library keeps what it had.
+func mergeSourceMaps(old, next map[string]map[string]string, files []stems.StemFileInfo) map[string]map[string]string {
+	merged := maps.Clone(old)
+	if merged == nil {
+		merged = map[string]map[string]string{}
+	}
+	read := map[string]bool{}
+	for _, f := range files {
+		if u := strings.ToLower(strings.TrimSpace(f.LibraryUUID)); u != "" {
+			read[u] = true
+		}
+	}
+	for uuid := range read {
+		delete(merged, uuid)
+	}
+	for uuid, m := range next {
+		merged[uuid] = m
+	}
+	return merged
 }
 
 func equalSourceMaps(a, b map[string]map[string]string) bool {
@@ -278,7 +320,7 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 		c.epoch = newStemsSourcesEpoch()
 	}
 	version, epoch, ready := c.version, c.epoch, c.ready
-	libs := c.libs
+	libs, origins := c.libs, c.origins
 	c.mu.Unlock() // the map is replaced, never mutated, so sharing it is safe
 	q := r.URL.Query()
 	if since, err := strconv.Atoi(q.Get("since")); err == nil && ready && since == version && (!q.Has("epoch") || q.Get("epoch") == epoch) {
@@ -288,6 +330,9 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 	if libs == nil {
 		libs = map[string]map[string]string{}
 	}
+	if origins == nil {
+		origins = map[string]map[string]string{}
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	respond(w, map[string]any{"version": version, "epoch": epoch, "ready": ready, "libraries": libs})
+	respond(w, map[string]any{"version": version, "epoch": epoch, "ready": ready, "libraries": libs, "origins": origins})
 }

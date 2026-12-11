@@ -39,6 +39,11 @@ type stemsRequest struct {
 	Status      string `json:"status"` // pending, running, done, failed, skipped
 	Reason      string `json:"reason,omitempty"`
 	At          int64  `json:"at"`
+	// The track number and library UUID in the Stems file's own name, when they name another library (a Stems file
+	// exported by Engine DJ Desktop). Engine names its render queue entry after that file, so the deck needs them to
+	// recognise its own job. Absent when the file is named after this track and library.
+	OriginTrackID int64  `json:"originTrackId,omitempty"`
+	OriginUUID    string `json:"originUuid,omitempty"`
 }
 
 type stemsManagerState struct {
@@ -387,13 +392,30 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		req := stemsRequest{ID: fmt.Sprintf("r%d-%d", time.Now().UnixNano(), st.seq), Action: body.Action,
 			LibraryUUID: strings.ToLower(f.LibraryUUID), TrackID: f.TrackID,
 			Title: strings.TrimSpace(strings.Trim(f.Artist+" - "+f.Title, " -")), Status: "pending", At: time.Now().Unix()}
+		req.OriginTrackID, req.OriginUUID = stemFileOrigin(f)
 		st.reqs = append(st.reqs, req)
 		queued = append(queued, req)
 	}
-	if over := len(st.reqs) - maxStemsRequests; over > 0 {
+	st.trim()
+	respond(w, map[string]any{"queued": queued, "rejected": rejected})
+}
+
+func stemsKey(uuid string, id int64) string {
+	return fmt.Sprintf("%s\x00%d", strings.ToLower(strings.TrimSpace(uuid)), id)
+}
+
+// trim keeps the list at maxStemsRequests. Finished requests go oldest first, but a request that did not complete (failed or
+// skipped) outlives one that is done: the page lists every one of them, so a failure of an early row of a big batch is not
+// pushed out by the rows that followed. Pending and running requests are never dropped. The caller holds st.mu.
+func (st *stemsManagerState) trim() {
+	over := len(st.reqs) - maxStemsRequests
+	for _, pass := range [][]string{{"done"}, {"failed", "skipped"}} {
+		if over <= 0 {
+			return
+		}
 		kept := st.reqs[:0]
 		for _, q := range st.reqs {
-			if over > 0 && q.Status != "pending" && q.Status != "running" {
+			if over > 0 && slices.Contains(pass, q.Status) {
 				over--
 				continue
 			}
@@ -401,11 +423,19 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		}
 		st.reqs = kept
 	}
-	respond(w, map[string]any{"queued": queued, "rejected": rejected})
 }
 
-func stemsKey(uuid string, id int64) string {
-	return fmt.Sprintf("%s\x00%d", strings.ToLower(strings.TrimSpace(uuid)), id)
+// stemFileOrigin is the origin identity of a Stems file when it differs from the track's own library and number: what Engine
+// uses to name that track's render job. 0 and "" when the file is named after its own track and library.
+func stemFileOrigin(f stems.StemFileInfo) (int64, string) {
+	uuid := strings.ToLower(strings.TrimSpace(f.OriginDatabaseUUID))
+	if f.OriginTrackID <= 0 || uuid == "" {
+		return 0, ""
+	}
+	if f.OriginTrackID == f.TrackID && uuid == strings.ToLower(strings.TrimSpace(f.LibraryUUID)) {
+		return 0, ""
+	}
+	return f.OriginTrackID, uuid
 }
 
 // expireStemsRunning marks a request the deck took but never reported as failed.

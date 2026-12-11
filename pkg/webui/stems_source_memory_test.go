@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -294,5 +295,49 @@ func TestStemsSourcesStemFilesThatNameNoTrackDoNotMakeEveryScanIncomplete(t *tes
 	}
 	if _, err := g.s.stemsSourcesScanFn(context.Background()); err != nil {
 		t.Fatalf("scan error = %v, want none", err)
+	}
+}
+
+func TestStemsRequestTrimDropsFailuresOnlyWhenNoDoneRequestIsLeftAndNeverUnfinishedOnes(t *testing.T) {
+	st := &stemsManagerState{}
+	has := func(id string) bool {
+		return slices.ContainsFunc(st.reqs, func(q stemsRequest) bool { return q.ID == id })
+	}
+	st.reqs = append(st.reqs, stemsRequest{ID: "f1", Status: "failed"}, stemsRequest{ID: "s1", Status: "skipped"}, stemsRequest{ID: "p1", Status: "pending"})
+	for i := 0; i < maxStemsRequests-2; i++ {
+		st.reqs = append(st.reqs, stemsRequest{ID: fmt.Sprintf("r%d", i), Status: "running"})
+	}
+	st.trim() // 201 requests and no done one: the oldest failure goes, nothing unfinished does
+	if has("f1") || !has("s1") || !has("p1") || len(st.reqs) != maxStemsRequests {
+		t.Fatalf("after trim: %d requests, f1=%v s1=%v p1=%v", len(st.reqs), has("f1"), has("s1"), has("p1"))
+	}
+	// Only unfinished requests: nothing may go, even over the limit.
+	st = &stemsManagerState{}
+	for i := 0; i < maxStemsRequests+5; i++ {
+		st.reqs = append(st.reqs, stemsRequest{ID: fmt.Sprintf("p%d", i), Status: "pending"})
+	}
+	st.trim()
+	if len(st.reqs) != maxStemsRequests+5 {
+		t.Fatalf("trim dropped pending requests: %d left", len(st.reqs))
+	}
+}
+
+func TestStemFileOriginIsReportedOnlyWhenTheFileNamesAnotherLibraryOrNumber(t *testing.T) {
+	cases := []struct {
+		name string
+		f    stems.StemFileInfo
+		id   int64
+		uuid string
+	}{
+		{"desktop export", stems.StemFileInfo{TrackID: 3, LibraryUUID: "AAAA", OriginTrackID: 88, OriginDatabaseUUID: "DESK"}, 88, "desk"},
+		{"same library, other number", stems.StemFileInfo{TrackID: 3, LibraryUUID: "AAAA", OriginTrackID: 4, OriginDatabaseUUID: "aaaa"}, 4, "aaaa"},
+		{"named after itself", stems.StemFileInfo{TrackID: 3, LibraryUUID: "AAAA", OriginTrackID: 3, OriginDatabaseUUID: "aaaa"}, 0, ""},
+		{"no origin in the name", stems.StemFileInfo{TrackID: 3, LibraryUUID: "AAAA"}, 0, ""},
+		{"origin without a library", stems.StemFileInfo{TrackID: 3, LibraryUUID: "AAAA", OriginTrackID: 9}, 0, ""},
+	}
+	for _, c := range cases {
+		if id, uuid := stemFileOrigin(c.f); id != c.id || uuid != c.uuid {
+			t.Errorf("%s: origin = %d %q, want %d %q", c.name, id, uuid, c.id, c.uuid)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ type ssFull struct {
 	Epoch     string                       `json:"epoch"`
 	Ready     bool                         `json:"ready"`
 	Libraries map[string]map[string]string `json:"libraries"`
+	Origins   map[string]map[string]string `json:"origins"`
 }
 
 // getQuery asks for /v1/enginex/stems/sources<query> (query includes the leading "?").
@@ -143,5 +145,106 @@ func TestStemsSourcesNewestFileOfATrackIsTheOneInUse(t *testing.T) {
 	older.Engine, newer.Engine = stems.EngineHTDemucs, "mystery"
 	if got := stemsSourcesFromFiles([]stems.StemFileInfo{older, newer})["u"]["5"]; got != "" {
 		t.Fatalf("tag = %q, want none while the file in use has an unknown maker", got)
+	}
+}
+
+// --- fix round after the Task 153 review: queue identity needs the origin of Engine DJ Desktop exports, and failures stay listed ---
+
+func TestStemsSourcesCarryTheOriginOfAnEngineDJDesktopExport(t *testing.T) {
+	g := newSSRig(t)
+	g.set(func() {
+		g.files = []stems.StemFileInfo{
+			// "88 <desktop uuid>.stems" for library AAAA-1's track 3: Engine names that track's render job "88 <desktop uuid>"
+			{LibraryUUID: "AAAA-1", TrackID: 3, Engine: stems.EngineDesktop, OriginTrackID: 88, OriginDatabaseUUID: "DESK-UUID", MTimeUnix: 5},
+			// named after itself: no origin to report
+			{LibraryUUID: "AAAA-1", TrackID: 7, Engine: stems.EngineHTDemucs, OriginTrackID: 7, OriginDatabaseUUID: "AAAA-1", MTimeUnix: 5},
+			{LibraryUUID: "AAAA-1", TrackID: 8, Engine: stems.EngineStock, MTimeUnix: 5},
+		}
+	})
+	g.get(t, "")
+	g.waitScan(t)
+	_, r := g.getQuery(t, "")
+	want := map[string]map[string]string{"aaaa-1": {"3": "88 desk-uuid"}}
+	if r.Version != 1 || fmt.Sprint(r.Origins) != fmt.Sprint(want) {
+		t.Fatalf("origins = %v (version %d), want %v", r.Origins, r.Version, want)
+	}
+	// A change of the origin alone, with the same label, is a new version: the deck must hear about it.
+	g.set(func() {
+		g.sig = "b"
+		g.now = g.now.Add(time.Minute)
+		g.files[0].OriginDatabaseUUID = "OTHER-DESK"
+	})
+	g.get(t, "")
+	g.waitScan(t)
+	if code, _ := g.getQuery(t, "?since=1"); code != 200 {
+		t.Fatalf("since=1 after an origin change = %d, want 200", code)
+	}
+	_, r = g.getQuery(t, "")
+	if r.Version != 2 || r.Origins["aaaa-1"]["3"] != "88 other-desk" {
+		t.Fatalf("after the change: version %d, origins %v", r.Version, r.Origins)
+	}
+}
+
+func TestStemsRequestCarriesTheOriginOfAnEngineDJDesktopExport(t *testing.T) {
+	g := newSMRig(t)
+	// Track 3 of the USB library has the Stems file "88 <desktop uuid>.stems"; track 1 has one named after itself.
+	code, resp := g.post(t, fmt.Sprintf(`{"action":"recalculate","items":[{"libraryUuid":%q,"trackId":3},{"libraryUuid":%q,"trackId":1}]}`, smUSBUUID, smUSBUUID))
+	if code != 200 || len(resp.Queued) != 2 {
+		t.Fatalf("post = %d %+v", code, resp)
+	}
+	w := g.do(smReq("GET", "/api/stems/requests", "", ""))
+	var list struct {
+		Requests []struct {
+			TrackID       int64  `json:"trackId"`
+			OriginTrackID int64  `json:"originTrackId"`
+			OriginUUID    string `json:"originUuid"`
+		} `json:"requests"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Requests) != 2 {
+		t.Fatalf("requests = %s (%v)", w.Body.String(), err)
+	}
+	for _, q := range list.Requests {
+		switch q.TrackID {
+		case 3:
+			if q.OriginTrackID != 88 || q.OriginUUID != smDesktop {
+				t.Fatalf("desktop export carries origin %d %q, want 88 %q", q.OriginTrackID, q.OriginUUID, smDesktop)
+			}
+		case 1:
+			if q.OriginTrackID != 0 || q.OriginUUID != "" {
+				t.Fatalf("a Stems file named after its own track carries origin %d %q", q.OriginTrackID, q.OriginUUID)
+			}
+		default:
+			t.Fatalf("unexpected request %+v", q)
+		}
+	}
+}
+
+func TestStemsRequestListKeepsFailuresWhenItIsFull(t *testing.T) {
+	g := newSMRig(t)
+	st := &g.s.stemsMgr
+	st.mu.Lock()
+	st.reqs = append(st.reqs, stemsRequest{ID: "early", Action: "recalculate", LibraryUUID: "x", TrackID: 1, Title: "FIRST", Status: "failed", Reason: "render_not_started"})
+	for i := 0; i < maxStemsRequests-1; i++ {
+		st.reqs = append(st.reqs, stemsRequest{ID: fmt.Sprintf("d%d", i), Action: "recalculate", LibraryUUID: "x", TrackID: int64(i + 2), Status: "done"})
+	}
+	st.mu.Unlock()
+	// One more request: the list is over its limit by one, and the oldest request is the failed one.
+	code, resp := g.post(t, fmt.Sprintf(`{"action":"recalculate","items":[{"libraryUuid":%q,"trackId":2}]}`, smUSBUUID))
+	if code != 200 || len(resp.Queued) != 1 {
+		t.Fatalf("post = %d %+v", code, resp)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.reqs) != maxStemsRequests {
+		t.Fatalf("list holds %d requests, want %d", len(st.reqs), maxStemsRequests)
+	}
+	ids := func(id string) bool {
+		return slices.ContainsFunc(st.reqs, func(q stemsRequest) bool { return q.ID == id })
+	}
+	if !ids("early") {
+		t.Fatal("the early failed request was dropped before the done ones")
+	}
+	if ids("d0") {
+		t.Fatal("the oldest done request is still there")
 	}
 }
