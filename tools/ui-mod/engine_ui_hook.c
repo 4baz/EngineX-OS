@@ -6652,16 +6652,9 @@ static int oa_bgx_stream_record(const char *record, uint32_t len, struct oa_perf
             (payload_len - 27) % 3 || delta != (payload_len - 27) / 3) {
             return 0;
         }
-        if (oa_bgx_stream_bins == 0) {
-            oa_emit(oa_bgx_stream_obj, OA_STARTED, NULL);
-            oa_bgx_stream_started = 1;
-        }
         oa_emit_bytes(oa_bgx_stream_obj, OA_OVERVIEW, payload, payload_len);
         oa_emit_bytes(oa_bgx_stream_obj, OA_OVERVIEW_RGB, payload, payload_len);
         oa_bgx_stream_bins += delta;
-        double progress = (double)oa_bgx_stream_bins / (double)OA_BGX_BINS;
-        *(float *)((char *)oa_bgx_stream_obj + OA_PROGRESS) = (float)progress;
-        oa_emit(oa_bgx_stream_obj, OA_PROGRESS_SIG, &progress);
         oa_bgx_stream_seen = 1;
         return 1;
     }
