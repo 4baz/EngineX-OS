@@ -172,6 +172,10 @@ static struct cfx_t_opts cfx_t_opts_default(void) {
 /* The control script every check uses: moves, jumps across the neutral centre, hold on and off. */
 static unsigned cfx_t_script(struct cfx_t_ev *ev, unsigned n) {
     unsigned k = 0;
+    /* Every parameter is set at sample 0: parameters persist across reset() and prepare() by contract, so a run that continues
+     * an earlier one must start from the same parameter set as a fresh instance for the comparisons below to mean anything
+     * (an effect with a delay time, a feedback or a type is audible from those from the first sample). Defaults as in cfx_base_defaults(). */
+    for (int id = CFX_P_PARAM; id < CFX_P_COUNT; ++id) ev[k++] = (struct cfx_t_ev){0, id, id == CFX_P_HOLD ? 0.0f : 0.5f};
     ev[k++] = (struct cfx_t_ev){0, CFX_P_COLOR, 0.5f};
     ev[k++] = (struct cfx_t_ev){n / 8u, CFX_P_COLOR, 0.12f};
     ev[k++] = (struct cfx_t_ev){n / 8u, CFX_P_PARAM, 0.85f};
@@ -191,7 +195,7 @@ static unsigned cfx_t_script(struct cfx_t_ev *ev, unsigned n) {
 static void cfx_t_conformance_rate(int effect, unsigned rate, unsigned channels, const struct cfx_t_opts *o) {
     const char *name = cfx_effect_name(effect);
     unsigned n = rate; /* one second */
-    struct cfx_t_ev ev[16];
+    struct cfx_t_ev ev[32];
     unsigned nev = cfx_t_script(ev, n);
     static const unsigned blocks[] = {1u, 7u, 64u, 128u, 225u, 512u, 1024u, 2048u};
     const float *in[2] = {cfx_t_in[0], channels > 1u ? cfx_t_in[1] : NULL};
@@ -273,7 +277,7 @@ static void cfx_t_conformance_rate(int effect, unsigned rate, unsigned channels,
 static void cfx_t_conformance_rate_change(int effect, const struct cfx_t_opts *o) {
     const char *name = cfx_effect_name(effect);
     static const unsigned rates[] = {44100u, 96000u, 48000u, 88200u};
-    struct cfx_t_ev ev[16];
+    struct cfx_t_ev ev[32];
     struct cfx_processor *p = cfx_t_make(effect, 0, 44100u, 2u);
     if (!p) return;
     for (unsigned r = 0; r < sizeof rates / sizeof rates[0]; ++r) {
