@@ -1,5 +1,5 @@
 #!/bin/sh
-# Renders the listening pack on the harness music signal: for every effect (or the ones named), 48 kHz, 8 s, 16-bit stereo WAV.
+# Renders the listening pack on the harness music signal: for every effect (or the ones named), 48 kHz, 8 s, 32-bit float stereo WAV.
 #   sh harness/listen_pack.sh OUTDIR [effect ...]          e.g.  sh harness/listen_pack.sh /tmp/pack echo
 # Files per effect: <effect>-centre.wav (colour 0.5), -min (0), -max (1), -sweep (colour 0 -> 1 -> 0 over the clip, 4 s per leg),
 # -sweep-slow (one slow leg 0 -> 1 through the centre over the whole clip), -param-min and -param-max (param 0 and 1, colour 0.8).
@@ -24,14 +24,14 @@ else
     [ -n "$effects" ] || { echo "listen_pack: the renderer lists no effects" >&2; exit 1; }
 fi
 commit=${CFX_COMMIT:-unknown}
-COMMON="--rate 48000 --channels 2 --gen music --duration 8 --block 512 --format pcm16 --quiet"
+COMMON="--rate 48000 --channels 2 --gen music --duration 8 --block 512 --format float32 --quiet"
 $R --effect none $COMMON --out "$out/music-dry.wav"
 [ -s "$out/music-dry.wav" ] || { echo "listen_pack: music-dry.wav is missing or empty" >&2; exit 1; }
 {
 cat <<MD
 # ColorFX listening pack
 
-Source: harness commit \`$commit\`. All files: 48 kHz, 8 s, 16-bit stereo WAV, rendered by \`harness/listen_pack.sh\` from the
+Source: harness commit \`$commit\`. All files: 48 kHz, 8 s, 32-bit float stereo WAV (so no file is clipped: several effects have no output limiter and go above 0 dBFS at their extremes, for example Echo and Dub Echo at min or max, Filter and Sweep at max with high resonance, Reverb at max: turn the volume down before playing the min, max and param files; the effects' true levels are kept), rendered by \`harness/listen_pack.sh\` from the
 deterministic \`cfx_music\` signal (124 BPM house/techno, peak -3 dBFS, RMS -14 dBFS, a sparse breakdown from about 3.9 s to 6.8 s so
 tails and gates are audible). Block size 512; every other control stays at its default (0.5, hold off).
 
