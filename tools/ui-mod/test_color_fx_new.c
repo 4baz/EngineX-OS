@@ -445,7 +445,7 @@ static void test_every_style(void) {
                 fprintf(stderr, "  broad best off %+d maxd %.6g\n", bestoff, bestd);
                 if (cfxn[0].live && cfxn[0].bank[cfxn[0].live - 1].effect == CFX_PITCH) {
                     struct cfx_pitch *pp = &cfxn_mem[0][cfxn[0].live - 1].pitch;
-                    fprintf(stderr, "  pitch ps engaged=%d release=%d fade=%.6g st=%.6g target=%.6g\n", pp->ps.engaged, pp->ps.release_realign, pp->ps.fade.y, pp->st.y, pp->st.t);
+                    fprintf(stderr, "  pitch ps engaged=%d release=%d fade=%.6g st=%.6g target=%.6g dm=%u y0=%.6g ref=%.6g x0=%.6g\n", pp->ps.engaged, pp->ps.release_realign, pp->ps.fade.y, pp->st.y, pp->st.t, pp->ps.dm, cfxn[0].y[0][0], cfxn[0].hist[0][(cfxn[0].hist_pos - N - lat) & (CFXN_HIST_LEN - 1u)], cfxn[0].x[0][0]);
                 }
                 abort();
             }
