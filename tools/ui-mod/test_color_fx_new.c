@@ -16,6 +16,7 @@ static size_t cfx_audio_copy_bytes;
 static size_t cfx_audio_copy_max;
 static size_t cfx_audio_copy_worst;
 static int cfx_audio_copy_over;
+static int cfx_bound_enabled;
 #include "engine_ui_hook.c"
 #include <assert.h>
 #include <math.h>
@@ -121,7 +122,7 @@ static void fill7(float *a, float *b, int n) { for (int i = 0; i < n; ++i) a[i] 
 static void cycle_in(int k, int frames, int inplace) {
     float *in[2] = {in_l, in_r}, *mid[2] = {mid_l, mid_r}, *out[2] = {out_l, out_r};
     if (inplace) {
-        cfx_audio = 1; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
+        cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
         hook_cfx_process(ctl[k].node, 2, in, 2, in, frames, NULL, NULL);
         if (ctl[k].spare) hook_cfx_process(ctl[k].spare, 2, in, 2, in, frames, NULL, NULL);
         cfx_audio = 0;
@@ -132,7 +133,7 @@ static void cycle_in(int k, int frames, int inplace) {
         return;
     }
     fill7(mid_l, mid_r, frames);
-    cfx_audio = 1; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
+    cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_max = 0; cfx_audio_copy_over = 0;
     hook_cfx_process(ctl[k].node, 2, in, 2, mid, frames, NULL, NULL);
     if (ctl[k].spare) {
         fill7(out_l, out_r, frames);
@@ -874,6 +875,7 @@ int main(void) {
     cfx_process_original = (void *)stock_process;
     test_classic_unchanged();
 #ifndef BASE_API
+    cfx_bound_enabled = 1;
     test_sizes_and_map();
     test_centre_is_stock();
     test_every_style();
