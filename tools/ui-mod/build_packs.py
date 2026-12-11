@@ -8408,6 +8408,10 @@ SERVICES_MAIN = """
 		} catch (e) {
 			scReAsking = ""
 			console.warn("EngineX stems analyze again prompt failed:", e)
+			// Nothing was asked and nothing will be removed: say so, and take a half-posted question off the screen.
+			try { PlanckGUI.views.prompts.drop("EngineXAnalyzeAgain") } catch (e2) {}
+			if (del) scReNotice("Delete Stems is not available.")
+			else scReNotice("Analyze again is not available.")
 		}
 		return true
 	}
@@ -8583,6 +8587,7 @@ SERVICES_MAIN = """
 	// The only native call is one getTrackUrisFromUniversalIds per library (not per row), to learn which library a universal id belongs to.
 	property var scStemSrc: ({}) // library uuid -> {track id: tag}
 	property int scStemSrcVer: 0 // the server's version of that map; a row's label binding depends on it
+	property string scStemSrcEpoch: "" // names the server process that made it: a restarted server counts versions from 1 again
 	property var scStemSlots: ({}) // universal-id library slot -> {uuid, base, at}
 	property bool scStemSrcBusy: false
 	function scStemSrcPoll() {
@@ -8590,7 +8595,7 @@ SERVICES_MAIN = """
 		scStemSrcBusy = true
 		try {
 			const x = new XMLHttpRequest()
-			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/sources?since=" + scStemSrcVer)
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/sources?since=" + scStemSrcVer + (scStemSrcEpoch ? "&epoch=" + encodeURIComponent(scStemSrcEpoch) : ""))
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4) return
 				root.scStemSrcBusy = false
@@ -8598,6 +8603,7 @@ SERVICES_MAIN = """
 				let d = null
 				try { d = JSON.parse(x.responseText) } catch (e) {}
 				if (!d || d.ready !== true || !(d.version > 0) || !d.libraries || typeof d.libraries !== "object") return
+				root.scStemSrcEpoch = typeof d.epoch === "string" ? d.epoch : ""
 				root.scStemSrc = d.libraries
 				root.scStemSrcVer = d.version
 			}
@@ -8615,11 +8621,12 @@ SERVICES_MAIN = """
 		onTriggered: root.scStemSrcPoll()
 	}
 	// Engine's universal track id is (library slot << 48) | the library's own track id. The first row of a library asks Engine once which
-	// database that is; every other row of it is plain arithmetic. A failed lookup is retried after 30 s.
+	// database that is; every other row of it is plain arithmetic. A failed lookup is retried after 30 s. A found one is checked again
+	// after 10 s (one call per library, only while rows are being drawn): the slot of a stick that was pulled can go to the next stick.
 	function scStemSlot(id) {
 		const slot = Math.floor(id / 281474976710656)
 		const known = scStemSlots[slot]
-		if (known && (known.uuid || Date.now() - known.at < 30000)) return known
+		if (known && Date.now() - known.at < (known.uuid ? 10000 : 30000)) return known
 		let uuid = "", base = 0
 		try {
 			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([String(id)]) || "")
@@ -9624,11 +9631,11 @@ ListEntry {
 }
 """
 
-# Settings -> Library, under "Show Stems List". Same property and same wording as "Stems Processing" below.
+# Settings -> Library, under "Show Stems List". The Stems Processing setting of Settings -> Services: same name, same choices, same property.
 STEMS_ANALYSIS_ENTRY = """
 		EntryBase.ListEntry {
-			text: "Stems Analysis"
-			objectName: "EngineX_StemsAnalysis"
+			text: "Stems Processing"
+			objectName: "EngineX_StemsProcessingLibrary"
 			readonly property var ids: ["official", "auto", "lan", "server", "local"]
 			values: ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]
@@ -14791,7 +14798,7 @@ def edits(dev: bool):
              '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
              # The Stems list (Engine's own list of tracks that have Stems) has no "Stems" action; its stemmed local rows get one of
              # ours instead: left Analyze Again, right Delete Stems. Both ask first (scReRoute -> scReAsk) and then use Engine's own removal.
-             '    readonly property bool scStemsRow: typeof trackList !== "undefined" && trackList && trackList.isStemsList && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && row.modelData.stems === 3) && !row.isStreamingTrack && !row.streamingProviderName && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
+             '    readonly property bool scStemsRow: typeof trackList !== "undefined" && trackList && trackList.isStemsList && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && row.modelData.stems === 3) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
              f"    readonly property int scDeck: root.scSwipeDeck({right})\n"
              "    function scLabel(s) { return scDeck > 0 ? String(s).replace(/\\d+/, scDeck) : s }\n"
              f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(\"Stems\") : scLabel(action.display.label)).concat(scStem ? [root.scT(\"Stems\")] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),

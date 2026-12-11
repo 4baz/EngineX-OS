@@ -1,5 +1,5 @@
-"""Player-side Stems (lane deck-stems): Analyze Again and Delete Stems in the player's own Stems list, the Stems Analysis
-setting in Settings -> Library, and the small "which model made these Stems" label on every stemmed row.
+"""Player-side Stems (lane deck-stems): Analyze Again and Delete Stems in the player's own Stems list, the Stems Processing
+setting repeated in Settings -> Library, and the small "which model made these Stems" label on every stemmed row.
 
 The generated QML functions are extracted from tools/ui-mod/build_packs.py and run in Node against the same Engine mocks as
 test_stems_reanalyze_qml.py, so these tests check behaviour, not source text, wherever a behaviour exists.
@@ -203,11 +203,62 @@ assert.deepEqual(sent, [['req-1', 'done', '']]);
 assert.deepEqual(notices(), []);                         // the console request has its own end, not a screen notice
 """)
 
+    def test_a_question_that_cannot_be_asked_is_said_for_both_kinds_and_removes_nothing(self):
+        self.js(r"""
+const realPost = PlanckGUI.views.prompts.post;
+for (const [render, text] of [[true, 'Analyze again is not available.'], [false, 'Delete Stems is not available.']]) {
+  for (const broken of ['throws', 'no-finished']) {
+    prompts.length = 0; dropped.length = 0; log.length = 0;
+    PlanckGUI.views.prompts.post = function(msg) {
+      if (msg.id !== 'EngineXAnalyzeAgain') return realPost(msg);       // the notice itself still works
+      if (broken === 'throws') throw new Error('no prompt layer');
+      return {msg, message: ''};                                        // a prompt without a finished signal
+    };
+    assert.equal(scReRoute(row(3), false, render), true, text + broken);
+    assert.deepEqual(notices(), [text], text + broken);                 // never silent
+    assert.deepEqual(log, [], broken);                                  // nothing removed, nothing rendered
+    assert.equal(scReFlow, null); assert.equal(scReAsking, ''); assert.equal(timerArmed, false);
+    assert.ok(dropped.length >= 2, 'a half-posted question is taken off the screen: ' + dropped);
+  }
+}
+PlanckGUI.views.prompts.post = realPost;
+""")
+
+    def test_the_newest_question_wins_whichever_kind_asked_it(self):
+        self.js(r"""
+// Delete asked first, then Analyze Again: only the second one's accept starts a flow, and it renders afterwards.
+asksDeleteRow();
+const first = asks()[0];
+scReRoute(row(3), false, true);
+const second = asks()[1];
+assert.equal(second.msg.title, 'Analyze Again?');
+assert.ok(dropped.includes('EngineXAnalyzeAgain'));
+first.cb(Prompt.AcceptRole);
+assert.deepEqual(log, []); assert.equal(scReFlow, null);                // the dropped question cannot start anything
+second.cb(Prompt.AcceptRole);
+assert.deepEqual(scReFlow, {uid: '42', warned: false});
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+// Analyze Again asked first, then Delete: the Delete never renders.
+idle(); log.length = 0; prompts.length = 0; scReFlow = null; scReRender = null; scReAsking = ''; scReOpenAt = {}; scReStaleUid = '';
+scReRoute(row(3), false, true);
+const a = asks()[0];
+asksDeleteRow();
+const d = asks()[1];
+a.cb(Prompt.AcceptRole);
+assert.deepEqual(log, []); assert.equal(scReFlow, null);
+d.cb(Prompt.AcceptRole);
+assert.deepEqual(scReFlow, {uid: '42', warned: false, render: false});
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42']]);
+assert.equal(scReRender, null);
+""")
+
     def test_every_deck_string_of_this_lane_is_translated_in_all_languages(self):
         funcs = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in RE_FUNCS)
         keys = set(re.findall(r'scReNotice\("([^"\n]+)"(?:, true)?\)', funcs + bp.SERVICES_MAIN))
         keys |= set(re.findall(r'scT\("([^"\n]+)"\)', funcs))
-        keys |= {"Delete Stems", "Delete Stems?", "Analyze Again", "Analyze Again?", "The Stems were deleted.", "Stems Analysis",
+        keys |= {"Delete Stems", "Delete Stems?", "Analyze Again", "Analyze Again?", "The Stems were deleted.", "Stems Processing",
                  "HTDemucs", "Engine", "HPSS", "Deck", "Desktop"}
         keys = {k for k in keys if not k.startswith("EngineX")}
         rows = i18n_rows()
@@ -226,6 +277,13 @@ assert.deepEqual(notices(), []);                         // the console request 
                     self.assertNotEqual(v, k, f"{k!r} untranslated in {lang}")
         # Proper names stay; the label words that are ordinary words are translated.
         self.assertEqual(rows["Deck"], ["本机", "本機", "Deck"])
+        # The deck's own words for the Stems list are used in the new messages (i18n.tsv: "Stems List").
+        for key, row in rows.items():
+            if "Stems list" in key:
+                self.assertIn("Stems 分轨列表", row[0], key)
+                self.assertIn("Stems 分軌列表", row[1], key)
+                self.assertIn("lista de Stems", row[2], key)
+        self.assertNotIn("Stems Analysis", rows)               # one setting, one name: the Library row is "Stems Processing"
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -256,7 +314,7 @@ const EXPR = EXPRESSIONS;
 const STOCK = ['Load Deck 1', 'Prepare List'];
 function run(opts = {}) {
   const calls = [];
-  const row = {index: 7, modelData: Object.assign({trackId: 42, stems: opts.stems === undefined ? 3 : opts.stems}, {}),
+  const row = {index: 7, modelData: Object.assign({trackId: 42, stems: opts.stems === undefined ? 3 : opts.stems}, opts.uri ? {uri: opts.uri} : {}),
                isStreamingTrack: !!opts.streaming, streamingProviderName: opts.provider || ''};
   const trackList = {isStemsList: opts.stemsList !== false};
   const root = {scT: s => s, scReRoute: (r, base, render) => { calls.push(['route', r === row, base, render]); return true; }};
@@ -326,6 +384,7 @@ for (const opts of [
   {stems: 0}, {stems: 1}, {stems: 2},                         // not stemmed yet
   {stemsList: false},                                          // an ordinary list: the "Stems" action is the other patch's
   {streaming: true}, {provider: 'TIDAL'},                      // streamed rows
+  {uri: 'streaming://TIDAL/Track/9'},                          // a streamed row that shows neither flag, only its address
   {link: true},                                                // the other player's drive over Link
   {labels: [...STOCK, 'Stems']},                               // stock already offers a Stems action
   {labels: [...STOCK, 'Remove Stems']},
@@ -339,6 +398,23 @@ assert.deepEqual(run({stemsList: false, scStem: true}).labels, [...STOCK, 'Stems
 """)
             self.assertEqual(res.returncode, 0, f"{side}: {res.stderr[-3000:]}")
 
+    def test_the_new_action_comes_after_however_many_stock_actions_a_side_has(self):
+        for side, label, colour, render in (("left", "Analyze Again", "blue", "true"), ("right", "Delete Stems", "red", "false")):
+            res = self.script(side, r"""
+const three = ['Load Deck 1', 'Prepare List', 'Add to Playlist'], one = ['Load Deck 1'];
+for (const stock of [three, one]) {
+  const n = stock.length;
+  const r = run({labels: stock});
+  assert.deepEqual(r.labels, [...stock, 'LABEL']);
+  assert.deepEqual(r.messages, [...stock, 'LABEL']);
+  assert.equal(r.colors.length, n + 1);
+  assert.equal(r.colors[n], 'COLOUR');
+  for (let i = 0; i < n; i++) assert.deepEqual(run({labels: stock, commit: i}).calls, [['stock', i, 7]], 'stock action ' + i);
+  assert.deepEqual(run({labels: stock, commit: n}).calls, [['route', true, false, RENDER]]);
+}
+""".replace("LABEL", label).replace("COLOUR", colour).replace("RENDER", render))
+            self.assertEqual(res.returncode, 0, f"{side}: {res.stderr[-3000:]}")
+
     def test_the_stock_stems_branch_and_its_single_call_site_are_untouched(self):
         for side in ("left", "right"):
             q = self.qml[side]
@@ -348,18 +424,22 @@ assert.deepEqual(run({stemsList: false, scStem: true}).labels, [...STOCK, 'Stems
             self.assertIn(f"actionIndex >= {side}Actions.length || /stem/i.test(", q)
 
 
-class StemsAnalysisSettingTest(unittest.TestCase):
-    """Settings -> Library -> Stems Analysis is the Services row's own setting, not a second one."""
+class StemsProcessingRowInLibraryTest(unittest.TestCase):
+    """Settings -> Library -> Stems Processing is the Services row's own setting, under the same name, not a second one."""
 
     def rows(self, text):
-        block = re.search(r'text: "Stems (?:Processing|Analysis)"\n.*?\n\t\t\}', text, re.S)
+        block = re.search(r'text: "Stems Processing"\n.*?\n\t\t\}', text, re.S)
         return re.search(r"ids: (\[[^\]]*\])", block.group(0)).group(1), re.search(r"values: (\[[^\]]*\])", block.group(0)).group(1)
 
     def test_same_choices_same_wording_same_property_as_stems_processing(self):
         self.assertEqual(self.rows(bp.STEMS_ANALYSIS_ENTRY), self.rows(bp.QUALITY_ENTRY))
         self.assertIn('root.scCall("stemsTarget=" + ids[index])', bp.STEMS_ANALYSIS_ENTRY)
         self.assertIn("root.scStemsTarget", bp.STEMS_ANALYSIS_ENTRY)
-        self.assertIn("EngineX_StemsAnalysis", bp.STEMS_ANALYSIS_ENTRY)
+        self.assertIn("EngineX_StemsProcessingLibrary", bp.STEMS_ANALYSIS_ENTRY)
+        # Same name in both places: one setting must not read as two (and the docs call it Stems Processing).
+        self.assertEqual(bp.STEMS_ANALYSIS_ENTRY.count('text: "Stems Processing"'), 1)
+        self.assertEqual(bp.QUALITY_ENTRY.count('text: "Stems Processing"'), 1)
+        self.assertNotIn("Stems Analysis", bp.STEMS_ANALYSIS_ENTRY)
 
     def test_every_choice_is_a_value_the_server_accepts_and_has_four_languages(self):
         ids = re.findall(r'"(\w+)"', self.rows(bp.STEMS_ANALYSIS_ENTRY)[0])
@@ -367,7 +447,7 @@ class StemsAnalysisSettingTest(unittest.TestCase):
         go = (REPO / "pkg/webui/ui_settings.go").read_text(encoding="utf-8")
         self.assertIn('uiStemsTargets   = []string{"official", "auto", "lan", "server", "local"}', go)
         rows = i18n_rows()
-        for v in re.findall(r'"([^"]+)"', self.rows(bp.STEMS_ANALYSIS_ENTRY)[1]) + ["Stems Analysis"]:
+        for v in re.findall(r'"([^"]+)"', self.rows(bp.STEMS_ANALYSIS_ENTRY)[1]) + ["Stems Processing"]:
             self.assertIn(v, rows)
             self.assertEqual(len(rows[v]), 3)
             self.assertTrue(all(c.strip() for c in rows[v]), v)
@@ -383,9 +463,9 @@ class StemsAnalysisSettingTest(unittest.TestCase):
         text = "".join(new for _, new in lib)
         self.assertIn('import "Entries/Base" as EntryBase', text)
         stems = text.index("StemsList {},")
-        self.assertLess(stems, text.index('text: "Stems Analysis"'))
-        self.assertLess(text.index('text: "Stems Analysis"'), text.index("scLanStemsLine"))  # above the LAN renderer line
-        self.assertEqual(text.count('text: "Stems Analysis"'), 1)
+        self.assertLess(stems, text.index('text: "Stems Processing"'))
+        self.assertLess(text.index('text: "Stems Processing"'), text.index("scLanStemsLine"))  # above the LAN renderer line
+        self.assertEqual(text.count('text: "Stems Processing"'), 1)
         # The Services row is still there, unchanged.
         self.assertIn('text: "Stems Processing"', bp.QUALITY_ENTRY)
 
@@ -397,8 +477,8 @@ class StemsSourceLabelTest(unittest.TestCase):
     FUNCS = ["scStemSrcPoll", "scStemSlot", "scStemSrcTag", "scStemSrcLabel"]
     EXTRA = r"""
 // QML functions read and write these as root properties, plain or as root.x: the same storage here.
-root.scStemSrc = {}; root.scStemSrcVer = 0; root.scStemSlots = {}; root.scStemSrcBusy = false;
-for (const k of ['scStemSrc', 'scStemSrcVer', 'scStemSlots', 'scStemSrcBusy'])
+root.scStemSrc = {}; root.scStemSrcVer = 0; root.scStemSrcEpoch = ''; root.scStemSlots = {}; root.scStemSrcBusy = false;
+for (const k of ['scStemSrc', 'scStemSrcVer', 'scStemSrcEpoch', 'scStemSlots', 'scStemSrcBusy'])
   Object.defineProperty(globalThis, k, {get: () => root[k], set: v => { root[k] = v; }, configurable: true});
 let lookups = 0, now = 1000000;
 const realNow = Date.now; Date.now = () => now;
@@ -520,6 +600,52 @@ for (const [status, text] of [[500, '{}'], [0, ''], [200, 'not json'], [200, '{"
 scStemSrcPoll();
 reqs[reqs.length - 1].reply(200, JSON.stringify({version: 5, ready: true, libraries: {'aaaa-internal': {'42': 'htdemucs'}}}));
 assert.equal(scStemSrcLabel('42'), 'HTDemucs');                    // a changed map replaces the old one
+""")
+
+    def test_a_restarted_server_with_the_same_version_number_replaces_the_labels(self):
+        self.js(r"""
+scStemSrcPoll();
+assert.match(reqs[0].u, /since=0$/);                              // nothing known yet: no epoch is sent
+reqs[0].reply(200, JSON.stringify({version: 1, epoch: 'aa11', ready: true, libraries: {'aaaa-internal': {'42': 'htdemucs'}}}));
+assert.equal(scStemSrcLabel('42'), 'HTDemucs');
+scStemSrcPoll();
+assert.match(reqs[1].u, /since=1&epoch=aa11$/);                   // the next question names the server it got the map from
+// The server restarted: its first map is version 1 again, with different labels. The deck takes it.
+reqs[1].reply(200, JSON.stringify({version: 1, epoch: 'bb22', ready: true, libraries: {'aaaa-internal': {'42': 'engine'}}}));
+assert.equal(scStemSrcVer, 1); assert.equal(scStemSrcEpoch, 'bb22');
+assert.equal(scStemSrcLabel('42'), 'Engine');
+scStemSrcPoll();
+assert.match(reqs[2].u, /since=1&epoch=bb22$/);
+reqs[2].reply(204, '');                                             // unchanged under the same epoch: nothing replaced
+assert.equal(scStemSrcLabel('42'), 'Engine'); assert.equal(scStemSrcEpoch, 'bb22');
+// An answer without an epoch (an older server) is asked by version alone again.
+scStemSrcPoll();
+reqs[3].reply(200, JSON.stringify({version: 2, ready: true, libraries: {'aaaa-internal': {'42': 'hpss'}}}));
+assert.equal(scStemSrcEpoch, '');
+scStemSrcPoll();
+assert.match(reqs[4].u, /since=2$/);
+""")
+
+    def test_a_found_library_slot_is_checked_again_so_a_swapped_stick_is_not_mislabelled(self):
+        self.js(r"""
+apply({'bbbb-usb': {'42': 'htdemucs'}, 'dddd-other': {'42': 'engine'}}, 1);
+const id = String(U + 42);
+assert.equal(scStemSrcLabel(id), 'HTDemucs');
+const asked = lookups;
+// The stick is pulled and another one gets the same slot.
+libs[1] = {uuid: 'dddd-other', base: U};
+now += 9000;
+assert.equal(scStemSrcLabel(id), 'HTDemucs');                      // inside 10 s nothing is asked again
+assert.equal(lookups, asked);
+now += 2000;
+assert.equal(scStemSrcLabel(id), 'Engine');                        // after 10 s the slot is looked up again and found to be another stick
+assert.equal(lookups, asked + 1);
+for (let i = 0; i < 100; i++) scStemSrcLabel(id);                  // and it is not asked again for every row
+assert.equal(lookups, asked + 1);
+// A lookup that now fails does not keep labelling with the stick that was there before.
+libs[1] = undefined;
+now += 11000;
+assert.equal(scStemSrcLabel(id), '');
 """)
 
     def test_the_poll_runs_on_a_timer_only_while_engine_has_a_stems_queue(self):
