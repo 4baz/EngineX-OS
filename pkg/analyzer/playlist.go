@@ -22,7 +22,7 @@ type PlaylistTrack struct {
 }
 
 // PlaylistTracks lists the tracks of the playlist titled title, in playlist order. The title is
-// matched as a whole, ignoring letter case, and is never read as a number: a playlist named "128"
+// matched as a whole, ignoring letter case in every script (Unicode case folding), and is never read as a number: a playlist named "128"
 // is found by "128" and by nothing else, whatever playlist ids exist. A title that no playlist or
 // several playlists carry is an error rather than a guess; PlaylistTracksByID addresses one
 // playlist exactly.
@@ -34,18 +34,23 @@ func (l *Library) PlaylistTracks(ctx context.Context, title string) ([]PlaylistT
 	if title == "" {
 		return nil, errors.New("library: playlist is required")
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT id FROM Playlist WHERE title=? COLLATE NOCASE`, title)
+	// SQLite's NOCASE folds ASCII only, so the comparison is made here with Unicode case folding
+	// ("Über" is found by "über"). A library has a few hundred playlists at most.
+	rows, err := l.db.QueryContext(ctx, `SELECT id, title FROM Playlist`)
 	if err != nil {
 		return nil, err
 	}
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var stored sql.NullString
+		if err := rows.Scan(&id, &stored); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		ids = append(ids, id)
+		if stored.Valid && strings.EqualFold(stored.String, title) {
+			ids = append(ids, id)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
