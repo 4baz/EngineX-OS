@@ -17,9 +17,13 @@ Item {
     property int bad: 0
     property int warn: 0
     property int texts: 0
+    property int pages: 0
     // doc-shots.sh DOC_SHOT_PAGE_SHOTS=1 turns this on (a sed on the sandbox copy): one screenshot per page checked, for a person to look at.
     property bool pageShots: false
     property int shotIndex: 0
+    property bool grabbing: false
+    property int grabTicks: 0
+    property bool pendingAdvance: false
     property int scrollN: 0
     property int settleTick: 0
     property int scrolled: 0
@@ -31,14 +35,29 @@ Item {
         f(o)
         if (o.children) for (let i = 0; i < o.children.length; i++) walk(o.children[i], f)
     }
+    // Skip invisible and fully transparent subtrees altogether (including children whose own visible/opacity is true).
+    function walkVisible(o, f, alpha) {
+        if (!o || o.visible === false) return
+        const a = (alpha === undefined ? 1 : alpha) * (typeof o.opacity === "number" ? o.opacity : 1)
+        if (a < 0.05) return
+        f(o)
+        if (o.children) for (let i = 0; i < o.children.length; i++) walkVisible(o.children[i], f, a)
+    }
     function first(o, name) {
         let hit = null
-        walk(o, function(c) { if (!hit && c.objectName === name && c.visible) hit = c })
+        walkVisible(o, function(c) { if (!hit && c.objectName === name) hit = c })
         return hit
     }
-    // Window pixels, not the item's own: UI Scale scales uiContainer, so an item is `sx` window pixels per own pixel.
+    // When the Control Center panel is open, scan inside it so deck items occluded behind its opaque background are not mixed in.
+    function scopeOf(win) {
+        return first(win, "ControlCenterTabView") || win
+    }
+    // Window pixels, not the item's own: UI Scale scales uiContainer, so an item is `sx`/`sy` window pixels per own pixel.
     function sx(o, win) {
         return o.mapToItem(win, 1, 0).x - o.mapToItem(win, 0, 0).x
+    }
+    function sy(o, win) {
+        return o.mapToItem(win, 0, 1).y - o.mapToItem(win, 0, 0).y
     }
     function box(o, win) {
         const p = o.mapToItem(win, 0, 0)
@@ -53,19 +72,18 @@ Item {
         for (const k in info) console.log("OVERLAP-PROBE   " + k + "=" + info[k])
     }
     function check(win, where) {
-        walk(win, function(e) {
-            if (e.objectName !== "Preferences_Entry" || !e.visible || !e.values || e.values.length === undefined) return
+        walkVisible(scopeOf(win), function(e) {
+            if (e.objectName !== "Preferences_Entry" || !e.values || e.values.length === undefined) return
             const key = where + "|" + e.text
             if (probe.counted[key]) return
             probe.counted[key] = true
             probe.rows++
             const row = box(e, win)
             let label = null
-            walk(e, function(c) { if (!label && c.text === e.text && typeof c.contentWidth === "number" && c !== e) label = c })
+            walkVisible(e, function(c) { if (!label && c.text === e.text && typeof c.contentWidth === "number" && c !== e) label = c })
             const labelRight = label ? box(label, win).x + Math.min(label.contentWidth, label.width) * sx(label, win) : row.x
             const parts = []
-            walk(e, function(c) {
-                if (!c.visible) return
+            walkVisible(e, function(c) {
                 if (c.objectName === "ListEntryButton") {
                     const b = box(c, win)
                     const need = c.contentItem ? c.contentItem.implicitWidth + c.leftPadding + c.rightPadding : 0
@@ -106,8 +124,9 @@ Item {
                                       "ListEntryButton", "decButton", "incButton"]
     function bounds(win, where) {
         let n = 0
-        walk(win, function(e) {
-            if (!e.visible || !(e.width > 0) || !(e.height > 0)) return
+        const scope = scopeOf(win)
+        walkVisible(scope, function(e) {
+            if (!(e.width > 0) || !(e.height > 0)) return
             const row = e.objectName === "Preferences_Entry"
             if (!row && probe.edgeNames.indexOf(e.objectName) < 0) return
             const b = box(e, win)
@@ -119,9 +138,9 @@ Item {
             fail(where, e.text || e.objectName, "outside the screen", { object: e.objectName, left: Math.round(b.x), right: Math.round(b.x + b.w),
                                                                        screenWidth: win.width })
         })
-        const pill = first(win, "ViewPresetButton")
-        const save = first(win, "SaveCurrentViewButton")
-        const reset = first(win, "ResetCurrentViewButton")
+        const pill = first(scope, "ViewPresetButton")
+        const save = first(scope, "SaveCurrentViewButton")
+        const reset = first(scope, "ResetCurrentViewButton")
         if (pill && save && reset) {
             // The view buttons: window pixels of each, and whether Save View / Reset sit on a second line.
             const bp = box(pill, win), bs = box(save, win), br = box(reset, win)
@@ -157,10 +176,10 @@ Item {
     // Where a Text paints: its content (not its box), placed by its alignment and padding, in both directions. A text box is often taller
     // than its glyphs (a row's label fills the row), so two labels can share a box and still not touch.
     function painted(t, win) {
-        const b = box(t, win), s = sx(t, win)
+        const b = box(t, win), s = sx(t, win), sy_ = sy(t, win)
         const w = Math.min(t.contentWidth, 4000) * s
-        const h = typeof t.contentHeight === "number" ? Math.min(t.contentHeight, 4000) * s : b.h
-        const pl = (t.leftPadding || 0) * s, pr = (t.rightPadding || 0) * s, pt = (t.topPadding || 0) * s, pb = (t.bottomPadding || 0) * s
+        const h = typeof t.contentHeight === "number" ? Math.min(t.contentHeight, 4000) * sy_ : b.h
+        const pl = (t.leftPadding || 0) * s, pr = (t.rightPadding || 0) * s, pt = (t.topPadding || 0) * sy_, pb = (t.bottomPadding || 0) * sy_
         const al = t.horizontalAlignment, av = t.verticalAlignment
         const innerW = b.w - pl - pr, innerH = b.h - pt - pb
         const x = al === Text.AlignRight ? b.x + b.w - pr - w : (al === Text.AlignHCenter ? b.x + pl + (innerW - w) / 2 : b.x + pl)
@@ -173,13 +192,16 @@ Item {
         for (let p = o; p; p = p.parent) if (typeof p.opacity === "number") a *= p.opacity
         return a
     }
-    // What the clipping ancestors (a Flickable, a clipped bar) let through, in window pixels.
+    // What the clipping ancestors (and a self-clipping Text) let through, in window pixels.
     function view(o, win) {
         let v = { x: 0, r: win.width, y: 0, b: win.height }
-        for (let p = o.parent; p; p = p.parent) {
+        for (let p = o.clip === true ? o : o.parent; p; p = p.parent) {
             if (p.clip !== true || !(p.width > 0)) continue
             const b = box(p, win)
-            v = { x: Math.max(v.x, b.x), r: Math.min(v.r, b.x + b.w), y: Math.max(v.y, b.y), b: Math.min(v.b, b.y + b.h), by: p }
+            const nx = Math.max(v.x, b.x), nr = Math.min(v.r, b.x + b.w)
+            const ny = Math.max(v.y, b.y), nb = Math.min(v.b, b.y + b.h)
+            const by = (nx > v.x || nr < v.r || !v.by) ? p : v.by
+            v = { x: nx, r: nr, y: ny, b: nb, by: by }
         }
         return v
     }
@@ -213,11 +235,11 @@ Item {
     function scanText(win, where) {
         probe.pageBad = 0
         probe.pageWarn = 0
+        const scope = scopeOf(win)
         const items = [], buttons = []
-        walk(win, function(o) {
-            if (!o.visible || !(o.width > 0) || !(o.height > 0)) return
-            if (opacityOf(o) < 0.05) return
-            if (isText(o) && o.text.length) items.push(o)
+        walkVisible(scope, function(o) {
+            if (!(o.width > 0) || !(o.height > 0)) return
+            if (isText(o) && o.text.trim().length) items.push(o)
             else if (isButton(o) || isSlider(o)) buttons.push(o)
         })
         const texts = []
@@ -287,15 +309,15 @@ Item {
             }
         }
         // The sub-tab bar of Profile and Settings: what each tab wants and how many lines the bar took (once per tab).
-        const bar = first(win, "ControlCenter_SubTabBar")
+        const bar = first(scope, "ControlCenter_SubTabBar")
         const barKey = "subtabs|" + where.split(" > ")[0]
         if (bar && !probe.counted[barKey]) {
             probe.counted[barKey] = true
             const w = []
-            walk(bar, function(o) { if (o.objectName === "ControlCenter_SubTab" && o.visible) w.push(Math.round(o.implicitWidth)) })
+            walkVisible(bar, function(o) { if (o.objectName === "ControlCenter_SubTab") w.push(Math.round(o.implicitWidth)) })
             const bb = box(bar, win)
-            walk(bar, function(o) {
-                if (o.objectName !== "ControlCenter_SubTab" || !o.visible) return
+            walkVisible(bar, function(o) {
+                if (o.objectName !== "ControlCenter_SubTab") return
                 const k = box(o, win)
                 if (k.y + k.h > bb.y + bb.h + 1 || k.y < bb.y - 1)
                     tfail(where, "tab outside its bar", label(o), "bottom=" + Math.round(k.y + k.h) + " bar=" + Math.round(bb.y + bb.h))
@@ -308,7 +330,7 @@ Item {
     // The scrollable of the page: stock's own tab content (FlickableTabContent, which registers itself as the control center's current
     // flickable). Nothing else is scrolled: the Control Center panel and its tiles are not pages (setting their contentY closed the panel).
     function scroller(win) {
-        const fl = first(win, "ControlCenter_TabContent")
+        const fl = first(scopeOf(win), "ControlCenter_TabContent")
         return fl && typeof fl.contentY === "number" && typeof fl.contentHeight === "number" && fl.height > 150 && opacityOf(fl) >= 0.05 ? fl : null
     }
     // Where the next look goes: 80 % of a viewport further (so a row at the edge is seen whole once), at most to the end; null at the end.
@@ -326,7 +348,7 @@ Item {
     }
     // The visible sub-tab bar and the tab view that owns its model (the bar's own count stays 0).
     function subTabs(win) {
-        const bar = first(win, "ControlCenter_SubTabBar")
+        const bar = first(scopeOf(win), "ControlCenter_SubTabBar")
         let view = bar ? bar.parent : null
         while (view && view.tabs === undefined) view = view.parent
         const tabs = view ? view.tabs : null // a ListModel on Settings, a string list on Profile
@@ -337,49 +359,102 @@ Item {
         const t = sub >= 0 ? (subTabs(win).name(sub) || String(sub)) : ""
         return ["Control Center", "Layout", "Profile", "Settings"][tab] + (t ? " > " + t : "")
     }
+    function advance(win, s) {
+        const page = probe.pageName(win, s[0], s[1])
+        const fl = probe.scroller(win)
+        const next = fl && probe.scrollN < 12 ? probe.nextScroll(fl) : null
+        if (next !== null) {
+            fl.contentY = next
+            probe.scrollN++
+            probe.scrolled++
+            probe.settleTick = probe.tick
+            return
+        }
+        if (fl && fl.contentHeight > fl.height + 2) {
+            const top = fl.originY || 0
+            const covered = Math.min(Math.round(fl.contentHeight), Math.round((fl.contentY - top) + fl.height))
+            const total = Math.max(1, Math.round(fl.contentHeight))
+            const pct = Math.min(100, Math.round(100 * covered / total))
+            console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1) + " covered=" + covered + "/" + total + " (" + pct + "%)")
+            if (probe.nextScroll(fl) !== null)
+                probe.fail(page, page, "scroll hit the viewport cap before the end", { contentY: Math.round(fl.contentY), end: Math.round(top + fl.contentHeight - fl.height) })
+            fl.contentY = top // leave the page as it was found
+        }
+        probe.scrollN = 0
+        probe.step++
+        probe.stepTick = probe.tick
+        probe.openTick = probe.tick
+        if (probe.step >= probe.steps.length) {
+            console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
+            probe.step = -100
+        }
+    }
     Timer {
         interval: 400; repeat: true; running: true
         onTriggered: {
             probe.tick++
             const win = probe.Window.window ? probe.Window.window.contentItem : null
             if (!win) return
+            if (probe.grabbing) {
+                if (++probe.grabTicks < 15) return
+                probe.grabbing = false
+            }
+            if (probe.pendingAdvance) {
+                probe.pendingAdvance = false
+                if (probe.step >= 0 && probe.step < probe.steps.length) probe.advance(win, probe.steps[probe.step])
+                return
+            }
             if (PlanckGUI.views.outOfBoxUpdateScreenShowing) PlanckGUI.views.outOfBoxUpdateScreenShowing = false
             if (PlanckGUI.views.onBoardingController) PlanckGUI.views.onBoardingController.close()
             PlanckGUI.views.prompts.drop("StemsDownload")
-            Planck.getProperty("/GUI/CloseDialogs").translator.state = true
-            probe.walk(win, function(o) {
+            // Close startup dialogs only before opening the Control Center: /GUI/CloseDialogs closes the Control Center drawer itself.
+            if (probe.tick < 8) {
+                Planck.getProperty("/GUI/CloseDialogs").translator.state = true
+            }
+            probe.walkVisible(win, function(o) {
                 if ((o.objectName === "DismissButton" || o.objectName === "NextButton") && typeof o.clicked === "function") o.clicked()
             })
             if (probe.tick < 8) return
-            // Engine ignores openTab while its start-up screens close, so ask again on every tick.
+            if (probe.step === -1) {
+                probe.step = 0
+                probe.stepTick = probe.tick
+                probe.openTick = probe.tick
+            }
+            // Engine ignores openTab while its start-up screens close, so ask again while entering a page or if the drawer closed.
             const s = probe.step >= 0 ? probe.steps[probe.step] : (probe.step === -100 ? [1, -1] : null)
-            // The drawer can end up shut while the control center still says it is open (seen after a page was scrolled): openTab does nothing
-            // then, so toggle it. Closing now and opening on the next tick brings it back.
             const cc = PlanckGUI.views.controlCenter
             if (cc.dragPosition >= 0.99) probe.everOpened = true
-            // Only once it has been open: while the start-up screens close, isOpen is true and the drawer still moves in.
-            probe.shutTicks = s && probe.everOpened && cc.isOpen && cc.dragPosition < 0.5 ? probe.shutTicks + 1 : 0
-            if (probe.shutTicks >= 4) { probe.shutTicks = 0; cc.close(); return }
-            // While scrolling only reopen the panel if something closed it (opening a tab every tick is how the page is held open otherwise).
-            if (s && (probe.scrollN === 0 || cc.dragPosition < 0.99)) probe.open(win, s[0], s[1])
-            const opened = PlanckGUI.views.controlCenter.dragPosition >= 0.99
+            // Defensive recovery if the drawer ever ends up shut or stalled while controlCenter still reports isOpen.
+            probe.shutTicks = s && probe.everOpened && cc.isOpen && cc.dragPosition < 0.99 ? probe.shutTicks + 1 : 0
+            if (probe.shutTicks >= 6) { probe.shutTicks = 0; cc.close(); return }
+            if (s && (probe.scrollN === 0 || !cc.isOpen || cc.dragPosition < 0.99)) probe.open(win, s[0], s[1])
+            const opened = cc.dragPosition >= 0.99
             if (s && !opened) {
                 if (probe.tick > probe.stepTick + 40) {
-                    console.log("OVERLAP-PROBE FAIL the Control Center did not open | drag=" + PlanckGUI.views.controlCenter.dragPosition + " isOpen=" + PlanckGUI.views.controlCenter.isOpen + " step=" + probe.step + " scrollN=" + probe.scrollN)
+                    console.log("OVERLAP-PROBE FAIL the Control Center did not open | drag=" + cc.dragPosition + " isOpen=" + cc.isOpen + " step=" + probe.step + " scrollN=" + probe.scrollN)
                     probe.bad++
+                    if (probe.step === -100) {
+                        running = false
+                        win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("OVERLAP-PROBE SHOT-SAVED"); Qt.quit() })
+                        return
+                    }
                     probe.scrollN = 0
                     probe.step = probe.steps.length
+                    console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
+                    probe.step = -100
+                    probe.stepTick = probe.tick
+                    probe.openTick = probe.tick
                 } else {
                     probe.openTick = probe.tick
-                    return
                 }
+                return
             }
             if (s && probe.tick < probe.openTick + 4) return
             if (probe.scrollN > 0 && probe.tick < probe.settleTick + 2) return // a scrolled page settles before it is looked at
             if (probe.step === -100) {
                 // Back on Layout for the screenshot.
                 running = false
-                win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); Qt.quit() })
+                win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("OVERLAP-PROBE SHOT-SAVED"); Qt.quit() })
                 return
             }
             if (probe.step >= 0 && probe.step < probe.steps.length) {
@@ -389,43 +464,30 @@ Item {
                 probe.check(win, page)
                 probe.bounds(win, where)
                 probe.scanText(win, where)
+                probe.pages++
                 const flNow = probe.scroller(win)
                 console.log("OVERLAP-PROBE PAGE " + where + " rows=" + (probe.rows - before)
                             + (flNow ? " | scroll=" + Math.round(flNow.contentY) + "/" + Math.max(0, Math.round(flNow.contentHeight - flNow.height)) : ""))
-                // File names are ASCII (a page name can hold "/" or Chinese): step number, tab, sub-tab and scroll position.
-                if (probe.pageShots) {
-                    const shotName = "/tmp/probe-shots/" + ("0" + probe.shotIndex++).slice(-2) + "-t" + s[0] + "-s" + s[1] + (probe.scrollN > 0 ? "-sc" + probe.scrollN : "") + ".png"
-                    win.grabToImage(function(result) { result.saveToFile(shotName) })
-                }
                 // The Profile and Settings sub-tab counts are known once their tab is open.
                 if (s[1] <= 0 && probe.scrollN === 0) {
                     const n = s[0] === 1 ? 0 : subTabs(win).count
+                    if ((s[0] === 2 || s[0] === 3) && n === 0)
+                        probe.fail(page, page, "no sub-tabs found", { tab: s[0] })
                     for (let i = 1; i < n; i++) probe.steps.push([s[0], i])
                     if (s[0] === 1) probe.steps.push([2, 0])
                     if (s[0] === 2) probe.steps.push([3, 0])
                 }
-                // A page longer than the screen: scroll on and look again (at most 12 viewports), settle, and stay on this step.
-                const fl = probe.scroller(win)
-                const next = fl && probe.scrollN < 12 ? probe.nextScroll(fl) : null
-                if (next !== null) {
-                    fl.contentY = next
-                    probe.scrollN++
-                    probe.scrolled++
-                    probe.settleTick = probe.tick
+                // File names are ASCII (a page name can hold "/" or Chinese): step number, tab, sub-tab and scroll position.
+                // Wait for grabToImage to complete before scrolling or changing tab so the shot captures the checked view.
+                if (probe.pageShots) {
+                    const shotName = "/tmp/probe-shots/" + ("0" + probe.shotIndex++).slice(-2) + "-t" + s[0] + "-s" + s[1] + (probe.scrollN > 0 ? "-sc" + probe.scrollN : "") + ".png"
+                    probe.grabbing = true
+                    probe.grabTicks = 0
+                    probe.pendingAdvance = true
+                    win.grabToImage(function(result) { result.saveToFile(shotName); probe.grabbing = false })
                     return
                 }
-                if (probe.scrollN > 0) {
-                    console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1))
-                    if (fl) fl.contentY = fl.originY || 0 // leave the page as it was found
-                }
-                probe.scrollN = 0
-            }
-            probe.step++
-            probe.stepTick = probe.tick
-            probe.openTick = probe.tick
-            if (probe.step >= probe.steps.length) {
-                console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled)
-                probe.step = -100
+                probe.advance(win, s)
             }
         }
     }

@@ -12115,8 +12115,8 @@ class TextProbeTest(unittest.TestCase):
     out of its own button. Its geometry is checked here on mock items; the real pages are in the doc-shots.sh runs."""
 
     PROBE = REPO / "tools/az01-packer/settings-overlap-probe.qml"
-    FUNCS = ("walk", "first", "sx", "box", "isButton", "isSlider", "isText", "inside", "painted", "opacityOf", "view", "clipTo", "label", "tfail", "twarn", "scanText",
-             "scroller", "nextScroll")
+    FUNCS = ("walk", "walkVisible", "first", "scopeOf", "sx", "sy", "box", "isButton", "isSlider", "isText", "inside",
+             "painted", "opacityOf", "view", "clipTo", "label", "tfail", "twarn", "scanText", "scroller", "nextScroll")
 
     def source(self):
         # Whole-line comments out first: an apostrophe in one would read as the start of a string.
@@ -12137,7 +12137,7 @@ const console_ = {log: (m) => log.push(m)};
 class Item {
     constructor(x, y, w, h, o) { Object.assign(this, {x, y, width: w, height: h, visible: true, opacity: 1, clip: false, objectName: '', children: [], parent: null}, o || {}); }
     add(c) { c.parent = this; this.children.push(c); return c; }
-    mapToItem(win, px, py) { let X = px + this.x, Y = py + this.y; for (let p = this.parent; p && p !== win; p = p.parent) { X += p.x; Y += p.y; } return {x: X, y: Y}; }
+    mapToItem(win, px, py) { let X = px + this.x, Y = py * (this.scaleY || 1) + this.y; for (let p = this.parent; p && p !== win; p = p.parent) { X += p.x; Y = Y * (p.scaleY || 1) + p.y; } return {x: X, y: Y}; }
 }
 const txt = (x, y, w, t, cw, o) => new Item(x, y, w, 24, Object.assign({text: t, contentWidth: cw, contentHeight: 24, elide: 0, wrapMode: 0, horizontalAlignment: Text.AlignLeft, verticalAlignment: Text.AlignTop, truncated: false}, o || {}));
 const btn = (x, y, w, h, o) => new Item(x, y, w, h, Object.assign({down: false, checkable: false, clicked() {}}, o || {}));
@@ -12278,10 +12278,34 @@ r = run(win => {
 assert.equal(r.bad, 0, 'opacity 0 parent: ' + r.log);
 r = run(win => {
     win.add(txt(50, 400, 200, 'Shown', 150));
+    const g = win.add(new Item(0, 0, 800, 1280, {opacity: 0.2}));
+    g.add(new Item(0, 0, 800, 1280, {opacity: 0.2})).add(txt(50, 400, 200, 'Faint', 150));
+});
+assert.equal(r.bad, 0, 'cumulative opacity 0.04: ' + r.log);
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Shown', 150));
     const half = win.add(new Item(0, 0, 800, 1280, {opacity: 0.6}));
     half.add(txt(50, 400, 200, 'Half visible', 150));
 });
 assert.ok(r.log.includes('text over text'), 'opacity 0.6 parent still draws: ' + r.log);
+// When ControlCenterTabView is open, deck items behind its opaque background are out of scope.
+r = run(win => {
+    win.add(txt(50, 400, 200, 'Deck A', 150));
+    win.add(txt(50, 400, 200, 'Deck B', 150));
+    const cc = win.add(new Item(0, 0, 800, 1280, {objectName: 'ControlCenterTabView'}));
+    cc.add(txt(50, 400, 200, 'Panel', 150));
+});
+assert.equal(r.bad, 0, 'deck behind ControlCenterTabView: ' + r.log);
+// Vertical scaling (sy) scales painted height: 20 px at scaleY=2 spans 40 px and touches text 30 px below.
+r = run(win => {
+    const scaled = win.add(new Item(0, 0, 800, 640, {scaleY: 2}));
+    scaled.add(txt(50, 100, 200, 'Scaled text', 150, {height: 24, contentHeight: 20}));
+    win.add(txt(50, 130, 200, 'Below text', 150));
+});
+assert.ok(r.log.includes('text over text'), 'vertical scale in painted height: ' + r.log);
+// A self-clipping Text whose contentWidth exceeds its box is caught as clipped.
+r = run(win => { win.add(txt(50, 400, 100, 'Self clipped', 180, {clip: true, objectName: 'SelfText'})); });
+assert.ok(r.log.includes('text clipped by its parent') && r.log.includes('by=SelfText'), r.log);
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe's geometry")
@@ -12326,7 +12350,10 @@ assert.equal(scroller(win2), null);
     def test_it_walks_the_control_center_page_too_and_reports_warnings(self):
         text = self.PROBE.read_text(encoding="utf-8")
         self.assertIn("property var steps: [[1, -1], [0, -1]]", text)
-        for part in ("probe.scroller(win)", "probe.nextScroll(fl)", "OVERLAP-PROBE SCROLLED", "scrolled=\" + probe.scrolled", "opacityOf(o) < 0.05",
+        for part in ("probe.scroller(win)", "probe.nextScroll(fl)", "OVERLAP-PROBE SCROLLED", "covered=", "pages=",
+                     "scrolled=\" + probe.scrolled", "function walkVisible(o, f, alpha)", "if (a < 0.05) return",
+                     "function scopeOf(win)", "if (probe.tick < 8)", "/GUI/CloseDialogs",
+                     "scroll hit the viewport cap before the end", "no sub-tabs found",
                      "probe.scanText(win, where)", '"text over text"', '"text off the screen"', '"text clipped by its parent"',
                      '"text wider than its button"', '"text under a button"', '"buttons over buttons"', '"button clipped by its parent"', '"tab outside its bar"',
                      "TEXT WARN", "OVERLAP-PROBE SUBTABS", "warn=\" + probe.warn"):

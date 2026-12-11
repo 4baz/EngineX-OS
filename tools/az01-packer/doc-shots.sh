@@ -213,8 +213,32 @@ PY
         exit 0
     fi
 
-    # Run Engine
-    timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i         PATH=/usr/bin:/bin:/usr/sbin:/sbin         HOME=/tmp/home         LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib         LD_PRELOAD=/etc/enginex/libengine-ui-hook.so         QT_QPA_PLATFORM=eglfs         QT_QPA_EGLFS_INTEGRATION=eglfs_kms         LIBGL_ALWAYS_SOFTWARE=1         QML_DISABLE_DISK_CACHE=1         MALLOC_ARENA_MAX=1         /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 || true
+    # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
+        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            HOME=/tmp/home \
+            LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib \
+            LD_PRELOAD=/etc/enginex/libengine-ui-hook.so \
+            QT_QPA_PLATFORM=eglfs \
+            QT_QPA_EGLFS_INTEGRATION=eglfs_kms \
+            LIBGL_ALWAYS_SOFTWARE=1 \
+            QML_DISABLE_DISK_CACHE=1 \
+            MALLOC_ARENA_MAX=1 \
+            /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 &
+        ENG_PID=$!
+        while kill -0 "$ENG_PID" 2>/dev/null; do
+            if [ -s "$R/tmp/shot.png" ] && grep -aq 'OVERLAP-PROBE SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+                sleep 0.5
+                kill "$ENG_PID" 2>/dev/null || true
+                break
+            fi
+            sleep 0.5
+        done
+        wait "$ENG_PID" 2>/dev/null || true
+    else
+        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i             PATH=/usr/bin:/bin:/usr/sbin:/sbin             HOME=/tmp/home             LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib             LD_PRELOAD=/etc/enginex/libengine-ui-hook.so             QT_QPA_PLATFORM=eglfs             QT_QPA_EGLFS_INTEGRATION=eglfs_kms             LIBGL_ALWAYS_SOFTWARE=1             QML_DISABLE_DISK_CACHE=1             MALLOC_ARENA_MAX=1             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 || true
+    fi
 
     kill "$SYNC_PID" 2>/dev/null || true
     kill "$MOCK_PID" 2>/dev/null || true
@@ -296,6 +320,7 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
         DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-overlap.png" || status=1
         grep -a 'OVERLAP-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" || true
         grep -aq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0' "$W/engine-$pack.log" || status=1
+        ! grep -aq 'OVERLAP-PROBE FAIL' "$W/engine-$pack.log" || status=1
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }
     done
     [ "$status" = 0 ] && echo "PASS: no list row overlaps" || echo "FAIL: list rows overlap (lines above)"
