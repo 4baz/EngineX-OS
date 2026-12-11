@@ -89,7 +89,7 @@ static void test_glide(void) {
         }
         printf("glide %s: %.0f -> %.0f samples, max speed %.3f (limit 0.45), max speed step %.2e, arrived after %.2f s\n", dir ? "down" : "up", (double)d0, (double)d1,
                (double)vmax, (double)dv, (double)arrive / (double)rate);
-        CFX_T_CHECK(vmax <= 0.45f + 1e-6f, "glide speed %.4f over the limit", (double)vmax);
+        CFX_T_CHECK(vmax <= 0.45f + 1e-6f && vmax > 0.445f, "glide speed %.4f against the limit 0.45 (a big move rides it)", (double)vmax);
         CFX_T_CHECK(!overshoot && mono, "glide overshoots or reverses");
         CFX_T_CHECK(arrive != 0u && arrive < 4u * rate, "glide did not arrive exactly (arrived at %u)", arrive);
         CFX_T_CHECK(dv < 0.45f * q.av * 1.0001f + 1e-7f, "speed jumps by %.3g per sample", (double)dv);
@@ -225,6 +225,258 @@ static void test_stability(void) {
     }
 }
 
+
+/* The read is a four-point Hermite (Catmull-Rom) interpolation: a noise signal through a neutral core at fractional delays equals an
+ * independently written Catmull-Rom evaluation (explicit weights), and differs clearly from a linear read. */
+static void test_hermite_read(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    static const double ds[] = {17.25, 100.5, 1000.75, 4000.125, 20000.875} /* exact in float: the read floors a float delay */;
+    for (unsigned k = 0; k < sizeof ds / sizeof ds[0]; ++k) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s2;
+        q_neutral(&q, mask);
+        cfx_tape_st_clear(&s2);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s2.dt = ds[k];
+        uint32_t rng = 11u + k;
+        const unsigned total = 30000u;
+        static float x[30000];
+        double worst = 0.0, lin_dev = 0.0;
+        for (unsigned n = 0; n < total; ++n) {
+            x[n] = 0.5f * cfx_rng_f(&rng);
+            float y = cfx_tape_run(&s2, line, mask, &q, x[n]);
+            if (n < 21000u) continue;
+            /* the tap reads before the sample of this step is written: the sample at delay m is x[n - m] */
+            const unsigned i = (unsigned)ds[k];
+            const double fr = ds[k] - (double)i, t = 1.0 - fr; /* t = 0 at the older sample (delay i + 1), 1 at the newer one (delay i) */
+            const double p0 = (double)x[n - i - 2u], p1 = (double)x[n - i - 1u], p2 = (double)x[n - i], p3 = (double)x[n - i + 1u];
+            const double w0 = -0.5 * t * t * t + t * t - 0.5 * t, w1 = 1.5 * t * t * t - 2.5 * t * t + 1.0, w2 = -1.5 * t * t * t + 2.0 * t * t + 0.5 * t, w3 = 0.5 * t * t * t - 0.5 * t * t;
+            const double want = w0 * p0 + w1 * p1 + w2 * p2 + w3 * p3, lin = p1 + (p2 - p1) * t;
+            if (fabs((double)y - want) > worst) worst = fabs((double)y - want);
+            if (fabs((double)y - lin) > lin_dev) lin_dev = fabs((double)y - lin);
+        }
+        printf("hermite read d=%.2f: worst difference to an independent Catmull-Rom %.2e, largest difference to a linear read %.3f\n", ds[k], worst, lin_dev);
+        CFX_T_CHECK(worst < 2.0e-6, "d=%.2f: the read is not the four-point Hermite (difference %.2e)", ds[k], worst);
+        CFX_T_CHECK(lin_dev > 0.02, "d=%.2f: the read is indistinguishable from a linear one (%.3f)", ds[k], lin_dev);
+    }
+}
+
+/* Glide against the analytic overdamped second-order response of the design constants (tau 90 ms, speed lag 16 ms): a small move
+ * (never reaching the speed limit) follows y(t) = 1 - (p2 e^{-p1 t} - p1 e^{-p2 t}) / (p2 - p1); a large one rides the limit 0.45. */
+static void test_glide_response(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    const double tau_g = 0.09, tau_v = 0.016;
+    const double disc = sqrt(1.0 - 4.0 * tau_v / tau_g), p1 = (1.0 - disc) / (2.0 * tau_v), p2 = (1.0 + disc) / (2.0 * tau_v);
+    struct cfx_tape_q q;
+    struct cfx_tape_st s;
+    q_neutral(&q, mask);
+    cfx_tape_set_glide(&q, (float)tau_g, (float)tau_v, 0.45f, rate);
+    cfx_tape_st_clear(&s);
+    memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+    s.d = 3000.0;
+    s.dt = 3300.0; /* 300 samples: the largest speed stays far below 0.45 */
+    static const unsigned at_ms[] = {20u, 50u, 100u, 200u, 300u};
+    unsigned k = 0;
+    double vmax_seen = 0.0;
+    for (unsigned i = 1; i <= 300u * rate / 1000u; ++i) {
+        (void)cfx_tape_run(&s, line, mask, &q, 0.0f);
+        if (fabs(s.v) > vmax_seen) vmax_seen = fabs(s.v);
+        if (k < 5u && i == at_ms[k] * rate / 1000u) {
+            const double t = (double)i / (double)rate, y = 1.0 - (p2 * exp(-p1 * t) - p1 * exp(-p2 * t)) / (p2 - p1), got = (s.d - 3000.0) / 300.0;
+            printf("glide response at %u ms: %.4f of the move (analytic %.4f)\n", at_ms[k], got, y);
+            CFX_T_CHECK(fabs(got - y) < 0.012, "glide at %u ms: %.4f of the move vs analytic %.4f", at_ms[k], got, y);
+            ++k;
+        }
+    }
+    CFX_T_CHECK(vmax_seen < 0.15, "a small move reached speed %.3f", vmax_seen);
+    /* a large move rides the limit: 27000 samples at 0.45 take 1.25 s, plus the long approach at the end (measured 2.344 s to land) */
+    cfx_tape_st_clear(&s);
+    s.d = 3000.0;
+    s.dt = 30000.0;
+    unsigned arrive = 0;
+    double vtop = 0.0;
+    for (unsigned i = 0; i < 4u * rate && !arrive; ++i) {
+        (void)cfx_tape_run(&s, line, mask, &q, 0.0f);
+        if (s.v > vtop) vtop = s.v;
+        if (s.d == s.dt) arrive = i;
+    }
+    printf("glide of 27000 samples: top speed %.4f, landed after %.3f s\n", vtop, (double)arrive / (double)rate);
+    CFX_T_CHECK(vtop > 0.445 && vtop <= 0.4501, "glide top speed %.4f vs the limit 0.45", vtop);
+    CFX_T_CHECK(arrive != 0u && (double)arrive / (double)rate > 2.2 && (double)arrive / (double)rate < 2.5, "glide landed after %.3f s, measured 2.344 s (1.25 s at the limit plus the approach)", (double)arrive / (double)rate);
+}
+
+/* The delay is clamped to [2, mask - 4]: an impulse read at an absurd target arrives at exactly those whole delays. */
+static void test_clamps(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    static const double targets[2] = {1.0e9, 0.25};
+    const unsigned want[2] = {mask - 4u, 2u};
+    for (unsigned k = 0; k < 2u; ++k) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s2;
+        q_neutral(&q, mask);
+        cfx_tape_st_clear(&s2);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s2.dt = targets[k];
+        unsigned at = 0;
+        float best = 0.0f;
+        for (unsigned i = 0; i < mask + 8u; ++i) {
+            float y = cfx_tape_run(&s2, line, mask, &q, i == 0u ? 1.0f : 0.0f);
+            if (fabsf(y) > best) { best = fabsf(y); at = i; }
+        }
+        CFX_T_CHECK(at == want[k], "delay target %g: impulse arrived after %u samples, design %u", targets[k], at, want[k]);
+    }
+}
+
+/* Loop filters and saturator against their design numbers: the high-pass corner (90 Hz here) gives the one-pole magnitude on sines, DC is
+ * removed; with feedback above 1 the oscillation level is lim x sqrt(3 (1 - 1 / g)) of the cubic law (header comment). */
+static void test_loop_filters_and_level(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    static const double fs[] = {45.0, 90.0, 180.0, 400.0};
+    for (unsigned k = 0; k < 4u; ++k) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s2;
+        q_neutral(&q, mask);
+        q.a_hp = cfx_op_coef(90.0f, rate);
+        cfx_tape_st_clear(&s2);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s2.dt = 2000.0;
+        double pk = 0.0;
+        for (unsigned i = 0; i < 3u * rate; ++i) {
+            float y = cfx_tape_run(&s2, line, mask, &q, 0.2f * (float)sin(6.283185307179586 * fs[k] * (double)i / (double)rate));
+            if (i > 2u * rate && fabs((double)y) > pk) pk = fabs((double)y);
+        }
+        const double want = 0.2 * edj_loop_mag(fs[k], rate, 90.0, 1.0e9, 0.0);
+        printf("loop high-pass 90 Hz at %.0f Hz: %.4f of the input, design %.4f\n", fs[k], pk / 0.2, want / 0.2);
+        CFX_T_CHECK(fabs(pk - want) < 0.03 * want + 1e-4, "high-pass at %.0f Hz: amplitude %.4f vs design %.4f", fs[k], pk, want);
+    }
+    {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s2;
+        q_neutral(&q, mask);
+        q.a_hp = cfx_op_coef(90.0f, rate);
+        cfx_tape_st_clear(&s2);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s2.dt = 2000.0;
+        float y = 0.0f;
+        for (unsigned i = 0; i < rate; ++i) y = cfx_tape_run(&s2, line, mask, &q, 0.5f);
+        CFX_T_CHECK(fabsf(y) < 1.0e-4f, "loop high-pass leaves DC %.5f", (double)y);
+    }
+    static const float gains[] = {1.04f, 1.1f, 2.0f, 5.0f};
+    for (unsigned k = 0; k < 4u; ++k) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s2;
+        q_neutral(&q, mask);
+        q.a_hp = cfx_op_coef(90.0f, rate);
+        q.a_lp = cfx_op_coef(5000.0f, rate);
+        q.lim = 1.2f;
+        q.lim_inv = 1.0f / 1.2f;
+        q.g = gains[k];
+        cfx_tape_st_clear(&s2);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s2.dt = 11111.0;
+        uint32_t rng = 21u + k;
+        float tail = 0.0f;
+        double e = 0.0;
+        unsigned cnt = 0;
+        for (unsigned i = 0; i < 40u * rate; ++i) {
+            float y = cfx_tape_run(&s2, line, mask, &q, i < 4u * rate ? 0.8f * cfx_rng_f(&rng) : 0.0f);
+            if (i > 36u * rate) { if (fabsf(y) > tail) tail = fabsf(y); e += (double)y * (double)y; ++cnt; }
+        }
+        const double rms = sqrt(e / (double)cnt), g = (double)gains[k], cubic = 1.2 * sqrt(3.0 * (1.0 - 1.0 / g));
+        printf("self-oscillation, loop gain %.2f: peak %.3f, rms %.3f (cubic law %.3f)\n", g, (double)tail, rms, cubic);
+        /* the cubic-law estimate is lossless: the loop filters take some of it, so the measured rms stays below it */
+        CFX_T_CHECK(tail > 0.0f && tail < 1.3f, "loop gain %.2f: tail peak %.3f", g, (double)tail);
+        CFX_T_CHECK(rms < cubic * 1.05 + 1e-6, "loop gain %.2f: oscillation rms %.3f over the cubic-law estimate %.3f", g, rms, cubic);
+        static const double measured[4] = {0.180, 0.454, 1.121, 1.183}; /* measured once with the real loop filters and ceiling 1.2 */
+        CFX_T_CHECK(fabs(rms - measured[k]) < 0.10 * measured[k], "loop gain %.2f: oscillation rms %.3f vs the measured %.3f", g, rms, measured[k]);
+    }
+}
+
+/* Wow and flutter: a 1 kHz sine through a core with a large wow (100 samples at 0.6 Hz) or flutter (20 samples at 6.8 Hz) is frequency
+ * modulated by f0 x 2 pi f_mod depth / rate; measured on windowed zero crossings, with the position of the zero crossing of the deviation. */
+static void test_wow_fm(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    for (unsigned which = 0; which < 2u; ++which) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s2;
+        q_neutral(&q, mask);
+        const double depth = which ? 20.0 : 100.0, fm = which ? 6.8 : 0.6;
+        if (which) { q.flut = (float)depth; q.flut_inc = (float)(fm / (double)rate); }
+        else { q.wow = (float)depth; q.wow_inc = (float)(fm / (double)rate); }
+        cfx_tape_st_clear(&s2);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s2.dt = 4000.0;
+        const unsigned n = 3u * rate;
+        for (unsigned i = 0; i < n; ++i) edj_aux[0][i] = cfx_tape_run(&s2, line, mask, &q, 0.3f * (float)sin(6.283185307179586 * 1000.0 * (double)i / (double)rate));
+        const unsigned win = which ? rate / 50u : rate / 10u;
+        double dmax_hz = 0.0, up = -1.0;
+        double prev = 0.0;
+        for (unsigned c = 6000u; c + win < n; c += win / 2u) {
+            double fq = edj_freq(edj_aux[0], c, c + win, rate), dev = fq - 1000.0;
+            if (fabs(dev) > dmax_hz) dmax_hz = fabs(dev);
+            double centre = ((double)c + (double)win / 2.0) / (double)rate;
+            if (!which && up < 0.0 && centre > 0.2 && prev < 0.0 && dev >= 0.0) up = centre;
+            prev = dev;
+        }
+        const double peak = 1000.0 * 6.283185307179586 * fm * depth / (double)rate;
+        printf("%s: peak frequency deviation %.2f Hz (design %.2f Hz)%s", which ? "flutter" : "wow", dmax_hz, peak, which ? "\n" : "");
+        if (!which) printf(", deviation turns positive at %.3f s (design %.3f s)\n", up, 0.25 / fm);
+        const double lossy = which ? 0.95 : 0.995; /* the window averages the modulation: sinc(f_mod win) */
+        CFX_T_CHECK(fabs(dmax_hz - peak * lossy) < 0.06 * peak, "%s: peak frequency deviation %.2f Hz vs design %.2f", which ? "flutter" : "wow", dmax_hz, peak);
+        if (!which) CFX_T_CHECK(fabs(up - 0.25 / fm) < 0.05, "wow: the deviation crosses zero at %.3f s, design %.3f (sweep rate)", up, 0.25 / fm);
+    }
+}
+
+
+/* Hold gain law: at h = 0.25 the send is scaled by 1 - 2h = 0.5 and the loop gain is g + (1 - g) h^2 (rises slower than the input is
+ * muted); a neutral core makes the echoes of an impulse exactly those numbers. At h = 0.5 the input is fully muted. The second low-pass
+ * pole is the one-pole magnitude at its corner. */
+static void test_hold_gain_law_and_lp2(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    for (unsigned k = 0; k < 2u; ++k) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s2;
+        q_neutral(&q, mask);
+        q.g = 0.5f;
+        q.hold = k ? 0.5f : 0.25f;
+        cfx_tape_st_clear(&s2);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s2.dt = 1000.0;
+        float e[4] = {0, 0, 0, 0};
+        for (unsigned i = 0; i < 4001u; ++i) {
+            float y = cfx_tape_run(&s2, line, mask, &q, i == 0u ? 1.0f : 0.0f);
+            if (i == 1000u || i == 2000u || i == 3000u || i == 4000u) e[i / 1000u - 1u] = y;
+        }
+        const double h = (double)q.hold, g = 0.5 + 0.5 * h * h;
+        if (k == 0u) {
+            printf("hold gain law at h=0.25: echoes %.5f %.5f %.5f %.5f (design %.5f, ratio %.5f)\n", (double)e[0], (double)e[1], (double)e[2], (double)e[3], 0.5, g);
+            CFX_T_CHECK(fabs((double)e[0] - 0.5) < 1e-4 && fabs((double)e[1] / (double)e[0] - g) < 1e-4 && fabs((double)e[2] / (double)e[1] - g) < 1e-4, "hold gain law: echoes %.5f %.5f %.5f, ratio design %.5f", (double)e[0], (double)e[1], (double)e[2], g);
+        } else {
+            CFX_T_CHECK(e[0] == 0.0f, "hold at 0.5: the input is not muted (%.5f)", (double)e[0]);
+        }
+    }
+    struct cfx_tape_q q;
+    struct cfx_tape_st s2;
+    q_neutral(&q, mask);
+    q.a_lp2 = cfx_op_coef(2000.0f, rate);
+    cfx_tape_st_clear(&s2);
+    memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+    s2.dt = 500.0;
+    double pk = 0.0;
+    for (unsigned i = 0; i < rate; ++i) {
+        float y = cfx_tape_run(&s2, line, mask, &q, 0.2f * (float)sin(6.283185307179586 * 2000.0 * (double)i / (double)rate));
+        if (i > rate / 2u && fabs((double)y) > pk) pk = fabs((double)y);
+    }
+    const double want = 0.2 * edj_loop_mag(2000.0, rate, 1.0e-3, 1.0e9, 2000.0);
+    CFX_T_CHECK(fabs(pk - want) < 0.03 * want, "second low-pass at its corner: amplitude %.4f vs design %.4f", pk, want);
+}
+
 /* Wow off is exact; wow on moves the delay; hold fades it. Input guards. */
 static void test_wow_and_guards(void) {
     const unsigned rate = 48000u;
@@ -294,6 +546,12 @@ int main(void) {
     test_mask();
     test_delay_accuracy();
     test_glide();
+    test_hermite_read();
+    test_glide_response();
+    test_clamps();
+    test_loop_filters_and_level();
+    test_wow_fm();
+    test_hold_gain_law_and_lp2();
     test_hold_ten_minutes();
     test_stability();
     test_wow_and_guards();
