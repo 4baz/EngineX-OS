@@ -11,7 +11,9 @@ POST /v1/enginex/analyzer/track
 Content-Type: application/json
 ```
 
-The hook connects with an AF_UNIX `SOCK_STREAM` client. It sets a 1-second connect/write budget and a 120-second total response hard ceiling. The service applies the background `resourceguard.DefaultConfig()` before decoding or analysing. The service must close the connection after one response and must not keep request state between calls. With `timeout_ms=0`, it derives a duration-based deadline of `max(20s, min(120s, duration*0.10 + 20s))`; progress or heartbeat activity may run inside that bound. A 6-minute track therefore gets a generous bound while pathological long mixes still fall back at the hard ceiling. Its analysis deadline should be `max(20s, min(120s, duration*0.10 + 20s))` when `timeout_ms` is zero, with progress or heartbeat activity allowed inside that bound. A 6-minute track therefore gets a generous bound while pathological long mixes still fall back at the hard ceiling.
+The hook connects with an AF_UNIX `SOCK_STREAM` client. It sets a 1-second connect/write budget. The service applies the background `resourceguard.DefaultConfig()` before decoding or analysing and must close the connection after one response and not keep request state between calls.
+
+One time budget. The service owns it: with `timeout_ms=0` it derives its deadline from the track's length, `max(20 s, duration*0.10 + 20 s)` with no fixed ceiling (380 s for a one-hour track), and answers `408` (or, once a stream has started, ends the stream) when it is spent. The hook adds no ceiling of its own over a reply that streams. It sends `X-EngineX-Analyzer: 1.1` and holds a streaming reply to a stall watchdog (silence for 120 s ends the request, however long the stream has run), to the stop button (`stopBeatDetection` ends the request at once) and to a six-hour backstop. A reply that does not stream (a v1 service) cannot show progress, so it, and the wait for the reply's head, are held to 120 s from the start of the request. A stream the service ends early, or that stalls, is a fail-open fallback like any other failure.
 
 ## Request
 
