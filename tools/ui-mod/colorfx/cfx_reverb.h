@@ -179,7 +179,9 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
     const uint32_t lmask = CFX_RV_LINE - 1u, amask = CFX_RV_APBUF - 1u, pmask = CFX_RV_PDBUF - 1u;
     const uint32_t quiet_need = (uint32_t)(cfx_rv_quiet_s * (float)p->rate / (float)CFX_COEF_BLOCK) + 1u;
     for (unsigned n = 0; n < frames; ++n) {
-        float xl = in[0][n], xr = stereo ? in[1][n] : xl;
+        /* every input sample is guarded exactly once (|x| <= 64 passes bit for bit, NaN is 0, infinities clamp): the dry path,
+         * the neutral path and the wet send all use the guarded value */
+        float xl = cfx_in_guard(in[0][n]), xr = stereo ? cfx_in_guard(in[1][n]) : xl;
         float send = cfx_sm_step(&r->send), dry = cfx_sm_step(&r->dry);
         cfx_sm_step(&r->size);
         cfx_sm_step(&r->tone);
@@ -203,12 +205,8 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             cfx_sm_snap(&r->size);
             cfx_sm_snap(&r->tone);
             if (r->send.t == 0.0f && send == 0.0f) { /* nothing to add: the dry path only */
-                if (dry != 1.0f) {
-                    xl *= dry;
-                    xr *= dry;
-                }
-                out[0][n] = dry == 1.0f ? in[0][n] : xl;
-                if (stereo) out[1][n] = dry == 1.0f ? in[1][n] : xr;
+                out[0][n] = dry == 1.0f ? xl : xl * dry;
+                if (stereo) out[1][n] = dry == 1.0f ? xr : xr * dry;
                 ++p->tick;
                 continue;
             }

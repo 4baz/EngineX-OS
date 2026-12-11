@@ -201,7 +201,9 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
     const uint32_t amask = CFX_SP_APBUF - 1u;
     const uint32_t quiet_need = (uint32_t)(cfx_sp_quiet_s * (float)p->rate / (float)CFX_COEF_BLOCK) + 1u;
     for (unsigned n = 0; n < frames; ++n) {
-        float xl = in[0][n], xr = stereo ? in[1][n] : xl;
+        /* every input sample is guarded exactly once (|x| <= 64 passes bit for bit, NaN is 0, infinities clamp): the dry path,
+         * the neutral path and the wet send all use the guarded value */
+        float xl = cfx_in_guard(in[0][n]), xr = stereo ? cfx_in_guard(in[1][n]) : xl;
         float send = cfx_sm_step(&s->send), dry = cfx_sm_step(&s->dry);
         cfx_sm_step(&s->size);
         cfx_sm_step(&s->tilt);
@@ -225,8 +227,8 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
             cfx_sm_snap(&s->tilt);
             cfx_sm_snap(&s->bright);
             if (s->send.t == 0.0f && send == 0.0f) {
-                out[0][n] = dry == 1.0f ? in[0][n] : xl * dry;
-                if (stereo) out[1][n] = dry == 1.0f ? in[1][n] : xr * dry;
+                out[0][n] = dry == 1.0f ? xl : xl * dry;
+                if (stereo) out[1][n] = dry == 1.0f ? xr : xr * dry;
                 ++p->tick;
                 continue;
             }
