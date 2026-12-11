@@ -10,6 +10,15 @@
 #include "harness/cfx_wav.h"
 
 #define GN 400000u
+/* Idle-phase transient peak ceilings: ratio of the output peak to the dry peak, measured once on this build at 48 kHz (kick train 0.958,
+ * square 60 Hz 1.663, saw 55 Hz 1.397, music 1.117, impulses 0.676, hand-over window square 1.517 / saw 1.325) plus about 2 to 3 %. */
+#define KR_KICK 0.99
+#define KR_SQ 1.70
+#define KR_SAW 1.43
+#define KR_MUS 1.15
+#define KR_IMP 0.70
+#define KR_HAND_SQ 1.55
+#define KR_HAND_SAW 1.36
 static float in_[2][GN], out_[2][GN], ref_[2][GN], alt_[2][GN], mus_[2][GN];
 static float gtr[4][GN], btr[GN];
 static unsigned trace_band = 1u;
@@ -385,6 +394,10 @@ static void test_times(void) {
         CFX_T_CHECK(delay >= hold - 0.001 && delay <= hold + 0.05, "gate: gain starts to fall %.1f ms after the level drop, hold is %.1f ms", delay * 1e3, hold * 1e3);
         CFX_T_CHECK(fabs(tclose / want_close - 1.0) < 0.06, "gate: closing time constant %.2f ms, design %.2f ms", tclose * 1e3, want_close * 1e3);
         CFX_T_CHECK(topen > 0.0 && topen < want_open + 0.002, "gate: opening to 63 %% took %.2f ms", topen * 1e3);
+        /* fixed fixtures from params/gate_comp.md (low-mid band at speed 1.005x: hold 20 ms, closing 28 ms, opening 0.8 ms; measured 46.1 ms, 28.1 ms, 1.31 ms) */
+        CFX_T_CHECK(delay > 0.040 && delay < 0.052, "gate fixture: gain starts to fall %.1f ms after the level drop, expected 40 .. 52 ms (hold 20 ms)", delay * 1e3);
+        CFX_T_CHECK(tclose > 0.0262 && tclose < 0.0302, "gate fixture: closing constant %.2f ms, expected 28 ms +-7 %%", tclose * 1e3);
+        CFX_T_CHECK(topen > 0.0008 && topen < 0.0021, "gate fixture: opening to 63 %% took %.2f ms, expected 0.8 .. 2.1 ms", topen * 1e3);
     }
 }
 
@@ -902,6 +915,142 @@ static void test_renders(void) {
     }
 }
 
+
+/* ---------------------------------------------------------------- independent fixtures (written from params/gate_comp.md)
+ * None of these values is read from the production tables, so a mutated table or define cannot move code and oracle together. */
+/* Peak of a kick-like impulse train: a pitch-falling thump with a click on its first 4 ms every 0.5 s, plus single-sample impulses. */
+static void kick_train(float *l, float *r, unsigned n, unsigned rate, double amp) {
+    double ph = 0.0;
+    memset(l, 0, n * sizeof(float));
+    memset(r, 0, n * sizeof(float));
+    for (unsigned i = 0; i < n; ++i) {
+        double t = fmod((double)i / (double)rate, 0.5);
+        if (t < 0.004) { ph = 0.0; }
+        double f = 48.0 + 112.0 * exp(-t * 38.0);
+        ph += 6.283185307179586 * f / (double)rate;
+        double v = 0.9 * sin(ph) * exp(-t * 7.0) + (t < 0.004 ? 0.3 * (1.0 - t / 0.004) : 0.0);
+        l[i] = (float)(amp * v);
+        r[i] = (float)(amp * 0.9 * v);
+    }
+    for (unsigned i = rate / 8u; i < n; i += rate / 2u) { l[i] += (float)(0.4 * amp); r[i] -= (float)(0.4 * amp); }
+}
+static float peak_of(const float *x, unsigned a, unsigned b) {
+    float pk = 0.0f;
+    for (unsigned i = a; i < b; ++i) if (fabsf(x[i]) > pk) pk = fabsf(x[i]);
+    return pk;
+}
+/* Steady amplitude of one band sample (the crossover output of the instance) for a sine of amplitude 0.1. */
+static double band_amp(struct cfx_processor *p, unsigned band, double freq, double *ph) {
+    const unsigned rate = p->rate, n = rate / 5u;
+    double w = 6.283185307179586 * freq / (double)rate, pk = 0.0;
+    struct cfx_gate_comp *g = gc_of(p);
+    for (unsigned i = 0; i < 2u * n; ++i) {
+        in_[0][0] = in_[1][0] = (float)(0.1 * sin(*ph));
+        *ph += w;
+        if (*ph > 6.283185307179586) *ph -= 6.283185307179586;
+        const float *ip[2] = {in_[0], in_[1]};
+        float *op[2] = {out_[0], out_[1]};
+        cfx_process(p, ip, op, 1u);
+        if (i >= n && fabs((double)g->c.band[0][band]) > pk) pk = fabs((double)g->c.band[0][band]);
+    }
+    return pk / 0.1;
+}
+static void test_fixtures(void) {
+    /* 1. crossover through a Gate Comp instance: fixed frequencies 150 / 1000 / 5000 Hz, the two neighbouring bands read -6.02 dB each,
+     *    and a tone one octave away sits in one band (the other side is more than 24 dB down). */
+    static const double xf[3] = {150.0, 1000.0, 5000.0};
+    static const unsigned rates[3] = {44100u, 48000u, 96000u};
+    for (unsigned r = 0; r < 3u; ++r) {
+        for (unsigned c = 0; c < 3u; ++c) {
+            struct cfx_processor *p = gc_new(0, rates[r], 2u, 129, 128, 1);
+            double ph = 0.0, lo = db_of(band_amp(p, c, xf[c], &ph)), hi = db_of(band_amp(p, c + 1u, xf[c], &ph));
+            CFX_T_CHECK(fabs(lo + 6.02) < 0.3 && fabs(hi + 6.02) < 0.3, "crossover %.0f Hz at %u Hz: bands %u / %u read %.2f / %.2f dB, expected -6.02", xf[c], rates[r], c, c + 1u, lo, hi);
+        }
+        static const double octave_f[4] = {75.0, 500.0, 2500.0, 10000.0};
+        for (unsigned k = 0; k < 4u; ++k) {
+            struct cfx_processor *p = gc_new(0, rates[r], 2u, 129, 128, 1);
+            double ph = 0.0, own = db_of(band_amp(p, k, octave_f[k], &ph));
+            CFX_T_CHECK(own > -1.6 && own < 0.2, "crossover: %.0f Hz reads %.2f dB in its own band %u", octave_f[k], own, k);
+        }
+    }
+    /* 2. gate hold times (params/gate_comp.md): 30 / 20 / 12 / 8 ms at speed 1x; PARAM code 255 is 4x, code 0 is 0.25x. 48 kHz samples. */
+    static const unsigned hold255[4] = {5760u, 3840u, 2304u, 1536u};
+    static const unsigned hold0[4] = {360u, 240u, 144u, 96u};
+    for (unsigned k = 0; k < 4u; ++k) {
+        struct cfx_processor *p = gc_new(0, 48000u, 2u, 10, 255, 1), *q = gc_new(1, 48000u, 2u, 10, 0, 1);
+        gc_run(p, in_[0], in_[1], out_[0], out_[1], 16u, 16u, 0);
+        gc_run(q, in_[0], in_[1], out_[0], out_[1], 16u, 16u, 0);
+        unsigned a = gc_of(p)->c.ctl[k].hold_n, b = gc_of(q)->c.ctl[k].hold_n;
+        CFX_T_CHECK(a + 2u >= hold255[k] && a <= hold255[k] + 2u, "gate hold band %u at 4x: %u samples, fixture %u", k, a, hold255[k]);
+        CFX_T_CHECK(b + 2u >= hold0[k] && b <= hold0[k] + 2u, "gate hold band %u at 0.25x: %u samples, fixture %u", k, b, hold0[k]);
+    }
+    /* 3. makeup law, documented numbers (code 255, low .. high band): threshold -24 / -28 / -33.9 / -30.6 dB, ratio 6 / 6 / 4.8 / 2.67,
+     *    makeup 13.3 / 13.3 / 11.4 / 6.0 dB. Slope m = (1 - 1/ratio) x band weight is rebuilt here from the literal ratio. */
+    {
+        static const double T[4] = {-24.0, -28.0, -33.9, -30.6}, M[4] = {0.833333, 0.833333, 0.791667, 0.625}, MK[4] = {13.33, 13.33, 11.4, 6.0};
+        for (unsigned k = 0; k < 4u; ++k) {
+            double mk = (double)cfx_gc_makeup(k, (float)T[k], (float)M[k]);
+            CFX_T_CHECK(fabs(mk - MK[k]) < 0.1, "makeup band %u: %.2f dB, documented %.2f dB", k, mk, MK[k]);
+        }
+        CFX_T_CHECK(cfx_gc_makeup(0u, -200.0f, 1.0f) == 14.0f, "makeup is not capped at 14 dB");
+        CFX_T_CHECK(cfx_gc_makeup(0u, -5.0f, 0.8f) == 0.0f, "makeup with the threshold above the typical level");
+        /* through the instance: a tone far under the threshold is lifted by exactly the makeup (nothing is reduced), at every rate */
+        static const double fq[4] = {100.0, 400.0, 2500.0, 9000.0};
+        for (unsigned k = 0; k < 4u; ++k) {
+            struct cfx_processor *p = gc_new(0, 48000u, 2u, 255, 128, 1);
+            double ph = 0.0, g = sine_gain_db(p, fq[k], -70.0, 48000u, 4800u, &ph);
+            CFX_T_CHECK(fabs(g - MK[k]) < 0.8, "makeup through the instance, band %u: gain %.2f dB at -70 dB, documented %.2f dB", k, g, MK[k]);
+        }
+    }
+    /* 4. transient peak of the idle phase rotation (params/gate_comp.md, "Transient peak"): the band sum is flat in magnitude but
+     *    rotates phase, so a waveform with aligned harmonics (a square or a saw in the bass, a kick) can peak higher than the dry input
+     *    while every band gain is 1. Codes 127 / 128 are exactly dry; the idle codes next to them (126, 129, 131, 124) and a colour that
+     *    engages without reducing anything yet (135) must stay under the ceilings below: the ratio of the output peak to the dry peak,
+     *    measured once on this build (value in params/gate_comp.md) plus a margin of 0.03. */
+    {
+        const unsigned rate = 48000u, n = rate * 3u;
+        static const char *const sname[5] = {"kick train", "square 60 Hz", "saw 55 Hz", "music", "impulses 0.8"};
+        static const double ceil_ratio[5] = {KR_KICK, KR_SQ, KR_SAW, KR_MUS, KR_IMP};
+        static const int codes[] = {127, 128, 126, 129, 131, 124, 135};
+        for (unsigned s = 0; s < 5u; ++s) {
+            float *l = ref_[0], *r = ref_[1];
+            memset(l, 0, n * sizeof(float));
+            memset(r, 0, n * sizeof(float));
+            if (s == 0u) kick_train(l, r, n, rate, 0.9);
+            else if (s == 1u) for (unsigned i = 0; i < n; ++i) l[i] = r[i] = ((i * 120u / rate) & 1u) ? -0.8f : 0.8f;
+            else if (s == 2u) for (unsigned i = 0; i < n; ++i) l[i] = r[i] = (float)(0.8 * (2.0 * fmod(55.0 * (double)i / (double)rate, 1.0) - 1.0));
+            else if (s == 3u) { gc_music(rate, 3u); memcpy(l, mus_[0], n * sizeof(float)); memcpy(r, mus_[1], n * sizeof(float)); }
+            else for (unsigned i = rate / 8u; i < n; i += rate / 4u) l[i] = r[i] = 0.8f;
+            float dry = fmaxf(peak_of(l, rate / 4u, n), peak_of(r, rate / 4u, n));
+            for (unsigned c = 0; c < sizeof codes / sizeof codes[0]; ++c) {
+                struct cfx_processor *p = gc_new(0, rate, 2u, codes[c], 128, 1);
+                gc_run(p, l, r, out_[0], out_[1], n, 225u, 0);
+                float pk = fmaxf(peak_of(out_[0], rate / 4u, n), peak_of(out_[1], rate / 4u, n));
+                double lim = codes[c] == 127 || codes[c] == 128 ? 1.0 : ceil_ratio[s];
+                printf("transient peak: %-12s code %3d: output %.4f, dry %.4f, ratio %.4f (ceiling %.3f)\n", sname[s], codes[c], (double)pk, (double)dry, (double)(pk / dry), lim);
+                CFX_T_CHECK(pk <= dry * (float)lim, "transient peak, %s, code %d: %.4f is %.3fx the dry peak %.4f (ceiling %.3fx)", sname[s], codes[c], (double)pk, (double)(pk / dry), (double)dry, lim);
+            }
+        }
+        /* before and after the wet handover: the worst stimulus engaged (code 170, PARAM centre) for 1.5 s, then back to 128 */
+        for (unsigned s = 1u; s <= 2u; ++s) {
+            float *l = ref_[0], *r = ref_[1];
+            for (unsigned i = 0; i < n; ++i) l[i] = r[i] = s == 1u ? (((i * 120u / rate) & 1u) ? -0.8f : 0.8f) : (float)(0.8 * (2.0 * fmod(55.0 * (double)i / (double)rate, 1.0) - 1.0));
+            struct cfx_processor *p = gc_new(0, rate, 2u, 170, 128, 1);
+            unsigned h0 = rate * 3u / 2u, h1 = h0 + rate / 4u, h2 = h1 + rate / 4u; /* the hand-over window, then the rest */
+            gc_run(p, l, r, out_[0], out_[1], h0, 225u, 0);
+            cfx_set_parameter(p, CFX_P_COLOR, cfx_ctl8_norm(128));
+            gc_run(p, l + h0, r + h0, out_[0] + h0, out_[1] + h0, n - h0, 225u, 0);
+            float d1 = fmaxf(peak_of(l, h0, h1), peak_of(r, h0, h1)), o1 = fmaxf(peak_of(out_[0], h0, h1), peak_of(out_[1], h0, h1));
+            float d2 = fmaxf(peak_of(l, h2, n), peak_of(r, h2, n)), o2 = fmaxf(peak_of(out_[0], h2, n), peak_of(out_[1], h2, n));
+            double lim = s == 1u ? KR_HAND_SQ : KR_HAND_SAW;
+            printf("transient peak: hand-over, %s: window 0..250 ms after code 128: output %.4f, dry %.4f, ratio %.4f (ceiling %.3f); afterwards %.4f vs dry %.4f\n", sname[s], (double)o1,
+                   (double)d1, (double)(o1 / d1), lim, (double)o2, (double)d2);
+            CFX_T_CHECK(o1 <= d1 * (float)lim, "transient peak in the hand-over window, %s: %.4f is %.3fx the dry peak %.4f (ceiling %.3fx)", sname[s], (double)o1, (double)(o1 / d1), (double)d1, lim);
+            CFX_T_CHECK(o2 == d2, "after the hand-over the output is not the dry input (%.6f vs %.6f)", (double)o2, (double)d2);
+        }
+    }
+}
+
 int main(void) {
     struct cfx_t_opts o = cfx_t_opts_default();
     o.neutral_centre = 1;
@@ -916,6 +1065,7 @@ int main(void) {
     test_comp_static();
     test_gate_static();
     test_times();
+    test_fixtures();
     test_stereo();
     test_clicks();
     test_extremes();
