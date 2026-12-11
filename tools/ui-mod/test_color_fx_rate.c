@@ -11,7 +11,8 @@
  * never goes unknown, or one that also clears the Bluetooth path's / no route handover, or a handover without the post_owner
  * guard). Sanitizer builds skip the pinned rate-0 hashes (they are for the default -O2 code generation).
  * Round-2 review, second pass (task 142 round 2): test_bt_gap (a pause over 1 s or a host takeover makes the rate unknown at the first
- * call, at both window phases and for both host identities). -DR2_OLD_BT builds the same file against the hook before those fixes (the new
+ * call, at both window phases and for both host identities) and test_bt_cadence (stalls, bursts and same-host duplicate calls do not
+ * publish a wrong rate; jittered real cadences still do). -DR2_OLD_BT builds the same file against the hook before those fixes (the new
  * state variables are not reset then): the new checks fail there, and so does the old pinned "three stalled windows publish 44100".
  * test_color_fx_work.c has the render-rate change work bound. */
 #define ENGINE_UI_HOOK_TEST
@@ -693,6 +694,8 @@ static void m_reset(void)
     bt_m_ns = bt_m_frames = 0;
 #if !defined(BASE_API) && !defined(R1_API) && !defined(R2_OLD_BT)
     bt_last_ns = 0;
+    bt_dirty_n = 0;
+    bt_hist_n = 0;
 #endif
     SET_RENDER_RATE(0);
     hook_test_clock = sim_clock;
@@ -747,13 +750,15 @@ static void test_bt_measure(void)
         m_run(48000, 4.0, 1, stalls, 45.0, 0, &lo, &hi);
         printf("bt_measure: two stalled windows: published %u..%u\n", lo, hi);
         CHECK(lo == 48000 && hi == 48000, "two windows with a 45 ms stall published %u..%u (want 48000 only)", lo, hi);
-        /* Known limit, pinned: a stall in each of three windows in a row reads as 44.1 kHz in all three (frames over a longer
-         * time), which is what a real change needs to publish. It comes back after three clean windows. */
+        /* Round-2 review fix (finding P3, cadence): a stall in each of three windows in a row used to read as 44.1 kHz in all three
+         * (frames over a longer time), which is what a real change needs to publish: the old expectation here pinned that as a known
+         * limit (44100 for a while, then 48000). The window's own callbacks now show the stall (a gap and a burst), the window is
+         * rejected and counts for nothing: only 48000 is ever published. test_bt_cadence has the other patterns. */
         double stalls3[4] = {0.25, 0.75, 1.25, 0};
         lo = hi = 0;
         m_run(48000, 5.0, 1, stalls3, 45.0, 0, &lo, &hi);
         printf("bt_measure: three stalled windows: published %u..%u, at the end %u\n", lo, hi, published());
-        CHECK(lo == 44100 && hi == 48000 && published() == 48000, "three stalled windows: published %u..%u, end %u (pinned: 44100 for a while, then 48000 again)", lo, hi, published());
+        CHECK(lo == 48000 && hi == 48000 && published() == 48000, "three stalled windows: published %u..%u, end %u (want 48000 only)", lo, hi, published());
     }
     /* c. a real change 48 -> 96 kHz republishes within about 2 s */
     lo = hi = 0;
@@ -1035,6 +1040,108 @@ static void test_bt_gap(void)
     SET_RENDER_RATE(0);
 }
 
+/* ---- 10c. Cadence mistaken for a supported rate (Dot review round 2, finding P3 "cadence") ----
+ * Three 45 ms stalls in three successive windows made a real 48 kHz stream publish 44.1 kHz; two calls per render period of the
+ * same host (so the host filter does not apply) published 96 kHz. A window is now judged by its own callbacks (bt_window_dirty):
+ * a gap, a burst or duplicate calls reject it; a rejected window changes nothing and counts for nothing. What this does not
+ * catch is printed, not asserted: duplicates spaced half a period apart are indistinguishable from a real 2x render rate. The
+ * same-key duplicate topology was only simulated, never seen on a deck. */
+static void test_bt_cadence(void)
+{
+    unsigned lo, hi;
+    /* 1. stalls: three windows in a row, and one in each of ten windows (a persistent hiccup): only the true rate or unknown */
+    m_reset(); lo = hi = 0;
+    m_run(48000, 3.0, 1, NULL, 0, 48000, &lo, &hi);
+    double st3[4] = {0.25, 0.75, 1.25, 0};
+    lo = hi = 0;
+    m_run(48000, 4.0, 1, st3, 45.0, 0, &lo, &hi);
+    printf("bt_cadence: three 45 ms stalls in three windows: published %u..%u\n", lo, hi);
+    CHECK(lo == 48000 && hi == 48000, "three stalled windows published %u..%u", lo, hi);
+    double st10[12];
+    for (int i = 0; i < 10; ++i) st10[i] = 0.25 + 0.5 * i;
+    st10[10] = 0;
+    lo = hi = 0;
+    m_run(48000, 6.0, 1, st10, 45.0, 0, &lo, &hi);
+    printf("bt_cadence: a stall in every window for 6 s: published %u..%u, at the end %u, unknown %u\n", lo, hi, published(), bt_unknown);
+    CHECK(lo == hi && (lo == 48000 || lo == 0) && (published() == 48000 || published() == 0), "stalls in every window published %u..%u", lo, hi);
+    /* ... and a stream that has never been measured does not publish 44.1 kHz from stalled windows either */
+    m_reset(); lo = hi = 0;
+    m_run(48000, 5.0, 1, st10, 45.0, 0, &lo, &hi);
+    CHECK(hi == 0 || (lo == 48000 && hi == 48000), "stalled windows from the start published %u..%u (want nothing or 48000)", lo, hi);
+    /* 2. a stall followed by the callbacks that catch up (nine back to back), at 48 kHz locked */
+    m_reset(); lo = hi = 0;
+    m_run(48000, 3.0, 1, NULL, 0, 48000, &lo, &hi);
+    lo = hi = 0;
+    for (int w = 0; w < 6; ++w) {
+        double period = 225.0 / 48000;
+        for (double t = 0; t < 0.5; t += period) {
+            if (t < period) { sim_ns += 45000000ull; for (int b = 0; b < 9; ++b) { sim_ns += 10000; cfx_publish_rate(&m_host[0], 225); } }
+            sim_ns += (unsigned long long)(period * 1e9);
+            cfx_publish_rate(&m_host[0], 225);
+            unsigned p = published();
+            if (p) { if (p < lo || !lo) lo = p; if (p > hi) hi = p; }
+        }
+    }
+    printf("bt_cadence: stall then burst in every window: published %u..%u\n", lo, hi);
+    CHECK(lo == hi && (lo == 48000 || lo == 0), "stall and burst published %u..%u", lo, hi);
+    /* 3. the same host called twice per render period: never 96 kHz, from unknown and from 48 kHz locked */
+    for (int locked = 0; locked < 2; ++locked) {
+        m_reset(); lo = hi = 0;
+        if (locked) m_run(48000, 3.0, 1, NULL, 0, 48000, &lo, &hi);
+        lo = hi = 0;
+        for (int i = 0; i < 1800; ++i) {
+            sim_ns += 4677500;
+            cfx_publish_rate(&m_host[0], 225);
+            sim_ns += 10000;
+            cfx_publish_rate(&m_host[0], 225);
+            unsigned p = published();
+            if (p) { if (p < lo || !lo) lo = p; if (p > hi) hi = p; }
+        }
+        printf("bt_cadence: same host twice per period (%s): published %u..%u, at the end %u\n", locked ? "48 kHz locked first" : "from unknown", lo, hi, published());
+        CHECK(hi != 96000 && hi != 88200, "same-key duplicate calls published %u..%u", lo, hi);
+        if (!locked) CHECK(published() == 0, "same-key duplicates from unknown published %u", published());
+    }
+    /* 4. three calls of the same host per period */
+    m_reset(); lo = hi = 0;
+    for (int i = 0; i < 1800; ++i) {
+        sim_ns += 4677500;
+        for (int k = 0; k < 3; ++k) { cfx_publish_rate(&m_host[0], 225); sim_ns += 10000; }
+        unsigned p = published();
+        if (p) { if (p < lo || !lo) lo = p; if (p > hi) hi = p; }
+    }
+    CHECK(hi == 0, "three same-host calls per period published %u..%u", lo, hi);
+    /* 5. no false rejections: a real stream whose callbacks arrive with +-10 % of a period of jitter (deterministic) still
+     * publishes its rate within two windows, at every supported rate, and keeps it */
+    static const unsigned rates[] = {44100, 48000, 88200, 96000};
+    for (unsigned r = 0; r < 4; ++r) {
+        m_reset(); lo = hi = 0;
+        double period = 225.0 / rates[r];
+        unsigned long long base = sim_ns, seed = 777 + r;
+        double first = -1;
+        for (unsigned k = 1; k < (unsigned)(4.0 / period); ++k) {
+            seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+            double jit = ((double)(seed >> 40) / 16777216.0 - 0.5) * 0.2 * period; /* +-10 % */
+            sim_ns = base + (unsigned long long)((k * period + jit) * 1e9);
+            cfx_publish_rate(&m_host[0], 225);
+            unsigned p = published();
+            if (p) { if (p < lo || !lo) lo = p; if (p > hi) hi = p; }
+            if (first < 0 && p == rates[r]) first = k * period;
+        }
+        printf("bt_cadence: %u Hz with +-10 %% jitter: published after %.2f s, %u..%u\n", rates[r], first, lo, hi);
+        CHECK(first >= 0 && first <= 1.4 && lo == rates[r] && hi == rates[r], "jittered %u Hz: published %u..%u after %.2f s", rates[r], lo, hi, first);
+    }
+    /* Not asserted: a second call half a period after each call looks like twice the render rate. */
+    m_reset(); lo = hi = 0;
+    for (int i = 0; i < 1800; ++i) {
+        sim_ns += 2338750; cfx_publish_rate(&m_host[0], 225);
+        sim_ns += 2338750; cfx_publish_rate(&m_host[0], 225);
+    }
+    printf("bt_cadence: (not a defence) evenly spaced duplicates at 48 kHz publish %u\n", published());
+    hook_test_clock = NULL;
+    bt_render = bt_cand = 0;
+    SET_RENDER_RATE(0);
+}
+
 /* ---- 11. A style that changes side of the fader does not carry its audio across it (Dot review, finding P2 "route burst") ----
  * Through the hook, both nodes of a channel called in the order of the channel strip: the pre-fader node (ctl.node) and the
  * post-fader node (ctl.spare), 128 frames at 48 kHz. A 500 Hz sine at 0.55 FS goes to the pre-fader node; the fader is closed, so
@@ -1249,6 +1356,7 @@ int main(void)
     test_filter_fast_move();
     test_bt_stale();
     test_bt_gap();
+    test_bt_cadence();
     test_route_switch();
     printf("memory: struct sc_pioneer_fx %zu bytes, sc_pfx_instance %zu bytes, %u Color FX channels\n", sizeof(struct sc_pioneer_fx), sizeof(struct sc_pfx_instance), (unsigned)CFX_CHANNELS);
     if (failures) { printf("%d FAILED\n", failures); return 1; }
