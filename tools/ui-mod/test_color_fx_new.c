@@ -414,7 +414,17 @@ static void test_every_style(void) {
             knob(0, 0.5f);
             struct meter tail = {{0, 0}, 0, 0, 0, 0, 0, 0};
             int back = until_handed_back(0, 8000, &tail); /* up to 37 s of audio */
-            if (back < 0) { fprintf(stderr, "FAIL %s: not handed back after 37 s idle=%u live=%d effect=%d g=%.3f hist_valid=%u latency=%u\n", STY[i].name, cfxn[0].idle, cfxn[0].live, cfxn[0].live ? cfxn[0].bank[cfxn[0].live - 1].effect : -1, cfxn[0].g, cfxn[0].hist_valid, cfxn[0].live ? cfx_get_latency_samples(cfxn_proc(0, cfxn[0].live - 1)) : 0u); abort(); }
+            if (back < 0) {
+                unsigned lat = cfxn[0].live ? cfx_get_latency_samples(cfxn_proc(0, cfxn[0].live - 1)) : 0u;
+                float md = 0.0f;
+                for (int j = 0; j < N; ++j) {
+                    unsigned pos = (cfxn[0].hist_pos - N + (unsigned)j - lat) & (CFXN_HIST_LEN - 1u);
+                    float d = fabsf(cfxn[0].y[0][j] - cfxn[0].hist[0][pos]);
+                    if (d > md) md = d;
+                }
+                fprintf(stderr, "FAIL %s: not handed back after 37 s idle=%u live=%d effect=%d g=%.3f hist_valid=%u latency=%u maxd=%.6g\n", STY[i].name, cfxn[0].idle, cfxn[0].live, cfxn[0].live ? cfxn[0].bank[cfxn[0].live - 1].effect : -1, cfxn[0].g, cfxn[0].hist_valid, lat, md);
+                abort();
+            }
             PR("  %-10s side %d: engage after %d blocks, hand-back %.2f s after the knob returned (%.5f steady step)\n", STY[i].name, side, took, back * N / 48000.0, steady.maxstep);
             assert(stock_blocks(0, 20));
             assert(__atomic_load_n(&cfxn[0].bank[0].state, __ATOMIC_ACQUIRE) != SC_PFX_LIVE && __atomic_load_n(&cfxn[0].bank[1].state, __ATOMIC_ACQUIRE) != SC_PFX_LIVE);
