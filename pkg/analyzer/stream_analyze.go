@@ -61,16 +61,15 @@ func makeHighpassFast(sr, fc, q float64) biquadFast {
 }
 
 type streamKeyState struct {
-	factor   int
-	lowSR    int
-	f1, f2   biquadFast
-	inIdx    int64
-	maxIn    int64
-	st       *stft
-	binPC    []int
-	ring     []float32
-	chroma   [12]float64
-	hasFrame bool
+	factor int
+	lowSR  int
+	f1, f2 biquadFast
+	inIdx  int64
+	maxIn  int64
+	st     *stft
+	acc    *keyAccumulator
+	ring   []float32
+	cfg    keyConfig
 }
 
 func newStreamKeyState(sr int) *streamKeyState {
@@ -83,26 +82,17 @@ func newStreamKeyState(sr int) *streamKeyState {
 		lowSR = sr
 	}
 	cut := 0.45 * float64(lowSR)
-	st := newSTFT(keyFFT, keyHop)
-	binPC := make([]int, len(st.mag))
-	for b := range binPC {
-		f := float64(b) * float64(lowSR) / keyFFT
-		if f < keyMinFreq || f > keyMaxFreq {
-			binPC[b] = -1
-			continue
-		}
-		midi := int(math.Round(69 + 12*math.Log2(f/440)))
-		binPC[b] = ((midi % 12) + 12) % 12
-	}
+	cfg := defaultKeyConfig
 	return &streamKeyState{
 		factor: factor,
 		lowSR:  lowSR,
 		f1:     makeLowpassFast(float64(sr), cut, butterworthQ),
 		f2:     makeLowpassFast(float64(sr), cut, butterworthQ),
 		maxIn:  int64(sr) * maxStreamKeySeconds,
-		st:     st,
-		binPC:  binPC,
-		ring:   make([]float32, 0, keyFFT+keyHop),
+		st:     newSTFT(cfg.fft, cfg.hop),
+		acc:    newKeyAccumulator(cfg, lowSR),
+		ring:   make([]float32, 0, cfg.fft+cfg.hop),
+		cfg:    cfg,
 	}
 }
 
@@ -137,62 +127,19 @@ func (k *streamKeyState) process(chunk []float32) {
 		k.f1, k.f2 = f1, f2
 		k.inIdx = idx
 	}
-	for len(k.ring) >= keyFFT {
-		k.accumFrame(k.ring[:keyFFT])
-		n := copy(k.ring, k.ring[keyHop:])
+	for len(k.ring) >= k.cfg.fft {
+		k.acc.addMag(k.st.frame(k.ring[:k.cfg.fft], 0))
+		n := copy(k.ring, k.ring[k.cfg.hop:])
 		k.ring = k.ring[:n]
-	}
-}
-
-func (k *streamKeyState) accumFrame(buf []float32) {
-	mag := k.st.frame(buf, 0)
-	var frame [12]float64
-	total := 0.0
-	for b, pc := range k.binPC {
-		if pc >= 0 {
-			e := mag[b] * mag[b]
-			frame[pc] += e
-			total += e
-		}
-	}
-	if total > 0 {
-		for pc := range frame {
-			k.chroma[pc] += math.Sqrt(frame[pc] / total)
-		}
-		k.hasFrame = true
 	}
 }
 
 func (k *streamKeyState) finish() (Key, float64) {
 	if len(k.ring) > 0 {
-		k.accumFrame(k.ring)
+		k.acc.addMag(k.st.frame(k.ring, 0))
 		k.ring = nil
 	}
-	if !k.hasFrame {
-		return Key{}, 0
-	}
-	best, second := -2.0, -2.0
-	var bestKey Key
-	for root := 0; root < 12; root++ {
-		for _, minor := range []bool{false, true} {
-			prof := majorProfile
-			if minor {
-				prof = minorProfile
-			}
-			var rotated [12]float64
-			for i := 0; i < 12; i++ {
-				rotated[(i+root)%12] = prof[i]
-			}
-			c := pearson(k.chroma[:], rotated[:])
-			if c > best {
-				second = best
-				best, bestKey = c, keyFromRoot(root, minor)
-			} else if c > second {
-				second = c
-			}
-		}
-	}
-	return bestKey, best - second
+	return k.acc.result()
 }
 
 // AnalyzeStream computes RGB Waveform, 1024-bin Overview, Loudness, BandPeaks, and Key
