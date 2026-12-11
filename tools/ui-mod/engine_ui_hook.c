@@ -1771,7 +1771,7 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
-enum { CFXN_MAXF = 2048, CFXN_FADE_MS = 20, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
+enum { CFXN_MAXF = 2048, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
 struct cfxn_chan {
     struct { unsigned state; int effect; unsigned rate; } bank[2]; /* state: SC_PFX_DIRTY.. (atomic); effect, rate: set before READY */
