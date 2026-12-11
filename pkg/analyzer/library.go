@@ -138,8 +138,9 @@ func (l *Library) lookupExistingTrack(ctx context.Context, root, enginePath stri
 	var id int64
 	var analyzed bool
 	// A rekordbox export keeps the grid and BPM it was exported with: a row imported from one
-	// counts as analyzed even when isAnalyzed is 0 (Analyze never replaces it).
-	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) OR pdbImportKey IS NOT NULL FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
+	// counts as analyzed even when isAnalyzed is 0 (Analyze never replaces it). Only a positive
+	// pdbImportKey marks such a row: Engine 5.4.0 writes pdbImportKey=0 on every row it adds itself.
+	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) OR COALESCE(pdbImportKey,0)>0 FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, false, nil
 	}
@@ -269,7 +270,8 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if (analyzed || pdbImportKey.Valid) && !opts.Force {
+	rekordbox := pdbImportKey.Valid && pdbImportKey.Int64 > 0 // 0 is what Engine 5.4.0 writes on a row it added itself
+	if (analyzed || rekordbox) && !opts.Force {
 		return currentID, nil, true, nil
 	}
 	if prepared.result == nil {
@@ -293,7 +295,7 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	}
 	// Force explicitly permits clearing a third-party marker. Normal refreshes
 	// preserve rekordbox ownership and all cue/loop columns.
-	if opts.Force && !pdbImportKey.Valid {
+	if opts.Force && !rekordbox {
 		if _, err = tx.ExecContext(held, `UPDATE PerformanceData SET thirdPartySourceId=NULL WHERE trackId=?`, currentID); err != nil {
 			return 0, nil, false, err
 		}

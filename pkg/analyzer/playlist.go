@@ -78,7 +78,7 @@ func (l *Library) PlaylistTracksByID(ctx context.Context, id int64) ([]PlaylistT
 }
 
 func (l *Library) playlistTracks(ctx context.Context, listID int64) ([]PlaylistTrack, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT t.id,COALESCE(t.path,''),COALESCE(t.isAnalyzed,0) OR t.pdbImportKey IS NOT NULL
+	rows, err := l.db.QueryContext(ctx, `SELECT t.id,COALESCE(t.path,''),COALESCE(t.isAnalyzed,0) OR COALESCE(t.pdbImportKey,0)>0
  FROM PlaylistEntity e JOIN Track t ON t.id=e.trackId WHERE e.listId=? ORDER BY e.id`, listID)
 	if err != nil {
 		return nil, err
