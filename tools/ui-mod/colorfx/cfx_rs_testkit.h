@@ -186,6 +186,15 @@ static double rs_rms(const float *x, unsigned n) {
     return n ? sqrt(s / (double)n) : 0.0;
 }
 static double rs_db(double x) { return 20.0 * log10(x + 1e-30); }
+static unsigned long long rs_hash(const float *a, const float *b, unsigned n) { /* FNV-1a of the output bits: native and armhf must print the same */
+    unsigned long long h = 1469598103934665603ull;
+    for (unsigned c = 0; c < 2u; ++c)
+        for (unsigned i = 0; i < n; ++i) {
+            uint32_t u = cfx_f2u((c ? b : a)[i]);
+            for (unsigned k = 0; k < 4u; ++k) { h ^= (u >> (8u * k)) & 0xffu; h *= 1099511628211ull; }
+        }
+    return h;
+}
 static int rs_bits_equal(const float *a, const float *b, unsigned n) { return memcmp(a, b, (size_t)n * sizeof(float)) == 0; }
 
 /* impulse response (wet only: the dry impulse at sample 0 is removed) of the effect at colour / param codes */
@@ -631,8 +640,8 @@ static void rs_test_renders(const struct rs_cfg *c, const char *dir, const struc
         char name[128];
         snprintf(name, sizeof name, "%s-%s", c->name, list[k].suffix);
         if (dir) CFX_T_CHECK(rs_wav(dir, name, rs_y[0], rs_y[1], n, rate, &clip), "%s: cannot write %s/%s.wav", c->name, dir, name);
-        printf("render %-16s colour %3d param %3d: rms %.1f dB (in %.1f), peak %.3f, dc %.5f, max step %.3f (in %.3f), clipped %u\n", name, list[k].color, list[k].param,
-               rs_db(rms), rs_db(in_rms), pk, dc, (double)st, in_step, clip);
+        printf("render %-16s colour %3d param %3d: rms %.1f dB (in %.1f), peak %.3f, dc %.5f, max step %.3f (in %.3f), clipped %u, hash %016llx\n", name, list[k].color,
+               list[k].param, rs_db(rms), rs_db(in_rms), pk, dc, (double)st, in_step, clip, rs_hash(rs_y[0], rs_y[1], n));
         CFX_T_CHECK(pk < 0.99, "%s: render peak %.3f would clip", name, pk);
         CFX_T_CHECK(fabs(dc) < 0.01, "%s: DC %.4f", name, dc);
         CFX_T_CHECK(clip == 0u, "%s: %u clipped samples", name, clip);
