@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /* Reverb tests: the conformance suite, then the effect's own checks with numbers (see cfx_rs_testkit.h). Set CFX_LISTEN_DIR to
  * write the 48 kHz listening renders. */
 #include "cfx_rs_testkit.h"
