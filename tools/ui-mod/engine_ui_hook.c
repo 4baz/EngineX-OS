@@ -6989,8 +6989,11 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
 // The overview strip of a replayed result grows block by block like Engine's own: stock sends the overview in
 // about 500 blocks of two bins, each with the whole grid, the running band maxima as the 3-byte trailer and
 // the progress. A replay that sends the whole strip at once leaves a blank bar until the loader wait is over.
-#ifndef OA_BGX_BUILD_MIN_MS
-#define OA_BGX_BUILD_MIN_MS 500 // a result that arrives late still builds visibly
+// A reply that comes after the loader's wait (a slow service, a deck) gives no sign that the loader is over, and an
+// analysis that finishes before it is reset. So the run keeps a margin after the reply: it ends at
+// max(start + wait, reply + min(wait, OA_BGX_MARGIN_MS)), and the strip is built over the same time.
+#ifndef OA_BGX_MARGIN_MS
+#define OA_BGX_MARGIN_MS 1500
 #endif
 #define OA_BGX_BLOCKS 512
 
@@ -7007,8 +7010,8 @@ static int oa_bgx_overview_bins(const char *ov, uint32_t len, uint64_t *bins) {
     return 1;
 }
 
-// Emit the grid and the overview in stock-sized blocks, spread over the time left until until_ms (at least
-// OA_BGX_BUILD_MIN_MS). 0 when stopBeatDetection() came first; the caller ends the run.
+// Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms.
+// 0 when stopBeatDetection() came first; the caller ends the run.
 static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long until_ms) {
     uint64_t bins = 0;
     if (!oa_bgx_overview_bins(p->part[2], p->len[2], &bins)) { // not in the stored format: one whole block
@@ -7027,7 +7030,7 @@ static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long unti
     if (!block) return 1; // out of memory: the whole result still follows
     const uchar *ov = (const uchar *)p->part[2];
     long long begin = oa_bgx_now_ms(), span = until_ms - begin;
-    if (span < OA_BGX_BUILD_MIN_MS) span = OA_BGX_BUILD_MIN_MS;
+    if (span < 1) span = 1;
     uchar maxima[3] = {0, 0, 0};
     for (uint64_t b = 0; b < blocks; b++) {
         if (!oa_wait_until(o, begin + span * (long long)b / (long long)blocks)) {
@@ -7065,7 +7068,11 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
         oa_log("bgx-fallback-stock", path, 0);
         return 0;
     }
+    long long reply_ms = oa_bgx_now_ms();
     long long deadline = oa_settle_deadline(p.part[0], p.len[0], started_ms);
+    long long margin = deadline - started_ms; // the wait, up to OA_BGX_MARGIN_MS
+    if (margin > OA_BGX_MARGIN_MS) margin = OA_BGX_MARGIN_MS;
+    long long finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
     if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
         free(p.buf);
         oa_log("bgx-stopped-stock", path, 0);
@@ -7073,8 +7080,8 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     }
     oa_emit(o, OA_STARTED, NULL);
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
-    // The strip grows from now on; the run ends no earlier than the loader does.
-    if (!oa_bgx_emit_overview(o, &p, deadline) || !oa_wait_until(o, deadline)) {
+    // The strip grows from now on; the run ends no earlier than the loader does, nor than the margin after the reply.
+    if (!oa_bgx_emit_overview(o, &p, finish) || !oa_wait_until(o, finish)) {
         oa_emit(o, OA_STOPPED, NULL);
         oa_emit(o, OA_FINISHED, NULL);
         free(p.buf);

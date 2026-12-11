@@ -10,7 +10,6 @@ static char socket_file[4096];
 static int test_timeout_ms = 500; // the request deadline; the fake-clock tests that simulate a slow service raise it
 #define OA_BGX_TIMEOUT_MS test_timeout_ms
 #define OA_LOADER_MS 300
-#define OA_BGX_BUILD_MIN_MS 250
 #include "engine_ui_hook.c"
 #include <assert.h>
 #include <sys/socket.h>
@@ -174,16 +173,45 @@ static void make_overview(uchar *ov) {
     memcpy(ov + 24 + 3 * TEST_BINS, mx, 3);
 }
 
-// trackData of 40 s at 44100 Hz: the loader wait is OA_LOADER_MS + 1 s.
-static void make_track(uchar *t) {
+// trackData of the given length at 44100 Hz: the loader wait is OA_LOADER_MS + seconds / 40.
+static void make_track_secs(uchar *t, int seconds) {
     memset(t, 0, 68);
     double rate = 44100.0;
-    uint64_t bits, samples = 44100ull * 40;
+    uint64_t bits, samples = 44100ull * (uint64_t)seconds;
     memcpy(&bits, &rate, 8);
     for (int i = 0; i < 8; i++) {
         t[i] = (uchar)(bits >> (56 - 8 * i));
         t[8 + i] = (uchar)(samples >> (56 - 8 * i));
     }
+}
+
+static void make_track(uchar *t) { make_track_secs(t, 40); }
+
+// A native beat blob of the size the service sends: the >ddB header (sample rate, samples, 1), then bytes.
+#define TEST_BEATS_LEN 130
+static void make_beats(uchar *b) {
+    for (int i = 0; i < TEST_BEATS_LEN; i++) b[i] = (uchar)(0xa0 + i);
+    double rate = 44100.0;
+    uint64_t bits;
+    memcpy(&bits, &rate, 8);
+    for (int i = 0; i < 8; i++) b[i] = (uchar)(bits >> (56 - 8 * i));
+    b[16] = 1;
+}
+
+// An EXPF reply: "EXPF", 1, the BPM, then the three parts.
+static size_t make_reply(char *out, double bpm, const uchar *track, const uchar *beats, size_t beats_len, const uchar *ov) {
+    size_t at = 0;
+    memcpy(out, "EXPF", 4); at += 4;
+    uint32_t one = 1;
+    memcpy(out + at, &one, 4); at += 4;
+    memcpy(out + at, &bpm, 8); at += 8;
+    uint32_t plen[3] = {68, (uint32_t)beats_len, TEST_OV_LEN};
+    const uchar *pdata[3] = {track, beats, ov};
+    for (int i = 0; i < 3; i++) {
+        memcpy(out + at, &plen[i], 4); at += 4;
+        memcpy(out + at, pdata[i], plen[i]); at += plen[i];
+    }
+    return at;
 }
 
 // The stock overview in blocks: contiguous bins of the stored blob, a trailer that is the running band maxima
@@ -300,10 +328,10 @@ int main(void) {
     // time left until the loader's end, a late result still takes a visible minimum, and stop ends the build.
     {
         static char runner[512];
-        static uchar track[68], ov[TEST_OV_LEN], beats[24];
+        static uchar track[68], ov[TEST_OV_LEN], beats[TEST_BEATS_LEN];
         make_track(track);
         make_overview(ov);
-        for (int i = 0; i < 24; i++) beats[i] = (uchar)(0xa0 + i);
+        make_beats(beats);
         struct oa_perf p = {.bpm = 128.0, .part = {(char *)track, (char *)beats, (char *)ov},
                             .len = {sizeof track, sizeof beats, sizeof ov}};
         oa_activate = stub_activate;
@@ -325,19 +353,6 @@ int main(void) {
         assert(b == 512 && fake_now() == t + 800 * 511 / 512);
         check_blocks(ov, beats, sizeof beats);
         assert(*(float *)(runner + OA_PROGRESS) == 1.0f);
-
-        // The loader is long over: no wait, but still a visible build over OA_BGX_BUILD_MIN_MS.
-        clear_recs();
-        t = fake_now();
-        assert(oa_bgx_emit_overview(runner, &p, t - 1000));
-        b = 0;
-        for (int i = 0; i < nrecs; i++)
-            if (recs[i].sig == OA_OVERVIEW) {
-                assert(recs[i].at == t + OA_BGX_BUILD_MIN_MS * b / 512);
-                b++;
-            }
-        assert(b == 512);
-        check_blocks(ov, beats, sizeof beats);
 
         // stopBeatDetection() 200 ms in: the build ends there, with the blocks that were due before it.
         clear_recs();
@@ -362,23 +377,12 @@ int main(void) {
     // before the loader's end (the loader resets an analysis that finished earlier).
     {
         static char runner[512];
-        static uchar track[68], ov[TEST_OV_LEN], beats[24];
+        static uchar track[68], ov[TEST_OV_LEN], beats[TEST_BEATS_LEN];
         static char big[4096];
         make_track(track);
         make_overview(ov);
-        for (int i = 0; i < 24; i++) beats[i] = (uchar)(0xa0 + i);
-        size_t at = 0;
-        memcpy(big, "EXPF", 4); at += 4;
-        uint32_t one = 1;
-        memcpy(big + at, &one, 4); at += 4;
-        double rate_bpm = 128.0;
-        memcpy(big + at, &rate_bpm, 8); at += 8;
-        uint32_t plen[3] = {sizeof track, sizeof beats, sizeof ov};
-        const uchar *pdata[3] = {track, beats, ov};
-        for (int i = 0; i < 3; i++) {
-            memcpy(big + at, &plen[i], 4); at += 4;
-            memcpy(big + at, pdata[i], plen[i]); at += plen[i];
-        }
+        make_beats(beats);
+        size_t at = make_reply(big, 128.0, track, beats, sizeof beats, ov);
         char hdr[128];
         snprintf(hdr, sizeof hdr, "Content-Length: %zu\r\n", at);
         write_setting("beatgridx");
@@ -417,6 +421,52 @@ int main(void) {
         assert(recs[nrecs - 1].sig == OA_FINISHED && recs[nrecs - 2].sig == OA_STOPPED);
         assert(count_sig(OA_DONE) == 0 && count_sig(OA_OVERVIEW) > 100 && count_sig(OA_OVERVIEW) < 512);
         runner[OA_STOP] = 0;
+        clear_recs();
+
+        // A late reply. The loader runs beside the request, but nothing says it is over when the service ends: the
+        // replay keeps a margin after the reply and finishes at max(start + wait, reply + min(wait, 1500 ms)). The
+        // strip is built over all of that time, so it grows however late the reply is.
+        test_timeout_ms = 60000; // the simulated service time below is far longer than the request's budget
+        struct { int seconds; long long service_ms, finish; const char *what; } late[] = {
+            {40, 0, 1300, "a reply at once: the loader's end (1300 ms)"},
+            {40, 500, 1800, "a reply 500 ms in: a margin of the whole 1300 ms wait after it"},
+            {40, 1300, 2600, "a reply exactly at the loader's end: a margin after it"},
+            {40, 5000, 6300, "a slow service: the margin after the reply, not the instant it ends"},
+            {80, 0, 2300, "a longer track, a reply at once: its loader's end (2300 ms)"},
+            {80, 2000, 3500, "the margin is capped at 1500 ms"},
+            {80, 3000, 4500, "a reply after the loader's end: still 1500 ms"},
+        };
+        for (size_t i = 0; i < sizeof late / sizeof late[0]; i++) {
+            static uchar track_late[68];
+            static char reply_late[4096];
+            make_track_secs(track_late, late[i].seconds);
+            size_t reply_len = make_reply(reply_late, 128.0, track_late, beats, sizeof beats, ov);
+            char hdr_late[128];
+            snprintf(hdr_late, sizeof hdr_late, "Content-Length: %zu\r\n", reply_len);
+            struct response_server srv_late = {.fd = listener, .body = reply_late, .len = reply_len, .headers = hdr_late,
+                                               .drip = 0, .service_ms = late[i].service_ms};
+            use_fake_clock(400000);
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv_late));
+            long long t0 = fake_now();
+            assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            long long begin = t0 + late[i].service_ms, span = late[i].finish - late[i].service_ms;
+            if (recs[nrecs - 2].sig != OA_DONE || recs[nrecs - 2].at != t0 + late[i].finish ||
+                recs[first_sig(OA_OVERVIEW)].at != begin) {
+                fprintf(stderr, "%s: done at %lld, first block at %lld; want %lld and %lld\n", late[i].what,
+                        recs[nrecs - 2].at - t0, recs[first_sig(OA_OVERVIEW)].at - t0, late[i].finish, late[i].service_ms);
+                assert(0);
+            }
+            int blk = 0;
+            for (int k = 0; k < nrecs; k++)
+                if (recs[k].sig == OA_OVERVIEW) {
+                    assert(recs[k].at == begin + span * blk / 512); // the strip fills the whole time
+                    blk++;
+                }
+            assert(blk == 512);
+        }
+        test_timeout_ms = 500;
         clear_recs();
 
         // The same on the real clock, lower bounds only: the replay does wait for the loader's end.
