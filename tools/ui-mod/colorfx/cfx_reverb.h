@@ -10,8 +10,10 @@
  * reverb send grows and the dry ducks. Below the centre the wet is warmer (low-pass, 100 Hz low cut), above it brighter and leaner (low cut up to 600 Hz). PARAM: decay (room size), RT60 0.35 s .. 2 s (centre) .. 9 s.
  * Tail management: moving COLOR back to the centre only fades the wet INPUT (20 ms); the FDN keeps ringing with the
  * settings it had and decays naturally; when the send is zero and the lines are below -120 dB for 0.2 s the state is
- * cleared and the process becomes a plain copy. The feedback is bounded for every setting (loop gain < 1 for each line
+ * cleared (logically, see below) and the process becomes a plain copy. The feedback is bounded for every setting (loop gain < 1 for each line
  * and an orthogonal matrix) and every recursive state goes through cfx_flush.
+ * The quiet-entry clear never wipes a buffer inside process(): it resets the small states and restarts a fill counter, and reads
+ * of positions not written since then return 0 (cfx_rs_tap in cfx_revspace.h): a wake-up sounds exactly like a fresh effect.
  * See params/reverb.md for the parameter table and the design notes. */
 #ifndef CFX_REVERB_H
 #define CFX_REVERB_H
@@ -52,7 +54,7 @@ static const float cfx_rv_quiet_s = 0.2f;
 struct cfx_reverb {
     struct cfx_processor base;
     struct cfx_sm send, dry, size, tone;
-    uint32_t idle, quiet_blocks, coef_valid;
+    uint32_t idle, quiet_blocks, coef_valid, fill;
     float last_size, last_tone, blk_peak;
     float nrm_c, a_lp, a_hp, wet_g; /* injection scale, tone coefficients, wet level trim of the side */
     uint32_t len[CFX_RV_N];
@@ -71,10 +73,16 @@ static inline float cfx_rv_rt60(float param) {
     return cfx_exp2f(cfx_pwl(cfx_rv_rt_tab, 3u, cfx_ctl8_norm(cfx_ctl8(param))));
 }
 
-static void cfx_rv_clear(struct cfx_reverb *r) {
+/* The big buffers: prepare() and reset() only (never inside process(): 344 KB). */
+static void cfx_rv_wipe(struct cfx_reverb *r) {
     memset(r->line, 0, sizeof r->line);
     memset(r->pd, 0, sizeof r->pd);
     memset(r->apb, 0, sizeof r->apb);
+    r->fill = CFX_RS_FILLED; /* every buffer holds real zeros */
+}
+/* The small states (about 120 bytes): also the logical clear on quiet entry. The buffers keep their old contents; r->fill = 0
+ * makes every read of an unwritten position return 0 (cfx_rs_tap), the same as a cleared buffer. */
+static void cfx_rv_clear(struct cfx_reverb *r) {
     memset(r->lp, 0, sizeof r->lp);
     memset(r->w, 0, sizeof r->w);
     memset(r->pd_w, 0, sizeof r->pd_w);
@@ -144,6 +152,7 @@ static int cfx_reverb_prepare(struct cfx_processor *p, unsigned rate, unsigned m
     cfx_sm_snap(&r->dry);
     cfx_sm_snap(&r->size);
     cfx_sm_snap(&r->tone);
+    cfx_rv_wipe(r);
     cfx_rv_clear(r);
     r->idle = 1u;
     r->coef_valid = 0u;
@@ -153,6 +162,7 @@ static void cfx_reverb_reset(struct cfx_processor *p) {
     struct cfx_reverb *r = (struct cfx_reverb *)p;
     cfx_base_reset(p);
     if (!p->rate) return;
+    cfx_rv_wipe(r);
     cfx_rv_clear(r);
     r->idle = 1u;
     r->coef_valid = 0u;
@@ -164,6 +174,7 @@ static void cfx_reverb_set_parameter(struct cfx_processor *p, int id, float v) {
 
 static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
     struct cfx_reverb *r = (struct cfx_reverb *)p;
+    if (frames == 0u) return; /* an empty call touches nothing (not even the first-block snap or the pointers) */
     if (!p->rate) {
         cfx_copy_through(p, in, out, frames);
         return;
@@ -190,7 +201,8 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             if (r->idle == 0u) {
                 if (send == 0.0f && r->send.t == 0.0f && r->blk_peak < cfx_rv_quiet_amp) {
                     if (++r->quiet_blocks >= quiet_need) {
-                        cfx_rv_clear(r);
+                        cfx_rv_clear(r); /* small states only; the buffers are cleared logically */
+                        r->fill = 0u;
                         r->idle = 1u;
                     }
                 } else {
@@ -223,10 +235,10 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             float x = wv[c];
             r->hp_s[c] = cfx_flush(r->hp_s[c] + r->a_hp * (x - r->hp_s[c]));
             x -= r->hp_s[c];
-            float d = cfx_dl_tap(r->pd[c], pmask, r->pd_w[c], r->pd_len);
+            float d = cfx_rs_tap(r->pd[c], pmask, r->pd_w[c], r->pd_len, r->fill);
             cfx_dl_put(r->pd[c], pmask, &r->pd_w[c], x);
             x = d;
-            for (unsigned k = 0; k < CFX_RV_AP; ++k) x = cfx_allpass(r->apb[c][k], amask, &r->ap_w[c][k], r->ap_len[c][k], cfx_rv_ap_g[k], x);
+            for (unsigned k = 0; k < CFX_RV_AP; ++k) x = cfx_rs_allpass(r->apb[c][k], amask, &r->ap_w[c][k], r->ap_len[c][k], cfx_rv_ap_g[k], x, r->fill);
             wv[c] = x;
         }
         /* the network */
@@ -235,7 +247,7 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             float ph = r->lfo_ph[i];
             float d = (float)r->len[i] + r->depth * cfx_rs_para(ph);
             r->lfo_ph[i] = cfx_phase_step(ph, r->lfo_inc[i]);
-            float y = cfx_dl_tap_herm(r->line[i], lmask, r->w[i], d);
+            float y = cfx_rs_tap_herm(r->line[i], lmask, r->w[i], d, r->fill);
             r->lp[i] = cfx_flush(y + r->pole[i] * (r->lp[i] - y)); /* (1 - p) y + p lp */
             float v = r->g[i] * r->lp[i];
             yy[i] = v;
@@ -255,6 +267,7 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             r->lp_s[1] = cfx_flush(r->lp_s[1] + r->a_lp * (orr - r->lp_s[1]));
             out[1][n] = xr * dry + r->wet_g * r->lp_s[1];
         }
+        cfx_rs_fill_step(&r->fill);
         ++p->tick;
     }
 }

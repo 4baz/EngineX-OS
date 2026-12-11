@@ -51,4 +51,16 @@ value feeds the idle copy, the neutral dry gain, the engaged dry term and the we
 ## Tail management and stability
 As Reverb: only the wet input fades (20 ms) when the control returns to the centre, size / side / damping are frozen while the
 control is neutral, the tail rings out, then below -120 dB for 0.2 s the state is cleared and process() is a bit exact copy.
+
+- The quiet-entry clear never touches a big buffer inside `process()` (QA finding 1: it used to memset 324,348 bytes in one call; the rule is at most
+  64 KB per call). It resets only the small states (write positions, filter states, LFO phases: about 120 bytes) and sets a fill counter to 0.
+  The counter counts the samples written since that logical clear; a read of a position older than the counter returns 0 (`cfx_rs_tap`,
+  `cfx_rs_tap_herm` (every Hermite neighbour is checked on its own), `cfx_rs_allpass` in `cfx_revspace.h`; Space's comb read checks
+  `fill >= length`), which is what a cleared buffer holds there, so a wake-up is bit identical to the old wipe-then-run and to a freshly
+  prepared effect. Once the counter passes the longest delay the plain read is used. `prepare()` and `reset()` still wipe the buffers (control
+  thread). Tested in `test_cfx_work.c` (bytes per call, all twelve effects) and `rs_test_wake` (lock step against a really wiped reference and
+  a never-idle reference, exact zeros on silent input after the wake, impulse response equal to a fresh effect).
+- `process()` with `frames == 0` returns before anything is touched (the first-block snap is not consumed, the pointers may be NULL).
+- PARAM is read only from the canonical stored value `param[CFX_P_PARAM]` (`cfx_base_set` canonicalises it to the 8-bit code); there is no copy of the raw value and no TIME alias.
+
 Stereo input feeds each side's combs with 70 % own and 30 % opposite channel. Memory: struct 324352 bytes.

@@ -52,4 +52,44 @@ static inline void cfx_rs_loop_design(float ls, float rt, float rt_hf, unsigned 
     *p = cfx_clampf(pp, 0.0f, 0.999f);
 }
 
+/* ---- delay memory that is never wiped inside process() ----
+ * After a quiet entry (the tail is gone and the effect goes idle) the big delay buffers are NOT cleared: only the few
+ * small states are (write positions, filter states, phases) and `fill` is set to 0. `fill` counts the samples written
+ * to every buffer since that logical clear. A read of a sample that was put d puts ago returns 0 when d > fill, which is
+ * exactly what a freshly cleared buffer holds there; once fill >= every delay in use (the buffer is overwritten) the
+ * plain read is used. prepare() and reset() do wipe the buffers (outside the audio thread) and set fill to CFX_RS_FILLED.
+ * Every neighbour a Hermite read touches is checked on its own, so a fractional read near the edge sees zeros too. */
+#define CFX_RS_FILLED 0x40000000u
+static inline void cfx_rs_fill_step(uint32_t *fill) {
+    if (*fill < CFX_RS_FILLED) ++*fill;
+}
+static inline float cfx_rs_tap(const float *buf, uint32_t mask, uint32_t w, uint32_t d, uint32_t fill) {
+    return d <= fill ? buf[(w - d) & mask] : 0.0f;
+}
+/* Same arithmetic as cfx_dl_tap_herm (bit for bit when every tap is valid). d >= 2. */
+static inline float cfx_rs_tap_herm(const float *buf, uint32_t mask, uint32_t w, float d, uint32_t fill) {
+    uint32_t i = (uint32_t)d;
+    float fr = d - (float)i;
+    float xm1, x0, x1, x2;
+    if (fill >= i + 2u) {
+        xm1 = buf[(w - i - 2u) & mask], x0 = buf[(w - i - 1u) & mask], x1 = buf[(w - i) & mask], x2 = buf[(w - i + 1u) & mask];
+    } else {
+        xm1 = cfx_rs_tap(buf, mask, w, i + 2u, fill), x0 = cfx_rs_tap(buf, mask, w, i + 1u, fill);
+        x1 = cfx_rs_tap(buf, mask, w, i, fill), x2 = cfx_rs_tap(buf, mask, w, i - 1u, fill);
+    }
+    float f = 1.0f - fr;
+    float c1 = 0.5f * (x1 - xm1);
+    float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+    float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+    return ((c3 * f + c2) * f + c1) * f + x0;
+}
+/* cfx_allpass with the validity rule. */
+static inline float cfx_rs_allpass(float *buf, uint32_t mask, uint32_t *w, uint32_t len, float g, float x, uint32_t fill) {
+    float d = cfx_rs_tap(buf, mask, *w, len, fill);
+    float v = cfx_flush(x + g * d);
+    buf[*w] = v;
+    *w = (*w + 1u) & mask;
+    return d - g * v;
+}
+
 #endif /* CFX_REVSPACE_H */

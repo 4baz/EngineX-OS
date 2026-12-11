@@ -142,6 +142,11 @@ static const unsigned long long golden[RS_GOLDEN_N] = {
     0xf26821b711d52a79ull, 0x5f2b813bbbed0e65ull, 0xed06c694af07a804ull, 0xbb4b3e7ae5ad6597ull, 0x8a0625a65d84222full, 0x1920239e896b345full,
     0xce07170fdea46655ull, 0xd0dfb87978522041ull, 0x7a21781a11b34452ull, 0xc026c6da87edc329ull, 0x12e0803de91af415ull, 0xa992e84f11841ae4ull, 0x64fd51f972ff0ff0ull, 0x94c3f87f708aad0dull, 0xf6630ea9a4f6c264ull};
 
+static uint32_t wk_idle(const struct cfx_processor *p) { return ((const struct cfx_space *)p)->idle; }
+static uint32_t wk_filled(const struct cfx_processor *p) { return ((const struct cfx_space *)p)->fill == CFX_RS_FILLED; }
+static void wk_wipe(struct cfx_processor *p) { cfx_sp_wipe((struct cfx_space *)p); }
+static void wk_hold(struct cfx_processor *p) { ((struct cfx_space *)p)->quiet_blocks = 0u; }
+
 int main(void) {
     struct rs_cfg c = {CFX_SPACE, "space", 190, 14.0f};
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -247,6 +252,8 @@ int main(void) {
     rs_test_texture(&c, 150, 127, 0.55, 0.92);
     rs_test_channels(&c);
     rs_test_reset(&c);
+    static const struct rs_wake_ops wake_ops = {wk_idle, wk_filled, wk_wipe, wk_hold};
+    rs_test_wake(&c, &wake_ops);
     rs_test_stability(&c);
     rs_test_cpu(&c, "colour and PARAM at maximum, 16 combs and 8 all-passes");
     const char *dir = getenv("CFX_LISTEN_DIR");

@@ -80,6 +80,11 @@ static const unsigned long long golden[RS_GOLDEN_N] = {
     0xeb4d9ad4b9172087ull, 0x48c3acf5639921d6ull, 0x41c9af23f3c3b3c8ull, 0xc023dfb5c1d93d86ull, 0x8e8a518b8873d1f8ull, 0xc64f506d91eb0820ull,
     0x4e9a4f5b683f3ea8ull, 0x3eb289536f2a7810ull, 0x63ef49bc190cb3ccull, 0xd945ed04dc5cf6b5ull, 0x1a85bc77345bcfd0ull, 0x2bf7aad1d7e50905ull, 0xd41169284a76c082ull, 0xfbda5cc8d1630ec2ull, 0x17c3bc2a55558c35ull};
 
+static uint32_t wk_idle(const struct cfx_processor *p) { return ((const struct cfx_reverb *)p)->idle; }
+static uint32_t wk_filled(const struct cfx_processor *p) { return ((const struct cfx_reverb *)p)->fill == CFX_RS_FILLED; }
+static void wk_wipe(struct cfx_processor *p) { cfx_rv_wipe((struct cfx_reverb *)p); }
+static void wk_hold(struct cfx_processor *p) { ((struct cfx_reverb *)p)->quiet_blocks = 0u; }
+
 int main(void) {
     struct rs_cfg c = {CFX_REVERB, "reverb", 255, 9.0f};
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -107,6 +112,8 @@ int main(void) {
     rs_test_texture(&c, 130, 127, 0.55, 0.92);
     rs_test_channels(&c);
     rs_test_reset(&c);
+    static const struct rs_wake_ops wake_ops = {wk_idle, wk_filled, wk_wipe, wk_hold};
+    rs_test_wake(&c, &wake_ops);
     rs_test_stability(&c);
     rs_test_cpu(&c, "colour and PARAM at maximum, 8 modulated lines");
     const char *dir = getenv("CFX_LISTEN_DIR");
