@@ -28,6 +28,30 @@
 #include <time.h>
 #include <unistd.h>
 
+typedef unsigned char uchar;
+enum {
+    OA_FINISHED = 0, OA_STARTED = 1, OA_DONE = 2, OA_STOPPED = 5, OA_PROGRESS_SIG = 6,
+    OA_TRACK = 8, OA_BEATS = 9, OA_OVERVIEW = 10, OA_OVERVIEW_RGB = 11
+};
+#if defined(__aarch64__)
+#define OA_PROGRESS 0xd0
+#else
+#define OA_PROGRESS 0x90
+#endif
+
+static void oa_emit(void *o, int signal, void *arg) {
+    (void)o;
+    (void)signal;
+    (void)arg;
+}
+
+static void oa_emit_bytes(void *o, int signal, const char *data, uint32_t len) {
+    (void)o;
+    (void)signal;
+    (void)data;
+    (void)len;
+}
+
 static const char *oa_sock_path;
 #define OA_BGX_SOCKET oa_sock_path
 #define SC_UI_SETTINGS "/nonexistent/settings.conf"
@@ -39,6 +63,8 @@ int main(int argc, char **argv) {
         return 2;
     }
     oa_sock_path = argv[1];
+    static unsigned char stream_obj[256];
+    oa_bgx_stream_obj = stream_obj;
     struct oa_perf p = {0};
     if (!oa_bgx_request(argv[2], &p)) {
         puts("FAILOPEN");
