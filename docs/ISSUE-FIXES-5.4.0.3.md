@@ -1,6 +1,6 @@
 # EngineX OS 5.4.0.3 Release and Issue Fix Record
 
-> **RC1**: Local release candidate. Publication, per-issue commit links and physical-deck acceptance are pending.
+> **5.4.0.3**: The deck feedback below came from RC1. The validation record distinguishes automated results from physical checks.
 
 - **Release tag in the manifest**: `v5.4.0.3`
 - **Scope**: `v5.4.0.2` → `v5.4.0.3`, from a clean archive of local build commit `6924e85911b17a913767cef95b1dbde8aa5a7bd9`.
@@ -18,54 +18,58 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 
 | Topic / Issue | Scope | Regression row | Commit | Real-deck status |
 | --- | --- | --- | --- | --- |
-| **Boot speed Phase 1/2A/2B, `.pack.bin` loader, Mesa/QML cache** | `engine_ui_hook.c`, `build_packs.py`, `rootfs-overlay/` | 610, 611 | `TBD` | `[NO AUTOMATED TEST]` wall-clock saving |
-| **Slow FAT32 USB recording hang, Stop/Force Eject/Power Off** | `rootfs-overlay/`, hook, `pkg/` | 609 | `TBD` | pending real deck |
-| **#434 rekordbox Pro DJ Link folders, cues, waveforms** | `pkg/prolink`, `pkg/webui` | 602, 603 | `TBD` | not exercised against live rekordbox 7.3 |
-| **#442 Deezer Family profiles** | `pkg/providers` | 604 | `TBD` | - |
-| **#438 streaming sort and tempo/key** | `pkg/webui` | 601 | `TBD` | pending real deck |
-| **#433 roles 3/4, Line In hiding, dual-NIC failover** | `pkg/webui`, `build_packs.py` | 605 | `TBD` | - |
-| **#348/#349 OneDrive and Google Drive config** | `pkg/providers`, `pkg/webui` | 600 | `TBD` | - |
-| **#342 PX effects on 32-bit DJFx decks** | `tools/ui-mod/` | 606 | `TBD` | pending real deck |
-| **#360 Engine Link TCP hardening** | `engine_ui_hook.c` | 607 | `TBD` | pending real deck |
-| **#290 Analyze from folder browsing** | `pkg/analyzer`, `pkg/webui`, `Files.qml` | 608 | `TBD` | pending real deck |
-| **#448 Hide Roll Triplets restart prompt** | `build_packs.py` | 612 | `TBD` | pending real deck |
-| **#447 Sync Guard Tolerance enforced** | `build_packs.py`, `pkg/webui` | 613 | `TBD` | pending real deck |
-| **#350 battery-boot brightness** | `engine_ui_hook.c` | 614 | `TBD` | pending real deck |
-| **#435 Beatport switch crash** | `build_packs.py` | 615 | `TBD` | pending real deck |
-| **#451 Beatport token refresh stall** | `pkg/providers` | 616 | `TBD` | pending real deck |
-| **PR #452 Fine Tempo `Shift` chord (Lewinator56)** | `build_packs.py` | (Fine Tempo tests) | `TBD` | pending real deck |
-| **PR #441 PQT2 constant-BPM compression** | `pkg/enginedb` | 617 | `TBD` | - |
-| **PR #439 installer packaging and migration check (syntrociety)** | `tools/az01-packer`: require a migration function that parses in the selected shell; accept valid multiline layouts | - | `<sha:package installer helper>`, `<sha:validate migration helper syntax>` | packaging check, not a deck update test |
-| **#436 LC6000 behind a USB hub** | `engine_ui_hook.c`, `hook_features.h` | 618 | `TBD` | pending real deck |
-| **PR #445 BeatGridX** | `pkg/beatgrid`, `cmd/` | 619 | `TBD` | pending real deck |
-| **PR #370 Gen-2 32-bit APFS (Mikefluff)** | `tools/az01-packer`, buildhost | 620 | `TBD` | pending real deck; AZ04 unsupported |
-| **PR #440 official Engine DJ Stems worker** | `tools/stems`, `internal/stems`, `internal/stemsproc`: brief gaps in worker output no longer trigger local processing; preserve the processor's exit status and count preparation time when reconnecting on the LAN | 621 | `<sha:official Stems worker completion and reconnect>` | host fixtures only; vendor processor and physical deck not tested |
-| **NetEase swipe-left Stems and Download** | `internal/stems`, `pkg/providers` | 622 | `TBD` | pending real deck |
-| **Shadow copy workers joined on shutdown** | `pkg/webui` | - | `TBD` | - |
-| **PR #392 SoundCloud web client ID and database repair warning (Djpd66)** | `pkg/providers`, `pkg/dbhealer`: refresh the public ID after 24 h; the latest-started successful refresh wins, and a failed newer refresh does not erase an older success. A busy checkpoint remains a warning | - | `<sha:SoundCloud client ID age>`, `<sha:SoundCloud refresh order>`, `<sha:dbhealer busy checkpoint warning>` | no live SoundCloud session in the supplied reports |
-| **Mod Hub validator parity** | `docs/mods`, `pkg/mods` | - | `TBD` | - |
-| **Stems Manager (Web Console) and deck `Analyze Again?` prompt** | `internal/stems`, `pkg/webui`, `build_packs.py`: recheck the loaded track at the warning, distinguish a queued render from a refusal, and name refused requests in the Console language | 626–634, 645–646; gaps 36–37 | `<sha:Stems recalculation and removal safeguards>`, `<sha:translate Stems refusal reasons>` | real-deck acceptance open (see section 1c) |
-| **Boot splash never reuses a stock glyph slot for a different digit (stock 5.4.0 printed `5.4.0.4`)** | `tools/splash/splash_tool.py` | 623 | `TBD` | All three decoded RC1 splashes show 5.4.0.3 |
-| **Analysis engine choice: Engine (default) or BeatGridX, first-load hand-off, `Analyze Playlist`, every format Engine plays (PR #445, #290)** | `pkg/analyzer` (one analyzer per request, float32 band peaks, overview bins published once, playlist identity and order), `engine_ui_hook.c` (first-load takeover client: split CR/LF reads, one time budget from the track length, stall watchdog, fall back to Engine), `build_packs.py` (`Profile → Library → Analysis Engine`, `Analyze Playlist`), `pkg/webui`, `i18n.tsv`; BeatGridX MP3 decode about 1.1× WAV (was 4×) | 644 (also 608, 619) | `<sha:analysis engine choice and playlist Analyze>`, `<sha:BeatGridX first-load takeover>`, `<sha:BeatGridX MP3 speed>` | sandbox: first-load proof 24/24 with the real Engine on Gen-1 `JP07` and SC LIVE 4; `PRIME 4 G2` / `SYSTEM ONE` static only; real deck pending (first load, audio continuity, waveform and key parity) |
-| **BeatGridX checks the recording and respects existing grids on first load** | `pkg/webui/analyzer_service.go` | 647–648 | `78dc16009` | Ambiguous downloads are refused; locked and analyzed rows keep their grids. |
-| **Stems Manager verifies the same track at hand-off, removal and render** | `pkg/webui/stems_manager.go`, `tools/ui-mod/build_packs.py` | 649 | `32f1ec66d` | USB and SD actions still need the physical retest in gap 37. |
-| **BeatGridX R3 P1: a late helper buffer cannot return as success** | `pkg/analyzer/avdec.go`: caller-side Tick-only deadline check after a successful helper read | 650 | `TBD` | ARM race tests passed; no physical-deck timing measurement |
-| **BeatGridX R3 P1: an installed decoder restart failure is not beatless** | `pkg/analyzer/local.go`, `pkg/webui/jobs.go`: preserve the helper's actual failure while keeping missing/unsupported decoder answers distinct | 651 | `TBD` | ARM race tests passed; no physical-deck failure-display check |
-| **Color FX: `Color FX Engine` `Classic` / `New`, twelve recreated processors, nine new styles; `Classic` at the measured render rate with a continuous resonant `Filter` and click-free fast moves** | `tools/ui-mod/colorfx/` (portable processors and conformance suite), `engine_ui_hook.c` (bank handover, 30 ms style crossfade, bounded callback copy), `build_packs.py` (`Profile → Playback → Color FX Engine`), `pkg/webui` (setting, Settings Copy), `i18n.tsv` | 637 (also 501, 539) | `<sha:Color FX New engine>`, `<sha:Color FX Classic round 2>` | RT, Color FX, PX golden and JC11 render pass; real all-in-one listening check pending (44.1, 48 and 96 kHz) |
-| **MIXSTREAM PRO family `Reverb` Sweep FX is created again (`NH08`, `NH08S`, `NH10`)** | `engine_ui_hook.c`: one board-gated Engine edit per 32-bit Engine build in the `EDIT_MIXSTREAM_FX` group, exact model plus its own Engine profile, the whole group left stock on any unknown byte; Gen-2 gate expected counts per product | 530 | `<sha:restore Mixstream Filter Reverb construction>`, `<sha:Gen-2 gate counts per product>` | real `Mixstream Pro` / `Pro+` / `Pro Go` listening check pending |
-| **#453 SYSTEM ONE settings fit the portrait screen; every EngineX settings page checked at the smallest and largest UI Scale** | `build_packs.py` (the `Layout` view row takes two lines when it does not fit; rows stack their control when it has no room), `tools/az01-packer/doc-shots.sh` and the layout probe | 635, 636; gap 38 | `<sha:Layout view row fits portrait screens>`, `<sha:rows stack when the control has no room>` | real-Engine render matrix `bad=0` (PRIME 4 image at 800×1280 and 1280×800, SC5000, UI Scale 75 % / 110 %, en / zh-Hans / zh-Hant / es); real SYSTEM ONE pending |
-| **Player-side Stems: `Re-analyze` / `Delete Stems` in the `Stems` list, `Profile → Library → Stems Processing`, Stems source label** | `build_packs.py`, `pkg/webui` (`/v1/enginex/stems/sources` cached source map, request list), `internal/stems`, `i18n.tsv` | 638–643; gap 39 | `<sha:Stems list actions and source label>`, `<sha:Stems question pins the track>`, `<sha:queue event names this very track>` | tests for the last change set still owed by the lane; real deck pending (SC5000 and PRIME 4 with stemmed tracks) |
-| **#336 stalled streaming requests (S24)** | TIDAL requests: 20 s for headers, 45 s overall. First manifest lookup: 50 s. Optional cover: 8 s. Media download: 30 s without progress, not 30 s per track | 625 | `<sha:limit stalled streaming requests>` | no live stalled service or physical deck tested |
-| **Gen-2 candidate update checks: SC LIVE 4 and SYSTEM ONE** | `release-gate-gen2.sh`: checks update and restart against each model's image; no change to deck controls | 624 | `<sha:Gen-2 candidate update checks>` | sandbox only; SYSTEM ONE live UI not covered |
+| **Boot speed Phase 1/2A/2B, `.pack.bin` loader, Mesa/QML cache** | `engine_ui_hook.c`, `build_packs.py`, `rootfs-overlay/` | 610, 611 | `a63b1d1661`, `ba5a1c0171`, `55951c3275` | `[NO AUTOMATED TEST]` wall-clock saving |
+| **Slow FAT32 USB recording hang, Stop/Force Eject/Power Off** | `rootfs-overlay/`, hook, `pkg/` | 609 | `dc86a1d658`, `83b6a72203` | pending real deck |
+| **#434 rekordbox Pro DJ Link folders, cues, waveforms** | `pkg/prolink`, `pkg/webui` | 602, 603 | `01456724ae`, `d74129f908` | not exercised against live rekordbox 7.3 |
+| **#442 Deezer Family profiles** | `pkg/providers` | 604 | `9f3e5eb8e9` | - |
+| **#438 streaming sort and tempo/key** | `pkg/webui` | 601 | `3e818f9bf3`, `a1b4caa8f2` | pending real deck |
+| **#433 roles 3/4, Line In hiding, dual-NIC failover** | `pkg/webui`, `build_packs.py` | 605 | `3eab73f647`, `5849ea6e8f` | - |
+| **#348/#349 OneDrive and Google Drive config** | `pkg/providers`, `pkg/webui` | 600 | `23b873672f`, `a0633db208` | - |
+| **#342 PX effects on 32-bit DJFx decks** | `tools/ui-mod/` | 606 | `f011033a94`, `04321f5776` | pending real deck |
+| **#360 Engine Link TCP hardening** | `engine_ui_hook.c` | 607 | `f011033a94`, `04321f5776` | pending real deck |
+| **#290 Analyze from folder browsing** | `pkg/analyzer`, `pkg/webui`, `Files.qml` | 608 | `f011033a94`, `1bc3cd4afd` | pending real deck |
+| **#448 Hide Roll Triplets restart prompt** | `build_packs.py` | 612 | `d017a76e07` | pending real deck |
+| **#447 Sync Guard Tolerance enforced** | `build_packs.py`, `pkg/webui` | 613 | `774ff96316`, `a2b810a4c4` | pending real deck |
+| **#350 battery-boot brightness** | `engine_ui_hook.c` | 614 | `35f70d3c31`, `a2b810a4c4` | pending real deck |
+| **#435 Beatport switch crash** | `build_packs.py` | 615 | `278ca81a7c` | pending real deck |
+| **#451 Beatport token refresh stall** | `pkg/providers` | 616 | `081a6ee2c7`, `a2b810a4c4` | pending real deck |
+| **PR #452 Fine Tempo `Shift` chord (Lewinator56)** | `build_packs.py` | (Fine Tempo tests) | `714cc6eea2` | pending real deck |
+| **PR #441 PQT2 constant-BPM compression** | `pkg/enginedb` | 617 | `af7570f427` | - |
+| **PR #439 installer packaging and migration check (syntrociety)** | `tools/az01-packer`: require a migration function that parses in the selected shell; accept valid multiline layouts | - | `4a5be82471`, `39e5942d04` | packaging check, not a deck update test |
+| **#436 LC6000 behind a USB hub** | `engine_ui_hook.c`, `hook_features.h` | 618 | `12dedf1ed3` | pending real deck |
+| **PR #445 BeatGridX** | `pkg/beatgrid`, `cmd/` | 619 | `bc2852397d` | pending real deck |
+| **PR #370 Gen-2 32-bit APFS (Mikefluff)** | `tools/az01-packer`, buildhost | 620 | `6b3da4a7d9` | pending real deck; AZ04 unsupported |
+| **PR #440 official Engine DJ Stems worker** | `tools/stems`, `internal/stems`, `internal/stemsproc`: brief gaps in worker output no longer trigger local processing; preserve the processor's exit status and count preparation time when reconnecting on the LAN | 621 | `6557aaae5a`, `63972cc537`, `471d197ad1` | host fixtures only; vendor processor and physical deck not tested |
+| **NetEase swipe-left Stems and Download** | `internal/stems`, `pkg/providers` | 622 | `ac811515cd` | pending real deck |
+| **Shadow copy workers joined on shutdown** | `pkg/webui` | - | `3035cc7dc7`, `39e5942d04` | - |
+| **PR #392 SoundCloud web client ID and database repair warning (Djpd66)** | `pkg/providers`, `pkg/dbhealer`: refresh the public ID after 24 h; the latest-started successful refresh wins, and a failed newer refresh does not erase an older success. A busy checkpoint remains a warning | - | `97f723407e`, `28afba3749`, `d783805f3d` | no live SoundCloud session in the supplied reports |
+| **Mod Hub validator parity** | `docs/mods`, `pkg/mods` | - | `6ac34787eb`, `88c5dfcaea` | - |
+| **Stems Manager (Web Console) and deck `Analyze Again?` prompt** | `internal/stems`, `pkg/webui`, `build_packs.py`: recheck the loaded track at the warning, distinguish a queued render from a refusal, and name refused requests in the Console language | 626–634, 645–646; gaps 36–37 | `6504523835`, `493482743d` | real-deck acceptance open (see section 1c) |
+| **Boot splash never reuses a stock glyph slot for a different digit (stock 5.4.0 printed `5.4.0.4`)** | `tools/splash/splash_tool.py` | 623 | `bff3a6113d` | All three decoded RC1 splashes show 5.4.0.3 |
+| **Analysis engine choice: Engine (default) or BeatGridX, first-load hand-off, `Analyze Playlist`, every format Engine plays (PR #445, #290)** | `pkg/analyzer` (one analyzer per request, float32 band peaks, overview bins published once, playlist identity and order), `engine_ui_hook.c` (first-load takeover client: split CR/LF reads, one time budget from the track length, stall watchdog, fall back to Engine), `build_packs.py` (`Profile → Library → Analysis Engine`, `Analyze Playlist`), `pkg/webui`, `i18n.tsv`; BeatGridX MP3 decode about 1.1× WAV (was 4×) | 644 (also 608, 619) | `3eefacc5fa`, `74ff1c42f6` | sandbox: first-load proof 24/24 with the real Engine on Gen-1 `JP07` and SC LIVE 4; `PRIME 4 G2` / `SYSTEM ONE` static only; real deck pending (first load, audio continuity, waveform and key parity) |
+| **BeatGridX checks the recording and respects existing grids on first load** | `pkg/webui/analyzer_service.go` | 647–648 | `8e46fce326` | Ambiguous downloads are refused; locked and analyzed rows keep their grids. |
+| **Stems Manager verifies the same track at hand-off, removal and render** | `pkg/webui/stems_manager.go`, `tools/ui-mod/build_packs.py` | 649 | `c6b8de5013` | USB and SD actions still need the physical retest in gap 37. |
+| **BeatGridX R3 P1: a late helper buffer cannot return as success** | `pkg/analyzer/avdec.go`: caller-side Tick-only deadline check after a successful helper read | 650 | `6c8c36c9a4`, `70601c14ec` | ARM race tests passed; no physical-deck timing measurement |
+| **BeatGridX R3 P1: an installed decoder restart failure is not beatless** | `pkg/analyzer/local.go`, `pkg/webui/jobs.go`: preserve the helper's actual failure while keeping missing/unsupported decoder answers distinct | 651 | `6c8c36c9a4` | ARM race tests passed; no physical-deck failure-display check |
+| **Color FX: `Color FX Engine` `Classic` / `New`, twelve recreated processors, nine new styles; `Classic` at the measured render rate with a continuous resonant `Filter` and click-free fast moves** | `tools/ui-mod/colorfx/` (portable processors and conformance suite), `engine_ui_hook.c` (bank handover, 30 ms style crossfade, bounded callback copy), `build_packs.py` (`Profile → Playback → Color FX Engine`), `pkg/webui` (setting, Settings Copy), `i18n.tsv` | 637 (also 501, 539) | `dd32bc74e8`, `a212f6ec9b`, `59bf384c04` | RT, Color FX, PX golden and JC11 render pass; real all-in-one listening check pending (44.1, 48 and 96 kHz) |
+| **MIXSTREAM PRO family `Reverb` Sweep FX is created again (`NH08`, `NH08S`, `NH10`)** | `engine_ui_hook.c`: one board-gated Engine edit per 32-bit Engine build in the `EDIT_MIXSTREAM_FX` group, exact model plus its own Engine profile, the whole group left stock on any unknown byte; Gen-2 gate expected counts per product | 530 | `8b54ec5e59` | real `Mixstream Pro` / `Pro+` / `Pro Go` listening check pending |
+| **#453 SYSTEM ONE settings fit the portrait screen; every EngineX settings page checked at the smallest and largest UI Scale** | `build_packs.py` (the `Layout` view row takes two lines when it does not fit; rows stack their control when it has no room), `tools/az01-packer/doc-shots.sh` and the layout probe | 635, 636; gap 38 | `d5a3d5d78f`, `fc25154275`, `35e31847cc` | real-Engine render matrix `bad=0` (PRIME 4 image at 800×1280 and 1280×800, SC5000, UI Scale 75 % / 110 %, en / zh-Hans / zh-Hant / es); real SYSTEM ONE pending |
+| **Player-side Stems: `Re-analyze` / `Delete Stems` in the `Stems` list, `Profile → Library → Stems Processing`, Stems source label** | `build_packs.py`, `pkg/webui` (`/v1/enginex/stems/sources` cached source map, request list), `internal/stems`, `i18n.tsv` | 638–643; gap 39 | `15a4911f1b`, `493482743d` | tests for the last change set still owed by the lane; real deck pending (SC5000 and PRIME 4 with stemmed tracks) |
+| **#336 stalled streaming requests (S24)** | TIDAL requests: 20 s for headers, 45 s overall. First manifest lookup: 50 s. Optional cover: 8 s. Media download: 30 s without progress, not 30 s per track | 625 | `6930caafb0` | no live stalled service or physical deck tested |
+| **Gen-2 candidate update checks: SC LIVE 4 and SYSTEM ONE** | `release-gate-gen2.sh`: checks update and restart against each model's image; no change to deck controls | 624 | `1f44fe84c8`, `5fb59fa00a` | sandbox only; SYSTEM ONE live UI not covered |
 
 ---
 
-## 1a. After RC1 (not in the signed images or the RC1 checklist walk)
+## 1a. Changes since RC1
+
+Commits: `58350ec95b` (header), `83b2f9b378` (analysis), `6369e81c52` (Console translations), `ade9c48176` (player Stems).
 
 | Change | Source | Checklist row |
 | --- | --- | --- |
 | **Playlist header spacing**: the back control and title leave room for the current Analyze Playlist label. | `tools/ui-mod/build_packs.py` | 652 |
 | **Playlist and folder Analyze (#290, #445)**: both buttons skip protected tracks and report when there is nothing to analyze. If Engine holds the library open, switch sources without ejecting the drive. The job retries for up to two minutes. | `pkg/analyzer`, `pkg/webui`, `tools/ui-mod` | 653–654 |
+| **Console analysis messages (#290)**: track and drive errors appear in the selected language. | `pkg/webui/index.html` | 655 |
+| **Player Stems**: the three shortcuts select the native list. Local stemmed tracks show Re-analyze and the player checks deck occupancy and verifies silent removals. | `tools/ui-mod/build_packs.py`, `pkg/webui/stems_manager.go` | 656–659 |
 
 ## 1b. Deferred to 5.4.0.4
 
