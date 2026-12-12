@@ -338,6 +338,12 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 		}
 	}
 	flushBin()
+	if hadInBin {
+		// The flush at EOF reached the entry cap: it coarsened the entries and kept the bin in progress as the
+		// first part of the new, twice as wide entry. Nothing follows it, so store it now; without this the
+		// track's tail (and a peak only there) was lost from the waveform and BandPeaks.
+		flushBin()
+	}
 
 	dur := float64(totalSamples) / sr
 	if totalSamples == 0 || dur < 4 {
