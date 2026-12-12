@@ -12159,7 +12159,8 @@ class TextProbeTest(unittest.TestCase):
 
     PROBE = REPO / "tools/az01-packer/settings-overlap-probe.qml"
     FUNCS = ("walk", "walkVisible", "first", "scopeOf", "sx", "sy", "box", "isButton", "isSlider", "isText", "inside",
-             "painted", "opacityOf", "view", "clipTo", "label", "tfail", "twarn", "scanText", "scroller", "nextScroll")
+             "painted", "opacityOf", "scrolls", "view", "nameOf", "clipTo", "label", "tfail", "twarn", "scanText", "scroller", "scrollEnd",
+             "nextScroll", "atEnd")
 
     def source(self):
         # Whole-line comments out first: an apostrophe in one would read as the start of a string.
@@ -12263,7 +12264,7 @@ r = run(win => {
 assert.equal(r.bad, 0, r.log);
 // A row scrolled out of its Flickable is further down, not clipped or overlapping.
 r = run(win => {
-    const flick = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'Flick'}));
+    const flick = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'Flick', contentY: 0, contentHeight: 900, originY: 0}));
     flick.add(txt(10, 20, 300, 'Visible row', 100));
     flick.add(txt(10, 600, 900, 'Row far below, wider than the screen', 900));
     flick.add(txt(10, 610, 900, 'Another far below', 900));
@@ -12372,7 +12373,8 @@ flick = build(win0, 0);
 assert.equal(scroller(win0), flick);
 const seen = [];
 for (let y = 0, guard = 0; y !== null && guard < 20; guard++) { seen.push(y); flick.contentY = y; y = nextScroll(flick); }
-assert.deepEqual(seen, [0, 320, 640, 960, 1088], JSON.stringify(seen));
+// Looks before the last stay 12 px short of the end; the last look lands exactly on it (round 3: the bottom 12 px went unchecked).
+assert.deepEqual(seen, [0, 320, 640, 960, 1100], JSON.stringify(seen));
 assert.equal(nextScroll(flick), null);
 // Looks at the top and a third of the way down see nothing; the look that reaches the far rows sees the collision.
 const bad = seen.map(y => run(win => { build(win, y); }).bad);
@@ -12412,6 +12414,384 @@ assert.equal(scroller(win2), null);
         script = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
         for part in ("DOC_SHOT_PAGE_SHOTS", "property bool pageShots: true", 'mkdir -p "$R/tmp/probe-shots"', "$LANG_PACK-pages", "$pack-pages"):
             self.assertIn(part, script)
+
+
+class ProbeCoverageTest(unittest.TestCase):
+    """#453 round 3 (second reviewer, real offscreen Qt): the layout probe must look at the whole page, never pass a page whose drawer was
+    lost mid-scroll, fail a label that a fixed-size parent cuts off, and not see a collision inside a clip that draws nothing.
+
+    The scroll and drawer cases run the probe's own timer body and functions, taken from settings-overlap-probe.qml, against a mock
+    Control Center in node: a drawer that opens over two ticks, four tabs whose pages are Flickables, and a hook after every tick that can
+    pull the drawer shut or reset the scroll the way the headless Engine did. Whatever the probe version, the same mock is used."""
+
+    PROBE = REPO / "tools/az01-packer/settings-overlap-probe.qml"
+
+    def parts(self):
+        # Whole-line comments out first: an apostrophe in one would read as the start of a string.
+        text = re.sub(r"(?m)^\s*//.*\n", "", self.PROBE.read_text(encoding="utf-8"))
+        names = re.findall(r"(?m)^    function (\w+)\(", text)
+        funcs = []
+        for name in names:
+            marker = f"    function {name}("
+            start = text.index(marker)
+            funcs.append(text[start:text.index("{", start)] + extract_qml_js_block(text, marker))
+        props = []
+        lines = text.split("\n")
+        i = 0
+        while i < len(lines):
+            m = re.match(r"^    (?:readonly )?property \w+ (\w+)(?:: (.*))?$", lines[i])
+            i += 1
+            if not m:
+                continue
+            value = m.group(2) or "undefined"
+            while value.count("[") + value.count("(") + value.count("{") > value.count("]") + value.count(")") + value.count("}"):
+                value += "\n" + lines[i]
+                i += 1
+            props.append(f"{m.group(1)}: {value}")
+        tick = extract_qml_js_block(text, "onTriggered: {")
+        return names, "\n".join(funcs), ",\n".join(props), tick
+
+    HARNESS = r"""
+const assert = require('node:assert/strict');
+const Text = {AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, AlignTop: 32, AlignBottom: 64, AlignVCenter: 128};
+const log = [];
+const console_ = {log: (m) => log.push(String(m))};
+class Item {
+    constructor(x, y, w, h, o) { Object.assign(this, {x, y, width: w, height: h, visible: true, opacity: 1, clip: false, objectName: '', children: [], parent: null}, o || {}); }
+    add(c) { c.parent = this; this.children.push(c); return c; }
+    mapToItem(win, px, py) { let X = px + this.x, Y = py * (this.scaleY || 1) + this.y; for (let p = this.parent; p && p !== win; p = p.parent) { X += p.x; Y = Y * (p.scaleY || 1) + p.y; } return {x: X, y: Y}; }
+}
+const txt = (x, y, w, t, cw, o) => new Item(x, y, w, 24, Object.assign({text: t, contentWidth: cw, contentHeight: 24, elide: 0, wrapMode: 0, horizontalAlignment: Text.AlignLeft, verticalAlignment: Text.AlignTop, truncated: false}, o || {}));
+const btn = (x, y, w, h, o) => new Item(x, y, w, h, Object.assign({down: false, checkable: false, clicked() {}}, o || {}));
+const ControlCenterTabNameControlCenter = 'Control Center', ControlCenterTabNameLayout = 'Layout', ControlCenterTabNameUserProfile = 'Profile', ControlCenterTabNameSettings = 'Settings';
+const TABS = [ControlCenterTabNameControlCenter, ControlCenterTabNameLayout, ControlCenterTabNameUserProfile, ControlCenterTabNameSettings];
+const Planck = {getProperty: () => ({translator: {}})};
+const Qt = {quit() {}};
+let PlanckGUI = null;
+var running = true;
+let probe;
+%(funcs)s
+const FUNCS = %(names)s;
+function makeProbe(win) {
+    const p = {
+%(props)s
+    };
+    for (const n of FUNCS) p[n] = eval(n);
+    p.Window = {window: {contentItem: win}};
+    return p;
+}
+function tickOnce() %(tick)s
+
+// A mock Control Center: a drawer (dragPosition moves half way per tick to its target), four tabs, Profile and Settings with one
+// sub-tab each. Every page is a Flickable of `viewport` px showing `content` px; fill(content, tab) puts the page's items in.
+function world(opts) {
+    const win = new Item(0, 0, 800, 1280);
+    const cc = {isOpen: false, dragPosition: 0, target: 0, narrow: true, current: -1,
+                openTab(name) { this.isOpen = true; this.target = 1; this.current = TABS.indexOf(name); pages[this.current].contentY = 0; },
+                close() { this.isOpen = false; this.target = 0; }};
+    PlanckGUI = {views: {controlCenter: cc, outOfBoxUpdateScreenShowing: false, onBoardingController: null, prompts: {drop() {}}}};
+    const view = win.add(new Item(0, 0, 800, 1280, {objectName: 'ControlCenterTabView'}));
+    Object.defineProperty(view, 'visible', {get: () => cc.dragPosition > 0});
+    const pages = [];
+    for (let i = 0; i < 4; i++) {
+        const subs = Array.from({length: opts.subTabs || 1}, (_, k) => 'Sub' + k);
+        const host = view.add(new Item(0, 0, 800, opts.hostH || 1280, Object.assign(i >= 2 ? {tabs: subs} : {}, opts.hostH ? {clip: true} : {})));
+        Object.defineProperty(host, 'visible', {get: () => cc.current === i});
+        if (i >= 2) host.add(new Item(0, 100, 800, 64, {objectName: 'ControlCenter_SubTabBar', currentIndex: 0}));
+        // A page in opts.plain does not scroll (stock Deck Colors): a plain item, no FlickableTabContent.
+        const plain = (opts.plain || []).includes(i);
+        const fl = host.add(new Item(0, 300, 800, opts.viewport, plain ? {objectName: 'DeckColorSelect'} : {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: opts.content, originY: 0}));
+        const content = fl.add(new Item(0, 0, 800, opts.content));
+        Object.defineProperty(content, 'y', {get: () => -fl.contentY});
+        content.add(txt(10, 10, 300, 'Top row ' + i, 100));
+        if (opts.fill) opts.fill(content, i);
+        pages.push(fl);
+    }
+    win.grabToImage = (cb) => cb({saveToFile() {}});
+    return {win, cc, pages};
+}
+// Runs the probe to its end. looks: every scanText call with the drawer position and the page's contentY at that moment.
+function simulate(opts) {
+    const w = world(opts);
+    running = true;
+    log.length = 0;
+    probe = makeProbe(w.win);
+    const looks = [];
+    const scan = probe.scanText;
+    probe.scanText = (win, where) => {
+        const bar = w.cc.current >= 2 ? w.pages[w.cc.current].parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar') : null;
+        looks.push({where, drag: w.cc.dragPosition, y: w.cc.current >= 0 ? w.pages[w.cc.current].contentY : null, tab: w.cc.current, sub: bar ? bar.currentIndex : -1,
+                    shown: w.cc.current >= 0 ? w.pages[w.cc.current].opacity : 0});
+        return scan(win, where);
+    };
+    let t = 0;
+    for (; t < 4000 && running; t++) {
+        const cc = w.cc;
+        if (cc.dragPosition < cc.target) cc.dragPosition = Math.min(cc.target, cc.dragPosition + 0.5);
+        else if (cc.dragPosition > cc.target) cc.dragPosition = Math.max(cc.target, cc.dragPosition - 0.5);
+        tickOnce();
+        if (opts.after) opts.after(w);
+    }
+    const done = log.filter(l => l.startsWith('OVERLAP-PROBE DONE'));
+    return {done: done.join('\n'), dones: done.length, finished: !running, ticks: t, looks, bad: probe.bad, uncovered: probe.uncovered,
+            log: log.filter(l => /FAIL|LOST|UNCOVERED|SCROLLED|DONE|NOSCROLL/.test(l)).join('\n'), all: log.join('\n')};
+}
+// Two labels on one spot in the last 20 px of a page: content y 378..398 of 400.
+const bottomCollision = (content, i) => {
+    if (i !== 3) return;
+    content.add(txt(10, 378, 300, 'Bottom label A', 150, {height: 20, contentHeight: 20}));
+    content.add(txt(10, 378, 300, 'Bottom label B', 150, {height: 20, contentHeight: 20}));
+};
+const pageAt = (w) => w.cc.current >= 0 ? w.pages[w.cc.current] : null;
+const atPageEnd = (fl) => fl && fl.contentY >= fl.contentHeight - fl.height - 0.5;
+%(cases)s
+"""
+
+    def run_cases(self, cases):
+        names, funcs, props, tick = self.parts()
+        script = self.HARNESS % {"funcs": funcs.replace("console.log", "console_.log"), "names": json.dumps(names), "props": props,
+                                 "tick": tick.replace("console.log", "console_.log"), "cases": cases}
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_the_last_look_lands_on_the_content_end_and_a_small_viewport_is_scrolled(self):
+        # Finding 1: with a 180 px viewport and 400 px of content the last look stopped at y=208 (388 of 400 px) and the overlap at the
+        # bottom went unreported; a 150 px viewport was not scrolled at all.
+        self.run_cases(r"""
+let fl = new Item(0, 0, 800, 180, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 400, originY: 0});
+const seen = [];
+for (let y = 0, guard = 0; y !== null && guard < 20; guard++) { seen.push(y); fl.contentY = y; y = nextScroll(fl); }
+assert.deepEqual(seen, [0, 144, 220], 'the last look is the content end: ' + JSON.stringify(seen));
+const win = new Item(0, 0, 800, 1280);
+const small = win.add(new Item(0, 300, 800, 150, {objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 400, originY: 0}));
+assert.equal(scroller(win), small, 'a 150 px viewport is a page to scroll');
+// The whole probe on the mock: the overlap in the last 20 px is found, and every page is covered to 100 %.
+for (const viewport of [180, 150]) {
+    let r = simulate({viewport, content: 400, fill: bottomCollision});
+    assert.ok(r.finished && r.dones === 1, 'the run ends: ' + r.log);
+    assert.ok(r.log.includes('text over text') || r.bad > 0, viewport + ' px: the overlap at the bottom is found: ' + r.log);
+    assert.ok(!/DONE .*bad=0 /.test(r.done), viewport + ' px: no zero-failure summary: ' + r.done);
+    assert.ok(r.looks.some(l => l.tab === 3 && Math.abs(l.y - (400 - viewport)) < 0.5), viewport + ' px: a look at the content end: ' + JSON.stringify(r.looks.filter(l => l.tab === 3)));
+    r = simulate({viewport, content: 400});
+    assert.ok(/DONE .*bad=0 .*uncovered=0 /.test(r.done), viewport + ' px: a clean page passes: ' + r.log);
+    const scrolled = r.log.split('\n').filter(l => l.includes('SCROLLED'));
+    assert.equal(scrolled.length, 4, r.log);
+    for (const l of scrolled) assert.ok(l.includes('covered=400/400 (100%)'), viewport + ' px: full coverage: ' + l);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_a_drawer_lost_mid_scroll_is_reopened_or_fails_the_page(self):
+        # Finding 2: the drawer was checked only before the first viewport of a page; a drawer pulled shut mid-scroll let the remaining looks
+        # measure nothing and the run still ended bad=0.
+        self.run_cases(r"""
+// Pulled shut once, the first time a page leaves its top (isOpen stays true, as in the headless Engine log): the look is repeated with
+// the drawer open, at the same position, and the bottom overlap is still found.
+let pulled = false;
+let r = simulate({viewport: 180, content: 400, fill: bottomCollision, after: (w) => {
+    const fl = pageAt(w);
+    if (!pulled && fl && fl.contentY > 0 && w.cc.dragPosition >= 0.99) { pulled = true; w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(pulled && r.finished, r.log);
+for (const l of r.looks) assert.ok(l.drag >= 0.99, 'a look measured with the drawer shut: ' + JSON.stringify(l) + '\n' + r.log);
+assert.ok(r.log.includes('OVERLAP-PROBE LOST'), 'the lost drawer is logged: ' + r.log);
+assert.ok(r.bad > 0 && /uncovered=0 /.test(r.done), 'reopened, the page is covered and its overlap found: ' + r.log);
+// Pulled shut whenever a page sits at its end: those pages cannot be checked to the end, and the run must fail.
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (atPageEnd(fl) && w.cc.dragPosition >= 0.99) { w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished, r.log);
+for (const l of r.looks) assert.ok(l.drag >= 0.99, 'a look measured with the drawer shut: ' + JSON.stringify(l));
+assert.ok(!/DONE .*bad=0 /.test(r.done), 'a lost drawer never ends in a zero-failure summary: ' + r.log);
+assert.ok(/uncovered=[1-9]/.test(r.done) && r.log.includes('OVERLAP-PROBE UNCOVERED'), 'the pages are counted as not covered: ' + r.log);
+// The page scrolled back to its top behind the probe (openTab resets the scroll): the look is repeated where it belongs.
+let reset = false;
+r = simulate({viewport: 180, content: 400, fill: bottomCollision, after: (w) => {
+    const fl = pageAt(w);
+    if (!reset && fl && w.cc.current === 3 && fl.contentY > 0) { reset = true; fl.contentY = 0; }
+}});
+assert.ok(reset && r.finished, r.log);
+assert.ok(r.log.includes('not at its scroll position'), r.log);
+assert.ok(r.bad > 0 && /uncovered=0 /.test(r.done), r.log);
+// A clean run with no trouble needs no repeat.
+r = simulate({viewport: 180, content: 400});
+assert.ok(/DONE .*bad=0 .*uncovered=0 lost=0/.test(r.done), r.log);
+// Three sub-tabs on Profile and Settings, the drawer pulled shut at the first look of every Profile sub-tab once: each page is measured
+// at its top exactly once, with the drawer open and its own sub-tab shown, and every sub-tab is visited.
+const pulledAt = new Set();
+r = simulate({viewport: 180, content: 400, subTabs: 3, after: (w) => {
+    const fl = pageAt(w);
+    if (w.cc.current !== 2 || !fl || fl.contentY !== 0 || w.cc.dragPosition < 0.99) return;
+    const bar = fl.parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar');
+    if (!pulledAt.has(bar.currentIndex) && probe.tick >= probe.openTick + 3) { pulledAt.add(bar.currentIndex); w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished && pulledAt.size === 3, 'pulled on each Profile sub-tab: ' + [...pulledAt] + '\n' + r.log);
+const tops = r.looks.filter(l => !l.where.includes(' @'));
+assert.deepEqual(tops.map(l => l.where), ['Layout', 'Control Center', 'Profile > Sub0', 'Profile > Sub1', 'Profile > Sub2', 'Settings > Sub0', 'Settings > Sub1', 'Settings > Sub2'], r.log);
+for (const l of r.looks) assert.ok(l.drag >= 0.99 && (l.tab < 2 || 'Sub' + l.sub === l.where.split(' > ')[1].split(' @')[0]), JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 lost=3 /.test(r.done), r.log);
+// The sub-tab bar shows another sub-tab than this look is for (the selection did not take): the look is repeated, never logged under the
+// wrong name.
+let flipped = false;
+r = simulate({viewport: 180, content: 400, subTabs: 3, after: (w) => {
+    const fl = pageAt(w);
+    if (flipped || w.cc.current !== 3 || !fl || fl.contentY <= 0) return;
+    const bar = fl.parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar');
+    if (bar.currentIndex === 2) { flipped = true; bar.currentIndex = 0; }
+}});
+assert.ok(flipped && r.log.includes('was shown, not 2'), r.log);
+for (const l of r.looks) assert.ok(l.tab < 2 || 'Sub' + l.sub === l.where.split(' > ')[1].split(' @')[0], 'measured under the wrong name: ' + JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// The page scroll view cannot be found for a moment (cross-fade, opacity 0): that look is repeated, not passed as a page with nothing on it.
+let hidden = null, hiddenOnce = false;
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (!hiddenOnce && w.cc.current === 3 && fl && fl.contentY > 0) { hiddenOnce = true; hidden = fl; fl.opacity = 0; }
+    if (hidden && log.some(l => l.includes('scroll view was not found'))) { hidden.opacity = 1; hidden = null; }
+}});
+assert.ok(hiddenOnce && r.log.includes('scroll view was not found'), r.log);
+for (const l of r.looks) assert.ok(l.tab < 1 || l.shown >= 0.05, 'measured with the page hidden: ' + JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// A page that does not scroll (stock Profile > Deck Colors has no FlickableTabContent) is checked as it is and logged, not lost.
+r = simulate({viewport: 180, content: 400, plain: [2]});
+assert.ok(/DONE .*bad=0 uncovered=0 lost=0 /.test(r.done) && r.log.includes('NOSCROLL Profile'), r.log);
+assert.ok(r.looks.some(l => l.where === 'Profile > Sub0'), r.log);
+// A first look that comes while the page is still fading in (its scroll view at opacity 0 for a moment) waits for it and then walks
+// the page to its end: it is not taken for a page that does not scroll.
+let faded = false;
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (w.cc.current !== 3 || !fl) return;
+    if (!faded && fl.contentY === 0 && probe.tick >= probe.openTick + 3) { faded = true; fl.opacity = 0; fl.fadeUntil = probe.tick + 3; }
+    if (fl.fadeUntil && probe.tick >= fl.fadeUntil) { fl.opacity = 1; fl.fadeUntil = 0; }
+}});
+assert.ok(faded && !r.log.includes('NOSCROLL') && /SCROLLED Settings > Sub0 .*\(100%\)/.test(r.log) && /DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// The first look of Profile lost at every try: that page fails, but Settings is still visited.
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    if (w.cc.current === 2 && w.cc.dragPosition >= 0.99 && probe.tick >= probe.openTick + 3) { w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished && /uncovered=[1-9]/.test(r.done) && !/bad=0 /.test(r.done), r.log);
+assert.ok(r.looks.some(l => l.where.startsWith('Settings')), 'Settings still visited: ' + r.log);
+// A page viewport that a fixed-size parent cuts off at the bottom (the page host is 400 px tall, the viewport ends at 480): its last rows
+// could never be seen, so the page fails.
+r = simulate({viewport: 180, content: 400, hostH: 400});
+assert.ok(r.all.includes('the page viewport is cut off by its parent') && !/bad=0 /.test(r.done), r.log);
+// The same page with a host tall enough for it passes.
+r = simulate({viewport: 180, content: 400, hostH: 480});
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.all);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_a_label_cut_off_by_a_fixed_size_parent_fails_and_a_scroll_viewport_does_not(self):
+        # Finding 3: a fixed-height clipping parent could cut a label without a warning (only sideways clipping was checked, and a label cut by
+        # more than half was skipped as if scrolled away).
+        self.run_cases(r"""
+const scan = (build) => {
+    probe = makeProbe(null);
+    log.length = 0;
+    const win = new Item(0, 0, 800, 1280);
+    probe.Window.window.contentItem = win;
+    build(win);
+    scanText(win, 'Page');
+    return {bad: probe.bad, log: log.filter(l => l.includes('TEXT FAIL') || l.includes('TEXT WARN')).join('\n')};
+};
+// A two-line label (48 px) in a 30 px row that clips, and in a 20 px one (cut by more than half).
+for (const h of [30, 20]) {
+    const r = scan(win => { const row = win.add(new Item(26, 400, 600, h, {clip: true, objectName: 'FixedRow'})); row.add(txt(0, 0, 400, 'Two line label', 300, {height: 48, contentHeight: 48})); });
+    assert.ok(r.log.includes('text cut off by a fixed-size parent') && r.log.includes('by=FixedRow'), h + ' px row: ' + r.log);
+}
+// The same label half under the bottom edge of a page that scrolls: the row is further down, not cut off.
+let r = scan(win => {
+    const fl = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0}));
+    fl.add(txt(26, 170, 400, 'Row at the viewport edge', 300, {height: 48, contentHeight: 48}));
+});
+assert.equal(r.bad, 0, 'scroll viewport: ' + r.log);
+// A fixed-size row inside the scrolling page that holds its label whole, half scrolled out of the viewport: nothing to report.
+r = scan(win => {
+    const fl = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0}));
+    const row = fl.add(new Item(26, 170, 600, 60, {clip: true, objectName: 'FixedRow'}));
+    row.add(txt(0, 0, 400, 'Row label', 300, {height: 48, contentHeight: 48}));
+});
+assert.equal(r.bad, 0, 'fixed row holding its label inside a scroll viewport: ' + r.log);
+// The same fixed row too short for its label inside the scrolling page fails, wherever the page is scrolled.
+r = scan(win => {
+    const fl = win.add(new Item(0, 300, 800, 200, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: 900, originY: 0}));
+    const row = fl.add(new Item(26, 20, 600, 30, {clip: true, objectName: 'FixedRow'}));
+    row.add(txt(0, 0, 400, 'Row label', 300, {height: 48, contentHeight: 48}));
+});
+assert.ok(r.log.includes('text cut off by a fixed-size parent'), 'fixed row inside a scroll viewport: ' + r.log);
+// A list that scrolls on its own (more content than it shows) counts as a scroll viewport too.
+r = scan(win => {
+    const list = win.add(new Item(26, 400, 600, 100, {clip: true, objectName: 'List', contentY: 0, contentHeight: 500, originY: 0}));
+    list.add(txt(0, 60, 400, 'Next list row', 300, {height: 48, contentHeight: 48}));
+});
+assert.equal(r.bad, 0, 'list viewport: ' + r.log);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_a_clip_with_no_width_or_height_draws_nothing(self):
+        # Finding 4: a zero-width clipping parent was skipped, so the text inside it, which Qt never draws, collided with what was drawn.
+        self.run_cases(r"""
+const scan = (build) => {
+    probe = makeProbe(null);
+    log.length = 0;
+    const win = new Item(0, 0, 800, 1280);
+    build(win);
+    scanText(win, 'Page');
+    return {bad: probe.bad, log: log.filter(l => l.includes('TEXT FAIL')).join('\n')};
+};
+for (const [w, h] of [[0, 64], [600, 0]]) {
+    let r = scan(win => {
+        win.add(txt(50, 400, 200, 'Shown label', 150));
+        const hidden = win.add(new Item(40, 390, w, h, {clip: true, objectName: 'Collapsed'}));
+        hidden.add(txt(10, 10, 200, 'Hidden label', 150));
+    });
+    assert.equal(r.bad, 0, w + 'x' + h + ' clip, text: ' + r.log);
+    r = scan(win => {
+        win.add(btn(100, 400, 120, 50));
+        const hidden = win.add(new Item(90, 390, w, h, {clip: true}));
+        hidden.add(btn(20, 10, 120, 50));
+    });
+    assert.equal(r.bad, 0, w + 'x' + h + ' clip, buttons: ' + r.log);
+}
+// A clip that does have a size still clips: the same two labels collide when the clip is wide and tall enough to show the second.
+const r = scan(win => {
+    win.add(txt(50, 400, 200, 'Shown label', 150));
+    const box = win.add(new Item(40, 390, 300, 64, {clip: true}));
+    box.add(txt(10, 10, 200, 'Second label', 150));
+});
+assert.ok(r.log.includes('text over text'), r.log);
+""")
+
+    def test_doc_shots_passes_only_with_every_page_covered(self):
+        probe = self.PROBE.read_text(encoding="utf-8")
+        self.assertIn('" uncovered=" + probe.uncovered', probe)
+        self.assertIn('"OVERLAP-PROBE UNCOVERED "', probe)
+        script = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
+        self.assertIn("! grep -aq 'OVERLAP-PROBE UNCOVERED'", script)
+        # The pass test itself, run on Engine log lines (the message padded to its column, then the time stamp).
+        m = re.search(r"grep -aEq '(OVERLAP-PROBE DONE[^']*)' \"\$W/engine-\$pack\.log\" \|\| status=1", script)
+        self.assertIsNotNone(m, "doc-shots.sh has no pass test on the DONE line")
+        pad = lambda s: "[ ] " + s.ljust(116) + " [2026-12-12T04:25:16.000Z] [EMain          ] [qml                     ]\n"
+        cases = {
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=0 lost=0 warn=0 texts=1033 scrolled=20 pages=34": True,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=0 lost=2 warn=1 texts=1033 scrolled=20 pages=34": True,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=1 lost=3 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=10 lost=3 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=59 bad=2 uncovered=0 lost=0 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=0 bad=0 uncovered=0 lost=0 warn=0 texts=0 scrolled=0 pages=0": False,
+            # The summary of a probe that does not count coverage at all.
+            "OVERLAP-PROBE DONE rows=59 bad=0 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE PAGE Layout rows=3": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for line, want in cases.items():
+                log = Path(tmp) / "engine.log"
+                log.write_text("[ ] other line\n" + pad(line), encoding="utf-8")
+                got = subprocess.run(["grep", "-aEq", m.group(1), str(log)]).returncode == 0
+                self.assertEqual(got, want, line)
 
 
 class UiScaleTextFitTest(unittest.TestCase):

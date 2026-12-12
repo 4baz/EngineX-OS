@@ -34,6 +34,17 @@ Item {
     property int phaseTick: 0
     property int openFails: 0
     property bool selected: false
+    // The drawer and the scroll position are verified before every look. A look that finds the drawer shut, or the page no longer where
+    // the look scrolled it, reopens the drawer and repeats that look (reopening); after two such repeats the page counts as not covered.
+    property bool reopening: false
+    property real scrollTarget: 0
+    property int redo: 0
+    property int lost: 0
+    property int uncovered: 0
+    // Settle waits spent at a first look that found no page scroll view (a page mid cross-fade, or one that does not scroll).
+    property int noScrollWait: 0
+    // Looks per page before the probe gives up on reaching its end (a failure, never a silent stop).
+    property int maxLooks: 40
     property var counted: ({})
     function walk(o, f) {
         if (!o) return
@@ -197,19 +208,46 @@ Item {
         for (let p = o; p; p = p.parent) if (typeof p.opacity === "number") a *= p.opacity
         return a
     }
-    // What the clipping ancestors (and a self-clipping Text) let through, in window pixels.
+    // A clipping item that scrolls (a Flickable or a list with more content than it shows, or one scrolled away from its top): what it
+    // cuts at its top or bottom edge is further up or down, and the probe reaches it by scrolling. Any other clipping item has a fixed size,
+    // and what it cuts off stays cut off.
+    function scrolls(p) {
+        return typeof p.contentY === "number" && typeof p.contentHeight === "number"
+            && (p.contentHeight > p.height + 0.5 || Math.abs(p.contentY - (p.originY || 0)) > 0.5)
+    }
+    // What the clipping ancestors (and a self-clipping Text) let through, in window pixels: x/r and y/b for all of them; oy/ob only for the
+    // nearest scroll viewport and the clipping items above it (a row beyond them is scrolled away, not cut off); fy/fb for the fixed-size
+    // clipping items between the item and that viewport (a text they cut is cut off for good). A clipping item with no width or no height
+    // lets nothing through (Qt clips to an empty rectangle): the item is not drawn at all (empty).
     function view(o, win) {
-        let v = { x: 0, r: win.width, y: 0, b: win.height }
+        const v = { x: 0, r: win.width, y: 0, b: win.height, oy: 0, ob: win.height, fy: -Infinity, fb: Infinity, by: null, fby: null, empty: false }
+        let outer = false
         for (let p = o.clip === true ? o : o.parent; p; p = p.parent) {
-            if (p.clip !== true || !(p.width > 0)) continue
+            if (p.clip !== true) continue
             const b = box(p, win)
+            if (!(b.w > 0) || !(b.h > 0)) {
+                v.empty = true
+                continue
+            }
             const nx = Math.max(v.x, b.x), nr = Math.min(v.r, b.x + b.w)
-            const ny = Math.max(v.y, b.y), nb = Math.min(v.b, b.y + b.h)
-            const by = (nx > v.x || nr < v.r || !v.by) ? p : v.by
-            v = { x: nx, r: nr, y: ny, b: nb, by: by }
+            if (nx > v.x || nr < v.r || !v.by) v.by = p
+            v.x = nx
+            v.r = nr
+            v.y = Math.max(v.y, b.y)
+            v.b = Math.min(v.b, b.y + b.h)
+            if (!outer && scrolls(p)) outer = true
+            if (outer) {
+                v.oy = Math.max(v.oy, b.y)
+                v.ob = Math.min(v.ob, b.y + b.h)
+            } else {
+                if (b.y > v.fy || b.y + b.h < v.fb || !v.fby) v.fby = p
+                v.fy = Math.max(v.fy, b.y)
+                v.fb = Math.min(v.fb, b.y + b.h)
+            }
         }
         return v
     }
+    function nameOf(p) { return p && p.objectName ? p.objectName : "item" }
     // The part of a box a clipping ancestor lets through (window pixels): two items collide only where both are drawn, so a row half scrolled
     // under the tab bar is not "over" the tab bar.
     function clipTo(k, v) {
@@ -250,9 +288,10 @@ Item {
         const texts = []
         for (const o of items) {
             const r = painted(o, win), v = view(o, win)
-            // Only what a person can see now: a row scrolled out of its Flickable is not clipped, it is further down.
-            const seen = Math.min(r.b, v.b) - Math.max(r.y, v.y)
-            if (!(seen > 0.5 * r.h) || !(r.r > r.x)) continue
+            // Only what a person can see now: a row scrolled out of its Flickable is not clipped, it is further down. Seen is measured
+            // against the scroll viewport only, so a label that a fixed-size parent cuts in half is still looked at (and fails below).
+            const seen = Math.min(r.b, v.ob) - Math.max(r.y, v.oy)
+            if (v.empty || !(seen > 0.5 * r.h) || !(r.r > r.x)) continue
             // The drawn part of the text: what the clipping ancestors let through.
             const rc = { x: Math.max(r.x, v.x), r: Math.min(r.r, v.r), y: Math.max(r.y, v.y), b: Math.min(r.b, v.b) }
             rc.h = rc.b - rc.y
@@ -262,7 +301,10 @@ Item {
             if (r.x < -1 || r.r > win.width + 1)
                 tfail(where, "text off the screen", name, "left=" + Math.round(r.x) + " right=" + Math.round(r.r) + " screen=" + win.width)
             else if (r.r > v.r + 1 || r.x < v.x - 1)
-                tfail(where, "text clipped by its parent", name, "right=" + Math.round(r.r) + " clip=" + Math.round(v.r) + " by=" + (v.by && v.by.objectName ? v.by.objectName : "item"))
+                tfail(where, "text clipped by its parent", name, "right=" + Math.round(r.r) + " clip=" + Math.round(v.r) + " by=" + nameOf(v.by))
+            else if (r.b > v.fb + 2 || r.y < v.fy - 2)
+                tfail(where, "text cut off by a fixed-size parent", name, (r.b > v.fb + 2 ? "bottom=" + Math.round(r.b) + " clip=" + Math.round(v.fb)
+                                                                                         : "top=" + Math.round(r.y) + " clip=" + Math.round(v.fy)) + " by=" + nameOf(v.fby))
             else if (o.truncated === true)
                 twarn(where, "text elided", name)
         }
@@ -289,7 +331,7 @@ Item {
         const boxes = []
         for (const b of buttons) {
             const k = box(b, win), v = view(b, win)
-            if (Math.min(k.y + k.h, v.b) - Math.max(k.y, v.y) < 0.5 * k.h) continue
+            if (v.empty || Math.min(k.y + k.h, v.b) - Math.max(k.y, v.y) < 0.5 * k.h) continue
             boxes.push({ b: b, k: k, c: clipTo(k, v) })
             if (k.x + k.w > win.width + 1 || k.x < -1)
                 tfail(where, "button off the screen", label(b), "left=" + Math.round(k.x) + " right=" + Math.round(k.x + k.w))
@@ -334,18 +376,42 @@ Item {
     // ---- Scrolling: a page longer than the screen is walked to its end, one viewport at a time ------------------------------------
     // The scrollable of the page: stock's own tab content (FlickableTabContent, which registers itself as the control center's current
     // flickable). Nothing else is scrolled: the Control Center panel and its tiles are not pages (setting their contentY closed the panel).
+    // Any height counts: a short viewport takes more looks, it is not skipped.
     function scroller(win) {
         const fl = first(scopeOf(win), "ControlCenter_TabContent")
-        return fl && typeof fl.contentY === "number" && typeof fl.contentHeight === "number" && fl.height > 150 && opacityOf(fl) >= 0.05 ? fl : null
+        return fl && typeof fl.contentY === "number" && typeof fl.contentHeight === "number" && fl.height > 0 && opacityOf(fl) >= 0.05 ? fl : null
     }
-    // Where the next look goes: 80 % of a viewport further (so a row at the edge is seen whole once), at most to the end; null at the end.
+    // The last contentY of the page: the content end sits on the viewport bottom.
+    function scrollEnd(fl) {
+        return (fl.originY || 0) + fl.contentHeight - fl.height + (fl.bottomMargin || 0)
+    }
+    // Where the next look goes: 80 % of a viewport further (so a row at the edge is seen whole once); null once the look is at the end.
+    // Looks before the last stay at least 12 px short of the end: a Flickable at its end reports atYEnd, which makes the Control Center
+    // drawer draggable (stock ControlCenter.qml keepFlickableInteractive), and in the headless sandbox a phantom edge drag can then pull
+    // the drawer shut. The last look lands exactly on the end, so the bottom of every page is checked; the drawer check before every look
+    // (see lose) catches a drawer pulled shut there.
     function nextScroll(fl) {
-        const top = fl.originY || 0
-        const end = top + fl.contentHeight - fl.height + (fl.bottomMargin || 0)
-        // Stop 12 px short of the end: a Flickable at its end reports atYEnd, which flips the Control Center drawer's
-        // interactive flag and, in the headless sandbox, lets a phantom edge drag pull the drawer shut mid-check.
-        if (!(fl.contentY < end - 12)) return null
-        return Math.min(fl.contentY + 0.8 * fl.height, end - 12)
+        const end = scrollEnd(fl)
+        if (!(fl.contentY < end - 0.5)) return null
+        const next = fl.contentY + 0.8 * fl.height
+        return next < end - 12 ? next : end
+    }
+    // How far a fixed-size clipping parent (or the screen) cuts into the page viewport itself, in window pixels: a row beyond such a cut
+    // would be dropped as scrolled away by every look, so the page could never be seen to its end.
+    function viewportCut(fl, win) {
+        const k = box(fl, win)
+        let top = 0, bottom = win.height
+        for (let p = fl.parent; p; p = p.parent) {
+            if (p.clip !== true) continue
+            const b = box(p, win)
+            top = Math.max(top, b.y)
+            bottom = Math.min(bottom, b.y + b.h)
+        }
+        return Math.max(0, top - k.y, k.y + k.h - bottom)
+    }
+    // The page has been looked at down to its end.
+    function atEnd(fl) {
+        return !(fl.contentY < scrollEnd(fl) - 0.5)
     }
     function open(win, tab, sub) {
         PlanckGUI.views.controlCenter.openTab([ControlCenterTabNameControlCenter, ControlCenterTabNameLayout,
@@ -369,25 +435,66 @@ Item {
     function advance(win, s) {
         const page = probe.pageName(win, s[0], s[1])
         const fl = probe.scroller(win)
-        const next = fl && probe.scrollN < 12 ? probe.nextScroll(fl) : null
+        const next = fl && probe.scrollN < probe.maxLooks ? probe.nextScroll(fl) : null
         if (next !== null) {
             fl.contentY = next
+            probe.scrollTarget = next
             probe.scrollN++
             probe.scrolled++
             probe.settleTick = probe.tick
             return
         }
-        if (fl && fl.contentHeight > fl.height + 2) {
+        if (fl && (probe.scrollN > 0 || fl.contentHeight > fl.height + 0.5)) {
             const top = fl.originY || 0
-            const covered = Math.min(Math.round(fl.contentHeight), Math.round((fl.contentY - top) + fl.height))
-            const total = Math.max(1, Math.round(fl.contentHeight))
-            const pct = Math.min(100, Math.round(100 * covered / total))
+            const total = Math.max(1, Math.round(fl.contentHeight + (fl.bottomMargin || 0)))
+            const covered = Math.min(total, Math.round((fl.contentY - top) + fl.height))
+            const pct = Math.min(100, Math.floor(100 * covered / total))
             console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1) + " covered=" + covered + "/" + total + " (" + pct + "%)")
-            if (probe.nextScroll(fl) !== null)
-                probe.fail(page, page, "scroll hit the viewport cap before the end", { contentY: Math.round(fl.contentY), end: Math.round(top + fl.contentHeight - fl.height) })
+            if (!probe.atEnd(fl)) {
+                probe.fail(page, page, "scroll hit the viewport cap before the end", { contentY: Math.round(fl.contentY), end: Math.round(probe.scrollEnd(fl)) })
+                probe.uncovered++
+                console.log("OVERLAP-PROBE UNCOVERED " + page + " | checked down to " + covered + " of " + total)
+            }
             fl.contentY = top // leave the page as it was found
         }
+        probe.nextStep()
+    }
+    // The drawer was found shut, or the page was not where this look scrolled it (openTab resets the scroll): nothing is measured. The drawer
+    // is reopened and the look repeated at the same position; the third loss in a row on one look fails the page and counts it as not covered,
+    // so a lost drawer can never end in a zero-failure summary.
+    function lose(win, s, page, where, why) {
+        const cc = PlanckGUI.views.controlCenter
+        probe.lost++
+        probe.redo++
+        if (probe.redo > 2) {
+            probe.fail(page, page, "page not covered: " + why + " at every try", { at: where, drag: cc.dragPosition, isOpen: cc.isOpen })
+            probe.uncovered++
+            console.log("OVERLAP-PROBE UNCOVERED " + page + " | lost at " + where)
+            // The first look of a tab is where its sub-tabs and the next tab are queued: give up on this page, not on the tabs after it.
+            if (s[1] <= 0 && probe.scrollN === 0) {
+                if (s[0] === 1) probe.steps.push([2, 0])
+                if (s[0] === 2) probe.steps.push([3, 0])
+                if (s[0] === 2 || s[0] === 3) console.log("OVERLAP-PROBE UNCOVERED " + page + " | its other sub-tabs were not counted")
+            }
+            const fl = probe.scroller(win)
+            if (fl) fl.contentY = fl.originY || 0
+            probe.nextStep()
+            return
+        }
+        // Engine's log cuts long messages: the numbers come first.
+        console.log("OVERLAP-PROBE LOST try=" + (probe.redo + 1) + " drag=" + Math.round(100 * cc.dragPosition) / 100 + " isOpen=" + cc.isOpen + " | " + why + " | " + where)
+        probe.reopening = true
+        probe.selected = false
+        probe.closing = false
+        probe.opening = false
+        probe.openTick = probe.tick
+    }
+    function nextStep() {
+        probe.noScrollWait = 0
         probe.scrollN = 0
+        probe.scrollTarget = 0
+        probe.redo = 0
+        probe.reopening = false
         probe.step++
         probe.stepTick = probe.tick
         probe.openTick = probe.tick
@@ -395,9 +502,15 @@ Item {
         probe.closing = false
         probe.opening = false
         if (probe.step >= probe.steps.length) {
-            console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
+            probe.done()
             probe.step = -100
         }
+    }
+    // The summary doc-shots.sh reads: it passes only with bad=0 and uncovered=0 (lost counts the looks repeated after a lost drawer).
+    function done() {
+        // The fields doc-shots.sh tests come first: Engine cuts a log message after about 116 characters.
+        console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " uncovered=" + probe.uncovered + " lost=" + probe.lost
+                    + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
     }
     Timer {
         interval: 400; repeat: true; running: true
@@ -431,11 +544,11 @@ Item {
                 probe.openTick = probe.tick
             }
             // Engine ignores openTab while its start-up screens close, so the drawer is driven by a small state
-            // machine before each page (close fully, then open) and only at a step boundary: openTab mid-scroll resets
-            // the scroll, and a half-open drawer stalls the step window.
+            // machine before each page (close fully, then open) and only at a step boundary, or to repeat a look that
+            // found the drawer lost: openTab mid-scroll resets the scroll, and a half-open drawer stalls the step window.
             const s = probe.step >= 0 ? probe.steps[probe.step] : (probe.step === -100 ? [1, -1] : null)
             const cc = PlanckGUI.views.controlCenter
-            if (s && probe.scrollN === 0) {
+            if (s && (probe.scrollN === 0 || probe.reopening)) {
                 if (probe.closing) {
                     if (cc.dragPosition < 0.05 || !cc.isOpen) {
                         probe.closing = false
@@ -462,9 +575,10 @@ Item {
                             }
                             console.log("OVERLAP-PROBE FAIL the Control Center did not open | drag=" + cc.dragPosition + " isOpen=" + cc.isOpen + " step=" + probe.step + " scrollN=" + probe.scrollN)
                             probe.bad++
+                            probe.uncovered += probe.steps.length - probe.step
                             probe.scrollN = 0
                             probe.step = probe.steps.length
-                            console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
+                            probe.done()
                             probe.step = -100
                             probe.stepTick = probe.tick
                             probe.openTick = probe.tick
@@ -482,6 +596,12 @@ Item {
                     return
                 }
                 if (cc.dragPosition < 0.99) {
+                    if (probe.selected && probe.step >= 0) {
+                        // Opened and selected for this look, then shut before it: a lost look like any other (counted, at most two repeats).
+                        const lostPage = probe.pageName(win, s[0], s[1])
+                        probe.lose(win, s, lostPage, probe.scrollN > 0 ? lostPage + " @" + probe.scrollN : lostPage, "the Control Center was shut")
+                        return
+                    }
                     // Partially open, or logically open but physically shut: close first for a clean open.
                     if (cc.dragPosition > 0.05 || cc.isOpen) {
                         probe.closing = true
@@ -502,7 +622,15 @@ Item {
                 }
             }
             if (s && probe.tick < probe.openTick + 4) return
-            if (probe.scrollN > 0 && probe.tick < probe.settleTick + 2) return // a scrolled page settles before it is looked at
+            if (probe.reopening) {
+                // Open again after a lost look: back to where that look was (openTab put the page at its top), then settle and look.
+                probe.reopening = false
+                const back = probe.scroller(win)
+                if (back) back.contentY = probe.scrollN > 0 ? probe.scrollTarget : (back.originY || 0)
+                probe.settleTick = probe.tick
+                return
+            }
+            if (probe.tick < probe.settleTick + 2) return // a scrolled or reopened page settles before it is looked at
             if (probe.step === -100) {
                 // Back on Layout for the screenshot.
                 running = false
@@ -512,11 +640,51 @@ Item {
             if (probe.step >= 0 && probe.step < probe.steps.length) {
                 const page = probe.pageName(win, s[0], s[1])
                 const where = probe.scrollN > 0 ? page + " @" + probe.scrollN : page
+                // Every look, not only the first: measure only with the drawer fully open and the page where this look put it.
+                // Layout, Profile and Settings pages are stock FlickableTabContent, except Profile > Deck Colors (stock DeckColorSelect, a
+                // page that does not scroll). A first look that finds no scroll view waits two more settles (a page mid cross-fade has no
+                // visible one); still none, the page is checked as one that does not scroll and logged NOSCROLL. Once a page has scrolled,
+                // a look without its scroll view is lost. The sub-tab bar must show this look's sub-tab: the page name comes from the
+                // model, not the bar.
+                const at = probe.scroller(win)
+                const sb = s[1] >= 0 ? subTabs(win) : null
+                if (cc.dragPosition < 0.99) {
+                    probe.lose(win, s, page, where, "the Control Center was shut")
+                    return
+                }
+                if (s[0] !== 0 && !at && probe.scrollN > 0) {
+                    probe.lose(win, s, page, where, "the page scroll view was not found")
+                    return
+                }
+                if (s[0] !== 0 && !at) {
+                    if (probe.noScrollWait < 2) {
+                        probe.noScrollWait++
+                        probe.settleTick = probe.tick
+                        return
+                    }
+                    console.log("OVERLAP-PROBE NOSCROLL " + page + " | no page scroll view: checked as a page that does not scroll")
+                }
+                if (sb && sb.bar && sb.bar.currentIndex !== s[1]) {
+                    probe.lose(win, s, page, where, "sub-tab " + sb.bar.currentIndex + " was shown, not " + s[1])
+                    return
+                }
+                if (probe.scrollN > 0 && (!at || Math.abs(at.contentY - probe.scrollTarget) > 1)) {
+                    probe.lose(win, s, page, where, "the page was not at its scroll position")
+                    return
+                }
+                if (at && !probe.counted["viewport|" + page]) {
+                    const cut = probe.viewportCut(at, win)
+                    if (cut > 1) {
+                        probe.counted["viewport|" + page] = true
+                        probe.fail(page, page, "the page viewport is cut off by its parent", { by: Math.round(cut) })
+                    }
+                }
                 const before = probe.rows
                 probe.check(win, page)
                 probe.bounds(win, where)
                 probe.scanText(win, where)
                 probe.pages++
+                probe.redo = 0
                 const flNow = probe.scroller(win)
                 console.log("OVERLAP-PROBE PAGE " + where + " rows=" + (probe.rows - before)
                             + (flNow ? " | scroll=" + Math.round(flNow.contentY) + "/" + Math.max(0, Math.round(flNow.contentHeight - flNow.height)) : ""))
