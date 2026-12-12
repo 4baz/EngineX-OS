@@ -9,7 +9,9 @@
  *   prepare(rate, max_block, channels)  Fixed-size state only (the effect struct), so no heap. Recomputes every
  *                                       rate-dependent value and clears all state, as reset() does. Returns 0, or -1
  *                                       when the rate (CFX_MIN_RATE..CFX_MAX_RATE) or the channel count (1 or 2) is not
- *                                       supported; the processor then stays unprepared and process() passes audio through.
+ *                                       supported; the processor then stays unprepared and process() passes audio through
+ *                                       the same input guard the normal path uses (cfx_in_guard: NaN to 0, infinities and
+ *                                       values beyond +-CFX_IN_LIMIT clamped, everything else bit for bit), in place too.
  *                                       A valid channel count (1 or 2) is remembered even when the rate is rejected, so the
  *                                       pass-through copies the layout the caller asked for (a mono request never reads or
  *                                       writes channel 1, a stereo request copies both). An invalid count leaves the layout
@@ -182,12 +184,27 @@ static inline int cfx_base_set(struct cfx_processor *p, int id, float v) {
     p->param[id] = id == CFX_P_PARAM ? cfx_param_canon(v) : v;
     return 1;
 }
-/* process() of an unprepared processor, and the building block of passthrough stubs: out = in, in-place safe. */
+/* Input guard (apply to every input sample before it is used, and use the guarded value for the dry and neutral paths too):
+ * finite samples with |x| <= CFX_IN_LIMIT pass bit for bit, NaN becomes 0, infinities and absurd finite values are clamped to
+ * +-CFX_IN_LIMIT (+36 dBFS, far above any real mix). One host glitch then cannot poison a feedback loop or leave the processor
+ * as a NaN or unbounded source. Lives here (cfx_prim.h re-exports it through its include) so the pass-through below uses it too. */
+#define CFX_IN_LIMIT 64.0f
+static inline float cfx_in_guard(float x) {
+    if (x > CFX_IN_LIMIT) return CFX_IN_LIMIT;
+    if (x < -CFX_IN_LIMIT) return -CFX_IN_LIMIT;
+    return x == x ? x : 0.0f;
+}
+/* process() of an unprepared processor (never prepared, or its last prepare was rejected), and the building block of passthrough
+ * stubs: out = cfx_in_guard(in), in-place safe. The guard is the same one every effect applies on its normal path, so a rejected
+ * prepare never lets NaN, infinities or huge values through: |x| <= CFX_IN_LIMIT is copied bit for bit. */
 static inline void cfx_copy_through(const struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
     unsigned chans = p->channels >= 1u && p->channels <= CFX_MAX_CHANNELS ? p->channels : 1u;
     if (!frames) return;
-    for (unsigned ch = 0; ch < chans; ++ch)
-        if (in[ch] != out[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
+    for (unsigned ch = 0; ch < chans; ++ch) {
+        const float *x = in[ch];
+        float *y = out[ch];
+        for (unsigned i = 0; i < frames; ++i) y[i] = cfx_in_guard(x[i]); /* per frame: read, then write (in == out allowed) */
+    }
 }
 
 #endif /* CFX_H */
