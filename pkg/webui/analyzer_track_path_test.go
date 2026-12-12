@@ -89,7 +89,7 @@ func TestStoredPathIsFileForEveryPathForm(t *testing.T) {
 		{"../../../data/downloads/Beatport/" + sha + ".mp3", dl, false},
 		{"../../../data/downloads/TIDAL/" + sha, file, false},
 	} {
-		if got := storedPathIsFile(lib, c.stored, c.file); got != c.want {
+		if got := storedPathIsFile(lib, filepath.Join(root, "data"), c.stored, c.file); got != c.want {
 			t.Errorf("stored %q, file %q: got %v, want %v", c.stored, c.file, got, c.want)
 		}
 	}

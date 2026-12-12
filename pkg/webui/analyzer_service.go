@@ -610,7 +610,7 @@ func (s *Server) checkAnalyzerRow(ctx context.Context, req analyzerTrackRequest,
 	if err != nil {
 		return http.StatusInternalServerError, "library unreadable"
 	}
-	if req.TrackID > 0 && !storedPathIsFile(lib, stored, file) {
+	if req.TrackID > 0 && !storedPathIsFile(lib, shadowDataRoot, stored, file) {
 		return http.StatusUnprocessableEntity, "path does not belong to the track"
 	}
 	if analyzed || rekordbox || locked || thirdParty {
@@ -619,43 +619,71 @@ func (s *Server) checkAnalyzerRow(ctx context.Context, req analyzerTrackRequest,
 	return 0, ""
 }
 
-// storedPathIsFile reports whether a Track row's stored path names file (already resolved, symlinks included). It
-// covers every form a row can hold: relative to the Engine Library ("../Music/a.flac", "../../../data/downloads/
-// TIDAL/<sha1>"), relative to the volume root ("Music/a.flac"), and absolute. Engine can store a streaming download
-// without the extension the file on disk has, and a drive's m.db can spell that download through /data/downloads/
-// from another depth; both still name the same file. A row with no file path (empty, or a streaming:// URI) names
-// no file, so a request that pairs it with a file is refused: the deck then analyzes the track itself.
-func storedPathIsFile(lib, stored, file string) bool {
+// storedPathIsFile reports whether a Track row's stored path names file (already resolved, symlinks included). Each
+// form a row can hold has exactly one base, so a row can never name two files:
+//   - absolute: the path itself. It is authoritative; nothing is derived from the requested file's own path, so a
+//     row for one drive's file never accepts the same relative name on another drive.
+//   - "../..." relative to the Engine Library folder (lib). A path that climbs out of the volume and continues
+//     with "data/downloads/" is Engine's streaming download, spelled from whatever depth the drive had when the
+//     row was written: its one base is the deck's data root (dataRoot/downloads/...).
+//   - any other relative path: relative to the volume root (the Engine Library folder's parent).
+//
+// The other plausible reading of a relative path (the Engine Library folder for a volume-root path, the folder the
+// "../" run reaches for a download) is still checked: when it names a different existing file, the row is
+// ambiguous and refused. Engine can store a download without the extension the file on disk has; that still names
+// the same file. A row with no file path (empty, or a streaming:// URI) names no file, so a request that pairs it
+// with a file is refused: the deck then analyzes the track itself.
+func storedPathIsFile(lib, dataRoot, stored, file string) bool {
 	stored = strings.ReplaceAll(strings.TrimSpace(stored), "\\", "/")
 	if stored == "" || strings.Contains(stored, "://") || strings.ContainsRune(stored, 0) {
 		return false
 	}
-	var cands []string
+	var cand string
+	var alts []string
 	switch native := filepath.FromSlash(stored); {
 	case filepath.IsAbs(native):
-		cands = []string{filepath.Clean(native)}
+		cand = filepath.Clean(native)
 	case strings.HasPrefix(stored, "../"):
-		cands = []string{filepath.Join(lib, native)}
+		cand = filepath.Join(lib, native)
+		up, rest := 0, stored
+		for strings.HasPrefix(rest, "../") {
+			up, rest = up+1, strings.TrimLeft(rest[3:], "/")
+		}
+		// Two "../" leave the volume (lib's parent's parent).
+		if dl, ok := strings.CutPrefix(rest, "data/downloads/"); ok && up >= 2 && dataRoot != "" {
+			sub := filepath.Clean(filepath.FromSlash(dl))
+			if !filepath.IsLocal(sub) {
+				return false
+			}
+			cand, alts = filepath.Join(dataRoot, "downloads", sub), []string{cand}
+		}
 	default:
-		cands = []string{filepath.Join(lib, native), filepath.Join(filepath.Dir(lib), native)}
+		cand, alts = filepath.Join(filepath.Dir(lib), native), []string{filepath.Join(lib, native)}
 	}
-	if _, rest, ok := strings.Cut(stored, "/data/downloads/"); ok && rest != "" {
-		if i := strings.LastIndex(filepath.ToSlash(file), "/data/downloads/"); i >= 0 {
-			cands = append(cands, filepath.Join(file[:i], "data", "downloads", filepath.FromSlash(rest)))
-		}
+	if storedFile(cand, file) != file {
+		return false
 	}
-	for _, c := range cands {
-		if c == file {
-			return true
-		}
-		if resolved, err := filepath.EvalSymlinks(c); err == nil && resolved == file {
-			return true
-		}
-		// A download (named by its 40-hex SHA-1) stored without its extension: the file is the same path plus the
-		// extension.
-		if isHex40Lower(filepath.Base(c)) && filepath.Ext(file) != "" && c+filepath.Ext(file) == file {
-			return true
+	for _, a := range alts {
+		if f := storedFile(a, file); f != "" && f != file {
+			return false // the same row names another existing file too
 		}
 	}
-	return false
+	return true
+}
+
+// storedFile resolves a candidate path from a Track row to the existing file it names, symlinks followed, or "".
+// A download (named by its 40-hex SHA-1) stored without its extension names the same path plus the extension of the
+// requested file.
+func storedFile(c, file string) string {
+	if resolved, err := filepath.EvalSymlinks(c); err == nil {
+		if st, err := os.Stat(resolved); err == nil && st.Mode().IsRegular() {
+			return resolved
+		}
+	}
+	if ext := filepath.Ext(file); ext != "" && isHex40Lower(filepath.Base(c)) {
+		if resolved, err := filepath.EvalSymlinks(c + ext); err == nil {
+			return resolved
+		}
+	}
+	return ""
 }
