@@ -292,6 +292,35 @@ assert.deepEqual(warns, [
 ]);
 """)
 
+    def test_a_late_answer_of_the_map_request_never_ends_a_newer_render(self):
+        self.js(r"""
+const pending = [];
+root.scReRenderLate = scReRenderLate;
+root.scStemSrcPoll = () => {};
+root.scStemOriginFetch = done => pending.push(done);         // the map request has not answered yet
+reset(); scStemSrcVer = 0; scStemOrigin = {};
+startRender();
+scReRenderLate();                                            // the wait ends: the map is asked for
+assert.equal(pending.length, 1);
+assert.equal(renderTimerArmed, true);
+scReRenderLate();                                            // the backstop ends that render: could not start
+assert.equal(scReRender, null);
+assert.deepEqual(notices(), ['%s']);
+// The map arrives by the normal poll, and the DJ asks for the same track again.
+reset(); scStemSrcVer = 3;
+startRender();
+const next = scReRender;
+assert.notEqual(next, null);
+pending[0]();                                                // the old request answers only now
+assert.equal(scReRender, next, 'the newer render is still waiting for its own name');
+assert.equal(renderTimerArmed, true);
+assert.deepEqual(notices(), [], 'no "could not start" for a render that is still under way');
+scReQueued('/media/USB/Engine Library/42 u');                // Engine names it: confirmed
+assert.equal(scReRender, null);
+assert.equal(renderTimerArmed, false);
+assert.deepEqual(notices(), []);
+""" % COULD_NOT_START)
+
     def test_scStemOriginFetch_loads_the_map_once_and_calls_done(self):
         self.js(r"""
 const reqs = [];

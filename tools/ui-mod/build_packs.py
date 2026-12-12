@@ -8640,7 +8640,8 @@ SERVICES_MAIN = """
 		if (!r.fetched && !r.reqId && !r.pin.origin && !(scStemSrcVer > 0) && typeof root.scStemOriginFetch === "function") {
 			r.fetched = true
 			scReRenderTimeout.restart() // a backstop: the fetch has its own end
-			root.scStemOriginFetch(function() { root.scReRenderLate() })
+			// Only this render's wait goes on with the answer: a request that answers after the backstop ended it must not end a newer one.
+			root.scStemOriginFetch(function() { if (scReRender === r) root.scReRenderLate() })
 			return
 		}
 		scReRender = null
