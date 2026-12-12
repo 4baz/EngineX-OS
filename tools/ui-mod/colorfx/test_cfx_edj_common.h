@@ -244,7 +244,7 @@ static void edj_cpu(int effect, const struct cfx_t_ev *ev, unsigned nev, const c
     double p99 = times[(unsigned)(0.99 * blocks)], med = times[blocks / 2u];
     printf("CPU %s: average %.1f us (%.2f %% of the %.0f us block), median %.1f us, 99th percentile %.1f us (%.2f %%), worst %.1f us (%.2f %%, one block of %u)\n", label, avg,
            100.0 * avg / blk_us, blk_us, med, p99, 100.0 * p99 / blk_us, worst, 100.0 * worst / blk_us, blocks);
-    CFX_T_CHECK(100.0 * avg / blk_us < limit_pct, "%s: average CPU %.2f %% over %.1f %%", label, 100.0 * avg / blk_us, limit_pct);
+    CFX_T_CHECK(!CFX_T_TIMED || 100.0 * avg / blk_us < limit_pct, "%s: average CPU %.2f %% over %.1f %%", label, 100.0 * avg / blk_us, limit_pct);
 }
 
 
