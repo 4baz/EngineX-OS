@@ -177,6 +177,15 @@ func NewThrottle(ctx context.Context, work, sleep time.Duration) *Throttle {
 	return &Throttle{ctx: ctx, work: work, sleep: sleep, start: time.Now()}
 }
 
+// Context exposes only the job's cancellation signal to blocking I/O. Tick and
+// its mutable pacing state belong to the worker, not to a helper watchdog.
+func (t *Throttle) Context() context.Context {
+	if t == nil || t.ctx == nil {
+		return context.Background()
+	}
+	return t.ctx
+}
+
 // Tick 检查取消并按需睡眠。nil 接收者合法（不节流）。
 func (t *Throttle) Tick() error {
 	if t == nil {

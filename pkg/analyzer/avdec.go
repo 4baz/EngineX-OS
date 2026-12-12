@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -158,59 +159,113 @@ type AVDecStream struct {
 	eof       bool
 	waited    bool
 	waitErr   error
-	ticker    Ticker
-	watchStop chan struct{}
-	watchDone chan struct{}
-	watchOnce sync.Once
-	watchMu   sync.Mutex
-	watchErr  error
-	process   *os.Process
+	control   helperControl
+	stopWatch func()
 }
 
-func (a *AVDecStream) startWatch() {
-	if a.ticker == nil {
-		return
+const helperPollInterval = 250 * time.Millisecond
+
+// Most callers pass a resourceguard.Throttle. Never call its Tick to observe
+// cancellation: it sleeps and updates worker-owned accounting. Older Tick-only
+// callers cannot expose a Done channel; only the worker may poll those.
+
+type helperControl struct {
+	ctx    context.Context
+	legacy Ticker
+}
+
+func controlFor(t Ticker) helperControl {
+	if p, ok := t.(interface{ Context() context.Context }); ok {
+		if ctx := p.Context(); ctx != nil {
+			return helperControl{ctx: ctx}
+		}
 	}
-	a.watchStop = make(chan struct{})
-	a.watchDone = make(chan struct{})
-	go func() {
-		defer close(a.watchDone)
-		t := time.NewTicker(250 * time.Millisecond)
-		defer t.Stop()
-		for {
-			select {
-			case <-a.watchStop:
-				return
-			case <-t.C:
-				if err := a.ticker.Tick(); err != nil {
-					a.watchMu.Lock()
-					a.watchErr = err
-					process := a.process
-					a.watchMu.Unlock()
-					if process != nil {
-						_ = process.Kill()
-					}
-					return
-				}
+	return helperControl{legacy: t}
+}
+
+func (c helperControl) err() error {
+	if c.ctx != nil {
+		return c.ctx.Err()
+	}
+	return nil
+}
+
+// For Tick-only callers, do the blocking I/O off-thread, but leave every Tick
+// on the calling worker. No channel, timer or goroutine per read for nil or
+// context-aware tickers. Always join op before its buffer can be reused.
+func (c helperControl) wait(op func() error, abort func()) error {
+	if c.legacy == nil {
+		return op()
+	}
+	done := make(chan error, 1)
+	go func() { done <- op() }()
+	t := time.NewTicker(helperPollInterval)
+	defer t.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-t.C:
+			if err := c.legacy.Tick(); err != nil {
+				abort()
+				<-done
+				return &helperCanceled{err}
 			}
 		}
-	}()
+	}
 }
 
-func (a *AVDecStream) stopWatch() {
-	a.watchOnce.Do(func() {
-		if a.watchStop != nil {
-			close(a.watchStop)
-			<-a.watchDone
+type helperCanceled struct{ error }
+
+func (e *helperCanceled) Unwrap() error { return e.error }
+
+type legacyPipeReader struct {
+	r       io.Reader
+	control helperControl
+	abort   func()
+}
+
+func (r legacyPipeReader) Read(buf []byte) (n int, err error) {
+	// An os/exec stdout pipe is pollable on Linux. Keep the fast path
+	// synchronous even for legacy tickers; fall back on other pipe types.
+	if f, ok := r.r.(*os.File); ok {
+		for f.SetReadDeadline(time.Now().Add(helperPollInterval)) == nil {
+			n, err = f.Read(buf)
+			if !errors.Is(err, os.ErrDeadlineExceeded) || n != 0 {
+				return n, err
+			}
+			if err := r.control.legacy.Tick(); err != nil {
+				r.abort()
+				return 0, &helperCanceled{err}
+			}
 		}
-	})
+	}
+	err = r.control.wait(func() error {
+		var readErr error
+		n, readErr = r.r.Read(buf)
+		return readErr
+	}, r.abort)
+	return n, err
 }
 
-func (a *AVDecStream) interrupted() error {
-	a.watchMu.Lock()
-	err := a.watchErr
-	a.watchMu.Unlock()
-	return err
+func (a *AVDecStream) startWatch(t Ticker) io.Reader {
+	a.control = controlFor(t)
+	proc, pipe := a.cmd.Process, a.stdout
+	abort := func() { _ = proc.Kill(); _ = pipe.Close() }
+	a.stopWatch = func() {}
+	if ctx := a.control.ctx; ctx != nil && ctx.Done() != nil {
+		done := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { defer close(done); abort() })
+		a.stopWatch = func() {
+			if !stop() {
+				<-done
+			}
+		}
+	}
+	if a.control.legacy != nil {
+		return legacyPipeReader{pipe, a.control, abort}
+	}
+	return pipe
 }
 
 func (a *AVDecStream) waitEOF() error {
@@ -240,7 +295,7 @@ func (a *AVDecStream) waitEOF() error {
 }
 
 func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
-	if err := a.interrupted(); err != nil {
+	if err := a.control.err(); err != nil {
 		return 0, err
 	}
 	if a.eof {
@@ -250,7 +305,7 @@ func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
 		return 0, io.EOF
 	}
 	n, err := a.RawF32Stream.ReadMono(dst)
-	if werr := a.interrupted(); werr != nil {
+	if werr := a.control.err(); werr != nil {
 		return 0, werr
 	}
 	if errors.Is(err, io.EOF) {
@@ -336,18 +391,16 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 		return nil, fmt.Errorf("analyzer: avdec start: %w", err)
 	}
 	a := &AVDecStream{
-		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, ticker),
-		cmd:          cmd,
-		stdout:       stdout,
-		stderr:       stderrBuf,
-		name:         "avdec",
-		ticker:       ticker,
-		process:      cmd.Process,
+		cmd:    cmd,
+		stdout: stdout,
+		stderr: stderrBuf,
+		name:   "avdec",
 	}
-	a.startWatch()
+	r := a.startWatch(ticker)
+	a.RawF32Stream = newRawF32Stream(r, StreamMeta{}, nil, ticker)
 	var hdr [32]byte
-	if _, err := io.ReadFull(stdout, hdr[:]); err != nil {
-		watchErr := a.interrupted()
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		watchErr := a.control.err()
 		_ = a.Close()
 		if watchErr != nil {
 			return nil, watchErr
@@ -461,15 +514,13 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 		return nil, fmt.Errorf("analyzer: ffmpeg start: %w", err)
 	}
 	a := &AVDecStream{
-		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, ticker),
-		cmd:          cmd,
-		stdout:       stdout,
-		stderr:       stderrBuf,
-		name:         "ffmpeg",
-		ticker:       ticker,
-		process:      cmd.Process,
+		cmd:    cmd,
+		stdout: stdout,
+		stderr: stderrBuf,
+		name:   "ffmpeg",
 	}
-	a.startWatch()
+	r := a.startWatch(ticker)
+	a.RawF32Stream = newRawF32Stream(r, StreamMeta{}, nil, ticker)
 	meta := StreamMeta{
 		SampleRate:    sr,
 		Channels:      ch,
