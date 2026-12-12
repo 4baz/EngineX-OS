@@ -22,11 +22,12 @@ type StreamAnalyzeOptions struct {
 	SkipKey bool
 }
 
+// Cap streaming waveform raw bins to keep multi-hour DJ sets to a few MB of RAM (about 21 minutes
+// at the full 105 pts/s; longer tracks halve the resolution each time the cap is reached, keeping
+// the exact 1024-bin Overview and exact TotalSamples). A variable only so tests can lower it.
+var maxStreamWaveformEntries = 128 * 1024
+
 const (
-	// Cap streaming waveform raw bins to keep multi-hour DJ sets under ~12 MB RAM
-	// (~80 minutes at full 105 pts/s; longer sets seamlessly downsample entries while
-	// keeping exact 1024-bin Overview and exact TotalSamples).
-	maxStreamWaveformEntries = 128 * 1024
 	// Cap harmonic chroma accumulation at 10 minutes so multi-hour DJ sets do not waste
 	// CPU running thousands of redundant key FFTs.
 	maxStreamKeySeconds = 600
@@ -227,11 +228,10 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 			raw = raw[:half]
 			spe *= 2
 			curEntry = half
-			nextBoundary = float64(curEntry+1) * spe
-			raw = append(raw, waveRawAcc{
-				peak: [3]float32{curPeak0, curPeak1, curPeak2},
-				sq:   [3]float32{curSq0, curSq1, curSq2},
-			})
+			// The bin in progress is only the first half of the new, twice as wide entry `half`: it keeps
+			// collecting until that entry's end (the caller moves the boundary there). Storing it now made
+			// that entry half full and the next one one and a half entries wide.
+			return
 		}
 		curEntry++
 		curPeak0, curPeak1, curPeak2 = 0, 0, 0
