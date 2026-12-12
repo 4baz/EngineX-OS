@@ -82,6 +82,10 @@ func (s *RawF32Stream) ReadMono(dst []float32) (int, error) {
 			return 0, err
 		}
 	}
+	return s.readPCM(dst)
+}
+
+func (s *RawF32Stream) readPCM(dst []float32) (int, error) {
 	need := len(dst) * 4
 	if cap(s.rawBuf) < need {
 		s.rawBuf = make([]byte, need)
@@ -150,6 +154,8 @@ func (c *cappedBuffer) String() string {
 // (enginex-avdec or ffmpeg). On EOF, ReadMono reaps the subprocess and surfaces any
 // non-zero exit status (with captured stderr) so callers never accept truncated PCM.
 // Close terminates and reaps the child safely and is idempotent.
+// Pacing tickers should expose Context() context.Context or a nonblocking
+// DeadlineError() error so a full read can check expiry without pacing again.
 type AVDecStream struct {
 	*RawF32Stream
 	proc *helperProcess
@@ -401,19 +407,30 @@ func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
 	if err := a.proc.control.err(); err != nil {
 		return 0, err
 	}
-	n, err := a.RawF32Stream.ReadMono(dst)
+	// Without a separate deadline signal, Tick is the only way to reject a
+	// late buffer. Move the worker's one tick to completion instead of adding
+	// a second pacing sleep. The pipe still polls during a slow read (#11).
+	var n int
+	var err error
+	legacy := a.proc.control.legacy
+	probe, hasProbe := legacy.(interface{ DeadlineError() error })
+	if legacy != nil && !hasProbe {
+		n, err = a.readPCM(dst)
+	} else {
+		n, err = a.RawF32Stream.ReadMono(dst)
+	}
 	if cancelErr := a.proc.control.err(); cancelErr != nil {
 		return 0, cancelErr
 	}
-	// The shared poll schedule is deliberately coarse for Tick-only callers. A
-	// complete buffer can therefore arrive after the caller's deadline but
-	// before the next scheduled poll. Ask the caller directly before exposing
-	// that buffer as a successful read (#11).
-	if n > 0 && err == nil && a.proc.control.legacy != nil {
-		if legacyErr := a.proc.control.legacy.Tick(); legacyErr != nil {
-			a.proc.abort()
+	if n > 0 && err == nil && legacy != nil {
+		if hasProbe {
+			err = probe.DeadlineError()
+		} else {
+			err = legacy.Tick()
+		}
+		if err != nil {
 			_ = a.proc.wait(true)
-			return 0, &helperCanceled{legacyErr}
+			return 0, &helperCanceled{err}
 		}
 	}
 	if errors.Is(err, io.EOF) {
