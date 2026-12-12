@@ -94,5 +94,42 @@ class Docs5403LabelsTest(unittest.TestCase):
             self.assertEqual(lines, [], f"{name}: PENDING-MERGE marker left on line(s) {lines}")
 
 
+    def test_release_notes_name_every_reason_the_stems_manager_keeps_a_row_without_actions(self):
+        # The Console lists such rows with a stemsMgrBlock_<code> text and no Delete / Recalculate. The release notes
+        # named only the twin-library case, so a DJ with a read-only stick or a twice-exported Desktop track saw rows
+        # they could not change and no word on why in the notes.
+        catalog = (REPO_ROOT / "internal/stems/catalog.go").read_text(encoding="utf-8")
+        codes = set(re.findall(r'\bBlocked\w+\s*=\s*"(\w+)"', catalog))
+        self.assertGreaterEqual(len(codes), 4, codes)
+        phrases = {
+            "twin_library": "same library ID",
+            "linked_database": "link to another library",
+            "read_only": "read-only drive",
+            "shared_origin": "two tracks of one library",
+        }
+        self.assertEqual(codes, set(phrases), "a new blocked-row code needs its phrase here and in the release notes")
+        notes = (REPO_ROOT / "docs/release-notes-5.4.0.3.md").read_text(encoding="utf-8")
+        bullet = next(line for line in notes.splitlines() if line.startswith("- **Stems Manager in the Web Console**"))
+        for code, phrase in sorted(phrases.items()):
+            self.assertIn(phrase, bullet, f"the Stems Manager note does not explain {code}")
+
+    def test_fix_record_cites_every_new_regression_row(self):
+        # Section 1 of the fix record maps each change to its checklist rows; rows 645 and 646 (the Stems Manager
+        # review rounds) were walked in Appendix A but cited by no change.
+        checklist = (REPO_ROOT / "docs/REGRESSION-CHECKLIST.md").read_text(encoding="utf-8")
+        rows = sorted(int(n) for n in re.findall(r"(?m)^\| *(\d+) *\|", checklist))
+        new_rows = [n for n in rows if n >= 600]
+        self.assertTrue(new_rows)
+        record = (REPO_ROOT / "docs/ISSUE-FIXES-5.4.0.3.md").read_text(encoding="utf-8")
+        section = record[record.index("## 1. ") : record.index("## 1b.")]
+        cited = set()
+        for line in section.splitlines():
+            cells = [c.strip() for c in line.split("|")]
+            if len(cells) < 4 or not cells[1].startswith("**"):
+                continue
+            for a, b in re.findall(r"(\d{3})(?:\s*[–-]\s*(\d{3}))?", cells[3]):
+                cited.update(range(int(a), int(b or a) + 1))
+        self.assertEqual([n for n in new_rows if n not in cited], [], "checklist rows no change in section 1 cites")
+
 if __name__ == "__main__":
     unittest.main()
