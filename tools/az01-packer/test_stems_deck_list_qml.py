@@ -505,7 +505,7 @@ class StemsProcessingRowInLibraryTest(unittest.TestCase):
 class StemsSourceLabelTest(unittest.TestCase):
     """The label of each stemmed row reads memory only: one cached map, one Engine lookup per library."""
 
-    FUNCS = ["scStemSrcPoll", "scStemSlot", "scStemSrcTag", "scStemSrcLabel"]
+    FUNCS = ["scStemSrcPoll", "scReNorm", "scReParse", "scStemSlot", "scStemSrcTag", "scStemSrcLabel"]
     EXTRA = r"""
 // QML functions read and write these as root properties, plain or as root.x: the same storage here.
 root.scStemSrc = {}; root.scStemSrcVer = 0; root.scStemSrcEpoch = ''; root.scStemSlots = {}; root.scStemSrcBusy = false;

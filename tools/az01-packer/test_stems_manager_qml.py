@@ -16,7 +16,7 @@ FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReS
          "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
          "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
          "scMgrIs", "scMgrPinOf", "scMgrPinned", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll",
-         "scReStartRender", "scReVerified", "scMgrVerify"]
+         "scReStartRender", "scReVerified", "scMgrVerify", "scStemSlot", "scMgrCheckRemoved", "scReFinishRemoval"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}

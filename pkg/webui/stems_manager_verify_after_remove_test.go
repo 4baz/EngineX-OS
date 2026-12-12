@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,6 +42,43 @@ func TestStemsManagerVerifyAfterEngineRemovesOutput(t *testing.T) {
 			if code != 200 || !ok {
 				t.Errorf("removed only %s: HTTP %d ok=%t reason=%q; want 200 ok=true", tc.name, code, ok, why)
 			}
+		})
+	}
+}
+
+// A native removal need not produce a usable tracksRemoved signal. Only
+// positive proof for the same running request can replace it.
+func TestStemsManagerRemovalProof(t *testing.T) {
+	for _, action := range []string{"delete", "recalculate"} {
+		t.Run(action, func(t *testing.T) {
+			g := newSMRig(t)
+			g.postPinned(t, action, 2)
+			req := g.nextPinned(t)
+			if req == nil {
+				t.Fatal("no handoff")
+			}
+			check := func(want bool) {
+				t.Helper()
+				w := g.do(smReq("POST", "/v1/enginex/stems/requests/verify", `{"id":"`+req.ID+`","requireRemoved":true}`, ""))
+				var got struct {
+					OK      bool
+					Removed bool
+				}
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Removed != want || got.OK != want {
+					t.Fatalf("HTTP %d %s want ok and removed=%v", w.Code, w.Body.String(), want)
+				}
+			}
+			check(false)
+			if err := os.Remove(filepath.Join(g.usb, smDeckStem)); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+			if err := os.Remove(filepath.Join(g.usb, smOwnStem)); err != nil {
+				t.Fatal(err)
+			}
+			check(true)
+			g.s.stemsMgr.mountStamp = func(string) string { return "new mount" }
+			check(false)
 		})
 	}
 }

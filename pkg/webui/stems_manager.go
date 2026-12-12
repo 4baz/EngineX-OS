@@ -1029,12 +1029,15 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"request": nil})
 }
 
-// Engine can unlink the output before it emits tracksRemoved. Only a running
-// Recalculate may verify without that file. Never infer removal from a failed
-// catalog scan: a missing track or an ambiguous library can look the same.
-func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest) string {
+// Some Engines unlink the file without a tracksRemoved signal. A removal
+// probe must prove both absence of the exact output and identity of its
+// source. A failed catalog scan or a missing drive proves neither.
+func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, requireRemoved bool) string {
 	p := q.Pin
-	if q.Action != stemsActionRecalc || p == nil || !stems.IsSafeStemFilename(q.outputName) {
+	if p == nil || !stems.IsSafeStemFilename(q.outputName) {
+		return stemsWhyChanged
+	}
+	if !requireRemoved && q.Action != stemsActionRecalc {
 		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
 	}
 	libs := s.stemsLibraries()
@@ -1050,6 +1053,9 @@ func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest) string 
 		return stemsWhyChanged
 	}
 	if _, err := os.Lstat(filepath.Join(dir, q.outputName)); err == nil {
+		if requireRemoved {
+			return "still_present"
+		}
 		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
 	} else if !os.IsNotExist(err) {
 		return stemsWhyChanged
@@ -1089,7 +1095,8 @@ func (s *Server) stemsDeckVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID string `json:"id"`
+		ID             string `json:"id"`
+		RequireRemoved bool   `json:"requireRemoved"`
 	}
 	if !inputBounded(w, r, &body, 4<<10) {
 		return
@@ -1112,8 +1119,12 @@ func (s *Server) stemsDeckVerify(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, errors.New("no running request with that id"))
 		return
 	}
-	if why := s.stemsVerifyProblem(r.Context(), q); why != "" {
+	if why := s.stemsVerifyProblem(r.Context(), q, body.RequireRemoved); why != "" {
 		respond(w, map[string]any{"ok": false, "reason": why})
+		return
+	}
+	if body.RequireRemoved {
+		respond(w, map[string]any{"ok": true, "removed": true})
 		return
 	}
 	respond(w, map[string]any{"ok": true})

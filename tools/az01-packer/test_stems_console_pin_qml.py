@@ -232,5 +232,153 @@ verifyReply = {ok: true};
 """)
 
 
+# Engine 5.4.0 on JP07 and JC11. The USB library occupied slot 9. These are
+# unwrapped single-id responses, not the database URLs of the older mocks.
+NATIVE = r"""
+const inside = 'file:///data/music/inside.wav?databaseUuid=22a2c187-b59b-4733-8551-0daf9149fbd6&trackId=1%2022a2c187-b59b-4733-8551-0daf9149fbd6&uri=#';
+const outside = 'file:///media/URIUSB/music/outside.wav?databaseUuid=0adf86f2-1759-4841-a208-701c540a7ee4&trackId=1%200adf86f2-1759-4841-a208-701c540a7ee4&uri=#';
+const intUUID = '22a2c187-b59b-4733-8551-0daf9149fbd6', usbUUID = '0adf86f2-1759-4841-a208-701c540a7ee4';
+const base = 9 * 281474976710656;
+const lib = '/data/AppDataUser/AIR Music Technology/Engine/Engine Library';
+const usbLib = '/media/URIUSB/Engine Library';
+const lines = {1: inside, [base+1]: outside};
+Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = ids => lines[ids[0]] || '';
+const request = (external, action) => {
+  const uuid = external ? usbUUID : intUUID;
+  return {id:'req', action, libraryUuid:uuid, trackId:1, pin:pinOf(uuid,1,external ? usbLib : lib,
+      external ? '/media/URIUSB/music/outside.wav' : '/data/music/inside.wav')};
+};
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class NativeTrackURITest(unittest.TestCase):
+    def js(self, body):
+        res = run(NATIVE + body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_internal_and_vfat_same_number_different_slots(self):
+        self.js(r"""
+assert.equal(scMgrMaps(request(true,'delete')).why, 'identity'); // not drawn yet
+assert.equal(scStemSlot(base+1).uuid, usbUUID);
+for (const external of [false,true]) for (const action of ['recalculate','delete']) {
+  const uid=String((external?base:0)+1), q=request(external,action);
+  scMgrStart(q);
+  assert.deepEqual(log.splice(0), [['remove',uid]]);
+  scReRemoved([Number(uid)]);
+  if (action==='recalculate') {
+    assert.equal(verifies.pop(),q.id);
+    assert.deepEqual(log.splice(0), [['render',uid]]);
+    scReQueued(q.pin.places[0].root+'/1 '+q.libraryUuid);
+  }
+  assert.equal(sent.pop().status,'done');
+}
+""")
+
+    def test_escaped_paths_and_occupancy(self):
+        self.js(r"""
+lines[2]='file:///data/music/Caf%C3%A9%20&%20%23%25.wav?databaseUuid=be40f986-9726-42b6-8884-233572f79810&trackId=2%20be40f986-9726-42b6-8884-233572f79810&uri=#';
+lines[base+2]='file:///media/URIUSB/music/Name%20&%20%23%25.wav?databaseUuid=2d50abbe-75ba-4021-94c1-b9398b3434f3&trackId=2%202d50abbe-75ba-4021-94c1-b9398b3434f3&uri=#';
+assert.equal(scRePin('2').uri,'/data/music/Café & #%.wav');
+assert.equal(scRePin(String(base+2)).uri,'/media/URIUSB/music/Name & #%.wav');
+decks[1]={loaded:true,loading:false,id:'99',uri:'file:///data/music/Cafe\u0301%20&%20%23%25.wav'};
+assert.equal(scReOccupancy('2'),'loaded');
+assert.equal(scReOccupancy(String(base+2)),'');
+lines[2]=lines[2].replace('Caf%C3%A9%20&%20%23%25','%2520');
+assert.equal(scRePin('2').uri,'/data/music/%20.wav'); // never decode twice
+""")
+
+    def test_mismatches_and_malformed_answers_never_remove(self):
+        self.js(r"""
+scStemSlot(base+1);
+const q=request(true,'delete');
+assert.equal(scMgrMaps(q).uid,String(base+1));
+for(const bad of [
+  outside.replaceAll(usbUUID,intUUID), outside.replace(usbUUID,intUUID),
+  outside.replace('%20'+usbUUID,'%20'+intUUID), outside.replace('trackId=1','trackId=2'),
+  outside.replace('trackId=1','trackId=01'), outside.replace('URIUSB','COPY'),
+  outside.replace('outside','another'), outside.replace('outside','%2e%2e/outside'),
+  outside.replace('/music/','%2Fmusic/'), outside.replace('outside','bad%XX'),
+  outside.replace('&uri=', '&trackId=2&uri='), outside.replace('&uri=', '&uri=file:///data/other'),
+  outside+'\n'+inside
+]) {
+  lines[base+1]=bad;
+  scMgrStart(q);
+  assert.deepEqual(log, [], bad);
+  assert.equal(sent.pop().status,'failed',bad);
+}
+lines[base+1]=outside;
+q.pin.places[0].root='/media/COPY/Engine Library';
+scMgrStart(q);
+assert.deepEqual(log,[]);
+assert.equal(sent.pop().reason,'changed');
+lines[1]=outside; // an external volume cannot be the internal slot
+assert.equal(scRePin('1'),null);
+""")
+
+    def test_swap_while_verify_is_pending_still_blocks_render(self):
+        self.js(r"""
+scStemSlot(base+1);
+verifyReply=null;
+scMgrStart(request(true,'recalculate'));
+scReRemoved([base+1]);
+assert.equal(typeof verifyHeld,'function');
+lines[base+1]=outside.replace('URIUSB','COPY');
+verifyHeld({ok:true});
+assert.deepEqual(log,[['remove',String(base+1)]]);
+assert.equal(sent.pop().reason,'render_not_started');
+""")
+
+
+
+    def test_only_positive_removal_proof_completes_a_silent_console_removal(self):
+        self.js(r"""
+const req = request(false,'recalculate');
+scMgrStart(req);
+assert.deepEqual(log,[['remove','1']]);
+for (const reply of [{ok:true},{removed:true},{ok:false,removed:true},{ok:true,removed:false},'error']) {
+  verifyReply=reply;
+  scMgrCheckRemoved();
+  assert.ok(scReFlow);
+  assert.equal(sent.length,0);
+  assert.equal(log.length,1);
+}
+verifyReply={ok:true,removed:true};
+scMgrCheckRemoved();
+assert.deepEqual(log,[['remove','1'],['render','1']]);
+assert.equal(scReFlow,null);
+scReRemoved([1]);
+assert.equal(log.length,2);
+scReQueued(lib+'/1 '+intUUID);
+assert.equal(sent.pop().status,'done');
+scMgrStart(request(false,'delete'));
+scMgrCheckRemoved();
+assert.deepEqual(log.pop(),['remove','1']);
+assert.equal(sent.pop().status,'done');
+""")
+
+    def test_delayed_proof_never_follows_a_different_song_or_flow(self):
+        self.js(r"""
+const req=request(false,'recalculate');
+scMgrStart(req);
+verifyReply=null;
+scMgrCheckRemoved();
+const first=verifyHeld;
+scMgrCheckRemoved();
+assert.equal(verifies.length,1);
+scReFlow=null; // the 20s timer ended it
+scReOpenAt={};
+scMgrStart(Object.assign(request(false,'recalculate'),{id:'new'}));
+first({ok:true,removed:true});
+assert.equal(scReFlow.reqId,'new');
+assert.deepEqual(sent,[]);
+scMgrCheckRemoved();
+lines[1]=inside.replace('/inside.wav','/other.wav');
+verifyHeld({ok:true,removed:true});
+assert.deepEqual(log,[['remove','1'],['remove','1']]);
+assert.equal(sent.pop().reason,'render_not_started');
+""")
+
+
 if __name__ == "__main__":
     unittest.main()
