@@ -317,10 +317,13 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
     [ "${DOC_SHOT_PAGE_SHOTS:-0}" != 1 ] || sed -i 's/property bool pageShots: false/property bool pageShots: true/' "$W/probe.qml"
     status=0
     for pack in ${DOC_SHOT_PACKS:-en zh-Hans zh-Hant es}; do
-        DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-overlap.png" || status=1
+        DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-240} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-overlap.png" || status=1
         grep -a 'OVERLAP-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" || true
-        grep -aq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0' "$W/engine-$pack.log" || status=1
+        # A pass needs the summary with no failure and every page covered: a drawer lost mid-page, or a page not looked at down to its
+        # end, is counted in uncovered (and in bad), never left out of the summary.
+        grep -aEq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0 .* uncovered=0 ' "$W/engine-$pack.log" || status=1
         ! grep -aq 'OVERLAP-PROBE FAIL' "$W/engine-$pack.log" || status=1
+        ! grep -aq 'OVERLAP-PROBE UNCOVERED' "$W/engine-$pack.log" || status=1
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }
     done
     [ "$status" = 0 ] && echo "PASS: no list row overlaps" || echo "FAIL: list rows overlap (lines above)"
