@@ -134,6 +134,8 @@ class Docs5403LabelsTest(unittest.TestCase):
             "twin_library": "same library ID",
             "linked_database": "link to another library",
             "read_only": "read-only drive",
+            "drive_unverified": "drive the deck cannot identify",
+            "audio_missing": "audio file is missing",
             "shared_origin": "two tracks of one library",
         }
         self.assertEqual(codes, set(phrases), "a new blocked-row code needs its phrase here and in the release notes")
