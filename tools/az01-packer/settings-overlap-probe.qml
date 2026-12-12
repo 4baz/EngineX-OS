@@ -394,6 +394,19 @@ Item {
         const next = fl.contentY + 0.8 * fl.height
         return next < end - 12 ? next : end
     }
+    // How far a fixed-size clipping parent (or the screen) cuts into the page viewport itself, in window pixels: a row beyond such a cut
+    // would be dropped as scrolled away by every look, so the page could never be seen to its end.
+    function viewportCut(fl, win) {
+        const k = box(fl, win)
+        let top = 0, bottom = win.height
+        for (let p = fl.parent; p; p = p.parent) {
+            if (p.clip !== true) continue
+            const b = box(p, win)
+            top = Math.max(top, b.y)
+            bottom = Math.min(bottom, b.y + b.h)
+        }
+        return Math.max(0, top - k.y, k.y + k.h - bottom)
+    }
     // The page has been looked at down to its end.
     function atEnd(fl) {
         return !(fl.contentY < scrollEnd(fl) - 0.5)
@@ -455,6 +468,12 @@ Item {
             probe.fail(page, page, "page not covered: " + why + " at every try", { at: where, drag: cc.dragPosition, isOpen: cc.isOpen })
             probe.uncovered++
             console.log("OVERLAP-PROBE UNCOVERED " + page + " | lost at " + where)
+            // The first look of a tab is where its sub-tabs and the next tab are queued: give up on this page, not on the tabs after it.
+            if (s[1] <= 0 && probe.scrollN === 0) {
+                if (s[0] === 1) probe.steps.push([2, 0])
+                if (s[0] === 2) probe.steps.push([3, 0])
+                if (s[0] === 2 || s[0] === 3) console.log("OVERLAP-PROBE UNCOVERED " + page + " | its other sub-tabs were not counted")
+            }
             const fl = probe.scroller(win)
             if (fl) fl.contentY = fl.originY || 0
             probe.nextStep()
@@ -486,8 +505,9 @@ Item {
     }
     // The summary doc-shots.sh reads: it passes only with bad=0 and uncovered=0 (lost counts the looks repeated after a lost drawer).
     function done() {
-        console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages
-                    + " uncovered=" + probe.uncovered + " lost=" + probe.lost)
+        // The fields doc-shots.sh tests come first: Engine cuts a log message after about 116 characters.
+        console.log("OVERLAP-PROBE DONE rows=" + probe.rows + " bad=" + probe.bad + " uncovered=" + probe.uncovered + " lost=" + probe.lost
+                    + " warn=" + probe.warn + " texts=" + probe.texts + " scrolled=" + probe.scrolled + " pages=" + probe.pages)
     }
     Timer {
         interval: 400; repeat: true; running: true
@@ -573,6 +593,12 @@ Item {
                     return
                 }
                 if (cc.dragPosition < 0.99) {
+                    if (probe.selected && probe.step >= 0) {
+                        // Opened and selected for this look, then shut before it: a lost look like any other (counted, at most two repeats).
+                        const lostPage = probe.pageName(win, s[0], s[1])
+                        probe.lose(win, s, lostPage, probe.scrollN > 0 ? lostPage + " @" + probe.scrollN : lostPage, "the Control Center was shut")
+                        return
+                    }
                     // Partially open, or logically open but physically shut: close first for a clean open.
                     if (cc.dragPosition > 0.05 || cc.isOpen) {
                         probe.closing = true
@@ -612,14 +638,32 @@ Item {
                 const page = probe.pageName(win, s[0], s[1])
                 const where = probe.scrollN > 0 ? page + " @" + probe.scrollN : page
                 // Every look, not only the first: measure only with the drawer fully open and the page where this look put it.
+                // Layout, Profile and Settings pages are stock FlickableTabContent: one that cannot be found (mid cross-fade, wrong page)
+                // is not measured. The sub-tab bar must show this look's sub-tab: the page name comes from the model, not the bar.
                 const at = probe.scroller(win)
+                const sb = s[1] >= 0 ? subTabs(win) : null
                 if (cc.dragPosition < 0.99) {
                     probe.lose(win, s, page, where, "the Control Center was shut")
+                    return
+                }
+                if (s[0] !== 0 && !at) {
+                    probe.lose(win, s, page, where, "the page scroll view was not found")
+                    return
+                }
+                if (sb && sb.bar && sb.bar.currentIndex !== s[1]) {
+                    probe.lose(win, s, page, where, "sub-tab " + sb.bar.currentIndex + " was shown, not " + s[1])
                     return
                 }
                 if (probe.scrollN > 0 && (!at || Math.abs(at.contentY - probe.scrollTarget) > 1)) {
                     probe.lose(win, s, page, where, "the page was not at its scroll position")
                     return
+                }
+                if (at && !probe.counted["viewport|" + page]) {
+                    const cut = probe.viewportCut(at, win)
+                    if (cut > 1) {
+                        probe.counted["viewport|" + page] = true
+                        probe.fail(page, page, "the page viewport is cut off by its parent", { by: Math.round(cut) })
+                    }
                 }
                 const before = probe.rows
                 probe.check(win, page)

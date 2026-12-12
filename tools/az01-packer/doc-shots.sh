@@ -321,7 +321,7 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
         grep -a 'OVERLAP-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" || true
         # A pass needs the summary with no failure and every page covered: a drawer lost mid-page, or a page not looked at down to its
         # end, is counted in uncovered (and in bad), never left out of the summary.
-        grep -aEq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0 .* uncovered=0 ' "$W/engine-$pack.log" || status=1
+        grep -aEq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0 uncovered=0 ' "$W/engine-$pack.log" || status=1
         ! grep -aq 'OVERLAP-PROBE FAIL' "$W/engine-$pack.log" || status=1
         ! grep -aq 'OVERLAP-PROBE UNCOVERED' "$W/engine-$pack.log" || status=1
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }

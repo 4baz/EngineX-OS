@@ -12451,7 +12451,8 @@ function world(opts) {
     Object.defineProperty(view, 'visible', {get: () => cc.dragPosition > 0});
     const pages = [];
     for (let i = 0; i < 4; i++) {
-        const host = view.add(new Item(0, 0, 800, 1280, i >= 2 ? {tabs: ['Playback']} : {}));
+        const subs = Array.from({length: opts.subTabs || 1}, (_, k) => 'Sub' + k);
+        const host = view.add(new Item(0, 0, 800, opts.hostH || 1280, Object.assign(i >= 2 ? {tabs: subs} : {}, opts.hostH ? {clip: true} : {})));
         Object.defineProperty(host, 'visible', {get: () => cc.current === i});
         if (i >= 2) host.add(new Item(0, 100, 800, 64, {objectName: 'ControlCenter_SubTabBar', currentIndex: 0}));
         const fl = host.add(new Item(0, 300, 800, opts.viewport, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: opts.content, originY: 0}));
@@ -12472,7 +12473,12 @@ function simulate(opts) {
     probe = makeProbe(w.win);
     const looks = [];
     const scan = probe.scanText;
-    probe.scanText = (win, where) => { looks.push({where, drag: w.cc.dragPosition, y: w.cc.current >= 0 ? w.pages[w.cc.current].contentY : null, tab: w.cc.current}); return scan(win, where); };
+    probe.scanText = (win, where) => {
+        const bar = w.cc.current >= 2 ? w.pages[w.cc.current].parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar') : null;
+        looks.push({where, drag: w.cc.dragPosition, y: w.cc.current >= 0 ? w.pages[w.cc.current].contentY : null, tab: w.cc.current, sub: bar ? bar.currentIndex : -1,
+                    shown: w.cc.current >= 0 ? w.pages[w.cc.current].opacity : 0});
+        return scan(win, where);
+    };
     let t = 0;
     for (; t < 4000 && running; t++) {
         const cc = w.cc;
@@ -12567,6 +12573,52 @@ assert.ok(r.bad > 0 && /uncovered=0 /.test(r.done), r.log);
 // A clean run with no trouble needs no repeat.
 r = simulate({viewport: 180, content: 400});
 assert.ok(/DONE .*bad=0 .*uncovered=0 lost=0/.test(r.done), r.log);
+// Three sub-tabs on Profile and Settings, the drawer pulled shut at the first look of every Profile sub-tab once: each page is measured
+// at its top exactly once, with the drawer open and its own sub-tab shown, and every sub-tab is visited.
+const pulledAt = new Set();
+r = simulate({viewport: 180, content: 400, subTabs: 3, after: (w) => {
+    const fl = pageAt(w);
+    if (w.cc.current !== 2 || !fl || fl.contentY !== 0 || w.cc.dragPosition < 0.99) return;
+    const bar = fl.parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar');
+    if (!pulledAt.has(bar.currentIndex) && probe.tick >= probe.openTick + 3) { pulledAt.add(bar.currentIndex); w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished && pulledAt.size === 3, 'pulled on each Profile sub-tab: ' + [...pulledAt] + '\n' + r.log);
+const tops = r.looks.filter(l => !l.where.includes(' @'));
+assert.deepEqual(tops.map(l => l.where), ['Layout', 'Control Center', 'Profile > Sub0', 'Profile > Sub1', 'Profile > Sub2', 'Settings > Sub0', 'Settings > Sub1', 'Settings > Sub2'], r.log);
+for (const l of r.looks) assert.ok(l.drag >= 0.99 && (l.tab < 2 || 'Sub' + l.sub === l.where.split(' > ')[1].split(' @')[0]), JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 lost=3 /.test(r.done), r.log);
+// The sub-tab bar shows another sub-tab than this look is for (the selection did not take): the look is repeated, never logged under the
+// wrong name.
+let flipped = false;
+r = simulate({viewport: 180, content: 400, subTabs: 3, after: (w) => {
+    const fl = pageAt(w);
+    if (flipped || w.cc.current !== 3 || !fl || fl.contentY <= 0) return;
+    const bar = fl.parent.children.find(c => c.objectName === 'ControlCenter_SubTabBar');
+    if (bar.currentIndex === 2) { flipped = true; bar.currentIndex = 0; }
+}});
+assert.ok(flipped && r.log.includes('was shown, not 2'), r.log);
+for (const l of r.looks) assert.ok(l.tab < 2 || 'Sub' + l.sub === l.where.split(' > ')[1].split(' @')[0], 'measured under the wrong name: ' + JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// The page scroll view cannot be found for a moment (cross-fade, opacity 0): that look is repeated, not passed as a page with nothing on it.
+let hidden = null, hiddenOnce = false;
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (!hiddenOnce && w.cc.current === 3 && fl && fl.contentY > 0) { hiddenOnce = true; hidden = fl; fl.opacity = 0; }
+    if (hidden && log.some(l => l.includes('scroll view was not found'))) { hidden.opacity = 1; hidden = null; }
+}});
+assert.ok(hiddenOnce && r.log.includes('scroll view was not found'), r.log);
+for (const l of r.looks) assert.ok(l.tab < 1 || l.shown >= 0.05, 'measured with the page hidden: ' + JSON.stringify(l));
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// The first look of Profile lost at every try: that page fails, but Settings is still visited.
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    if (w.cc.current === 2 && w.cc.dragPosition >= 0.99 && probe.tick >= probe.openTick + 3) { w.cc.dragPosition = 0; w.cc.target = 0; }
+}});
+assert.ok(r.finished && /uncovered=[1-9]/.test(r.done) && !/bad=0 /.test(r.done), r.log);
+assert.ok(r.looks.some(l => l.where.startsWith('Settings')), 'Settings still visited: ' + r.log);
+// A page viewport that a fixed-size parent cuts off at the bottom (the page host is 400 px tall, the viewport ends at 480): its last rows
+// could never be seen, so the page fails.
+r = simulate({viewport: 180, content: 400, hostH: 400});
+assert.ok(r.log.includes('the page viewport is cut off by its parent') && !/bad=0 /.test(r.done), r.log);
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
@@ -12656,8 +12708,28 @@ assert.ok(r.log.includes('text over text'), r.log);
         self.assertIn('" uncovered=" + probe.uncovered', probe)
         self.assertIn('"OVERLAP-PROBE UNCOVERED "', probe)
         script = (REPO / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
-        self.assertIn("bad=0 .* uncovered=0 '", script)
         self.assertIn("! grep -aq 'OVERLAP-PROBE UNCOVERED'", script)
+        # The pass test itself, run on Engine log lines (the message padded to its column, then the time stamp).
+        m = re.search(r"grep -aEq '(OVERLAP-PROBE DONE[^']*)' \"\$W/engine-\$pack\.log\" \|\| status=1", script)
+        self.assertIsNotNone(m, "doc-shots.sh has no pass test on the DONE line")
+        pad = lambda s: "[ ] " + s.ljust(116) + " [2026-12-12T04:25:16.000Z] [EMain          ] [qml                     ]\n"
+        cases = {
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=0 lost=0 warn=0 texts=1033 scrolled=20 pages=34": True,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=0 lost=2 warn=1 texts=1033 scrolled=20 pages=34": True,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=1 lost=3 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=59 bad=0 uncovered=10 lost=3 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=59 bad=2 uncovered=0 lost=0 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE DONE rows=0 bad=0 uncovered=0 lost=0 warn=0 texts=0 scrolled=0 pages=0": False,
+            # The summary of a probe that does not count coverage at all.
+            "OVERLAP-PROBE DONE rows=59 bad=0 warn=0 texts=1033 scrolled=20 pages=34": False,
+            "OVERLAP-PROBE PAGE Layout rows=3": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for line, want in cases.items():
+                log = Path(tmp) / "engine.log"
+                log.write_text("[ ] other line\n" + pad(line), encoding="utf-8")
+                got = subprocess.run(["grep", "-aEq", m.group(1), str(log)]).returncode == 0
+                self.assertEqual(got, want, line)
 
 
 class UiScaleTextFitTest(unittest.TestCase):
