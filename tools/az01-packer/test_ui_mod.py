@@ -22321,6 +22321,8 @@ assert.equal(scAnalyzeBusy,false);
 scStartAnalyze("/media/USB/Music"); scAnalyzeReq.reply(429,{});
 assert.equal(label(),"Queue full");
 """
+                if ui == bp.CRAYLIST_ANALYZE_UI:
+                    script = script.replace('scStartAnalyze("/media/USB/Music")', 'scStartAnalyze(JSON.stringify(["Music"]))')
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
@@ -23637,6 +23639,42 @@ class Issue451OfflineLibraryTimeoutWatchdogTest(unittest.TestCase):
 class AnalyzerChoiceDeckTest(unittest.TestCase):
     """Settings > Library > Analysis Engine and the playlist Analyze button (5.4.0.3)."""
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_selected_playlist_identity(self):
+        ui = bp.CRAYLIST_ANALYZE_UI
+        js = ui[ui.index('    function scAnalyzeT('):ui.index('    onVisibleChanged:')]
+        selector = re.search(r'function scPlaylistSelection\(.*?\n    \}', ui, re.S)
+        selector = selector.group(0) if selector else "function scPlaylistSelection(i){return i.model.data(i,0)}"
+        script = """
+const assert = require("node:assert/strict");
+const scAnalyzeDevice="/media/USB", scAnalyzeResetTimer={stop(){},restart(){}};
+let scAnalyzeBusy=false, scAnalyzeReq=null, scAnalyzeState="", scAnalyzeStatus={}, scAnalyzeJobId="";
+let scAnalyzePct=0,scAnalyzeStallPolls=0,scAnalyzeTotalPolls=0,scAnalyzeLastSig="";
+let sent, currentModelIndex;
+const Qt={DisplayRole:0};
+""" + selector + """
+class XMLHttpRequest { open(){} setRequestHeader(){} send(body){sent=JSON.parse(body)} abort(){} }
+function scAnalyzeIsEngineLib(p){return false}
+""" + js + """
+const top={valid:true};
+const model={getRoles:i=>({id:i.name,display:i.name,uniqueId:8,databaseIdRole:-1,devicePath:scAnalyzeDevice}),
+             data:i=>i.name};
+const index=(name,parent)=>({row:0,name,parent,valid:true,model});
+for (const parent of ["Device Library","Merged Library","OneLibrary"]) {
+    scAnalyzeBusy=false;
+    const branch=index(parent,top);
+    const pick=name=>scPlaylistSelection(index(name,branch),top,scAnalyzeDevice);
+    scStartAnalyze(pick("Shared / 128"));
+    assert.deepEqual(sent,{path:scAnalyzeDevice,playlist_path:[parent,"Shared / 128"]});
+    assert.deepEqual(JSON.parse(pick("128")),[parent,"128"]);
+    assert.equal(scPlaylistSelection(branch,top,"/media/Other"),"");
+    assert.equal(scPlaylistSelection(index("broken",null),top,scAnalyzeDevice),"");
+}
+assert.equal(scPlaylistSelection(top,top,scAnalyzeDevice),"");
+"""
+        p = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_analysis_engine_entry_shares_the_console_value(self):
         entries = bp.LIBRARY_ENTRIES
         self.assertIn('text: "Analysis Engine"', entries)
@@ -23810,10 +23848,11 @@ for (const width of [403, 727, 1067]) {
         self.assertIn("import EngineOS.UI.Style 1.0", patched)
         self.assertEqual(patched.count('objectName: "Craylist_Footer"'), 1)
         ui = bp.CRAYLIST_ANALYZE_UI
-        # It posts the playlist title and the drive, never a folder path, and never forces.
-        self.assertIn("x.send(JSON.stringify({ path: scAnalyzeDevice, playlist: path }))", ui)
+        # Post the selected branch and drive, never a bare display name or a folder job.
+        self.assertIn("x.send(JSON.stringify({ path: scAnalyzeDevice, playlist_path: JSON.parse(path) }))", ui)
         self.assertNotIn("force: true", ui)
-        self.assertIn('idx.model.data(idx, Qt.DisplayRole)', ui)
+        self.assertIn('scPlaylistSelection(currentModelIndex, rootModelIndex, scAnalyzeDevice)', ui)
+        self.assertNotIn('Qt.DisplayRole', ui)
         self.assertIn('scAnalyzeT("Analyze Playlist")', ui)
         self.assertIn('st.unreachable + " " + scAnalyzeT("skipped")', ui)
         self.assertNotIn("scAnalyzeSelectedPath", ui)

@@ -46,6 +46,7 @@ type existingLibraryAnalyzer interface {
 type playlistAnalyzer interface {
 	PlaylistTracks(ctx context.Context, title string) ([]analyzer.PlaylistTrack, error)
 	PlaylistTracksByID(ctx context.Context, id int64) ([]analyzer.PlaylistTrack, error)
+	PlaylistTracksByPath(ctx context.Context, path []string) ([]analyzer.PlaylistTrack, error)
 }
 
 // preparingAnalyzer prepares a track with a caller-supplied analysis (BeatGridX).
@@ -62,11 +63,14 @@ type libraryAnalyzeRequest struct {
 	// are analyzed; PlaylistID is its Engine playlist id instead. A title is only ever a title, so a
 	// playlist named "128" is found by "128", and the id goes in PlaylistID. Send one of the two.
 	// Force is ignored for a playlist: a track that has an analysis is never analyzed again.
-	Playlist   string `json:"playlist,omitempty"`
-	PlaylistID *int64 `json:"playlist_id,omitempty"`
+	Playlist     string   `json:"playlist,omitempty"`
+	PlaylistID   *int64   `json:"playlist_id,omitempty"`
+	PlaylistPath []string `json:"playlist_path,omitempty"` // Exact deck breadcrumb, without the drive.
 }
 
-func (r libraryAnalyzeRequest) isPlaylist() bool { return r.Playlist != "" || r.PlaylistID != nil }
+func (r libraryAnalyzeRequest) isPlaylist() bool {
+	return r.Playlist != "" || r.PlaylistID != nil || r.PlaylistPath != nil
+}
 
 type libraryAnalyzeError struct {
 	Path    string `json:"path"`
@@ -259,6 +263,18 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Playlist = strings.TrimSpace(req.Playlist)
+	if req.PlaylistPath != nil {
+		if len(req.PlaylistPath) == 0 || req.Playlist != "" || req.PlaylistID != nil {
+			fail(w, http.StatusBadRequest, errors.New("send one nonempty playlist path without another selector"))
+			return
+		}
+		for _, part := range req.PlaylistPath {
+			if strings.TrimSpace(part) == "" {
+				fail(w, http.StatusBadRequest, errors.New("empty playlist path component"))
+				return
+			}
+		}
+	}
 	if req.Playlist != "" && req.PlaylistID != nil {
 		fail(w, http.StatusBadRequest, errors.New("send playlist (a title) or playlist_id, not both"))
 		return
@@ -365,7 +381,9 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		}
 		var tracks []analyzer.PlaylistTrack
 		var err error
-		if req.PlaylistID != nil {
+		if req.PlaylistPath != nil {
+			tracks, err = pl.PlaylistTracksByPath(m.ctx, req.PlaylistPath)
+		} else if req.PlaylistID != nil {
 			tracks, err = pl.PlaylistTracksByID(m.ctx, *req.PlaylistID)
 		} else {
 			tracks, err = pl.PlaylistTracks(m.ctx, req.Playlist)

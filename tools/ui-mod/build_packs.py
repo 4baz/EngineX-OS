@@ -13294,12 +13294,21 @@ def _craylist_analyze_ui(files_ui):
         const pDev = Planck.getProperty("/Client/Librarian/DevicesController/CurrentDevice")
         return pDev && pDev.translator ? String(pDev.translator.string || "") : ""
     }
-    readonly property string scAnalyzePlaylist: {
-        const idx = currentModelIndex
-        if (!idx || !idx.model) return ""
-        const shown = idx.model.data(idx, Qt.DisplayRole)
-        return shown ? String(shown) : ""
+    // ListsModel.id is breadcrumb text. Neither uniqueId nor databaseIdRole
+    // reliably identifies a Playlist row. Walk the source indices, not the visible rows.
+    function scPlaylistSelection(idx, deviceRoot, device) {
+        const names = []
+        while (idx && idx.valid && idx !== deviceRoot) {
+            if (!idx.model || !idx.model.getRoles || names.length >= 128) return ""
+            const row = idx.model.getRoles(idx)
+            if (!row || (row.devicePath && row.devicePath !== device)) return ""
+            if (typeof row.id !== "string" || !row.id.trim()) return ""
+            names.unshift(row.id)
+            idx = idx.parent
+        }
+        return idx === deviceRoot && names.length ? JSON.stringify(names) : ""
     }
+    readonly property string scAnalyzePlaylist: scPlaylistSelection(currentModelIndex, rootModelIndex, scAnalyzeDevice)
     readonly property bool scAnalyzeCanStart: !songEditMode &&
         scAnalyzePlaylist !== "" &&
         scAnalyzeDevice.indexOf("/") === 0 &&
@@ -13313,7 +13322,7 @@ def _craylist_analyze_ui(files_ui):
         ('if (scAnalyzeBusy || !path || path.indexOf("/") !== 0 || scAnalyzeIsEngineLib(path)) return',
          'if (scAnalyzeBusy || !path || scAnalyzeDevice.indexOf("/") !== 0 || scAnalyzeIsEngineLib(scAnalyzeDevice)) return'),
         ('x.send(JSON.stringify({ path: path, force: false }))',
-         'x.send(JSON.stringify({ path: scAnalyzeDevice, playlist: path }))'),
+         'x.send(JSON.stringify({ path: scAnalyzeDevice, playlist_path: JSON.parse(path) }))'),
         ('onClicked: scStartAnalyze(scAnalyzeTargetPath)', 'onClicked: scStartAnalyze(scAnalyzePlaylist)'),
         ('EngineX_FilesAnalyzeBtn', 'EngineX_CraylistAnalyzeBtn'),
         ('EngineX_FilesAnalyzeLabel', 'EngineX_CraylistAnalyzeLabel'),

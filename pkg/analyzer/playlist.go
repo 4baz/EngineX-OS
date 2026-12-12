@@ -65,6 +65,47 @@ func (l *Library) PlaylistTracks(ctx context.Context, title string) ([]PlaylistT
 	return nil, fmt.Errorf("library: %d playlists are named %q; send playlist_id to pick one", len(ids), title)
 }
 
+// PlaylistTracksByPath resolves Engine's selected breadcrumb, excluding the
+// device root. Titles may contain slashes and may repeat in different folders.
+// Read one hierarchy snapshot and never fall back to a same-named sibling.
+func (l *Library) PlaylistTracksByPath(ctx context.Context, path []string) ([]PlaylistTrack, error) {
+	if len(path) == 0 {
+		return nil, errors.New("library: empty playlist path")
+	}
+	rows, err := l.db.QueryContext(ctx, "SELECT id, COALESCE(parentListId,0), title FROM Playlist WHERE title IS NOT NULL")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type child struct {
+		parent int64
+		name   string
+	}
+	ids := make(map[child]int64)
+	for rows.Next() {
+		var key child
+		var id int64
+		if err := rows.Scan(&id, &key.parent, &key.name); err != nil {
+			return nil, err
+		}
+		if _, duplicate := ids[key]; duplicate {
+			id = 0
+		}
+		ids[key] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var id int64
+	for _, name := range path {
+		id = ids[child{id, name}]
+		if id <= 0 {
+			return nil, errors.New("library: playlist path missing or ambiguous")
+		}
+	}
+	return l.playlistTracks(ctx, id)
+}
+
 // PlaylistTracksByID lists the tracks of the playlist with this id, in playlist order.
 func (l *Library) PlaylistTracksByID(ctx context.Context, id int64) ([]PlaylistTrack, error) {
 	if l == nil || l.db == nil {
