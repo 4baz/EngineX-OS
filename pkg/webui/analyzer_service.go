@@ -583,15 +583,52 @@ func (s *Server) checkAnalyzerRow(ctx context.Context, req analyzerTrackRequest,
 	if err != nil {
 		return http.StatusInternalServerError, "library unreadable"
 	}
-	if req.TrackID > 0 && strings.HasPrefix(stored, "../") {
-		if want := filepath.Join(lib, filepath.FromSlash(stored)); want != file {
-			if resolved, e := filepath.EvalSymlinks(want); e != nil || resolved != file {
-				return http.StatusUnprocessableEntity, "path does not belong to the track"
-			}
-		}
+	if req.TrackID > 0 && !storedPathIsFile(lib, stored, file) {
+		return http.StatusUnprocessableEntity, "path does not belong to the track"
 	}
 	if analyzed || rekordbox || locked || thirdParty {
 		return http.StatusConflict, "the track already has an analysis, or a locked or edited grid"
 	}
 	return 0, ""
+}
+
+// storedPathIsFile reports whether a Track row's stored path names file (already resolved, symlinks included). It
+// covers every form a row can hold: relative to the Engine Library ("../Music/a.flac", "../../../data/downloads/
+// TIDAL/<sha1>"), relative to the volume root ("Music/a.flac"), and absolute. Engine can store a streaming download
+// without the extension the file on disk has, and a drive's m.db can spell that download through /data/downloads/
+// from another depth; both still name the same file. A row with no file path (empty, or a streaming:// URI) names
+// no file, so a request that pairs it with a file is refused: the deck then analyzes the track itself.
+func storedPathIsFile(lib, stored, file string) bool {
+	stored = strings.ReplaceAll(strings.TrimSpace(stored), "\\", "/")
+	if stored == "" || strings.Contains(stored, "://") || strings.ContainsRune(stored, 0) {
+		return false
+	}
+	var cands []string
+	switch native := filepath.FromSlash(stored); {
+	case filepath.IsAbs(native):
+		cands = []string{filepath.Clean(native)}
+	case strings.HasPrefix(stored, "../"):
+		cands = []string{filepath.Join(lib, native)}
+	default:
+		cands = []string{filepath.Join(lib, native), filepath.Join(filepath.Dir(lib), native)}
+	}
+	if _, rest, ok := strings.Cut(stored, "/data/downloads/"); ok && rest != "" {
+		if i := strings.LastIndex(filepath.ToSlash(file), "/data/downloads/"); i >= 0 {
+			cands = append(cands, filepath.Join(file[:i], "data", "downloads", filepath.FromSlash(rest)))
+		}
+	}
+	for _, c := range cands {
+		if c == file {
+			return true
+		}
+		if resolved, err := filepath.EvalSymlinks(c); err == nil && resolved == file {
+			return true
+		}
+		// A download (named by its 40-hex SHA-1) stored without its extension: the file is the same path plus the
+		// extension.
+		if isHex40Lower(filepath.Base(c)) && filepath.Ext(file) != "" && c+filepath.Ext(file) == file {
+			return true
+		}
+	}
+	return false
 }
