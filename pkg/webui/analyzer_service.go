@@ -47,6 +47,8 @@ const (
 var (
 	analyzerMinTimeout = 20 * time.Second // floor of the derived deadline
 	analyzerMaxTimeout time.Duration      // optional test cap; production leaves the duration uncapped
+	// analyzeTrackProgress is the v1.1 analysis; a variable only so a test can make it fail after the first record.
+	analyzeTrackProgress = (*Jobs).AnalyzeTrackNativeProgress
 )
 
 // analyzerWriteGrace is how long past the analysis deadline the reply may still take to write. A client that
@@ -390,7 +392,7 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
 		var e error
 		if streamV11 {
-			out, e = s.jobs.AnalyzeTrackNativeProgress(file, t, func(block []byte) error {
+			out, e = analyzeTrackProgress(s.jobs, file, t, func(block []byte) error {
 				return writeStream(1, block)
 			})
 		} else {
