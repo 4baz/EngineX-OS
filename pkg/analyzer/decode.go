@@ -152,11 +152,16 @@ func decodeFile(path string, ticker Ticker) (audio *Audio, err error) {
 	case sniffFLAC:
 		return DecodeFLAC(br)
 	case sniffOgg:
+		if !oggIsVorbis(br) {
+			// Opus: only the helper reads it, as in DecodeLocalFile (#11: "no decoder here", not a read failure).
+			return nil, fmt.Errorf("%w: Ogg audio that is not Vorbis (Opus)", ErrUnsupportedAudio)
+		}
 		return decodeOggVorbis(br, ticker, MaxDecodedSamples)
 	case sniffMP3Sync:
 		return DecodeMP3(br)
 	}
-	return nil, fmt.Errorf("analyzer: unsupported audio format: %s", path)
+	// Same text as before; wrapped so callers can tell "no decoder here" from a read failure (#11).
+	return nil, fmt.Errorf("%w: %s", ErrUnsupportedAudio, path)
 }
 
 // WAVE 格式码。

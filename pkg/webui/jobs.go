@@ -1988,6 +1988,15 @@ func (j *Jobs) analyzeLocalFileProgress(path string, t *resourceguard.Throttle, 
 // analysis instead of storing an invented 120 BPM grid.
 var errNoGrid = errors.New("analyzer: no beat grid found")
 
+// dspFoundNoGrid reports whether an error of the DSP fallback means the track has no grid to find, rather than a
+// failure: no onset energy at all (analyzer.ErrNoOnsets), an onset envelope too short or too flat for a tempo
+// (analyzer.ErrTooShort), or a container the whole-track decoder does not read (analyzer.ErrUnsupportedAudio: the
+// stream pass decoded it through the helper, so there is simply no DSP fallback for it, like the size skip).
+// Anything else (cancellation, a deadline, a read or decoder error) is a failure.
+func dspFoundNoGrid(err error) bool {
+	return errors.Is(err, analyzer.ErrNoOnsets) || errors.Is(err, analyzer.ErrTooShort) || errors.Is(err, analyzer.ErrUnsupportedAudio)
+}
+
 // analyzeFileFormats analyzes one file. neutralGrid keeps the behaviour of imports of downloads for a track with no
 // grid: a neutral 120 BPM grid with the measured waveforms and key. Without it such a track is errNoGrid.
 func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
@@ -2091,13 +2100,23 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	// the whole track into memory and gives up at analyzer.MaxDecodedSamples, so a track the stream
 	// pass measured as longer than that is not decoded a second time: on a long mix that decode
 	// used to fill about 128 MB (more while the buffer grows) only to fail.
+	//
+	// Only a genuine "no grid" from the DSP analyzer (see dspFoundNoGrid) or that size skip counts as a track with
+	// no grid. A cancellation, a read or decoder failure is returned as it is, so the job reports it as a failure
+	// instead of counting the track as beatless (left_for_player) or giving an import the neutral grid (#11).
 	if res.TotalSamples > dspFallbackMaxSamples {
 		log.Printf("ai-beatgrid: %d samples exceed the DSP fallback's PCM budget; no DSP fallback", res.TotalSamples)
-	} else if _, dspRes, derr := dsp(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
-		res.BPM = dspRes.BPM
-		res.FirstBeat = dspRes.FirstBeat
-		res.Beatgrid = dspRes.Beatgrid
-		return meta, res, nil
+	} else {
+		_, dspRes, derr := dsp(path, analyzer.Options{Ticker: t})
+		if derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
+			res.BPM = dspRes.BPM
+			res.FirstBeat = dspRes.FirstBeat
+			res.Beatgrid = dspRes.Beatgrid
+			return meta, res, nil
+		}
+		if derr != nil && !dspFoundNoGrid(derr) {
+			return meta, nil, derr
+		}
 	}
 	if !neutralGrid {
 		return meta, nil, errNoGrid
