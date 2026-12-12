@@ -112,7 +112,7 @@ type Jobs struct {
 	// netease returns the NetEase login a session may fetch audio with, or nil.
 	cloud       func(session, kind string, guest bool) *providers.Cloud
 	cloudActive func(providers.Track) bool
-	// aiBeatgrid reports the ai_beatgrid setting (pkg/beatgrid replaces the analyzer's grid).
+	// aiBeatgrid reports the analyzer choice, analysis_engine=beatgridx (pkg/beatgrid replaces the analyzer's grid).
 	aiBeatgrid func() bool
 	netease    func(session string, guest bool) *providers.Netease
 	// neteaseDirect reports whether NetEase tracks skip Deemix; nil tries Deemix first.
@@ -2116,7 +2116,7 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	return meta, res, nil
 }
 
-// refineBeatgrid runs the AI beatgrid engine when ai_beatgrid is on. Its grid replaces the
+// refineBeatgrid runs the AI beatgrid engine when BeatGridX is the chosen analyzer. Its grid replaces the
 // analyzer's only when it is valid; otherwise (no beat structure, model unavailable) the analyzer's
 // result stays. Only a throttle error (cancel, shutdown) is returned.
 func (j *Jobs) refineBeatgrid(audio *analyzer.Audio, res *analyzer.Result, t *resourceguard.Throttle) error {

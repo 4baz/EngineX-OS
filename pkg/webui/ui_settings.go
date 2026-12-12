@@ -611,7 +611,6 @@ func uiFxTimeInteger(text string) (int64, error) {
 // loadUI must be called with uiMu held. Bad or missing values get defaults.
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
-	analysisEngineSeen := false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
@@ -685,14 +684,11 @@ func (s *Server) loadUI() uiSettings {
 			v.MasterLimiter = val == "1"
 		case "auto_gain":
 			v.AutoGain = val == "1"
-		case "ai_beatgrid":
-			if !analysisEngineSeen {
-				v.AIBeatgrid = val == "1" || strings.EqualFold(val, "true")
-			}
 		case "analysis_engine":
-			// The hook and the deck read this line; it wins over ai_beatgrid, which older files carry alone.
+			// The only line that selects the analyzer, as in the hook and the deck. The old ai_beatgrid switch of
+			// 5.4.0.2 is ignored (#10): a file that carries only ai_beatgrid=1 means Engine everywhere, the
+			// hook's first-load analysis included, and the DJ picks BeatGridX once.
 			if slices.Contains(uiAnalyzers, val) {
-				analysisEngineSeen = true
 				v.AIBeatgrid = val == analyzerBeatGridX
 			}
 		case "phono_a":
@@ -1089,7 +1085,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		text += "auto_gain=1\n"
 	}
 	if !v.AIBeatgrid {
-		text += "ai_beatgrid=0\n" // older builds default to BeatGridX without this line
+		// Read only by 5.4.0.2 and older, which turn AI Beatgrid on only for ai_beatgrid=1; this build ignores
+		// the line. No ai_beatgrid=1 is written for BeatGridX either, so a downgrade never switches it on (#10).
+		text += "ai_beatgrid=0\n"
 	}
 	// Always explicit: the Engine hook takes over analysis only for the exact value beatgridx.
 	text += "analysis_engine=" + analyzerName(v.AIBeatgrid) + "\n"

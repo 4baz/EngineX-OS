@@ -206,8 +206,9 @@ func TestAnalysisEngineSettingDefaultPersistsAndIsShared(t *testing.T) {
 	if code != 200 || v.Analyzer != "engine" || v.AIBeatgrid || jobs.beatGridXSelected() {
 		t.Fatalf("engine: %d %+v", code, v)
 	}
-	// The same value the deck reads from settings.conf (ai_beatgrid) carries the choice.
-	if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !strings.Contains(string(b), "\nai_beatgrid=0\n") {
+	// The line the deck and the hook read from settings.conf (analysis_engine) carries the choice; ai_beatgrid=0
+	// keeps a downgrade to 5.4.0.2 on Engine.
+	if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !strings.Contains(string(b), "\nanalysis_engine=engine\n") || !strings.Contains(string(b), "\nai_beatgrid=0\n") {
 		t.Fatalf("settings.conf: %q", b)
 	}
 	if v := ui.loadUI(); v.Analyzer != "engine" || jobs.beatGridXSelected() {
@@ -491,6 +492,62 @@ func TestAnalysisEngineSettingsConfCarriesAnalysisEngine(t *testing.T) {
 	}
 	if v := ui.loadUI(); v.Analyzer != "engine" {
 		t.Fatalf("an older file with only ai_beatgrid=0 selects Engine: %+v", v)
+	}
+}
+
+// #10: a 5.4.0.2 settings.conf carries only the old switch. Without an analysis_engine line the old
+// ai_beatgrid=1 is ignored, so the Web Console, the deck and the hook's first-load analysis (which reads only
+// analysis_engine=) all say Engine; the DJ picks BeatGridX once. Loading writes nothing to the file.
+func TestAnalysisEngineIgnoresOldAIBeatgridAfterUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	jobs := NewJobs(Pipeline{})
+	defer jobs.Close()
+	ui := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, jobs)
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+	path := filepath.Join(dir, "settings.conf")
+	for _, old := range []string{
+		"lang=en\nai_beatgrid=1\n",
+		"lang=en\nai_beatgrid=true\n",
+		"ai_beatgrid=1\nanalysis_engine=bogus\n",
+		"analysis_engine=auto\nai_beatgrid=1\n",
+	} {
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if v := ui.loadUI(); v.Analyzer != "engine" || v.AIBeatgrid || jobs.beatGridXSelected() {
+			t.Fatalf("%q must mean Engine: %+v", old, v)
+		}
+		if b, _ := os.ReadFile(path); string(b) != old {
+			t.Fatalf("loading must not rewrite %q: %q", old, b)
+		}
+		if code, v := uiGet(t, srv.URL); code != 200 || v.Analyzer != "engine" || v.AIBeatgrid {
+			t.Fatalf("%q: console shows %d %+v", old, code, v)
+		}
+	}
+	// An explicit choice still selects BeatGridX, wherever the old line sits.
+	for _, chosen := range []string{
+		"analysis_engine=beatgridx\n",
+		"ai_beatgrid=0\nanalysis_engine=beatgridx\n",
+		"analysis_engine=beatgridx\nai_beatgrid=0\n",
+		"ai_beatgrid=1\nanalysis_engine=beatgridx\n",
+	} {
+		if err := os.WriteFile(path, []byte(chosen), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if v := ui.loadUI(); v.Analyzer != "beatgridx" || !v.AIBeatgrid || !jobs.beatGridXSelected() {
+			t.Fatalf("%q must mean BeatGridX: %+v", chosen, v)
+		}
+	}
+	// The next save of an unrelated setting keeps Engine and writes it out explicitly.
+	if err := os.WriteFile(path, []byte("lang=en\nai_beatgrid=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, v := uiPost(t, srv.URL, "autoGain=1"); code != 200 || v.Analyzer != "engine" || jobs.beatGridXSelected() {
+		t.Fatalf("unrelated save: %d %+v", code, v)
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "\nanalysis_engine=engine\n") || strings.Contains(string(b), "ai_beatgrid=1") {
+		t.Fatalf("unrelated save switched the analyzer: %q", b)
 	}
 }
 

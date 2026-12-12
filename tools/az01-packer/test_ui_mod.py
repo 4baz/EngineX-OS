@@ -23534,7 +23534,10 @@ class AnalyzerChoiceDeckTest(unittest.TestCase):
         # Every path that learns a setting also learns the analyzer: server push, ui JSON, settings.conf.
         self.assertIn('else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val', src)
         self.assertIn('scAnalyzer = v.analyzer === "beatgridx"', src)
-        self.assertIn('else if (key === "ai_beatgrid") root.scAnalyzer = (val === "1" || val === "true") ? "beatgridx" : "engine"', src)
+        # #10 (maintainer's decision): the settings.conf reader takes only analysis_engine. The 5.4.0.2 switch
+        # ai_beatgrid no longer selects BeatGridX, so a file with only ai_beatgrid=1 reads Engine, as the hook does.
+        self.assertIn('else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val', src)
+        self.assertNotIn('else if (key === "ai_beatgrid") root.scAnalyzer', src)
         # The old on/off wording is not on the deck, and the choice re-analyzes nothing.
         self.assertNotIn("AI Beatgrid", entries)
         self.assertIn("Nothing is re-analyzed", entries)
@@ -23563,6 +23566,59 @@ assert.deepEqual(read("analysis_engine=auto\\ncolor_fx_engine=modern\\n"), ["eng
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node needed for the settings.conf reader")
+    def test_settings_conf_with_only_the_old_ai_beatgrid_switch_reads_engine(self):
+        # #10: a 5.4.0.2 settings.conf with AI Beatgrid on carries only ai_beatgrid=1. The hook's first-load
+        # analysis reads only analysis_engine= and uses Engine, so the deck's Analysis Engine row must say Engine
+        # too; only an explicit analysis_engine=beatgridx selects BeatGridX, wherever the old line sits.
+        fn = re.search(r"function scParseSettingsConf\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
+        script = f"""
+const assert = require('node:assert/strict');
+const state = {{}};
+globalThis.root = new Proxy(state, {{ get: (t, k) => t[k], set: (t, k, v) => {{ t[k] = v; return true; }} }});
+function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
+function scFxMsApply(m, v) {{}}
+{fn}
+const read = text => {{ scParseSettingsConf(text); return state.scAnalyzer; }};
+assert.equal(read("lang=en\\nai_beatgrid=1\\n"), "engine", "5.4.0.2 file with AI Beatgrid on");
+assert.equal(read("ai_beatgrid=true\\n"), "engine", "true spelling");
+assert.equal(read("ai_beatgrid=1\\nanalysis_engine=bogus\\n"), "engine", "unknown analysis_engine");
+assert.equal(read("analysis_engine=beatgridx\\n"), "beatgridx", "explicit choice");
+assert.equal(read("analysis_engine=beatgridx\\nai_beatgrid=0\\n"), "beatgridx", "old line after the choice");
+assert.equal(read("ai_beatgrid=1\\nanalysis_engine=engine\\n"), "engine", "explicit Engine");
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc needed to run the hook's settings reader")
+    def test_first_load_decision_reads_only_analysis_engine(self):
+        # #10: the hook's first-load analysis (engine_ui_hook.c, read only here) decides from analysis_engine=
+        # alone, so a 5.4.0.2 file with only ai_beatgrid=1 keeps Engine, as the deck and the Web Console now say.
+        # The hook did not change for #10; this pins the third reader to the same rule.
+        src = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
+        fn = re.search(r"static int oa_bgx_enabled\(void\) \{[\s\S]*?\n\}", src).group(0)
+        self.assertNotIn("ai_beatgrid", fn)
+        harness = (
+            "#include <stdio.h>\n#include <string.h>\nstatic const char *settings;\n#define SC_UI_SETTINGS settings\n"
+            + fn
+            + "\nint main(int argc, char **argv) { settings = argv[1]; return oa_bgx_enabled() ? 10 : 20; }\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            c, exe, conf = Path(tmp, "h.c"), Path(tmp, "h"), Path(tmp, "settings.conf")
+            c.write_text(harness)
+            subprocess.run(["gcc", "-o", str(exe), str(c)], check=True)
+            for text, want in (
+                ("lang=en\nai_beatgrid=1\n", 20),
+                ("ai_beatgrid=true\n", 20),
+                ("ai_beatgrid=1\nanalysis_engine=bogus\n", 20),
+                ("ai_beatgrid=0\nanalysis_engine=beatgridx\n", 10),
+                ("analysis_engine=beatgridx\n", 10),
+                ("analysis_engine=engine\nai_beatgrid=1\n", 20),
+            ):
+                conf.write_text(text)
+                self.assertEqual(subprocess.run([str(exe), str(conf)]).returncode, want, text)
+            self.assertEqual(subprocess.run([str(exe), str(Path(tmp, "missing"))]).returncode, 20, "no file")
 
     def test_four_language_strings(self):
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
