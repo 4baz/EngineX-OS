@@ -1148,7 +1148,7 @@ mt_13_b=$(stat -c %Y "$j")
 role_case 24 24 '"Right"' stock
 mt_24=$(stat -c %Y "$j")
 [[ $mt_24 != "$mt_13_a" ]] || fail "4-deck role switch (13->24) must change assignment mtime ($mt_13_a)"
-[[ $mt_24 != "$stock_mt" ]] || fail "4-deck role 24 mtime must differ from stock file ($stock_mt)" 
+[[ $mt_24 != "$stock_mt" ]] || fail "4-deck role 24 mtime must differ from stock file ($stock_mt)"
 role_case 12 12 'Planck.getProperty' own
 role_case 34 34 'Planck.getProperty' own
 role_case 1 1 '"Left"' none

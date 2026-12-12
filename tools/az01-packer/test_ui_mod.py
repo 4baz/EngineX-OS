@@ -22627,7 +22627,7 @@ scSaveStreamSort();
 assert.deepEqual(calls.pop(), ['bpm', 'desc', true, collectionController], 'the click saves and loads the list');
 sortRole = 'playOrder'; sortOrder = 0; scSaveStreamSort();
 assert.deepEqual(calls.pop(), ['playOrder', 'asc', true, collectionController], 'root turns Play Order into the gateway default');
-""" 
+"""
         self.run_js(script)
         # A root without the saver (another pack) does not break the menu.
         self.run_js("""
