@@ -1,13 +1,13 @@
 # EngineX OS 5.4.0.3 Release and Issue Fix Record
 
-> **SKELETON**: every `TBD` and `<...>` placeholder must be filled from the real build and gate runs before the release is published.
+> **RC1**: Local release candidate. Publication, per-issue commit links and physical-deck acceptance are pending.
 
-- **Date**: `<date of release>` (UTC+7)
-- **Tag / Release**: `v5.4.0.3` (new version, no `-rN`), `https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.3`, published as `--latest` after the gates pass
-- **Scope**: `v5.4.0.2` → `v5.4.0.3` (build commit `<sha>`, pushed to `origin/main` before the build)
+- **Release tag in the manifest**: `v5.4.0.3`
+- **Scope**: `v5.4.0.2` → `v5.4.0.3`, from a clean archive of local build commit `6924e85911b17a913767cef95b1dbde8aa5a7bd9`.
+
 - **Rollback point**: tag `v5.4.0.2` (`f684428c`)
 - **Artifacts**: 20 release artifacts (`16 *-Update.img` [8 Gen-1 + 8 Gen-2] + `4 EngineX-Installer-5.4.0.3-*`), plus `RELEASE-TAG.txt`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` (23 files total)
-- **Signature**: `SHA256SUMS.txt` signed on the build host (`sign-release.sh`) and verified with `enginex-sign --verify --tag v5.4.0.3`: `<result>`
+- **Signature**: `SHA256SUMS.txt` signed on the build host (`sign-release.sh`) and verified with `enginex-sign --verify --tag v5.4.0.3`: PASS (all 21 entries)
 - **Real-deck impact**: the first boot purges the shared Qt/Mesa shader and QML caches (48 MiB cap, then rebuilt on `/data`); `libengine-ui-hook.so` is rebuilt (new hook sites: link TCP keepalive, recording guard, Mesa redirect, `lc6000-usb-hub`, battery brightness); the UI pack gains `.pack.bin` with fallback to loose files; the boot splash shows `5.4.0.3`. New settings start at the stock behaviour (`Analysis Engine` = `Engine`, `Color FX Engine` = `Classic`). Settings, library and music are kept.
 
 ---
@@ -45,12 +45,12 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 | **PR #392 SoundCloud web client ID and database repair warning (Djpd66)** | `pkg/providers`, `pkg/dbhealer`: refresh the public ID after 24 h; the latest-started successful refresh wins, and a failed newer refresh does not erase an older success. A busy checkpoint remains a warning | - | `<sha:SoundCloud client ID age>`, `<sha:SoundCloud refresh order>`, `<sha:dbhealer busy checkpoint warning>` | no live SoundCloud session in the supplied reports |
 | **Mod Hub validator parity** | `docs/mods`, `pkg/mods` | - | `TBD` | - |
 | **Stems Manager (Web Console) and deck `Analyze Again?` prompt** | `internal/stems`, `pkg/webui`, `build_packs.py`: recheck the loaded track at the warning, distinguish a queued render from a refusal, and name refused requests in the Console language | 626–634, 645–646; gaps 36–37 | `<sha:Stems recalculation and removal safeguards>`, `<sha:translate Stems refusal reasons>` | real-deck acceptance open (see section 1c) |
-| **Boot splash never reuses a stock glyph slot for a different digit (stock 5.4.0 printed `5.4.0.4`)** | `tools/splash/splash_tool.py` | 623 | `TBD` | `TBD` (decode of the three Gen-1 splashes on the final candidate) |
+| **Boot splash never reuses a stock glyph slot for a different digit (stock 5.4.0 printed `5.4.0.4`)** | `tools/splash/splash_tool.py` | 623 | `TBD` | All three decoded RC1 splashes show 5.4.0.3 |
 | **Analysis engine choice: Engine (default) or BeatGridX, first-load hand-off, `Analyze Playlist`, every format Engine plays (PR #445, #290)** | `pkg/analyzer` (one analyzer per request, float32 band peaks, overview bins published once, playlist identity and order), `engine_ui_hook.c` (first-load takeover client: split CR/LF reads, one time budget from the track length, stall watchdog, fall back to Engine), `build_packs.py` (`Profile → Library → Analysis Engine`, `Analyze Playlist`), `pkg/webui`, `i18n.tsv`; BeatGridX MP3 decode about 1.1× WAV (was 4×) | 644 (also 608, 619) | `<sha:analysis engine choice and playlist Analyze>`, `<sha:BeatGridX first-load takeover>`, `<sha:BeatGridX MP3 speed>` | sandbox: first-load proof 24/24 with the real Engine on Gen-1 `JP07` and SC LIVE 4; `PRIME 4 G2` / `SYSTEM ONE` static only; real deck pending (first load, audio continuity, waveform and key parity) |
 | **BeatGridX checks the recording and respects existing grids on first load** | `pkg/webui/analyzer_service.go` | 647–648 | `78dc16009` | Ambiguous downloads are refused; locked and analyzed rows keep their grids. |
 | **Stems Manager verifies the same track at hand-off, removal and render** | `pkg/webui/stems_manager.go`, `tools/ui-mod/build_packs.py` | 649 | `32f1ec66d` | USB and SD actions still need the physical retest in gap 37. |
-| **BeatGridX R3 P1: a late helper buffer cannot return as success** | `pkg/analyzer/avdec.go`: caller-side Tick-only deadline check after a successful helper read | 650 | `TBD` | ARM race confirmation pending; no physical-deck timing measurement |
-| **BeatGridX R3 P1: an installed decoder restart failure is not beatless** | `pkg/analyzer/local.go`, `pkg/webui/jobs.go`: preserve the helper's actual failure while keeping missing/unsupported decoder answers distinct | 651 | `TBD` | ARM race confirmation pending; no physical-deck failure-display check |
+| **BeatGridX R3 P1: a late helper buffer cannot return as success** | `pkg/analyzer/avdec.go`: caller-side Tick-only deadline check after a successful helper read | 650 | `TBD` | ARM race tests passed; no physical-deck timing measurement |
+| **BeatGridX R3 P1: an installed decoder restart failure is not beatless** | `pkg/analyzer/local.go`, `pkg/webui/jobs.go`: preserve the helper's actual failure while keeping missing/unsupported decoder answers distinct | 651 | `TBD` | ARM race tests passed; no physical-deck failure-display check |
 | **Color FX: `Color FX Engine` `Classic` / `New`, twelve recreated processors, nine new styles; `Classic` at the measured render rate with a continuous resonant `Filter` and click-free fast moves** | `tools/ui-mod/colorfx/` (portable processors and conformance suite), `engine_ui_hook.c` (bank handover, 30 ms style crossfade, bounded callback copy), `build_packs.py` (`Profile → Playback → Color FX Engine`), `pkg/webui` (setting, Settings Copy), `i18n.tsv` | 637 (also 501, 539) | `<sha:Color FX New engine>`, `<sha:Color FX Classic round 2>` | RT, Color FX, PX golden and JC11 render pass; real all-in-one listening check pending (44.1, 48 and 96 kHz) |
 | **MIXSTREAM PRO family `Reverb` Sweep FX is created again (`NH08`, `NH08S`, `NH10`)** | `engine_ui_hook.c`: one board-gated Engine edit per 32-bit Engine build in the `EDIT_MIXSTREAM_FX` group, exact model plus its own Engine profile, the whole group left stock on any unknown byte; Gen-2 gate expected counts per product | 530 | `<sha:restore Mixstream Filter Reverb construction>`, `<sha:Gen-2 gate counts per product>` | real `Mixstream Pro` / `Pro+` / `Pro Go` listening check pending |
 | **#453 SYSTEM ONE settings fit the portrait screen; every EngineX settings page checked at the smallest and largest UI Scale** | `build_packs.py` (the `Layout` view row takes two lines when it does not fit; rows stack their control when it has no room), `tools/az01-packer/doc-shots.sh` and the layout probe | 635, 636; gap 38 | `<sha:Layout view row fits portrait screens>`, `<sha:rows stack when the control has no room>` | real-Engine render matrix `bad=0` (PRIME 4 image at 800×1280 and 1280×800, SC5000, UI Scale 75 % / 110 %, en / zh-Hans / zh-Hant / es); real SYSTEM ONE pending |
@@ -83,8 +83,10 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 
 ## 2. Verification & Release Gate Results
 
-### 2.1 Automated suites (final integration, phase A)
-All runs are on the build hosts: the Go and Python suites on one, the firmware-lab, C and sandbox tests on the other. The release candidate's own runs (RC1 image checks and gates) are added in phase B. Commit SHAs here are local and change with the identity rewrite before the push.
+### 2.1 Automated suites
+**RC1 checks:** On the merged code, `gofmt -l .` was clean, `go vet ./...` and the armhf cross-build passed. A fresh `go test -race -count=1 -timeout 40m` passed all tests in `internal/stems/...`, `pkg/analyzer/...` and `pkg/webui/`. The UI suite passed 553/553 with both Chromium relay cases. Of 194 docs, Console and Stems tests, one flagged missing reasons for disabled actions. The updated release notes and test now cover missing audio and drives that cannot be identified; 194/194 passed on rerun, plus three mods tests. Only documentation and the docs regression test changed between the race run and the build.
+
+**Earlier integration evidence:** The following broader suites ran during Phase A. Later checks supersede them where indicated.
 - **Go:** `gofmt -l .` clean; `go vet` clean on all packages. The full `-race` run (80 min limit): 62 of 63 packages passed on the first run. `pkg/bridge` `TestIssue394ExclusiveJoinsCleanerOnReplacedStick` failed 1 time in 30 on this tree and 2 in 30 on `origin/main`: a test that checked the watcher lock a moment too early. The test now retries for up to a second. A mutation that really holds the lock across the join still fails it 3 of 3 times, and 200 of 200 race runs pass. After the fix, the whole of `pkg/bridge` passes `-race`.
 - **Packer suite** (`python3 -m unittest discover -s tools/az01-packer`): 1123 tests, 7 skipped, 1 error. The three Web Console node tests passed the page's whole translation table to `node -e`, which is now over Linux's 128 KiB single-argument limit; they now feed the same script to `node` on stdin. `test_ui_mod` alone on the final tree (with the screenshot tools merged): 547 tests OK, 2 skipped.
 - **Other Python:** `tools/ui-mod` (real 5.4.0 QRC) 84 OK; `tools/stems` 79 OK (1 skipped); `tools/splash` 14 OK; `docs/mods/test_mods.py` 3 OK; `tools/dev/test_renumber_checklist.py` 13 OK, with `renumber_checklist.py --check` changing 0 files; `test_regression_checklist_shape`, `test_docs_audit`, `test_rename234_names` and `test_docs_5403_labels` OK.
@@ -108,10 +110,10 @@ All runs are on the build hosts: the Go and Python suites on one, the firmware-l
   - SC LIVE 4: PASS (33 edits, UI pack loaded).
   - PRIME 4+ `JC11S`: PASS (33 edits).
   - PRIME 4 G2 / SYSTEM ONE `AZ04=1`: PASS (28 edits).
-- **Deck plugin library:** rebuilt twice from clean trees. Both builds are byte-identical to the committed copies (`1998a3cb…e126`).
-- **Layout check (#453)** with the real Engine (`doc-shots.sh` overlap probe, 4 languages):
-  - SC5000 `JP07`: 50 rows on 27 pages;
-  - PRIME 4 `JC11`: 61 rows on 32 pages;
+- **Deck plugin library:** The Phase A hook was replaced after the Color FX changes. Two clean armhf builds matched, SHA-256 `2af051b639899e8534261b023ebf46871a9c51302a364ea5187a4e1941374cdc`. RC1 uses those same bytes. Phase B passed native, armhf and ASan/UBSan module runs, 18 plugin variants, and both RT tests on native and armhf.
+- **Layout check (#453, repeated with the round 4 probe in Phase B)** with the real Engine (`doc-shots.sh` overlap probe, 4 languages):
+  - SC5000 `JP07`: 50 rows across 27 measured views;
+  - PRIME 4 `JC11`: 61 rows across 32 measured views;
   - both: `bad=0 uncovered=0 lost=0`, no QML parse error.
 - **Sandbox and deployment scripts:** all PASS.
   - Scripts: `test_boot_safety.sh`, `test_battery_power_opt.sh`, `test_backend.sh`, `test_backend_private_flag.sh`, `test_tier2_arch_guard.sh`, `test_build_release_only_group.sh`, `test_sclive_rootfs_layout.sh`, `test_rekordbox_unwind.sh` and `tools/dev/test_integrate.sh`.
@@ -168,20 +170,40 @@ Row `530` gained the MIXSTREAM PRO `Reverb` construction.
 
 **Gen-2 candidate sandbox run (not a final image sign-off):** SC LIVE 4: 200 passed, 0 failed. SYSTEM ONE: 156 passed, 0 failed. Its Engine stops before the UI in the sandbox; screen, live Engine and related checks are reported as not covered, not counted as passes. A same-version revision update also passed 156 checks in the sandbox. None of these runs used a physical deck.
 
-### 2.4 Gen-1 spot-checks, splash verification and same-group hash parity
-- Unpack verification for `SC5000`, `SC6000`, `PRIME4`: `"verified": true`, `/etc/enginex/version.txt == 5.4.0.3`: `TBD`
-- 3 Gen-1 decoded splashes and the Gen-2 `SplashScreen.png` match `docs/assets/boot-splash-enginex.png` (sha256 `<sha256>`): `TBD`
-- Same-group identity (`SC5000 == SC5000M == PRIMEGO`, `SC6000 == SC6000M`, `PRIME4 == PRIME2 == MIXSTREAMPRO`): `TBD`
+### 2.4 RC1 images and splash
+
+- SC5000, SC6000 and PRIME 4 unpacked with `"verified": true`. Each reported version `5.4.0.3`, release tag `v5.4.0.3` and the rebuilt hook at both installed paths.
+- Each Gen-1 group shares one image digest: SC5000/SC5000M/PRIMEGO, SC6000/SC6000M and PRIME4/PRIME2/MIXSTREAMPRO.
+- The three decoded boot pictures, all four JP07 UI packs and all 32 Gen-2 language packs match `docs/assets/boot-splash-enginex.png` byte for byte. The picture is upright and reads `5.4.0.3` at bottom right. PNG SHA-256: `b55a5a38c4bcee05a753f818ea4c3e418b930544cc0784fbae81f4e33e7a0044`.
 
 ---
 
 ## 3. Release Artifacts SHA-256 (`v5.4.0.3`, 20 Artifacts + `RELEASE-TAG.txt`)
 
-PLACEHOLDER: copy the 20 rows plus `RELEASE-TAG.txt` from the signed `SHA256SUMS.txt`. The file names are listed in `docs/release-notes-5.4.0.3.md`.
-
-| Artifact | SHA-256 |
+| File | SHA-256 |
 | --- | --- |
-| `<20 artifacts and RELEASE-TAG.txt>` | `<sha256>` |
+| `MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `17a6775776f17b4cade64f3f7d83aa5c183de737f59195b926d8c8498bcadf2f` |
+| `MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `197403e01d42d4e1148b0592b198a83df5b85313f7ec15147ec82fce75790c6d` |
+| `MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `3e3e34fa0eff6c29bfedbb4900cb14d46cdd123f1c8b8b40c8968780446b2682` |
+| `PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `17a6775776f17b4cade64f3f7d83aa5c183de737f59195b926d8c8498bcadf2f` |
+| `PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `17a6775776f17b4cade64f3f7d83aa5c183de737f59195b926d8c8498bcadf2f` |
+| `PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `4474abfe0fad9182da168476df2b02eabbb1fe555faec42f1cce3d5aa38746c5` |
+| `PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `db95ba0953711c1fc1e694d133b8e6d5169fde735b2d29c8631138929caee898` |
+| `PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `86bc322a41fb3ab9b331598330c4057d9348b4877dcd557a38e2b2211151bb1a` |
+| `PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `f4b793b12c3580021cecc62a45ec6487e4f44c7a96e9ef4befbe7ba6db68bf31` |
+| `SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `86bc322a41fb3ab9b331598330c4057d9348b4877dcd557a38e2b2211151bb1a` |
+| `SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `86bc322a41fb3ab9b331598330c4057d9348b4877dcd557a38e2b2211151bb1a` |
+| `SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `eeaefa95ed3f4a2978233b49ad35f5fb4a4b9a01626317d0c17c5c4771c7fccd` |
+| `SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `eeaefa95ed3f4a2978233b49ad35f5fb4a4b9a01626317d0c17c5c4771c7fccd` |
+| `SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `c42fbffb29ea780a2cc67c5b04ddba2a8c2bc8fcd6f48a091c52bd3ecf0efb17` |
+| `SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `f99c40ee6cfe18f98e9cb19ed82528d1f9fddf46167ccf67613c2aaaf0254835` |
+| `SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `4f890697a7594134a5a1b77ac2e6a32a930a49ec223c9d05992b5be4d14e1363` |
+| `EngineX-Installer-5.4.0.3-linux-amd64.tar.gz` | `3f15bebee9f8a7015fc66a553d0d4456c093bbbe601dd536a17f1c2ec5c6976c` |
+| `EngineX-Installer-5.4.0.3-macos-amd64.zip` | `3d13a83f788175fd948311b0e8ec7a0b2fd95aefbb2da2c18bb04f4e08579a00` |
+| `EngineX-Installer-5.4.0.3-macos-arm64.zip` | `861104ad64492a652aa05f8d5edc7e8a0b82d1e76b6d90cd9617ff1aa4199e58` |
+| `EngineX-Installer-5.4.0.3-windows-amd64.zip` | `c1e2966318e8bcf7ff5eb5fa64d0b99f841b79cf89c996066f4fbed7e68171c5` |
+| `RELEASE-TAG.txt` | `6a9d26bea9162acdea1b84472e6ce79719334b5542c9b0b7bb82a43420fd7922` |
+
 
 ---
 
@@ -198,7 +220,7 @@ PLACEHOLDER: copy the 20 rows plus `RELEASE-TAG.txt` from the signed `SHA256SUMS
 - Standard `[NO AUTOMATED TEST]` items: manual dual-deck `MASTER` handoff, stock `LOAD` streaming playback, physical LED check.
 
 ## 5. Issues commented or closed
-`TBD` (see the issue reply plan).
+No issue notifications or closures in the RC1 run.
 
 ## 6. Build-host cleanup (workflow section 9)
 `TBD`
