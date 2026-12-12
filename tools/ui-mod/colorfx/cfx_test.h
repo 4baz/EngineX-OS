@@ -550,15 +550,15 @@ static void cfx_t_conformance_param_code(int effect, const struct cfx_t_opts *o)
 }
 
 /* Hostile input after a rejected prepare (final-round review finding): the pass-through of a processor whose prepare was
- * rejected applies the same input guard as the normal path (cfx_in_guard: |x| <= CFX_IN_LIMIT bit for bit, NaN to 0, infinities and
- * huge finite values to +-CFX_IN_LIMIT), with separate and in-place buffers, mono and stereo. Scenarios: never prepared (mono, the
+ * rejected applies the same input guard as the normal path (|x| <= 64 bit for bit, NaN to 0, infinities and huge finite values
+ * clamped to +/-64), with separate and in-place buffers, mono and stereo. Scenarios: never prepared (mono, the
  * default layout), a fresh instance whose first prepare is rejected for its rate, and an instance that ran engaged audio after a
  * successful prepare and then had a prepare rejected for its rate or for its channel count. The expected value comes from a
  * reference written here, not from the module's own guard. */
 static float cfx_t_guard_ref(float x) {
     if (isnan(x)) return 0.0f;
-    if (x > CFX_IN_LIMIT) return CFX_IN_LIMIT;
-    if (x < -CFX_IN_LIMIT) return -CFX_IN_LIMIT;
+    if (x > 64.0f) return 64.0f;
+    if (x < -64.0f) return -64.0f;
     return x;
 }
 static uint32_t cfx_t_bits(float x) {
@@ -573,7 +573,7 @@ static void cfx_t_conformance_rejected_hostile(int effect) {
                                              "rejected (3 channels) after a good prepare"};
     const float nan_neg = -(float)NAN, denorm = 1.0e-40f;
     const float bad[] = {(float)NAN, nan_neg, (float)INFINITY, -(float)INFINITY, FLT_MAX, -FLT_MAX, 1.0e30f, -1.0e30f, 3.0e38f,
-                         CFX_IN_LIMIT, -CFX_IN_LIMIT, nextafterf(CFX_IN_LIMIT, 1.0e9f), -nextafterf(CFX_IN_LIMIT, 1.0e9f), 1.0e10f, denorm, -0.0f};
+                         64.0f, -64.0f, nextafterf(64.0f, 1.0e9f), -nextafterf(64.0f, 1.0e9f), 1.0e10f, denorm, -0.0f};
     const unsigned nbad = (unsigned)(sizeof bad / sizeof bad[0]);
     static float src[2][N], buf[2][N], ref[2][N];
     for (unsigned chans = 1u; chans <= 2u; ++chans)
