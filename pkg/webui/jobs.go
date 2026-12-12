@@ -1911,6 +1911,14 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	return nil
 }
 
+// The whole-track DSP analyzers, and the longest track (in samples) the BeatGridX fallback hands
+// them: their own PCM limit. Variables only so tests can count the calls and shrink the limit.
+var (
+	analyzeFileDSP              = analyzer.AnalyzeFile
+	analyzeLocalFileDSP         = analyzer.AnalyzeLocalFile
+	dspFallbackMaxSamples int64 = analyzer.MaxDecodedSamples
+)
+
 func formatsCompatible(decoded, inspected string) bool {
 	a, b := strings.ToLower(strings.TrimSpace(decoded)), strings.ToLower(strings.TrimSpace(inspected))
 	if a == b || b == "" {
@@ -1971,9 +1979,9 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	if t != nil {
 		tick = t.Tick
 	}
-	dsp := analyzer.AnalyzeFile
+	dsp := analyzeFileDSP
 	if anyFormat {
-		dsp = analyzer.AnalyzeLocalFile
+		dsp = analyzeLocalFileDSP
 	}
 
 	if !useBGX {
@@ -2062,8 +2070,13 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 
 	// Fallback when BeatGridX returned ErrNoGrid (e.g. beatless/ambient/corrupt override):
 	// try legacy DSP analyzer if within RAM budget, otherwise attach a neutral 120 BPM grid
-	// while preserving the already-computed streaming waveforms and key.
-	if _, dspRes, derr := dsp(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
+	// while preserving the already-computed streaming waveforms and key. The DSP analyzer decodes
+	// the whole track into memory and gives up at analyzer.MaxDecodedSamples, so a track the stream
+	// pass measured as longer than that is not decoded a second time: on a long mix that decode
+	// used to fill about 128 MB (more while the buffer grows) only to fail.
+	if res.TotalSamples > dspFallbackMaxSamples {
+		log.Printf("ai-beatgrid: %d samples exceed the DSP fallback's PCM budget; neutral grid", res.TotalSamples)
+	} else if _, dspRes, derr := dsp(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
 		res.BPM = dspRes.BPM
 		res.FirstBeat = dspRes.FirstBeat
 		res.Beatgrid = dspRes.Beatgrid
