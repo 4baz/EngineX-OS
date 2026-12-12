@@ -9245,7 +9245,7 @@ async function api() {{ return relayResp; }}
   assert.equal(els.relayState.textContent, t('pwUnset'));
 }})().catch(e => {{ console.error(e); process.exit(1); }});
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node"], input=script, capture_output=True, text=True)  # stdin: the embedded T table is over the 128 KiB argument limit
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_web_console_relay_card_live_refresh_and_preserves_unsaved_edits(self):
@@ -9400,7 +9400,7 @@ els.relayCard.ontoggle = syncRelayPoll;
   assert.equal(els.relayUrl.value, 'https://unsaved-draft.example');
 }})().catch(e => {{ console.error(e); process.exit(1); }});
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node"], input=script, capture_output=True, text=True)  # stdin: the embedded T table is over the 128 KiB argument limit
         self.assertEqual(r.returncode, 0, r.stderr)
 
     @unittest.skipUnless(
@@ -9765,7 +9765,7 @@ function type(id, val) {{
   assert.equal(peakGets, 1);
 }})().catch(e => {{ console.error(e); process.exit(1); }});
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node"], input=script, capture_output=True, text=True)  # stdin: the embedded T table is over the 128 KiB argument limit
         self.assertEqual(r.returncode, 0, r.stderr)
 
     @unittest.skipUnless(
