@@ -351,12 +351,15 @@ stemsMgrWhy_read_only:['the drive is read-only now','驱动器现在为只读','
 stemsMgrWhy_target_gone:['the track or its Stems are no longer there','曲目或其 Stems 已不存在','曲目或其 Stems 已不存在了','la pista o sus Stems ya no están'],
 stemsMgrWhy_shared_origin:['another track now uses the same Stems file','现在另一首曲目也使用同一个 Stems 文件','現在另一首曲目也使用同一個 Stems 檔案','otra pista usa ahora el mismo archivo de Stems'],
 stemsMgrWhy_origin_changed:['the track\'s Stems file changed','该曲目的 Stems 文件已变化','該曲目的 Stems 檔案已變更','el archivo de Stems de la pista cambió'],
+stemsMgrWhy_audio_unreadable:['the track\'s audio file cannot be read','无法读取该曲目的音频文件','無法讀取該曲目的音訊檔案','no se puede leer el archivo de audio de la pista'],
 stemsMgrNotSent:['Not sent: {0}','未发送：{0}','未傳送：{0}','No enviadas: {0}'],
 stemsMgrBlock_twin_library:['Two drives carry a library with the same ID; unplug one to manage these Stems','两个驱动器带有相同 ID 的曲库；请拔掉其中一个再管理这些 Stems','兩個磁碟機帶有相同 ID 的資料庫；請拔掉其中一個再管理這些 Stems','Dos unidades tienen una biblioteca con el mismo ID; desconecta una para gestionar estos Stems'],
 stemsMgrBlock_linked_database:['This drive\'s library database is a link to another library; not managed here','此驱动器的曲库数据库是指向另一个曲库的链接；此处不管理','此磁碟機的資料庫是指向另一個資料庫的連結；此處不管理','La base de datos de la biblioteca de esta unidad es un enlace a otra biblioteca; no se gestiona aquí'],
 stemsMgrBlock_read_only:['This drive is read-only; its Stems cannot be changed','此驱动器为只读；不能更改它的 Stems','此磁碟機為唯讀；無法變更它的 Stems','Esta unidad es de solo lectura; sus Stems no se pueden cambiar'],
+stemsMgrBlock_audio_missing:['The track\'s audio file is missing; its Stems are not changed here','曲目的音频文件不存在；此处不更改它的 Stems','曲目的音訊檔案不存在；此處不變更它的 Stems','Falta el archivo de audio de la pista; sus Stems no se cambian aquí'],
+stemsMgrBlock_drive_unverified:['This drive cannot be identified; its Stems are not changed here','无法识别此驱动器；此处不更改它的 Stems','無法識別此磁碟機；此處不變更它的 Stems','No se puede identificar esta unidad; sus Stems no se cambian aquí'],
 stemsMgrBlock_shared_origin:['Two tracks in this library point to this Stems file; it is not changed here, so the other track keeps its Stems','此曲库中有两首曲目指向这个 Stems 文件；为免影响另一首曲目，此处不处理','此資料庫中有兩首曲目指向這個 Stems 檔案；為免影響另一首曲目，此處不處理','Dos pistas de esta biblioteca apuntan a este archivo de Stems; no se cambia aquí para no tocar los Stems de la otra pista'],
-stemsMgrRestarted:['The Console restarted, so {0} request(s) that had not finished were lost. Send them again if you still need them.','控制台已重启，{0} 个未完成的请求已丢失。如仍需要，请重新发送。','主控台已重新啟動，{0} 個未完成的請求已遺失。如仍需要，請重新傳送。','La consola se reinició y se perdieron {0} solicitud(es) sin terminar. Vuelve a enviarlas si aún las necesitas.'],
+stemsMgrRestarted:['The Console restarted, so the outcome of {0} request(s) is unconfirmed: they may have finished before the restart, or been lost. Check their Stems and send them again if needed.','控制台已重启，{0} 个请求的结果无法确认：它们可能已在重启前完成，也可能已丢失。请检查这些曲目的 Stems，如有需要请重新发送。','主控台已重新啟動，{0} 個請求的結果無法確認：它們可能已在重新啟動前完成，也可能已遺失。請檢查這些曲目的 Stems，如有需要請重新傳送。','La consola se reinició y no se puede confirmar el resultado de {0} solicitud(es): pudieron terminar antes del reinicio o perderse. Revisa sus Stems y vuelve a enviarlas si hace falta.'],
 stemsMgrRefreshFailed:['Could not refresh the request list. Trying again in {0} s.','无法刷新请求列表，{0} 秒后重试。','無法重新整理請求清單，{0} 秒後重試。','No se pudo actualizar la lista de solicitudes. Se reintenta en {0} s.'],
 stemsMgrDeckIdle:['The deck has not asked for requests for {0} min. Check that Engine is running and the EngineX interface is on.','碟机已有 {0} 分钟没有领取请求。请确认 Engine 正在运行，且 EngineX 界面已开启。','碟機已有 {0} 分鐘沒有領取請求。請確認 Engine 正在執行，且 EngineX 介面已開啟。','El deck lleva {0} min sin pedir solicitudes. Comprueba que Engine está en marcha y que la interfaz de EngineX está activada.'],
 stemsMgrEng_htdemucs:['HTDemucs','HTDemucs','HTDemucs','HTDemucs'],
@@ -1192,12 +1195,18 @@ let stemsEpoch='',stemsLive=0,stemsLost=0,stemsIdleMin=0,stemsSearchTimer=null;
 // before they are listed, a restart lost them and the page says so. stemsRefreshIn: seconds until the next try after a failed
 // refresh of the list (0 when the last one worked).
 let stemsAcked=new Map(),stemsRefreshFails=0,stemsRefreshIn=0;
+// Refreshes of the request list and of the Stems list are numbered when sent (stemsReqSent, stemsFilesSent). An answer, or an error,
+// older than the newest one applied (stemsReqApplied, stemsFilesApplied; a failed refresh counts as applied, since it schedules the
+// retry) is ignored: a slow old answer never undoes a newer one, such as an old empty list that would stop watching a live request.
+let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0;
 function fmtBytes(n){n=Number(n)||0;if(n>=1073741824)return (n/1073741824).toFixed(2)+' GiB';if(n>=1048576)return (n/1048576).toFixed(1)+' MiB';if(n>=1024)return (n/1024).toFixed(1)+' KiB';return n+' B'}
 // What made a row's Stems, in the Console's language. The server's engineLabel is English; it is the fallback for a code this page
 // does not know. A model name and a host name are shown as they are.
 function stemsEngineText(f){const e=String(f.engine||'');const k='stemsMgrEng_'+e;if(!T[k])return f.engineLabel||e;let s=t(k);const m=String(f.model||'').trim();if(e==='htdemucs'&&m&&m.toLowerCase()!=='htdemucs')s+=' / '+m;const tg=String(f.target||'').toLowerCase(),h=String(f.host||'').trim();const loc=e==='stock'||e==='desktop'?'':tg==='lan'?t('stemsMgrEngLan'):tg==='server'?t('stemsMgrEngServer'):'';if(loc)s+=' ('+loc+(h&&h!=='deck'?': '+h:'')+')';if(f.fallback)s+=' · '+t('stemsMgrEngFallback');return s}
-function stemKey(f){return f.libraryUuid+'\0'+f.trackId}
-function stemItem(f){return{libraryUuid:f.libraryUuid,trackId:f.trackId}}
+// A row is selected by its track and identity token: a refreshed list whose row now names another file or drive drops the check.
+function stemKey(f){return f.libraryUuid+'\0'+f.trackId+'\0'+(f.token||'')}
+// The server queues a request only while the track still yields the token of the row the DJ chose; any change ends it as "changed".
+function stemItem(f){return{libraryUuid:f.libraryUuid,trackId:f.trackId,token:f.token||''}}
 function stemRowOk(f){return !!f.renderable&&f.trackId>0&&!!f.libraryUuid}
 function filteredStems(){if(!lastStemsData||!Array.isArray(lastStemsData.files))return [];const d=$('stemsDriveFilter').value,e=$('stemsEngineFilter').value,q=$('stemsSearch').value.trim().toLowerCase();return lastStemsData.files.filter(f=>(!d||f.drive===d)&&(!e||f.engine===e)&&(!q||(f.title+' '+f.artist+' '+f.album+' '+f.trackPath+' '+f.filename+' '+f.engineLabel+' '+stemsEngineText(f)).toLowerCase().includes(q)))}
 function selectedStemRows(){return filteredStems().filter(f=>stemRowOk(f)&&stemsSelected.has(stemKey(f)))}
@@ -1231,10 +1240,13 @@ function stemsSearchInput(){clearTimeout(stemsSearchTimer);stemsSearchTimer=setT
 // A refresh that fails is said above the list and tried again after 3, 6, 12, 24, then every 30 s, until one works: requests
 // that are waiting are never left unwatched.
 function stemsRetry(){stemsRefreshFails++;stemsRefreshIn=Math.min(30,3*2**Math.min(stemsRefreshFails-1,4));renderStemsWarn();clearTimeout(stemsPoll);stemsPoll=setTimeout(()=>showStemsRequests().catch(()=>{}),stemsRefreshIn*1000)}
-// An acknowledged request is followed until a list shows it. A list under another epoch before that means a restart lost it.
-function stemsAckedSeen(list,ep){if(!ep)return;const ids=new Set(list.map(q=>String(q.id)));for(const [id,e] of [...stemsAcked]){if(ids.has(id)||!e||e===ep)stemsAcked.delete(id);else{stemsLost++;stemsAcked.delete(id)}}}
-async function showStemsRequests(){let v;try{v=await api('stems/requests')}catch(e){stemsRetry();throw e}stemsRefreshFails=0;stemsRefreshIn=0;const list=v.requests||[];const ep=v&&v.epoch?String(v.epoch):'';if(ep&&stemsEpoch&&ep!==stemsEpoch&&stemsLive)stemsLost+=stemsLive;if(ep)stemsEpoch=ep;stemsAckedSeen(list,ep);stemsLive=list.filter(q=>q.status==='pending'||q.status==='running').length;stemsIdleMin=stemsDeckIdleMin(v,list);renderStemsRequests(list);renderStemsWarn();const live=list.some(q=>q.status==='pending'||q.status==='running');clearTimeout(stemsPoll);if(live){stemsHadLive=true;stemsPoll=setTimeout(()=>showStemsRequests().catch(()=>{}),3000)}else if(stemsHadLive){stemsHadLive=false;if(stemsLoaded){try{lastStemsData=await api('stems/files')}catch(e){stemsHadLive=true;stemsRetry();throw e}renderStemsFiles()}}}
-async function showStemsFiles(){lastStemsData=await api('stems/files');stemsLoaded=true;renderStemsFiles();await showStemsRequests()}
+// An acknowledged request is followed until a list shows it, or a list under another epoch confirms the restart: its outcome is then
+// unconfirmed (it may have finished between two refreshes) and is counted. A list of the same epoch that does not show it yet keeps it.
+function stemsAckedSeen(list,ep){if(!ep)return;const ids=new Set(list.map(q=>String(q.id)));for(const [id,e] of [...stemsAcked]){if(ids.has(id)||!e)stemsAcked.delete(id);else if(e!==ep){stemsLost++;stemsAcked.delete(id)}}}
+async function showStemsRequests(){const n=++stemsReqSent;let v;try{v=await api('stems/requests')}catch(e){if(n<stemsReqApplied)return;stemsReqApplied=n;stemsRetry();throw e}if(n<stemsReqApplied)return;stemsReqApplied=n;stemsRefreshFails=0;stemsRefreshIn=0;const list=v.requests||[];const ep=v&&v.epoch?String(v.epoch):'';if(ep&&stemsEpoch&&ep!==stemsEpoch&&stemsLive)stemsLost+=stemsLive;if(ep)stemsEpoch=ep;stemsAckedSeen(list,ep);stemsLive=list.filter(q=>q.status==='pending'||q.status==='running').length;stemsIdleMin=stemsDeckIdleMin(v,list);renderStemsRequests(list);renderStemsWarn();const live=list.some(q=>q.status==='pending'||q.status==='running');clearTimeout(stemsPoll);if(live){stemsHadLive=true;stemsPoll=setTimeout(()=>showStemsRequests().catch(()=>{}),3000)}else if(stemsHadLive){stemsHadLive=false;if(stemsLoaded){try{await loadStemsFiles()}catch(e){stemsHadLive=true;stemsRetry();throw e}}}}
+// The Stems list, unless a newer one was applied while this one was on its way.
+async function loadStemsFiles(){const n=++stemsFilesSent;const v=await api('stems/files');if(n<stemsFilesApplied)return;stemsFilesApplied=n;lastStemsData=v;renderStemsFiles()}
+async function showStemsFiles(){await loadStemsFiles();stemsLoaded=true;await showStemsRequests()}
 function ensureStemsLoaded(){if(stemsLoaded||stemsLoading)return;stemsLoading=true;showStemsFiles().catch(()=>{}).finally(()=>{stemsLoading=false})}
 $('stemsDriveFilter').onchange=renderStemsFiles;$('stemsEngineFilter').onchange=renderStemsFiles;$('stemsSearch').oninput=stemsSearchInput;
 const filesNavLink=document.querySelector('a[href$=s-files]');if(filesNavLink)filesNavLink.addEventListener('click',ensureStemsLoaded);

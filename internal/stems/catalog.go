@@ -91,6 +91,10 @@ type StemFileInfo struct {
 	Fallback         bool   `json:"fallback,omitempty"`
 	EngineLabel      string `json:"engineLabel"`
 	CreatedAt        string `json:"createdAt,omitempty"`
+	// Token is the Stems Manager's opaque identity of the row's track (pkg/webui stems_manager.go, stemsTokenOf): the page sends it
+	// back with a request, and the server acts only while the track still yields the same token. Empty on rows that are not
+	// actionable and outside the Stems Manager.
+	Token string `json:"token,omitempty"`
 }
 
 // TrackMeta holds read-only track metadata resolved from m.db or fallback maps.
@@ -652,6 +656,12 @@ const (
 	// BlockedSharedOrigin: two or more tracks of the library carry the origin the file is named after (one Engine DJ
 	// Desktop track exported twice), so a Delete or Recalculate for one would change the other's Stems as well.
 	BlockedSharedOrigin = "shared_origin"
+	// BlockedAudioMissing: the track's audio file is not there or is not a regular file. The Stems Manager pins a track by its
+	// audio file, so a track whose file cannot be checked is never acted on.
+	BlockedAudioMissing = "audio_missing"
+	// BlockedDriveUnverified: the drive the library is on cannot be identified (its mount instance could not be read), so a
+	// request could not tell this drive from another one mounted at the same place later.
+	BlockedDriveUnverified = "drive_unverified"
 )
 
 // LibraryDatabaseLinked reports whether <libRoot>/Database2 or its m.db is a

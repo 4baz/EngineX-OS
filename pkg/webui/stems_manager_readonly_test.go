@@ -29,7 +29,7 @@ func TestStemsManagerReadOnlyDriveIsNotActionable(t *testing.T) {
 		}
 	}
 
-	w := g.do(smReq("POST", "/api/stems/requests", fmt.Sprintf(`{"action":"delete","items":[{"libraryUuid":%q,"trackId":1},{"libraryUuid":%q,"trackId":1}]}`, smUSBUUID, smSDUUID), ""))
+	w := g.do(smReq("POST", "/api/stems/requests", g.smWithTokens(t, fmt.Sprintf(`{"action":"delete","items":[{"libraryUuid":%q,"trackId":1},{"libraryUuid":%q,"trackId":1}]}`, smUSBUUID, smSDUUID)), ""))
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST = %d: %s", w.Code, w.Body.String())
 	}

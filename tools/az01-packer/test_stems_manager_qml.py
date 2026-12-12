@@ -15,18 +15,30 @@ from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, present_functions,
 FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
          "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
          "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
-         "scMgrIs", "scMgrPinOf", "scMgrPinned", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
+         "scMgrIs", "scMgrPinOf", "scMgrPinned", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll",
+         "scReStartRender", "scReVerified", "scMgrVerify"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
 const gets = [];            // polls
 let pollReply = null;
+// Issue #12: before the render of a Console Recalculate the deck asks the server to verify the request again. The mock answers at
+// once with verifyReply (the server's {"ok": true} unless a test says otherwise; 'error' is an HTTP 500), or holds the answer in
+// verifyHeld when verifyReply is null.
+const verifies = [];        // request ids the deck asked the server to verify
+let verifyReply = {ok: true}, verifyHeld = null;
 let scMgrPolling = false;
 let scStemSlots = {};        // root.scStemSlots: universal-id library slot -> {uuid, base, at}, learned from drawn rows
 function XMLHttpRequest() {
   this.open = (m, u) => { this.m = m; this.u = u; };
   this.setRequestHeader = () => {};
   this.send = body => {
+    if (this.m === 'POST' && /\/v1\/enginex\/stems\/requests\/verify$/.test(this.u)) {
+      verifies.push(JSON.parse(body).id);
+      const answer = r => { this.readyState = 4; this.status = r === 'error' ? 500 : 200; this.responseText = r === 'error' ? 'oops' : JSON.stringify(r); this.onreadystatechange(); };
+      if (verifyReply !== null) answer(verifyReply); else verifyHeld = answer;
+      return;
+    }
     if (this.m === 'POST') { assert.match(this.u, /\/v1\/enginex\/stems\/requests\/result$/); sent.push(JSON.parse(body)); return; }
     gets.push(this.u);
     this.readyState = 4; this.status = 200; this.responseText = JSON.stringify({request: pollReply});
@@ -34,6 +46,7 @@ function XMLHttpRequest() {
   };
 }
 root.scMgrStart = r => scMgrStart(r);
+root.scReVerified = (r, ok) => scReVerified(r, ok);
 // Issue #8: every request the server queues carries the track it verified (stemsPin): library, number, the library's folder and
 // the audio file. The mocks' library is a USB stick's, so Engine names its folder (Database2/m.db) as the server does.
 rowDb = 'file:///media/USB/Engine%20Library/Database2/m.db';

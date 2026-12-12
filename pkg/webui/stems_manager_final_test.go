@@ -60,7 +60,7 @@ func (g *smRig) postPinned(t *testing.T, action string, tracks ...int64) smPinne
 		}
 		items += fmt.Sprintf(`{"libraryUuid":%q,"trackId":%d}`, smUSBUUID, id)
 	}
-	w := g.do(smReq("POST", "/api/stems/requests", `{"action":"`+action+`","items":[`+items+`]}`, ""))
+	w := g.do(smReq("POST", "/api/stems/requests", g.smWithTokens(t, `{"action":"`+action+`","items":[`+items+`]}`), ""))
 	var r smPinnedPost
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &r) != nil {
 		t.Fatalf("POST = %d %s", w.Code, w.Body.String())
@@ -118,6 +118,7 @@ func (g *smRig) usbDB(t *testing.T, q string) {
 	if _, err := db.Exec(q); err != nil {
 		t.Fatal(err)
 	}
+	smEnsureAudio(t, filepath.Join(g.media, "USB_DJ", "Engine Library"))
 }
 
 // A USB track's Delete and Recalculate carry the full verified identity to the deck and run when nothing changed.
@@ -204,7 +205,7 @@ func TestStemsManagerHandOffRefusesATargetThatChanged(t *testing.T) {
 				t.Fatalf("queued %+v rejected %+v", first.Queued, first.Rejected)
 			}
 			// A request for the SD drive's track waits behind it and does not change.
-			w := g.do(smReq("POST", "/api/stems/requests", `{"action":"delete","items":[{"libraryUuid":"`+smSDUUID+`","trackId":1}]}`, ""))
+			w := g.do(smReq("POST", "/api/stems/requests", g.smWithTokens(t, `{"action":"delete","items":[{"libraryUuid":"`+smSDUUID+`","trackId":1}]}`), ""))
 			if w.Code != 200 {
 				t.Fatalf("SD POST = %d", w.Code)
 			}

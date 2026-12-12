@@ -148,5 +148,89 @@ assert.deepEqual(sent, [{id: 'q', status: 'failed', reason: 'identity'}]);
 """)
 
 
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class ConsoleVerifyBeforeRenderTest(unittest.TestCase):
+    """Issue #12: QML cannot read the drive's mount or the audio file's content, so before the render of a Console Recalculate (after
+    Engine removed the Stems) the deck asks the server to verify the request again (POST /v1/enginex/stems/requests/verify), and
+    renders only on a clear yes."""
+
+    def js(self, body):
+        res = run(SLOTS + PIN + body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_a_usb_recalculate_renders_only_after_the_server_verified_it(self):
+        self.js(r"""
+clean(); verifies.length = 0; verifyReply = {ok: true};
+scMgrStart(usb('r1', 'recalculate'));
+assert.deepEqual(verifies, [], 'nothing is asked before the removal');
+scReRemoved([U + 42]);
+assert.deepEqual(verifies, ['r1']);
+assert.deepEqual(log, [['remove', String(U + 42)], ['render', String(U + 42)]]);
+scReQueued('/lib1/42 usb-uuid');
+assert.deepEqual(sent, [{id: 'r1', status: 'done', reason: 'render_started'}]);
+// A Delete never renders and so asks nothing.
+clean(); verifies.length = 0;
+scMgrStart(usb('d1', 'delete')); scReRemoved([U + 42]);
+assert.deepEqual(verifies, []);
+assert.deepEqual(sent, [{id: 'd1', status: 'done', reason: ''}]);
+""")
+
+    def test_a_request_the_server_no_longer_verifies_is_not_rendered(self):
+        self.js(r"""
+for (const [name, reply] of [['changed', {ok: false, reason: 'changed'}], ['server error', 'error'], ['no ok field', {reason: ''}]]) {
+  clean(); verifies.length = 0; verifyReply = reply;
+  scMgrStart(usb('r2', 'recalculate'));
+  scReRemoved([U + 42]);
+  assert.deepEqual(verifies, ['r2'], name);
+  assert.deepEqual(log, [['remove', String(U + 42)]], name + ': no render');
+  assert.deepEqual(sent, [{id: 'r2', status: 'failed', reason: 'render_not_started'}], name);
+  assert.equal(scReRender, null, name); assert.equal(renderTimerArmed, false, name);
+}
+verifyReply = {ok: true};
+""")
+
+    def test_a_verify_that_never_answers_ends_with_the_render_timer_and_a_late_yes_renders_nothing(self):
+        self.js(r"""
+clean(); verifies.length = 0; verifyReply = null; verifyHeld = null;
+scMgrStart(usb('r3', 'recalculate'));
+scReRemoved([U + 42]);
+assert.equal(renderTimerArmed, true, 'the wait is bounded');
+// While the server is asked, the deck takes no other request and Engine's names are not this flow's.
+pollReply = usb('r4', 'delete'); scMgrPoll();
+assert.equal(gets.length, 0);
+scMgrStart(usb('r5', 'delete'));
+assert.deepEqual(sent, [{id: 'r5', status: 'failed', reason: 'busy'}]);
+scReQueued('/lib1/42 usb-uuid');
+sent.length = 0;
+scReRenderLate();
+assert.deepEqual(log, [['remove', String(U + 42)]]);
+assert.deepEqual(sent, [{id: 'r3', status: 'failed', reason: 'render_not_started'}]);
+assert.equal(scReRender, null);
+verifyHeld({ok: true});
+assert.deepEqual(log, [['remove', String(U + 42)]], 'a yes after the end starts nothing');
+assert.equal(sent.length, 1);
+verifyReply = {ok: true};
+""")
+
+    def test_a_track_loaded_or_renamed_while_the_server_answered_is_not_rendered(self):
+        self.js(r"""
+clean(); verifies.length = 0; verifyReply = null; verifyHeld = null;
+scMgrStart(usb('r6', 'recalculate')); scReRemoved([U + 42]);
+decks[2] = {loaded: true, loading: false, uri: 'file:///media/S1/Song42.flac', id: ''};
+verifyHeld({ok: true});
+assert.deepEqual(log, [['remove', String(U + 42)]]);
+assert.deepEqual(sent, [{id: 'r6', status: 'failed', reason: 'render_not_started'}]);
+idle();
+clean(); verifies.length = 0; verifyHeld = null;
+scMgrStart(usb('r7', 'recalculate')); scReRemoved([U + 42]);
+slotUuid[1] = 'replacement-uuid';
+verifyHeld({ok: true});
+assert.deepEqual(log, [['remove', String(U + 42)]]);
+assert.deepEqual(sent, [{id: 'r7', status: 'failed', reason: 'render_not_started'}]);
+verifyReply = {ok: true};
+""")
+
+
 if __name__ == "__main__":
     unittest.main()

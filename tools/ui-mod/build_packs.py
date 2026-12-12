@@ -8618,16 +8618,45 @@ SERVICES_MAIN = """
 			scReChanged(f.reqId, true)
 			return
 		}
+		// A Web Console request: the server checks its track once more before the render, with what QML cannot read (the drive's mount
+		// and the audio file's content). The wait holds the deck like a render that has not started: nothing else starts meanwhile, and
+		// the render timer bounds it (scReRenderLate).
+		if (f.reqId) {
+			const r = {uid: f.uid, reqId: f.reqId, pin: scReFlowPin, seen: [], fetched: false, verifying: true}
+			scReRender = r
+			scReRenderTimeout.restart()
+			scMgrVerify(f.reqId, function(ok) { if (scReRender === r && r.verifying) root.scReVerified(r, ok) })
+			return
+		}
+		scReStartRender(f.uid, "", scReFlowPin)
+	}
+	function scReStartRender(uid, reqId, pin) {
 		// Armed before the call: Engine may name the track inside it. Only that naming, or the timer, ends the wait.
-		scReRender = {uid: f.uid, reqId: f.reqId || "", pin: scReFlowPin, seen: [], fetched: false}
+		scReRender = {uid: uid, reqId: reqId || "", pin: pin, seen: [], fetched: false}
 		scReRenderTimeout.restart()
 		try {
-			q.startRenderTracks(f.uid)
+			root.scStemQueue.startRenderTracks(uid)
 		} catch (e) {
 			scReRenderTimeout.stop()
 			scReRender = null
-			scReRenderFailed(f.reqId)
+			scReRenderFailed(reqId)
 		}
+	}
+	// The server's answer for a Web Console request whose Stems were removed: the render starts only when the server says the track is
+	// still exactly the verified one, and the decks and Engine's name for the track are still as they were (time has passed).
+	function scReVerified(r, ok) {
+		r.verifying = false
+		scReRenderTimeout.stop()
+		scReRender = null
+		if (!ok) { scReChanged(r.reqId, true); return }
+		let busy = "unknown"
+		try { busy = scReOccupancy(r.uid) } catch (e) {}
+		const q = root.scStemQueue
+		if (busy !== "" || !q || typeof q.startRenderTracks !== "function") { scReRenderFailed(r.reqId); return }
+		let cur = null
+		try { cur = scRePin(r.uid) } catch (e) {}
+		if (!scReSame(r.pin, cur)) { scReChanged(r.reqId, true); return }
+		scReStartRender(r.uid, r.reqId, r.pin)
 	}
 	function scReRenderFailed(reqId) {
 		if (reqId) scMgrReport(reqId, "failed", "render_not_started")
@@ -8640,7 +8669,8 @@ SERVICES_MAIN = """
 	// one journal line. The deck says nothing on success: its own track row shows the queue.
 	function scReQueued(track) {
 		const r = scReRender
-		if (!r) return
+		// While the server is asked to verify, no render was started: a name Engine prints then is not this flow's.
+		if (!r || r.verifying) return
 		const ok = scReQueueMatches(r.pin, track)
 		scReQueueLog(r, track, ok, false)
 		if (!ok) {
@@ -8661,6 +8691,13 @@ SERVICES_MAIN = """
 	function scReRenderLate() {
 		const r = scReRender
 		if (!r) return
+		// The server never answered the verify: nothing is rendered for a track that could not be checked.
+		if (r.verifying) {
+			r.verifying = false
+			scReRender = null
+			scReRenderFailed(r.reqId)
+			return
+		}
 		for (let i = 0; i < r.seen.length; ++i) {
 			if (scReQueueMatches(r.pin, r.seen[i])) {
 				scReQueueLog(r, r.seen[i], true, true)
@@ -8800,6 +8837,33 @@ SERVICES_MAIN = """
 		const origin = req.originTrackId > 0 && req.originUuid ? {id: parseInt(req.originTrackId), uuid: String(req.originUuid).trim().toLowerCase()} : null
 		hit.pin.origin = origin
 		scReBegin(uid, req.action === "recalculate", req.id, hit.pin, origin)
+	}
+	// Asks the server whether a running Web Console request's track is still exactly the one verified when it was made, its drive's
+	// mount and its audio file's content included (POST /v1/enginex/stems/requests/verify). `done(ok)` runs once; anything but a clear
+	// {"ok": true} is false.
+	function scMgrVerify(reqId, done) {
+		let ended = false
+		const end = function(ok) {
+			if (ended) return
+			ended = true
+			done(ok)
+		}
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/requests/verify")
+			x.setRequestHeader("Content-Type", "application/json")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				let d = null
+				if (x.status === 200) {
+					try { d = JSON.parse(x.responseText) } catch (e) {}
+				}
+				end(!!d && d.ok === true)
+			}
+			x.send(JSON.stringify({id: reqId}))
+		} catch (e) {
+			end(false)
+		}
 	}
 	function scMgrReport(reqId, status, reason) {
 		if (!reqId || typeof XMLHttpRequest !== "function") return

@@ -48,7 +48,99 @@ func smDrive(t *testing.T, media, name, uuid string, tracks string) string {
 			t.Fatal(err)
 		}
 	}
+	smEnsureAudio(t, lib)
 	return stemsDir
+}
+
+// smAudioTime is the modification time of the audio files smEnsureAudio writes.
+var smAudioTime = time.Unix(1_650_000_000, 0)
+
+// smEnsureAudio writes an audio file for every track of the library at <libRoot> that lists a relative path and has none yet. Since
+// issue #12 the Stems Manager pins a track by its audio file (size, time, content), and refuses a track whose file is missing.
+func smEnsureAudio(t *testing.T, libRoot string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(libRoot, "Database2", "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT path FROM Track`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for rows.Next() {
+		var p sql.NullString
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Valid && strings.TrimSpace(p.String) != "" && !filepath.IsAbs(p.String) {
+			paths = append(paths, p.String)
+		}
+	}
+	rows.Close()
+	for _, rel := range paths {
+		p := filepath.Join(libRoot, filepath.FromSlash(rel))
+		if _, err := os.Lstat(p); err == nil {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("audio:"+rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, smAudioTime, smAudioTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// smWithTokens gives every item of a POST body the identity token its track's row carries in the list now, as the page does
+// (issue #12: a request is queued only with the token of the row the DJ chose). An item whose track lists no token keeps none.
+func (g *smRig) smWithTokens(t *testing.T, body string) string {
+	t.Helper()
+	var req map[string]any
+	if json.Unmarshal([]byte(body), &req) != nil {
+		return body
+	}
+	items, ok := req["items"].([]any)
+	if !ok {
+		return body
+	}
+	w := g.do(smReq("GET", "/api/stems/files", "", ""))
+	var list struct {
+		Files []struct {
+			LibraryUUID string `json:"libraryUuid"`
+			TrackID     int64  `json:"trackId"`
+			Token       string `json:"token"`
+		} `json:"files"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+		t.Fatalf("GET files = %d %s", w.Code, w.Body.String())
+	}
+	tokens := map[string]string{}
+	for _, f := range list.Files {
+		if f.Token != "" {
+			tokens[stemsKey(f.LibraryUUID, f.TrackID)] = f.Token
+		}
+	}
+	for _, x := range items {
+		it, ok := x.(map[string]any)
+		if !ok {
+			continue
+		}
+		uuid, _ := it["libraryUuid"].(string)
+		id, _ := it["trackId"].(float64)
+		if tok := tokens[stemsKey(uuid, int64(id))]; tok != "" {
+			it["token"] = tok
+		}
+	}
+	out, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }
 
 func smReq(method, path, body, origin string) *http.Request {
@@ -195,7 +287,7 @@ func (g *smRig) post(t *testing.T, body string) (int, struct {
 	} `json:"rejected"`
 }) {
 	t.Helper()
-	w := g.do(smReq("POST", "/api/stems/requests", body, ""))
+	w := g.do(smReq("POST", "/api/stems/requests", g.smWithTokens(t, body), ""))
 	var resp struct {
 		Queued   []smQueued `json:"queued"`
 		Rejected []struct {
