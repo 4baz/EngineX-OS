@@ -438,7 +438,10 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		if parsed {
 			if tm, ok := dbLookup.resolve(originID, originUUID); ok {
 				info.Renderable = tm.TrackID > 0 && dbLookup.dbUUID != ""
-				info.SharedOrigin = dbLookup.originShared(originID, originUUID)
+				// Shared either way: the file's own name points at several tracks, or the track it resolved to carries an origin
+				// another track of the library carries too (Engine acts on the track, so its removal would reach that origin's
+				// file, whichever file this row is).
+				info.SharedOrigin = dbLookup.originShared(originID, originUUID) || dbLookup.trackOriginShared(tm)
 				info.TrackID = tm.TrackID
 				info.Title = tm.Title
 				info.Artist = tm.Artist
@@ -708,6 +711,16 @@ func (l *trackLookup) originShared(originID int64, originUUID string) bool {
 	return l.sharedOrigin[fmt.Sprintf("%d %s", originID, strings.ToLower(strings.TrimSpace(originUUID)))]
 }
 
+// trackOriginShared reports whether the track's own origin (an Engine DJ Desktop export's track id and database UUID) is
+// carried by another track of the library as well. Every such track is affected by a Delete or Recalculate of one of them,
+// whatever its Stems files are named.
+func (l *trackLookup) trackOriginShared(tm TrackMeta) bool {
+	if l == nil || tm.OriginTrackID <= 0 || strings.TrimSpace(tm.OriginDatabaseUUID) == "" {
+		return false
+	}
+	return l.sharedOrigin[fmt.Sprintf("%d %s", tm.OriginTrackID, strings.ToLower(strings.TrimSpace(tm.OriginDatabaseUUID)))]
+}
+
 func (l *trackLookup) resolve(originID int64, originUUID string) (TrackMeta, bool) {
 	if l == nil {
 		return TrackMeta{}, false
@@ -777,6 +790,22 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 		return l
 	}
 
+	// originTracks counts the distinct tracks seen per origin key: two or more make the key shared.
+	originTracks := map[string]map[int64]bool{}
+	countOrigin := func(id, originID int64, originUUID string) {
+		originUUID = strings.ToLower(strings.TrimSpace(originUUID))
+		if id <= 0 || originID <= 0 || originUUID == "" {
+			return
+		}
+		key := fmt.Sprintf("%d %s", originID, originUUID)
+		if originTracks[key] == nil {
+			originTracks[key] = map[int64]bool{}
+		}
+		originTracks[key][id] = true
+		if len(originTracks[key]) > 1 {
+			l.sharedOrigin[key] = true
+		}
+	}
 	for start := 0; start < len(uniq); start += dbQueryChunkSize {
 		end := start + dbQueryChunkSize
 		if end > len(uniq) {
@@ -838,12 +867,42 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 					l.sharedOrigin[key] = true
 				}
 				l.byOrigin[key] = tm
+				countOrigin(id, originID, tm.OriginDatabaseUUID)
 			}
 			if id > 0 && l.dbUUID != "" {
 				l.byLocal[fmt.Sprintf("%d %s", id, l.dbUUID)] = tm
 			}
 			if id > 0 {
 				l.byID[id] = tm
+			}
+		}
+		_ = rows.Close()
+	}
+	// A track found above can carry an origin whose number was not asked for (its Stems file is named after the track itself):
+	// the tracks sharing that origin were not returned. Ask for them, so every track of a shared origin is known as shared.
+	var extra []int64
+	for _, tm := range l.byID {
+		if _, asked := seen[tm.OriginTrackID]; tm.OriginTrackID > 0 && tm.OriginDatabaseUUID != "" && !asked && !slices.Contains(extra, tm.OriginTrackID) {
+			extra = append(extra, tm.OriginTrackID)
+		}
+	}
+	slices.Sort(extra)
+	for start := 0; start < len(extra); start += dbQueryChunkSize {
+		chunk := extra[start:min(start+dbQueryChunkSize, len(extra))]
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk))
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := db.QueryContext(ctx, `SELECT id, IFNULL(originTrackId, 0), IFNULL(originDatabaseUuid, '') FROM Track WHERE originTrackId IN (`+ph+`)`, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var id, originID int64
+			var originUUID string
+			if rows.Scan(&id, &originID, &originUUID) == nil {
+				countOrigin(id, originID, originUUID)
 			}
 		}
 		_ = rows.Close()

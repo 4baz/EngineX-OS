@@ -196,7 +196,7 @@ assert.deepEqual(log, [['remove', '42'], ['continue', true]]);
         self.js(r"""
 const sent = [];
 function scMgrReport(id, status, reason) { sent.push([id, status, reason]); }
-scReBegin('42', false, 'req-1');
+scReBegin('42', false, 'req-1', scRePin('42'));                 // a console request always comes with its pinned track (issue #8)
 assert.deepEqual(scReFlow, {uid: '42', warned: false, render: false, reqId: 'req-1'});
 scReRemoved([42]);
 assert.deepEqual(sent, [['req-1', 'done', '']]);

@@ -8543,10 +8543,17 @@ SERVICES_MAIN = """
 	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
 	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
 	// `pin` is what the open question was about (a deck-started flow); the track must still be exactly that. A Web Console request
-	// brings the origin identity of its Stems file instead (`origin`) and was checked against the library and number by scMgrMaps.
+	// brings its own pin (scMgrMaps: the library, number, library folder and audio file the server verified, as Engine named them
+	// when the request arrived) and the origin identity of its Stems file (`origin`). A request without a pin is never acted on, and
+	// one whose track Engine names differently now ends with "changed": the drive or the track changed.
 	function scReBegin(uid, render, reqId, pin, origin) {
+		if (reqId && !pin) { scMgrReport(reqId, "failed", "identity"); return }
 		const cur = scRePin(uid, origin)
-		if (!cur || (pin && !scReSame(pin, cur))) { scReChanged(reqId, false); return }
+		if (!cur || (pin && !scReSame(pin, cur))) {
+			if (reqId && cur) scMgrReport(reqId, "failed", "changed")
+			else scReChanged(reqId, false)
+			return
+		}
 		if (pin && pin.origin && !cur.origin) cur.origin = pin.origin
 		scReFlowPin = cur
 		// A deck-started Delete carries render:false too (nothing is analyzed after it); a deck-started Analyze Again keeps {uid, warned}.
@@ -8724,10 +8731,39 @@ SERVICES_MAIN = """
 			return false
 		}
 	}
+	// The pin the server put into a request (stemsPin in pkg/webui/stems_manager.go): the library UUID and number, and the
+	// (library folder, audio file) spellings under which Engine may name this very track. They are plain paths, not URIs: only the
+	// Unicode spelling is made the same as Engine's (scReNorm). null when the request carries no usable pin.
+	function scMgrPinOf(req) {
+		const p = req && req.pin
+		if (!p || typeof p !== "object" || !Array.isArray(p.places)) return null
+		const uuid = String(p.libraryUuid || "").trim().toLowerCase()
+		const tid = Number(p.trackId)
+		if (!uuid || uuid !== String(req.libraryUuid || "").trim().toLowerCase() || tid !== Number(req.trackId)) return null
+		const plain = function(v) { return typeof v === "string" ? v.normalize("NFC").trim() : "" }
+		const places = []
+		for (const x of p.places) {
+			const root = plain(x && x.root), uri = plain(x && x.file)
+			if (root && uri) places.push({root: root, uri: uri})
+		}
+		return places.length ? {uuid: uuid, tid: tid, places: places} : null
+	}
+	// What Engine says the universal id is, only when that is exactly the pinned track: the same library and number, in one of the
+	// pinned library folders with the pinned audio file. null otherwise (a drive that reuses the library and number differs here).
+	function scMgrPinned(uid, want) {
+		const cur = scReParse(uid)
+		if (!cur || cur.uuid !== want.uuid || cur.tid !== want.tid) return null
+		for (const p of want.places) if (p.root === cur.root && p.uri === cur.uri) return cur
+		return null
+	}
+	// The universal id of the request's track and the track pinned there ({uid, pin}), or the reason it is not acted on ({why}).
+	// The verified identity goes on with the id: scReBegin compares it again right before the removal, and the flow before the render.
 	function scMgrMaps(req) {
 		const tid = Number(req.trackId)
 		const want = String(req.libraryUuid || "").trim().toLowerCase()
-		if (!(tid > 0) || Math.floor(tid) !== tid || tid >= 281474976710656 || !want) return ""
+		if (!(tid > 0) || Math.floor(tid) !== tid || tid >= 281474976710656 || !want) return {why: "identity"}
+		const pinned = scMgrPinOf(req)
+		if (!pinned) return {why: "identity"}
 		const cands = [String(tid)]
 		const slots = scStemSlots && typeof scStemSlots === "object" ? scStemSlots : {}
 		for (const k of Object.keys(slots)) {
@@ -8739,10 +8775,13 @@ SERVICES_MAIN = """
 		let found = ""
 		for (const uid of cands) {
 			if (!scMgrIs(uid, want, tid)) continue
-			if (found) return ""
+			// The same library and number in two slots cannot be told apart: nothing is acted on.
+			if (found) return {why: "identity"}
 			found = uid
 		}
-		return found
+		if (!found) return {why: "identity"}
+		const pin = scMgrPinned(found, pinned)
+		return pin ? {uid: found, pin: pin} : {why: "changed"}
 	}
 	function scMgrStart(req) {
 		if (!req || !req.id) return
@@ -8751,14 +8790,16 @@ SERVICES_MAIN = """
 		const q = root.scStemQueue
 		// A Delete needs only Engine's removal, as the deck's own Delete does (scReCheck); only Recalculate renders afterwards.
 		if (!q || typeof q.removeStemsFromDrive !== "function" || (req.action === "recalculate" && typeof q.startRenderTracks !== "function")) { scMgrReport(req.id, "failed", "unavailable"); return }
-		const uid = scMgrMaps(req)
-		if (!uid) { scMgrReport(req.id, "failed", "identity"); return }
+		const hit = scMgrMaps(req)
+		if (!hit.uid) { scMgrReport(req.id, "failed", hit.why === "changed" ? "changed" : "identity"); return }
+		const uid = hit.uid
 		const busy = scReOccupancy(uid)
 		if (busy === "loaded") { scMgrReport(req.id, "skipped", "loaded"); return }
 		if (busy) { scMgrReport(req.id, "failed", "deck_unknown"); return }
 		// The number and library in the Stems file's own name, when that names another library (an Engine DJ Desktop export).
 		const origin = req.originTrackId > 0 && req.originUuid ? {id: parseInt(req.originTrackId), uuid: String(req.originUuid).trim().toLowerCase()} : null
-		scReBegin(uid, req.action === "recalculate", req.id, null, origin)
+		hit.pin.origin = origin
+		scReBegin(uid, req.action === "recalculate", req.id, hit.pin, origin)
 	}
 	function scMgrReport(reqId, status, reason) {
 		if (!reqId || typeof XMLHttpRequest !== "function") return
