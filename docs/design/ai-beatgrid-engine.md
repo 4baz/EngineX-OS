@@ -29,7 +29,7 @@ The embedded default model is **`pkg/beatgrid/model.bgxw`** (`155,787` B, `-72.5
   - Ballroom (`n=685`): `F70 0.8761`, `dF70 0.5450`, `acc1 0.8190`, `4/4 FA 3/512`.
   - GiantSteps Tempo (`661` scored EDM tracks): `acc1 0.8926`, `acc2 0.9667` (beats 20M `beatthis_final0_peak` `0.8364 / 0.9273`, `+0.0561 acc1`, `p=2.32e-04`).
   - Harmonix (`n=911`, mel-only): `F70 0.9158`, `dF70 0.8039` (`0.8518` on 4/4), `acc1 0.8661`, `4/4 FA 2/804`.
-- **Single-core Performance (`Oracle-Batam-arm`, `GOMAXPROCS=1`):**
+- **Single-core Performance (an ARM build host, `GOMAXPROCS=1`):**
   - `BenchmarkForward5min` (`model.bgxw`): **`0.261 s/op` ARMv7** / **`0.397 s/op` ARM64** (`12.2 MB/op`, `16 allocs/op` — `4.7×` ARMv7 / `2.4×` ARM64 faster than un-NEON DiagSSM).
   - Stock Engine OS armhf chroot E2E (`enginex-avdec` + NEON `beatgrid-bench`, `GOMAXPROCS=1`, `GOGC=50`):
     - 5-min WAV (`bgx_v13_noonset` / `bgx_v13` / full EngineX import Wave+Overview+Key+BGX): **`0.66 s` (`19.6 MB`)** / **`1.07 s` (`22.2 MB`)** / **`1.90 s` (`22.3 MB`)**.
