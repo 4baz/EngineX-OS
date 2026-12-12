@@ -27,7 +27,9 @@ import (
 // The single-track analyzer service for the Engine hook (first-load takeover). The contract is
 // docs/design/analyzer-choice/INTERFACE.md, which the hook lane (lane/analyzer-choice) carries: a
 // mode-0600 Unix HTTP socket, one JSON request, one EXPF reply (or a short JSON error), one request
-// per connection, never an Engine database write.
+// per connection, never an Engine database write. Clients that opt into v1.1 with
+// X-EngineX-Analyzer: 1.1 receive chunked records containing progressive native overview blocks
+// followed by the same EXPF v1 body.
 const (
 	// AnalyzerTrackRoute is the only route on the analyzer socket.
 	AnalyzerTrackRoute = "/v1/enginex/analyzer/track"
@@ -37,26 +39,36 @@ const (
 	analyzerSockEnv      = "ENGINEX_ANALYZER_SOCK"
 	analyzerMaxRequest   = 8 << 10
 	analyzerMaxErrorBody = 1 << 10
+	analyzerStreamHeader = "X-EngineX-Analyzer"
+	analyzerStreamValue  = "1.1"
 )
 
 // Variables only so tests can shrink them to force a 408; production never changes them.
 var (
-	analyzerMinTimeout = 20 * time.Second  // floor of the derived deadline
-	analyzerMaxTimeout = 120 * time.Second // the hook's hard ceiling; also the cap of an explicit timeout_ms
+	analyzerMinTimeout = 20 * time.Second // floor of the derived deadline
+	analyzerMaxTimeout time.Duration      // optional test cap; production leaves the duration uncapped
 )
 
-// analyzerDeadline is the analysis deadline. A nonzero timeout_ms is the caller's (capped at the
-// hook's 120 s ceiling). Zero derives it from the track length, as INTERFACE.md says:
-// max(20 s, min(120 s, duration*0.10 + 20 s)).
+// analyzerDeadline is the analysis deadline. A nonzero timeout_ms is the caller's value. Zero derives
+// it from the track length as max(20 s, duration*0.10 + 20 s). The watchdog around the decoder helper
+// handles stalled native decoders, so long tracks are allowed to finish instead of falling back after
+// an artificial global ceiling. analyzerMaxTimeout remains a test-only override.
 func analyzerDeadline(durationSec float64, timeoutMS int) time.Duration {
 	if timeoutMS > 0 {
-		return min(time.Duration(timeoutMS)*time.Millisecond, analyzerMaxTimeout)
+		d := time.Duration(timeoutMS) * time.Millisecond
+		if analyzerMaxTimeout > 0 {
+			d = min(d, analyzerMaxTimeout)
+		}
+		return d
 	}
 	if math.IsNaN(durationSec) || durationSec < 0 {
 		durationSec = 0
 	}
-	d := time.Duration(min(durationSec, 3600)*0.10*float64(time.Second)) + analyzerMinTimeout
-	return max(analyzerMinTimeout, min(analyzerMaxTimeout, d))
+	d := time.Duration(durationSec*0.10*float64(time.Second)) + analyzerMinTimeout
+	if analyzerMaxTimeout > 0 {
+		d = min(d, analyzerMaxTimeout)
+	}
+	return max(analyzerMinTimeout, d)
 }
 
 // estimateAnalyzerDuration is a cheap, header-only length estimate (seconds) used only to size the
@@ -192,7 +204,7 @@ func (s *Server) startAnalyzerService() {
 		Handler:           mux,
 		ReadHeaderTimeout: time.Second,
 		ReadTimeout:       time.Second,
-		WriteTimeout:      analyzerMaxTimeout + 2*time.Second,
+		WriteTimeout:      0, // the request context carries the duration-scaled deadline
 		IdleTimeout:       time.Second,
 	}
 	srv.SetKeepAlivesEnabled(false) // one response per connection
@@ -293,6 +305,11 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
 		return
 	}
+	// The analyzer is chosen once, here, and the whole request follows it. A v1.1 client gets the progressive stream
+	// only from BeatGridX (the blocks are its overview model); with Engine selected an explicit Analyze is answered
+	// the v1 way, with Engine's own analysis, as a v1 client would be.
+	useBGX := s.jobs.beatGridXSelected()
+	streamV11 := useBGX && strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
 	roots := s.analyzerRoots()
 	file, code, msg := checkAnalyzerFile(req.Path, roots)
 	if code != 0 {
@@ -317,9 +334,46 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	var out *NativeTrackAnalysis
+	var writeStream func(byte, []byte) error
+	if streamV11 {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			analyzerFail(w, http.StatusInternalServerError, "streaming response unavailable")
+			return
+		}
+		streamStarted := false
+		writeStream = func(kind byte, payload []byte) error {
+			if len(payload) == 0 || len(payload) > expfMaxBytes {
+				return errors.New("invalid streaming analyzer record")
+			}
+			if !streamStarted {
+				w.Header().Set("Content-Type", "application/x-enginex-expf-stream")
+				w.Header().Set("Connection", "close")
+				w.WriteHeader(http.StatusOK)
+				streamStarted = true
+			}
+			var frame [5]byte
+			binary.LittleEndian.PutUint32(frame[:4], uint32(len(payload)+1))
+			frame[4] = kind
+			if _, err := w.Write(frame[:]); err != nil {
+				return err
+			}
+			if _, err := w.Write(payload); err != nil {
+				return err
+			}
+			flusher.Flush()
+			return nil
+		}
+	}
 	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
 		var e error
-		out, e = s.jobs.AnalyzeTrackNative(file, t)
+		if streamV11 {
+			out, e = s.jobs.AnalyzeTrackNativeProgress(file, t, func(block []byte) error {
+				return writeStream(1, block)
+			})
+		} else {
+			out, e = s.jobs.analyzeTrackNative(file, t, useBGX)
+		}
 		return e
 	})
 	switch {
@@ -333,6 +387,11 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(runErr, analyzer.ErrUnsupportedAudio) || strings.Contains(runErr.Error(), "unsupported audio format") || strings.Contains(runErr.Error(), "no native stream decoder"):
 		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
 		return
+	case strings.Contains(runErr.Error(), "ffmpeg failed") || strings.Contains(runErr.Error(), "enginex-avdec failed"):
+		// A decoder that cannot open a supported-container file, such as HE-AAC on
+		// the stock libav build, is an immediate stock-Engine fallback.
+		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
+		return
 	default:
 		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), runErr)
 		analyzerFail(w, http.StatusInternalServerError, "analysis failed")
@@ -342,6 +401,12 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), err)
 		analyzerFail(w, http.StatusInternalServerError, "invalid native result")
+		return
+	}
+	if streamV11 {
+		if err := writeStream(2, reply); err != nil {
+			return
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")

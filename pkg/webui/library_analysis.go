@@ -240,6 +240,12 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Path = strings.TrimSpace(req.Path)
+	// A playlist of only blanks is a mistake: trimmed to "" it would read as no playlist and analyze the
+	// whole path as a folder. (An empty string is the same as leaving the field out.)
+	if req.Playlist != "" && strings.TrimSpace(req.Playlist) == "" {
+		fail(w, http.StatusBadRequest, errors.New("playlist is blank: send the playlist's title, or playlist_id, or leave playlist out for a folder job"))
+		return
+	}
 	req.Playlist = strings.TrimSpace(req.Playlist)
 	if req.Playlist != "" && req.PlaylistID != nil {
 		fail(w, http.StatusBadRequest, errors.New("send playlist (a title) or playlist_id, not both"))

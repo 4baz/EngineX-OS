@@ -705,3 +705,89 @@ func TestBeatGridXSixMinuteTrackTiming(t *testing.T) {
 		}
 	}
 }
+
+// postStream is post with the v1.1 opt-in header (the deck sends it on every request); it also returns what the
+// reply says about its own framing.
+func (h *analyzerSocketHarness) postStream(req map[string]any) (code int, contentType string, chunked bool, body []byte) {
+	h.t.Helper()
+	b, _ := json.Marshal(req)
+	r, err := http.NewRequest(http.MethodPost, "http://analyzer"+AnalyzerTrackRoute, bytes.NewReader(b))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set(analyzerStreamHeader, analyzerStreamValue)
+	resp, err := h.client.Do(r)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ = io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Content-Type"), len(resp.TransferEncoding) > 0, body
+}
+
+// The analyzer is chosen once per request. With Engine selected, an explicit Analyze that asks for the v1.1 stream is
+// answered the v1 way with Engine's own analysis; negotiating the stream used to select BeatGridX for it (124.00 BPM
+// from the BeatGridX path against Engine's 124.03 for the same file).
+func TestExplicitAnalyzeWithEngineSelectedIgnoresTheStreamRequest(t *testing.T) {
+	h := newAnalyzerSocketHarness(t)
+	file := filepath.Join(h.root, "Music", "engine-chosen.wav")
+	writeBarredWAV(t, file, 24)
+	lib := filepath.Join(h.root, "Engine Library")
+	if _, err := h.db.Exec(`INSERT INTO Track(path,filename,title,isAnalyzed,isAvailable) VALUES('../Music/engine-chosen.wav','engine-chosen.wav','engine-chosen',0,1)`); err != nil {
+		t.Fatal(err)
+	}
+	req := map[string]any{"library": lib, "path": file, "source": "explicit-analyze", "format": "wav", "timeout_ms": 19000}
+
+	// BeatGridX selected: the stream is what it was.
+	code, ctype, chunked, body := h.postStream(req)
+	if code != 200 || !chunked || ctype != "application/x-enginex-expf-stream" {
+		t.Fatalf("BeatGridX selected: status %d, content type %q, chunked %v", code, ctype, chunked)
+	}
+	parseStreamFinal(t, body) // a well-formed stream with its final record
+
+	// Engine selected: the same request, answered with Engine's analysis as one v1 body.
+	h.jobs.aiBeatgrid = func() bool { return false }
+	code, ctype, chunked, body = h.postStream(req)
+	if code != 200 || chunked || ctype != "application/octet-stream" {
+		t.Fatalf("Engine selected: status %d, content type %q, chunked %v: an Engine reply must not stream", code, ctype, chunked)
+	}
+	bpm, parts := parseEXPF(t, body)
+	want, err := h.jobs.analyzeTrackNative(file, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bpm != want.BPM || !bytes.Equal(parts[0], want.TrackData) || !bytes.Equal(parts[1], want.BeatData) || !bytes.Equal(parts[2], want.Overview) {
+		t.Fatalf("the reply is not Engine's analysis: bpm %.3f against Engine's %.3f", bpm, want.BPM)
+	}
+	// ...and the same answer without the opt-in header.
+	if code, plain := h.post(req); code != 200 {
+		t.Fatalf("v1 request: %d", code)
+	} else if b2, p2 := parseEXPF(t, plain); b2 != bpm || !bytes.Equal(p2[1], parts[1]) {
+		t.Fatalf("the v1 and the v1.1 request give different Engine answers: %.3f and %.3f", b2, bpm)
+	}
+}
+
+// parseStreamFinal returns the BPM and the three parts of the final EXPF record of an EXPF v1.1 body (already
+// de-chunked by net/http).
+func parseStreamFinal(t *testing.T, body []byte) (bpm float64, parts [3][]byte) {
+	t.Helper()
+	var final []byte
+	for off := 0; off < len(body); {
+		if len(body)-off < 5 {
+			t.Fatalf("short record at %d", off)
+		}
+		n := int(binary.LittleEndian.Uint32(body[off:]))
+		if n < 1 || off+4+n > len(body) {
+			t.Fatalf("bad record length %d at %d", n, off)
+		}
+		if body[off+4] == 2 {
+			final = body[off+5 : off+4+n]
+		}
+		off += 4 + n
+	}
+	if final == nil {
+		t.Fatal("the stream has no final record")
+	}
+	return parseEXPF(t, final)
+}

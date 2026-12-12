@@ -454,7 +454,9 @@ func PerformanceBlobsRaw(r *Result) (track, overview, beats []byte) {
 		} else if pk > 1 {
 			pk = 1
 		}
-		binary.Write(&t, binary.BigEndian, pk)
+		// Engine keeps the band peaks as 32-bit floats and rounds what it is handed to one. Handing it the rounded
+		// value makes the stored trackData the very bytes the service sent, so a takeover can be proven byte for byte.
+		binary.Write(&t, binary.BigEndian, float64(float32(pk)))
 	}
 	rawTrack := enginedb.TrackDataPeaks(t.Bytes(), o.Bytes())
 

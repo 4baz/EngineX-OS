@@ -10,7 +10,9 @@ HOOK=${1:?usage: test_analyzer_conformance.sh <engine_ui_hook.c>}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$(mktemp -d /var/tmp/analyzer-conf.XXXXXX)
 trap 'rm -rf "$OUT"' EXIT
-awk '/^struct oa_perf \{/{on=1} /^static void oa_emit\(/{on=0} on' "$HOOK" > "$OUT/hook_client.inc"
+# The client now has a forward declaration of oa_emit before the response parser. Stop at
+# the function definition so the complete parser, including v1.1 streaming support, is extracted.
+awk '/^struct oa_perf \{/{on=1} /^static void oa_emit\(void \*o, int signal, void \*arg\) \{/{on=0} on' "$HOOK" > "$OUT/hook_client.inc"
 grep -q 'oa_bgx_request' "$OUT/hook_client.inc" || { echo "no analyzer client in $HOOK" >&2; exit 1; }
 gcc -O1 -Wall -D_GNU_SOURCE -DENGINE_UI_HOOK_TEST -DHOOK_CLIENT_INC='"hook_client.inc"' -I"$OUT" \
     -o "$OUT/test_analyzer_client" "$ROOT/tools/ui-mod/test_analyzer_client.c"

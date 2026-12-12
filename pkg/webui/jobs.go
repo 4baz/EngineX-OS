@@ -1952,17 +1952,21 @@ func (j *Jobs) beatGridXSelected() bool {
 // single-track service. useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview
 // waveform and the band peaks always come from pkg/analyzer in Engine's own blob format.
 func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, false)
+	return j.analyzeFileFormats(path, t, useBGX, false, nil)
 }
 
 // analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze, the
 // single-track service): every format of analyzer.AudioExtensions decodes in both analyzer modes,
 // AAC/M4A/ALAC/Opus through the libav helper. Imports of downloads keep analyzeFile's decoders.
 func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, true)
+	return j.analyzeFileFormats(path, t, useBGX, true, nil)
 }
 
-func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+func (j *Jobs) analyzeLocalFileProgress(path string, t *resourceguard.Throttle, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, true, true, onOverview)
+}
+
+func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
 		tick = t.Tick
@@ -2010,8 +2014,9 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	}
 
 	res, meta, err := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{
-		Ticker:  t,
-		OnChunk: onChunk,
+		Ticker:     t,
+		OnChunk:    onChunk,
+		OnOverview: onOverview,
 	})
 	if err != nil {
 		return meta, nil, err
