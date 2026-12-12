@@ -87,7 +87,7 @@ func (l *Library) playlistTracks(ctx context.Context, listID int64) ([]PlaylistT
 	// must not inherit the path or flags of the local track with the same number.
 	// Like dbhealer, accept a legacy blank source only with a known library UUID
 	// and a matching positive local Track id. Keep unresolved memberships in the result.
-	rows, err := l.db.QueryContext(ctx, `SELECT COALESCE(e.trackId,0),COALESCE(t.path,''),COALESCE(t.isAnalyzed,0) OR COALESCE(t.pdbImportKey,0)>0
+	rows, err := l.db.QueryContext(ctx, `SELECT e.id,COALESCE(e.nextEntityId,0),COALESCE(e.trackId,0),COALESCE(t.path,''),COALESCE(t.isAnalyzed,0) OR COALESCE(t.pdbImportKey,0)>0
  FROM PlaylistEntity e
  LEFT JOIN (SELECT NULLIF(trim(uuid, ' ' || char(9,10,11,12,13)), '') AS uuid FROM Information LIMIT 1) lib ON 1
  LEFT JOIN Track t ON e.trackId>0 AND t.id=e.trackId AND lib.uuid IS NOT NULL
@@ -97,22 +97,65 @@ func (l *Library) playlistTracks(ctx context.Context, listID int64) ([]PlaylistT
 		return nil, err
 	}
 	defer rows.Close()
-	var out []PlaylistTrack
-	seen := map[int64]bool{}
+	// Read all entities before walking links. A missing/foreign entity can still
+	// be the only link between two playable tracks.
+	type member struct {
+		id, next          int64
+		track             PlaylistTrack
+		incoming, visited bool
+	}
+	var members []member
+	index := make(map[int64]int)
 	for rows.Next() {
-		var t PlaylistTrack
-		if err := rows.Scan(&t.ID, &t.EnginePath, &t.Analyzed); err != nil {
+		var e member
+		t := &e.track
+		if err := rows.Scan(&e.id, &e.next, &t.ID, &t.EnginePath, &t.Analyzed); err != nil {
 			return nil, err
 		}
-		// Engine stores a local file as a path relative to "Engine Library": it starts with "../".
 		if strings.HasPrefix(t.EnginePath, "../") && !strings.Contains(t.EnginePath, "://") {
-			if seen[t.ID] {
-				continue
-			}
-			seen[t.ID] = true
 			t.File = filepath.Join(l.root, "Engine Library", filepath.FromSlash(t.EnginePath))
 		}
-		out = append(out, t)
+		index[e.id] = len(members)
+		members = append(members, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range members {
+		if n, ok := index[members[i].next]; ok && members[i].next != 0 {
+			members[n].incoming = true
+		}
+	}
+	var out []PlaylistTrack
+	seenTracks := make(map[int64]bool)
+	walk := func(i int) {
+		for !members[i].visited {
+			e := &members[i]
+			e.visited = true
+			// Dedupe playable rows at their first position in chain order. A
+			// foreign member with the same number is a separate, unreachable row.
+			if e.track.File == "" || !seenTracks[e.track.ID] {
+				out = append(out, e.track)
+				if e.track.File != "" {
+					seenTracks[e.track.ID] = true
+				}
+			}
+			next, ok := index[e.next]
+			if e.next == 0 || !ok {
+				return
+			}
+			i = next
+		}
+	}
+	// SQL orders by entity id for deterministic recovery of multiple heads or
+	// cycles (like prolink's enginePlaylistOrder), not as the playback order.
+	for i := range members {
+		if !members[i].incoming {
+			walk(i)
+		}
+	}
+	for i := range members {
+		walk(i)
+	}
+	return out, nil
 }
