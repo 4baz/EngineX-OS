@@ -6,9 +6,13 @@
 #
 # Modes:
 #   DOC_SHOT_ALL=1             Render all documentation screenshots (Console, Settings pages, Copy, About)
-#   DOC_SHOT_CONSOLE=1         Render Web Console screenshots (14, 15) in 3 languages
+#   DOC_SHOT_CONSOLE=1         Render Web Console screenshots (14, 15; 35 with DOC_SHOT_STEMS_FIXTURE=1; 36 with DOC_SHOT_CONSOLE_OPEN) in 3 languages
 #   DOC_SHOT_SETTINGS_PAGES=1  Render Settings -> Device (06b) and Services (13) in 3 languages
-#                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, 13b)
+#                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, written as 26-profile-library.png;
+#                               DOC_SHOT_PAGES="analysis" renders the Analysis Engine row of Profile -> Library, written as
+#                               30-profile-library-analysis-engine.png (use it with DOC_SHOT_SET_PROPS='{"scAnalyzer":"beatgridx"}');
+#                               DOC_SHOT_PAGES="colorfx" renders Profile -> Playback on an all-in-one with Color FX Engine = New,
+#                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
@@ -16,6 +20,15 @@
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
 #   DOC_SHOT_SCREEN_WIDTH / DOC_SHOT_SCREEN_HEIGHT   Screen size (default 1280x800); 800x1280 is the portrait SYSTEM ONE
+#   DOC_SHOT_CONSOLE_HEIGHT=6600   Height in CSS pixels of the Web Console window (default 6600: the page is taller since the Stems Manager)
+#   DOC_SHOT_CONSOLE_OPEN="libraryAnalyzeCard"   Web Console cards (<details id=...>) rendered opened
+#   DOC_SHOT_CONSOLE_CLICK="stemsRefreshBtn"     Web Console buttons tapped after the page loaded
+#   DOC_SHOT_STEMS_FIXTURE=1   A stick with Stems of EngineX, the deck and Desktop in the sandbox (doc-shots-stems-fixture.py)
+#   DOC_SHOT_COLOR_FX=1        Write the Color FX ready heartbeat in the sandbox, as the hook does on an all-in-one, so the Color FX rows show
+#   DOC_SHOT_SETTINGS_CONF     Extra lines for the sandbox's ui/settings.conf, separated by \n (for example "color_fx_engine=new"). stream-sync
+#                              (the Web Console) reads them; the on-screen UI does not, see DOC_SHOT_SET_PROPS
+#   DOC_SHOT_SET_PROPS         With DOC_SHOT_SETTINGS_PAGES: JSON object of UI state properties set just before the shot, for example
+#                              '{"scColorFxEngine":"new"}' or '{"scAnalyzer":"beatgridx"}' (the sandbox UI is not signed in to stream-sync)
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
 #   DOC_SHOT_PAGE_SHOTS=1      With DOC_SHOT_OVERLAP=1 and DOC_SHOT_RAW_DIR: also save one screenshot of every page the check walks,
@@ -158,11 +171,23 @@ PY
 
     printf 'lang=%s\n' "$LANG_SETTING" > "$R/data/enginex/ui/settings.conf"
     [ -z "${DOC_SHOT_UI_SCALE:-}" ] || printf 'ui_scale=%s\n' "$DOC_SHOT_UI_SCALE" >> "$R/data/enginex/ui/settings.conf"
+    [ -z "${DOC_SHOT_SETTINGS_CONF:-}" ] || printf '%b\n' "$DOC_SHOT_SETTINGS_CONF" >> "$R/data/enginex/ui/settings.conf"
+    if [ "${DOC_SHOT_COLOR_FX:-0}" = 1 ]; then
+        # The hook of an all-in-one rewrites this file once a second while the channel knobs can play Color FX; stream-sync reads it.
+        ( while :; do printf 'armhf-cfx-v1\n' > "$R/run/enginex-colorfx.ready"; sleep 0.5; done ) &
+    fi
     printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\",\\"refreshToken\\":\\"enginex\\"}"\n}\n' > "$R/data/StreamingAccounts.json"
 
     # Console shots: serve the console of the suite built from this checkout.
     if [ -n "${DOC_SHOT_SUITE:-}" ]; then
         mount --bind "$DOC_SHOT_SUITE" "$R/usr/local/bin/stream-sync"
+    fi
+
+    # Web Console Stems Manager: a stick with Stems made by EngineX, by the deck and by Engine DJ Desktop (DOC_SHOT_STEMS_FIXTURE=1)
+    if [ "${DOC_SHOT_STEMS_FIXTURE:-0}" = 1 ]; then
+        [ -d "$R/media" ] || { echo "FAIL: the image has no /media" >&2; exit 1; }
+        mount -t tmpfs tmpfs "$R/media"
+        python3 -I "$REPO/tools/az01-packer/doc-shots-stems-fixture.py" "$R"
     fi
 
     # Start stream-sync
@@ -185,13 +210,22 @@ PY
         TOKEN_FILE=$(find "$R/tmp/home" "$R/root" "$R/data" -maxdepth 4 -name access-token 2>/dev/null | head -1)
         [ -n "$TOKEN_FILE" ] || { echo "FAIL: no console access code in the sandbox" >&2; exit 1; }
         python3 -I - "$TOKEN_FILE" <<'PY' 2> "$W/console-proxy.log" &
-import http.client, http.server, socketserver, sys
+import http.client, http.server, os, socketserver, sys
 code = open(sys.argv[1], encoding="utf-8").read().strip()
+# DOC_SHOT_CONSOLE_OPEN="id1,id2": console cards (<details id=...>) shown opened, as after a tap on their title
+opened = [i for i in os.environ.get("DOC_SHOT_CONSOLE_OPEN", "").split(",") if i.strip()]
+# DOC_SHOT_CONSOLE_CLICK="id": console buttons tapped 2.5 s after the page loaded (stemsRefreshBtn lists the Stems)
+clicked = [i for i in os.environ.get("DOC_SHOT_CONSOLE_CLICK", "").split(",") if i.strip()]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         c = http.client.HTTPConnection("127.0.0.1", 8080, timeout=20)
         c.request("GET", self.path, headers={"Cookie": "stream_sync=" + code})
         r = c.getresponse(); body = r.read()
+        if (opened or clicked) and r.getheader("Content-Type", "").startswith("text/html"):
+            script = ("<script>addEventListener('load',()=>{for(const id of %s){const d=document.getElementById(id);if(d)d.open=true}"
+                      "setTimeout(()=>{for(const id of %s){const b=document.getElementById(id);if(b)b.click()}},2500)})</script>"
+                      % (repr(opened), repr(clicked)))
+            body = body.replace(b"</html>", script.encode() + b"</html>", 1)   # the console page has no </body>
         self.send_response(r.status)
         for k, v in r.getheaders():
             if k.lower() not in ("transfer-encoding", "connection", "content-length", "set-cookie"):
@@ -206,7 +240,7 @@ S(("127.0.0.1", 18080), H).serve_forever()
 PY
         PROXY_PID=$!
         sleep 1
-        timeout 90 chromium-headless-shell --no-sandbox --disable-gpu --hide-scrollbars             --user-data-dir="$W/chrome-$DOC_SHOT_CONSOLE_LANG" --force-device-scale-factor=2             --window-size=1280,3600 --virtual-time-budget=12000             --screenshot="$OUT_PNG" "http://127.0.0.1:18080/?lang=$DOC_SHOT_CONSOLE_LANG" > "$W/chromium.log" 2>&1 || true
+        timeout 90 chromium-headless-shell --no-sandbox --disable-gpu --hide-scrollbars             --user-data-dir="$W/chrome-$DOC_SHOT_CONSOLE_LANG" --force-device-scale-factor=2             --window-size=1280,${DOC_SHOT_CONSOLE_HEIGHT:-6600} --virtual-time-budget=12000             --screenshot="$OUT_PNG" "http://127.0.0.1:18080/?lang=$DOC_SHOT_CONSOLE_LANG" > "$W/chromium.log" 2>&1 || true
         kill "$PROXY_PID" "$SYNC_PID" "$MOCK_PID" 2>/dev/null || true
         trap - EXIT
         [ -s "$OUT_PNG" ] || { echo "FAIL: $OUT_PNG not generated" >&2; exit 1; }
@@ -342,18 +376,30 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_CONSOLE:-0}" = 1 ]; then
         DOC_SHOT_CONSOLE_LANG=$pack unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-console.png"
     done
     [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W"/raw/*-console.png "$DOC_SHOT_RAW_DIR"/; }
-    python3 - "$W/raw" "$OUT_REPO" <<'PY'
+    # The window is DOC_SHOT_CONSOLE_HEIGHT (6600) CSS pixels tall, twice that in pixels. The boxes are for this page:
+    #   14 the Music section; 15 Deck display & audio down to the Color FX rows (Analysis engine, Color FX engine; JC11 with DOC_SHOT_COLOR_FX=1);
+    #   36 the Extras section with Analyze library tracks opened (DOC_SHOT_CONSOLE_OPEN=libraryAnalyzeCard);
+    #   35 the Library section with the Stems Manager listing a fixture stick (DOC_SHOT_STEMS_FIXTURE=1 DOC_SHOT_CONSOLE_CLICK=stemsRefreshBtn): only this one is written.
+    python3 - "$W/raw" "$OUT_REPO" "${DOC_SHOT_STEMS_FIXTURE:-0}" "${DOC_SHOT_CONSOLE_OPEN:-}" <<'PY'
 from pathlib import Path
 from PIL import Image
 import sys
-raw, repo = map(Path, sys.argv[1:])
+raw, repo = map(Path, sys.argv[1:3])
+fixture, opened = sys.argv[3] == '1', sys.argv[4].split(',')
 for language in ('en', 'zh-CN', 'zh-TW'):
     img = Image.open(raw/f'{language}-console.png').convert('RGB')
     out = repo/'docs/assets/screenshots'/language
     out.mkdir(parents=True, exist_ok=True)
+    if fixture:
+        img.crop((0, 3900, 2560, 6340)).save(out/'35-webui-stems-manager.png')
+        print(f"Updated: {out}/35-webui-stems-manager.png")
+        continue
     img.crop((0, 0, 2560, 2700)).save(out/'14-webui-console.png')
-    img.crop((0, 1780, 2560, 5060)).save(out/'15-webui-wifi-drop.png')
+    img.crop((0, 5520, 2560, 8480)).save(out/'15-webui-wifi-drop.png')
     print(f"Updated: {out}/14-webui-console.png and 15-webui-wifi-drop.png")
+    if 'libraryAnalyzeCard' in opened:
+        img.crop((0, 11420, 2560, 12700)).save(out/'36-webui-analyze-library.png')
+        print(f"Updated: {out}/36-webui-analyze-library.png")
 PY
     [ "${DOC_SHOT_ALL:-0}" = 1 ] || exit 0
 fi
@@ -371,13 +417,24 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 # Profile -> Library with the Stems Processing row under Show Stems List (DOC_SHOT_PAGES=library)
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Library", "曲库", "曲庫"]'; rows='["Stems Processing", "Stems 分轨方式", "Stems 分軌方式"]'
+            elif [ "$page" = analysis ]; then
+                # Profile -> Library, the Analysis Engine row and its grey note (DOC_SHOT_SET_PROPS='{"scAnalyzer":"beatgridx"}')
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Library", "曲库", "曲庫"]'; rows='["Analysis Engine", "分析引擎", "Motor de análisis"]'
+            elif [ "$page" = colorfx ]; then
+                # Profile -> Playback with Color FX Engine = New (DOC_SHOT_COLOR_FX=1, DOC_SHOT_SET_PROPS='{"scColorFxEngine":"new"}'):
+                # centre the Global Color FX Style row, which lists the new styles after the classic ones.
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Global Color FX Style", "全局 Color FX 风格", "全域 Color FX 風格", "Estilo Color FX global"]'
             else
                 tabs='["Services", "服务", "服務"]'; rows='["Remote Load (LAN API)", "远程加载（局域网 API）", "遠端載入（區域網路 API）"]'
             fi
-            python3 -I - "$REPO/tools/az01-packer/settings-pages-shot.qml" "$W/probe.qml" "$cctab" "$tabs" "$rows" <<'PY'
-import sys
-src, dst, cctab, tabs, rows = sys.argv[1:]
-open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@CCTAB@", cctab).replace("@TABS@", tabs).replace("@ROWS@", rows))
+            props=${DOC_SHOT_SET_PROPS:-}; [ -n "$props" ] || props='{}'
+            python3 -I - "$REPO/tools/az01-packer/settings-pages-shot.qml" "$W/probe.qml" "$cctab" "$tabs" "$rows" "$props" <<'PY'
+import json, sys
+src, dst, cctab, tabs, rows, props = sys.argv[1:]
+json.loads(props)    # a JSON object, nothing else reaches the QML
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@CCTAB@", cctab).replace("@TABS@", tabs).replace("@ROWS@", rows).replace("@SETPROPS@", props))
 PY
             unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-$page.png"
             [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$language-$page.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
@@ -391,7 +448,8 @@ import sys
 raw, repo = map(Path, sys.argv[1:])
 for language in ('en', 'zh-CN', 'zh-TW'):
     for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png'),
-                       ('library', '13b-preferences-library.png')):
+                       ('library', '26-profile-library.png'), ('analysis', '30-profile-library-analysis-engine.png'),
+                       ('colorfx', '33-profile-playback-color-fx.png')):
         if not (raw/f'{language}-{page}.png').exists():
             continue    # DOC_SHOT_PAGES asked for fewer pages
         out = repo/'docs/assets/screenshots'/language/name

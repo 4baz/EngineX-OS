@@ -12048,6 +12048,99 @@ assert.equal(checked, Object.keys(geometries).length * Object.keys(buttons).leng
             self.assertIn(knob, shots)
 
 
+class DocShots5403FinalShotsTest(unittest.TestCase):
+    """5.4.0.3 final documentation shots: doc-shots.sh renders the Library page as 26, the Color FX page as 33 and a taller Web Console."""
+
+    SCRIPT = REPO / "tools/az01-packer/doc-shots.sh"
+
+    def setUp(self):
+        self.shots = self.SCRIPT.read_text(encoding="utf-8")
+
+    def test_the_library_page_is_written_as_the_profile_library_shot(self):
+        # One image of Profile -> Library: 26, not a second 13b of the same page.
+        self.assertIn("('library', '26-profile-library.png')", self.shots)
+        self.assertNotIn("13b-preferences-library", self.shots)
+
+    def test_the_analysis_engine_row_is_written_as_shot_30(self):
+        self.assertIn("('analysis', '30-profile-library-analysis-engine.png')", self.shots)
+        self.assertIn('elif [ "$page" = analysis ]; then', self.shots)
+
+    def test_the_color_fx_page_is_written_as_shot_33(self):
+        self.assertIn("('colorfx', '33-profile-playback-color-fx.png')", self.shots)
+        self.assertIn('elif [ "$page" = colorfx ]; then', self.shots)
+        self.assertIn("Global Color FX Style", self.shots)
+
+    def test_the_sandbox_can_show_the_color_fx_rows_and_start_on_the_new_engine(self):
+        # The Color FX rows show only while the hook's heartbeat is fresh: the sandbox writes the same marker the web server reads.
+        webui = (REPO / "pkg/webui/fx_selector.go").read_text(encoding="utf-8")
+        marker = re.search(r'== "(armhf-cfx-v1)"', webui)
+        self.assertIsNotNone(marker, "the Color FX ready marker moved")
+        self.assertIn("DOC_SHOT_COLOR_FX", self.shots)
+        self.assertIn("printf '%s\\n' > \"$R/run/enginex-colorfx.ready\"" % marker.group(1), self.shots)
+        self.assertIn("DOC_SHOT_SETTINGS_CONF", self.shots)
+        self.assertIn('>> "$R/data/enginex/ui/settings.conf"', self.shots)
+
+    def test_the_console_window_height_is_a_knob(self):
+        # The page is taller since the Stems Manager and the analysis cards: the default window cut it off.
+        self.assertIn("DOC_SHOT_CONSOLE_HEIGHT", self.shots)
+        self.assertIn("--window-size=1280,${DOC_SHOT_CONSOLE_HEIGHT:-6600}", self.shots)
+
+    def test_the_pages_probe_sets_ui_state_the_sandbox_ui_never_receives(self):
+        # The sandbox UI is not signed in to stream-sync, so settings.conf values such as color_fx_engine=new never reach it.
+        probe = (REPO / "tools/az01-packer/settings-pages-shot.qml").read_text(encoding="utf-8")
+        self.assertIn("const props = @SETPROPS@", probe)
+        self.assertIn("probe.setProps(win)", probe)
+        self.assertIn("DOC_SHOT_SET_PROPS", self.shots)
+        self.assertIn('.replace("@SETPROPS@", props)', self.shots)
+
+    def test_the_console_crops_cover_the_new_cards(self):
+        # 15 covers Deck display & audio (Analysis engine, Color FX engine), 36 is the opened Analyze library tracks card, 35 the Library section with manager rows.
+        self.assertIn("img.crop((0, 5520, 2560, 8480)).save(out/'15-webui-wifi-drop.png')", self.shots)
+        self.assertIn("img.crop((0, 3900, 2560, 6340)).save(out/'35-webui-stems-manager.png')", self.shots)
+        self.assertIn("36-webui-analyze-library.png", self.shots)
+        self.assertIn("35-webui-stems-manager.png", self.shots)
+        # the window must be tall enough for the lowest box (12700 px = 6350 CSS px)
+        height = int(re.search(r"DOC_SHOT_CONSOLE_HEIGHT:-(\d+)", self.shots).group(1))
+        self.assertGreaterEqual(height * 2, 12700)
+
+    def test_console_cards_can_be_rendered_opened(self):
+        # Analyze library tracks is a collapsed <details> card: the proxy opens the ids named in DOC_SHOT_CONSOLE_OPEN.
+        self.assertIn("DOC_SHOT_CONSOLE_OPEN", self.shots)
+        self.assertIn("d.open=true", self.shots)
+        # The page ends with </script></html>: an injection that looks for </body> finds nothing and the card stays closed.
+        html_page = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        self.assertNotIn("</body>", html_page)
+        self.assertIn('body.replace(b"</html>"', self.shots)
+        html = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        self.assertIn('<details class="card" id="libraryAnalyzeCard">', html)
+
+    def test_the_stems_fixture_gives_the_manager_rows_of_three_sources(self):
+        import sqlite3
+        fixture = REPO / "tools/az01-packer/doc-shots-stems-fixture.py"
+        self.assertIn("DOC_SHOT_STEMS_FIXTURE", self.shots)
+        self.assertIn("DOC_SHOT_CONSOLE_CLICK", self.shots)
+        self.assertIn("doc-shots-stems-fixture.py", self.shots)
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([sys.executable, "-I", str(fixture), root], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lib = Path(root) / "media/DJ-STICK/Engine Library"
+            files = sorted(p.name for p in (lib / "Stems").iterdir())
+            self.assertEqual(len(files), 6)
+            self.assertTrue(all(re.fullmatch(r"\d+ [0-9a-f-]{36}\.stems", n) for n in files), files)
+            db = sqlite3.connect(lib / "Database2/m.db")
+            own = db.execute("SELECT uuid FROM Information").fetchone()[0]
+            origins = {r[0] for r in db.execute("SELECT originDatabaseUuid FROM Track")}
+            db.close()
+            # one Stems file names another database: Engine DJ Desktop made it; the others are this stick's own
+            self.assertEqual(len(origins - {own}), 1)
+            receipts = json.loads((Path(root) / "data/enginex/state/stems-render-history.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(r["engine"] for r in receipts), ["hpss", "htdemucs", "htdemucs"])
+
+    def test_the_script_still_parses(self):
+        result = subprocess.run(["bash", "-n", str(self.SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ListEntryStackTest(unittest.TestCase):
     """#453 follow-up: Profile > Playback > "Modo de tiempo de delay PX" (PX Delay Time Mode, Spanish) overlapped its spin box's buttons by 5 px
     at UI Scale 110 % on the 800 px SYSTEM ONE screen.

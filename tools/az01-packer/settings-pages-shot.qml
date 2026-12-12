@@ -1,6 +1,7 @@
 // Documentation only: open a Settings or Profile sub-tab and bring one row into view.
 // doc-shots.sh fills @CCTAB@ (the Control Center tab: Settings, or Profile for the Library page), @TABS@ (sub-tab display names,
-// any language) and @ROWS@ (row texts to show).
+// any language) and @ROWS@ (row texts to show). @SETPROPS@ is a JSON object of EngineX UI state properties (scColorFxEngine, scAnalyzer, ...)
+// set just before the shot: the sandbox's UI is not signed in to stream-sync, so it never receives those settings from settings.conf.
 import QtQuick 2.12
 import QtQuick.Window 2.2
 import Planck 1.0
@@ -14,6 +15,13 @@ Item {
         if (!o) return
         f(o)
         if (o.children) for (let i = 0; i < o.children.length; i++) walk(o.children[i], f)
+    }
+    function setProps(win) {
+        const props = @SETPROPS@
+        probe.walk(win, function(o) {
+            if (typeof o.scColorFxEngine === "undefined") return
+            for (const k in props) o[k] = props[k]
+        })
     }
     Timer {
         interval: 1000; repeat: true; running: true
@@ -61,6 +69,7 @@ Item {
                 }
                 probe.scrolled = probe.tick
             }
+            if (probe.scrolled && probe.tick >= probe.scrolled) probe.setProps(win)
             if (probe.scrolled && probe.tick === probe.scrolled + 2)
                 win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); Qt.quit() })
         }
