@@ -12048,6 +12048,51 @@ assert.equal(checked, Object.keys(geometries).length * Object.keys(buttons).leng
             self.assertIn(knob, shots)
 
 
+class DocShots5403FinalShotsTest(unittest.TestCase):
+    """5.4.0.3 final documentation shots: doc-shots.sh renders the Library page as 26, the Color FX page as 33 and a taller Web Console."""
+
+    SCRIPT = REPO / "tools/az01-packer/doc-shots.sh"
+
+    def setUp(self):
+        self.shots = self.SCRIPT.read_text(encoding="utf-8")
+
+    def test_the_library_page_is_written_as_the_profile_library_shot(self):
+        # One image of Profile -> Library: 26, not a second 13b of the same page.
+        self.assertIn("('library', '26-profile-library.png')", self.shots)
+        self.assertNotIn("13b-preferences-library", self.shots)
+
+    def test_the_color_fx_page_is_written_as_shot_33(self):
+        self.assertIn("('colorfx', '33-profile-playback-color-fx.png')", self.shots)
+        self.assertIn('elif [ "$page" = colorfx ]; then', self.shots)
+        self.assertIn("Global Color FX Style", self.shots)
+
+    def test_the_sandbox_can_show_the_color_fx_rows_and_start_on_the_new_engine(self):
+        # The Color FX rows show only while the hook's heartbeat is fresh: the sandbox writes the same marker the web server reads.
+        webui = (REPO / "pkg/webui/fx_selector.go").read_text(encoding="utf-8")
+        marker = re.search(r'== "(armhf-cfx-v1)"', webui)
+        self.assertIsNotNone(marker, "the Color FX ready marker moved")
+        self.assertIn("DOC_SHOT_COLOR_FX", self.shots)
+        self.assertIn("printf '%s\\n' > \"$R/run/enginex-colorfx.ready\"" % marker.group(1), self.shots)
+        self.assertIn("DOC_SHOT_SETTINGS_CONF", self.shots)
+        self.assertIn('>> "$R/data/enginex/ui/settings.conf"', self.shots)
+
+    def test_the_console_window_height_is_a_knob(self):
+        # The page is taller since the Stems Manager and the analysis cards: the default window cut it off.
+        self.assertIn("DOC_SHOT_CONSOLE_HEIGHT", self.shots)
+        self.assertIn("--window-size=1280,${DOC_SHOT_CONSOLE_HEIGHT:-3600}", self.shots)
+
+    def test_console_cards_can_be_rendered_opened(self):
+        # Analyze library tracks is a collapsed <details> card: the proxy opens the ids named in DOC_SHOT_CONSOLE_OPEN.
+        self.assertIn("DOC_SHOT_CONSOLE_OPEN", self.shots)
+        self.assertIn("d.open=true", self.shots)
+        html = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        self.assertIn('<details class="card" id="libraryAnalyzeCard">', html)
+
+    def test_the_script_still_parses(self):
+        result = subprocess.run(["bash", "-n", str(self.SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ListEntryStackTest(unittest.TestCase):
     """#453 follow-up: Profile > Playback > "Modo de tiempo de delay PX" (PX Delay Time Mode, Spanish) overlapped its spin box's buttons by 5 px
     at UI Scale 110 % on the 800 px SYSTEM ONE screen.

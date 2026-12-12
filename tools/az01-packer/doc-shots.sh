@@ -8,7 +8,9 @@
 #   DOC_SHOT_ALL=1             Render all documentation screenshots (Console, Settings pages, Copy, About)
 #   DOC_SHOT_CONSOLE=1         Render Web Console screenshots (14, 15) in 3 languages
 #   DOC_SHOT_SETTINGS_PAGES=1  Render Settings -> Device (06b) and Services (13) in 3 languages
-#                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, 13b)
+#                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, written as 26-profile-library.png;
+#                               DOC_SHOT_PAGES="colorfx" renders Profile -> Playback on an all-in-one with Color FX Engine = New,
+#                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
@@ -16,6 +18,10 @@
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
 #   DOC_SHOT_SCREEN_WIDTH / DOC_SHOT_SCREEN_HEIGHT   Screen size (default 1280x800); 800x1280 is the portrait SYSTEM ONE
+#   DOC_SHOT_CONSOLE_HEIGHT=5200   Height in CSS pixels of the Web Console window (default 3600; the page is taller since the Stems Manager)
+#   DOC_SHOT_CONSOLE_OPEN="libraryAnalyzeCard"   Web Console cards (<details id=...>) rendered opened
+#   DOC_SHOT_COLOR_FX=1        Write the Color FX ready heartbeat in the sandbox, as the hook does on an all-in-one, so the Color FX rows show
+#   DOC_SHOT_SETTINGS_CONF     Extra lines for the sandbox's ui/settings.conf, separated by \n (for example "color_fx_engine=new")
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
 #   DOC_SHOT_PAGE_SHOTS=1      With DOC_SHOT_OVERLAP=1 and DOC_SHOT_RAW_DIR: also save one screenshot of every page the check walks,
@@ -158,6 +164,11 @@ PY
 
     printf 'lang=%s\n' "$LANG_SETTING" > "$R/data/enginex/ui/settings.conf"
     [ -z "${DOC_SHOT_UI_SCALE:-}" ] || printf 'ui_scale=%s\n' "$DOC_SHOT_UI_SCALE" >> "$R/data/enginex/ui/settings.conf"
+    [ -z "${DOC_SHOT_SETTINGS_CONF:-}" ] || printf '%b\n' "$DOC_SHOT_SETTINGS_CONF" >> "$R/data/enginex/ui/settings.conf"
+    if [ "${DOC_SHOT_COLOR_FX:-0}" = 1 ]; then
+        # The hook of an all-in-one rewrites this file once a second while the channel knobs can play Color FX; stream-sync reads it.
+        ( while :; do printf 'armhf-cfx-v1\n' > "$R/run/enginex-colorfx.ready"; sleep 0.5; done ) &
+    fi
     printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\",\\"refreshToken\\":\\"enginex\\"}"\n}\n' > "$R/data/StreamingAccounts.json"
 
     # Console shots: serve the console of the suite built from this checkout.
@@ -185,13 +196,18 @@ PY
         TOKEN_FILE=$(find "$R/tmp/home" "$R/root" "$R/data" -maxdepth 4 -name access-token 2>/dev/null | head -1)
         [ -n "$TOKEN_FILE" ] || { echo "FAIL: no console access code in the sandbox" >&2; exit 1; }
         python3 -I - "$TOKEN_FILE" <<'PY' 2> "$W/console-proxy.log" &
-import http.client, http.server, socketserver, sys
+import http.client, http.server, os, socketserver, sys
 code = open(sys.argv[1], encoding="utf-8").read().strip()
+# DOC_SHOT_CONSOLE_OPEN="id1,id2": console cards (<details id=...>) shown opened, as after a tap on their title
+opened = [i for i in os.environ.get("DOC_SHOT_CONSOLE_OPEN", "").split(",") if i.strip()]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         c = http.client.HTTPConnection("127.0.0.1", 8080, timeout=20)
         c.request("GET", self.path, headers={"Cookie": "stream_sync=" + code})
         r = c.getresponse(); body = r.read()
+        if opened and r.getheader("Content-Type", "").startswith("text/html"):
+            script = "<script>addEventListener('load',()=>{for(const id of %s){const d=document.getElementById(id);if(d)d.open=true}})</script>" % repr(opened)
+            body = body.replace(b"</body>", script.encode() + b"</body>", 1)
         self.send_response(r.status)
         for k, v in r.getheaders():
             if k.lower() not in ("transfer-encoding", "connection", "content-length", "set-cookie"):
@@ -206,7 +222,7 @@ S(("127.0.0.1", 18080), H).serve_forever()
 PY
         PROXY_PID=$!
         sleep 1
-        timeout 90 chromium-headless-shell --no-sandbox --disable-gpu --hide-scrollbars             --user-data-dir="$W/chrome-$DOC_SHOT_CONSOLE_LANG" --force-device-scale-factor=2             --window-size=1280,3600 --virtual-time-budget=12000             --screenshot="$OUT_PNG" "http://127.0.0.1:18080/?lang=$DOC_SHOT_CONSOLE_LANG" > "$W/chromium.log" 2>&1 || true
+        timeout 90 chromium-headless-shell --no-sandbox --disable-gpu --hide-scrollbars             --user-data-dir="$W/chrome-$DOC_SHOT_CONSOLE_LANG" --force-device-scale-factor=2             --window-size=1280,${DOC_SHOT_CONSOLE_HEIGHT:-3600} --virtual-time-budget=12000             --screenshot="$OUT_PNG" "http://127.0.0.1:18080/?lang=$DOC_SHOT_CONSOLE_LANG" > "$W/chromium.log" 2>&1 || true
         kill "$PROXY_PID" "$SYNC_PID" "$MOCK_PID" 2>/dev/null || true
         trap - EXIT
         [ -s "$OUT_PNG" ] || { echo "FAIL: $OUT_PNG not generated" >&2; exit 1; }
@@ -371,6 +387,11 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 # Profile -> Library with the Stems Processing row under Show Stems List (DOC_SHOT_PAGES=library)
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Library", "曲库", "曲庫"]'; rows='["Stems Processing", "Stems 分轨方式", "Stems 分軌方式"]'
+            elif [ "$page" = colorfx ]; then
+                # Profile -> Playback with Color FX Engine = New (DOC_SHOT_COLOR_FX=1, DOC_SHOT_SETTINGS_CONF="color_fx_engine=new"):
+                # centre the Global Color FX Style row, which lists the new styles after the classic ones.
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Global Color FX Style", "全局 Color FX 风格", "全域 Color FX 風格", "Estilo Color FX global"]'
             else
                 tabs='["Services", "服务", "服務"]'; rows='["Remote Load (LAN API)", "远程加载（局域网 API）", "遠端載入（區域網路 API）"]'
             fi
@@ -391,7 +412,7 @@ import sys
 raw, repo = map(Path, sys.argv[1:])
 for language in ('en', 'zh-CN', 'zh-TW'):
     for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png'),
-                       ('library', '13b-preferences-library.png')):
+                       ('library', '26-profile-library.png'), ('colorfx', '33-profile-playback-color-fx.png')):
         if not (raw/f'{language}-{page}.png').exists():
             continue    # DOC_SHOT_PAGES asked for fewer pages
         out = repo/'docs/assets/screenshots'/language/name
