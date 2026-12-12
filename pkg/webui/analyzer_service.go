@@ -47,6 +47,9 @@ const (
 var (
 	analyzerMinTimeout = 20 * time.Second // floor of the derived deadline
 	analyzerMaxTimeout time.Duration      // optional test cap; production leaves the duration uncapped
+	// analyzerLoadSlotWait is how long a deck load waits for a busy analysis slot before it answers 503, so that the
+	// deck analyzes the track itself at once. It never waits out its whole deadline.
+	analyzerLoadSlotWait = time.Second
 	// analyzeTrackProgress is the v1.1 analysis; a variable only so a test can make it fail after the first record.
 	analyzeTrackProgress = (*Jobs).AnalyzeTrackNativeProgress
 )
@@ -347,7 +350,13 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, code, msg)
 		return
 	}
-	release, code, msg := takeAnalyzerSlot(ctx, svc.sem)
+	// A deck load waits for a busy slot (another deck's load, an explicit Analyze) only briefly: the deck's own
+	// analysis then starts at once, instead of after the whole deadline spent waiting. An explicit Analyze waits.
+	var slotWait time.Duration
+	if req.Source == "engine-load" {
+		slotWait = analyzerLoadSlotWait
+	}
+	release, code, msg := takeAnalyzerSlot(ctx, svc.sem, slotWait)
 	if code != 0 {
 		analyzerFail(w, code, msg)
 		return
@@ -457,14 +466,23 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 // A free slot is taken without waiting, and a deadline that has already passed then answers 408
 // every time. A select over the slot and ctx.Done() picks at random when both are ready, so the same
 // expired request used to answer 503 or 408 by chance. Only a request that finds the slot busy waits
-// for it: it answers 503 ("analyzer busy") if its own deadline ends first. release frees the slot.
-func takeAnalyzerSlot(ctx context.Context, sem chan struct{}) (release func(), code int, msg string) {
+// for it: it answers 503 ("analyzer busy") if its own deadline ends first, or after maxWait when that is
+// positive. release frees the slot.
+func takeAnalyzerSlot(ctx context.Context, sem chan struct{}, maxWait time.Duration) (release func(), code int, msg string) {
 	select {
 	case sem <- struct{}{}:
 	default:
+		var limit <-chan time.Time
+		if maxWait > 0 {
+			timer := time.NewTimer(maxWait)
+			defer timer.Stop()
+			limit = timer.C
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
+			return nil, http.StatusServiceUnavailable, "analyzer busy"
+		case <-limit:
 			return nil, http.StatusServiceUnavailable, "analyzer busy"
 		}
 	}
