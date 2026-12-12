@@ -196,13 +196,15 @@ static inline float cfx_in_guard(float x) {
 }
 /* process() of an unprepared processor (never prepared, or its last prepare was rejected), and the building block of passthrough
  * stubs: out = cfx_in_guard(in), in-place safe. The guard is the same one every effect applies on its normal path, so a rejected
- * prepare never lets NaN, infinities or huge values through: |x| <= CFX_IN_LIMIT is copied bit for bit. */
+ * prepare never lets NaN, infinities or huge values through: |x| <= CFX_IN_LIMIT is copied bit for bit. A channel whose in or out
+ * pointer is NULL is skipped, as before. */
 static inline void cfx_copy_through(const struct cfx_processor *p, const float *const *in, float *const *out, unsigned frames) {
     unsigned chans = p->channels >= 1u && p->channels <= CFX_MAX_CHANNELS ? p->channels : 1u;
     if (!frames) return;
     for (unsigned ch = 0; ch < chans; ++ch) {
         const float *x = in[ch];
         float *y = out[ch];
+        if (!x || !y) continue; /* a NULL channel is never touched (the memmove this replaced skipped in == out == NULL too) */
         for (unsigned i = 0; i < frames; ++i) y[i] = cfx_in_guard(x[i]); /* per frame: read, then write (in == out allowed) */
     }
 }
