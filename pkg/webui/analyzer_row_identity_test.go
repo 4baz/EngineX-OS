@@ -76,8 +76,8 @@ func TestAnalyzerDownloadHashNamesOneRecordingOnly(t *testing.T) {
 	}
 	// The same row on a first load (track_id 0, no id to trust) is refused too.
 	for _, f := range []string{wav, flac} {
-		if code, body := h.post(hookRequest(lib, f)); code == 200 {
-			t.Errorf("first load of %s with two recordings beside the hash: status 200, want a refusal (%.80q)", filepath.Base(f), body)
+		if code, body := h.post(hookRequest(lib, f)); code != 422 {
+			t.Errorf("first load of %s with two recordings beside the hash: status %d (%.80q), want 422", filepath.Base(f), code, body)
 		}
 	}
 }
@@ -231,8 +231,8 @@ func TestAnalyzerFirstLoadRefusesTwoRowsForOneFile(t *testing.T) {
 				}
 				insertAnalyzerRow(t, h.db, p, 0, 0)
 			}
-			if code, body := h.post(hookRequest(lib, file)); code == 200 {
-				t.Fatalf("status 200 (%.80q), want a refusal: two rows name the file", body)
+			if code, body := h.post(hookRequest(lib, file)); code != 409 {
+				t.Fatalf("status %d (%.80q), want 409: two rows name the file", code, body)
 			}
 		})
 	}

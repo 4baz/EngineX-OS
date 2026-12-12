@@ -31,7 +31,7 @@ func BenchmarkAnalyzerFirstLoadRowGuard(b *testing.B) {
 	internalEngine := filepath.Join(data, "AppDataUser", "AIR Music Technology", "Engine")
 	usbLib := filepath.Join(usb, "Engine Library")
 	internalLib := filepath.Join(internalEngine, "Engine Library")
-	benchLibrary(b, usb, tracks, func(i int) string {
+	benchLibrary(b, usb, tracks-3, func(i int) string { // reserve three USB rows for the timed cases
 		switch i % 20 {
 		case 0:
 			return fmt.Sprintf("Music/Crate %03d/Artist %d - Title %d.mp3", i%300, i, i)
@@ -40,7 +40,7 @@ func BenchmarkAnalyzerFirstLoadRowGuard(b *testing.B) {
 		}
 		return fmt.Sprintf("../Music/Crate %03d/Artist %d - Title %d.mp3", i%300, i, i)
 	})
-	benchLibrary(b, internalEngine, tracks, func(i int) string {
+	benchLibrary(b, internalEngine, tracks-1, func(i int) string { // reserve one download row
 		if i%2 == 0 {
 			return fmt.Sprintf("../../../../../data/downloads/TIDAL/%040x", i)
 		}
@@ -79,6 +79,15 @@ func BenchmarkAnalyzerFirstLoadRowGuard(b *testing.B) {
 			insert(c.db, c.row)
 		}
 	}
+	for _, db := range []*sql.DB{usbDB, internalDB} {
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM Track").Scan(&count); err != nil {
+			b.Fatal(err)
+		}
+		if count != tracks {
+			b.Fatalf("fixture has %d tracks, want %d", count, tracks)
+		}
+	}
 	cold := os.Getenv("ENGINEX_BENCH_COLD") == "1"
 	s := &Server{}
 	roots := []string{root}
@@ -104,9 +113,22 @@ func BenchmarkAnalyzerFirstLoadRowGuard(b *testing.B) {
 	}
 }
 
-// benchLibrary writes an Engine Library at <volume>/Engine Library with the captured schema and n analyzed tracks whose
-// paths come from path(i), each with a PerformanceData row the size of a real one (about 6 KB).
-func benchLibrary(b *testing.B, volume string, n int, path func(int) string) {
+func TestAnalyzerRowGuardBenchmarkLibrary(t *testing.T) {
+	volume := t.TempDir()
+	benchLibrary(t, volume, 10, func(i int) string { return fmt.Sprintf("Music/bench-%d.wav", i) })
+	db := benchOpen(t, filepath.Join(volume, "Engine Library"))
+	var rows, populated int
+	if err := db.QueryRow(`SELECT count(*), count(p.beatData) FROM Track t
+		LEFT JOIN PerformanceData p ON p.trackId=t.id`).Scan(&rows, &populated); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 10 || populated != 2 { // ExportDrive seeds eight tracks.
+		t.Fatalf("got %d tracks and %d populated grids, want 10 and 2", rows, populated)
+	}
+}
+
+// benchLibrary fills the exported library to n tracks, adding about 6 KB of performance data per new track.
+func benchLibrary(b testing.TB, volume string, n int, path func(int) string) {
 	b.Helper()
 	testlibrary.ExportDrive(b, volume)
 	db := benchOpen(b, filepath.Join(volume, "Engine Library"))
@@ -114,12 +136,18 @@ func benchLibrary(b *testing.B, volume string, n int, path func(int) string) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	defer tx.Rollback()
+	var seeded int
+	if err := tx.QueryRow("SELECT count(*) FROM Track").Scan(&seeded); err != nil {
+		b.Fatal(err)
+	}
 	track, err := tx.Prepare(`INSERT INTO Track(path,filename,title,artist,isAnalyzed,isAvailable,isBeatGridLocked,pdbImportKey,fileType,length,bpmAnalyzed)
 		VALUES(?,?,?,?,1,1,0,0,'mp3',300,128)`)
 	if err != nil {
 		b.Fatal(err)
 	}
-	perf, err := tx.Prepare(`INSERT INTO PerformanceData(trackId,trackData,overviewWaveFormData,beatData,quickCues,loops) VALUES(?,?,?,?,?,?)`)
+	// The captured schema creates the PerformanceData row on each Track insert.
+	perf, err := tx.Prepare(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=? WHERE trackId=?`)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -130,14 +158,17 @@ func benchLibrary(b *testing.B, volume string, n int, path func(int) string) {
 		}
 		return out
 	}
-	for i := 0; i < n; i++ {
+	for i := 0; i < n-seeded; i++ {
 		p := path(i)
 		res, err := track.Exec(p, filepath.Base(p), fmt.Sprintf("Title %d", i), fmt.Sprintf("Artist %d", i%700))
 		if err != nil {
 			b.Fatal(err)
 		}
-		id, _ := res.LastInsertId()
-		if _, err := perf.Exec(id, blob(68, i), blob(4096, i), blob(1200, i), blob(400, i), blob(300, i)); err != nil {
+		id, err := res.LastInsertId()
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := perf.Exec(blob(68, i), blob(4096, i), blob(1200, i), blob(400, i), blob(300, i), id); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -146,7 +177,7 @@ func benchLibrary(b *testing.B, volume string, n int, path func(int) string) {
 	}
 }
 
-func benchOpen(b *testing.B, lib string) *sql.DB {
+func benchOpen(b testing.TB, lib string) *sql.DB {
 	b.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(lib, "Database2", "m.db"))
 	if err != nil {
