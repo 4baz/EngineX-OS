@@ -25,6 +25,8 @@ type Options struct {
 	Ticker Ticker
 	// Force permits replacing an existing analysis during library updates.
 	Force bool
+	// PlaylistTrackID binds a batch member to its original row. Only folders may add new rows.
+	PlaylistTrackID int64
 }
 
 func (o *Options) defaults() {

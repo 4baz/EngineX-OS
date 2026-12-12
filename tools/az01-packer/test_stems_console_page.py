@@ -689,6 +689,19 @@ console.log(JSON.stringify(all($('stemsRows')).filter(e=>e.className==='tag').ma
 class LibraryAnalyzeL10n(unittest.TestCase):
     """Library Analyze file errors: each server message is translated on its own, before the lines are joined."""
 
+    def test_analyze_rejected_drive_and_changed_rows(self):
+        rows = run_node("""
+const messages = ['library analysis is not configured','library: multiple tracks name this file',
+  'library: playlist track changed','library: track changed during analysis'];
+const rows = ['en','zh-Hans','zh-Hant','es'].map(l=>{
+  lang=l;
+  return messages.map(m=>srvText(m));
+});
+console.log(JSON.stringify(rows));process.exit(0)""", extra_funcs=("srvText",), analyze_i18n=True)
+        for values in zip(*rows):
+            self.assertEqual(len(set(values)), 4, values)
+            self.assertTrue(all(v.strip() and not v.startswith("library") for v in values))
+
     def test_library_analyze_errors_are_translated_per_file(self):
         r = run_node("""
 lang='zh-Hans';

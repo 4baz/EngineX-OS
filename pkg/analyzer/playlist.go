@@ -16,8 +16,7 @@ type PlaylistTrack struct {
 	// File is the absolute audio file on this volume. Empty for rows the job cannot reach:
 	// foreign or missing track rows and non-local paths (e.g. streaming).
 	File string
-	// Analyzed is true when the row already has an analysis from Engine or a rekordbox
-	// export. Those rows are never analyzed again.
+	// Analyzed includes imported analyses and protected grids.
 	Analyzed bool
 }
 
@@ -87,7 +86,7 @@ func (l *Library) playlistTracks(ctx context.Context, listID int64) ([]PlaylistT
 	// must not inherit the path or flags of the local track with the same number.
 	// Like dbhealer, accept a legacy blank source only with a known library UUID
 	// and a matching positive local Track id. Keep unresolved memberships in the result.
-	rows, err := l.db.QueryContext(ctx, `SELECT e.id,COALESCE(e.nextEntityId,0),COALESCE(e.trackId,0),COALESCE(t.path,''),COALESCE(t.isAnalyzed,0) OR COALESCE(t.pdbImportKey,0)>0
+	rows, err := l.db.QueryContext(ctx, `SELECT e.id,COALESCE(e.nextEntityId,0),COALESCE(e.trackId,0),COALESCE(t.path,''),`+protectedTrackSQL+`
  FROM PlaylistEntity e
  LEFT JOIN (SELECT NULLIF(trim(uuid, ' ' || char(9,10,11,12,13)), '') AS uuid FROM Information LIMIT 1) lib ON 1
  LEFT JOIN Track t ON e.trackId>0 AND t.id=e.trackId AND lib.uuid IS NOT NULL
@@ -112,9 +111,7 @@ func (l *Library) playlistTracks(ctx context.Context, listID int64) ([]PlaylistT
 		if err := rows.Scan(&e.id, &e.next, &t.ID, &t.EnginePath, &t.Analyzed); err != nil {
 			return nil, err
 		}
-		if strings.HasPrefix(t.EnginePath, "../") && !strings.Contains(t.EnginePath, "://") {
-			t.File = filepath.Join(l.root, "Engine Library", filepath.FromSlash(t.EnginePath))
-		}
+		t.File = playlistFile(l.root, t.EnginePath)
 		index[e.id] = len(members)
 		members = append(members, e)
 	}
@@ -158,4 +155,26 @@ func (l *Library) playlistTracks(ctx context.Context, listID int64) ([]PlaylistT
 		walk(i)
 	}
 	return out, nil
+}
+
+// Only local audio outside Engine Library is eligible. Keep the stored spelling
+// for the row check; never redirect an escaped path to another volume.
+func playlistFile(root, stored string) string {
+	p := strings.ReplaceAll(stored, "\\", "/")
+	if strings.Contains(p, "://") || !IsAudioExt(p) {
+		return ""
+	}
+	switch {
+	case filepath.IsAbs(p):
+		p = filepath.Clean(p)
+	case strings.HasPrefix(p, "../"):
+		p = filepath.Join(root, "Engine Library", p)
+	default:
+		p = filepath.Join(root, p)
+	}
+	rel, err := filepath.Rel(root, p)
+	if err != nil || !filepath.IsLocal(rel) || strings.EqualFold(strings.SplitN(rel, "/", 2)[0], "Engine Library") {
+		return ""
+	}
+	return p
 }
