@@ -381,8 +381,12 @@ type uiSettings struct {
 	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
 	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
-	// never touches locked grids or existing analyses. On by default.
+	// never touches locked grids or existing analyses. Off by default: Engine is the default analyzer.
 	AIBeatgrid bool `json:"aiBeatgrid"`
+	// Analyzer is the same setting as AIBeatgrid under its user-facing name: "engine" (the
+	// default, also for a missing or unknown value) or "beatgridx". It is derived on every load and save, never stored on its own, so
+	// the deck and the Web Console cannot disagree.
+	Analyzer string `json:"analyzer"`
 	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -603,9 +607,10 @@ func uiFxTimeInteger(text string) (int64, error) {
 // loadUI must be called with uiMu held. Bad or missing values get defaults.
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
+	analysisEngineSeen := false
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
-		AIBeatgrid: true, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
@@ -677,7 +682,15 @@ func (s *Server) loadUI() uiSettings {
 		case "auto_gain":
 			v.AutoGain = val == "1"
 		case "ai_beatgrid":
-			v.AIBeatgrid = val != "0" && !strings.EqualFold(val, "false")
+			if !analysisEngineSeen {
+				v.AIBeatgrid = val == "1" || strings.EqualFold(val, "true")
+			}
+		case "analysis_engine":
+			// The hook and the deck read this line; it wins over ai_beatgrid, which older files carry alone.
+			if slices.Contains(uiAnalyzers, val) {
+				analysisEngineSeen = true
+				v.AIBeatgrid = val == analyzerBeatGridX
+			}
 		case "phono_a":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiPhonoModes, mode) {
@@ -922,7 +935,23 @@ func (s *Server) loadUI() uiSettings {
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
 	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	return v
+}
+
+// Analyzer choices (#290 and every EngineX import): BeatGridX grid and BPM, or Engine's own analysis.
+const (
+	analyzerBeatGridX = "beatgridx"
+	analyzerEngine    = "engine"
+)
+
+var uiAnalyzers = []string{analyzerBeatGridX, analyzerEngine}
+
+func analyzerName(beatGridX bool) string {
+	if beatGridX {
+		return analyzerBeatGridX
+	}
+	return analyzerEngine
 }
 
 func parseUISources(val string) ([]string, error) {
@@ -1052,8 +1081,10 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		text += "auto_gain=1\n"
 	}
 	if !v.AIBeatgrid {
-		text += "ai_beatgrid=0\n"
+		text += "ai_beatgrid=0\n" // older builds default to BeatGridX without this line
 	}
+	// Always explicit: the Engine hook takes over analysis only for the exact value beatgridx.
+	text += "analysis_engine=" + analyzerName(v.AIBeatgrid) + "\n"
 	if v.PhonoA != "" && v.PhonoA != "line" {
 		text += "phono_a=" + v.PhonoA + "\n"
 	}
@@ -2286,6 +2317,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.AIBeatgrid = on == "1"
 	}
+	if q.Has("analyzer") {
+		a := q.Get("analyzer")
+		if !slices.Contains(uiAnalyzers, a) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AIBeatgrid = a == analyzerBeatGridX
+	}
 	if q.Has("phonoA") || q.Has("phono_a") {
 		raw := q.Get("phonoA")
 		if !q.Has("phonoA") {
@@ -2477,6 +2517,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	err := s.saveUI(v, q.Has("prolinkShare"))
 	if err == nil && s.isPlayerOrUnmockedBoard() {
 		if pairedParamSet {

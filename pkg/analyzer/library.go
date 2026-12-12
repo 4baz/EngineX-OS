@@ -137,7 +137,10 @@ func (l *Library) lookupExistingTrack(ctx context.Context, root, enginePath stri
 	defer db.Close()
 	var id int64
 	var analyzed bool
-	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
+	// A rekordbox export keeps the grid and BPM it was exported with: a row imported from one
+	// counts as analyzed even when isAnalyzed is 0 (Analyze never replaces it). Only a positive
+	// pdbImportKey marks such a row: Engine 5.4.0 writes pdbImportKey=0 on every row it adds itself.
+	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) OR COALESCE(pdbImportKey,0)>0 FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, false, nil
 	}
@@ -161,8 +164,19 @@ type Import struct {
 	Result                                                *Result
 }
 
+// AnalyzeFunc replaces the default whole-file analysis when a track is prepared, so a caller can
+// take the grid and BPM from another analyzer (BeatGridX) while the key, waveform and band
+// peaks stay in Engine's format.
+type AnalyzeFunc func(path string) (*Result, error)
+
 // PrepareExisting performs decode, DSP, and blob construction once.
 func (l *Library) PrepareExisting(ctx context.Context, path string, opts Options) (*PreparedAnalysis, error) {
+	return l.PrepareExistingWith(ctx, path, opts, nil)
+}
+
+// PrepareExistingWith is PrepareExisting with a caller-supplied analysis (nil means AnalyzeLocalFile:
+// the DSP analysis of any audio format Engine plays that the analyzer can decode).
+func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Options, analyze AnalyzeFunc) (*PreparedAnalysis, error) {
 	p, root, enginePath, st, err := l.resolveExistingPath(path)
 	if err != nil {
 		return nil, err
@@ -174,7 +188,15 @@ func (l *Library) PrepareExisting(ctx context.Context, path string, opts Options
 	if analyzed && !opts.Force {
 		return &PreparedAnalysis{path: p, root: root, enginePath: enginePath}, nil
 	}
-	_, result, err := AnalyzeFile(p, opts)
+	var result *Result
+	if analyze != nil {
+		result, err = analyze(p)
+		if err == nil && result == nil {
+			err = errors.New("library: analysis returned no result")
+		}
+	} else {
+		_, result, err = AnalyzeLocalFile(p, opts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +270,8 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if analyzed && !opts.Force {
+	rekordbox := pdbImportKey.Valid && pdbImportKey.Int64 > 0 // 0 is what Engine 5.4.0 writes on a row it added itself
+	if (analyzed || rekordbox) && !opts.Force {
 		return currentID, nil, true, nil
 	}
 	if prepared.result == nil {
@@ -272,7 +295,7 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	}
 	// Force explicitly permits clearing a third-party marker. Normal refreshes
 	// preserve rekordbox ownership and all cue/loop columns.
-	if opts.Force && !pdbImportKey.Valid {
+	if opts.Force && !rekordbox {
 		if _, err = tx.ExecContext(held, `UPDATE PerformanceData SET thirdPartySourceId=NULL WHERE trackId=?`, currentID); err != nil {
 			return 0, nil, false, err
 		}
@@ -390,8 +413,23 @@ func qCompress(raw []byte) ([]byte, error) {
 }
 
 // PerformanceBlobs writes Engine 5.3.0's 68-byte trackData (with measured band peaks),
-// overviewWaveFormData (with 3-byte band-max trailer), and beatData blobs.
+// overviewWaveFormData (with 3-byte band-max trailer), and beatData blobs, qCompress'ed as the
+// PerformanceData columns store them.
 func PerformanceBlobs(r *Result) (track, overview, beats []byte, err error) {
+	rawTrack, rawOverview, rawBeats := PerformanceBlobsRaw(r)
+	if track, err = qCompress(rawTrack); err != nil {
+		return
+	}
+	if overview, err = qCompress(rawOverview); err != nil {
+		return
+	}
+	beats, err = qCompress(rawBeats)
+	return
+}
+
+// PerformanceBlobsRaw returns the same three blobs before qCompress: trackData (68 bytes),
+// overviewWaveFormData and beatData, in Engine's native layout.
+func PerformanceBlobsRaw(r *Result) (track, overview, beats []byte) {
 	var top [3]byte
 	for _, p := range r.Overview {
 		top[0] = max(top[0], p.LowValue)
@@ -433,12 +471,5 @@ func PerformanceBlobs(r *Result) (track, overview, beats []byte, err error) {
 		}
 	}
 	b.WriteByte(0)
-	if track, err = qCompress(rawTrack); err != nil {
-		return
-	}
-	if overview, err = qCompress(o.Bytes()); err != nil {
-		return
-	}
-	beats, err = qCompress(b.Bytes())
-	return
+	return rawTrack, o.Bytes(), b.Bytes()
 }

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // FindAVDecBinary locates the enginex-avdec (or compatible bgx-avdec) helper binary.
@@ -150,13 +151,66 @@ func (c *cappedBuffer) String() string {
 // Close terminates and reaps the child safely and is idempotent.
 type AVDecStream struct {
 	*RawF32Stream
-	cmd     *exec.Cmd
-	stdout  io.ReadCloser
-	stderr  *cappedBuffer
-	name    string
-	eof     bool
-	waited  bool
-	waitErr error
+	cmd       *exec.Cmd
+	stdout    io.ReadCloser
+	stderr    *cappedBuffer
+	name      string
+	eof       bool
+	waited    bool
+	waitErr   error
+	ticker    Ticker
+	watchStop chan struct{}
+	watchDone chan struct{}
+	watchOnce sync.Once
+	watchMu   sync.Mutex
+	watchErr  error
+	process   *os.Process
+}
+
+func (a *AVDecStream) startWatch() {
+	if a.ticker == nil {
+		return
+	}
+	a.watchStop = make(chan struct{})
+	a.watchDone = make(chan struct{})
+	go func() {
+		defer close(a.watchDone)
+		t := time.NewTicker(250 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-a.watchStop:
+				return
+			case <-t.C:
+				if err := a.ticker.Tick(); err != nil {
+					a.watchMu.Lock()
+					a.watchErr = err
+					process := a.process
+					a.watchMu.Unlock()
+					if process != nil {
+						_ = process.Kill()
+					}
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (a *AVDecStream) stopWatch() {
+	a.watchOnce.Do(func() {
+		if a.watchStop != nil {
+			close(a.watchStop)
+			<-a.watchDone
+		}
+	})
+}
+
+func (a *AVDecStream) interrupted() error {
+	a.watchMu.Lock()
+	err := a.watchErr
+	a.watchMu.Unlock()
+	return err
 }
 
 func (a *AVDecStream) waitEOF() error {
@@ -164,6 +218,7 @@ func (a *AVDecStream) waitEOF() error {
 		return a.waitErr
 	}
 	a.waited = true
+	a.stopWatch()
 	cmd := a.cmd
 	a.cmd = nil
 	a.stdout = nil
@@ -185,6 +240,9 @@ func (a *AVDecStream) waitEOF() error {
 }
 
 func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
+	if err := a.interrupted(); err != nil {
+		return 0, err
+	}
 	if a.eof {
 		if a.waitErr != nil {
 			return 0, a.waitErr
@@ -192,6 +250,9 @@ func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
 		return 0, io.EOF
 	}
 	n, err := a.RawF32Stream.ReadMono(dst)
+	if werr := a.interrupted(); werr != nil {
+		return 0, werr
+	}
 	if errors.Is(err, io.EOF) {
 		a.eof = true
 		if werr := a.waitEOF(); werr != nil {
@@ -213,6 +274,7 @@ func (a *AVDecStream) Close() error {
 		return a.waitEOF()
 	}
 	a.waited = true
+	a.stopWatch()
 	cmd := a.cmd
 	a.cmd = nil
 	if cmd.Process != nil {
@@ -273,20 +335,30 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("analyzer: avdec start: %w", err)
 	}
+	a := &AVDecStream{
+		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, ticker),
+		cmd:          cmd,
+		stdout:       stdout,
+		stderr:       stderrBuf,
+		name:         "avdec",
+		ticker:       ticker,
+		process:      cmd.Process,
+	}
+	a.startWatch()
 	var hdr [32]byte
 	if _, err := io.ReadFull(stdout, hdr[:]); err != nil {
-		_ = stdout.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		watchErr := a.interrupted()
+		_ = a.Close()
+		if watchErr != nil {
+			return nil, watchErr
+		}
 		if msg := stderrBuf.String(); msg != "" {
 			return nil, fmt.Errorf("analyzer: avdec read header: %w: %s", err, msg)
 		}
 		return nil, fmt.Errorf("analyzer: avdec read header: %w", err)
 	}
 	if string(hdr[0:4]) != "EXAD" {
-		_ = stdout.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		_ = a.Close()
 		return nil, errors.New("analyzer: avdec invalid header magic")
 	}
 	sr := int(binary.LittleEndian.Uint32(hdr[4:8]))
@@ -298,9 +370,7 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 	}
 	codec := string(codecRaw)
 	if sr < 8000 || sr > 384000 || ch < 1 || ch > 32 {
-		_ = stdout.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		_ = a.Close()
 		return nil, fmt.Errorf("analyzer: avdec invalid stream params sr=%d ch=%d", sr, ch)
 	}
 	if bits <= 0 {
@@ -314,13 +384,8 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 		Codec:         codec,
 		Decoder:       "avdec",
 	}
-	return &AVDecStream{
-		RawF32Stream: newRawF32Stream(stdout, meta, nil, ticker),
-		cmd:          cmd,
-		stdout:       stdout,
-		stderr:       stderrBuf,
-		name:         "avdec",
-	}, nil
+	a.RawF32Stream.meta = meta
+	return a, nil
 }
 
 // OpenFFmpegStream decodes path via the system ffmpeg CLI (used only when enginex-avdec
@@ -395,6 +460,16 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("analyzer: ffmpeg start: %w", err)
 	}
+	a := &AVDecStream{
+		RawF32Stream: newRawF32Stream(stdout, StreamMeta{}, nil, ticker),
+		cmd:          cmd,
+		stdout:       stdout,
+		stderr:       stderrBuf,
+		name:         "ffmpeg",
+		ticker:       ticker,
+		process:      cmd.Process,
+	}
+	a.startWatch()
 	meta := StreamMeta{
 		SampleRate:    sr,
 		Channels:      ch,
@@ -403,11 +478,6 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 		Codec:         codec,
 		Decoder:       "ffmpeg",
 	}
-	return &AVDecStream{
-		RawF32Stream: newRawF32Stream(stdout, meta, nil, ticker),
-		cmd:          cmd,
-		stdout:       stdout,
-		stderr:       stderrBuf,
-		name:         "ffmpeg",
-	}, nil
+	a.RawF32Stream.meta = meta
+	return a, nil
 }

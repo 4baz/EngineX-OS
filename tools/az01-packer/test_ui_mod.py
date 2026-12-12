@@ -22381,5 +22381,65 @@ class Issue451OfflineLibraryTimeoutWatchdogTest(unittest.TestCase):
         self.assertIn("scOfflineLoadTimer.stop()", bp.OFFLINE_LIBRARY_OVERLAY)
 
 
+class AnalyzerChoiceDeckTest(unittest.TestCase):
+    """Settings > Library > Analysis Engine and the playlist Analyze button (5.4.0.3)."""
+
+    def test_analysis_engine_entry_shares_the_console_value(self):
+        entries = bp.LIBRARY_ENTRIES
+        self.assertIn('text: "Analysis Engine"', entries)
+        self.assertIn('values: ["BeatGridX", "Engine"]', entries)
+        self.assertIn('root.scCall("analyzer=" + ids[index])', entries)
+        src = Path(bp.__file__).read_text(encoding="utf-8")
+        self.assertIn('property string scAnalyzer: "engine"', src)
+        # Every path that learns a setting also learns the analyzer: server push, ui JSON, settings.conf.
+        self.assertIn('else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val', src)
+        self.assertIn('scAnalyzer = v.analyzer === "beatgridx"', src)
+        self.assertIn('else if (key === "ai_beatgrid") root.scAnalyzer = (val === "1" || val === "true") ? "beatgridx" : "engine"', src)
+        # The old on/off wording is not on the deck, and the choice re-analyzes nothing.
+        self.assertNotIn("AI Beatgrid", entries)
+        self.assertIn("Nothing is re-analyzed", entries)
+
+    def test_four_language_strings(self):
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
+        for text in ("Analysis Engine", "BeatGridX", "Applies to tracks without an analysis. Nothing is re-analyzed", "Analyze Playlist", "skipped"):
+            self.assertIn(text, rows)
+            self.assertEqual(len(rows[text]), 3, text)
+            self.assertTrue(all(c.strip() for c in rows[text]), text)
+        self.assertEqual(rows["Analysis Engine"][0], "分析引擎")
+        self.assertEqual(rows["Analysis Engine"][2], "Motor de análisis")
+
+    def test_craylist_analyze_playlist_patch(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        key = "Skins/Embedded/Views/BrowseView/Components/Craylist.qml"
+        self.assertIn(key, edits)
+        sample = (
+            'import QtQuick 2.0\nimport Planck 1.0\nimport airQuick 1.0\nimport "../../../Items/CreateCollectionButton"\nimport "BreadcrumbView"\n\n'
+            'BreadcrumbView {\n    id: craylists\n    objectName: "Craylist"\n    property bool songEditMode: false\n'
+            '    footer: Item {\n        objectName: "Craylist_Footer"\n        height: 0\n    }\n}\n'
+        )
+        patched = sample
+        for old, new in edits[key]:
+            if "Craylist_Footer" in old or old.startswith('import "BreadcrumbView"'):
+                patched = bp.patch(patched, old, new, key)
+        self.assertIn('objectName: "EngineX_CraylistAnalyzeBtn"', patched)
+        self.assertIn("import EngineOS.UI.Style 1.0", patched)
+        self.assertEqual(patched.count('objectName: "Craylist_Footer"'), 1)
+        ui = bp.CRAYLIST_ANALYZE_UI
+        # It posts the playlist title and the drive, never a folder path, and never forces.
+        self.assertIn("x.send(JSON.stringify({ path: scAnalyzeDevice, playlist: path }))", ui)
+        self.assertNotIn("force: true", ui)
+        self.assertIn('idx.model.data(idx, Qt.DisplayRole)', ui)
+        self.assertIn('scAnalyzeT("Analyze Playlist")', ui)
+        self.assertIn("scAnalyzeSkipped = st.unreachable || 0", ui)
+        self.assertNotIn("scAnalyzeSelectedPath", ui)
+        # The folder button is unchanged.
+        self.assertIn('x.send(JSON.stringify({ path: path, force: false }))', bp.FILES_ANALYZE_UI)
+
+
 if __name__ == "__main__":
     unittest.main()

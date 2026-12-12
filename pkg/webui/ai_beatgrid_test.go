@@ -52,7 +52,7 @@ func synthBarredTestTrack(sr int, bpm, first, dur float64) *analyzer.Audio {
 	return &analyzer.Audio{Samples: x, SampleRate: sr}
 }
 
-// AI beatgrid (BeatGridX): defaults on, persists ai_beatgrid=0 when disabled, only takes 0 or 1,
+// AI beatgrid (BeatGridX): opt-in (defaults off, Engine is the default analyzer), persists ai_beatgrid=0 when disabled, only takes 0 or 1,
 // and reaches import jobs through Jobs.aiBeatgrid.
 func TestAIBeatgridToggle(t *testing.T) {
 	dir := t.TempDir()
@@ -61,8 +61,11 @@ func TestAIBeatgridToggle(t *testing.T) {
 	ui := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, jobs)
 	srv := httptest.NewServer(ui)
 	defer srv.Close()
-	if v := ui.loadUI(); !v.AIBeatgrid || jobs.aiBeatgrid == nil || !jobs.aiBeatgrid() {
+	if v := ui.loadUI(); v.AIBeatgrid || jobs.aiBeatgrid == nil || jobs.aiBeatgrid() {
 		t.Fatalf("defaults: %+v", v)
+	}
+	if code, v := uiPost(t, srv.URL, "aiBeatgrid=1"); code != 200 || !v.AIBeatgrid || !jobs.aiBeatgrid() {
+		t.Fatalf("%d %+v", code, v)
 	}
 	if code, v := uiPost(t, srv.URL, "aiBeatgrid=0"); code != 200 || v.AIBeatgrid || v.AutoGain {
 		t.Fatalf("%d %+v", code, v)

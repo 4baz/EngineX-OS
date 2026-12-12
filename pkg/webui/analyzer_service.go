@@ -1,0 +1,496 @@
+package webui
+
+import (
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
+)
+
+// The single-track analyzer service for the Engine hook (first-load takeover). The contract is
+// docs/design/analyzer-choice/INTERFACE.md, which the hook lane (lane/analyzer-choice) carries: a
+// mode-0600 Unix HTTP socket, one JSON request, one EXPF reply (or a short JSON error), one request
+// per connection, never an Engine database write.
+const (
+	// AnalyzerTrackRoute is the only route on the analyzer socket.
+	AnalyzerTrackRoute = "/v1/enginex/analyzer/track"
+	// DefaultAnalyzerSock is the hook's local socket.
+	DefaultAnalyzerSock = "/run/enginex/analyzer.sock"
+
+	analyzerSockEnv      = "ENGINEX_ANALYZER_SOCK"
+	analyzerMaxRequest   = 8 << 10
+	analyzerMaxErrorBody = 1 << 10
+)
+
+// Variables only so tests can shrink them to force a 408; production never changes them.
+var (
+	analyzerMinTimeout = 20 * time.Second  // floor of the derived deadline
+	analyzerMaxTimeout = 120 * time.Second // the hook's hard ceiling; also the cap of an explicit timeout_ms
+)
+
+// analyzerDeadline is the analysis deadline. A nonzero timeout_ms is the caller's (capped at the
+// hook's 120 s ceiling). Zero derives it from the track length, as INTERFACE.md says:
+// max(20 s, min(120 s, duration*0.10 + 20 s)).
+func analyzerDeadline(durationSec float64, timeoutMS int) time.Duration {
+	if timeoutMS > 0 {
+		return min(time.Duration(timeoutMS)*time.Millisecond, analyzerMaxTimeout)
+	}
+	if math.IsNaN(durationSec) || durationSec < 0 {
+		durationSec = 0
+	}
+	d := time.Duration(min(durationSec, 3600)*0.10*float64(time.Second)) + analyzerMinTimeout
+	return max(analyzerMinTimeout, min(analyzerMaxTimeout, d))
+}
+
+// estimateAnalyzerDuration is a cheap, header-only length estimate (seconds) used only to size the
+// deadline: exact for PCM WAV, otherwise from the file size at a low typical bitrate, so it errs
+// toward a longer deadline.
+func estimateAnalyzerDuration(path string, size int64) float64 {
+	if strings.EqualFold(filepath.Ext(path), ".wav") {
+		if d := wavDuration(path); d > 0 {
+			return d
+		}
+	}
+	rate := 24000.0 // lossy: about 192 kbit/s
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".flac", ".alac", ".wav", ".aif", ".aiff", ".aifc":
+		rate = 80000 // lossless: about 640 kbit/s
+	}
+	return float64(size) / rate
+}
+
+func wavDuration(path string) float64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var hdr [12]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil || string(hdr[:4]) != "RIFF" || string(hdr[8:12]) != "WAVE" {
+		return 0
+	}
+	var byteRate float64
+	for i := 0; i < 64; i++ {
+		var ck [8]byte
+		if _, err := io.ReadFull(f, ck[:]); err != nil {
+			return 0
+		}
+		n := int64(binary.LittleEndian.Uint32(ck[4:]))
+		switch string(ck[:4]) {
+		case "fmt ":
+			var b [16]byte
+			if n < 16 {
+				return 0
+			}
+			if _, err := io.ReadFull(f, b[:]); err != nil {
+				return 0
+			}
+			byteRate = float64(binary.LittleEndian.Uint32(b[8:12]))
+			n -= 16
+		case "data":
+			if byteRate <= 0 {
+				return 0
+			}
+			if st, err := f.Stat(); err == nil && n > st.Size() {
+				n = st.Size() // streamed or damaged header
+			}
+			return float64(n) / byteRate
+		}
+		if _, err := f.Seek(n+n&1, io.SeekCurrent); err != nil {
+			return 0
+		}
+	}
+	return 0
+}
+
+type analyzerTrackRequest struct {
+	Library    string `json:"library"`
+	TrackID    int64  `json:"track_id"`
+	Path       string `json:"path"`
+	SampleRate int    `json:"sample_rate"`
+	Format     string `json:"format"`
+	Source     string `json:"source"`
+	TimeoutMS  int    `json:"timeout_ms"`
+}
+
+type analyzerService struct {
+	mu   sync.Mutex
+	srv  *http.Server
+	ln   net.Listener
+	sock string
+	wg   sync.WaitGroup
+	sem  chan struct{} // one analysis at a time: the service runs at background priority
+	g    *resourceguard.Guard
+}
+
+func (s *Server) resolveAnalyzerSockPath() string {
+	if p := strings.TrimSpace(s.cfg.AnalyzerSock); p != "" {
+		if p == "-" || strings.EqualFold(p, "off") {
+			return ""
+		}
+		return p
+	}
+	if p := strings.TrimSpace(os.Getenv(analyzerSockEnv)); p != "" {
+		if p == "-" || strings.EqualFold(p, "off") {
+			return ""
+		}
+		return p
+	}
+	if testing.Testing() {
+		return ""
+	}
+	return DefaultAnalyzerSock
+}
+
+func (s *Server) startAnalyzerService() {
+	sock := s.resolveAnalyzerSockPath()
+	if sock == "" || s.jobs == nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+		log.Printf("stream-sync: analyzer mkdir %s: %v", filepath.Dir(sock), err)
+		return
+	}
+	if st, err := os.Lstat(sock); err == nil {
+		if st.Mode()&os.ModeSocket == 0 {
+			log.Printf("stream-sync: analyzer refusing non-socket path %s", sock)
+			return
+		}
+		_ = os.Remove(sock)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		log.Printf("stream-sync: analyzer listen %s: %v", sock, err)
+		return
+	}
+	if err := os.Chmod(sock, 0o600); err != nil {
+		log.Printf("stream-sync: analyzer chmod %s: %v; refusing insecure socket", sock, err)
+		_ = ln.Close()
+		_ = os.Remove(sock)
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+AnalyzerTrackRoute, s.serveAnalyzerTrack)
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: time.Second,
+		ReadTimeout:       time.Second,
+		WriteTimeout:      analyzerMaxTimeout + 2*time.Second,
+		IdleTimeout:       time.Second,
+	}
+	srv.SetKeepAlivesEnabled(false) // one response per connection
+	guard := s.jobs.p.Guard
+	if guard == nil {
+		guard = resourceguard.New(resourceguard.DefaultConfig())
+	}
+	svc := &analyzerService{srv: srv, ln: ln, sock: sock, sem: make(chan struct{}, 1), g: guard}
+	s.analyzerMu.Lock()
+	s.analyzer = svc
+	s.analyzerMu.Unlock()
+	svc.wg.Add(1)
+	go func() {
+		defer svc.wg.Done()
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			log.Printf("stream-sync: analyzer serve %s: %v", sock, err)
+		}
+	}()
+}
+
+func (s *Server) stopAnalyzerService() {
+	s.analyzerMu.Lock()
+	svc := s.analyzer
+	s.analyzer = nil
+	s.analyzerMu.Unlock()
+	if svc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	_ = svc.srv.Shutdown(ctx)
+	cancel()
+	_ = svc.srv.Close()
+	svc.wg.Wait()
+	if st, err := os.Lstat(svc.sock); err == nil && st.Mode()&os.ModeSocket != 0 {
+		_ = os.Remove(svc.sock)
+	}
+}
+
+func analyzerFail(w http.ResponseWriter, code int, msg string) {
+	if len(msg) > analyzerMaxErrorBody-64 {
+		msg = msg[:analyzerMaxErrorBody-64]
+	}
+	b, _ := json.Marshal(map[string]string{"error": msg})
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(code)
+	_, _ = w.Write(b)
+}
+
+// analyzerRoots are the volumes the service may read audio from: the media root (USB and SD
+// drives) and /data (downloaded and cached streaming files).
+func (s *Server) analyzerRoots() []string {
+	var out []string
+	for _, r := range append([]string{s.mediaRoot(), "/data"}, s.cfg.AnalyzerRoots...) {
+		if r = strings.TrimSpace(r); r == "" {
+			continue
+		}
+		if abs, err := filepath.EvalSymlinks(r); err == nil {
+			r = abs
+		}
+		out = append(out, filepath.Clean(r))
+	}
+	return out
+}
+
+func within(roots []string, p string) bool {
+	for _, r := range roots {
+		if pathWithin(r, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// serveAnalyzerTrack analyzes one track with the selected analyzer and replies with an EXPF body.
+// A reply other than 200 always means "let stock Engine analyze it": the hook fails open.
+func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
+	s.analyzerMu.Lock()
+	svc := s.analyzer
+	s.analyzerMu.Unlock()
+	if svc == nil || s.jobs == nil {
+		analyzerFail(w, http.StatusServiceUnavailable, "analyzer unavailable")
+		return
+	}
+	var req analyzerTrackRequest
+	body, err := io.ReadAll(io.LimitReader(r.Body, analyzerMaxRequest+1))
+	if err != nil || len(body) > analyzerMaxRequest || json.Unmarshal(body, &req) != nil {
+		analyzerFail(w, http.StatusUnprocessableEntity, "bad request")
+		return
+	}
+	if req.Source != "engine-load" && req.Source != "explicit-analyze" {
+		analyzerFail(w, http.StatusUnprocessableEntity, "unknown source")
+		return
+	}
+	started := time.Now()
+	// With Engine selected EngineX does not analyze loads: stock Engine does, unchanged.
+	if req.Source == "engine-load" && !s.jobs.beatGridXSelected() {
+		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
+		return
+	}
+	roots := s.analyzerRoots()
+	file, code, msg := checkAnalyzerFile(req.Path, roots)
+	if code != 0 {
+		analyzerFail(w, code, msg)
+		return
+	}
+	var size int64
+	if st, err := os.Stat(file); err == nil {
+		size = st.Size()
+	}
+	timeout := analyzerDeadline(estimateAnalyzerDuration(file, size), req.TimeoutMS)
+	ctx, cancel := context.WithDeadline(r.Context(), started.Add(timeout))
+	defer cancel()
+	if code, msg = s.checkAnalyzerRow(ctx, req, file, roots); code != 0 {
+		analyzerFail(w, code, msg)
+		return
+	}
+	release, code, msg := takeAnalyzerSlot(ctx, svc.sem)
+	if code != 0 {
+		analyzerFail(w, code, msg)
+		return
+	}
+	defer release()
+	var out *NativeTrackAnalysis
+	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
+		var e error
+		out, e = s.jobs.AnalyzeTrackNative(file, t)
+		return e
+	})
+	switch {
+	case runErr == nil:
+	case errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded:
+		analyzerFail(w, http.StatusRequestTimeout, "analysis deadline exceeded")
+		return
+	case errors.Is(runErr, context.Canceled):
+		analyzerFail(w, http.StatusServiceUnavailable, "analysis canceled")
+		return
+	case errors.Is(runErr, analyzer.ErrUnsupportedAudio) || strings.Contains(runErr.Error(), "unsupported audio format") || strings.Contains(runErr.Error(), "no native stream decoder"):
+		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
+		return
+	default:
+		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), runErr)
+		analyzerFail(w, http.StatusInternalServerError, "analysis failed")
+		return
+	}
+	reply, err := out.EncodeEXPF()
+	if err != nil {
+		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), err)
+		analyzerFail(w, http.StatusInternalServerError, "invalid native result")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(reply))) // the hook does not de-chunk: no Transfer-Encoding
+	w.Header().Set("Connection", "close")
+	_, _ = w.Write(reply)
+}
+
+// takeAnalyzerSlot takes the one analysis slot (the service runs one analysis at a time, at
+// background priority) and says why it could not.
+//
+// A free slot is taken without waiting, and a deadline that has already passed then answers 408
+// every time. A select over the slot and ctx.Done() picks at random when both are ready, so the same
+// expired request used to answer 503 or 408 by chance. Only a request that finds the slot busy waits
+// for it: it answers 503 ("analyzer busy") if its own deadline ends first. release frees the slot.
+func takeAnalyzerSlot(ctx context.Context, sem chan struct{}) (release func(), code int, msg string) {
+	select {
+	case sem <- struct{}{}:
+	default:
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, http.StatusServiceUnavailable, "analyzer busy"
+		}
+	}
+	release = func() { <-sem }
+	if err := ctx.Err(); err != nil {
+		release()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, http.StatusRequestTimeout, "analysis deadline exceeded"
+		}
+		return nil, http.StatusServiceUnavailable, "analysis canceled"
+	}
+	return release, 0, ""
+}
+
+// checkAnalyzerFile resolves path and refuses anything that is not a regular audio file under an
+// approved root, symlinks that leave the roots included.
+func checkAnalyzerFile(path string, roots []string) (string, int, string) {
+	path = strings.TrimSpace(path)
+	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+		return "", http.StatusUnprocessableEntity, "path must be absolute"
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", http.StatusNotFound, "track not found"
+	}
+	if err != nil {
+		return "", http.StatusUnprocessableEntity, "unsafe path"
+	}
+	if !within(roots, resolved) {
+		return "", http.StatusUnprocessableEntity, "path is outside the media and data roots"
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		return "", http.StatusNotFound, "track not found"
+	}
+	if !st.Mode().IsRegular() {
+		return "", http.StatusUnprocessableEntity, "not a regular file"
+	}
+	if !analyzer.IsAudioExt(resolved) {
+		return "", http.StatusUnprocessableEntity, "unsupported format"
+	}
+	return resolved, 0, ""
+}
+
+// ownerLibrary returns the Engine Library folder that holds file: the nearest ancestor volume
+// folder, inside the approved roots, with Engine Library/Database2/m.db. "" when there is none.
+func ownerLibrary(file string, roots []string) string {
+	for dir := filepath.Dir(file); within(roots, dir); {
+		lib := filepath.Join(dir, "Engine Library")
+		if st, err := os.Stat(filepath.Join(lib, "Database2", "m.db")); err == nil && st.Mode().IsRegular() {
+			return lib
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+// checkAnalyzerRow reads the track's row, read-only, and refuses (409) any track that already has
+// an analysis from Engine or a rekordbox export, or whose grid is locked or edited. It never writes.
+func (s *Server) checkAnalyzerRow(ctx context.Context, req analyzerTrackRequest, file string, roots []string) (int, string) {
+	lib := strings.TrimSpace(req.Library)
+	if lib == "" {
+		// `library` is optional in the request, but the row guard is not: without it the owning
+		// Engine Library is found from the file's own path. A file no library holds is refused
+		// (404), which leaves it to stock Engine, rather than analyzed unchecked.
+		if lib = ownerLibrary(file, roots); lib == "" {
+			return http.StatusNotFound, "library not found"
+		}
+	}
+	lib = filepath.Clean(lib)
+	if resolved, err := filepath.EvalSymlinks(lib); err == nil {
+		lib = resolved
+	}
+	if !strings.EqualFold(filepath.Base(lib), "Engine Library") || !within(roots, lib) {
+		return http.StatusUnprocessableEntity, "bad library"
+	}
+	dbPath := filepath.Join(lib, "Database2", "m.db")
+	if st, err := os.Stat(dbPath); err != nil || !st.Mode().IsRegular() {
+		return http.StatusNotFound, "library not found"
+	}
+	dsn := (&url.URL{Scheme: "file", Path: dbPath}).String() + "?mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return http.StatusInternalServerError, "library unreadable"
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	// Engine 5.4.0 writes pdbImportKey=0 (not NULL) on every row it adds itself, so only a positive key
+	// marks a rekordbox-converted row; "IS NOT NULL" refused every row a real deck had created (409).
+	const cols = `COALESCE(t.isAnalyzed,0), COALESCE(t.pdbImportKey,0) > 0, COALESCE(t.isBeatGridLocked,0),
+ COALESCE((SELECT p.thirdPartySourceId IS NOT NULL FROM PerformanceData p WHERE p.trackId=t.id),0), COALESCE(t.path,'')`
+	var analyzed, rekordbox, locked, thirdParty bool
+	var stored string
+	if req.TrackID > 0 {
+		err = db.QueryRowContext(ctx, `SELECT `+cols+` FROM Track t WHERE t.id=?`, req.TrackID).Scan(&analyzed, &rekordbox, &locked, &thirdParty, &stored)
+	} else {
+		rel, relErr := filepath.Rel(lib, file)
+		if relErr != nil {
+			return 0, ""
+		}
+		err = db.QueryRowContext(ctx, `SELECT `+cols+` FROM Track t WHERE t.path=?`, filepath.ToSlash(rel)).Scan(&analyzed, &rekordbox, &locked, &thirdParty, &stored)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, "" // not in the library yet: a new track
+		}
+	}
+	if ctx.Err() != nil {
+		return http.StatusRequestTimeout, "analysis deadline exceeded"
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return http.StatusNotFound, "track not found"
+	}
+	if err != nil {
+		return http.StatusInternalServerError, "library unreadable"
+	}
+	if req.TrackID > 0 && strings.HasPrefix(stored, "../") {
+		if want := filepath.Join(lib, filepath.FromSlash(stored)); want != file {
+			if resolved, e := filepath.EvalSymlinks(want); e != nil || resolved != file {
+				return http.StatusUnprocessableEntity, "path does not belong to the track"
+			}
+		}
+	}
+	if analyzed || rekordbox || locked || thirdParty {
+		return http.StatusConflict, "the track already has an analysis, or a locked or edited grid"
+	}
+	return 0, ""
+}

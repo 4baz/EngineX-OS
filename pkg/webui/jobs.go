@@ -1932,22 +1932,48 @@ func formatsCompatible(decoded, inspected string) bool {
 
 // analyzeImportFile performs single-pass O(1)-memory streaming analysis of any supported audio
 // format (WAV, FLAC, MP3, OGG, Opus, M4A/MP4/AAC, ALAC, AIFF, WMA) for EngineX imports and
-// streaming tracks. When ai_beatgrid is on (default), BeatGridX replaces DSP tempo detection in
+// streaming tracks. When BeatGridX is selected (opt-in), BeatGridX replaces DSP tempo detection in
 // the same streaming pass and applies verified AudioTimeline Engine 5.3/5.4 sample alignment;
-// legacy DSP tempo stays as fallback only when BeatGridX is disabled or finds no beat structure.
+// legacy DSP tempo stays as fallback when BeatGridX is not selected or finds no beat structure.
 func (j *Jobs) analyzeImportFile(path string, t *resourceguard.Throttle) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFile(path, t, j.beatGridXSelected())
+}
+
+// beatGridXSelected reports the analyzer choice (Settings > Analysis Engine): true for BeatGridX,
+// false for Engine, the default. The deck, the Web Console and every job read this one value.
+func (j *Jobs) beatGridXSelected() bool {
 	j.mu.Lock()
 	onFn := j.aiBeatgrid
 	j.mu.Unlock()
-	useBGX := onFn == nil || onFn()
+	return onFn != nil && onFn()
+}
 
+// analyzeFile is the single-pass analysis behind imports, folder and playlist Analyze and the
+// single-track service. useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview
+// waveform and the band peaks always come from pkg/analyzer in Engine's own blob format.
+func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, false)
+}
+
+// analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze, the
+// single-track service): every format of analyzer.AudioExtensions decodes in both analyzer modes,
+// AAC/M4A/ALAC/Opus through the libav helper. Imports of downloads keep analyzeFile's decoders.
+func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, true)
+}
+
+func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat bool) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
 		tick = t.Tick
 	}
+	dsp := analyzer.AnalyzeFile
+	if anyFormat {
+		dsp = analyzer.AnalyzeLocalFile
+	}
 
 	if !useBGX {
-		audio, res, err := analyzer.AnalyzeFile(path, analyzer.Options{Ticker: t})
+		audio, res, err := dsp(path, analyzer.Options{Ticker: t})
 		if err != nil {
 			return analyzer.StreamMeta{}, nil, err
 		}
@@ -2032,7 +2058,7 @@ func (j *Jobs) analyzeImportFile(path string, t *resourceguard.Throttle) (analyz
 	// Fallback when BeatGridX returned ErrNoGrid (e.g. beatless/ambient/corrupt override):
 	// try legacy DSP analyzer if within RAM budget, otherwise attach a neutral 120 BPM grid
 	// while preserving the already-computed streaming waveforms and key.
-	if _, dspRes, derr := analyzer.AnalyzeFile(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
+	if _, dspRes, derr := dsp(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
 		res.BPM = dspRes.BPM
 		res.FirstBeat = dspRes.FirstBeat
 		res.Beatgrid = dspRes.Beatgrid

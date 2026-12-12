@@ -21,8 +21,10 @@ type Audio struct {
 	SampleRate    int
 	Channels      int
 	BitsPerSample int
-	// Format is "wav", "flac", "mp3", or "ogg".
-	Format  string
+	// Format is "wav", "flac", "mp3", "ogg", or what a decoder helper reports ("aac", "alac", ...).
+	Format string
+	// Decoder is "avdec" or "ffmpeg" when libav decoded the file, and "" for the Go decoders.
+	Decoder string
 	Samples []float32
 }
 
@@ -67,6 +69,7 @@ const (
 	sniffMP4
 	sniffADTS
 	sniffMP3Sync
+	sniffAIFF
 )
 
 func sniffHead(head []byte) sniffKind {
@@ -77,6 +80,8 @@ func sniffHead(head []byte) sniffKind {
 		return sniffFLAC
 	case len(head) >= 4 && string(head[0:4]) == "OggS":
 		return sniffOgg
+	case len(head) >= 12 && string(head[0:4]) == "FORM" && (string(head[8:12]) == "AIFF" || string(head[8:12]) == "AIFC"):
+		return sniffAIFF
 	case len(head) >= 12 && string(head[4:8]) == "ftyp":
 		return sniffMP4
 	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xF6 == 0xF0:

@@ -1788,6 +1788,7 @@ SERVICES_MAIN = """
 	}
 	property string scShadowMode: "auto" // from /v1/enginex/ui: auto (each slot by its source), engine or cdj (every source down one path)
 	property string scRbLibraryView: "folders" // folders, merged, device, onelibrary
+	property string scAnalyzer: "engine" // beatgridx or engine: the one analyzer choice the console shares (ai_beatgrid)
 	property int scShadowLineMask: 0 // Engine mode on a console: bit N = a CDJ is on Deck N's Line In, where only the display renderer draws its waveform
 	property bool scShadowDisplayOnly: true // the /shadow response is authoritative; missing means the safe default. What a deck without its own displayOnly follows
 	property int scShadowEngineMask: 0 // per slot: bit N = Deck N goes through Engine (load, seek, speed); clear = the display renderer draws it and Engine is left alone
@@ -6566,6 +6567,8 @@ SERVICES_MAIN = """
 			else if (key === "consoleDecks") scShowConsole = scIsPlayerBoard && scFourDeckOn && on
 			else if (key === "shareDecks") scShareDecks = scIsPlayerBoard && on
 			else if (key === "rbLibraryView" && val) scRbLibraryView = val
+			else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val
+			else if (key === "aiBeatgrid") scAnalyzer = on ? "beatgridx" : "engine"
 			else if (key === "searchFields" || key === "search_fields") {
 				if (typeof scNormalizeSearchFields === "function") {
 					const next = scNormalizeSearchFields(val)
@@ -7078,6 +7081,7 @@ SERVICES_MAIN = """
 		if (scViewReady && typeof scSyncLinkedWaveforms === "function") scSyncLinkedWaveforms("apply")
 		scShadowMode = v.shadowMode || "auto"
 		scRbLibraryView = v.rbLibraryView || "folders"
+		scAnalyzer = v.analyzer === "beatgridx" ? "beatgridx" : "engine"
 		scKeepPlayhead(v.playhead || 0)
 		if (typeof scSyncSearchFields === "function") {
 			if (v && v.searchFields !== undefined) scSyncSearchFields(v.searchFields)
@@ -7253,6 +7257,7 @@ SERVICES_MAIN = """
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		root.scRbLibraryView = "folders"
+		root.scAnalyzer = "engine" // default: only an explicit beatgridx choice selects BeatGridX
 		root.scReverseJogLeft = false
 		root.scReverseJogRight = false
 		root.scSdHighSpeed = false
@@ -7279,6 +7284,8 @@ SERVICES_MAIN = """
 			const val = line.slice(eq + 1).trim()
 			if (key === "browser_dual_column") root.scDualColumn = val === "1"
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
+			else if (key === "ai_beatgrid") root.scAnalyzer = (val === "1" || val === "true") ? "beatgridx" : "engine"
+			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
@@ -9889,7 +9896,31 @@ RB_LIBRARY_VIEW_ENTRY = """
 			},
 """
 
-LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY
+# Which analyzer sets the grid and BPM of tracks that have no analysis yet (the Web Console shows the
+# same value). Choosing one re-analyzes nothing.
+ANALYZER_ENTRY = """
+			EntryBase.ListEntry {
+				id: scAnalyzerEntry
+				readonly property var ids: ["beatgridx", "engine"]
+				readonly property int at: Math.max(0, ids.indexOf(root.scAnalyzer))
+				text: "Analysis Engine"
+				entryWidth: 176
+				values: ["BeatGridX", "Engine"]
+				currentValue: values[at]
+				onSelected: function(index) { if (index !== at) root.scCall("analyzer=" + ids[index]) }
+			},
+			Text {
+				Layout.fillWidth: true
+				Layout.preferredHeight: implicitHeight
+				leftPadding: 24; rightPadding: 24
+				wrapMode: Text.WordWrap
+				color: "#9a9a9a"
+				font.pixelSize: 16
+				text: "Applies to tracks without an analysis. Nothing is re-analyzed"
+			},
+"""
+
+LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY + ANALYZER_ENTRY
 
 CUE_COUNTDOWN_ENTRY = switch_entry("Cue Countdown", "scCueCountdown", "cueCountdown")
 
@@ -12536,6 +12567,55 @@ FILES_ANALYZE_UI = r'''
     }
 '''
 
+# On-deck one-click Playlist Analyze button, injected into BrowseView/Components/Craylist.qml. It is the
+# folder button above, aimed at the selected playlist: the job analyzes every never-analyzed track in it
+# with the analyzer chosen in Settings > Library, in the background, and skips streaming rows.
+def _craylist_analyze_ui(files_ui):
+    head = files_ui[:files_ui.index('    property string scAnalyzeSelectedPath: ""\n')]
+    mid_start = files_ui.index('    function scAnalyzeNorm(p)')
+    mid_end = files_ui.index('    readonly property string scAnalyzeTargetPath: {')
+    helpers = files_ui[mid_start:mid_end]
+    tail = files_ui[files_ui.index('    property bool scAnalyzeBusy: false'):]
+    block = r"""
+    readonly property string scAnalyzeDevice: {
+        const pDev = Planck.getProperty("/Client/Librarian/DevicesController/CurrentDevice")
+        return pDev && pDev.translator ? String(pDev.translator.string || "") : ""
+    }
+    readonly property string scAnalyzePlaylist: {
+        const idx = currentModelIndex
+        if (!idx || !idx.model) return ""
+        const shown = idx.model.data(idx, Qt.DisplayRole)
+        return shown ? String(shown) : ""
+    }
+    readonly property bool scAnalyzeCanStart: !songEditMode &&
+        scAnalyzePlaylist !== "" &&
+        scAnalyzeDevice.indexOf("/") === 0 &&
+        !scAnalyzeIsEngineLib(scAnalyzeDevice)
+"""
+    out = head + helpers + block.lstrip("\n") + tail
+    for old, new in [
+        ('return scAnalyzeT("Analyze")\n', 'return scAnalyzeT("Analyze Playlist")\n'),
+        ('if (scAnalyzeBusy || !path || path.indexOf("/") !== 0 || scAnalyzeIsEngineLib(path)) return',
+         'if (scAnalyzeBusy || !path || scAnalyzeDevice.indexOf("/") !== 0 || scAnalyzeIsEngineLib(scAnalyzeDevice)) return'),
+        ('x.send(JSON.stringify({ path: path, force: false }))',
+         'x.send(JSON.stringify({ path: scAnalyzeDevice, playlist: path }))'),
+        ('onClicked: scStartAnalyze(scAnalyzeTargetPath)', 'onClicked: scStartAnalyze(scAnalyzePlaylist)'),
+        ('    property bool scAnalyzeBusy: false\n', '    property bool scAnalyzeBusy: false\n    property int scAnalyzeSkipped: 0 // streaming rows the job cannot reach\n'),
+        ('if (state === "done") return scAnalyzeT("Done")',
+         'if (state === "done") return scAnalyzeT("Done") + (scAnalyzeSkipped > 0 ? " \\u00b7 " + scAnalyzeSkipped + " " + scAnalyzeT("skipped") : "")'),
+        ('scAnalyzeState = st.state || "running"\n', 'scAnalyzeState = st.state || "running"\n            scAnalyzeSkipped = st.unreachable || 0\n'),
+        ('EngineX_FilesAnalyzeBtn', 'EngineX_CraylistAnalyzeBtn'),
+        ('EngineX_FilesAnalyzeLabel', 'EngineX_CraylistAnalyzeLabel'),
+        ('scFilesAnalyzeBtn', 'scCraylistAnalyzeBtn'),
+    ]:
+        assert old in out, old
+        out = out.replace(old, new)
+    assert "scAnalyzeTargetPath" not in out and "scAnalyzeSelectedPath" not in out
+    return out
+
+
+CRAYLIST_ANALYZE_UI = _craylist_analyze_ui(FILES_ANALYZE_UI)
+
 # Multi-service Offline Library overlay injected into BrowseView.qml.
 # Activates ONLY when currentCollectionCategory === CollectionCategoryOfflineLibrary
 # (and not switched to stock TIDAL Offline Library), works 100% offline with zero
@@ -13701,6 +13781,8 @@ def edits(dev: bool):
         # The other player's drive over Link (a network drive) offers no Stems, as in stock:
         # Engine has nowhere to write them and answers "not enough space" for a card with room.
         v + "BrowseView/Components/Craylist.qml": [
+            ('import "BreadcrumbView"\n', 'import "BreadcrumbView"\nimport EngineOS.UI.Style 1.0\n'),
+            ('    footer: Item {\n        objectName: "Craylist_Footer"\n', CRAYLIST_ANALYZE_UI + '    footer: Item {\n        objectName: "Craylist_Footer"\n'),
             ("Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive",
              f'({az04_official_stems} ? (' + "Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive" + ') : ' + "!isCurrentDeviceNetworkDrive" + ')'),
             (

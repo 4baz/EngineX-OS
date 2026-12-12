@@ -100,6 +100,10 @@ type Config struct {
 	SDHighSpeedRunDir string
 	// RekordboxOnDemandSock overrides /run/enginex/rb-ondemand.sock for the hook's local Unix socket ("-" disables).
 	RekordboxOnDemandSock string
+	// AnalyzerSock overrides /run/enginex/analyzer.sock, the single-track analyzer socket of the Engine hook ("-" disables).
+	AnalyzerSock string
+	// AnalyzerRoots adds roots the analyzer socket may read audio from, besides the media root and /data (tests).
+	AnalyzerRoots []string
 	// RBStageRoot overrides /data/enginex/rb-stage for filled.jsonl writes in tests.
 	RBStageRoot string
 	// LinkUUID optionally overrides this unit's Engine Link UUID (/Network/NetworkId) in tests.
@@ -133,6 +137,8 @@ type Server struct {
 	rbDeckLoaded [5]string // per deck: last prioritized file path
 	rbDeckCue    [5]bool   // per deck: last CUE preview state
 
+	analyzerMu            sync.Mutex
+	analyzer              *analyzerService
 	rbOnDemandMu          sync.Mutex
 	rbOnDemand            *bridge.OnDemandBuilder
 	rbOnDemandSrv         *http.Server
@@ -607,6 +613,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.stemsMu.Unlock()
 	s.tidal = newTidalGateway(s)
 	s.startRekordboxOnDemand()
+	s.startAnalyzerService()
 	s.RegisterTunnelRoutes()
 	// Resume before accepting requests: a delayed resume could see a newly
 	// enabled tunnel and restart it underneath its first Configure call.
@@ -949,6 +956,7 @@ func (s *Server) Close() {
 	s.stopHTTPS(true)
 	s.httpsWG.Wait()
 	s.stopRekordboxOnDemand()
+	s.stopAnalyzerService()
 	s.stopStreamOverview()
 	if s.libraryAnalysis != nil {
 		s.libraryAnalysis.close()

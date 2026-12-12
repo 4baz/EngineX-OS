@@ -36,8 +36,8 @@ type MonoStream interface {
 
 // OpenStream opens any audio file for O(1)-memory streaming mono float32 decoding at its
 // native sample rate. Plain uncompressed RIFF/WAVE uses the zero-fork NEON WAV fast path;
-// all other formats use enginex-avdec (stock libav 58/56/3) when installed, falling back
-// to native pure-Go streaming decoders (FLAC/OGG/MP3) and then ffmpeg CLI.
+// all other formats use enginex-avdec (stock libav 58/56/3) when installed, including MP3,
+// falling back to native pure-Go streaming decoders (FLAC/OGG/MP3) and then ffmpeg CLI.
 func OpenStream(path string, ticker Ticker) (MonoStream, error) {
 	ti, _ := ProbeTimeline(path)
 	if ti.Format == "wav" {
@@ -59,7 +59,7 @@ func OpenStream(path string, ticker Ticker) (MonoStream, error) {
 	if avs, err := OpenFFmpegStream(path, 0, ticker); err == nil {
 		return avs, nil
 	}
-	return nil, fmt.Errorf("analyzer: unsupported audio format: %s", path)
+	return nil, fmt.Errorf("%w: %s", ErrUnsupportedAudio, path)
 }
 
 func openNativeStream(path string, ticker Ticker) (MonoStream, error) {
@@ -101,6 +101,14 @@ func openNativeStream(path string, ticker Ticker) (MonoStream, error) {
 			return nil, err
 		}
 		return s, nil
+	case sniffAIFF:
+		// Without the helper an uncompressed AIFF is decoded whole (bounded by MaxDecodedSamples).
+		a, err := DecodeAIFF(br)
+		_ = f.Close()
+		if err != nil {
+			return nil, err
+		}
+		return newMemStream(a), nil
 	default:
 		_ = f.Close()
 		return nil, fmt.Errorf("analyzer: no native stream decoder for %s", path)
