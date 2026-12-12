@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Row 624 of docs/REGRESSION-CHECKLIST.md names the command that runs its tests. Every test this lane added
+// Row 648 of docs/REGRESSION-CHECKLIST.md names the command that runs its tests. Every test this lane added
 // for it must match that -run pattern, or the row passes without running them (review of r4: P3-4).
 func TestAnalyzerChecklistRowRunsItsTests(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "REGRESSION-CHECKLIST.md"))
