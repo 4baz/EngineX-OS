@@ -155,7 +155,7 @@ bash tools/az01-packer/release-gate.sh \
 - **Second-generation gate (`tools/az01-packer/release-gate-gen2.sh`, required, same pass rule: exit 0 and no `FAIL`)**. The Gen-1 gate above unpacks the image's own rootfs; a Gen-2 deck keeps the official read-only rootfs and its `*-Update.img` is a 128-byte header plus a `/data` bundle, so it has its own script (a `GEN2=1` mode of `release-gate.sh` would have put a conditional into every phase). Run it for one armhf model (SC LIVE 4, `SCLIVE4` JP21; add PRIME 4+, `PRIME4PLUS` JC11S, when it is cheap) and one AZ04 model (`SYSTEMONE` RMZ2 or `PRIME4G2` JP24), every release and every same-version re-release, after step 4 and next to the three Gen-1 runs:
 
 ```sh
-# On the build host as root, from the repo root (needs the firmware lab: ENGINEX_LAB, default /root/build/sc5000-lab)
+# On the build host as root, from the repo root (needs the firmware lab: ENGINEX_LAB, default <firmware-lab>)
 flock /var/lock/enginex-heavy.lock bash tools/az01-packer/release-gate-gen2.sh \
   <lab>/release-<OLD>/SCLIVE4-<OLD>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img \
   <new output dir>/SCLIVE4-<VERSION>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img <VERSION> /var/tmp/enginex-gate2-<short name>
