@@ -12,7 +12,7 @@ import unittest
 
 from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, present_functions, timer_body  # noqa: E402  (also puts tools/ui-mod on sys.path)
 
-FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
+FUNCS = ["scRePrepare", "scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
          "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
          "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
          "scMgrIs", "scMgrPinOf", "scMgrPinned", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll",
@@ -28,11 +28,19 @@ let pollReply = null;
 const verifies = [];        // request ids the deck asked the server to verify
 let verifyReply = {ok: true}, verifyHeld = null;
 let scMgrPolling = false;
+let pendingPlayer = null;
+const scRePrepareTimeout = {restart(){}, stop(){}};
 let scStemSlots = {};        // root.scStemSlots: universal-id library slot -> {uuid, base, at}, learned from drawn rows
 function XMLHttpRequest() {
   this.open = (m, u) => { this.m = m; this.u = u; };
   this.setRequestHeader = () => {};
   this.send = body => {
+    if (/\/requests\/player$/.test(this.u)) {
+      pendingPlayer = {body: JSON.parse(body), reply: request => {
+        this.readyState = 4; this.status = 200; this.responseText = JSON.stringify({request}); this.onreadystatechange();
+      }};
+      return;
+    }
     if (this.m === 'POST' && /\/v1\/enginex\/stems\/requests\/verify$/.test(this.u)) {
       verifies.push(JSON.parse(body).id);
       const answer = r => { this.readyState = 4; this.status = r === 'error' ? 500 : 200; this.responseText = r === 'error' ? 'oops' : JSON.stringify(r); this.onreadystatechange(); };
@@ -69,6 +77,48 @@ class StemsManagerDeckTest(unittest.TestCase):
     def js(self, body):
         res = run(body)
         self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_player_waits_for_exact_file_and_confirms_silent_removal(self):
+        for render in ("true", "false"):
+            self.js(r"""
+const render = RENDER;
+root.scRePrepare = scRePrepare;
+const req = {...(render ? recalc() : del()), id: 'player-99', status:'running'};
+scReConfirm('42', render, scRePin('42'));
+assert.deepEqual(log, []);
+assert.equal(pendingPlayer.body.file, '/media/USB/Music/Song.flac');
+assert.equal(pendingPlayer.body.action, req.action);
+pendingPlayer.reply(req);
+assert.deepEqual(log, [['remove','42']]);
+verifyReply = {ok:true};
+scMgrCheckRemoved();
+assert.ok(scReFlow);
+verifyReply = {ok:true, removed:true};
+scMgrCheckRemoved();
+assert.equal(scReFlow,null);
+if (render) {
+  assert.deepEqual(log, [['remove','42'],['render','42']]);
+  scReQueued('/media/USB/Engine Library/42 u');
+} else {
+  assert.deepEqual(log, [['remove','42']]);
+  assert.ok(notices().some(x=>x.includes('deleted')));
+}
+assert.equal(sent[0].status, 'done');
+""".replace("RENDER", render))
+
+    def test_player_rechecks_decks_and_record_after_prepare(self):
+        self.js(r"""
+root.scRePrepare = scRePrepare;
+const req = {...del(), id:'player-1', status:'running'};
+scReConfirm('42',false,scRePin('42'));
+pendingPlayer.reply({...req, pin:pinOf('u',42,'/media/OTHER/Engine Library')});
+assert.deepEqual(log, []);
+scReConfirm('42',false,scRePin('42'));
+decks[3] = {loaded:true,loading:false,uri:'',net:'net://deck/drive/Music/Song.flac'};
+pendingPlayer.reply(req);
+assert.deepEqual(log, []);
+assert.equal(sent[1].reason,'loaded');
+""")
 
     def test_recalculate_removes_then_renders_only_on_the_exact_removed_id(self):
         self.js(r"""

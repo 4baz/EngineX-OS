@@ -849,7 +849,7 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
                     self.assertIn("trackList.isStemsList", replacements)
                     self.assertIn(f"!{side}Actions.some(", replacements)
                     self.assertIn(f"actionIndex >= {side}Actions.length", replacements)
-                    self.assertIn('.concat(scStem ? [root.scT("Stems")] : [])', replacements)
+                    self.assertIn('.concat(scStem ? [root.scT(scStemLabel)] : [])', replacements)
         finally:
             bp.ROOT = old_root
 
@@ -874,14 +874,14 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
                             self.assertIn("root.scIsAZ04", qml)
                             self.assertIn('!(typeof trackList !== "undefined" && trackList && trackList.isStemsList)', qml)
                             self.assertIn(f"!{side}Actions.some(", qml)
-                            self.assertIn('.concat(scStem ? [root.scT("Stems")] : [])', qml)
+                            self.assertIn('.concat(scStem ? [root.scT(scStemLabel)] : [])', qml)
                             self.assertIn(".concat(scStem ? [Style.systemBlue01Color] : [])", qml)
                             self.assertIn("root.scStemStream(row.modelData.trackId)", qml)
                             self.assertIn("startRenderTracks(String(row.modelData.trackId))", qml)
                             self.assertIn('textSwipeInvalid: scDeck > 0 ? "" :', qml)
                             expressions = {
                                 name: re.search(r"readonly property [^\n]+? " + name + r": (.*)", qml).group(1)
-                                for name in ("scStem", "actionLabels", "actionCommitMessages", "actionColors")
+                                for name in ("scStem", "scStemLabel", "actionLabels", "actionCommitMessages", "actionColors")
                             }
                             label_fn = re.search(r"function scLabel\(s\) \{[^\n]+", qml).group(0)
                             commit = qml.split("onCommit: (actionIndex, viaButton) => {", 1)[1]
@@ -924,7 +924,7 @@ function run(opts = {}) {
         getProperty: path => ({translator: new Proxy({}, {
             set: (o, key, value) => {writes[path] = value; return true;}})})
     };
-    const scStem = eval(expr.scStem);
+    const scStem = eval(expr.scStem), scStemLabel = eval(expr.scStemLabel);
     const labels = eval(expr.actionLabels);
     const messages = eval(expr.actionCommitMessages);
     const actionCommitMessages = messages;

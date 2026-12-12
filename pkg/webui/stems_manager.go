@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Stems Manager. The Web Console lists the .stems files on every drive and the
@@ -1027,6 +1028,64 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, map[string]any{"request": nil})
+}
+
+// stemsDeckPlayer pins a confirmed player action for the same removal proof
+// as the Console. It can only reserve a running request, never enqueue work
+// for a later poll. The player checks its selection again before acting.
+func (s *Server) stemsDeckPlayer(w http.ResponseWriter, r *http.Request) {
+	if rejectCrossOrigin(w, r) {
+		return
+	}
+	var b struct {
+		LibraryUUID string `json:"libraryUuid"`
+		TrackID     int64  `json:"trackId"`
+		Action      string `json:"action"`
+		Root        string `json:"root"`
+		File        string `json:"file"`
+	}
+	if !inputBounded(w, r, &b, 8<<10) {
+		return
+	}
+	if b.TrackID <= 0 || b.LibraryUUID == "" || (b.Action != stemsActionDelete && b.Action != stemsActionRecalc) {
+		fail(w, http.StatusBadRequest, errors.New("invalid player request"))
+		return
+	}
+	sc := s.stemsActionable(r.Context())
+	key := stemsKey(b.LibraryUUID, b.TrackID)
+	pin, ok := sc.pins[key]
+	f := sc.known[key]
+	if !ok || f.Token == "" || !slices.ContainsFunc(pin.Places, func(p stemsPlace) bool {
+		return norm.NFC.String(p.Root) == b.Root && norm.NFC.String(p.File) == b.File
+	}) {
+		fail(w, http.StatusConflict, errors.New(stemsWhyNotIdentified))
+		return
+	}
+	pin.AudioFingerprint = s.stemsAudioFingerprint(pin.TrackPath)
+	if pin.AudioFingerprint == "" || r.Context().Err() != nil {
+		fail(w, http.StatusConflict, errors.New(stemsWhyAudioUnreadable))
+		return
+	}
+	st := &s.stemsMgr
+	st.mu.Lock()
+	now := time.Now()
+	st.expireRunning(now)
+	for _, q := range st.reqs {
+		if q.Status == "running" || (q.Status == "pending" && stemsKey(q.LibraryUUID, q.TrackID) == key) {
+			st.mu.Unlock()
+			fail(w, http.StatusConflict, errors.New("busy"))
+			return
+		}
+	}
+	st.seq++
+	q := stemsRequest{ID: fmt.Sprintf("player-%d-%d", now.UnixNano(), st.seq), seq: st.seq,
+		Action: b.Action, LibraryUUID: pin.LibraryUUID, TrackID: pin.TrackID, Title: f.Title,
+		Status: "running", At: now.Unix(), Pin: &pin, token: f.Token, outputName: f.Filename}
+	q.OriginTrackID, q.OriginUUID = stemFileOrigin(f)
+	st.reqs = append(st.reqs, q)
+	st.trim()
+	st.mu.Unlock()
+	respond(w, map[string]any{"request": q})
 }
 
 // Some Engines unlink the file without a tracksRemoved signal. A removal
