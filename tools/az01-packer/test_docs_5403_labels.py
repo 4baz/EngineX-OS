@@ -93,6 +93,35 @@ class Docs5403LabelsTest(unittest.TestCase):
             lines = [n for n, line in enumerate(text.splitlines(), 1) if "PENDING-MERGE" in line]
             self.assertEqual(lines, [], f"{name}: PENDING-MERGE marker left on line(s) {lines}")
 
+    def test_analysis_engine_upgrade_and_fallback_wording_is_pinned(self):
+        docs = self.docs()
+        notes = docs["docs/release-notes-5.4.0.3.md"]
+        site = docs["docs/site/content.js (current part)"]
+
+        # An upgrade ignores the retired 5.4.0.2 switch. The DJ must opt in
+        # again through Analysis Engine when BeatGridX is wanted.
+        self.assertIn("starts on `Engine` after the upgrade (also if `AI Beatgrid` was on)", notes)
+        self.assertIn("choose `BeatGridX` there to use it", notes)
+        self.assertIn("升级后这里一律为 `Engine`（之前开过 `AI 节拍网格` 也一样）", site)
+        self.assertIn("要使用 BeatGridX 请在这里选择 `BeatGridX`", site)
+        self.assertIn("升級後這裡一律為 `Engine`（之前開過 `AI 節拍網格` 也一樣）", site)
+        self.assertIn("要使用 BeatGridX 請在這裡選擇 `BeatGridX`", site)
+
+        # BeatGridX gets one duration-scaled attempt. A timeout or failure is
+        # followed by stock Engine analysis and may therefore take longer than
+        # Engine alone; the old unconditional promise must not return.
+        budget = "max(20 seconds, 10% of the estimated track length + 20 seconds)"
+        self.assertIn(budget, notes)
+        self.assertIn("the track can take longer than with Engine alone", notes)
+        self.assertNotIn("you never wait longer than on stock", notes)
+        self.assertIn("服务给 BeatGridX 一次分析预算：估算曲目时长的 10% 加 20 秒，最低 20 秒", site)
+        self.assertIn("整首曲目可能比只用 Engine 更久", site)
+        self.assertIn("服務給 BeatGridX 一次分析預算：估算曲目時長的 10% 加 20 秒，最低 20 秒", site)
+        self.assertIn("整首曲目可能比只用 Engine 更久", site)
+        self.assertIn("the service gives BeatGridX one budget of max(20 seconds, 10% of the estimated track length + 20 seconds)", site)
+        self.assertIn("the track can take longer than with Engine alone", site)
+        self.assertNotIn("you never wait longer than on stock", site)
+
 
     def test_release_notes_name_every_reason_the_stems_manager_keeps_a_row_without_actions(self):
         # The Console lists such rows with a stemsMgrBlock_<code> text and no Delete / Recalculate. The release notes
