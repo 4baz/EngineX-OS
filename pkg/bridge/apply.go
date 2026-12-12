@@ -290,7 +290,7 @@ func (w *window) open() error {
 		}
 		snap.Rules, snap.Stamp, snap.SettleCursor = rbstate.Rules, "", 0
 		w.snap, w.dirty = snap, true
-	case oldErr == nil && !w.next:
+	case oldErr == nil && !w.next && legacyOwned(w.ctx, db, w.dir):
 		if w.snap, err = adopt(w.ctx, db, w.dir, lib.UUID()); err != nil {
 			return err
 		}
@@ -334,6 +334,9 @@ func (w *window) reconcile() (err error) {
 	if err != nil {
 		return err
 	}
+	if err := w.recoverEmptyRoots(lists); err != nil {
+		return err
+	}
 	gone := 0
 	n := 0
 	for key, t := range w.snap.Tracks {
@@ -362,7 +365,7 @@ func (w *window) reconcile() (err error) {
 		}
 		n++
 		if l.EngineID != 0 && !lists[l.EngineID] {
-			l.EngineID, l.Hash = 0, "" // still the bridge's: putLists takes back a list Engine made again
+			l.EngineID, l.Hash = 0, "" // a replacement with the same name may be native
 			gone++
 		}
 	}
@@ -781,10 +784,7 @@ func (w *window) putLists(b *enginedb.Batch, idx []int) error {
 			oldHead, oldEntries, _ = strings.Cut(old.Hash, ":")
 		}
 		var err error
-		if listID == 0 && old != nil { // Engine removed the bridge's list: the one it made in its place, if any
-			listID, err = b.FindList(w.ctx, l.Name, parent)
-		}
-		if listID == 0 && err == nil {
+		if listID == 0 {
 			listID, err = b.InsertList(w.ctx, enginedb.ListRow{Title: l.Name, Parent: parent})
 		}
 		if err != nil {

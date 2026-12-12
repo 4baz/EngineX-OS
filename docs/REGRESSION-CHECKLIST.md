@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (650 Rows)
+## Regression Table (653 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -660,6 +660,9 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 657 | **Stemmed local songs show Re-analyze in ordinary playlists.** Both swipe sides and stock actions use the same label. New tracks retain Stems; streamed and linked tracks keep their prior behavior. | 5.4.0.3 SC5000 field report | `test_stems_deck_list_qml.py::StemsListSwipeTest` and `test_ui_mod.py::PrimeGoSwipeStemsTest` | Compare both swipe directions in a playlist and in the Stems list. Cancel without removing anything. |
 | 658 | **Loaded decks with no TrackUri use the native volume path.** Protect selected tracks on any of four decks; unknown and loading states still block removal. | 5.4.0.3 SC5000 field report | `test_stems_reanalyze_qml.py::StemsReanalyzeLogicTest.test_loaded_decks_with_only_the_native_network_path` | Keep unrelated tracks loaded while deleting or recalculating a test track. Confirm a loaded target is refused. |
 | 659 | **Player-initiated removal completes even when Engine sends no tracksRemoved.** Match the exact output and original audio, start one render for Re-analyze and none for Delete. | 5.4.0.3 SC5000 field report | `TestStemsManagerPlayerRequest`, `TestStemsManagerRemovalProof`, `test_stems_manager_qml.py::StemsManagerDeckTest` | Confirm only the requested Stems file is replaced or deleted and no unrelated audio changes. |
+| 660 | **Mixed drives need consent before import and a checked, non-overwriting backup before modifying a native or legacy library.** OFF wins on import and refresh. | #458 | `pkg/bridge`: `TestIssue458MixedLibrary`, `TestIssue458OffOnFirstInsert`, `TestIssue458BackupAndOpenLibrary`, `TestIssue458MixedPartialAndLegacy` | On a disposable dual-export drive check no default changes. Add ENGINEX-RB-MERGE, reconnect, inspect the backup, then verify ENGINEX-RB-OFF prevents refresh. |
+| 661 | **A matching playlist title never transfers ownership of native tracks or memberships.** Shared files retain native IDs and order across a partial import and remount. | #458 | `TestIssue458VolumeSpelling`, `TestIssue458SameNameDoesNotConveyOwnership`, `TestPort2RebuiltPlaylistsAreReusedWithoutDuplicates`, port5 | Compare the IDs, links and counts of the original playlists after each import. Use duplicate titles in the same and different folders and paths shared with both exports. |
+| 662 | **Native playlists and Prepare keep shared tracks during export cleanup.** An omitted or missing file does not erase a reference, and reuse of an export ID cannot redirect the native selection. | #458 | `pkg/bridge`: `TestIssue458SharedTracksSurviveRefresh`, `TestIssue458SameSourceIDDoesNotRetargetNativeSet` | Check membership IDs, links, paths and Prepare order on a disposable drive before and after refresh and on the next mount. |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 

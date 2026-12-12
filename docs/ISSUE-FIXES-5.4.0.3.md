@@ -73,6 +73,7 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 | **Playlist and folder Analyze (#290, #445)**: both buttons skip protected tracks and report when there is nothing to analyze. If Engine holds the library open, switch sources without ejecting the drive. The job retries for up to two minutes. | `pkg/analyzer`, `pkg/webui`, `tools/ui-mod` | 653–654 |
 | **Console analysis messages (#290)**: track and drive errors appear in the selected language. | `pkg/webui/index.html` | 655 |
 | **Player Stems**: the three shortcuts select the native list. Local stemmed tracks show Re-analyze and the player checks deck occupancy and verifies silent removals. | `tools/ui-mod/build_packs.py`, `pkg/webui/stems_manager.go` | 656–659 |
+| **Mixed Engine and rekordbox drives (#458)**: [per-drive consent, backup and opt-out](REKORDBOX-MIXED-DRIVES.md), with native playlist and Prepare protection. This does not recover entries already lost. | `pkg/bridge`, `pkg/enginedb`, `internal/cli` | 660–662 |
 
 ## 1b. Deferred to 5.4.0.4
 
