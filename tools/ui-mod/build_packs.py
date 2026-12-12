@@ -13302,6 +13302,9 @@ def _craylist_analyze_ui(files_ui):
             if (!idx.model || !idx.model.getRoles || names.length >= 128) return ""
             const row = idx.model.getRoles(idx)
             if (!row || (row.devicePath && row.devicePath !== device)) return ""
+            // The root Stems view and its nested shortcuts are dynamic, not
+            // playlists. A user-created playlist named Stems is still valid.
+            if (row.typeRole === ListsModel.Stemslist) return ""
             if (typeof row.id !== "string" || !row.id.trim()) return ""
             names.unshift(row.id)
             idx = idx.parent

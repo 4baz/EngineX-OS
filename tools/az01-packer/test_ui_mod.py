@@ -23657,7 +23657,8 @@ class XMLHttpRequest { open(){} setRequestHeader(){} send(body){sent=JSON.parse(
 function scAnalyzeIsEngineLib(p){return false}
 """ + js + """
 const top={valid:true};
-const model={getRoles:i=>({id:i.name,display:i.name,uniqueId:8,databaseIdRole:-1,devicePath:scAnalyzeDevice}),
+const ListsModel={Stemslist:5};
+const model={getRoles:i=>({id:i.name,display:i.name,typeRole:i.type,uniqueId:8,databaseIdRole:-1,devicePath:scAnalyzeDevice}),
              data:i=>i.name};
 const index=(name,parent)=>({row:0,name,parent,valid:true,model});
 for (const parent of ["Device Library","Merged Library","OneLibrary"]) {
@@ -23667,6 +23668,9 @@ for (const parent of ["Device Library","Merged Library","OneLibrary"]) {
     scStartAnalyze(pick("Shared / 128"));
     assert.deepEqual(sent,{path:scAnalyzeDevice,playlist_path:[parent,"Shared / 128"]});
     assert.deepEqual(JSON.parse(pick("128")),[parent,"128"]);
+    assert.deepEqual(JSON.parse(pick("Stems")),[parent,"Stems"]);
+    const shortcut={...index("Stems\u2060",branch),type:ListsModel.Stemslist};
+    assert.equal(scPlaylistSelection(shortcut,top,scAnalyzeDevice),"");
     assert.equal(scPlaylistSelection(branch,top,"/media/Other"),"");
     assert.equal(scPlaylistSelection(index("broken",null),top,scAnalyzeDevice),"");
 }
