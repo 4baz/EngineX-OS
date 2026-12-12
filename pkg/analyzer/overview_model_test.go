@@ -454,3 +454,31 @@ func TestOverviewCompactionConservesEnergy(t *testing.T) {
 		}
 	}
 }
+
+// A stream longer than its length hint stops publishing once it runs past the hint: every block it sends has the
+// same bin width. The width used to follow the growing sample count, so bins published before and after the hint
+// were drawn at different scales in the progress view.
+func TestOverviewProgressKeepsOneScaleWhenTheHintIsShort(t *testing.T) {
+	const hint = int64(30 * 44100)
+	acc := newOverviewAccHint(44100, hint)
+	buf := make([]float32, 4096)
+	var spans []float64
+	for pos := int64(0); pos < 2*hint; pos += int64(len(buf)) {
+		fillOverviewTestSignal(buf, pos)
+		acc.process(buf)
+		if block, ok := acc.progress(hint); ok {
+			spans = append(spans, math.Float64frombits(binary.BigEndian.Uint64(block[16:24])))
+		}
+	}
+	if len(spans) < 2 {
+		t.Fatalf("%d blocks: the test does not reach the case", len(spans))
+	}
+	for i, s := range spans {
+		if s != spans[0] {
+			t.Fatalf("block %d has bin width %g samples, block 0 had %g", i, s, spans[0])
+		}
+	}
+	if _, _, ok := acc.finish(); !ok {
+		t.Fatal("the final overview is refused")
+	}
+}

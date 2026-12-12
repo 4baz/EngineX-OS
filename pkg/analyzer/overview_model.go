@@ -82,6 +82,7 @@ type overviewAcc struct {
 	peakRMS               [3]float64
 	total                 int64
 	progressBins          int
+	progressStopped       bool // the stream ran past its length hint: the final record carries the overview
 	progressMax           [3]byte
 	progressCellIndex     int
 	progressStart         float64
@@ -342,11 +343,15 @@ func (o *overviewAcc) integrateCell(c overviewCell, total float64, prev *[2]floa
 // track's last and the bins that remain are complete too. Calling this while decoding never changes the final
 // result: nothing here touches the cells, and the pending cell is integrated into a copy.
 func (o *overviewAcc) progress(totalHint int64) ([]byte, bool) {
-	if totalHint <= 0 || o.total <= 0 {
+	if totalHint <= 0 || o.total <= 0 || o.progressStopped {
 		return nil, false
 	}
-	if totalHint < o.total {
-		totalHint = o.total
+	if o.total > totalHint {
+		// The decoder's length was short (a VBR estimate, a damaged header). Bins published so far use the hint's
+		// width; later ones would use another, and the track's true length is known only at the end. Stop here and
+		// let the final record carry the whole overview.
+		o.progressStopped = true
+		return nil, false
 	}
 	total := float64(totalHint)
 	if o.progressSeenEpoch != o.progressEpoch {
