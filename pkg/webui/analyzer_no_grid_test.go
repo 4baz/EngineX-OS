@@ -9,7 +9,8 @@ import (
 // When neither BeatGridX nor the DSP analyzer finds a grid, the single-track service answers an error, so the deck
 // analyzes the track itself. It used to answer 200 with an invented 120 BPM grid, which Engine stored as the track's
 // analysis (and the service refuses analyzed rows afterwards, so Engine never analyzed the track). Folder and
-// playlist Analyze keep the neutral grid (TestBeatGridXNoGridFallbackSkipsTheWholeTrackDecodeBeyondItsLimit).
+// playlist Analyze now leave such a track unanalyzed too (TestFolderAnalyzeLeavesABeatlessTrackForThePlayer);
+// imports of downloads keep the neutral grid (TestBeatGridXNoGridFallbackSkipsTheWholeTrackDecodeBeyondItsLimit).
 func TestSingleTrackServiceNeverSendsAnInventedGrid(t *testing.T) {
 	h := newAnalyzerSocketHarness(t)
 	file := filepath.Join(h.root, "Music", "silence.wav")

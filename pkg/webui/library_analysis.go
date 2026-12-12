@@ -86,6 +86,10 @@ type libraryAnalyzeStatus struct {
 	// from this drive); Note says so in words.
 	Unreachable int    `json:"unreachable,omitempty"`
 	Note        string `json:"note,omitempty"`
+	// LeftForPlayer counts tracks in which neither BeatGridX nor the DSP analyzer found a beat grid. Nothing
+	// is written for them (no BPM, no grid, no analyzed flag): the player analyzes them itself the first
+	// time they load.
+	LeftForPlayer int `json:"left_for_player,omitempty"`
 }
 
 type libraryAnalyzeJob struct {
@@ -412,6 +416,10 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		}
 		opts := analyzer.Options{Force: req.Force, Ticker: ticker}
 		prepared, prepareErr := prepare(path, opts)
+		if errors.Is(prepareErr, errNoGrid) {
+			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.LeftForPlayer++ })
+			continue
+		}
 		if prepareErr != nil {
 			s.recordLibraryAnalysisError(j, path, prepareErr)
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++ })
@@ -419,7 +427,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		}
 		var result *analyzer.Result
 		var skipped bool
-		failed := false
+		failed, leftForPlayer := false, false
 		reprepared := false
 		var waitStart time.Time
 		waitLimit := m.inUseWaitTimeout()
@@ -439,6 +447,10 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 				retryOpts := opts
 				retryOpts.Force = true
 				prepared, analyzeErr = prepare(path, retryOpts)
+				if errors.Is(analyzeErr, errNoGrid) {
+					leftForPlayer = true
+					break
+				}
 				if analyzeErr != nil {
 					s.recordLibraryAnalysisError(j, path, analyzeErr)
 					failed = true
@@ -477,7 +489,9 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 				delay *= 2
 			}
 		}
-		if failed {
+		if leftForPlayer {
+			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.LeftForPlayer++ })
+		} else if failed {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++ })
 		} else if skipped || result == nil {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.Skipped++ })

@@ -1956,18 +1956,21 @@ func (j *Jobs) beatGridXSelected() bool {
 	return onFn != nil && onFn()
 }
 
-// analyzeFile is the single-pass analysis behind imports, folder and playlist Analyze and the
-// single-track service. useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview
-// waveform and the band peaks always come from pkg/analyzer in Engine's own blob format.
+// analyzeFile is the single-pass analysis behind imports of downloads; folder and playlist Analyze
+// and the single-track service use the same pass through analyzeLocalFile and analyzeTrackFile.
+// useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview waveform and the band
+// peaks always come from pkg/analyzer in Engine's own blob format.
 func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
 	return j.analyzeFileFormats(path, t, useBGX, false, true, nil)
 }
 
-// analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze, the
-// single-track service): every format of analyzer.AudioExtensions decodes in both analyzer modes,
-// AAC/M4A/ALAC/Opus through the libav helper. Imports of downloads keep analyzeFile's decoders.
+// analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze): every
+// format of analyzer.AudioExtensions decodes in both analyzer modes, AAC/M4A/ALAC/Opus through the libav
+// helper. Imports of downloads keep analyzeFile's decoders. A track in which neither BeatGridX nor the
+// DSP analyzer finds a grid is errNoGrid, never the neutral grid: the job leaves it unanalyzed, so the
+// player analyzes it itself the first time it loads.
 func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, true, true, nil)
+	return j.analyzeFileFormats(path, t, useBGX, true, false, nil)
 }
 
 // analyzeTrackFile is analyzeLocalFile for the single-track service: a track with no grid is an error
@@ -1980,13 +1983,13 @@ func (j *Jobs) analyzeLocalFileProgress(path string, t *resourceguard.Throttle, 
 	return j.analyzeFileFormats(path, t, true, true, false, onOverview)
 }
 
-// errNoGrid is the single-track service's answer for a track in which neither BeatGridX nor the DSP analyzer finds
-// a beat grid: the deck then falls back to its own analysis instead of storing an invented 120 BPM grid.
+// errNoGrid is the answer of the single-track service and of folder and playlist Analyze for a track in which
+// neither BeatGridX nor the DSP analyzer finds a beat grid: nothing is written, and the deck falls back to its own
+// analysis instead of storing an invented 120 BPM grid.
 var errNoGrid = errors.New("analyzer: no beat grid found")
 
-// analyzeFileFormats analyzes one file. neutralGrid keeps the documented behaviour of imports and folder or
-// playlist Analyze for a track with no grid: a neutral 120 BPM grid with the measured waveforms and key. Without it
-// such a track is errNoGrid.
+// analyzeFileFormats analyzes one file. neutralGrid keeps the behaviour of imports of downloads for a track with no
+// grid: a neutral 120 BPM grid with the measured waveforms and key. Without it such a track is errNoGrid.
 func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
@@ -2082,13 +2085,14 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	}
 
 	// Fallback when BeatGridX returned ErrNoGrid (e.g. beatless/ambient/corrupt override):
-	// try legacy DSP analyzer if within RAM budget, otherwise attach a neutral 120 BPM grid
-	// while preserving the already-computed streaming waveforms and key. The DSP analyzer decodes
+	// try legacy DSP analyzer if within RAM budget. Without a grid from either, imports of downloads
+	// attach a neutral 120 BPM grid while preserving the already-computed streaming waveforms and key;
+	// every other caller gets errNoGrid and writes nothing. The DSP analyzer decodes
 	// the whole track into memory and gives up at analyzer.MaxDecodedSamples, so a track the stream
 	// pass measured as longer than that is not decoded a second time: on a long mix that decode
 	// used to fill about 128 MB (more while the buffer grows) only to fail.
 	if res.TotalSamples > dspFallbackMaxSamples {
-		log.Printf("ai-beatgrid: %d samples exceed the DSP fallback's PCM budget; neutral grid", res.TotalSamples)
+		log.Printf("ai-beatgrid: %d samples exceed the DSP fallback's PCM budget; no DSP fallback", res.TotalSamples)
 	} else if _, dspRes, derr := dsp(path, analyzer.Options{Ticker: t}); derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
 		res.BPM = dspRes.BPM
 		res.FirstBeat = dspRes.FirstBeat

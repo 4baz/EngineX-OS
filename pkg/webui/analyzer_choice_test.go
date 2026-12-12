@@ -247,7 +247,7 @@ func TestAnalysisEngineConsoleStringsInFourLanguages(t *testing.T) {
 	for _, m := range entry.FindAllStringSubmatch(html, -1) {
 		found[m[1]] = regexp.MustCompile(`'((?:\\'|[^'])*)'`).FindAllString(m[2], -1)
 	}
-	for _, k := range []string{"tAnalysisEngine", "sAnalysisEngine", "analyzerBGX", "analyzerEngine", "analyzePlaylistHint", "analyzePlaylistPh", "analyzePlaylistStart", "analyzePlaylistRequired", "analyzeSkippedNote"} {
+	for _, k := range []string{"tAnalysisEngine", "sAnalysisEngine", "analyzerBGX", "analyzerEngine", "analyzePlaylistHint", "analyzePlaylistPh", "analyzePlaylistStart", "analyzePlaylistRequired", "analyzeSkippedNote", "analyzeLeftNote"} {
 		v := found[k]
 		if len(v) != 4 {
 			t.Fatalf("%s has %d languages", k, len(v))
