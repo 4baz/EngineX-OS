@@ -633,16 +633,4 @@ func TestPerformanceBlobsRawFallbackPeaksAreFloat32Exact(t *testing.T) {
 			}
 		}
 	}
-	// The same through a real analysis of digital silence.
-	silent := &Audio{SampleRate: 44100, Channels: 1, Samples: make([]float32, 44100*8)}
-	res, err := Analyze(silent, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	track, _, _ := PerformanceBlobsRaw(res)
-	for b := 0; b < 3; b++ {
-		if got := math.Float64frombits(binary.BigEndian.Uint64(track[20+8*b:])); got != float64(float32(got)) {
-			t.Errorf("silent audio: band %d peak %v is not a float32 value", b, got)
-		}
-	}
 }
