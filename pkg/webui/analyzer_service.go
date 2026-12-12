@@ -79,17 +79,21 @@ func analyzerDeadline(durationSec float64, timeoutMS int) time.Duration {
 
 // estimateAnalyzerDuration is a cheap, header-only length estimate (seconds) used only to size the
 // deadline: exact for PCM WAV, otherwise from the file size at a low typical bitrate, so it errs
-// toward a longer deadline.
+// toward a longer deadline. The bitrates are the low end of what DJs play: 128 kbit/s lossy (192
+// kbit/s made a 128 kbit/s mix look a third shorter, and cut its deadline by that much) and 320
+// kbit/s FLAC/ALAC. Uncompressed PCM is never below about 640 kbit/s.
 func estimateAnalyzerDuration(path string, size int64) float64 {
 	if strings.EqualFold(filepath.Ext(path), ".wav") {
 		if d := wavDuration(path); d > 0 {
 			return d
 		}
 	}
-	rate := 24000.0 // lossy: about 192 kbit/s
+	rate := 16000.0 // lossy: 128 kbit/s
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".flac", ".alac", ".wav", ".aif", ".aiff", ".aifc":
-		rate = 80000 // lossless: about 640 kbit/s
+	case ".flac", ".alac":
+		rate = 40000 // lossless compressed: 320 kbit/s
+	case ".wav", ".aif", ".aiff", ".aifc":
+		rate = 80000 // uncompressed: about 640 kbit/s
 	}
 	return float64(size) / rate
 }
