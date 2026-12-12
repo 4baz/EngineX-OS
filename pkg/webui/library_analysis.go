@@ -68,18 +68,24 @@ type libraryAnalyzeRequest struct {
 
 func (r libraryAnalyzeRequest) isPlaylist() bool { return r.Playlist != "" || r.PlaylistID != nil }
 
+type libraryAnalyzeError struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
 type libraryAnalyzeStatus struct {
-	ID        string   `json:"id"`
-	Path      string   `json:"path"`
-	State     string   `json:"state"`
-	Current   string   `json:"current,omitempty"`
-	Progress  float64  `json:"progress"`
-	Total     int      `json:"total"`
-	Completed int      `json:"completed"`
-	Analyzed  int      `json:"analyzed"`
-	Skipped   int      `json:"skipped"`
-	Errors    []string `json:"errors,omitempty"`
-	Error     string   `json:"error,omitempty"`
+	ID         string                `json:"id"`
+	Path       string                `json:"path"`
+	State      string                `json:"state"`
+	Current    string                `json:"current,omitempty"`
+	Progress   float64               `json:"progress"`
+	Total      int                   `json:"total"`
+	Completed  int                   `json:"completed"`
+	Analyzed   int                   `json:"analyzed"`
+	Skipped    int                   `json:"skipped"`
+	Errors     []string              `json:"errors,omitempty"`
+	ErrorItems []libraryAnalyzeError `json:"errorItems,omitempty"`
+	Error      string                `json:"error,omitempty"`
 	// Analyzer is the engine this job used: "beatgridx" or "engine".
 	Analyzer string `json:"analyzer,omitempty"`
 	// Unreachable counts playlist rows the job cannot analyze (streaming rows, files missing
@@ -224,6 +230,7 @@ func (m *libraryAnalysisManager) get(id string) (libraryAnalyzeStatus, bool) {
 	defer j.mu.Unlock()
 	st := j.status
 	st.Errors = append([]string(nil), st.Errors...)
+	st.ErrorItems = append([]libraryAnalyzeError(nil), st.ErrorItems...)
 	return st, true
 }
 
@@ -587,6 +594,7 @@ func (s *Server) recordLibraryAnalysisError(j *libraryAnalyzeJob, path string, e
 	s.libraryAnalysis.update(j, func(st *libraryAnalyzeStatus) {
 		if len(st.Errors) < 32 {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", path, err))
+			st.ErrorItems = append(st.ErrorItems, libraryAnalyzeError{Path: path, Message: err.Error()})
 		}
 	})
 }
