@@ -268,7 +268,7 @@ func TestStemsSourcesFirstEmptyScanIsReady(t *testing.T) {
 func TestStemsSourcesRefusesCrossOriginAndNonLoopback(t *testing.T) {
 	g := newSSRig(t)
 	w := httptest.NewRecorder()
-	g.s.ServeHTTP(w, smReq("GET", "/v1/enginex/stems/sources", "", "https://evil.example"))
+	g.s.ServeHTTP(w, smReq("GET", "/v1/enginex/stems/sources", "", "https://other.example"))
 	if w.Code != 403 {
 		t.Fatalf("cross-origin = %d, want 403", w.Code)
 	}

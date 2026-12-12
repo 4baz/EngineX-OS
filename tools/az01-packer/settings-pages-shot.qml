@@ -1,5 +1,6 @@
-// Documentation only: open a Settings sub-tab and bring one row into view.
-// doc-shots.sh fills @TABS@ (display names, any language) and @ROWS@ (row texts to show).
+// Documentation only: open a Settings or Profile sub-tab and bring one row into view.
+// doc-shots.sh fills @CCTAB@ (the Control Center tab: Settings, or Profile for the Library page), @TABS@ (sub-tab display names,
+// any language) and @ROWS@ (row texts to show).
 import QtQuick 2.12
 import QtQuick.Window 2.2
 import Planck 1.0
@@ -28,15 +29,18 @@ Item {
                 if (o.objectName === "DismissButton" && typeof o.clicked === "function") o.clicked()
                 if (o.objectName === "NextButton" && typeof o.clicked === "function") o.clicked()
             })
-            try { PlanckGUI.views.controlCenter.openTab(ControlCenterTabNameSettings) } catch (e) {}
+            try { PlanckGUI.views.controlCenter.openTab(@CCTAB@) } catch (e) {}
             if (!probe.switched) {
                 probe.walk(win, function(o) {
                     if (probe.switched || o.objectName !== "ControlCenter_SubTabBar" || !o.visible) return
                     const tv = o.parent
                     if (!tv || !tv.tabs) return
                     const names = @TABS@
-                    for (let i = 0; i < tv.tabs.count; i++) {
-                        const d = tv.tabs.get(i) ? tv.tabs.get(i).display : ""
+                    // Settings lists its sub-tabs in a ListModel, Profile in a plain list of names.
+                    const n = typeof tv.tabs.count === "number" ? tv.tabs.count : tv.tabs.length
+                    for (let i = 0; i < n; i++) {
+                        const t = typeof tv.tabs.get === "function" ? tv.tabs.get(i) : tv.tabs[i]
+                        const d = t && typeof t === "object" ? t.display : String(t || "")
                         if (names.indexOf(d) >= 0) { o.currentIndex = i; probe.switched = probe.tick; return }
                     }
                 })

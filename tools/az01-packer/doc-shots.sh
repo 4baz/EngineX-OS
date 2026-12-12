@@ -8,7 +8,7 @@
 #   DOC_SHOT_ALL=1             Render all documentation screenshots (Console, Settings pages, Copy, About)
 #   DOC_SHOT_CONSOLE=1         Render Web Console screenshots (14, 15) in 3 languages
 #   DOC_SHOT_SETTINGS_PAGES=1  Render Settings -> Device (06b) and Services (13) in 3 languages
-#                              (DOC_SHOT_PAGES="library" renders only Settings -> Library, 13b)
+#                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, 13b)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
@@ -361,20 +361,24 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
     for spec in en:en zh-Hans:zh-CN zh-Hant:zh-TW; do
         pack=${spec%%:*}; language=${spec#*:}
         for page in ${DOC_SHOT_PAGES:-device services}; do
+            cctab=ControlCenterTabNameSettings
             if [ "$page" = device ]; then
                 tabs='["Device", "设备", "裝置"]'; rows='["High-speed SD card", "高速 SD 卡模式"]'
             elif [ "$page" = library ]; then
-                # Settings -> Library with the Stems Processing row under Show Stems List (DOC_SHOT_PAGES=library)
+                # Profile -> Library with the Stems Processing row under Show Stems List (DOC_SHOT_PAGES=library)
+                cctab=ControlCenterTabNameUserProfile
                 tabs='["Library", "曲库", "曲庫"]'; rows='["Stems Processing", "Stems 分轨方式", "Stems 分軌方式"]'
             else
                 tabs='["Services", "服务", "服務"]'; rows='["Remote Load (LAN API)", "远程加载（局域网 API）", "遠端載入（區域網路 API）"]'
             fi
-            python3 -I - "$REPO/tools/az01-packer/settings-pages-shot.qml" "$W/probe.qml" "$tabs" "$rows" <<'PY'
+            python3 -I - "$REPO/tools/az01-packer/settings-pages-shot.qml" "$W/probe.qml" "$cctab" "$tabs" "$rows" <<'PY'
 import sys
-src, dst, tabs, rows = sys.argv[1:]
-open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TABS@", tabs).replace("@ROWS@", rows))
+src, dst, cctab, tabs, rows = sys.argv[1:]
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@CCTAB@", cctab).replace("@TABS@", tabs).replace("@ROWS@", rows))
 PY
             unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-$page.png"
+            [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$language-$page.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
+                cp "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR/engine-$pack-$page.log" 2>/dev/null || true; }
         done
     done
     python3 - "$W/raw" "$OUT_REPO" <<'PY'

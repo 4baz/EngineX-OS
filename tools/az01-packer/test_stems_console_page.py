@@ -310,8 +310,8 @@ console.log(JSON.stringify({problems:rows.length,recent:$('stemsReqs').children.
 const ok=batch(5,()=>false);ok.forEach(o=>o.status='done');
 renderStemsRequests(ok);
 const quiet={hidden:$('stemsProblems').style.display==='none',empty:$('stemsProblems').children.length===0,recent:$('stemsReqs').children.length};
-const evil=batch(1,()=>true);evil[0].title='<img src=x onerror=alert(1)>';
-renderStemsRequests(evil);
+const other=batch(1,()=>true);other[0].title='<img src=x onerror=alert(1)>';
+renderStemsRequests(other);
 const el=all($('stemsProblems')).find(e=>e.textContent==='<img src=x onerror=alert(1)>');
 console.log(JSON.stringify({quiet,asText:!!el&&el.tag==='b'&&el.children.length===0}));process.exit(0)""")
         self.assertTrue(r["quiet"]["hidden"] and r["quiet"]["empty"], r)

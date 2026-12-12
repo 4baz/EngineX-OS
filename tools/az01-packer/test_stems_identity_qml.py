@@ -168,7 +168,7 @@ assert.equal(renderTimerArmed, true); assert.notEqual(scReRender, null);
 assert.deepEqual(notices(), []);
 for (const other of ['/media/USB/Engine Library/420 u', '/media/USB/Engine Library/4 u', '/media/USB/Engine Library/142 u',
                      '/media/USB/Engine Library/42x u', '/media/USB/Engine Library/42.stems',
-                     '42 u',                                      // no folder at all: the library cannot be told
+                     '42 v',                                      // no folder at all, another library's uuid
                      '/media/USB/Engine Library/42 v',            // this folder and number, another library's uuid
                      '/media/USB/Engine Library/42 u2']) {         // not the uuid, nor the start of it
   scReQueued(other);
@@ -203,12 +203,13 @@ const cases = [
   // the number is exact
   [{}, null, D + '420 u', false], [{}, null, D + '4 u', false], [{}, null, D + '420', false], [{}, null, D + '42x', false],
   [{}, null, D + '042 u', false],
-  // the folder is exact: it is the library
-  [{}, null, '/media/USB2/Engine Library/42', false], [{}, null, '/media/USB/Engine Library/sub/42 u', false],
-  [{}, null, '42 u', false], [{}, null, '42', false],
+  // without a whole uuid the folder must be exact, and a bare number with no folder tells nothing
+  [{}, null, '/media/USB2/Engine Library/42', false], [{}, null, '42', false],
+  // a whole uuid names the library by itself, whatever the folder (or none) says
+  [{}, null, '/media/USB/Engine Library/sub/42 u', true], [{}, null, '42 u', true],
   // a folder spelled with an escape, a real space, or decomposed accents
-  [{db: 'file:///media/A%2520B/Database2/m.db'}, null, '/media/A%20B/42 u', true],     // the folder is really named "A%20B"
-  [{db: 'file:///media/A%2520B/Database2/m.db'}, null, '/media/A B/42 u', false],
+  [{db: 'file:///media/A%2520B/Database2/m.db'}, null, '/media/A%20B/42 u', true],
+  [{db: 'file:///media/A%2520B/Database2/m.db'}, null, '/media/A B/42 u', true],
   [{db: 'file:///media/Caf%C3%A9/Database2/m.db'}, null, '/media/Cafe\u0301/42', true],
   [{db: 'file:///media/Caf%C3%A9/Database2/m.db'}, null, '/media/Cafe/42', false],
   // no folder known (an address without Database2/m.db): only a readable uuid can tell the library
@@ -235,14 +236,146 @@ for (const [change, origin, event, confirms] of cases) {
 }
 """)
 
-    def test_a_copy_of_the_library_in_another_folder_is_another_track(self):
+    def test_the_full_library_id_names_the_track_whatever_the_folder(self):
         self.js(r"""
+const D = '/media/USB/Engine Library/';
+// The whole uuid plus the exact number names the library by itself: the folder text (or none) is not checked.
+for (const event of ['/media/OTHER/Engine Library/42 u', '42 u', D + 'sub/42 u', 'lib/42 u']) {
+  reset(); startRender();
+  scReQueued(event);
+  assert.equal(renderTimerArmed, false, event);
+  assert.equal(scReRender, null, event);
+  assert.deepEqual(notices(), [], event);
+}
+// A different whole uuid is rejected, even with the exact folder.
 reset(); startRender();
-scReQueued('/media/COPY/Engine Library/42 u');                // same uuid and number, another stick
-assert.equal(renderTimerArmed, true); assert.notEqual(scReRender, null);
-scReQueued('/media/USB/Engine Library/42 U');                 // this stick; a UUID has no case
-assert.equal(renderTimerArmed, false); assert.equal(scReRender, null);
+scReQueued(D + '42 v');
+assert.equal(renderTimerArmed, true);
+assert.notEqual(scReRender, null);
+scReRenderLate();
+assert.equal(notices().length, 1);
+// Without a whole uuid the folder must be exact.
+reset(); startRender();
+scReQueued('/media/USB2/Engine Library/42');
+assert.equal(renderTimerArmed, true);
+scReQueued(D + '42');
+assert.equal(renderTimerArmed, false);
+assert.equal(scReRender, null);
+""")
+
+    def test_origin_map_not_loaded_yet_waits_and_then_confirms(self):
+        self.js(r"""
+const polls = [], fetches = [], warns = [];
+console.warn = (...a) => warns.push(a.join(' '));
+root.scReRenderLate = scReRenderLate;                        // the real root exposes the flow's own function
+root.scStemSrcPoll = () => polls.push(1);
+root.scStemOriginFetch = done => {
+  fetches.push(1);
+  scStemOrigin = {u: {'42': '88 desk-uuid'}};                // the map arrives with this fetch
+  scStemSrcVer = 3;
+  done();
+};
+reset(); scStemSrcVer = 0; scStemOrigin = {};
+startRender();
+assert.deepEqual(polls, [1]);                                // the question asked for the map that had not arrived
+scReQueued('/media/USB/Engine Library/88 desk-uuid');        // a Desktop export named before its map reached the deck
+assert.equal(renderTimerArmed, true, 'the name does not match until the map is known');
+assert.notEqual(scReRender, null);
+scReRenderLate();                                            // the wait ends: fetch the map instead of failing
+assert.equal(fetches.length, 1);
+assert.equal(renderTimerArmed, false);                       // the name is judged again and confirms
+assert.equal(scReRender, null);
+assert.deepEqual(notices(), []);                              // never "could not start" over a map still on its way
+assert.deepEqual(warns, [
+  'EngineX stems queue-name match=no name="/media/USB/Engine Library/88 desk-uuid" want="/media/USB/Engine Library/42 u"',
+  'EngineX stems queue-name match=yes name="/media/USB/Engine Library/88 desk-uuid" want="/media/USB/Engine Library/42 u" origin="88 desk-uuid" again=1',
+]);
+""")
+
+    def test_a_late_answer_of_the_map_request_never_ends_a_newer_render(self):
+        self.js(r"""
+const pending = [];
+root.scReRenderLate = scReRenderLate;
+root.scStemSrcPoll = () => {};
+root.scStemOriginFetch = done => pending.push(done);         // the map request has not answered yet
+reset(); scStemSrcVer = 0; scStemOrigin = {};
+startRender();
+scReRenderLate();                                            // the wait ends: the map is asked for
+assert.equal(pending.length, 1);
+assert.equal(renderTimerArmed, true);
+scReRenderLate();                                            // the backstop ends that render: could not start
+assert.equal(scReRender, null);
+assert.deepEqual(notices(), ['%s']);
+// The map arrives by the normal poll, and the DJ asks for the same track again.
+reset(); scStemSrcVer = 3;
+startRender();
+const next = scReRender;
+assert.notEqual(next, null);
+pending[0]();                                                // the old request answers only now
+assert.equal(scReRender, next, 'the newer render is still waiting for its own name');
+assert.equal(renderTimerArmed, true);
+assert.deepEqual(notices(), [], 'no "could not start" for a render that is still under way');
+scReQueued('/media/USB/Engine Library/42 u');                // Engine names it: confirmed
+assert.equal(scReRender, null);
+assert.equal(renderTimerArmed, false);
 assert.deepEqual(notices(), []);
+""" % COULD_NOT_START)
+
+    def test_scStemOriginFetch_loads_the_map_once_and_calls_done(self):
+        self.js(r"""
+const reqs = [];
+function XMLHttpRequest() {
+  this.open = (m, u) => { this.m = m; this.u = u; };
+  this.timeout = 5000;
+  this.send = () => reqs.push(this);
+}
+const done = [];
+scStemOriginFetch(() => done.push('once'));
+assert.equal(reqs.length, 1);
+assert.match(reqs[0].u, /\/v1\/enginex\/stems\/sources\?since=0$/);
+reqs[0].readyState = 4; reqs[0].status = 200;
+reqs[0].responseText = JSON.stringify({ready: true, version: 7, epoch: 'aa', libraries: {u: {'42': 'desktop'}}, origins: {u: {'42': '88 desk-uuid'}}});
+reqs[0].onreadystatechange();
+assert.deepEqual(done, ['once']);
+assert.equal(scStemSrcVer, 7);
+assert.equal(scStemSrcEpoch, 'aa');
+assert.deepEqual(scStemOrigin, {u: {'42': '88 desk-uuid'}});
+// A later failure calls done exactly once and leaves the loaded map alone.
+done.length = 0;
+scStemOriginFetch(() => done.push('twice'));
+reqs[1].readyState = 4; reqs[1].status = 500; reqs[1].responseText = '';
+reqs[1].onreadystatechange();
+assert.deepEqual(done, ['twice']);
+assert.equal(scStemSrcVer, 7);
+""")
+
+    def test_each_judged_name_writes_one_journal_line(self):
+        self.js(r"""
+const warns = [];
+console.warn = (...a) => warns.push(a.join(' '));
+reset(); startRender();
+scReQueued('/media/OTHER/Engine Library/42 other-library');   // no match: one line, the name is kept
+scReQueued('/media/USB/Engine Library/42 u');                 // match: one line, the render is confirmed
+assert.deepEqual(warns, [
+  'EngineX stems queue-name match=no name="/media/OTHER/Engine Library/42 other-library" want="/media/USB/Engine Library/42 u"',
+  'EngineX stems queue-name match=yes name="/media/USB/Engine Library/42 u" want="/media/USB/Engine Library/42 u"',
+]);
+// A control character right after the number is written escaped, never raw.
+reset(); warns.length = 0;
+startRender();
+scReQueued('/media/USB/Engine Library/42\u0000u');
+assert.deepEqual(warns, [
+  'EngineX stems queue-name match=yes name="/media/USB/Engine Library/42\\u0000u" want="/media/USB/Engine Library/42 u"',
+]);
+// Quotes, backslashes, a newline, DEL, a C1 control and the Unicode line and paragraph separators: all written escaped,
+// so one name is always one line whatever a log viewer treats as a line break.
+reset(); warns.length = 0;
+startRender();
+scReQueued('/media/X/"q\\uote\n\u007f\u0085\u2028\u2029/42 v');
+assert.deepEqual(warns, [
+  'EngineX stems queue-name match=no name="/media/X/\\"q\\\\uote\\n\\u007f\\u0085\\u2028\\u2029/42 v" want="/media/USB/Engine Library/42 u"',
+]);
+assert.ok(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(warns[0]), 'no raw control or separator character in the line');
 """)
 
     def test_an_engine_dj_desktop_export_is_named_after_its_origin(self):
@@ -253,7 +386,7 @@ for (const [event, confirms] of [['/media/USB/Engine Library/88 desk-uuid', true
                                  ['/media/USB/Engine Library/88 other-uuid', false],   // another library's track 88
                                  ['/media/USB/Engine Library/88 u', false],            // origin number with the wrong library
                                  ['/media/USB/Engine Library/42 desk-uuid', false],
-                                 ['/media/OTHER/Engine Library/88 desk-uuid', false]]) {
+                                 ['/media/OTHER/Engine Library/88 desk-uuid', true]]) {  // the whole origin uuid names it whatever the folder
   reset();
   scStemOrigin = {u: {'42': '88 desk-uuid'}};
   startRender();

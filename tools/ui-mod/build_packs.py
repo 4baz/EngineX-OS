@@ -8400,9 +8400,10 @@ SERVICES_MAIN = """
 		const dir = pin.root ? (cut >= 0 && s.slice(0, cut).normalize("NFC").trim() === pin.root) : null
 		return dir === true || (dir === null && !!seen)
 	}
-	// A name for the journal: quotes, control characters and backslashes escaped.
+	// A name for the journal: quotes, backslashes and control characters escaped (JSON.stringify leaves DEL, the C1 controls and the
+	// Unicode line and paragraph separators as they are, so those are written as \\uXXXX too).
 	function scReEsc(s) {
-		return JSON.stringify(String(s)).replace(/\\x7f/g, "\\\\u007f")
+		return JSON.stringify(String(s)).replace(/[\\x7f-\\x9f\\u2028\\u2029]/g, function(c) { return "\\\\u" + ("000" + c.charCodeAt(0).toString(16)).slice(-4) })
 	}
 	// One journal line for each queue name judged while a render is awaited: the name as Engine printed it (escaped), what the deck
 	// expected, and whether it matched. The real queue names of USB sticks and Desktop exports are read from these lines.
@@ -8661,10 +8662,12 @@ SERVICES_MAIN = """
 				return
 			}
 		}
+		// A Web Console request needs no map: the server put the origin of the Stems file into the request itself (originTrackId / originUuid).
 		if (!r.fetched && !r.reqId && !r.pin.origin && !(scStemSrcVer > 0) && typeof root.scStemOriginFetch === "function") {
 			r.fetched = true
 			scReRenderTimeout.restart() // a backstop: the fetch has its own end
-			root.scStemOriginFetch(function() { root.scReRenderLate() })
+			// Only this render's wait goes on with the answer: a request that answers after the backstop ended it must not end a newer one.
+			root.scStemOriginFetch(function() { if (scReRender === r) root.scReRenderLate() })
 			return
 		}
 		scReRender = null
@@ -8681,7 +8684,7 @@ SERVICES_MAIN = """
 		try {
 			const x = new XMLHttpRequest()
 			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/sources?since=0")
-			x.timeout = 5000
+			x.timeout = 5000 // the Qt XMLHttpRequest may not honour this; the 10 s backstop of the render (scReRenderLate) bounds the wait either way
 			x.ontimeout = end
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4) return
@@ -9834,7 +9837,7 @@ ListEntry {
 }
 """
 
-# Settings -> Library, under "Show Stems List". The Stems Processing setting of Settings -> Services: same name, same choices, same property.
+# Profile -> Library, under "Show Stems List". The Stems Processing setting of Settings -> Services: same name, same choices, same property.
 STEMS_ANALYSIS_ENTRY = """
 		EntryBase.ListEntry {
 			text: "Stems Processing"
@@ -14873,7 +14876,7 @@ def edits(dev: bool):
             '(rolesToShow.indexOf(role) !== -1 || root.scDualColumn && !trackList.isFileSystemList && (row.modelData.genre || "") !== "")',
         )],
     })
-    # Settings -> Library: the main Stems choice sits next to "Show Stems List" (above it), where DJs look for Stems. It is the same setting as
+    # Profile -> Library: the main Stems choice sits next to "Show Stems List" (above it), where DJs look for Stems. It is the same setting as
     # Settings -> Services -> Stems Processing (stemsTarget: where and with which backend new Stems are made), not a second one;
     # the finer options stay in the Web Console.
     out[prefs + "LibraryTabContent.qml"].append((
