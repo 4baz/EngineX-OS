@@ -533,7 +533,7 @@ func (b *OnDemandBuilder) Build(ctx context.Context, req OnDemandRequest) (*OnDe
 	if mount == "" || mount == "." || !filepath.IsAbs(mount) {
 		return nil, ErrOnDemandNotFound
 	}
-	if isVolumeEjecting(mount) {
+	if bridgeDisabled(mount) || isVolumeEjecting(mount) {
 		return nil, ErrOnDemandUnavailable
 	}
 	cleanRel, err := cleanEnginePath(req.EnginePath)

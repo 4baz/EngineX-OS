@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (643 Rows)
+## Regression Table (645 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -653,6 +653,8 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 650 | **A Tick-only BeatGridX helper never returns a complete PCM buffer after the caller deadline (`#11`)**: the caller-side deadline check rejects a buffer that completes between the 250 ms polls, returns zero frames and aborts the helper; the existing progress and EOF deadline paths remain covered. | `#11` / Astra R3 P1 | `TestTickOnlyBetweenPollsRejectsLateCompleteBuffer`, `TestTickOnlyDeadlineHoldsWhileHelperMakesProgress`, `TestTickOnlyHelperSuccessAfterDeadline` (`pkg/analyzer`), race count 3 | ARM race confirmation on Batam; no physical-deck timing measurement |
 | 651 | **An installed decoder's restart failure is reported instead of counted as beatless (`#11`)**: a first silent BeatGridX pass followed by a helper exit before its header ends `done-with-errors` with one error and zero tracks left for the player; genuine no-grid answers still keep the player fallback. | `#11` / Astra R3 P1 | `TestFolderAnalyzeReportsDecoderRestartFailure`, `TestBeatGridXNoGridFallbackFailureIsNotCountedAsBeatless`, `TestBeatGridXNoGridFallbackGenuineNoGridStillLeftForThePlayer` (`pkg/webui`) | ARM race confirmation on Batam; no physical-deck failure display check |
 | 652 | **Playlist header keeps the back control and title clear of Analyze Playlist** even as its label changes during a job. | 5.4.0.3 post-RC1, SC5000 four-deck browser | `tools/az01-packer/test_ui_mod.py` → `AnalyzerChoiceDeckTest.test_playlist_header_reserves_the_visible_analyze_button` | On a four-deck SC5000 open Device Library in Traditional Chinese. Check the gap, tap the button and then Back separately. Repeat in all four languages at 75–110%, including progress, skipped tracks and edit mode. |
+| 660 | **Mixed drives need consent before import and a checked, non-overwriting backup before modifying a native or legacy library.** OFF wins on import and refresh. | #458 | `pkg/bridge`: `TestIssue458MixedLibrary`, `TestIssue458OffOnFirstInsert`, `TestIssue458BackupAndOpenLibrary`, `TestIssue458MixedPartialAndLegacy` | On a disposable dual-export drive check no default changes. Add ENGINEX-RB-MERGE, reconnect, inspect the backup, then verify ENGINEX-RB-OFF prevents refresh. |
+| 661 | **A matching playlist title never transfers ownership of native tracks or memberships.** Shared files retain native IDs and order across a partial import and remount. | #458 | `TestIssue458VolumeSpelling`, `TestIssue458SameNameDoesNotConveyOwnership`, `TestPort2RebuiltPlaylistsAreReusedWithoutDuplicates`, port5 | Compare the IDs, links and counts of the original playlists after each import. Use duplicate titles in the same and different folders and paths shared with both exports. |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 

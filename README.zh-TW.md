@@ -46,6 +46,8 @@
 
 ### 5.4.0.3 核心變更
 
+- **混合隨身碟（#458）**：預設不將 rekordbox 匯入既有的 Engine 曲庫。[如何允許合併、備份或在單一隨身碟停用橋接](docs/REKORDBOX-MIXED-DRIVES.md#繁體中文)。
+
 - **啟動更快更穩、慢速 USB 錄音卡死修復**：在 `/data` 保留 Qt/Mesa 著色器快取（上限 48 MiB，當機、安全模式、升級與 UI 包變更時清除），UI 包改用單一記憶體映射索引（可回退到散檔），減少暖啟動守護與準備服務的 fork，隱藏彈窗延遲建構，並固定 4 Deck QML 時間戳使編譯後的 QML 跨重啟保留。向慢速 FAT32 USB 錄音時，停止、強制退出與關機不再卡死（髒頁限額、`STOPPING...` / `SLOW DRIVE...` 提示、15 秒關機看門狗）。Engine Link TCP 通訊端加入有界 keepalive 與逾時（#360）。
 - **分析引擎可選：Engine（預設）或 BeatGridX（PR #445、#290）**：在 `設定檔 → 曲庫 → 分析引擎`（`Engine` / `BeatGridX`；`:8080` Web 主控台 `碟機顯示與音訊` 中有同一選項）選擇由誰分析尚未分析過的曲目。預設 `Engine`，結果與原廠完全相同。選 `BeatGridX` 後，在播放機上首次載入一首從未分析過的曲目時由 BeatGridX 接手：進度條裡的小波形從頭開始逐段長出，BPM、拍線與調性直接寫入 Engine 曲庫；BeatGridX 來不及完成時自動交還 Engine 自己分析，等待時間不會比原廠更長。切換選項不會重新分析任何曲目，已有 Engine 或 rekordbox 分析的曲目、已鎖定或手動改過的拍線、Cue 與 Loop 都不會被更動。BeatGridX（156 KB 模型，取代 5.4.0.2 的 `Beat This!`）支援 Engine 能播放的全部格式，MP3 的分析時間已接近 WAV。批次分析：`檔案`（`Files`）的 `分析` 按鈕、選取外接磁碟歌單時新增的 `分析歌單` 按鈕，以及 Web 主控台 `擴充 → 分析曲庫曲目`（檔案、資料夾或歌單）皆使用所選的分析引擎，串流曲目會略過。恆定 BPM 的 rekordbox 拍線壓縮為直線段，BPM 顯示不再跳動（PR #441）。*（待實機確認）*
 - **二代 32 位機 `APFS` 唯讀（PR #370）**：`SC LIVE 4`、`SC LIVE 2`、`PRIME 4+`、`PRIME GO+`、`Mixstream Pro+`、`Mixstream Pro Go` 透過與一代機相同的靜態 `apfs-fuse` 以唯讀方式掛載 Mac `APFS` 磁碟。`PRIME 4 G2` 與 `SYSTEM ONE` 的核心沒有 FUSE，不支援。

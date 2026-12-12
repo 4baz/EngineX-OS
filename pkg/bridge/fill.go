@@ -123,6 +123,18 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	if err != nil {
 		return res, fmt.Errorf("volume lock: %w", err)
 	}
+	// An explicit stage is a snapshot-only job: it must not even open m.db.
+	allowed := !bridgeDisabled(mount)
+	if allowed && o.Stage == nil {
+		allowed, err = allowBridgeImport(ctx, mount, dbDir, false)
+	}
+	if err != nil || !allowed {
+		unlock()
+		if err == nil {
+			err = rbstate.ErrNoSnapshot
+		}
+		return res, err
+	}
 	if _, rerr := reconcileOrphanSwap(ctx, dbDir); rerr != nil {
 		log.Printf("rb-bridge: orphan swap check deferred: %v", rerr)
 	}
