@@ -57,7 +57,7 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
          "showStemsFiles"]
 # Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
 # their assertions, not on a missing function) against a page from before the fix.
-OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows"]
+OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -452,6 +452,50 @@ class PageKeys(unittest.TestCase):
                   "stemsMgrBlock_linked_database", "stemsMgrDesktopWarn"):
             with self.subTest(key=k):
                 self.check_key(t, k)
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class EngineNames(unittest.TestCase):
+    """Issue #2 review: the row's "made by" tag and the source filter are in the Console's language, not the server's English."""
+
+    def test_engine_tag_and_filter_follow_the_console_language(self):
+        r = run_node("""
+const base={libraryUuid:'u',title:'A',artist:'B',drive:'D',sizeBytes:10,renderable:true};
+lastStemsData={drives:['D'],engines:['hpss','htdemucs','stock'],files:[
+ {...base,trackId:1,engine:'stock',engineLabel:'Deck (stock Engine)'},
+ {...base,trackId:2,engine:'htdemucs',model:'htdemucs_ft',target:'lan',host:'studio',engineLabel:'htdemucs / htdemucs_ft (LAN: studio)'},
+ {...base,trackId:3,engine:'hpss',fallback:true,engineLabel:'On Deck (hpss) +deck fallback'}]};
+const out={};
+for(const l of ['en','zh-Hans','zh-Hant','es']){lang=l;renderStemsFiles();
+ out[l]={tags:all($('stemsRows')).filter(e=>e.className==='tag'&&e.textContent!=='D').map(e=>e.textContent),
+  filter:$('stemsEngineFilter').children.slice(1).map(o=>[o.value,o.textContent])};}
+lang='zh-Hans';$('stemsSearch').value='本机';out.search=filteredStems().map(f=>f.trackId);$('stemsSearch').value='';
+console.log(JSON.stringify(out));process.exit(0)""")
+        t = i18n_table(page_source())
+        for i, l in enumerate(LANGS):
+            with self.subTest(lang=l):
+                tags = r[l]["tags"]
+                self.assertEqual(tags[0], t["stemsMgrEng_stock"][i], r)
+                self.assertEqual(tags[1], "HTDemucs / htdemucs_ft (" + t["stemsMgrEngLan"][i] + ": studio)", r)
+                self.assertEqual(tags[2], t["stemsMgrEng_hpss"][i] + " · " + t["stemsMgrEngFallback"][i], r)
+                self.assertEqual(r[l]["filter"], [["hpss", t["stemsMgrEng_hpss"][i]], ["htdemucs", "HTDemucs"], ["stock", t["stemsMgrEng_stock"][i]]], r)
+        self.assertIn(1, r["search"], r)  # a search in the Console's language finds the translated maker
+
+    def test_an_unknown_engine_keeps_the_server_label(self):
+        r = run_node("""
+lastStemsData={drives:['D'],engines:['zzz'],files:[{libraryUuid:'u',trackId:1,title:'A',drive:'D',engine:'zzz',engineLabel:'zzz'}]};
+lang='es';renderStemsFiles();
+console.log(JSON.stringify(all($('stemsRows')).filter(e=>e.className==='tag').map(e=>e.textContent)));process.exit(0)""")
+        self.assertEqual(r, ["zzz", "D"])
+
+    def test_engine_names_are_in_every_language(self):
+        t = i18n_table(page_source())
+        for k in ("stemsMgrEng_htdemucs", "stemsMgrEng_engine", "stemsMgrEng_hpss", "stemsMgrEng_stock", "stemsMgrEng_desktop",
+                  "stemsMgrEngLan", "stemsMgrEngServer", "stemsMgrEngFallback", "stemsMgrBlock_read_only"):
+            with self.subTest(key=k):
+                self.assertIn(k, t)
+                self.assertEqual(len(t[k]), 4)
+                self.assertTrue(all(v.strip() for v in t[k]))
 
 
 @unittest.skipUnless(NODE, "node not installed")
