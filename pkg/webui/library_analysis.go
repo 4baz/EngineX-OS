@@ -77,6 +77,7 @@ type libraryAnalyzeStatus struct {
 	ID         string                `json:"id"`
 	Path       string                `json:"path"`
 	State      string                `json:"state"`
+	Reason     string                `json:"reason,omitempty"` // Stable deck label key; never parse localized errors.
 	Current    string                `json:"current,omitempty"`
 	Progress   float64               `json:"progress"`
 	Total      int                   `json:"total"`
@@ -173,7 +174,7 @@ func (m *libraryAnalysisManager) createJob(path string, trackWG bool) (*libraryA
 		return nil, libraryAnalyzeStatus{}, errLibraryAnalysisQueueFull
 	}
 	id := providers.RandomID()
-	j := &libraryAnalyzeJob{status: libraryAnalyzeStatus{ID: id, Path: path, State: "queued"}}
+	j := &libraryAnalyzeJob{status: libraryAnalyzeStatus{ID: id, Path: path, State: "queued", Reason: "queue"}}
 	m.jobs[id] = j
 	m.order = append(m.order, id)
 	m.active++
@@ -330,9 +331,10 @@ func (s *Server) handleLibraryAnalyzeStatus(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequest, ticker analyzer.Ticker) {
 	m := s.libraryAnalysis
+	m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Reason = "running", "checking" })
 	lib, closeLib, resolveErr := s.jobsLibraryAnalyzer(req.Path)
 	if resolveErr != nil {
-		m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", resolveErr.Error() })
+		m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Reason, st.Error = "error", "drive", resolveErr.Error() })
 		return
 	}
 	defer closeLib()
@@ -352,6 +354,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		return lib.PrepareExisting(m.ctx, path, opts)
 	}
 	var paths []string
+	var memberIDs []int64
 	if req.isPlaylist() {
 		pl, ok := lib.(playlistAnalyzer)
 		if !ok {
@@ -368,7 +371,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			tracks, err = pl.PlaylistTracks(m.ctx, req.Playlist)
 		}
 		if err != nil {
-			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", err.Error() })
+			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Reason, st.Error = "error", "playlist", err.Error() })
 			return
 		}
 		unreachable, kept := 0, 0
@@ -377,11 +380,12 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 				kept++
 				continue
 			}
-			if t.File == "" {
+			if t.File == "" || !localPlaylistFile(t.File) {
 				unreachable++
 				continue
 			}
 			paths = append(paths, t.File)
+			memberIDs = append(memberIDs, t.ID)
 		}
 		m.update(j, func(st *libraryAnalyzeStatus) {
 			st.Unreachable = unreachable
@@ -394,21 +398,27 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		var err error
 		paths, err = analysisPaths(req.Path, lib.Root())
 		if err != nil {
-			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", err.Error() })
+			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Reason, st.Error = "error", "folder", err.Error() })
 			return
 		}
 	}
-	m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Total = "running", len(paths) })
+	m.update(j, func(st *libraryAnalyzeStatus) { st.Reason, st.Total = "", len(paths) })
 	for i, path := range paths {
 		if err := m.ctx.Err(); err != nil {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
 			return
 		}
+		if s.analyzerDeckLoads.Load() > 0 {
+			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Reason = "waiting", "deck" })
+		}
 		if err := s.waitForDeckLoads(m.ctx); err != nil {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
 			return
 		}
-		m.update(j, func(st *libraryAnalyzeStatus) { st.Current, st.Progress = path, float64(i)/float64(max(1, len(paths))) })
+		m.update(j, func(st *libraryAnalyzeStatus) {
+			st.State, st.Reason = "running", ""
+			st.Current, st.Progress = path, float64(i)/float64(len(paths))
+		})
 		if !req.Force {
 			analyzed, stateErr := lib.ExistingTrackAnalyzed(m.ctx, path)
 			if stateErr != nil {
@@ -422,6 +432,9 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			}
 		}
 		opts := analyzer.Options{Force: req.Force, Ticker: ticker}
+		if req.isPlaylist() {
+			opts.PlaylistTrackID = memberIDs[i]
+		}
 		prepared, prepareErr := prepare(path, opts)
 		if errors.Is(prepareErr, errNoGrid) {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.LeftForPlayer++ })
@@ -487,7 +500,12 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			if sleep > remaining {
 				sleep = remaining
 			}
-			m.update(j, func(st *libraryAnalyzeStatus) { st.State = "waiting" })
+			m.update(j, func(st *libraryAnalyzeStatus) {
+				st.State, st.Reason = "waiting", "busy"
+				if errors.Is(analyzeErr, enginedb.ErrLibraryInUse) {
+					st.Reason = "open"
+				}
+			})
 			if err := waitLibraryAnalysis(m.ctx, sleep); err != nil {
 				m.update(j, func(st *libraryAnalyzeStatus) { st.Current, st.State, st.Error = "", "canceled", "server is stopping" })
 				return
@@ -507,7 +525,7 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		}
 		m.update(j, func(st *libraryAnalyzeStatus) {
 			st.Progress = float64(st.Completed) / float64(max(1, st.Total))
-			st.State = "running"
+			st.State, st.Reason = "running", ""
 		})
 	}
 	m.update(j, func(st *libraryAnalyzeStatus) {
@@ -519,6 +537,15 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			st.State = "done"
 		}
 	})
+}
+
+func localPlaylistFile(path string) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // deckLoadPoll is how often a paused library job looks whether the deck loads are done.
@@ -579,7 +606,7 @@ func (s *Server) jobsLibraryAnalyzer(path string) (existingLibraryAnalyzer, func
 		return nil, func() {}, errors.New("library analysis is not configured")
 	}
 	lib, ok := s.jobs.p.Library.(existingLibraryAnalyzer)
-	if !ok {
+	if !ok || !pathWithin(lib.Root(), abs) {
 		return nil, func() {}, errors.New("library analysis is not configured")
 	}
 	return lib, func() {}, nil

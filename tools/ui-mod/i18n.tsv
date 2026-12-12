@@ -936,6 +936,24 @@ Medium	中	中	Mediano
 Extra Large	特大	特大	Extra grande
 Analyze	分析	分析	Analizar
 Queued	已排队	已排隊	En cola
+In queue	排队中	排隊中	En espera
+Checking…	检查中…	檢查中…	Revisando…
+Deck loading	载入曲目中	載入曲目中	Cargando pista
+Switch source	请切换音源	請切換音源	Cambia de fuente
+Library busy	曲库忙碌	曲庫忙碌	Biblioteca ocupada
+Busy: retry	忙碌，请重试	忙碌，請重試	Ocupada: reintenta
+No new tracks	无需分析	無需分析	Sin pistas nuevas
+No local tracks	无本地曲目	無本機曲目	Sin pistas locales
+No tracks	没有曲目	沒有曲目	Sin pistas
+On load	载入时分析	載入時分析	Al cargar
+Errors	出错	出錯	Errores
+done	首已完成	首已完成	listas
+Canceled	已取消	已取消	Cancelado
+Check drive	请检查存储设备	請檢查儲存裝置	Revisa la unidad
+Check folder	请检查文件夹	請檢查資料夾	Revisa la carpeta
+Check playlist	请检查歌单	請檢查歌單	Revisa la lista
+Queue full	队列已满	佇列已滿	Cola llena
+Status lost	状态不可用	狀態無法取得	Sin conexión
 Waiting	等待中	等待中	Esperando
 Analyzing	分析中	分析中	Analizando
 Failed	失败	失敗	Fallido

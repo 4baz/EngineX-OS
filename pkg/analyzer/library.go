@@ -78,6 +78,7 @@ func (l *Library) Root() string { return l.root }
 // metadata transaction. Audio work completes before any volume lock is acquired.
 type PreparedAnalysis struct {
 	path, root, enginePath, fileName, fileType string
+	rowID                                      int64
 	fileBytes                                  int64
 	bitrate                                    int
 	result                                     *Result
@@ -126,28 +127,56 @@ func (l *Library) resolveExistingPath(path string) (string, string, string, os.F
 	return p, root, filepath.ToSlash(engineRel), st, nil
 }
 
-func (l *Library) lookupExistingTrack(ctx context.Context, root, enginePath string) (int64, bool, bool, error) {
+// Use the same protection for playlist enumeration, folder lookup and the
+// last read inside the write transaction. Engine itself writes import key 0.
+const protectedTrackSQL = `COALESCE(t.isAnalyzed,0) OR COALESCE(t.pdbImportKey,0)>0 OR COALESCE(t.isBeatGridLocked,0)
+ OR EXISTS(SELECT 1 FROM PerformanceData p WHERE p.trackId=t.id AND p.thirdPartySourceId IS NOT NULL)`
+
+type batchRow struct {
+	id        int64
+	protected bool
+}
+
+type batchReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// Probe the unique path index for the spellings used by removable libraries.
+// If two rows name one file there is no safe winner, even for folder inserts.
+func readBatchRow(ctx context.Context, db batchReader, root, enginePath string) (batchRow, error) {
+	rel := strings.TrimPrefix(enginePath, "../")
+	abs := filepath.Join(root, rel)
+	rows, err := db.QueryContext(ctx, `SELECT t.id, `+protectedTrackSQL+` FROM Track t WHERE t.path IN (?,?,?,?,?) LIMIT 2`,
+		enginePath, rel, abs, strings.ReplaceAll(enginePath, "/", "\\"), strings.ReplaceAll(rel, "/", "\\"))
+	if err != nil {
+		return batchRow{}, err
+	}
+	defer rows.Close()
+	var row batchRow
+	for rows.Next() {
+		if row.id != 0 {
+			return batchRow{}, errors.New("library: multiple tracks name this file")
+		}
+		if err := rows.Scan(&row.id, &row.protected); err != nil {
+			return batchRow{}, err
+		}
+	}
+	return row, rows.Err()
+}
+
+func (l *Library) lookupExistingTrack(ctx context.Context, root, enginePath string) (batchRow, error) {
 	dbPath := filepath.Join(root, "Engine Library", "Database2", "m.db")
 	dsn := (&url.URL{Scheme: "file", Path: dbPath}).String() + "?mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return 0, false, false, err
+		return batchRow{}, err
 	}
 	db.SetMaxOpenConns(1)
 	defer db.Close()
-	var id int64
-	var analyzed bool
-	// A rekordbox export keeps the grid and BPM it was exported with: a row imported from one
-	// counts as analyzed even when isAnalyzed is 0 (Analyze never replaces it). Only a positive
-	// pdbImportKey marks such a row: Engine 5.4.0 writes pdbImportKey=0 on every row it adds itself.
-	err = db.QueryRowContext(ctx, `SELECT id,COALESCE(isAnalyzed,0) OR COALESCE(pdbImportKey,0)>0 FROM Track WHERE path=?`, enginePath).Scan(&id, &analyzed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, false, nil
-	}
-	return id, true, analyzed, err
+	return readBatchRow(ctx, db, root, enginePath)
 }
 
-// ExistingTrackAnalyzed reports the current Track.isAnalyzed flag for a path
+// ExistingTrackAnalyzed reports an existing analysis or protected grid
 // without reusing the long-lived startup database handle. Tracks not yet in
 // m.db report false so folder analysis can analyze and insert them (#290).
 func (l *Library) ExistingTrackAnalyzed(ctx context.Context, path string) (bool, error) {
@@ -155,8 +184,8 @@ func (l *Library) ExistingTrackAnalyzed(ctx context.Context, path string) (bool,
 	if err != nil {
 		return false, err
 	}
-	_, _, analyzed, err := l.lookupExistingTrack(ctx, root, enginePath)
-	return analyzed, err
+	row, err := l.lookupExistingTrack(ctx, root, enginePath)
+	return row.protected, err
 }
 
 type Import struct {
@@ -181,12 +210,15 @@ func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Opt
 	if err != nil {
 		return nil, err
 	}
-	_, _, analyzed, err := l.lookupExistingTrack(ctx, root, enginePath)
+	row, err := l.lookupExistingTrack(ctx, root, enginePath)
 	if err != nil {
 		return nil, err
 	}
-	if analyzed && !opts.Force {
-		return &PreparedAnalysis{path: p, root: root, enginePath: enginePath}, nil
+	if opts.PlaylistTrackID != 0 && row.id != opts.PlaylistTrackID {
+		return nil, errors.New("library: playlist track changed")
+	}
+	if row.protected && !opts.Force {
+		return &PreparedAnalysis{rowID: row.id, path: p, root: root, enginePath: enginePath}, nil
 	}
 	var result *Result
 	if analyze != nil {
@@ -205,7 +237,7 @@ func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Opt
 		return nil, err
 	}
 	return &PreparedAnalysis{
-		path: p, root: root, enginePath: enginePath, fileName: filepath.Base(p),
+		rowID: row.id, path: p, root: root, enginePath: enginePath, fileName: filepath.Base(p),
 		fileBytes: st.Size(), bitrate: int(math.Round(float64(st.Size()) * 8 / result.Duration / 1000)),
 		fileType: strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), "."), result: result,
 		track: track, overview: overview, beats: beats,
@@ -239,12 +271,26 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 		return 0, nil, false, err
 	}
 	defer tx.Rollback()
+	row, err := readBatchRow(held, tx, prepared.root, prepared.enginePath)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	var uuid string
+	if err := tx.QueryRowContext(held, "SELECT uuid FROM Information LIMIT 1").Scan(&uuid); err != nil {
+		return 0, nil, false, err
+	}
+	if uuid != l.uuid || row.id != prepared.rowID {
+		return 0, nil, false, errors.New("library: track changed during analysis")
+	}
+	if row.protected && !opts.Force && prepared.result != nil {
+		return row.id, nil, true, nil
+	}
 	var currentID int64
 	var analyzed, locked bool
 	var currentKey sql.NullInt64
 	var currentBeat []byte
 	var pdbImportKey sql.NullInt64
-	err = tx.QueryRowContext(held, `SELECT t.id,COALESCE(t.isAnalyzed,0),COALESCE(t.isBeatGridLocked,0),t.key,t.pdbImportKey,p.beatData FROM Track t LEFT JOIN PerformanceData p ON p.trackId=t.id WHERE t.path=?`, prepared.enginePath).Scan(&currentID, &analyzed, &locked, &currentKey, &pdbImportKey, &currentBeat)
+	err = tx.QueryRowContext(held, `SELECT t.id,COALESCE(t.isAnalyzed,0),COALESCE(t.isBeatGridLocked,0),t.key,t.pdbImportKey,p.beatData FROM Track t LEFT JOIN PerformanceData p ON p.trackId=t.id WHERE t.id=?`, row.id).Scan(&currentID, &analyzed, &locked, &currentKey, &pdbImportKey, &currentBeat)
 	if errors.Is(err, sql.ErrNoRows) {
 		if prepared.result == nil {
 			return 0, nil, false, ErrAnalysisNotPrepared

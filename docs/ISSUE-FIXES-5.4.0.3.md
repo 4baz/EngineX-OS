@@ -65,6 +65,7 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 | Change | Source | Checklist row |
 | --- | --- | --- |
 | **Playlist header spacing**: the back control and title leave room for the current Analyze Playlist label. | `tools/ui-mod/build_packs.py` | 652 |
+| **Playlist and folder Analyze (#290, #445)**: both buttons skip protected tracks and report when there is nothing to analyze. If Engine holds the library open, switch sources without ejecting the drive. The job retries for up to two minutes. | `pkg/analyzer`, `pkg/webui`, `tools/ui-mod` | 653–654 |
 
 ## 1b. Deferred to 5.4.0.4
 

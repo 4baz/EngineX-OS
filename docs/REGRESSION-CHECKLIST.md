@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (643 Rows)
+## Regression Table (645 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -653,6 +653,8 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 650 | **A Tick-only BeatGridX helper never returns a complete PCM buffer after the caller deadline (`#11`)**: the caller-side deadline check rejects a buffer that completes between the 250 ms polls, returns zero frames and aborts the helper; the existing progress and EOF deadline paths remain covered. | `#11` / Astra R3 P1 | `TestTickOnlyBetweenPollsRejectsLateCompleteBuffer`, `TestTickOnlyDeadlineHoldsWhileHelperMakesProgress`, `TestTickOnlyHelperSuccessAfterDeadline` (`pkg/analyzer`), race count 3 | ARM race confirmation on Batam; no physical-deck timing measurement |
 | 651 | **An installed decoder's restart failure is reported instead of counted as beatless (`#11`)**: a first silent BeatGridX pass followed by a helper exit before its header ends `done-with-errors` with one error and zero tracks left for the player; genuine no-grid answers still keep the player fallback. | `#11` / Astra R3 P1 | `TestFolderAnalyzeReportsDecoderRestartFailure`, `TestBeatGridXNoGridFallbackFailureIsNotCountedAsBeatless`, `TestBeatGridXNoGridFallbackGenuineNoGridStillLeftForThePlayer` (`pkg/webui`) | ARM race confirmation on Batam; no physical-deck failure display check |
 | 652 | **Playlist header keeps the back control and title clear of Analyze Playlist** even as its label changes during a job. | 5.4.0.3 post-RC1, SC5000 four-deck browser | `tools/az01-packer/test_ui_mod.py` → `AnalyzerChoiceDeckTest.test_playlist_header_reserves_the_visible_analyze_button` | On a four-deck SC5000 open Device Library in Traditional Chinese. Check the gap, tap the button and then Back separately. Repeat in all four languages at 75–110%, including progress, skipped tracks and edit mode. |
+| 653 | **Playlist and folder Analyze only write eligible local tracks.** Keep Engine, rekordbox, locked and edited rows intact, including when a lock arrives during analysis. Match the original track across path spellings. | #290, #445, post-RC1 | `pkg/webui`: `TestAnalyzeBatchEligibility`, `TestAnalyzeBatchLateLock`, `TestPlaylistAnalyzeForeignIDsDoNotWriteLocalTrack` | Use a test drive with one new track among protected tracks. Run each action twice. Only the first run adds analysis. Check the grid, cues and row count. |
+| 654 | **Analyze shows the job outcome beside long titles.** Distinguish empty, skipped, busy, running, complete and failed jobs in all four languages. A live queue survives long waits. | #290, post-RC1 | `test_ui_mod.py`: `Issue290FilesFolderAnalyzeTest.test_analyze_job_outcomes`, `AnalyzerChoiceDeckTest.test_playlist_header_reserves_the_visible_analyze_button` | Try a long playlist, an empty folder and a bad file. While the library is open, switch sources without ejecting and return. Verify progress and the result, then select a different row. |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 

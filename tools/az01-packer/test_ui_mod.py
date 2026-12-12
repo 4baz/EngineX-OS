@@ -22263,6 +22263,67 @@ console.log('OK');
 
 
 class Issue290FilesFolderAnalyzeTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_analyze_job_outcomes(self):
+        for ui in [bp.FILES_ANALYZE_UI, bp.CRAYLIST_ANALYZE_UI]:
+            with self.subTest(playlist=ui == bp.CRAYLIST_ANALYZE_UI):
+                # Drive both real handlers, including a long queue, an open library,
+                # malformed status and all terminal cases. No simulated label table.
+                js = ui[ui.index('    function scAnalyzeT('):ui.index('    onVisibleChanged:')]
+                script = """
+const assert = require('node:assert/strict');
+const root = {scT:s=>s}, visible = true, scAnalyzeDevice = "/media/USB";
+let scAnalyzeReq=null, scAnalyzeBusy=false, scAnalyzeState="", scAnalyzePct=0, scAnalyzeJobId="";
+let scAnalyzeStallPolls=0, scAnalyzeTotalPolls=0, scAnalyzeLastSig="", scAnalyzeStatus={}, scAnalyzeSkipped=0;
+const scAnalyzeMaxStallPolls=3, scAnalyzeMaxTotalPolls=10;
+const scAnalyzeResetTimer={stop(){},restart(){}};
+function scAnalyzeIsEngineLib(p){return false}
+class XMLHttpRequest {
+    static DONE=4; open(){} setRequestHeader(){} send(){} abort(){}
+    reply(status, data){this.readyState=4;this.status=status;this.responseText=JSON.stringify(data);this.onreadystatechange()}
+}
+""" + js + """
+const label=()=>scAnalyzeTextFor(scAnalyzeState,scAnalyzePct);
+function start(){scStartAnalyze("/media/USB/Music");scAnalyzeReq.reply(202,{id:"one", state:"queued",reason:"queue"})}
+function poll(data){
+    scPollAnalyze(); scAnalyzeReq.reply(200,{id:"one",...data});return label()
+}
+start();
+assert.equal(poll({state:"done",analyzed:0,skipped:12}),"No new tracks");
+scClearAnalyzeResult();
+assert.equal(scAnalyzeState,"");
+assert.equal(scAnalyzeJobId,"");
+start();
+assert.equal(poll({state:"done",analyzed:0,total:0}),"No tracks");
+start();
+assert.equal(poll({state:"done",analyzed:0,unreachable:4}),"No local tracks");
+start();
+for(let i=0;i<1500;i++) assert.equal(poll({state:"queued",reason:"queue"}),"In queue");
+scClearAnalyzeResult();
+assert.equal(scAnalyzeJobId,"one");
+assert.equal(poll({state:"running",reason:"checking"}),"Checking…");
+assert.equal(poll({state:"running",completed:3,total:12005,progress:0.00025}),"Analyzing 4/12005");
+assert.equal(poll({state:"waiting",reason:"open"}),"Switch source");
+assert.equal(poll({state:"waiting",reason:"busy"}),"Library busy");
+assert.equal(poll({state:"done",analyzed:2,skipped:4}),"Done: 2");
+assert.equal(scAnalyzeBusy,false);
+start();
+assert.equal(poll({state:"error",reason:"playlist"}),"Check playlist");
+start();
+assert.equal(poll({state:"done-with-errors",analyzed:3}),"Errors · 3 done");
+start();
+assert.equal(poll({state:"done",analyzed:0,left_for_player:1}),"On load: 1");
+start();
+assert.equal(poll({state:"canceled"}),"Canceled");
+start();
+assert.equal(poll({}),"Status lost");
+assert.equal(scAnalyzeBusy,false);
+scStartAnalyze("/media/USB/Music"); scAnalyzeReq.reply(429,{});
+assert.equal(label(),"Queue full");
+"""
+                res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_files_qml_analyze_patch_and_state_machine(self):
         old_root = bp.ROOT
         try:
@@ -22325,7 +22386,7 @@ const assert = require('assert');
 const root = {{ scT: s => s }};
 let visible = true;
 let scAnalyzeBusy = false, scAnalyzeJobId = "", scAnalyzeState = "", scAnalyzePct = 0, scAnalyzeReq = null;
-let scAnalyzeStallPolls = 0, scAnalyzeTotalPolls = 0, scAnalyzeLastSig = "";
+let scAnalyzeStallPolls = 0, scAnalyzeTotalPolls = 0, scAnalyzeLastSig = "", scAnalyzeStatus = {{}};
 const scAnalyzeMaxStallPolls = 3, scAnalyzeMaxTotalPolls = 10;
 const pollRunning = () => visible && scAnalyzeBusy && scAnalyzeJobId !== "";
 const resetTimer = {{ running: false, restart() {{ this.running = true; }}, stop() {{ this.running = false; }} }};
@@ -23674,7 +23735,8 @@ assert.equal(read("ai_beatgrid=1\\nanalysis_engine=engine\\n"), "engine", "expli
 
     def test_four_language_strings(self):
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for text in ("Analysis Engine", "BeatGridX", "Applies to tracks without an analysis. Nothing is re-analyzed", "Analyze Playlist", "skipped"):
+        labels = set(re.findall(r'scAnalyzeT\("([^"]+)"\)', bp.CRAYLIST_ANALYZE_UI + bp.FILES_ANALYZE_UI))
+        for text in labels | {"Analysis Engine", "BeatGridX", "Applies to tracks without an analysis. Nothing is re-analyzed", "Analyze Playlist", "skipped"}:
             self.assertIn(text, rows)
             self.assertEqual(len(rows[text]), 3, text)
             self.assertTrue(all(c.strip() for c in rows[text]), text)
@@ -23703,7 +23765,10 @@ assert.equal(read("ai_beatgrid=1\\nanalysis_engine=engine\\n"), "engine", "expli
         self.assertIn("height: 48", button)
         self.assertIn("anchors.fill: parent", ui)
         self.assertIn("enabled: !scAnalyzeBusy && scAnalyzeCanStart", ui)
-        self.assertNotIn("scHeaderRightInset", bp.FILES_ANALYZE_UI)
+        self.assertIn("scHeaderRightInset: scFilesAnalyzeBtn.visible", bp.FILES_ANALYZE_UI)
+        header_path = path.replace("BreadcrumbView.qml", "BreadcrumbViewHeader.qml")
+        changes = "".join(new for _, new in edits[header_path])
+        self.assertRegex(changes, r'BreadcrumbViewHeaderScrollable"\s+clip: true')
         subprocess.run(["node", "-e", """
 const assert = require("node:assert/strict");
 for (const width of [403, 727, 1067]) {
@@ -23750,7 +23815,7 @@ for (const width of [403, 727, 1067]) {
         self.assertNotIn("force: true", ui)
         self.assertIn('idx.model.data(idx, Qt.DisplayRole)', ui)
         self.assertIn('scAnalyzeT("Analyze Playlist")', ui)
-        self.assertIn("scAnalyzeSkipped = st.unreachable || 0", ui)
+        self.assertIn('st.unreachable + " " + scAnalyzeT("skipped")', ui)
         self.assertNotIn("scAnalyzeSelectedPath", ui)
         # The folder button is unchanged.
         self.assertIn('x.send(JSON.stringify({ path: path, force: false }))', bp.FILES_ANALYZE_UI)

@@ -12965,12 +12965,15 @@ FILES_ANALYZE_UI = r'''
         if (currentSourceModel && currentSourceModel.rootPath) return Planck.resolvePath(currentSourceModel.rootPath)
         return ""
     }
+    onScAnalyzeTargetPathChanged: scClearAnalyzeResult()
     readonly property bool scAnalyzeCanStart: !songEditMode &&
         scAnalyzeTargetPath.indexOf("/") === 0 &&
         scAnalyzeNorm(scAnalyzeTargetPath) !== "" &&
         scAnalyzeNorm(scAnalyzeTargetPath) !== scAnalyzeNorm(currentDevice) &&
         !scAnalyzeIsEngineLib(scAnalyzeTargetPath)
     property bool scAnalyzeBusy: false
+    property var scAnalyzeStatus: ({})
+    scHeaderRightInset: scFilesAnalyzeBtn.visible ? width - scFilesAnalyzeBtn.x + 4 : 0
     property string scAnalyzeJobId: ""
     property string scAnalyzeState: ""
     property int scAnalyzePct: 0
@@ -12981,12 +12984,48 @@ FILES_ANALYZE_UI = r'''
     readonly property int scAnalyzeMaxTotalPolls: 1440
     property var scAnalyzeReq: null
     function scAnalyzeT(s) { return typeof root !== "undefined" && root && root.scT ? root.scT(s) : s }
+    function scClearAnalyzeResult() {
+        if (scAnalyzeBusy) return
+        scAnalyzeState = ""
+        scAnalyzePct = 0
+        scAnalyzeJobId = ""
+        scAnalyzeStatus = ({})
+    }
     function scAnalyzeTextFor(state, pct) {
-        if (state === "queued") return scAnalyzeT("Queued")
-        if (state === "waiting") return scAnalyzeT("Waiting")
-        if (state === "running") return scAnalyzeT("Analyzing") + " " + pct + "%"
-        if (state === "done") return scAnalyzeT("Done")
-        if (state === "error" || state === "done-with-errors" || state === "canceled") return scAnalyzeT("Failed")
+        const st = scAnalyzeStatus
+        const why = st.reason
+        if (state === "queued") return why === "queue" ? scAnalyzeT("In queue") : scAnalyzeT("Queued")
+        if (state === "waiting") {
+            if (why === "open") return scAnalyzeT("Switch source")
+            if (why === "busy") return scAnalyzeT("Library busy")
+            if (why === "deck") return scAnalyzeT("Deck loading")
+            return scAnalyzeT("Waiting")
+        }
+        if (state === "running") {
+            if (why === "checking") return scAnalyzeT("Checking…")
+            const step = Math.min(st.total, (st.completed || 0) + 1)
+            return scAnalyzeT("Analyzing") + " " + (st.total ? step + "/" + st.total : pct + "%")
+        }
+        if (state === "done") {
+            if (st.left_for_player) return (st.analyzed ? scAnalyzeT("Done") + ": " + st.analyzed + "\n" : "") + scAnalyzeT("On load") + ": " + st.left_for_player
+            if (st.analyzed === 0) {
+                if (st.unreachable && !st.skipped) return scAnalyzeT("No local tracks")
+                return st.skipped || st.unreachable ? scAnalyzeT("No new tracks") : scAnalyzeT("No tracks")
+            }
+            return scAnalyzeT("Done") + (st.analyzed ? ": " + st.analyzed : "") +
+                (st.unreachable ? "\n" + st.unreachable + " " + scAnalyzeT("skipped") : "")
+        }
+        if (state === "done-with-errors") return scAnalyzeT("Errors") + " · " + (st.analyzed || 0) + " " + scAnalyzeT("done")
+        if (state === "canceled") return scAnalyzeT("Canceled")
+        if (state === "error") {
+            if (why === "drive") return scAnalyzeT("Check drive")
+            if (why === "folder") return scAnalyzeT("Check folder")
+            if (why === "playlist") return scAnalyzeT("Check playlist")
+            if (why === "open" || why === "busy") return scAnalyzeT("Busy: retry")
+            if (why === "full") return scAnalyzeT("Queue full")
+            if (why === "lost") return scAnalyzeT("Status lost")
+            return scAnalyzeT("Failed")
+        }
         return scAnalyzeT("Analyze")
     }
     function scAnalyzeCancelReq() {
@@ -13001,6 +13040,7 @@ FILES_ANALYZE_UI = r'''
         if (scAnalyzeBusy || !path || path.indexOf("/") !== 0 || scAnalyzeIsEngineLib(path)) return
         scAnalyzeResetTimer.stop()
         scAnalyzeCancelReq()
+        scAnalyzeStatus = ({})
         scAnalyzeBusy = true
         scAnalyzeState = "queued"
         scAnalyzePct = 0
@@ -13014,6 +13054,7 @@ FILES_ANALYZE_UI = r'''
             if (x.readyState !== XMLHttpRequest.DONE || scAnalyzeReq !== x) return
             scAnalyzeReq = null
             if (x.status !== 200 && x.status !== 202) {
+                scAnalyzeStatus = {reason: x.status === 429 ? "full" : "request"}
                 scAnalyzeBusy = false
                 scAnalyzeState = "error"
                 scAnalyzeResetTimer.restart()
@@ -13027,6 +13068,7 @@ FILES_ANALYZE_UI = r'''
                 scAnalyzeResetTimer.restart()
                 return
             }
+            scAnalyzeStatus = reply
             scAnalyzeJobId = String(reply.id)
             scAnalyzeState = reply.state || "queued"
         }
@@ -13036,7 +13078,8 @@ FILES_ANALYZE_UI = r'''
     }
     function scPollAnalyze() {
         if (!visible || !scAnalyzeBusy || !scAnalyzeJobId || scAnalyzeReq) return
-        const waitLike = scAnalyzeState === "queued" || scAnalyzeState === "waiting"
+        // Only legacy jobs lack a reason. A live queued job may be behind a long playlist.
+        const waitLike = !scAnalyzeStatus.reason && (scAnalyzeState === "queued" || scAnalyzeState === "waiting")
         if (waitLike && ++scAnalyzeTotalPolls > scAnalyzeMaxTotalPolls) {
             scAnalyzeBusy = false
             scAnalyzeState = "error"
@@ -13048,18 +13091,20 @@ FILES_ANALYZE_UI = r'''
         x.onreadystatechange = function() {
             if (x.readyState !== XMLHttpRequest.DONE || scAnalyzeReq !== x) return
             scAnalyzeReq = null
-            if (x.status !== 200) {
+            let st = null
+            try { st = JSON.parse(x.responseText) } catch (e) {}
+            if (x.status !== 200 || !st || st.id !== scAnalyzeJobId ||
+                ["queued","waiting","running","done","done-with-errors","error","canceled"].indexOf(st.state) < 0) {
+                scAnalyzeStatus = {reason: "lost"}
                 scAnalyzeBusy = false
                 scAnalyzeState = "error"
                 scAnalyzeResetTimer.restart()
                 return
             }
-            let st = null
-            try { st = JSON.parse(x.responseText) } catch (e) {}
-            if (!st) return
-            scAnalyzeState = st.state || "running"
+            scAnalyzeStatus = st
+            scAnalyzeState = st.state
             scAnalyzePct = Math.max(0, Math.min(100, Math.round(100 * (st.progress || 0))))
-            const waitingNow = scAnalyzeState === "queued" || scAnalyzeState === "waiting"
+            const waitingNow = !st.reason && (scAnalyzeState === "queued" || scAnalyzeState === "waiting")
             if (waitingNow) {
                 const sig = scAnalyzeState + ":" + (st.completed || 0) + ":" + scAnalyzePct
                 if (sig === scAnalyzeLastSig) scAnalyzeStallPolls++
@@ -13086,6 +13131,18 @@ FILES_ANALYZE_UI = r'''
         else if (visible && scAnalyzeBusy && scAnalyzeJobId !== "") scPollAnalyze()
     }
     Timer {
+        // Bound each transport request separately from the life of the job.
+        interval: 15000
+        running: scAnalyzeReq !== null
+        onTriggered: {
+            scAnalyzeCancelReq()
+            scAnalyzeBusy = false
+            scAnalyzeStatus = {reason: "lost"}
+            scAnalyzeState = "error"
+            scAnalyzeResetTimer.restart()
+        }
+    }
+    Timer {
         id: scAnalyzePollTimer
         interval: 500
         repeat: true
@@ -13094,15 +13151,9 @@ FILES_ANALYZE_UI = r'''
     }
     Timer {
         id: scAnalyzeResetTimer
-        interval: 4000
+        interval: 15000
         repeat: false
-        onTriggered: {
-            if (!scAnalyzeBusy) {
-                scAnalyzeState = ""
-                scAnalyzePct = 0
-                scAnalyzeJobId = ""
-            }
-        }
+        onTriggered: scClearAnalyzeResult()
     }
     Component.onDestruction: {
         scAnalyzeBusy = false
@@ -13121,7 +13172,7 @@ FILES_ANALYZE_UI = r'''
             rightMargin: 12
         }
         height: 48
-        width: Math.max(112, scAnalyzeLabel.implicitWidth + 28)
+        width: Math.max(112, Math.min(parent.width - 220, scAnalyzeLabel.implicitWidth + 28))
         radius: 10
         visible: !songEditMode && (scAnalyzeCanStart || scAnalyzeBusy || scAnalyzeState !== "")
         color: scAnalyzeMouse.pressed ? Style.active01Color : (scAnalyzeBusy ? Style.surface03Color : Style.surface02Color)
@@ -13133,6 +13184,13 @@ FILES_ANALYZE_UI = r'''
             id: scAnalyzeLabel
             objectName: "EngineX_FilesAnalyzeLabel"
             anchors.centerIn: parent
+            width: parent.width - 14
+            height: parent.height - 6
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            fontSizeMode: Text.Fit
+            minimumPixelSize: 12
+            elide: Text.ElideRight
             text: scAnalyzeTextFor(scAnalyzeState, scAnalyzePct)
             color: scAnalyzeMouse.pressed ? Style.surface01Color : Style.font02Color
             font: Style.mainFont(18, Font.DemiBold, Font.MixedCase)
@@ -13156,8 +13214,6 @@ def _craylist_analyze_ui(files_ui):
     helpers = files_ui[mid_start:mid_end]
     tail = files_ui[files_ui.index('    property bool scAnalyzeBusy: false'):]
     block = r"""
-    // Keep the back hit area clear of the action, including wider progress and result labels.
-    scHeaderRightInset: scCraylistAnalyzeBtn.visible ? width - scCraylistAnalyzeBtn.x + 4 : 0
     readonly property string scAnalyzeDevice: {
         const pDev = Planck.getProperty("/Client/Librarian/DevicesController/CurrentDevice")
         return pDev && pDev.translator ? String(pDev.translator.string || "") : ""
@@ -13172,6 +13228,8 @@ def _craylist_analyze_ui(files_ui):
         scAnalyzePlaylist !== "" &&
         scAnalyzeDevice.indexOf("/") === 0 &&
         !scAnalyzeIsEngineLib(scAnalyzeDevice)
+    onScAnalyzePlaylistChanged: scClearAnalyzeResult()
+    onScAnalyzeDeviceChanged: scClearAnalyzeResult()
 """
     out = head + helpers + block.lstrip("\n") + tail
     for old, new in [
@@ -13181,23 +13239,9 @@ def _craylist_analyze_ui(files_ui):
         ('x.send(JSON.stringify({ path: path, force: false }))',
          'x.send(JSON.stringify({ path: scAnalyzeDevice, playlist: path }))'),
         ('onClicked: scStartAnalyze(scAnalyzeTargetPath)', 'onClicked: scStartAnalyze(scAnalyzePlaylist)'),
-        ('    property bool scAnalyzeBusy: false\n', '    property bool scAnalyzeBusy: false\n    property int scAnalyzeSkipped: 0 // streaming rows the job cannot reach\n'),
-        ('if (state === "done") return scAnalyzeT("Done")',
-         'if (state === "done") return scAnalyzeT("Done") + (scAnalyzeSkipped > 0 ? " \\u00b7 " + scAnalyzeSkipped + " " + scAnalyzeT("skipped") : "")'),
-        ('scAnalyzeState = st.state || "running"\n', 'scAnalyzeState = st.state || "running"\n            scAnalyzeSkipped = st.unreachable || 0\n'),
         ('EngineX_FilesAnalyzeBtn', 'EngineX_CraylistAnalyzeBtn'),
         ('EngineX_FilesAnalyzeLabel', 'EngineX_CraylistAnalyzeLabel'),
         ('scFilesAnalyzeBtn', 'scCraylistAnalyzeBtn'),
-        # Leave at least 204 units for the arrow, bank tag, title and spinner on the 403-unit pane.
-        ('width: Math.max(112, scAnalyzeLabel.implicitWidth + 28)',
-         'width: Math.max(112, Math.min(parent.width - 220, scAnalyzeLabel.implicitWidth + 28))'),
-        ('text: scAnalyzeTextFor(scAnalyzeState, scAnalyzePct)',
-         'width: parent.width - 14\n'
-         '            horizontalAlignment: Text.AlignHCenter\n'
-         '            fontSizeMode: Text.HorizontalFit\n'
-         '            minimumPixelSize: 12\n'
-         '            elide: Text.ElideRight\n'
-         '            text: scAnalyzeTextFor(scAnalyzeState, scAnalyzePct)'),
     ]:
         assert old in out, old
         out = out.replace(old, new)
@@ -14642,6 +14686,9 @@ def edits(dev: bool):
              "            anchors.centerIn: parent\n            width: Math.min(implicitWidth, parent.width - 16)\n            elide: Text.ElideRight\n            text: control.text\n"),
         ],
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbViewHeader.qml": [
+            # Clip the title container itself even between scroll cycles or while a result resizes the action.
+            ('objectName: "BreadcrumbViewHeaderScrollable"\n',
+             'objectName: "BreadcrumbViewHeaderScrollable"\n                clip: true\n'),
             # Fit Device Library beside the Chinese action. Longer titles keep stock elision and focus scrolling.
             ('id: headerFont\n                    pointSizeF: 26\n',
              'id: headerFont\n                    pointSizeF: breadcrumbView.scHeaderRightInset > 0 ? 22 : 26\n'),
