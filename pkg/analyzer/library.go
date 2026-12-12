@@ -459,6 +459,15 @@ func PerformanceBlobsRaw(r *Result) (track, overview, beats []byte) {
 		binary.Write(&t, binary.BigEndian, float64(float32(pk)))
 	}
 	rawTrack := enginedb.TrackDataPeaks(t.Bytes(), o.Bytes())
+	// A silent track measures all-zero peaks, which Engine ignores, so TrackDataPeaks puts fallback peaks (defaults,
+	// or the overview's band maxima) in their place. Those are float64 values too: round them to float32 the way
+	// Engine does, so a silent track's stored trackData is also the very bytes the service sent.
+	if len(rawTrack) >= 44 {
+		for c := 0; c < 3; c++ {
+			v := math.Float64frombits(binary.BigEndian.Uint64(rawTrack[20+8*c:]))
+			binary.BigEndian.PutUint64(rawTrack[20+8*c:], math.Float64bits(float64(float32(v))))
+		}
+	}
 
 	binary.Write(&b, binary.BigEndian, float64(r.SampleRate))
 	binary.Write(&b, binary.BigEndian, float64(r.TotalSamples))

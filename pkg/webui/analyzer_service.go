@@ -49,6 +49,10 @@ var (
 	analyzerMaxTimeout time.Duration      // optional test cap; production leaves the duration uncapped
 )
 
+// analyzerWriteGrace is how long past the analysis deadline the reply may still take to write. A client that
+// stops reading cannot hold the one analysis slot longer than that: every write on its connection fails then.
+const analyzerWriteGrace = time.Second
+
 // analyzerDeadline is the analysis deadline. A nonzero timeout_ms is the caller's value. Zero derives
 // it from the track length as max(20 s, duration*0.10 + 20 s). The watchdog around the decoder helper
 // handles stalled native decoders, so long tracks are allowed to finish instead of falling back after
@@ -300,15 +304,16 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
+	// The analyzer is chosen once, here, from one read of the setting, and the whole request follows it: a load
+	// admitted as BeatGridX is answered by BeatGridX even if the setting changes meanwhile. A v1.1 client gets the
+	// progressive stream only from BeatGridX (the blocks are its overview model); with Engine selected an explicit
+	// Analyze is answered the v1 way, with Engine's own analysis, as a v1 client would be.
+	useBGX := s.jobs.beatGridXSelected()
 	// With Engine selected EngineX does not analyze loads: stock Engine does, unchanged.
-	if req.Source == "engine-load" && !s.jobs.beatGridXSelected() {
+	if req.Source == "engine-load" && !useBGX {
 		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
 		return
 	}
-	// The analyzer is chosen once, here, and the whole request follows it. A v1.1 client gets the progressive stream
-	// only from BeatGridX (the blocks are its overview model); with Engine selected an explicit Analyze is answered
-	// the v1 way, with Engine's own analysis, as a v1 client would be.
-	useBGX := s.jobs.beatGridXSelected()
 	streamV11 := useBGX && strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
 	roots := s.analyzerRoots()
 	file, code, msg := checkAnalyzerFile(req.Path, roots)
@@ -323,6 +328,15 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	timeout := analyzerDeadline(estimateAnalyzerDuration(file, size), req.TimeoutMS)
 	ctx, cancel := context.WithDeadline(r.Context(), started.Add(timeout))
 	defer cancel()
+	// The analysis deadline bounds the analysis; the connection's write deadline bounds the reply, which is written
+	// while the slot is held (the v1.1 records even while the analysis runs). Without it a reader that stops reading
+	// blocks a write, and with it the slot, past the deadline for as long as it likes.
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(started.Add(timeout + analyzerWriteGrace)); err != nil {
+		log.Printf("stream-sync: analyzer write deadline: %v", err)
+		analyzerFail(w, http.StatusInternalServerError, "write deadline unavailable")
+		return
+	}
 	if code, msg = s.checkAnalyzerRow(ctx, req, file, roots); code != 0 {
 		analyzerFail(w, code, msg)
 		return
@@ -335,13 +349,22 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	var out *NativeTrackAnalysis
 	var writeStream func(byte, []byte) error
+	// Once the v1.1 stream has started, its status and its first records are on the wire: a failure can no longer
+	// be answered with a JSON error, which would land after the binary records. The connection is closed instead,
+	// so the client sees a stream without its final record and without the closing chunk, and falls back to stock.
+	streamStarted := false
+	fail := func(code int, msg string) {
+		if streamStarted {
+			log.Printf("stream-sync: analyzer %s: closing the stream: %s", filepath.Base(file), msg)
+			panic(http.ErrAbortHandler)
+		}
+		analyzerFail(w, code, msg)
+	}
 	if streamV11 {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
+		if _, ok := w.(http.Flusher); !ok {
 			analyzerFail(w, http.StatusInternalServerError, "streaming response unavailable")
 			return
 		}
-		streamStarted := false
 		writeStream = func(kind byte, payload []byte) error {
 			if len(payload) == 0 || len(payload) > expfMaxBytes {
 				return errors.New("invalid streaming analyzer record")
@@ -361,8 +384,7 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 			if _, err := w.Write(payload); err != nil {
 				return err
 			}
-			flusher.Flush()
-			return nil
+			return rc.Flush()
 		}
 	}
 	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
@@ -379,40 +401,48 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case runErr == nil:
 	case errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded:
-		analyzerFail(w, http.StatusRequestTimeout, "analysis deadline exceeded")
+		fail(http.StatusRequestTimeout, "analysis deadline exceeded")
 		return
 	case errors.Is(runErr, context.Canceled):
-		analyzerFail(w, http.StatusServiceUnavailable, "analysis canceled")
+		fail(http.StatusServiceUnavailable, "analysis canceled")
 		return
 	case errors.Is(runErr, analyzer.ErrUnsupportedAudio) || strings.Contains(runErr.Error(), "unsupported audio format") || strings.Contains(runErr.Error(), "no native stream decoder"):
-		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
+		fail(http.StatusUnprocessableEntity, "unsupported audio")
 		return
 	case strings.Contains(runErr.Error(), "ffmpeg failed") || strings.Contains(runErr.Error(), "enginex-avdec failed"):
 		// A decoder that cannot open a supported-container file, such as HE-AAC on
 		// the stock libav build, is an immediate stock-Engine fallback.
-		analyzerFail(w, http.StatusUnprocessableEntity, "unsupported audio")
+		fail(http.StatusUnprocessableEntity, "unsupported audio")
 		return
 	default:
 		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), runErr)
-		analyzerFail(w, http.StatusInternalServerError, "analysis failed")
+		fail(http.StatusInternalServerError, "analysis failed")
 		return
 	}
 	reply, err := out.EncodeEXPF()
 	if err != nil {
 		log.Printf("stream-sync: analyzer %s: %v", filepath.Base(file), err)
-		analyzerFail(w, http.StatusInternalServerError, "invalid native result")
+		fail(http.StatusInternalServerError, "invalid native result")
 		return
 	}
 	if streamV11 {
 		if err := writeStream(2, reply); err != nil {
-			return
+			fail(http.StatusInternalServerError, "writing the final record: "+err.Error())
 		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(reply))) // the hook does not de-chunk: no Transfer-Encoding
 	w.Header().Set("Connection", "close")
-	_, _ = w.Write(reply)
+	if _, err := w.Write(reply); err != nil {
+		// A short body under a Content-Length: close the connection rather than leave the client waiting for the rest.
+		log.Printf("stream-sync: analyzer %s: writing the reply: %v", filepath.Base(file), err)
+		panic(http.ErrAbortHandler)
+	}
+	if err := rc.Flush(); err != nil {
+		log.Printf("stream-sync: analyzer %s: writing the reply: %v", filepath.Base(file), err)
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // takeAnalyzerSlot takes the one analysis slot (the service runs one analysis at a time, at

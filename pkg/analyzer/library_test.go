@@ -602,3 +602,35 @@ func TestPerformanceBlobsRawBandPeaksAreFloat32Exact(t *testing.T) {
 		t.Error("PerformanceBlobs and PerformanceBlobsRaw disagree on trackData")
 	}
 }
+
+// A silent track measures all-zero band peaks, which Engine ignores, so trackData gets fallback peaks instead: the
+// defaults, or the overview's band maxima scaled. Those are rounded to float32 like measured peaks, so a silent
+// track's stored trackData is also the very bytes the service sent.
+func TestPerformanceBlobsRawFallbackPeaksAreFloat32Exact(t *testing.T) {
+	loud := make([]WavePoint, OverviewEntries)
+	for i := range loud {
+		loud[i] = WavePoint{LowValue: uint8(i % 101), MidValue: uint8(i % 67), HighValue: uint8(i % 29)}
+	}
+	for _, tc := range []struct {
+		name     string
+		overview []WavePoint
+	}{
+		{"silent overview, default peaks", make([]WavePoint, OverviewEntries)},
+		{"zero measured peaks, overview maxima", loud},
+	} {
+		res := &Result{SampleRate: 44100, TotalSamples: 441000, Overview: tc.overview, OverviewSamplesPerEntry: 441000.0 / OverviewEntries}
+		track, _, _ := PerformanceBlobsRaw(res)
+		if len(track) != 68 {
+			t.Fatalf("%s: trackData is %d bytes, want 68", tc.name, len(track))
+		}
+		for b := 0; b < 3; b++ {
+			got := math.Float64frombits(binary.BigEndian.Uint64(track[20+8*b:]))
+			if got <= 0 {
+				t.Fatalf("%s: band %d has no fallback peak (%v)", tc.name, b, got)
+			}
+			if got != float64(float32(got)) {
+				t.Errorf("%s: band %d fallback peak %v is not a float32 value (Engine stores %v)", tc.name, b, got, float64(float32(got)))
+			}
+		}
+	}
+}
