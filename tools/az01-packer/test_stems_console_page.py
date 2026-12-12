@@ -40,8 +40,8 @@ def extract_fn(src, name):
     raise AssertionError(f"unterminated {name}")
 
 
-def i18n_lines(src):
-    return [l for l in src.splitlines() if re.match(r"^stems(Mgr|Block)\w*:\[", l)]
+def i18n_lines(src, pattern=r"^stems(Mgr|Block)\w*:\["):
+    return [l for l in src.splitlines() if re.match(pattern, l)]
 
 
 def i18n_table(src):
@@ -74,14 +74,21 @@ function all(el){return [el,...el.children.flatMap(all)]}
 """
 
 
-def run_node(body, timeout=60):
+def run_node(body, timeout=60, extra_funcs=(), analyze_i18n=False):
     src = page_source()
-    t_body = "\n".join(i18n_lines(src))
+    extra_i18n = i18n_lines(src, r"^(?:analyze|srvErr)\w*:\[") if analyze_i18n else []
+    t_body = "\n".join(i18n_lines(src) + extra_i18n)
     code = PRELUDE.replace("%(T)s", t_body)
     code += "let lastStemsData=null,stemsLoaded=false,stemsLoading=false,stemsPoll=null,stemsHadLive=false;const stemsSelected=new Set();\n"
     code += "let stemsEpoch='',stemsLive=0,stemsLost=0,stemsIdleMin=0,stemsSearchTimer=null;\n"
+    if "srvText" in extra_funcs:
+        m = re.search(r"^const SRV_ERR=.*$", src, re.M)
+        assert m is not None, "missing SRV_ERR"
+        code += m.group(0) + "\n"
     code += "\n".join(extract_fn(src, f) for f in FUNCS) + "\n"
     code += "\n".join(extract_fn(src, f) for f in OPTIONAL_FUNCS if re.search(rf"^function {f}\(", src, re.M)) + "\n"
+    if extra_funcs:
+        code += "\n".join(extract_fn(src, f) for f in extra_funcs) + "\n"
     code += "(async()=>{\n" + body + "\n})().catch(e=>{console.log('ERR '+e.stack);process.exit(2)});\n"
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "page.js"
@@ -596,6 +603,35 @@ console.log(JSON.stringify(all($('stemsRows')).filter(e=>e.className==='tag').ma
                 self.assertIn(k, t)
                 self.assertEqual(len(t[k]), 4)
                 self.assertTrue(all(v.strip() for v in t[k]))
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class LibraryAnalyzeL10n(unittest.TestCase):
+    """Library Analyze file errors: each server message is translated on its own, before the lines are joined."""
+
+    def test_library_analyze_errors_are_translated_per_file(self):
+        r = run_node("""
+lang='zh-Hans';
+$('analyzePath').value='/music';
+const status={state:'done-with-errors',progress:1,current:'',left_for_player:2,
+ errors:['/music/missing.wav: stat /music/missing.wav: no such file or directory','/music/odd.wav: something odd happened'],
+ errorItems:[{path:'/music/missing.wav',message:'stat /music/missing.wav: no such file or directory'},
+   {path:'/music/odd.wav',message:'something odd happened'}]};
+api=async(p)=>{if(p==='library/analyze')return{id:'job1'};return status};
+let caught='';
+try{await analyzeLibrary()}catch(e){caught=e.message}
+console.log(JSON.stringify({state:$('analyzeState').textContent,caught,
+ wantMissing:t('srvErrMissing','/music/missing.wav'),wantLeft:t('analyzeLeftNote',2)}));process.exit(0)""",
+                         extra_funcs=("srvText", "analyzeLibrary"), analyze_i18n=True)
+        text = r["state"]
+        self.assertIn("/music/missing.wav: " + r["wantMissing"], text, r)
+        self.assertIn("不存在", r["wantMissing"], r)
+        self.assertNotIn("does not exist", text, r)
+        self.assertNotIn("no such file or directory", text, r)
+        self.assertIn("/music/odd.wav: something odd happened", text, r)
+        self.assertIn(r["wantLeft"], text, r)
+        self.assertLess(text.index("/music/missing.wav: "), text.index("/music/odd.wav: "), text)
+        self.assertLess(text.index("/music/odd.wav: "), text.index(r["wantLeft"]), text)
 
 
 @unittest.skipUnless(NODE, "node not installed")
