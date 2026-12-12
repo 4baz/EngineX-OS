@@ -15184,7 +15184,7 @@ const msgsExpr = {json.dumps(msgs_expr)};
 function commit(answer) {{
     const calls = [];
     let scStemBusy = false;
-    const scLabel = s => s, scStem = true, scStemsRow = false;
+    const scLabel = s => s, scStem = true, scStemLabel = 'Stems', scStemsRow = false;
     const root = {{scT: s => 'T:' + s, scDeckList: () => [1, 2], scStemStream: id => {{ calls.push(['stream', id]); return answer; }}}};
     const Planck = {{librarianController: {{stemsQueueManager: {{startRenderTracks: id => calls.push(['render', id])}}}}}};
     const row = {{index: 3, modelData: {{trackId: 99}}}}, scDeck = 0, trackList = {{}};
@@ -15328,7 +15328,7 @@ const assert = require('assert');
 const msgsExpr = {json.dumps(msgs_expr)};
 function runFor(decks) {{
     let scStemBusy = false;
-    const scLabel = s => s, scStemsRow = false;
+    const scLabel = s => s, scStemLabel = 'Stems', scStemsRow = false;
     const root = {{
         scT: s => 'T:' + s,
         scDeckList: () => decks,
@@ -15387,7 +15387,7 @@ const assert = require('assert');
 const msgsExpr = {json.dumps(msgs_expr)};
 function taps(decks, answers) {{
     let scStemBusy = false, textCommitValid, answer;
-    const scLabel = s => s, scStem = true, scStemsRow = false;
+    const scLabel = s => s, scStem = true, scStemLabel = 'Stems', scStemsRow = false;
     const root = {{scT: s => 'T:' + s, scDeckList: () => decks, scStemStream: id => answer}};
     const Planck = {{librarianController: {{stemsQueueManager: {{startRenderTracks: () => {{}}}}}}}};
     const row = {{index: 3, modelData: {{trackId: 99}}}}, scDeck = 0, trackList = {{}};
@@ -18927,7 +18927,7 @@ assert.strictEqual(xhrs.length, 2);
 const assert = require('assert');
 const msgs = %s;
 function say(decks, busy) {
-    const scStemBusy = busy, scLabel = s => s, scStem = true, scStemsRow = false, leftActions = [], rightActions = [];
+    const scStemBusy = busy, scLabel = s => s, scStem = true, scStemLabel = 'Stems', scStemsRow = false, leftActions = [], rightActions = [];
     const root = {scT: s => 'T:' + s, scDeckList: () => decks};
     return eval(msgs)[0];
 }
