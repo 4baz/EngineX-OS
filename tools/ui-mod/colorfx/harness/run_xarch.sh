@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cross-architecture check: builds cfx_render natively and for armhf (-ffp-contract=off both), renders a standard scenario set for
 # every effect of the registry (plus the harness test effect) and compares the output hashes, printing which effects agree bit for bit.
-#   sh harness/run_xarch.sh [effect ...]        (needs gcc and arm-linux-gnueabihf-gcc on the host: Oracle-Bogota-arm, Oracle-Batam-arm)
+#   sh harness/run_xarch.sh [effect ...]        (needs gcc and arm-linux-gnueabihf-gcc on the build host)
 # Exit 0 only when every scenario of every effect rendered on both architectures with exit status 0, printed exactly one hash line
 # and the two lines are identical. Exit 1 on any renderer failure, missing or malformed output, or difference (XARCH_SOFT=1 makes
 # a pure hash difference non-fatal; a renderer failure or malformed output is always fatal). The renderer's own exit status is taken

@@ -15,7 +15,7 @@ Engine specifics. `tools/ui-mod/engine_ui_hook.c` is the only Engine-facing glue
 - `test_cfx_*.c`: unit tests. `run_tests.sh`: builds and runs them (see its header for armhf and sanitizer variants).
 - `params/<effect>.md`: parameter table and control curves of each effect.
 
-Nothing compiles on the maintainer's Mac: run the tests on Oracle-Batam-arm or Oracle-Bogota-arm.
+Nothing compiles on the maintainer's Mac: run the tests on the ARM build host.
 
 Reference captures (black-box recordings of the original effects) stay outside git, in the private corpus on the build
 host; a differential test reads them from a path given at run time and skips cleanly when it is absent.
