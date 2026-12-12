@@ -38,11 +38,14 @@ Item {
     // the look scrolled it, reopens the drawer and repeats that look (reopening); after two such repeats the page counts as not covered.
     property bool reopening: false
     property real scrollTarget: 0
+    property bool positioned: false
+    // End of the continuous interval seen from the top. A screenshot can finish after the live view has moved.
+    property real coveredEnd: 0
+    property var measured: null
+    property var subModels: ({})
     property int redo: 0
     property int lost: 0
     property int uncovered: 0
-    // Settle waits spent at a first look that found no page scroll view (a page mid cross-fade, or one that does not scroll).
-    property int noScrollWait: 0
     // Looks per page before the probe gives up on reaching its end (a failure, never a silent stop).
     property int maxLooks: 40
     property var counted: ({})
@@ -381,6 +384,23 @@ Item {
         const fl = first(scopeOf(win), "ControlCenter_TabContent")
         return fl && typeof fl.contentY === "number" && typeof fl.contentHeight === "number" && fl.height > 0 && opacityOf(fl) >= 0.05 ? fl : null
     }
+    // The tiles are a plain Item. Profile's Deck Colors is a Loader: its actual picker must have loaded and be visible.
+    function fixedPage(win, tab) {
+        const scope = first(win, "ControlCenterTabView")
+        if (!scope) return false
+        if (tab === 0) {
+            const tiles = first(scope, "ControlCenter_TabContent")
+            return tiles && tiles.contentY === undefined && tiles.width > 0 && tiles.height > 0
+        }
+        if (tab !== 2) return false
+        let found = false
+        walkVisible(scope, function(o) {
+            if (o.colorSelectEntry !== "ConsoleColorSelect" && o.colorSelectEntry !== "PlayerColorSelect") return
+            const picker = o.item
+            if (picker && picker.visible && opacityOf(picker) >= 0.05 && picker.width > 0 && picker.height > 0) found = true
+        })
+        return found
+    }
     // The last contentY of the page: the content end sits on the viewport bottom.
     function scrollEnd(fl) {
         return (fl.originY || 0) + fl.contentHeight - fl.height + (fl.bottomMargin || 0)
@@ -425,19 +445,29 @@ Item {
         let view = bar ? bar.parent : null
         while (view && view.tabs === undefined) view = view.parent
         const tabs = view ? view.tabs : null // a ListModel on Settings, a string list on Profile
-        return { bar: bar, count: !tabs ? 0 : (tabs.count !== undefined ? tabs.count : tabs.length),
-                 name: function(i) { return !tabs ? "" : (typeof tabs.get === "function" ? (tabs.get(i) ? tabs.get(i).display : "") : String(tabs[i])) } }
+        const count = !tabs ? 0 : (tabs.count !== undefined ? tabs.count : tabs.length)
+        const names = []
+        if (typeof count === "number" && isFinite(count) && count === Math.floor(count)) {
+            for (let i = 0; i < count; i++) {
+                const row = typeof tabs.get === "function" ? tabs.get(i) : tabs[i]
+                const name = typeof row === "string" ? row : row && row.display
+                if (typeof name !== "string" || !name.trim()) return {bar: bar, names: []}
+                names.push(name)
+            }
+        }
+        return {bar: bar, names: names}
     }
     function pageName(win, tab, sub) {
-        const t = sub >= 0 ? (subTabs(win).name(sub) || String(sub)) : ""
+        const t = sub >= 0 ? (subTabs(win).names[sub] || String(sub)) : ""
         return ["Control Center", "Layout", "Profile", "Settings"][tab] + (t ? " > " + t : "")
     }
     function advance(win, s) {
         const page = probe.pageName(win, s[0], s[1])
-        const fl = probe.scroller(win)
+        const fl = probe.measured
         const next = fl && probe.scrollN < probe.maxLooks ? probe.nextScroll(fl) : null
         if (next !== null) {
-            fl.contentY = next
+            const live = probe.scroller(win)
+            if (live) live.contentY = next
             probe.scrollTarget = next
             probe.scrollN++
             probe.scrolled++
@@ -447,7 +477,7 @@ Item {
         if (fl && (probe.scrollN > 0 || fl.contentHeight > fl.height + 0.5)) {
             const top = fl.originY || 0
             const total = Math.max(1, Math.round(fl.contentHeight + (fl.bottomMargin || 0)))
-            const covered = Math.min(total, Math.round((fl.contentY - top) + fl.height))
+            const covered = Math.min(total, Math.round(probe.coveredEnd))
             const pct = Math.min(100, Math.floor(100 * covered / total))
             console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1) + " covered=" + covered + "/" + total + " (" + pct + "%)")
             if (!probe.atEnd(fl)) {
@@ -455,7 +485,8 @@ Item {
                 probe.uncovered++
                 console.log("OVERLAP-PROBE UNCOVERED " + page + " | checked down to " + covered + " of " + total)
             }
-            fl.contentY = top // leave the page as it was found
+            const live = probe.scroller(win)
+            if (live) live.contentY = top
         }
         probe.nextStep()
     }
@@ -490,9 +521,11 @@ Item {
         probe.openTick = probe.tick
     }
     function nextStep() {
-        probe.noScrollWait = 0
         probe.scrollN = 0
         probe.scrollTarget = 0
+        probe.positioned = false
+        probe.coveredEnd = 0
+        probe.measured = null
         probe.redo = 0
         probe.reopening = false
         probe.step++
@@ -641,34 +674,39 @@ Item {
                 const page = probe.pageName(win, s[0], s[1])
                 const where = probe.scrollN > 0 ? page + " @" + probe.scrollN : page
                 // Every look, not only the first: measure only with the drawer fully open and the page where this look put it.
-                // Layout, Profile and Settings pages are stock FlickableTabContent, except Profile > Deck Colors (stock DeckColorSelect, a
-                // page that does not scroll). A first look that finds no scroll view waits two more settles (a page mid cross-fade has no
-                // visible one); still none, the page is checked as one that does not scroll and logged NOSCROLL. Once a page has scrolled,
-                // a look without its scroll view is lost. The sub-tab bar must show this look's sub-tab: the page name comes from the
-                // model, not the bar.
                 const at = probe.scroller(win)
                 const sb = s[1] >= 0 ? subTabs(win) : null
                 if (cc.dragPosition < 0.99) {
                     probe.lose(win, s, page, where, "the Control Center was shut")
                     return
                 }
-                if (s[0] !== 0 && !at && probe.scrollN > 0) {
-                    probe.lose(win, s, page, where, "the page scroll view was not found")
-                    return
-                }
-                if (s[0] !== 0 && !at) {
-                    if (probe.noScrollWait < 2) {
-                        probe.noScrollWait++
-                        probe.settleTick = probe.tick
+                if (!at) {
+                    if (probe.scrollN > 0 || !probe.fixedPage(win, s[0])) {
+                        probe.lose(win, s, page, where, "the page scroll view was not found")
                         return
                     }
-                    console.log("OVERLAP-PROBE NOSCROLL " + page + " | no page scroll view: checked as a page that does not scroll")
+                    console.log("OVERLAP-PROBE NOSCROLL " + page + " | visible fixed page")
                 }
-                if (sb && sb.bar && sb.bar.currentIndex !== s[1]) {
+                // The model from the first verified look defines the remaining sub-tabs, including after a reopen.
+                if (sb && (!sb.bar || !(sb.bar.width > 0 && sb.bar.height > 0) || s[1] >= sb.names.length
+                        || (probe.subModels[s[0]] && probe.subModels[s[0]] !== JSON.stringify(sb.names)))) {
+                    probe.lose(win, s, page, where, sb.names.length ? "sub-tab bar or model changed" : "no sub-tabs found")
+                    return
+                }
+                if (sb && sb.bar.currentIndex !== s[1]) {
                     probe.lose(win, s, page, where, "sub-tab " + sb.bar.currentIndex + " was shown, not " + s[1])
                     return
                 }
-                if (probe.scrollN > 0 && (!at || Math.abs(at.contentY - probe.scrollTarget) > 1)) {
+                if (at && !probe.positioned) {
+                    probe.positioned = true
+                    probe.scrollTarget = at.originY || 0
+                    at.contentY = probe.scrollTarget
+                    probe.settleTick = probe.tick
+                    return
+                }
+                const start = at ? at.contentY - (at.originY || 0) : 0
+                if ((!at && probe.positioned) || (at && !(Math.abs(at.contentY - probe.scrollTarget) <= 0.5
+                        && start <= probe.coveredEnd + 0.5 && (probe.scrollN > 0 || Math.abs(start) <= 0.5)))) {
                     probe.lose(win, s, page, where, "the page was not at its scroll position")
                     return
                 }
@@ -679,6 +717,9 @@ Item {
                         probe.fail(page, page, "the page viewport is cut off by its parent", { by: Math.round(cut) })
                     }
                 }
+                probe.measured = at ? {contentY: at.contentY, originY: at.originY, height: at.height,
+                                       contentHeight: at.contentHeight, bottomMargin: at.bottomMargin} : null
+                if (at) probe.coveredEnd = Math.max(probe.coveredEnd, start + at.height)
                 const before = probe.rows
                 probe.check(win, page)
                 probe.bounds(win, where)
@@ -690,9 +731,8 @@ Item {
                             + (flNow ? " | scroll=" + Math.round(flNow.contentY) + "/" + Math.max(0, Math.round(flNow.contentHeight - flNow.height)) : ""))
                 // The Profile and Settings sub-tab counts are known once their tab is open.
                 if (s[1] <= 0 && probe.scrollN === 0) {
-                    const n = s[0] === 1 ? 0 : subTabs(win).count
-                    if ((s[0] === 2 || s[0] === 3) && n === 0)
-                        probe.fail(page, page, "no sub-tabs found", { tab: s[0] })
+                    if (sb) probe.subModels[s[0]] = JSON.stringify(sb.names)
+                    const n = sb ? sb.names.length : 0
                     for (let i = 1; i < n; i++) probe.steps.push([s[0], i])
                     if (s[0] === 1) probe.steps.push([2, 0])
                     if (s[0] === 2) probe.steps.push([3, 0])

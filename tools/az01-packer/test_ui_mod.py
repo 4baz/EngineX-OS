@@ -12593,9 +12593,10 @@ function world(opts) {
         if (i >= 2) host.add(new Item(0, 100, 800, 64, {objectName: 'ControlCenter_SubTabBar', currentIndex: 0}));
         // A page in opts.plain does not scroll (stock Deck Colors): a plain item, no FlickableTabContent.
         const plain = (opts.plain || []).includes(i);
-        const fl = host.add(new Item(0, 300, 800, opts.viewport, plain ? {objectName: 'DeckColorSelect'} : {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: opts.content, originY: 0}));
+        const fl = host.add(new Item(0, 300, 800, opts.viewport, plain ? {colorSelectEntry: 'ConsoleColorSelect'} : {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: opts.content, originY: 0}));
         const content = fl.add(new Item(0, 0, 800, opts.content));
-        Object.defineProperty(content, 'y', {get: () => -fl.contentY});
+        if (plain) fl.item = content;
+        else Object.defineProperty(content, 'y', {get: () => -fl.contentY});
         content.add(txt(10, 10, 300, 'Top row ' + i, 100));
         if (opts.fill) opts.fill(content, i);
         pages.push(fl);
@@ -12671,6 +12672,57 @@ for (const viewport of [180, 150]) {
     const scrolled = r.log.split('\n').filter(l => l.includes('SCROLLED'));
     assert.equal(scrolled.length, 4, r.log);
     for (const l of scrolled) assert.ok(l.includes('covered=400/400 (100%)'), viewport + ' px: full coverage: ' + l);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_missing_page_does_not_count_as_deck_colors(self):
+        self.run_cases(r"""
+for (const tab of [3, 2]) {
+    const r = simulate({viewport: 180, content: 400, plain: [2], fill: bottomCollision, after: w => {
+        if (w.cc.current !== tab) return;
+        if (tab === 3) pageAt(w).opacity = 0;
+        else pageAt(w).item.visible = false;
+    }});
+    assert.ok(r.finished && r.bad > 0 && /uncovered=1 lost=3 /.test(r.done), r.log);
+    assert.ok(!r.looks.some(l => l.tab === tab), r.log);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_first_look_must_cover_the_top(self):
+        self.run_cases(r"""
+for (const stuck of [false, true]) {
+    let moved = false;
+    const r = simulate({viewport: 180, content: 400, fill: (content, i) => {
+        if (i === 3) content.add(txt(10, 8, 300, 'Top collision', 110));
+    }, after: w => {
+        if (w.cc.current === 3 && probe.selected && probe.scrollN === 0 && (stuck || !moved)) {
+            moved = true;
+            pageAt(w).contentY = 144;
+        }
+    }});
+    assert.ok(moved && r.finished && r.bad > 0, r.log);
+    assert.deepEqual(r.looks.filter(l => l.tab === 3).map(l => l.y), stuck ? [] : [0, 144, 220], r.log);
+    if (stuck) assert.ok(/uncovered=1 lost=3 /.test(r.done) && !r.log.includes('SCROLLED Settings'), r.log);
+    else assert.ok(r.log.includes('text over text') && r.uncovered === 0, r.log);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
+    def test_every_sub_tab_look_needs_a_visible_bar_and_valid_model(self):
+        self.run_cases(r"""
+for (const fault of ['hidden', 'no model', 'empty label', 'truncated']) {
+    const r = simulate({viewport: 180, content: 400, subTabs: 3, after: w => {
+        if (w.cc.current !== 3 || pageAt(w).contentY <= 0) return;
+        const host = pageAt(w).parent;
+        if (fault === 'hidden') host.children[0].visible = false;
+        if (fault === 'no model') host.tabs = null;
+        if (fault === 'empty label') host.tabs = ['', '', ''];
+        if (fault === 'truncated') host.tabs = ['Sub0'];
+    }});
+    assert.ok(r.finished && r.bad > 0 && /uncovered=3 lost=9 /.test(r.done), fault + ': ' + r.log);
+    assert.deepEqual(r.looks.filter(l => l.tab === 3).map(l => l.where), ['Settings > Sub0'], r.log);
 }
 """)
 
