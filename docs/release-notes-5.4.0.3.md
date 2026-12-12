@@ -8,6 +8,12 @@ Built on **official Engine OS 5.4.0** across all 16 Denon DJ, Numark, and Rane s
 
 ## What's New in 5.4.0.3
 
+### Engine and rekordbox on one drive (#458)
+
+An existing Engine library stays separate by default when a rekordbox export is present. Previously managed drives continue to refresh. To disable the bridge on a drive, create an empty `ENGINEX-RB-OFF` folder at its root. To opt in to a mixed import, make a full backup, remove the OFF folder and create `ENGINEX-RB-MERGE`. Before merging, EngineX saves and verifies a separate copy of `m.db`. [Drive instructions](https://github.com/Cd1s/EngineX-OS/blob/v5.4.0.3/docs/REKORDBOX-MIXED-DRIVES.md).
+
+Refreshing an export now preserves shared tracks used by native playlists and Prepare. A matching title alone cannot claim a populated Engine playlist. If entries were already lost, restore them from a backup made before the loss.
+
 ### Boot, Recording & Stability
 - **Faster, steadier boot (Phase 1, 2A, 2B)**: Keeps a persistent Qt/Mesa shader cache on `/data` (48 MiB cap, purged on crash, safe mode, upgrade and UI-pack change), loads the UI pack through a single memory-mapped index (`.pack.bin`) with transparent fallback to loose files, trims forks from the warm-boot guard, SD high-speed and prepare services, hashes the read-only suite archive once per boot, lazily constructs hidden modals (Offline Library overlay, login popup), strips dead waveform code from the shadow-deck layers, and pins deterministic 4-deck QML timestamps so compiled QML survives reboots. Guards, hashes and repair paths are unchanged. *(real-deck check pending)* for the wall-clock saving.
 - **Slow FAT32 USB recording hang fixed**: Restores stock `vm.dirty_background_bytes` / `vm.dirty_expire_centisecs`, caps dirty memory and sets per-device write limits on removable drives, breaks a stock `RecorderDsp` stop/overrun livelock that could block Stop, Force Eject and Power Off, defers background Rekordbox import pacing, cue write-back and `.prolink-cache` cleanup while a recording is open, and shows `STOPPING...` / `SLOW DRIVE...` feedback with a 15 s Power Off watchdog.
