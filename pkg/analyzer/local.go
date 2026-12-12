@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -123,8 +124,6 @@ func containerName(kind sniffKind, path string) string {
 	return "this audio"
 }
 
-var errNoHelper = errors.New("no decoder helper")
-
 // decodeViaHelper decodes path with enginex-avdec (stock libav), or with ffmpeg when no helper is
 // installed, reading all of it into mono PCM bounded by MaxDecodedSamples. why is the reason the
 // native decoders could not take the file; when the helper cannot either, the error wraps why
@@ -132,7 +131,8 @@ var errNoHelper = errors.New("no decoder helper")
 func decodeViaHelper(path string, ticker Ticker, why error) (*Audio, error) {
 	var s MonoStream
 	var helperErr error
-	if FindAVDecBinary() != "" {
+	avdecAvailable := FindAVDecBinary() != ""
+	if avdecAvailable {
 		if avs, err := OpenAVDecFramed(path, 0, ticker); err == nil {
 			s = avs
 		} else if helperWasCanceled(err) {
@@ -147,14 +147,20 @@ func decodeViaHelper(path string, ticker Ticker, why error) (*Audio, error) {
 		} else if helperWasCanceled(err) {
 			return nil, err
 		} else if helperErr == nil {
-			helperErr = errNoHelper
+			helperErr = err
 		}
 	}
 	if s == nil {
-		if errors.Is(helperErr, errNoHelper) {
+		if !avdecAvailable && errors.Is(helperErr, exec.ErrNotFound) {
 			return nil, fmt.Errorf("%w for %s: enginex-avdec is not installed, so this format cannot be decoded", why, filepath.Base(path))
 		}
-		return nil, fmt.Errorf("%w for %s: the decoder helper could not open it: %v", why, filepath.Base(path), helperErr)
+		if !avdecAvailable {
+			// A known unsupported codec from an installed ffmpeg remains an
+			// unsupported-format answer. An installed enginex-avdec failure,
+			// however, is a real decoder failure and must keep its original error.
+			return nil, fmt.Errorf("%w for %s: ffmpeg could not decode it: %w", why, filepath.Base(path), helperErr)
+		}
+		return nil, fmt.Errorf("analyzer: decoder helper could not open %s: %w", filepath.Base(path), helperErr)
 	}
 	return readAllMono(s)
 }

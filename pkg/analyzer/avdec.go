@@ -405,6 +405,17 @@ func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
 	if cancelErr := a.proc.control.err(); cancelErr != nil {
 		return 0, cancelErr
 	}
+	// The shared poll schedule is deliberately coarse for Tick-only callers. A
+	// complete buffer can therefore arrive after the caller's deadline but
+	// before the next scheduled poll. Ask the caller directly before exposing
+	// that buffer as a successful read (#11).
+	if n > 0 && err == nil && a.proc.control.legacy != nil {
+		if legacyErr := a.proc.control.legacy.Tick(); legacyErr != nil {
+			a.proc.abort()
+			_ = a.proc.wait(true)
+			return 0, &helperCanceled{legacyErr}
+		}
+	}
 	if errors.Is(err, io.EOF) {
 		if werr := a.proc.wait(false); werr != nil {
 			return 0, werr
