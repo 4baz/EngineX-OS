@@ -23539,6 +23539,31 @@ class AnalyzerChoiceDeckTest(unittest.TestCase):
         self.assertNotIn("AI Beatgrid", entries)
         self.assertIn("Nothing is re-analyzed", entries)
 
+    @unittest.skipUnless(shutil.which("node"), "node needed for the settings.conf reader")
+    def test_settings_conf_without_the_new_keys_reads_engine_and_classic(self):
+        # A 5.4.0.2 settings.conf has neither key, and Go never writes color_fx_engine=classic (switching back
+        # to Classic deletes the line), so the deck's reader must fall back to Engine and Classic on every read,
+        # not keep the last value it saw.
+        fn = re.search(r"function scParseSettingsConf\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
+        script = f"""
+const assert = require('node:assert/strict');
+const state = {{}};
+globalThis.root = new Proxy(state, {{ get: (t, k) => t[k], set: (t, k, v) => {{ t[k] = v; return true; }} }});
+function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
+function scFxMsApply(m, v) {{}}
+{fn}
+const read = text => {{ scParseSettingsConf(text); return [state.scAnalyzer, state.scColorFxEngine]; }};
+assert.deepEqual(read(""), ["engine", "classic"], "empty file");
+assert.deepEqual(read("lang=en\\npioneer_fx=spiral\\nai_beatgrid=0\\n"), ["engine", "classic"], "5.4.0.2 file");
+assert.deepEqual(read("ai_beatgrid=0\\nanalysis_engine=beatgridx\\ncolor_fx_engine=new\\n"), ["beatgridx", "new"], "opt-in");
+assert.deepEqual(read("lang=en\\nai_beatgrid=0\\nanalysis_engine=engine\\n"), ["engine", "classic"], "back to Engine and Classic");
+read("analysis_engine=beatgridx\\ncolor_fx_engine=new\\n");
+assert.deepEqual(read("lang=en\\n"), ["engine", "classic"], "keys gone on a re-read");
+assert.deepEqual(read("analysis_engine=auto\\ncolor_fx_engine=modern\\n"), ["engine", "classic"], "unknown values");
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_four_language_strings(self):
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for text in ("Analysis Engine", "BeatGridX", "Applies to tracks without an analysis. Nothing is re-analyzed", "Analyze Playlist", "skipped"):
