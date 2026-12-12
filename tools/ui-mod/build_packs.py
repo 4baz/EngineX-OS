@@ -8706,23 +8706,44 @@ SERVICES_MAIN = """
 		}
 	}
 	// Web Console Stems Manager. The console only posts requests to the WebUI server's in-memory list; the deck polls it while idle and runs
-	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that universal id
-	// `trackId` is this library's (databaseUuid, trackId) track. A track on any deck is skipped; an unknown deck state fails closed.
-	function scMgrMaps(req) {
-		const uid = String(req.trackId)
-		const want = String(req.libraryUuid || "").trim().toLowerCase()
-		if (!(req.trackId > 0) || !want) return ""
+	// each request through the flow above. Nothing is kept across a restart. Exact identity: Engine itself must say that the universal id
+	// it is given is this library's (databaseUuid, trackId) track. A track on any deck is skipped; an unknown deck state fails closed.
+	// The request names the library's own track number. Engine's universal id is (library slot << 48) | that number (scStemSlot), so
+	// the plain number is only the universal id in slot 0. The deck tries it, and the id in every slot it has seen with this library's
+	// UUID (scStemSlots, learned from the rows it drew); each candidate counts only when Engine names exactly this library and number.
+	// Two candidates that both do (the same library in two slots) cannot be told apart: nothing is acted on.
+	function scMgrIs(uid, want, tid) {
 		try {
 			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
 			// Only the part before "&uri=" names the track; the path after it is the file's and could imitate a field.
 			const head = raw.split("\\n")[0].split("&uri=")[0]
 			const m = /[?&]databaseUuid=([^&#]+)/.exec(head)
 			const t = /[?&]trackId=(\\d+)(?:[&#]|$)/.exec(head)
-			if (!m || !t) return ""
-			return decodeURIComponent(m[1]).trim().toLowerCase() === want && parseInt(t[1]) === req.trackId ? uid : ""
+			if (!m || !t) return false
+			return decodeURIComponent(m[1]).trim().toLowerCase() === want && parseInt(t[1]) === tid
 		} catch (e) {
-			return ""
+			return false
 		}
+	}
+	function scMgrMaps(req) {
+		const tid = Number(req.trackId)
+		const want = String(req.libraryUuid || "").trim().toLowerCase()
+		if (!(tid > 0) || Math.floor(tid) !== tid || tid >= 281474976710656 || !want) return ""
+		const cands = [String(tid)]
+		const slots = scStemSlots && typeof scStemSlots === "object" ? scStemSlots : {}
+		for (const k of Object.keys(slots)) {
+			const s = slots[k]
+			if (!s || s.uuid !== want || !(s.base > 0) || s.base % 281474976710656 !== 0) continue
+			const uid = String(s.base + tid)
+			if (cands.indexOf(uid) < 0) cands.push(uid)
+		}
+		let found = ""
+		for (const uid of cands) {
+			if (!scMgrIs(uid, want, tid)) continue
+			if (found) return ""
+			found = uid
+		}
+		return found
 	}
 	function scMgrStart(req) {
 		if (!req || !req.id) return

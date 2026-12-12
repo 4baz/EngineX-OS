@@ -15,13 +15,14 @@ from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, present_functions,
 FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
          "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
          "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
-         "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
+         "scMgrIs", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
 const gets = [];            // polls
 let pollReply = null;
 let scMgrPolling = false;
+let scStemSlots = {};        // root.scStemSlots: universal-id library slot -> {uuid, base, at}, learned from drawn rows
 function XMLHttpRequest() {
   this.open = (m, u) => { this.m = m; this.u = u; };
   this.setRequestHeader = () => {};
@@ -282,6 +283,77 @@ assert.deepEqual(sent, []);                                      // nothing repo
         for word in ("unlink", "journal", "replay"):
             self.assertNotIn(word, src.lower())
 
+
+SLOTS = r"""
+// Engine's universal id is (library slot << 48) | the library's own track number. Slot 0 holds the internal library, slot 1 a USB stick.
+const U = 281474976710656;
+const slotUuid = {0: 'int-uuid', 1: 'usb-uuid'};
+const asked = [];
+Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = ids => {
+  asked.push(String(ids[0]));
+  const id = Number(ids[0]), slot = Math.floor(id / U), tid = id - slot * U;
+  if (!slotUuid[slot]) return '';
+  return 'file:///lib' + slot + '/Database2/m.db?databaseUuid=' + slotUuid[slot] + '&trackId=' + tid + '&uri=file:///media/S' + slot + '/Song' + tid + '.flac';
+};
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required")
+class StemsManagerSlotTest(unittest.TestCase):
+    """Issue #2 review: a request names the library's own track number; on a USB stick that is not Engine's universal id."""
+
+    def js(self, body):
+        res = run(SLOTS + body)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
+    def test_a_usb_track_is_found_in_its_slot_and_deleted(self):
+        self.js(r"""
+scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}};
+scMgrStart({id: 'r7', action: 'delete', libraryUuid: 'USB-UUID', trackId: 42});
+assert.deepEqual(log, [['remove', String(U + 42)]]);    // the stick's own universal id, not track 42 of the internal library
+scReRemoved([U + 42]);
+assert.deepEqual(sent, [{id: 'r7', status: 'done', reason: ''}]);
+""")
+
+    def test_a_usb_track_recalculates_with_its_own_universal_id(self):
+        self.js(r"""
+scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}};
+scMgrStart({id: 'r8', action: 'recalculate', libraryUuid: 'usb-uuid', trackId: 42});
+scReRemoved([U + 42]);
+assert.deepEqual(log, [['remove', String(U + 42)], ['render', String(U + 42)]]);
+scReQueued('/media/S1/Engine Library/42 usb-uuid');
+assert.deepEqual(sent, [{id: 'r8', status: 'done', reason: 'render_started'}]);
+""")
+
+    def test_the_internal_library_still_uses_the_plain_number(self):
+        self.js(r"""
+scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}};
+scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'int-uuid', trackId: 42});
+assert.deepEqual(log, [['remove', '42']]);
+""")
+
+    def test_an_unseen_or_stale_slot_acts_on_nothing(self):
+        self.js(r"""
+// The deck has not drawn the stick's rows yet: only slot 0 is tried, and it is another library.
+scMgrStart({id: 'a', action: 'delete', libraryUuid: 'usb-uuid', trackId: 42});
+// The slot the deck remembers now holds another stick: Engine's answer decides, not the memory.
+scStemSlots = {1: {uuid: 'old-stick', base: U, at: 0}};
+scMgrStart({id: 'b', action: 'delete', libraryUuid: 'old-stick', trackId: 42});
+// A memory entry that is not a slot base is never used to build an id.
+scStemSlots = {1: {uuid: 'usb-uuid', base: U + 5, at: 0}};
+scMgrStart({id: 'c', action: 'delete', libraryUuid: 'usb-uuid', trackId: 42});
+assert.deepEqual(log, []);
+assert.deepEqual(sent.map(x => [x.id, x.status, x.reason]), [['a', 'failed', 'identity'], ['b', 'failed', 'identity'], ['c', 'failed', 'identity']]);
+""")
+
+    def test_one_library_in_two_slots_is_refused(self):
+        self.js(r"""
+slotUuid[2] = 'usb-uuid';                              // the same library answers in slots 1 and 2
+scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}, 2: {uuid: 'usb-uuid', base: 2 * U, at: 0}};
+scMgrStart({id: 'r', action: 'delete', libraryUuid: 'usb-uuid', trackId: 42});
+assert.deepEqual(log, []);
+assert.deepEqual(sent, [{id: 'r', status: 'failed', reason: 'identity'}]);
+""")
 
 if __name__ == "__main__":
     unittest.main()
