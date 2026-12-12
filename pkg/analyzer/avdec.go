@@ -163,6 +163,10 @@ const helperPollInterval = 250 * time.Millisecond
 type helperControl struct {
 	ctx    context.Context
 	legacy Ticker
+	// next is the one next-poll time of a Tick-only caller, shared by every read and wait of the helper. Each
+	// read used to start its own 250 ms timeout, so a helper that kept writing a little more often than that was
+	// never polled and the caller's deadline slipped by seconds (#11). Only the calling worker touches it.
+	next *time.Time
 }
 
 func controlFor(t Ticker) helperControl {
@@ -171,7 +175,25 @@ func controlFor(t Ticker) helperControl {
 			return helperControl{ctx: ctx}
 		}
 	}
-	return helperControl{legacy: t}
+	if t == nil {
+		return helperControl{}
+	}
+	next := time.Now().Add(helperPollInterval)
+	return helperControl{legacy: t, next: &next}
+}
+
+// pollDue asks a Tick-only caller once its next-poll time has come, and moves that time one interval on. It runs
+// on the calling worker only. A nil or context-aware control never polls here.
+func (c helperControl) pollDue() error {
+	if c.legacy == nil || c.next == nil {
+		return nil
+	}
+	now := time.Now()
+	if now.Before(*c.next) {
+		return nil
+	}
+	*c.next = now.Add(helperPollInterval)
+	return c.legacy.Tick()
 }
 
 func (c helperControl) err() error {
@@ -190,20 +212,28 @@ func (c helperControl) wait(op func() error, abort func()) error {
 	}
 	done := make(chan error, 1)
 	go func() { done <- op() }()
-	t := time.NewTicker(helperPollInterval)
+	t := time.NewTimer(c.untilPoll())
 	defer t.Stop()
 	for {
 		select {
 		case err := <-done:
 			return err
 		case <-t.C:
-			if err := c.legacy.Tick(); err != nil {
+			if err := c.pollDue(); err != nil {
 				abort()
 				<-done
 				return &helperCanceled{err}
 			}
+			t.Reset(c.untilPoll())
 		}
 	}
+}
+
+func (c helperControl) untilPoll() time.Duration {
+	if c.next == nil {
+		return helperPollInterval
+	}
+	return max(0, time.Until(*c.next))
 }
 
 type helperCanceled struct{ error }
@@ -217,17 +247,25 @@ type legacyPipeReader struct {
 }
 
 func (r legacyPipeReader) Read(buf []byte) (n int, err error) {
+	if err := r.poll(); err != nil {
+		return 0, err
+	}
 	// An os/exec stdout pipe is pollable on Linux. Keep the fast path
 	// synchronous even for legacy tickers; fall back on other pipe types.
+	// The read deadline is the caller's next-poll time, kept across reads, so
+	// a helper that keeps making progress cannot postpone the poll (#11).
 	if f, ok := r.r.(*os.File); ok {
-		for f.SetReadDeadline(time.Now().Add(helperPollInterval)) == nil {
+		for f.SetReadDeadline(r.control.nextPoll()) == nil {
 			n, err = f.Read(buf)
 			if !errors.Is(err, os.ErrDeadlineExceeded) || n != 0 {
+				// Also after a successful read: the poll may be due.
+				if perr := r.poll(); perr != nil {
+					return 0, perr
+				}
 				return n, err
 			}
-			if err := r.control.legacy.Tick(); err != nil {
-				r.abort()
-				return 0, &helperCanceled{err}
+			if err := r.poll(); err != nil {
+				return 0, err
 			}
 		}
 	}
@@ -236,7 +274,27 @@ func (r legacyPipeReader) Read(buf []byte) (n int, err error) {
 		n, readErr = r.r.Read(buf)
 		return readErr
 	}, r.abort)
+	if err == nil || !helperWasCanceled(err) {
+		if perr := r.poll(); perr != nil {
+			return 0, perr
+		}
+	}
 	return n, err
+}
+
+func (r legacyPipeReader) poll() error {
+	if err := r.control.pollDue(); err != nil {
+		r.abort()
+		return &helperCanceled{err}
+	}
+	return nil
+}
+
+func (c helperControl) nextPoll() time.Time {
+	if c.next == nil {
+		return time.Now().Add(helperPollInterval)
+	}
+	return *c.next
 }
 
 // helperProcess owns one child from Start through Wait, including both pipe
