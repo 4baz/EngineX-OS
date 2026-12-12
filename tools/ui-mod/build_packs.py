@@ -9811,7 +9811,7 @@ ListEntry {
 }
 """
 
-# Settings -> Library, under "Show Stems List". The Stems Processing setting of Settings -> Services: same name, same choices, same property.
+# Profile -> Library, under "Show Stems List". The Stems Processing setting of Settings -> Services: same name, same choices, same property.
 STEMS_ANALYSIS_ENTRY = """
 		EntryBase.ListEntry {
 			text: "Stems Processing"
@@ -14601,7 +14601,7 @@ def edits(dev: bool):
             '(rolesToShow.indexOf(role) !== -1 || root.scDualColumn && !trackList.isFileSystemList && (row.modelData.genre || "") !== "")',
         )],
     })
-    # Settings -> Library: the main Stems choice sits next to "Show Stems List" (above it), where DJs look for Stems. It is the same setting as
+    # Profile -> Library: the main Stems choice sits next to "Show Stems List" (above it), where DJs look for Stems. It is the same setting as
     # Settings -> Services -> Stems Processing (stemsTarget: where and with which backend new Stems are made), not a second one;
     # the finer options stay in the Web Console.
     out[prefs + "LibraryTabContent.qml"].append((

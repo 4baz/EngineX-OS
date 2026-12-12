@@ -1,5 +1,5 @@
 """Player-side Stems (lane deck-stems): Analyze Again and Delete Stems in the player's own Stems list, the Stems Processing
-setting repeated in Settings -> Library, and the small "which model made these Stems" label on every stemmed row.
+setting repeated in Profile -> Library, and the small "which model made these Stems" label on every stemmed row.
 
 The generated QML functions are extracted from tools/ui-mod/build_packs.py and run in Node against the same Engine mocks as
 test_stems_reanalyze_qml.py, so these tests check behaviour, not source text, wherever a behaviour exists.
@@ -454,7 +454,7 @@ for (const stock of [three, one]) {
 
 
 class StemsProcessingRowInLibraryTest(unittest.TestCase):
-    """Settings -> Library -> Stems Processing is the Services row's own setting, under the same name, not a second one."""
+    """Profile -> Library -> Stems Processing is the Services row's own setting, under the same name, not a second one."""
 
     def rows(self, text):
         block = re.search(r'text: "Stems Processing"\n.*?\n\t\t\}', text, re.S)
