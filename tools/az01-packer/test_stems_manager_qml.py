@@ -249,6 +249,29 @@ scMgrStart(recalc());
 assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'unavailable'}]);
 """)
 
+    def test_a_console_delete_needs_only_engines_removal(self):
+        """Issue #5: a Console Delete failed `unavailable` when Engine lacked startRenderTracks, although a Delete never
+        renders (the deck's own Delete needs only removeStemsFromDrive). Recalculate still needs both."""
+        self.js(r"""
+queue.startRenderTracks = undefined;
+scMgrStart(del());
+assert.deepEqual(log, [['remove', '42']]);
+assert.deepEqual(sent, []);
+scReRemoved([42]);
+assert.deepEqual(log, [['remove', '42']]);
+assert.deepEqual(sent, [{id: 'r2', status: 'done', reason: ''}]);
+assert.equal(scReFlow, null);
+sent.length = 0; log.length = 0;
+scMgrStart(recalc());                                 // Recalculate without the render call: refused, nothing removed
+assert.deepEqual(log, []);
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'unavailable'}]);
+sent.length = 0;
+queue.removeStemsFromDrive = undefined;               // and a Delete without the removal call is refused too
+scMgrStart(del());
+assert.deepEqual(log, []);
+assert.deepEqual(sent, [{id: 'r2', status: 'failed', reason: 'unavailable'}]);
+""")
+
     def test_a_request_while_another_runs_is_refused(self):
         self.js(r"""
 scMgrStart(recalc());

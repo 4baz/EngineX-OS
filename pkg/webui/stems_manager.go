@@ -20,7 +20,10 @@ import (
 // tracks. The server never touches a stem file: the requests sit in a small
 // in-memory list that the deck UI polls, and the deck runs each one through
 // Engine's own removal and render calls. Nothing is durable: a restart drops
-// the list, and the page shows what did not finish.
+// the list. The list carries an epoch that names this server process, so a page
+// that still had requests waiting sees the epoch change and says how many were
+// lost. It also carries when the deck last asked for a request, so a page whose
+// requests are not picked up can say the deck is not asking.
 
 const (
 	stemsActionRecalc    = "recalculate"
@@ -50,6 +53,11 @@ type stemsManagerState struct {
 	mu   sync.Mutex
 	reqs []stemsRequest
 	seq  int64
+	// epoch names this server process (as stemsSources does): a restart empties the list, and the page compares the
+	// epoch to tell "nothing left" from "the Console restarted and its requests are gone".
+	epoch string
+	// deckPolled is when the deck UI last asked for a request (GET /v1/enginex/stems/requests/next); zero until it has.
+	deckPolled time.Time
 
 	// readOnly is a test hook: when set, it says whether a drive root is mounted read-only instead of statfs.
 	readOnly func(driveRoot string) bool
@@ -319,6 +327,30 @@ func blockReadOnlyStems(files []stems.StemFileInfo, libs []stemsLibrary) {
 	}
 }
 
+// blockSharedOriginStems makes a row not actionable when its Stems file belongs to two or more tracks of its library (the
+// same Engine DJ Desktop track exported twice: both rows carry one origin, so the file's name points at both). Which track
+// the row shows depends on row order, and a Delete or Recalculate would change the other track's Stems too. Like the
+// read-only rule it runs only where the Stems Manager offers actions; the deck's labels still read the row.
+// Every row of a track that one such file resolved to is blocked too: Engine's removal acts on the track, so it would
+// still reach the shared file.
+func blockSharedOriginStems(files []stems.StemFileInfo) {
+	shared := map[string]bool{}
+	for _, f := range files {
+		if f.SharedOrigin && f.TrackID > 0 {
+			shared[stemsKey(f.LibraryUUID, f.TrackID)] = true
+		}
+	}
+	for i := range files {
+		f := &files[i]
+		if f.SharedOrigin || (f.TrackID > 0 && shared[stemsKey(f.LibraryUUID, f.TrackID)]) {
+			f.Renderable = false
+			if f.BlockedReason == "" {
+				f.BlockedReason = stems.BlockedSharedOrigin
+			}
+		}
+	}
+}
+
 // applyStemSourceMemory gives the Stems Manager the same "what made it" the deck's labels show: a file whose render
 // receipt rolled over keeps the maker remembered in stems-source-memory.json (same name, size and time). It only reads
 // that file; the background scan of the deck's labels is what writes it.
@@ -354,6 +386,7 @@ func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
 	all, libs := s.scanAllStemFiles(r.Context())
 	s.applyStemSourceMemory(all)
 	blockReadOnlyStems(all, libs)
+	blockSharedOriginStems(all)
 	var drives, engines []string
 	for _, lib := range libs {
 		if !slices.Contains(drives, lib.DriveName) {
@@ -407,10 +440,15 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 	}
 	all, libs := s.scanAllStemFiles(r.Context())
 	blockReadOnlyStems(all, libs)
+	blockSharedOriginStems(all)
+	// One row per track, the same file the deck's labels and origins use (newestStemFiles): with two Stems files of one
+	// track, the request carries the newest file's origin, not whichever came last in display order.
 	known := map[string]stems.StemFileInfo{}
-	for _, f := range all {
-		if f.Renderable && f.TrackID > 0 {
-			known[stemsKey(f.LibraryUUID, f.TrackID)] = f
+	for uuid, tracks := range newestStemFiles(all) {
+		for id, f := range tracks {
+			if f.Renderable {
+				known[stemsKey(uuid, id)] = f
+			}
 		}
 	}
 	st := &s.stemsMgr
@@ -499,13 +537,30 @@ func (st *stemsManagerState) expireRunning(now time.Time) {
 	}
 }
 
+// stemsRequestsGet lists the requests with the process epoch, the time the deck last asked for one (deckPolledAt, Unix
+// seconds, 0 when it has not since this process started) and the server's own clock (now), so the page measures the gap
+// on one clock.
 func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 	st := &s.stemsMgr
+	now := time.Now()
 	st.mu.Lock()
-	st.expireRunning(time.Now())
+	st.expireRunning(now)
 	out := slices.Clone(st.reqs)
+	epoch := st.epochLocked()
+	var polled int64
+	if !st.deckPolled.IsZero() {
+		polled = st.deckPolled.Unix()
+	}
 	st.mu.Unlock()
-	respond(w, map[string]any{"requests": out})
+	respond(w, map[string]any{"requests": out, "epoch": epoch, "deckPolledAt": polled, "now": now.Unix()})
+}
+
+// epochLocked names this process's request list, made on first use. The caller holds st.mu.
+func (st *stemsManagerState) epochLocked() string {
+	if st.epoch == "" {
+		st.epoch = newStemsSourcesEpoch()
+	}
+	return st.epoch
 }
 
 // stemsDeckNext hands the deck UI the oldest pending request, once. The deck
@@ -515,6 +570,7 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := time.Now()
+	st.deckPolled = now
 	st.expireRunning(now)
 	for i := range st.reqs {
 		if st.reqs[i].Status == "running" {

@@ -8750,7 +8750,8 @@ SERVICES_MAIN = """
 		if (req.action !== "recalculate" && req.action !== "delete") { scMgrReport(req.id, "failed", "bad_action"); return }
 		if (scReFlow || scReRender) { scMgrReport(req.id, "failed", "busy"); return }
 		const q = root.scStemQueue
-		if (!q || typeof q.removeStemsFromDrive !== "function" || typeof q.startRenderTracks !== "function") { scMgrReport(req.id, "failed", "unavailable"); return }
+		// A Delete needs only Engine's removal, as the deck's own Delete does (scReCheck); only Recalculate renders afterwards.
+		if (!q || typeof q.removeStemsFromDrive !== "function" || (req.action === "recalculate" && typeof q.startRenderTracks !== "function")) { scMgrReport(req.id, "failed", "unavailable"); return }
 		const uid = scMgrMaps(req)
 		if (!uid) { scMgrReport(req.id, "failed", "identity"); return }
 		const busy = scReOccupancy(uid)

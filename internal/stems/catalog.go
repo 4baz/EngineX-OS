@@ -75,7 +75,11 @@ type StemFileInfo struct {
 	// BlockedReason is a machine code for a row that is not actionable although
 	// its track may be known: "twin_library" (two listed libraries report the
 	// same database UUID) or "linked_database" (Database2 or m.db is a symlink).
-	BlockedReason    string `json:"blockedReason,omitempty"`
+	BlockedReason string `json:"blockedReason,omitempty"`
+	// SharedOrigin: the file is named after an origin (track id and database UUID) that two or more tracks of this
+	// library carry, so the name points at all of them and this row shows only one, chosen by row order. The Stems
+	// Manager does not act on it (BlockedSharedOrigin); the deck's labels still read it.
+	SharedOrigin     bool   `json:"sharedOrigin,omitempty"`
 	SizeBytes        int64  `json:"sizeBytes"`
 	MTimeUnix        int64  `json:"mtimeUnix"`
 	Engine           string `json:"engine"`
@@ -434,6 +438,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		if parsed {
 			if tm, ok := dbLookup.resolve(originID, originUUID); ok {
 				info.Renderable = tm.TrackID > 0 && dbLookup.dbUUID != ""
+				info.SharedOrigin = dbLookup.originShared(originID, originUUID)
 				info.TrackID = tm.TrackID
 				info.Title = tm.Title
 				info.Artist = tm.Artist
@@ -641,6 +646,9 @@ const (
 	// BlockedReadOnly: the library's drive is mounted read-only (an APFS stick, a drive the deck mounted read-only after
 	// errors). Engine can neither delete nor write its Stems, so Recalculate and Delete are not offered.
 	BlockedReadOnly = "read_only"
+	// BlockedSharedOrigin: two or more tracks of the library carry the origin the file is named after (one Engine DJ
+	// Desktop track exported twice), so a Delete or Recalculate for one would change the other's Stems as well.
+	BlockedSharedOrigin = "shared_origin"
 )
 
 // LibraryDatabaseLinked reports whether <libRoot>/Database2 or its m.db is a
@@ -685,8 +693,19 @@ func ReadLibraryUUID(ctx context.Context, libRoot string) string {
 type trackLookup struct {
 	dbUUID   string
 	byOrigin map[string]TrackMeta
-	byLocal  map[string]TrackMeta
-	byID     map[int64]TrackMeta
+	// sharedOrigin holds the byOrigin keys that two or more distinct tracks carry: such a key names no single track.
+	sharedOrigin map[string]bool
+	byLocal      map[string]TrackMeta
+	byID         map[int64]TrackMeta
+}
+
+// originShared reports whether the stem name (originID, originUUID) resolves through an origin that several tracks of the
+// library carry. resolve tries byOrigin first, so such a name always resolves to one of them, picked by row order.
+func (l *trackLookup) originShared(originID int64, originUUID string) bool {
+	if l == nil {
+		return false
+	}
+	return l.sharedOrigin[fmt.Sprintf("%d %s", originID, strings.ToLower(strings.TrimSpace(originUUID)))]
 }
 
 func (l *trackLookup) resolve(originID int64, originUUID string) (TrackMeta, bool) {
@@ -731,9 +750,10 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 	defer db.Close()
 
 	l := &trackLookup{
-		byOrigin: map[string]TrackMeta{},
-		byLocal:  map[string]TrackMeta{},
-		byID:     map[int64]TrackMeta{},
+		byOrigin:     map[string]TrackMeta{},
+		sharedOrigin: map[string]bool{},
+		byLocal:      map[string]TrackMeta{},
+		byID:         map[int64]TrackMeta{},
 	}
 	var dbUUID sql.NullString
 	_ = db.QueryRowContext(ctx, `SELECT uuid FROM Information LIMIT 1`).Scan(&dbUUID)
@@ -812,7 +832,12 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 				TrackPath:          resolvedPath,
 			}
 			if originID > 0 && tm.OriginDatabaseUUID != "" {
-				l.byOrigin[fmt.Sprintf("%d %s", originID, strings.ToLower(tm.OriginDatabaseUUID))] = tm
+				key := fmt.Sprintf("%d %s", originID, strings.ToLower(tm.OriginDatabaseUUID))
+				// Count collisions by distinct track: one row can come back in two chunks (by id and by origin).
+				if prev, ok := l.byOrigin[key]; ok && prev.TrackID != id {
+					l.sharedOrigin[key] = true
+				}
+				l.byOrigin[key] = tm
 			}
 			if id > 0 && l.dbUUID != "" {
 				l.byLocal[fmt.Sprintf("%d %s", id, l.dbUUID)] = tm

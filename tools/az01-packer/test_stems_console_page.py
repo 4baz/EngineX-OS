@@ -57,7 +57,8 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
          "showStemsFiles"]
 # Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
 # their assertions, not on a missing function) against a page from before the fix.
-OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText"]
+OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
+                  "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -78,6 +79,7 @@ def run_node(body, timeout=60):
     t_body = "\n".join(i18n_lines(src))
     code = PRELUDE.replace("%(T)s", t_body)
     code += "let lastStemsData=null,stemsLoaded=false,stemsLoading=false,stemsPoll=null,stemsHadLive=false;const stemsSelected=new Set();\n"
+    code += "let stemsEpoch='',stemsLive=0,stemsLost=0,stemsIdleMin=0,stemsSearchTimer=null;\n"
     code += "\n".join(extract_fn(src, f) for f in FUNCS) + "\n"
     code += "\n".join(extract_fn(src, f) for f in OPTIONAL_FUNCS if re.search(rf"^function {f}\(", src, re.M)) + "\n"
     code += "(async()=>{\n" + body + "\n})().catch(e=>{console.log('ERR '+e.stack);process.exit(2)});\n"
@@ -344,6 +346,95 @@ console.log(JSON.stringify({recent:$('stemsReqs').children.length,first:text($('
         self.assertTrue(r["hidden"], r)
 
 
+@unittest.skipUnless(NODE, "node not installed")
+class ConsoleRestartAndDeckIdle(unittest.TestCase):
+    """Issue #5: the page never fails silently. A WebUI restart that drops requests and a deck that stops asking for them
+    are both said in the Console's language."""
+
+    RESTART = r"""
+let reply;api=async(p)=>{await sleep(1);if(p==='stems/files')return{files:[],drives:[],engines:[]};return reply};
+const warn=()=>({text:$('stemsWarn').textContent,shown:$('stemsWarn').style.display!=='none'});
+const step=async r=>{reply=r;await showStemsRequests();clearTimeout(stemsPoll);return warn()};
+"""
+
+    def test_a_restart_says_how_many_requests_were_lost_in_every_language(self):
+        r = run_node(self.RESTART + """
+const out={};
+for(const l of LANGS){lang=l;stemsEpoch='';stemsLive=0;stemsLost=0;
+  const before=await step({epoch:'A',now:1000,deckPolledAt:998,requests:[{status:'pending',trackId:1,action:'delete',at:999},
+    {status:'running',trackId:2,action:'delete',at:998},{status:'done',trackId:3,action:'delete',at:990}]});
+  const after=await step({epoch:'B',now:1010,deckPolledAt:0,requests:[]});
+  const later=await step({epoch:'B',now:1013,deckPolledAt:0,requests:[]});
+  out[l]={before,after,later,want:t('stemsMgrRestarted',2)}}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for l in LANGS:
+            o = r[l]
+            with self.subTest(lang=l):
+                self.assertNotIn("stemsMgrRestarted", o["want"], o)   # the page has the text
+                self.assertIn("2", o["want"], o)
+                self.assertFalse(o["before"]["shown"], o)
+                self.assertTrue(o["after"]["shown"], o)
+                self.assertIn(o["want"], o["after"]["text"], o)       # 2 of 3 had not finished: those are lost
+                self.assertIn(o["want"], o["later"]["text"], o)       # it stays until the user sends again
+
+    def test_no_word_without_lost_requests_and_a_new_send_clears_it(self):
+        r = run_node(self.RESTART + """
+const out={};
+await step({epoch:'A',now:1000,requests:[{status:'done',trackId:3,action:'delete',at:990}]});
+out.finishedThenRestart=await step({epoch:'B',now:1010,requests:[]});            // nothing was waiting: nothing lost
+await step({epoch:'B',now:1011,requests:[{status:'pending',trackId:1,action:'delete',at:1011}]});
+out.sameEpoch=await step({epoch:'B',now:1012,requests:[{status:'done',trackId:1,action:'delete',at:1011}]});
+out.noEpoch=await step({now:1013,requests:[]});                                  // an older server without an epoch
+await step({epoch:'B',now:1014,deckPolledAt:1014,requests:[{status:'pending',trackId:1,action:'delete',at:1014}]});
+out.lost=await step({epoch:'C',now:1015,requests:[]});
+globalThis.confirm=()=>true;reply={epoch:'C',now:1016,deckPolledAt:1016,requests:[{status:'pending',trackId:5,action:'delete',at:1016}]};
+api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[1],rejected:[]};return reply};
+await stemsRequest('delete',[{libraryUuid:'u',trackId:5,renderable:true,engine:'deck'}]);clearTimeout(stemsPoll);
+out.afterSend=warn();
+console.log(JSON.stringify(out));process.exit(0)""")
+        for k in ("finishedThenRestart", "sameEpoch", "noEpoch", "afterSend"):
+            with self.subTest(case=k):
+                self.assertFalse(r[k]["shown"], r)
+                self.assertEqual(r[k]["text"], "", r)
+        self.assertTrue(r["lost"]["shown"], r)
+
+    def test_a_deck_that_stops_asking_is_said_after_two_minutes_in_every_language(self):
+        r = run_node(self.RESTART + """
+const P=(at)=>({status:'pending',trackId:1,action:'delete',at});
+const cases={
+  idle:{epoch:'A',now:1000,deckPolledAt:850,requests:[P(800)]},              // 150 s without a poll: 2 min
+  neverPolled:{epoch:'A',now:1000,deckPolledAt:0,requests:[P(700)]},         // never polled since the request: 5 min
+  justQueued:{epoch:'A',now:1000,deckPolledAt:850,requests:[P(900)]},        // queued 100 s ago: give the deck time
+  recentPoll:{epoch:'A',now:1000,deckPolledAt:995,requests:[P(700)]},        // the deck asks; another request runs on it
+  running:{epoch:'A',now:1000,deckPolledAt:600,requests:[P(700),{status:'running',trackId:2,action:'delete',at:650}]},
+  nothingWaits:{epoch:'A',now:1000,deckPolledAt:0,requests:[{status:'done',trackId:1,action:'delete',at:100}]},
+};
+const out={};for(const l of LANGS){lang=l;out[l]={want2:t('stemsMgrDeckIdle',2),want5:t('stemsMgrDeckIdle',5)};
+  for(const [k,v] of Object.entries(cases))out[l][k]=await step(v)}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for l in LANGS:
+            o = r[l]
+            with self.subTest(lang=l):
+                self.assertNotIn("stemsMgrDeckIdle", o["want2"], o)
+                self.assertTrue(o["idle"]["shown"], o)
+                self.assertIn(o["want2"], o["idle"]["text"], o)
+                self.assertIn(o["want5"], o["neverPolled"]["text"], o)
+                for k in ("justQueued", "recentPoll", "running", "nothingWaits"):
+                    self.assertFalse(o[k]["shown"], (k, o))
+
+    def test_console_search_is_debounced(self):
+        src = page_source()
+        m = re.search(r"\$\('stemsSearch'\)\.oninput=(\w+);", src)
+        self.assertIsNotNone(m, "the search box has no plain oninput handler")
+        r = run_node("""
+let n=0;renderStemsFiles=()=>{n++};
+%s
+const h=$('stemsSearch').oninput;for(let i=0;i<5;i++)h();
+const now=n;await sleep(60);const mid=n;await sleep(250);
+console.log(JSON.stringify({now,mid,after:n}));process.exit(0)""" % m.group(0))
+        self.assertEqual(r, {"now": 0, "mid": 0, "after": 1}, r)  # five key presses, one rebuild after the pause
+
+
 class PageKeys(unittest.TestCase):
     def table(self):
         return i18n_table(page_source())
@@ -444,6 +535,15 @@ class PageKeys(unittest.TestCase):
 
     def test_a_rejection_notice_has_its_own_text(self):
         self.check_key(self.table(), "stemsMgrNotSent")
+
+    def test_restart_and_deck_idle_texts_are_in_every_language(self):
+        t = self.table()
+        for k in ("stemsMgrRestarted", "stemsMgrDeckIdle", "stemsMgrBlock_shared_origin"):
+            with self.subTest(key=k):
+                self.check_key(t, k)
+        for k in ("stemsMgrRestarted", "stemsMgrDeckIdle"):
+            for i, v in enumerate(t[k]):
+                self.assertIn("{0}", v, (k, LANGS[i]))
 
     def test_new_codes_have_keys(self):
         t = self.table()
