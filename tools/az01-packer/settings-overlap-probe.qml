@@ -42,6 +42,7 @@ Item {
     // End of the continuous interval seen from the top. A screenshot can finish after the live view has moved.
     property real coveredEnd: 0
     property var measured: null
+    property var subModels: ({})
     property int redo: 0
     property int lost: 0
     property int uncovered: 0
@@ -444,11 +445,20 @@ Item {
         let view = bar ? bar.parent : null
         while (view && view.tabs === undefined) view = view.parent
         const tabs = view ? view.tabs : null // a ListModel on Settings, a string list on Profile
-        return { bar: bar, count: !tabs ? 0 : (tabs.count !== undefined ? tabs.count : tabs.length),
-                 name: function(i) { return !tabs ? "" : (typeof tabs.get === "function" ? (tabs.get(i) ? tabs.get(i).display : "") : String(tabs[i])) } }
+        const count = !tabs ? 0 : (tabs.count !== undefined ? tabs.count : tabs.length)
+        const names = []
+        if (typeof count === "number" && isFinite(count) && count === Math.floor(count)) {
+            for (let i = 0; i < count; i++) {
+                const row = typeof tabs.get === "function" ? tabs.get(i) : tabs[i]
+                const name = typeof row === "string" ? row : row && row.display
+                if (typeof name !== "string" || !name.trim()) return {bar: bar, names: []}
+                names.push(name)
+            }
+        }
+        return {bar: bar, names: names}
     }
     function pageName(win, tab, sub) {
-        const t = sub >= 0 ? (subTabs(win).name(sub) || String(sub)) : ""
+        const t = sub >= 0 ? (subTabs(win).names[sub] || String(sub)) : ""
         return ["Control Center", "Layout", "Profile", "Settings"][tab] + (t ? " > " + t : "")
     }
     function advance(win, s) {
@@ -677,7 +687,13 @@ Item {
                     }
                     console.log("OVERLAP-PROBE NOSCROLL " + page + " | visible fixed page")
                 }
-                if (sb && sb.bar && sb.bar.currentIndex !== s[1]) {
+                // The model from the first verified look defines the remaining sub-tabs, including after a reopen.
+                if (sb && (!sb.bar || !(sb.bar.width > 0 && sb.bar.height > 0) || s[1] >= sb.names.length
+                        || (probe.subModels[s[0]] && probe.subModels[s[0]] !== JSON.stringify(sb.names)))) {
+                    probe.lose(win, s, page, where, sb.names.length ? "sub-tab bar or model changed" : "no sub-tabs found")
+                    return
+                }
+                if (sb && sb.bar.currentIndex !== s[1]) {
                     probe.lose(win, s, page, where, "sub-tab " + sb.bar.currentIndex + " was shown, not " + s[1])
                     return
                 }
@@ -715,9 +731,8 @@ Item {
                             + (flNow ? " | scroll=" + Math.round(flNow.contentY) + "/" + Math.max(0, Math.round(flNow.contentHeight - flNow.height)) : ""))
                 // The Profile and Settings sub-tab counts are known once their tab is open.
                 if (s[1] <= 0 && probe.scrollN === 0) {
-                    const n = s[0] === 1 ? 0 : subTabs(win).count
-                    if ((s[0] === 2 || s[0] === 3) && n === 0)
-                        probe.fail(page, page, "no sub-tabs found", { tab: s[0] })
+                    if (sb) probe.subModels[s[0]] = JSON.stringify(sb.names)
+                    const n = sb ? sb.names.length : 0
                     for (let i = 1; i < n; i++) probe.steps.push([s[0], i])
                     if (s[0] === 1) probe.steps.push([2, 0])
                     if (s[0] === 2) probe.steps.push([3, 0])
