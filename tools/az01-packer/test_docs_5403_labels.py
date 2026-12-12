@@ -85,6 +85,14 @@ class Docs5403LabelsTest(unittest.TestCase):
                 label = rows[english][col].split("（")[0]
                 self.assertIn(f"`{label}`", section, f"{name}: 5.4.0.3 highlights should name {english!r} as {label!r}")
 
+    def test_no_pending_merge_marker_is_left_in_the_release_docs(self):
+        # The docs lane wrote PENDING-MERGE(lane/...) markers for lanes that were not merged yet;
+        # the final integration deletes each one once its lane is in. None may ship.
+        for name in CURRENT_DOCS + ("docs/site/content.js", "docs/manual/01-feature-inventory-and-ui-spec.md"):
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+            lines = [n for n, line in enumerate(text.splitlines(), 1) if "PENDING-MERGE" in line]
+            self.assertEqual(lines, [], f"{name}: PENDING-MERGE marker left on line(s) {lines}")
+
 
 if __name__ == "__main__":
     unittest.main()
