@@ -610,7 +610,7 @@ static void rs_test_cpu(const struct rs_cfg *c, const char *label) {
     }
     double avg = sum / (double)(blocks - 50u), blockms = 1000.0 * blk / rate;
     printf("%s CPU (%s): average %.4f ms = %.2f %% of the %.2f ms block, worst %.4f ms = %.2f %%\n", c->name, label, avg, 100.0 * avg / blockms, blockms, worst, 100.0 * worst / blockms);
-    CFX_T_CHECK(avg < 0.10 * blockms, "%s: average block time %.2f %% of the block", c->name, 100.0 * avg / blockms);
+    CFX_T_CHECK(!CFX_T_TIMED || avg < 0.10 * blockms, "%s: average block time %.2f %% of the block", c->name, 100.0 * avg / blockms);
 }
 
 /* The listening renders (8 s, 48 kHz, 16-bit) with objective checks. dir = NULL: the checks run, nothing is written. */

@@ -34,6 +34,15 @@ static unsigned cfx_t_failures, cfx_t_checks;
         }                                                       \
     } while (0)
 
+/* CPU-time assertions are meaningless in a sanitizer build (instrumented code is several times slower): the timings are still
+ * printed, only the check is skipped. The same guard as CFX_PAS_TIMED (cfx_pitchat_stim.h), test_cfx_gate_comp.c and
+ * test_color_fx_rate.c. Use as CFX_T_CHECK(!CFX_T_TIMED || <time within budget>, ...). */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define CFX_T_TIMED 0
+#else
+#define CFX_T_TIMED 1
+#endif
+
 static int cfx_t_done(const char *name) {
     printf("%s: %s (%u checks, %u failed)\n", name, cfx_t_failures ? "FAIL" : "PASS", cfx_t_checks, cfx_t_failures);
     return cfx_t_failures ? 1 : 0;

@@ -714,7 +714,7 @@ static void test_cpu(void) {
     double block_s = blk / (double)rate;
     printf("CPU (this host, 48 kHz, 225 frames, stereo, knob moving every block): average %.1f us = %.2f %% of the block, worst of the later blocks %.1f us = %.2f %% (first block %.1f us)\n",
            total / blocks * 1e6, total / blocks / block_s * 100.0, worst * 1e6, worst / block_s * 100.0, first * 1e6);
-    CFX_T_CHECK(total / blocks / block_s < 0.10, "average CPU %.2f %% over 10 %%", total / blocks / block_s * 100.0);
+    CFX_T_CHECK(!CFX_T_TIMED || total / blocks / block_s < 0.10, "average CPU %.2f %% over 10 %%", total / blocks / block_s * 100.0);
 }
 
 /* ---- listening renders ---- */
