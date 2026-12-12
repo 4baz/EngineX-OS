@@ -76,7 +76,9 @@ RC1 was built from a clean export of `6924e85911b17a913767cef95b1dbde8aa5a7bd9`.
 - The PRIME 4+ gate selected the expected 33 Engine edits and 21 DSP edits from the JC11S image names. This was a product-count check, not an update run.
 - Physical-deck checks remain open, including USB and SD Stems actions, playback and the boot picture after flashing.
 
-The five sandbox update gates are in progress.
+The JP07 full-storage sandbox passed 169 checks. The regression walk recorded 534 passes, 107 warnings, no failures and one deck-only row. All 52 rows added for this release passed their automated checks.
+
+All five sandbox upgrades from 5.4.0.2 passed with exit 0 and no failed checks: SC5000 (JP07) 218; SC6000 (JP13) 218; PRIME 4 (JC11) 218; SC LIVE 4 (JP21) 200; SYSTEM ONE (RMZ2) 156. SYSTEM ONE's Engine stopped before the UI because the sandbox lacks the deck's OP-TEE hardware. Its screen and live controls still need a physical deck.
 
 ## SHA-256 Checksums (20 Release Artifacts + `RELEASE-TAG.txt`)
 

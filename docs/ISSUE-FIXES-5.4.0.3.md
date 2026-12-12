@@ -137,38 +137,25 @@ Rows `600`–`651` are new in this release:
 
 Row `530` gained the MIXSTREAM PRO `Reverb` construction.
 
-**How the walk works.** Every row of the 637-row table was walked mechanically against the logs of this run.
-- **Inputs:** each Go package and `Test…` name, Python test file, class and method, C test, shell suite and sandbox script that the row's check columns name.
-- **Checks:** each name must still exist in the tree, and the suite that runs it must have passed on the final tree.
-- **Statuses:**
-  - **PASS**: every named check exists and passed.
-  - **WARN**: a named test no longer exists, or a named script could not run here; the reason is in the row.
-  - **FAIL**: a named check failed.
-  - **DECK**: no automated test at all.
+**Walk: 642 rows — 534 PASS, 107 WARN, 0 FAIL, 1 DECK only.** All 52 rows from 600 through 651 passed their automated checks. The walk matched the tests and files named by each row to suite logs. It used merged-code reruns where available and earlier integration evidence for unchanged areas. A passing suite does not establish physical-deck behavior.
 
-**Result: 637 rows: 528 PASS, 108 WARN, 0 FAIL, 1 DECK only.**
-- **FAIL:** none.
-- **WARN, stale citations:** 69 rows cite test names that were renamed or removed in earlier releases. Each of their packages and suites passes, and each row is listed in Appendix A. Only one row from this release was affected: 604 named `TestForget`, a pattern that matches no test. It is now corrected; the Deezer forget test is selected by `TestDeezer`.
-- **WARN, nothing to run:** 27 rows name no automated test and give no deck step either.
-- **WARN, scripts not run, each for a stated reason:**
-  - These sandboxes boot the retired 5.3.0 Engine, and the deck plugin library now has only 5.4.0 profiles: `test_fx_selector_sandbox.sh`, `test_colorfx_native.c`, `test_colorfx_property.c`, `test_led_brightness_sandbox.sh`, `test_console_link_sandbox.sh`, `test_timesync_sandbox.sh`, `test_reverb_sandbox.sh`, `test_prime4_views_sandbox.sh`, `test_search_fields_sandbox.sh` and the two `test_settings_click*` sandboxes.
-  - `test_gen2_systemd_activate.sh` needs a systemd container.
-  - `test_issue311_firstboot.sh` needs the 5.3.0.5-r1 release assets.
-  - `test_data_full_sandbox.sh` needs the candidate image, so it runs with RC1.
-- **Rows covered by the release gates:** these also count the gate. The gates are run on RC1 in phase B and are recorded in 2.3.
-- **Real-deck items:** 108 rows carry `[NO AUTOMATED TEST]` for a hardware or real-deck step. They form the maintainer's test sheet; the release-specific ones are in section 4.
+- 69 warnings cite missing or renamed checks, 24 name no automated test and 14 more lack runnable coverage. Reasons appear in Appendix A, including retired 5.3.0 sandboxes, unavailable systemd or release fixtures and files outside the recorded suites.
+- The JP07 full-storage sandbox passed 169 checks on RC1. The first inventory stopped before assertions because a copied filesystem could not open the encrypted Offline Streaming cache. The harness now records metadata there and keeps the protected-file checksums. No image changes were needed.
+- 108 rows include a manual step. The maintainer's test sheet covers those steps; section 4 lists the release-specific hardware work.
 
-### 2.3 Mandatory release gates (`5.4.0.2 -> 5.4.0.3`)
+### 2.3 RC1 upgrade gates (5.4.0.2 → 5.4.0.3)
 
-| Image Group | Baseline (`5.4.0.2`) | Candidate (`5.4.0.3`) | Result | Key Checks |
-| --- | --- | --- | --- | --- |
-| **SC5000 (`JP07`)** | `<image>` | `<image>` | `TBD` | `TBD` |
-| **SC6000 (`JP13`)** | `<image>` | `<image>` | `TBD` | `TBD` |
-| **PRIME 4 (`JC11`)** | `<image>` | `<image>` | `TBD` | `TBD` |
+| Model | Board | Exit | Passed | Failed | Engine edits |
+| --- | --- | --- | --- | --- | --- |
+| SC5000 | JP07 | 0 | 218 | 0 | 22 |
+| SC6000 | JP13 | 0 | 218 | 0 | 22 |
+| PRIME 4 | JC11 | 0 | 218 | 0 | 31 |
+| SC LIVE 4 | JP21 | 0 | 200 | 0 | 36 |
+| SYSTEM ONE | RMZ2 | 0 | 156 | 0 | 28 |
 
-`GATE_EXPECT_APPLIED` / `GATE_EXPECT_DSP` changes caused by the new hook sites: `<note or none>`. Known so far: the Gen-2 gate's applied-edit count is per product (`JP21` 36, `NH08S` / `NH10` 35, `JC11S` / `JP11S` / `JP20` 33), and Gen-1 `NH08` expects 33.
+All five sandbox gates passed on RC1, with 1,010 checks and zero failed checks. Each Gen-1 static audit also listed ten warnings for optional commands and systemd references. No expected counts were overridden. With the actual PRIME 4+ image names, the gate selector chose JC11S, 33 Engine edits and 21 DSP guards. This checks the product mapping, not a sixth upgrade.
 
-**Gen-2 candidate sandbox run (not a final image sign-off):** SC LIVE 4: 200 passed, 0 failed. SYSTEM ONE: 156 passed, 0 failed. Its Engine stops before the UI in the sandbox; screen, live Engine and related checks are reported as not covered, not counted as passes. A same-version revision update also passed 156 checks in the sandbox. None of these runs used a physical deck.
+On SYSTEM ONE the sandbox lacks the deck's OP-TEE secure element. The hook, patch counts, services and endpoints were checked. Engine stopped before the UI, so the live screen, Engine liveness, offline analysis scheduling, UI bytecode generation and UI-ready safe-mode behavior remain unverified.
 
 ### 2.4 RC1 images and splash
 
@@ -222,12 +209,13 @@ Row `530` gained the MIXSTREAM PRO `Reverb` construction.
 ## 5. Issues commented or closed
 No issue notifications or closures in the RC1 run.
 
-## 6. Build-host cleanup (workflow section 9)
-`TBD`
+## 6. Build-host cleanup
+
+Only RC1 run scratch is removed. The signed candidate and previous release baselines are retained.
 
 ---
 
-## Appendix A. Regression checklist walk, per row (final integration, phase A)
+## Appendix A. Regression checklist walk, per row (RC1)
 
 Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose suite passed; `suite:` a whole `unittest discover` suite; C and shell tests by file name. Notes: why a row is WARN; `gate (RC1)` where the row also counts the release gate; `+ deck step` where the row also has a `[NO AUTOMATED TEST]` real-deck step.
 
@@ -278,10 +266,10 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 43 | PASS | go:docs/mods/src/dmx-studio, go:pkg/mods, go:pkg/webui, py:test_ui_mod.py, test_mods_chroot.sh | + deck step |
 | 44 | PASS | test_edisksd_hook.c | - |
 | 45 | PASS | go:pkg/webui, test_edisksd_hook.c | - |
-| 46 | WARN | suite:tools/az01-packer, go:pkg/bridge, go:pkg/webui, py:test_ui_mod.py | no Go TestHasPopulatedLibrary; no Go TestLibraryStatusEndpointAndSkeletonRejection |
+| 46 | WARN | suite:tools/az01-packer, go:pkg/bridge, go:pkg/webui, py:test_ui_mod.py | no Go TestLibraryStatusEndpointAndSkeletonRejection; no Go TestHasPopulatedLibrary |
 | 47 | PASS | test_edisksd_hook.c | - |
 | 48 | PASS | test_edisksd_hook.c | - |
-| 49 | WARN | go:pkg/bridge | no Go TestLargeLibraryGetsItsCuesLoopsAndGridOnTheNextMount; no Go TestLargeLibraryResumesAndHealsAnOldStamp; no Go TestLargeMountIncrementalSyncAddsNewTracksAndPlaylists_GL011 |
+| 49 | WARN | go:pkg/bridge | no Go TestLargeLibraryGetsItsCuesLoopsAndGridOnTheNextMount; no Go TestLargeMountIncrementalSyncAddsNewTracksAndPlaylists_GL011; no Go TestLargeLibraryResumesAndHealsAnOldStamp |
 | 50 | PASS | suite:tools/az01-packer, py:test_ui_mod.py | gate (RC1) |
 | 51 | PASS | go:pkg/broadcast, go:pkg/webui | - |
 | 52 | PASS | go:pkg/prolink | - |
@@ -401,8 +389,8 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 166 | PASS | go:pkg/rekordbox | - |
 | 167 | PASS | go:pkg/webui, py:test_ui_mod.py | - |
 | 168 | WARN | go:pkg/webui, py:test_ui_mod.py | no py test_prepare_state_lifecycle |
-| 169 | WARN | go:internal/testfixture, go:pkg/compat | no Go TestIssue233ReconcileCanceledLeavesLibraryUntouched; no Go TestIssue233ExpiredIncrementalBudgetDoesNotReadEveryNewMP3; no Go TestIssue233ArtworkDeadlineCommitsProgressAndRetries; no Go TestIssue233StampBypassDoesNotReloadMigratedArtwork; no Go TestIssue233LargeIncrementalExportDefersNewTracks |
-| 170 | WARN | - | no Go TestIssue233LargeSkeletonAndEngineAnalyzedResume; no Go TestIssue233CompletedV2LibraryReexportKeepsFinishedTracks; no Go TestIssue233UninspectedExistingOffsetStaysPending; no Go TestIssue178MP3OffsetClassesAndExistingLibraryResync; no Go TestIssue233LargeLegacyOffsetMigrationResumes |
+| 169 | WARN | go:internal/testfixture, go:pkg/compat | no Go TestIssue233ReconcileCanceledLeavesLibraryUntouched; no Go TestIssue233ArtworkDeadlineCommitsProgressAndRetries; no Go TestIssue233StampBypassDoesNotReloadMigratedArtwork; no Go TestIssue233ExpiredIncrementalBudgetDoesNotReadEveryNewMP3; no Go TestIssue233LargeIncrementalExportDefersNewTracks |
+| 170 | WARN | - | no Go TestIssue233CompletedV2LibraryReexportKeepsFinishedTracks; no Go TestIssue233LargeLegacyOffsetMigrationResumes; no Go TestIssue178MP3OffsetClassesAndExistingLibraryResync; no Go TestIssue233LargeSkeletonAndEngineAnalyzedResume; no Go TestIssue233UninspectedExistingOffsetStaysPending |
 | 171 | PASS | suite:tools/az01-packer, py:test_ui_mod_bh2.py | - |
 | 172 | PASS | suite:tools/az01-packer, py:test_ui_mod_bh2.py | - |
 | 173 | PASS | suite:tools/az01-packer, py:test_ui_mod_bh2.py | - |
@@ -421,37 +409,37 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 186 | PASS | py:test_ui_mod.py, test_rootfs_overlay.sh | + deck step |
 | 187 | PASS | go:pkg/webui, test_bt_out.c, test_stems_feature.c | + deck step |
 | 188 | PASS | py:test_ui_mod.py | + deck step |
-| 189 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestIssue264ResumeNeverDeadlocksOnExpiredDeadline; no Go TestIssue264LargeExportWithMissingFilesResumesAndFinishes |
+| 189 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestIssue264LargeExportWithMissingFilesResumesAndFinishes; no Go TestIssue264ResumeNeverDeadlocksOnExpiredDeadline |
 | 190 | PASS | py:test_fx_ms_ui.py, test_rootfs_overlay.sh, test_ms_master_hook.c | + deck step |
-| 191 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | no Go TestIssue272BridgeAnalysisSizeCapped; no Go TestBridgeDetailsBelongToLibraryPathAndDuration; no Go TestIssue272BridgeAnalysisCappedAndResumed |
+| 191 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | no Go TestBridgeDetailsBelongToLibraryPathAndDuration; no Go TestIssue272BridgeAnalysisCappedAndResumed; no Go TestIssue272BridgeAnalysisSizeCapped |
 | 192 | PASS | go:pkg/webui | + deck step |
 | 193 | PASS | go:pkg/webui | + deck step |
 | 194 | PASS | py:test_ui_mod.py | - |
-| 195 | WARN | go:pkg/enginedb, py:test_ui_mod.py | missing pkg/enginedb/overview_progress_test.go; missing pkg/bridge/overview_maxima_test.go; no Go TestFillOverviewMaximaReadsABatchAgainWhenItsPlaceWasNotRecorded; no Go TestFillOverviewMaximaGoesOnWhereTheLastMountStopped; no Go TestOwnImportDoesNotScanACompletedLibraryAgain; no Go TestOwnImportKeepsThePlaceOfTheBackfill; no Go TestFillOverviewMaximaKeepsWhatItCompletedBeforeTheDeadline; no Go TestResumedImportCompletesOldOverviews; no Go TestImportByAnEarlierBuildIsCompletedAtTheNextInsert; no Go TestOverviewBackfillStopsOnReadError; no Go TestStampBypassCompletesOldOverviewsOnce; no Go TestOverviewBackfillGoesOnAfterTheRecordedTrack; no Go TestOverviewBackfillCutShortGoesOnAtTheNextInsert; no Go TestOwnImportDoesNotVouchForAPlaceRecordedWithoutAGeneration; no Go TestOverviewProgressWithoutAGenerationGoesRound; no Go TestOverviewProgressOutlastsOnlyAnImportThatKeepsIt; no Go TestFillOverviewMaximaCompletesEveryZeroTrailer |
+| 195 | WARN | go:pkg/enginedb, py:test_ui_mod.py | missing pkg/bridge/overview_maxima_test.go; missing pkg/enginedb/overview_progress_test.go; no Go TestOverviewProgressOutlastsOnlyAnImportThatKeepsIt; no Go TestFillOverviewMaximaCompletesEveryZeroTrailer; no Go TestImportByAnEarlierBuildIsCompletedAtTheNextInsert; no Go TestResumedImportCompletesOldOverviews; no Go TestOverviewBackfillCutShortGoesOnAtTheNextInsert; no Go TestOverviewBackfillGoesOnAfterTheRecordedTrack; no Go TestStampBypassCompletesOldOverviewsOnce; no Go TestOverviewBackfillStopsOnReadError; no Go TestFillOverviewMaximaKeepsWhatItCompletedBeforeTheDeadline; no Go TestOwnImportDoesNotScanACompletedLibraryAgain; no Go TestFillOverviewMaximaGoesOnWhereTheLastMountStopped; no Go TestOwnImportKeepsThePlaceOfTheBackfill; no Go TestFillOverviewMaximaReadsABatchAgainWhenItsPlaceWasNotRecorded; no Go TestOverviewProgressWithoutAGenerationGoesRound; no Go TestOwnImportDoesNotVouchForAPlaceRecordedWithoutAGeneration |
 | 196 | PASS | go:pkg/enginedb, go:pkg/prolink | + deck step |
-| 197 | WARN | go:pkg/broadcast, go:pkg/webui | no Go TestUpdateMetadataSkipsAShoutcastTarget; no Go TestSavedShoutcastConfigDoesNotPushAndSaysSo; no Go TestConsoleBroadcastCardIsWAVOnly; no Go TestConsoleIsFullyTrilingual; no Go TestBroadcastAPIHasNoBitrateAndIgnoresOldClients; + deck step |
+| 197 | WARN | go:pkg/broadcast, go:pkg/webui | no Go TestSavedShoutcastConfigDoesNotPushAndSaysSo; no Go TestUpdateMetadataSkipsAShoutcastTarget; no Go TestBroadcastAPIHasNoBitrateAndIgnoresOldClients; no Go TestConsoleIsFullyTrilingual; no Go TestConsoleBroadcastCardIsWAVOnly; + deck step |
 | 198 | PASS | go:pkg/webui, py:test_shadow_review.py | + deck step |
 | 199 | PASS | py:test_shadow_review.py | + deck step |
 | 200 | PASS | py:test_ui_mod.py | - |
 | 201 | PASS | py:test_data_bundle.py, py:test_ui_mod.py, test_rootfs_overlay.sh, test_qml_cache.c | + deck step |
 | 202 | PASS | py:test_ui_mod.py, test_rootfs_overlay.sh | - |
-| 203 | WARN | go:pkg/enginedb | missing pkg/bridge/overview_maxima_test.go; no Go TestOverviewsDoNotWaitForAnImportThatDoesNotFinish; no Go TestBackfillCompletesTheTracksEngineHasLoaded; no Go TestFillOverviewMaximaCompletesEveryZeroTrailer; + deck step |
+| 203 | WARN | go:pkg/enginedb | missing pkg/bridge/overview_maxima_test.go; no Go TestOverviewsDoNotWaitForAnImportThatDoesNotFinish; no Go TestFillOverviewMaximaCompletesEveryZeroTrailer; no Go TestBackfillCompletesTheTracksEngineHasLoaded; + deck step |
 | 204 | PASS | py:test_ui_mod.py | - |
 | 205 | WARN | go:pkg/webui, py:test_ui_mod.py | no Go TestConsoleIsFullyTrilingual; + deck step |
 | 206 | WARN | go:pkg/webui, py:test_ui_mod.py | no Go TestConsoleIsFullyTrilingual |
-| 207 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/enginedb, py:test_data_bundle.py, test_rootfs_overlay.sh | no Go TestConvertAtMountFixesEngineXMP3Grids; no Go TestConvertAtMountMP3GridsShareReadBudget; gate (RC1) |
+| 207 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/enginedb, py:test_data_bundle.py, test_rootfs_overlay.sh | no Go TestConvertAtMountMP3GridsShareReadBudget; no Go TestConvertAtMountFixesEngineXMP3Grids; gate (RC1) |
 | 208 | PASS | go:internal/stemsd, py:test_ui_mod.py, py:test_worker.py | + deck step |
 | 209 | PASS | test_edisksd_hook.c | - |
 | 210 | PASS | go:pkg/webui, py:test_settings_copy_ui.py | + deck step |
-| 211 | WARN | go:internal/cli | no Go TestStagingNeverCopiesADeckOfOurs; no Go TestStagingRemovesWhatNoImportCanUse; no Go TestStagedLibrariesShareOneBudgetOfTheDrive; no Go TestStagingDropsLongUnseenPlayersForRoom; + deck step |
+| 211 | WARN | go:internal/cli | no Go TestStagedLibrariesShareOneBudgetOfTheDrive; no Go TestStagingNeverCopiesADeckOfOurs; no Go TestStagingDropsLongUnseenPlayersForRoom; no Go TestStagingRemovesWhatNoImportCanUse; + deck step |
 | 212 | PASS | py:test_ui_mod.py | + deck step |
 | 213 | PASS | go:pkg/webui | + deck step |
-| 214 | WARN | - | missing pkg/bridge/import_recreate_test.go; no Go TestLegacyImportPreservesEngineRowsAndEdits; no Go TestLegacyImportMissingSourceRecordsUsesOwnedPaths; + deck step |
+| 214 | WARN | - | missing pkg/bridge/import_recreate_test.go; no Go TestLegacyImportMissingSourceRecordsUsesOwnedPaths; no Go TestLegacyImportPreservesEngineRowsAndEdits; + deck step |
 | 215 | PASS | go:cmd/enginex-installer, go:cmd/enginex-sign, go:internal/releasesig, go:pkg/webui, py:test_release_manifest.py, py:test_ui_mod.py | + deck step |
 | 216 | WARN | go:cmd/enginex-installer, py:test_data_bundle.py | no Go TestActivationFilesAcceptEitherAlsaName; + deck step |
 | 217 | PASS | go:cmd/enginex-installer, py:test_data_bundle.py | - |
 | 218 | WARN | go:cmd/enginex-installer, py:test_data_bundle.py | no py test_release_scripts_emit_28_artifacts_and_sha256sums; + deck step |
-| 219 | WARN | - | missing pkg/bridge/overview_maxima_test.go; no Go TestConvertAtMountKeepsOverviewDeadlineWhenImportFails; no Go TestConvertAtMountMP3GridsShareReadBudget; no Go TestOverviewsDoNotWaitForAnImportThatDoesNotFinish; no Go TestOverviewsDoNotWaitForAnExportThatIsStillBeingRead; + deck step |
+| 219 | WARN | - | missing pkg/bridge/overview_maxima_test.go; no Go TestOverviewsDoNotWaitForAnImportThatDoesNotFinish; no Go TestConvertAtMountMP3GridsShareReadBudget; no Go TestOverviewsDoNotWaitForAnExportThatIsStillBeingRead; no Go TestConvertAtMountKeepsOverviewDeadlineWhenImportFails; + deck step |
 | 220 | PASS | test_boot_safety.sh | - |
 | 221 | PASS | test_rootfs_overlay.sh | - |
 | 222 | PASS | go:internal/stems | + deck step |
@@ -472,8 +460,8 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 237 | PASS | go:pkg/webui, py:test_ui_mod.py | + deck step |
 | 238 | PASS | py:test_ui_mod.py | - |
 | 239 | PASS | go:pkg/webui | - |
-| 240 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | no Go TestUnpackAnalysisReadsPlainRowsAndBoundsSize; no Go TestBridgeDetailsBelongToLibraryPathAndDuration; no Go TestEndToEndPDBAnalysisNFDIncrementalSmartMatch; no Go TestBridgeAnalysisRowsAreCompressedAndLossless; no Go TestPooledAnalysisWritersKeepRowsIndependent |
-| 241 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestRepeatImportDoesNotReadUnneededAnalysis253; no Go TestLegacyIdentityDoesNotReadAnalysisPayload; no Go TestLargePDBPreparationProgress253; no Go TestLargePDBRepeatMountTimings253 |
+| 240 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | no Go TestBridgeDetailsBelongToLibraryPathAndDuration; no Go TestEndToEndPDBAnalysisNFDIncrementalSmartMatch; no Go TestBridgeAnalysisRowsAreCompressedAndLossless; no Go TestUnpackAnalysisReadsPlainRowsAndBoundsSize; no Go TestPooledAnalysisWritersKeepRowsIndependent |
+| 241 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestLegacyIdentityDoesNotReadAnalysisPayload; no Go TestRepeatImportDoesNotReadUnneededAnalysis253; no Go TestLargePDBRepeatMountTimings253; no Go TestLargePDBPreparationProgress253 |
 | 242 | PASS | go:pkg/webui | gate (RC1); + deck step |
 | 243 | PASS | go:pkg/webui, py:test_ui_mod.py | - |
 | 244 | PASS | go:internal/stems, go:internal/stemsproc | - |
@@ -494,7 +482,7 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 259 | PASS | go:pkg/deemixclient, go:pkg/webui | - |
 | 260 | PASS | go:pkg/webui | - |
 | 261 | PASS | go:pkg/webui, py:test_ui_mod.py, py:test_ui_mod_shift_view.py | - |
-| 262 | WARN | - | no Go TestBridgeDetailsReadCompactRows; no Go TestIssue272CompactConsumerFields; no Go TestIssue272CompactRowSize; no Go TestIssue272CompactPWV5FallbackAndEmpty; no Go TestIssue272CompactLegacyAndBounds; no Go TestIssue272CompactLibraryFitsCap |
+| 262 | WARN | - | no Go TestIssue272CompactLegacyAndBounds; no Go TestIssue272CompactConsumerFields; no Go TestIssue272CompactRowSize; no Go TestIssue272CompactPWV5FallbackAndEmpty; no Go TestBridgeDetailsReadCompactRows; no Go TestIssue272CompactLibraryFitsCap |
 | 263 | WARN | - | no automated test named |
 | 264 | WARN | - | no automated test named |
 | 265 | PASS | py:test_ui_mod.py | - |
@@ -528,9 +516,9 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 293 | PASS | py:test_ui_mod.py | - |
 | 294 | PASS | go:pkg/webui, py:test_ui_mod.py | - |
 | 295 | PASS | go:pkg/providers, go:pkg/webui | - |
-| 296 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/webui, py:test_ui_mod.py | no Go TestIssue301LargeFirstImportRepeatMounts253; no Go TestIssue301SkeletonChangedDuringTheImportIsKept; no Go TestLibraryStatusEndpointAndSkeletonRejection; no Go TestIssue301StageDroppedForALibraryOfItsOwn; no Go TestIssue301FirstImportPastTheMountWindowFinishesInTheBackground; no Go TestHasPopulatedLibrary; no Go TestIssue301EjectOrKillKeepsTheFinishedPasses; no Go TestMountImportPreservesConcurrentEngineWrite; no py test_eject_stops_the_background_import |
-| 297 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestIssue301TrustPathsSkipsTheLookup; no Go TestLargeLibraryGetsItsCuesLoopsAndGridOnTheNextMount; no Go TestLargeLibraryResumesAndHealsAnOldStamp; no Go TestIssue301LargeFirstImportRepeatMounts253; no Go TestIssue301BulkRefusesTheLiveLibrary; no Go TestIssue301BulkFastImportIsTheOrdinaryLibrary; no Go TestIssue301FastCuesFromTheExportDatabase; no Go TestMountPastItsReadBudgetStillImportsPlaylists; no Go TestSmallLibraryDeferredMountWritesPendingAndResumes |
-| 298 | WARN | go:pkg/bridge | no Go TestIssue301UpdateCarriesWhatEngineWroteMeanwhile; no Go TestIssue301UpdateLeavesALibraryEngineChanged; no Go TestIssue301FirstImportPastTheMountWindowFinishesInTheBackground; no Go TestIssue301EjectOrKillKeepsTheFinishedPasses; no Go TestDefaultMountCompressionThroughputDelta |
+| 296 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/webui, py:test_ui_mod.py | no Go TestIssue301FirstImportPastTheMountWindowFinishesInTheBackground; no Go TestIssue301SkeletonChangedDuringTheImportIsKept; no Go TestLibraryStatusEndpointAndSkeletonRejection; no Go TestMountImportPreservesConcurrentEngineWrite; no Go TestHasPopulatedLibrary; no Go TestIssue301LargeFirstImportRepeatMounts253; no Go TestIssue301StageDroppedForALibraryOfItsOwn; no Go TestIssue301EjectOrKillKeepsTheFinishedPasses; no py test_eject_stops_the_background_import |
+| 297 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestIssue301TrustPathsSkipsTheLookup; no Go TestMountPastItsReadBudgetStillImportsPlaylists; no Go TestIssue301BulkFastImportIsTheOrdinaryLibrary; no Go TestIssue301FastCuesFromTheExportDatabase; no Go TestSmallLibraryDeferredMountWritesPendingAndResumes; no Go TestLargeLibraryGetsItsCuesLoopsAndGridOnTheNextMount; no Go TestLargeLibraryResumesAndHealsAnOldStamp; no Go TestIssue301LargeFirstImportRepeatMounts253; no Go TestIssue301BulkRefusesTheLiveLibrary |
+| 298 | WARN | go:pkg/bridge | no Go TestIssue301FirstImportPastTheMountWindowFinishesInTheBackground; no Go TestDefaultMountCompressionThroughputDelta; no Go TestIssue301UpdateLeavesALibraryEngineChanged; no Go TestIssue301UpdateCarriesWhatEngineWroteMeanwhile; no Go TestIssue301EjectOrKillKeepsTheFinishedPasses |
 | 299 | WARN | go:internal/cli, py:test_ui_mod.py | no py test_only_an_eject_marks_the_stick; no py test_removal_detaches_a_view_in_use |
 | 300 | PASS | go:docs/mods/src/cpu-ram-monitor, go:pkg/mods, py:test_mods.py | - |
 | 301 | PASS | go:internal/cli, go:pkg/prolink, py:test_ui_mod.py | + deck step |
@@ -585,10 +573,10 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 350 | WARN | - | no automated test named |
 | 351 | PASS | test_edisksd_hook.c | - |
 | 352 | PASS | test_dsp_smooth.c | - |
-| 353 | WARN | go:pkg/bridge | no Go TestUpdateKeepsTheTracksOfAStickListedFromItsExport; no Go TestUpdateKeepsTheTracksWhoseFilesCannotBeFound; no Go TestUpdateStillRemovesWhatIsGone |
+| 353 | WARN | go:pkg/bridge | no Go TestUpdateKeepsTheTracksOfAStickListedFromItsExport; no Go TestUpdateStillRemovesWhatIsGone; no Go TestUpdateKeepsTheTracksWhoseFilesCannotBeFound |
 | 354 | PASS | py:test_ui_mod.py | - |
 | 355 | PASS | go:pkg/webui, py:test_fx_ms_ui.py | - |
-| 356 | WARN | go:pkg/bridge | no Go TestIssue301UpdateCarriesWhatEngineWroteMeanwhile; no Go TestUpdatePublishOnADeckWhoseClockIsBehindTheLibrary; no Go TestOneOffsetRuleStagedUpdateCorrectsARowEngineHasLoaded; no Go TestUpdatePublishComparesOnlyTheTracksEngineWrote; no Go TestUpdatePublishComparesEveryTrackOfALibraryWithoutDates |
+| 356 | WARN | go:pkg/bridge | no Go TestUpdatePublishComparesOnlyTheTracksEngineWrote; no Go TestOneOffsetRuleStagedUpdateCorrectsARowEngineHasLoaded; no Go TestUpdatePublishComparesEveryTrackOfALibraryWithoutDates; no Go TestUpdatePublishOnADeckWhoseClockIsBehindTheLibrary; no Go TestIssue301UpdateCarriesWhatEngineWroteMeanwhile |
 | 357 | PASS | py:test_ui_mod.py | - |
 | 358 | PASS | go:pkg/webui | - |
 | 359 | WARN | go:pkg/bridge | no Go TestLargeReexportKeepsDeckCueWhenBridgeAnalysisCapped |
@@ -605,7 +593,7 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 370 | PASS | py:test_ui_mod.py | - |
 | 371 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | no Go TestWriteBackCuesFailureBeforeSecondRenameLeavesStickUntouched; no Go TestWriteBackTrackMetadataToPDBAndOneLibrary |
 | 372 | PASS | py:test_ui_mod.py | + deck step |
-| 373 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/rekordbox, go:pkg/webui, test_edisksd_hook.c | no Go TestIssue321WatcherWaitsForAConversionAndLeavesAnEjectToItsPass; no Go TestWriteBackCuesDetectsActiveLoopDeactivation; no Go TestIssue321EjectDuringTheFinalPassFailsVisiblyAndTheNextOneWorks; no Go TestIssue321BackupDirectoriesAreMadeBeforeTheMark; no Go TestWriteBackCuesDotPioneerMacOSStickAndExactPadSlots; no Go TestIssue321AMarkLineThroughASymbolicLinkStaysInsideTheMount; no Go TestIssue321WatcherPassCutAtEveryWriteStepOfExportPDB; no Go TestIssue321AStickWithStaleEntriesIsNotWrittenUntilADiskCheck; no Go TestIssue321AStickThatHangsAtInsertHoldsOnlyItself; no Go TestIssue321ReplacedFileStaysAllocatedUntilTheNewEntryIsSynced; no Go TestIssue321WatcherWritesAQuietTimeAfterEnginesLastWrite; no Go TestIssue321AnExportPutBackFromItsOriginalIsWrittenAgain; no Go TestIssue321OneLogLinePerPass; no Go TestIssue321AStagedCopyCutAnywhereIsNotPutBack; no Go TestIssue321TheNextInsertRemovesStagedCopies; no Go TestIssue321AStagedFilesDirectoryIsSyncedBeforeTheFile; no Go TestIssue321ARenameCutThatLeftATargetMissingIsPutBack; no Go TestIssue321UntouchedTracksAreNotRead; no Go TestWriteBackCuesRestoresMP3RekordboxOffsetAndSkipsUntouched; no Go TestIssue321WatcherPassCutAtEveryWriteStep; no Go TestIssue321EditIsFoundAndOnlyItIsRead; no Go TestIssue321ARefusedFirstPassLeavesTheStickAsItWas; + deck step |
+| 373 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/rekordbox, go:pkg/webui, test_edisksd_hook.c | no Go TestIssue321EditIsFoundAndOnlyItIsRead; no Go TestIssue321AMarkLineThroughASymbolicLinkStaysInsideTheMount; no Go TestIssue321OneLogLinePerPass; no Go TestIssue321AStickThatHangsAtInsertHoldsOnlyItself; no Go TestIssue321TheNextInsertRemovesStagedCopies; no Go TestIssue321WatcherWritesAQuietTimeAfterEnginesLastWrite; no Go TestIssue321WatcherWaitsForAConversionAndLeavesAnEjectToItsPass; no Go TestIssue321AnExportPutBackFromItsOriginalIsWrittenAgain; no Go TestIssue321ReplacedFileStaysAllocatedUntilTheNewEntryIsSynced; no Go TestIssue321AStickWithStaleEntriesIsNotWrittenUntilADiskCheck; no Go TestWriteBackCuesRestoresMP3RekordboxOffsetAndSkipsUntouched; no Go TestIssue321UntouchedTracksAreNotRead; no Go TestWriteBackCuesDetectsActiveLoopDeactivation; no Go TestIssue321BackupDirectoriesAreMadeBeforeTheMark; no Go TestIssue321AStagedFilesDirectoryIsSyncedBeforeTheFile; no Go TestIssue321ARefusedFirstPassLeavesTheStickAsItWas; no Go TestIssue321WatcherPassCutAtEveryWriteStep; no Go TestIssue321EjectDuringTheFinalPassFailsVisiblyAndTheNextOneWorks; no Go TestIssue321ARenameCutThatLeftATargetMissingIsPutBack; no Go TestWriteBackCuesDotPioneerMacOSStickAndExactPadSlots; no Go TestIssue321AStagedCopyCutAnywhereIsNotPutBack; no Go TestIssue321WatcherPassCutAtEveryWriteStepOfExportPDB; + deck step |
 | 374 | PASS | go:pkg/webui | - |
 | 375 | PASS | py:test_ui_mod.py | - |
 | 376 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | no Go TestWriteBackCuesFailureBeforeSecondRenameLeavesStickUntouched; no Go TestWriteBackTrackMetadataToPDBAndOneLibrary |
@@ -614,8 +602,8 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 379 | PASS | py:test_ui_mod.py | + deck step |
 | 380 | PASS | go:pkg/webui | - |
 | 381 | PASS | py:test_ui_mod.py | - |
-| 382 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui | no Go TestIssue253FastPublishStartsTheBackgroundUpdate; no Go TestIssue253CutStagedUpdate; no Go TestIssue253ReexportShowsItsPlaylistsAndNewTracksAtTheMount; no Go TestIssue253StateStaysWithinAPerTrackBudget; no Go TestIssue253QuickUpdateThatDoesNotFitWritesNothing; no Go TestIssue253CutListFirstUpdate; no Go TestIssue253PacedReadsLeaveTheRestOfTheFileUnread; no Go TestIssue253GateReadsTheFileAsTheDisplayDoes; no Go TestIssue253SmallUpdateOfALargeLibraryIsReadInPlace; no Go TestIssue253BrokenANLZKeepsItsWaveformRow; no Go TestIssue253CutInPlaceUpdate; no Go TestIssue253MountReadsNoANLZFileForTheWaveformCopies; no Go TestIssue253ReexportTooLargeForTheMountPublishesItsListFirst; no Go TestIssue253UpdateLeavesTheWaveformCopiesBehind; no Go TestIssue253ImportLeavesTheEXTWaveformsUnread; no Go TestIssue253ChecksArePacedAndStopCleanly; no Go TestIssue253CutMountOnlyUpdate; no Go TestIssue253QuickUpdateLeavesAMovedTrackToTheUpdate; no Go TestIssue253GateIsTheDetailReader; no Go TestIssue253QuickUpdateEstimateIsTheDecks; no Go TestIssue253StateRowNamesTheANLZFilesInsteadOfCopyingTheWaveform |
-| 383 | WARN | go:pkg/bridge | no Go TestIssue253StateStaysWithinAPerTrackBudget; no Go TestIssue253QuickUpdateEstimateIsTheDecks; + deck step |
+| 382 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui | no Go TestIssue253StateRowNamesTheANLZFilesInsteadOfCopyingTheWaveform; no Go TestIssue253PacedReadsLeaveTheRestOfTheFileUnread; no Go TestIssue253FastPublishStartsTheBackgroundUpdate; no Go TestIssue253MountReadsNoANLZFileForTheWaveformCopies; no Go TestIssue253CutInPlaceUpdate; no Go TestIssue253GateIsTheDetailReader; no Go TestIssue253StateStaysWithinAPerTrackBudget; no Go TestIssue253QuickUpdateLeavesAMovedTrackToTheUpdate; no Go TestIssue253ReexportShowsItsPlaylistsAndNewTracksAtTheMount; no Go TestIssue253SmallUpdateOfALargeLibraryIsReadInPlace; no Go TestIssue253ReexportTooLargeForTheMountPublishesItsListFirst; no Go TestIssue253GateReadsTheFileAsTheDisplayDoes; no Go TestIssue253QuickUpdateThatDoesNotFitWritesNothing; no Go TestIssue253QuickUpdateEstimateIsTheDecks; no Go TestIssue253CutListFirstUpdate; no Go TestIssue253UpdateLeavesTheWaveformCopiesBehind; no Go TestIssue253CutStagedUpdate; no Go TestIssue253ChecksArePacedAndStopCleanly; no Go TestIssue253CutMountOnlyUpdate; no Go TestIssue253ImportLeavesTheEXTWaveformsUnread; no Go TestIssue253BrokenANLZKeepsItsWaveformRow |
+| 383 | WARN | go:pkg/bridge | no Go TestIssue253QuickUpdateEstimateIsTheDecks; no Go TestIssue253StateStaysWithinAPerTrackBudget; + deck step |
 | 384 | WARN | - | no automated test named |
 | 385 | WARN | - | no automated test named |
 | 386 | WARN | - | no automated test named |
@@ -639,14 +627,14 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 404 | PASS | go:pkg/webui | - |
 | 405 | PASS | py:test_ui_mod.py | - |
 | 406 | PASS | go:pkg/dbhealer, go:pkg/enginedb | - |
-| 407 | WARN | - | no automated test named |
+| 407 | PASS | go:pkg/webui, py:test_az01_packer.py, test_rootfs_overlay.sh, test_data_full_sandbox.sh | - |
 | 408 | PASS | py:test_ui_mod.py | - |
 | 409 | PASS | go:pkg/webui, py:test_ui_mod.py, py:test_ui_mod_shift_view.py, py:test_layout_notes.py, test_beatjump_pads_sandbox.sh, test_controller_qml_compile.sh | - |
-| 410 | WARN | go:pkg/bridge | no Go TestIssue321AStickThatHangsAtInsertHoldsOnlyItself; no Go TestTrackRekordboxOffsetRejectsUnreadableMP3AndMP4; no Go TestResolveRekordboxTrackRejectsIDWithDifferentPath; no Go TestWriteBackAnalysisOnlyBeatDataChangeSkipsDecrypt; no Go TestWriteBackStampReason; no Go TestQuickUpdateAndFullUpdateKeepStableIDsAndUUIDWhenSourceIDsShift; no Go TestIssue321AnalysisOnlyChangeSkipsExportDecrypt; no Go TestStripShiftedForeignCuesPreservesOwnDeckCues; no Go TestImportedRecordChangedTreatsOpaqueFingerprintAsChanged; no Go TestResolveRekordboxTrackUsesPathBeforeShiftedID; no Go TestMergeEngineCuesPreservesLegacyMP3OffsetDrift; no Go TestMergeEngineCuesClampAtZeroPreserved; no Go TestInvalidateUnsyncedEditsKeepsWrittenAndDropsEdited |
-| 411 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestRGBVerifiedCacheAndCountMissing; no Go TestConvertAtMountHandsOffBeforeHookKillWhenPruneConsumesBudget; no Go TestMigrateArtworkUsesCoveringHashIndex; no Go TestStageImportAndUpdateKeepOverviewProgressAndFastIndex; no Go TestPruneRGBOverviewsRespectsMountBudget; no Go TestConvertAtMountKeepsOverviewDeadlineWhenImportFails |
-| 412 | WARN | go:pkg/bridge | no Go TestQuickUpdateFoldsSecondaryCaseSpelling; no Go TestReconcileOwnedContextDoesNotWalkKnownTrackDirectories; no Go TestReconcileOwnedContextRejectsMismatchedIDOwnership |
+| 410 | WARN | go:pkg/bridge | no Go TestQuickUpdateAndFullUpdateKeepStableIDsAndUUIDWhenSourceIDsShift; no Go TestStripShiftedForeignCuesPreservesOwnDeckCues; no Go TestIssue321AnalysisOnlyChangeSkipsExportDecrypt; no Go TestMergeEngineCuesPreservesLegacyMP3OffsetDrift; no Go TestImportedRecordChangedTreatsOpaqueFingerprintAsChanged; no Go TestResolveRekordboxTrackUsesPathBeforeShiftedID; no Go TestTrackRekordboxOffsetRejectsUnreadableMP3AndMP4; no Go TestResolveRekordboxTrackRejectsIDWithDifferentPath; no Go TestWriteBackStampReason; no Go TestInvalidateUnsyncedEditsKeepsWrittenAndDropsEdited; no Go TestWriteBackAnalysisOnlyBeatDataChangeSkipsDecrypt; no Go TestIssue321AStickThatHangsAtInsertHoldsOnlyItself; no Go TestMergeEngineCuesClampAtZeroPreserved |
+| 411 | WARN | go:pkg/bridge, go:pkg/enginedb | no Go TestMigrateArtworkUsesCoveringHashIndex; no Go TestRGBVerifiedCacheAndCountMissing; no Go TestConvertAtMountKeepsOverviewDeadlineWhenImportFails; no Go TestConvertAtMountHandsOffBeforeHookKillWhenPruneConsumesBudget; no Go TestPruneRGBOverviewsRespectsMountBudget; no Go TestStageImportAndUpdateKeepOverviewProgressAndFastIndex |
+| 412 | WARN | go:pkg/bridge | no Go TestReconcileOwnedContextRejectsMismatchedIDOwnership; no Go TestReconcileOwnedContextDoesNotWalkKnownTrackDirectories; no Go TestQuickUpdateFoldsSecondaryCaseSpelling |
 | 413 | WARN | go:pkg/bridge | no Go TestDualExportDropsGhostEmptyRootPlaylistsAbsentFromPDB |
-| 414 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui, py:test_ui_mod.py | no Go TestRGBVerifiedCacheAndCountMissing; no Go TestBackgroundPassOptionsIdleVsPlaying; no Go TestOrderTracksForPreparePriorityThenPathSorted; no Go TestPublishRemovesRGBOverviewsOfAnotherTrack; no Go TestConfirmedRefsSkipsPacingWhenIdleAndPacesWhenPlaying; no Go TestPruneRGBOverviewsAgainstThePreviousLibrary; no Go TestImportInBackgroundConsumesAndAcksPriority; no Go TestPublishGeneratesAndPreservesRGBOverviews; no Go TestPriorityImportsTargetTrackFirstInBackground |
+| 414 | WARN | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui, py:test_ui_mod.py | no Go TestBackgroundPassOptionsIdleVsPlaying; no Go TestConfirmedRefsSkipsPacingWhenIdleAndPacesWhenPlaying; no Go TestPriorityImportsTargetTrackFirstInBackground; no Go TestPublishGeneratesAndPreservesRGBOverviews; no Go TestRGBVerifiedCacheAndCountMissing; no Go TestImportInBackgroundConsumesAndAcksPriority; no Go TestPublishRemovesRGBOverviewsOfAnotherTrack; no Go TestOrderTracksForPreparePriorityThenPathSorted; no Go TestPruneRGBOverviewsAgainstThePreviousLibrary |
 | 415 | WARN | test_boot_safety.sh, test_issue311_firstboot.sh:needs the v5.3.0.5-r1 release assets (ISSUE311_RELEASE_ASSETS); not run, test_rootfs_overlay.sh, test_sclive4_bootstrap.sh | test_issue311_firstboot.sh needs the v5.3.0.5-r1 release assets (ISSUE311_RELEASE_ASSETS); not run |
 | 416 | PASS | go:pkg/rbstate, py:test_rekordbox_analysis.py, py:test_rekordbox_stage.py, test_rekordbox_stage.c, test_stems_feature.c | + deck step |
 | 417 | PASS | py:test_ui_mod.py, py:test_ui_mod_shift_view.py, test_beatjump_pads_sandbox.sh, test_controller_qml_compile.sh | - |
@@ -657,10 +645,10 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 422 | PASS | go:pkg/webui, py:test_ui_mod.py | - |
 | 423 | PASS | go:pkg/webui, py:test_ui_mod.py | - |
 | 424 | PASS | go:pkg/webui, py:test_ui_mod.py | - |
-| 425 | WARN | go:internal/cli, go:pkg/webui, go:pkg/wifi | no Go TestWiFiPowerSaveReappliesAfterDownUp; no Go TestWiFiPowerSaveReappliesWhenKernelResetsPowerSaveOn; no Go TestWiFiPowerSaveUsesStockIW; no Go TestWiFiPowerSaveWaitsForUpAndAppliesOnce; no Go TestWiFiPowerSaveRetriesAfterTransientError; no Go TestWiFiPowerSaveReappliesOnInterfaceIndexChange; + deck step |
+| 425 | WARN | go:internal/cli, go:pkg/webui, go:pkg/wifi | no Go TestWiFiPowerSaveReappliesAfterDownUp; no Go TestWiFiPowerSaveRetriesAfterTransientError; no Go TestWiFiPowerSaveReappliesOnInterfaceIndexChange; no Go TestWiFiPowerSaveReappliesWhenKernelResetsPowerSaveOn; no Go TestWiFiPowerSaveUsesStockIW; no Go TestWiFiPowerSaveWaitsForUpAndAppliesOnce; + deck step |
 | 426 | PASS | go:pkg/dbhealer | - |
 | 427 | PASS | go:pkg/dbhealer, test_uuid_overview_hook.c | - |
-| 428 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb | no Go TestHealedArtworkKeepsBridgeDeduplication; no Go TestArtworkIsServedToOtherDecks |
+| 428 | WARN | go:internal/cli, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb | no Go TestArtworkIsServedToOtherDecks; no Go TestHealedArtworkKeepsBridgeDeduplication |
 | 429 | PASS | go:internal/cli, go:pkg/dbhealer | - |
 | 430 | PASS | go:pkg/dbhealer, test_edisksd_hook.c | - |
 | 431 | PASS | py:test_rename234_names.py, py:test_ui_mod.py, py:test_ui_perf.py, test_controller_qml_compile.sh | + deck step |
@@ -729,7 +717,7 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 502 | PASS | py:test_az01_packer.py, py:test_data_bundle.py, py:test_rootfs_audit.py, test_boot_safety.sh, test_rootfs_overlay.sh | + deck step |
 | 503 | PASS | go:pkg/dbhealer, go:pkg/prolink, go:pkg/webui, test_battery_power_opt.sh | - |
 | 504 | PASS | py:test_ui_perf.py, test_perf_optimizations.c | - |
-| 505 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/webui, py:test_data_bundle.py, test_rootfs_overlay.sh | - |
+| 505 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/webui, py:test_data_bundle.py, test_rootfs_overlay.sh, test_data_full_sandbox.sh | - |
 | 506 | WARN | go:pkg/webui, py:test_phono_response.py(no suite runs this file in this walk), py:test_ui_mod.py, test_phono_output.c | + deck step |
 | 507 | WARN | go:pkg/webui, py:test_ui_mod.py, test_rootfs_overlay.sh, test_colorfx_property.c:harness boots the retired 5.3.0 Engine (library has 5.4.0 profiles only); not run, test_az04_hook.c, test_color_fx_hook.c, test_rt_budget.c, test_rt_callback.c | test_colorfx_property.c harness boots the retired 5.3.0 Engine (library has 5.4.0 profiles only); not run; + deck step |
 | 508 | WARN | - | no automated test named |
@@ -844,10 +832,10 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 618 | PASS | go:pkg/webui, test_lc6000_usb_hub.c, test_rt_budget.c | + deck step |
 | 619 | PASS | go:pkg/webui, py:test_data_bundle.py | + deck step |
 | 620 | PASS | py:test_az01_packer.py, py:test_data_bundle.py, test_sclive4_bootstrap.sh | + deck step |
-| 621 | PASS | py:test_worker.py, py:test_bh2_a9.py, py:test_engine_choice.py, py:test_official_backend.py, py:test_readahead.py, py:test_engine_aac.py, py:test_score.py, py:test_shift_windows.py, go:cmd/enginex-relay, go:internal/stems, go:pkg/webui, py:test_docs_audit.py, py:test_ui_mod.py, py:test_official_backend.py | + deck step |
-| 622 | PASS | py:test_worker.py, py:test_bh2_a9.py, py:test_engine_choice.py, py:test_official_backend.py, py:test_readahead.py, py:test_engine_aac.py, py:test_score.py, py:test_shift_windows.py, go:internal/stems, go:pkg/webui | - |
+| 621 | PASS | py:test_official_backend.py, py:test_bh2_a9.py, py:test_score.py, py:test_readahead.py, py:test_engine_aac.py, py:test_engine_choice.py, py:test_worker.py, py:test_shift_windows.py, go:cmd/enginex-relay, go:internal/stems, go:pkg/webui, py:test_docs_audit.py, py:test_ui_mod.py, py:test_official_backend.py | + deck step |
+| 622 | PASS | py:test_official_backend.py, py:test_bh2_a9.py, py:test_score.py, py:test_readahead.py, py:test_engine_aac.py, py:test_engine_choice.py, py:test_worker.py, py:test_shift_windows.py, go:internal/stems, go:pkg/webui | - |
 | 623 | PASS | suite:tools/splash, py:test_splash_tool.py | - |
-| 624 | PASS | py:test_gen2_gate_tool.py, py:test_gen2_gate_guards.py, py:test_gen2_gate_guards.py | gate (RC1) |
+| 624 | PASS | py:test_gen2_gate_guards.py, py:test_gen2_gate_tool.py, py:test_gen2_gate_guards.py | gate (RC1) |
 | 625 | PASS | go:pkg/deemixclient, go:pkg/webui | - |
 | 626 | PASS | py:test_stems_console_page.py | gate (RC1) |
 | 627 | PASS | py:test_stems_manager_qml.py, py:test_stems_reanalyze_qml.py | - |
@@ -870,3 +858,8 @@ Evidence: `go:` a Go package that passed `-race`; `py:` a Python test file whose
 | 644 | PASS | go:pkg/analyzer, go:pkg/webui, py:test_ui_mod.py, test_analyzer_conformance.sh | + deck step |
 | 645 | PASS | go:pkg/webui, py:test_stems_console_page.py, py:test_stems_manager_qml.py | - |
 | 646 | PASS | go:pkg/webui, py:test_stems_console_page.py, py:test_stems_manager_qml.py | - |
+| 647 | PASS | go:pkg/webui | - |
+| 648 | PASS | go:pkg/webui | - |
+| 649 | PASS | go:pkg/webui, py:test_stems_console_page.py, py:test_stems_console_pin_qml.py, py:test_stems_identity_qml.py | - |
+| 650 | PASS | go:pkg/analyzer | - |
+| 651 | PASS | go:pkg/webui | - |
