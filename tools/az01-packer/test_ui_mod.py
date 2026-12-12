@@ -12489,7 +12489,7 @@ function simulate(opts) {
     }
     const done = log.filter(l => l.startsWith('OVERLAP-PROBE DONE'));
     return {done: done.join('\n'), dones: done.length, finished: !running, ticks: t, looks, bad: probe.bad, uncovered: probe.uncovered,
-            log: log.filter(l => /FAIL|LOST|UNCOVERED|SCROLLED|DONE/.test(l)).join('\n')};
+            log: log.filter(l => /FAIL|LOST|UNCOVERED|SCROLLED|DONE/.test(l)).join('\n'), all: log.join('\n')};
 }
 // Two labels on one spot in the last 20 px of a page: content y 378..398 of 400.
 const bottomCollision = (content, i) => {
@@ -12618,7 +12618,10 @@ assert.ok(r.looks.some(l => l.where.startsWith('Settings')), 'Settings still vis
 // A page viewport that a fixed-size parent cuts off at the bottom (the page host is 400 px tall, the viewport ends at 480): its last rows
 // could never be seen, so the page fails.
 r = simulate({viewport: 180, content: 400, hostH: 400});
-assert.ok(r.log.includes('the page viewport is cut off by its parent') && !/bad=0 /.test(r.done), r.log);
+assert.ok(r.all.includes('the page viewport is cut off by its parent') && !/bad=0 /.test(r.done), r.log);
+// The same page with a host tall enough for it passes.
+r = simulate({viewport: 180, content: 400, hostH: 480});
+assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.all);
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the probe")
