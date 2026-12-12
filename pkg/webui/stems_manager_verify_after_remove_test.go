@@ -83,6 +83,48 @@ func TestStemsManagerRemovalProof(t *testing.T) {
 	}
 }
 
+func TestStemsManagerPlayerRequest(t *testing.T) {
+	for _, action := range []string{"recalculate", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			g := newSMRig(t)
+			const route = "/v1/enginex/stems/requests/player"
+			prepare := func(file, origin string, code int) stemsRequest {
+				t.Helper()
+				b, err := json.Marshal(map[string]any{"libraryUuid": smUSBUUID, "trackId": 2,
+					"action": action, "root": filepath.Dir(g.usb), "file": filepath.Join(g.media, "USB_DJ", "Music", file)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := g.do(smReq("POST", route, string(b), origin))
+				var got struct{ Request stemsRequest }
+				if w.Code != code || (code == 200 && json.Unmarshal(w.Body.Bytes(), &got) != nil) {
+					t.Fatalf("HTTP %d %s; want %d", w.Code, w.Body.String(), code)
+				}
+				return got.Request
+			}
+			prepare("Two.mp3", "https://example.org", 403)
+			prepare("Other.mp3", "", 409)
+			q := prepare("Two.mp3", "", 200)
+			if q.Status != "running" || q.ID == "" || q.Pin == nil || q.TrackID != 2 || q.Action != action {
+				t.Fatalf("not the selected player request: %+v", q)
+			}
+			prepare("Two.mp3", "", 409)
+			if g.nextPinned(t) != nil {
+				t.Fatal("player request delivered twice")
+			}
+			if err := os.Remove(filepath.Join(g.usb, smOwnStem)); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := json.Marshal(map[string]any{"id": q.ID, "requireRemoved": true})
+			w := g.do(smReq("POST", "/v1/enginex/stems/requests/verify", string(b), ""))
+			var proof struct{ OK, Removed bool }
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &proof) != nil || !proof.OK || !proof.Removed {
+				t.Fatalf("missing player proof: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 // A missing output may be expected; a missing or different source never is.
 func TestStemsManagerVerifyRemovedSource(t *testing.T) {
 	for _, tc := range []struct {

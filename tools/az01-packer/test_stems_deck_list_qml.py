@@ -288,7 +288,7 @@ assert.equal(scReRender, null);
 
 @unittest.skipUnless(shutil.which("node"), "Node is required")
 class StemsListSwipeTest(unittest.TestCase):
-    """Settings of the built swipe items: a stemmed local row of Engine's Stems list gets Analyze Again (left) and Delete Stems
+    """Settings of the built swipe items: a stemmed local row of Engine's Stems list gets Re-analyze (left) and Delete Stems
     (right); every other row keeps what it had."""
 
     @classmethod
@@ -330,7 +330,7 @@ function run(opts = {}) {
   function scLabel(s) { return s; }
   const actions = (opts.labels || STOCK).map((label, i) => ({display: {label, commitMessage: label, color: 'stock' + i}, trigger: index => calls.push(['stock', i, index])}));
   const SIDEActions = actions;
-  const scStemsRow = eval(EXPR.scStemsRow);
+  const scStemsRow = eval(EXPR.scStemsRow), scStemLabel = eval(EXPR.scStemLabel);
   const labels = eval(EXPR.actionLabels), messages = eval(EXPR.actionCommitMessages), colors = eval(EXPR.actionColors);
   const actionCommitMessages = messages;
   let textCommitValid = '';
@@ -346,7 +346,7 @@ function run(opts = {}) {
         qml = self.qml[side]
         # The edit that replaces the stock trigger line is the whole commit body this lane and the stock-Stems patch share.
         commit = qml[qml.index(f"        if (actionIndex >= {side}Actions.length || /stem/i.test("):].split("    textSwipeInvalid:", 1)[0]
-        names = ("scStemsRow", "actionLabels", "actionCommitMessages", "actionColors")
+        names = ("scStemsRow", "scStemLabel", "actionLabels", "actionCommitMessages", "actionColors")
         exprs = "{" + ", ".join(f"{n}: {self.expr(side, n)!r}" for n in names) + "}"
         h = self.HARNESS.replace("EXPRESSIONS", exprs).replace("SIDEActions", f"{side}Actions").replace("COMMIT", commit)
         h = h.replace("const scStem = !!opts.scStem;", "const scStem = !!opts.scStem;")
@@ -359,12 +359,12 @@ function run(opts = {}) {
         res = self.script("left", r"""
 const r = run();
 assert.equal(r.scStemsRow, true);
-assert.deepEqual(r.labels, [...STOCK, 'Analyze Again']);
-assert.deepEqual(r.messages, [...STOCK, 'Analyze Again']);
+assert.deepEqual(r.labels, [...STOCK, 'Re-analyze']);
+assert.deepEqual(r.messages, [...STOCK, 'Re-analyze']);
 assert.deepEqual(r.colors, ['stock0', 'stock1', 'blue']);
 const c = run({commit: 2});
 assert.deepEqual(c.calls, [['route', true, false, true]]);     // asks first (render = true); nothing stock is triggered
-assert.equal(c.textCommitValid, 'Analyze Again');
+assert.equal(c.textCommitValid, 'Re-analyze');
 assert.deepEqual(run({commit: 0}).calls, [['stock', 0, 7]]);    // the primary stock actions are untouched
 assert.deepEqual(run({commit: 1}).calls, [['stock', 1, 7]]);
 """)
@@ -398,9 +398,37 @@ for (const opts of [
   assert.deepEqual(r.labels, opts.labels || STOCK, JSON.stringify(opts));
   assert.equal(r.colors.length, (opts.labels || STOCK).length, JSON.stringify(opts));
 }
-assert.deepEqual(run({stemsList: false, scStem: true}).labels, [...STOCK, 'Stems']);   // the old action is still the old one
+for (const stock of [true, false]) {
+  const base = {stemsList: false, labels: stock ? [...STOCK, 'Stems'] : STOCK, scStem: !stock};
+  for (const opts of [{}, {stems: 0}, {stems: 2}, {link: true}, {streaming: true}, {provider: 'TIDAL'}, {uri:'streaming://TIDAL/Track/9'}]) {
+    const result = run({...base, ...opts});
+    const expected = [...STOCK, Object.keys(opts).length ? 'Stems' : 'Re-analyze'];
+    assert.deepEqual(result.labels, expected);
+    assert.deepEqual(result.messages, expected);
+  }
+}
 """)
             self.assertEqual(res.returncode, 0, f"{side}: {res.stderr[-3000:]}")
+
+    def test_folder_markers_select_the_native_list_on_the_same_drive(self):
+        edits = bp.edits(False)
+        q = "".join(new for key in edits if key.endswith("/Craylist.qml") for _, new in edits[key])
+        self.assertIn("controller.select(scStemsSelection(currentModelIndex, updateIndexOnly)", q)
+        fn = re.search(r"    function scStemsSelection\(.*?\n    \}", q, re.S).group(0)
+        res = subprocess.run(["node", "-"], input=fn + r"""
+const assert = require("node:assert/strict");
+const ListsModel = {Stemslist:5}, rootModelIndex = {}, native = ['®©Stems©®',5], ordinary = ['Stems',1];
+const rows = [ordinary, native], marker = ['Stems\u2060',5];
+const model = {rowCount:p => p === rootModelIndex ? rows.length : 0,
+  index:(i,c,p) => p===rootModelIndex && !c ? rows[i] : null,
+  data:(idx,r) => idx[r===0 ? 0 : r===11 ? 1 : -1]};
+assert.equal(scStemsSelection(marker,false), native);
+assert.equal(scStemsSelection(marker,true), marker);
+for (const idx of [native, ordinary, ['Stems',5], ['Stems\u2060',1]]) assert.equal(scStemsSelection(idx,false), idx);
+rows.pop();
+assert.equal(scStemsSelection(marker,false), marker);
+""", capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_the_extra_action_never_renders_and_never_takes_the_stock_stream_path(self):
         for side in ("left", "right"):
@@ -428,7 +456,7 @@ assert.deepEqual(run({...base, stream: false, reroute: false}).calls,
             self.assertEqual(res.returncode, 0, f"{side}: {res.stderr[-3000:]}")
 
     def test_the_new_action_comes_after_however_many_stock_actions_a_side_has(self):
-        for side, label, colour, render in (("left", "Analyze Again", "blue", "true"), ("right", "Delete Stems", "red", "false")):
+        for side, label, colour, render in (("left", "Re-analyze", "blue", "true"), ("right", "Delete Stems", "red", "false")):
             res = self.script(side, r"""
 const three = ['Load Deck 1', 'Prepare List', 'Add to Playlist'], one = ['Load Deck 1'];
 for (const stock of [three, one]) {
@@ -447,7 +475,7 @@ for (const stock of [three, one]) {
     def test_the_stock_stems_branch_and_its_single_call_site_are_untouched(self):
         for side in ("left", "right"):
             q = self.qml[side]
-            self.assertIn('.concat(scStem ? [root.scT("Stems")] : [])', q)
+            self.assertIn('.concat(scStem ? [root.scT(scStemLabel)] : [])', q)
             self.assertIn(".concat(scStem ? [Style.systemBlue01Color] : [])", q)
             self.assertEqual(q.count("root.scReRoute(row, false)"), 1)
             self.assertIn(f"actionIndex >= {side}Actions.length || /stem/i.test(", q)

@@ -8459,10 +8459,22 @@ SERVICES_MAIN = """
 			if (!loaded.translator.state) continue
 			const uri = Planck.getProperty("/Engine/Deck" + d + "/Track/TrackUri")
 			const id = Planck.getProperty("/Engine/Deck" + d + "/Track/TrackId")
-			const theirs = scReNorm(uri && uri.translator ? uri.translator.string : "")
-			if (!theirs) return "unknown"
-			if (theirs === mine) return "loaded"
 			if (id && id.translator && String(id.translator.string || "") === String(uid)) return "loaded"
+			const theirs = scReNorm(uri && uri.translator ? uri.translator.string : "")
+			if (theirs === mine) return "loaded"
+			// A local file can have no TrackUri or TrackId. Engine's TrackNetworkPath
+			// uses a volume identifier instead of the mount point, even on this player.
+			const net = Planck.getProperty("/Engine/Deck" + d + "/Track/TrackNetworkPath")
+			const name = String(net && net.translator && net.translator.string || "").trim().normalize("NFC")
+			const m = /^net:\\/\\/[^/]+\\/[^/]+(\\/.+)$/i.exec(name)
+			const rel = /^\\/(?:media\\/[^/]+|data)(\\/.+)$/.exec(mine)
+			if (m && rel) {
+				const plain = scReNorm(m[1])
+				if (/[/](?:\\.{1,2})?(?:[/]|$)|[\\x00-\\x1f]/.test(plain)) return "unknown"
+				// Both plain names and URL-escaped names occur. Treat equal paths on
+				// different volumes conservatively; a volume name alone is not proof.
+				if (m[1] === rel[1] || plain === rel[1] || m[1] === mine || plain === mine) return "loaded"
+			} else if (!theirs) return "unknown"
 		}
 		return ""
 	}
@@ -8486,7 +8498,7 @@ SERVICES_MAIN = """
 	}
 	function scReCheck(uid, render) {
 		const del = render === false
-		if (scReFlow || scReRender) {
+		if (scReFlow || scReRender || root.scRePreparing) {
 			if (del) scReNotice("Delete Stems is already running. Wait for it to finish.")
 			else scReNotice("Analyze again is already running. Wait for it to finish.")
 			return false
@@ -8553,7 +8565,62 @@ SERVICES_MAIN = """
 		if (!scReCheck(uid, render)) return
 		// A question without its pin is not acted on.
 		if (!pin) { scReChanged("", false); return }
-		scReBegin(uid, render !== false, "", pin)
+		root.scRePrepare(uid, render !== false, pin)
+	}
+	// A player swipe is already confirmed. Pin its exact output before asking
+	// Engine to remove anything: on some players there is no tracksRemoved.
+	property var scRePreparing: null
+	Timer {
+		id: scRePrepareTimeout
+		interval: 15000
+		onTriggered: {
+			if (!root.scRePreparing) return
+			root.scRePreparing = null
+			root.scReChanged("", false)
+		}
+	}
+	function scRePrepare(uid, render, pin) {
+		const action = render ? "recalculate" : "delete"
+		const pending = {uid: uid}
+		root.scRePreparing = pending
+		scRePrepareTimeout.restart()
+		const finish = function(req) {
+			if (root.scRePreparing !== pending) return
+			scRePrepareTimeout.stop()
+			root.scRePreparing = null
+			if (!req || typeof req.id !== "string" || req.id.indexOf("player-") !== 0 || req.status !== "running") {
+				scReChanged("", false)
+				return
+			}
+			const want = scMgrPinOf(req)
+			if (req.action !== action || !want || !scReSame(pin, scMgrPinned(uid, want))) {
+				scMgrReport(req.id, "failed", "changed")
+				return
+			}
+			const busy = scReOccupancy(uid)
+			if (busy || scReFlow || scReRender) {
+				scMgrReport(req.id, busy === "loaded" ? "skipped" : "failed", busy === "loaded" ? "loaded" : "deck_unknown")
+				return
+			}
+			const origin = req.originTrackId > 0 && req.originUuid ? {id: Number(req.originTrackId), uuid: String(req.originUuid).toLowerCase()} : null
+			scReBegin(uid, render, req.id, pin, origin)
+		}
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/requests/player")
+			x.setRequestHeader("Content-Type", "application/json")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				let req = null
+				if (x.status === 200) {
+					try { req = JSON.parse(x.responseText).request } catch (e) {}
+				}
+				finish(req)
+			}
+			x.send(JSON.stringify({action: action, libraryUuid: pin.uuid, trackId: pin.tid, root: pin.root, file: pin.uri}))
+		} catch (e) {
+			finish(null)
+		}
 	}
 	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
 	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
@@ -8893,6 +8960,15 @@ SERVICES_MAIN = """
 	}
 	function scMgrReport(reqId, status, reason) {
 		if (!reqId || typeof XMLHttpRequest !== "function") return
+		if (String(reqId).indexOf("player-") === 0) {
+			if (status === "done") {
+				if (reason !== "render_started") scReNotice("The Stems were deleted.", true)
+			} else if (reason === "loaded") scReNotice("This track is loaded on a deck. Eject it from every deck before changing its Stems.")
+			else if (reason === "deck_unknown") scReNotice("A deck's state is unknown. Try again in a moment.")
+			else if (reason === "render_not_started") scReRenderFailed("")
+			else if (reason === "no_answer" || reason === "remove_failed") scReNotice("Deleting the Stems did not finish. Check the track in the Stems list.")
+			else scReChanged("", false)
+		}
 		try {
 			const x = new XMLHttpRequest()
 			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/requests/result")
@@ -8901,7 +8977,7 @@ SERVICES_MAIN = """
 		} catch (e) {}
 	}
 	function scMgrPoll() {
-		if (scReFlow || scReRender || scMgrPolling || typeof XMLHttpRequest !== "function") return
+		if (scReFlow || scReRender || root.scRePreparing || scMgrPolling || typeof XMLHttpRequest !== "function") return
 		scMgrPolling = true
 		try {
 			const x = new XMLHttpRequest()
@@ -14373,6 +14449,23 @@ def edits(dev: bool):
         # The other player's drive over Link (a network drive) offers no Stems, as in stock:
         # Engine has nowhere to write them and answers "not enough space" for a card with room.
         v + "BrowseView/Components/Craylist.qml": [
+            ("                controller.select(currentModelIndex, 1, true, updateIndexOnly)",
+             "                controller.select(scStemsSelection(currentModelIndex, updateIndexOnly), 1, true, updateIndexOnly)"),
+            ("    onCurrentModelIndexChanged: {", r"""    // The bridge's nested Stems rows are shortcuts, not track containers.
+    // Keep the breadcrumb and edit selection in this folder. Only the track
+    // source comes from the same device's native Stems list.
+    function scStemsSelection(index, updateIndexOnly) {
+        if (updateIndexOnly || !model || model.data(index, 0) !== "Stems\u2060"
+                || model.data(index, 11) !== ListsModel.Stemslist) return index
+        const count = model.rowCount(rootModelIndex)
+        for (let row = 0; row < count; ++row) {
+            const item = model.index(row, 0, rootModelIndex)
+            if (model.data(item, 11) === ListsModel.Stemslist && model.data(item, 0) === "®©Stems©®") return item
+        }
+        return index
+    }
+
+    onCurrentModelIndexChanged: {"""),
             ('import "BreadcrumbView"\n', 'import "BreadcrumbView"\nimport EngineOS.UI.Style 1.0\n'),
             ('    footer: Item {\n        objectName: "Craylist_Footer"\n', CRAYLIST_ANALYZE_UI + '    footer: Item {\n        objectName: "Craylist_Footer"\n'),
             ("Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive",
@@ -15411,7 +15504,7 @@ def edits(dev: bool):
     # left/right layer deck. Only "Deck N" actions; Prepare List etc. stay stock.
     for side, right in (("left", "false"), ("right", "true")):
         a = side + "Actions"
-        scs_label = "Analyze Again" if side == "left" else "Delete Stems"
+        scs_label = "Re-analyze" if side == "left" else "Delete Stems"
         scs_color = "Style.systemBlue01Color" if side == "left" else "Style.systemRed01Color"
         scs_render = "true" if side == "left" else "false"
         # #224: share the left-action template with Deck 2, including Stems-list exclusion.
@@ -15422,11 +15515,12 @@ def edits(dev: bool):
              # The Stems list (Engine's own list of tracks that have Stems) has no "Stems" action; its stemmed local rows get one of
              # ours instead: left Analyze Again, right Delete Stems. Both ask first (scReRoute -> scReAsk) and then use Engine's own removal.
              '    readonly property bool scStemsRow: typeof trackList !== "undefined" && trackList && trackList.isStemsList && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && row.modelData.stems === 3) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) && leftActions.every(action => !/stem/i.test(String(action.display && action.display.label || "")))\n'
+             '    readonly property string scStemLabel: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && !!(row.modelData && row.modelData.trackId > 0 && (row.stemState === 3 || row.modelData.stems === 3)) && !row.isStreamingTrack && !row.streamingProviderName && !/^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) ? "Re-analyze" : "Stems"\n'
              f"    readonly property int scDeck: root.scSwipeDeck({right})\n"
              "    function scLabel(s) { return scDeck > 0 ? String(s).replace(/\\d+/, scDeck) : s }\n"
-             f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(\"Stems\") : scLabel(action.display.label)).concat(scStem ? [root.scT(\"Stems\")] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
+             f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemLabel) : scLabel(action.display.label)).concat(scStem ? [root.scT(scStemLabel)] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
             (f"    readonly property list<string> actionCommitMessages: {a}.map(action => action.display.commitMessage)\n",
-             f"    readonly property list<string> actionCommitMessages: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : \"Stems\") : scLabel(action.display.commitMessage)).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : \"Stems\")] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
+             f"    readonly property list<string> actionCommitMessages: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : scStemLabel) : scLabel(action.display.commitMessage)).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : scStemLabel)] : []).concat(scStemsRow ? [root.scT(\"{scs_label}\")] : [])\n"),
             (f"    readonly property list<color> actionColors: {a}.map(action => action.display.color)\n",
              f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : []).concat(scStemsRow ? [{scs_color}] : [])\n"),
             (f"        {a}[actionIndex].trigger(row.index)\n",

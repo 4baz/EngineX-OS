@@ -80,6 +80,7 @@ const Planck = {
     if (k === 'SongLoaded') return prop(d.loaded);
     if (k === 'SongLoading') return prop(d.loading);
     if (k === 'TrackUri') return {translator: {string: d.uri}};
+    if (k === 'TrackNetworkPath') return {translator: {string: d.net}};
     if (k === 'TrackId') return {translator: {string: d.id}};
     return null;
   },
@@ -98,6 +99,8 @@ const queue = {
   continueStemsFileRemoval(v) { log.push(['continue', v]); },
 };
 const root = {
+  // Isolate the native queue state machine. The full player handshake is exercised in test_stems_manager_qml.
+  scRePrepare: (u, r, p) => scReBegin(u, r, "", p),
   scStemQueue: queue,
   scDeckList: () => listed,
   scReConfirm: (u, r, p) => scReConfirm(u, r, p),   // the real root passes the question's kind and its pinned track on
@@ -207,6 +210,28 @@ decks[3].loaded = true; decks[3].uri = 'file:///media/USB/Music/Song.flac';
 asks()[0].cb(Prompt.AcceptRole);
 assert.deepEqual(log, []); assert.equal(scReFlow, null);
 assert.match(notices()[0], /loaded on a deck/);
+""")
+
+    def test_loaded_decks_with_only_the_native_network_path(self):
+        self.js(r"""
+idle(); listed = [1, 3];
+rowUri = 'file:///media/USB/Music/Caf%C3%A9%201.flac';
+decks[1] = {loaded:true, loading:false, uri:'', net:'net://device/a123/Music/Other.flac'};
+decks[2] = {loaded:true, loading:false, uri:'', net:'net://peer/b123/Music/Else.flac'};
+assert.equal(scReOccupancy('42'), '');
+decks[3] = {loaded:true, loading:false, uri:'', net:'net://player/c123/Music/Cafe\u0301%201.flac'};
+assert.equal(scReOccupancy('42'), 'loaded');
+for (const net of ['net://device/vol', 'no path', 'net://a/b/../other', 'net://a/b/']) {
+  decks[3].net = net;
+  assert.equal(scReOccupancy('42'), 'unknown', net);
+}
+rowUri = 'file:///data/music/sample1.wav';
+decks[3].net = 'net://11e89023-6723-40ab-bb13-fdcbee75e4ef/c54d975471d04323/music/sample1.wav';
+assert.equal(scReOccupancy('42'), 'loaded');
+decks[3].net = 'net://device/vol/music/sample2.wav';
+assert.equal(scReOccupancy('42'), '');
+decks[3].loading = true;
+assert.equal(scReOccupancy('42'), 'unknown');
 """)
 
     def test_unknown_deck_state_fails_closed(self):
