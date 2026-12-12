@@ -10,10 +10,12 @@ import shutil
 import subprocess
 import unittest
 
-from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, timer_body  # noqa: E402  (also puts tools/ui-mod on sys.path)
+from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, present_functions, timer_body  # noqa: E402  (also puts tools/ui-mod on sys.path)
 
-FUNCS = ["scReUri", "scReNorm", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
-         "scReRenderFailed", "scReQueued", "scReRenderLate", "scReWarning", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
+FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
+         "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
+         "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
+         "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
@@ -37,7 +39,7 @@ const del = () => ({id: 'r2', action: 'delete', libraryUuid: 'u', trackId: 42});
 
 
 def run(body):
-    src = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)
+    src = present_functions(FUNCS)
     script = PRELUDE + EXTRA + src + "\n" + body
     chk = subprocess.run(["node", "--check", "-"], input=script, capture_output=True, text=True)
     assert chk.returncode == 0, chk.stderr
@@ -268,7 +270,7 @@ assert.equal(gets.length, 2);
 
     def test_the_deck_flow_still_asks_the_dj_for_its_own_taps(self):
         self.js(r"""
-scReConfirm('42');                                               // the deck's own "Analyze Again" path
+scReConfirm('42', true, scRePin('42'));                          // the deck's own "Analyze Again" path: its question's pinned track comes with it
 assert.deepEqual(scReFlow, {uid: '42', warned: false});    // no request id: nothing is reported
 scReRemoved([42]);
 assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
@@ -276,7 +278,7 @@ assert.deepEqual(sent, []);                                      // nothing repo
 """)
 
     def test_no_go_side_file_deletion_or_journal_in_the_deck_code(self):
-        src = "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)
+        src = present_functions(FUNCS)
         for word in ("unlink", "journal", "replay"):
             self.assertNotIn(word, src.lower())
 

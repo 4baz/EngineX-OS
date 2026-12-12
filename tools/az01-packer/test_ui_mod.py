@@ -25,13 +25,18 @@ SRC = BUILD_PACKS.read_text()
 
 
 def extract_qml_js_block(text, marker, start=0):
-    """Return the balanced JavaScript block beginning at a QML handler marker."""
+    """Return the balanced JavaScript block beginning at a QML handler marker.
+
+    Braces inside strings and comments do not count. Comments are skipped on purpose: an apostrophe in a // comment
+    ("the controller's centre LED") is not the start of a string, and reading it as one made a block run on to
+    wherever the quotes happened to balance again."""
     marker_at = text.index(marker, start)
     brace_at = text.index("{", marker_at)
     depth = 0
     quote = None
     escaped = False
-    for index in range(brace_at, len(text)):
+    index = brace_at
+    while index < len(text):
         char = text[index]
         if quote:
             if escaped:
@@ -40,8 +45,15 @@ def extract_qml_js_block(text, marker, start=0):
                 escaped = True
             elif char == quote:
                 quote = None
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
             continue
-        if char in "'\"`":
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = len(text) if end < 0 else end + 2
+            continue
+        elif char in "'\"`":
             quote = char
         elif char == "{":
             depth += 1
@@ -49,6 +61,7 @@ def extract_qml_js_block(text, marker, start=0):
             depth -= 1
             if depth == 0:
                 return text[brace_at:index + 1]
+        index += 1
     raise AssertionError(f"unclosed QML JavaScript block: {marker}")
 
 
@@ -901,6 +914,7 @@ function run(opts = {}) {
     const ACTIONS = actions;
     const scDeck = opts.deck || 0;
     let scStemBusy = false;
+    const scStemsRow = false;   // an ordinary list: the Stems list's own extra action is not in play
     LABEL_FUNCTION
     const Planck = {
         librarianController: {stemsQueueManager: {
@@ -14645,7 +14659,7 @@ const msgsExpr = {json.dumps(msgs_expr)};
 function commit(answer) {{
     const calls = [];
     let scStemBusy = false;
-    const scLabel = s => s, scStem = true;
+    const scLabel = s => s, scStem = true, scStemsRow = false;
     const root = {{scT: s => 'T:' + s, scDeckList: () => [1, 2], scStemStream: id => {{ calls.push(['stream', id]); return answer; }}}};
     const Planck = {{librarianController: {{stemsQueueManager: {{startRenderTracks: id => calls.push(['render', id])}}}}}};
     const row = {{index: 3, modelData: {{trackId: 99}}}}, scDeck = 0, trackList = {{}};
@@ -14789,7 +14803,7 @@ const assert = require('assert');
 const msgsExpr = {json.dumps(msgs_expr)};
 function runFor(decks) {{
     let scStemBusy = false;
-    const scLabel = s => s;
+    const scLabel = s => s, scStemsRow = false;
     const root = {{
         scT: s => 'T:' + s,
         scDeckList: () => decks,
@@ -14848,7 +14862,7 @@ const assert = require('assert');
 const msgsExpr = {json.dumps(msgs_expr)};
 function taps(decks, answers) {{
     let scStemBusy = false, textCommitValid, answer;
-    const scLabel = s => s, scStem = true;
+    const scLabel = s => s, scStem = true, scStemsRow = false;
     const root = {{scT: s => 'T:' + s, scDeckList: () => decks, scStemStream: id => answer}};
     const Planck = {{librarianController: {{stemsQueueManager: {{startRenderTracks: () => {{}}}}}}}};
     const row = {{index: 3, modelData: {{trackId: 99}}}}, scDeck = 0, trackList = {{}};
@@ -18388,7 +18402,7 @@ assert.strictEqual(xhrs.length, 2);
 const assert = require('assert');
 const msgs = %s;
 function say(decks, busy) {
-    const scStemBusy = busy, scLabel = s => s, scStem = true, leftActions = [], rightActions = [];
+    const scStemBusy = busy, scLabel = s => s, scStem = true, scStemsRow = false, leftActions = [], rightActions = [];
     const root = {scT: s => 'T:' + s, scDeckList: () => decks};
     return eval(msgs)[0];
 }

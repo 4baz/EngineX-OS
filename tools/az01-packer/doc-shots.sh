@@ -8,6 +8,7 @@
 #   DOC_SHOT_ALL=1             Render all documentation screenshots (Console, Settings pages, Copy, About)
 #   DOC_SHOT_CONSOLE=1         Render Web Console screenshots (14, 15) in 3 languages
 #   DOC_SHOT_SETTINGS_PAGES=1  Render Settings -> Device (06b) and Services (13) in 3 languages
+#                              (DOC_SHOT_PAGES="library" renders only Settings -> Library, 13b)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
@@ -359,9 +360,12 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
     echo "==> Rendering Settings pages screenshots (06b, 13)..."
     for spec in en:en zh-Hans:zh-CN zh-Hant:zh-TW; do
         pack=${spec%%:*}; language=${spec#*:}
-        for page in device services; do
+        for page in ${DOC_SHOT_PAGES:-device services}; do
             if [ "$page" = device ]; then
                 tabs='["Device", "设备", "裝置"]'; rows='["High-speed SD card", "高速 SD 卡模式"]'
+            elif [ "$page" = library ]; then
+                # Settings -> Library with the Stems Processing row under Show Stems List (DOC_SHOT_PAGES=library)
+                tabs='["Library", "曲库", "曲庫"]'; rows='["Stems Processing", "Stems 分轨方式", "Stems 分軌方式"]'
             else
                 tabs='["Services", "服务", "服務"]'; rows='["Remote Load (LAN API)", "远程加载（局域网 API）", "遠端載入（區域網路 API）"]'
             fi
@@ -379,7 +383,10 @@ from PIL import Image
 import sys
 raw, repo = map(Path, sys.argv[1:])
 for language in ('en', 'zh-CN', 'zh-TW'):
-    for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png')):
+    for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png'),
+                       ('library', '13b-preferences-library.png')):
+        if not (raw/f'{language}-{page}.png').exists():
+            continue    # DOC_SHOT_PAGES asked for fewer pages
         out = repo/'docs/assets/screenshots'/language/name
         out.parent.mkdir(parents=True, exist_ok=True)
         Image.open(raw/f'{language}-{page}.png').convert('RGB').save(out)

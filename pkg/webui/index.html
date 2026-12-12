@@ -185,6 +185,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
    <button class="btn" id="stemsDelSelBtn" onclick="action(()=>stemsRequest('delete',selectedStemRows()))" data-i18n="stemsMgrDelSel" disabled></button>
   </div>
   <div id="stemsRows" class="rows"></div>
+  <div id="stemsProblems" role="status" style="display:none"></div>
   <div id="stemsReqs" class="rows" role="status"></div>
  </section>
 </div>
@@ -322,6 +323,8 @@ stemsMgrConfirmDel:['Delete the Stems of {0} track(s)? They are not rendered aga
 stemsMgrDesktopWarn:['Some of these Stems were made by Engine DJ Desktop. The deck cannot recreate them with the same renderer; they will be replaced or removed.','其中部分 Stems 由 Engine DJ Desktop 生成。碟机无法用同一渲染器重新生成它们；它们将被替换或删除。','其中部分 Stems 由 Engine DJ Desktop 產生。碟機無法用同一渲染器重新產生它們；它們將被取代或刪除。','Algunos de estos Stems los creó Engine DJ Desktop. El deck no puede recrearlos con el mismo renderizador; se sustituirán o se eliminarán.'],
 stemsMgrQueued:['{0} request(s) sent to the deck, {1} not sent.','已向碟机发送 {0} 个请求，{1} 个未发送。','已向碟機傳送 {0} 個請求，{1} 個未傳送。','{0} solicitud(es) enviadas al deck, {1} no enviadas.'],
 stemsMgrIdle:['Press Scan / Refresh to list the Stems.','点按“扫描 / 刷新”列出 Stems。','點按「掃描 / 重新整理」列出 Stems。','Pulsa Escanear / Actualizar para listar los Stems.'],
+stemsMgrProblems:['{0} of {1} request(s) did not complete:','{1} 个请求中有 {0} 个未完成：','{1} 個請求中有 {0} 個未完成：','{0} de {1} solicitud(es) no se completaron:'],
+stemsMgrRecent:['Showing the newest {0} of {1} requests.','显示最新的 {0} 个请求，共 {1} 个。','顯示最新的 {0} 個請求，共 {1} 個。','Se muestran las {0} solicitudes más recientes de {1}.'],
 stemsMgrReqRecalculate:['Recalculate','重新分析','重新分析','Recalcular'],
 stemsMgrReqDelete:['Delete','删除','刪除','Eliminar'],
 stemsMgrSt_pending:['waiting for the deck','等待碟机','等待碟機','esperando al deck'],
@@ -1156,7 +1159,13 @@ async function stemsRequest(act,rows){rows=rows.filter(stemRowOk);if(!rows.lengt
 // A reason from the server or the deck is a stable code: show its text in the Console's language. Only a code
 // this page does not know falls back to the raw string.
 function stemsWhy(r){const k='stemsMgrWhy_'+r;return r?(T[k]?t(k):r):''}
-function renderStemsRequests(list){const box=$('stemsReqs');box.replaceChildren();for(const q of list.slice().reverse().slice(0,20)){const row=document.createElement('div');row.className='row';const sp=document.createElement('span');const b=document.createElement('b');b.textContent=q.title||('#'+q.trackId);sp.append(b);const sm=document.createElement('small');const kReq='stemsMgrReq'+(q.action==='delete'?'Delete':'Recalculate'),kSt='stemsMgrSt_'+q.status;sm.textContent=[t(kReq),t(kSt),stemsWhy(q.reason)].filter(Boolean).join(' · ');sp.append(sm);row.append(sp);box.append(row)}}
+function stemsRequestRow(q){const row=document.createElement('div');row.className='row';const sp=document.createElement('span');const b=document.createElement('b');b.textContent=q.title||('#'+q.trackId);sp.append(b);const sm=document.createElement('small');const kReq='stemsMgrReq'+(q.action==='delete'?'Delete':'Recalculate'),kSt='stemsMgrSt_'+q.status;sm.textContent=[t(kReq),t(kSt),stemsWhy(q.reason)].filter(Boolean).join(' · ');sp.append(sm);row.append(sp);return row}
+// Every request that did not complete stays listed here, with its reason, for as long as the server keeps the list: the 20 newest
+// requests below would push an early failure of a big batch out of sight.
+function renderStemsProblems(bad,total){const box=$('stemsProblems');box.replaceChildren();box.style.display=bad.length?'':'none';if(!bad.length)return;const head=document.createElement('b');head.textContent=t('stemsMgrProblems',bad.length,total);box.append(head);const rows=document.createElement('div');rows.className='rows';for(const q of bad)rows.append(stemsRequestRow(q));box.append(rows)}
+// A failure stays listed until the same track has a later request that is done: a retry that worked clears it, a retry that is still running does not.
+function stemsProblemRows(list){const key=q=>(q.libraryUuid||'')+'|'+q.trackId;return list.filter((q,i)=>(q.status==='failed'||q.status==='skipped')&&!list.slice(i+1).some(r=>key(r)===key(q)&&r.status==='done'))}
+function renderStemsRequests(list){const box=$('stemsReqs');box.replaceChildren();renderStemsProblems(stemsProblemRows(list),list.length);for(const q of list.slice().reverse().slice(0,20))box.append(stemsRequestRow(q));if(list.length>20){const sm=document.createElement('small');sm.textContent=t('stemsMgrRecent',20,list.length);box.append(sm)}}
 async function showStemsRequests(){const v=await api('stems/requests');const list=v.requests||[];renderStemsRequests(list);const live=list.some(q=>q.status==='pending'||q.status==='running');clearTimeout(stemsPoll);if(live){stemsHadLive=true;stemsPoll=setTimeout(()=>showStemsRequests().catch(()=>{}),3000)}else if(stemsHadLive){stemsHadLive=false;if(stemsLoaded){lastStemsData=await api('stems/files');renderStemsFiles()}}}
 async function showStemsFiles(){lastStemsData=await api('stems/files');stemsLoaded=true;renderStemsFiles();await showStemsRequests()}
 function ensureStemsLoaded(){if(stemsLoaded||stemsLoading)return;stemsLoading=true;showStemsFiles().catch(()=>{}).finally(()=>{stemsLoading=false})}

@@ -20,8 +20,10 @@ import legacy_names as legacy  # noqa: E402
 
 BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 QRC_540 = Path(os.environ.get("ENGINEX_QRC", str(Path(legacy.LAB) / "5.4.0" / "qrc")))
-FUNCS = ["scReUri", "scReNorm", "scReOccupancy", "scReNotice", "scReRoute", "scReCheck", "scReAsk",
-         "scReConfirm", "scReBegin", "scReRemoved", "scReRenderFailed", "scReQueued", "scReRenderLate", "scReWarning"]
+FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog", "scReChanged",
+         "scReOccupancy", "scReNotice", "scReRoute", "scReCheck", "scReAsk",
+         "scReConfirm", "scReBegin", "scReRemoved", "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate",
+         "scStemOriginFetch", "scReWarning"]
 
 
 def extract_fn(src, name):
@@ -45,10 +47,17 @@ def timer_body(src):
     return m.group(2)
 
 
+def present_functions(names, src=None):
+    """The listed functions that exist in the pack source: a test of a newer function then fails on its assertions, not on a
+    missing name, when it runs against older production code."""
+    src = bp.SERVICES_MAIN if src is None else src
+    return "\n".join(extract_fn(src, f) for f in names if re.search(rf"\tfunction {re.escape(f)}\(", src))
+
+
 PRELUDE = r"""
 const assert = require('node:assert/strict');
 const Prompt = {Info: 1, Warning: 2, Ok: 4, RejectRole: 10, AcceptRole: 12};
-let scReFlow = null;
+let scReFlow = null, scReFlowPin = null;
 let scReRender = null, scReAsking = '', scReAskSeq = 0, scReOpenAt = {}, scReStaleUid = '';
 let timerArmed = false, renderTimerArmed = false;
 const scReTimeout = {restart() { timerArmed = true; }, stop() { timerArmed = false; }};
@@ -59,6 +68,7 @@ const prompts = [];        // posted prompts
 const decks = {};          // d -> {loaded, loading, uri, id}; a missing deck has no properties
 let listed = [1, 2];
 let rowUri = 'file:///media/USB/Music/Song.flac';
+let rowDb = 'file:///x/m.db', rowUuid = 'u';   // where Engine says the track's library is, and its database UUID
 let removeThrows = false, renderThrows = false;
 function prop(v) { return {translator: {state: !!v, string: String(v === undefined ? '' : v)}}; }
 const Planck = {
@@ -74,7 +84,7 @@ const Planck = {
     return null;
   },
   librarianController: {collectionController: {
-    getTrackUrisFromUniversalIds: ids => rowUri ? ('file:///x/m.db?databaseUuid=u&trackId=' + ids[0] + '&uri=' + rowUri + '#' + encodeURIComponent(rowUri)) : ''
+    getTrackUrisFromUniversalIds: ids => rowUri ? (rowDb + '?databaseUuid=' + rowUuid + '&trackId=' + ids[0] + '&uri=' + rowUri + '#' + encodeURIComponent(rowUri)) : ''
   }},
 };
 const PlanckGUI = {views: {prompts: {drop(id) { dropped.push(id); }, post(msg) {
@@ -90,9 +100,13 @@ const queue = {
 const root = {
   scStemQueue: queue,
   scDeckList: () => listed,
-  scReConfirm: u => scReConfirm(u),
+  scReConfirm: (u, r, p) => scReConfirm(u, r, p),   // the real root passes the question's kind and its pinned track on
 };
 function scT(s) { return s; }
+// Properties of the root in QML: one storage for root.x and x, as there.
+Object.assign(root, {scStemOrigin: {}, scStemSrc: {}, scStemSrcVer: 0, scStemSrcEpoch: ''});
+for (const k of ['scStemOrigin', 'scStemSrc', 'scStemSrcVer', 'scStemSrcEpoch'])
+  Object.defineProperty(globalThis, k, {get: () => root[k], set: v => { root[k] = v; }, configurable: true});
 function idle() { for (const d of [1, 2, 3, 4]) decks[d] = {loaded: false, loading: false, uri: '', id: ''}; }
 idle();
 const row = (stems, extra) => Object.assign({index: 5, stemState: stems, isStreamingTrack: false, streamingProviderName: '',
@@ -103,7 +117,7 @@ const asks = () => prompts.filter(p => p.msg.id === 'EngineXAnalyzeAgain');
 
 
 def run_node(body, funcs_src=None):
-    src = funcs_src or "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)
+    src = funcs_src or present_functions(FUNCS)
     script = PRELUDE + src + "\n" + body
     chk = subprocess.run(["node", "--check", "-"], input=script, capture_output=True, text=True)
     assert chk.returncode == 0, chk.stderr
@@ -296,7 +310,7 @@ assert.match(notices()[0], /not available/);
 """)
 
     def test_every_new_string_is_translated_in_all_languages(self):
-        keys = set(re.findall(r'scT\("([^"]+)"\)', "\n".join(extract_fn(bp.SERVICES_MAIN, f) for f in FUNCS)))
+        keys = set(re.findall(r'scT\("([^"]+)"\)', present_functions(FUNCS)))
         keys |= set(re.findall(r'scReNotice\("([^"]+)"\)', bp.SERVICES_MAIN))
         keys |= set(re.findall(r'(?:p\.message = scT)\("([^"]+)"\)', bp.SERVICES_MAIN))
         self.assertGreaterEqual(len(keys), 9, keys)
@@ -359,6 +373,7 @@ assert.equal(notices().length, 1);
 
     def test_S2c_engine_naming_the_exact_track_confirms_the_render_without_a_notice(self):
         self.js(r"""
+rowDb = 'file:///media/USB/Engine%20Library/Database2/m.db'; rowUuid = '0a1b2c3d';   // the track is on the USB stick
 scReRoute(row(3), false); asks()[0].cb(Prompt.AcceptRole);
 scReRemoved([42]);
 scReQueued('/media/USB/Engine Library/42 0a1b2c3d');    // a USB library: the same shape
@@ -562,6 +577,7 @@ class StemsReanalyzeBuiltQmlTest(unittest.TestCase):
 const trackList = {pCurrentIndex: {translator: {unnormalized: -1}}};
 let scStemBusy = false, textCommitValid = '';
 const scDeck = 0;
+const scStemsRow = false;                   // an ordinary list row: the Stems list's own actions are not in play
 const leftActions = [{display: {label: 'Prepare', commitMessage: 'p'}, trigger: i => log.push(['stock', i])}];
 const actionCommitMessages = ['p', 'Stems'];
 const streamCalls = [];

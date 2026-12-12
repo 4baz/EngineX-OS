@@ -949,3 +949,17 @@ Analyze again is already running. Wait for it to finish.	正在重新分析，�
 Analyze again is not available.	无法使用重新分析。	無法使用重新分析。	Analizar de nuevo no está disponible.
 Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.	重新分析未完成。若曲目没有 Stems，请点按 Stems 进行分析。	重新分析未完成。若曲目沒有 Stems，請點按 Stems 進行分析。	El nuevo análisis no terminó. Si la pista no muestra Stems, toca Stems para analizarla.
 The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.	Stems 已删除，但无法开始新的分析。请点按 Stems 分析该曲目。	Stems 已刪除，但無法開始新的分析。請點按 Stems 分析該曲目。	Se quitaron los Stems pero no se pudo iniciar el nuevo análisis. Toca Stems para analizar la pista.
+Delete Stems	删除 Stems	刪除 Stems	Borrar Stems
+Delete Stems?	删除 Stems？	刪除 Stems？	¿Borrar Stems?
+Delete the Stems of this track? They are not analyzed again.	删除此曲目的 Stems？删除后不会重新分析。	刪除此曲目的 Stems？刪除後不會重新分析。	¿Borrar los Stems de esta pista? No se analizarán de nuevo.
+The Stems were deleted.	Stems 已删除。	Stems 已刪除。	Se borraron los Stems.
+Deleting the Stems did not finish. Check the track in the Stems list.	删除 Stems 未完成。请在 Stems 分轨列表中检查该曲目。	刪除 Stems 未完成。請在 Stems 分軌列表中檢查該曲目。	No terminó el borrado de los Stems. Revisa la pista en la lista de Stems.
+This track is loaded on a deck. Eject it from every deck before deleting its Stems.	此曲目已载入碟轨。请先从所有碟轨弹出，再删除其 Stems。	此曲目已載入碟軌。請先從所有碟軌彈出，再刪除其 Stems。	La pista está cargada en un deck. Expúlsala de todos los decks antes de borrar sus Stems.
+Delete Stems is already running. Wait for it to finish.	正在删除 Stems，请等待其完成。	正在刪除 Stems，請等待其完成。	Ya se están borrando los Stems. Espera a que termine.
+Delete Stems is not available.	无法使用删除 Stems。	無法使用刪除 Stems。	Borrar Stems no está disponible.
+HTDemucs	HTDemucs	HTDemucs	HTDemucs
+HPSS	HPSS	HPSS	HPSS
+Deck	本机	本機	Deck
+Desktop	桌面版	桌面版	Desktop
+This track changed or could not be checked. Open it again from the list and try again.	此曲目已变化或无法确认。请从列表重新打开该曲目后再试。	此曲目已變化或無法確認。請從列表重新開啟該曲目後再試。	La pista cambió o no se pudo comprobar. Ábrela de nuevo desde la lista e inténtalo otra vez.
+This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.	此曲目的 Stems 删除后曲目发生了变化。请从列表重新打开该曲目，再点按 Stems 进行分析。	此曲目的 Stems 刪除後曲目發生了變化。請從列表重新開啟該曲目，再點按 Stems 進行分析。	La pista cambió después de quitar sus Stems. Ábrela de nuevo desde la lista y toca Stems para analizarla.

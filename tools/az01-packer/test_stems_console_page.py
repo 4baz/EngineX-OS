@@ -57,7 +57,7 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
          "showStemsFiles"]
 # Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
 # their assertions, not on a missing function) against a page from before the fix.
-OPTIONAL_FUNCS = ["stemsWhy"]
+OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -258,6 +258,90 @@ console.log(JSON.stringify(out));process.exit(0)""" % json.dumps(keys))
                     self.assertIn(o["want"], o["text"], o)
                     self.assertNotIn(o["code"], o["text"].replace(o["want"], ""), o)  # the code itself is not shown
         self.assertIn("<b>odd</b>", r["unknown"])                    # only an unknown code falls back, as plain text
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class PageBulkFailures(unittest.TestCase):
+    """Task 153 review: the list of requests shows the 20 newest, so a failure of an early row of a bigger batch was never shown."""
+
+    BATCH = """
+const batch=(n,bad)=>Array.from({length:n},(_,i)=>({action:'recalculate',id:'r'+i,trackId:i+1,title:'song'+i,
+  status:bad(i)?'failed':'pending',reason:bad(i)?'render_not_started':''}));
+const text=el=>all(el).map(e=>e.textContent).join(' / ');
+"""
+
+    def test_a_failed_early_row_of_a_21_song_batch_is_shown_while_it_runs_and_after_in_every_language(self):
+        r = run_node(self.BATCH + """
+const q=batch(21,i=>i===0);q[0].title='FIRST';
+const out={};
+for(const l of LANGS){lang=l;
+  const snap=()=>{renderStemsRequests(q);const txt=text($('stemsProblems'));
+    return {first:txt.includes('FIRST'),reason:txt.includes(t('stemsMgrWhy_render_not_started')),count:txt.includes(t('stemsMgrProblems',1,21)),
+            visible:$('stemsProblems').style.display!=='none',shown:$('stemsReqs').children.length}};
+  out[l]={during:snap()};
+  q.slice(1).forEach(o=>o.status='done');out[l].finished=snap();
+  q.slice(1).forEach(o=>o.status='pending');}
+console.log(JSON.stringify(out));process.exit(0)""")
+        self.assertEqual(sorted(r), ["en", "es", "zh-Hans", "zh-Hant"], r)
+        for lang, phases in r.items():
+            for phase, o in phases.items():
+                self.assertTrue(o["first"], (lang, phase, o))      # the track
+                self.assertTrue(o["reason"], (lang, phase, o))     # the reason, in the Console's language
+                self.assertTrue(o["count"], (lang, phase, o))      # the lasting count
+                self.assertTrue(o["visible"], (lang, phase, o))
+
+    def test_every_affected_row_is_listed_not_only_the_newest_20(self):
+        r = run_node(self.BATCH + """
+const q=batch(60,i=>i%2===0);q[1].status='skipped';q[1].reason='loaded';   // 30 failed, 1 of the others skipped
+renderStemsRequests(q);
+const rows=all($('stemsProblems')).filter(e=>e.className==='row');
+console.log(JSON.stringify({problems:rows.length,recent:$('stemsReqs').children.length,head:$('stemsProblems').children[0].textContent,
+  titles:rows.map(e=>text(e)).filter(x=>x.includes('song0')||x.includes('song58')||x.includes('song1 ')).length,
+  hasLoaded:text($('stemsProblems')).includes(t('stemsMgrWhy_loaded'))}));process.exit(0)""")
+        self.assertEqual(r["problems"], 31, r)                      # 30 failed + 1 skipped, all of them
+        self.assertEqual(r["recent"], 21, r)                        # the 20 newest and a note that more exist
+        self.assertIn("31", r["head"])
+        self.assertIn("60", r["head"])
+        self.assertTrue(r["hasLoaded"], r)
+        self.assertGreaterEqual(r["titles"], 2, r)
+
+    def test_nothing_is_shown_while_nothing_failed_and_a_title_is_never_markup(self):
+        r = run_node(self.BATCH + """
+const ok=batch(5,()=>false);ok.forEach(o=>o.status='done');
+renderStemsRequests(ok);
+const quiet={hidden:$('stemsProblems').style.display==='none',empty:$('stemsProblems').children.length===0,recent:$('stemsReqs').children.length};
+const evil=batch(1,()=>true);evil[0].title='<img src=x onerror=alert(1)>';
+renderStemsRequests(evil);
+const el=all($('stemsProblems')).find(e=>e.textContent==='<img src=x onerror=alert(1)>');
+console.log(JSON.stringify({quiet,asText:!!el&&el.tag==='b'&&el.children.length===0}));process.exit(0)""")
+        self.assertTrue(r["quiet"]["hidden"] and r["quiet"]["empty"], r)
+        self.assertEqual(r["quiet"]["recent"], 5, r)
+        self.assertTrue(r["asText"], r)                             # set as text, not parsed as HTML
+
+    def test_a_failure_goes_when_a_later_request_for_the_same_track_is_done_and_stays_when_it_is_not(self):
+        r = run_node(self.BATCH + """
+const mk=(id,t,status,reason)=>({action:'recalculate',id,libraryUuid:'u',trackId:t,title:'song'+t,status,reason:reason||''});
+const count=q=>{renderStemsRequests(q);return all($('stemsProblems')).filter(e=>e.className==='row').length};
+const out={};
+out.failedOnly=count([mk('a',1,'failed','render_not_started'),mk('b',2,'done')]);
+out.retryDone=count([mk('a',1,'failed','render_not_started'),mk('b',1,'done')]);
+out.retryRunning=count([mk('a',1,'failed','render_not_started'),mk('b',1,'running')]);
+out.retryFailedAgain=count([mk('a',1,'failed','render_not_started'),mk('b',1,'failed','remove_failed')]);
+out.otherLibrary=count([mk('a',1,'failed','x'),Object.assign(mk('b',1,'done'),{libraryUuid:'v'})]);
+out.doneThenFailed=count([mk('a',1,'done'),mk('b',1,'failed','x')]);
+console.log(JSON.stringify(out));process.exit(0)""")
+        self.assertEqual(r, {"failedOnly": 1, "retryDone": 0, "retryRunning": 1, "retryFailedAgain": 2,
+                             "otherLibrary": 1, "doneThenFailed": 1}, r)
+
+    def test_the_request_list_keeps_the_rows_it_showed_before(self):
+        r = run_node(self.BATCH + """
+const q=batch(3,()=>false);q[2].status='done';
+renderStemsRequests(q);
+console.log(JSON.stringify({recent:$('stemsReqs').children.length,first:text($('stemsReqs').children[0]).includes('song2'),
+  hidden:$('stemsProblems').style.display==='none'}));process.exit(0)""")
+        self.assertEqual(r["recent"], 3, r)
+        self.assertTrue(r["first"], r)                              # newest first, as before
+        self.assertTrue(r["hidden"], r)
 
 
 class PageKeys(unittest.TestCase):
