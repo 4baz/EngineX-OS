@@ -85,5 +85,6 @@ All five commits of `duet/1-beatgridx-review` apply. One conflict, in `serveAnal
   (`stream_overview.go`, `shadow.go`), not from a deck's database.
 - CPU sharing on CPU3 was reasoned from the code, not measured.
 - Test runs here (Go 1.26, amd64, `-race`): `pkg/analyzer/...` and `pkg/resourceguard` pass; the 78 analysis tests in
-  `pkg/webui` (`analyzer_*`, `analysis_host`, `jobs_*`, `library_analysis*`) pass. The full `pkg/webui` run is in
-  the issue comment.
+  `pkg/webui` (`analyzer_*`, `analysis_host`, `jobs_*`, `library_analysis*`) pass. The full `pkg/webui` run has the
+  same two failures as on the unchanged snapshot in issue #1, both from this sandbox's network and outside this
+  scope: `TestProlinkDiag` and `TestTidalGatewayLoginAndHint`.
