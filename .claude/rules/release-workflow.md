@@ -56,9 +56,9 @@ python3 -m unittest discover -s tools/az01-packer
 python3 -m unittest discover -s tools/stems
 # C 单测：编译命令写在各文件头部
 #   tools/ui-mod/test_dsp_smooth.c（另跑 ASan/UBSan 与 TSan 各一次）
-#   tools/ui-mod/test_stems_feature.c（arm-linux-gnueabihf-gcc 编译，编译机上原生运行；参数给 5.4.0、5.4.0-sclive4 与 5.4.0-az04 三个底包的 Engine；5.0.4 与 5.3.0 的 Engine 会被当前 hook 按设计拒绝并 abort，不要再用）
+#   tools/ui-mod/test_stems_feature.c（arm-linux-gnueabihf-gcc 编译，编译机上原生运行；参数给三个 32 位 5.4.0 底包的 Engine（SC5000、SC LIVE 4 与 PRIME 4+）；64 位 AZ04 的 Engine 不能给它（armhf 测试按 ELF32 读取会 abort），AZ04 由 test_az04_hook.c 覆盖；5.0.4 与 5.3.0 的 Engine 会被当前 hook 按设计拒绝并 abort，不要再用）
 #   tools/edisksd-hook/test_edisksd_hook.c（--mounts 只在 unshare -m 里跑）
-#   tools/ui-mod/test_az04_hook.c（AZ04 64 位 hook：编译机原生 gcc 编译，参数给 5.4.0-az04 的 Engine；其余 5.4.0 与 5.4.0-sclive4 的 Engine 用于 test_stems_feature.c）
+#   tools/ui-mod/test_az04_hook.c（AZ04 64 位 hook：编译机原生 gcc 编译，参数给 5.4.0-az04 的 Engine；三个 32 位 5.4.0 的 Engine 用于 test_stems_feature.c）
 #   tools/ui-mod/test_rt_budget.c（#237 音频回调实时预算：编译机原生 gcc 与 arm-linux-gnueabihf-gcc 各编译运行一次，退出码须为 0）
 #   tools/ui-mod/test_rt_callback.c（#237 钩子真实音频函数：不得调用分配、加锁、等待、I/O，且每块在预算内；原生与 armhf 各跑一次，再跑 `selftest`，两者退出码均须为 0）
 ```
