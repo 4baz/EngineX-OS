@@ -47,14 +47,16 @@ type testAnalysisError string
 func (e testAnalysisError) Error() string { return string(e) }
 
 // The length estimate behind the deadline must not undershoot the common low bitrates: a 128 kbit/s MP3 or AAC and
-// a 400 kbit/s FLAC. At the old 192 kbit/s guess a one-hour 128 kbit/s mix was taken for 40 minutes, so its
-// deadline was 260 s instead of 380 s, and a slow analysis answered 408 (stock Engine starts over) where it fits.
+// a 320 kbit/s FLAC or ALAC, the rates estimateAnalyzerDuration documents. At the old 192 kbit/s guess a one-hour
+// 128 kbit/s mix was taken for 40 minutes, so its deadline was 260 s instead of 380 s, and a slow analysis answered
+// 408 (stock Engine starts over) where it fits. The 320 kbit/s lossless cases are the boundary itself (#11 P3): with
+// only 400 kbit/s here, a lossless rate raised back to 400 kbit/s still passed.
 func TestAnalyzerDurationEstimateCoversLowBitrates(t *testing.T) {
 	const hour = 3600.0
 	for _, c := range []struct {
 		name string
 		kbit float64
-	}{{"mix.mp3", 128}, {"mix.m4a", 128}, {"mix.flac", 400}} {
+	}{{"mix.mp3", 128}, {"mix.m4a", 128}, {"mix.flac", 320}, {"mix.alac", 320}, {"mix.flac", 400}} {
 		size := int64(c.kbit * 1000 / 8 * hour)
 		if d := estimateAnalyzerDuration(filepath.Join(t.TempDir(), c.name), size); d < hour {
 			t.Errorf("%s at %.0f kbit/s: one hour estimated as %.0f s", c.name, c.kbit, d)
