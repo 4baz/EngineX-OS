@@ -40,6 +40,7 @@
 #include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <sys/statvfs.h>
+#include <sys/time.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -6564,6 +6565,19 @@ static void (*oa_make_bytes)(struct oa_bytes *, const char *, ssize_t);
 // overviewWaveFormData uncompressed, each as u32 length + bytes (pkg/webui/shadow.go).
 struct oa_perf { double bpm; const char *part[3]; uint32_t len[3]; char *buf; };
 
+// v1.1 streaming responses are opted into by the takeover request.  The
+// response body is HTTP chunked and carries length-prefixed records; the
+// record parser runs on this analysis worker, never on an audio callback.
+static __thread void *oa_bgx_stream_obj;
+static __thread uint64_t oa_bgx_stream_bins;
+static __thread int oa_bgx_stream_started;
+static __thread int oa_bgx_stream_seen;
+static __thread int oa_bgx_stream_final;
+
+static void oa_emit(void *o, int signal, void *arg);
+static void oa_emit_bytes(void *o, int signal, const char *data, uint32_t len);
+static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p);
+
 static int oa_read_perf(const char *path, struct oa_perf *p) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -6595,6 +6609,478 @@ static int oa_read_perf(const char *path, struct oa_perf *p) {
 bad:
     free(b);
     return 0;
+}
+
+#ifndef OA_BGX_SOCKET
+#define OA_BGX_SOCKET "/run/enginex/analyzer.sock"
+#endif
+#define OA_BGX_MAX_BODY (16 << 20)
+#define OA_BGX_MAX_HEADER 8192
+#define OA_BGX_SETUP_MS 1000
+// One time budget with the service. The service derives its deadline from the track's length (max(20 s, 10 % of the
+// duration + 20 s): 380 s for an hour) and ends a stream that has spent it, so the deck does not set a ceiling of its
+// own over a streaming reply. It holds the stream to a stall watchdog instead: silence for OA_BGX_IDLE_MS ends the
+// request, however long the stream has run, and a stopped load ends it at once. OA_BGX_TIMEOUT_MS bounds what comes
+// before the stream starts (the reply's head) and a reply that does not stream, which cannot show progress.
+// OA_BGX_STREAM_CAP_MS is the backstop for a service that keeps a stream alive for ever.
+#ifndef OA_BGX_TIMEOUT_MS
+#define OA_BGX_TIMEOUT_MS 120000
+#endif
+#ifndef OA_BGX_IDLE_MS
+#define OA_BGX_IDLE_MS 120000
+#endif
+#ifndef OA_BGX_STREAM_CAP_MS
+#define OA_BGX_STREAM_CAP_MS (6 * 3600 * 1000LL)
+#endif
+#ifndef SC_UI_SETTINGS
+#define SC_UI_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+#ifdef ENGINE_UI_HOOK_TEST
+#define OA_BGX_DEBUG(...) fprintf(stderr, __VA_ARGS__)
+#else
+#define OA_BGX_DEBUG(...) ((void)0)
+#endif
+
+// What INTERFACE.md promises of a takeover reply: 68-byte trackData, a native beatData blob (the >ddB header and a first
+// grid's count at least) and an overview of 1024 bins in the stored format (>q bins, >q bins, >d, 3 bytes per bin, the
+// 3 band maxima). The rekordbox and shadow .perf files (oa_read_perf) have other producers and are not held to it.
+#define OA_BGX_TRACK_LEN 68
+#define OA_BGX_BEATS_MIN 25
+#define OA_BGX_BINS 1024
+
+static int oa_bgx_overview_bins(const char *ov, uint32_t len, uint64_t *bins) {
+    if (len < 27) return 0;
+    uint64_t n = 0, again = 0;
+    for (int i = 0; i < 8; i++) {
+        n = n << 8 | (uchar)ov[i];
+        again = again << 8 | (uchar)ov[8 + i];
+    }
+    // The length in the header's terms, without 24 + 3 * n + 3 in uint64: 3 is invertible modulo 2^64, so for every
+    // length some huge n makes that sum wrap to it.
+    if (!n || n != again || (len - 27) % 3 || n != (len - 27) / 3) return 0;
+    *bins = n;
+    return 1;
+}
+
+// Consume one v1.1 body record. Overview blocks are emitted as they arrive so
+// the deck's strip can start while decoding is still in progress. The final
+// record remains the complete EXPF v1 response and is parsed by the existing
+// strict validator.
+static int oa_bgx_stream_record(const char *record, uint32_t len, struct oa_perf *p) {
+    if (!record || len < 2 || !oa_bgx_stream_obj) return 0;
+    unsigned char kind = (unsigned char)record[0];
+    const char *payload = record + 1;
+    uint32_t payload_len = len - 1;
+    if (kind == 1) {
+        if (oa_bgx_stream_final || payload_len < 27) return 0;
+        uint64_t delta = 0, total = 0;
+        for (int i = 0; i < 8; i++) {
+            delta = delta << 8 | (uchar)payload[i];
+            total = total << 8 | (uchar)payload[8 + i];
+        }
+        if (total != OA_BGX_BINS || !delta || delta > total - oa_bgx_stream_bins ||
+            (payload_len - 27) % 3 || delta != (payload_len - 27) / 3) {
+            return 0;
+        }
+        oa_emit_bytes(oa_bgx_stream_obj, OA_OVERVIEW, payload, payload_len);
+        oa_emit_bytes(oa_bgx_stream_obj, OA_OVERVIEW_RGB, payload, payload_len);
+        oa_bgx_stream_bins += delta;
+        oa_bgx_stream_seen = 1;
+        return 1;
+    }
+    if (kind != 2 || oa_bgx_stream_final) return 0;
+    char *copy = malloc(payload_len);
+    if (!copy) {
+        return 0;
+    }
+    memcpy(copy, payload, payload_len);
+    if (!oa_read_perf_buffer(copy, payload_len, p)) {
+        free(copy);
+        return 0;
+    }
+    p->buf = copy;
+    oa_bgx_stream_final = 1;
+    return 1;
+}
+
+// The grid's >ddB header opens with the sample rate as a big-endian double.
+static int oa_bgx_beats_ok(const char *beats, uint32_t len) {
+    if (len < OA_BGX_BEATS_MIN) return 0;
+    uint64_t bits = 0;
+    for (int i = 0; i < 8; i++) bits = bits << 8 | (uchar)beats[i];
+    double rate;
+    memcpy(&rate, &bits, 8);
+    return rate > 0 && rate < 1e6;
+}
+
+static int oa_read_perf_buffer(char *b, size_t size, struct oa_perf *p) {
+    uint32_t v;
+    if (!b || !p || size < 28 || memcmp(b, "EXPF", 4)) return 0;
+    memcpy(&v, b + 4, 4);
+    if (v != 1) return 0;
+    memcpy(&p->bpm, b + 8, 8);
+    size_t off = 16;
+    for (int i = 0; i < 3; i++) {
+        if (size - off < 4) return 0;
+        memcpy(&p->len[i], b + off, 4);
+        off += 4;
+        if (p->len[i] > size - off) return 0;
+        p->part[i] = b + off;
+        off += p->len[i];
+    }
+    uint64_t bins = 0;
+    if (off != size || p->len[0] != OA_BGX_TRACK_LEN || !oa_bgx_beats_ok(p->part[1], p->len[1]) ||
+        !oa_bgx_overview_bins(p->part[2], p->len[2], &bins) || bins != OA_BGX_BINS || !(p->bpm > 0 && p->bpm < 1000))
+        return 0;
+    return 1;
+}
+
+static int oa_bgx_enabled(void) {
+    FILE *f = fopen(SC_UI_SETTINGS, "re");
+    if (!f) return 0; // Stock Engine is the default.
+    char line[128];
+    int enabled = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "analysis_engine=", 16)) {
+            line[strcspn(line, "\r\n")] = 0;
+            enabled = !strcmp(line + 16, "beatgridx");
+            break;
+        }
+    }
+    fclose(f);
+    return enabled;
+}
+
+static size_t oa_json_quote(char *out, size_t cap, const char *s) {
+    size_t n = 0;
+    if (cap < 3) return 0;
+    out[n++] = '"';
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') {
+            if (n + 2 >= cap) return 0;
+            out[n++] = '\\';
+            out[n++] = (char)c;
+        } else if (c < 0x20) {
+            return 0;
+        } else {
+            if (n + 1 >= cap) return 0;
+            out[n++] = (char)c;
+        }
+    }
+    if (n + 2 > cap) return 0;
+    out[n++] = '"';
+    out[n] = 0;
+    return n;
+}
+
+#ifdef ENGINE_UI_HOOK_TEST
+// The replay's timing is tested on a fake clock: no wall-clock bounds to flake on a loaded host.
+static long long (*oa_test_now)(void);
+static void (*oa_test_pause)(useconds_t);
+#endif
+
+static long long oa_bgx_now_ms(void) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (oa_test_now) return oa_test_now();
+#endif
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void oa_pause_us(useconds_t us) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (oa_test_pause) {
+        oa_test_pause(us);
+        return;
+    }
+#endif
+    usleep(us);
+}
+
+#define OA_BGX_STOP_POLL_MS 50
+
+// Wait for fd until deadline_ms. With a stop byte (the runner's OA_STOP) it waits in slices and gives up at once
+// when stopBeatDetection() has set it, so a stopped load does not sit out a request of up to OA_BGX_TIMEOUT_MS.
+static int oa_bgx_wait(int fd, short events, long long deadline_ms, const uchar *stop) {
+    for (;;) {
+        if (stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE)) return 0;
+        long long remaining = deadline_ms - oa_bgx_now_ms();
+        if (remaining <= 0) return 0;
+        long long slice = stop && remaining > OA_BGX_STOP_POLL_MS ? OA_BGX_STOP_POLL_MS : remaining;
+        struct pollfd pfd = {.fd = fd, .events = events};
+        int timeout = slice > INT_MAX ? INT_MAX : (int)slice;
+        int rc = poll(&pfd, 1, timeout);
+        if (rc > 0 && (pfd.revents & (events | POLLERR | POLLHUP))) return 1;
+        if (rc == 0 || (rc < 0 && errno == EINTR)) continue; // the slice is over or a signal came: look again
+        return 0;
+    }
+}
+
+static int oa_bgx_send(int fd, const char *buf, size_t len, long long deadline_ms, const uchar *stop) {
+    size_t off = 0;
+    while (off < len) {
+        if (!oa_bgx_wait(fd, POLLOUT, deadline_ms, stop)) return 0;
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int oa_bgx_content_length(const char *head, size_t len, size_t *out) {
+    if (len < 17 || len > OA_BGX_MAX_HEADER || memcmp(head, "HTTP/1.1 200 ", 13)) return 0;
+    const char *end = head + len;
+    const char *status_end = memmem(head, len, "\r\n", 2);
+    if (!status_end || status_end < head + 13) return 0;
+    int found = 0;
+    for (const char *line = status_end + 2; line < end;) {
+        const char *line_end = memmem(line, (size_t)(end - line), "\r\n", 2);
+        if (!line_end) return 0;
+        size_t size = (size_t)(line_end - line);
+        if (!size) return found;
+        if (*line == ' ' || *line == '\t') return 0;
+        if (size >= 18 && !strncasecmp(line, "Transfer-Encoding:", 18)) return 0;
+        if (size >= 15 && !strncasecmp(line, "Content-Length:", 15)) {
+            if (found) return 0;
+            const char *value = line + 15;
+            while (value < line_end && (*value == ' ' || *value == '\t')) value++;
+            if (value == line_end || *value < '0' || *value > '9') return 0;
+            size_t length = 0;
+            while (value < line_end && *value >= '0' && *value <= '9') {
+                length = length * 10 + (size_t)(*value++ - '0');
+                if (length > OA_BGX_MAX_BODY) return 0;
+            }
+            while (value < line_end && (*value == ' ' || *value == '\t')) value++;
+            if (value != line_end || length < 28) return 0;
+            *out = length;
+            found = 1;
+        }
+        line = line_end + 2;
+    }
+    return 0;
+}
+
+static int oa_bgx_stream_response(const char *head, size_t len) {
+    static const char type[] = "Content-Type: application/x-enginex-expf-stream";
+    return len <= OA_BGX_MAX_HEADER && memmem(head, len, type, sizeof type - 1) != NULL;
+}
+
+// Parse complete v1.1 records from a decoded body buffer. The unconsumed tail
+// is retained because HTTP chunk boundaries do not coincide with body records.
+static int oa_bgx_feed_records(char *buf, size_t *used, size_t cap, struct oa_perf *p, int *final_seen) {
+    size_t off = 0;
+    while (*used - off >= 4) {
+        uint32_t len = 0;
+        memcpy(&len, buf + off, 4);
+        if (!len || len > OA_BGX_MAX_BODY) return 0;
+        if (*used - off < (size_t)len + 4) break;
+        if (*final_seen) return 0;
+        if (!oa_bgx_stream_record(buf + off + 4, len, p)) return 0;
+        if ((unsigned char)buf[off + 4] == 2) *final_seen = 1;
+        off += (size_t)len + 4;
+    }
+    if (off) {
+        *used -= off;
+        memmove(buf, buf + off, *used);
+    }
+    return *used < cap;
+}
+
+struct oa_chunk_reader {
+    int state; // 0=size line, 1=data, 2=data CR, 5=data LF, 3=trailers, 4=done
+    size_t left;
+    char line[32];
+    size_t line_len;
+    char *body;
+    size_t body_cap;
+    size_t body_len;
+};
+
+static int oa_bgx_chunk_feed(struct oa_chunk_reader *r, const char *src, size_t len, struct oa_perf *p,
+                             int *final_seen) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (r->state == 4) continue;
+        if (r->state == 0 || r->state == 3) {
+            if (r->line_len >= sizeof r->line - 1) return 0;
+            r->line[r->line_len++] = (char)c;
+            if (c != '\n') continue;
+            if (r->line_len < 2 || r->line[r->line_len - 2] != '\r') return 0;
+            r->line[r->line_len - 2] = 0;
+            if (r->state == 3) {
+                if (!r->line[0]) r->state = 4;
+                r->line_len = 0;
+                continue;
+            }
+            char *end = NULL;
+            unsigned long long n = strtoull(r->line, &end, 16);
+            if (!r->line[0] || end == r->line || *end || n > OA_BGX_MAX_BODY) return 0;
+            r->left = (size_t)n;
+            r->line_len = 0;
+            r->state = r->left ? 1 : 3;
+            continue;
+        }
+        if (r->state == 1) {
+            size_t avail = len - i, take = avail < r->left ? avail : r->left;
+            if (r->body_len + take > r->body_cap) return 0;
+            memcpy(r->body + r->body_len, src + i, take);
+            r->body_len += take;
+            r->left -= take;
+            i += take - 1;
+            if (!r->left) r->state = 2;
+            if (!oa_bgx_feed_records(r->body, &r->body_len, r->body_cap, p, final_seen)) return 0;
+            continue;
+        }
+        // A chunk's closing CRLF can arrive in two reads: the stream is read as it comes, in whatever pieces the
+        // socket hands over, so the CR and the LF are separate states and neither needs the other in the same read.
+        if (r->state == 2) {
+            if (c != '\r') return 0;
+            r->state = 5;
+            continue;
+        }
+        if (r->state == 5) {
+            if (c != '\n') return 0;
+            r->state = 0;
+            continue;
+        }
+    }
+    return 1;
+}
+
+// stop: the runner's OA_STOP byte (or NULL); a set byte ends the request at once.
+static int oa_bgx_request_stop(const uchar *stop, const char *path, struct oa_perf *p) {
+    if (!path || !*path || !p) return 0;
+    // The caller owns a successful response buffer and may have freed it
+    // before reusing this result object for a negative request.
+    p->buf = NULL;
+    char library[PATH_MAX], qpath[PATH_MAX * 2], qlib[PATH_MAX * 2], body[PATH_MAX * 4 + 256];
+    const char *root = strstr(path, "/media/");
+    if (root == path) {
+        const char *slash = strchr(path + 7, '/');
+        if (!slash || (size_t)(slash - path) >= sizeof library - 16) return 0;
+        int n = snprintf(library, sizeof library, "%.*s/Engine Library", (int)(slash - path), path);
+        if (n <= 0 || (size_t)n >= sizeof library) return 0;
+    } else {
+        snprintf(library, sizeof library, "%s", "/data/AppDataUser/AIR Music Technology/Engine/Engine Library");
+    }
+    if (!oa_json_quote(qpath, sizeof qpath, path) || !oa_json_quote(qlib, sizeof qlib, library)) return 0;
+    int n = snprintf(body, sizeof body,
+                     "{\"library\":%s,\"track_id\":0,\"path\":%s,\"sample_rate\":0,\"format\":\"\",\"source\":\"engine-load\",\"timeout_ms\":0}",
+                     qlib, qpath);
+    if (n <= 0 || (size_t)n >= sizeof body) return 0;
+    size_t request_len = (size_t)n;
+
+    long long started_ms = oa_bgx_now_ms();
+    long long deadline_ms = started_ms + OA_BGX_TIMEOUT_MS;
+    long long setup_ms = started_ms + OA_BGX_SETUP_MS;
+    if (setup_ms > deadline_ms) setup_ms = deadline_ms;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return 0;
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (strlen(OA_BGX_SOCKET) >= sizeof addr.sun_path) { close(fd); return 0; }
+    strcpy(addr.sun_path, OA_BGX_SOCKET);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0 && errno != EINPROGRESS) {
+        OA_BGX_DEBUG("bgx connect: %s\n", strerror(errno)); close(fd); return 0;
+    }
+    if (!oa_bgx_wait(fd, POLLOUT, setup_ms, stop)) { close(fd); return 0; }
+    int so_error = 0; socklen_t so_len = sizeof so_error;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) || so_error) {
+        OA_BGX_DEBUG("bgx connect completion: %s\n", strerror(so_error ? so_error : errno));
+        close(fd); return 0;
+    }
+    char head[512];
+    n = snprintf(head, sizeof head,
+                 "POST /v1/enginex/analyzer/track HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-EngineX-Analyzer: 1.1\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+                 (int)request_len);
+    if (n <= 0 || (size_t)n >= sizeof head || !oa_bgx_send(fd, head, (size_t)n, setup_ms, stop) ||
+        !oa_bgx_send(fd, body, request_len, setup_ms, stop)) {
+        OA_BGX_DEBUG("bgx write failed errno=%s\n", strerror(errno));
+        close(fd);
+        return 0;
+    }
+    char raw_head[OA_BGX_MAX_HEADER];
+    char *raw = NULL;
+    size_t got = 0, response_length = 0;
+    int stream = 0, final_seen = 0;
+    struct oa_chunk_reader chunks = {0};
+    long long idle_until_ms = 0, cap_ms = started_ms + OA_BGX_STREAM_CAP_MS;
+    for (;;) {
+        // A stream lives as long as bytes keep coming; everything else is held to the request's own deadline.
+        if (!oa_bgx_wait(fd, POLLIN, stream ? (idle_until_ms < cap_ms ? idle_until_ms : cap_ms) : deadline_ms, stop)) break;
+        char input[8192];
+        char *dst = stream ? input : (raw ? raw : raw_head);
+        size_t capacity = stream ? sizeof input : (raw ? response_length : sizeof raw_head);
+        ssize_t nread = read(fd, dst + (stream ? 0 : got), capacity - (stream ? 0 : got));
+        if (nread < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (nread <= 0) break;
+        if (stream) {
+            idle_until_ms = oa_bgx_now_ms() + OA_BGX_IDLE_MS;
+            if (!oa_bgx_chunk_feed(&chunks, input, (size_t)nread, p, &final_seen)) break;
+            if (final_seen && chunks.state == 4 && chunks.body_len == 0) {
+                close(fd);
+                free(chunks.body);
+                return 1;
+            }
+            continue;
+        }
+        got += (size_t)nread;
+        if (!raw) {
+            const char *separator = memmem(raw_head, got, "\r\n\r\n", 4);
+            if (!separator) {
+                if (got == sizeof raw_head) break;
+                continue;
+            }
+            size_t header = (size_t)(separator - raw_head) + 4;
+            if (oa_bgx_stream_response(raw_head, header)) {
+                stream = 1;
+                idle_until_ms = oa_bgx_now_ms() + OA_BGX_IDLE_MS;
+                chunks.body_cap = OA_BGX_MAX_BODY;
+                chunks.body = malloc(chunks.body_cap);
+                if (!chunks.body) break;
+                size_t body_bytes = got - header;
+                if (!oa_bgx_chunk_feed(&chunks, raw_head + header, body_bytes, p, &final_seen)) break;
+                got = 0;
+                if (final_seen && chunks.state == 4 && chunks.body_len == 0) {
+                    close(fd);
+                    free(chunks.body);
+                    return 1;
+                }
+                continue;
+            }
+            if (!oa_bgx_content_length(raw_head, header, &response_length) ||
+                got - header > response_length) break;
+            raw = malloc(response_length);
+            if (!raw) break;
+            got -= header;
+            memcpy(raw, raw_head + header, got);
+        }
+        if (got == response_length) {
+            struct oa_perf result = {0};
+            if (oa_bgx_now_ms() >= deadline_ms || !oa_read_perf_buffer(raw, response_length, &result)) break;
+            result.buf = raw;
+            *p = result;
+            close(fd);
+            return 1;
+        }
+    }
+    OA_BGX_DEBUG("bgx response rejected or incomplete\n");
+    close(fd);
+    free(raw);
+    free(chunks.body);
+    // A stream that dies after its final record was accepted leaves that payload with the caller's result: nothing
+    // reads it any more once the request failed, and stock Engine analyses the track instead.
+    free(p->buf);
+    p->buf = NULL;
+    return 0;
+}
+
+// Without a stop byte: the conformance harness and the tests call this one.
+__attribute__((unused)) static int oa_bgx_request(const char *path, struct oa_perf *p) {
+    return oa_bgx_request_stop(NULL, path, p);
 }
 
 static void oa_emit(void *o, int signal, void *arg) {
@@ -6709,10 +7195,15 @@ static int oa_shadow_perf(const char *path, char *out, size_t cap) {
 // chunk in the stored format; progress; trackData; detectionFinished(bpm as
 // float); finished. One block covering the whole track is the stored result.
 // Engine's deck loader decodes the whole file (3 s for 4 min on a JP07) and
-// then resets an unfinished analysis: grid, overview and peaks sent before it
-// were lost (BPM 120). The stock analysis always ended after the loader, so
-// the replay waits it out (idle, honouring stop) and then sends everything.
-static int oa_settle(void *o, const char *track, uint32_t len) {
+// then resets an unfinished analysis: a result that finished before the loader
+// did was lost (BPM 120). The stock analysis always ended after the loader, so
+// the replay finishes (trackData, detectionFinished) no earlier than the loader's end.
+// Data sent while the loader still runs is kept, as stock's own blocks are, which is what lets
+// the overview strip grow during the wait.
+// The wait is counted from started_ms, the moment the replay's work began, not from the moment its data
+// is ready: the loader runs beside the work, so a result that took longer than the wait has already
+// outlasted the loader and must not wait again.
+static long long oa_settle_deadline(const char *track, uint32_t len, long long started_ms) {
     double rate = 0, seconds = 0;
     uint64_t samples = 0;
     if (len >= 16) {
@@ -6722,13 +7213,149 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
         for (int i = 8; i < 16; i++) samples = samples << 8 | (uchar)track[i];
         if (rate > 0) seconds = (double)samples / rate;
     }
-    long wait = OA_LOADER_MS + (long)(seconds * 1000 / 40);
+    // A damaged header can make this infinite or NaN, and converting a double outside the integer's range is
+    // undefined (it wrapped negative on armhf, where long is 32 bits). Clamp it as a double first.
+    double ms = seconds * 1000 / 40;
+    if (!(ms >= 0)) ms = 0;
+    if (ms > 90000) ms = 90000;
+    long long wait = OA_LOADER_MS + (long long)ms;
     if (wait > 90000) wait = 90000;
-    for (long t = 0; t < wait; t += 50) {
+    return started_ms + wait;
+}
+
+// Idle (honouring stop) until the clock reaches until_ms; 0 when stopBeatDetection() came first.
+static int oa_wait_until(void *o, long long until_ms) {
+    for (;;) {
         if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) return 0;
-        usleep(50000);
+        long long left = until_ms - oa_bgx_now_ms();
+        if (left <= 0) break;
+        oa_pause_us(left < 50 ? (useconds_t)left * 1000 : 50000);
     }
     return !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
+}
+
+static int oa_settle_since(void *o, const char *track, uint32_t len, long long started_ms) {
+    return oa_wait_until(o, oa_settle_deadline(track, len, started_ms));
+}
+
+static int oa_settle(void *o, const char *track, uint32_t len) {
+    return oa_settle_since(o, track, len, oa_bgx_now_ms());
+}
+
+// The overview strip of a replayed result grows block by block like Engine's own: stock sends the overview in
+// about 500 blocks of two bins, each with the whole grid, the running band maxima as the 3-byte trailer and
+// the progress. A replay that sends the whole strip at once leaves a blank bar until the loader wait is over.
+// A reply that comes after the loader's wait (a slow service, a deck) gives no sign that the loader is over, and an
+// analysis that finishes before it is reset. So the run keeps a margin after the reply: it ends at
+// max(start + wait, reply + min(wait, OA_BGX_MARGIN_MS)), and the strip is built over the same time.
+#ifndef OA_BGX_MARGIN_MS
+#define OA_BGX_MARGIN_MS 1500
+#endif
+#define OA_BGX_BLOCKS 512
+
+// Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms. A stream that
+// ended with some bins still unsent leaves the rest to this: it starts after the bins the stream already carried, so
+// every bin goes to Engine exactly once. 0 when stopBeatDetection() came first; the caller ends the run.
+static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long until_ms) {
+    uint64_t bins = 0;
+    if (!oa_bgx_overview_bins(p->part[2], p->len[2], &bins)) { // not in the stored format: one whole block
+        if (!oa_bgx_stream_seen && p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
+        oa_emit_bytes(o, OA_OVERVIEW, p->part[2], p->len[2]);
+        oa_emit_bytes(o, OA_OVERVIEW_RGB, p->part[2], p->len[2]);
+        double progress = 1.0;
+        *(float *)((char *)o + OA_PROGRESS) = 1.0f;
+        oa_emit(o, OA_PROGRESS_SIG, &progress);
+        return 1;
+    }
+    uint64_t sent = oa_bgx_stream_bins < bins ? oa_bgx_stream_bins : bins; // bins the stream already carried
+    uint64_t step = bins / OA_BGX_BLOCKS;
+    if (step < 2) step = 2;
+    uint64_t blocks = (bins - sent + step - 1) / step;
+    uchar *block = malloc(24 + 3 * step + 3);
+    if (!block) return 1; // out of memory: the whole result still follows
+    const uchar *ov = (const uchar *)p->part[2];
+    long long begin = oa_bgx_now_ms(), span = until_ms - begin;
+    if (span < 1) span = 1;
+    uchar maxima[3] = {0, 0, 0};
+    for (uint64_t i = 0; i < sent; i++) // the running maxima carry on from the bins already sent
+        for (int k = 0; k < 3; k++)
+            if (ov[24 + 3 * i + k] > maxima[k]) maxima[k] = ov[24 + 3 * i + k];
+    for (uint64_t b = 0; b < blocks; b++) {
+        if (!oa_wait_until(o, begin + span * (long long)b / (long long)blocks)) {
+            free(block);
+            return 0;
+        }
+        uint64_t first = sent + b * step, n = bins - first < step ? bins - first : step;
+        memcpy(block, ov, 24);
+        for (int i = 0; i < 8; i++) block[i] = (uchar)(n >> (56 - 8 * i)); // this block's bins; the total stays at [8..16)
+        memcpy(block + 24, ov + 24 + 3 * first, 3 * n);
+        for (uint64_t i = 0; i < n; i++)
+            for (int k = 0; k < 3; k++)
+                if (ov[24 + 3 * (first + i) + k] > maxima[k]) maxima[k] = ov[24 + 3 * (first + i) + k];
+        memcpy(block + 24 + 3 * n, b + 1 == blocks ? ov + 24 + 3 * bins : maxima, 3);
+        uint32_t len = (uint32_t)(24 + 3 * n + 3);
+        if (p->len[1]) oa_emit_bytes(o, OA_BEATS, p->part[1], p->len[1]);
+        oa_emit_bytes(o, OA_OVERVIEW, (const char *)block, len);
+        oa_emit_bytes(o, OA_OVERVIEW_RGB, (const char *)block, len);
+        double progress = (double)(first + n) / (double)bins;
+        *(float *)((char *)o + OA_PROGRESS) = (float)progress;
+        oa_emit(o, OA_PROGRESS_SIG, &progress);
+    }
+    free(block);
+    return 1;
+}
+
+// BeatGridX takeover for a never-analysed direct load. The service owns all
+// decoding and native blob construction. If it cannot answer, return 0 so the
+// caller immediately enters the unchanged stock OfflineAnalyzer path.
+static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
+    if (!oa_bgx_enabled() || !path || !*path || (prefs && prefs[12])) return 0;
+    struct oa_perf p = {0};
+    oa_bgx_stream_obj = o;
+    oa_bgx_stream_bins = 0;
+    oa_bgx_stream_started = 0;
+    oa_bgx_stream_seen = 0;
+    oa_bgx_stream_final = 0;
+    long long started_ms = oa_bgx_now_ms(); // the loader starts with the analysis, so the wait runs beside the request
+    if (!oa_bgx_request_stop((const uchar *)o + OA_STOP, path, &p)) {
+        oa_bgx_stream_obj = NULL;
+        // A stopped load is not the service's fault: the log says so, and stock takes the load as before.
+        oa_log(__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) ? "bgx-stopped-stock" : "bgx-fallback-stock", path, 0);
+        return 0;
+    }
+    long long reply_ms = oa_bgx_now_ms();
+    long long deadline = oa_settle_deadline(p.part[0], p.len[0], started_ms);
+    long long margin = deadline - started_ms; // the wait, up to OA_BGX_MARGIN_MS
+    if (margin > OA_BGX_MARGIN_MS) margin = OA_BGX_MARGIN_MS;
+    long long finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
+    if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
+        oa_bgx_stream_obj = NULL;
+        free(p.buf);
+        oa_log("bgx-stopped-stock", path, 0);
+        return 0;
+    }
+    if (!oa_bgx_stream_started) oa_emit(o, OA_STARTED, NULL);
+    // Progressive records carry only the overview. Keep the authoritative final
+    // grid and track data until the loader settle point, as stock does.
+    if (!oa_bgx_stream_seen) oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    // The strip grows from now on; the run ends no earlier than the loader does, nor than the margin after the reply.
+    if ((oa_bgx_stream_bins != OA_BGX_BINS && !oa_bgx_emit_overview(o, &p, finish)) || !oa_wait_until(o, finish)) {
+        oa_emit(o, OA_STOPPED, NULL);
+        oa_emit(o, OA_FINISHED, NULL);
+        free(p.buf);
+        oa_bgx_stream_obj = NULL;
+        oa_log("bgx-stopped", path, 0);
+        return 1;
+    }
+    double bpm = (float)p.bpm;
+    if (oa_bgx_stream_seen && p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    oa_emit(o, OA_DONE, &bpm);
+    oa_emit(o, OA_FINISHED, NULL);
+    free(p.buf);
+    oa_bgx_stream_obj = NULL;
+    oa_log("bgx-replayed", path, 0);
+    return 1;
 }
 
 // An uncompressed overview of at most 1 MiB whose header's bin counts match its length.
@@ -7081,6 +7708,9 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
     if (hf_on(HF_GATEWAY) && oa_replay_stream_ov(o, path, prefs)) return;
 #endif
     if (hf_on(HF_RB_BRIDGE) && oa_replay(o, path, prefs)) return;
+    char bgx_path[PATH_MAX];
+    if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, bgx_path, sizeof bgx_path) &&
+        !oa_is_shadow_path(bgx_path) && oa_bgx_replay(o, bgx_path, prefs)) return;
     int armed = 0;
     char utf8[PATH_MAX], rpath[PATH_MAX];
     int supported = 0;

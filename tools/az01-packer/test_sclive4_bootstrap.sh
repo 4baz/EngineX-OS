@@ -30,6 +30,7 @@ fi
 QRC="${QRC:-${ENGINEX_LAB}/5.4.0/qrc}"  # AZ04's QML is byte-identical to it
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
+. "$SCRIPT_DIR/sclive_rootfs_layout.sh"
 
 if [ "$(id -u)" != 0 ]; then
     echo "test_sclive4_bootstrap: must run as root on the build host" >&2
@@ -40,6 +41,12 @@ if [ ! -d "$ROOTFS" ]; then
     echo "test_sclive4_bootstrap: $PREFIX rootfs not found at $ROOTFS" >&2
     exit 1
 fi
+
+# Some official SYSTEM ONE 5.4.0 unpacked roots omit /data. The real unit
+# mounts userdata there, and every private sandbox copy must have the same
+# mountpoint before Stage 1 begins.
+sclive_prepare_rootfs_mounts "$ROOTFS"
+test -d "$ROOTFS/data"
 
 TMP=$(mktemp -d "${BOOTSTRAP_TMP_PARENT:-/tmp}/sclive4-sbx-XXXXXX")
 cleanup() {
