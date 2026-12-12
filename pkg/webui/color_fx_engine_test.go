@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -147,7 +148,7 @@ func TestConsoleColorFXEngineRow(t *testing.T) {
 	page := string(b)
 	for _, want := range []string{
 		`<select id="colorFxEngine"`,
-		"cfxOpt($('colorFxEngine'),'classic','Classic');cfxOpt($('colorFxEngine'),'new','New');",
+		"cfxOpt($('colorFxEngine'),'classic','','cfxEngClassic');cfxOpt($('colorFxEngine'),'new','','cfxEngNew');",
 		"setVal('colorFxEngine',v.colorFxEngine||'classic')",
 		"o.hidden=o.disabled=!cfxNew&&(v[id]||'off')!==nv",
 	} {
@@ -159,8 +160,63 @@ func TestConsoleColorFXEngineRow(t *testing.T) {
 		t.Error("the engine row is not next to (before) the Color FX rows")
 	}
 	for _, v := range uiColorFxEngines {
-		if !strings.Contains(page, "'"+v+"','"+strings.ToUpper(v[:1])+v[1:]+"'") {
+		if !strings.Contains(page, "cfxOpt($('colorFxEngine'),'"+v+"','','cfxEng"+strings.ToUpper(v[:1])+v[1:]+"')") {
 			t.Errorf("engine %s not offered", v)
 		}
 	}
+}
+
+// The console names the two engines as the deck does, in the console's language: the deck shows the
+// Color FX Engine values through i18n.tsv ("Classic" -> 经典, "New" -> 新引擎), and the console's options
+// used to stay "Classic" / "New" in every language. The row's description uses the same names.
+func TestConsoleColorFXEngineLabelsMatchTheDeck(t *testing.T) {
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(b)
+	tsv, err := os.ReadFile("../../tools/ui-mod/i18n.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deck := map[string][]string{}
+	for _, line := range strings.Split(string(tsv), "\n") {
+		if cols := strings.Split(line, "\t"); len(cols) == 4 && !strings.HasPrefix(line, "#") {
+			deck[cols[0]] = cols
+		}
+	}
+	langs := consoleTableRow(t, page, "sColorFxEngine")
+	for _, label := range []string{"Classic", "New"} {
+		want := deck[label]
+		if want == nil {
+			t.Fatalf("i18n.tsv has no row %q", label)
+		}
+		key := "cfxEng" + label
+		if !strings.Contains(page, ",'','"+key+"')") {
+			t.Errorf("the %s option is not looked up through %s", label, key)
+		}
+		got := consoleTableRow(t, page, key)
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s language %d: console %q, deck %q", key, i, got[i], want[i])
+			}
+			if !strings.Contains(langs[i], want[i]) {
+				t.Errorf("sColorFxEngine language %d does not name the engine %q: %q", i, want[i], langs[i])
+			}
+		}
+	}
+}
+
+// consoleTableRow returns the four texts of one key of the console's translation table T.
+func consoleTableRow(t *testing.T, page, key string) []string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^` + key + `:\[((?:'(?:\\.|[^'\\])*',?){4})\]`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("%s is not in the translation table in four languages", key)
+	}
+	var out []string
+	for _, s := range regexp.MustCompile(`'((?:\\.|[^'\\])*)'`).FindAllStringSubmatch(m[1], -1) {
+		out = append(out, strings.ReplaceAll(s[1], `\'`, "'"))
+	}
+	return out
 }
