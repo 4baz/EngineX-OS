@@ -317,6 +317,13 @@ func (p *helperProcess) wait(abandon bool) error {
 		} else {
 			p.waitErr = fmt.Errorf("analyzer: %s failed: %w", p.name, err)
 		}
+	} else if !abandon && p.control.legacy != nil {
+		// A Tick-only caller has no Done channel: the last read and this wait can
+		// both finish between two polls after its deadline. Ask once more, on the
+		// calling worker, before the output counts as complete (#7).
+		if terr := p.control.legacy.Tick(); terr != nil {
+			p.waitErr = &helperCanceled{terr}
+		}
 	}
 	return p.waitErr
 }

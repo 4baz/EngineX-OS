@@ -92,8 +92,11 @@ func (s *Server) handleBeatgridAudit(w http.ResponseWriter, r *http.Request) {
 	var res *beatgrid.Result
 	err = s.beatgridGuard().Run(r.Context(), func(t *resourceguard.Throttle) error {
 		var aerr error
+		// Pass the throttle itself, not only t.Tick: its Context lets the decoder helper stop
+		// at the request's deadline even while it is still writing PCM (#7).
 		res, aerr = beatgrid.AnalyzeFile(row.AudioPath, beatgrid.Options{
 			Tick:        t.Tick,
+			Ticker:      t,
 			AlignEngine: true,
 		})
 		if errors.Is(aerr, beatgrid.ErrNoGrid) {

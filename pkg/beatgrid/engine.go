@@ -21,6 +21,11 @@ type Options struct {
 	// MinSharpness is the folded-onset peak/mean ratio needed to apply fine alignment (default 2).
 	MinSharpness float64
 	Tick         func() error
+	// Ticker is the caller's worker ticker (normally a *resourceguard.Throttle). AnalyzeFile hands it
+	// to the decoder as is, so a ticker with a Context() lets helper reads stop at its deadline the
+	// same way as on the main analysis path; a bare Tick only reaches the decoder's polling
+	// fallback. When Tick is nil, AnalyzeFile uses Ticker.Tick for the analyzer as well.
+	Ticker analyzer.Ticker
 	// DSP is a grid from a DSP analyzer (Refine passes the current analyzer's). With it the engine works
 	// as AI + DSP: the DSP grid is kept unless the network's own grid is better supported by the network's
 	// beat activation by NetMargin; the network then sets the bar phase (downbeats), checks the tempo

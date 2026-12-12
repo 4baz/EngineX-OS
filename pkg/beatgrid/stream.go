@@ -476,9 +476,12 @@ func ApplyTimelineShift(g *Grid, shiftSec, dur float64) {
 // Engine 5.3/5.4 sample-origin alignment (when opt.AlignEngine is true).
 func AnalyzeFile(path string, opt Options) (*Result, error) {
 	tl, _ := analyzer.ProbeTimeline(path)
-	var ticker analyzer.Ticker
-	if opt.Tick != nil {
+	ticker := opt.Ticker
+	if ticker == nil && opt.Tick != nil {
 		ticker = tickFuncAdapter(opt.Tick)
+	}
+	if opt.Tick == nil && opt.Ticker != nil {
+		opt.Tick = opt.Ticker.Tick
 	}
 	stream, err := analyzer.OpenStream(path, ticker)
 	if err != nil {
