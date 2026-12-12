@@ -367,6 +367,15 @@ scReQueued('/media/USB/Engine Library/42\u0000u');
 assert.deepEqual(warns, [
   'EngineX stems queue-name match=yes name="/media/USB/Engine Library/42\\u0000u" want="/media/USB/Engine Library/42 u"',
 ]);
+// Quotes, backslashes, a newline, DEL, a C1 control and the Unicode line and paragraph separators: all written escaped,
+// so one name is always one line whatever a log viewer treats as a line break.
+reset(); warns.length = 0;
+startRender();
+scReQueued('/media/X/"q\\uote\n\u007f\u0085\u2028\u2029/42 v');
+assert.deepEqual(warns, [
+  'EngineX stems queue-name match=no name="/media/X/\\"q\\\\uote\\n\\u007f\\u0085\\u2028\\u2029/42 v" want="/media/USB/Engine Library/42 u"',
+]);
+assert.ok(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(warns[0]), 'no raw control or separator character in the line');
 """)
 
     def test_an_engine_dj_desktop_export_is_named_after_its_origin(self):
