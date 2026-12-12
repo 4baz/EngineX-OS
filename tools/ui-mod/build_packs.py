@@ -13156,6 +13156,8 @@ def _craylist_analyze_ui(files_ui):
     helpers = files_ui[mid_start:mid_end]
     tail = files_ui[files_ui.index('    property bool scAnalyzeBusy: false'):]
     block = r"""
+    // Keep the back hit area clear of the action, including wider progress and result labels.
+    scHeaderRightInset: scCraylistAnalyzeBtn.visible ? width - scCraylistAnalyzeBtn.x + 4 : 0
     readonly property string scAnalyzeDevice: {
         const pDev = Planck.getProperty("/Client/Librarian/DevicesController/CurrentDevice")
         return pDev && pDev.translator ? String(pDev.translator.string || "") : ""
@@ -13186,6 +13188,16 @@ def _craylist_analyze_ui(files_ui):
         ('EngineX_FilesAnalyzeBtn', 'EngineX_CraylistAnalyzeBtn'),
         ('EngineX_FilesAnalyzeLabel', 'EngineX_CraylistAnalyzeLabel'),
         ('scFilesAnalyzeBtn', 'scCraylistAnalyzeBtn'),
+        # Leave at least 204 units for the arrow, bank tag, title and spinner on the 403-unit pane.
+        ('width: Math.max(112, scAnalyzeLabel.implicitWidth + 28)',
+         'width: Math.max(112, Math.min(parent.width - 220, scAnalyzeLabel.implicitWidth + 28))'),
+        ('text: scAnalyzeTextFor(scAnalyzeState, scAnalyzePct)',
+         'width: parent.width - 14\n'
+         '            horizontalAlignment: Text.AlignHCenter\n'
+         '            fontSizeMode: Text.HorizontalFit\n'
+         '            minimumPixelSize: 12\n'
+         '            elide: Text.ElideRight\n'
+         '            text: scAnalyzeTextFor(scAnalyzeState, scAnalyzePct)'),
     ]:
         assert old in out, old
         out = out.replace(old, new)
@@ -14630,6 +14642,9 @@ def edits(dev: bool):
              "            anchors.centerIn: parent\n            width: Math.min(implicitWidth, parent.width - 16)\n            elide: Text.ElideRight\n            text: control.text\n"),
         ],
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbViewHeader.qml": [
+            # Fit Device Library beside the Chinese action. Longer titles keep stock elision and focus scrolling.
+            ('id: headerFont\n                    pointSizeF: 26\n',
+             'id: headerFont\n                    pointSizeF: breadcrumbView.scHeaderRightInset > 0 ? 22 : 26\n'),
             ("text: breadcrumbViewHeader.title\n", 'text: ["My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'),
         ],
         v + "BrowseView/Components/Files.qml": [
@@ -14827,6 +14842,11 @@ def edits(dev: bool):
             ('						"History"\n', '						root.scT("History")\n'),
         ],
         v + "BrowseView/Components/BreadcrumbView/BreadcrumbView.qml": [(
+            "    BreadcrumbViewHeader {\n",
+            "    property real scHeaderRightInset: 0\n"
+            "    BreadcrumbViewHeader {\n"
+            "        anchors.rightMargin: breadcrumbView.scHeaderRightInset\n",
+        ), (
             "		numberOfEntries: breadcrumbView.rowCount\n",
             "		numberOfEntries: contentContainer.stackView.currentItem && contentContainer.stackView.currentItem.scVisibleRows !== undefined ? contentContainer.stackView.currentItem.scVisibleRows : breadcrumbView.rowCount\n",
         ), (

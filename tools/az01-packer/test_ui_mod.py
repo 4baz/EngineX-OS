@@ -23681,6 +23681,48 @@ assert.equal(read("ai_beatgrid=1\\nanalysis_engine=engine\\n"), "engine", "expli
         self.assertEqual(rows["Analysis Engine"][0], "分析引擎")
         self.assertEqual(rows["Analysis Engine"][2], "Motor de análisis")
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML bindings")
+    def test_playlist_header_reserves_the_visible_analyze_button(self):
+        # SC5000, four decks: the stock back/title MouseArea spans all 403 units.
+        # "Device Library" starts at 66 and measures 218; the zh-Hant action starts at 279.
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        path = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"
+        qml = "\n".join(new for _, new in edits[path])
+        ui = bp.CRAYLIST_ANALYZE_UI
+        button = ui.split("id: scCraylistAnalyzeBtn", 1)[1]
+        size = re.search(r"(?m)^ +width: (.+)$", button).group(1)
+        margin = re.search(r"(?m)^ +rightMargin: (.+)$", button).group(1)
+        inset = re.search(r"(?m)^ +scHeaderRightInset: (.+)$", ui)
+        # Without an inset the stock MouseArea runs to the right edge.
+        reserve = inset.group(1) if inset else "0"
+        self.assertIn("height: 48", button)
+        self.assertIn("anchors.fill: parent", ui)
+        self.assertIn("enabled: !scAnalyzeBusy && scAnalyzeCanStart", ui)
+        self.assertNotIn("scHeaderRightInset", bp.FILES_ANALYZE_UI)
+        subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+for (const width of [403, 727, 1067]) {
+    for (const implicitWidth of [54, 72, 102.64, 128, 160.31, 240]) {
+        const parent = {width}, scAnalyzeLabel = {implicitWidth};
+        const size = """ + size + """;
+        const scCraylistAnalyzeBtn = {visible: true, x: width - (""" + margin + """) - size, width: size};
+        const headerRight = () => width - (""" + reserve + """);
+        assert.ok(size >= 112, "minimum touch width");
+        assert.ok(headerRight() >= 103 + 32 + 18 + 48, "bank tag, spinner, margin and title");
+        assert.ok(headerRight() <= scCraylistAnalyzeBtn.x - 4, "no overlapping hit areas");
+        scCraylistAnalyzeBtn.visible = false;
+        assert.equal(headerRight(), width, "edit mode or no selection");
+    }
+}
+"""], check=True, timeout=10)
+        self.assertIn("property real scHeaderRightInset: 0", qml)  # other browsers
+        self.assertRegex(qml, r"BreadcrumbViewHeader\s*\{\s*anchors.rightMargin: breadcrumbView\.scHeaderRightInset")
+
     def test_craylist_analyze_playlist_patch(self):
         old_root = bp.ROOT
         try:

@@ -60,6 +60,12 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 
 ---
 
+## 1a. After RC1 (not in the signed images or the RC1 checklist walk)
+
+| Change | Source | Checklist row |
+| --- | --- | --- |
+| **Playlist header spacing**: the back control and title leave room for the current Analyze Playlist label. | `tools/ui-mod/build_packs.py` | 652 |
+
 ## 1b. Deferred to 5.4.0.4
 
 - **Stems Click Action setting, provenance map and queue-based Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.
