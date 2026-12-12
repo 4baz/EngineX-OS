@@ -49,6 +49,8 @@ func OpenStream(path string, ticker Ticker) (MonoStream, error) {
 	if FindAVDecBinary() != "" {
 		if avs, err := OpenAVDecFramed(path, 0, ticker); err == nil {
 			return avs, nil
+		} else if helperWasCanceled(err) {
+			return nil, err
 		}
 	}
 	// Pure-Go streaming fallbacks (WAV/FLAC/OGG/MP3 without external helper)
@@ -58,6 +60,8 @@ func OpenStream(path string, ticker Ticker) (MonoStream, error) {
 	// Optional ffmpeg CLI fallback for M4A/AAC/ALAC/AIFF/Opus/WMA when enginex-avdec is absent
 	if avs, err := OpenFFmpegStream(path, 0, ticker); err == nil {
 		return avs, nil
+	} else if helperWasCanceled(err) {
+		return nil, err
 	}
 	return nil, fmt.Errorf("%w: %s", ErrUnsupportedAudio, path)
 }

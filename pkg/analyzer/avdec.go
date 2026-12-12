@@ -152,15 +152,7 @@ func (c *cappedBuffer) String() string {
 // Close terminates and reaps the child safely and is idempotent.
 type AVDecStream struct {
 	*RawF32Stream
-	cmd       *exec.Cmd
-	stdout    io.ReadCloser
-	stderr    *cappedBuffer
-	name      string
-	eof       bool
-	waited    bool
-	waitErr   error
-	control   helperControl
-	stopWatch func()
+	proc *helperProcess
 }
 
 const helperPollInterval = 250 * time.Millisecond
@@ -168,7 +160,6 @@ const helperPollInterval = 250 * time.Millisecond
 // Most callers pass a resourceguard.Throttle. Never call its Tick to observe
 // cancellation: it sleeps and updates worker-owned accounting. Older Tick-only
 // callers cannot expose a Done channel; only the worker may poll those.
-
 type helperControl struct {
 	ctx    context.Context
 	legacy Ticker
@@ -248,69 +239,109 @@ func (r legacyPipeReader) Read(buf []byte) (n int, err error) {
 	return n, err
 }
 
-func (a *AVDecStream) startWatch(t Ticker) io.Reader {
-	a.control = controlFor(t)
-	proc, pipe := a.cmd.Process, a.stdout
-	abort := func() { _ = proc.Kill(); _ = pipe.Close() }
-	a.stopWatch = func() {}
-	if ctx := a.control.ctx; ctx != nil && ctx.Done() != nil {
+// helperProcess owns one child from Start through Wait, including both pipe
+// readers. A pipe EOF is not process exit. In particular a descendant holding
+// stderr must not keep the parent's cleanup waiting past cancellation.
+type helperProcess struct {
+	cmd        *exec.Cmd
+	name       string
+	stderr     *cappedBuffer
+	stderrDone chan struct{}
+	control    helperControl
+	abort      func()
+	stopWatch  func()
+	waited     bool
+	waitErr    error
+}
+
+func startHelper(name string, cmd *exec.Cmd, control helperControl) (*helperProcess, io.Reader, error) {
+	if err := control.err(); err != nil {
+		return nil, nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("analyzer: %s pipe: %w", name, err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdout.Close()
+		return nil, nil, fmt.Errorf("analyzer: %s stderr: %w", name, err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("analyzer: %s start: %w", name, err)
+	}
+	p := &helperProcess{cmd: cmd, name: name, stderr: &cappedBuffer{max: 2048}, stderrDone: make(chan struct{}), control: control}
+	p.abort = func() { _ = cmd.Process.Kill(); _ = stdout.Close(); _ = stderr.Close() }
+	go func() {
+		defer close(p.stderrDone)
+		_, _ = io.Copy(p.stderr, stderr)
+	}()
+	if ctx := control.ctx; ctx != nil && ctx.Done() != nil {
 		done := make(chan struct{})
-		stop := context.AfterFunc(ctx, func() { defer close(done); abort() })
-		a.stopWatch = func() {
+		stop := context.AfterFunc(ctx, func() { defer close(done); p.abort() })
+		p.stopWatch = func() {
 			if !stop() {
 				<-done
 			}
 		}
 	}
-	if a.control.legacy != nil {
-		return legacyPipeReader{pipe, a.control, abort}
+	if control.legacy != nil {
+		return p, legacyPipeReader{stdout, control, p.abort}, nil
 	}
-	return pipe
+	return p, stdout, nil
 }
 
-func (a *AVDecStream) waitEOF() error {
-	if a.waited {
-		return a.waitErr
+func (p *helperProcess) wait(abandon bool) error {
+	if p.waited {
+		return p.waitErr
 	}
-	a.waited = true
-	a.stopWatch()
-	cmd := a.cmd
-	a.cmd = nil
-	a.stdout = nil
-	if cmd == nil {
-		return nil
+	if abandon {
+		p.abort()
 	}
-	if err := cmd.Wait(); err != nil {
-		label := a.name
-		if label == "" {
-			label = "avdec"
-		}
-		if msg := a.stderr.String(); msg != "" {
-			a.waitErr = fmt.Errorf("analyzer: %s failed: %w: %s", label, err, msg)
+	err := p.control.wait(func() error {
+		// Wait closes Cmd's pipes. Drain diagnostics before calling it.
+		<-p.stderrDone
+		return p.cmd.Wait()
+	}, p.abort)
+	if p.stopWatch != nil {
+		p.stopWatch()
+	}
+	p.waited = true
+	if cancelErr := p.control.err(); cancelErr != nil {
+		p.waitErr = cancelErr
+	} else if helperWasCanceled(err) {
+		p.waitErr = err
+	} else if !abandon && err != nil {
+		if msg := p.stderr.String(); msg != "" {
+			p.waitErr = fmt.Errorf("analyzer: %s failed: %w: %s", p.name, err, msg)
 		} else {
-			a.waitErr = fmt.Errorf("analyzer: %s failed: %w", label, err)
+			p.waitErr = fmt.Errorf("analyzer: %s failed: %w", p.name, err)
 		}
 	}
-	return a.waitErr
+	return p.waitErr
+}
+
+func helperWasCanceled(err error) bool {
+	var canceled *helperCanceled
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &canceled)
 }
 
 func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
-	if err := a.control.err(); err != nil {
-		return 0, err
-	}
-	if a.eof {
-		if a.waitErr != nil {
-			return 0, a.waitErr
+	if a.proc.waited {
+		if a.proc.waitErr != nil {
+			return 0, a.proc.waitErr
 		}
 		return 0, io.EOF
 	}
+	if err := a.proc.control.err(); err != nil {
+		return 0, err
+	}
 	n, err := a.RawF32Stream.ReadMono(dst)
-	if werr := a.control.err(); werr != nil {
-		return 0, werr
+	if cancelErr := a.proc.control.err(); cancelErr != nil {
+		return 0, cancelErr
 	}
 	if errors.Is(err, io.EOF) {
-		a.eof = true
-		if werr := a.waitEOF(); werr != nil {
+		if werr := a.proc.wait(false); werr != nil {
 			return 0, werr
 		}
 	}
@@ -318,29 +349,10 @@ func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
 }
 
 func (a *AVDecStream) Close() error {
-	if a.waited {
-		return a.waitErr
-	}
-	if a.cmd == nil {
-		a.waited = true
+	if a.proc == nil {
 		return nil
 	}
-	if a.eof {
-		return a.waitEOF()
-	}
-	a.waited = true
-	a.stopWatch()
-	cmd := a.cmd
-	a.cmd = nil
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	if a.stdout != nil {
-		_ = a.stdout.Close()
-		a.stdout = nil
-	}
-	_ = cmd.Wait()
-	return nil
+	return a.proc.wait(true)
 }
 
 func normalizeCodecFormat(path, codec string) string {
@@ -375,43 +387,31 @@ func normalizeCodecFormat(path, codec string) string {
 
 // OpenAVDecFramed launches enginex-avdec in --framed mode (0 = native sample rate),
 // reading the 32-byte EXAD stream metadata header before streaming mono float32 PCM.
-func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, error) {
+func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (_ *AVDecStream, err error) {
 	bin := FindAVDecBinary()
 	if bin == "" {
 		return nil, errors.New("analyzer: enginex-avdec binary not found")
 	}
 	cmd := exec.Command(bin, "--framed", path, strconv.Itoa(targetSR))
-	stderrBuf := &cappedBuffer{max: 2048}
-	cmd.Stderr = stderrBuf
-	stdout, err := cmd.StdoutPipe()
+	proc, r, err := startHelper("avdec", cmd, controlFor(ticker))
 	if err != nil {
-		return nil, fmt.Errorf("analyzer: avdec pipe: %w", err)
+		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("analyzer: avdec start: %w", err)
-	}
-	a := &AVDecStream{
-		cmd:    cmd,
-		stdout: stdout,
-		stderr: stderrBuf,
-		name:   "avdec",
-	}
-	r := a.startWatch(ticker)
-	a.RawF32Stream = newRawF32Stream(r, StreamMeta{}, nil, ticker)
+	defer func() {
+		if err != nil {
+			if cerr := proc.wait(true); cerr != nil {
+				err = cerr
+			}
+		}
+	}()
 	var hdr [32]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		watchErr := a.control.err()
-		_ = a.Close()
-		if watchErr != nil {
-			return nil, watchErr
-		}
-		if msg := stderrBuf.String(); msg != "" {
+		if msg := proc.stderr.String(); msg != "" {
 			return nil, fmt.Errorf("analyzer: avdec read header: %w: %s", err, msg)
 		}
 		return nil, fmt.Errorf("analyzer: avdec read header: %w", err)
 	}
 	if string(hdr[0:4]) != "EXAD" {
-		_ = a.Close()
 		return nil, errors.New("analyzer: avdec invalid header magic")
 	}
 	sr := int(binary.LittleEndian.Uint32(hdr[4:8]))
@@ -423,7 +423,6 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 	}
 	codec := string(codecRaw)
 	if sr < 8000 || sr > 384000 || ch < 1 || ch > 32 {
-		_ = a.Close()
 		return nil, fmt.Errorf("analyzer: avdec invalid stream params sr=%d ch=%d", sr, ch)
 	}
 	if bits <= 0 {
@@ -437,8 +436,27 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 		Codec:         codec,
 		Decoder:       "avdec",
 	}
-	a.RawF32Stream.meta = meta
-	return a, nil
+	return &AVDecStream{RawF32Stream: newRawF32Stream(r, meta, nil, ticker), proc: proc}, nil
+}
+
+// Probe metadata with the same cancellation and reaping rules as the decoder.
+// It is optional on ordinary format errors, but cancellation is terminal.
+func probeOutput(control helperControl, cmd *exec.Cmd) (string, error) {
+	proc, r, err := startHelper("ffprobe", cmd, control)
+	if err != nil {
+		return "", err
+	}
+	buf := &cappedBuffer{max: 4096}
+	if _, err := io.Copy(buf, r); err != nil {
+		if cerr := proc.wait(true); cerr != nil {
+			return "", cerr
+		}
+		return "", err
+	}
+	if err := proc.wait(false); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
 }
 
 // OpenFFmpegStream decodes path via the system ffmpeg CLI (used only when enginex-avdec
@@ -447,6 +465,10 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 	ffmpegBin, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return nil, fmt.Errorf("analyzer: ffmpeg not found: %w", err)
+	}
+	control := controlFor(ticker)
+	if err := control.err(); err != nil {
+		return nil, err
 	}
 	sr := targetSR
 	ch := 2
@@ -459,11 +481,14 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 		}
 		if sr == 0 {
 			if ffprobeBin, perr := exec.LookPath("ffprobe"); perr == nil {
-				out, oerr := exec.Command(ffprobeBin, "-v", "error", "-select_streams", "a:0",
+				out, oerr := probeOutput(control, exec.Command(ffprobeBin, "-v", "error", "-select_streams", "a:0",
 					"-show_entries", "stream=sample_rate,channels,codec_name,bits_per_raw_sample",
-					"-of", "default=noprint_wrappers=1", path).Output()
+					"-of", "default=noprint_wrappers=1", path))
+				if helperWasCanceled(oerr) {
+					return nil, oerr
+				}
 				if oerr == nil {
-					for _, line := range strings.Split(string(out), "\n") {
+					for _, line := range strings.Split(out, "\n") {
 						k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 						if !ok {
 							continue
@@ -504,23 +529,10 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 		"pipe:1",
 	}
 	cmd := exec.Command(ffmpegBin, args...)
-	stderrBuf := &cappedBuffer{max: 2048}
-	cmd.Stderr = stderrBuf
-	stdout, err := cmd.StdoutPipe()
+	proc, r, err := startHelper("ffmpeg", cmd, control)
 	if err != nil {
-		return nil, fmt.Errorf("analyzer: ffmpeg pipe: %w", err)
+		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("analyzer: ffmpeg start: %w", err)
-	}
-	a := &AVDecStream{
-		cmd:    cmd,
-		stdout: stdout,
-		stderr: stderrBuf,
-		name:   "ffmpeg",
-	}
-	r := a.startWatch(ticker)
-	a.RawF32Stream = newRawF32Stream(r, StreamMeta{}, nil, ticker)
 	meta := StreamMeta{
 		SampleRate:    sr,
 		Channels:      ch,
@@ -529,6 +541,5 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 		Codec:         codec,
 		Decoder:       "ffmpeg",
 	}
-	a.RawF32Stream.meta = meta
-	return a, nil
+	return &AVDecStream{RawF32Stream: newRawF32Stream(r, meta, nil, ticker), proc: proc}, nil
 }

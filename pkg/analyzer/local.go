@@ -135,6 +135,8 @@ func decodeViaHelper(path string, ticker Ticker, why error) (*Audio, error) {
 	if FindAVDecBinary() != "" {
 		if avs, err := OpenAVDecFramed(path, 0, ticker); err == nil {
 			s = avs
+		} else if helperWasCanceled(err) {
+			return nil, err
 		} else {
 			helperErr = err
 		}
@@ -142,6 +144,8 @@ func decodeViaHelper(path string, ticker Ticker, why error) (*Audio, error) {
 	if s == nil {
 		if avs, err := OpenFFmpegStream(path, 0, ticker); err == nil {
 			s = avs
+		} else if helperWasCanceled(err) {
+			return nil, err
 		} else if helperErr == nil {
 			helperErr = errNoHelper
 		}
