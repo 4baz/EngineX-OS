@@ -300,15 +300,16 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
+	// The analyzer is chosen once, here, from one read of the setting, and the whole request follows it: a load
+	// admitted as BeatGridX is answered by BeatGridX even if the setting changes meanwhile. A v1.1 client gets the
+	// progressive stream only from BeatGridX (the blocks are its overview model); with Engine selected an explicit
+	// Analyze is answered the v1 way, with Engine's own analysis, as a v1 client would be.
+	useBGX := s.jobs.beatGridXSelected()
 	// With Engine selected EngineX does not analyze loads: stock Engine does, unchanged.
-	if req.Source == "engine-load" && !s.jobs.beatGridXSelected() {
+	if req.Source == "engine-load" && !useBGX {
 		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
 		return
 	}
-	// The analyzer is chosen once, here, and the whole request follows it. A v1.1 client gets the progressive stream
-	// only from BeatGridX (the blocks are its overview model); with Engine selected an explicit Analyze is answered
-	// the v1 way, with Engine's own analysis, as a v1 client would be.
-	useBGX := s.jobs.beatGridXSelected()
 	streamV11 := useBGX && strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
 	roots := s.analyzerRoots()
 	file, code, msg := checkAnalyzerFile(req.Path, roots)
