@@ -2,6 +2,7 @@ package webui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,37 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 )
+
+func TestAnalyzeBatchSelectedPath(t *testing.T) {
+	h := newAnalyzerHarness(t)
+	parents := []string{"Merged Library", "Device Library", "OneLibrary"}
+	for i, parent := range parents {
+		id := 2*i + 2
+		rel := fmt.Sprintf("Music/%d.wav", id)
+		writeBarredWAV(t, filepath.Join(h.root, rel), 6)
+		if _, err := h.db.Exec(`INSERT INTO Playlist(id,title,parentListId) VALUES(?,?,0),(?,'Shared / 128',?)`, id-1, parent, id, id-1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.db.Exec("INSERT INTO Track(id,path,bpm,isAnalyzed) VALUES(?,?,120,0)", id, "../"+rel); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.db.Exec("INSERT INTO PlaylistEntity(listId,trackId,databaseUuid) VALUES(?,?,'test-library-uuid')", id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, parent := range []string{"Missing", "device library"} {
+		if st := h.run(map[string]any{"path": h.root, "playlist_path": []string{parent, "Shared / 128"}}); st.State != "error" {
+			t.Fatalf("unexpected match %+v", st)
+		}
+	}
+	for _, id := range []int{4, 6, 2} {
+		st := h.run(map[string]any{"path": h.root, "playlist_path": []string{parents[id/2-1], "Shared / 128"}, "force": true})
+		var analyzed int
+		if err := h.db.QueryRow("SELECT isAnalyzed FROM Track WHERE id=?", id).Scan(&analyzed); err != nil || analyzed != 1 || st.Analyzed != 1 || st.State != "done" {
+			t.Fatalf("selected %d: analyzed=%d err=%v job=%+v", id, analyzed, err, st)
+		}
+	}
+}
 
 func TestAnalyzeBatchEligibility(t *testing.T) {
 	for _, kind := range []string{"playlist", "folder"} {
