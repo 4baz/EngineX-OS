@@ -14,6 +14,11 @@
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
+#   DOC_SHOT_SCREEN_WIDTH / DOC_SHOT_SCREEN_HEIGHT   Screen size (default 1280x800); 800x1280 is the portrait SYSTEM ONE
+#   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
+#   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
+#   DOC_SHOT_PAGE_SHOTS=1      With DOC_SHOT_OVERLAP=1 and DOC_SHOT_RAW_DIR: also save one screenshot of every page the check walks,
+#                              in <language>-pages/ (for a person to look at; the pass or fail still comes from the probe)
 #   (default)                  Render About & Update screenshots (06, 06c, shot-about-*)
 #
 # Arguments:
@@ -151,6 +156,7 @@ PY
     fi
 
     printf 'lang=%s\n' "$LANG_SETTING" > "$R/data/enginex/ui/settings.conf"
+    [ -z "${DOC_SHOT_UI_SCALE:-}" ] || printf 'ui_scale=%s\n' "$DOC_SHOT_UI_SCALE" >> "$R/data/enginex/ui/settings.conf"
     printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\",\\"refreshToken\\":\\"enginex\\"}"\n}\n' > "$R/data/StreamingAccounts.json"
 
     # Console shots: serve the console of the suite built from this checkout.
@@ -160,6 +166,7 @@ PY
 
     # Start stream-sync
     mkdir -p "$R/tmp/home"
+    [ "${DOC_SHOT_PAGE_SHOTS:-0}" != 1 ] || mkdir -p "$R/tmp/probe-shots"
     chroot "$R" /usr/local/bin/stream-sync --listen :8080 --cpu 3 > "$W/stream-sync.log" 2>&1 &
     SYNC_PID=$!
 
@@ -206,13 +213,41 @@ PY
         exit 0
     fi
 
-    # Run Engine
-    timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i         PATH=/usr/bin:/bin:/usr/sbin:/sbin         HOME=/tmp/home         LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib         LD_PRELOAD=/etc/enginex/libengine-ui-hook.so         QT_QPA_PLATFORM=eglfs         QT_QPA_EGLFS_INTEGRATION=eglfs_kms         LIBGL_ALWAYS_SOFTWARE=1         QML_DISABLE_DISK_CACHE=1         MALLOC_ARENA_MAX=1         /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 || true
+    # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
+        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            HOME=/tmp/home \
+            LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib \
+            LD_PRELOAD=/etc/enginex/libengine-ui-hook.so \
+            QT_QPA_PLATFORM=eglfs \
+            QT_QPA_EGLFS_INTEGRATION=eglfs_kms \
+            LIBGL_ALWAYS_SOFTWARE=1 \
+            QML_DISABLE_DISK_CACHE=1 \
+            MALLOC_ARENA_MAX=1 \
+            /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 &
+        ENG_PID=$!
+        while kill -0 "$ENG_PID" 2>/dev/null; do
+            if [ -s "$R/tmp/shot.png" ] && grep -aq 'OVERLAP-PROBE SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+                sleep 0.5
+                kill "$ENG_PID" 2>/dev/null || true
+                break
+            fi
+            sleep 0.5
+        done
+        wait "$ENG_PID" 2>/dev/null || true
+    else
+        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i             PATH=/usr/bin:/bin:/usr/sbin:/sbin             HOME=/tmp/home             LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib             LD_PRELOAD=/etc/enginex/libengine-ui-hook.so             QT_QPA_PLATFORM=eglfs             QT_QPA_EGLFS_INTEGRATION=eglfs_kms             LIBGL_ALWAYS_SOFTWARE=1             QML_DISABLE_DISK_CACHE=1             MALLOC_ARENA_MAX=1             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 || true
+    fi
 
     kill "$SYNC_PID" 2>/dev/null || true
     kill "$MOCK_PID" 2>/dev/null || true
     trap - EXIT
 
+    if [ -d "$R/tmp/probe-shots" ]; then
+        rm -rf "$(dirname "$OUT_PNG")/$LANG_PACK-pages"
+        cp -r "$R/tmp/probe-shots" "$(dirname "$OUT_PNG")/$LANG_PACK-pages"
+    fi
     if [ -f "$R/tmp/shot.png" ]; then
         cp "$R/tmp/shot.png" "$OUT_PNG"
         echo "PASS: $OUT_PNG rendered successfully"
@@ -279,12 +314,14 @@ fi
 if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
     echo "==> Checking Control Center list rows for overlap (${DOC_SHOT_BOARD:-JP07})..."
     cp "$REPO/tools/az01-packer/settings-overlap-probe.qml" "$W/probe.qml"
+    [ "${DOC_SHOT_PAGE_SHOTS:-0}" != 1 ] || sed -i 's/property bool pageShots: false/property bool pageShots: true/' "$W/probe.qml"
     status=0
-    for pack in en zh-Hans zh-Hant es; do
+    for pack in ${DOC_SHOT_PACKS:-en zh-Hans zh-Hant es}; do
         DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-overlap.png" || status=1
         grep -a 'OVERLAP-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" || true
         grep -aq 'OVERLAP-PROBE DONE rows=[1-9][0-9]* bad=0' "$W/engine-$pack.log" || status=1
-        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; }
+        ! grep -aq 'OVERLAP-PROBE FAIL' "$W/engine-$pack.log" || status=1
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }
     done
     [ "$status" = 0 ] && echo "PASS: no list row overlaps" || echo "FAIL: list rows overlap (lines above)"
     exit "$status"
