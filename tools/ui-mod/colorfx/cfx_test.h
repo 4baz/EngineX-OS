@@ -9,6 +9,7 @@
 #ifndef CFX_TEST_H
 #define CFX_TEST_H
 
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -539,6 +540,87 @@ static void cfx_t_conformance_param_code(int effect, const struct cfx_t_opts *o)
     }
 }
 
+/* Hostile input after a rejected prepare (final-round review finding): the pass-through of a processor whose prepare was
+ * rejected applies the same input guard as the normal path (cfx_in_guard: |x| <= CFX_IN_LIMIT bit for bit, NaN to 0, infinities and
+ * huge finite values to +-CFX_IN_LIMIT), with separate and in-place buffers, mono and stereo. Scenarios: never prepared (mono, the
+ * default layout), a fresh instance whose first prepare is rejected for its rate, and an instance that ran engaged audio after a
+ * successful prepare and then had a prepare rejected for its rate or for its channel count. The expected value comes from a
+ * reference written here, not from the module's own guard. */
+static float cfx_t_guard_ref(float x) {
+    if (isnan(x)) return 0.0f;
+    if (x > CFX_IN_LIMIT) return CFX_IN_LIMIT;
+    if (x < -CFX_IN_LIMIT) return -CFX_IN_LIMIT;
+    return x;
+}
+static uint32_t cfx_t_bits(float x) {
+    uint32_t u;
+    memcpy(&u, &x, sizeof u);
+    return u;
+}
+static void cfx_t_conformance_rejected_hostile(int effect) {
+    const char *name = cfx_effect_name(effect);
+    enum { N = 96 };
+    static const char *const scen_name[4] = {"never prepared", "first prepare rejected (8000 Hz)", "rejected (192000 Hz) after a good prepare",
+                                             "rejected (3 channels) after a good prepare"};
+    const float nan_neg = -(float)NAN, denorm = 1.0e-40f;
+    const float bad[] = {(float)NAN, nan_neg, (float)INFINITY, -(float)INFINITY, FLT_MAX, -FLT_MAX, 1.0e30f, -1.0e30f, 3.0e38f,
+                         CFX_IN_LIMIT, -CFX_IN_LIMIT, nextafterf(CFX_IN_LIMIT, 1.0e9f), -nextafterf(CFX_IN_LIMIT, 1.0e9f), 1.0e10f, denorm, -0.0f};
+    const unsigned nbad = (unsigned)(sizeof bad / sizeof bad[0]);
+    static float src[2][N], buf[2][N], ref[2][N];
+    for (unsigned chans = 1u; chans <= 2u; ++chans)
+        for (unsigned sc = 0; sc < 4u; ++sc) {
+            if (sc == 0u && chans != 1u) continue; /* an unprepared processor has the one-channel layout */
+            for (unsigned inplace = 0; inplace < 2u; ++inplace) {
+                memset(&cfx_t_slot[0], 0, sizeof cfx_t_slot[0]);
+                struct cfx_processor *p = cfx_create(effect, &cfx_t_slot[0], sizeof cfx_t_slot[0]);
+                CFX_T_CHECK(p != NULL, "%s: create", name);
+                if (!p) return;
+                if (sc == 1u) CFX_T_CHECK(cfx_prepare(p, 8000u, 512u, chans) != 0, "%s: prepare accepted 8000 Hz", name);
+                if (sc >= 2u) {
+                    CFX_T_CHECK(cfx_prepare(p, 48000u, 225u, chans) == 0, "%s: prepare at 48 kHz, %u channels", name, chans);
+                    /* engaged audio first, so the rejection meets a processor with live state */
+                    cfx_set_parameter(p, CFX_P_COLOR, 0.9f);
+                    cfx_set_parameter(p, CFX_P_PARAM, 0.9f);
+                    cfx_set_parameter(p, CFX_P_FEEDBACK, 0.9f);
+                    cfx_t_gen_noise(src[0], N, 0.5f, 71u);
+                    cfx_t_gen_noise(src[1], N, 0.5f, 72u);
+                    const float *ein[2] = {src[0], chans > 1u ? src[1] : NULL};
+                    float *eout[2] = {buf[0], chans > 1u ? buf[1] : NULL};
+                    for (unsigned k = 0; k < 40u; ++k) cfx_process(p, ein, eout, N);
+                    if (sc == 2u) CFX_T_CHECK(cfx_prepare(p, 192000u, 225u, chans) != 0, "%s: prepare accepted 192000 Hz", name);
+                    else CFX_T_CHECK(cfx_prepare(p, 48000u, 225u, 3u) != 0, "%s: prepare accepted 3 channels", name);
+                }
+                /* ordinary audio with every hostile value, at different frames on the two channels */
+                for (unsigned ch = 0; ch < 2u; ++ch) {
+                    cfx_t_gen_noise(src[ch], N, 0.5f, 91u + ch + 7u * sc);
+                    for (unsigned j = 0; j < nbad; ++j) src[ch][3u + ch + 5u * j] = bad[j];
+                    for (unsigned i = 0; i < N; ++i) ref[ch][i] = cfx_t_guard_ref(src[ch][i]);
+                }
+                const float *in[2];
+                float *out[2];
+                for (unsigned ch = 0; ch < 2u; ++ch) {
+                    int used = ch < chans;
+                    if (inplace) memcpy(buf[ch], src[ch], sizeof buf[ch]);
+                    else for (unsigned i = 0; i < N; ++i) buf[ch][i] = 1234.5f; /* every frame must be written */
+                    in[ch] = used ? (inplace ? buf[ch] : src[ch]) : NULL; /* mono: channel 1 is NULL, so a touch would crash */
+                    out[ch] = used ? buf[ch] : NULL;
+                }
+                cfx_process(p, in, out, N);
+                for (unsigned ch = 0; ch < chans; ++ch) {
+                    unsigned wrong = 0, first = N;
+                    for (unsigned i = 0; i < N; ++i)
+                        if (cfx_t_bits(buf[ch][i]) != cfx_t_bits(ref[ch][i])) {
+                            if (first == N) first = i;
+                            ++wrong;
+                        }
+                    CFX_T_CHECK(wrong == 0u, "%s: %s, %uch, %s buffers, ch%u: %u of %u samples are not the guarded input (first at frame %u: in %g, out %g, want %g)", name,
+                                scen_name[sc], chans, inplace ? "in-place" : "separate", ch, wrong, (unsigned)N, first, first < N ? (double)src[ch][first] : 0.0,
+                                first < N ? (double)buf[ch][first] : 0.0, first < N ? (double)ref[ch][first] : 0.0);
+                }
+            }
+        }
+}
+
 static void cfx_t_conformance(int effect, const struct cfx_t_opts *o) {
     static const unsigned rates[] = {44100u, 48000u, 96000u};
     for (unsigned r = 0; r < 3u; ++r) {
@@ -550,6 +632,7 @@ static void cfx_t_conformance(int effect, const struct cfx_t_opts *o) {
     cfx_t_conformance_rate_change(effect, o);
     cfx_t_conformance_edges(effect, o);
     cfx_t_conformance_layout(effect);
+    cfx_t_conformance_rejected_hostile(effect);
     cfx_t_conformance_zero_first(effect, o);
     cfx_t_conformance_param_code(effect, o);
 }
