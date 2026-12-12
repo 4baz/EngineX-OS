@@ -41,6 +41,8 @@ Item {
     property int redo: 0
     property int lost: 0
     property int uncovered: 0
+    // Settle waits spent at a first look that found no page scroll view (a page mid cross-fade, or one that does not scroll).
+    property int noScrollWait: 0
     // Looks per page before the probe gives up on reaching its end (a failure, never a silent stop).
     property int maxLooks: 40
     property var counted: ({})
@@ -488,6 +490,7 @@ Item {
         probe.openTick = probe.tick
     }
     function nextStep() {
+        probe.noScrollWait = 0
         probe.scrollN = 0
         probe.scrollTarget = 0
         probe.redo = 0
@@ -638,17 +641,28 @@ Item {
                 const page = probe.pageName(win, s[0], s[1])
                 const where = probe.scrollN > 0 ? page + " @" + probe.scrollN : page
                 // Every look, not only the first: measure only with the drawer fully open and the page where this look put it.
-                // Layout, Profile and Settings pages are stock FlickableTabContent: one that cannot be found (mid cross-fade, wrong page)
-                // is not measured. The sub-tab bar must show this look's sub-tab: the page name comes from the model, not the bar.
+                // Layout, Profile and Settings pages are stock FlickableTabContent, except Profile > Deck Colors (stock DeckColorSelect, a
+                // page that does not scroll). A first look that finds no scroll view waits two more settles (a page mid cross-fade has no
+                // visible one); still none, the page is checked as one that does not scroll and logged NOSCROLL. Once a page has scrolled,
+                // a look without its scroll view is lost. The sub-tab bar must show this look's sub-tab: the page name comes from the
+                // model, not the bar.
                 const at = probe.scroller(win)
                 const sb = s[1] >= 0 ? subTabs(win) : null
                 if (cc.dragPosition < 0.99) {
                     probe.lose(win, s, page, where, "the Control Center was shut")
                     return
                 }
-                if (s[0] !== 0 && !at) {
+                if (s[0] !== 0 && !at && probe.scrollN > 0) {
                     probe.lose(win, s, page, where, "the page scroll view was not found")
                     return
+                }
+                if (s[0] !== 0 && !at) {
+                    if (probe.noScrollWait < 2) {
+                        probe.noScrollWait++
+                        probe.settleTick = probe.tick
+                        return
+                    }
+                    console.log("OVERLAP-PROBE NOSCROLL " + page + " | no page scroll view: checked as a page that does not scroll")
                 }
                 if (sb && sb.bar && sb.bar.currentIndex !== s[1]) {
                     probe.lose(win, s, page, where, "sub-tab " + sb.bar.currentIndex + " was shown, not " + s[1])

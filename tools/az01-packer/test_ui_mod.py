@@ -12455,7 +12455,9 @@ function world(opts) {
         const host = view.add(new Item(0, 0, 800, opts.hostH || 1280, Object.assign(i >= 2 ? {tabs: subs} : {}, opts.hostH ? {clip: true} : {})));
         Object.defineProperty(host, 'visible', {get: () => cc.current === i});
         if (i >= 2) host.add(new Item(0, 100, 800, 64, {objectName: 'ControlCenter_SubTabBar', currentIndex: 0}));
-        const fl = host.add(new Item(0, 300, 800, opts.viewport, {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: opts.content, originY: 0}));
+        // A page in opts.plain does not scroll (stock Deck Colors): a plain item, no FlickableTabContent.
+        const plain = (opts.plain || []).includes(i);
+        const fl = host.add(new Item(0, 300, 800, opts.viewport, plain ? {objectName: 'DeckColorSelect'} : {clip: true, objectName: 'ControlCenter_TabContent', contentY: 0, contentHeight: opts.content, originY: 0}));
         const content = fl.add(new Item(0, 0, 800, opts.content));
         Object.defineProperty(content, 'y', {get: () => -fl.contentY});
         content.add(txt(10, 10, 300, 'Top row ' + i, 100));
@@ -12489,7 +12491,7 @@ function simulate(opts) {
     }
     const done = log.filter(l => l.startsWith('OVERLAP-PROBE DONE'));
     return {done: done.join('\n'), dones: done.length, finished: !running, ticks: t, looks, bad: probe.bad, uncovered: probe.uncovered,
-            log: log.filter(l => /FAIL|LOST|UNCOVERED|SCROLLED|DONE/.test(l)).join('\n'), all: log.join('\n')};
+            log: log.filter(l => /FAIL|LOST|UNCOVERED|SCROLLED|DONE|NOSCROLL/.test(l)).join('\n'), all: log.join('\n')};
 }
 // Two labels on one spot in the last 20 px of a page: content y 378..398 of 400.
 const bottomCollision = (content, i) => {
@@ -12609,6 +12611,20 @@ r = simulate({viewport: 180, content: 400, after: (w) => {
 assert.ok(hiddenOnce && r.log.includes('scroll view was not found'), r.log);
 for (const l of r.looks) assert.ok(l.tab < 1 || l.shown >= 0.05, 'measured with the page hidden: ' + JSON.stringify(l));
 assert.ok(/DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
+// A page that does not scroll (stock Profile > Deck Colors has no FlickableTabContent) is checked as it is and logged, not lost.
+r = simulate({viewport: 180, content: 400, plain: [2]});
+assert.ok(/DONE .*bad=0 uncovered=0 lost=0 /.test(r.done) && r.log.includes('NOSCROLL Profile'), r.log);
+assert.ok(r.looks.some(l => l.where === 'Profile > Sub0'), r.log);
+// A first look that comes while the page is still fading in (its scroll view at opacity 0 for a moment) waits for it and then walks
+// the page to its end: it is not taken for a page that does not scroll.
+let faded = false;
+r = simulate({viewport: 180, content: 400, after: (w) => {
+    const fl = pageAt(w);
+    if (w.cc.current !== 3 || !fl) return;
+    if (!faded && fl.contentY === 0 && probe.tick >= probe.openTick + 3) { faded = true; fl.opacity = 0; fl.fadeUntil = probe.tick + 3; }
+    if (fl.fadeUntil && probe.tick >= fl.fadeUntil) { fl.opacity = 1; fl.fadeUntil = 0; }
+}});
+assert.ok(faded && !r.log.includes('NOSCROLL') && /SCROLLED Settings > Sub0 .*\(100%\)/.test(r.log) && /DONE .*bad=0 uncovered=0 /.test(r.done), r.log);
 // The first look of Profile lost at every try: that page fails, but Settings is still visited.
 r = simulate({viewport: 180, content: 400, after: (w) => {
     if (w.cc.current === 2 && w.cc.dragPosition >= 0.99 && probe.tick >= probe.openTick + 3) { w.cc.dragPosition = 0; w.cc.target = 0; }
