@@ -101,7 +101,7 @@ type smOriginQueued struct {
 
 func (g *smRig) postOrigin(t *testing.T, body string) smOriginQueued {
 	t.Helper()
-	w := g.do(smReq("POST", "/api/stems/requests", body, ""))
+	w := g.do(smReq("POST", "/api/stems/requests", g.smWithTokens(t, body), ""))
 	var r smOriginQueued
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &r) != nil {
 		t.Fatalf("POST = %d %s", w.Code, w.Body.String())
@@ -160,6 +160,7 @@ func TestStemsManagerSharedOriginIsNotActionable(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
+	smEnsureAudio(t, filepath.Join(g.media, "USB_DJ", "Engine Library"))
 
 	all := g.files(t, "")
 	if len(all) != 4 {
@@ -224,6 +225,7 @@ func TestStemsManagerOneTrackFoundTwiceIsNotASharedOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
+	smEnsureAudio(t, filepath.Join(g.media, "USB_DJ", "Engine Library"))
 	smStemAt(t, g.usb, "3 "+smUSBUUID+".stems", 96*time.Hour)
 	for name, f := range g.files(t, "") {
 		if f.BlockedReason != "" || !f.Renderable {

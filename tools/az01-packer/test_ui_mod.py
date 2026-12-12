@@ -3108,7 +3108,7 @@ globalThis.XMLHttpRequest = class {
         timer = re.search(r'id: scShadowScratchTimer\n.*?onTriggered: \{(.*?)\n\t\t\}\n\t\}', bp.SERVICES_MAIN, re.S)
         if timer:
             setup += "\nscShadowScratchTimer.tick=function(){" + timer.group(1) + "};\n"
-        res = subprocess.run(["node", "-e", setup + "\n".join(functions) + "\n" + body], capture_output=True, text=True)
+        res = subprocess.run(["node", "-"], input=setup + "\n".join(functions) + "\n" + body, capture_output=True, text=True)  # stdin: near the 128 KiB argument limit (E2BIG)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_same_track_line_state_changes_are_applied(self):
@@ -9173,7 +9173,7 @@ for (const [lang, used, notUsed] of [
     assert.equal(scLanStemsLine(relayOnly, lang), notUsed);
 }}
 """
-        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)  # stdin: the script is near the 128 KiB argument limit (E2BIG)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_web_console_stems_status_matches_issue238_across_four_languages(self):

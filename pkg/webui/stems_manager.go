@@ -2,8 +2,11 @@ package webui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -47,7 +50,62 @@ type stemsRequest struct {
 	// recognise its own job. Absent when the file is named after this track and library.
 	OriginTrackID int64  `json:"originTrackId,omitempty"`
 	OriginUUID    string `json:"originUuid,omitempty"`
+	// Pin is the track as it was verified when the request was made. The server checks it again when it hands the request to
+	// the deck, and the deck acts only on a track that is still exactly this one (scMgrMaps and scReBegin in build_packs.py).
+	Pin *stemsPin `json:"pin,omitempty"`
+	// seq numbers the request in this process: the hand-off judges only requests made before its scan began.
+	seq int64
+	// token is the identity token of the track when the request was made (stemsTokenOf): the hand-off and the deck's verify
+	// recompute it and act only on the same value.
+	token string
+	// Original basename from the catalog, never supplied by the client.
+	outputName string
 }
+
+// stemsPin is the full identity of a requested track: its library, its own number, the library's folder and drive, and its audio
+// file (the path as the library lists it, that path made absolute, its size and modification time). A drive that reuses the
+// library UUID and track number (a copied stick, a stick swapped in for another) differs in at least one of the other fields.
+type stemsPin struct {
+	LibraryUUID string `json:"libraryUuid"`
+	TrackID     int64  `json:"trackId"`
+	Drive       string `json:"drive"`       // the drive's mount path
+	LibraryRoot string `json:"libraryRoot"` // the library folder, which holds Database2/m.db
+	StoredPath  string `json:"storedPath"`  // the track's file as the library lists it
+	TrackPath   string `json:"trackPath"`   // that file's absolute path
+	AudioSize   int64  `json:"audioSize"`   // -1 when the file was not there
+	AudioMTime  int64  `json:"audioMtime"`  // Unix milliseconds; 0 when the file was not there
+	AudioCTime  int64  `json:"audioCtime"`  // filesystem-reported status-change time in ns; 0 when not there
+	// MountStamp names the mount the drive was when the track was verified (stemsMountStamp): the device, the drive root's inode,
+	// the kernel's mount id and the volume's UUID where the system lists one. A drive moved away and another one in its place,
+	// at the same path and with the same library, differs here.
+	MountStamp string `json:"mountStamp"`
+	// AudioFingerprint is a hash of the audio file's size and its first and last 64 KiB (stemsAudioFingerprint), read when the
+	// request was made and again when it is handed to the deck: another file with the same name, size and time differs here.
+	AudioFingerprint string `json:"audioFingerprint,omitempty"`
+	// Places are the spellings of (library folder, audio file) under which Engine may name this very track: the drive's own,
+	// and for the deck's internal library the other mount path of the same directory. The deck accepts only one of them.
+	Places []stemsPlace `json:"places"`
+}
+
+type stemsPlace struct {
+	Root string `json:"root"`
+	File string `json:"file"`
+}
+
+// Final reasons of a request that the server ends at hand-off, because the track is no longer what was verified when the
+// request was made. The page shows each in the Console's language (stemsMgrWhy_<code> in index.html).
+const (
+	stemsWhyDriveGone     = "drive_gone"     // the drive is no longer mounted
+	stemsWhyReadOnly      = "read_only"      // the drive is mounted read-only now
+	stemsWhyTargetGone    = "target_gone"    // the track or its Stems are gone
+	stemsWhySharedOrigin  = "shared_origin"  // another track carries the same origin now
+	stemsWhyOriginChanged = "origin_changed" // the track's newest Stems file is another one now
+	stemsWhyChanged       = "changed"        // the drive or the track changed (row token, mount, folder, file, size, time or content)
+	// stemsWhyNotIdentified refuses a request for a track that is not found again, or not actionable, when it is made.
+	stemsWhyNotIdentified = "not_identified"
+	// stemsWhyAudioUnreadable refuses a request whose track's audio file cannot be read for its fingerprint when it is made.
+	stemsWhyAudioUnreadable = "audio_unreadable"
+)
 
 type stemsManagerState struct {
 	mu   sync.Mutex
@@ -61,6 +119,10 @@ type stemsManagerState struct {
 
 	// readOnly is a test hook: when set, it says whether a drive root is mounted read-only instead of statfs.
 	readOnly func(driveRoot string) bool
+	// mountStamp is a test hook: when set, it names a drive root's mount instead of stemsMountStamp.
+	mountStamp func(driveRoot string) string
+	// openAudio is a test hook: when set, it opens a track's audio file for its fingerprint instead of os.Open.
+	openAudio func(path string) (*os.File, error)
 }
 
 type stemsLibrary struct {
@@ -230,6 +292,26 @@ func (s *Server) streamingStemFallbackMap() map[string]stems.TrackMeta {
 	return out
 }
 
+func stemsScanOptions(lib stemsLibrary, fallbackMeta map[string]stems.TrackMeta) stems.ScanOptions {
+	return stems.ScanOptions{
+		LibraryRoot: lib.LibRoot,
+		DriveName:   lib.DriveName,
+		DriveKind:   lib.DriveKind,
+		DriveRoot:   lib.DriveRoot,
+		FallbackTrackMeta: func(info stems.StemFileInfo) (stems.TrackMeta, bool) {
+			if !lib.Internal || info.TrackPath == "" {
+				return stems.TrackMeta{}, false
+			}
+			abs := stemTrackAbsPath(lib.DriveRoot, info.TrackPath)
+			if tm, ok := fallbackMeta[abs]; ok {
+				return tm, true
+			}
+			tm, ok := fallbackMeta[filepath.Clean(info.TrackPath)]
+			return tm, ok
+		},
+	}
+}
+
 // scanAllStemFiles lists every stem file with its resolved track.
 func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []stemsLibrary) {
 	all, libs, _ := s.scanAllStemFilesStatus(ctx)
@@ -252,24 +334,9 @@ func (s *Server) scanAllStemFilesStatus(ctx context.Context) ([]stems.StemFileIn
 		if u := strings.ToLower(strings.TrimSpace(stems.ReadLibraryUUID(ctx, libCopy.LibRoot))); u != "" && !slices.Contains(libUUIDs[u], li) {
 			libUUIDs[u] = append(libUUIDs[u], li)
 		}
-		files, err := stems.ScanLibrary(ctx, stems.ScanOptions{
-			LibraryRoot: libCopy.LibRoot,
-			DriveName:   libCopy.DriveName,
-			DriveKind:   libCopy.DriveKind,
-			DriveRoot:   libCopy.DriveRoot,
-			Receipts:    receipts,
-			FallbackTrackMeta: func(info stems.StemFileInfo) (stems.TrackMeta, bool) {
-				if !libCopy.Internal || info.TrackPath == "" {
-					return stems.TrackMeta{}, false
-				}
-				abs := stemTrackAbsPath(libCopy.DriveRoot, info.TrackPath)
-				if tm, ok := fallbackMeta[abs]; ok {
-					return tm, true
-				}
-				tm, ok := fallbackMeta[filepath.Clean(info.TrackPath)]
-				return tm, ok
-			},
-		})
+		opts := stemsScanOptions(libCopy, fallbackMeta)
+		opts.Receipts = receipts
+		files, err := stems.ScanLibrary(ctx, opts)
 		if err != nil {
 			failed = true
 			continue
@@ -387,6 +454,7 @@ func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
 	s.applyStemSourceMemory(all)
 	blockReadOnlyStems(all, libs)
 	blockSharedOriginStems(all)
+	s.stampStemRows(all, libs)
 	var drives, engines []string
 	for _, lib := range libs {
 		if !slices.Contains(drives, lib.DriveName) {
@@ -415,6 +483,9 @@ func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
 type stemsPostItem struct {
 	LibraryUUID string `json:"libraryUuid"`
 	TrackID     int64  `json:"trackId"`
+	// Token is the identity token of the row the DJ chose (StemFileInfo.Token from GET /api/stems/files). A request is queued only
+	// while the track still yields the same token: a row that changed since the list was read is refused as "changed".
+	Token string `json:"token"`
 }
 
 type stemsPostBody struct {
@@ -422,9 +493,9 @@ type stemsPostBody struct {
 	Items  []stemsPostItem `json:"items"`
 }
 
-// stemsRequestsPost queues one request per exactly identified track: the
-// library's database UUID and the track id, both found again in a fresh scan.
-// Nothing is deleted or rendered here.
+// stemsRequestsPost queues one request per exactly identified track: the library's database UUID and the track id, both found
+// again in a fresh scan, with the identity token of the row the DJ chose, which the track must still yield. The track is then
+// pinned with a fingerprint of its audio file. Nothing is deleted or rendered here.
 func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 	var body stemsPostBody
 	if !inputBounded(w, r, &body, 64<<10) {
@@ -438,33 +509,50 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, fmt.Errorf("send 1 to %d items", maxStemsPostItems))
 		return
 	}
-	all, libs := s.scanAllStemFiles(r.Context())
-	blockReadOnlyStems(all, libs)
-	blockSharedOriginStems(all)
-	// One row per track, the same file the deck's labels and origins use (newestStemFiles): with two Stems files of one
-	// track, the request carries the newest file's origin, not whichever came last in display order.
-	known := map[string]stems.StemFileInfo{}
-	for uuid, tracks := range newestStemFiles(all) {
-		for id, f := range tracks {
-			if f.Renderable {
-				known[stemsKey(uuid, id)] = f
+	sc := s.stemsActionable(r.Context())
+	// Each item is judged and its audio file read before the list is locked: reading the files must not hold up the deck's polls.
+	type judged struct {
+		it     stemsPostItem
+		f      stems.StemFileInfo
+		pin    stemsPin
+		reason string
+	}
+	items := make([]judged, 0, len(body.Items))
+	for _, it := range body.Items {
+		// A rejected item carries a stable reason code, never English prose: the page turns it into text in the
+		// Console's language (`stemsMgrWhy_<code>` in pkg/webui/index.html). Codes: not_identified, changed,
+		// audio_unreadable, already_queued.
+		j := judged{it: it}
+		key := stemsKey(it.LibraryUUID, it.TrackID)
+		f, ok := sc.known[key]
+		pin, pinned := sc.pins[key]
+		switch {
+		case !ok || !pinned:
+			j.reason = stemsWhyNotIdentified
+		case strings.TrimSpace(it.Token) == "" || it.Token != f.Token:
+			// The row the DJ saw is not this track any more (or the page sent no token): never act on what is there now.
+			j.reason = stemsWhyChanged
+		default:
+			pin.AudioFingerprint = s.stemsAudioFingerprint(pin.TrackPath)
+			if pin.AudioFingerprint == "" {
+				j.reason = stemsWhyAudioUnreadable
 			}
 		}
+		j.f, j.pin = f, pin
+		items = append(items, j)
 	}
 	st := &s.stemsMgr
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	queued := []stemsRequest{}
 	rejected := []map[string]any{}
-	for _, it := range body.Items {
-		// A rejected item carries a stable reason code, never English prose: the page turns it into text in the
-		// Console's language (`stemsMgrWhy_<code>` in pkg/webui/index.html). Codes: not_identified, already_queued.
+	for _, j := range items {
+		it, f := j.it, j.f
 		reject := func(reason string) {
 			rejected = append(rejected, map[string]any{"libraryUuid": it.LibraryUUID, "trackId": it.TrackID, "reason": reason})
 		}
-		f, ok := known[stemsKey(it.LibraryUUID, it.TrackID)]
-		if !ok {
-			reject("not_identified")
+		if j.reason != "" {
+			reject(j.reason)
 			continue
 		}
 		dup := false
@@ -478,15 +566,336 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		st.seq++
-		req := stemsRequest{ID: fmt.Sprintf("r%d-%d", time.Now().UnixNano(), st.seq), Action: body.Action,
+		req := stemsRequest{ID: fmt.Sprintf("r%d-%d", time.Now().UnixNano(), st.seq), seq: st.seq, Action: body.Action,
 			LibraryUUID: strings.ToLower(f.LibraryUUID), TrackID: f.TrackID,
-			Title: strings.TrimSpace(strings.Trim(f.Artist+" - "+f.Title, " -")), Status: "pending", At: time.Now().Unix()}
+			Title: strings.TrimSpace(strings.Trim(f.Artist+" - "+f.Title, " -")), Status: "pending", At: time.Now().Unix(), token: f.Token}
 		req.OriginTrackID, req.OriginUUID = stemFileOrigin(f)
+		req.outputName = f.Filename
+		pin := j.pin
+		req.Pin = &pin
 		st.reqs = append(st.reqs, req)
 		queued = append(queued, req)
 	}
 	st.trim()
-	respond(w, map[string]any{"queued": queued, "rejected": rejected})
+	// The epoch names the list these requests went into: a page that sees another epoch before it has listed them knows they
+	// were lost to a restart.
+	respond(w, map[string]any{"queued": queued, "rejected": rejected, "epoch": st.epochLocked()})
+}
+
+// stemsScan is what stemsActionable found: the tracks the Stems Manager may act on (keyed by stemsKey), each with its pin (no
+// fingerprint: that is read only for the one track acted on), every row with its blocked reason, and the listed libraries.
+type stemsScan struct {
+	known map[string]stems.StemFileInfo
+	pins  map[string]stemsPin
+	all   []stems.StemFileInfo
+	libs  []stemsLibrary
+}
+
+// stemsActionable scans every library and returns the tracks the Stems Manager may act on: one row per track, the same file the
+// deck's labels and origins use (newestStemFiles), so with two Stems files of one track a request carries the newest file's
+// origin. Rows on a read-only drive, rows of a shared origin and rows whose audio file or drive cannot be checked are left out.
+// The POST, the hand-off to the deck and the deck's verify use it alike.
+func (s *Server) stemsActionable(ctx context.Context) stemsScan {
+	all, libs := s.scanAllStemFiles(ctx)
+	blockReadOnlyStems(all, libs)
+	blockSharedOriginStems(all)
+	pins := s.stampStemRows(all, libs)
+	sc := stemsScan{known: map[string]stems.StemFileInfo{}, pins: map[string]stemsPin{}, all: all, libs: libs}
+	for uuid, tracks := range newestStemFiles(all) {
+		for id, f := range tracks {
+			key := stemsKey(uuid, id)
+			if p, ok := pins[stemsRowKey(f)]; ok && f.Renderable && f.Token != "" {
+				sc.known[key] = f
+				sc.pins[key] = p
+			}
+		}
+	}
+	return sc
+}
+
+// stemsRowKey names a row's track within one listed library: its UUID, number and library folder.
+func stemsRowKey(f stems.StemFileInfo) string {
+	return stemsKey(f.LibraryUUID, f.TrackID) + "\x00" + filepath.Clean(f.LibraryRoot)
+}
+
+// stampStemRows gives every actionable row the identity token of its track (stemsTokenOf), and makes a row not actionable when
+// its track cannot be pinned: its audio file is not there (audio_missing) or its drive's mount cannot be named
+// (drive_unverified). Each track's file and each drive is looked at once. It returns the pins by stemsRowKey.
+func (s *Server) stampStemRows(files []stems.StemFileInfo, libs []stemsLibrary) map[string]stemsPin {
+	mounts := map[string]string{}
+	pins := map[string]stemsPin{}
+	why := map[string]string{}
+	for i := range files {
+		f := &files[i]
+		if !f.Renderable || f.TrackID <= 0 || strings.TrimSpace(f.LibraryUUID) == "" {
+			continue
+		}
+		k := stemsRowKey(*f)
+		if _, done := pins[k]; !done && why[k] == "" {
+			pin, ok := s.stemsPinFor(*f, libs, mounts)
+			switch {
+			case !ok:
+				why[k] = "-"
+			case pin.MountStamp == "":
+				why[k] = stems.BlockedDriveUnverified
+			case pin.AudioSize < 0:
+				why[k] = stems.BlockedAudioMissing
+			default:
+				pins[k] = pin
+			}
+		}
+		if p, ok := pins[k]; ok {
+			f.Token = stemsTokenOf(p, *f)
+			continue
+		}
+		f.Renderable = false
+		if f.BlockedReason == "" && why[k] != "-" {
+			f.BlockedReason = why[k]
+		}
+	}
+	return pins
+}
+
+// stemsTokenOf is the opaque identity token of a track: a hash of everything that names it and its audio file (the library, its
+// number, the drive's mount instance, the library folder, the file as listed and as found, its size, modification time and
+// status-change time) and of the title and artist the DJ was shown. It is cheap (no file is read), so every listed row carries one; the audio file's content is checked
+// with its fingerprint only for the track acted on.
+func stemsTokenOf(p stemsPin, f stems.StemFileInfo) string {
+	h := sha256.New()
+	for _, v := range []string{"stems-track-v1", p.LibraryUUID, fmt.Sprint(p.TrackID), p.Drive, p.MountStamp, p.LibraryRoot, p.StoredPath,
+		p.TrackPath, fmt.Sprint(p.AudioSize), fmt.Sprint(p.AudioMTime), fmt.Sprint(p.AudioCTime), f.Title, f.Artist,
+		fmt.Sprint(f.TrackOriginID), f.TrackOriginUUID} {
+		fmt.Fprintf(h, "%d:%s\x00", len(v), v)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// stemsMountStamp names the mount a drive root is now (stemsMountInstance) and, where the system lists one, the UUID of the volume
+// mounted there (/dev/disk/by-uuid). "" when the mount cannot be named: such a drive's tracks are never acted on.
+func (s *Server) stemsMountStamp(driveRoot string) string {
+	if h := s.stemsMgr.mountStamp; h != nil {
+		return h(driveRoot)
+	}
+	inst := stemsMountInstance(driveRoot)
+	if inst == "" {
+		return ""
+	}
+	return inst + " vol=" + stemsVolumeID(mountDevices()[filepath.Clean(driveRoot)])
+}
+
+// stemsVolumeID is the UUID the system lists for a block device (the volume serial of a FAT or exFAT stick, the UUID of other
+// filesystems), or "" when it lists none.
+func stemsVolumeID(dev string) string {
+	if !strings.HasPrefix(dev, "/dev/") {
+		return ""
+	}
+	want, err := filepath.EvalSymlinks(dev)
+	if err != nil {
+		return ""
+	}
+	const dir = "/dev/disk/by-uuid"
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if p, err := filepath.EvalSymlinks(filepath.Join(dir, e.Name())); err == nil && p == want {
+			return e.Name()
+		}
+	}
+	return ""
+}
+
+// stemsAudioFingerprintSpan is how much of each end of an audio file its fingerprint reads.
+const stemsAudioFingerprintSpan = 64 << 10
+
+// stemsAudioFingerprint is a short content fingerprint of a track's audio file: a hash of its size and its first and last
+// 64 KiB. "" when the file cannot be opened or read in full: an unreadable file never matches anything.
+func (s *Server) stemsAudioFingerprint(path string) string {
+	open := os.Open
+	if h := s.stemsMgr.openAudio; h != nil {
+		open = h
+	}
+	f, err := open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	size := fi.Size()
+	h := sha256.New()
+	fmt.Fprintf(h, "stems-audio-v1 %d\n", size)
+	head := min(size, stemsAudioFingerprintSpan)
+	if n, err := io.Copy(h, io.NewSectionReader(f, 0, head)); err != nil || n != head {
+		return ""
+	}
+	if tail := max(head, size-stemsAudioFingerprintSpan); tail < size {
+		if n, err := io.Copy(h, io.NewSectionReader(f, tail, size-tail)); err != nil || n != size-tail {
+			return ""
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// stemsLibraryOf is the listed library that holds a Stems row, matched by its folder.
+func stemsLibraryOf(libs []stemsLibrary, libRoot string) (stemsLibrary, bool) {
+	want := filepath.Clean(libRoot)
+	for _, lib := range libs {
+		if filepath.Clean(lib.LibRoot) == want {
+			return lib, true
+		}
+	}
+	return stemsLibrary{}, false
+}
+
+// stemsAudioStamp is the size, modification time (Unix ms) and status-change time (ns) of a track's audio file, or -1, 0 and 0 when
+// it is not there.
+func stemsAudioStamp(path string) (int64, int64, int64) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return -1, 0, 0
+	}
+	return fi.Size(), fi.ModTime().UnixMilli(), stemsFileCTime(fi)
+}
+
+// stemsPinFor pins the track of an actionable row, without its audio fingerprint. false when its library or audio path cannot be
+// named. mounts caches each drive's mount stamp for one scan.
+func (s *Server) stemsPinFor(f stems.StemFileInfo, libs []stemsLibrary, mounts map[string]string) (stemsPin, bool) {
+	lib, ok := stemsLibraryOf(libs, f.LibraryRoot)
+	if !ok || f.TrackID <= 0 || strings.TrimSpace(f.LibraryUUID) == "" {
+		return stemsPin{}, false
+	}
+	abs := stemTrackAbsPath(lib.DriveRoot, f.TrackPath)
+	if abs == "" {
+		return stemsPin{}, false
+	}
+	root := filepath.Clean(lib.LibRoot)
+	pin := stemsPin{
+		LibraryUUID: strings.ToLower(strings.TrimSpace(f.LibraryUUID)),
+		TrackID:     f.TrackID,
+		Drive:       filepath.Clean(lib.DriveRoot),
+		LibraryRoot: root,
+		StoredPath:  f.TrackPath,
+		TrackPath:   abs,
+		Places:      []stemsPlace{{Root: filepath.ToSlash(root), File: filepath.ToSlash(abs)}},
+	}
+	pin.AudioSize, pin.AudioMTime, pin.AudioCTime = stemsAudioStamp(abs)
+	stamp, ok := mounts[pin.Drive]
+	if !ok {
+		stamp = s.stemsMountStamp(pin.Drive)
+		mounts[pin.Drive] = stamp
+	}
+	pin.MountStamp = stamp
+	if lib.Internal {
+		// The deck's internal library can be listed under two mount paths of one directory (/data and its /media name). Engine
+		// names it under one of them: both spellings are this track, and only these two.
+		relRoot, err1 := filepath.Rel(pin.Drive, root)
+		relFile, err2 := filepath.Rel(pin.Drive, abs)
+		if err1 == nil && err2 == nil && !strings.HasPrefix(relRoot, "..") && !strings.HasPrefix(relFile, "..") {
+			for _, alt := range s.stemsInternalAliases() {
+				if alt == pin.Drive {
+					continue
+				}
+				pin.Places = append(pin.Places, stemsPlace{Root: filepath.ToSlash(filepath.Join(alt, relRoot)), File: filepath.ToSlash(filepath.Join(alt, relFile))})
+			}
+		}
+	}
+	return pin, true
+}
+
+// stemsInternalAliases lists the mount paths of the deck's internal data directory: the data root itself and every entry of the
+// media root that is the same directory.
+func (s *Server) stemsInternalAliases() []string {
+	dataDir := s.stemsInternalRoot()
+	if dataDir == "" {
+		return nil
+	}
+	dataInfo, err := os.Lstat(dataDir)
+	if err != nil || !dataInfo.IsDir() || dataInfo.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	out := []string{filepath.Clean(dataDir)}
+	entries, _ := os.ReadDir(s.mediaRoot())
+	for _, e := range entries {
+		if !e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		p := filepath.Join(s.mediaRoot(), e.Name())
+		if fi, err := os.Lstat(p); err == nil && os.SameFile(fi, dataInfo) && !slices.Contains(out, filepath.Clean(p)) {
+			out = append(out, filepath.Clean(p))
+		}
+	}
+	return out
+}
+
+// stemsHandOffProblem checks a request right before the deck is given it, and when the deck still has the output before
+// its render: the drive is still mounted and writable, the track and its Stems are still there, its origin is still unique and
+// still the newest file's, the track still yields the identity token the request was made with (mount instance, folder, audio file,
+// size, time, title), and its audio file still has the fingerprint read then. "" when it may go; otherwise the request's final
+// reason.
+func (s *Server) stemsHandOffProblem(q stemsRequest, sc stemsScan) string {
+	p := q.Pin
+	if p == nil || p.LibraryRoot == "" || q.token == "" || p.AudioFingerprint == "" || p.MountStamp == "" {
+		return stemsWhyChanged
+	}
+	lib, ok := stemsLibraryOf(sc.libs, p.LibraryRoot)
+	if !ok || filepath.Clean(lib.DriveRoot) != p.Drive {
+		return stemsWhyDriveGone
+	}
+	if lib.ReadOnly {
+		return stemsWhyReadOnly
+	}
+	key := stemsKey(q.LibraryUUID, q.TrackID)
+	f, ok := sc.known[key]
+	if !ok {
+		// Why the track is no longer actionable: the most specific reason its rows give, or the rows of the Stems file it was
+		// requested through (a file named after a shared origin now resolves to the other track).
+		why := stemsWhyTargetGone
+		for _, r := range sc.all {
+			mine := r.TrackID == q.TrackID
+			if id, uuid := stemFileOrigin(r); q.OriginTrackID > 0 && id == q.OriginTrackID && uuid == q.OriginUUID {
+				mine = true
+			}
+			if strings.EqualFold(strings.TrimSpace(r.LibraryUUID), q.LibraryUUID) && mine {
+				switch r.BlockedReason {
+				case stems.BlockedSharedOrigin:
+					return stemsWhySharedOrigin
+				case stems.BlockedReadOnly:
+					return stemsWhyReadOnly
+				case "":
+				default:
+					why = stemsWhyChanged
+				}
+			}
+		}
+		return why
+	}
+	if filepath.Clean(f.LibraryRoot) != p.LibraryRoot {
+		return stemsWhyChanged
+	}
+	if id, uuid := stemFileOrigin(f); id != q.OriginTrackID || uuid != q.OriginUUID {
+		return stemsWhyOriginChanged
+	}
+	now, ok := sc.pins[key]
+	if !ok {
+		return stemsWhyChanged
+	}
+	return s.stemsPinProblem(q, now, f.Token)
+}
+
+func (s *Server) stemsPinProblem(q stemsRequest, now stemsPin, token string) string {
+	p := q.Pin
+	if token != q.token || now.LibraryUUID != p.LibraryUUID || now.TrackID != p.TrackID || now.StoredPath != p.StoredPath ||
+		now.TrackPath != p.TrackPath || now.AudioSize != p.AudioSize || now.AudioMTime != p.AudioMTime || now.AudioCTime != p.AudioCTime ||
+		now.MountStamp != p.MountStamp {
+		return stemsWhyChanged
+	}
+	// The content, read only for this one track: another file with the same name, size and time, or one that cannot be read now,
+	// is not the verified track.
+	if fp := s.stemsAudioFingerprint(now.TrackPath); fp == "" || fp != p.AudioFingerprint {
+		return stemsWhyChanged
+	}
+	return ""
 }
 
 func stemsKey(uuid string, id int64) string {
@@ -546,6 +955,10 @@ func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 	st.mu.Lock()
 	st.expireRunning(now)
 	out := slices.Clone(st.reqs)
+	// The page polls this list every few seconds and does not use the pins: only the deck's hand-out carries them.
+	for i := range out {
+		out[i].Pin = nil
+	}
 	epoch := st.epochLocked()
 	var polled int64
 	if !st.deckPolled.IsZero() {
@@ -565,27 +978,156 @@ func (st *stemsManagerState) epochLocked() string {
 
 // stemsDeckNext hands the deck UI the oldest pending request, once. The deck
 // asks only while it is idle, so at most one request runs at a time.
+// Before it hands one over, it checks the request again against a fresh scan (stemsHandOffProblem); a request whose track
+// changed since it was made ends there with its reason, and the next waiting one is checked.
 func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st := &s.stemsMgr
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	now := time.Now()
 	st.deckPolled = now
 	st.expireRunning(now)
+	waiting := false
 	for i := range st.reqs {
 		if st.reqs[i].Status == "running" {
+			st.mu.Unlock()
+			respond(w, map[string]any{"request": nil})
+			return
+		}
+		waiting = waiting || st.reqs[i].Status == "pending"
+	}
+	scanned := st.seq
+	st.mu.Unlock()
+	if !waiting {
+		respond(w, map[string]any{"request": nil})
+		return
+	}
+	// The scan reads every drive: it runs without the lock, and the list is looked at again afterwards.
+	sc := s.stemsActionable(r.Context())
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now = time.Now()
+	for i := range st.reqs {
+		if st.reqs[i].Status == "running" {
+			// Another poll handed one out meanwhile: one at a time.
 			respond(w, map[string]any{"request": nil})
 			return
 		}
 	}
 	for i := range st.reqs {
-		if st.reqs[i].Status == "pending" {
-			st.reqs[i].Status, st.reqs[i].At = "running", now.Unix()
-			respond(w, map[string]any{"request": st.reqs[i]})
-			return
+		// A request made while the scan ran waits for the next poll: its pin may be newer than the scan.
+		if st.reqs[i].Status != "pending" || st.reqs[i].seq > scanned {
+			continue
 		}
+		if why := s.stemsHandOffProblem(st.reqs[i], sc); why != "" {
+			st.reqs[i].Status, st.reqs[i].Reason, st.reqs[i].At = "failed", why, now.Unix()
+			continue
+		}
+		st.reqs[i].Status, st.reqs[i].At = "running", now.Unix()
+		respond(w, map[string]any{"request": st.reqs[i]})
+		return
 	}
 	respond(w, map[string]any{"request": nil})
+}
+
+// Some Engines unlink the file without a tracksRemoved signal. A removal
+// probe must prove both absence of the exact output and identity of its
+// source. A failed catalog scan or a missing drive proves neither.
+func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, requireRemoved bool) string {
+	p := q.Pin
+	if p == nil || !stems.IsSafeStemFilename(q.outputName) {
+		return stemsWhyChanged
+	}
+	if !requireRemoved && q.Action != stemsActionRecalc {
+		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
+	}
+	libs := s.stemsLibraries()
+	lib, ok := stemsLibraryOf(libs, p.LibraryRoot)
+	if !ok || filepath.Clean(lib.DriveRoot) != p.Drive {
+		return stemsWhyDriveGone
+	}
+	if lib.ReadOnly {
+		return stemsWhyReadOnly
+	}
+	dir := filepath.Join(lib.LibRoot, "Stems")
+	if err := stems.VerifyStemsDir(lib.LibRoot, dir); err != nil && !os.IsNotExist(err) {
+		return stemsWhyChanged
+	}
+	if _, err := os.Lstat(filepath.Join(dir, q.outputName)); err == nil {
+		if requireRemoved {
+			return "still_present"
+		}
+		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
+	} else if !os.IsNotExist(err) {
+		return stemsWhyChanged
+	}
+
+	// Use the same deduplicated roots and metadata fallback as the listing.
+	// A copied database with no Stems directory is still a second possible slot.
+	for _, other := range libs {
+		if other.LibRoot != lib.LibRoot && stems.ReadLibraryUUID(ctx, other.LibRoot) == q.LibraryUUID {
+			return stemsWhyChanged
+		}
+	}
+	opts := stemsScanOptions(lib, s.streamingStemFallbackMap())
+	f, ok := stems.ResolveRemovedStem(ctx, opts, q.outputName, q.TrackID)
+	if !ok || f.LibraryUUID != q.LibraryUUID {
+		return stemsWhyChanged
+	}
+	if f.SharedOrigin {
+		return stemsWhySharedOrigin
+	}
+	if f.TrackID != q.TrackID {
+		return stemsWhyChanged
+	}
+	now, ok := s.stemsPinFor(f, libs, make(map[string]string))
+	if !ok || now.MountStamp == "" {
+		return stemsWhyChanged
+	}
+	return s.stemsPinProblem(q, now, stemsTokenOf(now, f))
+}
+
+// stemsDeckVerify answers the deck right before it starts the render of a Recalculate whose Stems it has removed: is the request's
+// track still exactly the one verified when it was made, its drive's mount instance and its audio file's content included (QML can
+// read neither)? {"ok": true} only then; otherwise {"ok": false, "reason": <code>} and the deck renders nothing. The request stays
+// running: the deck reports its end as for any other request.
+func (s *Server) stemsDeckVerify(w http.ResponseWriter, r *http.Request) {
+	if rejectCrossOrigin(w, r) {
+		return
+	}
+	var body struct {
+		ID             string `json:"id"`
+		RequireRemoved bool   `json:"requireRemoved"`
+	}
+	if !inputBounded(w, r, &body, 4<<10) {
+		return
+	}
+	st := &s.stemsMgr
+	st.mu.Lock()
+	var q stemsRequest
+	found := false
+	for _, x := range st.reqs {
+		if x.ID == body.ID && x.Status == "running" {
+			q, found = x, true
+			if x.Pin != nil {
+				pin := *x.Pin
+				q.Pin = &pin
+			}
+		}
+	}
+	st.mu.Unlock()
+	if !found {
+		fail(w, http.StatusNotFound, errors.New("no running request with that id"))
+		return
+	}
+	if why := s.stemsVerifyProblem(r.Context(), q, body.RequireRemoved); why != "" {
+		respond(w, map[string]any{"ok": false, "reason": why})
+		return
+	}
+	if body.RequireRemoved {
+		respond(w, map[string]any{"ok": true, "removed": true})
+		return
+	}
+	respond(w, map[string]any{"ok": true})
 }
 
 // stemsDeckResult records the deck's answer: done, failed or skipped.

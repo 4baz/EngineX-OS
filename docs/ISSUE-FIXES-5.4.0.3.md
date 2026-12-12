@@ -14,7 +14,7 @@
 
 ## 1. Change & Issue Fix Summary (`v5.4.0.2` → `v5.4.0.3`)
 
-The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The row numbers refer to `docs/REGRESSION-CHECKLIST.md` after the 600–648 renumbering of the integration (rows 645–646 were added by the Stems Manager review rounds and 647–648 by the analyzer deadline review); re-check them against the final tree before publishing.
+The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The row numbers refer to the integrated regression checklist (600–651 for this release).
 
 | Topic / Issue | Scope | Regression row | Commit | Real-deck status |
 | --- | --- | --- | --- | --- |
@@ -47,8 +47,10 @@ The reasons and user-visible text are in `docs/release-notes-5.4.0.3.md`. The ro
 | **Stems Manager (Web Console) and deck `Analyze Again?` prompt** | `internal/stems`, `pkg/webui`, `build_packs.py`: recheck the loaded track at the warning, distinguish a queued render from a refusal, and name refused requests in the Console language | 626–634, 645–646; gaps 36–37 | `<sha:Stems recalculation and removal safeguards>`, `<sha:translate Stems refusal reasons>` | real-deck acceptance open (see section 1c) |
 | **Boot splash never reuses a stock glyph slot for a different digit (stock 5.4.0 printed `5.4.0.4`)** | `tools/splash/splash_tool.py` | 623 | `TBD` | `TBD` (decode of the three Gen-1 splashes on the final candidate) |
 | **Analysis engine choice: Engine (default) or BeatGridX, first-load hand-off, `Analyze Playlist`, every format Engine plays (PR #445, #290)** | `pkg/analyzer` (one analyzer per request, float32 band peaks, overview bins published once, playlist identity and order), `engine_ui_hook.c` (first-load takeover client: split CR/LF reads, one time budget from the track length, stall watchdog, fall back to Engine), `build_packs.py` (`Profile → Library → Analysis Engine`, `Analyze Playlist`), `pkg/webui`, `i18n.tsv`; BeatGridX MP3 decode about 1.1× WAV (was 4×) | 644 (also 608, 619) | `<sha:analysis engine choice and playlist Analyze>`, `<sha:BeatGridX first-load takeover>`, `<sha:BeatGridX MP3 speed>` | sandbox: first-load proof 24/24 with the real Engine on Gen-1 `JP07` and SC LIVE 4; `PRIME 4 G2` / `SYSTEM ONE` static only; real deck pending (first load, audio continuity, waveform and key parity) |
-| **BeatGridX R3 P1: a late helper buffer cannot return as success** | `pkg/analyzer/avdec.go`: caller-side Tick-only deadline check after a successful helper read | 647 | `TBD` | ARM race confirmation pending; no physical-deck timing measurement |
-| **BeatGridX R3 P1: an installed decoder restart failure is not beatless** | `pkg/analyzer/local.go`, `pkg/webui/jobs.go`: preserve the helper's actual failure while keeping missing/unsupported decoder answers distinct | 648 | `TBD` | ARM race confirmation pending; no physical-deck failure-display check |
+| **BeatGridX checks the recording and respects existing grids on first load** | `pkg/webui/analyzer_service.go` | 647–648 | `78dc16009` | Ambiguous downloads are refused; locked and analyzed rows keep their grids. |
+| **Stems Manager verifies the same track at hand-off, removal and render** | `pkg/webui/stems_manager.go`, `tools/ui-mod/build_packs.py` | 649 | `32f1ec66d` | USB and SD actions still need the physical retest in gap 37. |
+| **BeatGridX R3 P1: a late helper buffer cannot return as success** | `pkg/analyzer/avdec.go`: caller-side Tick-only deadline check after a successful helper read | 650 | `TBD` | ARM race confirmation pending; no physical-deck timing measurement |
+| **BeatGridX R3 P1: an installed decoder restart failure is not beatless** | `pkg/analyzer/local.go`, `pkg/webui/jobs.go`: preserve the helper's actual failure while keeping missing/unsupported decoder answers distinct | 651 | `TBD` | ARM race confirmation pending; no physical-deck failure-display check |
 | **Color FX: `Color FX Engine` `Classic` / `New`, twelve recreated processors, nine new styles; `Classic` at the measured render rate with a continuous resonant `Filter` and click-free fast moves** | `tools/ui-mod/colorfx/` (portable processors and conformance suite), `engine_ui_hook.c` (bank handover, 30 ms style crossfade, bounded callback copy), `build_packs.py` (`Profile → Playback → Color FX Engine`), `pkg/webui` (setting, Settings Copy), `i18n.tsv` | 637 (also 501, 539) | `<sha:Color FX New engine>`, `<sha:Color FX Classic round 2>` | RT, Color FX, PX golden and JC11 render pass; real all-in-one listening check pending (44.1, 48 and 96 kHz) |
 | **MIXSTREAM PRO family `Reverb` Sweep FX is created again (`NH08`, `NH08S`, `NH10`)** | `engine_ui_hook.c`: one board-gated Engine edit per 32-bit Engine build in the `EDIT_MIXSTREAM_FX` group, exact model plus its own Engine profile, the whole group left stock on any unknown byte; Gen-2 gate expected counts per product | 530 | `<sha:restore Mixstream Filter Reverb construction>`, `<sha:Gen-2 gate counts per product>` | real `Mixstream Pro` / `Pro+` / `Pro Go` listening check pending |
 | **#453 SYSTEM ONE settings fit the portrait screen; every EngineX settings page checked at the smallest and largest UI Scale** | `build_packs.py` (the `Layout` view row takes two lines when it does not fit; rows stack their control when it has no room), `tools/az01-packer/doc-shots.sh` and the layout probe | 635, 636; gap 38 | `<sha:Layout view row fits portrait screens>`, `<sha:rows stack when the control has no room>` | real-Engine render matrix `bad=0` (PRIME 4 image at 800×1280 and 1280×800, SC5000, UI Scale 75 % / 110 %, en / zh-Hans / zh-Hant / es); real SYSTEM ONE pending |
@@ -124,12 +126,12 @@ All runs are on the build hosts: the Go and Python suites on one, the firmware-l
   - The QML compile check booted the lab's 5.3.0 images, whose qrc the pack builder refuses. It now runs on the 5.4.0 base.
 
 ### 2.2 Regression checklist walk
-Rows `600`–`648` are new in this release:
+Rows `600`–`651` are new in this release:
 - `600`–`611`: earlier 5.4.0.3 rows;
 - `612` #448; `613` #447; `614` #350; `615` #435; `616` #451;
 - `617` PR #441; `618` #436; `619` BeatGridX runtime; `620` Gen-2 APFS;
 - `621` official Stems worker (PR #440); `622` NetEase swipe-left; `623` boot-splash glyph fix; `624` Gen-2 release gate; `625` stalled streaming loads (#336 S24);
-- `626`–`634`: Stems Manager and `Analyze Again?`; `635`–`636`: #453; `637`: Color FX Engine; `638`–`643`: player-side Stems; `644`: analysis engine choice; `645`–`646`: Stems Manager review rounds; `647`–`648`: analyzer deadline review.
+- `626`–`634`: Stems Manager and `Analyze Again?`; `635`–`636`: #453; `637`: Color FX Engine; `638`–`643`: player-side Stems; `644`: analysis engine choice; `645`–`646`: Stems Manager review rounds; `647`–`648`: analyzer recording identity and first load; `649`: Stems Manager track identity; `650`–`651`: helper deadlines and decoder restart failures.
 
 Row `530` gained the MIXSTREAM PRO `Reverb` construction.
 

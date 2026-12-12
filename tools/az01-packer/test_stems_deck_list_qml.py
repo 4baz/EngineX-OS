@@ -196,7 +196,7 @@ assert.deepEqual(log, [['remove', '42'], ['continue', true]]);
         self.js(r"""
 const sent = [];
 function scMgrReport(id, status, reason) { sent.push([id, status, reason]); }
-scReBegin('42', false, 'req-1');
+scReBegin('42', false, 'req-1', scRePin('42'));                 // a console request always comes with its pinned track (issue #8)
 assert.deepEqual(scReFlow, {uid: '42', warned: false, render: false, reqId: 'req-1'});
 scReRemoved([42]);
 assert.deepEqual(sent, [['req-1', 'done', '']]);
@@ -505,7 +505,7 @@ class StemsProcessingRowInLibraryTest(unittest.TestCase):
 class StemsSourceLabelTest(unittest.TestCase):
     """The label of each stemmed row reads memory only: one cached map, one Engine lookup per library."""
 
-    FUNCS = ["scStemSrcPoll", "scStemSlot", "scStemSrcTag", "scStemSrcLabel"]
+    FUNCS = ["scStemSrcPoll", "scReNorm", "scReParse", "scStemSlot", "scStemSrcTag", "scStemSrcLabel"]
     EXTRA = r"""
 // QML functions read and write these as root properties, plain or as root.x: the same storage here.
 root.scStemSrc = {}; root.scStemSrcVer = 0; root.scStemSrcEpoch = ''; root.scStemSlots = {}; root.scStemSrcBusy = false;

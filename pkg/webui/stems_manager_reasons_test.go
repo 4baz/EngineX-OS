@@ -17,7 +17,7 @@ func TestStemsManagerRejectedRequestsCarryReasonCodes(t *testing.T) {
 	item := func(uuid string, id int) string { return fmt.Sprintf(`{"libraryUuid":%q,"trackId":%d}`, uuid, id) }
 	rawRejected := func(body string) []map[string]any {
 		t.Helper()
-		w := g.do(smReq("POST", "/api/stems/requests", body, ""))
+		w := g.do(smReq("POST", "/api/stems/requests", g.smWithTokens(t, body), ""))
 		var resp struct {
 			Rejected []map[string]any `json:"rejected"`
 		}

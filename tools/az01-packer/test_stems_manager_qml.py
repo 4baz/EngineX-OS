@@ -15,18 +15,30 @@ from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, present_functions,
 FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
          "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
          "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
-         "scMgrIs", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll"]
+         "scMgrIs", "scMgrPinOf", "scMgrPinned", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll",
+         "scReStartRender", "scReVerified", "scMgrVerify", "scStemSlot", "scMgrCheckRemoved", "scReFinishRemoval"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
 const gets = [];            // polls
 let pollReply = null;
+// Issue #12: before the render of a Console Recalculate the deck asks the server to verify the request again. The mock answers at
+// once with verifyReply (the server's {"ok": true} unless a test says otherwise; 'error' is an HTTP 500), or holds the answer in
+// verifyHeld when verifyReply is null.
+const verifies = [];        // request ids the deck asked the server to verify
+let verifyReply = {ok: true}, verifyHeld = null;
 let scMgrPolling = false;
 let scStemSlots = {};        // root.scStemSlots: universal-id library slot -> {uuid, base, at}, learned from drawn rows
 function XMLHttpRequest() {
   this.open = (m, u) => { this.m = m; this.u = u; };
   this.setRequestHeader = () => {};
   this.send = body => {
+    if (this.m === 'POST' && /\/v1\/enginex\/stems\/requests\/verify$/.test(this.u)) {
+      verifies.push(JSON.parse(body).id);
+      const answer = r => { this.readyState = 4; this.status = r === 'error' ? 500 : 200; this.responseText = r === 'error' ? 'oops' : JSON.stringify(r); this.onreadystatechange(); };
+      if (verifyReply !== null) answer(verifyReply); else verifyHeld = answer;
+      return;
+    }
     if (this.m === 'POST') { assert.match(this.u, /\/v1\/enginex\/stems\/requests\/result$/); sent.push(JSON.parse(body)); return; }
     gets.push(this.u);
     this.readyState = 4; this.status = 200; this.responseText = JSON.stringify({request: pollReply});
@@ -34,8 +46,13 @@ function XMLHttpRequest() {
   };
 }
 root.scMgrStart = r => scMgrStart(r);
-const recalc = () => ({id: 'r1', action: 'recalculate', libraryUuid: 'U', trackId: 42});
-const del = () => ({id: 'r2', action: 'delete', libraryUuid: 'u', trackId: 42});
+root.scReVerified = (r, ok) => scReVerified(r, ok);
+// Issue #8: every request the server queues carries the track it verified (stemsPin): library, number, the library's folder and
+// the audio file. The mocks' library is a USB stick's, so Engine names its folder (Database2/m.db) as the server does.
+rowDb = 'file:///media/USB/Engine%20Library/Database2/m.db';
+const pinOf = (uuid, tid, root, file) => ({libraryUuid: uuid, trackId: tid, places: [{root: root || '/media/USB/Engine Library', file: file || '/media/USB/Music/Song.flac'}]});
+const recalc = () => ({id: 'r1', action: 'recalculate', libraryUuid: 'U', trackId: 42, pin: pinOf('U', 42)});
+const del = () => ({id: 'r2', action: 'delete', libraryUuid: 'u', trackId: 42, pin: pinOf('u', 42)});
 """
 
 
@@ -151,7 +168,7 @@ assert.deepEqual(log, []); assert.equal(sent.pop().reason, 'identity');
 lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&uri=/media/a&trackId=' + ids[0] + '#x';
 scMgrStart(recalc());                                            // the id only appears inside the file's path
 assert.deepEqual(log, []); assert.equal(sent.pop().reason, 'identity');
-lookup.getTrackUrisFromUniversalIds = ids => 'file:///x/m.db?databaseUuid=u&trackId=' + ids[0] + '&uri=file:///media/USB/Music/Song.flac#x';
+lookup.getTrackUrisFromUniversalIds = ids => 'file:///media/USB/Engine%20Library/Database2/m.db?databaseUuid=u&trackId=' + ids[0] + '&uri=file:///media/USB/Music/Song.flac#x';
 scMgrStart(recalc());                                            // a complete field before &uri= is fine
 assert.deepEqual(log, [['remove', '42']]);
 """)
@@ -161,7 +178,7 @@ assert.deepEqual(log, [['remove', '42']]);
 scMgrStart(recalc()); scReRemoved([42]);
 pollReply = recalc(); scMgrPoll();
 assert.equal(gets.length, 0);                                    // no request is asked for while a render awaits Engine
-scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'u', trackId: 43});
+scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'u', trackId: 43, pin: pinOf('u', 43)});
 assert.deepEqual(sent, [{id: 'r9', status: 'failed', reason: 'busy'}]);
 assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
 """)
@@ -200,16 +217,16 @@ assert.deepEqual(log, []); assert.equal(sent[0].reason, 'deck_unknown');
 
     def test_only_the_exact_library_and_track_is_accepted(self):
         self.js(r"""
-scMgrStart({id: 'x1', action: 'delete', libraryUuid: 'other-library', trackId: 42});
-scMgrStart({id: 'x2', action: 'delete', libraryUuid: '', trackId: 42});
-scMgrStart({id: 'x3', action: 'delete', libraryUuid: 'u', trackId: 0});
+scMgrStart({id: 'x1', action: 'delete', libraryUuid: 'other-library', trackId: 42, pin: pinOf('other-library', 42)});
+scMgrStart({id: 'x2', action: 'delete', libraryUuid: '', trackId: 42, pin: pinOf('', 42)});
+scMgrStart({id: 'x3', action: 'delete', libraryUuid: 'u', trackId: 0, pin: pinOf('u', 0)});
 assert.deepEqual(log, []);
 assert.deepEqual(sent.map(s => [s.id, s.status, s.reason]), [['x1', 'failed', 'identity'], ['x2', 'failed', 'identity'], ['x3', 'failed', 'identity']]);
 rowUri = '';                                                     // Engine cannot say who this id is
 sent.length = 0; scMgrStart(del());
 assert.deepEqual(log, []); assert.equal(sent[0].reason, 'identity');
 sent.length = 0; rowUri = 'file:///media/USB/Music/Song.flac';
-scMgrStart({id: 'x4', action: 'purge', libraryUuid: 'u', trackId: 42});
+scMgrStart({id: 'x4', action: 'purge', libraryUuid: 'u', trackId: 42, pin: pinOf('u', 42)});
 assert.deepEqual(log, []); assert.equal(sent[0].reason, 'bad_action');
 """)
 
@@ -275,7 +292,7 @@ assert.deepEqual(sent, [{id: 'r2', status: 'failed', reason: 'unavailable'}]);
     def test_a_request_while_another_runs_is_refused(self):
         self.js(r"""
 scMgrStart(recalc());
-scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'u', trackId: 43});
+scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'u', trackId: 43, pin: pinOf('u', 43)});
 assert.deepEqual(log, [['remove', '42']]);
 assert.deepEqual(sent, [{id: 'r9', status: 'failed', reason: 'busy'}]);
 assert.equal(scReFlow.uid, '42');
@@ -318,6 +335,8 @@ Planck.librarianController.collectionController.getTrackUrisFromUniversalIds = i
   if (!slotUuid[slot]) return '';
   return 'file:///lib' + slot + '/Database2/m.db?databaseUuid=' + slotUuid[slot] + '&trackId=' + tid + '&uri=file:///media/S' + slot + '/Song' + tid + '.flac';
 };
+// The track the server pinned: this slot's library folder and audio file.
+const slotReq = (id, action, uuid, tid, slot) => ({id, action, libraryUuid: uuid, trackId: tid, pin: pinOf(uuid, tid, '/lib' + slot, '/media/S' + slot + '/Song' + tid + '.flac')});
 """
 
 
@@ -332,7 +351,7 @@ class StemsManagerSlotTest(unittest.TestCase):
     def test_a_usb_track_is_found_in_its_slot_and_deleted(self):
         self.js(r"""
 scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}};
-scMgrStart({id: 'r7', action: 'delete', libraryUuid: 'USB-UUID', trackId: 42});
+scMgrStart(slotReq('r7', 'delete', 'USB-UUID', 42, 1));
 assert.deepEqual(log, [['remove', String(U + 42)]]);    // the stick's own universal id, not track 42 of the internal library
 scReRemoved([U + 42]);
 assert.deepEqual(sent, [{id: 'r7', status: 'done', reason: ''}]);
@@ -341,7 +360,7 @@ assert.deepEqual(sent, [{id: 'r7', status: 'done', reason: ''}]);
     def test_a_usb_track_recalculates_with_its_own_universal_id(self):
         self.js(r"""
 scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}};
-scMgrStart({id: 'r8', action: 'recalculate', libraryUuid: 'usb-uuid', trackId: 42});
+scMgrStart(slotReq('r8', 'recalculate', 'usb-uuid', 42, 1));
 scReRemoved([U + 42]);
 assert.deepEqual(log, [['remove', String(U + 42)], ['render', String(U + 42)]]);
 scReQueued('/media/S1/Engine Library/42 usb-uuid');
@@ -351,20 +370,20 @@ assert.deepEqual(sent, [{id: 'r8', status: 'done', reason: 'render_started'}]);
     def test_the_internal_library_still_uses_the_plain_number(self):
         self.js(r"""
 scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}};
-scMgrStart({id: 'r9', action: 'delete', libraryUuid: 'int-uuid', trackId: 42});
+scMgrStart(slotReq('r9', 'delete', 'int-uuid', 42, 0));
 assert.deepEqual(log, [['remove', '42']]);
 """)
 
     def test_an_unseen_or_stale_slot_acts_on_nothing(self):
         self.js(r"""
 // The deck has not drawn the stick's rows yet: only slot 0 is tried, and it is another library.
-scMgrStart({id: 'a', action: 'delete', libraryUuid: 'usb-uuid', trackId: 42});
+scMgrStart(slotReq('a', 'delete', 'usb-uuid', 42, 1));
 // The slot the deck remembers now holds another stick: Engine's answer decides, not the memory.
 scStemSlots = {1: {uuid: 'old-stick', base: U, at: 0}};
-scMgrStart({id: 'b', action: 'delete', libraryUuid: 'old-stick', trackId: 42});
+scMgrStart(slotReq('b', 'delete', 'old-stick', 42, 1));
 // A memory entry that is not a slot base is never used to build an id.
 scStemSlots = {1: {uuid: 'usb-uuid', base: U + 5, at: 0}};
-scMgrStart({id: 'c', action: 'delete', libraryUuid: 'usb-uuid', trackId: 42});
+scMgrStart(slotReq('c', 'delete', 'usb-uuid', 42, 1));
 assert.deepEqual(log, []);
 assert.deepEqual(sent.map(x => [x.id, x.status, x.reason]), [['a', 'failed', 'identity'], ['b', 'failed', 'identity'], ['c', 'failed', 'identity']]);
 """)
@@ -373,7 +392,7 @@ assert.deepEqual(sent.map(x => [x.id, x.status, x.reason]), [['a', 'failed', 'id
         self.js(r"""
 slotUuid[2] = 'usb-uuid';                              // the same library answers in slots 1 and 2
 scStemSlots = {1: {uuid: 'usb-uuid', base: U, at: 0}, 2: {uuid: 'usb-uuid', base: 2 * U, at: 0}};
-scMgrStart({id: 'r', action: 'delete', libraryUuid: 'usb-uuid', trackId: 42});
+scMgrStart(slotReq('r', 'delete', 'usb-uuid', 42, 1));
 assert.deepEqual(log, []);
 assert.deepEqual(sent, [{id: 'r', status: 'failed', reason: 'identity'}]);
 """)

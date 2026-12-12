@@ -8327,27 +8327,42 @@ SERVICES_MAIN = """
 	property var scReOpenAt: ({}) // uid -> when its removal was asked and not answered yet (a timed-out flow leaves one behind)
 	property string scReStaleUid: "" // that uid when a new flow starts while an older removal of it is unanswered: its answer is the old one's
 	function scReUri(uid) {
-		const lines = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "").split("\\n")
-		const m = /(?:^|[?&])uri=([^&#]*)/.exec(lines[0] || "")
-		return m ? m[1] : ""
+		const p = scReParse(uid)
+		return p ? p.uri : ""
 	}
-	// What Engine says a universal track id is right now: its library (database UUID and folder), the library's own number for the track
-	// and the file. null when Engine cannot say. A number can point to another library's track after a stick was swapped, so the
-	// Analyze Again / Delete Stems flow pins this when its question opens and compares again before it removes anything, before it
-	// accepts Engine's warning and before it renders: a confirmation never follows a number to another song.
+	// Ask Engine each time: a slot can change between confirmation, removal and render.
+	// Split the query before decoding. A file path may itself contain '&' or an escaped '#'.
 	function scReParse(uid) {
 		try {
 			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
-			const line = raw.split("\\n")[0] || ""
-			const head = line.split("&uri=")[0]
-			const m = /[?&]databaseUuid=([^&#]+)/.exec(head)
-			const t = /[?&]trackId=(\\d+)(?:[&#]|$)/.exec(head)
-			const u = /(?:^|[?&])uri=([^&#]*)/.exec(line)
-			if (!m || !t || !u) return null
-			const dir = /^(?:file:\\/\\/)?([^?#]*)\\/Database2\\/m\\.db(?:[?#]|$)/i.exec(head)
-			const uri = scReNorm(u[1])
+			if (/[\\r\\n]/.test(raw)) return null
+			// Engine 5.4.0 names the audio file, not m.db. The track number is local and
+			// its second UUID must agree with the library. The path supplies the volume.
+			const file = /^file:\\/\\/(\\/[^?#]+)\\?databaseUuid=([0-9a-f-]+)&trackId=([1-9]\\d*)%20([0-9a-f-]+)&uri=#$/i.exec(raw)
+			if (file) {
+				const uuid = file[2].toLowerCase(), tid = Number(file[3]), id = Number(uid)
+				const stride = 281474976710656
+				if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(uuid) || file[4].toLowerCase() !== uuid) return null
+				if (!(id > 0 && id <= 9007199254740991) || id % stride !== tid) return null
+				if (/%2f/i.test(file[1])) return null
+				const uri = decodeURIComponent(file[1]).normalize("NFC")
+				if (/[\\x00-\\x1f]|\\/(?:\\.{1,2})?(?:\\/|$)/.test(uri)) return null
+				const volume = /^\\/media\\/([^/]+)\\//.exec(uri)
+				let folder = ""
+				if (id < stride && uri.indexOf("/data/") === 0) {
+					folder = "/data/AppDataUser/AIR Music Technology/Engine/Engine Library"
+				} else if (id >= stride && volume) {
+					folder = "/media/" + volume[1] + "/Engine Library"
+				} else return null
+				return {uid: String(uid), uuid: uuid, tid: tid, uri: uri, root: folder, origin: null}
+			}
+			// Earlier form: the database path precedes the query, the audio is in uri=.
+			const old = /^([^?#]*)\\?databaseUuid=([^&#]+)&trackId=([1-9]\\d*)&uri=([^&#]+)(?:#.*)?$/.exec(raw)
+			if (!old) return null
+			const dir = /^(?:file:\\/\\/)?(.*)\\/Database2\\/m\\.db$/i.exec(old[1])
+			const uri = scReNorm(old[4])
 			if (!uri) return null
-			return {uid: String(uid), uuid: decodeURIComponent(m[1]).trim().toLowerCase(), tid: parseInt(t[1]), uri: uri, root: dir ? scReNorm(dir[1]) : "", origin: null}
+			return {uid: String(uid), uuid: decodeURIComponent(old[2]).trim().toLowerCase(), tid: Number(old[3]), uri: uri, root: dir ? scReNorm(dir[1]) : "", origin: null}
 		} catch (e) {
 			return null
 		}
@@ -8428,7 +8443,7 @@ SERVICES_MAIN = """
 	}
 	// "" when no deck holds the track; "loaded" when one does; "unknown" when a deck's state cannot be told. Unknown refuses.
 	function scReOccupancy(uid) {
-		const mine = scReNorm(scReUri(uid))
+		const mine = scReUri(uid)
 		if (!mine) return "unknown"
 		const listed = root.scDeckList()
 		for (let d = 1; d <= 4; ++d) {
@@ -8543,10 +8558,17 @@ SERVICES_MAIN = """
 	// The removal itself. `render` = start the render once Engine names the track as removed (Recalculate); false = Delete, which never renders.
 	// `reqId` is the Web Console request this runs for: its end is reported there instead of on the deck screen.
 	// `pin` is what the open question was about (a deck-started flow); the track must still be exactly that. A Web Console request
-	// brings the origin identity of its Stems file instead (`origin`) and was checked against the library and number by scMgrMaps.
+	// brings its own pin (scMgrMaps: the library, number, library folder and audio file the server verified, as Engine named them
+	// when the request arrived) and the origin identity of its Stems file (`origin`). A request without a pin is never acted on, and
+	// one whose track Engine names differently now ends with "changed": the drive or the track changed.
 	function scReBegin(uid, render, reqId, pin, origin) {
+		if (reqId && !pin) { scMgrReport(reqId, "failed", "identity"); return }
 		const cur = scRePin(uid, origin)
-		if (!cur || (pin && !scReSame(pin, cur))) { scReChanged(reqId, false); return }
+		if (!cur || (pin && !scReSame(pin, cur))) {
+			if (reqId && cur) scMgrReport(reqId, "failed", "changed")
+			else scReChanged(reqId, false)
+			return
+		}
 		if (pin && pin.origin && !cur.origin) cur.origin = pin.origin
 		scReFlowPin = cur
 		// A deck-started Delete carries render:false too (nothing is analyzed after it); a deck-started Analyze Again keeps {uid, warned}.
@@ -8568,8 +8590,7 @@ SERVICES_MAIN = """
 			else scReNotice("Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.")
 		}
 	}
-	// Engine's answer to the removal: the ids it removed. Only a list naming exactly this track counts. Engine's signal is a
-	// QList<int64_t>, which QML delivers as a sequence object (not an Array, not a string).
+	// When Engine answers with a list, only the exact universal id counts.
 	function scReRemoved(ids) {
 		if (!ids || typeof ids !== "object" || !(ids.length >= 0)) return
 		const f = scReFlow
@@ -8587,6 +8608,27 @@ SERVICES_MAIN = """
 			scReStaleUid = ""
 			return
 		}
+		scReFinishRemoval(f, false)
+	}
+	// JP07 can remove the file without emitting tracksRemoved. For a Console
+	// request, ask the server for positive proof while the removal timer runs.
+	// A late answer belongs only to the flow that asked for it.
+	Timer {
+		interval: 1000
+		repeat: true
+		running: !!root.scReFlow && !!root.scReFlow.reqId
+		onTriggered: root.scMgrCheckRemoved()
+	}
+	function scMgrCheckRemoved() {
+		const f = scReFlow
+		if (!f || !f.reqId || f.checking || scReStaleUid === f.uid) return
+		f.checking = true
+		scMgrVerify(f.reqId, function(ok) {
+			f.checking = false
+			if (ok && scReFlow === f) scReFinishRemoval(f, true)
+		}, true)
+	}
+	function scReFinishRemoval(f, verified) {
 		delete scReOpenAt[f.uid]
 		scReTimeout.stop()
 		scReFlow = null
@@ -8611,16 +8653,45 @@ SERVICES_MAIN = """
 			scReChanged(f.reqId, true)
 			return
 		}
+		// A Web Console request: the server checks its track once more before the render, with what QML cannot read (the drive's mount
+		// and the audio file's content). The wait holds the deck like a render that has not started: nothing else starts meanwhile, and
+		// the render timer bounds it (scReRenderLate).
+		if (f.reqId && !verified) {
+			const r = {uid: f.uid, reqId: f.reqId, pin: scReFlowPin, seen: [], fetched: false, verifying: true}
+			scReRender = r
+			scReRenderTimeout.restart()
+			scMgrVerify(f.reqId, function(ok) { if (scReRender === r && r.verifying) root.scReVerified(r, ok) })
+			return
+		}
+		scReStartRender(f.uid, f.reqId || "", scReFlowPin)
+	}
+	function scReStartRender(uid, reqId, pin) {
 		// Armed before the call: Engine may name the track inside it. Only that naming, or the timer, ends the wait.
-		scReRender = {uid: f.uid, reqId: f.reqId || "", pin: scReFlowPin, seen: [], fetched: false}
+		scReRender = {uid: uid, reqId: reqId || "", pin: pin, seen: [], fetched: false}
 		scReRenderTimeout.restart()
 		try {
-			q.startRenderTracks(f.uid)
+			root.scStemQueue.startRenderTracks(uid)
 		} catch (e) {
 			scReRenderTimeout.stop()
 			scReRender = null
-			scReRenderFailed(f.reqId)
+			scReRenderFailed(reqId)
 		}
+	}
+	// The server's answer for a Web Console request whose Stems were removed: the render starts only when the server says the track is
+	// still exactly the verified one, and the decks and Engine's name for the track are still as they were (time has passed).
+	function scReVerified(r, ok) {
+		r.verifying = false
+		scReRenderTimeout.stop()
+		scReRender = null
+		if (!ok) { scReChanged(r.reqId, true); return }
+		let busy = "unknown"
+		try { busy = scReOccupancy(r.uid) } catch (e) {}
+		const q = root.scStemQueue
+		if (busy !== "" || !q || typeof q.startRenderTracks !== "function") { scReRenderFailed(r.reqId); return }
+		let cur = null
+		try { cur = scRePin(r.uid) } catch (e) {}
+		if (!scReSame(r.pin, cur)) { scReChanged(r.reqId, true); return }
+		scReStartRender(r.uid, r.reqId, r.pin)
 	}
 	function scReRenderFailed(reqId) {
 		if (reqId) scMgrReport(reqId, "failed", "render_not_started")
@@ -8633,7 +8704,8 @@ SERVICES_MAIN = """
 	// one journal line. The deck says nothing on success: its own track row shows the queue.
 	function scReQueued(track) {
 		const r = scReRender
-		if (!r) return
+		// While the server is asked to verify, no render was started: a name Engine prints then is not this flow's.
+		if (!r || r.verifying) return
 		const ok = scReQueueMatches(r.pin, track)
 		scReQueueLog(r, track, ok, false)
 		if (!ok) {
@@ -8654,6 +8726,13 @@ SERVICES_MAIN = """
 	function scReRenderLate() {
 		const r = scReRender
 		if (!r) return
+		// The server never answered the verify: nothing is rendered for a track that could not be checked.
+		if (r.verifying) {
+			r.verifying = false
+			scReRender = null
+			scReRenderFailed(r.reqId)
+			return
+		}
 		for (let i = 0; i < r.seen.length; ++i) {
 			if (scReQueueMatches(r.pin, r.seen[i])) {
 				scReQueueLog(r, r.seen[i], true, true)
@@ -8712,22 +8791,42 @@ SERVICES_MAIN = """
 	// UUID (scStemSlots, learned from the rows it drew); each candidate counts only when Engine names exactly this library and number.
 	// Two candidates that both do (the same library in two slots) cannot be told apart: nothing is acted on.
 	function scMgrIs(uid, want, tid) {
-		try {
-			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([uid]) || "")
-			// Only the part before "&uri=" names the track; the path after it is the file's and could imitate a field.
-			const head = raw.split("\\n")[0].split("&uri=")[0]
-			const m = /[?&]databaseUuid=([^&#]+)/.exec(head)
-			const t = /[?&]trackId=(\\d+)(?:[&#]|$)/.exec(head)
-			if (!m || !t) return false
-			return decodeURIComponent(m[1]).trim().toLowerCase() === want && parseInt(t[1]) === tid
-		} catch (e) {
-			return false
-		}
+		const p = scReParse(uid)
+		return !!p && p.uuid === want && p.tid === tid
 	}
+	// The pin the server put into a request (stemsPin in pkg/webui/stems_manager.go): the library UUID and number, and the
+	// (library folder, audio file) spellings under which Engine may name this very track. They are plain paths, not URIs: only the
+	// Unicode spelling is made the same as Engine's (scReNorm). null when the request carries no usable pin.
+	function scMgrPinOf(req) {
+		const p = req && req.pin
+		if (!p || typeof p !== "object" || !Array.isArray(p.places)) return null
+		const uuid = String(p.libraryUuid || "").trim().toLowerCase()
+		const tid = Number(p.trackId)
+		if (!uuid || uuid !== String(req.libraryUuid || "").trim().toLowerCase() || tid !== Number(req.trackId)) return null
+		const plain = function(v) { return typeof v === "string" ? v.normalize("NFC").trim() : "" }
+		const places = []
+		for (const x of p.places) {
+			const root = plain(x && x.root), uri = plain(x && x.file)
+			if (root && uri) places.push({root: root, uri: uri})
+		}
+		return places.length ? {uuid: uuid, tid: tid, places: places} : null
+	}
+	// What Engine says the universal id is, only when that is exactly the pinned track: the same library and number, in one of the
+	// pinned library folders with the pinned audio file. null otherwise (a drive that reuses the library and number differs here).
+	function scMgrPinned(uid, want) {
+		const cur = scReParse(uid)
+		if (!cur || cur.uuid !== want.uuid || cur.tid !== want.tid) return null
+		for (const p of want.places) if (p.root === cur.root && p.uri === cur.uri) return cur
+		return null
+	}
+	// The universal id of the request's track and the track pinned there ({uid, pin}), or the reason it is not acted on ({why}).
+	// The verified identity goes on with the id: scReBegin compares it again right before the removal, and the flow before the render.
 	function scMgrMaps(req) {
 		const tid = Number(req.trackId)
 		const want = String(req.libraryUuid || "").trim().toLowerCase()
-		if (!(tid > 0) || Math.floor(tid) !== tid || tid >= 281474976710656 || !want) return ""
+		if (!(tid > 0) || Math.floor(tid) !== tid || tid >= 281474976710656 || !want) return {why: "identity"}
+		const pinned = scMgrPinOf(req)
+		if (!pinned) return {why: "identity"}
 		const cands = [String(tid)]
 		const slots = scStemSlots && typeof scStemSlots === "object" ? scStemSlots : {}
 		for (const k of Object.keys(slots)) {
@@ -8739,10 +8838,13 @@ SERVICES_MAIN = """
 		let found = ""
 		for (const uid of cands) {
 			if (!scMgrIs(uid, want, tid)) continue
-			if (found) return ""
+			// The same library and number in two slots cannot be told apart: nothing is acted on.
+			if (found) return {why: "identity"}
 			found = uid
 		}
-		return found
+		if (!found) return {why: "identity"}
+		const pin = scMgrPinned(found, pinned)
+		return pin ? {uid: found, pin: pin} : {why: "changed"}
 	}
 	function scMgrStart(req) {
 		if (!req || !req.id) return
@@ -8751,14 +8853,43 @@ SERVICES_MAIN = """
 		const q = root.scStemQueue
 		// A Delete needs only Engine's removal, as the deck's own Delete does (scReCheck); only Recalculate renders afterwards.
 		if (!q || typeof q.removeStemsFromDrive !== "function" || (req.action === "recalculate" && typeof q.startRenderTracks !== "function")) { scMgrReport(req.id, "failed", "unavailable"); return }
-		const uid = scMgrMaps(req)
-		if (!uid) { scMgrReport(req.id, "failed", "identity"); return }
+		const hit = scMgrMaps(req)
+		if (!hit.uid) { scMgrReport(req.id, "failed", hit.why === "changed" ? "changed" : "identity"); return }
+		const uid = hit.uid
 		const busy = scReOccupancy(uid)
 		if (busy === "loaded") { scMgrReport(req.id, "skipped", "loaded"); return }
 		if (busy) { scMgrReport(req.id, "failed", "deck_unknown"); return }
 		// The number and library in the Stems file's own name, when that names another library (an Engine DJ Desktop export).
 		const origin = req.originTrackId > 0 && req.originUuid ? {id: parseInt(req.originTrackId), uuid: String(req.originUuid).trim().toLowerCase()} : null
-		scReBegin(uid, req.action === "recalculate", req.id, null, origin)
+		hit.pin.origin = origin
+		scReBegin(uid, req.action === "recalculate", req.id, hit.pin, origin)
+	}
+	// Asks the server whether a running Web Console request's track is still exactly the one verified when it was made, its drive's
+	// mount and its audio file's content included (POST /v1/enginex/stems/requests/verify). `done(ok)` runs once; anything but a clear
+	// {"ok": true} is false.
+	function scMgrVerify(reqId, done, requireRemoved) {
+		let ended = false
+		const end = function(ok) {
+			if (ended) return
+			ended = true
+			done(ok)
+		}
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/requests/verify")
+			x.setRequestHeader("Content-Type", "application/json")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				let d = null
+				if (x.status === 200) {
+					try { d = JSON.parse(x.responseText) } catch (e) {}
+				}
+				end(!!d && d.ok === true && (!requireRemoved || d.removed === true))
+			}
+			x.send(JSON.stringify(requireRemoved ? {id: reqId, requireRemoved: true} : {id: reqId}))
+		} catch (e) {
+			end(false)
+		}
 	}
 	function scMgrReport(reqId, status, reason) {
 		if (!reqId || typeof XMLHttpRequest !== "function") return
@@ -8843,18 +8974,8 @@ SERVICES_MAIN = """
 		const slot = Math.floor(id / 281474976710656)
 		const known = scStemSlots[slot]
 		if (known && Date.now() - known.at < (known.uuid ? 10000 : 30000)) return known
-		let uuid = "", base = 0
-		try {
-			const raw = String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([String(id)]) || "")
-			// Only the part before "&uri=" names the track; the path after it is the file's.
-			const head = raw.split("\\n")[0].split("&uri=")[0]
-			const m = /[?&]databaseUuid=([^&#]+)/.exec(head)
-			const t = /[?&]trackId=(\\d+)(?:[&#]|$)/.exec(head)
-			if (m && t) {
-				uuid = decodeURIComponent(m[1]).trim().toLowerCase()
-				base = id - parseInt(t[1])
-			}
-		} catch (e) {}
+		const p = scReParse(String(id))
+		const uuid = p ? p.uuid : "", base = p ? id - p.tid : 0
 		return scStemSlots[slot] = {uuid: uuid, base: base, at: Date.now()}
 	}
 	// "" when the source of this track's Stems is not known (also for streamed rows, which have no library of their own).

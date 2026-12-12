@@ -58,7 +58,7 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
 # Helpers the reason-code fix added: included when the page has them, so the new tests also run (and fail on
 # their assertions, not on a missing function) against a page from before the fix.
 OPTIONAL_FUNCS = ["stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
-                  "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput"]
+                  "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput", "stemsRetry", "stemsAckedSeen", "loadStemsFiles"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -81,12 +81,14 @@ def run_node(body, timeout=60, extra_funcs=(), analyze_i18n=False):
     code = PRELUDE.replace("%(T)s", t_body)
     code += "let lastStemsData=null,stemsLoaded=false,stemsLoading=false,stemsPoll=null,stemsHadLive=false;const stemsSelected=new Set();\n"
     code += "let stemsEpoch='',stemsLive=0,stemsLost=0,stemsIdleMin=0,stemsSearchTimer=null;\n"
+    code += "let stemsAcked=new Map(),stemsRefreshFails=0,stemsRefreshIn=0;\n"
+    code += "let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0;\n"
     if "srvText" in extra_funcs:
         m = re.search(r"^const SRV_ERR=.*$", src, re.M)
         assert m is not None, "missing SRV_ERR"
         code += m.group(0) + "\n"
     code += "\n".join(extract_fn(src, f) for f in FUNCS) + "\n"
-    code += "\n".join(extract_fn(src, f) for f in OPTIONAL_FUNCS if re.search(rf"^function {f}\(", src, re.M)) + "\n"
+    code += "\n".join(extract_fn(src, f) for f in OPTIONAL_FUNCS if re.search(rf"^(?:async )?function {f}\(", src, re.M)) + "\n"
     if extra_funcs:
         code += "\n".join(extract_fn(src, f) for f in extra_funcs) + "\n"
     code += "(async()=>{\n" + body + "\n})().catch(e=>{console.log('ERR '+e.stack);process.exit(2)});\n"
@@ -442,6 +444,84 @@ console.log(JSON.stringify({now,mid,after:n}));process.exit(0)""" % m.group(0))
         self.assertEqual(r, {"now": 0, "mid": 0, "after": 1}, r)  # five key presses, one rebuild after the pause
 
 
+@unittest.skipUnless(NODE, "node not installed")
+class AcknowledgedAndRetried(unittest.TestCase):
+    """Issue #8: a request the server acknowledged never vanishes silently, and a refresh that fails is said and tried again."""
+
+    COMMON = r"""
+const warn=()=>({text:$('stemsWarn').textContent,shown:$('stemsWarn').style.display!=='none'});
+globalThis.confirm=()=>true;
+const row={libraryUuid:'u',trackId:5,renderable:true,engine:'deck'};
+"""
+
+    def test_an_acknowledged_request_lost_to_a_restart_before_it_was_listed_is_reported_in_every_language(self):
+        r = run_node(self.COMMON + """
+const out={};
+for(const l of LANGS){lang=l;stemsEpoch='';stemsLive=0;stemsLost=0;
+  // The POST is acknowledged by process A; the first list comes from process B, which never had it.
+  api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[{id:'a1',status:'pending'}],rejected:[],epoch:'A'};return{epoch:'B',now:1,requests:[]}};
+  await stemsRequest('delete',[row]);clearTimeout(stemsPoll);
+  out[l]={lost:warn(),want:t('stemsMgrRestarted',1)};
+  // Listed first, then a restart: counted once, not twice.
+  stemsEpoch='';stemsLive=0;stemsLost=0;let list={epoch:'A',now:1,requests:[{id:'a2',status:'pending',action:'delete',trackId:5,at:1}]};
+  api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[{id:'a2',status:'pending'}],rejected:[],epoch:'A'};return list};
+  await stemsRequest('delete',[row]);clearTimeout(stemsPoll);
+  list={epoch:'B',now:2,requests:[]};await showStemsRequests();clearTimeout(stemsPoll);
+  out[l].once=warn();out[l].once1=t('stemsMgrRestarted',1);
+  // Acknowledged and listed by the same process: nothing is said.
+  stemsEpoch='';stemsLive=0;stemsLost=0;
+  api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[{id:'a3',status:'pending'}],rejected:[],epoch:'C'};return{epoch:'C',now:1,requests:[{id:'a3',status:'done',action:'delete',trackId:5,at:1}]}};
+  await stemsRequest('delete',[row]);clearTimeout(stemsPoll);
+  out[l].quiet=warn();out[l].left=stemsAcked.size}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for l in LANGS:
+            o = r[l]
+            with self.subTest(lang=l):
+                self.assertTrue(o["lost"]["shown"], o)
+                self.assertIn(o["want"], o["lost"]["text"], o)
+                self.assertIn(o["once1"], o["once"]["text"], o)
+                self.assertFalse(o["quiet"]["shown"], o)
+                self.assertEqual(o["left"], 0, o)
+
+    def test_a_failed_scheduled_refresh_warns_and_retries_with_a_short_backoff(self):
+        r = run_node(self.COMMON + """
+const delays=[];const realST=setTimeout;
+globalThis.setTimeout=(fn,ms)=>{if(ms>=1000){delays.push(ms);return realST(fn,5)}return realST(fn,ms)};
+const out={};
+for(const l of LANGS){lang=l;delays.length=0;stemsRefreshFails=0;stemsRefreshIn=0;
+  let fails=0,calls=0,seen=[];
+  // A request waits, so the list is refreshed on a schedule; then three refreshes fail and the fourth works.
+  api=async()=>{calls++;if(calls>=2&&calls<=4){fails++;seen.push(warn());throw new Error('network')}
+    return calls===1?{epoch:'A',now:1,requests:[{id:'w',status:'pending',action:'delete',trackId:5,at:1}]}:{epoch:'A',now:2,requests:[{id:'w',status:'done',action:'delete',trackId:5,at:1}]}};
+  await showStemsRequests();
+  await sleep(300);
+  out[l]={fails,calls,delays:delays.slice(),afterFirst:seen[1],want3:t('stemsMgrRefreshFailed',3),want6:t('stemsMgrRefreshFailed',6),end:warn()}}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for l in LANGS:
+            o = r[l]
+            with self.subTest(lang=l):
+                self.assertEqual(o["fails"], 3, o)
+                self.assertEqual(o["calls"], 5, o)                           # it kept trying until one worked
+                self.assertEqual(o["delays"], [3000, 3000, 6000, 12000], o)  # the schedule, then 3, 6, 12 s after each failure
+                self.assertTrue(o["afterFirst"]["shown"], o)
+                self.assertIn(o["want3"], o["afterFirst"]["text"], o)        # said while it retries
+                self.assertNotIn("stemsMgrRefreshFailed", o["want3"], o)
+                self.assertFalse(o["end"]["shown"], o)                        # and gone once a refresh works
+
+    def test_the_new_texts_are_in_every_language(self):
+        t = i18n_table(page_source())
+        for k in ("stemsMgrRefreshFailed", "stemsMgrWhy_changed", "stemsMgrWhy_drive_gone", "stemsMgrWhy_read_only",
+                  "stemsMgrWhy_target_gone", "stemsMgrWhy_shared_origin", "stemsMgrWhy_origin_changed"):
+            with self.subTest(key=k):
+                PageKeys().check_key(t, k)
+        for v in t["stemsMgrRefreshFailed"]:
+            self.assertIn("{0}", v)
+        # The scan of the server's codes sees the hand-off reasons, so each is checked for page text there too.
+        codes, _ = PageKeys().server_codes()
+        self.assertTrue({"changed", "drive_gone", "read_only", "target_gone", "shared_origin", "origin_changed"} <= codes, codes)
+        self.assertIn("changed", PageKeys().deck_codes())
+
+
 class PageKeys(unittest.TestCase):
     def table(self):
         return i18n_table(page_source())
@@ -503,7 +583,7 @@ class PageKeys(unittest.TestCase):
         codes, english = set(), set()
         pats = [r'Reason\s*=\s*"([^"]*)"', r'Reason:\s*"([^"]*)"', r'"reason":\s*"([^"]*)"',
                 r'Reason\s*=\s*"[^"]*",\s*"([^"]*)"', r'Status,\s*[\w.\[\]]*Reason\s*=\s*"[^"]*",\s*"([^"]*)"',
-                r'reject\("([^"]*)"\)']
+                r'reject\("([^"]*)"\)', r'stemsWhy\w+\s*=\s*"([^"]*)"']
         for p in pats:
             for m in re.finditer(p, src):
                 if m.group(1) in ("failed", "done", "skipped", "pending", "running"):
@@ -645,6 +725,121 @@ class PageSyntax(unittest.TestCase):
             p.write_text("\n".join(blocks), encoding="utf-8")
             r = subprocess.run([NODE, "--check", str(p)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class IdentityTokenAndOrderedRefresh(unittest.TestCase):
+    """Issue #12: a request carries the identity token of the row the DJ chose, and a refresh answered out of order never undoes a
+    newer one."""
+
+    TIMERS = r"""
+const live=new Set();const realST=setTimeout,realCT=clearTimeout;
+globalThis.setTimeout=(fn,ms)=>{const h=realST(()=>{live.delete(h);fn()},ms>=1000?2147483647:ms);if(ms>=1000)live.add(h);return h};
+globalThis.clearTimeout=h=>{live.delete(h);realCT(h)};
+const warn=()=>({text:$('stemsWarn').textContent,shown:$('stemsWarn').style.display!=='none'});
+let calls=[];api=(p,o)=>new Promise((res,rej)=>calls.push({p,o,res,rej}));
+const pending1={epoch:'A',now:10,deckPolledAt:10,requests:[{id:'q1',status:'pending',action:'delete',trackId:2,at:10}]};
+"""
+
+    def test_a_request_carries_the_token_of_the_row_and_a_changed_row_loses_its_check(self):
+        r = run_node("""
+globalThis.confirm=()=>true;let body=null;
+api=async(p,o)=>{if(o&&o.method==='POST'){body=JSON.parse(o.body);return{queued:[],rejected:[]}}return{requests:[]}};
+const levels={libraryUuid:'u',trackId:2,token:'tok-levels',renderable:true,engine:'deck',title:'Levels',artist:'Avicii',drive:'USB',trackPath:'Music/Two.mp3'};
+await stemsRequest('delete',[levels]);clearTimeout(stemsPoll);
+const sent=body.items;
+// The DJ checks the Levels row; the list is read again and row 2 now names another file (another token): not checked any more.
+lastStemsData={drives:['USB'],engines:['deck'],files:[levels]};stemsSelected.clear();stemsSelected.add(stemKey(levels));
+const other={...levels,token:'tok-other',title:'Other',trackPath:'Music/Other.mp3'};
+lastStemsData={drives:['USB'],engines:['deck'],files:[other]};
+console.log(JSON.stringify({sent,selected:selectedStemRows().length,sameKey:stemKey(levels)===stemKey(other)}));process.exit(0)""")
+        self.assertEqual(r["sent"], [{"libraryUuid": "u", "trackId": 2, "token": "tok-levels"}], r)
+        self.assertEqual(r["selected"], 0, r)
+        self.assertFalse(r["sameKey"], r)
+
+    def test_an_old_empty_list_answered_after_a_newer_one_keeps_the_live_request_watched(self):
+        r = run_node(self.TIMERS + """
+// GET 1 leaves before the POST is listed; GET 2 after it. GET 2 answers first (1 pending), then the old GET 1 (empty).
+const g1=showStemsRequests(),g2=showStemsRequests();
+calls[1].res(pending1);await g2;
+const afterNew={live:stemsLive,timers:live.size};
+calls[0].res({epoch:'A',now:9,deckPolledAt:9,requests:[]});await g1;
+const afterOld={live:stemsLive,timers:live.size,rows:$('stemsReqs').children.length};
+// The same with an old error: no warning, no retry, no error thrown, the newer list stays.
+const g3=showStemsRequests(),g4=showStemsRequests();
+calls[3].res(pending1);await g4;
+calls[2].rej(new Error('old network error'));let thrown='';try{await g3}catch(e){thrown=e.message}
+const afterOldError={live:stemsLive,timers:live.size,warn:warn(),thrown,fails:stemsRefreshFails};
+// A newer error after an applied list is not ignored: it is said and retried.
+const g5=showStemsRequests();calls[4].rej(new Error('down'));try{await g5}catch(e){thrown=e.message}
+const newerError={warn:warn(),thrown,fails:stemsRefreshFails};
+for(const h of live)realCT(h);
+console.log(JSON.stringify({afterNew,afterOld,afterOldError,newerError}));process.exit(0)""")
+        self.assertEqual(r["afterNew"], {"live": 1, "timers": 1}, r)
+        self.assertEqual(r["afterOld"], {"live": 1, "timers": 1, "rows": 1}, r)    # the live count and the poll timer stay
+        self.assertEqual(r["afterOldError"]["live"], 1, r)
+        self.assertEqual(r["afterOldError"]["timers"], 1, r)
+        self.assertFalse(r["afterOldError"]["warn"]["shown"], r)
+        self.assertEqual(r["afterOldError"]["thrown"], "", r)
+        self.assertEqual(r["afterOldError"]["fails"], 0, r)
+        self.assertTrue(r["newerError"]["warn"]["shown"], r)
+        self.assertEqual(r["newerError"]["thrown"], "down", r)
+        self.assertEqual(r["newerError"]["fails"], 1, r)
+
+    def test_an_old_stems_list_answered_after_a_newer_one_is_not_shown(self):
+        r = run_node(self.TIMERS + """
+const row=(tok,title)=>({libraryUuid:'u',trackId:2,token:tok,title,artist:'x',renderable:true,engine:'deck',drive:'USB'});
+const f1=loadStemsFiles(),f2=loadStemsFiles();
+calls[1].res({files:[row('new','Other')],drives:['USB'],engines:['deck']});await f2;
+calls[0].res({files:[row('old','Levels')],drives:['USB'],engines:['deck']});await f1;
+console.log(JSON.stringify({token:lastStemsData.files[0].token}));process.exit(0)""")
+        self.assertEqual(r["token"], "new", r)
+
+    def test_an_acknowledged_request_is_kept_until_listed_and_a_restart_reports_it_unconfirmed(self):
+        r = run_node(self.TIMERS + """
+globalThis.confirm=()=>true;
+const out={};
+for(const l of LANGS){lang=l;stemsEpoch='';stemsLive=0;stemsLost=0;stemsAcked=new Map();
+  // The POST is acknowledged by process A; the next list of process A does not show it yet (it was read just before).
+  api=async(p,o)=>{if(o&&o.method==='POST')return{queued:[{id:'a1',status:'pending'}],rejected:[],epoch:'A'};return{epoch:'A',now:1,requests:[]}};
+  await stemsRequest('delete',[{libraryUuid:'u',trackId:5,token:'t',renderable:true,engine:'deck'}]);
+  const kept=stemsAcked.has('a1');
+  // Then the Console restarts: nobody can say whether it ran.
+  api=async()=>({epoch:'B',now:2,requests:[]});await showStemsRequests();
+  out[l]={kept,warn:warn(),want:t('stemsMgrRestarted',1),left:stemsAcked.size}}
+for(const h of live)realCT(h);
+console.log(JSON.stringify(out));process.exit(0)""")
+        for l in LANGS:
+            o = r[l]
+            with self.subTest(lang=l):
+                self.assertTrue(o["kept"], o)
+                self.assertTrue(o["warn"]["shown"], o)
+                self.assertIn(o["want"], o["warn"]["text"], o)
+                self.assertEqual(o["left"], 0, o)
+
+    def test_the_restart_text_says_the_outcome_is_unconfirmed_in_every_language(self):
+        t = i18n_table(page_source())
+        PageKeys().check_key(t, "stemsMgrRestarted")
+        # The #8 text said the requests "were lost": a job may have finished between two refreshes, so nobody can say that.
+        old = ["The Console restarted, so {0} request(s) that had not finished were lost. Send them again if you still need them.",
+               "控制台已重启，{0} 个未完成的请求已丢失。如仍需要，请重新发送。",
+               "主控台已重新啟動，{0} 個未完成的請求已遺失。如仍需要，請重新傳送。",
+               "La consola se reinició y se perdieron {0} solicitud(es) sin terminar. Vuelve a enviarlas si aún las necesitas."]
+        for i, lang in enumerate(LANGS):
+            with self.subTest(lang=lang):
+                v = t["stemsMgrRestarted"][i]
+                self.assertNotEqual(v, old[i])
+                self.assertIn("{0}", v)
+                self.assertIn(["unconfirmed", "无法确认", "無法確認", "no se puede confirmar"][i], v)
+
+    def test_the_new_identity_texts_are_in_every_language(self):
+        t = i18n_table(page_source())
+        for k in ("stemsMgrWhy_audio_unreadable", "stemsMgrBlock_audio_missing", "stemsMgrBlock_drive_unverified"):
+            with self.subTest(key=k):
+                PageKeys().check_key(t, k)
+        codes, _ = PageKeys().server_codes()
+        self.assertIn("audio_unreadable", codes)
 
 
 if __name__ == "__main__":
