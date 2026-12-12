@@ -54,6 +54,10 @@ type RenderReceipt struct {
 // StemFileInfo describes one .stems file on disk merged with m.db metadata,
 // EngineX provenance, and live playback/open-FD safety status.
 type StemFileInfo struct {
+	// A locally named output can still belong to an exported track. Keep the
+	// database origin distinct from the filename's origin for identity checks.
+	TrackOriginID      int64  `json:"-"`
+	TrackOriginUUID    string `json:"-"`
 	Drive              string `json:"drive"`
 	DriveKind          string `json:"driveKind,omitempty"`
 	LibraryRoot        string `json:"libraryRoot"`
@@ -439,43 +443,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		if linked {
 			info.BlockedReason = BlockedLinkedDatabase
 		}
-		if parsed {
-			if tm, ok := dbLookup.resolve(originID, originUUID); ok {
-				info.Renderable = tm.TrackID > 0 && dbLookup.dbUUID != ""
-				// Shared either way: the file's own name points at several tracks, or the track it resolved to carries an origin
-				// another track of the library carries too (Engine acts on the track, so its removal would reach that origin's
-				// file, whichever file this row is).
-				info.SharedOrigin = dbLookup.originShared(originID, originUUID) || dbLookup.trackOriginShared(tm)
-				info.TrackID = tm.TrackID
-				info.Title = tm.Title
-				info.Artist = tm.Artist
-				info.Album = tm.Album
-				info.TrackPath = tm.TrackPath
-				info.Resolved = true
-			}
-		}
-		if (!info.Resolved || (info.Title == "" && info.Artist == "")) && opts.FallbackTrackMeta != nil {
-			if tm, ok := opts.FallbackTrackMeta(info); ok {
-				if info.TrackID == 0 && tm.TrackID > 0 {
-					info.TrackID = tm.TrackID
-				}
-				if info.Title == "" {
-					info.Title = tm.Title
-				}
-				if info.Artist == "" {
-					info.Artist = tm.Artist
-				}
-				if info.Album == "" {
-					info.Album = tm.Album
-				}
-				if info.TrackPath == "" {
-					info.TrackPath = tm.TrackPath
-				}
-				if info.Title != "" || info.TrackPath != "" {
-					info.Resolved = true
-				}
-			}
-		}
+		resolveStemTrack(&info, dbLookup, opts)
 
 		// Provenance: a render receipt written by stems-processor on this deck
 		// names the EngineX renderer. A stem whose file name carries another
@@ -514,6 +482,65 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 	})
 
 	return files, nil
+}
+
+// ResolveRemovedStem resolves a removed output's original name against the live
+// Track table, not a directory listing. It never infers an identity from audio
+// metadata alone. The caller checks the returned library, row and shared origin.
+func ResolveRemovedStem(ctx context.Context, opts ScanOptions, name string, localID int64) (StemFileInfo, bool) {
+	oid, uuid, ok := ParseStemFilename(name)
+	if !ok || LibraryDatabaseLinked(opts.LibraryRoot) {
+		return StemFileInfo{}, false
+	}
+	l := loadTrackMetadataReadOnly(ctx, opts.LibraryRoot, opts.DriveRoot, []int64{localID, oid})
+	if l == nil || l.incomplete || l.dbUUID == "" {
+		return StemFileInfo{}, false
+	}
+	info := StemFileInfo{LibraryRoot: opts.LibraryRoot, LibraryUUID: l.dbUUID, OriginTrackID: oid, OriginDatabaseUUID: uuid}
+	resolveStemTrack(&info, l, opts)
+	return info, info.Renderable
+}
+
+func resolveStemTrack(info *StemFileInfo, dbLookup *trackLookup, opts ScanOptions) {
+	if info.OriginTrackID > 0 {
+		if tm, ok := dbLookup.resolve(info.OriginTrackID, info.OriginDatabaseUUID); ok {
+			info.Renderable = tm.TrackID > 0 && dbLookup.dbUUID != ""
+			// Shared either way: the file's own name points at several tracks, or the track it resolved to carries an origin
+			// another track of the library carries too (Engine acts on the track, so its removal would reach that origin's
+			// file, whichever file this row is).
+			info.SharedOrigin = dbLookup.originShared(info.OriginTrackID, info.OriginDatabaseUUID) || dbLookup.trackOriginShared(tm)
+			info.TrackID = tm.TrackID
+			info.TrackOriginID = tm.OriginTrackID
+			info.TrackOriginUUID = strings.ToLower(tm.OriginDatabaseUUID)
+			info.Title = tm.Title
+			info.Artist = tm.Artist
+			info.Album = tm.Album
+			info.TrackPath = tm.TrackPath
+			info.Resolved = true
+		}
+	}
+	if (!info.Resolved || (info.Title == "" && info.Artist == "")) && opts.FallbackTrackMeta != nil {
+		if tm, ok := opts.FallbackTrackMeta(*info); ok {
+			if info.TrackID == 0 && tm.TrackID > 0 {
+				info.TrackID = tm.TrackID
+			}
+			if info.Title == "" {
+				info.Title = tm.Title
+			}
+			if info.Artist == "" {
+				info.Artist = tm.Artist
+			}
+			if info.Album == "" {
+				info.Album = tm.Album
+			}
+			if info.TrackPath == "" {
+				info.TrackPath = tm.TrackPath
+			}
+			if info.Title != "" || info.TrackPath != "" {
+				info.Resolved = true
+			}
+		}
+	}
 }
 
 func sameFileStamp(szA, mtA, szB, mtB int64) bool {
@@ -704,8 +731,9 @@ func ReadLibraryUUID(ctx context.Context, libRoot string) string {
 }
 
 type trackLookup struct {
-	dbUUID   string
-	byOrigin map[string]TrackMeta
+	incomplete bool // partial results can label a list, but cannot verify a removed output
+	dbUUID     string
+	byOrigin   map[string]TrackMeta
 	// sharedOrigin holds the byOrigin keys that two or more distinct tracks carry: such a key names no single track.
 	sharedOrigin map[string]bool
 	byLocal      map[string]TrackMeta
@@ -845,6 +873,7 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 		`
 		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
+			l.incomplete = true
 			continue
 		}
 		for rows.Next() {
@@ -858,6 +887,7 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 				filename     string
 			)
 			if err := rows.Scan(&id, &originID, &originUUID, &title, &artist, &album, &relPath, &filename); err != nil {
+				l.incomplete = true
 				continue
 			}
 			resolvedPath := resolveDBTrackPath(libRoot, driveRoot, relPath, filename)
@@ -886,7 +916,9 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 				l.byID[id] = tm
 			}
 		}
-		_ = rows.Close()
+		if rows.Close() != nil || rows.Err() != nil {
+			l.incomplete = true
+		}
 	}
 	// A track found above can carry an origin whose number was not asked for (its Stems file is named after the track itself):
 	// the tracks sharing that origin were not returned. Ask for them, so every track of a shared origin is known as shared.
@@ -906,6 +938,7 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 		}
 		rows, err := db.QueryContext(ctx, `SELECT id, IFNULL(originTrackId, 0), IFNULL(originDatabaseUuid, '') FROM Track WHERE originTrackId IN (`+ph+`)`, args...)
 		if err != nil {
+			l.incomplete = true
 			continue
 		}
 		for rows.Next() {
@@ -913,9 +946,13 @@ func loadTrackMetadataReadOnly(ctx context.Context, libRoot, driveRoot string, n
 			var originUUID string
 			if rows.Scan(&id, &originID, &originUUID) == nil {
 				countOrigin(id, originID, originUUID)
+			} else {
+				l.incomplete = true
 			}
 		}
-		_ = rows.Close()
+		if rows.Close() != nil || rows.Err() != nil {
+			l.incomplete = true
+		}
 	}
 	return l
 }

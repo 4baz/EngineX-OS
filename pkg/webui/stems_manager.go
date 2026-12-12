@@ -58,6 +58,8 @@ type stemsRequest struct {
 	// token is the identity token of the track when the request was made (stemsTokenOf): the hand-off and the deck's verify
 	// recompute it and act only on the same value.
 	token string
+	// Original basename from the catalog, never supplied by the client.
+	outputName string
 }
 
 // stemsPin is the full identity of a requested track: its library, its own number, the library's folder and drive, and its audio
@@ -72,7 +74,7 @@ type stemsPin struct {
 	TrackPath   string `json:"trackPath"`   // that file's absolute path
 	AudioSize   int64  `json:"audioSize"`   // -1 when the file was not there
 	AudioMTime  int64  `json:"audioMtime"`  // Unix milliseconds; 0 when the file was not there
-	AudioCTime  int64  `json:"audioCtime"`  // status-change time in ns (the creation time on FAT and exFAT); 0 when not there
+	AudioCTime  int64  `json:"audioCtime"`  // filesystem-reported status-change time in ns; 0 when not there
 	// MountStamp names the mount the drive was when the track was verified (stemsMountStamp): the device, the drive root's inode,
 	// the kernel's mount id and the volume's UUID where the system lists one. A drive moved away and another one in its place,
 	// at the same path and with the same library, differs here.
@@ -290,6 +292,26 @@ func (s *Server) streamingStemFallbackMap() map[string]stems.TrackMeta {
 	return out
 }
 
+func stemsScanOptions(lib stemsLibrary, fallbackMeta map[string]stems.TrackMeta) stems.ScanOptions {
+	return stems.ScanOptions{
+		LibraryRoot: lib.LibRoot,
+		DriveName:   lib.DriveName,
+		DriveKind:   lib.DriveKind,
+		DriveRoot:   lib.DriveRoot,
+		FallbackTrackMeta: func(info stems.StemFileInfo) (stems.TrackMeta, bool) {
+			if !lib.Internal || info.TrackPath == "" {
+				return stems.TrackMeta{}, false
+			}
+			abs := stemTrackAbsPath(lib.DriveRoot, info.TrackPath)
+			if tm, ok := fallbackMeta[abs]; ok {
+				return tm, true
+			}
+			tm, ok := fallbackMeta[filepath.Clean(info.TrackPath)]
+			return tm, ok
+		},
+	}
+}
+
 // scanAllStemFiles lists every stem file with its resolved track.
 func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []stemsLibrary) {
 	all, libs, _ := s.scanAllStemFilesStatus(ctx)
@@ -312,24 +334,9 @@ func (s *Server) scanAllStemFilesStatus(ctx context.Context) ([]stems.StemFileIn
 		if u := strings.ToLower(strings.TrimSpace(stems.ReadLibraryUUID(ctx, libCopy.LibRoot))); u != "" && !slices.Contains(libUUIDs[u], li) {
 			libUUIDs[u] = append(libUUIDs[u], li)
 		}
-		files, err := stems.ScanLibrary(ctx, stems.ScanOptions{
-			LibraryRoot: libCopy.LibRoot,
-			DriveName:   libCopy.DriveName,
-			DriveKind:   libCopy.DriveKind,
-			DriveRoot:   libCopy.DriveRoot,
-			Receipts:    receipts,
-			FallbackTrackMeta: func(info stems.StemFileInfo) (stems.TrackMeta, bool) {
-				if !libCopy.Internal || info.TrackPath == "" {
-					return stems.TrackMeta{}, false
-				}
-				abs := stemTrackAbsPath(libCopy.DriveRoot, info.TrackPath)
-				if tm, ok := fallbackMeta[abs]; ok {
-					return tm, true
-				}
-				tm, ok := fallbackMeta[filepath.Clean(info.TrackPath)]
-				return tm, ok
-			},
-		})
+		opts := stemsScanOptions(libCopy, fallbackMeta)
+		opts.Receipts = receipts
+		files, err := stems.ScanLibrary(ctx, opts)
 		if err != nil {
 			failed = true
 			continue
@@ -563,6 +570,7 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 			LibraryUUID: strings.ToLower(f.LibraryUUID), TrackID: f.TrackID,
 			Title: strings.TrimSpace(strings.Trim(f.Artist+" - "+f.Title, " -")), Status: "pending", At: time.Now().Unix(), token: f.Token}
 		req.OriginTrackID, req.OriginUUID = stemFileOrigin(f)
+		req.outputName = f.Filename
 		pin := j.pin
 		req.Pin = &pin
 		st.reqs = append(st.reqs, req)
@@ -655,7 +663,8 @@ func (s *Server) stampStemRows(files []stems.StemFileInfo, libs []stemsLibrary) 
 func stemsTokenOf(p stemsPin, f stems.StemFileInfo) string {
 	h := sha256.New()
 	for _, v := range []string{"stems-track-v1", p.LibraryUUID, fmt.Sprint(p.TrackID), p.Drive, p.MountStamp, p.LibraryRoot, p.StoredPath,
-		p.TrackPath, fmt.Sprint(p.AudioSize), fmt.Sprint(p.AudioMTime), fmt.Sprint(p.AudioCTime), f.Title, f.Artist} {
+		p.TrackPath, fmt.Sprint(p.AudioSize), fmt.Sprint(p.AudioMTime), fmt.Sprint(p.AudioCTime), f.Title, f.Artist,
+		fmt.Sprint(f.TrackOriginID), f.TrackOriginUUID} {
 		fmt.Fprintf(h, "%d:%s\x00", len(v), v)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
@@ -819,7 +828,7 @@ func (s *Server) stemsInternalAliases() []string {
 	return out
 }
 
-// stemsHandOffProblem checks a request again right before the deck is given it, and again when the deck asks to verify it before
+// stemsHandOffProblem checks a request right before the deck is given it, and when the deck still has the output before
 // its render: the drive is still mounted and writable, the track and its Stems are still there, its origin is still unique and
 // still the newest file's, the track still yields the identity token the request was made with (mount instance, folder, audio file,
 // size, time, title), and its audio file still has the fingerprint read then. "" when it may go; otherwise the request's final
@@ -868,7 +877,15 @@ func (s *Server) stemsHandOffProblem(q stemsRequest, sc stemsScan) string {
 		return stemsWhyOriginChanged
 	}
 	now, ok := sc.pins[key]
-	if !ok || f.Token != q.token || now.LibraryUUID != p.LibraryUUID || now.TrackID != p.TrackID || now.StoredPath != p.StoredPath ||
+	if !ok {
+		return stemsWhyChanged
+	}
+	return s.stemsPinProblem(q, now, f.Token)
+}
+
+func (s *Server) stemsPinProblem(q stemsRequest, now stemsPin, token string) string {
+	p := q.Pin
+	if token != q.token || now.LibraryUUID != p.LibraryUUID || now.TrackID != p.TrackID || now.StoredPath != p.StoredPath ||
 		now.TrackPath != p.TrackPath || now.AudioSize != p.AudioSize || now.AudioMTime != p.AudioMTime || now.AudioCTime != p.AudioCTime ||
 		now.MountStamp != p.MountStamp {
 		return stemsWhyChanged
@@ -1012,6 +1029,57 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"request": nil})
 }
 
+// Engine can unlink the output before it emits tracksRemoved. Only a running
+// Recalculate may verify without that file. Never infer removal from a failed
+// catalog scan: a missing track or an ambiguous library can look the same.
+func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest) string {
+	p := q.Pin
+	if q.Action != stemsActionRecalc || p == nil || !stems.IsSafeStemFilename(q.outputName) {
+		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
+	}
+	libs := s.stemsLibraries()
+	lib, ok := stemsLibraryOf(libs, p.LibraryRoot)
+	if !ok || filepath.Clean(lib.DriveRoot) != p.Drive {
+		return stemsWhyDriveGone
+	}
+	if lib.ReadOnly {
+		return stemsWhyReadOnly
+	}
+	dir := filepath.Join(lib.LibRoot, "Stems")
+	if err := stems.VerifyStemsDir(lib.LibRoot, dir); err != nil && !os.IsNotExist(err) {
+		return stemsWhyChanged
+	}
+	if _, err := os.Lstat(filepath.Join(dir, q.outputName)); err == nil {
+		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
+	} else if !os.IsNotExist(err) {
+		return stemsWhyChanged
+	}
+
+	// Use the same deduplicated roots and metadata fallback as the listing.
+	// A copied database with no Stems directory is still a second possible slot.
+	for _, other := range libs {
+		if other.LibRoot != lib.LibRoot && stems.ReadLibraryUUID(ctx, other.LibRoot) == q.LibraryUUID {
+			return stemsWhyChanged
+		}
+	}
+	opts := stemsScanOptions(lib, s.streamingStemFallbackMap())
+	f, ok := stems.ResolveRemovedStem(ctx, opts, q.outputName, q.TrackID)
+	if !ok || f.LibraryUUID != q.LibraryUUID {
+		return stemsWhyChanged
+	}
+	if f.SharedOrigin {
+		return stemsWhySharedOrigin
+	}
+	if f.TrackID != q.TrackID {
+		return stemsWhyChanged
+	}
+	now, ok := s.stemsPinFor(f, libs, make(map[string]string))
+	if !ok || now.MountStamp == "" {
+		return stemsWhyChanged
+	}
+	return s.stemsPinProblem(q, now, stemsTokenOf(now, f))
+}
+
 // stemsDeckVerify answers the deck right before it starts the render of a Recalculate whose Stems it has removed: is the request's
 // track still exactly the one verified when it was made, its drive's mount instance and its audio file's content included (QML can
 // read neither)? {"ok": true} only then; otherwise {"ok": false, "reason": <code>} and the deck renders nothing. The request stays
@@ -1044,7 +1112,7 @@ func (s *Server) stemsDeckVerify(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, errors.New("no running request with that id"))
 		return
 	}
-	if why := s.stemsHandOffProblem(q, s.stemsActionable(r.Context())); why != "" {
+	if why := s.stemsVerifyProblem(r.Context(), q); why != "" {
 		respond(w, map[string]any{"ok": false, "reason": why})
 		return
 	}

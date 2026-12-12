@@ -36,8 +36,9 @@ func stemsMountInstance(driveRoot string) string {
 	return fmt.Sprintf("dev=%d:%d ino=%d mnt=%s", st.Dev_major, st.Dev_minor, st.Ino, mnt)
 }
 
-// stemsFileCTime is a file's status-change time in nanoseconds (on a FAT or exFAT drive, the file's creation time). A file made
-// anew in place of another one, with the same name, size and modification time, differs here. 0 when the system cannot say.
+// stemsFileCTime is the kernel's status-change time in nanoseconds, or 0 when
+// unavailable. Its precision and update rules vary by filesystem; it is not a
+// creation ID or a substitute for comparing the audio fingerprint.
 func stemsFileCTime(fi os.FileInfo) int64 {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return st.Ctim.Nano()
