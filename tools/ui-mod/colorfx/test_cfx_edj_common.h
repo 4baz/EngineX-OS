@@ -476,4 +476,146 @@ static double edj_ratio(const double *pk, unsigned first, unsigned last) {
     return s / (double)(last - first);
 }
 
+/* ================= independent models for the mutation-hardening tests (written from the params files and the cfx_tape.h header comment) ================= */
+
+/* The tape core's time glide: d' = v, v follows clamp((dt - d) / (tau rate), +-vmax) through a lag of tau_v (1 - exp(-1 / (tau_v rate)) per sample). */
+struct edj_glide { double d, v, dt, kg, av, vmax; };
+static void edj_glide_init(struct edj_glide *g, double d0, double dt, double tau, double tau_v, double vmax, unsigned rate) {
+    g->d = d0;
+    g->v = 0.0;
+    g->dt = dt;
+    g->kg = 1.0 / (tau * (double)rate);
+    g->av = 1.0 - exp(-1.0 / (tau_v * (double)rate));
+    g->vmax = vmax;
+}
+static double edj_glide_step(struct edj_glide *g) {
+    double vd = (g->dt - g->d) * g->kg;
+    if (vd > g->vmax) vd = g->vmax;
+    if (vd < -g->vmax) vd = -g->vmax;
+    g->v += (vd - g->v) * g->av;
+    g->d += g->v;
+    return g->d;
+}
+
+/* Smoother time: a step of control `id` from `before` to `after` moves the smoothed value `sm_off` bytes into the effect struct 1 - 1/e of the way
+ * after `ms` milliseconds (one time constant), one frame per call. */
+static void edj_t_smoother(const char *name, int effect, size_t sm_off, int id, float before, float after, double ms) {
+    const unsigned rate = 48000u;
+    struct cfx_processor *p = edj_make(effect, 0, rate, 2u);
+    if (!p) return;
+    const struct cfx_sm *sm = (const struct cfx_sm *)((const char *)p + sm_off);
+    static float z[480];
+    const float *in[2] = {z, z};
+    float *out[2] = {edj_aux[0], edj_aux[1]};
+    cfx_set_parameter(p, id, before);
+    cfx_process(p, in, out, 480u);
+    const double y0 = (double)sm->y;
+    cfx_set_parameter(p, id, after);
+    const double t1 = (double)sm->t;
+    const unsigned n = (unsigned)(ms * 0.001 * (double)rate + 0.5);
+    for (unsigned i = 0; i < n; ++i) cfx_process(p, in, out, 1u);
+    const double got = (t1 - y0) != 0.0 ? ((double)sm->y - y0) / (t1 - y0) : -1.0;
+    CFX_T_CHECK(fabs(t1 - y0) > 1.0e-6, "%s: the control step does not move the smoother target (%.6g -> %.6g)", name, y0, t1);
+    CFX_T_CHECK(fabs(got - (1.0 - exp(-1.0))) < 0.006, "%s smoother: %.4f of the step after %.0f ms, design 0.6321", name, got, ms);
+}
+
+/* HOLD rounds the delay times to whole samples (both channels, with the stereo spread), threshold 0.5; without HOLD the times are exact.
+ * `spread_oct` is the spread's octave span per unit of the knob (0.8 in both effects). The PARAM code is picked so that both expected
+ * times are clearly fractional. */
+static void edj_t_hold_times(const char *name, int effect, size_t st_off, int spread_id, const double *ref_time, unsigned npts, double spread_oct) {
+    const unsigned rate = 48000u;
+    const float xs = 0.9f;
+    const double spread = pow(2.0, spread_oct * ((double)xs - 0.5));
+    int code = -1;
+    double wl = 0.0, wr = 0.0;
+    for (int c = 60; c < 200 && code < 0; ++c) {
+        const double t = edj_pwl(ref_time, npts, (double)cfx_param_canon(cfx_ctl8_norm(c))) * (double)rate, f1 = fabs(t - floor(t + 0.5)), f2 = fabs(t * spread - floor(t * spread + 0.5));
+        if (f1 > 0.1 && f1 < 0.4 && f2 > 0.1 && f2 < 0.4) { code = c; wl = t; wr = t * spread; }
+    }
+    CFX_T_CHECK(code >= 0, "%s hold: no PARAM code with clearly fractional times", name);
+    if (code < 0) return;
+    static const float holds[] = {0.0f, 0.3f, 0.49f, 0.5f, 0.55f, 1.0f};
+    for (unsigned k = 0; k < sizeof holds / sizeof holds[0]; ++k) {
+        struct cfx_processor *p = edj_make(effect, 0, rate, 2u);
+        if (!p) return;
+        const struct cfx_tape_st *st = (const struct cfx_tape_st *)((const char *)p + st_off);
+        static float z[480];
+        const float *in[2] = {z, z};
+        float *out[2] = {edj_aux[0], edj_aux[1]};
+        cfx_set_parameter(p, CFX_P_PARAM, cfx_ctl8_norm(code));
+        cfx_set_parameter(p, spread_id, xs);
+        cfx_set_parameter(p, CFX_P_HOLD, holds[k]);
+        cfx_process(p, in, out, 480u);
+        const int held = holds[k] >= 0.5f;
+        const double want[2] = {held ? floor(wl + 0.5) : wl, held ? floor(wr + 0.5) : wr};
+        for (unsigned ch = 0; ch < 2u; ++ch) {
+            const double tol = held ? 0.0 : 0.02;
+            CFX_T_CHECK(fabs(st[ch].dt - want[ch]) <= tol, "%s HOLD %.2f ch%u: delay target %.4f samples, design %.4f (%s)", name, (double)holds[k], ch, st[ch].dt, want[ch],
+                        held ? "whole samples while held" : "exact while not held");
+        }
+    }
+}
+
+/* The glide of the delay time: after a PARAM step from code c0 to code c1 the delay `st[0].d` follows the model above (design numbers of the
+ * effect's params file: tau, speed lag, speed limit) to within `tol` samples all the way, one frame per call for `secs` seconds, and lands on target. */
+static void edj_t_glide_trajectory(const char *name, int effect, size_t st_off, const double *ref_time, unsigned npts, int type_id, float type_val, double tau, double tau_v,
+                                   double vmax, double tol) {
+    const unsigned rate = 48000u, n = 6u * rate;
+    struct cfx_processor *p = edj_make(effect, 0, rate, 2u);
+    if (!p) return;
+    const struct cfx_tape_st *st = (const struct cfx_tape_st *)((const char *)p + st_off);
+    static float z[480];
+    const float *in[2] = {z, z};
+    float *out[2] = {edj_aux[0], edj_aux[1]};
+    if (type_id >= 0) cfx_set_parameter(p, type_id, type_val);
+    cfx_set_parameter(p, CFX_P_PARAM, cfx_ctl8_norm(77));
+    cfx_process(p, in, out, 480u);
+    cfx_set_parameter(p, CFX_P_PARAM, cfx_ctl8_norm(178));
+    struct edj_glide g;
+    edj_glide_init(&g, edj_pwl(ref_time, npts, (double)cfx_ctl8_norm(77)) * (double)rate, edj_pwl(ref_time, npts, (double)cfx_ctl8_norm(178)) * (double)rate, tau, tau_v, vmax, rate);
+    double worst = 0.0, vtop = 0.0;
+    for (unsigned i = 0; i < n; ++i) {
+        cfx_process(p, in, out, 1u);
+        const double dm = edj_glide_step(&g), dev = fabs(st[0].d - dm);
+        if (dev > worst) worst = dev;
+        if (fabs(g.v) > vtop) vtop = fabs(g.v);
+    }
+    printf("%s glide trajectory: worst deviation %.5f samples from the model (top speed %.3f, limit %.2f)\n", name, worst, vtop, vmax);
+    CFX_T_CHECK(worst <= tol, "%s glide: the delay leaves the design trajectory by %.5f samples (limit %.3f)", name, worst, tol);
+    CFX_T_CHECK(fabs(st[0].d - g.dt) < 1.0e-3, "%s glide: delay %.4f does not land on %.4f", name, st[0].d, g.dt);
+}
+
+/* The send path takes at most +-8 (params files): an impulse of 40 (inside the +-64 input guard) makes exactly the wet signal of an impulse of 8,
+ * the dry path passes it whole (`dry_exact`; an effect that normalises the output scales it by its gain instead). `ev` is the event list (colour and so on); the impulse is at sample 100 on channel 0 and its negative on channel 1. */
+static void edj_t_send_clamp(const char *name, int effect, const struct cfx_t_ev *ev, unsigned nev, int dry_exact) {
+    const unsigned rate = 48000u, n = rate / 2u;
+    static float ref[2][24000];
+    for (int pass = 0; pass < 2; ++pass) {
+        const float a = pass ? 40.0f : 8.0f;
+        memset(edj_in[0], 0, (size_t)n * sizeof(float));
+        memset(edj_in[1], 0, (size_t)n * sizeof(float));
+        edj_in[0][100] = a;
+        edj_in[1][100] = -a;
+        edj_run(effect, rate, ev, nev, n, 480u);
+        if (!pass) {
+            memcpy(ref[0], edj_out[0], (size_t)n * sizeof(float));
+            memcpy(ref[1], edj_out[1], (size_t)n * sizeof(float));
+            continue;
+        }
+        for (unsigned ch = 0; ch < 2u; ++ch) {
+            const float sg = ch ? -1.0f : 1.0f;
+            unsigned bad = 0, wet = 0;
+            for (unsigned i = 0; i < n; ++i) {
+                if (i == 100u) continue;
+                if (cfx_f2u(edj_out[ch][i]) != cfx_f2u(ref[ch][i])) ++bad;
+                if (ref[ch][i] != 0.0f) ++wet;
+            }
+            CFX_T_CHECK(wet > 100u, "%s send clamp: the reference render has no wet signal", name);
+            CFX_T_CHECK(bad == 0u, "%s send clamp ch%u: an impulse of 40 differs from one of 8 in %u samples (the send path must clamp at +-8)", name, ch, bad);
+            if (dry_exact) CFX_T_CHECK(edj_out[ch][100] == sg * 40.0f, "%s send clamp ch%u: the dry impulse is %g, expected %g", name, ch, (double)edj_out[ch][100], (double)(sg * 40.0f));
+            else CFX_T_CHECK(fabs((double)edj_out[ch][100] / (double)ref[ch][100] - 5.0) < 1.0e-5, "%s send clamp ch%u: the dry impulse %g is not 5 times that of the reference %g", name, ch, (double)edj_out[ch][100], (double)ref[ch][100]);
+        }
+    }
+}
+
 #endif /* TEST_CFX_EDJ_COMMON_H */
