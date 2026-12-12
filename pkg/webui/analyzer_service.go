@@ -362,6 +362,11 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	if req.Source == "engine-load" {
+		// Folder and playlist Analyze give way while a deck load holds the slot: both run on the same guarded core.
+		s.analyzerDeckLoads.Add(1)
+		defer s.analyzerDeckLoads.Add(-1)
+	}
 	var out *NativeTrackAnalysis
 	var writeStream func(byte, []byte) error
 	// Once the v1.1 stream has started, its status and its first records are on the wire: a failure can no longer

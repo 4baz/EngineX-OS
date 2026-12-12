@@ -286,6 +286,7 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		run := func(t *resourceguard.Throttle) error {
+			t.SetHold(s.waitForDeckLoads)
 			s.runLibraryAnalysis(j, req, t)
 			return nil
 		}
@@ -392,6 +393,10 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
 			return
 		}
+		if err := s.waitForDeckLoads(m.ctx); err != nil {
+			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
+			return
+		}
 		m.update(j, func(st *libraryAnalyzeStatus) { st.Current, st.Progress = path, float64(i)/float64(max(1, len(paths))) })
 		if !req.Force {
 			analyzed, stateErr := lib.ExistingTrackAnalyzed(m.ctx, path)
@@ -493,6 +498,21 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 			st.State = "done"
 		}
 	})
+}
+
+// deckLoadPoll is how often a paused library job looks whether the deck loads are done.
+var deckLoadPoll = 50 * time.Millisecond
+
+// waitForDeckLoads blocks while a deck load holds the analysis slot, so a folder or playlist Analyze never shares
+// the guarded core with a load: the job pauses between tracks and in its throttle tick, and goes on once the loads
+// are done.
+func (s *Server) waitForDeckLoads(ctx context.Context) error {
+	for s.analyzerDeckLoads.Load() > 0 {
+		if err := waitLibraryAnalysis(ctx, deckLoadPoll); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func waitLibraryAnalysis(ctx context.Context, delay time.Duration) error {

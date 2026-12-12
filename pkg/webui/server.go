@@ -140,6 +140,7 @@ type Server struct {
 
 	analyzerMu            sync.Mutex
 	analyzer              *analyzerService
+	analyzerDeckLoads     atomic.Int32 // deck loads holding the analysis slot; folder and playlist Analyze pause meanwhile
 	rbOnDemandMu          sync.Mutex
 	rbOnDemand            *bridge.OnDemandBuilder
 	rbOnDemandSrv         *http.Server

@@ -167,6 +167,17 @@ type Throttle struct {
 	start time.Time
 	// Slept 累计节流睡眠时长（用于测试与诊断）。
 	Slept time.Duration
+	// hold, when set, is called on every Tick after the cancellation check and blocks while the worker must give
+	// way (a library job while a deck load holds the analysis slot). Its time is not counted as work.
+	hold func(ctx context.Context) error
+}
+
+// SetHold makes every later Tick wait in fn while fn blocks. Call it on the worker before the work starts; nil
+// removes it. The receiver may be nil (nothing to set).
+func (t *Throttle) SetHold(fn func(ctx context.Context) error) {
+	if t != nil {
+		t.hold = fn
+	}
 }
 
 // NewThrottle 创建节流器；work 或 sleep 为 0 时只检查取消。
@@ -193,6 +204,15 @@ func (t *Throttle) Tick() error {
 	}
 	if err := t.ctx.Err(); err != nil {
 		return err
+	}
+	if t.hold != nil {
+		held := time.Now()
+		if err := t.hold(t.ctx); err != nil {
+			return err
+		}
+		if d := time.Since(held); d > time.Millisecond {
+			t.start = t.start.Add(d) // a pause is not work
+		}
 	}
 	if t.work <= 0 || t.sleep <= 0 || time.Since(t.start) < t.work {
 		return nil
