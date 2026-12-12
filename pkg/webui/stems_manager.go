@@ -50,6 +50,9 @@ type stemsManagerState struct {
 	mu   sync.Mutex
 	reqs []stemsRequest
 	seq  int64
+
+	// readOnly is a test hook: when set, it says whether a drive root is mounted read-only instead of statfs.
+	readOnly func(driveRoot string) bool
 }
 
 type stemsLibrary struct {
@@ -120,6 +123,9 @@ func (s *Server) stemsLibraries() []stemsLibrary {
 		if err != nil {
 			continue
 		}
+		if h := s.stemsMgr.readOnly; h != nil {
+			ro = h(p)
+		}
 		dev := devs[p]
 		sys, _ := filepath.EvalSymlinks(filepath.Join("/sys/class/block", filepath.Base(dev)))
 		kind := driveKind(dev, sys)
@@ -152,6 +158,9 @@ func (s *Server) stemsLibraries() []stemsLibrary {
 
 	if dataInfo != nil {
 		_, _, ro, err := freeSpace(dataDir)
+		if h := s.stemsMgr.readOnly; h != nil {
+			ro = h(dataDir)
+		}
 		if err == nil {
 			addLib(stemsLibrary{
 				DriveName: internalDriveName,
@@ -287,6 +296,45 @@ func (s *Server) scanAllStemFilesStatus(ctx context.Context) ([]stems.StemFileIn
 	return all, libs, failed
 }
 
+// blockReadOnlyStems makes the rows of a library on a read-only drive not actionable: Engine can neither delete nor
+// write Stems there, so a Recalculate or Delete would only end in a confusing failure on the deck. It runs only where the
+// Stems Manager offers actions; the deck's source labels still read those rows.
+func blockReadOnlyStems(files []stems.StemFileInfo, libs []stemsLibrary) {
+	ro := map[string]bool{}
+	for _, lib := range libs {
+		if lib.ReadOnly {
+			ro[filepath.Clean(lib.LibRoot)] = true
+		}
+	}
+	if len(ro) == 0 {
+		return
+	}
+	for i := range files {
+		if ro[filepath.Clean(files[i].LibraryRoot)] {
+			files[i].Renderable = false
+			if files[i].BlockedReason == "" {
+				files[i].BlockedReason = stems.BlockedReadOnly
+			}
+		}
+	}
+}
+
+// applyStemSourceMemory gives the Stems Manager the same "what made it" the deck's labels show: a file whose render
+// receipt rolled over keeps the maker remembered in stems-source-memory.json (same name, size and time). It only reads
+// that file; the background scan of the deck's labels is what writes it.
+func (s *Server) applyStemSourceMemory(files []stems.StemFileInfo) {
+	dir := s.stemsStateDir()
+	if dir == "" {
+		return
+	}
+	if loadStemSourceMemory(dir).fill(files) {
+		for i := range files {
+			f := &files[i]
+			f.EngineLabel = stems.EngineLabel(f.Engine, f.Model, f.Target, f.Host, f.Fallback)
+		}
+	}
+}
+
 // rejectCrossOrigin refuses a deck-gateway POST that carries an Origin header:
 // the deck's own UI sends none, a web page does. The console routes get the
 // same-origin and login checks in Server.ServeHTTP.
@@ -304,6 +352,8 @@ func (s *Server) stemsFilesGet(w http.ResponseWriter, r *http.Request) {
 	engine := strings.ToLower(strings.TrimSpace(q.Get("engine")))
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	all, libs := s.scanAllStemFiles(r.Context())
+	s.applyStemSourceMemory(all)
+	blockReadOnlyStems(all, libs)
 	var drives, engines []string
 	for _, lib := range libs {
 		if !slices.Contains(drives, lib.DriveName) {
@@ -355,7 +405,8 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, fmt.Errorf("send 1 to %d items", maxStemsPostItems))
 		return
 	}
-	all, _ := s.scanAllStemFiles(r.Context())
+	all, libs := s.scanAllStemFiles(r.Context())
+	blockReadOnlyStems(all, libs)
 	known := map[string]stems.StemFileInfo{}
 	for _, f := range all {
 		if f.Renderable && f.TrackID > 0 {

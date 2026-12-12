@@ -638,6 +638,9 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 const (
 	BlockedTwinLibrary    = "twin_library"
 	BlockedLinkedDatabase = "linked_database"
+	// BlockedReadOnly: the library's drive is mounted read-only (an APFS stick, a drive the deck mounted read-only after
+	// errors). Engine can neither delete nor write its Stems, so Recalculate and Delete are not offered.
+	BlockedReadOnly = "read_only"
 )
 
 // LibraryDatabaseLinked reports whether <libRoot>/Database2 or its m.db is a
