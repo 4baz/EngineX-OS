@@ -542,6 +542,112 @@ static void test_wow_and_guards(void) {
     CFX_T_CHECK(cfx_tape_send_in(1.0e30f) == 8.0f && cfx_tape_send_in(-1.0e30f) == -8.0f, "send clamp");
 }
 
+/* ---- mutation-hardening tests: models written from the header comment of cfx_tape.h, never read from the code ---- */
+
+/* Wow and flutter add: d(i) = dt + wow sin(2 pi f_w i / rate) + flut sin(2 pi f_f i / rate), both phases 0 at the start. A ramp in the line makes the
+ * tap an exact readout of the delay (a four-point Hermite read reproduces a line), so the delay is measured in samples, signs and phases included. */
+static void test_wow_flutter_sum(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    static const float slope = 1.0e-4f;
+    static const double depths[4][2] = {{3.0, 2.0}, {3.0, 0.0}, {0.0, 2.0}, {5.0, 1.5}};
+    for (unsigned k = 0; k < 4u; ++k) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s;
+        q_neutral(&q, mask);
+        q.wow = (float)depths[k][0];
+        q.flut = (float)depths[k][1];
+        q.wow_inc = (float)(0.7 / (double)rate);
+        q.flut_inc = (float)(7.0 / (double)rate);
+        cfx_tape_st_clear(&s);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s.dt = 2000.0;
+        double worst = 0.0;
+        for (unsigned i = 0; i < 14000u; ++i) {
+            const float y = cfx_tape_run(&s, line, mask, &q, slope * (float)i);
+            if (i < 2100u) continue;
+            const double d_meas = (double)i - (double)y / (double)slope;
+            const double d_model = 2000.0 + depths[k][0] * sin(6.283185307179586 * 0.7 * (double)i / (double)rate) + depths[k][1] * sin(6.283185307179586 * 7.0 * (double)i / (double)rate);
+            if (fabs(d_meas - d_model) > worst) worst = fabs(d_meas - d_model);
+        }
+        printf("wow %.1f + flutter %.1f samples: delay follows the sum of the two sines to %.4f samples\n", depths[k][0], depths[k][1], worst);
+        CFX_T_CHECK(worst < 0.03, "wow %.1f + flutter %.1f: the delay leaves d + wow sin + flutter sin by %.4f samples", depths[k][0], depths[k][1], worst);
+    }
+}
+
+/* A partial hold (0 < h < 1) against a double-precision model of the loop written from the header comment: the send is muted by 1 - 2h, the
+ * feedback path crosses linearly from the filtered tap to the raw tap, the loop gain is g + (1 - g) h^2; the returned wet tap stays the filtered one.
+ * Filters are on (80 Hz high-pass, two low-passes), so a wrong crossfade weight shows. */
+static void test_hold_partial_model(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    static const float hs[] = {0.1f, 0.25f, 0.4f, 0.5f, 0.75f, 0.9f};
+    enum { D = 100, N = 4000 };
+    static double mb[N];
+    for (unsigned k = 0; k < sizeof hs / sizeof hs[0]; ++k) {
+        struct cfx_tape_q q;
+        struct cfx_tape_st s;
+        q_neutral(&q, mask);
+        q.g = 0.6f;
+        q.a_hp = cfx_op_coef(80.0f, rate);
+        q.a_lp = cfx_op_coef(3000.0f, rate);
+        q.a_lp2 = cfx_op_coef(5000.0f, rate);
+        cfx_tape_st_clear(&s);
+        memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+        s.dt = (double)D;
+        uint32_t rng = 17u;
+        double hp = 0.0, lp = 0.0, lp2 = 0.0, worst = 0.0;
+        for (unsigned i = 0; i < N; ++i) {
+            /* 30 samples of noise go in with the loop open (h = 0); then h jumps to its value (the loop is loaded, so h >= 0.5 is tested too) */
+            const double h = i < 30u ? 0.0 : (double)hs[k], g = (double)q.g + (1.0 - (double)q.g) * h * h, mute = 1.0 - 2.0 * h > 0.0 ? 1.0 - 2.0 * h : 0.0;
+            q.hold = (float)h;
+            const float send = i < 30u ? 0.25f * cfx_rng_f(&rng) : 0.0f;
+            const float y = cfx_tape_run(&s, line, mask, &q, send);
+            const double tap = i >= (unsigned)D ? mb[i - D] : 0.0;
+            hp += (double)q.a_hp * (tap - hp);
+            lp += (double)q.a_lp * (tap - hp - lp);
+            lp2 += (double)q.a_lp2 * (lp - lp2);
+            const double fbv = lp2 + (tap - lp2) * h;
+            mb[i] = (double)send * mute + fbv * g;
+            if (fabs((double)y - lp2) > worst) worst = fabs((double)y - lp2);
+        }
+        printf("partial hold h=%.2f: wet tap follows the model to %.3g\n", (double)hs[k], worst);
+        CFX_T_CHECK(worst < 2.0e-5, "partial hold h=%.2f: the loop leaves the design model by %.3g", (double)hs[k], worst);
+    }
+}
+
+/* Wow and flutter fade out linearly with HOLD: the delay is dt + (1 - h) (wow sin + flutter sin). An impulse sent in at sample 0 (muted to 1 - 2h by
+ * the hold) comes back where i - d(i) = 0; the model solves that by fixed-point iteration and the peak of the echo must be within 1.5 samples. */
+static void test_wow_fade_with_hold(void) {
+    const unsigned rate = 48000u;
+    uint32_t mask = cfx_tape_mask_for(rate, 1.0f, CFX_TAPE_LONG_LEN);
+    static const float hs[] = {0.0f, 0.1f, 0.2f, 0.3f, 0.4f};
+    for (unsigned which = 0; which < 2u; ++which) {
+        for (unsigned k = 0; k < sizeof hs / sizeof hs[0]; ++k) {
+            struct cfx_tape_q q;
+            struct cfx_tape_st s;
+            q_neutral(&q, mask);
+            const double depth = which ? 40.0 : 400.0, fm = which ? 7.0 : 0.7, D = which ? 2500.0 : 3000.0;
+            if (which) { q.flut = (float)depth; q.flut_inc = (float)(fm / (double)rate); }
+            else { q.wow = (float)depth; q.wow_inc = (float)(fm / (double)rate); }
+            q.hold = hs[k];
+            cfx_tape_st_clear(&s);
+            memset(line, 0, ((size_t)mask + 1u) * sizeof(float));
+            s.dt = D;
+            unsigned at = 0;
+            float best = 0.0f;
+            for (unsigned i = 0; i < 4500u; ++i) {
+                const float y = cfx_tape_run(&s, line, mask, &q, i == 0u ? 1.0f : 0.0f);
+                if (i > 100u && fabsf(y) > best) { best = fabsf(y); at = i; }
+            }
+            double istar = D;
+            for (int it = 0; it < 60; ++it) istar = D + (1.0 - (double)hs[k]) * depth * sin(6.283185307179586 * fm * istar / (double)rate);
+            printf("%s fade with hold h=%.1f: echo peak at %u, model %.2f\n", which ? "flutter" : "wow", (double)hs[k], at, istar);
+            CFX_T_CHECK(best > 0.0f && fabs((double)at - istar) < 1.5, "%s with hold %.1f: the echo comes back at sample %u, design %.2f ((1 - h) fade)", which ? "flutter" : "wow", (double)hs[k], at, istar);
+        }
+    }
+}
+
 int main(void) {
     test_mask();
     test_delay_accuracy();
@@ -555,5 +661,8 @@ int main(void) {
     test_hold_ten_minutes();
     test_stability();
     test_wow_and_guards();
+    test_wow_flutter_sum();
+    test_hold_partial_model();
+    test_wow_fade_with_hold();
     return cfx_t_done("test_cfx_tape");
 }

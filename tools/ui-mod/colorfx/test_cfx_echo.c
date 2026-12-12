@@ -423,6 +423,103 @@ static void test_renders(void) {
     { struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, 0.85f}, {0, CFX_P_X1, 1.0f}, {0, CFX_P_X0, 0.9f}}; render("wow-spread", ev, 3u); }
 }
 
+/* ---- mutation-hardening tests: numbers written from params/echo.md, never read from cfx_echo.h ---- */
+
+/* The control tables at their targets, on a fine grid that includes every breakpoint: delay time (PARAM and its alias TIME), loop gain,
+ * return gain and send, to 1e-5 relative. A few percent of error in one table entry hides inside the burst-level tolerances above. */
+static void test_tables_exact(void) {
+    static const unsigned rates[] = {44100u, 48000u, 96000u};
+    for (unsigned r = 0; r < 3u; ++r) {
+        struct cfx_processor *p = edj_make(CFX_ECHO, 0, rates[r], 2u);
+        if (!p) return;
+        const struct cfx_echo *e = (const struct cfx_echo *)p;
+        const double dmax = (double)e->q.dmax;
+        for (int code = 0; code <= 255; ++code) {
+            cfx_set_parameter(p, CFX_P_PARAM, cfx_ctl8_norm(code));
+            const double want = fmin(fmax(echo_seconds(cfx_param_canon(cfx_ctl8_norm(code))) * (double)rates[r], 8.0), dmax);
+            CFX_T_CHECK(fabs(e->st[0].dt - want) <= 2.0e-5 * want, "echo %u Hz PARAM code %d: delay target %.4f samples, design %.4f", rates[r], code, e->st[0].dt, want);
+            cfx_set_parameter(p, CFX_P_TIME, cfx_ctl8_norm(code));
+            CFX_T_CHECK(fabs(e->st[0].dt - want) <= 2.0e-5 * want, "echo %u Hz TIME code %d: delay target %.4f samples, design %.4f", rates[r], code, e->st[0].dt, want);
+        }
+    }
+    struct cfx_processor *p = edj_make(CFX_ECHO, 0, 48000u, 2u);
+    if (!p) return;
+    const struct cfx_echo *e = (const struct cfx_echo *)p;
+    for (int k = 0; k <= 40; ++k) {
+        const float x = (float)k / 40.0f;
+        cfx_set_parameter(p, CFX_P_FEEDBACK, x);
+        double want = edj_pwl(ref_fb, 4u, (double)x);
+        CFX_T_CHECK(fabs((double)e->sm_fb.t - want) <= 1.0e-5 * (want + 0.01), "echo FEEDBACK %.3f: loop gain %.5f, design %.5f", (double)x, (double)e->sm_fb.t, want);
+        cfx_set_parameter(p, CFX_P_LEVEL, x);
+        want = edj_pwl(ref_level, 4u, (double)x);
+        CFX_T_CHECK(fabs((double)e->sm_ret.t - want) <= 1.0e-5 * (want + 0.01), "echo LEVEL %.3f: return gain %.5f, design %.5f", (double)x, (double)e->sm_ret.t, want);
+    }
+    cfx_set_parameter(p, CFX_P_FEEDBACK, 0.5f);
+    for (int code = 0; code <= 255; ++code) {
+        cfx_set_parameter(p, CFX_P_COLOR, cfx_ctl8_norm(code));
+        const double b = edj_bip(code), want = edj_pwl(ref_send, 5u, fabs(b));
+        CFX_T_CHECK(fabs((double)e->sm_send.t - want) <= 1.0e-5 * (want + 0.01), "echo colour code %d: send %.5f, design %.5f", code, (double)e->sm_send.t, want);
+        const double fbc = edj_pwl(ref_fb, 4u, 0.5) + (b > 0.0 ? 0.10 * b : 0.0);
+        CFX_T_CHECK(fabs((double)e->sm_fb.t - fbc) <= 1.0e-5, "echo colour code %d: loop gain %.5f, design %.5f (right side adds 0.10 x colour)", code, (double)e->sm_fb.t, fbc);
+    }
+}
+
+/* Smoother times of params/echo.md: send 30 ms, loop gain 50 ms, return 30 ms, hold 40 ms, filters and wow 60 ms. */
+static void test_smoother_times(void) {
+    edj_t_smoother("echo send", CFX_ECHO, offsetof(struct cfx_echo, sm_send), CFX_P_COLOR, 0.5f, 1.0f, 30.0);
+    edj_t_smoother("echo loop gain", CFX_ECHO, offsetof(struct cfx_echo, sm_fb), CFX_P_FEEDBACK, 0.5f, 1.0f, 50.0);
+    edj_t_smoother("echo return", CFX_ECHO, offsetof(struct cfx_echo, sm_ret), CFX_P_LEVEL, 0.5f, 1.0f, 30.0);
+    edj_t_smoother("echo hold", CFX_ECHO, offsetof(struct cfx_echo, sm_hold), CFX_P_HOLD, 0.0f, 1.0f, 40.0);
+    edj_t_smoother("echo loop low-pass", CFX_ECHO, offsetof(struct cfx_echo, sm_lp), CFX_P_COLOR, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("echo loop high-pass", CFX_ECHO, offsetof(struct cfx_echo, sm_hp), CFX_P_COLOR, 0.5f, 1.0f, 60.0);
+    edj_t_smoother("echo wow", CFX_ECHO, offsetof(struct cfx_echo, sm_wow), CFX_P_X1, 0.5f, 1.0f, 60.0);
+}
+
+/* The delay glide of params/echo.md: tau 90 ms, speed lag 16 ms, speed limit 0.45, followed to 0.01 samples (a 19 ms or 12 % change of any
+ * of the three moves the trajectory by tens of samples), and the time lands exactly. */
+static void test_glide_trajectory(void) {
+    edj_t_glide_trajectory("echo", CFX_ECHO, offsetof(struct cfx_echo, st), ref_time, 5u, -1, 0.0f, 0.090, 0.016, 0.45, 0.01);
+}
+
+/* HOLD: whole-sample times on both channels (also with the stereo spread), threshold 0.5. */
+static void test_hold_times(void) { edj_t_hold_times("echo", CFX_ECHO, offsetof(struct cfx_echo, st), CFX_P_X0, ref_time, 5u, 0.8); }
+
+/* The send path clamps at +-8, and LEVEL 0 leaves the dry signal bit for bit (the return gain scales only the wet part). */
+static void test_send_clamp_and_return(void) {
+    const struct cfx_t_ev ev[3] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 0.5f}, {0, CFX_P_PARAM, 0.2f}};
+    edj_t_send_clamp("echo", CFX_ECHO, ev, 3u, 1);
+    const unsigned rate = 48000u, n = rate;
+    cfx_t_gen_noise(edj_in[0], n, 0.5f, 91u);
+    cfx_t_gen_noise(edj_in[1], n, 0.5f, 92u);
+    static const float levels[] = {0.0f, 0.25f, 1.0f};
+    for (unsigned k = 0; k < 3u; ++k) {
+        struct cfx_t_ev e2[4] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 0.5f}, {0, CFX_P_PARAM, 0.0f}, {0, CFX_P_LEVEL, levels[k]}};
+        edj_run(CFX_ECHO, rate, e2, 4u, n, 480u);
+        if (k == 0u) {
+            for (unsigned ch = 0; ch < 2u; ++ch) CFX_T_CHECK(cfx_t_maxdiff(edj_out[ch], edj_in[ch], n) == 0.0f, "echo LEVEL 0 ch%u: the output differs from the input (the dry path must stay whole)", ch);
+        } else {
+            /* before the first repeat (60 ms at PARAM 0) the output is the input, whatever LEVEL is */
+            for (unsigned ch = 0; ch < 2u; ++ch) CFX_T_CHECK(cfx_t_maxdiff(edj_out[ch], edj_in[ch], rate / 20u) == 0.0f, "echo LEVEL %.2f ch%u: the dry part before the first repeat is changed", (double)levels[k], ch);
+        }
+    }
+}
+
+/* The loop low-pass is capped at 0.45 of the rate: at 22.05 kHz and full colour the 10 kHz corner reads 9.9 kHz; at 44.1 kHz and above it is
+ * not capped. Read from the smoother's target (a burst at 6 kHz through a fractional Hermite read loses too much to resolve the cap). */
+static void test_lowpass_cap(void) {
+    static const unsigned rates[] = {22050u, 32000u, 44100u, 96000u};
+    for (unsigned r = 0; r < 4u; ++r) {
+        struct cfx_processor *p = edj_make(CFX_ECHO, 0, rates[r], 2u);
+        if (!p) return;
+        const struct cfx_echo *e = (const struct cfx_echo *)p;
+        cfx_set_parameter(p, CFX_P_COLOR, 1.0f);
+        const double want = fmin(10000.0, 0.45 * (double)rates[r]);
+        CFX_T_CHECK(fabs((double)e->sm_lp.t - want) < 0.01, "echo %u Hz colour max: loop low-pass %.2f Hz, design %.2f (5 kHz x 2, capped at 0.45 of the rate)", rates[r], (double)e->sm_lp.t, want);
+        cfx_set_parameter(p, CFX_P_COLOR, 0.0f);
+        CFX_T_CHECK(fabs((double)e->sm_lp.t - 2500.0) < 0.01, "echo %u Hz colour min: loop low-pass %.2f Hz, design 2500", rates[r], (double)e->sm_lp.t);
+    }
+}
+
 int main(void) {
     printf("struct sizes: cfx_echo %zu bytes (two 1 s lines of %u floats + state); union cfx_any %zu bytes\n", sizeof(struct cfx_echo), CFX_TAPE_LONG_LEN, sizeof(union cfx_any));
     struct cfx_t_opts o = cfx_t_opts_default();
@@ -445,6 +542,12 @@ int main(void) {
     test_wow_depth();
     test_send_smoothing();
     test_hold_ten_minutes();
+    test_tables_exact();
+    test_smoother_times();
+    test_glide_trajectory();
+    test_hold_times();
+    test_send_clamp_and_return();
+    test_lowpass_cap();
     test_renders();
     {
         struct cfx_t_ev w[8] = {{0, CFX_P_COLOR, 1.0f}, {0, CFX_P_FEEDBACK, 1.0f}, {0, CFX_P_PARAM, 0.9f}, {0, CFX_P_X1, 1.0f}, {0, CFX_P_X0, 1.0f}, {0, CFX_P_LEVEL, 1.0f}};

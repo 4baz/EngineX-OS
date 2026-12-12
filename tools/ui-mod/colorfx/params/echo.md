@@ -23,7 +23,8 @@ All numbers live in the `static const` block and `#define`s at the top of `cfx_e
 
 Hold: crossfades only the feedback path (filter and saturator out, gain exactly 1, input muted by h = 0.5, loop gain rises as h^2
 so there is no surge); the returned wet tap stays the filtered one, so the sound does not jump. A whole-sample delay is read
-exactly, so the frozen loop is a bit-exact pure delay: no decay, no growth (measured over 10 minutes, see the report).
+exactly, so the frozen loop is a bit-exact pure delay: no decay, no growth (measured over 10 minutes, see the report). During the crossfade (0 < h < 1) the feedback path is `(1 - h) x filtered tap + h x raw tap`, the loop gain is `g + (1 - g) h^2`, the input is `x (1 - 2h)` (0 from h = 0.5), and wow and flutter depth scale by `(1 - h)`; the tests check this against a double-precision model.
+The loop low-pass corner (5 kHz x 2^colour) is capped at 0.45 of the sample rate (9.9 kHz at 22.05 kHz). The time glide is the model of the header comment of `cfx_tape.h`: d' = v, v follows `clamp((target - d) / (tau rate), +-0.45)` through a lag of 16 ms (`1 - exp(-1 / (0.016 rate))` per sample), tau 90 ms; the tests follow it to 0.01 samples.
 Hold with nothing in the loop (COLOR at the centre before it was engaged) freezes silence.
 
 Neutral: COLOR codes 127 and 128 give exactly the input (send 0, empty line, `x + ret * 0`), bit for bit.
