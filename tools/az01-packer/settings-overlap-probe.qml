@@ -38,6 +38,10 @@ Item {
     // the look scrolled it, reopens the drawer and repeats that look (reopening); after two such repeats the page counts as not covered.
     property bool reopening: false
     property real scrollTarget: 0
+    property bool positioned: false
+    // End of the continuous interval seen from the top. A screenshot can finish after the live view has moved.
+    property real coveredEnd: 0
+    property var measured: null
     property int redo: 0
     property int lost: 0
     property int uncovered: 0
@@ -449,10 +453,11 @@ Item {
     }
     function advance(win, s) {
         const page = probe.pageName(win, s[0], s[1])
-        const fl = probe.scroller(win)
+        const fl = probe.measured
         const next = fl && probe.scrollN < probe.maxLooks ? probe.nextScroll(fl) : null
         if (next !== null) {
-            fl.contentY = next
+            const live = probe.scroller(win)
+            if (live) live.contentY = next
             probe.scrollTarget = next
             probe.scrollN++
             probe.scrolled++
@@ -462,7 +467,7 @@ Item {
         if (fl && (probe.scrollN > 0 || fl.contentHeight > fl.height + 0.5)) {
             const top = fl.originY || 0
             const total = Math.max(1, Math.round(fl.contentHeight + (fl.bottomMargin || 0)))
-            const covered = Math.min(total, Math.round((fl.contentY - top) + fl.height))
+            const covered = Math.min(total, Math.round(probe.coveredEnd))
             const pct = Math.min(100, Math.floor(100 * covered / total))
             console.log("OVERLAP-PROBE SCROLLED " + page + " | viewports=" + (probe.scrollN + 1) + " covered=" + covered + "/" + total + " (" + pct + "%)")
             if (!probe.atEnd(fl)) {
@@ -470,7 +475,8 @@ Item {
                 probe.uncovered++
                 console.log("OVERLAP-PROBE UNCOVERED " + page + " | checked down to " + covered + " of " + total)
             }
-            fl.contentY = top // leave the page as it was found
+            const live = probe.scroller(win)
+            if (live) live.contentY = top
         }
         probe.nextStep()
     }
@@ -507,6 +513,9 @@ Item {
     function nextStep() {
         probe.scrollN = 0
         probe.scrollTarget = 0
+        probe.positioned = false
+        probe.coveredEnd = 0
+        probe.measured = null
         probe.redo = 0
         probe.reopening = false
         probe.step++
@@ -672,7 +681,16 @@ Item {
                     probe.lose(win, s, page, where, "sub-tab " + sb.bar.currentIndex + " was shown, not " + s[1])
                     return
                 }
-                if (probe.scrollN > 0 && (!at || Math.abs(at.contentY - probe.scrollTarget) > 1)) {
+                if (at && !probe.positioned) {
+                    probe.positioned = true
+                    probe.scrollTarget = at.originY || 0
+                    at.contentY = probe.scrollTarget
+                    probe.settleTick = probe.tick
+                    return
+                }
+                const start = at ? at.contentY - (at.originY || 0) : 0
+                if ((!at && probe.positioned) || (at && !(Math.abs(at.contentY - probe.scrollTarget) <= 0.5
+                        && start <= probe.coveredEnd + 0.5 && (probe.scrollN > 0 || Math.abs(start) <= 0.5)))) {
                     probe.lose(win, s, page, where, "the page was not at its scroll position")
                     return
                 }
@@ -683,6 +701,9 @@ Item {
                         probe.fail(page, page, "the page viewport is cut off by its parent", { by: Math.round(cut) })
                     }
                 }
+                probe.measured = at ? {contentY: at.contentY, originY: at.originY, height: at.height,
+                                       contentHeight: at.contentHeight, bottomMargin: at.bottomMargin} : null
+                if (at) probe.coveredEnd = Math.max(probe.coveredEnd, start + at.height)
                 const before = probe.rows
                 probe.check(win, page)
                 probe.bounds(win, where)
