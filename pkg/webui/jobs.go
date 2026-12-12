@@ -1960,21 +1960,34 @@ func (j *Jobs) beatGridXSelected() bool {
 // single-track service. useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview
 // waveform and the band peaks always come from pkg/analyzer in Engine's own blob format.
 func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, false, nil)
+	return j.analyzeFileFormats(path, t, useBGX, false, true, nil)
 }
 
 // analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze, the
 // single-track service): every format of analyzer.AudioExtensions decodes in both analyzer modes,
 // AAC/M4A/ALAC/Opus through the libav helper. Imports of downloads keep analyzeFile's decoders.
 func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, true, nil)
+	return j.analyzeFileFormats(path, t, useBGX, true, true, nil)
+}
+
+// analyzeTrackFile is analyzeLocalFile for the single-track service: a track with no grid is an error
+// (errNoGrid), never the neutral grid, so the deck analyzes it itself.
+func (j *Jobs) analyzeTrackFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
+	return j.analyzeFileFormats(path, t, useBGX, true, false, nil)
 }
 
 func (j *Jobs) analyzeLocalFileProgress(path string, t *resourceguard.Throttle, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, true, true, onOverview)
+	return j.analyzeFileFormats(path, t, true, true, false, onOverview)
 }
 
-func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
+// errNoGrid is the single-track service's answer for a track in which neither BeatGridX nor the DSP analyzer finds
+// a beat grid: the deck then falls back to its own analysis instead of storing an invented 120 BPM grid.
+var errNoGrid = errors.New("analyzer: no beat grid found")
+
+// analyzeFileFormats analyzes one file. neutralGrid keeps the documented behaviour of imports and folder or
+// playlist Analyze for a track with no grid: a neutral 120 BPM grid with the measured waveforms and key. Without it
+// such a track is errNoGrid.
+func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
 		tick = t.Tick
@@ -2081,6 +2094,9 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		res.FirstBeat = dspRes.FirstBeat
 		res.Beatgrid = dspRes.Beatgrid
 		return meta, res, nil
+	}
+	if !neutralGrid {
+		return meta, nil, errNoGrid
 	}
 	spb := 60 * float64(meta.SampleRate) / 120.0
 	nBeats := int64(math.Ceil(float64(res.TotalSamples)/spb)) + 1

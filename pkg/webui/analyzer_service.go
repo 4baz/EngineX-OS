@@ -429,6 +429,10 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(runErr, analyzer.ErrUnsupportedAudio) || strings.Contains(runErr.Error(), "unsupported audio format") || strings.Contains(runErr.Error(), "no native stream decoder"):
 		fail(http.StatusUnprocessableEntity, "unsupported audio")
 		return
+	case errors.Is(runErr, errNoGrid):
+		// Nothing invented reaches the deck: with no grid found, the deck analyzes the track itself.
+		fail(http.StatusUnprocessableEntity, "no beat grid found")
+		return
 	case strings.Contains(runErr.Error(), "ffmpeg failed") || strings.Contains(runErr.Error(), "enginex-avdec failed"):
 		// A decoder that cannot open a supported-container file, such as HE-AAC on
 		// the stock libav build, is an immediate stock-Engine fallback.

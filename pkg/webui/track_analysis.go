@@ -61,7 +61,7 @@ func (j *Jobs) AnalyzeTrackNativeProgress(path string, t *resourceguard.Throttle
 }
 
 func (j *Jobs) analyzeTrackNative(path string, t *resourceguard.Throttle, useBGX bool) (*NativeTrackAnalysis, error) {
-	meta, res, err := j.analyzeLocalFile(path, t, useBGX)
+	meta, res, err := j.analyzeTrackFile(path, t, useBGX)
 	if err != nil {
 		return nil, err
 	}
