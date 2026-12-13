@@ -34,6 +34,16 @@ type Library struct {
 }
 
 func OpenLibrary(path string) (*Library, error) {
+	return openLibrary(path, "mode=rw&_pragma=busy_timeout(1500)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate")
+}
+
+// OpenBatchLibrary only enumerates and prepares. CommitExisting opens its
+// own short-lived writer after checking the volume lock and Engine ownership.
+func OpenBatchLibrary(path string) (*Library, error) {
+	return openLibrary(path, "mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(1)")
+}
+
+func openLibrary(path, query string) (*Library, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("library: create the SD library in Engine first: %w", err)
 	}
@@ -48,7 +58,7 @@ func OpenLibrary(path string) (*Library, error) {
 	if filepath.Base(abs) != "m.db" || filepath.Base(filepath.Dir(abs)) != "Database2" || filepath.Base(filepath.Dir(filepath.Dir(abs))) != "Engine Library" {
 		return nil, errors.New("library: expected <volume>/Engine Library/Database2/m.db")
 	}
-	dsn := (&url.URL{Scheme: "file", Path: abs, RawQuery: "mode=rw&_pragma=busy_timeout(1500)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"}).String()
+	dsn := (&url.URL{Scheme: "file", Path: abs, RawQuery: query}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -77,6 +87,7 @@ func (l *Library) Root() string { return l.root }
 // PreparedAnalysis contains decoded analysis blobs ready for the short locked
 // metadata transaction. Audio work completes before any volume lock is acquired.
 type PreparedAnalysis struct {
+	source                                     os.FileInfo
 	path, root, enginePath, fileName, fileType string
 	rowID                                      int64
 	fileBytes                                  int64
@@ -237,7 +248,7 @@ func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Opt
 		return nil, err
 	}
 	return &PreparedAnalysis{
-		rowID: row.id, path: p, root: root, enginePath: enginePath, fileName: filepath.Base(p),
+		source: st, rowID: row.id, path: p, root: root, enginePath: enginePath, fileName: filepath.Base(p),
 		fileBytes: st.Size(), bitrate: int(math.Round(float64(st.Size()) * 8 / result.Duration / 1000)),
 		fileType: strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), "."), result: result,
 		track: track, overview: overview, beats: beats,
@@ -251,6 +262,9 @@ func (l *Library) PrepareExistingWith(ctx context.Context, path string, opts Opt
 func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis, opts Options) (int64, *Result, bool, error) {
 	if prepared == nil {
 		return 0, nil, false, ErrAnalysisNotPrepared
+	}
+	if enginedb.LibraryInUse(prepared.root) {
+		return 0, nil, false, enginedb.ErrLibraryInUse
 	}
 	held, release, err := enginedb.HoldForEdit(ctx, prepared.root)
 	if err != nil {
@@ -280,7 +294,13 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 		return 0, nil, false, err
 	}
 	if uuid != l.uuid || row.id != prepared.rowID {
-		return 0, nil, false, errors.New("library: track changed during analysis")
+		return 0, nil, false, ErrBatchChanged
+	}
+	if prepared.result != nil && !prepared.sameSource() {
+		return 0, nil, false, ErrBatchChanged
+	}
+	if enginedb.LibraryInUse(prepared.root) {
+		return 0, nil, false, enginedb.ErrLibraryInUse
 	}
 	if row.protected && !opts.Force && prepared.result != nil {
 		return row.id, nil, true, nil

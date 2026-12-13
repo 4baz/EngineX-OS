@@ -13060,6 +13060,18 @@ FILES_ANALYZE_UI = r'''
     readonly property int scAnalyzeMaxTotalPolls: 1440
     property var scAnalyzeReq: null
     function scAnalyzeT(s) { return typeof root !== "undefined" && root && root.scT ? root.scT(s) : s }
+    function scBatchHeader(x) {
+        if (typeof root === "undefined" || !root || !root.scShadowProperties) return
+        const decks = []
+        for (let d = 1; d <= 4; d++) {
+            const p = root.scShadowProperties(d)
+            if (!p.loaded.state && !p.loading.state && !p.play.state) continue
+            decks.push({path: String(p.uri.string || ""), net: String(p.net.string || ""),
+                        playing: !!p.play.state, scratch: !!(p.touch.state || p.platterTouch.state),
+                        songLoading: !!p.loading.state})
+        }
+        x.setRequestHeader("X-EngineX-Batch", encodeURIComponent(JSON.stringify(decks)))
+    }
     function scClearAnalyzeResult() {
         if (scAnalyzeBusy) return
         scAnalyzeState = ""
@@ -13070,6 +13082,15 @@ FILES_ANALYZE_UI = r'''
     function scAnalyzeTextFor(state, pct) {
         const st = scAnalyzeStatus
         const why = st.reason
+        if ((st.pending || st.playing) && (state === "running" || state === "done" || state === "done-with-errors")) {
+            const counts = scAnalyzeT("Saved") + ": " + (st.analyzed || 0) + " · " + scAnalyzeT("Pending") + ": " + (st.pending || 0)
+            const detail = []
+            if (state === "running") detail.push(Math.min(st.total, (st.completed || 0) + 1) + "/" + st.total)
+            if (state === "done-with-errors") detail.push(scAnalyzeT("Errors"))
+            if (st.playing) detail.push(scAnalyzeT("Playing") + ": " + st.playing)
+            if (st.left_for_player) detail.push(scAnalyzeT("On load") + ": " + st.left_for_player)
+            return counts + (detail.length ? "\n" + detail.join(" · ") : "")
+        }
         if (state === "queued") return why === "queue" ? scAnalyzeT("In queue") : scAnalyzeT("Queued")
         if (state === "waiting") {
             if (why === "open") return scAnalyzeT("Switch source")
@@ -13150,10 +13171,11 @@ FILES_ANALYZE_UI = r'''
         }
         x.open("POST", "http://127.0.0.1:8080/v1/enginex/library/analyze", true)
         x.setRequestHeader("Content-Type", "application/json")
+        scBatchHeader(x)
         x.send(JSON.stringify({ path: path, force: false }))
     }
-    function scPollAnalyze() {
-        if (!visible || !scAnalyzeBusy || !scAnalyzeJobId || scAnalyzeReq) return
+    function scPollAnalyze(background) {
+        if ((!visible && !background) || !scAnalyzeBusy || !scAnalyzeJobId || scAnalyzeReq) return
         // Only legacy jobs lack a reason. A live queued job may be behind a long playlist.
         const waitLike = !scAnalyzeStatus.reason && (scAnalyzeState === "queued" || scAnalyzeState === "waiting")
         if (waitLike && ++scAnalyzeTotalPolls > scAnalyzeMaxTotalPolls) {
@@ -13200,6 +13222,7 @@ FILES_ANALYZE_UI = r'''
             }
         }
         x.open("GET", "http://127.0.0.1:8080/v1/enginex/library/analyze/" + encodeURIComponent(scAnalyzeJobId), true)
+        scBatchHeader(x)
         x.send()
     }
     onVisibleChanged: {
@@ -13224,6 +13247,13 @@ FILES_ANALYZE_UI = r'''
         repeat: true
         running: visible && scAnalyzeBusy && scAnalyzeJobId !== ""
         onTriggered: scPollAnalyze()
+    }
+    Timer {
+        // Keep playback priority when the DJ returns to the player view.
+        interval: 500
+        repeat: true
+        running: !visible && scAnalyzeBusy && scAnalyzeJobId !== ""
+        onTriggered: scPollAnalyze(true)
     }
     Timer {
         id: scAnalyzeResetTimer

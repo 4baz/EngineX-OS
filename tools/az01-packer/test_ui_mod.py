@@ -22309,7 +22309,7 @@ const scAnalyzeMaxStallPolls=3, scAnalyzeMaxTotalPolls=10;
 const scAnalyzeResetTimer={stop(){},restart(){}};
 function scAnalyzeIsEngineLib(p){return false}
 class XMLHttpRequest {
-    static DONE=4; open(){} setRequestHeader(){} send(){} abort(){}
+    static DONE=4; open(){} setRequestHeader(k,v){if(k==="X-EngineX-Batch")this.decks=JSON.parse(decodeURIComponent(v))} send(){} abort(){}
     reply(status, data){this.readyState=4;this.status=status;this.responseText=JSON.stringify(data);this.onreadystatechange()}
 }
 """ + js + """
@@ -22343,6 +22343,14 @@ start();
 assert.equal(poll({state:"done-with-errors",analyzed:3}),"Errors · 3 done");
 start();
 assert.equal(poll({state:"done",analyzed:0,left_for_player:1}),"On load: 1");
+root.scShadowProperties=d=>({loaded:{state:d<=2},play:{state:d===1},loading:{state:d===3},touch:{},platterTouch:{},uri:{string:"file:///media/USB/"+d+" %.flac"},net:{}});
+scStartAnalyze("/media/USB/Music");
+assert.deepEqual(scAnalyzeReq.decks.map(d=>[d.playing,d.songLoading]),[[true,false],[false,false],[false,true]]);
+assert.equal(scAnalyzeReq.decks[0].path,"file:///media/USB/1 %.flac");
+scAnalyzeReq.reply(202,{id:"one",state:"queued"});
+assert.equal(poll({state:"running",completed:3,total:9,analyzed:0,pending:2,playing:1}),"Saved: 0 · Pending: 2\\n4/9 · Playing: 1");
+assert.equal(poll({state:"done",analyzed:0,pending:6,playing:1}),"Saved: 0 · Pending: 6\\nPlaying: 1");
+assert.equal(scAnalyzeBusy,false);
 start();
 assert.equal(poll({state:"canceled"}),"Canceled");
 start();
@@ -22408,10 +22416,11 @@ assert.equal(label(),"Queue full");
         fn_norm = re.search(r'function scAnalyzeNorm\(p\)\s*\{[^}]+\}', ui).group(0)
         fn_elib = re.search(r'function scAnalyzeIsEngineLib\(p\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_t = re.search(r'function scAnalyzeT\(s\)\s*\{[^}]+\}', ui).group(0)
+        fn_decks = re.search(r'function scBatchHeader\(x\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_text = re.search(r'function scAnalyzeTextFor\(state, pct\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_cancel = re.search(r'function scAnalyzeCancelReq\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
         fn_start = re.search(r'function scStartAnalyze\(targetPath\)\s*\{.*?\n    \}', ui, re.S).group(0)
-        fn_poll = re.search(r'function scPollAnalyze\(\)\s*\{.*?\n    \}', ui, re.S).group(0)
+        fn_poll = re.search(r'function scPollAnalyze\(background\)\s*\{.*?\n    \}', ui, re.S).group(0)
         on_vis_body = re.search(r'onVisibleChanged:\s*\{(.*?)\n    \}', ui, re.S).group(1)
         script = f"""
 const assert = require('assert');
@@ -22435,6 +22444,7 @@ class XMLHttpRequest {{
 {fn_norm}
 {fn_elib}
 {fn_t}
+{fn_decks}
 {fn_text}
 {fn_cancel}
 {fn_start}
