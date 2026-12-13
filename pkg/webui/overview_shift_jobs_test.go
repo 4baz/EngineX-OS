@@ -31,12 +31,13 @@ func TestAnalyzeFileFormatsShiftsOverviewOnceOnNonMP3TimelineAndSkipsNativeMP3(t
 	}
 
 	var exad bytes.Buffer
-	var hdr [32]byte
-	copy(hdr[0:4], "EXAD")
+	var hdr [40]byte
+	copy(hdr[0:4], "EXA2")
 	binary.LittleEndian.PutUint32(hdr[4:8], sr)
 	binary.LittleEndian.PutUint32(hdr[8:12], 2)
 	binary.LittleEndian.PutUint32(hdr[12:16], 16)
 	copy(hdr[16:32], "aac")
+	binary.LittleEndian.PutUint64(hdr[32:40], uint64(len(a.Samples)))
 	exad.Write(hdr[:])
 	pcm := make([]byte, len(a.Samples)*4)
 	for i, v := range a.Samples {
@@ -168,5 +169,26 @@ func TestAnalyzeFileFormatsShiftsOverviewOnceOnNonMP3TimelineAndSkipsNativeMP3(t
 	_, wantOV, _ := analyzer.PerformanceBlobsRaw(wantMP3)
 	if !bytes.Equal(gotOV, wantOV) {
 		t.Fatal("native mp3 overview was altered instead of preserving Engine-timeline coordinates")
+	}
+
+	// QA P2-6: progressive OnOverview must be omitted when ShiftOverview shifts non-MP3 bins,
+	// while zero-shift tracks continue streaming progressive overview blocks.
+	t.Setenv("ENGINEX_AVDEC", helper)
+	var exactBlocks, inexactBlocks int
+	if _, exactRes, err := jobs.analyzeLocalFileProgress(exactPath, nil, func([]byte) error {
+		exactBlocks++
+		return nil
+	}); err != nil {
+		t.Fatalf("analyzeLocalFileProgress(exact): %v", err)
+	} else if exactBlocks != 0 || len(exactRes.Overview) != analyzer.OverviewEntries {
+		t.Fatalf("exact progressive blocks=%d len(overview)=%d, want 0/%d", exactBlocks, len(exactRes.Overview), analyzer.OverviewEntries)
+	}
+	if _, inexactRes, err := jobs.analyzeLocalFileProgress(inexactPath, nil, func([]byte) error {
+		inexactBlocks++
+		return nil
+	}); err != nil {
+		t.Fatalf("analyzeLocalFileProgress(inexact): %v", err)
+	} else if inexactBlocks == 0 || len(inexactRes.Overview) != analyzer.OverviewEntries {
+		t.Fatalf("inexact progressive blocks=%d len(overview)=%d, want >0/%d", inexactBlocks, len(inexactRes.Overview), analyzer.OverviewEntries)
 	}
 }

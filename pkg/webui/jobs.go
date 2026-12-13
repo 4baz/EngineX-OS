@@ -2054,10 +2054,17 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		log.Printf("ai-beatgrid: model unavailable, falling back to DSP analyzer: %v", saErr)
 	}
 
+	streamOverview := onOverview
+	if onOverview != nil && tl.Exact && tl.FFmpegToEngineSamples != 0 && stream.Meta().Decoder != "mp3" {
+		// Progressive EXPV blocks carry unshifted bins that engine_ui_hook.c cannot
+		// retroactively overwrite; omit progressive streaming so all 1024 shifted bins
+		// from Result.Overview are emitted cleanly by oa_bgx_emit_overview.
+		streamOverview = nil
+	}
 	res, meta, err := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{
 		Ticker:     t,
 		OnChunk:    onChunk,
-		OnOverview: onOverview,
+		OnOverview: streamOverview,
 	})
 	if err != nil {
 		return meta, nil, err

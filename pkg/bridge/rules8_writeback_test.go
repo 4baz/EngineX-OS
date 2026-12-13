@@ -609,3 +609,44 @@ func TestRules8WriteBackCurrentFill(t *testing.T) {
 	check(1700000200, 500, 1051, 1351)
 	rules8WriteBack(t, mount, 0)
 }
+
+// A transient unreadable library on mount (w.partial) must leave Built.Rules == 0
+// on a settled PerfDeck row so the next clean mount retries migration and keeps write-back active.
+func TestRules8PartialMountRetriesMigrationWithoutFreezingWriteBack(t *testing.T) {
+	tracks := []rules8Track{{file: rules8Files[0]}}
+	mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+	tr := tracks[0]
+
+	// Establish a prior PerfDeck row under Rules 7 before upgrading to Rules 8.
+	rules8Edit(t, mount, tr.id, 2, 1300, 1700000100)
+	rules8WriteBack(t, mount, 1)
+	tracks[0].priorDeck = true
+	rules8Upgrade(t, mount, tracks)
+
+	// Corrupt exportLibrary.db so mount hits w.partial == true; migration must stay retryable (Built.Rules == 0).
+	testfixture.Write(t, mount, "PIONEER/rekordbox/exportLibrary.db", []byte("incomplete"))
+	rules8Mount(t, mount, true)
+	gotPartial := trackOf(t, snapshot(t, mount), tr.rel)
+	if gotPartial.Built.Rules != 0 || gotPartial.Perf != rbstate.PerfDeck {
+		t.Fatalf("partial mount froze Built=%+v Perf=%v, want Rules=0 Perf=PerfDeck for retry", gotPartial.Built, gotPartial.Perf)
+	}
+
+	// Remove the transient unreadable library, remount cleanly, and confirm migration + later write-back succeed.
+	if err := os.Remove(filepath.Join(mount, "PIONEER", "rekordbox", "exportLibrary.db")); err != nil {
+		t.Fatal(err)
+	}
+	rules8Mount(t, mount, true)
+	gotClean := trackOf(t, snapshot(t, mount), tr.rel)
+	if gotClean.Built.Rules != rbstate.Rules {
+		t.Fatalf("clean remount Built.Rules = %d, want %d", gotClean.Built.Rules, rbstate.Rules)
+	}
+	rules8WriteBack(t, mount, 0)
+	rules8Edit(t, mount, tr.id, 1, 1000, 1700000300)
+	rules8WriteBack(t, mount, 1)
+	for _, ext := range []string{"DAT", "EXT"} {
+		cues := sortedCues(readSingleANLZCues(t, mount, issue381ANLZRel(1, ext)))
+		if len(cues) != 3 || cues[0].TimeMS != 500 || cues[1].TimeMS != 1051 || cues[2].TimeMS != 1325 {
+			t.Fatalf("%s expected A=500 B=1051 C=1325, got %+v", ext, cues)
+		}
+	}
+}

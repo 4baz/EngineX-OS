@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
@@ -405,7 +406,27 @@ func dropStaleStageKeys(ctx context.Context, mount string, view *View, uuid stri
 
 // A rules bump clears Built and the export stamp in window.open. Do not
 // require ExportRefresh: it describes a different event (a re-export).
-const previousOffsetRules = 7
+const previousOffsetRules = rbstate.Rules - 1
+
+type migrateOutcome uint8
+
+const (
+	migrateDone migrateOutcome = iota
+	migrateDeferred
+	migrateRetry
+)
+
+func isTransientRuleError(err error) bool {
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, syscall.EIO) ||
+		errors.Is(err, syscall.EBUSY) ||
+		errors.Is(err, syscall.EAGAIN) ||
+		errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, syscall.ENODEV) ||
+		errors.Is(err, syscall.ENXIO) ||
+		errors.Is(err, syscall.ESTALE)
+}
 
 func (c rulesCandidate) oldCoordinates() bool {
 	if c.t.Built.Rules == rbstate.Rules {
@@ -424,27 +445,41 @@ func (c rulesCandidate) oldCoordinates() bool {
 // renderRulePair reconstructs the two sets of positions without reading
 // cover art or waveform bodies. Read as the hook did: confined, bounded
 // .DAT/.EXT/.2EX in order, with the same OneLibrary-only cue fallback.
-func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next enginedb.Performance, ok bool) {
-	if vt == nil || vt.Key != t.Key || vt.Rel != t.Rel || w.partial {
-		return
+// Transient I/O / partial-mount failures return migrateRetry so a later clean
+// mount retries instead of permanently deferring write-back.
+func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next enginedb.Performance, outcome migrateOutcome) {
+	if w.partial || w.ctx.Err() != nil {
+		return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
+	}
+	if vt == nil || vt.Key != t.Key || vt.Rel != t.Rel {
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
 	root, key, err := openPinnedRoot("", w.mount, false)
 	if err != nil {
-		return
+		return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
 	}
 	defer root.Close()
 	r, err := compat.NewResolver(w.mount)
 	if err != nil {
-		return
+		return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
 	}
 	audio, err := openRootRegular(w.ctx, root, r, t.Rel)
 	if err != nil {
-		return
+		if w.ctx.Err() != nil || isTransientRuleError(err) {
+			return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
+		}
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
 	info, err := compat.AudioHeaderFile(audio, t.Rel)
 	audio.Close()
-	if err != nil || info.SampleRate <= 0 {
-		return
+	if err != nil {
+		if w.ctx.Err() != nil || isTransientRuleError(err) {
+			return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
+		}
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
+	}
+	if info.SampleRate <= 0 {
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
 	rt := vt.Track
 	if !(info.Format == "aac" && info.SampleRate <= 24000 && rt.SampleRate > info.SampleRate) {
@@ -472,7 +507,7 @@ func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next engi
 	}
 	base, valid := anlzBase(rt.AnalysisPath)
 	if !valid || !checkPads(rt.Cues) {
-		return
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
 	for _, ext := range anlzExts {
 		f, err := openRootRegular(w.ctx, root, r, base+ext)
@@ -480,21 +515,41 @@ func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next engi
 			continue
 		}
 		if err != nil {
-			return
+			if w.ctx.Err() != nil || isTransientRuleError(err) {
+				return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
+			}
+			return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 		}
-		if st, err := f.Stat(); err != nil || st.Size() > onDemandMaxANLZBytes {
+		st, err := f.Stat()
+		if err != nil {
 			f.Close()
-			return
+			if w.ctx.Err() != nil || isTransientRuleError(err) {
+				return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
+			}
+			return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
+		}
+		if st.Size() > onDemandMaxANLZBytes {
+			f.Close()
+			return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 		}
 		part, _, err := rekordbox.ReadAnalysisFilePaced(f, func(string) bool { return true }, 64<<10, func(int, time.Duration) error { return w.ctx.Err() })
 		f.Close()
-		if err != nil || !checkPads(part.Cues) {
-			return
+		if err != nil {
+			if w.ctx.Err() != nil || isTransientRuleError(err) {
+				return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
+			}
+			return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
+		}
+		if !checkPads(part.Cues) {
+			return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 		}
 		a.Merge(part)
 	}
-	if len(a.Beats) == 0 || verifyMountPinned(key) != nil {
-		return
+	if verifyMountPinned(key) != nil {
+		return enginedb.Performance{}, enginedb.Performance{}, migrateRetry
+	}
+	if len(a.Beats) == 0 {
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
 	if len(t.FastCues) != 0 || len(t.FastLoops) != 0 {
 		mergeFastCues(a, t, rt.SampleRate, rt.SampleCount, rt.Duration)
@@ -504,29 +559,32 @@ func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next engi
 	rt.StartOffsetSamples = info.RekordboxOffset()
 	old, err = enginedb.EncodePerformance(rt, a)
 	if err != nil {
-		return
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
 	nextOffset := offsetengine.RekordboxOffset(info)
 	for _, cue := range a.Cues {
 		// If both ends would be clamped, encoding fabricates a loop
 		// length. Its inverse is ambiguous; retain the original instead.
 		if cue.Loop && float64(cue.EndMS)*float64(rt.SampleRate)/1000 <= float64(max(rt.StartOffsetSamples, nextOffset)) {
-			return
+			return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 		}
 	}
 	rt.StartOffsetSamples = nextOffset
 	next, err = enginedb.EncodePerformance(rt, a)
-	return old, next, err == nil
+	if err != nil {
+		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
+	}
+	return old, next, migrateDone
 }
 
-func (w *window) migrateKept(b *enginedb.Batch, c rulesCandidate, vt *ViewTrack, row enginedb.ImportRow, locked bool) (bool, error) {
+func (w *window) migrateKept(b *enginedb.Batch, c rulesCandidate, vt *ViewTrack, row enginedb.ImportRow, locked bool) (migrateOutcome, error) {
 	t := c.t
 	if c.fill != nil && c.fill.W != "" && c.fill.W != t.Row {
-		return false, nil
+		return migrateDeferred, nil
 	}
-	old, next, ok := w.renderRulePair(t, vt)
-	if !ok {
-		return false, w.ctx.Err()
+	old, next, outcome := w.renderRulePair(t, vt)
+	if outcome != migrateDone {
+		return outcome, w.ctx.Err()
 	}
 	synced := enginedb.SyncedDigest(nil, row.QuickCues, row.Loops, row.ActiveLoops, row.Genre, row.Comment, row.Label)
 	// A previous write-back may have added pads absent from the original
@@ -534,15 +592,18 @@ func (w *window) migrateKept(b *enginedb.Batch, c rulesCandidate, vt *ViewTrack,
 	settled := t.ANLZDeckOwned && t.WriteBackPending == 0 && bytes.Equal(t.Synced, synced) &&
 		bytes.Equal(t.Written, enginedb.WrittenDigest(row.Beats, row.QuickCues, row.Loops))
 	if !settled && !bridgeWroteRow(c, enginedb.ImportRow{Beats: old.Beats, QuickCues: old.QuickCues, Loops: old.Loops, ActiveLoops: int64(old.ActiveLoops)}) {
-		return false, nil
+		return migrateDeferred, nil
 	}
 	ok, err := b.RealignImport(w.ctx, t.EngineID, row, old, next, locked, settled)
-	if err != nil || !ok {
-		return false, err
+	if err != nil {
+		return migrateRetry, err
+	}
+	if !ok {
+		return migrateDeferred, nil
 	}
 	edit, digest, err := b.Synced(w.ctx, t.EngineID)
 	if err != nil {
-		return false, err
+		return migrateRetry, err
 	}
 	if r, ok := w.index[t.Key]; ok {
 		r.Edit = edit
@@ -569,7 +630,7 @@ func (w *window) migrateKept(b *enginedb.Batch, c rulesCandidate, vt *ViewTrack,
 			}
 		}
 	}
-	return true, nil
+	return migrateDone, nil
 }
 
 // refreshStaleRules gives the rows filled under other rules or stale export cues their import stub back (see above).
@@ -684,11 +745,14 @@ func (w *window) refreshStaleRules() error {
 			reset++
 		default: // the deck's
 			if oldCoordinates {
-				aligned, err := w.migrateKept(b, c, vt, row, locked)
+				outcome, err := w.migrateKept(b, c, vt, row, locked)
 				if err != nil {
 					return err
 				}
-				deferred = !aligned
+				if outcome == migrateRetry {
+					return nil
+				}
+				deferred = outcome == migrateDeferred
 			}
 			if c.fill != nil || c.written != nil {
 				t.Perf = rbstate.PerfDeck

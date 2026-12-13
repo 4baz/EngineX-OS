@@ -161,7 +161,9 @@ func healthEpochFromTime(t time.Time) uint64 {
 // liveStemsRendererSnapshot enforces external-compute-only gating for real-time stems.
 // Targets "local", "official", or HPSS-only/non-realtime renderers never qualify.
 func (s *Server) liveStemsRendererSnapshot() LiveStemsRenderer {
+	s.uiMu.Lock()
 	uiTarget := strings.ToLower(strings.TrimSpace(s.loadUI().StemsTarget))
+	s.uiMu.Unlock()
 	if uiTarget == "" || uiTarget == "official" || uiTarget == "local" {
 		if uiTarget == "" {
 			uiTarget = "local"
