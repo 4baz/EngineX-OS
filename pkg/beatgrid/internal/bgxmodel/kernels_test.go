@@ -3,6 +3,7 @@ package bgxmodel
 import (
 	"bytes"
 	"math"
+	"runtime"
 	"testing"
 )
 
@@ -196,6 +197,79 @@ func TestStreamRunnerParity(t *testing.T) {
 		for i := 0; i < T; i++ {
 			if outS.BeatLogit[i] != outM.BeatLogit[i] || outS.DownLogit[i] != outM.DownLogit[i] {
 				t.Fatalf("family %s 1-worker vs 3-worker mismatch at %d", fam, i)
+			}
+		}
+	}
+}
+
+func TestActivationKernelsTailsAndSaturation(t *testing.T) {
+	// Exercise every remainder with unaligned buffers and row padding. Use
+	// scalar references throughout, including beyond both LUT endpoints.
+	input := []float32{-2.5, -100, 100, 0, -8, 8, 0.25, -0.75, 2.5, -3, 1}
+	gates := []float32{-17, -100, 100, 0, -16, 16, -2, 3, -1, 1, 0.1}
+	check := func(name string, got, want []float32, tol float64) {
+		t.Helper()
+		for i, v := range got {
+			if d := math.Abs(float64(v - want[i])); math.IsNaN(d) || d > tol {
+				t.Fatalf("%s[%d]: got %g, want %g (tol %g)", name, i, v, want[i], tol)
+			}
+		}
+	}
+	for n := 1; n <= len(input); n++ {
+		x := append([]float32{-3}, input...)
+		x = append(x, -3)
+		ref := append([]float32(nil), x...)
+		geluInplaceFast(x[1:], n)
+		geluInplaceScalar(ref[1:], n)
+		check("gelu", x, ref, 6e-4)
+		check("gelu end", x[n+1:], ref[n+1:], 0)
+
+		stride := n + 3
+		rows, bias := make([]float32, 2*stride), make([]float32, n)
+		for i := range rows {
+			rows[i] = -3
+		}
+		for i, v := range input[:n] {
+			bias[i] = float32(i+1) * 0.25
+			rows[i], rows[stride+i] = v-bias[i], -v
+		}
+		ref = append([]float32(nil), rows...)
+		addBiasGeluRowsFast(rows, bias, 2, n, stride)
+		addBiasGeluRowsScalar(ref, bias, 2, n, stride)
+		check("bias", rows, ref, 6e-4)
+		for _, r := range []int{0, stride} {
+			check("padding", rows[r+n:r+stride], ref[r+n:r+stride], 0)
+		}
+
+		y := make([]float32, n+3)
+		ref = make([]float32, len(y))
+		for i := range y {
+			y[i], ref[i] = float32(i), float32(i)
+		}
+		a := make([]float32, n)
+		for i := range a {
+			a[i] = float32(i + 1)
+		}
+		zeros := make([]float32, n)
+		gluResidualRowFast(y, a, gates, zeros, zeros, n)
+		gluResidualRowScalar(ref, a, gates, zeros, zeros, n)
+		check("glu", y, ref, 1e-4)
+		check("glu end", y[n:], ref[n:], 0)
+
+		if runtime.GOARCH == "arm64" && n == 4 {
+			// These lanes distinguish the ARMv7 approximations from scalar
+			// fallback: erf GELU at -2.5 differs by 4.4e-4, and the LUT
+			// clips sigmoid(-17) to zero while NEON clamps only at -86.
+			const z = -2.5
+			gelu := z / (1 + math.Exp(-z*(1.5957691216+0.0713548163*z*z)))
+			if math.Abs(float64(x[1])-gelu) > 2e-6 {
+				t.Errorf("GELU vector lane: got %g, want %g", x[1], gelu)
+			}
+			if math.Abs(float64(rows[0])-gelu) > 2e-6 {
+				t.Errorf("bias + GELU vector lane: got %g, want %g", rows[0], gelu)
+			}
+			if sig := 1 / (1 + math.Exp(17)); math.Abs(float64(y[0])-sig) > 2e-5*sig {
+				t.Errorf("GLU vector lane: got %g, want %g", y[0], sig)
 			}
 		}
 	}

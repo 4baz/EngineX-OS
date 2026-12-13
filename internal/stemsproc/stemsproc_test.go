@@ -517,7 +517,7 @@ func TestMainHonorsStemsTargetSetting(t *testing.T) {
 	if serverHits.Load() != 0 || lanCalls.Load() != 0 || lanHits.Load() != 0 {
 		t.Fatalf("local mode touched remotes: serverHits=%d lanCalls=%d lanHits=%d", serverHits.Load(), lanCalls.Load(), lanHits.Load())
 	}
-	if len(guards) != 1 || guards[0] != resourceguard.DefaultConfig() {
+	if len(guards) != 1 || !guards[0].Equal(resourceguard.DefaultConfig()) {
 		t.Fatalf("local mode resource guard = %+v, want [%+v]", guards, resourceguard.DefaultConfig())
 	}
 

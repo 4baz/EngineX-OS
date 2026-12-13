@@ -869,6 +869,38 @@ int main(void) {
                 }
             assert(blk == 512);
         }
+        // Same 80 s track as the late v1 control above. Only a fully painted v1.1 strip gets the
+        // short margin; even one missing bin keeps the v1 margin. Never beat the loader's deadline.
+        const struct { int bins; long long service_ms, finish; } streams[] = {
+            {TEST_BINS,     5000, 5150},
+            {TEST_BINS,      500, OA_LOADER_MS + 2000},
+            {TEST_BINS,     2250, 2400}, // reply just before the 2300 ms deadline: keep all 150 ms
+            {TEST_BINS - 1, 5000, 6500},
+        };
+        static uchar stream_track[68];
+        static char stream_body[16384];
+        make_track_secs(stream_track, 80);
+        for (size_t i = 0; i < sizeof streams / sizeof streams[0]; i++) {
+            size_t len = streams[i].bins == TEST_BINS
+                ? make_stream_reply(stream_body, 128.0, stream_track, beats, sizeof beats, ov)
+                : make_partial_stream_reply(stream_body, 128.0, stream_track, beats, sizeof beats, ov, streams[i].bins);
+            struct response_server stream = {
+                .fd = listener, .body = stream_body, .len = len, .per_record = 1, .service_ms = streams[i].service_ms,
+                .headers = "Content-Type: application/x-enginex-expf-stream\r\nTransfer-Encoding: chunked\r\n"
+            };
+            use_fake_clock(400000);
+            clear_recs();
+            long long t0 = fake_now();
+            assert(!pthread_create(&server, NULL, serve_response, &stream));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE);
+            long long done = recs[nrecs - 2].at - t0;
+            if (done != streams[i].finish)
+                fprintf(stderr, "%d streamed bins, reply at %lld: done at %lld, want %lld\n",
+                        streams[i].bins, streams[i].service_ms, done, streams[i].finish);
+            assert(done == streams[i].finish);
+        }
         test_timeout_ms = 500;
         clear_recs();
 

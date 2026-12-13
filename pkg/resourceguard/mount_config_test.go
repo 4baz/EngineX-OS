@@ -5,6 +5,7 @@ package resourceguard
 import (
 	"context"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,5 +61,56 @@ func TestMountConfigUsesBatchPolicyOffAudioCores(t *testing.T) {
 	before := currentCPUs(0)
 	if len(before) == 0 {
 		t.Fatal("caller cpuset unexpectedly empty")
+	}
+}
+
+func TestInteractiveAnalysisConfig(t *testing.T) {
+	cfg := InteractiveAnalysisConfig()
+	if cfg.Disabled || cfg.StrictCPU || cfg.CPU != 3 || !slices.Equal(cfg.CPUs, []int{2, 3}) ||
+		cfg.SchedIdle || !cfg.SchedBatch || cfg.Nice != 10 || cfg.IOIdle || !cfg.IOBestEffortLowest ||
+		cfg.ThrottleWork != 0 || cfg.ThrottleSleep != 0 {
+		t.Fatalf("unexpected interactive analysis guard: %+v", cfg)
+	}
+	if len(DefaultConfig().CPUs) != 0 || len(MountConfig().CPUs) != 0 {
+		t.Fatal("interactive affinity must not change background or mount jobs")
+	}
+
+	// A caller retaining the input or a Config snapshot cannot retarget a live guard.
+	g := New(cfg)
+	cfg.CPUs[0] = 0
+	g.Config().CPUs[1] = 0
+	if !slices.Equal(g.Config().CPUs, []int{2, 3}) || !slices.Equal(InteractiveAnalysisConfig().CPUs, []int{2, 3}) {
+		t.Fatal("interactive configuration shares mutable CPU storage")
+	}
+}
+
+func TestInteractiveAnalysisWorker(t *testing.T) {
+	before := currentCPUs(0)
+	if !slices.Contains(before, 2) || !slices.Contains(before, 3) {
+		t.Skip("needs CPU2 and CPU3")
+	}
+	cfg := InteractiveAnalysisConfig()
+	cfg.StrictCPU = true
+	g := New(cfg)
+	var inside []int
+	var policy uint32
+	err := g.Run(context.Background(), func(th *Throttle) error {
+		inside = currentCPUs(0)
+		if th.work != 0 || th.sleep != 0 {
+			t.Errorf("unexpected throttle: %s/%s", th.work, th.sleep)
+		}
+		attr, err := unix.SchedGetAttr(0, 0)
+		if err == nil {
+			policy = attr.Policy
+		}
+		return err
+	})
+	rep := g.LastReport()
+	if err != nil || !slices.Equal(inside, cfg.CPUs) || !slices.Equal(rep.CPUs, inside) ||
+		policy != schedPolicyBatch || !rep.SchedBatch || rep.Nice != 10 || !rep.IOBestEffortLowest {
+		t.Fatalf("worker cpus=%v policy=%d report=%s err=%v", inside, policy, rep, err)
+	}
+	if after := currentCPUs(0); !slices.Equal(before, after) {
+		t.Fatalf("caller affinity changed: %v -> %v", before, after)
 	}
 }

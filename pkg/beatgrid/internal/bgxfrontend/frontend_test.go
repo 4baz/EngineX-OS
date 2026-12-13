@@ -2,6 +2,7 @@ package bgxfrontend
 
 import (
 	"math"
+	"runtime"
 	"testing"
 )
 
@@ -246,5 +247,79 @@ func TestRealFFT32AndSIMDKernelParity(t *testing.T) {
 	}
 	if d := math.Abs(float64(fluxFast) - flux64); d > 5e-3 {
 		t.Fatalf("onsetFluxFast=%v vs float64=%v (diff=%g)", fluxFast, flux64, d)
+	}
+
+	// 6. Scalar tails after each possible SIMD remainder, with offset slices,
+	// inactive lanes and rising/falling bins between the two onset frames.
+	for _, m := range []int{0, 1, 3, 4, 5, 6, 7, 8, 31, 513} {
+		r, i := make([]float32, m+1)[1:], make([]float32, m+1)[1:]
+		a, b := make([]float32, m+2), make([]float32, m+2)
+		a[0], a[m+1] = -1, -2
+		check := func(label string) {
+			t.Helper()
+			if a[0] != -1 || a[m+1] != -2 {
+				t.Fatalf("%s n=%d: wrote outside destination", label, m)
+			}
+			for k := 1; k <= m; k++ {
+				if !(math.Abs(float64(a[k]-b[k])) <= 2e-6) {
+					t.Fatalf("%s n=%d bin=%d: got=%g want=%g", label, m, k-1, a[k], b[k])
+				}
+			}
+		}
+		for k := range r {
+			r[k], i[k] = float32(k%11)*0.8, float32(k%3)*-0.7
+		}
+		magScaleF32Fast(r, i, a[1:m+1], 0.75, m)
+		magScaleF32Scalar(r, i, b[1:m+1], 0.75, m)
+		check("magScale")
+		if got := onsetFluxFast(r, i, a[1:m+1], m, true); got != 0 {
+			t.Fatalf("init n=%d: nonzero flux %g", m, got)
+		}
+		onsetFluxScalar(r, i, b[1:m+1], m, true)
+		check("init")
+		for k := range r {
+			r[k], i[k] = float32(k%5)*1.2, float32(k%7)*1e-7
+		}
+		got := onsetFluxFast(r, i, a[1:m+1], m, false)
+		want := onsetFluxScalar(r, i, b[1:m+1], m, false)
+		check("update")
+		if !(math.Abs(float64(got-want)) <= 2e-5*(1+float64(want))) {
+			t.Fatalf("flux n=%d: got=%g want=%g", m, got, want)
+		}
+	}
+}
+
+// A pure scalar fallback can pass numerical parity. Require the ARM64 stage
+// to actually accept the packed twiddles produced by the plan, then compare
+// the public path to a plan forced through the scalar stage implementation.
+func TestARM64Radix4Dispatch(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("ARM64 ASIMD dispatch")
+	}
+	for _, n := range []int{32, 128, 1024, 2048} {
+		p, ref := NewRealFFT32Plan(n), NewRealFFT32Plan(n)
+		for i, st := range p.stages {
+			if st.q < 4 {
+				continue
+			}
+			if !fft32Radix4StageFast(p.zRe, p.zIm, st.packed, p.half, st.q) {
+				t.Fatalf("n=%d q=%d: eligible ARM64 radix-4 stage fell back to scalar", n, st.q)
+			}
+			ref.stages[i].packed = nil
+		}
+		x, win := make([]float32, n), make([]float32, n)
+		for k := range x {
+			x[k] = float32(math.Sin(float64(k*k) * 0.037))
+			win[k] = float32(k) / float32(n)
+		}
+		re, im := make([]float32, p.half+1), make([]float32, p.half+1)
+		wantR, wantI := make([]float32, p.half+1), make([]float32, p.half+1)
+		p.ForwardWindowed(x, win, re, im)
+		ref.ForwardWindowed(x, win, wantR, wantI)
+		for k := range re {
+			if !(math.Hypot(float64(re[k]-wantR[k]), float64(im[k]-wantI[k])) <= 5e-5) {
+				t.Fatalf("n=%d bin=%d: got=(%g,%g) scalar=(%g,%g)", n, k, re[k], im[k], wantR[k], wantI[k])
+			}
+		}
 	}
 }

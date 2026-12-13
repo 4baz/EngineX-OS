@@ -7813,10 +7813,12 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
 // the progress. A replay that sends the whole strip at once leaves a blank bar until the loader wait is over.
 // A reply that comes after the loader's wait (a slow service, a deck) gives no sign that the loader is over, and an
 // analysis that finishes before it is reset. So the run keeps a margin after the reply: it ends at
-// max(start + wait, reply + min(wait, OA_BGX_MARGIN_MS)), and the strip is built over the same time.
+// max(start + wait, reply + min(wait, cap)). Keep time to draw any remaining bins; only a fully
+// streamed strip gets the shorter margin, since there is nothing left to draw.
 #ifndef OA_BGX_MARGIN_MS
 #define OA_BGX_MARGIN_MS 1500
 #endif
+#define OA_BGX_STREAM_MARGIN_MS 150
 #define OA_BGX_BLOCKS 512
 
 // Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms. A stream that
@@ -7891,8 +7893,9 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     }
     long long reply_ms = oa_bgx_now_ms();
     long long deadline = oa_settle_deadline(p.part[0], p.len[0], started_ms);
-    long long margin = deadline - started_ms; // the wait, up to OA_BGX_MARGIN_MS
-    if (margin > OA_BGX_MARGIN_MS) margin = OA_BGX_MARGIN_MS;
+    long long cap = oa_bgx_stream_seen && oa_bgx_stream_bins == OA_BGX_BINS ? OA_BGX_STREAM_MARGIN_MS : OA_BGX_MARGIN_MS;
+    long long margin = deadline - started_ms;
+    if (margin > cap) margin = cap;
     long long finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
     if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
         oa_bgx_stream_obj = NULL;
