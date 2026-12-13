@@ -6099,6 +6099,7 @@ assert.equal(value().toFixed(2),'130.18');
                 return (p >= 0 ? "+" : "") + p.toFixed(1) + "%";
             }
             function makeBpmInfo(isAnalyzed, currentBpm, pitchArg, metaBpmStr, bpmText, bpmFractionalText, opts = {}) {
+                const deckIndex = 2, root = {scShadowHeadOf: d => d === 2 ? opts.peer : null};
                 const isLoaded = opts.loaded !== undefined ? opts.loaded : !!(bpmText && bpmText !== "-");
                 const origBpm = opts.origBpm !== undefined ? opts.origBpm : 0;
                 const bpmInfoView = { bpmText: bpmText, bpmFractionalText: bpmFractionalText };
@@ -6116,6 +6117,11 @@ assert.equal(value().toFixed(2),'130.18');
             assert.strictEqual(makeBpmInfo(false, 128.0, 1.6, "128.0", "-", "", { loaded: false, origBpm: 128.0 }), null);
             // 2. Track loaded with no BPM anywhere and unanalyzed: returns null (preserves stock "-")
             assert.strictEqual(makeBpmInfo(false, 0, 1.6, "", "-", "", { loaded: true }), null);
+            assert.deepStrictEqual(makeBpmInfo(false, 120, 0, "", "120", ".0", {origBpm: 120}), []);
+            assert.deepStrictEqual(makeBpmInfo(true, 120, 0, "", "120", ".0", {origBpm: 120}), ["120", "00"]);
+            assert.deepStrictEqual(makeBpmInfo(false, 120, 0, "120", "120", ".0", {origBpm: 120}), ["120", "00"]);
+            assert.deepStrictEqual(makeBpmInfo(false, 120, 5, "", "120", ".0", {peer: {liveBpm: 143.25}}), ["143", "25"]);
+            assert.deepStrictEqual(makeBpmInfo(true, 120, 5, "", "120", ".0", {peer: {liveBpm: 141.2}}), ["141", "20"]);
             // 3. Track loaded at 125 BPM, waveform loading (isAnalyzed: false), pitch at 0% / +1.60% / +3.20% / -4.00%
             assert.deepStrictEqual(makeBpmInfo(false, 125.0, 0, "125.0", "125", ".0"), ["125", "00"]);
             assert.deepStrictEqual(makeBpmInfo(false, 125.0, 1.6, "125.0", "125", ".0"), ["127", "00"]);
@@ -6182,6 +6188,7 @@ assert.equal(value().toFixed(2),'130.18');
                 """ + m_pitch.group(1) + r"""
             }
             function makeBpm(songAnalyzed, bpmValue, pitchArg, metaDataBpm, opts = {}) {
+                const deckIndex = 2, root = {scShadowHeadOf: d => d === 2 ? opts.peer : null};
                 const decimalPlaces = opts.decimalPlaces !== undefined ? opts.decimalPlaces : 1;
                 const bpmPropertyName = opts.bpmPropertyName || "CurrentBPM";
                 const externalBpm = !!opts.externalBpm;
@@ -6194,6 +6201,10 @@ assert.equal(value().toFixed(2),'130.18');
             }
             // 1. Unanalyzed without metadata or base BPM: returns [] (currentBPMSplitValid is false, displays "-")
             assert.deepStrictEqual(makeBpm(false, 0, 0, ""), []);
+            assert.deepStrictEqual(makeBpm(false, 120, 0, "", {origBpm: 120}), []);
+            assert.deepStrictEqual(makeBpm(false, 120, 5, "130", {origBpm: 120}), ["136", "5"]);
+            assert.deepStrictEqual(makeBpm(false, 120, 5, "", {peer: {liveBpm: 123.4}}), ["123", "4"]);
+            assert.deepStrictEqual(makeBpm(true, 120, 5, "", {externalBpm: true, peer: {liveBpm: 123.4}}), ["120", "0"]);
             // 2. Exact scPitch from deckData.speedState (not 1-decimal SpeedState.translator.string "+1.6%" / "+1.7%")
             assert.strictEqual(evalPitch("CurrentBPM", 1.5625), 1.5625);
             assert.strictEqual(evalPitch("OriginalBPM", 1.5625), 0);
@@ -8318,6 +8329,16 @@ scShadowApplyAll(decks, false);
 // Role 13: decks 1 and 3 are this player's own, their headers stay Engine's.
 const flags = () => Object.keys(scShadowHead).map(d => d + (scShadowHead[d].master ? 'M' : '') + (scShadowHead[d].sync ? 'S' : '')).join();
 assert.equal(flags(), '2S,4M');
+Object.assign(decks[0], {bpm: 130, currentBpm: 141.25, pitch: 5});
+scShadowApplyAll(decks, false);
+assert.equal(scShadowHead[2].liveBpm, 141.25);
+assert.equal(scShadowCovers(decks)[0].currentBpm, 141.25);
+decks[0].currentBpm = 0;
+scShadowApplyAll(decks, false);
+assert.equal(scShadowHead[2].liveBpm, 136.5);
+decks[0].stale = true;
+scShadowApplyAll(decks, false);
+assert.equal(scShadowHead[2].liveBpm, undefined);
 // `master` alone: the player holds the network master, no deck of it shows LEAD (R2 after a restart).
 decks[1] = deck(4, {master: true, lead: false}); scShadowApplyAll(decks, false); assert.equal(flags(), '2S,4');
 decks[1] = deck(4, {lead: true}); scShadowApplyAll(decks, false); assert.equal(flags(), '2S,4M'); // stream-sync clears `master` for the copy
