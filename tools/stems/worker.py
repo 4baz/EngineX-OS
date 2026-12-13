@@ -1587,11 +1587,190 @@ def serve(src, dst, backend='hpss'):
             fields = timed('wait', header_read, src)
 
 
+# Live seek/slide processing (#197). Unlike a whole-track stream, each request
+# owns its context: never retain PCM, overlap or a crossfade across generations.
+_SEGMENT_REQUEST = struct.Struct('<4sHHQqqIHHIIII')
+_SEGMENT_REPLY = struct.Struct('<4sHHQqIIHBBI')
+_SEGMENT_LIMIT = 32 << 20
+
+
+def _load_engine_segment(explicit, hv, pv):
+    """Resolve once. A native 'done' ends the session, so start a short one
+    per segment. EXLS has no deck handshake: as in render.py use standalone
+    mode only. A processor requiring a deck, or a short render, is an error.
+    """
+    import subprocess
+    native_bin = find_engine_stems_bin(explicit)
+    if not native_bin:
+        raise ValueError('no compatible official stems-processor found')
+    off = _official_mod()
+    hv = off.clean_version(hv or os.environ.get('ENGINEX_STEMS_HV'), '1.0.0')
+    pv = off.clean_version(pv or os.environ.get('ENGINEX_STEMS_PV'), '1.6.0')
+    cmd = off.launch_command(native_bin, ['-s', '-hv', hv, '-pv', pv])
+    env = _native_env(native_bin)
+    block = 1024
+
+    def separate(x, rate):
+        channels, frames = x.shape
+        stems = np.empty((4, channels, frames), np.float32)
+        errors = []
+
+        def send():
+            # Drain replies concurrently: a segment exceeds the OS pipe size.
+            try:
+                with proc.stdin as stream:
+                    header_write(stream, version=pv, time=int(time.time()),
+                                 numChannels=channels, sampleRate=rate, maxBlockSize=block,
+                                 highQuality=1, residual=0, numThreads=_engine_threads() or 1,
+                                 session='FFFFFFFFFFFFFFFF')
+                    for i in range(0, frames, block):
+                        chunk = x[:, i:i+block]
+                        header_write(stream, action='block', numSamples=chunk.shape[1])
+                        stream.write(chunk.astype('<f4', copy=False).tobytes())
+                    header_write(stream, action='done')
+            except Exception as exc:
+                errors.append(exc)
+
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=env) as proc:
+            writer = threading.Thread(target=send, daemon=True)
+            watchdog = threading.Timer(30, proc.kill)
+            try:
+                watchdog.start()
+                writer.start()
+                ready = False
+                received = 0
+                while True:
+                    fields = header_read(proc.stdout)
+                    if fields is None:
+                        break
+                    if (b'error' in fields or fields.get(b'preparing') == b'failed'
+                            or fields.get(b'done') in (b'0', b'false', b'failed')):
+                        raise ValueError('native segment rejected')
+                    if b'numReturnChannels' in fields:
+                        if int(fields[b'numReturnChannels']) != channels * 4:
+                            raise ValueError('bad native segment channel count')
+                        ready = True
+                    if b'returnFrames' not in fields:
+                        continue
+                    n = int(fields[b'returnFrames'])
+                    if (not ready or not 0 <= n <= block or received + n > frames
+                            or (n and fields.get(b'pcm') == b'0')):
+                        raise ValueError('invalid native segment PCM')
+                    data = read_exact(proc.stdout, n * channels * 4 * 4)
+                    stems[:, :, received:received+n] = np.frombuffer(data, '<f4').reshape(4, channels, n)
+                    received += n
+                rc = proc.wait()
+                writer.join()
+                if errors or rc or received != frames:
+                    raise ValueError('native segment failed: exit %d, %d/%d frames' %
+                                     (rc, received, frames))
+                return stems
+            finally:
+                watchdog.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                if writer.is_alive():
+                    writer.join()
+
+    return separate
+
+
+def _segment_pcm(separate, pcm, rate, channels, left, core, packed):
+    x = np.frombuffer(pcm, '<i2').reshape(-1, channels).T.astype(np.float32, order='C')
+    x *= 1.0 / 32768.0
+    # Use the loaded callable directly, not the whole-track chunker. Both
+    # implementations already check _demucs_needs_split after resampling.
+    y = np.asarray(separate(x, rate))
+    if y.ndim != 3 or y.shape[0] not in (packed, 4) or y.shape[1:] != x.shape:
+        raise ValueError('wrong segment dimensions')
+    planes = y[:packed, :, left:left+core].transpose(0, 2, 1)
+    if not np.isfinite(planes).all():
+        raise ValueError('non-finite segment')
+    return np.rint(np.clip(planes, -1, 1) * 32767.0).astype('<i2').tobytes()
+
+
+def serve_segments(src, dst, separate, packed_stems=3):
+    """One EXLR per complete EXLS header. Only a fully consumed request
+    permits recovery; never guess where the next header starts in PCM.
+    """
+    while True:
+        first = src.read(1)
+        if not first:
+            return
+        try:
+            raw = first + read_exact(src, _SEGMENT_REQUEST.size - 1)
+        except ValueError as exc:
+            raise ValueError('truncated EXLS header') from exc
+        (magic, version, flags, generation, start, total, rate, channels,
+         reserved, left, right, core, reserved2) = _SEGMENT_REQUEST.unpack(raw)
+
+        def reply(status, data=b''):
+            head = _SEGMENT_REPLY.pack(b'EXLR', 1, status, generation, start, core,
+                                       rate, channels, packed_stems, 0, len(data))
+            for buf in (head, data):
+                view = memoryview(buf)
+                while view:  # unbuffered "python -u" pipes can write short
+                    n = dst.write(view)
+                    if not n or n < 0:
+                        raise BrokenPipeError('short segment write')
+                    view = view[n:]
+            dst.flush()
+
+        frames = left + core + right
+        size = frames * channels * 2
+        try:
+            if (magic != b'EXLS' or version != 1 or flags or reserved or reserved2
+                    or channels not in (1, 2) or not 8000 <= rate <= MAX_RATE
+                    or not core or start < left or start + core + right > total
+                    or frames > 60 * rate or size > _SEGMENT_LIMIT
+                    or core * channels * packed_stems * 2 > _SEGMENT_LIMIT):
+                raise ValueError('invalid or oversized EXLS segment')
+            pcm = read_exact(src, size)
+        except ValueError:
+            reply(1)
+            raise
+        try:
+            data = _segment_pcm(separate, pcm, rate, channels, left, core, packed_stems)
+        except Exception as exc:
+            print('stems segment:', str(exc), file=sys.stderr)
+            reply(2)
+        else:
+            reply(0, data)
+            del data
+        del pcm  # Keep the model warm, not the last request or its samples.
+
+
+def _segment_main(args):
+    from contextlib import redirect_stdout
+    dst = sys.stdout.buffer
+    try:
+        # Keep diagnostics from model imports/loading off the binary pipe.
+        with redirect_stdout(sys.stderr):
+            if args.backend in ('engine', 'official'):
+                separate = _load_engine_segment(args.engine_stems_bin, args.hv, args.pv)
+                packed = 4
+            else:
+                if args.backend == 'hpss' or resolve_backend(args.backend) != 'htdemucs':
+                    raise ValueError('segment server requires external neural or official compute, not hpss')
+                separate = load_demucs()  # Includes MLX selection and PyTorch fallback.
+                packed = 3
+            serve_segments(sys.stdin.buffer, dst, separate, packed)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        print('stems segment server:', str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-s', action='store_true')
     parser.add_argument('-hv')
     parser.add_argument('-pv')
+    parser.add_argument('--segment-server', action='store_true',
+                        help='serve EXLS v1 segments on stdio (neural or official only)')
     parser.add_argument('--backend', default=os.environ.get('ENGINEX_STEMS_BACKEND', 'hpss'),
                         choices=('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official'))
     parser.add_argument('--engine-stems-bin', '--official-bin', dest='engine_stems_bin',
@@ -1614,6 +1793,8 @@ def main():
     args = parser.parse_args()
     if args.engine is not None:
         os.environ['STEMS_DEMUCS_ENGINE'] = args.engine
+    if args.segment_server:
+        return _segment_main(args)
     if args.torch_index is not None:
         print(' '.join(torch_cuda_indexes(args.torch_index)))
         return 0

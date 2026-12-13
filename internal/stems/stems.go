@@ -810,7 +810,7 @@ func (b *idleBody) stop() {
 	b.c.SetReadDeadline(time.Now())
 }
 
-// Backend serves /v1/engine. An empty Secret serves LAN callers without a
+// Backend serves /v1/engine and /v1/stems/segment. An empty Secret serves LAN callers without a
 // credential (a home renderer found by discovery); others are refused. A
 // nonempty Secret is required from every caller.
 type Backend struct {
@@ -822,6 +822,8 @@ type Backend struct {
 	// MinFree: a session starts only with this much memory available (#197 round 3: an 8 GB Mac mini swapped and
 	// stalled a render). Short of it the deck hears "busy" before any stems and renders elsewhere, complete. 0: off.
 	MinFree uint64
+	liveMu  sync.Mutex
+	live    *liveSegmentManager
 }
 type flushWriter struct {
 	w    http.ResponseWriter
@@ -840,6 +842,20 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	}
 	return n, e
 }
+func (b *Backend) renderMemoryOK(w http.ResponseWriter) bool {
+	if b.MinFree > 0 {
+		if free, known := availableMemory(); known && free < b.MinFree {
+			if b.Log != nil {
+				fmt.Fprintf(b.Log, "renderer busy: %.2f GB of memory free, a render needs %.2f GB\n", float64(free)/(1<<30),
+					float64(b.MinFree)/(1<<30))
+			}
+			http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
+			return false
+		}
+	}
+	return true
+}
+
 func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -865,7 +881,12 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "protocol": Protocol, "separator": separator,
 			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": len(b.Slot) >= cap(b.Slot),
-			"aac2": true, "encode": []string{EncodeAAC2, EncodeAAC}})
+			"aac2": true, "encode": []string{EncodeAAC2, EncodeAAC},
+			"realtime": b.Name != "" && b.Name != "hpss", "realtime_protocol": liveProtocol})
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/v1/stems/segment" {
+		b.serveLiveSegment(w, r)
 		return
 	}
 	if r.Method != "POST" || r.URL.Path != "/v1/engine" {
@@ -883,15 +904,8 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
 		return
 	}
-	if b.MinFree > 0 {
-		if free, known := availableMemory(); known && free < b.MinFree {
-			if b.Log != nil {
-				fmt.Fprintf(b.Log, "renderer busy: %.2f GB of memory free, a render needs %.2f GB\n", float64(free)/(1<<30),
-					float64(b.MinFree)/(1<<30))
-			}
-			http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
-			return
-		}
+	if !b.renderMemoryOK(w) {
+		return
 	}
 	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
 		http.Error(w, "full duplex required", 500)

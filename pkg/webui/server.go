@@ -316,6 +316,7 @@ type Server struct {
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
 	libraryAnalysis      *libraryAnalysisManager
+	liveStems            *liveStemsService
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -507,6 +508,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/stems/files", s.stemsFilesGet)
 	s.mux.HandleFunc("GET /api/stems/requests", s.stemsRequestsGet)
 	s.mux.HandleFunc("POST /api/stems/requests", s.stemsRequestsPost)
+	s.registerLiveStems()
 	s.mux.HandleFunc("GET /api/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("POST /api/bluetooth", s.handleBluetooth)
 	s.mux.HandleFunc("GET /v1/enginex/bluetooth", s.handleBluetooth)
@@ -963,6 +965,7 @@ func (s *Server) Close() {
 	s.stopRekordboxOnDemand()
 	s.stopAnalyzerService()
 	s.stopStreamOverview()
+	s.closeLiveStems()
 	if s.libraryAnalysis != nil {
 		s.libraryAnalysis.close()
 	}
