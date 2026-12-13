@@ -2,6 +2,10 @@
 
 ## English
 
+**Stop automatic conversion on a Gen-2 player:** In the Web Console, open **Extras → EngineX features → Drives and sticks**, turn off `mount-hook`, select **Save features**, then reboot the player. This affects all drives and also turns off automatic library repair when connecting them. No folder is needed. The separate `rb-bridge` switch controls Pro DJ Link on the network.
+
+**Stop imports and cue write-back on just one drive:** Use the empty `ENGINEX-RB-OFF` folder described below. It travels with the drive and works on both generations, including SC5000.
+
 From the 5.4.0.3 fix for #458, a populated Engine library without verified bridge ownership stays as it is when a rekordbox export is also present. This includes a library with just one track or playlist. Blank drives and drives with only a rekordbox export still import normally. A drive with only Engine data needs no change. Existing bridge libraries continue to refresh.
 
 1. Eject the drive from the player. On a computer, make a separate full copy of the drive, including the Engine Library and PIONEER folders. Close Engine DJ and rekordbox.
@@ -13,6 +17,10 @@ The automatic copy contains only the database, not the music. Keep it with your 
 
 ## 简体中文
 
+**二代机关闭自动转换：** 在网页控制台打开「扩展 → EngineX 功能开关 → 存储与 U 盘」，关闭 `mount-hook`，点「保存功能设置」后重启碟机。所有盘都会生效，插盘时的自动曲库修复也会关闭。无需创建文件夹。`rb-bridge` 开关控制的是网络上的 Pro DJ Link。
+
+**只关闭某一块盘的导入和 Cue 写回：** 按下文创建空文件夹 `ENGINEX-RB-OFF`。此设置跟着盘走，一代和二代机都适用，包括 SC5000。
+
 5.4.0.3 修复 #458 后，如果同一块盘上有 rekordbox 导出和已有内容的 Engine 曲库，且无法确认曲库由桥接功能创建，默认不合并。即使只有一首曲目或一个歌单也会保留。空盘、仅含 Engine 曲库的盘无需操作；仅有 rekordbox 导出的盘仍会正常导入，已有的桥接曲库仍会刷新。
 
 1. 从播放器安全弹出，在电脑上完整备份整个盘，包括 Engine Library 和 PIONEER。关闭 Engine DJ 和 rekordbox。
@@ -23,6 +31,10 @@ The automatic copy contains only the database, not the music. Keep it with your 
 自动备份只含数据库，不含音乐。恢复时请在副本上启用 OFF，关闭所有 DJ 软件，另存当前 Database2，使用同一时间的完整备份。不要将旧数据库与新的 SQLite 日志或桥接状态文件混用。新备份不能找回之前已丢失的条目。
 
 ## 繁體中文
+
+**二代機關閉自動轉換：** 在網頁主控台開啟「擴充 → EngineX 功能開關 → 儲存裝置與隨身碟」，關閉 `mount-hook`，按「儲存功能設定」後重新啟動播放機。所有磁碟都會套用，插入時的自動曲庫修復也會關閉。無需建立資料夾。`rb-bridge` 開關控制的是網路上的 Pro DJ Link。
+
+**只關閉某一個磁碟的匯入和 Cue 寫回：** 依下文建立空資料夾 `ENGINEX-RB-OFF`。此設定跟著磁碟走，一代和二代機都適用，包括 SC5000。
 
 5.4.0.3 修正 #458 後，如果同一個磁碟有 rekordbox 匯出資料和已有內容的 Engine 曲庫，且無法確認曲庫由橋接功能建立，預設不合併。即使只有一首曲目或一個歌單也會保留。空碟、僅有 Engine 曲庫的磁碟無需操作；僅有 rekordbox 匯出資料的磁碟仍會正常匯入，已有的橋接曲庫仍會更新。
 

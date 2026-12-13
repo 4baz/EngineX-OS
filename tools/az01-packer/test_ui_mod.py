@@ -11326,6 +11326,36 @@ class MixstreamPadsLayoutTest(unittest.TestCase):
     """#261 / #286: Mixstream Pro (NH08/NH08S/NH10) pads bar layout tests.
     The Pad bar holds the pads, the Beat Jump bank and one Sweep FX triangle; the EQ / Stems switch is a Control Center tile."""
 
+    def test_sweep_touch_selects_native_types_on_both_channels(self):
+        # #462: the carousel position is not the mixer type. Exercise the shipped
+        # handler, including the non-touch path for hardware buttons.
+        handler = extract_qml_js_block(SRC, "onAccepted: result => {\n            if (scSweepCarousel.scTouchOpen)")
+        js = """
+const assert = require('node:assert/strict');
+const channels = [{}, {}];
+const Planck = {getProperty(path) {
+    const match = path.match(/^\\/Engine\\/Mixer\\/Channel([12])\\/SweepFx\\/Type$/);
+    return {translator: channels[Number(match[1])-1]};
+}};
+const root = {}, scSweepCarousel = {scTouchOpen: true};
+let delegated = null;
+const view = {popup: {entries: ["Filter","Wash","Dub Echo","Noise","Reverb","Filter Roll"],
+                      select(i) { delegated = i; }}};
+const accept = result => """ + handler + """;
+for (const [index, type] of [1,2,3,5,6,4].entries()) {
+    root.scMixstreamSweepOpen = true;
+    accept(index);
+    assert.deepEqual(channels.map(c => c.unnormalized), [type,type], view.popup.entries[index]);
+    assert.equal(root.scMixstreamSweepOpen, false);
+}
+assert.equal(delegated, null);
+scSweepCarousel.scTouchOpen = false;
+accept(4);
+assert.equal(delegated, 4);
+assert.deepEqual(channels.map(c => c.unnormalized), [4,4]);
+"""
+        subprocess.run(["node", "-e", js], check=True)
+
     def test_pads_layout_patch_applies_and_maintains_coexistence(self):
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():

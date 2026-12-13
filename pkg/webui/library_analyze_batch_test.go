@@ -42,6 +42,42 @@ func TestAnalyzeBatchSelectedPath(t *testing.T) {
 	}
 }
 
+func TestAnalyzeBatchExportedPlaylist(t *testing.T) {
+	h := newAnalyzerHarness(t)
+	for _, name := range []string{"unrelated", "exported", "locked"} {
+		writeBarredWAV(t, filepath.Join(h.root, "Music", name+".wav"), 6)
+	}
+	// Exported members carry the desktop library's IDs, even though the audio
+	// is on this drive. ID 8 on the player is a different recording.
+	if _, err := h.db.Exec(`
+INSERT INTO Playlist(id,title) VALUES(1,'Export');
+INSERT INTO Track(id,path,isAnalyzed,isBeatGridLocked,originDatabaseUuid,originTrackId) VALUES
+ (8,'../Music/unrelated.wav',0,0,'another',8),
+ (6,'../Music/exported.wav',0,0,'desktop',8),
+ (9,'../Music/locked.wav',0,1,'desktop',16);
+INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId) VALUES
+ (1,1,8,'desktop',2), (2,1,8,'unavailable',3), (3,1,16,'desktop',0);`); err != nil {
+		t.Fatal(err)
+	}
+	before := h.rowDigest("../Music/unrelated.wav")
+	locked := h.rowDigest("../Music/locked.wav")
+	req := map[string]any{"path": h.root, "playlist_path": []string{"Export"}}
+	if st := h.run(req); st.State != "done" || st.Analyzed != 1 || st.Skipped != 1 || st.Unreachable != 1 {
+		t.Fatalf("exported playlist: %+v", st)
+	}
+	var n int
+	if err := h.db.QueryRow(`SELECT count(*) FROM Track t JOIN PerformanceData p ON p.trackId=t.id
+ WHERE t.id=6 AND isAnalyzed=1 AND length(p.beatData)>0 AND length(p.overviewWaveFormData)>0`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("expected analysis on local row 6: n=%d err=%v", n, err)
+	}
+	if st := h.run(req); st.State != "done" || st.Analyzed != 0 || st.Skipped != 2 || st.Unreachable != 1 {
+		t.Fatalf("repeat: %+v", st)
+	}
+	if before != h.rowDigest("../Music/unrelated.wav") || locked != h.rowDigest("../Music/locked.wav") {
+		t.Fatal("changed a different or protected track")
+	}
+}
+
 func TestAnalyzeBatchEligibility(t *testing.T) {
 	for _, kind := range []string{"playlist", "folder"} {
 		t.Run(kind, func(t *testing.T) {

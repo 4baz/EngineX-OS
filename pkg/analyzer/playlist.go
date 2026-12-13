@@ -11,7 +11,7 @@ import (
 
 // PlaylistTrack is one entry of an Engine playlist, as one-click playlist Analyze needs it.
 type PlaylistTrack struct {
-	ID         int64  // Track id in the membership's source database, not necessarily this volume.
+	ID         int64  // Local Track.id for resolved members; original ID for unresolved ones.
 	EnginePath string // Track.path, relative to the Engine Library folder
 	// File is the absolute audio file on this volume. Empty for rows the job cannot reach:
 	// foreign or missing track rows and non-local paths (e.g. streaming).
@@ -123,15 +123,18 @@ func (l *Library) PlaylistTracksByID(ctx context.Context, id int64) ([]PlaylistT
 }
 
 func (l *Library) playlistTracks(ctx context.Context, listID int64) ([]PlaylistTrack, error) {
-	// Track ids are only unique within a source database. An explicit foreign member
-	// must not inherit the path or flags of the local track with the same number.
-	// Like dbhealer, accept a legacy blank source only with a known library UUID
-	// and a matching positive local Track id. Keep unresolved memberships in the result.
-	rows, err := l.db.QueryContext(ctx, `SELECT e.id,COALESCE(e.nextEntityId,0),COALESCE(e.trackId,0),COALESCE(t.path,''),`+protectedTrackSQL+`
+	// An Engine Desktop export can retain the source UUID and track number in
+	// PlaylistEntity. Resolve that pair to the copy on this drive, never just
+	// its numeric ID. Keep ambiguous or missing copies unresolved.
+	rows, err := l.db.QueryContext(ctx, `SELECT e.id,COALESCE(e.nextEntityId,0),COALESCE(t.id,e.trackId,0),COALESCE(t.path,''),`+protectedTrackSQL+`
  FROM PlaylistEntity e
  LEFT JOIN (SELECT NULLIF(trim(uuid, ' ' || char(9,10,11,12,13)), '') AS uuid FROM Information LIMIT 1) lib ON 1
- LEFT JOIN Track t ON e.trackId>0 AND t.id=e.trackId AND lib.uuid IS NOT NULL
-    AND (e.databaseUuid=lib.uuid OR trim(COALESCE(e.databaseUuid,''), ' ' || char(9,10,11,12,13))='')
+ LEFT JOIN Track t ON e.trackId>0 AND lib.uuid IS NOT NULL AND t.id=CASE
+    WHEN e.databaseUuid=lib.uuid OR trim(COALESCE(e.databaseUuid,''), ' ' || char(9,10,11,12,13))='' THEN e.trackId
+    ELSE (SELECT min(src.id) FROM Track src
+          WHERE src.originDatabaseUuid=e.databaseUuid AND src.originTrackId=e.trackId AND src.id>0
+          HAVING count(*)=1)
+ END
  WHERE e.listId=? ORDER BY e.id`, listID)
 	if err != nil {
 		return nil, err
