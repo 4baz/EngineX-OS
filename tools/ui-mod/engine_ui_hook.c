@@ -7914,7 +7914,10 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
         return 1;
     }
     double bpm = (float)p.bpm;
-    if (oa_bgx_stream_seen && p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    if (oa_bgx_stream_seen && p.len[1]) {
+        oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+        oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    }
     oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
     oa_emit(o, OA_DONE, &bpm);
     oa_emit(o, OA_FINISHED, NULL);
@@ -8060,7 +8063,7 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     long waited = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
-    if (!preview) oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
     if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
     if (!preview) oa_replay_strip(o, &p, perf, rekordbox_stream);
     double progress = 1.0, bpm = (float)p.bpm;

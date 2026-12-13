@@ -1,11 +1,13 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -14,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
@@ -324,12 +328,20 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	streamV11 := useBGX && strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
+	if req.Source == "engine-load" && strings.HasPrefix(strings.TrimSpace(req.Path), "net://") {
+		s.relayPeerAnalyzerTrack(w, r, req, streamV11, started)
+		return
+	}
 	roots := s.analyzerRoots()
 	file, code, msg := checkAnalyzerFile(req.Path, roots)
 	if code != 0 {
 		analyzerFail(w, code, msg)
 		return
 	}
+	s.serveAnalyzerResolvedTrack(w, r, svc, req, file, roots, useBGX, streamV11, started)
+}
+
+func (s *Server) serveAnalyzerResolvedTrack(w http.ResponseWriter, r *http.Request, svc *analyzerService, req analyzerTrackRequest, file string, roots []string, useBGX, streamV11 bool, started time.Time) {
 	var size int64
 	if st, err := os.Stat(file); err == nil {
 		size = st.Size()
@@ -346,6 +358,8 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, http.StatusInternalServerError, "write deadline unavailable")
 		return
 	}
+	var code int
+	var msg string
 	if code, msg = s.checkAnalyzerRow(ctx, req, file, roots); code != 0 {
 		analyzerFail(w, code, msg)
 		return
@@ -468,10 +482,318 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		log.Printf("stream-sync: analyzer %s: writing the reply: %v", filepath.Base(file), err)
 		panic(http.ErrAbortHandler)
 	}
-	if err := rc.Flush(); err != nil {
-		log.Printf("stream-sync: analyzer %s: writing the reply: %v", filepath.Base(file), err)
-		panic(http.ErrAbortHandler)
+	if !streamV11 {
+		if err := rc.Flush(); err != nil {
+			log.Printf("stream-sync: analyzer %s: writing the reply: %v", filepath.Base(file), err)
+			panic(http.ErrAbortHandler)
+		}
 	}
+}
+
+func (s *Server) servePeerAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
+	s.analyzerMu.Lock()
+	svc := s.analyzer
+	s.analyzerMu.Unlock()
+	if svc == nil || s.jobs == nil {
+		analyzerFail(w, http.StatusServiceUnavailable, "analyzer unavailable")
+		return
+	}
+	ip := copyRemoteIP(r)
+	parsedIP := net.ParseIP(ip)
+	if relayedFromOutside(r) || ip == "" || (!s.isLocalSubnetIP(ip) && (parsedIP == nil || !parsedIP.IsLoopback())) {
+		analyzerFail(w, http.StatusForbidden, "LAN peers only")
+		return
+	}
+	var req analyzerTrackRequest
+	body, err := io.ReadAll(io.LimitReader(r.Body, analyzerMaxRequest+1))
+	if err != nil || len(body) > analyzerMaxRequest || json.Unmarshal(body, &req) != nil {
+		analyzerFail(w, http.StatusUnprocessableEntity, "bad request")
+		return
+	}
+	req.Path = strings.TrimSpace(req.Path)
+	if req.Source != "engine-load" || !strings.HasPrefix(req.Path, "net://") {
+		analyzerFail(w, http.StatusUnprocessableEntity, "invalid net analyzer request")
+		return
+	}
+	if !s.jobs.beatGridXSelected() {
+		analyzerFail(w, http.StatusConflict, "the analysis engine is Engine")
+		return
+	}
+	started := time.Now()
+	streamV11 := strings.TrimSpace(r.Header.Get(analyzerStreamHeader)) == analyzerStreamValue
+	roots := s.analyzerRoots()
+	file, code, msg := s.resolvePeerNetAudioFile(req.Path, roots)
+	if code != 0 {
+		analyzerFail(w, code, msg)
+		return
+	}
+	// Always validate against the stick-owning player's local Engine Library row guard.
+	req.Library = ""
+	req.TrackID = 0
+	s.serveAnalyzerResolvedTrack(w, r, svc, req, file, roots, true, streamV11, started)
+}
+
+func (s *Server) resolvePeerNetAudioFile(raw string, roots []string) (string, int, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsRune(raw, 0) || !strings.HasPrefix(raw, "net://") {
+		return "", http.StatusUnprocessableEntity, "path must be net://"
+	}
+	dataRoot, mediaRoot := shadowDataRoot, s.mediaRoot()
+	if s.shadow != nil {
+		if s.shadow.dataRoot != "" {
+			dataRoot = s.shadow.dataRoot
+		}
+		if s.cfg.MediaRoot == "" && s.shadow.mediaRoot != "" {
+			mediaRoot = s.shadow.mediaRoot
+		}
+	}
+	tryCandidate := func(np string) (string, int, string, bool) {
+		rest := strings.TrimPrefix(np, "net://")
+		host, relRaw, ok := strings.Cut(rest, "/")
+		if !ok || host == "" || relRaw == "" {
+			return "", 0, "", false
+		}
+		hostUUID := normalizeLinkUUID(host)
+		if rel, ok := prolink.SafeRel(relRaw); ok && rel != "" && hostUUID != "" {
+			if entries, err := os.ReadDir(mediaRoot); err == nil {
+				for _, entry := range entries {
+					if !entry.IsDir() {
+						continue
+					}
+					mdb := filepath.Join(mediaRoot, entry.Name(), "Engine Library", "Database2", "m.db")
+					if st, err := os.Stat(mdb); err != nil || !st.Mode().IsRegular() {
+						continue
+					}
+					if dbUUID := readLibraryInformationUUID(mdb); dbUUID != "" && normalizeLinkUUID(dbUUID) == hostUUID {
+						cand := filepath.Join(mediaRoot, entry.Name(), rel)
+						if file, code, msg := checkAnalyzerFile(cand, roots); code == 0 {
+							return file, 0, "", true
+						} else if code != http.StatusNotFound {
+							return "", code, msg, true
+						}
+					}
+				}
+			}
+		}
+		if f := resolveNetPathFile(np, dataRoot, mediaRoot, false); f != "" {
+			if file, code, _ := checkAnalyzerFile(f, roots); code == 0 {
+				return file, 0, "", true
+			}
+		}
+		if rel, ok := prolink.SafeRel(relRaw); ok && rel != "" && hostUUID != "" && hostUUID == s.ownLinkUUID() {
+			if entries, err := os.ReadDir(mediaRoot); err == nil {
+				var matches []string
+				for _, entry := range entries {
+					if !entry.IsDir() {
+						continue
+					}
+					cand := filepath.Join(mediaRoot, entry.Name(), rel)
+					if file, code, _ := checkAnalyzerFile(cand, roots); code == 0 {
+						matches = append(matches, file)
+					}
+				}
+				if len(matches) == 1 {
+					return matches[0], 0, "", true
+				}
+			}
+		}
+		return "", 0, "", false
+	}
+	if file, code, msg, ok := tryCandidate(raw); ok {
+		return file, code, msg
+	}
+	if unesc, err := url.PathUnescape(raw); err == nil && unesc != raw && !strings.ContainsRune(unesc, 0) && strings.HasPrefix(unesc, "net://") {
+		if file, code, msg, ok := tryCandidate(unesc); ok {
+			return file, code, msg
+		}
+	}
+	return "", http.StatusNotFound, "track not found"
+}
+
+func readLibraryInformationUUID(mdb string) string {
+	dsn := (&url.URL{Scheme: "file", Path: mdb}).String() + "?mode=ro&_pragma=busy_timeout(200)&_pragma=query_only(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var u sql.NullString
+	if err := db.QueryRow(`SELECT uuid FROM Information LIMIT 1`).Scan(&u); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(u.String)
+}
+
+func (s *Server) relayPeerAnalyzerCandidates(np string, now time.Time) []string {
+	var peers []string
+	seen := map[string]bool{}
+	add := func(ip string) {
+		ip = strings.TrimSpace(ip)
+		if ip == "" || seen[ip] || len(peers) >= 4 {
+			return
+		}
+		seen[ip] = true
+		peers = append(peers, ip)
+	}
+	if s.shadow == nil {
+		return nil
+	}
+	host := netTrackHost(np)
+	if ip := s.shadow.peerIPForLink(host, now); ip != "" {
+		add(ip)
+	}
+	s.shadow.mu.Lock()
+	var matched, others []string
+	for _, p := range s.shadow.peerDecks {
+		if p.ip != "" && now.Sub(p.at) < shadowPeerSeenTimeout && host != "" && normalizeLinkUUID(p.Link) == host {
+			matched = append(matched, p.ip)
+		}
+	}
+	for ip, at := range s.shadow.peers {
+		if ip != "" && now.Sub(at) < shadowPeerSeenTimeout {
+			others = append(others, ip)
+		}
+	}
+	s.shadow.mu.Unlock()
+	sortPeerIPs := func(ips []string) {
+		slices.SortFunc(ips, func(a, b string) int {
+			ap := strings.HasPrefix(a, "169.254.")
+			bp := strings.HasPrefix(b, "169.254.")
+			if ap != bp {
+				if ap {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a, b)
+		})
+	}
+	sortPeerIPs(matched)
+	sortPeerIPs(others)
+	for _, ip := range matched {
+		add(ip)
+	}
+	for _, ip := range others {
+		add(ip)
+	}
+	return peers
+}
+
+func (s *Server) relayPeerAnalyzerTrack(w http.ResponseWriter, r *http.Request, req analyzerTrackRequest, streamV11 bool, started time.Time) {
+	candidates := s.relayPeerAnalyzerCandidates(req.Path, started)
+	if len(candidates) == 0 {
+		analyzerFail(w, http.StatusNotFound, "peer unavailable")
+		return
+	}
+	port := 8080
+	if s.shadow != nil && s.shadow.peerPort > 0 {
+		port = s.shadow.peerPort
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		analyzerFail(w, http.StatusUnprocessableEntity, "bad request")
+		return
+	}
+	timeout := analyzerDeadline(0, req.TimeoutMS)
+	if req.TimeoutMS <= 0 && timeout < 120*time.Second {
+		timeout = 120 * time.Second
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), started.Add(timeout))
+	defer cancel()
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(started.Add(timeout + analyzerWriteGrace)); err != nil {
+		log.Printf("stream-sync: peer analyzer write deadline: %v", err)
+		analyzerFail(w, http.StatusInternalServerError, "write deadline unavailable")
+		return
+	}
+	var lastErr error
+	for _, ip := range candidates {
+		u := fmt.Sprintf("http://%s/peer/analyzer/track", net.JoinHostPort(ip, strconv.Itoa(port)))
+		peerReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		peerReq.Header.Set("Content-Type", "application/json")
+		if streamV11 {
+			peerReq.Header.Set(analyzerStreamHeader, analyzerStreamValue)
+		}
+		resp, err := peerFileClient.Do(peerReq)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			analyzerFail(w, resp.StatusCode, "peer analyzer rejected")
+			return
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else if streamV11 {
+			w.Header().Set("Content-Type", "application/x-enginex-expf-stream")
+		} else {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+		w.Header().Set("Connection", "close")
+		if !streamV11 && resp.ContentLength > 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+		}
+		w.WriteHeader(http.StatusOK)
+		buf := make([]byte, 8192)
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					resp.Body.Close()
+					log.Printf("stream-sync: peer analyzer relay write %s: %v", filepath.Base(req.Path), werr)
+					panic(http.ErrAbortHandler)
+				}
+				if streamV11 {
+					if ferr := rc.Flush(); ferr != nil {
+						resp.Body.Close()
+						log.Printf("stream-sync: peer analyzer relay flush %s: %v", filepath.Base(req.Path), ferr)
+						panic(http.ErrAbortHandler)
+					}
+				}
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				resp.Body.Close()
+				log.Printf("stream-sync: peer analyzer relay read %s: %v", filepath.Base(req.Path), rerr)
+				panic(http.ErrAbortHandler)
+			}
+		}
+		resp.Body.Close()
+		if !streamV11 {
+			if ferr := rc.Flush(); ferr != nil {
+				log.Printf("stream-sync: peer analyzer relay flush %s: %v", filepath.Base(req.Path), ferr)
+				panic(http.ErrAbortHandler)
+			}
+		}
+		return
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		analyzerFail(w, http.StatusRequestTimeout, "analysis deadline exceeded")
+		return
+	}
+	if lastErr != nil {
+		analyzerFail(w, http.StatusServiceUnavailable, "peer analyzer unavailable")
+		return
+	}
+	analyzerFail(w, http.StatusNotFound, "track not found on peer")
 }
 
 // takeAnalyzerSlot takes the one analysis slot (the service runs one analysis at a time, at

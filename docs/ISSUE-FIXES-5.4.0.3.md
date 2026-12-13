@@ -88,6 +88,14 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 | **Linked display (#460)**: show the source tempo and preview a verified grid and overview during loading. | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/build_packs.py` | 667 |
 | **Layer changes (#461)**: retain inactive controls on four-deck players and restore the visible columns in deck order. | `tools/az01-packer/layer-switch-sandbox.sh` | 668 |
 
+### 5.4.0.3 r3
+
+| Change | Source | Checklist row |
+| --- | --- | --- |
+| **Official `usb-4ch-mixer` v1.1.0**: ship the official archive with automatic dual-side player detection in the Mod catalog. | `docs/mods/registry.json`, `pkg/mods` | 669 |
+| **Batch flush, `net://` BeatGridX relay & `OA_TRACK` order**: flush/reuse `.batch` files, relay linked `net://` analysis requests to the source player, and emit `OA_TRACK` before `OA_BEATS`. | `pkg/analyzer/batch.go`, `pkg/webui`, `tools/ui-mod/engine_ui_hook.c` | 670 |
+| **Browse/Zoom encoder direction**: invert `JogOutput.qml` only for `/Engine/Master/WaveformZoom` so clockwise zooms in and counter-clockwise zooms out with stock detent steps and zero repeat. | `tools/ui-mod/build_packs.py`, `tools/az01-packer/test_ui_mod.py` | 671 |
+
 ## 1b. Deferred to 5.4.0.4
 
 - **Stems Click Action setting, provenance map and queue-based Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.

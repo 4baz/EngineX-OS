@@ -591,7 +591,8 @@ int main(void) {
         // The early pieces cannot complete or advance the analysis: no progress value (stock never reaches 1.0 before
         // its final trackData either), no trackData and no grid before the loader settle point.
         assert(count_sig(OA_PROGRESS_SIG) == 0 && first_sig(OA_TRACK) > first_sig(OA_STARTED) &&
-               first_sig(OA_BEATS) > first_sig(OA_STARTED) && first_sig(OA_BEATS) < first_sig(OA_TRACK));
+               first_sig(OA_BEATS) > first_sig(OA_STARTED) && first_sig(OA_TRACK) < first_sig(OA_BEATS) &&
+               recs[nrecs - 3].sig == OA_TRACK);
         assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 2].val == 128.0);
         assert(recs[first_sig(OA_OVERVIEW)].at == 150000);
         use_real_clock();

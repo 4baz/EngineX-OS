@@ -44,8 +44,9 @@ func (l *Library) BatchResult(p *PreparedAnalysis) (*BatchResult, error) {
 		Modified: p.source.ModTime().UnixNano(), Result: r, Track: p.track, Overview: p.overview, Beats: p.beats}, nil
 }
 
-// RestoreBatch repeats eligibility even for a cache hit on load. A new row
-// for an untracked folder file is a different target, never an implicit match.
+// RestoreBatch repeats eligibility even for a cache hit on load. An untracked
+// folder file (b.RowID == 0) keeps its staged analysis if Engine has since added
+// a fresh unanalyzed Track row on deck load, while a replaced row fails.
 func (l *Library) RestoreBatch(ctx context.Context, b *BatchResult, path string) (*PreparedAnalysis, error) {
 	if b.UUID != l.uuid || b.Path != path || b.Result.Duration <= 0 {
 		return nil, ErrBatchChanged
@@ -61,11 +62,11 @@ func (l *Library) RestoreBatch(ctx context.Context, b *BatchResult, path string)
 	if err != nil {
 		return nil, err
 	}
-	if row.id != b.RowID {
-		return nil, ErrBatchChanged
-	}
 	if row.protected {
 		return nil, ErrBatchProtected
+	}
+	if b.RowID != 0 && row.id != b.RowID {
+		return nil, ErrBatchChanged
 	}
 	fp, err := OverviewFileFingerprint(path)
 	if err != nil {

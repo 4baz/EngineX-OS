@@ -2084,6 +2084,25 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             self.assertNotIn(gone, SRC)
         self.assertIn("Planck.getProperty(\"/Engine/Master/WaveformZoom\")", bp.ZOOM_PROP)  # the shadow lane reads it
 
+    def test_performance_view_no_library_zoom_direction(self):
+        rel = bp.ROOT + "StateNodes/States/PerformanceViewNoLibraryState.qml"
+        patches = bp.edits(False).get(rel)
+        self.assertIsNotNone(patches, f"{rel} missing from edits()")
+        joined = "\n".join(new for _, new in patches)
+        self.assertIn('right: "/Engine/Master/DecrementWaveformZoom"', joined)
+        self.assertIn('left: "/Engine/Master/IncrementWaveformZoom"', joined)
+        self.assertNotIn('increment:', joined)
+        self.assertNotIn('decrement:', joined)
+        self.assertFalse(any('/Engine/Master/WaveformZoom' in old and 'return ""' in new for old, new in patches))
+
+        jog_patches = bp.edits(False).get("airAssignments/InputAssignment/JogOutput.qml")
+        self.assertIsNotNone(jog_patches, "airAssignments/InputAssignment/JogOutput.qml missing from edits()")
+        jog_joined = "\n".join(new for _, new in jog_patches)
+        self.assertIn("import Planck 1.0", jog_joined)
+        self.assertIn("waveformZoomProp", jog_joined)
+        self.assertIn("t === wz.translator", jog_joined)
+        self.assertIn("effInvert === result[0]", jog_joined)
+
     def test_swipe_left_has_one_stems(self):
         # One Swipe-left patch on 5.4.0 (the 5.0.4 SwipeLeftItem copy is gone).
         self.assertEqual(SRC.count("!leftActions.some(action => /stem/i.test("), 1)

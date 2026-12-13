@@ -455,6 +455,9 @@ tracks:
 			continue
 		}
 		if analyzed {
+			if _, durable := lib.(*analyzer.Library); durable {
+				s.dropBatchKey(batchKey(path))
+			}
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.Skipped++ })
 			continue
 		}

@@ -1,5 +1,11 @@
 # EngineX OS 5.4.0.3
 
+**r3 (v5.4.0.3-r3)** — Update through About / Update even if the screen already shows 5.4.0.3 (or 5.4.0.3 r2). The player version and filenames stay the same.
+
+- **Official `usb-4ch-mixer` v1.1.0** in the Mod catalog with automatic dual-side player detection across left and right units.
+- **Batch analysis, `net://` BeatGridX relay, and beatgrid alignment**: pending `.batch` results flush and reuse cleanly on load, linked `net://` tracks relay BeatGridX analysis to the source player, and the hook commits track metadata before beats (`OA_TRACK` before `OA_BEATS`) so beatgrids align without reloading.
+- **Browse/Zoom knob direction fixed**: turning clockwise zooms IN and counter-clockwise zooms OUT at stock detent size with no key auto-repeat.
+
 **r2 (v5.4.0.3-r2)** — Update through About / Update even if the screen already shows 5.4.0.3. The player version and filenames stay the same.
 
 - Start folder or playlist analysis on the current drive during playback. Existing analyses and protected grids are preserved. Tracks playing at the time are skipped; idle loaded tracks are eligible. Pending results save automatically when the original library is writable. BeatGridX can use a prepared result on load. An exported playlist now resolves its original track IDs (#462).

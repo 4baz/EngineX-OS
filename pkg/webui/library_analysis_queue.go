@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
@@ -25,6 +26,7 @@ const (
 )
 
 type batchQueue struct {
+	mu     sync.Mutex
 	keys   []string
 	cursor int
 	roots  map[string]string
@@ -54,7 +56,7 @@ var errBatchCorrupt = errors.New("invalid pending analysis")
 func batchKey(path string) string  { return fmt.Sprintf("%x.batch", sha256.Sum256([]byte(path))) }
 func (s *Server) batchDir() string { return filepath.Join(s.cfg.StateDir, "batch-analysis-v1") }
 
-func (s *Server) indexBatch() error {
+func (s *Server) indexBatchLocked() error {
 	q := &s.libraryAnalysis.queue
 	if q.roots != nil {
 		return nil
@@ -105,10 +107,12 @@ func (s *Server) readBatch(key string) (*batchRecord, error) {
 }
 
 func (s *Server) saveBatch(key string, rec batchRecord) error {
-	if err := s.indexBatch(); err != nil {
+	q := &s.libraryAnalysis.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err := s.indexBatchLocked(); err != nil {
 		return err
 	}
-	q := &s.libraryAnalysis.queue
 	if _, exists := q.roots[key]; exists {
 		return errors.New("track already has a pending analysis")
 	}
@@ -174,22 +178,70 @@ func (s *Server) stageBatch(j *libraryAnalyzeJob, lib *analyzer.Library, p *anal
 	s.libraryAnalysis.update(j, func(st *libraryAnalyzeStatus) { st.Completed++ })
 }
 
+func (s *Server) dropBatchKeyLocked(key string) {
+	q := &s.libraryAnalysis.queue
+	_ = os.Remove(filepath.Join(s.batchDir(), key))
+	delete(q.roots, key)
+	for i, k := range q.keys {
+		if k != key {
+			continue
+		}
+		q.keys = append(q.keys[:i], q.keys[i+1:]...)
+		if q.cursor > i {
+			q.cursor--
+		}
+		if len(q.keys) == 0 {
+			q.cursor = 0
+		} else {
+			q.cursor %= len(q.keys)
+		}
+		break
+	}
+}
+
+func (s *Server) dropBatchKey(key string) {
+	q := &s.libraryAnalysis.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if s.indexBatchLocked() != nil {
+		_ = os.Remove(filepath.Join(s.batchDir(), key))
+		return
+	}
+	s.dropBatchKeyLocked(key)
+}
+
 // Repeated Analyze presses share one pending commit, even after a restart.
 // Changing the analyzer setting must not silently replace a previous job.
 func (s *Server) reuseBatch(j *libraryAnalyzeJob, lib *analyzer.Library, path string, bgx bool, id int64) bool {
-	if s.indexBatch() != nil {
+	q := &s.libraryAnalysis.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if s.indexBatchLocked() != nil {
 		return false
 	}
 	key := batchKey(path)
-	if _, ok := s.libraryAnalysis.queue.roots[key]; !ok {
+	if _, ok := q.roots[key]; !ok {
 		return false
 	}
 	rec, err := s.readBatch(key)
+	if os.IsNotExist(err) || errors.Is(err, errBatchCorrupt) {
+		s.dropBatchKeyLocked(key)
+		return false
+	}
 	if err == nil {
-		if rec.BGX != bgx || id != 0 && id != rec.Audio.RowID {
+		if rec.BGX != bgx || (id != 0 && rec.Audio.RowID != 0 && id != rec.Audio.RowID) {
 			err = errors.New("different analysis already pending for this track")
 		} else {
 			_, err = rec.restore(s.libraryAnalysis.ctx, lib, path)
+			if errors.Is(err, analyzer.ErrBatchProtected) {
+				s.dropBatchKeyLocked(key)
+				s.libraryAnalysis.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.Skipped++ })
+				return true
+			}
+			if errors.Is(err, analyzer.ErrBatchChanged) {
+				s.dropBatchKeyLocked(key)
+				return false
+			}
 		}
 	}
 	if err != nil {
@@ -229,11 +281,13 @@ func (s *Server) startBatchReplay() {
 // Bound work per tick. A held or absent volume costs one probe, not one
 // probe per track; rotate so it cannot starve other mounted volumes.
 func (s *Server) replayBatch() {
-	if s.indexBatch() != nil || len(s.libraryAnalysis.queue.keys) == 0 || s.batchLoading() {
-		return
-	}
 	m := s.libraryAnalysis
 	q := &m.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if s.indexBatchLocked() != nil || len(q.keys) == 0 || s.batchLoading() {
+		return
+	}
 	blocked := make(map[string]bool)
 	for n := min(16, len(q.keys)); n > 0 && m.ctx.Err() == nil && !s.batchLoading(); n-- {
 		q.cursor %= len(q.keys)

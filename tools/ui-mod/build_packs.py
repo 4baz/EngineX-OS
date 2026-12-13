@@ -14463,6 +14463,16 @@ def edits(dev: bool):
         # Nothing here can repair a drive; one that does not mount stays off the list.
         ROOT + "Items/MessageBoxes/UnsupportedStorageDeviceDetectedMessageBox.qml": [(
             "function onUnsupportedStorageDeviceDetected(name) {\n", "function onUnsupportedStorageDeviceDetected(name) {\n			return\n")],
+        # Stock PerformanceViewNoLibraryState swapped right/left relative to the
+        # other four PerformanceView*State files (BrowseEncoderJoystick buttons).
+        ROOT + "StateNodes/States/PerformanceViewNoLibraryState.qml": [
+            (
+                '        right: "/Engine/Master/IncrementWaveformZoom"\n'
+                '        left: "/Engine/Master/DecrementWaveformZoom"\n',
+                '        right: "/Engine/Master/DecrementWaveformZoom"\n'
+                '        left: "/Engine/Master/IncrementWaveformZoom"\n',
+            ),
+        ],
         ROOT + "EmbeddedMain.qml": [
             # Stock EmbeddedTextInputLayout inside a Popup for WebDAV and NAS servers typed on the
             # deck; qualified, so no stock name changes meaning.
@@ -19404,6 +19414,30 @@ def edits(dev: bool):
         ("import airAssignments 1.0\n", "import airAssignments 1.0\nimport Planck 1.0\n"),
         ("        if (!t || (t.editable !== undefined && !t.editable)) return\n\n        if (increaseValue)",
          '        if (!t || (t.editable !== undefined && !t.editable)) return\n\n        var path = target && target.path\n        if (path && path.indexOf("/GUI/Decks/") === 0 && path.indexOf("/Layer") === path.length - 6) {\n            var dbg = Planck.getProperty("/GUI/Scripted/EngineXPerfDebug")\n            if (dbg && dbg.translator && dbg.translator.state) {\n                var ts = Planck.getProperty("/GUI/Scripted/EngineXLayerPress")\n                if (ts && ts.translator) ts.translator.value = ((Date.now() % 60000) || 1) / 60000\n            }\n        }\n        if (increaseValue)'),
+    ]
+    # Stock BrowseEncoder routes PerformanceViewNoLibraryState Waveform Zoom
+    # through JogOutput (invert: false) -> /Engine/Master/WaveformZoom (visible
+    # seconds, 3..30), so CW called incValue (zoom OUT) and CCW called decValue
+    # (zoom IN). Invert JogOutput only when the resolved translator is
+    # /Engine/Master/WaveformZoom so CW zooms IN and CCW zooms OUT with exact
+    # stock detent size, no auto-repeat, and the Browse encoder module untouched.
+    out["airAssignments/InputAssignment/JogOutput.qml"] = [
+        ("import airAssignments 1.0\n", "import airAssignments 1.0\nimport Planck 1.0\n"),
+        ("        property var oldJogValue\n", "        property var oldJogValue\n        property var waveformZoomProp: null\n"),
+        (
+            "        if (invert === result[0]) {\n"
+            "            t.incValue(result[1], rangeMax, rangeMin, roundRobin, false, timestamp)\n"
+            "        } else {\n"
+            "            t.decValue(result[1], rangeMin, rangeMax, roundRobin, false, timestamp)\n"
+            "        }\n",
+            '        var wz = privateData.waveformZoomProp || (privateData.waveformZoomProp = Planck.getProperty("/Engine/Master/WaveformZoom"))\n'
+            '        var effInvert = (wz && t === wz.translator) ? !invert : invert\n'
+            '        if (effInvert === result[0]) {\n'
+            '            t.incValue(result[1], rangeMax, rangeMin, roundRobin, false, timestamp)\n'
+            '        } else {\n'
+            '            t.decValue(result[1], rangeMin, rangeMax, roundRobin, false, timestamp)\n'
+            '        }\n',
+        ),
     ]
     out.setdefault(v + "Profiles/ProfilesLogin.qml", []).extend([
         ('    shown: controller.showDialog\n', """    readonly property bool scSuppressTidalPairing:

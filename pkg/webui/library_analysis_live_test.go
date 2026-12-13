@@ -287,3 +287,116 @@ func TestPendingBatchRejectsChangedTargets(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestPendingBatchFirstLoadReusesAfterEngineInsertsUnanalyzedRow(t *testing.T) {
+	h := newAnalyzerHarness(t)
+	h.setAnalysisEngine("beatgridx")
+	s := h.srv.Config.Handler.(*Server)
+	path := filepath.Join(h.root, "Set", "deck-inserted.wav")
+	writeBarredWAV(t, path, 24)
+	release := holdBatchLibrary(t, filepath.Join(h.root, "Engine Library", "Database2", "m.db"))
+	st := h.run(map[string]any{"path": filepath.Dir(path)})
+	if st.State != "done" || st.Pending != 1 || st.Analyzed != 0 {
+		t.Fatal(st)
+	}
+	// Engine creates an unanalyzed Track row on deck load before calling OfflineAnalyzer.
+	res, err := h.db.Exec("INSERT INTO Track(path,isAnalyzed,pdbImportKey) VALUES(?,0,0)", "../Set/deck-inserted.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hit := s.pendingBatchAnalysis(ctx, path, true)
+	if hit == nil {
+		t.Fatal("pendingBatchAnalysis missed after Engine inserted unanalyzed row")
+	}
+	got, err := hit.EncodeEXPF()
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := h.jobs.analyzeTrackNative(path, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := native.EncodeEXPF()
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("EXPF mismatch: %v", err)
+	}
+	release()
+	s.replayBatch()
+	var count, gotID, isAnalyzed int64
+	if err := h.db.QueryRow("SELECT count(*), COALESCE(MAX(id),0), COALESCE(MAX(isAnalyzed),0) FROM Track WHERE path=?", "../Set/deck-inserted.wav").Scan(&count, &gotID, &isAnalyzed); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || gotID != rowID || isAnalyzed != 1 {
+		t.Fatalf("want single updated row id=%d isAnalyzed=1, got count=%d id=%d isAnalyzed=%d", rowID, count, gotID, isAnalyzed)
+	}
+}
+
+func TestReuseBatchSkipsNowAnalyzedTrackWithoutError(t *testing.T) {
+	h := newAnalyzerHarness(t)
+	h.setAnalysisEngine("beatgridx")
+	s := h.srv.Config.Handler.(*Server)
+	path := filepath.Join(h.root, "Set", "deck-analyzed.wav")
+	writeBarredWAV(t, path, 24)
+	release := holdBatchLibrary(t, filepath.Join(h.root, "Engine Library", "Database2", "m.db"))
+	st := h.run(map[string]any{"path": filepath.Dir(path)})
+	if st.State != "done" || st.Pending != 1 || st.Analyzed != 0 {
+		t.Fatal(st)
+	}
+	if _, err := h.db.Exec("INSERT INTO Track(path,isAnalyzed,pdbImportKey) VALUES(?,1,0)", "../Set/deck-analyzed.wav"); err != nil {
+		t.Fatal(err)
+	}
+	// Verify reuseBatch itself skips a newly protected row and removes its stale .batch file without error.
+	job := &libraryAnalyzeJob{status: libraryAnalyzeStatus{ID: "reuse-test", State: "running"}}
+	if handled := s.reuseBatch(job, h.lib, path, true, 0); !handled {
+		t.Fatal("reuseBatch did not handle staged key")
+	}
+	if len(job.status.Errors) != 0 || job.status.Skipped != 1 || job.status.Pending != 0 || job.status.Completed != 1 {
+		t.Fatalf("unexpected reuseBatch status: %+v", job.status)
+	}
+	if _, err := os.Stat(filepath.Join(s.batchDir(), batchKey(path))); !os.IsNotExist(err) {
+		t.Fatalf("stale .batch still present: %v", err)
+	}
+	// Re-running Analyze on the folder while m.db is still held must also finish clean with Skipped == 1.
+	st2 := h.run(map[string]any{"path": filepath.Dir(path)})
+	if st2.State != "done" || len(st2.Errors) != 0 || st2.Skipped != 1 || st2.Pending != 0 {
+		t.Fatalf("unexpected rerun status: %+v", st2)
+	}
+	release()
+}
+
+func TestReuseBatchAllowsPlaylistAfterFolderStage(t *testing.T) {
+	h := newAnalyzerHarness(t)
+	h.setAnalysisEngine("beatgridx")
+	path := filepath.Join(h.root, "Set", "folder-then-playlist.wav")
+	writeBarredWAV(t, path, 24)
+	release := holdBatchLibrary(t, filepath.Join(h.root, "Engine Library", "Database2", "m.db"))
+	st := h.run(map[string]any{"path": filepath.Dir(path)})
+	if st.State != "done" || st.Pending != 1 || st.Analyzed != 0 {
+		t.Fatal(st)
+	}
+	// Insert an unanalyzed Track row + Playlist membership (RowID != 0 vs staged RowID == 0).
+	res, err := h.db.Exec("INSERT INTO Track(path,isAnalyzed,pdbImportKey) VALUES(?,0,0)", "../Set/folder-then-playlist.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec("INSERT INTO Playlist(id,title,parentListId) VALUES(1,'Mix',0)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec("INSERT INTO PlaylistEntity(listId,trackId,databaseUuid) VALUES(1,?,'test-library-uuid')", rowID); err != nil {
+		t.Fatal(err)
+	}
+	st2 := h.run(map[string]any{"path": h.root, "playlist": "Mix"})
+	if st2.State != "done" || len(st2.Errors) != 0 || st2.Pending != 1 || st2.Analyzed != 0 {
+		t.Fatalf("unexpected playlist rerun status: %+v", st2)
+	}
+	release()
+}
