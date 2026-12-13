@@ -21,7 +21,8 @@ const (
 	// 5 follows the stamp versions v2-v4 of earlier builds; 6: #318 MP3 encoder offset + M4A elst priming fallback;
 	// 7: #318 M4A priming after leading empty edits, and the refresh of on-demand rows filled under
 	// rules 5 and 6 (pkg/bridge/rules_reset.go).
-	Rules  = 7
+	// 8: MP3 tag-frame header restarts and the Engine player coordinate for AAC edit lists.
+	Rules  = 8
 	Format = 2 // of the snapshot file
 
 	// ModeFull is the full background-perf build mode (and empty legacy default).

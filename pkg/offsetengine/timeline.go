@@ -10,7 +10,12 @@ const (
 	AtomSMPB                     // the iTunSMPB priming
 	AtomElst                     // the edit list's first non-empty media_time
 	AtomLastMP4                  // FFmpeg's MP4 rule: the priming parsed last wins (udta after trak: iTunSMPB, else elst)
+
+	AtomEngineMP4Player // AAC trim in the player's cue coordinate, not the OfflineAnalyzer start
 )
+
+// AtomRBMapTag is a leading tag that rekordbox skips only on a frame-1 restart.
+const AtomRBMapTag Atom = 1 << 7
 
 // Status says how a rule is known.
 type Status string
@@ -47,10 +52,24 @@ func (t Timeline) rule(class string) (Rule, bool) {
 	return Rule{}, false
 }
 
+// ruleFor checks per-file evidence without changing encoder-based report
+// classes or the Engine rules. Never turn an unobserved prefix into trim 0.
+func (t Timeline) ruleFor(class string, f Facts) (Rule, bool) {
+	r, ok := t.rule(class)
+	if r.Trim&AtomRBMapTag != 0 && (!f.RBMapKnown || f.RBMapStart < 0 || f.RBMapStart > 1 ||
+		f.SampleRate <= 0 || f.F != frameSamples(f.SampleRate)) {
+		r.Status, r.Evidence = Open, "unknown MPEG prefix, mixed timing, or restart after frame 1"
+	}
+	return r, ok
+}
+
 // trim evaluates a rule's atoms on f.
 func trim(a Atom, f Facts) int {
 	n := 0
 	if a&AtomF != 0 {
+		n += f.F
+	}
+	if a&AtomRBMapTag != 0 && f.RBMapKnown && f.RBMapStart == 1 {
 		n += f.F
 	}
 	if a&AtomD != 0 && f.DelayField {
@@ -65,24 +84,32 @@ func trim(a Atom, f Facts) int {
 	if a&AtomElst != 0 {
 		n += f.MP4.ElstPriming
 	}
-	if a&AtomLastMP4 != 0 {
+	if a&(AtomLastMP4|AtomEngineMP4Player) != 0 {
 		// libavformat mov.c parses iTunSMPB into the current stream's start_pad: before the trak there is no
 		// stream yet and the tag is ignored; after it, it overrides the edit list's value.
+		e := f.MP4.ElstPriming
+		g := e
 		if f.MP4.SMPBPriming > 0 && !f.MP4.UdtaBeforeTrak {
-			n += f.MP4.SMPBPriming
-		} else {
-			n += f.MP4.ElstPriming
+			g = f.MP4.SMPBPriming
+		}
+		if a&AtomLastMP4 != 0 {
+			n += g
+		}
+		if a&AtomEngineMP4Player != 0 {
+			// Discard at least the whole AAC packets preceding the edit.
+			// Engine's player advances by e once more for the cue coordinate.
+			n += max(e/1024*1024, g) + e
 		}
 	}
 	return n
 }
 
-// Engine53 is the stock Engine 5.3.0 decoder timeline: libavformat 58.76.100 / libavcodec 58.134.100 (FFmpeg 4.4.3;
-// 5.4.0 and the Gen-2 aarch64 build ship the same release). The rules were measured with helper H2's engine-decode,
+// Engine53 is the stock Engine 5.3.0 player timeline: libavformat 58.76.100 / libavcodec 58.134.100 (FFmpeg 4.4.3;
+// 5.4.0 and Gen-2 aarch64 ship the same release). The decoder baseline was measured with H2's engine-decode,
 // which replays the stock read path (open, probe, seek ts=-10000 ANY, avcodec_decode_audio4, swr) against the stock
 // libraries and is bit-identical to PCM tapped inside the stock OfflineAnalyzer on 36 of 38 files (the 2 AAC files
 // differ by < 1e-3). On the 98 kit-K1 files of three songs its start equals FFmpeg 7.1's in every class (lag 0).
-var Engine53 = Timeline{Name: "engine-5.3", Version: 2, Rules: []Rule{
+var Engine53 = Timeline{Name: "engine-5.3", Version: 3, Rules: []Rule{
 	{"mp3:Xing:LAME*", AtomF | AtomD | AtomP, Measured, ev53},
 	{"mp3:Info:LAME*", AtomF | AtomD | AtomP, Measured, ev53 + "; #178 stock OfflineAnalyzer trackData = WAV count"},
 	{"mp3:Xing:Lavc*", AtomF | AtomD | AtomP, Measured, ev53},
@@ -100,12 +127,13 @@ var Engine53 = Timeline{Name: "engine-5.3", Version: 2, Rules: []Rule{
 	{"mp3:junk:Info:skipped", AtomF, Measured, "E-R8-1; FFmpeg 7.1 junk 1-8 bytes before a Lavc file"},
 	{"mp3:junk:*", 0, Open, "VBRI after junk: not measured"},
 	{"mp3:none:*", 0, Measured, ev53},
-	// iTunSMPB after the trak and an edit list that disagree: linear decoding trims the iTunSMPB priming, but after a
+	// Late iTunSMPB disagreements stay open except the named E12 player profiles. After a
 	// seek libavformat's timestamps follow the edit list (lead's engine-seek on K1 aac-smpbmismatch: every seek lands
 	// 1088 = 2112 - 1024 samples off the linear timeline, exact match otherwise). No single offset is right for both.
 	{"aac:smpb:elst:disagree", AtomLastMP4, Open, ev53 + "; seek timeline differs from linear by SMPB - elst"},
 	{"aac:smpb:elst:emptyedit:disagree", AtomLastMP4, Open, ev53 + "; seek timeline differs from linear by SMPB - elst"},
-	{"aac*", AtomLastMP4, Measured, ev53 + "; H2 M4A matrix: an iTunSMPB in a udta before the trak is ignored, after it it wins; seeks consistent"},
+	{"aac:smpb:elst:disagree:player", AtomEngineMP4Player, Measured, "AudioTimeline E12: measured cue coordinates only (3328/734, 512/2560)"},
+	{"aac*", AtomEngineMP4Player, Measured, "AudioTimeline E5/E7/E11b/E15: 5.3 and 5.4 cue coordinate; empty-edit extension by rule"},
 	{"alac", 0, Measured, ev53},
 	{"flac", 0, Measured, ev53},
 	{"wav", 0, Measured, ev53},
@@ -114,23 +142,18 @@ var Engine53 = Timeline{Name: "engine-5.3", Version: 2, Rules: []Rule{
 
 const ev53 = "lavf58.76 engine-decode = stock OfflineAnalyzer tap (H2, 2026-12-06), start = FFmpeg 7.1 on K1"
 
-// Rekordbox7 is rekordbox 7's timeline as far as it is known. Its MP3 decoder trims nothing; whether it plays the
-// tag frame depends on the extension's encoder string (#318; dj-usb-tkit PVBR frame counting).
-var Rekordbox7 = Timeline{Name: "rekordbox-7", Version: 1, Rules: []Rule{
-	{"mp3:Info:LAME*", 0, Measured, "rekordbox 7.2.17 macOS PQTZ on #178 click fixtures (+50 ms at 44.1 kHz = 2257 - pre-echo); #318"},
-	{"mp3:Xing:LAME*", 0, Measured, "rekordbox 7.2.17 macOS PQTZ on #178 click fixtures; #318"},
-	{"mp3:Info:Lavc*", AtomF, Inferred, "#318 (maintainer's rekordbox runs), dj-usb-tkit PVBR: Lavc header frame not counted"},
-	{"mp3:Xing:Lavc*", AtomF, Inferred, "#318, dj-usb-tkit PVBR"},
-	{"mp3:Info:Lavf*", AtomF, Inferred, "#318, dj-usb-tkit PVBR"},
-	{"mp3:Xing:Lavf*", AtomF, Inferred, "#318, dj-usb-tkit PVBR"},
-	{"mp3:Xing:none", 0, Measured, "rekordbox 7.2.17 PQTZ on #178 fixture 04 (Xing frame without extension played)"},
-	{"mp3:Info:iTunes*", 0, Inferred, "dj-usb-tkit PVBR: iTunes header frame counted"},
-	{"mp3:Xing:iTunes*", 0, Inferred, "dj-usb-tkit PVBR: iTunes header frame counted"},
-	{"mp3:Info:Lame*", AtomF, Open, "dj-usb-tkit PVBR says not counted; EngineX #318 assumed played: kit K1 enc-Lame-mixed decides"},
-	{"mp3:Xing:Lame*", AtomF, Open, "as above"},
-	{"mp3:VBRI:*", 0, Open, "dj-usb-tkit: rekordbox counted the VBRI frame in some files and not in others"},
+const evRBMap = "AudioTimeline E10c, E7-rb, E11-rb, E11c-rb: rekordbox 7.2.8 four-frame MPEG restart (64/64)"
+
+// Rekordbox7 plays a leading MP3 tag as silence unless the MPEG header key
+// changes. Encoder strings govern Engine's gapless trim only.
+var Rekordbox7 = Timeline{Name: "rekordbox-7", Version: 2, Rules: []Rule{
+	{"mp3:Info:*", AtomRBMapTag, Measured, evRBMap},
+	{"mp3:Xing:*", AtomRBMapTag, Measured, evRBMap},
+	{"mp3:VBRI:*", AtomRBMapTag, Measured, evRBMap},
 	{"mp3:none:*", 0, Measured, "rekordbox 7.2.17 PQTZ on #178 headerless LAME/FFmpeg/shine fixtures"},
 	{"mp3:*", 0, Open, "unknown extension or layout"},
+	{"aac:elst*", 0, Measured, "AudioTimeline E7/E11b/E12: rekordbox keeps AAC priming"},
+	{"aac:smpb:elst*", 0, Measured, "AudioTimeline E5/E7/E12: rekordbox keeps AAC priming in both box orders"},
 	{"aac*", 0, Inferred, "priming kept (EngineX #318 maintainer runs; dj-usb-tkit)"},
 	{"alac", 0, Inferred, "lossless"},
 	{"flac", 0, Inferred, "lossless"},

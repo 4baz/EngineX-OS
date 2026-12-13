@@ -17,8 +17,8 @@ type Result struct {
 // Resolve computes Delta = trim(target) - trim(source) for f.
 func Resolve(source, target Timeline, f Facts) Result {
 	class := f.Class()
-	rs, okS := source.rule(class)
-	rt, okT := target.rule(class)
+	rs, okS := source.ruleFor(class, f)
+	rt, okT := target.ruleFor(class, f)
 	res := Result{Class: class}
 	switch {
 	case !okS:
@@ -67,7 +67,7 @@ func RekordboxToEngine(f Facts, legacy int) Decision {
 	}
 	// An inferred source rule may still replace a legacy value that no source behaviour at all could produce once the
 	// target is measured: then the legacy value is wrong whatever the source does.
-	if rt, ok := Engine53.rule(r.Class); ok && rt.Status == Measured && !possibleDelta(f, trim(rt.Trim, f), legacy) {
+	if rt, ok := Engine53.ruleFor(r.Class, f); ok && rt.Status == Measured && !possibleDelta(f, trim(rt.Trim, f), legacy) {
 		d.Delta, d.Applied = r.Delta, "engine-legacy-impossible"
 	}
 	return d
@@ -96,7 +96,7 @@ func possibleDelta(f Facts, targetTrim, delta int) bool {
 
 // TrimOf is t's trim of f as a decimal string, or "" when t has no usable rule for f's class (open or missing).
 func TrimOf(t Timeline, f Facts) string {
-	r, ok := t.rule(f.Class())
+	r, ok := t.ruleFor(f.Class(), f)
 	if !ok || r.Status == Open {
 		return ""
 	}
@@ -105,7 +105,7 @@ func TrimOf(t Timeline, f Facts) string {
 
 // StatusOf is t's rule status for f's class ("" when t has no rule).
 func StatusOf(t Timeline, f Facts) string {
-	r, ok := t.rule(f.Class())
+	r, ok := t.ruleFor(f.Class(), f)
 	if !ok {
 		return ""
 	}

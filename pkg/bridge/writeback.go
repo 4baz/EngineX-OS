@@ -256,7 +256,7 @@ func indexSnapshotTracks(snap *rbstate.Snapshot) (map[int64]*rbstate.Track, []in
 	byID := make(map[int64]*rbstate.Track, len(snap.Tracks))
 	var unsettledIDs []int64
 	for _, tr := range snap.Tracks {
-		if tr == nil || tr.Native || tr.EngineID == 0 {
+		if tr == nil || tr.Native || tr.EngineID == 0 || deferredCoordinates(tr) {
 			continue
 		}
 		if byID[tr.EngineID] == nil {
@@ -1407,6 +1407,36 @@ func needsGridRead(row dbCandidate) bool {
 	return beatDataHasAdjustedEdit(row.beatData)
 }
 
+// A kept on-demand row whose old baseline could not be certified is
+// deliberately not settled. Do not convert ANY of its grid/cue positions,
+// clear its pending targets, or advance Edit/Synced past an unexported edit.
+func deferredCoordinates(t *rbstate.Track) bool {
+	return t != nil && t.Perf == rbstate.PerfDeck && t.Built.Rules == previousOffsetRules
+}
+
+func sameCueOffset(ctx context.Context, dbDir, rel string) bool {
+	if !strings.EqualFold(filepath.Ext(rel), ".mp3") && !compat.IsMP4AudioPath(rel) {
+		return true
+	}
+	mount := filepath.Dir(filepath.Dir(dbDir))
+	root, _, err := openPinnedRoot("", mount, false)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	r, err := compat.NewResolver(mount)
+	if err != nil {
+		return false
+	}
+	f, err := openRootRegular(ctx, root, r, rel)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	audio, err := compat.AudioHeaderFile(f, rel)
+	return err == nil && audio.SampleRate > 0 && audio.RekordboxOffset() == offsetengine.RekordboxOffset(audio)
+}
+
 func appendCandidateRow(c dbCandidate, filled map[string]filledStageRow, out *candidateSet) {
 	out.read++
 	c.metaDigest = enginedb.MetadataDigest(c.metadata.Genre, c.metadata.Comment, c.metadata.Label)
@@ -1680,6 +1710,15 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 			}
 			c.engineID, c.key, c.track = base.engineID, base.key, base.track
 			c.now = noted{edit: edit}
+			// A hook journal is local to a deck. Without it or a durable
+			// Written/Built, a filled row on another deck could still be
+			// using Rules 7 positions. Do not even settle the cursor on an
+			// unresolved MP3/AAC. Never read headers on a clean load.
+			if snap.Mode == rbstate.ModeOnDemand && c.track.Built.Rules == 0 && len(c.track.Written) != 16 && len(c.trackData) > 0 && filled[c.key].id != id {
+				if !sameCueOffset(ctx, dbDir, c.track.Rel) {
+					continue
+				}
+			}
 			appendCandidateRow(c, filled, &out)
 		}
 		if err = qrows.Close(); err != nil {
@@ -2442,6 +2481,9 @@ func planANLZLayoutRepairs(r *compat.Resolver, mount string, snap *rbstate.Snaps
 
 	for _, k := range keys {
 		tr := snap.Tracks[k]
+		if deferredCoordinates(tr) {
+			continue
+		}
 		analysisPath, trackPath, matchedRefs, ok := resolveOwnedTrackAnalysis(tr, libIdx)
 		if !ok {
 			continue
