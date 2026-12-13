@@ -13102,7 +13102,7 @@ FILES_ANALYZE_UI = r'''
         }
         if (state === "queued") return why === "queue" ? scAnalyzeT("In queue") : scAnalyzeT("Queued")
         if (state === "waiting") {
-            if (why === "open") return scAnalyzeT("Switch source")
+            if (why === "open") return scAnalyzeT("Waiting to save")
             if (why === "busy") return scAnalyzeT("Library busy")
             if (why === "deck") return scAnalyzeT("Deck loading")
             return scAnalyzeT("Waiting")
@@ -18332,6 +18332,21 @@ def edits(dev: bool):
          "        font.pixelSize: 16\n"
          '        text: "All Engine Mode: no CDJ waveform on Line In"\n'
          "    }\n")]
+    # Keep the duplicate for scrolling deck titles attached across layer
+    # switches. A stopped marquee must not draw the second title.
+    scaled["Skins/UIKit/Elements/ScrollableWrapper.qml"] = [(
+        "    property bool scroll: false\n",
+        "    property bool scroll: false\n    property bool scKeepScroll: false\n",
+    ), (
+        "            active: sequentialAnimation.running\n",
+        "            active: sequentialAnimation.running || (scrollableWrapper.scKeepScroll && scrollableWrapper.overflow)\n"
+        "            visible: sequentialAnimation.running\n",
+    )]
+    scaled[bj + "Deck/DeckItem/ArtistSong.qml"].append((
+        "            Layout.topMargin: artistSong.titleTopPadding\n",
+        "            Layout.topMargin: artistSong.titleTopPadding\n"
+        '            scKeepScroll: ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0\n',
+    ))
     # Layer-switch fast path: keep bottom DeckPads persistent across switches while keeping stock decksSwapped
     # on MainViewResponsiveWaveforms so both units show Deck 1 top/left and Deck 2 bottom/right in 2 Waveforms.
     scaled["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"] = [
@@ -18414,6 +18429,24 @@ def edits(dev: bool):
         "                    visible: active &&\n"
         "                        deckLayout.deckView.deckSizeMode === PerformanceViewDeckInterface.Mini\n",
     )]
+    # In a four-player view with two visible decks, hiding an entire Deck
+    # detaches its LayoutItemProxy targets. Keep the inactive layer
+    # transparent and disabled outside GridLayout. Returning delegates
+    # must use model order, not the order they rejoin the grid.
+    scaled[bj + "Decks/Decks.qml"].append((
+        "                visible: deckData.visible\n",
+        "                readonly property bool scPair: control.useLayoutProxyDeck && !control.isPortrait &&\n"
+        '                    control.deckViewsCount === 4 && ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0 &&\n'
+        "                    deckView.deckLayout === PerformanceViewDeckInterface.GroupedMain\n"
+        "                readonly property bool scPark: scPair && !deckData.visible\n"
+        "                readonly property int scSlot: scPair && deckData.visible ? control.deckViewsModel.slice(0, index).filter(v => v.deckData.visible).length : -1\n"
+        "                Layout.column: scSlot % 2\n"
+        "                Layout.row: Math.floor(scSlot / 2)\n"
+        "                visible: deckData.visible || scPark\n"
+        "                enabled: !scPark\n"
+        "                opacity: scPark ? 0 : 1\n"
+        "                parent: scPark ? control : gridLayout\n",
+    ))
     scaled[ROOT + "Items/Pads/Pads.qml"].extend([
         ("    readonly property bool isPadLayoutMirrored: !Config.ui.hasFixedPadLayout && deckIndex % 2 == 1\n",
          "    readonly property bool isPadLayoutMirrored: !Config.ui.hasFixedPadLayout && deckIndex % 2 == 1\n"

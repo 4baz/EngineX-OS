@@ -22354,7 +22354,7 @@ scClearAnalyzeResult();
 assert.equal(scAnalyzeJobId,"one");
 assert.equal(poll({state:"running",reason:"checking"}),"Checking…");
 assert.equal(poll({state:"running",completed:3,total:12005,progress:0.00025}),"Analyzing 4/12005");
-assert.equal(poll({state:"waiting",reason:"open"}),"Switch source");
+assert.equal(poll({state:"waiting",reason:"open"}),"Waiting to save");
 assert.equal(poll({state:"waiting",reason:"busy"}),"Library busy");
 assert.equal(poll({state:"done",analyzed:2,skipped:4}),"Done: 2");
 assert.equal(scAnalyzeBusy,false);
