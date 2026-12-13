@@ -652,6 +652,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		}
 		jobs.mu.Unlock()
 	}
+	s.startBatchReplay()
 	return s
 }
 

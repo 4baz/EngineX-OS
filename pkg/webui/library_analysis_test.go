@@ -63,7 +63,7 @@ func (l *retryLibraryAnalyzer) CommitExisting(_ context.Context, _ *analyzer.Pre
 }
 func (*retryLibraryAnalyzer) Import(context.Context, analyzer.Import) (int64, error) { return 1, nil }
 
-func TestLibraryAnalyzeEndpointWritesExistingTrack(t *testing.T) {
+func TestLibraryAnalyzeEndpointIgnoresForceOnProtectedTrack(t *testing.T) {
 	mdb, root, db := testlibrary.Create(t)
 	lib, err := analyzer.OpenLibrary(mdb)
 	if err != nil {
@@ -94,6 +94,8 @@ func TestLibraryAnalyzeEndpointWritesExistingTrack(t *testing.T) {
 	if _, err := db.Exec(`UPDATE PerformanceData SET quickCues=?,loops=?,activeOnLoadLoops=1 WHERE trackId=(SELECT id FROM Track WHERE path='../folder/track.wav')`, []byte("cue"), []byte("loop")); err != nil {
 		t.Fatal(err)
 	}
+	h := analyzerHarness{t: t, db: db}
+	before := h.rowDigest("../folder/track.wav")
 	j := NewJobs(Pipeline{Guard: resourceguard.New(resourceguard.Config{Disabled: true}), Library: lib})
 	defer j.Close()
 	s := New(Config{AccessToken: "test", StateDir: t.TempDir()}, j)
@@ -126,7 +128,7 @@ func TestLibraryAnalyzeEndpointWritesExistingTrack(t *testing.T) {
 		}
 		resp.Body.Close()
 		if status.State == "done" || status.State == "done-with-errors" || status.State == "error" {
-			if status.State != "done" || status.Analyzed != 1 {
+			if status.State != "done" || status.Analyzed != 0 || status.Skipped != 1 {
 				t.Fatalf("analysis status %+v", status)
 			}
 			break
@@ -152,7 +154,7 @@ func TestLibraryAnalyzeEndpointWritesExistingTrack(t *testing.T) {
 	if err := db.QueryRow(`SELECT quickCues,loops,activeOnLoadLoops,beatData FROM PerformanceData WHERE trackId=(SELECT id FROM Track WHERE path='../folder/track.wav')`).Scan(&cues, &loops, &active, &beatData); err != nil {
 		t.Fatal(err)
 	}
-	if bpm != 123 || bpmAnalyzed <= 0 || len(beatData) == 0 || string(cues) != "cue" || string(loops) != "loop" || active != 1 {
+	if before != h.rowDigest("../folder/track.wav") || bpm != 123 || bpmAnalyzed <= 0 || len(beatData) == 0 || string(cues) != "cue" || string(loops) != "loop" || active != 1 {
 		t.Fatalf("locked metadata was clobbered or analysis missing: bpm=%d bpmAnalyzed=%.2f beatData=%d cues=%q loops=%q active=%d", bpm, bpmAnalyzed, len(beatData), cues, loops, active)
 	}
 }
@@ -584,8 +586,8 @@ func TestLibraryAnalysisTOCTOURepreparesOnce(t *testing.T) {
 			if status.State != "done" || fake.prepare.Load() != 2 {
 				t.Fatalf("TOCTOU status=%+v prepare=%d", status, fake.prepare.Load())
 			}
-			if !fake.prepareForced.Load() {
-				t.Fatal("TOCTOU retry did not pass Force=true to PrepareExisting")
+			if fake.prepareForced.Load() {
+				t.Fatal("TOCTOU retry escalated PrepareExisting to Force=true")
 			}
 			if fake.commitForced.Load() {
 				t.Fatal("non-forced TOCTOU retry escalated CommitExisting to Force=true")

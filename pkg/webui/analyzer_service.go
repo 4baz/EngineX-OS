@@ -408,6 +408,11 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
+		if req.Source == "engine-load" {
+			if out = s.pendingBatchAnalysis(ctx, file, useBGX); out != nil {
+				return nil
+			}
+		}
 		var e error
 		if streamV11 {
 			out, e = analyzeTrackProgress(s.jobs, file, t, func(block []byte) error {
