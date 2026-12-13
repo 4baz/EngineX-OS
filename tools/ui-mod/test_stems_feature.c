@@ -1476,7 +1476,9 @@ static void test_shadow_replay(void) {
     assert(!oa_replay(oa_self, &cs, prefs) && oa_count == 0);
     f = fopen("/tmp/test-oa-replay/shadow-v3/peer-1/Contents/x_y.mp3", "wb"); assert(f); fputs("AUDIO", f); fclose(f);
     prefs[12] = 0;
-    assert(oa_replay(oa_self, &cs, prefs) && oa_count == 9 && oa_seen[2] == OA_BEATS);
+    static const int linked[] = {OA_STARTED, OA_TRACK, OA_BEATS, OA_OVERVIEW, OA_OVERVIEW_RGB,
+                                 OA_BEATS, OA_PROGRESS_SIG, OA_TRACK, OA_DONE, OA_FINISHED};
+    assert(oa_replay(oa_self, &cs, prefs) && oa_count == 10 && !memcmp(oa_seen, linked, sizeof linked));
     // RGB-only request on a shadow copy (Engine's copy or the copy itself): no replay.
     static const uint16_t direct[] = u"/tmp/test-oa-replay/shadow-v3/peer-1/Contents/x_y.mp3";
     const struct oa_string ds = {NULL, direct, sizeof direct / sizeof *direct - 1};
@@ -1485,7 +1487,7 @@ static void test_shadow_replay(void) {
     assert(!oa_replay(oa_self, &cs, prefs) && oa_count == 0);
     assert(!oa_replay(oa_self, &ds, prefs) && oa_count == 0);
     prefs[12] = 0;
-    assert(oa_replay(oa_self, &ds, prefs) && oa_count == 9 && oa_seen[2] == OA_BEATS);
+    assert(oa_replay(oa_self, &ds, prefs) && oa_count == 10 && !memcmp(oa_seen, linked, sizeof linked));
     // Shadow-copy choke point: corrupt or missing .perf on a shadow copy (direct
     // OA_SHADOW/peer-* or Engine's inMusicTempFiles copy of it) skips analysis
     // (STARTED -> STOPPED -> FINISHED) and NEVER falls through to OfflineAnalyzer.

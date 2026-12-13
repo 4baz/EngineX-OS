@@ -7974,6 +7974,18 @@ static int oa_skip_shadow(void *o, const char *why, const char *path) {
     return 1;
 }
 
+// Emit each overview once. Linked copies use the source's RGB sidecar when
+// present; deriving RGB from the three-band strip changes its colours.
+static void oa_replay_strip(void *o, const struct oa_perf *p, const char *perf, int rekordbox_stream) {
+    oa_emit_bytes(o, OA_OVERVIEW, p->part[2], p->len[2]);
+    char rgb_path[PATH_MAX + 16], *rgb = NULL;
+    uint32_t rgb_len = 0;
+    snprintf(rgb_path, sizeof rgb_path, "%s.rgb", perf);
+    if (!rekordbox_stream) rgb = oa_read_rgb(rgb_path, &rgb_len);
+    oa_emit_bytes(o, OA_OVERVIEW_RGB, rgb ? rgb : p->part[2], rgb ? rgb_len : p->len[2]);
+    free(rgb);
+}
+
 static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     char path[PATH_MAX];
     struct timespec t0, t1;
@@ -8029,8 +8041,15 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
         return 0;
     }
     oa_emit(o, OA_STARTED, NULL);
-    // The streaming request is for Engine's completed download. The shadow
-    // copy has its own loader timing and keeps the existing settle check.
+    // A verified linked copy already has the source's grid and strip. Show
+    // them while the loader runs. It can still reset the tempo, so commit the
+    // grid and signal completion only at the original settle point.
+    int preview = is_shadow && !regrid && !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE);
+    if (preview) {
+        oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+        if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+        oa_replay_strip(o, &p, perf, 0);
+    }
     int ready = (rekordbox_stream || regrid) ? !__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE) : oa_settle(o, p.part[0], p.len[0]);
     if (!ready) {
         oa_emit(o, OA_STOPPED, NULL);
@@ -8041,20 +8060,9 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     long waited = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
-    oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
-    if (!prefs[12]) {
-        if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
-        oa_emit_bytes(o, OA_OVERVIEW, p.part[2], p.len[2]);
-    }
-    // A shadow copy replays the RGB overview the source's Engine built (stream-sync's
-    // <copy>.perf.rgb), so both units draw one picture; the stored 3-band overview drew
-    // the RGB one in other colours (LEFT, 2026-11-20). Without it, as before.
-    char rgb_path[PATH_MAX + 16], *rgb = NULL;
-    uint32_t rgb_len = 0;
-    snprintf(rgb_path, sizeof rgb_path, "%s.rgb", perf);
-    if (!rekordbox_stream) rgb = oa_read_rgb(rgb_path, &rgb_len);
-    oa_emit_bytes(o, OA_OVERVIEW_RGB, rgb ? rgb : p.part[2], rgb ? rgb_len : p.len[2]);
-    free(rgb);
+    if (!preview) oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
+    if (p.len[1]) oa_emit_bytes(o, OA_BEATS, p.part[1], p.len[1]);
+    if (!preview) oa_replay_strip(o, &p, perf, rekordbox_stream);
     double progress = 1.0, bpm = (float)p.bpm;
     *(float *)((char *)o + OA_PROGRESS) = 1.0f;
     oa_emit(o, OA_PROGRESS_SIG, &progress);
