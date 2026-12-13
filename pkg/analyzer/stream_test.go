@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -212,5 +213,76 @@ func TestAVDecSuccessAndEarlyClose(t *testing.T) {
 	}
 	if err := s2.Close(); err != nil {
 		t.Fatalf("second early Close: %v", err)
+	}
+}
+
+func TestStreamEXA2FrameHintKeepsPCMAligned(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		n    uint64
+		want int64
+	}{
+		{"valid", 78901, 78901}, {"oversized", 1<<48 + 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(dir, "helper-"+tc.name)
+			payload := filepath.Join(dir, "audio-"+tc.name)
+			h := make([]byte, 48)
+			copy(h, "EXA2")
+			binary.LittleEndian.PutUint32(h[4:], 48000)
+			binary.LittleEndian.PutUint32(h[8:], 1)
+			binary.LittleEndian.PutUint32(h[12:], 16)
+			copy(h[16:], "aac")
+			binary.LittleEndian.PutUint64(h[32:], tc.n)
+			binary.LittleEndian.PutUint32(h[40:], math.Float32bits(-0.25))
+			binary.LittleEndian.PutUint32(h[44:], 0x7fc00000)
+			if err := os.WriteFile(payload, h, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec cat \""+payload+"\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ENGINEX_AVDEC", bin)
+			s, err := OpenAVDecFramed("placeholder.m4a", 0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			var pcm [2]float32
+			if n, err := s.ReadMono(pcm[:]); err != nil || n != 2 || pcm != [2]float32{-0.25, 0} {
+				t.Fatalf("PCM: n=%d values=%v err=%v", n, pcm, err)
+			}
+			if got := s.Meta().TotalFramesHint; got != tc.want {
+				t.Fatalf("hint = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStreamNativeMP3PublishesOverviewWithCount(t *testing.T) {
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available to generate fixture")
+	}
+	path := filepath.Join(t.TempDir(), "track.mp3")
+	if out, err := exec.Command(bin, "-v", "error", "-f", "lavfi", "-i", "sine=duration=5:sample_rate=44100", "-c:a", "libmp3lame", path).CombinedOutput(); err != nil {
+		t.Fatalf("generate MP3: %v: %s", err, out)
+	}
+	s, err := openNativeStream(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	n := 0
+	r, meta, err := AnalyzeStream(s, StreamAnalyzeOptions{SkipKey: true, OnOverview: func(b []byte) error {
+		n += len(b)
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.TotalFramesHint < int64(r.TotalSamples) || meta.TotalFramesHint > int64(r.TotalSamples)+4*1152 || n == 0 {
+		t.Fatalf("hint=%d decoded=%d progressive bytes=%d", meta.TotalFramesHint, r.TotalSamples, n)
 	}
 }

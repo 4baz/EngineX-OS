@@ -100,10 +100,7 @@ func newOverviewAccHint(sampleRate float64, totalHint int64) *overviewAcc {
 	cell := max(8, int(math.Round(overviewCellSeconds*sampleRate)))
 	capacity := 4096
 	if totalHint > 0 {
-		capacity = int((totalHint + int64(cell) - 1) / int64(cell))
-		if capacity > maxOverviewCells {
-			capacity = maxOverviewCells
-		}
+		capacity = int(min(int64(maxOverviewCells), (totalHint-1)/int64(cell)+1))
 	}
 	return &overviewAcc{
 		sr:       sampleRate,
@@ -120,21 +117,30 @@ func newOverviewAccHint(sampleRate float64, totalHint int64) *overviewAcc {
 
 // process feeds the next mono samples.
 func (o *overviewAcc) process(chunk []float32) {
-	for _, v := range chunk {
-		x := float64(v)
-		l := o.low.tick(x)
-		m := o.midLP.tick(o.midHP.tick(x))
-		h := o.hi.tick(x)
-		o.cur.sq[0] += l * l
-		o.cur.sq[1] += m * m
-		o.cur.sq[2] += h * h
-		o.cur.abs += math.Abs(h)
-		o.cur.n++
-		if int(o.cur.n) >= o.cellLen {
+	o.total += int64(len(chunk))
+	low, midHP, midLP, high := o.low, o.midHP, o.midLP, o.hi
+	for len(chunk) > 0 {
+		n := min(len(chunk), o.cellLen-int(o.cur.n))
+		sl, sm, sh, ah := o.cur.sq[0], o.cur.sq[1], o.cur.sq[2], o.cur.abs
+		for _, v := range chunk[:n] {
+			x := float64(v)
+			l := low.tick(x)
+			m := midLP.tick(midHP.tick(x))
+			h := high.tick(x)
+			sl += l * l
+			sm += m * m
+			sh += h * h
+			ah += math.Abs(h)
+		}
+		o.cur.sq = [3]float64{sl, sm, sh}
+		o.cur.abs = ah
+		o.cur.n += float64(n)
+		chunk = chunk[n:]
+		if int(o.cur.n) == o.cellLen {
 			o.closeCell()
 		}
 	}
-	o.total += int64(len(chunk))
+	o.low, o.midHP, o.midLP, o.hi = low, midHP, midLP, high
 }
 
 func (o *overviewAcc) closeCell() {

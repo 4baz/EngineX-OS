@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -363,5 +364,36 @@ func TestOverviewSidecarRejectsCompressedRawMismatch(t *testing.T) {
 	}
 	if _, _, err := ParseOverviewSidecar(badMismatch); err == nil {
 		t.Fatal("ParseOverviewSidecar accepted valid-CRC sidecar whose compressed half does not match raw")
+	}
+}
+
+func TestOverviewPeaksAdditionalFormats(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available to generate test fixtures")
+	}
+	for _, tc := range []struct{ ext, codec string }{
+		{"m4a", "aac"}, {"m4a", "alac"}, {"aiff", "pcm_s16be"}, {"caf", "alac"}, {"opus", "libopus"}, {"aac", "aac"}, {"wma", "wmav2"}, {"wav", "adpcm_ima_wav"},
+	} {
+		t.Run(tc.ext+"_"+tc.codec, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "fixture."+tc.ext)
+			out, err := exec.Command(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=44100:duration=1", "-c:a", tc.codec, path).CombinedOutput()
+			if err != nil {
+				t.Fatalf("generate fixture: %v: %s", err, out)
+			}
+			p, err := ComputeOverviewPeaks(context.Background(), path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Raw) != 3099 || p.Samples < 40000 {
+				t.Fatalf("unexpected overview size %d, samples %d", len(p.Raw), p.Samples)
+			}
+			if err := validateOverviewRaw(p.Raw[:]); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Count(p.Raw[24:3096], []byte{0}) == 3072 {
+				t.Fatal("no waveform energy")
+			}
+		})
 	}
 }

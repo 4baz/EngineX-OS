@@ -99,11 +99,20 @@ func openNativeStream(path string, ticker Ticker) (MonoStream, error) {
 		}
 		return s, nil
 	case sniffMP3Sync:
+		// ReadAt keeps the buffered decoder's file position intact.
+		var hint int64
+		if st, e := f.Stat(); e == nil && st.Mode().IsRegular() {
+			if info, e := audioheader.ReadMP3(io.NewSectionReader(f, 0, st.Size()), st.Size()); e == nil && info.Samples > 0 {
+				// go-mp3 may return the leading tag frame; use an upper hint.
+				hint = int64(info.Samples) + int64(info.TagFrameSamples)
+			}
+		}
 		s, err := newMP3Stream(br, f, ticker)
 		if err != nil {
 			_ = f.Close()
 			return nil, err
 		}
+		s.meta.TotalFramesHint = hint
 		return s, nil
 	case sniffAIFF:
 		// Without the helper an uncompressed AIFF is decoded whole (bounded by MaxDecodedSamples).

@@ -10,11 +10,12 @@
  * Usage:
  *   enginex-avdec --check                        exit 0 if stock libav 58/56/3 loads, else 3
  *   enginex-avdec --probe <audio-path>           print key=value stream metadata to stdout
- *   enginex-avdec --framed <audio-path> [sr=0]   write 32-byte EXAD header then mono f32le PCM
+ *   enginex-avdec --framed <audio-path> [sr=0]   write 40-byte EXA2 header then mono f32le PCM
  *   enginex-avdec <audio-path> [target-sr=22050] stream raw mono f32le PCM (sr=0 keeps native rate)
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -208,6 +209,23 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
     return got;
 }
 
+/* Advisory output-frame count, not a decode limit. Use double arithmetic
+ * because stock armhf compilers do not support __int128. */
+static double audio_duration(const AVFormatContext *fmt, int stream_idx) {
+    const AVStream *st = fmt->streams[stream_idx];
+    if (st->duration > 0 && st->time_base.num > 0 && st->time_base.den > 0) {
+        return (double)st->duration * st->time_base.num / st->time_base.den;
+    }
+    return fmt->duration > 0 ? (double)fmt->duration / AV_TIME_BASE : 0.0;
+}
+
+static uint64_t total_frames_hint(double seconds, int rate) {
+    const uint64_t cap = UINT64_C(1) << 48;
+    if (!(seconds > 0.0 && seconds <= 1e7) || rate <= 0) return 0;
+    double estimate = seconds * rate + 0.5;
+    return estimate >= (double)cap ? cap : (uint64_t)estimate;
+}
+
 static int parse_target_sr(const char *s, int *out_sr) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
@@ -238,6 +256,7 @@ int main(int argc, char **argv) {
             return 2;
         }
         probe_only = 1;
+        target_sr = 0;
         path = argv[2];
     } else if (strcmp(argv[1], "--framed") == 0) {
         if (argc < 3) {
@@ -307,22 +326,19 @@ int main(int argc, char **argv) {
     const char *codec_name = api.avcodec_get_name(par->codec_id);
     if (!codec_name) codec_name = "unknown";
 
+    if (target_sr == 0) target_sr = ctx->sample_rate;
+    const double dur_s = audio_duration(fmt, stream_idx);
+    const uint64_t total_frames = total_frames_hint(dur_s, target_sr);
+
     if (probe_only) {
-        double dur_s = 0.0;
-        if (fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0) {
-            dur_s = (double)fmt->duration / (double)AV_TIME_BASE;
-        }
+        const double format_s = fmt->duration > 0 ? (double)fmt->duration / AV_TIME_BASE : 0.0;
         const char *fmt_name = (fmt->iformat && fmt->iformat->name) ? fmt->iformat->name : "unknown";
-        printf("sample_rate=%d\nchannels=%d\nbits=%d\ncodec=%s\nformat=%s\nduration_s=%.6f\n",
-               ctx->sample_rate, ctx->channels, bits, codec_name, fmt_name, dur_s);
+        printf("sample_rate=%d\nchannels=%d\nbits=%d\ncodec=%s\nformat=%s\nduration_s=%.6f\ntotal_frames=%" PRIu64 "\n",
+               ctx->sample_rate, ctx->channels, bits, codec_name, fmt_name, format_s, total_frames);
         fflush(stdout);
         api.avcodec_free_context(&ctx);
         api.avformat_close_input(&fmt);
         return 0;
-    }
-
-    if (target_sr == 0) {
-        target_sr = ctx->sample_rate;
     }
 
     int64_t in_layout = ctx->channel_layout ? (int64_t)ctx->channel_layout : api.av_get_default_channel_layout(ctx->channels);
@@ -350,15 +366,17 @@ int main(int argc, char **argv) {
     setvbuf(stdout, stdout_buf, _IOFBF, sizeof(stdout_buf));
 
     if (framed_mode) {
-        uint8_t hdr[32];
+        uint8_t hdr[40];
         memset(hdr, 0, sizeof(hdr));
-        memcpy(hdr, "EXAD", 4);
+        memcpy(hdr, "EXA2", 4);
         put_le32(hdr + 4, (uint32_t)target_sr);
         put_le32(hdr + 8, (uint32_t)ctx->channels);
         put_le32(hdr + 12, (uint32_t)bits);
         size_t clen = strlen(codec_name);
         if (clen > 15) clen = 15;
         memcpy(hdr + 16, codec_name, clen);
+        put_le32(hdr + 32, (uint32_t)total_frames);
+        put_le32(hdr + 36, (uint32_t)(total_frames >> 32));
         if (fwrite(hdr, 1, sizeof(hdr), stdout) != sizeof(hdr)) {
             api.swr_free(&swr);
             api.avcodec_free_context(&ctx);

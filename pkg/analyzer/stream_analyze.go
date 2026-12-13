@@ -162,10 +162,7 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 	spe := sr / WaveformEntriesPerSecond
 	initCap := 4096
 	if meta.TotalFramesHint > 0 {
-		est := int(math.Ceil(float64(meta.TotalFramesHint) / spe))
-		if est > maxStreamWaveformEntries {
-			est = maxStreamWaveformEntries
-		}
+		est := int(min(float64(maxStreamWaveformEntries), math.Ceil(float64(meta.TotalFramesHint)/spe)))
 		if est > initCap {
 			initCap = est + 16
 		}
@@ -248,71 +245,77 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 		n, rerr := s.ReadMono(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			for i := 0; i < n; i++ {
-				x := float64(chunk[i])
-				totalSq += x * x
+			for len(chunk) > 0 {
+				// Split at the same integer sample as the old per-sample >= check.
+				// flushBin can move the boundary when it coarsens.
+				take := min(int64(len(chunk)), int64(math.Ceil(nextBoundary))-totalSamples)
+				for _, v := range chunk[:take] {
+					x := float64(v)
+					totalSq += x * x
 
-				// Low < 200 Hz (4th order Butterworth)
-				l1 := lp1.b0*x + lp1.z1
-				lp1.z1 = lp1.b1*x - lp1.a1*l1 + lp1.z2
-				lp1.z2 = lp1.b2*x - lp1.a2*l1
-				l2 := lp2.b0*l1 + lp2.z1
-				lp2.z1 = lp2.b1*l1 - lp2.a1*l2 + lp2.z2
-				lp2.z2 = lp2.b2*l1 - lp2.a2*l2
+					// Low < 200 Hz (4th order Butterworth)
+					l1 := lp1.b0*x + lp1.z1
+					lp1.z1 = lp1.b1*x - lp1.a1*l1 + lp1.z2
+					lp1.z2 = lp1.b2*x - lp1.a2*l1
+					l2 := lp2.b0*l1 + lp2.z1
+					lp2.z1 = lp2.b1*l1 - lp2.a1*l2 + lp2.z2
+					lp2.z2 = lp2.b2*l1 - lp2.a2*l2
 
-				// Mid 200 Hz .. 2.5 kHz
-				m1 := mh1.b0*x + mh1.z1
-				mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
-				mh1.z2 = mh1.b2*x - mh1.a2*m1
-				m2 := mh2.b0*m1 + mh2.z1
-				mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
-				mh2.z2 = mh2.b2*m1 - mh2.a2*m2
-				m3 := ml1.b0*m2 + ml1.z1
-				ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
-				ml1.z2 = ml1.b2*m2 - ml1.a2*m3
-				m4 := ml2.b0*m3 + ml2.z1
-				ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
-				ml2.z2 = ml2.b2*m3 - ml2.a2*m4
+					// Mid 200 Hz .. 2.5 kHz
+					m1 := mh1.b0*x + mh1.z1
+					mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
+					mh1.z2 = mh1.b2*x - mh1.a2*m1
+					m2 := mh2.b0*m1 + mh2.z1
+					mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
+					mh2.z2 = mh2.b2*m1 - mh2.a2*m2
+					m3 := ml1.b0*m2 + ml1.z1
+					ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
+					ml1.z2 = ml1.b2*m2 - ml1.a2*m3
+					m4 := ml2.b0*m3 + ml2.z1
+					ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
+					ml2.z2 = ml2.b2*m3 - ml2.a2*m4
 
-				// High > 2.5 kHz
-				h1 := hp1.b0*x + hp1.z1
-				hp1.z1 = hp1.b1*x - hp1.a1*h1 + hp1.z2
-				hp1.z2 = hp1.b2*x - hp1.a2*h1
-				h2 := hp2.b0*h1 + hp2.z1
-				hp2.z1 = hp2.b1*h1 - hp2.a1*h2 + hp2.z2
-				hp2.z2 = hp2.b2*h1 - hp2.a2*h2
+					// High > 2.5 kHz
+					h1 := hp1.b0*x + hp1.z1
+					hp1.z1 = hp1.b1*x - hp1.a1*h1 + hp1.z2
+					hp1.z2 = hp1.b2*x - hp1.a2*h1
+					h2 := hp2.b0*h1 + hp2.z1
+					hp2.z1 = hp2.b1*h1 - hp2.a1*h2 + hp2.z2
+					hp2.z2 = hp2.b2*h1 - hp2.a2*h2
 
-				fl, fm, fh := float32(l2), float32(m4), float32(h2)
-				al, am, ah := fl, fm, fh
-				if al < 0 {
-					al = -al
+					fl, fm, fh := float32(l2), float32(m4), float32(h2)
+					al, am, ah := fl, fm, fh
+					if al < 0 {
+						al = -al
+					}
+					if am < 0 {
+						am = -am
+					}
+					if ah < 0 {
+						ah = -ah
+					}
+					if al > curPeak0 {
+						curPeak0 = al
+					}
+					if am > curPeak1 {
+						curPeak1 = am
+					}
+					if ah > curPeak2 {
+						curPeak2 = ah
+					}
+					curSq0 += fl * fl
+					curSq1 += fm * fm
+					curSq2 += fh * fh
 				}
-				if am < 0 {
-					am = -am
-				}
-				if ah < 0 {
-					ah = -ah
-				}
-				if al > curPeak0 {
-					curPeak0 = al
-				}
-				if am > curPeak1 {
-					curPeak1 = am
-				}
-				if ah > curPeak2 {
-					curPeak2 = ah
-				}
-				curSq0 += fl * fl
-				curSq1 += fm * fm
-				curSq2 += fh * fh
 				hadInBin = true
-
-				totalSamples++
+				chunk = chunk[take:]
+				totalSamples += take
 				if float64(totalSamples) >= nextBoundary {
 					flushBin()
 					nextBoundary = float64(curEntry+1) * spe
 				}
 			}
+			chunk = buf[:n]
 			ov.process(chunk)
 			if opts.OnOverview != nil {
 				if block, ok := ov.progress(meta.TotalFramesHint); ok {

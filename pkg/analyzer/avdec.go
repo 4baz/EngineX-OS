@@ -97,11 +97,11 @@ func (s *RawF32Stream) readPCM(dst []float32) (int, error) {
 	}
 	frames := nRead / 4
 	for i := 0; i < frames; i++ {
-		v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4 : i*4+4]))
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			v = 0
+		u := binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
+		if u&0x7f800000 == 0x7f800000 {
+			u = 0
 		}
-		dst[i] = v
+		dst[i] = math.Float32frombits(u)
 	}
 	if frames == 0 {
 		return 0, io.EOF
@@ -479,7 +479,7 @@ func normalizeCodecFormat(path, codec string) string {
 }
 
 // OpenAVDecFramed launches enginex-avdec in --framed mode (0 = native sample rate),
-// reading the 32-byte EXAD stream metadata header before streaming mono float32 PCM.
+// reading a legacy EXAD or an EXA2 metadata header before mono float32 PCM.
 func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (_ *AVDecStream, err error) {
 	bin := FindAVDecBinary()
 	if bin == "" {
@@ -504,7 +504,18 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (_ *AVDecStream, 
 		}
 		return nil, fmt.Errorf("analyzer: avdec read header: %w", err)
 	}
-	if string(hdr[0:4]) != "EXAD" {
+	var total int64
+	switch string(hdr[:4]) {
+	case "EXAD":
+	case "EXA2":
+		var ext [8]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return nil, fmt.Errorf("analyzer: avdec read EXA2 duration: %w", err)
+		}
+		if n := binary.LittleEndian.Uint64(ext[:]); n <= 1<<48 {
+			total = int64(n)
+		}
+	default:
 		return nil, errors.New("analyzer: avdec invalid header magic")
 	}
 	sr := int(binary.LittleEndian.Uint32(hdr[4:8]))
@@ -522,12 +533,13 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (_ *AVDecStream, 
 		bits = 16
 	}
 	meta := StreamMeta{
-		SampleRate:    sr,
-		Channels:      ch,
-		BitsPerSample: bits,
-		Format:        normalizeCodecFormat(path, codec),
-		Codec:         codec,
-		Decoder:       "avdec",
+		SampleRate:      sr,
+		Channels:        ch,
+		BitsPerSample:   bits,
+		Format:          normalizeCodecFormat(path, codec),
+		Codec:           codec,
+		Decoder:         "avdec",
+		TotalFramesHint: total,
 	}
 	return &AVDecStream{RawF32Stream: newRawF32Stream(r, meta, nil, ticker), proc: proc}, nil
 }
@@ -567,6 +579,7 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 	ch := 2
 	bits := 16
 	codec := ""
+	var duration float64
 	if sr == 0 {
 		if ti, terr := ProbeTimeline(path); terr == nil && ti.SampleRate >= 8000 && ti.SampleRate <= 384000 {
 			sr = ti.SampleRate
@@ -575,7 +588,7 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 		if sr == 0 {
 			if ffprobeBin, perr := exec.LookPath("ffprobe"); perr == nil {
 				out, oerr := probeOutput(control, exec.Command(ffprobeBin, "-v", "error", "-select_streams", "a:0",
-					"-show_entries", "stream=sample_rate,channels,codec_name,bits_per_raw_sample",
+					"-show_entries", "stream=sample_rate,channels,codec_name,bits_per_raw_sample,duration",
 					"-of", "default=noprint_wrappers=1", path))
 				if helperWasCanceled(oerr) {
 					return nil, oerr
@@ -601,6 +614,8 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 							}
 						case "codec_name":
 							codec = v
+						case "duration":
+							duration, _ = strconv.ParseFloat(v, 64)
 						}
 					}
 				}
@@ -626,13 +641,18 @@ func OpenFFmpegStream(path string, targetSR int, ticker Ticker) (*AVDecStream, e
 	if err != nil {
 		return nil, err
 	}
+	var total int64
+	if duration > 0 && duration <= 1e7 {
+		total = int64(min(float64(1<<48), duration*float64(sr)+0.5))
+	}
 	meta := StreamMeta{
-		SampleRate:    sr,
-		Channels:      ch,
-		BitsPerSample: bits,
-		Format:        normalizeCodecFormat(path, codec),
-		Codec:         codec,
-		Decoder:       "ffmpeg",
+		SampleRate:      sr,
+		Channels:        ch,
+		BitsPerSample:   bits,
+		Format:          normalizeCodecFormat(path, codec),
+		Codec:           codec,
+		Decoder:         "ffmpeg",
+		TotalFramesHint: total,
 	}
 	return &AVDecStream{RawF32Stream: newRawF32Stream(r, meta, nil, ticker), proc: proc}, nil
 }
