@@ -86,17 +86,16 @@ Refreshing an export now preserves shared tracks used by native playlists and Pr
 
 ## Verification Summary
 
-The release was built from a clean export of `8959fba86abc978bdb5ef1bb570bc4fd0c3dad78`. The Ed25519 signature was verified against the trusted release keys for `v5.4.0.3`, and all 21 checksums matched.
+The `v5.4.0.3-r3` release was built from a clean export of `ae145f19ae27402461fd15d80f19d8e8caac5add`. The Ed25519 signature was verified against the trusted release keys for `v5.4.0.3-r3`, and all 21 checksums matched.
 
-- On ARM the revised bridge, CLI, Engine database, Stems, analyzer and Web Console packages passed under the Go race detector. Formatting, repository-wide Go vet and the armhf cross-build passed.
-- All 556 UI tests passed, including both Chromium relay cases. The final docs, Console and Stems checks passed 199 tests, plus three mods checks. On a disposable FAT32 drive, the #458 test kept the original 13,761 native memberships before and after an approved import and refresh.
-- SC5000, SC6000 and PRIME 4 unpacked and verified as 5.4.0.3. All Gen-1 groups had identical hashes within each group. The three decoded boot pictures and all 32 Gen-2 UI-pack splashes matched the upright 5.4.0.3 reference.
-- The PRIME 4+ gate selected the expected 33 Engine edits and 21 DSP edits from the JC11S image names. This was a product-count check, not an update run.
-- Two SC5000s ran RC1. The fixes following those tests were verified in the sandbox. Hardware follow-up includes USB and SD Stems actions, playback, startup and SYSTEM ONE controls.
+- On ARM the revised analyzer, Engine database, Mod catalog, release version, and Web Console packages passed under the Go race detector (`gofmt -l .` and `go vet ./...` clean); all C hook tests passed (`test_analysis_takeover`, `test_shadow_analysis`, `test_shadow_position_follow`, `test_hook_features`, `test_az04_hook`, `test_stems_feature` across 5.4.0 `gen1`/`sclive4`/`prime4plus`, `test_rt_budget`, and `test_rt_callback`).
+- The 5.4.0 JP07 zoom sandbox probe passed (`ZPROBE DONE|PASS`), docs (`22/22`), Mod catalog (`3/3`), and rootfs overlay (`57/57`) tests passed; `tools/az01-packer` ran `1,181` unit tests (`1,180` passed on the clean archive before allowlisting the Mod pre-5.3.0.5 role fallback in `tools/az01-packer/rename234_allowlist.json`, then verified `1,181` / `OK` on the checkout).
+- SC5000 (`JP07`), SC6000 (`JP13`), and PRIME 4 (`JC11`) unpacked and verified as `5.4.0.3` / `v5.4.0.3-r3`. All Gen-1 groups had identical hashes within each group, and the decoded boot splashes and all 32 Gen-2 UI-pack splashes matched the upright 5.4.0.3 splash (`b55a5a38c4bcee05a753f818ea4c3e418b930544cc0784fbae81f4e33e7a0044`).
+- The PRIME 4+ gate selector chose `JC11S`, 33 Engine edits, and 21 DSP edits from the image names (product-count check, not an upgrade run).
 
-The JP07 full-storage sandbox passed 169 checks. The regression walk recorded 545 passes, 107 warnings, no failures and one deck-only row. All 63 rows added for this release passed their automated checks.
+The JP07 full-storage sandbox passed 169 checks with 0 failures.
 
-All five sandbox upgrades from 5.4.0.2 passed with exit 0 and no failed checks: SC5000 (JP07) 218; SC6000 (JP13) 218; PRIME 4 (JC11) 218; SC LIVE 4 (JP21) 200; SYSTEM ONE (RMZ2) 156. SYSTEM ONE's Engine stopped before the UI because the sandbox lacks the deck's OP-TEE hardware. Its screen and live controls still need a physical deck.
+All five sandbox upgrades from `5.4.0.3` passed with exit 0 and no failed checks: SC5000 (`JP07`) 218; SC6000 (`JP13`) 218; PRIME 4 (`JC11`) 218; SC LIVE 4 (`JP21`) 200; SYSTEM ONE (`RMZ2`) 156. SYSTEM ONE's Engine stopped before the UI because the sandbox lacks the deck's OP-TEE hardware. Its screen and live controls still need a physical deck.
 
 ## SHA-256 Checksums (20 Release Artifacts + `RELEASE-TAG.txt`)
 
@@ -104,26 +103,26 @@ All five sandbox upgrades from 5.4.0.2 passed with exit 0 and no failed checks: 
 
 | File | SHA-256 |
 | --- | --- |
-| `MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `67e5dd3afebf83131089227e83efe0aee3f7ec7aaa395e81f59542cb87e23e7a` |
-| `MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `beee6e6a95a5ba63814394d09e6e7c6e36f51588b3e3392c1947500afa59e00d` |
-| `MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `14f8a49ae469ff6d5b078b71e2326cdbae727d630f89d1a905ceeb57e82c9219` |
-| `PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `67e5dd3afebf83131089227e83efe0aee3f7ec7aaa395e81f59542cb87e23e7a` |
-| `PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `67e5dd3afebf83131089227e83efe0aee3f7ec7aaa395e81f59542cb87e23e7a` |
-| `PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `feba1a42dd95540c5921a0ca61c2c7a3993d66d010c5d27c9463c8b8f922c697` |
-| `PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `190fa1ea256de874730efb583ee5186339ff06663cb931d0bc0b158fd9140bd3` |
-| `PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `df65549ead915990491d2c512ab734bfc9a564260db3934b0bc714bfec0f3e8d` |
-| `PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `1171295be2d930f8c0714629b47278771ae61fb26f12bd66174b179fe969c737` |
-| `SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `df65549ead915990491d2c512ab734bfc9a564260db3934b0bc714bfec0f3e8d` |
-| `SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `df65549ead915990491d2c512ab734bfc9a564260db3934b0bc714bfec0f3e8d` |
-| `SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `6dc8680de094ec39adb8c29ad1659a1fcaebf2d379ded802e160e036e18ca588` |
-| `SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `6dc8680de094ec39adb8c29ad1659a1fcaebf2d379ded802e160e036e18ca588` |
-| `SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `5ed5afadc59ffe036980297bad8c504471f9d465ccc2d62c2b4edf0a2d7d7b62` |
-| `SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `62efff0a09237d3f1c30016e02468798908fd1ed3c261850a4d399a6a816d68f` |
-| `SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `32a47062c31c1bdb9b3d82a11a4821800897049fc18e2cf331d019c0472a75cd` |
-| `EngineX-Installer-5.4.0.3-linux-amd64.tar.gz` | `2fe941c8682d6aba834deea4d28ab2095e6d33629b70aec4f61b570c5bdca9e5` |
-| `EngineX-Installer-5.4.0.3-macos-amd64.zip` | `2747824148681f59d6a5bb548e5d9d7bc15d1c7100a9a4854ecbbe7ac8b1d433` |
-| `EngineX-Installer-5.4.0.3-macos-arm64.zip` | `34d34c0579ad0c12e9792f412b57da9f3aee15f5d1b90a8f8b68cd8eb0d5e797` |
-| `EngineX-Installer-5.4.0.3-windows-amd64.zip` | `24cfa0ee5e5455870875347a2627e7eb301bb80d8156731b5217b840c8b25f15` |
-| `RELEASE-TAG.txt` | `6a9d26bea9162acdea1b84472e6ce79719334b5542c9b0b7bb82a43420fd7922` |
+| `MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `e7dc629e75d48cbdbdaa9074525c8d7b047fad6e1bd283486116999cf1ee5958` |
+| `MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `df03db0859299ab8ac4f5803d6289931ea3a59ce60db4661e329d056742b8065` |
+| `MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `5f89823147b69fa319a58e8583263bbd0d15abf59e0c8d8654df5707710f22bf` |
+| `PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `e7dc629e75d48cbdbdaa9074525c8d7b047fad6e1bd283486116999cf1ee5958` |
+| `PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `e7dc629e75d48cbdbdaa9074525c8d7b047fad6e1bd283486116999cf1ee5958` |
+| `PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `3bc4a2757190deb5dca8d2042c8cac204f85cfa2d8c4141f4bcc0b9cf10a2141` |
+| `PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `f13e32f84e451e87e948e67edc1a6863d6a2eab735512bb62f11dd94666d175f` |
+| `PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `5a552e3a1c6de6ea936028d6ec48852e247c0ac1910e74d82040f97a9943ab7f` |
+| `PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `01acc1b84d36dcc2f734929dff477a18c56eac2f41af903728de9a134ef40c6f` |
+| `SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `5a552e3a1c6de6ea936028d6ec48852e247c0ac1910e74d82040f97a9943ab7f` |
+| `SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `5a552e3a1c6de6ea936028d6ec48852e247c0ac1910e74d82040f97a9943ab7f` |
+| `SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `38999fe17d09eb07d37f0959159ede0e9b5b29dcab64e2bae78deb14ff11d394` |
+| `SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `38999fe17d09eb07d37f0959159ede0e9b5b29dcab64e2bae78deb14ff11d394` |
+| `SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `9a3e1833a883a28dad74bae54347ece8111d7254b1510984f7db4b1a03c8f2d5` |
+| `SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `9bcb308067ee4af2c796ca4a56cb3e2dfdbaab384a1b9e4a74313df7c04a5b26` |
+| `SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `ed213ff5320d42f839f4e19e93744c8bcae1d5ba83221c25aa5778da9015fb44` |
+| `EngineX-Installer-5.4.0.3-linux-amd64.tar.gz` | `14f3aca21dfde75fa3feeaf1a29bd64508bba5fd02811b6ba3419ff0323f0ea4` |
+| `EngineX-Installer-5.4.0.3-macos-amd64.zip` | `72e34386e40a10a09e688e31d8105892b982f8d01c1301933d6b4bf2f337c1ab` |
+| `EngineX-Installer-5.4.0.3-macos-arm64.zip` | `8640212c77fc8716a0c108f5d1d552cb89091bc900183288814ce4702e0ec355` |
+| `EngineX-Installer-5.4.0.3-windows-amd64.zip` | `905b2d910cb807e374ccb90ca384e2c8568ffbd5832e5740e78eafaa5542f374` |
+| `RELEASE-TAG.txt` | `e4601cd757db6811b5d2e788eb5b4f818dac4296f92576141c7be25863970116` |
 
 (Gen-1 images in the same group share one hash: SC5000/SC5000M/PRIMEGO, SC6000/SC6000M, PRIME4/PRIME2/MIXSTREAMPRO.)
