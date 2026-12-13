@@ -115,7 +115,9 @@ func (c *LiveStemsController) RunRendererWatch(ctx context.Context, interval tim
 	}()
 	for ctx.Err() == nil {
 		c.mu.Lock()
-		c.syncRenderer(c.renderer())
+		if c.enabled || c.appliedEnabled {
+			c.syncRenderer(c.renderer())
+		}
 		c.mu.Unlock()
 		select {
 		case <-ctx.Done():

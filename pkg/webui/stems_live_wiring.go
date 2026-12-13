@@ -84,7 +84,7 @@ func (s *Server) ensureLiveStems() *http.ServeMux {
 	svc.wg.Add(1)
 	go func() {
 		defer svc.wg.Done()
-		ctrl.RunRendererWatch(watchCtx, 0)
+		ctrl.RunRendererWatch(watchCtx, time.Second)
 	}()
 	return mux
 }

@@ -650,3 +650,20 @@ func TestStemsRelaySegmentShortReply(t *testing.T) {
 		t.Fatalf("upstream truncation lost: %d, %q, %v", resp.StatusCode, b, err)
 	}
 }
+
+func TestStemsRelaySegmentRejectsOversizedBody(t *testing.T) {
+	var calls atomic.Int32
+	s := segmentRelay(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "should not be reached", 500)
+	})
+	h := s.routes()
+	req := httptest.NewRequest("POST", "/v1/stems/segment", strings.NewReader("EXLS"))
+	req.ContentLength = stemsSegmentMaxBody + 1
+	req.Header.Set("Authorization", "Bearer "+defaultPassword)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge || calls.Load() != 0 {
+		t.Fatalf("oversized segment status=%d calls=%d, want 413/0", w.Code, calls.Load())
+	}
+}

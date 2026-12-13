@@ -31,8 +31,9 @@ const (
 	// enginex-stemsd for an in-body closing frame, so it need not see the trailer.
 	stemsFramingHeader = "X-Stems-Framing"
 	// stemsCredential is the LoadCredential= name in the systemd drop-in.
-	stemsCredential = "stems-token"
-	stemsIdleWrite  = 30 * time.Second
+	stemsCredential     = "stems-token"
+	stemsIdleWrite      = 30 * time.Second
+	stemsSegmentMaxBody = (32 << 20) + 56
 )
 
 var (
@@ -180,6 +181,10 @@ func (p *stemsProxy) health(w http.ResponseWriter, r *http.Request) {
 // segment streams one EXLS upload and its EXLR reply. The daemon validates the
 // frames; unlike /v1/engine there is no greeting, upload tracker or trailer.
 func (p *stemsProxy) segment(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > stemsSegmentMaxBody {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "stems segment too large"})
+		return
+	}
 	token, err := p.token()
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": "stems backend credential unreadable"})
@@ -192,7 +197,8 @@ func (p *stemsProxy) segment(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	deadline, _ := ctx.Deadline()
 	_ = rc.SetReadDeadline(deadline)
-	out, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url("/v1/stems/segment"), r.Body)
+	limitedBody := http.MaxBytesReader(w, r.Body, stemsSegmentMaxBody)
+	out, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url("/v1/stems/segment"), limitedBody)
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": "invalid stems backend"})
 		return
@@ -204,6 +210,11 @@ func (p *stemsProxy) segment(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := p.transport.RoundTrip(out)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "stems segment too large"})
+			return
+		}
 		if r.Context().Err() != nil {
 			w.WriteHeader(499) // deck canceled; not a backend outage
 			return

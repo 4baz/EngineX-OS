@@ -109,6 +109,7 @@ func Main() {
 		if err := server.Shutdown(c); err != nil {
 			server.Close()
 		}
+		_ = b.Close()
 		close(shutdownDone)
 	}()
 	fmt.Fprintln(os.Stderr, "enginex-stemsd listening on", *listen, "backend", name)
