@@ -2067,6 +2067,9 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	if cerr != nil {
 		return meta, nil, cerr
 	}
+	if tl.Exact && tl.FFmpegToEngineSamples != 0 && meta.Decoder != "mp3" {
+		analyzer.ShiftOverview(res, tl.FFmpegToEngineSamples)
+	}
 
 	if sa != nil {
 		bgRes, bgErr := sa.Finish()
