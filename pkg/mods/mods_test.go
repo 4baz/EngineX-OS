@@ -126,8 +126,9 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	if err != nil || len(paths) != 13 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
-	mgr := NewManager("", filepath.Join(t.TempDir(), "ui"))
-	mgr.runScript = func(Mod, string) error { return nil }
+	deck := testCompatibilityDeck(t)
+	deck.host = modHost{"5.4.0", "jc11"}
+	mgr := deck.manager
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -151,6 +152,12 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 				t.Fatalf("%s should be rejected as built in, got %v", name, err)
 			}
 			continue
+		}
+		if strings.HasPrefix(name, "xdj-az-ui-theme-") {
+			player := testCompatibilityDeck(t)
+			player.host = modHost{"5.4.0", "jp07"}
+			_, err := player.manager.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
 		}
 		mod, err := mgr.InstallArchive(bytes.NewReader(data))
 		if err != nil {
