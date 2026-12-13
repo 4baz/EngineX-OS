@@ -1,7 +1,9 @@
 package analyzer
 
 import (
+	"bytes"
 	"math"
+	"reflect"
 	"testing"
 )
 
@@ -65,5 +67,58 @@ func TestStreamWaveformKeepsTheTailAfterCoarseningAtEOF(t *testing.T) {
 	last := res.Waveform[len(res.Waveform)-1]
 	if last.HighValue != 255 {
 		t.Fatalf("last entry %+v: the tail's pulse is not the waveform's peak", last)
+	}
+}
+
+type waveformShortReads struct {
+	MonoStream
+}
+
+func (s waveformShortReads) ReadMono(dst []float32) (int, error) {
+	return s.MonoStream.ReadMono(dst[:min(len(dst), 1301)])
+}
+
+// Compare actual stream analysis results and progressive overview bytes, even
+// when input reads, waveform entries and energy cells have different lengths.
+func TestBiquadSIMDWaveformKernelNEON(t *testing.T) {
+	if !hasBandPair64SIMD {
+		t.Skip("float64 ASIMD unavailable; keeping scalar analysis on this architecture")
+	}
+	old := maxStreamWaveformEntries
+	maxStreamWaveformEntries = 128
+	t.Cleanup(func() { maxStreamWaveformEntries = old })
+	for _, sr := range []int{44100, 48000, 96000, 192000} {
+		signal := make([]float32, sr*4+773)
+		for i := range signal {
+			x := float64(i) / float64(sr)
+			signal[i] = float32((.2+.15*math.Sin(10*x))*math.Sin(2*math.Pi*200*x) + .16*math.Sin(2*math.Pi*1700*x) + .1*math.Sin(2*math.Pi*6100*x))
+		}
+		signal[0], signal[len(signal)-1] = -1, 1
+		a := &Audio{Samples: signal, SampleRate: sr, Channels: 1, BitsPerSample: 32, Format: "wav"}
+		run := func(vector bool) (*Result, []byte) {
+			var progress []byte
+			opts := StreamAnalyzeOptions{SkipKey: true, OnOverview: func(block []byte) error {
+				progress = append(progress, block...)
+				return nil
+			}}
+			r, _, err := analyzeStream(waveformShortReads{newMemStream(a)}, opts, vector)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r, progress
+		}
+		old, oldProgress := run(false)
+		got, gotProgress := run(true)
+		if !reflect.DeepEqual(got.Waveform, old.Waveform) {
+			for i := range old.Waveform {
+				if i >= len(got.Waveform) || old.Waveform[i] != got.Waveform[i] {
+					t.Fatalf("%d Hz RGB waveform differs at %d: scalar %+v, vector %+v", sr, i, old.Waveform[i], got.Waveform[i])
+				}
+			}
+			t.Fatalf("%d Hz RGB waveform length differs", sr)
+		}
+		if !reflect.DeepEqual(got, old) || !bytes.Equal(gotProgress, oldProgress) {
+			t.Fatalf("%d Hz: result metadata or progressive overview differs", sr)
+		}
 	}
 }

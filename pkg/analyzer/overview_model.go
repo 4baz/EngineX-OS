@@ -72,6 +72,7 @@ type overviewCell struct {
 // each ~1.5 ms cell so that the 1024 bins, whose length is known only at the end, can be cut from it.
 type overviewAcc struct {
 	sr                    float64
+	vector                bool
 	low, midHP, midLP, hi biquadFast
 	cellLen, winCells     int
 	cur                   overviewCell // the cell being filled
@@ -104,6 +105,7 @@ func newOverviewAccHint(sampleRate float64, totalHint int64) *overviewAcc {
 	}
 	return &overviewAcc{
 		sr:       sampleRate,
+		vector:   hasBandPair64SIMD,
 		low:      makeLowpassFast(sampleRate, overviewLowHz, butterworthQ),
 		midHP:    makeHighpassFast(sampleRate, overviewMidLowHz, butterworthQ),
 		midLP:    makeLowpassFast(sampleRate, overviewMidHighHz, butterworthQ),
@@ -119,18 +121,29 @@ func newOverviewAccHint(sampleRate float64, totalHint int64) *overviewAcc {
 func (o *overviewAcc) process(chunk []float32) {
 	o.total += int64(len(chunk))
 	low, midHP, midLP, high := o.low, o.midHP, o.midLP, o.hi
+	pair := newBandPair64(low, high)
 	for len(chunk) > 0 {
 		n := min(len(chunk), o.cellLen-int(o.cur.n))
 		sl, sm, sh, ah := o.cur.sq[0], o.cur.sq[1], o.cur.sq[2], o.cur.abs
-		for _, v := range chunk[:n] {
-			x := float64(v)
-			l := low.tick(x)
-			m := midLP.tick(midHP.tick(x))
-			h := high.tick(x)
-			sl += l * l
-			sm += m * m
-			sh += h * h
-			ah += math.Abs(h)
+		if o.vector {
+			stats := [4]float64{sl, sh, ah}
+			overviewPairASIMD(&stats, &pair, chunk[:n])
+			sl, sh, ah = stats[0], stats[1], stats[2]
+			for _, v := range chunk[:n] {
+				m := midLP.tick(midHP.tick(float64(v)))
+				sm += m * m
+			}
+		} else {
+			for _, v := range chunk[:n] {
+				x := float64(v)
+				l := low.tick(x)
+				m := midLP.tick(midHP.tick(x))
+				h := high.tick(x)
+				sl += l * l
+				sm += m * m
+				sh += h * h
+				ah += math.Abs(h)
+			}
 		}
 		o.cur.sq = [3]float64{sl, sm, sh}
 		o.cur.abs = ah
@@ -139,6 +152,9 @@ func (o *overviewAcc) process(chunk []float32) {
 		if int(o.cur.n) == o.cellLen {
 			o.closeCell()
 		}
+	}
+	if o.vector {
+		pair.restore(&low, &high)
 	}
 	o.low, o.midHP, o.midLP, o.hi = low, midHP, midLP, high
 }

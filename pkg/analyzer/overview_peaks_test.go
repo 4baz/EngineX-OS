@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -395,5 +396,123 @@ func TestOverviewPeaksAdditionalFormats(t *testing.T) {
 				t.Fatal("no waveform energy")
 			}
 		})
+	}
+}
+
+func TestOverviewPeaksMP3HelperPreservesStereoAndFallback(t *testing.T) {
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg needed to generate mono and out-of-phase stereo MP3 fixtures")
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		label, expr string
+		channels    int
+	}{
+		{"mono", "0.3*sin(2*PI*310*t)", 1},
+		{"stereo", "0.3*sin(2*PI*310*t)|-0.3*sin(2*PI*310*t)", 2},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			path := filepath.Join(dir, tc.label+".mp3")
+			out, err := exec.Command(bin, "-v", "error", "-f", "lavfi", "-i", "aevalsrc="+tc.expr+":s=44100:d=1", "-ac", strconv.Itoa(tc.channels), "-c:a", "libmp3lame", path).CombinedOutput()
+			if err != nil {
+				t.Fatalf("generate MP3: %v: %s", err, out)
+			}
+			helper := filepath.Join(dir, "avdec-"+tc.label)
+			payload := writeFakeEXADPayload(t, dir, tc.label+".exad", 32000, 32000)
+			d, err := os.ReadFile(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binary.LittleEndian.PutUint32(d[8:12], uint32(tc.channels))
+			copy(d[16:], "mp3")
+			if err := os.WriteFile(payload, d, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(helper, []byte("#!/bin/sh\nexec cat '"+payload+"'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ENGINEX_AVDEC", helper)
+			got, err := ComputeOverviewPeaks(context.Background(), path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.channels == 1 {
+				if got.SampleRate != 32000 || got.Samples != 32000 {
+					t.Fatalf("mono helper not used: %+v", got.SampleRate)
+				}
+			} else if got.Channels != 2 || got.SampleRate != 44100 || bytes.Count(got.Raw[24:3096], []byte{0}) == 3072 {
+				t.Fatalf("stereo lost through helper: channels=%d rate=%d", got.Channels, got.SampleRate)
+			}
+			if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 3\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			fallback, err := ComputeOverviewPeaks(context.Background(), path, nil)
+			if err != nil || fallback.SampleRate != 44100 {
+				t.Fatalf("native fallback: rate or error: %v", err)
+			}
+			if tc.channels == 2 && got.Raw != fallback.Raw {
+				t.Fatal("helper presence changed stereo bytes")
+			}
+		})
+	}
+}
+
+func TestOverviewPeaksMP3StereoAVDecPreservesOutOfPhasePeaks(t *testing.T) {
+	dir := t.TempDir()
+	mp3Path := filepath.Join(dir, "dummy.mp3")
+	// Minimal MP3 sync header so sniffMP3Sync routes into sniffMP3Sync case.
+	mp3Hdr := append([]byte{0xff, 0xfb, 0x90, 0x00}, make([]byte, 512)...)
+	if err := os.WriteFile(mp3Path, mp3Hdr, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	const sr = 44100
+	const frames = 22050
+	var exa3 bytes.Buffer
+	var hdr [40]byte
+	copy(hdr[0:4], "EXA3")
+	binary.LittleEndian.PutUint32(hdr[4:8], sr)
+	binary.LittleEndian.PutUint32(hdr[8:12], 2)
+	binary.LittleEndian.PutUint32(hdr[12:16], 16)
+	copy(hdr[16:32], "mp3")
+	binary.LittleEndian.PutUint64(hdr[32:40], frames)
+	exa3.Write(hdr[:])
+	for i := 0; i < frames; i++ {
+		s := float32(0.45 * math.Sin(2*math.Pi*310*float64(i)/sr))
+		_ = binary.Write(&exa3, binary.LittleEndian, s)
+		_ = binary.Write(&exa3, binary.LittleEndian, -s)
+	}
+	payload := filepath.Join(dir, "stereo.exa3")
+	if err := os.WriteFile(payload, exa3.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	helper := filepath.Join(dir, "avdec-exa3")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\nif [ \"$1\" = \"--framed-stereo\" ]; then exec cat '"+payload+"'; fi\nexit 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENGINEX_AVDEC", helper)
+
+	got, err := ComputeOverviewPeaks(context.Background(), mp3Path, nil)
+	if err != nil {
+		t.Fatalf("EXA3 stereo ComputeOverviewPeaks: %v", err)
+	}
+	if got.Channels != 2 || got.SampleRate != sr || got.Samples != frames {
+		t.Fatalf("got channels=%d sr=%d samples=%d, want 2/%d/%d", got.Channels, got.SampleRate, got.Samples, sr, frames)
+	}
+	if bytes.Count(got.Raw[24:3096], []byte{0}) == 3072 {
+		t.Fatal("out-of-phase EXA3 stereo peaks collapsed to zero")
+	}
+
+	// Verify context cancellation surfaces instead of falling back.
+	slowHelper := filepath.Join(dir, "avdec-slow")
+	if err := os.WriteFile(slowHelper, []byte("#!/bin/sh\nsleep 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENGINEX_AVDEC", slowHelper)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := ComputeOverviewPeaks(ctx, mp3Path, nil); err == nil {
+		t.Fatal("expected canceled EXA3 helper to fail without falling back")
 	}
 }

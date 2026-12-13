@@ -51,3 +51,45 @@ func TestBiquadSIMDMonoOverviewMatchesLegacyBins(t *testing.T) {
 		}
 	}
 }
+
+func TestBiquadSIMDStereoOverviewMatchesLegacyBins(t *testing.T) {
+	for _, rate := range []int{44100, 48000, 96000, 192000} {
+		left, right := make([]float32, 82017), make([]float32, 82017)
+		for i := range left {
+			x := float64(i) / float64(rate)
+			left[i] = float32(.45 * math.Sin(2*math.Pi*161*x))
+			right[i] = float32(.35*math.Sin(2*math.Pi*917*x) + .28*math.Sin(2*math.Pi*6319*x))
+		}
+		left[3], right[257], right[len(right)-1] = .95, -.85, 1
+		for _, total := range []int64{0, int64(len(left)), int64(len(left) - 15)} {
+			old, err := newPeakFilterBank(rate, 2, 32, total)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, err := newPeakFilterBank(rate, 2, 32, total)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, x := range left {
+				old.pushFloatSample(x, right[i], true)
+			}
+			for i := 0; i < len(left); i += 733 {
+				j := min(i+733, len(left))
+				block.feedFloat32Stereo(left[i:j], right[i:j])
+			}
+			w, err := old.finish("pcm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := block.finish("pcm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range w.Raw {
+				if g.Raw[i] != v {
+					t.Fatalf("NEON=%v rate=%d total=%d byte=%d expected %d got %d", hasMonoPeakSIMD, rate, total, i, v, g.Raw[i])
+				}
+			}
+		}
+	}
+}

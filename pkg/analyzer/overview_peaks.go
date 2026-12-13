@@ -419,14 +419,22 @@ func (b *peakFilterBank) feedInt32(s0, s1 []int32) {
 	if bs == 0 {
 		return
 	}
-	if s1 == nil && useMonoPeakSIMD(b.sr) {
-		var mono [1024]float32
+	if useMonoPeakSIMD(b.sr) {
+		var left, right [4096]float32
 		for len(s0) > 0 {
-			n := min(len(s0), len(mono))
+			n := min(len(s0), len(left))
 			for i, v := range s0[:n] {
-				mono[i] = float32(v) * b.scale
+				left[i] = float32(v) * b.scale
 			}
-			b.feedFloat32Mono(mono[:n])
+			if s1 == nil {
+				b.feedFloat32Mono(left[:n])
+			} else {
+				for i, v := range s1[:n] {
+					right[i] = float32(v) * b.scale
+				}
+				b.feedFloat32Stereo(left[:n], right[:n])
+				s1 = s1[n:]
+			}
 			s0 = s0[n:]
 		}
 		return
@@ -791,6 +799,11 @@ func clampPeakByte(v float32) byte {
 	return byte(iv)
 }
 
+type ctxTicker struct{ ctx context.Context }
+
+func (c ctxTicker) Context() context.Context { return c.ctx }
+func (c ctxTicker) Tick() error              { return c.ctx.Err() }
+
 // ComputeOverviewPeaks decodes path in a single pass and builds
 // Engine's 1024-bin 3-band peak overview (3099-byte raw + qCompressed blobs).
 // Native PCM fast paths are retained; other containers use the streaming decoder.
@@ -800,13 +813,17 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 			return nil, err
 		}
 	}
+	helperTicker := ticker
+	if helperTicker == nil && ctx != nil {
+		helperTicker = ctxTicker{ctx: ctx}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	br, kind, err := openSniffedAudio(f, path, ticker)
+	br, kind, err := openSniffedAudio(f, path, helperTicker)
 	if err != nil {
 		return nil, err
 	}
@@ -835,8 +852,39 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 			return computeOggPeaks(br, ticker)
 		}
 	case sniffMP3Sync:
-		ov, err := computeMP3Peaks(br, ticker)
-		if err == nil || helperWasCanceled(err) {
+		canceled := func(err error) bool {
+			return helperWasCanceled(err) || (ctx != nil && ctx.Err() != nil)
+		}
+		if FindAVDecBinary() != "" {
+			if avs, err := OpenAVDecFramedStereo(path, 0, helperTicker); err == nil {
+				ov, err := consumeStereoPeakStream(ctx, avs)
+				if err == nil || canceled(err) {
+					return ov, err
+				}
+			} else if canceled(err) {
+				return nil, err
+			}
+			// Fallback to mono-only EXAD/EXA2 helper when available (e.g. older binary).
+			if peakMP3IsMono(f) {
+				av, err := OpenAVDecFramed(path, 0, helperTicker)
+				if err == nil {
+					if av.Meta().Channels == 1 {
+						ov, err := consumePeakStream(ctx, av)
+						if err == nil || canceled(err) {
+							return ov, err
+						}
+					} else {
+						_ = av.Close()
+					}
+				} else if canceled(err) {
+					return nil, err
+				}
+			}
+		}
+		// OpenAVDecFramed* opens its own descriptor. Our reader is still
+		// at the post-ID3 position and needs no rewind on fallback.
+		ov, err := computeMP3Peaks(br, helperTicker)
+		if err == nil || canceled(err) {
 			return ov, err
 		}
 	case sniffAIFF:
@@ -848,7 +896,16 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 			return nil, err
 		}
 	}
-	return computeStreamPeaks(ctx, path, ticker)
+	return computeStreamPeaks(ctx, path, helperTicker)
+}
+
+func peakMP3IsMono(f *os.File) bool {
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	info, err := audioheader.ReadMP3(io.NewSectionReader(f, 0, st.Size()), st.Size())
+	return err == nil && info.Channels == 1
 }
 
 func peekOverviewHeader(br *bufio.Reader) []byte {
@@ -886,14 +943,49 @@ func consumePeakStream(ctx context.Context, s MonoStream) (*OverviewPeaks, error
 		return nil, err
 	}
 	buf := make([]float32, 4096)
+	return runPeakConsumeLoop(ctx, bank, meta.Format, func() (int, error) {
+		n, err := s.ReadMono(buf)
+		if n > 0 {
+			bank.feedFloat32Mono(buf[:n])
+		}
+		return n, err
+	})
+}
+
+func consumeStereoPeakStream(ctx context.Context, s *AVDecStereoStream) (*OverviewPeaks, error) {
+	defer s.Close()
+	meta := s.Meta()
+	outCh := s.OutChannels()
+	bank, err := newPeakFilterBank(meta.SampleRate, outCh, 32, 0)
+	if err != nil {
+		return nil, err
+	}
+	left := make([]float32, 4096)
+	var right []float32
+	if outCh == 2 {
+		right = make([]float32, 4096)
+	}
+	return runPeakConsumeLoop(ctx, bank, meta.Format, func() (int, error) {
+		n, err := s.ReadChannels(left, right)
+		if n > 0 {
+			if right != nil {
+				bank.feedFloat32Stereo(left[:n], right[:n])
+			} else {
+				bank.feedFloat32Mono(left[:n])
+			}
+		}
+		return n, err
+	})
+}
+
+func runPeakConsumeLoop(ctx context.Context, bank *peakFilterBank, format string, step func() (int, error)) (*OverviewPeaks, error) {
 	for {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
-		n, err := s.ReadMono(buf)
-		bank.feedFloat32Mono(buf[:n])
+		n, err := step()
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -907,7 +999,7 @@ func consumePeakStream(ctx context.Context, s MonoStream) (*OverviewPeaks, error
 			return nil, io.ErrNoProgress
 		}
 	}
-	return bank.finish(meta.Format)
+	return bank.finish(format)
 }
 
 // peakMonoState is a structure of arrays for four NEON lanes. Stage 1
@@ -962,67 +1054,102 @@ func useMonoPeakSIMD(rate int) bool {
 	return rate <= 48000 && hasMonoPeakSIMD
 }
 
-func (b *peakFilterBank) feedFloat32Mono(samples []float32) {
-	var s peakMonoState
-	for lane, f := range [3]*biquad32{&b.lpL, &b.bp1L, &b.hpL} {
+func (b *peakFilterBank) peakSpan() (lo, mid, hi *float32, boundary int64) {
+	if b.total > 0 {
+		for b.sampleIdx >= b.nextBinStart {
+			b.bin++
+			if b.bin == OverviewEntries-1 {
+				b.nextBinStart = 1 << 62
+			} else {
+				b.nextBinStart = (int64(b.bin+1)*b.total + OverviewEntries - 1) / OverviewEntries
+			}
+		}
+		return &b.pkL[b.bin], &b.pkM[b.bin], &b.pkH[b.bin], b.nextBinStart
+	} else {
+		if b.sampleIdx >= b.nextBucketStart {
+			b.bucketIdx++
+			if b.bucketIdx == overviewFineBuckets {
+				half := overviewFineBuckets / 2
+				for i := range half {
+					b.fineL[i] = max(b.fineL[2*i], b.fineL[2*i+1])
+					b.fineM[i] = max(b.fineM[2*i], b.fineM[2*i+1])
+					b.fineH[i] = max(b.fineH[2*i], b.fineH[2*i+1])
+				}
+				clear(b.fineL[half:])
+				clear(b.fineM[half:])
+				clear(b.fineH[half:])
+				b.bucketWidth *= 2
+				b.bucketIdx = half
+			}
+			b.nextBucketStart += b.bucketWidth
+		}
+		return &b.fineL[b.bucketIdx], &b.fineM[b.bucketIdx], &b.fineH[b.bucketIdx], b.nextBucketStart
+	}
+}
+
+func makePeakChannel(lp, mid1, mid2, hp *biquad32) (s peakMonoState) {
+	for lane, f := range [3]*biquad32{lp, mid1, hp} {
 		s[0][lane], s[1][lane], s[2][lane] = f.b0, f.b1, f.b2
 		s[3][lane], s[4][lane], s[5][lane], s[6][lane] = f.a1, f.a2, f.z1, f.z2
 	}
-	f := &b.bp2L
-	s[7][1], s[8][1], s[9][1], s[10][1], s[11][1], s[12][1] = f.b0, f.b2, f.a1, f.a2, f.z1, f.z2
-	// Leave high-rate precision unchanged and avoid executing NEON
-	// on armv7 hardware that doesn't advertise it.
-	vector := useMonoPeakSIMD(b.sr)
-	for len(samples) > 0 {
-		var lo, mid, hi *float32
-		var boundary int64
-		if b.total > 0 {
-			for b.sampleIdx >= b.nextBinStart {
-				b.bin++
-				if b.bin == OverviewEntries-1 {
-					b.nextBinStart = 1 << 62
-				} else {
-					b.nextBinStart = (int64(b.bin+1)*b.total + OverviewEntries - 1) / OverviewEntries
-				}
-			}
-			lo, mid, hi = &b.pkL[b.bin], &b.pkM[b.bin], &b.pkH[b.bin]
-			boundary = b.nextBinStart
-		} else {
-			if b.sampleIdx >= b.nextBucketStart {
-				b.bucketIdx++
-				if b.bucketIdx == overviewFineBuckets {
-					half := overviewFineBuckets / 2
-					for i := range half {
-						b.fineL[i] = max(b.fineL[2*i], b.fineL[2*i+1])
-						b.fineM[i] = max(b.fineM[2*i], b.fineM[2*i+1])
-						b.fineH[i] = max(b.fineH[2*i], b.fineH[2*i+1])
-					}
-					clear(b.fineL[half:])
-					clear(b.fineM[half:])
-					clear(b.fineH[half:])
-					b.bucketWidth *= 2
-					b.bucketIdx = half
-				}
-				b.nextBucketStart += b.bucketWidth
-			}
-			lo, mid, hi = &b.fineL[b.bucketIdx], &b.fineM[b.bucketIdx], &b.fineH[b.bucketIdx]
-			boundary = b.nextBucketStart
-		}
-		n := min(int64(len(samples)), boundary-b.sampleIdx)
-		peaks := [4]float32{*lo, *mid, *hi}
-		if vector {
-			monoPeakNEON(&peaks, &s, samples[:n])
-		} else {
-			monoPeakScalar(&peaks, &s, samples[:n])
-		}
-		*lo, *mid, *hi = peaks[0], peaks[1], peaks[2]
-		b.sampleIdx += n
-		samples = samples[n:]
-	}
-	for lane, f := range [3]*biquad32{&b.lpL, &b.bp1L, &b.hpL} {
+	s[7][1], s[8][1], s[9][1], s[10][1], s[11][1], s[12][1] = mid2.b0, mid2.b2, mid2.a1, mid2.a2, mid2.z1, mid2.z2
+	return s
+}
+
+func savePeakChannel(s *peakMonoState, lp, mid1, mid2, hp *biquad32) {
+	for lane, f := range [3]*biquad32{lp, mid1, hp} {
 		f.z1, f.z2 = s[5][lane], s[6][lane]
 	}
-	f.z1, f.z2 = s[11][1], s[12][1]
+	mid2.z1, mid2.z2 = s[11][1], s[12][1]
+}
+
+func (b *peakFilterBank) feedFloat32Mono(samples []float32) {
+	b.feedPeakChannels(samples, nil)
+}
+
+func (b *peakFilterBank) feedFloat32Stereo(left, right []float32) {
+	b.feedPeakChannels(left, right)
+}
+
+func (b *peakFilterBank) feedPeakChannels(left, right []float32) {
+	if len(left) == 0 {
+		return
+	}
+	// Each channel keeps independent state. Both kernels accumulate into
+	// the same three maxima only after filtering, never by downmixing.
+	lstate := makePeakChannel(&b.lpL, &b.bp1L, &b.bp2L, &b.hpL)
+	var rstate peakMonoState
+	stereo := right != nil
+	if stereo {
+		rstate = makePeakChannel(&b.lpR, &b.bp1R, &b.bp2R, &b.hpR)
+	}
+	vector := useMonoPeakSIMD(b.sr)
+	for len(left) > 0 {
+		lo, mid, hi, boundary := b.peakSpan()
+		n := min(int64(len(left)), boundary-b.sampleIdx)
+		p := [4]float32{*lo, *mid, *hi}
+		if vector {
+			monoPeakNEON(&p, &lstate, left[:n])
+			if stereo {
+				monoPeakNEON(&p, &rstate, right[:n])
+			}
+		} else {
+			monoPeakScalar(&p, &lstate, left[:n])
+			if stereo {
+				monoPeakScalar(&p, &rstate, right[:n])
+			}
+		}
+		*lo, *mid, *hi = p[0], p[1], p[2]
+		b.sampleIdx += n
+		left = left[n:]
+		if stereo {
+			right = right[n:]
+		}
+	}
+	savePeakChannel(&lstate, &b.lpL, &b.bp1L, &b.bp2L, &b.hpL)
+	if stereo {
+		savePeakChannel(&rstate, &b.lpR, &b.bp1R, &b.bp2R, &b.hpR)
+	}
 }
 
 func computeFLACPeaksSlow(f *os.File, ticker Ticker) (ov *OverviewPeaks, err error) {
@@ -1154,8 +1281,8 @@ func computeWAVPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 			}
 			buf := make([]byte, frame*4096)
 			stereo := channels >= 2
-			vector := !stereo && useMonoPeakSIMD(sampleRate)
-			var mono [4096]float32
+			vector := useMonoPeakSIMD(sampleRate)
+			var left, right [4096]float32
 			for {
 				if ticker != nil {
 					if err := ticker.Tick(); err != nil {
@@ -1176,13 +1303,17 @@ func computeWAVPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 						return nil, errors.New("analyzer: wav: non-finite sample")
 					}
 					if vector {
-						mono[off/frame] = xL
+						left[off/frame], right[off/frame] = xL, xR
 					} else {
 						bank.pushFloatSample(xL, xR, stereo)
 					}
 				}
 				if vector {
-					bank.feedFloat32Mono(mono[:n/frame])
+					if stereo {
+						bank.feedFloat32Stereo(left[:n/frame], right[:n/frame])
+					} else {
+						bank.feedFloat32Mono(left[:n/frame])
+					}
 				}
 				if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
 					return bank.finish("wav")
@@ -1237,6 +1368,8 @@ func computeMP3Peaks(br *bufio.Reader, ticker Ticker) (ov *OverviewPeaks, err er
 		return nil, err
 	}
 	buf := make([]byte, 4*4096)
+	vector := useMonoPeakSIMD(dec.SampleRate())
+	var left, right [4096]float32
 	trimmed := 0
 	for {
 		if ticker != nil {
@@ -1246,6 +1379,7 @@ func computeMP3Peaks(br *bufio.Reader, ticker Ticker) (ov *OverviewPeaks, err er
 		}
 		n, rerr := io.ReadFull(dec, buf)
 		n -= n % 4
+		count := 0
 		for off := 0; off < n; off += 4 {
 			if trimmed < startTrim {
 				trimmed++
@@ -1253,7 +1387,15 @@ func computeMP3Peaks(br *bufio.Reader, ticker Ticker) (ov *OverviewPeaks, err er
 			}
 			l := float32(int16(binary.LittleEndian.Uint16(buf[off:]))) / 32768
 			r := float32(int16(binary.LittleEndian.Uint16(buf[off+2:]))) / 32768
-			bank.pushFloatSample(l, r, true)
+			if vector {
+				left[count], right[count] = l, r
+				count++
+			} else {
+				bank.pushFloatSample(l, r, true)
+			}
+		}
+		if vector {
+			bank.feedFloat32Stereo(left[:count], right[:count])
 		}
 		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
 			return bank.finish("mp3")
@@ -1281,7 +1423,8 @@ func computeOggPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 	}
 	buf := make([]float32, 4096*ch)
 	stereo := ch >= 2
-	vector := !stereo && useMonoPeakSIMD(sr)
+	vector := useMonoPeakSIMD(sr)
+	var left, right [4096]float32
 	for {
 		if ticker != nil {
 			if err := ticker.Tick(); err != nil {
@@ -1300,10 +1443,16 @@ func computeOggPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 			}
 			if !vector {
 				bank.pushFloatSample(xL, xR, stereo)
+			} else if stereo {
+				left[i/ch], right[i/ch] = xL, xR
 			}
 		}
 		if vector {
-			bank.feedFloat32Mono(buf[:n])
+			if stereo {
+				bank.feedFloat32Stereo(left[:n/ch], right[:n/ch])
+			} else {
+				bank.feedFloat32Mono(buf[:n])
+			}
 		}
 		if rerr == io.EOF {
 			if dec.Length() <= 0 {

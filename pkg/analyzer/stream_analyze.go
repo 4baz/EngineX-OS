@@ -153,7 +153,27 @@ func (k *streamKeyState) finish() (Key, float64) {
 // in a single O(1)-PCM-memory streaming pass while forwarding every decoded chunk to
 // opts.OnChunk (so BeatGridX neural inference runs in the exact same pass without
 // materializing full-track PCM or duplicating decode work).
+// bandPair64 is seven rows for two independent float64 biquads (low/high).
+// The assembly holds a pair in each .2D register; z1/z2 occupy the final rows.
+type bandPair64 [7][2]float64
+
+func newBandPair64(low, high biquadFast) bandPair64 {
+	return bandPair64{
+		{low.b0, high.b0}, {low.b1, high.b1}, {low.b2, high.b2},
+		{low.a1, high.a1}, {low.a2, high.a2}, {low.z1, high.z1}, {low.z2, high.z2},
+	}
+}
+
+func (p *bandPair64) restore(low, high *biquadFast) {
+	low.z1, high.z1 = p[5][0], p[5][1]
+	low.z2, high.z2 = p[6][0], p[6][1]
+}
+
 func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta, error) {
+	return analyzeStream(s, opts, hasBandPair64SIMD)
+}
+
+func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Result, StreamMeta, error) {
 	meta := s.Meta()
 	if meta.SampleRate < 8000 || meta.SampleRate > 384000 {
 		return nil, meta, errors.New("analyzer: invalid sample rate (8000..384000)")
@@ -178,7 +198,9 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 	hp1 := makeHighpassFast(sr, 2500, butterworthQ)
 	hp2 := makeHighpassFast(sr, 2500, butterworthQ)
 
+	stage1, stage2 := newBandPair64(lp1, hp1), newBandPair64(lp2, hp2)
 	ov := newOverviewAccHint(sr, meta.TotalFramesHint)
+	ov.vector = vector
 	var keySt *streamKeyState
 	if !opts.SkipKey {
 		keySt = newStreamKeyState(meta.SampleRate)
@@ -249,63 +271,97 @@ func AnalyzeStream(s MonoStream, opts StreamAnalyzeOptions) (*Result, StreamMeta
 				// Split at the same integer sample as the old per-sample >= check.
 				// flushBin can move the boundary when it coarsens.
 				take := min(int64(len(chunk)), int64(math.Ceil(nextBoundary))-totalSamples)
-				for _, v := range chunk[:take] {
-					x := float64(v)
-					totalSq += x * x
+				if vector {
+					// Preserve the float32 rounding before peak/energy accumulation.
+					stats := [4]float32{curPeak0, curPeak2, curSq0, curSq2}
+					wavePairASIMD(&stats, &stage1, &stage2, chunk[:take])
+					curPeak0, curPeak2, curSq0, curSq2 = stats[0], stats[1], stats[2], stats[3]
+					for _, v := range chunk[:take] {
+						x := float64(v)
+						totalSq += x * x
+						// Mid 200 Hz .. 2.5 kHz
+						m1 := mh1.b0*x + mh1.z1
+						mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
+						mh1.z2 = mh1.b2*x - mh1.a2*m1
+						m2 := mh2.b0*m1 + mh2.z1
+						mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
+						mh2.z2 = mh2.b2*m1 - mh2.a2*m2
+						m3 := ml1.b0*m2 + ml1.z1
+						ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
+						ml1.z2 = ml1.b2*m2 - ml1.a2*m3
+						m4 := ml2.b0*m3 + ml2.z1
+						ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
+						ml2.z2 = ml2.b2*m3 - ml2.a2*m4
 
-					// Low < 200 Hz (4th order Butterworth)
-					l1 := lp1.b0*x + lp1.z1
-					lp1.z1 = lp1.b1*x - lp1.a1*l1 + lp1.z2
-					lp1.z2 = lp1.b2*x - lp1.a2*l1
-					l2 := lp2.b0*l1 + lp2.z1
-					lp2.z1 = lp2.b1*l1 - lp2.a1*l2 + lp2.z2
-					lp2.z2 = lp2.b2*l1 - lp2.a2*l2
+						fm := float32(m4)
+						am := fm
+						if am < 0 {
+							am = -am
+						}
+						if am > curPeak1 {
+							curPeak1 = am
+						}
+						curSq1 += fm * fm
+					}
+				} else {
+					for _, v := range chunk[:take] {
+						x := float64(v)
+						totalSq += x * x
 
-					// Mid 200 Hz .. 2.5 kHz
-					m1 := mh1.b0*x + mh1.z1
-					mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
-					mh1.z2 = mh1.b2*x - mh1.a2*m1
-					m2 := mh2.b0*m1 + mh2.z1
-					mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
-					mh2.z2 = mh2.b2*m1 - mh2.a2*m2
-					m3 := ml1.b0*m2 + ml1.z1
-					ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
-					ml1.z2 = ml1.b2*m2 - ml1.a2*m3
-					m4 := ml2.b0*m3 + ml2.z1
-					ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
-					ml2.z2 = ml2.b2*m3 - ml2.a2*m4
+						// Low < 200 Hz (4th order Butterworth)
+						l1 := lp1.b0*x + lp1.z1
+						lp1.z1 = lp1.b1*x - lp1.a1*l1 + lp1.z2
+						lp1.z2 = lp1.b2*x - lp1.a2*l1
+						l2 := lp2.b0*l1 + lp2.z1
+						lp2.z1 = lp2.b1*l1 - lp2.a1*l2 + lp2.z2
+						lp2.z2 = lp2.b2*l1 - lp2.a2*l2
 
-					// High > 2.5 kHz
-					h1 := hp1.b0*x + hp1.z1
-					hp1.z1 = hp1.b1*x - hp1.a1*h1 + hp1.z2
-					hp1.z2 = hp1.b2*x - hp1.a2*h1
-					h2 := hp2.b0*h1 + hp2.z1
-					hp2.z1 = hp2.b1*h1 - hp2.a1*h2 + hp2.z2
-					hp2.z2 = hp2.b2*h1 - hp2.a2*h2
+						// Mid 200 Hz .. 2.5 kHz
+						m1 := mh1.b0*x + mh1.z1
+						mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
+						mh1.z2 = mh1.b2*x - mh1.a2*m1
+						m2 := mh2.b0*m1 + mh2.z1
+						mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
+						mh2.z2 = mh2.b2*m1 - mh2.a2*m2
+						m3 := ml1.b0*m2 + ml1.z1
+						ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
+						ml1.z2 = ml1.b2*m2 - ml1.a2*m3
+						m4 := ml2.b0*m3 + ml2.z1
+						ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
+						ml2.z2 = ml2.b2*m3 - ml2.a2*m4
 
-					fl, fm, fh := float32(l2), float32(m4), float32(h2)
-					al, am, ah := fl, fm, fh
-					if al < 0 {
-						al = -al
+						// High > 2.5 kHz
+						h1 := hp1.b0*x + hp1.z1
+						hp1.z1 = hp1.b1*x - hp1.a1*h1 + hp1.z2
+						hp1.z2 = hp1.b2*x - hp1.a2*h1
+						h2 := hp2.b0*h1 + hp2.z1
+						hp2.z1 = hp2.b1*h1 - hp2.a1*h2 + hp2.z2
+						hp2.z2 = hp2.b2*h1 - hp2.a2*h2
+
+						fl, fm, fh := float32(l2), float32(m4), float32(h2)
+						al, am, ah := fl, fm, fh
+						if al < 0 {
+							al = -al
+						}
+						if am < 0 {
+							am = -am
+						}
+						if ah < 0 {
+							ah = -ah
+						}
+						if al > curPeak0 {
+							curPeak0 = al
+						}
+						if am > curPeak1 {
+							curPeak1 = am
+						}
+						if ah > curPeak2 {
+							curPeak2 = ah
+						}
+						curSq0 += fl * fl
+						curSq1 += fm * fm
+						curSq2 += fh * fh
 					}
-					if am < 0 {
-						am = -am
-					}
-					if ah < 0 {
-						ah = -ah
-					}
-					if al > curPeak0 {
-						curPeak0 = al
-					}
-					if am > curPeak1 {
-						curPeak1 = am
-					}
-					if ah > curPeak2 {
-						curPeak2 = ah
-					}
-					curSq0 += fl * fl
-					curSq1 += fm * fm
-					curSq2 += fh * fh
 				}
 				hadInBin = true
 				chunk = chunk[take:]

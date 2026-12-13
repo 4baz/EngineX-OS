@@ -60,3 +60,23 @@ func BenchmarkOverviewPeaks44k(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkOverviewPeaksStereo44k(b *testing.B) {
+	left, right := make([]float32, 44100*8), make([]float32, 44100*8)
+	for i := range left {
+		left[i] = float32(.5 * math.Sin(float64(i)*.023))
+		right[i] = float32(.55 * math.Sin(float64(i)*.387))
+	}
+	path := filepath.Join(b.TempDir(), "stereo.wav")
+	if err := os.WriteFile(path, testaudio.WAVStereo(left, right), 0600); err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(left) * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, err := ComputeOverviewPeaks(context.Background(), path, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
