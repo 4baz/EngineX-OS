@@ -34,16 +34,16 @@ type Library struct {
 }
 
 func OpenLibrary(path string) (*Library, error) {
-	return openLibrary(path, "mode=rw&_pragma=busy_timeout(1500)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate")
+	return openLibrary(path, true)
 }
 
 // OpenBatchLibrary only enumerates and prepares. CommitExisting opens its
 // own short-lived writer after checking the volume lock and Engine ownership.
 func OpenBatchLibrary(path string) (*Library, error) {
-	return openLibrary(path, "mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(1)")
+	return openLibrary(path, false)
 }
 
-func openLibrary(path, query string) (*Library, error) {
+func openLibrary(path string, writable bool) (*Library, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("library: create the SD library in Engine first: %w", err)
 	}
@@ -57,6 +57,10 @@ func openLibrary(path, query string) (*Library, error) {
 	}
 	if filepath.Base(abs) != "m.db" || filepath.Base(filepath.Dir(abs)) != "Database2" || filepath.Base(filepath.Dir(filepath.Dir(abs))) != "Engine Library" {
 		return nil, errors.New("library: expected <volume>/Engine Library/Database2/m.db")
+	}
+	query := "mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(1)"
+	if writable {
+		query = "mode=rw&_pragma=busy_timeout(1500)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
 	}
 	dsn := (&url.URL{Scheme: "file", Path: abs, RawQuery: query}).String()
 	db, err := sql.Open("sqlite", dsn)
