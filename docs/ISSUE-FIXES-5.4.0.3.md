@@ -77,6 +77,17 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 | **Player Stems**: the three shortcuts select the native list. Local stemmed tracks show Re-analyze and the player checks deck occupancy and verifies silent removals. | `tools/ui-mod/build_packs.py`, `pkg/webui/stems_manager.go` | 656–659 |
 | **Mixed Engine and rekordbox drives (#458)**: [per-drive consent, backup and opt-out](REKORDBOX-MIXED-DRIVES.md), with native playlist and Prepare protection. This does not recover entries already lost. | `pkg/bridge`, `pkg/enginedb`, `internal/cli` | 660–662 |
 
+### 5.4.0.3 r2
+
+| Change | Source | Checklist row |
+| --- | --- | --- |
+| **Mixstream Sweep FX (#462)**: translate the selected effect to the native type for both channels. | `tools/ui-mod/build_packs.py` | 663 |
+| **Community Mod downloads (#457)**: show supported models and versions, validate the archive and leave installation to the user. | `pkg/webui/community_mods.go` | 664 |
+| **Exported playlists (#462)**: resolve external member identities in the selected library. | `pkg/analyzer/playlist.go` | 665 |
+| **Active source (#462)**: stage results separately and save when writable. A load can use a prepared BeatGridX result. The original switch-source advice above applied before r2. | `pkg/webui/library_analysis_queue.go` | 666 |
+| **Linked display (#460)**: show the source tempo and preview a verified grid and overview during loading. | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/build_packs.py` | 667 |
+| **Layer changes (#461)**: retain inactive controls on four-deck players and restore the visible columns in deck order. | `tools/az01-packer/layer-switch-sandbox.sh` | 668 |
+
 ## 1b. Deferred to 5.4.0.4
 
 - **Stems Click Action setting, provenance map and queue-based Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.
