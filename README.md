@@ -48,6 +48,8 @@ All 16 models use unified `*-Update.img` packages. First-generation units instal
 
 ### 5.4.0.3 Highlights
 
+- **r2:** Analyze a folder or playlist while using the same drive. Playing tracks are left alone. Pending results save automatically when the library is available; BeatGridX can use them on load. Linked players show the source tempo while loading. Mixstream Reverb and exported playlists are fixed (#460–462).
+
 - **Mixed USB drives (#458)**: keep an existing Engine library separate by default. [How to opt in, back up or disable the rekordbox bridge on one drive](docs/REKORDBOX-MIXED-DRIVES.md).
 
 - **Faster, steadier boot & slow-USB recording fix**: persistent Qt/Mesa shader cache on `/data` (48 MiB cap, purged on crash, safe mode, upgrade and UI-pack change), a single memory-mapped UI-pack index with fallback to loose files, fewer forks in the warm-boot guard and prepare services, lazily built hidden modals, and deterministic 4-deck QML timestamps so compiled QML survives reboots. Recording to a slow FAT32 USB drive no longer hangs Stop, Force Eject or Power Off (dirty-memory limits, `STOPPING...` / `SLOW DRIVE...` feedback, 15 s Power Off watchdog). Engine Link TCP sockets get bounded keepalive and timeouts (#360).

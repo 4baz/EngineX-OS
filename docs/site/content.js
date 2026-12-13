@@ -5,8 +5,9 @@
 (function () {
   const L = (s, t, e) => ({ s, t, e });
   const V = "5.4.0.3";
-  const VL = "5.4.0.3"; // shown to users; file names keep V
+  const VL = "5.4.0.3 r2"; // shown to users; file names keep V
   const TAG = "v5.4.0.3";
+  const RELEASE_TAG = TAG + "-r2";
   const BASE = "https://github.com/Cd1s/EngineX-OS/releases/latest/download/";
 
   // 全系 16 款机型（8 款一代机 32 位 + 6 款二代机 32 位 + 2 款二代机 64 位）统一发布 *-Update.img
@@ -99,6 +100,7 @@
       nav: L("5.4.0.3 更新内容", "5.4.0.3 更新內容", "What's new in 5.4.0.3"),
       blocks: [
         { k: "h", id: "whatsnew-5403", x: L("5.4.0.3 核心变更", "5.4.0.3 核心變更", "5.4.0.3 highlights"), nav: L("5.4.0.3 核心变更", "5.4.0.3 核心變更", "5.4.0.3 highlights") },
+        { k: "note", x: L("**r2**：可在播放时分析同一块盘。跳过正在播放的曲目，其余结果在曲库可写后自动保存。待写入不等于已保存。联机碟机优先显示来源碟机的速度。", "**r2**：可在播放時分析同一個磁碟。略過正在播放的曲目，其餘結果在曲庫可寫入後自動儲存。待寫入不等於已儲存。連線碟機優先顯示來源碟機的速度。", "**r2**: Analyze folders and playlists on the drive in use. Playing tracks are skipped. Pending results save automatically when the library is writable. Linked decks use the source player’s live tempo.") },
         { k: "ul", x: [
           L("**同盘使用 Engine 和 rekordbox（#458）**：默认保留现有的 Engine 曲库。完整备份后，在根目录创建空文件夹 `ENGINEX-RB-MERGE` 可允许导入。合并前自动备份并校验 `m.db`。创建 `ENGINEX-RB-OFF` 可停用该盘的桥接，优先于合并。", "**同碟使用 Engine 和 rekordbox（#458）**：預設保留既有的 Engine 曲庫。完整備份後，在根目錄建立空資料夾 `ENGINEX-RB-MERGE` 可允許匯入。合併前自動備份並驗證 `m.db`。建立 `ENGINEX-RB-OFF` 可停用該磁碟的橋接，優先於合併。", "**Engine and rekordbox on one drive (#458)**: existing Engine libraries stay separate by default. After a full backup, create an empty `ENGINEX-RB-MERGE` folder at the drive root to opt in. EngineX saves and checks a copy of `m.db` before merging. The `ENGINEX-RB-OFF` folder disables the bridge and takes priority."),
           L("**启动更快更稳、慢速 U 盘录音卡死修复**：在 `/data` 保留 Qt/Mesa 着色器缓存（上限 48 MiB，崩溃、安全模式、升级与 UI 包变更时清除），UI 包改用单一内存映射索引（可回退到散文件），减少暖启动守护与准备服务的 fork，隐藏弹窗延迟构建，并固定 4 Deck QML 时间戳使编译后的 QML 跨重启保留。向慢速 FAT32 U 盘录音时，停止、强制弹出与关机不再卡死（脏页限额、`STOPPING...` / `SLOW DRIVE...` 提示、15 秒关机看门狗）。Engine Link TCP 套接字加入有界 keepalive 与超时（#360）。", "**啟動更快更穩、慢速 USB 錄音卡死修復**：在 `/data` 保留 Qt/Mesa 著色器快取（上限 48 MiB，當機、安全模式、升級與 UI 包變更時清除），UI 包改用單一記憶體映射索引（可回退到散檔），減少暖啟動守護與準備服務的 fork，隱藏彈窗延遲建構，並固定 4 Deck QML 時間戳使編譯後的 QML 跨重啟保留。向慢速 FAT32 USB 錄音時，停止、強制退出與關機不再卡死（髒頁限額、`STOPPING...` / `SLOW DRIVE...` 提示、15 秒關機看門狗）。Engine Link TCP 通訊端加入有界 keepalive 與逾時（#360）。", "**Faster, steadier boot & slow-USB recording fix**: persistent Qt/Mesa shader cache on `/data` (48 MiB cap, purged on crash, safe mode, upgrade and UI-pack change), a single memory-mapped UI-pack index with fallback to loose files, fewer forks in the warm-boot guard and prepare services, lazily built hidden modals, and deterministic 4-deck QML timestamps so compiled QML survives reboots. Recording to a slow FAT32 USB drive no longer hangs Stop, Force Eject or Power Off (dirty-memory limits, `STOPPING...` / `SLOW DRIVE...` feedback, 15 s Power Off watchdog). Engine Link TCP sockets get bounded keepalive and timeouts (#360)."),
@@ -683,5 +685,5 @@
     ],
   };
 
-  window.DOCS = { version: V, label: VL, tag: TAG, base: BASE, models: MODELS, installers: INSTALLERS, sections: SECTIONS, home: HOME };
+  window.DOCS = { version: V, label: VL, tag: RELEASE_TAG, base: BASE, models: MODELS, installers: INSTALLERS, sections: SECTIONS, home: HOME };
 })();
