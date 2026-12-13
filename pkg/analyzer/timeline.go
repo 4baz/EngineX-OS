@@ -65,7 +65,7 @@ func ProbeTimelineReader(rs io.ReadSeeker) (TimelineInfo, error) {
 	}
 	b := head[:n]
 	if len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WAVE" {
-		return TimelineInfo{Format: "wav", Codec: "pcm", Exact: true, Rule: "lossless_zero_offset"}, nil
+		return probeWAVTimeline(rs)
 	}
 	if len(b) >= 12 && string(b[0:4]) == "FORM" && (string(b[8:12]) == "AIFF" || string(b[8:12]) == "AIFC") {
 		return TimelineInfo{Format: "aiff", Codec: "pcm", Exact: true, Rule: "lossless_zero_offset"}, nil
@@ -80,6 +80,116 @@ func ProbeTimelineReader(rs io.ReadSeeker) (TimelineInfo, error) {
 		return probeMP4Timeline(rs, 0)
 	}
 	return probeMP3OrWrappedTimeline(rs)
+}
+
+// A WAVE wrapper does not imply PCM. E37 found drift when the MPEG clock
+// differed from the wrapper clock; even matching clocks don't prove alignment.
+func probeWAVTimeline(rs io.ReadSeeker) (TimelineInfo, error) {
+	invalid := TimelineInfo{Format: "wav", Rule: "wav_invalid_header"}
+	end, err := rs.Seek(0, io.SeekEnd)
+	if err != nil {
+		return TimelineInfo{}, err
+	}
+	if _, err := rs.Seek(4, io.SeekStart); err != nil {
+		return TimelineInfo{}, err
+	}
+	var hdr [8]byte
+	if _, err := io.ReadFull(rs, hdr[:4]); err != nil {
+		return TimelineInfo{}, err
+	}
+	// Bound the walk by both the RIFF extent and EOF. A streaming writer
+	// may use all ones for the RIFF and data sizes until finalization.
+	riffSize := binary.LittleEndian.Uint32(hdr[:4])
+	streaming := riffSize == 0xffffffff
+	if !streaming {
+		riffEnd := 8 + int64(riffSize)
+		if riffEnd > end {
+			return invalid, nil
+		}
+		end = riffEnd
+	}
+
+	var tag uint16
+	var rate int
+	pos := int64(12)
+	for chunks := 0; chunks < 64 && pos <= end-8; chunks++ {
+		if _, err := rs.Seek(pos, io.SeekStart); err != nil {
+			return TimelineInfo{}, err
+		}
+		if _, err := io.ReadFull(rs, hdr[:]); err != nil {
+			return TimelineInfo{}, err
+		}
+		pos += 8
+		id := string(hdr[:4])
+		size := int64(binary.LittleEndian.Uint32(hdr[4:]))
+		if streaming && id == "data" && size == 0xffffffff {
+			size = end - pos
+		}
+		if size > end-pos {
+			return invalid, nil
+		}
+		switch id {
+		case "fmt ":
+			if size < 16 || rate != 0 {
+				return invalid, nil
+			}
+			var fmt [40]byte
+			if _, err := io.ReadFull(rs, fmt[:min(size, 40)]); err != nil {
+				return TimelineInfo{}, err
+			}
+			tag = binary.LittleEndian.Uint16(fmt[:2])
+			sr := binary.LittleEndian.Uint32(fmt[4:8])
+			if sr == 0 || sr > 0x7fffffff {
+				return invalid, nil
+			}
+			rate = int(sr)
+			if tag == wavFormatExtensible && size >= 40 {
+				extra := int64(binary.LittleEndian.Uint16(fmt[16:18]))
+				guid := [16]byte(fmt[24:40])
+				if extra >= 22 && 18+extra <= size && (guid == guidWAVPCM || guid == guidWAVFloat) {
+					tag = wavFormatPCM
+				}
+			}
+		case "data":
+			if rate == 0 { // WAVE requires fmt before data.
+				return invalid, nil
+			}
+			info := TimelineInfo{Format: "wav", SampleRate: rate, Codec: "compressed", Rule: "wav_compressed_wrapper"}
+			switch tag {
+			case wavFormatPCM, wavFormatFloat:
+				info.Codec, info.Exact, info.Rule = "pcm", true, "lossless_zero_offset"
+			case 0x0050, 0x0055:
+				info.Codec = "mp3_in_wav"
+				prefix := make([]byte, min(size, 4096))
+				if _, err := io.ReadFull(rs, prefix); err != nil {
+					return TimelineInfo{}, err
+				}
+				if inner := wavMPEGSampleRate(prefix); inner != 0 && inner != rate {
+					info.Rule = "wav_mp3_clock_mismatch"
+				}
+			}
+			return info, nil
+		}
+		pos += size + (size & 1) // RIFF chunks are word-aligned.
+	}
+	return invalid, nil
+}
+
+// Unlike the MP3 frame walker, the clock check also works for MPEG layers
+// I and II (WAVE_FORMAT_MPEG) and free-format audio; no frame size is needed.
+func wavMPEGSampleRate(b []byte) int {
+	for ; len(b) >= 4; b = b[1:] {
+		if b[0] != 0xff || b[1]&0xe0 != 0xe0 {
+			continue
+		}
+		version := (b[1] >> 3) & 3
+		layer := (b[1] >> 1) & 3
+		index := (b[2] >> 2) & 3
+		if version != 1 && layer != 0 && b[2]>>4 != 15 && index != 3 {
+			return mpegSampleRates[version][index]
+		}
+	}
+	return 0
 }
 
 var (
@@ -152,7 +262,7 @@ func parseMP3Header(b []byte) (mp3FrameHdr, bool) {
 	}, true
 }
 
-func hasMP3TagFrame(frame []byte, h mp3FrameHdr) bool {
+func mp3XingPayload(frame []byte, h mp3FrameHdr) []byte {
 	var sideInfo int
 	if h.version == 3 {
 		if h.chanMode == 3 {
@@ -167,19 +277,136 @@ func hasMP3TagFrame(frame []byte, h mp3FrameHdr) bool {
 			sideInfo = 17
 		}
 	}
-	// AudioTimeline TRANSFER-SPEC §1.2.5: check Xing/Info at 4+side, then 4+2+side (CRC), else VBRI at 36.
+	// AudioTimeline TRANSFER-SPEC §1.2.5: check 4+side, then 4+2+side (CRC).
 	for _, off := range [2]int{4 + sideInfo, 4 + 2 + sideInfo} {
 		if off+4 <= len(frame) {
 			tag := string(frame[off : off+4])
 			if tag == "Xing" || tag == "Info" {
-				return true
+				return frame[off+4:]
 			}
 		}
 	}
-	if len(frame) >= 40 && string(frame[36:40]) == "VBRI" {
+	return nil
+}
+
+// mp3AudioBytes excludes the leading ID3v2 chain and at most one ID3v1 and
+// one APEv1/v2 trailer, in either order. Never allocate or scan by a tag's size.
+func mp3AudioBytes(rs io.ReadSeeker, start int64) (uint64, error) {
+	end, err := rs.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, err
+	}
+	if end < start {
+		return 0, io.ErrUnexpectedEOF
+	}
+	readAt := func(pos int64, b []byte) error {
+		if _, err := rs.Seek(pos, io.SeekStart); err != nil {
+			return err
+		}
+		_, err := io.ReadFull(rs, b)
+		return err
+	}
+	var id3, ape bool
+	for end-start >= 128 && (!id3 || !ape) {
+		var tail [128]byte
+		if err := readAt(end-128, tail[:]); err != nil {
+			return 0, err
+		}
+		footer := tail[96:]
+		version := binary.LittleEndian.Uint32(footer[8:12])
+		size := int64(binary.LittleEndian.Uint32(footer[12:16]))
+		flags := binary.LittleEndian.Uint32(footer[20:24])
+		// A stray marker in an ID3v1 field must not hide the actual trailer.
+		if !ape && string(footer[:8]) == "APETAGEX" && (version == 1000 || version == 2000) &&
+			size >= 32 && size <= end-start && flags&(1<<29|1<<30) == 0 {
+			// APEv2 size includes the footer but not the optional header.
+			if version == 2000 && flags&(1<<31) != 0 && end-start-size >= 32 {
+				var hdr [32]byte
+				if err := readAt(end-size-32, hdr[:]); err != nil {
+					return 0, err
+				}
+				if string(hdr[:20]) == string(footer[:20]) && binary.LittleEndian.Uint32(hdr[20:24])&(1<<29) != 0 {
+					size += 32
+				}
+			}
+			end -= size
+			ape = true
+		} else if !id3 && string(tail[:3]) == "TAG" {
+			end -= 128
+			id3 = true
+		} else {
+			break
+		}
+	}
+	return uint64(end - start), nil
+}
+
+// staleMP3Xing tests only a tag at the exact post-ID3 offset. A VBR stream's
+// first bitrate is not an estimate of its length: use the full Layer III range.
+func staleMP3Xing(rs io.ReadSeeker, start int64, head, tag []byte, h mp3FrameHdr) (bool, error) {
+	if len(tag) < 8 {
+		return false, nil
+	}
+	flags := binary.BigEndian.Uint32(tag)
+	frames := uint64(binary.BigEndian.Uint32(tag[4:]))
+	if flags&1 == 0 || frames == 0 {
+		return false, nil
+	}
+	span, err := mp3AudioBytes(rs, start)
+	if err != nil || span <= 64*1024 {
+		return false, err
+	}
+	p := 8
+	if flags&2 != 0 && p+4 <= len(tag) {
+		size := uint64(binary.BigEndian.Uint32(tag[p:]))
+		if size != 0 && max(span, size)-min(span, size) > size/5 {
+			return true, nil
+		}
+		p += 4
+	}
+	rates := mpeg1L3Bitrates
+	if h.version != 3 {
+		rates = mpeg2L3Bitrates
+	}
+	scale := h.samples / 8 * 1000 // samples per frame and kbps -> bytes
+	minBytes := uint64(scale * rates[1] / h.sampleRate)
+	maxBytes := uint64(scale*rates[14]/h.sampleRate) + 1 // padding
+	// frames is uint32 on disk and span is bounded by a signed seek offset.
+	if frames*minBytes > span*2 || frames*maxBytes*2 < span {
+		return true, nil
+	}
+	if flags&4 != 0 {
+		p += 100 // TOC
+	}
+	if flags&8 != 0 {
+		p += 4 // quality
+	}
+	if p+24 > len(tag) {
+		return false, nil
+	}
+	switch string(tag[p : p+4]) {
+	case "LAME", "Lavc", "Lavf":
+		// A gapless count can look plausible yet end early. Require the tag,
+		// G audio frames and one more complete matching frame, all contiguous
+		// in the existing probe head. Never resync through junk or a trailer.
+		head = head[:min(uint64(len(head)), span)]
+		for i := uint64(0); i < frames+2; i++ {
+			next, ok := parseMP3Header(head)
+			if !ok || next.sampleRate != h.sampleRate || next.frameBytes > len(head) {
+				return false, nil
+			}
+			head = head[next.frameBytes:]
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func hasMP3TagFrame(frame []byte, h mp3FrameHdr) bool {
+	if mp3XingPayload(frame, h) != nil {
 		return true
 	}
-	return false
+	return len(frame) >= 40 && string(frame[36:40]) == "VBRI"
 }
 
 func probeMP3OrWrappedTimeline(rs io.ReadSeeker) (TimelineInfo, error) {
@@ -212,6 +439,9 @@ func probeMP3OrWrappedTimeline(rs io.ReadSeeker) (TimelineInfo, error) {
 	buf := make([]byte, 131072)
 	n, _ := io.ReadFull(rs, buf)
 	buf = buf[:n]
+	if len(buf) >= 8 && string(buf[:8]) == "APETAGEX" {
+		return TimelineInfo{Format: "mp3", Codec: "mp3", Rule: "mp3_leading_ape_tag"}, nil
+	}
 	if len(buf) >= 4 && string(buf[0:4]) == "fLaC" {
 		return TimelineInfo{Format: "flac", Codec: "flac", Exact: true, Rule: "lossless_id3_wrapped"}, nil
 	}
@@ -231,17 +461,24 @@ func probeMP3OrWrappedTimeline(rs io.ReadSeeker) (TimelineInfo, error) {
 		if !ok {
 			continue
 		}
+		frame := buf[off:min(off+h.frameBytes, len(buf))]
+		// Check before resync: a later clean chain cannot validate a count
+		// read by the demuxer from the actual first frame.
+		if off == 0 {
+			stale, err := staleMP3Xing(rs, pos, buf, mp3XingPayload(frame, h), h)
+			if err != nil {
+				return TimelineInfo{}, err
+			}
+			if stale {
+				return TimelineInfo{Format: "mp3", Codec: "mp3", SampleRate: h.sampleRate, Rule: "mp3_stale_xing_tag"}, nil
+			}
+		}
 		if off+h.frameBytes+4 <= len(buf) {
 			h2, ok2 := parseMP3Header(buf[off+h.frameBytes:])
 			if !ok2 || h2.sampleRate != h.sampleRate {
 				continue
 			}
 		}
-		end := off + h.frameBytes
-		if end > len(buf) {
-			end = len(buf)
-		}
-		frame := buf[off:end]
 		if off > 0 && hasMP3TagFrame(frame, h) {
 			// AudioTimeline E24E/E24F verified Engine 5.3/5.4 rule:
 			// A Xing/Info/VBRI tag behind non-ID3 bytes causes Engine to drop the first frame FFmpeg decodes.
