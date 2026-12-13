@@ -520,6 +520,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /v1/enginex/servers/{kind}", s.handleServers)
 	s.mux.HandleFunc("POST /v1/enginex/servers/{kind}", s.handleServers)
 	s.mux.HandleFunc("GET /api/mods", s.handleMods)
+	s.mux.HandleFunc("GET /api/mods/download/{id}", s.downloadCommunityMod)
 	s.mux.HandleFunc("POST /api/mods", s.handleMods)
 	s.mux.HandleFunc("POST /api/mods/upload", s.handleModsUpload)
 	s.mux.HandleFunc("GET /v1/enginex/mods", s.handleMods)

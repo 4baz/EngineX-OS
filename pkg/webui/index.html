@@ -275,6 +275,8 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 <div class="bar"><a class="btn" href="https://enginexdj.com/#mods" target="_blank" rel="noopener" data-i18n="modBrowse"></a></div>
 <div id="modQuar" class="setting warn" hidden><div class="txt"><b data-i18n="modQuarMsg"></b></div><button class="btn" id="modQuarReset" data-i18n="modQuarBtn"></button></div>
 <div id="modRows" class="rows"></div>
+<details id="communityMods" hidden><summary data-i18n="communityMods"></summary>
+<small data-i18n="communityHint"></small><div id="communityRows" class="rows"></div></details>
 <label id="modDrop" for="modFile"><span data-i18n="modDrop"></span><input id="modFile" type="file" accept=".tar.gz,.tgz,application/gzip" hidden></label><small id="modUp"></small></section>
 </div>
 <div class="col">
@@ -610,6 +612,11 @@ scSecret:['SoundCloud Client Secret (empty keeps it)','SoundCloud Client Secret�
 scToken:['SoundCloud token (empty keeps it)','SoundCloud Token（留空不改）','SoundCloud Token（留空不改）','Token de SoundCloud (vacío = no cambia)'],
 gsbKey:['GetSongBPM key (empty keeps it)','GetSongBPM Key（留空不改）','GetSongBPM Key（留空不改）','Clave de GetSongBPM (vacía = no cambia)'],
 modTitle:['EngineX Mod Hub','EngineX Mod 插件中心','EngineX Mod 外掛中心','EngineX Mod Hub'],
+communityMods:['Community downloads','社区插件下载','社群外掛下載','Descargas de la comunidad'],
+communityHint:['Check the listed model and version. Download saves the archive to your browser. Use Upload to install it separately.','请核对机型和适用版本。下载会将压缩包保存到浏览器，安装时请单独上传。','請核對機型和適用版本。下載會將壓縮檔儲存到瀏覽器，安裝時請另行上傳。','Comprueba el modelo y la versión. El archivo se descarga en el navegador. Súbelo por separado para instalarlo.'],
+communityDownload:['Download','下载','下載','Descargar'],
+communityError:['Could not download or verify the package. Try again.','无法下载或校验插件包，请重试。','無法下載或驗證外掛套件，請重試。','No se pudo descargar o verificar el archivo. Inténtalo de nuevo.'],
+communityTarget:['Target: {0}','适用版本：{0}','適用版本：{0}','Versión de destino: {0}'],
 modArch:['The core firmware ships the stock-feature unlocks (including stock Engine Lighting). Large features such as Tailscale remote access (tailscale-remote) and the standalone DMX lighting studio (dmx-studio) run as on-demand Mods and use no memory while disabled.','核心固件内置原厂功能解锁（含原厂 Engine Lighting 解锁）；Tailscale 异地组网（tailscale-remote）、独立 DMX 控灯台（dmx-studio）等大型功能以按需 Mod 插件形式运行，不启用时 0 内存占用。','核心韌體內建原廠功能解鎖（含原廠 Engine Lighting 解鎖）；Tailscale 異地組網（tailscale-remote）、獨立 DMX 控燈台（dmx-studio）等大型功能以按需 Mod 外掛形式執行，不啟用時 0 記憶體佔用。','El firmware base incluye los desbloqueos de funciones originales (incluido Engine Lighting de serie). Las funciones grandes, como el acceso remoto por Tailscale (tailscale-remote) y el estudio de iluminación DMX independiente (dmx-studio), funcionan como Mods bajo demanda y no usan memoria mientras están desactivadas.'],
 modBrowse:['Browse & download community open-source Mods (enginexdj.com/#mods) ↗','浏览 & 下载社区开源 Mods (enginexdj.com/#mods) ↗','瀏覽 & 下載社群開源 Mods (enginexdj.com/#mods) ↗','Explorar y descargar Mods de código abierto de la comunidad (enginexdj.com/#mods) ↗'],
 modQuarMsg:['Safe mode quarantined the Mods. They are not loaded until you reset.','安全模式已隔离 Mods，重置前不会加载。','安全模式已隔離 Mods，重置前不會載入。','El modo seguro ha puesto los Mods en cuarentena. No se cargan hasta que los restablezcas.'],
@@ -1166,8 +1173,30 @@ $('cfCopy').onclick=()=>{if(lastCf.publicUrl&&navigator.clipboard)navigator.clip
 async function modReq(path,opts={}){const r=await fetch('/api/'+path,opts);let v={};try{v=await r.json()}catch(e){}if(!r.ok)throw Error(v.error||r.status);return v}
 const modPost=b=>modReq('mods',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
 let lastMods=null;
+function renderCommunityMods(items){
+ const box=$('communityRows');box.replaceChildren();$('communityMods').hidden=!items.length;
+ for(const m of items){
+  const row=document.createElement('div'),info=document.createElement('span'),name=document.createElement('b'),target=document.createElement('small'),by=document.createElement('small');
+  row.className='row';name.textContent=(m.name[lang==='zh-Hans'?'s':lang==='zh-Hant'?'t':'e']||m.name.e)+' v'+m.version;
+  by.textContent=m.author+' · '+m.models;target.textContent=t('communityTarget',m.compatibility);
+  info.append(name,by,target);row.append(info);
+  const button=document.createElement('button');button.type='button';button.className='btn';button.textContent=t('communityDownload');
+  button.onclick=()=>action(async()=>{
+   button.disabled=true;
+   try{
+    const reply=await fetch('/api/mods/download/'+encodeURIComponent(m.id));
+    if(!reply.ok)throw Error();
+    const blob=await reply.blob();if(blob.size!==m.size)throw Error();
+    const a=document.createElement('a');a.download=m.id+'-'+m.version+'.tar.gz';a.href=URL.createObjectURL(blob);
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+   }catch(e){notice(t('communityError'))}finally{button.disabled=false}
+  });
+  row.append(button);box.append(row);
+ }
+}
 function modBtn(label,fn,cls){const b=document.createElement('button');b.className='btn'+(cls?' '+cls:'');b.textContent=label;b.onclick=()=>action(async()=>{await fn();await showMods()});return b}
 function renderMods(v){lastMods=v;const list=Array.isArray(v)?v:(v.mods||[]);$('modQuar').hidden=!(v&&v.safeModeQuarantined);const box=$('modRows');box.replaceChildren();
+ renderCommunityMods(v.community||[]);
  if(!list.length){const e=document.createElement('small');e.textContent=t('modEmpty');box.append(e)}
  for(const m of list){const id=m.id||m.name,row=document.createElement('div');row.className='row';const info=document.createElement('span'),nm=document.createElement('b');nm.textContent=(m.name||id)+(m.version?' v'+m.version:'');info.append(nm);
   const tags=[].concat(m.category||m.tags||[]).concat(m.official?['OFFICIAL']:[]).concat(m.drive==='internal'?['INTERNAL']:[]);

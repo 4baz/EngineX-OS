@@ -42,6 +42,8 @@ All 16 models use unified `*-Update.img` packages. First-generation units instal
 
 ---
 
+**Community Mods:** Check the target version and player model in [Mod Hub](https://enginexdj.com/#mods) or under **Extras → EngineX Mod Hub → Community downloads** on consoles with that option. Downloading saves an archive in your browser. Upload it separately to install it.
+
 ## What's New in 5.4.0.3 (Built on Official Engine OS 5.4.0)
 
 ### 5.4.0.3 Highlights

@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (653 Rows)
+## Regression Table (656 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -663,6 +663,9 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 660 | **Mixed drives need consent before import and a checked, non-overwriting backup before modifying a native or legacy library.** OFF wins on import and refresh. | #458 | `pkg/bridge`: `TestIssue458MixedLibrary`, `TestIssue458OffOnFirstInsert`, `TestIssue458BackupAndOpenLibrary`, `TestIssue458MixedPartialAndLegacy` | On a disposable dual-export drive check no default changes. Add ENGINEX-RB-MERGE, reconnect, inspect the backup, then verify ENGINEX-RB-OFF prevents refresh. |
 | 661 | **A matching playlist title never transfers ownership of native tracks or memberships.** Shared files retain native IDs and order across a partial import and remount. | #458 | `TestIssue458VolumeSpelling`, `TestIssue458SameNameDoesNotConveyOwnership`, `TestPort2RebuiltPlaylistsAreReusedWithoutDuplicates`, port5 | Compare the IDs, links and counts of the original playlists after each import. Use duplicate titles in the same and different folders and paths shared with both exports. |
 | 662 | **Native playlists and Prepare keep shared tracks during export cleanup.** An omitted or missing file does not erase a reference, and reuse of an export ID cannot redirect the native selection. | #458 | `pkg/bridge`: `TestIssue458SharedTracksSurviveRefresh`, `TestIssue458SameSourceIDDoesNotRetargetNativeSet` | Check membership IDs, links, paths and Prepare order on a disposable drive before and after refresh and on the next mount. |
+| 663 | **Mixstream Sweep FX applies the selected effect to both channels.** Reverb must change the native mixer type from Filter to Reverb. | #462 | `MixstreamPadsLayoutTest.test_sweep_touch_selects_native_types_on_both_channels` and the Mixstream sandbox carousel check | On a Mixstream Pro Go select Filter then Reverb, turn each knob and listen for the tail. |
+| 664 | **Community Mod downloads show the target version and model, return only the reviewed archive, and do not install it.** | #457 | `pkg/webui.TestCommunityModDownload` and `docs/mods/test_mods.py` | Check the website and signed-in console show the same version, model and archive. |
+| 665 | **Analyze Playlist resolves exported members by their original library and track ID.** Never update a different track with the same number. | #462 | `pkg/webui.TestAnalyzeBatchExportedPlaylist`, `pkg/analyzer.TestPlaylistTracksSourceIdentity` | Tap Analyze Playlist on an Engine Desktop export containing a fresh track. Check its saved grid and overview, then repeat for No new tracks. |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 

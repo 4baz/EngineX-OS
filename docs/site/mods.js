@@ -363,7 +363,7 @@
     const issues = [...new Set([...(m.issues || []), m.issue, m.issueNumber].map(Number).filter(Boolean))];
     // registry 的 initialComments：字段名兼容 body|text、author|user、date|createdAt
     const seed = (m.initialComments || []).map((c) => ({ user: c.author || c.user || "", avatar: c.avatar || "", url: c.url ? safeUrl(c.url) : "", at: c.date || c.createdAt || "", body: c.body || c.text || "", stars: +c.stars || starOf(c.body || c.text || "") }));
-    return { ...m, src, official: src === "official" || !!m.official, cat: catOf(m.category, src === "official" || m.official), packages: pk, issues,
+    return { ...m, src, official: src === "official", cat: catOf(m.category, src === "official"), packages: pk, issues,
       files: m.files || [...Object.keys(m.qmlFiles || {}), ...(m.script ? [m.script] : [])], downloads: +m.downloads || 0, updated: m.updated || m.date || m.updatedAt || "", seed, key: src + ":" + m.id };
   }
   const T = (x) => (x == null ? "" : typeof x === "string" ? x : x[lang] || x[{ s: "zh-CN", t: "zh-TW", e: "en" }[lang]] || x.e || x.en || x.s || Object.values(x)[0] || "");
@@ -448,7 +448,7 @@
     const s = q.trim().toLowerCase();
     return mods
       .filter((m) => cat === "all" || (cat === "official" ? m.official : cat === "community" ? !m.official : m.cat === cat))
-      .filter((m) => !s || [m.id, T(m.name), m.author, T(m.summary), T(m.description), m.category, ...(m.tags || [])].join(" ").toLowerCase().includes(s))
+      .filter((m) => !s || [m.id, T(m.name), m.author, T(m.summary), T(m.description), T(m.models), m.compatibility, m.category, ...(m.tags || [])].join(" ").toLowerCase().includes(s))
       .sort((a, b) => sort === "new" ? String(b.updated).localeCompare(String(a.updated)) || b.official - a.official
         : sort === "rating" ? score(b).avg - score(a).avg || score(b).n - score(a).n
         : b.official - a.official || (b.downloads + ghComments(b).length) - (a.downloads + ghComments(a).length));
@@ -481,6 +481,7 @@
       return `<button class="card mx-card" data-open="${esc(m.key)}">
         <span class="mx-top">${badge(m, u)}<span class="mx-cat">${u.cats[m.cat]}</span></span>
         <b>${esc(T(m.name))} <small>v${esc(m.version)}</small></b>
+        ${m.compatibility ? `<small>${esc(m.compatibility)} · ${esc(T(m.models))}</small>` : ""}
         <span>${md(T(m.summary || m.description))}</span>
         <span class="mx-meta">${sc.avg ? stars(sc.avg) + ` <small>${sc.avg.toFixed(1)}${sc.n ? " · " + sc.n : ""}</small>` : ""}${m.downloads ? `<small>⬇ ${m.downloads}</small>` : ""}<small>${esc(m.author)}</small></span>
       </button>`;
@@ -520,6 +521,7 @@
         <dt>ID</dt><dd><code>${esc(m.id)}</code></dd>
         <dt>${u.by}</dt><dd>${m.authorUrl ? `<a href="${esc(safeUrl(m.authorUrl))}" target="_blank" rel="noopener">${esc(m.author)}</a>` : esc(m.author)}</dd>
         <dt>${u.ver}</dt><dd>${esc(m.version)}</dd>
+        ${m.compatibility ? `<dt>${L("适用版本", "適用版本", "Target version")[lang]}</dt><dd>${esc(m.compatibility)}</dd>` : ""}
         ${m.models ? `<dt>${u.models}</dt><dd>${md(T(m.models))}</dd>` : ""}
         ${m.hardwareValidation ? `<dt>${u.hw}</dt><dd>${md(typeof m.hardwareValidation === "object" && !m.hardwareValidation.s && !m.hardwareValidation.e ? JSON.stringify(m.hardwareValidation) : T(m.hardwareValidation))}</dd>` : ""}
         ${Array.isArray(m.tags) && m.tags.length ? `<dt>Tags</dt><dd>${m.tags.map((x) => `<span class="tag">${esc(x)}</span>`).join(" ")}</dd>` : ""}

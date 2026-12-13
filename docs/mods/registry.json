@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-08",
+  "updatedAt": "2026-12-13",
   "mods": [
     {
       "id": "tailscale-remote",
@@ -494,6 +494,7 @@
       "version": "1.0.0",
       "category": "ui",
       "issueNumber": 219,
+      "compatibility": "EngineX OS 5.3.0.4",
       "author": "JaviLabarumDJ",
       "tags": [
         "Settings",
@@ -534,6 +535,10 @@
       "version": "0.1.0",
       "category": "interface",
       "issueNumber": 414,
+      "compatibility": "Engine OS 5.3.0",
+      "supportedBoards": [
+        "jc11"
+      ],
       "author": "Sebluu",
       "tags": [
         "PRIME 4",
@@ -562,7 +567,7 @@
       "downloadUrl": "mods/packages/prime4-steady-leds-0.1.0.tar.gz",
       "sha256": "8599355895f5b1dcb1973a3764027692cfb3bb101a98211b207afb817f105620",
       "size": 4531,
-      "models": "All 16 Models",
+      "models": "PRIME 4 (JC11)",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
@@ -575,6 +580,7 @@
       "version": "1.0.3",
       "category": "ui",
       "issueNumber": 170,
+      "compatibility": "EngineX OS 5.4.0.3",
       "author": "DJ MR. BROWN (@Frequenzbetrieb)",
       "tags": [
         "Splash",
@@ -624,6 +630,43 @@
         "arm64"
       ],
       "requiresPython": false
+    },
+    {
+      "id": "xdj-az-ui-theme",
+      "version": "2.0.1",
+      "category": "ui",
+      "issueNumber": 457,
+      "author": "dinjay732-source",
+      "official": false,
+      "license": "MIT",
+      "runtimeStatus": "declarative-qml",
+      "name": {
+        "s": "XDJ-AZ 界面主题",
+        "t": "XDJ-AZ 介面主題",
+        "e": "XDJ-AZ UI theme"
+      },
+      "summary": {
+        "s": "快速载入、歌单分层浏览与蓝色波形。",
+        "t": "快速載入、歌單分層瀏覽與藍色波形。",
+        "e": "Quick load, nested playlist browsing and blue waveforms."
+      },
+      "description": {
+        "s": "作者标明支持 EngineX OS 5.4.0.2。尚未验证 5.4.0.3。",
+        "t": "作者標明支援 EngineX OS 5.4.0.2。尚未驗證 5.4.0.3。",
+        "e": "The author lists EngineX OS 5.4.0.2. Compatibility with 5.4.0.3 is unverified."
+      },
+      "models": "PRIME 4 G2 · PRIME 4 · PRIME 4+",
+      "supportedBoards": [
+        "jp24",
+        "jc11",
+        "jc11s"
+      ],
+      "compatibility": "EngineX OS 5.4.0.2",
+      "hardwareValidation": "not-tested",
+      "sourceUrl": "https://github.com/dinjay732-source/PRIME4-G2-XDJ-AZ-UI/releases/tag/v2.0.1",
+      "downloadUrl": "mods/packages/xdj-az-ui-theme-2.0.1.tar.gz",
+      "size": 139247,
+      "sha256": "9f4e887ebb272e6ac186e96c457a8776feae7b64c589778e2ef6df65b0c4fc76"
     }
   ]
 }
