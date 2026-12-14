@@ -480,12 +480,25 @@ func normalizeCodecFormat(path, codec string) string {
 
 // OpenAVDecFramed launches enginex-avdec in --framed mode (0 = native sample rate),
 // reading the 32-byte EXAD stream metadata header before streaming mono float32 PCM.
-func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (_ *AVDecStream, err error) {
+func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, error) {
+	return openAVDecFramed("--framed", "EXAD", path, targetSR, ticker)
+}
+
+// OpenAVDecFramedStereo launches enginex-avdec in --framed-stereo mode (0 = native sample rate): the 32-byte
+// header carries the magic EXA2 and then comes interleaved stereo float32 (L R L R ...), a source with more than
+// two channels mixed down by libav and a mono one copied to both sides. The stream's ReadMono fills dst with the
+// interleaved floats (two per frame); Meta().Channels is the source's channel count. An enginex-avdec without
+// the mode (an older install) fails to start the stream: the caller falls back.
+func OpenAVDecFramedStereo(path string, targetSR int, ticker Ticker) (*AVDecStream, error) {
+	return openAVDecFramed("--framed-stereo", "EXA2", path, targetSR, ticker)
+}
+
+func openAVDecFramed(mode, magic, path string, targetSR int, ticker Ticker) (_ *AVDecStream, err error) {
 	bin := FindAVDecBinary()
 	if bin == "" {
 		return nil, errors.New("analyzer: enginex-avdec binary not found")
 	}
-	cmd := exec.Command(bin, "--framed", path, strconv.Itoa(targetSR))
+	cmd := exec.Command(bin, mode, path, strconv.Itoa(targetSR))
 	proc, r, err := startHelper("avdec", cmd, controlFor(ticker))
 	if err != nil {
 		return nil, err
@@ -504,7 +517,7 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (_ *AVDecStream, 
 		}
 		return nil, fmt.Errorf("analyzer: avdec read header: %w", err)
 	}
-	if string(hdr[0:4]) != "EXAD" {
+	if string(hdr[0:4]) != magic {
 		return nil, errors.New("analyzer: avdec invalid header magic")
 	}
 	sr := int(binary.LittleEndian.Uint32(hdr[4:8]))

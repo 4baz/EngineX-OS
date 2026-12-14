@@ -215,3 +215,24 @@ func TestSettingsCopyDeckBarRollPadModeAndFx(t *testing.T) {
 		}
 	}
 }
+
+// Track Gain on Load travels in a settings copy and is validated like the POST.
+func TestSettingsCopyTrackGain(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	source := s.loadUI()
+	source.TrackGain = "-6"
+	payload := copyUIExport(source)
+	if !copyUIAllowed("trackGain") || string(payload["trackGain"]) != `"-6"` {
+		t.Fatalf("trackGain not exported: %v", payload["trackGain"])
+	}
+	got, skipped, err := copyUIMerge(s.loadUI(), payload, "SCLIVE4")
+	if err != nil || got.TrackGain != "-6" || slices.Contains(skipped, "trackGain") {
+		t.Fatalf("merge: %q skipped=%v err=%v", got.TrackGain, skipped, err)
+	}
+	for _, bad := range []string{`"3"`, `"-9"`, `"Off"`, `-3`, `null`, `""`} {
+		if _, _, err := copyUIMerge(s.loadUI(), map[string]json.RawMessage{"trackGain": json.RawMessage(bad)}, "SCLIVE4"); err == nil {
+			t.Errorf("accepted trackGain=%s", bad)
+		}
+	}
+}

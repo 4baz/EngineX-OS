@@ -12,6 +12,14 @@
  *   enginex-avdec --probe <audio-path>           print key=value stream metadata to stdout
  *   enginex-avdec --framed <audio-path> [sr=0]   write 32-byte EXAD header then mono f32le PCM
  *   enginex-avdec <audio-path> [target-sr=22050] stream raw mono f32le PCM (sr=0 keeps native rate)
+ *   enginex-avdec --stereo <audio-path> [sr=0]   stream raw STEREO f32le PCM, interleaved L R (sr=0 keeps native rate)
+ *   enginex-avdec --framed-stereo <audio-path> [sr=0]
+ *                                                32-byte header, magic EXA2 instead of EXAD (rest of the
+ *                                                layout is the same; channels = the source's), then stereo f32le
+ *
+ * The stereo modes keep a stereo source as it is, mix a source with more than two channels down to L/R with
+ * swresample's standard (ITU) matrix, and copy a mono source to both L and R at full level (no -3 dB pan law).
+ * The mono modes above are unchanged byte for byte.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -159,28 +167,54 @@ static void put_le32(uint8_t *dst, uint32_t v) {
     dst[3] = (uint8_t)((v >> 24) & 0xffU);
 }
 
-static int emit_converted(av_api_t *api, struct SwrContext *swr,
-                          const uint8_t **in_data, int in_samples,
-                          float **out_buf, int *out_cap) {
-    int est = api->swr_get_out_samples(swr, in_samples);
-    if (est < 0) return -1;
-    int need = est + 256;
+/* Output layout of one run: out_ch swr channels (1 mono, 2 stereo); dup_mono copies a mono swr output to L and R. */
+typedef struct {
+    int out_ch;
+    int dup_mono;
+} out_fmt_t;
+
+static int write_pcm(const float *buf, int got, const out_fmt_t *of) {
+    if (of->dup_mono) {
+        float pair[2 * 1024];
+        int i = 0;
+        while (i < got) {
+            int n = got - i > 1024 ? 1024 : got - i;
+            for (int k = 0; k < n; k++) {
+                pair[2 * k] = buf[i + k];
+                pair[2 * k + 1] = buf[i + k];
+            }
+            if (fwrite(pair, sizeof(float), (size_t)n * 2, stdout) != (size_t)n * 2) return -1;
+            i += n;
+        }
+        return 0;
+    }
+    size_t cnt = (size_t)got * (size_t)of->out_ch;
+    if (fwrite(buf, sizeof(float), cnt, stdout) != cnt) return -1;
+    return 0;
+}
+
+static int grow_out(float **out_buf, int *out_cap, int need, const out_fmt_t *of) {
     if (need < 16384) need = 16384;
     if (need > *out_cap) {
         if (need > (16 << 20)) return -1;
-        float *nb = (float *)realloc(*out_buf, (size_t)need * sizeof(float));
+        float *nb = (float *)realloc(*out_buf, (size_t)need * (size_t)of->out_ch * sizeof(float));
         if (!nb) return -1;
         *out_buf = nb;
         *out_cap = need;
     }
+    return 0;
+}
+
+static int emit_converted(av_api_t *api, struct SwrContext *swr,
+                          const uint8_t **in_data, int in_samples,
+                          float **out_buf, int *out_cap, const out_fmt_t *of) {
+    int est = api->swr_get_out_samples(swr, in_samples);
+    if (est < 0) return -1;
+    if (grow_out(out_buf, out_cap, est + 256, of) != 0) return -1;
     uint8_t *dst[1] = {(uint8_t *)(*out_buf)};
     int got = api->swr_convert(swr, dst, *out_cap, in_data, in_samples);
     if (got < 0) return -1;
-    if (got > 0) {
-        if (fwrite(*out_buf, sizeof(float), (size_t)got, stdout) != (size_t)got) {
-            return -1;
-        }
-    }
+    if (got > 0 && write_pcm(*out_buf, got, of) != 0) return -1;
     return got;
 }
 
@@ -189,22 +223,12 @@ static int emit_converted(av_api_t *api, struct SwrContext *swr,
  * frame while keeping the same swr_convert path and PCM values. */
 static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
                                       const uint8_t **in_data, int in_samples,
-                                      float **out_buf, int *out_cap) {
-    int need = in_samples + 256;
-    if (need < 16384) need = 16384;
-    if (need > *out_cap) {
-        if (need > (16 << 20)) return -1;
-        float *nb = (float *)realloc(*out_buf, (size_t)need * sizeof(float));
-        if (!nb) return -1;
-        *out_buf = nb;
-        *out_cap = need;
-    }
+                                      float **out_buf, int *out_cap, const out_fmt_t *of) {
+    if (grow_out(out_buf, out_cap, in_samples + 256, of) != 0) return -1;
     uint8_t *dst[1] = {(uint8_t *)(*out_buf)};
     int got = api->swr_convert(swr, dst, *out_cap, in_data, in_samples);
     if (got < 0) return -1;
-    if (got > 0 && fwrite(*out_buf, sizeof(float), (size_t)got, stdout) != (size_t)got) {
-        return -1;
-    }
+    if (got > 0 && write_pcm(*out_buf, got, of) != 0) return -1;
     return got;
 }
 
@@ -219,7 +243,7 @@ static int parse_target_sr(const char *s, int *out_sr) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: enginex-avdec --check | --probe <path> | --framed <path> [sr=0] | <path> [sr=22050]\n");
+        fprintf(stderr, "Usage: enginex-avdec --check | --probe <path> | --framed <path> [sr=0] | --stereo <path> [sr=0] | --framed-stereo <path> [sr=0] | <path> [sr=22050]\n");
         return 2;
     }
     av_api_t api;
@@ -230,6 +254,7 @@ int main(int argc, char **argv) {
 
     int probe_only = 0;
     int framed_mode = 0;
+    int stereo_mode = 0;
     const char *path = NULL;
     int target_sr = 22050;
     if (strcmp(argv[1], "--probe") == 0) {
@@ -239,12 +264,14 @@ int main(int argc, char **argv) {
         }
         probe_only = 1;
         path = argv[2];
-    } else if (strcmp(argv[1], "--framed") == 0) {
+    } else if (strcmp(argv[1], "--framed") == 0 || strcmp(argv[1], "--stereo") == 0 ||
+               strcmp(argv[1], "--framed-stereo") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "Usage: enginex-avdec --framed <audio-path> [target-sr=0]\n");
+            fprintf(stderr, "Usage: enginex-avdec %s <audio-path> [target-sr=0]\n", argv[1]);
             return 2;
         }
-        framed_mode = 1;
+        framed_mode = strcmp(argv[1], "--stereo") != 0;
+        stereo_mode = strcmp(argv[1], "--framed") != 0;
         path = argv[2];
         target_sr = 0;
         if (argc >= 4 && parse_target_sr(argv[3], &target_sr) != 0) {
@@ -332,9 +359,21 @@ int main(int argc, char **argv) {
         api.avformat_close_input(&fmt);
         return 1;
     }
+    /* A mono source stays mono through swr and is copied to L and R by write_pcm: swr's own mono to stereo
+     * upmix would put it on both sides at -3 dB. */
+    out_fmt_t of = {1, 0};
+    int64_t out_layout = AV_CH_LAYOUT_MONO;
+    if (stereo_mode) {
+        if (ctx->channels == 1) {
+            of.dup_mono = 1;
+        } else {
+            of.out_ch = 2;
+            out_layout = AV_CH_LAYOUT_STEREO;
+        }
+    }
     struct SwrContext *swr = api.swr_alloc_set_opts(
         NULL,
-        AV_CH_LAYOUT_MONO, AV_SAMPLE_FMT_FLT, target_sr,
+        out_layout, AV_SAMPLE_FMT_FLT, target_sr,
         in_layout, ctx->sample_fmt, ctx->sample_rate,
         0, NULL
     );
@@ -352,7 +391,7 @@ int main(int argc, char **argv) {
     if (framed_mode) {
         uint8_t hdr[32];
         memset(hdr, 0, sizeof(hdr));
-        memcpy(hdr, "EXAD", 4);
+        memcpy(hdr, stereo_mode ? "EXA2" : "EXAD", 4); /* EXA2: same layout, stereo output; channels = source's */
         put_le32(hdr + 4, (uint32_t)target_sr);
         put_le32(hdr + 8, (uint32_t)ctx->channels);
         put_le32(hdr + 12, (uint32_t)bits);
@@ -391,8 +430,8 @@ int main(int argc, char **argv) {
                     while (api.avcodec_receive_frame(ctx, frame) >= 0) {
                         drained = 1;
                         int emitted = target_sr == ctx->sample_rate
-                            ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap)
-                            : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap);
+                            ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap, &of)
+                            : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap, &of);
                         if (emitted < 0) {
                             rc = 1;
                             api.av_frame_unref(frame);
@@ -425,8 +464,8 @@ int main(int argc, char **argv) {
         api.avcodec_send_packet(ctx, NULL);
         while (api.avcodec_receive_frame(ctx, frame) >= 0) {
             int emitted = target_sr == ctx->sample_rate
-                ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap)
-                : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap);
+                ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap, &of)
+                : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, &out_buf, &out_cap, &of);
             if (emitted < 0) {
                 rc = 1;
                 api.av_frame_unref(frame);
@@ -437,7 +476,7 @@ int main(int argc, char **argv) {
     }
     if (rc == 0) {
         for (;;) {
-            int got = emit_converted(&api, swr, NULL, 0, &out_buf, &out_cap);
+            int got = emit_converted(&api, swr, NULL, 0, &out_buf, &out_cap, &of);
             if (got < 0) { rc = 1; break; }
             if (got == 0) break;
         }

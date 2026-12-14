@@ -916,6 +916,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			wantBoard: "PRIME4",
 			player:    false,
 			caps: uiCapabilities{
+				// TrackGain off: Gen-1 stays disabled until a deck test (trackGainGen1Enabled)
 				Mixer: true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
 				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
 			},
@@ -926,6 +927,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			wantBoard: "PRIMEGO",
 			player:    false,
 			caps: uiCapabilities{
+				// TrackGain off: Gen-1 (see JC11)
 				Mixer: true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
 				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
 			},
@@ -936,6 +938,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			wantBoard: "MIXSTREAMPRO",
 			player:    false,
 			caps: uiCapabilities{
+				// TrackGain off: Gen-1 (see JC11)
 				Mixer: true, FourDeck: false, AutoLoopKnob: false, BeatJumpPads: true,
 				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
 			},
@@ -946,7 +949,8 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			wantBoard: "SCLIVE4",
 			player:    false,
 			caps: uiCapabilities{
-				Mixer: true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
+				TrackGain: true,
+				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
 				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, JogWheel: true, SDHighSpeed: true,
 			},
 		},
@@ -2287,6 +2291,54 @@ func TestDeckBarActionDefaultPersistenceAndValidation(t *testing.T) {
 	bs := New(Config{UIDir: d, StateDir: t.TempDir()}, nil)
 	defer bs.Close()
 	if got := bs.loadUI().DeckBarAction; got != "slip" {
+		t.Fatalf("corrupt value loaded %q", got)
+	}
+}
+
+// Track Gain on Load: off by default, persists as track_gain=<dB> next to Auto-Gain without touching it.
+func TestTrackGainDefaultPersistenceAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.TrackGain != "off" || strings.Contains(conf(), "track_gain") {
+		t.Fatalf("default: code=%d trackGain=%q conf=%q", code, v.TrackGain, conf())
+	}
+	if !slices.Equal(uiTrackGains, []string{"off", "0", "-3", "-6"}) {
+		t.Fatalf("choices = %v", uiTrackGains)
+	}
+	// Auto-Gain (the master one) is independent: both can be on.
+	uiPost(t, srv.URL, "autoGain=1")
+	for _, want := range []string{"0", "-3", "-6", "off"} {
+		code, v := uiPost(t, srv.URL, "trackGain="+want)
+		if code != 200 || v.TrackGain != want || !v.AutoGain {
+			t.Fatalf("trackGain=%s: code=%d got=%q autoGain=%v", want, code, v.TrackGain, v.AutoGain)
+		}
+		if got := (New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)).loadUI().TrackGain; got != want {
+			t.Fatalf("reloaded %q, want %q", got, want)
+		}
+		if has := strings.Contains(conf(), "\ntrack_gain="+want+"\n"); has != (want != "off") {
+			t.Fatalf("settings.conf for %s: %q", want, conf())
+		}
+		if !strings.Contains(conf(), "\nauto_gain=1\n") {
+			t.Fatalf("auto_gain lost: %q", conf())
+		}
+	}
+	uiPost(t, srv.URL, "trackGain=-3")
+	before := conf()
+	for _, bad := range []string{"trackGain=3", "trackGain=-9", "trackGain=", "trackGain=Off", "trackGain=-3dB", "trackGain=0.0", "trackGain=1"} {
+		if code, _ := uiPost(t, srv.URL, bad); code != 400 {
+			t.Fatalf("%s accepted with code=%d", bad, code)
+		}
+	}
+	if conf() != before {
+		t.Fatalf("a rejected write changed settings.conf:\n%s", conf())
+	}
+	d := t.TempDir()
+	os.WriteFile(filepath.Join(d, "settings.conf"), []byte("track_gain=-9\n"), 0o600)
+	bs := New(Config{UIDir: d, StateDir: t.TempDir()}, nil)
+	defer bs.Close()
+	if got := bs.loadUI().TrackGain; got != "off" {
 		t.Fatalf("corrupt value loaded %q", got)
 	}
 }

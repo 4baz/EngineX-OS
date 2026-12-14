@@ -656,6 +656,506 @@ assert.equal(timer, false);
             completed = qml.split("Component.onCompleted: {", 1)[1].split("\n    }", 1)[0]
             self.assertIn("Qt.callLater(scStartOnlyDrive)", completed)
 
+class TrackGainOnLoadQmlTest(unittest.TestCase):
+    """Track Gain on Load: the setting row, the conf readers and the load tick that tells stream-sync what each deck holds."""
+
+    def test_setting_row_and_readers(self):
+        entry = re.search(r'EntryBase\.ListEntry \{\n\t\t\ttext: "Track Gain on Load"\n([\s\S]*?)\n\t\t\},', bp.PLAYBACK_ENTRIES)
+        self.assertIsNotNone(entry)
+        self.assertIn('readonly property var ids: ["off", "0", "-3", "-6"]', entry.group(1))
+        self.assertIn('root.scCall("trackGain=" + ids[index])', entry.group(1))
+        self.assertIn('visible: root.scHasTrackGain && !root.scOff("track-gain")', entry.group(1))
+        main = bp.SERVICES_MAIN
+        self.assertIn('property string scTrackGain: "off"', main)
+        self.assertIn('key === "trackGain"', main)          # scCall echo
+        self.assertIn('v.trackGain', main)                  # GET /v1/enginex/ui
+        self.assertIn('key === "track_gain"', main)         # settings.conf
+        self.assertIn('root.scTrackGain = "off"', main)     # reset path
+        tsv = (REPO / "tools" / "ui-mod" / "i18n.tsv").read_text(encoding="utf-8")
+        row = [l.split("\t") for l in tsv.split("\n") if l.startswith("Track Gain on Load\t")]
+        self.assertEqual(len(row), 1)
+        self.assertEqual(len(row[0]), 4)
+        self.assertTrue(all(row[0]))
+
+    def test_option_only_on_models_with_track_gain_and_restart_when_not_live(self):
+        """AZ04 (JP24, RMZ2), players, unknown boards and (until a deck test) the Gen-1 models: no option, no tick, no badge, no loudness row.
+        Gen-2 armhf mixer models: yes. Off to a level while the hook is not patched in goes through the restart prompt."""
+        main = bp.SERVICES_MAIN
+        boards = re.search(r'readonly property bool scHasTrackGain: \[([^\]]*)\]\.indexOf\(scBoard\) >= 0', main)
+        self.assertIsNotNone(boards)
+        qml = sorted(re.findall(r'"([A-Z0-9]+)"', boards.group(1)))
+        hook = (REPO / "tools" / "ui-mod" / "trackgain.h").read_text(encoding="utf-8")
+        table = hook.split("sc_tg_boards[] = {", 1)[1].split("};", 1)[0]
+        self.assertEqual(qml, sorted(re.findall(r'^\s*\{"([A-Z0-9]+)",', table, re.M)))
+        for board in ("JP24", "RMZ2", "JP07", "JP08", "JP13", "JP14", ""):
+            self.assertNotIn(board, qml)
+        for board in ("JP21", "JP20", "JC11S", "JP11S", "NH08S", "NH10"):
+            self.assertIn(board, qml)
+        # Gen-1 (5.4.0 Engine) is ready in the hook but OFF until a deck test: no option, no tick, no badge, no loudness row.
+        for board in ("JC11", "JC16", "JP11", "NH08"):
+            self.assertNotIn(board, qml)
+        gen1 = hook.split("sc_tg_boards_gen1[] = {", 1)[1].split("};", 1)[0]
+        self.assertEqual(sorted(re.findall(r'^\s*\{"([A-Z0-9]+)",', gen1, re.M)), ["JC11", "JC16", "JP11", "NH08"])
+        self.assertIn("#define SC_TG_GEN1_ENABLED 0", hook)
+        self.assertIn('readonly property bool scTrackGainOn: scTrackGain !== "off" && scHasTrackGain && !scOff("track-gain")', main)
+        self.assertIn("property bool scTrackGainLive: true", main)
+        self.assertIn("scTrackGainLive = v.trackGainLive !== false", main)
+        entry = re.search(r'EntryBase\.ListEntry \{\n\t\t\ttext: "Track Gain on Load"\n([\s\S]*?)\n\t\t\},', bp.PLAYBACK_ENTRIES).group(1)
+        self.assertIn('if (ids[index] !== "off" && !root.scTrackGainLive) root.scRestartCall("trackGain=" + ids[index])', entry)
+        self.assertIn('else root.scCall("trackGain=" + ids[index])', entry)
+        # nothing else decides on the raw setting any more: the tick, both timers and the badge read scTrackGainOn
+        self.assertNotIn('scTrackGain !== "off" && !', main.replace('scTrackGain !== "off" && scHasTrackGain', ""))
+
+    def test_analyze_loudness_row_under_track_gain(self):
+        """The deck has the backfill button: a row right under "Track Gain on Load" (fails without the row)."""
+        e = bp.PLAYBACK_ENTRIES
+        i = e.index('text: "Track Gain on Load"')
+        j = e.index('text: "Analyze loudness"')
+        self.assertLess(i, j)
+        self.assertLess(j, e.index('text: "Layer A Output"'))           # directly under, before the next setting
+        row = e[e.rindex("EntryBase.PrefsButtonEntry {", 0, j):]
+        row = row[:row.index("\n\t\t},") + 5]
+        self.assertIn('objectName: "EngineX_AnalyzeLoudness"', row)
+        self.assertIn("buttonText: root.scBfLabel()", row)
+        self.assertIn('visible: root.scHasTrackGain && !root.scOff("track-gain") && root.scBfOk', row)   # only when the console answers
+        self.assertIn("onClicked: root.scBfToggle()", row)
+        # polls only while the row is on screen and a run is active; no other timer
+        self.assertIn("running: scBfEntry.visible && root.scBfActive", row)
+        self.assertEqual(row.count("Timer {"), 1)
+        main = bp.SERVICES_MAIN
+        self.assertIn('"http://127.0.0.1:8080/v1/enginex/trackgain/backfill"', main)
+        self.assertIn('scBfActive ? "DELETE" : "POST"', main)
+        tsv = (REPO / "tools" / "ui-mod" / "i18n.tsv").read_text(encoding="utf-8")
+        for en in ("Analyze loudness", "Scanning", "Start", "Paused", "Done", "Errors"):
+            r = [l.split("\t") for l in tsv.split("\n") if l.startswith(en + "\t")]
+            self.assertEqual(len(r), 1, en)
+            self.assertEqual(len(r[0]), 4, en)
+            self.assertTrue(all(r[0]), en)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the backfill row")
+    def test_analyze_loudness_label_and_toggle(self):
+        main = bp.SERVICES_MAIN
+        fn = lambda name: re.search(r"\tfunction %s\([^)]*\) \{[\s\S]*?\n\t\}\n" % name, main).group(0)
+        script = """
+const assert = require('node:assert/strict');
+const reqs = []; let reply = {status: 200, body: "{}"};
+class XMLHttpRequest { open(m, u) { this.m = m; this.u = u } send() { reqs.push(this.m + " " + this.u.split("/v1/enginex/")[1]); this.status = reply.status; this.responseText = reply.body; this.readyState = 4; this.onreadystatechange() } }
+const root = {scBfState: null, scBfOk: false, scBfReq: null};
+const scT = s => s;
+%s
+%s
+%s
+const ctx = root; Object.defineProperty(root, "scBfActive", {get() { const b = root.scBfState; return !!b && (b.state === "scanning" || b.state === "running") }});
+const run = (f) => f.call(root);
+""" % (fn("scBfRequest"), fn("scBfToggle"), fn("scBfLabel"))
+        script = script.replace("scBfState", "root.scBfState").replace("root.root.", "root.")
+        script += """
+const L = () => scBfLabel();
+root.scBfState = null; assert.equal(L(), "Start");
+root.scBfState = {state: "scanning"}; assert.equal(L(), "Scanning");
+root.scBfState = {state: "running", done: 100, skipped: 15, failed: 5, total: 450}; assert.equal(L(), "120/450");
+root.scBfState = {state: "running", done: 1, total: 4, paused: "deck playing"}; assert.equal(L(), "Paused");
+root.scBfState = {state: "done", failed: 0}; assert.equal(L(), "Done");
+root.scBfState = {state: "done", failed: 3}; assert.equal(L(), "Errors: 3");
+root.scBfState = {state: "idle"}; assert.equal(L(), "Start");
+root.scBfState = {state: "canceled", failed: 0}; assert.equal(L(), "Start");
+console.log("ok");
+"""
+        # the functions use bare names of the root: run them with the root's properties as plain variables
+        script = script.replace("root.scBfState = ", "scBfState = ")
+        js = "let scBfState = null, scBfOk = false, scBfReq = null;\n" + script.replace("const root = {scBfState: null, scBfOk: false, scBfReq: null};", "const root = {};")
+        js = js.replace("root.scBfState", "scBfState").replace("root.scBfOk", "scBfOk").replace("root.scBfReq", "scBfReq")
+        r = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(r.stdout.strip(), "ok")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the load tick")
+    def test_load_tick_posts_loads_ejects_and_line_changes(self):
+        main = bp.SERVICES_MAIN
+        post = main.split("function scTrackGainPost(query) {", 1)[1].split("\n\t}\n", 1)[0]
+        tick = main.split("function scTrackGainTick() {", 1)[1].split("\n\t}\n", 1)[0]
+        script = """
+const posts = [];
+class XMLHttpRequest { open(m, u) { this.m = m; this.u = u } send() { posts.push(this.m + " " + this.u.split("/v1/enginex/")[1]) } }
+const props = {};
+let T = 1e12; Date.now = () => T;
+let scTrackGain = "0";
+const scOff = () => false;
+Object.defineProperty(globalThis, "scTrackGainOn", {get: () => scTrackGain !== "off"});   // the property of the pack, for a model that has it
+let scTrackGainSeen = {}, scTrackGainPos = {};
+const scShadowLinePaths = [1, 2, 3, 4].map(n => "/Engine/Mixer/Channel" + n + "/Line");
+const scTr = p => props[p] || null;
+function scTrackGainPost(query) {%s}
+function tick() {%s}
+""" % (post, tick)
+        script += """
+const set = (p, v) => props[p] = v;
+const uri = "file:///media/x.mp3?databaseUuid=0a1b2c3d-1111-2222-3333-444455556666&trackId=42&uri=";
+const deck = (n, loaded, loading, u, playing, pos) => {
+  set("/Engine/Deck" + n + "/Track/SongLoaded", {state: loaded});
+  set("/Engine/Deck" + n + "/Track/SongLoading", {state: loading});
+  set("/Engine/Deck" + n + "/Track/TrackUri", {string: u});
+  set("/Engine/Deck" + n + "/PlayState", {state: !!playing});
+  set("/Engine/Deck" + n + "/Track/TrackPosition", {unnormalized: pos || 0});
+};
+const line = (n, on) => set("/Engine/Mixer/Channel" + n + "/Line", {state: on});
+line(1, false); line(2, false);
+deck(1, true, false, uri); deck(2, false, false, "");
+tick();
+tick();                                    // nothing changed: nothing is sent
+T += 2500; tick();                         // the state is repeated every 2 s (only a loaded deck: deck 2 is empty)
+deck(1, true, false, uri, true, 100); tick();      // PlayState: play=1
+deck(1, true, false, uri, true, 200); tick();      // still playing: nothing
+T += 2500; deck(1, true, false, uri, true, 300); tick(); // repeated
+deck(1, true, false, uri, false, 400); tick();     // PlayState false but the position moves: a CUE preview or a scratch is play=1: nothing new
+deck(1, true, false, uri, false, 400); tick();     // the position stands still: stopped, play=0
+deck(1, true, true, uri, false, 400); tick();      // loading: play=2, no track named yet
+tick();                                    // still loading: nothing
+line(1, true); deck(1, true, false, uri, false, 400); tick();   // the Line switch moved: line only, no track
+deck(1, false, false, ""); tick();          // eject
+deck(1, true, false, "file:///media/y.mp3"); tick(); // a local file with no database or id: its names go to the console
+set("/Engine/Deck2/Track/TrackNetworkPath", {string: "net://vol-1/SC LIVE 4/Music/\u00e9.mp3"}); set("/Engine/Deck2/Track/TrackId", {string: "5"});
+deck(2, true, false, ""); tick(); // no TrackUri at all: the network path and the id
+set("/Engine/Deck2/Track/TrackNetworkPath", {string: "net://" + "x".repeat(900)}); deck(2, true, false, ""); tick(); // long names are cut to 512
+set("/Engine/Deck1/Track/TrackId", {string: "7"}); deck(1, true, false, "file:///media/z.mp3?databaseUuid=aaaaaaaa-bbbb"); tick(); // no trackId in the uri: the property
+// The setting is Off while the console's backfill runs: nothing but the play state goes, and no track or line.
+scTrackGain = "off"; scTrackGainSeen = {}; scTrackGainPos = {};
+deck(1, true, false, "file:///media/z.mp3", true, 1); deck(2, true, true, "x"); tick();
+line(1, true); tick();                      // nothing: the state did not change
+console.log(JSON.stringify(posts));
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            "POST trackgain?deck=1&line=0&play=0&databaseUuid=0a1b2c3d-1111-2222-3333-444455556666&trackId=42",
+            "POST trackgain?deck=2&line=0&play=0&clear=1",
+            "POST trackgain?deck=1&play=0",
+            "POST trackgain?deck=1&play=1",
+            "POST trackgain?deck=1&play=1",
+            "POST trackgain?deck=1&play=0",
+            "POST trackgain?deck=1&play=2",
+            "POST trackgain?deck=1&line=1&play=0",
+            "POST trackgain?deck=1&line=1&play=0&clear=1",
+            "POST trackgain?deck=1&line=1&play=0&net=&uri=file%3A%2F%2F%2Fmedia%2Fy.mp3&tid=",
+            "POST trackgain?deck=2&line=0&play=0&net=net%3A%2F%2Fvol-1%2FSC%20LIVE%204%2FMusic%2F%C3%A9.mp3&uri=&tid=5",
+            "POST trackgain?deck=2&line=0&play=0&net=net%3A%2F%2F" + "x" * 506 + "&uri=&tid=5",
+            "POST trackgain?deck=1&line=1&play=0&databaseUuid=aaaaaaaa-bbbb&trackId=7",
+            "POST trackgain?deck=1&play=1",
+            "POST trackgain?deck=2&play=2",
+        ])
+
+    def test_play_state_and_backfill_watch_are_wired(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn("property bool scTrackGainWatch: false", main)
+        self.assertIn("scTrackGainWatch = !!v.trackGainWatch", main)          # GET /v1/enginex/ui while a backfill runs
+        timer = main.split("onScTrackGainChanged: scTrackGainSeen = ({})", 1)[1].split("onTriggered", 1)[0]
+        self.assertIn('running: root.scTrackGainOn || (root.scHasTrackGain && root.scTrackGainWatch)', timer)
+        tick = main.split("function scTrackGainTick() {", 1)[1].split("\n\t}\n", 1)[0]
+        self.assertIn('"/PlayState"', tick)
+        self.assertIn('"/Track/TrackPosition"', tick)                           # a moving position is play=1 (CUE preview, scratch)
+
+    # ---- the badge in the second row of the deck header ----
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the badge logic")
+    def test_badge_text_states_and_polling(self):
+        main = bp.SERVICES_MAIN
+        def fn(name):
+            return re.search(r"\tfunction %s\([^)]*\) \{[\s\S]*?\n\t\}\n" % name, main).group(0)
+        script = """
+const state = {scTrackGain: "-3", scTrackGainStatus: {}, scTrackGainBusy: false, scOffList: []};
+const scOff = n => state.scOffList.indexOf(n) >= 0;
+%s
+%s
+%s
+function badge(d) { return scTrackGainBadge.call(state, d) }
+""" % (fn("scTrackGainFmt"), fn("scTrackGainBadge"), fn("scTrackGainStatusApply"))
+        script = script.replace("scTrackGainFmt(", "scTrackGainFmt(").replace("function scTrackGainBadge(deck) {", "function scTrackGainBadge(deck) { const scTrackGain = state.scTrackGain, scTrackGainStatus = state.scTrackGainStatus, scTrackGainOn = scTrackGain !== 'off' && !scOff('track-gain');")
+        script = script.replace("function scTrackGainStatusApply(list) {", "function scTrackGainStatusApply(list) { const scTrackGainStatus = state.scTrackGainStatus;")
+        script = script.replace("scTrackGainStatus = next", "state.scTrackGainStatus = next").replace("scTrackGainBusy = busy", "state.scTrackGainBusy = busy")
+        script += """
+const assert = require('node:assert/strict');
+const M = String.fromCharCode(0x2212);
+assert.equal(scTrackGainFmt(-3.44), M + "3.4");
+assert.equal(scTrackGainFmt(1.25), "+1.3");
+assert.equal(scTrackGainFmt(0), "0.0");
+assert.equal(scTrackGainFmt(-0.04), "0.0");            // rounds to zero: no sign
+assert.equal(scTrackGainFmt(12), "+12.0");
+const apply = list => scTrackGainStatusApply.call(state, list);
+// measuring: grey in the QML, estimate applied; measured; kept; estimate only
+apply([{deck: 1, state: "measuring", appliedDb: -3.44, track: "u/1"}, {deck: 2, state: "measured", appliedDb: 1.2, track: "u/2"},
+       {deck: 3, state: "kept", appliedDb: 0, track: "u/3", measuredLufs: -9}, {deck: 4, state: "estimate", appliedDb: -3.4, track: "u/4"}]);
+assert.deepEqual(badge(1), {state: "measuring", text: M + "3.4 dB", brief: M + "3.4"});
+assert.deepEqual(badge(2), {state: "measured", text: "+1.2 dB", brief: "+1.2"});
+assert.deepEqual(badge(3), {state: "kept", text: "0.0 dB", brief: "0.0"});
+assert.deepEqual(badge(4), {state: "estimate", text: "~" + M + "3.4 dB", brief: "~" + M + "3.4"});
+assert.equal(state.scTrackGainBusy, true);                // a deck is measuring: fast poll
+// the point is the separator whatever the language
+assert.ok(!/,/.test(badge(1).text));
+// pending (the hook has not answered yet): the same track keeps its value, another track does not
+apply([{deck: 2, state: "measured", pending: true, track: "u/2"}]);
+assert.equal(badge(2).text, "+1.2 dB");
+apply([{deck: 2, state: "measuring", pending: true, track: "u/9"}]);
+assert.equal(badge(2), null);
+// hidden states and a missing deck
+apply([{deck: 1, state: "hidden", reason: "line"}, {deck: 3, state: "hidden", reason: "none"}]);
+assert.equal(badge(1), null); assert.equal(badge(3), null); assert.equal(badge(4), null);
+assert.equal(state.scTrackGainBusy, false);
+// option Off, or the feature switched off by the hook (hf_runtime_off): hidden whatever the status says
+apply([{deck: 1, state: "measured", appliedDb: 2, track: "u/1"}]);
+assert.ok(badge(1));
+state.scTrackGain = "off"; assert.equal(badge(1), null);
+state.scTrackGain = "0"; state.scOffList = ["track-gain"]; assert.equal(badge(1), null);
+console.log("OK");
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("OK", result.stdout)
+        # The poll: only while the option is on, fast while a deck waits, and one request at a time.
+        timer = main.split("function scTrackGainStatusTick() {", 1)[1].split("\n\t}\n", 1)[1]
+        self.assertIn("interval: root.scTrackGainBusy ? 500 : 2000", timer)
+        self.assertIn('running: root.scTrackGainOn', timer)
+        tick = fn("scTrackGainStatusTick")
+        self.assertIn("if (scTrackGainStatusReq) return", tick)
+        self.assertIn("/v1/enginex/trackgain/status", tick)
+        self.assertNotIn("POST", tick)
+
+    def test_badge_item_text_and_room(self):
+        item = bp.track_gain_badge("", "X.deckIndex")
+        self.assertIn('objectName: "EngineX_TrackGainBadge"', item)
+        self.assertIn("root.scTrackGainBadge(X.deckIndex)", item)
+        # grey, white, orange; the grey one pulses, declaratively, and only while measuring
+        self.assertIn('tg.state === "measuring" ? Style.disabled01Color : tg.state === "measured" ? Style.font02Color : "#ff9f1c"', item)
+        self.assertIn("SequentialAnimation on pulse", item)
+        self.assertIn("running: scTgBadge.measuring && scTgBadge.visible", item)   # bound to the state: stops with it
+        self.assertIn("opacity: measuring ? pulse : 1.0", item)                    # back to 1.0 when the measurement ends
+        self.assertIn("NumberAnimation { to: 0.35; duration: 500", item)
+        self.assertIn("NumberAnimation { to: 1.0; duration: 500", item)
+        self.assertEqual(item.count("Animation.Infinite"), 1)                      # one animation, no icon, no Timer
+        self.assertNotIn("Timer", item)
+        self.assertNotIn("Rectangle", item)
+        self.assertNotIn('"TG', item)
+        self.assertIn("font: Style.fontH1", item)    # as the "+/-10" and the pitch of SpeedInfo
+        # Room: the badge is NOT a participant of the row's layout. Any Layout.* property (a preferred or minimum width above
+        # all) made the row shrink the pitch value to nothing on a real deck. It sits against the right edge of the elastic item
+        # it lives in and takes the room that item has left: the label, else the value without " dB", else nothing.
+        self.assertNotIn("Layout.", item)
+        self.assertNotIn("fillWidth", item)
+        self.assertIn("anchors.right: parent.right", item)
+        left = bp.track_gain_badge("", "X", side="left")
+        self.assertIn("anchors.left: parent.left", left)
+        self.assertIn("anchors.leftMargin: 4", left)
+        self.assertIn("readonly property real room: Math.max(0, parent.width)", item)
+        self.assertIn("showFull: !!tg && room >= fullW + 4", item)
+        self.assertIn("showBrief: !!tg && !showFull && room >= briefW + 4", item)
+        self.assertIn("width: showFull ? fullW : showBrief ? briefW : 0", item)
+        # rev. 5f: without a cue_expr the badge holds whenever it has a value; with one, a playing deck keeps it while the countdown has no cue
+        self.assertIn("visible: holds && (showFull || showBrief)", item)
+        self.assertIn("readonly property bool holds: !!tg && (!playing || !(false))", item)
+        self.assertIn("clip: true", item)
+
+    @staticmethod
+    def _block(text, start):
+        """The text of the braces opened by the first '{' at or after start (inclusive)."""
+        i = text.index("{", start)
+        depth = 0
+        for k in range(i, len(text)):
+            depth += (text[k] == "{") - (text[k] == "}")
+            if depth == 0:
+                return i, k + 1
+        raise AssertionError("unbalanced braces")
+
+    def _patched_both_ways(self, rel, stock):
+        """The patched file with the badge and with the badge stubbed out, to see what the badge changes."""
+        old_root = bp.ROOT
+        orig = bp.track_gain_badge
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            out = []
+            for stub in (False, True):
+                bp.track_gain_badge = (lambda *a, **k: "") if stub else orig
+                text = stock
+                for old, new in bp.edits(False)[rel]:
+                    text = bp.patch(text, old, new, rel)
+                out.append(text)
+            return out
+        finally:
+            bp.ROOT = old_root
+            bp.track_gain_badge = orig
+
+    def _only_inside(self, with_badge, without, container_marker):
+        """with_badge differs from without only inside the braces of the item that holds container_marker."""
+        a, b = with_badge, without
+        pre = 0
+        while a[pre] == b[pre]:
+            pre += 1
+        post = 0
+        while a[-1 - post] == b[-1 - post]:
+            post += 1
+        lo, hi = self._block(a, a.rindex("Item {", 0, a.index(container_marker)))
+        self.assertGreaterEqual(pre, lo, "the badge changed something before its container")
+        self.assertLessEqual(len(a) - post, hi, "the badge changed something after its container")
+
+    def test_badge_changes_nothing_in_the_row_outside_the_cue_slot(self):
+        """Fail-before for the real-deck bug: the badge sat in spacer2, which is about 0 px wide on a deck (the Cue slot reserves the
+        space), so it never showed. Now it is a child of the Cue slot (the fixed 112 px item), spacer2 is stock, and every other item
+        of the row (the pitch above all) is byte for byte what it is without the badge."""
+        composite = "Skins/EngineOS/UI/CompositeControls/"
+        rel = composite + "DeckPerformanceData/DeckPerformanceDataContent.qml"
+        with_b, without = self._patched_both_ways(rel, Issue422MixstreamBeatJumpTest.STOCK_540_PERF_DATA)
+        self.assertEqual(with_b.count('objectName: "EngineX_TrackGainBadge"'), 1)
+        self._only_inside(with_b, without, "Reserve the Cue slot")
+        cue = with_b.index("Reserve the Cue slot")
+        lo, hi = self._block(with_b, with_b.rindex("Item {", 0, cue))
+        slot = with_b[lo:hi]
+        self.assertIn('objectName: "EngineX_TrackGainBadge"', slot)               # a child of the Cue slot
+        self.assertIn("Layout.preferredWidth: 112", slot)
+        self.assertIn("Layout.maximumWidth: 112", slot)                           # as HEAD: fixed slot
+        # Rev. 5e (fails on 5d, which hid the badge while the countdown showed): the badge has the whole slot; the countdown and the
+        # badge alternate on the play state (see test_badge_countdown_alternation_on_play_state)
+        self.assertIn("readonly property real room: Math.max(0, parent.width)", slot)
+        self.assertNotIn("cueCap.visible ? 0", with_b)
+        self.assertIn("anchors.leftMargin: 4", slot)                              # fixed, at the slot's left edge
+        self.assertNotIn("cueCap.used", with_b)
+        self.assertNotIn("cueLabel", with_b)                                      # the countdown is as before the badge
+        self.assertNotIn("anchors.rightMargin", slot)                             # the countdown is not narrowed
+        # spacer2 is the stock one, no badge in it
+        i = with_b.index("id: spacer2")
+        slo, shi = self._block(with_b, with_b.rindex("Item {", 0, i))
+        self.assertNotIn("EngineX_TrackGainBadge", with_b[slo:shi])
+        self.assertEqual(with_b[slo:shi].count("Layout."), 1)
+        self.assertEqual(with_b[slo:shi], "{\n        id: spacer2\n        Layout.fillWidth: true\n        visible: true\n    }")
+        # the badge never comes before the countdown's cueCap (its anchor) and the pitch item is untouched
+        self.assertLess(slot.index('id: cueCap'), slot.index("EngineX_TrackGainBadge"))
+        speed = lambda t: t[t.index("    SpeedInfo {"):]
+        self.assertEqual(speed(with_b), speed(without))                           # the badge does not touch SpeedInfo
+
+    def test_badge_in_the_four_deck_row_lives_in_the_cue_slot_and_keeps_the_row(self):
+        qrc = self._stock_qrc()
+        rel = "Skins/EngineOS/UI/CompositeControls/DeckTrackData/GroupedMiniDeckTrackDataContent.qml"
+        with_b, without = self._patched_both_ways(rel, (qrc / rel).read_text())
+        self.assertEqual(with_b.count('objectName: "EngineX_TrackGainBadge"'), 1)
+        self._only_inside(with_b, without, "Reserve the Cue slot")
+        cue = with_b.index("Reserve the Cue slot")
+        lo, hi = self._block(with_b, with_b.rindex("Item {", 0, cue))
+        self.assertIn('objectName: "EngineX_TrackGainBadge"', with_b[lo:hi])      # inside the Cue slot
+        # same room logic as the 2-deck row: no badge while the countdown shows, left edge otherwise
+        self.assertIn("readonly property real room: Math.max(0, parent.width)", with_b[lo:hi])
+        self.assertNotIn("cueCap.visible ? 0", with_b)
+        self.assertIn("anchors.leftMargin: 4", with_b[lo:hi])
+        self.assertNotIn("cueCap.used", with_b)
+        self.assertNotIn("anchors.rightMargin", with_b[lo:hi])
+        speed = lambda t: t[t.index("SpeedInfo {"):]
+        self.assertEqual(speed(with_b), speed(without))
+        # SplitMini (one-line header): no badge
+        split = "Skins/EngineOS/UI/CompositeControls/DeckTrackData/SplitMiniDeckTrackDataContent.qml"
+        self.assertFalse(any("EngineX_TrackGainBadge" in new for _, new in bp.edits(False)[split]))
+
+    def test_badge_countdown_alternation_on_play_state(self):
+        """Rev. 5f (user rule). A stopped deck shows the Track Gain badge (with a value) and hides the Cue countdown; a deck that plays
+        shows the countdown only if it has a cue to show, else the badge stays. Track Gain off or no value: the countdown as before,
+        stopped or not. Fails on 5e: a playing deck hid the badge even with no cue (holds = !!tg && !playing)."""
+        item = bp.track_gain_badge("", "X")
+        # stock deck: the console's own PlayState property (reactive; no Timer, no polling)
+        self.assertIn('Planck.getProperty("/Engine/Deck" + tgDeck + "/PlayState")', item)
+        self.assertIn("readonly property bool playing: !!(tgPlayProp && tgPlayProp.translator && tgPlayProp.translator.state)", item)
+        self.assertNotIn("Timer", item)
+        shadow = bp.track_gain_badge("", "scDisplay.deck", play_expr="scHeader.playing", ident="ShadowG")
+        self.assertIn("readonly property bool playing: scHeader.playing", shadow)
+        self.assertNotIn("Planck", shadow)
+        self.assertIn("id: scTgBadgeShadowG", shadow)
+        self.assertNotIn("id: scTgBadge\n", shadow)
+        # countdown capsule of the stock rows: hidden while the badge holds, and not even computed then
+        cap = bp.cue_capsule("", "X", 22, 16, badge=True)
+        self.assertIn("visible: info !== null && root.scCueCountdown && !scTgBadge.holds", cap)
+        # rev. 5f: info does not depend on the badge (no binding loop); the badge reads info, the countdown reads holds
+        self.assertIn("root.scNextCueInfo ? root.scNextCueInfo(", cap)
+        self.assertNotIn("scTgBadge.holds ?", cap)
+        info_line = [l for l in cap.splitlines() if "readonly property var info:" in l][0]
+        self.assertNotIn("scTgBadge", info_line)
+        self.assertIn("readonly property bool holds: !!tg && (!playing || !(cueCap.info !== null && root.scCueCountdown))", cap)
+        self.assertIn("visible: holds && (showFull || showBrief)", cap)
+        # a row without a badge (Split mini) keeps the countdown rule untouched
+        plain = bp.cue_capsule("", "X", 22, 16)
+        self.assertIn("visible: info !== null && root.scCueCountdown\n", plain)
+        self.assertNotIn("scTgBadge", plain)
+        # the stock rows in the patched files (2 decks, 4 decks)
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for rel, stock in (("Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/DeckPerformanceDataContent.qml", Issue422MixstreamBeatJumpTest.STOCK_540_PERF_DATA),
+                               ("Skins/EngineOS/UI/CompositeControls/DeckTrackData/GroupedMiniDeckTrackDataContent.qml", (self._stock_qrc() / "Skins/EngineOS/UI/CompositeControls/DeckTrackData/GroupedMiniDeckTrackDataContent.qml").read_text())):
+                text = stock
+                for old, new in bp.edits(False)[rel]:
+                    text = bp.patch(text, old, new, rel)
+                with self.subTest(rel=rel):
+                    self.assertEqual(text.count("readonly property bool holds: !!tg && (!playing || !(cueCap.info !== null && root.scCueCountdown))"), 1)
+                    self.assertEqual(text.count("visible: info !== null && root.scCueCountdown && !scTgBadge.holds"), 1)
+                    self.assertIn("Planck.getProperty(", text)
+        finally:
+            bp.ROOT = old_root
+
+    def _shadow_layer(self, rel, kind):
+        qrc = self._stock_qrc()
+        return bp.shadow_layer("import QtQuick 2.0\n" + (qrc / rel).read_text(), kind)
+
+    def test_shadow_header_has_the_badge_and_the_play_rule(self):
+        """Real-deck bug (2-deck view, deck loaded and stopped): the paused deck is drawn by the shadow header, whose Cue slot had the
+        countdown and no badge. Fails before rev. 5e: no EngineX_TrackGainBadge in the shadow, countdown not tied to the play state."""
+        composite = "Skins/EngineOS/UI/CompositeControls/"
+        for rel, kind in ((composite + "DeckPerformanceData/DeckPerformanceDataContent.qml", "performance"),
+                          (composite + "DeckTrackData/GroupedMiniDeckTrackDataContent.qml", "track")):
+            with self.subTest(rel=rel):
+                layer = self._shadow_layer(rel, kind)
+                shadow = layer[layer.index('objectName: "EngineX_Shadow_'):]
+                self.assertEqual(shadow.count('objectName: "EngineX_TrackGainBadge"'), 2)       # the grouped row and the performance row
+                for ident in ("ShadowG", "ShadowP"):
+                    self.assertEqual(shadow.count("id: scTgBadge" + ident + "\n"), 1)
+                    self.assertIn("readonly property var tg: typeof root !== \"undefined\" && root && root.scTrackGainBadge ? root.scTrackGainBadge(scDisplay.deck) : null", shadow)
+                    self.assertIn("visible: info !== null && root.scCueCountdown && !scTgBadge" + ident + ".holds", shadow)
+                    self.assertIn("readonly property bool holds: !!tg && (!playing || !(scDisplay.cueInfo !== null && root.scCueCountdown))", shadow)
+                self.assertEqual(shadow.count("readonly property bool playing: scHeader.playing"), 2)
+                self.assertIn("readonly property bool playing: !!scDisplay.sample && !!scDisplay.sample.playing", shadow)   # the source unit's play state, on the header only
+                self.assertNotIn("scDisplay.playing", shadow)
+                self.assertNotIn("scTgBadge.", shadow)      # no reference to the stock row's badge from the shadow
+                # each badge is a child of its Cue slot, after the countdown Row, left edge, the whole slot as room
+                for ident in ("ShadowG", "ShadowP"):
+                    i = shadow.index("id: scTgBadge" + ident + "\n")
+                    lo, hi = self._block(shadow, shadow.rindex("Item {", 0, shadow.rindex('objectName: "EngineX_ShadowCueCountdown"', 0, i)))
+                    slot = shadow[lo:hi]
+                    self.assertIn("scTgBadge" + ident + "\n", slot)
+                    self.assertLess(slot.index('EngineX_ShadowCueCountdown'), slot.index("id: scTgBadge" + ident))
+                    self.assertIn("readonly property real room: Math.max(0, parent.width)", slot)
+                    self.assertIn("anchors.left: parent.left", slot)
+                # the Split mini row (stock: no badge, no layout change) keeps its countdown as it was
+                split = shadow[shadow.index("visible: scHeader.splitMini"):]
+                split = split[:split.index("SpeedInfo {")]
+                self.assertNotIn("EngineX_TrackGainBadge", split)
+                self.assertNotIn("Track", split.replace("TrackData", ""))
+
+    def _stock_qrc(self):
+        for c in (LAB / "5.4.0" / "qrc", Path("/work/tg/qrc-sc4")):
+            if (c / "Skins/EngineOS/UI/CompositeControls/DeckTrackData/GroupedMiniDeckTrackDataContent.qml").is_file():
+                return c
+        self.skipTest("no 5.4.0 qrc here (run on the build host)")
+
+    def test_badge_sits_in_the_second_row_between_leader_and_sync_icon(self):
+        composite = "Skins/EngineOS/UI/CompositeControls/"
+        perf = Issue422MixstreamBeatJumpTest._patch_one(
+            self, composite + "DeckPerformanceData/DeckPerformanceDataContent.qml", Issue422MixstreamBeatJumpTest.STOCK_540_PERF_DATA)
+        self._check_badge_order(perf, "JP07SyncIndicator {", "SpeedInfo {")
+        i = perf.index('objectName: "EngineX_TrackGainBadge"')
+        self.assertIn("deckPerformanceDataContent.deckData.deckIndex", perf[i:i + 400])
+        self.assertLess(i, perf.index("id: spacer2"))                            # in the Cue slot, before spacer2
+        self.assertLess(i, perf.index('objectName: "EngineX_DeckBarActionLoader_"'))
+        self.assertLess(i, perf.index("SoftTakeoverIndicators {"))
+
+    def _check_badge_order(self, text, before, after):
+        self.assertEqual(text.count('objectName: "EngineX_TrackGainBadge"'), 1)
+        i = text.index('objectName: "EngineX_TrackGainBadge"')
+        self.assertLess(text.index(before), i)
+        self.assertLess(i, text.index(after))
+
+
 class OnOffSwitchCompatibilityTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for switch handlers")
     def test_both_bases_follow_external_state_after_clicks_in_all_languages(self):
