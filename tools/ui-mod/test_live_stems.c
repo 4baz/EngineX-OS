@@ -168,6 +168,12 @@ static void isolation(unsigned channels, unsigned planes)
     float weighted[] = {.5f, .25f, .25f, .5f};
     assert(mix(100, 64, weighted));
     assert(out_l[0] == .3125f);
+    /* Boost up to +10 dB (~3.1623x, <= 4.0) stays wet; > 4.0 bypasses. */
+    float boosted[] = {3.f, 0.f, 0.f, 0.f};
+    assert(mix(100, 64, boosted));
+    assert(out_l[0] == (values[0] / 32768.f) * 3.f);
+    assert(!mix(164, 64, (float[]){4.1f, 1.f, 1.f, 1.f}));
+    dry(64);
     assert(!mix(164, 64, (float[]){1, 1, .9999995f, 1}));
     dry(64);
     left[1] = NAN;
@@ -340,6 +346,41 @@ static void stress(void)
            hits, published);
 }
 
+static void index_reader(void)
+{
+    struct ls_deck_index_entry entries[LS_INDEX_DECKS];
+    struct ls_deck_index_entry out;
+    memset(entries, 0, sizeof entries);
+    assert(!ls_index_read_entry(NULL, sizeof entries, 0, &out));
+    assert(!ls_index_read_entry(entries, sizeof entries - 1, 0, &out));
+    assert(!ls_index_read_entry(entries, sizeof entries, -1, &out));
+    assert(!ls_index_read_entry(entries, sizeof entries, 4, &out));
+    assert(!ls_index_read_entry(entries, sizeof entries, 1, &out)); /* seq == 0 */
+
+    /* Odd seqlock must reject. */
+    entries[1] = (struct ls_deck_index_entry){
+        .seq = 3, .active = 1, .generation = 9, .total_frames = 441000,
+        .sample_rate = 48000, .channels = 2, .magic = LS_MAGIC,
+        .version = LS_INDEX_VERSION, .shm_path = "/dev/shm/d2.shm",
+    };
+    assert(!ls_index_read_entry(entries, sizeof entries, 1, &out));
+
+    /* Even seq with invalid magic/version rejects. */
+    entries[1].seq = 4;
+    entries[1].magic = 0;
+    assert(!ls_index_read_entry(entries, sizeof entries, 1, &out));
+    entries[1].magic = LS_MAGIC;
+    entries[1].version = 2;
+    assert(!ls_index_read_entry(entries, sizeof entries, 1, &out));
+
+    /* Missing NUL byte is forcibly clamped at [255]. */
+    entries[1].version = LS_INDEX_VERSION;
+    memset(entries[1].shm_path, 'x', sizeof entries[1].shm_path);
+    assert(ls_index_read_entry(entries, sizeof entries, 1, &out));
+    assert(out.active == 1 && out.generation == 9 && out.sample_rate == 48000);
+    assert(out.shm_path[sizeof(out.shm_path) - 1] == '\0');
+}
+
 int main(void)
 {
     for (unsigned ch = 1; ch <= 2; ch++)
@@ -353,6 +394,8 @@ int main(void)
     puts("PASS linear fades: mix, stems, seek, split slots, reversal, missing coverage, clamp");
     stress();
     puts("PASS concurrent writer / rapid seek");
+    index_reader();
+    puts("PASS EXLS deck index seqlock validation");
     free(region);
     return 0;
 }

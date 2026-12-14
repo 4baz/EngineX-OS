@@ -102,6 +102,8 @@ type Config struct {
 	RekordboxOnDemandSock string
 	// AnalyzerSock overrides /run/enginex/analyzer.sock, the single-track analyzer socket of the Engine hook ("-" disables).
 	AnalyzerSock string
+	// LiveStemsIndexPath overrides /dev/shm/enginex-live-stems-index shared with libengine-ui-hook.so ("-" disables; tests).
+	LiveStemsIndexPath string
 	// AnalyzerRoots adds roots the analyzer socket may read audio from, besides the media root and /data (tests).
 	AnalyzerRoots []string
 	// RBStageRoot overrides /data/enginex/rb-stage for filled.jsonl writes in tests.

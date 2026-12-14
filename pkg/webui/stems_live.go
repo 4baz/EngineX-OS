@@ -99,6 +99,15 @@ func (c *LiveStemsController) Active() bool {
 	return c != nil && c.activeFlag.Load()
 }
 
+// ActiveDeckMask returns a bitmask (bit d-1 for 1-based deck d) of decks with
+// active external-compute live stems rings.
+func (c *LiveStemsController) ActiveDeckMask() uint32 {
+	if !c.Active() || c.opts.Scheduler == nil {
+		return 0
+	}
+	return c.opts.Scheduler.ActiveDeckMask()
+}
+
 // ClearEpoch increments whenever active deck state is cleared, letting telemetry
 // feeders detect off/on flaps even with no intervening poll tick.
 func (c *LiveStemsController) ClearEpoch() uint64 {

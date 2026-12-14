@@ -91,6 +91,7 @@ func (s *Server) ensureLiveStems() *http.ServeMux {
 	}
 	sched := stems.NewLiveScheduler(stems.LiveSchedulerOptions{
 		OpenSliceReader: stems.NewMultiFormatSliceOpener(analyzer.FindAVDecBinary()),
+		IndexPath:       s.cfg.LiveStemsIndexPath,
 	})
 	ctrl := NewLiveStemsController(LiveStemsControllerOptions{
 		Scheduler:         sched,
@@ -162,6 +163,24 @@ func (s *Server) liveStemsReadyAndEnabled() bool {
 	ctrl := svc.ctrl
 	svc.mu.Unlock()
 	return !closed && ctrl != nil && ctrl.Active()
+}
+
+func (s *Server) liveStemsActiveMask() uint32 {
+	if s == nil {
+		return 0
+	}
+	svc := s.liveStems
+	if svc == nil {
+		return 0
+	}
+	svc.mu.Lock()
+	closed := svc.closed
+	ctrl := svc.ctrl
+	svc.mu.Unlock()
+	if closed || ctrl == nil {
+		return 0
+	}
+	return ctrl.ActiveDeckMask()
 }
 
 func (s *Server) resolveDeckAudioPath(d deckState) string {

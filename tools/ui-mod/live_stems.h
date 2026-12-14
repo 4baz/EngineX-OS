@@ -261,7 +261,7 @@ static inline int ls_mix_block(const struct ls_shm_region *shm,
     int unity = 1;
     for (unsigned k = 0; k < 4; k++) {
         float g = stem_gains[k];
-        if (!ls_finite(g) || g < 0 || g > 1)
+        if (!ls_finite(g) || g < 0.f || g > 4.f)
             goto bypass;
         if (__builtin_fabsf(g - 1.f) >= 1e-6f)
             unity = 0;
@@ -309,6 +309,87 @@ bypass:
         float l = in_l[i], r = in_r[i];
         out_l[i] = ls_finite(l) ? l : 0;
         out_r[i] = ls_finite(r) ? r : 0;
+    }
+    return 0;
+}
+
+#ifndef LS_DECK_INDEX_PATH
+#define LS_DECK_INDEX_PATH "/dev/shm/enginex-live-stems-index"
+#endif
+#define LS_INDEX_VERSION UINT32_C(1)
+#define LS_INDEX_DECKS 4u
+
+/* Shared 4-deck SHM discovery table paired with internal/stems/live_index.go. */
+struct ls_deck_index_entry {
+    uint32_t seq;
+    uint32_t active;
+    uint64_t generation;
+    uint64_t total_frames;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint8_t track_hash[16];
+    uint32_t magic;
+    uint32_t version;
+    uint64_t updated_ns;
+    char shm_path[256];
+};
+
+_Static_assert(sizeof(struct ls_deck_index_entry) == 320, "EXLS deck index entry size");
+_Static_assert(_Alignof(struct ls_deck_index_entry) >= 8, "EXLS deck index alignment");
+_Static_assert(offsetof(struct ls_deck_index_entry, seq) == 0, "EXLS deck index seq");
+_Static_assert(offsetof(struct ls_deck_index_entry, active) == 4, "EXLS deck index active");
+_Static_assert(offsetof(struct ls_deck_index_entry, generation) == 8, "EXLS deck index generation");
+_Static_assert(offsetof(struct ls_deck_index_entry, total_frames) == 16, "EXLS deck index total_frames");
+_Static_assert(offsetof(struct ls_deck_index_entry, sample_rate) == 24, "EXLS deck index sample_rate");
+_Static_assert(offsetof(struct ls_deck_index_entry, channels) == 28, "EXLS deck index channels");
+_Static_assert(offsetof(struct ls_deck_index_entry, track_hash) == 32, "EXLS deck index track_hash");
+_Static_assert(offsetof(struct ls_deck_index_entry, magic) == 48, "EXLS deck index magic");
+_Static_assert(offsetof(struct ls_deck_index_entry, version) == 52, "EXLS deck index version");
+_Static_assert(offsetof(struct ls_deck_index_entry, updated_ns) == 56, "EXLS deck index updated_ns");
+_Static_assert(offsetof(struct ls_deck_index_entry, shm_path) == 64, "EXLS deck index shm_path");
+
+/* Lock-free seqlock snapshot reader over the 4-deck mapped index (non-RT). */
+static inline int ls_index_read_entry(const void *index_mem, size_t index_bytes,
+                                      int deck_idx,
+                                      struct ls_deck_index_entry *out)
+{
+    if (!index_mem || !out || deck_idx < 0 || deck_idx >= (int)LS_INDEX_DECKS ||
+        ((uintptr_t)index_mem & 7u) ||
+        index_bytes < (size_t)LS_INDEX_DECKS * sizeof(struct ls_deck_index_entry))
+        return 0;
+
+    const struct ls_deck_index_entry *entries =
+        (const struct ls_deck_index_entry *)index_mem;
+    const struct ls_deck_index_entry *e = &entries[deck_idx];
+
+    for (unsigned attempt = 0; attempt < 8; attempt++) {
+        uint32_t s1 = __atomic_load_n(&e->seq, __ATOMIC_ACQUIRE);
+        if (!s1 || (s1 & 1u))
+            continue;
+
+        struct ls_deck_index_entry tmp;
+        tmp.seq = s1;
+        tmp.active = LS_LOAD(e->active);
+        tmp.generation = LS_LOAD(e->generation);
+        tmp.total_frames = LS_LOAD(e->total_frames);
+        tmp.sample_rate = LS_LOAD(e->sample_rate);
+        tmp.channels = LS_LOAD(e->channels);
+        for (size_t i = 0; i < sizeof(tmp.track_hash); i++)
+            tmp.track_hash[i] = LS_LOAD(e->track_hash[i]);
+        tmp.magic = LS_LOAD(e->magic);
+        tmp.version = LS_LOAD(e->version);
+        tmp.updated_ns = LS_LOAD(e->updated_ns);
+        for (size_t i = 0; i < sizeof(tmp.shm_path); i++)
+            tmp.shm_path[i] = (char)LS_LOAD(e->shm_path[i]);
+
+        uint32_t s2 = LS_LOAD(e->seq);
+        if (s1 != s2)
+            continue;
+        if (tmp.magic != LS_MAGIC || tmp.version != LS_INDEX_VERSION)
+            return 0;
+        tmp.shm_path[sizeof(tmp.shm_path) - 1] = '\0';
+        *out = tmp;
+        return 1;
     }
     return 0;
 }

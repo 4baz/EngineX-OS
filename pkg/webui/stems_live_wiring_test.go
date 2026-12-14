@@ -25,11 +25,13 @@ func TestLiveStemsServerWiringGatesAuthAndExternalCompute(t *testing.T) {
 	stateDir := t.TempDir()
 	uiDir := t.TempDir()
 	mediaDir := t.TempDir()
+	indexPath := filepath.Join(t.TempDir(), "live-stems-index")
 	s := New(Config{
-		AccessToken: "secret-tok",
-		UIDir:       uiDir,
-		StateDir:    stateDir,
-		MediaRoot:   mediaDir,
+		AccessToken:        "secret-tok",
+		UIDir:              uiDir,
+		StateDir:           stateDir,
+		MediaRoot:          mediaDir,
+		LiveStemsIndexPath: indexPath,
 	}, nil)
 	defer s.Close()
 
@@ -141,11 +143,13 @@ func TestLiveStemsWebConsoleAPIAndDeckClockGate(t *testing.T) {
 	stateDir := t.TempDir()
 	uiDir := t.TempDir()
 	mediaDir := t.TempDir()
+	indexPath := filepath.Join(t.TempDir(), "live-stems-index")
 	s := New(Config{
-		AccessToken: "secret-tok",
-		UIDir:       uiDir,
-		StateDir:    stateDir,
-		MediaRoot:   mediaDir,
+		AccessToken:        "secret-tok",
+		UIDir:              uiDir,
+		StateDir:           stateDir,
+		MediaRoot:          mediaDir,
+		LiveStemsIndexPath: indexPath,
 	}, nil)
 	defer s.Close()
 
@@ -285,11 +289,13 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	indexPath := filepath.Join(t.TempDir(), "live-stems-index")
 	s := New(Config{
-		AccessToken: "secret-tok",
-		UIDir:       uiDir,
-		StateDir:    stateDir,
-		MediaRoot:   mediaDir,
+		AccessToken:        "secret-tok",
+		UIDir:              uiDir,
+		StateDir:           stateDir,
+		MediaRoot:          mediaDir,
+		LiveStemsIndexPath: indexPath,
 	}, nil)
 	defer s.Close()
 
@@ -307,7 +313,7 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 	wavPath := filepath.Join(mediaDir, "USB1", "Music", "deck-wav.wav")
 	writeSilentWAV(t, wavPath, 10)
 
-	postLoopback := func(path string, body string) {
+	postLoopback := func(path string, body string) uint32 {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:4100"
@@ -316,6 +322,14 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("POST %s = %d %s", path, w.Code, w.Body.String())
 		}
+		var reply struct {
+			OK            bool   `json:"ok"`
+			LiveStemsMask uint32 `json:"liveStemsMask"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+			t.Fatalf("POST %s invalid JSON %s: %v", path, w.Body.String(), err)
+		}
+		return reply.LiveStemsMask
 	}
 	fetchStatus := func() map[int]stems.DeckLiveCoverage {
 		t.Helper()
@@ -353,6 +367,12 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 	waitCoverage("deck 1 WAV ready range at start", func(c stems.DeckLiveCoverage) bool {
 		return c.Active && len(c.ReadyRanges) > 0 && c.ReadyRanges[0].StartFrame == 0
 	})
+	if mask := postLoopback("/v1/enginex/clock", `[{"deck":1,"playing":true,"scratch":false,"loading":false,"net":"net://unit/USB1/Music/deck-wav.wav","sampleRate":44100,"totalFrames":441000,"frame":4410,"positionMs":100}]`); mask != 1 {
+		t.Fatalf("/v1/enginex/clock liveStemsMask = %#x, want 0x1", mask)
+	}
+	if rawIdx, err := os.ReadFile(indexPath); err != nil || len(rawIdx) < 320 || binary.LittleEndian.Uint32(rawIdx[4:]) != 1 {
+		t.Fatalf("expected live stems index slot 1 active in %s, err=%v len=%d", indexPath, err, len(rawIdx))
+	}
 
 	// Feed scratch jump via /v1/enginex/clock to 5.0 s (frame 220500).
 	postLoopback("/v1/enginex/clock", `[{"deck":1,"playing":false,"scratch":true,"loading":false,"net":"net://unit/USB1/Music/deck-wav.wav","sampleRate":44100,"totalFrames":441000,"frame":220500,"positionMs":5000}]`)
@@ -366,7 +386,9 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 	})
 
 	// Feed unload via /v1/enginex/clock.
-	postLoopback("/v1/enginex/clock", `[{"deck":1,"playing":false,"scratch":false,"loading":false,"net":"","sampleRate":44100,"totalFrames":0,"frame":0,"positionMs":0}]`)
+	if mask := postLoopback("/v1/enginex/clock", `[{"deck":1,"playing":false,"scratch":false,"loading":false,"net":"","sampleRate":44100,"totalFrames":0,"frame":0,"positionMs":0}]`); mask != 0 {
+		t.Fatalf("/v1/enginex/clock unload liveStemsMask = %#x, want 0", mask)
+	}
 	waitCoverage("deck 1 cleared after unload", func(c stems.DeckLiveCoverage) bool {
 		return !c.Active && len(c.ReadyRanges) == 0
 	})
@@ -379,6 +401,9 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 			waitCoverage("deck 1 compressed MP3 ready range", func(c stems.DeckLiveCoverage) bool {
 				return c.Active && len(c.ReadyRanges) > 0
 			})
+			if mask := postLoopback("/v1/enginex/decks", `[{"deck":1,"playing":true,"scratch":false,"songLoading":false,"net":"net://unit/USB1/Music/deck-mp3.mp3","sampleRate":44100,"totalFrames":264600,"frame":4410,"positionMs":100}]`); mask != 1 {
+				t.Fatalf("/v1/enginex/decks liveStemsMask = %#x, want 0x1", mask)
+			}
 			postLoopback("/v1/enginex/decks", `[{"deck":1,"playing":false,"scratch":false,"songLoading":false,"net":"","sampleRate":44100,"totalFrames":0,"frame":0,"positionMs":0}]`)
 			waitCoverage("deck 1 cleared after MP3 unload", func(c stems.DeckLiveCoverage) bool {
 				return !c.Active && len(c.ReadyRanges) == 0

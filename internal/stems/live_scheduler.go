@@ -40,6 +40,7 @@ type LiveSchedulerOptions struct {
 	SegmentSeconds, PadSeconds, NumSlots int
 	DebounceWindow                       time.Duration
 	SHMDir                               string
+	IndexPath                            string
 }
 
 type TrackLoadSpec struct {
@@ -109,6 +110,7 @@ type LiveScheduler struct {
 	inflight *liveTrack
 	cancel   context.CancelFunc
 	priority int
+	index    *liveIndexWriter
 }
 
 func NewLiveScheduler(o LiveSchedulerOptions) *LiveScheduler {
@@ -127,7 +129,7 @@ func NewLiveScheduler(o LiveSchedulerOptions) *LiveScheduler {
 	if o.NumSlots == 0 {
 		o.NumSlots = liveMaxSlots
 	}
-	s := &LiveScheduler{opts: o, wake: make(chan struct{}, 1)}
+	s := &LiveScheduler{opts: o, wake: make(chan struct{}, 1), index: newLiveIndexWriter(o.IndexPath, o.SHMDir)}
 	for i := range s.decks {
 		s.decks[i].openGate = make(chan struct{}, 1)
 	}
@@ -183,6 +185,23 @@ func closeLiveReader(r AudioSliceReader) {
 		c.Close()
 	}
 }
+func (s *LiveScheduler) writeDeckIndex(deck int) {
+	if s.index == nil || deck < 1 || deck > liveDeckCount {
+		return
+	}
+	d := &s.decks[deck-1]
+	var entry liveIndexEntry
+	entry.Generation = d.generation
+	if t := d.track; t != nil && s.allowed() {
+		entry.Active = true
+		entry.TotalFrames = uint64(t.total)
+		entry.SampleRate = uint32(t.rate)
+		entry.Channels = uint32(t.channels)
+		entry.TrackHash = t.ring.header.TrackHash
+		entry.SHMPath = t.ring.path
+	}
+	_ = s.index.writeDeck(deck, entry)
+}
 func (s *LiveScheduler) clear(d *liveDeck, msg string) error {
 	d.generation++
 	d.lastError = msg
@@ -195,6 +214,12 @@ func (s *LiveScheduler) clear(d *liveDeck, msg string) error {
 		return nil
 	}
 	d.track = nil
+	for i := range s.decks {
+		if &s.decks[i] == d {
+			s.writeDeckIndex(i + 1)
+			break
+		}
+	}
 	t.ring.invalidate(d.generation)
 	if s.inflight == t {
 		s.cancel()
@@ -220,6 +245,7 @@ func (s *LiveScheduler) Close() error {
 	s.mu.Unlock()
 	s.wg.Wait()
 	s.http.CloseIdleConnections()
+	err = errors.Join(err, s.index.close())
 	return err
 }
 
@@ -334,6 +360,7 @@ func (s *LiveScheduler) OnTrackLoadContext(ctx context.Context, deck int, req Tr
 	}
 	d.track = &liveTrack{reader: r, rate: rate, channels: ch, total: total, core: int64(frames), pad: int64(rate * o.PadSeconds), ring: ring}
 	s.reset(d, req.StartFrame, 3, time.Time{})
+	s.writeDeckIndex(deck)
 	return nil
 }
 
@@ -411,6 +438,7 @@ func (s *LiveScheduler) seek(deck int, frame int64, debounce bool) error {
 		due = now.Add(s.opts.DebounceWindow)
 	}
 	s.reset(d, frame, 2, due)
+	s.writeDeckIndex(deck)
 	return nil
 }
 func (s *LiveScheduler) OnPlayheadAdvance(deck int, frame int64) {
@@ -467,6 +495,26 @@ func (s *LiveScheduler) Coverage(deck int) DeckLiveCoverage {
 		})
 	}
 	return c
+}
+
+// ActiveDeckMask returns a bitmask (bit d-1 for 1-based deck d) of decks that
+// currently have an enabled external-compute live stems ring attached.
+func (s *LiveScheduler) ActiveDeckMask() uint32 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.allowed() {
+		return 0
+	}
+	var mask uint32
+	for i := range s.decks {
+		if s.decks[i].track != nil {
+			mask |= 1 << i
+		}
+	}
+	return mask
 }
 
 func (t *liveTrack) pick(priority int) int {

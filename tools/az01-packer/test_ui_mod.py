@@ -23944,5 +23944,100 @@ for (const width of [403, 727, 1067]) {
         self.assertIn('x.send(JSON.stringify({ path: path, force: false }))', bp.FILES_ANALYZE_UI)
 
 
+class LiveStemsControlSurfaceQmlTest(unittest.TestCase):
+    def test_live_stems_mask_sync_and_control_surface_patches(self):
+        m = bp.SERVICES_MAIN
+        self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)
+        self.assertIn('root.scApplyLiveStemsReply(x.responseText)', m)
+        self.assertIn('root.scApplyLiveStemsReply(post.responseText)', m)
+        self.assertIn('const live = !!(scLiveStemsMask & (1 << (ch - 1)))', m)
+
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+        ov_key = "ControlSurfaceModules/ControlSurfaceModules/StemsOverrides.qml"
+        lv_key = "ControlSurfaceModules/ControlSurfaceModules/StemsLevel.qml"
+        pm_key = "ControlSurfaceModules/ControlSurfaceModules/Parameter.qml"
+        gcfg_key = "ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"
+        for k in (ov_key, lv_key, pm_key, gcfg_key):
+            self.assertIn(k, edits)
+
+        ov_sample = (
+            '    readonly property QObjProperty pStemmed: Planck.getProperty(`${deckConfig.activeDeckTrackPath}Stemmed`)\n'
+            '    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n'
+        )
+        for old, new in edits[ov_key]:
+            ov_sample = bp.patch(ov_sample, old, new, ov_key)
+        self.assertIn('globalConfig.scIsLiveStemDeck(deckConfig.activeDeckPath)', ov_sample)
+
+        lv_sample = (
+            '    readonly property QObjProperty pStemmed: Planck.getProperty(`/Engine/Deck${activeDeckIndex}/Track/Stemmed`)\n'
+            '    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n'
+        )
+        for old, new in edits[lv_key]:
+            lv_sample = bp.patch(lv_sample, old, new, lv_key)
+        self.assertIn('globalConfig.scIsLiveStemDeck(activeDeckIndex)', lv_sample)
+
+        self.assertTrue(any('scIsLiveStemDeck' in new for _, new in edits[pm_key]))
+        gcfg_src = "\n".join(new for _, new in edits[gcfg_key])
+        self.assertIn('/GUI/Scripted/EngineXLiveStemsMask', gcfg_src)
+        self.assertIn('scGlobalConfig.scSyncLiveStemsMaskFromState()', gcfg_src)
+
+        if shutil.which("node"):
+            apply_fn = "function scApplyLiveStemsReply(" + m.split("function scApplyLiveStemsReply(", 1)[1].split("\tonScDeckClockChanged:", 1)[0]
+            eq_fn = "function scSyncStemsEqChannel(" + m.split("function scSyncStemsEqChannel(", 1)[1].split("\tfunction scWatchStemsEq()", 1)[0]
+            sync_fn = "function scSyncLiveStemsMaskFromState(" + gcfg_src.split("function scSyncLiveStemsMaskFromState(", 1)[1].split("    function scIsLiveStemDeck(", 1)[0]
+            is_live_fn = "function scIsLiveStemDeck(" + gcfg_src.split("function scIsLiveStemDeck(", 1)[1].split("    // Beat Jump", 1)[0]
+            if "\n    property " in is_live_fn or "    readonly property " in is_live_fn:
+                is_live_fn = is_live_fn.split("\n    readonly property ", 1)[0].split("\n    property ", 1)[0]
+            script = f"""
+const assert = require('node:assert/strict');
+const root = globalThis;
+const props = {{
+    "/GUI/Scripted/EngineXLiveStemsMask": {{ value: 0 }},
+    "/Engine/Deck1/Track/Stemmed": {{ state: false }},
+    "/Engine/Deck2/Track/Stemmed": {{ state: false }},
+    "/Engine/Mixer/Channel1/ChannelStrip/Mode": {{ index: 0 }},
+    "/Engine/Mixer/Channel2/ChannelStrip/Mode": {{ index: 0 }},
+}};
+const Planck = {{ getProperty(p) {{ return props[p] ? {{ translator: props[p] }} : null; }} }};
+function scTr(p) {{ return props[p] || null; }}
+var scLiveStemsMask = 0, scHasStemsEq = true, scStemsEqMode = true;
+var scLiveStemsMaskProp = Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask");
+function scSyncLiveStemsMask() {{
+    scLiveStemsMaskProp.translator.value = (scLiveStemsMask & 15) / 16.0;
+}}
+{eq_fn}
+{apply_fn}
+const scGlobalConfig = {{
+    pLiveStemsMask: Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask"),
+    scLiveStemsMask: 0,
+}};
+scGlobalConfig.scSyncLiveStemsMaskFromState = eval('(' + {sync_fn!r} + ')');
+scGlobalConfig.scIsLiveStemDeck = eval('(' + {is_live_fn!r} + ')');
+
+scApplyLiveStemsReply(JSON.stringify({{ ok: true, liveStemsMask: 5 }}));
+assert.equal(scLiveStemsMask, 5);
+assert.equal(props["/Engine/Mixer/Channel1/ChannelStrip/Mode"].index, 1);
+assert.equal(props["/Engine/Mixer/Channel2/ChannelStrip/Mode"].index, 0);
+scGlobalConfig.scSyncLiveStemsMaskFromState();
+assert.equal(scGlobalConfig.scLiveStemsMask, 5);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), true);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck2/"), false);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("3"), true);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("4"), false);
+scApplyLiveStemsReply(JSON.stringify({{ ok: true, liveStemsMask: 0 }}));
+scGlobalConfig.scSyncLiveStemsMaskFromState();
+assert.equal(scGlobalConfig.scLiveStemsMask, 0);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), false);
+"""
+            res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

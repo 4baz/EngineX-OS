@@ -2590,7 +2590,31 @@ SERVICES_MAIN = """
 	property var scShadowLoadingWatched: ({})
 	property bool scDeckClockWasActive: false
 	property bool scDeckClockDirty: false
-	onScDeckClockChanged: if (scDeckClock && scFourDeckRole === "") scDeckClockTick()
+	property int scLiveStemsMask: 0
+	readonly property var scLiveStemsMaskPropRef: Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)
+	readonly property var scLiveStemsMaskProp: scLiveStemsMaskPropRef && Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")
+	function scSyncLiveStemsMask() {
+		const p = scLiveStemsMaskProp && scLiveStemsMaskProp.translator ? scLiveStemsMaskProp : Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")
+		if (!p || !p.translator) return
+		p.translator.value = (scLiveStemsMask & 15) / 16.0
+	}
+	function scApplyLiveStemsReply(text) {
+		try {
+			const v = JSON.parse(text)
+			if (v && v.liveStemsMask !== undefined) {
+				const next = v.liveStemsMask & 15
+				if (next !== scLiveStemsMask) {
+					scLiveStemsMask = next
+					scSyncLiveStemsMask()
+					for (let ch = 1; ch <= 4; ch++) if (next & (1 << (ch - 1))) scSyncStemsEqChannel(ch)
+				}
+			}
+		} catch (e) {}
+	}
+	onScDeckClockChanged: {
+		if (scDeckClock && scFourDeckRole === "") scDeckClockTick()
+		else if (!scDeckClock && scFourDeckRole === "") { scLiveStemsMask = 0; scSyncLiveStemsMask() }
+	}
 	property var scDeckClockRequest: null
 	property var scDeckClockProps: ({})
 	property var scDeckClockProbeAt: ({})
@@ -2696,9 +2720,12 @@ SERVICES_MAIN = """
 		if (!x) {
 			x = new XMLHttpRequest()
 			x.onreadystatechange = function() {
-				if (x.readyState === 4 && root.scDeckClockDirty) {
-					root.scDeckClockDirty = false
-					if (root.scDeckClock && root.scFourDeckRole === "") root.scDeckClockTick()
+				if (x.readyState === 4) {
+					if (x.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(x.responseText)
+					if (root.scDeckClockDirty) {
+						root.scDeckClockDirty = false
+						if (root.scDeckClock && root.scFourDeckRole === "") root.scDeckClockTick()
+					}
 				}
 			}
 			scDeckClockRequest = x
@@ -3325,7 +3352,11 @@ SERVICES_MAIN = """
 		if (!post) {
 			post = new XMLHttpRequest(); scShadowPostRequest = post
 			// 409 on a ping: stream-sync restarted or our decks went stale there.
-			post.onreadystatechange = function() { if (post.readyState === 4 && post.status === 409) root.scShadowPostFull = true }
+			post.onreadystatechange = function() {
+				if (post.readyState !== 4) return
+				if (post.status === 409) root.scShadowPostFull = true
+				else if (post.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(post.responseText)
+			}
 		}
 		if (post.readyState > 0 && post.readyState < 4) {
 			scShadowPostPending = true
@@ -4918,7 +4949,8 @@ SERVICES_MAIN = """
 	function scSyncStemsEqChannel(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
 		const st = root.scTr("/Engine/Deck" + ch + "/Track/Stemmed")
-		if (!st || !st.state) return
+		const live = !!(scLiveStemsMask & (1 << (ch - 1)))
+		if (!live && (!st || !st.state)) return
 		const m = root.scTr("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode")
 		if (m && m.index !== 1) m.index = 1
 	}
@@ -16292,6 +16324,20 @@ def edits(dev: bool):
         '    property var pPerfLibVisible: Planck.getProperty("/GUI/Scripted/EngineXPerfLibVisible")\n'
         '    property var pBpmDecimals: Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
         '    property var pSyncGuardPct: Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
+        '    property var pLiveStemsMask: Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")\n'
+        '    property int scLiveStemsMask: 0\n'
+        '    function scSyncLiveStemsMaskFromState() {\n'
+        '        if (!scGlobalConfig.pLiveStemsMask || !scGlobalConfig.pLiveStemsMask.translator)\n'
+        '            scGlobalConfig.pLiveStemsMask = Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")\n'
+        '        const t = scGlobalConfig.pLiveStemsMask && scGlobalConfig.pLiveStemsMask.translator\n'
+        '        const next = t && t.value > 0 ? (Math.round(t.value * 16.0) & 15) : 0\n'
+        '        if (scGlobalConfig.scLiveStemsMask !== next) scGlobalConfig.scLiveStemsMask = next\n'
+        '    }\n'
+        '    function scIsLiveStemDeck(deckRef) {\n'
+        '        const m = /Deck([1-4])\\b/.exec(String(deckRef || "")) || /^([1-4])$/.exec(String(deckRef || ""))\n'
+        '        if (!m) return false\n'
+        '        return (scGlobalConfig.scLiveStemsMask & (1 << (parseInt(m[1]) - 1))) !== 0\n'
+        '    }\n'
         '    readonly property bool scPerformanceLibraryVisible: !!(pPerfLibVisible && pPerfLibVisible.translator && pPerfLibVisible.translator.state)\n'
         '    property bool scReverseJogLeftEffective: false\n'
         '    property bool scReverseJogRightEffective: false\n'
@@ -16394,6 +16440,7 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncBeatJumpPadsFromState()\n'
         '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
+        '            scGlobalConfig.scSyncLiveStemsMaskFromState()\n'
         '        }\n'
         '    }\n'
         '    Timer {\n'
@@ -16469,7 +16516,8 @@ def edits(dev: bool):
         '                            if (assignmentEnabled && bareRelease && globalConfig.scHotCueParameterStemsEnabled &&\n'
         '                                globalConfig.scHotCueParameterStemsEnabled() && deckConfig.padsMode === "CUES") {\n'
         '                                const pStemmed = Planck.getProperty(deckConfig.activeDeckTrackPath + "Stemmed")\n'
-        '                                hotCueStemRelease = !!(pStemmed && pStemmed.translator && pStemmed.translator.state &&\n'
+        '                                const liveStem = typeof globalConfig.scIsLiveStemDeck === "function" && globalConfig.scIsLiveStemDeck(deckConfig.activeDeckPath)\n'
+        '                                hotCueStemRelease = !!(((pStemmed && pStemmed.translator && pStemmed.translator.state) || liveStem) &&\n'
         '                                    pStemOverride && pStemOverride.translator)\n'
         '                            }\n'
         '                        }\n'
@@ -16489,6 +16537,15 @@ def edits(dev: bool):
          ''),
     ]
     pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
+    # #197: Allow Stems override pads, Stems Level LED/toggle, and parameter latch when external live stems are active.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/StemsOverrides.qml"] = [(
+        "    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n",
+        '    readonly property bool stemTrackOnDeck: (pStemmed.translator && pStemmed.translator.state) || (typeof globalConfig !== "undefined" && !!globalConfig && typeof globalConfig.scIsLiveStemDeck === "function" && globalConfig.scIsLiveStemDeck(deckConfig.activeDeckPath))\n',
+    )]
+    scaled["ControlSurfaceModules/ControlSurfaceModules/StemsLevel.qml"] = [(
+        "    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n",
+        '    readonly property bool stemTrackOnDeck: (pStemmed.translator && pStemmed.translator.state) || (typeof globalConfig !== "undefined" && !!globalConfig && typeof globalConfig.scIsLiveStemDeck === "function" && globalConfig.scIsLiveStemDeck(activeDeckIndex))\n',
+    )]
     # #135: Swap Loop / Beat Jump: the Auto Loop knob beat-jumps unshifted and resizes the loop with Shift.
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/AutoLoopKnob.qml"] = [(
         "        output: globalConfig.shift ? shiftTurnOutput : normalTurnOutput\n",
