@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -2035,14 +2034,11 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		}
 	}()
 
-	workers := 1
-	if progressive && runtime.NumCPU() >= 4 {
-		workers = 2
-	}
-	// The producer alone calls Tick; StreamRunner's workers process submitted
-	// windows and never touch the throttle. Close joins them on every exit.
+	// Keep Workers: 1 because stream-sync runs inside enginex-background.slice (AllowedCPUs=3,
+	// GOMEMLIMIT=48MiB); extra StreamRunner workers cannot span CPUs, run outside Guard.Run's
+	// locked OS thread, and add ~10-14 MB of window/scratch slabs.
 	sa, saErr := beatgrid.NewStreamAnalyzer(stream.SampleRate(), beatgrid.Options{
-		Workers:     workers,
+		Workers:     1,
 		Tick:        tick,
 		AlignEngine: true,
 	})

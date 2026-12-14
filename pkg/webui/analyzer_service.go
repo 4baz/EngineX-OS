@@ -386,7 +386,7 @@ func (s *Server) serveAnalyzerResolvedTrack(w http.ResponseWriter, r *http.Reque
 	}
 	defer release()
 	if req.Source == "engine-load" {
-		// Folder and playlist Analyze give way while a deck load holds the slot (the guards can overlap on CPU 3).
+		// Folder and playlist Analyze give way while a deck load holds the slot: both run on CPU 3.
 		s.analyzerDeckLoads.Add(1)
 		defer s.analyzerDeckLoads.Add(-1)
 	}

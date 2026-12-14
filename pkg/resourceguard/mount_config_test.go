@@ -66,7 +66,7 @@ func TestMountConfigUsesBatchPolicyOffAudioCores(t *testing.T) {
 
 func TestInteractiveAnalysisConfig(t *testing.T) {
 	cfg := InteractiveAnalysisConfig()
-	if cfg.Disabled || cfg.StrictCPU || cfg.CPU != 3 || !slices.Equal(cfg.CPUs, []int{2, 3}) ||
+	if cfg.Disabled || cfg.StrictCPU || cfg.CPU != 3 || len(cfg.CPUs) != 0 ||
 		cfg.SchedIdle || !cfg.SchedBatch || cfg.Nice != 10 || cfg.IOIdle || !cfg.IOBestEffortLowest ||
 		cfg.ThrottleWork != 0 || cfg.ThrottleSleep != 0 {
 		t.Fatalf("unexpected interactive analysis guard: %+v", cfg)
@@ -76,18 +76,19 @@ func TestInteractiveAnalysisConfig(t *testing.T) {
 	}
 
 	// A caller retaining the input or a Config snapshot cannot retarget a live guard.
-	g := New(cfg)
-	cfg.CPUs[0] = 0
+	custom := Config{CPU: 3, CPUs: []int{2, 3}, SchedBatch: true, Nice: 10, IOBestEffortLowest: true}
+	g := New(custom)
+	custom.CPUs[0] = 0
 	g.Config().CPUs[1] = 0
-	if !slices.Equal(g.Config().CPUs, []int{2, 3}) || !slices.Equal(InteractiveAnalysisConfig().CPUs, []int{2, 3}) {
-		t.Fatal("interactive configuration shares mutable CPU storage")
+	if !slices.Equal(g.Config().CPUs, []int{2, 3}) {
+		t.Fatal("guard configuration shares mutable CPU storage")
 	}
 }
 
 func TestInteractiveAnalysisWorker(t *testing.T) {
 	before := currentCPUs(0)
-	if !slices.Contains(before, 2) || !slices.Contains(before, 3) {
-		t.Skip("needs CPU2 and CPU3")
+	if !slices.Contains(before, 3) {
+		t.Skip("needs CPU3")
 	}
 	cfg := InteractiveAnalysisConfig()
 	cfg.StrictCPU = true
@@ -106,7 +107,8 @@ func TestInteractiveAnalysisWorker(t *testing.T) {
 		return err
 	})
 	rep := g.LastReport()
-	if err != nil || !slices.Equal(inside, cfg.CPUs) || !slices.Equal(rep.CPUs, inside) ||
+	wantCPUs := []int{3}
+	if err != nil || !slices.Equal(inside, wantCPUs) || !slices.Equal(rep.CPUs, inside) ||
 		policy != schedPolicyBatch || !rep.SchedBatch || rep.Nice != 10 || !rep.IOBestEffortLowest {
 		t.Fatalf("worker cpus=%v policy=%d report=%s err=%v", inside, policy, rep, err)
 	}

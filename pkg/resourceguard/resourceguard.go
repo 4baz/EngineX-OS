@@ -2,8 +2,9 @@
 // 以 SCHED_IDLE + nice 19 + IOPRIO_CLASS_IDLE 运行，并提供节流睡眠，
 // 保证前台 CPU0（ALSA 实时音频）与 CPU1-2（Qt UI / 波形渲染）不受干扰。
 //
-// 默认配置允许降级。StrictCPU 要求精确匹配；交互式分析使用 CPU2-3，允许少用核，
-// 但无法确认已避开 CPU0 时不执行。
+// 默认配置允许降级。StrictCPU 要求精确匹配；交互式分析同样留在 CPU3（与
+// enginex-background.slice 的 AllowedCPUs=3 一致，不抢占 CPU0-2），
+// 仅关闭周期性睡眠节流；无法确认已避开 CPU0 时不执行。
 package resourceguard
 
 import (
@@ -83,12 +84,12 @@ func MountConfig() Config {
 	}
 }
 
-// InteractiveAnalysisConfig is for live deck loads only. Share CPUs 2 and 3
+// InteractiveAnalysisConfig is for live deck loads only. Stay on CPU3 (matching
+// enginex-background.slice AllowedCPUs=3 and keeping CPUs 0-2 free for audio/UI)
 // at batch priority without the background worker's periodic sleeps.
 func InteractiveAnalysisConfig() Config {
 	return Config{
 		CPU:                3,
-		CPUs:               []int{2, 3},
 		SchedBatch:         true,
 		Nice:               10,
 		IOBestEffortLowest: true,

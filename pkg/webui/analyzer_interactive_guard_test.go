@@ -22,6 +22,9 @@ func TestAnalyzerServiceUsesSeparateInteractiveGuard(t *testing.T) {
 		resourceguard.New(resourceguard.Config{Disabled: true}),
 	} {
 		want := resourceguard.InteractiveAnalysisConfig()
+		if want.CPU != 3 || len(want.CPUs) != 0 || want.ThrottleWork != 0 || want.ThrottleSleep != 0 {
+			t.Fatalf("interactive guard must stay unthrottled on CPU3 without multi-CPU mask: %+v", want)
+		}
 		var before resourceguard.Config
 		if bg != nil {
 			before = bg.Config()
