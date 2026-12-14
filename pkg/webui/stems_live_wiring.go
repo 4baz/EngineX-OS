@@ -34,9 +34,19 @@ type liveStemsService struct {
 
 func (s *Server) registerLiveStems() {
 	s.liveStems = &liveStemsService{}
-	s.mux.HandleFunc("GET "+liveStemsRoutePrefix+"/status", s.handleLiveStems)
-	s.mux.HandleFunc("POST "+liveStemsRoutePrefix+"/event", s.handleLiveStems)
-	s.mux.HandleFunc("POST "+liveStemsRoutePrefix+"/config", s.handleLiveStems)
+	for _, mux := range []*http.ServeMux{s.mux, func() *http.ServeMux {
+		if s.tidal != nil {
+			return s.tidal.mux
+		}
+		return nil
+	}()} {
+		if mux == nil {
+			continue
+		}
+		mux.HandleFunc("GET "+liveStemsRoutePrefix+"/status", s.handleLiveStems)
+		mux.HandleFunc("POST "+liveStemsRoutePrefix+"/event", s.handleLiveStems)
+		mux.HandleFunc("POST "+liveStemsRoutePrefix+"/config", s.handleLiveStems)
+	}
 	if s.loadInstantStemsSetting() {
 		s.ensureLiveStems()
 	}
@@ -136,7 +146,7 @@ func (s *Server) storeInstantStemsSetting(_ context.Context, enabled bool) error
 	if err != nil {
 		return err
 	}
-	return writeAtomicTemp(s.cfg.StateDir, "."+instantStemsFileName+"-*", instantStemsFileName, b, 0o600)
+	return writeAtomicTemp(s.cfg.StateDir, "."+instantStemsFileName+"-*", filepath.Join(s.cfg.StateDir, instantStemsFileName), b, 0o600)
 }
 
 func (s *Server) resolveLiveStemsTrack(_ context.Context, _ int, rawPath string) (string, error) {

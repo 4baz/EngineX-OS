@@ -28,19 +28,35 @@ func TestLiveStemsServerWiringGatesAuthAndExternalCompute(t *testing.T) {
 	}, nil)
 	defer s.Close()
 
-	// Unauthenticated request is rejected on /v1/enginex/stems/live/status.
-	req := httptest.NewRequest(http.MethodGet, liveStemsRoutePrefix+"/status", nil)
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized {
+	doReq := func(remoteAddr, method, path, body, token string) *httptest.ResponseRecorder {
+		var rBody *bytes.Buffer
+		if body != "" {
+			rBody = bytes.NewBufferString(body)
+		} else {
+			rBody = bytes.NewBuffer(nil)
+		}
+		r := httptest.NewRequest(method, liveStemsRoutePrefix+path, rBody)
+		r.RemoteAddr = remoteAddr
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Non-loopback requests to /v1/* are rejected by the loopback gateway guard (403).
+	if w := doReq("192.0.2.1:1234", http.MethodGet, "/status", "", "secret-tok"); w.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback GET status = %d, want 403", w.Code)
+	}
+
+	// Unauthenticated loopback request is rejected on /v1/enginex/stems/live/status.
+	if w := doReq("127.0.0.1:12345", http.MethodGet, "/status", "", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated GET status = %d, want 401", w.Code)
 	}
 
 	// Authenticated default status has enabled=false and externalComputeOnline=false.
-	req = httptest.NewRequest(http.MethodGet, liveStemsRoutePrefix+"/status", nil)
-	req.Header.Set("Authorization", "Bearer secret-tok")
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, req)
+	w := doReq("127.0.0.1:12345", http.MethodGet, "/status", "", "secret-tok")
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET status = %d: %s", w.Code, w.Body.String())
 	}
@@ -56,11 +72,7 @@ func TestLiveStemsServerWiringGatesAuthAndExternalCompute(t *testing.T) {
 	}
 
 	// Enabling without an online external realtime neural renderer fails with 409.
-	req = httptest.NewRequest(http.MethodPost, liveStemsRoutePrefix+"/config", bytes.NewBufferString(`{"enabled":true}`))
-	req.Header.Set("Authorization", "Bearer secret-tok")
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, req)
-	if w.Code != http.StatusConflict {
+	if w := doReq("127.0.0.1:12345", http.MethodPost, "/config", `{"enabled":true}`, "secret-tok"); w.Code != http.StatusConflict {
 		t.Fatalf("POST config without external renderer = %d %s, want 409", w.Code, w.Body.String())
 	}
 
@@ -76,11 +88,7 @@ func TestLiveStemsServerWiringGatesAuthAndExternalCompute(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stateDir, stems.LANStateName), lanJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodPost, liveStemsRoutePrefix+"/config", bytes.NewBufferString(`{"enabled":true}`))
-	req.Header.Set("Authorization", "Bearer secret-tok")
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, req)
-	if w.Code != http.StatusConflict {
+	if w := doReq("127.0.0.1:12345", http.MethodPost, "/config", `{"enabled":true}`, "secret-tok"); w.Code != http.StatusConflict {
 		t.Fatalf("POST config with official/local UI target = %d %s, want 409", w.Code, w.Body.String())
 	}
 
@@ -88,11 +96,7 @@ func TestLiveStemsServerWiringGatesAuthAndExternalCompute(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("stems_target=lan\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodPost, liveStemsRoutePrefix+"/config", bytes.NewBufferString(`{"enabled":true}`))
-	req.Header.Set("Authorization", "Bearer secret-tok")
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
+	if w := doReq("127.0.0.1:12345", http.MethodPost, "/config", `{"enabled":true}`, "secret-tok"); w.Code != http.StatusOK {
 		t.Fatalf("POST config with lan target = %d %s, want 200", w.Code, w.Body.String())
 	}
 	if !s.loadInstantStemsSetting() {
@@ -103,10 +107,7 @@ func TestLiveStemsServerWiringGatesAuthAndExternalCompute(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("stems_target=local\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodGet, liveStemsRoutePrefix+"/status", nil)
-	req.Header.Set("Authorization", "Bearer secret-tok")
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, req)
+	w = doReq("127.0.0.1:12345", http.MethodGet, "/status", "", "secret-tok")
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET status after local flip = %d %s", w.Code, w.Body.String())
 	}
