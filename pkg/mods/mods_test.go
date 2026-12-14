@@ -159,6 +159,22 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			_, err := player.manager.InstallArchive(bytes.NewReader(data))
 			requireCompatibilityErr(t, err)
 		}
+		if strings.HasPrefix(name, "settings-polish-") {
+			oldDeck := testCompatibilityDeck(t)
+			oldDeck.host = modHost{"5.3.0", "jp20"}
+			_, err := oldDeck.manager.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+
+			jp20 := testCompatibilityDeck(t)
+			jp20.host = modHost{"5.4.0", "jp20"}
+			spMod, err := jp20.manager.InstallArchive(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("%s on 5.4.0 jp20: %v", name, err)
+			}
+			if err := jp20.manager.SetModEnabled(spMod.ID, true); err != nil {
+				t.Fatalf("%s enable on 5.4.0 jp20: %v", name, err)
+			}
+		}
 		mod, err := mgr.InstallArchive(bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
