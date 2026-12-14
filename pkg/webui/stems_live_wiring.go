@@ -3,9 +3,11 @@
 package webui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
+	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 )
 
 const instantStemsFileName = "instant-stems.json"
@@ -22,14 +25,24 @@ type instantStemsState struct {
 	Enabled bool `json:"enabled"`
 }
 
+type liveDeckFeed struct {
+	path       string
+	lastFrame  int64
+	rate       int
+	epoch      uint64
+	loadCancel context.CancelFunc
+}
+
 type liveStemsService struct {
 	mu     sync.Mutex
 	closed bool
 	ctrl   *LiveStemsController
 	sched  *stems.LiveScheduler
 	mux    *http.ServeMux
+	ctx    context.Context
 	stop   context.CancelFunc
 	wg     sync.WaitGroup
+	feeds  [4]liveDeckFeed
 }
 
 func (s *Server) registerLiveStems() {
@@ -47,6 +60,8 @@ func (s *Server) registerLiveStems() {
 		mux.HandleFunc("POST "+liveStemsRoutePrefix+"/event", s.handleLiveStems)
 		mux.HandleFunc("POST "+liveStemsRoutePrefix+"/config", s.handleLiveStems)
 	}
+	s.mux.HandleFunc("GET /api/stems/live/status", s.handleLiveStems)
+	s.mux.HandleFunc("POST /api/stems/live/config", s.handleLiveStems)
 	if s.loadInstantStemsSetting() {
 		s.ensureLiveStems()
 	}
@@ -74,7 +89,9 @@ func (s *Server) ensureLiveStems() *http.ServeMux {
 	if svc.mux != nil {
 		return svc.mux
 	}
-	sched := stems.NewLiveScheduler(stems.LiveSchedulerOptions{})
+	sched := stems.NewLiveScheduler(stems.LiveSchedulerOptions{
+		OpenSliceReader: stems.NewMultiFormatSliceOpener(analyzer.FindAVDecBinary()),
+	})
 	ctrl := NewLiveStemsController(LiveStemsControllerOptions{
 		Scheduler:         sched,
 		Authorize:         s.authorized,
@@ -85,11 +102,13 @@ func (s *Server) ensureLiveStems() *http.ServeMux {
 	})
 	mux := http.NewServeMux()
 	ctrl.RegisterLiveStemsRoutes(mux)
+	ctrl.RegisterAPIRoutes(mux, "/api/stems/live")
 
 	watchCtx, cancel := context.WithCancel(context.Background())
 	svc.sched = sched
 	svc.ctrl = ctrl
 	svc.mux = mux
+	svc.ctx = watchCtx
 	svc.stop = cancel
 	svc.wg.Add(1)
 	go func() {
@@ -106,8 +125,15 @@ func (s *Server) closeLiveStems() {
 	}
 	svc.mu.Lock()
 	svc.closed = true
+	for i := range svc.feeds {
+		if svc.feeds[i].loadCancel != nil {
+			svc.feeds[i].loadCancel()
+		}
+		svc.feeds[i] = liveDeckFeed{}
+	}
 	cancel := svc.stop
 	sched := svc.sched
+	svc.ctx = nil
 	svc.stop = nil
 	svc.sched = nil
 	svc.ctrl = nil
@@ -120,6 +146,167 @@ func (s *Server) closeLiveStems() {
 	svc.wg.Wait()
 	if sched != nil {
 		_ = sched.Close()
+	}
+}
+
+func (s *Server) liveStemsReadyAndEnabled() bool {
+	if s == nil {
+		return false
+	}
+	svc := s.liveStems
+	if svc == nil {
+		return false
+	}
+	svc.mu.Lock()
+	closed := svc.closed
+	ctrl := svc.ctrl
+	svc.mu.Unlock()
+	return !closed && ctrl != nil && ctrl.Active()
+}
+
+func (s *Server) resolveDeckAudioPath(d deckState) string {
+	if p := strings.TrimSpace(d.Path); p != "" {
+		return p
+	}
+	if d.Net != "" {
+		if s.shadow != nil {
+			if p := resolveNetPathFile(d.Net, s.shadow.dataRoot, s.shadow.mediaRoot, true); p != "" {
+				return p
+			}
+		}
+		if p := resolveNetPathFile(d.Net, cmp.Or(strings.TrimSpace(s.cfg.DataRoot), shadowDataRoot), s.mediaRoot(), true); p != "" {
+			return p
+		}
+		if s.tidal != nil {
+			if p := s.tidal.streamedFile(d.Net); p != "" {
+				return p
+			}
+		}
+		if s.shadow != nil && strings.HasPrefix(d.Net, "streaming://") {
+			if st := s.shadow.streamingDownload(context.Background(), d.Net); st.path != "" {
+				return st.path
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) resetLiveFeedsLocked(svc *liveStemsService) {
+	for i := range svc.feeds {
+		if svc.feeds[i].loadCancel != nil {
+			svc.feeds[i].loadCancel()
+		}
+		svc.feeds[i] = liveDeckFeed{}
+	}
+}
+
+func (s *Server) feedLiveStemsDecks(decks []deckState) {
+	if len(decks) == 0 || !s.liveStemsReadyAndEnabled() {
+		if s != nil && s.liveStems != nil {
+			svc := s.liveStems
+			svc.mu.Lock()
+			s.resetLiveFeedsLocked(svc)
+			svc.mu.Unlock()
+		}
+		return
+	}
+	var resolved [4]struct {
+		have bool
+		d    deckState
+		path string
+	}
+	for _, d := range decks {
+		if d.Deck < 1 || d.Deck > 4 {
+			continue
+		}
+		idx := d.Deck - 1
+		if resolved[idx].have {
+			continue
+		}
+		resolved[idx].have = true
+		resolved[idx].d = d
+		if !d.SongLoading && !d.Loading {
+			resolved[idx].path = s.resolveDeckAudioPath(d)
+		}
+	}
+
+	svc := s.liveStems
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.closed || svc.ctrl == nil || svc.sched == nil || svc.ctx == nil || !svc.ctrl.Active() {
+		s.resetLiveFeedsLocked(svc)
+		return
+	}
+	clearEpoch := svc.ctrl.ClearEpoch()
+	for idx := range resolved {
+		if !resolved[idx].have {
+			continue
+		}
+		d := resolved[idx].d
+		deck := d.Deck
+		path := resolved[idx].path
+		prev := &svc.feeds[idx]
+		if prev.path != "" && prev.epoch != clearEpoch {
+			if prev.loadCancel != nil {
+				prev.loadCancel()
+			}
+			*prev = liveDeckFeed{}
+		}
+		if path == "" || d.SongLoading || d.Loading {
+			if prev.loadCancel != nil {
+				prev.loadCancel()
+				prev.loadCancel = nil
+			}
+			if prev.path != "" {
+				*prev = liveDeckFeed{}
+				svc.ctrl.FeedUnload(deck)
+			}
+			continue
+		}
+		rate := d.SampleRate
+		if rate <= 0 && prev.rate > 0 {
+			rate = prev.rate
+		}
+		if rate <= 0 {
+			rate = svc.sched.Coverage(deck).SampleRate
+		}
+		if rate <= 0 {
+			rate = 44100
+		}
+		var frame int64
+		if d.Frame > 0 || (d.TotalFrames > 0 && d.Frame == 0) {
+			frame = d.Frame
+		} else if d.PositionMS > 0 {
+			frame = int64(math.Round(d.PositionMS / 1000.0 * float64(rate)))
+		}
+		if frame < 0 {
+			frame = 0
+		}
+		if path != prev.path {
+			if prev.loadCancel != nil {
+				prev.loadCancel()
+			}
+			loadCtx, loadCancel := context.WithCancel(svc.ctx)
+			*prev = liveDeckFeed{path: path, lastFrame: frame, rate: rate, epoch: clearEpoch, loadCancel: loadCancel}
+			ctrl := svc.ctrl
+			svc.wg.Add(1)
+			go func(ctx context.Context, cancel context.CancelFunc, c *LiveStemsController, deck int, p string, fr int64) {
+				defer svc.wg.Done()
+				defer cancel()
+				_ = c.FeedLoad(ctx, deck, p, fr)
+			}(loadCtx, loadCancel, ctrl, deck, path, frame)
+			continue
+		}
+		prev.rate = rate
+		if d.Scratch || frame < prev.lastFrame || frame-prev.lastFrame > int64(rate)*2 {
+			if err := svc.ctrl.FeedSlide(deck, path, frame); err == nil {
+				prev.lastFrame = frame
+			}
+		} else if frame != prev.lastFrame {
+			if svc.ctrl.FeedPlayhead(deck, path, frame) {
+				prev.lastFrame = frame
+			}
+		}
 	}
 }
 
@@ -150,7 +337,14 @@ func (s *Server) storeInstantStemsSetting(_ context.Context, enabled bool) error
 }
 
 func (s *Server) resolveLiveStemsTrack(_ context.Context, _ int, rawPath string) (string, error) {
-	resolved, _, msg := checkAnalyzerFile(rawPath, s.analyzerRoots())
+	roots := s.analyzerRoots()
+	if dr := strings.TrimSpace(s.cfg.DataRoot); dr != "" {
+		if abs, err := filepath.EvalSymlinks(dr); err == nil {
+			dr = abs
+		}
+		roots = append(roots, filepath.Clean(dr))
+	}
+	resolved, _, msg := checkAnalyzerFile(rawPath, roots)
 	if msg != "" {
 		return "", errors.New(msg)
 	}

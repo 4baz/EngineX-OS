@@ -2612,6 +2612,25 @@ SERVICES_MAIN = """
 		interval: 500; repeat: false
 		onTriggered: { if (!root.scDeckClock || root.scFourDeckRole !== "") return; root.scDeckClockSig = ""; root.scDeckClockTick() }
 	}
+	property var scDeckClockNetCache: ({})
+	function scDeckClockTrackNet(d, loaded, trackLen) {
+		if (!loaded) { delete scDeckClockNetCache[d]; return "" }
+		let c = scDeckClockNetCache[d]
+		if (c && c.len === trackLen && !c.dirty) return c.net
+		const tr = root.scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
+		if (!c) {
+			c = { len: trackLen, net: "", dirty: false, watched: false }
+			scDeckClockNetCache[d] = c
+		}
+		if (tr && tr.stateChanged && !c.watched) {
+			c.watched = true
+			tr.stateChanged.connect(function() { if (scDeckClockNetCache[d]) scDeckClockNetCache[d].dirty = true })
+		}
+		c.len = trackLen
+		c.dirty = false
+		c.net = tr ? String(tr.string || "") : ""
+		return c.net
+	}
 	function scDeckClockDeckProps(d, now) {
 		let g = scDeckClockProps[d]
 		if (g) return g
@@ -2717,10 +2736,13 @@ SERVICES_MAIN = """
 			const currentBpm = g.current.unnormalized || 0
 			const beat = g.beat.unnormalized || 0
 			const o = out[count] || (out[count] = {})
+			const trackFrame = loaded ? Math.round(g.position.unnormalized || 0) : 0
 			o.deck = d; o.playing = playing; o.cue = cue; o.scratch = scratch; o.loading = loading; o.master = master; o.lead = master
 			o.bpm = bpm; o.currentBpm = currentBpm; o.beat = beat; o.positionMs = posMs; o.at = now
+			o.net = typeof scDeckClockTrackNet === "function" ? scDeckClockTrackNet(d, loaded, trackLen) : ""
+			o.sampleRate = sr; o.totalFrames = trackLen; o.frame = trackFrame
 			count++
-			sig += d + ":" + (playing ? 1 : 0) + ":" + (scratch ? 1 : 0) + ":" + (loading ? 1 : 0) + ":" + (master ? 1 : 0) + ":" + Math.round(currentBpm * 100) + ":" + Math.round(beat * 1000) + ";"
+			sig += d + ":" + (playing ? 1 : 0) + ":" + (scratch ? 1 : 0) + ":" + (loading ? 1 : 0) + ":" + (master ? 1 : 0) + ":" + Math.round(currentBpm * 100) + ":" + Math.round(beat * 1000) + ":" + o.net + ":" + trackFrame + ";"
 		}
 		out.length = count
 		const rate = (anyPlaying || anyLoading) ? 100 : 500
@@ -3362,6 +3384,7 @@ SERVICES_MAIN = """
 			o.deck = d; o.net = s.net; o.cues = s.net ? cc.cues : null; o.cuePos = s.net ? g.cuePosition.value : undefined
 			o.masterPress = scMasterPresses(d, g.requestMaster)
 			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
+			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0
 			o.pitch = s.pitch; o.master = s.master || d === lead; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
 			o.sync = s.sync; o.beat = g.beat.unnormalized || 0
 			// The phase meter as this deck's header shows it: the peer's shadow header turns green with it (its copy is out of Sync).

@@ -62,6 +62,7 @@ type DeckLiveCoverage struct {
 	Progress              float64      `json:"progress"`    // fraction of unique cores rendered this generation
 	SegmentsDone          int          `json:"segmentsDone"`
 	SegmentsTotal         int          `json:"segmentsTotal"`
+	SampleRate            int          `json:"sampleRate,omitempty"`
 	LastError             string       `json:"lastError"`
 	SHMPath               string       `json:"-"` // pass directly to the hook, never the browser
 }
@@ -448,6 +449,7 @@ func (s *LiveScheduler) Coverage(deck int) DeckLiveCoverage {
 		c.SHMPath = t.ring.path
 		c.Active = atomic.LoadUint32(&t.ring.header.Active) != 0
 		c.SegmentsDone, c.SegmentsTotal = t.done, t.count
+		c.SampleRate = t.rate
 		c.Progress = float64(t.done) / float64(t.count)
 		for _, p := range t.ring.slots {
 			if p.age != 0 {

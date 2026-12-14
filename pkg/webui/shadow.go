@@ -85,6 +85,9 @@ type deckState struct {
 	Fallback     string  `json:"fallback,omitempty"`     // a CDJ on the display renderer: why Engine cannot have its file (cdjFallback, auto mode), or on a console's Line In lane why it has no waveform (cdjProlinkOff); the QML says so on the lane
 	Playing      bool    `json:"playing"`
 	PositionMS   float64 `json:"positionMs"`
+	SampleRate   int     `json:"sampleRate,omitempty"`
+	TotalFrames  int64   `json:"totalFrames,omitempty"`
+	Frame        int64   `json:"frame,omitempty"`
 	Pitch        float64 `json:"pitch"` // percent
 	// Rate is how fast PositionMS runs on the receiver's clock, track ms per ms,
 	// measured (peerDeck.skew). Absent: 1 + Pitch/100.
@@ -1147,6 +1150,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	s.recordHistory(own, now, "local", true)
 	s.noteDeckPriority(own, now)
+	s.feedLiveStemsDecks(own)
 	if consoleLineBoards[s.shadow.model] {
 		respond(w, map[string]any{"ok": true}) // a console's decks are a picture for the players that ask: no Pro DJ Link status, no MASTER claim, no loop, no push
 		return
@@ -1360,6 +1364,7 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 	sh.clockAt = now
 	sh.mu.Unlock()
 	s.noteDeckPriority(clean, now)
+	s.feedLiveStemsDecks(clean)
 	respond(w, map[string]any{"ok": true})
 }
 

@@ -12,11 +12,14 @@
  *   enginex-avdec --probe <audio-path>                  print key=value stream metadata to stdout
  *   enginex-avdec --framed <audio-path> [sr=0]          write 40-byte EXA2 header then mono f32le PCM
  *   enginex-avdec --framed-stereo <audio-path> [sr=0]   write 40-byte EXA3 header then L/R f32le PCM
+ *   enginex-avdec --slice <audio-path> <start> <count>  write 16-byte EXS1 header then s16le PCM
  *   enginex-avdec <audio-path> [target-sr=22050]        stream raw mono f32le PCM (sr=0 keeps native rate)
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +48,7 @@ typedef struct {
     int (*avformat_find_stream_info)(AVFormatContext *, AVDictionary **);
     int (*av_find_best_stream)(AVFormatContext *, enum AVMediaType, int, int, AVCodec **, int);
     int (*av_read_frame)(AVFormatContext *, AVPacket *);
+    int (*av_seek_frame)(AVFormatContext *, int, int64_t, int);
     void (*avformat_close_input)(AVFormatContext **);
 
     AVCodec *(*avcodec_find_decoder)(enum AVCodecID);
@@ -54,6 +58,7 @@ typedef struct {
     int (*avcodec_open2)(AVCodecContext *, const AVCodec *, AVDictionary **);
     int (*avcodec_send_packet)(AVCodecContext *, const AVPacket *);
     int (*avcodec_receive_frame)(AVCodecContext *, AVFrame *);
+    void (*avcodec_flush_buffers)(AVCodecContext *);
     void (*avcodec_free_context)(AVCodecContext **);
 
     AVPacket *(*av_packet_alloc)(void);
@@ -64,6 +69,7 @@ typedef struct {
     void (*av_frame_free)(AVFrame **);
     int64_t (*av_get_default_channel_layout)(int);
     int (*av_get_bytes_per_sample)(enum AVSampleFormat);
+    int64_t (*av_rescale_q)(int64_t, AVRational, AVRational);
 
     struct SwrContext *(*swr_alloc_set_opts)(struct SwrContext *, int64_t, enum AVSampleFormat, int,
                                              int64_t, enum AVSampleFormat, int, int, void *);
@@ -127,6 +133,7 @@ static int load_av_api(av_api_t *api) {
     LOAD_SYM(api->h_utl, av_frame_free);
     LOAD_SYM(api->h_utl, av_get_default_channel_layout);
     LOAD_SYM(api->h_utl, av_get_bytes_per_sample);
+    LOAD_SYM(api->h_utl, av_rescale_q);
 
     LOAD_SYM(api->h_swr, swr_alloc_set_opts);
     LOAD_SYM(api->h_swr, swr_init);
@@ -141,6 +148,7 @@ static int load_av_api(av_api_t *api) {
     LOAD_SYM(api->h_cod, avcodec_open2);
     LOAD_SYM(api->h_cod, avcodec_send_packet);
     LOAD_SYM(api->h_cod, avcodec_receive_frame);
+    LOAD_SYM(api->h_cod, avcodec_flush_buffers);
     LOAD_SYM(api->h_cod, avcodec_free_context);
     LOAD_SYM(api->h_cod, av_packet_alloc);
     LOAD_SYM(api->h_cod, av_packet_unref);
@@ -150,6 +158,7 @@ static int load_av_api(av_api_t *api) {
     LOAD_SYM(api->h_fmt, avformat_find_stream_info);
     LOAD_SYM(api->h_fmt, av_find_best_stream);
     LOAD_SYM(api->h_fmt, av_read_frame);
+    LOAD_SYM(api->h_fmt, av_seek_frame);
     LOAD_SYM(api->h_fmt, avformat_close_input);
     return 0;
 }
@@ -237,9 +246,256 @@ static int parse_target_sr(const char *s, int *out_sr) {
     return 0;
 }
 
+static int parse_nonneg_i64(const char *s, int64_t *out) {
+    if (!s || !s[0] || s[0] == '-' || s[0] == '+' || s[0] == ' ') return -1;
+    errno = 0;
+    char *end = NULL;
+    long long v = strtoll(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || v < 0) return -1;
+    *out = (int64_t)v;
+    return 0;
+}
+
+static int realloc_slice_s16(int16_t **buf, int *cap, int need_frames, int out_channels) {
+    if (need_frames > (16 << 20)) return -1;
+    size_t total_samples = (size_t)need_frames * (size_t)out_channels;
+    if (total_samples > (size_t)*cap) {
+        if (total_samples > (size_t)INT32_MAX / sizeof(int16_t)) return -1;
+        int16_t *nb = (int16_t *)realloc(*buf, total_samples * sizeof(int16_t));
+        if (!nb) return -1;
+        *buf = nb;
+        *cap = (int)total_samples;
+    }
+    return 0;
+}
+
+static int slice_convert_copy(av_api_t *api, struct SwrContext *swr,
+                              const uint8_t **in_data, int in_samples,
+                              int out_channels, int16_t **conv_buf, int *conv_cap,
+                              int16_t *pcm, int64_t slice_start, int64_t slice_end,
+                              int64_t *cur_frame, int64_t *max_written) {
+    int need = in_samples + 256;
+    if (need < 16384) need = 16384;
+    if (realloc_slice_s16(conv_buf, conv_cap, need, out_channels) != 0) return -1;
+    uint8_t *dst[1] = {(uint8_t *)(*conv_buf)};
+    int got = api->swr_convert(swr, dst, need, in_data, in_samples);
+    if (got < 0) return -1;
+    if (got > 0) {
+        int64_t cs = *cur_frame;
+        int64_t ce = cs + (int64_t)got;
+        if (ce > slice_start && cs < slice_end) {
+            int64_t lo = (cs > slice_start) ? cs : slice_start;
+            int64_t hi = (ce < slice_end) ? ce : slice_end;
+            size_t src_off = (size_t)(lo - cs) * (size_t)out_channels;
+            size_t dst_off = (size_t)(lo - slice_start) * (size_t)out_channels;
+            size_t copy_samples = (size_t)(hi - lo) * (size_t)out_channels;
+            memcpy(pcm + dst_off, (*conv_buf) + src_off, copy_samples * sizeof(int16_t));
+            if (hi - slice_start > *max_written) *max_written = hi - slice_start;
+        }
+        *cur_frame = ce;
+    }
+    return got;
+}
+
+static int run_slice_mode(av_api_t *api, AVFormatContext *fmt, int stream_idx,
+                          AVCodecContext *ctx, int64_t in_layout,
+                          int64_t slice_start, int64_t slice_count) {
+    int sr = ctx->sample_rate;
+    int out_channels = (ctx->channels >= 2) ? 2 : 1;
+    uint64_t out_layout = (out_channels == 2) ? AV_CH_LAYOUT_STEREO : AV_CH_LAYOUT_MONO;
+    if ((uint64_t)slice_count > SIZE_MAX / ((size_t)out_channels * sizeof(int16_t))) {
+        fprintf(stderr, "enginex-avdec: slice buffer overflow\n");
+        return 1;
+    }
+    int16_t *pcm = (int16_t *)calloc((size_t)slice_count * (size_t)out_channels, sizeof(int16_t));
+    if (!pcm) {
+        fprintf(stderr, "enginex-avdec: slice calloc failed\n");
+        return 1;
+    }
+    struct SwrContext *swr = api->swr_alloc_set_opts(
+        NULL,
+        (int64_t)out_layout, AV_SAMPLE_FMT_S16, sr,
+        in_layout, ctx->sample_fmt, sr,
+        0, NULL
+    );
+    if (!swr || api->swr_init(swr) < 0) {
+        fprintf(stderr, "enginex-avdec: swr_init failed\n");
+        if (swr) api->swr_free(&swr);
+        free(pcm);
+        return 1;
+    }
+    AVPacket *pkt = api->av_packet_alloc();
+    AVFrame *frame = api->av_frame_alloc();
+    if (!pkt || !frame) {
+        if (frame) api->av_frame_free(&frame);
+        if (pkt) api->av_packet_free(&pkt);
+        api->swr_free(&swr);
+        free(pcm);
+        return 1;
+    }
+
+    AVStream *st = fmt->streams[stream_idx];
+    int64_t base_ts = (st->start_time != AV_NOPTS_VALUE) ? st->start_time : 0;
+    AVRational sample_tb = {1, sr};
+    int64_t slice_end = slice_start + slice_count;
+    int64_t max_written = 0;
+    int16_t *conv_buf = NULL;
+    int conv_cap = 0;
+    int rc = 0;
+
+    for (int pass = 0; pass < 2; pass++) {
+        int need_first_pts = 0;
+        int fallback_seq = 0;
+        int64_t cur_frame = 0;
+        if (pass == 0 && slice_start > 2 * (int64_t)sr) {
+            int64_t seek_frame = slice_start - (int64_t)sr;
+            int64_t seek_ts = base_ts + api->av_rescale_q(seek_frame, sample_tb, st->time_base);
+            if (api->av_seek_frame(fmt, stream_idx, seek_ts, AVSEEK_FLAG_BACKWARD) >= 0) {
+                api->avcodec_flush_buffers(ctx);
+                need_first_pts = 1;
+            } else if (api->av_seek_frame(fmt, stream_idx, base_ts, AVSEEK_FLAG_BACKWARD) < 0) {
+                rc = 1;
+                break;
+            } else {
+                api->avcodec_flush_buffers(ctx);
+            }
+        }
+
+        int read_ret = 0;
+        while (rc == 0 && !fallback_seq && cur_frame < slice_end &&
+               (read_ret = api->av_read_frame(fmt, pkt)) >= 0) {
+            if (pkt->stream_index == stream_idx) {
+                for (;;) {
+                    int sret = api->avcodec_send_packet(ctx, pkt);
+                    int drained = 0;
+                    if (sret >= 0 || sret == AVERROR(EAGAIN)) {
+                        while (api->avcodec_receive_frame(ctx, frame) >= 0) {
+                            drained = 1;
+                            if (need_first_pts) {
+                                int64_t pts = (frame->pts != AV_NOPTS_VALUE) ? frame->pts
+                                    : (pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts);
+                                if (pts == AV_NOPTS_VALUE) {
+                                    fallback_seq = 1;
+                                    api->av_frame_unref(frame);
+                                    break;
+                                }
+                                int64_t pos = api->av_rescale_q(pts - base_ts, st->time_base, sample_tb);
+                                if (pos < 0) pos = 0;
+                                if (pos > slice_start) {
+                                    fallback_seq = 1;
+                                    api->av_frame_unref(frame);
+                                    break;
+                                }
+                                cur_frame = pos;
+                                need_first_pts = 0;
+                            }
+                            if (slice_convert_copy(api, swr, (const uint8_t **)frame->extended_data,
+                                                   frame->nb_samples, out_channels,
+                                                   &conv_buf, &conv_cap, pcm,
+                                                   slice_start, slice_end, &cur_frame, &max_written) < 0) {
+                                rc = 1;
+                                api->av_frame_unref(frame);
+                                break;
+                            }
+                            api->av_frame_unref(frame);
+                            if (cur_frame >= slice_end) break;
+                        }
+                    }
+                    if (rc != 0 || fallback_seq || cur_frame >= slice_end) break;
+                    if (sret == AVERROR(EAGAIN)) {
+                        if (!drained) {
+                            fprintf(stderr, "enginex-avdec: decoder stalled on EAGAIN\n");
+                            rc = 1;
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+            }
+            api->av_packet_unref(pkt);
+        }
+
+        if (rc == 0 && !fallback_seq && cur_frame < slice_end && read_ret != AVERROR_EOF) {
+            fprintf(stderr, "enginex-avdec: read failed (%d)\n", read_ret);
+            rc = 1;
+        }
+        if (rc == 0 && !fallback_seq && cur_frame < slice_end) {
+            api->avcodec_send_packet(ctx, NULL);
+            while (cur_frame < slice_end && api->avcodec_receive_frame(ctx, frame) >= 0) {
+                if (need_first_pts) {
+                    if (frame->pts == AV_NOPTS_VALUE) {
+                        fallback_seq = 1;
+                        api->av_frame_unref(frame);
+                        break;
+                    }
+                    int64_t pos = api->av_rescale_q(frame->pts - base_ts, st->time_base, sample_tb);
+                    if (pos < 0) pos = 0;
+                    if (pos > slice_start) {
+                        fallback_seq = 1;
+                        api->av_frame_unref(frame);
+                        break;
+                    }
+                    cur_frame = pos;
+                    need_first_pts = 0;
+                }
+                if (slice_convert_copy(api, swr, (const uint8_t **)frame->extended_data,
+                                       frame->nb_samples, out_channels,
+                                       &conv_buf, &conv_cap, pcm,
+                                       slice_start, slice_end, &cur_frame, &max_written) < 0) {
+                    rc = 1;
+                    api->av_frame_unref(frame);
+                    break;
+                }
+                api->av_frame_unref(frame);
+            }
+        }
+        if (rc == 0 && !fallback_seq && cur_frame < slice_end) {
+            for (;;) {
+                int got = slice_convert_copy(api, swr, NULL, 0, out_channels,
+                                             &conv_buf, &conv_cap, pcm,
+                                             slice_start, slice_end, &cur_frame, &max_written);
+                if (got < 0) { rc = 1; break; }
+                if (got == 0 || cur_frame >= slice_end) break;
+            }
+        }
+        if (!fallback_seq || rc != 0) break;
+        if (pass == 0) {
+            if (api->av_seek_frame(fmt, stream_idx, base_ts, AVSEEK_FLAG_BACKWARD) < 0) {
+                rc = 1;
+                break;
+            }
+            api->avcodec_flush_buffers(ctx);
+            max_written = 0;
+            memset(pcm, 0, (size_t)slice_count * (size_t)out_channels * sizeof(int16_t));
+        }
+    }
+
+    if (rc == 0) {
+        uint8_t hdr[16];
+        memcpy(hdr, "EXS1", 4);
+        put_le32(hdr + 4, (uint32_t)sr);
+        put_le32(hdr + 8, (uint32_t)out_channels);
+        put_le32(hdr + 12, (uint32_t)max_written);
+        if (fwrite(hdr, 1, sizeof(hdr), stdout) != sizeof(hdr)) rc = 1;
+        if (rc == 0 && max_written > 0 &&
+            fwrite(pcm, sizeof(int16_t) * (size_t)out_channels, (size_t)max_written, stdout) != (size_t)max_written) {
+            rc = 1;
+        }
+        if (rc == 0 && fflush(stdout) != 0) rc = 1;
+    }
+
+    free(conv_buf);
+    api->av_frame_free(&frame);
+    api->av_packet_free(&pkt);
+    api->swr_free(&swr);
+    free(pcm);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: enginex-avdec --check | --probe <path> | --framed <path> [sr=0] | --framed-stereo <path> [sr=0] | <path> [sr=22050]\n");
+        fprintf(stderr, "Usage: enginex-avdec --check | --probe <path> | --framed <path> [sr=0] | --framed-stereo <path> [sr=0] | --slice <path> <start> <count> | <path> [sr=22050]\n");
         return 2;
     }
     av_api_t api;
@@ -251,6 +507,9 @@ int main(int argc, char **argv) {
     int probe_only = 0;
     int framed_mode = 0;
     int stereo_mode = 0;
+    int slice_mode = 0;
+    int64_t slice_start = 0;
+    int64_t slice_count = 0;
     const char *path = NULL;
     int target_sr = 22050;
     if (strcmp(argv[1], "--probe") == 0) {
@@ -272,6 +531,20 @@ int main(int argc, char **argv) {
         target_sr = 0;
         if (argc >= 4 && parse_target_sr(argv[3], &target_sr) != 0) {
             fprintf(stderr, "enginex-avdec: invalid target_sr %s\n", argv[3]);
+            return 2;
+        }
+    } else if (strcmp(argv[1], "--slice") == 0) {
+        if (argc != 5) {
+            fprintf(stderr, "Usage: enginex-avdec --slice <audio-path> <start-frame> <frame-count>\n");
+            return 2;
+        }
+        slice_mode = 1;
+        path = argv[2];
+        target_sr = 0;
+        if (parse_nonneg_i64(argv[3], &slice_start) != 0 ||
+            parse_nonneg_i64(argv[4], &slice_count) != 0 ||
+            slice_count <= 0 || slice_count > (1LL << 22)) {
+            fprintf(stderr, "enginex-avdec: invalid slice range %s %s\n", argv[3], argv[4]);
             return 2;
         }
     } else {
@@ -351,6 +624,14 @@ int main(int argc, char **argv) {
         api.avcodec_free_context(&ctx);
         api.avformat_close_input(&fmt);
         return 1;
+    }
+    if (slice_mode) {
+        static char slice_stdout_buf[65536];
+        setvbuf(stdout, slice_stdout_buf, _IOFBF, sizeof(slice_stdout_buf));
+        int src = run_slice_mode(&api, fmt, stream_idx, ctx, in_layout, slice_start, slice_count);
+        api.avcodec_free_context(&ctx);
+        api.avformat_close_input(&fmt);
+        return src;
     }
     int out_channels = (stereo_mode && ctx->channels >= 2) ? 2 : 1;
     uint64_t out_layout = (out_channels == 2) ? AV_CH_LAYOUT_STEREO : AV_CH_LAYOUT_MONO;

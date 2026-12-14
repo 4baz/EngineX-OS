@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
@@ -78,6 +79,8 @@ type LiveStemsController struct {
 	opts           LiveStemsControllerOptions
 	mu             sync.Mutex
 	enabled        bool
+	activeFlag     atomic.Bool
+	clearEpoch     atomic.Uint64
 	applied        LiveStemsRenderer
 	appliedEnabled bool
 	appliedValid   bool
@@ -91,12 +94,33 @@ func NewLiveStemsController(opts LiveStemsControllerOptions) *LiveStemsControlle
 	return &LiveStemsController{opts: opts, enabled: opts.InitialEnabled}
 }
 
+// Active reports whether external-compute real-time stems is enabled and online.
+func (c *LiveStemsController) Active() bool {
+	return c != nil && c.activeFlag.Load()
+}
+
+// ClearEpoch increments whenever active deck state is cleared, letting telemetry
+// feeders detect off/on flaps even with no intervening poll tick.
+func (c *LiveStemsController) ClearEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.clearEpoch.Load()
+}
+
 // RegisterLiveStemsRoutes registers the modular controller. The lead wires it
 // into the server with authenticated media resolution and renderer discovery.
 func (c *LiveStemsController) RegisterLiveStemsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+liveStemsRoutePrefix+"/status", c.authorized(c.status))
 	mux.HandleFunc("POST "+liveStemsRoutePrefix+"/event", c.authorized(c.event))
 	mux.HandleFunc("POST "+liveStemsRoutePrefix+"/config", c.authorized(c.config))
+}
+
+// RegisterAPIRoutes registers Web Console /api endpoints for live stems status and opt-in config.
+func (c *LiveStemsController) RegisterAPIRoutes(mux *http.ServeMux, prefix string) {
+	prefix = strings.TrimRight(prefix, "/")
+	mux.HandleFunc("GET "+prefix+"/status", c.authorized(c.status))
+	mux.HandleFunc("POST "+prefix+"/config", c.authorized(c.config))
 }
 
 // RunRendererWatch must run once under the deck service's lifecycle context.
@@ -188,6 +212,7 @@ func (c *LiveStemsController) unload(deck int) {
 }
 
 func (c *LiveStemsController) clear() {
+	c.clearEpoch.Add(1)
 	for idx, path := range c.active {
 		if path != "" || c.pending[idx] != nil {
 			c.unload(idx + 1)
@@ -199,6 +224,7 @@ func (c *LiveStemsController) clear() {
 // A change of renderer invalidates prior render coverage and media witnesses.
 func (c *LiveStemsController) syncRenderer(s LiveStemsRenderer) bool {
 	if c.opts.Scheduler == nil {
+		c.activeFlag.Store(false)
 		return false
 	}
 	ready := s.ready()
@@ -216,15 +242,18 @@ func (c *LiveStemsController) syncRenderer(s LiveStemsRenderer) bool {
 		}
 		if err := c.opts.Scheduler.SetRenderer(enabled, s.Target, s.Client, offer); err != nil {
 			c.clear()
+			c.activeFlag.Store(false)
 			return false
 		}
 	}
 	if !ready {
+		c.activeFlag.Store(false)
 		return false
 	}
 	// A segment transport error disarms the scheduler. Don't erase that
 	// evidence or re-arm it with the same possibly stale health snapshot.
 	if !c.opts.Scheduler.Coverage(0).ExternalComputeOnline {
+		c.clearEpoch.Add(1)
 		for i, p := range c.pending {
 			if p != nil {
 				p.cancel()
@@ -232,8 +261,10 @@ func (c *LiveStemsController) syncRenderer(s LiveStemsRenderer) bool {
 			}
 			c.active[i] = ""
 		}
+		c.activeFlag.Store(false)
 		return false
 	}
+	c.activeFlag.Store(enabled)
 	return true
 }
 
@@ -459,4 +490,148 @@ func (c *LiveStemsController) replyEventResult(w http.ResponseWriter, err error)
 	} else {
 		liveStemsReply(w, http.StatusOK, liveStemsResult{OK: true})
 	}
+}
+
+// FeedLoad feeds an internal deck load telemetry transition through the same
+// external-compute-only and path-resolution gates. Passing TotalFrames=0 and
+// SampleRate=0 lets OpenSliceReader establish authoritative track geometry.
+func (c *LiveStemsController) FeedLoad(ctx context.Context, deck int, rawPath string, frame int64) error {
+	if deck < 1 || deck > 4 {
+		return errors.New("invalid live deck")
+	}
+	if frame < 0 {
+		frame = 0
+	}
+	path := strings.TrimSpace(rawPath)
+	idx := deck - 1
+	c.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if !c.syncRenderer(c.renderer()) {
+		c.mu.Unlock()
+		return stems.ErrExternalComputeRequired
+	}
+	if !c.enabled {
+		c.mu.Unlock()
+		return errors.New("instant_stems_disabled")
+	}
+	c.unload(deck)
+	if c.opts.ResolveTrack == nil || path == "" {
+		c.mu.Unlock()
+		return errors.New("invalid_track")
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	p := &liveStemsPending{cancel: cancel}
+	c.pending[idx] = p
+	c.mu.Unlock()
+	defer cancel()
+
+	trusted, err := c.opts.ResolveTrack(loadCtx, deck, path)
+	c.mu.Lock()
+	if c.pending[idx] != p || loadCtx.Err() != nil {
+		if c.pending[idx] == p {
+			c.pending[idx] = nil
+		}
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	if err != nil || trusted == "" {
+		c.pending[idx] = nil
+		c.mu.Unlock()
+		return errors.New("invalid_track")
+	}
+	if !c.syncRenderer(c.renderer()) {
+		if c.pending[idx] == p {
+			c.pending[idx] = nil
+		}
+		c.mu.Unlock()
+		return stems.ErrExternalComputeRequired
+	}
+	if !c.enabled {
+		if c.pending[idx] == p {
+			c.pending[idx] = nil
+		}
+		c.mu.Unlock()
+		return errors.New("instant_stems_disabled")
+	}
+	c.mu.Unlock()
+
+	err = c.opts.Scheduler.OnTrackLoadContext(loadCtx, deck, stems.TrackLoadSpec{
+		TrackPath: trusted, StartFrame: frame, TotalFrames: 0, SampleRate: 0,
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pending[idx] != p {
+		return context.Canceled
+	}
+	c.pending[idx] = nil
+	if errors.Is(err, stems.ErrExternalComputeRequired) {
+		c.clear()
+		c.activeFlag.Store(false)
+		return err
+	}
+	if err == nil {
+		c.active[idx] = path
+	}
+	return err
+}
+
+// FeedSlide dispatches a seek or platter scrub telemetry event when active.
+func (c *LiveStemsController) FeedSlide(deck int, rawPath string, frame int64) error {
+	if deck < 1 || deck > 4 || frame < 0 {
+		return errors.New("invalid_event")
+	}
+	path := strings.TrimSpace(rawPath)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.syncRenderer(c.renderer()) {
+		return stems.ErrExternalComputeRequired
+	}
+	if !c.enabled {
+		return errors.New("instant_stems_disabled")
+	}
+	old := c.active[deck-1]
+	if old == "" {
+		return errors.New("deck_not_loaded")
+	}
+	if path != "" && path != old {
+		return errors.New("stale_track")
+	}
+	err := c.opts.Scheduler.OnSeekOrSlide(deck, frame)
+	if errors.Is(err, stems.ErrExternalComputeRequired) {
+		c.clear()
+		c.activeFlag.Store(false)
+	}
+	return err
+}
+
+// FeedPlayhead advances lookahead scheduling for a playing deck when active.
+func (c *LiveStemsController) FeedPlayhead(deck int, rawPath string, frame int64) bool {
+	if deck < 1 || deck > 4 || frame < 0 {
+		return false
+	}
+	path := strings.TrimSpace(rawPath)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.syncRenderer(c.renderer()) || !c.enabled {
+		return false
+	}
+	old := c.active[deck-1]
+	if old == "" || (path != "" && path != old) {
+		return false
+	}
+	c.opts.Scheduler.OnPlayheadAdvance(deck, frame)
+	return true
+}
+
+// FeedUnload clears live segment state when a deck unloads or is loading.
+func (c *LiveStemsController) FeedUnload(deck int) {
+	if deck < 1 || deck > 4 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unload(deck)
 }
