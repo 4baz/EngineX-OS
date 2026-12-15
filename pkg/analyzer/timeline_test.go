@@ -7,10 +7,9 @@ import (
 )
 
 func TestProbeTimelineWAVAndMP3TagBehindBytes(t *testing.T) {
-	// 1. WAV -> zero offset
-	var wav bytes.Buffer
-	wav.WriteString("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00")
-	info, err := ProbeTimelineReader(bytes.NewReader(wav.Bytes()))
+	// 1. A complete PCM WAV, not just an empty fmt header, proves zero offset.
+	wav := timelineWAV(timelineWAVChunk("fmt ", timelineWAVFmt(1, 48000)), timelineWAVChunk("data", make([]byte, 4)))
+	info, err := ProbeTimelineReader(bytes.NewReader(wav))
 	if err != nil {
 		t.Fatalf("ProbeTimelineReader WAV: %v", err)
 	}
@@ -87,6 +86,261 @@ func TestProbeTimelineWAVAndMP3TagBehindBytes(t *testing.T) {
 	if info.Format != "mp3" || info.FFmpegToEngineSamples != -1152 {
 		t.Fatalf("VBRI tag_behind_bytes MP3 info = %+v, want -1152 samples", info)
 	}
+}
+
+func checkMP3Timeline(t *testing.T, data []byte, rate int, rule string) {
+	t.Helper()
+	want := TimelineInfo{Format: "mp3", Codec: "mp3", SampleRate: rate, Rule: rule}
+	switch rule {
+	case "mp3_engine_matches_ffmpeg443":
+		want.Exact = true
+	case "mp3_tag_behind_bytes_engine_drop_frame":
+		want.Exact = true
+		want.FFmpegToEngineSamples = -1152
+		want.FFmpegToEngineSec = -1152.0 / float64(rate)
+	}
+	if got, err := ProbeTimelineReader(bytes.NewReader(data)); err != nil || got != want {
+		t.Errorf("%d bytes: got %+v, %v; want %+v", len(data), got, err, want)
+	}
+}
+
+func timelineMP3Frames(n int) []byte {
+	frame := make([]byte, 417) // MPEG-1 Layer III, 128 kbps, 44100 Hz
+	copy(frame, []byte{0xff, 0xfb, 0x90, 0})
+	return bytes.Repeat(frame, n)
+}
+
+func TestProbeTimelineMP3LeadingAPE(t *testing.T) {
+	audio := timelineMP3Frames(2)
+	copy(audio[36:], "Xing")
+	checkMP3Timeline(t, append([]byte("APETAGEX"), audio...), 0, "mp3_leading_ape_tag")
+	id3 := []byte("ID3\x04\x00\x00\x00\x00\x00\x04test")
+	prefix := append(bytes.Repeat(id3, 2), "APETAGEX"...)
+	checkMP3Timeline(t, append(prefix, audio...), 0, "mp3_leading_ape_tag")
+	prefix[len(prefix)-1] = 'Y'
+	checkMP3Timeline(t, append(prefix, audio...), 44100, "mp3_tag_behind_bytes_engine_drop_frame")
+}
+
+func TestProbeTimelineMP3StaleXingFrameBounds(t *testing.T) {
+	// MPEG-2 mono, 64 kbps, 22050 Hz. At this rate a frame takes 26..523 bytes.
+	// Neither the first frame's bitrate nor MPEG-1's bounds work here.
+	frame := make([]byte, 208)
+	copy(frame, []byte{0xff, 0xf3, 0x80, 0xc0})
+	audio := bytes.Repeat(frame, 400)
+	copy(audio[13:], "Xing")
+	binary.BigEndian.PutUint32(audio[17:], 1)
+	for _, tc := range []struct{ valid, stale uint32 }{{80, 79}, {6400, 6401}, {399, ^uint32(0)}} {
+		binary.BigEndian.PutUint32(audio[21:], tc.valid)
+		checkMP3Timeline(t, audio, 22050, "mp3_engine_matches_ffmpeg443")
+		binary.BigEndian.PutUint32(audio[21:], tc.stale)
+		checkMP3Timeline(t, audio, 22050, "mp3_stale_xing_tag")
+	}
+}
+
+func TestProbeTimelineMP3StaleInfoSize(t *testing.T) {
+	audio := timelineMP3Frames(400) // 166800 bytes, larger than the probe head
+	audio[1] = 0xfa                 // CRC shifts the Info fields two bytes
+	copy(audio[38:], "Info")
+	binary.BigEndian.PutUint32(audio[42:], 3)
+	binary.BigEndian.PutUint32(audio[46:], 399)
+	// A difference of exactly 20% of the declared size is not enough.
+	for _, n := range []uint32{139000, 208500, 166800} {
+		binary.BigEndian.PutUint32(audio[50:], n)
+		checkMP3Timeline(t, audio, 44100, "mp3_engine_matches_ffmpeg443")
+	}
+	for _, n := range []uint32{138999, 208501, ^uint32(0)} {
+		binary.BigEndian.PutUint32(audio[50:], n)
+		checkMP3Timeline(t, audio, 44100, "mp3_stale_xing_tag")
+	}
+	checkMP3Timeline(t, append([]byte{0}, audio...), 44100, "mp3_tag_behind_bytes_engine_drop_frame")
+	checkMP3Timeline(t, audio[:65536], 44100, "mp3_engine_matches_ffmpeg443")
+	checkMP3Timeline(t, audio[:65537], 44100, "mp3_stale_xing_tag")
+	binary.BigEndian.PutUint32(audio[46:], 0)
+	checkMP3Timeline(t, audio, 44100, "mp3_engine_matches_ffmpeg443")
+	binary.BigEndian.PutUint32(audio[42:], 2)
+	binary.BigEndian.PutUint32(audio[46:], 1)
+	checkMP3Timeline(t, audio, 44100, "mp3_engine_matches_ffmpeg443")
+}
+
+func TestProbeTimelineMP3StaleXingTrailers(t *testing.T) {
+	audio := timelineMP3Frames(200)
+	copy(audio[36:], "Xing")
+	binary.BigEndian.PutUint32(audio[40:], 3)
+	binary.BigEndian.PutUint32(audio[44:], 199)
+	id3 := make([]byte, 10+32768)
+	copy(id3, "ID3\x04\x00\x00\x00\x02\x00\x00")
+	v1 := make([]byte, 128)
+	copy(v1, "TAG")
+	ape := make([]byte, 32768)
+	footer := ape[len(ape)-32:]
+	copy(footer, "APETAGEX")
+	binary.LittleEndian.PutUint32(footer[8:], 2000)
+	binary.LittleEndian.PutUint32(footer[12:], uint32(len(ape)-32)) // header excluded
+	binary.LittleEndian.PutUint32(footer[20:], 1<<31)
+	copy(ape, footer)
+	binary.LittleEndian.PutUint32(ape[20:], 1<<31|1<<29)
+	for _, tail := range [][]byte{v1, ape, append(ape, v1...), append(v1, ape...)} {
+		// Exactly on the 20% boundary after stripping all metadata, so even
+		// counting just the optional APE header would give a false positive.
+		binary.BigEndian.PutUint32(audio[48:], 69500)
+		checkMP3Timeline(t, bytes.Join([][]byte{id3, audio, tail}, nil), 44100, "mp3_engine_matches_ffmpeg443")
+		binary.BigEndian.PutUint32(audio[48:], 104251)
+		checkMP3Timeline(t, bytes.Join([][]byte{id3, audio, tail}, nil), 44100, "mp3_stale_xing_tag")
+	}
+	binary.BigEndian.PutUint32(audio[48:], 69500)
+	// Only a real APEv1/v2 footer can exclude the trailing bytes.
+	binary.LittleEndian.PutUint32(footer[8:], 1000)
+	binary.LittleEndian.PutUint32(footer[20:], 0)
+	checkMP3Timeline(t, append(audio, ape[32:]...), 44100, "mp3_engine_matches_ffmpeg443")
+	binary.LittleEndian.PutUint32(footer[8:], 999)
+	checkMP3Timeline(t, append(audio, ape[32:]...), 44100, "mp3_stale_xing_tag")
+	// An impossible extent must not shrink the audio or hide a real ID3v1 tag.
+	binary.LittleEndian.PutUint32(footer[8:], 2000)
+	binary.LittleEndian.PutUint32(footer[12:], ^uint32(0))
+	checkMP3Timeline(t, append(audio, ape...), 44100, "mp3_stale_xing_tag")
+	copy(v1[96:], footer)
+	checkMP3Timeline(t, append(audio, v1...), 44100, "mp3_engine_matches_ffmpeg443")
+}
+
+func TestProbeTimelineMP3StaleXingGaplessCount(t *testing.T) {
+	audio := timelineMP3Frames(200)
+	copy(audio[36:], "Xing")
+	binary.BigEndian.PutUint32(audio[40:], 15) // count, size, TOC, quality
+	binary.BigEndian.PutUint32(audio[48:], uint32(len(audio)))
+	for _, encoder := range []string{"LAME", "Lavf", "Lavc"} {
+		copy(audio[52+100+4:], encoder)
+		binary.BigEndian.PutUint32(audio[44:], 199)
+		checkMP3Timeline(t, audio, 44100, "mp3_engine_matches_ffmpeg443")
+		binary.BigEndian.PutUint32(audio[44:], 198)
+		checkMP3Timeline(t, audio[:len(audio)-1], 44100, "mp3_engine_matches_ffmpeg443")
+		checkMP3Timeline(t, audio, 44100, "mp3_stale_xing_tag")
+	}
+}
+
+func timelineWAVChunk(id string, body []byte) []byte {
+	b := make([]byte, 8+len(body)+len(body)%2)
+	copy(b, id)
+	binary.LittleEndian.PutUint32(b[4:], uint32(len(body)))
+	copy(b[8:], body)
+	return b
+}
+
+func timelineWAV(chunks ...[]byte) []byte {
+	b := []byte("RIFF\x00\x00\x00\x00WAVE")
+	for _, chunk := range chunks {
+		b = append(b, chunk...)
+	}
+	binary.LittleEndian.PutUint32(b[4:], uint32(len(b)-8))
+	return b
+}
+
+func timelineWAVFmt(tag uint16, rate uint32) []byte {
+	b := make([]byte, 16)
+	binary.LittleEndian.PutUint16(b, tag)
+	binary.LittleEndian.PutUint16(b[2:], 2)
+	binary.LittleEndian.PutUint32(b[4:], rate)
+	bits := uint16(16)
+	if tag == 3 {
+		bits = 32
+	}
+	block := 2 * bits / 8
+	binary.LittleEndian.PutUint32(b[8:], uint32(block)*rate)
+	binary.LittleEndian.PutUint16(b[12:], block)
+	binary.LittleEndian.PutUint16(b[14:], bits)
+	return b
+}
+
+func TestProbeTimelineWAVFormatsAndClocks(t *testing.T) {
+	ext := func(guid [16]byte) []byte {
+		b := append(timelineWAVFmt(binary.LittleEndian.Uint16(guid[:]), 48000), make([]byte, 24)...)
+		binary.LittleEndian.PutUint16(b, 0xfffe)
+		binary.LittleEndian.PutUint16(b[16:], 22)
+		copy(b[18:20], b[14:16])
+		copy(b[24:], guid[:])
+		return b
+	}
+	fakePCM := guidWAVPCM
+	fakePCM[15] ^= 1
+	shortExt := ext(guidWAVPCM)
+	shortExt[16] = 2
+	mp3 := []byte{0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0} // MPEG-1 Layer III, 44.1 kHz
+	const lossless, wrapped, mismatch = "lossless_zero_offset", "wav_compressed_wrapper", "wav_mp3_clock_mismatch"
+	for _, tt := range []struct {
+		name         string
+		format, data []byte
+		codec, rule  string
+	}{
+		{"pcm", timelineWAVFmt(1, 48000), mp3, "pcm", lossless},
+		{"float", timelineWAVFmt(3, 48000), mp3, "pcm", lossless},
+		{"extensible_pcm", ext(guidWAVPCM), mp3, "pcm", lossless},
+		{"extensible_float", ext(guidWAVFloat), mp3, "pcm", lossless},
+		{"different_guid", ext(fakePCM), mp3, "compressed", wrapped},
+		{"short_extension", shortExt, mp3, "compressed", wrapped},
+		{"adpcm", timelineWAVFmt(2, 48000), mp3, "compressed", wrapped},
+		{"mp3_44100_in_48000", timelineWAVFmt(0x55, 48000), mp3, "mp3_in_wav", mismatch},
+		{"mp3_same_rate", timelineWAVFmt(0x55, 48000), []byte{0xff, 0xfb, 0x94, 0}, "mp3_in_wav", wrapped},
+		{"mpeg_layer_ii", timelineWAVFmt(0x50, 48000), []byte{0xff, 0xfd, 0x90, 0}, "mp3_in_wav", mismatch},
+		{"mpeg_layer_i", timelineWAVFmt(0x50, 48000), []byte{0xff, 0xff, 0x90, 0}, "mp3_in_wav", mismatch},
+		{"mpeg_2_5_free_format", timelineWAVFmt(0x55, 48000), []byte{0xff, 0xe3, 0, 0}, "mp3_in_wav", mismatch},
+		{"junk_before_mpeg", timelineWAVFmt(0x55, 48000), append([]byte{0, 0, 0}, mp3...), "mp3_in_wav", mismatch},
+		{"first_header_wins", timelineWAVFmt(0x55, 48000), append([]byte{0xff, 0xfb, 0x94, 0}, mp3...), "mp3_in_wav", wrapped},
+		{"reserved_rate", timelineWAVFmt(0x55, 48000), []byte{0xff, 0xfb, 0x9c, 0}, "mp3_in_wav", wrapped},
+		{"short_data_no_trailer_scan", timelineWAVFmt(0x55, 48000), mp3[:2], "mp3_in_wav", wrapped},
+		{"beyond_data_prefix", timelineWAVFmt(0x55, 48000), append(make([]byte, 4096), mp3...), "mp3_in_wav", wrapped},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := timelineWAV(timelineWAVChunk("JUNK", []byte{42}), timelineWAVChunk("fmt ", tt.format),
+				timelineWAVChunk("data", tt.data), timelineWAVChunk("LIST", mp3))
+			got, err := ProbeTimelineReader(bytes.NewReader(b))
+			want := TimelineInfo{Format: "wav", Codec: tt.codec, SampleRate: 48000, Exact: tt.rule == lossless, Rule: tt.rule}
+			if err != nil || got != want {
+				t.Fatalf("got %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+func TestProbeTimelineWAVChunkBounds(t *testing.T) {
+	fmtChunk := timelineWAVChunk("fmt ", timelineWAVFmt(1, 44100))
+	data := timelineWAVChunk("data", make([]byte, 8))
+	junk := timelineWAVChunk("JUNK", nil)
+	tiny := timelineWAV(fmtChunk, data)
+	beyondRIFF := timelineWAV(fmtChunk, data)
+	binary.LittleEndian.PutUint32(beyondRIFF[4:], 4)
+	for name, b := range map[string][]byte{
+		"legacy_stub":      []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00"),
+		"no_fmt":           timelineWAV(data),
+		"short_fmt":        timelineWAV(timelineWAVChunk("fmt ", []byte{1}), data),
+		"partial_fmt_body": tiny[:21],
+		"truncated_data":   tiny[:len(tiny)-1],
+		"duplicate_fmt":    timelineWAV(fmtChunk, fmtChunk, data),
+		"zero_clock":       timelineWAV(timelineWAVChunk("fmt ", timelineWAVFmt(1, 0)), data),
+		"outside_riff":     beyondRIFF,
+		"oversized_chunk":  timelineWAV([]byte("JUNK\xff\xff\xff\xff"), fmtChunk, data),
+		"too_many_chunks":  timelineWAV(bytes.Repeat(junk, 64), fmtChunk, data),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := ProbeTimelineReader(bytes.NewReader(b))
+			if err != nil || got.Format != "wav" || got.Exact {
+				t.Fatalf("invalid WAV got %+v, %v; want inexact WAV", got, err)
+			}
+		})
+	}
+	t.Run("data_at_chunk_64", func(t *testing.T) {
+		got, err := ProbeTimelineReader(bytes.NewReader(timelineWAV(bytes.Repeat(junk, 62), fmtChunk, data)))
+		if err != nil || !got.Exact || got.SampleRate != 44100 {
+			t.Fatalf("valid WAV at chunk limit got %+v, %v", got, err)
+		}
+	})
+	t.Run("streamed_sizes", func(t *testing.T) {
+		b := timelineWAV(fmtChunk, data)
+		binary.LittleEndian.PutUint32(b[4:], 0xffffffff)
+		binary.LittleEndian.PutUint32(b[12+len(fmtChunk)+4:], 0xffffffff)
+		got, err := ProbeTimelineReader(bytes.NewReader(b))
+		if err != nil || !got.Exact || got.SampleRate != 44100 {
+			t.Fatalf("streamed PCM WAV got %+v, %v", got, err)
+		}
+	})
 }
 
 func makeBox(typ string, body []byte) []byte {

@@ -83,6 +83,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "stems_folder_row.h"
 #endif
 #include "stems_encode.h"
+#include "live_stems.h"
 
 // The A32 trampoline installers: the AArch64 build (AZ04) never calls them.
 #if defined(__aarch64__)
@@ -2730,11 +2731,15 @@ static void *shadow_regrid_listener(void *arg);
 #endif
 #endif
 
+static int ls_hooks_installed;
+static void *ls_poll_thread(void *arg);
+
 // LED brightness belongs to the UI pack even when all DSP guards stay stock,
 // while audio xrun publishing needs the poller whenever DSP guards are enabled.
 static void start_feature_workers(int dsp_ready) {
     if (dsp_ready) lim_start_poll();
     else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT)) start_thread(lim_poll);
+    if (ls_hooks_installed) start_thread(ls_poll_thread);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
 #endif
@@ -2861,6 +2866,17 @@ struct engine_build {
     // = true; if the initial sysfs poll sees battery power ("0"), no change signal is
     // emitted and ScreenBrightnessControl stays stuck in AC mode until AC is toggled.
     uint32_t power_status_ctor_fn, sbc_set_ac_brightness_fn, sbc_set_battery_brightness_fn, sbc_set_on_ac_power_fn;
+    // #197: External-compute live stems audio & control hooks (Deck ctor, StemAccessSource::read, StemsControl::canUseStems).
+    uint32_t ls_deck_ctor_fn, ls_deck_ctor_prefix_size;
+    uchar ls_deck_ctor_prefix[16];
+    uint32_t ls_deck_idx_off, ls_deck_sas_off, ls_deck_stemmed_qobj_off;
+    uint32_t ls_stem_read_slot, ls_stem_read_fn;
+    uint32_t ls_sas_playback_state_off, ls_sas_direction_off;
+    uint32_t ls_sas_active_src_off, ls_sas_pending_src_off, ls_sas_start_sample_off;
+    uint32_t ls_sas_gain_off[4]; // [Vocal, Bass, Drums, Melody]
+    uint32_t ls_can_use_stems_fn, ls_can_use_stems_prefix_size;
+    uchar ls_can_use_stems_prefix[16];
+    uint32_t ls_can_use_stems_qobj_off, ls_can_use_stems_cb_off;
 };
 static const struct engine_build *build;
 
@@ -4643,6 +4659,367 @@ static void *sclive_aux_construct(void *control, void *definition, void *mic2, v
     return result;
 }
 
+#if !defined(__aarch64__)
+static void *function_trampoline(uintptr_t entry, size_t page);
+static void redirect_function(int feature, uintptr_t entry, const void *handler, size_t page);
+#endif
+
+// #197: External-compute real-time stems hooks (EXLS v1 SHM). All RT state lives
+// zero-initialized in .bss so libengine-ui-hook.so stays small and the RT thread
+// never touches locks, allocations, syscalls, or the seqlock deck index file.
+struct ls_map_slot {
+    const struct ls_shm_region *shm;
+    size_t bytes;
+    char path[256];
+};
+
+struct ls_hook_deck {
+    void *sas;
+    void *stemmed_qobj;
+    int live_active;
+    int published_slot; // 0 = none, 1 = slots[0], 2 = slots[1]
+    int rt_busy_slot;   // Dekker hazard slot held by hook_ls_stem_read
+    struct ls_map_slot slots[2];
+    struct ls_deck_rt_state rt;
+    float mono_scratch[LS_MAX_BLOCK];
+};
+
+static struct ls_hook_deck ls_hook_decks[LS_INDEX_DECKS];
+static volatile uint8_t ls_prefault_sink;
+
+typedef void *(*ls_deck_ctor_fn)(void *self, int deck_idx, uintptr_t a2, uintptr_t a3,
+                                 uintptr_t a4, uintptr_t a5, uintptr_t a6);
+typedef int (*ls_can_use_stems_fn)(void *ctrl);
+typedef int (*ls_stem_read_fn)(void *self, float *const *channels, uint32_t num_channels,
+                               int64_t start_sample, uint32_t num_frames);
+
+static ls_deck_ctor_fn ls_deck_ctor_original;
+static ls_can_use_stems_fn ls_can_use_stems_original;
+static ls_stem_read_fn ls_stem_read_original;
+
+static void *hook_ls_deck_ctor(void *self, int deck_idx, uintptr_t a2, uintptr_t a3,
+                               uintptr_t a4, uintptr_t a5, uintptr_t a6) {
+    void *ret = ls_deck_ctor_original(self, deck_idx, a2, a3, a4, a5, a6);
+    if (self && build) {
+        int d = *(const int *)((const char *)self + build->ls_deck_idx_off);
+        if (d >= 0 && d < (int)LS_INDEX_DECKS) {
+            void *sas = *(void *const *)((const char *)self + build->ls_deck_sas_off);
+            void *qobj = *(void *const *)((const char *)self + build->ls_deck_stemmed_qobj_off);
+            __atomic_store_n(&ls_hook_decks[d].stemmed_qobj, qobj, __ATOMIC_RELEASE);
+            __atomic_store_n(&ls_hook_decks[d].sas, sas, __ATOMIC_RELEASE);
+        }
+    }
+    return ret;
+}
+
+static int hook_ls_can_use_stems(void *ctrl) {
+    int stock = ls_can_use_stems_original(ctrl);
+    if (stock || !ctrl || !build) return stock;
+    void *cb = *(void *const *)((const char *)ctrl + build->ls_can_use_stems_cb_off);
+    void *qobj = *(void *const *)((const char *)ctrl + build->ls_can_use_stems_qobj_off);
+    if (!cb || !qobj) return 0;
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        if (__atomic_load_n(&ls_hook_decks[i].stemmed_qobj, __ATOMIC_ACQUIRE) == qobj &&
+            __atomic_load_n(&ls_hook_decks[i].live_active, __ATOMIC_ACQUIRE)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void ls_rt_clear(struct ls_hook_deck *d) {
+    d->rt.bound = NULL;
+    d->rt.bytes = 0;
+    d->rt.generation = 0;
+    d->rt.seq = 0;
+    d->rt.next_frame = -1;
+    d->rt.mode = 0;
+    d->rt.remaining = 0;
+    d->rt.fade_frames = 0;
+}
+
+static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_channels,
+                             int64_t start_sample, uint32_t num_frames) {
+    int ret = ls_stem_read_original(self, channels, num_channels, start_sample, num_frames);
+    if (!ret || !self || !channels || num_channels == 0 || num_frames == 0 || !channels[0] || !build)
+        return ret;
+    if (num_channels >= 2 && !channels[1])
+        return ret;
+
+    struct ls_hook_deck *d = NULL;
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        if (__atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) == self) {
+            d = &ls_hook_decks[i];
+            break;
+        }
+    }
+    if (!d) return ret;
+
+    int s = __atomic_load_n(&d->published_slot, __ATOMIC_ACQUIRE);
+    if (s != 1 && s != 2) {
+        ls_rt_clear(d);
+        return ret;
+    }
+    __atomic_store_n(&d->rt_busy_slot, s, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&d->published_slot, __ATOMIC_SEQ_CST) != s) {
+        ls_rt_clear(d);
+        __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+        return ret;
+    }
+
+    uintptr_t act = __atomic_load_n((const uintptr_t *)((const char *)self + build->ls_sas_active_src_off), __ATOMIC_ACQUIRE);
+    uintptr_t pend = __atomic_load_n((const uintptr_t *)((const char *)self + build->ls_sas_pending_src_off), __ATOMIC_ACQUIRE);
+    if (act || pend) {
+        ls_rt_clear(d);
+        __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+        return ret;
+    }
+
+    const struct ls_map_slot *slot = &d->slots[s - 1];
+    if (!slot->shm) {
+        ls_rt_clear(d);
+        __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+        return ret;
+    }
+
+    int64_t start0 = *(const int64_t *)((const char *)self + build->ls_sas_start_sample_off);
+    void *pb = *(void *const *)((const char *)self + build->ls_sas_playback_state_off);
+    uint32_t dir = pb ? *(const uint32_t *)((const char *)pb + build->ls_sas_direction_off) : 0u;
+    float gains[4];
+    if (dir != 0u) {
+        gains[0] = gains[1] = gains[2] = gains[3] = 1.f;
+    } else {
+        for (unsigned k = 0; k < 4; k++)
+            gains[k] = *(const float *)((const char *)self + build->ls_sas_gain_off[k]);
+    }
+
+    if (d->rt.bound != slot->shm || d->rt.bytes != slot->bytes) {
+        ls_rt_clear(d);
+        if (!ls_rt_bind(&d->rt, slot->shm, slot->bytes)) {
+            __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+            return ret;
+        }
+    }
+
+    int64_t base_frame = (int64_t)((uint64_t)start_sample - (uint64_t)start0);
+    float *ch_l = channels[0];
+    float *ch_r = num_channels >= 2 ? channels[1] : d->mono_scratch;
+    const float *in_r = num_channels >= 2 ? channels[1] : ch_l;
+
+    uint32_t off = 0;
+    while (off < num_frames) {
+        uint32_t chunk = num_frames - off;
+        if (chunk > LS_MAX_BLOCK) chunk = LS_MAX_BLOCK;
+        (void)ls_mix_block(slot->shm, &d->rt, (int64_t)((uint64_t)base_frame + (uint64_t)off),
+                           chunk, ch_l + off, in_r + off, ch_l + off, ch_r + off, gains);
+        off += chunk;
+    }
+
+    __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE);
+    return ret;
+}
+
+static void ls_retire_slot(struct ls_hook_deck *d, int slot_id) {
+    if (slot_id != 1 && slot_id != 2) return;
+    if (__atomic_load_n(&d->rt_busy_slot, __ATOMIC_SEQ_CST) == slot_id) return;
+    struct ls_map_slot *ms = &d->slots[slot_id - 1];
+    if (ms->shm) {
+        munmap((void *)(uintptr_t)ms->shm, ms->bytes);
+        ms->shm = NULL;
+        ms->bytes = 0;
+        ms->path[0] = '\0';
+    }
+}
+
+static void ls_poll_once(const char *index_path) {
+    struct ls_deck_index_entry entries[LS_INDEX_DECKS];
+    int have[LS_INDEX_DECKS] = {0, 0, 0, 0};
+
+    if (index_path && index_path[0]) {
+        int fd = open(index_path, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            struct stat st;
+            size_t need = (size_t)LS_INDEX_DECKS * sizeof(struct ls_deck_index_entry);
+            if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)need) {
+                void *map = mmap(NULL, need, PROT_READ, MAP_SHARED, fd, 0);
+                if (map != MAP_FAILED) {
+                    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+                        if (ls_index_read_entry(map, need, (int)i, &entries[i]))
+                            have[i] = 1;
+                    }
+                    munmap(map, need);
+                }
+            }
+            close(fd);
+        }
+    }
+
+    long ps = sysconf(_SC_PAGESIZE);
+    size_t page_sz = ps > 0 ? (size_t)ps : 4096u;
+
+    for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+        struct ls_hook_deck *d = &ls_hook_decks[i];
+        int cur = __atomic_load_n(&d->published_slot, __ATOMIC_RELAXED);
+
+        if (!have[i] || !entries[i].active || !entries[i].shm_path[0]) {
+            __atomic_store_n(&d->live_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&d->published_slot, 0, __ATOMIC_SEQ_CST);
+            ls_retire_slot(d, 1);
+            ls_retire_slot(d, 2);
+            continue;
+        }
+
+        if ((cur == 1 || cur == 2) && !strcmp(d->slots[cur - 1].path, entries[i].shm_path)) {
+            __atomic_store_n(&d->live_active, 1, __ATOMIC_RELEASE);
+            ls_retire_slot(d, cur == 1 ? 2 : 1);
+            continue;
+        }
+
+        int spare = (cur == 1) ? 2 : 1;
+        if (__atomic_load_n(&d->rt_busy_slot, __ATOMIC_SEQ_CST) == spare)
+            continue;
+        ls_retire_slot(d, spare);
+        if (d->slots[spare - 1].shm)
+            continue;
+
+        int sfd = open(entries[i].shm_path, O_RDONLY | O_CLOEXEC);
+        if (sfd < 0) {
+            __atomic_store_n(&d->live_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&d->published_slot, 0, __ATOMIC_SEQ_CST);
+            ls_retire_slot(d, cur);
+            continue;
+        }
+        struct stat sst;
+        if (fstat(sfd, &sst) || !S_ISREG(sst.st_mode) || sst.st_size < 64 || (uint64_t)sst.st_size > LS_MAP_LIMIT) {
+            close(sfd);
+            __atomic_store_n(&d->live_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&d->published_slot, 0, __ATOMIC_SEQ_CST);
+            ls_retire_slot(d, cur);
+            continue;
+        }
+        size_t bytes = (size_t)sst.st_size;
+        void *shm_map = mmap(NULL, bytes, PROT_READ, MAP_SHARED, sfd, 0);
+        close(sfd);
+        if (shm_map == MAP_FAILED) {
+            __atomic_store_n(&d->live_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&d->published_slot, 0, __ATOMIC_SEQ_CST);
+            ls_retire_slot(d, cur);
+            continue;
+        }
+        const struct ls_shm_region *shm = (const struct ls_shm_region *)shm_map;
+        if (!ls_stride(shm, bytes)) {
+            munmap(shm_map, bytes);
+            __atomic_store_n(&d->live_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&d->published_slot, 0, __ATOMIC_SEQ_CST);
+            ls_retire_slot(d, cur);
+            continue;
+        }
+
+        // Pre-touch every mapped page outside the real-time audio thread.
+        const volatile uint8_t *vp = (const volatile uint8_t *)shm_map;
+        uint8_t acc = 0;
+        for (size_t off = 0; off < bytes; off += page_sz)
+            acc ^= vp[off];
+        acc ^= vp[bytes - 1];
+        __atomic_store_n(&ls_prefault_sink, acc, __ATOMIC_RELAXED);
+
+        struct ls_map_slot *ms = &d->slots[spare - 1];
+        ms->shm = shm;
+        ms->bytes = bytes;
+        size_t plen = strnlen(entries[i].shm_path, sizeof ms->path - 1);
+        memcpy(ms->path, entries[i].shm_path, plen);
+        ms->path[plen] = '\0';
+
+        __atomic_store_n(&d->published_slot, spare, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&d->live_active, 1, __ATOMIC_RELEASE);
+        ls_retire_slot(d, cur);
+    }
+}
+
+static void *ls_poll_thread(void *arg) {
+    (void)arg;
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L};
+    for (;;) {
+        ls_poll_once(LS_DECK_INDEX_PATH);
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+#if defined(__aarch64__)
+// Relocates AZ04 Deck::Deck's 16-byte prologue:
+//   paciasp; sub sp, sp, #0x1d0; adrp x7, <page7>; adrp x8, <page8>
+static void *a64_ls_deck_ctor_trampoline(uintptr_t entry, size_t page) {
+    const uint32_t *p = (const uint32_t *)entry;
+    if (p[0] != 0xd503233fu || p[1] != 0xd10743ffu ||
+        (p[2] & 0x9f00001fu) != 0x90000007u ||
+        (p[3] & 0x9f00001fu) != 0x90000008u)
+        return NULL;
+    uint64_t lo7 = (((uint64_t)((p[2] >> 5) & 0x7ffffu) << 2) | ((p[2] >> 29) & 3u));
+    int64_t imm7 = (int64_t)(lo7 << 43) >> 43;
+    uint64_t page7 = ((entry + 8u) & ~(uintptr_t)0xfffu) + ((uint64_t)imm7 << 12);
+
+    uint64_t lo8 = (((uint64_t)((p[3] >> 5) & 0x7ffffu) << 2) | ((p[3] >> 29) & 3u));
+    int64_t imm8 = (int64_t)(lo8 << 43) >> 43;
+    uint64_t page8 = ((entry + 12u) & ~(uintptr_t)0xfffu) + ((uint64_t)imm8 << 12);
+    uint64_t back = entry + 16u;
+
+    uint32_t code[12] = {
+        p[0],
+        p[1],
+        0x58000087u, // ldr x7, [pc, #16] -> &page7
+        0x580000a8u, // ldr x8, [pc, #20] -> &page8
+        0x580000d0u, // ldr x16, [pc, #24] -> &back
+        0xd61f0200u, // br x16
+    };
+    memcpy(&code[6], &page7, 8);
+    memcpy(&code[8], &page8, 8);
+    memcpy(&code[10], &back, 8);
+    return rx_code(code, sizeof code, page);
+}
+#endif
+
+static int install_live_stems_hooks(uintptr_t base, size_t page) {
+    if (!hf_on(HF_STEMS) || !build ||
+        !build->ls_deck_ctor_fn || !build->ls_deck_ctor_prefix_size ||
+        !build->ls_stem_read_slot || !build->ls_stem_read_fn ||
+        !build->ls_can_use_stems_fn || !build->ls_can_use_stems_prefix_size)
+        return 0;
+
+    uintptr_t ctor_entry = base + build->ls_deck_ctor_fn;
+    uintptr_t *read_slot = (uintptr_t *)(base + build->ls_stem_read_slot);
+    uintptr_t read_fn = base + build->ls_stem_read_fn;
+    uintptr_t can_entry = base + build->ls_can_use_stems_fn;
+
+    if (memcmp((const void *)ctor_entry, build->ls_deck_ctor_prefix, build->ls_deck_ctor_prefix_size))
+        return 0;
+    if (*read_slot != read_fn)
+        return 0;
+    if (memcmp((const void *)can_entry, build->ls_can_use_stems_prefix, build->ls_can_use_stems_prefix_size))
+        return 0;
+
+#if defined(__aarch64__)
+    void *ctor_orig = a64_ls_deck_ctor_trampoline(ctor_entry, page);
+#else
+    void *ctor_orig = function_trampoline(ctor_entry, page);
+#endif
+    if (!ctor_orig) return 0;
+    void *can_orig = function_trampoline(can_entry, page);
+    if (!can_orig) return 0;
+
+    ls_deck_ctor_original = (ls_deck_ctor_fn)ctor_orig;
+    ls_stem_read_original = (ls_stem_read_fn)read_fn;
+    ls_can_use_stems_original = (ls_can_use_stems_fn)can_orig;
+
+    redirect_function(HF_STEMS, ctor_entry, hook_ls_deck_ctor, page);
+    patch_pointer(HF_STEMS, read_slot, (uintptr_t)hook_ls_stem_read, page);
+    redirect_function(HF_STEMS, can_entry, hook_ls_can_use_stems, page);
+
+    __atomic_store_n(&ls_hooks_installed, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "engine-ui-hook: live stems hooks installed\n");
+    return 1;
+}
+
 static int sclive4_board(void) {
     char code[16] = "";
     FILE *f = fopen(product_code_path, "r");
@@ -5123,7 +5500,19 @@ static const struct engine_build engine_builds[] = {
      .eject_deck_cb = 0x8129b0, .eject_blocker = 0x7d2388, .cached_file_map_mutex = 0x30597b8, .cached_file_map_header = 0x30597f0,
      .cache_factory = 0x1942f44,
      .load_track_to_deck_fn = 0x85074c,
-     .roll_table = 0x3070c30},
+     .roll_table = 0x3070c30,
+     .ls_deck_ctor_fn = 0xfe5a60, .ls_deck_ctor_prefix_size = 16,
+     .ls_deck_ctor_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x07, 0xd1,
+                             0x87, 0xf4, 0x00, 0x90, 0x08, 0xfa, 0x00, 0xf0},
+     .ls_deck_idx_off = 0xc0, .ls_deck_sas_off = 0xe0, .ls_deck_stemmed_qobj_off = 0x2d0,
+     .ls_stem_read_slot = 0x2e2f840, .ls_stem_read_fn = 0x10ab8e0,
+     .ls_sas_playback_state_off = 0x08, .ls_sas_direction_off = 40,
+     .ls_sas_active_src_off = 0xa0, .ls_sas_pending_src_off = 0xa8, .ls_sas_start_sample_off = 0xc0,
+     .ls_sas_gain_off = {0x11c, 0x154, 0x18c, 0x1c4},
+     .ls_can_use_stems_fn = 0xf7826c, .ls_can_use_stems_prefix_size = 16,
+     .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
+                                 0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
+     .ls_can_use_stems_qobj_off = 0x30, .ls_can_use_stems_cb_off = 0x38},
 };
 #else
 // 5.4.0 (BuildID cc223c87...): Gen-1 armhf Engine.
@@ -5269,7 +5658,17 @@ static const struct engine_build engine_builds[] = {
      .power_status_ctor_fn = 0x1d50cdc,
      .sbc_set_ac_brightness_fn = 0xe23428,
      .sbc_set_battery_brightness_fn = 0xe23634,
-     .sbc_set_on_ac_power_fn = 0xe23768},
+     .sbc_set_on_ac_power_fn = 0xe23768,
+     .ls_deck_ctor_fn = 0x1c5b6e8, .ls_deck_ctor_prefix_size = 8,
+     .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
+     .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
+     .ls_stem_read_slot = 0x2c905a8, .ls_stem_read_fn = 0xfff350,
+     .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
+     .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
+     .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
+     .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
+     .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
+     .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c},
     {"5.4.0-sclive4", "\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a",
      {0xf410f4, 0xf41120, 0xf411d0, 0xf411fc, 0xf41228, 0xf4114c, 0xf411a4, 0x1883cbc, 0x18861c0,
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
@@ -5304,7 +5703,17 @@ static const struct engine_build engine_builds[] = {
      .power_status_ctor_fn = 0x1dbe52c,
      .sbc_set_ac_brightness_fn = 0xe30164,
      .sbc_set_battery_brightness_fn = 0xe30370,
-     .sbc_set_on_ac_power_fn = 0xe304a4},
+     .sbc_set_on_ac_power_fn = 0xe304a4,
+     .ls_deck_ctor_fn = 0x1ccbc78, .ls_deck_ctor_prefix_size = 8,
+     .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
+     .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
+     .ls_stem_read_slot = 0x2d11d60, .ls_stem_read_fn = 0x100e840,
+     .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
+     .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
+     .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
+     .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
+     .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
+     .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c},
 };
 #endif
 
@@ -6147,6 +6556,7 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
         cfx_installed = install_cfx_scope(base, page, build->name);
     }
+    install_live_stems_hooks(base, page);
     start_feature_workers(dsp_ready);
 }
 
@@ -7108,6 +7518,21 @@ static const struct oa_build {
 #ifndef OA_LOADER_MS
 #define OA_LOADER_MS 1500
 #endif
+#ifndef OA_DECK_STATE
+#define OA_DECK_STATE "/run/enginex/deck-load-state"
+#endif
+#ifndef OA_BGX_READY_MARGIN_MS
+#define OA_BGX_READY_MARGIN_MS 150
+#endif
+#ifndef OA_BGX_NONDECK_GRACE_MS
+#define OA_BGX_NONDECK_GRACE_MS 250
+#endif
+enum {
+    OA_LOADER_UNKNOWN = 0,
+    OA_LOADER_LOADING = 1,
+    OA_LOADER_LOADED  = 2,
+    OA_LOADER_NONDECK = 3,
+};
 #ifndef OA_LOG
 #define OA_LOG "/var/log/enginex-uimod-oa.log"
 #endif
@@ -7814,10 +8239,12 @@ static int oa_settle(void *o, const char *track, uint32_t len) {
 // the progress. A replay that sends the whole strip at once leaves a blank bar until the loader wait is over.
 // A reply that comes after the loader's wait (a slow service, a deck) gives no sign that the loader is over, and an
 // analysis that finishes before it is reset. So the run keeps a margin after the reply: it ends at
-// max(start + wait, reply + min(wait, OA_BGX_MARGIN_MS)), and the strip is built over the same time.
+// max(start + wait, reply + min(wait, cap)). Keep time to draw any remaining bins; only a fully
+// streamed strip gets the shorter margin, since there is nothing left to draw.
 #ifndef OA_BGX_MARGIN_MS
 #define OA_BGX_MARGIN_MS 1500
 #endif
+#define OA_BGX_STREAM_MARGIN_MS 150
 #define OA_BGX_BLOCKS 512
 
 // Emit the grid and the overview in stock-sized blocks, spread evenly over the time until until_ms. A stream that
@@ -7835,14 +8262,17 @@ static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long unti
         return 1;
     }
     uint64_t sent = oa_bgx_stream_bins < bins ? oa_bgx_stream_bins : bins; // bins the stream already carried
+    long long begin = oa_bgx_now_ms(), span = until_ms - begin;
     uint64_t step = bins / OA_BGX_BLOCKS;
     if (step < 2) step = 2;
+    if (span <= 0) {
+        span = 1;
+        if (bins > sent) step = bins - sent;
+    }
     uint64_t blocks = (bins - sent + step - 1) / step;
     uchar *block = malloc(24 + 3 * step + 3);
     if (!block) return 1; // out of memory: the whole result still follows
     const uchar *ov = (const uchar *)p->part[2];
-    long long begin = oa_bgx_now_ms(), span = until_ms - begin;
-    if (span < 1) span = 1;
     uchar maxima[3] = {0, 0, 0};
     for (uint64_t i = 0; i < sent; i++) // the running maxima carry on from the bins already sent
         for (int k = 0; k < 3; k++)
@@ -7872,6 +8302,87 @@ static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long unti
     return 1;
 }
 
+// Read the per-deck loader snapshot written by stream-sync (/v1/enginex/analyzer/deck-state).
+// Distinguishes in-progress USB/network loading from settled deck loads and non-deck batch/preview loads.
+static int oa_deck_loader_state(const char *path, long long started_ms, long long now_ms, long long *loaded_ms_out) {
+    const char *ds_path = OA_DECK_STATE;
+    if (!path || !*path || !ds_path[0]) return OA_LOADER_UNKNOWN;
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    if (!*base) return OA_LOADER_UNKNOWN;
+
+    int fd = open(ds_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return OA_LOADER_UNKNOWN;
+    char buf[4096];
+    size_t got = 0;
+    while (got + 1 < sizeof buf) {
+        ssize_t n = read(fd, buf + got, sizeof buf - 1 - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return OA_LOADER_UNKNOWN;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got == 0) return OA_LOADER_UNKNOWN;
+    buf[got] = '\0';
+
+    char *p = buf;
+    if (memcmp(p, "ts=", 3) != 0) return OA_LOADER_UNKNOWN;
+    p += 3;
+    errno = 0;
+    char *end = NULL;
+    long long file_ts = strtoll(p, &end, 10);
+    if (errno || end == p || file_ts <= 0 || (*end != '\n' && *end != '\0')) return OA_LOADER_UNKNOWN;
+    if (*end == '\n') end++;
+
+    int found_loaded = 0, found_loading_match = 0, found_loading_recent = 0;
+    long long best_loaded = 0;
+    for (char *line = end; *line;) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        char *e1 = NULL, *e2 = NULL;
+        errno = 0;
+        long deck = strtol(line, &e1, 10);
+        if (!errno && e1 != line && deck >= 1 && deck <= 4 && *e1 == ' ') {
+            char *st = e1 + 1;
+            char *sp2 = strchr(st, ' ');
+            if (sp2 && sp2 > st) {
+                *sp2 = '\0';
+                char *ts_str = sp2 + 1;
+                errno = 0;
+                long long ev_ms = strtoll(ts_str, &e2, 10);
+                if (!errno && e2 != ts_str && ev_ms > 0 && (*e2 == ' ' || *e2 == '\0')) {
+                    const char *entry_file = (*e2 == ' ') ? e2 + 1 : "";
+                    int same_file = entry_file[0] != '\0' && strcmp(entry_file, base) == 0;
+                    int fresh_loading = (now_ms - ev_ms <= 60000) && (ev_ms <= now_ms + 5000);
+                    if (strcmp(st, "loaded") == 0 && same_file) {
+                        if (!found_loaded || ev_ms > best_loaded) {
+                            found_loaded = 1;
+                            best_loaded = ev_ms;
+                        }
+                    } else if (strcmp(st, "loading") == 0 && fresh_loading) {
+                        if (same_file) found_loading_match = 1;
+                        else if (entry_file[0] == '\0' || ev_ms >= started_ms - 2000) found_loading_recent = 1;
+                    }
+                }
+            }
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+
+    if (found_loading_match) return OA_LOADER_LOADING;
+    if (found_loaded && (!found_loading_recent || best_loaded >= started_ms - 500)) {
+        *loaded_ms_out = best_loaded;
+        return OA_LOADER_LOADED;
+    }
+    if (found_loading_recent) return OA_LOADER_LOADING;
+    return OA_LOADER_NONDECK;
+}
+
 // BeatGridX takeover for a never-analysed direct load. The service owns all
 // decoding and native blob construction. If it cannot answer, return 0 so the
 // caller immediately enters the unchanged stock OfflineAnalyzer path.
@@ -7892,9 +8403,6 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     }
     long long reply_ms = oa_bgx_now_ms();
     long long deadline = oa_settle_deadline(p.part[0], p.len[0], started_ms);
-    long long margin = deadline - started_ms; // the wait, up to OA_BGX_MARGIN_MS
-    if (margin > OA_BGX_MARGIN_MS) margin = OA_BGX_MARGIN_MS;
-    long long finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
     if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
         oa_bgx_stream_obj = NULL;
         free(p.buf);
@@ -7905,7 +8413,40 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     // Progressive records carry only the overview. Keep the authoritative final
     // grid and track data until the loader settle point, as stock does.
     if (!oa_bgx_stream_seen) oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
-    // The strip grows from now on; the run ends no earlier than the loader does, nor than the margin after the reply.
+
+    long long loaded_ms = 0;
+    int lstate = oa_deck_loader_state(path, started_ms, reply_ms, &loaded_ms);
+    while (lstate == OA_LOADER_LOADING ||
+           (lstate == OA_LOADER_NONDECK && oa_bgx_now_ms() < started_ms + OA_BGX_NONDECK_GRACE_MS)) {
+        if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
+            oa_emit(o, OA_STOPPED, NULL);
+            oa_emit(o, OA_FINISHED, NULL);
+            free(p.buf);
+            oa_bgx_stream_obj = NULL;
+            oa_log("bgx-stopped", path, 0);
+            return 1;
+        }
+        long long now = oa_bgx_now_ms();
+        long long cap_ms = (lstate == OA_LOADER_LOADING) ? deadline : (started_ms + OA_BGX_NONDECK_GRACE_MS);
+        long long left = cap_ms - now;
+        if (left <= 0) break;
+        oa_pause_us(left < 25 ? (useconds_t)left * 1000 : 25000);
+        lstate = oa_deck_loader_state(path, started_ms, oa_bgx_now_ms(), &loaded_ms);
+    }
+
+    long long finish;
+    if (lstate == OA_LOADER_LOADED) {
+        finish = loaded_ms + OA_BGX_READY_MARGIN_MS;
+    } else if (lstate == OA_LOADER_NONDECK) {
+        finish = oa_bgx_now_ms();
+    } else {
+        long long cap = oa_bgx_stream_seen && oa_bgx_stream_bins == OA_BGX_BINS ? OA_BGX_STREAM_MARGIN_MS : OA_BGX_MARGIN_MS;
+        long long margin = deadline - started_ms;
+        if (margin > cap) margin = cap;
+        finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
+    }
+
+    // The strip grows until finish (loader-gated when deck state is known, legacy deadline otherwise).
     if ((oa_bgx_stream_bins != OA_BGX_BINS && !oa_bgx_emit_overview(o, &p, finish)) || !oa_wait_until(o, finish)) {
         oa_emit(o, OA_STOPPED, NULL);
         oa_emit(o, OA_FINISHED, NULL);

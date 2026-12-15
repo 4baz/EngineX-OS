@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -212,5 +213,149 @@ func TestAVDecSuccessAndEarlyClose(t *testing.T) {
 	}
 	if err := s2.Close(); err != nil {
 		t.Fatalf("second early Close: %v", err)
+	}
+}
+
+func TestStreamEXA2FrameHintKeepsPCMAligned(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		n    uint64
+		want int64
+	}{
+		{"valid", 78901, 78901}, {"oversized", 1<<48 + 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(dir, "helper-"+tc.name)
+			payload := filepath.Join(dir, "audio-"+tc.name)
+			h := make([]byte, 48)
+			copy(h, "EXA2")
+			binary.LittleEndian.PutUint32(h[4:], 48000)
+			binary.LittleEndian.PutUint32(h[8:], 1)
+			binary.LittleEndian.PutUint32(h[12:], 16)
+			copy(h[16:], "aac")
+			binary.LittleEndian.PutUint64(h[32:], tc.n)
+			binary.LittleEndian.PutUint32(h[40:], math.Float32bits(-0.25))
+			binary.LittleEndian.PutUint32(h[44:], 0x7fc00000)
+			if err := os.WriteFile(payload, h, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec cat \""+payload+"\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ENGINEX_AVDEC", bin)
+			s, err := OpenAVDecFramed("placeholder.m4a", 0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			var pcm [2]float32
+			if n, err := s.ReadMono(pcm[:]); err != nil || n != 2 || pcm != [2]float32{-0.25, 0} {
+				t.Fatalf("PCM: n=%d values=%v err=%v", n, pcm, err)
+			}
+			if got := s.Meta().TotalFramesHint; got != tc.want {
+				t.Fatalf("hint = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStreamNativeMP3PublishesOverviewWithCount(t *testing.T) {
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available to generate fixture")
+	}
+	path := filepath.Join(t.TempDir(), "track.mp3")
+	if out, err := exec.Command(bin, "-v", "error", "-f", "lavfi", "-i", "sine=duration=5:sample_rate=44100", "-c:a", "libmp3lame", path).CombinedOutput(); err != nil {
+		t.Fatalf("generate MP3: %v: %s", err, out)
+	}
+	s, err := openNativeStream(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	n := 0
+	r, meta, err := AnalyzeStream(s, StreamAnalyzeOptions{SkipKey: true, OnOverview: func(b []byte) error {
+		n += len(b)
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.TotalFramesHint < int64(r.TotalSamples) || meta.TotalFramesHint > int64(r.TotalSamples)+4*1152 || n == 0 {
+		t.Fatalf("hint=%d decoded=%d progressive bytes=%d", meta.TotalFramesHint, r.TotalSamples, n)
+	}
+}
+
+func TestSTFTRealPackedMatchesComplex(t *testing.T) {
+	const n = 256
+	const hop = 128
+	x := make([]float32, n+hop/2)
+	for i := range x {
+		x[i] = float32(0.5*math.Sin(2*math.Pi*440*float64(i)/11025.0) + 0.3*math.Cos(2*math.Pi*1230*float64(i)/11025.0))
+	}
+	st := newSTFT(n, hop)
+	fullFFT := newFFT(n)
+	buf := make([]complex128, n)
+	for frameIdx := 0; frameIdx < 2; frameIdx++ {
+		got := st.frame(x, frameIdx)
+		off := frameIdx * hop
+		for j := 0; j < n; j++ {
+			v := 0.0
+			if off+j < len(x) {
+				v = float64(x[off+j])
+			}
+			buf[j] = complex(v*st.window[j], 0)
+		}
+		fullFFT.transform(buf)
+		for k := 0; k <= n/2; k++ {
+			want := math.Hypot(real(buf[k]), imag(buf[k]))
+			if diff := math.Abs(got[k] - want); diff > 1e-9 {
+				t.Fatalf("frame %d bin %d: got %.12f want %.12f (diff=%.3e)", frameIdx, k, got[k], want, diff)
+			}
+		}
+	}
+}
+
+func TestAnalyzeStreamSkipWaveformMatchesOverviewAndBandPeaks(t *testing.T) {
+	song := testaudio.Song(16)
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "song.wav")
+	if err := os.WriteFile(wavPath, testaudio.WAV(song), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sFull, err := OpenStream(wavPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sFull.Close()
+	full, _, err := AnalyzeStream(sFull, StreamAnalyzeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sFast, err := OpenStream(wavPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sFast.Close()
+	fast, _, err := AnalyzeStream(sFast, StreamAnalyzeOptions{SkipWaveform: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if fast.Waveform != nil {
+		t.Fatalf("expected nil Waveform when SkipWaveform=true, got len=%d", len(fast.Waveform))
+	}
+	if fast.Key != full.Key || math.Abs(fast.Loudness-full.Loudness) > 1e-9 || fast.BandPeaks != full.BandPeaks {
+		t.Fatalf("scalar mismatch: fast=(key=%+v loud=%v peaks=%v) full=(key=%+v loud=%v peaks=%v)",
+			fast.Key, fast.Loudness, fast.BandPeaks, full.Key, full.Loudness, full.BandPeaks)
+	}
+	full.Beatgrid = []BeatMarker{{SampleOffset: 0, BeatNumber: 0, NumBeats: 8}, {SampleOffset: 4 * 44100, BeatNumber: 8, NumBeats: 0}}
+	fast.Beatgrid = full.Beatgrid
+	tFull, ovFull, btFull := PerformanceBlobsRaw(full)
+	tFast, ovFast, btFast := PerformanceBlobsRaw(fast)
+	if !bytes.Equal(tFast, tFull) || !bytes.Equal(ovFast, ovFull) || !bytes.Equal(btFast, btFull) {
+		t.Fatalf("PerformanceBlobsRaw diverged between SkipWaveform=true and false")
 	}
 }

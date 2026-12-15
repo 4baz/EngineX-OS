@@ -95,6 +95,28 @@ func addBiasGeluRowsScalar(data, bias []float32, rows, cols, stride int) {
 	}
 }
 
+func gluResidualTileScalar(x, pwOut, bA, bG []float32, tb, h, xStride, pwStride int) {
+	for lt := 0; lt < tb; lt++ {
+		oRow := pwOut[lt*pwStride : lt*pwStride+2*h]
+		xRow := x[lt*xStride : lt*xStride+h]
+		gluResidualRowScalar(xRow, oRow[:h], oRow[h:2*h], bA, bG, h)
+	}
+}
+
+func bnInRowsScalar(src, dst, scale, bias []float32, rows, srcStride, dstStride int) {
+	for r := 0; r < rows; r++ {
+		sRow := src[r*srcStride : r*srcStride+128]
+		dRow := dst[r*dstStride : r*dstStride+128]
+		for m := 0; m < 128; m++ {
+			dRow[m] = sRow[m]*scale[m] + bias[m]
+		}
+	}
+}
+
+func sgemmPackedI8Scalar(a []float32, m, lda int, w *packedMatrix, c []float32, ldc int) {
+	sgemmPackedScalar(a, m, lda, w.data, w.nPad, w.kPad, c, ldc)
+}
+
 func gluResidualRowScalar(x, oA, oG, bA, bG []float32, h int) {
 	_ = x[h-1]
 	_ = oA[h-1]

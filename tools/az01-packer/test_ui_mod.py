@@ -23654,6 +23654,7 @@ class SyncGuardToleranceTest(unittest.TestCase):
 
             js = f"""
 const assert = require('node:assert/strict');
+String.prototype.arg = function(v) {{ return this.replace('%1', String(v)); }};
 const props = {{
     "/GUI/Scripted/EngineXSyncGuardPct": {{ value: 0.0 }},
     "/Engine/Master/MasterTempo": {{ unnormalized: 120 }},
@@ -23838,6 +23839,431 @@ console.log("OK");
             node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
             self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
             self.assertIn("OK", node_proc.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node needed for Sync Guard JS behavior checks")
+    def test_sync_guard_enforces_on_subsequent_track_loads_and_restores_bpm(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS),
+                 "--qrc", str(qrc), "--out", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            main_qml = (Path(tmp) / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
+
+            fn_need = re.search(r"\tfunction scHarmonicSyncNeed\(masterBpm, origBpm\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_mbpm = re.search(r"\tfunction scSyncGuardMasterBpm\(deckIdx\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_blk = re.search(r"\tfunction scSyncGuardBlocksLoad\(deckIdx\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_widen = re.search(r"\tfunction scWidenRange\(deck, need\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            inst_m = re.search(
+                r"\t// #447: Sync Guard Tolerance on subsequent track loads\.[\s\S]*?"
+                r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+                main_qml,
+            )
+            self.assertIsNotNone(fn_need, "missing scHarmonicSyncNeed")
+            self.assertIsNotNone(fn_mbpm, "missing scSyncGuardMasterBpm")
+            self.assertIsNotNone(fn_blk, "missing scSyncGuardBlocksLoad")
+            self.assertIsNotNone(fn_widen, "missing scWidenRange")
+            self.assertIsNotNone(inst_m, "missing SMART_SYNC_MAIN Instantiator delegate")
+            dlg_src = inst_m.group(1)
+
+            def extract_method(name):
+                m = re.search(rf"\t\t\tfunction {name}\(([^)]*)\)\s*\{{([\s\S]*?)\n\t\t\t\}}", dlg_src)
+                self.assertIsNotNone(m, f"missing delegate method {name}")
+                return f"function {name}({m.group(1)}) {{{m.group(2)}\n}}"
+
+            def extract_handler(name):
+                m = re.search(rf"\t\t\t{name}:\s*\{{([\s\S]*?)\n\t\t\t\}}", dlg_src)
+                self.assertIsNotNone(m, f"missing delegate handler {name}")
+                return f"function {name}() {{{m.group(1)}\n}}"
+
+            for expected_timer in ("sgSettleTimer", "sgVerifyTimer", "sgUnSyncTimer"):
+                self.assertIn(expected_timer, dlg_src)
+
+            js = f"""
+const assert = require('node:assert/strict');
+String.prototype.arg = function(v) {{ return this.replace('%1', String(v)); }};
+const props = {{
+    "/GUI/Scripted/EngineXSyncGuardPct": {{ value: 0.5 }},
+    "/Engine/Master/MasterTempo": {{ unnormalized: 128 }},
+    "/Engine/Sync/Network/EnableAbletonLink": {{ state: false }},
+    "/Engine/Sync/Network/AbletonLink/Tempo": {{ unnormalized: 0 }},
+    "/Engine/Deck1/Track/SongLoaded": {{ state: true }},
+    "/Engine/Deck1/DeckIsMaster": {{ state: true }},
+    "/Engine/Deck1/OriginalBPM": {{ unnormalized: 128 }},
+    "/Engine/Deck1/CurrentBPM": {{ unnormalized: 128 }},
+    "/Engine/Deck2/SyncMode": {{ string: "Off" }},
+    "/Engine/Deck2/Track/SongLoaded": {{ state: false }},
+    "/Engine/Deck2/Track/SongLoading": {{ state: false }},
+    "/Engine/Deck2/Track/SongAnalyzed": {{ state: false }},
+    "/Engine/Deck2/Track/FileName": {{ string: "" }},
+    "/Engine/Deck2/DeckIsMaster": {{ state: false }},
+    "/Engine/Deck2/OriginalBPM": {{ unnormalized: 0 }},
+    "/Engine/Deck2/CurrentBPM": {{ unnormalized: 128 }}, // stale warped BPM! Must NOT fool scSyncGuardBlocksLoad
+    "/Engine/Deck2/Speed": {{ value: 0.78, softValue: 0.5, writes: [] }},
+    "/Engine/Deck2/UnSync": {{ state: false, writes: 0 }},
+    "/Engine/Deck2/SpeedRange": {{ index: 0, entries: ["8", "10", "16", "20", "50"], writes: [] }},
+}};
+Object.defineProperty(props["/Engine/Deck2/SpeedRange"], "string", {{
+    get() {{ return this.entries[this.index]; }},
+}});
+globalThis.Planck = {{
+    getProperty: (p) => {{
+        const entry = props[p];
+        if (!entry) return null;
+        return {{
+            translator: {{
+                get value() {{ return entry.value; }},
+                set value(v) {{ entry.value = v; if (Array.isArray(entry.writes)) entry.writes.push(v); }},
+                get softValue() {{ return entry.softValue; }},
+                set softValue(v) {{ entry.softValue = v; }},
+                get state() {{ return entry.state; }},
+                set state(v) {{ entry.state = v; entry.writes = (entry.writes || 0) + 1; }},
+                get string() {{ return entry.string; }},
+                get unnormalized() {{ return entry.unnormalized; }},
+                get index() {{ return entry.index; }},
+                set index(v) {{ entry.index = v; if (Array.isArray(entry.writes)) entry.writes.push(v); }},
+                get entries() {{ return entry.entries; }},
+            }}
+        }};
+    }}
+}};
+function scTr(path) {{
+    const p = Planck.getProperty(path);
+    return p && p.translator ? p.translator : null;
+}}
+const scSmartExpect = ({{}});
+const root = {{
+    scSyncGuardPct: 10,
+    scFourDeckRole: "",
+    scRestoreBpmOnUnsync: false,
+    scSmartExpect,
+    scTr,
+    scUnsyncRestoreBpm(d) {{}},
+}};
+{fn_need.group(0)}
+root.scHarmonicSyncNeed = scHarmonicSyncNeed;
+{fn_mbpm.group(0)}
+root.scSyncGuardMasterBpm = scSyncGuardMasterBpm;
+{fn_blk.group(0)}
+root.scSyncGuardBlocksLoad = scSyncGuardBlocksLoad;
+{fn_widen.group(0)}
+root.scWidenRange = scWidenRange;
+
+function makeDelegate(deckIdx) {{
+    let savedRangeIndex = -1, handRangeIndex = -1;
+    let sgLoadPending = false, sgRestorePending = false, sgSoftAtReject = -1, sgPreLoadRange = -1, sgRangeAtReject = -1, sgLastFileName = "";
+    let rangeIndex = 0, songLoaded = false, songLoading = false, songAnalyzed = false;
+    let trackFileName = "", origBpm = 0, syncActive = false, syncNeed = 0;
+    const pRange = Planck.getProperty(`/Engine/Deck${{deckIdx}}/SpeedRange`);
+    const sgSettleTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+    const sgVerifyTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+    const sgUnSyncTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+    {extract_method("sgArmLoad")}
+    {extract_method("sgMaybeSettle")}
+    {extract_method("sgCheckReject")}
+    {extract_method("sgFinishReset")}
+    {extract_handler("onSongLoadingChanged")}
+    {extract_handler("onSongLoadedChanged")}
+    {extract_handler("onTrackFileNameChanged")}
+    {extract_handler("onSongAnalyzedChanged")}
+    {extract_handler("onOrigBpmChanged")}
+    {extract_handler("onSyncActiveChanged")}
+    {extract_handler("onSyncNeedChanged")}
+    function refreshDerived() {{
+        const s = props[`/Engine/Deck${{deckIdx}}/SyncMode`].string;
+        const l = props[`/Engine/Deck${{deckIdx}}/Track/SongLoaded`].state;
+        const o = props[`/Engine/Deck${{deckIdx}}/OriginalBPM`].unnormalized;
+        const m = props["/Engine/Master/MasterTempo"].unnormalized;
+        const prevSync = syncActive;
+        const prevNeed = syncNeed;
+        syncActive = !!(s !== "Off" && l);
+        syncNeed = (!syncActive || !(o > 0) || !(m > 0)) ? 0 : root.scHarmonicSyncNeed(m, o);
+        if (syncActive !== prevSync) onSyncActiveChanged();
+        if (syncNeed !== prevNeed) onSyncNeedChanged();
+    }}
+    return {{
+        setLoading(v) {{ songLoading = v; props[`/Engine/Deck${{deckIdx}}/Track/SongLoading`].state = v; onSongLoadingChanged(); }},
+        setLoaded(v) {{ songLoaded = v; props[`/Engine/Deck${{deckIdx}}/Track/SongLoaded`].state = v; onSongLoadedChanged(); refreshDerived(); }},
+        setFile(v) {{ trackFileName = v; props[`/Engine/Deck${{deckIdx}}/Track/FileName`].string = v; onTrackFileNameChanged(); }},
+        setAnalyzed(v) {{ songAnalyzed = v; props[`/Engine/Deck${{deckIdx}}/Track/SongAnalyzed`].state = v; onSongAnalyzedChanged(); }},
+        setOrigBpm(v) {{ origBpm = v; props[`/Engine/Deck${{deckIdx}}/OriginalBPM`].unnormalized = v; onOrigBpmChanged(); refreshDerived(); }},
+        setMasterTempo(v) {{ props["/Engine/Master/MasterTempo"].unnormalized = v; refreshDerived(); }},
+        setSyncMode(s) {{ props[`/Engine/Deck${{deckIdx}}/SyncMode`].string = s; refreshDerived(); }},
+        fireSettle() {{ sgSettleTimer.running = false; sgLoadPending = false; sgPreLoadRange = -1; }},
+        fireUnSync() {{
+            if (!sgUnSyncTimer.running) return;
+            sgUnSyncTimer.running = false;
+            if (!sgRestorePending) return;
+            if (syncActive) {{ const u = scTr(`/Engine/Deck${{deckIdx}}/UnSync`); if (u) u.state = true; }}
+            else {{ sgRestorePending = false; sgFinishReset(true); }}
+        }},
+        fireVerify() {{ sgVerifyTimer.running = false; sgFinishReset(false); }},
+        state: () => ({{ sgLoadPending, sgRestorePending, verifyArmed: sgVerifyTimer.running, settleArmed: sgSettleTimer.running, unSyncArmed: sgUnSyncTimer.running }}),
+    }};
+}}
+
+const d2 = makeDelegate(2);
+
+// 1. Out-of-tolerance track (100 BPM vs 128 BPM Master, 10% guard) loading onto previously-synced Deck 2
+d2.setLoading(true);
+d2.setFile("t100.wav");
+d2.setSyncMode("Off");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setOrigBpm(120); // unanalyzed placeholder before load finishes
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(100);
+d2.setAnalyzed(true);
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 0, "not synced yet until Engine re-engages");
+// Engine C++ auto-re-engages SyncMode (~120 ms later in real trace) and C++ itself widens SpeedRange to "50"
+props["/Engine/Deck2/SpeedRange"].index = 4;
+d2.setSyncMode("BeatOrBarSync");
+assert.equal(d2.state().unSyncArmed, true, "deferred UnSync timer armed without QML binding loop");
+d2.fireUnSync();
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 1, "out-of-tolerance load must UnSync immediately");
+// Engine honors UnSync -> SyncMode = Off
+d2.setSyncMode("Off");
+assert.equal(props["/Engine/Deck2/Speed"].value, 0.5, "Speed must reset to 0.5 once SyncMode drops to Off");
+assert.equal(props["/Engine/Deck2/SpeedRange"].index, 0, "SpeedRange must restore to pre-load 8% when SyncMode drops to Off");
+assert.equal(d2.state().verifyArmed, true, "single 180 ms verification timer armed");
+// Simulate Engine late-overwriting Speed once before verify fires, then verify restores 0.5
+props["/Engine/Deck2/Speed"].value = 0.78;
+d2.fireVerify();
+assert.equal(props["/Engine/Deck2/Speed"].value, 0.5, "verify timer restores 0.5 if fader unmoved");
+
+// 2. Within-tolerance track (126 BPM vs 128 BPM) stays synced, THEN next load (100 BPM) is blocked again
+d2.setLoading(true);
+d2.setFile("t126.wav");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(126);
+d2.setAnalyzed(true);
+d2.setSyncMode("BeatOrBarSync");
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 1, "126 BPM vs 128 BPM (1.59%) must stay synced");
+d2.fireSettle();
+d2.setLoading(true);
+d2.setFile("t100_again.wav");
+d2.setSyncMode("Off");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(100);
+d2.setAnalyzed(true);
+props["/Engine/Deck2/Speed"].value = 0.78;
+d2.setSyncMode("BeatOrBarSync");
+d2.fireUnSync();
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "next out-of-tolerance track must still be blocked");
+assert.equal(props["/Engine/Deck2/SpeedRange"].index, 0, "must NOT widen SpeedRange on subsequent rejected load");
+d2.setSyncMode("Off");
+assert.equal(props["/Engine/Deck2/Speed"].value, 0.5, "Speed resets to 0.5 on subsequent blocked load");
+
+// 3. Half/double-time harmonic match (64 BPM vs 128 BPM Master -> 0% diff -> allowed)
+d2.setLoading(true);
+d2.setFile("t64.wav");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(64);
+d2.setAnalyzed(true);
+d2.setSyncMode("BeatOrBarSync");
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "64 BPM vs 128 BPM (2x) must be allowed");
+
+// 4. Mid-mix MasterTempo drift >10% AFTER sgLoadPending settles must NOT unsync
+d2.fireSettle();
+assert.equal(d2.state().sgLoadPending, false);
+props["/Engine/Deck2/SyncMode"].string = "BeatOrBarSync";
+d2.setMasterTempo(150);
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "settled deck must never UnSync on mid-mix Master drift");
+
+// 5. scSyncGuardPct === 0 (Off) never blocks
+d2.setMasterTempo(128);
+props["/GUI/Scripted/EngineXSyncGuardPct"].value = 0.25; // code for 0%
+root.scSyncGuardPct = 0;
+props["/Engine/Deck2/OriginalBPM"].unnormalized = 95;
+assert.equal(root.scSyncGuardBlocksLoad(2), false, "Off never blocks");
+
+// 6. Non-owned deck in scFourDeckRole ("13") never blocks Deck 2, while owned role ("24") does
+props["/GUI/Scripted/EngineXSyncGuardPct"].value = 0.5;
+root.scSyncGuardPct = 10;
+root.scFourDeckRole = "13";
+assert.equal(root.scSyncGuardBlocksLoad(2), false, "non-owned shadow Deck 2 must not be blocked");
+root.scFourDeckRole = "24";
+assert.equal(root.scSyncGuardBlocksLoad(2), true, "owned Deck 2 must be blocked in role 24");
+root.scFourDeckRole = "";
+
+// 7. Master deck (DeckIsMaster=true) never blocks
+props["/Engine/Deck2/DeckIsMaster"].state = true;
+assert.equal(root.scSyncGuardBlocksLoad(2), false, "Master deck must never block");
+props["/Engine/Deck2/DeckIsMaster"].state = false;
+assert.equal(root.scSyncGuardBlocksLoad(2), true, "sanity: Deck 2 non-master 95 BPM vs 128 BPM blocks");
+
+console.log("OK_LOAD_GUARD");
+"""
+            node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
+            self.assertIn("OK_LOAD_GUARD", node_proc.stdout)
+
+
+class DeckStateNotifierTest(unittest.TestCase):
+    def _assert_notifier_behavior(self, qml_text):
+        self.assertIn("http://127.0.0.1:8080/v1/enginex/analyzer/deck-state", qml_text)
+        self.assertIn("scUnloadTimer", qml_text)
+        self.assertIn("scDeckStateRetryTimer", qml_text)
+        self.assertIn("scLoadPollTimer", qml_text)
+        inst_m = re.search(
+            r"\t// BeatGridX loader-state bridge:[\s\S]*?"
+            r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+            qml_text,
+        )
+        self.assertIsNotNone(inst_m, "missing BeatGridX deck-state bridge Instantiator")
+        dlg_src = inst_m.group(1)
+        fn_read = re.search(r"\t\t\tfunction scReadLiveState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        fn_queue = re.search(r"\t\t\tfunction scQueueDeckState\(([^)]*)\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        fn_flush = re.search(r"\t\t\tfunction scFlushDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        fn_notify = re.search(r"\t\t\tfunction scNotifyDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        self.assertIsNotNone(fn_read, "missing scReadLiveState")
+        self.assertIsNotNone(fn_queue, "missing scQueueDeckState")
+        self.assertIsNotNone(fn_flush, "missing scFlushDeckState")
+        self.assertIsNotNone(fn_notify, "missing scNotifyDeckState")
+        if not shutil.which("node"):
+            return
+        read_js = f"function scReadLiveState() {{{fn_read.group(1)}\n}}"
+        queue_js = f"function scQueueDeckState({fn_queue.group(1)}) {{{fn_queue.group(2)}\n}}"
+        flush_js = f"function scFlushDeckState() {{{fn_flush.group(1)}\n}}"
+        notify_js = f"function scNotifyDeckState() {{{fn_notify.group(1)}\n}}"
+        js = f"""
+const assert = require('node:assert/strict');
+const inFlight = [];
+const posts = [];
+class XMLHttpRequest {{
+    open(m, url, asyncFlag) {{ this.m = m; this.url = url; this.asyncFlag = asyncFlag; }}
+    setRequestHeader(k, v) {{}}
+    send(body) {{
+        this.body = JSON.parse(body);
+        posts.push({{ url: this.url, body: this.body }});
+        inFlight.push(this);
+    }}
+    complete(status) {{
+        const idx = inFlight.indexOf(this);
+        if (idx >= 0) inFlight.splice(idx, 1);
+        this.readyState = 4;
+        this.status = status;
+        if (this.onreadystatechange) this.onreadystatechange();
+    }}
+}}
+const deckIdx = 1;
+const live = {{
+    "/Engine/Deck1/Track/SongLoading": {{ state: false }},
+    "/Engine/Deck1/Track/SongLoaded": {{ state: false }},
+    "/Engine/Deck1/Track/FileName": {{ string: "" }},
+}};
+const root = {{ scTr(p) {{ return live[p] || null; }} }};
+const pLoading = {{ get translator() {{ return live["/Engine/Deck1/Track/SongLoading"]; }} }};
+const pLoaded = {{ get translator() {{ return live["/Engine/Deck1/Track/SongLoaded"]; }} }};
+const pFileName = {{ get translator() {{ return live["/Engine/Deck1/Track/FileName"]; }} }};
+let songLoading = false, songLoaded = false, trackFileName = "";
+let scWantState = "", scWantFile = "", scAckKey = "", scDeckStateSeq = 0, scDeckStateReq = null;
+const scUnloadTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+const scDeckStateRetryTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+{read_js}
+{queue_js}
+{flush_js}
+{notify_js}
+function setLive(ing, ld, fn) {{
+    songLoading = ing; live["/Engine/Deck1/Track/SongLoading"].state = ing;
+    songLoaded = ld; live["/Engine/Deck1/Track/SongLoaded"].state = ld;
+    trackFileName = fn; live["/Engine/Deck1/Track/FileName"].string = fn;
+    scNotifyDeckState();
+}}
+
+// 1. Single-flight serialization + coalescing: while loading "" is in-flight,
+//    file="a.wav" and loaded="a.wav" coalesce into req #2 once req #1 returns 204.
+setLive(true, false, "");
+assert.equal(inFlight.length, 1);
+assert.ok(scDeckStateReq !== null, "active XHR must remain rooted");
+setLive(true, false, "a.wav");
+setLive(true, true, "a.wav");
+setLive(false, true, "a.wav");
+assert.equal(inFlight.length, 1, "parallel XHRs must be serialized");
+assert.equal(posts.length, 1);
+inFlight[0].complete(204);
+assert.equal(posts.length, 2);
+assert.equal(inFlight.length, 1);
+assert.deepEqual(posts[0].body, {{ deck: 1, state: "loading", file: "", seq: 1 }});
+assert.deepEqual(posts[1].body, {{ deck: 1, state: "loaded", file: "a.wav", seq: 2 }});
+inFlight[0].complete(204);
+assert.equal(inFlight.length, 0);
+assert.equal(scAckKey, "loaded|a.wav");
+
+// 2. Non-204 response arms retry timer and increments seq on retry.
+setLive(true, false, "err.wav");
+assert.equal(inFlight.length, 1);
+inFlight[0].complete(500);
+assert.equal(scDeckStateRetryTimer.running, true);
+assert.equal(inFlight.length, 0);
+scDeckStateRetryTimer.running = false;
+scFlushDeckState();
+assert.equal(inFlight.length, 1);
+assert.deepEqual(posts[posts.length - 1].body, {{ deck: 1, state: "loading", file: "err.wav", seq: 4 }});
+inFlight[0].complete(204);
+
+// 3. Order B: loading=true -> loading=false briefly -> loaded=true without flashing unloaded.
+posts.length = 0;
+setLive(true, false, "b.wav");
+inFlight[0].complete(204);
+setLive(false, false, "b.wav");
+assert.equal(scUnloadTimer.running, true);
+assert.equal(posts.length, 1);
+setLive(false, true, "b.wav");
+assert.equal(scUnloadTimer.running, false);
+inFlight[0].complete(204);
+assert.deepEqual(posts.map(p => ({{ s: p.body.state, f: p.body.file }})), [
+    {{ s: "loading", f: "b.wav" }},
+    {{ s: "loaded", f: "b.wav" }},
+]);
+
+// 4. Eject with cached FileName -> debounce fires -> unloaded with "".
+posts.length = 0;
+setLive(false, false, "b.wav");
+assert.equal(scUnloadTimer.running, true);
+assert.equal(posts.length, 0);
+const cur = scReadLiveState();
+if (cur.state === "unloaded") scQueueDeckState("unloaded", "");
+inFlight[0].complete(204);
+assert.deepEqual(posts.map(p => ({{ s: p.body.state, f: p.body.file }})), [
+    {{ s: "unloaded", f: "" }},
+]);
+console.log("OK_DECK_STATE");
+"""
+        node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
+        self.assertIn("OK_DECK_STATE", node_proc.stdout)
+
+    def test_deck_state_notifier_in_smart_sync_source(self):
+        self._assert_notifier_behavior(bp.SMART_SYNC_MAIN)
+
+    def test_deck_state_notifier_in_built_packs(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS),
+                 "--qrc", str(qrc), "--out", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            main_qml = (Path(tmp) / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
+            self._assert_notifier_behavior(main_qml)
 
 
 
@@ -24074,6 +24500,101 @@ for (const width of [403, 727, 1067]) {
         self.assertNotIn("scAnalyzeSelectedPath", ui)
         # The folder button is unchanged.
         self.assertIn('x.send(JSON.stringify({ path: path, force: false }))', bp.FILES_ANALYZE_UI)
+
+
+class LiveStemsControlSurfaceQmlTest(unittest.TestCase):
+    def test_live_stems_mask_sync_and_control_surface_patches(self):
+        m = bp.SERVICES_MAIN
+        self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)
+        self.assertIn('root.scApplyLiveStemsReply(x.responseText)', m)
+        self.assertIn('root.scApplyLiveStemsReply(post.responseText)', m)
+        self.assertIn('const live = !!(scLiveStemsMask & (1 << (ch - 1)))', m)
+
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+        ov_key = "ControlSurfaceModules/ControlSurfaceModules/StemsOverrides.qml"
+        lv_key = "ControlSurfaceModules/ControlSurfaceModules/StemsLevel.qml"
+        pm_key = "ControlSurfaceModules/ControlSurfaceModules/Parameter.qml"
+        gcfg_key = "ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"
+        for k in (ov_key, lv_key, pm_key, gcfg_key):
+            self.assertIn(k, edits)
+
+        ov_sample = (
+            '    readonly property QObjProperty pStemmed: Planck.getProperty(`${deckConfig.activeDeckTrackPath}Stemmed`)\n'
+            '    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n'
+        )
+        for old, new in edits[ov_key]:
+            ov_sample = bp.patch(ov_sample, old, new, ov_key)
+        self.assertIn('globalConfig.scIsLiveStemDeck(deckConfig.activeDeckPath)', ov_sample)
+
+        lv_sample = (
+            '    readonly property QObjProperty pStemmed: Planck.getProperty(`/Engine/Deck${activeDeckIndex}/Track/Stemmed`)\n'
+            '    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n'
+        )
+        for old, new in edits[lv_key]:
+            lv_sample = bp.patch(lv_sample, old, new, lv_key)
+        self.assertIn('globalConfig.scIsLiveStemDeck(activeDeckIndex)', lv_sample)
+
+        self.assertTrue(any('scIsLiveStemDeck' in new for _, new in edits[pm_key]))
+        gcfg_src = "\n".join(new for _, new in edits[gcfg_key])
+        self.assertIn('/GUI/Scripted/EngineXLiveStemsMask', gcfg_src)
+        self.assertIn('scGlobalConfig.scSyncLiveStemsMaskFromState()', gcfg_src)
+
+        if shutil.which("node"):
+            apply_fn = "function scApplyLiveStemsReply(" + m.split("function scApplyLiveStemsReply(", 1)[1].split("\tonScDeckClockChanged:", 1)[0]
+            eq_fn = "function scSyncStemsEqChannel(" + m.split("function scSyncStemsEqChannel(", 1)[1].split("\tfunction scWatchStemsEq()", 1)[0]
+            sync_fn = "function scSyncLiveStemsMaskFromState(" + gcfg_src.split("function scSyncLiveStemsMaskFromState(", 1)[1].split("    function scIsLiveStemDeck(", 1)[0]
+            is_live_fn = "function scIsLiveStemDeck(" + gcfg_src.split("function scIsLiveStemDeck(", 1)[1].split("    // Beat Jump", 1)[0]
+            if "\n    property " in is_live_fn or "    readonly property " in is_live_fn:
+                is_live_fn = is_live_fn.split("\n    readonly property ", 1)[0].split("\n    property ", 1)[0]
+            script = f"""
+const assert = require('node:assert/strict');
+const root = globalThis;
+const props = {{
+    "/GUI/Scripted/EngineXLiveStemsMask": {{ value: 0 }},
+    "/Engine/Deck1/Track/Stemmed": {{ state: false }},
+    "/Engine/Deck2/Track/Stemmed": {{ state: false }},
+    "/Engine/Mixer/Channel1/ChannelStrip/Mode": {{ index: 0 }},
+    "/Engine/Mixer/Channel2/ChannelStrip/Mode": {{ index: 0 }},
+}};
+const Planck = {{ getProperty(p) {{ return props[p] ? {{ translator: props[p] }} : null; }} }};
+function scTr(p) {{ return props[p] || null; }}
+var scLiveStemsMask = 0, scHasStemsEq = true, scStemsEqMode = true;
+var scLiveStemsMaskProp = Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask");
+function scSyncLiveStemsMask() {{
+    scLiveStemsMaskProp.translator.value = (scLiveStemsMask & 15) / 16.0;
+}}
+{eq_fn}
+{apply_fn}
+const scGlobalConfig = {{
+    pLiveStemsMask: Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask"),
+    scLiveStemsMask: 0,
+}};
+scGlobalConfig.scSyncLiveStemsMaskFromState = eval('(' + {sync_fn!r} + ')');
+scGlobalConfig.scIsLiveStemDeck = eval('(' + {is_live_fn!r} + ')');
+
+scApplyLiveStemsReply(JSON.stringify({{ ok: true, liveStemsMask: 5 }}));
+assert.equal(scLiveStemsMask, 5);
+assert.equal(props["/Engine/Mixer/Channel1/ChannelStrip/Mode"].index, 1);
+assert.equal(props["/Engine/Mixer/Channel2/ChannelStrip/Mode"].index, 0);
+scGlobalConfig.scSyncLiveStemsMaskFromState();
+assert.equal(scGlobalConfig.scLiveStemsMask, 5);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), true);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck2/"), false);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("3"), true);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("4"), false);
+scApplyLiveStemsReply(JSON.stringify({{ ok: true, liveStemsMask: 0 }}));
+scGlobalConfig.scSyncLiveStemsMaskFromState();
+assert.equal(scGlobalConfig.scLiveStemsMask, 0);
+assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), false);
+"""
+            res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":

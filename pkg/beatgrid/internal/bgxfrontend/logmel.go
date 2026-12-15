@@ -63,6 +63,14 @@ type LogMelExtractor struct {
 	re  []float32
 	im  []float32
 	mag []float32
+
+	// optional fused 50-fps spectral-flux onset tracking (reuses re/im without a second FFT pass)
+	onsetEnabled bool
+	onsetLo      int
+	onsetHi      int
+	onsetPrev    []float32
+	onsetHasPrev bool
+	onsetOut     []float64
 }
 
 // NewLogMelExtractor constructs a Beat This! LogMelSpect-compatible extractor.
@@ -259,6 +267,18 @@ func (e *LogMelExtractor) computeFrame(frame []float32, dst []float32) {
 	mag := e.mag
 	nFreqs := e.NFFT/2 + 1
 	e.rfft.ForwardWindowed(frame, e.window, re, im)
+	if e.onsetEnabled && len(e.onsetOut) < 270000 {
+		lo, hi := e.onsetLo, e.onsetHi
+		n := hi - lo
+		if !e.onsetHasPrev {
+			onsetFluxFast(re[lo:hi], im[lo:hi], e.onsetPrev, n, true)
+			e.onsetHasPrev = true
+			e.onsetOut = append(e.onsetOut, 0.0)
+		} else {
+			v := float64(onsetFluxFast(re[lo:hi], im[lo:hi], e.onsetPrev, n, false))
+			e.onsetOut = append(e.onsetOut, v)
+		}
+	}
 	magScaleF32Fast(re, im, mag, 1.0, nFreqs)
 
 	_ = dst[e.NMels-1]
@@ -278,8 +298,9 @@ func (e *LogMelExtractor) computeFrame(frame []float32, dst []float32) {
 		for ; j < nw; j++ {
 			sum += s[j] * w[j]
 		}
-		dst[m] = fastLog1pf32(sum)
+		dst[m] = sum
 	}
+	log1pVecF32Fast(dst, e.NMels)
 }
 
 // LogMelStream computes exact reflect-padded Beat This! log-mel spectrograms incrementally
@@ -300,6 +321,25 @@ func NewLogMelStream() *LogMelStream {
 	return &LogMelStream{
 		ext: NewLogMelExtractor(),
 	}
+}
+
+// EnableOnsetFlux fuses 50 fps log-magnitude spectral flux computation into
+// the streaming LogMel FFT pass so callers avoid running a separate 200 fps STFT.
+func (s *LogMelStream) EnableOnsetFlux() {
+	_, lo, hi := getOnsetTables()
+	s.ext.onsetEnabled = true
+	s.ext.onsetLo = lo
+	s.ext.onsetHi = hi
+	s.ext.onsetPrev = make([]float32, hi-lo)
+	s.ext.onsetHasPrev = false
+	s.ext.onsetOut = nil
+}
+
+// OnsetFlux returns the accumulated spectral flux envelope and its frame rate (LogMelFPS).
+func (s *LogMelStream) OnsetFlux() ([]float64, float64) {
+	out := s.ext.onsetOut
+	s.ext.onsetOut = nil
+	return out, LogMelFPS
 }
 
 // ReserveFrames pre-allocates capacity for nFrames output frames to avoid slice doubling overhead.

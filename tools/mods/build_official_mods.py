@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-13"
+DATE = "2026-12-14"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -101,12 +101,12 @@ MODS = [
          initialComments=[],
          ),
     # Community Mod: the author's mod.json and QML are packaged unchanged (no helper, no script).
-    dict(id="settings-polish", version="1.0.0", category="ui", issueNumber=219, community=True,
-         compatibility="EngineX OS 5.3.0.4",
+    dict(id="settings-polish", version="1.1.0", category="ui", issueNumber=219, community=True,
+         compatibility="EngineX OS 5.4.0.3",
          author="JaviLabarumDJ", tags=["Settings", "Layout", "QML", "Style"],
          name=tri("设置界面美化", "設定介面美化", "Settings Polish"),
          summary=tri("更清爽的设置与布局页面：分段式选项、对齐的标题、圆角按钮。", "更清爽的設定與版面頁面：分段式選項、對齊的標題、圓角按鈕。", "Cleaner Settings and Layout screens: segmented options, aligned headlines, rounded buttons."),
-         description=tri("纯 QML 社区 Mod：列表选项变为分段式控件（选中项以当前主题色描边），分区标题与各行对齐，入口按钮改为圆角。仅改变外观，选择与数值行为与 EngineX OS 完全一致；停用或卸载后还原原厂文件。为 EngineX OS 5.3.0.4 制作。", "純 QML 社群 Mod：清單選項變為分段式控制項（選中項以目前主題色描邊），分區標題與各列對齊，入口按鈕改為圓角。僅改變外觀，選擇與數值行為與 EngineX OS 完全一致；停用或解除安裝後還原原廠檔案。為 EngineX OS 5.3.0.4 製作。", "Declarative-QML community Mod: list options become a segmented control (the chosen one outlined in the active colour), section headlines line up with the rows and entry buttons are rounded. Visual only: selection and values behave exactly as in EngineX OS, and the stock files come back when it is disabled or removed. Built for EngineX OS 5.3.0.4."),
+         description=tri("纯 QML 社区 Mod：列表选项变为分段式控件（选中项以当前主题色描边），分区标题与各行对齐，入口按钮与旋转框加减按钮改为圆角。仅改变外观，完整保留 EngineX OS 5.4.0.3 的自适应选项宽度、长列表 SpinBox 折叠与换行堆叠规则，选择与数值行为完全一致；停用或卸载后还原原厂文件。需 Engine OS 5.4.0+。", "純 QML 社群 Mod：清單選項變為分段式控制項（選中項以目前主題色描邊），分區標題與各列對齊，入口按鈕與旋轉框加減按鈕改為圓角。僅改變外觀，完整保留 EngineX OS 5.4.0.3 的自適應選項寬度、長清單 SpinBox 摺疊與換行堆疊規則，選擇與數值行為完全一致；停用或解除安裝後還原原廠檔案。需 Engine OS 5.4.0+。", "Declarative-QML community Mod: list options become a segmented control (the chosen one outlined in the active colour), section headlines line up with the rows, and entry and SpinBox buttons are rounded. Visual only: preserves EngineX OS 5.4.0.3's measured option widths, SpinBox fallback for long/crowded lists, stacked rows, and exact selection behaviour; stock files come back when disabled or removed. Requires Engine OS 5.4.0+."),
          initialComments=[],
          ),
     dict(id="prime4-steady-leds", version="0.1.0", category="interface", issueNumber=414, community=True,

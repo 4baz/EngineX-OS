@@ -146,17 +146,20 @@ func loadDiagSSM(f *BGXWFile) (*diagSSMCore, error) {
 	return &diagSSMCore{h: h, hPad: hPad, blocks: blocks}, nil
 }
 
-// diagSSMScratch holds small reusable per-worker scratch buffers (<= 50 KB total).
+// diagSSMScratch holds small reusable per-worker scratch buffers (<= 70 KB total).
 type diagSSMScratch struct {
-	state []float32 // [hPad * 2]
-	pwOut []float32 // [64 * pwNPad]
+	state   []float32 // [hPad * 2]
+	bwState []float32 // [hPad * 2]
+	pwOut   []float32 // [64 * pwNPad]
+	gemmSc  sgemmI8Scratch
 }
 
 func (c *diagSSMCore) newScratch() *diagSSMScratch {
 	pwNPad := pad8(2 * c.h)
 	return &diagSSMScratch{
-		state: make([]float32, c.hPad*2),
-		pwOut: make([]float32, 64*pwNPad),
+		state:   make([]float32, c.hPad*2),
+		bwState: make([]float32, c.hPad*2),
+		pwOut:   make([]float32, 64*pwNPad),
 	}
 }
 
@@ -171,36 +174,17 @@ func (c *diagSSMCore) forward(x, buf []float32, T int, sc *diagSSMScratch) []flo
 	h := c.h
 	hPad := c.hPad
 	state := sc.state
+	bwState := sc.bwState
 	pwOut := sc.pwOut
 	const pwTile = 64
 
 	for i := range c.blocks {
 		blk := &c.blocks[i]
 
-		// 1. Forward 4-channel-wide NEON/SIMD recurrence -> buf[t, 0..hPad)
-		for k := range state {
-			state[k] = 0
-		}
-		diagSSMPassFast(x, buf, blk.fwPacked, state, T, hPad, false)
+		// 1-3. Forward + backward-add complex diagonal SSM + fused GELU in-place over buf
+		diagSSMFwdBwdGeluFast(x, buf, blk.fwPacked, blk.bwPacked, state, bwState, T, h, hPad)
 
-		// 2. Backward 4-channel-wide NEON/SIMD recurrence + add into buf[t, 0..hPad)
-		for k := range state {
-			state[k] = 0
-		}
-		diagSSMPassFast(x, buf, blk.bwPacked, state, T, hPad, true)
-
-		// 3. Apply vectorized GELU in-place over buf (keep padding channels zero)
-		geluInplaceFast(buf, T*hPad)
-		if h != hPad {
-			for t := 0; t < T; t++ {
-				row := buf[t*hPad : (t+1)*hPad]
-				for ch := h; ch < hPad; ch++ {
-					row[ch] = 0
-				}
-			}
-		}
-
-		// 4. Pointwise Conv1d(h -> 2*h) via 4x8 packed NEON GEMM + vectorized GLU + residual into x
+		// 4. Pointwise Conv1d(h -> 2*h) via SDOT / 8x8 packed GEMM + batched GLU + residual into x
 		pw := &blk.pw
 		pwNPad := pw.nPad
 		pwBias := pw.bias
@@ -212,12 +196,8 @@ func (c *diagSSMCore) forward(x, buf []float32, T int, sc *diagSSMScratch) []flo
 				t1 = T
 			}
 			tb := t1 - t0
-			sgemmPacked(buf[t0*hPad:], tb, hPad, pw, pwOut, pwNPad)
-			for lt := 0; lt < tb; lt++ {
-				oRow := pwOut[lt*pwNPad : lt*pwNPad+2*h]
-				xRow := x[(t0+lt)*hPad : (t0+lt)*hPad+h]
-				gluResidualRowFast(xRow, oRow[:h], oRow[h:2*h], bA, bG, h)
-			}
+			sgemmPackedWithScratch(buf[t0*hPad:], tb, hPad, pw, pwOut, pwNPad, &sc.gemmSc)
+			gluResidualTileFast(x[t0*hPad:], pwOut, bA, bG, tb, h, hPad, pwNPad)
 		}
 	}
 	return x

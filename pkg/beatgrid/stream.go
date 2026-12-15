@@ -99,7 +99,11 @@ func NewStreamAnalyzer(sr int, opt Options) (*StreamAnalyzer, error) {
 			Workers:    workers,
 		})
 		if !opt.NoAlign && !opt.NoOnset {
-			sa.onsetStream = bgxfrontend.NewOnsetStream()
+			if opt.FastOnset {
+				sa.melStream.EnableOnsetFlux()
+			} else {
+				sa.onsetStream = bgxfrontend.NewOnsetStream()
+			}
 		}
 	}
 	return sa, nil
@@ -137,10 +141,7 @@ func (sa *StreamAnalyzer) Push(chunk []float32) error {
 	if err := sa.tick(); err != nil {
 		return err
 	}
-	for _, v := range chunk {
-		x := float64(v)
-		sa.sumSq += x * x
-	}
+	sa.sumSq += bgxfrontend.SumSqF32(chunk)
 	sa.totalSamples += int64(len(chunk))
 
 	t0 := time.Now()
@@ -204,6 +205,8 @@ func (sa *StreamAnalyzer) Finish() (*Result, error) {
 		}
 		onsetEnv, onsetFPS = sa.onsetStream.Finish()
 		sa.onsetDur += time.Since(tOn)
+	} else if sa.opt.FastOnset && !sa.opt.NoAlign && !sa.opt.NoOnset {
+		onsetEnv, onsetFPS = sa.melStream.OnsetFlux()
 	}
 	sa.resBuf = nil
 
@@ -295,8 +298,8 @@ func (sa *StreamAnalyzer) Finish() (*Result, error) {
 	}
 
 	tFit := time.Now()
-	cfg := bgxsolver.DefaultV13Config()
-	solRes := bgxsolver.SolveV13(beatProb, downProb, cfg, onsetEnv, onsetFPS)
+	cfg := bgxsolver.DefaultV15Config()
+	solRes := bgxsolver.SolveV15(beatProb, downProb, cfg, onsetEnv, onsetFPS)
 	res.Timing.Fit = time.Since(tFit)
 
 	if solRes.Error != nil || solRes.BPM == nil || len(solRes.Beats) < 8 {

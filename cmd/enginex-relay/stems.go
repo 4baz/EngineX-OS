@@ -31,8 +31,9 @@ const (
 	// enginex-stemsd for an in-body closing frame, so it need not see the trailer.
 	stemsFramingHeader = "X-Stems-Framing"
 	// stemsCredential is the LoadCredential= name in the systemd drop-in.
-	stemsCredential = "stems-token"
-	stemsIdleWrite  = 30 * time.Second
+	stemsCredential     = "stems-token"
+	stemsIdleWrite      = 30 * time.Second
+	stemsSegmentMaxBody = (32 << 20) + 56
 )
 
 var (
@@ -175,6 +176,74 @@ func (p *stemsProxy) health(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(200)
 	_, _ = w.Write(body)
+}
+
+// segment streams one EXLS upload and its EXLR reply. The daemon validates the
+// frames; unlike /v1/engine there is no greeting, upload tracker or trailer.
+func (p *stemsProxy) segment(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > stemsSegmentMaxBody {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "stems segment too large"})
+		return
+	}
+	token, err := p.token()
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "stems backend credential unreadable"})
+		return
+	}
+	// Construct a fresh request: no deck credentials, query, or redirect.
+	// Cancel queued renders when the deck scrubs away from this segment.
+	ctx, cancel := context.WithTimeout(r.Context(), stemsIdleRead)
+	defer cancel()
+	rc := http.NewResponseController(w)
+	deadline, _ := ctx.Deadline()
+	_ = rc.SetReadDeadline(deadline)
+	limitedBody := http.MaxBytesReader(w, r.Body, stemsSegmentMaxBody)
+	out, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url("/v1/stems/segment"), limitedBody)
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "invalid stems backend"})
+		return
+	}
+	out.ContentLength = r.ContentLength
+	out.Header.Set("Content-Type", "application/octet-stream")
+	if token != "" {
+		out.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := p.transport.RoundTrip(out)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "stems segment too large"})
+			return
+		}
+		if r.Context().Err() != nil {
+			w.WriteHeader(499) // deck canceled; not a backend outage
+			return
+		}
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "stems backend unreachable"})
+		return
+	}
+	defer resp.Body.Close()
+	if code := resp.StatusCode; code != http.StatusOK {
+		// Preserve e.g. busy and malformed-request statuses, but do not
+		// expose daemon credentials or blame the deck for a token mismatch.
+		if code < 400 || code > 599 || code == 401 || code == 403 {
+			code = http.StatusBadGateway
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "error": "stems segment failed"})
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
+	if length := resp.Header.Get("Content-Length"); length != "" {
+		h.Set("Content-Length", length)
+	}
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(&stemsFlushWriter{w: w, rc: rc}, resp.Body); err != nil {
+		// Do not turn a truncated upstream stream into a clean chunked EOF.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // engine relays one render session. The Engine child speaks first and the

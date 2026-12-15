@@ -105,6 +105,17 @@ static int px_owner, px_effect; /* #195: an FX unit whose selector plays the Jet
 static struct { char head[sizeof(void *) == 8 ? 0x60 : 0x38]; void *node, *spare; } cfx_control; /* a SweepFxControl and its two nodes */
 static char cfx_nodes[2];
 static float cfx_peak;
+static unsigned char ls_rt_sas[512];
+static uint32_t ls_rt_pb[16];
+enum { LS_RT_MAX_FRAMES = 2048, LS_RT_STRIDE = (40 + 2 * 2 * 4 * LS_RT_MAX_FRAMES + 7) & ~7 };
+static unsigned char ls_rt_shm_bytes[64 + 4 * LS_RT_STRIDE] __attribute__((aligned(8)));
+static int fake_ls_stem_read(void *self, float *const *ch, uint32_t nc, int64_t start, uint32_t frames) {
+    (void)self; (void)start;
+    for (uint32_t c = 0; c < nc && c < 2; c++)
+        for (uint32_t i = 0; i < frames; i++)
+            ch[c][i] = 0.4f * wave[(phase + i * (c + 3)) & (WAVE - 1)];
+    return 1;
+}
 /* The Sweep FX button the control has active: its std::string at +0x20/+0x24 (armhf) or +0x40/+0x48 (aarch64). */
 static void cfx_control_type(const char *name) {
     size_t at = sizeof(void *) == 8 ? 0x40 : 0x20, len = name ? strlen(name) : 0;
@@ -156,6 +167,7 @@ static void audio_block(int channels, int frames) {
 #endif
     hook_cfx_process(cfx_nodes, 2, pair, 2, pair, frames, NULL, NULL);
     hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, frames, NULL, NULL);
+    assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);
     hook_fx_common_chain(owner, pair, pair, (uint32_t)frames);
     hook_fx_turn_off(handler, event); hook_fx_turn_on(handler, event); hook_fx_switch(handler, event);
     hook_fx_change(handler, event); hook_fx_enable(handler, event);
@@ -248,6 +260,38 @@ int main(int argc, char **argv) {
     cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_echo=dub_echo");
     cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_wash=slip_roll");
     cfx_overrides_mix = cfx_override_line(cfx_overrides_mix, "pioneer_fx_noise=off");
+
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
+        if (!strcmp(engine_builds[i].name, sizeof(void *) == 8 ? "5.4.0-az04" : "5.4.0"))
+            build = &engine_builds[i];
+    assert(build && build->ls_stem_read_fn);
+    ls_stem_read_original = fake_ls_stem_read;
+    memset(ls_rt_pb, 0, sizeof ls_rt_pb);
+    memset(ls_rt_sas, 0, sizeof ls_rt_sas);
+    void *pb_ptr = ls_rt_pb;
+    memcpy(ls_rt_sas + build->ls_sas_playback_state_off, &pb_ptr, sizeof pb_ptr);
+    const float ls_gains[4] = {0.8f, 0.5f, 0.0f, 1.0f};
+    for (unsigned k = 0; k < 4; k++)
+        memcpy(ls_rt_sas + build->ls_sas_gain_off[k], &ls_gains[k], sizeof(float));
+    struct ls_shm_header ls_hdr = {
+        .magic = LS_MAGIC, .version = 1, .num_slots = 4,
+        .max_slot_frames = LS_RT_MAX_FRAMES, .sample_rate = 48000,
+        .channels = 2, .packed_stems = 4, .generation = 1,
+        .active = 1, .total_frames = 1000000
+    };
+    memcpy(ls_rt_shm_bytes, &ls_hdr, sizeof ls_hdr);
+    struct ls_shm_slot *ls_slot0 = (struct ls_shm_slot *)(ls_rt_shm_bytes + 64);
+    ls_slot0->seq = 2;
+    ls_slot0->generation = 1;
+    ls_slot0->start_frame = 0;
+    ls_slot0->frame_count = LS_RT_MAX_FRAMES;
+    ls_slot0->packed_stems = 4;
+    ls_slot0->sample_rate = 48000;
+    ls_slot0->channels_flags = 2u | (1u << 16);
+    ls_hook_decks[0].sas = ls_rt_sas;
+    ls_hook_decks[0].slots[0].shm = (const struct ls_shm_region *)ls_rt_shm_bytes;
+    ls_hook_decks[0].slots[0].bytes = sizeof ls_rt_shm_bytes;
+    ls_hook_decks[0].published_slot = 1;
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
     enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };

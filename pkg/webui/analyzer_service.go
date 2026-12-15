@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/beatgrid"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
@@ -160,13 +161,29 @@ type analyzerTrackRequest struct {
 }
 
 type analyzerService struct {
-	mu   sync.Mutex
-	srv  *http.Server
-	ln   net.Listener
-	sock string
-	wg   sync.WaitGroup
-	sem  chan struct{} // one analysis at a time: the service runs at background priority
-	g    *resourceguard.Guard
+	mu            sync.Mutex
+	srv           *http.Server
+	ln            net.Listener
+	sock          string
+	wg            sync.WaitGroup
+	sem           chan struct{} // one foreground analysis at a time
+	interactiveG  *resourceguard.Guard
+	deckStateMu   sync.Mutex
+	deckStates    [4]deckLoadEntry
+	deckStateFile string
+}
+
+func newAnalyzerService(srv *http.Server, ln net.Listener, sock string, backgroundGuard *resourceguard.Guard) *analyzerService {
+	// Both sources admitted by serveAnalyzerTrack are interactive.
+	// Imports and library jobs keep the separate pipeline guard.
+	interactiveCfg := resourceguard.InteractiveAnalysisConfig()
+	if backgroundGuard != nil && backgroundGuard.Config().Disabled {
+		interactiveCfg.Disabled = true
+	}
+	return &analyzerService{
+		srv: srv, ln: ln, sock: sock, sem: make(chan struct{}, 1),
+		interactiveG: resourceguard.New(interactiveCfg),
+	}
 }
 
 func (s *Server) resolveAnalyzerSockPath() string {
@@ -225,14 +242,14 @@ func (s *Server) startAnalyzerService() {
 		IdleTimeout:       time.Second,
 	}
 	srv.SetKeepAlivesEnabled(false) // one response per connection
-	guard := s.jobs.p.Guard
-	if guard == nil {
-		guard = resourceguard.New(resourceguard.DefaultConfig())
-	}
-	svc := &analyzerService{srv: srv, ln: ln, sock: sock, sem: make(chan struct{}, 1), g: guard}
+	svc := newAnalyzerService(srv, ln, sock, s.jobs.p.Guard)
+	svc.removeDeckStateFile()
 	s.analyzerMu.Lock()
 	s.analyzer = svc
 	s.analyzerMu.Unlock()
+	if !testing.Testing() {
+		go func() { _, _ = beatgrid.DefaultModel() }()
+	}
 	svc.wg.Add(1)
 	go func() {
 		defer svc.wg.Done()
@@ -258,6 +275,7 @@ func (s *Server) stopAnalyzerService() {
 	if st, err := os.Lstat(svc.sock); err == nil && st.Mode()&os.ModeSocket != 0 {
 		_ = os.Remove(svc.sock)
 	}
+	svc.removeDeckStateFile()
 }
 
 func analyzerFail(w http.ResponseWriter, code int, msg string) {
@@ -377,7 +395,7 @@ func (s *Server) serveAnalyzerResolvedTrack(w http.ResponseWriter, r *http.Reque
 	}
 	defer release()
 	if req.Source == "engine-load" {
-		// Folder and playlist Analyze give way while a deck load holds the slot: both run on the same guarded core.
+		// Folder and playlist Analyze give way while a deck load holds the slot: both run on CPU 3.
 		s.analyzerDeckLoads.Add(1)
 		defer s.analyzerDeckLoads.Add(-1)
 	}
@@ -421,7 +439,7 @@ func (s *Server) serveAnalyzerResolvedTrack(w http.ResponseWriter, r *http.Reque
 			return rc.Flush()
 		}
 	}
-	runErr := svc.g.Run(ctx, func(t *resourceguard.Throttle) error {
+	runErr := svc.interactiveG.Run(ctx, func(t *resourceguard.Throttle) error {
 		if req.Source == "engine-load" {
 			if out = s.pendingBatchAnalysis(ctx, file, useBGX); out != nil {
 				return nil
@@ -796,8 +814,7 @@ func (s *Server) relayPeerAnalyzerTrack(w http.ResponseWriter, r *http.Request, 
 	analyzerFail(w, http.StatusNotFound, "track not found on peer")
 }
 
-// takeAnalyzerSlot takes the one analysis slot (the service runs one analysis at a time, at
-// background priority) and says why it could not.
+// takeAnalyzerSlot takes the single foreground analysis slot and says why it could not.
 //
 // A free slot is taken without waiting, and a deadline that has already passed then answers 408
 // every time. A select over the slot and ctx.Done() picks at random when both are ready, so the same

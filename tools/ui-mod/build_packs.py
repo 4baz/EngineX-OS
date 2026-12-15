@@ -2591,7 +2591,31 @@ SERVICES_MAIN = """
 	property var scShadowLoadingWatched: ({})
 	property bool scDeckClockWasActive: false
 	property bool scDeckClockDirty: false
-	onScDeckClockChanged: if (scDeckClock && scFourDeckRole === "") scDeckClockTick()
+	property int scLiveStemsMask: 0
+	readonly property var scLiveStemsMaskPropRef: Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)
+	readonly property var scLiveStemsMaskProp: scLiveStemsMaskPropRef && Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")
+	function scSyncLiveStemsMask() {
+		const p = scLiveStemsMaskProp && scLiveStemsMaskProp.translator ? scLiveStemsMaskProp : Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")
+		if (!p || !p.translator) return
+		p.translator.value = (scLiveStemsMask & 15) / 16.0
+	}
+	function scApplyLiveStemsReply(text) {
+		try {
+			const v = JSON.parse(text)
+			if (v && v.liveStemsMask !== undefined) {
+				const next = v.liveStemsMask & 15
+				if (next !== scLiveStemsMask) {
+					scLiveStemsMask = next
+					scSyncLiveStemsMask()
+					for (let ch = 1; ch <= 4; ch++) if (next & (1 << (ch - 1))) scSyncStemsEqChannel(ch)
+				}
+			}
+		} catch (e) {}
+	}
+	onScDeckClockChanged: {
+		if (scDeckClock && scFourDeckRole === "") scDeckClockTick()
+		else if (!scDeckClock && scFourDeckRole === "") { scLiveStemsMask = 0; scSyncLiveStemsMask() }
+	}
 	property var scDeckClockRequest: null
 	property var scDeckClockProps: ({})
 	property var scDeckClockProbeAt: ({})
@@ -2612,6 +2636,25 @@ SERVICES_MAIN = """
 		id: scDeckClockConfirmTimer
 		interval: 500; repeat: false
 		onTriggered: { if (!root.scDeckClock || root.scFourDeckRole !== "") return; root.scDeckClockSig = ""; root.scDeckClockTick() }
+	}
+	property var scDeckClockNetCache: ({})
+	function scDeckClockTrackNet(d, loaded, trackLen) {
+		if (!loaded) { delete scDeckClockNetCache[d]; return "" }
+		let c = scDeckClockNetCache[d]
+		if (c && c.len === trackLen && !c.dirty) return c.net
+		const tr = root.scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
+		if (!c) {
+			c = { len: trackLen, net: "", dirty: false, watched: false }
+			scDeckClockNetCache[d] = c
+		}
+		if (tr && tr.stateChanged && !c.watched) {
+			c.watched = true
+			tr.stateChanged.connect(function() { if (scDeckClockNetCache[d]) scDeckClockNetCache[d].dirty = true })
+		}
+		c.len = trackLen
+		c.dirty = false
+		c.net = tr ? String(tr.string || "") : ""
+		return c.net
 	}
 	function scDeckClockDeckProps(d, now) {
 		let g = scDeckClockProps[d]
@@ -2678,9 +2721,12 @@ SERVICES_MAIN = """
 		if (!x) {
 			x = new XMLHttpRequest()
 			x.onreadystatechange = function() {
-				if (x.readyState === 4 && root.scDeckClockDirty) {
-					root.scDeckClockDirty = false
-					if (root.scDeckClock && root.scFourDeckRole === "") root.scDeckClockTick()
+				if (x.readyState === 4) {
+					if (x.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(x.responseText)
+					if (root.scDeckClockDirty) {
+						root.scDeckClockDirty = false
+						if (root.scDeckClock && root.scFourDeckRole === "") root.scDeckClockTick()
+					}
 				}
 			}
 			scDeckClockRequest = x
@@ -2718,10 +2764,13 @@ SERVICES_MAIN = """
 			const currentBpm = g.current.unnormalized || 0
 			const beat = g.beat.unnormalized || 0
 			const o = out[count] || (out[count] = {})
+			const trackFrame = loaded ? Math.round(g.position.unnormalized || 0) : 0
 			o.deck = d; o.playing = playing; o.cue = cue; o.scratch = scratch; o.loading = loading; o.master = master; o.lead = master
 			o.bpm = bpm; o.currentBpm = currentBpm; o.beat = beat; o.positionMs = posMs; o.at = now
+			o.net = typeof scDeckClockTrackNet === "function" ? scDeckClockTrackNet(d, loaded, trackLen) : ""
+			o.sampleRate = sr; o.totalFrames = trackLen; o.frame = trackFrame
 			count++
-			sig += d + ":" + (playing ? 1 : 0) + ":" + (scratch ? 1 : 0) + ":" + (loading ? 1 : 0) + ":" + (master ? 1 : 0) + ":" + Math.round(currentBpm * 100) + ":" + Math.round(beat * 1000) + ";"
+			sig += d + ":" + (playing ? 1 : 0) + ":" + (scratch ? 1 : 0) + ":" + (loading ? 1 : 0) + ":" + (master ? 1 : 0) + ":" + Math.round(currentBpm * 100) + ":" + Math.round(beat * 1000) + ":" + o.net + ":" + trackFrame + ";"
 		}
 		out.length = count
 		const rate = (anyPlaying || anyLoading) ? 100 : 500
@@ -3304,7 +3353,11 @@ SERVICES_MAIN = """
 		if (!post) {
 			post = new XMLHttpRequest(); scShadowPostRequest = post
 			// 409 on a ping: stream-sync restarted or our decks went stale there.
-			post.onreadystatechange = function() { if (post.readyState === 4 && post.status === 409) root.scShadowPostFull = true }
+			post.onreadystatechange = function() {
+				if (post.readyState !== 4) return
+				if (post.status === 409) root.scShadowPostFull = true
+				else if (post.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(post.responseText)
+			}
 		}
 		if (post.readyState > 0 && post.readyState < 4) {
 			scShadowPostPending = true
@@ -3363,6 +3416,7 @@ SERVICES_MAIN = """
 			o.deck = d; o.net = s.net; o.cues = s.net ? cc.cues : null; o.cuePos = s.net ? g.cuePosition.value : undefined
 			o.masterPress = scMasterPresses(d, g.requestMaster)
 			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
+			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0
 			o.pitch = s.pitch; o.master = s.master || d === lead; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
 			o.sync = s.sync; o.beat = g.beat.unnormalized || 0
 			// The phase meter as this deck's header shows it: the peer's shadow header turns green with it (its copy is out of Sync).
@@ -4903,7 +4957,8 @@ SERVICES_MAIN = """
 	function scSyncStemsEqChannel(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
 		const st = root.scTr("/Engine/Deck" + ch + "/Track/Stemmed")
-		if (!st || !st.state) return
+		const live = !!(scLiveStemsMask & (1 << (ch - 1)))
+		if (!live && (!st || !st.state)) return
 		const m = root.scTr("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode")
 		if (m && m.index !== 1) m.index = 1
 	}
@@ -11153,21 +11208,105 @@ SMART_SYNC_MAIN = """
 		// Speed is the effective rate, so at exactly 0.5 the deck already plays its own BPM.
 		if (Math.abs(pSpeed.softValue - 0.5) <= scBpmRestoreZone && pSpeed.value !== 0.5) pSpeed.value = 0.5
 	}
+	// #447: Sync Guard Tolerance on subsequent track loads. Engine C++ drops SyncMode during unload and
+	// auto-re-engages it after the new track is analyzed without a Sync button press, warping the deck
+	// to Master tempo. Check OriginalBPM (never warped CurrentBPM) while a load is settling; if the
+	// harmonic diff exceeds scSyncGuardPct, UnSync immediately without widening SpeedRange and reset
+	// Speed to 0.5 once SyncMode returns to Off (without touching Master).
+	function scSyncGuardMasterBpm(deckIdx) {
+		const tr = root.scTr
+		const readDeckBpm = function (d) {
+			const a = tr("/Engine/Deck" + d + "/CurrentBPM"), b = tr("/Engine/Deck" + d + "/Track/CurrentBPM"), c = tr("/Engine/Deck" + d + "/OriginalBPM")
+			return (a && a.unnormalized > 0) ? a.unnormalized : ((b && b.unnormalized > 0) ? b.unnormalized : (c && c.unnormalized > 0 ? c.unnormalized : 0))
+		}
+		const pMasterTempo = tr("/Engine/Master/MasterTempo")
+		let masterBpm = pMasterTempo ? pMasterTempo.unnormalized : 0
+		if (!(masterBpm > 0)) {
+			const pLinkOn = tr("/Engine/Sync/Network/EnableAbletonLink")
+			if (pLinkOn && pLinkOn.state) {
+				const pLinkTempo = tr("/Engine/Sync/Network/AbletonLink/Tempo")
+				masterBpm = pLinkTempo ? pLinkTempo.unnormalized : 0
+			}
+		}
+		if (!(masterBpm > 0)) {
+			for (let d = 1; d <= 4; d++) {
+				if (d === deckIdx) continue
+				const pm = tr("/Engine/Deck" + d + "/DeckIsMaster")
+				if (pm && pm.state) { masterBpm = readDeckBpm(d); if (masterBpm > 0) break }
+			}
+		}
+		return masterBpm > 0 ? masterBpm : 0
+	}
+	function scSyncGuardBlocksLoad(deckIdx) {
+		const gp = root.scTr("/GUI/Scripted/EngineXSyncGuardPct")
+		const gv = gp ? gp.value : 0
+		const pct = gv > 0 ? (gv >= 0.875 ? 20 : (gv >= 0.625 ? 15 : (gv >= 0.375 ? 10 : 0))) : (typeof root.scSyncGuardPct === "number" ? root.scSyncGuardPct : 0)
+		if (!(pct > 0)) return false
+		if (typeof root.scFourDeckRole === "string" && root.scFourDeckRole !== "" && root.scFourDeckRole.indexOf(String(deckIdx)) < 0) return false
+		const pLoaded = root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded")
+		const pAnalyzed = root.scTr("/Engine/Deck" + deckIdx + "/Track/SongAnalyzed")
+		const pMaster = root.scTr("/Engine/Deck" + deckIdx + "/DeckIsMaster")
+		const pOrig = root.scTr("/Engine/Deck" + deckIdx + "/OriginalBPM")
+		if (!pLoaded || !pLoaded.state || !pAnalyzed || !pAnalyzed.state || (pMaster && pMaster.state)) return false
+		const origBpm = pOrig ? pOrig.unnormalized : 0
+		if (!(origBpm > 0)) return false
+		const masterBpm = root.scSyncGuardMasterBpm(deckIdx)
+		if (!(masterBpm > 0)) return false
+		return root.scHarmonicSyncNeed(masterBpm, origBpm) > (pct + 1e-6)
+	}
 	Instantiator {
 		model: root.scDeckList()
 		delegate: QtObject {
 			readonly property int deckIdx: parseInt(modelData)
 			readonly property QObjProperty pSync: Planck.getProperty("/Engine/Deck%1/SyncMode".arg(deckIdx))
 			readonly property QObjProperty pLoaded: Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(deckIdx))
+			readonly property QObjProperty pLoading: Planck.getProperty("/Engine/Deck%1/Track/SongLoading".arg(deckIdx))
+			readonly property QObjProperty pAnalyzed: Planck.getProperty("/Engine/Deck%1/Track/SongAnalyzed".arg(deckIdx))
+			readonly property QObjProperty pFileName: Planck.getProperty("/Engine/Deck%1/Track/FileName".arg(deckIdx))
 			readonly property QObjProperty pOrigBpm: Planck.getProperty("/Engine/Deck%1/OriginalBPM".arg(deckIdx))
 			readonly property QObjProperty pMasterBpm: Planck.getProperty("/Engine/Master/MasterTempo")
 			readonly property QObjProperty pRange: Planck.getProperty("/Engine/Deck%1/SpeedRange".arg(deckIdx))
 			property int savedRangeIndex: -1 // the range when Sync engaged
 			property int handRangeIndex: -1 // the range the DJ set by hand while Sync was on; -1 = not touched
+			property bool sgLoadPending: false
+			property bool sgRestorePending: false
+			property real sgSoftAtReject: -1
+			property int sgPreLoadRange: -1
+			property int sgRangeAtReject: -1
+			property string sgLastFileName: ""
+			readonly property Timer sgSettleTimer: Timer {
+				interval: 2500
+				repeat: false
+				onTriggered: { sgLoadPending = false; sgPreLoadRange = -1 }
+			}
+			readonly property Timer sgVerifyTimer: Timer {
+				interval: 180
+				repeat: false
+				onTriggered: sgFinishReset(false)
+			}
+			readonly property Timer sgUnSyncTimer: Timer {
+				interval: 0
+				repeat: false
+				onTriggered: {
+					if (!sgRestorePending) return
+					if (syncActive) {
+						const u = root.scTr("/Engine/Deck" + deckIdx + "/UnSync")
+						if (u) u.state = true
+					} else {
+						sgRestorePending = false
+						sgFinishReset(true)
+					}
+				}
+			}
 			readonly property int rangeIndex: {
 				const r = pRange && pRange.translator
 				return r ? r.index : -1
 			}
+			readonly property bool songLoaded: !!(pLoaded && pLoaded.translator && pLoaded.translator.state)
+			readonly property bool songLoading: !!(pLoading && pLoading.translator && pLoading.translator.state)
+			readonly property bool songAnalyzed: !!(pAnalyzed && pAnalyzed.translator && pAnalyzed.translator.state)
+			readonly property string trackFileName: (pFileName && pFileName.translator && pFileName.translator.string) ? pFileName.translator.string : ""
+			readonly property real origBpm: (pOrigBpm && pOrigBpm.translator && pOrigBpm.translator.unnormalized > 0) ? pOrigBpm.translator.unnormalized : 0
 			readonly property bool syncActive: {
 				const s = pSync && pSync.translator, l = pLoaded && pLoaded.translator
 				return !!(s && l && s.string !== "Off" && l.state)
@@ -11176,6 +11315,65 @@ SMART_SYNC_MAIN = """
 				const s = pSync && pSync.translator, l = pLoaded && pLoaded.translator, o = pOrigBpm && pOrigBpm.translator, m = pMasterBpm && pMasterBpm.translator
 				if (!s || !l || !o || !m || s.string === "Off" || !l.state || !(o.unnormalized > 0) || !(m.unnormalized > 0)) return 0
 				return root.scHarmonicSyncNeed(m.unnormalized, o.unnormalized)
+			}
+			function sgArmLoad() {
+				if (!sgLoadPending) {
+					const r = pRange && pRange.translator
+					sgPreLoadRange = savedRangeIndex >= 0 ? (handRangeIndex >= 0 ? handRangeIndex : savedRangeIndex) : (r ? r.index : -1)
+				}
+				sgLoadPending = true
+				sgRestorePending = false
+				sgRangeAtReject = -1
+				sgSettleTimer.stop()
+				sgVerifyTimer.stop()
+				sgUnSyncTimer.stop()
+			}
+			function sgMaybeSettle() {
+				if (sgLoadPending && songLoaded && songAnalyzed && origBpm > 0 && !songLoading) sgSettleTimer.restart()
+			}
+			function sgCheckReject() {
+				if (!sgLoadPending || !syncActive) return false
+				if (!root.scSyncGuardBlocksLoad(deckIdx)) return false
+				sgLoadPending = false
+				sgRestorePending = true
+				sgRangeAtReject = sgPreLoadRange
+				sgPreLoadRange = -1
+				sgSettleTimer.stop()
+				const sp = root.scTr("/Engine/Deck" + deckIdx + "/Speed")
+				sgSoftAtReject = sp ? sp.softValue : -1
+				sgUnSyncTimer.restart()
+				return true
+			}
+			function sgFinishReset(scheduleVerify) {
+				const pL = root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded")
+				const pS = root.scTr("/Engine/Deck" + deckIdx + "/SyncMode")
+				const pM = root.scTr("/Engine/Deck" + deckIdx + "/DeckIsMaster")
+				const pSp = root.scTr("/Engine/Deck" + deckIdx + "/Speed")
+				if (!pL || !pL.state || !pS || pS.string !== "Off" || (pM && pM.state) || !pSp) return
+				if (!scheduleVerify && sgSoftAtReject >= 0 && Math.abs(pSp.softValue - sgSoftAtReject) > 1e-4) return
+				const pR = root.scTr("/Engine/Deck" + deckIdx + "/SpeedRange")
+				if (pSp.value !== 0.5) pSp.value = 0.5
+				if (sgRangeAtReject >= 0 && pR && pR.index !== sgRangeAtReject) pR.index = sgRangeAtReject
+				if (scheduleVerify) sgVerifyTimer.restart()
+				else sgRangeAtReject = -1
+			}
+			onSongLoadingChanged: {
+				if (songLoading) sgArmLoad()
+				else sgMaybeSettle()
+			}
+			onSongLoadedChanged: {
+				if (!songLoaded) sgArmLoad()
+				else { sgMaybeSettle(); sgCheckReject() }
+			}
+			onTrackFileNameChanged: {
+				if (trackFileName === "") sgLastFileName = ""
+				else if (trackFileName !== sgLastFileName) { sgLastFileName = trackFileName; sgArmLoad() }
+			}
+			onSongAnalyzedChanged: {
+				if (songAnalyzed && !sgCheckReject()) sgMaybeSettle()
+			}
+			onOrigBpmChanged: {
+				if (origBpm > 0 && !sgCheckReject()) sgMaybeSettle()
 			}
 			// Smart Sync names the index it is about to write (scSmartExpect) and its own change is the one that arrives with that value;
 			// any other change while Sync is on is the DJ's. Event only: nothing runs per frame.
@@ -11190,6 +11388,7 @@ SMART_SYNC_MAIN = """
 				const r = pRange && pRange.translator
 				delete root.scSmartExpect[deckIdx]
 				if (syncActive) {
+					if (sgRestorePending || sgCheckReject()) return
 					handRangeIndex = -1
 					if (savedRangeIndex < 0 && r) savedRangeIndex = r.index
 					if (syncNeed > 0) root.scWidenRange(deckIdx, syncNeed)
@@ -11200,10 +11399,17 @@ SMART_SYNC_MAIN = """
 						savedRangeIndex = -1
 						handRangeIndex = -1
 					}
-					root.scUnsyncRestoreBpm(deckIdx)
+					if (sgRestorePending) {
+						sgRestorePending = false
+						sgFinishReset(true)
+					} else {
+						root.scUnsyncRestoreBpm(deckIdx)
+					}
 				}
 			}
 			onSyncNeedChanged: {
+				if (sgRestorePending) return
+				if (sgLoadPending && root.scSyncGuardBlocksLoad(deckIdx)) { sgCheckReject(); return }
 				if (syncActive) {
 					const r = pRange && pRange.translator
 					if (savedRangeIndex < 0 && r) savedRangeIndex = r.index
@@ -11229,6 +11435,107 @@ SMART_SYNC_MAIN = """
 			const s = Planck.getProperty("/Engine/Deck%1/SyncMode".arg(d)).translator
 			const l = Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(d)).translator
 			if (m && o && s && l && l.state && s.string !== "Off" && o.unnormalized > 0 && m.unnormalized > 0) scWidenRange(d, scHarmonicSyncNeed(m.unnormalized, o.unnormalized))
+		}
+	}
+	// BeatGridX loader-state bridge: notify stream-sync of per-deck SongLoading/SongLoaded transitions
+	// so libengine-ui-hook emits BPM as soon as the Engine loader has settled instead of waiting a fixed timer.
+	Instantiator {
+		model: root.scDeckList()
+		delegate: QtObject {
+			readonly property int deckIdx: parseInt(modelData)
+			readonly property QObjProperty pLoaded: Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(deckIdx))
+			readonly property QObjProperty pLoading: Planck.getProperty("/Engine/Deck%1/Track/SongLoading".arg(deckIdx))
+			readonly property QObjProperty pFileName: Planck.getProperty("/Engine/Deck%1/Track/FileName".arg(deckIdx))
+			readonly property bool songLoaded: !!(pLoaded && pLoaded.translator && pLoaded.translator.state)
+			readonly property bool songLoading: !!(pLoading && pLoading.translator && pLoading.translator.state)
+			readonly property string trackFileName: (pFileName && pFileName.translator && pFileName.translator.string) ? pFileName.translator.string : ""
+			property string scWantState: ""
+			property string scWantFile: ""
+			property string scAckKey: ""
+			property int scDeckStateSeq: 0
+			property var scDeckStateReq: null
+			readonly property Timer scUnloadTimer: Timer {
+				interval: 250
+				repeat: false
+				onTriggered: {
+					const cur = scReadLiveState()
+					if (cur.state === "unloaded") scQueueDeckState("unloaded", "")
+				}
+			}
+			readonly property Timer scDeckStateRetryTimer: Timer {
+				interval: 100
+				repeat: false
+				onTriggered: scFlushDeckState()
+			}
+			readonly property Timer scLoadPollTimer: Timer {
+				interval: 100
+				repeat: true
+				running: scWantState === "loading" || scAckKey.indexOf("loading|") === 0
+				onTriggered: scNotifyDeckState()
+			}
+			function scReadLiveState() {
+				const tIng = (typeof root !== "undefined" && root && root.scTr) ? root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoading") : (pLoading && pLoading.translator)
+				const tLd = (typeof root !== "undefined" && root && root.scTr) ? root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded") : (pLoaded && pLoaded.translator)
+				const tFn = (typeof root !== "undefined" && root && root.scTr) ? root.scTr("/Engine/Deck" + deckIdx + "/Track/FileName") : (pFileName && pFileName.translator)
+				const ing = tIng ? !!tIng.state : songLoading
+				const ld = tLd ? !!tLd.state : songLoaded
+				const fn = (tFn && tFn.string) ? tFn.string : trackFileName
+				if (ing) return { state: "loading", file: fn || "" }
+				if (ld) return { state: "loaded", file: fn || "" }
+				return { state: "unloaded", file: "" }
+			}
+			function scQueueDeckState(st, f) {
+				scWantState = st
+				scWantFile = f
+				if (st + "|" + f === scAckKey) return
+				scFlushDeckState()
+			}
+			function scFlushDeckState() {
+				const wantKey = scWantState + "|" + scWantFile
+				if (!scWantState || wantKey === scAckKey || scDeckStateReq) return
+				scDeckStateRetryTimer.stop()
+				const seq = ++scDeckStateSeq
+				const body = JSON.stringify({ deck: deckIdx, state: scWantState, file: scWantFile, seq: seq })
+				try {
+					const x = new XMLHttpRequest()
+					scDeckStateReq = x
+					x.onreadystatechange = function() {
+						if (x.readyState !== 4) return
+						if (scDeckStateReq === x) scDeckStateReq = null
+						if (x.status === 204) {
+							scAckKey = wantKey
+							if (scWantState + "|" + scWantFile !== scAckKey) scFlushDeckState()
+						} else {
+							scDeckStateRetryTimer.restart()
+						}
+					}
+					x.open("POST", "http://127.0.0.1:8080/v1/enginex/analyzer/deck-state", true)
+					x.setRequestHeader("Content-Type", "application/json")
+					x.send(body)
+				} catch (e) {
+					scDeckStateReq = null
+					scDeckStateRetryTimer.restart()
+				}
+			}
+			function scNotifyDeckState() {
+				const cur = scReadLiveState()
+				if (cur.state === "loading") {
+					scUnloadTimer.stop()
+					scQueueDeckState("loading", cur.file)
+				} else if (cur.state === "loaded") {
+					scUnloadTimer.stop()
+					scQueueDeckState("loaded", cur.file)
+				} else {
+					scUnloadTimer.restart()
+				}
+			}
+			Component.onCompleted: {
+				const cur = scReadLiveState()
+				scQueueDeckState(cur.state, cur.file)
+			}
+			onSongLoadingChanged: scNotifyDeckState()
+			onSongLoadedChanged: scNotifyDeckState()
+			onTrackFileNameChanged: scNotifyDeckState()
 		}
 	}
 """
@@ -16354,6 +16661,20 @@ def edits(dev: bool):
         '    property var pPerfLibVisible: Planck.getProperty("/GUI/Scripted/EngineXPerfLibVisible")\n'
         '    property var pBpmDecimals: Planck.getProperty("/GUI/Scripted/EngineXBpmDecimals")\n'
         '    property var pSyncGuardPct: Planck.getProperty("/GUI/Scripted/EngineXSyncGuardPct")\n'
+        '    property var pLiveStemsMask: Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")\n'
+        '    property int scLiveStemsMask: 0\n'
+        '    function scSyncLiveStemsMaskFromState() {\n'
+        '        if (!scGlobalConfig.pLiveStemsMask || !scGlobalConfig.pLiveStemsMask.translator)\n'
+        '            scGlobalConfig.pLiveStemsMask = Planck.getProperty("/GUI/Scripted/EngineXLiveStemsMask")\n'
+        '        const t = scGlobalConfig.pLiveStemsMask && scGlobalConfig.pLiveStemsMask.translator\n'
+        '        const next = t && t.value > 0 ? (Math.round(t.value * 16.0) & 15) : 0\n'
+        '        if (scGlobalConfig.scLiveStemsMask !== next) scGlobalConfig.scLiveStemsMask = next\n'
+        '    }\n'
+        '    function scIsLiveStemDeck(deckRef) {\n'
+        '        const m = /Deck([1-4])\\b/.exec(String(deckRef || "")) || /^([1-4])$/.exec(String(deckRef || ""))\n'
+        '        if (!m) return false\n'
+        '        return (scGlobalConfig.scLiveStemsMask & (1 << (parseInt(m[1]) - 1))) !== 0\n'
+        '    }\n'
         '    readonly property bool scPerformanceLibraryVisible: !!(pPerfLibVisible && pPerfLibVisible.translator && pPerfLibVisible.translator.state)\n'
         '    property bool scReverseJogLeftEffective: false\n'
         '    property bool scReverseJogRightEffective: false\n'
@@ -16456,6 +16777,7 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncBeatJumpPadsFromState()\n'
         '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
+        '            scGlobalConfig.scSyncLiveStemsMaskFromState()\n'
         '        }\n'
         '    }\n'
         '    Timer {\n'
@@ -16531,7 +16853,8 @@ def edits(dev: bool):
         '                            if (assignmentEnabled && bareRelease && globalConfig.scHotCueParameterStemsEnabled &&\n'
         '                                globalConfig.scHotCueParameterStemsEnabled() && deckConfig.padsMode === "CUES") {\n'
         '                                const pStemmed = Planck.getProperty(deckConfig.activeDeckTrackPath + "Stemmed")\n'
-        '                                hotCueStemRelease = !!(pStemmed && pStemmed.translator && pStemmed.translator.state &&\n'
+        '                                const liveStem = typeof globalConfig.scIsLiveStemDeck === "function" && globalConfig.scIsLiveStemDeck(deckConfig.activeDeckPath)\n'
+        '                                hotCueStemRelease = !!(((pStemmed && pStemmed.translator && pStemmed.translator.state) || liveStem) &&\n'
         '                                    pStemOverride && pStemOverride.translator)\n'
         '                            }\n'
         '                        }\n'
@@ -16551,6 +16874,15 @@ def edits(dev: bool):
          ''),
     ]
     pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
+    # #197: Allow Stems override pads, Stems Level LED/toggle, and parameter latch when external live stems are active.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/StemsOverrides.qml"] = [(
+        "    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n",
+        '    readonly property bool stemTrackOnDeck: (pStemmed.translator && pStemmed.translator.state) || (typeof globalConfig !== "undefined" && !!globalConfig && typeof globalConfig.scIsLiveStemDeck === "function" && globalConfig.scIsLiveStemDeck(deckConfig.activeDeckPath))\n',
+    )]
+    scaled["ControlSurfaceModules/ControlSurfaceModules/StemsLevel.qml"] = [(
+        "    readonly property bool stemTrackOnDeck: pStemmed.translator && pStemmed.translator.state\n",
+        '    readonly property bool stemTrackOnDeck: (pStemmed.translator && pStemmed.translator.state) || (typeof globalConfig !== "undefined" && !!globalConfig && typeof globalConfig.scIsLiveStemDeck === "function" && globalConfig.scIsLiveStemDeck(activeDeckIndex))\n',
+    )]
     # #135: Swap Loop / Beat Jump: the Auto Loop knob beat-jumps unshifted and resizes the loop with Shift.
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/AutoLoopKnob.qml"] = [(
         "        output: globalConfig.shift ? shiftTurnOutput : normalTurnOutput\n",

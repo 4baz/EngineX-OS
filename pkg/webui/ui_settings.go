@@ -1350,6 +1350,9 @@ func (s *Server) deckClockWanted(now time.Time) bool {
 	if preparing, _ := s.usbPreparingState(now); preparing {
 		return true
 	}
+	if s.liveStemsReadyAndEnabled() {
+		return true
+	}
 	return s.modsManager().IsModEnabled("dmx-studio")
 }
 

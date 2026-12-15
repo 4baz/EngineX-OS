@@ -26,7 +26,7 @@ import (
 
 // ModelVersion changes whenever a Timeline rule changes a Delta. It goes with every applied Delta so that a row knows
 // which model placed it.
-const ModelVersion = 1
+const ModelVersion = 2
 
 // Facts is everything the header says about where decoders start a file.
 type Facts struct {
@@ -36,6 +36,8 @@ type Facts struct {
 	// MP3
 	Tag          string // "Xing", "Info", "VBRI", ""
 	F            int    // samples of the tag frame, 0 without one
+	RBMapStart   int    // last change of the MPEG key in frames 0..3, including the tag
+	RBMapKnown   bool   // false for an absent or unsafe prefix; zero alone is not evidence
 	Encoder      string // the extension's 9-byte encoder string, trimmed
 	Family       string // "LAME", "Lavc", "Lavf", "Lame" (mixed case), "iTunes", "other", "" (no extension)
 	D            int    // encoder delay of a LAME/Lavc/Lavf extension (FFmpeg reads no other)
@@ -80,6 +82,13 @@ func (f Facts) Class() string {
 		}
 		if f.MP4.SMPBPriming > 0 && f.MP4.ElstPriming > 0 && f.MP4.SMPBPriming != f.MP4.ElstPriming {
 			c += ":disagree"
+			// Only these E12 cue profiles are admitted despite a conflicting late tag.
+			// Don't infer seek consistency for neighbours or leading empty edits.
+			e, s := f.MP4.ElstPriming, f.MP4.SMPBPriming
+			if !f.MP4.UdtaBeforeTrak && f.MP4.EmptyEdits == 0 &&
+				((e == 3328 && s == 734) || (e == 512 && s == 2560)) {
+				c += ":player"
+			}
 		}
 		return c
 	}
@@ -93,7 +102,7 @@ func orNone(s string) string {
 	return s
 }
 
-// family names the extension's encoder string the way rekordbox and FFmpeg tell them apart (byte-exact prefixes).
+// family preserves the report class and FFmpeg's byte-exact prefix distinction, not rekordbox's trim.
 func family(enc string) string {
 	switch {
 	case enc == "":
@@ -138,6 +147,7 @@ func FactsOf(info compat.AudioInfo) Facts {
 	switch info.Format {
 	case "mp3":
 		f.Tag, f.F, f.Encoder = tl.Tag, tl.TagFrameSamples, tl.Encoder
+		f.RBMapStart, f.RBMapKnown = tl.RBMapStart, tl.RBMapKnown
 		if tl.Tag == "Xing" || tl.Tag == "Info" {
 			f.Family = family(tl.Encoder)
 		}

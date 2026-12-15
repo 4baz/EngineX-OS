@@ -1961,7 +1961,7 @@ func (j *Jobs) beatGridXSelected() bool {
 // useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview waveform and the band
 // peaks always come from pkg/analyzer in Engine's own blob format.
 func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, false, true, nil)
+	return j.analyzeFileFormats(path, t, useBGX, false, true, false, false, 0, nil)
 }
 
 // analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze): every
@@ -1970,17 +1970,17 @@ func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) 
 // DSP analyzer finds a grid is errNoGrid, never the neutral grid: the job leaves it unanalyzed, so the
 // player analyzes it itself the first time it loads.
 func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, true, false, nil)
+	return j.analyzeFileFormats(path, t, useBGX, true, false, false, true, 90, nil)
 }
 
 // analyzeTrackFile is analyzeLocalFile for the single-track service: a track with no grid is an error
 // (errNoGrid), never the neutral grid, so the deck analyzes it itself.
 func (j *Jobs) analyzeTrackFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, true, false, nil)
+	return j.analyzeFileFormats(path, t, useBGX, true, false, false, true, 90, nil)
 }
 
 func (j *Jobs) analyzeLocalFileProgress(path string, t *resourceguard.Throttle, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, true, true, false, onOverview)
+	return j.analyzeFileFormats(path, t, true, true, false, true, true, 90, onOverview)
 }
 
 // errNoGrid is the answer of the single-track service and of folder and playlist Analyze for a track in which
@@ -1999,7 +1999,7 @@ func dspFoundNoGrid(err error) bool {
 
 // analyzeFileFormats analyzes one file. neutralGrid keeps the behaviour of imports of downloads for a track with no
 // grid: a neutral 120 BPM grid with the measured waveforms and key. Without it such a track is errNoGrid.
-func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
+func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid, progressive, skipWaveform bool, maxKeySeconds int, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
 		tick = t.Tick
@@ -2024,7 +2024,7 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	}
 
 	tl, _ := analyzer.ProbeTimeline(path)
-	stream, err := analyzer.OpenStream(path, t)
+	stream, err := analyzer.OpenStreamWithTimeline(path, tl, t)
 	if err != nil {
 		return analyzer.StreamMeta{}, nil, err
 	}
@@ -2034,9 +2034,14 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		}
 	}()
 
+	// Keep Workers: 1 because stream-sync runs inside enginex-background.slice (AllowedCPUs=3,
+	// GOMEMLIMIT=48MiB); extra StreamRunner workers cannot span CPUs, run outside Guard.Run's
+	// locked OS thread, and add ~10-14 MB of window/scratch slabs.
 	sa, saErr := beatgrid.NewStreamAnalyzer(stream.SampleRate(), beatgrid.Options{
+		Workers:     1,
 		Tick:        tick,
 		AlignEngine: true,
+		FastOnset:   false,
 	})
 	var onChunk func([]float32) error
 	if saErr == nil {
@@ -2046,10 +2051,19 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		log.Printf("ai-beatgrid: model unavailable, falling back to DSP analyzer: %v", saErr)
 	}
 
+	streamOverview := onOverview
+	if onOverview != nil && tl.Exact && tl.FFmpegToEngineSamples != 0 && stream.Meta().Decoder != "mp3" {
+		// Progressive EXPV blocks carry unshifted bins that engine_ui_hook.c cannot
+		// retroactively overwrite; omit progressive streaming so all 1024 shifted bins
+		// from Result.Overview are emitted cleanly by oa_bgx_emit_overview.
+		streamOverview = nil
+	}
 	res, meta, err := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{
-		Ticker:     t,
-		OnChunk:    onChunk,
-		OnOverview: onOverview,
+		Ticker:        t,
+		OnChunk:       onChunk,
+		OnOverview:    streamOverview,
+		SkipWaveform:  skipWaveform,
+		MaxKeySeconds: maxKeySeconds,
 	})
 	if err != nil {
 		return meta, nil, err
@@ -2058,6 +2072,9 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	stream = nil
 	if cerr != nil {
 		return meta, nil, cerr
+	}
+	if tl.Exact && tl.FFmpegToEngineSamples != 0 && meta.Decoder != "mp3" {
+		analyzer.ShiftOverview(res, tl.FFmpegToEngineSamples)
 	}
 
 	if sa != nil {
@@ -2088,6 +2105,14 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 				if terr := t.Tick(); terr != nil {
 					return meta, nil, terr
 				}
+			}
+			if progressive {
+				// The live client can fail open to stock Engine. Do not decode
+				// the whole file again or disguise a failure as a beatless track.
+				if errors.Is(bgErr, beatgrid.ErrNoGrid) {
+					return meta, nil, errNoGrid
+				}
+				return meta, nil, bgErr
 			}
 			log.Printf("ai-beatgrid: stream fallback to DSP (%v)", bgErr)
 		}

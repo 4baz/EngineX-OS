@@ -105,6 +105,7 @@ func (o *OnsetExtractor) stepFrame32(frame []float32) float64 {
 // OnsetStream computes the exact zero-padded onset flux envelope incrementally.
 type OnsetStream struct {
 	ext       *OnsetExtractor
+	hop       int
 	buf       []float32
 	bufStart  int64
 	totalSrc  int64
@@ -112,11 +113,34 @@ type OnsetStream struct {
 	out       []float64
 }
 
-// NewOnsetStream creates a streaming onset flux extractor.
+// NewOnsetStream creates a streaming onset flux extractor using default OnsetHop (110, ~200 fps).
 func NewOnsetStream() *OnsetStream {
+	return NewOnsetStreamWithHop(OnsetHop)
+}
+
+// NewOnsetStreamWithHop creates a streaming onset flux extractor with an explicit hop size in samples
+// at 22,050 Hz (e.g., 110 -> 200.45 fps, 220 -> 100.23 fps). Defaults to OnsetHop if hop <= 0.
+func NewOnsetStreamWithHop(hop int) *OnsetStream {
+	if hop <= 0 {
+		hop = OnsetHop
+	}
 	return &OnsetStream{
 		ext: NewOnsetExtractor(),
+		hop: hop,
 	}
+}
+
+// HopLength returns the active hop length in samples at 22,050 Hz.
+func (s *OnsetStream) HopLength() int {
+	if s.hop <= 0 {
+		return OnsetHop
+	}
+	return s.hop
+}
+
+// FPS returns the onset envelope sample rate in frames per second.
+func (s *OnsetStream) FPS() float64 {
+	return float64(OnsetSampleRate) / float64(s.HopLength())
 }
 
 // ReserveFrames pre-allocates capacity for nFrames onset flux frames.
@@ -141,7 +165,7 @@ func (s *OnsetStream) Process(chunk []float32) {
 
 	const pad = int64(OnsetNFFT / 2)
 	const nfft = int64(OnsetNFFT)
-	const hop = int64(OnsetHop)
+	hop := int64(s.HopLength())
 
 	var frame [OnsetNFFT]float32
 	for {
@@ -185,11 +209,12 @@ func (s *OnsetStream) Process(chunk []float32) {
 // Finish flushes trailing zero-padded frames and returns (flux, envFPS).
 func (s *OnsetStream) Finish() ([]float64, float64) {
 	n := s.totalSrc
+	fps := s.FPS()
 	if n == 0 {
-		return nil, OnsetFPS
+		return nil, fps
 	}
 	const pad = int64(OnsetNFFT / 2)
-	const hop = int64(OnsetHop)
+	hop := int64(s.HopLength())
 	nFrames := 1 + n/hop
 
 	var frame [OnsetNFFT]float32
@@ -207,5 +232,5 @@ func (s *OnsetStream) Finish() ([]float64, float64) {
 		s.nextFrame++
 	}
 	s.buf = nil
-	return s.out, OnsetFPS
+	return s.out, fps
 }

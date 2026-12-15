@@ -111,6 +111,8 @@ type Config struct {
 	RekordboxOnDemandSock string
 	// AnalyzerSock overrides /run/enginex/analyzer.sock, the single-track analyzer socket of the Engine hook ("-" disables).
 	AnalyzerSock string
+	// LiveStemsIndexPath overrides /dev/shm/enginex-live-stems-index shared with libengine-ui-hook.so ("-" disables; tests).
+	LiveStemsIndexPath string
 	// AnalyzerRoots adds roots the analyzer socket may read audio from, besides the media root and /data (tests).
 	AnalyzerRoots []string
 	// RBStageRoot overrides /data/enginex/rb-stage for filled.jsonl writes in tests.
@@ -325,6 +327,7 @@ type Server struct {
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
 	libraryAnalysis      *libraryAnalysisManager
+	liveStems            *liveStemsService
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -482,6 +485,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/jobs/{id}/waveform", s.waveform)
 	s.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
 	s.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	s.mux.HandleFunc("POST /v1/enginex/analyzer/deck-state", s.serveAnalyzerDeckState)
 	s.mux.HandleFunc("POST /api/library/analyze", s.handleLibraryAnalyze)
 	s.mux.HandleFunc("GET /api/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
 	s.mux.HandleFunc("GET /api/bpm", s.bpmConfigGet)
@@ -627,6 +631,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.scrubStems() // a released file's credentials go before any request
 	s.stemsMu.Unlock()
 	s.tidal = newTidalGateway(s)
+	s.registerLiveStems()
 	s.startRekordboxOnDemand()
 	s.startAnalyzerService()
 	s.RegisterTunnelRoutes()
@@ -974,6 +979,7 @@ func (s *Server) Close() {
 	s.stopRekordboxOnDemand()
 	s.stopAnalyzerService()
 	s.stopStreamOverview()
+	s.closeLiveStems()
 	if s.libraryAnalysis != nil {
 		s.libraryAnalysis.close()
 	}

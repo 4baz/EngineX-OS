@@ -114,7 +114,7 @@ func analyseOne(system, model, path string) pred {
 			p.Markers = append(p.Markers, marker{mk.Time, mk.Beat})
 		}
 		return p
-	case "enginex_import_stream":
+	case "enginex_import_stream", "enginex_import_stream_fast":
 		var m *beatgrid.Model
 		var err error
 		if model != "" {
@@ -138,7 +138,11 @@ func analyseOne(system, model, path string) pred {
 				_ = stream.Close()
 			}
 		}()
-		sa, err := beatgrid.NewStreamAnalyzer(stream.SampleRate(), beatgrid.Options{Model: m, AlignEngine: true})
+		opts := beatgrid.Options{Model: m, AlignEngine: true, Workers: 1}
+		if system == "enginex_import_stream_fast" {
+			opts.FastOnset = true
+		}
+		sa, err := beatgrid.NewStreamAnalyzer(stream.SampleRate(), opts)
 		if err != nil {
 			return fail(err)
 		}

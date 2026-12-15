@@ -85,6 +85,9 @@ type deckState struct {
 	Fallback     string  `json:"fallback,omitempty"`     // a CDJ on the display renderer: why Engine cannot have its file (cdjFallback, auto mode), or on a console's Line In lane why it has no waveform (cdjProlinkOff); the QML says so on the lane
 	Playing      bool    `json:"playing"`
 	PositionMS   float64 `json:"positionMs"`
+	SampleRate   int     `json:"sampleRate,omitempty"`
+	TotalFrames  int64   `json:"totalFrames,omitempty"`
+	Frame        int64   `json:"frame,omitempty"`
 	Pitch        float64 `json:"pitch"` // percent
 	// Rate is how fast PositionMS runs on the receiver's clock, track ms per ms,
 	// measured (peerDeck.skew). Absent: 1 + Pitch/100.
@@ -845,6 +848,10 @@ func resolveInMusicTempPath(ctx context.Context, orig string, size int64, dataRo
 	return match
 }
 
+func (s *Server) respondDeckOK(w http.ResponseWriter) {
+	respond(w, map[string]any{"ok": true, "liveStemsMask": s.liveStemsActiveMask()})
+}
+
 // decksPost takes this deck's own decks from its QML (loopback only: /v1/).
 func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	var decks []deckState
@@ -1070,7 +1077,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		// late. A previous baseline now in the future belongs to the old clock:
 		// the first current-clock post replaces it instead of waiting to catch up.
 		s.shadow.mu.Unlock()
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	// Share Decks (#329): the row is read once, under the lock its switch takes, so decks posted for sharing never
@@ -1079,7 +1086,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	sharing := s.shadow.shares.Load()
 	if tag := r.URL.Query().Get("share"); sharing && !s.shadow.shareAccepts(tag, time.Now()) || !sharing && tag != "" {
 		s.shadow.mu.Unlock()
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	s.shadow.ownPostAt = postAt
@@ -1147,13 +1154,14 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	s.recordHistory(own, now, "local", true)
 	s.noteDeckPriority(own, now)
+	s.feedLiveStemsDecks(own)
 	if consoleLineBoards[s.shadow.model] {
-		respond(w, map[string]any{"ok": true}) // a console's decks are a picture for the players that ask: no Pro DJ Link status, no MASTER claim, no loop, no push
+		s.respondDeckOK(w) // a console's decks are a picture for the players that ask: no Pro DJ Link status, no MASTER claim, no loop, no push
 		return
 	}
 	if sharing {
 		s.sharePush() // Share Decks: a picture for the Line In consoles that ask, as a console's: no Pro DJ Link status, no MASTER claim, no loop
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	if s.prolinkExport != nil {
@@ -1173,7 +1181,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.shadowWake()
 	s.shadowPush()
-	respond(w, map[string]any{"ok": true})
+	s.respondDeckOK(w)
 }
 
 const (
@@ -1352,7 +1360,7 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 	nowMS = time.Now().UnixMilli()
 	if postAt > nowMS || (postAt != 0 && postAt < sh.clockPostAt && sh.clockPostAt <= nowMS) {
 		sh.mu.Unlock()
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	sh.clockPostAt = postAt
@@ -1360,7 +1368,8 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 	sh.clockAt = now
 	sh.mu.Unlock()
 	s.noteDeckPriority(clean, now)
-	respond(w, map[string]any{"ok": true})
+	s.feedLiveStemsDecks(clean)
+	s.respondDeckOK(w)
 }
 
 func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, now time.Time) clockDeck {

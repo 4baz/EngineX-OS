@@ -6,6 +6,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/internal/testaudio"
@@ -480,5 +482,85 @@ func TestOverviewProgressKeepsOneScaleWhenTheHintIsShort(t *testing.T) {
 	}
 	if _, _, ok := acc.finish(); !ok {
 		t.Fatal("the final overview is refused")
+	}
+}
+
+// Compare the actual cell statistics, not only coincidentally equal byte bins.
+func TestBiquadSIMDOverviewModelNEON(t *testing.T) {
+	if !hasBandPair64SIMD {
+		t.Skip("float64 ASIMD unavailable; keeping scalar analysis on this architecture")
+	}
+	for _, sr := range []float64{44100, 48000, 96000, 192000} {
+		a, b := newOverviewAcc(sr), newOverviewAcc(sr)
+		a.vector = false
+		b.vector = true
+		signal := make([]float32, int(sr)/3+27)
+		for i := range signal {
+			x := float64(i) / sr
+			signal[i] = float32(.35*math.Sin(2*math.Pi*178*x) + .25*math.Sin(2*math.Pi*1610*x) + .15*math.Sin(2*math.Pi*8120*x))
+		}
+		signal[0], signal[len(signal)-1] = 1, -1
+		for len(signal) > 0 {
+			n := min(len(signal), 1471)
+			a.process(signal[:n])
+			b.process(signal[:n])
+			signal = signal[n:]
+		}
+		if !reflect.DeepEqual(a.cells, b.cells) || a.cur != b.cur || a.peakRMS != b.peakRMS {
+			t.Fatalf("%.0f Hz: different cell energy, absolute sum or peak RMS", sr)
+		}
+	}
+}
+
+// ARMv7 only has float32 NEON lanes. Measure the error from rounding the
+// existing low-band recurrence to that type before contemplating dispatch.
+func TestBiquadSIMDARMv7Float32PrecisionGate(t *testing.T) {
+	if runtime.GOARCH != "arm" {
+		t.Skip("ARMv7 VFP/NEON precision probe")
+	}
+	if hasBandPair64SIMD {
+		t.Fatal("float64 ASIMD must not be selected on ARMv7")
+	}
+	for _, sr := range []int{44100, 48000, 96000, 192000} {
+		f := makeLowpassFast(float64(sr), 200, butterworthQ)
+		b0, b1, b2 := float32(f.b0), float32(f.b1), float32(f.b2)
+		a1, a2 := float32(f.a1), float32(f.a2)
+		var z1, z2 float32
+		var maxErr float64
+		for i := range sr {
+			x := float32(.8 * math.Sin(2*math.Pi*200*float64(i)/float64(sr)))
+			ref := f.tick(float64(x))
+			got := b0*x + z1
+			z1 = b1*x - a1*got + z2
+			z2 = b2*x - a2*got
+			maxErr = max(maxErr, math.Abs(float64(got)-ref))
+		}
+		t.Logf("NEON capability=%t, %d Hz, float32 vs float64 maximum absolute low-band error %.9g", hasMonoPeakSIMD, sr, maxErr)
+	}
+}
+
+func TestOverview3BandVFP64BitExact(t *testing.T) {
+	if !hasOverview3BandVFP64 {
+		t.Skip("ARMv7 VFP64 3-band overview unavailable")
+	}
+	for _, sr := range []float64{44100, 48000, 96000, 192000} {
+		a, b := newOverviewAcc(sr), newOverviewAcc(sr)
+		a.vector, a.vfp64 = false, false
+		b.vector, b.vfp64 = false, true
+		signal := make([]float32, int(sr)/3+27)
+		for i := range signal {
+			x := float64(i) / sr
+			signal[i] = float32(.35*math.Sin(2*math.Pi*178*x) + .25*math.Sin(2*math.Pi*1610*x) + .15*math.Sin(2*math.Pi*8120*x))
+		}
+		signal[0], signal[len(signal)-1] = 1, -1
+		for len(signal) > 0 {
+			n := min(len(signal), 1471)
+			a.process(signal[:n])
+			b.process(signal[:n])
+			signal = signal[n:]
+		}
+		if !reflect.DeepEqual(a.cells, b.cells) || a.cur != b.cur || a.peakRMS != b.peakRMS {
+			t.Fatalf("%.0f Hz VFP64: different cell energy, absolute sum or peak RMS", sr)
+		}
 	}
 }

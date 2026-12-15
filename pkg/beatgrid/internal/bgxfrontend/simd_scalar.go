@@ -106,3 +106,122 @@ func onsetFluxScalar(re, im, prevLog []float32, n int, initOnly bool) float32 {
 	}
 	return flux
 }
+
+// SumSqF32 returns the sum of squares sum_i float64(xs[i])*float64(xs[i]).
+func SumSqF32(xs []float32) float64 {
+	return sumSqF32Fast(xs)
+}
+
+func sumSqF32Scalar(xs []float32) float64 {
+	var s0, s1, s2, s3 float64
+	i := 0
+	n := len(xs)
+	for ; i+3 < n; i += 4 {
+		v0, v1, v2, v3 := float64(xs[i]), float64(xs[i+1]), float64(xs[i+2]), float64(xs[i+3])
+		s0 += v0 * v0
+		s1 += v1 * v1
+		s2 += v2 * v2
+		s3 += v3 * v3
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
+		v := float64(xs[i])
+		sum += v * v
+	}
+	return sum
+}
+
+func log1pVecF32Scalar(x []float32, n int) {
+	if n <= 0 {
+		return
+	}
+	_ = x[n-1]
+	for k := 0; k < n; k++ {
+		x[k] = fastLog1pf32(x[k])
+	}
+}
+
+func unpackRealScalar(zRe, zIm, rCos, rSin, outRe, outIm []float32, half, limit int) {
+	if limit <= 0 {
+		return
+	}
+	_ = outRe[half]
+	_ = outIm[half]
+	for k := 1; k <= limit; k++ {
+		mk := half - k
+		zrK, ziK := zRe[k], zIm[k]
+		zrM, ziM := zRe[mk], zIm[mk]
+
+		er := float32(0.5) * (zrK + zrM)
+		ei := float32(0.5) * (ziK - ziM)
+		or := float32(0.5) * (ziK + ziM)
+		oi := float32(-0.5) * (zrK - zrM)
+
+		wr := rCos[k]
+		wi := -rSin[k]
+		tr := wr*or - wi*oi
+		ti := wr*oi + wi*or
+
+		outRe[k] = er + tr
+		outIm[k] = ei + ti
+		outRe[mk] = er - tr
+		outIm[mk] = -ei + ti
+	}
+}
+
+func deinterleaveF32Scalar(src, even, odd []float32, nPairs int) {
+	if nPairs <= 0 {
+		return
+	}
+	_ = src[2*nPairs-1]
+	_ = even[nPairs-1]
+	_ = odd[nPairs-1]
+	for i := 0; i < nPairs; i++ {
+		even[i] = src[2*i]
+		odd[i] = src[2*i+1]
+	}
+}
+
+func resampleDecim2SymSplitScalar(even, odd, fEven, fOdd []float32, fCenter float32, dst []float32, nOut, half int) {
+	if nOut <= 0 || half <= 0 {
+		return
+	}
+	_ = dst[nOut-1]
+	cOff := half >> 1
+	cSrc := even
+	if half&1 != 0 {
+		cSrc = odd
+	}
+	nEven := (half + 1) >> 1
+	nOdd := half >> 1
+	for j := 0; j < nOut; j++ {
+		acc := fCenter * cSrc[j+cOff]
+		for m := 0; m < nEven; m++ {
+			acc += fEven[m] * (even[j+m] + even[j+half-m])
+		}
+		for m := 0; m < nOdd; m++ {
+			acc += fOdd[m] * (odd[j+m] + odd[j+half-1-m])
+		}
+		dst[j] = acc
+	}
+}
+
+func resamplePolyBatchScalar(buf, filtFlat, dst []float32, nOut, taps, up, qStep, rStep, p0 int) {
+	if nOut <= 0 {
+		return
+	}
+	_ = dst[nOut-1]
+	off := 0
+	p := p0
+	for k := 0; k < nOut; k++ {
+		row := filtFlat[p*taps : (p+1)*taps]
+		dst[k] = dotF32Fast(row, buf[off:off+taps])
+		off += qStep
+		p += rStep
+		if p >= up {
+			p -= up
+			off++
+		}
+	}
+}
+
