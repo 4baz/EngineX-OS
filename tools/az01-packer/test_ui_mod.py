@@ -663,6 +663,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scBroadcastOn": "broadcast", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
+            "scFxOffOnLoad": "fxOffOnLoad",
             "scStemsEqMode": "stemsEqMode", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
             "scFineTempoMode": "fineTempoMode",
@@ -2353,6 +2354,7 @@ assert.strictEqual(vfx.enabled, false);
             "Master Soft Clipper": ("scMasterLimiter", "masterLimiter", bp.PLAYBACK_ENTRIES),
             "Auto-Gain": ("scAutoGain", "autoGain", bp.PLAYBACK_ENTRIES),
             "Fader Echo": ("scUpfaderEcho", "upfaderEcho", bp.PLAYBACK_ENTRIES),
+            "FX Off on Track Load": ("scFxOffOnLoad", "fxOffOnLoad", bp.PLAYBACK_ENTRIES),
             "Stems EQ Mode": ("scStemsEqMode", "stemsEqMode", bp.PLAYBACK_ENTRIES),
             "Hot Cue Parameter Arrows": ("scHotCueParameterStems", "hotCueParameterStems", bp.PLAYBACK_ENTRIES),
             "Beat Jump Pad Bank": ("scBeatJumpPads", "beatJumpPads", bp.BEAT_JUMP_ENTRIES),
@@ -11435,6 +11437,16 @@ class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
         self.assertIn("scRawCount", waves)
         self.assertIn("waveformsContainer.calculateHeight(true)", height)
         self.assertIn("parent.height", height)
+
+    def test_inactive_orientation_skips_both_vertical_banks(self):
+        path = "Skins/EngineOS/UI/CompositeControls/Waveforms/VerticalWaveforms.qml"
+        patches = bp.edits(False)[path]
+        self.assertEqual(len(patches), 2)
+        for bank in ("left", "right"):
+            _, changed = next(pair for pair in patches if bank + "WaveformLoader" in pair[0])
+            self.assertIn('Config.device.name === "JP07"', changed)
+            self.assertIn("!Config.device.isPlayer", changed)
+            self.assertIn("verticalWaveforms.control.waveformOrientation === Qt.Horizontal", changed)
 
     def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
         patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]

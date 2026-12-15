@@ -51,6 +51,32 @@ software renderer's baseline. Swap timestamps do not identify which frame
 first displays the new layer. No physical button-to-screen latency claim.
 The sandbox checks deck and waveform identity after the transition settles.
 
+### JP07 inactive waveform banks
+
+A follow-up removed unnecessary vertical loaders while horizontal waveforms
+are active on the JP07 four-deck path. This includes the hidden vertical
+renderer inside each waveform. Selecting vertical restored decks 1 and 2,
+then selecting horizontal restored their respective horizontal lanes.
+
+| Layout | Previous A/B setter ms | Updated A/B setter ms | Updated max ms |
+| --- | ---: | ---: | ---: |
+| Grouped legacy | 19.5 / 18 | 12 / 12 | 14 |
+| Grouped proxy | 18 / 18.5 | 11.5 / 12 | 12 |
+| Two-deck proxy | 21 / 21 | 15.5 / 15 | 16 |
+
+Same ARM host, two baseline and four updated samples per direction per
+layout. In the two-deck case additional GUI CPU fell from 24.5/23.5 to
+17.5/18.5 ms. First swaps remained near the renderer baseline (about 85 ms).
+All 24 normal switches and six fresh-load switches selected the expected
+control deck before returning. All three fresh analyses completed, with
+the playing deck advancing. No claim about physical audio continuity.
+
+A separate two-deck rapid run (40 toggles, median spacing 255 ms) returned
+in 15 ms median, 16 ms p95 and maximum. Every active pair and waveform pair
+matched. Use LSW_MODES=4d LSW_RAPID=true LSW_RUNS=12 for a repeat across
+all three layouts. Only compare setter times for rapid runs: neighboring
+switches overlap the standard probe's one-second GUI CPU windows.
+
 ## #464: sample-rate conversion and Key Lock
 
 The supplied 16-bit/44.1 kHz to 32-bit/96 kHz screen captures show inter-impulse

@@ -8,6 +8,7 @@ ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
 # LSW_MODES=default|2d|4d selects the probe suite (4d enables four_deck_waveform=1 on JP07).
 # LSW_ARMS="pack drop" LSW_DROP="<globs in the pack>" times the pack without those files (stock ones load instead).
 # LSW_LOAD=false keeps the decks empty (JC11: its device manager rejects the null audio card).
+# LSW_RAPID=true (JP07, 4d): check repeated presses, not isolated GUI CPU deltas.
 # LSW_COLD=true (JP07, 4d) loads a fresh Deck 3 URI during each layout’s first toggle.
 # LSW_CENSUS=true logs the objects each toggle creates and destroys (LSW NEW/GONE), LSW_PROFILE=1 samples EMain.
 set -euo pipefail
@@ -31,6 +32,11 @@ done
 for pattern in ${LSW_DROP:-}; do
     case "$pattern" in /*|..|../*|*/../*|*/..) echo 'LSW_DROP must stay within the pack' >&2; exit 2 ;; esac
 done
+case ${LSW_RAPID:-false} in
+    false) ;;
+    true) [ "$PRODUCT:$MODES:${LSW_LOAD:-true}:${LSW_COLD:-false}:${LSW_CENSUS:-false}" = JP07:4d:true:false:false ] || exit 2 ;;
+    *) exit 2 ;;
+esac
 case ${LSW_COLD:-false} in
     false) ;;
     true) [ "$PRODUCT:$MODES:${LSW_LOAD:-true}" = JP07:4d:true ] || exit 2 ;;
@@ -121,7 +127,7 @@ if [ "$arm" = drop ]; then (cd "$R/data/enginex/ui/packs/en" && shopt -s globsta
 if [ "${LSW_COLD:-false}" = true ]; then
     for i in 0 1 2; do cp "$R/data/music/t2.wav" "$R/data/music/load-$i.wav"; done
 fi
-sed "s/@COLD@/${LSW_COLD:-false}/; s/@RUNS@/${LSW_RUNS:-12}/; s/@CENSUS@/${LSW_CENSUS:-false}/; s/@LOAD@/${LSW_LOAD:-true}/; s/@MODE@/${LSW_MODES:-default}/" "$REPO/tools/az01-packer/layer-switch-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
+sed "s/@RAPID@/${LSW_RAPID:-false}/; s/@COLD@/${LSW_COLD:-false}/; s/@RUNS@/${LSW_RUNS:-12}/; s/@CENSUS@/${LSW_CENSUS:-false}/; s/@LOAD@/${LSW_LOAD:-true}/; s/@MODE@/${LSW_MODES:-default}/" "$REPO/tools/az01-packer/layer-switch-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
 if [ "$PRODUCT" = JP07 ] && [ "$MODES" = 4d ]; then
     printf 'four_deck_waveform=1\nfour_deck_role=13\n' >> "$R/data/enginex/ui/settings.conf"

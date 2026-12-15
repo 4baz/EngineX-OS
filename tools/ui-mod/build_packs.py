@@ -18430,6 +18430,25 @@ def edits(dev: bool):
     readonly property int visibleWaveformCount: scFastLayers && scStableCount >= 0 ? scStableCount : scRawCount
     readonly property int scRawCount: control.waveformViews.filter(""",
     )]
+    # A hidden vertical bank still binds four waveform renderers to each
+    # layer change. Leave its loaders in place and recreate their content
+    # only when entering vertical view. Keep other boards on the stock path.
+    vertical = []
+    for bank in ("left", "right"):
+        anchor = f"""                id: {bank}WaveformLoader
+                Layout.fillHeight: true
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignCenter
+
+                required property int modelData
+                readonly property PerformanceViewWaveformInterface waveformView: control.getWaveformView(modelData)
+                readonly property PerformanceViewDeckDataInterface deckData: waveformView && waveformView.deckData
+
+                active: waveformView"""
+        vertical.append((anchor, anchor + """ && !(Config.device.name === "JP07" &&
+                    !Config.device.isPlayer && !verticalWaveforms.isPortrait &&
+                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)"""))
+    scaled[wave_dir + "VerticalWaveforms.qml"] = vertical
     scaled[wave_dir + "HorizontalWaveforms.qml"] = [(
         "                    height: Math.min(horizontalWaveforms.waveformMaxHeight, parent.height) -",
         """                    height: Math.min(horizontalWaveforms.waveformMaxHeight,
@@ -18437,6 +18456,21 @@ def edits(dev: bool):
                         !horizontalWaveforms.isPortrait && horizontalWaveforms.visible
                             ? waveformsContainer.calculateHeight(true) : parent.height) -""",
     )]
+    # Each horizontal Waveform also owns a second, invisible vertical
+    # subtree. Its slip renderer still processes active-deck changes.
+    scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"].extend([
+        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+         """        Loader {
+            anchors.fill: parent
+            active: !(Config.device.name === "JP07" && !Config.device.isPlayer &&
+                !waveform.isPortrait && waveform.waveformOrientation === Qt.Horizontal)
+            sourceComponent: Item {
+            anchors.fill: parent
+            visible: waveform.waveformOrientation === Qt.Vertical
+"""),
+        ("        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor",
+         "            }\n        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor"),
+    ])
     # Layer-switch fast path: keep bottom DeckPads persistent across switches while keeping stock decksSwapped
     # on MainViewResponsiveWaveforms so both units show Deck 1 top/left and Deck 2 bottom/right in 2 Waveforms.
     scaled["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"] = [

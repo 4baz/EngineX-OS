@@ -6,6 +6,7 @@ import Planck
 Item {
     id: probe
     visible: false
+    readonly property bool rapid: @RAPID@
     readonly property bool cold: @COLD@
     property real playheadBefore: 0
     property string pathBefore: ""
@@ -109,7 +110,7 @@ Item {
         dismiss(probe.Window.window && probe.Window.window.contentItem)
     }
     Timer {
-        interval: 100; running: true; repeat: true
+        interval: rapid ? 16 : 100; running: true; repeat: true
         onTriggered: {
             if (Date.now() < probe.waitUntil) return
             try { probe.step(Date.now()) } catch (e) { probe.log("ERROR|" + e); running = false }
@@ -182,7 +183,7 @@ Item {
                 stage = 7; waitUntil = now + 400
                 return
             }
-            tPre = Date.now(); cpuPre = cpu(); stage = 4; waitUntil = now + 1000
+            tPre = Date.now(); cpuPre = cpu(); stage = 4; waitUntil = now + (rapid ? 0 : 1000)
         } else if (stage === 7) {
             if (tr("/Engine/Deck3/PlayState").state) throw new Error("Deck 3 still playing")
             pathBefore = tr("/Engine/Deck3/Track/TrackNetworkPath").string
@@ -201,10 +202,18 @@ Item {
             if (player && !is4d) t.incValue(0, 1, 0, true); else t.state = !t.state
             const set = Date.now() - t0, cpuSet = cpu() - cpu0
             const afterIdx = is4d ? (t.state ? 1 : 0) : t.index
+            // Check control routing synchronously, before a frame or timer can hide a late handoff.
+            if (is4d && Config.device.name === "JP07") {
+                const left = Number(tr("/GUI/Decks/DeckLeft/ActiveDeck").string)
+                const right = Number(tr("/GUI/Decks/DeckRight/ActiveDeck").string)
+                if (before === afterIdx || left !== (afterIdx ? 3 : 1) || right !== 2)
+                    throw new Error("late or incorrect layer routing: " + left + "/" + right)
+                log("ROUTE|" + left + "|" + right)
+            }
             const tag = mode === "default" ? (side() || "Deck") : activeModes()[modeIdx].name
             const idx = mode === "default" ? run : globalRun
             log("T0|" + idx + "|" + tag + "|" + t0 + "|set=" + set + "|from=" + before + "|to=" + afterIdx + "|cpuset=" + Math.round(cpuSet))
-            stage = 5; waitUntil = t0 + 1000
+            stage = 5; waitUntil = t0 + (rapid ? 1 : 1000)
         } else if (stage === 5) {
             if (cold && run === 0) {
                 const delta = tr("/Engine/Deck1/Track/TrackPosition").unnormalized - playheadBefore
@@ -222,7 +231,7 @@ Item {
             log("GUI|" + idx + "|extra=" + Math.round(post - cpuPre * span / tPre) + "|post=" + Math.round(post) + "|pre=" + Math.round(cpuPre * span / tPre))
             if (census) { const after = snapshot(); log("NEW|" + idx + "|" + created(seen, after)); log("GONE|" + idx + "|" + created(after, seen)) }
             if (mode === "4d" && Config.device.name === "JP07" && activeModes()[modeIdx].name === "twodeck_4d_proxy") checkPair()
-            run++; globalRun++; stage = 3; waitUntil = now + 1000
+            run++; globalRun++; stage = 3; waitUntil = now + (rapid ? 0 : 1000)
         }
     }
 }
