@@ -203,16 +203,163 @@ static int emit_converted(av_api_t *api, struct SwrContext *swr,
 }
 
 /* Native-rate frames cannot produce more samples than the input frame plus the
- * resampler's small delay. Avoid a swr_get_out_samples query for every codec
- * frame while keeping the same swr_convert path and PCM values. */
+ * resampler's small delay. Fast-path common 1ch/2ch sample formats without
+ * touching swr_convert when no resampling or format switching has occurred. */
 static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
-                                      const uint8_t **in_data, int in_samples,
-                                      int out_channels, float **out_buf, int *out_cap) {
-    int need = in_samples + 256;
+                                      const AVFrame *frame,
+                                      enum AVSampleFormat expected_fmt,
+                                      int in_channels, int64_t in_layout,
+                                      int target_sr, int out_channels,
+                                      float **out_buf, int *out_cap,
+                                      int *used_swr) {
+    int n = frame->nb_samples;
+    if (n <= 0) return 0;
+
+    if (!*used_swr &&
+        frame->sample_rate == target_sr &&
+        frame->channels == in_channels &&
+        frame->format == (int)expected_fmt &&
+        (in_channels == 1 || (in_channels == 2 && (uint64_t)in_layout == AV_CH_LAYOUT_STEREO))) {
+        static const float k_sqrt1_2_f = 0.70710678118654752440f;
+        static const double k_sqrt1_2_d = 0.70710678118654752440;
+        switch (expected_fmt) {
+        case AV_SAMPLE_FMT_FLT: {
+            const float *src = (const float *)frame->data[0];
+            if (in_channels == out_channels) {
+                size_t total = (size_t)n * (size_t)out_channels;
+                return fwrite(src, sizeof(float), total, stdout) == total ? n : -1;
+            }
+            if (realloc_out_floats(out_buf, out_cap, n, 1) != 0) return -1;
+            float *dst = *out_buf;
+            for (int i = 0; i < n; i++) {
+                dst[i] = k_sqrt1_2_f * src[i * 2] + k_sqrt1_2_f * src[i * 2 + 1];
+            }
+            return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+        }
+        case AV_SAMPLE_FMT_FLTP: {
+            const float *ch0 = (const float *)frame->extended_data[0];
+            if (in_channels == 1) {
+                return fwrite(ch0, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            const float *ch1 = (const float *)frame->extended_data[1];
+            if (realloc_out_floats(out_buf, out_cap, n, out_channels) != 0) return -1;
+            float *dst = *out_buf;
+            if (out_channels == 1) {
+                for (int i = 0; i < n; i++) {
+                    dst[i] = k_sqrt1_2_f * ch0[i] + k_sqrt1_2_f * ch1[i];
+                }
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            for (int i = 0; i < n; i++) {
+                dst[i * 2] = ch0[i];
+                dst[i * 2 + 1] = ch1[i];
+            }
+            size_t total = (size_t)n * 2U;
+            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+        }
+        case AV_SAMPLE_FMT_S16: {
+            const int16_t *src = (const int16_t *)frame->data[0];
+            if (realloc_out_floats(out_buf, out_cap, n, out_channels) != 0) return -1;
+            float *dst = *out_buf;
+            if (in_channels == 1) {
+                const float k = 1.0f / 32768.0f;
+                for (int i = 0; i < n; i++) dst[i] = (float)src[i] * k;
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            if (out_channels == 1) {
+                const float k = k_sqrt1_2_f / 32768.0f;
+                for (int i = 0; i < n; i++) {
+                    dst[i] = (float)((int32_t)src[i * 2] + (int32_t)src[i * 2 + 1]) * k;
+                }
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            const float k = 1.0f / 32768.0f;
+            size_t total = (size_t)n * 2U;
+            for (size_t i = 0; i < total; i++) dst[i] = (float)src[i] * k;
+            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+        }
+        case AV_SAMPLE_FMT_S16P: {
+            const int16_t *ch0 = (const int16_t *)frame->extended_data[0];
+            if (realloc_out_floats(out_buf, out_cap, n, out_channels) != 0) return -1;
+            float *dst = *out_buf;
+            if (in_channels == 1) {
+                const float k = 1.0f / 32768.0f;
+                for (int i = 0; i < n; i++) dst[i] = (float)ch0[i] * k;
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            const int16_t *ch1 = (const int16_t *)frame->extended_data[1];
+            if (out_channels == 1) {
+                const float k = k_sqrt1_2_f / 32768.0f;
+                for (int i = 0; i < n; i++) {
+                    dst[i] = (float)((int32_t)ch0[i] + (int32_t)ch1[i]) * k;
+                }
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            const float k = 1.0f / 32768.0f;
+            for (int i = 0; i < n; i++) {
+                dst[i * 2] = (float)ch0[i] * k;
+                dst[i * 2 + 1] = (float)ch1[i] * k;
+            }
+            size_t total = (size_t)n * 2U;
+            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+        }
+        case AV_SAMPLE_FMT_S32: {
+            const int32_t *src = (const int32_t *)frame->data[0];
+            if (realloc_out_floats(out_buf, out_cap, n, out_channels) != 0) return -1;
+            float *dst = *out_buf;
+            if (in_channels == 1) {
+                const double k = 1.0 / 2147483648.0;
+                for (int i = 0; i < n; i++) dst[i] = (float)((double)src[i] * k);
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            if (out_channels == 1) {
+                const double k = k_sqrt1_2_d / 2147483648.0;
+                for (int i = 0; i < n; i++) {
+                    dst[i] = (float)(((double)src[i * 2] + (double)src[i * 2 + 1]) * k);
+                }
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            const double k = 1.0 / 2147483648.0;
+            size_t total = (size_t)n * 2U;
+            for (size_t i = 0; i < total; i++) dst[i] = (float)((double)src[i] * k);
+            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+        }
+        case AV_SAMPLE_FMT_S32P: {
+            const int32_t *ch0 = (const int32_t *)frame->extended_data[0];
+            if (realloc_out_floats(out_buf, out_cap, n, out_channels) != 0) return -1;
+            float *dst = *out_buf;
+            if (in_channels == 1) {
+                const double k = 1.0 / 2147483648.0;
+                for (int i = 0; i < n; i++) dst[i] = (float)((double)ch0[i] * k);
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            const int32_t *ch1 = (const int32_t *)frame->extended_data[1];
+            if (out_channels == 1) {
+                const double k = k_sqrt1_2_d / 2147483648.0;
+                for (int i = 0; i < n; i++) {
+                    dst[i] = (float)(((double)ch0[i] + (double)ch1[i]) * k);
+                }
+                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            }
+            const double k = 1.0 / 2147483648.0;
+            for (int i = 0; i < n; i++) {
+                dst[i * 2] = (float)((double)ch0[i] * k);
+                dst[i * 2 + 1] = (float)((double)ch1[i] * k);
+            }
+            size_t total = (size_t)n * 2U;
+            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+        }
+        default:
+            break;
+        }
+    }
+
+    *used_swr = 1;
+    int need = n + 256;
     if (need < 16384) need = 16384;
     if (realloc_out_floats(out_buf, out_cap, need, out_channels) != 0) return -1;
     uint8_t *dst[1] = {(uint8_t *)(*out_buf)};
-    int got = api->swr_convert(swr, dst, need, in_data, in_samples);
+    int got = api->swr_convert(swr, dst, need, (const uint8_t **)frame->extended_data, n);
     if (got < 0) return -1;
     if (got > 0 && fwrite(*out_buf, sizeof(float) * (size_t)out_channels, (size_t)got, stdout) != (size_t)got) {
         return -1;
@@ -685,6 +832,9 @@ int main(int argc, char **argv) {
     float *out_buf = NULL;
     int out_cap = 0;
     int rc = 0;
+    int used_swr = (target_sr != ctx->sample_rate);
+    const enum AVSampleFormat expected_fmt = ctx->sample_fmt;
+    const int in_channels = ctx->channels;
 
     int read_ret;
     while ((read_ret = api.av_read_frame(fmt, pkt)) >= 0) {
@@ -695,8 +845,8 @@ int main(int argc, char **argv) {
                 if (sret >= 0 || sret == AVERROR(EAGAIN)) {
                     while (api.avcodec_receive_frame(ctx, frame) >= 0) {
                         drained = 1;
-                        int emitted = target_sr == ctx->sample_rate
-                            ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, &out_buf, &out_cap)
+                        int emitted = !used_swr
+                            ? emit_converted_native_rate(&api, swr, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, &out_buf, &out_cap, &used_swr)
                             : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, &out_buf, &out_cap);
                         if (emitted < 0) {
                             rc = 1;
@@ -729,8 +879,8 @@ int main(int argc, char **argv) {
     if (rc == 0) {
         api.avcodec_send_packet(ctx, NULL);
         while (api.avcodec_receive_frame(ctx, frame) >= 0) {
-            int emitted = target_sr == ctx->sample_rate
-                ? emit_converted_native_rate(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, &out_buf, &out_cap)
+            int emitted = !used_swr
+                ? emit_converted_native_rate(&api, swr, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, &out_buf, &out_cap, &used_swr)
                 : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, &out_buf, &out_cap);
             if (emitted < 0) {
                 rc = 1;
@@ -740,7 +890,7 @@ int main(int argc, char **argv) {
             api.av_frame_unref(frame);
         }
     }
-    if (rc == 0) {
+    if (rc == 0 && used_swr) {
         for (;;) {
             int got = emit_converted(&api, swr, NULL, 0, out_channels, &out_buf, &out_cap);
             if (got < 0) { rc = 1; break; }

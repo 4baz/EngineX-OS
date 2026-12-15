@@ -274,3 +274,215 @@ func TestActivationKernelsTailsAndSaturation(t *testing.T) {
 		}
 	}
 }
+
+func TestSDOTvsFP32Microkernels(t *testing.T) {
+	var sc sgemmI8Scratch
+	for _, shape := range [][3]int{{1, 8, 4}, {3, 16, 12}, {7, 24, 20}, {8, 64, 128}, {9, 64, 256}, {17, 128, 384}, {64, 256, 128}} {
+		m, n, k := shape[0], shape[1], shape[2]
+		kPad := pad4(k)
+		nPad := pad8(n)
+		a := make([]float32, m*kPad)
+		for r := 0; r < m; r++ {
+			if r == 2 && m > 4 {
+				// Leave row 2 all-zero to test zero-row handling.
+				continue
+			}
+			for c := 0; c < k; c++ {
+				a[r*kPad+c] = float32(math.Sin(float64(r*17+c*7+1) * 0.19))
+			}
+		}
+		wI8 := make([]int8, n*k)
+		wSc := make([]float32, n)
+		for oc := 0; oc < n; oc++ {
+			wSc[oc] = 0.004 * (1.0 + float32(oc%7)*0.25)
+			for c := 0; c < k; c++ {
+				wI8[oc*k+c] = int8(((oc*13 + c*29 + 5) % 241) - 120)
+			}
+		}
+		pm := packRowMajorI8(wI8, wSc, nil, n, k)
+		cI8 := make([]float32, m*nPad)
+		cRef := make([]float32, m*nPad)
+		sgemmPackedI8Fast(a, m, kPad, &pm, cI8, nPad, &sc)
+		sgemmPackedScalar(a, m, kPad, pm.data, nPad, kPad, cRef, nPad)
+
+		var sumAbs, maxAbs float64
+		for i := range cI8 {
+			if math.IsNaN(float64(cI8[i])) || math.IsInf(float64(cI8[i]), 0) {
+				t.Fatalf("shape %v non-finite cI8[%d]=%v", shape, i, cI8[i])
+			}
+			d := math.Abs(float64(cI8[i] - cRef[i]))
+			sumAbs += d
+			if d > maxAbs {
+				maxAbs = d
+			}
+		}
+		mae := sumAbs / float64(len(cI8))
+		if mae > 0.02 || maxAbs > 0.12 {
+			t.Fatalf("SDOT shape %v drift too large: MAE=%g max=%g", shape, mae, maxAbs)
+		}
+	}
+}
+
+func TestTiledDiagSSMAndGLUAndBNParity(t *testing.T) {
+	for _, tc := range []struct {
+		T, h int
+	}{
+		{1, 16},
+		{127, 64},
+		{128, 126},
+		{129, 128},
+		{300, 128},
+	} {
+		T, h := tc.T, tc.h
+		hPad := pad4(h)
+		hVec4 := hPad / 4
+		paramsFW := make([]float32, hVec4*32)
+		paramsBW := make([]float32, hVec4*32)
+		for v := 0; v < hVec4; v++ {
+			for lane := 0; lane < 4; lane++ {
+				b := v * 32
+				r := 0.85 - 0.03*float64(lane)
+				th := 0.25 + 0.1*float64(v+lane)
+				paramsFW[b+0+lane] = 0.8 + 0.05*float32(lane)
+				paramsFW[b+4+lane] = -0.1
+				paramsFW[b+8+lane] = float32(r * math.Cos(th))
+				paramsFW[b+12+lane] = float32(r * math.Sin(th))
+				paramsFW[b+16+lane] = float32(math.Sqrt(1.0 - r*r))
+				paramsFW[b+20+lane] = 0.4
+				paramsFW[b+24+lane] = -0.2
+				paramsFW[b+28+lane] = 0.3
+
+				paramsBW[b+0+lane] = 0.9 - 0.04*float32(lane)
+				paramsBW[b+4+lane] = 0.05
+				paramsBW[b+8+lane] = float32(r * math.Cos(-th))
+				paramsBW[b+12+lane] = float32(r * math.Sin(-th))
+				paramsBW[b+16+lane] = float32(math.Sqrt(1.0 - r*r))
+				paramsBW[b+20+lane] = -0.3
+				paramsBW[b+24+lane] = 0.25
+				paramsBW[b+28+lane] = 0.2
+			}
+		}
+		x := make([]float32, T*hPad)
+		for i := range x {
+			x[i] = float32(math.Sin(float64(i)*0.07)) * 1.2
+		}
+		bufFast := make([]float32, T*hPad)
+		bufRef := make([]float32, T*hPad)
+		stF0, stF1 := make([]float32, hPad*2), make([]float32, hPad*2)
+		stR0, stR1 := make([]float32, hPad*2), make([]float32, hPad*2)
+
+		diagSSMFwdBwdGeluFast(x, bufFast, paramsFW, paramsBW, stF0, stF1, T, h, hPad)
+		diagSSMPassScalar(x, bufRef, paramsFW, stR0, T, hPad, false)
+		diagSSMPassScalar(x, bufRef, paramsBW, stR1, T, hPad, true)
+		geluInplaceScalar(bufRef, T*hPad)
+		if h != hPad {
+			for tt := 0; tt < T; tt++ {
+				for ch := h; ch < hPad; ch++ {
+					bufRef[tt*hPad+ch] = 0
+				}
+			}
+		}
+		var maxSSM float64
+		for i := range bufFast {
+			if d := math.Abs(float64(bufFast[i] - bufRef[i])); d > maxSSM {
+				maxSSM = d
+			}
+		}
+		if maxSSM > 6e-4 {
+			t.Fatalf("T=%d h=%d diagSSMFwdBwdGeluFast max diff %g > 6e-4", T, h, maxSSM)
+		}
+
+		// Batched GLU tile vs scalar
+		pwStride := pad8(2 * h)
+		pwOut := make([]float32, T*pwStride)
+		for i := range pwOut {
+			pwOut[i] = float32(math.Cos(float64(i)*0.11)) * 1.5
+		}
+		bA := make([]float32, h)
+		bG := make([]float32, h)
+		for c := 0; c < h; c++ {
+			bA[c] = 0.05 * float32(c%5)
+			bG[c] = -0.1 * float32(c%7)
+		}
+		xTile := append([]float32(nil), x...)
+		xTileRef := append([]float32(nil), x...)
+		gluResidualTileFast(xTile, pwOut, bA, bG, T, h, hPad, pwStride)
+		gluResidualTileScalar(xTileRef, pwOut, bA, bG, T, h, hPad, pwStride)
+		for i := range xTile {
+			if d := math.Abs(float64(xTile[i] - xTileRef[i])); d > 1e-4 {
+				t.Fatalf("T=%d h=%d gluResidualTileFast[%d] diff %g > 1e-4", T, h, i, d)
+			}
+		}
+	}
+
+	// Vectorized bn_in rows vs scalar
+	rows := 17
+	stride := 132
+	src := make([]float32, rows*stride)
+	for i := range src {
+		src[i] = float32(math.Sin(float64(i) * 0.09))
+	}
+	sc := make([]float32, 128)
+	bi := make([]float32, 128)
+	for i := range sc {
+		sc[i] = 0.7 + float32(i)*0.01
+		bi[i] = -0.3 + float32(i)*0.005
+	}
+	dstFast := make([]float32, rows*128)
+	dstRef := make([]float32, rows*128)
+	bnInRowsFast(src, dstFast, sc, bi, rows, stride, 128)
+	bnInRowsScalar(src, dstRef, sc, bi, rows, stride, 128)
+	for i := range dstFast {
+		if d := math.Abs(float64(dstFast[i] - dstRef[i])); d > 1e-5 {
+			t.Fatalf("bnInRowsFast[%d] diff %g > 1e-5", i, d)
+		}
+	}
+}
+
+func TestD128SDOTParity(t *testing.T) {
+	bI8 := makeSyntheticBGXW(t, "D", true)
+	m, err := LoadReader(bytes.NewReader(bI8))
+	if err != nil {
+		t.Fatalf("Load synthetic D INT8: %v", err)
+	}
+	T := 180
+	mel := make([]float32, T*128)
+	for i := range mel {
+		mel[i] = float32(math.Sin(float64(i)*0.027) * 0.8)
+	}
+	// Run with current SDOT state, then force FP32 fallback (and restore on defer) on arm64.
+	outA, err := m.Forward(mel, T)
+	if err != nil {
+		t.Fatalf("Forward SDOT: %v", err)
+	}
+	var probDiffSum float64
+	var outB Output
+	if runtime.GOARCH == "arm64" && hasDotProd() {
+		// Compare against FP32 fallback path on the exact same INT8 weights.
+		saved := m.stem.conv2.hasI8
+		m.stem.conv2.hasI8 = false
+		m.stem.proj.hasI8 = false
+		for i := range m.coreD.blocks {
+			m.coreD.blocks[i].pw.hasI8 = false
+		}
+		defer func() {
+			m.stem.conv2.hasI8 = saved
+			m.stem.proj.hasI8 = saved
+			for i := range m.coreD.blocks {
+				m.coreD.blocks[i].pw.hasI8 = saved
+			}
+		}()
+		outB, err = m.Forward(mel, T)
+		if err != nil {
+			t.Fatalf("Forward FP32 fallback: %v", err)
+		}
+		for i := 0; i < T; i++ {
+			probDiffSum += math.Abs(Sigmoid64(float64(outA.BeatLogit[i])) - Sigmoid64(float64(outB.BeatLogit[i])))
+			probDiffSum += math.Abs(Sigmoid64(float64(outA.DownLogit[i])) - Sigmoid64(float64(outB.DownLogit[i])))
+		}
+		probMAE := probDiffSum / float64(2*T)
+		if probMAE > 0.001 {
+			t.Fatalf("SDOT vs FP32 fallback prob MAE %g > 0.001", probMAE)
+		}
+	}
+}

@@ -28,6 +28,7 @@ type stemScratch struct {
 	c2Out   []float32 // [chunk*8*conv2.nPad]
 	pooled  []float32 // [chunk*proj.kPad]
 	projOut []float32 // [chunk*proj.nPad]
+	gemmSc  sgemmI8Scratch
 }
 
 func (s *stemLayer) newScratch() *stemScratch {
@@ -124,27 +125,37 @@ func loadStem(f *BGXWFile) (*stemLayer, error) {
 		}
 	}
 
-	// Dequantize and reorder conv2 from (oc, ic, dt, df) -> (oc, dt, df, ic) for zero-transpose im2col
+	// Reorder conv2 from (oc, ic, dt, df) -> (oc, dt, df, ic) for zero-transpose im2col
 	in2 := 12 * c1
-	c2F32 := make([]float32, c2*in2)
-	for oc := 0; oc < c2; oc++ {
-		var sc float32 = 1.0
-		if c2W.DType == DTypeInt8PerChan {
-			sc = c2W.Scales[oc]
-		}
-		for ic := 0; ic < c1; ic++ {
-			for dt := 0; dt < 3; dt++ {
-				for df := 0; df < 4; df++ {
-					srcIdx := ((oc*c1+ic)*3+dt)*4 + df
-					dstK := (dt*4+df)*c1 + ic
-					if c2W.DType == DTypeFP32 {
+	var conv2Mat packedMatrix
+	if c2W.DType == DTypeFP32 {
+		c2F32 := make([]float32, c2*in2)
+		for oc := 0; oc < c2; oc++ {
+			for ic := 0; ic < c1; ic++ {
+				for dt := 0; dt < 3; dt++ {
+					for df := 0; df < 4; df++ {
+						srcIdx := ((oc*c1+ic)*3+dt)*4 + df
+						dstK := (dt*4+df)*c1 + ic
 						c2F32[oc*in2+dstK] = c2W.F32[srcIdx]
-					} else {
-						c2F32[oc*in2+dstK] = float32(c2W.I8[srcIdx]) * sc
 					}
 				}
 			}
 		}
+		conv2Mat = packRowMajorF32(c2F32, c2B.F32, c2, in2)
+	} else {
+		c2I8 := make([]int8, c2*in2)
+		for oc := 0; oc < c2; oc++ {
+			for ic := 0; ic < c1; ic++ {
+				for dt := 0; dt < 3; dt++ {
+					for df := 0; df < 4; df++ {
+						srcIdx := ((oc*c1+ic)*3+dt)*4 + df
+						dstK := (dt*4+df)*c1 + ic
+						c2I8[oc*in2+dstK] = c2W.I8[srcIdx]
+					}
+				}
+			}
+		}
+		conv2Mat = packRowMajorI8(c2I8, c2W.Scales, c2B.F32, c2, in2)
 	}
 
 	initActLUTs()
@@ -155,7 +166,7 @@ func loadStem(f *BGXWFile) (*stemLayer, error) {
 		bnInScale: bnS.F32,
 		bnInBias:  bnB.F32,
 		conv1:     packRowMajorF32(c1F32, c1B.F32, c1, 12),
-		conv2:     packRowMajorF32(c2F32, c2B.F32, c2, in2),
+		conv2:     conv2Mat,
 		proj:      packLinearWeight(projLW),
 	}, nil
 }
@@ -205,25 +216,11 @@ func (s *stemLayer) forwardChunk(x []float32, xBase, totalT, t0, t1 int, dst []f
 	}
 
 	// Step 1: bn_in on [bnStart .. bnEnd)
-	bnScale := s.bnInScale
-	bnBias := s.bnInBias
-	bnBuf := sc.bnBuf
-	_ = bnScale[127]
-	_ = bnBias[127]
-	for t := bnStart; t < bnEnd; t++ {
-		srcOff := (t - xBase) * 128
-		srcRow := x[srcOff : srcOff+128]
-		dstOff := (t - bnStart) * 128
-		dstRow := bnBuf[dstOff : dstOff+128]
-		_ = srcRow[127]
-		_ = dstRow[127]
-		for m := 0; m < 128; m += 4 {
-			dstRow[m] = srcRow[m]*bnScale[m] + bnBias[m]
-			dstRow[m+1] = srcRow[m+1]*bnScale[m+1] + bnBias[m+1]
-			dstRow[m+2] = srcRow[m+2]*bnScale[m+2] + bnBias[m+2]
-			dstRow[m+3] = srcRow[m+3]*bnScale[m+3] + bnBias[m+3]
-		}
+	bnRows := bnEnd - bnStart
+	if bnRows > 0 {
+		bnInRowsFast(x[(bnStart-xBase)*128:], sc.bnBuf, s.bnInScale, s.bnInBias, bnRows, 128, 128)
 	}
+	bnBuf := sc.bnBuf
 
 	// Step 2: conv1 im2col [c1Count * 32, 12] + GEMM + bias + GELU -> c1Buf [c1Count, 32, c1]
 	c1Count := c1End - c1Start
@@ -314,7 +311,7 @@ func (s *stemLayer) forwardChunk(x []float32, xBase, totalT, t0, t1 int, dst []f
 	}
 	c2NPad := s.conv2.nPad
 	c2Out := sc.c2Out
-	sgemmPacked(c2Im, tb*8, kPad2, &s.conv2, c2Out, c2NPad)
+	sgemmPackedWithScratch(c2Im, tb*8, kPad2, &s.conv2, c2Out, c2NPad, &sc.gemmSc)
 
 	// Vectorized bias + GELU across all tb*8 rows, then pure max_pool2d(1, 2) into pooled [tb, proj.kPad]
 	c2Bias := s.conv2.bias
@@ -344,7 +341,7 @@ func (s *stemLayer) forwardChunk(x []float32, xBase, totalT, t0, t1 int, dst []f
 	pNPad := s.proj.nPad
 	pOut := sc.projOut
 	pBias := s.proj.bias
-	sgemmPacked(pooled, tb, kPadP, &s.proj, pOut, pNPad)
+	sgemmPackedWithScratch(pooled, tb, kPadP, &s.proj, pOut, pNPad, &sc.gemmSc)
 	addBiasGeluRowsFast(pOut, pBias, tb, pad4(h), pNPad)
 	for lt := 0; lt < tb; lt++ {
 		src := pOut[lt*pNPad : lt*pNPad+h]

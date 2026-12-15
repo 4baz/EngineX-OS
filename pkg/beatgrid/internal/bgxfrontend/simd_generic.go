@@ -24,5 +24,29 @@ func fft32Radix4StageFast(re, im, stageW []float32, n, q int) bool {
 	return false
 }
 
+func sumSqF32Fast(xs []float32) float64 {
+	return sumSqF32Scalar(xs)
+}
+
+func log1pVecF32Fast(x []float32, n int) {
+	log1pVecF32Scalar(x, n)
+}
+
+func unpackRealFast(zRe, zIm, rCos, rSin, outRe, outIm []float32, half int) int {
+	return 0
+}
+
+func deinterleaveF32Fast(src, even, odd []float32, nPairs int) {
+	deinterleaveF32Scalar(src, even, odd, nPairs)
+}
+
+func resampleDecim2SymSplitFast(even, odd, fEven, fOdd []float32, fCenter float32, dst []float32, nOut, half int) {
+	resampleDecim2SymSplitScalar(even, odd, fEven, fOdd, fCenter, dst, nOut, half)
+}
+
+func resamplePolyBatchFast(buf, filtFlat, dst []float32, nOut, taps, up, qStep, rStep, p0 int) {
+	resamplePolyBatchScalar(buf, filtFlat, dst, nOut, taps, up, qStep, rStep, p0)
+}
+
 // Keep unused math import satisfied if needed in other files.
 var _ = math.Sqrt

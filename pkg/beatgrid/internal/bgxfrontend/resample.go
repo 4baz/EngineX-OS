@@ -36,7 +36,10 @@ type resamplePlan struct {
 	taps      int
 	nPhases   int
 	filt      [][]float32 // [up][taps] when rational, else [nPhases+1][taps]
+	filtFlat  []float32   // contiguous [up * taps] backing filt rows when rational
 	fHalf     []float32   // symmetric first half of phase 0 (for up == 1 fast path)
+	fHalfEven []float32   // even-indexed taps fHalf[0], fHalf[2], ...
+	fHalfOdd  []float32   // odd-indexed taps fHalf[1], fHalf[3], ...
 	fCenter   float32     // center tap of phase 0
 }
 
@@ -111,14 +114,28 @@ func getResamplePlan(srcRate, dstRate int) *resamplePlan {
 	if rational {
 		plan.nPhases = up
 		plan.filt = make([][]float32, up)
+		plan.filtFlat = make([]float32, up*taps)
 		for p := 0; p < up; p++ {
-			plan.filt[p] = buildRow(float64(p) / float64(up))
+			row := buildRow(float64(p) / float64(up))
+			dstRow := plan.filtFlat[p*taps : (p+1)*taps]
+			copy(dstRow, row)
+			plan.filt[p] = dstRow
 		}
 		if up == 1 {
 			f0 := plan.filt[0]
 			plan.fCenter = f0[halfWidth]
 			plan.fHalf = make([]float32, halfWidth)
 			copy(plan.fHalf, f0[:halfWidth])
+			nEven := (halfWidth + 1) >> 1
+			nOdd := halfWidth >> 1
+			plan.fHalfEven = make([]float32, nEven)
+			plan.fHalfOdd = make([]float32, nOdd)
+			for m := 0; m < nEven; m++ {
+				plan.fHalfEven[m] = plan.fHalf[2*m]
+			}
+			for m := 0; m < nOdd; m++ {
+				plan.fHalfOdd[m] = plan.fHalf[2*m+1]
+			}
 		}
 	} else {
 		const nPhases = 256
@@ -147,6 +164,8 @@ type StreamResampler struct {
 	dstRate    int
 	plan       *resamplePlan
 	buf        []float32 // history + current samples
+	evenBuf    []float32 // scratch for split 2:1 decimation
+	oddBuf     []float32 // scratch for split 2:1 decimation
 	bufStart   int64     // global source sample index of buf[0]
 	nextOutIdx int64     // next output sample index to produce
 	totalSrc   int64     // total source samples received so far
@@ -263,7 +282,24 @@ func (r *StreamResampler) emitUpTo(limit int64, byOutIdx bool, dst []float32) []
 					} else {
 						dst = dst[:oldLen+count]
 					}
-					resampleDecim2SymFast(buf[base0:], plan.fHalf, plan.fCenter, dst[oldLen:oldLen+count], count, hw)
+					if hw > 0 {
+						nPairs := count + hw - 1
+						if cap(r.evenBuf) < nPairs+1 {
+							r.evenBuf = make([]float32, nPairs+1)
+						} else {
+							r.evenBuf = r.evenBuf[:nPairs+1]
+						}
+						if cap(r.oddBuf) < nPairs {
+							r.oddBuf = make([]float32, nPairs)
+						} else {
+							r.oddBuf = r.oddBuf[:nPairs]
+						}
+						deinterleaveF32Fast(buf[base0:], r.evenBuf, r.oddBuf, nPairs)
+						r.evenBuf[nPairs] = buf[base0+2*nPairs]
+						resampleDecim2SymSplitFast(r.evenBuf, r.oddBuf, plan.fHalfEven, plan.fHalfOdd, plan.fCenter, dst[oldLen:oldLen+count], count, hw)
+					} else {
+						resampleDecim2SymFast(buf[base0:], plan.fHalf, plan.fCenter, dst[oldLen:oldLen+count], count, hw)
+					}
 					r.nextOutIdx = intEnd
 				}
 			}
@@ -292,6 +328,63 @@ func (r *StreamResampler) emitUpTo(limit int64, byOutIdx bool, dst []float32) []
 		prod := r.nextOutIdx * down
 		center := prod / up
 		p := int(prod % up)
+		// Left boundary samples where base = (center - bufStart) - hw < 0
+		for {
+			if byOutIdx && r.nextOutIdx >= limit {
+				return dst
+			}
+			if !byOutIdx && center > limit {
+				return dst
+			}
+			base := int(center-bufStart) - hw
+			if base >= 0 {
+				break
+			}
+			row := plan.filt[p]
+			var acc float32
+			for k := 0; k < taps; k++ {
+				if idx := base + k; idx >= 0 && idx < bufLen {
+					acc += buf[idx] * row[k]
+				}
+			}
+			dst = append(dst, acc)
+			r.nextOutIdx++
+			center += qStep
+			p += int(rStep)
+			if p >= int(up) {
+				p -= int(up)
+				center++
+			}
+		}
+		// Bulk interior samples where base >= 0 and base + taps <= bufLen
+		maxCenter := bufStart + int64(bufLen+hw-taps)
+		if !byOutIdx && limit < maxCenter {
+			maxCenter = limit
+		}
+		if maxCenter >= 0 {
+			intEnd := (maxCenter*up+up-1)/down + 1
+			if byOutIdx && limit < intEnd {
+				intEnd = limit
+			}
+			if intEnd > r.nextOutIdx {
+				count := int(intEnd - r.nextOutIdx)
+				oldLen := len(dst)
+				if cap(dst) < oldLen+count {
+					nb := make([]float32, oldLen+count, maxInt(oldLen+count, cap(dst)*2))
+					copy(nb, dst)
+					dst = nb
+				} else {
+					dst = dst[:oldLen+count]
+				}
+				base0 := int(center-bufStart) - hw
+				resamplePolyBatchFast(buf[base0:], plan.filtFlat, dst[oldLen:oldLen+count], count, taps, int(up), int(qStep), int(rStep), p)
+				r.nextOutIdx = intEnd
+				prod = r.nextOutIdx * down
+				center = prod / up
+				p = int(prod % up)
+			}
+		}
+		// Right boundary samples (only during Flush)
 		for {
 			if byOutIdx && r.nextOutIdx >= limit {
 				break

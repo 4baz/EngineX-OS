@@ -15,24 +15,25 @@ type BarPhaseSegment struct {
 	EndT      float64 `json:"end_t"`
 }
 
-// Config holds parameters for Global Grid Solver v1.2 / v1.3.
+// Config holds parameters for Global Grid Solver v1.2 / v1.3 / v1.4.
 // DefaultV12Config() returns the frozen commit 55fc81c parameters.
 // DefaultV13Config() returns the v1.3 parameters.
+// DefaultV14Config() returns the v1.4 parameters.
 type Config struct {
-	FPS           float64
-	Meter         int
-	EpsMs         float64
-	KnotStep      int
-	LamTV         float64
-	FitThr        float64
-	AssignTol     float64
-	HuberDelta    float64
-	PeakMode      string // "frame" (v1.2/v1.3 default) or "parabolic" (v1.1 default)
-	OnsetFloor    float64
-	Prior4        float64
-	EpsTV         float64 // v1.3 Charbonnier smoothing (default 1e-6)
-	RhoRidge      float64 // v1.3 ridge regularization (default 1e-12)
-	GammaSlipBars float64 // v1.3 dynamic bar-phase Viterbi penalty in clean-bar units (default 2.5)
+	FPS            float64
+	Meter          int
+	EpsMs          float64
+	KnotStep       int
+	LamTV          float64
+	FitThr         float64
+	AssignTol      float64
+	HuberDelta     float64
+	PeakMode       string // "frame" (v1.2/v1.3 default) or "parabolic" (v1.1 default)
+	OnsetFloor     float64
+	Prior4         float64
+	EpsTV          float64 // v1.3 Charbonnier smoothing (default 1e-6)
+	RhoRidge       float64 // v1.3 ridge regularization (default 1e-12)
+	GammaSlipBars  float64 // v1.3 dynamic bar-phase Viterbi penalty in clean-bar units (default 2.5)
 }
 
 // DefaultV12Config returns the frozen BeatGridX solver v1.2 parameters (commit 55fc81c).
@@ -74,12 +75,19 @@ func DefaultV13Config() Config {
 	}
 }
 
+// DefaultV14Config returns the BeatGridX solver v1.4 parameters (metrical-ratio
+// candidates, 1-to-1 period-relative peak F1, midpoint contrast, downbeat bar scoring).
+func DefaultV14Config() Config {
+	return DefaultV13Config()
+}
+
 // SolverInfo carries diagnostic metadata matching the BeatGridX Python solver dictionary.
 type SolverInfo struct {
 	Version                             string            `json:"version,omitempty"`
 	PhaseS                              float64           `json:"phase_s,omitempty"`
 	PeriodS                             float64           `json:"period_s,omitempty"`
 	PeakF                               float64           `json:"peak_f,omitempty"`
+	V14Score                            *float64          `json:"v14_score,omitempty"`
 	T4TStat                             *float64          `json:"t4_tstat,omitempty"`
 	DynamicFlag                         *bool             `json:"dynamic_flag,omitempty"`
 	BarPosMeans                         []float64         `json:"bar_pos_means,omitempty"`

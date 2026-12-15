@@ -348,7 +348,8 @@ func (p *RealFFT32Plan) unpackReal(zRe, zIm, outRe, outIm []float32) {
 	quarter := half >> 1
 	_ = outRe[half]
 	_ = outIm[half]
-	for k := 1; k <= quarter; k++ {
+	start := unpackRealFast(zRe, zIm, rCos, rSin, outRe, outIm, half) + 1
+	for k := start; k <= quarter; k++ {
 		mk := half - k
 		zrK, ziK := zRe[k], zIm[k]
 		zrM, ziM := zRe[mk], zIm[mk]

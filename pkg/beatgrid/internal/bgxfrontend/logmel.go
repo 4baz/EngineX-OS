@@ -298,8 +298,9 @@ func (e *LogMelExtractor) computeFrame(frame []float32, dst []float32) {
 		for ; j < nw; j++ {
 			sum += s[j] * w[j]
 		}
-		dst[m] = fastLog1pf32(sum)
+		dst[m] = sum
 	}
+	log1pVecF32Fast(dst, e.NMels)
 }
 
 // LogMelStream computes exact reflect-padded Beat This! log-mel spectrograms incrementally

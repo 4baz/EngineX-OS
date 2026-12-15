@@ -538,3 +538,29 @@ func TestBiquadSIMDARMv7Float32PrecisionGate(t *testing.T) {
 		t.Logf("NEON capability=%t, %d Hz, float32 vs float64 maximum absolute low-band error %.9g", hasMonoPeakSIMD, sr, maxErr)
 	}
 }
+
+func TestOverview3BandVFP64BitExact(t *testing.T) {
+	if !hasOverview3BandVFP64 {
+		t.Skip("ARMv7 VFP64 3-band overview unavailable")
+	}
+	for _, sr := range []float64{44100, 48000, 96000, 192000} {
+		a, b := newOverviewAcc(sr), newOverviewAcc(sr)
+		a.vector, a.vfp64 = false, false
+		b.vector, b.vfp64 = false, true
+		signal := make([]float32, int(sr)/3+27)
+		for i := range signal {
+			x := float64(i) / sr
+			signal[i] = float32(.35*math.Sin(2*math.Pi*178*x) + .25*math.Sin(2*math.Pi*1610*x) + .15*math.Sin(2*math.Pi*8120*x))
+		}
+		signal[0], signal[len(signal)-1] = 1, -1
+		for len(signal) > 0 {
+			n := min(len(signal), 1471)
+			a.process(signal[:n])
+			b.process(signal[:n])
+			signal = signal[n:]
+		}
+		if !reflect.DeepEqual(a.cells, b.cells) || a.cur != b.cur || a.peakRMS != b.peakRMS {
+			t.Fatalf("%.0f Hz VFP64: different cell energy, absolute sum or peak RMS", sr)
+		}
+	}
+}

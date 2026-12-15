@@ -289,10 +289,7 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 		if n > 0 {
 			chunk := buf[:n]
 			if opts.SkipWaveform {
-				for _, v := range chunk {
-					x := float64(v)
-					totalSq += x * x
-				}
+				totalSq += sumSqF32Fast(chunk)
 				totalSamples += int64(len(chunk))
 			} else {
 				for len(chunk) > 0 {

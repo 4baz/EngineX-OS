@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,23 +107,10 @@ func readF32Frames(r *bufio.Reader, rawBuf *[]byte, left, right []float32, ch in
 		return 0, err
 	}
 	frames := nRead / frameBytes
-	scrub := func(off int) float32 {
-		u := binary.LittleEndian.Uint32(raw[off : off+4])
-		if u&0x7f800000 == 0x7f800000 {
-			u = 0
-		}
-		return math.Float32frombits(u)
-	}
 	if ch == 1 {
-		for i := 0; i < frames; i++ {
-			left[i] = scrub(i * 4)
-		}
+		scrubF32MonoFast(raw, left, frames)
 	} else {
-		for i := 0; i < frames; i++ {
-			off := i * 8
-			left[i] = scrub(off)
-			right[i] = scrub(off + 4)
-		}
+		scrubF32StereoFast(raw, left, right, frames)
 	}
 	if frames == 0 {
 		return 0, io.EOF

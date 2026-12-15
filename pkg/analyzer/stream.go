@@ -353,6 +353,32 @@ func (w *wavStream) ReadMono(dst []float32) (int, error) {
 			s := int16(uint16(raw[off]) | uint16(raw[off+1])<<8)
 			dst[i] = float32(s) * inv16
 		}
+	} else if w.audioFmt == wavFormatPCM && bits == 24 && ch == 2 && w.blockAlign == 6 {
+		const scale24Stereo = float32(0.5 / 8388608.0)
+		_ = raw[frames*6-1]
+		_ = dst[frames-1]
+		i := 0
+		for ; i+3 < frames; i += 4 {
+			b := raw[i*6 : i*6+24]
+			l0 := int32(uint32(b[0])<<8|uint32(b[1])<<16|uint32(b[2])<<24) >> 8
+			r0 := int32(uint32(b[3])<<8|uint32(b[4])<<16|uint32(b[5])<<24) >> 8
+			l1 := int32(uint32(b[6])<<8|uint32(b[7])<<16|uint32(b[8])<<24) >> 8
+			r1 := int32(uint32(b[9])<<8|uint32(b[10])<<16|uint32(b[11])<<24) >> 8
+			l2 := int32(uint32(b[12])<<8|uint32(b[13])<<16|uint32(b[14])<<24) >> 8
+			r2 := int32(uint32(b[15])<<8|uint32(b[16])<<16|uint32(b[17])<<24) >> 8
+			l3 := int32(uint32(b[18])<<8|uint32(b[19])<<16|uint32(b[20])<<24) >> 8
+			r3 := int32(uint32(b[21])<<8|uint32(b[22])<<16|uint32(b[23])<<24) >> 8
+			dst[i] = float32(l0+r0) * scale24Stereo
+			dst[i+1] = float32(l1+r1) * scale24Stereo
+			dst[i+2] = float32(l2+r2) * scale24Stereo
+			dst[i+3] = float32(l3+r3) * scale24Stereo
+		}
+		for ; i < frames; i++ {
+			b := raw[i*6 : i*6+6]
+			l := int32(uint32(b[0])<<8|uint32(b[1])<<16|uint32(b[2])<<24) >> 8
+			r := int32(uint32(b[3])<<8|uint32(b[4])<<16|uint32(b[5])<<24) >> 8
+			dst[i] = float32(l+r) * scale24Stereo
+		}
 	} else {
 		invCh := 1.0 / float64(ch)
 		for i := 0; i < frames; i++ {

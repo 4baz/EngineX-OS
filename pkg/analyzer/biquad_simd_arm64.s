@@ -119,3 +119,90 @@ TEXT ·overviewPairASIMD(SB), NOSPLIT, $0-40
 	WORD $0x3d800013 // str	q19, [x0]
 	WORD $0xfd000814 // str	d20, [x0, #16]
 	RET
+
+// Single-pass bit-exact 3-band float64 overview (ASIMD pair for low/high + pinned scalar FMA DF2T for midHP/midLP).
+TEXT ·overviewAll3BandsASIMD(SB), NOSPLIT, $0-56
+	MOVD	stats+0(FP), R0
+	MOVD	pair+8(FP), R1
+	MOVD	midHP+16(FP), R2
+	MOVD	midLP+24(FP), R3
+	MOVD	samples_base+32(FP), R4
+	MOVD	samples_len+40(FP), R5
+	CBZ	R5, ov64_done
+
+	// pair: v0..v6
+	WORD	$0xad400420 // ldp q0, q1, [x1]
+	WORD	$0xad410c22 // ldp q2, q3, [x1, #32]
+	WORD	$0xad421424 // ldp q4, q5, [x1, #64]
+	WORD	$0x3dc01826 // ldr q6, [x1, #96]
+
+	// midHP: d7..d13
+	WORD	$0x6d402047 // ldp d7, d8, [x2]
+	WORD	$0x6d412849 // ldp d9, d10, [x2, #16]
+	WORD	$0x6d42304b // ldp d11, d12, [x2, #32]
+	WORD	$0xfd40184d // ldr d13, [x2, #48]
+
+	// midLP: d21..d27
+	WORD	$0x6d405875 // ldp d21, d22, [x3]
+	WORD	$0x6d416077 // ldp d23, d24, [x3, #16]
+	WORD	$0x6d426879 // ldp d25, d26, [x3, #32]
+	WORD	$0xfd40187b // ldr d27, [x3, #48]
+
+	// stats = [sl, sm, sh, ah] -> v19={sl, sh}, d17=sm, d20=ah
+	WORD	$0xfd400013 // ldr d19, [x0]
+	WORD	$0x91004009 // add x9, x0, #16
+	WORD	$0x4d408533 // ld1 {v19.d}[1], [x9]
+	WORD	$0xfd400411 // ldr d17, [x0, #8]
+	WORD	$0xfd400c14 // ldr d20, [x0, #24]
+
+ov64_loop:
+	WORD	$0xbc40448e // ldr s14, [x4], #4
+	WORD	$0x1e22c1ce // fcvt d14, s14
+	WORD	$0x4e0805ce // dup v14.2d, v14.d[0]
+
+	// low + high vector step
+	WORD	$0x4ea51caf // mov v15.16b, v5.16b
+	WORD	$0x4e6ecc0f // fmla v15.2d, v0.2d, v14.2d
+	WORD	$0x6e6edc25 // fmul v5.2d, v1.2d, v14.2d
+	WORD	$0x4eefcc65 // fmls v5.2d, v3.2d, v15.2d
+	WORD	$0x4e66d4a5 // fadd v5.2d, v5.2d, v6.2d
+	WORD	$0x6e6edc46 // fmul v6.2d, v2.2d, v14.2d
+	WORD	$0x4eefcc86 // fmls v6.2d, v4.2d, v15.2d
+	WORD	$0x4e6fcdf3 // fmla v19.2d, v15.2d, v15.2d
+	WORD	$0x5e1805f2 // mov d18, v15.d[1]
+	WORD	$0x1e60c252 // fabs d18, d18
+	WORD	$0x1e722a94 // fadd d20, d20, d18
+
+	// midHP scalar FMA step -> d16
+	WORD	$0x1f4e30f0 // fmadd d16, d7, d14, d12
+	WORD	$0x1e6809d2 // fmul d18, d14, d8
+	WORD	$0x1f50c952 // fmsub d18, d10, d16, d18
+	WORD	$0x1e6d2a4c // fadd d12, d18, d13
+	WORD	$0x1e6909cd // fmul d13, d14, d9
+	WORD	$0x1f50b56d // fmsub d13, d11, d16, d13
+
+	// midLP scalar FMA step -> d28, sm in d17
+	WORD	$0x1f506abc // fmadd d28, d21, d16, d26
+	WORD	$0x1e760a1d // fmul d29, d16, d22
+	WORD	$0x1f5cf71d // fmsub d29, d24, d28, d29
+	WORD	$0x1e7b2bba // fadd d26, d29, d27
+	WORD	$0x1e770a1b // fmul d27, d16, d23
+	WORD	$0x1f5cef3b // fmsub d27, d25, d28, d27
+	WORD	$0x1f5c4791 // fmadd d17, d28, d28, d17
+
+	SUBS	$1, R5
+	BNE	ov64_loop
+
+	WORD	$0xad029825 // stp q5, q6, [x1, #80]
+	WORD	$0xfd00144c // str d12, [x2, #40]
+	WORD	$0xfd00184d // str d13, [x2, #48]
+	WORD	$0xfd00147a // str d26, [x3, #40]
+	WORD	$0xfd00187b // str d27, [x3, #48]
+	WORD	$0xfd000013 // str d19, [x0]
+	WORD	$0x4d008533 // st1 {v19.d}[1], [x9]
+	WORD	$0xfd000411 // str d17, [x0, #8]
+	WORD	$0xfd000c14 // str d20, [x0, #24]
+
+ov64_done:
+	RET
+
