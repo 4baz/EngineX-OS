@@ -77,6 +77,41 @@ matched. Use LSW_MODES=4d LSW_RAPID=true LSW_RUNS=12 for a repeat across
 all three layouts. Only compare setter times for rapid runs: neighboring
 switches overlap the standard probe's one-second GUI CPU windows.
 
+### Back-to-back Layer and Play
+
+Run the sandbox with `LSW_MODES=4d LSW_ARMS=pack LSW_PLAY=true LSW_RUNS=24`.
+Each switch from 1 to 3 or back is followed by a control trial on the same deck
+without switching. All four decks are loaded. The probe stops the destination,
+waits for it to settle, changes Layer, reads ActiveDeck and sets that deck's
+Play property in the same QML call. There is no frame wait between commands.
+The delay before dispatch includes the synchronous UI work and target lookup.
+
+The optional ALSA fixture records peak levels for both stereo pairs at entry
+to each 450-frame write, before the simulated 48 kHz clock wait. The probe
+checks the target was quiet and starts above −80 dBFS, the other pair stays
+active, the playhead moves and the deck and waveform positions match.
+Swapping output pairs, zeroing the destination and truncating the trace each
+failed the measurement as expected.
+
+| Pack | Switches | Layer to block median (1 / 3) | Overall median | p95 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| f92aef7fe | 12 | 40.9 / 82.5 ms | 60.9 ms | 89.8 ms | 89.8 ms |
+| 346b10d81 | 48 | 19.6 / 19.6 ms | 19.6 ms | 45.8 ms | 74.0 ms |
+
+Both updated runs selected the correct deck every time. The median from
+Play to signal was 4.3 ms after switching and 5.9 ms for 48 direct controls.
+That difference is smaller than one simulated block. Three long switches
+spent 39, 57 and 70 ms before Play; the cause is unconfirmed. The runs
+used separate Engine starts on the same ARM host, not simultaneous playback.
+
+This is software command to the first block containing signal, not sample
+onset at the speaker. The QML clock has millisecond resolution and the
+simulated block period is 9.375 ms. The probe bypasses physical input,
+control-surface event dispatch, DAC buffering and analog output. To measure
+button-to-sound, record both switch edges and both line outputs on a common
+clock, including presses within the same input scan. Do not use the screen
+refresh as a proxy for audio timing.
+
 ## #464: sample-rate conversion and Key Lock
 
 The supplied 16-bit/44.1 kHz to 32-bit/96 kHz screen captures show inter-impulse

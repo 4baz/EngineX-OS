@@ -6,6 +6,42 @@ import Planck
 Item {
     id: probe
     visible: false
+    readonly property bool playTest: @PLAY@
+    property int target: 0
+    function activeLeft() { return Number(tr("/GUI/Decks/DeckLeft/ActiveDeck").string) }
+    function transport(d, name) { return tr("/Engine/Deck" + d + "/" + name) }
+    function playStep(now) {
+        const toggle = run % 2 === 0
+        if (stage === 3) {
+            if (run === runs * 2) { log("DONE|PASS"); stage = 9; return }
+            target = toggle ? 4 - activeLeft() : activeLeft()
+            transport(target, "Play").state = false
+            waitUntil = now + 1300
+            stage = 4
+        } else if (stage === 4) {
+            if (transport(target, "PlayState").state || !transport(4 - target, "PlayState").state)
+                throw new Error("invalid starting transport " + target)
+            playheadBefore = transport(target, "Track/TrackPosition").unnormalized
+            const layer = layerTr()
+            const start = Date.now()
+            if (toggle) layer.state = !layer.state
+            const d = activeLeft()
+            const action = transport(d, "Play")
+            const press = Date.now()
+            action.state = true
+            const end = Date.now()
+            if (d !== target) throw new Error("wrong immediate Play deck " + d)
+            log("ACTION|" + run + "|" + d + "|" + start + "|" + press + "|" + end)
+            waitUntil = end + 550
+            stage = 5
+        } else if (stage === 5) {
+            if (!transport(target, "PlayState").state || !transport(4 - target, "PlayState").state ||
+                    !(transport(target, "Track/TrackPosition").unnormalized > playheadBefore))
+                throw new Error("Play did not advance " + target)
+            checkPair()
+            run++; stage = 3
+        }
+    }
     readonly property bool rapid: @RAPID@
     readonly property bool cold: @COLD@
     property real playheadBefore: 0
@@ -148,6 +184,7 @@ Item {
                 log("PLAY|" + d + "|" + playing + "|" + tr("/Engine/Deck" + d + "/Track/TrackPosition").unnormalized)
                 if (!playing) throw new Error("deck " + d + " is not playing")
             }
+            if (playTest) modeIdx = 2
             stage = mode === "default" ? 3 : 6
         } else if (stage === 6) {
             const ms = activeModes()
@@ -166,6 +203,8 @@ Item {
             }
             const pt = tr("/GUI/PadsViewEnabled"); if (pt) pt.state = m.pads
             run = 0; stage = 3; waitUntil = now + 2000
+        } else if (playTest) {
+            playStep(now)
         } else if (stage === 3) { // a quiet second before each toggle is the reference
             if (mode === "default") {
                 if (run === runs) { log("DONE|PASS"); stage = 9; return }
