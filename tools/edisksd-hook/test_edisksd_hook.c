@@ -159,7 +159,15 @@ static pid_t test_dstate_pids[8];
 static unsigned test_dstate_count;
 static int test_hook_kill(pid_t pid,int sig);
 #define HOOK_KILL test_hook_kill
+static int test_fat_flush_error;
+static int fake_fat_flush(int fd);
+#define FAT_EJECT_TYPE(t) (test_fat_flush_error||(t)==0x4d44)
+#define FAT_EJECT_SYNC fake_fat_flush
 #include "edisksd_hook.c"
+static int fake_fat_flush(int fd){
+    if(!test_fat_flush_error)return syncfs(fd);
+    errno=test_fat_flush_error;return -1;
+}
 static struct dirent *test_readdir(DIR *d) {
     struct dirent *e=readdir(d);
     if(test_count_readdir&&e) {
@@ -3315,6 +3323,16 @@ static void engine_writes_mdb(const char *vol) {
     assert(pwrite(fd,&next,1,27)==1);assert(!close(fd));
 }
 static int unmount_record_time(struct libmnt_context *c){c->status=1;real_calls++;umount_at=now_ms();return 0;}
+static void test_fat_flush_error_on_eject(void) {
+    char vol[PATH_MAX];join(vol,MEDIA_ROOT,"FAT-ERROR");assert(!make_dirs(vol));
+    struct libmnt_context c={.target=vol};
+    unsigned before=real_calls;
+    test_fat_flush_error=EIO;
+    assert(unmount_dispatch(&c,unmount_record_time)==-EIO);
+    assert(real_calls==before);
+    test_fat_flush_error=0;
+    assert(!unmount_dispatch(&c,unmount_record_time)&&real_calls==before+1);
+}
 static int real_unmount_timed(struct libmnt_context *c){umount_at=now_ms();return real_unmount(c);}
 static void test_eject_in_sync_runs_nothing(const char *root) {
     char vol[PATH_MAX],p[PATH_MAX],mark[PATH_MAX],want[PATH_MAX+64],import_u[64];
@@ -4093,7 +4111,7 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_removable_bdi_tuning(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_fat_flush_error_on_eject();test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_removable_bdi_tuning(root);
     if(argc>1&&!strcmp(argv[1],"--media-ro"))test_read_only_mount();
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);

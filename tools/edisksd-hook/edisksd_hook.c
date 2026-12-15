@@ -3770,6 +3770,26 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
     hfs_gen2_remove_record(target);
     errno=saved;return 0;
 }
+// A successful eject must not hide a delayed FAT write error. Flush
+// only this volume, after cue write-back and before the final unmount.
+#ifndef FAT_EJECT_SYNC
+#define FAT_EJECT_SYNC syncfs
+#endif
+#ifndef FAT_EJECT_TYPE
+#define FAT_EJECT_TYPE(t) ((t)==0x4d44)
+#endif
+static int flush_fat_eject(const char *target) {
+    struct statfs info;
+    if(statfs(target,&info)||!FAT_EJECT_TYPE(info.f_type))return 0;
+    int fd=open(target,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return errno;
+    int rc;
+    do rc=FAT_EJECT_SYNC(fd);while(rc<0&&errno==EINTR);
+    int err=rc<0?errno:0;
+    close(fd);
+    return err;
+}
+
 static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int *pulled) {
     const char *target=mnt_context_get_target(ctx);
     if(!volume(target))return real(ctx);
@@ -3828,6 +3848,12 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
             }
         } else if(eager) {
             writeback_cues_on_eject(target);
+            int err=flush_fat_eject(target);
+            if(err) {
+                note("cannot flush FAT volume before eject",target,err);
+                clear_eject(EJECTED,target);clear_eject(EJECTING,target);
+                errno=err;return -err;
+            }
         }
         in_hook=1;int rc=real(ctx),saved=errno;if(eager&&(rc||mnt_context_get_status(ctx)!=1))clear_eject(EJECTED,target);in_hook=0;errno=saved;return rc;
     }
