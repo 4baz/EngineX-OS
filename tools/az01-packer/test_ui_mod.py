@@ -17953,6 +17953,43 @@ class EnginesOwnAppleMusicTest(unittest.TestCase):
             bp.ROOT = old_root
         return text
 
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_stock_shortcut_never_hijacks_an_existing_session(self):
+        fn = PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scTryNativeMusic")
+        gate = bp.SERVICES_MAIN.split("readonly property bool scMusicFallback: ", 1)[1].split("\n\tInstantiator", 1)[0]
+        self.run_node("const assert = require('assert');\n" + fn + "\nObject.defineProperty(globalThis,'scMusicFallback',{get:()=>(" + gate + ")});\n" + r"""
+let scBoard = 'JC11S', scAmHelperConfigured = false, scScopePending = false;
+let scLoggedIn = [], scLogin = '', scSelectPending = false, scTidalLoginPending = false;
+let scSourceNameRole = 257, scUiLoaded = true, scSources=['applemusic'];
+let selected = [], stopped = 0;
+const scEnterTimer = {stop(){stopped++}};
+function model(name, enabled=true, kind='Streaming') {
+    return {name,enabled,kind,rowCount:()=>1,index:i=>i};
+}
+let connected = model('Other'), available = model('Apple Music');
+function rowsOf(current) {
+    return {count:1,objectAt(){const m=current();return {label:m.name.toLowerCase(),available:m.enabled,streaming:m.kind==='Streaming'}}};
+}
+const scMusicConnected=rowsOf(()=>connected), scMusicAvailable=rowsOf(()=>available);
+const src = {connectedSourceModel:()=>connected, availableSourceModel:()=>available,
+             select(i){selected.push(i)}};
+const Planck={librarianController:{browserSourceControllerPtr:()=>src}};
+assert.equal(scTryNativeMusic('applemusic'),true);
+available.enabled=false;
+assert.equal(scTryNativeMusic('applemusic'),false);
+connected=model('AppleMusic');
+assert.equal(scTryNativeMusic('applemusic'),true);
+scBoard='JP07';assert.equal(scTryNativeMusic('applemusic'),false);
+scBoard='JC11S';scAmHelperConfigured=true;assert.equal(scTryNativeMusic('applemusic'),false);
+scAmHelperConfigured=null;assert.equal(scTryNativeMusic('applemusic'),false);
+scAmHelperConfigured=false;scLoggedIn=['applemusic'];assert.equal(scTryNativeMusic('applemusic'),false);
+scLoggedIn=[];scScopePending=true;assert.equal(scTryNativeMusic('applemusic'),false);
+scScopePending=false;connected=model('Apple Music',true,'Drive');
+assert.equal(scTryNativeMusic('applemusic'),false);
+assert.equal(scTryNativeMusic('beatport'),false);
+assert.equal(stopped,2);assert.deepEqual(selected,[0,0]);
+""")
+
     def test_no_pack_edit_hides_redirects_or_renames_engines_own_apple_music(self):
         """The hidden row, the Enter redirect and the Services filter all matched the stock names; none may remain, in any pack variant."""
         allowed_services_line = 'values: ["Auto", "Deezer", "NetEase", "Beatport", "Apple Music", "SoundCloud"]'

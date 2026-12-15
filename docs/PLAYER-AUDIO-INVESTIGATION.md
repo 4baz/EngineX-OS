@@ -147,3 +147,21 @@ invalidate on cue, scratch, seek, loop, track change or reverse, and fall
 back to dry audio on unavailable data. Delaying the whole master by 125 ms
 would also delay cue and scratch response. Do not ship that workaround.
 No compatible future-audio source was verified for all supported modes.
+
+## Preview integration (#464 and #465)
+
+The Web Console runs the same SRC and pre-echo code in a browser worker. A
+local WAV is resampled first, then acts as the future-audio provider. Neither
+the source nor the exported 24-bit WAV is sent to the player. An overload
+blocks export rather than silently normalizing it. The peak readout is a
+sample peak, not a true peak meter. The engine's master path is unchanged.
+
+On the ARM host run `node tools/audio-preview/test_preview.cjs` and
+`go test ./pkg/webui -run TestAudioPreview`. To rebuild the embedded
+module use LLVM 19, lld and a WASI sysroot with `sh tools/audio-preview/build.sh`.
+Instantiate one module per job; terminating a job releases the DSP state.
+
+The JP07 5.4 sandbox observed 44.1 → 48 kHz during loading and playback.
+It did not observe the final 48 → 96 kHz stage in the same resampler
+interface. These results do not support replacing the player's output
+converter. Live pre-echo still needs per-deck output-time lookahead.

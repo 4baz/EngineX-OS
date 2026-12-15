@@ -1141,6 +1141,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			return
 		}
 		if (_ro) _ro.scPendingTap = ""
+		if (id === "applemusic" && typeof scTryNativeMusic === "function" && scTryNativeMusic(id)) return
 		if (id !== "tidal" && scLoggedIn.indexOf(id) < 0) {
 			if (id !== "rekordbox" && id !== "nas" && id.indexOf("linkwebdav:") !== 0 && id.indexOf("linknas:") !== 0) {
 				root.scLoginOpen = id
@@ -5510,6 +5511,7 @@ SERVICES_MAIN = """
 	property var scCloudAvailable: []
 	property var scSources: []
 	property var scLoggedIn: []
+	property var scAmHelperConfigured: null // unknown until a full console snapshot
 	property bool scTidalLoggedIn: false
 	property bool scTidalSynthetic: false
 	property string scScope: ""
@@ -7110,6 +7112,7 @@ SERVICES_MAIN = """
 		if (Array.isArray(v.sources) && !scSameItems(scSources, v.sources)) scSources = v.sources
 		if (Array.isArray(v.loggedIn) && !scSameItems(scLoggedIn, v.loggedIn)) scLoggedIn = v.loggedIn
 		scTidalLoggedIn = !!v.tidalLoggedIn
+		if (typeof v.amHelperConfigured === "boolean") scAmHelperConfigured = v.amHelperConfigured
 		scTidalSynthetic = !!v.tidalSynthetic
 		if (v.scope !== undefined) scScope = v.scope
 		scRekordboxName = v.rekordboxName || ""
@@ -7711,6 +7714,54 @@ SERVICES_MAIN = """
 			const index = model.index(i, 0)
 			if (["TIDAL", "Tidal"].indexOf(model.data(index, scSourceNameRole)) >= 0) {
 				sources.select(index)
+				return true
+			}
+		}
+		return false
+	}
+	// On supported mixers use Engine's own source selection (including its
+	// account dialog), never a guessed URL or the TIDAL carrier. The account
+	// button remains available to set up a separate EngineX library.
+	// Use the browser's delegate roles. QSortFilterProxyModel has no roles() method.
+	Component {
+		id: scMusicSource
+		QtObject {
+			readonly property string label: String(model.name || "").trim().toLowerCase()
+			readonly property bool streaming: model.typeText === "Streaming"
+			readonly property bool available: model.isEnabled === true
+		}
+	}
+	readonly property bool scMusicFallback: scAmHelperConfigured === false &&
+		["JC11S", "JP11S", "JP20", "JP21", "NH08S", "NH10", "JP24", "RMZ2"].indexOf(scBoard) >= 0 &&
+		scSources.indexOf("applemusic") >= 0 && scLoggedIn.indexOf("applemusic") < 0
+	Instantiator {
+		id: scMusicConnected
+		active: root.scMusicFallback
+		model: Planck.librarianController.browserSourceControllerPtr().connectedSourceModel()
+		delegate: scMusicSource
+	}
+	Instantiator {
+		id: scMusicAvailable
+		active: root.scMusicFallback
+		model: Planck.librarianController.browserSourceControllerPtr().availableSourceModel()
+		delegate: scMusicSource
+	}
+	function scTryNativeMusic(id) {
+		if (id !== "applemusic" || !scMusicFallback || scScopePending || scLogin || !scUiLoaded) return false
+		const src = Planck.librarianController.browserSourceControllerPtr()
+		if (!src) return false
+		for (let group = 0; group < 2; ++group) {
+			const rows = group ? scMusicAvailable : scMusicConnected
+			const list = group ? src.availableSourceModel() : src.connectedSourceModel()
+			if (!list || rows.count !== list.rowCount()) continue
+			for (let i = 0; i < rows.count; ++i) {
+				const row = rows.objectAt(i)
+				if (!row || !row.streaming || (group && !row.available)) continue
+				if (row.label !== "applemusic" && row.label !== "apple music") continue
+				scEnterTimer.stop()
+				scSelectPending = false
+				scTidalLoginPending = false
+				src.select(list.index(i, 0))
 				return true
 			}
 		}

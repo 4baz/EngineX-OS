@@ -2607,3 +2607,29 @@ func TestPlayerLoadPolicies(t *testing.T) {
 		t.Fatal("settings must be independent")
 	}
 }
+
+func TestAppleMusicNativeFallbackStatus(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	for _, enabled := range []bool{false, true, false} {
+		if enabled {
+			s.appleMusic.SetHelper("https://helper.invalid", "", "fixture-only-token")
+		} else {
+			s.appleMusic.SetHelper("", "", "")
+		}
+		resp, err := http.Get(srv.URL + "/v1/enginex/ui")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var v struct {
+			Helper *bool `json:"amHelperConfigured"`
+		}
+		if err != nil || json.Unmarshal(b, &v) != nil || v.Helper == nil || *v.Helper != enabled || strings.Contains(string(b), "helper.invalid") || strings.Contains(string(b), "fixture-only-token") {
+			t.Fatalf("expected helper availability %t without endpoint or credentials", enabled)
+		}
+	}
+}

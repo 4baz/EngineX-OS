@@ -286,6 +286,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 <details class="card" id="hfCard"><summary><span data-i18n="hfTitle"></span></summary><div class="in"><small data-i18n="hfHint"></small><small id="hfState"></small><div id="hfList"></div><div class="bar"><button class="btn primary" id="hfSave" data-i18n="hfSave"></button></div></div></details>
 <details class="card" id="rbWritebackCard"><summary><span data-i18n="rbWbTitle"></span></summary><div class="in"><small data-i18n="rbWbHint"></small><div class="bar"><select id="rbWbDrive"></select><button class="btn primary" id="rbWbBtn" data-i18n="rbWbBtn"></button></div><small id="rbWbState"></small></div></details>
 <details class="card" id="libraryAnalyzeCard"><summary><span data-i18n="analyzeTitle"></span></summary><div class="in"><small data-i18n="analyzeHint"></small><div class="bar"><input id="analyzePath" data-i18n-ph="analyzePathPh" autocomplete="off" spellcheck="false"><button class="btn primary" id="analyzeBtn" data-i18n="analyzeStart"></button></div><small data-i18n="analyzePlaylistHint"></small><div class="bar"><input id="analyzePlaylist" data-i18n-ph="analyzePlaylistPh" autocomplete="off" spellcheck="false"><input id="analyzePlaylistId" type="number" min="1" step="1" inputmode="numeric" data-i18n-ph="analyzePlaylistIdPh" autocomplete="off"><button class="btn primary" id="analyzePlaylistBtn" data-i18n="analyzePlaylistStart"></button></div><small id="analyzeState" role="status"></small></div></details>
+<div class="card"><div class="in"><a class="btn" href="/api/audio-preview/" target="_blank" rel="noopener" data-i18n="audioPreview"></a></div></div>
 </div>
 </div>
 </section>
@@ -425,6 +426,7 @@ prepareLoaded:['Remote Load request sent','已发送 Remote Load 请求','已傳
 verboseLog:['Verbose logging','详细日志','詳細日誌','Registro detallado'],
 verboseLogSub:['Off by default. Engine will restart; playback will stop.','默认关闭。Engine 会重启，播放会中断。','預設關閉。Engine 會重新啟動，播放會中斷。','Desactivado por defecto. Engine se reiniciará; la reproducción se detendrá.'],
 downloadLogs:['Download logs','下载日志','下載日誌','Descargar registros'],
+audioPreview:['Audio preview & WAV export ↗','音频试听与 WAV 导出 ↗','音訊試聽與 WAV 匯出 ↗','Preescucha y exportación WAV ↗'],
 audioXruns:['Audio underruns (xruns)','音频欠载（xrun）','音訊欠載（xrun）','Subdesbordamientos de audio (xruns)'],
 audioXrunsSub:['ALSA playback xrun counter (0 when smooth)','ALSA 播放欠载计数（流畅时为 0）','ALSA 播放欠載計數（流暢時為 0）','Contador de subdesbordamientos ALSA en reproducción (0 si va fluido)'],
 refreshXruns:['Refresh','刷新','重新整理','Actualizar'],
@@ -513,10 +515,10 @@ sFxTimeMode:['Spiral / Pitch Echo / Dub Echo only: default timing or 10–4000 m
 fxBeats:['Default (Off)','默认（关闭）','預設（關閉）','Predeterminado (desactivado)'],
 tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jump','Pitch Bend 按鍵改為 Beat Jump','Pitch Bend → Beat Jump'],
 sPitchBendBeatJump:['Mixstream: - / + pitch-bend buttons trigger Beat Jump back/forward (Shift keeps Speed Range)','Mixstream：- / + 推音按键改为前后 Beat Jump（按住 Shift 仍调速度范围）','Mixstream：- / + 推音按鍵改為前後 Beat Jump（按住 Shift 仍調速度範圍）','Mixstream: los botones - / + de pitch bend hacen Beat Jump atrás/adelante (Shift mantiene Speed Range)'],
-tFxOffOnLoad:['FX Off on Track Load', '载入时关闭效果', '載入時關閉效果', 'Apagar FX al cargar'],
-sFxOffOnLoad:['Only the loaded channel. Main FX stays on.', '载入时仅关闭该通道效果，保留主效果。', '載入時僅關閉該通道效果，保留主效果。', 'Solo el canal cargado. Se mantiene el FX principal.'],
-tReadOnlyMedia:['Read-only media', '只读媒体', '唯讀媒體', 'Medios de solo lectura'],
-sReadOnlyMedia:['Eject and reconnect USB/SD. Cues, analysis and library changes cannot be saved to these drives.', '请弹出并重新连接 USB/SD。无法写入提示点、分析和曲库更改。', '請退出再重新連接 USB/SD。無法寫入提示點、分析與曲庫變更。', 'Expulsa y reconecta USB/SD. No se guardarán cues, análisis ni cambios de biblioteca.'],
+tFxOffOnLoad:['FX Off on Track Load','载入时关闭效果','載入時關閉效果','Apagar FX al cargar'],
+sFxOffOnLoad:['Only the loaded channel. Main FX stays on.','载入时仅关闭该通道效果，保留主效果。','載入時僅關閉該通道效果，保留主效果。','Solo el canal cargado. Se mantiene el FX principal.'],
+tReadOnlyMedia:['Read-only media','只读媒体','唯讀媒體','Medios de solo lectura'],
+sReadOnlyMedia:['Eject and reconnect USB/SD. Cues, analysis and library changes cannot be saved to these drives.','请弹出并重新连接 USB/SD。无法写入提示点、分析和曲库更改。','請退出再重新連接 USB/SD。無法寫入提示點、分析與曲庫變更。','Expulsa y reconecta USB/SD. No se guardarán cues, análisis ni cambios de biblioteca.'],
 tFineTempoMode:['Fine Tempo Mode','精细速度模式','精細速度模式','Modo de tempo fino'],
 sFineTempoMode:['Hold Shift and press - and + pitch-bend buttons together to lock current tempo as base and scale the fader to Fine Tempo Range after returning to 0','按住 Shift 并同时按下 - 和 + 推音按键，将当前速度锁定为基准，推子归零后按精细速度范围微调','按住 Shift 並同時按下 - 和 + 推音按鍵，將目前速度鎖定為基準，推桿歸零後依精細速度範圍微調','Mantén Shift y pulsa juntos los botones - y + de pitch bend para fijar el tempo actual como base y escalar el fader al rango fino tras volver a 0'],
 tFineTempoRange:['Fine Tempo Range','精细速度范围','精細速度範圍','Rango de tempo fino'],

@@ -407,23 +407,24 @@ type uiSettings struct {
 	// RekordboxShare is the folder of the computer with rekordbox that a mounted network
 	// share shows (/Users/dj/Music), so its tracks are found inside the share. Empty:
 	// the share shows the computer's whole disk.
-	RekordboxShare   string   `json:"rekordboxShare"`
-	RekordboxName    string   `json:"rekordboxName,omitempty"` // status only: the computer on the link, for the source's name
-	Language         string   `json:"language"`
-	Waveform         string   `json:"waveform"`
-	Sources          []string `json:"sources"`
-	Scope            string   `json:"scope"`
-	GitHubRepo       string   `json:"githubRepo"`
-	SafeMode         bool     `json:"safeMode"`
-	LoggedIn         []string `json:"loggedIn"`
-	TidalLoggedIn    bool     `json:"tidalLoggedIn"`
-	TidalSynthetic   bool     `json:"tidalSynthetic"`
-	FourDeckWaveform bool     `json:"fourDeckWaveform"`
-	FourDeckRole     string   `json:"fourDeckRole"`
-	ShadowMode       string   `json:"shadowMode"` // which path draws a shadow deck: auto = Engine loads every source whose file this player can have and stock components draw it (EngineX peer; CDJ playing from USB or SD), a CDJ without such a file goes to the display renderer, engine = Engine loads every source, cdj = display renderer for every source
-	ProlinkWaveform  bool     `json:"prolinkWaveform"`
-	BroadcastEnabled bool     `json:"broadcastEnabled"`
-	UpfaderEcho      bool     `json:"upfaderEcho"`
+	RekordboxShare     string   `json:"rekordboxShare"`
+	RekordboxName      string   `json:"rekordboxName,omitempty"` // status only: the computer on the link, for the source's name
+	Language           string   `json:"language"`
+	Waveform           string   `json:"waveform"`
+	Sources            []string `json:"sources"`
+	Scope              string   `json:"scope"`
+	GitHubRepo         string   `json:"githubRepo"`
+	SafeMode           bool     `json:"safeMode"`
+	LoggedIn           []string `json:"loggedIn"`
+	AmHelperConfigured bool     `json:"amHelperConfigured"`
+	TidalLoggedIn      bool     `json:"tidalLoggedIn"`
+	TidalSynthetic     bool     `json:"tidalSynthetic"`
+	FourDeckWaveform   bool     `json:"fourDeckWaveform"`
+	FourDeckRole       string   `json:"fourDeckRole"`
+	ShadowMode         string   `json:"shadowMode"` // which path draws a shadow deck: auto = Engine loads every source whose file this player can have and stock components draw it (EngineX peer; CDJ playing from USB or SD), a CDJ without such a file goes to the display renderer, engine = Engine loads every source, cdj = display renderer for every source
+	ProlinkWaveform    bool     `json:"prolinkWaveform"`
+	BroadcastEnabled   bool     `json:"broadcastEnabled"`
+	UpfaderEcho        bool     `json:"upfaderEcho"`
 	// CrossfaderReverse remembers the software mixer switch across Engine restarts.
 	CrossfaderReverse bool `json:"crossfaderReverse"`
 	// PairedView (#201): a standalone player in the 4-deck layout shows Engine's own
@@ -1515,6 +1516,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		v.TimeZone = s.loadSavedTimeZoneLocked()
 		s.uiMu.Unlock()
+		v.AmHelperConfigured = s.appleMusic != nil && s.appleMusic.HelperConfig().URL != ""
 		v.TidalLoggedIn = s.tidal != nil && s.tidal.hasRealAuth()
 		v.TidalSynthetic = s.tidal != nil && s.tidal.isSyntheticAccountOnly()
 		v.BroadcastEnabled = s.BroadcastEnabled()
