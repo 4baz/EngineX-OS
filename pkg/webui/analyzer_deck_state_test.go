@@ -135,6 +135,51 @@ func TestAnalyzerDeckStateEndpointSecurityValidationAndPersistence(t *testing.T)
 	}
 	checkLine(lines[1], 3, "loaded", "Deck Three.m4a")
 
+	// Monotonic seq ordering: out-of-order late loading updates must not clobber newer state,
+	// while seq=1 resets on a fresh Engine restart.
+	if w := post("127.0.0.1:4321", nil, `{"deck":2,"state":"loaded","file":"settle.wav","seq":5}`); w.Code != http.StatusNoContent {
+		t.Fatalf("deck 2 seq=5 status = %d, want 204", w.Code)
+	}
+	if w := post("127.0.0.1:4321", nil, `{"deck":2,"state":"loading","file":"","seq":2}`); w.Code != http.StatusNoContent {
+		t.Fatalf("deck 2 late seq=2 status = %d, want 204", w.Code)
+	}
+	raw, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read %s after seq=2: %v", statePath, err)
+	}
+	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected deck 2 + deck 3 (3 lines), got:\n%s", raw)
+	}
+	checkLine(lines[1], 2, "loaded", "settle.wav")
+	if w := post("127.0.0.1:4321", nil, `{"deck":2,"state":"unloaded","file":"","seq":6}`); w.Code != http.StatusNoContent {
+		t.Fatalf("deck 2 seq=6 unload status = %d, want 204", w.Code)
+	}
+	if w := post("127.0.0.1:4321", nil, `{"deck":2,"state":"loading","file":"","seq":4}`); w.Code != http.StatusNoContent {
+		t.Fatalf("deck 2 late seq=4 after unload status = %d, want 204", w.Code)
+	}
+	raw, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read %s after seq=4: %v", statePath, err)
+	}
+	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("late seq=4 must not resurrect unloaded deck 2, got:\n%s", raw)
+	}
+	checkLine(lines[1], 3, "loaded", "Deck Three.m4a")
+	if w := post("127.0.0.1:4321", nil, `{"deck":2,"state":"loading","file":"restart.wav","seq":1}`); w.Code != http.StatusNoContent {
+		t.Fatalf("deck 2 seq=1 restart status = %d, want 204", w.Code)
+	}
+	raw, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read %s after seq=1 restart: %v", statePath, err)
+	}
+	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("seq=1 restart should re-arm deck 2, got:\n%s", raw)
+	}
+	checkLine(lines[1], 2, "loading", "restart.wav")
+
 	// Stopping the analyzer service removes deck-load-state.
 	s.stopAnalyzerService()
 	if _, err := os.Stat(statePath); !os.IsNotExist(err) {

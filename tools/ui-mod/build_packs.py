@@ -11397,37 +11397,90 @@ SMART_SYNC_MAIN = """
 			readonly property bool songLoaded: !!(pLoaded && pLoaded.translator && pLoaded.translator.state)
 			readonly property bool songLoading: !!(pLoading && pLoading.translator && pLoading.translator.state)
 			readonly property string trackFileName: (pFileName && pFileName.translator && pFileName.translator.string) ? pFileName.translator.string : ""
-			property string scLastDeckStateSent: ""
+			property string scWantState: ""
+			property string scWantFile: ""
+			property string scAckKey: ""
+			property int scDeckStateSeq: 0
+			property var scDeckStateReq: null
 			readonly property Timer scUnloadTimer: Timer {
 				interval: 250
 				repeat: false
 				onTriggered: {
-					if (!songLoaded && !songLoading) scSendDeckState("unloaded", "")
+					const cur = scReadLiveState()
+					if (cur.state === "unloaded") scQueueDeckState("unloaded", "")
 				}
 			}
-			function scSendDeckState(st, f) {
-				const key = st + "|" + f
-				if (key === scLastDeckStateSent) return
-				scLastDeckStateSent = key
+			readonly property Timer scDeckStateRetryTimer: Timer {
+				interval: 100
+				repeat: false
+				onTriggered: scFlushDeckState()
+			}
+			readonly property Timer scLoadPollTimer: Timer {
+				interval: 100
+				repeat: true
+				running: scWantState === "loading" || scAckKey.indexOf("loading|") === 0
+				onTriggered: scNotifyDeckState()
+			}
+			function scReadLiveState() {
+				const tIng = (typeof root !== "undefined" && root && root.scTr) ? root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoading") : (pLoading && pLoading.translator)
+				const tLd = (typeof root !== "undefined" && root && root.scTr) ? root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded") : (pLoaded && pLoaded.translator)
+				const tFn = (typeof root !== "undefined" && root && root.scTr) ? root.scTr("/Engine/Deck" + deckIdx + "/Track/FileName") : (pFileName && pFileName.translator)
+				const ing = tIng ? !!tIng.state : songLoading
+				const ld = tLd ? !!tLd.state : songLoaded
+				const fn = (tFn && tFn.string) ? tFn.string : trackFileName
+				if (ing) return { state: "loading", file: fn || "" }
+				if (ld) return { state: "loaded", file: fn || "" }
+				return { state: "unloaded", file: "" }
+			}
+			function scQueueDeckState(st, f) {
+				scWantState = st
+				scWantFile = f
+				if (st + "|" + f === scAckKey) return
+				scFlushDeckState()
+			}
+			function scFlushDeckState() {
+				const wantKey = scWantState + "|" + scWantFile
+				if (!scWantState || wantKey === scAckKey || scDeckStateReq) return
+				scDeckStateRetryTimer.stop()
+				const seq = ++scDeckStateSeq
+				const body = JSON.stringify({ deck: deckIdx, state: scWantState, file: scWantFile, seq: seq })
 				try {
 					const x = new XMLHttpRequest()
+					scDeckStateReq = x
+					x.onreadystatechange = function() {
+						if (x.readyState !== 4) return
+						if (scDeckStateReq === x) scDeckStateReq = null
+						if (x.status === 204) {
+							scAckKey = wantKey
+							if (scWantState + "|" + scWantFile !== scAckKey) scFlushDeckState()
+						} else {
+							scDeckStateRetryTimer.restart()
+						}
+					}
 					x.open("POST", "http://127.0.0.1:8080/v1/enginex/analyzer/deck-state", true)
 					x.setRequestHeader("Content-Type", "application/json")
-					x.send(JSON.stringify({ deck: deckIdx, state: st, file: f }))
-				} catch (e) {}
+					x.send(body)
+				} catch (e) {
+					scDeckStateReq = null
+					scDeckStateRetryTimer.restart()
+				}
 			}
 			function scNotifyDeckState() {
-				if (songLoading) {
+				const cur = scReadLiveState()
+				if (cur.state === "loading") {
 					scUnloadTimer.stop()
-					scSendDeckState("loading", trackFileName)
-				} else if (songLoaded) {
+					scQueueDeckState("loading", cur.file)
+				} else if (cur.state === "loaded") {
 					scUnloadTimer.stop()
-					scSendDeckState("loaded", trackFileName)
+					scQueueDeckState("loaded", cur.file)
 				} else {
 					scUnloadTimer.restart()
 				}
 			}
-			Component.onCompleted: scSendDeckState(songLoading ? "loading" : (songLoaded ? "loaded" : "unloaded"), (songLoading || songLoaded) ? trackFileName : "")
+			Component.onCompleted: {
+				const cur = scReadLiveState()
+				scQueueDeckState(cur.state, cur.file)
+			}
 			onSongLoadingChanged: scNotifyDeckState()
 			onSongLoadedChanged: scNotifyDeckState()
 			onTrackFileNameChanged: scNotifyDeckState()

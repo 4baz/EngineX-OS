@@ -23982,6 +23982,8 @@ class DeckStateNotifierTest(unittest.TestCase):
     def _assert_notifier_behavior(self, qml_text):
         self.assertIn("http://127.0.0.1:8080/v1/enginex/analyzer/deck-state", qml_text)
         self.assertIn("scUnloadTimer", qml_text)
+        self.assertIn("scDeckStateRetryTimer", qml_text)
+        self.assertIn("scLoadPollTimer", qml_text)
         inst_m = re.search(
             r"\t// BeatGridX loader-state bridge:[\s\S]*?"
             r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
@@ -23989,65 +23991,122 @@ class DeckStateNotifierTest(unittest.TestCase):
         )
         self.assertIsNotNone(inst_m, "missing BeatGridX deck-state bridge Instantiator")
         dlg_src = inst_m.group(1)
-        fn_send = re.search(r"\t\t\tfunction scSendDeckState\(([^)]*)\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        fn_read = re.search(r"\t\t\tfunction scReadLiveState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        fn_queue = re.search(r"\t\t\tfunction scQueueDeckState\(([^)]*)\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        fn_flush = re.search(r"\t\t\tfunction scFlushDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
         fn_notify = re.search(r"\t\t\tfunction scNotifyDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
-        self.assertIsNotNone(fn_send, "missing scSendDeckState")
+        self.assertIsNotNone(fn_read, "missing scReadLiveState")
+        self.assertIsNotNone(fn_queue, "missing scQueueDeckState")
+        self.assertIsNotNone(fn_flush, "missing scFlushDeckState")
         self.assertIsNotNone(fn_notify, "missing scNotifyDeckState")
         if not shutil.which("node"):
             return
-        send_js = f"function scSendDeckState({fn_send.group(1)}) {{{fn_send.group(2)}\n}}"
+        read_js = f"function scReadLiveState() {{{fn_read.group(1)}\n}}"
+        queue_js = f"function scQueueDeckState({fn_queue.group(1)}) {{{fn_queue.group(2)}\n}}"
+        flush_js = f"function scFlushDeckState() {{{fn_flush.group(1)}\n}}"
         notify_js = f"function scNotifyDeckState() {{{fn_notify.group(1)}\n}}"
         js = f"""
 const assert = require('node:assert/strict');
+const inFlight = [];
 const posts = [];
 class XMLHttpRequest {{
     open(m, url, asyncFlag) {{ this.m = m; this.url = url; this.asyncFlag = asyncFlag; }}
     setRequestHeader(k, v) {{}}
-    send(body) {{ posts.push({{ url: this.url, body: JSON.parse(body) }}); }}
+    send(body) {{
+        this.body = JSON.parse(body);
+        posts.push({{ url: this.url, body: this.body }});
+        inFlight.push(this);
+    }}
+    complete(status) {{
+        const idx = inFlight.indexOf(this);
+        if (idx >= 0) inFlight.splice(idx, 1);
+        this.readyState = 4;
+        this.status = status;
+        if (this.onreadystatechange) this.onreadystatechange();
+    }}
 }}
 const deckIdx = 1;
-let songLoading = false, songLoaded = false, trackFileName = "", scLastDeckStateSent = "";
-const scUnloadTimer = {{
-    running: false,
-    stop() {{ this.running = false; }},
-    restart() {{ this.running = true; }},
+const live = {{
+    "/Engine/Deck1/Track/SongLoading": {{ state: false }},
+    "/Engine/Deck1/Track/SongLoaded": {{ state: false }},
+    "/Engine/Deck1/Track/FileName": {{ string: "" }},
 }};
-{send_js}
+const root = {{ scTr(p) {{ return live[p] || null; }} }};
+const pLoading = {{ get translator() {{ return live["/Engine/Deck1/Track/SongLoading"]; }} }};
+const pLoaded = {{ get translator() {{ return live["/Engine/Deck1/Track/SongLoaded"]; }} }};
+const pFileName = {{ get translator() {{ return live["/Engine/Deck1/Track/FileName"]; }} }};
+let songLoading = false, songLoaded = false, trackFileName = "";
+let scWantState = "", scWantFile = "", scAckKey = "", scDeckStateSeq = 0, scDeckStateReq = null;
+const scUnloadTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+const scDeckStateRetryTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+{read_js}
+{queue_js}
+{flush_js}
 {notify_js}
+function setLive(ing, ld, fn) {{
+    songLoading = ing; live["/Engine/Deck1/Track/SongLoading"].state = ing;
+    songLoaded = ld; live["/Engine/Deck1/Track/SongLoaded"].state = ld;
+    trackFileName = fn; live["/Engine/Deck1/Track/FileName"].string = fn;
+    scNotifyDeckState();
+}}
 
-// 1. Order A: loading=true -> file="a.wav" -> loaded=true (still loading) -> loading=false
-songLoading = true; scNotifyDeckState();
-trackFileName = "a.wav"; scNotifyDeckState();
-songLoaded = true; scNotifyDeckState(); // must NOT emit loaded while songLoading=true
-scNotifyDeckState(); // duplicate signal deduplicated
-songLoading = false; scNotifyDeckState();
-assert.deepEqual(posts.map(p => p.body), [
-    {{ deck: 1, state: "loading", file: "" }},
-    {{ deck: 1, state: "loading", file: "a.wav" }},
-    {{ deck: 1, state: "loaded", file: "a.wav" }},
-]);
-assert.equal(scUnloadTimer.running, false);
+// 1. Single-flight serialization + coalescing: while loading "" is in-flight,
+//    file="a.wav" and loaded="a.wav" coalesce into req #2 once req #1 returns 204.
+setLive(true, false, "");
+assert.equal(inFlight.length, 1);
+assert.ok(scDeckStateReq !== null, "active XHR must remain rooted");
+setLive(true, false, "a.wav");
+setLive(true, true, "a.wav");
+setLive(false, true, "a.wav");
+assert.equal(inFlight.length, 1, "parallel XHRs must be serialized");
+assert.equal(posts.length, 1);
+inFlight[0].complete(204);
+assert.equal(posts.length, 2);
+assert.equal(inFlight.length, 1);
+assert.deepEqual(posts[0].body, {{ deck: 1, state: "loading", file: "", seq: 1 }});
+assert.deepEqual(posts[1].body, {{ deck: 1, state: "loaded", file: "a.wav", seq: 2 }});
+inFlight[0].complete(204);
+assert.equal(inFlight.length, 0);
+assert.equal(scAckKey, "loaded|a.wav");
 
-// 2. Order B: loading=true -> loading=false briefly -> loaded=true
+// 2. Non-204 response arms retry timer and increments seq on retry.
+setLive(true, false, "err.wav");
+assert.equal(inFlight.length, 1);
+inFlight[0].complete(500);
+assert.equal(scDeckStateRetryTimer.running, true);
+assert.equal(inFlight.length, 0);
+scDeckStateRetryTimer.running = false;
+scFlushDeckState();
+assert.equal(inFlight.length, 1);
+assert.deepEqual(posts[posts.length - 1].body, {{ deck: 1, state: "loading", file: "err.wav", seq: 4 }});
+inFlight[0].complete(204);
+
+// 3. Order B: loading=true -> loading=false briefly -> loaded=true without flashing unloaded.
 posts.length = 0;
-songLoaded = false; songLoading = true; trackFileName = "b.wav"; scNotifyDeckState();
-songLoading = false; scNotifyDeckState();
-assert.equal(scUnloadTimer.running, true, "brief gap must arm debounce timer without flashing unloaded");
-assert.deepEqual(posts.map(p => p.body), [{{ deck: 1, state: "loading", file: "b.wav" }}]);
-songLoaded = true; scNotifyDeckState();
+setLive(true, false, "b.wav");
+inFlight[0].complete(204);
+setLive(false, false, "b.wav");
+assert.equal(scUnloadTimer.running, true);
+assert.equal(posts.length, 1);
+setLive(false, true, "b.wav");
 assert.equal(scUnloadTimer.running, false);
-assert.deepEqual(posts.map(p => p.body), [
-    {{ deck: 1, state: "loading", file: "b.wav" }},
-    {{ deck: 1, state: "loaded", file: "b.wav" }},
+inFlight[0].complete(204);
+assert.deepEqual(posts.map(p => ({{ s: p.body.state, f: p.body.file }})), [
+    {{ s: "loading", f: "b.wav" }},
+    {{ s: "loaded", f: "b.wav" }},
 ]);
 
-// 3. Eject: loaded=false with cached FileName -> debounce fires -> unloaded with ""
+// 4. Eject with cached FileName -> debounce fires -> unloaded with "".
 posts.length = 0;
-songLoaded = false; scNotifyDeckState();
+setLive(false, false, "b.wav");
 assert.equal(scUnloadTimer.running, true);
 assert.equal(posts.length, 0);
-if (!songLoaded && !songLoading) scSendDeckState("unloaded", "");
-assert.deepEqual(posts.map(p => p.body), [{{ deck: 1, state: "unloaded", file: "" }}]);
+const cur = scReadLiveState();
+if (cur.state === "unloaded") scQueueDeckState("unloaded", "");
+inFlight[0].complete(204);
+assert.deepEqual(posts.map(p => ({{ s: p.body.state, f: p.body.file }})), [
+    {{ s: "unloaded", f: "" }},
+]);
 console.log("OK_DECK_STATE");
 """
         node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)

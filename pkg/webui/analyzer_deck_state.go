@@ -14,12 +14,14 @@ type deckLoadEntry struct {
 	state string
 	file  string
 	atMS  int64
+	seq   int64
 }
 
 type deckStateRequest struct {
 	Deck  int    `json:"deck"`
 	State string `json:"state"`
 	File  string `json:"file"`
+	Seq   int64  `json:"seq"`
 }
 
 func sanitizeDeckStateBasename(raw string) (string, bool) {
@@ -152,13 +154,20 @@ func (s *Server) serveAnalyzerDeckState(w http.ResponseWriter, r *http.Request) 
 
 	nowMS := monotonicMillis()
 	svc.deckStateMu.Lock()
+	prev := svc.deckStates[req.Deck-1]
+	if req.Seq > 0 && prev.seq > 0 && req.Seq < prev.seq && req.Seq != 1 {
+		svc.deckStateMu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if req.State == "unloaded" {
-		svc.deckStates[req.Deck-1] = deckLoadEntry{}
+		svc.deckStates[req.Deck-1] = deckLoadEntry{seq: req.Seq}
 	} else {
 		svc.deckStates[req.Deck-1] = deckLoadEntry{
 			state: req.State,
 			file:  base,
 			atMS:  nowMS,
+			seq:   req.Seq,
 		}
 	}
 	err := svc.writeDeckLoadStateLocked(nowMS)
