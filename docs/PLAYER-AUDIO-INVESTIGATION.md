@@ -33,6 +33,24 @@ does not compare analyzer implementations. Playhead advance cannot rule
 out short audio glitches. Verify with simultaneous line-out and display capture
 on two linked SC5000s, local and remote sources, each analyzer, both directions.
 
+### JP07 horizontal waveform optimization
+
+Compared with f92aef7fe on the same ARM sandbox, the two-visible-deck
+proxy layout now coalesces transient waveform counts and keeps the hidden
+waveform loader sized. The row still collapses, and neither selection nor
+visibility waits for a timer. Fixed deck columns alone did not help.
+
+| Destination | Layer setter wall time | Setter CPU | Extra GUI CPU over next second |
+| --- | ---: | ---: | ---: |
+| A | 36.5 → 22 ms | 32 → 20 ms | 37 → 25 ms |
+| B | 73.5 → 22 ms | 67.5 → 20 ms | 80.5 → 24 ms |
+
+Medians, four baseline and three candidate observations per direction.
+First swap was 84.2 → 84.5 ms for A and 85.3 → 82.8 ms for B, near the
+software renderer's baseline. Swap timestamps do not identify which frame
+first displays the new layer. No physical button-to-screen latency claim.
+The sandbox checks deck and waveform identity after the transition settles.
+
 ## #464: sample-rate conversion and Key Lock
 
 The supplied 16-bit/44.1 kHz to 32-bit/96 kHz screen captures show inter-impulse

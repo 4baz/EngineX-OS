@@ -18413,6 +18413,30 @@ def edits(dev: bool):
         "            Layout.topMargin: artistSong.titleTopPadding\n"
         '            scKeepScroll: ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0\n',
     ))
+    # #461: swapping one layer for another momentarily reports a different
+    # waveform count. Coalesce only the size calculation, never the layer,
+    # input target, visible deck identities or audio. Keep hidden loaders
+    # sized for the next swap; the ListView row itself still collapses.
+    wave_dir = "Skins/EngineOS/UI/CompositeControls/Waveforms/"
+    scaled[wave_dir + "Waveforms.qml"] = [(
+        "    readonly property int visibleWaveformCount: control.waveformViews.filter(",
+        """    readonly property bool scFastLayers: Config.device.name === "JP07" &&
+        !Config.device.isPlayer && !isPortrait && control.waveformOrientation === Qt.Horizontal
+    property int scStableCount: -1
+    function scCommitCount() { scStableCount = scRawCount }
+    onScRawCountChanged: if (scFastLayers) Qt.callLater(scCommitCount)
+    onScFastLayersChanged: scCommitCount()
+    Component.onCompleted: scCommitCount()
+    readonly property int visibleWaveformCount: scFastLayers && scStableCount >= 0 ? scStableCount : scRawCount
+    readonly property int scRawCount: control.waveformViews.filter(""",
+    )]
+    scaled[wave_dir + "HorizontalWaveforms.qml"] = [(
+        "                    height: Math.min(horizontalWaveforms.waveformMaxHeight, parent.height) -",
+        """                    height: Math.min(horizontalWaveforms.waveformMaxHeight,
+                        Config.device.name === "JP07" && !Config.device.isPlayer &&
+                        !horizontalWaveforms.isPortrait && horizontalWaveforms.visible
+                            ? waveformsContainer.calculateHeight(true) : parent.height) -""",
+    )]
     # Layer-switch fast path: keep bottom DeckPads persistent across switches while keeping stock decksSwapped
     # on MainViewResponsiveWaveforms so both units show Deck 1 top/left and Deck 2 bottom/right in 2 Waveforms.
     scaled["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"] = [

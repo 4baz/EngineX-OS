@@ -11425,6 +11425,17 @@ class ThreeBandPaletteTest(unittest.TestCase):
 
 
 class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
+    def test_jp07_switch_keeps_waveform_dimensions(self):
+        edits = bp.edits(False)
+        path = "Skins/EngineOS/UI/CompositeControls/Waveforms/"
+        waves = edits[path + "Waveforms.qml"][0][1]
+        height = edits[path + "HorizontalWaveforms.qml"][0][1]
+        self.assertIn("Qt.callLater(scCommitCount)", waves)
+        self.assertIn('Config.device.name === "JP07"', waves)
+        self.assertIn("scRawCount", waves)
+        self.assertIn("waveformsContainer.calculateHeight(true)", height)
+        self.assertIn("parent.height", height)
+
     def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
         patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]
         self.assertEqual(len(patches), 1)

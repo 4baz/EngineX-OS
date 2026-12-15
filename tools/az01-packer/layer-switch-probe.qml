@@ -74,10 +74,12 @@ Item {
     // Verify the visible deck identities after relayout. Timing alone cannot
     // detect a fast switch that put the left layer in the right column.
     function checkPair() {
-        const items = [probe.Window.window.contentItem], pair = []
+        const items = [probe.Window.window.contentItem], pair = [], waves = []
         while (items.length) {
             const o = items.pop()
             if (!o || !o.visible || !o.opacity) continue
+            if (o.objectName === "WaveformLoader" && o.deckData && o.item && o.height > 0 && o.width > 0)
+                waves.push({d: o.deckData.deckIndex, y: o.mapToItem(probe.Window.window.contentItem, 0, 0).y})
             if (o.objectName === "Deck" && o.deckData)
                 pair.push({d: o.deckIndex, x: o.mapToItem(probe.Window.window.contentItem, 0, 0).x, enabled: o.enabled})
             for (let i = 0; o.children && i < o.children.length; i++) items.push(o.children[i])
@@ -87,6 +89,9 @@ Item {
         if (pair.length !== 2 || pair[0].d !== left || pair[1].d !== 2 ||
                 !pair[0].enabled || !pair[1].enabled || pair[0].x >= pair[1].x)
             throw new Error("incorrect JP07 deck columns: " + JSON.stringify(pair))
+        waves.sort((a, b) => a.y - b.y)
+        if (waves.length !== 2 || waves[0].d !== left || waves[1].d !== 2 || waves[0].y >= waves[1].y)
+            throw new Error("incorrect JP07 waveforms: " + JSON.stringify(waves))
         log("PAIR|" + left + "|2")
     }
     function dismiss(o) {
