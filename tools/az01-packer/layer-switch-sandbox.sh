@@ -8,6 +8,7 @@ ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
 # LSW_MODES=default|2d|4d selects the probe suite (4d enables four_deck_waveform=1 on JP07).
 # LSW_ARMS="pack drop" LSW_DROP="<globs in the pack>" times the pack without those files (stock ones load instead).
 # LSW_LOAD=false keeps the decks empty (JC11: its device manager rejects the null audio card).
+# LSW_COLD=true (JP07, 4d) loads a fresh Deck 3 URI during each layout’s first toggle.
 # LSW_CENSUS=true logs the objects each toggle creates and destroys (LSW NEW/GONE), LSW_PROFILE=1 samples EMain.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -30,6 +31,11 @@ done
 for pattern in ${LSW_DROP:-}; do
     case "$pattern" in /*|..|../*|*/../*|*/..) echo 'LSW_DROP must stay within the pack' >&2; exit 2 ;; esac
 done
+case ${LSW_COLD:-false} in
+    false) ;;
+    true) [ "$PRODUCT:$MODES:${LSW_LOAD:-true}" = JP07:4d:true ] || exit 2 ;;
+    *) exit 2 ;;
+esac
 if [ "${3:-}" != --inner ]; then
     [ "$(uname -m)" = aarch64 ]
     [ ! -e "$W" ] || { echo "refusing existing work directory $W" >&2; exit 1; }
@@ -112,7 +118,10 @@ cp "$W/layer-switch-fixture.so" "$W/alsa_null_fixture.so" "$W/stream-sync" "$R/t
 cp "$W"/music/*.wav "$R/data/music/"
 if [ "$arm" != stock ]; then cp -a "$W/packs/en/." "$R/data/enginex/ui/packs/en/"; cp -a "$W/packs/icons" "$R/data/enginex/ui/"; fi
 if [ "$arm" = drop ]; then (cd "$R/data/enginex/ui/packs/en" && shopt -s globstar nullglob && for g in $LSW_DROP; do rm -rfv -- "$g"; done) | wc -l; fi
-sed "s/@RUNS@/${LSW_RUNS:-12}/; s/@CENSUS@/${LSW_CENSUS:-false}/; s/@LOAD@/${LSW_LOAD:-true}/; s/@MODE@/${LSW_MODES:-default}/" "$REPO/tools/az01-packer/layer-switch-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
+if [ "${LSW_COLD:-false}" = true ]; then
+    for i in 0 1 2; do cp "$R/data/music/t2.wav" "$R/data/music/load-$i.wav"; done
+fi
+sed "s/@COLD@/${LSW_COLD:-false}/; s/@RUNS@/${LSW_RUNS:-12}/; s/@CENSUS@/${LSW_CENSUS:-false}/; s/@LOAD@/${LSW_LOAD:-true}/; s/@MODE@/${LSW_MODES:-default}/" "$REPO/tools/az01-packer/layer-switch-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
 if [ "$PRODUCT" = JP07 ] && [ "$MODES" = 4d ]; then
     printf 'four_deck_waveform=1\nfour_deck_role=13\n' >> "$R/data/enginex/ui/settings.conf"

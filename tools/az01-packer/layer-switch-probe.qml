@@ -6,6 +6,9 @@ import Planck
 Item {
     id: probe
     visible: false
+    readonly property bool cold: @COLD@
+    property real playheadBefore: 0
+    property string pathBefore: ""
     readonly property int runs: @RUNS@
     readonly property bool load: @LOAD@ // false: empty decks (a model whose audio the sandbox cannot fake)
     readonly property bool census: @CENSUS@ // list the objects each toggle creates (not for timing)
@@ -169,8 +172,21 @@ Item {
                 }
                 if (run >= runs) { modeIdx++; stage = 6; waitUntil = now + 400; return }
             }
+            if (cold && run === 0) {
+                tr("/Engine/Deck3/Play").state = false
+                stage = 7; waitUntil = now + 400
+                return
+            }
             tPre = Date.now(); cpuPre = cpu(); stage = 4; waitUntil = now + 1000
+        } else if (stage === 7) {
+            if (tr("/Engine/Deck3/PlayState").state) throw new Error("Deck 3 still playing")
+            pathBefore = tr("/Engine/Deck3/Track/TrackNetworkPath").string
+            playheadBefore = tr("/Engine/Deck1/Track/TrackPosition").unnormalized
+            tPre = Date.now(); cpuPre = cpu()
+            tr("/Client/Librarian/AddToDatabaseAndLoadToDeck3").url = "file:///data/music/load-" + modeIdx + ".wav"
+            stage = 4; waitUntil = now + 100
         } else if (stage === 4) {
+            if (cold && run === 0) log("LOAD|" + modeIdx + "|elapsed=" + (now - tPre))
             const t = layerTr()
             const is4d = mode === "4d"
             const before = is4d ? (t.state ? 1 : 0) : t.index
@@ -185,6 +201,16 @@ Item {
             log("T0|" + idx + "|" + tag + "|" + t0 + "|set=" + set + "|from=" + before + "|to=" + afterIdx + "|cpuset=" + Math.round(cpuSet))
             stage = 5; waitUntil = t0 + 1000
         } else if (stage === 5) {
+            if (cold && run === 0) {
+                const delta = tr("/Engine/Deck1/Track/TrackPosition").unnormalized - playheadBefore
+                const path = tr("/Engine/Deck3/Track/TrackNetworkPath").string
+                if (!(delta > 0) || !tr("/Engine/Deck1/PlayState").state) throw new Error("Deck 1 stopped")
+                if (!tr("/Engine/Deck3/Track/SongLoaded").state || !path || path === pathBefore) {
+                    if (now - t0 < 8000) return
+                    throw new Error("Deck 3 did not change tracks")
+                }
+                log("ADVANCE|" + modeIdx + "|delta=" + delta)
+            }
             // GUI CPU in the second after the toggle, less the reference second's (scaled to length).
             const post = cpu() - cpu0, span = Date.now() - t0
             const idx = mode === "default" ? run : globalRun

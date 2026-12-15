@@ -1,0 +1,70 @@
+# Playback investigations · December 15, 2026
+
+These results describe development work, not release or physical-device validation.
+
+## #461: SC5000 layer switching
+
+The JP07 Engine 5.4.0 sandbox used four playing decks, software graphics, a
+simulated audio clock, and the same UI hook in both arms. Two rounds alternated
+stock and pack order at the r3 code base. All 144 switches changed layers.
+
+| Four-deck layout | Stock CPU A/B (ms) | r3 CPU A/B (ms) | Updated pack A/B (ms) |
+| --- | ---: | ---: | ---: |
+| Grouped legacy | 42 / 43 | 17 / 17 | 17 / 18 |
+| Grouped proxy | 46 / 44 | 16 / 17 | 16 / 18 |
+| Two-deck proxy | 58 / 92 | 33 / 71 | 32 / 70 |
+
+CPU is the median GUI thread time inside the switch, by destination. Both
+original arms had a 93 ms median first frame and 93 ms baseline. The updated
+pack replay had 36 switches, 94 ms first frame and 94 ms baseline. No measured
+first-frame improvement. The popup parent binding loop seen twice per r3 pack
+run was absent from the replay. This is not evidence of a native crash fix.
+
+Reproduce with LSW_PRODUCT=JP07 LSW_MODES=4d and the layer-switch sandbox.
+The standard run waits for initial analysis. The optional LSW_COLD=true run
+requests a new Deck 3 URI before switching and checks Deck 1 playhead advance.
+In a separate run with LSW_RUNS=2, both sandbox arms confirmed three new
+tracks in the stock OfflineAnalyzer logs. The layer toggled 168–176 ms after
+requesting load on stock and 173–260 ms on the updated pack. Analysis took
+3.466–3.644 s stock and 3.474–3.614 s with the pack. The playhead advanced
+in all six cases. Median first frame / baseline across the six switches per
+arm was 82/83 ms stock and 85/84 ms patched. This is a small sample and
+does not compare analyzer implementations. Playhead advance cannot rule
+out short audio glitches. Verify with simultaneous line-out and display capture
+on two linked SC5000s, local and remote sources, each analyzer, both directions.
+
+## #464: sample-rate conversion and Key Lock
+
+The supplied 16-bit/44.1 kHz to 32-bit/96 kHz screen captures show inter-impulse
+ripple changing over time on both older and 5.4 firmware. One older late trace
+has contradictory Key Lock labels. The 5.4 ON swept IMD field is invalid.
+Do not substitute the separate fixed-tone IMD+noise result for it.
+
+The 5.4 Gen-1 and SC LIVE 4 binaries import swr_init, swr_convert and
+swr_get_delay. The JP07 test fixture logged playback hardware negotiation at
+44.1 and 96 kHz with a simulated 48 kHz clock. Neither fact establishes a
+32-tap filter, the stage feeding S/PDIF, or a 6 dB pad. The master limiter
+operates on samples before final conversion and does not measure true peak.
+
+Use tools/az01-packer/measure_keylock.py SPACING_SECONDS CAPTURE.wav ... on
+stereo PCM impulse trains at constant pitch. Capture equal gain and clock,
+Key Lock off/on, then repeat after moving and returning the fader. Never
+normalize the inputs. Compare equal early/middle/late groups, both channels.
+The first 3 ms either side of an impulse are separate from the more distant
+residual. The 4x interpolated peak is an estimate. Use separate level sweeps
+and inter-sample overload stimuli to measure headroom; it cannot be inferred
+from these screenshots. No resampler or clock change is justified yet.
+
+## #465: pre-echo feasibility
+
+A quarter beat at 120 BPM needs 125 ms of future sound: 6,000 frames at
+48 kHz or 12,000 at 96 kHz (48,000 or 96,000 bytes of stereo float per deck).
+The existing echo rings contain past samples. Reversing them produces a
+reverse delay after the event. It cannot generate a swell before the event.
+
+A true pre-echo would need an independent, time-aligned future source per
+deck, before mixing. The source must follow the active pitch and Key Lock,
+invalidate on cue, scratch, seek, loop, track change or reverse, and fall
+back to dry audio on unavailable data. Delaying the whole master by 125 ms
+would also delay cue and scratch response. Do not ship that workaround.
+No compatible future-audio source was verified for all supported modes.
