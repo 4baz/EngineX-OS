@@ -663,6 +663,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scBroadcastOn": "broadcast", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
+            "scFxOffOnLoad": "fxOffOnLoad",
             "scStemsEqMode": "stemsEqMode", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
             "scFineTempoMode": "fineTempoMode",
@@ -2353,6 +2354,7 @@ assert.strictEqual(vfx.enabled, false);
             "Master Soft Clipper": ("scMasterLimiter", "masterLimiter", bp.PLAYBACK_ENTRIES),
             "Auto-Gain": ("scAutoGain", "autoGain", bp.PLAYBACK_ENTRIES),
             "Fader Echo": ("scUpfaderEcho", "upfaderEcho", bp.PLAYBACK_ENTRIES),
+            "FX Off on Track Load": ("scFxOffOnLoad", "fxOffOnLoad", bp.PLAYBACK_ENTRIES),
             "Stems EQ Mode": ("scStemsEqMode", "stemsEqMode", bp.PLAYBACK_ENTRIES),
             "Hot Cue Parameter Arrows": ("scHotCueParameterStems", "hotCueParameterStems", bp.PLAYBACK_ENTRIES),
             "Beat Jump Pad Bank": ("scBeatJumpPads", "beatJumpPads", bp.BEAT_JUMP_ENTRIES),
@@ -10810,6 +10812,69 @@ class SourceScreenBrowseQmlScopeTest(unittest.TestCase):
 
 
 
+class ChannelLoadTest(unittest.TestCase):
+    def test_modes_follow_independent_channels(self):
+        # Evaluate the actual badge bindings, including a missing translator.
+        expr = lambda prefix: next(l.split(prefix, 1)[1] for l in bp.EQ_BADGES.splitlines() if prefix in l)
+        js = """
+const assert = require('assert');
+const modes = [{index:0}, {index:1}, null, {index:0}];
+const root = {scTr(path) {
+    const match = path.match(/^[/]Engine[/]Mixer[/]Channel([1-4])[/]ChannelStrip[/]Mode$/);
+    return modes[Number(match[1])-1];
+}};
+function label(index) {
+    const mode = """ + expr("readonly property var mode: ") + """;
+    const stems = """ + expr("readonly property bool stems: ") + """;
+    return """ + expr("text: ") + """;
+}
+assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 EQ']);
+modes[3].index = 1;
+assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 ST']);
+"""
+        subprocess.run(["node", "-e", js], check=True)
+
+    def test_read_only_warning(self):
+        html = (REPO / "pkg/webui/index.html").read_text()
+        start = "for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>"
+        handler = start + extract_qml_js_block(html, start) + ";"
+        subprocess.run(["node", "-e", """
+const assert = require("assert");
+const e={dataset:{toggle:"readOnlyMedia"}, checked:true}, document={querySelectorAll:()=>[e]};
+let consent=false, posts=[], warnings=0;
+function why() {}
+function showUI() {}
+function t(k) {return k}
+function confirm(msg) {assert.equal(msg,"sReadOnlyMedia"); warnings++; return consent}
+async function post(url) {posts.push(url)}
+""" + handler + """
+(async () => {
+    await e.onchange(); assert(!e.checked); assert.equal(posts.length,0);
+    consent=true; e.checked=true; await e.onchange();
+    e.checked=false; await e.onchange();
+    assert.equal(warnings,2);
+    assert.deepEqual(posts,["ui?readOnlyMedia=1","ui?readOnlyMedia=0"]);
+})().catch(err => {console.error(err);process.exitCode=1});
+"""], check=True)
+
+    def test_fx_only_for_loaded_channel(self):
+        fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scClearLoadedFx(")
+        subprocess.run(["node", "-e", """
+const assert = require('assert');
+const root = {scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false};
+const fx = {state:true};
+root.scTr = path => {assert.equal(path, '/Engine/Mixer/Channel2/DJFx/Active'); return fx};
+function scClearLoadedFx(deck) {""" + fn + """}
+scClearLoadedFx(2); assert(fx.state);
+root.scFxOffOnLoad=true; root.scHasMixer=false;
+scClearLoadedFx(2); assert(fx.state);
+root.scHasMixer=true;
+scClearLoadedFx(2); assert(!fx.state);
+fx.state=true; scClearLoadedFx(2); assert(!fx.state);
+root.scTr=()=>null; scClearLoadedFx(2);
+"""], check=True)
+
+
 class PrimeGoTidalQRTest(unittest.TestCase):
     @staticmethod
     def function(qml, name):
@@ -11028,7 +11093,15 @@ function stop() { stops++; }
 function enterTick() {
 """ + timer_body + """
 }
+// A still-visible Apple Music delegate must never be pushed by the carrier timer.
+si.selectedProviderName = 'Apple Music';
+mockRow.enabled = true;
 scEnterTries = 3; scSelectPending = false;
+enterTick();
+assert.equal(pushes, 0);
+si.selectedProviderName = 'TIDAL';
+mockRow.enabled = false;
+scEnterTries = 3;
 enterTick();
 assert.equal(pushes, 0); assert.equal(stops, 0); assert.equal(scEnterTries, 2);
 mockRow = { enabled: true, push() { pushes++; } };
@@ -11354,6 +11427,27 @@ class ThreeBandPaletteTest(unittest.TestCase):
 
 
 class LayerSwitchDeckSceneGraphTest(unittest.TestCase):
+    def test_jp07_switch_keeps_waveform_dimensions(self):
+        edits = bp.edits(False)
+        path = "Skins/EngineOS/UI/CompositeControls/Waveforms/"
+        waves = edits[path + "Waveforms.qml"][0][1]
+        height = edits[path + "HorizontalWaveforms.qml"][0][1]
+        self.assertIn("Qt.callLater(scCommitCount)", waves)
+        self.assertIn('Config.device.name === "JP07"', waves)
+        self.assertIn("scRawCount", waves)
+        self.assertIn("waveformsContainer.calculateHeight(true)", height)
+        self.assertIn("parent.height", height)
+
+    def test_inactive_orientation_skips_both_vertical_banks(self):
+        path = "Skins/EngineOS/UI/CompositeControls/Waveforms/VerticalWaveforms.qml"
+        patches = bp.edits(False)[path]
+        self.assertEqual(len(patches), 2)
+        for bank in ("left", "right"):
+            _, changed = next(pair for pair in patches if bank + "WaveformLoader" in pair[0])
+            self.assertIn('Config.device.name === "JP07"', changed)
+            self.assertIn("!Config.device.isPlayer", changed)
+            self.assertIn("verticalWaveforms.control.waveformOrientation === Qt.Horizontal", changed)
+
     def test_proxy_deck_dimming_does_not_toggle_an_offscreen_layer(self):
         patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Deck/Deck.qml"]
         self.assertEqual(len(patches), 1)
@@ -21100,8 +21194,8 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
         self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
-        self.assertIn('readonly property var scCfxStyleIdsClassic: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]', bp.SERVICES_MAIN)
-        self.assertIn('readonly property var scCfxStyleIds: scColorFxEngine === "new" ?', bp.SERVICES_MAIN)
+        self.assertIn('readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter",', bp.SERVICES_MAIN)
+        self.assertNotIn("scColorFxEngine", bp.SERVICES_MAIN)
         self.assertIn("readonly property var styleIds: root.scCfxStyleIds", bp.COLOR_FX_TILE)
         self.assertIn("readonly property var slotIds: root.scCfxSlotIds", bp.COLOR_FX_TILE)
 
@@ -21217,8 +21311,8 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             self.assertIn(f'property string scPioneerFx{label}: "off"', main)
         block = main[main.index("// Color FX Button = Per Sweep FX"):main.index('property string scFxTimeMode: "beats"')]
         self.assertNotIn('"global"', block)  # the per-button rows have no Global any more
-        self.assertIn("readonly property var scCfxStyleIdsClassic: " + self.STYLE_IDS, main)
-        self.assertIn('readonly property var scCfxStyleIds: scColorFxEngine === "new" ?', main)
+        self.assertIn("readonly property var scCfxStyleIds: " + self.STYLE_IDS[:-1] + ",", main)
+        self.assertNotIn("scColorFxEngine", main)
         self.assertIn("readonly property var scCfxSlotIdsAll: " + self.SLOT_IDS, main)
         self.assertIn('readonly property bool scCfxPerSweep: scColorFxSlot === "per_sweep"', main)
         # per_sweep accepted by all three readers (query echo, /api/ui JSON in both spellings, settings.conf)
@@ -21237,11 +21331,11 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertIn('property string scPioneerFx: "off"', main)
         self.assertIn('property string scColorFxSlot: "all"', main)
 
-    def _node_root(self, board, engine="classic"):
+    def _node_root(self, board):
         """EmbeddedMain's Color FX state and functions, evaluated by node for one board."""
         main = bp.SERVICES_MAIN
         props = {}
-        for name in ("scCfxSlotIdsAll", "scCfxStyleIdsClassic", "scCfxStyleLabelsClassic", "scCfxStyleIdsNew", "scCfxStyleLabelsNew", "scCfxStyleIds", "scCfxStyleLabels", "scCfxStyleIdsAll", "scCfxStyleLabelsAll", "scCfxTypesByBoard"):
+        for name in ("scCfxSlotIdsAll", "scCfxStyleIds", "scCfxStyleLabels", "scCfxTypesByBoard"):
             props[name] = re.search(r"readonly property var %s: (.*)" % name, main).group(1)
         derived = []
         for name in ("scCfxTypeIds", "scCfxTypeLabels", "scCfxSlotIds", "scCfxSlotLabels"):
@@ -21252,18 +21346,17 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             body = extract_qml_js_block(main, sig)
             name, args = sig[len("function "):].split("(", 1)
             fns.append(f"o.{name} = function({args} {body};")
-        js = "const o = {scBoard: %s, scColorFxEngine: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % (json.dumps(board), json.dumps(engine))
+        js = "const o = {scBoard: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % json.dumps(board)
         js += "".join(f"o.{t} = 'off';\n" for t in ("scPioneerFxFilter", "scPioneerFxNoise", "scPioneerFxEcho", "scPioneerFxWash", "scPioneerFxReverb"))
         js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in props.items()) + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
         return js
 
     @unittest.skipUnless(shutil.which("node"), "node required")
-    def test_new_engine_adds_styles_and_classic_hides_them(self):
-        self._node(self._node_root("JP24", "classic") + (
-            "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, " + self.STYLE_IDS + "); console.log('OK');\n"))
-        self._node(self._node_root("JP24", "new") + (
+    def test_all_styles_without_engine_selector(self):
+        self.assertNotIn('text: "Color FX Engine"', bp.PLAYBACK_ENTRIES)
+        self._node(self._node_root("JP24") + (
             "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, "
-            "['off','spiral','pitch_echo','slip_roll','dub_echo','space','filter','jet','crush','echo','noise','pitch','reverb','sweep','gate_comp','auto_tune']); console.log('OK');\n"))
+            "['off','spiral','pitch_echo','slip_roll','dub_echo','space','filter','jet','crush','echo','noise','pitch','reverb','sweep','gate_comp','auto_tune','low_cut_echo','mobius_saw']); a.strictEqual(o.scCfxStyleLabel('mobius_saw'), 'Mobius Saw'); a.strictEqual(o.scCfxStyleLabel('low_cut_echo'), 'Low Cut Echo'); console.log('OK');\n"))
 
     def _node(self, script):
         r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
@@ -21418,7 +21511,10 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         slots = popup.split('id: cfxSlotGrid', 1)[1].split("Repeater", 1)[0]
         self.assertNotIn("visible:", slots)
         # 800x480: smaller buttons
-        self.assertIn("readonly property int btnH: compact ? 40 : 48", popup)
+        self.assertIn("readonly property int btnH: dense ? 36 : compact ? 40 : 48", popup)
+        self.assertIn("compact && width >= 708", popup)
+        self.assertIn("scCfxPopup.dense && width >= 680 ? 6", popup)
+        self.assertIn("width: scCfxPopup.dense ? cfxStyleGrid.cell : index === 0", popup)
 
     def test_lit_popup_buttons_have_dark_text_with_contrast(self):
         tile = bp.COLOR_FX_TILE
@@ -21788,7 +21884,9 @@ RowLayout {
         icon_block = bj.split('objectName: "Deck_BeatJump_Icon"', 1)[1].split('objectName: "Deck_BeatJump_Text"', 1)[0]
         self.assertNotIn("/Track/BeatJump/JumpBack", icon_block)
         self.assertIn("onClicked: beatJump.scOpenBjPopup()", icon_block)
-        self.assertIn('parent: (typeof Overlay !== "undefined" && Overlay && Overlay.overlay) ? Overlay.overlay :', bj)
+        # Query the owning item: resolving the popup's own Overlay requires its parent.
+        self.assertIn('parent: beatJump.Overlay.overlay || (typeof root !== "undefined" && root ? root : beatJump)', bj)
+        self.assertNotIn('parent: (typeof Overlay', bj)
 
         open_fn = PlayerBeatJumpPadModeTest.function(bj, "scOpenBjPopup")
         script = f"""
@@ -23778,10 +23876,7 @@ assert.equal(scPlaylistSelection(top,top,scAnalyzeDevice),"");
         self.assertIn("Nothing is re-analyzed", entries)
 
     @unittest.skipUnless(shutil.which("node"), "node needed for the settings.conf reader")
-    def test_settings_conf_without_the_new_keys_reads_engine_and_classic(self):
-        # A 5.4.0.2 settings.conf has neither key, and Go never writes color_fx_engine=classic (switching back
-        # to Classic deletes the line), so the deck's reader must fall back to Engine and Classic on every read,
-        # not keep the last value it saw.
+    def test_settings_conf_defaults_analyzer_and_ignores_retired_fx_switch(self):
         fn = re.search(r"function scParseSettingsConf\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
         script = f"""
 const assert = require('node:assert/strict');
@@ -23791,13 +23886,13 @@ function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
 function scFxMsApply(m, v) {{}}
 {fn}
 const read = text => {{ scParseSettingsConf(text); return [state.scAnalyzer, state.scColorFxEngine]; }};
-assert.deepEqual(read(""), ["engine", "classic"], "empty file");
-assert.deepEqual(read("lang=en\\npioneer_fx=spiral\\nai_beatgrid=0\\n"), ["engine", "classic"], "5.4.0.2 file");
-assert.deepEqual(read("ai_beatgrid=0\\nanalysis_engine=beatgridx\\ncolor_fx_engine=new\\n"), ["beatgridx", "new"], "opt-in");
-assert.deepEqual(read("lang=en\\nai_beatgrid=0\\nanalysis_engine=engine\\n"), ["engine", "classic"], "back to Engine and Classic");
+assert.deepEqual(read(""), ["engine", undefined], "empty file");
+assert.deepEqual(read("lang=en\\npioneer_fx=spiral\\nai_beatgrid=0\\n"), ["engine", undefined], "5.4.0.2 file");
+assert.deepEqual(read("ai_beatgrid=0\\nanalysis_engine=beatgridx\\ncolor_fx_engine=new\\n"), ["beatgridx", undefined], "opt-in");
+assert.deepEqual(read("lang=en\\nai_beatgrid=0\\nanalysis_engine=engine\\n"), ["engine", undefined], "back to Engine");
 read("analysis_engine=beatgridx\\ncolor_fx_engine=new\\n");
-assert.deepEqual(read("lang=en\\n"), ["engine", "classic"], "keys gone on a re-read");
-assert.deepEqual(read("analysis_engine=auto\\ncolor_fx_engine=modern\\n"), ["engine", "classic"], "unknown values");
+assert.deepEqual(read("lang=en\\n"), ["engine", undefined], "keys gone on a re-read");
+assert.deepEqual(read("analysis_engine=auto\\ncolor_fx_engine=modern\\n"), ["engine", undefined], "unknown values");
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)

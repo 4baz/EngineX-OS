@@ -3278,39 +3278,71 @@ static void write_sysfs_str(const char *path,const char *val) {
     (void)w;
     close(fd);
 }
-static void tune_removable_bdi(const char *source) {
-    if(!source||strncmp(source,"/dev/",5))return;
+static int media_disk(const char *source,char disk[64]) {
+    if(!source||strncmp(source,"/dev/",5))return 0;
     const char *dev=source+5;
-    if(!*dev||strchr(dev,'/')||strstr(dev,".."))return;
-    char disk[64];
+    if(!*dev||strchr(dev,'/')||strstr(dev,".."))return 0;
     int is_sd_mmc=0;
     if(dev[0]=='s'&&dev[1]=='d'&&dev[2]>='a'&&dev[2]<='z') {
         size_t i=2;
-        while(dev[i]>='a'&&dev[i]<='z'&&i<sizeof(disk)-1)i++;
-        for(size_t j=i;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return;
+        while(dev[i]>='a'&&dev[i]<='z'&&i<64-1)i++;
+        for(size_t j=i;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return 0;
         memcpy(disk,dev,i);disk[i]=0;
     } else if(!strncmp(dev,"mmcblk",6)&&dev[6]>='0'&&dev[6]<='9') {
         size_t i=6;
-        while(dev[i]>='0'&&dev[i]<='9'&&i<sizeof(disk)-1)i++;
-        if(dev[i]&&dev[i]!='p')return;
+        while(dev[i]>='0'&&dev[i]<='9'&&i<64-1)i++;
+        if(dev[i]&&dev[i]!='p')return 0;
         if(dev[i]=='p'){
-            if(!dev[i+1])return;
-            for(size_t j=i+1;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return;
+            if(!dev[i+1])return 0;
+            for(size_t j=i+1;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return 0;
         }
         memcpy(disk,dev,i);disk[i]=0;
         is_sd_mmc=1;
     } else {
-        return;
+        return 0;
     }
     if(is_sd_mmc) {
         char tp[PATH_MAX],buf[16];
-        if(snprintf(tp,sizeof tp,"%s/%s/device/type",SYS_BLOCK_DIR,disk)>=(int)sizeof tp)return;
+        if(snprintf(tp,sizeof tp,"%s/%s/device/type",SYS_BLOCK_DIR,disk)>=(int)sizeof tp)return 0;
         int fd=open(tp,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-        if(fd<0)return;
+        if(fd<0)return 0;
         ssize_t n=read(fd,buf,sizeof(buf)-1);
         close(fd);
-        if(n<2||strncmp(buf,"SD",2)||(n>2&&buf[2]!='\n'&&buf[2]!='\r'&&buf[2]!=0))return;
+        if(n<2||strncmp(buf,"SD",2)||(n>2&&buf[2]!='\n'&&buf[2]!='\r'&&buf[2]!=0))return 0;
     }
+    return 1;
+}
+#ifndef MEDIA_SETTINGS
+#define MEDIA_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+static int media_read_only(const char *source) {
+    char disk[64];
+    if(!media_disk(source,disk))return 0;
+    FILE *f=fopen(MEDIA_SETTINGS,"re");
+    if(!f)return errno!=ENOENT;
+    char *line=NULL;
+    size_t cap=0;
+    int ro=0;
+    while(getline(&line,&cap,f)>=0) {
+        line[strcspn(line,"\r\n")]=0;
+        if(!strcmp(line,"read_only_media=1")||!strcasecmp(line,"read_only_media=true"))ro=1;
+    }
+    if(!feof(f))ro=1;
+    free(line);
+    fclose(f);
+    return ro;
+}
+static int force_media_ro(struct libmnt_context *ctx) {
+    int (*get)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
+    int (*set)(struct libmnt_context *,unsigned long)=REAL_MNT_CONTEXT_SET_MFLAGS();
+    unsigned long flags=0;
+    if(!get||!set||get(ctx,&flags)||set(ctx,flags|MS_RDONLY)||
+       get(ctx,&flags)||!(flags&MS_RDONLY))return -EROFS;
+    return 0;
+}
+static void tune_removable_bdi(const char *source) {
+    char disk[64];
+    if(!media_disk(source,disk))return;
     char p[PATH_MAX];
     if(snprintf(p,sizeof p,"%s/%s/bdi/strict_limit",SYS_BLOCK_DIR,disk)<(int)sizeof p)
         write_sysfs_str(p,"1\n");
@@ -3326,6 +3358,27 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     const char *vt=mnt_context_get_target(ctx);
+    // #466: apply before any HFS repair, private mount, library import or conversion.
+    if(vt&&volume(vt)&&media_read_only(mnt_context_get_source(ctx))) {
+        int rc=force_media_ro(ctx);
+        if(!rc)rc=real(ctx);
+        int saved=errno;
+        if(!rc&&mnt_context_get_status(ctx)==1) {
+            struct statvfs st;
+            if(statvfs(vt,&st)||!(st.f_flag&ST_RDONLY)) {
+                umount2(vt,MNT_DETACH|UMOUNT_NOFOLLOW);
+                mnt_context_set_syscall_status(ctx,-EROFS);
+                rc=-EROFS;
+            } else {
+                clear_eject(EJECTED,vt);
+                clear_eject(EJECTING,vt);
+            }
+        }
+        in_hook=0;
+        pthread_mutex_unlock(&view_lock);
+        errno=rc==-EROFS?EROFS:saved;
+        return rc;
+    }
     if(vt&&volume(vt))tune_removable_bdi(mnt_context_get_source(ctx));
     if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
         if(!apfs_mount_flow(ctx,deadline,whole_window)) {

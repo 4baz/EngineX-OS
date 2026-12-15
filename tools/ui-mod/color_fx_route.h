@@ -5,9 +5,8 @@
  *
  * Settings (/data/enginex/ui/settings.conf), all optional:
  *   color_fx_slot=<slot>          Color FX Button: all (default), per_sweep, filter, noise, echo, wash, reverb
- *   color_fx_engine=<engine>      classic (default; anything but "new") or new (the recreated processors, colorfx/)
- *   pioneer_fx=<style>            Global Color FX Style (off, spiral, pitch_echo, slip_roll, dub_echo, space, filter; with
- *                                 the new engine also jet, crush, echo, noise, pitch, reverb, sweep, gate_comp, auto_tune)
+ *   pioneer_fx=<style>            Global Color FX Style (off, spiral, pitch_echo, slip_roll, dub_echo, space, filter,
+ *                                 jet, crush, echo, noise, pitch, reverb, sweep, gate_comp, auto_tune, low_cut_echo, mobius_saw)
  *   pioneer_fx_<type>=<style>     per Sweep FX button, <type> = filter, noise, echo, wash, reverb; <style> = off or one
  *                                 of the styles above. Absent, unknown text, or the old "global" value: off.
  *
@@ -19,7 +18,8 @@
  * None (Sweep FX bypassed) is always stock.
  *
  * The per-button styles travel to the audio thread as one 32-bit word, one nibble per CFX_TYPE_* (shift 4 * type),
- * the nibble being the SC_PFX_* style itself (0 = off). Zero, the .bss initial value, is "every button off". */
+ * plus one extension bit at position type (2..6, below the first nibble at bit 8). Old styles occupy exactly
+ * the same bits. Zero is every button off. */
 #ifndef SC_COLOR_FX_ROUTE_H
 #define SC_COLOR_FX_ROUTE_H
 
@@ -107,21 +107,25 @@ static inline int cfx_override_key(const char *s, const char **value) {
     return CFX_TYPE_UNKNOWN;
 }
 
-/* Value of pioneer_fx_<type>= -> nibble (= SC_PFX_* style). Anything but one of the pioneer_fx= styles is off:
+/* Value of pioneer_fx_<type>= -> style (= SC_PFX_* style). Anything but one of the pioneer_fx= styles is off:
  * "off", empty, a typo, and "global" (the value earlier test builds wrote). Jet Flanger is selector-only. */
 static inline unsigned cfx_parse_override(const char *s) {
     int style = sc_cfx_style_parse(s);
-    return style > SC_PFX_OFF && style <= SC_PFX_AUTO_TUNE ? (unsigned)style : 0u;
+    return style > SC_PFX_OFF && style <= SC_PFX_MOBIUS_SAW ? (unsigned)style : 0u;
 }
 
 static inline unsigned cfx_override_get(unsigned word, int type) {
-    return cfx_type_overridable(type) ? (word >> (4u * (unsigned)type)) & 15u : 0u;
+    if (!cfx_type_overridable(type)) return 0u;
+    unsigned lo = (word >> (4u * (unsigned)type)) & 15u;
+    unsigned style = lo | (((word >> type) & 1u) << 4);
+    return style <= SC_PFX_MOBIUS_SAW ? style : 0u;
 }
 
 static inline unsigned cfx_override_set(unsigned word, int type, unsigned style) {
-    if (!cfx_type_overridable(type) || style > SC_PFX_AUTO_TUNE) return word;
+    if (!cfx_type_overridable(type) || style > SC_PFX_MOBIUS_SAW) return word;
     unsigned shift = 4u * (unsigned)type;
-    return (word & ~(15u << shift)) | (style << shift);
+    unsigned mask = (15u << shift) | (1u << type);
+    return (word & ~mask) | ((style & 15u) << shift) | ((style >> 4) << type);
 }
 
 /* One settings line; returns the word with that button's style applied (any other line leaves it unchanged). */
@@ -151,18 +155,9 @@ static inline int cfx_type_style(int style, int slot, unsigned overrides, int ty
     return style && cfx_slot_matches(slot, type) ? style : SC_PFX_OFF;
 }
 
-/* ---- the engine switch ---- */
-/* color_fx_engine= value: 1 = new, anything else (including empty and unknown text) = classic. */
-static inline int cfx_parse_engine(const char *s) {
-    if (!s) return 0;
-    while (*s == ' ' || *s == '\t') ++s;
-    size_t n = strcspn(s, " \t\r\n");
-    return cfx_word_is(s, n, "new") ? 1 : 0;
-}
-
-/* The style the engine can play: the classic engine plays only the classic styles (new-only ones and jet are stock). */
+/* With no mixer engine, only the shared fallback processors are available. */
 static inline int cfx_engine_style(int engine_new, int style) {
-    if (style < SC_PFX_OFF || style > SC_PFX_AUTO_TUNE) return SC_PFX_OFF;
+    if (style < SC_PFX_OFF || style > SC_PFX_MOBIUS_SAW) return SC_PFX_OFF;
     return engine_new || sc_cfx_style_is_classic(style) ? style : SC_PFX_OFF;
 }
 

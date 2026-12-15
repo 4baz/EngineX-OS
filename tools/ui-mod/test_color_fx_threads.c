@@ -49,7 +49,7 @@ static struct control ctl[NCH];
 static char nodes[2 * NCH];
 
 static const int STYLES[] = {SC_PFX_FILTER, SC_PFX_CRUSH, SC_PFX_ECHO, SC_PFX_DUB_ECHO, SC_PFX_NOISE, SC_PFX_PITCH, SC_PFX_REVERB,
-                             SC_PFX_SPACE, SC_PFX_SWEEP, SC_PFX_FLANGER, SC_PFX_GATE_COMP, SC_PFX_AUTO_TUNE, 0};
+                             SC_PFX_SPACE, SC_PFX_SWEEP, SC_PFX_FLANGER, SC_PFX_GATE_COMP, SC_PFX_AUTO_TUNE, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW, 0};
 static const unsigned RATES[] = {0, 44100, 48000, 96000, 22050, 0, 48000};
 static const float KNOBS[] = {0.5f, 0.2f, 0.85f, 0.0f, 1.0f, 0.497f, 0.7f, 0.5f, 0.5f, 0.35f};
 #define NSTYLES ((int)(sizeof STYLES / sizeof STYLES[0]))

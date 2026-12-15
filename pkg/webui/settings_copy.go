@@ -151,6 +151,9 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			skipped = append(skipped, key)
 			continue
 		}
+		if key == "colorFxEngine" { // Accept old exports, but never restore the retired switch.
+			continue
+		}
 		merged[key] = raw
 	}
 	b, _ = json.Marshal(merged)

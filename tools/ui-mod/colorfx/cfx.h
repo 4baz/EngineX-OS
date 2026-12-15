@@ -72,6 +72,8 @@ enum cfx_effect_id {
     CFX_JET,
     CFX_GATE_COMP,
     CFX_AUTO_TUNE,
+    CFX_LOW_CUT_ECHO,
+    CFX_MOBIUS_SAW,
     CFX_EFFECT_COUNT
 };
 
@@ -101,7 +103,7 @@ struct cfx_processor;
 
 struct cfx_vtbl {
     int effect;       /* enum cfx_effect_id */
-    const char *name; /* "filter", "crush", "echo", "dub_echo", "noise", "pitch", "reverb", "space", "sweep", "jet", "gate_comp", "auto_tune" */
+    const char *name; /* "filter", "crush", "echo", "dub_echo", "noise", "pitch", "reverb", "space", "sweep", "jet", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw" */
     size_t size;      /* sizeof the effect struct */
     int (*prepare)(struct cfx_processor *, unsigned rate, unsigned max_block, unsigned channels);
     void (*reset)(struct cfx_processor *);

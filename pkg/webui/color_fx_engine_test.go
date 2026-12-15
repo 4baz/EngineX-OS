@@ -12,9 +12,7 @@ import (
 	"testing"
 )
 
-// Color FX Engine (color_fx_engine=classic|new, engine_ui_hook.c): classic is the default and is never written, so a
-// settings.conf from before the switch reads and saves byte for byte as it did; new is saved, validated against the same
-// list as the hook, round-trips, and the new engine's styles are accepted everywhere the classic ones are.
+// Older files, API clients and USB exports may specify an engine. Only styles are user choices now.
 func TestColorFXEngineSetting(t *testing.T) {
 	dir := t.TempDir()
 	s := New(Config{UIDir: dir, StateDir: t.TempDir(), FXSelectorReadyFile: filepath.Join(dir, "fx-selector.ready"), ColorFXReadyFile: filepath.Join(dir, "colorfx.ready")}, nil)
@@ -24,13 +22,13 @@ func TestColorFXEngineSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := s.loadUI()
-	if v.ColorFxEngine != "classic" {
+	if v.ColorFxEngine != "new" {
 		t.Fatalf("default engine %q", v.ColorFxEngine)
 	}
 	if err := s.saveUI(v); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path); strings.Contains(string(b), "color_fx_engine") {
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "pioneer_fx=dub_echo\n") || strings.Contains(string(b), "color_fx_engine=classic") {
 		t.Fatalf("classic written:\n%s", b)
 	}
 
@@ -56,7 +54,7 @@ func TestColorFXEngineSetting(t *testing.T) {
 		t.Fatalf("reload %+v", r)
 	}
 	// every style of the new engine, global and per button, in and out
-	for _, style := range []string{"jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune"} {
+	for _, style := range []string{"jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"} {
 		code, got = post("pioneerFx=" + style + "&colorFxSlot=per_sweep&pioneerFxFilter=" + style + "&pioneerFxReverb=" + style)
 		if code != http.StatusOK || got.PioneerFx != style || got.PioneerFxFilter != style || got.PioneerFxReverb != style {
 			t.Errorf("style %s: %d %+v", style, code, got)
@@ -84,15 +82,15 @@ func TestColorFXEngineSetting(t *testing.T) {
 	if string(mustRead(t, path)) != string(before) {
 		t.Fatal("a refused update changed settings.conf")
 	}
-	// back to classic removes the line
-	if code, got = post("colorFxEngine=classic"); code != http.StatusOK || got.ColorFxEngine != "classic" || strings.Contains(string(mustRead(t, path)), "color_fx_engine") {
+	// A legacy request cannot change the engine or lose the style.
+	if code, got = post("colorFxEngine=classic"); code != http.StatusOK || got.ColorFxEngine != "new" || got.PioneerFx != "filter" || s.loadUI().ColorFxEngine != "new" {
 		t.Fatalf("classic: %d %+v\n%s", code, got, mustRead(t, path))
 	}
-	// a hand-edited unknown value reads as classic
+	// A hand-edited unknown value cannot select another engine.
 	if err := os.WriteFile(path, []byte("color_fx_engine=turbo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if v := s.loadUI(); v.ColorFxEngine != "classic" {
+	if v := s.loadUI(); v.ColorFxEngine != "new" {
 		t.Fatalf("unknown engine read as %q", v.ColorFxEngine)
 	}
 }
@@ -122,8 +120,12 @@ func TestColorFXEngineSettingsCopy(t *testing.T) {
 		t.Fatalf("merge: %v %+v skipped=%v", err, got, skipped)
 	}
 	player, skipped, err := copyUIMerge(s.loadUI(), exported, "SC6000")
-	if err != nil || player.ColorFxEngine != "classic" || !slices.Contains(skipped, "colorFxEngine") {
+	if err != nil || player.ColorFxEngine != "new" || !slices.Contains(skipped, "colorFxEngine") {
 		t.Fatalf("player: %v %+v skipped=%v", err, player, skipped)
+	}
+	exported["colorFxEngine"] = json.RawMessage(`"classic"`)
+	if migrated, _, err := copyUIMerge(s.loadUI(), exported, "SCLIVE4"); err != nil || migrated.ColorFxEngine != "new" || migrated.PioneerFxFilter != "reverb" {
+		t.Fatalf("legacy engine changed settings: %v %+v", err, migrated)
 	}
 	for _, bad := range []string{`"fast"`, `"New"`, `1`} {
 		if _, _, err := copyUIMerge(s.loadUI(), map[string]json.RawMessage{"colorFxEngine": json.RawMessage(bad)}, "SCLIVE4"); err == nil {
@@ -134,75 +136,24 @@ func TestColorFXEngineSettingsCopy(t *testing.T) {
 	oldValue.PioneerFx = "space"
 	oldValue.ColorFxSlot = "all"
 	old := copyUIExport(oldValue)
-	if got, _, err := copyUIMerge(s.loadUI(), old, "SCLIVE4"); err != nil || got.ColorFxEngine != "classic" {
+	delete(old, "colorFxEngine")
+	if got, _, err := copyUIMerge(s.loadUI(), old, "SCLIVE4"); err != nil || got.ColorFxEngine != "new" {
 		t.Fatalf("old export: %v %+v", err, got)
 	}
 }
 
-// The console offers the engine row and the new styles, the new ones only while the engine is on.
-func TestConsoleColorFXEngineRow(t *testing.T) {
+func TestConsoleColorFXSingleList(t *testing.T) {
 	b, err := assets.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	page := string(b)
-	for _, want := range []string{
-		`<select id="colorFxEngine"`,
-		"cfxOpt($('colorFxEngine'),'classic','','cfxEngClassic');cfxOpt($('colorFxEngine'),'new','','cfxEngNew');",
-		"setVal('colorFxEngine',v.colorFxEngine||'classic')",
-		"o.hidden=o.disabled=!cfxNew&&(v[id]||'off')!==nv",
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("index.html misses %q", want)
-		}
+	if strings.Contains(page, "colorFxEngine") || strings.Contains(page, "cfxEngClassic") {
+		t.Fatal("retired engine switch is still present")
 	}
-	if strings.Index(page, `<select id="colorFxEngine"`) > strings.Index(page, `<select id="colorFxSlot"`) {
-		t.Error("the engine row is not next to (before) the Color FX rows")
-	}
-	for _, v := range uiColorFxEngines {
-		if !strings.Contains(page, "cfxOpt($('colorFxEngine'),'"+v+"','','cfxEng"+strings.ToUpper(v[:1])+v[1:]+"')") {
-			t.Errorf("engine %s not offered", v)
-		}
-	}
-}
-
-// The console names the two engines as the deck does, in the console's language: the deck shows the
-// Color FX Engine values through i18n.tsv ("Classic" -> 经典, "New" -> 新引擎), and the console's options
-// used to stay "Classic" / "New" in every language. The row's description uses the same names.
-func TestConsoleColorFXEngineLabelsMatchTheDeck(t *testing.T) {
-	b, err := assets.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(b)
-	tsv, err := os.ReadFile("../../tools/ui-mod/i18n.tsv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	deck := map[string][]string{}
-	for _, line := range strings.Split(string(tsv), "\n") {
-		if cols := strings.Split(line, "\t"); len(cols) == 4 && !strings.HasPrefix(line, "#") {
-			deck[cols[0]] = cols
-		}
-	}
-	langs := consoleTableRow(t, page, "sColorFxEngine")
-	for _, label := range []string{"Classic", "New"} {
-		want := deck[label]
-		if want == nil {
-			t.Fatalf("i18n.tsv has no row %q", label)
-		}
-		key := "cfxEng" + label
-		if !strings.Contains(page, ",'','"+key+"')") {
-			t.Errorf("the %s option is not looked up through %s", label, key)
-		}
-		got := consoleTableRow(t, page, key)
-		for i := range want {
-			if got[i] != want[i] {
-				t.Errorf("%s language %d: console %q, deck %q", key, i, got[i], want[i])
-			}
-			if !strings.Contains(langs[i], want[i]) {
-				t.Errorf("sColorFxEngine language %d does not name the engine %q: %q", i, want[i], langs[i])
-			}
+	for _, id := range uiPioneerFxModes {
+		if id != "off" && !strings.Contains(page, "['"+id+"','") {
+			t.Errorf("missing style %s", id)
 		}
 	}
 }

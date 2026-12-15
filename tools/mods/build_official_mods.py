@@ -131,19 +131,19 @@ MODS = [
 
 # Preserve the reviewed upstream archive exactly, including the author's checksum.
 THEME = dict(
-    id="xdj-az-ui-theme", version="2.0.1", category="ui", issueNumber=457,
+    id="xdj-az-ui-theme", version="3.0.0", category="ui", issueNumber=457,
     author="dinjay732-source", official=False, license="MIT", runtimeStatus="declarative-qml",
     name=tri("XDJ-AZ 界面主题", "XDJ-AZ 介面主題", "XDJ-AZ UI theme"),
     summary=tri("快速载入、歌单分层浏览与蓝色波形。", "快速載入、歌單分層瀏覽與藍色波形。",
                 "Quick load, nested playlist browsing and blue waveforms."),
-    description=tri("作者标明支持 EngineX OS 5.4.0.2。尚未验证 5.4.0.3。",
-                    "作者標明支援 EngineX OS 5.4.0.2。尚未驗證 5.4.0.3。",
-                    "The author lists EngineX OS 5.4.0.2. Compatibility with 5.4.0.3 is unverified."),
-    models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11", "jc11s"],
-    compatibility="EngineX OS 5.4.0.2", hardwareValidation="not-tested",
-    sourceUrl="https://github.com/dinjay732-source/PRIME4-G2-XDJ-AZ-UI/releases/tag/v2.0.1",
-    downloadUrl="mods/packages/xdj-az-ui-theme-2.0.1.tar.gz", size=139247,
-    sha256="9f4e887ebb272e6ac186e96c457a8776feae7b64c589778e2ef6df65b0c4fc76")
+    description=tri("作者标明支持 EngineX OS 5.4.0.3+。尚未在真机验证。",
+                    "作者標明支援 EngineX OS 5.4.0.3+。尚未在真機驗證。",
+                    "The author lists EngineX OS 5.4.0.3+. Hardware validation is pending."),
+    models="PRIME 4 G2 · PRIME 4 · PRIME 4+", supportedBoards=["jp24", "jc11s", "jc11"],
+    compatibility="EngineX OS 5.4.0.3+", hardwareValidation="not-tested",
+    sourceUrl="https://github.com/Cd1s/EngineX-OS/issues/457",
+    downloadUrl="mods/packages/xdj-az-ui-theme-3.0.0.tar.gz", size=142835,
+    sha256="daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f")
 
 
 def json_bytes(value):

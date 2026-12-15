@@ -1,6 +1,6 @@
 // Documentation only: open a Settings or Profile sub-tab and bring one row into view.
 // doc-shots.sh fills @CCTAB@ (the Control Center tab: Settings, or Profile for the Library page), @TABS@ (sub-tab display names,
-// any language) and @ROWS@ (row texts to show). @SETPROPS@ is a JSON object of EngineX UI state properties (scColorFxEngine, scAnalyzer, ...)
+// any language) and @ROWS@ (row texts to show). @SETPROPS@ is a JSON object of EngineX UI state properties (scPioneerFx, scAnalyzer, ...)
 // set just before the shot: the sandbox's UI is not signed in to stream-sync, so it never receives those settings from settings.conf.
 import QtQuick 2.12
 import QtQuick.Window 2.2
@@ -19,7 +19,7 @@ Item {
     function setProps(win) {
         const props = @SETPROPS@
         probe.walk(win, function(o) {
-            if (typeof o.scColorFxEngine === "undefined") return
+            if (typeof o.scPioneerFx === "undefined") return
             for (const k in props) o[k] = props[k]
         })
     }
@@ -38,6 +38,7 @@ Item {
                 if (o.objectName === "NextButton" && typeof o.clicked === "function") o.clicked()
             })
             try { PlanckGUI.views.controlCenter.openTab(@CCTAB@) } catch (e) {}
+            probe.setProps(win)
             if (!probe.switched) {
                 probe.walk(win, function(o) {
                     if (probe.switched || o.objectName !== "ControlCenter_SubTabBar" || !o.visible) return

@@ -276,7 +276,7 @@ int main(int argc, char **argv) {
                     /* and switches its Sweep FX button; Color FX Button = Per Sweep FX half the time (pioneer_fx_<type>=) */
                     static const int cfx_styles[] = {SC_PFX_FILTER, SC_PFX_DUB_ECHO, SC_PFX_SPACE, SC_PFX_FLANGER,
                                                      SC_PFX_CRUSH, SC_PFX_ECHO, SC_PFX_NOISE, SC_PFX_PITCH,
-                                                     SC_PFX_REVERB, SC_PFX_SWEEP, SC_PFX_GATE_COMP, SC_PFX_AUTO_TUNE};
+                                                     SC_PFX_REVERB, SC_PFX_SWEEP, SC_PFX_GATE_COMP, SC_PFX_AUTO_TUNE, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW};
                     static const unsigned cfx_rates[] = {48000u, 96000u, 44100u};
                     cfx_control_type("Filter");
                     hook_cfx_value(&cfx_control, block / 16 % 3 ? 0.95f : 0.5f);

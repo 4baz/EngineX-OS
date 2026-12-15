@@ -2582,3 +2582,28 @@ func TestRollHideTripletsRestartPromptAndEndpoint(t *testing.T) {
 		t.Fatalf("expected roll_hide_triplets cleared from settings.conf, got %q", conf())
 	}
 }
+
+func TestPlayerLoadPolicies(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.FxOffOnLoad || v.ReadOnlyMedia {
+		t.Fatal("new policies must be opt-in")
+	}
+	for _, q := range []string{"fxOffOnLoad=invalid", "readOnlyMedia=invalid"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 400 {
+			t.Fatal(q, code)
+		}
+	}
+	if code, _ := uiPost(t, srv.URL, "fxOffOnLoad=1&readOnlyMedia=1"); code != 200 {
+		t.Fatal(code)
+	}
+	fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer fresh.Close()
+	if v := fresh.loadUI(); !v.FxOffOnLoad || !v.ReadOnlyMedia {
+		t.Fatal("policies lost on restart")
+	}
+	if code, v := uiPost(t, srv.URL, "readOnlyMedia=0"); code != 200 || v.ReadOnlyMedia || !v.FxOffOnLoad {
+		t.Fatal("settings must be independent")
+	}
+}

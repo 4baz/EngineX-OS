@@ -1,4 +1,4 @@
-/* Registry of all twelve ColorFX processors: one include, one factory.
+/* Registry of all fourteen ColorFX processors: one include, one factory.
  *
  * union cfx_any is a slot big enough for any effect (static storage of a channel's current effect). Its size is the
  * largest effect struct, so growing one effect grows every slot: keep delay lines no longer than the effect needs. */
@@ -17,6 +17,8 @@
 #include "cfx_jet.h"
 #include "cfx_gate_comp.h"
 #include "cfx_auto_tune.h"
+#include "cfx_low_cut_echo.h"
+#include "cfx_mobius_saw.h"
 
 union cfx_any {
     struct cfx_filter filter;
@@ -31,6 +33,8 @@ union cfx_any {
     struct cfx_jet jet;
     struct cfx_gate_comp gate_comp;
     struct cfx_auto_tune auto_tune;
+    struct cfx_low_cut_echo low_cut_echo;
+    struct cfx_mobius_saw mobius_saw;
     double align_d;
     void *align_p;
 };
@@ -53,6 +57,8 @@ static inline const struct cfx_vtbl *cfx_vtbl_of(int effect) {
     case CFX_JET: return &cfx_jet_vtbl;
     case CFX_GATE_COMP: return &cfx_gate_comp_vtbl;
     case CFX_AUTO_TUNE: return &cfx_auto_tune_vtbl;
+    case CFX_LOW_CUT_ECHO: return &cfx_low_cut_echo_vtbl;
+    case CFX_MOBIUS_SAW: return &cfx_mobius_saw_vtbl;
     default: return NULL;
     }
 }
@@ -85,6 +91,8 @@ static inline struct cfx_processor *cfx_create(int effect, void *mem, size_t mem
     case CFX_JET: return cfx_jet_create(mem, mem_size);
     case CFX_GATE_COMP: return cfx_gate_comp_create(mem, mem_size);
     case CFX_AUTO_TUNE: return cfx_auto_tune_create(mem, mem_size);
+    case CFX_LOW_CUT_ECHO: return cfx_low_cut_echo_create(mem, mem_size);
+    case CFX_MOBIUS_SAW: return cfx_mobius_saw_create(mem, mem_size);
     default: return NULL;
     }
 }
