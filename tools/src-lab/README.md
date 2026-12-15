@@ -67,14 +67,14 @@ These are measurements of this lab's implementations on synthetic signals.
 5.4.0. They have **not** been compared against Engine's own converter, so none
 of this claims parity with, or a measurement of, the stock firmware.
 
-1. **The cubic's treble loss and aliasing are what #464 hears.** At 44.1k->48k
-   it is -2.1 dB at 16 kHz and -4.4 dB at 20 kHz, and its images reach -8.5 dBc
-   for a 20 kHz tone (a 17 kHz tone leaves an image at 20.9 kHz at -12 dBc, see the
+1. **Cubic interpolation loses treble and produces images.** At 44.1k->48k
+   it is -2.1 dB at 16 kHz and -4.4 dB at 20 kHz, and residual RMS reaches -8.5 dB relative to input
+   for a 20 kHz tone (a 17 kHz tone leaves an image at 20.9 kHz at -12 dB relative to input, see the
    spectrum plot). For 96k->48k it is plain decimation: a 30 kHz tone comes back at
    18 kHz at full level.
 2. **A 32-tap sinc fixes most of that but leaves a leaky top octave.** Flat to
-   16 kHz, -1.4 dB at 20 kHz, images of tones near 20 kHz at about -42 dBc.
-   64 taps take those to -94 dBc and 20 kHz to -0.1 dB; 128 taps add little
+   16 kHz, -1.4 dB at 20 kHz, images of tones near 20 kHz at about -42 dB relative to input.
+   64 taps take those to -94 dB relative to input and 20 kHz to -0.1 dB; 128 taps add little
    more with beta 9, because the window, not the length, then sets the floor.
 3. **Linear-phase ringing grows with the taps** (to -60 dB: 0.25 ms each side
    for 32 taps, 0.5 ms for 64, 1 ms for 128). The minimum-phase versions have
@@ -87,16 +87,16 @@ of this claims parity with, or a measurement of, the stock firmware.
    master reaches +0.9 dB and +1.8 to +2.0 dB. A fs/4 tone at 45 degrees reaches
    +3.0 dB through every sinc. A **-6 dB pad covers every case measured**; -3 dB
    falls just short of the +3.01 dB fs/4 case even for linear phase.
-5. **Cost is small on a desktop core** (one stereo stream to 96 kHz: cubic
-   0.06 %, sinc32 0.2 %, sinc64 0.4 %, sinc128 0.7 % of one 2.1 GHz Xeon core,
-   worst 225-frame block under 2 % of its 2.34 ms). Sinc tables are up to
-   about 160 KiB per pair and direction; minimum-phase design takes up to 130 ms at init.
-   **None of this is a deck measurement**: see Limitations.
+5. **ARM64 host cost.** The report separates per-block best-pass CPU estimates
+   from the maximum and deadline misses over all three passes. The benchmark
+   saw no deadline misses on the build host. These are not deck timings.
+   Reset uses a permanent zero prefix per channel rather than clearing FIR history.
 
 ## How to run
 
 ```sh
 make -C tools/src-lab test          # native, block budget enforced
+python3 -m unittest discover -s tools/src-lab -p test_measure.py
 make -C tools/src-lab asan          # ASan + UBSan
 make -C tools/src-lab test-armhf    # NEON build under qemu-arm (needs gcc-arm-linux-gnueabihf, qemu-user)
 make -C tools/src-lab test-arm64    # NEON build under qemu-aarch64
@@ -111,10 +111,9 @@ numbers for both the NEON and the portable path.
 
 ## Limitations
 
-* **No ARM timing yet.** The CPU figures come from an x86-64 cloud container
-  running the portable loop. The NEON path was verified for correctness under
-  qemu-user on armhf and aarch64, where timing means nothing. The deck numbers
-  must come from the build host (`make bench` natively, armhf and arm64).
+* **No physical deck timings.** The report uses native ARM64. The ARMv7
+  and ARM64 tests also compare NEON against the scalar path. Input-relative
+  residuals include all non-carrier energy, not just aliases.
 * **Not compared with Engine.** The 5.3.0 / 5.4.0 descriptions come from the
   #464 report, not from reading Engine's converter. Before calling any method
   "better than stock", record Engine's own impulse and sweep through the same

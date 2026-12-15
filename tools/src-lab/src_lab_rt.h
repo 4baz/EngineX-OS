@@ -43,7 +43,8 @@ struct srcl {
     unsigned N;             /* taps per phase, a multiple of 4 */
     unsigned max_out_per_in;/* ceil(L / M): outputs one input frame can complete */
     const float *coef;      /* L * N, phase-major, oldest-to-newest tap order */
-    float *hist[2];         /* per channel, 2 * N: each frame written twice */
+    float *hist[2];         /* doubled ring preceded by N permanent zeros per channel */
+    unsigned valid;         /* frames written since reset, capped at N */
     unsigned w;             /* next write slot in [0, N) */
     unsigned phase;         /* phase of the next output */
     unsigned skip;          /* input frames still to push before the next output */
@@ -62,14 +63,10 @@ static inline size_t srcl_out_frames_max(const struct srcl *s, size_t in_frames)
 }
 
 /* Back to the state right after srcl_init(): silent history, first output
- * phase. 4 * N float stores, so an audio thread may call it on a seek; the
- * converter then ramps in from silence over its latency. */
+ * phase. The permanent zero prefix replaces stale history in O(1). */
 static inline void srcl_reset(struct srcl *s)
 {
-    for (unsigned j = 0; j < 2 * s->N; j++) {
-        s->hist[0][j] = 0.0f;
-        s->hist[1][j] = 0.0f;
-    }
+    s->valid = 0;
     s->w = 0;
     s->phase = 0;
     s->skip = 1;
@@ -134,7 +131,11 @@ static inline size_t srcl_process(struct srcl *s, const float *in, size_t in_fra
         float l = in[2 * i], r = in[2 * i + 1];
         h0[w] = l; h0[w + N] = l;
         h1[w] = r; h1[w + N] = r;
-        const float *wa = h0 + w + 1, *wb = h1 + w + 1;
+        /* Until the first wrap the newest frames start at slot zero.
+         * Read the prefix and those frames only, never pre-seek samples. */
+        if (s->valid < N) ++s->valid;
+        int first = s->valid < N ? (int)s->valid - (int)N : (int)w + 1;
+        const float *wa = h0 + first, *wb = h1 + first;
         w = (w + 1 == N) ? 0 : w + 1;
         if (--skip)
             continue;

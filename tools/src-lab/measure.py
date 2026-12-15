@@ -112,7 +112,7 @@ def tone_set(fs_in):
 
 
 def measure_tones(conv, method, pair, seg_s=0.2):
-    """Frequency response (dB) and alias/image residual (dBc) per tone."""
+    """Frequency response (dB) and residual relative to input RMS (dB) per tone."""
     fs_in, fs_out = pair
     tones = tone_set(fs_in)
     seg = int(seg_s * fs_in)
@@ -222,6 +222,9 @@ def true_peak_reference(x, over=16):
     """Ideal band-limited reconstruction peak: FFT zero-padding (periodic)."""
     n = len(x)
     X = np.fft.rfft(x)
+    # Upsampling turns the self-conjugate Nyquist bin into two bins.
+    if n % 2 == 0 and over > 1:
+        X[-1] *= 0.5
     y = np.fft.irfft(X, n * over) * over
     y = y[len(y) // 10: -len(y) // 10]  # the FFT treats x as periodic: skip the wrap-around seam
     return 20 * np.log10(np.max(np.abs(y)))
@@ -341,7 +344,7 @@ def main():
         axs[1].set_xscale("log")
         axs[1].set_xlim(20, pair[0] / 2)
         axs[1].set_ylim(-160, 5)
-        axs[1].set_ylabel("everything but the tone (dBc)")
+        axs[1].set_ylabel("residual / input RMS (dB)")
         axs[1].set_xlabel("input tone (Hz)")
         axs[1].axvline(nyq, color=MUTED, lw=0.8, ls=":")
         figs[f"response_{slug}"] = save(fig, args.out, f"response_{slug}.png")
@@ -471,7 +474,7 @@ def write_report(args, results, summary, isp, isp_ref, isp_pairs, bench, figs):
 
     for pair in [(44100, 48000), (44100, 96000), (48000, 96000), (96000, 48000), (88200, 96000), (48000, 44100)]:
         w(f"## {pair_name(pair)}\n")
-        w("| method | taps | latency ms | 10k dB | 16k dB | 20k dB | -3 dB at | worst alias/image for tones to 20 kHz (dBc) | "
+        w("| method | taps | latency ms | 10k dB | 16k dB | 20k dB | -3 dB at | worst residual vs input, tones to 20 kHz (dB) | "
           "pre-ring energy dB | pre-ring ms (-60/-100 dB) | post-ring ms (-60/-100 dB) | group-delay spread 18k ms |")
         w("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for m in METHODS:
@@ -510,15 +513,15 @@ def write_report(args, results, summary, isp, isp_ref, isp_pairs, bench, figs):
 
     w("## CPU and memory\n")
     if bench:
-        w(f"Host: {args.bench_host}. One stereo stream, blocks of about 225 output frames, least of three passes per block.\n")
-        w("| method | pair | path | taps | ns / out frame | % of one core | worst block µs | % of block | table KiB | state KiB | init ms |")
-        w("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        w(f"Host: {args.bench_host}. One stereo stream, blocks of about 225 output frames, CPU cost uses the least of three passes per block; maximum and deadline misses include every pass.\n")
+        w("| method | pair | path | taps | ns / out frame | % of one core | worst block µs | % of block | misses | table KiB | state KiB | init ms |")
+        w("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for r in bench:
             if (int(r["in"]), int(r["out"])) not in [(44100, 96000), (48000, 96000), (96000, 48000), (44100, 48000)]:
                 continue
             w(f"| `{r['method']}` | {pair_name((int(r['in']), int(r['out'])))} | {r['path']} | {r['taps_per_phase']} | "
               f"{float(r['ns_per_out_frame']):.1f} | {float(r['cpu_pct_one_core']):.3f} | {float(r['worst_block_us']):.1f} | "
-              f"{float(r['block_budget_pct']):.2f} | {int(r['table_bytes']) / 1024:.1f} | {int(r['state_bytes']) / 1024:.1f} | "
+              f"{float(r['block_budget_pct']):.2f} | {r['misses']} | {int(r['table_bytes']) / 1024:.1f} | {int(r['state_bytes']) / 1024:.1f} | "
               f"{float(r['init_ms']):.1f} |")
         w("")
         if "cpu" in figs:

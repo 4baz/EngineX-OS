@@ -5,10 +5,10 @@
  * CSV row per configuration on stdout:
  *
  *   method,in,out,taps_per_phase,path,ns_per_out_frame,cpu_pct_one_core,
- *   worst_block_us,block_budget_pct,table_bytes,state_bytes,init_ms,latency_ms
+ *   worst_block_us,block_budget_pct,table_bytes,state_bytes,init_ms,latency_ms,misses
  *
  * cpu_pct_one_core is the share of one core that one stereo stream takes in
- * real time. worst_block_us is the least of three passes per block (see
+ * real time. CPU uses per-block minima; worst_block_us and misses include all three passes (see
  * tools/ui-mod/test_rt_budget.c). Numbers are only meaningful when run
  * natively: under qemu-user they measure the emulator.
  *
@@ -55,7 +55,7 @@ int main(int argc, char **argv)
     if (seconds <= 0)
         seconds = 10.0;
     printf("method,in,out,taps_per_phase,path,ns_per_out_frame,cpu_pct_one_core,"
-           "worst_block_us,block_budget_pct,table_bytes,state_bytes,init_ms,latency_ms\n");
+           "worst_block_us,block_budget_pct,table_bytes,state_bytes,init_ms,latency_ms,misses\n");
 
     size_t max_in = 96000 * (size_t)(seconds + 1);
     float *in = malloc(max_in * 2 * sizeof *in);
@@ -93,7 +93,9 @@ int main(int argc, char **argv)
                         return 1;
                     for (size_t k = 0; k < blocks; k++)
                         best[k] = UINT64_MAX;
-                    uint64_t sum_best = 0, outs = 0;
+                    uint64_t sum_best = 0, outs = 0, worst = 0;
+                    unsigned misses = 0;
+                    double budget_ns = 225.0 / rates[b] * 1e9;
                     for (int pass = 0; pass < 3; pass++) {
                         srcl_reset(&s);
                         outs = 0;
@@ -102,22 +104,18 @@ int main(int argc, char **argv)
                             uint64_t b0 = now_ns();
                             outs += srcl_process(&s, in + 2 * k * frames, frames, out, 4096, &used);
                             uint64_t dt = now_ns() - b0;
+                            if (dt > worst) worst = dt;
+                            if (dt > budget_ns) misses++;
                             if (dt < best[k])
                                 best[k] = dt;
                         }
                     }
-                    uint64_t worst = 0;
-                    for (size_t k = 0; k < blocks; k++) {
-                        sum_best += best[k];
-                        if (best[k] > worst)
-                            worst = best[k];
-                    }
+                    for (size_t k = 0; k < blocks; k++) sum_best += best[k];
                     double audio_ns = (double)total / rates[a] * 1e9;
-                    double budget_ns = 225.0 / rates[b] * 1e9;
-                    printf("%s,%u,%u,%u,%s,%.2f,%.3f,%.2f,%.3f,%zu,%zu,%.2f,%.4f\n", m->name, rates[a],
+                    printf("%s,%u,%u,%u,%s,%.2f,%.3f,%.2f,%.3f,%zu,%zu,%.2f,%.4f,%u\n", m->name, rates[a],
                            rates[b], s.N, s.use_neon ? "neon" : "scalar", (double)sum_best / outs,
                            100.0 * sum_best / audio_ns, worst / 1000.0, 100.0 * worst / budget_ns,
-                           s.table_bytes, s.state_bytes, init_ms, 1000.0 * s.latency_in_frames / rates[a]);
+                           s.table_bytes, s.state_bytes, init_ms, 1000.0 * s.latency_in_frames / rates[a], misses);
                     fflush(stdout);
                     srcl_free(&s);
                 }

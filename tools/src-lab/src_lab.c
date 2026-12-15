@@ -189,7 +189,7 @@ int srcl_init(struct srcl *s, const struct srcl_config *cfg_in)
         N = (N + 3) & ~3u;
     }
 
-    size_t coef_n = (size_t)L * N, hist_n = 2 * (size_t)N;
+    size_t coef_n = (size_t)L * N, hist_n = 3 * (size_t)N;
     size_t bytes = (coef_n + 2 * hist_n) * sizeof(float);
     void *mem = NULL;
     if (posix_memalign(&mem, 64, bytes))
@@ -198,8 +198,8 @@ int srcl_init(struct srcl *s, const struct srcl_config *cfg_in)
     float *coef = mem;
     s->mem = mem;
     s->coef = coef;
-    s->hist[0] = coef + coef_n;
-    s->hist[1] = coef + coef_n + hist_n;
+    s->hist[0] = coef + coef_n + N;
+    s->hist[1] = coef + coef_n + hist_n + N;
     s->L = L;
     s->M = M;
     s->N = N;

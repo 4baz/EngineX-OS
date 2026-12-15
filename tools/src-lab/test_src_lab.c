@@ -214,7 +214,9 @@ static void test_streaming(void)
 
                 /* Random chunks and output capacities: identical bits. */
                 for (int trial = 0; trial < 3; trial++) {
+                    s.hist[0][0] = 0.75f;
                     srcl_reset(&s);
+                    CHECK(s.hist[0][0] == 0.75f, "seek must not clear history storage");
                     size_t i = 0, o = 0;
                     while (i < n) {
                         size_t take = xr() % 700;            /* 0 is a legal chunk */
@@ -473,15 +475,20 @@ static void test_budget(int timing)
             size_t frames = (size_t)(225.0 * in_rate / out_rate + 0.5);
             for (int b = 0; b < BLOCKS; b++)
                 best[b] = UINT64_MAX;
+            uint64_t maximum = 0;
+            unsigned misses = 0;
+            double budget_ns = 225.0 / 96000.0 * 1e9;
             for (int pass = 0; pass < PASSES; pass++) {
-                srcl_reset(&s);
                 for (int b = 0; b < BLOCKS; b++) {
                     rt_section = 1;
                     uint64_t t0 = now_ns();
+                    if (!b) srcl_reset(&s);
                     size_t used = 0;
                     srcl_process(&s, in, frames, out, srcl_out_frames_max(&s, frames), &used);
                     uint64_t dt = now_ns() - t0;
                     rt_section = 0;
+                    if (dt > maximum) maximum = dt;
+                    if (dt > budget_ns) misses++;
                     if (dt < best[b])
                         best[b] = dt;
                 }
@@ -490,10 +497,9 @@ static void test_budget(int timing)
             for (int b = 0; b < BLOCKS; b++)
                 if (best[b] > worst)
                     worst = best[b];
-            double budget_ns = 225.0 / 96000.0 * 1e9;
             char ctx[64];
             fmt_ctx(ctx, sizeof ctx, presets[pi].name, in_rate, out_rate);
-            say("  budget %-28s worst block %7.1f us (%5.2f %% of 2.34 ms)\n", ctx,
+            say("  budget %-28s max %.1f us misses=%u cost %7.1f us (%5.2f %% of 2.34 ms)\n", ctx, maximum / 1000.0, misses,
                    worst / 1000.0, 100.0 * worst / budget_ns);
             if (timing)
                 CHECK(worst < 0.20 * budget_ns, ctx);
