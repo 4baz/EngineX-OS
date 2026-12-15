@@ -99,7 +99,11 @@ func NewStreamAnalyzer(sr int, opt Options) (*StreamAnalyzer, error) {
 			Workers:    workers,
 		})
 		if !opt.NoAlign && !opt.NoOnset {
-			sa.onsetStream = bgxfrontend.NewOnsetStream()
+			if opt.FastOnset {
+				sa.melStream.EnableOnsetFlux()
+			} else {
+				sa.onsetStream = bgxfrontend.NewOnsetStream()
+			}
 		}
 	}
 	return sa, nil
@@ -204,6 +208,8 @@ func (sa *StreamAnalyzer) Finish() (*Result, error) {
 		}
 		onsetEnv, onsetFPS = sa.onsetStream.Finish()
 		sa.onsetDur += time.Since(tOn)
+	} else if sa.opt.FastOnset && !sa.opt.NoAlign && !sa.opt.NoOnset {
+		onsetEnv, onsetFPS = sa.melStream.OnsetFlux()
 	}
 	sa.resBuf = nil
 

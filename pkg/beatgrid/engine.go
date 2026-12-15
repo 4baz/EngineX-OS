@@ -37,6 +37,9 @@ type Options struct {
 	BarMin float64
 	// NoOnset skips the 200-fps spectral-flux onset stream (faster on low-spec CPUs; default false).
 	NoOnset bool
+	// FastOnset fuses 50-fps spectral-flux onset extraction into the LogMel FFT pass,
+	// avoiding the separate 200-fps STFT while keeping onset support for Solver v1.3.
+	FastOnset bool
 	// AlignEngine applies verified AudioTimeline Engine 5.3/5.4 sample-origin offset in AnalyzeFile.
 	AlignEngine bool
 	// ChunkFrames / HaloFrames / Workers tune overlap-save streaming inference (0 = defaults 8192/512/1).

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/beatgrid"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
@@ -160,13 +161,16 @@ type analyzerTrackRequest struct {
 }
 
 type analyzerService struct {
-	mu           sync.Mutex
-	srv          *http.Server
-	ln           net.Listener
-	sock         string
-	wg           sync.WaitGroup
-	sem          chan struct{} // one foreground analysis at a time
-	interactiveG *resourceguard.Guard
+	mu            sync.Mutex
+	srv           *http.Server
+	ln            net.Listener
+	sock          string
+	wg            sync.WaitGroup
+	sem           chan struct{} // one foreground analysis at a time
+	interactiveG  *resourceguard.Guard
+	deckStateMu   sync.Mutex
+	deckStates    [4]deckLoadEntry
+	deckStateFile string
 }
 
 func newAnalyzerService(srv *http.Server, ln net.Listener, sock string, backgroundGuard *resourceguard.Guard) *analyzerService {
@@ -239,9 +243,13 @@ func (s *Server) startAnalyzerService() {
 	}
 	srv.SetKeepAlivesEnabled(false) // one response per connection
 	svc := newAnalyzerService(srv, ln, sock, s.jobs.p.Guard)
+	svc.removeDeckStateFile()
 	s.analyzerMu.Lock()
 	s.analyzer = svc
 	s.analyzerMu.Unlock()
+	if !testing.Testing() {
+		go func() { _, _ = beatgrid.DefaultModel() }()
+	}
 	svc.wg.Add(1)
 	go func() {
 		defer svc.wg.Done()
@@ -267,6 +275,7 @@ func (s *Server) stopAnalyzerService() {
 	if st, err := os.Lstat(svc.sock); err == nil && st.Mode()&os.ModeSocket != 0 {
 		_ = os.Remove(svc.sock)
 	}
+	svc.removeDeckStateFile()
 }
 
 func analyzerFail(w http.ResponseWriter, code int, msg string) {

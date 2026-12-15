@@ -23978,6 +23978,100 @@ console.log("OK_LOAD_GUARD");
             self.assertIn("OK_LOAD_GUARD", node_proc.stdout)
 
 
+class DeckStateNotifierTest(unittest.TestCase):
+    def _assert_notifier_behavior(self, qml_text):
+        self.assertIn("http://127.0.0.1:8080/v1/enginex/analyzer/deck-state", qml_text)
+        self.assertIn("scUnloadTimer", qml_text)
+        inst_m = re.search(
+            r"\t// BeatGridX loader-state bridge:[\s\S]*?"
+            r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+            qml_text,
+        )
+        self.assertIsNotNone(inst_m, "missing BeatGridX deck-state bridge Instantiator")
+        dlg_src = inst_m.group(1)
+        fn_send = re.search(r"\t\t\tfunction scSendDeckState\(([^)]*)\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        fn_notify = re.search(r"\t\t\tfunction scNotifyDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", dlg_src)
+        self.assertIsNotNone(fn_send, "missing scSendDeckState")
+        self.assertIsNotNone(fn_notify, "missing scNotifyDeckState")
+        if not shutil.which("node"):
+            return
+        send_js = f"function scSendDeckState({fn_send.group(1)}) {{{fn_send.group(2)}\n}}"
+        notify_js = f"function scNotifyDeckState() {{{fn_notify.group(1)}\n}}"
+        js = f"""
+const assert = require('node:assert/strict');
+const posts = [];
+class XMLHttpRequest {{
+    open(m, url, asyncFlag) {{ this.m = m; this.url = url; this.asyncFlag = asyncFlag; }}
+    setRequestHeader(k, v) {{}}
+    send(body) {{ posts.push({{ url: this.url, body: JSON.parse(body) }}); }}
+}}
+const deckIdx = 1;
+let songLoading = false, songLoaded = false, trackFileName = "", scLastDeckStateSent = "";
+const scUnloadTimer = {{
+    running: false,
+    stop() {{ this.running = false; }},
+    restart() {{ this.running = true; }},
+}};
+{send_js}
+{notify_js}
+
+// 1. Order A: loading=true -> file="a.wav" -> loaded=true (still loading) -> loading=false
+songLoading = true; scNotifyDeckState();
+trackFileName = "a.wav"; scNotifyDeckState();
+songLoaded = true; scNotifyDeckState(); // must NOT emit loaded while songLoading=true
+scNotifyDeckState(); // duplicate signal deduplicated
+songLoading = false; scNotifyDeckState();
+assert.deepEqual(posts.map(p => p.body), [
+    {{ deck: 1, state: "loading", file: "" }},
+    {{ deck: 1, state: "loading", file: "a.wav" }},
+    {{ deck: 1, state: "loaded", file: "a.wav" }},
+]);
+assert.equal(scUnloadTimer.running, false);
+
+// 2. Order B: loading=true -> loading=false briefly -> loaded=true
+posts.length = 0;
+songLoaded = false; songLoading = true; trackFileName = "b.wav"; scNotifyDeckState();
+songLoading = false; scNotifyDeckState();
+assert.equal(scUnloadTimer.running, true, "brief gap must arm debounce timer without flashing unloaded");
+assert.deepEqual(posts.map(p => p.body), [{{ deck: 1, state: "loading", file: "b.wav" }}]);
+songLoaded = true; scNotifyDeckState();
+assert.equal(scUnloadTimer.running, false);
+assert.deepEqual(posts.map(p => p.body), [
+    {{ deck: 1, state: "loading", file: "b.wav" }},
+    {{ deck: 1, state: "loaded", file: "b.wav" }},
+]);
+
+// 3. Eject: loaded=false with cached FileName -> debounce fires -> unloaded with ""
+posts.length = 0;
+songLoaded = false; scNotifyDeckState();
+assert.equal(scUnloadTimer.running, true);
+assert.equal(posts.length, 0);
+if (!songLoaded && !songLoading) scSendDeckState("unloaded", "");
+assert.deepEqual(posts.map(p => p.body), [{{ deck: 1, state: "unloaded", file: "" }}]);
+console.log("OK_DECK_STATE");
+"""
+        node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
+        self.assertIn("OK_DECK_STATE", node_proc.stdout)
+
+    def test_deck_state_notifier_in_smart_sync_source(self):
+        self._assert_notifier_behavior(bp.SMART_SYNC_MAIN)
+
+    def test_deck_state_notifier_in_built_packs(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS),
+                 "--qrc", str(qrc), "--out", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            main_qml = (Path(tmp) / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
+            self._assert_notifier_behavior(main_qml)
+
+
 
 
 

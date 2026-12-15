@@ -286,3 +286,76 @@ func TestStreamNativeMP3PublishesOverviewWithCount(t *testing.T) {
 		t.Fatalf("hint=%d decoded=%d progressive bytes=%d", meta.TotalFramesHint, r.TotalSamples, n)
 	}
 }
+
+func TestSTFTRealPackedMatchesComplex(t *testing.T) {
+	const n = 256
+	const hop = 128
+	x := make([]float32, n+hop/2)
+	for i := range x {
+		x[i] = float32(0.5*math.Sin(2*math.Pi*440*float64(i)/11025.0) + 0.3*math.Cos(2*math.Pi*1230*float64(i)/11025.0))
+	}
+	st := newSTFT(n, hop)
+	fullFFT := newFFT(n)
+	buf := make([]complex128, n)
+	for frameIdx := 0; frameIdx < 2; frameIdx++ {
+		got := st.frame(x, frameIdx)
+		off := frameIdx * hop
+		for j := 0; j < n; j++ {
+			v := 0.0
+			if off+j < len(x) {
+				v = float64(x[off+j])
+			}
+			buf[j] = complex(v*st.window[j], 0)
+		}
+		fullFFT.transform(buf)
+		for k := 0; k <= n/2; k++ {
+			want := math.Hypot(real(buf[k]), imag(buf[k]))
+			if diff := math.Abs(got[k] - want); diff > 1e-9 {
+				t.Fatalf("frame %d bin %d: got %.12f want %.12f (diff=%.3e)", frameIdx, k, got[k], want, diff)
+			}
+		}
+	}
+}
+
+func TestAnalyzeStreamSkipWaveformMatchesOverviewAndBandPeaks(t *testing.T) {
+	song := testaudio.Song(16)
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "song.wav")
+	if err := os.WriteFile(wavPath, testaudio.WAV(song), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sFull, err := OpenStream(wavPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sFull.Close()
+	full, _, err := AnalyzeStream(sFull, StreamAnalyzeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sFast, err := OpenStream(wavPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sFast.Close()
+	fast, _, err := AnalyzeStream(sFast, StreamAnalyzeOptions{SkipWaveform: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if fast.Waveform != nil {
+		t.Fatalf("expected nil Waveform when SkipWaveform=true, got len=%d", len(fast.Waveform))
+	}
+	if fast.Key != full.Key || math.Abs(fast.Loudness-full.Loudness) > 1e-9 || fast.BandPeaks != full.BandPeaks {
+		t.Fatalf("scalar mismatch: fast=(key=%+v loud=%v peaks=%v) full=(key=%+v loud=%v peaks=%v)",
+			fast.Key, fast.Loudness, fast.BandPeaks, full.Key, full.Loudness, full.BandPeaks)
+	}
+	full.Beatgrid = []BeatMarker{{SampleOffset: 0, BeatNumber: 0, NumBeats: 8}, {SampleOffset: 4 * 44100, BeatNumber: 8, NumBeats: 0}}
+	fast.Beatgrid = full.Beatgrid
+	tFull, ovFull, btFull := PerformanceBlobsRaw(full)
+	tFast, ovFast, btFast := PerformanceBlobsRaw(fast)
+	if !bytes.Equal(tFast, tFull) || !bytes.Equal(ovFast, ovFull) || !bytes.Equal(btFast, btFull) {
+		t.Fatalf("PerformanceBlobsRaw diverged between SkipWaveform=true and false")
+	}
+}

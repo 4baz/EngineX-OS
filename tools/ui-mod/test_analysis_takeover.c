@@ -5,8 +5,10 @@
 int hook_test_engine;
 static char settings_file[4096];
 static char socket_file[4096];
+static char deck_state_file[4096];
 #define SC_UI_SETTINGS settings_file
 #define OA_BGX_SOCKET socket_file
+#define OA_DECK_STATE deck_state_file
 static int test_timeout_ms = 500; // the request deadline; the fake-clock tests that simulate a slow service raise it
 #define OA_BGX_TIMEOUT_MS test_timeout_ms
 static int test_idle_ms = 200; // a stream may be silent this long
@@ -157,11 +159,27 @@ static int run_request(int fd, const char *body, size_t len, const char *headers
 static long long fake_now(void) { return __atomic_load_n(&fake_ms, __ATOMIC_ACQUIRE); }
 static void *fake_stop_runner;
 static long long fake_stop_at = -1;
+static long long fake_load_at = -1;
+static char fake_load_content[1024];
+
+static void write_ds(const char *s) {
+    FILE *f = fopen(deck_state_file, "w");
+    assert(f);
+    assert(fputs(s, f) >= 0);
+    assert(fclose(f) == 0);
+}
 
 // (The request's own waits poll in real time while this clock stands still, so a fake-clock test must have its
 // service answer; one that never replies would spin.)
 static void fake_pause(useconds_t us) {
     __atomic_add_fetch(&fake_ms, (long long)(us / 1000), __ATOMIC_ACQ_REL);
+    if (fake_load_at >= 0 && fake_now() >= fake_load_at && deck_state_file[0]) {
+        fake_load_at = -1;
+        FILE *f = fopen(deck_state_file, "w");
+        assert(f);
+        assert(fputs(fake_load_content, f) >= 0);
+        assert(fclose(f) == 0);
+    }
     // stopBeatDetection() comes at a chosen moment: it sets the byte under the runner's mutex
     if (fake_stop_runner && fake_stop_at >= 0 && fake_now() >= fake_stop_at)
         __atomic_store_n((uchar *)fake_stop_runner + OA_STOP, 1, __ATOMIC_RELEASE);
@@ -171,6 +189,7 @@ static void use_fake_clock(long long start_ms) {
     __atomic_store_n(&fake_ms, start_ms, __ATOMIC_RELEASE);
     fake_stop_runner = NULL;
     fake_stop_at = -1;
+    fake_load_at = -1;
     oa_test_now = fake_now;
     oa_test_pause = fake_pause;
 }
@@ -357,9 +376,9 @@ static size_t make_partial_stream_reply(char *out, double bpm, const uchar *trac
 
 // The stock overview in blocks: contiguous bins of the stored blob, a trailer that is the running band maxima
 // (the blob's own at the end), the same block as the RGB overview, progress that only rises, the grid first.
-static void check_blocks(const uchar *ov, const uchar *beats, uint32_t beats_len) {
+static void check_blocks_range(const uchar *ov, const uchar *beats, uint32_t beats_len, int min_blocks, int max_blocks) {
     int blocks = count_sig(OA_OVERVIEW);
-    assert(blocks > 100 && blocks <= 512 && count_sig(OA_OVERVIEW_RGB) == blocks && count_sig(OA_PROGRESS_SIG) == blocks);
+    assert(blocks >= min_blocks && blocks <= max_blocks && count_sig(OA_OVERVIEW_RGB) == blocks && count_sig(OA_PROGRESS_SIG) == blocks);
     uint64_t next = 0;
     uchar mx[3] = {0, 0, 0};
     double last = 0;
@@ -394,6 +413,10 @@ static void check_blocks(const uchar *ov, const uchar *beats, uint32_t beats_len
         seen++;
     }
     assert(next == TEST_BINS && last == 1.0 && grids == seen);
+}
+
+static void check_blocks(const uchar *ov, const uchar *beats, uint32_t beats_len) {
+    check_blocks_range(ov, beats, beats_len, 101, 512);
 }
 
 // A service that takes the request, then stopBeatDetection() comes (the runner's stop byte is set) and no reply follows.
@@ -930,6 +953,189 @@ int main(void) {
         assert(!pthread_join(server, NULL));
         assert(oa_bgx_now_ms() - real0 >= OA_LOADER_MS + 1000 && recs[nrecs - 2].sig == OA_DONE && recs[nrecs - 1].sig == OA_FINISHED);
         clear_recs();
+    }
+
+    // Loader-state gating via deck-load-state: once QML confirms SongLoaded has settled (+150 ms margin),
+    // BeatGridX emits BPM/DONE immediately instead of sitting out the legacy fixed duration timer.
+    {
+        static char runner[512];
+        static uchar track[68], ov[TEST_OV_LEN], beats[TEST_BEATS_LEN];
+        static char v1_body[4096], stream_body[16384];
+        make_track_secs(track, 320); // legacy oa_settle_deadline would force 8300 ms
+        make_overview(ov);
+        make_beats(beats);
+        size_t v1_len = make_reply(v1_body, 128.0, track, beats, sizeof beats, ov);
+        char v1_hdr[128];
+        snprintf(v1_hdr, sizeof v1_hdr, "Content-Length: %zu\r\n", v1_len);
+        size_t st_len = make_stream_reply(stream_body, 128.0, track, beats, sizeof beats, ov);
+        uchar prefs[16] = {0};
+        oa_activate = stub_activate;
+        oa_make_bytes = stub_make_bytes;
+        oa_meta = &qt_meta;
+        oa_log_path = "/dev/null";
+        write_setting("beatgridx");
+
+        snprintf(deck_state_file, sizeof deck_state_file, "/tmp/test-deck-state-%d", (int)getpid());
+
+        // 1. OA_LOADER_LOADED with loaded_ms + 150 <= reply_ms -> immediate DONE at reply_ms (both v1 and stream v1.1).
+        test_timeout_ms = 60000;
+        {
+            use_fake_clock(500000);
+            long long t0 = fake_now();
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n1 loaded %lld Track One (Mix).flac\n", t0 + 300, t0 + 300);
+            write_ds(ds);
+            struct response_server srv = {.fd = listener, .body = v1_body, .len = v1_len, .headers = v1_hdr, .service_ms = 600};
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/Track One (Mix).flac", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE);
+            assert(recs[nrecs - 2].at == t0 + 600);
+            assert(count_sig(OA_OVERVIEW) == 1); // collapsed single block on immediate fast path
+            check_blocks_range(ov, beats, sizeof beats, 1, 1);
+            clear_recs();
+        }
+        {
+            use_fake_clock(520000);
+            long long t0 = fake_now();
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n2 loaded %lld song.wav\n", t0 + 200, t0 + 200);
+            write_ds(ds);
+            struct response_server srv = {
+                .fd = listener, .body = stream_body, .len = st_len, .per_record = 1, .service_ms = 500,
+                .headers = "Content-Type: application/x-enginex-expf-stream\r\nTransfer-Encoding: chunked\r\n"
+            };
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE);
+            assert(recs[nrecs - 2].at == t0 + 500);
+            clear_recs();
+        }
+
+        // 2. OA_LOADER_LOADED with loaded_ms + 150 > reply_ms -> DONE waits until exact loaded_ms + 150.
+        {
+            use_fake_clock(540000);
+            long long t0 = fake_now();
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n1 loaded %lld song.wav\n", t0 + 200, t0 + 200);
+            write_ds(ds);
+            struct response_server srv = {.fd = listener, .body = v1_body, .len = v1_len, .headers = v1_hdr, .service_ms = 250};
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE);
+            assert(recs[nrecs - 2].at == t0 + 350);
+            clear_recs();
+        }
+
+        // 3. OA_LOADER_LOADING transitioning to OA_LOADER_LOADED mid-wait -> DONE at loaded_ms + 150.
+        {
+            use_fake_clock(560000);
+            long long t0 = fake_now();
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n1 loading %lld song.wav\n", t0, t0);
+            write_ds(ds);
+            snprintf(fake_load_content, sizeof fake_load_content, "ts=%lld\n1 loaded %lld song.wav\n", t0 + 350, t0 + 350);
+            fake_load_at = t0 + 350;
+            struct response_server srv = {.fd = listener, .body = v1_body, .len = v1_len, .headers = v1_hdr, .service_ms = 200};
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].sig == OA_DONE);
+            assert(recs[nrecs - 2].at == t0 + 500);
+            clear_recs();
+        }
+
+        // 4. OA_STOP during OA_LOADER_LOADING wait -> stops within <= 50 ms, emits STOPPED + FINISHED, zero DONE.
+        {
+            use_fake_clock(580000);
+            long long t0 = fake_now();
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n1 loading %lld song.wav\n", t0, t0);
+            write_ds(ds);
+            fake_stop_runner = runner;
+            fake_stop_at = t0 + 120;
+            struct response_server srv = {.fd = listener, .body = v1_body, .len = v1_len, .headers = v1_hdr, .service_ms = 50};
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/song.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 0);
+            assert(recs[nrecs - 1].sig == OA_FINISHED && recs[nrecs - 2].sig == OA_STOPPED);
+            assert(recs[nrecs - 1].at - (t0 + 120) <= 50);
+            runner[OA_STOP] = 0;
+            fake_stop_runner = NULL;
+            clear_recs();
+        }
+
+        // 5. OA_LOADER_NONDECK: waits up to started_ms + 250 when reply is fast, or emits immediately when >= 250.
+        {
+            use_fake_clock(600000);
+            long long t0 = fake_now();
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n", t0);
+            write_ds(ds);
+            struct response_server srv = {.fd = listener, .body = v1_body, .len = v1_len, .headers = v1_hdr, .service_ms = 50};
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/batch_preview.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].at == t0 + 250);
+            clear_recs();
+        }
+        {
+            use_fake_clock(620000);
+            long long t0 = fake_now();
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n1 loaded %lld other.wav\n", t0, t0);
+            write_ds(ds);
+            struct response_server srv = {.fd = listener, .body = v1_body, .len = v1_len, .headers = v1_hdr, .service_ms = 400};
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/batch_preview.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].at == t0 + 400);
+            clear_recs();
+        }
+
+        // 6. OA_LOADER_LOADING that never finishes -> caps cleanly at legacy fallback instead of hanging.
+        {
+            use_fake_clock(640000);
+            long long t0 = fake_now();
+            static uchar track40[68];
+            make_track_secs(track40, 40); // deadline = t0 + OA_LOADER_MS + 1000 = t0 + 1300
+            size_t t40_len = make_reply(v1_body, 128.0, track40, beats, sizeof beats, ov);
+            char t40_hdr[128];
+            snprintf(t40_hdr, sizeof t40_hdr, "Content-Length: %zu\r\n", t40_len);
+            char ds[512];
+            snprintf(ds, sizeof ds, "ts=%lld\n1 loading %lld song40.wav\n", t0, t0);
+            write_ds(ds);
+            struct response_server srv = {.fd = listener, .body = v1_body, .len = t40_len, .headers = t40_hdr, .service_ms = 100};
+            pthread_t server;
+            clear_recs();
+            assert(!pthread_create(&server, NULL, serve_response, &srv));
+            assert(oa_bgx_replay(runner, "/media/USB/Music/song40.wav", prefs));
+            assert(!pthread_join(server, NULL));
+            assert(count_sig(OA_DONE) == 1 && recs[nrecs - 2].at == t0 + 100 + OA_LOADER_MS + 1000);
+            clear_recs();
+        }
+
+        test_timeout_ms = 500;
+        unlink(deck_state_file);
+        deck_state_file[0] = '\0';
+        use_real_clock();
     }
     close(listener);
     unlink(socket_file);

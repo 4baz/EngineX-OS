@@ -363,3 +363,34 @@ func TestStreamAnalyzerCloseStopsMultiWorkerGoroutines(t *testing.T) {
 	}
 	t.Fatalf("goroutine leak after StreamAnalyzer.Close(): base=%d now=%d", base, runtime.NumGoroutine())
 }
+
+func TestStreamFastOnsetMatchesBeatGrid(t *testing.T) {
+	restore := SetOverrideModelPath(filepath.Join(t.TempDir(), "none.ebgw"))
+	defer restore()
+
+	const sr = 44100
+	for _, tc := range []struct {
+		name string
+		pcm  []float32
+	}{
+		{"constant_128", func() []float32 { x, _ := synthKicks(sr, 128, 0.25, 32, 17); return x }()},
+		{"fluid_120_128", synthRampKicks(sr, 120, 128, 36)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			std, err := Analyze(tc.pcm, sr, Options{})
+			if err != nil {
+				t.Fatalf("std Analyze: %v", err)
+			}
+			fast, err := Analyze(tc.pcm, sr, Options{FastOnset: true})
+			if err != nil {
+				t.Fatalf("fast Analyze: %v", err)
+			}
+			if diff := math.Abs(fast.Grid.BPM - std.Grid.BPM); diff > 0.05 {
+				t.Fatalf("BPM mismatch: fast=%.4f std=%.4f (diff=%.4f)", fast.Grid.BPM, std.Grid.BPM, diff)
+			}
+			if f := matchFrac(std.Grid.Beats, fast.Grid.Beats, 0.015); f < 0.99 {
+				t.Fatalf("beat F15 = %.4f, want >= 0.99", f)
+			}
+		})
+	}
+}

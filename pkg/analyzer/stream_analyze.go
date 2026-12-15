@@ -20,6 +20,11 @@ type StreamAnalyzeOptions struct {
 	OnOverview func(block []byte) error
 	// SkipKey disables streaming key detection (leaves Result.Key zero).
 	SkipKey bool
+	// SkipWaveform skips building the high-resolution 105 pts/s Res.Waveform
+	// slice while still computing Overview, BandPeaks, Loudness, and Key.
+	SkipWaveform bool
+	// MaxKeySeconds overrides the default 600 s key-analysis window when > 0.
+	MaxKeySeconds int
 }
 
 // Cap streaming waveform raw bins to keep multi-hour DJ sets to a few MB of RAM (about 21 minutes
@@ -69,6 +74,7 @@ func makeHighpassFast(sr, fc, q float64) biquadFast {
 
 type streamKeyState struct {
 	factor int
+	decim  int
 	lowSR  int
 	f1, f2 biquadFast
 	inIdx  int64
@@ -79,7 +85,7 @@ type streamKeyState struct {
 	cfg    keyConfig
 }
 
-func newStreamKeyState(sr int) *streamKeyState {
+func newStreamKeyState(sr, maxKeySec int) *streamKeyState {
 	factor := int(math.Round(float64(sr) / float64(analysisRate)))
 	if factor < 1 {
 		factor = 1
@@ -90,12 +96,15 @@ func newStreamKeyState(sr int) *streamKeyState {
 	}
 	cut := 0.45 * float64(lowSR)
 	cfg := defaultKeyConfig
+	if maxKeySec <= 0 {
+		maxKeySec = maxStreamKeySeconds
+	}
 	return &streamKeyState{
 		factor: factor,
 		lowSR:  lowSR,
 		f1:     makeLowpassFast(float64(sr), cut, butterworthQ),
 		f2:     makeLowpassFast(float64(sr), cut, butterworthQ),
-		maxIn:  int64(sr) * maxStreamKeySeconds,
+		maxIn:  int64(sr) * int64(maxKeySec),
 		st:     newSTFT(cfg.fft, cfg.hop),
 		acc:    newKeyAccumulator(cfg, lowSR),
 		ring:   make([]float32, 0, cfg.fft+cfg.hop),
@@ -116,8 +125,8 @@ func (k *streamKeyState) process(chunk []float32) {
 		k.inIdx += int64(len(chunk))
 	} else {
 		f1, f2 := k.f1, k.f2
-		fac := int64(k.factor)
-		idx := k.inIdx
+		fac := k.factor
+		decim := k.decim
 		for _, v := range chunk {
 			x := float64(v)
 			y1 := f1.b0*x + f1.z1
@@ -126,13 +135,15 @@ func (k *streamKeyState) process(chunk []float32) {
 			y2 := f2.b0*y1 + f2.z1
 			f2.z1 = f2.b1*y1 - f2.a1*y2 + f2.z2
 			f2.z2 = f2.b2*y1 - f2.a2*y2
-			if idx%fac == 0 {
+			if decim == 0 {
 				k.ring = append(k.ring, float32(y2))
+				decim = fac
 			}
-			idx++
+			decim--
 		}
 		k.f1, k.f2 = f1, f2
-		k.inIdx = idx
+		k.decim = decim
+		k.inIdx += int64(len(chunk))
 	}
 	for len(k.ring) >= k.cfg.fft {
 		k.acc.addMag(k.st.frame(k.ring[:k.cfg.fft], 0))
@@ -180,30 +191,40 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 	}
 	sr := float64(meta.SampleRate)
 	spe := sr / WaveformEntriesPerSecond
-	initCap := 4096
-	if meta.TotalFramesHint > 0 {
-		est := int(min(float64(maxStreamWaveformEntries), math.Ceil(float64(meta.TotalFramesHint)/spe)))
-		if est > initCap {
-			initCap = est + 16
+	var (
+		raw          []waveRawAcc
+		lp1, lp2     biquadFast
+		mh1, mh2     biquadFast
+		ml1, ml2     biquadFast
+		hp1, hp2     biquadFast
+		stage1       bandPair64
+		stage2       bandPair64
+	)
+	if !opts.SkipWaveform {
+		initCap := 4096
+		if meta.TotalFramesHint > 0 {
+			est := int(min(float64(maxStreamWaveformEntries), math.Ceil(float64(meta.TotalFramesHint)/spe)))
+			if est > initCap {
+				initCap = est + 16
+			}
 		}
+		raw = make([]waveRawAcc, 0, initCap)
+
+		lp1 = makeLowpassFast(sr, 200, butterworthQ)
+		lp2 = makeLowpassFast(sr, 200, butterworthQ)
+		mh1 = makeHighpassFast(sr, 200, butterworthQ)
+		mh2 = makeHighpassFast(sr, 200, butterworthQ)
+		ml1 = makeLowpassFast(sr, 2500, butterworthQ)
+		ml2 = makeLowpassFast(sr, 2500, butterworthQ)
+		hp1 = makeHighpassFast(sr, 2500, butterworthQ)
+		hp2 = makeHighpassFast(sr, 2500, butterworthQ)
+		stage1, stage2 = newBandPair64(lp1, hp1), newBandPair64(lp2, hp2)
 	}
-	raw := make([]waveRawAcc, 0, initCap)
-
-	lp1 := makeLowpassFast(sr, 200, butterworthQ)
-	lp2 := makeLowpassFast(sr, 200, butterworthQ)
-	mh1 := makeHighpassFast(sr, 200, butterworthQ)
-	mh2 := makeHighpassFast(sr, 200, butterworthQ)
-	ml1 := makeLowpassFast(sr, 2500, butterworthQ)
-	ml2 := makeLowpassFast(sr, 2500, butterworthQ)
-	hp1 := makeHighpassFast(sr, 2500, butterworthQ)
-	hp2 := makeHighpassFast(sr, 2500, butterworthQ)
-
-	stage1, stage2 := newBandPair64(lp1, hp1), newBandPair64(lp2, hp2)
 	ov := newOverviewAccHint(sr, meta.TotalFramesHint)
 	ov.vector = vector
 	var keySt *streamKeyState
 	if !opts.SkipKey {
-		keySt = newStreamKeyState(meta.SampleRate)
+		keySt = newStreamKeyState(meta.SampleRate, opts.MaxKeySeconds)
 	}
 
 	const chunkSize = 16384
@@ -267,108 +288,116 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 		n, rerr := s.ReadMono(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			for len(chunk) > 0 {
-				// Split at the same integer sample as the old per-sample >= check.
-				// flushBin can move the boundary when it coarsens.
-				take := min(int64(len(chunk)), int64(math.Ceil(nextBoundary))-totalSamples)
-				if vector {
-					// Preserve the float32 rounding before peak/energy accumulation.
-					stats := [4]float32{curPeak0, curPeak2, curSq0, curSq2}
-					wavePairASIMD(&stats, &stage1, &stage2, chunk[:take])
-					curPeak0, curPeak2, curSq0, curSq2 = stats[0], stats[1], stats[2], stats[3]
-					for _, v := range chunk[:take] {
-						x := float64(v)
-						totalSq += x * x
-						// Mid 200 Hz .. 2.5 kHz
-						m1 := mh1.b0*x + mh1.z1
-						mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
-						mh1.z2 = mh1.b2*x - mh1.a2*m1
-						m2 := mh2.b0*m1 + mh2.z1
-						mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
-						mh2.z2 = mh2.b2*m1 - mh2.a2*m2
-						m3 := ml1.b0*m2 + ml1.z1
-						ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
-						ml1.z2 = ml1.b2*m2 - ml1.a2*m3
-						m4 := ml2.b0*m3 + ml2.z1
-						ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
-						ml2.z2 = ml2.b2*m3 - ml2.a2*m4
-
-						fm := float32(m4)
-						am := fm
-						if am < 0 {
-							am = -am
-						}
-						if am > curPeak1 {
-							curPeak1 = am
-						}
-						curSq1 += fm * fm
-					}
-				} else {
-					for _, v := range chunk[:take] {
-						x := float64(v)
-						totalSq += x * x
-
-						// Low < 200 Hz (4th order Butterworth)
-						l1 := lp1.b0*x + lp1.z1
-						lp1.z1 = lp1.b1*x - lp1.a1*l1 + lp1.z2
-						lp1.z2 = lp1.b2*x - lp1.a2*l1
-						l2 := lp2.b0*l1 + lp2.z1
-						lp2.z1 = lp2.b1*l1 - lp2.a1*l2 + lp2.z2
-						lp2.z2 = lp2.b2*l1 - lp2.a2*l2
-
-						// Mid 200 Hz .. 2.5 kHz
-						m1 := mh1.b0*x + mh1.z1
-						mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
-						mh1.z2 = mh1.b2*x - mh1.a2*m1
-						m2 := mh2.b0*m1 + mh2.z1
-						mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
-						mh2.z2 = mh2.b2*m1 - mh2.a2*m2
-						m3 := ml1.b0*m2 + ml1.z1
-						ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
-						ml1.z2 = ml1.b2*m2 - ml1.a2*m3
-						m4 := ml2.b0*m3 + ml2.z1
-						ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
-						ml2.z2 = ml2.b2*m3 - ml2.a2*m4
-
-						// High > 2.5 kHz
-						h1 := hp1.b0*x + hp1.z1
-						hp1.z1 = hp1.b1*x - hp1.a1*h1 + hp1.z2
-						hp1.z2 = hp1.b2*x - hp1.a2*h1
-						h2 := hp2.b0*h1 + hp2.z1
-						hp2.z1 = hp2.b1*h1 - hp2.a1*h2 + hp2.z2
-						hp2.z2 = hp2.b2*h1 - hp2.a2*h2
-
-						fl, fm, fh := float32(l2), float32(m4), float32(h2)
-						al, am, ah := fl, fm, fh
-						if al < 0 {
-							al = -al
-						}
-						if am < 0 {
-							am = -am
-						}
-						if ah < 0 {
-							ah = -ah
-						}
-						if al > curPeak0 {
-							curPeak0 = al
-						}
-						if am > curPeak1 {
-							curPeak1 = am
-						}
-						if ah > curPeak2 {
-							curPeak2 = ah
-						}
-						curSq0 += fl * fl
-						curSq1 += fm * fm
-						curSq2 += fh * fh
-					}
+			if opts.SkipWaveform {
+				for _, v := range chunk {
+					x := float64(v)
+					totalSq += x * x
 				}
-				hadInBin = true
-				chunk = chunk[take:]
-				totalSamples += take
-				if float64(totalSamples) >= nextBoundary {
-					flushBin()
-					nextBoundary = float64(curEntry+1) * spe
+				totalSamples += int64(len(chunk))
+			} else {
+				for len(chunk) > 0 {
+					// Split at the same integer sample as the old per-sample >= check.
+					// flushBin can move the boundary when it coarsens.
+					take := min(int64(len(chunk)), int64(math.Ceil(nextBoundary))-totalSamples)
+					if vector {
+						// Preserve the float32 rounding before peak/energy accumulation.
+						stats := [4]float32{curPeak0, curPeak2, curSq0, curSq2}
+						wavePairASIMD(&stats, &stage1, &stage2, chunk[:take])
+						curPeak0, curPeak2, curSq0, curSq2 = stats[0], stats[1], stats[2], stats[3]
+						for _, v := range chunk[:take] {
+							x := float64(v)
+							totalSq += x * x
+							// Mid 200 Hz .. 2.5 kHz
+							m1 := mh1.b0*x + mh1.z1
+							mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
+							mh1.z2 = mh1.b2*x - mh1.a2*m1
+							m2 := mh2.b0*m1 + mh2.z1
+							mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
+							mh2.z2 = mh2.b2*m1 - mh2.a2*m2
+							m3 := ml1.b0*m2 + ml1.z1
+							ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
+							ml1.z2 = ml1.b2*m2 - ml1.a2*m3
+							m4 := ml2.b0*m3 + ml2.z1
+							ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
+							ml2.z2 = ml2.b2*m3 - ml2.a2*m4
+
+							fm := float32(m4)
+							am := fm
+							if am < 0 {
+								am = -am
+							}
+							if am > curPeak1 {
+								curPeak1 = am
+							}
+							curSq1 += fm * fm
+						}
+					} else {
+						for _, v := range chunk[:take] {
+							x := float64(v)
+							totalSq += x * x
+
+							// Low < 200 Hz (4th order Butterworth)
+							l1 := lp1.b0*x + lp1.z1
+							lp1.z1 = lp1.b1*x - lp1.a1*l1 + lp1.z2
+							lp1.z2 = lp1.b2*x - lp1.a2*l1
+							l2 := lp2.b0*l1 + lp2.z1
+							lp2.z1 = lp2.b1*l1 - lp2.a1*l2 + lp2.z2
+							lp2.z2 = lp2.b2*l1 - lp2.a2*l2
+
+							// Mid 200 Hz .. 2.5 kHz
+							m1 := mh1.b0*x + mh1.z1
+							mh1.z1 = mh1.b1*x - mh1.a1*m1 + mh1.z2
+							mh1.z2 = mh1.b2*x - mh1.a2*m1
+							m2 := mh2.b0*m1 + mh2.z1
+							mh2.z1 = mh2.b1*m1 - mh2.a1*m2 + mh2.z2
+							mh2.z2 = mh2.b2*m1 - mh2.a2*m2
+							m3 := ml1.b0*m2 + ml1.z1
+							ml1.z1 = ml1.b1*m2 - ml1.a1*m3 + ml1.z2
+							ml1.z2 = ml1.b2*m2 - ml1.a2*m3
+							m4 := ml2.b0*m3 + ml2.z1
+							ml2.z1 = ml2.b1*m3 - ml2.a1*m4 + ml2.z2
+							ml2.z2 = ml2.b2*m3 - ml2.a2*m4
+
+							// High > 2.5 kHz
+							h1 := hp1.b0*x + hp1.z1
+							hp1.z1 = hp1.b1*x - hp1.a1*h1 + hp1.z2
+							hp1.z2 = hp1.b2*x - hp1.a2*h1
+							h2 := hp2.b0*h1 + hp2.z1
+							hp2.z1 = hp2.b1*h1 - hp2.a1*h2 + hp2.z2
+							hp2.z2 = hp2.b2*h1 - hp2.a2*h2
+
+							fl, fm, fh := float32(l2), float32(m4), float32(h2)
+							al, am, ah := fl, fm, fh
+							if al < 0 {
+								al = -al
+							}
+							if am < 0 {
+								am = -am
+							}
+							if ah < 0 {
+								ah = -ah
+							}
+							if al > curPeak0 {
+								curPeak0 = al
+							}
+							if am > curPeak1 {
+								curPeak1 = am
+							}
+							if ah > curPeak2 {
+								curPeak2 = ah
+							}
+							curSq0 += fl * fl
+							curSq1 += fm * fm
+							curSq2 += fh * fh
+						}
+					}
+					hadInBin = true
+					chunk = chunk[take:]
+					totalSamples += take
+					if float64(totalSamples) >= nextBoundary {
+						flushBin()
+						nextBoundary = float64(curEntry+1) * spe
+					}
 				}
 			}
 			chunk = buf[:n]
@@ -396,12 +425,14 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 			return nil, meta, rerr
 		}
 	}
-	flushBin()
-	if hadInBin {
-		// The flush at EOF reached the entry cap: it coarsened the entries and kept the bin in progress as the
-		// first part of the new, twice as wide entry. Nothing follows it, so store it now; without this the
-		// track's tail (and a peak only there) was lost from the waveform and BandPeaks.
+	if !opts.SkipWaveform {
 		flushBin()
+		if hadInBin {
+			// The flush at EOF reached the entry cap: it coarsened the entries and kept the bin in progress as the
+			// first part of the new, twice as wide entry. Nothing follows it, so store it now; without this the
+			// track's tail (and a peak only there) was lost from the waveform and BandPeaks.
+			flushBin()
+		}
 	}
 
 	dur := float64(totalSamples) / sr
@@ -418,59 +449,63 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 		OverviewSamplesPerEntry: float64(totalSamples) / OverviewEntries,
 	}
 
-	entries := len(raw)
-	var maxPeak, maxRMS [3]float64
-	invSpe := 1.0 / spe
-	for i := range raw {
+	if !opts.SkipWaveform {
+		entries := len(raw)
+		var maxPeak, maxRMS [3]float64
+		invSpe := 1.0 / spe
+		for i := range raw {
+			for b := 0; b < 3; b++ {
+				rv := math.Sqrt(float64(raw[i].sq[b]) * invSpe)
+				raw[i].sq[b] = float32(rv)
+				if pk := float64(raw[i].peak[b]); pk > maxPeak[b] {
+					maxPeak[b] = pk
+				}
+				if rv > maxRMS[b] {
+					maxRMS[b] = rv
+				}
+			}
+		}
 		for b := 0; b < 3; b++ {
-			rv := math.Sqrt(float64(raw[i].sq[b]) * invSpe)
-			raw[i].sq[b] = float32(rv)
-			if pk := float64(raw[i].peak[b]); pk > maxPeak[b] {
-				maxPeak[b] = pk
-			}
-			if rv > maxRMS[b] {
-				maxRMS[b] = rv
+			if math.IsNaN(maxPeak[b]) || math.IsInf(maxPeak[b], 0) || maxPeak[b] <= 0 {
+				res.BandPeaks[b] = 0
+			} else {
+				res.BandPeaks[b] = math.Min(1, maxPeak[b])
 			}
 		}
-	}
-	for b := 0; b < 3; b++ {
-		if math.IsNaN(maxPeak[b]) || math.IsInf(maxPeak[b], 0) || maxPeak[b] <= 0 {
-			res.BandPeaks[b] = 0
-		} else {
-			res.BandPeaks[b] = math.Min(1, maxPeak[b])
+		commonPeak := max(maxPeak[0], maxPeak[1], maxPeak[2])
+		commonRMS := max(maxRMS[0], maxRMS[1], maxRMS[2])
+		scale := func(v float32, m float64) uint8 {
+			if m <= 0 {
+				return 0
+			}
+			return uint8(math.Round(math.Min(1, float64(v)/m) * 255))
 		}
-	}
-	commonPeak := max(maxPeak[0], maxPeak[1], maxPeak[2])
-	commonRMS := max(maxRMS[0], maxRMS[1], maxRMS[2])
-	scale := func(v float32, m float64) uint8 {
-		if m <= 0 {
-			return 0
+		res.Waveform = make([]WavePoint, entries)
+		for i := range raw {
+			p := &res.Waveform[i]
+			p.LowValue, p.LowOpacity = scale(raw[i].peak[0], commonPeak), scale(raw[i].sq[0], commonRMS)
+			p.MidValue, p.MidOpacity = scale(raw[i].peak[1], commonPeak), scale(raw[i].sq[1], commonRMS)
+			p.HighValue, p.HighOpacity = scale(raw[i].peak[2], commonPeak), scale(raw[i].sq[2], commonRMS)
 		}
-		return uint8(math.Round(math.Min(1, float64(v)/m) * 255))
-	}
-	res.Waveform = make([]WavePoint, entries)
-	for i := range raw {
-		p := &res.Waveform[i]
-		p.LowValue, p.LowOpacity = scale(raw[i].peak[0], commonPeak), scale(raw[i].sq[0], commonRMS)
-		p.MidValue, p.MidOpacity = scale(raw[i].peak[1], commonPeak), scale(raw[i].sq[1], commonRMS)
-		p.HighValue, p.HighOpacity = scale(raw[i].peak[2], commonPeak), scale(raw[i].sq[2], commonRMS)
-	}
-	raw = nil
-	res.Overview = make([]WavePoint, OverviewEntries)
-	for i := range res.Overview {
-		o := &res.Overview[i]
-		start := max(0, min(len(res.Waveform)-1, int(float64(i)*res.OverviewSamplesPerEntry/spe)))
-		end := min(len(res.Waveform), max(start+1, int(math.Ceil(float64(i+1)*res.OverviewSamplesPerEntry/spe))))
-		for _, p := range res.Waveform[start:end] {
-			o.LowValue, o.LowOpacity = max(o.LowValue, p.LowValue), max(o.LowOpacity, p.LowOpacity)
-			o.MidValue, o.MidOpacity = max(o.MidValue, p.MidValue), max(o.MidOpacity, p.MidOpacity)
-			o.HighValue, o.HighOpacity = max(o.HighValue, p.HighValue), max(o.HighOpacity, p.HighOpacity)
+		raw = nil
+		res.Overview = make([]WavePoint, OverviewEntries)
+		for i := range res.Overview {
+			o := &res.Overview[i]
+			start := max(0, min(len(res.Waveform)-1, int(float64(i)*res.OverviewSamplesPerEntry/spe)))
+			end := min(len(res.Waveform), max(start+1, int(math.Ceil(float64(i+1)*res.OverviewSamplesPerEntry/spe))))
+			for _, p := range res.Waveform[start:end] {
+				o.LowValue, o.LowOpacity = max(o.LowValue, p.LowValue), max(o.LowOpacity, p.LowOpacity)
+				o.MidValue, o.MidOpacity = max(o.MidValue, p.MidValue), max(o.MidOpacity, p.MidOpacity)
+				o.HighValue, o.HighOpacity = max(o.HighValue, p.HighValue), max(o.HighOpacity, p.HighOpacity)
+			}
 		}
 	}
 
 	// Engine's own overview model replaces the nearest-point overview above (see overview_model.go) when
 	// the signal has at least one sample per bin.
-	ov.apply(res)
+	if !ov.apply(res) && len(res.Overview) != OverviewEntries {
+		res.Overview = make([]WavePoint, OverviewEntries)
+	}
 	if keySt != nil {
 		res.Key, res.KeyConfidence = keySt.finish()
 	}

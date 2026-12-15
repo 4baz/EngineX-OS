@@ -7517,6 +7517,21 @@ static const struct oa_build {
 #ifndef OA_LOADER_MS
 #define OA_LOADER_MS 1500
 #endif
+#ifndef OA_DECK_STATE
+#define OA_DECK_STATE "/run/enginex/deck-load-state"
+#endif
+#ifndef OA_BGX_READY_MARGIN_MS
+#define OA_BGX_READY_MARGIN_MS 150
+#endif
+#ifndef OA_BGX_NONDECK_GRACE_MS
+#define OA_BGX_NONDECK_GRACE_MS 250
+#endif
+enum {
+    OA_LOADER_UNKNOWN = 0,
+    OA_LOADER_LOADING = 1,
+    OA_LOADER_LOADED  = 2,
+    OA_LOADER_NONDECK = 3,
+};
 #ifndef OA_LOG
 #define OA_LOG "/var/log/enginex-uimod-oa.log"
 #endif
@@ -8246,14 +8261,17 @@ static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long unti
         return 1;
     }
     uint64_t sent = oa_bgx_stream_bins < bins ? oa_bgx_stream_bins : bins; // bins the stream already carried
+    long long begin = oa_bgx_now_ms(), span = until_ms - begin;
     uint64_t step = bins / OA_BGX_BLOCKS;
     if (step < 2) step = 2;
+    if (span <= 0) {
+        span = 1;
+        if (bins > sent) step = bins - sent;
+    }
     uint64_t blocks = (bins - sent + step - 1) / step;
     uchar *block = malloc(24 + 3 * step + 3);
     if (!block) return 1; // out of memory: the whole result still follows
     const uchar *ov = (const uchar *)p->part[2];
-    long long begin = oa_bgx_now_ms(), span = until_ms - begin;
-    if (span < 1) span = 1;
     uchar maxima[3] = {0, 0, 0};
     for (uint64_t i = 0; i < sent; i++) // the running maxima carry on from the bins already sent
         for (int k = 0; k < 3; k++)
@@ -8283,6 +8301,87 @@ static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long unti
     return 1;
 }
 
+// Read the per-deck loader snapshot written by stream-sync (/v1/enginex/analyzer/deck-state).
+// Distinguishes in-progress USB/network loading from settled deck loads and non-deck batch/preview loads.
+static int oa_deck_loader_state(const char *path, long long started_ms, long long now_ms, long long *loaded_ms_out) {
+    const char *ds_path = OA_DECK_STATE;
+    if (!path || !*path || !ds_path[0]) return OA_LOADER_UNKNOWN;
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    if (!*base) return OA_LOADER_UNKNOWN;
+
+    int fd = open(ds_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return OA_LOADER_UNKNOWN;
+    char buf[4096];
+    size_t got = 0;
+    while (got + 1 < sizeof buf) {
+        ssize_t n = read(fd, buf + got, sizeof buf - 1 - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return OA_LOADER_UNKNOWN;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got == 0) return OA_LOADER_UNKNOWN;
+    buf[got] = '\0';
+
+    char *p = buf;
+    if (memcmp(p, "ts=", 3) != 0) return OA_LOADER_UNKNOWN;
+    p += 3;
+    errno = 0;
+    char *end = NULL;
+    long long file_ts = strtoll(p, &end, 10);
+    if (errno || end == p || file_ts <= 0 || (*end != '\n' && *end != '\0')) return OA_LOADER_UNKNOWN;
+    if (*end == '\n') end++;
+
+    int found_loaded = 0, found_loading_match = 0, found_loading_recent = 0;
+    long long best_loaded = 0;
+    for (char *line = end; *line;) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        char *e1 = NULL, *e2 = NULL;
+        errno = 0;
+        long deck = strtol(line, &e1, 10);
+        if (!errno && e1 != line && deck >= 1 && deck <= 4 && *e1 == ' ') {
+            char *st = e1 + 1;
+            char *sp2 = strchr(st, ' ');
+            if (sp2 && sp2 > st) {
+                *sp2 = '\0';
+                char *ts_str = sp2 + 1;
+                errno = 0;
+                long long ev_ms = strtoll(ts_str, &e2, 10);
+                if (!errno && e2 != ts_str && ev_ms > 0 && (*e2 == ' ' || *e2 == '\0')) {
+                    const char *entry_file = (*e2 == ' ') ? e2 + 1 : "";
+                    int same_file = entry_file[0] != '\0' && strcmp(entry_file, base) == 0;
+                    int fresh_loading = (now_ms - ev_ms <= 60000) && (ev_ms <= now_ms + 5000);
+                    if (strcmp(st, "loaded") == 0 && same_file) {
+                        if (!found_loaded || ev_ms > best_loaded) {
+                            found_loaded = 1;
+                            best_loaded = ev_ms;
+                        }
+                    } else if (strcmp(st, "loading") == 0 && fresh_loading) {
+                        if (same_file) found_loading_match = 1;
+                        else if (entry_file[0] == '\0' || ev_ms >= started_ms - 2000) found_loading_recent = 1;
+                    }
+                }
+            }
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+
+    if (found_loading_match) return OA_LOADER_LOADING;
+    if (found_loaded && (!found_loading_recent || best_loaded >= started_ms - 500)) {
+        *loaded_ms_out = best_loaded;
+        return OA_LOADER_LOADED;
+    }
+    if (found_loading_recent) return OA_LOADER_LOADING;
+    return OA_LOADER_NONDECK;
+}
+
 // BeatGridX takeover for a never-analysed direct load. The service owns all
 // decoding and native blob construction. If it cannot answer, return 0 so the
 // caller immediately enters the unchanged stock OfflineAnalyzer path.
@@ -8303,10 +8402,6 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     }
     long long reply_ms = oa_bgx_now_ms();
     long long deadline = oa_settle_deadline(p.part[0], p.len[0], started_ms);
-    long long cap = oa_bgx_stream_seen && oa_bgx_stream_bins == OA_BGX_BINS ? OA_BGX_STREAM_MARGIN_MS : OA_BGX_MARGIN_MS;
-    long long margin = deadline - started_ms;
-    if (margin > cap) margin = cap;
-    long long finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
     if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
         oa_bgx_stream_obj = NULL;
         free(p.buf);
@@ -8317,7 +8412,40 @@ static int oa_bgx_replay(void *o, const char *path, const uchar *prefs) {
     // Progressive records carry only the overview. Keep the authoritative final
     // grid and track data until the loader settle point, as stock does.
     if (!oa_bgx_stream_seen) oa_emit_bytes(o, OA_TRACK, p.part[0], p.len[0]);
-    // The strip grows from now on; the run ends no earlier than the loader does, nor than the margin after the reply.
+
+    long long loaded_ms = 0;
+    int lstate = oa_deck_loader_state(path, started_ms, reply_ms, &loaded_ms);
+    while (lstate == OA_LOADER_LOADING ||
+           (lstate == OA_LOADER_NONDECK && oa_bgx_now_ms() < started_ms + OA_BGX_NONDECK_GRACE_MS)) {
+        if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
+            oa_emit(o, OA_STOPPED, NULL);
+            oa_emit(o, OA_FINISHED, NULL);
+            free(p.buf);
+            oa_bgx_stream_obj = NULL;
+            oa_log("bgx-stopped", path, 0);
+            return 1;
+        }
+        long long now = oa_bgx_now_ms();
+        long long cap_ms = (lstate == OA_LOADER_LOADING) ? deadline : (started_ms + OA_BGX_NONDECK_GRACE_MS);
+        long long left = cap_ms - now;
+        if (left <= 0) break;
+        oa_pause_us(left < 25 ? (useconds_t)left * 1000 : 25000);
+        lstate = oa_deck_loader_state(path, started_ms, oa_bgx_now_ms(), &loaded_ms);
+    }
+
+    long long finish;
+    if (lstate == OA_LOADER_LOADED) {
+        finish = loaded_ms + OA_BGX_READY_MARGIN_MS;
+    } else if (lstate == OA_LOADER_NONDECK) {
+        finish = oa_bgx_now_ms();
+    } else {
+        long long cap = oa_bgx_stream_seen && oa_bgx_stream_bins == OA_BGX_BINS ? OA_BGX_STREAM_MARGIN_MS : OA_BGX_MARGIN_MS;
+        long long margin = deadline - started_ms;
+        if (margin > cap) margin = cap;
+        finish = deadline > reply_ms + margin ? deadline : reply_ms + margin;
+    }
+
+    // The strip grows until finish (loader-gated when deck state is known, legacy deadline otherwise).
     if ((oa_bgx_stream_bins != OA_BGX_BINS && !oa_bgx_emit_overview(o, &p, finish)) || !oa_wait_until(o, finish)) {
         oa_emit(o, OA_STOPPED, NULL);
         oa_emit(o, OA_FINISHED, NULL);

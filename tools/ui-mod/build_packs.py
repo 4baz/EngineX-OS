@@ -11385,6 +11385,54 @@ SMART_SYNC_MAIN = """
 			if (m && o && s && l && l.state && s.string !== "Off" && o.unnormalized > 0 && m.unnormalized > 0) scWidenRange(d, scHarmonicSyncNeed(m.unnormalized, o.unnormalized))
 		}
 	}
+	// BeatGridX loader-state bridge: notify stream-sync of per-deck SongLoading/SongLoaded transitions
+	// so libengine-ui-hook emits BPM as soon as the Engine loader has settled instead of waiting a fixed timer.
+	Instantiator {
+		model: root.scDeckList()
+		delegate: QtObject {
+			readonly property int deckIdx: parseInt(modelData)
+			readonly property QObjProperty pLoaded: Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(deckIdx))
+			readonly property QObjProperty pLoading: Planck.getProperty("/Engine/Deck%1/Track/SongLoading".arg(deckIdx))
+			readonly property QObjProperty pFileName: Planck.getProperty("/Engine/Deck%1/Track/FileName".arg(deckIdx))
+			readonly property bool songLoaded: !!(pLoaded && pLoaded.translator && pLoaded.translator.state)
+			readonly property bool songLoading: !!(pLoading && pLoading.translator && pLoading.translator.state)
+			readonly property string trackFileName: (pFileName && pFileName.translator && pFileName.translator.string) ? pFileName.translator.string : ""
+			property string scLastDeckStateSent: ""
+			readonly property Timer scUnloadTimer: Timer {
+				interval: 250
+				repeat: false
+				onTriggered: {
+					if (!songLoaded && !songLoading) scSendDeckState("unloaded", "")
+				}
+			}
+			function scSendDeckState(st, f) {
+				const key = st + "|" + f
+				if (key === scLastDeckStateSent) return
+				scLastDeckStateSent = key
+				try {
+					const x = new XMLHttpRequest()
+					x.open("POST", "http://127.0.0.1:8080/v1/enginex/analyzer/deck-state", true)
+					x.setRequestHeader("Content-Type", "application/json")
+					x.send(JSON.stringify({ deck: deckIdx, state: st, file: f }))
+				} catch (e) {}
+			}
+			function scNotifyDeckState() {
+				if (songLoading) {
+					scUnloadTimer.stop()
+					scSendDeckState("loading", trackFileName)
+				} else if (songLoaded) {
+					scUnloadTimer.stop()
+					scSendDeckState("loaded", trackFileName)
+				} else {
+					scUnloadTimer.restart()
+				}
+			}
+			Component.onCompleted: scSendDeckState(songLoading ? "loading" : (songLoaded ? "loaded" : "unloaded"), (songLoading || songLoaded) ? trackFileName : "")
+			onSongLoadingChanged: scNotifyDeckState()
+			onSongLoadedChanged: scNotifyDeckState()
+			onTrackFileNameChanged: scNotifyDeckState()
+		}
+	}
 """
 
 # Control Center: Engine's own Sync Mode preference (Bar / Beat /

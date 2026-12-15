@@ -1961,7 +1961,7 @@ func (j *Jobs) beatGridXSelected() bool {
 // useBGX takes the grid and BPM from BeatGridX; the key, the RGB/overview waveform and the band
 // peaks always come from pkg/analyzer in Engine's own blob format.
 func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, false, true, false, nil)
+	return j.analyzeFileFormats(path, t, useBGX, false, true, false, false, 0, nil)
 }
 
 // analyzeLocalFile is analyzeFile for a file already on a drive (folder and playlist Analyze): every
@@ -1970,17 +1970,17 @@ func (j *Jobs) analyzeFile(path string, t *resourceguard.Throttle, useBGX bool) 
 // DSP analyzer finds a grid is errNoGrid, never the neutral grid: the job leaves it unanalyzed, so the
 // player analyzes it itself the first time it loads.
 func (j *Jobs) analyzeLocalFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, true, false, false, nil)
+	return j.analyzeFileFormats(path, t, useBGX, true, false, false, true, 90, nil)
 }
 
 // analyzeTrackFile is analyzeLocalFile for the single-track service: a track with no grid is an error
 // (errNoGrid), never the neutral grid, so the deck analyzes it itself.
 func (j *Jobs) analyzeTrackFile(path string, t *resourceguard.Throttle, useBGX bool) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, useBGX, true, false, false, nil)
+	return j.analyzeFileFormats(path, t, useBGX, true, false, false, true, 90, nil)
 }
 
 func (j *Jobs) analyzeLocalFileProgress(path string, t *resourceguard.Throttle, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
-	return j.analyzeFileFormats(path, t, true, true, false, true, onOverview)
+	return j.analyzeFileFormats(path, t, true, true, false, true, true, 90, onOverview)
 }
 
 // errNoGrid is the answer of the single-track service and of folder and playlist Analyze for a track in which
@@ -1999,7 +1999,7 @@ func dspFoundNoGrid(err error) bool {
 
 // analyzeFileFormats analyzes one file. neutralGrid keeps the behaviour of imports of downloads for a track with no
 // grid: a neutral 120 BPM grid with the measured waveforms and key. Without it such a track is errNoGrid.
-func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid, progressive bool, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
+func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX, anyFormat, neutralGrid, progressive, skipWaveform bool, maxKeySeconds int, onOverview func([]byte) error) (analyzer.StreamMeta, *analyzer.Result, error) {
 	var tick func() error
 	if t != nil {
 		tick = t.Tick
@@ -2041,6 +2041,7 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		Workers:     1,
 		Tick:        tick,
 		AlignEngine: true,
+		FastOnset:   true,
 	})
 	var onChunk func([]float32) error
 	if saErr == nil {
@@ -2058,9 +2059,11 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		streamOverview = nil
 	}
 	res, meta, err := analyzer.AnalyzeStream(stream, analyzer.StreamAnalyzeOptions{
-		Ticker:     t,
-		OnChunk:    onChunk,
-		OnOverview: streamOverview,
+		Ticker:        t,
+		OnChunk:       onChunk,
+		OnOverview:    streamOverview,
+		SkipWaveform:  skipWaveform,
+		MaxKeySeconds: maxKeySeconds,
 	})
 	if err != nil {
 		return meta, nil, err
