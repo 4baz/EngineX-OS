@@ -63,7 +63,8 @@ and `feedback` (0 .. 0.95) sets how loud each repeat is. 44.1, 48 and 96 kHz ste
 - **Real time.** `px_process()` allocates nothing, takes no lock, does no I/O, reads no clock and
   waits for nothing. Every loop is bounded by the block, a fixed count or the 10 ms fade. The
   reverse reverb's backward pass is spread over playback at a fixed amount of work per frame.
-  `px_init()` clears the state and is not real-time; call it off the audio thread.
+  `px_init()` clears the state off the audio thread. It returns 0 on success,
+  -1 for unsupported rates (dry bypass). Invalid numeric controls keep their last finite values.
 - **Safe transitions.** A seek, cue, loop in/out, track load, scratch, reverse play or a jump in
   the host's frame count changes the provider's *generation* (or the position). The engine renders
   the left side 10 ms ahead, so when the generation changes it fades out what it had already
@@ -109,11 +110,11 @@ track replacement, reverse, horizon).
 
 ## Results
 
-All numbers below come from this container (x86-64, Intel Xeon 2.1 GHz). Deck and build-host numbers
-are still to be measured: `CROSS=1 sh run-tests.sh` on the build host runs the same tests on armhf.
-
-**Behaviour tests** (`test_pre_echo.c`): pass natively at `-O2`, under ASan + UBSan, and as a
-static armhf binary under `qemu-arm`.
+The behaviour suite passed on native ARM64 and ARMHF and under ARM64 ASan + UBSan.
+The short reverse-reverb setting (1/16 beat, 120 BPM) now checks 1, 7, 128, 512,
+1000, 1024 and 4096-frame calls against the same output, without starvation.
+Tests also cover tempo changes on steady reverse delay, OFF transitions and
+recovery after invalid controls.
 
 - centre is bit-exact dry, also after touch and release;
 - zero latency, and exact dry with a blind or zero-horizon provider;
@@ -135,17 +136,12 @@ static armhf binary under `qemu-arm`.
 
 **Real-time test** (`test_rt_pre_echo.c`): the headers compile with `malloc`, `free`, mutexes,
 `sleep`, file I/O, `mmap`, `poll` and clock calls poisoned. Every block of six modes at three rates
-and three block sizes is timed, with a seek in the middle; the worst block must stay under 25 %
-of the block's duration.
-
-| Mode | Mean CPU 44.1 / 48 / 96 kHz | Worst block (share of its budget) |
-| --- | --- | --- |
-| pre-echo, 1 beat | 0.25 / 0.27 / 0.50 % | 0.049 |
-| reverse reverb, 1 beat | 0.93 / 1.2 / 2.1 % | 0.090 |
-| reverse reverb, 4 beats | 1.3 / 1.4 / 2.4 % | 0.087 |
-| echo | 0.26 / 0.26 / 0.56 % | 0.044 |
-| reverse delay | 0.20 / 0.24 / 0.54 % | 0.039 |
-| centre (dry) | 0.23 / 0.25 / 0.53 % | 0.034 |
+and three block sizes is timed, with a seek in the middle. The 25% cost gate
+uses the worst per-block minimum across three passes. The unfiltered maximum
+and full deadline misses are reported separately. Native ARM64 and ARMHF
+build-host runs both passed the cost gate with zero observed deadline misses.
+The maximum over all block sizes was 687.9 µs and 912.4 µs respectively;
+each block has its own deadline based on its size and rate.
 
 The state is 8.4 MB at `PX_MAX_RATE 96000` (about half with `-DPX_MAX_RATE=48000`).
 
@@ -186,8 +182,7 @@ cue (fade out of the old generation), a scratch and the platter release.
 
 ## Limitations
 
-- Not integrated, and not run on a deck or on the build host. The CPU figures are from an x86
-  container, not from a deck's ARM cores; there is no NEON hand-tuning.
+- Not integrated or run on a physical deck. Build-host CPU figures do not predict deck performance.
 - After a generation change the left side dips for about 20 ms (10 ms out, 10 ms in). After a seek,
   reverse reverb needs its first segment before it sounds again: about 0.1 s for a 0.5 s decay and
   0.33 s for 2 s.

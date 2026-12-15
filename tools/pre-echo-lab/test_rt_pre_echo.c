@@ -40,7 +40,8 @@ enum { MAXF = 96000 * 6, PASSES = 3, MAXBLOCKS = MAXF / 32 + 1 };
 
 static struct px PX;
 static float trk_l[MAXF], trk_r[MAXF], io_l[MAXF], io_r[MAXF];
-static uint64_t best[MAXBLOCKS];
+static uint64_t best[MAXBLOCKS], observed;
+static unsigned misses;
 
 static void make_track(int64_t n)
 {
@@ -80,6 +81,8 @@ static uint64_t pass(float fs, uint32_t block, struct px_params p, int keep_best
         uint64_t a = now_ns();
         px_process(&PX, f, io_l + f, io_r + f, io_l + f, io_r + f, m);
         uint64_t d = now_ns() - a;
+        if (d > observed) observed = d;
+        if ((double)d > 1e9 * block / fs) misses++;
         if (!keep_best || d < best[b]) best[b] = d;
         if (best[b] > worst) worst = best[b];
     }
@@ -103,12 +106,13 @@ int main(void)
     make_track(MAXF);
     snprintf(line, sizeof line, "instance %zu bytes (PX_MAX_RATE %d)\n", sizeof(struct px), PX_MAX_RATE);
     say(line);
-    say("mode                  rate   block  budget_us  worst_us  worst_share  mean_cpu\n");
+    say("mode                  rate   block  budget_us  cost_us   cost_share   mean_cpu   max_us  misses\n");
     for (unsigned m = 0; m < sizeof modes / sizeof *modes; m++)
         for (int r = 0; r < 3; r++)
             for (int k = 0; k < 3; k++) {
                 const float fs = rates[r];
                 const uint32_t block = blocks[k];
+                observed = misses = 0;
                 uint64_t worst = 0;
                 for (int ps = 0; ps < PASSES; ps++) worst = pass(fs, block, modes[m].p, ps > 0);
                 double total = 0;
@@ -116,8 +120,8 @@ int main(void)
                 for (int b = 0; b < nb; b++) total += (double)best[b];
                 double budget = 1e9 * block / fs, share = (double)worst / budget;
                 double cpu = total / (5e9);
-                snprintf(line, sizeof line, "%-21s %6.0f %6u %10.1f %9.1f %11.3f %8.3f%%\n", modes[m].name, fs, block,
-                         budget / 1e3, worst / 1e3, share, 100.0 * cpu);
+                snprintf(line, sizeof line, "%-21s %6.0f %6u %10.1f %9.1f %11.3f %8.3f%% %9.1f %u\n", modes[m].name, fs, block,
+                         budget / 1e3, worst / 1e3, share, 100.0 * cpu, observed / 1e3, misses);
                 say(line);
                 if (share > BUDGET_SHARE) bad++;
             }
@@ -125,6 +129,6 @@ int main(void)
         say("test_rt_pre_echo: FAIL, a block used more than its share of the budget\n");
         return 1;
     }
-    say("test_rt_pre_echo: all blocks inside budget\n");
+    say("test_rt_pre_echo: cost gate passed; see max_us and misses for unfiltered timing\n");
     return 0;
 }

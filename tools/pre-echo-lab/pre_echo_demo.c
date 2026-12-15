@@ -52,8 +52,9 @@ static int wav_read(const char *path, float **l, float **r, int64_t *frames, flo
     unsigned fmt = 0, ch = 0, bits = 0;
     const unsigned char *data = 0;
     unsigned long dlen = 0;
-    for (long p = 12; p + 8 <= size;) {
+    for (long p = 12; p <= size - 8;) {
         unsigned long len = rd32(buf + p + 4);
+        if (len > (unsigned long)(size - p - 8)) { free(buf); return -1; }
         if (!memcmp(buf + p, "fmt ", 4) && len >= 16) {
             fmt = rd16(buf + p + 8);
             ch = rd16(buf + p + 10);
@@ -63,15 +64,16 @@ static int wav_read(const char *path, float **l, float **r, int64_t *frames, flo
         } else if (!memcmp(buf + p, "data", 4)) {
             data = buf + p + 8;
             dlen = len;
-            if ((long)(p + 8 + dlen) > size) dlen = (unsigned long)(size - p - 8);
         }
-        p += 8 + (long)len + (long)(len & 1);
+        p += 8 + (long)len;
+        if ((len & 1) && p < size) ++p;
     }
-    if (!data || !ch || !(fmt == 1 || fmt == 3) || !(bits == 16 || bits == 24 || bits == 32)) { free(buf); return -1; }
+    if (!data || !ch || !px_rate_supported(*rate) || (fmt == 3 && bits != 32) || !(fmt == 1 || fmt == 3) || !(bits == 16 || bits == 24 || bits == 32)) { free(buf); return -1; }
     unsigned step = ch * bits / 8;
     *frames = (int64_t)(dlen / step);
     *l = malloc((size_t)*frames * sizeof(float));
     *r = malloc((size_t)*frames * sizeof(float));
+    if (!*l || !*r) { free(buf); free(*l); free(*r); return -1; }
     for (int64_t i = 0; i < *frames; i++)
         for (unsigned c = 0; c < 2; c++) {
             const unsigned char *s = data + i * step + (c < ch ? c : 0) * (bits / 8);
@@ -254,6 +256,11 @@ static void parse(int argc, char **argv, struct opts *o, float *rate)
         else if (!strcmp(k, "--dry-only")) o->dry_only = atoi(v);
         else if (!strcmp(k, "--rate") && rate) *rate = strtof(v, 0);
         else { fprintf(stderr, "unknown option %s\n", k); exit(2); }
+    }
+    if ((rate && !px_rate_supported(*rate)) || !(o->p.bpm >= 40 && o->p.bpm <= 300) ||
+        !(o->horizon >= 0 && o->horizon <= 3600)) {
+        fprintf(stderr, "unsupported sample rate, BPM or horizon\n");
+        exit(2);
     }
     if (o->block < 1 || o->block > 8192) o->block = 128;
 }

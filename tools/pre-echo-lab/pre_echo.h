@@ -135,8 +135,8 @@ struct px {
     int echo_w, echo_d, echo_next, echo_xf;
     float rev_l[PX_LINE], rev_r[PX_LINE];
     int rev_w;
-    int64_t rev_start[2];
-    int rev_d[2];
+    int rev_phase, rev_d, rev_next, rev_next_phase, rev_xf;
+    int right_gain;
     float right_mix;          /* 0 echo .. 1 reverse delay */
     int right_last;
 
@@ -474,6 +474,20 @@ static inline int px_rev_spacing(const struct px *px)
     return d < 64 ? 64 : (d > most ? most : d);
 }
 
+/* One clock for both heads. Their complementary windows cannot drift
+ * together when the tempo or division changes, even at an odd period. */
+static inline void px_rev_pair(const struct px *px, int *phase, int period, float *l, float *r)
+{
+    int i = *phase, j = i + period / 2;
+    if (j >= period) j -= period;
+    float w = sinf(3.14159265f * ((float)i + 0.5f) / (float)period);
+    w *= w;
+    int a = 2 * i + 1, b = 2 * j + 1;
+    *l = w * px_line_at(px->rev_l, px->rev_w, a) + (1 - w) * px_line_at(px->rev_l, px->rev_w, b);
+    *r = w * px_line_at(px->rev_r, px->rev_w, a) + (1 - w) * px_line_at(px->rev_r, px->rev_w, b);
+    *phase = i + 1 == period ? 0 : i + 1;
+}
+
 static inline void px_right_frame(struct px *px, float in_l, float in_r, float *wet_l, float *wet_r)
 {
     const float fb = px_clampf(px->p.feedback, 0.0f, 0.95f);
@@ -495,18 +509,18 @@ static inline void px_right_frame(struct px *px, float in_l, float in_r, float *
 
     /* reverse delay: two heads half a chunk apart, each playing the chunk before its own
      * backwards under a sin^2 window; the windows add up to 1 and are 0 at every splice */
-    float rl = 0.0f, rr = 0.0f;
-    for (int h = 0; h < 2; h++) {
-        int64_t i = px->t - px->rev_start[h];
-        if (i >= px->rev_d[h] || i < 0) {
-            px->rev_start[h] = px->t;
-            px->rev_d[h] = px_rev_spacing(px);
-            i = 0;
+    float rl, rr;
+    px_rev_pair(px, &px->rev_phase, px->rev_d, &rl, &rr);
+    if (px->rev_xf) {
+        float nl, nr;
+        px_rev_pair(px, &px->rev_next_phase, px->rev_next, &nl, &nr);
+        float w = 1.0f - (float)px->rev_xf / px->fade;
+        rl += w * (nl - rl);
+        rr += w * (nr - rr);
+        if (!--px->rev_xf) {
+            px->rev_phase = px->rev_next_phase;
+            px->rev_d = px->rev_next;
         }
-        float s = sinf(3.14159265f * ((float)i + 0.5f) / (float)px->rev_d[h]);
-        int d = (int)(2 * i + 1);
-        rl += s * s * px_line_at(px->rev_l, px->rev_w, d);
-        rr += s * s * px_line_at(px->rev_r, px->rev_w, d);
     }
     px->rev_l[px->rev_w] = px_safe(in_l + fb * rl);
     px->rev_r[px->rev_w] = px_safe(in_r + fb * rr);
@@ -526,9 +540,15 @@ static inline void px_right_frame(struct px *px, float in_l, float in_r, float *
 /* ---- public API ---------------------------------------------------------------- */
 
 /* Not real-time: clears the whole instance (megabytes). */
-static inline void px_init(struct px *px, float fs, const struct px_provider *prov)
+static inline int px_rate_supported(float fs)
+{
+    return fs <= PX_MAX_RATE && (fs == 44100 || fs == 48000 || fs == 96000);
+}
+
+static inline int px_init(struct px *px, float fs, const struct px_provider *prov)
 {
     memset(px, 0, sizeof *px);
+    if (!px_rate_supported(fs)) return -1;
     px->fs = fs;
     px->fade = (int)lrintf(fs / 100.0f);
     if (px->fade < 16) px->fade = 16;
@@ -542,16 +562,21 @@ static inline void px_init(struct px *px, float fs, const struct px_provider *pr
     px->p.right = PX_RIGHT_ECHO;
     px->right_last = PX_RIGHT_ECHO;
     px->echo_d = px->echo_next = px_echo_spacing(px);
-    px->rev_d[0] = px->rev_d[1] = px_rev_spacing(px);
-    px->rev_start[0] = 0;
-    px->rev_start[1] = -(int64_t)(px->rev_d[1] / 2);
+    px->rev_d = px_rev_spacing(px);
+    return 0;
 }
 
 /* Real-time. Copies a few words; call it on the audio thread between blocks (an
  * integration hands parameters over with one atomic word, as sc_pfx_instance_prepare). */
 static inline void px_set_params(struct px *px, const struct px_params *p)
 {
-    px->p = *p;
+    /* Keep the last good value independently for each malformed control. */
+    if (isfinite(p->control)) px->p.control = px_clampf(p->control, -1, 1);
+    if (isfinite(p->beats)) px->p.beats = px_clampf(p->beats, 0.0625f, 4);
+    if (isfinite(p->feedback)) px->p.feedback = px_clampf(p->feedback, 0, 0.95f);
+    if (isfinite(p->bpm)) px->p.bpm = px_clampf(p->bpm, 40, 300);
+    px->p.left = p->left;
+    px->p.right = p->right;
 }
 
 static inline void px_block(struct px *px, int64_t pos, const float *in_l, const float *in_r,
@@ -595,6 +620,13 @@ static inline void px_block(struct px *px, int64_t pos, const float *in_l, const
         }
     }
 
+    int rev = px_rev_spacing(px);
+    if (!px->t) px->rev_d = rev;
+    if (rev != px->rev_d && !px->rev_xf) {
+        px->rev_next = rev;
+        px->rev_next_phase = 0;
+        px->rev_xf = px->fade;
+    }
     int d = px_echo_spacing(px);
     if (d != px->echo_d && px->echo_xf == 0) {
         px->echo_next = d;
@@ -614,8 +646,11 @@ static inline void px_block(struct px *px, int64_t pos, const float *in_l, const
         px->x = (nx == px->x || fabsf(target - nx) < 1.0e-6f) ? target : nx; /* lands exactly */
         float al = px->x < -dz ? (-px->x - dz) / (1.0f - dz) : 0.0f;
         float ar = px->x > dz ? (px->x - dz) / (1.0f - dz) : 0.0f;
-        if (px->lstyle == PX_LEFT_OFF) al = 0.0f;
-        if (px->p.right == PX_RIGHT_OFF) ar = 0.0f;
+        /* The rendered left ring already holds the final fade on OFF. */
+        if (px->p.right == PX_RIGHT_OFF) {
+            if (px->right_gain) --px->right_gain;
+        } else if (px->right_gain < px->fade) ++px->right_gain;
+        ar *= (float)px->right_gain / px->fade;
 
         float dl = in_l[i], dr = in_r[i], wl, wr;
         px_right_frame(px, dl, dr, &wl, &wr);
@@ -636,9 +671,20 @@ static inline void px_block(struct px *px, int64_t pos, const float *in_l, const
 static inline void px_process(struct px *px, int64_t pos, const float *in_l, const float *in_r,
                               float *out_l, float *out_r, uint32_t frames)
 {
+    if (!px->fs) {
+        for (uint32_t i = 0; i < frames; ++i) {
+            out_l[i] = in_l[i];
+            out_r[i] = in_r[i];
+        }
+        return;
+    }
     uint32_t done = 0;
     while (done < frames) {
         uint32_t n = frames - done < PX_BLOCK ? frames - done : PX_BLOCK;
+        /* The worker can reuse a segment only after the renderer consumes
+         * it. Subdivide to leave at least 3/4 of a segment for 3S work at
+         * 4 ticks/frame, even at minimum decay and short horizons. */
+        if (px->p.left == PX_LEFT_REVERSE_REVERB && n > 128) n = 128;
         px_block(px, pos + done, in_l + done, in_r + done, out_l + done, out_r + done, n);
         done += n;
     }

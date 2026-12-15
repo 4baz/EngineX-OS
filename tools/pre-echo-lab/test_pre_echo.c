@@ -326,10 +326,11 @@ static void test_block_size(void)
     const struct px_params cfg[] = {
         params(-0.7f, PX_LEFT_PRE_ECHO, PX_RIGHT_ECHO),
         params(-0.9f, PX_LEFT_REVERSE_REVERB, PX_RIGHT_ECHO),
+        {-1, 120, 0.0625f, 0.5f, PX_LEFT_REVERSE_REVERB, PX_RIGHT_ECHO},
         params(0.8f, PX_LEFT_PRE_ECHO, PX_RIGHT_ECHO),
         params(0.6f, PX_LEFT_PRE_ECHO, PX_RIGHT_REVERSE_DELAY),
     };
-    const uint32_t blocks[] = {1, 7, 1000, 4096};
+    const uint32_t blocks[] = {1, 7, 512, 1000, 1024, 4096};
     for (unsigned c = 0; c < sizeof cfg / sizeof *cfg; c++) {
         struct px_track t = track(trk_l, trk_r, n, 5.0f, fs);
         run(&t, cfg[c], fs, 128, n, 0, 0);
@@ -338,6 +339,7 @@ static void test_block_size(void)
         for (unsigned b = 0; b < sizeof blocks / sizeof *blocks; b++) {
             t = track(trk_l, trk_r, n, 5.0f, fs);
             run(&t, cfg[c], fs, blocks[b], n, 0, 0);
+            CHECK(PX.starvations == 0);
             int same = memcmp(out_l, ref_l, (size_t)n * sizeof(float)) == 0 &&
                        memcmp(out_r, ref_r, (size_t)n * sizeof(float)) == 0;
             CHECK(same);
@@ -527,6 +529,43 @@ static void test_horizon(void)
     CHECK(fabs(e) > 1.0); /* and it does play */
 }
 
+static void test_recovery(void)
+{
+    CHECK(px_init(&PX, 192000, NULL) != 0);
+    CHECK(px_init(&PX, NAN, NULL) != 0);
+    trk_l[0] = 0.125f;
+    px_process(&PX, 0, trk_l, trk_r, out_l, out_r, 1);
+    CHECK(out_l[0] == trk_l[0]);
+    for (int i = 0; i < MAXF; ++i) trk_l[i] = trk_r[i] = 0.25f;
+    for (int side = -1; side <= 1; side += 2) {
+        struct px_track t = track(trk_l, trk_r, MAXF, 6, 48000);
+        struct px_params p = params(side, PX_LEFT_PRE_ECHO, PX_RIGHT_REVERSE_DELAY);
+        p.feedback = 0;
+        run(&t, p, 48000, 128, 96000, NULL, NULL);
+        p.beats = 0.5f;
+        px_set_params(&PX, &p);
+        px_process(&PX, 1096000, trk_l, trk_r, out_l, out_r, 48000);
+        if (side > 0) {
+            float error = 0;
+            for (int i = 0; i < 48000; ++i) error = fmaxf(error, fabsf(out_l[i] - 0.5f));
+            CHECK(error < 1e-5f);
+        }
+        float last = out_l[47999];
+        CHECK(last > 0.4f);
+        p.left = p.right = 0;
+        px_set_params(&PX, &p);
+        px_process(&PX, 1144000, trk_l, trk_r, out_l, out_r, 1024);
+        CHECK(fabsf(out_l[0] - last) < 0.005f && out_l[1023] == 0.25f);
+        p.control = p.beats = p.bpm = p.feedback = NAN;
+        px_set_params(&PX, &p);
+        px_process(&PX, 1145024, trk_l, trk_r, out_l, out_r, 128);
+        p = params(-side, PX_LEFT_PRE_ECHO, PX_RIGHT_ECHO);
+        px_set_params(&PX, &p);
+        px_process(&PX, 1145152, trk_l, trk_r, out_l, out_r, 48000);
+        CHECK(isfinite(PX.x) && fabsf(PX.x + side) < 1e-4f && out_l[47999] > 0.4f);
+    }
+}
+
 int main(void)
 {
     test_centre_is_dry();
@@ -544,6 +583,7 @@ int main(void)
     test_continuity();
     test_nan();
     test_horizon();
+    test_recovery();
     if (failures) {
         fprintf(stderr, "test_pre_echo: %d failure(s)\n", failures);
         return 1;
