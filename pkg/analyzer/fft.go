@@ -163,6 +163,20 @@ func (s *stft) frames(nsamples int) int {
 
 // frame 计算第 i 帧并返回内部复用的幅度谱切片。
 func (s *stft) frame(x []float32, i int) []float64 {
+	return s.frameRange(x, i, 0, len(s.mag)-1)
+}
+
+// frameRange computes magnitudes for bins in [lo, hi] into s.mag and returns s.mag.
+func (s *stft) frameRange(x []float32, i, lo, hi int) []float64 {
+	if lo < 0 {
+		lo = 0
+	}
+	if hi >= len(s.mag) {
+		hi = len(s.mag) - 1
+	}
+	if hi < lo {
+		return s.mag
+	}
 	n := len(s.window)
 	off := i * s.hop
 	rev := s.f.rev
@@ -180,7 +194,7 @@ func (s *stft) frame(x []float32, i int) []float64 {
 			im[r] = 0
 		}
 		s.f.transformSplitNoBitRev()
-		for j := range s.mag {
+		for j := lo; j <= hi; j++ {
 			rj, ij := re[j], im[j]
 			s.mag[j] = math.Sqrt(rj*rj + ij*ij)
 		}
@@ -217,14 +231,23 @@ func (s *stft) frame(x []float32, i int) []float64 {
 	}
 	s.f.transformSplitNoBitRev()
 	z0r, z0i := re[0], im[0]
-	s.mag[0] = math.Abs(z0r + z0i)
-	s.mag[half] = math.Abs(z0r - z0i)
+	if lo == 0 {
+		s.mag[0] = math.Abs(z0r + z0i)
+	}
+	if half >= lo && half <= hi {
+		s.mag[half] = math.Abs(z0r - z0i)
+	}
 	twRe := s.twRe
 	twIm := s.twIm
 	mag := s.mag
 	qMid := half >> 1
 	for k := 1; k < qMid; k++ {
 		mk := half - k
+		needK := k >= lo && k <= hi
+		needMK := mk >= lo && mk <= hi
+		if !needK && !needMK {
+			continue
+		}
 		ar, ai := re[k], im[k]
 		br, bi := re[mk], -im[mk]
 		xer, xei := 0.5*(ar+br), 0.5*(ai+bi)
@@ -232,12 +255,16 @@ func (s *stft) frame(x []float32, i int) []float64 {
 		wr, wi := twRe[k], twIm[k]
 		tr := wr*xor - wi*xoi
 		ti := wr*xoi + wi*xor
-		rx, ix := xer+tr, xei+ti
-		mag[k] = math.Sqrt(rx*rx + ix*ix)
-		rm, imM := xer-tr, ti-xei
-		mag[mk] = math.Sqrt(rm*rm + imM*imM)
+		if needK {
+			rx, ix := xer+tr, xei+ti
+			mag[k] = math.Sqrt(rx*rx + ix*ix)
+		}
+		if needMK {
+			rm, imM := xer-tr, ti-xei
+			mag[mk] = math.Sqrt(rm*rm + imM*imM)
+		}
 	}
-	if qMid >= 1 && qMid < half {
+	if qMid >= 1 && qMid < half && qMid >= lo && qMid <= hi {
 		k := qMid
 		ar, ai := re[k], im[k]
 		br, bi := re[k], -im[k]

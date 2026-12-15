@@ -123,6 +123,26 @@ func (k *streamKeyState) process(chunk []float32) {
 	if k.factor == 1 {
 		k.ring = append(k.ring, chunk...)
 		k.inIdx += int64(len(chunk))
+	} else if hasDecimBiquadSIMD && len(chunk) > 0 {
+		need := 0
+		if len(chunk) > k.decim {
+			need = (len(chunk)-1-k.decim)/k.factor + 1
+		}
+		base := len(k.ring)
+		var dst *float32
+		if need > 0 {
+			if cap(k.ring) < base+need {
+				bigger := make([]float32, base+need, max(base+need, cap(k.ring)*2))
+				copy(bigger, k.ring)
+				k.ring = bigger
+			} else {
+				k.ring = k.ring[:base+need]
+			}
+			dst = &k.ring[base]
+		}
+		wrote := decimBiquadSIMD(&chunk[0], dst, &k.f1, &k.f2, len(chunk), k.factor, &k.decim)
+		k.ring = k.ring[:base+wrote]
+		k.inIdx += int64(len(chunk))
 	} else {
 		f1, f2 := k.f1, k.f2
 		fac := k.factor
@@ -146,7 +166,7 @@ func (k *streamKeyState) process(chunk []float32) {
 		k.inIdx += int64(len(chunk))
 	}
 	for len(k.ring) >= k.cfg.fft {
-		k.acc.addMag(k.st.frame(k.ring[:k.cfg.fft], 0))
+		k.acc.addMag(k.st.frameRange(k.ring[:k.cfg.fft], 0, k.acc.lo-1, k.acc.hi+1))
 		n := copy(k.ring, k.ring[k.cfg.hop:])
 		k.ring = k.ring[:n]
 	}
@@ -154,7 +174,7 @@ func (k *streamKeyState) process(chunk []float32) {
 
 func (k *streamKeyState) finish() (Key, float64) {
 	if len(k.ring) > 0 {
-		k.acc.addMag(k.st.frame(k.ring, 0))
+		k.acc.addMag(k.st.frameRange(k.ring, 0, k.acc.lo-1, k.acc.hi+1))
 		k.ring = nil
 	}
 	return k.acc.result()

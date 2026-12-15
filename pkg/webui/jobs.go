@@ -2024,7 +2024,7 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	}
 
 	tl, _ := analyzer.ProbeTimeline(path)
-	stream, err := analyzer.OpenStream(path, t)
+	stream, err := analyzer.OpenStreamWithTimeline(path, tl, t)
 	if err != nil {
 		return analyzer.StreamMeta{}, nil, err
 	}
@@ -2041,7 +2041,7 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 		Workers:     1,
 		Tick:        tick,
 		AlignEngine: true,
-		FastOnset:   true,
+		FastOnset:   false,
 	})
 	var onChunk func([]float32) error
 	if saErr == nil {

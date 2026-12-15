@@ -6,6 +6,12 @@ var useSDOTKernel = detectARM64DotProd()
 
 func hasDotProd() bool { return useSDOTKernel }
 
+func setSDOTForTest(on bool) func() {
+	prev := useSDOTKernel
+	useSDOTKernel = on
+	return func() { useSDOTKernel = prev }
+}
+
 //go:noescape
 func sgemmMicro8x8NEON64(a, w, c *float32, kPad, ldaBytes, ldcBytes int)
 
@@ -166,8 +172,15 @@ func diagSSMFwdBwdGeluFast(x, buf, fwParams, bwParams, fwState, bwState []float3
 		hVec4 := hPad / 4
 		hPadBytes := hPad * 4
 		diagSSMFwdTiledNEON64(&x[0], &buf[0], &fwParams[0], &fwState[0], T, hVec4, hPadBytes)
-		off := (T - 1) * hPad
-		diagSSMBwdGeluTiledNEON64(&x[off], &buf[off], &bwParams[0], &bwState[0], &actNEONCoeffs[0], T, hVec4, hPadBytes)
+		// Split backward pass into 64-frame L1-hot tiles + dual-pipe GELU2 (9ms faster than fused single-pipe on Neoverse-N1).
+		const bwdTile = 64
+		for t1 := T; t1 > 0; t1 -= bwdTile {
+			t0 := max(0, t1-bwdTile)
+			tb := t1 - t0
+			off := (t1 - 1) * hPad
+			diagSSMBwdTiledNEON64(&x[off], &buf[off], &bwParams[0], &bwState[0], tb, hVec4, hPadBytes)
+			geluInplaceNEON64(&buf[t0*hPad], &actNEONCoeffs[0], tb*hVec4)
+		}
 	}
 	if h != hPad {
 		for t := 0; t < T; t++ {

@@ -138,10 +138,9 @@ func analyseOne(system, model, path string) pred {
 				_ = stream.Close()
 			}
 		}()
-		opts := beatgrid.Options{Model: m, AlignEngine: true}
+		opts := beatgrid.Options{Model: m, AlignEngine: true, Workers: 1}
 		if system == "enginex_import_stream_fast" {
 			opts.FastOnset = true
-			opts.Workers = 1
 		}
 		sa, err := beatgrid.NewStreamAnalyzer(stream.SampleRate(), opts)
 		if err != nil {

@@ -118,7 +118,13 @@ func (a *keyAccumulator) addMag(mag []float64) {
 		}
 		d = math.Max(-1, math.Min(1, d))
 		semis := 12 * math.Log2((float64(b)+d)*a.binHz/440)
-		w := math.Pow(m/top, cfg.compress)
+		var w float64
+		if cfg.compress == 0.75 {
+			s := math.Sqrt(m / top)
+			w = s * math.Sqrt(s)
+		} else {
+			w = math.Pow(m/top, cfg.compress)
+		}
 		peaks = append(peaks, keyPeak{semis, w})
 		dev := semis - math.Round(semis)
 		a.tuneX += w * math.Cos(2*math.Pi*dev)
@@ -137,19 +143,35 @@ func (a *keyAccumulator) result() (Key, float64) {
 	if cfg.tune && a.tuneW > 0 {
 		tuning = math.Atan2(a.tuneY, a.tuneX) / (2 * math.Pi)
 	}
+	subN := max(1, cfg.subHarm)
+	var subSemisArr [16]float64
+	var subWeightsArr [16]float64
+	subSemis := subSemisArr[:0]
+	subWeights := subWeightsArr[:0]
+	if subN <= len(subSemisArr) {
+		subSemis = subSemisArr[:subN]
+		subWeights = subWeightsArr[:subN]
+	} else {
+		subSemis = make([]float64, subN)
+		subWeights = make([]float64, subN)
+	}
+	for h := 1; h <= subN; h++ {
+		subSemis[h-1] = 12 * math.Log2(float64(h))
+		subWeights[h-1] = math.Pow(cfg.subWeight, float64(h-1))
+	}
 	var chroma [12]float64
 	for _, peaks := range a.frames {
 		var frame [12]float64
 		total := 0.0
 		for _, p := range peaks {
-			for h := 1; h <= max(1, cfg.subHarm); h++ {
-				// the h-th subharmonic is 12*log2(h) semitones below
-				pc := p.semis - tuning - 12*math.Log2(float64(h))
+			for h := 0; h < subN; h++ {
+				// the (h+1)-th subharmonic is 12*log2(h+1) semitones below
+				pc := p.semis - tuning - subSemis[h]
 				c := int(math.Round(pc+9)) % 12
 				if c < 0 {
 					c += 12
 				}
-				wt := p.w * math.Pow(cfg.subWeight, float64(h-1))
+				wt := p.w * subWeights[h]
 				frame[c] += wt
 				total += wt
 			}
@@ -189,7 +211,7 @@ func detectKeyWith(cfg keyConfig, x []float32, sr int, tick func(int) error) (Ke
 	acc := newKeyAccumulator(cfg, sr)
 	nf := s.frames(len(x))
 	for i := 0; i < nf; i++ {
-		acc.addMag(s.frame(x, i))
+		acc.addMag(s.frameRange(x, i, acc.lo-1, acc.hi+1))
 		if err := tick(i * cfg.hop); err != nil {
 			return Key{}, 0, err
 		}

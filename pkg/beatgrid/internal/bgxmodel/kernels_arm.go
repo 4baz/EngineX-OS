@@ -9,7 +9,9 @@ import (
 
 var hasNEON = detectARMv7NEON()
 
-func hasDotProd() bool { return false }
+func hasDotProd() bool         { return false }
+func hasHardwareDotProd() bool { return false }
+func setSDOTForTest(bool) func() { return func() {} }
 
 func detectARMv7NEON() bool {
 	data, err := os.ReadFile("/proc/self/auxv")

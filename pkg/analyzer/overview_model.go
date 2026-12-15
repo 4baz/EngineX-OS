@@ -92,6 +92,7 @@ type overviewAcc struct {
 	progressSums          [OverviewEntries][3]float64
 	progressEpoch         uint64
 	progressSeenEpoch     uint64
+	fullCellExp           [2]float64
 }
 
 func newOverviewAcc(sampleRate float64) *overviewAcc {
@@ -116,6 +117,10 @@ func newOverviewAccHint(sampleRate float64, totalHint int64) *overviewAcc {
 		winCells: max(1, int(math.Round(bandPeakWindowSeconds*sampleRate/float64(cell)))),
 		grpWant:  1,
 		cells:    make([]overviewCell, 0, capacity),
+		fullCellExp: [2]float64{
+			math.Exp(-float64(cell) / (overviewTauLow * sampleRate)),
+			math.Exp(-float64(cell) / (overviewTauMid * sampleRate)),
+		},
 	}
 }
 
@@ -125,6 +130,43 @@ func (o *overviewAcc) process(chunk []float32) {
 	low, midHP, midLP, high := o.low, o.midHP, o.midLP, o.hi
 	pair := newBandPair64(low, high)
 	for len(chunk) > 0 {
+		if (o.vector || o.vfp64) && o.cur.n == 0 && len(chunk) >= o.cellLen {
+			var batchStats [64][4]float64
+			if o.vector {
+				midPair := newBandPair64(midHP, midLP)
+				for len(chunk) >= o.cellLen {
+					batch := min(len(chunk)/o.cellLen, len(batchStats))
+					overviewCellsASIMD(&batchStats[0], &pair, &midPair, &chunk[0], o.cellLen, batch)
+					for i := 0; i < batch; i++ {
+						s := batchStats[i]
+						o.cur = overviewCell{
+							sq:  [3]float64{s[0], s[1], s[2]},
+							abs: s[3],
+							n:   float64(o.cellLen),
+						}
+						o.closeCell()
+					}
+					chunk = chunk[batch*o.cellLen:]
+				}
+				midPair.restore(&midHP, &midLP)
+			} else {
+				for len(chunk) >= o.cellLen {
+					batch := min(len(chunk)/o.cellLen, len(batchStats))
+					overviewCellsVFP64(&batchStats[0], &low, &midHP, &midLP, &high, &chunk[0], o.cellLen, batch)
+					for i := 0; i < batch; i++ {
+						s := batchStats[i]
+						o.cur = overviewCell{
+							sq:  [3]float64{s[0], s[1], s[2]},
+							abs: s[3],
+							n:   float64(o.cellLen),
+						}
+						o.closeCell()
+					}
+					chunk = chunk[batch*o.cellLen:]
+				}
+			}
+			continue
+		}
 		n := min(len(chunk), o.cellLen-int(o.cur.n))
 		sl, sm, sh, ah := o.cur.sq[0], o.cur.sq[1], o.cur.sq[2], o.cur.abs
 		if o.vector {
@@ -331,12 +373,20 @@ func (o *overviewAcc) integrateCell(c overviewCell, total float64, prev *[2]floa
 	if c.n == 0 {
 		return
 	}
-	taus := [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}
 	var level [3]float64
-	for b := 0; b < 2; b++ {
-		a := math.Exp(-c.n / taus[b])
-		prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
-		level[b] = prev[b]
+	if o.fullCellExp[0] > 0 && c.n == float64(o.cellLen) {
+		for b := 0; b < 2; b++ {
+			a := o.fullCellExp[b]
+			prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
+			level[b] = prev[b]
+		}
+	} else {
+		taus := [2]float64{overviewTauLow * o.sr, overviewTauMid * o.sr}
+		for b := 0; b < 2; b++ {
+			a := math.Exp(-c.n / taus[b])
+			prev[b] = a*prev[b] + (1-a)*c.sq[b]/c.n
+			level[b] = prev[b]
+		}
 	}
 	level[2] = c.abs / c.n
 	cellStart, cellEnd := *start, *start+c.n

@@ -40,6 +40,12 @@ type MonoStream interface {
 // falling back to native pure-Go streaming decoders (FLAC/OGG/MP3) and then ffmpeg CLI.
 func OpenStream(path string, ticker Ticker) (MonoStream, error) {
 	ti, _ := ProbeTimeline(path)
+	return OpenStreamWithTimeline(path, ti, ticker)
+}
+
+// OpenStreamWithTimeline opens path for O(1)-memory streaming mono float32 decoding using a
+// pre-probed TimelineInfo so callers that already inspected the file avoid a second probe.
+func OpenStreamWithTimeline(path string, ti TimelineInfo, ticker Ticker) (MonoStream, error) {
 	if ti.Format == "wav" {
 		if ws, err := OpenWAVStream(path, ticker); err == nil {
 			return ws, nil

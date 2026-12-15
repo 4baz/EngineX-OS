@@ -175,24 +175,66 @@ ssm_t_fwd_ch:
 	MOVW	tb+16(FP), R12
 
 ssm_t_fwd_t:
-	WORD	$0xf4220a8f // vld1.32 {d0-d1}, [r2]     (x=q0)
+	CMP	$2, R12
+	BLT	ssm_t_fwd_t1
+
+ssm_t_fwd_t2:
+	WORD	$0xf4220a8f // vld1.32 {d0-d1}, [r2]     (x[t]=q0)
+	ADD	R6, R2
+	WORD	$0xf462ea8f // vld1.32 {d30-d31}, [r2]   (preload x[t+1]=q15)
 	ADD	R6, R2
 	WORD	$0xf22a215a // vorr q1, q5, q5           (bnB -> q1)
 	WORD	$0xf2002d58 // vmla.f32 q1, q0, q4       (u = bnB + x*bnS)
 	WORD	$0xf3084ddc // vmul.f32 q2, q12, q6      (ar*sr)
 	WORD	$0xf22a4dde // vmls.f32 q2, q13, q7      (-ai*si)
-	WORD	$0xf2024d70 // vmla.f32 q2, q1, q8       (nsr)
+	WORD	$0xf2024d70 // vmla.f32 q2, q1, q8       (nsr -> q2)
 	WORD	$0xf3086dde // vmul.f32 q3, q12, q7      (ai*sr)
-	WORD	$0xf20a6ddc // vmla.f32 q3, q13, q6      (nsi)
-	WORD	$0xf2648154 // vorr q12, q2, q2          (sr = nsr)
-	WORD	$0xf266a156 // vorr q13, q3, q3          (si = nsi)
+	WORD	$0xf20a6ddc // vmla.f32 q3, q13, q6      (nsi -> q3)
 	WORD	$0xf3040d72 // vmul.f32 q0, q2, q9       (cr*nsr)
 	WORD	$0xf2260d74 // vmls.f32 q0, q3, q10      (-ci*nsi)
-	WORD	$0xf2020d76 // vmla.f32 q0, q1, q11      (+skip*u -> y)
+	WORD	$0xf2020d76 // vmla.f32 q0, q1, q11      (+skip*u -> y[t])
 	WORD	$0xf4030a8f // vst1.32 {d0-d1}, [r3]
 	ADD	R6, R3
-	SUB.S	$1, R12
-	BGT	ssm_t_fwd_t
+
+	// Odd step: reads q15 (x[t+1]) and state (q2,q3) -> writes (q12,q13)
+	WORD	$0xf22a215a // vorr q1, q5, q5
+	WORD	$0xf20e2dd8 // vmla.f32 q1, q15, q4
+	WORD	$0xf3448d5c // vmul.f32 q12, q2, q6
+	WORD	$0xf2668d5e // vmls.f32 q12, q3, q7
+	WORD	$0xf2428d70 // vmla.f32 q12, q1, q8
+	WORD	$0xf344ad5e // vmul.f32 q13, q2, q7
+	WORD	$0xf246ad5c // vmla.f32 q13, q3, q6
+	WORD	$0xf3080df2 // vmul.f32 q0, q12, q9
+	WORD	$0xf22a0df4 // vmls.f32 q0, q13, q10
+	WORD	$0xf2020d76 // vmla.f32 q0, q1, q11
+	WORD	$0xf4030a8f // vst1.32 {d0-d1}, [r3]
+	ADD	R6, R3
+
+	SUB	$2, R12
+	CMP	$2, R12
+	BGE	ssm_t_fwd_t2
+
+ssm_t_fwd_t1:
+	CMP	$1, R12
+	BLT	ssm_t_fwd_done
+	WORD	$0xf4220a8f // vld1.32 {d0-d1}, [r2]     (x=q0)
+	ADD	R6, R2
+	WORD	$0xf22a215a // vorr q1, q5, q5
+	WORD	$0xf2002d58 // vmla.f32 q1, q0, q4
+	WORD	$0xf3084ddc // vmul.f32 q2, q12, q6
+	WORD	$0xf22a4dde // vmls.f32 q2, q13, q7
+	WORD	$0xf2024d70 // vmla.f32 q2, q1, q8
+	WORD	$0xf3086dde // vmul.f32 q3, q12, q7
+	WORD	$0xf20a6ddc // vmla.f32 q3, q13, q6
+	WORD	$0xf2648154 // vorr q12, q2, q2
+	WORD	$0xf266a156 // vorr q13, q3, q3
+	WORD	$0xf3040d72 // vmul.f32 q0, q2, q9
+	WORD	$0xf2260d74 // vmls.f32 q0, q3, q10
+	WORD	$0xf2020d76 // vmla.f32 q0, q1, q11
+	WORD	$0xf4030a8f // vst1.32 {d0-d1}, [r3]
+	ADD	R6, R3
+
+ssm_t_fwd_done:
 
 	WORD	$0xf449828d // vst1.32 {d24-d27}, [r9]!
 	ADD	$16, R0
@@ -212,6 +254,51 @@ ssm_t_bwd_ch:
 	MOVW	tb+16(FP), R12
 
 ssm_t_bwd_t:
+	CMP	$2, R12
+	BLT	ssm_t_bwd_t1
+
+ssm_t_bwd_t2:
+	WORD	$0xf4220a8f // vld1.32 {d0-d1}, [r2]     (x[t]=q0)
+	ADD	R6, R2
+	WORD	$0xf462ea8f // vld1.32 {d30-d31}, [r2]   (preload x[t-1]=q15)
+	ADD	R6, R2
+	WORD	$0xf22a215a // vorr q1, q5, q5
+	WORD	$0xf2002d58 // vmla.f32 q1, q0, q4
+	WORD	$0xf3084ddc // vmul.f32 q2, q12, q6
+	WORD	$0xf22a4dde // vmls.f32 q2, q13, q7
+	WORD	$0xf2024d70 // vmla.f32 q2, q1, q8
+	WORD	$0xf3086dde // vmul.f32 q3, q12, q7
+	WORD	$0xf20a6ddc // vmla.f32 q3, q13, q6
+	WORD	$0xf3040d72 // vmul.f32 q0, q2, q9
+	WORD	$0xf2260d74 // vmls.f32 q0, q3, q10
+	WORD	$0xf2020d76 // vmla.f32 q0, q1, q11
+	WORD	$0xf463ca8f // vld1.32 {d28-d29}, [r3]   (buf=q14)
+	WORD	$0xf2000d6c // vadd.f32 q0, q0, q14
+	WORD	$0xf4030a8f // vst1.32 {d0-d1}, [r3]
+	ADD	R6, R3
+
+	WORD	$0xf22a215a // vorr q1, q5, q5
+	WORD	$0xf20e2dd8 // vmla.f32 q1, q15, q4
+	WORD	$0xf3448d5c // vmul.f32 q12, q2, q6
+	WORD	$0xf2668d5e // vmls.f32 q12, q3, q7
+	WORD	$0xf2428d70 // vmla.f32 q12, q1, q8
+	WORD	$0xf344ad5e // vmul.f32 q13, q2, q7
+	WORD	$0xf246ad5c // vmla.f32 q13, q3, q6
+	WORD	$0xf3080df2 // vmul.f32 q0, q12, q9
+	WORD	$0xf22a0df4 // vmls.f32 q0, q13, q10
+	WORD	$0xf2020d76 // vmla.f32 q0, q1, q11
+	WORD	$0xf463ca8f // vld1.32 {d28-d29}, [r3]
+	WORD	$0xf2000d6c // vadd.f32 q0, q0, q14
+	WORD	$0xf4030a8f // vst1.32 {d0-d1}, [r3]
+	ADD	R6, R3
+
+	SUB	$2, R12
+	CMP	$2, R12
+	BGE	ssm_t_bwd_t2
+
+ssm_t_bwd_t1:
+	CMP	$1, R12
+	BLT	ssm_t_bwd_done
 	WORD	$0xf4220a8f // vld1.32 {d0-d1}, [r2]
 	ADD	R6, R2
 	WORD	$0xf22a215a // vorr q1, q5, q5
@@ -230,8 +317,8 @@ ssm_t_bwd_t:
 	WORD	$0xf2000d6c // vadd.f32 q0, q0, q14
 	WORD	$0xf4030a8f // vst1.32 {d0-d1}, [r3]
 	ADD	R6, R3
-	SUB.S	$1, R12
-	BGT	ssm_t_bwd_t
+
+ssm_t_bwd_done:
 
 	WORD	$0xf449828d // vst1.32 {d24-d27}, [r9]!
 	ADD	$16, R0
@@ -269,16 +356,15 @@ gelu_loop:
 	WORD	$0xf2022d6e // vadd.f32 q1, q1, q15
 	WORD	$0xf2222d46 // vsub.f32 q1, q1, q3
 	WORD	$0xf2f70570 // vshl.s32 q8, q8, #23
-	WORD	$0xf3f42c4a // vdup.32 q9, d10[0]
-	WORD	$0xf3fc4c49 // vdup.32 q10, d9[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
+	WORD	$0xf3024d52 // vmul.f32 q2, q1, q1
+	WORD	$0xf3b46c48 // vdup.32 q3, d8[0]
 	WORD	$0xf3f42c49 // vdup.32 q9, d9[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3fc4c48 // vdup.32 q10, d8[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
-	WORD	$0xf3f42c48 // vdup.32 q9, d8[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3400df2 // vmul.f32 q8, q8, q9
+	WORD	$0xf3a26168 // vmla.f32 q3, q1, d8[1]
+	WORD	$0xf3e22169 // vmla.f32 q9, q1, d9[1]
+	WORD	$0xf3446d54 // vmul.f32 q11, q2, q2
+	WORD	$0xf2026dd4 // vmla.f32 q3, q9, q2
+	WORD	$0xf3a661ca // vmla.f32 q3, q11, d10[0]
+	WORD	$0xf3400dd6 // vmul.f32 q8, q8, q3
 	WORD	$0xf3f42c4b // vdup.32 q9, d11[0]
 	WORD	$0xf2400de2 // vadd.f32 q8, q8, q9
 	WORD	$0xf3fb2560 // vrecpe.f32 q9, q8
@@ -330,16 +416,15 @@ abg_col:
 	WORD	$0xf2022d6e // vadd.f32 q1, q1, q15
 	WORD	$0xf2222d46 // vsub.f32 q1, q1, q3
 	WORD	$0xf2f70570 // vshl.s32 q8, q8, #23
-	WORD	$0xf3f42c4a // vdup.32 q9, d10[0]
-	WORD	$0xf3fc4c49 // vdup.32 q10, d9[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
+	WORD	$0xf3024d52 // vmul.f32 q2, q1, q1
+	WORD	$0xf3b46c48 // vdup.32 q3, d8[0]
 	WORD	$0xf3f42c49 // vdup.32 q9, d9[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3fc4c48 // vdup.32 q10, d8[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
-	WORD	$0xf3f42c48 // vdup.32 q9, d8[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3400df2 // vmul.f32 q8, q8, q9
+	WORD	$0xf3a26168 // vmla.f32 q3, q1, d8[1]
+	WORD	$0xf3e22169 // vmla.f32 q9, q1, d9[1]
+	WORD	$0xf3446d54 // vmul.f32 q11, q2, q2
+	WORD	$0xf2026dd4 // vmla.f32 q3, q9, q2
+	WORD	$0xf3a661ca // vmla.f32 q3, q11, d10[0]
+	WORD	$0xf3400dd6 // vmul.f32 q8, q8, q3
 	WORD	$0xf3f42c4b // vdup.32 q9, d11[0]
 	WORD	$0xf2400de2 // vadd.f32 q8, q8, q9
 	WORD	$0xf3fb2560 // vrecpe.f32 q9, q8
@@ -391,16 +476,15 @@ glu_loop:
 	WORD	$0xf2022d6e // vadd.f32 q1, q1, q15
 	WORD	$0xf2222d46 // vsub.f32 q1, q1, q3
 	WORD	$0xf2f70570 // vshl.s32 q8, q8, #23
-	WORD	$0xf3f42c4a // vdup.32 q9, d10[0]
-	WORD	$0xf3fc4c49 // vdup.32 q10, d9[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
+	WORD	$0xf3024d52 // vmul.f32 q2, q1, q1
+	WORD	$0xf3b46c48 // vdup.32 q3, d8[0]
 	WORD	$0xf3f42c49 // vdup.32 q9, d9[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3fc4c48 // vdup.32 q10, d8[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
-	WORD	$0xf3f42c48 // vdup.32 q9, d8[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3400df2 // vmul.f32 q8, q8, q9
+	WORD	$0xf3a26168 // vmla.f32 q3, q1, d8[1]
+	WORD	$0xf3e22169 // vmla.f32 q9, q1, d9[1]
+	WORD	$0xf3446d54 // vmul.f32 q11, q2, q2
+	WORD	$0xf2026dd4 // vmla.f32 q3, q9, q2
+	WORD	$0xf3a661ca // vmla.f32 q3, q11, d10[0]
+	WORD	$0xf3400dd6 // vmul.f32 q8, q8, q3
 	WORD	$0xf3f42c4b // vdup.32 q9, d11[0]
 	WORD	$0xf2400de2 // vadd.f32 q8, q8, q9
 	WORD	$0xf3fb2560 // vrecpe.f32 q9, q8
@@ -455,16 +539,15 @@ glt_col:
 	WORD	$0xf2022d6e // vadd.f32 q1, q1, q15
 	WORD	$0xf2222d46 // vsub.f32 q1, q1, q3
 	WORD	$0xf2f70570 // vshl.s32 q8, q8, #23
-	WORD	$0xf3f42c4a // vdup.32 q9, d10[0]
-	WORD	$0xf3fc4c49 // vdup.32 q10, d9[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
+	WORD	$0xf3024d52 // vmul.f32 q2, q1, q1
+	WORD	$0xf3b46c48 // vdup.32 q3, d8[0]
 	WORD	$0xf3f42c49 // vdup.32 q9, d9[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3fc4c48 // vdup.32 q10, d8[1]
-	WORD	$0xf2424dd2 // vmla.f32 q10, q9, q1
-	WORD	$0xf3f42c48 // vdup.32 q9, d8[0]
-	WORD	$0xf2442dd2 // vmla.f32 q9, q10, q1
-	WORD	$0xf3400df2 // vmul.f32 q8, q8, q9
+	WORD	$0xf3a26168 // vmla.f32 q3, q1, d8[1]
+	WORD	$0xf3e22169 // vmla.f32 q9, q1, d9[1]
+	WORD	$0xf3446d54 // vmul.f32 q11, q2, q2
+	WORD	$0xf2026dd4 // vmla.f32 q3, q9, q2
+	WORD	$0xf3a661ca // vmla.f32 q3, q11, d10[0]
+	WORD	$0xf3400dd6 // vmul.f32 q8, q8, q3
 	WORD	$0xf3f42c4b // vdup.32 q9, d11[0]
 	WORD	$0xf2400de2 // vadd.f32 q8, q8, q9
 	WORD	$0xf3fb2560 // vrecpe.f32 q9, q8

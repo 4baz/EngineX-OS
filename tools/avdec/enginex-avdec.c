@@ -13,6 +13,7 @@
  *   enginex-avdec --framed <audio-path> [sr=0]          write 40-byte EXA2 header then mono f32le PCM
  *   enginex-avdec --framed-stereo <audio-path> [sr=0]   write 40-byte EXA3 header then L/R f32le PCM
  *   enginex-avdec --slice <audio-path> <start> <count>  write 16-byte EXS1 header then s16le PCM
+ *   enginex-avdec --worker                              persistent EXW1 decode worker over stdin/stdout
  *   enginex-avdec <audio-path> [target-sr=22050]        stream raw mono f32le PCM (sr=0 keeps native rate)
  */
 #define _GNU_SOURCE
@@ -20,6 +21,8 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,6 +173,141 @@ static void put_le32(uint8_t *dst, uint32_t v) {
     dst[3] = (uint8_t)((v >> 24) & 0xffU);
 }
 
+static uint32_t get_le32(const uint8_t *src) {
+    return (uint32_t)src[0] | ((uint32_t)src[1] << 8) |
+           ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+}
+
+enum {
+    WORKER_DATA_CHUNK = 65536,
+    WORKER_OUT_CAP_RESET = 262144
+};
+
+typedef struct {
+    int worker_mode;
+    int io_failed;
+    char err_msg[512];
+    uint8_t *wbuf;
+    size_t wlen;
+    size_t wcap;
+} pcm_sink_t;
+
+static void sink_set_err(pcm_sink_t *sink, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(sink->err_msg, sizeof(sink->err_msg), fmt, ap);
+    va_end(ap);
+    if (!sink->worker_mode) {
+        fprintf(stderr, "%s\n", sink->err_msg);
+    }
+}
+
+static int sink_write_frame(pcm_sink_t *sink, uint8_t type, const void *payload, uint32_t len) {
+    uint8_t fh[5];
+    fh[0] = type;
+    put_le32(fh + 1, len);
+    if (fwrite(fh, 1, sizeof(fh), stdout) != sizeof(fh)) {
+        sink->io_failed = 1;
+        return -1;
+    }
+    if (len > 0 && fwrite(payload, 1, (size_t)len, stdout) != (size_t)len) {
+        sink->io_failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+static int sink_flush_data(pcm_sink_t *sink) {
+    if (!sink->worker_mode || sink->wlen == 0) return 0;
+    if (sink_write_frame(sink, 'D', sink->wbuf, (uint32_t)sink->wlen) != 0) {
+        sink->wlen = 0;
+        return -1;
+    }
+    sink->wlen = 0;
+    return 0;
+}
+
+static int sink_write_header(pcm_sink_t *sink, const uint8_t *hdr, size_t len) {
+    if (sink->worker_mode) {
+        if (sink_write_frame(sink, 'H', hdr, (uint32_t)len) != 0) return -1;
+        if (fflush(stdout) != 0) {
+            sink->io_failed = 1;
+            return -1;
+        }
+        return 0;
+    }
+    if (fwrite(hdr, 1, len, stdout) != len) {
+        sink->io_failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+static int sink_write_pcm(pcm_sink_t *sink, const void *data, size_t nbytes) {
+    if (nbytes == 0) return 0;
+    if (!sink->worker_mode) {
+        if (fwrite(data, 1, nbytes, stdout) != nbytes) {
+            sink->io_failed = 1;
+            return -1;
+        }
+        return 0;
+    }
+    const uint8_t *p = (const uint8_t *)data;
+    size_t rem = nbytes;
+    if (sink->wlen > 0) {
+        size_t space = sink->wcap - sink->wlen;
+        if (rem < space) {
+            memcpy(sink->wbuf + sink->wlen, p, rem);
+            sink->wlen += rem;
+            return 0;
+        }
+        memcpy(sink->wbuf + sink->wlen, p, space);
+        sink->wlen = sink->wcap;
+        p += space;
+        rem -= space;
+        if (sink_flush_data(sink) != 0) return -1;
+    }
+    while (rem >= sink->wcap) {
+        if (sink_write_frame(sink, 'D', p, (uint32_t)sink->wcap) != 0) return -1;
+        p += sink->wcap;
+        rem -= sink->wcap;
+    }
+    if (rem > 0) {
+        memcpy(sink->wbuf, p, rem);
+        sink->wlen = rem;
+    }
+    return 0;
+}
+
+static int sink_finish_ok(pcm_sink_t *sink) {
+    if (sink->worker_mode) {
+        if (sink_flush_data(sink) != 0) return -1;
+        if (sink_write_frame(sink, 'E', NULL, 0) != 0) return -1;
+        if (fflush(stdout) != 0) {
+            sink->io_failed = 1;
+            return -1;
+        }
+        return 0;
+    }
+    if (fflush(stdout) != 0) {
+        sink->io_failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+static int sink_finish_err(pcm_sink_t *sink) {
+    if (!sink->worker_mode || sink->io_failed) return -1;
+    sink->wlen = 0;
+    const char *msg = sink->err_msg[0] ? sink->err_msg : "enginex-avdec: decode failed";
+    uint32_t mlen = (uint32_t)strlen(msg);
+    if (sink_write_frame(sink, 'X', msg, mlen) != 0 || fflush(stdout) != 0) {
+        sink->io_failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
 static int realloc_out_floats(float **out_buf, int *out_cap, int need_frames, int out_channels) {
     if (need_frames > (16 << 20)) return -1;
     size_t total_floats = (size_t)need_frames * (size_t)out_channels;
@@ -183,9 +321,28 @@ static int realloc_out_floats(float **out_buf, int *out_cap, int need_frames, in
     return 0;
 }
 
+static int ensure_swr(const av_api_t *api, struct SwrContext **swr_p,
+                      uint64_t out_layout, int target_sr,
+                      int64_t in_layout, enum AVSampleFormat in_fmt, int in_sr) {
+    if (*swr_p) return 0;
+    struct SwrContext *swr = api->swr_alloc_set_opts(
+        NULL,
+        (int64_t)out_layout, AV_SAMPLE_FMT_FLT, target_sr,
+        in_layout, in_fmt, in_sr,
+        0, NULL
+    );
+    if (!swr || api->swr_init(swr) < 0) {
+        if (swr) api->swr_free(&swr);
+        return -1;
+    }
+    *swr_p = swr;
+    return 0;
+}
+
 static int emit_converted(av_api_t *api, struct SwrContext *swr,
                           const uint8_t **in_data, int in_samples,
-                          int out_channels, float **out_buf, int *out_cap) {
+                          int out_channels, float **out_buf, int *out_cap,
+                          pcm_sink_t *sink) {
     int est = api->swr_get_out_samples(swr, in_samples);
     if (est < 0) return -1;
     int need = est + 256;
@@ -195,7 +352,7 @@ static int emit_converted(av_api_t *api, struct SwrContext *swr,
     int got = api->swr_convert(swr, dst, need, in_data, in_samples);
     if (got < 0) return -1;
     if (got > 0) {
-        if (fwrite(*out_buf, sizeof(float) * (size_t)out_channels, (size_t)got, stdout) != (size_t)got) {
+        if (sink_write_pcm(sink, *out_buf, sizeof(float) * (size_t)out_channels * (size_t)got) != 0) {
             return -1;
         }
     }
@@ -204,14 +361,16 @@ static int emit_converted(av_api_t *api, struct SwrContext *swr,
 
 /* Native-rate frames cannot produce more samples than the input frame plus the
  * resampler's small delay. Fast-path common 1ch/2ch sample formats without
- * touching swr_convert when no resampling or format switching has occurred. */
-static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
+ * touching swr_convert (or allocating SwrContext) when no resampling or format
+ * switching has occurred. */
+static int emit_converted_native_rate(av_api_t *api, struct SwrContext **swr_p,
+                                      uint64_t out_layout,
                                       const AVFrame *frame,
                                       enum AVSampleFormat expected_fmt,
                                       int in_channels, int64_t in_layout,
                                       int target_sr, int out_channels,
                                       float **out_buf, int *out_cap,
-                                      int *used_swr) {
+                                      int *used_swr, pcm_sink_t *sink) {
     int n = frame->nb_samples;
     if (n <= 0) return 0;
 
@@ -227,19 +386,19 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
             const float *src = (const float *)frame->data[0];
             if (in_channels == out_channels) {
                 size_t total = (size_t)n * (size_t)out_channels;
-                return fwrite(src, sizeof(float), total, stdout) == total ? n : -1;
+                return sink_write_pcm(sink, src, total * sizeof(float)) == 0 ? n : -1;
             }
             if (realloc_out_floats(out_buf, out_cap, n, 1) != 0) return -1;
             float *dst = *out_buf;
             for (int i = 0; i < n; i++) {
                 dst[i] = k_sqrt1_2_f * src[i * 2] + k_sqrt1_2_f * src[i * 2 + 1];
             }
-            return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+            return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
         }
         case AV_SAMPLE_FMT_FLTP: {
             const float *ch0 = (const float *)frame->extended_data[0];
             if (in_channels == 1) {
-                return fwrite(ch0, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, ch0, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             const float *ch1 = (const float *)frame->extended_data[1];
             if (realloc_out_floats(out_buf, out_cap, n, out_channels) != 0) return -1;
@@ -248,14 +407,14 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
                 for (int i = 0; i < n; i++) {
                     dst[i] = k_sqrt1_2_f * ch0[i] + k_sqrt1_2_f * ch1[i];
                 }
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             for (int i = 0; i < n; i++) {
                 dst[i * 2] = ch0[i];
                 dst[i * 2 + 1] = ch1[i];
             }
             size_t total = (size_t)n * 2U;
-            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+            return sink_write_pcm(sink, dst, total * sizeof(float)) == 0 ? n : -1;
         }
         case AV_SAMPLE_FMT_S16: {
             const int16_t *src = (const int16_t *)frame->data[0];
@@ -264,19 +423,19 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
             if (in_channels == 1) {
                 const float k = 1.0f / 32768.0f;
                 for (int i = 0; i < n; i++) dst[i] = (float)src[i] * k;
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             if (out_channels == 1) {
                 const float k = k_sqrt1_2_f / 32768.0f;
                 for (int i = 0; i < n; i++) {
                     dst[i] = (float)((int32_t)src[i * 2] + (int32_t)src[i * 2 + 1]) * k;
                 }
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             const float k = 1.0f / 32768.0f;
             size_t total = (size_t)n * 2U;
             for (size_t i = 0; i < total; i++) dst[i] = (float)src[i] * k;
-            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+            return sink_write_pcm(sink, dst, total * sizeof(float)) == 0 ? n : -1;
         }
         case AV_SAMPLE_FMT_S16P: {
             const int16_t *ch0 = (const int16_t *)frame->extended_data[0];
@@ -285,7 +444,7 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
             if (in_channels == 1) {
                 const float k = 1.0f / 32768.0f;
                 for (int i = 0; i < n; i++) dst[i] = (float)ch0[i] * k;
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             const int16_t *ch1 = (const int16_t *)frame->extended_data[1];
             if (out_channels == 1) {
@@ -293,7 +452,7 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
                 for (int i = 0; i < n; i++) {
                     dst[i] = (float)((int32_t)ch0[i] + (int32_t)ch1[i]) * k;
                 }
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             const float k = 1.0f / 32768.0f;
             for (int i = 0; i < n; i++) {
@@ -301,7 +460,7 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
                 dst[i * 2 + 1] = (float)ch1[i] * k;
             }
             size_t total = (size_t)n * 2U;
-            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+            return sink_write_pcm(sink, dst, total * sizeof(float)) == 0 ? n : -1;
         }
         case AV_SAMPLE_FMT_S32: {
             const int32_t *src = (const int32_t *)frame->data[0];
@@ -310,19 +469,19 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
             if (in_channels == 1) {
                 const double k = 1.0 / 2147483648.0;
                 for (int i = 0; i < n; i++) dst[i] = (float)((double)src[i] * k);
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             if (out_channels == 1) {
                 const double k = k_sqrt1_2_d / 2147483648.0;
                 for (int i = 0; i < n; i++) {
                     dst[i] = (float)(((double)src[i * 2] + (double)src[i * 2 + 1]) * k);
                 }
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             const double k = 1.0 / 2147483648.0;
             size_t total = (size_t)n * 2U;
             for (size_t i = 0; i < total; i++) dst[i] = (float)((double)src[i] * k);
-            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+            return sink_write_pcm(sink, dst, total * sizeof(float)) == 0 ? n : -1;
         }
         case AV_SAMPLE_FMT_S32P: {
             const int32_t *ch0 = (const int32_t *)frame->extended_data[0];
@@ -331,7 +490,7 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
             if (in_channels == 1) {
                 const double k = 1.0 / 2147483648.0;
                 for (int i = 0; i < n; i++) dst[i] = (float)((double)ch0[i] * k);
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             const int32_t *ch1 = (const int32_t *)frame->extended_data[1];
             if (out_channels == 1) {
@@ -339,7 +498,7 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
                 for (int i = 0; i < n; i++) {
                     dst[i] = (float)(((double)ch0[i] + (double)ch1[i]) * k);
                 }
-                return fwrite(dst, sizeof(float), (size_t)n, stdout) == (size_t)n ? n : -1;
+                return sink_write_pcm(sink, dst, (size_t)n * sizeof(float)) == 0 ? n : -1;
             }
             const double k = 1.0 / 2147483648.0;
             for (int i = 0; i < n; i++) {
@@ -347,21 +506,30 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext *swr,
                 dst[i * 2 + 1] = (float)((double)ch1[i] * k);
             }
             size_t total = (size_t)n * 2U;
-            return fwrite(dst, sizeof(float), total, stdout) == total ? n : -1;
+            return sink_write_pcm(sink, dst, total * sizeof(float)) == 0 ? n : -1;
         }
         default:
             break;
         }
     }
 
+    int64_t f_layout = frame->channel_layout ? (int64_t)frame->channel_layout
+                     : (frame->channels > 0 ? api->av_get_default_channel_layout(frame->channels) : in_layout);
+    if (f_layout == 0) f_layout = in_layout;
+    enum AVSampleFormat f_fmt = (frame->format >= 0) ? (enum AVSampleFormat)frame->format : expected_fmt;
+    int f_sr = (frame->sample_rate > 0) ? frame->sample_rate : target_sr;
+    if (ensure_swr(api, swr_p, out_layout, target_sr, f_layout, f_fmt, f_sr) != 0) {
+        sink_set_err(sink, "enginex-avdec: swr_init failed");
+        return -1;
+    }
     *used_swr = 1;
     int need = n + 256;
     if (need < 16384) need = 16384;
     if (realloc_out_floats(out_buf, out_cap, need, out_channels) != 0) return -1;
     uint8_t *dst[1] = {(uint8_t *)(*out_buf)};
-    int got = api->swr_convert(swr, dst, need, (const uint8_t **)frame->extended_data, n);
+    int got = api->swr_convert(*swr_p, dst, need, (const uint8_t **)frame->extended_data, n);
     if (got < 0) return -1;
-    if (got > 0 && fwrite(*out_buf, sizeof(float) * (size_t)out_channels, (size_t)got, stdout) != (size_t)got) {
+    if (got > 0 && sink_write_pcm(sink, *out_buf, sizeof(float) * (size_t)out_channels * (size_t)got) != 0) {
         return -1;
     }
     return got;
@@ -640,15 +808,277 @@ static int run_slice_mode(av_api_t *api, AVFormatContext *fmt, int stream_idx,
     return rc;
 }
 
+static int decode_audio_request(av_api_t *api, const char *path, int req_target_sr,
+                                int framed_mode, int stereo_mode, pcm_sink_t *sink,
+                                AVPacket *pkt, AVFrame *frame,
+                                float **out_buf, int *out_cap) {
+    AVFormatContext *fmt = NULL;
+    if (api->avformat_open_input(&fmt, path, NULL, NULL) < 0) {
+        sink_set_err(sink, "enginex-avdec: open failed: %s", path);
+        return sink_finish_err(sink);
+    }
+    if (api->avformat_find_stream_info(fmt, NULL) < 0) {
+        sink_set_err(sink, "enginex-avdec: find_stream_info failed");
+        api->avformat_close_input(&fmt);
+        return sink_finish_err(sink);
+    }
+    AVCodec *dec = NULL;
+    int stream_idx = api->av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &dec, 0);
+    if (stream_idx < 0) {
+        sink_set_err(sink, "enginex-avdec: no audio stream found");
+        api->avformat_close_input(&fmt);
+        return sink_finish_err(sink);
+    }
+    AVCodecParameters *par = fmt->streams[stream_idx]->codecpar;
+    if (!dec) dec = api->avcodec_find_decoder(par->codec_id);
+    if (!dec) {
+        sink_set_err(sink, "enginex-avdec: decoder not found");
+        api->avformat_close_input(&fmt);
+        return sink_finish_err(sink);
+    }
+    AVCodecContext *ctx = api->avcodec_alloc_context3(dec);
+    if (!ctx || api->avcodec_parameters_to_context(ctx, par) < 0 || api->avcodec_open2(ctx, dec, NULL) < 0) {
+        sink_set_err(sink, "enginex-avdec: codec open failed");
+        if (ctx) api->avcodec_free_context(&ctx);
+        api->avformat_close_input(&fmt);
+        return sink_finish_err(sink);
+    }
+    if (ctx->sample_rate < 8000 || ctx->sample_rate > 384000 || ctx->channels < 1 || ctx->channels > 32) {
+        sink_set_err(sink, "enginex-avdec: invalid stream params sr=%d ch=%d", ctx->sample_rate, ctx->channels);
+        api->avcodec_free_context(&ctx);
+        api->avformat_close_input(&fmt);
+        return sink_finish_err(sink);
+    }
+
+    int64_t in_layout = ctx->channel_layout ? (int64_t)ctx->channel_layout : api->av_get_default_channel_layout(ctx->channels);
+    if (in_layout == 0) {
+        sink_set_err(sink, "enginex-avdec: unsupported channel layout for %d channels", ctx->channels);
+        api->avcodec_free_context(&ctx);
+        api->avformat_close_input(&fmt);
+        return sink_finish_err(sink);
+    }
+
+    int bits = par->bits_per_raw_sample;
+    if (bits <= 0) bits = par->bits_per_coded_sample;
+    if (bits <= 0) bits = api->av_get_bytes_per_sample(ctx->sample_fmt) * 8;
+    if (bits <= 0) bits = 16;
+    const char *codec_name = api->avcodec_get_name(par->codec_id);
+    if (!codec_name) codec_name = "unknown";
+
+    int target_sr = (req_target_sr == 0) ? ctx->sample_rate : req_target_sr;
+    const double dur_s = audio_duration(fmt, stream_idx);
+    const uint64_t total_frames = total_frames_hint(dur_s, target_sr);
+    int out_channels = (stereo_mode && ctx->channels >= 2) ? 2 : 1;
+    uint64_t out_layout = (out_channels == 2) ? AV_CH_LAYOUT_STEREO : AV_CH_LAYOUT_MONO;
+
+    struct SwrContext *swr = NULL;
+    int used_swr = (target_sr != ctx->sample_rate);
+    if (used_swr) {
+        if (ensure_swr(api, &swr, out_layout, target_sr, in_layout, ctx->sample_fmt, ctx->sample_rate) != 0) {
+            sink_set_err(sink, "enginex-avdec: swr_init failed");
+            api->avcodec_free_context(&ctx);
+            api->avformat_close_input(&fmt);
+            return sink_finish_err(sink);
+        }
+    }
+
+    if (framed_mode) {
+        uint8_t hdr[40];
+        memset(hdr, 0, sizeof(hdr));
+        memcpy(hdr, stereo_mode ? "EXA3" : "EXA2", 4);
+        put_le32(hdr + 4, (uint32_t)target_sr);
+        put_le32(hdr + 8, (uint32_t)ctx->channels);
+        put_le32(hdr + 12, (uint32_t)bits);
+        size_t clen = strlen(codec_name);
+        if (clen > 15) clen = 15;
+        memcpy(hdr + 16, codec_name, clen);
+        put_le32(hdr + 32, (uint32_t)total_frames);
+        put_le32(hdr + 36, (uint32_t)(total_frames >> 32));
+        if (sink_write_header(sink, hdr, sizeof(hdr)) != 0) {
+            if (swr) api->swr_free(&swr);
+            api->avcodec_free_context(&ctx);
+            api->avformat_close_input(&fmt);
+            return sink_finish_err(sink);
+        }
+    }
+
+    int rc = 0;
+    const enum AVSampleFormat expected_fmt = ctx->sample_fmt;
+    const int in_channels = ctx->channels;
+
+    int read_ret;
+    while ((read_ret = api->av_read_frame(fmt, pkt)) >= 0) {
+        if (pkt->stream_index == stream_idx) {
+            for (;;) {
+                int sret = api->avcodec_send_packet(ctx, pkt);
+                int drained = 0;
+                if (sret >= 0 || sret == AVERROR(EAGAIN)) {
+                    while (api->avcodec_receive_frame(ctx, frame) >= 0) {
+                        drained = 1;
+                        int emitted = !used_swr
+                            ? emit_converted_native_rate(api, &swr, out_layout, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, out_buf, out_cap, &used_swr, sink)
+                            : emit_converted(api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, out_buf, out_cap, sink);
+                        api->av_frame_unref(frame);
+                        if (emitted < 0) {
+                            rc = 1;
+                            break;
+                        }
+                    }
+                }
+                if (rc != 0) break;
+                if (sret == AVERROR(EAGAIN)) {
+                    if (!drained) {
+                        sink_set_err(sink, "enginex-avdec: decoder stalled on EAGAIN");
+                        rc = 1;
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        api->av_packet_unref(pkt);
+        if (rc != 0) break;
+    }
+    if (rc == 0 && read_ret != AVERROR_EOF) {
+        sink_set_err(sink, "enginex-avdec: read failed (%d)", read_ret);
+        rc = 1;
+    }
+
+    if (rc == 0) {
+        api->avcodec_send_packet(ctx, NULL);
+        while (api->avcodec_receive_frame(ctx, frame) >= 0) {
+            int emitted = !used_swr
+                ? emit_converted_native_rate(api, &swr, out_layout, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, out_buf, out_cap, &used_swr, sink)
+                : emit_converted(api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, out_buf, out_cap, sink);
+            api->av_frame_unref(frame);
+            if (emitted < 0) {
+                rc = 1;
+                break;
+            }
+        }
+    }
+    if (rc == 0 && used_swr && swr) {
+        for (;;) {
+            int got = emit_converted(api, swr, NULL, 0, out_channels, out_buf, out_cap, sink);
+            if (got < 0) { rc = 1; break; }
+            if (got == 0) break;
+        }
+    }
+
+    if (swr) api->swr_free(&swr);
+    api->avcodec_free_context(&ctx);
+    api->avformat_close_input(&fmt);
+
+    if (rc == 0) {
+        if (sink_finish_ok(sink) != 0) return -1;
+        return 0;
+    }
+    return sink_finish_err(sink);
+}
+
+static int run_worker_mode(av_api_t *api) {
+    static char worker_stdout_buf[262144];
+    static char worker_stdin_buf[65536];
+    static uint8_t worker_data_buf[WORKER_DATA_CHUNK];
+    signal(SIGPIPE, SIG_IGN);
+    setvbuf(stdout, worker_stdout_buf, _IOFBF, sizeof(worker_stdout_buf));
+    setvbuf(stdin, worker_stdin_buf, _IOFBF, sizeof(worker_stdin_buf));
+
+    AVPacket *pkt = api->av_packet_alloc();
+    AVFrame *frame = api->av_frame_alloc();
+    if (!pkt || !frame) {
+        if (frame) api->av_frame_free(&frame);
+        if (pkt) api->av_packet_free(&pkt);
+        return 1;
+    }
+
+    static const uint8_t ready[8] = {'E', 'X', 'W', '1', 1, 0, 0, 0};
+    if (fwrite(ready, 1, sizeof(ready), stdout) != sizeof(ready) || fflush(stdout) != 0) {
+        api->av_frame_free(&frame);
+        api->av_packet_free(&pkt);
+        return 1;
+    }
+
+    float *out_buf = NULL;
+    int out_cap = 0;
+    int exit_rc = 0;
+
+    for (;;) {
+        uint8_t req_hdr[16];
+        size_t n = fread(req_hdr, 1, sizeof(req_hdr), stdin);
+        if (n == 0 && feof(stdin)) {
+            break;
+        }
+        if (n != sizeof(req_hdr) || memcmp(req_hdr, "REQ1", 4) != 0) {
+            exit_rc = 1;
+            break;
+        }
+        uint32_t flags = get_le32(req_hdr + 4);
+        uint32_t target_sr_u32 = get_le32(req_hdr + 8);
+        uint32_t path_len = get_le32(req_hdr + 12);
+        if (path_len == 0 || path_len > 4096U) {
+            exit_rc = 1;
+            break;
+        }
+        char path_buf[4097];
+        if (fread(path_buf, 1, (size_t)path_len, stdin) != (size_t)path_len) {
+            exit_rc = 1;
+            break;
+        }
+        path_buf[path_len] = '\0';
+
+        pcm_sink_t sink;
+        memset(&sink, 0, sizeof(sink));
+        sink.worker_mode = 1;
+        sink.wbuf = worker_data_buf;
+        sink.wcap = sizeof(worker_data_buf);
+
+        if ((flags & ~1U) != 0 ||
+            memchr(path_buf, '\0', (size_t)path_len) != NULL ||
+            target_sr_u32 > 384000U ||
+            (target_sr_u32 != 0U && target_sr_u32 < 8000U)) {
+            sink_set_err(&sink, "enginex-avdec: invalid worker request");
+            if (sink_finish_err(&sink) != 0 || sink.io_failed) {
+                exit_rc = 1;
+                break;
+            }
+            continue;
+        }
+
+        int stereo_mode = (flags & 1U) != 0;
+        (void)decode_audio_request(api, path_buf, (int)target_sr_u32, 1, stereo_mode, &sink, pkt, frame, &out_buf, &out_cap);
+        if (out_cap > WORKER_OUT_CAP_RESET) {
+            free(out_buf);
+            out_buf = NULL;
+            out_cap = 0;
+        }
+        if (sink.io_failed) {
+            exit_rc = 1;
+            break;
+        }
+    }
+
+    free(out_buf);
+    api->av_frame_free(&frame);
+    api->av_packet_free(&pkt);
+    return exit_rc;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: enginex-avdec --check | --probe <path> | --framed <path> [sr=0] | --framed-stereo <path> [sr=0] | --slice <path> <start> <count> | <path> [sr=22050]\n");
+        fprintf(stderr, "Usage: enginex-avdec --check | --probe <path> | --framed <path> [sr=0] | --framed-stereo <path> [sr=0] | --slice <path> <start> <count> | --worker | <path> [sr=22050]\n");
         return 2;
     }
     av_api_t api;
     if (strcmp(argv[1], "--check") == 0) {
         if (load_av_api(&api) != 0) return 3;
         return 0;
+    }
+    if (strcmp(argv[1], "--worker") == 0) {
+        if (load_av_api(&api) != 0) return 3;
+        api.av_log_set_level(AV_LOG_QUIET);
+        return run_worker_mode(&api);
     }
 
     int probe_only = 0;
@@ -704,6 +1134,27 @@ int main(int argc, char **argv) {
 
     if (load_av_api(&api) != 0) return 3;
     api.av_log_set_level(AV_LOG_QUIET);
+
+    if (!probe_only && !slice_mode) {
+        static char stdout_buf[262144];
+        setvbuf(stdout, stdout_buf, _IOFBF, sizeof(stdout_buf));
+        AVPacket *pkt = api.av_packet_alloc();
+        AVFrame *frame = api.av_frame_alloc();
+        if (!pkt || !frame) {
+            if (frame) api.av_frame_free(&frame);
+            if (pkt) api.av_packet_free(&pkt);
+            return 1;
+        }
+        pcm_sink_t sink;
+        memset(&sink, 0, sizeof(sink));
+        float *out_buf = NULL;
+        int out_cap = 0;
+        int rc = decode_audio_request(&api, path, target_sr, framed_mode, stereo_mode, &sink, pkt, frame, &out_buf, &out_cap);
+        free(out_buf);
+        api.av_frame_free(&frame);
+        api.av_packet_free(&pkt);
+        return rc == 0 ? 0 : 1;
+    }
 
     AVFormatContext *fmt = NULL;
     if (api.avformat_open_input(&fmt, path, NULL, NULL) < 0) {
@@ -772,138 +1223,10 @@ int main(int argc, char **argv) {
         api.avformat_close_input(&fmt);
         return 1;
     }
-    if (slice_mode) {
-        static char slice_stdout_buf[65536];
-        setvbuf(stdout, slice_stdout_buf, _IOFBF, sizeof(slice_stdout_buf));
-        int src = run_slice_mode(&api, fmt, stream_idx, ctx, in_layout, slice_start, slice_count);
-        api.avcodec_free_context(&ctx);
-        api.avformat_close_input(&fmt);
-        return src;
-    }
-    int out_channels = (stereo_mode && ctx->channels >= 2) ? 2 : 1;
-    uint64_t out_layout = (out_channels == 2) ? AV_CH_LAYOUT_STEREO : AV_CH_LAYOUT_MONO;
-    struct SwrContext *swr = api.swr_alloc_set_opts(
-        NULL,
-        (int64_t)out_layout, AV_SAMPLE_FMT_FLT, target_sr,
-        in_layout, ctx->sample_fmt, ctx->sample_rate,
-        0, NULL
-    );
-    if (!swr || api.swr_init(swr) < 0) {
-        fprintf(stderr, "enginex-avdec: swr_init failed\n");
-        if (swr) api.swr_free(&swr);
-        api.avcodec_free_context(&ctx);
-        api.avformat_close_input(&fmt);
-        return 1;
-    }
-
-    static char stdout_buf[65536];
-    setvbuf(stdout, stdout_buf, _IOFBF, sizeof(stdout_buf));
-
-    if (framed_mode) {
-        uint8_t hdr[40];
-        memset(hdr, 0, sizeof(hdr));
-        memcpy(hdr, stereo_mode ? "EXA3" : "EXA2", 4);
-        put_le32(hdr + 4, (uint32_t)target_sr);
-        put_le32(hdr + 8, (uint32_t)ctx->channels);
-        put_le32(hdr + 12, (uint32_t)bits);
-        size_t clen = strlen(codec_name);
-        if (clen > 15) clen = 15;
-        memcpy(hdr + 16, codec_name, clen);
-        put_le32(hdr + 32, (uint32_t)total_frames);
-        put_le32(hdr + 36, (uint32_t)(total_frames >> 32));
-        if (fwrite(hdr, 1, sizeof(hdr), stdout) != sizeof(hdr)) {
-            api.swr_free(&swr);
-            api.avcodec_free_context(&ctx);
-            api.avformat_close_input(&fmt);
-            return 1;
-        }
-    }
-
-    AVPacket *pkt = api.av_packet_alloc();
-    AVFrame *frame = api.av_frame_alloc();
-    if (!pkt || !frame) {
-        if (frame) api.av_frame_free(&frame);
-        if (pkt) api.av_packet_free(&pkt);
-        api.swr_free(&swr);
-        api.avcodec_free_context(&ctx);
-        api.avformat_close_input(&fmt);
-        return 1;
-    }
-    float *out_buf = NULL;
-    int out_cap = 0;
-    int rc = 0;
-    int used_swr = (target_sr != ctx->sample_rate);
-    const enum AVSampleFormat expected_fmt = ctx->sample_fmt;
-    const int in_channels = ctx->channels;
-
-    int read_ret;
-    while ((read_ret = api.av_read_frame(fmt, pkt)) >= 0) {
-        if (pkt->stream_index == stream_idx) {
-            for (;;) {
-                int sret = api.avcodec_send_packet(ctx, pkt);
-                int drained = 0;
-                if (sret >= 0 || sret == AVERROR(EAGAIN)) {
-                    while (api.avcodec_receive_frame(ctx, frame) >= 0) {
-                        drained = 1;
-                        int emitted = !used_swr
-                            ? emit_converted_native_rate(&api, swr, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, &out_buf, &out_cap, &used_swr)
-                            : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, &out_buf, &out_cap);
-                        if (emitted < 0) {
-                            rc = 1;
-                            api.av_frame_unref(frame);
-                            break;
-                        }
-                        api.av_frame_unref(frame);
-                    }
-                }
-                if (rc != 0) break;
-                if (sret == AVERROR(EAGAIN)) {
-                    if (!drained) {
-                        fprintf(stderr, "enginex-avdec: decoder stalled on EAGAIN\n");
-                        rc = 1;
-                        break;
-                    }
-                    continue;
-                }
-                break;
-            }
-        }
-        api.av_packet_unref(pkt);
-        if (rc != 0) break;
-    }
-    if (rc == 0 && read_ret != AVERROR_EOF) {
-        fprintf(stderr, "enginex-avdec: read failed (%d)\n", read_ret);
-        rc = 1;
-    }
-
-    if (rc == 0) {
-        api.avcodec_send_packet(ctx, NULL);
-        while (api.avcodec_receive_frame(ctx, frame) >= 0) {
-            int emitted = !used_swr
-                ? emit_converted_native_rate(&api, swr, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, &out_buf, &out_cap, &used_swr)
-                : emit_converted(&api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, &out_buf, &out_cap);
-            if (emitted < 0) {
-                rc = 1;
-                api.av_frame_unref(frame);
-                break;
-            }
-            api.av_frame_unref(frame);
-        }
-    }
-    if (rc == 0 && used_swr) {
-        for (;;) {
-            int got = emit_converted(&api, swr, NULL, 0, out_channels, &out_buf, &out_cap);
-            if (got < 0) { rc = 1; break; }
-            if (got == 0) break;
-        }
-    }
-
-    if (fflush(stdout) != 0) rc = 1;
-    free(out_buf);
-    api.av_frame_free(&frame);
-    api.av_packet_free(&pkt);
-    api.swr_free(&swr);
+    static char slice_stdout_buf[262144];
+    setvbuf(stdout, slice_stdout_buf, _IOFBF, sizeof(slice_stdout_buf));
+    int src = run_slice_mode(&api, fmt, stream_idx, ctx, in_layout, slice_start, slice_count);
     api.avcodec_free_context(&ctx);
     api.avformat_close_input(&fmt);
-    return rc;
+    return src;
 }

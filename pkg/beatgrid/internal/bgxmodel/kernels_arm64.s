@@ -662,15 +662,15 @@ ssm_bwd_t:
 	FADD4S(26, 1, 1); \
 	FSUB4S(3, 1, 1); \
 	VSHL $23, V2.S4, V2.S4; \
-	FMUL4S(20, 1, 4); \
-	FADD4S(19, 4, 4); \
-	FMUL4S(1, 4, 4); \
-	FADD4S(18, 4, 4); \
-	FMUL4S(1, 4, 4); \
-	FADD4S(17, 4, 4); \
-	FMUL4S(1, 4, 4); \
-	FADD4S(16, 4, 4); \
-	FMUL4S(4, 2, 2)
+	VORR V16.B16, V16.B16, V3.B16; \
+	VORR V18.B16, V18.B16, V4.B16; \
+	FMUL4S(1, 1, 29); \
+	VFMLA V17.S4, V1.S4, V3.S4; \
+	VFMLA V19.S4, V1.S4, V4.S4; \
+	FMUL4S(29, 29, 30); \
+	VFMLA V29.S4, V4.S4, V3.S4; \
+	VFMLA V30.S4, V20.S4, V3.S4; \
+	FMUL4S(3, 2, 2)
 
 #define GATE \
 	EXP_NEG; \
@@ -684,17 +684,14 @@ ssm_bwd_t:
 
 #define GELU \
 	FMUL4S(0, 0, 1); \
-	FMUL4S(28, 1, 1); \
-	FADD4S(27, 1, 1); \
-	FMUL4S(0, 1, 1); \
+	VORR V27.B16, V27.B16, V2.B16; \
+	VFMLA V28.S4, V1.S4, V2.S4; \
+	FMUL4S(0, 2, 1); \
 	GATE
 
-// Dual-pipe GELU processing V0 (temps V1..V4) and V5 (temps V6..V9) simultaneously.
-#define GELU2 \
-	FMUL4S(0, 0, 1);    FMUL4S(5, 5, 6); \
-	FMUL4S(28, 1, 1);   FMUL4S(28, 6, 6); \
-	FADD4S(27, 1, 1);   FADD4S(27, 6, 6); \
-	FMUL4S(0, 1, 1);    FMUL4S(5, 6, 6); \
+// Dual-pipe sigmoid(V1)->V3 and sigmoid(V6)->V8 using Estrin+VFMLA.
+// Clobbers V1..V4, V6..V9, V14..V15, V29..V30. Preserves V0, V5, V10..V13, V16..V28, V31.
+#define SIG2 \
 	FNEG4S(1, 1);       FNEG4S(6, 6); \
 	FMAX4S(23, 1, 1);   FMAX4S(23, 6, 6); \
 	FMIN4S(24, 1, 1);   FMIN4S(24, 6, 6); \
@@ -705,21 +702,29 @@ ssm_bwd_t:
 	FADD4S(26, 1, 1);   FADD4S(26, 6, 6); \
 	FSUB4S(3, 1, 1);    FSUB4S(8, 6, 6); \
 	VSHL $23, V2.S4, V2.S4; VSHL $23, V7.S4, V7.S4; \
-	FMUL4S(20, 1, 4);   FMUL4S(20, 6, 9); \
-	FADD4S(19, 4, 4);   FADD4S(19, 9, 9); \
-	FMUL4S(1, 4, 4);    FMUL4S(6, 9, 9); \
-	FADD4S(18, 4, 4);   FADD4S(18, 9, 9); \
-	FMUL4S(1, 4, 4);    FMUL4S(6, 9, 9); \
-	FADD4S(17, 4, 4);   FADD4S(17, 9, 9); \
-	FMUL4S(1, 4, 4);    FMUL4S(6, 9, 9); \
-	FADD4S(16, 4, 4);   FADD4S(16, 9, 9); \
-	FMUL4S(4, 2, 2);    FMUL4S(9, 7, 7); \
+	VORR V16.B16, V16.B16, V3.B16; VORR V16.B16, V16.B16, V8.B16; \
+	VORR V18.B16, V18.B16, V4.B16; VORR V18.B16, V18.B16, V9.B16; \
+	FMUL4S(1, 1, 14);   FMUL4S(6, 6, 29); \
+	VFMLA V17.S4, V1.S4, V3.S4;    VFMLA V17.S4, V6.S4, V8.S4; \
+	VFMLA V19.S4, V1.S4, V4.S4;    VFMLA V19.S4, V6.S4, V9.S4; \
+	FMUL4S(14, 14, 15); FMUL4S(29, 29, 30); \
+	VFMLA V14.S4, V4.S4, V3.S4;    VFMLA V29.S4, V9.S4, V8.S4; \
+	VFMLA V15.S4, V20.S4, V3.S4;   VFMLA V30.S4, V20.S4, V8.S4; \
+	FMUL4S(3, 2, 2);    FMUL4S(8, 7, 7); \
 	FADD4S(22, 2, 2);   FADD4S(22, 7, 7); \
 	FRECPE4S(2, 3);     FRECPE4S(7, 8); \
 	FRECPS4S(3, 2, 4);  FRECPS4S(8, 7, 9); \
 	FMUL4S(4, 3, 3);    FMUL4S(9, 8, 8); \
 	FRECPS4S(3, 2, 4);  FRECPS4S(8, 7, 9); \
-	FMUL4S(4, 3, 3);    FMUL4S(9, 8, 8); \
+	FMUL4S(4, 3, 3);    FMUL4S(9, 8, 8)
+
+// Dual-pipe GELU processing V0 and V5 simultaneously.
+#define GELU2 \
+	FMUL4S(0, 0, 1);    FMUL4S(5, 5, 6); \
+	VORR V27.B16, V27.B16, V2.B16; VORR V27.B16, V27.B16, V7.B16; \
+	VFMLA V28.S4, V1.S4, V2.S4;    VFMLA V28.S4, V6.S4, V7.S4; \
+	FMUL4S(0, 2, 1);    FMUL4S(5, 7, 6); \
+	SIG2; \
 	FMUL4S(3, 0, 0);    FMUL4S(8, 5, 5)
 
 // func diagSSMBwdGeluTiledNEON64(xEnd, bufEnd, params, state, coeffs *float32, T, hVec4, hPadBytes int)
@@ -806,12 +811,23 @@ TEXT ·geluInplaceNEON64(SB), NOSPLIT, $0-24
 	MOVD	coeffs+8(FP), R3
 	MOVD	n4+16(FP), R2
 	LOAD_ACT
-gelu64_loop:
+	LSR	$1, R2, R4
+	CBZ	R4, gelu64_tail
+gelu64_loop2:
+	VLD1	(R0), [V0.S4, V1.S4]
+	VORR	V1.B16, V1.B16, V5.B16
+	GELU2
+	VST1.P	[V0.S4], 16(R0)
+	VST1.P	[V5.S4], 16(R0)
+	SUBS	$1, R4
+	BGT	gelu64_loop2
+gelu64_tail:
+	TST	$1, R2
+	BEQ	gelu64_done
 	VLD1	(R0), [V0.S4]
 	GELU
 	VST1.P	[V0.S4], 16(R0)
-	SUBS	$1, R2
-	BGT	gelu64_loop
+gelu64_done:
 	RET
 
 // func addBiasGeluRowsNEON64(data, bias, coeffs *float32, rows, cols4, deltaRowBytes int)
@@ -898,8 +914,30 @@ TEXT ·gluResidualTileNEON64(SB), NOSPLIT, $0-80
 glt64_row:
 	MOVD	R8, R4
 	MOVD	R9, R5
-	MOVD	R11, R6
-glt64_col:
+	LSR	$1, R11, R6
+	CBZ	R6, glt64_tail
+glt64_col2:
+	VLD1.P	32(R1), [V0.S4, V1.S4]
+	VORR	V1.B16, V1.B16, V5.B16
+	VLD1.P	32(R4), [V2.S4, V3.S4]
+	FADD4S(2, 0, 0)
+	FADD4S(3, 5, 5)
+	VLD1.P	32(R2), [V1.S4, V2.S4]
+	VORR	V2.B16, V2.B16, V6.B16
+	VLD1.P	32(R5), [V2.S4, V3.S4]
+	FADD4S(2, 1, 1)
+	FADD4S(3, 6, 6)
+	VLD1	(R0), [V10.S4, V11.S4]
+	SIG2
+	VFMLA	V0.S4, V3.S4, V10.S4
+	VFMLA	V5.S4, V8.S4, V11.S4
+	VST1.P	[V10.S4, V11.S4], 32(R0)
+	SUBS	$1, R6
+	BGT	glt64_col2
+
+glt64_tail:
+	TST	$1, R11
+	BEQ	glt64_next_row
 	VLD1.P	16(R1), [V0.S4]
 	VLD1.P	16(R4), [V6.S4]
 	VLD1.P	16(R2), [V1.S4]
@@ -910,9 +948,8 @@ glt64_col:
 	GATE
 	FADD4S(0, 5, 5)
 	VST1.P	[V5.S4], 16(R0)
-	SUBS	$1, R6
-	BGT	glt64_col
 
+glt64_next_row:
 	ADD	R12, R0
 	ADD	R13, R1
 	ADD	R13, R2

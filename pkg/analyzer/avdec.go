@@ -66,7 +66,7 @@ type RawF32Stream struct {
 func newRawF32Stream(r io.Reader, meta StreamMeta, closer io.Closer, ticker Ticker) *RawF32Stream {
 	return &RawF32Stream{
 		meta:   meta,
-		r:      bufio.NewReaderSize(r, 64*1024),
+		r:      bufio.NewReaderSize(r, avdecWorkerBufSize),
 		closer: closer,
 		ticker: ticker,
 	}
@@ -167,7 +167,8 @@ func (c *cappedBuffer) String() string {
 // DeadlineError() error so a full read can check expiry without pacing again.
 type AVDecStream struct {
 	*RawF32Stream
-	proc *helperProcess
+	proc  *helperProcess
+	lease *avdecWorkerLease
 }
 
 const helperPollInterval = 250 * time.Millisecond
@@ -407,31 +408,39 @@ func helperWasCanceled(err error) bool {
 }
 
 func (a *AVDecStream) ReadMono(dst []float32) (int, error) {
-	return a.proc.readControlled(func(preTick bool) (int, error) {
+	readFn := func(preTick bool) (int, error) {
 		if preTick {
 			return a.RawF32Stream.ReadMono(dst)
 		}
 		return a.readPCM(dst)
-	})
+	}
+	if a.lease != nil {
+		return a.lease.readControlled(readFn)
+	}
+	return a.proc.readControlled(readFn)
 }
 
 func (p *helperProcess) readControlled(readFn func(preTick bool) (int, error)) (int, error) {
-	if p.waited {
-		if p.waitErr != nil {
-			return 0, p.waitErr
+	return runControlledRead(p.waited, p.waitErr, p.control, p.wait, readFn)
+}
+
+func runControlledRead(waited bool, waitErr error, control helperControl, waitFn func(abandon bool) error, readFn func(preTick bool) (int, error)) (int, error) {
+	if waited {
+		if waitErr != nil {
+			return 0, waitErr
 		}
 		return 0, io.EOF
 	}
-	if err := p.control.err(); err != nil {
+	if err := control.err(); err != nil {
 		return 0, err
 	}
 	// Without a separate deadline signal, Tick is the only way to reject a
 	// late buffer. Move the worker's one tick to completion instead of adding
 	// a second pacing sleep. The pipe still polls during a slow read (#11).
-	legacy := p.control.legacy
+	legacy := control.legacy
 	probe, hasProbe := legacy.(interface{ DeadlineError() error })
 	n, err := readFn(legacy == nil || hasProbe)
-	if cancelErr := p.control.err(); cancelErr != nil {
+	if cancelErr := control.err(); cancelErr != nil {
 		return 0, cancelErr
 	}
 	if n > 0 && err == nil && legacy != nil {
@@ -441,12 +450,12 @@ func (p *helperProcess) readControlled(readFn func(preTick bool) (int, error)) (
 			err = legacy.Tick()
 		}
 		if err != nil {
-			_ = p.wait(true)
+			_ = waitFn(true)
 			return 0, &helperCanceled{err}
 		}
 	}
 	if errors.Is(err, io.EOF) {
-		if werr := p.wait(false); werr != nil {
+		if werr := waitFn(false); werr != nil {
 			return 0, werr
 		}
 	}
@@ -454,6 +463,9 @@ func (p *helperProcess) readControlled(readFn func(preTick bool) (int, error)) (
 }
 
 func (a *AVDecStream) Close() error {
+	if a.lease != nil {
+		return a.lease.wait(true)
+	}
 	if a.proc == nil {
 		return nil
 	}
@@ -470,6 +482,7 @@ type AVDecStereoStream struct {
 	rawBuf []byte
 	ticker Ticker
 	proc   *helperProcess
+	lease  *avdecWorkerLease
 }
 
 func (a *AVDecStereoStream) Meta() StreamMeta { return a.meta }
@@ -477,17 +490,24 @@ func (a *AVDecStereoStream) OutChannels() int { return a.outCh }
 
 // ReadChannels fills left (and right when OutChannels() == 2) with up to min(len) decoded frames.
 func (a *AVDecStereoStream) ReadChannels(left, right []float32) (int, error) {
-	return a.proc.readControlled(func(preTick bool) (int, error) {
+	readFn := func(preTick bool) (int, error) {
 		if preTick && a.ticker != nil {
 			if err := a.ticker.Tick(); err != nil {
 				return 0, err
 			}
 		}
 		return readF32Frames(a.r, &a.rawBuf, left, right, a.outCh)
-	})
+	}
+	if a.lease != nil {
+		return a.lease.readControlled(readFn)
+	}
+	return a.proc.readControlled(readFn)
 }
 
 func (a *AVDecStereoStream) Close() error {
+	if a.lease != nil {
+		return a.lease.wait(true)
+	}
 	if a.proc == nil {
 		return nil
 	}
@@ -527,7 +547,19 @@ func normalizeCodecFormat(path, codec string) string {
 // OpenAVDecFramed launches enginex-avdec in --framed mode (0 = native sample rate),
 // reading a legacy EXAD or an EXA2 metadata header before mono float32 PCM.
 func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, error) {
-	proc, r, meta, err := openAVDecFramedHeader("--framed", false, path, targetSR, ticker)
+	bin := FindAVDecBinary()
+	if bin == "" {
+		return nil, errors.New("analyzer: enginex-avdec binary not found")
+	}
+	if lease, pcmBr, meta, err := openAVDecWorker(bin, false, path, targetSR, ticker); err == nil {
+		return &AVDecStream{
+			RawF32Stream: &RawF32Stream{meta: meta, r: pcmBr, ticker: ticker},
+			lease:        lease,
+		}, nil
+	} else if !errors.Is(err, errWorkerUnsupported) {
+		return nil, err
+	}
+	proc, r, meta, err := openAVDecFramedHeaderOneShot(bin, "--framed", false, path, targetSR, ticker)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +569,26 @@ func OpenAVDecFramed(path string, targetSR int, ticker Ticker) (*AVDecStream, er
 // OpenAVDecFramedStereo launches enginex-avdec in --framed-stereo mode (0 = native sample rate),
 // requiring an EXA3 40-byte header before mono (when Channels == 1) or interleaved stereo f32le PCM.
 func OpenAVDecFramedStereo(path string, targetSR int, ticker Ticker) (*AVDecStereoStream, error) {
-	proc, r, meta, err := openAVDecFramedHeader("--framed-stereo", true, path, targetSR, ticker)
+	bin := FindAVDecBinary()
+	if bin == "" {
+		return nil, errors.New("analyzer: enginex-avdec binary not found")
+	}
+	if lease, pcmBr, meta, err := openAVDecWorker(bin, true, path, targetSR, ticker); err == nil {
+		outCh := 2
+		if meta.Channels == 1 {
+			outCh = 1
+		}
+		return &AVDecStereoStream{
+			meta:   meta,
+			outCh:  outCh,
+			r:      pcmBr,
+			ticker: ticker,
+			lease:  lease,
+		}, nil
+	} else if !errors.Is(err, errWorkerUnsupported) {
+		return nil, err
+	}
+	proc, r, meta, err := openAVDecFramedHeaderOneShot(bin, "--framed-stereo", true, path, targetSR, ticker)
 	if err != nil {
 		return nil, err
 	}
@@ -548,17 +599,13 @@ func OpenAVDecFramedStereo(path string, targetSR int, ticker Ticker) (*AVDecSter
 	return &AVDecStereoStream{
 		meta:   meta,
 		outCh:  outCh,
-		r:      bufio.NewReaderSize(r, 64*1024),
+		r:      bufio.NewReaderSize(r, avdecWorkerBufSize),
 		ticker: ticker,
 		proc:   proc,
 	}, nil
 }
 
-func openAVDecFramedHeader(arg string, requireEXA3 bool, path string, targetSR int, ticker Ticker) (_ *helperProcess, _ io.Reader, _ StreamMeta, err error) {
-	bin := FindAVDecBinary()
-	if bin == "" {
-		return nil, nil, StreamMeta{}, errors.New("analyzer: enginex-avdec binary not found")
-	}
+func openAVDecFramedHeaderOneShot(bin, arg string, requireEXA3 bool, path string, targetSR int, ticker Ticker) (_ *helperProcess, _ io.Reader, _ StreamMeta, err error) {
 	cmd := exec.Command(bin, arg, path, strconv.Itoa(targetSR))
 	proc, r, err := startHelper("avdec", cmd, controlFor(ticker))
 	if err != nil {
@@ -578,20 +625,33 @@ func openAVDecFramedHeader(arg string, requireEXA3 bool, path string, targetSR i
 		}
 		return nil, nil, StreamMeta{}, fmt.Errorf("analyzer: avdec read header: %w", err)
 	}
+	magic := string(hdr[:4])
+	var ext [8]byte
+	hasExt := false
+	if magic == "EXA2" || magic == "EXA3" {
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return nil, nil, StreamMeta{}, fmt.Errorf("analyzer: avdec read %s duration: %w", magic, err)
+		}
+		hasExt = true
+	}
+	meta, perr := parseFramedHeader(hdr, ext, hasExt, path, requireEXA3)
+	if perr != nil {
+		return nil, nil, StreamMeta{}, perr
+	}
+	return proc, r, meta, nil
+}
+
+func parseFramedHeader(hdr [32]byte, ext [8]byte, hasExt bool, path string, requireEXA3 bool) (StreamMeta, error) {
 	var total int64
 	magic := string(hdr[:4])
 	if requireEXA3 {
 		if magic != "EXA3" {
-			return nil, nil, StreamMeta{}, errors.New("analyzer: avdec invalid EXA3 header magic")
+			return StreamMeta{}, errors.New("analyzer: avdec invalid EXA3 header magic")
 		}
 	} else if magic != "EXAD" && magic != "EXA2" {
-		return nil, nil, StreamMeta{}, errors.New("analyzer: avdec invalid header magic")
+		return StreamMeta{}, errors.New("analyzer: avdec invalid header magic")
 	}
-	if magic == "EXA2" || magic == "EXA3" {
-		var ext [8]byte
-		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return nil, nil, StreamMeta{}, fmt.Errorf("analyzer: avdec read %s duration: %w", magic, err)
-		}
+	if hasExt {
 		if n := binary.LittleEndian.Uint64(ext[:]); n <= 1<<48 {
 			total = int64(n)
 		}
@@ -605,12 +665,12 @@ func openAVDecFramedHeader(arg string, requireEXA3 bool, path string, targetSR i
 	}
 	codec := string(codecRaw)
 	if sr < 8000 || sr > 384000 || ch < 1 || ch > 32 {
-		return nil, nil, StreamMeta{}, fmt.Errorf("analyzer: avdec invalid stream params sr=%d ch=%d", sr, ch)
+		return StreamMeta{}, fmt.Errorf("analyzer: avdec invalid stream params sr=%d ch=%d", sr, ch)
 	}
 	if bits <= 0 {
 		bits = 16
 	}
-	meta := StreamMeta{
+	return StreamMeta{
 		SampleRate:      sr,
 		Channels:        ch,
 		BitsPerSample:   bits,
@@ -618,8 +678,7 @@ func openAVDecFramedHeader(arg string, requireEXA3 bool, path string, targetSR i
 		Codec:           codec,
 		Decoder:         "avdec",
 		TotalFramesHint: total,
-	}
-	return proc, r, meta, nil
+	}, nil
 }
 
 // Probe metadata with the same cancellation and reaping rules as the decoder.

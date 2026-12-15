@@ -25,6 +25,20 @@ func overviewAll3BandsASIMD(*[4]float64, *bandPair64, *biquadFast, *biquadFast, 
 	panic("overviewAll3BandsASIMD called without float64 ASIMD")
 }
 
+func overviewCellsASIMD(*[4]float64, *bandPair64, *bandPair64, *float32, int, int) {
+	panic("overviewCellsASIMD called without float64 ASIMD")
+}
+
 func overviewAll3BandsVFP64(*[4]float64, *biquadFast, *biquadFast, *biquadFast, *biquadFast, []float32) {
 	panic("overviewAll3BandsVFP64 called without VFP64")
+}
+
+func overviewCellsVFP64(*[4]float64, *biquadFast, *biquadFast, *biquadFast, *biquadFast, *float32, int, int) {
+	panic("overviewCellsVFP64 called without VFP64")
+}
+
+const hasDecimBiquadSIMD = false
+
+func decimBiquadSIMD(*float32, *float32, *biquadFast, *biquadFast, int, int, *int) int {
+	panic("decimBiquadSIMD called without SIMD")
 }

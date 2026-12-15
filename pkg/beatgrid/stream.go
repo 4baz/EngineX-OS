@@ -298,8 +298,8 @@ func (sa *StreamAnalyzer) Finish() (*Result, error) {
 	}
 
 	tFit := time.Now()
-	cfg := bgxsolver.DefaultV14Config()
-	solRes := bgxsolver.SolveV14(beatProb, downProb, cfg, onsetEnv, onsetFPS)
+	cfg := bgxsolver.DefaultV15Config()
+	solRes := bgxsolver.SolveV15(beatProb, downProb, cfg, onsetEnv, onsetFPS)
 	res.Timing.Fit = time.Since(tFit)
 
 	if solRes.Error != nil || solRes.BPM == nil || len(solRes.Beats) < 8 {

@@ -3,6 +3,7 @@ package bgxmodel
 import (
 	"bytes"
 	"math"
+	"os"
 	"runtime"
 	"testing"
 )
@@ -450,14 +451,23 @@ func TestD128SDOTParity(t *testing.T) {
 	for i := range mel {
 		mel[i] = float32(math.Sin(float64(i)*0.027) * 0.8)
 	}
-	// Run with current SDOT state, then force FP32 fallback (and restore on defer) on arm64.
+	// Exercise SDOT whenever hardware DotProd is available (even when SDOT defaults off for PTQ),
+	// then compare against FP32 fallback on the exact same INT8 weights.
+	var restore func()
+	runSDOT := runtime.GOARCH == "arm64" && hasHardwareDotProd() && os.Getenv("BGX_DISABLE_SDOT") != "1"
+	if runSDOT {
+		restore = setSDOTForTest(true)
+	}
 	outA, err := m.Forward(mel, T)
+	if restore != nil {
+		restore()
+	}
 	if err != nil {
 		t.Fatalf("Forward SDOT: %v", err)
 	}
 	var probDiffSum float64
 	var outB Output
-	if runtime.GOARCH == "arm64" && hasDotProd() {
+	if runSDOT {
 		// Compare against FP32 fallback path on the exact same INT8 weights.
 		saved := m.stem.conv2.hasI8
 		m.stem.conv2.hasI8 = false

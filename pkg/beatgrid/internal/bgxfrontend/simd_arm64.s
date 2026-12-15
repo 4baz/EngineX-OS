@@ -221,23 +221,21 @@ onset64_loop:
 	VADD	V21.S4, V2.S4, V2.S4
 	FSUB4S(17, 2, 2)    // f
 
-	// Degree-8 Horner polynomial; retain the scalar small-x path to
-	// avoid losing very quiet bins when 1+x rounds to exactly one.
-	VMOV	V9.B16, V6.B16
-	VFMLA	V8.S4, V2.S4, V6.S4
-	VMOV	V10.B16, V7.B16
-	VFMLA	V6.S4, V2.S4, V7.S4
-	VMOV	V11.B16, V6.B16
-	VFMLA	V7.S4, V2.S4, V6.S4
+	// Degree-8 Estrin polynomial: p(f) = ((c2 + c3*f) + (c4 + c5*f)*f2) + ((c6 + c7*f) + c8*f2)*f4.
+	// Retain the scalar small-x path when 1+x rounds near 1. Uses V4=f2, V27=f4, V6, V7, V28.
+	FMUL4S(2, 2, 4)                  // f2 = f*f
+	VMOV	V14.B16, V6.B16
+	VFMLA	V13.S4, V2.S4, V6.S4     // c2 + c3*f
 	VMOV	V12.B16, V7.B16
-	VFMLA	V6.S4, V2.S4, V7.S4
-	VMOV	V13.B16, V6.B16
-	VFMLA	V7.S4, V2.S4, V6.S4
-	VMOV	V14.B16, V7.B16
-	VFMLA	V6.S4, V2.S4, V7.S4
-	FMUL4S(2, 2, 4)
+	VFMLA	V11.S4, V2.S4, V7.S4     // c4 + c5*f
+	VMOV	V10.B16, V28.B16
+	VFMLA	V9.S4, V2.S4, V28.S4     // c6 + c7*f
+	FMUL4S(4, 4, 27)                 // f4 = f2*f2
+	VFMLA	V7.S4, V4.S4, V6.S4      // (c2+c3f) + (c4+c5f)*f2
+	VFMLA	V8.S4, V4.S4, V28.S4     // (c6+c7f) + c8*f2
+	VFMLA	V28.S4, V27.S4, V6.S4    // p(f)
 	VFMLA	V15.S4, V3.S4, V2.S4
-	VFMLA	V7.S4, V4.S4, V2.S4  // e*ln2 + f + f*f*p
+	VFMLA	V6.S4, V4.S4, V2.S4      // e*ln2 + f + f2*p(f)
 	WORD	$0x6ea0e71a // fcmgt v26.4s, v24.4s, v0.4s (x < 1e-3)
 	VMOV	V17.B16, V5.B16
 	VFMLS	V25.S4, V0.S4, V5.S4

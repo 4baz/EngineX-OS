@@ -81,6 +81,12 @@ func DefaultV14Config() Config {
 	return DefaultV13Config()
 }
 
+// DefaultV15Config returns the BeatGridX solver v1.5 parameters (octave candidates
+// with 1-to-1 period-relative peak F1 and full v1.3 spline/meter pipeline).
+func DefaultV15Config() Config {
+	return DefaultV13Config()
+}
+
 // SolverInfo carries diagnostic metadata matching the BeatGridX Python solver dictionary.
 type SolverInfo struct {
 	Version                             string            `json:"version,omitempty"`

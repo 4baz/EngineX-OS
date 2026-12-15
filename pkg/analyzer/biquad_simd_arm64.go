@@ -26,6 +26,24 @@ func overviewPairASIMD(stats *[4]float64, pair *bandPair64, samples []float32)
 //go:noescape
 func overviewAll3BandsASIMD(stats *[4]float64, pair *bandPair64, midHP, midLP *biquadFast, samples []float32)
 
+// out holds [sl, sm, sh, ah] for nCells consecutive cellLen-sample cells.
+//
+//go:noescape
+func overviewCellsASIMD(out *[4]float64, lhPair, midPair *bandPair64, samples *float32, cellLen, nCells int)
+
 func overviewAll3BandsVFP64(*[4]float64, *biquadFast, *biquadFast, *biquadFast, *biquadFast, []float32) {
 	panic("overviewAll3BandsVFP64 called on arm64")
+}
+
+func overviewCellsVFP64(*[4]float64, *biquadFast, *biquadFast, *biquadFast, *biquadFast, *float32, int, int) {
+	panic("overviewCellsVFP64 called on arm64")
+}
+
+var hasDecimBiquadSIMD = cpu.ARM64.HasASIMD
+
+//go:noescape
+func decimBiquadASIMD(src, dst *float32, f1, f2 *biquadFast, n, fac int, decim *int) int
+
+func decimBiquadSIMD(src, dst *float32, f1, f2 *biquadFast, n, fac int, decim *int) int {
+	return decimBiquadASIMD(src, dst, f1, f2, n, fac, decim)
 }
