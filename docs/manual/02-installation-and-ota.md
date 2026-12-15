@@ -78,10 +78,10 @@
 
 | 电脑 / Computer / 電腦 | 压缩包 / Archive / 壓縮檔 | 启动 / Start / 啟動 |
 | :-- | :-- | :-- |
-| Windows 10/11 x64 | `EngineX-Installer-5.4.0.1-windows-amd64.zip` | 双击 `Install-EngineX.bat` |
-| macOS Apple Silicon | `EngineX-Installer-5.4.0.1-macos-arm64.zip` | 双击 `Install-EngineX.command` |
-| macOS Intel | `EngineX-Installer-5.4.0.1-macos-amd64.zip` | 双击 `Install-EngineX.command` |
-| Linux x86_64 | `EngineX-Installer-5.4.0.1-linux-amd64.tar.gz` | `./install-enginex.sh` |
+| Windows 10/11 x64 | `EngineX-Installer-5.4.0.3-windows-amd64.zip` | 双击 `Install-EngineX.bat` |
+| macOS Apple Silicon | `EngineX-Installer-5.4.0.3-macos-arm64.zip` | 双击 `Install-EngineX.command` |
+| macOS Intel | `EngineX-Installer-5.4.0.3-macos-amd64.zip` | 双击 `Install-EngineX.command` |
+| Linux x86_64 | `EngineX-Installer-5.4.0.3-linux-amd64.tar.gz` | `./install-enginex.sh` |
 
 下载地址 / Download URL / 下載網址：`https://github.com/Cd1s/EngineX-OS/releases/latest/download/<上表文件名 / file name above / 上表檔名>`
 
@@ -90,6 +90,12 @@
 **English**: Extract first, then start. Messages are bilingual. The window stays open after the run until you press Enter, so you can read the result.
 
 **繁體中文**：先解壓縮再啟動。視窗提示為中英雙語；程式結束後視窗會停住，按 Enter 才關閉，方便查看結果。
+
+先运行 Detect-EngineX（macOS .command、Windows .bat、Linux .sh）或使用 --detect。只显示 USB 和局域网识别结果，不写入。PRIME 4+ 的 15e4:e008 是内置集线器；15e4:d007 也可能是普通模式。请在碟机上进入 Firmware Update Mode。
+
+先執行 Detect-EngineX（macOS .command、Windows .bat、Linux .sh）或使用 --detect。僅顯示 USB 與區域網路辨識結果，不寫入。PRIME 4+ 的 15e4:e008 是內建集線器；15e4:d007 也可能是一般模式。請在碟機上進入 Firmware Update Mode。
+
+Run Detect-EngineX (.command for macOS, .bat for Windows, .sh for Linux) or use --detect to inspect USB and LAN identification without writing. On PRIME 4+, 15e4:e008 is the internal hub. Even 15e4:d007 can be normal mode. Select Firmware Update Mode on the deck.
 
 ### 2.2 装之前先做 / Before you start / 開始前
 
@@ -131,7 +137,7 @@ Deck powered on, same router as the computer, and root SSH is available (or Engi
 **简体中文：它做了什么**
 
 1. **找碟机**（不用你查 IP）：
-   - 监听 **StageLinQ（UDP 51337）**广播约 1.5 秒，碟机会把自己的板号作为软件名广播出来；
+   - 监听 **StageLinQ（UDP 51337）**广播约 3.5 秒，碟机会把自己的板号作为软件名广播出来；
    - 同时扫描电脑所在的 **/24 网段**，找响应 `http://<IP>:8080/v1/enginex/ui` 的 EngineX Web UI。
    - 其它 StageLinQ 设备（如调音台、软件）会被跳过。
 2. 通过 SSH（用户 `root`）登录：依次尝试 `~/.ssh/id_ed25519`、`id_rsa`、`id_ecdsa`，再试密码（`--password` 指定的，以及 `denon`——用于已被 FreeMyPrime 解锁的机器）。
@@ -141,7 +147,7 @@ Deck powered on, same router as the computer, and root SSH is available (or Engi
 
 **English: what it does**
 
-1. **Find the deck** (no IP lookup): it listens for **StageLinQ (UDP 51337)** for about 1.5 s (decks announce their board code as the software name) and in parallel scans the computer's **/24 subnet** for the EngineX Web UI at `http://<IP>:8080/v1/enginex/ui`. Other StageLinQ devices are skipped.
+1. **Find the deck** (no IP lookup): it listens for **StageLinQ (UDP 51337)** for about 3.5 s (decks announce their board code as the software name) and in parallel scans the computer's **/24 subnet** for the EngineX Web UI at `http://<IP>:8080/v1/enginex/ui`. Other StageLinQ devices are skipped.
 2. It logs in over SSH as `root`: keys `~/.ssh/id_ed25519`, `id_rsa`, `id_ecdsa`, then passwords (`--password`, and `denon` for FreeMyPrime-unlocked decks).
 3. It reads `/sys/firmware/devicetree/base/compatible` to get the board and generation.
 4. **2nd generation**: downloads the model's `<PREFIX>-<VERSION>-EngineX-OS-<Model>-Update.img` (checking GitHub's SHA-256, the 128-byte `ENGINEX_DATA_BUNDLE_IMG_V1` SHA-256 header, and the payload's `SHA256SUMS`), runs **`[1/2] Unlocking 2nd-gen .img update chain`** and **`[2/2] Flashing *-Update.img`** over SSH into `/data/enginex`, reads `version.txt` back, and runs `boot-activate.sh`; Engine restarts as EngineX OS. **Music, library and settings stay.**
@@ -149,7 +155,7 @@ Deck powered on, same router as the computer, and root SSH is available (or Engi
 
 **繁體中文：它做了什麼**
 
-1. **找碟機**（不必查 IP）：監聽 **StageLinQ（UDP 51337）**約 1.5 秒，碟機會以板號作為軟體名稱廣播；同時掃描電腦所在 **/24 網段**，尋找回應 `http://<IP>:8080/v1/enginex/ui` 的 EngineX Web UI。其他 StageLinQ 裝置會被略過。
+1. **找碟機**（不必查 IP）：監聽 **StageLinQ（UDP 51337）**約 3.5 秒，碟機會以板號作為軟體名稱廣播；同時掃描電腦所在 **/24 網段**，尋找回應 `http://<IP>:8080/v1/enginex/ui` 的 EngineX Web UI。其他 StageLinQ 裝置會被略過。
 2. 以 `root` 透過 SSH 登入：依序嘗試 `~/.ssh/id_ed25519`、`id_rsa`、`id_ecdsa`，再試密碼（`--password` 指定者，以及用於 FreeMyPrime 已解鎖機器的 `denon`）。
 3. 讀取 `/sys/firmware/devicetree/base/compatible` 取得板號，判斷機型與世代。
 4. **第二代**：自動發現並下載該機型的 `<PREFIX>-<VERSION>-EngineX-OS-<Model>-Update.img`（核對 GitHub SHA-256、128 位元組 `ENGINEX_DATA_BUNDLE_IMG_V1` SHA-256 標頭與包內 `SHA256SUMS`），執行 **`[1/2] 解鎖二代 .img 升級鏈`** 與 **`[2/2] 刷入 *-Update.img`**，經 SSH 串流部署到 `/data/enginex`、讀回 `version.txt` 核對版本並執行 `boot-activate.sh`；Engine 重啟後即為 EngineX OS。**音樂、曲庫、設定保留。**

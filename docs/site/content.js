@@ -5,9 +5,9 @@
 (function () {
   const L = (s, t, e) => ({ s, t, e });
   const V = "5.4.0.3";
-  const VL = "5.4.0.3 r2"; // shown to users; file names keep V
+  const VL = "5.4.0.3 r3"; // shown to users; file names keep V
   const TAG = "v5.4.0.3";
-  const RELEASE_TAG = TAG + "-r2";
+  const RELEASE_TAG = TAG + "-r3";
   const BASE = "https://github.com/Cd1s/EngineX-OS/releases/latest/download/";
 
   // 全系 16 款机型（8 款一代机 32 位 + 6 款二代机 32 位 + 2 款二代机 64 位）统一发布 *-Update.img
@@ -30,12 +30,16 @@
     ["SYSTEM ONE", "Rane SYSTEM ONE", "RMZ2", "gen2_64", `SYSTEMONE-${V}-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`],
   ].map(([short, name, board, gen, file]) => ({ short, name, board, gen, file, url: BASE + file }));
 
+  // A standalone installer update must not move the firmware OTA channel.
+  const INSTALLER_BASE = V === "5.4.0.3"
+    ? "https://github.com/Cd1s/EngineX-OS/releases/download/installer-5.4.0.3-20261215/"
+    : BASE;
   const INSTALLERS = [
     ["Windows 10/11 x64", `EngineX-Installer-${V}-windows-amd64.zip`],
     ["macOS Apple Silicon", `EngineX-Installer-${V}-macos-arm64.zip`],
     ["macOS Intel", `EngineX-Installer-${V}-macos-amd64.zip`],
     ["Linux x86_64", `EngineX-Installer-${V}-linux-amd64.tar.gz`],
-  ].map(([name, file]) => ({ name, file, url: BASE + file }));
+  ].map(([name, file]) => ({ name, file, url: INSTALLER_BASE + file }));
 
   const SECTIONS = [
     /* ───────────── 1 快速开始与机型下载 ───────────── */
@@ -73,6 +77,7 @@
 
         { k: "h", id: "installer", x: L("二、原厂二代机首次安装（EngineX-Installer）", "二、原廠二代機首次安裝（EngineX-Installer）", "2. Stock 2nd-gen first install (EngineX-Installer)"), nav: L("二代机首次安装", "二代機首次安裝", "2nd-gen first install") },
         { k: "installers" },
+        { k: "note", tone: "new", x: L("**安装器更新 · 2026-12-15**：改进 PRIME 4+ USB 与局域网型号识别。解压后先运行 `Detect-EngineX`，只检测，不刷写。", "**安裝器更新 · 2026-12-15**：改善 PRIME 4+ USB 與區域網路機型辨識。解壓縮後先執行 `Detect-EngineX`，只偵測，不寫入。", "**Installer update · December 15, 2026**: Improved PRIME 4+ USB and LAN model recognition. Extract the archive and run `Detect-EngineX` first to check connections without installing.") },
         { k: "note", x: L("5.4.0.3 原生安装器直接运行 Windows `Install-EngineX.bat`、macOS `Install-EngineX.command` 或 Linux `./install-enginex.sh`（USB 权限不足时用 `sudo`），无需另装 Python、fastboot、e2fsprogs、libusb 或 WSL。Windows 仅在需要时请求管理员授权，为所选更新设备绑定系统签名 WinUSB 驱动，不安装未签名驱动、不开启测试签名，且禁用 Rockchip loader 写入。撤销 Windows 绑定时，在设备管理器卸载该更新设备后重插 USB 并保留微软驱动包即可。", "5.4.0.3 原生安裝器直接執行 Windows `Install-EngineX.bat`、macOS `Install-EngineX.command` 或 Linux `./install-enginex.sh`（USB 權限不足時用 `sudo`），無需另裝 Python、fastboot、e2fsprogs、libusb 或 WSL。Windows 僅於需要時要求系統管理員授權，為所選更新裝置繫結系統簽章 WinUSB 驅動，不安裝未簽章驅動、不啟用測試簽章，且停用 Rockchip loader 寫入。復原 Windows 繫結時，於裝置管理員解除安裝該更新裝置後重插 USB 並保留微軟驅動套件即可。", "The 5.4.0.3 native installer runs directly through Windows `Install-EngineX.bat`, macOS `Install-EngineX.command` or Linux `./install-enginex.sh` (use `sudo` if Linux USB permissions require it), without Python, fastboot, e2fsprogs, libusb or WSL. Windows asks for administrator approval only when needed to bind the selected update device to the signed in-box WinUSB driver, installs no unsigned driver, keeps test-signing off and leaves Rockchip loader writes disabled. To undo the Windows binding, uninstall that update device in Device Manager and reconnect USB while keeping the Microsoft driver package.") },
         { k: "note", tone: "warn", x: L("**清空内置数据提醒**：原厂二代机首次通过 USB 刷入会清空机身内置存储上的音乐、曲库与设置，且引导程序无法先读取备份。请在碟机正常运行时备份数据，再拔掉所有 U 盘与 SD 卡。解锁后的后续升级请用屏幕在线更新或 U 盘保留数据，切勿混用其他机型的镜像。", "**清空內建資料提醒**：原廠二代機首次透過 USB 刷入會清空機身內建儲存上的音樂、曲庫與設定，且引導程式無法先讀取備份。請在播放機正常執行時備份資料，再拔除所有隨身碟與 SD 卡。解鎖後的後續升級請用螢幕線上更新或隨身碟保留資料，切勿混用其他機型的映像。", "**Data wipe warning**: first-time USB flashing on a stock 2nd-gen unit erases music, library and settings on internal storage, and the bootloader cannot back them up first. Back up while the deck is running normally, then unplug all USB sticks and SD cards. After unlocking, use on-screen or USB updates to preserve data, and never use another model's image.") },
         { k: "ol", x: [
