@@ -96,6 +96,15 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 | **Batch flush, `net://` BeatGridX relay & `OA_TRACK` order**: flush/reuse `.batch` files, relay linked `net://` analysis requests to the source player, and emit `OA_TRACK` before `OA_BEATS`. | `pkg/analyzer/batch.go`, `pkg/webui`, `tools/ui-mod/engine_ui_hook.c` | 670 |
 | **Browse/Zoom encoder direction**: invert `JogOutput.qml` only for `/Engine/Master/WaveformZoom` so clockwise zooms in and counter-clockwise zooms out with stock detent steps and zero repeat. | `tools/ui-mod/build_packs.py`, `tools/az01-packer/test_ui_mod.py` | 671 |
 
+### Development follow-up (not shipped in r3)
+
+| Change | Source | Regression |
+| --- | --- | --- |
+| **Color FX (#454)** | One list of 17 styles, including Low Cut Echo and Mobius Saw. Older assignments keep their names; mixer presets use the current processors regardless of the retired engine flag. | 637 |
+| **FX Off on Track Load (#468)** | Channel-only FX switch in the UI pack and console | 672 |
+| **Read-only media (#466)** | edisksd mount policy, applied on insertion | 673 |
+| **EQ / Stems indicators (#463)** | Live channel status by Quantize | 674 |
+
 ## 1b. Deferred to 5.4.0.4
 
 - **Stems Click Action setting, provenance map and queue-based Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.

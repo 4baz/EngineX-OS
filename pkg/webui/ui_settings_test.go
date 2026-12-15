@@ -2582,3 +2582,54 @@ func TestRollHideTripletsRestartPromptAndEndpoint(t *testing.T) {
 		t.Fatalf("expected roll_hide_triplets cleared from settings.conf, got %q", conf())
 	}
 }
+
+func TestPlayerLoadPolicies(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.FxOffOnLoad || v.ReadOnlyMedia {
+		t.Fatal("new policies must be opt-in")
+	}
+	for _, q := range []string{"fxOffOnLoad=invalid", "readOnlyMedia=invalid"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 400 {
+			t.Fatal(q, code)
+		}
+	}
+	if code, _ := uiPost(t, srv.URL, "fxOffOnLoad=1&readOnlyMedia=1"); code != 200 {
+		t.Fatal(code)
+	}
+	fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer fresh.Close()
+	if v := fresh.loadUI(); !v.FxOffOnLoad || !v.ReadOnlyMedia {
+		t.Fatal("policies lost on restart")
+	}
+	if code, v := uiPost(t, srv.URL, "readOnlyMedia=0"); code != 200 || v.ReadOnlyMedia || !v.FxOffOnLoad {
+		t.Fatal("settings must be independent")
+	}
+}
+
+func TestAppleMusicNativeFallbackStatus(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	for _, enabled := range []bool{false, true, false} {
+		if enabled {
+			s.appleMusic.SetHelper("https://helper.invalid", "", "fixture-only-token")
+		} else {
+			s.appleMusic.SetHelper("", "", "")
+		}
+		resp, err := http.Get(srv.URL + "/v1/enginex/ui")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var v struct {
+			Helper *bool `json:"amHelperConfigured"`
+		}
+		if err != nil || json.Unmarshal(b, &v) != nil || v.Helper == nil || *v.Helper != enabled || strings.Contains(string(b), "helper.invalid") || strings.Contains(string(b), "fixture-only-token") {
+			t.Fatalf("expected helper availability %t without endpoint or credentials", enabled)
+		}
+	}
+}

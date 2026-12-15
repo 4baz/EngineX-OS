@@ -1686,10 +1686,10 @@ static __attribute__((unused)) int px_write_ready(const char *path) { return rea
 static const char *cfx_ready_path = CFX_READY;
 enum { CFX_CHANNELS = 4 };
 static int cfx_installed, cfx_style, cfx_slot; /* cfx_style: pioneer_fx=, cfx_slot: color_fx_slot= */
-/* pioneer_fx_<type>= styles, one nibble per CFX_TYPE_* (color_fx_route.h); 0 = every button off. Only read with
+/* pioneer_fx_<type>= styles, five bits per CFX_TYPE_* (color_fx_route.h); 0 = every button off. Only read with
  * cfx_slot == CFX_SLOT_PER_SWEEP. Written by the settings worker after it prepared the banks, read once per block. */
 static unsigned cfx_overrides;
-/* color_fx_engine=new (players: never): the recreated processors play the styles below; 0 = classic, bit for bit as before. */
+/* Mixer capability, not a preference. Players bypass channel Color FX. */
 static int cfx_engine_new;
 static void *cfx_value_original, *cfx_process_original;
 static struct cfx_channel {
@@ -1809,12 +1809,14 @@ static int cfxn_effect_of(int style) {
     case SC_PFX_SWEEP: return CFX_SWEEP;
     case SC_PFX_GATE_COMP: return CFX_GATE_COMP;
     case SC_PFX_AUTO_TUNE: return CFX_AUTO_TUNE;
+    case SC_PFX_LOW_CUT_ECHO: return CFX_LOW_CUT_ECHO;
+    case SC_PFX_MOBIUS_SAW: return CFX_MOBIUS_SAW;
     default: return -1;
     }
 }
 /* Post-fader (the spare node) so the tail rings out when the channel fader closes. */
 static int cfxn_is_post(int effect) {
-    return effect == CFX_ECHO || effect == CFX_DUB_ECHO || effect == CFX_REVERB || effect == CFX_SPACE;
+    return effect == CFX_ECHO || effect == CFX_LOW_CUT_ECHO || effect == CFX_DUB_ECHO || effect == CFX_REVERB || effect == CFX_SPACE;
 }
 static unsigned cfxn_rate_want(void) {
     unsigned r = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
@@ -2474,7 +2476,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL, engine = 0;
+    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     struct sc_ms_config timing = {500, 0};
@@ -2498,7 +2500,6 @@ static void lim_poll_step(int fs_event, int inotify_active) {
                 if (n >= 10 && n <= 100) led = n;
             }
             else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_cfx_style_parse(line + 11);
-            else if (!strncmp(line, "color_fx_engine=", 16)) engine = cfx_parse_engine(line + 16);
             else if (!strncmp(line, "color_fx_slot=", 14)) slot = cfx_parse_slot(line + 14);
             else if (!strncmp(line, "pioneer_fx_", 11)) overrides = cfx_override_line(overrides, line);
         }
@@ -2508,7 +2509,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int player_bypass = player_board();
     int effective_cfx = player_bypass ? 0 : style;
     unsigned effective_overrides = player_bypass ? 0u : overrides; /* players: no channel knob, stock */
-    int effective_engine = player_bypass ? 0 : engine;
+    int effective_engine = !player_bypass; /* ignore retired color_fx_engine=, including classic */
     if (__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE) != effective_engine)
         cfxn_reset_failures();
     /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */

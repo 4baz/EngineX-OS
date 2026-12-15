@@ -6,6 +6,46 @@ import Planck
 Item {
     id: probe
     visible: false
+    readonly property bool playTest: @PLAY@
+    property int target: 0
+    function activeLeft() { return Number(tr("/GUI/Decks/DeckLeft/ActiveDeck").string) }
+    function transport(d, name) { return tr("/Engine/Deck" + d + "/" + name) }
+    function playStep(now) {
+        const toggle = run % 2 === 0
+        if (stage === 3) {
+            if (run === runs * 2) { log("DONE|PASS"); stage = 9; return }
+            target = toggle ? 4 - activeLeft() : activeLeft()
+            transport(target, "Play").state = false
+            waitUntil = now + 1300
+            stage = 4
+        } else if (stage === 4) {
+            if (transport(target, "PlayState").state || !transport(4 - target, "PlayState").state)
+                throw new Error("invalid starting transport " + target)
+            playheadBefore = transport(target, "Track/TrackPosition").unnormalized
+            const layer = layerTr()
+            const start = Date.now()
+            if (toggle) layer.state = !layer.state
+            const d = activeLeft()
+            const action = transport(d, "Play")
+            const press = Date.now()
+            action.state = true
+            const end = Date.now()
+            if (d !== target) throw new Error("wrong immediate Play deck " + d)
+            log("ACTION|" + run + "|" + d + "|" + start + "|" + press + "|" + end)
+            waitUntil = end + 550
+            stage = 5
+        } else if (stage === 5) {
+            if (!transport(target, "PlayState").state || !transport(4 - target, "PlayState").state ||
+                    !(transport(target, "Track/TrackPosition").unnormalized > playheadBefore))
+                throw new Error("Play did not advance " + target)
+            checkPair()
+            run++; stage = 3
+        }
+    }
+    readonly property bool rapid: @RAPID@
+    readonly property bool cold: @COLD@
+    property real playheadBefore: 0
+    property string pathBefore: ""
     readonly property int runs: @RUNS@
     readonly property bool load: @LOAD@ // false: empty decks (a model whose audio the sandbox cannot fake)
     readonly property bool census: @CENSUS@ // list the objects each toggle creates (not for timing)
@@ -71,10 +111,12 @@ Item {
     // Verify the visible deck identities after relayout. Timing alone cannot
     // detect a fast switch that put the left layer in the right column.
     function checkPair() {
-        const items = [probe.Window.window.contentItem], pair = []
+        const items = [probe.Window.window.contentItem], pair = [], waves = []
         while (items.length) {
             const o = items.pop()
             if (!o || !o.visible || !o.opacity) continue
+            if (o.objectName === "WaveformLoader" && o.deckData && o.item && o.height > 0 && o.width > 0)
+                waves.push({d: o.deckData.deckIndex, y: o.mapToItem(probe.Window.window.contentItem, 0, 0).y})
             if (o.objectName === "Deck" && o.deckData)
                 pair.push({d: o.deckIndex, x: o.mapToItem(probe.Window.window.contentItem, 0, 0).x, enabled: o.enabled})
             for (let i = 0; o.children && i < o.children.length; i++) items.push(o.children[i])
@@ -84,6 +126,9 @@ Item {
         if (pair.length !== 2 || pair[0].d !== left || pair[1].d !== 2 ||
                 !pair[0].enabled || !pair[1].enabled || pair[0].x >= pair[1].x)
             throw new Error("incorrect JP07 deck columns: " + JSON.stringify(pair))
+        waves.sort((a, b) => a.y - b.y)
+        if (waves.length !== 2 || waves[0].d !== left || waves[1].d !== 2 || waves[0].y >= waves[1].y)
+            throw new Error("incorrect JP07 waveforms: " + JSON.stringify(waves))
         log("PAIR|" + left + "|2")
     }
     function dismiss(o) {
@@ -101,7 +146,7 @@ Item {
         dismiss(probe.Window.window && probe.Window.window.contentItem)
     }
     Timer {
-        interval: 100; running: true; repeat: true
+        interval: rapid ? 16 : 100; running: true; repeat: true
         onTriggered: {
             if (Date.now() < probe.waitUntil) return
             try { probe.step(Date.now()) } catch (e) { probe.log("ERROR|" + e); running = false }
@@ -139,6 +184,7 @@ Item {
                 log("PLAY|" + d + "|" + playing + "|" + tr("/Engine/Deck" + d + "/Track/TrackPosition").unnormalized)
                 if (!playing) throw new Error("deck " + d + " is not playing")
             }
+            if (playTest) modeIdx = 2
             stage = mode === "default" ? 3 : 6
         } else if (stage === 6) {
             const ms = activeModes()
@@ -157,6 +203,8 @@ Item {
             }
             const pt = tr("/GUI/PadsViewEnabled"); if (pt) pt.state = m.pads
             run = 0; stage = 3; waitUntil = now + 2000
+        } else if (playTest) {
+            playStep(now)
         } else if (stage === 3) { // a quiet second before each toggle is the reference
             if (mode === "default") {
                 if (run === runs) { log("DONE|PASS"); stage = 9; return }
@@ -169,8 +217,21 @@ Item {
                 }
                 if (run >= runs) { modeIdx++; stage = 6; waitUntil = now + 400; return }
             }
-            tPre = Date.now(); cpuPre = cpu(); stage = 4; waitUntil = now + 1000
+            if (cold && run === 0) {
+                tr("/Engine/Deck3/Play").state = false
+                stage = 7; waitUntil = now + 400
+                return
+            }
+            tPre = Date.now(); cpuPre = cpu(); stage = 4; waitUntil = now + (rapid ? 0 : 1000)
+        } else if (stage === 7) {
+            if (tr("/Engine/Deck3/PlayState").state) throw new Error("Deck 3 still playing")
+            pathBefore = tr("/Engine/Deck3/Track/TrackNetworkPath").string
+            playheadBefore = tr("/Engine/Deck1/Track/TrackPosition").unnormalized
+            tPre = Date.now(); cpuPre = cpu()
+            tr("/Client/Librarian/AddToDatabaseAndLoadToDeck3").url = "file:///data/music/load-" + modeIdx + ".wav"
+            stage = 4; waitUntil = now + 100
         } else if (stage === 4) {
+            if (cold && run === 0) log("LOAD|" + modeIdx + "|elapsed=" + (now - tPre))
             const t = layerTr()
             const is4d = mode === "4d"
             const before = is4d ? (t.state ? 1 : 0) : t.index
@@ -180,18 +241,36 @@ Item {
             if (player && !is4d) t.incValue(0, 1, 0, true); else t.state = !t.state
             const set = Date.now() - t0, cpuSet = cpu() - cpu0
             const afterIdx = is4d ? (t.state ? 1 : 0) : t.index
+            // Check control routing synchronously, before a frame or timer can hide a late handoff.
+            if (is4d && Config.device.name === "JP07") {
+                const left = Number(tr("/GUI/Decks/DeckLeft/ActiveDeck").string)
+                const right = Number(tr("/GUI/Decks/DeckRight/ActiveDeck").string)
+                if (before === afterIdx || left !== (afterIdx ? 3 : 1) || right !== 2)
+                    throw new Error("late or incorrect layer routing: " + left + "/" + right)
+                log("ROUTE|" + left + "|" + right)
+            }
             const tag = mode === "default" ? (side() || "Deck") : activeModes()[modeIdx].name
             const idx = mode === "default" ? run : globalRun
             log("T0|" + idx + "|" + tag + "|" + t0 + "|set=" + set + "|from=" + before + "|to=" + afterIdx + "|cpuset=" + Math.round(cpuSet))
-            stage = 5; waitUntil = t0 + 1000
+            stage = 5; waitUntil = t0 + (rapid ? 1 : 1000)
         } else if (stage === 5) {
+            if (cold && run === 0) {
+                const delta = tr("/Engine/Deck1/Track/TrackPosition").unnormalized - playheadBefore
+                const path = tr("/Engine/Deck3/Track/TrackNetworkPath").string
+                if (!(delta > 0) || !tr("/Engine/Deck1/PlayState").state) throw new Error("Deck 1 stopped")
+                if (!tr("/Engine/Deck3/Track/SongLoaded").state || !path || path === pathBefore) {
+                    if (now - t0 < 8000) return
+                    throw new Error("Deck 3 did not change tracks")
+                }
+                log("ADVANCE|" + modeIdx + "|delta=" + delta)
+            }
             // GUI CPU in the second after the toggle, less the reference second's (scaled to length).
             const post = cpu() - cpu0, span = Date.now() - t0
             const idx = mode === "default" ? run : globalRun
             log("GUI|" + idx + "|extra=" + Math.round(post - cpuPre * span / tPre) + "|post=" + Math.round(post) + "|pre=" + Math.round(cpuPre * span / tPre))
             if (census) { const after = snapshot(); log("NEW|" + idx + "|" + created(seen, after)); log("GONE|" + idx + "|" + created(after, seen)) }
             if (mode === "4d" && Config.device.name === "JP07" && activeModes()[modeIdx].name === "twodeck_4d_proxy") checkPair()
-            run++; globalRun++; stage = 3; waitUntil = now + 1000
+            run++; globalRun++; stage = 3; waitUntil = now + (rapid ? 0 : 1000)
         }
     }
 }

@@ -27,7 +27,7 @@ enum sc_pioneer_fx_mode {
     SC_PFX_SPACE = 5,      /* Pioneer Sound Color FX Space: lush multi-tap allpass reverb + delay */
     SC_PFX_FLANGER = 6,    /* #195 Jet Flanger: selector only, the master menu and its parser do not list it */
     SC_PFX_FILTER = 7,     /* Pioneer Sound Color FX Filter: bipolar 24 dB/oct resonant LPF/HPF */
-    /* 8..15: styles of the new Color FX engine (colorfx/cfx_all.h) only. The classic engine (sc_pfx_process, the PX
+    /* 8..17: styles of the new Color FX engine (colorfx/cfx_all.h) only. The classic engine (sc_pfx_process, the PX
      * selector, the master output) treats every one of them as OFF; 6 (the Jet Flanger) is "jet" in the new engine. */
     SC_PFX_CRUSH = 8,
     SC_PFX_ECHO = 9,
@@ -36,7 +36,9 @@ enum sc_pioneer_fx_mode {
     SC_PFX_REVERB = 12,
     SC_PFX_SWEEP = 13,
     SC_PFX_GATE_COMP = 14,
-    SC_PFX_AUTO_TUNE = 15
+    SC_PFX_AUTO_TUNE = 15,
+    SC_PFX_LOW_CUT_ECHO = 16,
+    SC_PFX_MOBIUS_SAW = 17
 };
 
 /* The delay ring holds one second at the highest render rate (96 kHz); the 48 kHz tuning below it is 500 ms .. 1 s of
@@ -214,6 +216,7 @@ static inline int sc_cfx_style_parse(const char *val)
         {"jet", SC_PFX_FLANGER}, {"crush", SC_PFX_CRUSH}, {"echo", SC_PFX_ECHO}, {"noise", SC_PFX_NOISE},
         {"pitch", SC_PFX_PITCH}, {"reverb", SC_PFX_REVERB}, {"sweep", SC_PFX_SWEEP},
         {"gate_comp", SC_PFX_GATE_COMP}, {"auto_tune", SC_PFX_AUTO_TUNE},
+        {"low_cut_echo", SC_PFX_LOW_CUT_ECHO}, {"mobius_saw", SC_PFX_MOBIUS_SAW},
     };
     for (size_t k = 0; k < sizeof names / sizeof names[0]; ++k)
         if (!strcmp(buf, names[k].name))

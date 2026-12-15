@@ -1141,6 +1141,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			return
 		}
 		if (_ro) _ro.scPendingTap = ""
+		if (id === "applemusic" && typeof scTryNativeMusic === "function" && scTryNativeMusic(id)) return
 		if (id !== "tidal" && scLoggedIn.indexOf(id) < 0) {
 			if (id !== "rekordbox" && id !== "nas" && id.indexOf("linkwebdav:") !== 0 && id.indexOf("linknas:") !== 0) {
 				root.scLoginOpen = id
@@ -4873,6 +4874,13 @@ SERVICES_MAIN = """
 	}
 	property int scLedBrightness: 100
 	property int scUIScale: 100
+	property bool scFxOffOnLoad: false
+	function scClearLoadedFx(deck) {
+		if (!root.scFxOffOnLoad || !root.scUiLoaded || !root.scHasMixer) return
+		// #468: never touch a shared send unit, assignment or Main FX.
+		const active = root.scTr("/Engine/Mixer/Channel" + deck + "/DJFx/Active")
+		if (active && active.state) active.state = false
+	}
 	property bool scStemsEqMode: false
 	// #383: opt-in Parameter arrows in Hot Cue mode trigger the active stem override.
 	property bool scHotCueParameterStems: false
@@ -5163,7 +5171,6 @@ SERVICES_MAIN = """
 		onTriggered: root.scSyncPadModeSlots()
 	}
 	property string scPioneerFx: "off"
-	property string scColorFxEngine: "classic"
 	property string scColorFxSlot: "all"
 	// Color FX Button = Per Sweep FX (color_fx_slot=per_sweep): each Sweep FX button plays its own style
 	// (pioneer_fx_<type>= in settings.conf, engine_ui_hook.c color_fx_route.h), Off by default; pioneer_fx= is kept
@@ -5187,14 +5194,8 @@ SERVICES_MAIN = """
 	readonly property var scCfxTypeLabels: scCfxTypeIds.map(function(t) { return t.charAt(0).toUpperCase() + t.slice(1) })
 	readonly property var scCfxSlotIds: ["all", "per_sweep"].concat(scCfxTypeIds)
 	readonly property var scCfxSlotLabels: ["All", "Per Sweep FX"].concat(scCfxTypeLabels)
-	readonly property var scCfxStyleIdsClassic: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-	readonly property var scCfxStyleLabelsClassic: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
-	readonly property var scCfxStyleIdsNew: ["jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune"]
-	readonly property var scCfxStyleLabelsNew: ["Jet", "Crush", "Echo", "Noise", "Pitch", "Reverb", "Sweep", "Gate Comp", "Auto Tune"]
-	readonly property var scCfxStyleIds: scColorFxEngine === "new" ? scCfxStyleIdsClassic.concat(scCfxStyleIdsNew) : scCfxStyleIdsClassic
-	readonly property var scCfxStyleLabels: scColorFxEngine === "new" ? scCfxStyleLabelsClassic.concat(scCfxStyleLabelsNew) : scCfxStyleLabelsClassic
-	readonly property var scCfxStyleIdsAll: scCfxStyleIdsClassic.concat(scCfxStyleIdsNew)
-	readonly property var scCfxStyleLabelsAll: scCfxStyleLabelsClassic.concat(scCfxStyleLabelsNew)
+	readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"]
+	readonly property var scCfxStyleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter", "Jet", "Crush", "Echo", "Noise", "Pitch", "Reverb", "Sweep", "Gate Comp", "Auto Tune", "Low Cut Echo", "Mobius Saw"]
 	function scCfxOverride(type) {
 		return type === "filter" ? scPioneerFxFilter : type === "noise" ? scPioneerFxNoise : type === "echo" ? scPioneerFxEcho
 			: type === "wash" ? scPioneerFxWash : type === "reverb" ? scPioneerFxReverb : "off"
@@ -5211,10 +5212,7 @@ SERVICES_MAIN = """
 	// pioneerFxFilter=... query key for a Sweep FX type.
 	function scCfxOverrideKey(type) { return "pioneerFx" + type.charAt(0).toUpperCase() + type.slice(1) }
 	function scCfxStyleLabel(id) {
-		let i = scCfxStyleIds.indexOf(id)
-		if (i >= 0) return scCfxStyleLabels[i]
-		i = scCfxStyleIdsAll.indexOf(id)
-		return scCfxStyleLabelsAll[Math.max(0, i)]
+		return scCfxStyleLabels[Math.max(0, scCfxStyleIds.indexOf(id))]
 	}
 	property string scFxTimeMode: "beats"
 	property int scFxTimeMs: 500
@@ -5513,6 +5511,7 @@ SERVICES_MAIN = """
 	property var scCloudAvailable: []
 	property var scSources: []
 	property var scLoggedIn: []
+	property var scAmHelperConfigured: null // unknown until a full console snapshot
 	property bool scTidalLoggedIn: false
 	property bool scTidalSynthetic: false
 	property string scScope: ""
@@ -6561,9 +6560,9 @@ SERVICES_MAIN = """
 					scTransitionFxView.enabled = on
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
+			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
-			else if (key === "colorFxEngine") scColorFxEngine = val === "new" ? "new" : "classic"
 			else if (key === "colorFxSlot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
@@ -7113,6 +7112,7 @@ SERVICES_MAIN = """
 		if (Array.isArray(v.sources) && !scSameItems(scSources, v.sources)) scSources = v.sources
 		if (Array.isArray(v.loggedIn) && !scSameItems(scLoggedIn, v.loggedIn)) scLoggedIn = v.loggedIn
 		scTidalLoggedIn = !!v.tidalLoggedIn
+		if (typeof v.amHelperConfigured === "boolean") scAmHelperConfigured = v.amHelperConfigured
 		scTidalSynthetic = !!v.tidalSynthetic
 		if (v.scope !== undefined) scScope = v.scope
 		scRekordboxName = v.rekordboxName || ""
@@ -7162,6 +7162,7 @@ SERVICES_MAIN = """
 			else if (v.ui_scale !== undefined) scUIScale = parseInt(v.ui_scale) || 100
 			if (v.stemsEqMode !== undefined) scStemsEqMode = !!v.stemsEqMode
 			else if (v.stems_eq_mode !== undefined) scStemsEqMode = v.stems_eq_mode === "1" || v.stems_eq_mode === 1 || v.stems_eq_mode === true
+			if (v.fxOffOnLoad !== undefined) scFxOffOnLoad = !!v.fxOffOnLoad
 			if (v.hotCueParameterStems !== undefined) scHotCueParameterStems = !!v.hotCueParameterStems
 			else if (v.hot_cue_parameter_stems !== undefined) scHotCueParameterStems = v.hot_cue_parameter_stems === "1" || v.hot_cue_parameter_stems === 1 || v.hot_cue_parameter_stems === true
 			if (v.beatJumpPads !== undefined) scBeatJumpPads = !!v.beatJumpPads
@@ -7201,8 +7202,6 @@ SERVICES_MAIN = """
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
-			if (v.colorFxEngine !== undefined) scColorFxEngine = v.colorFxEngine === "new" ? "new" : "classic"
-			else if (v.color_fx_engine !== undefined) scColorFxEngine = v.color_fx_engine === "new" ? "new" : "classic"
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
 			else if (v.color_fx_slot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
 			for (const t of ["filter", "noise", "echo", "wash", "reverb"]) {
@@ -7295,7 +7294,6 @@ SERVICES_MAIN = """
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
 		root.scShadowDebug = false
 		root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off" // only styles are saved
-		root.scColorFxEngine = "classic"
 		let searchFields = ["song", "artist"]
 		root.scStagelinqTimeout = 5 // never written at 5 s (stock)
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
@@ -7324,12 +7322,12 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
-			else if (key === "color_fx_engine") root.scColorFxEngine = val === "new" ? "new" : "classic"
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
+			else if (key === "fx_off_on_load") root.scFxOffOnLoad = val === "1" || val === "true"
 			else if (key === "hot_cue_parameter_stems") root.scHotCueParameterStems = val === "1" || val === "true"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
@@ -7721,6 +7719,54 @@ SERVICES_MAIN = """
 		}
 		return false
 	}
+	// On supported mixers use Engine's own source selection (including its
+	// account dialog), never a guessed URL or the TIDAL carrier. The account
+	// button remains available to set up a separate EngineX library.
+	// Use the browser's delegate roles. QSortFilterProxyModel has no roles() method.
+	Component {
+		id: scMusicSource
+		QtObject {
+			readonly property string label: String(model.name || "").trim().toLowerCase()
+			readonly property bool streaming: model.typeText === "Streaming"
+			readonly property bool available: model.isEnabled === true
+		}
+	}
+	readonly property bool scMusicFallback: scAmHelperConfigured === false &&
+		["JC11S", "JP11S", "JP20", "JP21", "NH08S", "NH10", "JP24", "RMZ2"].indexOf(scBoard) >= 0 &&
+		scSources.indexOf("applemusic") >= 0 && scLoggedIn.indexOf("applemusic") < 0
+	Instantiator {
+		id: scMusicConnected
+		active: root.scMusicFallback
+		model: Planck.librarianController.browserSourceControllerPtr().connectedSourceModel()
+		delegate: scMusicSource
+	}
+	Instantiator {
+		id: scMusicAvailable
+		active: root.scMusicFallback
+		model: Planck.librarianController.browserSourceControllerPtr().availableSourceModel()
+		delegate: scMusicSource
+	}
+	function scTryNativeMusic(id) {
+		if (id !== "applemusic" || !scMusicFallback || scScopePending || scLogin || !scUiLoaded) return false
+		const src = Planck.librarianController.browserSourceControllerPtr()
+		if (!src) return false
+		for (let group = 0; group < 2; ++group) {
+			const rows = group ? scMusicAvailable : scMusicConnected
+			const list = group ? src.availableSourceModel() : src.connectedSourceModel()
+			if (!list || rows.count !== list.rowCount()) continue
+			for (let i = 0; i < rows.count; ++i) {
+				const row = rows.objectAt(i)
+				if (!row || !row.streaming || (group && !row.available)) continue
+				if (row.label !== "applemusic" && row.label !== "apple music") continue
+				scEnterTimer.stop()
+				scSelectPending = false
+				scTidalLoginPending = false
+				src.select(list.index(i, 0))
+				return true
+			}
+		}
+		return false
+	}
 	readonly property int scSourceNameRole: 257
 	function scSourceTypeText(model, row) {
 		const roles = model && model.roles ? model.roles() : null
@@ -7750,6 +7796,12 @@ SERVICES_MAIN = """
 		onTriggered: {
 @TIDAL_PAIRING@
 			if (scSelectPending) scSelectPending = !scSelectTidal()
+			// #435: the old provider's delegates can remain enabled during selection.
+			const carrier = Planck.librarianController.streamingInterfaceController
+			if (scSelectPending || !carrier || String(carrier.selectedProviderName || "").toLowerCase() !== "tidal") {
+				if (--scEnterTries <= 0) stop()
+				return
+			}
 			const row = scFindMyPlaylists(uiContainer)
 			if (row && row.enabled !== false) row.push()
 			if ((row && row.enabled !== false) || --scEnterTries <= 0) stop()
@@ -9245,6 +9297,13 @@ SERVICES_MAIN = """
 		model: root.scDeckList()
 		delegate: QtObject {
 			readonly property int deckIdx: parseInt(modelData)
+			property bool scFxReady: false
+			Component.onCompleted: scFxReady = true
+			readonly property bool scFxLoaded: {
+				const t = root.scHasMixer && root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded")
+				return !!(t && t.state)
+			}
+			onScFxLoadedChanged: if (scFxReady && scFxLoaded) root.scClearLoadedFx(deckIdx)
 			// Pads stay in Engine's own mode (HOT CUE) when a track loads (#71): they
 			// used to jump to STEMS for every stemmed track, which is every track.
 			readonly property QObjProperty pUri: Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(deckIdx))
@@ -10221,16 +10280,9 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
+    + switch_entry("FX Off on Track Load", "scFxOffOnLoad", "fxOffOnLoad", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
-		EntryBase.ListEntry {
-			text: "Color FX Engine"
-			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["classic", "new"]
-			values: ["Classic", "New"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxEngine))]
-			onSelected: function(index) { root.scCall("colorFxEngine=" + ids[index]) }
-		},
 		EntryBase.ListEntry {
 			text: "Color FX Button"
 			// Always offered with Color FX: Per Sweep FX needs no global style. Only the Sweep FX buttons the board has (scCfxSlotIds); a saved
@@ -11246,7 +11298,7 @@ COLOR_FX_TILE = """
 			height: 104
 			radius: 16
 			color: Style.surface03Color
-			readonly property var styleIds: root.scCfxStyleIds // ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			readonly property var styleIds: root.scCfxStyleIds
 			readonly property var styleLabels: root.scCfxStyleLabels
 			readonly property var slotIds: root.scCfxSlotIds // ["all", "per_sweep", "filter", "noise", "echo", "wash"(, "reverb")]
 			readonly property var slotLabels: root.scCfxSlotLabels
@@ -11392,10 +11444,11 @@ COLOR_FX_TILE = """
 				objectName: "ControlCenter_ColorFx_Popup"
 				parent: root
 				anchors.centerIn: parent
-				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, 640)
-				// 800x480 screens: smaller buttons and gaps, the Per Sweep FX layout stays about 410 px tall.
+				// On 800x480 the expanded 18-style list needs three rows, not five.
+				readonly property bool dense: compact && width >= 708
+				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, compact ? 752 : 640)
 				readonly property bool compact: (parent && parent.height > 0 ? parent.height : 800) < 620
-				readonly property int btnH: compact ? 40 : 48
+				readonly property int btnH: dense ? 36 : compact ? 40 : 48
 				padding: compact ? 14 : 20
 				z: typeof ZValues !== "undefined" ? ZValues.Modal : 1000
 				modal: true
@@ -11407,7 +11460,7 @@ COLOR_FX_TILE = """
 					border { width: 1; color: "#68707c" }
 				}
 				contentItem: Column {
-					spacing: scCfxPopup.compact ? 8 : 12
+					spacing: scCfxPopup.dense ? 5 : scCfxPopup.compact ? 8 : 12
 					Item {
 						width: parent.width
 						height: 38
@@ -11559,14 +11612,14 @@ COLOR_FX_TILE = """
 					Flow {
 						id: cfxStyleGrid
 						width: parent.width
-						readonly property int columns: width >= 500 ? 4 : 3
-						spacing: 8
+						readonly property int columns: scCfxPopup.dense && width >= 680 ? 6 : width >= 500 ? 4 : 3
+						spacing: scCfxPopup.dense ? 5 : 8
 						readonly property int cell: Math.floor((width - (columns - 1) * spacing) / columns)
 						Repeater {
 							model: scColorFxTile.styleIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-								width: index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
+								width: scCfxPopup.dense ? cfxStyleGrid.cell : index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
 								height: scCfxPopup.btnH
 								radius: 10
 								readonly property bool chosen: scColorFxTile.shownStyle === scColorFxTile.styleIds[index]
@@ -11580,7 +11633,7 @@ COLOR_FX_TILE = """
 									verticalAlignment: Text.AlignVCenter
 									elide: Text.ElideRight
 									text: root.scT(scColorFxTile.styleLabels[index])
-									font: Style.fontH3
+									font: scCfxPopup.dense ? Style.fontH4 : Style.fontH3
 									color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
 								}
 								MouseArea {
@@ -14387,6 +14440,32 @@ class PatchDict(dict):
         super().__setitem__(k, v)
 
 
+# #463: read the actual mixer mode, including changes made with SHIFT+CUE.
+# A two-column grid keeps the width constant on four-channel mixers.
+EQ_BADGES = """            Grid {
+                objectName: "EngineX_ChannelModes"
+                visible: typeof root !== "undefined" && root && root.scHasStemsEq && !root.scOff("stems-eq")
+                columns: 2
+                spacing: 2
+                Repeater {
+                    model: parent.visible ? (root.scCanFourDeck ? 4 : 2) : 0
+                    Text {
+                        readonly property var mode: root.scTr("/Engine/Mixer/Channel" + (index + 1) + "/ChannelStrip/Mode")
+                        readonly property bool stems: !!mode && mode.index === 1
+                        width: 38
+                        height: 20
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: (index + 1) + (mode ? (stems ? " ST" : " EQ") : " --")
+                        color: stems ? "#51d5fa" : "#eeeeee"
+                        font.pixelSize: 13
+                        font.bold: true
+                    }
+                }
+            }
+"""
+
+
 def edits(dev: bool):
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -15715,6 +15794,12 @@ def edits(dev: bool):
         # Stock TransitionFxEnable stays untouched in Control Center (active when
         # hasTransitionFx && !hasHardwareFaderFxButtons); UPFADER_ECHO_TILE hides itself there,
         # while Settings -> Mixer keeps Off / All Faders / Upfader Only synced with it.
+        v + "StatusBar/LegacyStatusBar.qml": [
+            ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null",
+             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null")],
+        v + "StatusBar/SideScreenStatusBar.qml": [
+            ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null",
+             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null")],
         v + "StatusBar/Buttons/TransitionFxButton.qml": [
             ("    visible: Config.audio.fx.hasTransitionFx && transitionFx && !Config.ui.hasTransitionFxSelectionPopup\n",
              '    visible: Config.audio.fx.hasTransitionFx && transitionFx && !Config.ui.hasTransitionFxSelectionPopup && (typeof root === "undefined" || !root || root.scHasMixer)\n'),
@@ -17173,7 +17258,7 @@ def edits(dev: bool):
          "        id: scBjPopup\n"
          "        objectName: \"EngineX_BeatJumpPopup_\" + beatJump.deckIndex\n"
          "        property real scCaretX: 69\n"
-         "        parent: (typeof Overlay !== \"undefined\" && Overlay && Overlay.overlay) ? Overlay.overlay : (typeof root !== \"undefined\" && root ? root : beatJump)\n"
+         "        parent: beatJump.Overlay.overlay || (typeof root !== \"undefined\" && root ? root : beatJump)\n"
          "        modal: false\n"
          "        dim: false\n"
          "        padding: 0\n"
@@ -18357,6 +18442,64 @@ def edits(dev: bool):
         "            Layout.topMargin: artistSong.titleTopPadding\n"
         '            scKeepScroll: ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0\n',
     ))
+    # #461: swapping one layer for another momentarily reports a different
+    # waveform count. Coalesce only the size calculation, never the layer,
+    # input target, visible deck identities or audio. Keep hidden loaders
+    # sized for the next swap; the ListView row itself still collapses.
+    wave_dir = "Skins/EngineOS/UI/CompositeControls/Waveforms/"
+    scaled[wave_dir + "Waveforms.qml"] = [(
+        "    readonly property int visibleWaveformCount: control.waveformViews.filter(",
+        """    readonly property bool scFastLayers: Config.device.name === "JP07" &&
+        !Config.device.isPlayer && !isPortrait && control.waveformOrientation === Qt.Horizontal
+    property int scStableCount: -1
+    function scCommitCount() { scStableCount = scRawCount }
+    onScRawCountChanged: if (scFastLayers) Qt.callLater(scCommitCount)
+    onScFastLayersChanged: scCommitCount()
+    Component.onCompleted: scCommitCount()
+    readonly property int visibleWaveformCount: scFastLayers && scStableCount >= 0 ? scStableCount : scRawCount
+    readonly property int scRawCount: control.waveformViews.filter(""",
+    )]
+    # A hidden vertical bank still binds four waveform renderers to each
+    # layer change. Leave its loaders in place and recreate their content
+    # only when entering vertical view. Keep other boards on the stock path.
+    vertical = []
+    for bank in ("left", "right"):
+        anchor = f"""                id: {bank}WaveformLoader
+                Layout.fillHeight: true
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignCenter
+
+                required property int modelData
+                readonly property PerformanceViewWaveformInterface waveformView: control.getWaveformView(modelData)
+                readonly property PerformanceViewDeckDataInterface deckData: waveformView && waveformView.deckData
+
+                active: waveformView"""
+        vertical.append((anchor, anchor + """ && !(Config.device.name === "JP07" &&
+                    !Config.device.isPlayer && !verticalWaveforms.isPortrait &&
+                    verticalWaveforms.control.waveformOrientation === Qt.Horizontal)"""))
+    scaled[wave_dir + "VerticalWaveforms.qml"] = vertical
+    scaled[wave_dir + "HorizontalWaveforms.qml"] = [(
+        "                    height: Math.min(horizontalWaveforms.waveformMaxHeight, parent.height) -",
+        """                    height: Math.min(horizontalWaveforms.waveformMaxHeight,
+                        Config.device.name === "JP07" && !Config.device.isPlayer &&
+                        !horizontalWaveforms.isPortrait && horizontalWaveforms.visible
+                            ? waveformsContainer.calculateHeight(true) : parent.height) -""",
+    )]
+    # Each horizontal Waveform also owns a second, invisible vertical
+    # subtree. Its slip renderer still processes active-deck changes.
+    scaled["Skins/EngineOS/UI/CompositeControls/Waveform/Waveform.qml"].extend([
+        ("        Item {\n            anchors.fill: parent\n            visible: waveform.waveformOrientation === Qt.Vertical\n",
+         """        Loader {
+            anchors.fill: parent
+            active: !(Config.device.name === "JP07" && !Config.device.isPlayer &&
+                !waveform.isPortrait && waveform.waveformOrientation === Qt.Horizontal)
+            sourceComponent: Item {
+            anchors.fill: parent
+            visible: waveform.waveformOrientation === Qt.Vertical
+"""),
+        ("        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor",
+         "            }\n        }\n    }\n\n    background: Rectangle {\n        color: waveform.backgroundColor"),
+    ])
     # Layer-switch fast path: keep bottom DeckPads persistent across switches while keeping stock decksSwapped
     # on MainViewResponsiveWaveforms so both units show Deck 1 top/left and Deck 2 bottom/right in 2 Waveforms.
     scaled["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"] = [

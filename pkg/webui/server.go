@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -36,8 +37,16 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
-//go:embed index.html
+//go:embed index.html audio/index.html audio/worker.js audio/preview.js audio/preview.wasm
 var assets embed.FS
+
+func audioPreviewFS() fs.FS {
+	dir, err := fs.Sub(assets, "audio")
+	if err != nil {
+		panic(err)
+	}
+	return dir
+}
 
 type Session struct {
 	ID         string `json:"id"`
@@ -420,6 +429,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /m/{provider}", s.phonePost)
 	s.mux.HandleFunc("GET /api/ui", s.uiStatus)
 	s.mux.HandleFunc("GET /api/logs", s.downloadLogs)
+	// The preview runs in the authenticated browser; no audio is uploaded.
+	s.mux.Handle("GET /api/audio-preview/", http.StripPrefix("/api/audio-preview/", http.FileServerFS(audioPreviewFS())))
 	s.mux.HandleFunc("GET /api/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /api/tracklists", s.tracklists)
