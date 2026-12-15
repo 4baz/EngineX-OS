@@ -69,7 +69,8 @@ class Docs5403LabelsTest(unittest.TestCase):
     def test_manual_lists_the_5403_settings_with_their_screen_names(self):
         sec2 = manual_section2()
         rows = i18n()
-        for label in ("Analysis Engine", "Color FX Engine", "Global Color FX Style"):
+        self.assertNotIn('text: "Color FX Engine"', BUILD_PACKS)
+        for label in ("Analysis Engine", "Color FX Button", "Global Color FX Style"):
             self.assertIn(f'text: "{label}"', BUILD_PACKS, label)
             self.assertIn(f"`{label}`", sec2, f"manual section 2 is missing {label}")
             for translation in rows[label][1:3]:

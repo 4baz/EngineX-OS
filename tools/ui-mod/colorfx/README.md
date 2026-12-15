@@ -24,4 +24,4 @@ host; a differential test reads them from a path given at run time and skips cle
 
 - Low Cut Echo (style 16) is post-fader where the spare node is available. COLOR controls send and low cut (300–2400 Hz); PARAM sets 75–675 ms, default about 375 ms. Two high-pass stages filter each repeat. Returning to centre stops the send; the tail decays. Reset invalidates the delay history without clearing audio buffers.
 - Mobius Saw (style 17) is a pre-fader generator. Turn left for a falling sweep and right for a rising one. Four octave-spaced voices wrap at zero weight. PARAM controls speed. Like Noise, it can sound without a playing track.
-- Both are Color FX only. The Classic engine and PX selector keep their existing IDs. Existing Echo (9), Noise (10), Jet, Crush and Pitch use the original EngineX processors. Saved styles use names, never the experimental PR's numeric aliases.
+- Both are Color FX only. The old engine setting is ignored. Spiral, Pitch Echo and Slip Roll still use the shared PX processors. Existing Echo (9), Noise (10), Jet, Crush and Pitch use the original EngineX processors. Saved styles use names, never the experimental PR's numeric aliases.

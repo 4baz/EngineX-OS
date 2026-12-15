@@ -21194,8 +21194,8 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
         self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
-        self.assertIn('readonly property var scCfxStyleIdsClassic: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]', bp.SERVICES_MAIN)
-        self.assertIn('readonly property var scCfxStyleIds: scColorFxEngine === "new" ?', bp.SERVICES_MAIN)
+        self.assertIn('readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter",', bp.SERVICES_MAIN)
+        self.assertNotIn("scColorFxEngine", bp.SERVICES_MAIN)
         self.assertIn("readonly property var styleIds: root.scCfxStyleIds", bp.COLOR_FX_TILE)
         self.assertIn("readonly property var slotIds: root.scCfxSlotIds", bp.COLOR_FX_TILE)
 
@@ -21311,8 +21311,8 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             self.assertIn(f'property string scPioneerFx{label}: "off"', main)
         block = main[main.index("// Color FX Button = Per Sweep FX"):main.index('property string scFxTimeMode: "beats"')]
         self.assertNotIn('"global"', block)  # the per-button rows have no Global any more
-        self.assertIn("readonly property var scCfxStyleIdsClassic: " + self.STYLE_IDS, main)
-        self.assertIn('readonly property var scCfxStyleIds: scColorFxEngine === "new" ?', main)
+        self.assertIn("readonly property var scCfxStyleIds: " + self.STYLE_IDS[:-1] + ",", main)
+        self.assertNotIn("scColorFxEngine", main)
         self.assertIn("readonly property var scCfxSlotIdsAll: " + self.SLOT_IDS, main)
         self.assertIn('readonly property bool scCfxPerSweep: scColorFxSlot === "per_sweep"', main)
         # per_sweep accepted by all three readers (query echo, /api/ui JSON in both spellings, settings.conf)
@@ -21331,11 +21331,11 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertIn('property string scPioneerFx: "off"', main)
         self.assertIn('property string scColorFxSlot: "all"', main)
 
-    def _node_root(self, board, engine="classic"):
+    def _node_root(self, board):
         """EmbeddedMain's Color FX state and functions, evaluated by node for one board."""
         main = bp.SERVICES_MAIN
         props = {}
-        for name in ("scCfxSlotIdsAll", "scCfxStyleIdsClassic", "scCfxStyleLabelsClassic", "scCfxStyleIdsNew", "scCfxStyleLabelsNew", "scCfxStyleIds", "scCfxStyleLabels", "scCfxStyleIdsAll", "scCfxStyleLabelsAll", "scCfxTypesByBoard"):
+        for name in ("scCfxSlotIdsAll", "scCfxStyleIds", "scCfxStyleLabels", "scCfxTypesByBoard"):
             props[name] = re.search(r"readonly property var %s: (.*)" % name, main).group(1)
         derived = []
         for name in ("scCfxTypeIds", "scCfxTypeLabels", "scCfxSlotIds", "scCfxSlotLabels"):
@@ -21346,16 +21346,15 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             body = extract_qml_js_block(main, sig)
             name, args = sig[len("function "):].split("(", 1)
             fns.append(f"o.{name} = function({args} {body};")
-        js = "const o = {scBoard: %s, scColorFxEngine: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % (json.dumps(board), json.dumps(engine))
+        js = "const o = {scBoard: %s, scColorFxSlot: 'all', scPioneerFx: 'off'};\n" % json.dumps(board)
         js += "".join(f"o.{t} = 'off';\n" for t in ("scPioneerFxFilter", "scPioneerFxNoise", "scPioneerFxEcho", "scPioneerFxWash", "scPioneerFxReverb"))
         js += "with (o) {\n" + "".join(f"o.{k} = {v};\n" for k, v in props.items()) + "".join(f"o.{k} = {v};\n" for k, v in derived) + "\n".join(fns) + "\n}\n"
         return js
 
     @unittest.skipUnless(shutil.which("node"), "node required")
-    def test_new_engine_adds_styles_and_classic_hides_them(self):
-        self._node(self._node_root("JP24", "classic") + (
-            "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, " + self.STYLE_IDS + "); console.log('OK');\n"))
-        self._node(self._node_root("JP24", "new") + (
+    def test_all_styles_without_engine_selector(self):
+        self.assertNotIn('text: "Color FX Engine"', bp.PLAYBACK_ENTRIES)
+        self._node(self._node_root("JP24") + (
             "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, "
             "['off','spiral','pitch_echo','slip_roll','dub_echo','space','filter','jet','crush','echo','noise','pitch','reverb','sweep','gate_comp','auto_tune','low_cut_echo','mobius_saw']); a.strictEqual(o.scCfxStyleLabel('mobius_saw'), 'Mobius Saw'); a.strictEqual(o.scCfxStyleLabel('low_cut_echo'), 'Low Cut Echo'); console.log('OK');\n"))
 
@@ -21513,7 +21512,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertNotIn("visible:", slots)
         # 800x480: smaller buttons
         self.assertIn("readonly property int btnH: dense ? 36 : compact ? 40 : 48", popup)
-        self.assertIn("compact && scColorFxTile.styleIds.length > 8", popup)
+        self.assertIn("compact && width >= 708", popup)
         self.assertIn("scCfxPopup.dense && width >= 680 ? 6", popup)
         self.assertIn("width: scCfxPopup.dense ? cfxStyleGrid.cell : index === 0", popup)
 
@@ -23877,10 +23876,7 @@ assert.equal(scPlaylistSelection(top,top,scAnalyzeDevice),"");
         self.assertIn("Nothing is re-analyzed", entries)
 
     @unittest.skipUnless(shutil.which("node"), "node needed for the settings.conf reader")
-    def test_settings_conf_without_the_new_keys_reads_engine_and_classic(self):
-        # A 5.4.0.2 settings.conf has neither key, and Go never writes color_fx_engine=classic (switching back
-        # to Classic deletes the line), so the deck's reader must fall back to Engine and Classic on every read,
-        # not keep the last value it saw.
+    def test_settings_conf_defaults_analyzer_and_ignores_retired_fx_switch(self):
         fn = re.search(r"function scParseSettingsConf\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0)
         script = f"""
 const assert = require('node:assert/strict');
@@ -23890,13 +23886,13 @@ function scFxMsInteger(v) {{ return parseInt(v) || 500; }}
 function scFxMsApply(m, v) {{}}
 {fn}
 const read = text => {{ scParseSettingsConf(text); return [state.scAnalyzer, state.scColorFxEngine]; }};
-assert.deepEqual(read(""), ["engine", "classic"], "empty file");
-assert.deepEqual(read("lang=en\\npioneer_fx=spiral\\nai_beatgrid=0\\n"), ["engine", "classic"], "5.4.0.2 file");
-assert.deepEqual(read("ai_beatgrid=0\\nanalysis_engine=beatgridx\\ncolor_fx_engine=new\\n"), ["beatgridx", "new"], "opt-in");
-assert.deepEqual(read("lang=en\\nai_beatgrid=0\\nanalysis_engine=engine\\n"), ["engine", "classic"], "back to Engine and Classic");
+assert.deepEqual(read(""), ["engine", undefined], "empty file");
+assert.deepEqual(read("lang=en\\npioneer_fx=spiral\\nai_beatgrid=0\\n"), ["engine", undefined], "5.4.0.2 file");
+assert.deepEqual(read("ai_beatgrid=0\\nanalysis_engine=beatgridx\\ncolor_fx_engine=new\\n"), ["beatgridx", undefined], "opt-in");
+assert.deepEqual(read("lang=en\\nai_beatgrid=0\\nanalysis_engine=engine\\n"), ["engine", undefined], "back to Engine");
 read("analysis_engine=beatgridx\\ncolor_fx_engine=new\\n");
-assert.deepEqual(read("lang=en\\n"), ["engine", "classic"], "keys gone on a re-read");
-assert.deepEqual(read("analysis_engine=auto\\ncolor_fx_engine=modern\\n"), ["engine", "classic"], "unknown values");
+assert.deepEqual(read("lang=en\\n"), ["engine", undefined], "keys gone on a re-read");
+assert.deepEqual(read("analysis_engine=auto\\ncolor_fx_engine=modern\\n"), ["engine", undefined], "unknown values");
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)

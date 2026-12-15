@@ -11,7 +11,7 @@
 #                              (DOC_SHOT_PAGES="library" renders only Profile -> Library, written as 26-profile-library.png;
 #                               DOC_SHOT_PAGES="analysis" renders the Analysis Engine row of Profile -> Library, written as
 #                               30-profile-library-analysis-engine.png (use it with DOC_SHOT_SET_PROPS='{"scAnalyzer":"beatgridx"}');
-#                               DOC_SHOT_PAGES="colorfx" renders Profile -> Playback on an all-in-one with Color FX Engine = New,
+#                               DOC_SHOT_PAGES="colorfx" renders Profile -> Playback on an all-in-one with the Color FX rows,
 #                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
@@ -25,10 +25,10 @@
 #   DOC_SHOT_CONSOLE_CLICK="stemsRefreshBtn"     Web Console buttons tapped after the page loaded
 #   DOC_SHOT_STEMS_FIXTURE=1   A stick with Stems of EngineX, the deck and Desktop in the sandbox (doc-shots-stems-fixture.py)
 #   DOC_SHOT_COLOR_FX=1        Write the Color FX ready heartbeat in the sandbox, as the hook does on an all-in-one, so the Color FX rows show
-#   DOC_SHOT_SETTINGS_CONF     Extra lines for the sandbox's ui/settings.conf, separated by \n (for example "color_fx_engine=new"). stream-sync
+#   DOC_SHOT_SETTINGS_CONF     Extra lines for the sandbox's ui/settings.conf, separated by \n (for example "pioneer_fx=low_cut_echo"). stream-sync
 #                              (the Web Console) reads them; the on-screen UI does not, see DOC_SHOT_SET_PROPS
 #   DOC_SHOT_SET_PROPS         With DOC_SHOT_SETTINGS_PAGES: JSON object of UI state properties set just before the shot, for example
-#                              '{"scColorFxEngine":"new"}' or '{"scAnalyzer":"beatgridx"}' (the sandbox UI is not signed in to stream-sync)
+#                              '{"scColorFxAvailable":true,"scPioneerFx":"low_cut_echo"}' or '{"scAnalyzer":"beatgridx"}' (the sandbox UI is not signed in to stream-sync)
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
 #   DOC_SHOT_PAGE_SHOTS=1      With DOC_SHOT_OVERLAP=1 and DOC_SHOT_RAW_DIR: also save one screenshot of every page the check walks,
@@ -377,7 +377,7 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_CONSOLE:-0}" = 1 ]; then
     done
     [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W"/raw/*-console.png "$DOC_SHOT_RAW_DIR"/; }
     # The window is DOC_SHOT_CONSOLE_HEIGHT (6600) CSS pixels tall, twice that in pixels. The boxes are for this page:
-    #   14 the Music section; 15 Deck display & audio down to the Color FX rows (Analysis engine, Color FX engine; JC11 with DOC_SHOT_COLOR_FX=1);
+    #   14 the Music section; 15 Deck display & audio down to the Color FX rows (Analysis engine, Color FX styles; JC11 with DOC_SHOT_COLOR_FX=1);
     #   36 the Extras section with Analyze library tracks opened (DOC_SHOT_CONSOLE_OPEN=libraryAnalyzeCard);
     #   35 the Library section with the Stems Manager listing a fixture stick (DOC_SHOT_STEMS_FIXTURE=1 DOC_SHOT_CONSOLE_CLICK=stemsRefreshBtn): only this one is written.
     python3 - "$W/raw" "$OUT_REPO" "${DOC_SHOT_STEMS_FIXTURE:-0}" "${DOC_SHOT_CONSOLE_OPEN:-}" <<'PY'
@@ -422,7 +422,7 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Library", "曲库", "曲庫"]'; rows='["Analysis Engine", "分析引擎", "Motor de análisis"]'
             elif [ "$page" = colorfx ]; then
-                # Profile -> Playback with Color FX Engine = New (DOC_SHOT_COLOR_FX=1, DOC_SHOT_SET_PROPS='{"scColorFxEngine":"new"}'):
+                # Profile -> Playback with the Color FX rows (DOC_SHOT_COLOR_FX=1, DOC_SHOT_SET_PROPS='{"scColorFxAvailable":true,"scPioneerFx":"low_cut_echo"}'):
                 # centre the Global Color FX Style row, which lists the new styles after the classic ones.
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Playback", "播放", "Reproducción"]'; rows='["Global Color FX Style", "全局 Color FX 风格", "全域 Color FX 風格", "Estilo Color FX global"]'

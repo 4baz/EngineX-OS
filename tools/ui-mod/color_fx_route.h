@@ -5,9 +5,8 @@
  *
  * Settings (/data/enginex/ui/settings.conf), all optional:
  *   color_fx_slot=<slot>          Color FX Button: all (default), per_sweep, filter, noise, echo, wash, reverb
- *   color_fx_engine=<engine>      classic (default; anything but "new") or new (the recreated processors, colorfx/)
- *   pioneer_fx=<style>            Global Color FX Style (off, spiral, pitch_echo, slip_roll, dub_echo, space, filter; with
- *                                 the new engine also jet, crush, echo, noise, pitch, reverb, sweep, gate_comp, auto_tune, low_cut_echo, mobius_saw)
+ *   pioneer_fx=<style>            Global Color FX Style (off, spiral, pitch_echo, slip_roll, dub_echo, space, filter,
+ *                                 jet, crush, echo, noise, pitch, reverb, sweep, gate_comp, auto_tune, low_cut_echo, mobius_saw)
  *   pioneer_fx_<type>=<style>     per Sweep FX button, <type> = filter, noise, echo, wash, reverb; <style> = off or one
  *                                 of the styles above. Absent, unknown text, or the old "global" value: off.
  *
@@ -156,16 +155,7 @@ static inline int cfx_type_style(int style, int slot, unsigned overrides, int ty
     return style && cfx_slot_matches(slot, type) ? style : SC_PFX_OFF;
 }
 
-/* ---- the engine switch ---- */
-/* color_fx_engine= value: 1 = new, anything else (including empty and unknown text) = classic. */
-static inline int cfx_parse_engine(const char *s) {
-    if (!s) return 0;
-    while (*s == ' ' || *s == '\t') ++s;
-    size_t n = strcspn(s, " \t\r\n");
-    return cfx_word_is(s, n, "new") ? 1 : 0;
-}
-
-/* The style the engine can play: the classic engine plays only the classic styles (new-only ones and jet are stock). */
+/* With no mixer engine, only the shared fallback processors are available. */
 static inline int cfx_engine_style(int engine_new, int style) {
     if (style < SC_PFX_OFF || style > SC_PFX_MOBIUS_SAW) return SC_PFX_OFF;
     return engine_new || sc_cfx_style_is_classic(style) ? style : SC_PFX_OFF;

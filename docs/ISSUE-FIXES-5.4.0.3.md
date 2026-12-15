@@ -100,6 +100,7 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 
 | Change | Source | Regression |
 | --- | --- | --- |
+| **Color FX (#454)** | One list of 17 styles, including Low Cut Echo and Mobius Saw. Older assignments keep their names; mixer presets use the current processors regardless of the retired engine flag. | 637 |
 | **FX Off on Track Load (#468)** | Channel-only FX switch in the UI pack and console | 672 |
 | **Read-only media (#466)** | edisksd mount policy, applied on insertion | 673 |
 | **EQ / Stems indicators (#463)** | Live channel status by Quantize | 674 |

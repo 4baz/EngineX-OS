@@ -5170,7 +5170,6 @@ SERVICES_MAIN = """
 		onTriggered: root.scSyncPadModeSlots()
 	}
 	property string scPioneerFx: "off"
-	property string scColorFxEngine: "classic"
 	property string scColorFxSlot: "all"
 	// Color FX Button = Per Sweep FX (color_fx_slot=per_sweep): each Sweep FX button plays its own style
 	// (pioneer_fx_<type>= in settings.conf, engine_ui_hook.c color_fx_route.h), Off by default; pioneer_fx= is kept
@@ -5194,14 +5193,8 @@ SERVICES_MAIN = """
 	readonly property var scCfxTypeLabels: scCfxTypeIds.map(function(t) { return t.charAt(0).toUpperCase() + t.slice(1) })
 	readonly property var scCfxSlotIds: ["all", "per_sweep"].concat(scCfxTypeIds)
 	readonly property var scCfxSlotLabels: ["All", "Per Sweep FX"].concat(scCfxTypeLabels)
-	readonly property var scCfxStyleIdsClassic: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-	readonly property var scCfxStyleLabelsClassic: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
-	readonly property var scCfxStyleIdsNew: ["jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"]
-	readonly property var scCfxStyleLabelsNew: ["Jet", "Crush", "Echo", "Noise", "Pitch", "Reverb", "Sweep", "Gate Comp", "Auto Tune", "Low Cut Echo", "Mobius Saw"]
-	readonly property var scCfxStyleIds: scColorFxEngine === "new" ? scCfxStyleIdsClassic.concat(scCfxStyleIdsNew) : scCfxStyleIdsClassic
-	readonly property var scCfxStyleLabels: scColorFxEngine === "new" ? scCfxStyleLabelsClassic.concat(scCfxStyleLabelsNew) : scCfxStyleLabelsClassic
-	readonly property var scCfxStyleIdsAll: scCfxStyleIdsClassic.concat(scCfxStyleIdsNew)
-	readonly property var scCfxStyleLabelsAll: scCfxStyleLabelsClassic.concat(scCfxStyleLabelsNew)
+	readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"]
+	readonly property var scCfxStyleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter", "Jet", "Crush", "Echo", "Noise", "Pitch", "Reverb", "Sweep", "Gate Comp", "Auto Tune", "Low Cut Echo", "Mobius Saw"]
 	function scCfxOverride(type) {
 		return type === "filter" ? scPioneerFxFilter : type === "noise" ? scPioneerFxNoise : type === "echo" ? scPioneerFxEcho
 			: type === "wash" ? scPioneerFxWash : type === "reverb" ? scPioneerFxReverb : "off"
@@ -5218,10 +5211,7 @@ SERVICES_MAIN = """
 	// pioneerFxFilter=... query key for a Sweep FX type.
 	function scCfxOverrideKey(type) { return "pioneerFx" + type.charAt(0).toUpperCase() + type.slice(1) }
 	function scCfxStyleLabel(id) {
-		let i = scCfxStyleIds.indexOf(id)
-		if (i >= 0) return scCfxStyleLabels[i]
-		i = scCfxStyleIdsAll.indexOf(id)
-		return scCfxStyleLabelsAll[Math.max(0, i)]
+		return scCfxStyleLabels[Math.max(0, scCfxStyleIds.indexOf(id))]
 	}
 	property string scFxTimeMode: "beats"
 	property int scFxTimeMs: 500
@@ -6571,7 +6561,6 @@ SERVICES_MAIN = """
 			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
-			else if (key === "colorFxEngine") scColorFxEngine = val === "new" ? "new" : "classic"
 			else if (key === "colorFxSlot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
@@ -7210,8 +7199,6 @@ SERVICES_MAIN = """
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
-			if (v.colorFxEngine !== undefined) scColorFxEngine = v.colorFxEngine === "new" ? "new" : "classic"
-			else if (v.color_fx_engine !== undefined) scColorFxEngine = v.color_fx_engine === "new" ? "new" : "classic"
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
 			else if (v.color_fx_slot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
 			for (const t of ["filter", "noise", "echo", "wash", "reverb"]) {
@@ -7304,7 +7291,6 @@ SERVICES_MAIN = """
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
 		root.scShadowDebug = false
 		root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off" // only styles are saved
-		root.scColorFxEngine = "classic"
 		let searchFields = ["song", "artist"]
 		root.scStagelinqTimeout = 5 // never written at 5 s (stock)
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
@@ -7333,7 +7319,6 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
-			else if (key === "color_fx_engine") root.scColorFxEngine = val === "new" ? "new" : "classic"
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
@@ -10248,14 +10233,6 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
 		EntryBase.ListEntry {
-			text: "Color FX Engine"
-			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["classic", "new"]
-			values: ["Classic", "New"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxEngine))]
-			onSelected: function(index) { root.scCall("colorFxEngine=" + ids[index]) }
-		},
-		EntryBase.ListEntry {
 			text: "Color FX Button"
 			// Always offered with Color FX: Per Sweep FX needs no global style. Only the Sweep FX buttons the board has (scCfxSlotIds); a saved
 			// button the board lacks lights no button.
@@ -11270,7 +11247,7 @@ COLOR_FX_TILE = """
 			height: 104
 			radius: 16
 			color: Style.surface03Color
-			readonly property var styleIds: root.scCfxStyleIds // ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			readonly property var styleIds: root.scCfxStyleIds
 			readonly property var styleLabels: root.scCfxStyleLabels
 			readonly property var slotIds: root.scCfxSlotIds // ["all", "per_sweep", "filter", "noise", "echo", "wash"(, "reverb")]
 			readonly property var slotLabels: root.scCfxSlotLabels
@@ -11417,8 +11394,8 @@ COLOR_FX_TILE = """
 				parent: root
 				anchors.centerIn: parent
 				// On 800x480 the expanded 18-style list needs three rows, not five.
-				readonly property bool dense: compact && scColorFxTile.styleIds.length > 8
-				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, dense ? 752 : 640)
+				readonly property bool dense: compact && width >= 708
+				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, compact ? 752 : 640)
 				readonly property bool compact: (parent && parent.height > 0 ? parent.height : 800) < 620
 				readonly property int btnH: dense ? 36 : compact ? 40 : 48
 				padding: compact ? 14 : 20

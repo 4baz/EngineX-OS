@@ -1121,8 +1121,6 @@ static void test_color_fx_route(void)
           sc_cfx_style_parse("sweep") == SC_PFX_SWEEP && sc_cfx_style_parse("gate_comp") == SC_PFX_GATE_COMP &&
           sc_cfx_style_parse("auto_tune") == SC_PFX_AUTO_TUNE && sc_cfx_style_parse("filter") == SC_PFX_FILTER &&
           sc_cfx_style_parse("6") == SC_PFX_OFF && sc_cfx_style_parse("bogus") == SC_PFX_OFF && sc_cfx_style_parse(NULL) == SC_PFX_OFF);
-    CHECK(cfx_parse_engine("new\n") == 1 && cfx_parse_engine(" new") == 1 && cfx_parse_engine("classic") == 0 &&
-          cfx_parse_engine("News") == 0 && cfx_parse_engine("") == 0 && cfx_parse_engine(NULL) == 0);
     /* the classic engine never plays a new-only style, and a stored one prepares nothing */
     CHECK(cfx_engine_style(0, SC_PFX_REVERB) == SC_PFX_OFF && cfx_engine_style(0, SC_PFX_FLANGER) == SC_PFX_OFF &&
           cfx_engine_style(0, SC_PFX_FILTER) == SC_PFX_FILTER && cfx_engine_style(1, SC_PFX_REVERB) == SC_PFX_REVERB &&

@@ -1094,11 +1094,11 @@ static void test_settings(void) {
     write_conf(board, "JC11\n");
     struct { const char *text; int engine, style, slot; } cases[] = {
         {"pioneer_fx=reverb\ncolor_fx_engine=new\n", 1, SC_PFX_REVERB, CFX_SLOT_ALL},
-        {"pioneer_fx=reverb\n", 0, SC_PFX_REVERB, CFX_SLOT_ALL},
-        {"color_fx_engine=classic\npioneer_fx=crush\n", 0, SC_PFX_CRUSH, CFX_SLOT_ALL},
-        {"color_fx_engine=NEW\npioneer_fx=echo\n", 0, SC_PFX_ECHO, CFX_SLOT_ALL},
-        {"color_fx_engine=turbo\n", 0, 0, CFX_SLOT_ALL},
-        {"color_fx_engine=\n", 0, 0, CFX_SLOT_ALL},
+        {"pioneer_fx=reverb\n", 1, SC_PFX_REVERB, CFX_SLOT_ALL},
+        {"color_fx_engine=classic\npioneer_fx=crush\n", 1, SC_PFX_CRUSH, CFX_SLOT_ALL},
+        {"color_fx_engine=NEW\npioneer_fx=echo\n", 1, SC_PFX_ECHO, CFX_SLOT_ALL},
+        {"color_fx_engine=turbo\n", 1, 0, CFX_SLOT_ALL},
+        {"color_fx_engine=\n", 1, 0, CFX_SLOT_ALL},
         {"color_fx_engine=new\n", 1, 0, CFX_SLOT_ALL},
         {"color_fx_engine=new\npioneer_fx=jet\n", 1, SC_PFX_FLANGER, CFX_SLOT_ALL},
         {"color_fx_engine=new\npioneer_fx=6\n", 1, 0, CFX_SLOT_ALL},
@@ -1108,7 +1108,7 @@ static void test_settings(void) {
         {"color_fx_engine=new\npioneer_fx=sweep\n", 1, SC_PFX_SWEEP, CFX_SLOT_ALL},
         {"color_fx_engine=new\npioneer_fx=pitch\n", 1, SC_PFX_PITCH, CFX_SLOT_ALL},
         {"color_fx_engine=new\npioneer_fx=noise\n", 1, SC_PFX_NOISE, CFX_SLOT_ALL},
-        {"pioneer_fx=dub_echo\n", 0, SC_PFX_DUB_ECHO, CFX_SLOT_ALL},
+        {"pioneer_fx=dub_echo\n", 1, SC_PFX_DUB_ECHO, CFX_SLOT_ALL},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
         world_reset();
@@ -1134,18 +1134,23 @@ static void test_settings(void) {
     lim_poll_once();
     assert(cfx_engine_new == 1 && cfxn_failed_any == 0 && cfxn[0].fail == 0 && !cfx_classic_armed);
 
-    /* the engine switch alone changes only the engine: banks for it are prepared by the poll before it is published */
+    /* Adding or removing the legacy key must not tear down an active effect. */
     world_reset();
     claim(0);
     write_conf(conf, "pioneer_fx=reverb\ncolor_fx_engine=new\nled_brightness=90\n");
     lim_poll_once();
     assert(cfx_engine_new == 1 && bstate(0, 0) == SC_PFX_READY && cfxn[0].bank[0].effect == CFX_REVERB);
-    write_conf(conf, "pioneer_fx=reverb\nled_brightness=91\n"); /* back to classic: published at once, a stored new style plays stock */
-    lim_poll_once();
-    assert(cfx_engine_new == 0 && cfx_style == SC_PFX_REVERB && !cfx_any_style());
     knob(0, 0.9f);
-    assert(stock_blocks(0, 20));
-    /* players have no channel knob: classic, no style */
+    assert(until_live(0, 200, NULL) >= 0);
+    int bank = live(0);
+    write_conf(conf, "pioneer_fx=reverb\nled_brightness=91\n");
+    lim_poll_once();
+    assert(cfx_engine_new && cfx_style == SC_PFX_REVERB && cfx_any_style());
+    write_conf(conf, "color_fx_engine=classic\npioneer_fx=reverb\nled_brightness=92\n");
+    lim_poll_once();
+    run(0, 20, NULL);
+    assert(cfx_engine_new && bank == live(0) && cfxn[0].bank[bank-1].effect == CFX_REVERB);
+    /* Players have no channel knob. */
     write_conf(board, "JP07\n");
     write_conf(conf, "pioneer_fx=reverb\ncolor_fx_engine=new\nled_brightness=92\n");
     lim_poll_once();
