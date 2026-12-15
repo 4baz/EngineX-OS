@@ -56,7 +56,7 @@ func TestColorFXEngineSetting(t *testing.T) {
 		t.Fatalf("reload %+v", r)
 	}
 	// every style of the new engine, global and per button, in and out
-	for _, style := range []string{"jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune"} {
+	for _, style := range []string{"jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"} {
 		code, got = post("pioneerFx=" + style + "&colorFxSlot=per_sweep&pioneerFxFilter=" + style + "&pioneerFxReverb=" + style)
 		if code != http.StatusOK || got.PioneerFx != style || got.PioneerFxFilter != style || got.PioneerFxReverb != style {
 			t.Errorf("style %s: %d %+v", style, code, got)

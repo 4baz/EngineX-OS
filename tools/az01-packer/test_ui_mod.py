@@ -21357,7 +21357,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, " + self.STYLE_IDS + "); console.log('OK');\n"))
         self._node(self._node_root("JP24", "new") + (
             "const a = require('assert'); a.deepStrictEqual(o.scCfxStyleIds, "
-            "['off','spiral','pitch_echo','slip_roll','dub_echo','space','filter','jet','crush','echo','noise','pitch','reverb','sweep','gate_comp','auto_tune']); console.log('OK');\n"))
+            "['off','spiral','pitch_echo','slip_roll','dub_echo','space','filter','jet','crush','echo','noise','pitch','reverb','sweep','gate_comp','auto_tune','low_cut_echo','mobius_saw']); a.strictEqual(o.scCfxStyleLabel('mobius_saw'), 'Mobius Saw'); a.strictEqual(o.scCfxStyleLabel('low_cut_echo'), 'Low Cut Echo'); console.log('OK');\n"))
 
     def _node(self, script):
         r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
@@ -21512,7 +21512,10 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         slots = popup.split('id: cfxSlotGrid', 1)[1].split("Repeater", 1)[0]
         self.assertNotIn("visible:", slots)
         # 800x480: smaller buttons
-        self.assertIn("readonly property int btnH: compact ? 40 : 48", popup)
+        self.assertIn("readonly property int btnH: dense ? 36 : compact ? 40 : 48", popup)
+        self.assertIn("compact && scColorFxTile.styleIds.length > 8", popup)
+        self.assertIn("scCfxPopup.dense && width >= 680 ? 6", popup)
+        self.assertIn("width: scCfxPopup.dense ? cfxStyleGrid.cell : index === 0", popup)
 
     def test_lit_popup_buttons_have_dark_text_with_contrast(self):
         tile = bp.COLOR_FX_TILE

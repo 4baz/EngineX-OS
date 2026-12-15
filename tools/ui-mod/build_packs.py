@@ -5196,8 +5196,8 @@ SERVICES_MAIN = """
 	readonly property var scCfxSlotLabels: ["All", "Per Sweep FX"].concat(scCfxTypeLabels)
 	readonly property var scCfxStyleIdsClassic: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
 	readonly property var scCfxStyleLabelsClassic: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
-	readonly property var scCfxStyleIdsNew: ["jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune"]
-	readonly property var scCfxStyleLabelsNew: ["Jet", "Crush", "Echo", "Noise", "Pitch", "Reverb", "Sweep", "Gate Comp", "Auto Tune"]
+	readonly property var scCfxStyleIdsNew: ["jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"]
+	readonly property var scCfxStyleLabelsNew: ["Jet", "Crush", "Echo", "Noise", "Pitch", "Reverb", "Sweep", "Gate Comp", "Auto Tune", "Low Cut Echo", "Mobius Saw"]
 	readonly property var scCfxStyleIds: scColorFxEngine === "new" ? scCfxStyleIdsClassic.concat(scCfxStyleIdsNew) : scCfxStyleIdsClassic
 	readonly property var scCfxStyleLabels: scColorFxEngine === "new" ? scCfxStyleLabelsClassic.concat(scCfxStyleLabelsNew) : scCfxStyleLabelsClassic
 	readonly property var scCfxStyleIdsAll: scCfxStyleIdsClassic.concat(scCfxStyleIdsNew)
@@ -11416,10 +11416,11 @@ COLOR_FX_TILE = """
 				objectName: "ControlCenter_ColorFx_Popup"
 				parent: root
 				anchors.centerIn: parent
-				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, 640)
-				// 800x480 screens: smaller buttons and gaps, the Per Sweep FX layout stays about 410 px tall.
+				// On 800x480 the expanded 18-style list needs three rows, not five.
+				readonly property bool dense: compact && scColorFxTile.styleIds.length > 8
+				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, dense ? 752 : 640)
 				readonly property bool compact: (parent && parent.height > 0 ? parent.height : 800) < 620
-				readonly property int btnH: compact ? 40 : 48
+				readonly property int btnH: dense ? 36 : compact ? 40 : 48
 				padding: compact ? 14 : 20
 				z: typeof ZValues !== "undefined" ? ZValues.Modal : 1000
 				modal: true
@@ -11431,7 +11432,7 @@ COLOR_FX_TILE = """
 					border { width: 1; color: "#68707c" }
 				}
 				contentItem: Column {
-					spacing: scCfxPopup.compact ? 8 : 12
+					spacing: scCfxPopup.dense ? 5 : scCfxPopup.compact ? 8 : 12
 					Item {
 						width: parent.width
 						height: 38
@@ -11583,14 +11584,14 @@ COLOR_FX_TILE = """
 					Flow {
 						id: cfxStyleGrid
 						width: parent.width
-						readonly property int columns: width >= 500 ? 4 : 3
-						spacing: 8
+						readonly property int columns: scCfxPopup.dense && width >= 680 ? 6 : width >= 500 ? 4 : 3
+						spacing: scCfxPopup.dense ? 5 : 8
 						readonly property int cell: Math.floor((width - (columns - 1) * spacing) / columns)
 						Repeater {
 							model: scColorFxTile.styleIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-								width: index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
+								width: scCfxPopup.dense ? cfxStyleGrid.cell : index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
 								height: scCfxPopup.btnH
 								radius: 10
 								readonly property bool chosen: scColorFxTile.shownStyle === scColorFxTile.styleIds[index]
@@ -11604,7 +11605,7 @@ COLOR_FX_TILE = """
 									verticalAlignment: Text.AlignVCenter
 									elide: Text.ElideRight
 									text: root.scT(scColorFxTile.styleLabels[index])
-									font: Style.fontH3
+									font: scCfxPopup.dense ? Style.fontH4 : Style.fontH3
 									color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
 								}
 								MouseArea {

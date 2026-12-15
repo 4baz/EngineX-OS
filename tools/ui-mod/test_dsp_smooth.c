@@ -1094,11 +1094,26 @@ static void test_color_fx_route(void)
     /* the last line for a key wins; the old global clears it */
     CHECK(cfx_override_line(w, "pioneer_fx_filter=global\n") == cfx_override_set(w, CFX_TYPE_FILTER, 0u));
     CHECK(cfx_override_set(w, CFX_TYPE_NONE, 3u) == w && cfx_override_set(w, CFX_TYPE_FILTER, 99u) == w);
-    /* the new engine's styles fit the per-button nibble: Jet (6, the selector's Jet Flanger) and 8..15 are accepted now,
+    CHECK(sc_cfx_style_parse("low_cut_echo") == 16 && sc_cfx_style_parse("mobius_saw") == 17);
+    CHECK(sc_pioneer_fx_parse("low_cut_echo") == 0 && sc_pioneer_fx_parse("mobius_saw") == 0);
+    CHECK(sc_cfx_style_parse("echo") == 9 && sc_cfx_style_parse("noise") == 10);
+    for (int t = 2; t <= 6; ++t) {
+        unsigned prev = 0x0fedc900u;
+        for (unsigned v = 0; v <= 17; ++v) {
+            unsigned next = cfx_override_set(prev, t, v);
+            CHECK(cfx_override_get(next, t) == v);
+            for (int k = 2; k <= 6; ++k)
+                if (k != t) CHECK(cfx_override_get(next, k) == ((prev >> (4 * k)) & 15u));
+            CHECK(cfx_override_set(next, t, (prev >> (4 * t)) & 15u) == prev);
+            CHECK(cfx_engine_style(1, (int)v) == (int)v);
+            if (v >= 8) CHECK(cfx_engine_style(0, (int)v) == 0);
+        }
+    }
+    /* Jet (6, the selector's Jet Flanger) and 8..17 are accepted now,
      * anything past the last one is not; the selector and the master output keep rejecting 6 (sc_pioneer_fx_parse). */
     CHECK(cfx_override_get(cfx_override_set(w, CFX_TYPE_FILTER, SC_PFX_FLANGER), CFX_TYPE_FILTER) == SC_PFX_FLANGER);
     CHECK(cfx_override_get(cfx_override_set(w, CFX_TYPE_ECHO, SC_PFX_AUTO_TUNE), CFX_TYPE_ECHO) == SC_PFX_AUTO_TUNE);
-    CHECK(cfx_override_set(w, CFX_TYPE_FILTER, SC_PFX_AUTO_TUNE + 1) == w && cfx_override_set(w, CFX_TYPE_FILTER, 16u) == w);
+    CHECK(cfx_override_set(w, CFX_TYPE_FILTER, 18u) == w && cfx_override_set(w, CFX_TYPE_FILTER, 32u) == w);
     CHECK(sc_pioneer_fx_parse("jet") == SC_PFX_OFF && sc_pioneer_fx_parse("reverb") == SC_PFX_OFF);
     CHECK(sc_cfx_style_parse("jet") == SC_PFX_FLANGER && sc_cfx_style_parse("crush") == SC_PFX_CRUSH &&
           sc_cfx_style_parse("echo\n") == SC_PFX_ECHO && sc_cfx_style_parse("noise") == SC_PFX_NOISE &&
@@ -1111,7 +1126,7 @@ static void test_color_fx_route(void)
     /* the classic engine never plays a new-only style, and a stored one prepares nothing */
     CHECK(cfx_engine_style(0, SC_PFX_REVERB) == SC_PFX_OFF && cfx_engine_style(0, SC_PFX_FLANGER) == SC_PFX_OFF &&
           cfx_engine_style(0, SC_PFX_FILTER) == SC_PFX_FILTER && cfx_engine_style(1, SC_PFX_REVERB) == SC_PFX_REVERB &&
-          cfx_engine_style(1, 16) == SC_PFX_OFF && cfx_engine_style(1, -1) == SC_PFX_OFF);
+          cfx_engine_style(1, 18) == SC_PFX_OFF && cfx_engine_style(1, -1) == SC_PFX_OFF);
     CHECK(!cfx_route_plays_engine(0, SC_PFX_REVERB, CFX_SLOT_ALL, 0u) && cfx_route_plays_engine(1, SC_PFX_REVERB, CFX_SLOT_ALL, 0u));
     CHECK(!cfx_route_plays_engine(0, 0, CFX_SLOT_PER_SWEEP, cfx_override_set(0u, CFX_TYPE_ECHO, SC_PFX_CRUSH)) &&
           cfx_route_plays_engine(1, 0, CFX_SLOT_PER_SWEEP, cfx_override_set(0u, CFX_TYPE_ECHO, SC_PFX_CRUSH)));

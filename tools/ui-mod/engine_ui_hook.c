@@ -1686,7 +1686,7 @@ static __attribute__((unused)) int px_write_ready(const char *path) { return rea
 static const char *cfx_ready_path = CFX_READY;
 enum { CFX_CHANNELS = 4 };
 static int cfx_installed, cfx_style, cfx_slot; /* cfx_style: pioneer_fx=, cfx_slot: color_fx_slot= */
-/* pioneer_fx_<type>= styles, one nibble per CFX_TYPE_* (color_fx_route.h); 0 = every button off. Only read with
+/* pioneer_fx_<type>= styles, five bits per CFX_TYPE_* (color_fx_route.h); 0 = every button off. Only read with
  * cfx_slot == CFX_SLOT_PER_SWEEP. Written by the settings worker after it prepared the banks, read once per block. */
 static unsigned cfx_overrides;
 /* color_fx_engine=new (players: never): the recreated processors play the styles below; 0 = classic, bit for bit as before. */
@@ -1809,12 +1809,14 @@ static int cfxn_effect_of(int style) {
     case SC_PFX_SWEEP: return CFX_SWEEP;
     case SC_PFX_GATE_COMP: return CFX_GATE_COMP;
     case SC_PFX_AUTO_TUNE: return CFX_AUTO_TUNE;
+    case SC_PFX_LOW_CUT_ECHO: return CFX_LOW_CUT_ECHO;
+    case SC_PFX_MOBIUS_SAW: return CFX_MOBIUS_SAW;
     default: return -1;
     }
 }
 /* Post-fader (the spare node) so the tail rings out when the channel fader closes. */
 static int cfxn_is_post(int effect) {
-    return effect == CFX_ECHO || effect == CFX_DUB_ECHO || effect == CFX_REVERB || effect == CFX_SPACE;
+    return effect == CFX_ECHO || effect == CFX_LOW_CUT_ECHO || effect == CFX_DUB_ECHO || effect == CFX_REVERB || effect == CFX_SPACE;
 }
 static unsigned cfxn_rate_want(void) {
     unsigned r = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);

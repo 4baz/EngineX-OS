@@ -205,7 +205,7 @@ var (
 	uiUIScales = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	// The classic seven first, then Jet (the selector's Jet Flanger, 6 in the hook) and the new engine's other eight; the new ones
 	// only play with color_fx_engine=new and are stored either way (the classic engine plays them as stock).
-	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune"}
+	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"}
 	uiColorFxEngines      = []string{"classic", "new"}
 	uiColorFxSlots        = []string{"all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"}
 	uiPioneerFxOverrides  = uiPioneerFxModes // a Sweep FX button's own style: off or one of the global styles

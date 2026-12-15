@@ -24,7 +24,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EFFECTS = ["filter", "crush", "echo", "dub_echo", "noise", "pitch", "reverb", "space", "sweep", "jet", "gate_comp", "auto_tune"]
+EFFECTS = ["filter", "crush", "echo", "dub_echo", "noise", "pitch", "reverb", "space", "sweep", "jet", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"]
 BLOCKS_SHORT = [1, 7, 64, 128, 512, 1024, 2048]
 
 

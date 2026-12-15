@@ -229,11 +229,12 @@ static void publish(int engine, int style, int slot, unsigned overrides) {
 static void claim(int k) { knob(k, 0.5f); } /* hook_cfx_value claims the channel's node */
 
 #ifndef BASE_API
-static const struct { int style; const char *name; int effect; int post; } STY[12] = {
+static const struct { int style; const char *name; int effect; int post; } STY[CFX_EFFECT_COUNT] = {
     {SC_PFX_FILTER, "filter", CFX_FILTER, 0}, {SC_PFX_CRUSH, "crush", CFX_CRUSH, 0}, {SC_PFX_ECHO, "echo", CFX_ECHO, 1},
     {SC_PFX_DUB_ECHO, "dub_echo", CFX_DUB_ECHO, 1}, {SC_PFX_NOISE, "noise", CFX_NOISE, 0}, {SC_PFX_PITCH, "pitch", CFX_PITCH, 0},
     {SC_PFX_REVERB, "reverb", CFX_REVERB, 1}, {SC_PFX_SPACE, "space", CFX_SPACE, 1}, {SC_PFX_SWEEP, "sweep", CFX_SWEEP, 0},
     {SC_PFX_FLANGER, "jet", CFX_JET, 0}, {SC_PFX_GATE_COMP, "gate_comp", CFX_GATE_COMP, 0}, {SC_PFX_AUTO_TUNE, "auto_tune", CFX_AUTO_TUNE, 0},
+    {SC_PFX_LOW_CUT_ECHO, "low_cut_echo", CFX_LOW_CUT_ECHO, 1}, {SC_PFX_MOBIUS_SAW, "mobius_saw", CFX_MOBIUS_SAW, 0},
 };
 #endif
 #ifdef CFXN_PRINT
@@ -341,18 +342,17 @@ static void test_sizes_and_map(void) {
     assert(sizeof cfxn_mem[0][0] == sizeof(union cfx_any));
     for (int e = 0; e < CFX_EFFECT_COUNT; ++e) assert(cfx_effect_size(e) <= sizeof(union cfx_any) && cfx_effect_size(e) > 0);
     int seen = 0;
-    for (unsigned i = 0; i < 12; ++i) { assert(cfxn_effect_of(STY[i].style) == STY[i].effect); seen |= 1 << STY[i].effect; assert(cfxn_is_post(STY[i].effect) == STY[i].post); }
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) { assert(cfxn_effect_of(STY[i].style) == STY[i].effect); seen |= 1 << STY[i].effect; assert(cfxn_is_post(STY[i].effect) == STY[i].post); }
     assert(seen == (1 << CFX_EFFECT_COUNT) - 1);
-    assert(cfxn_effect_of(SC_PFX_OFF) < 0 && cfxn_effect_of(SC_PFX_SPIRAL) < 0 && cfxn_effect_of(SC_PFX_PITCH_ECHO) < 0 && cfxn_effect_of(SC_PFX_SLIP_ROLL) < 0 && cfxn_effect_of(16) < 0);
-    /* every style fits the per-button nibble of color_fx_route.h */
-    assert(SC_PFX_AUTO_TUNE <= 15);
+    assert(cfxn_effect_of(SC_PFX_OFF) < 0 && cfxn_effect_of(SC_PFX_SPIRAL) < 0 && cfxn_effect_of(SC_PFX_PITCH_ECHO) < 0 && cfxn_effect_of(SC_PFX_SLIP_ROLL) < 0 && cfxn_effect_of(18) < 0);
+    assert(SC_PFX_AUTO_TUNE == 15 && SC_PFX_LOW_CUT_ECHO == 16 && SC_PFX_MOBIUS_SAW == 17);
     printf("sizes: union cfx_any %zu bytes, new-engine .bss %zu bytes (%u channels x 2 banks + scratch), classic sc_pfx_instance %zu bytes x %u\n",
            sizeof(union cfx_any), sizeof cfxn_mem + sizeof cfxn, CFX_CHANNELS, sizeof(struct sc_pfx_instance), CFX_CHANNELS);
 }
 
 /* ---- 3. knob centre = stock, bit for bit; classic engine plays no new-only style ---- */
 static void test_centre_is_stock(void) {
-    for (unsigned i = 0; i < 12; ++i) {
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) {
         world_reset();
         claim(0);
         publish(1, STY[i].style, CFX_SLOT_ALL, 0);
@@ -363,12 +363,12 @@ static void test_centre_is_stock(void) {
         publish(0, STY[i].style, CFX_SLOT_ALL, 0);
         for (float v = 0.0f; v <= 1.0f; v += 0.25f) { knob(0, v); assert(stock_blocks(0, 6) && !live(0) && !cfx_channels[0].dsp.current); }
     }
-    PR("centre band and classic engine: stock bit for bit for all 12 styles\n");
+    PR("centre band and classic engine: stock bit for bit for all 14 styles\n");
 }
 
 /* ---- 2/4/5. every style: engage with the knob already off centre, steady play, tail, hand-back ---- */
 static void test_every_style(void) {
-    for (unsigned i = 0; i < 12; ++i) {
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) {
         for (int side = 0; side < 2; ++side) {
             const float kv = side ? 0.93f : 0.07f;
             world_reset();
@@ -448,6 +448,7 @@ static float steady_step(int style, float kv) {
 }
 static void test_style_changes(void) {
     static const struct { int from, to; } pairs[] = {
+        {SC_PFX_ECHO, SC_PFX_LOW_CUT_ECHO}, {SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW}, {SC_PFX_MOBIUS_SAW, SC_PFX_NOISE},
         {SC_PFX_FILTER, SC_PFX_CRUSH}, {SC_PFX_FILTER, SC_PFX_FLANGER}, {SC_PFX_CRUSH, SC_PFX_NOISE},     /* pre -> pre */
         {SC_PFX_ECHO, SC_PFX_REVERB}, {SC_PFX_DUB_ECHO, SC_PFX_SPACE}, {SC_PFX_REVERB, SC_PFX_ECHO},        /* post -> post */
         {SC_PFX_FILTER, SC_PFX_ECHO}, {SC_PFX_SPACE, SC_PFX_FILTER}, {SC_PFX_NOISE, SC_PFX_REVERB},         /* across the fader */
@@ -569,7 +570,7 @@ static void test_pending_and_retain(void) {
 
 /* ---- 7. render rate changes ---- */
 static void test_rate_changes(void) {
-    for (unsigned i = 0; i < 12; ++i) {
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) {
         world_reset();
         claim(0);
         publish(1, STY[i].style, CFX_SLOT_ALL, 0);
@@ -789,7 +790,7 @@ static void test_handback_latency(void) {
 /* ---- 7e. handovers on a bright, full-scale signal: engage, back to centre, to Off; every style, both sides ---- */
 static void test_bright_handovers(void) {
     float worst_ratio = 0.0f;
-    for (unsigned i = 0; i < 12; ++i)
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i)
         for (int side = 0; side < 2; ++side)
             for (int how = 0; how < 3; ++how) { /* 0 engage, 1 back to centre, 2 style Off with the knob left off centre */
                 world_reset();
@@ -823,7 +824,7 @@ static void test_bright_handovers(void) {
                     abort();
                 }
             }
-    PR("bright full-scale handovers: all 12 styles within 3 x the dry signal's step (worst x%.2f)\n", worst_ratio);
+    PR("bright full-scale handovers: all 14 styles within 3 x the dry signal's step (worst x%.2f)\n", worst_ratio);
     (void)worst_ratio;
 }
 
@@ -832,7 +833,7 @@ static void test_fallbacks(void) {
     test_take_race();
 
     /* unsupported render rate (outside 22.05..96 kHz): the classic twin of Filter / Dub Echo / Space, stock for the rest */
-    for (unsigned i = 0; i < 12; ++i) {
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) {
         world_reset();
         claim(0);
         cfx_render_rate = 11025;
@@ -851,7 +852,7 @@ static void test_fallbacks(void) {
     cfxn_service_channel(0, 99, 48000); /* cfx_create fails for an unknown effect */
     assert(cfxn[0].fail == cfxn_fail_word(99, 48000) && cfxn_failed_any == 1);
     assert(bstate(0, 0) == SC_PFX_DIRTY && bstate(0, 1) == SC_PFX_DIRTY);
-    for (unsigned i = 0; i < 12; ++i) {
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) {
         world_reset();
         claim(0);
         cfxn[0].fail = cfxn_fail_word(STY[i].effect, 48000);
@@ -876,7 +877,7 @@ static void test_fallbacks(void) {
     run(0, 80, NULL);
     assert(!live(0) && cfx_channels[0].dsp.current);
     /* NULL post-fader node: the post styles play on the main node */
-    for (unsigned i = 0; i < 12; ++i) {
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) {
         if (!STY[i].post) continue;
         world_reset();
         ctl[0].spare = NULL;
@@ -1026,7 +1027,7 @@ static void test_engine_switch(void) {
 /* ---- 11. hostile input: never NaN or inf, never past the clamp ---- */
 static void test_hostile_input(void) {
     static const float poison[] = {NAN, INFINITY, -INFINITY, 1.0e30f, -1.0e30f, 3.0e38f, 65536.0f, 0.0f};
-    for (unsigned i = 0; i < 12; ++i) {
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i) {
         world_reset();
         claim(0);
         publish(1, STY[i].style, CFX_SLOT_ALL, 0);
@@ -1046,7 +1047,7 @@ static void test_hostile_input(void) {
         run(0, 60, &m);
         assert(m.peak > 1e-4f || STY[i].effect == CFX_GATE_COMP);
     }
-    PR("hostile input (NaN, inf, 1e30): all 12 styles stay finite and inside the clamp\n");
+    PR("hostile input (NaN, inf, 1e30): all 14 styles stay finite and inside the clamp\n");
 }
 
 /* ---- 12. hand-back is a sum-to-one fade: with a transparent stock (gain 1) the output never swells ---- */
