@@ -475,6 +475,8 @@ type uiSettings struct {
 	// Engine start, so the Control Center row asks before applying it.
 	UIScale              int      `json:"uiScale"`
 	StemsEqMode          bool     `json:"stemsEqMode"`
+	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
+	ReadOnlyMedia        bool     `json:"readOnlyMedia"`
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
 	BeatJumpPads         bool     `json:"beatJumpPads"`
 	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
@@ -828,6 +830,10 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "stems_eq_mode":
 			v.StemsEqMode = val == "1" || strings.EqualFold(val, "true")
+		case "fx_off_on_load":
+			v.FxOffOnLoad = val == "1" || strings.EqualFold(val, "true")
+		case "read_only_media":
+			v.ReadOnlyMedia = val == "1" || strings.EqualFold(val, "true")
 		case "hot_cue_parameter_stems":
 			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "beat_jump_pads":
@@ -1165,6 +1171,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.StemsEqMode {
 		text += "stems_eq_mode=1\n"
+	}
+	if v.FxOffOnLoad {
+		text += "fx_off_on_load=1\n"
+	}
+	if v.ReadOnlyMedia {
+		text += "read_only_media=1\n"
 	}
 	if v.HotCueParameterStems {
 		text += "hot_cue_parameter_stems=1\n"
@@ -1992,6 +2004,24 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.StemsEqMode = b
+	}
+	if q.Has("fxOffOnLoad") {
+		b, ok := parseBoolParam(q.Get("fxOffOnLoad"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FxOffOnLoad = b
+	}
+	if q.Has("readOnlyMedia") {
+		b, ok := parseBoolParam(q.Get("readOnlyMedia"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ReadOnlyMedia = b
 	}
 	if q.Has("hotCueParameterStems") {
 		b, ok := parseBoolParam(q.Get("hotCueParameterStems"))

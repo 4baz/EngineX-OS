@@ -4873,6 +4873,13 @@ SERVICES_MAIN = """
 	}
 	property int scLedBrightness: 100
 	property int scUIScale: 100
+	property bool scFxOffOnLoad: false
+	function scClearLoadedFx(deck) {
+		if (!root.scFxOffOnLoad || !root.scUiLoaded || !root.scHasMixer) return
+		// #468: never touch a shared send unit, assignment or Main FX.
+		const active = root.scTr("/Engine/Mixer/Channel" + deck + "/DJFx/Active")
+		if (active && active.state) active.state = false
+	}
 	property bool scStemsEqMode: false
 	// #383: opt-in Parameter arrows in Hot Cue mode trigger the active stem override.
 	property bool scHotCueParameterStems: false
@@ -6561,6 +6568,7 @@ SERVICES_MAIN = """
 					scTransitionFxView.enabled = on
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
+			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
 			else if (key === "colorFxEngine") scColorFxEngine = val === "new" ? "new" : "classic"
@@ -7162,6 +7170,7 @@ SERVICES_MAIN = """
 			else if (v.ui_scale !== undefined) scUIScale = parseInt(v.ui_scale) || 100
 			if (v.stemsEqMode !== undefined) scStemsEqMode = !!v.stemsEqMode
 			else if (v.stems_eq_mode !== undefined) scStemsEqMode = v.stems_eq_mode === "1" || v.stems_eq_mode === 1 || v.stems_eq_mode === true
+			if (v.fxOffOnLoad !== undefined) scFxOffOnLoad = !!v.fxOffOnLoad
 			if (v.hotCueParameterStems !== undefined) scHotCueParameterStems = !!v.hotCueParameterStems
 			else if (v.hot_cue_parameter_stems !== undefined) scHotCueParameterStems = v.hot_cue_parameter_stems === "1" || v.hot_cue_parameter_stems === 1 || v.hot_cue_parameter_stems === true
 			if (v.beatJumpPads !== undefined) scBeatJumpPads = !!v.beatJumpPads
@@ -7330,6 +7339,7 @@ SERVICES_MAIN = """
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
+			else if (key === "fx_off_on_load") root.scFxOffOnLoad = val === "1" || val === "true"
 			else if (key === "hot_cue_parameter_stems") root.scHotCueParameterStems = val === "1" || val === "true"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
@@ -7750,6 +7760,12 @@ SERVICES_MAIN = """
 		onTriggered: {
 @TIDAL_PAIRING@
 			if (scSelectPending) scSelectPending = !scSelectTidal()
+			// #435: the old provider's delegates can remain enabled during selection.
+			const carrier = Planck.librarianController.streamingInterfaceController
+			if (scSelectPending || !carrier || String(carrier.selectedProviderName || "").toLowerCase() !== "tidal") {
+				if (--scEnterTries <= 0) stop()
+				return
+			}
 			const row = scFindMyPlaylists(uiContainer)
 			if (row && row.enabled !== false) row.push()
 			if ((row && row.enabled !== false) || --scEnterTries <= 0) stop()
@@ -9245,6 +9261,13 @@ SERVICES_MAIN = """
 		model: root.scDeckList()
 		delegate: QtObject {
 			readonly property int deckIdx: parseInt(modelData)
+			property bool scFxReady: false
+			Component.onCompleted: scFxReady = true
+			readonly property bool scFxLoaded: {
+				const t = root.scHasMixer && root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded")
+				return !!(t && t.state)
+			}
+			onScFxLoadedChanged: if (scFxReady && scFxLoaded) root.scClearLoadedFx(deckIdx)
 			// Pads stay in Engine's own mode (HOT CUE) when a track loads (#71): they
 			// used to jump to STEMS for every stemmed track, which is every track.
 			readonly property QObjProperty pUri: Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(deckIdx))
@@ -10221,6 +10244,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
+    + switch_entry("FX Off on Track Load", "scFxOffOnLoad", "fxOffOnLoad", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
 		EntryBase.ListEntry {
@@ -14387,6 +14411,32 @@ class PatchDict(dict):
         super().__setitem__(k, v)
 
 
+# #463: read the actual mixer mode, including changes made with SHIFT+CUE.
+# A two-column grid keeps the width constant on four-channel mixers.
+EQ_BADGES = """            Grid {
+                objectName: "EngineX_ChannelModes"
+                visible: typeof root !== "undefined" && root && root.scHasStemsEq && !root.scOff("stems-eq")
+                columns: 2
+                spacing: 2
+                Repeater {
+                    model: parent.visible ? (root.scCanFourDeck ? 4 : 2) : 0
+                    Text {
+                        readonly property var mode: root.scTr("/Engine/Mixer/Channel" + (index + 1) + "/ChannelStrip/Mode")
+                        readonly property bool stems: !!mode && mode.index === 1
+                        width: 38
+                        height: 20
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: (index + 1) + (mode ? (stems ? " ST" : " EQ") : " --")
+                        color: stems ? "#51d5fa" : "#eeeeee"
+                        font.pixelSize: 13
+                        font.bold: true
+                    }
+                }
+            }
+"""
+
+
 def edits(dev: bool):
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -15715,6 +15765,12 @@ def edits(dev: bool):
         # Stock TransitionFxEnable stays untouched in Control Center (active when
         # hasTransitionFx && !hasHardwareFaderFxButtons); UPFADER_ECHO_TILE hides itself there,
         # while Settings -> Mixer keeps Off / All Faders / Upfader Only synced with it.
+        v + "StatusBar/LegacyStatusBar.qml": [
+            ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null",
+             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null")],
+        v + "StatusBar/SideScreenStatusBar.qml": [
+            ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null",
+             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null")],
         v + "StatusBar/Buttons/TransitionFxButton.qml": [
             ("    visible: Config.audio.fx.hasTransitionFx && transitionFx && !Config.ui.hasTransitionFxSelectionPopup\n",
              '    visible: Config.audio.fx.hasTransitionFx && transitionFx && !Config.ui.hasTransitionFxSelectionPopup && (typeof root === "undefined" || !root || root.scHasMixer)\n'),
@@ -17173,7 +17229,7 @@ def edits(dev: bool):
          "        id: scBjPopup\n"
          "        objectName: \"EngineX_BeatJumpPopup_\" + beatJump.deckIndex\n"
          "        property real scCaretX: 69\n"
-         "        parent: (typeof Overlay !== \"undefined\" && Overlay && Overlay.overlay) ? Overlay.overlay : (typeof root !== \"undefined\" && root ? root : beatJump)\n"
+         "        parent: beatJump.Overlay.overlay || (typeof root !== \"undefined\" && root ? root : beatJump)\n"
          "        modal: false\n"
          "        dim: false\n"
          "        padding: 0\n"

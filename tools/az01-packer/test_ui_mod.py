@@ -10810,6 +10810,69 @@ class SourceScreenBrowseQmlScopeTest(unittest.TestCase):
 
 
 
+class ChannelLoadTest(unittest.TestCase):
+    def test_modes_follow_independent_channels(self):
+        # Evaluate the actual badge bindings, including a missing translator.
+        expr = lambda prefix: next(l.split(prefix, 1)[1] for l in bp.EQ_BADGES.splitlines() if prefix in l)
+        js = """
+const assert = require('assert');
+const modes = [{index:0}, {index:1}, null, {index:0}];
+const root = {scTr(path) {
+    const match = path.match(/^[/]Engine[/]Mixer[/]Channel([1-4])[/]ChannelStrip[/]Mode$/);
+    return modes[Number(match[1])-1];
+}};
+function label(index) {
+    const mode = """ + expr("readonly property var mode: ") + """;
+    const stems = """ + expr("readonly property bool stems: ") + """;
+    return """ + expr("text: ") + """;
+}
+assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 EQ']);
+modes[3].index = 1;
+assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 ST']);
+"""
+        subprocess.run(["node", "-e", js], check=True)
+
+    def test_read_only_warning(self):
+        html = (REPO / "pkg/webui/index.html").read_text()
+        start = "for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>"
+        handler = start + extract_qml_js_block(html, start) + ";"
+        subprocess.run(["node", "-e", """
+const assert = require("assert");
+const e={dataset:{toggle:"readOnlyMedia"}, checked:true}, document={querySelectorAll:()=>[e]};
+let consent=false, posts=[], warnings=0;
+function why() {}
+function showUI() {}
+function t(k) {return k}
+function confirm(msg) {assert.equal(msg,"sReadOnlyMedia"); warnings++; return consent}
+async function post(url) {posts.push(url)}
+""" + handler + """
+(async () => {
+    await e.onchange(); assert(!e.checked); assert.equal(posts.length,0);
+    consent=true; e.checked=true; await e.onchange();
+    e.checked=false; await e.onchange();
+    assert.equal(warnings,2);
+    assert.deepEqual(posts,["ui?readOnlyMedia=1","ui?readOnlyMedia=0"]);
+})().catch(err => {console.error(err);process.exitCode=1});
+"""], check=True)
+
+    def test_fx_only_for_loaded_channel(self):
+        fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scClearLoadedFx(")
+        subprocess.run(["node", "-e", """
+const assert = require('assert');
+const root = {scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false};
+const fx = {state:true};
+root.scTr = path => {assert.equal(path, '/Engine/Mixer/Channel2/DJFx/Active'); return fx};
+function scClearLoadedFx(deck) {""" + fn + """}
+scClearLoadedFx(2); assert(fx.state);
+root.scFxOffOnLoad=true; root.scHasMixer=false;
+scClearLoadedFx(2); assert(fx.state);
+root.scHasMixer=true;
+scClearLoadedFx(2); assert(!fx.state);
+fx.state=true; scClearLoadedFx(2); assert(!fx.state);
+root.scTr=()=>null; scClearLoadedFx(2);
+"""], check=True)
+
+
 class PrimeGoTidalQRTest(unittest.TestCase):
     @staticmethod
     def function(qml, name):
@@ -11028,7 +11091,15 @@ function stop() { stops++; }
 function enterTick() {
 """ + timer_body + """
 }
+// A still-visible Apple Music delegate must never be pushed by the carrier timer.
+si.selectedProviderName = 'Apple Music';
+mockRow.enabled = true;
 scEnterTries = 3; scSelectPending = false;
+enterTick();
+assert.equal(pushes, 0);
+si.selectedProviderName = 'TIDAL';
+mockRow.enabled = false;
+scEnterTries = 3;
 enterTick();
 assert.equal(pushes, 0); assert.equal(stops, 0); assert.equal(scEnterTries, 2);
 mockRow = { enabled: true, push() { pushes++; } };
@@ -21788,7 +21859,9 @@ RowLayout {
         icon_block = bj.split('objectName: "Deck_BeatJump_Icon"', 1)[1].split('objectName: "Deck_BeatJump_Text"', 1)[0]
         self.assertNotIn("/Track/BeatJump/JumpBack", icon_block)
         self.assertIn("onClicked: beatJump.scOpenBjPopup()", icon_block)
-        self.assertIn('parent: (typeof Overlay !== "undefined" && Overlay && Overlay.overlay) ? Overlay.overlay :', bj)
+        # Query the owning item: resolving the popup's own Overlay requires its parent.
+        self.assertIn('parent: beatJump.Overlay.overlay || (typeof root !== "undefined" && root ? root : beatJump)', bj)
+        self.assertNotIn('parent: (typeof Overlay', bj)
 
         open_fn = PlayerBeatJumpPadModeTest.function(bj, "scOpenBjPopup")
         script = f"""

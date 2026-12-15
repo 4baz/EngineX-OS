@@ -218,6 +218,8 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tColorFxWash"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxWash" data-i18n-aria="tColorFxWash"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxReverb"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxReverb" data-i18n-aria="tColorFxReverb"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tFxOffOnLoad"></b><span class="sub" data-i18n="sFxOffOnLoad"></span></div><label class="sw"><input type="checkbox" data-toggle="fxOffOnLoad"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tReadOnlyMedia"></b><span class="sub" data-i18n="sReadOnlyMedia"></span></div><label class="sw"><input type="checkbox" data-toggle="readOnlyMedia"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoMode"></b><span class="sub" data-i18n="sFineTempoMode"></span></div><label class="sw"><input type="checkbox" data-toggle="fineTempoMode"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoRange"></b><span class="sub" data-i18n="sFineTempoRange"></span></div><select id="fineTempoRange" data-i18n-aria="tFineTempoRange"><option value="1">±1%</option><option value="2">±2%</option><option value="4">±4%</option><option value="6">±6%</option><option value="8">±8%</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx1"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx1" aria-label="FX 1"></select></div>
@@ -516,6 +518,10 @@ sFxTimeMode:['Spiral / Pitch Echo / Dub Echo only: default timing or 10–4000 m
 fxBeats:['Default (Off)','默认（关闭）','預設（關閉）','Predeterminado (desactivado)'],
 tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jump','Pitch Bend 按鍵改為 Beat Jump','Pitch Bend → Beat Jump'],
 sPitchBendBeatJump:['Mixstream: - / + pitch-bend buttons trigger Beat Jump back/forward (Shift keeps Speed Range)','Mixstream：- / + 推音按键改为前后 Beat Jump（按住 Shift 仍调速度范围）','Mixstream：- / + 推音按鍵改為前後 Beat Jump（按住 Shift 仍調速度範圍）','Mixstream: los botones - / + de pitch bend hacen Beat Jump atrás/adelante (Shift mantiene Speed Range)'],
+tFxOffOnLoad:['FX Off on Track Load', '载入时关闭效果', '載入時關閉效果', 'Apagar FX al cargar'],
+sFxOffOnLoad:['Only the loaded channel. Main FX stays on.', '载入时仅关闭该通道效果，保留主效果。', '載入時僅關閉該通道效果，保留主效果。', 'Solo el canal cargado. Se mantiene el FX principal.'],
+tReadOnlyMedia:['Read-only media', '只读媒体', '唯讀媒體', 'Medios de solo lectura'],
+sReadOnlyMedia:['Eject and reconnect USB/SD. Cues, analysis and library changes cannot be saved to these drives.', '请弹出并重新连接 USB/SD。无法写入提示点、分析和曲库更改。', '請退出再重新連接 USB/SD。無法寫入提示點、分析與曲庫變更。', 'Expulsa y reconecta USB/SD. No se guardarán cues, análisis ni cambios de biblioteca.'],
 tFineTempoMode:['Fine Tempo Mode','精细速度模式','精細速度模式','Modo de tempo fino'],
 sFineTempoMode:['Hold Shift and press - and + pitch-bend buttons together to lock current tempo as base and scale the fader to Fine Tempo Range after returning to 0','按住 Shift 并同时按下 - 和 + 推音按键，将当前速度锁定为基准，推子归零后按精细速度范围微调','按住 Shift 並同時按下 - 和 + 推音按鍵，將目前速度鎖定為基準，推桿歸零後依精細速度範圍微調','Mantén Shift y pulsa juntos los botones - y + de pitch bend para fijar el tempo actual como base y escalar el fader al rango fino tras volver a 0'],
 tFineTempoRange:['Fine Tempo Range','精细速度范围','精細速度範圍','Rango de tempo fino'],
@@ -1058,6 +1064,7 @@ function showUI(v){lastUI=v;
  setVal('analyzer',v.analyzer==='beatgridx'?'beatgridx':'engine');
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
+ tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
  const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');
@@ -1112,7 +1119,9 @@ $('rbxShare').onchange=()=>action(async()=>showUI(await post('ui?rekordboxShare=
 $('bootRetry').onclick=()=>action(async()=>{if(!confirm(t('restartAsk')))return;await post('boot-reset');$('bootRetryActions').hidden=true;notice(t('bootRetryStarted'))});
 async function showBootStatus(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')}catch{}}
 showBootStatus();setInterval(showBootStatus,5000);
-for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{const restart=e.dataset.toggle==='verboseLog'||e.dataset.toggle==='rollHideTriplets';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
+for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
+ if(e.dataset.toggle==='readOnlyMedia'&&e.checked&&!confirm(t('sReadOnlyMedia'))){e.checked=false;return}
+ const restart=e.dataset.toggle==='verboseLog'||e.dataset.toggle==='rollHideTriplets';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
 $('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$('stagelinqTimeout').value;if(confirm(t('restartAsk')))q+='&restart=1';showUI(await post('ui?'+q))});
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
