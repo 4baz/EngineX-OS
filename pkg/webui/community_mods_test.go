@@ -15,11 +15,12 @@ import (
 func TestCommunityModDownload(t *testing.T) {
 	base := t.TempDir()
 	const id = "xdj-az-ui-theme"
-	const filename = id + "-2.0.1.tar.gz"
+	const filename = id + "-3.0.0.tar.gz"
 	archive, err := os.ReadFile("../../docs/mods/packages/" + filename)
 	if err != nil {
 		t.Fatal(err)
 	}
+	upstream := "https://enginexdj.com/mods/packages/" + filename
 	var requests int
 	body := archive
 	redirect := ""
@@ -28,7 +29,6 @@ func TestCommunityModDownload(t *testing.T) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 			t.Fatal("console credentials sent to the download host")
 		}
-		const upstream = "https://github.com/dinjay732-source/PRIME4-G2-XDJ-AZ-UI/releases/download/v2.0.1/" + filename
 		if r.URL.String() != upstream && r.URL.String() != "https://release-assets.githubusercontent.com/package" {
 			t.Fatalf("unexpected request: %s", r.URL)
 		}
@@ -61,7 +61,7 @@ func TestCommunityModDownload(t *testing.T) {
 	found := false
 	for _, m := range v.Community {
 		if m.ID == id {
-			found = m.Compatibility == "EngineX OS 5.4.0.2" && strings.Contains(m.Models, "PRIME 4 G2")
+			found = m.Compatibility == "EngineX OS 5.4.0.3+" && strings.Contains(m.Models, "PRIME 4 G2")
 		}
 	}
 	if !found {
@@ -74,6 +74,22 @@ func TestCommunityModDownload(t *testing.T) {
 	if requests != 0 {
 		t.Fatal("unexpected download")
 	}
+	// #457 v3 was submitted as an attachment. No tagged release is needed.
+	hosted := get(path, true, 200)
+	if requests != 1 || !bytes.Equal(hosted.Body.Bytes(), archive) {
+		t.Fatal("expected exact catalog archive from Pages")
+	}
+	// Keep coverage of the separate GitHub release redirect path.
+	original := communityCatalog
+	defer func() { communityCatalog = original }()
+	communityCatalog = append([]communityMod(nil), original...)
+	for i := range communityCatalog {
+		if communityCatalog[i].ID == id {
+			communityCatalog[i].SourceURL = "https://github.com/example/theme/releases/tag/v3.0.0"
+		}
+	}
+	upstream = "https://github.com/example/theme/releases/download/v3.0.0/" + filename
+	requests = 0
 	redirect = "https://release-assets.githubusercontent.com/package"
 	w := get(path+"?url=https://invalid.example/", true, 200)
 	if requests != 2 || !bytes.Equal(w.Body.Bytes(), archive) || !strings.Contains(w.Header().Get("Content-Disposition"), filename) {
