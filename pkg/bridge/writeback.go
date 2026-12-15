@@ -1911,7 +1911,10 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 		// A legacy baseline with no Synced digest is ambiguous unless
 		// the new metadata differs from what EngineX actually imported.
 		knownLocalMetadataEdit := row.track.WriteBackPending != 0 && len(row.track.MetaDigest) > 0 && !bytes.Equal(row.metaDigest, row.track.MetaDigest) && row.now.edit != row.track.Edit
-		if takeOver && matchedAnyMeta && !knownLocalMetadataEdit {
+		// A cue or grid edit does not authorize reconciling divergent
+		// Device Library and OneLibrary tags by rebuilding export.pdb.
+		unchangedMetadata := len(row.track.MetaDigest) > 0 && bytes.Equal(row.track.MetaDigest, row.metaDigest) && row.track.WriteBackPending == 0
+		if unchangedMetadata || (takeOver && matchedAnyMeta && !knownLocalMetadataEdit) {
 			for k := range change.metadata {
 				change.metadata[k] = false
 			}
