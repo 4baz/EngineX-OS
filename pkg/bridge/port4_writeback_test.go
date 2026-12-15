@@ -260,3 +260,34 @@ func TestInterruptedDeviceLibraryRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestExtendedLibraryCueRoundTrip(t *testing.T) {
+	mount := p4ImportedStick(t)
+	pdb := filepath.Join(mount, devicePDB)
+	ext := filepath.Join(filepath.Dir(pdb), "EXPORTEXT.PDB")
+	before, err := os.ReadFile(pdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ext, []byte("extended"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p4DeckEdit(t, mount, "XZ cue", "new genre", "comment", "label")
+	for i := range 2 {
+		res, err := WriteBackCues(context.Background(), mount, WriteBackOptions{SkipPreparingCheck: true, OnEject: i == 1})
+		if err != nil || i == 0 && !res.LocalMetadataOnly || i == 1 && res.FilesUpdated != 0 {
+			t.Fatalf("pass %d: %+v %v", i, res, err)
+		}
+		after, err := os.ReadFile(pdb)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatal("classic library changed")
+		}
+		other, err := os.ReadFile(ext)
+		if err != nil || string(other) != "extended" {
+			t.Fatal("extended library changed")
+		}
+		if !p4AnalysisHas(t, mount, "XZ cue") {
+			t.Fatal("cue not written")
+		}
+	}
+}

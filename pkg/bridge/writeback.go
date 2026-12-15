@@ -85,6 +85,7 @@ type WriteBackTrackDiff struct {
 
 // WriteBackResult summarizes one pass.
 type WriteBackResult struct {
+	LocalMetadataOnly bool                 `json:"localMetadataOnly,omitempty"`
 	TracksChecked     int                  `json:"tracksChecked"`
 	TracksRead        int                  `json:"tracksRead"`
 	TracksChanged     int                  `json:"tracksChanged"`
@@ -993,7 +994,9 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 			return "djay OneLibrary write-back is disabled to protect existing djay cues", nil
 		}
 		pendingTargets = make(map[string]uint8, len(cs.rows))
-		changes, matched, err = buildChanges(ctx, p.r, libs, cs.rows, pendingTargets)
+		_, companionErr := p.r.ResolveContext(ctx, "PIONEER/rekordbox/exportExt.pdb")
+		protectPair := libs[rbstate.DeviceLibrary].Lib != nil && !errors.Is(companionErr, os.ErrNotExist)
+		changes, matched, err = planChanges(ctx, p.r, libs, cs.rows, protectPair, &p.res.LocalMetadataOnly, pendingTargets)
 		if err != nil {
 			return "", err
 		}
@@ -1868,6 +1871,10 @@ func readAllExportKinds(files []rbstate.FileSig, libs map[rbstate.LibraryKind]So
 // buildChanges compares each row with its references (same ID, same path, same record) and
 // returns rows whose cues or metadata differ and which rows matched all writable references.
 func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstate.LibraryKind]SourceLibrary, rows []dbCandidate, pendingOut ...map[string]uint8) ([]trackChange, map[string]bool, error) {
+	return planChanges(ctx, resolver, libs, rows, false, nil, pendingOut...)
+}
+
+func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstate.LibraryKind]SourceLibrary, rows []dbCandidate, protectPair bool, localOnly *bool, pendingOut ...map[string]uint8) ([]trackChange, map[string]bool, error) {
 	var changes []trackChange
 	matched := make(map[string]bool, len(rows))
 	libIdx := indexSourceLibraries(libs)
@@ -1914,7 +1921,14 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 		// A cue or grid edit does not authorize reconciling divergent
 		// Device Library and OneLibrary tags by rebuilding export.pdb.
 		unchangedMetadata := len(row.track.MetaDigest) > 0 && bytes.Equal(row.track.MetaDigest, row.metaDigest) && row.track.WriteBackPending == 0
-		if unchangedMetadata || (takeOver && matchedAnyMeta && !knownLocalMetadataEdit) {
+		// Rebuilding the classic file would renumber pages without
+		// updating its extended companion. Keep those tags in Engine;
+		// cue and grid changes are still planned independently below.
+		skipTags := unchangedMetadata || (takeOver && matchedAnyMeta && !knownLocalMetadataEdit)
+		if protectPair && metaDiff && !skipTags {
+			*localOnly = true
+		}
+		if protectPair || skipTags {
 			for k := range change.metadata {
 				change.metadata[k] = false
 			}

@@ -2,9 +2,9 @@
 
 ## r4 candidate: rekordbox USB round trip
 
-- Preserve a native export alongside Pro DJ Link data. Do not rebuild Device Library for unchanged imported tags. On insert, recover a missing or zero-byte export.pdb only for an interrupted bridge transaction with a readable, validated copy. Never roll back a nonempty export.
+- Preserve a native export alongside Pro DJ Link data. Do not rebuild Device Library for unchanged imported tags. On insert, recover a missing or zero-byte export.pdb only for an interrupted bridge transaction with a readable, validated copy. Never roll back a nonempty export. When exportExt.pdb accompanies the classic library, leave tags local to Engine and continue independent ANLZ cue and grid updates.
 - Flush FAT on normal eject and report a flush failure. Physical removal without eject cannot guarantee persistence.
-- ARM: bridge and Pro DJ Link suites and simulated FAT write failure passed. Physical XDJ-XZ round trip remains unverified. A read-only inspection after desktop rekordbox reopened the reported volume found intact playlist references; the original failure is not attributed to a specific writer.
+- ARM: bridge and Pro DJ Link suites and simulated FAT write failure passed. Private mount namespace and QEngine ARMv7 interrupted-write recovery passed. Physical XDJ-XZ round trip remains unverified. A read-only inspection after desktop rekordbox reopened the reported volume found intact playlist references; the original failure is not attributed to a specific writer.
 
 
 > **5.4.0.3**: The deck feedback below came from RC1. The validation record distinguishes automated results from physical checks.

@@ -675,7 +675,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 672 | **Channel FX off on load (#468)** | SYSTEM ONE | ChannelLoadTest, TestPlayerLoadPolicies | Load twice with FX on; other channels and Main unchanged. |
 | 673 | **Read-only media (#466)** | USB and SD | test_edisksd_hook.c --media-ro, TestPlayerLoadPolicies | Reinsert and check that saving is refused. |
 | 674 | **Channel EQ mode badges (#463)** | Mixer | ChannelLoadTest | Toggle individual channels with SHIFT+CUE and verify labels. |
-| 675 | **rekordbox USB round trip (XDJ-XZ)** | FAT32, dual exports | TestExportOwnership, TestInterruptedDeviceLibraryRecovery, TestUnchangedImportedMetadataDoesNotRewriteDeviceLibrary, test_fat_flush_error_on_eject | Use a disposable clone. Compare playlists in desktop rekordbox and on XDJ-XZ before and after two EngineX insert/eject cycles, including a cue edit. Confirm no READ ONLY fallback. |
+| 675 | **rekordbox USB round trip (XDJ-XZ)** | FAT32, dual exports | TestExtendedLibraryCueRoundTrip, TestExportOwnership, TestInterruptedDeviceLibraryRecovery, TestUnchangedImportedMetadataDoesNotRewriteDeviceLibrary, test_fat_flush_error_on_eject | Use a disposable clone. Compare playlists in desktop rekordbox and on XDJ-XZ before and after two EngineX insert/eject cycles, including a cue edit. Confirm no READ ONLY fallback. |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 
