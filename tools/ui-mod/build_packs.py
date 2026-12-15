@@ -11156,21 +11156,105 @@ SMART_SYNC_MAIN = """
 		// Speed is the effective rate, so at exactly 0.5 the deck already plays its own BPM.
 		if (Math.abs(pSpeed.softValue - 0.5) <= scBpmRestoreZone && pSpeed.value !== 0.5) pSpeed.value = 0.5
 	}
+	// #447: Sync Guard Tolerance on subsequent track loads. Engine C++ drops SyncMode during unload and
+	// auto-re-engages it after the new track is analyzed without a Sync button press, warping the deck
+	// to Master tempo. Check OriginalBPM (never warped CurrentBPM) while a load is settling; if the
+	// harmonic diff exceeds scSyncGuardPct, UnSync immediately without widening SpeedRange and reset
+	// Speed to 0.5 once SyncMode returns to Off (without touching Master).
+	function scSyncGuardMasterBpm(deckIdx) {
+		const tr = root.scTr
+		const readDeckBpm = function (d) {
+			const a = tr("/Engine/Deck" + d + "/CurrentBPM"), b = tr("/Engine/Deck" + d + "/Track/CurrentBPM"), c = tr("/Engine/Deck" + d + "/OriginalBPM")
+			return (a && a.unnormalized > 0) ? a.unnormalized : ((b && b.unnormalized > 0) ? b.unnormalized : (c && c.unnormalized > 0 ? c.unnormalized : 0))
+		}
+		const pMasterTempo = tr("/Engine/Master/MasterTempo")
+		let masterBpm = pMasterTempo ? pMasterTempo.unnormalized : 0
+		if (!(masterBpm > 0)) {
+			const pLinkOn = tr("/Engine/Sync/Network/EnableAbletonLink")
+			if (pLinkOn && pLinkOn.state) {
+				const pLinkTempo = tr("/Engine/Sync/Network/AbletonLink/Tempo")
+				masterBpm = pLinkTempo ? pLinkTempo.unnormalized : 0
+			}
+		}
+		if (!(masterBpm > 0)) {
+			for (let d = 1; d <= 4; d++) {
+				if (d === deckIdx) continue
+				const pm = tr("/Engine/Deck" + d + "/DeckIsMaster")
+				if (pm && pm.state) { masterBpm = readDeckBpm(d); if (masterBpm > 0) break }
+			}
+		}
+		return masterBpm > 0 ? masterBpm : 0
+	}
+	function scSyncGuardBlocksLoad(deckIdx) {
+		const gp = root.scTr("/GUI/Scripted/EngineXSyncGuardPct")
+		const gv = gp ? gp.value : 0
+		const pct = gv > 0 ? (gv >= 0.875 ? 20 : (gv >= 0.625 ? 15 : (gv >= 0.375 ? 10 : 0))) : (typeof root.scSyncGuardPct === "number" ? root.scSyncGuardPct : 0)
+		if (!(pct > 0)) return false
+		if (typeof root.scFourDeckRole === "string" && root.scFourDeckRole !== "" && root.scFourDeckRole.indexOf(String(deckIdx)) < 0) return false
+		const pLoaded = root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded")
+		const pAnalyzed = root.scTr("/Engine/Deck" + deckIdx + "/Track/SongAnalyzed")
+		const pMaster = root.scTr("/Engine/Deck" + deckIdx + "/DeckIsMaster")
+		const pOrig = root.scTr("/Engine/Deck" + deckIdx + "/OriginalBPM")
+		if (!pLoaded || !pLoaded.state || !pAnalyzed || !pAnalyzed.state || (pMaster && pMaster.state)) return false
+		const origBpm = pOrig ? pOrig.unnormalized : 0
+		if (!(origBpm > 0)) return false
+		const masterBpm = root.scSyncGuardMasterBpm(deckIdx)
+		if (!(masterBpm > 0)) return false
+		return root.scHarmonicSyncNeed(masterBpm, origBpm) > (pct + 1e-6)
+	}
 	Instantiator {
 		model: root.scDeckList()
 		delegate: QtObject {
 			readonly property int deckIdx: parseInt(modelData)
 			readonly property QObjProperty pSync: Planck.getProperty("/Engine/Deck%1/SyncMode".arg(deckIdx))
 			readonly property QObjProperty pLoaded: Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(deckIdx))
+			readonly property QObjProperty pLoading: Planck.getProperty("/Engine/Deck%1/Track/SongLoading".arg(deckIdx))
+			readonly property QObjProperty pAnalyzed: Planck.getProperty("/Engine/Deck%1/Track/SongAnalyzed".arg(deckIdx))
+			readonly property QObjProperty pFileName: Planck.getProperty("/Engine/Deck%1/Track/FileName".arg(deckIdx))
 			readonly property QObjProperty pOrigBpm: Planck.getProperty("/Engine/Deck%1/OriginalBPM".arg(deckIdx))
 			readonly property QObjProperty pMasterBpm: Planck.getProperty("/Engine/Master/MasterTempo")
 			readonly property QObjProperty pRange: Planck.getProperty("/Engine/Deck%1/SpeedRange".arg(deckIdx))
 			property int savedRangeIndex: -1 // the range when Sync engaged
 			property int handRangeIndex: -1 // the range the DJ set by hand while Sync was on; -1 = not touched
+			property bool sgLoadPending: false
+			property bool sgRestorePending: false
+			property real sgSoftAtReject: -1
+			property int sgPreLoadRange: -1
+			property int sgRangeAtReject: -1
+			property string sgLastFileName: ""
+			readonly property Timer sgSettleTimer: Timer {
+				interval: 2500
+				repeat: false
+				onTriggered: { sgLoadPending = false; sgPreLoadRange = -1 }
+			}
+			readonly property Timer sgVerifyTimer: Timer {
+				interval: 180
+				repeat: false
+				onTriggered: sgFinishReset(false)
+			}
+			readonly property Timer sgUnSyncTimer: Timer {
+				interval: 0
+				repeat: false
+				onTriggered: {
+					if (!sgRestorePending) return
+					if (syncActive) {
+						const u = root.scTr("/Engine/Deck" + deckIdx + "/UnSync")
+						if (u) u.state = true
+					} else {
+						sgRestorePending = false
+						sgFinishReset(true)
+					}
+				}
+			}
 			readonly property int rangeIndex: {
 				const r = pRange && pRange.translator
 				return r ? r.index : -1
 			}
+			readonly property bool songLoaded: !!(pLoaded && pLoaded.translator && pLoaded.translator.state)
+			readonly property bool songLoading: !!(pLoading && pLoading.translator && pLoading.translator.state)
+			readonly property bool songAnalyzed: !!(pAnalyzed && pAnalyzed.translator && pAnalyzed.translator.state)
+			readonly property string trackFileName: (pFileName && pFileName.translator && pFileName.translator.string) ? pFileName.translator.string : ""
+			readonly property real origBpm: (pOrigBpm && pOrigBpm.translator && pOrigBpm.translator.unnormalized > 0) ? pOrigBpm.translator.unnormalized : 0
 			readonly property bool syncActive: {
 				const s = pSync && pSync.translator, l = pLoaded && pLoaded.translator
 				return !!(s && l && s.string !== "Off" && l.state)
@@ -11179,6 +11263,65 @@ SMART_SYNC_MAIN = """
 				const s = pSync && pSync.translator, l = pLoaded && pLoaded.translator, o = pOrigBpm && pOrigBpm.translator, m = pMasterBpm && pMasterBpm.translator
 				if (!s || !l || !o || !m || s.string === "Off" || !l.state || !(o.unnormalized > 0) || !(m.unnormalized > 0)) return 0
 				return root.scHarmonicSyncNeed(m.unnormalized, o.unnormalized)
+			}
+			function sgArmLoad() {
+				if (!sgLoadPending) {
+					const r = pRange && pRange.translator
+					sgPreLoadRange = savedRangeIndex >= 0 ? (handRangeIndex >= 0 ? handRangeIndex : savedRangeIndex) : (r ? r.index : -1)
+				}
+				sgLoadPending = true
+				sgRestorePending = false
+				sgRangeAtReject = -1
+				sgSettleTimer.stop()
+				sgVerifyTimer.stop()
+				sgUnSyncTimer.stop()
+			}
+			function sgMaybeSettle() {
+				if (sgLoadPending && songLoaded && songAnalyzed && origBpm > 0 && !songLoading) sgSettleTimer.restart()
+			}
+			function sgCheckReject() {
+				if (!sgLoadPending || !syncActive) return false
+				if (!root.scSyncGuardBlocksLoad(deckIdx)) return false
+				sgLoadPending = false
+				sgRestorePending = true
+				sgRangeAtReject = sgPreLoadRange
+				sgPreLoadRange = -1
+				sgSettleTimer.stop()
+				const sp = root.scTr("/Engine/Deck" + deckIdx + "/Speed")
+				sgSoftAtReject = sp ? sp.softValue : -1
+				sgUnSyncTimer.restart()
+				return true
+			}
+			function sgFinishReset(scheduleVerify) {
+				const pL = root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded")
+				const pS = root.scTr("/Engine/Deck" + deckIdx + "/SyncMode")
+				const pM = root.scTr("/Engine/Deck" + deckIdx + "/DeckIsMaster")
+				const pSp = root.scTr("/Engine/Deck" + deckIdx + "/Speed")
+				if (!pL || !pL.state || !pS || pS.string !== "Off" || (pM && pM.state) || !pSp) return
+				if (!scheduleVerify && sgSoftAtReject >= 0 && Math.abs(pSp.softValue - sgSoftAtReject) > 1e-4) return
+				const pR = root.scTr("/Engine/Deck" + deckIdx + "/SpeedRange")
+				if (pSp.value !== 0.5) pSp.value = 0.5
+				if (sgRangeAtReject >= 0 && pR && pR.index !== sgRangeAtReject) pR.index = sgRangeAtReject
+				if (scheduleVerify) sgVerifyTimer.restart()
+				else sgRangeAtReject = -1
+			}
+			onSongLoadingChanged: {
+				if (songLoading) sgArmLoad()
+				else sgMaybeSettle()
+			}
+			onSongLoadedChanged: {
+				if (!songLoaded) sgArmLoad()
+				else { sgMaybeSettle(); sgCheckReject() }
+			}
+			onTrackFileNameChanged: {
+				if (trackFileName === "") sgLastFileName = ""
+				else if (trackFileName !== sgLastFileName) { sgLastFileName = trackFileName; sgArmLoad() }
+			}
+			onSongAnalyzedChanged: {
+				if (songAnalyzed && !sgCheckReject()) sgMaybeSettle()
+			}
+			onOrigBpmChanged: {
+				if (origBpm > 0 && !sgCheckReject()) sgMaybeSettle()
 			}
 			// Smart Sync names the index it is about to write (scSmartExpect) and its own change is the one that arrives with that value;
 			// any other change while Sync is on is the DJ's. Event only: nothing runs per frame.
@@ -11193,6 +11336,7 @@ SMART_SYNC_MAIN = """
 				const r = pRange && pRange.translator
 				delete root.scSmartExpect[deckIdx]
 				if (syncActive) {
+					if (sgRestorePending || sgCheckReject()) return
 					handRangeIndex = -1
 					if (savedRangeIndex < 0 && r) savedRangeIndex = r.index
 					if (syncNeed > 0) root.scWidenRange(deckIdx, syncNeed)
@@ -11203,10 +11347,17 @@ SMART_SYNC_MAIN = """
 						savedRangeIndex = -1
 						handRangeIndex = -1
 					}
-					root.scUnsyncRestoreBpm(deckIdx)
+					if (sgRestorePending) {
+						sgRestorePending = false
+						sgFinishReset(true)
+					} else {
+						root.scUnsyncRestoreBpm(deckIdx)
+					}
 				}
 			}
 			onSyncNeedChanged: {
+				if (sgRestorePending) return
+				if (sgLoadPending && root.scSyncGuardBlocksLoad(deckIdx)) { sgCheckReject(); return }
 				if (syncActive) {
 					const r = pRange && pRange.translator
 					if (savedRangeIndex < 0 && r) savedRangeIndex = r.index

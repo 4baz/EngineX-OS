@@ -23519,6 +23519,7 @@ class SyncGuardToleranceTest(unittest.TestCase):
 
             js = f"""
 const assert = require('node:assert/strict');
+String.prototype.arg = function(v) {{ return this.replace('%1', String(v)); }};
 const props = {{
     "/GUI/Scripted/EngineXSyncGuardPct": {{ value: 0.0 }},
     "/Engine/Master/MasterTempo": {{ unnormalized: 120 }},
@@ -23703,6 +23704,278 @@ console.log("OK");
             node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
             self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
             self.assertIn("OK", node_proc.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node needed for Sync Guard JS behavior checks")
+    def test_sync_guard_enforces_on_subsequent_track_loads_and_restores_bpm(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS),
+                 "--qrc", str(qrc), "--out", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            main_qml = (Path(tmp) / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
+
+            fn_need = re.search(r"\tfunction scHarmonicSyncNeed\(masterBpm, origBpm\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_mbpm = re.search(r"\tfunction scSyncGuardMasterBpm\(deckIdx\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_blk = re.search(r"\tfunction scSyncGuardBlocksLoad\(deckIdx\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            fn_widen = re.search(r"\tfunction scWidenRange\(deck, need\)\s*\{[\s\S]*?\n\t\}", main_qml)
+            inst_m = re.search(
+                r"\t// #447: Sync Guard Tolerance on subsequent track loads\.[\s\S]*?"
+                r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+                main_qml,
+            )
+            self.assertIsNotNone(fn_need, "missing scHarmonicSyncNeed")
+            self.assertIsNotNone(fn_mbpm, "missing scSyncGuardMasterBpm")
+            self.assertIsNotNone(fn_blk, "missing scSyncGuardBlocksLoad")
+            self.assertIsNotNone(fn_widen, "missing scWidenRange")
+            self.assertIsNotNone(inst_m, "missing SMART_SYNC_MAIN Instantiator delegate")
+            dlg_src = inst_m.group(1)
+
+            def extract_method(name):
+                m = re.search(rf"\t\t\tfunction {name}\(([^)]*)\)\s*\{{([\s\S]*?)\n\t\t\t\}}", dlg_src)
+                self.assertIsNotNone(m, f"missing delegate method {name}")
+                return f"function {name}({m.group(1)}) {{{m.group(2)}\n}}"
+
+            def extract_handler(name):
+                m = re.search(rf"\t\t\t{name}:\s*\{{([\s\S]*?)\n\t\t\t\}}", dlg_src)
+                self.assertIsNotNone(m, f"missing delegate handler {name}")
+                return f"function {name}() {{{m.group(1)}\n}}"
+
+            for expected_timer in ("sgSettleTimer", "sgVerifyTimer", "sgUnSyncTimer"):
+                self.assertIn(expected_timer, dlg_src)
+
+            js = f"""
+const assert = require('node:assert/strict');
+String.prototype.arg = function(v) {{ return this.replace('%1', String(v)); }};
+const props = {{
+    "/GUI/Scripted/EngineXSyncGuardPct": {{ value: 0.5 }},
+    "/Engine/Master/MasterTempo": {{ unnormalized: 128 }},
+    "/Engine/Sync/Network/EnableAbletonLink": {{ state: false }},
+    "/Engine/Sync/Network/AbletonLink/Tempo": {{ unnormalized: 0 }},
+    "/Engine/Deck1/Track/SongLoaded": {{ state: true }},
+    "/Engine/Deck1/DeckIsMaster": {{ state: true }},
+    "/Engine/Deck1/OriginalBPM": {{ unnormalized: 128 }},
+    "/Engine/Deck1/CurrentBPM": {{ unnormalized: 128 }},
+    "/Engine/Deck2/SyncMode": {{ string: "Off" }},
+    "/Engine/Deck2/Track/SongLoaded": {{ state: false }},
+    "/Engine/Deck2/Track/SongLoading": {{ state: false }},
+    "/Engine/Deck2/Track/SongAnalyzed": {{ state: false }},
+    "/Engine/Deck2/Track/FileName": {{ string: "" }},
+    "/Engine/Deck2/DeckIsMaster": {{ state: false }},
+    "/Engine/Deck2/OriginalBPM": {{ unnormalized: 0 }},
+    "/Engine/Deck2/CurrentBPM": {{ unnormalized: 128 }}, // stale warped BPM! Must NOT fool scSyncGuardBlocksLoad
+    "/Engine/Deck2/Speed": {{ value: 0.78, softValue: 0.5, writes: [] }},
+    "/Engine/Deck2/UnSync": {{ state: false, writes: 0 }},
+    "/Engine/Deck2/SpeedRange": {{ index: 0, entries: ["8", "10", "16", "20", "50"], writes: [] }},
+}};
+Object.defineProperty(props["/Engine/Deck2/SpeedRange"], "string", {{
+    get() {{ return this.entries[this.index]; }},
+}});
+globalThis.Planck = {{
+    getProperty: (p) => {{
+        const entry = props[p];
+        if (!entry) return null;
+        return {{
+            translator: {{
+                get value() {{ return entry.value; }},
+                set value(v) {{ entry.value = v; if (Array.isArray(entry.writes)) entry.writes.push(v); }},
+                get softValue() {{ return entry.softValue; }},
+                set softValue(v) {{ entry.softValue = v; }},
+                get state() {{ return entry.state; }},
+                set state(v) {{ entry.state = v; entry.writes = (entry.writes || 0) + 1; }},
+                get string() {{ return entry.string; }},
+                get unnormalized() {{ return entry.unnormalized; }},
+                get index() {{ return entry.index; }},
+                set index(v) {{ entry.index = v; if (Array.isArray(entry.writes)) entry.writes.push(v); }},
+                get entries() {{ return entry.entries; }},
+            }}
+        }};
+    }}
+}};
+function scTr(path) {{
+    const p = Planck.getProperty(path);
+    return p && p.translator ? p.translator : null;
+}}
+const scSmartExpect = ({{}});
+const root = {{
+    scSyncGuardPct: 10,
+    scFourDeckRole: "",
+    scRestoreBpmOnUnsync: false,
+    scSmartExpect,
+    scTr,
+    scUnsyncRestoreBpm(d) {{}},
+}};
+{fn_need.group(0)}
+root.scHarmonicSyncNeed = scHarmonicSyncNeed;
+{fn_mbpm.group(0)}
+root.scSyncGuardMasterBpm = scSyncGuardMasterBpm;
+{fn_blk.group(0)}
+root.scSyncGuardBlocksLoad = scSyncGuardBlocksLoad;
+{fn_widen.group(0)}
+root.scWidenRange = scWidenRange;
+
+function makeDelegate(deckIdx) {{
+    let savedRangeIndex = -1, handRangeIndex = -1;
+    let sgLoadPending = false, sgRestorePending = false, sgSoftAtReject = -1, sgPreLoadRange = -1, sgRangeAtReject = -1, sgLastFileName = "";
+    let rangeIndex = 0, songLoaded = false, songLoading = false, songAnalyzed = false;
+    let trackFileName = "", origBpm = 0, syncActive = false, syncNeed = 0;
+    const pRange = Planck.getProperty(`/Engine/Deck${{deckIdx}}/SpeedRange`);
+    const sgSettleTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+    const sgVerifyTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+    const sgUnSyncTimer = {{ running: false, stop() {{ this.running = false; }}, restart() {{ this.running = true; }} }};
+    {extract_method("sgArmLoad")}
+    {extract_method("sgMaybeSettle")}
+    {extract_method("sgCheckReject")}
+    {extract_method("sgFinishReset")}
+    {extract_handler("onSongLoadingChanged")}
+    {extract_handler("onSongLoadedChanged")}
+    {extract_handler("onTrackFileNameChanged")}
+    {extract_handler("onSongAnalyzedChanged")}
+    {extract_handler("onOrigBpmChanged")}
+    {extract_handler("onSyncActiveChanged")}
+    {extract_handler("onSyncNeedChanged")}
+    function refreshDerived() {{
+        const s = props[`/Engine/Deck${{deckIdx}}/SyncMode`].string;
+        const l = props[`/Engine/Deck${{deckIdx}}/Track/SongLoaded`].state;
+        const o = props[`/Engine/Deck${{deckIdx}}/OriginalBPM`].unnormalized;
+        const m = props["/Engine/Master/MasterTempo"].unnormalized;
+        const prevSync = syncActive;
+        const prevNeed = syncNeed;
+        syncActive = !!(s !== "Off" && l);
+        syncNeed = (!syncActive || !(o > 0) || !(m > 0)) ? 0 : root.scHarmonicSyncNeed(m, o);
+        if (syncActive !== prevSync) onSyncActiveChanged();
+        if (syncNeed !== prevNeed) onSyncNeedChanged();
+    }}
+    return {{
+        setLoading(v) {{ songLoading = v; props[`/Engine/Deck${{deckIdx}}/Track/SongLoading`].state = v; onSongLoadingChanged(); }},
+        setLoaded(v) {{ songLoaded = v; props[`/Engine/Deck${{deckIdx}}/Track/SongLoaded`].state = v; onSongLoadedChanged(); refreshDerived(); }},
+        setFile(v) {{ trackFileName = v; props[`/Engine/Deck${{deckIdx}}/Track/FileName`].string = v; onTrackFileNameChanged(); }},
+        setAnalyzed(v) {{ songAnalyzed = v; props[`/Engine/Deck${{deckIdx}}/Track/SongAnalyzed`].state = v; onSongAnalyzedChanged(); }},
+        setOrigBpm(v) {{ origBpm = v; props[`/Engine/Deck${{deckIdx}}/OriginalBPM`].unnormalized = v; onOrigBpmChanged(); refreshDerived(); }},
+        setMasterTempo(v) {{ props["/Engine/Master/MasterTempo"].unnormalized = v; refreshDerived(); }},
+        setSyncMode(s) {{ props[`/Engine/Deck${{deckIdx}}/SyncMode`].string = s; refreshDerived(); }},
+        fireSettle() {{ sgSettleTimer.running = false; sgLoadPending = false; sgPreLoadRange = -1; }},
+        fireUnSync() {{
+            if (!sgUnSyncTimer.running) return;
+            sgUnSyncTimer.running = false;
+            if (!sgRestorePending) return;
+            if (syncActive) {{ const u = scTr(`/Engine/Deck${{deckIdx}}/UnSync`); if (u) u.state = true; }}
+            else {{ sgRestorePending = false; sgFinishReset(true); }}
+        }},
+        fireVerify() {{ sgVerifyTimer.running = false; sgFinishReset(false); }},
+        state: () => ({{ sgLoadPending, sgRestorePending, verifyArmed: sgVerifyTimer.running, settleArmed: sgSettleTimer.running, unSyncArmed: sgUnSyncTimer.running }}),
+    }};
+}}
+
+const d2 = makeDelegate(2);
+
+// 1. Out-of-tolerance track (100 BPM vs 128 BPM Master, 10% guard) loading onto previously-synced Deck 2
+d2.setLoading(true);
+d2.setFile("t100.wav");
+d2.setSyncMode("Off");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setOrigBpm(120); // unanalyzed placeholder before load finishes
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(100);
+d2.setAnalyzed(true);
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 0, "not synced yet until Engine re-engages");
+// Engine C++ auto-re-engages SyncMode (~120 ms later in real trace) and C++ itself widens SpeedRange to "50"
+props["/Engine/Deck2/SpeedRange"].index = 4;
+d2.setSyncMode("BeatOrBarSync");
+assert.equal(d2.state().unSyncArmed, true, "deferred UnSync timer armed without QML binding loop");
+d2.fireUnSync();
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 1, "out-of-tolerance load must UnSync immediately");
+// Engine honors UnSync -> SyncMode = Off
+d2.setSyncMode("Off");
+assert.equal(props["/Engine/Deck2/Speed"].value, 0.5, "Speed must reset to 0.5 once SyncMode drops to Off");
+assert.equal(props["/Engine/Deck2/SpeedRange"].index, 0, "SpeedRange must restore to pre-load 8% when SyncMode drops to Off");
+assert.equal(d2.state().verifyArmed, true, "single 180 ms verification timer armed");
+// Simulate Engine late-overwriting Speed once before verify fires, then verify restores 0.5
+props["/Engine/Deck2/Speed"].value = 0.78;
+d2.fireVerify();
+assert.equal(props["/Engine/Deck2/Speed"].value, 0.5, "verify timer restores 0.5 if fader unmoved");
+
+// 2. Within-tolerance track (126 BPM vs 128 BPM) stays synced, THEN next load (100 BPM) is blocked again
+d2.setLoading(true);
+d2.setFile("t126.wav");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(126);
+d2.setAnalyzed(true);
+d2.setSyncMode("BeatOrBarSync");
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 1, "126 BPM vs 128 BPM (1.59%) must stay synced");
+d2.fireSettle();
+d2.setLoading(true);
+d2.setFile("t100_again.wav");
+d2.setSyncMode("Off");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(100);
+d2.setAnalyzed(true);
+props["/Engine/Deck2/Speed"].value = 0.78;
+d2.setSyncMode("BeatOrBarSync");
+d2.fireUnSync();
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "next out-of-tolerance track must still be blocked");
+assert.equal(props["/Engine/Deck2/SpeedRange"].index, 0, "must NOT widen SpeedRange on subsequent rejected load");
+d2.setSyncMode("Off");
+assert.equal(props["/Engine/Deck2/Speed"].value, 0.5, "Speed resets to 0.5 on subsequent blocked load");
+
+// 3. Half/double-time harmonic match (64 BPM vs 128 BPM Master -> 0% diff -> allowed)
+d2.setLoading(true);
+d2.setFile("t64.wav");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(64);
+d2.setAnalyzed(true);
+d2.setSyncMode("BeatOrBarSync");
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "64 BPM vs 128 BPM (2x) must be allowed");
+
+// 4. Mid-mix MasterTempo drift >10% AFTER sgLoadPending settles must NOT unsync
+d2.fireSettle();
+assert.equal(d2.state().sgLoadPending, false);
+props["/Engine/Deck2/SyncMode"].string = "BeatOrBarSync";
+d2.setMasterTempo(150);
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "settled deck must never UnSync on mid-mix Master drift");
+
+// 5. scSyncGuardPct === 0 (Off) never blocks
+d2.setMasterTempo(128);
+props["/GUI/Scripted/EngineXSyncGuardPct"].value = 0.25; // code for 0%
+root.scSyncGuardPct = 0;
+props["/Engine/Deck2/OriginalBPM"].unnormalized = 95;
+assert.equal(root.scSyncGuardBlocksLoad(2), false, "Off never blocks");
+
+// 6. Non-owned deck in scFourDeckRole ("13") never blocks Deck 2, while owned role ("24") does
+props["/GUI/Scripted/EngineXSyncGuardPct"].value = 0.5;
+root.scSyncGuardPct = 10;
+root.scFourDeckRole = "13";
+assert.equal(root.scSyncGuardBlocksLoad(2), false, "non-owned shadow Deck 2 must not be blocked");
+root.scFourDeckRole = "24";
+assert.equal(root.scSyncGuardBlocksLoad(2), true, "owned Deck 2 must be blocked in role 24");
+root.scFourDeckRole = "";
+
+// 7. Master deck (DeckIsMaster=true) never blocks
+props["/Engine/Deck2/DeckIsMaster"].state = true;
+assert.equal(root.scSyncGuardBlocksLoad(2), false, "Master deck must never block");
+props["/Engine/Deck2/DeckIsMaster"].state = false;
+assert.equal(root.scSyncGuardBlocksLoad(2), true, "sanity: Deck 2 non-master 95 BPM vs 128 BPM blocks");
+
+console.log("OK_LOAD_GUARD");
+"""
+            node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(node_proc.returncode, 0, node_proc.stdout + node_proc.stderr)
+            self.assertIn("OK_LOAD_GUARD", node_proc.stdout)
 
 
 
