@@ -15330,9 +15330,10 @@ _STEPPER_LABELS = (
 
 def _mark_engine_x_steppers(text: str, component: str = "EntryBase.ListEntry") -> str:
     """Mark only EngineX-added multi-choice rows for the Color FX-style stepper."""
+    stop = r"EntryBase\.[A-Za-z0-9_]+ \{" if component.startswith("EntryBase.") else rf"{re.escape(component)} \{{"
     for label in _STEPPER_LABELS:
         pattern = re.compile(
-            rf"{re.escape(component)} \{{(?:(?!{re.escape(component)} \{{).)*?text: {re.escape(json.dumps(label))}",
+            rf"{re.escape(component)} \{{(?:(?!{stop}).)*?text: {re.escape(json.dumps(label))}",
             re.S,
         )
         text = pattern.sub(
