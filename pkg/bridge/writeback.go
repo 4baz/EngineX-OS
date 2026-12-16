@@ -2039,6 +2039,15 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 								}
 							}
 						}
+						if missingCueSibling(base, row.track.Built.ANLZ, anlzExists) {
+							// Defer the row, not the whole volume. Keep prior pending
+							// receipts until the edit can actually be compared.
+							matched[row.key] = false
+							if pending == 0 && len(pendingOut) > 0 {
+								delete(pendingOut[0], row.key)
+							}
+							continue
+						}
 					}
 					cuesMatchedLegacy := false
 					if takeOver && len(row.track.Written) > 0 {
@@ -2285,6 +2294,23 @@ func anlzHasCueSection(raw []byte) bool {
 			return true
 		}
 		off += sn
+	}
+	return false
+}
+
+// A DAT or EXT that was actually present at this analysis path must
+// participate before settling the edit. A missing optional format is not
+// evidence of a failure; in particular a 2EX need not carry cue sections.
+func missingCueSibling(base string, prior []rbstate.FileSig, have [3]bool) bool {
+	if have[0] && have[1] || len(prior) == 0 {
+		return false
+	}
+	key := strings.TrimPrefix(rbstate.FoldPath(base), ".")
+	for _, sig := range prior {
+		rel := strings.TrimPrefix(rbstate.FoldPath(sig.Rel), ".")
+		if !have[0] && rel == key+".dat" || !have[1] && rel == key+".ext" {
+			return true
+		}
 	}
 	return false
 }
