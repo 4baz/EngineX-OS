@@ -41,6 +41,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/google/uuid"
+	"golang.org/x/text/unicode/norm"
 )
 
 const hintPlaylist = "00000000-0000-5000-8000-000000005000"
@@ -3345,12 +3346,16 @@ func internalTrackIDsSettled(ctx context.Context, paths ...string) (map[string]i
 }
 
 func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename = ? ORDER BY id DESC`, filepath.Base(p))
+	base := filepath.Base(p)
+	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename IN (?,?,?) ORDER BY id DESC`,
+		base, norm.NFC.String(base), norm.NFD.String(base))
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	want, wantErr := os.Stat(p)
+	clean := filepath.Clean(p)
+	var fallback int64
 	for rows.Next() {
 		var id int64
 		var rel sql.NullString
@@ -3361,15 +3366,27 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(lib, file)
 		}
-		if file == filepath.Clean(p) {
+		if file == clean {
 			return id, nil
 		}
-		// The same file reached through a link in the path.
-		if st, err := os.Stat(file); err == nil && wantErr == nil && os.SameFile(want, st) {
+		if wantErr != nil {
+			continue
+		}
+		st, err := os.Stat(file)
+		if err == nil && os.SameFile(want, st) {
 			return id, nil
+		}
+		// Engine can record a different Unicode normalization. Only use
+		// a missing spelling as fallback: two existing names can identify
+		// different files. Prefer a later exact path or same-file hit.
+		if fallback == 0 && errors.Is(err, os.ErrNotExist) && norm.NFC.String(file) == norm.NFC.String(clean) {
+			fallback = id
 		}
 	}
-	return 0, rows.Err()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return fallback, nil
 }
 
 // stemsPending tells which of the imported files have no Stems yet: Engine has
