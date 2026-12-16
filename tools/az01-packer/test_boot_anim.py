@@ -199,6 +199,18 @@ class StaticSplashZitoTest(unittest.TestCase):
         vo = (750 * 1280 + 1200) * 4
         self.assertGreater(base_px[vo], 30)
 
+    def test_gen1_build_release_keeps_unmodified_stock_splash_and_recovery(self):
+        # Pre-Linux Gen-1 PART splash and PART recoverysplash must remain unmodified stock so
+        # every model opens on its own stock Engine splash before the animation overlays "X".
+        rel = (REPO_ROOT / "tools/az01-packer/build-release.sh").read_text(encoding="utf-8")
+        repack_lines = [ln for ln in rel.splitlines() if "az01_packer.py repack" in ln or "--rootfs " in ln]
+        joined = "\n".join(repack_lines)
+        self.assertIn("az01_packer.py repack", joined)
+        self.assertNotIn("--splash", joined)
+        self.assertNotIn("--recoverysplash", joined)
+        # Splash glyph validation for UI-pack PNGs + version badge remains wired.
+        self.assertIn("tools/splash/splash_tool.py render --preset enginex --stock \"$WORK/stock-splash.bin\"", rel)
+
 
 class WebsiteBrandTest(unittest.TestCase):
     def test_header_has_mark_only_no_text(self):

@@ -326,13 +326,22 @@ class Presets(unittest.TestCase):
             self.assertEqual(st._read(p("out-rec.bin")), bytes(cw_rec))
             self.assertEqual(st.read_png(p("rec.png"))[2], rec_px)
 
-        # build-release.sh must render splash.bin per official image group rather than reusing SC5000's.
+        # build-release.sh leaves Gen-1 PART splash and PART recoverysplash unmodified stock
+        # (preserving every group's native panel orientation automatically and matching Gen-2/AZ04),
+        # while still calling splash_tool.py to render UI-pack PNGs and validate version glyphs.
         repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         with open(os.path.join(repo, "tools", "az01-packer", "build-release.sh"), encoding="utf-8") as f:
             script = f.read()
         self.assertIn("$FW/$base-$BASE-Update.img", script)
-        self.assertIn("$WORK/$base-splash.bin", script)
-        self.assertNotIn('--splash "$WORK/splash.bin"', script)
+        repack_lines = "\n".join(
+            ln for ln in script.splitlines()
+            if "az01_packer.py repack" in ln or "--rootfs " in ln
+        )
+        self.assertIn("az01_packer.py repack", repack_lines)
+        self.assertNotIn("--splash", repack_lines)
+        self.assertNotIn("--recoverysplash", repack_lines)
+        self.assertNotIn("splash.bin", script.split("build()", 1)[1])
+        self.assertIn("tools/splash/splash_tool.py render --preset enginex", script)
 
 
 
