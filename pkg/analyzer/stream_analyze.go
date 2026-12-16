@@ -212,13 +212,13 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 	sr := float64(meta.SampleRate)
 	spe := sr / WaveformEntriesPerSecond
 	var (
-		raw          []waveRawAcc
-		lp1, lp2     biquadFast
-		mh1, mh2     biquadFast
-		ml1, ml2     biquadFast
-		hp1, hp2     biquadFast
-		stage1       bandPair64
-		stage2       bandPair64
+		raw      []waveRawAcc
+		lp1, lp2 biquadFast
+		mh1, mh2 biquadFast
+		ml1, ml2 biquadFast
+		hp1, hp2 biquadFast
+		stage1   bandPair64
+		stage2   bandPair64
 	)
 	if !opts.SkipWaveform {
 		initCap := 4096
