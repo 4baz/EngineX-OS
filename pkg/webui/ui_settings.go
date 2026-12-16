@@ -235,6 +235,7 @@ var (
 	uiFxTimeModes         = []string{"beats", "ms"}
 	uiFxSelectTimeouts    = []int{0, 1500, 3000, 5000, 8000}
 	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
+	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
 	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
@@ -590,6 +591,9 @@ type uiSettings struct {
 	FxTimeMs             int      `json:"fxTimeMs"`
 	FxSelectTimeoutMs    int      `json:"fxSelectTimeoutMs"`
 	FxKnobStep           int      `json:"fxKnobStep"`
+	// ReverbOffTail (#369): Classic Beat FX Reverb tail decay after switching FX OFF
+	// ("off" stock, "5-8s", "8-12s", or "follow" knob). Default "off".
+	ReverbOffTail string `json:"reverbOffTail"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -709,7 +713,7 @@ func (s *Server) loadUI() uiSettings {
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
-		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		StagelinqTimeout: 5,
@@ -997,6 +1001,11 @@ func (s *Server) loadUI() uiSettings {
 		case "fx_knob_step":
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFxKnobSteps, n) {
 				v.FxKnobStep = n
+			}
+		case "reverb_off_tail":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiReverbOffTails, mode) {
+				v.ReverbOffTail = mode
 			}
 		case "console_https":
 			v.ConsoleHTTPS = val == "1" || strings.EqualFold(val, "true")
@@ -1350,6 +1359,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.FxKnobStep != 3 && slices.Contains(uiFxKnobSteps, v.FxKnobStep) {
 		text += "fx_knob_step=" + strconv.Itoa(v.FxKnobStep) + "\n"
+	}
+	if v.ReverbOffTail != "" && v.ReverbOffTail != "off" && slices.Contains(uiReverbOffTails, v.ReverbOffTail) {
+		text += "reverb_off_tail=" + v.ReverbOffTail + "\n"
 	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
@@ -2412,6 +2424,19 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.FxKnobStep = n
+	}
+	if q.Has("reverbOffTail") || q.Has("reverb_off_tail") {
+		raw := q.Get("reverbOffTail")
+		if !q.Has("reverbOffTail") {
+			raw = q.Get("reverb_off_tail")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiReverbOffTails, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ReverbOffTail = mode
 	}
 	var (
 		hasBroadcast bool

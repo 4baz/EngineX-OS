@@ -2130,6 +2130,40 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 	}
 }
 
+func TestReverbOffTailSetting(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{UIDir: dir, StateDir: t.TempDir(), AccessToken: "fixture"}, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.ReverbOffTail != "off" {
+		t.Fatalf("default reverbOffTail: code=%d got=%q", code, v.ReverbOffTail)
+	}
+	for _, mode := range []string{"5-8s", "8-12s", "follow", "off"} {
+		code, v := uiPost(t, srv.URL, "reverbOffTail="+mode)
+		if code != 200 || v.ReverbOffTail != mode {
+			t.Fatalf("POST reverbOffTail=%s: code=%d got=%q", mode, code, v.ReverbOffTail)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "off" {
+			if strings.Contains(string(b), "reverb_off_tail=") {
+				t.Fatalf("default off must be omitted from settings.conf:\n%s", b)
+			}
+		} else if !strings.Contains(string(b), "reverb_off_tail="+mode+"\n") {
+			t.Fatalf("settings.conf missing reverb_off_tail=%s:\n%s", mode, b)
+		}
+	}
+	for _, bad := range []string{"reverbOffTail=99s", "reverb_off_tail=infinite"} {
+		if code, _ := uiPost(t, srv.URL, bad); code != http.StatusBadRequest {
+			t.Fatalf("invalid %s accepted with code=%d", bad, code)
+		}
+	}
+}
+
 func TestUISettingsUpgradeIgnoresLegacyHifiOutput(t *testing.T) {
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "settings.conf")

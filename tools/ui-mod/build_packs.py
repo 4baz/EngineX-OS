@@ -5546,6 +5546,7 @@ SERVICES_MAIN = """
 	property int scFxTimeMs: 500
 	property int scFxSelectTimeoutMs: 3000
 	property int scFxKnobStep: 3
+	property string scReverbOffTail: "off"
 	property bool scFxSelectorAvailable: false
 	property bool scColorFxAvailable: false
 	property bool scFxMasterBypassed: false
@@ -6899,6 +6900,7 @@ SERVICES_MAIN = """
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			else if (key === "fxKnobStep") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
+			else if (key === "reverbOffTail" || key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) scReverbOffTail = val }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "fineTempoMode") scFineTempoMode = on
@@ -7538,6 +7540,8 @@ SERVICES_MAIN = """
 			else if (v.fx_select_timeout_ms !== undefined) { const t = parseInt(v.fx_select_timeout_ms); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			if (v.fxKnobStep !== undefined) { const s = parseInt(v.fxKnobStep); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
+			if (v.reverbOffTail !== undefined) { if (["off", "5-8s", "8-12s", "follow"].indexOf(v.reverbOffTail) >= 0) scReverbOffTail = v.reverbOffTail }
+			else if (v.reverb_off_tail !== undefined) { if (["off", "5-8s", "8-12s", "follow"].indexOf(v.reverb_off_tail) >= 0) scReverbOffTail = v.reverb_off_tail }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
@@ -7693,6 +7697,7 @@ SERVICES_MAIN = """
 			else if (key === "fx_time_ms" && line.trim().indexOf("fx_time_ms=") === 0) fxMs = scFxMsInteger(line.trim().slice(11))
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
 			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
+			else if (key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) root.scReverbOffTail = val }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
 			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)
@@ -10821,6 +10826,15 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			values: ["Slowest", "Slow", "Normal", "Fast", "Fastest"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scFxKnobStep))]
 			onSelected: function(index) { root.scCall("fxKnobStep=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Reverb Off Tail"
+			visible: ["JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20", "JP21"].indexOf(root.scBoard) >= 0 && !root.scOff("reverb-tail")
+			entryWidth: 180
+			readonly property var ids: ["off", "5-8s", "8-12s", "follow"]
+			values: ["Off", "5-8 s", "8-12 s", "Follow Knob"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scReverbOffTail))]
+			onSelected: function(index) { root.scCall("reverbOffTail=" + ids[index]) }
 		},
 """)
 

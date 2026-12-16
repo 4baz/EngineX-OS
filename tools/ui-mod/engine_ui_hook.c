@@ -400,6 +400,7 @@ static unsigned master_rate = SC_DSP_DEFAULT_RATE;
 static int player_board(void);
 
 static int phono_mode[2];
+static uint32_t reverb_off_tail_mode; // #369, live-polled atomic (0=stock, 1=5-8s, 2=8-12s, 3=follow)
 static int phono_is_player;
 static int phono_exit_mute;
 static struct sc_phono_state phono_state;
@@ -2645,6 +2646,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
+    uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
     if (f) {
@@ -2657,6 +2659,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
             else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
+            else if (!strncmp(line, "reverb_off_tail=", 16)) rev_off_tail = (uint32_t)sc_reverb_parse_off_tail(line + 16);
             else if (dp_setting_line(line) >= 0) dprot = dp_setting_line(line);
             else if (!strncmp(line, "bt_out=", 7)) {
                 int n = atoi(line + 7);
@@ -2704,6 +2707,9 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[0], eff_phono_a, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[1], eff_phono_b, __ATOMIC_RELEASE);
+    __atomic_store_n(&reverb_off_tail_mode,
+                     (!player_bypass && hf_on(HF_REVERB_TAIL)) ? rev_off_tail : (uint32_t)SC_REVERB_OFF_STOCK,
+                     __ATOMIC_RELEASE);
 #ifndef ENGINE_UI_HOOK_TEST
     static int logged_phono_a = -1, logged_phono_b = -1;
     if (eff_phono_a != logged_phono_a || eff_phono_b != logged_phono_b) {
@@ -3524,7 +3530,7 @@ static void install_waveform_guards(uintptr_t base, size_t page) {
 static uint32_t stems_feature_jump[2];
 static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
-static uint32_t reverb_time_jump[2]; // #207, see reverb_time.h
+static uint32_t reverb_time_jump[2]; // #207 / #369, see reverb_time.h
 
 // stagelinq-timeout: "movw r1, #<ms>" for the StageLinQ peer expiry chosen as StageLinQ
 // Timeout on the deck or in the console (settings.conf stagelinq_timeout=10|15|20|30, in s).
@@ -5486,14 +5492,27 @@ A32_ONLY static void prepare_shadow_sync_play(uintptr_t base, size_t page) {
     shadow_sync_play_jump[1] = (uint32_t)(uintptr_t)shadow_sync_play_code(site + 8, page);
 }
 
-// #207: the build's edit table names the site; a build without one keeps the stock decay.
+// #207 / #369: the build's edit table names the site; a build without one keeps the stock decay.
 AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
 A32_ONLY static void prepare_reverb_time(uintptr_t base, size_t page) {
+    uint32_t init_mode = SC_REVERB_OFF_STOCK;
+    if (!player_board() && hf_on(HF_REVERB_TAIL)) {
+        FILE *f = fopen(four_deck_settings, "r");
+        if (f) {
+            char line[128];
+            while (fgets(line, sizeof line, f)) {
+                if (!strncmp(line, "reverb_off_tail=", 16))
+                    init_mode = (uint32_t)sc_reverb_parse_off_tail(line + 16);
+            }
+            fclose(f);
+        }
+    }
+    __atomic_store_n(&reverb_off_tail_mode, init_mode, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < build->edit_count; i++) {
         if (build->edits[i].replacement != (const char *)reverb_time_jump) continue;
         if (!sc_reverb_time_context((const void *)(base + build->edits[i].offset))) return;
         uint32_t code[SC_REVERB_CODE_WORDS];
-        sc_reverb_time_code(code, (uint32_t)(base + build->edits[i].offset + 8));
+        sc_reverb_time_code_ex(code, (uint32_t)(base + build->edits[i].offset + 8), &reverb_off_tail_mode);
         reverb_time_jump[0] = 0xe51ff004; // ldr pc, [pc, #-4]
         reverb_time_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
         return;

@@ -17396,6 +17396,18 @@ assert.equal(scPhonoA, '0.316v');
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
+    def test_reverb_off_tail_setting_and_i18n(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn('property string scReverbOffTail: "off"', main)
+        self.assertIn('text: "Reverb Off Tail"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('readonly property var ids: ["off", "5-8s", "8-12s", "follow"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('values: ["Off", "5-8 s", "8-12 s", "Follow Knob"]', bp.PLAYBACK_ENTRIES)
+        d = bp.load_dict()
+        for key in ("Reverb Off Tail", "5-8 s", "8-12 s", "Follow Knob"):
+            self.assertIn(key, d, key)
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertTrue(d[key].get(lang), (key, lang))
+
 
 class PadModeSelectStemsPageTest(unittest.TestCase):
     """Gate #152's <350 ms double-tap CUE STEMS latch on stock availability across all 16 models (JP07/JP08/JP13/JP14/JC11/JC16/JP11/JP11S/JP20/JP21/JC11S/NH08/NH08S/NH10/JP24/RMZ2) while keeping 4-pad STEMS on page 1 (IndexOffset=0), SWBank no-op inside STEMS (JP20), and clean CUE exit."""

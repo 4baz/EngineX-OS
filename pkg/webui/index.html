@@ -212,6 +212,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertLeft"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertLeft"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertRight"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertRight"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tReverbOffTail"></b><span class="sub" data-i18n="sReverbOffTail"></span></div><select id="reverbOffTail" data-i18n-aria="tReverbOffTail"><option value="off" data-i18n="cfxOff"></option><option value="5-8s">5–8 s</option><option value="8-12s">8–12 s</option><option value="follow" data-i18n="revOffFollow"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFx"></b><span class="sub" data-i18n="sColorFx"></span></div><select id="pioneerFx" data-i18n-aria="tColorFx"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxFilter"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxFilter" data-i18n-aria="tColorFxFilter"></select></div>
@@ -530,6 +531,9 @@ cfxPerSweep:['Per Sweep FX','按滤波效果按键','依濾波效果按鍵','Por
 tFxTimeMode:['PX delay time mode','先锋效果延时模式 (PX)','先鋒效果延遲模式 (PX)','Modo de tiempo de delay PX'],
 sFxTimeMode:['Spiral / Pitch Echo / Dub Echo only: default timing or 10–4000 ms; stock FX stay in beats','仅作用于 Spiral / Pitch Echo / Dub Echo（默认或 10–4000 ms）；原厂效果仍按节拍同步','僅作用於 Spiral / Pitch Echo / Dub Echo（預設或 10–4000 ms）；原廠效果仍依節拍同步','Solo Spiral / Pitch Echo / Dub Echo: tiempo predeterminado o 10–4000 ms; los FX originales siguen en beats'],
 fxBeats:['Default (Off)','默认（关闭）','預設（關閉）','Predeterminado (desactivado)'],
+tReverbOffTail:['Reverb Off Tail','混响关闭尾音','混響關閉尾音','Cola de Reverb al apagar'],
+sReverbOffTail:['Classic Beat FX Reverb tail after switching FX OFF while new incoming audio stays dry (Off = stock, 5–8 s, 8–12 s, or Follow Knob); applies right away','关闭经典节拍效果 Reverb 后让已有混响自然衰减（新输入音频保持干声）：关闭 = 原厂、5–8 秒、8–12 秒或跟随时间旋钮，立即生效','關閉經典節拍效果 Reverb 後讓已有混響自然衰減（新輸入音訊保持乾聲）：關閉 = 原廠、5–8 秒、8–12 秒或跟隨時間旋鈕，立即生效','Cola natural de Reverb Beat FX al apagar FX mientras el audio entrante sigue seco (Desactivado = fábrica, 5–8 s, 8–12 s o Seguir perilla); se aplica al instante'],
+revOffFollow:['Follow Knob','跟随旋钮','跟隨旋鈕','Seguir perilla'],
 tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jump','Pitch Bend 按鍵改為 Beat Jump','Pitch Bend → Beat Jump'],
 sPitchBendBeatJump:['Mixstream: - / + pitch-bend buttons trigger Beat Jump back/forward (Shift keeps Speed Range)','Mixstream：- / + 推音按键改为前后 Beat Jump（按住 Shift 仍调速度范围）','Mixstream：- / + 推音按鍵改為前後 Beat Jump（按住 Shift 仍調速度範圍）','Mixstream: los botones - / + de pitch bend hacen Beat Jump atrás/adelante (Shift mantiene Speed Range)'],
 tFxOffOnLoad:['FX Off on Track Load','载入时关闭效果','載入時關閉效果','Apagar FX al cargar'],
@@ -1121,6 +1125,9 @@ function showUI(v){lastUI=v;
  // model has (CFX_BOARD_TYPES; a saved color_fx_slot of a missing button still shows). Per Sweep FX: the global style is
  // disabled and shows Off (its saved value is kept), the per-button rows are enabled only then.
  const cfxOn=!!v.colorFxAvailable&&!off.includes('dsp-guards'),cfxTypes=CFX_BOARD_TYPES[v.board]||CFX_DEFAULT_TYPES,perSweep=v.colorFxSlot==='per_sweep';
+ const revTailBoards=['PRIME4','PRIME4PLUS','PRIME2','PRIMEGO','PRIMEGOPLUS','SCLIVE2','SCLIVE4'];
+ $('reverbOffTail').closest('.setting').hidden=!revTailBoards.includes(v.board)||off.includes('reverb-tail');
+ setVal('reverbOffTail',v.reverbOffTail||'off');
  for(const id of CFX_IDS)$(id).closest('.setting').hidden=!cfxOn||(id.startsWith('pioneerFx')&&id.length>9&&!cfxTypes.includes(id.slice(9)));
  for(const n of CFX_TYPES){const o=$('colorFxSlot').querySelector('option[value="'+n.toLowerCase()+'"]'),has=cfxTypes.includes(n);o.hidden=o.disabled=!has}
  setVal('colorFxSlot',v.colorFxSlot||'all');
@@ -1153,6 +1160,7 @@ $('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$(
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
 for(const id of CFX_IDS)$(id).onchange=()=>action(async()=>showUI(await post('ui?'+id+'='+encodeURIComponent($(id).value))));
+$('reverbOffTail').onchange=()=>action(async()=>showUI(await post('ui?reverbOffTail='+encodeURIComponent($('reverbOffTail').value))));
 $('deckBarAction').onchange=()=>action(async()=>showUI(await post('ui?deckBarAction='+encodeURIComponent($('deckBarAction').value))))
 $('fineTempoRange').onchange=()=>action(async()=>showUI(await post('ui?fineTempoRange='+encodeURIComponent($('fineTempoRange').value))))
 const isPhonoMode=v=>v==='2mv'||v==='5mv'||v==='10mv'||v==='20mv';
