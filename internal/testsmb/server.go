@@ -75,6 +75,9 @@ valid users = root
 		t.Fatal(err)
 	}
 	s.cmd = exec.Command(smbd, "--foreground", "--no-process-group", "--configfile="+conf, "--debug-stdout", "--debuglevel=1")
+	// Keep smbd's get_mydnsfullname() from stalling on external search-domain DNS
+	// lookups when the test host's nodename is absent from /etc/hosts.
+	s.cmd.Env = withEnv(os.Environ(), "LOCALDOMAIN", ".")
 	s.cmd.Stdout, s.cmd.Stderr = log, log
 	if err := s.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -94,6 +97,17 @@ valid users = root
 }
 
 func (s *Server) Stop() { _ = s.cmd.Process.Signal(os.Interrupt) }
+
+func withEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+value)
+}
 
 // SlowProxy keeps a copy in flight long enough to test readers and disconnections.
 func (s *Server) SlowProxy(t *testing.T) int {
