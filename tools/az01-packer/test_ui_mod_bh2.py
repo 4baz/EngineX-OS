@@ -42,6 +42,8 @@ class UiModBH2Test(unittest.TestCase):
             hidden = re.search(r"readonly property bool scHidden: (.*)", patched).group(1)
             script = """
 const assert=require('node:assert/strict');
+const carrier={selectedProviderName:'TIDAL'};
+const Planck={librarianController:{streamingInterfaceController:carrier}};
 const root={scScope:'spotify'}, breadcrumbView={isStreamingContent:true};
 const categories=['My Playlists','My Collection','Featured','Genres','Moods',''];
 const contentView={scModelRev:0,StackView:{index:0},rowCount:6,
@@ -63,6 +65,13 @@ for (const spelling of ['TIDAL Rising','Tidal Rising']) {
         contentView.StackView.index=0;
     }
 }
+// Native Apple Music isolation: non-TIDAL streaming providers keep all root rows visible.
+root.scScope='spotify';
+carrier.selectedProviderName='AppleMusic';
+assert.equal(rows(),6);
+modelData={display:'Featured'};
+assert.equal(hidden(),false);
+carrier.selectedProviderName='TIDAL';
 breadcrumbView.isStreamingContent=false;
 assert.equal(rows(),6); assert.equal(hidden(),false);
 """.replace("COUNT", count).replace("HIDDEN", hidden)
