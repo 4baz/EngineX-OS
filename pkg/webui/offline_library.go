@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
 	"database/sql"
 	"encoding/binary"
@@ -2184,8 +2185,8 @@ func cleanOfflineDirRoot(dirRoot *os.Root, keepA, keepB string) {
 }
 
 func writeAtomicInRoot(dirRoot *os.Root, name string, data []byte) error {
-	tmp := "." + name + ".tmp"
-	_ = dirRoot.Remove(tmp)
+	// A valid analysis sidecar can already use all 255 bytes.
+	tmp := ".analysis-" + rand.Text() + ".tmp"
 	f, err := dirRoot.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
