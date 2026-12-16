@@ -265,7 +265,14 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 					_ = os.Remove(filepath.Join(c.dir, key+".json"))
 				}
 			} else {
-				c.writeDisk(key, data, now)
+				// clear or drop may have invalidated this result while
+				// it waited behind another flash write.
+				c.mu.Lock()
+				current := c.gen[key] == flightGen
+				c.mu.Unlock()
+				if current {
+					c.writeDisk(key, data, now)
+				}
 			}
 			c.diskMu.Unlock()
 		}
