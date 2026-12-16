@@ -111,6 +111,7 @@ class ReadAhead(Input):
         super().__init__(stream)
         self._cond = threading.Condition()
         self._chunks, self._queued, self._eof, self._limit = deque(), 0, False, limit
+        self._error = None
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
@@ -125,11 +126,13 @@ class ReadAhead(Input):
                     self._cond.notify_all()
                     while self._queued >= self._limit:
                         self._cond.wait()
-        except (OSError, ValueError):
-            pass
-        with self._cond:
-            self._eof = True
-            self._cond.notify_all()
+        except Exception as exc:
+            with self._cond:
+                self._error = exc
+        finally:
+            with self._cond:
+                self._eof = True
+                self._cond.notify_all()
 
     def _fill(self):
         if self.pos:
@@ -139,6 +142,9 @@ class ReadAhead(Input):
             while not self._chunks and not self._eof:
                 self._cond.wait()
             if not self._chunks:
+                # Deliver all buffered input first, just as a plain Input would.
+                if self._error is not None:
+                    raise self._error
                 return False
             while self._chunks:
                 self.buf += self._chunks.popleft()
