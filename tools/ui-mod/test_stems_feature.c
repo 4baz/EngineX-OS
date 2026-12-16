@@ -1662,6 +1662,125 @@ static void test_alsa_boot_hook(void) {
     puts("enginex_alsa_boot_hook: no-op when initialized or reexec marker exists, resets dst: PASS");
 }
 
+static void test_stems_rendered_log(void) {
+    char dir[] = "/tmp/stems-rendered-XXXXXX";
+    assert(mkdtemp(dir));
+    char lib[PATH_MAX], stems[PATH_MAX], state[PATH_MAX], logpath[PATH_MAX];
+    char src[PATH_MAX], dst1[PATH_MAX], dst2[PATH_MAX], dst3[PATH_MAX], dst4[PATH_MAX], dst5[PATH_MAX], dst6[PATH_MAX];
+    char badtemp[PATH_MAX], baddir[PATH_MAX], badid[PATH_MAX], conf[PATH_MAX];
+    assert(snprintf(lib, sizeof lib, "%s/USB/Engine Library", dir) > 0);
+    assert(snprintf(stems, sizeof stems, "%s/Stems", lib) > 0);
+    assert(snprintf(state, sizeof state, "%s/state", dir) > 0);
+    assert(snprintf(logpath, sizeof logpath, "%s/stems-rendered.log", state) > 0);
+    assert(snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir) > 0);
+
+    char usb[PATH_MAX];
+    assert(snprintf(usb, sizeof usb, "%s/USB", dir) > 0 && !mkdir(usb, 0755));
+    assert(!mkdir(lib, 0755) && !mkdir(stems, 0755) && !mkdir(state, 0755));
+
+    const char *uuid = "99999999-aaaa-bbbb-cccc-000000000000";
+    assert(snprintf(src, sizeof src, "%s/tmp.stems_temp", dir) > 0);
+    assert(snprintf(dst1, sizeof dst1, "%s/88 %s.stems", stems, uuid) > 0);
+    assert(snprintf(dst2, sizeof dst2, "%s/89 %s.stems", stems, uuid) > 0);
+    assert(snprintf(dst3, sizeof dst3, "%s/90 %s.stems", stems, uuid) > 0);
+    assert(snprintf(dst4, sizeof dst4, "%s/91 %s.stems", stems, uuid) > 0);
+    assert(snprintf(dst5, sizeof dst5, "%s/92 %s.stems", stems, uuid) > 0);
+    assert(snprintf(dst6, sizeof dst6, "%s/93 %s.stems", stems, uuid) > 0);
+    assert(snprintf(badtemp, sizeof badtemp, "%s/94 %s.stems_temp", stems, uuid) > 0);
+    assert(snprintf(baddir, sizeof baddir, "%s/95 %s.stems", dir, uuid) > 0);
+    assert(snprintf(badid, sizeof badid, "%s/088 %s.stems", stems, uuid) > 0);
+
+    assert(!setenv("ENGINEX_STEMS_STATE_DIR", state, 1));
+    hook_test_engine = 1;
+
+    FILE *f = fopen(src, "wb");
+    assert(f && fwrite("STEMDATA", 1, 8, f) == 8 && !fclose(f));
+    assert(rename(src, dst1) == 0);
+
+    f = fopen(src, "wb");
+    assert(f && fwrite("RENAMEAT!", 1, 9, f) == 9 && !fclose(f));
+    int sdir = open(stems, O_RDONLY | O_DIRECTORY);
+    assert(sdir >= 0);
+    char rel2[128], rel3[128], rel5[128];
+    assert(snprintf(rel2, sizeof rel2, "89 %s.stems", uuid) > 0);
+    assert(snprintf(rel3, sizeof rel3, "90 %s.stems", uuid) > 0);
+    assert(snprintf(rel5, sizeof rel5, "92 %s.stems", uuid) > 0);
+    assert(renameat(AT_FDCWD, src, sdir, rel2) == 0);
+
+    f = fopen(src, "wb");
+    assert(f && fwrite("RENAMEAT2!", 1, 10, f) == 10 && !fclose(f));
+    assert(renameat2(AT_FDCWD, src, sdir, rel3, 0) == 0);
+
+    assert(link(dst1, dst4) == 0);
+    assert(linkat(sdir, rel2, sdir, rel5, 0) == 0);
+
+    int wfd = open(dst6, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(wfd >= 0 && write(wfd, "OPENW", 5) == 5 && !close(wfd));
+
+    // Ignored cases: O_RDONLY open, non-.stems suffix, non-/Stems parent, leading-zero track id, ENOENT rename.
+    int rfd = open(dst1, O_RDONLY);
+    assert(rfd >= 0 && !close(rfd));
+    int tfd = open(badtemp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(tfd >= 0 && !close(tfd));
+    int dfd = open(baddir, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(dfd >= 0 && !close(dfd));
+    int zfd = open(badid, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(zfd >= 0 && !close(zfd));
+    errno = 0;
+    assert(rename("/nonexistent-stems-src", badid) == -1 && errno == ENOENT);
+
+    // Non-Engine processes and disabled HF_STEMS must not log.
+    hook_test_engine = 0;
+    int noneng_fd = open(badid, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(noneng_fd >= 0 && !close(noneng_fd));
+    hook_test_engine = 1;
+
+    const char *saved_hf = hf_path;
+    FILE *cf = fopen(conf, "w");
+    assert(cf && fputs("stems\n", cf) >= 0 && !fclose(cf));
+    hf_path = conf;
+    hf_reload();
+    assert(!hf_on(HF_STEMS));
+    char dst7[PATH_MAX];
+    assert(snprintf(dst7, sizeof dst7, "%s/96 %s.stems", stems, uuid) > 0);
+    int dis_fd = open(dst7, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(dis_fd >= 0 && !close(dis_fd));
+    hf_path = saved_hf;
+    hf_reload();
+    assert(hf_on(HF_STEMS));
+
+    FILE *lf = fopen(logpath, "r");
+    assert(lf);
+    char lines[16][PATH_MAX + 96];
+    int nlines = 0;
+    while (nlines < 16 && fgets(lines[nlines], sizeof lines[nlines], lf)) nlines++;
+    fclose(lf);
+    assert(nlines == 6);
+    long long ts = 0, sz = 0, mt = 0;
+    char idbuf[PATH_MAX];
+    assert(sscanf(lines[0], "%lld\t%lld\t%lld\t%[^\n]", &ts, &sz, &mt, idbuf) == 4 && ts > 0 && sz == 8 && mt > 0);
+    char want[PATH_MAX];
+    assert(snprintf(want, sizeof want, "%s/88 %s", lib, uuid) > 0 && !strcmp(idbuf, want));
+    assert(sscanf(lines[1], "%lld\t%lld\t%lld\t%[^\n]", &ts, &sz, &mt, idbuf) == 4 && sz == 9);
+    assert(snprintf(want, sizeof want, "%s/89 %s", lib, uuid) > 0 && !strcmp(idbuf, want));
+    assert(sscanf(lines[2], "%lld\t%lld\t%lld\t%[^\n]", &ts, &sz, &mt, idbuf) == 4 && sz == 10);
+    assert(snprintf(want, sizeof want, "%s/90 %s", lib, uuid) > 0 && !strcmp(idbuf, want));
+    assert(sscanf(lines[3], "%lld\t%lld\t%lld\t%[^\n]", &ts, &sz, &mt, idbuf) == 4 && sz == 8);
+    assert(snprintf(want, sizeof want, "%s/91 %s", lib, uuid) > 0 && !strcmp(idbuf, want));
+    assert(sscanf(lines[4], "%lld\t%lld\t%lld\t%[^\n]", &ts, &sz, &mt, idbuf) == 4 && sz == 9);
+    assert(snprintf(want, sizeof want, "%s/92 %s", lib, uuid) > 0 && !strcmp(idbuf, want));
+    assert(sscanf(lines[5], "%lld\t%lld\t%lld\t%[^\n]", &ts, &sz, &mt, idbuf) == 4 && sz == 0);
+    assert(snprintf(want, sizeof want, "%s/93 %s", lib, uuid) > 0 && !strcmp(idbuf, want));
+
+    close(sdir);
+    hook_test_engine = 0;
+    unsetenv("ENGINEX_STEMS_STATE_DIR");
+    unlink(dst1); unlink(dst2); unlink(dst3); unlink(dst4); unlink(dst5); unlink(dst6); unlink(dst7);
+    unlink(badtemp); unlink(baddir); unlink(badid); unlink(logpath); unlink(conf);
+    rmdir(stems); rmdir(lib); rmdir(usb); rmdir(state); rmdir(dir);
+    puts("rendered stems log: rename/renameat/renameat2/link/linkat/open capture, guards, errno preservation: PASS");
+}
+
 
 // #206: map a fresh private copy of an Engine binary as the loader would see it.
 static char *rec_stream_image(const char *filename, size_t *len) {
@@ -2935,6 +3054,7 @@ int main(int argc, char **argv) {
     test_stems_processor_fallback();
     test_stems_processor_prefers_enginex();
     test_alsa_boot_hook();
+    test_stems_rendered_log();
     for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); }
     // rb-bridge also owns the bind site (the stage fill for a drive's rows): with all three off
     // it is left as Engine has it.

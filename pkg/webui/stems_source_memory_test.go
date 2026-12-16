@@ -341,3 +341,106 @@ func TestStemFileOriginIsReportedOnlyWhenTheFileNamesAnotherLibraryOrNumber(t *t
 		}
 	}
 }
+
+func TestStemSourceMemoryKeepsHTDemucsOnDesktopExportedTrackAfterRollover(t *testing.T) {
+	g := newSMRig(t)
+	ctx := context.Background()
+	usb := strings.ToLower(smUSBUUID)
+	usbLib := filepath.Join(g.media, "USB_DJ", "Engine Library")
+	now := time.Now()
+	// Make track 3 (exported from Engine DJ Desktop, filename "88 <smDesktop>.stems")
+	// freshly rendered on the deck with an untagged HTDemucs receipt + hook placement log.
+	deskPath := filepath.Join(g.usb, smDeskStem)
+	if err := os.WriteFile(deskPath, []byte("htdemucs-rendered-"+smDeskStem), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stamp := now.Add(-10 * time.Second)
+	if err := os.Chtimes(deskPath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(deskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, _ := json.Marshal([]map[string]any{
+		{
+			"engine":      "htdemucs",
+			"backend":     "htdemucs",
+			"model":       "htdemucs",
+			"target":      "server",
+			"host":        "mac.local",
+			"startedAt":   now.Add(-20 * time.Second).Unix(),
+			"completedAt": now.Add(-11 * time.Second).Unix(),
+		},
+	})
+	if err := os.WriteFile(filepath.Join(g.state, stems.RenderHistoryName), rc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logLine := fmt.Sprintf("%d\t%d\t%d\t%s\n",
+		stamp.Unix(), fi.Size(), stamp.Unix(), filepath.Join(usbLib, "88 "+smDesktop))
+	if err := os.WriteFile(filepath.Join(g.state, stems.RenderedLogName), []byte(logLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := g.s.stemsSourcesScanFn(ctx)
+	if err != nil {
+		t.Fatalf("scan error: %v", err)
+	}
+	if got := labelsOf(files)[usb]["3"]; got != "htdemucs" {
+		t.Fatalf("fresh Desktop-exported track rendered on deck = %q, want htdemucs", got)
+	}
+
+	// Receipt history + hook log roll over / clear out: heuristic scan falls back to "desktop",
+	// so memory must preserve "htdemucs" on BOTH deck scan (reconcile) and Stems Manager (fill).
+	if err := os.WriteFile(filepath.Join(g.state, stems.RenderHistoryName), []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(g.state, stems.RenderedLogName)); err != nil {
+		t.Fatal(err)
+	}
+	files, err = g.s.stemsSourcesScanFn(ctx)
+	if err != nil {
+		t.Fatalf("post-rollover scan error: %v", err)
+	}
+	if got := labelsOf(files)[usb]["3"]; got != "htdemucs" {
+		t.Fatalf("after rollover deck label = %q, want htdemucs (must not overwrite with desktop)", got)
+	}
+	if f := g.files(t, "")["USB_DJ/"+smDeskStem]; f.Engine != stems.EngineHTDemucs {
+		t.Fatalf("after rollover Stems Manager engine = %q (%q), want htdemucs", f.Engine, f.EngineLabel)
+	}
+
+	// If Engine DJ Desktop later overwrites the .stems file (different size), label reverts to "desktop".
+	if err := os.WriteFile(deskPath, []byte("desktop-reexported-different-size"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files, err = g.s.stemsSourcesScanFn(ctx)
+	if err != nil {
+		t.Fatalf("post-replace scan error: %v", err)
+	}
+	if got := labelsOf(files)[usb]["3"]; got != stems.EngineDesktop {
+		t.Fatalf("after Desktop overwrite = %q, want desktop", got)
+	}
+	if f := g.files(t, "")["USB_DJ/"+smDeskStem]; f.Engine != stems.EngineDesktop {
+		t.Fatalf("after Desktop overwrite Stems Manager = %q, want desktop", f.Engine)
+	}
+}
+
+func TestStemsSourcesSignatureTracksRenderedLog(t *testing.T) {
+	g := newSMRig(t)
+	sig1 := g.s.stemsSourcesSignature()
+	p := filepath.Join(g.state, stems.RenderedLogName)
+	if err := os.WriteFile(p, []byte("1000\t10\t1000\t/tmp/1 a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sig2 := g.s.stemsSourcesSignature()
+	if sig1 == sig2 {
+		t.Fatalf("signature did not change after creating %s: %q", stems.RenderedLogName, sig1)
+	}
+	if err := os.WriteFile(p, []byte("1000\t10\t1000\t/tmp/1 a\n1001\t20\t1001\t/tmp/2 b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sig3 := g.s.stemsSourcesSignature()
+	if sig2 == sig3 {
+		t.Fatalf("signature did not change after appending %s: %q", stems.RenderedLogName, sig2)
+	}
+}

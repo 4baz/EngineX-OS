@@ -143,6 +143,8 @@ func (s *Server) stemsSourcesSignature() string {
 	if dir := s.stemsStateDir(); dir != "" {
 		b.WriteString("history|")
 		stat(filepath.Join(dir, stems.RenderHistoryName))
+		b.WriteString("rendered|")
+		stat(filepath.Join(dir, stems.RenderedLogName))
 	}
 	return b.String()
 }

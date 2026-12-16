@@ -21,6 +21,9 @@ import (
 const (
 	// RenderHistoryName stores recent stems-processor render receipts in StateDir.
 	RenderHistoryName = "stems-render-history.json"
+	// RenderedLogName stores atomic append-only .stems creation/rename events
+	// written by libengine-ui-hook when Engine places a rendered stems file.
+	RenderedLogName = "stems-rendered.log"
 
 	EngineHTDemucs       = "htdemucs"
 	EngineOfficial       = "engine"
@@ -29,11 +32,13 @@ const (
 	EngineDesktop        = "desktop"
 	BackendLocalFallback = "local-fallback"
 
-	maxRenderReceipts    = 64
-	fatMTimeToleranceSec = 2
-	receiptWindowSec     = 120
-	maxProvenanceTagLen  = 64
-	dbQueryChunkSize     = 400
+	maxRenderReceipts     = 64
+	maxRenderedLogEntries = maxRenderReceipts * 2
+	maxRenderedLogBytes   = 256 << 10
+	fatMTimeToleranceSec  = 2
+	receiptWindowSec      = 120
+	maxProvenanceTagLen   = 64
+	dbQueryChunkSize      = 400
 )
 
 // RenderReceipt records which actual separation engine produced a render.
@@ -49,6 +54,16 @@ type RenderReceipt struct {
 	Fallback         bool   `json:"fallback,omitempty"`         // remote renderer fell back to on-deck local separator
 	StartedAt        int64  `json:"startedAt,omitempty"`        // unix seconds
 	CompletedAt      int64  `json:"completedAt"`                // unix seconds
+	FileSize         int64  `json:"fileSize,omitempty"`         // placed .stems byte size when known
+	FileMTime        int64  `json:"fileMtime,omitempty"`        // placed .stems unix mtime when known
+}
+
+// RenderedEvent records one Engine .stems placement observed by libengine-ui-hook.
+type RenderedEvent struct {
+	Timestamp  int64
+	SizeBytes  int64
+	MTimeUnix  int64
+	Identifier string
 }
 
 // StemFileInfo describes one .stems file on disk merged with m.db metadata,
@@ -309,6 +324,217 @@ func normalizeReceipt(r RenderReceipt) RenderReceipt {
 	return r
 }
 
+func sameStemIdent(a, b string) bool {
+	na := filepath.Clean(strings.TrimSuffix(strings.TrimSpace(a), ".stems"))
+	nb := filepath.Clean(strings.TrimSuffix(strings.TrimSpace(b), ".stems"))
+	if na == "" || nb == "" {
+		return false
+	}
+	return na == nb || strings.EqualFold(filepath.Base(na), filepath.Base(nb))
+}
+
+func loadRawRenderReceipts(stateDir string) []RenderReceipt {
+	stateDir = strings.TrimSpace(stateDir)
+	if stateDir == "" {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(stateDir, RenderHistoryName))
+	if err != nil {
+		return nil
+	}
+	var out []RenderReceipt
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// LoadRenderedEvents reads <stateDir>/stems-rendered.log and coalesces same-file
+// open+rename pairs from one Engine placement. Missing or unsafe files return nil.
+func LoadRenderedEvents(stateDir string) []RenderedEvent {
+	stateDir = strings.TrimSpace(stateDir)
+	if stateDir == "" {
+		return nil
+	}
+	p := filepath.Join(stateDir, RenderedLogName)
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > maxRenderedLogBytes {
+		return nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	var raw []RenderedEvent
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		var ts, sz, mt int64
+		var ident string
+		switch len(fields) {
+		case 4:
+			var err1, err2, err3 error
+			ts, err1 = strconv.ParseInt(strings.TrimSpace(fields[0]), 10, 64)
+			sz, err2 = strconv.ParseInt(strings.TrimSpace(fields[1]), 10, 64)
+			mt, err3 = strconv.ParseInt(strings.TrimSpace(fields[2]), 10, 64)
+			if err1 != nil || err2 != nil || err3 != nil {
+				continue
+			}
+			ident = fields[3]
+		case 2:
+			var err1 error
+			ts, err1 = strconv.ParseInt(strings.TrimSpace(fields[0]), 10, 64)
+			if err1 != nil {
+				continue
+			}
+			ident = fields[1]
+		default:
+			continue
+		}
+		ident = strings.TrimSpace(ident)
+		if ts <= 0 || ident == "" || !strings.HasPrefix(ident, "/") || strings.ContainsAny(ident, "\x00\\") {
+			continue
+		}
+		clean := filepath.Clean(strings.TrimSuffix(ident, ".stems"))
+		if _, _, ok := ParseStemFilename(filepath.Base(clean) + ".stems"); !ok {
+			continue
+		}
+		ev := RenderedEvent{
+			Timestamp:  ts,
+			SizeBytes:  max(0, sz),
+			MTimeUnix:  mt,
+			Identifier: clean,
+		}
+		if len(raw) > 0 {
+			prev := &raw[len(raw)-1]
+			dt := ev.Timestamp - prev.Timestamp
+			if prev.SizeBytes == 0 && ev.SizeBytes > 0 && dt >= 0 && dt <= 5 && strings.EqualFold(prev.Identifier, ev.Identifier) {
+				*prev = ev
+				continue
+			}
+		}
+		raw = append(raw, ev)
+	}
+	return raw
+}
+
+// BindRenderedIdentifiers pairs untagged stems-processor receipts with
+// hook-recorded Engine .stems placement events one-to-one without mutating input.
+func BindRenderedIdentifiers(receipts []RenderReceipt, events []RenderedEvent) []RenderReceipt {
+	if len(receipts) == 0 {
+		return nil
+	}
+	out := slices.Clone(receipts)
+	if len(events) == 0 {
+		return out
+	}
+
+	usedReceipt := make([]bool, len(out))
+	usedEvent := make([]bool, len(events))
+
+	// First retire events already owned by receipts that already carry an Identifier.
+	for ri := range out {
+		if out[ri].Identifier == "" {
+			continue
+		}
+		usedReceipt[ri] = true
+		bestEI := -1
+		bestDelta := int64(1<<62 - 1)
+		for ei, ev := range events {
+			if usedEvent[ei] || !sameStemIdent(out[ri].Identifier, ev.Identifier) {
+				continue
+			}
+			stampMatch := out[ri].FileSize > 0 && ev.SizeBytes > 0 && sameFileStamp(out[ri].FileSize, out[ri].FileMTime, ev.SizeBytes, ev.MTimeUnix)
+			if !stampMatch && out[ri].CompletedAt != 0 && !receiptTimeMatches(out[ri], ev.Timestamp) {
+				continue
+			}
+			d := ev.Timestamp - out[ri].CompletedAt
+			if d < 0 {
+				d = -d
+			}
+			if d < bestDelta {
+				bestDelta = d
+				bestEI = ei
+			}
+		}
+		if bestEI >= 0 {
+			usedEvent[bestEI] = true
+			if out[ri].FileSize == 0 && events[bestEI].SizeBytes > 0 {
+				out[ri].FileSize = events[bestEI].SizeBytes
+				out[ri].FileMTime = events[bestEI].MTimeUnix
+			}
+		}
+	}
+
+	type candidate struct {
+		ri        int
+		ei        int
+		post      bool
+		afterExit bool
+		delta     int64
+		hasStat   bool
+	}
+	var cands []candidate
+	for ri, r := range out {
+		if usedReceipt[ri] {
+			continue
+		}
+		for ei, ev := range events {
+			if usedEvent[ei] || !receiptTimeMatches(r, ev.Timestamp) {
+				continue
+			}
+			d := ev.Timestamp - r.CompletedAt
+			if d < 0 {
+				d = -d
+			}
+			cands = append(cands, candidate{
+				ri:        ri,
+				ei:        ei,
+				post:      ev.Timestamp >= r.CompletedAt-fatMTimeToleranceSec,
+				afterExit: ev.Timestamp >= r.CompletedAt,
+				delta:     d,
+				hasStat:   ev.SizeBytes > 0,
+			})
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.post != b.post {
+			return a.post
+		}
+		if a.afterExit != b.afterExit {
+			return a.afterExit
+		}
+		if a.delta != b.delta {
+			return a.delta < b.delta
+		}
+		if a.hasStat != b.hasStat {
+			return a.hasStat
+		}
+		if a.ri != b.ri {
+			return a.ri > b.ri
+		}
+		return a.ei > b.ei
+	})
+	for _, c := range cands {
+		if usedReceipt[c.ri] || usedEvent[c.ei] {
+			continue
+		}
+		usedReceipt[c.ri] = true
+		usedEvent[c.ei] = true
+		ev := events[c.ei]
+		out[c.ri].Identifier = ev.Identifier
+		if ev.SizeBytes > 0 {
+			out[c.ri].FileSize = ev.SizeBytes
+			out[c.ri].FileMTime = ev.MTimeUnix
+		}
+	}
+	return out
+}
+
 func AppendRenderReceipt(stateDir string, r RenderReceipt) error {
 	stateDir = strings.TrimSpace(stateDir)
 	if stateDir == "" {
@@ -326,7 +552,8 @@ func AppendRenderReceipt(stateDir string, r RenderReceipt) error {
 		if err := os.MkdirAll(stateDir, 0o755); err != nil {
 			return err
 		}
-		existing := LoadRenderReceipts(stateDir)
+		events := LoadRenderedEvents(stateDir)
+		existing := BindRenderedIdentifiers(loadRawRenderReceipts(stateDir), events)
 		existing = append(existing, r)
 		if len(existing) > maxRenderReceipts {
 			existing = existing[len(existing)-maxRenderReceipts:]
@@ -335,26 +562,30 @@ func AppendRenderReceipt(stateDir string, r RenderReceipt) error {
 		if err != nil {
 			return err
 		}
-		return writeFileAtomic(filepath.Join(stateDir, RenderHistoryName), append(data, '\n'), 0o644)
+		if err := writeFileAtomic(filepath.Join(stateDir, RenderHistoryName), append(data, '\n'), 0o644); err != nil {
+			return err
+		}
+		if len(events) > maxRenderedLogEntries {
+			kept := events[len(events)-maxRenderedLogEntries:]
+			var buf strings.Builder
+			for _, ev := range kept {
+				fmt.Fprintf(&buf, "%d\t%d\t%d\t%s\n", ev.Timestamp, ev.SizeBytes, ev.MTimeUnix, ev.Identifier)
+			}
+			_ = writeFileAtomic(filepath.Join(stateDir, RenderedLogName), []byte(buf.String()), 0o644)
+		}
+		return nil
 	})
 }
 
-// LoadRenderReceipts reads <stateDir>/stems-render-history.json. Missing or
-// unreadable files return nil cleanly.
+// LoadRenderReceipts reads <stateDir>/stems-render-history.json and binds
+// hook-recorded .stems placement identifiers from stems-rendered.log.
+// Missing or unreadable files return nil cleanly.
 func LoadRenderReceipts(stateDir string) []RenderReceipt {
 	stateDir = strings.TrimSpace(stateDir)
 	if stateDir == "" {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(stateDir, RenderHistoryName))
-	if err != nil {
-		return nil
-	}
-	var out []RenderReceipt
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil
-	}
-	return out
+	return BindRenderedIdentifiers(loadRawRenderReceipts(stateDir), LoadRenderedEvents(stateDir))
 }
 
 // ScanLibrary scans <opts.LibraryRoot>/Stems/*.stems, resolves track metadata
@@ -453,7 +684,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 		// no track id, so it must not relabel a file that provably came from
 		// another database (Engine DJ Desktop).
 		foreign := parsed && info.LibraryUUID != "" && !strings.EqualFold(originUUID, info.LibraryUUID)
-		if rec, ok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.mtimeUnix); ok && !(foreign && rec.Identifier == "") {
+		if rec, ok := matchReceipt(opts.Receipts, opts.LibraryRoot, d.name, d.sizeBytes, d.mtimeUnix); ok && !(foreign && rec.Identifier == "") {
 			rec = normalizeReceipt(rec)
 			info.Engine = rec.Engine
 			info.Backend = rec.Backend
@@ -554,7 +785,7 @@ func sameFileStamp(szA, mtA, szB, mtB int64) bool {
 	return diff <= fatMTimeToleranceSec
 }
 
-func matchReceipt(receipts []RenderReceipt, libRoot, stemFilename string, mtimeUnix int64) (RenderReceipt, bool) {
+func matchReceipt(receipts []RenderReceipt, libRoot, stemFilename string, sizeBytes, mtimeUnix int64) (RenderReceipt, bool) {
 	if len(receipts) == 0 {
 		return RenderReceipt{}, false
 	}
@@ -569,7 +800,7 @@ func matchReceipt(receipts []RenderReceipt, libRoot, stemFilename string, mtimeU
 		}
 		cand := filepath.Clean(strings.TrimSuffix(r.Identifier, ".stems"))
 		if cand == wantIdent || strings.EqualFold(filepath.Base(cand), stemBase) {
-			if r.CompletedAt == 0 || receiptTimeMatches(r, mtimeUnix) {
+			if r.CompletedAt == 0 || receiptTimeMatches(r, mtimeUnix) || (r.FileSize > 0 && sameFileStamp(r.FileSize, r.FileMTime, sizeBytes, mtimeUnix)) {
 				return r, true
 			}
 		}

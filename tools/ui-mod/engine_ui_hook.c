@@ -11668,6 +11668,201 @@ static int rbb_try_open(int dirfd, const char *path, int flags, mode_t mode, int
     }
 }
 
+static int stem_canon_name(const char *fname, size_t fnlen, size_t *stem_len_out) {
+    if (fnlen <= 6 || strcasecmp(fname + fnlen - 6, ".stems") != 0) return 0;
+    size_t blen = fnlen - 6;
+    if (blen < 3 || fname[0] < '1' || fname[0] > '9') return 0;
+    size_t i = 1;
+    while (i < blen && fname[i] >= '0' && fname[i] <= '9') i++;
+    if (i >= blen || fname[i] != ' ') return 0;
+    size_t j = i + 1;
+    while (j < blen && (fname[j] == ' ' || fname[j] == '\t')) j++;
+    if (j >= blen) return 0;
+    *stem_len_out = blen;
+    return 1;
+}
+
+static void record_rendered_stem_path(int dirfd, const char *path, int record_stat) {
+    if (!path) return;
+    size_t plen = strlen(path);
+    if (plen < 9 || strcasecmp(path + plen - 6, ".stems") != 0) return;
+    if (!is_engine() || !hf_on(HF_STEMS)) return;
+
+    int saved_errno = errno;
+    char raw[PATH_MAX], norm[PATH_MAX], ident[PATH_MAX], log_path[PATH_MAX], line[PATH_MAX + 96];
+
+    if (path[0] == '/') {
+        if (plen >= sizeof raw) goto out;
+        memcpy(raw, path, plen + 1);
+    } else if (dirfd != AT_FDCWD) {
+        char fdpath[64], dirbuf[PATH_MAX];
+        snprintf(fdpath, sizeof fdpath, "/proc/self/fd/%d", dirfd);
+        ssize_t dn = (ssize_t)syscall(SYS_readlinkat, AT_FDCWD, fdpath, dirbuf, sizeof dirbuf - 1);
+        if (dn <= 0 || (size_t)dn >= sizeof dirbuf) goto out;
+        dirbuf[dn] = 0;
+        if (dirbuf[0] != '/') goto out;
+        int rn = snprintf(raw, sizeof raw, "%s/%s", dirbuf, path);
+        if (rn <= 0 || (size_t)rn >= sizeof raw) goto out;
+    } else {
+        char cwd[PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd)) goto out;
+        int rn = snprintf(raw, sizeof raw, "%s/%s", cwd, path);
+        if (rn <= 0 || (size_t)rn >= sizeof raw) goto out;
+    }
+
+    for (size_t i = 0; raw[i]; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c < 0x20u || c == 0x7fu || c == '\\') goto out;
+    }
+
+    size_t nlen = 0;
+    for (const char *p = raw; *p;) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *seg = p;
+        while (*p && *p != '/') p++;
+        size_t slen = (size_t)(p - seg);
+        if (slen == 1 && seg[0] == '.') continue;
+        if (slen == 2 && seg[0] == '.' && seg[1] == '.') goto out;
+        if (nlen + 1 + slen >= sizeof norm) goto out;
+        norm[nlen++] = '/';
+        memcpy(norm + nlen, seg, slen);
+        nlen += slen;
+    }
+    norm[nlen] = '\0';
+    if (nlen < 10) goto out;
+
+    char *slash = strrchr(norm, '/');
+    if (!slash || slash <= norm + 6) goto out;
+    if (memcmp(slash - 6, "/Stems", 6) != 0) goto out;
+    size_t lib_len = (size_t)((slash - 6) - norm);
+    if (lib_len == 0) goto out;
+
+    const char *fname = slash + 1;
+    size_t stem_len = 0;
+    if (!stem_canon_name(fname, strlen(fname), &stem_len)) goto out;
+    if (lib_len + 1 + stem_len >= sizeof ident) goto out;
+    memcpy(ident, norm, lib_len);
+    ident[lib_len] = '/';
+    memcpy(ident + lib_len + 1, fname, stem_len);
+    ident[lib_len + 1 + stem_len] = '\0';
+
+    long long fsize = 0, fmtime = 0;
+    if (record_stat) {
+        struct stat fst;
+        if (fstatat(dirfd, path, &fst, 0) == 0 && S_ISREG(fst.st_mode)) {
+            fsize = (long long)fst.st_size;
+            fmtime = (long long)fst.st_mtime;
+        }
+    }
+
+    const char *dir = getenv("ENGINEX_STEMS_STATE_DIR");
+    if (!dir || !*dir) dir = getenv("ENGINEX_STATE_DIR");
+    if (!dir || !*dir) dir = "/data/enginex/state";
+    if (dir[0] != '/') goto out;
+    size_t dlen = strlen(dir);
+    while (dlen > 1 && dir[dlen - 1] == '/') dlen--;
+    if (dlen + sizeof("/stems-rendered.log") >= sizeof log_path) goto out;
+    memcpy(log_path, dir, dlen);
+    memcpy(log_path + dlen, "/stems-rendered.log", sizeof("/stems-rendered.log"));
+
+    char dir_mk[PATH_MAX];
+    if (dlen >= sizeof dir_mk) goto out;
+    memcpy(dir_mk, dir, dlen);
+    dir_mk[dlen] = '\0';
+    (void)syscall(SYS_mkdirat, AT_FDCWD, dir_mk, 0755);
+
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, log_path,
+                          O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) goto out;
+    struct stat lst;
+    if (fstat(fd, &lst) == 0 && S_ISREG(lst.st_mode) && lst.st_size < 131072) {
+        time_t now = time(NULL);
+        int ln = snprintf(line, sizeof line, "%lld\t%lld\t%lld\t%s\n",
+                          (long long)now, fsize, fmtime, ident);
+        if (ln > 0 && (size_t)ln < sizeof line) {
+            size_t off = 0;
+            while (off < (size_t)ln) {
+                ssize_t w = (ssize_t)syscall(SYS_write, fd, line + off, (size_t)ln - off);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (w == 0) break;
+                off += (size_t)w;
+            }
+        }
+    }
+    (void)syscall(SYS_close, fd);
+
+out:
+    errno = saved_errno;
+}
+
+HF_INTERPOSE(HF_STEMS)
+int rename(const char *oldpath, const char *newpath) {
+    static void *cache;
+    int (*real)(const char *, const char *) = next_symbol(&cache, "rename");
+#ifdef SYS_renameat
+    int rc = real ? real(oldpath, newpath) : (int)syscall(SYS_renameat, AT_FDCWD, oldpath, AT_FDCWD, newpath);
+#else
+    int rc = real ? real(oldpath, newpath) : (int)syscall(SYS_renameat2, AT_FDCWD, oldpath, AT_FDCWD, newpath, 0);
+#endif
+    if (rc == 0) record_rendered_stem_path(AT_FDCWD, newpath, 1);
+    return rc;
+}
+
+HF_INTERPOSE(HF_STEMS)
+int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
+    static void *cache;
+    int (*real)(int, const char *, int, const char *) = next_symbol(&cache, "renameat");
+#ifdef SYS_renameat
+    int rc = real ? real(olddirfd, oldpath, newdirfd, newpath) : (int)syscall(SYS_renameat, olddirfd, oldpath, newdirfd, newpath);
+#else
+    int rc = real ? real(olddirfd, oldpath, newdirfd, newpath) : (int)syscall(SYS_renameat2, olddirfd, oldpath, newdirfd, newpath, 0);
+#endif
+    if (rc == 0) record_rendered_stem_path(newdirfd, newpath, 1);
+    return rc;
+}
+
+HF_INTERPOSE(HF_STEMS)
+int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags) {
+    static void *cache;
+    int (*real)(int, const char *, int, const char *, unsigned int) = next_symbol(&cache, "renameat2");
+    int rc;
+    if (real) {
+        rc = real(olddirfd, oldpath, newdirfd, newpath, flags);
+    } else {
+#ifdef SYS_renameat2
+        rc = (int)syscall(SYS_renameat2, olddirfd, oldpath, newdirfd, newpath, flags);
+#elif defined(SYS_renameat)
+        rc = flags ? (errno = ENOSYS, -1) : (int)syscall(SYS_renameat, olddirfd, oldpath, newdirfd, newpath);
+#else
+        rc = (errno = ENOSYS, -1);
+#endif
+    }
+    if (rc == 0) record_rendered_stem_path(newdirfd, newpath, 1);
+    return rc;
+}
+
+HF_INTERPOSE(HF_STEMS)
+int link(const char *oldpath, const char *newpath) {
+    static void *cache;
+    int (*real)(const char *, const char *) = next_symbol(&cache, "link");
+    int rc = real ? real(oldpath, newpath) : (int)syscall(SYS_linkat, AT_FDCWD, oldpath, AT_FDCWD, newpath, 0);
+    if (rc == 0) record_rendered_stem_path(AT_FDCWD, newpath, 1);
+    return rc;
+}
+
+HF_INTERPOSE(HF_STEMS)
+int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags) {
+    static void *cache;
+    int (*real)(int, const char *, int, const char *, int) = next_symbol(&cache, "linkat");
+    int rc = real ? real(olddirfd, oldpath, newdirfd, newpath, flags) : (int)syscall(SYS_linkat, olddirfd, oldpath, newdirfd, newpath, flags);
+    if (rc == 0) record_rendered_stem_path(newdirfd, newpath, 1);
+    return rc;
+}
+
 static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) {
     static void *cache;
     int (*real)(int, const char *, int, ...) = next_symbol(&cache, "openat");
@@ -11685,7 +11880,11 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     const char *target = volatile_path(dirfd, path, mapped);
     if (!target) return -1;
     if (target == mapped) dirfd = AT_FDCWD;
-    return real ? real(dirfd, target, flags, mode) : (int)syscall(SYS_openat, dirfd, target, flags, mode);
+    int fd = real ? real(dirfd, target, flags, mode) : (int)syscall(SYS_openat, dirfd, target, flags, mode);
+    if (fd >= 0 && ((flags & O_ACCMODE) != O_RDONLY) && (flags & (O_CREAT | O_TRUNC))) {
+        record_rendered_stem_path(dirfd, target, 0);
+    }
+    return fd;
 }
 
 #define OPEN_MODE(flags, ap) (((flags) & O_CREAT) || (((flags) & O_TMPFILE) == O_TMPFILE) ? va_arg(ap, mode_t) : 0)
