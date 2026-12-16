@@ -1038,6 +1038,8 @@ class Gen1PerfAndModesQmlTest(unittest.TestCase):
         self.assertIn("scUiPoll.status === 304", packs.SERVICES_MAIN)
         self.assertIn('property string scPerformanceMode: "ultra"', packs.ULTRA_MAIN)
         self.assertNotIn("Timer {", packs.ULTRA_MAIN)
+        self.assertNotIn("\n\tComponent.onCompleted:", packs.ULTRA_MAIN)
+        self.assertIn("\n\tQtObject {\n\t\tComponent.onCompleted:", packs.ULTRA_MAIN)
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
     def test_ui_poll_304_and_ui_busy_throttle(self):

@@ -21590,18 +21590,20 @@ ULTRA_MAIN = r"""
 			x.send()
 		})
 	}
-	Component.onCompleted: {
-		const x = new XMLHttpRequest()
-		x.onreadystatechange = function() {
-			if (x.readyState !== 4 || x.status !== 200) return
-			try {
-				const v = JSON.parse(x.responseText)
-				if (v && v.performanceMode && ["standard", "club", "minimal", "ultra"].indexOf(v.performanceMode) >= 0)
-					scPerformanceMode = v.performanceMode
-			} catch (e) {}
+	QtObject {
+		Component.onCompleted: {
+			const x = new XMLHttpRequest()
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4 || x.status !== 200) return
+				try {
+					const v = JSON.parse(x.responseText)
+					if (v && v.performanceMode && ["standard", "club", "minimal", "ultra"].indexOf(v.performanceMode) >= 0)
+						scPerformanceMode = v.performanceMode
+				} catch (e) {}
+			}
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/ui")
+			x.send()
 		}
-		x.open("GET", "http://127.0.0.1:8080/v1/enginex/ui")
-		x.send()
 	}
 """
 
