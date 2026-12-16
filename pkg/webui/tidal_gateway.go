@@ -224,8 +224,9 @@ type tidalGateway struct {
 	listSeen  map[string]int64
 	albumSeen map[int64]int64
 
-	saving bool       // a save of the track IDs is scheduled
-	saveMu sync.Mutex // keeps saves in order
+	saveTimer   *time.Timer // guarded by mu
+	savesClosed bool        // guarded by mu
+	saveMu      sync.Mutex  // keeps saves in order
 
 	proxyTransport     *http.Transport
 	proxyHeaderTimeout time.Duration
@@ -413,13 +414,12 @@ func (g *tidalGateway) scrubTracks(path string, raw []byte, secrets []string) {
 
 // scheduleSave must be called with g.mu held.
 func (g *tidalGateway) scheduleSave() {
-	if !g.saving && g.tracksPath() != "" {
-		g.saving = true
-		time.AfterFunc(trackSaveDelay, g.saveTracks)
+	if g.saveTimer == nil && !g.savesClosed && g.tracksPath() != "" {
+		g.saveTimer = time.AfterFunc(trackSaveDelay, g.saveTracks)
 	}
 }
 
-// saveTracks writes the track IDs. Run by a timer after changes, and by Close.
+// saveTracks writes the track IDs. Called directly or by a timer after changes.
 func (g *tidalGateway) saveTracks() {
 	if err := g.writeTracks(); err != nil {
 		log.Printf("stream-sync: save gateway track IDs: %v", err)
@@ -428,6 +428,12 @@ func (g *tidalGateway) saveTracks() {
 
 // writeTracks is saveTracks, reporting a failed write.
 func (g *tidalGateway) writeTracks() error {
+	return g.flushTracks(false)
+}
+
+// A callback that has already started cannot be stopped by Timer.Stop.
+// Serialize its closed check and write with Close's final snapshot.
+func (g *tidalGateway) flushTracks(final bool) error {
 	path := g.tracksPath()
 	if path == "" {
 		return nil
@@ -435,7 +441,15 @@ func (g *tidalGateway) writeTracks() error {
 	g.saveMu.Lock()
 	defer g.saveMu.Unlock()
 	g.mu.Lock()
-	g.saving = false
+	if g.savesClosed {
+		g.mu.Unlock()
+		return nil
+	}
+	g.savesClosed = final
+	if g.saveTimer != nil {
+		g.saveTimer.Stop()
+		g.saveTimer = nil
+	}
 	v := savedTracks{Next: g.next, Root: g.nasRoot, WebDAVGridFix: g.webdavGridFix, Tracks: make([]savedRef, 0, len(g.tracks))}
 	for id, ref := range g.tracks {
 		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive})

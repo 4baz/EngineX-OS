@@ -971,7 +971,11 @@ func (s *Server) Close() {
 		p.Close()
 	}
 	if s.tidal != nil {
-		s.tidal.saveTracks() // the IDs Engine still lists, for the next run (#73)
+		// Save the IDs Engine still lists for the next run (#73), then
+		// leave that run's snapshot alone.
+		if err := s.tidal.flushTracks(true); err != nil {
+			log.Printf("stream-sync: save gateway track IDs: %v", err)
+		}
 		s.tidal.closeIdleConnections()
 	}
 	if s.prolinkExport != nil {
