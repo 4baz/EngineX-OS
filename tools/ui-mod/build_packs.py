@@ -15317,7 +15317,7 @@ EQ_BADGES = """            Grid {
 _STEPPER_LABELS = (
     "Waveform Style", "Language", "Stems Processing", "Spotify Audio Source",
     "StageLinQ Timeout", "Hint Duration", "Hint Text Size", "Color FX Button",
-    "Global Color FX Style", "Color FX: Filter", "Color FX: Noise", "Color FX: Echo",
+    "Global Color FX Style", "Track Gain on Load", "Color FX: Filter", "Color FX: Noise", "Color FX: Echo",
     "Color FX: Wash", "Color FX: Reverb", "PX Delay Time (ms)", "FX Select Popup",
     "FX Knob Sensitivity", "FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4",
     "Pad Mode Button 1", "Pad Mode Button 2", "Pad Mode Button 3", "Pad Mode Button 4",
@@ -16796,6 +16796,16 @@ def edits(dev: bool):
         # Settings -> Device -> Pad LED Brightness also dims the on-screen pads.
         ROOT + "Items/Pads/Pads.qml": [("id: pads\n", "id: pads\n    opacity: typeof root !== \"undefined\" && root && root.scLedBrightness ? Math.max(0.2, Math.min(1, root.scLedBrightness / 100)) : 1\n")],
     })
+    # 7-inch player readouts: add breathing room to the Quantize icon and
+    # pitch percentage while leaving consoles and portrait layouts unchanged.
+    scaled[v + "StatusBar/Buttons/QuantizeButton.qml"] = [
+        ("    property int iconWidth: 48\n", "    readonly property bool scLargePlayerReadout: Config.device.isPlayer && !(typeof PlanckGUI !== \"undefined\" && PlanckGUI.views && PlanckGUI.views.isPortrait)\n    property int iconWidth: scLargePlayerReadout ? 56 : 48\n"),
+        ("    property int iconHeight: 48\n", "    property int iconHeight: scLargePlayerReadout ? 56 : 48\n"),
+    ]
+    scaled[ROOT + "Items/SpeedInfo.qml"] = [
+        ("    property alias fontSize: speedFont.pointSizeF\n", "    property alias fontSize: speedFont.pointSizeF\n    readonly property bool scLargePlayerReadout: Config.device.isPlayer && !(typeof PlanckGUI !== \"undefined\" && PlanckGUI.views && PlanckGUI.views.isPortrait)\n"),
+        ("        pointSizeF: 33\n", "        pointSizeF: scLargePlayerReadout ? 38 : 33\n"),
+    ]
     scaled[v + "MainView/Fx/DJFxSelectCarousel.qml"] = size
     # Keep the stock carousel, entries, controls and native popup selection.
     # A touch tap latches it open; the hardware Selecting property is a

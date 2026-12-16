@@ -125,7 +125,7 @@ func TestConsoleSettingsUseShortDescriptionsAndCompactLanguagePicker(t *testing.
 		t.Fatal("deck language picker is not a compact select")
 	}
 	keys := []string{
-		"spotifySourceHint", "spHow", "guestSub", "cloudOneHint", "cloudGoogleHint", "qualitySub",
+		"spotifySourceHint", "spHow", "guestSub", "cloudOneHint", "cloudGoogleHint", "qualitySub", "trackGainHint", "tgBackfillHint",
 		"stemsTargetHint", "deckLangSub", "sEcho", "sLimiter", "sGain", "sAnalysisEngine", "sPhono",
 		"sRestoreBpm", "sJogInvert", "sFxTimeMode", "sColorFxSlot", "sColorFx", "sColorFxSweep",
 		"sPitchBendBeatJump", "sFxOffOnLoad", "sReadOnlyMedia", "sFineTempoMode", "sFineTempoRange",
@@ -138,6 +138,15 @@ func TestConsoleSettingsUseShortDescriptionsAndCompactLanguagePicker(t *testing.
 		t.Fatal("no translation table")
 	}
 	table := page[start:end]
+	if regexp.MustCompile(`(?m)^[A-Za-z0-9_]+:\[[^\n]*#[0-9]+`).MatchString(table) {
+		t.Fatal("issue number remains in a console string")
+	}
+	valuesOnly := regexp.MustCompile(`(?m)^[A-Za-z0-9_]+:`).ReplaceAllString(table, "")
+	for _, term := range []string{"ALSA", "hook active", "hook inactive", "inverse-RIAA", "developer.spotify.com", "settings.conf"} {
+		if strings.Contains(strings.ToLower(valuesOnly), strings.ToLower(term)) {
+			t.Fatalf("developer wording remains in console strings: %q", term)
+		}
+	}
 	for _, key := range keys {
 		m := regexp.MustCompile(`(?m)` + regexp.QuoteMeta(key) + `:\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).FindStringSubmatch(table)
 		if len(m) != 5 {
