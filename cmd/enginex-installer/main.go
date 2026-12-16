@@ -3,7 +3,7 @@
 //
 //	mode A: the deck is on the LAN with SSH open -> stream the Data-Bundle over SSH.
 //	mode B: the deck is in fastboot (USB)         -> build a /data image and flash it.
-//	mode C: Firmware Update Mode with AZ update interface -> build a 64 MiB /data image, write-part it over USB (#116).
+//	mode C: Firmware Update Mode with AZ update interface -> build a 96 MiB /data image, write-part it over USB (#116).
 package main
 
 import (
@@ -1538,7 +1538,10 @@ func modeBGen1(ctx context.Context, o *options, session *updateSession, m model)
 const (
 	azID         = "1cc5:2027"
 	azPrime4G2ID = "15e4:d014"
-	azDataSize   = 64 << 20 // the fresh /data image SBDJUK flashed on a SYSTEM ONE (#116)
+	// 96 MiB stays a single ext4 block group with a 4 MiB journal (85.79 MiB usable, vs 55.81 MiB
+	// at 64 MiB) so deduplicated Gen-2 armhf (~63.8 MiB) and AZ04 (~58.3 MiB) payloads fit with
+	// >20 MiB margin before first-boot enginex-data-grow expands /data to the full partition (#244).
+	azDataSize = 96 << 20
 )
 
 // azNames match the USB product string when nothing else names the deck; most specific first.

@@ -34,6 +34,76 @@ MIGRATE_IF_DEFAULT = 'if [ -z "${ENGINEX_CUSTOM:-}" ] || [ "$ENGINEX_CUSTOM" = /
 VERSION_RE = re.compile(r'^\d+(\.\d+){2,4}$')  # same range as az01_packer.py
 APPLETS = ('stream-sync', 'rb-bridge', 'enginex-deemixd', 'stems-processor', 'engine-guardian')
 
+# Mode-C fresh ext4 /data image budget (cmd/enginex-installer/main.go azDataSize = 96 MiB).
+# Single ext4 block group with 4 MiB journal yields 85.79 MiB usable (4 KiB blocks); enforce an
+# 8 MiB safety margin (77 MiB max allocated) and the 64 MiB deck OTA compressed download cap.
+MODE_C_IMAGE_BYTES = 96 << 20
+MODE_C_USABLE_BYTES = 85 << 20
+MODE_C_MIN_MARGIN_BYTES = 8 << 20
+MODE_C_MAX_ALLOC_BYTES = MODE_C_USABLE_BYTES - MODE_C_MIN_MARGIN_BYTES
+BUNDLE_MAX_COMPRESSED_BYTES = 64 << 20
+_MODE_C_HOST_ONLY = frozenset({
+    'host-install-userdata.py',
+    'legacy_names.py',
+    'host-install-fastboot.sh',
+    'host-install-usbupdate.py',
+    'README-INSTALL.txt',
+    'ui-packs.tar',
+})
+
+
+def mode_c_allocated_bytes(files: dict) -> int:
+    """Return conservative 4 KiB-block ext4 allocation (data + dir blocks) for Mode-C injection."""
+    blk = 0
+    dirs: set[str] = {
+        'enginex',
+        'enginex/bundle',
+        'enginex/bundle/bin',
+        'enginex/bundle/lib',
+        'enginex/ui',
+        'system/var/overlay/lib/alsa/conf.d',
+        'system/var-lib/alsa/conf.d',
+    }
+    for name, (data, _) in files.items():
+        if name in _MODE_C_HOST_ONLY:
+            continue
+        blk += (len(data) + 4095) // 4096
+        if name == '99-enginex.conf':
+            blk += 2 * ((len(data) + 4095) // 4096)
+    ui_tar = files.get('ui-packs.tar', (b'', 0))[0]
+    if ui_tar:
+        with tarfile.open(fileobj=io.BytesIO(ui_tar), mode='r:') as utf:
+            for m in utf.getmembers():
+                if m.isdir():
+                    dirs.add('enginex/ui/' + m.name.strip('/'))
+                elif m.isfile():
+                    blk += (m.size + 4095) // 4096
+                    parent = m.name.rsplit('/', 1)[0] if '/' in m.name else ''
+                    if parent:
+                        dirs.add('enginex/ui/' + parent.strip('/'))
+    # Small metadata files injected by installer (version.txt, gen2-unlocked, .pack-version, .pack-id)
+    # plus ~1 block per directory and a small extent-tree/dir-index pad.
+    blk += 8 + len(dirs)
+    return blk * 4096
+
+
+def check_mode_c_budget(files: dict, prefix: str, compressed_bytes: int | None = None) -> int:
+    """Fail the build if a Gen-2/AZ04 bundle exceeds the Mode-C ext4 or OTA compressed budget."""
+    alloc = mode_c_allocated_bytes(files)
+    if alloc > MODE_C_MAX_ALLOC_BYTES:
+        fail(
+            f'{prefix}: unpacked Mode-C ext4 allocation {alloc / (1 << 20):.2f} MiB exceeds '
+            f'budget {MODE_C_MAX_ALLOC_BYTES / (1 << 20):.2f} MiB '
+            f'({MODE_C_IMAGE_BYTES >> 20} MiB Mode-C image, {MODE_C_USABLE_BYTES >> 20} MiB usable, '
+            f'{MODE_C_MIN_MARGIN_BYTES >> 20} MiB minimum margin)'
+        )
+    if compressed_bytes is not None and compressed_bytes > BUNDLE_MAX_COMPRESSED_BYTES:
+        fail(
+            f'{prefix}: compressed bundle {compressed_bytes / (1 << 20):.2f} MiB exceeds '
+            f'OTA download cap {BUNDLE_MAX_COMPRESSED_BYTES >> 20} MiB'
+        )
+    return alloc
+
 WRAPPER = '#!/bin/sh\nexec "$(dirname "$0")/enginex-suite" {} "$@"\n'
 
 SPACE_HELPERS = r"""avail_kib() {
@@ -1494,6 +1564,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     files['host-install-usbupdate.py'] = ((here / 'host-install-usbupdate.py').read_bytes(), 0o755)
     sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, (data, _) in sorted(files.items()))
     files['SHA256SUMS'] = (sums.encode(), 0o644)
+    mode_c_alloc = check_mode_c_budget(files, prefix)
 
     out.mkdir(parents=True)
     bundle = out / f'{top}.tar.gz'
@@ -1509,6 +1580,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
             info.size, info.mode = len(data), mode
             tar.addfile(info, io.BytesIO(data))
     bundle_bytes = bundle.read_bytes()
+    check_mode_c_budget(files, prefix, compressed_bytes=len(bundle_bytes))
     digest = hashlib.sha256(bundle_bytes).hexdigest()
     img_path = out / f'{prefix}-{version}-EngineX-OS-{MODEL_NAMES[prefix]}-Update.img'
     img_path.write_bytes(build_gen2_img(bundle_bytes, prefix, version))
@@ -1521,7 +1593,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     (out / 'host-install-fastboot.sh').chmod(0o755)
     (out / 'host-install-usbupdate.py').write_bytes(files['host-install-usbupdate.py'][0])
     (out / 'host-install-usbupdate.py').chmod(0o755)
-    return {'bundle': str(bundle), 'image': str(img_path), 'sha256': digest, 'files': len(files)}
+    return {'bundle': str(bundle), 'image': str(img_path), 'sha256': digest, 'files': len(files), 'mode_c_allocated_bytes': mode_c_alloc}
 
 
 def main(argv=None):
