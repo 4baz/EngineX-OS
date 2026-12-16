@@ -866,13 +866,15 @@ func offlineTrackArtist(t providers.Track) string {
 	return ""
 }
 
-func (s *Server) loadOfflineGatewayMeta() (map[string]offlineGWEntry, map[string]offlineGWEntry) {
+// Gateway track IDs, like the Stream cache keys, are provider scoped.
+// An ID-only fallback could copy an unrelated track's beat grid and cues
+// into an offline RBXA1 sidecar even when the right metadata was available.
+func (s *Server) loadOfflineGatewayMeta() map[string]offlineGWEntry {
 	byKey := map[string]offlineGWEntry{}
-	byID := map[string]offlineGWEntry{}
 
 	add := func(gwID int64, tr providers.Track) {
 		tid := strings.TrimSpace(tr.ID)
-		if tid == "" {
+		if tid == "" || !isOfflineService(tr.Provider) {
 			return
 		}
 		tr.Title = strings.TrimSpace(tr.Title)
@@ -880,42 +882,36 @@ func (s *Server) loadOfflineGatewayMeta() (map[string]offlineGWEntry, map[string
 		tr.Album = strings.TrimSpace(tr.Album)
 		tr.Key = strings.TrimSpace(tr.Key)
 
-		merge := func(m map[string]offlineGWEntry, k string) {
-			e := m[k]
-			if e.Track.Title == "" && tr.Title != "" {
-				e.Track.Title = tr.Title
-			}
-			if e.Track.Artist == "" && tr.Artist != "" {
-				e.Track.Artist = tr.Artist
-			}
-			if e.Track.Album == "" && tr.Album != "" {
-				e.Track.Album = tr.Album
-			}
-			if e.Track.DurationMS == 0 && tr.DurationMS > 0 {
-				e.Track.DurationMS = tr.DurationMS
-			}
-			if e.Track.BPM == 0 && tr.BPM > 0 {
-				e.Track.BPM = tr.BPM
-			}
-			if e.Track.Key == "" && tr.Key != "" {
-				e.Track.Key = tr.Key
-			}
-			if e.Track.Provider == "" && isOfflineService(tr.Provider) {
-				e.Track.Provider = tr.Provider
-			}
-			if e.Track.ID == "" {
-				e.Track.ID = tid
-			}
-			if gwID > 0 && !slices.Contains(e.GWIDs, gwID) {
-				e.GWIDs = append(e.GWIDs, gwID)
-			}
-			m[k] = e
+		k := offlineTrackKey(tr.Provider, tid)
+		e := byKey[k]
+		if e.Track.Title == "" && tr.Title != "" {
+			e.Track.Title = tr.Title
 		}
-
-		if isOfflineService(tr.Provider) {
-			merge(byKey, offlineTrackKey(tr.Provider, tid))
+		if e.Track.Artist == "" && tr.Artist != "" {
+			e.Track.Artist = tr.Artist
 		}
-		merge(byID, tid)
+		if e.Track.Album == "" && tr.Album != "" {
+			e.Track.Album = tr.Album
+		}
+		if e.Track.DurationMS == 0 && tr.DurationMS > 0 {
+			e.Track.DurationMS = tr.DurationMS
+		}
+		if e.Track.BPM == 0 && tr.BPM > 0 {
+			e.Track.BPM = tr.BPM
+		}
+		if e.Track.Key == "" && tr.Key != "" {
+			e.Track.Key = tr.Key
+		}
+		if e.Track.Provider == "" {
+			e.Track.Provider = tr.Provider
+		}
+		if e.Track.ID == "" {
+			e.Track.ID = tid
+		}
+		if gwID > 0 && !slices.Contains(e.GWIDs, gwID) {
+			e.GWIDs = append(e.GWIDs, gwID)
+		}
+		byKey[k] = e
 	}
 
 	if s.tidal != nil {
@@ -941,11 +937,7 @@ func (s *Server) loadOfflineGatewayMeta() (map[string]offlineGWEntry, map[string
 		sort.Slice(e.GWIDs, func(i, j int) bool { return e.GWIDs[i] > e.GWIDs[j] })
 		byKey[k] = e
 	}
-	for k, e := range byID {
-		sort.Slice(e.GWIDs, func(i, j int) bool { return e.GWIDs[i] > e.GWIDs[j] })
-		byID[k] = e
-	}
-	return byKey, byID
+	return byKey
 }
 
 func loadOfflineSTMTrackMeta() map[int64]offlineSTMTrackMeta {
@@ -1256,7 +1248,7 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 	}
 	s.offline.mu.Unlock()
 
-	gwByKey, gwByID := s.loadOfflineGatewayMeta()
+	gwByKey := s.loadOfflineGatewayMeta()
 
 	// Resolve real streamDir if it exists on disk.
 	type diskFile struct {
@@ -1424,9 +1416,6 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 			}
 		}
 		if e, ok := gwByKey[key]; ok {
-			applyGW(e)
-		}
-		if e, ok := gwByID[id]; ok {
 			applyGW(e)
 		}
 
@@ -2040,7 +2029,7 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 	tags := readBasicAudioTags(realPath)
 	applyMeta(tags.Title, tags.Artist, tags.Album)
 
-	gwByKey, gwByID := s.loadOfflineGatewayMeta()
+	gwByKey := s.loadOfflineGatewayMeta()
 	var gwIDs []int64
 	collectGW := func(e offlineGWEntry) {
 		applyMeta(e.Track.Title, e.Track.Artist, e.Track.Album)
@@ -2052,11 +2041,6 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	if svc != "" && id != "" {
 		if e, ok := gwByKey[offlineTrackKey(svc, id)]; ok {
-			collectGW(e)
-		}
-	}
-	if id != "" {
-		if e, ok := gwByID[id]; ok {
 			collectGW(e)
 		}
 	}
