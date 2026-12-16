@@ -585,6 +585,7 @@ static inline void rmx_on_usb_disconnect(struct rmx_ctrl *ctx) {
     ctx->midi_port_id = -1;
     snprintf(ctx->device_name, sizeof(ctx->device_name), "Waiting for Akai LPD8");
     ctx->shm->xpad_roll_div = 0;
+    __atomic_store_n(&ctx->shm->connected, 0u, __ATOMIC_RELEASE);
     ctx->latched_roll = 0;
     memset(ctx->cc_pad_held, 0, sizeof(ctx->cc_pad_held));
     memset(ctx->cc_pad_long_fired, 0, sizeof(ctx->cc_pad_long_fired));
