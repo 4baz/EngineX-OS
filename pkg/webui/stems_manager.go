@@ -506,6 +506,10 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("action must be recalculate or delete"))
 		return
 	}
+	if body.Action == stemsActionRecalc && PerfModeBlocksOptionalServices(s.PerformanceMode()) {
+		fail(w, http.StatusConflict, errPerfModeBlocked)
+		return
+	}
 	if len(body.Items) == 0 || len(body.Items) > maxStemsPostItems {
 		fail(w, http.StatusBadRequest, fmt.Errorf("send 1 to %d items", maxStemsPostItems))
 		return

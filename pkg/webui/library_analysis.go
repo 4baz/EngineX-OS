@@ -107,6 +107,8 @@ type libraryAnalyzeStatus struct {
 
 type libraryAnalyzeJob struct {
 	mu      sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
 	status  libraryAnalyzeStatus
 	pending map[string]bool
 }
@@ -184,7 +186,8 @@ func (m *libraryAnalysisManager) createJob(path string, trackWG bool) (*libraryA
 		return nil, libraryAnalyzeStatus{}, errLibraryAnalysisQueueFull
 	}
 	id := providers.RandomID()
-	j := &libraryAnalyzeJob{status: libraryAnalyzeStatus{ID: id, Path: path, State: "queued", Reason: "queue"}}
+	jobCtx, jobCancel := context.WithCancel(m.ctx)
+	j := &libraryAnalyzeJob{ctx: jobCtx, cancel: jobCancel, status: libraryAnalyzeStatus{ID: id, Path: path, State: "queued", Reason: "queue"}}
 	m.jobs[id] = j
 	m.order = append(m.order, id)
 	m.active++
@@ -197,6 +200,9 @@ func (m *libraryAnalysisManager) createJob(path string, trackWG bool) (*libraryA
 func (m *libraryAnalysisManager) finish(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if job := m.jobs[id]; job != nil && job.cancel != nil {
+		job.cancel()
+	}
 	if m.active > 0 {
 		m.active--
 	}
@@ -257,6 +263,10 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, errors.New("POST required"))
 		return
 	}
+	if PerfModeBlocksOptionalServices(s.PerformanceMode()) {
+		fail(w, http.StatusConflict, errPerfModeBlocked)
+		return
+	}
 	var req libraryAnalyzeRequest
 	if !input(w, r, &req) {
 		return
@@ -312,10 +322,14 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer s.libraryAnalysis.wg.Done()
 		defer s.libraryAnalysis.finish(st.ID)
+		jobCtx := j.ctx
+		if jobCtx == nil {
+			jobCtx = s.libraryAnalysis.ctx
+		}
 		select {
 		case s.libraryAnalysis.sem <- struct{}{}:
 			defer func() { <-s.libraryAnalysis.sem }()
-		case <-s.libraryAnalysis.ctx.Done():
+		case <-jobCtx.Done():
 			s.libraryAnalysis.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
 			return
 		}
@@ -324,7 +338,7 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if s.jobs != nil && s.jobs.p.Guard != nil {
-			if err := s.jobs.p.Guard.Run(s.libraryAnalysis.ctx, run); err != nil {
+			if err := s.jobs.p.Guard.Run(jobCtx, run); err != nil {
 				s.libraryAnalysis.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", err.Error() })
 			}
 		} else if err := run(nil); err != nil {
@@ -353,6 +367,10 @@ func (s *Server) handleLibraryAnalyzeStatus(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequest, ticker analyzer.Ticker) {
 	m := s.libraryAnalysis
+	jobCtx := j.ctx
+	if jobCtx == nil {
+		jobCtx = m.ctx
+	}
 	m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Reason = "running", "checking" })
 	lib, closeLib, resolveErr := s.jobsLibraryAnalyzer(req.Path)
 	if resolveErr != nil {
@@ -368,12 +386,12 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 	throttle, _ := ticker.(*resourceguard.Throttle)
 	prepare := func(path string, opts analyzer.Options) (*analyzer.PreparedAnalysis, error) {
 		if pl, ok := lib.(preparingAnalyzer); ok && useBGX {
-			return pl.PrepareExistingWith(m.ctx, path, opts, func(p string) (*analyzer.Result, error) {
+			return pl.PrepareExistingWith(jobCtx, path, opts, func(p string) (*analyzer.Result, error) {
 				_, res, err := s.jobs.analyzeLocalFile(p, throttle, true)
 				return res, err
 			})
 		}
-		return lib.PrepareExisting(m.ctx, path, opts)
+		return lib.PrepareExisting(jobCtx, path, opts)
 	}
 	var paths []string
 	var memberIDs []int64
@@ -429,14 +447,14 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 	m.update(j, func(st *libraryAnalyzeStatus) { st.Reason, st.Total = "", len(paths) })
 tracks:
 	for i, path := range paths {
-		if err := m.ctx.Err(); err != nil {
+		if err := jobCtx.Err(); err != nil {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
 			return
 		}
 		if s.batchLoading() {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Reason = "waiting", "deck" })
 		}
-		if err := s.yieldBatch(m.ctx); err != nil {
+		if err := s.yieldBatch(jobCtx); err != nil {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "canceled", "server is stopping" })
 			return
 		}
@@ -448,7 +466,7 @@ tracks:
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.Playing++ })
 			continue
 		}
-		analyzed, stateErr := lib.ExistingTrackAnalyzed(m.ctx, path)
+		analyzed, stateErr := lib.ExistingTrackAnalyzed(jobCtx, path)
 		if stateErr != nil {
 			s.recordLibraryAnalysisError(j, path, stateErr)
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++ })
@@ -506,18 +524,18 @@ tracks:
 		var waitStart time.Time
 		waitLimit := m.inUseWaitTimeout()
 		for delay := 100 * time.Millisecond; ; {
-			if err := m.ctx.Err(); err != nil {
+			if err := jobCtx.Err(); err != nil {
 				m.update(j, func(st *libraryAnalyzeStatus) { st.Current, st.State, st.Error = "", "canceled", "server is stopping" })
 				return
 			}
-			if err := s.yieldBatch(m.ctx); err != nil {
+			if err := s.yieldBatch(jobCtx); err != nil {
 				continue
 			}
 			if s.batchPlaying(path) {
 				m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.Playing++ })
 				continue tracks
 			}
-			_, res, wasSkipped, analyzeErr := lib.CommitExisting(m.ctx, prepared, opts)
+			_, res, wasSkipped, analyzeErr := lib.CommitExisting(jobCtx, prepared, opts)
 			if analyzeErr == nil {
 				result = res
 				skipped = wasSkipped

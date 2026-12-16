@@ -7149,6 +7149,17 @@ static void pack_dir(char *out, size_t size) {
     snprintf(out, size, UI_ROOT "/packs/%s", lang);
 }
 
+static void pack_dir_for_mode(char *out, size_t size) {
+    pack_dir(out, size);
+    if (hf_perf_mode_get() == HF_PERF_ULTRA) {
+        char ultra[128];
+        if (snprintf(ultra, sizeof ultra, "%s-ultra", out) < (int)sizeof ultra &&
+            access(ultra, F_OK) == 0) {
+            snprintf(out, size, "%s", ultra);
+        }
+    }
+}
+
 /* Pre-indexed single-file binary pack cache (<pack_dir>/.pack.bin) for O(1)
  * zero-copy QRC registration across all 12+ qRegisterResourceData calls.
  * Built lazily off the critical path by walking <pack_dir> directly on disk
@@ -7820,6 +7831,22 @@ static int dir_exists(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static int minimal_skip_qml(const char *path) {
+    if (!path || !path[0]) return 0;
+    return strstr(path, "/DeckPerformanceData/") != NULL ||
+           strstr(path, "/DeckTrackData/") != NULL ||
+           strstr(path, "/Common/Waveform/") != NULL ||
+           strstr(path, "/Common/WaveformOverview/") != NULL ||
+           strstr(path, "/PhaseMeter.qml") != NULL ||
+           strstr(path, "/DJFx.qml") != NULL ||
+           strstr(path, "/ControlCenterTab.qml") != NULL ||
+           strstr(path, "/LayoutManagerTab.qml") != NULL ||
+           strstr(path, "/RemoteDeckPicker/") != NULL ||
+           strstr(path, "/Streaming/") != NULL ||
+           strstr(path, "/CloudStorageSelect.qml") != NULL ||
+           strstr(path, "/MainView/ArtistSong.qml") != NULL;
+}
+
 static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_overlay, int use_bin) {
 #if defined(__aarch64__)
     if (w->failed) return; // no address left: the whole pack is dropped anyway
@@ -7860,6 +7887,8 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
             apply_pruned(w, first + i, path, depth + 1, child_pack, child_overlay, use_bin);
         return;
     }
+    if (hf_perf_mode_get() == HF_PERF_MINIMAL && minimal_skip_qml(path))
+        return;
     char file[700];
     uchar *blob = NULL;
     uint64_t stamp = 0;
@@ -7935,16 +7964,18 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     struct walk w = {.tree = (uchar *)tree, .names = names, .data = data, .node_size = version >= 2 ? 22 : 14};
 #ifndef ENGINE_UI_HOOK_TEST
     if (cached_has_pack < 0) {
-        pack_dir(cached_pack, sizeof cached_pack);
+        pack_dir_for_mode(cached_pack, sizeof cached_pack);
         cached_has_pack = dir_exists(cached_pack);
-        cached_has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && dir_has_entries(UI_ROOT "/mods-overlay");
+        cached_has_overlay = hf_perf_mode_get() == HF_PERF_STANDARD &&
+            access(UI_ROOT "/mods-quarantined", F_OK) != 0 && dir_has_entries(UI_ROOT "/mods-overlay");
     }
     snprintf(w.pack, sizeof w.pack, "%s", cached_pack);
     w.has_overlay = cached_has_overlay;
     int has_pack = cached_has_pack;
 #else
-    w.has_overlay = access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0;
-    pack_dir(w.pack, sizeof w.pack);
+    w.has_overlay = hf_perf_mode_get() == HF_PERF_STANDARD &&
+        access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0;
+    pack_dir_for_mode(w.pack, sizeof w.pack);
     int has_pack = dir_exists(w.pack);
 #endif
     if (!has_pack && !w.has_overlay)

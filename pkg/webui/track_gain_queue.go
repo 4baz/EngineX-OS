@@ -454,6 +454,8 @@ func (s *Server) trackGainBusy(bulk bool) (bool, string) {
 	switch {
 	case loading:
 		return true, "deck loading"
+	case s.uiBusy():
+		return true, "ui browsing"
 	case playing && bulk:
 		return true, "deck playing"
 	}

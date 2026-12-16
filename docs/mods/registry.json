@@ -240,6 +240,7 @@
     {
       "id": "minimal-club-mode",
       "version": "1.2.2",
+      "supersededBy": "built-in Performance mode (Settings -> Device)",
       "category": "system",
       "issueNumber": 136,
       "author": "EngineX Official",
@@ -248,17 +249,18 @@
         "USB",
         "SD",
         "Pro DJ Link",
-        "Offline"
+        "Offline",
+        "Superseded"
       ],
       "name": {
-        "s": "纯粹俱乐部演出模式",
-        "t": "純粹俱樂部演出模式",
-        "e": "Minimal Club Mode"
+        "s": "纯粹俱乐部演出模式（已由内置性能模式替代）",
+        "t": "純粹俱樂部演出模式（已由內建效能模式取代）",
+        "e": "Minimal Club Mode (Superseded)"
       },
       "summary": {
-        "s": "暂停可选后台服务，优先本地 USB/SD 与 Pro DJ Link 演出。",
-        "t": "暫停選用背景服務，優先本機 USB/SD 與 Pro DJ Link 演出。",
-        "e": "Pause optional background services for local USB/SD and Pro DJ Link performance."
+        "s": "已由内置「设置 → 设备 → 性能模式」（标准 / 俱乐部 / 精简 / 极速）替代；旧版暂停状态会自动迁移到俱乐部模式。",
+        "t": "已由內建「設定 → 裝置 → 效能模式」（標準 / 俱樂部 / 精簡 / 極速）取代；舊版暫停狀態會自動遷移至俱樂部模式。",
+        "e": "Superseded by built-in Settings -> Device -> Performance mode (Standard / Club / Minimal / Ultra); saved pause state migrates automatically to Club."
       },
       "description": {
         "s": "记录并暂停下载、deemix、stems、广播后台服务，退出时只恢复之前运行的服务。保留 Engine、音频、Rekordbox 桥和 Pro DJ Link；不修改音频调度，不承诺未经测量的 100% 算力或绝对稳定性。显式启用且可恢复，不永久 mask 服务。",

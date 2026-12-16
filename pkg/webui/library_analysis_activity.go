@@ -22,6 +22,7 @@ type batchActivity struct {
 	sync.Mutex
 	decks           []deckState
 	at, bridgeAt    time.Time
+	uiBusyUntil     time.Time
 	active, loading bool
 }
 
@@ -90,7 +91,7 @@ func (s *Server) batchPlaying(path string) bool { playing, _ := s.deckBusy(path)
 func (s *Server) yieldBatch(ctx context.Context) error {
 	for {
 		active, loading := s.deckBusy("")
-		if !loading {
+		if !loading && !s.uiBusy() {
 			if active {
 				return waitLibraryAnalysis(ctx, 2*time.Millisecond)
 			}

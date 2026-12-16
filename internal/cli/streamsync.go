@@ -175,11 +175,17 @@ func StreamSync(args []string) error {
 	ui := webui.New(webui.Config{AccessToken: *token, PublicURL: *public, HTTPSAddr: *httpsListen, SpotifyClientID: *clientID, SpotifyRedirectURL: *redirect, SpotifyTokenPath: *spotifyToken, SpotifyBaseURL: *spotifyBaseURL, SpotifyAccountsURL: *spotifyAccountsURL, NeteaseURL: *netease, DeezerURL: *deezerURL, DeezerGatewayURL: *deezerGatewayURL, SoundCloudURL: *soundCloudURL, SoundCloudTokenURL: *soundCloudTokenURL, AppleMusicURL: *appleMusicURL, AppleMusicWebURL: *appleMusicWebURL, BeatportURL: *beatportURL, TidalAPIURL: *tidalAPIURL, TidalAuthURL: *tidalAuthURL, StateDir: *state, RelayURL: *relay, BPM: bpm, AppleMusicHelperURL: os.Getenv("ENGINEX_AM_HELPER"), AppleMusicHelperToken: os.Getenv("ENGINEX_AM_TOKEN"), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true}}, jobs)
 	defer ui.Close()
 
-	// 3-into-1 single resident daemon: manage embedded deemixd and feature-gated
-	// Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
+	// 3-into-1 single resident daemon: manage embedded deemixd (start-on-first-use by default)
+	// and feature-gated Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
 	useEmbeddedDeemix := *embedDeemixd && *socket == "" && sameDeemixd(*base)
-	deemixMgr := newEmbeddedDeemixd(useEmbeddedDeemix, deemixdAddr, *state, *downloads)
+	deemixMgr := newLazyEmbeddedDeemixd(useEmbeddedDeemix, deemixdAddr, *state, *downloads, func() bool {
+		return webui.PerfModeBlocksOptionalServices(ui.PerformanceMode())
+	})
 	defer deemixMgr.Stop()
+	if useEmbeddedDeemix {
+		ui.SetEnsureDeemixd(deemixMgr.EnsureStarted)
+		dl.BeforeDownload = ui.EnsureDeemixdOnFirstUse
+	}
 	prolinkMgr := newEmbeddedProlink(*embedProlink, prolinkIP, *prolinkStateFile, *prolinkAnlzRoot, *prolinkMediaCache, ui.SettingsConfPath(), ui)
 	defer prolinkMgr.Stop()
 
@@ -195,6 +201,7 @@ func StreamSync(args []string) error {
 	ui.SetOnProlinkChange(func(bool) { triggerReconcile() })
 	ui.SetOnHookFeaturesChange(triggerReconcile)
 	ui.SetOnModsChange(triggerReconcile)
+	ui.SetOnPerfModeChange(func(string) { triggerReconcile() })
 	deemixMgr.Reconcile()
 	prolinkMgr.Reconcile()
 	go func() {
