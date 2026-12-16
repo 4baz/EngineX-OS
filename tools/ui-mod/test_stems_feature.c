@@ -1155,7 +1155,7 @@ static void test_patch_files(const char *filename) {
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
     if (!strcmp(build->name, "5.4.0")) {
-        assert(build->edit_count == 33); // + Filter Reverb site (NH08), -1 net #477 RO edits
+        assert(build->edit_count == 38); // + Filter Reverb site (NH08), -1 net #477 RO edits, +2 #391 jog nudge, +3 #464 SRC
         // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
         // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
         // the branch must still target Layer A / Layer B unconditionally.
