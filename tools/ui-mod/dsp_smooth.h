@@ -382,8 +382,13 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
     {
         float a = (float)frames / SC_DSP_MAKEUP_TAU_FRAMES;
         if (a > 1.0f) a = 1.0f;
-        m->dry += a * (dry_energy - m->dry);
-        m->wet += a * (sc_dsp_block_energy(buf, frames) - m->wet);
+        /* Squaring even a finite sample can overflow. Ignore that pair of
+         * measurements, not the block: its output still needs the ceiling. */
+        const float wet = sc_dsp_block_energy(buf, frames);
+        if (sc_dsp_finite_f32(wet) && dry_energy >= 0.0f) {
+            m->dry += a * (dry_energy - m->dry);
+            m->wet += a * (wet - m->wet);
+        }
         float g0 = m->gain, target = g0;
         if (m->wet > 1e-10f && m->dry > 1e-10f) {
             float ratio = m->dry / m->wet; /* target gain squared */

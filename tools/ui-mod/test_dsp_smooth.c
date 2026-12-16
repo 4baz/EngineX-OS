@@ -554,6 +554,15 @@ static void test_flanger_makeup(void)
     /* The gain moves linearly within a block: no step at a block boundary. */
     flanger_block(&fx[0], l, r, B, 0.6f, &t);
     CHECK(sc_dsp_state()->makeup[0].gain > 1.6f && sc_dsp_state()->makeup[0].gain < 1.72f);
+    /* A finite wet spike can still overflow the float energy sum. The next
+     * good block must be able to resume following a different dip. */
+    l[0] = 1.0e20f;
+    sc_dsp_makeup_apply(&fx[0], buf, B, 0.01f);
+    CHECK(fabsf(l[0]) <= SC_DSP_SWEEP_SAMPLE_LIMIT);
+    for (int i = 0; i < 2000; i++) flanger_block(&fx[0], l, r, B, 1.0f, &t);
+    CHECK(isfinite(sc_dsp_state()->makeup[0].wet));
+    CHECK(fabsf(sc_dsp_state()->makeup[0].gain - 1.0f) < 0.01f);
+
     /* More instances than slots: the table recycles, nothing breaks. */
     static char many[SC_DSP_MAKEUP_SLOTS * 2];
     for (unsigned i = 0; i < sizeof many; i++) flanger_block(&many[i], l, r, B, 0.5f, &t);
