@@ -1490,6 +1490,9 @@ SERVICES_MAIN = """
 	property string scNeteaseMode: "official"
 	property string scSpotifySource: "auto"
 	property string scStemsTarget: "official"
+	property string scPerformanceMode: "standard" // standard | club | minimal | ultra
+	readonly property bool scMinimalVisuals: scPerformanceMode === "minimal" || scPerformanceMode === "ultra"
+	readonly property bool scPerfBlocksOptional: scPerformanceMode !== "standard"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
 	property string scTrackGain: "off" // off | 0 | -3 | -6: Track Gain on Load, applied by engine_ui_hook.c (HF_TRACK_GAIN)
@@ -1497,7 +1500,7 @@ SERVICES_MAIN = """
 	// Gen-2 armhf mixers, Gen-1 armhf mixers, Gen-2 AZ04 64-bit mixers, and Gen-1 standalone players.
 	readonly property bool scHasTrackGain: ["JP21", "JP20", "JC11S", "JP11S", "NH08S", "NH10", "JC11", "JC16", "JP11", "NH08", "JP24", "RMZ2", "JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0
 	// The setting is on, the model has the feature and the running hook has not been told otherwise.
-	readonly property bool scTrackGainOn: scTrackGain !== "off" && scHasTrackGain && !scOff("track-gain")
+	readonly property bool scTrackGainOn: !scMinimalVisuals && scTrackGain !== "off" && scHasTrackGain && !scOff("track-gain")
 	// The hook patches Track Gain in only when the setting is on as Engine starts (stream-sync: trackGainLive); false means turning it on needs
 	// an Engine restart, so the selection goes through the restart prompt.
 	property bool scTrackGainLive: true
@@ -2706,7 +2709,7 @@ SERVICES_MAIN = """
 		return p
 	}
 	function scCueTableOf(d) {
-		if (!root.scCueCountdown || scShadowVisible(d)) return null
+		if (!root.scCueCountdown || (typeof root.scMinimalVisuals === "boolean" && root.scMinimalVisuals) || scShadowVisible(d)) return null
 		const p = scCueProps(d)
 		if (!p || !p.loaded.state) return null
 		// Optional translators absent when the deck was first looked up: asked again per table, so at every track load (this binding
@@ -5001,6 +5004,25 @@ SERVICES_MAIN = """
 			})
 		})
 	}
+	function scSetPerformanceMode(mode) {
+		const cur = scPerformanceMode || "standard"
+		if (mode === cur) return
+		const needRestart = mode === "minimal" || mode === "ultra" || cur === "minimal" || cur === "ultra"
+		if (needRestart) scRestartCall("performanceMode=" + mode)
+		else scCall("performanceMode=" + mode)
+	}
+	property real scUiBusyAt: 0
+	property var scUiBusyXhr: null
+	function scNotifyUIBusy(kind) {
+		if (scPerformanceMode === "ultra") return
+		const now = Date.now()
+		if (now - scUiBusyAt < 800) return
+		scUiBusyAt = now
+		if (!scUiBusyXhr) scUiBusyXhr = new XMLHttpRequest()
+		else if (scUiBusyXhr.readyState !== 0 && scUiBusyXhr.readyState !== 4) return
+		scUiBusyXhr.open("POST", "http://127.0.0.1:8080/v1/enginex/ui-busy?kind=" + encodeURIComponent(kind || "browse"))
+		scUiBusyXhr.send()
+	}
 	property string scUpdateRepo: "Cd1s/EngineX-OS"
 	// #79: only GET /v1/enginex/ui (loopback) carries these; shown in Settings -> About.
 	property string scConsoleUrl: ""
@@ -5902,6 +5924,7 @@ SERVICES_MAIN = """
 	function scListCell(value, label, column) {
 		const v = value === undefined || value === null ? "" : String(value).trim()
 		if (v !== "" && v !== "0" && v !== "0.0" && v !== "0.00" && v !== "-" && v !== "--") return v
+		if (!label) return v === "0" || v === "0.0" || v === "0.00" ? "" : v
 		const p = scPreview(label)[column] || ""
 		if (p) return p
 		return v === "0" || v === "0.0" || v === "0.00" ? "" : v
@@ -6585,6 +6608,9 @@ SERVICES_MAIN = """
 			if (typeof scUiWriteGen !== "undefined") scUiPollGen = scUiWriteGen
 			if (typeof root !== "undefined" && root) root.scUiPollEpochGen = root.scUiEpochGen || 0
 			scUiPoll.open("GET", "http://127.0.0.1:8080/v1/enginex/ui")
+			if (typeof scUiPoll.setRequestHeader === "function" && typeof scUiEtag !== "undefined" && scUiEtag && !scScopePending && scUiPollScope === scScope && Date.now() - scUiAppliedAt < 30000 && !(typeof root !== "undefined" && root && root.scPendingTap)) {
+				scUiPoll.setRequestHeader("If-None-Match", scUiEtag)
+			}
 			scUiPoll.send()
 			return
 		}
@@ -6592,6 +6618,7 @@ SERVICES_MAIN = """
 		const fxChange = query && (query.indexOf("fxUnit=") === 0 || query.indexOf("fxMode=") === 0)
 		if (query && !scopeChange && !fxChange && typeof scUiQueue !== "undefined") {
 			scUiWriteGen++
+			if (typeof scUiEtag !== "undefined") scUiEtag = ""
 			if (typeof scApplyQuery === "function") scApplyQuery(query)
 			const eq = query.indexOf("=")
 			const canCoalesce = !done && !onSend && eq > 0 && query.indexOf("&") < 0 && scUiQueue.length > 0 && !scUiQueue[scUiQueue.length - 1].done && !scUiQueue[scUiQueue.length - 1].onSend
@@ -6762,6 +6789,10 @@ SERVICES_MAIN = """
 		return !!(root.scBrowseProp && root.scBrowseProp.translator && root.scBrowseProp.translator.state) ||
 			!!(typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.sourceScreenView && PlanckGUI.views.sourceScreenView.visible)
 	}
+	Connections { target: root.scBrowseProp ? root.scBrowseProp.translator : null; ignoreUnknownSignals: true; function onStateChanged() { if (target && target.state) root.scNotifyUIBusy("browse") } }
+	Connections { target: root.scTr("/GUI/Decks/Deck/Layer"); ignoreUnknownSignals: true; function onIndexChanged() { root.scNotifyUIBusy("layer") } }
+	Connections { target: root.scTr("/GUI/Decks/DeckLeft/Layer"); ignoreUnknownSignals: true; function onIndexChanged() { root.scNotifyUIBusy("layer") } }
+	Connections { target: root.scTr("/GUI/Decks/DeckRight/Layer"); ignoreUnknownSignals: true; function onIndexChanged() { root.scNotifyUIBusy("layer") } }
 	// Digits in groups of three. Not a zero-width global replace: Qt 6.7.2's V4 engine puts the separator in twice for that ("6,,031").
 	function scFormatCount(n) {
 		const s = "" + (n > 0 ? (n - (n % 1)) : 0)
@@ -6788,6 +6819,7 @@ SERVICES_MAIN = """
 	property string scUiPollScope: ""
 	property real scUiPollAt: 0
 	property string scUiDigest: ""
+	property string scUiEtag: ""
 	property real scUiAppliedAt: 0
 	property string scClientId: "qml-" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
 	property int scUiWriteSeq: 0
@@ -6873,6 +6905,7 @@ SERVICES_MAIN = """
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
 			else if (key === "spotifySource" && val) scSpotifySource = val
 			else if (key === "stemsTarget" && val) scStemsTarget = val
+			else if ((key === "performanceMode" || key === "performance_mode") && ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0) scPerformanceMode = val
 			else if (key === "broadcast") scBroadcastOn = on
 			else if (key === "prolinkShare") scProlinkShare = on
 			else if (key === "remoteLoad") scRemoteLoad = on
@@ -7249,8 +7282,21 @@ SERVICES_MAIN = """
 		x.send()
 	}
 	function scUiPollReply() {
-		if (scUiPoll.readyState !== 4 || scUiPoll.status !== 200) return
+		if (scUiPoll.readyState !== 4) return
+		if (scUiPoll.status === 304) {
+			if (typeof scUiPending !== "undefined" && (scUiPending > 0 || scUiPollGen !== scUiWriteGen)) return
+			if (typeof scUiDigest !== "undefined" && !scUiDigest) {
+				if (typeof scUiEtag !== "undefined") scUiEtag = ""
+				return
+			}
+			scEnsureTidal(); if (typeof scDeckClockWatch === "function") scDeckClockWatch(); return
+		}
+		if (scUiPoll.status !== 200) return
 		if (typeof scUiPending !== "undefined" && (scUiPending > 0 || scUiPollGen !== scUiWriteGen)) return
+		if (typeof scUiEtag !== "undefined" && typeof scUiPoll.getResponseHeader === "function") {
+			const et = String(scUiPoll.getResponseHeader("ETag") || "").trim()
+			if (et) scUiEtag = et
+		}
 		const scopeStripped = !!(scScopePending || scUiPollScope !== scScope)
 		const _rp = typeof root !== "undefined" && root ? root : null
 		const reqEpochGen = _rp ? (_rp.scUiPollEpochGen || 0) : 0
@@ -7405,6 +7451,7 @@ SERVICES_MAIN = """
 		scNeteaseMode = v.neteaseMode || "official"
 		scSpotifySource = v.spotifySource || "auto"
 		scStemsTarget = v.stemsTarget || "official"
+		if (v.performanceMode !== undefined) scPerformanceMode = ["standard", "club", "minimal", "ultra"].indexOf(String(v.performanceMode)) >= 0 ? String(v.performanceMode) : "standard"
 		scUpdateRepo = v.githubRepo || scUpdateRepo
 		if (v.accessCode) scAccessCode = v.accessCode
 		if (v.consoleUrl !== undefined) scConsoleUrl = v.consoleUrl || ""
@@ -7625,6 +7672,7 @@ SERVICES_MAIN = """
 		root.scReverseJogRight = false
 		root.scSdHighSpeed = false
 		root.scStemsTarget = "official"
+		root.scPerformanceMode = "standard"
 		root.scPhonoA = "line"
 		root.scPhonoB = "line"
 		root.scHotCueParameterStems = false
@@ -7665,6 +7713,7 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
+			else if (key === "performance_mode") root.scPerformanceMode = ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0 ? val : "standard"
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
@@ -8153,7 +8202,9 @@ SERVICES_MAIN = """
 		}
 	}
 	Timer {
-		interval: 3000; running: true; repeat: true; triggeredOnStart: true
+		id: scUiPollTimer
+		interval: (!root.scUiLoaded || (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenterView && PlanckGUI.views.controlCenterView.visible) || root.scUsbPreparing || root.scPendingTap !== "" || root.scLogin !== "") ? 3000 : (root.scPerformanceMode === "ultra" ? 15000 : 8000)
+		running: true; repeat: true; triggeredOnStart: true
 		onTriggered: scCall("")
 	}
 	// Remote Load (LAN API, off by default): while the switch is on, tell webui
@@ -11460,6 +11511,19 @@ LANGUAGE_ENTRY = """
 		},
 """
 
+PERFORMANCE_MODE_ENTRY = """
+		EntryBase.ListEntry {
+			objectName: "EngineX_PerformanceMode"
+			text: "Performance Mode"
+			readonly property var ids: ["standard", "club", "minimal", "ultra"]
+			values: ["Standard", "Club", "Minimal", "Ultra"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scPerformanceMode))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scPerformanceMode) root.scSetPerformanceMode(ids[index])
+			}
+		},
+"""
+
 # #213: per-deck jog wheel direction inversion using stock HighSpeedJogWheelAssignment.invert.
 # Players (1 jog wheel) show one toggle mapped to jogInvertLeft; non-motorized consoles show
 # separate Left and Right toggles; motorized platter units (SC5000M/SC6000M/SYSTEM ONE) hide both.
@@ -11489,6 +11553,7 @@ WAVE_TILE = """
 		Rectangle {
 			id: scWaveTile
 			objectName: "ControlCenter_WaveformStyle"
+			visible: !(typeof root !== "undefined" && root && root.scMinimalVisuals)
 			readonly property var ids: ["denon", "rgb", "3band"]
 			readonly property string current: ids.indexOf(root.scWave) >= 0 ? root.scWave : "denon"
 			width: 256
@@ -11572,7 +11637,7 @@ UPFADER_ECHO_TILE = """
 			Rectangle {
 				id: scUpfaderEchoTile
 				objectName: "ControlCenter_UpfaderEcho"
-				visible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons
+				visible: !(typeof root !== "undefined" && root && root.scMinimalVisuals) && root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons
 				width: 256
 				height: 104
 				radius: 16
@@ -11997,6 +12062,7 @@ SYNC_TILE = """
 		Rectangle {
 			id: scSyncTile
 			objectName: "ControlCenter_SmartSync"
+			visible: !(typeof root !== "undefined" && root && root.scMinimalVisuals)
 			readonly property var translator: Planck.getProperty("/Client/Preferences/Profile/Application/SyncMode").translator
 			width: 256
 			height: 104
@@ -12051,7 +12117,7 @@ COLOR_FX_TILE = """
 		Rectangle {
 			id: scColorFxTile
 			objectName: "ControlCenter_ColorFx"
-			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			visible: !(typeof root !== "undefined" && root && root.scMinimalVisuals) && root.scColorFxAvailable && !root.scOff("dsp-guards")
 			width: 256
 			height: 104
 			radius: 16
@@ -13603,6 +13669,12 @@ PAIRED_EMPTY_LABEL = """
 # area, and outside the waveform root the shadow layer disables for input.
 TRANSITION_HINT_LAYER = """
     property bool scHintHost: false // RotateableSlipWaveform sets it: deck waveforms only, not Beat Grid Edit or Touch FX
+    Loader {
+        id: scHintLoader
+        anchors.fill: parent
+        z: 100
+        active: typeof root !== "undefined" && !!root && !root.scMinimalVisuals && (root.scRemoteLoad || root.scHintAt > 0)
+        sourceComponent: Component {
     Item {
         id: scHintBox
         objectName: "EngineX_TransitionHint"
@@ -13700,6 +13772,8 @@ TRANSITION_HINT_LAYER = """
             }
         }
     }
+        }
+    }
 """
 
 
@@ -13786,7 +13860,21 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
     layer = raw_layer.replace("@BUSY@", busy).replace("@KIND@", kind).replace("@OWNER@", owner_id).replace("@PALETTE@", "\n        ".join(palette)).replace("@ICONS@", icons).replace("@RGB_SCALE@", str(OVERVIEW_Y_SCALE_RGB)).replace("@BANDS_SCALE@", str(OVERVIEW_Y_SCALE_BANDS))
     if kind == "waveform":
         layer += PAIRED_EMPTY_LABEL
-    return text[:end] + layer + text[end:]
+    wrapped = (
+        f'\n    Loader {{\n'
+        f'        id: scDisplayLoader\n'
+        f'        objectName: "EngineX_ShadowLoader_{kind}"\n'
+        f'        active: typeof root !== "undefined" && !!root && !root.scMinimalVisuals && (root.scFourDeckRole !== "" || (!!root.scConsoleLine && root.scLineMask !== 0) || root.scPairedEmpty > 0)\n'
+        f'        anchors.fill: parent\n'
+        f'        sourceComponent: Component {{\n'
+        f'            Item {{\n'
+        f'                anchors.fill: parent\n'
+        f'{layer}'
+        f'            }}\n'
+        f'        }}\n'
+        f'    }}\n'
+    )
+    return text[:end] + wrapped + text[end:]
 
 
 def shadow_targets(qrc: Path):
@@ -15655,7 +15743,7 @@ def edits(dev: bool):
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + PERFORMANCE_MODE_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
@@ -15901,11 +15989,12 @@ def edits(dev: bool):
         # every refresh of its list (scRowArt, 2026-11-30).
         v + "BrowseView/Components/Components/AlbumArt.qml": [(
             'source: row.modelData.albumArt ? row.modelData.albumArt : ""',
-            'source: (!row.modelData.albumArt || row.modelData.albumArt === "image://streaming/") && row.streamingProviderName && root.scScope !== "tidal" && row.modelData.song'
+            'source: (typeof root !== "undefined" && root && root.scMinimalVisuals) ? ""'
+            ' : ((!row.modelData.albumArt || row.modelData.albumArt === "image://streaming/") && row.streamingProviderName && root.scScope !== "tidal" && row.modelData.song'
             ' ? root.scRowArt(root.scPlainTitle(row.modelData.song), row.modelData.artist || "", root.scArtMissGen)'
-            ' : (row.modelData.albumArt ? row.modelData.albumArt : "")\n'
-            '    onStatusChanged: root.scRowArtSeen(source, status === Image.Error)\n'
-            '    Component.onCompleted: root.scRowArtCheck()',
+            ' : (row.modelData.albumArt ? row.modelData.albumArt : ""))\n'
+            '    onStatusChanged: if (row.streamingProviderName) root.scRowArtSeen(source, status === Image.Error)\n'
+            '    Component.onCompleted: if (row.streamingProviderName) root.scRowArtCheck()',
         ), (
             "asynchronous: true\n",
             "asynchronous: true\n"
@@ -15924,7 +16013,7 @@ def edits(dev: bool):
         # #305: a streamed row's provider mark is its own service's (scRowIcon), not the slot's TIDAL; a service's own colours, stock's size.
         v + "BrowseView/Components/Components/ProviderIcon.qml": [(
             'source: row.modelData.providerIconUri ?? ""\n',
-            'readonly property string scMark: root.scRowIcon(row.modelData.providerIconUri ?? "", row.modelData.providerName || "")\n'
+            'readonly property string scMark: (row.modelData.providerIconUri || row.modelData.providerName) ? root.scRowIcon(row.modelData.providerIconUri ?? "", row.modelData.providerName || "") : ""\n'
             "        useOriginal: scMark !== \"\"\n"
             '        source: scMark !== "" ? scMark : (row.modelData.providerIconUri ?? "")\n',
         )],
@@ -19926,7 +20015,7 @@ def edits(dev: bool):
     out.setdefault(v + "BrowseView/Components/TrackList.qml", []).extend([(
         "\t\t\t\treadonly property int stemState: modelData.stems || 0\n"
         "\t\t\t\treadonly property real stemsRenderProgress: modelData.stemsRenderProgress || 0.0\n",
-        '\t\t\t\treadonly property string scStem: typeof root !== "undefined" && root && root.scStemState ? root.scStemState(modelData.trackId) : ""\n'
+        '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && root.scStemTotal > 0 && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
         '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0)\n'
         '\t\t\t\treadonly property real stemsRenderProgress: scStem === "render" ? Math.max(root.scStemOwn, 0.001) : (modelData.stemsRenderProgress || 0.0)\n',
     )])
@@ -19945,7 +20034,7 @@ def edits(dev: bool):
         # anchors the title to stemsIcon.right, so a wider icon item moves the title over and nothing else needs to change. The text is
         # read from root.scStemSrcLabel (memory only; see scStemSrcPoll), and only a stemmed row shows it.
         ("    width: 24\n    height: 24\n    visible:",
-         "    readonly property string scSrcText: typeof root !== \"undefined\" && root && root.scStemSrcLabel && row.modelData ? root.scStemSrcLabel(row.modelData.trackId) : \"\"\n"
+         "    readonly property string scSrcText: (isStemmed && typeof root !== \"undefined\" && root && !root.scMinimalVisuals && root.scStemSrcLabel && row.modelData) ? root.scStemSrcLabel(row.modelData.trackId) : \"\"\n"
          "    width: 24 + (scLabel.visible ? scLabel.width + 5 : 0)\n    height: 24\n    visible:"),
         ("        anchors.centerIn: parent\n        visible: isStemmed || inStemsQueue",
          "        x: 0\n        anchors.verticalCenter: parent.verticalCenter\n        visible: isStemmed || inStemsQueue"),
@@ -21025,7 +21114,7 @@ def legacy_qml_fixes():
         v + "BrowseView/Components/TrackList.qml": [
             (
                 "    readonly property bool showOverView: showBrowseView && PlanckGUI.views.browseViewController.showTrackOverview\n",
-                "    readonly property bool showOverView: showBrowseView && PlanckGUI.views.browseViewController.showTrackOverview && (typeof root === \"undefined\" || root.scTracklistWaveform === undefined || root.scTracklistWaveform)\n",
+                "    readonly property bool showOverView: showBrowseView && PlanckGUI.views.browseViewController.showTrackOverview && (typeof root === \"undefined\" || root.scTracklistWaveform === undefined || root.scTracklistWaveform) && !(typeof root !== \"undefined\" && root && root.scMinimalVisuals)\n",
             ),
             (
                 "	readonly property string selectedProviderDisplayName: Planck.librarianController.streamingInterfaceController.selectedProviderDisplayName\n",
@@ -21090,6 +21179,9 @@ def legacy_qml_fixes():
                 "                    )\n"
                 "                    if (typeof root !== \"undefined\" && root.scPrioritizeTrack && row.absolutePath) {\n"
                 "                        root.scPrioritizeTrack(row.absolutePath, \"focus\")\n"
+                "                    }\n"
+                "                    if (typeof root !== \"undefined\" && root && root.scNotifyUIBusy) {\n"
+                "                        root.scNotifyUIBusy(\"scroll\")\n"
                 "                    }\n"
                 "                }\n",
             ),
@@ -21470,6 +21562,98 @@ def translate(text, table, skip, live=False):
     return "\n".join(out)
 
 
+ULTRA_MAIN = r"""
+	// Ultra Performance Mode: bare stock Engine + essential fixes (no polling timers, no shadow layers).
+	property string scPerformanceMode: "ultra"
+	property string scLang: "@LANG@"
+	readonly property bool scMinimalVisuals: true
+	readonly property bool scPerfBlocksOptional: true
+	function scT(s) { return s }
+	function scSetPerformanceMode(mode) {
+		if (!mode || mode === scPerformanceMode) return
+		const prompt = PlanckGUI.views.prompts.post({
+			type: Prompt.Warning,
+			message: @RESTART_MSG@,
+			options: Prompt.Cancel | Prompt.Ok
+		})
+		prompt.finished.connect(function(r) {
+			if (r !== Prompt.AcceptRole) return
+			const x = new XMLHttpRequest()
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				if (x.status === 200) {
+					scPerformanceMode = mode
+					Planck.quit(QuitReasons.AnalyticsChange, false)
+				}
+			}
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/ui?performanceMode=" + encodeURIComponent(mode))
+			x.send()
+		})
+	}
+	Component.onCompleted: {
+		const x = new XMLHttpRequest()
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4 || x.status !== 200) return
+			try {
+				const v = JSON.parse(x.responseText)
+				if (v && v.performanceMode && ["standard", "club", "minimal", "ultra"].indexOf(v.performanceMode) >= 0)
+					scPerformanceMode = v.performanceMode
+			} catch (e) {}
+		}
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/ui")
+		x.send()
+	}
+"""
+
+
+def ultra_files(qrc: Path):
+    """Minimal 7-file QML pack for Ultra Performance mode: stock UI + boot-ready ack +
+    reversible Performance Mode picker + browse overview/art strip + essential nag guards."""
+    v = ROOT + "Views/"
+    prefs = v + "ControlCenter/Tabs/Preferences/"
+    specs = {
+        ROOT + "EmbeddedMain.qml": [
+            ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
+            ("\tConnections {\n\t\ttarget: planckQuickView\n", ULTRA_MAIN + "\n\tConnections {\n\t\ttarget: planckQuickView\n"),
+        ],
+        prefs + "DeviceTabContent.qml": [
+            ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
+            ("\t\tPlayerNumber { },\n", PERFORMANCE_MODE_ENTRY + "\t\tPlayerNumber { },\n"),
+        ],
+        v + "BrowseView/Components/TrackList.qml": [
+            ("    readonly property bool showOverView: showBrowseView && PlanckGUI.views.browseViewController.showTrackOverview\n",
+             "    readonly property bool showOverView: false\n"),
+        ],
+        v + "BrowseView/Components/Components/AlbumArt.qml": [
+            ('source: row.modelData.albumArt ? row.modelData.albumArt : ""', 'source: ""'),
+        ],
+        ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [
+            ("\t\tfunction onRequestChanged(devicePath) {\n",
+             "\t\tfunction onRequestChanged(devicePath) {\n"
+             "\t\t\tPlanck.librarianController.allowDeviceForNfs(devicePath)\n"
+             "\t\t\tPlanck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
+             "\t\t\treturn\n"),
+        ],
+        ROOT + "Items/MessageBoxes/FirmwareUpdateAvailableMessageBox.qml": [
+            ("\tonUpdateAvailableChanged: {\n", "\tonUpdateAvailableChanged: {\n\t\treturn\n"),
+        ],
+        prefs + "Entries/StemsDownload.qml": [
+            ("active: manager && manager.canModifyInstall", "active: false"),
+        ],
+    }
+    out = {}
+    for rel, changes in specs.items():
+        if not (qrc / rel).is_file():
+            continue
+        text = (qrc / rel).read_text(encoding="utf-8")
+        if rel == ROOT + "EmbeddedMain.qml":
+            verify_boot_ready_loader(text)
+        for old, new in changes:
+            text = patch(text, old, new, rel)
+        out[rel] = text
+    return out
+
+
 def copy_icons(out: Path):
     shutil.copytree(HERE / "icons", out)
 
@@ -21519,6 +21703,7 @@ def main():
         rel = ROOT + "Views/Common/Waveform/RotateableSlipWaveform.qml"
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
         base[rel] = hint_host(text)
+    ultra_base = ultra_files(a.qrc)
     # A qrc path this base does not ship renders as a blank icon.
     for rel, text in base.items():
         for ref in re.findall(r'"qrc:/([^"$%{}+]+\.(?:png|svg|jpg|qml))"', text.replace("%20", " ")):
@@ -21546,10 +21731,19 @@ def main():
             (a.out / lang / ROOT / "img").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(splash, a.out / lang / ROOT / "img/SplashScreen.png")
         print(lang, len(files), "files")
+        restart_msg = json.dumps(table.get("Restart Engine to apply? Playback will stop.", "Restart Engine to apply? Playback will stop."), ensure_ascii=False)
+        for rel, text in ultra_base.items():
+            u_text = translate(text, table, skip, live=False)
+            u_text = u_text.replace("@LANG@", lang).replace("@RESTART_MSG@", restart_msg)
+            u_target = a.out / f"{lang}-ultra" / rel
+            u_target.parent.mkdir(parents=True, exist_ok=True)
+            u_target.write_text(u_text, encoding="utf-8")
+        print(f"{lang}-ultra", len(ultra_base), "files")
     copy_icons(a.out / "icons")
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
         for lang in LANGUAGES:
             t.add(a.out / lang, arcname=f"packs/{lang}")
+            t.add(a.out / f"{lang}-ultra", arcname=f"packs/{lang}-ultra")
         t.add(a.out / "icons", arcname="icons")
 
 

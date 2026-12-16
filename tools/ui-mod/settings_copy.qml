@@ -18,6 +18,19 @@
     property var scShareState: ({peers: [], undo: false, lastCopy: null})
     property bool scShareStatusBusy: false
     property bool scShareBusy: false
+    property string scCopyLastRaw: ""
+    property string scShareLastRaw: ""
+    readonly property bool scCopyPollActive: !!(
+        scCopyLoadStage > 0 ||
+        scCopyUSBLoading ||
+        scCopyReturning ||
+        scCopyPeerBusy ||
+        scShareBusy ||
+        (scCopyState && (scCopyState.incoming || scCopyState.outgoing || scCopyState.received ||
+            (scCopyState.operation && scCopyState.operation.phase && scCopyState.operation.phase !== "idle" && scCopyState.operation.phase !== "done" && scCopyState.operation.phase !== "failed"))) ||
+        (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenterView && PlanckGUI.views.controlCenterView.visible)
+    )
+    onScCopyPollActiveChanged: if (scCopyPollActive && (typeof root === "undefined" || !root || root.scPerformanceMode !== "ultra")) scCopyPoll()
     Repeater {
         id: scCopySources
         model: Planck.librarianController ? Planck.librarianController.browserSourceControllerPtr().connectedSourceModel() : null
@@ -38,7 +51,7 @@
             request.done = true
             let value = null
             try { value = JSON.parse(x.responseText) } catch (e) {}
-            if (done) done(x.status === 200 ? value : null, value && value.error ? String(value.error) : scT("Settings request failed"))
+            if (done) done(x.status === 200 ? value : null, value && value.error ? String(value.error) : scT("Settings request failed"), x.responseText)
         }
         x.open(action ? "POST" : "GET", "http://127.0.0.1:8080/v1/enginex/settings-copy")
         if (action) {
@@ -184,6 +197,7 @@
         }
     }
     function scCopyPoll() {
+        if (typeof root !== "undefined" && root && root.scPerformanceMode === "ultra") return
         const now = Date.now()
         for (const request of scCopyRequests) if (!request.done && now - request.at > 12000) {
             request.done = true; request.x.abort()
@@ -192,10 +206,16 @@
         scCopyRequests = scCopyRequests.filter(request => !request.done)
         if (scCopyStatusBusy) return
         scCopyStatusBusy = true
-        scCopyRequest("", {}, function(state) {
+        scCopyRequest("", {}, function(state, _err, raw) {
             scCopyStatusBusy = false
             if (!state) return
-            scCopyState = state
+            const unchanged = typeof raw === "string" && raw !== "" && raw === scCopyLastRaw
+            if (!unchanged) {
+                scCopyLastRaw = typeof raw === "string" ? raw : ""
+                scCopyState = state
+            } else if (!state.outgoing && scCopyLoadStage === 0) {
+                return
+            }
             if (state.incoming && state.incoming.token !== scCopySeenIncoming) scCopySourcePrompt(state.incoming)
             if (state.outgoing && !scCopyPeerBusy) {
                 scCopyPeerBusy = true
@@ -233,7 +253,7 @@
             request.done = true
             let value = null
             try { value = JSON.parse(x.responseText) } catch (e) {}
-            if (done) done(x.status === 200 ? value : null, value && value.error ? String(value.error) : scT("Settings request failed"), x.status)
+            if (done) done(x.status === 200 ? value : null, value && value.error ? String(value.error) : scT("Settings request failed"), x.status, x.responseText)
         }
         x.open(body ? "POST" : "GET", "http://127.0.0.1:8080/v1/enginex/deck-share")
         if (body) {
@@ -244,9 +264,11 @@
     function scSharePoll() {
         if (scShareStatusBusy) return
         scShareStatusBusy = true
-        scShareRequest(null, function(state) {
+        scShareRequest(null, function(state, _err, _status, raw) {
             scShareStatusBusy = false
             if (!state) return
+            if (typeof raw === "string" && raw !== "" && raw === scShareLastRaw) return
+            scShareLastRaw = typeof raw === "string" ? raw : ""
             scShareState = state
         })
     }
@@ -308,7 +330,7 @@
             })
         })
     }
-    Timer { interval: 1000; repeat: true; running: true; onTriggered: root.scCopyPoll() }
+    Timer { interval: root.scCopyPollActive ? 1000 : 15000; repeat: true; running: root.scPerformanceMode !== "ultra"; onTriggered: root.scCopyPoll() }
     Timer { interval: 200; repeat: true; running: root.scCopyLoadStage > 0; onTriggered: root.scCopyLoadTick() }
     function scCopyUSBPrompt(dialog, show, finished, loadPreferences, extras) {
         const drive = scCopyCurrentDrive()

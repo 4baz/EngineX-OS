@@ -1008,5 +1008,91 @@ for (const packLang of ["en", "zh-Hant"]) {
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
+class Gen1PerfAndModesQmlTest(unittest.TestCase):
+    """Gen-1 scene-graph reduction, idle polling, UI-busy yielding, and 4-level Performance Mode QML tests."""
+
+    def test_shadow_and_hint_layers_are_lazy_loaded(self):
+        stub = "import QtQuick 2.15\nItem { id: rootItem; property int deckIndex: 1 }\n"
+        for kind in ("waveform", "overview", "track", "performance"):
+            out = packs.shadow_layer(stub, kind, ring=(kind == "waveform"))
+            self.assertIn(f'objectName: "EngineX_ShadowLoader_{kind}"', out)
+            self.assertIn("id: scDisplayLoader", out)
+            self.assertIn("!root.scMinimalVisuals", out)
+        hint_out = packs.hint_layer(stub)
+        self.assertIn("id: scHintLoader", hint_out)
+        self.assertIn("active: typeof root !== \"undefined\" && !!root && !root.scMinimalVisuals && (root.scRemoteLoad || root.scHintAt > 0)", hint_out)
+
+    def test_settings_copy_adaptive_polling_and_dedup(self):
+        src = (Path(__file__).resolve().parents[1] / "ui-mod/settings_copy.qml").read_text(encoding="utf-8")
+        self.assertIn("property string scCopyLastRaw:", src)
+        self.assertIn("property string scShareLastRaw:", src)
+        self.assertIn("interval: root.scCopyPollActive ? 1000 : 15000", src)
+        self.assertIn('running: root.scPerformanceMode !== "ultra"', src)
+
+    def test_performance_mode_entry_and_ultra_stub(self):
+        self.assertIn('objectName: "EngineX_PerformanceMode"', packs.PERFORMANCE_MODE_ENTRY)
+        self.assertIn('values: ["Standard", "Club", "Minimal", "Ultra"]', packs.PERFORMANCE_MODE_ENTRY)
+        self.assertIn("scSetPerformanceMode", packs.SERVICES_MAIN)
+        self.assertIn("scNotifyUIBusy", packs.SERVICES_MAIN)
+        self.assertIn("If-None-Match", packs.SERVICES_MAIN)
+        self.assertIn("scUiPoll.status === 304", packs.SERVICES_MAIN)
+        self.assertIn('property string scPerformanceMode: "ultra"', packs.ULTRA_MAIN)
+        self.assertNotIn("Timer {", packs.ULTRA_MAIN)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_ui_poll_304_and_ui_busy_throttle(self):
+        main = packs.SERVICES_MAIN
+        m_call = re.search(r"(?m)^\tfunction scCall\([^\n]*\) \{.*?\n\t\}", main, re.S)
+        m_reply = re.search(r"(?m)^\tfunction scUiPollReply\([^\n]*\) \{.*?\n\t\}", main, re.S)
+        m_busy = re.search(r"(?m)^\tfunction scNotifyUIBusy\([^\n]*\) \{.*?\n\t\}", main, re.S)
+        self.assertIsNotNone(m_call)
+        self.assertIsNotNone(m_reply)
+        self.assertIsNotNone(m_busy)
+        script = (
+            r'''
+const assert = require("node:assert/strict");
+const root = globalThis;
+var scUiPoll = null, scUiPollAt = 0, scUiDigest = "abc", scUiEtag = '"abc"', scUiAppliedAt = Date.now();
+var scScope = "", scScopePending = 0, scUiPollScope = "", scPerformanceMode = "standard";
+var scUiBusyAt = 0, scUiBusyXhr = null;
+let ensured = 0, applied = 0, sentHeaders = {}, busyPosts = [];
+function scEnsureTidal() { ensured++; }
+function scApply() { applied++; }
+class XMLHttpRequest {
+    constructor() { this.readyState = 0; this.reqHeaders = {}; }
+    open(m, u) { this.m = m; this.u = u; this.readyState = 1; }
+    setRequestHeader(k, v) { this.reqHeaders[k] = v; sentHeaders[k] = v; }
+    getResponseHeader(k) { return (this.respHeaders || {})[k] || null; }
+    send() { if (this.u.includes("/ui-busy")) { busyPosts.push(this.u); this.readyState = 4; } }
+    abort() { this.readyState = 0; }
+}
+'''
+            + m_call.group(0)
+            + "\n"
+            + m_reply.group(0)
+            + "\n"
+            + m_busy.group(0)
+            + r'''
+scCall("");
+assert.equal(sentHeaders["If-None-Match"], '"abc"');
+scUiPoll.readyState = 4; scUiPoll.status = 304;
+scUiPollReply();
+assert.equal(applied, 0, "304 must skip JSON parse and scApply");
+assert.equal(ensured, 1, "304 still runs scEnsureTidal");
+
+scNotifyUIBusy("browse");
+scNotifyUIBusy("scroll"); // throttled within 800ms
+assert.equal(busyPosts.length, 1);
+assert(busyPosts[0].endsWith("kind=browse"));
+scPerformanceMode = "ultra";
+scUiBusyAt = 0;
+scNotifyUIBusy("layer"); // suppressed in Ultra
+assert.equal(busyPosts.length, 1);
+'''
+        )
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
