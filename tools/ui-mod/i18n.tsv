@@ -995,3 +995,10 @@ Always read-only	始终只读	始終唯讀	Siempre solo lectura
 Always normal	始终正常	始終正常	Siempre normal
 Use %1 read-only?	以只读方式使用 %1？	以唯讀方式使用 %1？	¿Usar %1 en solo lectura?
 APFS drives (read-only, experimental)	APFS 驱动器（只读，实验性）	APFS 磁碟（唯讀，實驗性）	Unidades APFS (solo lectura, experimental)
+DVS Deck 1	DVS 碟轨 1	DVS 碟軌 1	DVS Deck 1
+DVS Deck 2	DVS 碟轨 2	DVS 碟軌 2	DVS Deck 2
+DVS Deck 3	DVS 碟轨 3	DVS 碟軌 3	DVS Deck 3
+DVS Deck 4	DVS 碟轨 4	DVS 碟軌 4	DVS Deck 4
+Serato	Serato	Serato	Serato
+Traktor	Traktor	Traktor	Traktor
+Pioneer	Pioneer	Pioneer	Pioneer

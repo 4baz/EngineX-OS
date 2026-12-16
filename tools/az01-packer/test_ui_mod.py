@@ -25592,5 +25592,22 @@ console.log("OK_PENDING_BPM_460");
             self.assertIn("OK_PENDING_BPM_460", res.stdout)
 
 
+class DvsSettingsAndFollowerTest(unittest.TestCase):
+    def test_dvs_rows_and_scratch_follower(self):
+        src = (Path(__file__).resolve().parents[1] / "ui-mod" / "build_packs.py").read_text(encoding="utf-8")
+        tsv = (Path(__file__).resolve().parents[1] / "ui-mod" / "i18n.tsv").read_text(encoding="utf-8")
+        for deck in range(1, 5):
+            self.assertIn(f'text: "DVS Deck {deck}"', src)
+            self.assertIn(f'dvsDeck{deck}=', src)
+            self.assertIn(f'DVS Deck {deck}	', tsv)
+        self.assertIn('readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs")', src)
+        self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
+        self.assertIn('ExternalScratchWheelScratchEnable', src)
+        self.assertIn('ExternalScratchWheelTouch', src)
+        self.assertIn('ExternalScratchWheelMove', src)
+        self.assertIn('id: scDvsTimer', src)
+        self.assertIn('http://127.0.0.1:8080/v1/enginex/dvs/status', src)
+
+
 if __name__ == "__main__":
     unittest.main()

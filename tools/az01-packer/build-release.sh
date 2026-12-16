@@ -77,9 +77,11 @@ install -m 0755 "$FSCK" "$STAGE/usr/sbin/fsck.hfsplus"
 # (tools/aacenc). stream-sync looks for it next to itself, then here.
 OUT=$WORK/enginex-aacenc sh tools/aacenc/build.sh
 OUT=$WORK/enginex-avdec sh tools/avdec/build.sh
+OUT=$WORK/enginex-dvsd sh tools/dvs/build.sh
 mkdir -p "$STAGE/usr/local/lib/enginex"
 install -m 0755 "$WORK/enginex-aacenc" "$STAGE/usr/local/lib/enginex/enginex-aacenc"
 install -m 0755 "$WORK/enginex-avdec" "$STAGE/usr/local/lib/enginex/enginex-avdec"
+install -m 0755 "$WORK/enginex-dvsd" "$STAGE/usr/local/lib/enginex/enginex-dvsd"
 # Gen-1 LoadPin loads modules only from the rootfs: without hfsplusx.ko every HFS+ stick stays read-only.
 # Built here for the base image's own kernel (cached across builds) unless HFSPLUSX_KO names one.
 HFSPLUSX=${HFSPLUSX_KO:-}
@@ -136,12 +138,14 @@ install -m 0755 "$WORK/hooks32/libengine-ui-hook.so" "$STAGE/usr/local/lib/engin
 install -m 0755 "$WORK/hooks32/libedisksd-hook.so" "$STAGE/etc/enginex/libedisksd-hook.so"
 cp "$WORK/enginex-aacenc" "$WORK/hooks32/enginex-aacenc"
 cp "$WORK/enginex-avdec" "$WORK/hooks32/enginex-avdec"
+cp "$WORK/enginex-dvsd" "$WORK/hooks32/enginex-dvsd"
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" -o "$WORK/enginex-suite-arm64" ./cmd/enginex-suite
 CROSS64=aarch64-linux-gnu-; [ "$(uname -m)" != aarch64 ] || CROSS64=
 CROSS=$CROSS64 OUT=$WORK/hooks64/libengine-ui-hook.so sh tools/ui-mod/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/libedisksd-hook.so sh tools/edisksd-hook/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-aacenc sh tools/aacenc/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-avdec sh tools/avdec/build.sh
+CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-dvsd sh tools/dvs/build.sh
 # Read-only APFS on AZ04 (docs/apfs-shadow.md): static arm64 driver packaged for PRIME 4 G2 / SYSTEM ONE
 # only, off by default at runtime until opted in via "APFS drives (read-only, experimental)".
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$WORK/apfs-shadow-arm64" ./cmd/apfs-shadow

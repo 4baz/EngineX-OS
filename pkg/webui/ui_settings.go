@@ -96,6 +96,7 @@ type uiCapabilities struct {
 	// standalone players (digital per-deck smoother in hook_master_output). Unknown board codes refuse with 501.
 	TrackGain  bool `json:"trackGain"`
 	APFSShadow bool `json:"apfsShadow"`
+	DVS        bool `json:"dvs"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -111,6 +112,7 @@ func boardCapabilities(board string) uiCapabilities {
 			JogWheel:         true,
 			SDHighSpeed:      true,
 			TrackGain:        true,
+			DVS:              true,
 		}
 	}
 	isPlayer := playerBoards[board]
@@ -132,6 +134,7 @@ func boardCapabilities(board string) uiCapabilities {
 		SDHighSpeed:      !isAZ04,
 		TrackGain:        trackGainBoardOn(board),
 		APFSShadow:       isAZ04,
+		DVS:              !isPlayer,
 	}
 }
 
@@ -252,6 +255,8 @@ var (
 	// the printed "0" mark: -9 LUFS plus 0, -3 or -6 dB of headroom. off (default) leaves every channel at gain 1.0.
 	uiTrackGains       = []string{"off", "0", "-3", "-6"}
 	uiTrackGainDefault = "off"
+	uiDVSModes         = []string{"off", "auto", "serato", "traktor", "pioneer"}
+	uiDVSDefault       = "off"
 	// readOnlyMedia (#466, #477): how removable USB/SD drives mount.
 	// ask (default): prompt on the deck on insert (10 s timeout -> normal);
 	// always: mount every USB/SD read-only without prompting;
@@ -476,6 +481,12 @@ type uiSettings struct {
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
 	PhonoB string `json:"phonoB"`
+	// DVSDeck1..4 configure per-deck timecode control on all-in-one units (#333).
+	// Valid values: "off" (default), "auto", "serato", "traktor", "pioneer".
+	DVSDeck1 string `json:"dvsDeck1"`
+	DVSDeck2 string `json:"dvsDeck2"`
+	DVSDeck3 string `json:"dvsDeck3"`
+	DVSDeck4 string `json:"dvsDeck4"`
 	// OmniSource adds every mounted drive's playlists and tracks, and the other
 	// services' playlists, to the streaming browser (#62). Off by default.
 	OmniSource bool `json:"omniSource"`
@@ -711,6 +722,7 @@ func (s *Server) loadUI() uiSettings {
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault,
+		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		StagelinqTimeout: 5,
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
@@ -794,6 +806,26 @@ func (s *Server) loadUI() uiSettings {
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiPhonoModes, mode) {
 				v.PhonoB = mode
+			}
+		case "dvs_deck1":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck1 = mode
+			}
+		case "dvs_deck2":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck2 = mode
+			}
+		case "dvs_deck3":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck3 = mode
+			}
+		case "dvs_deck4":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck4 = mode
 			}
 		case "omni_source":
 			v.OmniSource = val == "1"
@@ -1199,6 +1231,18 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.PhonoB != "" && v.PhonoB != "line" {
 		text += "phono_b=" + v.PhonoB + "\n"
 	}
+	if v.DVSDeck1 != "" && v.DVSDeck1 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck1) {
+		text += "dvs_deck1=" + v.DVSDeck1 + "\n"
+	}
+	if v.DVSDeck2 != "" && v.DVSDeck2 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck2) {
+		text += "dvs_deck2=" + v.DVSDeck2 + "\n"
+	}
+	if v.DVSDeck3 != "" && v.DVSDeck3 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck3) {
+		text += "dvs_deck3=" + v.DVSDeck3 + "\n"
+	}
+	if v.DVSDeck4 != "" && v.DVSDeck4 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck4) {
+		text += "dvs_deck4=" + v.DVSDeck4 + "\n"
+	}
 	if v.OmniSource {
 		text += "omni_source=1\n"
 	}
@@ -1367,6 +1411,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if err = writeSettingsWithBackstop(dir, path, []byte(text), 0o644); err != nil {
 		return err
 	}
+	s.syncDVSProcess(v)
 	return writeUIScaleEnv(v.UIScale)
 }
 
@@ -1705,6 +1750,21 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.PhonoB == "" {
 		v.PhonoB = "line"
+	}
+	if !v.Capabilities.DVS {
+		v.DVSDeck1, v.DVSDeck2, v.DVSDeck3, v.DVSDeck4 = uiDVSDefault, uiDVSDefault, uiDVSDefault, uiDVSDefault
+	}
+	if v.DVSDeck1 == "" {
+		v.DVSDeck1 = uiDVSDefault
+	}
+	if v.DVSDeck2 == "" {
+		v.DVSDeck2 = uiDVSDefault
+	}
+	if v.DVSDeck3 == "" {
+		v.DVSDeck3 = uiDVSDefault
+	}
+	if v.DVSDeck4 == "" {
+		v.DVSDeck4 = uiDVSDefault
 	}
 	v.SdHighSpeedPending = s.sdHighSpeedPending(v.SdHighSpeed)
 	v.FourDeckRoleActive = s.activeRole(v)
@@ -2540,6 +2600,36 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.PhonoB = mode
 	}
+	for _, dk := range []struct {
+		camel string
+		snake string
+		dst   *string
+	}{
+		{"dvsDeck1", "dvs_deck1", &v.DVSDeck1},
+		{"dvsDeck2", "dvs_deck2", &v.DVSDeck2},
+		{"dvsDeck3", "dvs_deck3", &v.DVSDeck3},
+		{"dvsDeck4", "dvs_deck4", &v.DVSDeck4},
+	} {
+		if q.Has(dk.camel) || q.Has(dk.snake) {
+			raw := q.Get(dk.camel)
+			if !q.Has(dk.camel) {
+				raw = q.Get(dk.snake)
+			}
+			mode := strings.ToLower(strings.TrimSpace(raw))
+			if !slices.Contains(uiDVSModes, mode) {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			board := imagePrefix(deviceCompatible())
+			if mode != uiDVSDefault && playerBoards[board] {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("DVS is only supported on all-in-one units"))
+				return
+			}
+			*dk.dst = mode
+		}
+	}
 	if q.Has("rekordboxShare") {
 		if !validRekordboxShare(q.Get("rekordboxShare")) {
 			s.uiMu.Unlock()
@@ -2935,4 +3025,17 @@ func (s *Server) spotifySource() string {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	return s.loadUI().SpotifySource
+}
+
+var dvsStatusPath = "/run/enginex-dvs.json"
+
+func (s *Server) dvsStatusGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	b, err := os.ReadFile(dvsStatusPath)
+	if err != nil || len(strings.TrimSpace(string(b))) == 0 {
+		_, _ = w.Write([]byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n"))
+		return
+	}
+	_, _ = w.Write(b)
 }

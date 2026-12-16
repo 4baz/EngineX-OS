@@ -201,6 +201,7 @@ type Server struct {
 	stemsImportMu sync.Mutex // one streamed row at a time is named, recorded and swept
 	stemsMgr      stemsManagerState
 	mediaPrompt   mediaPromptBroker
+	dvs           dvsSupervisor
 	serverState   // the WebDAV and NAS servers' connections
 	// slotUnknown: at start-up nas.json could not be read, or named no server in the
 	// NAS slot, so nothing says which root the slot's saved rows, downloads and Stems
@@ -492,6 +493,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /api/trackgain/backfill", s.trackGainBackfillPost)
 	s.mux.HandleFunc("GET /api/trackgain/backfill", s.trackGainBackfillGet)
 	s.mux.HandleFunc("DELETE /api/trackgain/backfill", s.trackGainBackfillDelete)
+	s.mux.HandleFunc("GET /api/dvs/status", s.dvsStatusGet)
 	s.mux.HandleFunc("GET /api/bpm", s.bpmConfigGet)
 	s.mux.HandleFunc("POST /api/bpm", s.bpmConfigPost)
 	s.mux.HandleFunc("GET /api/cloud/config", s.cloudConfigGet)
@@ -574,6 +576,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		go s.tailscaleResume() // restarts the daemon when it was left on (#130)
 	}
 	go s.modsResume() // enabled mods' daemons do not survive a reboot on their own
+	s.syncDVSProcess(s.loadUI())
 	s.mux.HandleFunc("GET /api/mounts", s.handleMounts)
 	s.mux.HandleFunc("POST /api/mounts", s.handleMounts)
 	s.mux.HandleFunc("DELETE /api/mounts", s.handleMounts)
@@ -962,6 +965,7 @@ func (s *Server) Close() {
 	}
 	s.spotifyMDNSMu.Unlock()
 	s.askClose() // Line In's and Share Decks' listener (#329)
+	s.stopDVSProcess()
 	s.closeDeckShareBeacon()
 	s.lanProbeWG.Wait()
 	s.mu.Lock()

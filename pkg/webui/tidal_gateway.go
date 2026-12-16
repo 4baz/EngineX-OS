@@ -698,6 +698,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/shadow/position-feed", s.shadowPositionFeedPost)
 	g.mux.HandleFunc("POST /v1/enginex/trackgain", s.trackGainPost)
 	g.mux.HandleFunc("GET /v1/enginex/trackgain/status", s.trackGainStatusGet)
+	g.mux.HandleFunc("GET /v1/enginex/dvs/status", s.dvsStatusGet)
 	g.mux.HandleFunc("POST /v1/enginex/trackgain/backfill", s.trackGainBackfillPost)
 	g.mux.HandleFunc("GET /v1/enginex/trackgain/backfill", s.trackGainBackfillGet)
 	g.mux.HandleFunc("DELETE /v1/enginex/trackgain/backfill", s.trackGainBackfillDelete)
