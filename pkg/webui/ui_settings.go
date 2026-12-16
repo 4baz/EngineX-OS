@@ -3078,6 +3078,10 @@ func validPlayhead(f float64) bool { return f >= 0 && f <= 1 }
 func ptrTo(v string) *string { return &v }
 
 func (s *Server) restartEngine() error {
+	if s.rkbActive() {
+		log.Printf("webui: skipping engine.service restart while alternate OS runtime is active")
+		return nil
+	}
 	if s.cfg.RestartEngine != nil {
 		return s.cfg.RestartEngine()
 	}

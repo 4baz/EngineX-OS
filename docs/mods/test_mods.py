@@ -23,7 +23,7 @@ class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
         self.assertEqual(registry["updatedAt"], "2026-12-16")
-        self.assertEqual(len(registry["mods"]), 15)
+        self.assertEqual(len(registry["mods"]), 16)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
@@ -78,7 +78,11 @@ class ModTests(unittest.TestCase):
                     continue
                 self.assertEqual(manifest["script"], "start.sh")
                 self.assertFalse(mod["requiresPython"])
-                bin_prefix = "splash-server" if mod["id"] == "splash-manager" else "enginex-mod-helper"
+                bin_prefix = (
+                    "dual-os-helper" if mod["id"] == "dual-os-switch"
+                    else "splash-server" if mod["id"] == "splash-manager"
+                    else "enginex-mod-helper"
+                )
                 for arch_key, (ei_class, machine) in (("armv7", (1, 40)), ("arm64", (2, 183))):
                     name = f"{bin_prefix}-{arch_key}"
                     member = tar.getmember("bin/" + name)

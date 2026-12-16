@@ -267,6 +267,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
    <div class="setting"><div class="txt"><b data-i18n="tStagelinqTimeout"></b><span class="sub" data-i18n="sStagelinqTimeout"></span></div><select id="stagelinqTimeout" data-i18n-aria="tStagelinqTimeout"><option value="5">5 s</option><option value="10">10 s</option><option value="15">15 s</option><option value="20">20 s</option><option value="30">30 s</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="verboseLog"></b><span class="sub" data-i18n="verboseLogSub"></span></div><label class="sw"><input type="checkbox" data-toggle="verboseLog"><span></span></label><a class="btn" href="/api/logs" download="enginex-logs.txt" data-i18n="downloadLogs"></a></div>
   <div class="setting"><div class="txt"><b data-i18n="audioXruns"></b><span class="sub" data-i18n="audioXrunsSub"></span><span class="sub" id="audioXrunsVal"></span></div><button class="btn" id="refreshXruns" type="button" data-i18n="refreshXruns"></button></div>
+  <div class="setting" id="rkbSwitchRow" hidden><div class="txt"><b data-i18n="rkbTitle"></b><span class="sub" id="rkbState"></span></div><select id="rkbBootMode" data-i18n-aria="rkbBootLabel"><option value="enginex" data-i18n="rkbBootEnginex"></option><option value="ask" data-i18n="rkbBootAsk"></option><option value="runtime" data-i18n="rkbBootRuntime"></option></select><button class="btn primary" id="rkbToggle" type="button" data-i18n="rkbStart"></button></div>
   <div id="bootRetryActions" hidden><button class="btn" id="bootRetry" data-i18n="bootRetry"></button> <a class="btn" href="/api/boot-report" download data-i18n="bootReport"></a></div>
  </section>
 </div>
@@ -952,7 +953,20 @@ tAnalysisEngine:['Analysis engine','分析引擎','分析引擎','Motor de anál
 analyzerBGX:['BeatGridX','BeatGridX','BeatGridX','BeatGridX'],
 analyzerEngine:['Engine','Engine','Engine','Engine'],
 sAnalysisEngine:['Chooses the analyzer for tracks without analysis; existing grids stay unchanged.','选择未分析曲目的分析引擎；现有网格不会改变。','選擇未分析曲目的分析引擎；現有網格不會變更。','Elige el analizador para pistas sin análisis; las cuadrículas existentes quedan igual.'],
-rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).']
+rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).'],
+rkbTitle:['Dual OS Switch','双系统切换','雙系統切換','Cambio de sistema dual'],
+rkbBootLabel:['Boot choice','开机默认选择','開機預設選擇','Opción de arranque'],
+rkbBootEnginex:['Boot: EngineX','开机：EngineX','開機：EngineX','Arranque: EngineX'],
+rkbBootAsk:['Boot: Ask (10s)','开机：询问（10秒）','開機：詢問（10秒）','Arranque: Preguntar (10s)'],
+rkbBootRuntime:['Boot: Alternate OS','开机：备用系统','開機：備用系統','Arranque: Sistema alterno'],
+rkbStart:['Switch OS','切换系统','切換系統','Cambiar OS'],
+rkbStop:['Return to Engine OS','返回 Engine OS','返回 Engine OS','Volver a Engine OS'],
+rkbReady:['Installed: {0}','已安装：{0}','已安裝：{0}','Instalado: {0}'],
+rkbMissing:['No valid runtime in /data/enginex/rkb','/data/enginex/rkb 中未安装有效运行环境','/data/enginex/rkb 中未安裝有效執行環境','Sin entorno válido en /data/enginex/rkb'],
+rkbActive:['Running {0}','正在运行 {0}','正在執行 {0}','Ejecutando {0}'],
+rkbConfirmStart:['Switch to {0}? Engine OS playback will stop.','切换到 {0}？Engine OS 播放将停止。','切換至 {0}？Engine OS 播放將停止。','¿Cambiar a {0}? La reproducción de Engine OS se detendrá.'],
+rkbConfirmStop:['Return to Engine OS? Alternate runtime playback will stop.','返回 Engine OS？备用系统播放将停止。','返回 Engine OS？備用系統播放將停止。','¿Volver a Engine OS? La reproducción del entorno alterno se detendrá.'],
+rkbSwitching:['Switching…','正在切换…','正在切換…','Cambiando…']
 };
 const LANGS=['en','zh-Hans','zh-Hant','es'];
 // ?lang= (a shared link) wins, then the saved choice, then the browser; the deck's language once known.
@@ -969,7 +983,7 @@ function applyLang(){document.documentElement.lang={en:'en','zh-Hans':'zh-CN','z
  for(const e of document.querySelectorAll('[data-i18n-aria]'))e.setAttribute('aria-label',t(e.dataset.i18nAria));
  for(const e of document.querySelectorAll('[data-i18n-alt]'))e.alt=t(e.dataset.i18nAlt);
  for(const b of document.querySelectorAll('[data-lang]'))b.classList.toggle('on',b.dataset.lang===lang)}
-function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(lastStemsData){renderStemsFiles();renderStemsWarn()}if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showCloudConfig().catch(()=>{});await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
+function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastRkb)renderRKBSwitch(lastRkb);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(lastStemsData){renderStemsFiles();renderStemsWarn()}if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showCloudConfig().catch(()=>{});await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
 for(const b of document.querySelectorAll('[data-lang]'))b.onclick=()=>setLang(b.dataset.lang,true);
 async function showNAS(){const v=await api('nas');$('nasProtocol').value=v.protocol||'webdav';const u=v.url?new URL(v.url):null;$('nasHost').value=u?u.protocol+'//'+u.hostname:'';$('nasPort').value=u?.port||'';$('nasPath').value=u?decodeURIComponent(u.pathname):'';$('nasUser').value=v.username||'';$('nasPassword').value='';$('nasPassword').placeholder=t('nasPassword')+((v.hasPassword||v.hasToken)?' ●●●':'');$('nasState').textContent=t(v.enabled?'nasSaved':'nasOff')}
 async function saveNAS(){const protocol=$('nasProtocol').value,host=$('nasHost').value.trim(),u=new URL(host.includes('://')?host:(protocol==='smb'?'smb://':'http://')+host);u.port=$('nasPort').value;u.pathname=$('nasPath').value.trim();const b={protocol,url:u.href,username:$('nasUser').value.trim(),enabled:true};if($('nasPassword').value)b[protocol==='plex'?'token':'password']=$('nasPassword').value;try{await post('nas',b)}finally{$('nasPassword').value=''}await showNAS()}
@@ -1322,7 +1336,7 @@ function renderMods(v){lastMods=v;const list=Array.isArray(v)?v:(v.mods||[]);$('
   else{const sw=document.createElement('label');sw.className='sw';const c=document.createElement('input');c.type='checkbox';c.checked=!!m.enabled;c.onchange=()=>action(async()=>{try{await modPost({id,enabled:c.checked})}finally{await showMods()}});sw.append(c,document.createElement('span'));row.append(sw)}
   if(installed&&(m.drive==='internal'||id==='tailscale-remote'))row.append(modBtn(t('modUninstall'),async()=>{if(confirm(t('modConfirm')))await modPost({id,action:'uninstall'})}));
   box.append(row)}}
-async function showMods(){renderMods(await modReq('mods'))}
+async function showMods(){renderMods(await modReq('mods'));showRKBSwitch().catch(()=>{})}
 $('modQuarReset').onclick=()=>action(async()=>{await modPost({action:'quarantine_reset'});await showMods()});
 async function modUpload(f){if(!f)return;if(!/\.(tar\.gz|tgz)$/i.test(f.name)){notice(t('modBad'));return}$('modUp').textContent=t('modUploading',f.name);try{const v=await modReq('mods/upload',{method:'POST',headers:{'Content-Type':'application/gzip'},body:f});$('modUp').textContent=t('modDone',v.id||v.name||f.name)}catch(e){$('modUp').textContent='';throw e}await showMods()}
 $('modFile').onchange=e=>{const f=e.target.files[0];e.target.value='';action(()=>modUpload(f))};
@@ -1332,6 +1346,11 @@ let lastXruns=null;
 function renderXruns(v){lastXruns=v;const el=$('audioXrunsVal');if(!el||!v)return;const pcm=(v.pcm||[]).map(p=>p.card+'/'+p.device+'/'+p.substream+':'+p.state).join(', ');el.textContent=t('xrunSummary',v.xruns||0,v.ebadfdRecoveries||0,v.rateHz||0)+' · '+t(v.hookActive?'xrunActive':'xrunInactive')+(pcm?' · '+pcm:'')}
 async function showXruns(){renderXruns(await api('audio-xruns'))}
 $('refreshXruns').onclick=()=>action(showXruns);
+let lastRkb=null,rkbBusy=false;
+function renderRKBSwitch(v){lastRkb=v;const row=$('rkbSwitchRow'),btn=$('rkbToggle'),st=$('rkbState'),bm=$('rkbBootMode');if(!row||!btn||!st)return;const show=!!(v&&(v.modEnabled||v.active));row.hidden=!show;if(!show)return;const nm=v.name||'RKB System';st.textContent=v.active?t('rkbActive',nm):v.installed?t('rkbReady',nm):(v.validationError||t('rkbMissing'));if(bm){bm.hidden=!v.modEnabled;bm.disabled=rkbBusy||!!v.active;setVal('rkbBootMode',v.bootMode||'enginex')}btn.disabled=rkbBusy||(!v.active&&!v.installed);btn.textContent=rkbBusy?t('rkbSwitching'):t(v.active?'rkbStop':'rkbStart');btn.classList.toggle('primary',!v.active)}
+async function showRKBSwitch(){renderRKBSwitch(await api('rkb-switch'))}
+$('rkbBootMode').onchange=()=>action(async()=>{if(!lastRkb||rkbBusy)return;rkbBusy=true;renderRKBSwitch(lastRkb);try{renderRKBSwitch(await post('rkb-switch',{action:'set_boot_mode',bootMode:$('rkbBootMode').value}))}finally{rkbBusy=false;if(lastRkb)renderRKBSwitch(lastRkb)}});
+$('rkbToggle').onclick=()=>action(async()=>{if(!lastRkb||rkbBusy)return;const act=lastRkb.active?'stop':'start';const nm=lastRkb.name||'RKB System';if(!confirm(t(act==='start'?'rkbConfirmStart':'rkbConfirmStop',nm)))return;rkbBusy=true;renderRKBSwitch(lastRkb);try{renderRKBSwitch(await post('rkb-switch',{action:'start'===act?'start':'stop'}))}finally{rkbBusy=false;if(lastRkb)renderRKBSwitch(lastRkb)}});
 let lastStemsData=null,stemsLoaded=false,stemsLoading=false,stemsPoll=null,stemsHadLive=false;const stemsSelected=new Set();
 // stemsEpoch names the WebUI process whose request list the page last read; stemsLive is how many of its requests had not
 // finished. A new epoch while some had not means the Console restarted and lost them (stemsLost). stemsIdleMin: minutes the
@@ -1399,5 +1418,5 @@ const filesNavLink=document.querySelector('a[href$=s-files]');if(filesNavLink)fi
 window.addEventListener('hashchange',()=>{if(location.hash==='#s-files')ensureStemsLoaded()});
 if(typeof IntersectionObserver==='function'&&$('stemsManagerCard')){const stemsObs=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){stemsObs.disconnect();ensureStemsLoaded()}},{rootMargin:'200px'});stemsObs.observe($('stemsManagerCard'))}
 applyLang();renderSessions();renderDrives();renderTracklists();if(!stemsLoaded)$('stemsMgrState').textContent=' '+t('stemsMgrIdle');
-action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showCloudConfig().catch(()=>{});await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showHistory().catch(()=>{});await showPrepare().catch(()=>{});await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
+action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showCloudConfig().catch(()=>{});await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await showRKBSwitch().catch(()=>{});await refreshSessions();await showHistory().catch(()=>{});await showPrepare().catch(()=>{});await showXruns().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);
 </script></html>

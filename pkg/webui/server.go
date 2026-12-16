@@ -184,25 +184,31 @@ type Server struct {
 	rbLinkPeerHTTPCount  atomic.Int64                   // outbound LAN HTTP probes/fetches made by Link relay
 	rbLinkFilledCount    atomic.Int64                   // new remote filled.jsonl entries recorded on stick owner
 
-	mu            sync.Mutex
-	sessions      map[string]*Session
-	pending       map[string]pending
-	mux           *http.ServeMux
-	tidal         *tidalGateway
-	uiMu          sync.Mutex
-	copyMu        sync.Mutex
-	copyIncoming  *copyPeerRequest
-	copyOutgoing  *copyPeerRequest
-	copyReceived  *copyBundle
-	logsMu        sync.Mutex
-	fxMu          sync.Mutex // transient FX commands never hold the settings lock
-	stemsMu       sync.Mutex // streaming-stems.json
-	stemsRoot     string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
-	stemsImportMu sync.Mutex // one streamed row at a time is named, recorded and swept
-	stemsMgr      stemsManagerState
-	mediaPrompt   mediaPromptBroker
-	dvs           dvsSupervisor
-	serverState   // the WebDAV and NAS servers' connections
+	mu              sync.Mutex
+	sessions        map[string]*Session
+	pending         map[string]pending
+	mux             *http.ServeMux
+	tidal           *tidalGateway
+	uiMu            sync.Mutex
+	copyMu          sync.Mutex
+	copyIncoming    *copyPeerRequest
+	copyOutgoing    *copyPeerRequest
+	copyReceived    *copyBundle
+	logsMu          sync.Mutex
+	fxMu            sync.Mutex // transient FX commands never hold the settings lock
+	stemsMu         sync.Mutex // streaming-stems.json
+	stemsRoot       string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
+	stemsImportMu   sync.Mutex // one streamed row at a time is named, recorded and swept
+	stemsMgr        stemsManagerState
+	mediaPrompt     mediaPromptBroker
+	dvs             dvsSupervisor
+	rkbSwitchMu     sync.Mutex
+	rkbActiveFile   string
+	rkbSwitchBin    string
+	rkbHelperURL    string
+	rkbSwitchRunner func(context.Context, string) ([]byte, error)
+	rkbModEnabledFn func() bool
+	serverState     // the WebDAV and NAS servers' connections
 	// slotUnknown: at start-up nas.json could not be read, or named no server in the
 	// NAS slot, so nothing says which root the slot's saved rows, downloads and Stems
 	// belong to. They are kept as saved and the slot is not served, until a save names
@@ -548,6 +554,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/mods/download/{id}", s.downloadCommunityMod)
 	s.mux.HandleFunc("POST /api/mods", s.handleMods)
 	s.mux.HandleFunc("POST /api/mods/upload", s.handleModsUpload)
+	s.mux.HandleFunc("GET /api/rkb-switch", s.handleRKBSwitch)
+	s.mux.HandleFunc("POST /api/rkb-switch", s.handleRKBSwitch)
 	s.mux.HandleFunc("GET /v1/enginex/mods", s.handleMods)
 	s.mux.HandleFunc("POST /v1/enginex/mods", s.handleMods)
 	s.mux.HandleFunc("POST /v1/enginex/mods/upload", s.handleModsUpload)

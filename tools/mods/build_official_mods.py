@@ -100,6 +100,14 @@ MODS = [
          description=tri("面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：默认 Auto 模式自动检测 DJM-450 插在左机还是右机并自动协商对端局域网音频，始终保持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 声道 48 kHz packed 24-bit（S24_3LE）顺序输出；也支持手动指定 Host/Sender、外接 USB 采集卡（零网线 PCM）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音与独立 EXQM v1 节拍元数据通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。", "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：預設 Auto 模式自動偵測 DJM-450 插在左機還是右機並自動協商對端區網音訊，始終維持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 聲道 48 kHz packed 24-bit（S24_3LE）順序輸出；亦支援手動指定 Host/Sender、外接 USB 擷取卡（零網線 PCM）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音與獨立 EXQM v1 節拍中繼資料通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。", "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): Auto mode detects whether DJM-450 rear USB-B is plugged into the Left or Right SC5000 and negotiates the peer audio sender over LAN while preserving exact Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) 8-channel 48 kHz packed 24-bit (S24_3LE) order. Also supports explicit Left/Right Host, external USB capture (zero LAN PCM), single-deck mode, 4 distinct test tones (440/554/659/880 Hz), and an isolated EXQM v1 beat metadata control path (250 ms stale / 500 ms auto-disarm)."),
          initialComments=[],
          ),
+    dict(id="dual-os-switch", version="1.0.0", category="system", issueNumber=482,
+         standalone_go="dual-os-helper",
+         author="EngineX Official & @Djpd66", tags=["Dual OS", "Switch", "Control Center", "Boot Choice"],
+         name=tri("双系统切换", "雙系統切換", "Dual OS Switch"),
+         summary=tri("在 Engine OS 与用户自行安装于 /data/enginex/rkb 的第三方运行时之间一键切换并安全返回。", "於 Engine OS 與使用者自行安裝於 /data/enginex/rkb 的第三方執行時期之間一鍵切換並安全返回。", "Switch between Engine OS and a user-installed alternate runtime under /data/enginex/rkb with guaranteed return."),
+         description=tri("官方独立静态 Go helper（armhf + arm64，无需 Python）与 QML 叠加层：在控制中心和 Web Console 中一键切换到用户自行安装于 /data/enginex/rkb/ 的兼容运行时，并支持可选开机选择（默认直接进入 Engine OS、开机询问 10 秒自动继续或仅本次启动自动切换）。严格校验 root 属主、非符号链接与权限，由 systemd 托管启动并在退出或崩溃时自动恢复 Engine OS。本 Mod 不包含任何第三方固件、二进制、密钥或解密代码。", "官方獨立靜態 Go helper（armhf + arm64，無須 Python）與 QML 疊加層：於控制中心與 Web Console 中一鍵切換至使用者自行安裝於 /data/enginex/rkb/ 的相容執行時期，並支援選用開機選擇（預設直接進入 Engine OS、開機詢問 10 秒自動繼續或僅本次啟動自動切換）。嚴格校驗 root 屬主、非符號連結與權限，由 systemd 託管啟動並於退出或當機時自動恢復 Engine OS。本 Mod 不包含任何第三方韌體、二進位檔、金鑰或解密程式碼。", "Official standalone static Go helper (armhf + arm64, zero Python) and QML overlay to switch from Control Center or the Web Console to a user-installed alternate runtime under /data/enginex/rkb/, with optional boot choice (Engine OS default, once-per-boot 10 s prompt, or crash-loop-guarded auto-switch). Validates root ownership, non-symlink paths, and permissions before handing off to systemd with automatic return to Engine OS on exit or crash. Ships no third-party firmware, binaries, keys, or decryption code."),
+         initialComments=[comment("Djpd66", "Switch between Engine OS and an alternate runtime without reflashing", 482, "", "2026-12-16")],
+         ),
     dict(id="keyboard-russian", version="1.0.0", category="keyboard", issueNumber=331,
          keyboard_locale="ru_RU", author="EngineX Official", tags=["Keyboard", "Russian", "On-screen"],
          name=tri("俄语键盘", "俄語鍵盤", "Russian Keyboard"),
@@ -216,12 +224,20 @@ def package_files(mod, helpers, standalone_bins):
         return files
     if mod.get("standalone_go"):
         bin_name = mod["standalone_go"]
+        license_path = SRC / mid / "LICENSE"
+        if not license_path.is_file():
+            license_path = ROOT / "LICENSE"
         files = {
             "mod.json": (SRC / mid / "mod.json").read_bytes(),
             "README.md": (SRC / mid / "README.md").read_bytes(),
-            "LICENSE": (SRC / mid / "LICENSE").read_bytes(),
+            "LICENSE": license_path.read_bytes(),
             "start.sh": (SRC / mid / "start.sh").read_bytes(),
         }
+        maintaining_path = SRC / mid / "MAINTAINING.md"
+        if maintaining_path.is_file():
+            files["MAINTAINING.md"] = maintaining_path.read_bytes()
+        for src_qml in json.loads(files["mod.json"]).get("qmlFiles", {}):
+            files[src_qml] = (SRC / mid / src_qml).read_bytes()
         for arch, blob in standalone_bins[mid].items():
             files[f"bin/{bin_name}-{arch}"] = blob
         for source in sorted((SRC / mid).glob("*.go")):
@@ -300,13 +316,25 @@ def validate(files):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify committed outputs without writing")
+    parser.add_argument("--only", help="build or check only one mod id and update only its registry.json entry")
     args = parser.parse_args()
-    registry = dict(version=1, updatedAt=DATE, mods=[])
+    selected = [mod for mod in MODS if not args.only or mod["id"] == args.only]
+    assert selected, f"unknown mod id: {args.only}"
+    need_shared_helper = any(
+        not mod.get("community") and not mod.get("standalone_go")
+        and not mod.get("keyboard_locale") and mod["id"] != "tailscale-remote"
+        for mod in selected
+    )
+    registry = (
+        json.loads((DEST / "registry.json").read_text()) if args.only
+        else dict(version=1, updatedAt=DATE, mods=[])
+    )
+    registry["updatedAt"] = DATE
     with tempfile.TemporaryDirectory() as temp:
-        helpers = build_helpers(Path(temp))
+        helpers = build_helpers(Path(temp)) if need_shared_helper else {}
         standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod["id"], mod["standalone_go"])
-                           for mod in MODS if mod.get("standalone_go")}
-    for mod in MODS:
+                           for mod in selected if mod.get("standalone_go")}
+    for mod in selected:
         files = package_files(mod, helpers, standalone_bins)
         validate(files)
         blob = archive(files)
@@ -335,14 +363,25 @@ def main():
                      models="PRIME 4 (JC11)" if mod["id"] == "prime4-steady-leds" else "All 16 Models",
                      hardwareValidation="not-tested", stars=0, downloads=0,
                      license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
-                     sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
+                     sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if (community or has_standalone) else ""),
                      runtimeStatus=runtime_status,
                      **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" or mod.get("keyboard_locale") else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
-        registry["mods"].append(entry)
+        if args.only:
+            replaced = False
+            for idx, existing in enumerate(registry["mods"]):
+                if existing.get("id") == mod["id"]:
+                    registry["mods"][idx] = entry
+                    replaced = True
+                    break
+            if not replaced:
+                registry["mods"].append(entry)
+        else:
+            registry["mods"].append(entry)
         print(f'{mod["id"]}: {len(files)} files, {len(blob)} bytes, sha256={entry["sha256"]}')
-    theme = (DEST.parent / THEME["downloadUrl"]).read_bytes()
-    assert hashlib.sha256(theme).hexdigest() == THEME["sha256"] and len(theme) == THEME["size"]
-    registry["mods"].append(THEME)
+    if not args.only:
+        theme = (DEST.parent / THEME["downloadUrl"]).read_bytes()
+        assert hashlib.sha256(theme).hexdigest() == THEME["sha256"] and len(theme) == THEME["size"]
+        registry["mods"].append(THEME)
     data = json_bytes(registry)
     if args.check:
         assert (DEST / "registry.json").read_bytes() == data, "stale registry"
