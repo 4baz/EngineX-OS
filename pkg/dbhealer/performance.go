@@ -332,7 +332,9 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 					}
 				}
 			}
-			if trackErr != nil {
+			if !p.analyzed && len(p.track) == 0 {
+				// Engine creates trackData on first analysis, not on import.
+			} else if trackErr != nil {
 				if err = mark("trackData", trackErr); err != nil {
 					return err
 				}
@@ -340,7 +342,9 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 				return err
 			}
 			grid, beatErr := parseBeats(p.beat)
-			if beatErr != nil {
+			if !p.analyzed && len(p.beat) == 0 {
+				// No analysis means no beat grid yet, either.
+			} else if beatErr != nil {
 				if err = mark("beatData", beatErr); err != nil {
 					return err
 				}
