@@ -532,6 +532,7 @@ type uiSettings struct {
 	ProlinkWaveform    bool     `json:"prolinkWaveform"`
 	BroadcastEnabled   bool     `json:"broadcastEnabled"`
 	AutoTracklist      bool     `json:"autoTracklist"`
+	InstantStems       bool     `json:"instantStems"` // the saved switch of real-time Stems (#197): instant-stems.json, not settings.conf
 	UpfaderEcho        bool     `json:"upfaderEcho"`
 	// CrossfaderReverse remembers the software mixer switch across Engine restarts.
 	CrossfaderReverse bool `json:"crossfaderReverse"`
@@ -1774,6 +1775,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		v.TidalLoggedIn = s.tidal != nil && s.tidal.hasRealAuth()
 		v.TidalSynthetic = s.tidal != nil && s.tidal.isSyntheticAccountOnly()
 		v.BroadcastEnabled = s.BroadcastEnabled()
+		v.InstantStems = s.instantStemsOn.Load()
 		v.LoggedIn = []string{}
 		if s.tidal != nil {
 			for _, session := range s.tidal.sources() {
@@ -2708,6 +2710,16 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		hasBroadcast = true
 		bcastOn = b
 	}
+	var hasInstantStems, instantStemsOn bool
+	if q.Has("instantStems") {
+		b, ok := parseBoolParam(q.Get("instantStems"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		hasInstantStems, instantStemsOn = true, b
+	}
 	if q.Has("lang") {
 		v.Language = q.Get("lang")
 	}
@@ -3079,6 +3091,18 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if hasBroadcast {
 		if err := s.SetBroadcastEnabled(bcastOn); err != nil {
 			s.failUI(w, 400, err)
+			return
+		}
+	}
+	if hasInstantStems {
+		// After uiMu: the controller reads the Stems target under it. The codes are
+		// those of the console's stems/live/config route.
+		if err := s.setInstantStems(r.Context(), instantStemsOn); err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, errLiveStemsExternalRequired) {
+				status = http.StatusConflict
+			}
+			s.failUI(w, status, err)
 			return
 		}
 	}

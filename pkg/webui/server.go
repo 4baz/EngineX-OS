@@ -341,6 +341,7 @@ type Server struct {
 	liveStems            *liveStemsService
 	trackGainQMu         sync.Mutex
 	trackGainQ           *trackGainQueue // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
+	instantStemsOn       atomic.Bool // the saved Instant Stems switch, for the settings view (no lock)
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
