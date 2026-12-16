@@ -440,6 +440,12 @@ func (s *Server) BroadcastEnabled() bool {
 // SetBroadcastEnabled toggles broadcast streaming (or standalone set tracklist) and persists the preference.
 func (s *Server) SetBroadcastEnabled(on bool) error {
 	s.uiMu.Lock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			s.uiMu.Unlock()
+		}
+	}()
 	cfg := s.loadBroadcastConfig()
 	if cfg.RecordMix && cfg.RecordDir == "" && s.cfg.StateDir != "" {
 		cfg.RecordDir = filepath.Join(s.cfg.StateDir, "recordings")
@@ -447,6 +453,7 @@ func (s *Server) SetBroadcastEnabled(on bool) error {
 	if !s.hasInternalMixer() {
 		cfg.Enabled = false
 		_ = providers.SaveJSON(s.broadcastConfigPath(), cfg)
+		unlocked = true
 		s.uiMu.Unlock()
 		s.applyTracklistToggle(on, cfg.StreamName, "tracklist_only", "")
 		return nil
@@ -464,10 +471,10 @@ func (s *Server) SetBroadcastEnabled(on bool) error {
 		}
 	}
 	if err := providers.SaveJSON(s.broadcastConfigPath(), savedBroadcastConfig(cfg)); err != nil {
-		s.uiMu.Unlock()
 		return err
 	}
 	err := s.broadcaster().Configure(cfg)
+	unlocked = true
 	s.uiMu.Unlock()
 	if err != nil {
 		return err
