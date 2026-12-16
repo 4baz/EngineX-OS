@@ -1373,10 +1373,11 @@ def is_static_elf(data):
                for i in range(phnum))
 
 
-def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None):
+def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None):
     """no_edisksd_hook leaves the mount hook out: sticks are never converted or healed at mount.
     apfs_fuse: static apfs-fuse for read-only APFS sticks (armhf; AZ04 kernels have no FUSE); the edisksd hook
-    runs it from bin/apfs-fuse (default: next to --hook, if present)."""
+    runs it from bin/apfs-fuse (default: next to --hook, if present).
+    apfs_shadow: static arm64 apfs-shadow for read-only APFS on AZ04 (opt-in, off by default)."""
     if no_edisksd_hook and edisksd_hook:
         fail('--edisksd-hook and --no-edisksd-hook exclude each other')
     if prefix not in PREFIXES:
@@ -1406,6 +1407,14 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         apfs_fuse = Path(hook).parent / 'apfs-fuse'
     if apfs_fuse is not None and no_edisksd_hook:
         fail('--apfs-fuse needs the edisksd hook, which runs it')
+    # Read-only APFS on AZ04 (opt-in, off by default): the AZ04 kernel has no FUSE, so the edisksd hook
+    # runs apfs-shadow from the bundle (cmd/apfs-shadow). The armhf models use apfs-fuse instead.
+    if apfs_shadow is not None and prefix not in AZ04:
+        fail(f'--apfs-shadow is only for PRIME 4 G2 / SYSTEM ONE, not {prefix}')
+    if apfs_shadow is None and prefix in AZ04 and not no_edisksd_hook and (Path(hook).parent / 'apfs-shadow').is_file():
+        apfs_shadow = Path(hook).parent / 'apfs-shadow'
+    if apfs_shadow and not edisksd_hook:
+        fail('apfs-shadow needs the edisksd hook that starts it')
     # The live stream's SHOUTcast mode: stream-sync runs enginex-aacenc from its own directory (tools/aacenc).
     if aacenc is None and (Path(hook).parent / 'enginex-aacenc').is_file():
         aacenc = Path(hook).parent / 'enginex-aacenc'
@@ -1432,6 +1441,10 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         if not Path(avdec).is_file():
             fail(f'missing enginex-avdec binary: {avdec}')
         parts.append((avdec, 'bin/enginex-avdec'))
+    if apfs_shadow:
+        if not Path(apfs_shadow).is_file():
+            fail(f'missing apfs-shadow binary: {apfs_shadow}')
+        parts.append((apfs_shadow, 'bin/apfs-shadow'))
     for path, name in parts:
         data = Path(path).read_bytes()
         if data[:4] != b'\x7fELF':
@@ -1439,7 +1452,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         # An armhf hook in a 64-bit Engine (or the reverse) is never loaded: refuse it here.
         if int.from_bytes(data[18:20], 'little') != machine:
             fail(f'{path} is not a {"AArch64" if machine == EM_AARCH64 else "32-bit ARM"} ELF, needed for {prefix}')
-        if name in ('bin/fsck.hfsplus', 'bin/apfs-fuse') and not is_static_elf(data):
+        if name in ('bin/fsck.hfsplus', 'bin/apfs-fuse', 'bin/apfs-shadow') and not is_static_elf(data):
             fail(f'{path} must be statically linked for {prefix}')
         if name == 'bin/lklfuse' and b'libfuse3.so' in data:
             fail(f'{path} must link libfuse3 statically for {prefix}')
@@ -1515,6 +1528,7 @@ def main(argv=None):
     p.add_argument('--lklfuse', type=Path, help='static-libfuse lklfuse for armhf Gen-2 (default: next to --hook, if present)')
     p.add_argument('--require-lklfuse', action='store_true', help='fail if lklfuse is missing for armhf Gen-2 models')
     p.add_argument('--apfs-fuse', type=Path, help='static apfs-fuse for read-only APFS sticks (default: next to --hook, if present)')
+    p.add_argument('--apfs-shadow', type=Path, help='static arm64 apfs-shadow for AZ04 read-only APFS (opt-in; default: next to --hook, if present)')
     p.add_argument('--aacenc', type=Path, help='enginex-aacenc, the SHOUTcast AAC front end (default: next to --hook, if present)')
     p.add_argument('--avdec', type=Path, help='enginex-avdec, the streaming all-format audio decoder front end (default: next to --hook, if present)')
     p.add_argument('--no-edisksd-hook', action='store_true',
@@ -1524,7 +1538,7 @@ def main(argv=None):
     p.add_argument('--prefix', default='SCLIVE4', choices=PREFIXES, help='model prefix in the file name')
     p.add_argument('--release-tag', help='tag of the release, default v<version>; v<version>-rN for a same-version re-release')
     a = p.parse_args(argv)
-    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse), sys.stdout, indent=2)
+    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow), sys.stdout, indent=2)
     print()
 
 

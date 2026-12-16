@@ -3039,6 +3039,9 @@ struct engine_build {
     // = true; if the initial sysfs poll sees battery power ("0"), no change signal is
     // emitted and ScreenBrightnessControl stays stuck in AC mode until AC is toggled.
     uint32_t power_status_ctor_fn, sbc_set_ac_brightness_fn, sbc_set_battery_brightness_fn, sbc_set_on_ac_power_fn;
+    // #477: Stock read-only media preservation (with HFS+/APFS writable Engine Library views):
+    // DeviceManager::isReadOnly, Database::isReadOnly, and Librarian::getOrCreateDatabaseForDatabaseRootPath.
+    uint32_t is_readonly_fn, db_is_readonly_fn, get_or_create_db_fn;
     // #197: External-compute live stems audio & control hooks (Deck ctor, StemAccessSource::read, StemsControl::canUseStems).
     uint32_t ls_deck_ctor_fn, ls_deck_ctor_prefix_size;
     uchar ls_deck_ctor_prefix[16];
@@ -5623,12 +5626,9 @@ static const struct engine_edit edits_az04[] = {
     {0x1b2385cu, "\xf3\x07\x9f\x1a", "\x33\x00\x80\x52", 4, EDIT_ONE, HF_FILESYSTEMS},
     // hfsplus not rewritten to ufsd
     {0x180d80cu, "\x00\x36\x00\x54", "\x1f\x20\x03\xd5", 4, EDIT_ONE, HF_FILESYSTEMS},
-    // read-only volume not auto-ejected
+    // read-only volume not auto-ejected; keep opening existing libraries read-only in onDevicesAdded (#477)
     {0x7c63b4u, "\x02\xa0\x4b\x39", "\x02\x00\x80\x52", 4, EDIT_ONE, HF_READONLY_STICKS},
-    // DeviceManager::isReadOnly cache -> false
-    {0x180a138u, "\x60\xe2\x40\x39", "\x00\x00\x80\x52", 4, EDIT_ONE, HF_READONLY_STICKS},
-    // DeviceManager::isReadOnly QFileInfo -> false
-    {0x180a0d8u, "\x60\x02\x00\x52", "\x00\x00\x80\x52", 4, EDIT_ONE, HF_READONLY_STICKS},
+    {0x7d445cu, "\x31\xff\xff\x17", "\xf4\xfe\xff\x17", 4, EDIT_ONE, HF_READONLY_STICKS},
     // Config.audio.hasLimiter (strb w2, [x19, #48])
     {0x16f4f68u, "\x62\xc2\x00\x39", "\x1f\x20\x03\xd5", 4, EDIT_ONE, HF_LIMITER_MENU},
     // ShowStemsList gate: tbz -> b
@@ -5697,6 +5697,7 @@ static const struct engine_build engine_builds[] = {
      .cache_factory = 0x1942f44,
      .load_track_to_deck_fn = 0x85074c,
      .roll_table = 0x3070c30,
+     .is_readonly_fn = 0x180a000, .db_is_readonly_fn = 0x1485ba0, .get_or_create_db_fn = 0x14ba74c,
      .ls_deck_ctor_fn = 0xfe5a60, .ls_deck_ctor_prefix_size = 16,
      .ls_deck_ctor_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x07, 0xd1,
                              0x87, 0xf4, 0x00, 0x90, 0x08, 0xfa, 0x00, 0xf0},
@@ -5749,10 +5750,9 @@ static const struct engine_edit edits_540[] = {
     {0x345390u, "\x21\x3e\x3f\x3c\x3e\x74\x60\x7f\x30\x27\x27\x3c\x7b\x22\x3e\x3c\x38\x36\x75\x3f\x32\x33\x70\x16", "\x21\x3e\x3f\x3c\x77\x61\x60\x61\x63\x65\x7d\x64\x7b\x66\x79\x69\x63\x62\x6b\x64\x6d\x71\x3e\x15", 24, EDIT_GATEWAY, HF_GATEWAY},
     // TidalAPI auth URL suffix 1/ -> //
     {0x345150u, "\x50\x3d\x04\xe3", "\x4e\x3d\x04\xe3", 4, EDIT_GATEWAY, HF_GATEWAY},
-    // allowReadOnlyMount shifted +4 to +0x23c
+    // allowReadOnlyMount shifted +4 to +0x23c; keep opening existing libraries read-only in onDevicesAdded (#477)
     {0x62c7c4u, "\x3c\x32\xd0\xe5", "\x00\x30\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x17981c8u, "\x1c\x00\xd4\xe5", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x179812cu, "\x01\x00\x24\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
+    {0x63f568u, "\x13\xff\xff\xea", "\xc9\xfe\xff\xea", 4, EDIT_ONE, HF_READONLY_STICKS},
     // #159 StreamingProviderInterface::connectedSSO() -> true, isDisconnectedFromProfile() -> false
     {0xca39e4u, "\xda\x05\xd0\xe5", "\x01\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     {0xca3a40u, "\x01\x00\x20\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
@@ -5801,8 +5801,7 @@ static const struct engine_edit edits_540_sclive[] = {
     {0x349708u, "\x21\x3e\x3f\x3c\x3e\x74\x60\x7f\x30\x27\x27\x3c\x7b\x22\x3e\x3c\x38\x36\x75\x3f\x32\x33\x70\x16", "\x21\x3e\x3f\x3c\x77\x61\x60\x61\x63\x65\x7d\x64\x7b\x66\x79\x69\x63\x62\x6b\x64\x6d\x71\x3e\x15", 24, EDIT_GATEWAY, HF_GATEWAY},
     {0x3494c8u, "\x50\x3d\x04\xe3", "\x4e\x3d\x04\xe3", 4, EDIT_GATEWAY, HF_GATEWAY},
     {0x63ded8u, "\x3c\x32\xd0\xe5", "\x00\x30\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x17ee604u, "\x1c\x00\xd4\xe5", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
-    {0x17ee568u, "\x01\x00\x24\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_READONLY_STICKS},
+    {0x64f350u, "\x13\xff\xff\xea", "\xc9\xfe\xff\xea", 4, EDIT_ONE, HF_READONLY_STICKS},
     {0x872350u, "\x87\x00\x00\x0a", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_APPLE_MUSIC},
     {0xcab194u, "\xda\x05\xd0\xe5", "\x01\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     {0xcab1f0u, "\x01\x00\x20\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
@@ -5866,6 +5865,7 @@ static const struct engine_build engine_builds[] = {
      .sbc_set_ac_brightness_fn = 0xe23428,
      .sbc_set_battery_brightness_fn = 0xe23634,
      .sbc_set_on_ac_power_fn = 0xe23768,
+     .is_readonly_fn = 0x1798050, .db_is_readonly_fn = 0x13d7970, .get_or_create_db_fn = 0x140fc38,
      .ls_deck_ctor_fn = 0x1c5b6e8, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
@@ -5924,6 +5924,7 @@ static const struct engine_build engine_builds[] = {
      .sbc_set_ac_brightness_fn = 0xe30164,
      .sbc_set_battery_brightness_fn = 0xe30370,
      .sbc_set_on_ac_power_fn = 0xe304a4,
+     .is_readonly_fn = 0x17ee48c, .db_is_readonly_fn = 0x143be30, .get_or_create_db_fn = 0x1475a9c,
      .ls_deck_ctor_fn = 0x1ccbc78, .ls_deck_ctor_prefix_size = 8,
      .ls_deck_ctor_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .ls_deck_idx_off = 0x74, .ls_deck_sas_off = 0x84, .ls_deck_stemmed_qobj_off = 0x1e4,
@@ -5993,6 +5994,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
 static void install_recorder_stop_guard(uintptr_t base, size_t page);
+static void install_readonly_media_hooks(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 #if !defined(__aarch64__)
@@ -6944,6 +6946,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_uuid_overview_hook(base, page);
     install_drive_protect_hook(base, page);
     install_recorder_stop_guard(base, page);
+    install_readonly_media_hooks(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {
         __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
@@ -12013,6 +12016,207 @@ static void install_recorder_stop_guard(uintptr_t base, size_t page) {
     patch_pointer(HF_DSP_GUARDS, slot, (uintptr_t)hook_recorder_writer_loop, page);
     redirect_function(HF_DSP_GUARDS, wav_fn, hook_wav_write, page);
     fprintf(stderr, "engine-ui-hook: recorder stop/overrun livelock guard installed\n");
+}
+
+// #477: Keep true read-only USB/SD mounts read-only in Engine (so the source list shows
+// "Read-only", streaming excludes them as storage candidates, existing 5.4.0 libraries open
+// SQLITE_OPEN_READONLY, and folder loads on legacy/empty drives skip DB creation instead of
+// failing with EROFS / EErrorCode 109), while preserving writable Engine Library overlay views
+// mounted over read-only HFS+/APFS volumes.
+static int (*ro_statvfs_override)(const char *, struct statvfs *);
+
+static int ro_statvfs_call(const char *path, struct statvfs *sv) {
+    if (ro_statvfs_override) return ro_statvfs_override(path, sv);
+    return statvfs(path, sv);
+}
+
+static int has_writable_engine_library_view(const char *path_in) {
+    if (!path_in || path_in[0] != '/') return 0;
+    char root[PATH_MAX];
+    size_t len = strlen(path_in);
+    if (len >= sizeof root) return 0;
+    memcpy(root, path_in, len + 1);
+    while (len > 1 && root[len - 1] == '/') root[--len] = 0;
+    char el[PATH_MAX];
+    if (snprintf(el, sizeof el, "%s/Engine Library", root) >= (int)sizeof el) return 0;
+    struct statvfs elv;
+    return ro_statvfs_call(el, &elv) == 0 && !(elv.f_flag & ST_RDONLY);
+}
+
+static int path_on_ro_mount_no_view_cstr(const char *path_in) {
+    if (!path_in || path_in[0] != '/') return 0;
+    struct statvfs sv;
+    if (ro_statvfs_call(path_in, &sv) == 0) {
+        if (!(sv.f_flag & ST_RDONLY)) return 0;
+    } else {
+        // Target file/dir may not exist yet (e.g. Database2 on a drive without Engine Library).
+        char dir[PATH_MAX];
+        size_t n = strlen(path_in);
+        if (n >= sizeof dir) return 0;
+        memcpy(dir, path_in, n + 1);
+        for (;;) {
+            char *slash = strrchr(dir, '/');
+            if (!slash || slash == dir) return 0;
+            *slash = 0;
+            if (ro_statvfs_call(dir, &sv) == 0) {
+                if (!(sv.f_flag & ST_RDONLY)) return 0;
+                break;
+            }
+        }
+    }
+    return has_writable_engine_library_view(path_in) ? 0 : 1;
+}
+
+typedef int (*is_readonly_fn_t)(void *self, const struct oa_string *path);
+typedef int (*db_is_readonly_fn_t)(void *db_self);
+static is_readonly_fn_t is_readonly_orig;
+static db_is_readonly_fn_t db_is_readonly_orig;
+
+static int is_readonly_hook(void *self, const struct oa_string *path) {
+    if (!is_readonly_orig) return 1;
+    int ro = is_readonly_orig(self, path);
+    if (!ro) return 0;
+    if (!path || !path->ptr || path->size <= 0) return 1;
+    char root[PATH_MAX];
+    if (!utf16_to_utf8(path->ptr, (int)path->size, root, sizeof root) || root[0] != '/') return 1;
+    return has_writable_engine_library_view(root) ? 0 : 1;
+}
+
+#if defined(__aarch64__)
+#define DB_ROOT_PATH_OFF 0x88u
+#else
+#define DB_ROOT_PATH_OFF 0x54u
+#endif
+
+static int db_is_readonly_hook(void *db_self) {
+    if (db_self) {
+        const char *root_path = *(const char *const *)((const char *)db_self + DB_ROOT_PATH_OFF);
+        if (root_path && root_path[0] == '/' && path_on_ro_mount_no_view_cstr(root_path)) return 1;
+    }
+    return db_is_readonly_orig ? db_is_readonly_orig(db_self) : 0;
+}
+
+#if defined(__aarch64__)
+static int get_or_create_db_a64_check(void **out_sp, void *self, const void *bf_path) {
+    (void)self;
+    const char *cstr = bf_path ? *(const char *const *)bf_path : NULL;
+    if (cstr && path_on_ro_mount_no_view_cstr(cstr)) {
+        if (out_sp) {
+            out_sp[0] = NULL;
+            out_sp[1] = NULL;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+// AArch64 wrapper preserving indirect return pointer x8 plus (x0, x1) for
+// std::shared_ptr<Database> Librarian::getOrCreateDatabaseForDatabaseRootPath(const path &).
+static void *get_or_create_db_a64_stub(int (*check_fn)(void **, void *, const void *), void *orig_fn, size_t page) {
+    uint32_t code[20] = {
+        0xa9bd7bfdu, /* stp x29, x30, [sp, #-48]! */
+        0xa90107e0u, /* stp x0, x1, [sp, #16] */
+        0xf90013e8u, /* str x8, [sp, #32] */
+        0xaa0103e2u, /* mov x2, x1 */
+        0xaa0003e1u, /* mov x1, x0 */
+        0xaa0803e0u, /* mov x0, x8 */
+        0x58000150u, /* ldr x16, [pc, #40]: words 16-17 (check_fn) */
+        0xd63f0200u, /* blr x16 */
+        0x34000060u, /* cbz w0, +12 (word 11) */
+        0xa8c37bfdu, /* ldp x29, x30, [sp], #48 */
+        0xd65f03c0u, /* ret */
+        0xf94013e8u, /* ldr x8, [sp, #32] */
+        0xa94107e0u, /* ldp x0, x1, [sp, #16] */
+        0xa8c37bfdu, /* ldp x29, x30, [sp], #48 */
+        0x58000090u, /* ldr x16, [pc, #16]: words 18-19 (orig_fn) */
+        0xd61f0200u, /* br x16 */
+        0, 0,        /* words 16-17: check_fn */
+        0, 0,        /* words 18-19: orig_fn */
+    };
+    uint64_t check_addr = (uintptr_t)check_fn, orig_addr = (uintptr_t)orig_fn;
+    memcpy(&code[16], &check_addr, 8);
+    memcpy(&code[18], &orig_addr, 8);
+    return rx_code(code, sizeof code, page);
+}
+#else
+typedef void *(*get_or_create_db_fn_t)(void *out_sp, void *self, const void *bf_path);
+static get_or_create_db_fn_t get_or_create_db_orig;
+
+static void *get_or_create_db_hook(void *out_sp, void *self, const void *bf_path) {
+    const char *cstr = bf_path ? *(const char *const *)bf_path : NULL;
+    if (cstr && path_on_ro_mount_no_view_cstr(cstr)) {
+        if (out_sp) {
+            uint32_t *sp = (uint32_t *)out_sp;
+            sp[0] = 0;
+            sp[1] = 0;
+        }
+        return out_sp;
+    }
+    return get_or_create_db_orig ? get_or_create_db_orig(out_sp, self, bf_path) : out_sp;
+}
+
+// "ldr r2, [pc, #imm]; ldr r3, [pc, #imm]": copy both literal values into the trampoline.
+static void *is_readonly_a32_trampoline(uintptr_t entry, size_t page) {
+    const uint32_t *p = (const uint32_t *)entry;
+    if ((p[0] & 0xfffff000u) != 0xe59f2000u || (p[1] & 0xfffff000u) != 0xe59f3000u) return NULL;
+    uint32_t code[6] = {
+        0xe59f2008u, /* ldr r2, [pc, #8] */
+        0xe59f3008u, /* ldr r3, [pc, #8] */
+        0xe51ff004u, /* ldr pc, [pc, #-4] */
+        (uint32_t)(entry + 8),
+        *(const uint32_t *)(entry + 8 + (p[0] & 0xfffu)),
+        *(const uint32_t *)(entry + 12 + (p[1] & 0xfffu)),
+    };
+    return rx_code(code, sizeof code, page);
+}
+#endif
+
+static void install_readonly_media_hooks(uintptr_t base, size_t page) {
+    if (!build || !hf_on(HF_READONLY_STICKS)) return;
+    if (build->is_readonly_fn) {
+        uintptr_t entry = base + build->is_readonly_fn;
+#if defined(__aarch64__)
+        is_readonly_orig = (is_readonly_fn_t)dp_a64_trampoline(entry, 0xd10143ffu, 2, page);
+#else
+        is_readonly_orig = (is_readonly_fn_t)is_readonly_a32_trampoline(entry, page);
+#endif
+        if (is_readonly_orig) {
+            redirect_function(HF_READONLY_STICKS, entry, is_readonly_hook, page);
+            fprintf(stderr, "engine-ui-hook: DeviceManager::isReadOnly guard installed\n");
+        }
+    }
+    if (build->db_is_readonly_fn) {
+        uintptr_t d_entry = base + build->db_is_readonly_fn;
+#if defined(__aarch64__)
+        db_is_readonly_orig = (db_is_readonly_fn_t)dp_a64_trampoline(d_entry, 0xd10203ffu, 2, page);
+#else
+        db_is_readonly_orig = (db_is_readonly_fn_t)is_readonly_a32_trampoline(d_entry, page);
+#endif
+        if (db_is_readonly_orig) {
+            redirect_function(HF_READONLY_STICKS, d_entry, db_is_readonly_hook, page);
+            fprintf(stderr, "engine-ui-hook: Database::isReadOnly RO guard installed\n");
+        }
+    }
+    if (build->get_or_create_db_fn) {
+        uintptr_t g_entry = base + build->get_or_create_db_fn;
+#if defined(__aarch64__)
+        void *orig = dp_a64_trampoline(g_entry, 0xa9bc7bfdu, 2, page);
+        void *stub = orig ? get_or_create_db_a64_stub(get_or_create_db_a64_check, orig, page) : NULL;
+        if (stub) {
+            redirect_function(HF_READONLY_STICKS, g_entry, stub, page);
+            fprintf(stderr, "engine-ui-hook: Librarian::getOrCreateDatabase RO guard installed\n");
+        }
+#else
+        const uint32_t *gp = (const uint32_t *)g_entry;
+        if (gp[0] == 0xe16d42f0u && gp[1] == 0xe1a05000u) {
+            get_or_create_db_orig = (get_or_create_db_fn_t)function_trampoline(g_entry, page);
+            if (get_or_create_db_orig) {
+                redirect_function(HF_READONLY_STICKS, g_entry, get_or_create_db_hook, page);
+                fprintf(stderr, "engine-ui-hook: Librarian::getOrCreateDatabase RO guard installed\n");
+            }
+        }
+#endif
+    }
 }
 
 static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]) {

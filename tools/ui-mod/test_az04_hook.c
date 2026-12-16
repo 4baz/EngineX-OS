@@ -651,7 +651,7 @@ static void test_rec_stream(const char *filename) {
     size_t first = build->edit_count, count = 0;
     for (size_t i = 0; i < build->edit_count; i++)
         if (build->edits[i].group == EDIT_REC_STREAM) { if (first > i) first = i; count++; }
-    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 28);
+    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 27);
     // nop / mov w22,#0 x2 / mov w0,#0 / mov w27,#0 / b <loop tail> / b <menu> / nop
     const uint32_t want[8] = {0xd503201f, 0x52800016, 0x52800016, 0x52800000, 0x5280001b, 0, 0, 0xd503201f};
     const uint32_t target[8] = {0, 0, 0, 0, 0, 0x9db420u, 0x9eabe4u, 0};
@@ -1133,6 +1133,141 @@ static void test_track_gain_az04(const char *filename) {
     printf("AZ04 Track Gain on Load (%s): ELF reloc/prefixes/vtable, JP24 & RMZ2 trampolines, kind filter: PASS\n", b->name);
 }
 
+static int az04_ro_orig_val;
+static int az04_db_orig_calls;
+static volatile void *az04_goc_seen_x0;
+static volatile const void *az04_goc_seen_x1;
+static volatile void *az04_goc_seen_x8;
+static volatile int az04_goc_orig_calls;
+
+static int az04_ro_statvfs(const char *path, struct statvfs *sv) {
+    memset(sv, 0, sizeof *sv);
+    if (!strcmp(path, "/media/RO_V34") || !strcmp(path, "/media/RO_V34/Engine Library") ||
+        !strcmp(path, "/media/RO_NOEL") || !strcmp(path, "/media/HFS_VIEW")) {
+        sv->f_flag = ST_RDONLY;
+        return 0;
+    }
+    if (!strcmp(path, "/media/HFS_VIEW/Engine Library") || !strcmp(path, "/media/RW_STICK") ||
+        !strcmp(path, "/media/RW_STICK/Engine Library")) {
+        sv->f_flag = 0;
+        return 0;
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+static int az04_is_ro_orig(void *self, const struct oa_string *path) {
+    (void)self; (void)path;
+    return az04_ro_orig_val;
+}
+
+static int az04_db_is_ro_orig(void *db_self) {
+    (void)db_self;
+    az04_db_orig_calls++;
+    return 0;
+}
+
+// Helper receiving (x0, x1, x8) via raw asm trampoline to verify x8 sret preservation.
+static void az04_goc_record(void *x0, const void *x1, void **x8) {
+    az04_goc_orig_calls++;
+    az04_goc_seen_x0 = x0;
+    az04_goc_seen_x1 = x1;
+    az04_goc_seen_x8 = x8;
+    x8[0] = (void *)(uintptr_t)0x1111222233334444ULL;
+    x8[1] = (void *)(uintptr_t)0x5555666677778888ULL;
+}
+
+__attribute__((noinline, noipa)) static void call_a64_sret_stub(void *stub, void **out_sp, void *self, const void *bf_path) {
+    register void *r0 __asm__("x0") = self;
+    register const void *r1 __asm__("x1") = bf_path;
+    register void **r8 __asm__("x8") = out_sp;
+    register void *r9 __asm__("x9") = stub;
+    __asm__ volatile(
+        "blr %[fn]\n"
+        : "+r"(r0), "+r"(r1), "+r"(r8), [fn] "+r"(r9)
+        :
+        : "x2", "x3", "x4", "x5", "x6", "x7", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc"
+    );
+}
+
+static void test_readonly_media_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *elf = map_image(filename, &len);
+    assert(build->is_readonly_fn == 0x180a000u &&
+           build->db_is_readonly_fn == 0x1485ba0u &&
+           build->get_or_create_db_fn == 0x14ba74cu);
+    assert(dp_a64_trampoline((uintptr_t)(elf + build->is_readonly_fn), 0xd10143ffu, 2, page) != NULL);
+    assert(dp_a64_trampoline((uintptr_t)(elf + build->db_is_readonly_fn), 0xd10203ffu, 2, page) != NULL);
+    assert(dp_a64_trampoline((uintptr_t)(elf + build->get_or_create_db_fn), 0xa9bc7bfdu, 2, page) != NULL);
+    uint32_t add_root = 0;
+    memcpy(&add_root, elf + build->db_is_readonly_fn + 0x3cu, 4);
+    assert(add_root == 0x91022261u); // add x1, x19, #0x88 (m_databaseRootPath)
+    munmap(elf, len);
+
+    ro_statvfs_override = az04_ro_statvfs;
+    is_readonly_orig = az04_is_ro_orig;
+    db_is_readonly_orig = az04_db_is_ro_orig;
+
+    const struct { const char *s; int orig_ro; int want; } cases[] = {
+        {"/media/RO_V34", 1, 1},
+        {"/media/RO_NOEL", 1, 1},
+        {"/media/HFS_VIEW", 1, 0},
+        {"/media/RW_STICK", 0, 0},
+        {"net://peer/RO_V34", 1, 1},
+        {"/media/GONE", 1, 1},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        uint16_t u16[128];
+        size_t n = strlen(cases[i].s);
+        for (size_t k = 0; k < n; k++) u16[k] = (uint16_t)(unsigned char)cases[i].s[k];
+        struct oa_string qs = {NULL, u16, (ssize_t)n};
+        az04_ro_orig_val = cases[i].orig_ro;
+        assert(is_readonly_hook(NULL, &qs) == cases[i].want);
+    }
+
+    char fake_db[0xc0];
+    memset(fake_db, 0, sizeof fake_db);
+    az04_db_orig_calls = 0;
+    const char *p_v34 = "/media/RO_V34/Engine Library";
+    memcpy(fake_db + DB_ROOT_PATH_OFF, &p_v34, sizeof p_v34);
+    assert(db_is_readonly_hook(fake_db) == 1 && az04_db_orig_calls == 0);
+    const char *p_hfs = "/media/HFS_VIEW/Engine Library";
+    memcpy(fake_db + DB_ROOT_PATH_OFF, &p_hfs, sizeof p_hfs);
+    assert(db_is_readonly_hook(fake_db) == 0 && az04_db_orig_calls == 1);
+
+    // Live execution of get_or_create_db_a64_stub on real AArch64 hardware (x8 sret ABI).
+    uint32_t fake_orig_code[6] = {
+        0xaa0803e2u, /* mov x2, x8 */
+        0x58000070u, /* ldr x16, [pc, #12]: words 4-5 */
+        0xd61f0200u, /* br x16 */
+        0xd503201fu, /* nop */
+        0, 0,
+    };
+    uint64_t rec_addr = (uintptr_t)az04_goc_record;
+    memcpy(&fake_orig_code[4], &rec_addr, 8);
+    void *fake_orig = rx_code(fake_orig_code, sizeof fake_orig_code, page);
+    void *stub = get_or_create_db_a64_stub(get_or_create_db_a64_check, fake_orig, page);
+    assert(stub != NULL);
+    void *out_sp[2] = {(void *)1, (void *)2};
+    void *sentinel_self = (void *)(uintptr_t)0xabcdef0123456789ULL;
+    const char *p_noel = "/media/RO_NOEL/Engine Library";
+    az04_goc_orig_calls = 0;
+    call_a64_sret_stub(stub, out_sp, sentinel_self, &p_noel);
+    assert(out_sp[0] == NULL && out_sp[1] == NULL && az04_goc_orig_calls == 0);
+
+    out_sp[0] = (void *)3; out_sp[1] = (void *)4;
+    call_a64_sret_stub(stub, out_sp, sentinel_self, &p_hfs);
+    assert(az04_goc_orig_calls == 1 && az04_goc_seen_x0 == sentinel_self &&
+           az04_goc_seen_x1 == &p_hfs && az04_goc_seen_x8 == out_sp &&
+           out_sp[0] == (void *)(uintptr_t)0x1111222233334444ULL &&
+           out_sp[1] == (void *)(uintptr_t)0x5555666677778888ULL);
+
+    ro_statvfs_override = NULL;
+    is_readonly_orig = NULL;
+    db_is_readonly_orig = NULL;
+    printf("#477 AZ04 read-only media hooks (%s): trampolines, +0x88 root path, live x8 sret stub: PASS\n", build->name);
+}
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1143,7 +1278,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

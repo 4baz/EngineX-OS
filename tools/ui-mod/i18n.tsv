@@ -989,3 +989,9 @@ Pending	待写入	待寫入	Por guardar
 Playing	播放中	播放中	En reproducción
 Analyze loudness	分析响度	分析響度	Analizar volumen
 Scanning	正在扫描	正在掃描	Buscando
+Read-only media	只读媒体	唯讀媒體	Medios de solo lectura
+Ask when inserted	插入时询问	插入時詢問	Preguntar al insertar
+Always read-only	始终只读	始終唯讀	Siempre solo lectura
+Always normal	始终正常	始終正常	Siempre normal
+Use %1 read-only?	以只读方式使用 %1？	以唯讀方式使用 %1？	¿Usar %1 en solo lectura?
+APFS drives (read-only, experimental)	APFS 驱动器（只读，实验性）	APFS 磁碟（唯讀，實驗性）	Unidades APFS (solo lectura, experimental)

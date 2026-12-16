@@ -1155,7 +1155,7 @@ static void test_patch_files(const char *filename) {
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
     if (!strcmp(build->name, "5.4.0")) {
-        assert(build->edit_count == 34); // + Filter Reverb site (NH08)
+        assert(build->edit_count == 33); // + Filter Reverb site (NH08), -1 net #477 RO edits
         // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
         // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
         // the branch must still target Layer A / Layer B unconditionally.
@@ -1180,7 +1180,20 @@ static void test_patch_files(const char *filename) {
         }
         assert(sampler_patched);
     }
-    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 39); // + Filter Reverb site (NH08S / NH10)
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 38); // + Filter Reverb site (NH08S / NH10), -1 net #477 RO edits
+    // #477: verify read-only media hook prologues and Database::m_databaseRootPath (+0x54) offset in the real ELF.
+    assert(build->is_readonly_fn && build->db_is_readonly_fn && build->get_or_create_db_fn);
+    {
+        uint32_t w[2], add_root = 0;
+        memcpy(w, image + build->is_readonly_fn, sizeof w);
+        assert((w[0] & 0xfffff000u) == 0xe59f2000u && (w[1] & 0xfffff000u) == 0xe59f3000u);
+        memcpy(w, image + build->db_is_readonly_fn, sizeof w);
+        assert((w[0] & 0xfffff000u) == 0xe59f2000u && (w[1] & 0xfffff000u) == 0xe59f3000u);
+        memcpy(&add_root, image + build->db_is_readonly_fn + 0x48u, 4);
+        assert(add_root == 0xe2842054u); // add r2, r4, #0x54 (m_databaseRootPath)
+        memcpy(w, image + build->get_or_create_db_fn, sizeof w);
+        assert(w[0] == 0xe16d42f0u && w[1] == 0xe1a05000u);
+    }
     for (unsigned i = 0; i < DSP_HOOK_COUNT; i++) {
         size_t bytes;
         const void *expected = dsp_expected(i, &bytes);
@@ -1860,8 +1873,8 @@ static void test_rec_stream(const char *filename) {
             unsigned applied = 0;
             for (size_t i = 0; i < build->edit_count; i++)
                 applied += edit_state((uintptr_t)image, &build->edits[i]) == 2;
-            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 36 : 35) :
-                            (!strcmp(board, "NH08") ? 33 : (!strcmp(board, "JC11") ? 31 : 22));
+            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 35 : 34) :
+                            (!strcmp(board, "NH08") ? 32 : (!strcmp(board, "JC11") ? 30 : 21));
             assert(applied == want);
             assert(DSP_HOOK_COUNT == 21);
             printf("Default gate compatibility (%s): %u edits, %u DSP sites: PASS\n", board, applied, (unsigned)DSP_HOOK_COUNT);
@@ -3025,6 +3038,113 @@ static void test_oa_is_shadow_path_edge_cases(void) {
     printf("Shadow path choke-point edge cases (.., symlink, alt-root, cross-mount): PASS\n");
 }
 
+static int ro_test_orig_is_ro_val;
+static int ro_test_db_orig_calls;
+static int ro_test_get_or_create_calls;
+
+static int ro_test_statvfs(const char *path, struct statvfs *sv) {
+    memset(sv, 0, sizeof *sv);
+    if (!strcmp(path, "/media/RO_V34") || !strcmp(path, "/media/RO_V34/Engine Library")) {
+        sv->f_flag = ST_RDONLY;
+        return 0;
+    }
+    if (!strcmp(path, "/media/RO_NOEL")) {
+        sv->f_flag = ST_RDONLY;
+        return 0;
+    }
+    if (!strcmp(path, "/media/HFS_VIEW")) {
+        sv->f_flag = ST_RDONLY;
+        return 0;
+    }
+    if (!strcmp(path, "/media/HFS_VIEW/Engine Library") || !strcmp(path, "/media/RW_STICK") ||
+        !strcmp(path, "/media/RW_STICK/Engine Library")) {
+        sv->f_flag = 0;
+        return 0;
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+static int ro_test_is_ro_orig(void *self, const struct oa_string *path) {
+    (void)self; (void)path;
+    return ro_test_orig_is_ro_val;
+}
+
+static int ro_test_db_is_ro_orig(void *db_self) {
+    (void)db_self;
+    ro_test_db_orig_calls++;
+    return 0;
+}
+
+static void *ro_test_get_or_create_orig(void *out_sp, void *self, const void *bf_path) {
+    (void)self; (void)bf_path;
+    ro_test_get_or_create_calls++;
+    uint32_t *sp = (uint32_t *)out_sp;
+    sp[0] = 0x11111111u;
+    sp[1] = 0x22222222u;
+    return out_sp;
+}
+
+static void test_readonly_media_hooks(void) {
+    ro_statvfs_override = ro_test_statvfs;
+    is_readonly_orig = ro_test_is_ro_orig;
+    db_is_readonly_orig = ro_test_db_is_ro_orig;
+    get_or_create_db_orig = ro_test_get_or_create_orig;
+
+    const struct { const char *s; int orig_ro; int want; } cases[] = {
+        {"/media/RO_V34", 1, 1},
+        {"/media/RO_NOEL", 1, 1},
+        {"/media/HFS_VIEW", 1, 0},       // writable Engine Library view stays writable
+        {"/media/RW_STICK", 0, 0},
+        {"net://peer/RO_V34", 1, 1},     // linked player read-only preserved
+        {"/media/GONE", 1, 1},           // fail-closed on missing/ejected path
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        uint16_t u16[128];
+        size_t n = strlen(cases[i].s);
+        for (size_t k = 0; k < n; k++) u16[k] = (uint16_t)(unsigned char)cases[i].s[k];
+        struct oa_string qs = {NULL, u16, (ssize_t)n};
+        ro_test_orig_is_ro_val = cases[i].orig_ro;
+        assert(is_readonly_hook(NULL, &qs) == cases[i].want);
+    }
+
+    // Database::isReadOnly reads m_databaseRootPath at +0x54.
+    char fake_db[0x80];
+    memset(fake_db, 0, sizeof fake_db);
+    ro_test_db_orig_calls = 0;
+    const char *p_v34 = "/media/RO_V34/Engine Library";
+    memcpy(fake_db + DB_ROOT_PATH_OFF, &p_v34, sizeof p_v34);
+    assert(db_is_readonly_hook(fake_db) == 1 && ro_test_db_orig_calls == 0);
+    const char *p_noel = "/media/RO_NOEL/Engine Library/Database2";
+    memcpy(fake_db + DB_ROOT_PATH_OFF, &p_noel, sizeof p_noel);
+    assert(db_is_readonly_hook(fake_db) == 1 && ro_test_db_orig_calls == 0);
+    const char *p_hfs = "/media/HFS_VIEW/Engine Library";
+    memcpy(fake_db + DB_ROOT_PATH_OFF, &p_hfs, sizeof p_hfs);
+    assert(db_is_readonly_hook(fake_db) == 0 && ro_test_db_orig_calls == 1);
+    const char *p_rw = "/media/RW_STICK/Engine Library";
+    memcpy(fake_db + DB_ROOT_PATH_OFF, &p_rw, sizeof p_rw);
+    assert(db_is_readonly_hook(fake_db) == 0 && ro_test_db_orig_calls == 2);
+
+    // Librarian::getOrCreateDatabaseForDatabaseRootPath returns empty shared_ptr on true RO mounts.
+    uint32_t out_sp[2] = {0xdeadbeefu, 0xcafebabeu};
+    ro_test_get_or_create_calls = 0;
+    get_or_create_db_hook(out_sp, NULL, &p_noel);
+    assert(out_sp[0] == 0 && out_sp[1] == 0 && ro_test_get_or_create_calls == 0);
+    out_sp[0] = out_sp[1] = 0xdeadbeefu;
+    get_or_create_db_hook(out_sp, NULL, &p_v34);
+    assert(out_sp[0] == 0 && out_sp[1] == 0 && ro_test_get_or_create_calls == 0);
+    get_or_create_db_hook(out_sp, NULL, &p_hfs);
+    assert(out_sp[0] == 0x11111111u && out_sp[1] == 0x22222222u && ro_test_get_or_create_calls == 1);
+    get_or_create_db_hook(out_sp, NULL, &p_rw);
+    assert(out_sp[0] == 0x11111111u && out_sp[1] == 0x22222222u && ro_test_get_or_create_calls == 2);
+
+    ro_statvfs_override = NULL;
+    is_readonly_orig = NULL;
+    db_is_readonly_orig = NULL;
+    get_or_create_db_orig = NULL;
+    puts("#477 read-only media hooks (isReadOnly, Database::isReadOnly, getOrCreateDatabase, HFS+ view, net://): PASS");
+}
+
 int main(int argc, char **argv) {
     for (size_t b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
         // Hooks and counters are process-global; each build starts pristine.
@@ -3132,5 +3252,6 @@ int main(int argc, char **argv) {
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
     test_oa_is_shadow_path_edge_cases();
+    test_readonly_media_hooks();
     return 0;
 }

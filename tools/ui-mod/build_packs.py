@@ -1388,7 +1388,28 @@ STREAMING_INTERNAL_SAVE = """
     // of the last attempt's end is that attempt's own outcome, the warning raised
     // again after a failure or a drive that did not hold, and shows the stock warning
     // instead of trying again.
+    // #477: when Read-only media is Always read-only, or when a read-only user drive is
+    // connected with no writable drive, show stock Engine's "No source drive available"
+    // notice instead of silently diverting streaming data into /data/enginex/stream-save.
+    function scReadOnlyStreamingNotice() {
+        if (typeof root === "undefined" || !root) return false
+        if (root.scReadOnlyMedia === "always") return true
+        const lib = Planck && Planck.librarianController
+        const bsc = lib && lib.browserSourceControllerPtr ? lib.browserSourceControllerPtr() : null
+        const cm = bsc && bsc.connectedSourceModel ? bsc.connectedSourceModel() : null
+        if (cm && cm.rowCount) {
+            for (let r = 0; r < cm.rowCount(); r++) {
+                const idx = cm.index(r, 0)
+                const id = String(cm.data(idx, 257) || "")
+                if (id.startsWith("/") && id !== "/data/enginex/stream-save" &&
+                    lib.isDeviceRegistered(id) && !lib.isStreamingStorageCandidate(id))
+                    return true
+            }
+        }
+        return false
+    }
     function scTryInternalSave() {
+        if (scReadOnlyStreamingNotice()) return false
         if (scInternalPending) return !scInternalExpired
         if (Date.now() - scInternalEnded < 3000) return false
         const librarian = Planck.librarianController
@@ -1967,6 +1988,80 @@ SERVICES_MAIN = """
 	}
 	property string scShadowMode: "auto" // from /v1/enginex/ui: auto (each slot by its source), engine or cdj (every source down one path)
 	property string scRbLibraryView: "folders" // folders, merged, device, onelibrary
+	property string scReadOnlyMedia: "ask" // ask, always, normal (#466, #477)
+	property bool scApfsShadow: false // PR #444: opt-in read-only APFS on AZ04 (off by default)
+	property string scMediaRoId: ""
+	property string scMediaRoDrive: ""
+	property int scMediaRoTimeoutMs: 10000
+	property var scMediaRoReq: null
+	function scNormalizeReadOnlyMedia(val) {
+		const s = String(val === undefined || val === null ? "" : val).trim().toLowerCase()
+		if (s === "always" || s === "1" || s === "true") return "always"
+		if (s === "normal") return "normal"
+		return "ask"
+	}
+	function scMediaRoClose() {
+		scMediaRoTimer.stop()
+		scMediaRoId = ""
+		scMediaRoDrive = ""
+	}
+	function scMediaRoStop() {
+		scMediaRoRetry.stop()
+		scMediaRoClose()
+		const x = scMediaRoReq
+		scMediaRoReq = null
+		if (x && typeof x.abort === "function") { try { x.abort() } catch (e) {} }
+	}
+	function scMediaRoSync() {
+		if (root.isQuitting || scReadOnlyMedia !== "ask") { scMediaRoStop(); return }
+		scMediaRoPoll()
+	}
+	function scMediaRoPoll() {
+		if (root.isQuitting || scReadOnlyMedia !== "ask" || typeof XMLHttpRequest !== "function") return
+		let x = scMediaRoReq
+		if (x && x.readyState > 0 && x.readyState < 4) return
+		x = scMediaRoReq = new XMLHttpRequest()
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/media/prompt/wait?seen=" + encodeURIComponent(scMediaRoId))
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4 || root.scMediaRoReq !== x) return
+			root.scMediaRoReq = null
+			if (root.isQuitting || root.scReadOnlyMedia !== "ask") return
+			let ok = false
+			if (x.status === 200) {
+				try {
+					const data = JSON.parse(x.responseText)
+					if (data && typeof data === "object" && Object.prototype.hasOwnProperty.call(data, "prompt")) {
+						ok = true
+						const p = data.prompt
+						if (p && p.id && p.drive) {
+							root.scMediaRoTimeoutMs = (p.timeoutMs && p.timeoutMs > 0) ? p.timeoutMs : 10000
+							root.scMediaRoId = String(p.id)
+							root.scMediaRoDrive = String(p.drive)
+							scMediaRoTimer.interval = root.scMediaRoTimeoutMs
+							scMediaRoTimer.restart()
+						} else if (root.scMediaRoId !== "") {
+							root.scMediaRoClose()
+						}
+					}
+				} catch (e) { ok = false }
+			}
+			if (ok) root.scMediaRoPoll(); else scMediaRoRetry.restart()
+		}
+		try { x.send() } catch (e) { root.scMediaRoReq = null; scMediaRoRetry.restart() }
+	}
+	function scMediaRoReply(choice) {
+		const id = scMediaRoId
+		scMediaRoClose()
+		if (!id || (choice !== "ro" && choice !== "normal") || typeof XMLHttpRequest !== "function") return
+		try {
+			const x = new XMLHttpRequest()
+			x.open("POST", "http://127.0.0.1:8080/v1/enginex/media/prompt/reply?id=" + encodeURIComponent(id) + "&choice=" + choice)
+			x.send()
+		} catch (e) {}
+	}
+	onScReadOnlyMediaChanged: scMediaRoSync()
+	Timer { id: scMediaRoRetry; interval: 5000; onTriggered: root.scMediaRoPoll() }
+	Timer { id: scMediaRoTimer; interval: 10000; repeat: false; onTriggered: root.scMediaRoClose() }
 	property string scAnalyzer: "engine" // beatgridx or engine: the one analyzer choice the console shares (analysis_engine)
 	property int scShadowLineMask: 0 // Engine mode on a console: bit N = a CDJ is on Deck N's Line In, where only the display renderer draws its waveform
 	property bool scShadowDisplayOnly: true // the /shadow response is authoritative; missing means the safe default. What a deck without its own displayOnly follows
@@ -6822,6 +6917,8 @@ SERVICES_MAIN = """
 			else if (key === "consoleDecks") scShowConsole = scIsPlayerBoard && scFourDeckOn && on
 			else if (key === "shareDecks") scShareDecks = scIsPlayerBoard && on
 			else if (key === "rbLibraryView" && val) scRbLibraryView = val
+			else if (key === "readOnlyMedia" && val !== "") scReadOnlyMedia = scNormalizeReadOnlyMedia(val)
+			else if (key === "apfsShadow") scApfsShadow = on
 			else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val
 			else if (key === "aiBeatgrid") scAnalyzer = on ? "beatgridx" : "engine"
 			else if (key === "searchFields" || key === "search_fields") {
@@ -7339,6 +7436,9 @@ SERVICES_MAIN = """
 		if (scViewReady && typeof scSyncLinkedWaveforms === "function") scSyncLinkedWaveforms("apply")
 		scShadowMode = v.shadowMode || "auto"
 		scRbLibraryView = v.rbLibraryView || "folders"
+		if (v.readOnlyMedia !== undefined) scReadOnlyMedia = scNormalizeReadOnlyMedia(v.readOnlyMedia)
+		else if (v.read_only_media !== undefined) scReadOnlyMedia = scNormalizeReadOnlyMedia(v.read_only_media)
+		scApfsShadow = !!v.apfsShadow
 		scAnalyzer = v.analyzer === "beatgridx" ? "beatgridx" : "engine"
 		scKeepPlayhead(v.playhead || 0)
 		if (typeof scSyncSearchFields === "function") {
@@ -7492,6 +7592,7 @@ SERVICES_MAIN = """
 			scPostTimeZone(scPendingTimeZone)
 		}
 		scProbeCueClocks()
+		scMediaRoSync()
 	}
 	function scSameItems(a, b) {
 		if (a === b) return true
@@ -7517,6 +7618,8 @@ SERVICES_MAIN = """
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		root.scRbLibraryView = "folders"
+		root.scReadOnlyMedia = "ask"
+		root.scApfsShadow = false
 		root.scAnalyzer = "engine" // default: only analysis_engine=beatgridx selects BeatGridX; 5.4.0.2's ai_beatgrid is ignored, as in the hook (#10)
 		root.scReverseJogLeft = false
 		root.scReverseJogRight = false
@@ -7547,6 +7650,8 @@ SERVICES_MAIN = """
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
+			else if (key === "read_only_media") root.scReadOnlyMedia = root.scNormalizeReadOnlyMedia(val)
+			else if (key === "apfs_shadow") root.scApfsShadow = val === "1" || val.toLowerCase() === "true"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
 			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
@@ -7603,6 +7708,7 @@ SERVICES_MAIN = """
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
 		if (typeof scSyncSearchFields === "function") scSyncSearchFields(searchFields)
 		scFxMsApply(fxMode, fxMs)
+		if (typeof scMediaRoSync === "function") scMediaRoSync()
 	}
 	function scSyncBroadcastMeta() {
 		if (!scBroadcastOn) return
@@ -9630,6 +9736,107 @@ SERVICES_MAIN = """
 USB_PREPARING_BANNER = """
 		// Like stock RetryingHint.qml: passive feedback. Modal prompts.post would
 		// steal live playback controls and focus (#142).
+		Popup {
+			id: scMediaRoPopup
+			objectName: "EngineX_ReadOnlyPrompt"
+			parent: root
+			x: Math.round(((root.width || 1280) - width) / 2)
+			y: 56
+			width: Math.min(540, (root.width || 1280) - 48)
+			height: scMediaRoCol.implicitHeight + 36
+			padding: 0
+			z: ZValues.Modal
+			modal: false
+			dim: false
+			focus: false
+			closePolicy: Popup.NoAutoClose
+			visible: root.scMediaRoDrive !== ""
+			Component.onDestruction: root.scMediaRoStop()
+			Connections {
+				target: root
+				function onIsQuittingChanged() {
+					if (root.isQuitting) root.scMediaRoStop()
+				}
+			}
+			background: Rectangle {
+				radius: 14
+				color: Style.surface02Color
+				border.width: 2
+				border.color: Style.active01Color
+				MouseArea { anchors.fill: parent }
+			}
+			contentItem: Item {
+				implicitWidth: scMediaRoPopup.width
+				implicitHeight: scMediaRoCol.implicitHeight + 36
+				Column {
+					id: scMediaRoCol
+					anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
+					spacing: 16
+					Text {
+						objectName: "EngineX_ReadOnlyPrompt_Title"
+						width: parent.width
+						horizontalAlignment: Text.AlignHCenter
+						elide: Text.ElideMiddle
+						maximumLineCount: 2
+						wrapMode: Text.Wrap
+						text: root.scT("Use %1 read-only?").arg(root.scMediaRoDrive)
+						color: Style.font02Color
+						font.pixelSize: 22
+						font.family: root.robotoMediumFontLoader.name
+					}
+					Row {
+						width: parent.width
+						spacing: 16
+						readonly property real btnW: Math.floor((width - spacing) / 2)
+						Rectangle {
+							objectName: "EngineX_ReadOnlyPrompt_RO"
+							width: parent.btnW; height: 52; radius: 10
+							color: scRoBtnMa.pressed ? Style.surface03Color : Style.active01Color
+							Text {
+								anchors.centerIn: parent
+								width: parent.width - 16
+								horizontalAlignment: Text.AlignHCenter
+								elide: Text.ElideRight
+								text: root.scT("Read-only")
+								color: scRoBtnMa.pressed ? Style.font02Color : Style.surface01Color
+								font.pixelSize: 20
+								font.family: root.robotoMediumFontLoader.name
+							}
+							MouseArea { id: scRoBtnMa; anchors.fill: parent; onClicked: root.scMediaRoReply("ro") }
+						}
+						Rectangle {
+							objectName: "EngineX_ReadOnlyPrompt_Normal"
+							width: parent.btnW; height: 52; radius: 10
+							color: scNormBtnMa.pressed ? Style.surface01Color : Style.surface03Color
+							border.width: 1; border.color: Style.font03Color
+							Text {
+								anchors.centerIn: parent
+								width: parent.width - 16
+								horizontalAlignment: Text.AlignHCenter
+								elide: Text.ElideRight
+								text: root.scT("Normal")
+								color: Style.font02Color
+								font.pixelSize: 20
+								font.family: root.robotoMediumFontLoader.name
+							}
+							MouseArea { id: scNormBtnMa; anchors.fill: parent; onClicked: root.scMediaRoReply("normal") }
+						}
+					}
+				}
+				Rectangle {
+					id: scMediaRoBar
+					anchors { left: parent.left; bottom: parent.bottom; leftMargin: 12; bottomMargin: 4 }
+					height: 4; radius: 2
+					color: Style.active01Color
+					opacity: 0.7
+					width: scMediaRoPopup.visible ? 0 : Math.max(0, parent.width - 24)
+					Behavior on width {
+						enabled: scMediaRoPopup.visible
+						NumberAnimation { duration: root.scMediaRoTimeoutMs }
+					}
+				}
+			}
+		}
 		Rectangle {
 			objectName: "EngineX_UsbPreparingBanner"
 			enabled: false
@@ -10791,7 +10998,37 @@ ANALYZER_ENTRY = """
 			},
 """
 
-LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY + ANALYZER_ENTRY
+READ_ONLY_MEDIA_ENTRY = """
+			EntryBase.ListEntry {
+				id: scReadOnlyMediaEntry
+				objectName: "EngineX_ReadOnlyMedia"
+				readonly property var ids: ["ask", "always", "normal"]
+				readonly property int at: Math.max(0, ids.indexOf(root.scReadOnlyMedia))
+				text: "Read-only media"
+				entryWidth: 216
+				values: ["Ask when inserted", "Always read-only", "Always normal"]
+				currentValue: values[at]
+				onSelected: function(index) { if (index !== at) root.scCall("readOnlyMedia=" + ids[index]) }
+			},
+			Text {
+				objectName: "EngineX_ReadOnlyMediaHint"
+				Layout.fillWidth: true
+				Layout.preferredHeight: implicitHeight
+				leftPadding: 24; rightPadding: 24
+				wrapMode: Text.WordWrap
+				color: "#9a9a9a"
+				font.pixelSize: 16
+				text: "Applies at next insert"
+			},
+"""
+
+APFS_SHADOW_ENTRY = switch_entry("APFS drives (read-only, experimental)", "scApfsShadow", "apfsShadow").replace(
+    "\t\t\ttext: ",
+    '\t\t\tobjectName: "EngineX_ApfsShadow"\n\t\t\tvisible: root.scIsAZ04\n\t\t\ttext: ',
+    1,
+)
+
+LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY + READ_ONLY_MEDIA_ENTRY + APFS_SHADOW_ENTRY + ANALYZER_ENTRY
 
 CUE_COUNTDOWN_ENTRY = switch_entry("Cue Countdown", "scCueCountdown", "cueCountdown")
 

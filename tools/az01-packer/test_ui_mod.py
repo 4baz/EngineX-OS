@@ -1180,6 +1180,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
+            "scApfsShadow": "apfsShadow",  # #444 AZ04 opt-in read-only APFS
             "scFourDeckOn": "fourDeckWaveform",  # #201 Show Linked Player, through scRestartCall
         }
         for version, skin in (("5.4.0", "Embedded"),):
@@ -2455,7 +2456,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
         # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 2 #381/Filter Reverb Mixstream sites
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=33 ;; *) applied=31 ;; esac", gate)
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=21 ;; NH08) applied=32 ;; *) applied=30 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_gen2_release_gate_expected_edits_for_each_image(self):
@@ -2468,10 +2469,10 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         script = '\n'.join(("set -eu", model, names, counts, 'echo "$PRODUCT $EXPECT_APPLIED $EXPECT_DSP"'))
 
         cases = (
-            ("SCLIVE4", "JP21", 36), ("SCLIVE2", "JP20", 33),
-            ("PRIME4PLUS", "JC11S", 33), ("PRIMEGOPLUS", "JP11S", 33),
-            ("MIXSTREAMPROPLUS", "NH08S", 35), ("MIXSTREAMPROGO", "NH10", 35),
-            ("PRIME4G2", "JP24", 28), ("SYSTEMONE", "RMZ2", 28),
+            ("SCLIVE4", "JP21", 35), ("SCLIVE2", "JP20", 32),
+            ("PRIME4PLUS", "JC11S", 32), ("PRIMEGOPLUS", "JP11S", 32),
+            ("MIXSTREAMPROPLUS", "NH08S", 34), ("MIXSTREAMPROGO", "NH10", 34),
+            ("PRIME4G2", "JP24", 27), ("SYSTEMONE", "RMZ2", 27),
             ("SCLIVE2", "JP21", None), ("SCLIVE4X", "JP21", None),
         )
         for prefix, product, expected in cases:
@@ -11340,26 +11341,223 @@ assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 ST']);
 
     def test_read_only_warning(self):
         html = (REPO / "pkg/webui/index.html").read_text()
-        start = "for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>"
+        self.assertIn('<select id="readOnlyMedia"', html)
+        for val in ('value="ask"', 'value="always"', 'value="normal"'):
+            self.assertIn(val, html)
+        start = "$('readOnlyMedia').onchange=()=>"
         handler = start + extract_qml_js_block(html, start) + ";"
         subprocess.run(["node", "-e", """
 const assert = require("assert");
-const e={dataset:{toggle:"readOnlyMedia"}, checked:true}, document={querySelectorAll:()=>[e]};
-let consent=false, posts=[], warnings=0;
-function why() {}
-function showUI() {}
-function t(k) {return k}
-function confirm(msg) {assert.equal(msg,"sReadOnlyMedia"); warnings++; return consent}
-async function post(url) {posts.push(url)}
+const el = {value: "ask"};
+const $ = id => { assert.equal(id, "readOnlyMedia"); return el; };
+let lastUI = {readOnlyMedia: "ask"};
+let consent = false, posts = [], warnings = 0;
+function showUI(v) { if (v) lastUI = v; }
+function t(k) { return k; }
+function confirm(msg) { assert.equal(msg, "sReadOnlyMedia"); warnings++; return consent; }
+async function post(url) { posts.push(url); const m = url.match(/readOnlyMedia=([^&]+)/); return {readOnlyMedia: m ? m[1] : "ask"}; }
+function action(fn) { return fn(); }
 """ + handler + """
 (async () => {
-    await e.onchange(); assert(!e.checked); assert.equal(posts.length,0);
-    consent=true; e.checked=true; await e.onchange();
-    e.checked=false; await e.onchange();
-    assert.equal(warnings,2);
-    assert.deepEqual(posts,["ui?readOnlyMedia=1","ui?readOnlyMedia=0"]);
-})().catch(err => {console.error(err);process.exitCode=1});
+    // Switching to always asks for confirmation; canceling reverts to previous value.
+    el.value = "always"; await el.onchange();
+    assert.equal(el.value, "ask"); assert.equal(posts.length, 0); assert.equal(warnings, 1);
+    // Accepting confirmation posts always.
+    consent = true; el.value = "always"; await el.onchange();
+    assert.equal(lastUI.readOnlyMedia, "always"); assert.equal(warnings, 2);
+    // Switching to normal and back to ask needs no warning.
+    el.value = "normal"; await el.onchange();
+    el.value = "ask"; await el.onchange();
+    assert.equal(warnings, 2);
+    assert.deepEqual(posts, ["ui?readOnlyMedia=always", "ui?readOnlyMedia=normal", "ui?readOnlyMedia=ask"]);
+})().catch(err => { console.error(err); process.exitCode = 1; });
 """], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
+    def test_read_only_streaming_notice_shown_instead_of_internal_save_477(self):
+        rel = "Skins/Embedded/Views/Streaming/StreamingNoSourceAvailableDialog.qml"
+        qml = (LAB / "5.4.0/qrc" / rel).read_text()
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            for old, new in bp.edits(False).get(rel, []):
+                qml = bp.patch(qml, old, new, rel)
+        finally:
+            bp.ROOT = old_root
+        functions = "\n".join(PrimeGoTidalQRTest.function(qml, name)
+                              for name in re.findall(r"function (\w+)\(", qml))
+        script = r"""
+const assert = require('node:assert/strict');
+const internal = '/data/enginex/stream-save';
+let scInternalPending = false, scInternalReady = false, scInternalEnded = 0, scSourceDrive = false;
+let scInternalSelected = false, scOriginalSource = '', scInternalExpired = false;
+const scSelectingDevice = {state: false};
+const root = {scReadOnlyMedia: 'always'};
+let connected = ['/media/RO_USB'];
+let streamCandidates = new Set([internal]);
+let selections = [], prompts = [], deferred = [];
+const model = {rowCount: () => 1, index: r => r, data: (r, role) => role === 257 ? 'TIDAL' : role === 265 ? true : undefined};
+const cm = {rowCount: () => connected.length, index: r => r, data: (r, role) => role === 257 ? connected[r] : undefined};
+const sources = {model: () => model, connectedSourceModel: () => cm, select: id => selections.push(id), forceSelect() {}};
+const Planck = {librarianController: {
+    isDeviceRegistered: path => path === internal || connected.includes(path),
+    isStreamingStorageCandidate: path => streamCandidates.has(path),
+    browserSourceControllerPtr: () => sources,
+    streamingInterfaceController: {checkSourceDriveAvailability() {}},
+}};
+const Prompt = {Ok: 1};
+const PlanckGUI = {views: {prompts: {post: v => prompts.push(v)}}};
+const Qt = {callLater: fn => deferred.push(fn)};
+const scSaveTimeout = {start() {}, stop() {}};
+FUNCTIONS
+
+// 1. Always read-only with no drives: shows stock No source drive available notice, never selects stream-save.
+connected = [];
+onShowNoSourceAvailableDialog();
+assert.equal(selections.length, 0);
+assert.equal(prompts.length, 1);
+assert.equal(prompts[0].id, 'StreamingNoSourceAvailableDialog');
+
+// 2. Ask mode with a connected read-only drive: also shows stock notice.
+root.scReadOnlyMedia = 'ask';
+connected = ['/media/RO_V34'];
+prompts = [];
+onShowNoSourceAvailableDialog();
+assert.equal(selections.length, 0);
+assert.equal(prompts.length, 1);
+assert.equal(prompts[0].id, 'StreamingNoSourceAvailableDialog');
+
+// 3. Normal mode with no read-only drives: still uses internal stream-save fallback.
+root.scReadOnlyMedia = 'normal';
+connected = [];
+prompts = [];
+onShowNoSourceAvailableDialog();
+while (deferred.length) deferred.shift()();
+assert.deepEqual(selections, [internal]);
+assert.equal(prompts.length, 0);
+""".replace("FUNCTIONS", functions)
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
+    def test_read_only_media_deck_setting_migration_and_three_values_466(self):
+        self.assertIn('objectName: "EngineX_ReadOnlyMedia"', bp.LIBRARY_ENTRIES)
+        self.assertIn('values: ["Ask when inserted", "Always read-only", "Always normal"]', bp.LIBRARY_ENTRIES)
+        tsv = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8")
+        for key in ("Read-only media", "Ask when inserted", "Always read-only", "Always normal", "Use %1 read-only?"):
+            self.assertRegex(tsv, r"(?m)^" + re.escape(key) + r"\t[^\t]+\t[^\t]+\t[^\t]+$")
+        norm_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scNormalizeReadOnlyMedia(")
+        parse_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scParseSettingsConf(")
+        script = """
+const assert = require('node:assert/strict');
+const root = {scIsPlayerBoard: false, scMixstreamFxAll: []};
+let scCueCountdown, scBpmDecimals, scTracklistWaveform, scTransitionHints, scHintSeconds, scHintSize;
+function scFxMsApply() {}
+root.scHintSecondsOf = v => Number(v) || 15;
+root.scHintSizeOf = v => Number(v) || 1;
+root.scNormalizeReadOnlyMedia = function(val) """ + norm_fn + """;
+function scParseSettingsConf(text) """ + parse_fn + """
+scParseSettingsConf("read_only_media=1\\n"); assert.equal(root.scReadOnlyMedia, "always");
+scParseSettingsConf("read_only_media=true\\n"); assert.equal(root.scReadOnlyMedia, "always");
+scParseSettingsConf("read_only_media=always\\n"); assert.equal(root.scReadOnlyMedia, "always");
+scParseSettingsConf("read_only_media=0\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=false\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+scParseSettingsConf("read_only_media=normal\\n"); assert.equal(root.scReadOnlyMedia, "normal");
+scParseSettingsConf("lang=en\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+assert.equal(root.scApfsShadow, false);
+scParseSettingsConf("apfs_shadow=1\\n"); assert.equal(root.scApfsShadow, true);
+scParseSettingsConf("apfs_shadow=0\\n"); assert.equal(root.scApfsShadow, false);
+scParseSettingsConf("apfs_shadow=true\\n"); assert.equal(root.scApfsShadow, true);
+scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+        self.assertIn('objectName: "EngineX_ApfsShadow"', bp.LIBRARY_ENTRIES)
+        self.assertIn('visible: root.scIsAZ04', bp.APFS_SHADOW_ENTRY)
+        self.assertIn('"APFS drives (read-only, experimental)"', bp.APFS_SHADOW_ENTRY)
+        self.assertRegex(tsv, r"(?m)^APFS drives \(read-only, experimental\)\t[^\t]+\t[^\t]+\t[^\t]+$")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
+    def test_read_only_insert_popup_poll_reply_and_timeout_466(self):
+        self.assertIn('objectName: "EngineX_ReadOnlyPrompt"', bp.USB_PREPARING_BANNER)
+        self.assertIn('objectName: "EngineX_ReadOnlyPrompt_RO"', bp.USB_PREPARING_BANNER)
+        self.assertIn('objectName: "EngineX_ReadOnlyPrompt_Normal"', bp.USB_PREPARING_BANNER)
+        self.assertIn('root.scT("Use %1 read-only?").arg(root.scMediaRoDrive)', bp.USB_PREPARING_BANNER)
+        self.assertIn("modal: false", bp.USB_PREPARING_BANNER)
+        self.assertIn("dim: false", bp.USB_PREPARING_BANNER)
+        close_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoClose(")
+        stop_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoStop(")
+        sync_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoSync(")
+        poll_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoPoll(")
+        reply_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoReply(")
+        script = """
+const assert = require('node:assert/strict');
+let reqs = [], timerStops = 0, timerRestarts = 0, retryStops = 0, retryRestarts = 0;
+class FakeXHR {
+    constructor() { this.readyState = 0; this.status = 0; this.responseText = ""; this.aborted = false; }
+    open(m, u) { this.method = m; this.url = u; this.readyState = 1; }
+    send() { reqs.push(this); }
+    abort() { this.aborted = true; this.readyState = 4; }
+    deliver(status, body) { this.status = status; this.responseText = body; this.readyState = 4; if (this.onreadystatechange) this.onreadystatechange(); }
+}
+global.XMLHttpRequest = FakeXHR;
+const scMediaRoTimer = {interval: 10000, stop() { timerStops++; }, restart() { timerRestarts++; }};
+const scMediaRoRetry = {stop() { retryStops++; }, restart() { retryRestarts++; }};
+let scReadOnlyMedia = "always", scMediaRoId = "", scMediaRoDrive = "", scMediaRoTimeoutMs = 10000, scMediaRoReq = null;
+const root = {
+    isQuitting: false,
+    get scReadOnlyMedia() { return scReadOnlyMedia; }, set scReadOnlyMedia(v) { scReadOnlyMedia = v; },
+    get scMediaRoId() { return scMediaRoId; }, set scMediaRoId(v) { scMediaRoId = v; },
+    get scMediaRoDrive() { return scMediaRoDrive; }, set scMediaRoDrive(v) { scMediaRoDrive = v; },
+    get scMediaRoTimeoutMs() { return scMediaRoTimeoutMs; }, set scMediaRoTimeoutMs(v) { scMediaRoTimeoutMs = v; },
+    get scMediaRoReq() { return scMediaRoReq; }, set scMediaRoReq(v) { scMediaRoReq = v; },
+};
+function scMediaRoClose() """ + close_fn + """
+function scMediaRoStop() """ + stop_fn + """
+function scMediaRoSync() """ + sync_fn + """
+function scMediaRoPoll() """ + poll_fn + """
+function scMediaRoReply(choice) """ + reply_fn + """
+root.scMediaRoClose = scMediaRoClose;
+root.scMediaRoStop = scMediaRoStop;
+root.scMediaRoSync = scMediaRoSync;
+root.scMediaRoPoll = scMediaRoPoll;
+root.scMediaRoReply = scMediaRoReply;
+
+// 1. Always / normal starts zero requests.
+scMediaRoSync(); assert.equal(reqs.length, 0);
+scReadOnlyMedia = "normal"; scMediaRoSync(); assert.equal(reqs.length, 0);
+
+// 2. Ask starts one held wait request, shows popup on prompt, and posts reply on tap.
+scReadOnlyMedia = "ask"; scMediaRoSync();
+assert.equal(reqs.length, 1);
+assert.equal(reqs[0].url, "http://127.0.0.1:8080/v1/enginex/media/prompt/wait?seen=");
+reqs[0].deliver(200, JSON.stringify({prompt: {id: "mp-1", drive: "CLUB USB", timeoutMs: 10000}}));
+assert.equal(scMediaRoId, "mp-1");
+assert.equal(scMediaRoDrive, "CLUB USB");
+assert.equal(timerRestarts, 1);
+assert.equal(reqs.length, 2);
+assert.equal(reqs[1].url, "http://127.0.0.1:8080/v1/enginex/media/prompt/wait?seen=mp-1");
+
+scMediaRoReply("ro");
+assert.equal(scMediaRoDrive, "");
+assert.equal(scMediaRoId, "");
+assert.equal(reqs.length, 3);
+assert.equal(reqs[2].method, "POST");
+assert.equal(reqs[2].url, "http://127.0.0.1:8080/v1/enginex/media/prompt/reply?id=mp-1&choice=ro");
+
+// 3. Unknown 200 {} from an older stream-sync backs off on retry instead of spinning or clearing.
+const waitBeforeFallback = reqs[1];
+waitBeforeFallback.deliver(200, "{}");
+assert.equal(reqs.length, 3);
+assert.equal(retryRestarts, 1);
+scMediaRoPoll();
+assert.equal(reqs.length, 4);
+
+// 4. Switching away from ask aborts the active long-poll cleanly.
+const activeWait = reqs[3];
+scReadOnlyMedia = "always"; scMediaRoSync();
+assert.equal(activeWait.aborted, true);
+"""
+        subprocess.run(["node", "-e", script], check=True)
 
     def test_fx_only_for_loaded_channel(self):
         fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scClearLoadedFx(")
