@@ -182,7 +182,9 @@ cmd_route_dac() {
     fi
 
     if command -v alsaloop >/dev/null 2>&1; then
-        alsaloop -C hw:Loopback,1,0 -P "$target" -t 50000 -S 1 -b &
+        # CombinedOutput waits for EOF even after this script exits. The
+        # long-running route must not retain the Web Console request's pipes.
+        alsaloop -C hw:Loopback,1,0 -P "$target" -t 50000 -S 1 -b </dev/null >/dev/null 2>&1 &
         echo $! > "$PIDFILE"
         echo "Routed loopback to $target (PID $!)"
     else
