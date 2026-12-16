@@ -658,6 +658,19 @@ func (p *pcmReader) readFor(wait time.Duration) []byte {
 	m, err := p.f.Read(buf[p.n:])
 	if err == io.EOF {
 		p.n = 0
+		if p.fifo {
+			// The hook can recreate its FIFO on restart. A descriptor for the
+			// old inode will otherwise keep returning EOF forever. Retry the
+			// configured path on the next capture tick if it was replaced.
+			opened, openErr := p.f.Stat()
+			current, pathErr := os.Stat(p.f.Name())
+			if openErr != nil || errors.Is(pathErr, os.ErrNotExist) ||
+				(pathErr == nil && !os.SameFile(opened, current)) {
+				_ = p.f.Close()
+				p.f = nil
+			}
+			return nil
+		}
 		_, _ = p.f.Seek(0, 0)
 		m, _ = p.f.Read(buf)
 	}
