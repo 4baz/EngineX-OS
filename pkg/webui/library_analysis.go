@@ -257,6 +257,10 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, errors.New("POST required"))
 		return
 	}
+	if PerfModeBlocksOptionalServices(s.PerformanceMode()) {
+		fail(w, http.StatusConflict, errPerfModeBlocked)
+		return
+	}
 	var req libraryAnalyzeRequest
 	if !input(w, r, &req) {
 		return

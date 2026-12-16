@@ -242,6 +242,9 @@ type Server struct {
 	onProlinkChange        func(bool)
 	onHookFeaturesChange   func()
 	onModsChange           func()
+	onPerfModeChange       func(string)
+	ensureDeemixd          func() error
+	inputBoost             inputBooster
 	embeddedProlinkManaged atomic.Bool
 	prolinkShareOn         atomic.Bool
 
@@ -573,7 +576,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	if s.loadTailscaleConfig().Enabled {
 		go s.tailscaleResume() // restarts the daemon when it was left on (#130)
 	}
-	go s.modsResume() // enabled mods' daemons do not survive a reboot on their own
+	if !PerfModeBlocksOptionalServices(initUI.PerformanceMode) {
+		go s.modsResume() // enabled mods' daemons do not survive a reboot on their own
+	}
 	s.mux.HandleFunc("GET /api/mounts", s.handleMounts)
 	s.mux.HandleFunc("POST /api/mounts", s.handleMounts)
 	s.mux.HandleFunc("DELETE /api/mounts", s.handleMounts)
@@ -989,6 +994,7 @@ func (s *Server) Close() {
 	prolinkMu.Lock()
 	delete(postedDevices, s)
 	prolinkMu.Unlock()
+	s.inputBoost.close()
 	s.closeBroadcast()
 	if m, ok := tunnelManagers.LoadAndDelete(s); ok {
 		m.(*TunnelManager).Stop() // its helper process does not outlive the server

@@ -174,6 +174,26 @@ func (m *Manager) StartEnabled() {
 	}
 }
 
+// StopEnabled runs the "stop" script of every enabled, valid, non-quarantined mod
+// without changing its enabled flag (used when Performance mode pauses third-party
+// mods so returning to Standard resumes them cleanly).
+func (m *Manager) StopEnabled() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err := m.discoverLocked()
+	if err != nil {
+		log.Printf("mods: stop enabled: %v", err)
+		return
+	}
+	for _, mod := range list {
+		if mod.Enabled && mod.Valid && !mod.Quarantined && mod.Script != "" {
+			if err := m.lifecycle(mod, "stop"); err != nil {
+				log.Printf("mods: %v", err)
+			}
+		}
+	}
+}
+
 // A manifest is a small JSON file; discovery reads at most this much of one, and looks at no more
 // than maxModCandidates directories per mods folder.
 const (

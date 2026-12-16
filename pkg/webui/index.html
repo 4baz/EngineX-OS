@@ -242,6 +242,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 <div class="col">
  <section class="card">
   <h3><span data-i18n="deckSys"></span></h3>
+  <div class="setting"><div class="txt"><b data-i18n="tPerfMode"></b><span class="sub" data-i18n="sPerfMode"></span></div><select id="performanceMode" data-i18n-aria="tPerfMode"><option value="standard" data-i18n="perfStandard"></option><option value="club" data-i18n="perfClub"></option><option value="minimal" data-i18n="perfMinimal"></option><option value="ultra" data-i18n="perfUltra"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tOmni"></b><span class="sub" data-i18n="sOmni"></span></div><label class="sw"><input type="checkbox" data-toggle="omniSource"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tRbLibraryView"></b><span class="sub" data-i18n="sRbLibraryView"></span></div><select id="rbLibraryView" data-i18n-aria="tRbLibraryView"><option value="folders" data-i18n="rbViewFolders"></option><option value="merged" data-i18n="rbViewMerged"></option><option value="device" data-i18n="rbViewDevice"></option><option value="onelibrary" data-i18n="rbViewOneLibrary"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tShare"></b><span class="sub" data-i18n="sShare"></span></div><label class="sw"><input type="checkbox" data-toggle="prolinkShare"><span></span></label></div>
@@ -899,6 +900,12 @@ hfd_stagelinq_timeout:['SC LIVE 4: StageLinQ apps stay connected for the StageLi
 hfd_link_tcp:['Bounds Engine Link TCP sockets with keepalive (15 s / 5 s × 4) and a 30 s user timeout so disconnected peers fail fast instead of hanging. Off: stock OS TCP defaults.','为 Engine Link TCP 套接字启用保活（15 秒 / 5 秒 × 4）与 30 秒用户超时，使失联设备快速断开而非卡死。关闭后恢复原厂 TCP 默认设置。','為 Engine Link TCP 連線啟用保活（15 秒 / 5 秒 × 4）與 30 秒使用者逾時，使失聯裝置快速斷開而非卡死。關閉後恢復原廠 TCP 預設設定。','Limita los sockets TCP de Engine Link con keepalive (15 s / 5 s × 4) y tiempo de espera de 30 s para detectar desconexiones rápido sin bloqueos. Desactivado: valores TCP originales.'],
 hfd_lc6000_usb_hub:['Allows up to two Denon LC6000 controllers through a powered USB hub on SC LIVE 4, PRIME 4 and PRIME 4+ instead of rejecting hub downstream ports. Off: stock direct-port check.','允许在 SC LIVE 4、PRIME 4 与 PRIME 4+ 上通过供电 USB 集线器接入最多两台 Denon LC6000 控制器（不再拦截集线器下游端口）。关闭后恢复原厂直连端口检查。','允許在 SC LIVE 4、PRIME 4 與 PRIME 4+ 上透過供電 USB 集線器接入最多兩台 Denon LC6000 控制器（不再攔截集線器下游連接埠）。關閉後恢復原廠直連連接埠檢查。','Permite conectar hasta dos controladores Denon LC6000 mediante un hub USB con alimentación en SC LIVE 4, PRIME 4 y PRIME 4+ sin rechazar puertos downstream del hub. Desactivado: comprobación original de puerto directo.'],
 hfd_track_gain:['Track Gain on Load: fixed per-track ITU-R BS.1770-4 LUFS normalization with 4x True Peak ceiling across all 16 models (channel trim on mixers; per-deck digital gain on SC5000/SC6000), automatically bypassing dynamic Master Auto-Gain while active; off: stock channels.','载入曲目增益：基于 ITU-R BS.1770-4 响度与 4 倍真峰值保护的固定每曲归一化，支持全系 16 款机型（混音台机型用通道 Trim，SC5000/SC6000 用每碟数字增益），开启时自动旁路动态主输出自动增益；关闭后恢复原厂通道。','載入曲目增益：基於 ITU-R BS.1770-4 響度與 4 倍真峰值保護的固定每曲正規化，支援全系 16 款機型（混音台機型用通道 Trim，SC5000/SC6000 用每碟數位增益），開啟時自動旁路動態主輸出自動增益；關閉後恢復原廠通道。','Track Gain on Load: normalización fija por pista con LUFS ITU-R BS.1770-4 y límite True Peak 4x en los 16 modelos (trim de canal en mezcladores; ganancia digital por deck en SC5000/SC6000), omitiendo automáticamente el Auto-Gain master dinámico; desactivado: canales originales.'],
+tPerfMode:['Performance mode','性能模式','效能模式','Modo de rendimiento'],
+perfStandard:['Standard','标准','標準','Estándar'],
+perfClub:['Club','俱乐部','俱樂部','Club'],
+perfMinimal:['Minimal','精简','精簡','Mínimo'],
+perfUltra:['Ultra (fastest response)','极速（最快响应）','極速（最快回應）','Ultra (máxima respuesta)'],
+sPerfMode:['Standard: all features with on-demand services and UI-yielding workers. Club: pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis and Mods. Minimal: Club without EngineX visual extras. Ultra: bare stock Engine plus essential EngineX fixes (applies on Engine restart).','标准：保留全部功能，按需启动可选服务并在浏览时让出后台算力。俱乐部：暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod。精简：在俱乐部模式基础上隐藏 EngineX 视觉扩展。极速：接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。','標準：保留全部功能，按需啟動選用服務並在瀏覽時讓出背景算力。俱樂部：暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod。精簡：在俱樂部模式基礎上隱藏 EngineX 視覺擴充。極速：接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。','Estándar: todas las funciones con servicios bajo demanda. Club: pausa descargas, Stems, transmisión, streaming de EngineX, análisis por lotes y Mods. Mínimo: Club sin extras visuales de EngineX. Ultra: Engine de fábrica más correcciones esenciales (aplica al reiniciar Engine).'],
 tAnalysisEngine:['Analysis engine','分析引擎','分析引擎','Motor de análisis'],
 analyzerBGX:['BeatGridX','BeatGridX','BeatGridX','BeatGridX'],
 analyzerEngine:['Engine','Engine','Engine','Engine'],
@@ -957,6 +964,7 @@ $('tgBackfillBtn').onclick=()=>action(async()=>{const active=$('tgBackfillBtn').
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
 $('instantStems').onchange=()=>{const el=$('instantStems'),next=el.checked;el.disabled=true;action(async()=>{try{await post('stems/live/config',{enabled:next})}catch(err){el.checked=!next;throw err}finally{await refreshInstantStems().catch(()=>{})}})};
 $('analyzer').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({analyzer:$('analyzer').value}),{method:'POST'}))});
+$('performanceMode').onchange=()=>action(async()=>{const pm=$('performanceMode').value,q={performanceMode:pm};if(pm==='ultra'||(lastUI&&lastUI.performanceMode==='ultra')){if(confirm(t('restartAsk')))q.restart='1'}showUI(await api('ui?'+new URLSearchParams(q),{method:'POST'}))});
 $('rbLibraryView').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({rbLibraryView:$('rbLibraryView').value}),{method:'POST'}))});
 $('amLoginForm').onsubmit=e=>{e.preventDefault();action(async()=>{try{await api('applemusic/login',{method:'POST',body:JSON.stringify({username:$('amUsername').value.trim(),password:$('amPassword').value})})}finally{$('amPassword').value=''}await showAppleMusic()})};
 $('am2FAForm').onsubmit=e=>{e.preventDefault();action(async()=>{try{await api('applemusic/2fa',{method:'POST',body:JSON.stringify({code:$('amCode').value.trim()})})}finally{$('amCode').value=''}await showAppleMusic()})};
@@ -1085,6 +1093,7 @@ function showUI(v){lastUI=v;
  setVal('spotifySource',v.spotifySource||'auto');
  setVal('stemsTarget',v.stemsTarget||'official');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
+ setVal('performanceMode',v.performanceMode||'standard');
  setVal('analyzer',v.analyzer==='beatgridx'?'beatgridx':'engine');
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
  const tgHas=caps.trackGain!==false&&!off.includes('track-gain');tgLive=v.trackGainLive!==false;$('trackGain').closest('.setting').hidden=!tgHas;$('tgBackfillBtn').closest('.setting').hidden=!tgHas;setVal('trackGain',v.trackGain||'off');if(tgHas&&tgFirst){tgFirst=false;tgBackfillRefresh().catch(()=>{})}

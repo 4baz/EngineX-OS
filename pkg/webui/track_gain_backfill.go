@@ -265,6 +265,10 @@ func (s *Server) trackGainBackfillPost(w http.ResponseWriter, r *http.Request) {
 	if trackGainRefuse(w) {
 		return
 	}
+	if PerfModeBlocksOptionalServices(s.PerformanceMode()) {
+		fail(w, http.StatusConflict, errPerfModeBlocked)
+		return
+	}
 	q := s.trackGainQueue()
 	started := s.startBackfill(q)
 	code := http.StatusOK // already running: nothing new began

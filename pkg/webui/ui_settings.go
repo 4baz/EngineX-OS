@@ -471,7 +471,8 @@ type uiSettings struct {
 	// Analyzer is the same setting as AIBeatgrid under its user-facing name: "engine" (the
 	// default, also for a missing or unknown value) or "beatgridx". It is derived on every load and save, never stored on its own, so
 	// the deck and the Web Console cannot disagree.
-	Analyzer string `json:"analyzer"`
+	Analyzer        string `json:"analyzer"`
+	PerformanceMode string `json:"performanceMode"`
 	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
 	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -704,9 +705,9 @@ func uiFxTimeInteger(text string) (int64, error) {
 
 // loadUI must be called with uiMu held. Bad or missing values get defaults.
 func (s *Server) loadUI() uiSettings {
-	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
+	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
-		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
+		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
@@ -732,6 +733,9 @@ func (s *Server) loadUI() uiSettings {
 		switch key {
 		case "engine_lighting":
 			v.EngineLighting = val == "1" || strings.EqualFold(val, "true")
+		case "performance_mode":
+			v.PerformanceMode = NormalizePerformanceMode(val)
+			perfModeSet = true
 		case "lang":
 			if slices.Contains(uiLanguages, val) {
 				v.Language = val
@@ -1039,6 +1043,10 @@ func (s *Server) loadUI() uiSettings {
 		v.Scope = ""
 	}
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
+	if !perfModeSet && legacyClubModeActive(legacyClubModePausedPath) {
+		v.PerformanceMode = PerfModeClub
+	}
+	v.PerformanceMode = NormalizePerformanceMode(v.PerformanceMode)
 	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
 	v.Analyzer = analyzerName(v.AIBeatgrid)
@@ -1137,6 +1145,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
+	}
+	if pm := NormalizePerformanceMode(v.PerformanceMode); pm != PerfModeStandard {
+		text += "performance_mode=" + pm + "\n"
 	}
 	if v.WebDAVSwitch != "" { // absent: on while a WebDAV server is set up
 		text += "webdav=" + v.WebDAVSwitch + "\n"
@@ -1668,8 +1679,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 				v.LoggedIn = append(v.LoggedIn, lv.Scope)
 			}
 		}
-		relay = s.relayStatusView()
-		v.RelayURL, v.DeemixPasswordSet = relay.RelayURL, relay.PasswordSet
+		if !PerfModeBlocksOptionalServices(v.PerformanceMode) {
+			relay = s.relayStatusView()
+			v.RelayURL, v.DeemixPasswordSet = relay.RelayURL, relay.PasswordSet
+		}
 		if s.prolinkExport != nil {
 			st := s.prolinkExport.Status()
 			v.ProlinkExportActive = st.Enabled && st.Root != ""
@@ -1765,11 +1778,18 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return
 		}
-		// The Engine UI polls this every 3 s; an unchanged digest spares it the
-		// JSON.parse and ~40 property writes (V4 garbage on the GUI thread).
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-UI-Digest", strconv.FormatUint(fnvSum(string(body)), 16))
+		// The Engine UI polls this periodically; an unchanged digest spares it the
+		// JSON.parse and ~40 property writes (V4 garbage on the GUI thread), and
+		// If-None-Match spares transferring/buffering the body altogether (304).
+		digest := strconv.FormatUint(fnvSum(string(body)), 16)
+		w.Header().Set("X-UI-Digest", digest)
+		w.Header().Set("ETag", `"`+digest+`"`)
 		s.setUIRevHeaders(w, v.Rev, v.Epoch)
+		if inm := strings.Trim(strings.TrimSpace(r.Header.Get("If-None-Match")), `"`); inm != "" && inm == digest {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		w.Write(append(body, '\n'))
 		return
 	}
@@ -1890,6 +1910,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	prevShadowMode := v.ShadowMode
 	prevConsoleHTTPS := v.ConsoleHTTPS
 	prevSdHighSpeed := v.SdHighSpeed
+	prevPerfMode := v.PerformanceMode
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
@@ -1928,6 +1949,19 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.EngineLighting = b
+	}
+	if q.Has("performanceMode") || q.Has("performance_mode") {
+		raw := q.Get("performanceMode")
+		if !q.Has("performanceMode") {
+			raw = q.Get("performance_mode")
+		}
+		pm := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiPerformanceModes, pm) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.PerformanceMode = pm
 	}
 	if q.Has("shadowMode") {
 		v.ShadowMode = q.Get("shadowMode")
@@ -2751,6 +2785,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			s.failUI(w, 500, serr)
 			return
 		}
+	}
+	if v.PerformanceMode != prevPerfMode {
+		s.applyPerformanceModeSideEffects(prevPerfMode, v.PerformanceMode)
 	}
 	if v.ShadowMode != prevShadowMode {
 		// Shadow Deck Mode switches live (#201): answer the held shadow long poll
