@@ -41,6 +41,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
@@ -3450,9 +3451,27 @@ func displayFileName(artist, title, ext string) string {
 	}
 	title = strings.TrimRight(title, ". ")
 	if strings.EqualFold(filepath.Ext(title), ext) {
-		return title // a tagless file is titled by its name: no "x.mp3.mp3"
+		return shadowAudioName(title) // a tagless file is titled by its name: no "x.mp3.mp3"
 	}
-	return title + ext
+	return shadowAudioName(title + ext)
+}
+
+// Reserve room for the longest sibling marker. A rune count alone does
+// not bound the byte length of CJK or emoji titles on the local volume.
+func shadowAudioName(name string) string {
+	const limit = 255 - len(".perf.regrid.run")
+	if len(name) <= limit {
+		return name
+	}
+	ext := filepath.Ext(name)
+	budget := limit - len(ext)
+	if budget <= 0 {
+		return ""
+	}
+	for !utf8.RuneStart(name[budget]) {
+		budget--
+	}
+	return strings.TrimRight(name[:budget], ". ") + ext
 }
 
 // engineLibrary is the "Engine Library" folder whose m.db lists f: the
@@ -4312,7 +4331,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		ext = p.Ext
 	}
 	// The copy keeps the peer's file name (Engine shows it for a file without tags).
-	name := filepath.Base(p.Name)
+	name := shadowAudioName(filepath.Base(p.Name))
 	if name == "." || name == ".." || strings.ToLower(filepath.Ext(name)) != ext {
 		name = "track" + ext
 	}
