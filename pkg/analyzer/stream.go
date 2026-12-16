@@ -322,8 +322,7 @@ func (w *wavStream) ReadMono(dst []float32) (int, error) {
 	if !w.unbounded {
 		avail := w.remaining / uint64(w.blockAlign)
 		if avail == 0 {
-			w.remaining = 0
-			return 0, io.EOF
+			return 0, errors.New("analyzer: truncated WAV frame")
 		}
 		if uint64(maxFrames) > avail {
 			maxFrames = int(avail)
@@ -338,6 +337,10 @@ func (w *wavStream) ReadMono(dst []float32) (int, error) {
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return 0, err
 	}
+	// Even open-ended WAVs must end on a whole PCM frame.
+	if err != nil && nRead%w.blockAlign != 0 {
+		return 0, errors.New("analyzer: truncated WAV frame")
+	}
 	frames := nRead / w.blockAlign
 	if !w.unbounded {
 		if uint64(nRead) >= w.remaining {
@@ -346,7 +349,12 @@ func (w *wavStream) ReadMono(dst []float32) (int, error) {
 			w.remaining -= uint64(nRead)
 		}
 	}
+	// A short copy can end on an exact ReadMono boundary. In that
+	// case ReadFull returns zero bytes and EOF while data is still owed.
 	if frames == 0 {
+		if !w.unbounded && err != nil {
+			return 0, errors.New("analyzer: truncated WAV data")
+		}
 		return 0, io.EOF
 	}
 	ch := w.meta.Channels
@@ -437,17 +445,18 @@ func (w *wavStream) ReadMono(dst []float32) (int, error) {
 // --- Native Streaming FLAC (O(1) RAM, unlimited duration) ---
 
 type flacStream struct {
-	meta   StreamMeta
-	stream *flac.Stream
-	closer io.Closer
-	ticker Ticker
-	scale  float64
-	pend   []float32
-	pOff   int
-	eof    bool
-	tap    *stereoTap
-	pendL  []float32 // the channels of pend, filled only with a stereo tap
-	pendR  []float32
+	meta    StreamMeta
+	stream  *flac.Stream
+	closer  io.Closer
+	ticker  Ticker
+	scale   float64
+	pend    []float32
+	pOff    int
+	eof     bool
+	decoded uint64
+	tap     *stereoTap
+	pendL   []float32 // the channels of pend, filled only with a stereo tap
+	pendR   []float32
 }
 
 func newFLACStream(br *bufio.Reader, closer io.Closer, ticker Ticker) (*flacStream, error) {
@@ -520,6 +529,11 @@ func (f *flacStream) ReadMono(dst []float32) (written int, err error) {
 		}
 		fr, rerr := f.stream.Next()
 		if rerr == io.EOF {
+			// Whole FLAC frames remain valid after a copy is interrupted.
+			// Match DecodeFLAC: zero STREAMINFO samples means unknown.
+			if n := f.stream.Info.NSamples; n != 0 && f.decoded != n {
+				return written, errors.New("analyzer: truncated FLAC samples")
+			}
 			f.eof = true
 			if written == 0 {
 				return 0, io.EOF
@@ -543,6 +557,7 @@ func (f *flacStream) ReadMono(dst []float32) (written int, err error) {
 			return written, fmt.Errorf("analyzer: flac: %w", perr)
 		}
 		ns := fr.Subframes[0].NSamples
+		f.decoded += uint64(ns)
 		if cap(f.pend) < ns {
 			f.pend = make([]float32, ns)
 		}
