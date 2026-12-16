@@ -1506,6 +1506,184 @@ SERVICES_MAIN = """
 	property bool scTrackGainLive: true
 	property string scPhonoA: "line" // native inverse-RIAA PHONO output Layer A (players only)
 	property string scPhonoB: "line" // native inverse-RIAA PHONO output Layer B (players only)
+	property string scDvsDeck1: "off" // #333: off | auto | serato | traktor | pioneer (all-in-ones only)
+	property string scDvsDeck2: "off"
+	property string scDvsDeck3: "off"
+	property string scDvsDeck4: "off"
+	readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs")
+	readonly property bool scDvsAnyActive: scHasDvs && (scDvsDeck1 !== "off" || scDvsDeck2 !== "off" || scDvsDeck3 !== "off" || scDvsDeck4 !== "off")
+	property string scDvsStatusUrl: "http://127.0.0.1:8080/v1/enginex/dvs/status"
+	property real scDvsTicksPerMs: 20.0
+	property var scDvsAt: ({})
+	property var scDvsSnap: ({})
+	property var scDvsReq: null
+	function scDvsModeFor(d) {
+		return d === 1 ? scDvsDeck1 : d === 2 ? scDvsDeck2 : d === 3 ? scDvsDeck3 : d === 4 ? scDvsDeck4 : "off"
+	}
+	function scDvsNormalize(v) {
+		const s = String(v || "off").toLowerCase()
+		return !scIsPlayerBoard && ["off", "auto", "serato", "traktor", "pioneer"].indexOf(s) >= 0 ? s : "off"
+	}
+	function scDvsDeckProps(d) {
+		if (!scDvsAt[d]) {
+			const p = "/Engine/Deck" + d
+			scDvsAt[d] = {
+				loaded: root.scTr(p + "/Track/SongLoaded"),
+				sr: root.scTr(p + "/Track/SampleRate"),
+				len: root.scTr(p + "/Track/TrackLength"),
+				pos: root.scTr(p + "/Track/TrackPosition"),
+				seek: root.scTr(p + "/Track/SetSongPosition"),
+				en: root.scTr(p + "/ExternalScratchWheelScratchEnable"),
+				tc: root.scTr(p + "/ExternalScratchWheelTouch"),
+				mv: root.scTr(p + "/ExternalScratchWheelMove"),
+				engaged: false, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0,
+				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
+			}
+		}
+		return scDvsAt[d]
+	}
+	function scDvsReleaseDeck(d) {
+		const st = scDvsAt[d]
+		if (!st || !st.engaged) return
+		if (st.tc && st.tc.state) st.tc.state = false
+		if (st.en && !!st.en.state !== st.prevEnable) st.en.state = st.prevEnable
+		st.engaged = false
+		st.rem = 0
+		st.targetMs = -1
+		st.calTicks = 0
+		st.calStartPos = -1
+	}
+	function scDvsReleaseAll() {
+		for (let d = 1; d <= 4; d++) scDvsReleaseDeck(d)
+	}
+	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
+	function scDvsPollStatus() {
+		if (scDvsReq || typeof XMLHttpRequest !== "function") return
+		const x = new XMLHttpRequest()
+		scDvsReq = x
+		x.onreadystatechange = function() {
+			if (x.readyState !== XMLHttpRequest.DONE) return
+			root.scDvsReq = null
+			if (x.responseText) {
+				try {
+					const obj = JSON.parse(x.responseText)
+					if (obj && Array.isArray(obj.decks)) {
+						const map = {}
+						for (let i = 0; i < obj.decks.length; i++) {
+							const item = obj.decks[i]
+							if (item && item.deck >= 1 && item.deck <= 4) map[item.deck] = item
+						}
+						root.scDvsSnap = map
+					}
+				} catch (e) {}
+			}
+		}
+		x.open("GET", root.scDvsStatusUrl, true)
+		x.send()
+	}
+	function scDvsDriveDeck(d, now) {
+		const mode = scDvsModeFor(d)
+		if (!root.scHasDvs || mode === "off") { scDvsReleaseDeck(d); return }
+		const st = scDvsDeckProps(d)
+		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsReleaseDeck(d); return }
+		const ds = scDvsSnap[d]
+		if (!ds || !ds.active) {
+			if (st.engaged) { st.frameAt = now; st.rem = 0 }
+			return
+		}
+		const srVal = st.sr ? st.sr.value : 0
+		const posMs = (srVal > 0 && st.pos) ? (st.pos.unnormalized / srVal * 1000) : -1
+		if (!st.engaged) {
+			st.prevEnable = st.en ? !!st.en.state : false
+			if (st.en && !st.en.state) st.en.state = true
+			if (st.tc && !st.tc.state) st.tc.state = true
+			st.engaged = true
+			st.frameAt = now
+			st.rem = 0
+			st.targetMs = posMs
+			st.calTicks = 0
+			st.calStartPos = posMs
+			st.lastNeedleSeq = ds.needleSeq || 0
+		} else {
+			if (st.en && !st.en.state) st.en.state = true
+			if (st.tc && !st.tc.state) st.tc.state = true
+		}
+		if (ds.locked && ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq) {
+			st.lastNeedleSeq = ds.needleSeq
+			const len = st.len ? st.len.unnormalized : 0
+			if (srVal > 0 && len > 0 && st.seek && isFinite(ds.needleMs)) {
+				const lenMs = len / srVal * 1000
+				const target = Math.max(0, Math.min(ds.needleMs, Math.max(0, lenMs - 100)))
+				st.seek.value = target / lenMs
+				st.seekAt = now
+				st.frameAt = now
+				st.rem = 0
+				st.targetMs = target
+				st.calTicks = 0
+				st.calStartPos = -1
+				return
+			}
+		}
+		if (now - st.seekAt < 80) { st.frameAt = now; st.rem = 0; st.calTicks = 0; st.calStartPos = -1; return }
+		const pitch = typeof ds.pitch === "number" && isFinite(ds.pitch) ? ds.pitch : 0
+		if (ds.stopped || !ds.signal || Math.abs(pitch) < 0.015) {
+			st.frameAt = now
+			st.rem = 0
+			st.targetMs = posMs
+			st.calTicks = 0
+			st.calStartPos = -1
+			return
+		}
+		const dt = Math.max(1, Math.min(250, now - st.frameAt))
+		st.frameAt = now
+		// Online platter tick-scale calibration across boards (SC5000=20, PRIME 4~23.3, etc.).
+		if (posMs >= 0 && st.calStartPos >= 0 && Math.abs(st.calTicks) >= 4000) {
+			const moved = posMs - st.calStartPos
+			if (Math.abs(moved) >= 120 && (moved * st.calTicks > 0)) {
+				const ratio = st.calTicks / moved
+				if (ratio >= 5.0 && ratio <= 80.0) {
+					st.ticksPerMs = st.ticksPerMs * 0.65 + ratio * 0.35
+				}
+			}
+			st.calTicks = 0
+			st.calStartPos = posMs
+		} else if (posMs >= 0 && st.calStartPos < 0) {
+			st.calStartPos = posMs
+			st.calTicks = 0
+		}
+		if (st.targetMs < 0 && posMs >= 0) st.targetMs = posMs
+		if (st.targetMs >= 0) st.targetMs += pitch * dt
+		let stepMs = pitch * dt
+		if (posMs >= 0 && st.targetMs >= 0 && now - st.seekAt >= 200) {
+			const err = st.targetMs - posMs
+			if (Math.abs(err) > 1500) {
+				st.targetMs = posMs
+			} else {
+				stepMs += Math.max(-40, Math.min(40, err * 0.25))
+			}
+		}
+		stepMs = Math.max(-250, Math.min(250, stepMs))
+		const rawTicks = stepMs * st.ticksPerMs + st.rem
+		const ticks = Math.round(rawTicks)
+		st.rem = rawTicks - ticks
+		if (ticks > 0) {
+			st.mv.incValue(ticks, 0, 0, false, true, 0)
+			st.calTicks += ticks
+		} else if (ticks < 0) {
+			st.mv.decValue(-ticks, 0, 0, false, true, 0)
+			st.calTicks += ticks
+		}
+	}
+	Timer {
+		id: scDvsTimer
+		interval: 16; repeat: true
+		running: root.scDvsAnyActive
+		onTriggered: {
+			root.scDvsPollStatus()
+			const now = Date.now()
+			for (let d = 1; d <= 4; d++) root.scDvsDriveDeck(d, now)
+		}
+	}
 	// #55: retain the saved preference, but fail closed until a bounded native
 	// per-track adapter is verified. See AUTO_ANALYZE.md. No drive/toggle handler
 	// may submit a whole-library scan or guess an ITrackDataPtr payload.
@@ -6921,6 +7099,10 @@ SERVICES_MAIN = """
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
+			else if (key === "dvsDeck1" || key === "dvs_deck1") scDvsDeck1 = scDvsNormalize(val)
+			else if (key === "dvsDeck2" || key === "dvs_deck2") scDvsDeck2 = scDvsNormalize(val)
+			else if (key === "dvsDeck3" || key === "dvs_deck3") scDvsDeck3 = scDvsNormalize(val)
+			else if (key === "dvsDeck4" || key === "dvs_deck4") scDvsDeck4 = scDvsNormalize(val)
 			else if (key === "upfaderEcho") {
 				scUpfaderEcho = on
 				if (scHasMixer && scTransitionFxView && !!scTransitionFxView.enabled !== on)
@@ -7474,6 +7656,10 @@ SERVICES_MAIN = """
 		scTrackGainWatch = !!v.trackGainWatch
 		scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"
 		scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"
+		if (v.dvsDeck1 !== undefined) scDvsDeck1 = scDvsNormalize(v.dvsDeck1)
+		if (v.dvsDeck2 !== undefined) scDvsDeck2 = scDvsNormalize(v.dvsDeck2)
+		if (v.dvsDeck3 !== undefined) scDvsDeck3 = scDvsNormalize(v.dvsDeck3)
+		if (v.dvsDeck4 !== undefined) scDvsDeck4 = scDvsNormalize(v.dvsDeck4)
 		if (Array.isArray(v.featuresOff)) scFeaturesOff = v.featuresOff
 		if (v.shadowPausedFollow !== undefined) scHookFollows = v.shadowPausedFollow === true
 		scAutoAnalyze = !!v.autoAnalyze
@@ -7692,6 +7878,10 @@ SERVICES_MAIN = """
 		root.scPerformanceMode = "standard"
 		root.scPhonoA = "line"
 		root.scPhonoB = "line"
+		root.scDvsDeck1 = "off"
+		root.scDvsDeck2 = "off"
+		root.scDvsDeck3 = "off"
+		root.scDvsDeck4 = "off"
 		root.scHotCueParameterStems = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
@@ -7733,6 +7923,10 @@ SERVICES_MAIN = """
 			else if (key === "performance_mode") root.scPerformanceMode = ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0 ? val : "standard"
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
+			else if (key === "dvs_deck1") root.scDvsDeck1 = root.scDvsNormalize(val)
+			else if (key === "dvs_deck2") root.scDvsDeck2 = root.scDvsNormalize(val)
+			else if (key === "dvs_deck3") root.scDvsDeck3 = root.scDvsNormalize(val)
+			else if (key === "dvs_deck4") root.scDvsDeck4 = root.scDvsNormalize(val)
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
@@ -10836,6 +11030,38 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			values: ["5.4 Sinc", "5.3 Cubic"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scSrcMode))]
 			onSelected: function(index) { if (ids[index] !== root.scSrcMode) root.scRestartCall("srcMode=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "DVS Deck 1"
+			visible: root.scHasDvs
+			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
+			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck1))]
+			onSelected: function(index) { root.scCall("dvsDeck1=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "DVS Deck 2"
+			visible: root.scHasDvs
+			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
+			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck2))]
+			onSelected: function(index) { root.scCall("dvsDeck2=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "DVS Deck 3"
+			visible: root.scHasDvs && root.scCanFourDeck
+			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
+			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck3))]
+			onSelected: function(index) { root.scCall("dvsDeck3=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "DVS Deck 4"
+			visible: root.scHasDvs && root.scCanFourDeck
+			readonly property var ids: ["off", "auto", "serato", "traktor", "pioneer"]
+			values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scDvsDeck4))]
+			onSelected: function(index) { root.scCall("dvsDeck4=" + ids[index]) }
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
@@ -17703,7 +17929,7 @@ def edits(dev: bool):
         ('                        deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n',
          '                        deckConfig.activeDeckTrackPath + (module.scBeatJumpActive ? ("BeatJump/" + model.jumpAction) : ("Nudge%1".arg(model.direction)))\n'),
     ]
-    # BPM Decimals = 2 snaps near whole tempos; outside the window keep the stock value.
+    # BPM Decimals = 2 holds whole tempos over a calibrated plateau and ramps continuously between them.
     scaled["ControlSurfaceModules/ControlSurfaceModules/SpeedSlider.qml"] = [
         ('    property bool invert: false\n',
          '''    property bool invert: false
@@ -17729,15 +17955,26 @@ def edits(dev: bool):
 
         if (u === 0.0 || u === 0.5 || u === 1.0) return u
         const delta = B * r
-        const raw = B + (2.0 * u - 1.0) * delta
-        const k = Math.round(raw)
+        const low = B - delta
+        const high = B + delta
+        const raw = Math.max(low, Math.min(high, B + (2.0 * u - 1.0) * delta))
         const snapHalfTravelFraction = 0.05 / (124 * 0.08) // Calibrate at 124 BPM and +/-8%.
         const maxSnapBpm = 0.15 // Keep wide ranges precise even as each fader step grows.
         const threshold = Math.min(maxSnapBpm, snapHalfTravelFraction * delta)
-        if (raw < k - threshold || raw > k + threshold) return u
-        // A snap past the center or an endpoint would reverse at that fixed point.
-        if (u < 0.5 ? (k < B - delta || k > B) : (k < B || k > B + delta)) return u
-        return Math.max(0.0, Math.min(1.0, 0.5 + (k - B) / (2.0 * delta)))
+        const whole = Math.floor(raw)
+        // A fractional center or endpoint splits [whole, whole + 1] and must map to itself.
+        const lo = Math.max(whole, u < 0.5 ? low : B)
+        const hi = Math.min(whole + 1, u < 0.5 ? B : high)
+        const span = hi - lo
+        // Ramp continuously between plateaus so leaving a whole BPM never creates a cliff jump;
+        // keep at least half of even a shortened interval for the ramp (slope <= 2x).
+        const halfSpan = span * 0.5
+        const wLo = lo === whole ? Math.min(threshold, halfSpan) : 0
+        const wHi = hi === whole + 1 ? Math.min(threshold, halfSpan) : 0
+        const start = lo + wLo
+        const end = hi - wHi
+        const target = raw <= start ? lo : raw >= end ? hi : lo + span * (raw - start) / (end - start)
+        return Math.max(0.0, Math.min(1.0, 0.5 + (target - B) / (2.0 * delta)))
     }
 
     // #289: with Restore BPM on Sync Off (globalConfig, from /GUI/Scripted/EngineXRestoreBpm), a synced
