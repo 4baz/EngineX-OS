@@ -1356,25 +1356,36 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 	for slot := 0; slot < 8; slot++ {
 		hc := deck.HotCues[slot]
 		lp := deck.Loops[slot]
-		pairedLoop := hc != nil && lp != nil && math.Abs(lp.StartSamples-hc.Samples) <= float64(fastSR)/200
+		// Millisecond rounding can collapse a very short loop. A valid loop
+		// can also end before the Hot Cue within the 5 ms pairing window.
+		var hotMS, startMS, endMS uint32
+		if hc != nil {
+			hotMS = uint32(math.Round(hc.Samples * 1000 / float64(fastSR)))
+		}
+		if lp != nil {
+			startMS = uint32(math.Round(lp.StartSamples * 1000 / float64(fastSR)))
+			endMS = uint32(math.Round(lp.EndSamples * 1000 / float64(fastSR)))
+			if endMS <= startMS {
+				lp = nil
+			}
+		}
+		pairedLoop := hc != nil && lp != nil && endMS > hotMS && math.Abs(lp.StartSamples-hc.Samples) <= float64(fastSR)/200
 		if !hasHot[slot+1] && hc != nil {
 			cue := rekordbox.Cue{
 				HotCue:   uint32(slot + 1),
-				TimeMS:   uint32(math.Round(hc.Samples * 1000 / float64(fastSR))),
+				TimeMS:   hotMS,
 				Name:     hc.Name,
 				Color:    hc.Color,
 				Extended: true,
 			}
 			if pairedLoop {
 				cue.Loop = true
-				cue.EndMS = uint32(math.Round(lp.EndSamples * 1000 / float64(fastSR)))
+				cue.EndMS = endMS
 				cue.Active = lp.Active
 			}
 			extra = append(extra, cue)
 		}
 		if lp != nil && !pairedLoop {
-			startMS := uint32(math.Round(lp.StartSamples * 1000 / float64(fastSR)))
-			endMS := uint32(math.Round(lp.EndSamples * 1000 / float64(fastSR)))
 			if !hasMemLoop[[2]uint32{startMS, endMS}] {
 				hasMemLoop[[2]uint32{startMS, endMS}] = true
 				hasMemLoopStart[startMS] = true
