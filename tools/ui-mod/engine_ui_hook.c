@@ -63,6 +63,7 @@
 #include "live_tap.h"
 #include "tap4.h"
 #include "reverb_time.h"
+#include "jog_nudge.h"
 #include "flac_guard.h"
 #include "hook_features.h"
 #include "drive_protect.h"
@@ -401,6 +402,8 @@ static int player_board(void);
 
 static int phono_mode[2];
 static uint32_t reverb_off_tail_mode; // #369, live-polled atomic (0=stock, 1=5-8s, 2=8-12s, 3=follow)
+static uint32_t jog_nudge_curve_mode; // #391, live-polled atomic (0=stock, 1=cdj)
+static uint32_t jog_nudge_max_mode;   // #391, live-polled atomic (0=100%, 1=150%, 2=200%)
 static int phono_is_player;
 static int phono_exit_mute;
 static struct sc_phono_state phono_state;
@@ -2647,6 +2650,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
+    uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
     if (f) {
@@ -2660,6 +2664,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "reverb_off_tail=", 16)) rev_off_tail = (uint32_t)sc_reverb_parse_off_tail(line + 16);
+            else if (!strncmp(line, "jog_nudge_curve=", 16)) j_curve = (uint32_t)sc_jog_nudge_parse_curve(line + 16);
+            else if (!strncmp(line, "jog_nudge_max=", 14)) j_max = (uint32_t)sc_jog_nudge_parse_max(line + 14);
             else if (dp_setting_line(line) >= 0) dprot = dp_setting_line(line);
             else if (!strncmp(line, "bt_out=", 7)) {
                 int n = atoi(line + 7);
@@ -2710,6 +2716,9 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&reverb_off_tail_mode,
                      (!player_bypass && hf_on(HF_REVERB_TAIL)) ? rev_off_tail : (uint32_t)SC_REVERB_OFF_STOCK,
                      __ATOMIC_RELEASE);
+    int jog_ok = player_bypass && hf_on(HF_JOG_NUDGE);
+    __atomic_store_n(&jog_nudge_curve_mode, jog_ok ? j_curve : (uint32_t)SC_JOG_CURVE_STOCK, __ATOMIC_RELEASE);
+    __atomic_store_n(&jog_nudge_max_mode,   jog_ok ? j_max   : (uint32_t)SC_JOG_MAX_100,     __ATOMIC_RELEASE);
 #ifndef ENGINE_UI_HOOK_TEST
     static int logged_phono_a = -1, logged_phono_b = -1;
     if (eff_phono_a != logged_phono_a || eff_phono_b != logged_phono_b) {
@@ -2964,7 +2973,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -3531,6 +3540,8 @@ static uint32_t stems_feature_jump[2];
 static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
 static uint32_t reverb_time_jump[2]; // #207 / #369, see reverb_time.h
+static uint32_t jog_wheel_jump[2];   // #391 JogWheelScratchControl mode==1, see jog_nudge.h
+static uint32_t jog_motor_off_jump[2]; // #391 MotorizedPlatterScratchControl Motor-Off, see jog_nudge.h
 
 // stagelinq-timeout: "movw r1, #<ms>" for the StageLinQ peer expiry chosen as StageLinQ
 // Timeout on the deck or in the console (settings.conf stagelinq_timeout=10|15|20|30, in s).
@@ -5519,6 +5530,71 @@ A32_ONLY static void prepare_reverb_time(uintptr_t base, size_t page) {
     }
 }
 
+// #391: audio-rate leaf callbacks for JogWheelScratchControl (SC5000/SC6000) and
+// MotorizedPlatterScratchControl Motor-Off (SC5000M/SC6000M). Zero alloc/locks/I/O.
+A32_ONLY static double sc_jog_wheel_eval_hook(double rpm, double sens) {
+    uint32_t curve = __atomic_load_n(&jog_nudge_curve_mode, __ATOMIC_RELAXED);
+    uint32_t max_id = __atomic_load_n(&jog_nudge_max_mode, __ATOMIC_RELAXED);
+    return sc_jog_nudge_speed(rpm, sens, curve, max_id);
+}
+
+A32_ONLY static double sc_jog_motor_off_eval_hook(double stock_speed) {
+    uint32_t curve = __atomic_load_n(&jog_nudge_curve_mode, __ATOMIC_RELAXED);
+    uint32_t max_id = __atomic_load_n(&jog_nudge_max_mode, __ATOMIC_RELAXED);
+    return sc_jog_nudge_motor_off_speed(stock_speed, curve, max_id);
+}
+
+AZ04_EXEMPT("hardware N/A: Gen-1 standalone players JP07/JP08/JP13/JP14 only")
+A32_ONLY static void prepare_jog_nudge(uintptr_t base, size_t page) {
+    uint32_t init_curve = SC_JOG_CURVE_STOCK, init_max = SC_JOG_MAX_100;
+    if (player_board() && hf_on(HF_JOG_NUDGE)) {
+        FILE *f = fopen(four_deck_settings, "r");
+        if (f) {
+            char line[128];
+            while (fgets(line, sizeof line, f)) {
+                if (!strncmp(line, "jog_nudge_curve=", 16))
+                    init_curve = (uint32_t)sc_jog_nudge_parse_curve(line + 16);
+                else if (!strncmp(line, "jog_nudge_max=", 14))
+                    init_max = (uint32_t)sc_jog_nudge_parse_max(line + 14);
+            }
+            fclose(f);
+        }
+    }
+    __atomic_store_n(&jog_nudge_curve_mode, init_curve, __ATOMIC_RELEASE);
+    __atomic_store_n(&jog_nudge_max_mode,   init_max,   __ATOMIC_RELEASE);
+    if (!player_board() || !hf_on(HF_JOG_NUDGE)) return;
+    int got_wheel = 0, got_moff = 0;
+    for (unsigned i = 0; i < build->edit_count; i++) {
+        const struct engine_edit *e = &build->edits[i];
+        if (e->replacement == (const char *)jog_wheel_jump) {
+            const void *site = (const void *)(base + e->offset);
+            if (!sc_jog_wheel_context(site)) continue;
+            uint32_t code[SC_JOG_WHEEL_CODE_WORDS];
+            sc_jog_wheel_code(code, (uint32_t)(base + e->offset + 60u),
+                              (uint32_t)(uintptr_t)sc_jog_wheel_eval_hook);
+            jog_wheel_jump[0] = 0xe51ff004u;
+            jog_wheel_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
+            got_wheel = jog_wheel_jump[1] != 0;
+        } else if (e->replacement == (const char *)jog_motor_off_jump) {
+            const void *site = (const void *)(base + e->offset);
+            if (!sc_jog_motor_off_context(site)) continue;
+            uint32_t b_word = ((const uint32_t *)site)[2];
+            int32_t imm24 = (int32_t)(b_word & 0x00ffffffu);
+            if (imm24 & 0x00800000) imm24 |= (int32_t)0xff000000u;
+            uint32_t resume_pc = (uint32_t)(base + e->offset + 8u + 8u + (uint32_t)(imm24 << 2));
+            uint32_t code[SC_JOG_MOTOR_OFF_CODE_WORDS];
+            sc_jog_motor_off_code(code, resume_pc,
+                                  (uint32_t)(uintptr_t)sc_jog_motor_off_eval_hook);
+            jog_motor_off_jump[0] = 0xe51ff004u;
+            jog_motor_off_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
+            got_moff = jog_motor_off_jump[1] != 0;
+        }
+    }
+    if (got_wheel || got_moff)
+        fprintf(stderr, "engine-ui-hook: jog nudge curve=%u max=%u (wheel=%s motor_off=%s)\n",
+                init_curve, init_max, got_wheel ? "ok" : "skip", got_moff ? "ok" : "skip");
+}
+
 AZ04_EXEMPT("stock AZ04: getConfig already provides Stems/SweepFX/StemsEQ (and 4-deck on JP24); Limiter/Zoom30 are in edits_az04")
 A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
     // getConfig's common return path runs after every model's constructor.
@@ -5779,6 +5855,9 @@ static const struct engine_edit edits_540[] = {
     {0x1a4ca28u, "\x4e\x01\x00\x1a", "\x4e\x01\x00\xea", 4, EDIT_ONE, HF_FOUR_DECK},
     // #207 Reverb (Classic) decay formula
     {0x1825ac8u, "\x67\x7a\x37\xee\x5f\x8a\x9f\xed", (const char *)reverb_time_jump, 8, EDIT_REVERB, HF_REVERB_TAIL},
+    // #391 Outer-ring JogWheel PlayNudge (JP07/JP13) and MotorizedPlatter Motor-Off PlayNudge (JP08/JP14)
+    {0xfe6ab8u, "\x20\x1b\xd5\xed\xc7\x3b\xdf\xed", (const char *)jog_wheel_jump, 8, EDIT_JOG_NUDGE, HF_JOG_NUDGE},
+    {0xec0b20u, "\x4a\x3e\x84\xe2\x02\x0b\x53\xed", (const char *)jog_motor_off_jump, 8, EDIT_JOG_NUDGE, HF_JOG_NUDGE},
     // #336 S17 InstantDoubleControl
     {0xdd1b78u, "\x00\x10\xa0\xe3", "\x00\x10\xe0\xe3", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
     {0xdc5660u, "\x70\x00\x00\xba", "\x70\x00\x00\xda", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
@@ -6667,6 +6746,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_AUX] = aux_ready;
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
+    ready[EDIT_JOG_NUDGE] = player_board(); // #391: standalone players JP07/JP08/JP13/JP14 only
     ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381 / Filter Reverb: NH08 on 5.4.0, NH08S / NH10 on 5.4.0-sclive4, nothing else
     for (unsigned i = 0; i < build->edit_count; i++)
         if (!edit_group_stock(base, build->edits[i].group)) ready[build->edits[i].group] = 0;
@@ -6681,6 +6761,8 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
         if (e->replacement == (const char *)stems_feature_jump && !stems_feature_jump[1]) continue;
         if (e->replacement == (const char *)shadow_sync_play_jump && !shadow_sync_play_jump[1]) continue;
         if (e->replacement == (const char *)reverb_time_jump && !reverb_time_jump[1]) continue;
+        if (e->replacement == (const char *)jog_wheel_jump && !jog_wheel_jump[1]) continue;
+        if (e->replacement == (const char *)jog_motor_off_jump && !jog_motor_off_jump[1]) continue;
         if (e->replacement == (const char *)stagelinq_timeout_movw && !stagelinq_timeout_movw[0]) continue;
         char *at = (char *)(base + e->offset);
         if (edit_state(base, e) != 1) continue;
@@ -6938,6 +7020,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_shadow_sync_play(base, page);
     AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
     prepare_reverb_time(base, page);
+    AZ04_EXEMPT("hardware N/A: Gen-1 standalone players JP07/JP08/JP13/JP14 only")
+    prepare_jog_nudge(base, page);
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
     prepare_stagelinq_timeout();
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};

@@ -26,6 +26,7 @@ var copyUIEnums = map[string][]string{
 	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
+	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains,
@@ -87,7 +88,7 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs",
+	case "upfaderEcho", "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
 		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
 	case "stemsEqMode":
@@ -98,7 +99,7 @@ func copyUISupported(key, board string) bool {
 		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
 	case "fineTempoMode", "fineTempoRange":
 		return c.BeatJumpPads
-	case "pairedView":
+	case "pairedView", "jogNudgeCurve", "jogNudgeMax":
 		return playerBoards[board]
 	case "fourDeckWaveform", "shadowMode":
 		return c.FourDeck

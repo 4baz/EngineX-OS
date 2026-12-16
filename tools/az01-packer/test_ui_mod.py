@@ -2456,7 +2456,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
         # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 2 #381/Filter Reverb Mixstream sites
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=21 ;; NH08) applied=32 ;; *) applied=30 ;; esac", gate)
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=23 ;; NH08) applied=32 ;; *) applied=30 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_gen2_release_gate_expected_edits_for_each_image(self):
@@ -25642,6 +25642,19 @@ console.log("OK_PENDING_BPM_460");
             res = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("OK_PENDING_BPM_460", res.stdout)
+
+    def test_jog_nudge_curve_and_max_qml_rows(self):
+        # #391: player-gated QML rows for Jog Nudge Curve (Stock/CDJ) and Jog Max Bend (100%/150%/200%).
+        self.assertIn('objectName: "EngineX_JogNudgeCurve"', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('objectName: "EngineX_JogNudgeMax"', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("jog-nudge")', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('ids: ["stock", "cdj"]', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('ids: ["100", "150", "200"]', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('scJogNudgeCurve', bp.SERVICES_MAIN)
+        self.assertIn('scJogNudgeMax', bp.SERVICES_MAIN)
+        d = bp.load_dict()
+        for key in ("Jog Nudge Curve", "Jog Max Bend", "Stock", "CDJ"):
+            self.assertIn(key, d, f"missing i18n.tsv row for {key}")
 
 
 if __name__ == "__main__":

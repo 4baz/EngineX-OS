@@ -48,6 +48,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "dsp_smooth.h"
 #include "master_limiter.h"
 #include "phono_output.h"
+#include "jog_nudge.h"
 #include "pioneer_fx.h"
 #include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
@@ -106,6 +107,8 @@ static void master_block(unsigned frames)
      * including source-rate publication for a capture/master handoff. */
     if (sc_tap_capture_has_signal(capture_samples, frames, 8u, SC_PHONO_FMT_S32_LE))
         sc_tap_push_capture_rate(&tap, capture_samples, frames, 8u, SC_PHONO_FMT_S32_LE, 48000u);
+    observed = (float)sc_jog_nudge_speed(180.0, 1.0, SC_JOG_CURVE_CDJ, SC_JOG_MAX_150) +
+               (float)sc_jog_nudge_motor_off_speed(1.10, SC_JOG_CURVE_CDJ, SC_JOG_MAX_150);
 }
 
 int main(void)

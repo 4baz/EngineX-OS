@@ -211,6 +211,8 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tRestoreBpm"></b><span class="sub" data-i18n="sRestoreBpm"></span></div><label class="sw"><input type="checkbox" data-toggle="restoreBpmOnUnsync"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertLeft"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertLeft"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertRight"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertRight"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tJogNudgeCurve"></b><span class="sub" data-i18n="sJogNudgeCurve"></span></div><select id="jogNudgeCurve" data-i18n-aria="tJogNudgeCurve"><option value="stock" data-i18n="jogCurveStock"></option><option value="cdj">CDJ</option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tJogNudgeMax"></b><span class="sub" data-i18n="sJogNudgeMax"></span></div><select id="jogNudgeMax" data-i18n-aria="tJogNudgeMax"><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tReverbOffTail"></b><span class="sub" data-i18n="sReverbOffTail"></span></div><select id="reverbOffTail" data-i18n-aria="tReverbOffTail"><option value="off" data-i18n="cfxOff"></option><option value="5-8s">5–8 s</option><option value="8-12s">8–12 s</option><option value="follow" data-i18n="revOffFollow"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"></select></div>
@@ -534,6 +536,11 @@ fxBeats:['Default (Off)','默认（关闭）','預設（關閉）','Predetermina
 tReverbOffTail:['Reverb Off Tail','混响关闭尾音','混響關閉尾音','Cola de Reverb al apagar'],
 sReverbOffTail:['Classic Beat FX Reverb tail after switching FX OFF while new incoming audio stays dry (Off = stock, 5–8 s, 8–12 s, or Follow Knob); applies right away','关闭经典节拍效果 Reverb 后让已有混响自然衰减（新输入音频保持干声）：关闭 = 原厂、5–8 秒、8–12 秒或跟随时间旋钮，立即生效','關閉經典節拍效果 Reverb 後讓已有混響自然衰減（新輸入音訊保持乾聲）：關閉 = 原廠、5–8 秒、8–12 秒或跟隨時間旋鈕，立即生效','Cola natural de Reverb Beat FX al apagar FX mientras el audio entrante sigue seco (Desactivado = fábrica, 5–8 s, 8–12 s o Seguir perilla); se aplica al instante'],
 revOffFollow:['Follow Knob','跟随旋钮','跟隨旋鈕','Seguir perilla'],
+tJogNudgeCurve:['Jog Nudge Curve','转盘微调曲线','轉盤微調曲線','Curva de nudge del jog'],
+sJogNudgeCurve:['Outer-ring jog nudge response on standalone players (Stock linear or CDJ progressive: finer small touches, stronger fast turns; Motor-Off on M models); scratch, Shift+Jog, and pitch-bend buttons stay stock','独立播放器外圈转盘推拉响应曲线（原厂线性或 CDJ 渐进：轻推更细腻、快推更强；M 机型在关闭马达时生效）；搓盘、Shift+转盘与弯音键保持原厂','獨立播放器外圈轉盤推拉響應曲線（原廠線性或 CDJ 漸進：輕推更細膩、快推更強；M 機型在關閉馬達時生效）；搓盤、Shift+轉盤與彎音鍵保持原廠','Curva de respuesta del aro exterior en reproductores (Original lineal o CDJ progresiva: toques finos más suaves, giros rápidos más fuertes; Motor Off en modelos M); scratch, Shift+Jog y botones pitch-bend sin cambios'],
+jogCurveStock:['Stock','原厂','原廠','Original'],
+tJogNudgeMax:['Jog Max Bend','转盘最大弯音','轉盤最大彎音','Bend máximo del jog'],
+sJogNudgeMax:['Maximum forward outer-ring nudge speed bend on standalone players (100% stock = 2.0x, 150% = 2.5x, 200% = 3.0x); independent of Nudge Sensitivity','独立播放器外圈转盘正向最大弯音上限（原厂 100% = 2.0x、150% = 2.5x、200% = 3.0x），不受灵敏度下调限制','獨立播放器外圈轉盤正向最大彎音上限（原廠 100% = 2.0x、150% = 2.5x、200% = 3.0x），不受靈敏度下調限制','Bend máximo hacia adelante en el aro exterior (100% original = 2.0x, 150% = 2.5x, 200% = 3.0x); independiente de la sensibilidad'],
 tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jump','Pitch Bend 按鍵改為 Beat Jump','Pitch Bend → Beat Jump'],
 sPitchBendBeatJump:['Mixstream: - / + pitch-bend buttons trigger Beat Jump back/forward (Shift keeps Speed Range)','Mixstream：- / + 推音按键改为前后 Beat Jump（按住 Shift 仍调速度范围）','Mixstream：- / + 推音按鍵改為前後 Beat Jump（按住 Shift 仍調速度範圍）','Mixstream: los botones - / + de pitch bend hacen Beat Jump atrás/adelante (Shift mantiene Speed Range)'],
 tFxOffOnLoad:['FX Off on Track Load','载入时关闭效果','載入時關閉效果','Apagar FX al cargar'],
@@ -794,6 +801,7 @@ hfd_drive_protect:['Hardens local track caching (150 MiB cap, /data headroom res
 hfd_dsp_guards:['DSP guards and master chain: Fader Echo, Color FX, Auto-Gain, Soft Clipper, Live Stream.','DSP 保护与主输出链：Fader Echo、Color FX、Auto-Gain、Soft Clipper、直播。','DSP 保護與主輸出鏈：Fader Echo、Color FX、Auto-Gain、Soft Clipper、直播。','Protecciones DSP y cadena master: Fader Echo, Color FX, Auto-Gain, Soft Clipper, Live Stream.'],
 hfd_phono_out:['Native inverse-RIAA PHONO output on Gen-1 players (SC5000/SC6000, Layer A & Layer B independently). Off: stock 2 Vrms Line output.','第一代独立播放器（SC5000/SC6000）原生反 RIAA 唱放输出（Layer A / B 独立切换）。关闭后恢复 2 Vrms Line 输出。','第一代獨立播放器（SC5000/SC6000）原生反 RIAA 唱放輸出（Layer A / B 獨立切換）。關閉後恢復 2 Vrms Line 輸出。','Salida PHONO con inversa RIAA nativa en reproductores Gen-1 (SC5000/SC6000, Layer A y B independientes). Desactivado: salida Line de 2 Vrms.'],
 hfd_reverb_tail:['Longer Reverb tail (#207): above 82 % of its knob the stock Reverb (Classic) rings out for up to about 28 s, all-in-ones only. Off: Engine\'s own Reverb.','更长的 Reverb 尾音（#207）：旋钮超过 82% 时，原厂 Reverb（Classic）可延续约 28 秒，仅限一体机。关闭后为 Engine 原厂 Reverb。','更長的 Reverb 尾音（#207）：旋鈕超過 82% 時，原廠 Reverb（Classic）可延續約 28 秒，僅限一體機。關閉後為 Engine 原廠 Reverb。','Cola de Reverb más larga (#207): por encima del 82 % del mando, el Reverb (Classic) original suena hasta unos 28 s, solo en equipos todo en uno. Desactivado: el Reverb original de Engine.'],
+hfd_jog_nudge:['Selectable CDJ-style outer-ring jog nudge curve and higher max nudge bend on standalone players (SC5000/SC6000; Motor-Off on M models). Off: stock linear nudge.','独立播放器外圈转盘 CDJ 风格推拉曲线与更高最大弯音上限（SC5000/SC6000；M 机型关闭马达时生效）。关闭后为原厂线性推拉。','獨立播放器外圈轉盤 CDJ 風格推拉曲線與更高最大彎音上限（SC5000/SC6000；M 機型關閉馬達時生效）。關閉後為原廠線性推拉。','Curva progresiva estilo CDJ y mayor bend máximo para el aro exterior del jog en reproductores independientes (SC5000/SC6000; Motor Off en modelos M). Desactivado: nudge lineal de fábrica.'],
 hfd_alsa_timestamp:['ALSA time stamps from the monotonic clock.','ALSA 时间戳改用单调时钟。','ALSA 時間戳改用單調時鐘。','Marcas de tiempo ALSA del reloj monotónico.'],
 hfd_thread_tuning:['Engine background threads at lower priority.','降低 Engine 后台线程优先级。','降低 Engine 背景執行緒優先權。','Hilos en segundo plano de Engine con menor prioridad.'],
 hfd_sqlite_tuning:['Faster SQLite settings for Engine\'s databases.','为 Engine 数据库使用更快的 SQLite 设置。','為 Engine 資料庫使用更快的 SQLite 設定。','Ajustes de SQLite más rápidos para las bases de datos de Engine.'],
@@ -1101,6 +1109,9 @@ function showUI(v){lastUI=v;
  const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');
  $('phonoA').closest('.setting').hidden=phonoHide;$('phonoB').closest('.setting').hidden=phonoHide;
  setVal('phonoA',v.phonoA||'line');setVal('phonoB',v.phonoB||'line');
+ const jogNudgeHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('jog-nudge');
+ $('jogNudgeCurve').closest('.setting').hidden=jogNudgeHide;$('jogNudgeMax').closest('.setting').hidden=jogNudgeHide;
+ setVal('jogNudgeCurve',v.jogNudgeCurve||'stock');setVal('jogNudgeMax',v.jogNudgeMax||'100');
  const hasJog=caps.jogWheel!==undefined?!!caps.jogWheel:!v.player;
  const hasDualJog=hasJog&&(caps.mixer!==undefined?!!caps.mixer:!v.player);
  const jLeft=tg('jogInvertLeft'),jRight=tg('jogInvertRight');
@@ -1161,6 +1172,8 @@ for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
 for(const id of CFX_IDS)$(id).onchange=()=>action(async()=>showUI(await post('ui?'+id+'='+encodeURIComponent($(id).value))));
 $('reverbOffTail').onchange=()=>action(async()=>showUI(await post('ui?reverbOffTail='+encodeURIComponent($('reverbOffTail').value))));
+$('jogNudgeCurve').onchange=()=>action(async()=>showUI(await post('ui?jogNudgeCurve='+encodeURIComponent($('jogNudgeCurve').value))));
+$('jogNudgeMax').onchange=()=>action(async()=>showUI(await post('ui?jogNudgeMax='+encodeURIComponent($('jogNudgeMax').value))));
 $('deckBarAction').onchange=()=>action(async()=>showUI(await post('ui?deckBarAction='+encodeURIComponent($('deckBarAction').value))))
 $('fineTempoRange').onchange=()=>action(async()=>showUI(await post('ui?fineTempoRange='+encodeURIComponent($('fineTempoRange').value))))
 const isPhonoMode=v=>v==='2mv'||v==='5mv'||v==='10mv'||v==='20mv';

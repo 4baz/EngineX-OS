@@ -714,7 +714,8 @@ export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30}
 # #336 S17: +2 InstantDouble remote TrackLength edits on all models.
 # #381 / Filter Reverb: the two Mixstream edits are strictly board-gated to NH08/NH08S/NH10.
 # #477: replaced 2 static isReadOnly->false edits with 1 onDevicesAdded RO branch edit (-1 net).
-case $PRODUCT in JP07|JP08|JP13|JP14) applied=21 ;; NH08) applied=32 ;; *) applied=30 ;; esac
+# #391: +2 outer-ring/motor-off jog nudge sites strictly board-gated to players (JP07/JP08/JP13/JP14).
+case $PRODUCT in JP07|JP08|JP13|JP14) applied=23 ;; NH08) applied=32 ;; *) applied=30 ;; esac
 export UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900} EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"

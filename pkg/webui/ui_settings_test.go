@@ -2735,3 +2735,73 @@ func TestAppleMusicNativeFallbackStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestJogNudgeCurveAndMaxSetting(t *testing.T) {
+	origCompat := deviceCompatiblePath
+	t.Cleanup(func() { deviceCompatiblePath = origCompat })
+
+	// 1. Standalone player (SC6000 / JP13): defaults, round-trip, invalid rejection, settings_copy export.
+	dir := t.TempDir()
+	compat := filepath.Join(dir, "compatible")
+	if err := os.WriteFile(compat, []byte("inmusic,jp13\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat
+
+	srv := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.JogNudgeCurve != "stock" || v.JogNudgeMax != "100" {
+		t.Fatalf("unexpected defaults on JP13: code=%d curve=%q max=%q", code, v.JogNudgeCurve, v.JogNudgeMax)
+	}
+	for _, q := range []string{"jogNudgeCurve=invalid", "jogNudgeMax=250", "jogNudgeMax=0"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 400 {
+			t.Fatalf("expected 400 for %s, got %d", q, code)
+		}
+	}
+	if code, v := uiPost(t, srv.URL, "jogNudgeCurve=cdj&jogNudgeMax=150"); code != 200 || v.JogNudgeCurve != "cdj" || v.JogNudgeMax != "150" {
+		t.Fatalf("set cdj/150 failed: code=%d curve=%q max=%q", code, v.JogNudgeCurve, v.JogNudgeMax)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || !slices.Contains(splitLines(conf), "jog_nudge_curve=cdj") || !slices.Contains(splitLines(conf), "jog_nudge_max=150") {
+		t.Fatalf("settings.conf missing jog_nudge_*: %q %v", string(conf), err)
+	}
+	// Reload persists across server restart and exports in copyUIExport.
+	fresh := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer fresh.Close()
+	loaded := fresh.loadUI()
+	if loaded.JogNudgeCurve != "cdj" || loaded.JogNudgeMax != "150" {
+		t.Fatalf("lost on reload: curve=%q max=%q", loaded.JogNudgeCurve, loaded.JogNudgeMax)
+	}
+	exported := copyUIExport(loaded)
+	if string(exported["jogNudgeCurve"]) != `"cdj"` || string(exported["jogNudgeMax"]) != `"150"` {
+		t.Fatalf("expected jogNudge* in copyUIExport, got %s %s", exported["jogNudgeCurve"], exported["jogNudgeMax"])
+	}
+	if !copyUISupported("jogNudgeCurve", "SC6000") || !copyUISupported("jogNudgeMax", "SC5000M") {
+		t.Fatal("jogNudge* must be supported on player boards")
+	}
+	if copyUISupported("jogNudgeCurve", "PRIME4") || copyUISupported("jogNudgeMax", "SCLIVE4") {
+		t.Fatal("jogNudge* must be skipped on non-player boards")
+	}
+
+	// 2. Non-player console (SCLIVE4 / JP21): rejects non-default curve/max and clamps stored values to stock.
+	dir2 := t.TempDir()
+	compat2 := filepath.Join(dir2, "compatible")
+	if err := os.WriteFile(compat2, []byte("inmusic,jp21\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat2
+	if err := os.WriteFile(filepath.Join(dir2, "settings.conf"), []byte("jog_nudge_curve=cdj\njog_nudge_max=200\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv2 := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir2, StateDir: t.TempDir()}, nil))
+	defer srv2.Close()
+	if code, v := uiPost(t, srv2.URL, ""); code != 200 || v.JogNudgeCurve != "stock" || v.JogNudgeMax != "100" {
+		t.Fatalf("console must clamp jogNudge* to stock/100: code=%d curve=%q max=%q", code, v.JogNudgeCurve, v.JogNudgeMax)
+	}
+	for _, q := range []string{"jogNudgeCurve=cdj", "jogNudgeMax=150"} {
+		if code, _ := uiPost(t, srv2.URL, q); code != 400 {
+			t.Fatalf("console must reject %s with 400, got %d", q, code)
+		}
+	}
+}
