@@ -197,7 +197,9 @@ static inline int sc_tap_connect(struct sc_tap *t, const char *path) {
     } else if (!S_ISFIFO(st.st_mode)) {
         return 0;
     }
-    int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    int fd;
+    while ((fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)) < 0 &&
+           errno == EINTR) {}
     if (fd < 0) return 0; /* ENXIO: no reader yet */
     if (fstat(fd, &st) || !S_ISFIFO(st.st_mode)) { close(fd); return 0; } /* swapped since lstat */
     t->fd = fd;
@@ -263,7 +265,10 @@ static inline uint32_t sc_tap_drain_once(struct sc_tap *t, const char *path) {
         __atomic_store_n(&t->tail, t->tail + used, __ATOMIC_RELEASE);
         t->phase -= used;
         if (!n) return written;
-        ssize_t w = write(t->fd, out, (size_t)n * 4);
+        /* Interrupted before transfer: the reader is still present and the
+         * ring tail has advanced. Retry this exact chunk on the drain worker. */
+        ssize_t w;
+        while ((w = write(t->fd, out, (size_t)n * 4)) < 0 && errno == EINTR) {}
         if (w < 0) {
             if (errno == EAGAIN) { t->dropped += n; return written; } /* reader is slow: drop */
             sc_tap_off(t); /* EPIPE: reader gone */

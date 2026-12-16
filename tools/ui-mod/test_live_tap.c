@@ -18,12 +18,17 @@
 #ifndef PIPE_BUF
 #define PIPE_BUF 4096
 #endif
-static int posix_split;
+static int posix_split, interrupt_once;
 static ssize_t posix_pipe_write(int fd, const void *buf, size_t n);
 #define write posix_pipe_write
 #include "live_tap.h"
 #undef write
 static ssize_t posix_pipe_write(int fd, const void *buf, size_t n) {
+    if (interrupt_once) {
+        interrupt_once = 0;
+        errno = EINTR;
+        return -1;
+    }
     if (posix_split && n > PIPE_BUF) n -= 3;
     return write(fd, buf, n);
 }
@@ -113,6 +118,22 @@ int main(void) {
     assert(!lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size == 4);
     unlink(path);
     assert(!mkfifo(path, 0644));
+
+    /* A signal before the first byte is not a lost reader. The same chunk
+     * must be sent once, with no disconnect or new rate probe. */
+    int reader = open(path, O_RDONLY | O_NONBLOCK);
+    assert(reader >= 0 && sc_tap_connect(&tap, path));
+    tap.rate = SC_TAP_OUT_RATE;
+    float samples[] = {0.125f, -0.5f, 0.75f};
+    assert(sc_tap_push(&tap, samples, NULL, 3));
+    interrupt_once = 1;
+    assert(sc_tap_drain_once(&tap, path) == 2);
+    int16_t pcm[6];
+    assert(tap.on && !interrupt_once && read(reader, pcm, sizeof pcm) == 8);
+    assert(pcm[0] == 4096 && pcm[1] == 4096 && pcm[2] == -16384 && pcm[3] == -16384);
+    assert(sc_tap_drain_once(&tap, path) == 0 && tap.dropped == 0);
+    sc_tap_off(&tap);
+    close(reader);
 
     /* 3. 96 kHz device -> 48 kHz: 1 s rate probe, then live audio, L/R kept apart. */
     size_t cap = 48000 * 4;
