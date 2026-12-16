@@ -733,7 +733,17 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/report/offlineplays", g.reportOfflinePlays)
 	g.mux.HandleFunc("GET /v1/stream/{file}", g.stream)
 	// Engine reads a category list as a JSON array and fails on anything else.
-	for _, category := range []string{"featured", "genres", "moods", "rising"} {
+	// Beatport exposes Featured (Charts, Curated Playlists, Top 100) and Genres (#459);
+	// other scopes keep returning empty arrays/pages.
+	g.mux.HandleFunc("GET /v1/featured", g.categoryList)
+	g.mux.HandleFunc("GET /v1/featured/{path}", g.categoryDetail)
+	g.mux.HandleFunc("GET /v1/featured/{path}/playlists", g.categoryPlaylists)
+	g.mux.HandleFunc("GET /v1/featured/{path}/tracks", g.categoryTracks)
+	g.mux.HandleFunc("GET /v1/genres", g.categoryList)
+	g.mux.HandleFunc("GET /v1/genres/{path}", g.categoryDetail)
+	g.mux.HandleFunc("GET /v1/genres/{path}/playlists", g.categoryPlaylists)
+	g.mux.HandleFunc("GET /v1/genres/{path}/tracks", g.categoryTracks)
+	for _, category := range []string{"moods", "rising"} {
 		g.mux.HandleFunc("GET /v1/"+category, func(w http.ResponseWriter, r *http.Request) { respond(w, []any{}) })
 	}
 	g.mux.HandleFunc("/v1/", g.emptyPage)
@@ -1886,6 +1896,13 @@ func (g *tidalGateway) playlists(w http.ResponseWriter, r *http.Request) {
 	if scope != "deezer" && len(sessions) == 0 {
 		add(playlistJSON(hintPlaylist, hintTitle(scope), "手机打开 http://"+lanHost()+":8080 登录后，歌单会出现在这里", 0))
 	}
+	if scope == "beatport" && len(sessions) > 0 && len(items) == 0 && partialErr == nil {
+		title, desc := g.beatportEmptyNotice(r.Context(), sessions)
+		ref := playlistRef{provider: listNoticeProvider, list: providers.Playlist{ID: "beatport:empty", Title: title}}
+		v := g.refJSON(g.addPlaylist(ref), ref)
+		v["description"] = desc
+		add(v)
+	}
 	if partialErr != nil {
 		title, hint := g.incompleteMessage(partialProvider, partialErr)
 		ref := playlistRef{provider: listNoticeProvider, list: providers.Playlist{ID: scope, Title: title}}
@@ -2508,6 +2525,233 @@ func (g *tidalGateway) ownerNetease() (*Session, *providers.Netease) {
 	return nil, nil
 }
 
+// ownerBeatportSession returns the active Beatport session while the deck is
+// showing Beatport (#459).
+func (g *tidalGateway) ownerBeatportSession() (*Session, *providers.Beatport) {
+	if g.s.scope() != "beatport" {
+		return nil, nil
+	}
+	for _, v := range g.sourcesFor("beatport") {
+		if b, ok := v.p.(*providers.Beatport); ok {
+			return v, b
+		}
+	}
+	return nil, nil
+}
+
+func (g *tidalGateway) uiLang() string {
+	g.s.uiMu.Lock()
+	lang := g.s.loadUI().Language
+	g.s.uiMu.Unlock()
+	return lang
+}
+
+func (g *tidalGateway) beatportSubscriptionMessage() string {
+	switch g.uiLang() {
+	case "zh-Hans":
+		return "播放 Beatport 曲目需要 Beatport Streaming 订阅（Essential、Advanced 或 Professional）。"
+	case "zh-Hant":
+		return "播放 Beatport 曲目需要 Beatport Streaming 訂閱（Essential、Advanced 或 Professional）。"
+	default:
+		return "Beatport Streaming subscription required to play tracks (Essential, Advanced, or Professional)."
+	}
+}
+
+func (g *tidalGateway) beatportEmptyNotice(ctx context.Context, sessions []*Session) (string, string) {
+	canStream, known := false, false
+	for _, s := range sessions {
+		if b, ok := s.p.(*providers.Beatport); ok {
+			canStream, known = b.AccountCanStream(ctx)
+			break
+		}
+	}
+	lang := g.uiLang()
+	if known && !canStream {
+		switch lang {
+		case "zh-Hans":
+			return "需要 Beatport Streaming 订阅才能播放曲目", "请开通 Essential、Advanced 或 Professional 订阅"
+		case "zh-Hant":
+			return "需要 Beatport Streaming 訂閱才能播放曲目", "請開通 Essential、Advanced 或 Professional 訂閱"
+		default:
+			return "Beatport Streaming subscription required to play tracks", "Essential, Advanced, or Professional plan required"
+		}
+	}
+	switch lang {
+	case "zh-Hans":
+		return "暂无个人歌单 — 请浏览 Featured 或 Genres", "可在 Featured（榜单/精选/Top 100）或 Genres 中浏览曲库"
+	case "zh-Hant":
+		return "暫無個人清單 — 請瀏覽 Featured 或 Genres", "可在 Featured（榜單/精選/Top 100）或 Genres 中瀏覽曲庫"
+	default:
+		return "No Beatport playlists yet — browse Featured or Genres", "Browse Charts, Curated Playlists, and Top 100 under Featured or Genres"
+	}
+}
+
+func tidalCategoryEntry(name, path string, hasPlaylists, hasTracks bool) map[string]any {
+	return map[string]any{
+		"name":         name,
+		"path":         path,
+		"hasPlaylists": hasPlaylists,
+		"hasArtists":   false,
+		"hasAlbums":    false,
+		"hasTracks":    hasTracks,
+		"hasVideos":    false,
+	}
+}
+
+func (g *tidalGateway) categoryList(w http.ResponseWriter, r *http.Request) {
+	v, b := g.ownerBeatportSession()
+	if b == nil {
+		respond(w, []any{})
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/featured") {
+		respond(w, []any{
+			tidalCategoryEntry("Charts", "charts", true, false),
+			tidalCategoryEntry("Curated Playlists", "curated", true, false),
+			tidalCategoryEntry("Top 100 Tracks", "top100", false, true),
+		})
+		return
+	}
+	data, err := g.browse.get(r.Context(), browseKey("beatport", v.ID, "genres", ""), func(ctx context.Context) (browseData, error) {
+		genres, err := b.Genres(ctx)
+		lists := make([]providers.Playlist, 0, len(genres))
+		for _, genre := range genres {
+			lists = append(lists, providers.Playlist{ID: genre.ID, Title: genre.Name})
+		}
+		return browseData{Lists: lists}, err
+	})
+	if err != nil && len(data.Lists) == 0 {
+		log.Printf("stream-sync: beatport genres failed: %v", err)
+		respond(w, []any{})
+		return
+	}
+	out := make([]any, 0, len(data.Lists))
+	for _, genre := range data.Lists {
+		out = append(out, tidalCategoryEntry(genre.Title, genre.ID, true, true))
+	}
+	respond(w, out)
+}
+
+func (g *tidalGateway) categoryDetail(w http.ResponseWriter, r *http.Request) {
+	_, b := g.ownerBeatportSession()
+	if b == nil {
+		g.emptyPage(w, r)
+		return
+	}
+	catPath := r.PathValue("path")
+	if strings.HasPrefix(r.URL.Path, "/v1/featured/") {
+		switch catPath {
+		case "charts", "curated":
+			respond(w, tidalCategoryEntry(catPath, catPath, true, false))
+			return
+		case "top100":
+			respond(w, tidalCategoryEntry("Top 100 Tracks", "top100", false, true))
+			return
+		default:
+			g.emptyPage(w, r)
+			return
+		}
+	}
+	respond(w, tidalCategoryEntry(catPath, catPath, true, true))
+}
+
+func (g *tidalGateway) categoryPlaylists(w http.ResponseWriter, r *http.Request) {
+	v, b := g.ownerBeatportSession()
+	if b == nil {
+		g.emptyPage(w, r)
+		return
+	}
+	catPath := r.PathValue("path")
+	isFeatured := strings.HasPrefix(r.URL.Path, "/v1/featured/")
+	var (
+		data browseData
+		err  error
+	)
+	switch {
+	case isFeatured && catPath == "charts":
+		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "charts", ""), func(ctx context.Context) (browseData, error) {
+			lists, err := b.Charts(ctx, "")
+			return browseData{Lists: lists}, err
+		})
+	case isFeatured && catPath == "curated":
+		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "curated", ""), func(ctx context.Context) (browseData, error) {
+			lists, err := b.CuratedPlaylists(ctx)
+			return browseData{Lists: lists}, err
+		})
+	case !isFeatured:
+		data, err = g.browse.get(r.Context(), browseKey("beatport", v.ID, "genre-charts", catPath), func(ctx context.Context) (browseData, error) {
+			lists, err := b.Charts(ctx, catPath)
+			return browseData{Lists: lists}, err
+		})
+	default:
+		respond(w, page(r, 100, []any{}))
+		return
+	}
+	if err != nil && len(data.Lists) == 0 {
+		fail(w, 502, err)
+		return
+	}
+	items := make([]any, 0, len(data.Lists))
+	for _, p := range data.Lists {
+		ref := playlistRef{v.ID, "beatport", p, v.Guest}
+		items = append(items, g.refJSON(g.addPlaylist(ref), ref))
+	}
+	respond(w, page(r, 100, items))
+}
+
+func (g *tidalGateway) categoryTracks(w http.ResponseWriter, r *http.Request) {
+	v, b := g.ownerBeatportSession()
+	if b == nil {
+		g.emptyPage(w, r)
+		return
+	}
+	catPath := r.PathValue("path")
+	genreID := ""
+	op := "top100"
+	if strings.HasPrefix(r.URL.Path, "/v1/featured/") {
+		if catPath != "top100" {
+			respond(w, page(r, 500, []any{}))
+			return
+		}
+	} else {
+		genreID = catPath
+		op = "genre-top100"
+	}
+	data, err := g.browse.get(r.Context(), browseKey("beatport", v.ID, op, genreID), func(ctx context.Context) (browseData, error) {
+		tracks, err := b.TopTracks(ctx, genreID)
+		if len(tracks) > maxPlaylistTracks {
+			return browseData{}, errBrowseTooLarge
+		}
+		packed := make([]browseTrack, len(tracks))
+		for i, t := range tracks {
+			packed[i] = browseTrack{t, t.ThumbURL, t.Preview}
+		}
+		return browseData{Tracks: packed}, err
+	})
+	if err != nil && len(data.Tracks) == 0 {
+		fail(w, 502, err)
+		return
+	}
+	tracks := make([]providers.Track, len(data.Tracks))
+	for i, t := range data.Tracks {
+		tracks[i] = t.Track
+		tracks[i].ThumbURL, tracks[i].Preview = t.Thumb, t.PreviewURL
+	}
+	g.s.cfg.BPM.Enrich(r.Context(), tracks)
+	g.enrichRatingsFromDB(r.Context(), tracks)
+	role, order := g.streamSort(r)
+	refs := make([]trackRef, 0, len(tracks))
+	for _, t := range tracks {
+		refs = append(refs, trackRef{track: t, session: v.ID, guest: v.Guest})
+	}
+	sortStreamingTracks(refs, role, order)
+	items := g.refItems(refs)
+	if err != nil {
+		items = append(items, g.incompleteTrack("beatport", browseKey("beatport", v.ID, op, genreID), err))
+	}
+	respond(w, page(r, 500, items))
+}
+
 func albumJSON(id any, title, copyright string, count int, artistNames []string) map[string]any {
 	names := []any{}
 	for i, name := range artistNames {
@@ -3015,7 +3259,29 @@ func fetchFailStatus(err error) int {
 	if errors.Is(err, errNASChanged) || errors.Is(err, errServerGone) {
 		return http.StatusNotFound
 	}
+	if errors.Is(err, providers.ErrBeatportSubscriptionRequired) {
+		return http.StatusForbidden
+	}
 	return http.StatusBadGateway
+}
+
+// failFetch writes a playback fetch failure. For non-streaming Beatport accounts
+// (#459) it answers HTTP 403 with TIDAL's native userMessage JSON so Engine shows
+// a clear on-screen message without logging the session out (401 triggers logout).
+func (g *tidalGateway) failFetch(w http.ResponseWriter, err error) {
+	if errors.Is(err, providers.ErrBeatportSubscriptionRequired) {
+		msg := g.beatportSubscriptionMessage()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":      http.StatusForbidden,
+			"subStatus":   5002,
+			"userMessage": msg,
+			"error":       msg,
+		})
+		return
+	}
+	fail(w, fetchFailStatus(err), err)
 }
 
 func (g *tidalGateway) knownCodec(w http.ResponseWriter, r *http.Request, ref trackRef) bool {
@@ -3071,7 +3337,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
-		fail(w, fetchFailStatus(err), err)
+		g.failFetch(w, err)
 		return false
 	}
 	if isCloud(ref.track.Provider) {
@@ -3515,7 +3781,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	p, err := g.s.jobs.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
-		fail(w, fetchFailStatus(err), err)
+		g.failFetch(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", streamAudioMIME(p))

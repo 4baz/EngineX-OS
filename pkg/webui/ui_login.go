@@ -249,7 +249,7 @@ func (s *Server) linkBeatport(ctx context.Context, p *providers.Beatport, user, 
 		err = check.Login(ctx, user, password)
 	}
 	if err == nil {
-		_, err = check.Playlists(ctx)
+		err = check.Verify(ctx)
 	}
 	if err != nil {
 		return err

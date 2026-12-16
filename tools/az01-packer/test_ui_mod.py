@@ -11613,6 +11613,130 @@ enterTick();
 assert.equal(pushes, 1); assert.equal(stops, 1);
 """)
 
+    def test_scopen_exits_offline_library_and_overlay_recovers_on_scuiloaded_451(self):
+        self.run_js("""
+let cat = 'OfflineLibrary';
+let sourceClosed = 0;
+const tp = { loggedIn: true, loginToService() {} };
+const si = { selectedProviderName: 'TIDAL', logoutOfProvider() {} };
+globalThis.root = globalThis;
+globalThis.Planck = {
+    getProperty(path) {
+        if (path === '/Client/Librarian/CollectionCategories') {
+            return { translator: { get string() { return cat; }, set string(v) { cat = v; } } };
+        }
+        return null;
+    },
+    librarianController: {
+        streamingInterfaceController: si,
+        streamingPlaylistsController: { invalidateUI() {} }
+    }
+};
+globalThis.PlanckGUI = {
+    views: {
+        sourceScreenView: { visible: true, close() { sourceClosed++; this.visible = false; } }
+    }
+};
+Object.assign(globalThis, {
+    scSources: ['beatport', 'tidal'], scLoggedIn: ['beatport'], scScope: 'beatport',
+    scUiLoaded: true, scTidalLoggedIn: false, scTidalSynthetic: true,
+    scScopePending: 0, scTidalLogoutPending: false, scTidalLoginPending: false,
+    scSelectPending: false, scEnterTries: 0, uiContainer: {},
+    scProviders: { count: 1, objectAt() { return { tidalProvider: tp }; } },
+    scEnsureTidal() {},
+    scCall(q, done) { done(); },
+    scSelectTidal() { return true; },
+    scEnterTimer: { start() {} },
+    scLoginBegin() { throw Error('unexpected login'); }
+});
+""" + bp.TIDAL_OPEN_530 + """
+scOpen('beatport');
+assert.equal(cat, 'Streaming', 'scOpen(beatport) must leave OfflineLibrary even when TIDAL is already current (#451)');
+assert.equal(sourceClosed, 1, 'scOpen(beatport) must close SourceScreen when leaving OfflineLibrary (#451)');
+""")
+        fn = self.function(bp.OFFLINE_LIBRARY_OVERLAY, "onScUiLoadedChanged")
+        self.assertIn("scOfflineRefresh", fn, "OFFLINE_LIBRARY_OVERLAY must retry on root.scUiLoadedChanged after cold-boot error (#451)")
+        self.run_js("""
+let refreshes = 0;
+const root = { scUiLoaded: true };
+const browseView = {
+    scOfflineActive: true,
+    scOfflineLoading: false,
+    scOfflineError: 'Offline cache unavailable',
+    scOfflineRefresh() { refreshes++; }
+};
+""" + fn + """
+onScUiLoadedChanged();
+assert.equal(refreshes, 1, 'should auto-retry once root.scUiLoaded becomes true after cold-boot error');
+browseView.scOfflineError = '';
+onScUiLoadedChanged();
+assert.equal(refreshes, 1, 'must not refetch when already loaded cleanly');
+browseView.scOfflineError = 'err'; browseView.scOfflineLoading = true;
+onScUiLoadedChanged();
+assert.equal(refreshes, 1, 'must not abort an in-flight load');
+""")
+
+    def test_beatport_exposes_catalog_and_isolates_native_providers_459(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        bsv = "\n".join(new for _old, new in edits["Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"])
+        vis_m = re.search(r'readonly property int scVisibleRows:\s*\{(.*?)\n\t\t\t\}', bsv, re.S)
+        hid_m = re.search(r'readonly property bool scHidden:\s*([^\n]+)', bsv)
+        self.assertIsNotNone(vis_m)
+        self.assertIsNotNone(hid_m)
+        self.run_js("""
+const rows = ['My Playlists', 'My Collection', 'Featured', 'Genres', 'Moods', 'Tidal Rising'];
+const root = { scScope: 'beatport' };
+const si = { selectedProviderName: 'TIDAL' };
+const Planck = { librarianController: { streamingInterfaceController: si } };
+const breadcrumbView = { isStreamingContent: true };
+const contentView = {
+    scModelRev: 0,
+    StackView: { index: 0 },
+    rowCount: rows.length,
+    model: {
+        roles: () => ({ display: 0 }),
+        index: (r) => r,
+        data: (r) => rows[r],
+    },
+};
+function calcVisibleRows() {
+""" + vis_m.group(1) + """
+}
+function isHidden(label) {
+    const modelData = { display: label };
+    return (""" + hid_m.group(1) + """);
+}
+assert.equal(isHidden('My Playlists'), false);
+assert.equal(isHidden('My Collection'), false);
+assert.equal(isHidden('Featured'), false, 'Beatport must show Featured (#459)');
+assert.equal(isHidden('Genres'), false, 'Beatport must show Genres (#459)');
+assert.equal(isHidden('Moods'), true);
+assert.equal(isHidden('Tidal Rising'), true);
+assert.equal(calcVisibleRows(), 4, 'Beatport must keep rows 0..3 contiguous without hidden holes (#459)');
+
+for (const prov of ['AppleMusic', 'Amazon Music', 'Dropbox']) {
+    si.selectedProviderName = prov;
+    root.scScope = 'beatport';
+    for (const label of rows) {
+        assert.equal(isHidden(label), false, prov + ' must never hide ' + label);
+    }
+    assert.equal(calcVisibleRows(), rows.length, prov + ' scVisibleRows must equal rowCount');
+}
+
+si.selectedProviderName = 'TIDAL';
+root.scScope = 'deezer';
+assert.equal(isHidden('My Playlists'), false);
+assert.equal(isHidden('My Collection'), true);
+assert.equal(isHidden('Featured'), true);
+assert.equal(isHidden('Genres'), true);
+assert.equal(calcVisibleRows(), 1);
+""")
+
     def test_scopen_refuses_unloaded_disabled_or_unlogged_service_and_opens_after_login(self):
         self.assertIn("property var scSources: []", bp.SERVICES_MAIN)
         old_root = bp.ROOT
