@@ -25,9 +25,9 @@ def i18n():
 
 
 def website_current():
-    # Everything before the archived history (5.3.0.5 r2 and older) describes the current screens.
+    # Everything before any archived history (or the full file when history is removed) describes the current screens.
     text = (REPO_ROOT / "docs/site/content.js").read_text(encoding="utf-8")
-    return text[: text.index('id: "r2-official"')]
+    return text[: text.index('id: "r2-official"')] if 'id: "r2-official"' in text else text
 
 
 def manual_section2():
@@ -81,7 +81,9 @@ class Docs5403LabelsTest(unittest.TestCase):
         rows = i18n()
         for name, col in (("README.zh-CN.md", 1), ("README.zh-TW.md", 2)):
             text = (REPO_ROOT / name).read_text(encoding="utf-8")
-            section = text[text.index("### 5.4.0.3") : text.index("### 5.4.0.2")]
+            start = text.index("### 5.4.0.3")
+            end = text.index("### 5.4.0.2") if "### 5.4.0.2" in text else text.index("\n---", start)
+            section = text[start:end]
             for english in ("Hide Roll Triplets (1/4T, 1/2T)", "Sync Guard Tolerance", "Analyze"):
                 label = rows[english][col].split("（")[0]
                 self.assertIn(f"`{label}`", section, f"{name}: 5.4.0.3 highlights should name {english!r} as {label!r}")

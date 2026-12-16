@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EngineX OS — Custom OS for Denon DJ, Numark & Rane Standalone Units</title>
-<meta name="description" content="EngineX OS is an open-source custom system on Engine OS 5.4.0 for 16 Denon DJ, Numark and Rane standalone units (SC5000, SC6000, PRIME 4/4+/G2, PRIME GO/GO+, SC LIVE 4/2, Mixstream Pro, SYSTEM ONE): real-time 4-part Stems, Deezer/SoundCloud/Beatport streaming and Spotify browsing with matched playback, 4-deck waveforms, Rekordbox 7 USB import, Mod Hub and 21 DSP audio guards.">
-<meta name="keywords" content="EngineX OS, Engine OS custom firmware, Denon DJ SC5000, SC6000, PRIME 4, PRIME 4+, PRIME 4 G2, PRIME GO, SC LIVE 4, Numark Mixstream Pro, Rane SYSTEM ONE, standalone Stems, Spotify DJ, Rekordbox 7 Engine DJ, DJ Mod Hub">
+<meta name="description" content="EngineX OS is an open-source custom system on Engine OS 5.4.0 for 16 Denon DJ, Numark, and Rane standalone units: 4-part Stems, 7 streaming services, rekordbox USB playback, read-only USB protection, 4-deck linked views, Pioneer-style Color FX, and Mod Hub.">
+<meta name="keywords" content="EngineX OS, Engine OS custom firmware, Denon DJ SC5000, SC6000, PRIME 4, PRIME 4+, PRIME 4 G2, PRIME GO, SC LIVE 4, Numark Mixstream Pro, Rane SYSTEM ONE, standalone Stems, rekordbox Engine DJ, DJ Mod Hub">
 <meta name="robots" content="index,follow,max-image-preview:large">
 <meta name="theme-color" content="#00e5a3">
 <link rel="canonical" href="https://enginexdj.com/">
@@ -18,7 +18,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="EngineX OS">
 <meta property="og:title" content="EngineX OS — Custom OS for 16 Denon DJ, Numark & Rane Standalone Units">
-<meta property="og:description" content="Real-time 4-part Stems, Deezer/SoundCloud/Beatport streaming and Spotify browsing with matched playback, 4-deck waveforms, Rekordbox 7 USB bridge, 21 audio guards and open-source Mod Hub for 16 standalone DJ units.">
+<meta property="og:description" content="4-part Stems, 7 streaming services, rekordbox USB playback, read-only USB protection, 4-deck linked views, Color FX, and Mod Hub for 16 standalone DJ units.">
 <meta property="og:url" content="https://enginexdj.com/">
 <meta property="og:image" content="https://enginexdj.com/assets/screenshots/en/12-4deck-shadow.png">
 <meta property="og:image:width" content="1280">
@@ -26,7 +26,7 @@
 <meta property="og:image:alt" content="EngineX OS 4-deck waveforms and standalone DJ interface">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="EngineX OS — Custom OS for Denon DJ, Numark & Rane">
-<meta name="twitter:description" content="Open-source custom Engine OS 5.4.0 with 4-part Stems, Spotify browsing with matched playback, Rekordbox 7 import and Mod Hub for 16 standalone DJ devices.">
+<meta name="twitter:description" content="Open-source custom Engine OS 5.4.0 with 4-part Stems, streaming, rekordbox USB playback, read-only USB protection, and Mod Hub.">
 <meta name="twitter:image" content="https://enginexdj.com/assets/screenshots/en/12-4deck-shadow.png">
 <meta name="color-scheme" content="light dark">
 <script type="application/ld+json">
@@ -34,14 +34,14 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "EngineX OS",
-  "operatingSystem": "Embedded Linux (Engine OS 5.4.0)",
+  "operatingSystem": "Engine OS 5.4.0",
   "applicationCategory": "MultimediaApplication",
   "softwareVersion": "5.4.0.3",
   "url": "https://enginexdj.com/",
   "downloadUrl": "https://github.com/Cd1s/EngineX-OS/releases/latest",
   "license": "https://www.gnu.org/licenses/gpl-3.0.html",
   "screenshot": "https://enginexdj.com/assets/screenshots/en/12-4deck-shadow.png",
-  "description": "Open-source custom system built on Engine OS 5.4.0 for 16 Denon DJ, Numark and Rane standalone DJ units with real-time 4-part Stems, native streaming, 4-deck waveforms, Rekordbox USB bridge and Mod Hub.",
+  "description": "Open-source custom system built on Engine OS 5.4.0 for 16 Denon DJ, Numark, and Rane standalone DJ units with 4-part Stems, streaming, rekordbox USB playback, read-only USB protection, 4-deck views, and Mod Hub.",
   "offers": {
     "@type": "Offer",
     "price": "0",
@@ -59,7 +59,7 @@
       "name": "Which Denon DJ, Numark, and Rane units does EngineX OS support?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "EngineX OS supports 16 standalone units: Gen 1, 32-bit ARM (SC5000, SC5000M, SC6000, SC6000M, PRIME 4, PRIME 2, PRIME GO, Mixstream Pro); Gen 2, 32-bit ARM (SC LIVE 4, SC LIVE 2, PRIME 4+, PRIME GO+, Mixstream Pro+, Mixstream Pro Go); Gen 2, 64-bit ARM64 (PRIME 4 G2, Rane SYSTEM ONE)."
+        "text": "EngineX OS supports 16 standalone units: SC5000, SC5000M, SC6000, SC6000M, PRIME 4, PRIME 2, PRIME GO, Mixstream Pro, SC LIVE 4, SC LIVE 2, PRIME 4+, PRIME GO+, Mixstream Pro+, Mixstream Pro Go, PRIME 4 G2, and Rane SYSTEM ONE."
       }
     },
     {
@@ -67,30 +67,30 @@
       "name": "How does Spotify playback work on EngineX OS?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Sign in to Spotify on the deck to browse playlists, liked songs and search. EngineX does not stream audio directly from Spotify. To play a new track, sign in to another supported service on the deck that has a matching track."
+        "text": "Sign in to Spotify on the deck to browse playlists, liked songs, and search. EngineX does not stream audio directly from Spotify; playing a new track matches it from another signed-in service on the deck."
       }
     },
     {
       "@type": "Question",
-      "name": "Can I plug a Rekordbox 6 or Rekordbox 7 USB drive into Denon DJ decks?",
+      "name": "Can I plug a rekordbox USB drive into Denon DJ decks?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Built-in Rekordbox import automatically converts Rekordbox USB exports (including playlists, hot cues, memory cues, beat grids, waveforms, and artwork) into Engine Library format when plugged in, without modifying your Rekordbox source files."
+        "text": "Yes. Rekordbox 5, 6, and 7 USB drives open right away with playlists, cues, loops, beatgrids, and artwork without modifying your rekordbox export."
       }
     },
     {
       "@type": "Question",
-      "name": "Can I revert back to official Engine OS?",
+      "name": "Can I return to official Engine OS?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Flashing back to stock firmware is completely reversible using the official Engine OS .img updater from Denon DJ, Numark, or Rane."
+        "text": "Yes. You can return to official Engine OS 5.4.0 at any time using the official Restore option in EngineX-Installer or Revert to Stock in the Web Console."
       }
     }
   ]
 }
 </script>
-<script>/* 先定主题再出样式，避免闪烁 */document.documentElement.dataset.theme=localStorage.getItem("enginex-docs-theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")</script>
-<link rel="stylesheet" href="site/style.css?v=41">
+<script>document.documentElement.dataset.theme=localStorage.getItem("enginex-docs-theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")</script>
+<link rel="stylesheet" href="site/style.css?v=42">
 </head>
 <body>
 <header class="top">
@@ -123,18 +123,12 @@
 <noscript>
   <main style="max-width:900px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;line-height:1.6">
     <h1>EngineX OS — Custom System for 16 Denon DJ, Numark &amp; Rane Standalone Units</h1>
-    <p>EngineX OS is an open-source custom system built on official Engine OS 5.4.0 with real-time 4-part Stems, Deezer / SoundCloud / Beatport streaming, <a href="#streaming-spotify">Spotify browsing with matched playback through another signed-in service</a>, 4-deck synced waveforms, Rekordbox 7 / OneLibrary USB import, 21 DSP audio guards, and an open-source Mod Hub.</p>
-    <h2>Supported Standalone DJ Units (16 Models)</h2>
-    <ul>
-      <li>Gen 1, 32-bit ARM (direct USB *-Update.img): Denon DJ SC5000 Prime, SC5000M Prime, SC6000 Prime, SC6000M Prime, PRIME 4, PRIME 2, PRIME GO, Numark Mixstream Pro</li>
-      <li>Gen 2, 32-bit ARM (one-click EngineX-Installer + *-Update.img / OTA): Denon DJ SC LIVE 4, SC LIVE 2, PRIME 4+, PRIME GO+, Numark Mixstream Pro+, Mixstream Pro Go</li>
-      <li>Gen 2, 64-bit ARM64 (one-click EngineX-Installer + *-Update.img / OTA): Denon DJ PRIME 4 G2, Rane SYSTEM ONE</li>
-    </ul>
-    <p><a href="https://github.com/Cd1s/EngineX-OS">GitHub Repository</a> · <a href="https://github.com/Cd1s/EngineX-OS/releases/latest">Latest Downloads</a> · <a href="https://github.com/Cd1s/EngineX-OS/issues">Issues &amp; Mod Hub</a></p>
+    <p>EngineX OS is an open-source custom system built on Engine OS 5.4.0 with 4-part Stems, 7 streaming services (<a href="#streaming-spotify">including Spotify browsing with matched playback</a>), rekordbox USB playback, read-only USB protection, 4-deck linked views, Color FX, and Mod Hub.</p>
+    <p><a href="https://github.com/Cd1s/EngineX-OS">GitHub</a> · <a href="https://github.com/Cd1s/EngineX-OS/releases/latest">Downloads</a></p>
   </main>
 </noscript>
-<script src="site/content.js?v=2026121503"></script>
-<script src="site/mods.js?v=41"></script>
-<script src="site/app.js?v=41"></script>
+<script src="site/content.js?v=2026121601"></script>
+<script src="site/mods.js?v=42"></script>
+<script src="site/app.js?v=42"></script>
 </body>
 </html>
