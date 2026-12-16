@@ -15349,10 +15349,12 @@ def _mark_engine_x_steppers(text: str, component: str = "EntryBase.ListEntry") -
 for _name in (
     "LANGUAGE_ENTRY", "STEMS_ANALYSIS_ENTRY", "QUALITY_ENTRY", "SERVICES_ENTRIES",
     "PLAYBACK_ENTRIES", "BEAT_JUMP_ENTRIES", "SAFETY_ENTRIES", "LIBRARY_ENTRIES",
-    "SETTINGS_COPY_ENTRIES", "LED_ENTRY", "VIEW_ENTRIES",
+    "SETTINGS_COPY_ENTRIES", "LED_ENTRY", "FOUR_DECK_ENTRIES",
 ):
     globals()[_name] = _mark_engine_x_steppers(globals()[_name])
 WAVEFORM_ENTRY = _mark_engine_x_steppers(WAVEFORM_ENTRY, "ListEntry")
+_view_head = VIEW_ENTRIES.split(CUE_COUNTDOWN_ENTRY, 1)[0]
+VIEW_ENTRIES = _view_head + CUE_COUNTDOWN_ENTRY + UI_SCALE_ENTRY + DUAL_COLUMN_ENTRY + BEAT_JUMP_ENTRIES + FOUR_DECK_ENTRIES + CONSOLE_LINE_ENTRIES + CONSOLE_DECKS_ENTRIES + SHARE_DECKS_ENTRIES
 
 
 def edits(dev: bool):
