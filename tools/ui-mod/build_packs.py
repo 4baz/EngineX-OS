@@ -15353,6 +15353,7 @@ for _name in (
 ):
     globals()[_name] = _mark_engine_x_steppers(globals()[_name])
 WAVEFORM_ENTRY = _mark_engine_x_steppers(WAVEFORM_ENTRY, "ListEntry")
+BLUETOOTH_OUT_ENTRY = _mark_engine_x_steppers(BLUETOOTH_OUT_ENTRY, "ListEntry")
 _view_head = VIEW_ENTRIES.split(CUE_COUNTDOWN_ENTRY, 1)[0]
 VIEW_ENTRIES = _view_head + CUE_COUNTDOWN_ENTRY + UI_SCALE_ENTRY + DUAL_COLUMN_ENTRY + BEAT_JUMP_ENTRIES + FOUR_DECK_ENTRIES + CONSOLE_LINE_ENTRIES + CONSOLE_DECKS_ENTRIES + SHARE_DECKS_ENTRIES
 
