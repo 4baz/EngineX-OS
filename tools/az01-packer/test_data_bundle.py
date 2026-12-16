@@ -2904,5 +2904,52 @@ class UnusableMigrationHelperTest(unittest.TestCase):
                 self.assertIn(b'migrate_data() {', body, name)
 
 
+class ModeCBudgetTest(unittest.TestCase):
+    def _make_ui_tar(self, members: dict[str, int]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:') as tf:
+            for name, size in members.items():
+                ti = tarfile.TarInfo(name)
+                ti.size = size
+                ti.mode = 0o644
+                tf.addfile(ti, io.BytesIO(b'\0' * size))
+        return buf.getvalue()
+
+    def test_mode_c_budget_fails_when_bundle_exceeds_limit(self):
+        # Exceed MODE_C_MAX_ALLOC_BYTES (77 MiB) -> must fail loudly.
+        over_ui = self._make_ui_tar({'packs/en/a.qml': 40 << 20})
+        files = {
+            'bin/enginex-suite': (b'\0' * (38 << 20), 0o755),
+            'ui-packs.tar': (over_ui, 0o644),
+        }
+        with self.assertRaises(SystemExit) as exc:
+            bdb.check_mode_c_budget(files, 'SCLIVE4')
+        self.assertIn('Mode-C ext4 allocation', str(exc.exception))
+
+    def test_mode_c_budget_fails_when_compressed_exceeds_ota_cap(self):
+        small_ui = self._make_ui_tar({'packs/en/a.qml': 4096})
+        files = {'bin/enginex-suite': (b'\0' * (1 << 20), 0o755), 'ui-packs.tar': (small_ui, 0o644)}
+        with self.assertRaises(SystemExit) as exc:
+            bdb.check_mode_c_budget(files, 'PRIME4G2', compressed_bytes=(65 << 20))
+        self.assertIn('OTA download cap', str(exc.exception))
+
+    def test_mode_c_budget_accepts_realistic_gen2_and_az04_with_margin(self):
+        # Realistic Gen-2 armhf binaries (38 MiB) + deduplicated v2.1 UI pack (~25 MiB allocated) = ~63 MiB <= 77 MiB.
+        ui_tar = self._make_ui_tar({
+            'packs/shared/Skins/Embedded/img/SplashScreen.png': 1700000,
+            'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png': 1650000,
+            'icons/splash/1280x800/bg.jpg': 220000,
+            'packs/en/EmbeddedMain.qml': 20 << 20,
+        })
+        for prefix, bin_mib in (('SCLIVE4', 38), ('PRIME4G2', 32), ('SYSTEMONE', 32)):
+            files = {
+                'bin/enginex-suite': (b'\0' * (bin_mib << 20), 0o755),
+                'ui-packs.tar': (ui_tar, 0o644),
+            }
+            alloc = bdb.check_mode_c_budget(files, prefix, compressed_bytes=(24 << 20))
+            self.assertLessEqual(alloc, bdb.MODE_C_MAX_ALLOC_BYTES)
+            self.assertGreaterEqual(bdb.MODE_C_USABLE_BYTES - alloc, bdb.MODE_C_MIN_MARGIN_BYTES)
+
+
 if __name__ == '__main__':
     unittest.main()
