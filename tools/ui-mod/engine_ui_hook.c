@@ -271,9 +271,19 @@ static const char *lc6000_board_code(void) {
     return lc6000_board_buf;
 }
 static int lc6000_sound_device_path(const char *path) {
-    if (!path || strncmp(path, "/sys/class/sound/card", 21)) return 0;
-    const char *p = path + 21;
-    if (!*p) return 0;
+    if (!path) return 0;
+    const char *p = NULL;
+    if (!strncmp(path, "/sys/class/sound/card", 21)) {
+        p = path + 21;
+    } else {
+        const char *test_root = getenv("ENGINEX_TEST_SYSFS_ROOT");
+        if (test_root && *test_root) {
+            size_t rlen = strlen(test_root);
+            if (!strncmp(path, test_root, rlen) && !strncmp(path + rlen, "/class/sound/card", 17))
+                p = path + rlen + 17;
+        }
+    }
+    if (!p || !*p) return 0;
     while (*p >= '0' && *p <= '9') p++;
     return !strcmp(p, "/device");
 }
@@ -3062,6 +3072,10 @@ struct engine_build {
     uint32_t tg_bl_site, tg_ctor_fn, tg_setpos_fn, tg_settarget_fn, tg_fader_vtable;
     uint16_t tg_mcc_index, tg_trim_fader, tg_fader_smoother, tg_fader_value, tg_fader_extra, tg_fader_target;
     uchar tg_site_words[12], tg_ctor_prefix[8], tg_ctor_prefix16[16], tg_setpos_prefix[12], tg_settarget_prefix[12];
+    // #356: PRIME 4 G2 (JP24, 5.4.0-az04) omits "JC20" from Config.device.compatibleControllerNames (+0x2d0)
+    // even though KnownDevices.vfsb and PresetAssignmentFiles/JC20 already ship LC6000 Deck 3/4.
+    uint32_t jp24_config_fn, jp24_str_ctor_fn, jp24_vec_assign_fn, jp24_str_dtor_fn;
+    uchar jp24_config_prefix20[20], jp24_str_ctor_prefix16[16], jp24_vec_assign_prefix16[16], jp24_str_dtor_prefix16[16];
 };
 static const struct engine_build *build;
 
@@ -5720,7 +5734,14 @@ static const struct engine_build engine_builds[] = {
      .tg_site_words = {0x23, 0x00, 0x80, 0x52, 0xdb, 0x94, 0x01, 0x94, 0xe0, 0x3b, 0x40, 0xf9},
      .tg_ctor_prefix16 = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x03, 0xd1, 0xfd, 0x7b, 0x06, 0xa9, 0xfd, 0x83, 0x01, 0x91},
      .tg_setpos_prefix = {0x5f, 0x24, 0x03, 0xd5, 0xe2, 0x03, 0x00, 0xaa, 0x00, 0x30, 0x41, 0x39},
-     .tg_settarget_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbd, 0xa9, 0xfd, 0x03, 0x00, 0x91}},
+     .tg_settarget_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbd, 0xa9, 0xfd, 0x03, 0x00, 0x91},
+     // #356: JP24 config factory (0x170e830) and Engine's own libstdc++ string/vector helpers used by JC11/JP21/JP22.
+     .jp24_config_fn = 0x170e830, .jp24_str_ctor_fn = 0x5806a0, .jp24_vec_assign_fn = 0x1b2c6f0, .jp24_str_dtor_fn = 0x5808c0,
+     .jp24_config_prefix20 = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x07, 0xd1, 0xe0, 0x03, 0x08, 0xaa,
+                              0xc1, 0xc0, 0x00, 0xd0, 0x21, 0x88, 0x43, 0xf9},
+     .jp24_str_ctor_prefix16 = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbd, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9},
+     .jp24_vec_assign_prefix16 = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbb, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf5, 0x5b, 0x02, 0xa9},
+     .jp24_str_dtor_prefix16 = {0x5f, 0x24, 0x03, 0xd5, 0xe2, 0x03, 0x00, 0xaa, 0xe1, 0x03, 0x00, 0xaa, 0x40, 0x04, 0x41, 0xf8}},
 };
 #else
 // 5.4.0 (BuildID cc223c87...): Gen-1 armhf Engine.
@@ -5993,6 +6014,9 @@ static int edit_group_stock(uintptr_t base, int group) {
 static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
+#if defined(__aarch64__)
+static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
+#endif
 static void install_recorder_stop_guard(uintptr_t base, size_t page);
 static void install_readonly_media_hooks(uintptr_t base, size_t page);
 static void install_bt_send(uintptr_t base, size_t page);
@@ -6945,6 +6969,9 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     install_uuid_overview_hook(base, page);
     install_drive_protect_hook(base, page);
+#if defined(__aarch64__)
+    install_jp24_lc6000_hook(base, page);
+#endif
     install_recorder_stop_guard(base, page);
     install_readonly_media_hooks(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
@@ -11887,6 +11914,106 @@ static void install_drive_protect_hook(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: drive-protect hooks installed (copy space check, Eject anyway)\n");
 }
 
+#if defined(__aarch64__)
+// #356: PRIME 4 G2 (JP24, 5.4.0-az04) ships KnownDevices.vfsb LC6000 entries and JC20
+// preset assignments, but its config factory (0x170e830) leaves
+// Config.device.compatibleControllerNames (std::vector<std::string> at Config + 0x2d0)
+// empty, suppressing Deck 3/4 controller-connected observers. Populate {"JC20"} right after
+// stock JP24 config construction using Engine's own libstdc++ helpers (same sequence as JC11).
+typedef void (*jp24_str_ctor_fn)(void *str32, const char *cstr, void *alloc_dummy);
+typedef void (*jp24_vec_assign_fn)(void *vec24, void *first, void *last);
+typedef void (*jp24_str_dtor_fn)(void *str32);
+static jp24_str_ctor_fn jp24_str_ctor;
+static jp24_vec_assign_fn jp24_vec_assign;
+static jp24_str_dtor_fn jp24_str_dtor;
+static void *jp24_config_tramp;
+static void *jp24_config_wrap;
+
+static void sc_jp24_add_lc6000(void *cfg) {
+    if (!cfg || !jp24_str_ctor || !jp24_vec_assign || !jp24_str_dtor) return;
+    unsigned char *vec = (unsigned char *)cfg + 0x2d0u;
+    uintptr_t begin = 0, end = 0;
+    memcpy(&begin, vec, sizeof begin);
+    memcpy(&end, vec + sizeof(uintptr_t), sizeof end);
+    if (begin != end) return;
+    unsigned char s[32] __attribute__((aligned(16)));
+    unsigned char alloc_dummy = 0;
+    jp24_str_ctor(s, "JC20", &alloc_dummy);
+    jp24_vec_assign(vec, s, s + sizeof s);
+    jp24_str_dtor(s);
+    fprintf(stderr, "engine-ui-hook: JP24 Config.device.compatibleControllerNames += JC20 (LC6000 Deck 3/4)\n");
+}
+
+// "paciasp; sub sp, sp, #0x1d0; mov x0, x8; adrp x1, GOT; ldr x1, [x1, #imm]":
+// relocate the PC-relative GOT slot load into a literal and resume at entry + 20.
+static void *jp24_config_trampoline(uintptr_t entry, size_t page) {
+    const uint32_t *p = (const uint32_t *)entry;
+    if ((p[3] & 0x9f00001fu) != 0x90000001u || (p[4] & 0xffc003ffu) != 0xf9400021u) return NULL;
+    uint64_t lo = ((p[3] >> 5) & 0x7ffffu) << 2 | ((p[3] >> 29) & 3u);
+    int64_t imm = (int64_t)(lo << 43) >> 43;
+    uint64_t got_off = (uint64_t)(((p[4] >> 10) & 0xfffu) * 8u);
+    uint64_t got = (((entry + 12) & ~(uintptr_t)0xfffu) + ((uint64_t)imm << 12)) + got_off;
+    uint64_t back = entry + 20;
+    uint32_t code[12] = {
+        p[0], p[1], p[2],
+        0x580000a1u, /* ldr x1, [pc, #20]: words 8-9 */
+        0xf9400021u, /* ldr x1, [x1] */
+        0x580000b0u, /* ldr x16, [pc, #20]: words 10-11 */
+        0xd61f0200u, /* br x16 */
+        0xd503201fu, /* nop (8-byte align literals) */
+    };
+    memcpy(&code[8], &got, 8);
+    memcpy(&code[10], &back, 8);
+    return rx_code(code, sizeof code, page);
+}
+
+static int install_jp24_lc6000_hook(uintptr_t base, size_t page) {
+    if (!build || !build->jp24_config_fn || !build->jp24_str_ctor_fn ||
+        !build->jp24_vec_assign_fn || !build->jp24_str_dtor_fn || !hf_on(HF_LC6000_USB_HUB))
+        return 0;
+    uintptr_t cfg = base + build->jp24_config_fn;
+    uintptr_t sctor = base + build->jp24_str_ctor_fn;
+    uintptr_t vassign = base + build->jp24_vec_assign_fn;
+    uintptr_t sdtor = base + build->jp24_str_dtor_fn;
+    if (memcmp((const void *)cfg, build->jp24_config_prefix20, sizeof build->jp24_config_prefix20) ||
+        memcmp((const void *)sctor, build->jp24_str_ctor_prefix16, sizeof build->jp24_str_ctor_prefix16) ||
+        memcmp((const void *)vassign, build->jp24_vec_assign_prefix16, sizeof build->jp24_vec_assign_prefix16) ||
+        memcmp((const void *)sdtor, build->jp24_str_dtor_prefix16, sizeof build->jp24_str_dtor_prefix16))
+        return 0;
+    void *tramp = jp24_config_trampoline(cfg, page);
+    if (!tramp) return 0;
+    uint32_t wrap_code[18] = {
+        0xd503245fu, /* bti c */
+        0xa9be7bfdu, /* stp x29, x30, [sp, #-32]! */
+        0x910003fdu, /* mov x29, sp */
+        0xf9000bf3u, /* str x19, [sp, #16] */
+        0xaa0803f3u, /* mov x19, x8 */
+        0x58000130u, /* ldr x16, [pc, #36]: words 14-15 (tramp) */
+        0xd63f0200u, /* blr x16 */
+        0xaa1303e0u, /* mov x0, x19 */
+        0x58000110u, /* ldr x16, [pc, #32]: words 16-17 (sc_jp24_add_lc6000) */
+        0xd63f0200u, /* blr x16 */
+        0xaa1303e0u, /* mov x0, x19 */
+        0xf9400bf3u, /* ldr x19, [sp, #16] */
+        0xa8c27bfdu, /* ldp x29, x30, [sp], #32 */
+        0xd65f03c0u, /* ret */
+    };
+    uint64_t taddr = (uintptr_t)tramp, paddr = (uintptr_t)sc_jp24_add_lc6000;
+    memcpy(&wrap_code[14], &taddr, 8);
+    memcpy(&wrap_code[16], &paddr, 8);
+    void *wrap = rx_code(wrap_code, sizeof wrap_code, page);
+    if (!wrap) return 0;
+    jp24_str_ctor = (jp24_str_ctor_fn)sctor;
+    jp24_vec_assign = (jp24_vec_assign_fn)vassign;
+    jp24_str_dtor = (jp24_str_dtor_fn)sdtor;
+    jp24_config_tramp = tramp;
+    jp24_config_wrap = wrap;
+    redirect_function(HF_LC6000_USB_HUB, cfg, wrap, page);
+    fprintf(stderr, "engine-ui-hook: JP24 LC6000 Deck 3/4 config hook installed\n");
+    return 1;
+}
+#endif
+
 /* Recording slow-USB stop/overrun livelock guard (HF_DSP_GUARDS):
  * Stock RecorderDsp::stopRecording() signals worker->stop_flag and waits in
  * std::thread::join() BEFORE setting m_state = 1 (Paused). Meanwhile the RT audio
@@ -12761,7 +12888,42 @@ static char *rbb_realpath_artwork(const char *path, char *resolved, size_t cap) 
     return out;
 }
 
+#if defined(__aarch64__)
+#ifndef ENGINE_UI_HOOK_TEST
+static char *lc6000_realpath_after(int saved, char *got, const char *path, char *resolved, size_t cap) {
+    if (!got || !lc6000_sound_device_path(path) || !hf_on(HF_LC6000_USB_HUB)) return got;
+    const char *test_root = getenv("ENGINEX_TEST_SYSFS_ROOT");
+    const char *root = (test_root && *test_root) ? test_root : "/sys";
+    char rewritten[PATH_MAX];
+    if (!lc6000_rewrite_realpath(lc6000_board_code(), root, got, rewritten, sizeof rewritten)) {
+        errno = saved;
+        return got;
+    }
+    size_t n = strlen(rewritten);
+    if (resolved) {
+        if (n + 1u <= cap) memcpy(resolved, rewritten, n + 1u);
+        errno = saved;
+        return got;
+    }
+    char *dup = (char *)malloc(n + 1u);
+    if (dup) {
+        memcpy(dup, rewritten, n + 1u);
+        free(got);
+        errno = saved;
+        return dup;
+    }
+    errno = saved;
+    return got;
+}
+#endif
+#endif
+
 static char *rbb_realpath_after(int saved, char *got, const char *path, char *resolved, size_t cap) {
+#if defined(__aarch64__)
+#ifndef ENGINE_UI_HOOK_TEST
+    if (got) return lc6000_realpath_after(saved, got, path, resolved, cap);
+#endif
+#endif
     if (got || errno != ENOENT) return got;
     char *art = rbb_realpath_artwork(path, resolved, cap);
     errno = art ? saved : ENOENT;
