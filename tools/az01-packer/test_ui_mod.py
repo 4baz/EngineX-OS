@@ -17285,11 +17285,14 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         self.assertIn('text: "Layer A Output"', bp.PLAYBACK_ENTRIES)
         self.assertIn('text: "Layer B Output"', bp.PLAYBACK_ENTRIES)
         self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")', bp.PLAYBACK_ENTRIES)
+        self.assertIn('readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scConfirmPhono("A", ids[index])', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scConfirmPhono("B", ids[index])', bp.PLAYBACK_ENTRIES)
         d = bp.load_dict()
         for key in (
-            "Layer A Output", "Layer B Output", "Enable PHONO Output", "Switch to LINE Output",
+            "Layer A Output", "Layer B Output", "Line 1.228 V", "Line 0.316 V",
+            "Enable PHONO Output", "Switch to LINE Output",
             "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!",
             "Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!",
         ):
@@ -17352,6 +17355,43 @@ postImpl = () => ({{
 scConfirmPhono('A', '2mv');
 assert.deepEqual(calls, ['phonoA=2mv']);
 assert.equal(scPhonoA, '2mv');
+
+// 5. #476: Switching between flat Line levels (line <-> 1.228v <-> 0.316v) commits immediately without PHONO prompt.
+calls = [];
+scPhonoA = 'line';
+postImpl = () => {{ throw new Error('line-to-line must not prompt'); }};
+scConfirmPhono('A', '0.316v');
+assert.deepEqual(calls, ['phonoA=0.316v']);
+assert.equal(scPhonoA, '0.316v');
+scConfirmPhono('A', '1.228v');
+assert.deepEqual(calls, ['phonoA=0.316v', 'phonoA=1.228v']);
+assert.equal(scPhonoA, '1.228v');
+scConfirmPhono('A', 'line');
+assert.deepEqual(calls, ['phonoA=0.316v', 'phonoA=1.228v', 'phonoA=line']);
+assert.equal(scPhonoA, 'line');
+
+// 6. #476: Switching PHONO -> attenuated Line (0.316v / 1.228v) STILL requires prompt and fails closed!
+calls = [];
+scPhonoA = '5mv';
+postImpl = () => {{ throw new Error('prompt boom'); }};
+scConfirmPhono('A', '0.316v');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '5mv');
+
+postImpl = () => ({{
+    message: '',
+    finished: {{ connect: cb => cb(Prompt.AcceptRole) }}
+}});
+scConfirmPhono('A', '0.316v');
+assert.deepEqual(calls, ['phonoA=0.316v']);
+assert.equal(scPhonoA, '0.316v');
+
+// 7. #476: Switching attenuated Line (0.316v) -> PHONO (5mv) STILL requires prompt and fails closed!
+calls = [];
+postImpl = () => {{ throw new Error('prompt boom'); }};
+scConfirmPhono('A', '5mv');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '0.316v');
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)

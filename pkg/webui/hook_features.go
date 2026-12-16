@@ -55,7 +55,7 @@ var hookFeatures = []hookFeature{
 	{Name: "internal-heal", Group: "drives", About: "engine-guardian before each Engine start: the internal library's m.db without reserved page bytes (Engine 5.3.0 cannot attach other libraries otherwise)"},
 	{Name: "drive-protect", Group: "drives", About: "Engine's own copy of a loaded local track: keeps a /data headroom (min(256 MiB, a quarter of /data)) and skips its per-2-MiB fdatasync; after Eject anyway a deck that plays from a complete copy of its track (up to 150 MiB) keeps playing; Link tracks untouched; off = factory firmware behavior"},
 	{Name: "dsp-guards", Group: "audio", About: "21 DSP guards and the master chain: Fader Echo, Pioneer FX, Auto-Gain, Soft Clipper, Live Stream tap"},
-	{Name: "phono-out", Group: "audio", Needs: []string{"dsp-guards"}, About: "Native inverse-RIAA PHONO output for Gen-1 standalone players (SC5000/SC6000)"},
+	{Name: "phono-out", Group: "audio", Needs: []string{"dsp-guards"}, About: "Selectable Line output levels (0.316/1.228 V) and inverse-RIAA PHONO output for Gen-1 standalone players (SC5000/SC6000)"},
 	{Name: "reverb-tail", Group: "audio", About: "#207: the stock Reverb (Classic) decays up to about 28 s above 82 % of its knob, all-in-ones only"},
 	{Name: "track-gain", Group: "audio", About: "Track Gain on Load: fixed per-track BS.1770-4 LUFS gain with 4x True Peak protection across all 16 models (channel trim on Gen-1/Gen-2/AZ04 mixers, wait-free digital per-deck gain on standalone players JP07..JP14), automatically bypassing dynamic Master Auto-Gain while active; patched in only when its setting is on as Engine starts, off leaves every channel stock"},
 	{Name: "alsa-timestamp", Group: "audio", About: "ALSA time stamps GETTIMEOFDAY -> MONOTONIC_RAW"},

@@ -2037,6 +2037,8 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 	}{
 		{"phonoA=2mv&phonoB=5mv", "2mv", "5mv"},
 		{"phono_a=10MV&phono_b=20Mv", "10mv", "20mv"},
+		{"phonoA=0.316v&phonoB=1.228v", "0.316v", "1.228v"},
+		{"phono_a=1.228V&phono_b=0.316V", "1.228v", "0.316v"},
 		{"phonoA=line&phonoB=line", "line", "line"},
 	} {
 		code, v := uiPost(t, srv.URL, tc.query)
@@ -2092,7 +2094,7 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 		if err := os.WriteFile(compatPath, []byte(tc.compat), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, badPost := range []string{"phonoA=5mv", "phonoB=20mv", "phono_a=2mv", "phono_b=10mv"} {
+		for _, badPost := range []string{"phonoA=5mv", "phonoB=20mv", "phono_a=2mv", "phono_b=10mv", "phonoA=0.316v", "phonoB=1.228v"} {
 			if code, _ := uiPost(t, srv.URL, badPost); code != http.StatusBadRequest {
 				t.Fatalf("%s POST %s: got code=%d, want 400 Bad Request", tc.name, badPost, code)
 			}
