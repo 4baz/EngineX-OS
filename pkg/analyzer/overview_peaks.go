@@ -1203,6 +1203,9 @@ func computeFLACPeaksSlow(f *os.File, ticker Ticker) (ov *OverviewPeaks, err err
 			bank.feedInt32(fr.Subframes[0].Samples[:n], fr.Subframes[1].Samples[:n])
 		}
 	}
+	if info.NSamples != 0 && uint64(bank.sampleIdx) != info.NSamples {
+		return nil, fmt.Errorf("analyzer: FLAC decoded %d samples; STREAMINFO declares %d", bank.sampleIdx, info.NSamples)
+	}
 	return bank.finish("flac")
 }
 
@@ -1316,6 +1319,9 @@ func computeWAVPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 					}
 				}
 				if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+					if total > 0 && bank.sampleIdx != total {
+						return nil, fmt.Errorf("analyzer: WAV decoded %d samples; data chunk declares %d", bank.sampleIdx, total)
+					}
 					return bank.finish("wav")
 				}
 				if rerr != nil {
