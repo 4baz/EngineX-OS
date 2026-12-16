@@ -5549,6 +5549,7 @@ SERVICES_MAIN = """
 	property string scReverbOffTail: "off"
 	property string scJogNudgeCurve: "stock"
 	property string scJogNudgeMax: "100"
+	property string scSrcMode: "sinc"
 	property bool scFxSelectorAvailable: false
 	property bool scColorFxAvailable: false
 	property bool scFxMasterBypassed: false
@@ -6905,6 +6906,7 @@ SERVICES_MAIN = """
 			else if (key === "reverbOffTail" || key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) scReverbOffTail = val }
 			else if (key === "jogNudgeCurve" || key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) scJogNudgeCurve = scIsPlayerBoard ? val : "stock" }
 			else if (key === "jogNudgeMax" || key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) scJogNudgeMax = scIsPlayerBoard ? val : "100" }
+			else if (key === "srcMode" || key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) scSrcMode = scIsPlayerBoard ? val : "sinc" }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "fineTempoMode") scFineTempoMode = on
@@ -7550,6 +7552,8 @@ SERVICES_MAIN = """
 			else if (v.jog_nudge_curve !== undefined) { if (["stock", "cdj"].indexOf(v.jog_nudge_curve) >= 0) scJogNudgeCurve = scIsPlayerBoard ? v.jog_nudge_curve : "stock" }
 			if (v.jogNudgeMax !== undefined) { if (["100", "150", "200"].indexOf(String(v.jogNudgeMax)) >= 0) scJogNudgeMax = scIsPlayerBoard ? String(v.jogNudgeMax) : "100" }
 			else if (v.jog_nudge_max !== undefined) { if (["100", "150", "200"].indexOf(String(v.jog_nudge_max)) >= 0) scJogNudgeMax = scIsPlayerBoard ? String(v.jog_nudge_max) : "100" }
+			if (v.srcMode !== undefined) { if (["sinc", "cubic"].indexOf(v.srcMode) >= 0) scSrcMode = scIsPlayerBoard ? v.srcMode : "sinc" }
+			else if (v.src_mode !== undefined) { if (["sinc", "cubic"].indexOf(v.src_mode) >= 0) scSrcMode = scIsPlayerBoard ? v.src_mode : "sinc" }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
@@ -7708,6 +7712,7 @@ SERVICES_MAIN = """
 			else if (key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) root.scReverbOffTail = val }
 			else if (key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) root.scJogNudgeCurve = root.scIsPlayerBoard ? val : "stock" }
 			else if (key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) root.scJogNudgeMax = root.scIsPlayerBoard ? val : "100" }
+			else if (key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) root.scSrcMode = root.scIsPlayerBoard ? val : "sinc" }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
 			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)
@@ -10769,6 +10774,16 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
 			font.pixelSize: 16
 			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_OutputSrc"
+			text: "Output Resampler"
+			visible: root.scIsPlayerBoard && !root.scOff("src-mode")
+			entryWidth: 180
+			readonly property var ids: ["sinc", "cubic"]
+			values: ["5.4 Sinc", "5.3 Cubic"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scSrcMode))]
+			onSelected: function(index) { if (ids[index] !== root.scSrcMode) root.scRestartCall("srcMode=" + ids[index]) }
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')

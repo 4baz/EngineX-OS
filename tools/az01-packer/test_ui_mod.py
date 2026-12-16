@@ -25656,6 +25656,17 @@ console.log("OK_PENDING_BPM_460");
         for key in ("Jog Nudge Curve", "Jog Max Bend", "Stock", "CDJ"):
             self.assertIn(key, d, f"missing i18n.tsv row for {key}")
 
+    def test_output_src_mode_qml_row(self):
+        # #464: player-gated QML row for 48->96 kHz Output Resampler (5.4 Sinc / 5.3 Cubic, restarts Engine).
+        self.assertIn('objectName: "EngineX_OutputSrc"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("src-mode")', bp.PLAYBACK_ENTRIES)
+        self.assertIn('ids: ["sinc", "cubic"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('root.scRestartCall("srcMode=" + ids[index])', bp.PLAYBACK_ENTRIES)
+        self.assertIn('scSrcMode', bp.SERVICES_MAIN)
+        d = bp.load_dict()
+        for key in ("Output Resampler", "5.4 Sinc", "5.3 Cubic"):
+            self.assertIn(key, d, f"missing i18n.tsv row for {key}")
+
 
 if __name__ == "__main__":
     unittest.main()

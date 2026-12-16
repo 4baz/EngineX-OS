@@ -2805,3 +2805,78 @@ func TestJogNudgeCurveAndMaxSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestSrcModeSetting(t *testing.T) {
+	origCompat := deviceCompatiblePath
+	t.Cleanup(func() { deviceCompatiblePath = origCompat })
+
+	// 1. Standalone player (SC5000M / JP08): default sinc omitted from settings.conf, cubic round-trips, invalid 400.
+	dir := t.TempDir()
+	compat := filepath.Join(dir, "compatible")
+	if err := os.WriteFile(compat, []byte("inmusic,jp08\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat
+
+	srv := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.SrcMode != "sinc" {
+		t.Fatalf("unexpected default srcMode on JP08: code=%d mode=%q", code, v.SrcMode)
+	}
+	for _, q := range []string{"srcMode=invalid", "srcMode=minphase", "src_mode=2"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 400 {
+			t.Fatalf("expected 400 for %s, got %d", q, code)
+		}
+	}
+	if code, v := uiPost(t, srv.URL, "srcMode=cubic"); code != 200 || v.SrcMode != "cubic" {
+		t.Fatalf("set cubic failed: code=%d mode=%q", code, v.SrcMode)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || !slices.Contains(splitLines(conf), "src_mode=cubic") {
+		t.Fatalf("settings.conf missing src_mode=cubic: %q %v", string(conf), err)
+	}
+	fresh := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer fresh.Close()
+	loaded := fresh.loadUI()
+	if loaded.SrcMode != "cubic" {
+		t.Fatalf("lost srcMode on reload: %q", loaded.SrcMode)
+	}
+	exported := copyUIExport(loaded)
+	if string(exported["srcMode"]) != `"cubic"` {
+		t.Fatalf("expected srcMode in copyUIExport, got %s", exported["srcMode"])
+	}
+	if !copyUISupported("srcMode", "SC5000M") || !copyUISupported("srcMode", "SC6000") {
+		t.Fatal("srcMode must be supported on player boards")
+	}
+	if copyUISupported("srcMode", "PRIME4") || copyUISupported("srcMode", "SCLIVE4") {
+		t.Fatal("srcMode must be skipped on non-player boards")
+	}
+	// Switching back to stock sinc omits src_mode= from settings.conf.
+	if code, v := uiPost(t, srv.URL, "srcMode=sinc"); code != 200 || v.SrcMode != "sinc" {
+		t.Fatalf("reset to sinc failed: code=%d mode=%q", code, v.SrcMode)
+	}
+	conf, err = os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || strings.Contains(string(conf), "src_mode=") {
+		t.Fatalf("default sinc must be omitted from settings.conf: %q %v", string(conf), err)
+	}
+
+	// 2. Non-player console (PRIME4 / JC11): rejects cubic with 400 and clamps stored cubic to sinc.
+	dir2 := t.TempDir()
+	compat2 := filepath.Join(dir2, "compatible")
+	if err := os.WriteFile(compat2, []byte("inmusic,jc11\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat2
+	if err := os.WriteFile(filepath.Join(dir2, "settings.conf"), []byte("src_mode=cubic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv2 := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir2, StateDir: t.TempDir()}, nil))
+	defer srv2.Close()
+	if code, v := uiPost(t, srv2.URL, ""); code != 200 || v.SrcMode != "sinc" {
+		t.Fatalf("console must clamp srcMode to sinc: code=%d mode=%q", code, v.SrcMode)
+	}
+	if code, _ := uiPost(t, srv2.URL, "srcMode=cubic"); code != 400 {
+		t.Fatalf("console must reject srcMode=cubic with 400, got %d", code)
+	}
+}

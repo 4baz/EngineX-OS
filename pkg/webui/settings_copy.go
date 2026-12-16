@@ -26,7 +26,7 @@ var copyUIEnums = map[string][]string{
 	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
-	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes,
+	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains,
@@ -99,7 +99,7 @@ func copyUISupported(key, board string) bool {
 		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
 	case "fineTempoMode", "fineTempoRange":
 		return c.BeatJumpPads
-	case "pairedView", "jogNudgeCurve", "jogNudgeMax":
+	case "pairedView", "jogNudgeCurve", "jogNudgeMax", "srcMode":
 		return playerBoards[board]
 	case "fourDeckWaveform", "shadowMode":
 		return c.FourDeck

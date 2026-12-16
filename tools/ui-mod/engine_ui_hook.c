@@ -64,6 +64,7 @@
 #include "tap4.h"
 #include "reverb_time.h"
 #include "jog_nudge.h"
+#include "src_mode.h"
 #include "flac_guard.h"
 #include "hook_features.h"
 #include "drive_protect.h"
@@ -2973,7 +2974,7 @@ struct engine_edit {
     int group; // all sites of a group are applied together or not at all
     int feature; // hook_features.h: HF_ALWAYS, or the switch that can leave this site stock
 };
-enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
+enum { EDIT_ONE, EDIT_STEMS, EDIT_GATEWAY, EDIT_AUX, EDIT_REC_STREAM, EDIT_REVERB, EDIT_JOG_NUDGE, EDIT_SRC_MODE, EDIT_MIXSTREAM_FX, EDIT_STAGELINQ_WLAN, EDIT_GROUP_COUNT };
 
 // Everything that differs between Engine builds. The hook only patches a build
 // listed here (exact GNU BuildID), and every site is checked byte for byte first.
@@ -3566,6 +3567,24 @@ A32_ONLY static void prepare_stagelinq_timeout(void) {
     if (!s) return;
     uint32_t ms = s * 1000;
     stagelinq_timeout_movw[0] = 0xe3001000u | (ms & 0xf000) << 4 | (ms & 0xfff);
+}
+
+// #464: selectable 48->96 kHz ALSA output resampler on standalone players (settings.conf
+// src_mode=sinc|cubic; default sinc leaves all 3 sites untouched so stock 5.4.0 FFmpegResampler
+// runs unchanged). Read once at startup; changing requires an Engine restart.
+static int src_mode_cubic;
+AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
+A32_ONLY static void prepare_src_mode(void) {
+    src_mode_cubic = 0;
+    FILE *f = fopen(stagelinq_timeout_conf, "re");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "src_mode=", 9)) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        src_mode_cubic = sc_src_parse_mode(line + 9) == SC_SRC_CUBIC;
+    }
+    fclose(f);
 }
 
 static void *rx_code(const void *code, size_t size, size_t page) {
@@ -5753,6 +5772,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_AUX_INPUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     HF_STAGELINQ_WLAN, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
     HF_STAGELINQ_TIMEOUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, its WLAN stalls; the AZ04 decks have a wired port")
+    HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
     HF_FOUR_DECK, AZ04_EXEMPT("Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE")
     HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
 };
@@ -5858,6 +5878,12 @@ static const struct engine_edit edits_540[] = {
     // #391 Outer-ring JogWheel PlayNudge (JP07/JP13) and MotorizedPlatter Motor-Off PlayNudge (JP08/JP14)
     {0xfe6ab8u, "\x20\x1b\xd5\xed\xc7\x3b\xdf\xed", (const char *)jog_wheel_jump, 8, EDIT_JOG_NUDGE, HF_JOG_NUDGE},
     {0xec0b20u, "\x4a\x3e\x84\xe2\x02\x0b\x53\xed", (const char *)jog_motor_off_jump, 8, EDIT_JOG_NUDGE, HF_JOG_NUDGE},
+    // #464 Optional 5.3.0 4-point Catmull-Rom (HermitianClippedResampler) 48->96 kHz output SRC on players.
+    // All 3 sites apply atomically when src_mode=cubic (default sinc skips all 3, leaving 5.4.0 FFmpeg sinc stock):
+    // type 3->2 at ALSADevice::setSampleRate(96000) + full-scale S32_LE fix in InterpolationResampler::processInterleaved.
+    {SC_SRC_OFF_CTOR_TYPE,   "\x03\xc0\xa0\xe3", "\x02\xc0\xa0\xe3", 4, EDIT_SRC_MODE, HF_SRC_MODE},
+    {SC_SRC_OFF_INTERL_VMOV, "\x00\x8a\xf6\xee", "\x00\x8a\xf7\xee", 4, EDIT_SRC_MODE, HF_SRC_MODE},
+    {SC_SRC_OFF_INTERL_MAX,  "\xff\xff\x7f\x4b", "\xff\xff\xff\x4e", 4, EDIT_SRC_MODE, HF_SRC_MODE},
     // #336 S17 InstantDoubleControl
     {0xdd1b78u, "\x00\x10\xa0\xe3", "\x00\x10\xe0\xe3", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
     {0xdc5660u, "\x70\x00\x00\xba", "\x70\x00\x00\xda", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
@@ -6747,6 +6773,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     ready[EDIT_REC_STREAM] = !player_board();
     ready[EDIT_REVERB] = !player_board(); // a player has no FX units
     ready[EDIT_JOG_NUDGE] = player_board(); // #391: standalone players JP07/JP08/JP13/JP14 only
+    ready[EDIT_SRC_MODE] = player_board() && src_mode_cubic; // #464: 5.3.0 Cubic SRC on players only when opted in
     ready[EDIT_MIXSTREAM_FX] = mixstream_board(); // #381 / Filter Reverb: NH08 on 5.4.0, NH08S / NH10 on 5.4.0-sclive4, nothing else
     for (unsigned i = 0; i < build->edit_count; i++)
         if (!edit_group_stock(base, build->edits[i].group)) ready[build->edits[i].group] = 0;
@@ -7024,6 +7051,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_jog_nudge(base, page);
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
     prepare_stagelinq_timeout();
+    AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
+    prepare_src_mode();
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};
     if (build->feature_true && hf_on(HF_STEMS) && !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
         AZ04_EXEMPT("stock AZ04: onboard Stems Pro; Batch 2 covers rekordbox analysis") prepare_stems_feature(base, page);
