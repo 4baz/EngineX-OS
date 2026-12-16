@@ -1485,6 +1485,23 @@ SERVICES_MAIN = """
 	// EngineX UI mod: settings owned by stream-sync (see pkg/webui/ui_settings.go).
 	property string scVersion: ""
 	property string scLang: "@LANG@"
+	property string scKeyboardLayout: "en_US"
+	property var scKeyboardLayouts: ["en_US"]
+	function scKeyboardLayoutName(id) {
+		return id === "en_US" ? "English" : (id === "ru_RU" ? "Русский" : (id === "he_IL" ? "עברית" : String(id)))
+	}
+	function scKeyboardLayoutId(id) {
+		return /^[A-Za-z]{2,3}_[A-Za-z]{2}$/.test(String(id || "")) ? String(id) : ""
+	}
+	function scKeyboardLayoutList() {
+		if (!root.scKeyboardLayouts || root.scKeyboardLayouts.constructor !== Array) root.scKeyboardLayouts = ["en_US"]
+		return root.scKeyboardLayouts
+	}
+	function scKeyboardLayoutHas(id) {
+		const list = scKeyboardLayoutList()
+		for (let i = 0; i < list.length; i++) if (typeof list[i] === "string" && list[i] === id) return true
+		return false
+	}
 	property string scWave: "denon"
 	property string scQuality: "flac"
 	property string scNeteaseMode: "official"
@@ -7083,6 +7100,7 @@ SERVICES_MAIN = """
 			const val = decodeURIComponent(parts[i].slice(eq + 1))
 			const on = val === "1" || val === "true"
 			if (key === "lang" && val) scLang = val
+			else if (key === "keyboardLayout" && val && scKeyboardLayoutId(val) && scKeyboardLayoutHas(val)) scKeyboardLayout = val
 			else if (key === "waveform" && val) scWave = val
 			else if (key === "quality" && val) scQuality = val
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
@@ -7637,6 +7655,19 @@ SERVICES_MAIN = """
 		if (v.version) scVersion = v.version
 		if (v.buildTag !== undefined) scBuildTag = String(v.buildTag || "")
 		if (v.language) scLang = v.language
+		const incomingKeyboardLayouts = v && Array.isArray(v.keyboardLayouts) ? v.keyboardLayouts : null
+		if (incomingKeyboardLayouts) {
+			let ids = []
+			for (let i = 0; i < incomingKeyboardLayouts.length; i++) {
+				const id = scKeyboardLayoutId(incomingKeyboardLayouts[i])
+				if (id && ids.indexOf(id) < 0) ids.push(id)
+			}
+			if (ids.indexOf("en_US") < 0) ids.unshift("en_US")
+			root.scKeyboardLayouts = ids
+		}
+		const keyboardLayouts = scKeyboardLayoutList()
+		if (v.keyboardLayout && scKeyboardLayoutHas(v.keyboardLayout)) scKeyboardLayout = v.keyboardLayout
+		else if (typeof scKeyboardLayout !== "string" || !scKeyboardLayoutHas(scKeyboardLayout)) scKeyboardLayout = "en_US"
 		if (v.waveform) scWave = v.waveform
 		scQuality = v.quality || "flac"
 		scNeteaseMode = v.neteaseMode || "official"
@@ -7864,6 +7895,8 @@ SERVICES_MAIN = """
 	function scParseSettingsConf(text) {
 		let fxMode = "beats", fxMs = 500
 		scCueCountdown = true // default on: only an explicit cue_countdown=0 turns it off
+		root.scKeyboardLayout = "en_US"
+		root.scKeyboardLayouts = ["en_US"]
 		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
 		scBpmDecimals = 2
 		scTracklistWaveform = true
@@ -7908,6 +7941,7 @@ SERVICES_MAIN = """
 			else if (key === "read_only_media") root.scReadOnlyMedia = root.scNormalizeReadOnlyMedia(val)
 			else if (key === "apfs_shadow") root.scApfsShadow = val === "1" || val.toLowerCase() === "true"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
+			else if (key === "keyboard_layout" && root.scKeyboardLayoutId(val)) root.scKeyboardLayout = val
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
 			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
 			else if (key === "hint_seconds") root.scHintSeconds = root.scHintSecondsOf(val)
@@ -11787,6 +11821,20 @@ PERFORMANCE_MODE_ENTRY = """
 			currentValue: values[Math.max(0, ids.indexOf(root.scPerformanceMode))]
 			onSelected: function(index) {
 				if (ids[index] !== root.scPerformanceMode) root.scSetPerformanceMode(ids[index])
+			}
+		},
+"""
+
+KEYBOARD_LAYOUT_ENTRY = """
+		EntryBase.ListEntry {
+			objectName: "EngineX_KeyboardLayout"
+			visible: (root.scKeyboardLayouts || ["en_US"]).length > 1
+			text: "Keyboard Layout"
+			readonly property var ids: root.scKeyboardLayouts || ["en_US"]
+			values: ids.map(function(id) { return root.scKeyboardLayoutName(id) })
+			currentValue: values[Math.max(0, ids.indexOf(root.scKeyboardLayout))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scKeyboardLayout) root.scCall("keyboardLayout=" + ids[index])
 			}
 		},
 """
@@ -16073,10 +16121,35 @@ def edits(dev: bool):
              "                x: control.width - width\n"
              "                width: 48\n"),
         ],
+        # EngineX on-screen keyboard layouts: the stock pack is en_US; enabled
+        # keyboard Mods add locales through the runtime list.
+        ROOT + "Items/Keyboard.qml": [(
+            '    Component.onCompleted: {\n'
+            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
+            '    }\n',
+            '    FontLoader {\n'
+            '        source: (typeof root !== "undefined" && root && root.scKeyboardLayouts && root.scKeyboardLayouts.indexOf("he_IL") >= 0) ? "file:///data/enginex/ui/keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf" : ""\n'
+            '    }\n'
+            '    Component.onCompleted: {\n'
+            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
+            '        VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]\n'
+            '        VirtualKeyboardSettings.locale = (typeof root !== "undefined" && root && root.scKeyboardLayout) ? root.scKeyboardLayout : "en_US"\n'
+            '    }\n'
+            '    Connections {\n'
+            '        target: typeof root !== "undefined" ? root : null\n'
+            '        function onScKeyboardLayoutChanged() {\n'
+            '            VirtualKeyboardSettings.locale = root.scKeyboardLayout || "en_US"\n'
+            '        }\n'
+            '        function onScKeyboardLayoutsChanged() {\n'
+            '            VirtualKeyboardSettings.activeLocales = root.scKeyboardLayouts || ["en_US"]\n'
+            '            if (root.scKeyboardLayouts.indexOf(root.scKeyboardLayout) < 0) VirtualKeyboardSettings.locale = "en_US"\n'
+            '        }\n'
+            '    }\n',
+        )],
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + PERFORMANCE_MODE_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + KEYBOARD_LAYOUT_ENTRY + PERFORMANCE_MODE_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
@@ -22015,6 +22088,12 @@ def copy_icons(out: Path):
     shutil.copytree(HERE / "icons", out)
 
 
+def copy_keyboard_layouts(out: Path):
+    # Optional Russian and Hebrew layouts are delivered by keyboard Mods. The
+    # base pack stays English-only so stock Engine keeps its original path.
+    shutil.copytree(HERE / "keyboard_layouts" / "en_US", out / "en_US")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qrc", type=Path)
@@ -22097,11 +22176,13 @@ def main():
             u_target.write_text(u_text, encoding="utf-8")
         print(f"{lang}-ultra", len(ultra_base), "files")
     copy_icons(a.out / "icons")
+    copy_keyboard_layouts(a.out / "keyboard_layouts")
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
         for lang in LANGUAGES:
             t.add(a.out / lang, arcname=f"packs/{lang}")
             t.add(a.out / f"{lang}-ultra", arcname=f"packs/{lang}-ultra")
         t.add(a.out / "icons", arcname="icons")
+        t.add(a.out / "keyboard_layouts", arcname="keyboard_layouts")
 
 
 if __name__ == "__main__":

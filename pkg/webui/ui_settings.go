@@ -25,6 +25,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
+	"github.com/Cd1s/EngineX-OS/pkg/mods"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -208,8 +209,9 @@ func (t *writeSeqTracker) record(clientID string, seq int64) {
 }
 
 var (
-	uiLanguages = []string{"en", "zh-Hans", "zh-Hant", "es"}
-	uiWaveforms = []string{"denon", "rgb", "3band"}
+	uiLanguages       = []string{"en", "zh-Hans", "zh-Hant", "es"}
+	uiKeyboardLayouts = []string{"en_US"}
+	uiWaveforms       = []string{"denon", "rgb", "3band"}
 	// Built-in services migrate on by default; personal cloud storage requires an explicit opt-in.
 	uiServices       = []string{"tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
 	allUIServices    = append(slices.Clone(uiServices), providers.GoogleDrive, providers.OneDrive)
@@ -509,6 +511,8 @@ type uiSettings struct {
 	RekordboxShare     string   `json:"rekordboxShare"`
 	RekordboxName      string   `json:"rekordboxName,omitempty"` // status only: the computer on the link, for the source's name
 	Language           string   `json:"language"`
+	KeyboardLayout     string   `json:"keyboardLayout"`
+	KeyboardLayouts    []string `json:"keyboardLayouts"`
 	Waveform           string   `json:"waveform"`
 	Sources            []string `json:"sources"`
 	Scope              string   `json:"scope"`
@@ -710,6 +714,14 @@ func (s *Server) uiDir() string {
 	return defaultUIDir
 }
 
+func (s *Server) availableKeyboardLayouts() []string {
+	layouts := mods.NewManager(s.mediaRoot(), s.uiDir()).AvailableKeyboardLayouts()
+	if len(layouts) == 0 || layouts[0] != "en_US" {
+		layouts = append([]string{"en_US"}, layouts...)
+	}
+	return layouts
+}
+
 // uiServicesBeforeKnown are the services a settings file without "known=" (up to
 // 5.3.0.1) was written against. 5.0.4.2 saved all five by default, so without this
 // a service added later (Beatport) stayed hidden on every upgraded deck.
@@ -733,7 +745,7 @@ func uiFxTimeInteger(text string) (int64, error) {
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
-		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
+		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
@@ -744,6 +756,7 @@ func (s *Server) loadUI() uiSettings {
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
 	}
+	v.KeyboardLayouts = s.availableKeyboardLayouts()
 	v.CloudAvailable = []string{}
 	cloudCfg := s.loadCloudAppConfig()
 	for _, k := range []string{providers.GoogleDrive, providers.OneDrive} {
@@ -766,6 +779,10 @@ func (s *Server) loadUI() uiSettings {
 		case "lang":
 			if slices.Contains(uiLanguages, val) {
 				v.Language = val
+			}
+		case "keyboard_layout":
+			if slices.Contains(v.KeyboardLayouts, val) {
+				v.KeyboardLayout = val
 			}
 		case "waveform":
 			if slices.Contains(uiWaveforms, val) {
@@ -1210,6 +1227,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		stemsTarget = "official"
 	}
 	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
+	if v.KeyboardLayout != "" && v.KeyboardLayout != "en_US" {
+		text += "keyboard_layout=" + v.KeyboardLayout + "\n"
+	}
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
 	}
@@ -2025,6 +2045,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	s.migrateLinkedViewLocked()
 	s.migrateReadOnlyMediaLocked()
 	v := s.loadUI()
+	keyboardLayouts := v.KeyboardLayouts
+	if len(keyboardLayouts) == 0 {
+		keyboardLayouts = s.availableKeyboardLayouts()
+	}
 	pairedParamSet, pairedParamVal := false, false
 	prevShadowMode := v.ShadowMode
 	prevConsoleHTTPS := v.ConsoleHTTPS
@@ -2033,7 +2057,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("keyboardLayout", q.Get("keyboardLayout"), keyboardLayouts) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -2652,6 +2676,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("lang") {
 		v.Language = q.Get("lang")
+	}
+	if q.Has("keyboardLayout") {
+		v.KeyboardLayout = q.Get("keyboardLayout")
 	}
 	if q.Has("waveform") {
 		v.Waveform = q.Get("waveform")

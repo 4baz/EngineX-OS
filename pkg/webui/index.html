@@ -202,6 +202,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><select id="deckLang" data-seg="lang" data-i18n-aria="deckLang"><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="es">Español</option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="keyboardLayout"></b><span class="sub" data-i18n="keyboardLayoutSub"></span></div><div class="seg" data-seg="keyboardLayout"></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
@@ -511,6 +512,8 @@ quality:['Streaming quality','流媒体音质','串流音質','Calidad de stream
 qualitySub:['Applies immediately.','立即生效。','立即生效。','Se aplica al instante.'],
 deckLang:['Deck language','碟机界面语言','碟機介面語言','Idioma del deck'],
 deckLangSub:['Restarts Engine and stops playback.','重启 Engine 并停止播放。','重新啟動 Engine 並停止播放。','Reinicia Engine y detiene la reproducción.'],
+keyboardLayout:['Keyboard layout','键盘布局','鍵盤佈局','Disposición del teclado'],
+keyboardLayoutSub:['On-screen keyboard layout; extra layouts appear when their Mods are enabled','屏幕键盘布局；启用对应 Mod 后显示额外布局','螢幕鍵盤佈局；啟用對應 Mod 後顯示額外佈局','Disposición del teclado en pantalla; los diseños adicionales aparecen al activar sus Mods'],
 tEcho:['Fader Echo','推子回音','推桿回音','Fader Echo'],
 sEcho:['Adds an echo tail when a fader closes.','推子收回时加入回音尾音。','推桿收回時加入回音尾音。','Añade una cola de eco al cerrar un fader.'],
 tLimiter:['Master soft clipper','0dB 防破音软限幅','0dB 防破音軟限幅','Soft clipper en la salida master'],
@@ -1117,6 +1120,7 @@ function cfxOpt(sel,v,text,key){const o=document.createElement('option');o.value
 cfxOpt($('colorFxSlot'),'all','','cfxAll');cfxOpt($('colorFxSlot'),'per_sweep','','cfxPerSweep');for(const n of CFX_TYPES)cfxOpt($('colorFxSlot'),n.toLowerCase(),n);
 for(const id of ['pioneerFx',...CFX_TYPES.map(n=>'pioneerFx'+n)]){cfxOpt($(id),'off','','cfxOff');for(const [v,l] of CFX_STYLES)cfxOpt($(id),v,l);}
 const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect','apfsShadow'];
+function renderKeyboardLayouts(v){const box=document.querySelector('[data-seg="keyboardLayout"]');if(!box)return;box.replaceChildren();const names={en_US:'English',ru_RU:'Русский',he_IL:'עברית'};const ids=Array.isArray(v.keyboardLayouts)&&v.keyboardLayouts.length?v.keyboardLayouts:['en_US'];for(const id of ids){const b=document.createElement('button');b.dataset.v=id;b.textContent=names[id]||id;b.onclick=()=>action(async()=>showUI(await post('ui?keyboardLayout='+encodeURIComponent(id))));box.append(b)}box.closest('.setting').hidden=ids.length<2}
 let lastHttps=null;
 function showUI(v){lastUI=v;
  for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
@@ -1195,7 +1199,8 @@ function showUI(v){lastUI=v;
  if(document.activeElement!==sltEl)sltEl.value=String(v.stagelinqTimeout||5);
  if(document.activeElement!==$('rbxShare'))$('rbxShare').value=v.rekordboxShare||'';
  why(tg('prolinkShare'),v.prolinkShare&&!v.prolinkExportActive?t('waitRbUsb'):'');
- const segs={quality:v.quality,lang:v.language,fxTimeMode:v.fxTimeMode||'beats'};
+ renderKeyboardLayouts(v);
+ const segs={quality:v.quality,lang:v.language,keyboardLayout:v.keyboardLayout||'en_US',fxTimeMode:v.fxTimeMode||'beats'};
  for(const g of document.querySelectorAll('[data-seg]')){
   const value=segs[g.dataset.seg];
   if(g.matches('select'))g.value=value;

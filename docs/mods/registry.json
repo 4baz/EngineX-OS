@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-14",
+  "updatedAt": "2026-12-16",
   "mods": [
     {
       "id": "tailscale-remote",
@@ -669,6 +669,87 @@
       "downloadUrl": "mods/packages/xdj-az-ui-theme-3.0.0.tar.gz",
       "size": 142835,
       "sha256": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f"
+    },
+    {
+      "id": "keyboard-russian",
+      "version": "1.0.0",
+      "category": "keyboard",
+      "issueNumber": 331,
+      "keyboard_locale": "ru_RU",
+      "author": "EngineX Official",
+      "tags": [
+        "Keyboard",
+        "Russian",
+        "On-screen"
+      ],
+      "name": {
+        "s": "俄语键盘",
+        "t": "俄語鍵盤",
+        "e": "Russian Keyboard"
+      },
+      "summary": {
+        "s": "为屏幕键盘添加俄语布局。",
+        "t": "為螢幕鍵盤新增俄語佈局。",
+        "e": "Adds the Russian on-screen keyboard layout."
+      },
+      "description": {
+        "s": "官方 Mod：启用后在屏幕键盘布局中加入俄语；停用后恢复仅英文的默认布局。",
+        "t": "官方 Mod：啟用後在螢幕鍵盤佈局中加入俄語；停用後恢復僅英文的預設佈局。",
+        "e": "Official Mod adding Russian to the on-screen keyboard. Disabling it restores the English-only default."
+      },
+      "initialComments": [],
+      "official": true,
+      "downloadUrl": "mods/packages/keyboard-russian-1.0.0.tar.gz",
+      "sha256": "aa846a90f6a9b51214b0000c36fabc09f37bffd8662f837150bc0325424066e6",
+      "size": 14817,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
+      "runtimeStatus": "declarative-qml"
+    },
+    {
+      "id": "keyboard-hebrew",
+      "version": "1.0.0",
+      "category": "keyboard",
+      "issueNumber": 331,
+      "keyboard_locale": "he_IL",
+      "author": "EngineX Official",
+      "tags": [
+        "Keyboard",
+        "Hebrew",
+        "On-screen",
+        "OFL"
+      ],
+      "name": {
+        "s": "希伯来语键盘",
+        "t": "希伯來語鍵盤",
+        "e": "Hebrew Keyboard"
+      },
+      "summary": {
+        "s": "为屏幕键盘添加希伯来语布局与字体。",
+        "t": "為螢幕鍵盤新增希伯來語佈局與字型。",
+        "e": "Adds the Hebrew on-screen keyboard layout and font."
+      },
+      "description": {
+        "s": "官方 Mod：附带 SIL Open Font License 字体，确保所有支持的碟机显示希伯来字母；停用后恢复仅英文的默认布局。",
+        "t": "官方 Mod：附帶 SIL Open Font License 字型，確保所有支援的播放器顯示希伯來字母；停用後恢復僅英文的預設佈局。",
+        "e": "Official Mod with an SIL Open Font License font so Hebrew glyphs render on supported decks. Disabling it restores the English-only default."
+      },
+      "initialComments": [],
+      "official": true,
+      "downloadUrl": "mods/packages/keyboard-hebrew-1.0.0.tar.gz",
+      "sha256": "006392cba77e181e3969f0710cee945ca6a20b0bb6a98446060883eefdc9127e",
+      "size": 26081,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
+      "runtimeStatus": "declarative-qml"
     }
   ]
 }

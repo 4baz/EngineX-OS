@@ -715,7 +715,7 @@ install_ui() {
         # here hid every hang from it, so a stuck deck never reached safe-mode.
         return 0
     fi
-    for path in "$ui" "$ui/packs" "$ui/icons"; do
+    for path in "$ui" "$ui/packs" "$ui/icons" "$ui/keyboard_layouts"; do
         [ ! -L "$path" ] || { echo "Refusing UI symlink: $path" >&2; return 1; }
     done
     ! hold 'UI packs' || return 0
@@ -726,7 +726,7 @@ install_ui() {
         rm -rf "$stage"
         return 1
     fi
-    for name in packs icons; do
+    for name in packs icons keyboard_layouts; do
         [ -d "$stage/$name" ] || continue
         rm -rf "$ui/$name.replaced"
         [ ! -e "$ui/$name" ] || mv "$ui/$name" "$ui/$name.replaced" || { rm -rf "$stage"; return 1; }

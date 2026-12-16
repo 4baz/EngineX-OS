@@ -25639,6 +25639,28 @@ assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), false);
             res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
             self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_keyboard_layout_ui_and_settings(self):
+        edits = bp.edits(False)
+        kb_path = bp.ROOT + "Items/Keyboard.qml"
+        self.assertIn(kb_path, edits)
+        kb_new = edits[kb_path][0][1]
+        self.assertIn('VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]', kb_new)
+        self.assertIn("VirtualKeyboardSettings.locale =", kb_new)
+        self.assertIn("function onScKeyboardLayoutChanged()", kb_new)
+        self.assertIn("function onScKeyboardLayoutsChanged()", kb_new)
+
+        dev_path = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"
+        self.assertIn(dev_path, edits)
+        dev_new = "".join(new for _, new in edits[dev_path])
+        self.assertIn('objectName: "EngineX_KeyboardLayout"', dev_new)
+        self.assertIn('root.scKeyboardLayouts || ["en_US"]', dev_new)
+        self.assertIn('root.scKeyboardLayoutName(id)', dev_new)
+
+        self.assertIn('property string scKeyboardLayout: "en_US"', bp.SERVICES_MAIN)
+        self.assertIn('else if (key === "keyboard_layout" && root.scKeyboardLayoutId(val)) root.scKeyboardLayout =', bp.SERVICES_MAIN)
+        self.assertIn('root.scKeyboardLayout = "en_US"', bp.SERVICES_MAIN)
+        self.assertIn('key === "keyboardLayout"', bp.SERVICES_MAIN)
+
 
 class PendingBpm460Test(unittest.TestCase):
     """Issue #460: pending BPM must show localized Calculating (计算中), never placeholder 120,

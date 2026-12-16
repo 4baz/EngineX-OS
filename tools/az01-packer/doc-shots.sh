@@ -30,6 +30,7 @@
 #   DOC_SHOT_SET_PROPS         With DOC_SHOT_SETTINGS_PAGES: JSON object of UI state properties set just before the shot, for example
 #                              '{"scColorFxAvailable":true,"scPioneerFx":"low_cut_echo"}' or '{"scAnalyzer":"beatgridx"}' (the sandbox UI is not signed in to stream-sync)
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
+#   DOC_SHOT_KEYBOARD=1        Render stock English, Russian Mod and Hebrew Mod keyboards
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
 #   DOC_SHOT_PAGE_SHOTS=1      With DOC_SHOT_OVERLAP=1 and DOC_SHOT_RAW_DIR: also save one screenshot of every page the check walks,
 #                              in <language>-pages/ (for a person to look at; the pass or fail still comes from the probe)
@@ -170,6 +171,17 @@ PY
     fi
 
     printf 'lang=%s\n' "$LANG_SETTING" > "$R/data/enginex/ui/settings.conf"
+    if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
+        mkdir -p "$R/data/enginex/ui/keyboard_layouts"
+        cp -a "$W/keyboard_layouts/$DOC_SHOT_KEYBOARD_STATE" "$R/data/enginex/ui/keyboard_layouts/"
+        if [ "$DOC_SHOT_KEYBOARD_STATE" != en_US ]; then
+            mkdir -p "$R/data/enginex/ui/mods-keyboard-overlay"
+            printf 'keyboard_layouts/%s/main.qml\nkeyboard_layouts/%s/numbers.qml\nkeyboard_layouts/%s/symbols.qml\n' "$DOC_SHOT_KEYBOARD_STATE" "$DOC_SHOT_KEYBOARD_STATE" "$DOC_SHOT_KEYBOARD_STATE" > "$R/data/enginex/ui/mods-keyboard-overlay/manifest"
+            if [ "$DOC_SHOT_KEYBOARD_STATE" = he_IL ]; then
+                cp "$W/keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf" "$R/data/enginex/ui/keyboard_layouts/he_IL/"
+            fi
+        fi
+    fi
     [ -z "${DOC_SHOT_UI_SCALE:-}" ] || printf 'ui_scale=%s\n' "$DOC_SHOT_UI_SCALE" >> "$R/data/enginex/ui/settings.conf"
     [ -z "${DOC_SHOT_SETTINGS_CONF:-}" ] || printf '%b\n' "$DOC_SHOT_SETTINGS_CONF" >> "$R/data/enginex/ui/settings.conf"
     if [ "${DOC_SHOT_COLOR_FX:-0}" = 1 ]; then
@@ -302,7 +314,22 @@ mkdir -p "$W/tls" "$W/mock" "$W/packs" "$W/raw"
 trap 'rm -rf "$W" 2>/dev/null || true' EXIT
 
 echo "==> Unpacking image $IMG..."
-python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$IMG" --output "$W/image" > "$W/unpack.json"
+if [ "$(dd if="$IMG" bs=1 count=8 2>/dev/null)" = "ENGINEX_" ]
+then
+    python3 - "$REPO" "$IMG" "$W/image" <<'PY'
+import gzip, importlib.util, lzma, sys
+from pathlib import Path
+repo, image, out = map(Path, sys.argv[1:])
+spec = importlib.util.spec_from_file_location('az0x', repo/'tools/az01-packer/az0x_packer.py')
+az0x = importlib.util.module_from_spec(spec); spec.loader.exec_module(az0x)
+b = image.read_bytes(); r = next(r for r in az0x.parse_header(b)['records'] if r['name'] == 'rootfs')
+payload = b[r['offset']:r['offset']+r['size']]
+out.mkdir(parents=True)
+(out/'rootfs.ext2').write_bytes((lzma.decompress if payload.startswith(b'\xfd7zXZ\0') else gzip.decompress)(payload))
+PY
+else
+    python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$IMG" --output "$W/image" > "$W/unpack.json"
+fi
 IMG_EXT2=$W/image/rootfs.ext2
 [ -f "$IMG_EXT2" ] || { echo "Error: unpacked rootfs.ext2 not found" >&2; exit 1; }
 
@@ -314,6 +341,12 @@ echo "Detected current version in image: $CURR_VERSION (mock next: $NEXTV)"
 echo "==> Building language packs..."
 QRC_SRC="${LEGACY_INPUTS[2]}/5.4.0/qrc"
 python3 "$REPO/tools/ui-mod/build_packs.py" --release --qrc "$QRC_SRC" --out "$W/packs" > "$W/packs.log"
+if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
+    mkdir -p "$W/keyboard_layouts"
+    cp -a "$REPO/tools/ui-mod/keyboard_layouts/en_US" "$W/keyboard_layouts/"
+    cp -a "$REPO/docs/mods/src/keyboard-russian/keyboard_layouts/ru_RU" "$W/keyboard_layouts/"
+    cp -a "$REPO/docs/mods/src/keyboard-hebrew/keyboard_layouts/he_IL" "$W/keyboard_layouts/"
+fi
 
 # Setup shared fixtures
 (cd "$W/tls" &&
@@ -362,6 +395,21 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }
     done
     [ "$status" = 0 ] && echo "PASS: no list row overlaps" || echo "FAIL: list rows overlap (lines above)"
+    exit "$status"
+fi
+
+if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
+    echo "==> Rendering keyboard layouts..."
+    status=0
+    for state in en_US ru_RU he_IL; do
+        sed "s/@KEYBOARD_STATE@/$state/g" "$REPO/tools/az01-packer/keyboard-shot-probe.qml" > "$W/probe.qml"
+        DOC_SHOT_KEYBOARD_STATE=$state DOC_SHOT_SETTINGS_CONF="keyboard_layout=$state" \
+            unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" en en "v$CURR_VERSION" "$W/raw/keyboard-$state.png" || status=1
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/keyboard-$state.png" "$DOC_SHOT_RAW_DIR/" 2>/dev/null || true; cp "$W/engine-en.log" "$DOC_SHOT_RAW_DIR/engine-$state.log" 2>/dev/null || true; }
+        grep -aq 'KEYBOARD-PROBE PASS' "$W/engine-en.log" || status=1
+        ! grep -aq 'QML Error' "$W/engine-en.log" || status=1
+    done
+    [ "$status" = 0 ] && echo "PASS: keyboard layouts rendered" || echo "FAIL: keyboard layouts" >&2
     exit "$status"
 fi
 
