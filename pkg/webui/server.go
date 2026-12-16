@@ -884,7 +884,7 @@ func (s *Server) syncSpotifyMDNS(v uiSettings) {
 	if s == nil {
 		return
 	}
-	want := isDeckStateDir(s.cfg.StateDir) && slices.Contains(v.Sources, "spotify") && !HookFeatureOff("gateway")
+	want := isDeckStateDir(s.cfg.StateDir) && slices.Contains(v.Sources, "spotify") && !HookFeatureOff("gateway") && !PerfModeBlocksOptionalServices(v.PerformanceMode)
 	s.spotifyMDNSMu.Lock()
 	running := s.spotifyMDNSStop != nil
 	if want && !running {

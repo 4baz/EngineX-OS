@@ -82,6 +82,16 @@ func TestPerformanceModeSettingsMigrationAnd304(t *testing.T) {
 	if err := s.EnsureDeemixdOnFirstUse(); err == nil {
 		t.Fatal("EnsureDeemixdOnFirstUse succeeded in club mode")
 	}
+	if err := s.SetBroadcastEnabled(true); err != errPerfModeBlocked {
+		t.Fatalf("SetBroadcastEnabled(true) in club mode = %v, want errPerfModeBlocked", err)
+	}
+	stReq := httptest.NewRequest(http.MethodPost, "/api/stems/requests", strings.NewReader(`{"action":"recalculate","items":[{"libraryUUID":"u","trackId":1,"token":"t"}]}`))
+	stReq.Header.Set("Authorization", "Bearer tok")
+	stW := httptest.NewRecorder()
+	s.ServeHTTP(stW, stReq)
+	if stW.Code != http.StatusConflict {
+		t.Fatalf("stems recalculate in club mode = %d, want 409", stW.Code)
+	}
 
 	// 5. GET /v1/enginex/ui supports If-None-Match -> 304 Not Modified.
 	g1 := httptest.NewRequest(http.MethodGet, "/v1/enginex/ui", nil)

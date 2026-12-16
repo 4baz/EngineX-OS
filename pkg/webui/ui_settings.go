@@ -1146,7 +1146,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
 	}
-	if pm := NormalizePerformanceMode(v.PerformanceMode); pm != PerfModeStandard {
+	if pm := NormalizePerformanceMode(v.PerformanceMode); pm != PerfModeStandard || legacyClubModeActive(legacyClubModePausedPath) {
 		text += "performance_mode=" + pm + "\n"
 	}
 	if v.WebDAVSwitch != "" { // absent: on while a WebDAV server is set up

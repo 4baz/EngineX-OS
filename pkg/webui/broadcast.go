@@ -233,6 +233,10 @@ func (s *Server) broadcastPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate first: a rejected config must not be persisted and reloaded at next boot.
+	if cfg.Enabled && PerfModeBlocksOptionalServices(s.loadUI().PerformanceMode) {
+		fail(w, http.StatusConflict, errPerfModeBlocked)
+		return
+	}
 	endMut := s.beginUIMutation()
 	committed := false
 	defer func() { endMut(committed) }()
@@ -300,6 +304,9 @@ func (s *Server) SetBroadcastEnabled(on bool) error {
 	// A legacy or manually edited config may be refused by Configure.
 	// Never persist or start it as enabled; turning it off must still work.
 	if on {
+		if PerfModeBlocksOptionalServices(s.loadUI().PerformanceMode) {
+			return errPerfModeBlocked
+		}
 		if _, err := broadcast.Normalized(cfg); err != nil {
 			return err
 		}
