@@ -91,6 +91,10 @@ type uiCapabilities struct {
 	RemoteStems      bool `json:"remoteStems"`
 	JogWheel         bool `json:"jogWheel"`
 	SDHighSpeed      bool `json:"sdHighSpeed"`
+	// TrackGain: Track Gain on Load is enabled across all 16 EngineX models (trackGainBoardOn in track_gain.go /
+	// sc_tg_board_find in trackgain.h): Gen-2 armhf mixers, Gen-1 armhf mixers, Gen-2 AZ04 64-bit mixers, and Gen-1
+	// standalone players (digital per-deck smoother in hook_master_output). Unknown board codes refuse with 501.
+	TrackGain bool `json:"trackGain"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -105,6 +109,7 @@ func boardCapabilities(board string) uiCapabilities {
 			RemoteStems:      true,
 			JogWheel:         true,
 			SDHighSpeed:      true,
+			TrackGain:        true,
 		}
 	}
 	isPlayer := playerBoards[board]
@@ -124,7 +129,22 @@ func boardCapabilities(board string) uiCapabilities {
 		RemoteStems:      true,
 		JogWheel:         !isPlayer && !motorizedBoards[board],
 		SDHighSpeed:      !isAZ04,
+		TrackGain:        trackGainBoardOn(board),
 	}
+}
+
+// deviceCapabilities derives hardware capabilities from /sys/firmware/devicetree/base/compatible.
+// Off a deck (no compatible entries) it keeps boardCapabilities("") defaults; on a deck with a
+// present but unrecognized board code, TrackGain is disabled so unknown models refuse with 501.
+func deviceCapabilities(compat []string) uiCapabilities {
+	if board := imagePrefix(compat); board != "" {
+		return boardCapabilities(board)
+	}
+	caps := boardCapabilities("")
+	if len(compat) > 0 {
+		caps.TrackGain = false
+	}
+	return caps
 }
 
 const (
@@ -226,6 +246,10 @@ var (
 	// button (default), beatjump the inline x1/2 and x2 buttons, off leaves the stock gap.
 	uiDeckBarActions       = []string{"slip", "beatjump", "off"}
 	uiDeckBarActionDefault = "slip"
+	// trackGain: Track Gain on Load. The level a freshly loaded track is brought to with the channel's LEVEL trim on
+	// the printed "0" mark: -9 LUFS plus 0, -3 or -6 dB of headroom. off (default) leaves every channel at gain 1.0.
+	uiTrackGains       = []string{"off", "0", "-3", "-6"}
+	uiTrackGainDefault = "off"
 	// padModeSlots (#381): the four Pad Mode slots, each a pad mode name or Default (the stock mode of that slot).
 	uiPadModeSlotDefaults = []string{"Default", "Default", "Default", "Default"}
 	uiPadModeSlotChoices  = []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"}
@@ -484,6 +508,7 @@ type uiSettings struct {
 	FineTempoRange       int      `json:"fineTempoRange"`
 	RestoreBpmOnUnsync   bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
 	MixstreamFx          []string `json:"mixstreamFx"`
+	TrackGain            string   `json:"trackGain"`        // off | 0 | -3 | -6: Track Gain on Load level in dB (track_gain=, engine_ui_hook.c)
 	DeckBarAction        string   `json:"deckBarAction"`    // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
 	RollHideTriplets     bool     `json:"rollHideTriplets"` // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
 	PadModeSlots         []string `json:"padModeSlots"`     // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
@@ -520,8 +545,15 @@ type uiSettings struct {
 	FourDeckRoleActive string `json:"fourDeckRoleActive,omitempty"`
 	TimeZone           string `json:"timezone,omitempty"`
 	DeckClock          bool   `json:"deckClock,omitempty"`
-	ConsoleHTTPS       bool   `json:"consoleHttps"`
-	HTTPSPort          int    `json:"httpsPort,omitempty"`
+	// Status only: the loudness backfill (Track Gain on Load) is running. The UI pack then sends the decks' play
+	// state (the Track Gain tick) even with the setting Off, so the backfill can wait while a deck plays.
+	TrackGainWatch bool `json:"trackGainWatch,omitempty"`
+	// Status only: the running Engine's hook has Track Gain on Load patched in (or no hook state to say otherwise). False
+	// means the setting was Off when Engine started: turning it on takes an Engine restart (the hook patches nothing while
+	// the setting is Off).
+	TrackGainLive bool `json:"trackGainLive"`
+	ConsoleHTTPS  bool `json:"consoleHttps"`
+	HTTPSPort     int  `json:"httpsPort,omitempty"`
 
 	// WebDAV and NAS (status only): the servers of each kind, without passwords,
 	// with their Sources IDs; WebDAVOn and NASOn are the two rows in Settings ->
@@ -618,7 +650,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
+		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		StagelinqTimeout: 5,
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
@@ -851,6 +883,10 @@ func (s *Server) loadUI() uiSettings {
 		case "mixstream_fx":
 			if fx, ok := parseMixstreamFx(val); ok {
 				v.MixstreamFx = fx
+			}
+		case "track_gain":
+			if slices.Contains(uiTrackGains, val) {
+				v.TrackGain = val
 			}
 		case "deck_bar_action":
 			if slices.Contains(uiDeckBarActions, val) {
@@ -1194,6 +1230,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if len(v.MixstreamFx) == len(uiMixstreamFxDefaults) && !slices.Equal(v.MixstreamFx, uiMixstreamFxDefaults) {
 		text += "mixstream_fx=" + strings.Join(v.MixstreamFx, ",") + "\n"
+	}
+	if v.TrackGain != uiTrackGainDefault && slices.Contains(uiTrackGains, v.TrackGain) {
+		text += "track_gain=" + v.TrackGain + "\n"
 	}
 	if v.DeckBarAction != uiDeckBarActionDefault && slices.Contains(uiDeckBarActions, v.DeckBarAction) {
 		text += "deck_bar_action=" + v.DeckBarAction + "\n"
@@ -1573,11 +1612,12 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	if ver := s.installedVersion(); ver != "" && ver != "dev" {
 		v.Version = ver
 	}
-	board := imagePrefix(deviceCompatible())
+	compat := deviceCompatible()
+	board := imagePrefix(compat)
 	v.Board = board
 	v.BuildTag = currentBuildTag()
 	v.Player = playerBoards[board]
-	v.Capabilities = boardCapabilities(board)
+	v.Capabilities = deviceCapabilities(compat)
 	if s.isLegacy504Pack() {
 		v.Capabilities.JogWheel = false
 	}
@@ -1599,6 +1639,11 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	v.FourDeckRoleActive = s.activeRole(v)
 	now := time.Now()
 	v.DeckClock = s.deckClockWanted(now)
+	v.TrackGainWatch = s.trackGainBackfillActive()
+	v.TrackGainLive = trackGainHookLive()
+	if !v.Capabilities.TrackGain {
+		v.TrackGain, v.TrackGainWatch = uiTrackGainDefault, false // not available on this model: whatever settings.conf says
+	}
 	if v.DeckClock {
 		s.rbPriorityQueue().RefreshDeckActivity(now)
 	}
@@ -1776,7 +1821,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -2102,6 +2147,12 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			v.MixstreamFx[i] = fx
 		}
+	}
+	if q.Has("trackGain") {
+		v.TrackGain = q.Get("trackGain") // validated against uiTrackGains above
+	}
+	if !deviceCapabilities(deviceCompatible()).TrackGain {
+		v.TrackGain = uiTrackGainDefault // a model without Track Gain on Load keeps it off, as the jog inversion
 	}
 	if q.Has("deckBarAction") {
 		v.DeckBarAction = q.Get("deckBarAction") // validated against uiDeckBarActions above

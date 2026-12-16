@@ -328,6 +328,8 @@ type Server struct {
 	scopeAtom            atomic.Value
 	libraryAnalysis      *libraryAnalysisManager
 	liveStems            *liveStemsService
+	trackGainQMu         sync.Mutex
+	trackGainQ           *trackGainQueue // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -488,6 +490,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /v1/enginex/analyzer/deck-state", s.serveAnalyzerDeckState)
 	s.mux.HandleFunc("POST /api/library/analyze", s.handleLibraryAnalyze)
 	s.mux.HandleFunc("GET /api/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	s.mux.HandleFunc("POST /api/trackgain/backfill", s.trackGainBackfillPost)
+	s.mux.HandleFunc("GET /api/trackgain/backfill", s.trackGainBackfillGet)
+	s.mux.HandleFunc("DELETE /api/trackgain/backfill", s.trackGainBackfillDelete)
 	s.mux.HandleFunc("GET /api/bpm", s.bpmConfigGet)
 	s.mux.HandleFunc("POST /api/bpm", s.bpmConfigPost)
 	s.mux.HandleFunc("GET /api/cloud/config", s.cloudConfigGet)
@@ -982,6 +987,12 @@ func (s *Server) Close() {
 	s.closeLiveStems()
 	if s.libraryAnalysis != nil {
 		s.libraryAnalysis.close()
+	}
+	s.trackGainQMu.Lock()
+	tgq := s.trackGainQ
+	s.trackGainQMu.Unlock()
+	if tgq != nil {
+		tgq.close()
 	}
 	s.offline.wait()
 }

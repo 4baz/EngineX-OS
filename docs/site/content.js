@@ -111,6 +111,16 @@
         ),
       },
       {
+        href: "#fx-trackgain",
+        shot: "16-profile-playback.png",
+        t: L("载入曲目增益", "載入曲目增益", "Track Gain on Load"),
+        d: L(
+          "切歌自动平衡响度、保留原曲动态，全系 16 款机型通用（下版预告）。",
+          "切歌自動平衡響度、保留原曲動態，全系 16 款機型通用（下版預告）。",
+          "Automatically balances loudness on load while keeping dynamics across all 16 models (coming next)."
+        ),
+      },
+      {
         href: "#controls",
         shot: "08-control-center.png",
         t: L("控制中心与四语切换", "控制中心與四語切換", "Control Center & 4 languages"),
@@ -498,6 +508,25 @@
           },
           {
             t: L("想让每个 Sweep FX 按键对应不同效果，把 `Color FX 触发按键` 设为 `按滤波效果按键`，再分别选择各键风格。", "想讓每個 Sweep FX 按鍵對應不同效果，把 `Color FX 觸發按鍵` 設為 `依濾波效果按鍵`，再分別選擇各鍵風格。", "To assign a different effect to each Sweep FX button, set `Color FX Button` to `Per Sweep FX` and pick each button's style."),
+          },
+        ] },
+        { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
+        { k: "note", tone: "new", x: L(
+          "下一版新增功能：全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
+          "下一版新增功能：全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
+          "Arriving in the next update for all 16 models: mixers apply channel trim (your trim knob still adjusts on top), and standalone players (SC5000 / SC5000M / SC6000 / SC6000M) apply per-deck digital gain."
+        ) },
+        { k: "steps", items: [
+          {
+            t: L("打开 `配置 → 播放 → 载入曲目增益`（或在网页控制台设置），选择 `0 dB`、`-3 dB` 或 `-6 dB`（默认 `关`）。若 Engine 启动时为关闭，首次开启后需重启 Engine。", "開啟 `設定檔 → 播放 → 載入曲目增益`（或在網頁主控台設定），選擇 `0 dB`、`-3 dB` 或 `-6 dB`（預設 `關`）。若 Engine 啟動時為關閉，首次開啟後需重新啟動 Engine。", "Open `Profile → Playback → Track Gain on Load` (or the Web Console) and choose `0 dB`, `-3 dB`, or `-6 dB` (default `Off`). Restart Engine once if Engine started with it off."),
+            shot: "16-profile-playback.png",
+            cap: L("配置 → 播放：防破音软限幅、自动增益与载入曲目增益", "設定檔 → 播放：防破音軟限幅、自動增益與載入曲目增益", "Profile → Playback: Soft Clipper, Auto-Gain & Track Gain on Load"),
+          },
+          {
+            t: L("载入曲目时自动设定固定增益，使每首歌响度稳定在 `-9 LUFS` 加所选挡位并保留原曲动态；生效时自动暂停动态 `自动增益`，`0dB 防破音软限幅` 保持开启。", "載入曲目時自動設定固定增益，使每首歌響度穩定在 `-9 LUFS` 加所選檔位並保留原曲動態；生效時自動暫停動態 `自動增益`，`0dB 防破音軟限幅` 維持開啟。", "On load, each deck gets a fixed gain targeting `-9 LUFS` plus your level with peak protection and full dynamic range; dynamic `Auto-Gain` steps aside automatically while `Master Soft Clipper` stays active."),
+          },
+          {
+            t: L("如需提前测完本地曲库，可在网页控制台点击 **分析响度**（后台空闲时自动测量，碟机播放或载入时自动暂停，不改动 Engine 曲库）。", "如需提前測完本機曲庫，可在網頁主控台點擊 **分析響度**（背景空閒時自動測量，播放機播放或載入時自動暫停，不改動 Engine 曲庫）。", "To pre-measure local drives, click **Analyze loudness** in the Web Console — it runs quietly in the background, pauses whenever a deck plays or loads, and never writes to your Engine library."),
           },
         ] },
         { k: "h", id: "sound", x: L("音质与现场安全保护", "音質與現場安全保護", "Audio & booth protection") },

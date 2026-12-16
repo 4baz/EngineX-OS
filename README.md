@@ -61,8 +61,8 @@
 <tr>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/en/33-profile-playback-color-fx.png" width="100%" alt="Color FX"><br>
-<b>17 Pioneer-Style Color FX & Audio Guards</b><br>
-<sub>Pick from 17 Color FX styles, assign effects per Sweep FX button, and protect your master output with soft clipping and drive-removal protection.</sub>
+<b>17 Pioneer-Style Color FX, Track Gain & Audio Guards</b><br>
+<sub>Pick from 17 Color FX styles, balance track loudness on load across all 16 models (coming next), and protect your master output with soft clipping and drive-removal protection.</sub>
 </td>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/en/08-control-center.png" width="100%" alt="Control Center"><br>

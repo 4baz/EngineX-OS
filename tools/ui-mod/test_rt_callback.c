@@ -300,6 +300,11 @@ int main(int argc, char **argv) {
     unsigned long long worst = 0, worst_budget = 1;
     event_calls = 0;
     /* Pass 0 makes the state resident, as Engine's locked memory is on a deck; the others are timed. */
+    memset(&tg, 0, sizeof tg);
+    memset(tg_player_smooth, 0, sizeof tg_player_smooth);
+    tg.installed = 1;
+    tg.player_mode = 1;
+    __atomic_store_n(&tg_level, 0, __ATOMIC_RELAXED);
     for (int pass = 0; pass < PASSES; pass++)
         for (unsigned n = 0; n < SIZES; n++)
             for (int layout = 0; layout < LAYOUTS; layout++) { /* a player, a player in the four-deck layout, eight outputs */
@@ -307,6 +312,11 @@ int main(int argc, char **argv) {
                 four_deck_pad_on = layout == 1;
                 unsigned long long budget = (unsigned long long)frames * 1000000000ull / 96000ull;
                 for (unsigned block = 0; block < BLOCKS; block++) { /* over 1 s at 48 kHz: the Bluetooth rate is measured */
+                    static const float tg_gains[] = {0.5f, 0.8f, 1.2f, 1.0f};
+                    uint32_t tg_bits;
+                    memcpy(&tg_bits, &tg_gains[(block >> 5) & 3u], sizeof tg_bits);
+                    __atomic_store_n(&tg_player_target_bits[block & 3u], tg_bits, __ATOMIC_RELAXED);
+                    __atomic_store_n(&tg_level, (block & 1u) ? 0 : SC_TG_OFF, __ATOMIC_RELAXED);
                     __atomic_store_n(&pfx_time_ms, block / 48 % 2 ? 10u : 0u, __ATOMIC_RELEASE);
                     __atomic_store_n(&phono_mode[0], (int)((block / 32) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
                     __atomic_store_n(&phono_mode[1], (int)(((block / 64) + 2u) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
@@ -349,6 +359,10 @@ int main(int argc, char **argv) {
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
 #endif
     assert(cfx_peak > 0.85f); /* and a channel knob's Color FX */
+    assert(tg_player_smooth[0].init == 1);
+    tg.installed = 0;
+    tg.player_mode = 0;
+    __atomic_store_n(&tg_level, SC_TG_OFF, __ATOMIC_RELAXED);
     /* A Color FX render-rate change (round-2 review, P2): the banks are emptied in steps of SC_PFX_CLEAR_BUDGET floats per callback while
      * the wet path is silent, so no block of a rate sequence 96 -> 44.1 -> 48 -> 96 -> 0 kHz does more than the usual work (a one-shot
      * clear wrote 786 KB in one block). Same rules as above: nothing banned in the callback, every block inside its budget (least of

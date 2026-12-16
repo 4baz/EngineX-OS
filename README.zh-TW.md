@@ -61,8 +61,8 @@
 <tr>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/zh-TW/33-profile-playback-color-fx.png" width="100%" alt="先鋒風格 Color FX"><br>
-<b>17 種先鋒風格 Color FX 與音質保護</b><br>
-<sub>17 種 Color FX 風格任選，支援依 Sweep FX 按鍵分別指定效果，並帶主輸出防破音與拔碟保護。</sub>
+<b>17 種先鋒風格 Color FX、載入曲目增益與音質保護</b><br>
+<sub>17 種 Color FX 風格任選，支援全系 16 款機型載入曲目增益（下版預告），並帶主輸出防破音與拔碟保護。</sub>
 </td>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/zh-TW/08-control-center.png" width="100%" alt="控制中心與四語切換"><br>

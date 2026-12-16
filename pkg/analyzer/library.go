@@ -335,6 +335,7 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 		if err = tx.Commit(); err != nil {
 			return 0, nil, false, err
 		}
+		RecordLoudness(l.uuid, currentID, prepared.result)
 		return currentID, prepared.result, false, nil
 	}
 	if err != nil {
@@ -373,6 +374,7 @@ func (l *Library) CommitExisting(ctx context.Context, prepared *PreparedAnalysis
 	if err = tx.Commit(); err != nil {
 		return 0, nil, false, err
 	}
+	RecordLoudness(l.uuid, currentID, prepared.result)
 	return currentID, prepared.result, false, nil
 }
 
@@ -466,7 +468,11 @@ func (l *Library) Import(ctx context.Context, in Import) (int64, error) {
 			return 0, err
 		}
 	}
-	return l.finishImport(ctx, tx, id, in.Playlist)
+	done, err := l.finishImport(ctx, tx, id, in.Playlist)
+	if err == nil && !alreadyAnalyzed {
+		RecordLoudness(l.uuid, done, r)
+	}
+	return done, err
 }
 
 func qCompress(raw []byte) ([]byte, error) {

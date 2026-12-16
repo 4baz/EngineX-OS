@@ -57,6 +57,7 @@ var hookFeatures = []hookFeature{
 	{Name: "dsp-guards", Group: "audio", About: "21 DSP guards and the master chain: Fader Echo, Pioneer FX, Auto-Gain, Soft Clipper, Live Stream tap"},
 	{Name: "phono-out", Group: "audio", Needs: []string{"dsp-guards"}, About: "Native inverse-RIAA PHONO output for Gen-1 standalone players (SC5000/SC6000)"},
 	{Name: "reverb-tail", Group: "audio", About: "#207: the stock Reverb (Classic) decays up to about 28 s above 82 % of its knob, all-in-ones only"},
+	{Name: "track-gain", Group: "audio", About: "Track Gain on Load: fixed per-track BS.1770-4 LUFS gain with 4x True Peak protection across all 16 models (channel trim on Gen-1/Gen-2/AZ04 mixers, wait-free digital per-deck gain on standalone players JP07..JP14), automatically bypassing dynamic Master Auto-Gain while active; patched in only when its setting is on as Engine starts, off leaves every channel stock"},
 	{Name: "alsa-timestamp", Group: "audio", About: "ALSA time stamps GETTIMEOFDAY -> MONOTONIC_RAW"},
 	{Name: "thread-tuning", Group: "audio", About: "Engine background threads and OfflineAnalyzer at lower priority, off CPU 1/2"},
 	{Name: "sqlite-tuning", Group: "data", About: "busy_timeout, synchronous=NORMAL, temp_store=MEMORY, cache_size for every Engine database"},
@@ -166,7 +167,10 @@ func parseHookFeatureNames(text string) []string {
 // Engine with the hook runs (or the hook predates the state file).
 type hookRunState struct {
 	build, off, on []string
-	ok             bool
+	// live: features the hook patched on demand and did patch in this Engine (live=track-gain). Track Gain on Load is not
+	// patched while its setting is Off when Engine starts.
+	live []string
+	ok   bool
 }
 
 func readHookRunState() hookRunState {
@@ -187,6 +191,8 @@ func readHookRunState() hookRunState {
 			st.off = parseHookFeatureNames(val)
 		case "on":
 			st.on = parseHookFeatureNames(val)
+		case "live":
+			st.live = parseHookFeatureNames(val)
 		}
 	}
 	st.build = hookFeaturesOffWithNeeds(st.build)

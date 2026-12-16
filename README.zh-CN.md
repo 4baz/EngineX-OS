@@ -61,8 +61,8 @@
 <tr>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/zh-CN/33-profile-playback-color-fx.png" width="100%" alt="先锋风格 Color FX"><br>
-<b>17 种先锋风格 Color FX 与音质保护</b><br>
-<sub>17 种 Color FX 风格任选，支持按 Sweep FX 按键分别指定效果，并带主输出防破音与拔盘保护。</sub>
+<b>17 种先锋风格 Color FX、载入曲目增益与音质保护</b><br>
+<sub>17 种 Color FX 风格任选，支持全系 16 款机型载入曲目增益（下版预告），并带主输出防破音与拔盘保护。</sub>
 </td>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/zh-CN/08-control-center.png" width="100%" alt="控制中心与四语切换"><br>

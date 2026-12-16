@@ -28,7 +28,7 @@ var copyUIEnums = map[string][]string{
 	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
-	"deckBarAction": uiDeckBarActions,
+	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -104,6 +104,11 @@ func copyUISupported(key, board string) bool {
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
+	case "trackGain":
+		if board == "" {
+			return deviceCapabilities(deviceCompatible()).TrackGain
+		}
+		return c.TrackGain
 	case "stemsTarget":
 		return c.RemoteStems
 	}
