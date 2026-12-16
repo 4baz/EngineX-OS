@@ -297,6 +297,13 @@ func (s *Server) SetBroadcastEnabled(on bool) error {
 	defer func() { endMut(committed) }()
 	cfg := s.loadBroadcastConfig()
 	cfg.Enabled = on
+	// A legacy or manually edited config may be refused by Configure.
+	// Never persist or start it as enabled; turning it off must still work.
+	if on {
+		if _, err := broadcast.Normalized(cfg); err != nil {
+			return err
+		}
+	}
 	if err := providers.SaveJSON(s.broadcastConfigPath(), savedBroadcastConfig(cfg)); err != nil {
 		return err
 	}
