@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
@@ -395,7 +394,7 @@ func onDevice(p string, dev uint64) bool {
 func stemsFileName(artist, title, ext string) string {
 	clean := func(s string) string {
 		s = strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\#?%`, r) {
+			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|#%`, r) {
 				return ' '
 			}
 			return r
@@ -406,13 +405,7 @@ func stemsFileName(artist, title, ext string) string {
 	if a := clean(artist); a != "" && name != "" {
 		name = a + " - " + name
 	}
-	if limit := max(255-len(ext), 0); len(name) > limit {
-		for limit > 0 && !utf8.RuneStart(name[limit]) {
-			limit--
-		}
-		name = name[:limit]
-	}
-	return strings.Trim(name, ". ")
+	return portableAudioStem(name, 255-len(ext))
 }
 
 var statStemmedPath = os.Stat

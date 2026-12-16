@@ -148,8 +148,10 @@ func (s *Server) dropDrives() []dropDrive {
 func (s *Server) dropDrivesGet(w http.ResponseWriter, r *http.Request) { respond(w, s.dropDrives()) }
 
 // plainName accepts one visible path component that FAT/exFAT can store.
-func plainName(n string) bool {
-	if n == "" || len(n) > 200 || n[0] == '.' || strings.TrimSpace(n) != n {
+func plainName(n string) bool { return plainNameWithin(n, 200) }
+
+func plainNameWithin(n string, limit int) bool {
+	if n == "" || len(n) > limit || n[0] == '.' || strings.TrimSpace(n) != n {
 		return false
 	}
 	for _, r := range n {
@@ -170,7 +172,9 @@ func dropFileName(sent string) string {
 		}
 		return r
 	}, name)
-	return strings.TrimLeft(strings.TrimSpace(name), ".")
+	name = strings.TrimLeft(strings.TrimSpace(name), ".")
+	ext := filepath.Ext(name)
+	return portableAudioStem(strings.TrimSuffix(name, ext), 255-len(ext)) + ext
 }
 
 // dropFolder creates <drive>/Wi-Fi Drop/<playlist>, refusing symlinks on the way.
@@ -300,7 +304,7 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		name := dropFileName(part.FileName())
-		if !plainName(name) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
+		if !plainNameWithin(name, 255) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
 			part.Close()
 			status, res.Error = 400, "not an audio file: "+name
 			break
