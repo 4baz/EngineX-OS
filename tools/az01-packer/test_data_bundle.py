@@ -1890,6 +1890,35 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(gcalls.read_text().splitlines(),
                          [f'--heal-mount {media}/ENGINE_STICK --fix-mp3-grids --timeout 5s'])
 
+    def test_boot_volatile_safe_mode_blocks_mount_conversion(self):
+        # /data full: only /run/enginex/guard/safe-mode exists. Use the real
+        # generated ExecStartPre and check both the bridge and guardian paths.
+        ba = self.extract(self.build()) / 'boot-activate.sh'
+        dest = self.tmp / 'enginex'
+        media = self.tmp / 'media'
+        (media / 'RB/PIONEER').mkdir(parents=True)
+        (media / 'E/Engine Library/Database2').mkdir(parents=True)
+        (media / 'E/Engine Library/Database2/m.db').touch()
+        bindir = dest / 'bundle/bin'
+        bindir.mkdir(parents=True)
+        calls = self.tmp / 'calls'
+        for name in ('rb-bridge', 'engine-guardian'):
+            app = bindir / name
+            app.write_text(f'#!/bin/sh\necho {name} >> "$CALLS"\n')
+            app.chmod(0o755)
+        marker = self.tmp / 'guard/safe-mode'
+        marker.parent.mkdir()
+        marker.touch()
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_MEDIA_ROOT=str(media),
+                   ENGINEX_GUARD_RUN_DIR=str(marker.parent), CALLS=str(calls))
+        for mode in ('safe', 'normal'):
+            env['ENGINEX_CONVERT_MARK'] = str(self.tmp / (mode + '-boot'))
+            subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, check=True)
+            if mode == 'safe':
+                self.assertFalse(calls.exists(), 'converted boot media during runtime-only safe mode')
+                marker.unlink()
+        self.assertEqual(calls.read_text().splitlines(), ['rb-bridge', 'engine-guardian'])
+
     def test_mount_hook_off_in_hook_disable_conf(self):
         """hook-disable.conf naming mount-hook: no edisksd preload (a drop-in from an earlier run is
         removed), and sticks present at boot are not converted; other names leave it on."""

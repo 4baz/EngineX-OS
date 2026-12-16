@@ -225,6 +225,12 @@ hook_off() {
     sed 's/#.*//' "$dest/hook-disable.conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx -- "$1"
 }
 
+# A full /data leaves the boot guard's marker only in /run. Keep the
+# fallback equivalent to persistent safe mode until the next boot.
+safe_mode() {
+    [ -e "$dest/ui/safe-mode" ] || [ -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ]
+}
+
 # stream-sync hosts embedded deemixd and feature-gated Pro DJ Link in-process (3-in-1);
 # both honor hook-disable.conf live without standalone systemd daemons.
 services="enginex-stream-sync.service engine-guardian.service"
@@ -404,7 +410,7 @@ mp3_mount_fp() {
 
 # rekordbox sticks already mounted when the hook was not yet active (present at boot).
 convert_mounted() {
-    [ ! -e "$dest/ui/safe-mode" ] || return 0
+    ! safe_mode || return 0
     ! hook_off mount-hook || return 0
     if [ -x "$bin_dir/rb-bridge" ]; then
         for m in "${ENGINEX_MEDIA_ROOT:-/media}"/*; do
@@ -817,7 +823,7 @@ fi
 # Seed /data/StreamingAccounts.json with a stored-credential TIDAL entry (#56, #159)
 # so Engine 5.3.0 logs in to the local gateway at boot instead of waiting for Profile SSO.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
-if [ ! -e "$dest/ui/safe-mode" ] && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
+if ! safe_mode && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
     export T='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
     if grep -Eq '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null && ! grep -E '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null | grep -q 'accessToken'; then
         {
@@ -843,7 +849,7 @@ if [ ! -e "$dest/ui/safe-mode" ] && [ -d "${accounts%/*}" ] && ! hook_off gatewa
 fi
 
 # #160: record the 4-deck satellite link role on Gen2/AZ04 consoles when four_deck_waveform=1.
-if [ ! -e "$dest/ui/safe-mode" ] && grep -qx 'four_deck_waveform=1' "$dest/ui/settings.conf" 2>/dev/null; then
+if ! safe_mode && grep -qx 'four_deck_waveform=1' "$dest/ui/settings.conf" 2>/dev/null; then
     role=$(sed -n 's/^four_deck_role=//p' "$dest/ui/settings.conf" 2>/dev/null | tail -n 1)
     case $role in 12|13|24|34|1|2) ;; *) role=12 ;; esac
     mkdir -p /run/enginex-assignments && echo "$role" > /run/enginex-assignments/role
@@ -866,7 +872,7 @@ if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && sy
     if check_gen2_tz_newer; then
         : > "${ENGINEX_TZ_NEWER_MARKER:-/run/enginex-tz-newer}" 2>/dev/null || :
     fi
-    if [ ! -e "$dest/ui/safe-mode" ]; then
+    if ! safe_mode; then
         systemctl restart --no-block engine.service || systemctl restart engine.service || :
     else
         "$bin_dir/engine-ui-guard" pre

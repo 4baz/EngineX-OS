@@ -70,7 +70,7 @@ flock -x 9
 
 if [ -z "$want" ]; then
     want=0
-    if [ ! -e "$UI/safe-mode" ] && [ -r "$UI/settings.conf" ]; then
+    if [ ! -e "$UI/safe-mode" ] && [ ! -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ] && [ -r "$UI/settings.conf" ]; then
         while IFS= read -r _line || [ -n "$_line" ]; do
             [ "$_line" != sd_high_speed=1 ] || { want=1; break; }
         done < "$UI/settings.conf"
