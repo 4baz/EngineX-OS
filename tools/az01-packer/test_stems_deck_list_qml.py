@@ -576,7 +576,7 @@ assert.equal(scStemSrcLabel('42'), 'HTDemucs');
 assert.equal(scStemSrcLabel('43'), 'Engine');
 assert.equal(scStemSrcLabel('44'), 'HPSS');
 assert.equal(scStemSrcLabel('45'), 'Deck');
-assert.equal(scStemSrcLabel('46'), 'Desktop');
+assert.equal(scStemSrcLabel('46'), '');                     // #462 item 2: Desktop Stems keep the stock icon with no extra word
 assert.equal(scStemSrcLabel('47'), 'HTDemucs ft');
 assert.equal(scStemSrcLabel('51'), 'HTDemucs averyveryl');   // a model name is cut to 10 characters
 for (const id of ['48', '49', '50', '999', '0', '-1', 'abc', '', undefined, null]) assert.equal(scStemSrcLabel(id), '', String(id));

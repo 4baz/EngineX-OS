@@ -9180,11 +9180,12 @@ SERVICES_MAIN = """
 		return lib ? String(lib[String(id - s.base)] || "") : ""
 	}
 	// The label: a model or backend name. A model after the tag's colon (htdemucs:ft) is shown after the name.
+	// Engine DJ Desktop Stems keep the stock icon with no extra word (#462 item 2); on-deck EngineX renders stay labelled (#478).
 	function scStemSrcLabel(uid) {
 		const tag = scStemSrcTag(uid)
 		if (!tag) return ""
 		const parts = tag.split(":")
-		const names = {htdemucs: "HTDemucs", engine: "Engine", hpss: "HPSS", stock: "Deck", desktop: "Desktop"}
+		const names = {htdemucs: "HTDemucs", engine: "Engine", hpss: "HPSS", stock: "Deck"}
 		if (!Object.prototype.hasOwnProperty.call(names, parts[0])) return ""
 		const name = names[parts[0]]
 		const model = parts.length > 1 ? parts.slice(1).join(":").slice(0, 10) : ""
