@@ -309,6 +309,12 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 // 16384 samples (compat), an MP3's delay and padding under 4096 each beside one frame.
 const displayDecoderTrim = 16384
 
+// Engine 5.3.0 can append one NaN after the zero-numBeats marker when
+// a grid is shifted. Never excuse a non-finite sample inside the grid.
+func trailingGridSentinel(raw []byte, off int, i, n uint64, sample float64) bool {
+	return i >= 2 && i+1 == n && math.IsNaN(sample) && little.Uint32(raw[off-24+16:]) == 0
+}
+
 func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error) {
 	raw, err := QUncompress(blob, 8<<20)
 	if err != nil {
@@ -343,8 +349,12 @@ func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error
 		if n > 65536 || n > uint64((len(raw)-off)/24) {
 			return nil, fmt.Errorf("display: invalid grid count")
 		}
-		for range n {
+		for i := range n {
 			m := marker{displayFloat(raw[off:], little), int64(little.Uint64(raw[off+8:]))}
+			if trailingGridSentinel(raw, off, i, n, m.p) {
+				off += 24
+				continue
+			}
 			off += 24
 			if !displayFinite(m.p) || math.Abs(m.p) > 1e12 || m.n < -1000000 || m.n > 1000000 {
 				return nil, fmt.Errorf("display: invalid grid marker")
@@ -418,6 +428,9 @@ func AnalyzedDurationSeconds(trackBlob, beatBlob []byte) (trackSec, beatSec floa
 		}
 		for i := range n {
 			p := displayFloat(raw[off:], little)
+			if trailingGridSentinel(raw, off, i, n, p) {
+				p = displayFloat(raw[off-24:], little)
+			}
 			off += 24
 			if i == n-1 && displayFinite(p) && p > 0 {
 				lastSec[g] = p / bRate
