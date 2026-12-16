@@ -548,24 +548,13 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		}
 	}
 	var wave *rekordbox.Waveform
-	var bandWave *rekordbox.Waveform
 	var top [3]byte // the whole track's peak per band
 	priority := map[string]int{"PWAV": 1, "PWV2": 1, "PWV3": 2, "PWV4": 3, "PWV5": 4, "PWV7": 5}
 	for i := range a.Waveforms {
 		w := &a.Waveforms[i]
-		if w.Tag == "PWV4" && w.EntryBytes > 0 && len(w.Data)%int(w.EntryBytes) == 0 && len(w.Data) > 0 {
-			bandWave = w
-		}
 		if len(w.Data) > 0 && (wave == nil || priority[w.Tag] > priority[wave.Tag]) {
 			wave = w
 		}
-	}
-	// PWV7 is the RGB/detail source. When both it and PWV4 are present, the
-	// database overview must still be built from PWV4 so switching back to
-	// Engine's 3-Band mode has a native waveform (#480). RGBOverview uses the
-	// full analysis separately and remains PWV7-first.
-	if bandWave != nil {
-		wave = bandWave
 	}
 	if wave != nil {
 		if wave.EntryBytes == 0 || uint64(wave.EntryBytes) > uint64(len(wave.Data)) || uint64(len(wave.Data))%uint64(wave.EntryBytes) != 0 {

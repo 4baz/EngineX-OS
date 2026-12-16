@@ -325,10 +325,7 @@ func readTrackAnalysis(res *compat.Resolver, files []rbstate.FileSig, read ReadO
 	}
 	skip := func(string) bool { return false }
 	if hasPWV7 && hasRGB {
-		// Keep the RGB detail (PWV7) and the native 3-band overview (PWV4).
-		// Dropping PWV4 here leaves PerformanceData without the waveform Engine
-		// needs when the user switches back from RGB to 3-Band (#480).
-		skip = func(tag string) bool { return tag != "PWV4" }
+		skip = func(string) bool { return true }
 	} else if hasPWV7 {
 		skip = func(tag string) bool { return tag != "PWV4" }
 	}

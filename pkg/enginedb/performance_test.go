@@ -53,22 +53,6 @@ func TestQCompressAndAbsentCues(t *testing.T) {
 	}
 }
 
-func TestEncodePerformanceUsesThreeBandWaveformWhenRGBDetailAlsoExists(t *testing.T) {
-	pwv7 := rekordbox.Waveform{Tag: "PWV7", EntryBytes: 3, Data: bytes.Repeat([]byte{1, 2, 3}, 1200)}
-	pwv4 := rekordbox.Waveform{Tag: "PWV4", EntryBytes: 6, Data: bytes.Repeat([]byte{0, 0, 0, 40, 50, 60}, 1200)}
-	p, err := enginedb.EncodePerformance(rekordbox.Track{SampleRate: 44100, Duration: 10}, &rekordbox.Analysis{Waveforms: []rekordbox.Waveform{pwv7, pwv4}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := enginedb.QUncompress(p.Overview, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := raw[24:27]; !bytes.Equal(got, []byte{40, 50, 60}) {
-		t.Fatalf("overview used RGB detail bytes %v, want 3-band PWV4 %v", got, []byte{40, 50, 60})
-	}
-}
-
 func TestEncodePerformanceMarksMemoryMainCueAdjusted(t *testing.T) {
 	p, err := enginedb.EncodePerformance(rekordbox.Track{SampleRate: 44100, Duration: 10}, &rekordbox.Analysis{
 		Cues: []rekordbox.Cue{{HotCue: 0, TimeMS: 1000}},
