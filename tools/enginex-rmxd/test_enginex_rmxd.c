@@ -126,6 +126,7 @@ static void test_pads_and_selector_cc(void) {
     assert(shm.xpad_roll_div == SC_RMX_ROLL_1_16);
     rmx_on_usb_disconnect(&ctx);
     assert(shm.xpad_roll_div == SC_RMX_ROLL_OFF);
+    assert(shm.connected == 0u);
 
     /* CC selector pad 7 cycles Scene FX forward (0 -> 1 Dub Echo) */
     uint32_t st0 = shm.scene_type;
