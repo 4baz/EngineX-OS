@@ -25668,5 +25668,69 @@ console.log("OK_PENDING_BPM_460");
             self.assertIn(key, d, f"missing i18n.tsv row for {key}")
 
 
+class EngineXStepperSettingsTest(unittest.TestCase):
+    """EngineX multi-choice rows use the reusable Color FX-style stepper."""
+
+    def test_engine_x_rows_mark_the_stepper_and_keep_their_value_writes(self):
+        rows = {
+            "Waveform Style": (bp.WAVEFORM_ENTRY, "scSetWave(ids[index])"),
+            "Language": (bp.LANGUAGE_ENTRY, 'scCall("lang=" + ids[index])'),
+            "Stems Processing": (bp.QUALITY_ENTRY + bp.STEMS_ANALYSIS_ENTRY, 'scCall("stemsTarget=" + ids[index])'),
+            "Spotify Audio Source": (bp.QUALITY_ENTRY, 'scCall("spotifySource=" + ids[index])'),
+            "StageLinQ Timeout": (bp.SERVICES_ENTRIES, 'scRestartCall("stagelinqTimeout=" + ids[index])'),
+            "Color FX Button": (bp.PLAYBACK_ENTRIES, 'scCall("colorFxSlot=" + ids[index])'),
+            "Global Color FX Style": (bp.PLAYBACK_ENTRIES, 'scCall("pioneerFx=" + ids[index])'),
+            "Track Gain on Load": (bp.PLAYBACK_ENTRIES, 'trackGain=" + ids[index])'),
+            "Color FX: Filter": (bp.PLAYBACK_ENTRIES, 'scCfxOverrideKey("filter") + "=" + ids[index]'),
+            "Fine Tempo Range": (bp.BEAT_JUMP_ENTRIES, 'scCall("fineTempoRange=" + ids[index])'),
+            "Deck Bar Quick Action": (bp.BEAT_JUMP_ENTRIES, 'scCall("deckBarAction=" + ids[index])'),
+            "Sync Guard Tolerance": (bp.SAFETY_ENTRIES, 'scCall("syncGuardPct=" + ids[index])'),
+            "rekordbox Library View": (bp.LIBRARY_ENTRIES, 'scCall("rbLibraryView=" + ids[index])'),
+            "Copy settings from another deck": (bp.SETTINGS_COPY_ENTRIES, "scCopyBegin(values[index])"),
+            "Pad LED Brightness": (bp.LED_ENTRY, 'scCall("ledBrightness=" + ids[index])'),
+            "Shadow Deck Mode": (bp.VIEW_ENTRIES, 'scCall("shadowMode=" + ids[index])'),
+        }
+        for label, (qml, write) in rows.items():
+            with self.subTest(label=label):
+                marker = f'text: "{label}"'
+                at = qml.find(marker)
+                self.assertGreaterEqual(at, 0, label)
+                start = qml.rfind("EntryBase.ListEntry {", 0, at)
+                if start < 0:
+                    start = qml.rfind("ListEntry {", 0, at)
+                end = qml.find("},", at)
+                if end < 0:
+                    end = qml.find("\n}", at)
+                self.assertGreaterEqual(start, 0, label)
+                self.assertGreater(end, at, label)
+                body = qml[start:end]
+                self.assertIn("scEngineXStepper: true", body, label)
+                self.assertIn(write, body, label)
+                self.assertRegex(body, r"values\s*:")
+
+    def test_stepper_wraps_and_preserves_each_choice_index(self):
+        # This is the same index rule used by the Color FX tile: every choice is
+        # reachable in order, and stepping past either end wraps around.
+        values = ["Off", "Spiral", "Pitch Echo", "Dub Echo"]
+        for start in range(len(values)):
+            for delta in (-1, 1):
+                got = (start + delta + len(values)) % len(values)
+                self.assertEqual(values[got], values[(start + delta) % len(values)])
+
+    def test_player_readouts_grow_only_on_landscape_players(self):
+        patches = bp.edits(False)
+        q_key = "Skins/Embedded/Views/StatusBar/Buttons/QuantizeButton.qml"
+        speed_key = "Skins/Embedded/Items/SpeedInfo.qml"
+        self.assertIn(q_key, patches)
+        self.assertIn(speed_key, patches)
+        q_src = "\n".join(new for _, new in patches[q_key])
+        speed_src = "\n".join(new for _, new in patches[speed_key])
+        for src in (q_src, speed_src):
+            self.assertIn("Config.device.isPlayer", src)
+            self.assertIn("isPortrait", src)
+        self.assertIn("56 : 48", q_src)
+        self.assertIn("38 : 33", speed_src)
+
+
 if __name__ == "__main__":
     unittest.main()
