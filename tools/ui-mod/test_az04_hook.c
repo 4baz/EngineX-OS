@@ -1133,6 +1133,119 @@ static void test_track_gain_az04(const char *filename) {
     printf("AZ04 Track Gain on Load (%s): ELF reloc/prefixes/vtable, JP24 & RMZ2 trampolines, kind filter: PASS\n", b->name);
 }
 
+static int mock_jp24_ctor_calls, mock_jp24_assign_calls, mock_jp24_dtor_calls;
+static char mock_jp24_assigned[32];
+static void mock_jp24_str_ctor(void *s, const char *cstr, void *alloc_dummy) {
+    (void)alloc_dummy;
+    mock_jp24_ctor_calls++;
+    memset(s, 0, 32);
+    snprintf((char *)s, 32, "%s", cstr ? cstr : "");
+}
+static void mock_jp24_vec_assign(void *vec, void *first, void *last) {
+    mock_jp24_assign_calls++;
+    assert((uintptr_t)last - (uintptr_t)first == 32u);
+    memcpy(mock_jp24_assigned, first, sizeof mock_jp24_assigned);
+    uintptr_t begin = (uintptr_t)mock_jp24_assigned, end = begin + 32u;
+    memcpy(vec, &begin, sizeof begin);
+    memcpy((unsigned char *)vec + sizeof(uintptr_t), &end, sizeof end);
+}
+static void mock_jp24_str_dtor(void *s) {
+    (void)s;
+    mock_jp24_dtor_calls++;
+}
+
+static void test_jp24_lc6000_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *elf = map_image(filename, &len);
+    select_elf_build(elf);
+    const struct engine_build *b = build;
+    assert(b && b->jp24_config_fn == 0x170e830u && b->jp24_str_ctor_fn == 0x5806a0u &&
+           b->jp24_vec_assign_fn == 0x1b2c6f0u && b->jp24_str_dtor_fn == 0x5808c0u);
+    assert(!memcmp(elf + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20));
+    assert(!memcmp(elf + b->jp24_str_ctor_fn, b->jp24_str_ctor_prefix16, sizeof b->jp24_str_ctor_prefix16));
+    assert(!memcmp(elf + b->jp24_vec_assign_fn, b->jp24_vec_assign_prefix16, sizeof b->jp24_vec_assign_prefix16));
+    assert(!memcmp(elf + b->jp24_str_dtor_fn, b->jp24_str_dtor_prefix16, sizeof b->jp24_str_dtor_prefix16));
+    munmap(elf, len);
+
+    const size_t img_len = 0x3000000;
+    uchar *img = mmap(NULL, img_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    assert(img != MAP_FAILED);
+    uintptr_t base = (uintptr_t)img;
+
+    /* 1. Kill-switch off (lc6000-usb-hub disabled) leaves jp24_config untouched. */
+    memcpy(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20);
+    memcpy(img + b->jp24_str_ctor_fn, b->jp24_str_ctor_prefix16, sizeof b->jp24_str_ctor_prefix16);
+    memcpy(img + b->jp24_vec_assign_fn, b->jp24_vec_assign_prefix16, sizeof b->jp24_vec_assign_prefix16);
+    memcpy(img + b->jp24_str_dtor_fn, b->jp24_str_dtor_prefix16, sizeof b->jp24_str_dtor_prefix16);
+    hf_reload();
+    hf_runtime_off(HF_LC6000_USB_HUB);
+    assert(!install_jp24_lc6000_hook(base, page));
+    assert(!memcmp(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20));
+    hf_reload();
+
+    /* 2. Fail-closed on any 1-byte mismatch at any of the 4 verified sites. */
+    const uintptr_t sites[4] = {b->jp24_config_fn, b->jp24_str_ctor_fn, b->jp24_vec_assign_fn, b->jp24_str_dtor_fn};
+    for (int s = 0; s < 4; s++) {
+        img[sites[s]] ^= 1;
+        assert(!install_jp24_lc6000_hook(base, page));
+        img[sites[s]] ^= 1;
+        assert(!memcmp(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20));
+    }
+
+    /* 3. Valid sites: place synthetic tail at entry+20 (`str x1,[x0,#8]; add sp,sp,#0x1d0; autiasp; ret`)
+     *    and a sentinel pointer at GOT 0x2f28710 so we execute the real trampoline + sret wrapper live! */
+    static uint64_t guard_sentinel = 0x1122334455667788ULL;
+    uint64_t guard_ptr = (uint64_t)(uintptr_t)&guard_sentinel;
+    memcpy(img + 0x2f28710u, &guard_ptr, sizeof guard_ptr);
+    uint32_t tail[4] = {
+        0xf9000401u, /* str x1, [x0, #8] (records GOT-loaded pointer into fake_cfg+8) */
+        0x910743ffu, /* add sp, sp, #0x1d0 */
+        0xd50323bfu, /* autiasp */
+        0xd65f03c0u, /* ret */
+    };
+    memcpy(img + b->jp24_config_fn + 20, tail, sizeof tail);
+    jp24_config_tramp = jp24_config_wrap = NULL;
+    assert(install_jp24_lc6000_hook(base, page));
+    const uint32_t *cat = (const uint32_t *)(img + b->jp24_config_fn);
+    assert(cat[0] == 0x58000050u && cat[1] == 0xd61f0200u && quad(&cat[2]) == (uint64_t)(uintptr_t)jp24_config_wrap);
+    const uint32_t *tr = (const uint32_t *)jp24_config_tramp;
+    assert(tr && !memcmp(tr, b->jp24_config_prefix20, 12) &&
+           quad(&tr[8]) == base + 0x2f28710u && quad(&tr[10]) == base + b->jp24_config_fn + 20);
+
+    /* 4. Live AArch64 execution through patched entry -> wrapper -> trampoline -> tail -> sc_jp24_add_lc6000. */
+    jp24_str_ctor = mock_jp24_str_ctor;
+    jp24_vec_assign = mock_jp24_vec_assign;
+    jp24_str_dtor = mock_jp24_str_dtor;
+    mock_jp24_ctor_calls = mock_jp24_assign_calls = mock_jp24_dtor_calls = 0;
+    memset(mock_jp24_assigned, 0, sizeof mock_jp24_assigned);
+    unsigned char fake_cfg[0x340] __attribute__((aligned(16)));
+    memset(fake_cfg, 0, sizeof fake_cfg);
+    void *entry_ptr = img + b->jp24_config_fn;
+    void *ret_cfg = NULL;
+    register void *x8_reg __asm__("x8") = fake_cfg;
+    register void *x0_reg __asm__("x0");
+    __asm__ volatile("blr %2" : "=r"(x0_reg), "+r"(x8_reg) : "r"(entry_ptr)
+                     : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11",
+                       "x12", "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc");
+    ret_cfg = x0_reg;
+    assert(ret_cfg == fake_cfg);
+    uint64_t seen_guard_ptr = 0;
+    memcpy(&seen_guard_ptr, fake_cfg + 8, sizeof seen_guard_ptr);
+    assert(seen_guard_ptr == guard_ptr);
+    assert(mock_jp24_ctor_calls == 1 && mock_jp24_assign_calls == 1 && mock_jp24_dtor_calls == 1);
+    assert(!strcmp(mock_jp24_assigned, "JC20"));
+    uintptr_t vbegin = 0, vend = 0;
+    memcpy(&vbegin, fake_cfg + 0x2d0u, sizeof vbegin);
+    memcpy(&vend, fake_cfg + 0x2d8u, sizeof vend);
+    assert(vend - vbegin == 32u);
+    /* Second call when already populated must be a no-op. */
+    sc_jp24_add_lc6000(fake_cfg);
+    assert(mock_jp24_ctor_calls == 1 && mock_jp24_assign_calls == 1 && mock_jp24_dtor_calls == 1);
+
+    munmap(img, img_len);
+    printf("#356 AZ04 JP24 LC6000 config hook (%s): ELF prologues, GOT trampoline, sret wrapper live exec, JC20 populated: PASS\n", b->name);
+}
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1143,7 +1256,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;
