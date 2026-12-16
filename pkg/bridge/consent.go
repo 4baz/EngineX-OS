@@ -111,11 +111,11 @@ func legacyOwned(ctx context.Context, file, dir string) bool {
 	return err == nil && owned
 }
 
-// Engine can rebuild an entire exported tree as empty root shells with new
-// IDs. Reuse only that complete shape; one missing ID or a same-named list
-// containing even one membership is never permission to take the list.
+// Engine can rebuild an entire exported tree as empty root folders with new
+// IDs. Match the complete set of source keys before recovering that scaffold.
+// An empty root playlist could be the DJ's: never fill it based on its title.
 func (w *window) recoverEmptyRoots(live map[int64]bool) error {
-	if w.view == nil || len(live) == 0 || len(w.snap.Lists) == 0 {
+	if w.partial || w.view == nil || len(live) == 0 || len(w.view.Lists) != len(w.snap.Lists) {
 		return nil
 	}
 	for _, l := range w.snap.Lists {
@@ -124,12 +124,17 @@ func (w *window) recoverEmptyRoots(live map[int64]bool) error {
 		}
 	}
 	roots := map[string]*rbstate.List{}
+	seen := make(map[string]bool, len(w.view.Lists))
 	for _, l := range w.view.Lists {
+		old := w.snap.Lists[l.Key]
+		if old == nil || seen[l.Key] {
+			return nil
+		}
+		seen[l.Key] = true
 		if l.Parent != "" {
 			continue
 		}
-		old := w.snap.Lists[l.Key]
-		if old == nil || roots[l.Name] != nil {
+		if !l.Folder || roots[l.Name] != nil {
 			return nil
 		}
 		roots[l.Name] = old
