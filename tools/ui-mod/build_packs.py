@@ -1459,6 +1459,15 @@ SERVICES_MAIN = """
 	property string scStemsTarget: "official"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
+	property string scTrackGain: "off" // off | 0 | -3 | -6: Track Gain on Load, applied by engine_ui_hook.c (HF_TRACK_GAIN)
+	// All 16 EngineX models with Track Gain on Load (tools/ui-mod/trackgain.h; TestTrackGainBoardsMatchTheHook and test_ui_mod.py keep them equal):
+	// Gen-2 armhf mixers, Gen-1 armhf mixers, Gen-2 AZ04 64-bit mixers, and Gen-1 standalone players.
+	readonly property bool scHasTrackGain: ["JP21", "JP20", "JC11S", "JP11S", "NH08S", "NH10", "JC11", "JC16", "JP11", "NH08", "JP24", "RMZ2", "JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0
+	// The setting is on, the model has the feature and the running hook has not been told otherwise.
+	readonly property bool scTrackGainOn: scTrackGain !== "off" && scHasTrackGain && !scOff("track-gain")
+	// The hook patches Track Gain in only when the setting is on as Engine starts (stream-sync: trackGainLive); false means turning it on needs
+	// an Engine restart, so the selection goes through the restart prompt.
+	property bool scTrackGainLive: true
 	property string scPhonoA: "line" // native inverse-RIAA PHONO output Layer A (players only)
 	property string scPhonoB: "line" // native inverse-RIAA PHONO output Layer B (players only)
 	// #55: retain the saved preference, but fail closed until a bounded native
@@ -1497,6 +1506,164 @@ SERVICES_MAIN = """
 	// second, so TrackPosition and BeatNumber step two beats at a time there: its #151 count runs on the source's line,
 	// stepped by this clock just past each beat line. No clock otherwise.
 	property int scShadowFeedPlaying: 0
+	// Track Gain on Load. The hook (engine_ui_hook.c, HF_TRACK_GAIN) sets the channel gain from the loudness stream-sync
+	// publishes, and this tick tells stream-sync what each deck holds: POST /v1/enginex/trackgain with the track's database
+	// and id on a load, clear=1 on an eject, and line=0|1 whenever the channel's Line/Phono switch changes (a channel on a
+	// line keeps its stock gain). Deck N is mixer channel N. It runs only with the setting on and the hook feature present;
+	// off, nothing is polled or sent (the hook returns every channel to stock by itself).
+	// The deck's play state goes along as play=0|1|2 (0 stopped, 1 playing, 2 loading): with every load, when it changes, and
+	// every 2 s. A position that moves counts as playing, so a CUE preview and a scratch do too. stream-sync keeps a loudness
+	// measurement that finishes after the load from changing a deck's gain unless the deck has been stopped for 1.5 s, and
+	// holds its background reads while a deck plays or loads. scTrackGainWatch (the console's loudness backfill runs) turns
+	// the tick on with the setting Off, to send nothing but the play state.
+	property var scTrackGainSeen: ({})
+	property var scTrackGainPos: ({}) // each deck's TrackPosition at the last tick
+	property bool scTrackGainWatch: false
+	onScTrackGainChanged: scTrackGainSeen = ({}) // the hook reads the level from settings.conf; resend what each deck holds
+	Timer {
+		interval: 500; repeat: true
+		running: root.scTrackGainOn || (root.scHasTrackGain && root.scTrackGainWatch)
+		onTriggered: root.scTrackGainTick()
+	}
+	function scTrackGainPost(query) {
+		const x = new XMLHttpRequest()
+		x.open("POST", "http://127.0.0.1:8080/v1/enginex/trackgain?" + query)
+		x.send()
+	}
+	function scTrackGainTick() {
+		const on = scTrackGainOn, now = Date.now()
+		for (let d = 1; d <= 4; d++) {
+			const loaded = scTr("/Engine/Deck" + d + "/Track/SongLoaded")
+			const loading = scTr("/Engine/Deck" + d + "/Track/SongLoading")
+			if (!loaded) continue
+			const old = scTrackGainSeen[d] || {uri: null, line: -1, st: -1, at: 0}
+			const ps = scTr("/Engine/Deck" + d + "/PlayState"), tp = scTr("/Engine/Deck" + d + "/Track/TrackPosition")
+			const pos = tp ? tp.unnormalized : 0
+			const moved = scTrackGainPos[d] !== undefined && pos !== scTrackGainPos[d]
+			scTrackGainPos[d] = pos
+			const st = (loading && loading.state) ? 2 : ((ps && ps.state) || (loaded.state && moved)) ? 1 : 0
+			if (st === 2 || !on) {
+				// Loading (the track is not named yet), or only the play state is wanted: nothing but play=N.
+				if (old.st !== st || now - old.at >= 2000) { old.st = st; old.at = now; scTrackGainSeen[d] = old; scTrackGainPost("deck=" + d + "&play=" + st) }
+				continue
+			}
+			const isPlayer = typeof scIsPlayerBoard !== "undefined" && scIsPlayerBoard
+			const lp = isPlayer ? null : scTr(scShadowLinePaths[d - 1])
+			const line = !isPlayer && lp && lp.state ? 1 : 0
+			let uri = "", rawUri = "", rawNet = ""
+			if (loaded.state) {
+				const u = scTr("/Engine/Deck" + d + "/Track/TrackUri"), n = scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
+				rawUri = String((u && u.string) || ""); rawNet = String((n && n.string) || "")
+				uri = rawUri || rawNet
+				if (!uri) continue // loaded but the name is not there yet: look again
+			}
+			if (old.uri === uri && old.line === line) {
+				if (uri && (old.st !== st || now - old.at >= 2000)) { scTrackGainSeen[d] = {uri: uri, line: line, st: st, at: now}; scTrackGainPost("deck=" + d + "&play=" + st) }
+				continue
+			}
+			let q = "deck=" + d + "&line=" + line + "&play=" + st
+			if (old.uri !== uri) {
+				const uuid = /databaseUuid=([0-9A-Za-z-]+)/.exec(uri)
+				let id = /trackId=([0-9]+)/.exec(uri)
+				if (!id) { const t = scTr("/Engine/Deck" + d + "/Track/TrackId"); id = t && t.string ? /^([0-9]+)/.exec(String(t.string)) : null }
+				// A local file often has no database or id in its TrackUri: send the names Engine gives (the network path
+				// "net://<volume>/..." and the URI, cut to 512 characters) and the console finds the library row by path.
+				// stream-sync logs what it got, "track-gain: deck=N ...".
+				if (!uri) q += "&clear=1" // an eject
+				else if (uuid && id) q += "&databaseUuid=" + uuid[1] + "&trackId=" + id[1]
+				else {
+					const t = scTr("/Engine/Deck" + d + "/Track/TrackId")
+					q += "&net=" + encodeURIComponent(rawNet.substring(0, 512)) + "&uri=" + encodeURIComponent(rawUri.substring(0, 512))
+						+ "&tid=" + encodeURIComponent(String((t && t.string) || "").substring(0, 32))
+				}
+			}
+			scTrackGainSeen[d] = {uri: uri, line: line, st: st, at: now}
+			scTrackGainPost(q)
+		}
+	}
+	// Track Gain badge in the deck header (second row, right of the bar/LEAD indicator). The hook publishes what it applied to each
+	// channel and the console pairs it with the state of the track's measurement: GET /v1/enginex/trackgain/status. Asked every 2 s
+	// while the option is on, every 0.5 s while a deck waits for a measurement or for the hook. Nothing here touches the audio path.
+	property var scTrackGainStatus: ({})
+	property bool scTrackGainBusy: false
+	property var scTrackGainStatusReq: null
+	// "-3.4 dB", "+1.2 dB", "0.0 dB": always a point, one decimal, an explicit sign (a true minus) except for zero.
+	function scTrackGainFmt(db) {
+		const r = Math.round(Math.abs(db) * 10) / 10
+		return (r === 0 ? "" : (db < 0 ? String.fromCharCode(0x2212) : "+")) + r.toFixed(1)
+	}
+	// What deck d's badge shows, or null: {state, text, brief} (brief: the value without " dB", for a row with little room).
+	function scTrackGainBadge(deck) {
+		if (!scTrackGainOn) return null
+		const s = scTrackGainStatus[deck]
+		if (!s || s.state === "hidden" || typeof s.appliedDb !== "number") return null
+		const v = (s.state === "estimate" ? "~" : "") + scTrackGainFmt(s.appliedDb)
+		return {state: s.state, text: v + " dB", brief: v}
+	}
+	function scTrackGainStatusApply(list) {
+		const next = {}
+		let busy = false
+		for (const d of list) {
+			const old = scTrackGainStatus[d.deck]
+			// The hook answers a new feed record within 250 ms: until then the badge keeps what it showed for the same track.
+			next[d.deck] = d.pending && old && old.state !== "hidden" && old.track && old.track === d.track && typeof old.appliedDb === "number" ? old : d
+			if (d.pending || d.state === "measuring") busy = true
+		}
+		if (JSON.stringify(next) !== JSON.stringify(scTrackGainStatus)) scTrackGainStatus = next
+		scTrackGainBusy = busy
+	}
+	function scTrackGainStatusTick() {
+		if (scTrackGainStatusReq) return
+		const x = new XMLHttpRequest()
+		scTrackGainStatusReq = x
+		x.timeout = 3000
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			root.scTrackGainStatusReq = null
+			if (x.status !== 200) return
+			try { root.scTrackGainStatusApply(JSON.parse(x.responseText).decks || []) } catch (e) {}
+		}
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/trackgain/status")
+		x.send()
+	}
+	Timer {
+		interval: root.scTrackGainBusy ? 500 : 2000; repeat: true
+		running: root.scTrackGainOn
+		onTriggered: root.scTrackGainStatusTick()
+	}
+	// Profile > Playback > "Analyze loudness": the console's loudness backfill (POST starts it, DELETE stops it, GET is its state).
+	// scBfOk: the console answered (the row is shown only then). The row polls (2 s) only while it is on screen and a run is active.
+	property var scBfState: null
+	property bool scBfOk: false
+	property var scBfReq: null
+	readonly property bool scBfActive: !!scBfState && (scBfState.state === "scanning" || scBfState.state === "running")
+	function scBfRequest(method) {
+		if (scBfReq) return
+		const x = new XMLHttpRequest()
+		scBfReq = x
+		x.timeout = 4000
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			root.scBfReq = null
+			if (x.status === 200 || x.status === 202) {
+				try { root.scBfState = JSON.parse(x.responseText); root.scBfOk = true } catch (e) {}
+			} else if (method === "GET") {
+				root.scBfOk = false
+			}
+		}
+		x.open(method, "http://127.0.0.1:8080/v1/enginex/trackgain/backfill")
+		x.send()
+	}
+	function scBfToggle() { scBfRequest(scBfActive ? "DELETE" : "POST") }
+	// The state shown on the right of the row: Start, Scanning, done/total, Paused (a deck plays), Done, Errors: N.
+	function scBfLabel() {
+		const b = scBfState
+		if (!b) return scT("Start")
+		if (b.state === "scanning") return scT("Scanning")
+		if (b.state === "running") return b.paused ? scT("Paused") : String((b.done || 0) + (b.skipped || 0) + (b.failed || 0)) + "/" + String(b.total || 0)
+		if (b.failed > 0) return scT("Errors") + ": " + String(b.failed)
+		return b.state === "done" ? scT("Done") : scT("Start")
+	}
 	Timer {
 		interval: 250; repeat: true
 		running: root.scShadowFeedPlaying !== 0 && root.scCueCountdown
@@ -4949,7 +5116,7 @@ SERVICES_MAIN = """
 	function scSyncStemsEqChannel(ch) {
 		if (!scHasStemsEq || !scStemsEqMode) return
 		const st = root.scTr("/Engine/Deck" + ch + "/Track/Stemmed")
-		const live = !!(scLiveStemsMask & (1 << (ch - 1)))
+		const live = !!((typeof scLiveStemsMask !== "undefined" ? scLiveStemsMask : 0) & (1 << (ch - 1)))
 		if (!live && (!st || !st.state)) return
 		const m = root.scTr("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode")
 		if (m && m.index !== 1) m.index = 1
@@ -6608,6 +6775,7 @@ SERVICES_MAIN = """
 			else if (key === "restoreBpmOnUnsync") scRestoreBpmOnUnsync = on
 			else if (key === "masterLimiter") scMasterLimiter = on
 			else if (key === "autoGain") scAutoGain = on
+			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "upfaderEcho") {
@@ -7138,6 +7306,9 @@ SERVICES_MAIN = """
 		scLanStems = root.scLanStemsLine ? root.scLanStemsLine(root.scLanStemsInfo, scLang) : ""
 		scMasterLimiter = !!v.masterLimiter
 		scAutoGain = !!v.autoGain
+		scTrackGain = ["off", "0", "-3", "-6"].indexOf(String(v.trackGain)) >= 0 ? String(v.trackGain) : "off"
+		scTrackGainLive = v.trackGainLive !== false
+		scTrackGainWatch = !!v.trackGainWatch
 		scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"
 		scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"
 		if (Array.isArray(v.featuresOff)) scFeaturesOff = v.featuresOff
@@ -7346,6 +7517,7 @@ SERVICES_MAIN = """
 		root.scHotCueParameterStems = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
+		root.scTrackGain = "off"
 		root.scRollHideTriplets = false
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
 		root.scShadowDebug = false
@@ -7395,6 +7567,7 @@ SERVICES_MAIN = """
 				const fx = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0)) root.scMixstreamFx = fx
 			}
+			else if (key === "track_gain") root.scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
 			else if (key === "pad_mode_slots") {
@@ -10250,6 +10423,35 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
     + switch_entry("Master Soft Clipper", "scMasterLimiter", "masterLimiter", '\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + switch_entry("Auto-Gain", "scAutoGain", "autoGain", '\t\t\tvisible: !root.scOff("dsp-guards")\n') + """
 		EntryBase.ListEntry {
+			text: "Track Gain on Load"
+			visible: root.scHasTrackGain && !root.scOff("track-gain")
+			readonly property var ids: ["off", "0", "-3", "-6"]
+			values: ["Off", "0 dB", "-3 dB", "-6 dB"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scTrackGain))]
+			// Off to a level while the hook is not patched in (the setting was Off as Engine started): it applies after an Engine restart.
+			onSelected: function(index) {
+				if (ids[index] === root.scTrackGain) return
+				if (ids[index] !== "off" && !root.scTrackGainLive) root.scRestartCall("trackGain=" + ids[index])
+				else root.scCall("trackGain=" + ids[index])
+			}
+		},
+		EntryBase.PrefsButtonEntry {
+			id: scBfEntry
+			text: "Analyze loudness"
+			objectName: "EngineX_AnalyzeLoudness"
+			buttonText: root.scBfLabel()
+			visible: root.scHasTrackGain && !root.scOff("track-gain") && root.scBfOk
+			onClicked: root.scBfToggle()
+			// One probe when the page is built and each time the row shows again; the poll runs only while it is on screen.
+			Component.onCompleted: root.scBfRequest("GET")
+			onVisibleChanged: if (visible) root.scBfRequest("GET")
+			Timer {
+				interval: 2000; repeat: true
+				running: scBfEntry.visible && root.scBfActive
+				onTriggered: root.scBfRequest("GET")
+			}
+		},
+		EntryBase.ListEntry {
 			text: "Layer A Output"
 			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
 			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
@@ -12513,6 +12715,9 @@ SHADOW_LAYER = r"""
                 readonly property bool perfSplitMain: scDisplay.performance && ((scDisplay.owner && scDisplay.owner.state === "Split_Main") || splitMain)
                 readonly property bool hasBottomRow: !scDisplay.performance && !groupedMain && !splitMain && !splitMini
                 readonly property bool loaded: !!scDisplay.sample
+                // The source unit's play state of the shown sample: what the countdown / Track Gain badge alternation reads (rev. 5e). Here, not
+                // on scDisplay, so the waveform and overview lanes (many hidden instances) do not get one more binding.
+                readonly property bool playing: !!scDisplay.sample && !!scDisplay.sample.playing
                 readonly property bool isSync: !!(scDisplay.sample && scDisplay.sample.sync)
                 readonly property bool isLead: !!(scDisplay.sample && (scDisplay.sample.lead !== undefined && scDisplay.sample.lead !== null ? scDisplay.sample.lead : scDisplay.sample.master))
                 function tryFlipTime(x, y) {
@@ -12857,13 +13062,13 @@ SHADOW_LAYER = r"""
                                     objectName: "EngineX_ShadowCueCountdown"
                                     anchors.fill: parent
                                     readonly property var info: scDisplay.cueInfo
-                                    visible: info !== null && root.scCueCountdown
+                                    visible: info !== null && root.scCueCountdown && !scTgBadgeShadowG.holds
                                     spacing: 4
                                     Rectangle { width: 3; height: 14; radius: 1; anchors.verticalCenter: parent.verticalCenter; color: parent.info ? parent.info.color : "transparent" }
                                     Text { width: Math.max(0, Math.min(Math.ceil(implicitWidth) + 1, parent.width - Math.ceil(scCueCountText1.implicitWidth) - 11)); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; font: Style.fontH3; color: Style.font01Color; visible: text !== "" && parent.width - Math.ceil(scCueCountText1.implicitWidth) >= 24; text: parent.info ? parent.info.label : "" }
                                     Text { id: scCueCountText1; anchors.verticalCenter: parent.verticalCenter; font: Style.fontH3; color: parent.info && parent.info.urgent ? "#ff9f1c" : Style.font02Color; text: parent.info ? parent.info.text : "" }
                                 }
-                            }
+@TGBADGE_G@                            }
                             SoftTakeoverIndicators {
                                 iconWidth: 14
                                 iconHeight: 10
@@ -12945,13 +13150,13 @@ SHADOW_LAYER = r"""
                             objectName: "EngineX_ShadowCueCountdown"
                             anchors.fill: parent
                             readonly property var info: scDisplay.cueInfo
-                            visible: info !== null && root.scCueCountdown
+                            visible: info !== null && root.scCueCountdown && !scTgBadgeShadowP.holds
                             spacing: 4
                             Rectangle { width: 3; height: 14; radius: 1; anchors.verticalCenter: parent.verticalCenter; color: parent.info ? parent.info.color : "transparent" }
                             Text { width: Math.max(0, Math.min(Math.ceil(implicitWidth) + 2, parent.width - Math.ceil(scCueCountText2.implicitWidth) - 12)); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; font: Style.fontH3; color: Style.font01Color; visible: text !== "" && parent.width - Math.ceil(scCueCountText2.implicitWidth) >= 24; text: parent.info ? parent.info.label : "" }
                             Text { id: scCueCountText2; anchors.verticalCenter: parent.verticalCenter; font: Style.fontH3; color: parent.info && parent.info.urgent ? "#ff9f1c" : Style.font02Color; text: parent.info ? parent.info.text : "" }
                         }
-                    }
+@TGBADGE_P@                    }
                     Item { Layout.fillWidth: true }
                     SoftTakeoverIndicators {
                         Layout.alignment: Qt.AlignCenter
@@ -13274,6 +13479,8 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
         pal_start = raw_layer.index("        readonly property bool rgb:")
         pal_end = raw_layer.index("        width: owner.width\n")
         raw_layer = raw_layer[:pal_start] + raw_layer[pal_end:]
+    for mark, ident, ind in (("@TGBADGE_G@", "ShadowG", " " * 32), ("@TGBADGE_P@", "ShadowP", " " * 24)):
+        raw_layer = raw_layer.replace(mark, track_gain_badge(ind, "scDisplay.deck", "parent.width", "left", play_expr="scHeader.playing", ident=ident, cue_expr="scDisplay.cueInfo !== null && root.scCueCountdown"))
     layer = raw_layer.replace("@BUSY@", busy).replace("@KIND@", kind).replace("@OWNER@", owner_id).replace("@PALETTE@", "\n        ".join(palette)).replace("@ICONS@", icons).replace("@RGB_SCALE@", str(OVERVIEW_Y_SCALE_RGB)).replace("@BANDS_SCALE@", str(OVERVIEW_Y_SCALE_BANDS))
     if kind == "waveform":
         layer += PAIRED_EMPTY_LABEL
@@ -13298,12 +13505,19 @@ def shadow_targets(qrc: Path):
     return {rel: kind for rel, kind in targets.items() if (qrc / rel).is_file()}
 
 
-def cue_capsule(ind: str, deck_expr: str, h: int, px: int, compact: bool = False, lead_sep: bool = True, fill_width: bool = False, min_width_expr: str = "", fill_width_expr: str = "") -> str:
+def cue_capsule(ind: str, deck_expr: str, h: int, px: int, compact: bool = False, lead_sep: bool = True, fill_width: bool = False, min_width_expr: str = "", fill_width_expr: str = "", badge: bool = False) -> str:
     """Bound the countdown after LEAD; only its cue name may elide."""
     fill_line = f"    Layout.fillWidth: {fill_width_expr}\n" if fill_width_expr else ""
     sizing = ("    Layout.fillWidth: true\n    Layout.minimumWidth: 50\n    Layout.preferredWidth: 100"
               if fill_width else
               f"{fill_line}    Layout.minimumWidth: {min_width_expr or '112'}\n    Layout.preferredWidth: 112\n    Layout.maximumWidth: 112")
+    # The badge lives in the Cue slot, against its left edge, and only while the Cue countdown is not visible (room 0 hides it): the countdown
+    # (its layout, label and elision) is exactly what it is without the badge.
+    # (rev. 5f) Stopped deck: the badge shows and the countdown is hidden. Playing deck: the countdown wins only when it has a cue to
+    # show (its info is not null and the countdown is on); else the badge stays. cueCap.info does not depend on the badge (no binding loop):
+    # the badge reads it, the countdown's visible reads the badge's holds. The badge's room is the whole slot (it shows only without countdown).
+    badge_item = "".join("    " + l + "\n" if l else "\n" for l in track_gain_badge("", deck_expr, "parent.width", "left", cue_expr="cueCap.info !== null && root.scCueCountdown").splitlines()) if badge else ""
+    hold = " && !scTgBadge.holds" if badge else ""
     q = f"""Item {{
     // Reserve the Cue slot even without a cue: LEAD never changes width.
     Layout.alignment: Qt.AlignVCenter
@@ -13320,12 +13534,79 @@ def cue_capsule(ind: str, deck_expr: str, h: int, px: int, compact: bool = False
         // these rows off screen by visible (the deck, the performance view under the browser, the deck states) or does not create
         // them (a Loader per layout); its one fade, the row under the download cover, hides the row's Loader (DeckPerformanceData.qml).
         readonly property var info: parent.visible && typeof root !== "undefined" && root && root.scCueCountdown && root.scNextCueInfo ? root.scNextCueInfo({deck_expr}, root.scCueTickFor({deck_expr})) : null
-        visible: info !== null && root.scCueCountdown
+        visible: info !== null && root.scCueCountdown{hold}
         spacing: 4
 {'        Rectangle { width: 1; height: 18; anchors.verticalCenter: parent.verticalCenter; color: Style.surface03Color }' if lead_sep else ''}
         Rectangle {{ width: 3; height: 14; radius: 1; anchors.verticalCenter: parent.verticalCenter; color: cueCap.info ? cueCap.info.color : "transparent" }}
         Text {{ width: Math.max(0, Math.min(Math.ceil(implicitWidth) + 1, parent.width - Math.ceil(cueCountText.implicitWidth) - 11)); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; font: Style.fontH3; color: Style.font01Color; visible: text !== "" && parent.width - Math.ceil(cueCountText.implicitWidth) >= 24; text: cueCap.info ? cueCap.info.label : "" }}
         Text {{ id: cueCountText; anchors.verticalCenter: parent.verticalCenter; font: Style.fontH3; color: cueCap.info && cueCap.info.urgent ? "#ff9f1c" : Style.font02Color; text: cueCap.info ? cueCap.info.text : "" }}
+    }}
+{badge_item if badge else ''}}}
+"""
+    return "".join(ind + l + "\n" if l else "\n" for l in q.splitlines())
+
+
+def track_gain_badge(ind: str, deck_expr: str, room_expr: str = "parent.width", side: str = "right", margin_expr: str = "4", play_expr: str = "", ident: str = "", cue_expr: str = "false") -> str:
+    """Track Gain on Load: the badge in the second row of a deck header (after the bar/LEAD indicator, before the sync icon and the pitch).
+    It shows the gain the hook applied (root.scTrackGainBadge): grey and pulsing while the measurement runs, white once
+    measured, orange for an estimate that stays.
+
+    It is NOT an item of the row's layout: it sits inside the Cue slot of the row (a fixed 112 in the 2-deck row, elastic in the
+    4-deck row), against its left edge, and takes only the room the slot has left (none while the Cue countdown shows)
+    (room_expr): the whole label, else the value without " dB", else nothing (width 0, not visible). So it has no preferred
+    or minimum width in the row, the row's other items (the pitch value above all) keep their full width, and it can never
+    overlap one.
+
+    Alternation with the Cue countdown (rev. 5f): a deck that is stopped shows the badge (when it has a value) and the countdown is
+    hidden; a deck that plays shows the countdown only if it has a cue to show (cue_expr: the countdown's info is not null and the
+    countdown is on), else the badge stays. `holds` is true while the badge has a value and (the deck is stopped or cue_expr is false):
+    the countdown (cueCap / the shadow's countdown Row) hides on it. cue_expr must not depend on `holds` (no binding loop). With Track
+    Gain off or no value, `holds` is false and the countdown is what it always was. play_expr is the deck's play state: empty = the stock deck's /Engine/DeckN/PlayState (the
+    property the console's own views read, a reactive binding, no Timer); the shadow header passes scHeader.playing (the source
+    unit's play state of the shadow sample). ident makes the ids unique when a file holds several badges (the shadow rows)."""
+    play = play_expr or "!!(tgPlayProp && tgPlayProp.translator && tgPlayProp.translator.state)"
+    play_prop = "" if play_expr else f"""    readonly property int tgDeck: Number({deck_expr}) || 0
+    readonly property var tgPlayProp: tgDeck > 0 ? Planck.getProperty("/Engine/Deck" + tgDeck + "/PlayState") : null
+"""
+    q = f"""Item {{
+    id: scTgBadge{ident}
+    objectName: "EngineX_TrackGainBadge"
+    readonly property var tg: typeof root !== "undefined" && root && root.scTrackGainBadge ? root.scTrackGainBadge({deck_expr}) : null
+{play_prop}    readonly property bool playing: {play}
+    readonly property bool holds: !!tg && (!playing || !({cue_expr}))
+    readonly property color tgColor: !tg ? "transparent" : tg.state === "measuring" ? Style.disabled01Color : tg.state === "measured" ? Style.font02Color : "#ff9f1c"
+    readonly property bool measuring: !!tg && tg.state === "measuring"
+    readonly property real fullW: Math.ceil(tgFullMetrics{ident}.advanceWidth)
+    readonly property real briefW: Math.ceil(tgBriefMetrics{ident}.advanceWidth)
+    readonly property real room: Math.max(0, {room_expr})
+    readonly property bool showFull: !!tg && room >= fullW + 4
+    readonly property bool showBrief: !!tg && !showFull && room >= briefW + 4
+    // While the measurement runs the badge pulses (opacity 1.0 - 0.35, about 1 s a cycle); every other state is still. The
+    // console ends "measuring" by itself (a failed read, or 30 s), so the pulse always stops.
+    property real pulse: 1.0
+    opacity: measuring ? pulse : 1.0
+    SequentialAnimation on pulse {{
+        running: scTgBadge{ident}.measuring && scTgBadge{ident}.visible
+        loops: Animation.Infinite
+        NumberAnimation {{ to: 0.35; duration: 500; easing.type: Easing.InOutSine }}
+        NumberAnimation {{ to: 1.0; duration: 500; easing.type: Easing.InOutSine }}
+    }}
+    visible: holds && (showFull || showBrief)
+    anchors.{side}: parent.{side}
+    anchors.{side}Margin: {margin_expr}
+    anchors.verticalCenter: parent.verticalCenter
+    height: 22
+    width: showFull ? fullW : showBrief ? briefW : 0
+    clip: true
+    TextMetrics {{ id: tgFullMetrics{ident}; font: Style.fontH1; text: scTgBadge{ident}.tg ? scTgBadge{ident}.tg.text : "" }}
+    TextMetrics {{ id: tgBriefMetrics{ident}; font: Style.fontH1; text: scTgBadge{ident}.tg ? scTgBadge{ident}.tg.brief : "" }}
+    Text {{
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.{side}: parent.{side}
+        textFormat: Text.PlainText
+        font: Style.fontH1
+        color: scTgBadge{ident}.tgColor
+        text: scTgBadge{ident}.tg ? (scTgBadge{ident}.showFull ? scTgBadge{ident}.tg.text : scTgBadge{ident}.tg.brief) : ""
     }}
 }}
 """
@@ -17636,7 +17917,7 @@ def edits(dev: bool):
     scaled[performance] += [
         ("    Separator {\n        visible: !spacer2.visible && softTakeoverIndicators.visible\n    }\n    Item {\n        id: spacer2\n        Layout.fillWidth: true\n        visible: false\n",
          "    Separator {\n        visible: !spacer1.visible && softTakeoverIndicators.visible\n    }\n" +
-         cue_capsule("    ", "deckPerformanceDataContent.deckData.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=False, min_width_expr="Config.audio.fx.hasNHFx ? 0 : 112", fill_width_expr="Config.audio.fx.hasNHFx") +
+         cue_capsule("    ", "deckPerformanceDataContent.deckData.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=False, min_width_expr="Config.audio.fx.hasNHFx ? 0 : 112", fill_width_expr="Config.audio.fx.hasNHFx", badge=True) +
          "\n    Item {\n        id: spacer2\n        Layout.fillWidth: true\n        visible: true\n"),
         ("        id: autoLoop\n", "        id: autoLoop\n        Layout.fillWidth: false\n        Layout.rightMargin: 4\n"),
         ("        id: beatJump\n", "        id: beatJump\n        Layout.fillWidth: false\n"),
@@ -17787,7 +18068,7 @@ def edits(dev: bool):
     scaled[mini] += [
         # #288: stock hides the artist once a track loads; keep ArtistSong's stock two-line default (as SplitMini).
         ("                    artistVisible: !deckTrackDataContent.songLoaded\n", ""),
-        ("                SoftTakeoverIndicators {\n", cue_capsule("                ", "deckTrackDataContent.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=True) + "\n                SoftTakeoverIndicators {\n                    iconWidth: 14\n                    iconHeight: 10\n                    flow: Flow.LeftToRight\n                    spacing: -4\n"),
+        ("                SoftTakeoverIndicators {\n", cue_capsule("                ", "deckTrackDataContent.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=True, badge=True) + "\n                SoftTakeoverIndicators {\n                    iconWidth: 14\n                    iconHeight: 10\n                    flow: Flow.LeftToRight\n                    spacing: -4\n"),
         ("                spacing: 16\n                visible: deckTrackDataContent.songLoaded\n", "                spacing: 2\n                visible: deckTrackDataContent.songLoaded\n"),
         ("                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 72\n", "                    Layout.fillWidth: false\n                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 52\n"),
         ("                    textFont: Style.fontH1\n                    Layout.preferredWidth: 72\n", "                    Layout.fillWidth: false\n                    textFont: Style.fontH3\n                    Layout.preferredWidth: 64\n"),
@@ -17842,7 +18123,7 @@ def edits(dev: bool):
         ("        JP07SyncIndicator {\n", split_controls + "\n        JP07SyncIndicator {\n"),
         ("            Layout.fillWidth: true\n            Layout.preferredHeight: 24\n            Layout.maximumWidth: 160\n            Layout.leftMargin: 24\n            Layout.rightMargin: 40\n",
          "            Layout.fillWidth: false\n            Layout.preferredHeight: 24\n            Layout.minimumWidth: 160\n            Layout.preferredWidth: 160\n            Layout.maximumWidth: 160\n            Layout.leftMargin: 4\n            Layout.rightMargin: 4\n"),
-        ("        DeckInfoTimeInfo {\n", cue_capsule("        ", "deckTrackDataContent.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=False) + "\n" + split_speed + "\n        DeckInfoTimeInfo {\n"),
+        ("        DeckInfoTimeInfo {\n", cue_capsule("        ", "deckTrackDataContent.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=False, badge=True) + "\n" + split_speed + "\n        DeckInfoTimeInfo {\n"),
         ("            horizontalSpacing: 36\n", "            horizontalSpacing: 18\n"),
     ]
     for item, text_id in (("AutoLoop", "autoLoopText"), ("BeatJump", "beatJumpText")):

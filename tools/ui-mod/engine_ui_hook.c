@@ -58,6 +58,7 @@
 #include "dsp_smooth.h"
 #include "master_limiter.h"
 #include "phono_output.h"
+#include "trackgain.h"
 #include "pioneer_ms.h"
 #include "live_tap.h"
 #include "tap4.h"
@@ -2444,11 +2445,174 @@ static int dp_active(void) {
            __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE);
 }
 
+/* Track Gain on Load (HF_TRACK_GAIN, tools/ui-mod/trackgain.h, pkg/webui/track_gain.go).
+ *
+ * Mixers (12 models across 5.4.0-sclive4, 5.4.0, and 5.4.0-az04):
+ * Engine's channel trim is a Fader<TrimCurveProvider>. Its setPosition stores g = curve[position] * trim-adjust in
+ * value, then sets the smoother's target to g * extra, where extra (+0x40 armhf / +0x48 aarch64) is 1.0 from the
+ * constructor and nothing else writes it. This feature writes the track's gain into extra and sets the target again:
+ * the knob keeps working on top of it, and Engine's own smoother (one pole, tau 10 ms) ramps. Nothing runs in the
+ * audio callback. install_track_gain finds each channel's fader by intercepting TrimControl construction for kind == 1
+ * (MixerChannelControl::initDsp, ignoring kind == 5 sampler).
+ *
+ * Standalone players (4 models: JP07 SC5000, JP08 SC5000M, JP13 SC6000, JP14 SC6000M on 5.4.0):
+ * Players have no mixer TrimControl stage, so track_gain_poll publishes each channel's linear gain target atomically
+ * and hook_master_output applies it per routed output pair through the wait-free 10 ms smoother
+ * (sc_tg_player_apply_planar) with a -1.0 dBFS peak ceiling.
+ *
+ * When Track Gain is installed and active (tg_level != SC_TG_OFF), hook_master_output automatically bypasses
+ * dynamic Master Auto-Gain (gain_enabled) so fixed per-track loudness normalization keeps track dynamics intact
+ * while preserving the soft limiter.
+ *
+ * Nothing is touched while the setting is Off when Engine starts (install_track_gain): no patch, no trampoline, no
+ * file. The setting then takes effect at the next Engine start, which the deck and the console offer to do (they read
+ * "live=track-gain" in /run/enginex/hook-features). Once installed, the setting follows settings.conf live, Off
+ * included: the channels go back to 1.0. */
+static struct {
+    uintptr_t fader_vtable;
+    float ceiling_db; /* the board's peak ceiling, sc_tg_board_ceiling */
+    uint32_t mcc_index, trim_fader, fader_value, fader_smoother, fader_extra, fader_target;
+    void (*set_target)(void *smoother, float target);
+    int installed;
+    int player_mode;
+} tg;
+static void *tg_fader[SC_TG_CHANNELS];             /* written by track_gain_register, on Engine's init thread */
+static int tg_level = SC_TG_OFF;                   /* settings.conf, via lim_poll_step */
+static const struct sc_tg_record *tg_feed;         /* the mapped feed; poll thread only */
+static struct sc_tg_chan tg_chan[SC_TG_CHANNELS];  /* poll thread only */
+static uint64_t tg_epoch_ns;                       /* CLOCK_MONOTONIC when the hook loaded: older feed records are a past session's */
+static int tg_applied_stale_gone;                  /* the applied file of an earlier session was removed; poll thread only */
+static int tg_status_fd = -1;                      /* the applied-gain file for the deck badge; poll thread only */
+static struct sc_tg_applied tg_status[SC_TG_CHANNELS]; /* what the file holds (seq: the last even one written) */
+static uint32_t tg_player_target_bits[SC_TG_CHANNELS] = {0x3f800000u, 0x3f800000u, 0x3f800000u, 0x3f800000u};
+static struct sc_tg_player_smoother tg_player_smooth[2];
+
+/* Called by the stub right after Engine built a TrimControl for mixer channel mcc+mcc_index. */
+__attribute__((used, noinline)) static void track_gain_register(void *trim, void *mcc) {
+    if (!tg.installed || !trim || !mcc) return;
+    uint32_t idx = *(const uint32_t *)((const char *)mcc + tg.mcc_index);
+    if (idx >= SC_TG_CHANNELS) return;
+    void *fader = *(void *const *)((const char *)trim + tg.trim_fader);
+    if (!fader || *(const uintptr_t *)fader != tg.fader_vtable) return;
+    __atomic_store_n(&tg_fader[idx], fader, __ATOMIC_RELEASE);
+}
+
+static void track_gain_map_feed(void) {
+    if (tg_feed) return;
+    int fd = open(SC_TG_FEED_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size >= (off_t)(SC_TG_RECORD_SIZE * SC_TG_CHANNELS)) {
+        void *m = mmap(NULL, SC_TG_RECORD_SIZE * SC_TG_CHANNELS, PROT_READ, MAP_SHARED, fd, 0);
+        if (m != MAP_FAILED) tg_feed = m;
+    }
+    close(fd);
+}
+
+/* Writes want into the fader's extra gain and re-targets its smoother, once per change. */
+static void track_gain_apply(unsigned ch, void *fader, float want) {
+    uint32_t bits;
+    float value;
+    if (!sc_tg_chan_update(&tg_chan[ch], fader, want)) {
+        /* Nothing new to write, but the knob may have raced the last write: Engine's setPosition (its control
+         * thread) read the extra gain before our store and set the smoother's target after our set_target, so the
+         * target carries the old gain. When the extra gain is want and the target is not value * want, set it again. */
+        float extra, target;
+        memcpy(&extra, (const char *)fader + tg.fader_extra, sizeof extra);
+        memcpy(&value, (const char *)fader + tg.fader_value, sizeof value);
+        memcpy(&target, (const char *)fader + tg.fader_target, sizeof target);
+        if (extra == want && sc_tg_target_stale(value, want, target)) tg.set_target((char *)fader + tg.fader_smoother, value * want);
+        return;
+    }
+    memcpy(&bits, &want, sizeof bits);
+    __atomic_store_n((uint32_t *)((char *)fader + tg.fader_extra), bits, __ATOMIC_RELEASE);
+    memcpy(&value, (const char *)fader + tg.fader_value, sizeof value);
+    tg.set_target((char *)fader + tg.fader_smoother, value * want);
+#ifndef ENGINE_UI_HOOK_TEST
+    fprintf(stderr, "engine-ui-hook: track gain channel %u x%.3f\n", ch + 1, (double)want);
+#endif
+}
+
+/* Tells the console what channel ch has now (the deck header's badge shows it), when that differs from what the file holds.
+ * Poll thread only, never the audio callback: one open when the file is first needed, and three pwrite calls (sequence
+ * odd, body, sequence even) per change. A failure leaves the old record and the next poll tries again. */
+static void track_gain_publish(unsigned ch, const struct sc_tg_applied *now) {
+    if (sc_tg_applied_same(&tg_status[ch], now)) return;
+    if (!tg_status[ch].seq && !now->flags && !now->serial) return; /* nothing was ever said and there is nothing to say: no file at boot */
+    if (tg_status_fd < 0) {
+        tg_status_fd = open(SC_TG_APPLIED_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (tg_status_fd < 0 && errno == ENOENT) {
+            if (mkdir("/run/enginex", 0755) == 0 || errno == EEXIST) tg_status_fd = open(SC_TG_APPLIED_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        }
+        if (tg_status_fd < 0) return;
+        struct stat st;
+        if (fstat(tg_status_fd, &st) != 0 || (st.st_size < (off_t)(SC_TG_RECORD_SIZE * SC_TG_CHANNELS) &&
+                                              ftruncate(tg_status_fd, SC_TG_RECORD_SIZE * SC_TG_CHANNELS) != 0)) {
+            close(tg_status_fd);
+            tg_status_fd = -1;
+            return;
+        }
+    }
+    struct sc_tg_applied rec = *now;
+    off_t off = (off_t)ch * SC_TG_RECORD_SIZE;
+    uint32_t seq = tg_status[ch].seq | 1u, odd = seq, even = seq + 1u;
+    if (even == 0) even = 2u;
+    if (pwrite(tg_status_fd, &odd, sizeof odd, off) != (ssize_t)sizeof odd) return;
+    rec.seq = odd;
+    if (pwrite(tg_status_fd, (const char *)&rec + 4, sizeof rec - 4, off + 4) != (ssize_t)(sizeof rec - 4)) return;
+    if (pwrite(tg_status_fd, &even, sizeof even, off) != (ssize_t)sizeof even) return;
+    tg_status[ch] = *now;
+    tg_status[ch].seq = even;
+}
+
+/* One pass over the channels: each fader gets the gain its feed record and the setting give, or 1.0 (off, no
+ * record, a track not analysed, a channel on Line/Phono). Off puts every channel back to 1.0. What each channel got is
+ * published for the deck badge (track_gain_publish): the dB the hook applied, not the one the console would guess. */
+static void track_gain_poll(void) {
+    if (!tg.installed) return;
+    /* /run outlives Engine: the applied file of the last session describes channels that are empty now. Removed before
+     * this session's first record, the badge's "no answer yet" is true. */
+    if (!tg_applied_stale_gone) {
+        tg_applied_stale_gone = 1;
+        unlink(SC_TG_APPLIED_PATH);
+    }
+    int level = __atomic_load_n(&tg_level, __ATOMIC_RELAXED);
+    const uint64_t epoch = __atomic_load_n(&tg_epoch_ns, __ATOMIC_RELAXED);
+    if (level != SC_TG_OFF) track_gain_map_feed();
+    for (unsigned ch = 0; ch < SC_TG_CHANNELS; ch++) {
+        void *fader = tg.player_mode ? NULL : __atomic_load_n(&tg_fader[ch], __ATOMIC_ACQUIRE);
+        if (!tg.player_mode && !fader) continue;
+        float want = 1.0f, db;
+        struct sc_tg_record r;
+        struct sc_tg_applied ap;
+        int have = level != SC_TG_OFF && tg_feed && sc_tg_read(tg_feed, ch, &r);
+        /* A gain applies only to the track loaded now in this Engine process: a record posted before the process
+         * started (the file outlives it) counts as "no record" until stream-sync posts again. */
+        int usable = have && sc_tg_fresh(&r, epoch);
+        if (usable && sc_tg_gain_db(&r, level, tg.ceiling_db, &db)) want = sc_tg_db_to_lin(db);
+        if (tg.player_mode) {
+            uint32_t bits;
+            memcpy(&bits, &want, sizeof bits);
+            __atomic_store_n(&tg_player_target_bits[ch], bits, __ATOMIC_RELEASE);
+        } else {
+            track_gain_apply(ch, fader, want);
+        }
+        sc_tg_applied_make(ch, usable ? &r : NULL, level, tg.ceiling_db, &ap);
+        if (level == SC_TG_OFF || have || !tg_feed) track_gain_publish(ch, &ap); /* a torn read keeps the last record */
+    }
+}
+
+/* How often the poll thread must wake to follow loads: 0 while the feature has nothing to do. */
+static int track_gain_wake_ms(void) {
+    return tg.installed && __atomic_load_n(&tg_level, __ATOMIC_RELAXED) != SC_TG_OFF ? 250 : 0;
+}
+
 static unsigned long long lim_poll_wakeups;
 
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
+    track_gain_poll();
     xrun_publish_once();
     static struct stat previous;
     static int had_settings;
@@ -2475,6 +2639,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
+    int track_gain = SC_TG_OFF;
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL, engine = 0;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
@@ -2487,6 +2652,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             if (sc_ms_setting(&timing, line)) continue;
             if (!strncmp(line, "master_limiter=1", 16)) on = 1;
             else if (!strncmp(line, "auto_gain=1", 11)) gain = 1;
+            else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
             else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
             else if (dp_setting_line(line) >= 0) dprot = dp_setting_line(line);
@@ -2533,6 +2699,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int eff_phono_b = phono_ok ? phono_b : SC_PHONO_LINE;
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
+    __atomic_store_n(&tg_level, hf_on(HF_TRACK_GAIN) ? track_gain : SC_TG_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[0], eff_phono_a, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[1], eff_phono_b, __ATOMIC_RELEASE);
@@ -2557,6 +2724,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&cfx_slot, slot, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_style, effective_cfx, __ATOMIC_RELEASE); /* never the master output */
     if (led != __atomic_load_n(&led_pct, __ATOMIC_RELAXED)) led_replay(led);
+    track_gain_poll(); /* the setting just changed: Off or a new level reaches the faders now, not at the next wake */
 }
 
 __attribute__((unused)) static void lim_poll_once(void) {
@@ -2632,6 +2800,10 @@ static void *lim_poll(void *arg) {
             timeout_ms = 900;
         } else {
             timeout_ms = 2000;
+        }
+        { /* a load must reach the fader before the DJ presses play */
+            int wake = track_gain_wake_ms();
+            if (wake && timeout_ms > wake) timeout_ms = wake;
         }
         const char *spath = four_deck_settings ? four_deck_settings : "";
         const char *sslash = strrchr(spath, '/');
@@ -2737,7 +2909,8 @@ static void *ls_poll_thread(void *arg);
 // while audio xrun publishing needs the poller whenever DSP guards are enabled.
 static void start_feature_workers(int dsp_ready) {
     if (dsp_ready) lim_start_poll();
-    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT)) start_thread(lim_poll);
+    else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT) ||
+             __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) start_thread(lim_poll);
     if (ls_hooks_installed) start_thread(ls_poll_thread);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
@@ -2876,6 +3049,15 @@ struct engine_build {
     uint32_t ls_can_use_stems_fn, ls_can_use_stems_prefix_size;
     uchar ls_can_use_stems_prefix[16];
     uint32_t ls_can_use_stems_qobj_off, ls_can_use_stems_cb_off;
+    // HF_TRACK_GAIN (see the block before lim_poll_step). tg_bl_site: the BL in MixerChannelControl::initDsp that builds
+    // the channel's TrimControl (tg_ctor_fn), with the instructions that must be around it: mov r3,#1 at -0x10
+    // (the sampler builds the same class with r3=5), the BL, and the instruction it displaces at +4. tg_fader_vtable:
+    // the address point of Fader<TrimCurveProvider>, whose slot 0 is tg_setpos_fn. tg_settarget_fn: the smoother's
+    // setTarget(smoother, float). Offsets in the structures: the channel number in MixerChannelControl, the fader in
+    // TrimControl, and in the fader the smoother, the stored curve value and the extra gain. 0: not verified, off.
+    uint32_t tg_bl_site, tg_ctor_fn, tg_setpos_fn, tg_settarget_fn, tg_fader_vtable;
+    uint16_t tg_mcc_index, tg_trim_fader, tg_fader_smoother, tg_fader_value, tg_fader_extra, tg_fader_target;
+    uchar tg_site_words[12], tg_ctor_prefix[8], tg_ctor_prefix16[16], tg_setpos_prefix[12], tg_settarget_prefix[12];
 };
 static const struct engine_build *build;
 
@@ -4188,8 +4370,22 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     // #336 S13: always scrub NaN/Inf on the master bus before Auto-Gain,
     // soft limiter, native 5.4.0 FFmpegResampler, and S32_LE DAC conversion.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
-    int gain = __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     unsigned rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
+    int tg_inst = __atomic_load_n(&tg.installed, __ATOMIC_ACQUIRE);
+    if (tg_inst && tg.player_mode && out && frames > 0) {
+        for (int p = 0; p * 2 < out_channels && p < 2; p++) {
+            int deck = four_deck_pad_on ? (int)four_deck_route[p] : p;
+            float target = 1.0f;
+            if (deck >= 0 && deck < SC_TG_CHANNELS) {
+                uint32_t bits = __atomic_load_n(&tg_player_target_bits[deck], __ATOMIC_RELAXED);
+                memcpy(&target, &bits, sizeof target);
+            }
+            sc_tg_player_apply_planar(&tg_player_smooth[p], out[p * 2], p * 2 + 1 < out_channels ? out[p * 2 + 1] : NULL,
+                                      (unsigned)frames, target, rate);
+        }
+    }
+    int tg_active = tg_inst && __atomic_load_n(&tg_level, __ATOMIC_RELAXED) != SC_TG_OFF;
+    int gain = !tg_active && __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
     if ((gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED)) && out && frames > 0)
         for (int ch = 0; ch < out_channels && ch < 16; ch += 2) {
@@ -5511,7 +5707,18 @@ static const struct engine_build engine_builds[] = {
      .ls_can_use_stems_fn = 0xf7826c, .ls_can_use_stems_prefix_size = 16,
      .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
                                  0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
-     .ls_can_use_stems_qobj_off = 0x30, .ls_can_use_stems_cb_off = 0x38},
+     .ls_can_use_stems_qobj_off = 0x30, .ls_can_use_stems_cb_off = 0x38,
+     // Track Gain on Load: Engine 5.4.0 AZ04 (PRIME 4 G2 JP24, SYSTEM ONE RMZ2; BuildID aa7f6cc4...).
+     // Two BL callers to TrimControl::TrimControl (0xf0b240): 0xea5ed4 passes w3=1 (MixerChannelControl::initDsp,
+     // where [x19+0x1bc] is checked < 4); 0xeb4674 passes w3=5 (sampler). Fader at TrimControl+0x90 has vtable
+     // slot 0x2e268e0 -> setPosition (0xefe5c0), reading extra at +0x48 and tail-calling setTarget (0x18624ec).
+     .tg_bl_site = 0xea5ed4, .tg_ctor_fn = 0xf0b240, .tg_setpos_fn = 0xefe5c0, .tg_settarget_fn = 0x18624ec,
+     .tg_fader_vtable = 0x2e268e0,
+     .tg_mcc_index = 0x1bc, .tg_trim_fader = 0x90, .tg_fader_smoother = 8, .tg_fader_value = 64, .tg_fader_extra = 72, .tg_fader_target = 28,
+     .tg_site_words = {0x23, 0x00, 0x80, 0x52, 0xdb, 0x94, 0x01, 0x94, 0xe0, 0x3b, 0x40, 0xf9},
+     .tg_ctor_prefix16 = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0x43, 0x03, 0xd1, 0xfd, 0x7b, 0x06, 0xa9, 0xfd, 0x83, 0x01, 0x91},
+     .tg_setpos_prefix = {0x5f, 0x24, 0x03, 0xd5, 0xe2, 0x03, 0x00, 0xaa, 0x00, 0x30, 0x41, 0x39},
+     .tg_settarget_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbd, 0xa9, 0xfd, 0x03, 0x00, 0x91}},
 };
 #else
 // 5.4.0 (BuildID cc223c87...): Gen-1 armhf Engine.
@@ -5667,7 +5874,20 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
      .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
-     .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c},
+     .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
+     // Track Gain on Load: Engine 5.4.0 Gen-1 (sha256 a7f9b5ce..., Build ID cc223c87...). Found like the sclive4 sites below, by
+     // matching the same code in this binary, NOT run on a deck: tg_bl_site is the one BL to tg_ctor_fn whose r3 is 1 (the other,
+     // at 0x1c7affc, passes 5); the Fader<TrimCurveProvider> vtable (RTTI name checked) has setPosition in slot 0; setPosition
+     // and setTarget are instruction for instruction the sclive4 functions; the constructor stores 1.0f at fader+0x40
+     // (`str r10,[r4,#64]` at 0x1c50170, r10 = 1.0f) and the fader at TrimControl+0x50; the -8 dB and the trimAdjustDb load
+     // (config+0x78) are in initDsp just before the BL. Offsets inside the structures are the sclive4 ones.
+     .tg_bl_site = 0xe010dc, .tg_ctor_fn = 0x1c5002c, .tg_setpos_fn = 0xe3fea8, .tg_settarget_fn = 0x17d5a9c,
+     .tg_fader_vtable = 0x2c87f1c,
+     .tg_mcc_index = 0xe8, .tg_trim_fader = 0x50, .tg_fader_smoother = 8, .tg_fader_value = 56, .tg_fader_extra = 64, .tg_fader_target = 20,
+     .tg_site_words = {0x01, 0x30, 0xa0, 0xe3, 0xd2, 0x3b, 0x39, 0xeb, 0xac, 0x30, 0x1b, 0xe5},
+     .tg_ctor_prefix = {0x68, 0xc3, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
+     .tg_setpos_prefix = {0x44, 0x20, 0xd0, 0xe5, 0x04, 0xb0, 0x2d, 0xe5, 0x0f, 0x7a, 0xd0, 0xed},
+     .tg_settarget_prefix = {0x0c, 0x30, 0x90, 0xe5, 0x90, 0x3a, 0x07, 0xee, 0x67, 0x0a, 0xb4, 0xee}},
     {"5.4.0-sclive4", "\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a",
      {0xf410f4, 0xf41120, 0xf411d0, 0xf411fc, 0xf41228, 0xf4114c, 0xf411a4, 0x1883cbc, 0x18861c0,
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
@@ -5712,7 +5932,15 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
      .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
-     .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c},
+     .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
+     // Track Gain on Load: Engine 5.4.0 SC LIVE 4 (sha256 3e6342d9...), found by disassembly, not yet run on a deck.
+     .tg_bl_site = 0xde6a8c, .tg_ctor_fn = 0x1cddaa8, .tg_setpos_fn = 0xe4a0ec, .tg_settarget_fn = 0x186043c,
+     .tg_fader_vtable = 0x2d09620,
+     .tg_mcc_index = 0xe8, .tg_trim_fader = 0x50, .tg_fader_smoother = 8, .tg_fader_value = 56, .tg_fader_extra = 64, .tg_fader_target = 20,
+     .tg_site_words = {0x01, 0x30, 0xa0, 0xe3, 0x05, 0xdc, 0x3b, 0xeb, 0xac, 0x30, 0x1b, 0xe5},
+     .tg_ctor_prefix = {0x84, 0xc3, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
+     .tg_setpos_prefix = {0x44, 0x20, 0xd0, 0xe5, 0x04, 0xb0, 0x2d, 0xe5, 0x0f, 0x7a, 0xd0, 0xed},
+     .tg_settarget_prefix = {0x0c, 0x30, 0x90, 0xe5, 0x90, 0x3a, 0x07, 0xee, 0x67, 0x0a, 0xb4, 0xee}},
 };
 #endif
 
@@ -6236,6 +6464,173 @@ static void install_battery_brightness_fix(uintptr_t base, size_t page) {
 #endif
 }
 
+#if !defined(__aarch64__)
+/* The BL of MixerChannelControl::initDsp that builds a channel's TrimControl goes here (A32, entered by a jump
+ * that replaced the BL and the next instruction). r0 = TrimControl (this), r1 = MixerChannelControl. It runs the
+ * constructor as the BL did, tells track_gain_register about the object, hands back the constructor's return
+ * value (an ARM C++ constructor returns this) and runs the displaced `ldr r3, [r11, #-0xac]`. */
+__attribute__((used)) static uintptr_t tg_stub_ctor, tg_stub_return;
+__attribute__((naked, noinline)) static void track_gain_stub(void) {
+    __asm__ volatile(
+        "push {r4-r6, lr}\n"
+        "mov r4, r0\n"
+        "mov r5, r1\n"
+        "ldr ip, 1f\n"
+        "ldr ip, [ip]\n"
+        "blx ip\n"
+        "mov r6, r0\n"
+        "mov r0, r4\n"
+        "mov r1, r5\n"
+        "bl track_gain_register\n"
+        "mov r0, r6\n"
+        "pop {r4-r6, lr}\n"
+        "ldr r3, [r11, #-0xac]\n"
+        "ldr ip, 2f\n"
+        "ldr ip, [ip]\n"
+        "bx ip\n"
+        ".align 2\n"
+        "1: .word tg_stub_ctor\n"
+        "2: .word tg_stub_return\n");
+}
+#else
+typedef void (*tg_ctor_az04_fn)(void *trim, void *mcc, void *sp_arg, uint32_t kind, float trim_db);
+static tg_ctor_az04_fn tg_ctor_az04_original;
+static void hook_tg_ctor_az04(void *trim, void *mcc, void *sp_arg, uint32_t kind, float trim_db) {
+    if (tg_ctor_az04_original) tg_ctor_az04_original(trim, mcc, sp_arg, kind, trim_db);
+    if (kind == 1u) track_gain_register(trim, mcc);
+}
+static uintptr_t sc_tg_a64_bl_target(uint32_t insn, uintptr_t site) {
+    if ((insn & 0xfc000000u) != 0x94000000u) return 0;
+    int32_t off = (int32_t)(insn << 6) >> 6;
+    return (uintptr_t)((intptr_t)site + (intptr_t)off * 4);
+}
+#endif
+
+/* The level of track_gain= in a settings.conf at path (the last line wins, as lim_poll_step reads it), SC_TG_OFF when the
+ * file or the line is missing. Read once, at Engine start, before any other thread of the hook runs. */
+__attribute__((unused)) static int track_gain_level_in(const char *path) {
+    int level = SC_TG_OFF;
+    FILE *f = fopen(path, "re");
+    if (!f) return level;
+    char line[96];
+    while (fgets(line, sizeof line, f)) {
+        int v;
+        if (sc_tg_setting_line(line, &v)) level = v;
+    }
+    fclose(f);
+    return level;
+}
+
+/* What install_track_gain did. */
+enum { TG_NOT_AVAILABLE = 0, TG_INSTALLED = 1, TG_WAITING = 2 };
+
+static int install_track_gain(uintptr_t base, size_t page) {
+    if (!hf_on(HF_TRACK_GAIN) || !build) return TG_NOT_AVAILABLE;
+    /* Only the boards with an enabled row (sc_tg_boards*, trackgain.h) get the feature; any other stays stock, and the log says so. */
+    char code[16] = "";
+    if (!alsa_read_trimmed_line(product_code_path, code, sizeof code)) return TG_NOT_AVAILABLE;
+    const struct sc_tg_board *board = sc_tg_board_find(code);
+    if (!board) {
+        fprintf(stderr, "engine-ui-hook: Track Gain on Load: board %s is not enabled, channels stay stock\n", code);
+        return TG_NOT_AVAILABLE;
+    }
+    if (player_board()) {
+#if !defined(__aarch64__)
+        if (!hf_on(HF_DSP_GUARDS) || !dsp_hooks[DSP_MASTER].offset) return TG_NOT_AVAILABLE;
+        if (memcmp((const void *)(base + dsp_hooks[DSP_MASTER].offset), dsp_master_prefix, sizeof dsp_master_prefix))
+            return TG_NOT_AVAILABLE;
+        if (track_gain_level_in(four_deck_settings) == SC_TG_OFF) {
+            fprintf(stderr, "engine-ui-hook: Track Gain on Load is Off: not installed (applies when Engine restarts with it on)\n");
+            return TG_WAITING;
+        }
+        memset(&tg, 0, sizeof tg);
+        tg.player_mode = 1;
+        tg.ceiling_db = sc_tg_board_ceiling(board);
+        memset(tg_player_smooth, 0, sizeof tg_player_smooth);
+        for (unsigned i = 0; i < SC_TG_CHANNELS; i++)
+            __atomic_store_n(&tg_player_target_bits[i], 0x3f800000u, __ATOMIC_RELAXED);
+        {
+            struct timespec ts;
+            uint64_t ns = clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec : UINT64_MAX;
+            __atomic_store_n(&tg_epoch_ns, ns, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&tg.installed, 1, __ATOMIC_RELEASE);
+        hf_live(HF_TRACK_GAIN);
+        fprintf(stderr, "engine-ui-hook: Track Gain on Load installed (per-deck player gain)\n");
+        return TG_INSTALLED;
+#else
+        return TG_NOT_AVAILABLE;
+#endif
+    }
+    if (!build->tg_bl_site) return TG_NOT_AVAILABLE; /* other builds: off, no error */
+    const uintptr_t site = base + build->tg_bl_site;
+#if !defined(__aarch64__)
+    if (memcmp((const void *)(site - 0x10), build->tg_site_words, 4) ||
+        memcmp((const void *)site, build->tg_site_words + 4, 8) ||
+        memcmp((const void *)(base + build->tg_ctor_fn), build->tg_ctor_prefix, sizeof build->tg_ctor_prefix) ||
+        sc_tg_bl_target(*(const uint32_t *)site, site) != base + build->tg_ctor_fn)
+        return TG_NOT_AVAILABLE;
+#else
+    if (memcmp((const void *)(site - 4), build->tg_site_words, sizeof build->tg_site_words) ||
+        memcmp((const void *)(base + build->tg_ctor_fn), build->tg_ctor_prefix16, sizeof build->tg_ctor_prefix16) ||
+        sc_tg_a64_bl_target(*(const uint32_t *)site, site) != base + build->tg_ctor_fn)
+        return TG_NOT_AVAILABLE;
+#endif
+    if (memcmp((const void *)(base + build->tg_setpos_fn), build->tg_setpos_prefix, sizeof build->tg_setpos_prefix) ||
+        memcmp((const void *)(base + build->tg_settarget_fn), build->tg_settarget_prefix, sizeof build->tg_settarget_prefix))
+        return TG_NOT_AVAILABLE;
+    if (*(const uintptr_t *)(base + build->tg_fader_vtable) != base + build->tg_setpos_fn) return TG_NOT_AVAILABLE;
+    /* The setting is Off: change nothing in this Engine (no patch, no trampoline, no file, no thread work). The board and
+     * the sites are verified, so the feature is available; turning it on takes an Engine restart. */
+    if (track_gain_level_in(four_deck_settings) == SC_TG_OFF) {
+        fprintf(stderr, "engine-ui-hook: Track Gain on Load is Off: not installed (applies when Engine restarts with it on)\n");
+        return TG_WAITING;
+    }
+    memset(&tg, 0, sizeof tg);
+    tg.fader_vtable = base + build->tg_fader_vtable;
+    tg.ceiling_db = sc_tg_board_ceiling(board);
+    tg.mcc_index = build->tg_mcc_index;
+    tg.trim_fader = build->tg_trim_fader;
+    tg.fader_smoother = build->tg_fader_smoother;
+    tg.fader_value = build->tg_fader_value;
+    tg.fader_target = build->tg_fader_target;
+    tg.fader_extra = build->tg_fader_extra;
+    tg.set_target = (void (*)(void *, float))(base + build->tg_settarget_fn);
+    {
+        /* No clock: every record counts as stale (no gain), never as fresh. */
+        struct timespec ts;
+        uint64_t ns = clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec : UINT64_MAX;
+        __atomic_store_n(&tg_epoch_ns, ns, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&tg.installed, 1, __ATOMIC_RELEASE);
+#if !defined(__aarch64__)
+    tg_stub_ctor = base + build->tg_ctor_fn;
+    tg_stub_return = site + 8;
+    const uint32_t jump[2] = {0xe51ff004u, (uint32_t)(uintptr_t)track_gain_stub};
+    if (!try_patch_bytes(HF_TRACK_GAIN, site, jump, sizeof jump, page)) {
+        __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
+        return TG_NOT_AVAILABLE;
+    }
+#else
+    tg_ctor_az04_original = (tg_ctor_az04_fn)function_trampoline(base + build->tg_ctor_fn, page);
+    if (!tg_ctor_az04_original) {
+        __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
+        return TG_NOT_AVAILABLE;
+    }
+    uint32_t jump[4] = {0x58000050u, 0xd61f0200u, 0, 0};
+    uint64_t to = (uint64_t)(uintptr_t)hook_tg_ctor_az04;
+    memcpy(&jump[2], &to, 8);
+    if (!try_patch_bytes(HF_TRACK_GAIN, base + build->tg_ctor_fn, jump, sizeof jump, page)) {
+        tg_ctor_az04_original = NULL;
+        __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
+        return TG_NOT_AVAILABLE;
+    }
+#endif
+    hf_live(HF_TRACK_GAIN);
+    fprintf(stderr, "engine-ui-hook: Track Gain on Load installed (trim faders found as channels are built)\n");
+    return TG_INSTALLED;
+}
+
 static void apply_engine_edits(uintptr_t base, size_t page) {
     install_tidal_profile_sso(base, page);
     install_hide_title_stems_fix(base, page);
@@ -6482,6 +6877,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     hf_describe(off, sizeof off);
     if (off[0]) fprintf(stderr, "engine-ui-hook: features off: %s\n", off);
     if (!install_shadow_position_hooks(base, page)) hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
+    /* Off for the QML row too (hf_publish) wherever the sites or the board are not verified. */
+    if (install_track_gain(base, page) == TG_NOT_AVAILABLE) hf_runtime_off(HF_TRACK_GAIN);
     hf_publish();
     /* Resolve RT ALSA entry points even when DSP guards are disabled. The
      * interposed callbacks remain present in every feature mask, so a late
@@ -6547,6 +6944,11 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_drive_protect_hook(base, page);
     install_recorder_stop_guard(base, page);
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
+    if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
+        hf_runtime_off(HF_TRACK_GAIN);
+        hf_publish();
+    }
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
 #if !defined(__aarch64__)

@@ -95,6 +95,8 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 | **Official `usb-4ch-mixer` v1.1.0**: ship the official archive with automatic dual-side player detection in the Mod catalog. | `docs/mods/registry.json`, `pkg/mods` | 669 |
 | **Batch flush, `net://` BeatGridX relay & `OA_TRACK` order**: flush/reuse `.batch` files, relay linked `net://` analysis requests to the source player, and emit `OA_TRACK` before `OA_BEATS`. | `pkg/analyzer/batch.go`, `pkg/webui`, `tools/ui-mod/engine_ui_hook.c` | 670 |
 | **Browse/Zoom encoder direction**: invert `JogOutput.qml` only for `/Engine/Master/WaveformZoom` so clockwise zooms in and counter-clockwise zooms out with stock detent steps and zero repeat. | `tools/ui-mod/build_packs.py`, `tools/az01-packer/test_ui_mod.py` | 671 |
+| **AudioTimeline Rules 8, E37 waveform/peak speedups, interactive CPU 3 guard & real-time external Stems (#460, #197)**: apply MP3/AAC timeline realignment, SIMD waveform/overview/EXA3 acceleration, CPU 3 interactive guard, and external-compute live Stems pipeline. | `pkg/offsetengine`, `pkg/analyzer`, `pkg/beatgrid`, `internal/stems`, `tools/ui-mod/engine_ui_hook.c` | 672–675 |
+| **PR #469 & #470 Track Gain on Load across all 16 models, BS.1770-4 4× True Peak, and dynamic Master Auto-Gain bypass**: add ITU-R BS.1770-4 4× oversampled True Peak ceiling, suppress dynamic `master_gain` while Track Gain is active, and enable Gen-1 mixers, 64-bit AZ04 mixers, and standalone players (`SplitMini` badge + wait-free smoother). | `pkg/analyzer`, `pkg/webui`, `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/trackgain.h`, `tools/ui-mod/build_packs.py` | 676–677 |
 
 ## 1b. Deferred to 5.4.0.4
 

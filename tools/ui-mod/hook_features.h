@@ -60,7 +60,8 @@
     X(DEEMIXD, "deemixd") \
     X(INTERNAL_HEAL, "internal-heal") \
     X(DRIVE_PROTECT, "drive-protect") \
-    X(LC6000_USB_HUB, "lc6000-usb-hub")
+    X(LC6000_USB_HUB, "lc6000-usb-hub") \
+    X(TRACK_GAIN, "track-gain")
 
 enum {
     HF_ALWAYS = 0,
@@ -171,9 +172,10 @@ static uint64_t hf_disabled(void) {
 }
 
 /* Forget the cached mask (tests, after changing hf_path or the file). */
-static uint64_t hf_unavailable, hf_unproven;
+static uint64_t hf_unavailable, hf_unproven, hf_live_mask;
 __attribute__((unused)) static void hf_reload(void) {
     __atomic_store_n(&hf_unavailable, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&hf_live_mask, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_unproven, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_mask, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_state, 0, __ATOMIC_RELEASE);
@@ -191,6 +193,13 @@ __attribute__((unused)) static void hf_runtime_off(int feature) {
     hf_disabled();
     __atomic_or_fetch(&hf_unavailable, UINT64_C(1) << feature, __ATOMIC_RELEASE);
     __atomic_or_fetch(&hf_mask, UINT64_C(1) << feature, __ATOMIC_RELEASE);
+}
+
+/* A feature whose sites this process patched only on demand (Track Gain on Load: not while its setting is Off when
+ * Engine starts). hf_publish() lists it under live=, so the console and the deck know that turning the setting on
+ * needs an Engine restart when it is not there. Call before hf_publish(). */
+__attribute__((unused)) static void hf_live(int feature) {
+    if (feature > HF_ALWAYS && feature < HF_COUNT) __atomic_or_fetch(&hf_live_mask, UINT64_C(1) << feature, __ATOMIC_RELEASE);
 }
 
 /* "gateway,stems" for a mask; "" when it names nothing. */
@@ -219,17 +228,21 @@ static const char *hf_state_path = HOOK_FEATURES_STATE_PATH; /* tests point it e
 /* Tells stream-sync what the running Engine was started with: the web console's feature
  * menu and the QML rows of switched-off features read it. hook-disable.conf alone is not
  * enough: it may have changed since Engine started, and the build list is not in it.
- *   pid=<Engine pid>\nbuild=<names>\noff=<names>\n[on=shadow-paused-follow\n]
+ *   pid=<Engine pid>\nbuild=<names>\noff=<names>\n[on=shadow-paused-follow\n][live=track-gain\n]
  * on= names what this hook does and a hook of before it did not: not being in off= cannot
  * say that, and a UI pack that left a shadow deck paused under a hook that does not move
  * its line would show a waveform that stands still.
+ * live= names the features patched on demand that this process did patch (hf_live); not there while the setting
+ * of such a feature was Off at start, so the setting needs an Engine restart to take effect.
  * Written to a temporary file and renamed, so a reader never sees half of it. */
 static void hf_publish(void) {
-    char build_off[512], off[512], text[1100], tmp[256], dir[256];
+    char build_off[512], off[512], live[128], livetext[160], text[1300], tmp[256], dir[256];
     hf_names_of(hf_with_needs(hf_parse(ENGINEX_HOOK_DISABLE, sizeof ENGINEX_HOOK_DISABLE - 1, NULL)) | hf_unavailable, build_off, sizeof build_off);
     hf_names_of(hf_disabled(), off, sizeof off);
-    int n = snprintf(text, sizeof text, "pid=%d\nbuild=%s\noff=%s\n%s", (int)getpid(), build_off, off,
-                     hf_on(HF_SHADOW_PAUSED_FOLLOW) && !(__atomic_load_n(&hf_unproven, __ATOMIC_ACQUIRE) & (UINT64_C(1) << HF_SHADOW_PAUSED_FOLLOW)) ? "on=shadow-paused-follow\n" : "");
+    hf_names_of(__atomic_load_n(&hf_live_mask, __ATOMIC_ACQUIRE) & ~hf_disabled(), live, sizeof live);
+    snprintf(livetext, sizeof livetext, "%s%s%s", live[0] ? "live=" : "", live, live[0] ? "\n" : "");
+    int n = snprintf(text, sizeof text, "pid=%d\nbuild=%s\noff=%s\n%s%s", (int)getpid(), build_off, off,
+                     hf_on(HF_SHADOW_PAUSED_FOLLOW) && !(__atomic_load_n(&hf_unproven, __ATOMIC_ACQUIRE) & (UINT64_C(1) << HF_SHADOW_PAUSED_FOLLOW)) ? "on=shadow-paused-follow\n" : "", livetext);
     if (n < 0 || (size_t)n >= sizeof text) return;
     if ((size_t)snprintf(dir, sizeof dir, "%s", hf_state_path) >= sizeof dir) return;
     char *slash = strrchr(dir, '/');

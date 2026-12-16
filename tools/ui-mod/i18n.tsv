@@ -283,6 +283,7 @@ Max	最高	最高	Máxima
 OmniSource (Drives in Streaming)	OmniSource（在流媒体中显示 U 盘/SD）	OmniSource（在串流中顯示 USB/SD）	OmniSource (unidades en streaming)
 Master Soft Clipper	0dB 防破音软限幅	0dB 防破音軟限幅	Soft Clipper master
 Auto-Gain	自动增益	自動增益	Ganancia automática
+Track Gain on Load	载入曲目增益	載入曲目增益	Ganancia de pista al cargar
 Pro DJ Link	Pro DJ Link	Pro DJ Link	Pro DJ Link
 Remote Load (LAN API)	远程加载（局域网 API）	遠端載入（區域網路 API）	Carga remota (API LAN)
 Lossless	无损	無損	Sin pérdidas
@@ -985,3 +986,5 @@ This track changed or could not be checked. Open it again from the list and try 
 This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.	此曲目的 Stems 删除后曲目发生了变化。请从列表重新打开该曲目，再点按 Stems 进行分析。	此曲目的 Stems 刪除後曲目發生了變化。請從列表重新開啟該曲目，再點按 Stems 進行分析。	La pista cambió después de quitar sus Stems. Ábrela de nuevo desde la lista y toca Stems para analizarla.
 Pending	待写入	待寫入	Por guardar
 Playing	播放中	播放中	En reproducción
+Analyze loudness	分析响度	分析響度	Analizar volumen
+Scanning	正在扫描	正在掃描	Buscando

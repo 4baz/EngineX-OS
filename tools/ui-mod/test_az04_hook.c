@@ -1041,6 +1041,98 @@ static void test_cfx(const char *filename) {
     printf("#359 AZ04 Color FX hook (%s): RTTI/offsets/devirt/slot4, trampolines, redirects, mismatch guards, ready marker: PASS\n", build->name);
 }
 
+static void test_track_gain_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *elf = map_image(filename, &len);
+    select_elf_build(elf);
+    const struct engine_build *b = build;
+    assert(b && b->tg_bl_site == 0xea5ed4u && b->tg_ctor_fn == 0xf0b240u &&
+           b->tg_setpos_fn == 0xefe5c0u && b->tg_settarget_fn == 0x18624ecu &&
+           b->tg_fader_vtable == 0x2e268e0u);
+    assert(relative_at(elf, b->tg_fader_vtable) == b->tg_setpos_fn);
+    assert(!memcmp(elf + b->tg_bl_site - 4, b->tg_site_words, sizeof b->tg_site_words));
+    assert(!memcmp(elf + b->tg_ctor_fn, b->tg_ctor_prefix16, sizeof b->tg_ctor_prefix16));
+    assert(!memcmp(elf + b->tg_setpos_fn, b->tg_setpos_prefix, sizeof b->tg_setpos_prefix));
+    assert(!memcmp(elf + b->tg_settarget_fn, b->tg_settarget_prefix, sizeof b->tg_settarget_prefix));
+    assert(sc_tg_a64_bl_target(*(const uint32_t *)(elf + b->tg_bl_site), b->tg_bl_site) == b->tg_ctor_fn);
+    assert(*(const uint32_t *)(elf + b->tg_bl_site - 4) == 0x52800023u); /* mov w3, #1 */
+    munmap(elf, len);
+
+    char code_path[] = "/tmp/product-code-tg-XXXXXX", conf_path[] = "/tmp/settings-tg-XXXXXX",
+         applied_path[] = "/tmp/applied-tg-XXXXXX";
+    int cfd = mkstemp(code_path), sfd = mkstemp(conf_path), afd = mkstemp(applied_path);
+    assert(cfd >= 0 && sfd >= 0 && afd >= 0);
+    close(cfd); close(sfd); close(afd);
+    unlink(applied_path);
+    const char *saved_code = product_code_path, *saved_conf = four_deck_settings;
+    product_code_path = code_path;
+    four_deck_settings = conf_path;
+
+    const size_t img_len = 0x2f00000;
+    uchar *img = mmap(NULL, img_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    assert(img != MAP_FAILED);
+    uintptr_t base = (uintptr_t)img;
+    static const char *const boards[2] = {"JP24\n", "RMZ2\n"};
+    static const float ceilings[2] = {3.375f, 6.075f};
+
+    /* Track Gain Off -> TG_WAITING, untouched prologue; Track Gain 0 -> TG_INSTALLED with trampoline + redirect. */
+    for (int bi = 0; bi < 2; bi++) {
+        for (int on = 0; on < 2; on++) {
+            mprotect(img, img_len, PROT_READ | PROT_WRITE);
+            memcpy(img + b->tg_bl_site - 4, b->tg_site_words, sizeof b->tg_site_words);
+            memcpy(img + b->tg_ctor_fn, b->tg_ctor_prefix16, sizeof b->tg_ctor_prefix16);
+            memcpy(img + b->tg_setpos_fn, b->tg_setpos_prefix, sizeof b->tg_setpos_prefix);
+            memcpy(img + b->tg_settarget_fn, b->tg_settarget_prefix, sizeof b->tg_settarget_prefix);
+            uintptr_t slot_val = base + b->tg_setpos_fn;
+            memcpy(img + b->tg_fader_vtable, &slot_val, sizeof slot_val);
+            FILE *f = fopen(code_path, "w");
+            assert(f && fputs(boards[bi], f) >= 0 && !fclose(f));
+            f = fopen(conf_path, "w");
+            assert(f && fputs(on ? "track_gain=0\n" : "track_gain=off\n", f) >= 0 && !fclose(f));
+            memset(&tg, 0, sizeof tg);
+            tg_ctor_az04_original = NULL;
+            hf_reload();
+            int r = install_track_gain(base, page);
+            assert(r == (on ? TG_INSTALLED : TG_WAITING));
+            if (on) {
+                assert(tg.installed && !tg.player_mode && fabsf(tg.ceiling_db - ceilings[bi]) < 1e-4f);
+                const uint32_t *cat = (const uint32_t *)(img + b->tg_ctor_fn);
+                assert(cat[0] == 0x58000050u && cat[1] == 0xd61f0200u && quad(&cat[2]) == (uint64_t)(uintptr_t)hook_tg_ctor_az04);
+                const uint32_t *tr = (const uint32_t *)tg_ctor_az04_original;
+                assert(tr && !memcmp(tr, b->tg_ctor_prefix16, 16) && tr[4] == 0x58000050u && tr[5] == 0xd61f0200u &&
+                       quad(&tr[6]) == base + b->tg_ctor_fn + 16);
+                assert(hf_live_mask == UINT64_C(1) << HF_TRACK_GAIN);
+            } else {
+                assert(!tg.installed && !memcmp(img + b->tg_ctor_fn, b->tg_ctor_prefix16, 16));
+            }
+        }
+    }
+    /* Exercise hook_tg_ctor_az04 kind filtering (1 registers, 5 ignores) and track_gain_poll. */
+    memset(tg_fader, 0, sizeof tg_fader);
+    tg_ctor_az04_original = NULL;
+    char mcc[0x200] = {0}, trim[0xa0] = {0};
+    uintptr_t fv = tg.fader_vtable;
+    static char fake_f[104];
+    memcpy(fake_f, &fv, sizeof fv);
+    *(uint32_t *)(mcc + b->tg_mcc_index) = 3;
+    *(void **)(trim + b->tg_trim_fader) = fake_f;
+    hook_tg_ctor_az04(trim, mcc, NULL, 5u, 0.0f);
+    assert(tg_fader[3] == NULL);
+    hook_tg_ctor_az04(trim, mcc, NULL, 1u, 0.0f);
+    assert(tg_fader[3] == fake_f);
+    tg_level = SC_TG_OFF;
+    tg_feed = NULL;
+    track_gain_poll();
+
+    munmap(img, img_len);
+    product_code_path = saved_code;
+    four_deck_settings = saved_conf;
+    unlink(code_path);
+    unlink(conf_path);
+    unlink(applied_path);
+    printf("AZ04 Track Gain on Load (%s): ELF reloc/prefixes/vtable, JP24 & RMZ2 trampolines, kind filter: PASS\n", b->name);
+}
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1051,7 +1143,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

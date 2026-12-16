@@ -432,6 +432,24 @@ class DataBundleTest(unittest.TestCase):
         self.assertIn('--avdec "$WORK/hooks64/enginex-avdec"', release_sh)
         self.assertIn('"$STAGE/usr/local/lib/enginex/enginex-avdec"', release_sh)
 
+    def test_avdec_stereo_modes_ship_in_every_avdec_build(self):
+        """Track Gain on Load measures loudness on the stereo mix (--stereo, --framed-stereo). Every avdec that ships (Gen-1
+        rootfs, Gen-2 armhf bundle, AZ04 bundle) is built from the one source by tools/avdec/build.sh, so the modes are in all of
+        them; fails if a build path stops using that source, or the source loses a mode the analyzer asks for."""
+        root = bdb.Path(__file__).resolve().parents[2]
+        src = (root / 'tools/avdec/enginex-avdec.c').read_text()
+        for mode in ('--stereo', '--framed-stereo', '--framed'):
+            self.assertIn('"%s"' % mode, src)
+        build_sh = (root / 'tools/avdec/build.sh').read_text()
+        self.assertIn('-o "$out" enginex-avdec.c', build_sh)
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        self.assertEqual(release_sh.count('sh tools/avdec/build.sh'), 2)     # armhf once (Gen-1 and Gen-2 armhf), aarch64 once (AZ04)
+        self.assertIn('OUT=$WORK/enginex-avdec sh tools/avdec/build.sh', release_sh)
+        self.assertIn('OUT=$WORK/hooks64/enginex-avdec sh tools/avdec/build.sh', release_sh)
+        self.assertIn('cp "$WORK/enginex-avdec" "$WORK/hooks32/enginex-avdec"', release_sh)   # the armhf one is the Gen-2 armhf bundle's too
+        analyzer = (root / 'pkg/analyzer/avdec.go').read_text()
+        self.assertIn('"--framed-stereo"', analyzer)
+
     def test_no_edisksd_hook_option_leaves_the_mount_hook_out(self):
         edisksd = self.tmp / 'libedisksd-hook.so'  # would be found next to --hook
         edisksd.write_bytes(fake_elf(bdb.EM_ARM, b'edisksd'))

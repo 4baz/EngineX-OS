@@ -242,6 +242,7 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 	}
 	ov := newOverviewAccHint(sr, meta.TotalFramesHint)
 	ov.vector = vector
+	lm := NewLoudnessMeter(meta.SampleRate, true)
 	var keySt *streamKeyState
 	if !opts.SkipKey {
 		keySt = newStreamKeyState(meta.SampleRate, opts.MaxKeySeconds)
@@ -419,6 +420,7 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 			}
 			chunk = buf[:n]
 			ov.process(chunk)
+			lm.Write(chunk)
 			if opts.OnOverview != nil {
 				if block, ok := ov.progress(meta.TotalFramesHint); ok {
 					if err := opts.OnOverview(block); err != nil {
@@ -526,5 +528,6 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 	if keySt != nil {
 		res.Key, res.KeyConfidence = keySt.finish()
 	}
+	res.setLoudness(lm.Result())
 	return res, meta, nil
 }
