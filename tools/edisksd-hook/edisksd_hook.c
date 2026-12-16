@@ -477,41 +477,58 @@ static struct owned_view *find_view(const char *,const char *);
 // The least recently used generation in the cache that may go: never one of the
 // stick being seeded (`identity`: its own previous generation holds the cues set
 // on the deck; prune_generations keeps two once its view is up), never one of a
-// stick whose view is up. *total (when asked): the bytes of all that may go.
-static int oldest_generation(const char *cache,const char *identity,uint64_t *total,char id_out[NAME_MAX+1],char name_out[NAME_MAX+1]) {
+// stick whose view is up. Count whole generations only until we cover the
+// deficit. Continue comparing dates for the LRU, within the same seed budget.
+static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t deficit,
+                             char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
     DIR *d=opendir(cache);if(!d)return -1;
     struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;
     while((e=readdir(d))) {
+        if(budget(deadline))break;
         if(e->d_name[0]=='.'||!strcmp(e->d_name,identity))continue;
         struct owned_view *live=find_view(NULL,e->d_name);if(live){free(live);continue;}
         int id=openat(dirfd(d),e->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(id<0)continue;
         DIR *g=fdopendir(id);if(!g){close(id);continue;}struct dirent *l;
         while((l=readdir(g))) {
+            if(budget(deadline))break;
             struct stat st;char path[PATH_MAX];
             if(!seeded_ok(l->d_name)||fstatat(id,l->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
             if(snprintf(path,sizeof path,"%s/%s/%s",cache,e->d_name,l->d_name)>=(int)sizeof path)continue;
-            if(total){int fd=openat(id,l->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);uint64_t n=0;if(fd>=0){if(!copy_tree(fd,-1,INT64_MAX,0,&n))*total+=n;close(fd);}}
+            if(total&&*total<deficit) {
+                int fd=openat(id,l->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+                if(fd>=0) {
+                    uint64_t n=0;
+                    if(!copy_tree(fd,-1,deadline,0,&n))
+                        *total = n >= deficit - *total ? deficit : *total + n;
+                    close(fd);
+                }
+            }
             if(!*name_out||newer(&best_st,&st)){best_st=st;snprintf(id_out,NAME_MAX+1,"%s",e->d_name);snprintf(name_out,NAME_MAX+1,"%s",l->d_name);}
         }
         closedir(g);
     }
-    closedir(d);return *name_out?0:-1;
+    closedir(d);return *name_out&&!budget(deadline)?0:-1;
 }
 // /data keeps HFS_CACHE_RESERVE free after a seed of `bytes`: Engine's own
 // settings, EngineX state and OTA downloads live there too (BH-G1-6). Unused
 // libraries go, least recently used first, but only when that makes the room.
-static int have_room(const char *cache,const char *identity,uint64_t bytes) {
+static int have_room(const char *cache,const char *identity,uint64_t bytes,int64_t deadline) {
     char id[NAME_MAX+1],name[NAME_MAX+1];int checked=0;
     for(unsigned i=0;i<256;i++) {
+        if(budget(deadline))return -1;
         struct statvfs v;if(statvfs(cache,&v))return 0; // unknown: as before
         uint64_t avail=(uint64_t)v.f_bavail*(uint64_t)v.f_frsize,need=HFS_CACHE_RESERVE+bytes;
         if(need<bytes)break;
         if(avail>=need)return 0;
         if(private_ns)break;
-        if(!checked){uint64_t total=0;oldest_generation(cache,identity,&total,id,name);if(avail+total<need)break;checked=1;}
-        if(oldest_generation(cache,identity,NULL,id,name))break;
+        uint64_t total=0,deficit=need-avail;
+        int rc=oldest_generation(cache,identity,checked?NULL:&total,deficit,id,name,deadline);
+        if(budget(deadline))return -1; // never begin an eviction on a timed-out scan
+        if(rc||(!checked&&total<deficit))break;
+        checked=1;
         int fd=open(cache,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)break;
         int g=openat(fd,id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(g>=0&&budget(deadline)){close(g);close(fd);errno=ETIMEDOUT;return -1;}
         if(g>=0){remove_tree(g,name);close(g);unlinkat(fd,id,AT_REMOVEDIR);note("reclaimed an unused HFS library of",id,0);}
         close(fd);if(g<0)break;
     }
@@ -606,7 +623,7 @@ static int seed_library(const char *target,const char *identity,char library[PAT
         if(!rc){snprintf(seeded_as,sizeof seeded_as,"%s",name);touch_library(library);}
         return rc;
     }
-    if(errno!=ENOENT||have_room(cache,identity,bytes)){if(src>=0)close(src);return -1;}
+    if(errno!=ENOENT||have_room(cache,identity,bytes,deadline)){int saved=errno;if(src>=0)close(src);errno=saved;return -1;}
     if(snprintf(stage,sizeof stage,"%s/.seed-XXXXXX",root)>=(int)sizeof stage){if(src>=0)close(src);errno=ENAMETOOLONG;return -1;}
     if(!mkdtemp(stage)){if(src>=0)close(src);return -1;}
     int dst=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),rc=dst<0?-1:0;
