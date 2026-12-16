@@ -1180,6 +1180,16 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			const si = Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController
 			const wasTidal = !!(si && String(si.selectedProviderName || "").toLowerCase() === "tidal")
 			scSelectPending = !scTidalLoginPending && !scSelectTidal()
+			// #451: tapping Beatport while in Offline Library keeps TIDAL as the current
+			// provider, so selectSourceProvider is a no-op; explicitly return to Streaming.
+			if (!scTidalLoginPending && !scSelectPending) {
+				const pCat = Planck && typeof Planck.getProperty === "function" && Planck.getProperty("/Client/Librarian/CollectionCategories")
+				if (pCat && pCat.translator && pCat.translator.string === "OfflineLibrary") {
+					pCat.translator.string = "Streaming"
+					const sv = typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.sourceScreenView
+					if (sv && sv.visible && typeof sv.close === "function") sv.close()
+				}
+			}
 			if (wasTidal && Planck.librarianController.streamingPlaylistsController) Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
 			scEnterTimer.start()
@@ -14042,6 +14052,16 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         if (scOfflineActive) scOfflineRefresh()
     }
 
+    Connections {
+        target: typeof root !== "undefined" ? root : null
+        ignoreUnknownSignals: true
+        function onScUiLoadedChanged() {
+            if (root && root.scUiLoaded && browseView.scOfflineActive && !browseView.scOfflineLoading && browseView.scOfflineError !== "") {
+                browseView.scOfflineRefresh()
+            }
+        }
+    }
+
     Timer {
         id: scOfflineLoadTimer
         interval: 15000
@@ -15482,8 +15502,9 @@ def edits(dev: bool):
              "			}\n"
              "			readonly property int scVisibleRows: {\n"
              "				void contentView.scModelRev\n"
-             "				if (!breadcrumbView.isStreamingContent || root.scScope === \"tidal\" || contentView.StackView.index !== 0 || !contentView.model) return contentView.rowCount\n"
-             "				const hidden = root.scScope === \"netease\" ? [\"Featured\", \"Genres\", \"Moods\", \"TIDAL Rising\", \"Tidal Rising\"] : [\"My Collection\", \"Featured\", \"Genres\", \"Moods\", \"TIDAL Rising\", \"Tidal Rising\"]\n"
+             "				const scCtrl = Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController\n"
+             "				if (!breadcrumbView.isStreamingContent || !scCtrl || String(scCtrl.selectedProviderName || \"\").toLowerCase() !== \"tidal\" || root.scScope === \"tidal\" || contentView.StackView.index !== 0 || !contentView.model) return contentView.rowCount\n"
+             "				const hidden = root.scScope === \"beatport\" ? [\"Moods\", \"TIDAL Rising\", \"Tidal Rising\"] : (root.scScope === \"netease\" ? [\"Featured\", \"Genres\", \"Moods\", \"TIDAL Rising\", \"Tidal Rising\"] : [\"My Collection\", \"Featured\", \"Genres\", \"Moods\", \"TIDAL Rising\", \"Tidal Rising\"])\n"
              "				const roles = contentView.model.roles ? contentView.model.roles() : null\n"
              "				const dispRole = roles && roles.display !== undefined ? roles.display : 0\n"
              "				let n = contentView.rowCount\n"
@@ -15501,7 +15522,7 @@ def edits(dev: bool):
              "					breadcrumbView.keyPressedForSelection()\n					if (currentRowIndex + 1 < scVisibleRows) currentRowIndex++\n"),
             ('				objectName: "Browser_Collection_StackView_ViewDelegate"\n',
              '				objectName: "Browser_Collection_StackView_ViewDelegate"\n'
-             '				readonly property bool scHidden: breadcrumbView.isStreamingContent && root.scScope !== "tidal" && contentView.StackView.index === 0 && !!modelData && (root.scScope === "netease" ? ["Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"] : ["My Collection", "Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"]).indexOf(modelData.display) >= 0\n'
+             '				readonly property bool scHidden: breadcrumbView.isStreamingContent && !!(Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController && String(Planck.librarianController.streamingInterfaceController.selectedProviderName || "").toLowerCase() === "tidal") && root.scScope !== "tidal" && contentView.StackView.index === 0 && !!modelData && (root.scScope === "beatport" ? ["Moods", "TIDAL Rising", "Tidal Rising"] : (root.scScope === "netease" ? ["Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"] : ["My Collection", "Featured", "Genres", "Moods", "TIDAL Rising", "Tidal Rising"])).indexOf(modelData.display) >= 0\n'
              # The view assigns visible itself and would undo a binding. These rows
              # end the list, so what stays is blank space below My Playlists.
              '				opacity: scHidden ? 0 : 1\n'),
@@ -19418,19 +19439,26 @@ def edits(dev: bool):
     bsv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
     bv_rel = v + "BrowseView/Components/BreadcrumbView/BreadcrumbView.qml"
     ind = "    "
-    out.setdefault(svh_rel, []).extend([(
-        "                        model: breadcrumbView.createModelComponent(\n"
-        "                            breadcrumbView,\n"
-        "                            breadcrumbView.model,\n"
-        "                            breadcrumbView.rootModelIndex\n"
-        "                        ),\n",
-        "                        model: breadcrumbView.createModelComponent(\n"
-        "                            breadcrumbView,\n"
-        "                            breadcrumbView.model,\n"
-        "                            breadcrumbView.rootModelIndex\n"
-        "                        ),\n"
-        "                        scOwnsModel: true,\n",
-    )])
+    out.setdefault(svh_rel, []).extend([
+        (
+            "            stackView.pop(null, StackView.Immediate)\n",
+            "            if (stackView.scDetachAll) stackView.scDetachAll()\n"
+            "            stackView.pop(null, StackView.Immediate)\n",
+        ),
+        (
+            "                        model: breadcrumbView.createModelComponent(\n"
+            "                            breadcrumbView,\n"
+            "                            breadcrumbView.model,\n"
+            "                            breadcrumbView.rootModelIndex\n"
+            "                        ),\n",
+            "                        model: breadcrumbView.createModelComponent(\n"
+            "                            breadcrumbView,\n"
+            "                            breadcrumbView.model,\n"
+            "                            breadcrumbView.rootModelIndex\n"
+            "                        ),\n"
+            "                        scOwnsModel: true,\n",
+        ),
+    ])
 
     def _breadcrumb_lifecycle_edits(i):
         clear_body = (
@@ -19459,19 +19487,59 @@ def edits(dev: bool):
              f"{i*2}}}\n"
              f"{i*2}m.destroy()\n"
              f"{i}}}\n\n"
+             f"{i}function scDetachItem(it) {{\n"
+             f"{i*2}if (!it) return\n"
+             f"{i*2}const owned = it.scOwnsModel ? it.model : null\n"
+             f"{i*2}it.scOwnsModel = false\n"
+             f"{i*2}if (it.model) it.model = null\n"
+             f"{i*2}const prevModels = it.childModels\n"
+             f"{i*2}if (prevModels && prevModels.length) {{\n"
+             f"{i*3}it.childModels = []\n"
+             f"{i*3}scNotifyChildModels(it)\n"
+             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i])\n"
+             f"{i*2}}}\n"
+             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy()\n"
+             f"{i}}}\n\n"
+             f"{i}function scDetachAll() {{\n"
+             f"{i*2}for (let i = stackView.depth - 1; i >= 0; i--) {{\n"
+             f"{i*3}scDetachItem(stackView.get(i, StackView.DontLoad))\n"
+             f"{i*2}}}\n"
+             f"{i}}}\n\n"
              f"{i}function deepSelectRememberedLocation("),
             (f"{i*6}model: childModel,\n{i*6}name: itemId,\n",
              f"{i*6}model: childModel,\n{i*6}scOwnsModel: true,\n{i*6}name: itemId,\n"),
             (f"{i*7}model: childModel,\n{i*7}name: currentItem.model.data(index),\n",
              f"{i*7}model: childModel,\n{i*7}scOwnsModel: true,\n{i*7}name: currentItem.model.data(index),\n"),
             (f"{i*3}property var childModels: []\n",
-             f"{i*3}property var childModels: []\n{i*3}property bool scOwnsModel: false\n{i*3}property int scChildModelsRev: 0\n"),
+             f"{i*3}property var childModels: []\n"
+             f"{i*3}property bool scOwnsModel: false\n"
+             f"{i*3}property int scChildModelsRev: 0\n"
+             f"{i*3}StackView.onRemoved: stackView.scDetachItem(contentView)\n"),
+            (f"{i*5}if (!breadcrumbView.isStreamingContent ||\n"
+             f"{i*6}!model.sourceModel.canLazyLoadMore(model.sourceParentIndex)) {{\n",
+             f"{i*5}if (!breadcrumbView.isStreamingContent ||\n"
+             f"{i*6}!model || !model.sourceModel ||\n"
+             f"{i*6}!model.sourceModel.canLazyLoadMore(model.sourceParentIndex)) {{\n"),
+            (f"{i*4}target: model.sourceModel\n",
+             f"{i*4}target: model ? model.sourceModel : null\n"),
             (f"{i*4}breadcrumbView.stackviewContentDestroyed()\n{i*3}}}\n",
              f"{i*4}breadcrumbView.stackviewContentDestroyed()\n"
              f"{i*4}if (scOwnsModel && model && typeof model.destroy === \"function\") {{\n"
-             f"{i*5}model.destroy()\n"
+             f"{i*5}const scOwned = model\n"
+             f"{i*5}if (typeof contentView !== \"undefined\") {{\n"
+             f"{i*6}contentView.scOwnsModel = false\n"
+             f"{i*6}contentView.model = null\n"
+             f"{i*5}}}\n"
+             f"{i*5}scOwned.destroy()\n"
+             f"{i*4}}} else if (typeof contentView !== \"undefined\" && contentView.model) {{\n"
+             f"{i*5}contentView.model = null\n"
              f"{i*4}}}\n"
              f"{i*3}}}\n"),
+            (f"{i*5}let localIndex = model.mapFromSource(index)\n",
+             f"{i*5}if (!model) return\n"
+             f"{i*5}let localIndex = model.mapFromSource(index)\n"),
+            (f"{i*4}childModel: {{\n{i*5}if (rowIndex == -1) {{\n",
+             f"{i*4}childModel: {{\n{i*5}if (rowIndex == -1 || !contentView.model) {{\n"),
             (f"{i*5}contentView.childModels.splice(first, last - first + 1)\n",
              f"{i*5}const removed = contentView.childModels.splice(first, last - first + 1)\n"
              f"{i*5}stackView.scNotifyChildModels(contentView)\n"

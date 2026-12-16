@@ -695,6 +695,134 @@ class SessionLongevityTest(unittest.TestCase):
         if not found_any:
             self.skipTest("no firmware QRC lab directory on this host")
 
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_breadcrumb_detaches_raw_airtouchlist_models_before_destroy_435(self):
+        """#435: airQuickColumnView stores m_model as a raw unguarded QAbstractItemModel*.
+        Provider switches (e.g. Apple Music -> Beatport) must detach contentView.model = null
+        top-down before pop/replace or model.destroy(), so no AIRTouchList retains a dangling
+        model pointer when Qt 6 QML bindings re-evaluate."""
+        ed = self._edits_for("Skins/Embedded/")
+        svh = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/Handlers/StackViewHandler.qml"
+        bsv = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
+        svh_new = self._join_replacements(ed[svh])
+        bsv_fixes = ed[bsv]
+        bsv_new = self._join_replacements(bsv_fixes)
+
+        self.assertIn("if (stackView.scDetachAll) stackView.scDetachAll()", svh_new)
+        self.assertLess(
+            svh_new.index("scDetachAll()"),
+            svh_new.index("stackView.pop(null, StackView.Immediate)"),
+        )
+        self.assertIn("StackView.onRemoved: stackView.scDetachItem(contentView)", bsv_new)
+        self.assertIn("function scDetachItem(it)", bsv_new)
+        self.assertIn("function scDetachAll()", bsv_new)
+        self.assertIn("!model || !model.sourceModel ||", bsv_new)
+        self.assertIn("target: model ? model.sourceModel : null", bsv_new)
+        self.assertIn("if (rowIndex == -1 || !contentView.model)", bsv_new)
+
+        notify_body = self._extract_js_block(bsv_new, "function scNotifyChildModels(cv)")
+        release_body = self._extract_js_block(bsv_new, "function scReleaseChildModel(m)")
+        detach_item_body = self._extract_js_block(bsv_new, "function scDetachItem(it)")
+        detach_all_body = self._extract_js_block(bsv_new, "function scDetachAll()")
+        destructor_new = next(
+            (new for old, new in bsv_fixes if "breadcrumbView.stackviewContentDestroyed()" in old),
+            None,
+        )
+        self.assertIsNotNone(destructor_new)
+        destructor_body = destructor_new[:destructor_new.rfind("}")]
+
+        script = (
+            "const assert = require('node:assert/strict');\n"
+            "const StackView = { DontLoad: 1 };\n"
+            "const events = [];\n"
+            "let nextId = 1, doubleDestroyed = 0;\n"
+            "function makeModel(label) {\n"
+            "    return {\n"
+            "        id: nextId++, label, alive: true,\n"
+            "        destroy() {\n"
+            "            if (!this.alive) { doubleDestroyed++; return; }\n"
+            "            // Verify no AIRTouchList still points to this model when destroyed.\n"
+            "            for (const cv of allViews) {\n"
+            "                assert.notEqual(cv.model, this, `dangling raw m_model on ${cv.name} for ${this.label}`);\n"
+            "            }\n"
+            "            this.alive = false;\n"
+            "            events.push('destroy:' + this.label);\n"
+            "        },\n"
+            "    };\n"
+            "}\n"
+            "const allViews = [];\n"
+            "const stack = [];\n"
+            "const scChildModelsSeq = { n: 0 };\n"
+            "const breadcrumbView = { stackviewContentDestroyed() {} };\n"
+            "function makeView(name, model, scOwnsModel) {\n"
+            "    const cv = { name, model, scOwnsModel, childModels: [], scChildModelsRev: 0 };\n"
+            "    allViews.push(cv);\n"
+            "    return cv;\n"
+            "}\n"
+            "const stackView = {\n"
+            "    get depth() { return stack.length; },\n"
+            "    get(i, mode) { assert.equal(mode, StackView.DontLoad); return stack[i]; },\n"
+            "    scNotifyChildModels(cv) {" + notify_body + "},\n"
+            "    scReleaseChildModel(m) {" + release_body + "},\n"
+            "    scDetachItem(it) {" + detach_item_body + "},\n"
+            "    scDetachAll() {" + detach_all_body + "},\n"
+            "};\n"
+            "// Bind standalone helpers called unqualified inside scDetachItem / scDetachAll.\n"
+            "const scNotifyChildModels = cv => stackView.scNotifyChildModels(cv);\n"
+            "const scReleaseChildModel = m => stackView.scReleaseChildModel(m);\n"
+            "const scDetachItem = it => stackView.scDetachItem(it);\n"
+            "\n"
+            "// 1. 3-deep Apple Music stack: root -> Library -> Playlists, then switch to Beatport.\n"
+            "const mRoot = makeModel('root');\n"
+            "const mLib = makeModel('Library');\n"
+            "const mPl = makeModel('Playlists');\n"
+            "const v0 = makeView('v0', mRoot, true);\n"
+            "const v1 = makeView('v1', mLib, false);\n"
+            "const v2 = makeView('v2', mPl, false);\n"
+            "v0.childModels = [mLib];\n"
+            "v1.childModels = [mPl];\n"
+            "stack.push(v0, v1, v2);\n"
+            "stackView.scDetachAll();\n"
+            "for (const v of [v0, v1, v2]) {\n"
+            "    assert.equal(v.model, null, `${v.name}.model must be detached before pop/replace`);\n"
+            "    assert.equal(v.scOwnsModel, false);\n"
+            "}\n"
+            "assert.equal(mRoot.alive, false);\n"
+            "assert.equal(mLib.alive, false);\n"
+            "assert.equal(mPl.alive, false);\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+            "// Idempotent re-detach (StackView.onRemoved + Component.onDestruction after scDetachAll).\n"
+            "for (const v of [v2, v1, v0]) {\n"
+            "    stackView.scDetachItem(v);\n"
+            "    const contentView = v, scOwnsModel = v.scOwnsModel, model = v.model;\n"
+            "    (function() {" + destructor_body + "})();\n"
+            "}\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+            "\n"
+            "// 2. Direct Component.onDestruction (without prior scDetachAll) also detaches before destroy.\n"
+            "const mDirect = makeModel('direct');\n"
+            "const vDirect = makeView('vDirect', mDirect, true);\n"
+            "{\n"
+            "    const contentView = vDirect, scOwnsModel = vDirect.scOwnsModel, model = vDirect.model;\n"
+            "    (function() {" + destructor_body + "})();\n"
+            "}\n"
+            "assert.equal(vDirect.model, null);\n"
+            "assert.equal(mDirect.alive, false);\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+            "// 3. Direct Component.onDestruction on a borrowed (non-owned) page still detaches raw model.\n"
+            "const mBorrowed = makeModel('borrowed');\n"
+            "const vBorrowed = makeView('vBorrowed', mBorrowed, false);\n"
+            "{\n"
+            "    const contentView = vBorrowed, scOwnsModel = vBorrowed.scOwnsModel, model = vBorrowed.model;\n"
+            "    (function() {" + destructor_body + "})();\n"
+            "}\n"
+            "assert.equal(vBorrowed.model, null);\n"
+            "assert.equal(mBorrowed.alive, true, 'borrowed model stays alive for owner');\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+        )
+        result = subprocess.run(["node"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for QML fast-path behavioral checks")
 class LaneEPerfLagOptimizationsTest(unittest.TestCase):
