@@ -971,6 +971,12 @@ struct sc_pfx_instance {
     float k_smooth;         /* per-sample smoothing of time / parameter / wet: 1/256 at 48 kHz, the same 5.3 ms at any rate */
     float k_ahead;          /* how far the smoother gets in SC_PFX_COEF_BLOCK samples: 1 - (1 - k_smooth)^SC_PFX_COEF_BLOCK */
     unsigned fade_n;        /* style-change crossfade length: 256 samples at 48 kHz, the same 5.3 ms at any rate; 0 = not set up */
+    /* #342: FX Bands (Frequency / FilterCutoff) wet-path 2-pole Butterworth SVF. */
+    float bands;            /* 0 = LPF ~60 Hz, 0.5 = All Bands (bypass), 1 = HPF ~18.2 kHz */
+    float band_ic1_l, band_ic2_l, band_ic1_r, band_ic2_r;
+    float band_last, band_a1, band_a2, band_a3, band_k;
+    int band_mode;          /* 0 = bypass, 1 = LPF, 2 = HPF */
+    unsigned band_rate;
     struct sc_pfx_ms ms;
 };
 
@@ -998,6 +1004,9 @@ static inline void sc_pfx_instance_reset(struct sc_pfx_instance *s) {
     s->mode = SC_PFX_OFF; s->current = 0; s->fade = 0; s->clearing = 0;
     s->last_l = s->last_r = s->from_l = s->from_r = 0;
     s->wet = s->time = s->parameter = 0;
+    s->bands = 0.5f;
+    s->band_ic1_l = s->band_ic2_l = s->band_ic1_r = s->band_ic2_r = 0.0f;
+    s->band_last = -1.0f; s->band_mode = 0; s->band_rate = 0;
 }
 
 /* Slip Roll, Jet Flanger, Dub Echo, Space and Filter put out the whole signal (dry+wet);
@@ -1094,11 +1103,64 @@ static inline int sc_pfx_rate_clear(struct sc_pfx_instance *s, uint32_t *budget)
     return 1;
 }
 
+static inline void sc_pfx_band_update(struct sc_pfx_instance *s, float bands)
+{
+    if (bands >= 0.495f && bands <= 0.505f) {
+        if (s->band_mode != 0) {
+            s->band_ic1_l = s->band_ic2_l = s->band_ic1_r = s->band_ic2_r = 0.0f;
+            s->band_mode = 0;
+        }
+        s->band_last = bands;
+        return;
+    }
+    unsigned rate = s->rate_use ? s->rate_use : 48000u;
+    int next_mode = bands < 0.495f ? 1 : 2;
+    if (next_mode == s->band_mode && bands == s->band_last && rate == s->band_rate)
+        return;
+    if (next_mode != s->band_mode)
+        s->band_ic1_l = s->band_ic2_l = s->band_ic1_r = s->band_ic2_r = 0.0f;
+    s->band_mode = next_mode;
+    s->band_last = bands;
+    s->band_rate = rate;
+    float fc;
+    if (next_mode == 1) {
+        float t = bands * (1.0f / 0.495f);
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        fc = 60.0f * sc_pfx_exp2(t * 8.2288187f); /* 60 Hz .. 18 kHz */
+    } else {
+        float t = (bands - 0.505f) * (1.0f / 0.495f);
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        fc = 20.0f * sc_pfx_exp2(t * 9.8297227f); /* 20 Hz .. 18.2 kHz */
+    }
+    float max_fc = 0.42f * (float)rate;
+    if (fc > max_fc) fc = max_fc;
+    const float k = 1.41421356f;
+    float g = sc_pfx_tan_wide(3.14159265f * fc / (float)rate);
+    float a1 = 1.0f / (1.0f + g * (g + k));
+    s->band_k = k;
+    s->band_a1 = a1;
+    s->band_a2 = g * a1;
+    s->band_a3 = g * s->band_a2;
+}
+
+static inline float sc_pfx_band_tick(const struct sc_pfx_instance *s, float x, float *ic1, float *ic2)
+{
+    float s1 = *ic1, s2 = *ic2;
+    float v3 = x - s2;
+    float v1 = s->band_a1 * s1 + s->band_a2 * v3;
+    float v2 = s2 + s->band_a2 * s1 + s->band_a3 * v3;
+    *ic1 = sc_pfx_state(2.0f * v1 - s1);
+    *ic2 = sc_pfx_state(2.0f * v2 - s2);
+    return s->band_mode == 1 ? v2 : (x - s->band_k * v1 - v2);
+}
+
 /* Zero means no prepared bank: input is unchanged; override callers keep it dry. */
-static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
-                                unsigned frames, int mode, float time, float param, float wet) {
+static inline int sc_pfx_process_bands(struct sc_pfx_instance *s, float *l, float *r,
+                                      unsigned frames, int mode, float time, float param, float bands, float wet) {
     if (!s || !l || !r) return 0;
-    time = sc_pfx_unit(time); param = sc_pfx_unit(param); wet = sc_pfx_unit(wet);
+    time = sc_pfx_unit(time); param = sc_pfx_unit(param); bands = sc_pfx_unit(bands); wet = sc_pfx_unit(wet);
     if (mode < SC_PFX_OFF || mode > SC_PFX_FILTER) mode = SC_PFX_OFF;
     if (mode == SC_PFX_OFF) wet = 0.0f;
     if (!s->fade_n) { s->rate_use = s->rate; sc_pfx_inst_rate_cfg(s); }
@@ -1112,7 +1174,11 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
             s->bank[i].active_mode = mode; /* all other state was cleared by worker */
             s->bank[i].controlled = 1;
             s->current = (int)i + 1; s->mode = mode; s->fade = s->fade_n;
-            if (fresh) { s->time = time; s->parameter = param; }
+            if (fresh) {
+                s->time = time; s->parameter = param; s->bands = bands;
+                s->band_ic1_l = s->band_ic2_l = s->band_ic1_r = s->band_ic2_r = 0.0f;
+                s->band_last = -1.0f; s->band_mode = 0;
+            }
             s->from_l = s->last_l; s->from_r = s->last_r;
             break;
         }
@@ -1134,6 +1200,7 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
                      * dry input (the wet weight is 0 at duck 1). */
                     s->time = sc_pfx_state(s->time + (time - s->time) * s->k_smooth);
                     s->parameter = sc_pfx_state(s->parameter + (param - s->parameter) * s->k_smooth);
+                    s->bands = sc_pfx_state(s->bands + (bands - s->bands) * s->k_smooth);
                     s->wet = sc_pfx_state(s->wet + (wet - s->wet) * s->k_smooth);
                     if (wet == 0.0f && s->wet < 1.0e-6f) { s->wet = 0.0f; continue; }
                     l[i] = sc_pfx_clamp_out(dl); r[i] = sc_pfx_clamp_out(dr);
@@ -1146,6 +1213,7 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         }
         s->time = sc_pfx_state(s->time + (time - s->time) * s->k_smooth);
         s->parameter = sc_pfx_state(s->parameter + (param - s->parameter) * s->k_smooth);
+        s->bands = sc_pfx_state(s->bands + (bands - s->bands) * s->k_smooth);
         s->wet = sc_pfx_state(s->wet + (wet - s->wet) * s->k_smooth);
         unsigned current = (unsigned)s->current - 1, previous = current ^ 1;
         struct sc_pioneer_fx *n = &s->bank[current], *o = &s->bank[previous];
@@ -1165,6 +1233,20 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
             }
         } else {
             sc_ms_mix(&s->ms, dl, dr, &nl, &nr, mode, s->time_ms, s->parameter, 0);
+        }
+        if (mode) {
+            sc_pfx_band_update(s, s->bands);
+            if (s->band_mode != 0) {
+                if (sc_pfx_replaces_dry(mode)) {
+                    float wl = nl - dl, wr = nr - dr;
+                    wl = sc_pfx_band_tick(s, wl, &s->band_ic1_l, &s->band_ic2_l);
+                    wr = sc_pfx_band_tick(s, wr, &s->band_ic1_r, &s->band_ic2_r);
+                    nl = dl + wl; nr = dr + wr;
+                } else {
+                    nl = sc_pfx_band_tick(s, nl, &s->band_ic1_l, &s->band_ic2_l);
+                    nr = sc_pfx_band_tick(s, nr, &s->band_ic1_r, &s->band_ic2_r);
+                }
+            }
         }
         if (s->fade) {
             int old_mode = __atomic_load_n(&s->bank_state[previous], __ATOMIC_RELAXED) == SC_PFX_LIVE ? o->active_mode : 0;
@@ -1188,6 +1270,11 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         r[i] = sc_pfx_clamp_out(dr * (1.0f - wm) + s->last_r * wm);
     }
     return 1;
+}
+
+static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
+                                unsigned frames, int mode, float time, float param, float wet) {
+    return sc_pfx_process_bands(s, l, r, frames, mode, time, param, 0.5f, wet);
 }
 
 #endif

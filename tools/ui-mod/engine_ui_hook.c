@@ -3579,15 +3579,26 @@ static uintptr_t px_vtable_rva = 0x2b21eec;
 static uintptr_t px_flanger_rva = 0xf1ab24;
 static void *px_destructor_original;
 static void *px_rate_original;
-/* Rate can arrive before the Mix binding handshake. Keep the last Flanger
- * value per live owner, including while a stock effect is selected. */
+static void *px_cut1_original;
+static void *px_cut2_original;
+static void *px_set_param_original;
+/* Rate and FilterCutoff can arrive before the Mix binding handshake. Keep the
+ * last value per live owner, including while a stock effect is selected. */
 static struct { void *owner; unsigned value; } px_rates[SC_PFX_UNITS];
+static struct { void *owner; unsigned value; } px_bands[SC_PFX_UNITS];
 static float px_rate_value(void *owner) {
     if (!owner) return 0.5f;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
         if (__atomic_load_n(&px_rates[i].owner, __ATOMIC_ACQUIRE) == owner)
             return sc_pfx_float(__atomic_load_n(&px_rates[i].value, __ATOMIC_ACQUIRE));
     return 0.5f; /* No native Rate event yet: neutral PX timing. */
+}
+static float px_bands_value(void *owner) {
+    if (!owner) return 0.5f;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
+        if (__atomic_load_n(&px_bands[i].owner, __ATOMIC_ACQUIRE) == owner)
+            return sc_pfx_float(__atomic_load_n(&px_bands[i].value, __ATOMIC_ACQUIRE));
+    return 0.5f; /* No native FilterCutoff event yet: All Bands (bypass). */
 }
 static void px_rate_remember(void *owner, float value) {
     if (!owner) return;
@@ -3608,12 +3619,32 @@ static void px_rate_remember(void *owner, float value) {
         }
     }
 }
+static void px_bands_remember(void *owner, float value) {
+    if (!owner || !(value >= 0.0f && value <= 1.0f)) return;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
+        if (__atomic_load_n(&px_bands[i].owner, __ATOMIC_ACQUIRE) == owner) {
+            __atomic_store_n(&px_bands[i].value, sc_pfx_bits(value), __ATOMIC_RELEASE);
+            return;
+        }
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        void *empty = NULL;
+        if (__atomic_compare_exchange_n(&px_bands[i].owner, &empty, (void *)1, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&px_bands[i].value, sc_pfx_bits(value), __ATOMIC_RELAXED);
+            __atomic_store_n(&px_bands[i].owner, owner, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+}
 static void hook_px_destroy(void *self) {
     if (self) {
         sc_pfx_forget_owner(self);
         for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
             if (__atomic_load_n(&px_rates[i].owner, __ATOMIC_ACQUIRE) == self)
                 __atomic_store_n(&px_rates[i].owner, NULL, __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
+            if (__atomic_load_n(&px_bands[i].owner, __ATOMIC_ACQUIRE) == self)
+                __atomic_store_n(&px_bands[i].owner, NULL, __ATOMIC_RELEASE);
     }
     ((void (*)(void *))px_destructor_original)(self);
 }
@@ -3712,6 +3743,36 @@ static void hook_px_rate(void *handler, const void *event) {
     px_rate_remember(owner, value);
     sc_pfx_control(owner, 2, value);
 }
+typedef void (*px_cut_fn)(void *, double);
+typedef void (*px_set_param_fn)(void *, int, float);
+static void hook_px_cut1(void *self, double value) {
+    if (fx_selector_supported && self && sc_dsp_finite_f64(value) && value >= 0.0 && value <= 1.0) {
+        float f = (float)value;
+        px_bands_remember(self, f);
+        sc_pfx_control(self, 3, f);
+    }
+    ((px_cut_fn)px_cut1_original)(self, value);
+}
+static void hook_px_cut2(void *self, double value) {
+    if (fx_selector_supported && self && (uintptr_t)self > 0x1c && sc_dsp_finite_f64(value) && value >= 0.0 && value <= 1.0) {
+        void *owner = (char *)self - 0x1c;
+        float f = (float)value;
+        px_bands_remember(owner, f);
+        sc_pfx_control(owner, 3, f);
+    }
+    ((px_cut_fn)px_cut2_original)(self, value);
+}
+static void hook_px_set_param(void *obj, int id, float value) {
+    ((px_set_param_fn)px_set_param_original)(obj, id, value);
+    if (!fx_selector_supported || !obj || (uintptr_t)obj <= 4 || !sc_dsp_finite_f32(value)) return;
+    void *fx = (char *)obj - 4;
+    if (id == 1 && value >= 0.0f && value <= 1.0f)
+        sc_pfx_control_effect(fx, 1, value);
+    else if (id == 3 && value >= 0.0f && value <= 10.0f)
+        sc_pfx_control_effect(fx, 2, value / 10.0f);
+    else if (id == 5 && value >= 0.0f && value <= 1.0f)
+        sc_pfx_control_effect(fx, 3, value);
+}
 #endif
 
 static void dsp_transition(unsigned slot, uint32_t kind, void *handler, const void *event) {
@@ -3766,6 +3827,8 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                     __atomic_store_n(&r->input_a, (char *)owner + 0x30 + 0xf8, __ATOMIC_RELEASE);
                     __atomic_store_n(&r->input_b, (char *)owner + 0x160 + 0xf8, __ATOMIC_RELEASE);
                     __atomic_store_n(&r->time, sc_pfx_bits(px_rate_value(owner)), __ATOMIC_RELEASE);
+                    __atomic_store_n(&r->bands, sc_pfx_bits(px_bands_value(owner)), __ATOMIC_RELEASE);
+                    __atomic_store_n(&r->bands_set, 1, __ATOMIC_RELEASE);
                     sc_pfx_bind(i, owner, carrier);
                 }
                 return;
@@ -3902,9 +3965,11 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
                 float mix = sc_pfx_float(__atomic_load_n(&r->mix, __ATOMIC_ACQUIRE));
                 float param = sc_pfx_float(__atomic_load_n(&r->parameter, __ATOMIC_ACQUIRE));
                 float time = sc_pfx_float(__atomic_load_n(&r->time, __ATOMIC_ACQUIRE));
+                float bands = __atomic_load_n(&r->bands_set, __ATOMIC_ACQUIRE)
+                    ? sc_pfx_float(__atomic_load_n(&r->bands, __ATOMIC_ACQUIRE)) : 0.5f;
                 unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
                 if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
-                (void)sc_pfx_process(&r->dsp, input[0], input[1], frames, (int)mode, time, param, mix);
+                (void)sc_pfx_process_bands(&r->dsp, input[0], input[1], frames, (int)mode, time, param, bands, mix);
                 sc_pfx_leave(r);
                 /* No READY bank after rapid resets: reset Wet is zero. The
                  * Mix=1 processor must receive untouched dry input, never a
@@ -4582,13 +4647,15 @@ static const void *dsp_expected(unsigned slot, size_t *size) {
 #if !defined(__aarch64__)
 AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")
 static int install_px_scope(uintptr_t base, size_t page, const char *version) {
-    uintptr_t destroy_rva, lit0_rva, lit1_rva, rate_rva, vt_rva, fl_rva;
+    uintptr_t destroy_rva, lit0_rva, lit1_rva, rate_rva, cut1_rva, cut2_rva, setp_rva, vt_rva, fl_rva;
     if (!strcmp(version, "5.4.0")) {
         destroy_rva = 0xf56328; lit0_rva = 0xf56e00; lit1_rva = 0xf56e04;
-        rate_rva = 0xf31670; vt_rva = 0x2c8cf74; fl_rva = 0xfec9d4;
+        rate_rva = 0xf31670; cut1_rva = 0xf4de44; cut2_rva = 0xf4deb8; setp_rva = 0x1824250;
+        vt_rva = 0x2c8cf74; fl_rva = 0xfec9d4;
     } else if (!strcmp(version, "5.4.0-sclive4")) {
         destroy_rva = 0xf69df8; lit0_rva = 0xf6a8d0; lit1_rva = 0xf6a8d4;
-        rate_rva = 0xf41178; vt_rva = 0x2d0e92c; fl_rva = 0xffe908;
+        rate_rva = 0xf41178; cut1_rva = 0xf62c84; cut2_rva = 0xf62cf8; setp_rva = 0x1869c68;
+        vt_rva = 0x2d0e92c; fl_rva = 0xffe908;
     } else {
         return 0;
     }
@@ -4600,10 +4667,19 @@ static int install_px_scope(uintptr_t base, size_t page, const char *version) {
         product[--n] = '\0';
     if (n < 4 || !px_selector_capable(version, product)) return 0;
     static const uint32_t prefix[] = {0xe59f1ad0, 0xe59f2ad0};
+    static const uint32_t cut1_prefix[] = {0xe5903298, 0xe3530000};
+    static const uint32_t cut2_prefix[] = {0xe590327c, 0xe3530000};
+    static const uint32_t setp_prefix[] = {0xe5902044, 0xe3520000};
     uintptr_t entry = base + destroy_rva;
     if (memcmp((void *)entry, prefix, 8)) return 0;
     uintptr_t rate = base + rate_rva;
     if (memcmp((void *)rate, dsp_event_prefix, 8)) return 0;
+    uintptr_t cut1 = base + cut1_rva;
+    if (memcmp((void *)cut1, cut1_prefix, 8)) return 0;
+    uintptr_t cut2 = base + cut2_rva;
+    if (memcmp((void *)cut2, cut2_prefix, 8)) return 0;
+    uintptr_t setp = base + setp_rva;
+    if (memcmp((void *)setp, setp_prefix, 8)) return 0;
     /* Fail back to legacy master/menu if the device cannot publish readiness. */
     if (!px_write_ready_product("/run/enginex-fx-selector.ready", product)) return 0;
     // Both displaced instructions are PC-relative loads. Preserve their values
@@ -4615,10 +4691,22 @@ static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     px_destructor_original = rx_code(code, sizeof code, page);
     uint32_t rate_code[] = {dsp_event_prefix[0], dsp_event_prefix[1], 0xe51ff004, (uint32_t)(rate + 8)};
     px_rate_original = rx_code(rate_code, sizeof rate_code, page);
+    uint32_t cut1_code[] = {cut1_prefix[0], cut1_prefix[1], 0xe51ff004, (uint32_t)(cut1 + 8)};
+    px_cut1_original = rx_code(cut1_code, sizeof cut1_code, page);
+    uint32_t cut2_code[] = {cut2_prefix[0], cut2_prefix[1], 0xe51ff004, (uint32_t)(cut2 + 8)};
+    px_cut2_original = rx_code(cut2_code, sizeof cut2_code, page);
+    uint32_t setp_code[] = {setp_prefix[0], setp_prefix[1], 0xe51ff004, (uint32_t)(setp + 8)};
+    px_set_param_original = rx_code(setp_code, sizeof setp_code, page);
     px_vtable_rva = vt_rva;
     px_flanger_rva = fl_rva;
     uint32_t rate_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_px_rate};
     patch_bytes(HF_DSP_GUARDS, rate, rate_jump, sizeof rate_jump, page);
+    uint32_t cut1_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_px_cut1};
+    patch_bytes(HF_DSP_GUARDS, cut1, cut1_jump, sizeof cut1_jump, page);
+    uint32_t cut2_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_px_cut2};
+    patch_bytes(HF_DSP_GUARDS, cut2, cut2_jump, sizeof cut2_jump, page);
+    uint32_t setp_jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_px_set_param};
+    patch_bytes(HF_DSP_GUARDS, setp, setp_jump, sizeof setp_jump, page);
     uint32_t jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_px_destroy};
     patch_bytes(HF_DSP_GUARDS, entry, jump, sizeof jump, page);
     px_engine_base = base;

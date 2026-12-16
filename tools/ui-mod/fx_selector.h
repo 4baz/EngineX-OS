@@ -13,7 +13,7 @@ struct sc_pfx_route {
     unsigned challenge_a, challenge_b, challenge_route;
     void *native_owner, *mix_handler;
     unsigned native_override, restore_mix;
-    unsigned mix, parameter, time;
+    unsigned mix, parameter, time, bands, bands_set;
     void *audio_effect;
     unsigned reset_epoch, audio_reset;
     unsigned audio_epoch, render_epoch; /* audio owner only */
@@ -112,6 +112,10 @@ static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect) {
     __atomic_store_n(&r->bound, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&r->owner, owner, __ATOMIC_RELAXED);
     __atomic_store_n(&r->effect, effect, __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&r->bands_set, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&r->bands, sc_pfx_bits(0.5f), __ATOMIC_RELAXED);
+        __atomic_store_n(&r->bands_set, 1, __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&r->bound, route, __ATOMIC_RELEASE);
     return 1;
 }
@@ -141,6 +145,8 @@ static inline void sc_pfx_forget_owner(void *owner) {
             __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&r->native_override, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&r->challenge_route, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&r->bands_set, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&r->bands, sc_pfx_bits(0.5f), __ATOMIC_RELEASE);
         }
         if (__atomic_load_n(&r->challenge_owner, __ATOMIC_ACQUIRE) == owner)
             __atomic_store_n(&r->challenge_owner, NULL, __ATOMIC_RELEASE);
@@ -161,12 +167,27 @@ static inline void sc_pfx_activate(struct sc_pfx_route *r) {
 }
 
 static inline void sc_pfx_control(void *owner, unsigned kind, float value) {
-    if (!owner || !(value >= 0 && value <= 1)) return;
+    if (!owner || !(value >= 0 && value <= 1) || kind > 3) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         struct sc_pfx_route *r = &sc_pfx_routes[i];
         if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
-        unsigned *p = kind == 0 ? &r->mix : (kind == 1 ? &r->parameter : &r->time);
+        unsigned *p = kind == 0 ? &r->mix : (kind == 1 ? &r->parameter : (kind == 2 ? &r->time : &r->bands));
         __atomic_store_n(p, sc_pfx_bits(value), __ATOMIC_RELEASE);
+        if (kind == 3) __atomic_store_n(&r->bands_set, 1, __ATOMIC_RELEASE);
+    }
+}
+
+/* #342: control- or event-thread Effect::setParameter path (catches direct
+ * setters such as 0xe664e4 / 0xe6720c as well as ChannelDJFx handlers). */
+static inline void sc_pfx_control_effect(void *effect, unsigned kind, float value) {
+    if (!effect || !(value >= 0 && value <= 1) || kind > 3) return;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        if (!__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE)) continue;
+        if (__atomic_load_n(&r->effect, __ATOMIC_ACQUIRE) != effect) continue;
+        unsigned *p = kind == 0 ? &r->mix : (kind == 1 ? &r->parameter : (kind == 2 ? &r->time : &r->bands));
+        __atomic_store_n(p, sc_pfx_bits(value), __ATOMIC_RELEASE);
+        if (kind == 3) __atomic_store_n(&r->bands_set, 1, __ATOMIC_RELEASE);
     }
 }
 
