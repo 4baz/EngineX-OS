@@ -89,6 +89,10 @@ func SyncEngineToPioneerExport(root string) error {
 	stampPath := filepath.Join(root, "PIONEER", "rekordbox", ".enginex-stamp")
 	sourceStamp := engineSourceStamp(mdbPath)
 	currentStamp := "analysis-v4|" + sourceStamp + "|" + streamStamp(streams)
+	if hasMDB {
+		// Rebuild generated PDBs that matched playlist members by trackId alone.
+		currentStamp += "|playlist-source-v1"
+	}
 	progressPath := filepath.Join(root, "PIONEER", "rekordbox", ".enginex-progress")
 	progress := engineExportProgress{IDs: make(map[uint32]uint32)}
 	if b, err := os.ReadFile(progressPath); err == nil {
@@ -469,8 +473,11 @@ func SyncEngineToPioneerExport(root string) error {
 		}
 
 		entitiesByList := make(map[uint32][]uint32)
-		entityRows, err := db.Query(`SELECT id, listId, trackId, COALESCE(nextEntityId, 0) FROM PlaylistEntity ORDER BY id`)
-		if err == nil {
+		entityRows, err := enginePlaylistRows(db)
+		if err != nil {
+			return fmt.Errorf("query engine playlist members: %w", err)
+		}
+		if entityRows != nil {
 			listEnts := make(map[uint32][]enginePlaylistEntity)
 			for entityRows.Next() {
 				var id, listID, trackID, nextID uint32
@@ -478,7 +485,7 @@ func SyncEngineToPioneerExport(root string) error {
 					entityRows.Close()
 					return err
 				}
-				// Keep missing tracks in the chain: their successors still have an order.
+				// Keep missing and foreign tracks in the chain: their successors still have an order.
 				listEnts[listID] = append(listEnts[listID], enginePlaylistEntity{id, trackIDMap[trackID], nextID})
 			}
 			if err := entityRows.Err(); err != nil {
@@ -987,6 +994,32 @@ func engineColumn(db *sql.DB, table, column string) bool {
 		}
 	}
 	return false
+}
+
+// Only this drive's tracks are in the export. A foreign track can share a
+// numeric ID with a local one; project it as missing, not as a different song.
+func enginePlaylistRows(db *sql.DB) (*sql.Rows, error) {
+	// Legacy fixtures can omit the table or the source column. A schema read
+	// error must not turn a source-aware library into a legacy one.
+	var entities, sources, owner bool
+	err := db.QueryRow(`SELECT count(*) > 0,
+		count(*) FILTER (WHERE name='databaseUuid' COLLATE NOCASE) > 0,
+		EXISTS(SELECT 1 FROM pragma_table_info('Information') WHERE name='uuid' COLLATE NOCASE)
+		FROM pragma_table_info('PlaylistEntity')`).Scan(&entities, &sources, &owner)
+	if err != nil || !entities {
+		return nil, err
+	}
+	track := "trackId"
+	if sources {
+		// Keep NULL/blank legacy references. Explicit sources need a unique
+		// local owner; trim the same ASCII whitespace as dbhealer.
+		local := "NULL"
+		if owner {
+			local = `(SELECT trim(max(uuid), ' ' || char(9,10,11,12,13)) FROM Information HAVING count(*)=1)`
+		}
+		track = `CASE WHEN trim(coalesce(databaseUuid,''), ' ' || char(9,10,11,12,13)) IN ('', ` + local + `) THEN trackId ELSE 0 END`
+	}
+	return db.Query(`SELECT id, listId, ` + track + `, COALESCE(nextEntityId, 0) FROM PlaylistEntity ORDER BY id`)
 }
 
 type enginePlaylistEntity struct{ id, track, next uint32 }

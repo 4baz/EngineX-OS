@@ -544,6 +544,56 @@ func TestEngineBridgeNativePerformance(t *testing.T) {
 
 }
 
+func TestEngineBridgePlaylistSourceIdentity(t *testing.T) {
+	bridgeNoStreams(t)
+	for _, tc := range []struct {
+		name, edit string
+		want       []uint32
+	}{
+		{"known", "", []uint32{30, 10, 4, 5, 20}},
+		{"missing", "DROP TABLE Information", []uint32{4, 5}},
+		{"blank", "UPDATE Information SET uuid=NULL", []uint32{4, 5}},
+		{"ambiguous", "INSERT INTO Information(uuid) VALUES('drive-B')", []uint32{4, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mdb, root, db := testlibrary.Create(t)
+			testlibrary.Schema303(t, db)
+			for _, id := range []int{4, 5, 10, 20, 30} {
+				bridgeExec(t, db, "INSERT INTO Track(id,title,path) VALUES(?,?,?)", id, fmt.Sprintf("A/%d", id), fmt.Sprintf("../Music/%d.wav", id))
+			}
+			// Chain order, not row order: A/30 -> B/20 -> A/10 -> missing -> NULL/4 -> ''/5 -> A/20.
+			// Filtering foreign rows out of the query would strand A/30 at the end.
+			bridgeExec(t, db, `UPDATE Information SET uuid='drive-A';
+				INSERT INTO Playlist(id,title,parentListId) VALUES (10,'Mixed',0),(11,'Foreign',0);
+				INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId) VALUES
+				(9,10,30,'drive-A',4),(4,10,20,'drive-B',1),(1,10,10,' drive-A ',6),
+				(6,10,9999,'drive-A',7),(7,10,4,NULL,8),(8,10,5,'',2),(2,10,20,'drive-A',0),
+				(12,11,20,'drive-B',0)`)
+			if tc.edit != "" {
+				bridgeExec(t, db, tc.edit)
+			}
+			before, err := os.ReadFile(mdb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := prolink.SyncEngineToPioneerExport(root); err != nil {
+				t.Fatal(err)
+			}
+			lib := bridgeReadLibrary(t, root)
+			if len(lib.Tracks) != 5 || lib.Tracks[3].ID != 20 || lib.Tracks[3].Title != "A/20" {
+				t.Fatalf("local track inventory changed: %+v", lib.Tracks)
+			}
+			if len(lib.Playlists) != 2 || lib.Playlists[0].ID != 10 || lib.Playlists[1].ID != 11 ||
+				!reflect.DeepEqual(lib.Playlists[0].Tracks, tc.want) || len(lib.Playlists[1].Tracks) != 0 {
+				t.Errorf("exported %+v, want Mixed=%v Foreign=[]", lib.Playlists, tc.want)
+			}
+			if after, err := os.ReadFile(mdb); err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("source m.db changed or unreadable: %v", err)
+			}
+		})
+	}
+}
+
 func TestEngineBridgeIncrementalAndWALRefresh(t *testing.T) {
 	bridgeNoStreams(t)
 	mdb, root, db := testlibrary.Create(t)
