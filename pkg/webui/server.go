@@ -381,7 +381,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 	}
 	exportCfg := cfg.ProlinkExport
 	if exportCfg.MediaCache == nil {
-		exportCfg.MediaCache = &prolink.MediaCache{Dir: prolink.SharedMediaCacheDir(), Enabled: func() bool { return s.ProlinkShareEnabled() }}
+		// saveUI holds uiMu while disabling the exporter and waiting for
+		// observeLoop. The observer must not reacquire that lock. loadUI
+		// publishes the initial value; saveUI also restores it on failure.
+		exportCfg.MediaCache = &prolink.MediaCache{Dir: prolink.SharedMediaCacheDir(), Enabled: s.prolinkShareOn.Load}
 	}
 	if exportCfg.Observe == nil {
 		exportCfg.Observe = func(d prolink.Device) {
