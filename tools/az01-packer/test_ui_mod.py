@@ -25650,8 +25650,8 @@ console.log("OK_PENDING_BPM_460");
         self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("jog-nudge")', bp.JOG_INVERT_ENTRIES)
         self.assertIn('ids: ["stock", "cdj"]', bp.JOG_INVERT_ENTRIES)
         self.assertIn('ids: ["100", "150", "200"]', bp.JOG_INVERT_ENTRIES)
-        self.assertIn('scJogNudgeCurve', bp.SERVICES_MAIN)
-        self.assertIn('scJogNudgeMax', bp.SERVICES_MAIN)
+        self.assertIn('scNudgeCurve', bp.SERVICES_MAIN)
+        self.assertIn('scNudgeMax', bp.SERVICES_MAIN)
         d = bp.load_dict()
         for key in ("Jog Nudge Curve", "Jog Max Bend", "Stock", "CDJ"):
             self.assertIn(key, d, f"missing i18n.tsv row for {key}")

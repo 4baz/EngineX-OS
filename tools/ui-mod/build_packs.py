@@ -5547,8 +5547,8 @@ SERVICES_MAIN = """
 	property int scFxSelectTimeoutMs: 3000
 	property int scFxKnobStep: 3
 	property string scReverbOffTail: "off"
-	property string scJogNudgeCurve: "stock"
-	property string scJogNudgeMax: "100"
+	property string scNudgeCurve: "stock"
+	property string scNudgeMax: "100"
 	property string scSrcMode: "sinc"
 	property bool scFxSelectorAvailable: false
 	property bool scColorFxAvailable: false
@@ -6904,8 +6904,8 @@ SERVICES_MAIN = """
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			else if (key === "fxKnobStep") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (key === "reverbOffTail" || key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) scReverbOffTail = val }
-			else if (key === "jogNudgeCurve" || key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) scJogNudgeCurve = scIsPlayerBoard ? val : "stock" }
-			else if (key === "jogNudgeMax" || key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) scJogNudgeMax = scIsPlayerBoard ? val : "100" }
+			else if (key === "jogNudgeCurve" || key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) scNudgeCurve = scIsPlayerBoard ? val : "stock" }
+			else if (key === "jogNudgeMax" || key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) scNudgeMax = scIsPlayerBoard ? val : "100" }
 			else if (key === "srcMode" || key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) scSrcMode = scIsPlayerBoard ? val : "sinc" }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
@@ -7548,10 +7548,10 @@ SERVICES_MAIN = """
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			if (v.reverbOffTail !== undefined) { if (["off", "5-8s", "8-12s", "follow"].indexOf(v.reverbOffTail) >= 0) scReverbOffTail = v.reverbOffTail }
 			else if (v.reverb_off_tail !== undefined) { if (["off", "5-8s", "8-12s", "follow"].indexOf(v.reverb_off_tail) >= 0) scReverbOffTail = v.reverb_off_tail }
-			if (v.jogNudgeCurve !== undefined) { if (["stock", "cdj"].indexOf(v.jogNudgeCurve) >= 0) scJogNudgeCurve = scIsPlayerBoard ? v.jogNudgeCurve : "stock" }
-			else if (v.jog_nudge_curve !== undefined) { if (["stock", "cdj"].indexOf(v.jog_nudge_curve) >= 0) scJogNudgeCurve = scIsPlayerBoard ? v.jog_nudge_curve : "stock" }
-			if (v.jogNudgeMax !== undefined) { if (["100", "150", "200"].indexOf(String(v.jogNudgeMax)) >= 0) scJogNudgeMax = scIsPlayerBoard ? String(v.jogNudgeMax) : "100" }
-			else if (v.jog_nudge_max !== undefined) { if (["100", "150", "200"].indexOf(String(v.jog_nudge_max)) >= 0) scJogNudgeMax = scIsPlayerBoard ? String(v.jog_nudge_max) : "100" }
+			if (v.jogNudgeCurve !== undefined) { if (["stock", "cdj"].indexOf(v.jogNudgeCurve) >= 0) scNudgeCurve = scIsPlayerBoard ? v.jogNudgeCurve : "stock" }
+			else if (v.jog_nudge_curve !== undefined) { if (["stock", "cdj"].indexOf(v.jog_nudge_curve) >= 0) scNudgeCurve = scIsPlayerBoard ? v.jog_nudge_curve : "stock" }
+			if (v.jogNudgeMax !== undefined) { if (["100", "150", "200"].indexOf(String(v.jogNudgeMax)) >= 0) scNudgeMax = scIsPlayerBoard ? String(v.jogNudgeMax) : "100" }
+			else if (v.jog_nudge_max !== undefined) { if (["100", "150", "200"].indexOf(String(v.jog_nudge_max)) >= 0) scNudgeMax = scIsPlayerBoard ? String(v.jog_nudge_max) : "100" }
 			if (v.srcMode !== undefined) { if (["sinc", "cubic"].indexOf(v.srcMode) >= 0) scSrcMode = scIsPlayerBoard ? v.srcMode : "sinc" }
 			else if (v.src_mode !== undefined) { if (["sinc", "cubic"].indexOf(v.src_mode) >= 0) scSrcMode = scIsPlayerBoard ? v.src_mode : "sinc" }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
@@ -7710,8 +7710,8 @@ SERVICES_MAIN = """
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
 			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
 			else if (key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) root.scReverbOffTail = val }
-			else if (key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) root.scJogNudgeCurve = root.scIsPlayerBoard ? val : "stock" }
-			else if (key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) root.scJogNudgeMax = root.scIsPlayerBoard ? val : "100" }
+			else if (key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) root.scNudgeCurve = root.scIsPlayerBoard ? val : "stock" }
+			else if (key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) root.scNudgeMax = root.scIsPlayerBoard ? val : "100" }
 			else if (key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) root.scSrcMode = root.scIsPlayerBoard ? val : "sinc" }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
 			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
@@ -11527,7 +11527,7 @@ JOG_INVERT_ENTRIES = """
 			entryWidth: 160
 			readonly property var ids: ["stock", "cdj"]
 			values: ["Stock", "CDJ"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scJogNudgeCurve))]
+			currentValue: values[Math.max(0, ids.indexOf(root.scNudgeCurve))]
 			onSelected: function(index) { root.scCall("jogNudgeCurve=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
@@ -11537,7 +11537,7 @@ JOG_INVERT_ENTRIES = """
 			entryWidth: 160
 			readonly property var ids: ["100", "150", "200"]
 			values: ["100%", "150%", "200%"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scJogNudgeMax))]
+			currentValue: values[Math.max(0, ids.indexOf(root.scNudgeMax))]
 			onSelected: function(index) { root.scCall("jogNudgeMax=" + ids[index]) }
 		},
 """
