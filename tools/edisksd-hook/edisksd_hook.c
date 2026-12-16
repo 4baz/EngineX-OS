@@ -746,20 +746,22 @@ static int mirror_artwork(int lib,const char *library,const char *source,int64_t
         unlinkat(dst,e->d_name,0);
         int linked=0;
         for(int i=0;!linked&&i<nsib;i++)linked=same_size(sib[i],e->d_name,st.st_size)&&!linkat(sib[i],e->d_name,dst,e->d_name,0);
-        if(linked)continue;
+        if(linked){copied=1;continue;}
         struct statvfs v;
         if(!private_ns||fstatvfs(dst,&v)||(uint64_t)v.f_bavail*(uint64_t)v.f_frsize<HFS_CACHE_RESERVE+(uint64_t)st.st_size){complete=0;break;}
         int in=openat(src,e->d_name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
         unlinkat(dst,".mirror.tmp",0);
         int out=in<0?-1:openat(dst,".mirror.tmp",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
         int rc=out<0?-1:mirror_copy(in,out,deadline);
+        // A delayed write error must not publish a full-size but incomplete cover.
+        if(!rc&&fdatasync(out))rc=-1;
         if(out>=0&&close(out))rc=-1;
         if(in>=0)close(in);
         if(rc||renameat(dst,".mirror.tmp",dst,e->d_name)){unlinkat(dst,".mirror.tmp",0);complete=0;break;}
         copied=1;
     }
     if(d){if(errno&&complete)complete=0;closedir(d);}
-    if(copied)syncfs(dst);
+    if(copied&&fsync(dst))complete=0;
     for(int i=0;i<nsib;i++)close(sib[i]);
     close(src);close(dst);return complete?0:1;
 }
