@@ -145,7 +145,7 @@ swap_undo() {
     su_old="$dest/.install-old"
     su_have=0
     [ ! -d "$su_old" ] || [ -L "$su_old" ] || su_have=1
-    for su_part in bundle ui/packs ui/icons; do
+    for su_part in bundle ui/packs ui/icons ui/keyboard_layouts; do
         if [ "$su_have" = 1 ] && [ -e "$su_old/$su_part" ]; then
             rm -rf "$dest/$su_part.undo"
             [ ! -e "$dest/$su_part" ] || mv "$dest/$su_part" "$dest/$su_part.undo"
@@ -1009,7 +1009,7 @@ case " $boards" in *" inmusic,"*)
         esac
     fi ;;
 esac
-for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader" "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"; do
+for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/ui/keyboard_layouts" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader" "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"; do
     [ ! -L "$path" ] || { echo "refusing symlink: $path" >&2; exit 1; }
 done
 mkdir -p "$dest/ui"
@@ -1059,7 +1059,7 @@ cp lib/libengine-ui-hook.so "$loader/.libengine-ui-hook.so.new"
 mv "$loader/.libengine-ui-hook.so.new" "$loader/libengine-ui-hook.so"
 sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$loader/libengine-ui-hook.so\"|" 99-enginex.conf > "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
-for part in bundle ui/packs ui/icons; do
+for part in bundle ui/packs ui/icons ui/keyboard_layouts; do
     [ -d "$stage/$part" ] || continue
     if [ -e "$dest/$part" ]; then mv "$dest/$part" "$old/$part"; else : > "$old/$part.absent"; fi
     mv "$stage/$part" "$dest/$part"
@@ -1133,7 +1133,7 @@ done
 version=$(cat "$dest/bundle/version.txt")
 ui_id=$(awk '$2 == "ui-packs.tar" {print $1}' "$dest/bundle/SHA256SUMS")
 if [ "$(cat "$dest/ui/.pack-id" 2>/dev/null)" = "$ui_id" ]; then
-    rm -rf "$dest/ui/packs" "$dest/ui/icons" "$dest/ui/.pack-version" "$dest/ui/.pack-id"
+    rm -rf "$dest/ui/packs" "$dest/ui/icons" "$dest/ui/keyboard_layouts" "$dest/ui/.pack-version" "$dest/ui/.pack-id"
 fi
 [ "$(cat "$dest/version.txt" 2>/dev/null)" != "$version" ] || rm -f "$dest/version.txt"
 rm -f "$dest/gen2-unlocked"

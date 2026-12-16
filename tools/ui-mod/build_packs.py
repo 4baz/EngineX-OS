@@ -1453,6 +1453,7 @@ SERVICES_MAIN = """
 	// EngineX UI mod: settings owned by stream-sync (see pkg/webui/ui_settings.go).
 	property string scVersion: ""
 	property string scLang: "@LANG@"
+	property string scKeyboardLayout: "en_US"
 	property string scWave: "denon"
 	property string scQuality: "flac"
 	property string scNeteaseMode: "official"
@@ -6762,6 +6763,7 @@ SERVICES_MAIN = """
 			const val = decodeURIComponent(parts[i].slice(eq + 1))
 			const on = val === "1" || val === "true"
 			if (key === "lang" && val) scLang = val
+			else if (key === "keyboardLayout" && val) scKeyboardLayout = ["en_US", "ru_RU", "he_IL"].indexOf(val) >= 0 ? val : "en_US"
 			else if (key === "waveform" && val) scWave = val
 			else if (key === "quality" && val) scQuality = val
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
@@ -7292,6 +7294,7 @@ SERVICES_MAIN = """
 		if (v.version) scVersion = v.version
 		if (v.buildTag !== undefined) scBuildTag = String(v.buildTag || "")
 		if (v.language) scLang = v.language
+		if (v.keyboardLayout) scKeyboardLayout = ["en_US", "ru_RU", "he_IL"].indexOf(v.keyboardLayout) >= 0 ? v.keyboardLayout : "en_US"
 		if (v.waveform) scWave = v.waveform
 		scQuality = v.quality || "flac"
 		scNeteaseMode = v.neteaseMode || "official"
@@ -7502,6 +7505,7 @@ SERVICES_MAIN = """
 	function scParseSettingsConf(text) {
 		let fxMode = "beats", fxMs = 500
 		scCueCountdown = true // default on: only an explicit cue_countdown=0 turns it off
+		root.scKeyboardLayout = "en_US"
 		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
 		scBpmDecimals = 2
 		scTracklistWaveform = true
@@ -7537,6 +7541,7 @@ SERVICES_MAIN = """
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
+			else if (key === "keyboard_layout") root.scKeyboardLayout = ["en_US", "ru_RU", "he_IL"].indexOf(val) >= 0 ? val : "en_US"
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
 			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
 			else if (key === "hint_seconds") root.scHintSeconds = root.scHintSecondsOf(val)
@@ -11207,6 +11212,19 @@ LANGUAGE_ENTRY = """
 			currentValue: values[Math.max(0, ids.indexOf(root.scLang))]
 			onSelected: function(index) {
 				if (ids[index] !== root.scLang) root.scCall("lang=" + ids[index])
+			}
+		},
+"""
+
+KEYBOARD_LAYOUT_ENTRY = """
+		EntryBase.ListEntry {
+			objectName: "EngineX_KeyboardLayout"
+			text: "Keyboard Layout"
+			readonly property var ids: ["en_US", "ru_RU", "he_IL"]
+			values: ["English", "Русский", "עברית"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scKeyboardLayout))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scKeyboardLayout) root.scCall("keyboardLayout=" + ids[index])
 			}
 		},
 """
@@ -15393,10 +15411,27 @@ def edits(dev: bool):
              "                x: control.width - width\n"
              "                width: 48\n"),
         ],
+        # EngineX on-screen keyboard layouts (en_US, ru_RU, he_IL) redirected via QT_VIRTUALKEYBOARD_LAYOUT_PATH.
+        ROOT + "Items/Keyboard.qml": [(
+            '    Component.onCompleted: {\n'
+            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
+            '    }\n',
+            '    Component.onCompleted: {\n'
+            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
+            '        VirtualKeyboardSettings.activeLocales = ["en_US", "ru_RU", "he_IL"]\n'
+            '        VirtualKeyboardSettings.locale = (typeof root !== "undefined" && root && root.scKeyboardLayout) ? root.scKeyboardLayout : "en_US"\n'
+            '    }\n'
+            '    Connections {\n'
+            '        target: typeof root !== "undefined" ? root : null\n'
+            '        function onScKeyboardLayoutChanged() {\n'
+            '            VirtualKeyboardSettings.locale = root.scKeyboardLayout || "en_US"\n'
+            '        }\n'
+            '    }\n',
+        )],
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + KEYBOARD_LAYOUT_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
@@ -21138,6 +21173,10 @@ def copy_icons(out: Path):
     shutil.copytree(HERE / "icons", out)
 
 
+def copy_keyboard_layouts(out: Path):
+    shutil.copytree(HERE / "keyboard_layouts", out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qrc", type=Path)
@@ -21211,10 +21250,12 @@ def main():
             shutil.copyfile(splash, a.out / lang / ROOT / "img/SplashScreen.png")
         print(lang, len(files), "files")
     copy_icons(a.out / "icons")
+    copy_keyboard_layouts(a.out / "keyboard_layouts")
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
         for lang in LANGUAGES:
             t.add(a.out / lang, arcname=f"packs/{lang}")
         t.add(a.out / "icons", arcname="icons")
+        t.add(a.out / "keyboard_layouts", arcname="keyboard_layouts")
 
 
 if __name__ == "__main__":

@@ -8,9 +8,17 @@ int hook_test_engine;
 #include <assert.h>
 
 static int stock_fallback;
+static int kb_layouts_ok;
 static int cache_access(const char *path, int mode) {
-    assert(!strcmp(path, UI_ROOT "/safe-mode") && mode == F_OK);
-    return stock_fallback ? 0 : -1;
+    assert(mode == F_OK);
+    if (!strcmp(path, UI_ROOT "/safe-mode"))
+        return stock_fallback ? 0 : -1;
+    if (!strcmp(path, UI_ROOT "/keyboard_layouts/en_US/main.qml") ||
+        !strcmp(path, UI_ROOT "/keyboard_layouts/ru_RU/main.qml") ||
+        !strcmp(path, UI_ROOT "/keyboard_layouts/he_IL/main.qml"))
+        return kb_layouts_ok ? 0 : -1;
+    assert(0 && "unexpected access path");
+    return -1;
 }
 
 int main(void) {
@@ -73,8 +81,29 @@ int main(void) {
         unsetenv(mkey);
         assert(rmdir(want_mesa) == 0 && rmdir(xdg_tmp) == 0);
     }
+    /* Verify QT_VIRTUALKEYBOARD_LAYOUT_PATH redirects only when all 3 layouts exist and not in safe-mode. */
+    {
+        const char *kkey = "QT_VIRTUALKEYBOARD_LAYOUT_PATH";
+        const char *kstock = "qrc:/QtQuick/VirtualKeyboard/content/layouts/EngineOS/";
+        unsetenv(kkey);
+        hook_test_engine = 0;
+        kb_layouts_ok = 1;
+        assert(!setenv(kkey, kstock, 1) && !strcmp(getenv(kkey), kstock));
+        hook_test_engine = 1;
+        kb_layouts_ok = 0;
+        assert(!setenv(kkey, kstock, 1) && !strcmp(getenv(kkey), kstock));
+        kb_layouts_ok = 1;
+        assert(!setenv(kkey, kstock, 1) && !strcmp(getenv(kkey), UI_ROOT "/keyboard_layouts"));
+        assert(!setenv(kkey, "other-layouts", 0) && !strcmp(getenv(kkey), UI_ROOT "/keyboard_layouts"));
+        stock_fallback = 1;
+        assert(!setenv(kkey, kstock, 1) && !strcmp(getenv(kkey), kstock));
+        stock_fallback = 0;
+        kb_layouts_ok = 0;
+        hook_test_engine = 0;
+        unsetenv(kkey);
+    }
     access_cache = saved_access;
-    puts("QML+Mesa cache: EngineX isolated; stock fallback, other processes and overwrite contract preserved: PASS");
+    puts("QML+Mesa+KeyboardLayout cache: EngineX isolated; stock fallback, other processes and overwrite contract preserved: PASS");
 
     /* Verify single-read .pack.bin mmap loader: valid load + O(1) dir/file hit,
      * corrupt data-prefix rejection, and stale pack_id rejection (fallback to loose files). */

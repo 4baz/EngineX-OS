@@ -20,7 +20,7 @@ var copyUIBools = []string{
 }
 
 var copyUIEnums = map[string][]string{
-	"language": uiLanguages, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
+	"language": uiLanguages, "keyboardLayout": uiKeyboardLayouts, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,

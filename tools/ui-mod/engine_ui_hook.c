@@ -357,9 +357,16 @@ int setenv(const char *name, const char *value, int overwrite) {
     // shader caches in EngineX-managed cache directories so XDG_CACHE_HOME is honored,
     // size caps/purges apply cleanly, and stock caches remain isolated.
     char mesa_buf[PATH_MAX];
-    if (name && (!strcmp(name, "QML_DISK_CACHE_PATH") || !strcmp(name, "MESA_SHADER_CACHE_DIR")) &&
+    if (name && (!strcmp(name, "QML_DISK_CACHE_PATH") || !strcmp(name, "MESA_SHADER_CACHE_DIR") ||
+                 !strcmp(name, "QT_VIRTUALKEYBOARD_LAYOUT_PATH")) &&
         is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK)) {
-        if (!strcmp(name, "QML_DISK_CACHE_PATH")) {
+        if (!strcmp(name, "QT_VIRTUALKEYBOARD_LAYOUT_PATH")) {
+            if (access(UI_ROOT "/keyboard_layouts/en_US/main.qml", F_OK) == 0 &&
+                access(UI_ROOT "/keyboard_layouts/ru_RU/main.qml", F_OK) == 0 &&
+                access(UI_ROOT "/keyboard_layouts/he_IL/main.qml", F_OK) == 0) {
+                value = UI_ROOT "/keyboard_layouts";
+            }
+        } else if (!strcmp(name, "QML_DISK_CACHE_PATH")) {
             value = UI_ROOT "/qml-cache";
         } else if (overwrite || !getenv(name)) {
             const char *xdg = getenv("XDG_CACHE_HOME");

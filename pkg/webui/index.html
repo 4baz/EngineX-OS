@@ -200,6 +200,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><div class="seg" data-seg="lang"><button data-v="en">English</button><button data-v="zh-Hans">简体中文</button><button data-v="zh-Hant">繁體中文</button><button data-v="es">Español</button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="keyboardLayout"></b><span class="sub" data-i18n="keyboardLayoutSub"></span></div><div class="seg" data-seg="keyboardLayout"><button data-v="en_US">English</button><button data-v="ru_RU">Русский</button><button data-v="he_IL">עברית</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
@@ -492,6 +493,8 @@ quality:['Streaming quality','流媒体音质','串流音質','Calidad de stream
 qualitySub:['Applies right away','立即生效','立即生效','Se aplica al instante'],
 deckLang:['Deck language','碟机界面语言','碟機介面語言','Idioma del deck'],
 deckLangSub:['Restarts Engine: playback stops','需重启 Engine，播放会中断','需重新啟動 Engine，播放會中斷','Reinicia Engine: la reproducción se detiene'],
+keyboardLayout:['Keyboard layout','键盘布局','鍵盤佈局','Disposición del teclado'],
+keyboardLayoutSub:['On-screen keyboard layout; applies right away (built-in UI font has Latin and Cyrillic, not Hebrew)','屏幕键盘布局，立即生效（内置界面字体含拉丁和西里尔字母，不含希伯来字母）','螢幕鍵盤佈局，立即生效（內建介面字型含拉丁和西里爾字母，不含希伯來字母）','Disposición del teclado en pantalla; se aplica al instante (la fuente integrada incluye latín y cirílico, no hebreo)'],
 tEcho:['Fader Echo','推子回音','推桿回音','Fader Echo'],
 sEcho:['Automatic echo tail when a fader is pulled down (synced with deck Fader Echo)','拉下推子时自动放出回音尾音（与碟机推子回音同步）','拉下推桿時自動放出回音尾音（與碟機推桿回音同步）','Cola de eco automática al bajar un fader (sincronizada con Fader Echo del deck)'],
 tLimiter:['Master soft clipper','0dB 防破音软限幅','0dB 防破音軟限幅','Soft clipper en la salida master'],
@@ -1127,7 +1130,7 @@ function showUI(v){lastUI=v;
  if(document.activeElement!==sltEl)sltEl.value=String(v.stagelinqTimeout||5);
  if(document.activeElement!==$('rbxShare'))$('rbxShare').value=v.rekordboxShare||'';
  why(tg('prolinkShare'),v.prolinkShare&&!v.prolinkExportActive?t('waitRbUsb'):'');
- const segs={quality:v.quality,lang:v.language,fxTimeMode:v.fxTimeMode||'beats'};
+ const segs={quality:v.quality,lang:v.language,keyboardLayout:v.keyboardLayout||'en_US',fxTimeMode:v.fxTimeMode||'beats'};
  for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.classList.toggle('on',b.dataset.v===segs[g.dataset.seg]);
  const lname={en:'English','zh-Hans':'简体中文','zh-Hant':'繁體中文',es:'Español'}[v.language]||v.language;
  $('bootRetryActions').hidden=!v.safeMode;

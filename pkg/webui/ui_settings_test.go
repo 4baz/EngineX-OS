@@ -2689,3 +2689,49 @@ func TestAppleMusicNativeFallbackStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyboardLayoutSetting(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	conf := func() string {
+		b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.KeyboardLayout != "en_US" {
+		t.Fatalf("default keyboardLayout: code=%d got=%q", code, v.KeyboardLayout)
+	}
+	if code, _ := uiPost(t, srv.URL, "keyboardLayout=de_DE"); code != 400 {
+		t.Fatalf("invalid keyboardLayout expected 400, got %d", code)
+	}
+	for _, layout := range []string{"ru_RU", "he_IL"} {
+		if code, v := uiPost(t, srv.URL, "keyboardLayout="+layout); code != 200 || v.KeyboardLayout != layout {
+			t.Fatalf("set %s: code=%d got=%q", layout, code, v.KeyboardLayout)
+		}
+		if !strings.Contains(conf(), "keyboard_layout="+layout+"\n") {
+			t.Fatalf("expected keyboard_layout=%s in settings.conf, got %q", layout, conf())
+		}
+		fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+		if got := fresh.loadUI().KeyboardLayout; got != layout {
+			fresh.Close()
+			t.Fatalf("reload %s: got %q", layout, got)
+		}
+		fresh.Close()
+	}
+	valid := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	exported := copyUIExport(valid.loadUI())
+	valid.Close()
+	merged, _, err := copyUIMerge(uiSettings{KeyboardLayout: "en_US"}, exported, "")
+	if err != nil || merged.KeyboardLayout != "he_IL" {
+		t.Fatalf("copyUI round-trip: got=%q err=%v", merged.KeyboardLayout, err)
+	}
+	if code, v := uiPost(t, srv.URL, "keyboardLayout=en_US"); code != 200 || v.KeyboardLayout != "en_US" {
+		t.Fatalf("reset en_US: code=%d got=%q", code, v.KeyboardLayout)
+	}
+	if strings.Contains(conf(), "keyboard_layout=") {
+		t.Fatalf("expected keyboard_layout omitted for en_US, got %q", conf())
+	}
+}
