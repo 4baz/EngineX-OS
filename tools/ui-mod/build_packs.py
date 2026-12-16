@@ -5447,6 +5447,7 @@ SERVICES_MAIN = """
 		}
 	}
 	property bool scStemsEqMode: false
+	property bool scInstantStems: false
 	// #383: opt-in Parameter arrows in Hot Cue mode trigger the active stem override.
 	property bool scHotCueParameterStems: false
 	property bool scHotCueParameterStemsSynced: false
@@ -7167,6 +7168,7 @@ SERVICES_MAIN = """
 					scTransitionFxView.enabled = on
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
+			else if (key === "instantStems") scInstantStems = on
 			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
@@ -7777,6 +7779,7 @@ SERVICES_MAIN = """
 		scBroadcastOn = !!v.broadcastEnabled
 		if (v.autoTracklist !== undefined) scAutoTracklist = !!v.autoTracklist
 		else if (v.auto_tracklist !== undefined) scAutoTracklist = v.auto_tracklist === "1" || v.auto_tracklist === 1 || v.auto_tracklist === true
+		scInstantStems = !!v.instantStems
 		const prevUpfaderEcho = scUpfaderEcho
 		scUpfaderEcho = !!v.upfaderEcho
 		if (scHasMixer && scTransitionFxView && (!scUiLoaded || scUpfaderEcho !== prevUpfaderEcho)) {
@@ -11216,9 +11219,15 @@ STAGELINQ_TIMEOUT_ENTRY = """
 		},
 """
 
+# Real-time Stems (#197): off unless the DJ turns it on. The row only shows with a route that
+# can compute them; stream-sync refuses the switch while no such computer is online, and the
+# next settings read puts the row back to what was saved (as for Live Stream).
+INSTANT_STEMS_ENTRY = switch_entry("Instant Stems", "scInstantStems", "instantStems",
+    '\t\t\tvisible: ["lan", "server", "auto"].indexOf(root.scStemsTarget) >= 0\n')
+
 # Settings -> Services: streaming, live stream and Pro DJ Link. The gate probe looks
 # for objectName ControlCenter_LiveStream (it was a Control Center tile up to #50).
-SERVICES_ENTRIES = (QUALITY_ENTRY
+SERVICES_ENTRIES = (QUALITY_ENTRY + INSTANT_STEMS_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + """\t\tText {\n\t\t\tvisible: !root.scHasMixer\n\t\t\tLayout.fillWidth: true\n\t\t\tleftPadding: 24; rightPadding: 24\n\t\t\twrapMode: Text.WordWrap\n\t\t\tcolor: "#9a9a9a"\n\t\t\tfont.pixelSize: 16\n\t\t\ttext: "No internal mixer: records shared set tracklist across linked players (:8080)"\n\t\t},\n"""
     + switch_entry("Auto Tracklist on Record", "scAutoTracklist", "autoTracklist", '\t\t\tvisible: root.scHasMixer\n')
