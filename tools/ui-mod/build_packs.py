@@ -9470,11 +9470,12 @@ SERVICES_MAIN = """
 		return lib ? String(lib[String(id - s.base)] || "") : ""
 	}
 	// The label: a model or backend name. A model after the tag's colon (htdemucs:ft) is shown after the name.
+	// Engine DJ Desktop Stems keep the stock icon with no extra word (#462 item 2); on-deck EngineX renders stay labelled (#478).
 	function scStemSrcLabel(uid) {
 		const tag = scStemSrcTag(uid)
 		if (!tag) return ""
 		const parts = tag.split(":")
-		const names = {htdemucs: "HTDemucs", engine: "Engine", hpss: "HPSS", stock: "Deck", desktop: "Desktop"}
+		const names = {htdemucs: "HTDemucs", engine: "Engine", hpss: "HPSS", stock: "Deck"}
 		if (!Object.prototype.hasOwnProperty.call(names, parts[0])) return ""
 		const name = names[parts[0]]
 		const model = parts.length > 1 ? parts.slice(1).join(":").slice(0, 10) : ""
@@ -19214,13 +19215,27 @@ def edits(dev: bool):
     scaled["airAssignments/OutputAssignment/ColorOutputAssignment.qml"] = ([
         ("    property bool debug: false\n",
          "    property bool debug: false\n"
-         "    // EngineX: dimming now happens after gamma in the C hook (snd_seq_event_output_direct); QML sends the stock colour.\n"
+         "    // EngineX: SysEx decks dim after gamma in the C hook (snd_seq_event_output_direct) and get stock colours here.\n"
+         "    // JP21 (SC LIVE 4) packs RGB into 2-bit-per-channel NoteOn velocity via device.colorToMidiVelocity, which the\n"
+         "    // hook passes straight through, so scScaled() dims JP21's 2-bit levels directly (#475).\n"
          "    property real scBrightness: typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n"
          "    onScBrightnessChanged: if (enabled) device.sendColor(channel, idx, privatePart.scScaled())\n"),
         ("                device.sendColor(channel, idx, outputColor)\n", "                device.sendColor(channel, idx, scScaled())\n"),
         ("        id: privatePart\n",
          "        id: privatePart\n"
-         "        function scScaled() { return outputColor }\n"),
+         "        function scScaled() {\n"
+         "            if (typeof device === \"undefined\" || !device || typeof device.colorToMidiVelocity !== \"function\")\n"
+         "                return outputColor\n"
+         "            if (scBrightness >= 0.99) return outputColor\n"
+         "            function q(v) { return Math.min(3, Math.floor(Math.max(0, Math.min(1, v)) * 4.5)) }\n"
+         "            var qr = q(outputColor.r), qg = q(outputColor.g), qb = q(outputColor.b)\n"
+         "            var m = Math.max(qr, qg, qb)\n"
+         "            if (m === 0) return outputColor\n"
+         "            var target = scBrightness >= 0.55 ? (m >= 3 ? 2 : 1) : 1\n"
+         "            function sc(c) { return c === 0 ? 0 : Math.min(target, Math.max(1, Math.round(c * target / m))) }\n"
+         "            var enc = [0, 0.30, 0.55, 0.85]\n"
+         "            return Qt.rgba(enc[sc(qr)], enc[sc(qg)], enc[sc(qb)], outputColor.a)\n"
+         "        }\n"),
     ])
     # Stock defects that surface mid-set when the deck booted offline (path is
     # /Engine/DeckN/PlayState, as PausePlayingDeckHint.qml reads it).

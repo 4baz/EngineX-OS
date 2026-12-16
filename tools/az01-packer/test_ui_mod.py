@@ -2998,8 +2998,49 @@ assert.strictEqual(vfx.enabled, false);
         self.assertEqual(SRC.count("interval: 500; running: true; repeat: true; triggeredOnStart: true"), 1)
         self.assertEqual(SRC.count("interval: 10000; running: true; repeat: true; triggeredOnStart: true"), 1)
         self.assertIn("if (!scGlobalConfig.scPadBrightnessLive && n >= 20 && n <= 100) scGlobalConfig.scPadBrightness = n / 100", SRC)
-        # the hardware pads are still dimmed once, by the hook: the QML hands Engine the stock colour
-        self.assertIn("function scScaled() { return outputColor }", SRC)
+        # the hardware pads on SysEx decks are still dimmed once, by the hook: QML hands Engine the stock colour;
+        # JP21 (SC LIVE 4) packs RGB into 2-bit-per-channel NoteOn velocity via device.colorToMidiVelocity, so QML dims it (#475)
+        self.assertIn("typeof device.colorToMidiVelocity !== \\\"function\\\"", SRC)
+        self.assertIn("return outputColor", SRC)
+        self.assertIn("var enc = [0, 0.30, 0.55, 0.85]", SRC)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_jp21_pad_brightness_scales_2bit_note_velocity_and_keeps_sysex_unchanged(self):
+        old = bp.ROOT
+        bp.ROOT = "Skins/Embedded/"
+        try:
+            coa_edits = bp.edits(False)["airAssignments/OutputAssignment/ColorOutputAssignment.qml"]
+        finally:
+            bp.ROOT = old
+        chunk = next(new for _, new in coa_edits if "function scScaled()" in new)
+        fn_scaled = chunk[chunk.index("function scScaled()"):]
+        js = f"""
+const assert = require('node:assert/strict');
+const Qt = {{ rgba: (r, g, b, a) => ({{ r, g, b, a }}) }};
+let outputColor = null, scBrightness = 1, device = null;
+{fn_scaled}
+// SysEx deck (no colorToMidiVelocity): always passes stock outputColor straight through.
+device = {{}};
+outputColor = {{ r: 1, g: 0.25, b: 0, a: 1 }};
+for (const b of [1, 0.8, 0.6, 0.4, 0.2]) {{ scBrightness = b; assert.equal(scScaled(), outputColor); }}
+// JP21 (exact colorToMidiVelocity from JP21_Controller_Device.qml).
+device = {{
+    colorToMidiVelocity(color) {{
+        let squash = val => Math.min(Math.floor(val * 1.5 * 0b11), 0b11);
+        return (squash(color.r) << 4) + (squash(color.g) << 2) + squash(color.b);
+    }}
+}};
+const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
+assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 1, g: 0, b: 0, a: 1 }}, b)), [48, 32, 32, 16, 16]);
+assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 1, g: 1, b: 1, a: 1 }}, b)), [63, 42, 42, 21, 21]);
+assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 0.3, g: 0, b: 0, a: 1 }}, b)), [16, 16, 16, 16, 16]);
+assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 0, g: 0, b: 0, a: 1 }}, b)), [0, 0, 0, 0, 0]);
+assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 1, g: 0.5, b: 0, a: 1 }}, b)), [56, 36, 36, 20, 20]);
+console.log("jp21 pad brightness PASS");
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("jp21 pad brightness PASS", res.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_pad_brightness_property_round_trip(self):
