@@ -61,8 +61,9 @@ PY
 }
 extract_stock_splash "$FW/SC5000-$BASE-Update.img" "$WORK/stock-splash.bin"
 python3 -I tools/splash/splash_tool.py render --preset enginex --stock "$WORK/stock-splash.bin" --version "$VERSION" \
-    --png "$WORK/splash.png" >/dev/null
-python3 tools/ui-mod/build_packs.py --release --qrc "$QRC" --splash "$WORK/splash.png" --out "$WORK/packs" >/dev/null
+    --png "$WORK/splash.png" --portrait-png "$WORK/splash-portrait.png" --version-png "$WORK/splash-version.png" >/dev/null
+python3 tools/ui-mod/build_packs.py --release --qrc "$QRC" --splash "$WORK/splash.png" \
+    --splash-portrait "$WORK/splash-portrait.png" --splash-version "$WORK/splash-version.png" --out "$WORK/packs" >/dev/null
 STAGE=$WORK/overlay
 cp -a rootfs-overlay "$STAGE"
 rm -f "$STAGE/README.md"

@@ -1,0 +1,611 @@
+{
+  "name": "EngineX start-up animation \"ZITO\" v2.1",
+  "spec_version": 2,
+  "fps": 60,
+  "stage": {
+    "width": 1280,
+    "height": 800,
+    "background": "#0a0a0a",
+    "px_per_metre": 32.3478
+  },
+  "units": "Native screen pixels, origin top-left, y down. Times in seconds from the moment the scene is first shown.",
+  "version": {
+    "strip": {
+      "x": 1040,
+      "y": 690,
+      "width": 240,
+      "height": 110
+    },
+    "glyphs": "the stock digit glyphs as splash_tool.py draws them on #0a0a0a; mask = clip((luma - 10) / 116, 0, 1) over the strip",
+    "style": {
+      "glyph_rgb": [
+        246,
+        241,
+        230
+      ],
+      "glyph_opacity": 0.96,
+      "shadow": {
+        "rgb": [
+          0,
+          0,
+          0
+        ],
+        "blur_sigma_px": 1.6,
+        "dy_px": 1,
+        "opacity": 0.7
+      },
+      "halo": {
+        "rgb": [
+          0,
+          0,
+          0
+        ],
+        "blur_sigma_px": 7.0,
+        "opacity": 0.3
+      }
+    },
+    "order": [
+      "halo",
+      "shadow",
+      "glyphs"
+    ],
+    "reference": "src/f2_version.py",
+    "note": "no dark box behind the digits (v2.1)"
+  },
+  "timeline": {
+    "hold_first_frame": 0.5,
+    "drive": [
+      0.5,
+      3.6683
+    ],
+    "main_end": 3.6683,
+    "calm_start": 3.77
+  },
+  "semantics": {
+    "order": "layers[] bottom to top; children are positioned relative to their parent image top-left, drawn under it when z < 0 and over it when z >= 0; a child opacity multiplies with its parent opacity (QML item semantics).",
+    "keys": "x_keys / y_keys / opacity / scale are lists of {t, v, ease}. ease names the QML Easing.Type used from the previous key to this one. Before the first key the first value holds, after the last key the last value holds. Constant x / y apply when no keys exist; opacity and scale default to 1.",
+    "loop": "With \"loop\": {start, period}, key times are relative: local = (t - start) mod period for t >= start; before start the t = 0 values hold.",
+    "visible_between": "[t0, t1] (t1 null = forever): the layer and its children are drawn only in that interval.",
+    "scale": "transform_origin top_left (default) or center."
+  },
+  "layers": [
+    {
+      "id": "background",
+      "image": "bg.jpg",
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "static": true,
+      "note": "wheat field, road, verges; no formation laid crop (that is the next layer)"
+    },
+    {
+      "id": "gust_1",
+      "image": "gust_1.png",
+      "w": 373,
+      "h": 218,
+      "loop": {
+        "start": 0.6,
+        "period": 13.0
+      },
+      "x_keys": [
+        {
+          "t": 0,
+          "v": -779.3
+        },
+        {
+          "t": 11.96,
+          "v": 1312.3,
+          "ease": "Linear"
+        }
+      ],
+      "y_keys": [
+        {
+          "t": 0,
+          "v": 400.9
+        },
+        {
+          "t": 11.96,
+          "v": -278.8,
+          "ease": "Linear"
+        }
+      ],
+      "note": "wind over the standing wheat; under the formation layer, never over the road",
+      "scale": 2.0027
+    },
+    {
+      "id": "gust_2",
+      "image": "gust_2.png",
+      "w": 373,
+      "h": 218,
+      "loop": {
+        "start": 3.2,
+        "period": 16.0
+      },
+      "x_keys": [
+        {
+          "t": 0,
+          "v": -779.3
+        },
+        {
+          "t": 14.72,
+          "v": 1312.3,
+          "ease": "Linear"
+        }
+      ],
+      "y_keys": [
+        {
+          "t": 0,
+          "v": 142.1
+        },
+        {
+          "t": 14.72,
+          "v": -537.6,
+          "ease": "Linear"
+        }
+      ],
+      "note": "wind over the standing wheat; under the formation layer, never over the road",
+      "scale": 2.0027
+    },
+    {
+      "id": "gust_3",
+      "image": "gust_3.png",
+      "w": 373,
+      "h": 218,
+      "loop": {
+        "start": 6.5,
+        "period": 19.0
+      },
+      "x_keys": [
+        {
+          "t": 0,
+          "v": -779.3
+        },
+        {
+          "t": 17.48,
+          "v": 1312.3,
+          "ease": "Linear"
+        }
+      ],
+      "y_keys": [
+        {
+          "t": 0,
+          "v": 530.2
+        },
+        {
+          "t": 17.48,
+          "v": -149.4,
+          "ease": "Linear"
+        }
+      ],
+      "note": "wind over the standing wheat; under the formation layer, never over the road",
+      "scale": 2.0027
+    },
+    {
+      "id": "formation",
+      "image": "formation.png",
+      "x": 348,
+      "y": -43,
+      "w": 584,
+      "h": 687,
+      "static": true,
+      "note": "the laid crop of the crop formation (headphones and the X pathways) with the standing crop shadow"
+    },
+    {
+      "id": "cloud_shadow",
+      "image": "cloud_shadow.png",
+      "w": 744,
+      "h": 485,
+      "y": -165.0,
+      "x": -1508,
+      "loop": {
+        "start": 3.77,
+        "period": 40.0
+      },
+      "x_keys": [
+        {
+          "t": 0,
+          "v": -1508
+        },
+        {
+          "t": 38.0,
+          "v": 1300,
+          "ease": "Linear"
+        }
+      ],
+      "scale": 2.0
+    },
+    {
+      "id": "car",
+      "image": "car.png",
+      "w": 194,
+      "h": 194,
+      "heading_deg": 90.0,
+      "anchor": [
+        97.0,
+        97.0
+      ],
+      "y": 633.45,
+      "x_keys": [
+        {
+          "t": 0.5,
+          "v": -204.67
+        },
+        {
+          "t": 2.2397,
+          "v": 189.26,
+          "ease": "Linear"
+        },
+        {
+          "t": 3.6683,
+          "v": 351.0,
+          "ease": "OutQuad"
+        }
+      ],
+      "children": [
+        {
+          "id": "car_shadow",
+          "image": "car_shadow.png",
+          "w": 291,
+          "h": 291,
+          "z": -1,
+          "x": -48.5,
+          "y": -48.5,
+          "note": "shadow, sun straight above the frame top"
+        },
+        {
+          "id": "brake_l",
+          "image": "brake_glow.png",
+          "w": 29,
+          "h": 29,
+          "z": 1,
+          "x": -2.25,
+          "y": 53.39,
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 2.2397,
+              "v": 0
+            },
+            {
+              "t": 2.3597,
+              "v": 0.95,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 4.0183,
+              "v": 0.95
+            },
+            {
+              "t": 4.2683,
+              "v": 0,
+              "ease": "InOutSine"
+            }
+          ],
+          "note": "brake light while slowing down"
+        },
+        {
+          "id": "brake_r",
+          "image": "brake_glow.png",
+          "w": 29,
+          "h": 29,
+          "z": 1,
+          "x": -2.25,
+          "y": 111.61,
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 2.2397,
+              "v": 0
+            },
+            {
+              "t": 2.3597,
+              "v": 0.95,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 4.0183,
+              "v": 0.95
+            },
+            {
+              "t": 4.2683,
+              "v": 0,
+              "ease": "InOutSine"
+            }
+          ],
+          "note": "brake light while slowing down"
+        },
+        {
+          "id": "hazard_fl",
+          "image": "hazard_glow.png",
+          "w": 27,
+          "h": 27,
+          "z": 1,
+          "x": 168.25,
+          "y": 57.95,
+          "loop": {
+            "start": 4.1683,
+            "period": 1.0
+          },
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 0.05,
+              "v": 1,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 0.45,
+              "v": 1
+            },
+            {
+              "t": 0.55,
+              "v": 0,
+              "ease": "Linear"
+            },
+            {
+              "t": 1.0,
+              "v": 0
+            }
+          ],
+          "note": "hazard lights once stopped"
+        },
+        {
+          "id": "hazard_fr",
+          "image": "hazard_glow.png",
+          "w": 27,
+          "h": 27,
+          "z": 1,
+          "x": 168.25,
+          "y": 109.05,
+          "loop": {
+            "start": 4.1683,
+            "period": 1.0
+          },
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 0.05,
+              "v": 1,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 0.45,
+              "v": 1
+            },
+            {
+              "t": 0.55,
+              "v": 0,
+              "ease": "Linear"
+            },
+            {
+              "t": 1.0,
+              "v": 0
+            }
+          ],
+          "note": "hazard lights once stopped"
+        },
+        {
+          "id": "hazard_rl",
+          "image": "hazard_glow.png",
+          "w": 27,
+          "h": 27,
+          "z": 1,
+          "x": -1.25,
+          "y": 54.39,
+          "loop": {
+            "start": 4.1683,
+            "period": 1.0
+          },
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 0.05,
+              "v": 1,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 0.45,
+              "v": 1
+            },
+            {
+              "t": 0.55,
+              "v": 0,
+              "ease": "Linear"
+            },
+            {
+              "t": 1.0,
+              "v": 0
+            }
+          ],
+          "note": "hazard lights once stopped"
+        },
+        {
+          "id": "hazard_rr",
+          "image": "hazard_glow.png",
+          "w": 27,
+          "h": 27,
+          "z": 1,
+          "x": -1.25,
+          "y": 112.61,
+          "loop": {
+            "start": 4.1683,
+            "period": 1.0
+          },
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 0.05,
+              "v": 1,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 0.45,
+              "v": 1
+            },
+            {
+              "t": 0.55,
+              "v": 0,
+              "ease": "Linear"
+            },
+            {
+              "t": 1.0,
+              "v": 0
+            }
+          ],
+          "note": "hazard lights once stopped"
+        },
+        {
+          "id": "exhaust_1",
+          "image": "exhaust_puff.png",
+          "w": 27,
+          "h": 27,
+          "z": 2,
+          "transform_origin": "center",
+          "x": -5.78,
+          "y": 65.71,
+          "loop": {
+            "start": 3.77,
+            "period": 1.6
+          },
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 0.2,
+              "v": 0.45,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 1.6,
+              "v": 0,
+              "ease": "Linear"
+            }
+          ],
+          "scale": [
+            {
+              "t": 0,
+              "v": 0.5
+            },
+            {
+              "t": 1.6,
+              "v": 2.0,
+              "ease": "OutQuad"
+            }
+          ],
+          "x_keys": [
+            {
+              "t": 0,
+              "v": -5.78
+            },
+            {
+              "t": 1.6,
+              "v": -34.89,
+              "ease": "OutQuad"
+            }
+          ],
+          "y_keys": [
+            {
+              "t": 0,
+              "v": 65.71
+            },
+            {
+              "t": 1.6,
+              "v": 57.62,
+              "ease": "OutQuad"
+            }
+          ]
+        },
+        {
+          "id": "exhaust_2",
+          "image": "exhaust_puff.png",
+          "w": 27,
+          "h": 27,
+          "z": 2,
+          "transform_origin": "center",
+          "x": -5.78,
+          "y": 101.29,
+          "loop": {
+            "start": 4.57,
+            "period": 1.6
+          },
+          "opacity": [
+            {
+              "t": 0,
+              "v": 0
+            },
+            {
+              "t": 0.2,
+              "v": 0.45,
+              "ease": "OutQuad"
+            },
+            {
+              "t": 1.6,
+              "v": 0,
+              "ease": "Linear"
+            }
+          ],
+          "scale": [
+            {
+              "t": 0,
+              "v": 0.5
+            },
+            {
+              "t": 1.6,
+              "v": 2.0,
+              "ease": "OutQuad"
+            }
+          ],
+          "x_keys": [
+            {
+              "t": 0,
+              "v": -5.78
+            },
+            {
+              "t": 1.6,
+              "v": -34.89,
+              "ease": "OutQuad"
+            }
+          ],
+          "y_keys": [
+            {
+              "t": 0,
+              "v": 101.29
+            },
+            {
+              "t": 1.6,
+              "v": 93.2,
+              "ease": "OutQuad"
+            }
+          ]
+        }
+      ],
+      "note": "the car (a generic late-1950s convertible, top down, driver aboard): drives in along the road from the left, brakes and stops with its hazard lights on; x only"
+    },
+    {
+      "id": "version",
+      "type": "external",
+      "note": "version digits straight over the picture, on top of everything (see \"version\")"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the UI packs engine_ui_hook.c loads into Engine (see README.md)."""
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -8,6 +9,19 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path
+
+
+def _load_splash_anim():
+    path = Path(__file__).resolve().parent / "splash_anim.py"
+    spec = importlib.util.spec_from_file_location("enginex_splash_anim", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _splash_anim_qml():
+    return _load_splash_anim().build_splash_qml_snippet()
 
 BOOT_READY = r'''
                     id: scBootSplash
@@ -15629,11 +15643,19 @@ def edits(dev: bool):
              "\t\t\tanchors.fill: parent\n"),
         ],
         # #175: natural PNG dimensions shrink with UI Scale; fill the logical canvas.
-        # Keep the stock geometryTag and multi-screen image selection for every panel.
+        # Keep the stock geometryTag and multi-screen image selection for every panel,
+        # and layer the 60 fps GPU scene-graph ŽITO boot animation over the static fallback.
         ROOT + "Items/SplashScreen.qml": [
+            ("import QtQuick 2.0\n", "import QtQuick 2.15\n"),
             ("\t\tImage {\n\t\t\tsource:",
              "\t\tImage {\n\t\t\tanchors.fill: parent\n\t\t\tsource:"),
+            ("source: splashscreen.hasConfirmation && splashscreen.isReady",
+             "source: (!scBootAnim.visible || scBootAnim.bgFailed) ? (splashscreen.hasConfirmation && splashscreen.isReady"),
+            (": splashscreenLoader.source\n",
+             ": splashscreenLoader.source) : \"\"\n\t\t\tvisible: !scBootAnim.visible || scBootAnim.opacity < 1\n"),
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
+            ("\t\tImage {\n\t\t\tid: overlay\n",
+             _splash_anim_qml() + "\n\t\tImage {\n\t\t\tid: overlay\n"),
         ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never
@@ -21774,8 +21796,12 @@ def ultra_files(qrc: Path):
     return out
 
 
-def copy_icons(out: Path):
+def copy_icons(out: Path, splash_version: Path | None = None):
     shutil.copytree(HERE / "icons", out)
+    if splash_version and splash_version.is_file():
+        dst = out / "splash" / "version.png"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(splash_version, dst)
 
 
 def main():
@@ -21787,6 +21813,8 @@ def main():
     ap.add_argument("--release", action="store_true", help="omit dev/sandbox commit tag from UI")
     ap.add_argument("--print-build-tag", action="store_true", help="print computed build tag and exit")
     ap.add_argument("--splash", type=Path, help="1280x800 start-up screen PNG rendered for this version (release builds)")
+    ap.add_argument("--splash-portrait", type=Path, help="800x1280 portrait start-up screen PNG for SYSTEM ONE (release builds)")
+    ap.add_argument("--splash-version", type=Path, help="transparent bottom-right version badge PNG for animated start screen")
     a = ap.parse_args()
     build_tag = detect_build_tag(a.build_tag, a.release)
     if a.print_build_tag:
@@ -21794,6 +21822,9 @@ def main():
         return
     if not a.qrc or not a.out:
         ap.error("--qrc and --out are required")
+    for flag, path in (("--splash", a.splash), ("--splash-portrait", a.splash_portrait), ("--splash-version", a.splash_version)):
+        if path is not None and not path.is_file():
+            raise SystemExit(f"{flag}: file not found: {path}")
     # Only the official 5.4.0 base: its skin root, and a view 5.3.0 did not have.
     if not (a.qrc / ROOT / "EmbeddedMain.qml").is_file():
         raise SystemExit(f"{a.qrc}: no {ROOT}EmbeddedMain.qml (not an Engine 5.4.0 qrc)")
@@ -21845,11 +21876,15 @@ def main():
             target = a.out / lang / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-        # Engine's start-up screen. Only the 1280x800 one: _16x9 is 1366x768 and would stretch.
+        # Engine's start-up screens: native 1280x800 (15 landscape models) and 800x1280 (SYSTEM ONE).
         splash = a.splash or HERE.parent.parent / "docs/assets/boot-splash-enginex.png"
-        if splash.is_file():
+        splash_portrait = a.splash_portrait or HERE.parent.parent / "docs/assets/boot-splash-enginex-portrait.png"
+        if splash.is_file() or splash_portrait.is_file():
             (a.out / lang / ROOT / "img").mkdir(parents=True, exist_ok=True)
+        if splash.is_file():
             shutil.copyfile(splash, a.out / lang / ROOT / "img/SplashScreen.png")
+        if splash_portrait.is_file():
+            shutil.copyfile(splash_portrait, a.out / lang / ROOT / "img/SplashScreen_portrait.png")
         print(lang, len(files), "files")
         restart_msg = json.dumps(table.get("Restart Engine to apply? Playback will stop.", "Restart Engine to apply? Playback will stop."), ensure_ascii=False)
         for rel, text in ultra_base.items():
@@ -21859,10 +21894,21 @@ def main():
             u_target.parent.mkdir(parents=True, exist_ok=True)
             u_target.write_text(u_text, encoding="utf-8")
         print(f"{lang}-ultra", len(ultra_base), "files")
-    copy_icons(a.out / "icons")
+    copy_icons(a.out / "icons", a.splash_version)
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
+        # Place identical SplashScreen*.png across languages consecutively so release xz
+        # (dict=8MiB) deduplicates all 4 language copies to ~1 inside Gen-1 ui-packs.tar.xz.
+        seen_names: set[str] = set()
+        for rel in (ROOT + "img/SplashScreen.png", ROOT + "img/SplashScreen_portrait.png"):
+            for lang in LANGUAGES:
+                sp = a.out / lang / rel
+                if sp.is_file():
+                    arc = f"packs/{lang}/{rel}"
+                    t.add(sp, arcname=arc)
+                    seen_names.add(arc)
+        filt = (lambda ti: None if ti.name in seen_names else ti) if seen_names else None
         for lang in LANGUAGES:
-            t.add(a.out / lang, arcname=f"packs/{lang}")
+            t.add(a.out / lang, arcname=f"packs/{lang}", filter=filt)
             t.add(a.out / f"{lang}-ultra", arcname=f"packs/{lang}-ultra")
         t.add(a.out / "icons", arcname="icons")
 
