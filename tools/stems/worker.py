@@ -11,6 +11,7 @@ htdemucs neural model instead on CUDA, Apple mps or CPU, in overlapping
 chunks; melody is the remainder there too, so the wire protocol is unchanged.
 """
 import importlib.util
+import inspect
 import argparse
 import ctypes
 import io
@@ -332,7 +333,12 @@ def _module_available(name):
 
 
 def preferred_engine():
-    name = os.environ.get('STEMS_DEMUCS_ENGINE', '').strip().lower() or 'auto'
+    name = os.environ.get('STEMS_DEMUCS_ENGINE', '').strip().lower()
+    if not name:
+        legacy = os.environ.get('STEMS_MLX', '').strip().lower()
+        if legacy in ('0', 'false', 'off', 'no'):
+            return 'torch'
+        return 'auto'
     if name in ('0', 'false', 'off', 'no'):
         name = 'torch'
     if name not in ('auto', 'mlx', 'torch'):
@@ -539,35 +545,73 @@ def _resample_np(x, src_rate, dst_rate):
     return resample_poly(x, dst_rate // g, src_rate // g, axis=-1).astype(np.float32, copy=False)
 
 
-def load_demucs_mlx():
+def _mlx_attention_precision():
+    # demucs-mlx defaults attention layers to fp16; default to fp32 for PyTorch parity
+    # (set STEMS_MLX_ATTN=fp16 for faster fp16 attention or STEMS_MLX_ATTN=default for library default).
+    raw = os.environ.get('STEMS_MLX_ATTN', 'fp32').strip().lower()
+    return raw if raw in ('fp32', 'fp16') else None
+
+
+def _mlx_stem_array(value, channels):
+    a = np.asarray(value, dtype=np.float32)
+    while a.ndim > 2:
+        a = a[0]
+    if a.ndim == 2 and a.shape[0] != channels and a.shape[-1] == channels:
+        a = a.T
+    return a
+
+
+def load_demucs_mlx(allow_torch_fallback=None):
     """Pure open-source Apple Silicon MLX htdemucs separator (demucs-mlx)."""
     global _model
     from demucs_mlx.api import Separator as MLXSeparator
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', 0.25, 0.0, 0.5)
     demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
     if _model is None or not isinstance(_model, MLXSeparator):
-        _model = MLXSeparator(model='htdemucs', shifts=demucs_shifts,
-                              overlap=demucs_overlap, split=False, progress=False)
+        kwargs = dict(model='htdemucs', shifts=demucs_shifts,
+                      overlap=demucs_overlap, split=False, progress=False)
+        attn = _mlx_attention_precision()
+        if attn is not None:
+            try:
+                if 'attention_precision' in inspect.signature(MLXSeparator.__init__).parameters:
+                    kwargs['attention_precision'] = attn
+            except (TypeError, ValueError):
+                pass
+        _model = MLXSeparator(**kwargs)
     sep = _model
     load_demucs.device = 'mlx'
     seg_samples = int(model_segment(sep.model) * sep.samplerate)
+    if allow_torch_fallback is None:
+        allow_torch_fallback = preferred_engine() == 'auto' and torch_demucs_available()
+    fallback = {'torch': None}
 
     def separate(x, rate):
+        global _model
+        if fallback['torch'] is not None:
+            return fallback['torch'](x, rate)
         channels, n = x.shape
-        mix = np.ascontiguousarray(x, dtype=np.float32)
-        if channels == 1:
-            mix = np.repeat(mix, 2, axis=0)
-        rate = int(round(rate))
-        if rate != sep.samplerate:
-            mix = _resample_np(mix, rate, sep.samplerate)
-        use_split = _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, demucs_shifts)
-        if sep.split != use_split:
-            sep.update_parameter(split=use_split)
-        _, stems = sep.separate_tensor(mix)
-        y = np.stack([np.asarray(stems[s], dtype=np.float32) for s in ('vocals', 'bass', 'drums')])
-        if rate != sep.samplerate:
-            y = _resample_np(y, sep.samplerate, rate)
-        y = y[..., :n]
+        try:
+            mix = np.ascontiguousarray(x, dtype=np.float32)
+            if channels == 1:
+                mix = np.repeat(mix, 2, axis=0)
+            rate_i = int(round(rate))
+            if rate_i != sep.samplerate:
+                mix = _resample_np(mix, rate_i, sep.samplerate)
+            use_split = _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, demucs_shifts)
+            if sep.split != use_split:
+                sep.update_parameter(split=use_split)
+            _, stems = sep.separate_tensor(mix)
+            y = np.stack([_mlx_stem_array(stems[s], 2) for s in ('vocals', 'bass', 'drums')])
+            if rate_i != sep.samplerate:
+                y = _resample_np(y, sep.samplerate, rate_i)
+            y = y[..., :n]
+        except Exception as exc:
+            if not allow_torch_fallback:
+                raise
+            print('demucs-mlx failed (%s); using PyTorch' % (str(exc).splitlines() or [''])[0], file=sys.stderr)
+            _model = None
+            fallback['torch'] = _load_demucs_torch()
+            return fallback['torch'](x, rate)
         if y.shape[-1] < n:
             y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
         if channels == 1:
@@ -591,17 +635,8 @@ def _use_cuda_fp16(torch, device):
         return False
 
 
-def load_demucs():
-    """Returns separate(x (channels, n) float32, rate) -> (4, channels, n)."""
+def _load_demucs_torch():
     global _model
-    if available_engine() == 'mlx':
-        try:
-            return load_demucs_mlx()
-        except Exception as exc:
-            if preferred_engine() != 'auto' or not torch_demucs_available():
-                raise
-            _model = None
-            print('demucs-mlx unavailable, falling back to PyTorch: %s' % exc, file=sys.stderr)
     os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
     import torch
     from demucs.apply import apply_model
@@ -609,7 +644,7 @@ def load_demucs():
     from julius import resample_frac
     device = pick_device(torch)
     configure_torch_threads(torch)
-    if _model is None:
+    if _model is None or not hasattr(_model, 'sources'):
         _model = cached_htdemucs(get_model).to(device).eval()
     use_fp16 = _use_cuda_fp16(torch, device)
     load_demucs.device = 'cuda-fp16' if use_fp16 else device
@@ -654,6 +689,20 @@ def load_demucs():
         # Canonical order; melody is the remainder so the stems sum to the input.
         return np.concatenate((y, (x - y.sum(axis=0))[None]))
     return separate
+
+
+def load_demucs():
+    """Returns separate(x (channels, n) float32, rate) -> (4, channels, n)."""
+    global _model
+    if available_engine() == 'mlx':
+        try:
+            return load_demucs_mlx()
+        except Exception as exc:
+            if preferred_engine() != 'auto' or not torch_demucs_available():
+                raise
+            _model = None
+            print('demucs-mlx unavailable, falling back to PyTorch: %s' % exc, file=sys.stderr)
+    return _load_demucs_torch()
 
 
 class DemucsSeparator:
