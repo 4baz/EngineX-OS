@@ -604,16 +604,24 @@ func (p *SelfHostedProvider) subsonicSearch(ctx context.Context, query string) (
 	return out, nil
 }
 
-func checkSubsonicMediaError(resp *http.Response) error {
+// A NAS or sign-in proxy may return an error document with HTTP 200. Reject
+// it before replacing a cached track, but allow generic and missing types.
+func checkNASMediaError(resp *http.Response, provider string) error {
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
 		ct = ct[:semi]
 	}
 	ct = strings.TrimSpace(ct)
+	if isHTMLContentType(ct) {
+		return fmt.Errorf("%s: unexpected HTML response instead of audio", provider)
+	}
 	isJSON := ct == "application/json" || ct == "text/json" || strings.HasSuffix(ct, "+json")
 	isXML := ct == "application/xml" || ct == "text/xml" || strings.HasSuffix(ct, "+xml")
 	if !isJSON && !isXML {
 		return nil
+	}
+	if provider != "subsonic" {
+		return fmt.Errorf("%s: unexpected document instead of audio", provider)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if isJSON {
@@ -654,7 +662,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	resp, err := p.httpClient().Do(req)
 	var dlErr error
 	if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
-		dlErr = checkSubsonicMediaError(resp)
+		dlErr = checkNASMediaError(resp, "subsonic")
 	}
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || dlErr != nil {
 		if resp != nil {
@@ -677,7 +685,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 			resp.Body.Close()
 			return "", fmt.Errorf("subsonic: stream HTTP %d", resp.StatusCode)
 		}
-		if err := checkSubsonicMediaError(resp); err != nil {
+		if err := checkNASMediaError(resp, "subsonic"); err != nil {
 			resp.Body.Close()
 			return "", err
 		}
@@ -1262,6 +1270,9 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 	if maxBytes > 0 && resp.ContentLength > maxBytes {
 		return "", ErrDownloadTooLarge
 	}
+	if err := checkNASMediaError(resp, "webdav"); err != nil {
+		return "", err
+	}
 
 	ext := filepath.Ext(targetU.Path)
 	if ext == "" {
@@ -1572,6 +1583,9 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 	if maxBytes > 0 && resp.ContentLength > maxBytes {
 		return "", ErrDownloadTooLarge
 	}
+	if err := checkNASMediaError(resp, "plex"); err != nil {
+		return "", err
+	}
 
 	ext := filepath.Ext(req.URL.Path)
 	if ext == "" {
@@ -1668,6 +1682,9 @@ func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int
 		src = io.LimitReader(r, maxBytes+1)
 	}
 	n, err := io.Copy(tmp, src)
+	if err == nil && n == 0 {
+		err = io.ErrUnexpectedEOF
+	}
 	if err != nil {
 		_ = tmp.Close()
 		return "", err
