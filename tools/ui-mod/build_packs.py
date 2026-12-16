@@ -17722,7 +17722,7 @@ def edits(dev: bool):
         ('                        deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n',
          '                        deckConfig.activeDeckTrackPath + (module.scBeatJumpActive ? ("BeatJump/" + model.jumpAction) : ("Nudge%1".arg(model.direction)))\n'),
     ]
-    # BPM Decimals = 2 snaps near whole tempos; outside the window keep the stock value.
+    # BPM Decimals = 2 holds whole tempos over a calibrated plateau and ramps continuously between them.
     scaled["ControlSurfaceModules/ControlSurfaceModules/SpeedSlider.qml"] = [
         ('    property bool invert: false\n',
          '''    property bool invert: false
@@ -17748,15 +17748,26 @@ def edits(dev: bool):
 
         if (u === 0.0 || u === 0.5 || u === 1.0) return u
         const delta = B * r
-        const raw = B + (2.0 * u - 1.0) * delta
-        const k = Math.round(raw)
+        const low = B - delta
+        const high = B + delta
+        const raw = Math.max(low, Math.min(high, B + (2.0 * u - 1.0) * delta))
         const snapHalfTravelFraction = 0.05 / (124 * 0.08) // Calibrate at 124 BPM and +/-8%.
         const maxSnapBpm = 0.15 // Keep wide ranges precise even as each fader step grows.
         const threshold = Math.min(maxSnapBpm, snapHalfTravelFraction * delta)
-        if (raw < k - threshold || raw > k + threshold) return u
-        // A snap past the center or an endpoint would reverse at that fixed point.
-        if (u < 0.5 ? (k < B - delta || k > B) : (k < B || k > B + delta)) return u
-        return Math.max(0.0, Math.min(1.0, 0.5 + (k - B) / (2.0 * delta)))
+        const whole = Math.floor(raw)
+        // A fractional center or endpoint splits [whole, whole + 1] and must map to itself.
+        const lo = Math.max(whole, u < 0.5 ? low : B)
+        const hi = Math.min(whole + 1, u < 0.5 ? B : high)
+        const span = hi - lo
+        // Ramp continuously between plateaus so leaving a whole BPM never creates a cliff jump;
+        // keep at least half of even a shortened interval for the ramp (slope <= 2x).
+        const halfSpan = span * 0.5
+        const wLo = lo === whole ? Math.min(threshold, halfSpan) : 0
+        const wHi = hi === whole + 1 ? Math.min(threshold, halfSpan) : 0
+        const start = lo + wLo
+        const end = hi - wHi
+        const target = raw <= start ? lo : raw >= end ? hi : lo + span * (raw - start) / (end - start)
+        return Math.max(0.0, Math.min(1.0, 0.5 + (target - B) / (2.0 * delta)))
     }
 
     // #289: with Restore BPM on Sync Off (globalConfig, from /GUI/Scripted/EngineXRestoreBpm), a synced

@@ -16877,14 +16877,25 @@ assert.equal(scTransformSpeed(0.3, true, false, propNum(124), propStr(""), propS
 const outMeta = scTransformSpeed(0.5, false, true, propNum(0), propStr("126,5"), propStr("8%"));
 assert.equal(outMeta, 0.5);
 
-// Both boundaries are inclusive, and the very next value outside is stock.
+// Both boundaries are inclusive, and values just outside leave the plateau continuously (no cliff jump).
 const wide = 0.5 + (130.16 - 124) / 248;
-assert.equal(scTransformSpeed(wide, false, true, propNum(124), propStr(""), propStr("100%")), wide,
-             "wide range must leave 130.16 alone");
+const wideOut = scTransformSpeed(wide, false, true, propNum(124), propStr(""), propStr("100%"));
+const wideBpm = 124 + (2 * wideOut - 1) * 124;
+assert.ok(Math.abs(wideBpm - (130 + 0.01 / 0.70)) < 1e-9,
+          `wide range must ramp smoothly past 130.15 (got ${{wideBpm}})`);
 for (const raw of [129.949999, 129.95, 129.950001, 130, 130.049999, 130.05, 130.050001, 130.06]) {{
     const u = 0.5 + (raw - 124) / 19.84; // 124 BPM at +/-8%
     const out = scTransformSpeed(u, false, true, propNum(124), propStr(""), propStr("8%"));
-    assert.equal(out, raw >= 129.95 && raw <= 130.05 ? 0.5 + 6 / 19.84 : u, `threshold at ${{raw}}`);
+    const outBpm = 124 + (2 * out - 1) * 9.92;
+    if (raw >= 129.95 && raw <= 130.05) {{
+        assert.ok(Math.abs(outBpm - 130) < 1e-9, `plateau at ${{raw}}: got ${{outBpm}}`);
+    }} else if (raw < 129.95) {{
+        const want = 129 + (raw - 129.05) / 0.90;
+        assert.ok(Math.abs(outBpm - want) < 1e-9, `below plateau at ${{raw}}: got ${{outBpm}} want ${{want}}`);
+    }} else {{
+        const want = 130 + (raw - 130.05) / 0.90;
+        assert.ok(Math.abs(outBpm - want) < 1e-9, `above plateau at ${{raw}}: got ${{outBpm}} want ${{want}}`);
+    }}
 }}
 
 // Exercise the emitted transform on uniform 10-, 12- and 14-bit input grids.
@@ -16903,25 +16914,41 @@ for (const inv of [false, true]) {{
             const detOut = scTransformSpeed(detIn, inv, true, oP, mP, rP);
             if (Number.isInteger(B)) assert.equal(detOut, 0.5);
 
-            const low = B - B * r, high = B + B * r;
+            const delta = B * r, low = B - delta, high = B + delta;
             for (const last of [1023, 4095, 16383]) {{
                 let prev = 0;
                 let centerHits = 0;
                 const threshold = Math.min(0.15, 0.05 * (B / 124) * (rPct / 8));
+                const maxStepU = 2.05 / last;
                 for (let i = 0; i <= last; i++) {{
                     const uIn = inv ? 1 - i / last : i / last;
                     const uOut = scTransformSpeed(uIn, inv, true, oP, mP, rP);
                     const stock = inv ? 1 - uIn : uIn;
-                    const raw = B + (2 * stock - 1) * (B * r), k = Math.round(raw);
+                    const raw = Math.max(low, Math.min(high, B + (2 * stock - 1) * delta));
                     const bpm32 = f32(B) * (1 + r * (2 * f32(uOut) - 1));
-                    const sameSide = stock < 0.5 ? k <= B : k >= B;
-                    if (i !== 0 && i !== last && sameSide && k >= low && k <= high &&
-                        raw >= k - threshold && raw <= k + threshold) {{
-                        assert.ok(Math.abs(bpm32 - k) < 1e-4, `missed integer B=${{B}} raw=${{raw}}`);
+                    if (i === 0 || i === last || stock === 0.5) {{
+                        assert.equal(uOut, stock, `anchor B=${{B}} stock=${{stock}}`);
                     }} else {{
-                        assert.equal(uOut, stock, `changed stock B=${{B}} raw=${{raw}}`);
+                        const whole = Math.floor(raw);
+                        const lo = Math.max(whole, stock < 0.5 ? low : B);
+                        const hi = Math.min(whole + 1, stock < 0.5 ? B : high);
+                        const span = hi - lo, halfSpan = span * 0.5;
+                        const wLo = lo === whole ? Math.min(threshold, halfSpan) : 0;
+                        const wHi = hi === whole + 1 ? Math.min(threshold, halfSpan) : 0;
+                        const start = lo + wLo, end = hi - wHi;
+                        const wantBpm = raw <= start ? lo : raw >= end ? hi : lo + span * (raw - start) / (end - start);
+                        const wantU = Math.max(0, Math.min(1, 0.5 + (wantBpm - B) / (2 * delta)));
+                        assert.ok(Math.abs(uOut - wantU) < 1e-12, `curve mismatch B=${{B}} r=${{rPct}} raw=${{raw}}`);
+                        if (raw <= start && lo === whole) {{
+                            assert.ok(Math.abs(bpm32 - lo) < 1e-4, `missed lo integer B=${{B}} raw=${{raw}}`);
+                        }} else if (raw >= end && hi === whole + 1) {{
+                            assert.ok(Math.abs(bpm32 - hi) < 1e-4, `missed hi integer B=${{B}} raw=${{raw}}`);
+                        }}
                     }}
                     assert.ok(uOut >= prev && uOut <= 1);
+                    if (i > 0) {{
+                        assert.ok(uOut - prev <= maxStepU, `step cliff B=${{B}} r=${{rPct}} last=${{last}} step=${{uOut - prev}}`);
+                    }}
                     prev = uOut;
                     if (uOut === 0.5) centerHits++;
                 }}
@@ -16934,6 +16961,95 @@ for (const inv of [false, true]) {{
             }}
         }}
     }}
+}}
+"""
+            node_res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(node_res.returncode, 0, node_res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_speed_slider_continuous_no_coarse_step_at_8pct(self):
+        """Regression test for SC5000 +/-8% coarse pitch-fader steps (0.04%-0.07% jump at whole-BPM snap edges)."""
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory(prefix="ui-pitch-cont-") as tmp:
+            out = Path(tmp) / "packs"
+            res = subprocess.run(
+                ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out), "--release"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            slider = (out / "en/ControlSurfaceModules/ControlSurfaceModules/SpeedSlider.qml").read_text(encoding="utf-8")
+            fn_tx = re.search(r"function scTransformSpeed\([^\)]*\)\s*\{[\s\S]*?\n    \}", slider)
+            self.assertIsNotNone(fn_tx)
+            js = f"""
+const assert = require('node:assert/strict');
+globalThis.globalConfig = {{ scGetBpmDecimals: () => 2 }};
+{fn_tx.group(0)}
+const propNum = v => ({{ translator: {{ unnormalized: v }} }});
+const propStr = s => ({{ translator: {{ string: s }} }});
+
+// At +/-8%, neither 14-bit codes nor 10-bit hardware steps may suffer a cliff jump when leaving a plateau.
+for (const B of [120.0, 124.0, 128.0, 140.0, 174.0, 123.45, 123.99]) {{
+    const oP = propNum(B), mP = propStr(""), rP = propStr("8%");
+    const stock14 = 16.0 / 16383.0;
+    let prev = scTransformSpeed(0, false, true, oP, mP, rP);
+    let maxStep14 = 0;
+    for (let i = 1; i <= 16383; i++) {{
+        const cur = scTransformSpeed(i / 16383, false, true, oP, mP, rP);
+        const stepPct = Math.abs(cur - prev) * 16.0;
+        if (stepPct > maxStep14) maxStep14 = stepPct;
+        prev = cur;
+    }}
+    assert.ok(maxStep14 <= 2.05 * stock14,
+              `14-bit step too coarse at B=${{B}}: ${{maxStep14.toFixed(5)}}% (stock ${{stock14.toFixed(5)}}%)`);
+
+    if (Number.isInteger(B)) {{
+        const stock10 = 16.0 / 1023.0;
+        const delta = B * 0.08, intLo = Math.ceil(B - delta), intHi = Math.floor(B + delta);
+        let prev10 = scTransformSpeed(0, false, true, oP, mP, rP);
+        let maxStep10 = 0, maxInterior10 = 0;
+        for (let i = 1; i <= 1023; i++) {{
+            const cur = scTransformSpeed(i / 1023, false, true, oP, mP, rP);
+            const stepPct = Math.abs(cur - prev10) * 16.0;
+            if (stepPct > maxStep10) maxStep10 = stepPct;
+            const rawPrev = B + (2.0 * ((i - 1) / 1023) - 1.0) * delta;
+            const rawCur = B + (2.0 * (i / 1023) - 1.0) * delta;
+            if (rawPrev >= intLo && rawCur <= intHi && stepPct > maxInterior10) maxInterior10 = stepPct;
+            prev10 = cur;
+        }}
+        assert.ok(maxInterior10 <= 0.019,
+                  `10-bit interior step too coarse at B=${{B}}: ${{maxInterior10.toFixed(5)}}% (limit 0.019%)`);
+        assert.ok(maxStep10 <= 2.05 * stock10,
+                  `10-bit overall step too coarse at B=${{B}}: ${{maxStep10.toFixed(5)}}%`);
+    }}
+}}
+
+// Every sub-0.05 BPM offset just off an integer BPM (e.g. 125.01..125.04 on 124 BPM +/-8%) must be reachable.
+const seenHundredths = new Set();
+for (let i = 0; i <= 16383; i++) {{
+    const uOut = scTransformSpeed(i / 16383, false, true, propNum(124), propStr(""), propStr("8%"));
+    const bpm = 124.0 + (2.0 * uOut - 1.0) * (124.0 * 0.08);
+    if (bpm > 125.005 && bpm < 125.045) seenHundredths.add(bpm.toFixed(2));
+}}
+for (const want of ["125.01", "125.02", "125.03", "125.04"]) {{
+    assert.ok(seenHundredths.has(want), `tempo ${{want}} BPM unreachable at +/-8%`);
+}}
+
+// Wide ranges (+/-16%, +/-24%, +/-100%) must remain continuous (no cliff jump > 2.05x stock step).
+for (const rPct of [16, 24, 100]) {{
+    const oP = propNum(124), mP = propStr(""), rP = propStr(rPct + "%");
+    const stockStep = (2.0 * rPct) / 16383.0;
+    let prev = scTransformSpeed(0, false, true, oP, mP, rP);
+    let maxStep = 0;
+    for (let i = 1; i <= 16383; i++) {{
+        const cur = scTransformSpeed(i / 16383, false, true, oP, mP, rP);
+        const stepPct = Math.abs(cur - prev) * (2.0 * rPct);
+        if (stepPct > maxStep) maxStep = stepPct;
+        prev = cur;
+    }}
+    assert.ok(maxStep <= 2.05 * stockStep,
+              `range +/-${{rPct}}% step too coarse: ${{maxStep.toFixed(5)}}% (stock ${{stockStep.toFixed(5)}}%)`);
 }}
 """
             node_res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
@@ -17021,7 +17137,9 @@ const inside = 0.5 + 0.03 / (2 * 124 * 0.08);
 const outside = 0.5 + 0.08 / (2 * 124 * 0.08);
 const matched = assign(inside), unmatched = assign(outside);
 assert.equal(matched, 0.5);
-assert.equal(unmatched, outside);
+const expectedUnmatched = 0.5 + ((0.08 - 0.05) / 0.90) / (2 * 124 * 0.08);
+assert.ok(Math.abs(unmatched - expectedUnmatched) < 1e-12, `continuous ramp outside plateau: ${unmatched} vs ${expectedUnmatched}`);
+assert.ok(unmatched > 0.5 && unmatched - 0.5 < scBpmRestoreZone);
 for (const mode of ["TempoSync", "BeatSync"]) {
     pSyncMode.translator.string = mode;
     assert.equal(assign(inside), inside, "Sync uses the stock fader");
