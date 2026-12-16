@@ -189,24 +189,33 @@ func readHotCuesFromDB(dbPath string, trackID int64) ([]HotCueSlot, bool) {
 // Engine has the library open (no outside writer while Engine does, BH-GC2-1).
 // It reports whether the edit was queued.
 // The caller holds the volume's lock in ctx.
-func (s *Server) syncHotCueToDB(ctx context.Context, driveDir string, trackID int64, slotIndex int, label, colorHex string, posMS *float64) bool {
+func (s *Server) syncHotCueToDB(ctx context.Context, driveDir string, trackID int64, slotIndex int, label, colorHex string, posMS *float64) (bool, error) {
 	dbPath := filepath.Join(driveDir, "Engine Library", "Database2", "m.db")
-	if st, err := os.Stat(dbPath); err != nil || st.Size() == 0 {
-		return false
+	st, err := os.Stat(dbPath)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && st.Size() == 0) {
+		return false, nil // sidecar-only drive
+	}
+	if err != nil {
+		return false, err
 	}
 	if enginedb.LibraryInUse(driveDir) {
 		err := enginedb.QueuePending(ctx, driveDir, func(p *enginedb.Pending) {
 			p.HotCues = append(p.HotCues, enginedb.PendingCue{TrackID: trackID, Index: slotIndex, Label: label, Color: colorHex, PositionMS: posMS})
 		})
-		return err == nil
+		return err == nil, err
 	}
 	db, err := enginedb.OpenLibraryRW(ctx, driveDir, "_pragma=busy_timeout(1000)")
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer db.Close()
-	_ = enginedb.SetQuickCue(context.Background(), db, trackID, slotIndex, label, colorHex, posMS)
-	return false
+	// Some libraries have only Track and intentionally use the sidecar.
+	// Check the schema, rather than swallowing errors from an actual edit.
+	var hasCues bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='PerformanceData' COLLATE NOCASE)").Scan(&hasCues); err != nil || !hasCues {
+		return false, err
+	}
+	return false, enginedb.SetQuickCue(ctx, db, trackID, slotIndex, label, colorHex, posMS)
 }
 
 func (s *Server) handleHotCues(w http.ResponseWriter, r *http.Request) {
@@ -376,18 +385,27 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
-	_ = tmp.Sync()
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		fail(w, 500, err)
+		return
+	}
 	if err := tmp.Close(); err != nil {
 		fail(w, 500, err)
 		return
 	}
 	_ = os.Chmod(tmp.Name(), 0o644)
+	// Stage the sidecar first, but do not advertise an edit that failed
+	// to reach either the Engine database or its pending queue.
+	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, req.Color, req.PositionMS)
+	if err != nil {
+		fail(w, http.StatusConflict, err)
+		return
+	}
 	if err := os.Rename(tmp.Name(), jsonPath); err != nil {
 		fail(w, 500, err)
 		return
 	}
-
-	pending := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, req.Color, req.PositionMS)
 
 	respond(w, hotCuesResponse{
 		Drive:   req.Drive,
