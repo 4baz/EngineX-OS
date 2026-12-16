@@ -15349,7 +15349,7 @@ def _mark_engine_x_steppers(text: str, component: str = "EntryBase.ListEntry") -
 for _name in (
     "LANGUAGE_ENTRY", "STEMS_ANALYSIS_ENTRY", "QUALITY_ENTRY", "SERVICES_ENTRIES",
     "PLAYBACK_ENTRIES", "BEAT_JUMP_ENTRIES", "SAFETY_ENTRIES", "LIBRARY_ENTRIES",
-    "SETTINGS_COPY_ENTRIES", "LED_ENTRY", "FOUR_DECK_ENTRIES",
+    "SETTINGS_COPY_ENTRIES", "LED_ENTRY", "UI_SCALE_ENTRY", "FOUR_DECK_ENTRIES",
 ):
     globals()[_name] = _mark_engine_x_steppers(globals()[_name])
 WAVEFORM_ENTRY = _mark_engine_x_steppers(WAVEFORM_ENTRY, "ListEntry")
@@ -15615,7 +15615,7 @@ def edits(dev: bool):
              # the label keeps its line and the control takes the next with the whole width (a row of buttons again where one fits).
              "    readonly property real scSpinNeed: Math.max(220, scMaxNeed + 108)\n"
              "    property bool scEngineXStepper: false\n"
-             "    readonly property bool scForcedSpin: scEngineXStepper || scCount > 8 || (narrow && scCount > 4)\n"
+             "    readonly property bool scForcedSpin: (typeof scEngineXStepper !== \"undefined\" && scEngineXStepper) || scCount > 8 || (narrow && scCount > 4)\n"
              "    readonly property bool scSpinBeside: scForcedSpin || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
              # A label that Engine would have to elide beside its control (a long translation) stacks too, and keeps its whole text.
              "    readonly property real scBesideControl: scSpinBeside ? Math.min(Math.floor(scAvailWidth), scSpinNeed) : (scFixedRowWidth > scAvailWidth ? scCompactRowWidth : scFixedRowWidth)\n"
