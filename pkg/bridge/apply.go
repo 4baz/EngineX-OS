@@ -834,6 +834,17 @@ func (w *window) putLists(b *enginedb.Batch, idx []int) error {
 	return nil
 }
 
+// When the worker cannot make a second library, retry in the existing
+// time-bounded mount transaction instead of handing the same work back to it.
+// Never start extra writes on a full or unmeasurable volume.
+func (w *window) windowOnly() bool {
+	if w.next || !w.o.OnDemand {
+		return false
+	}
+	only, _ := nextRoom(w.dir, w.snap.LibraryUUID, true)
+	return only
+}
+
 // apply writes a plan: removed, moved and new rows (while the window has time) and the lists in
 // one transaction, then the rows whose export fields changed (updateRows).
 func (w *window) apply(p *Plan) error {
@@ -858,9 +869,12 @@ func (w *window) apply(p *Plan) error {
 		rows.entries += len(w.view.Lists[at].Tracks)
 	}
 	listDirtyCommit := listCommitExtra(len(p.PutLists)+len(p.RemoveLists), rows.entries)
+	listAndCommit := work{lists: len(p.PutLists) + len(p.RemoveLists), entries: rows.entries, commits: 1, tracks: len(s.Tracks)}.cost() + listDirtyCommit
 	if !w.st.fits(rows) || (!w.next && !w.st.kill.IsZero() && time.Until(w.st.kill.Add(-spare)) < rows.cost()+listDirtyCommit) {
-		w.leaveExtra(rows, listDirtyCommit, "the rows and lists")
-		return nil
+		if !w.st.must(max(listAndCommit, 2*time.Second)) || !w.windowOnly() {
+			w.leaveExtra(rows, listDirtyCommit, "the rows and lists")
+			return nil
+		}
 	}
 	if !p.structural() {
 		if err := w.updateRows(p.UpdateTracks); err != nil {
@@ -877,7 +891,6 @@ func (w *window) apply(p *Plan) error {
 	}
 	defer b.Rollback()
 	commitCost := work{commits: 1, tracks: len(s.Tracks)}.cost() + listDirtyCommit
-	listAndCommit := work{lists: len(p.PutLists) + len(p.RemoveLists), entries: rows.entries, commits: 1, tracks: len(s.Tracks)}.cost() + listDirtyCommit
 	cutRows := false
 	for idx, key := range p.RemoveTracks {
 		if w.rest != nil && idx&15 == 0 {
@@ -1121,8 +1134,8 @@ func (w *window) updateRows(idx []int) error {
 		}
 	}
 	if all := len(writeIdx); all > 0 && !w.st.fits(cost(all)) {
-		room := nextRoom(w.dir, w.snap.LibraryUUID)
-		if room == nil {
+		windowOnly, room := nextRoom(w.dir, w.snap.LibraryUUID, w.o.OnDemand)
+		if room == nil || (w.o.OnDemand && !windowOnly) {
 			w.res.Updated += skippedWrites
 			w.leave(cost(all), "the rows' export fields")
 			return nil
@@ -1196,7 +1209,7 @@ func (w *window) maybeBackfillDirectCovers() error {
 
 func (w *window) backfillDirectCovers(idx []int) error {
 	coverCost := work{updates: len(idx), commits: 1 + len(idx)/updateBatch, tracks: len(w.snap.Tracks)}
-	if !w.next && !w.st.fits(coverCost) {
+	if !w.next && !w.st.fits(coverCost) && !w.windowOnly() {
 		w.missingCovers = len(idx)
 		w.leave(coverCost, "missing track covers")
 		return nil

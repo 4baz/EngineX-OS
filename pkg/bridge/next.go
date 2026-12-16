@@ -379,7 +379,7 @@ func (n *nextBuild) mirror(live, next, liveUUID, uuid string, commit int64) erro
 		discardNext(n.dir, uuid)
 		discardNext(n.dir, liveUUID)
 		m = enginedb.Mirror{}
-		if err := nextRoom(n.dir, liveUUID); err != nil {
+		if _, err := nextRoom(n.dir, liveUUID, n.onDemand); err != nil {
 			return err
 		}
 	}
@@ -439,22 +439,27 @@ var stickFree = func(dir string) (int64, bool) {
 	return int64(fs.Bavail) * int64(fs.Bsize), true
 }
 
-// nextRoom is errNoNext when the stick lacks the room for a next library beside its library: a
-// second copy, what the stage of the library holds as files, and 64 MiB.
-func nextRoom(dir, uuid string) error {
-	need := int64(64 << 20)
-	root, _ := rbstate.StageRoot()
-	entries, _ := os.ReadDir(filepath.Join(root, uuid))
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
-			need += info.Size()
+// nextRoom budgets a second m.db. A full import also copies staged performance
+// data; on-demand loads it directly, so even a large leftover stage costs the
+// stick nothing. In that mode, distinguish not enough room for a second m.db
+// from not even having the working margin for a window (#418).
+func nextRoom(dir, uuid string, onDemand bool) (windowOnly bool, err error) {
+	need := int64(8 << 20)
+	if !onDemand {
+		need = 64 << 20
+		root, _ := rbstate.StageRoot()
+		entries, _ := os.ReadDir(filepath.Join(root, uuid))
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+				need += info.Size()
+			}
 		}
 	}
 	st, err := os.Stat(filepath.Join(dir, "m.db"))
-	if free, ok := stickFree(dir); err == nil && ok && free < st.Size()+need {
-		return fmt.Errorf("%w: the stick has %d MiB free, the library is %d MiB", errNoNext, free>>20, st.Size()>>20)
+	if free, ok := stickFree(dir); err == nil && ok && free-need < st.Size() {
+		return onDemand && free >= need, fmt.Errorf("%w: the stick has %d MiB free, the library is %d MiB", errNoNext, free>>20, st.Size()>>20)
 	}
-	return nil
+	return false, nil
 }
 
 // liveIdentityRO reads m.db's commit ID and UUID read-only (safe even while Engine holds m.db open).
