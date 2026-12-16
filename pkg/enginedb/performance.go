@@ -622,6 +622,13 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		if c.HotCue > 8 {
 			return p, fmt.Errorf("unsupported hot cue slot %d", c.HotCue)
 		}
+		if c.Loop && c.EndMS <= c.TimeMS {
+			// Keep the cue without reserving or activating a zero-length
+			// loop slot. The source analysis may be shared by other readers.
+			cue := *c
+			cue.Loop, cue.Active = false, false
+			c = &cue
+		}
 		if c.HotCue > 0 {
 			hot[c.HotCue-1] = c
 		} else {
