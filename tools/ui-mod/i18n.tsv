@@ -986,3 +986,8 @@ This track changed or could not be checked. Open it again from the list and try 
 This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.	此曲目的 Stems 删除后曲目发生了变化。请从列表重新打开该曲目，再点按 Stems 进行分析。	此曲目的 Stems 刪除後曲目發生了變化。請從列表重新開啟該曲目，再點按 Stems 進行分析。	La pista cambió después de quitar sus Stems. Ábrela de nuevo desde la lista y toca Stems para analizarla.
 Pending	待写入	待寫入	Por guardar
 Playing	播放中	播放中	En reproducción
+Read-only media	只读媒体	唯讀媒體	Medios de solo lectura
+Ask when inserted	插入时询问	插入時詢問	Preguntar al insertar
+Always read-only	始终只读	始終唯讀	Siempre solo lectura
+Always normal	始终正常	始終正常	Siempre normal
+Use %1 read-only?	以只读方式使用 %1？	以唯讀方式使用 %1？	¿Usar %1 en solo lectura?

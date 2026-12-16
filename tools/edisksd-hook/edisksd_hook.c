@@ -3312,25 +3312,104 @@ static int media_disk(const char *source,char disk[64]) {
     }
     return 1;
 }
+#ifndef WRITEBACK_GATEWAY_PORT
+#define WRITEBACK_GATEWAY_PORT 8080
+#endif
 #ifndef MEDIA_SETTINGS
 #define MEDIA_SETTINGS "/data/enginex/ui/settings.conf"
 #endif
-static int media_read_only(const char *source) {
+#ifndef MEDIA_PROMPT_PORT
+#define MEDIA_PROMPT_PORT WRITEBACK_GATEWAY_PORT
+#endif
+#ifndef MEDIA_PROMPT_TIMEOUT_MS
+#define MEDIA_PROMPT_TIMEOUT_MS 12000
+#endif
+static int wait_fd(int fd,short events,int64_t deadline);
+enum media_ro_mode { MEDIA_RO_NONE=0, MEDIA_RO_NORMAL=1, MEDIA_RO_ASK=2, MEDIA_RO_ALWAYS=3 };
+static enum media_ro_mode media_ro_policy(const char *source) {
     char disk[64];
-    if(!media_disk(source,disk))return 0;
+    if(!media_disk(source,disk))return MEDIA_RO_NONE;
     FILE *f=fopen(MEDIA_SETTINGS,"re");
-    if(!f)return errno!=ENOENT;
+    if(!f)return errno==ENOENT?MEDIA_RO_ASK:MEDIA_RO_ALWAYS;
     char *line=NULL;
     size_t cap=0;
-    int ro=0;
+    enum media_ro_mode mode=MEDIA_RO_ASK;
     while(getline(&line,&cap,f)>=0) {
         line[strcspn(line,"\r\n")]=0;
-        if(!strcmp(line,"read_only_media=1")||!strcasecmp(line,"read_only_media=true"))ro=1;
+        if(strncmp(line,"read_only_media=",16))continue;
+        const char *val=line+16;
+        if(!strcmp(val,"1")||!strcasecmp(val,"true")||!strcasecmp(val,"always"))mode=MEDIA_RO_ALWAYS;
+        else if(!strcasecmp(val,"normal"))mode=MEDIA_RO_NORMAL;
+        else if(!strcmp(val,"0")||!strcasecmp(val,"false")||!strcasecmp(val,"ask"))mode=MEDIA_RO_ASK;
     }
-    if(!feof(f))ro=1;
+    if(!feof(f))mode=MEDIA_RO_ALWAYS;
     free(line);
     fclose(f);
-    return ro;
+    return mode;
+}
+__attribute__((unused)) static int media_read_only(const char *source) {
+    return media_ro_policy(source)==MEDIA_RO_ALWAYS;
+}
+// #466 follow-up: in "ask" mode, ask the deck UI (via stream-sync's loopback gateway)
+// before the filesystem is mounted or opened by Engine. Returns 1 for read-only, 0 for normal.
+static int prompt_media_ro(const char *target,const char *source) {
+    const char *name=volume(target);int port=MEDIA_PROMPT_PORT;
+    if(!name||port<=0||port>65535)return 0;
+    char req[3*NAME_MAX+256];size_t len=(size_t)snprintf(req,sizeof req,"POST /v1/enginex/media/prompt?drive=");
+    for(const unsigned char *c=(const unsigned char *)name;*c;c++) {
+        if(len+4>=sizeof req)return 0;
+        if((*c>='A'&&*c<='Z')||(*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c=='-'||*c=='.'||*c=='_'||*c=='~')req[len++]=(char)*c;
+        else len+=(size_t)snprintf(req+len,sizeof req-len,"%%%02X",*c);
+    }
+    int w=snprintf(req+len,sizeof req-len," HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUser-Agent: edisksd-hook\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",port);
+    if(w<0||(size_t)w>=sizeof req-len)return 0;
+    len+=(size_t)w;
+    int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if(fd<0)return 0;
+    struct sockaddr_in a;memset(&a,0,sizeof a);
+    a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int64_t deadline=now_ms()+MEDIA_PROMPT_TIMEOUT_MS,sent_by=now_ms()+1000;
+    if(sent_by>deadline)sent_by=deadline;
+    int soerr=0,ro=0;socklen_t sl=sizeof soerr;
+    if((connect(fd,(struct sockaddr *)&a,sizeof a)&&errno!=EINPROGRESS)||wait_fd(fd,POLLOUT,sent_by)||
+       getsockopt(fd,SOL_SOCKET,SO_ERROR,&soerr,&sl)||soerr)goto out;
+    for(size_t off=0;off<len;) {
+        ssize_t r=send(fd,req+off,len-off,MSG_NOSIGNAL);
+        if(r>0){off+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR)&&!wait_fd(fd,POLLOUT,sent_by))continue;
+        goto out;
+    }
+    char disk[64],sys_disk[PATH_MAX];
+    int watch_sysfs=0;
+    if(media_disk(source,disk)&&snprintf(sys_disk,sizeof sys_disk,"%s/%s",SYS_BLOCK_DIR,disk)<(int)sizeof sys_disk) {
+        struct stat st;
+        watch_sysfs=!lstat(sys_disk,&st);
+    }
+    char resp[2048];size_t got=0;
+    while(got<sizeof resp-1) {
+        int64_t step=now_ms()+500;
+        if(step>deadline)step=deadline;
+        if(wait_fd(fd,POLLIN,step)) {
+            if(errno==ETIMEDOUT&&now_ms()<deadline) {
+                if(watch_sysfs){struct stat st;if(lstat(sys_disk,&st)&&errno==ENOENT)goto out;}
+                continue;
+            }
+            goto out;
+        }
+        ssize_t r=recv(fd,resp+got,sizeof resp-1-got,0);
+        if(r>0){got+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR))continue;
+        break;
+    }
+    resp[got]=0;
+    int code=0;
+    if(sscanf(resp,"HTTP/1.%*d %d",&code)==1&&code==200) {
+        const char *body=strstr(resp,"\r\n\r\n");
+        if(body&&strstr(body+4,"\"choice\":\"ro\""))ro=1;
+    }
+out:
+    close(fd);return ro;
 }
 static int force_media_ro(struct libmnt_context *ctx) {
     int (*get)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
@@ -3350,6 +3429,16 @@ static void tune_removable_bdi(const char *source) {
         write_sysfs_str(p,"15\n");
 }
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    const char *vt=mnt_context_get_target(ctx);
+    const char *src=mnt_context_get_source(ctx);
+    // #466: decide read-only policy before taking view_lock or touching the stick
+    // (no HFS repair, private mount, library import or conversion before the DJ answers).
+    int want_ro=0;
+    if(vt&&volume(vt)) {
+        enum media_ro_mode pol=media_ro_policy(src);
+        if(pol==MEDIA_RO_ALWAYS)want_ro=1;
+        else if(pol==MEDIA_RO_ASK)want_ro=prompt_media_ro(vt,src);
+    }
     int64_t start=now_ms(),deadline=deadline_from(start);
     pthread_mutex_lock(&view_lock);
     reap_abandoned();
@@ -3357,9 +3446,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
-    const char *vt=mnt_context_get_target(ctx);
-    // #466: apply before any HFS repair, private mount, library import or conversion.
-    if(vt&&volume(vt)&&media_read_only(mnt_context_get_source(ctx))) {
+    if(want_ro) {
         int rc=force_media_ro(ctx);
         if(!rc)rc=real(ctx);
         int saved=errno;
@@ -3622,9 +3709,6 @@ static int cues_in_sync(const char *target) {
 // the pass starts at once and not after rb-bridge's start (259-469 ms on a deck). 1: stream-sync
 // took the pass (done; failed; or still running when the budget ran out, so no time is left for
 // another); 0: nothing took it, and rb-bridge runs it as before.
-#ifndef WRITEBACK_GATEWAY_PORT
-#define WRITEBACK_GATEWAY_PORT 8080
-#endif
 static int wait_fd(int fd,short events,int64_t deadline) {
     for(;;) {
         int64_t left=deadline-now_ms();

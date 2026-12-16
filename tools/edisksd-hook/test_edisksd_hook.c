@@ -60,9 +60,11 @@ static char test_systemd_run[PATH_MAX];
 // a unit loaded by creating its file there.
 static char test_transient_dir[PATH_MAX];
 #define SYSTEMD_TRANSIENT_DIR test_transient_dir
-// stream-sync's gateway for the Eject's pass: none (0) until a test starts its stand-in.
+// stream-sync's gateway for the Eject's pass and insert-time read-only prompt: none (0) until a test starts its stand-in.
 static int test_gateway_port;
+static int64_t test_media_prompt_timeout_ms=12000;
 #define WRITEBACK_GATEWAY_PORT test_gateway_port
+#define MEDIA_PROMPT_TIMEOUT_MS test_media_prompt_timeout_ms
 #define CUES_IN_SYNC_DIR test_runtime
 #include <errno.h>
 #include <sys/stat.h>
@@ -4035,19 +4037,121 @@ static int media_tmpfs(struct libmnt_context *c) {
     c->status=!rc;
     return rc;
 }
+struct ro_prompt_mock {
+    int lfd;
+    const char *choice; // "ro", "normal", or NULL to stall past timeout
+    int hits;
+    char last_req[512];
+};
+static void *ro_prompt_server_fn(void *arg) {
+    struct ro_prompt_mock *m=(struct ro_prompt_mock *)arg;
+    for(;;) {
+        int cfd=accept(m->lfd,NULL,NULL);
+        if(cfd<0)break;
+        char buf[512];ssize_t n=recv(cfd,buf,sizeof buf-1,0);
+        if(n>0){buf[n]=0;snprintf(m->last_req,sizeof m->last_req,"%s",buf);}
+        m->hits++;
+        if(!m->choice) {
+            usleep(300000);
+        } else {
+            char resp[256];
+            int rn=snprintf(resp,sizeof resp,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+                "{\"choice\":\"%s\",\"reason\":\"reply\"}\n",m->choice);
+            (void)send(cfd,resp,(size_t)rn,MSG_NOSIGNAL);
+        }
+        close(cfd);
+    }
+    return NULL;
+}
+static int start_ro_prompt_mock(struct ro_prompt_mock *m,pthread_t *tid) {
+    int lfd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);assert(lfd>=0);
+    struct sockaddr_in a={0};
+    a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=0;
+    assert(!bind(lfd,(struct sockaddr *)&a,sizeof a));
+    socklen_t al=sizeof a;assert(!getsockname(lfd,(struct sockaddr *)&a,&al));
+    assert(!listen(lfd,4));
+    m->lfd=lfd;m->hits=0;m->last_req[0]=0;
+    assert(!pthread_create(tid,NULL,ro_prompt_server_fn,m));
+    return (int)ntohs(a.sin_port);
+}
+static void stop_ro_prompt_mock(struct ro_prompt_mock *m,pthread_t tid) {
+    shutdown(m->lfd,SHUT_RDWR);close(m->lfd);
+    pthread_join(tid,NULL);
+}
 static void test_read_only_mount(void) {
     char target[PATH_MAX],file[PATH_MAX];
     join(target,test_media,"READONLY");
     assert(!make_dirs(target));
     join(file,target,"m.db");
-    struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
-    write_file(media_settings,"read_only_media=1\n");
-    assert(!hooked_mount(&c,media_tmpfs));
-    assert(c.status==1&&c.mount_calls==1&&(c.mflags&MS_RDONLY));
-    assert(open(file,O_CREAT|O_WRONLY,0600)==-1&&errno==EROFS);
-    assert(!umount(target));
-    assert(!unlink(media_settings));
-    puts("#466: one mount, library write refused with EROFS: PASS");
+
+    // 1. Legacy read_only_media=1 and new read_only_media=always: no prompt, mounts MS_RDONLY, write fails EROFS.
+    struct ro_prompt_mock mock={.choice="normal"};
+    pthread_t tid;
+    test_gateway_port=start_ro_prompt_mock(&mock,&tid);
+    test_media_prompt_timeout_ms=120;
+    for(int pass=0;pass<2;pass++) {
+        struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+        write_file(media_settings,pass==0?"read_only_media=1\n":"read_only_media=always\n");
+        assert(!hooked_mount(&c,media_tmpfs));
+        assert(c.status==1&&c.mount_calls==1&&(c.mflags&MS_RDONLY));
+        assert(open(file,O_CREAT|O_WRONLY,0600)==-1&&errno==EROFS);
+        assert(mock.hits==0);
+        assert(!umount(target));
+    }
+
+    // 2. read_only_media=normal: no prompt, mounts writable.
+    {
+        struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+        write_file(media_settings,"read_only_media=normal\n");
+        assert(!hooked_mount(&c,media_tmpfs));
+        assert(c.status==1&&c.mount_calls==1&&!(c.mflags&MS_RDONLY));
+        int fd=open(file,O_CREAT|O_WRONLY,0600);assert(fd>=0);close(fd);
+        assert(mock.hits==0);
+        assert(!umount(target));
+    }
+
+    // 3. read_only_media=ask (and absent default) + UI answers "ro": prompts drive name, mounts MS_RDONLY, write fails EROFS.
+    mock.choice="ro";
+    for(int pass=0;pass<2;pass++) {
+        if(pass==0)write_file(media_settings,"read_only_media=ask\n");
+        else assert(!unlink(media_settings));
+        int before=mock.hits;
+        struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+        assert(!hooked_mount(&c,media_tmpfs));
+        assert(mock.hits==before+1&&strstr(mock.last_req,"POST /v1/enginex/media/prompt?drive=READONLY "));
+        assert(c.status==1&&c.mount_calls==1&&(c.mflags&MS_RDONLY));
+        assert(open(file,O_CREAT|O_WRONLY,0600)==-1&&errno==EROFS);
+        assert(!umount(target));
+    }
+
+    // 4. read_only_media=ask + UI answers "normal": mounts writable.
+    mock.choice="normal";
+    {
+        int before=mock.hits;
+        struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+        assert(!hooked_mount(&c,media_tmpfs));
+        assert(mock.hits==before+1);
+        assert(c.status==1&&c.mount_calls==1&&!(c.mflags&MS_RDONLY));
+        int fd=open(file,O_CREAT|O_WRONLY,0600);assert(fd>=0);close(fd);
+        assert(!umount(target));
+    }
+
+    // 5. read_only_media=ask + timeout: falls back to normal and mounts writable.
+    mock.choice=NULL;
+    {
+        int before=mock.hits;
+        struct libmnt_context c={.target=target,.source="/dev/sda1",.mflags=MS_NODEV|MS_NOSUID};
+        assert(!hooked_mount(&c,media_tmpfs));
+        assert(mock.hits==before+1);
+        assert(c.status==1&&c.mount_calls==1&&!(c.mflags&MS_RDONLY));
+        assert(!umount(target));
+    }
+
+    stop_ro_prompt_mock(&mock,tid);
+    test_gateway_port=0;
+    test_media_prompt_timeout_ms=12000;
+    puts("#466: always/normal/ask (ro, normal, timeout), library write refused with EROFS: PASS");
 }
 static void test_removable_bdi_tuning(const char *root) {
     char p[PATH_MAX];
@@ -4071,18 +4175,29 @@ static void test_removable_bdi_tuning(const char *root) {
 
     join(media_settings,root,"settings.conf");
     write_file(media_settings,"read_only_media=0\n");
-    assert(!media_read_only("/dev/sda1"));
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK&&!media_read_only("/dev/sda1"));
+    write_file(media_settings,"read_only_media=false\n");
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK);
+    write_file(media_settings,"read_only_media=ask\n");
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK);
+    write_file(media_settings,"read_only_media=normal\n");
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_NORMAL&&!media_read_only("/dev/sda1"));
+    write_file(media_settings,"read_only_media=always\n");
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ALWAYS&&media_read_only("/dev/sda1"));
+    write_file(media_settings,"read_only_media=true\n");
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ALWAYS);
     write_file(media_settings,"other=0\nread_only_media=1\n");
-    assert(media_read_only("/dev/sda1"));
-    assert(media_read_only("/dev/mmcblk1p1"));
-    assert(!media_read_only("/dev/mmcblk0p1"));
-    assert(!media_read_only("/dev/loop0"));
-    assert(!media_read_only("/dev/../sda"));
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ALWAYS&&media_read_only("/dev/sda1"));
+    assert(media_ro_policy("/dev/mmcblk1p1")==MEDIA_RO_ALWAYS&&media_read_only("/dev/mmcblk1p1"));
+    assert(media_ro_policy("/dev/mmcblk0p1")==MEDIA_RO_NONE&&!media_read_only("/dev/mmcblk0p1"));
+    assert(media_ro_policy("/dev/loop0")==MEDIA_RO_NONE&&!media_read_only("/dev/loop0"));
+    assert(media_ro_policy("/dev/../sda")==MEDIA_RO_NONE&&!media_read_only("/dev/../sda"));
     struct libmnt_context c={.mflags=MS_NODEV|MS_NOSUID};
     assert(!force_media_ro(&c));
     assert(c.mflags==(MS_NODEV|MS_NOSUID|MS_RDONLY));
     assert(!unlink(media_settings));
-    assert(!media_read_only("/dev/sda1"));
+    // Absent settings.conf defaults to ask (never forces always-ro when no UI is reachable).
+    assert(media_ro_policy("/dev/sda1")==MEDIA_RO_ASK&&!media_read_only("/dev/sda1"));
 
     tune_removable_bdi("/dev/sda1");
     tune_removable_bdi("/dev/sdb");

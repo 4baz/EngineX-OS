@@ -200,6 +200,7 @@ type Server struct {
 	stemsRoot     string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
 	stemsImportMu sync.Mutex // one streamed row at a time is named, recorded and swept
 	stemsMgr      stemsManagerState
+	mediaPrompt   mediaPromptBroker
 	serverState   // the WebDAV and NAS servers' connections
 	// slotUnknown: at start-up nas.json could not be read, or named no server in the
 	// NAS slot, so nothing says which root the slot's saved rows, downloads and Stems
@@ -586,6 +587,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	s.mux.HandleFunc("POST /api/rekordbox/writeback", s.handleRekordboxWriteback)
 	s.mux.HandleFunc("POST /v1/enginex/rekordbox/writeback", s.handleRekordboxWriteback)
+	s.mux.HandleFunc("POST /v1/enginex/media/prompt", s.handleMediaPrompt)
+	s.mux.HandleFunc("GET /v1/enginex/media/prompt/wait", s.handleMediaPromptWait)
+	s.mux.HandleFunc("POST /v1/enginex/media/prompt/reply", s.handleMediaPromptReply)
 	s.mux.HandleFunc("GET /v1/enginex/beatgrid/audit", s.handleBeatgridAudit)
 	s.mux.HandleFunc("POST /v1/enginex/beatgrid/repair", s.handleBeatgridRepair)
 	s.mux.HandleFunc("POST "+RekordboxOnDemandRoute, s.handleRekordboxOnDemand)
@@ -612,6 +616,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	// Plex) name no server but a root: they are kept as saved unless nas.json was read in
 	// full and names the slot's server.
 	s.uiMu.Lock()
+	s.migrateReadOnlyMediaLocked()
 	startNAS, startErr := s.readNASFileLocked()
 	startUI := s.loadUI()
 	s.uiMu.Unlock()

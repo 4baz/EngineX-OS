@@ -226,6 +226,12 @@ var (
 	// button (default), beatjump the inline x1/2 and x2 buttons, off leaves the stock gap.
 	uiDeckBarActions       = []string{"slip", "beatjump", "off"}
 	uiDeckBarActionDefault = "slip"
+	// readOnlyMedia (#466, #477): how removable USB/SD drives mount.
+	// ask (default): prompt on the deck on insert (10 s timeout -> normal);
+	// always: mount every USB/SD read-only without prompting;
+	// normal: mount every USB/SD normally without prompting.
+	uiReadOnlyMediaModes   = []string{"ask", "always", "normal"}
+	uiReadOnlyMediaDefault = "ask"
 	// padModeSlots (#381): the four Pad Mode slots, each a pad mode name or Default (the stock mode of that slot).
 	uiPadModeSlotDefaults = []string{"Default", "Default", "Default", "Default"}
 	uiPadModeSlotChoices  = []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"}
@@ -234,6 +240,57 @@ var (
 	uiSearchFields        = []string{"song", "artist", "album", "length", "key", "comment", "bpm", "genre", "label", "year", "dateImported", "filename"}
 	uiDefaultSearchFields = []string{"song", "artist"}
 )
+
+func parseReadOnlyMedia(val string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "ask", "0", "false":
+		return "ask", true
+	case "always", "1", "true":
+		return "always", true
+	case "normal":
+		return "normal", true
+	default:
+		return "", false
+	}
+}
+
+// migrateReadOnlyMediaLocked rewrites legacy boolean read_only_media values
+// (1/true -> always, 0/false -> default ask/omitted) in settings.conf without
+// disturbing any other line. Must be called with uiMu held.
+func (s *Server) migrateReadOnlyMediaLocked() {
+	confPath := filepath.Join(s.uiDir(), "settings.conf")
+	b, err := os.ReadFile(confPath)
+	if err != nil {
+		return
+	}
+	lines := strings.Split(string(b), "\n")
+	changed := false
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok && key == "read_only_media" {
+			low := strings.ToLower(strings.TrimSpace(val))
+			switch low {
+			case "1", "true":
+				out = append(out, "read_only_media=always")
+				changed = true
+				continue
+			case "0", "false":
+				changed = true
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if !changed {
+		return
+	}
+	text := strings.Join(out, "\n")
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	_ = writeSettingsWithBackstop(s.uiDir(), confPath, []byte(text), 0o644)
+}
 
 func parseSearchFields(val string) ([]string, bool) {
 	trimmed := strings.TrimSpace(val)
@@ -476,7 +533,7 @@ type uiSettings struct {
 	UIScale              int      `json:"uiScale"`
 	StemsEqMode          bool     `json:"stemsEqMode"`
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
-	ReadOnlyMedia        bool     `json:"readOnlyMedia"`
+	ReadOnlyMedia        string   `json:"readOnlyMedia"`
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
 	BeatJumpPads         bool     `json:"beatJumpPads"`
 	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
@@ -618,7 +675,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
+		DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		StagelinqTimeout: 5,
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
@@ -833,7 +890,9 @@ func (s *Server) loadUI() uiSettings {
 		case "fx_off_on_load":
 			v.FxOffOnLoad = val == "1" || strings.EqualFold(val, "true")
 		case "read_only_media":
-			v.ReadOnlyMedia = val == "1" || strings.EqualFold(val, "true")
+			if mode, ok := parseReadOnlyMedia(val); ok {
+				v.ReadOnlyMedia = mode
+			}
 		case "hot_cue_parameter_stems":
 			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "beat_jump_pads":
@@ -1171,8 +1230,8 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.FxOffOnLoad {
 		text += "fx_off_on_load=1\n"
 	}
-	if v.ReadOnlyMedia {
-		text += "read_only_media=1\n"
+	if v.ReadOnlyMedia != uiReadOnlyMediaDefault && slices.Contains(uiReadOnlyMediaModes, v.ReadOnlyMedia) {
+		text += "read_only_media=" + v.ReadOnlyMedia + "\n"
 	}
 	if v.HotCueParameterStems {
 		text += "hot_cue_parameter_stems=1\n"
@@ -1482,6 +1541,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	s.readUISnapshotWithLive(func(epoch string) ([]string, []string, func(int64)) {
 		s.uiMu.Lock()
 		s.migrateLinkedViewLocked()
+		s.migrateReadOnlyMediaLocked()
 		v = s.loadUI()
 		nasReady := s.nasAvailableLocked()
 		nf := s.loadNASFileLocked()
@@ -1768,6 +1828,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.migrateLinkedViewLocked()
+	s.migrateReadOnlyMediaLocked()
 	v := s.loadUI()
 	pairedParamSet, pairedParamVal := false, false
 	prevShadowMode := v.ShadowMode
@@ -2015,13 +2076,13 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		v.FxOffOnLoad = b
 	}
 	if q.Has("readOnlyMedia") {
-		b, ok := parseBoolParam(q.Get("readOnlyMedia"))
+		mode, ok := parseReadOnlyMedia(q.Get("readOnlyMedia"))
 		if !ok {
 			s.uiMu.Unlock()
 			s.failUI(w, 400, errors.New("invalid setting"))
 			return
 		}
-		v.ReadOnlyMedia = b
+		v.ReadOnlyMedia = mode
 	}
 	if q.Has("hotCueParameterStems") {
 		b, ok := parseBoolParam(q.Get("hotCueParameterStems"))
