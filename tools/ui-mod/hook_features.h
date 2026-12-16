@@ -45,6 +45,8 @@
     X(DSP_GUARDS, "dsp-guards") \
     X(PHONO_OUT, "phono-out") \
     X(REVERB_TAIL, "reverb-tail") \
+    X(JOG_NUDGE, "jog-nudge") \
+    X(SRC_MODE, "src-mode") \
     X(SQLITE_TUNING, "sqlite-tuning") \
     X(TELEMETRY_BLOCK, "telemetry-block") \
     X(VENDOR_UPDATE_BLOCK, "vendor-update-block") \

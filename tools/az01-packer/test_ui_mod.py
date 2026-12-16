@@ -2456,7 +2456,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
         # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 2 #381/Filter Reverb Mixstream sites
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=21 ;; NH08) applied=32 ;; *) applied=30 ;; esac", gate)
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=23 ;; NH08) applied=32 ;; *) applied=30 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_gen2_release_gate_expected_edits_for_each_image(self):
@@ -17285,11 +17285,14 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         self.assertIn('text: "Layer A Output"', bp.PLAYBACK_ENTRIES)
         self.assertIn('text: "Layer B Output"', bp.PLAYBACK_ENTRIES)
         self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")', bp.PLAYBACK_ENTRIES)
+        self.assertIn('readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scConfirmPhono("A", ids[index])', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scConfirmPhono("B", ids[index])', bp.PLAYBACK_ENTRIES)
         d = bp.load_dict()
         for key in (
-            "Layer A Output", "Layer B Output", "Enable PHONO Output", "Switch to LINE Output",
+            "Layer A Output", "Layer B Output", "Line 1.228 V", "Line 0.316 V",
+            "Enable PHONO Output", "Switch to LINE Output",
             "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!",
             "Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!",
         ):
@@ -17352,9 +17355,58 @@ postImpl = () => ({{
 scConfirmPhono('A', '2mv');
 assert.deepEqual(calls, ['phonoA=2mv']);
 assert.equal(scPhonoA, '2mv');
+
+// 5. #476: Switching between flat Line levels (line <-> 1.228v <-> 0.316v) commits immediately without PHONO prompt.
+calls = [];
+scPhonoA = 'line';
+postImpl = () => {{ throw new Error('line-to-line must not prompt'); }};
+scConfirmPhono('A', '0.316v');
+assert.deepEqual(calls, ['phonoA=0.316v']);
+assert.equal(scPhonoA, '0.316v');
+scConfirmPhono('A', '1.228v');
+assert.deepEqual(calls, ['phonoA=0.316v', 'phonoA=1.228v']);
+assert.equal(scPhonoA, '1.228v');
+scConfirmPhono('A', 'line');
+assert.deepEqual(calls, ['phonoA=0.316v', 'phonoA=1.228v', 'phonoA=line']);
+assert.equal(scPhonoA, 'line');
+
+// 6. #476: Switching PHONO -> attenuated Line (0.316v / 1.228v) STILL requires prompt and fails closed!
+calls = [];
+scPhonoA = '5mv';
+postImpl = () => {{ throw new Error('prompt boom'); }};
+scConfirmPhono('A', '0.316v');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '5mv');
+
+postImpl = () => ({{
+    message: '',
+    finished: {{ connect: cb => cb(Prompt.AcceptRole) }}
+}});
+scConfirmPhono('A', '0.316v');
+assert.deepEqual(calls, ['phonoA=0.316v']);
+assert.equal(scPhonoA, '0.316v');
+
+// 7. #476: Switching attenuated Line (0.316v) -> PHONO (5mv) STILL requires prompt and fails closed!
+calls = [];
+postImpl = () => {{ throw new Error('prompt boom'); }};
+scConfirmPhono('A', '5mv');
+assert.equal(calls.length, 0);
+assert.equal(scPhonoA, '0.316v');
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+    def test_reverb_off_tail_setting_and_i18n(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn('property string scReverbOffTail: "off"', main)
+        self.assertIn('text: "Reverb Off Tail"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('readonly property var ids: ["off", "5-8s", "8-12s", "follow"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('values: ["Off", "5-8 s", "8-12 s", "Follow Knob"]', bp.PLAYBACK_ENTRIES)
+        d = bp.load_dict()
+        for key in ("Reverb Off Tail", "5-8 s", "8-12 s", "Follow Knob"):
+            self.assertIn(key, d, key)
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertTrue(d[key].get(lang), (key, lang))
 
 
 class PadModeSelectStemsPageTest(unittest.TestCase):
@@ -25590,6 +25642,30 @@ console.log("OK_PENDING_BPM_460");
             res = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("OK_PENDING_BPM_460", res.stdout)
+
+    def test_jog_nudge_curve_and_max_qml_rows(self):
+        # #391: player-gated QML rows for Jog Nudge Curve (Stock/CDJ) and Jog Max Bend (100%/150%/200%).
+        self.assertIn('objectName: "EngineX_JogNudgeCurve"', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('objectName: "EngineX_JogNudgeMax"', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("jog-nudge")', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('ids: ["stock", "cdj"]', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('ids: ["100", "150", "200"]', bp.JOG_INVERT_ENTRIES)
+        self.assertIn('scNudgeCurve', bp.SERVICES_MAIN)
+        self.assertIn('scNudgeMax', bp.SERVICES_MAIN)
+        d = bp.load_dict()
+        for key in ("Jog Nudge Curve", "Jog Max Bend", "Stock", "CDJ"):
+            self.assertIn(key, d, f"missing i18n.tsv row for {key}")
+
+    def test_output_src_mode_qml_row(self):
+        # #464: player-gated QML row for 48->96 kHz Output Resampler (5.4 Sinc / 5.3 Cubic, restarts Engine).
+        self.assertIn('objectName: "EngineX_OutputSrc"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("src-mode")', bp.PLAYBACK_ENTRIES)
+        self.assertIn('ids: ["sinc", "cubic"]', bp.PLAYBACK_ENTRIES)
+        self.assertIn('root.scRestartCall("srcMode=" + ids[index])', bp.PLAYBACK_ENTRIES)
+        self.assertIn('scSrcMode', bp.SERVICES_MAIN)
+        d = bp.load_dict()
+        for key in ("Output Resampler", "5.4 Sinc", "5.3 Cubic"):
+            self.assertIn(key, d, f"missing i18n.tsv row for {key}")
 
 
 if __name__ == "__main__":

@@ -173,6 +173,10 @@ static void audio_block(int channels, int frames) {
     hook_fx_change(handler, event); hook_fx_enable(handler, event);
     hook_fx_mix(handler, event); hook_fx_parameter(handler, event);
     hook_playback_nudge(handler, event); hook_playback_tempo(handler, event); hook_time_stretch_jump(handler, event);
+#if !defined(__aarch64__)
+    assert(sc_jog_wheel_eval_hook(180.0, 1.0) > 1.0);
+    assert(sc_jog_motor_off_eval_hook(1.10) > 1.0);
+#endif
     hook_ramp_time(handler, event); hook_motor_ramp_time(handler, event);
     hook_sampler_immediate(handler, event); hook_sampler_stop(handler, event); hook_sampler_play(handler, event);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
@@ -233,6 +237,8 @@ int main(int argc, char **argv) {
     };
     rt_capture_enabled = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&rt_capture_handle;
     phono_is_player = 1;
+    jog_nudge_curve_mode = SC_JOG_CURVE_CDJ;
+    jog_nudge_max_mode = SC_JOG_MAX_150;
     alsa_pcm_record_dac(&rt_alsa_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
     for (int i = 0; i < MAX_FRAMES * 4; i++)
         rt_phono_pcm[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;

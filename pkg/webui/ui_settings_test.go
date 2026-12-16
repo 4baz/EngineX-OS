@@ -2037,6 +2037,8 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 	}{
 		{"phonoA=2mv&phonoB=5mv", "2mv", "5mv"},
 		{"phono_a=10MV&phono_b=20Mv", "10mv", "20mv"},
+		{"phonoA=0.316v&phonoB=1.228v", "0.316v", "1.228v"},
+		{"phono_a=1.228V&phono_b=0.316V", "1.228v", "0.316v"},
 		{"phonoA=line&phonoB=line", "line", "line"},
 	} {
 		code, v := uiPost(t, srv.URL, tc.query)
@@ -2092,7 +2094,7 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 		if err := os.WriteFile(compatPath, []byte(tc.compat), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, badPost := range []string{"phonoA=5mv", "phonoB=20mv", "phono_a=2mv", "phono_b=10mv"} {
+		for _, badPost := range []string{"phonoA=5mv", "phonoB=20mv", "phono_a=2mv", "phono_b=10mv", "phonoA=0.316v", "phonoB=1.228v"} {
 			if code, _ := uiPost(t, srv.URL, badPost); code != http.StatusBadRequest {
 				t.Fatalf("%s POST %s: got code=%d, want 400 Bad Request", tc.name, badPost, code)
 			}
@@ -2125,6 +2127,40 @@ func TestPhonoOutputSettingAndBoardGate(t *testing.T) {
 	if !strings.Contains(html, "const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M']") ||
 		!strings.Contains(html, "!(v.player&&phonoPlayers.includes(v.board))") {
 		t.Fatal("pkg/webui/index.html must require explicit standalone player board for phono controls")
+	}
+}
+
+func TestReverbOffTailSetting(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{UIDir: dir, StateDir: t.TempDir(), AccessToken: "fixture"}, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.ReverbOffTail != "off" {
+		t.Fatalf("default reverbOffTail: code=%d got=%q", code, v.ReverbOffTail)
+	}
+	for _, mode := range []string{"5-8s", "8-12s", "follow", "off"} {
+		code, v := uiPost(t, srv.URL, "reverbOffTail="+mode)
+		if code != 200 || v.ReverbOffTail != mode {
+			t.Fatalf("POST reverbOffTail=%s: code=%d got=%q", mode, code, v.ReverbOffTail)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "off" {
+			if strings.Contains(string(b), "reverb_off_tail=") {
+				t.Fatalf("default off must be omitted from settings.conf:\n%s", b)
+			}
+		} else if !strings.Contains(string(b), "reverb_off_tail="+mode+"\n") {
+			t.Fatalf("settings.conf missing reverb_off_tail=%s:\n%s", mode, b)
+		}
+	}
+	for _, bad := range []string{"reverbOffTail=99s", "reverb_off_tail=infinite"} {
+		if code, _ := uiPost(t, srv.URL, bad); code != http.StatusBadRequest {
+			t.Fatalf("invalid %s accepted with code=%d", bad, code)
+		}
 	}
 }
 
@@ -2697,5 +2733,150 @@ func TestAppleMusicNativeFallbackStatus(t *testing.T) {
 		if err != nil || json.Unmarshal(b, &v) != nil || v.Helper == nil || *v.Helper != enabled || strings.Contains(string(b), "helper.invalid") || strings.Contains(string(b), "fixture-only-token") {
 			t.Fatalf("expected helper availability %t without endpoint or credentials", enabled)
 		}
+	}
+}
+
+func TestJogNudgeCurveAndMaxSetting(t *testing.T) {
+	origCompat := deviceCompatiblePath
+	t.Cleanup(func() { deviceCompatiblePath = origCompat })
+
+	// 1. Standalone player (SC6000 / JP13): defaults, round-trip, invalid rejection, settings_copy export.
+	dir := t.TempDir()
+	compat := filepath.Join(dir, "compatible")
+	if err := os.WriteFile(compat, []byte("inmusic,jp13\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat
+
+	srv := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.JogNudgeCurve != "stock" || v.JogNudgeMax != "100" {
+		t.Fatalf("unexpected defaults on JP13: code=%d curve=%q max=%q", code, v.JogNudgeCurve, v.JogNudgeMax)
+	}
+	for _, q := range []string{"jogNudgeCurve=invalid", "jogNudgeMax=250", "jogNudgeMax=0"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 400 {
+			t.Fatalf("expected 400 for %s, got %d", q, code)
+		}
+	}
+	if code, v := uiPost(t, srv.URL, "jogNudgeCurve=cdj&jogNudgeMax=150"); code != 200 || v.JogNudgeCurve != "cdj" || v.JogNudgeMax != "150" {
+		t.Fatalf("set cdj/150 failed: code=%d curve=%q max=%q", code, v.JogNudgeCurve, v.JogNudgeMax)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || !slices.Contains(splitLines(conf), "jog_nudge_curve=cdj") || !slices.Contains(splitLines(conf), "jog_nudge_max=150") {
+		t.Fatalf("settings.conf missing jog_nudge_*: %q %v", string(conf), err)
+	}
+	// Reload persists across server restart and exports in copyUIExport.
+	fresh := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer fresh.Close()
+	loaded := fresh.loadUI()
+	if loaded.JogNudgeCurve != "cdj" || loaded.JogNudgeMax != "150" {
+		t.Fatalf("lost on reload: curve=%q max=%q", loaded.JogNudgeCurve, loaded.JogNudgeMax)
+	}
+	exported := copyUIExport(loaded)
+	if string(exported["jogNudgeCurve"]) != `"cdj"` || string(exported["jogNudgeMax"]) != `"150"` {
+		t.Fatalf("expected jogNudge* in copyUIExport, got %s %s", exported["jogNudgeCurve"], exported["jogNudgeMax"])
+	}
+	if !copyUISupported("jogNudgeCurve", "SC6000") || !copyUISupported("jogNudgeMax", "SC5000M") {
+		t.Fatal("jogNudge* must be supported on player boards")
+	}
+	if copyUISupported("jogNudgeCurve", "PRIME4") || copyUISupported("jogNudgeMax", "SCLIVE4") {
+		t.Fatal("jogNudge* must be skipped on non-player boards")
+	}
+
+	// 2. Non-player console (SCLIVE4 / JP21): rejects non-default curve/max and clamps stored values to stock.
+	dir2 := t.TempDir()
+	compat2 := filepath.Join(dir2, "compatible")
+	if err := os.WriteFile(compat2, []byte("inmusic,jp21\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat2
+	if err := os.WriteFile(filepath.Join(dir2, "settings.conf"), []byte("jog_nudge_curve=cdj\njog_nudge_max=200\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv2 := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir2, StateDir: t.TempDir()}, nil))
+	defer srv2.Close()
+	if code, v := uiPost(t, srv2.URL, ""); code != 200 || v.JogNudgeCurve != "stock" || v.JogNudgeMax != "100" {
+		t.Fatalf("console must clamp jogNudge* to stock/100: code=%d curve=%q max=%q", code, v.JogNudgeCurve, v.JogNudgeMax)
+	}
+	for _, q := range []string{"jogNudgeCurve=cdj", "jogNudgeMax=150"} {
+		if code, _ := uiPost(t, srv2.URL, q); code != 400 {
+			t.Fatalf("console must reject %s with 400, got %d", q, code)
+		}
+	}
+}
+
+func TestSrcModeSetting(t *testing.T) {
+	origCompat := deviceCompatiblePath
+	t.Cleanup(func() { deviceCompatiblePath = origCompat })
+
+	// 1. Standalone player (SC5000M / JP08): default sinc omitted from settings.conf, cubic round-trips, invalid 400.
+	dir := t.TempDir()
+	compat := filepath.Join(dir, "compatible")
+	if err := os.WriteFile(compat, []byte("inmusic,jp08\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat
+
+	srv := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+
+	if code, v := uiPost(t, srv.URL, ""); code != 200 || v.SrcMode != "sinc" {
+		t.Fatalf("unexpected default srcMode on JP08: code=%d mode=%q", code, v.SrcMode)
+	}
+	for _, q := range []string{"srcMode=invalid", "srcMode=minphase", "src_mode=2"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 400 {
+			t.Fatalf("expected 400 for %s, got %d", q, code)
+		}
+	}
+	if code, v := uiPost(t, srv.URL, "srcMode=cubic"); code != 200 || v.SrcMode != "cubic" {
+		t.Fatalf("set cubic failed: code=%d mode=%q", code, v.SrcMode)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || !slices.Contains(splitLines(conf), "src_mode=cubic") {
+		t.Fatalf("settings.conf missing src_mode=cubic: %q %v", string(conf), err)
+	}
+	fresh := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer fresh.Close()
+	loaded := fresh.loadUI()
+	if loaded.SrcMode != "cubic" {
+		t.Fatalf("lost srcMode on reload: %q", loaded.SrcMode)
+	}
+	exported := copyUIExport(loaded)
+	if string(exported["srcMode"]) != `"cubic"` {
+		t.Fatalf("expected srcMode in copyUIExport, got %s", exported["srcMode"])
+	}
+	if !copyUISupported("srcMode", "SC5000M") || !copyUISupported("srcMode", "SC6000") {
+		t.Fatal("srcMode must be supported on player boards")
+	}
+	if copyUISupported("srcMode", "PRIME4") || copyUISupported("srcMode", "SCLIVE4") {
+		t.Fatal("srcMode must be skipped on non-player boards")
+	}
+	// Switching back to stock sinc omits src_mode= from settings.conf.
+	if code, v := uiPost(t, srv.URL, "srcMode=sinc"); code != 200 || v.SrcMode != "sinc" {
+		t.Fatalf("reset to sinc failed: code=%d mode=%q", code, v.SrcMode)
+	}
+	conf, err = os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || strings.Contains(string(conf), "src_mode=") {
+		t.Fatalf("default sinc must be omitted from settings.conf: %q %v", string(conf), err)
+	}
+
+	// 2. Non-player console (PRIME4 / JC11): rejects cubic with 400 and clamps stored cubic to sinc.
+	dir2 := t.TempDir()
+	compat2 := filepath.Join(dir2, "compatible")
+	if err := os.WriteFile(compat2, []byte("inmusic,jc11\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceCompatiblePath = compat2
+	if err := os.WriteFile(filepath.Join(dir2, "settings.conf"), []byte("src_mode=cubic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv2 := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir2, StateDir: t.TempDir()}, nil))
+	defer srv2.Close()
+	if code, v := uiPost(t, srv2.URL, ""); code != 200 || v.SrcMode != "sinc" {
+		t.Fatalf("console must clamp srcMode to sinc: code=%d mode=%q", code, v.SrcMode)
+	}
+	if code, _ := uiPost(t, srv2.URL, "srcMode=cubic"); code != 400 {
+		t.Fatalf("console must reject srcMode=cubic with 400, got %d", code)
 	}
 }

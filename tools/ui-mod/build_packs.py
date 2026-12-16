@@ -5546,6 +5546,10 @@ SERVICES_MAIN = """
 	property int scFxTimeMs: 500
 	property int scFxSelectTimeoutMs: 3000
 	property int scFxKnobStep: 3
+	property string scReverbOffTail: "off"
+	property string scNudgeCurve: "stock"
+	property string scNudgeMax: "100"
+	property string scSrcMode: "sinc"
 	property bool scFxSelectorAvailable: false
 	property bool scColorFxAvailable: false
 	property bool scFxMasterBypassed: false
@@ -5564,13 +5568,14 @@ SERVICES_MAIN = """
 		const prev = layer === "A" ? scPhonoA : scPhonoB
 		const key = layer === "A" ? "phonoA" : "phonoB"
 		if (nextVal === prev) return
-		if (prev !== "line" && nextVal !== "line") {
+		const isPhono = function(v) { return v === "2mv" || v === "5mv" || v === "10mv" || v === "20mv" }
+		if (isPhono(prev) === isPhono(nextVal)) {
 			if (layer === "A") scPhonoA = nextVal
 			else scPhonoB = nextVal
 			root.scCall(key + "=" + nextVal)
 			return
 		}
-		const toPhono = nextVal !== "line"
+		const toPhono = isPhono(nextVal)
 		const title = scT(toPhono ? "Enable PHONO Output" : "Switch to LINE Output")
 		const message = scT(toPhono
 			? "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
@@ -6898,6 +6903,10 @@ SERVICES_MAIN = """
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			else if (key === "fxKnobStep") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
+			else if (key === "reverbOffTail" || key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) scReverbOffTail = val }
+			else if (key === "jogNudgeCurve" || key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) scNudgeCurve = scIsPlayerBoard ? val : "stock" }
+			else if (key === "jogNudgeMax" || key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) scNudgeMax = scIsPlayerBoard ? val : "100" }
+			else if (key === "srcMode" || key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) scSrcMode = scIsPlayerBoard ? val : "sinc" }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "fineTempoMode") scFineTempoMode = on
@@ -7537,6 +7546,14 @@ SERVICES_MAIN = """
 			else if (v.fx_select_timeout_ms !== undefined) { const t = parseInt(v.fx_select_timeout_ms); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			if (v.fxKnobStep !== undefined) { const s = parseInt(v.fxKnobStep); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
+			if (v.reverbOffTail !== undefined) { if (["off", "5-8s", "8-12s", "follow"].indexOf(v.reverbOffTail) >= 0) scReverbOffTail = v.reverbOffTail }
+			else if (v.reverb_off_tail !== undefined) { if (["off", "5-8s", "8-12s", "follow"].indexOf(v.reverb_off_tail) >= 0) scReverbOffTail = v.reverb_off_tail }
+			if (v.jogNudgeCurve !== undefined) { if (["stock", "cdj"].indexOf(v.jogNudgeCurve) >= 0) scNudgeCurve = scIsPlayerBoard ? v.jogNudgeCurve : "stock" }
+			else if (v.jog_nudge_curve !== undefined) { if (["stock", "cdj"].indexOf(v.jog_nudge_curve) >= 0) scNudgeCurve = scIsPlayerBoard ? v.jog_nudge_curve : "stock" }
+			if (v.jogNudgeMax !== undefined) { if (["100", "150", "200"].indexOf(String(v.jogNudgeMax)) >= 0) scNudgeMax = scIsPlayerBoard ? String(v.jogNudgeMax) : "100" }
+			else if (v.jog_nudge_max !== undefined) { if (["100", "150", "200"].indexOf(String(v.jog_nudge_max)) >= 0) scNudgeMax = scIsPlayerBoard ? String(v.jog_nudge_max) : "100" }
+			if (v.srcMode !== undefined) { if (["sinc", "cubic"].indexOf(v.srcMode) >= 0) scSrcMode = scIsPlayerBoard ? v.srcMode : "sinc" }
+			else if (v.src_mode !== undefined) { if (["sinc", "cubic"].indexOf(v.src_mode) >= 0) scSrcMode = scIsPlayerBoard ? v.src_mode : "sinc" }
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
@@ -7665,8 +7682,8 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
-			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
-			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
+			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
+			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
@@ -7692,6 +7709,10 @@ SERVICES_MAIN = """
 			else if (key === "fx_time_ms" && line.trim().indexOf("fx_time_ms=") === 0) fxMs = scFxMsInteger(line.trim().slice(11))
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
 			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
+			else if (key === "reverb_off_tail") { if (["off", "5-8s", "8-12s", "follow"].indexOf(val) >= 0) root.scReverbOffTail = val }
+			else if (key === "jog_nudge_curve") { if (["stock", "cdj"].indexOf(val) >= 0) root.scNudgeCurve = root.scIsPlayerBoard ? val : "stock" }
+			else if (key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) root.scNudgeMax = root.scIsPlayerBoard ? val : "100" }
+			else if (key === "src_mode") { if (["sinc", "cubic"].indexOf(val) >= 0) root.scSrcMode = root.scIsPlayerBoard ? val : "sinc" }
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
 			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)
@@ -10732,16 +10753,16 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		EntryBase.ListEntry {
 			text: "Layer A Output"
 			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
+			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
+			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoA))]
 			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
 		},
 		EntryBase.ListEntry {
 			text: "Layer B Output"
 			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
+			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
+			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoB))]
 			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
 		},
@@ -10753,6 +10774,16 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
 			font.pixelSize: 16
 			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_OutputSrc"
+			text: "Output Resampler"
+			visible: root.scIsPlayerBoard && !root.scOff("src-mode")
+			entryWidth: 180
+			readonly property var ids: ["sinc", "cubic"]
+			values: ["5.4 Sinc", "5.3 Cubic"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scSrcMode))]
+			onSelected: function(index) { if (ids[index] !== root.scSrcMode) root.scRestartCall("srcMode=" + ids[index]) }
 		},
 """
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
@@ -10820,6 +10851,15 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			values: ["Slowest", "Slow", "Normal", "Fast", "Fastest"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scFxKnobStep))]
 			onSelected: function(index) { root.scCall("fxKnobStep=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Reverb Off Tail"
+			visible: ["JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20", "JP21"].indexOf(root.scBoard) >= 0 && !root.scOff("reverb-tail")
+			entryWidth: 180
+			readonly property var ids: ["off", "5-8s", "8-12s", "follow"]
+			values: ["Off", "5-8 s", "8-12 s", "Follow Knob"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scReverbOffTail))]
+			onSelected: function(index) { root.scCall("reverbOffTail=" + ids[index]) }
 		},
 """)
 
@@ -11479,6 +11519,26 @@ JOG_INVERT_ENTRIES = """
 			values: ["Off", "On"]
 			currentValue: values[root.scReverseJogRight ? 1 : 0]
 			onSelected: function(index) { root.scCall("jogInvertRight=" + index) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_JogNudgeCurve"
+			text: "Jog Nudge Curve"
+			visible: root.scIsPlayerBoard && !root.scOff("jog-nudge")
+			entryWidth: 160
+			readonly property var ids: ["stock", "cdj"]
+			values: ["Stock", "CDJ"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scNudgeCurve))]
+			onSelected: function(index) { root.scCall("jogNudgeCurve=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_JogNudgeMax"
+			text: "Jog Max Bend"
+			visible: root.scIsPlayerBoard && !root.scOff("jog-nudge")
+			entryWidth: 160
+			readonly property var ids: ["100", "150", "200"]
+			values: ["100%", "150%", "200%"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scNudgeMax))]
+			onSelected: function(index) { root.scCall("jogNudgeMax=" + ids[index]) }
 		},
 """
 

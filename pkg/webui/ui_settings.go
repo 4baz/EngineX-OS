@@ -235,7 +235,11 @@ var (
 	uiFxTimeModes         = []string{"beats", "ms"}
 	uiFxSelectTimeouts    = []int{0, 1500, 3000, 5000, 8000}
 	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
-	uiPhonoModes          = []string{"line", "2mv", "5mv", "10mv", "20mv"}
+	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
+	uiJogNudgeCurves      = []string{"stock", "cdj"}
+	uiJogNudgeMaxes       = []string{"100", "150", "200"}
+	uiSrcModes            = []string{"sinc", "cubic"}
+	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
 	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
 	uiMixstreamFxChoices = []string{
@@ -472,8 +476,8 @@ type uiSettings struct {
 	// default, also for a missing or unknown value) or "beatgridx". It is derived on every load and save, never stored on its own, so
 	// the deck and the Web Console cannot disagree.
 	Analyzer string `json:"analyzer"`
-	// PhonoA / PhonoB configure native inverse-RIAA PHONO output per layer on Gen-1
-	// standalone players ("line", "2mv", "5mv", "10mv", "20mv"). Default "line".
+	// PhonoA / PhonoB configure native Line output level / inverse-RIAA PHONO per layer on Gen-1
+	// standalone players ("line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
 	PhonoB string `json:"phonoB"`
 	// OmniSource adds every mounted drive's playlists and tracks, and the other
@@ -590,6 +594,17 @@ type uiSettings struct {
 	FxTimeMs             int      `json:"fxTimeMs"`
 	FxSelectTimeoutMs    int      `json:"fxSelectTimeoutMs"`
 	FxKnobStep           int      `json:"fxKnobStep"`
+	// ReverbOffTail (#369): Classic Beat FX Reverb tail decay after switching FX OFF
+	// ("off" stock, "5-8s", "8-12s", or "follow" knob). Default "off".
+	ReverbOffTail string `json:"reverbOffTail"`
+	// JogNudgeCurve / JogNudgeMax (#391): outer-ring jog nudge curve ("stock", "cdj")
+	// and max forward nudge bend ("100", "150", "200") on standalone players.
+	JogNudgeCurve string `json:"jogNudgeCurve"`
+	JogNudgeMax   string `json:"jogNudgeMax"`
+	// SrcMode (#464): 48->96 kHz ALSA output resampler on standalone players
+	// ("sinc" = stock 5.4.0 32-tap Kaiser sinc, "cubic" = classic 5.3.0 4-point Catmull-Rom;
+	// read at Engine startup so changing requires an Engine restart).
+	SrcMode string `json:"srcMode"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -709,7 +724,7 @@ func (s *Server) loadUI() uiSettings {
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
-		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		StagelinqTimeout: 5,
@@ -997,6 +1012,26 @@ func (s *Server) loadUI() uiSettings {
 		case "fx_knob_step":
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFxKnobSteps, n) {
 				v.FxKnobStep = n
+			}
+		case "reverb_off_tail":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiReverbOffTails, mode) {
+				v.ReverbOffTail = mode
+			}
+		case "jog_nudge_curve":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiJogNudgeCurves, mode) {
+				v.JogNudgeCurve = mode
+			}
+		case "jog_nudge_max":
+			mode := strings.TrimSpace(val)
+			if slices.Contains(uiJogNudgeMaxes, mode) {
+				v.JogNudgeMax = mode
+			}
+		case "src_mode":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiSrcModes, mode) {
+				v.SrcMode = mode
 			}
 		case "console_https":
 			v.ConsoleHTTPS = val == "1" || strings.EqualFold(val, "true")
@@ -1351,6 +1386,18 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.FxKnobStep != 3 && slices.Contains(uiFxKnobSteps, v.FxKnobStep) {
 		text += "fx_knob_step=" + strconv.Itoa(v.FxKnobStep) + "\n"
 	}
+	if v.ReverbOffTail != "" && v.ReverbOffTail != "off" && slices.Contains(uiReverbOffTails, v.ReverbOffTail) {
+		text += "reverb_off_tail=" + v.ReverbOffTail + "\n"
+	}
+	if v.JogNudgeCurve != "" && v.JogNudgeCurve != "stock" && slices.Contains(uiJogNudgeCurves, v.JogNudgeCurve) {
+		text += "jog_nudge_curve=" + v.JogNudgeCurve + "\n"
+	}
+	if v.JogNudgeMax != "" && v.JogNudgeMax != "100" && slices.Contains(uiJogNudgeMaxes, v.JogNudgeMax) {
+		text += "jog_nudge_max=" + v.JogNudgeMax + "\n"
+	}
+	if v.SrcMode != "" && v.SrcMode != "sinc" && slices.Contains(uiSrcModes, v.SrcMode) {
+		text += "src_mode=" + v.SrcMode + "\n"
+	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
 	}
@@ -1699,12 +1746,24 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	if !v.Player {
 		v.PhonoA = "line"
 		v.PhonoB = "line"
+		v.JogNudgeCurve = "stock"
+		v.JogNudgeMax = "100"
+		v.SrcMode = "sinc"
 	}
 	if v.PhonoA == "" {
 		v.PhonoA = "line"
 	}
 	if v.PhonoB == "" {
 		v.PhonoB = "line"
+	}
+	if v.JogNudgeCurve == "" {
+		v.JogNudgeCurve = "stock"
+	}
+	if v.JogNudgeMax == "" {
+		v.JogNudgeMax = "100"
+	}
+	if v.SrcMode == "" {
+		v.SrcMode = "sinc"
 	}
 	v.SdHighSpeedPending = s.sdHighSpeedPending(v.SdHighSpeed)
 	v.FourDeckRoleActive = s.activeRole(v)
@@ -2412,6 +2471,76 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.FxKnobStep = n
+	}
+	if q.Has("reverbOffTail") || q.Has("reverb_off_tail") {
+		raw := q.Get("reverbOffTail")
+		if !q.Has("reverbOffTail") {
+			raw = q.Get("reverb_off_tail")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiReverbOffTails, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ReverbOffTail = mode
+	}
+	if q.Has("jogNudgeCurve") || q.Has("jog_nudge_curve") {
+		raw := q.Get("jogNudgeCurve")
+		if !q.Has("jogNudgeCurve") {
+			raw = q.Get("jog_nudge_curve")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiJogNudgeCurves, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "stock" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("jog nudge curve is only supported on standalone players"))
+			return
+		}
+		v.JogNudgeCurve = mode
+	}
+	if q.Has("jogNudgeMax") || q.Has("jog_nudge_max") {
+		raw := q.Get("jogNudgeMax")
+		if !q.Has("jogNudgeMax") {
+			raw = q.Get("jog_nudge_max")
+		}
+		mode := strings.TrimSpace(raw)
+		if !slices.Contains(uiJogNudgeMaxes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "100" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("jog max bend is only supported on standalone players"))
+			return
+		}
+		v.JogNudgeMax = mode
+	}
+	if q.Has("srcMode") || q.Has("src_mode") {
+		raw := q.Get("srcMode")
+		if !q.Has("srcMode") {
+			raw = q.Get("src_mode")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiSrcModes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "sinc" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("output resampler choice is only supported on standalone players"))
+			return
+		}
+		v.SrcMode = mode
 	}
 	var (
 		hasBroadcast bool
