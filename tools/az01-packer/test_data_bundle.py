@@ -419,9 +419,9 @@ class DataBundleTest(unittest.TestCase):
         ehook64.unlink()
         with self.assertRaises(SystemExit):
             self.build('out-shadow-nohook', prefix='PRIME4G2', suite=suite64, hook=hook64, apfs_shadow=shadow)
-        # build-release.sh ships it only in a lab build, and only on the AZ04 line.
+        # build-release.sh builds and packages apfs-shadow on the AZ04 line only (off by default at runtime).
         release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
-        self.assertIn('ENGINEX_LAB_APFS_SHADOW:-0}" = 1', release_sh)
+        self.assertIn('./cmd/apfs-shadow', release_sh)
         az04_line = next(l for l in release_sh.splitlines() if '--hook "$WORK/hooks64/libengine-ui-hook.so"' in l)
         armhf_line = next(l for l in release_sh.splitlines() if '--hook "$WORK/hooks32/libengine-ui-hook.so"' in l)
         self.assertIn('$APFS_SHADOW_ARG', az04_line)

@@ -143,12 +143,9 @@ CROSS=$CROSS64 OUT=$WORK/hooks64/libedisksd-hook.so sh tools/edisksd-hook/build.
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-aacenc sh tools/aacenc/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-avdec sh tools/avdec/build.sh
 # Read-only APFS on AZ04 (docs/apfs-shadow.md): static arm64 driver packaged for PRIME 4 G2 / SYSTEM ONE
-# only, off by default until opted in via Settings ("APFS drives (read-only, experimental)").
-APFS_SHADOW_ARG=
-if [ "${ENGINEX_LAB_APFS_SHADOW:-0}" = 1 ]; then
-    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$WORK/apfs-shadow-arm64" ./cmd/apfs-shadow
-    APFS_SHADOW_ARG="--apfs-shadow $WORK/apfs-shadow-arm64"
-fi
+# only, off by default at runtime until opted in via "APFS drives (read-only, experimental)".
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$WORK/apfs-shadow-arm64" ./cmd/apfs-shadow
+APFS_SHADOW_ARG="--apfs-shadow $WORK/apfs-shadow-arm64"
 FSCK64_PATH=${FSCK64:-}
 if [ -z "$FSCK64_PATH" ]; then
     for candidate in "$(dirname "$FSCK")/fsck.hfsplus-arm64" kernel-modules/out-arm64/sbin/fsck.hfsplus; do

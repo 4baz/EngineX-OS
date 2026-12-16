@@ -676,6 +676,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
+            "scApfsShadow": "apfsShadow",  # #444 AZ04 opt-in read-only APFS
             "scFourDeckOn": "fourDeckWaveform",  # #201 Show Linked Player, through scRestartCall
         }
         for version, skin in (("5.4.0", "Embedded"),):
@@ -10959,8 +10960,17 @@ scParseSettingsConf("read_only_media=false\\n"); assert.equal(root.scReadOnlyMed
 scParseSettingsConf("read_only_media=ask\\n"); assert.equal(root.scReadOnlyMedia, "ask");
 scParseSettingsConf("read_only_media=normal\\n"); assert.equal(root.scReadOnlyMedia, "normal");
 scParseSettingsConf("lang=en\\n"); assert.equal(root.scReadOnlyMedia, "ask");
+assert.equal(root.scApfsShadow, false);
+scParseSettingsConf("apfs_shadow=1\\n"); assert.equal(root.scApfsShadow, true);
+scParseSettingsConf("apfs_shadow=0\\n"); assert.equal(root.scApfsShadow, false);
+scParseSettingsConf("apfs_shadow=true\\n"); assert.equal(root.scApfsShadow, true);
+scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
 """
         subprocess.run(["node", "-e", script], check=True)
+        self.assertIn('objectName: "EngineX_ApfsShadow"', bp.LIBRARY_ENTRIES)
+        self.assertIn('visible: root.scIsAZ04', bp.APFS_SHADOW_ENTRY)
+        self.assertIn('"APFS drives (read-only, experimental)"', bp.APFS_SHADOW_ENTRY)
+        self.assertRegex(tsv, r"(?m)^APFS drives \(read-only, experimental\)\t[^\t]+\t[^\t]+\t[^\t]+$")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
     def test_read_only_insert_popup_poll_reply_and_timeout_466(self):

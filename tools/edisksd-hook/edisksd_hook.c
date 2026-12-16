@@ -1229,6 +1229,9 @@ static const char *apfs_fuse_path(void) {
 // it runs only from the data bundle and only when the opt-in file exists, and never when apfs-fuse
 // is there. Like apfs-fuse it mounts on the stage and stays until the volume is unmounted, so the
 // rest of the APFS flow (record, library view, Eject, pull) is shared.
+#ifndef MEDIA_SETTINGS
+#define MEDIA_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
 #ifndef APFS_SHADOW_BUNDLE
 #define APFS_SHADOW_BUNDLE "/data/enginex/bundle/bin/apfs-shadow"
 #endif
@@ -1240,11 +1243,34 @@ static const char *apfs_fuse_path(void) {
 #endif
 // The mapper name apfs-shadow gives every device it creates (internal/shadowmount MapperPrefix).
 #define APFS_SHADOW_MAPPER_PREFIX "enginex-apfs-"
-static const char *apfs_shadow_enabled(const char *opt_in,const char *bin) {
-    return (!access(opt_in,F_OK)&&!access(bin,X_OK))?bin:NULL;
+// Opt-in policy for AZ04 shadow APFS (off by default):
+// 1. If settings.conf has apfs_shadow=<val>, that setting is authoritative (1/true = on, else off).
+// 2. Otherwise fall back to the lab marker file /data/enginex/apfs-shadow.enable.
+// Fails closed (off) on read error or missing executable binary.
+static const char *apfs_shadow_enabled_cfg(const char *settings_path,const char *opt_in,const char *bin) {
+    if(!bin||access(bin,X_OK)!=0)return NULL;
+    if(settings_path&&*settings_path) {
+        FILE *f=fopen(settings_path,"re");
+        if(f) {
+            char *line=NULL;size_t cap=0;int found=0,on=0;
+            while(getline(&line,&cap,f)>=0) {
+                line[strcspn(line,"\r\n")]=0;
+                if(strncmp(line,"apfs_shadow=",12))continue;
+                const char *val=line+12;
+                found=1;
+                on=(!strcmp(val,"1")||!strcasecmp(val,"true"));
+            }
+            if(!feof(f)){found=1;on=0;}
+            free(line);fclose(f);
+            if(found)return on?bin:NULL;
+        } else if(errno!=ENOENT) {
+            return NULL;
+        }
+    }
+    return (opt_in&&!access(opt_in,F_OK))?bin:NULL;
 }
 #ifndef APFS_SHADOW_PATH
-static const char *apfs_shadow_path(void){return apfs_shadow_enabled(APFS_SHADOW_OPT_IN,APFS_SHADOW_BUNDLE);}
+static const char *apfs_shadow_path(void){return apfs_shadow_enabled_cfg(MEDIA_SETTINGS,APFS_SHADOW_OPT_IN,APFS_SHADOW_BUNDLE);}
 #define APFS_SHADOW_PATH apfs_shadow_path
 #endif
 // A Go runtime reserves several hundred MiB of address space before it allocates anything; its heap
@@ -3143,8 +3169,8 @@ static int apfs_build_opts(char *out,size_t outsz,const char *orig_opts,unsigned
     return 0;
 }
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window);
-// 0: the APFS volume is mounted on target, pre-vis + view setup completed, and post_lock has been released.
-static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window) {
+// 0: the APFS volume is mounted on target, pre-vis + view setup completed (unless pure_ro), and post_lock has been released.
+static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window,int pure_ro) {
     int shadow=0;
     const char *drv=apfs_driver(&shadow);
     const char *source=mnt_context_get_source(ctx),*target=mnt_context_get_target(ctx);
@@ -3216,7 +3242,10 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     int64_t pre_dl=deadline-POST_RESERVE_MS;
     int pre=0;
     seeded_hint[0]=0;
-    if(budget(pre_dl)) {
+    if(pure_ro) {
+        // #466/#477: DJ asked for pure read-only; skip rekordbox conversion and writable /data overlay.
+        pre=0;
+    } else if(budget(pre_dl)) {
         note("no time left to convert before the mount on",target,0);
         pre=2;
     } else {
@@ -3283,8 +3312,12 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     mnt_context_set_syscall_status(ctx,0);
     note(shadow?"APFS volume mounted read-only through apfs-shadow on":"APFS volume mounted read-only through apfs-fuse on",target,0);
     clear_eject(EJECTED,target);clear_eject(EJECTING,target);
-    after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
-    if(pre==4)start_import(target);
+    if(!pure_ro) {
+        after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
+        if(pre==4)start_import(target);
+    } else {
+        release_post();
+    }
     return 0;
 }
 static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *rec,int (*real)(struct libmnt_context *)) {
@@ -3506,7 +3539,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
     int apfs_shadow=0;
     if(vt&&volume(vt)&&apfs_driver(&apfs_shadow)&&apfs_requested(ctx,src)) {
-        if(!apfs_mount_flow(ctx,deadline,whole_window)) {
+        if(!apfs_mount_flow(ctx,deadline,whole_window,want_ro)) {
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
             reap_abandoned();

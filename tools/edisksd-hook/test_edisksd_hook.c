@@ -3593,14 +3593,26 @@ static void test_apfs_unit(const char *root) {
     assert(!strcmp(opts,"ro,nosuid,nodev,subtype=apfs,allow_other,noexec"));
     assert(!apfs_build_opts(opts,sizeof opts,"",MS_NOEXEC));
     assert(!strcmp(opts,"ro,nosuid,nodev,subtype=apfs,allow_other,noexec"));
-    // apfs-shadow is a lab opt-in: it needs both its opt-in file and its binary, and apfs-fuse wins.
-    char optin[PATH_MAX],sbin[PATH_MAX],fbin[PATH_MAX];int shadow=7;
-    join(optin,root,"apfs-shadow.enable");join(sbin,root,"apfs-shadow-bin");join(fbin,root,"apfs-fuse-bin");
-    assert(!apfs_shadow_enabled(optin,sbin));
+    // apfs-shadow is opt-in and off by default: settings.conf apfs_shadow=1 enables it,
+    // apfs_shadow=0 explicitly disables it even if the legacy marker file exists, absent falls back
+    // to the marker file, and apfs-fuse always wins where it exists.
+    char optin[PATH_MAX],sbin[PATH_MAX],fbin[PATH_MAX],cfg[PATH_MAX];int shadow=7;
+    join(optin,root,"apfs-shadow.enable");join(sbin,root,"apfs-shadow-bin");join(fbin,root,"apfs-fuse-bin");join(cfg,root,"apfs-settings.conf");
+    assert(!apfs_shadow_enabled_cfg(cfg,optin,sbin));
     write_file(sbin,"#!/bin/sh\n");assert(!chmod(sbin,0700));
-    assert(!apfs_shadow_enabled(optin,sbin));                     // installed but not opted in
-    write_file(optin,"");assert(apfs_shadow_enabled(optin,sbin)==sbin);
-    assert(!chmod(sbin,0600)&&!apfs_shadow_enabled(optin,sbin));  // opted in but not executable
+    assert(!apfs_shadow_enabled_cfg(cfg,optin,sbin));            // installed, neither setting nor marker -> off
+    write_file(cfg,"lang=en\n");
+    assert(!apfs_shadow_enabled_cfg(cfg,optin,sbin));            // key absent, no marker -> off
+    write_file(cfg,"apfs_shadow=1\n");
+    assert(apfs_shadow_enabled_cfg(cfg,optin,sbin)==sbin);       // setting enabled -> on
+    write_file(cfg,"apfs_shadow=true\n");
+    assert(apfs_shadow_enabled_cfg(cfg,optin,sbin)==sbin);
+    write_file(optin,"");
+    write_file(cfg,"apfs_shadow=0\n");
+    assert(!apfs_shadow_enabled_cfg(cfg,optin,sbin));            // explicit setting off overrides legacy marker
+    unlink(cfg);
+    assert(apfs_shadow_enabled_cfg(cfg,optin,sbin)==sbin);       // absent settings.conf falls back to legacy marker
+    assert(!chmod(sbin,0600)&&!apfs_shadow_enabled_cfg(cfg,optin,sbin)); // opted in but not executable
     assert(!chmod(sbin,0700));
     test_apfs_bin[0]=0;test_apfs_shadow_bin[0]=0;
     assert(!apfs_driver(&shadow)&&shadow==0);
@@ -3850,7 +3862,23 @@ static void test_apfs_policy(const char *root,const char *self_exe) {
     assert(!mnt_context_mount(&c)&&c.mount_calls==1&&!strcmp(c.last_mount_fstype,"apfs")&&!access(logf,F_OK));
     assert(count_runtime("apfs-")==0&&hfs_gen2_find_record(target,&rec));
     assert(!unmount_dispatch(&c,real_unmount));mnt_free_context(&c);
-    unsetenv("TEST_APFS_FAIL");test_apfs_shadow_bin[0]=0;
+    unsetenv("TEST_APFS_FAIL");
+    // 5d. Pure read-only media mode (read_only_media=always) with apfs-shadow enabled: still mounts
+    //     through apfs-shadow (not stock mount), skips rekordbox conversion and writable /data overlay.
+    write_file(media_settings,"read_only_media=always\n");
+    snprintf(test_hfs_target,sizeof test_hfs_target,"%s",target);
+    unlink(logf);unlink(pidf);unlink(exf);unlink(blog);views0=count_views();assert(!make_dirs(target));
+    memset(&c,0,sizeof c);c.target=target;c.source="/dev/sda1";mnt_context_set_fstype_pattern(&c,"apfs");
+    assert(!mnt_context_mount(&c)&&c.status==1&&c.mount_calls==0);
+    assert(access(blog,F_OK)==-1&&errno==ENOENT);
+    assert(count_views()==views0);
+    join(p,target,"Music/a.mp3");expect_file(p,"audio");
+    join(p,target,"Music/new");assert(open(p,O_WRONLY|O_CREAT|O_CLOEXEC,0600)<0&&errno==EROFS);
+    dpid=read_pidfile(pidf);assert(!hfs_gen2_find_record(target,&rec)&&rec.pid==dpid);
+    assert(!unmount_dispatch(&c,real_unmount));
+    assert(count_mounts(target)==0&&count_views()==views0&&kill(dpid,0)==-1&&errno==ESRCH&&hfs_gen2_find_record(target,&rec));
+    mnt_free_context(&c);unlink(media_settings);assert(!make_dirs(target));
+    test_apfs_shadow_bin[0]=0;
     snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",drv);
 
     // 6. Neighbours: HFS+, exFAT and a plain stick never reach apfs-fuse, even with it installed.

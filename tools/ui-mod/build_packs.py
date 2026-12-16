@@ -1811,6 +1811,7 @@ SERVICES_MAIN = """
 	property string scShadowMode: "auto" // from /v1/enginex/ui: auto (each slot by its source), engine or cdj (every source down one path)
 	property string scRbLibraryView: "folders" // folders, merged, device, onelibrary
 	property string scReadOnlyMedia: "ask" // ask, always, normal (#466, #477)
+	property bool scApfsShadow: false // PR #444: opt-in read-only APFS on AZ04 (off by default)
 	property string scMediaRoId: ""
 	property string scMediaRoDrive: ""
 	property int scMediaRoTimeoutMs: 10000
@@ -6738,6 +6739,7 @@ SERVICES_MAIN = """
 			else if (key === "shareDecks") scShareDecks = scIsPlayerBoard && on
 			else if (key === "rbLibraryView" && val) scRbLibraryView = val
 			else if (key === "readOnlyMedia" && val !== "") scReadOnlyMedia = scNormalizeReadOnlyMedia(val)
+			else if (key === "apfsShadow") scApfsShadow = on
 			else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val
 			else if (key === "aiBeatgrid") scAnalyzer = on ? "beatgridx" : "engine"
 			else if (key === "searchFields" || key === "search_fields") {
@@ -7254,6 +7256,7 @@ SERVICES_MAIN = """
 		scRbLibraryView = v.rbLibraryView || "folders"
 		if (v.readOnlyMedia !== undefined) scReadOnlyMedia = scNormalizeReadOnlyMedia(v.readOnlyMedia)
 		else if (v.read_only_media !== undefined) scReadOnlyMedia = scNormalizeReadOnlyMedia(v.read_only_media)
+		scApfsShadow = !!v.apfsShadow
 		scAnalyzer = v.analyzer === "beatgridx" ? "beatgridx" : "engine"
 		scKeepPlayhead(v.playhead || 0)
 		if (typeof scSyncSearchFields === "function") {
@@ -7434,6 +7437,7 @@ SERVICES_MAIN = """
 		scTracklistWaveform = true
 		root.scRbLibraryView = "folders"
 		root.scReadOnlyMedia = "ask"
+		root.scApfsShadow = false
 		root.scAnalyzer = "engine" // default: only analysis_engine=beatgridx selects BeatGridX; 5.4.0.2's ai_beatgrid is ignored, as in the hook (#10)
 		root.scReverseJogLeft = false
 		root.scReverseJogRight = false
@@ -7464,6 +7468,7 @@ SERVICES_MAIN = """
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "read_only_media") root.scReadOnlyMedia = root.scNormalizeReadOnlyMedia(val)
+			else if (key === "apfs_shadow") root.scApfsShadow = val === "1" || val.toLowerCase() === "true"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
 			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
@@ -10804,7 +10809,13 @@ READ_ONLY_MEDIA_ENTRY = """
 			},
 """
 
-LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY + READ_ONLY_MEDIA_ENTRY + ANALYZER_ENTRY
+APFS_SHADOW_ENTRY = switch_entry("APFS drives (read-only, experimental)", "scApfsShadow", "apfsShadow").replace(
+    "\t\t\ttext: ",
+    '\t\t\tobjectName: "EngineX_ApfsShadow"\n\t\t\tvisible: root.scIsAZ04\n\t\t\ttext: ',
+    1,
+)
+
+LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY + READ_ONLY_MEDIA_ENTRY + APFS_SHADOW_ENTRY + ANALYZER_ENTRY
 
 CUE_COUNTDOWN_ENTRY = switch_entry("Cue Countdown", "scCueCountdown", "cueCountdown")
 

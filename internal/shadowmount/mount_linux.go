@@ -334,6 +334,9 @@ func Mount(cfg Config) (*Mounted, error) {
 		table.Write(spec)
 		table.Write(p)
 	}
+	if vol.PartOff < 0 || vol.PartOff%512 != 0 {
+		return nil, fmt.Errorf("partition offset %d is not 512-byte aligned", vol.PartOff)
+	}
 	target(0, lay.MetaBlocks*spb, fmt.Sprintf("%d:%d 0", loopMajor, metaMinor))
 	target(lay.MetaBlocks*spb, lay.DataBlocks*spb, fmt.Sprintf("%d:%d %d", srcMaj, srcMin, vol.PartOff/512))
 
@@ -377,7 +380,7 @@ func Mount(cfg Config) (*Mounted, error) {
 	if cfg.NoExec {
 		flags |= unix.MS_NOEXEC
 	}
-	if err := unix.Mount(devPath, cfg.Target, "ext4", flags, ""); err != nil {
+	if err := unix.Mount(devPath, cfg.Target, "ext4", flags, "noload"); err != nil {
 		remove()
 		return nil, fmt.Errorf("mount: %w", err)
 	}

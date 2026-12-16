@@ -201,7 +201,7 @@ func Plan(root *Node, dataBlocks int64, opt Options) (*Image, error) {
 	meta := int64(0)
 	for {
 		total := meta + dataBlocks
-		if total > maxBlocks {
+		if total >= maxBlocks {
 			return nil, fmt.Errorf("shadowext4: device of %d blocks is too large", total)
 		}
 		groups := (total + blocksPerGroup - 1) / blocksPerGroup
@@ -209,6 +209,9 @@ func Plan(root *Node, dataBlocks int64, opt Options) (*Image, error) {
 		ipg = (ipg + inodesPerBlock - 1) / inodesPerBlock * inodesPerBlock
 		if ipg > maxInodesPerGroup {
 			return nil, fmt.Errorf("shadowext4: %d inodes do not fit %d block groups", highest, groups)
+		}
+		if groups*ipg >= 1<<32 {
+			return nil, fmt.Errorf("shadowext4: total inode count %d overflows 32-bit superblock field", groups*ipg)
 		}
 		im.ipg, im.itb, im.gdt = ipg, ipg/inodesPerBlock, (groups*32+BlockSize-1)/BlockSize
 		im.bbStart = 1 + im.gdt
@@ -256,7 +259,7 @@ func (in *ino) planFile(dataBlocks int64) error {
 		return fmt.Errorf("shadowext4: %q: negative size", n.Name)
 	}
 	fileBlocks := (n.Size + BlockSize - 1) / BlockSize
-	if fileBlocks > 1<<32 {
+	if fileBlocks >= 1<<32 {
 		return fmt.Errorf("shadowext4: %q is too large", n.Name)
 	}
 	end := int64(0)
@@ -388,10 +391,11 @@ func (im *Image) WriteTo(w io.WriterAt) (int64, error) {
 	}
 
 	// Block bitmaps are generated first because the descriptors need their free counts.
+	bm := make([]byte, BlockSize)
 	bitmaps := func(emit func(g int64, bm []byte)) {
 		k := 0
 		for g := int64(0); g < groups; g++ {
-			bm := make([]byte, BlockSize)
+			clear(bm)
 			lo, hi := g*blocksPerGroup, (g+1)*blocksPerGroup
 			end := min64(hi, lay.TotalBlocks)
 			used := int64(0)
@@ -465,7 +469,7 @@ func (im *Image) WriteTo(w io.WriterAt) (int64, error) {
 	}
 	bitmaps(func(g int64, bm []byte) { sw.put(im.bbStart+g, bm) })
 	for g := int64(0); g < groups; g++ {
-		bm := make([]byte, BlockSize)
+		clear(bm)
 		setBits(bm, 0, usedInodes[g])
 		setBits(bm, im.ipg, 8*BlockSize)
 		sw.put(im.ibStart+g, bm)

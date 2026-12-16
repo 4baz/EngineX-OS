@@ -251,4 +251,39 @@ func TestSmallAndLargeGeometry(t *testing.T) {
 	if lay := im.Layout(); lay.Groups != 8194 && lay.Groups != 8193 || lay.MetaBlocks > 60_000 {
 		t.Errorf("1 TiB layout: %+v", lay)
 	}
+	// A 2 TiB device (512 Mi blocks): metadata stays bounded (< 256 MiB) and writes cleanly.
+	var twoTB []*Node
+	for i := 0; i < 10_000; i++ {
+		twoTB = append(twoTB, file(fmt.Sprintf("track-%05d.flac", i), 4*BlockSize, Extent{0, 4, int64(100 + i*8)}))
+	}
+	im2, err := Plan(dir("", twoTB...), 1<<29, Options{Label: "TWO_TB"})
+	if err != nil {
+		t.Fatalf("2 TiB plan: %v", err)
+	}
+	lay2 := im2.Layout()
+	if lay2.Groups < 16384 || lay2.Groups > 16390 {
+		t.Errorf("2 TiB groups: %d", lay2.Groups)
+	}
+	if metaMiB := (lay2.MetaBlocks * BlockSize) >> 20; metaMiB > 256 {
+		t.Errorf("2 TiB metadata too large: %d MiB (%+v)", metaMiB, lay2)
+	}
+	var sink discardAt
+	written, err := im2.WriteTo(&sink)
+	if err != nil {
+		t.Fatalf("2 TiB WriteTo: %v", err)
+	}
+	if written <= 0 || written > lay2.MetaBlocks*BlockSize {
+		t.Errorf("2 TiB written bytes out of bounds: %d (meta %d)", written, lay2.MetaBlocks*BlockSize)
+	}
+	// Exactly maxBlocks (1<<32) would wrap 32-bit s_blocks_count to 0 and must be refused.
+	if _, err := Plan(dir(""), maxBlocks, Options{}); err == nil {
+		t.Errorf("total == 1<<32: accepted, would wrap uint32 s_blocks_count")
+	}
+	if _, err := Plan(dir("", file("huge", maxBlocks*BlockSize)), 1000, Options{}); err == nil {
+		t.Errorf("fileBlocks == 1<<32: accepted, would overflow 32-bit ee_block")
+	}
 }
+
+type discardAt struct{}
+
+func (*discardAt) WriteAt(p []byte, _ int64) (int, error) { return len(p), nil }

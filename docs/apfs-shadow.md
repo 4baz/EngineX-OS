@@ -1,13 +1,15 @@
-# Read-only APFS on AZ04 through shadow ext4 (lab prototype)
+# Read-only APFS on AZ04 through shadow ext4 (experimental, opt-in)
 
-Status: **opt-in lab prototype for PRIME 4 G2 / SYSTEM ONE. Not in a public release, and not yet run
-on an AZ04 deck.** It follows the RFC in `prototypes/apfs-shadow-ext4/` (PR #379) and its v1 scope.
+Status: **opt-in, off by default for PRIME 4 G2 / SYSTEM ONE (not yet run on physical AZ04 hardware).**
+Enable via **"APFS drives (read-only, experimental)"** in deck `Profile -> Library` or the Web Console.
+It follows the RFC in `prototypes/apfs-shadow-ext4/` (PR #379) and PR #444.
 
 ## Why
 
-The AZ04 kernel (`6.18.45-imb`) has no FUSE and loads no module from outside the root file system, so
-`apfs-fuse` (the Gen-1 path) cannot run there. It does have ext4, loop and dm-linear. `apfs-shadow`
-uses only those.
+The AZ04 5.4.0 stock kernel (`6.18.54-imb-2026-09-25-rt6`) has `# CONFIG_FUSE_FS is not set`, no `fuse.ko`,
+and loads no module from outside the root file system, so `apfs-fuse` (the Gen-1 / 32-bit Gen-2 path)
+cannot run there. It does have `CONFIG_EXT4_FS=y`, `CONFIG_BLK_DEV_LOOP=y`, and `CONFIG_BLK_DEV_DM=y`
+built in. `apfs-shadow` uses only those.
 
 ## How it works
 
@@ -19,7 +21,7 @@ For one inserted APFS stick, `apfs-shadow mount <partition> <mountpoint>`:
    directories and one inode per file, whose extents point at the APFS blocks. No file data is copied.
    The image has no name (`O_TMPFILE`), so nothing can be left behind in `/data/enginex/apfs-shadow`.
 3. **Glues** `[metadata image][APFS container]` with a read-only dm-linear table and **mounts** it
-   `ro,nosuid,nodev,noatime`. The device-mapper and loop ioctls are issued directly: the deck has no
+   `ro,nosuid,nodev,noatime,noload`. The device-mapper and loop ioctls are issued directly: the deck has no
    `dmsetup`.
 4. Asks the kernel for a **deferred remove** of the mapper and then waits. When the file system is
    unmounted, the kernel drops the mapper, the loop device and the image by itself. That also holds
@@ -59,14 +61,16 @@ would not resolve.
 
 `tools/apfs-shadow/test_mount.sh` tries a write at each layer and compares the image digests after.
 
-## Opting in (lab)
+## Opting in
 
-Both are needed; without either the hook behaves as before:
+Off by default; nothing changes until opted in:
 
-- the driver in the data bundle: build with `ENGINEX_LAB_APFS_SHADOW=1 sh tools/az01-packer/build-release.sh ...`
-  (it adds `bin/apfs-shadow` to the PRIME 4 G2 and SYSTEM ONE bundles only), or copy a static arm64 build
-  to `/data/enginex/bundle/bin/apfs-shadow`;
-- the opt-in file: `touch /data/enginex/apfs-shadow.enable`.
+- Enable **"APFS drives (read-only, experimental)"** in deck `Profile -> Library` or the Web Console
+  (writes `apfs_shadow=1` to `/data/enginex/ui/settings.conf`, shown on PRIME 4 G2 / SYSTEM ONE only).
+- Legacy lab marker fallback: `touch /data/enginex/apfs-shadow.enable` still works when `apfs_shadow`
+  is absent from `settings.conf` (an explicit `apfs_shadow=0` turns it off).
+- `build-release.sh` ships static arm64 `bin/apfs-shadow` inside PRIME 4 G2 / SYSTEM ONE bundles only
+  (never on Gen-1 or 32-bit Gen-2 armhf bundles).
 
 `/data/enginex/apfs-shadow/last-mount.json` records the last mount: files, directories, what was
 skipped, and `scan_ms`, `build_ms`, `mount_ms`; or the reason a volume was refused.

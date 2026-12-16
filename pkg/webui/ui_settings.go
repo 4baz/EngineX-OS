@@ -91,6 +91,7 @@ type uiCapabilities struct {
 	RemoteStems      bool `json:"remoteStems"`
 	JogWheel         bool `json:"jogWheel"`
 	SDHighSpeed      bool `json:"sdHighSpeed"`
+	APFSShadow       bool `json:"apfsShadow"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -124,6 +125,7 @@ func boardCapabilities(board string) uiCapabilities {
 		RemoteStems:      true,
 		JogWheel:         !isPlayer && !motorizedBoards[board],
 		SDHighSpeed:      !isAZ04,
+		APFSShadow:       isAZ04,
 	}
 }
 
@@ -534,6 +536,7 @@ type uiSettings struct {
 	StemsEqMode          bool     `json:"stemsEqMode"`
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
 	ReadOnlyMedia        string   `json:"readOnlyMedia"`
+	APFSShadow           bool     `json:"apfsShadow"` // PR #444: opt-in read-only APFS via shadow ext4 on AZ04 (off by default)
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
 	BeatJumpPads         bool     `json:"beatJumpPads"`
 	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
@@ -893,6 +896,8 @@ func (s *Server) loadUI() uiSettings {
 			if mode, ok := parseReadOnlyMedia(val); ok {
 				v.ReadOnlyMedia = mode
 			}
+		case "apfs_shadow":
+			v.APFSShadow = val == "1" || strings.EqualFold(val, "true")
 		case "hot_cue_parameter_stems":
 			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "beat_jump_pads":
@@ -1232,6 +1237,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.ReadOnlyMedia != uiReadOnlyMediaDefault && slices.Contains(uiReadOnlyMediaModes, v.ReadOnlyMedia) {
 		text += "read_only_media=" + v.ReadOnlyMedia + "\n"
+	}
+	if v.APFSShadow {
+		text += "apfs_shadow=1\n"
+	} else if _, err := os.Stat("/data/enginex/apfs-shadow.enable"); err == nil {
+		// Explicit off overrides a legacy lab marker file when the DJ disables the setting.
+		text += "apfs_shadow=0\n"
 	}
 	if v.HotCueParameterStems {
 		text += "hot_cue_parameter_stems=1\n"
@@ -2083,6 +2094,19 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ReadOnlyMedia = mode
+	}
+	if q.Has("apfsShadow") || q.Has("apfs_shadow") {
+		param := q.Get("apfsShadow")
+		if !q.Has("apfsShadow") {
+			param = q.Get("apfs_shadow")
+		}
+		b, ok := parseBoolParam(param)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.APFSShadow = b
 	}
 	if q.Has("hotCueParameterStems") {
 		b, ok := parseBoolParam(q.Get("hotCueParameterStems"))
