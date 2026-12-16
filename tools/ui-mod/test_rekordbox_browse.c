@@ -588,6 +588,35 @@ int main(void) {
         assert(pthread_join(th, NULL) == 0);
     }
 
+    /* Another drive keeps the browse hooks active while our stick waits
+     * for its index. Engine reuses the same worker and prepared statement. */
+    char otherdb[PATH_MAX], otherfile[PATH_MAX], otheridx[PATH_MAX];
+    path_fmt(otherdb, sizeof otherdb, root, "/SECOND/Engine Library/Database2");
+    mkdir_p(otherdb);
+    path_fmt(otherfile, sizeof otherfile, otherdb, "/m.db");
+    path_fmt(otheridx, sizeof otheridx, otherdb, "/.rb-bridge-browse");
+    write_file_all(otheridx, idx_body, strlen(idx_body));
+    sc_rbb_note_path(otherfile);
+    struct thread_check_arg late = {"Thread (pooled)", &browse_stmt, 0};
+    assert(unlink(idx_path) == 0);
+    sc_rbb_note_path(mdb_path);
+    assert(__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED));
+    run_on_named_thread(&late);
+    write_file_all(idx_path, idx_body, strlen(idx_body));
+    sc_rbb_note_path(mdb_path);
+    assert(sc_rbb_cached_drive(stick) >= 0);
+    late.expect_synth = 1;
+    run_on_named_thread(&late);
+    assert(unlink(idx_path) == 0);
+    sc_rbb_note_path(mdb_path);
+    late.expect_synth = 0;
+    run_on_named_thread(&late);
+    assert(unlink(otheridx) == 0);
+    sc_rbb_note_path(otherfile);
+    write_file_all(idx_path, idx_body, strlen(idx_body));
+    sc_rbb_note_path(mdb_path);
+    puts("late browse index: same query sees absent, loaded, absent");
+
     /* 5. Reused stmt pointer aliasing + drive_gen refresh + 8-drive eviction on single TLS worker */
     {
         struct tls_alias_arg ta = {mdb_path, root};

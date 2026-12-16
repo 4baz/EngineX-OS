@@ -395,7 +395,10 @@ static void sc_rbb_clear_drive_index_locked(struct sc_rbb_drive *d) {
     d->idx_dev = 0;
     d->idx_ino = 0;
     d->art_root[0] = '\0';
-    __atomic_store_n(&d->gen, ++sc_rbb_gen_seq, __ATOMIC_RELEASE);
+    // A publish also passes through here, under sc_rbb_mu, before any
+    // reader can resolve the new table. Expire cached drive misses too.
+    uint64_t next = __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&d->gen, next, __ATOMIC_RELEASE);
 }
 
 static int sc_rbb_cmp_track(const void *a, const void *b) {
@@ -1723,6 +1726,9 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
                 // Refresh stale slot when .rb-bridge-browse regenerated or evicted.
                 break;
             }
+        } else if (c->drive_gen != __atomic_load_n(&sc_rbb_gen_seq, __ATOMIC_ACQUIRE)) {
+            // An unindexed drive may have acquired a table since this miss.
+            break;
         }
         sc_rbb_stmt_last = i;
         return c->relevant ? c : NULL;
@@ -1743,6 +1749,9 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     m.prep_epoch = cur_prep;
     m.col_count = n;
     m.drive_slot = -1;
+    // Sample before lookup so a racing publication cannot validate an old
+    // miss. Only a positive result replaces this with a slot generation.
+    m.drive_gen = __atomic_load_n(&sc_rbb_gen_seq, __ATOMIC_ACQUIRE);
     m.col_id = -1;
     m.col_analyzed = -1;
     m.col_overview = -1;
