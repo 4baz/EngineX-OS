@@ -77,12 +77,18 @@ assert.equal(rows(),6); assert.equal(hidden(),false);
 const assert=require('node:assert/strict');
 let pushed=0, stopped=0, scSelectPending=false, scEnterTries=8;
 const uiContainer={};
+const carrier={selectedProviderName:'TIDAL'};
+const Planck={librarianController:{streamingInterfaceController:carrier}};
 let row={push(){pushed++;},clicked(mouse){throw Error('native click requires mouse.x/y');}};
 function scFindMyPlaylists(){return row;}
 function stop(){stopped++;}
 function tick(){TICK}
 tick(); assert.equal(pushed,1); assert.equal(stopped,1);
 row=null; tick(); assert.equal(pushed,1); assert.equal(stopped,1); assert.equal(scEnterTries,7);
+// #435: do not push a stale delegate while another streaming provider is selected.
+row={push(){pushed++;},clicked(mouse){throw Error('native click requires mouse.x/y');}};
+carrier.selectedProviderName='Beatport';
+tick(); assert.equal(pushed,1); assert.equal(stopped,1); assert.equal(scEnterTries,6);
 """.replace("TICK", tick)
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

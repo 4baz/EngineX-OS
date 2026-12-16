@@ -16863,7 +16863,7 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
     def test_smart_sync_keeps_its_range_restore_and_calls_the_new_logic_after_it(self):  # name kept: the range logic first, the BPM restore after it
         src = bp.SMART_SYNC_MAIN
         # #316 BH-GF4-12: the restore no longer overwrites a range the DJ set by hand (it was `r.index = savedRangeIndex`, unconditionally);
-        # the BPM restore still comes after the range logic.
+        # #447: Sync Guard handles its own rejected-load reset via sgRestorePending; normal Sync Off still runs BPM restore after the range logic.
         new_else = """				} else {
 					if (savedRangeIndex >= 0 && r) {
 						const back = handRangeIndex >= 0 ? handRangeIndex : savedRangeIndex
@@ -16871,7 +16871,12 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
 						savedRangeIndex = -1
 						handRangeIndex = -1
 					}
-					root.scUnsyncRestoreBpm(deckIdx)
+					if (sgRestorePending) {
+						sgRestorePending = false
+						sgFinishReset(true)
+					} else {
+						root.scUnsyncRestoreBpm(deckIdx)
+					}
 				}"""
         self.assertIn(new_else, src)
         self.assertIn("if (syncNeed > 0) root.scWidenRange(deckIdx, syncNeed)", src)
@@ -18766,7 +18771,7 @@ let pending = [], scSmartExpect = {};
 const decks = {};
 const Planck = {getProperty: path => ({translator: decks[+/Deck(\d+)/.exec(path)[1]].range})};
 const root = {get scSmartExpect() { return scSmartExpect; }, set scSmartExpect(v) { scSmartExpect = v; }, scUnsyncRestoreBpm() {},
-    scWidenRange(d, n) { return scWidenRange(d, n); }};
+    scWidenRange(d, n) { return scWidenRange(d, n); }, scSyncGuardBlocksLoad() { return false; }};
 @NEED@
 @WIDEN@
 // One deck's delegate (the pack's own handlers) and the controls the cases use on it.
@@ -18775,6 +18780,7 @@ function makeDeck(idx) {
     const range = {entries, floor: 0, _i: 0, get index() { return this._i; }, set index(v) { v = Math.max(v, this.floor); if (v === this._i) return; this._i = v; if (DEFERRED) pending.push(deck); else deck.rangeChanged(); },
         get string() { return entries[this._i]; }};
     const deck = {deckIdx: idx, savedRangeIndex: -1, handRangeIndex: -1, syncActive: false, syncNeed: 0, pRange: {translator: range}, lastSeen: 0,
+        sgLoadPending: false, sgRestorePending: false, sgCheckReject() { return false; }, sgFinishReset() {},
         get rangeIndex() { return range._i; }};
     decks[idx] = {range, deck};
     const run = body => new Function('d', 'root', 'Planck', 'with (d) { ' + body + ' }')(deck, root, Planck);
@@ -18788,7 +18794,7 @@ function makeDeck(idx) {
             flush();
         },
         dj(i) { range.index = i; flush(); }, // the DJ presses the range button
-        reset(i) { range._i = i; deck.lastSeen = i; deck.savedRangeIndex = -1; deck.handRangeIndex = -1; deck.syncActive = false; deck.syncNeed = 0; scSmartExpect = {}; pending = []; }};
+        reset(i) { range._i = i; deck.lastSeen = i; deck.savedRangeIndex = -1; deck.handRangeIndex = -1; deck.syncActive = false; deck.syncNeed = 0; deck.sgLoadPending = false; deck.sgRestorePending = false; scSmartExpect = {}; pending = []; }};
 }
 function flush() { while (pending.length) pending.shift().rangeChanged(); }
 // Deck 2 under the names the first cases use; deck 1 is `other`.
