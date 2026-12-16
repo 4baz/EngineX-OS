@@ -26,6 +26,9 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_SPLASH_DIR = HERE / "icons" / "splash"
 DEFAULT_LANDSCAPE_SPEC = DEFAULT_SPLASH_DIR / "1280x800" / "spec.json"
 DEFAULT_PORTRAIT_SPEC = DEFAULT_SPLASH_DIR / "800x1280" / "spec.json"
+DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
+DEFAULT_VIDEO_DURATION_MS = 10000
+DEFAULT_VIDEO_HANDOVER_MS = 1500
 
 # Normalized cubic Bezier control points (p1x, p1y, p2x, p2y) on [0, 1]^2.
 # Linear, InQuad, OutQuad, InCubic, OutCubic are mathematically exact cubic elevations.
@@ -361,11 +364,98 @@ def _emit_layer_anims(
     return anims, init_x, init_y, init_sc, init_op
 
 
-def _emit_scene_component(comp_id: str, spec: dict[str, Any], base_dir: str) -> list[str]:
+def _emit_bootvid_overlay(
+    spec: dict[str, Any],
+    shader_url: str,
+    sentinel_url: str = DEFAULT_VIDEO_SENTINEL_URL,
+) -> list[str]:
+    """Emit the Option C GPU-scaled Qt 6 QRhi (.qsb) YUV video item layered over the v2.1 finale,
+    with a 1.5 s hand-over at video end or immediately on early Engine unlock, and
+    automatic fallback to v2.1 layered playback if the sentinel surface is absent."""
+    vcfg = spec.get("video") if isinstance(spec.get("video"), dict) else {}
+    dur_ms = int(round(_num(vcfg.get("duration_ms", DEFAULT_VIDEO_DURATION_MS), "video.duration_ms")))
+    hand_ms = int(round(_num(vcfg.get("handover_ms", DEFAULT_VIDEO_HANDOVER_MS), "video.handover_ms")))
+    if dur_ms < 2000:
+        dur_ms = 2000
+    if hand_ms < 200:
+        hand_ms = 200
+    if hand_ms >= dur_ms:
+        hand_ms = max(200, dur_ms // 2)
+
+    dur_s = dur_ms / 1000.0
+    hold_s = (dur_ms - hand_ms) / 1000.0
+    # Slight 1.0 -> 0.999 drift across the hold phase keeps QSGRenderThread redrawing at 60 Hz
+    # so glBindTexture uploads every decoded YUV frame even while EMain is blocked.
+    hold_segs = [
+        _make_seg(0.0, 1.0, hold_s, 0.999, "Linear"),
+        _make_seg(hold_s, 0.999, dur_s, 0.0, "OutQuad"),
+    ]
+    nums: list[str] = []
+    for i, (t0, sv0, c1t, c1v, c2t, c2v, t1, sv1) in enumerate(hold_segs):
+        x1 = max(0.0, min(1.0, c1t / dur_s))
+        x2 = max(0.0, min(1.0, c2t / dur_s))
+        xe = 1.0 if i == len(hold_segs) - 1 else max(0.0, min(1.0, t1 / dur_s))
+        # from: 1.0, to: 0.0 -> span = -1.0 -> normalized y = (1.0 - v)
+        y1 = 1.0 - c1v
+        y2 = 1.0 - c2v
+        ye = 1.0 if i == len(hold_segs) - 1 else (1.0 - sv1)
+        nums.extend((
+            _fmt_curve(x1), _fmt_curve(y1),
+            _fmt_curve(x2), _fmt_curve(y2),
+            _fmt_curve(xe), _fmt_curve(ye),
+        ))
+
+    s_url = _qstr(sentinel_url)
+    frag_url = _qstr(shader_url)
+    return [
+        "\t\t\t\t\tImage {",
+        "\t\t\t\t\t\tid: scBootVidTex",
+        "\t\t\t\t\t\tobjectName: \"EngineX_BootVideoTex\"",
+        f"\t\t\t\t\t\tsource: scBootView.vidDone ? \"\" : {s_url}",
+        "\t\t\t\t\t\tx: 0; y: 0; width: 2; height: 2; z: -10",
+        "\t\t\t\t\t\topacity: scBootView.vidActive ? 0.001 : 0",
+        "\t\t\t\t\t\tvisible: scBootView.vidActive",
+        "\t\t\t\t\t\tcache: false; asynchronous: false; smooth: true",
+        "\t\t\t\t\t}",
+        "\t\t\t\t\tShaderEffect {",
+        "\t\t\t\t\t\tid: scBootVid",
+        "\t\t\t\t\t\tobjectName: \"EngineX_BootVideo\"",
+        "\t\t\t\t\t\tanchors.fill: parent",
+        "\t\t\t\t\t\tz: 50",
+        "\t\t\t\t\t\tvisible: scBootView.vidActive",
+        "\t\t\t\t\t\topacity: scBootView.vidReady ? 1 : 0",
+        "\t\t\t\t\t\tproperty variant source: scBootVidTex",
+        f"\t\t\t\t\t\tfragmentShader: {frag_url}",
+        "\t\t\t\t\t}",
+        "\t\t\t\t\tOpacityAnimator {",
+        "\t\t\t\t\t\tid: scBootVidHoldFade",
+        f"\t\t\t\t\t\ttarget: scBootVid; from: 1; to: 0; duration: {dur_ms}",
+        "\t\t\t\t\t\trunning: scBootView.vidActive && !scBootView.vidUnlocked",
+        f"\t\t\t\t\t\teasing.type: Easing.Bezier; easing.bezierCurve: [{', '.join(nums)}]",
+        "\t\t\t\t\t\tonFinished: if (!scBootView.vidUnlocked) scBootView.vidDone = true",
+        "\t\t\t\t\t}",
+        "\t\t\t\t\tOpacityAnimator {",
+        "\t\t\t\t\t\tid: scBootVidEarlyCut",
+        f"\t\t\t\t\t\ttarget: scBootVid; to: 0; duration: {hand_ms}",
+        "\t\t\t\t\t\trunning: scBootView.vidActive && scBootView.vidUnlocked",
+        "\t\t\t\t\t\teasing.type: Easing.OutQuad",
+        "\t\t\t\t\t\tonFinished: scBootView.vidDone = true",
+        "\t\t\t\t\t}",
+    ]
+
+
+def _emit_scene_component(
+    comp_id: str,
+    spec: dict[str, Any],
+    base_dir: str,
+    version_url: str | None = None,
+    shader_url: str | None = None,
+) -> list[str]:
     stage = spec["stage"]
     sw = _num(stage["width"], "stage.width")
     sh = _num(stage["height"], "stage.height")
     backdrop = _qstr(str(stage.get("background", "#0a0a0a")))
+    include_video = bool(shader_url)
 
     lines = [
         "\t\t\tComponent {",
@@ -376,6 +466,10 @@ def _emit_scene_component(comp_id: str, spec: dict[str, Any], base_dir: str) -> 
         "\t\t\t\t\treadonly property bool bgReady: scBootBg.status === Image.Ready",
         "\t\t\t\t\treadonly property bool bgFailed: scBootBg.status === Image.Error",
         "\t\t\t\t\treadonly property bool animActive: scBootAnim.visible && splashscreenLoader.active && bgReady",
+        "\t\t\t\t\treadonly property bool vidUnlocked: PlanckGUI.views.splashScreenController.viewModel.isUnlocked",
+        "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
+        "\t\t\t\t\tproperty bool vidDone: false",
+        "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",
         f"\t\t\t\t\tRectangle {{ anchors.fill: parent; color: {backdrop} }}",
         "\t\t\t\t\tItem {",
         "\t\t\t\t\t\tid: scBootStage",
@@ -504,8 +598,27 @@ def _emit_scene_component(comp_id: str, spec: dict[str, Any], base_dir: str) -> 
             ])
 
     lines.extend(anims_all)
+    lines.append("\t\t\t\t\t}")
+    if version_url:
+        v_url = _qstr(version_url)
+        lines.extend([
+            "\t\t\t\t\tImage {",
+            "\t\t\t\t\t\tid: scBootVersion",
+            "\t\t\t\t\t\tobjectName: \"EngineX_BootVersion\"",
+            f"\t\t\t\t\t\tsource: {v_url}",
+            "\t\t\t\t\t\tanchors.right: parent.right",
+            "\t\t\t\t\t\tanchors.bottom: parent.bottom",
+            "\t\t\t\t\t\tz: 10",
+            f"\t\t\t\t\t\treadonly property real vScale: Math.min(parent.width / {_fmt(sw)}, parent.height / {_fmt(sh)})",
+            "\t\t\t\t\t\twidth: implicitWidth * vScale",
+            "\t\t\t\t\t\theight: implicitHeight * vScale",
+            "\t\t\t\t\t\tvisible: status === Image.Ready && scBootAnim.opacity > 0",
+            "\t\t\t\t\t\tcache: false; asynchronous: false; smooth: vScale !== 1",
+            "\t\t\t\t\t}",
+        ])
+    if shader_url:
+        lines.extend(_emit_bootvid_overlay(spec, shader_url=shader_url))
     lines.extend([
-        "\t\t\t\t\t}",
         "\t\t\t\t}",
         "\t\t\t}",
     ])
@@ -517,16 +630,15 @@ def build_splash_qml_snippet(
     portrait_spec_path: Path | None = None,
     include_version_overlay: bool = True,
     base_url: str = "file:///data/enginex/ui/icons/splash/",
+    include_video: bool = True,
 ) -> str:
     """Return the dual-orientation QML Item block inserted into Skins/Embedded/Items/SplashScreen.qml."""
     l_spec = load_spec(landscape_spec_path or DEFAULT_LANDSCAPE_SPEC, verify_assets=True)
     p_spec = load_spec(portrait_spec_path or DEFAULT_PORTRAIT_SPEC, verify_assets=True)
     if not base_url.endswith("/"):
         base_url += "/"
-    lw = _num(l_spec["stage"]["width"], "landscape.stage.width")
-    lh = _num(l_spec["stage"]["height"], "landscape.stage.height")
-    pw = _num(p_spec["stage"]["width"], "portrait.stage.width")
-    ph = _num(p_spec["stage"]["height"], "portrait.stage.height")
+    ver_url = (base_url + "version.png") if include_version_overlay else None
+    sh_url = (base_url + "bootvid.frag.qsb") if include_video else None
 
     lines = [
         "\t\tItem {",
@@ -543,28 +655,10 @@ def build_splash_qml_snippet(
         "\t\t\t\tactive: scBootAnim.visible && splashscreenLoader.active",
         "\t\t\t\tsourceComponent: (PlanckGUI.views.isPortrait || parent.height > parent.width) ? scBootAnimPortrait : scBootAnimLandscape",
         "\t\t\t}",
-        *_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/"),
-        *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/"),
+        *_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/", version_url=ver_url, shader_url=sh_url),
+        *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url),
+        "\t\t}",
     ]
-
-    if include_version_overlay:
-        ver_url = _qstr(base_url + "version.png")
-        lines.extend([
-            "\t\t\tImage {",
-            "\t\t\t\tid: scBootVersion",
-            "\t\t\t\tobjectName: \"EngineX_BootVersion\"",
-            f"\t\t\t\tsource: {ver_url}",
-            "\t\t\t\tanchors.right: parent.right",
-            "\t\t\t\tanchors.bottom: parent.bottom",
-            "\t\t\t\treadonly property real vScale: (PlanckGUI.views.isPortrait || parent.height > parent.width) ? Math.min(parent.width / " + _fmt(pw) + ", parent.height / " + _fmt(ph) + ") : Math.min(parent.width / " + _fmt(lw) + ", parent.height / " + _fmt(lh) + ")",
-            "\t\t\t\twidth: implicitWidth * vScale",
-            "\t\t\t\theight: implicitHeight * vScale",
-            "\t\t\t\tvisible: status === Image.Ready && scBootAnim.opacity > 0",
-            "\t\t\t\tcache: false; asynchronous: false; smooth: vScale !== 1",
-            "\t\t\t}",
-        ])
-
-    lines.append("\t\t}")
     return "\n".join(lines) + "\n"
 
 

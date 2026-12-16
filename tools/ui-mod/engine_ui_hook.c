@@ -87,6 +87,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #endif
 #include "stems_encode.h"
 #include "live_stems.h"
+#include "bootvid_hook.h"
 
 // The A32 trampoline installers: the AArch64 build (AZ04) never calls them.
 #if defined(__aarch64__)
@@ -7964,8 +7965,10 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     register_fn real = next_symbol(&cache, "_Z21qRegisterResourceDataiPKhS0_S0_");
     if (!real)
         return 0;
-    if (active < 0)
+    if (active < 0) {
         active = is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK) != 0;
+        if (!active && is_engine()) bootvid_clear_stale_sentinel();
+    }
     if (!active || version < 1 || version > 3)
         return real(version, tree, names, data);
 
@@ -8016,7 +8019,63 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
         return real(version, tree, names, data);
     }
     fprintf(stderr, "engine-ui-hook: %s: %d files%s\n", w.pack, w.replaced, use_bin ? " (pack-bin)" : "");
+#ifndef ENGINE_UI_HOOK_TEST
+    bootvid_start(UI_ROOT, hf_perf_mode_get() != HF_PERF_ULTRA);
+#endif
     return real(version, copy, names, data);
+}
+
+__attribute__((destructor)) static void bootvid_on_exit(void) {
+    bootvid_stop();
+}
+
+HF_INTERPOSE(HF_UI_PACKS)
+void glTexImage2D(bv_glenum_t target, bv_glint_t level, bv_glint_t internalformat,
+                  bv_glsizei_t width, bv_glsizei_t height, bv_glint_t border,
+                  bv_glenum_t format, bv_glenum_t type, const void *pixels) {
+    bootvid_on_tex_image_2d(target, level, internalformat, width, height, border, format, type, pixels);
+}
+
+HF_INTERPOSE(HF_UI_PACKS)
+void glTexSubImage2D(bv_glenum_t target, bv_glint_t level,
+                     bv_glint_t xoffset, bv_glint_t yoffset,
+                     bv_glsizei_t width, bv_glsizei_t height,
+                     bv_glenum_t format, bv_glenum_t type, const void *pixels) {
+    bootvid_on_tex_sub_image_2d(target, level, xoffset, yoffset, width, height, format, type, pixels);
+}
+
+HF_INTERPOSE(HF_UI_PACKS)
+void glTexStorage2D(bv_glenum_t target, bv_glsizei_t levels, bv_glenum_t internalformat,
+                    bv_glsizei_t width, bv_glsizei_t height) {
+    bootvid_on_tex_storage_2d(target, levels, internalformat, width, height);
+}
+
+HF_INTERPOSE(HF_UI_PACKS)
+void glBindTexture(bv_glenum_t target, bv_gluint_t texture) {
+    bootvid_on_bind_texture(target, texture);
+}
+
+HF_INTERPOSE(HF_UI_PACKS)
+void glDeleteTextures(bv_glsizei_t n, const bv_gluint_t *textures) {
+    bootvid_on_delete_textures(n, textures);
+}
+
+HF_INTERPOSE(HF_UI_PACKS)
+unsigned int eglSwapBuffers(void *dpy, void *surface) {
+    return bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
+}
+
+HF_INTERPOSE(HF_UI_PACKS)
+void *eglGetProcAddress(const char *procname) {
+    if (procname && is_engine()) {
+        if (strcmp(procname, "glTexImage2D") == 0) return (void *)&glTexImage2D;
+        if (strcmp(procname, "glTexSubImage2D") == 0) return (void *)&glTexSubImage2D;
+        if (strcmp(procname, "glTexStorage2D") == 0) return (void *)&glTexStorage2D;
+        if (strcmp(procname, "glBindTexture") == 0) return (void *)&glBindTexture;
+        if (strcmp(procname, "glDeleteTextures") == 0) return (void *)&glDeleteTextures;
+    }
+    bv_eglGetProcAddress_fn real = bv_real_egl_get_proc_address();
+    return real ? real(procname) : NULL;
 }
 
 static int thread_class(const char *name) {
