@@ -179,6 +179,14 @@ if [ -z "$relay_bin" ]; then
 fi
 
 token_file=""
+tunnel_pid=
+worker_pid=
+stop_children() {
+  if [ -n "$worker_pid" ]; then kill "$worker_pid" 2>/dev/null || :; fi
+  kill "$tunnel_pid" 2>/dev/null || :
+  wait "$tunnel_pid" 2>/dev/null || :
+  if [ -n "$worker_pid" ]; then wait "$worker_pid" 2>/dev/null || :; fi
+}
 if [ "$with_tunnel" = "1" ]; then
   mkdir -p "$home_dir"
   token_file="$home_dir/stems-token"
@@ -190,7 +198,6 @@ if [ "$with_tunnel" = "1" ]; then
     echo "EngineX OS: starting enginex-relay with domain-free Cloudflare Quick Tunnel (-public auto)..." >&2
     "$relay_bin" -public auto -stems-target http://127.0.0.1:17890 -stems-token-file "$token_file" -state "$home_dir/relay-state" &
     tunnel_pid=$!
-    trap 'kill "$tunnel_pid" 2>/dev/null || true' EXIT INT TERM
   else
     cf_bin=$(command -v cloudflared || echo "$home_dir/bin/cloudflared")
     if [ ! -x "$cf_bin" ]; then
@@ -213,12 +220,15 @@ if [ "$with_tunnel" = "1" ]; then
       echo "EngineX OS: tunnel bearer token stored in $token_file (set this as your deck Relay Password; LAN decks stay zero-config)" >&2
       "$cf_bin" tunnel --no-autoupdate --url http://127.0.0.1:17890 &
       tunnel_pid=$!
-      trap 'kill "$tunnel_pid" 2>/dev/null || true' EXIT INT TERM
     else
       echo "EngineX OS: install cloudflared or enginex-relay to use --with-tunnel on this platform" >&2
       exit 1
     fi
   fi
+  trap stop_children EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 else
   echo "EngineX OS: LAN Stems worker starting (tip: pass --with-tunnel to also launch a domain-free Cloudflare Quick Tunnel)" >&2
 fi
@@ -243,4 +253,12 @@ esac
 set -- "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions"
 [ "$backend" = engine ] && set -- "$@" -engine-stems-bin "$engine_stems_bin"
 [ -n "$min_free" ] && set -- "$@" $min_free
-exec "$@"
+# With no helper, retain the direct exec. Otherwise keep the shell alive:
+# exec discards the EXIT trap, leaving the helper behind when stemsd exits.
+[ -n "$tunnel_pid" ] || exec "$@"
+"$@" <&0 &
+worker_pid=$!
+rc=0
+wait "$worker_pid" || rc=$?
+worker_pid=
+exit "$rc"
