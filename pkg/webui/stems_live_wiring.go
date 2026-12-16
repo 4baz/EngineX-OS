@@ -184,18 +184,25 @@ func (s *Server) liveStemsActiveMask() uint32 {
 }
 
 func (s *Server) resolveDeckAudioPath(d deckState) string {
+	// /decks can populate Path with a shadow-display guess: a file on
+	// another volume, a stripped display suffix or a cache basename.
+	// For mixing, resolve only the reported volume and file. When that
+	// source is absent, unload live audio and keep the original mix.
+	if np := cmp.Or(d.rawNet, d.Net); strings.HasPrefix(np, "net://") {
+		data, media := strings.TrimSpace(s.cfg.DataRoot), s.cfg.MediaRoot
+		if s.shadow != nil {
+			data, media = cmp.Or(data, s.shadow.dataRoot), cmp.Or(media, s.shadow.mediaRoot)
+		}
+		p := netPathFile(np, cmp.Or(data, shadowDataRoot), cmp.Or(media, s.mediaRoot()))
+		if regularAudioFile(p) {
+			return p
+		}
+		return ""
+	}
 	if p := strings.TrimSpace(d.Path); p != "" {
 		return p
 	}
 	if d.Net != "" {
-		if s.shadow != nil {
-			if p := resolveNetPathFile(d.Net, s.shadow.dataRoot, s.shadow.mediaRoot, true); p != "" {
-				return p
-			}
-		}
-		if p := resolveNetPathFile(d.Net, cmp.Or(strings.TrimSpace(s.cfg.DataRoot), shadowDataRoot), s.mediaRoot(), true); p != "" {
-			return p
-		}
 		if s.tidal != nil {
 			if p := s.tidal.streamedFile(d.Net); p != "" {
 				return p
