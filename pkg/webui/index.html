@@ -27,9 +27,10 @@ input,select{min-height:42px;padding:8px 12px;border-radius:8px;border:1px solid
 small,.sub{display:block;color:var(--dim);font-size:13px;line-height:1.45}.in>small{margin-bottom:6px}#uiState{font-family:var(--mono);font-size:12.5px;padding-top:10px}
 .providers{display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:8px;margin-bottom:6px}
 .prov{display:flex;align-items:center;gap:9px;min-height:46px;padding:8px 12px;border-radius:8px;border:1px solid var(--soft);background:var(--raise);cursor:pointer;text-align:left;transition:border-color .15s}.prov:hover{border-color:var(--c)}.prov img{width:24px;height:24px;border-radius:6px;flex:none}.prov.ok{border-color:var(--c)}.prov.ok::after{content:"";margin-left:auto;flex:none;width:7px;height:7px;border-radius:50%;background:var(--c)}.prov.off{opacity:.5;cursor:default;border-color:var(--line)}
-.setting{display:flex;align-items:center;gap:14px;padding:13px 0;border-top:1px solid var(--line)}.setting:first-of-type{border-top:0}h3+.setting{padding-top:0}.setting:last-child{padding-bottom:0}.setting .txt{flex:1;min-width:0}.setting.warn b,.setting.warn #spState{color:#ffab5e}.setting b{display:block;font-weight:600;font-size:14.5px}.setting select{width:auto;min-width:150px}.setting>input:not([type=checkbox]){width:min(240px,46%);min-width:150px;flex:0 1 auto}
+.setting{display:flex;align-items:center;gap:14px;padding:13px 0;border-top:1px solid var(--line)}.setting:first-of-type{border-top:0}h3+.setting{padding-top:0}.setting:last-child{padding-bottom:0}.setting .txt{flex:1;min-width:0}.setting.warn b,.setting.warn #spState{color:#ffab5e}.setting b{display:block;font-weight:600;font-size:14.5px}.setting select{width:auto;min-width:150px;background:linear-gradient(180deg,#1d2630,#161d25);box-shadow:0 2px 8px #0004;transition:border-color .18s,box-shadow .18s,background .18s}.setting select:hover{border-color:#4f6c7c;background:linear-gradient(180deg,#22303a,#18232c)}.setting select:focus-visible{border-color:var(--accent);box-shadow:0 0 0 2px #2ee6d633,0 4px 12px #0005}.setting>input:not([type=checkbox]){width:min(240px,46%);min-width:150px;flex:0 1 auto}
 .sw{position:relative;width:46px;height:26px;flex:none}.sw input{position:absolute;inset:-8px -4px;opacity:0;width:auto;height:auto;margin:0;cursor:pointer;min-height:0}.sw span{position:absolute;inset:0;border-radius:99px;background:#242a33;border:1px solid var(--edge);transition:background-color .15s,border-color .15s;pointer-events:none}.sw span::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#c9d0da;transition:transform .15s,background-color .15s}
 .sw input:checked+span{background:var(--accent);border-color:var(--accent)}.sw input:checked+span::after{transform:translateX(20px);background:var(--ink)}.sw input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}.sw input:disabled+span{opacity:.45}
+.setting-group-title{margin:20px 0 2px;padding-top:15px;border-top:1px solid var(--line);color:var(--accent);font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase}.card>h3+.setting-group-title{margin-top:0;padding-top:0;border-top:0}
 .setting .why{color:var(--warn)}.tag{font:600 10.5px var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;border-radius:4px;border:1px solid #7a6124;color:var(--warn);margin-left:8px;vertical-align:middle;display:inline-block;white-space:nowrap}
 .rows{display:grid;gap:8px;max-height:46vh;overflow:auto;margin-top:8px}.rows:empty{margin:0}.row{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:9px 12px;background:var(--raise);border:1px solid var(--line);border-radius:8px}.row span{flex:1;overflow-wrap:anywhere}
 .store{height:6px;border-radius:99px;background:#242a33;overflow:hidden;margin:4px 0}.store i{display:block;height:100%;background:var(--accent)}.store.full i{background:#f59e0b}
@@ -196,10 +197,11 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 <div class="col">
  <section class="card">
   <h3><span data-i18n="deck"></span></h3>
+  <div class="setting-group-title" data-i18n="groupPlayback"></div>
   <div class="setting"><div class="txt"><b data-i18n="quality"></b><span class="sub" data-i18n="qualitySub"></span></div><div class="seg" data-seg="quality"><button data-v="flac">FLAC</button><button data-v="320k">320 kbps</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
-  <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><div class="seg" data-seg="lang"><button data-v="en">English</button><button data-v="zh-Hans">简体中文</button><button data-v="zh-Hant">繁體中文</button><button data-v="es">Español</button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><select id="deckLang" data-seg="lang" data-i18n-aria="deckLang"><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="es">Español</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
@@ -211,6 +213,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tRestoreBpm"></b><span class="sub" data-i18n="sRestoreBpm"></span></div><label class="sw"><input type="checkbox" data-toggle="restoreBpmOnUnsync"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertLeft"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertLeft"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertRight"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertRight"><span></span></label></div>
+  <div class="setting-group-title" data-i18n="groupColorFx"></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFx"></b><span class="sub" data-i18n="sColorFx"></span></div><select id="pioneerFx" data-i18n-aria="tColorFx"></select></div>
@@ -219,6 +222,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tColorFxEcho"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxEcho" data-i18n-aria="tColorFxEcho"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxWash"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxWash" data-i18n-aria="tColorFxWash"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxReverb"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxReverb" data-i18n-aria="tColorFxReverb"></select></div>
+  <div class="setting-group-title" data-i18n="groupTempoPads"></div>
   <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxOffOnLoad"></b><span class="sub" data-i18n="sFxOffOnLoad"></span></div><label class="sw"><input type="checkbox" data-toggle="fxOffOnLoad"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tReadOnlyMedia"></b><span class="sub" data-i18n="sReadOnlyMedia"></span></div><select id="readOnlyMedia" data-i18n-aria="tReadOnlyMedia"><option value="ask" data-i18n="roAsk"></option><option value="always" data-i18n="roAlways"></option><option value="normal" data-i18n="roNormal"></option></select></div>
@@ -235,6 +239,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot2"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot3"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot3" data-i18n-aria="tPadModeSlot3"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot4"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot4" data-i18n-aria="tPadModeSlot4"></select></div>
+  <div class="setting-group-title" data-i18n="groupHardware"></div>
   <div class="setting"><div class="txt"><b data-i18n="tBtOut"></b><span class="sub" data-i18n="sBtOut"></span></div><select id="btOut" aria-label="Bluetooth"></select></div>
   <small id="uiState"></small>
  </section>
@@ -489,6 +494,10 @@ relDone:['{0}: {1} paths fixed, backup {2}','{0}：已修复 {1} 首路径，备
 relNothing:['No missing tracks','没有丢失的曲目','沒有遺失的曲目','No hay pistas perdidas'],
 relTier:['Match {0} (1 = most certain)','匹配等级 {0}（1 最可靠）','比對等級 {0}（1 最可靠）','Coincidencia {0} (1 = la más segura)'],
 deck:['Deck display & audio','碟机显示与音频','碟機顯示與音訊','Pantalla y audio del deck'],
+groupPlayback:['Playback & analysis','播放与分析','播放與分析','Reproducción y análisis'],
+groupColorFx:['Color FX','Color FX','Color FX','Color FX'],
+groupTempoPads:['Tempo & pads','速度与打击垫','速度與打擊墊','Tempo y pads'],
+groupHardware:['Hardware output','硬件输出','硬體輸出','Salida de hardware'],
 quality:['Streaming quality','流媒体音质','串流音質','Calidad de streaming'],
 qualitySub:['Applies right away','立即生效','立即生效','Se aplica al instante'],
 deckLang:['Deck language','碟机界面语言','碟機介面語言','Idioma del deck'],
@@ -1136,7 +1145,11 @@ function showUI(v){lastUI=v;
  if(document.activeElement!==$('rbxShare'))$('rbxShare').value=v.rekordboxShare||'';
  why(tg('prolinkShare'),v.prolinkShare&&!v.prolinkExportActive?t('waitRbUsb'):'');
  const segs={quality:v.quality,lang:v.language,fxTimeMode:v.fxTimeMode||'beats'};
- for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.classList.toggle('on',b.dataset.v===segs[g.dataset.seg]);
+ for(const g of document.querySelectorAll('[data-seg]')){
+  const value=segs[g.dataset.seg];
+  if(g.matches('select'))g.value=value;
+  else for(const b of g.querySelectorAll('button'))b.classList.toggle('on',b.dataset.v===value);
+ }
  const lname={en:'English','zh-Hans':'简体中文','zh-Hant':'繁體中文',es:'Español'}[v.language]||v.language;
  $('bootRetryActions').hidden=!v.safeMode;
  $('uiState').textContent=t('current')+': '+lname+' · '+v.quality+(v.safeMode?' · '+t('safeMode'):'')}
@@ -1156,7 +1169,10 @@ for(const id of CFX_IDS)$(id).onchange=()=>action(async()=>showUI(await post('ui
 $('deckBarAction').onchange=()=>action(async()=>showUI(await post('ui?deckBarAction='+encodeURIComponent($('deckBarAction').value))))
 $('fineTempoRange').onchange=()=>action(async()=>showUI(await post('ui?fineTempoRange='+encodeURIComponent($('fineTempoRange').value))))
 for(const key of ['phonoA','phonoB']){$(key).onchange=()=>{const el=$(key),prev=(lastUI&&lastUI[key])||'line',next=el.value;if(prev==='line'&&next!=='line'&&!confirm(t('phonoEnableAsk'))){el.value=prev;return}if(prev!=='line'&&next==='line'&&!confirm(t('phonoDisableAsk'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?'+key+'='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})}}
-for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.onclick=()=>action(async()=>{let q=g.dataset.seg+'='+b.dataset.v;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
+for(const g of document.querySelectorAll('[data-seg]')){
+  const send=()=>action(async()=>{let value=g.matches('select')?g.value:g.querySelector('button.on')?.dataset.v;if(!value)return;let q=g.dataset.seg+'='+value;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
+  if(g.matches('select'))g.onchange=send;else for(const b of g.querySelectorAll('button'))b.onclick=()=>{g.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');send()};
+ }
 const kinds={internal:'kInternal',hd:'kHd',sd:'kSd',usb:'kUsb',drive:'kDrive'},gb=n=>(n/2**30).toFixed(1),DROP_RESERVE=256*1024*1024,DROP_EXTS=['.mp3','.flac','.wav','.aiff','.aif','.m4a','.aac','.ogg','.opus'];
 function renderDrives(){for(const id of ['dropDrive','rbWbDrive']){const sel=$(id);if(!sel)continue;const keep=sel.value;const list=id==='rbWbDrive'?lastDrives.filter(d=>d.kind!=='internal'):lastDrives;sel.replaceChildren();for(const d of list){const o=document.createElement('option');o.value=d.name;o.textContent=t(kinds[d.kind]||'kDrive')+' · '+d.name+' · '+t('free',gb(d.free));sel.append(o)}if(!list.length){const o=document.createElement('option');o.value='';o.textContent=t('noDrive');o.disabled=true;o.selected=true;sel.append(o)}if(list.some(d=>d.name===keep))sel.value=keep}showStore()}
 function showStore(){const d=lastDrives.find(v=>v.name===$('dropDrive').value),bar=$('dropStore');if(!d||!d.total){bar.hidden=true;$('dropStoreText').textContent='';return}const used=Math.min(1,Math.max(0,1-d.free/d.total));bar.hidden=false;bar.classList.toggle('full',used>.9);bar.firstChild.style.width=Math.round(used*100)+'%';$('dropStoreText').textContent=t('ofTotal',gb(d.free),gb(d.total))}

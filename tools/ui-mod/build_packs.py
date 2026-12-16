@@ -10448,6 +10448,7 @@ BLUETOOTH_OUT_ENTRY = """            PrefsConditionalEntry {
                 sourceComponent: ListEntry {
                     implicitHeight: 72
                     text: "Output Source"
+                scEngineXStepper: true
                     objectName: "Bluetooth_OutputSource"
                     textColor: Style.font02Color
                     values: root.scBtLabels(root.scBtLayers)
@@ -15313,6 +15314,47 @@ EQ_BADGES = """            Grid {
 """
 
 
+_STEPPER_LABELS = (
+    "Waveform Style", "Language", "Stems Processing", "Spotify Audio Source",
+    "StageLinQ Timeout", "Hint Duration", "Hint Text Size", "Color FX Button",
+    "Global Color FX Style", "Color FX: Filter", "Color FX: Noise", "Color FX: Echo",
+    "Color FX: Wash", "Color FX: Reverb", "PX Delay Time (ms)", "FX Select Popup",
+    "FX Knob Sensitivity", "FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4",
+    "Pad Mode Button 1", "Pad Mode Button 2", "Pad Mode Button 3", "Pad Mode Button 4",
+    "Fine Tempo Range", "Deck Bar Quick Action", "Sync Guard Tolerance",
+    "rekordbox Library View", "UI Scale", "Copy settings from another deck",
+    "Copy logins from another deck", "Pad LED Brightness", "Deck Role", "Shadow Deck Mode",
+    "Fader Echo",
+)
+
+
+def _mark_engine_x_steppers(text: str, component: str = "EntryBase.ListEntry") -> str:
+    """Mark only EngineX-added multi-choice rows for the Color FX-style stepper."""
+    for label in _STEPPER_LABELS:
+        pattern = re.compile(
+            rf"{re.escape(component)} \{{(?:(?!{re.escape(component)} \{{).)*?text: {re.escape(json.dumps(label))}",
+            re.S,
+        )
+        text = pattern.sub(
+            lambda match: match.group(0).replace(
+                f'text: {json.dumps(label)}',
+                f'text: {json.dumps(label)}\n\t\t\tscEngineXStepper: true',
+                1,
+            ),
+            text,
+        )
+    return text
+
+
+for _name in (
+    "LANGUAGE_ENTRY", "STEMS_ANALYSIS_ENTRY", "QUALITY_ENTRY", "SERVICES_ENTRIES",
+    "PLAYBACK_ENTRIES", "BEAT_JUMP_ENTRIES", "SAFETY_ENTRIES", "LIBRARY_ENTRIES",
+    "SETTINGS_COPY_ENTRIES", "LED_ENTRY", "VIEW_ENTRIES",
+):
+    globals()[_name] = _mark_engine_x_steppers(globals()[_name])
+WAVEFORM_ENTRY = _mark_engine_x_steppers(WAVEFORM_ENTRY, "ListEntry")
+
+
 def edits(dev: bool):
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -15570,7 +15612,8 @@ def edits(dev: bool):
              # buttons (scSpinNeed). Where not even that fits, stock's narrow answer is to stack, as OverlayHeader and the tab bar do:
              # the label keeps its line and the control takes the next with the whole width (a row of buttons again where one fits).
              "    readonly property real scSpinNeed: Math.max(220, scMaxNeed + 108)\n"
-             "    readonly property bool scForcedSpin: scCount > 8 || (narrow && scCount > 4)\n"
+             "    property bool scEngineXStepper: false\n"
+             "    readonly property bool scForcedSpin: scEngineXStepper || scCount > 8 || (narrow && scCount > 4)\n"
              "    readonly property bool scSpinBeside: scForcedSpin || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
              # A label that Engine would have to elide beside its control (a long translation) stacks too, and keeps its whole text.
              "    readonly property real scBesideControl: scSpinBeside ? Math.min(Math.floor(scAvailWidth), scSpinNeed) : (scFixedRowWidth > scAvailWidth ? scCompactRowWidth : scFixedRowWidth)\n"
@@ -15700,6 +15743,7 @@ def edits(dev: bool):
             ("CrossfaderCalibration {}",
              """EntryBase.ListEntry {
 \t\t\t\ttext: "Fader Echo"
+\t\t\t\tscEngineXStepper: true
 \t\t\t\tvisible: root.scHasMixer
 \t\t\t\treadonly property var vfx: PlanckGUI.views.transitionFx
 \t\t\t\tvalues: ["Off", "All Faders", "Upfader Only"]
