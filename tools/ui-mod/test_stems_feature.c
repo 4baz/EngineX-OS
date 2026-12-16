@@ -1739,8 +1739,10 @@ static void test_stems_rendered_log(void) {
     assert(dfd >= 0 && !close(dfd));
     int zfd = open(badid, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     assert(zfd >= 0 && !close(zfd));
+    char missing[PATH_MAX];
+    assert(snprintf(missing, sizeof missing, "%s/nonexistent-stems-src", dir) > 0);
     errno = 0;
-    assert(rename("/nonexistent-stems-src", badid) == -1 && errno == ENOENT);
+    assert(rename(missing, badid) == -1 && errno == ENOENT);
 
     // Non-Engine processes and disabled HF_STEMS must not log.
     hook_test_engine = 0;
