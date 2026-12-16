@@ -1443,7 +1443,7 @@ def is_static_elf(data):
                for i in range(phnum))
 
 
-def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None):
+def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None, bootvid=None):
     """no_edisksd_hook leaves the mount hook out: sticks are never converted or healed at mount.
     apfs_fuse: static apfs-fuse for read-only APFS sticks (armhf; AZ04 kernels have no FUSE); the edisksd hook
     runs it from bin/apfs-fuse (default: next to --hook, if present).
@@ -1490,6 +1490,8 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         aacenc = Path(hook).parent / 'enginex-aacenc'
     if avdec is None and (Path(hook).parent / 'enginex-avdec').is_file():
         avdec = Path(hook).parent / 'enginex-avdec'
+    if bootvid is None and (Path(hook).parent / 'enginex-bootvid').is_file():
+        bootvid = Path(hook).parent / 'enginex-bootvid'
     parts = [(suite, 'bin/enginex-suite'), (hook, 'lib/libengine-ui-hook.so')]
     if edisksd_hook:
         parts.append((edisksd_hook, 'lib/libedisksd-hook.so'))
@@ -1515,6 +1517,10 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         if not Path(apfs_shadow).is_file():
             fail(f'missing apfs-shadow binary: {apfs_shadow}')
         parts.append((apfs_shadow, 'bin/apfs-shadow'))
+    if bootvid:
+        if not Path(bootvid).is_file():
+            fail(f'missing enginex-bootvid binary: {bootvid}')
+        parts.append((bootvid, 'bin/enginex-bootvid'))
     for path, name in parts:
         data = Path(path).read_bytes()
         if data[:4] != b'\x7fELF':
@@ -1522,7 +1528,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         # An armhf hook in a 64-bit Engine (or the reverse) is never loaded: refuse it here.
         if int.from_bytes(data[18:20], 'little') != machine:
             fail(f'{path} is not a {"AArch64" if machine == EM_AARCH64 else "32-bit ARM"} ELF, needed for {prefix}')
-        if name in ('bin/fsck.hfsplus', 'bin/apfs-fuse', 'bin/apfs-shadow') and not is_static_elf(data):
+        if name in ('bin/fsck.hfsplus', 'bin/apfs-fuse', 'bin/apfs-shadow', 'bin/enginex-bootvid') and not is_static_elf(data):
             fail(f'{path} must be statically linked for {prefix}')
         if name == 'bin/lklfuse' and b'libfuse3.so' in data:
             fail(f'{path} must link libfuse3 statically for {prefix}')
@@ -1603,6 +1609,7 @@ def main(argv=None):
     p.add_argument('--apfs-shadow', type=Path, help='static arm64 apfs-shadow for AZ04 read-only APFS (opt-in; default: next to --hook, if present)')
     p.add_argument('--aacenc', type=Path, help='enginex-aacenc, the SHOUTcast AAC front end (default: next to --hook, if present)')
     p.add_argument('--avdec', type=Path, help='enginex-avdec, the streaming all-format audio decoder front end (default: next to --hook, if present)')
+    p.add_argument('--bootvid', type=Path, help='static enginex-bootvid H.264 start-up video player (default: next to --hook, if present)')
     p.add_argument('--no-edisksd-hook', action='store_true',
                    help='leave the mount hook out (no rekordbox conversion or library heal when a stick is inserted)')
     p.add_argument('--ui-packs', required=True, type=Path, help='build_packs.py packs.tar(.gz)')
@@ -1610,7 +1617,7 @@ def main(argv=None):
     p.add_argument('--prefix', default='SCLIVE4', choices=PREFIXES, help='model prefix in the file name')
     p.add_argument('--release-tag', help='tag of the release, default v<version>; v<version>-rN for a same-version re-release')
     a = p.parse_args(argv)
-    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow), sys.stdout, indent=2)
+    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow, a.bootvid), sys.stdout, indent=2)
     print()
 
 

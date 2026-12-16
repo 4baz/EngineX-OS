@@ -2950,6 +2950,45 @@ class ModeCBudgetTest(unittest.TestCase):
             self.assertLessEqual(alloc, bdb.MODE_C_MAX_ALLOC_BYTES)
             self.assertGreaterEqual(bdb.MODE_C_USABLE_BYTES - alloc, bdb.MODE_C_MIN_MARGIN_BYTES)
 
+    def test_bootvid_static_elf_packaging_and_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ui = d / 'packs.tar.gz'
+            with tarfile.open(ui, 'w:gz') as tf:
+                ti = tarfile.TarInfo('packs/en/a.qml')
+                ti.size = 4
+                tf.addfile(ti, io.BytesIO(b'x\n\n\n'))
+            suite32 = d / 'suite32'
+            hook32 = d / 'hook32'
+            suite32.write_bytes(fake_elf(bdb.EM_ARM, b'suite32'))
+            hook32.write_bytes(fake_elf(bdb.EM_ARM, b'hook32'))
+            bv_static = d / 'enginex-bootvid'
+            bv_static.write_bytes(fake_elf(bdb.EM_ARM, b'bootvid-static'))
+            res = bdb.build('5.4.0.5', suite32, hook32, ui, d / 'out-ok', prefix='SCLIVE4', bootvid=bv_static)
+            with tarfile.open(res['bundle']) as tf:
+                names = set(tf.getnames())
+            self.assertTrue(any(n.endswith('/bin/enginex-bootvid') for n in names))
+            # Dynamic ELF (with PT_INTERP) must be rejected.
+            bv_dyn = d / 'enginex-bootvid-dyn'
+            elf = bytearray(128)
+            elf[0:4] = b'\x7fELF'
+            elf[4] = 1  # ELFCLASS32
+            elf[18:20] = bdb.EM_ARM.to_bytes(2, 'little')
+            elf[28:32] = (52).to_bytes(4, 'little')  # phoff
+            elf[42:44] = (32).to_bytes(2, 'little')  # phentsize
+            elf[44:46] = (1).to_bytes(2, 'little')   # phnum
+            elf[52:56] = (3).to_bytes(4, 'little')   # PT_INTERP
+            bv_dyn.write_bytes(bytes(elf))
+            with self.assertRaises(SystemExit) as exc:
+                bdb.build('5.4.0.5', suite32, hook32, ui, d / 'out-dyn', prefix='SCLIVE4', bootvid=bv_dyn)
+            self.assertIn('must be statically linked', str(exc.exception))
+            # Wrong architecture (AArch64 bootvid in armhf bundle) must be rejected.
+            bv_64 = d / 'enginex-bootvid-64'
+            bv_64.write_bytes(fake_elf(bdb.EM_AARCH64, b'bootvid64'))
+            with self.assertRaises(SystemExit) as exc2:
+                bdb.build('5.4.0.5', suite32, hook32, ui, d / 'out-arch', prefix='SCLIVE4', bootvid=bv_64)
+            self.assertIn('32-bit ARM ELF', str(exc2.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

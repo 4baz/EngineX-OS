@@ -111,6 +111,51 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         # Uniform scaling handles UI Scale 75-110% cleanly on both landscape and portrait.
         self.assertIn("Math.max(parent.width / 1280, parent.height / 800)", qml)
         self.assertIn("Math.max(parent.width / 800, parent.height / 1280)", qml)
+        # Option C GPU-scaled YUV video item + 1.5 s early-ready cut + automatic fallback.
+        self.assertIn('objectName: "EngineX_BootVideo"', qml)
+        self.assertIn('objectName: "EngineX_BootVideoTex"', qml)
+        self.assertIn("ShaderEffect {", qml)
+        self.assertIn("file:///tmp/enginex-bootvid-surface.png", qml)
+        self.assertIn("id: scBootVidHoldFade", qml)
+        self.assertIn("id: scBootVidEarlyCut", qml)
+        self.assertIn("target: scBootVid; to: 0; duration: 1500", qml)
+        self.assertIn("running: scBootView.vidActive && scBootView.vidUnlocked", qml)
+        self.assertIn("PlanckGUI.views.splashScreenController.viewModel.isUnlocked", qml)
+        self.assertIn("file:///data/enginex/ui/icons/splash/bootvid.frag.qsb", qml)
+
+    def test_option_c_placeholder_clips_and_opt_in_fbdev_service(self):
+        # Qt 6 QShader v9 .qsb YUV->RGB fragment shader is valid and contains BT.709 GLSL ES 1.00.
+        qsb = SPLASH_DIR / "bootvid.frag.qsb"
+        self.assertTrue(qsb.is_file(), f"missing {qsb}")
+        import zlib
+        qsb_raw = qsb.read_bytes()
+        qsb_body = zlib.decompress(qsb_raw[4:])
+        self.assertEqual(struct.unpack(">I", qsb_raw[:4])[0], len(qsb_body))
+        self.assertEqual(struct.unpack(">II", qsb_body[:8]), (9, 4))  # QShader v9 FragmentStage
+        self.assertIn(b"#version 100", qsb_body)
+        self.assertIn(b"1.7927411", qsb_body)
+        # Both landscape (640x400@60fps) and portrait (400x640@60fps) placeholder clips are present and compact.
+        for rel in ("1280x800/intro.mp4", "800x1280/intro.mp4"):
+            p = SPLASH_DIR / rel
+            self.assertTrue(p.is_file(), f"missing Option C placeholder clip {p}")
+            size = p.stat().st_size
+            self.assertGreater(size, 100_000, f"{p} suspiciously small ({size} B)")
+            self.assertLess(size, 1_500_000, f"{p} exceeds placeholder budget ({size} B)")
+            self.assertIn(b"ftyp", p.read_bytes()[:32], f"{p} is not an MP4 container")
+
+        # Gen-1 optional /dev/fb0 early-boot service must be strictly opt-in and OFF by default.
+        svc = REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-bootvid.service"
+        self.assertTrue(svc.is_file(), f"missing {svc}")
+        txt = svc.read_text(encoding="utf-8")
+        self.assertIn("ConditionPathExists=/data/enginex/early-bootvid.enabled", txt)
+        self.assertIn("ConditionPathExists=!/data/enginex/ui/safe-mode", txt)
+        self.assertIn("--fb /dev/fb0", txt)
+        self.assertIn("--rot auto", txt)
+        self.assertIn("--stop-file /run/enginex/bootvid.stop", txt)
+        self.assertNotIn("/dev/dri/card", txt)
+        # Never auto-enabled in multi-user.target.wants (must wait for real-deck verification).
+        wants = REPO_ROOT / "rootfs-overlay/etc/systemd/system/multi-user.target.wants/enginex-bootvid.service"
+        self.assertFalse(wants.exists() or wants.is_symlink(), "enginex-bootvid.service must NOT be enabled by default")
 
     def test_build_packs_wires_animated_splash_and_preserves_175(self):
         bp = _load_mod("test_bp_splash_anim", BUILD_PACKS)
@@ -156,28 +201,35 @@ class BootAnimationPlumbingTest(unittest.TestCase):
             for req in (
                 "packs/shared/Skins/Embedded/img/SplashScreen.png",
                 "packs/shared/Skins/Embedded/img/SplashScreen_portrait.png",
+                "icons/splash/bootvid.frag.qsb",
                 "icons/splash/version.png",
                 "icons/splash/1280x800/bg.jpg",
                 "icons/splash/1280x800/formation.png",
                 "icons/splash/1280x800/car.png",
                 "icons/splash/1280x800/spec.json",
+                "icons/splash/1280x800/intro.mp4",
                 "icons/splash/800x1280/bg.jpg",
                 "icons/splash/800x1280/formation.png",
                 "icons/splash/800x1280/car.png",
                 "icons/splash/800x1280/spec.json",
+                "icons/splash/800x1280/intro.mp4",
             ):
                 self.assertIn(req, names, f"missing {req} in pack tarball")
             self.assertFalse(any(n.startswith("packs/") and "icons/splash/" in n for n in names))
             for lang in ("en", "zh-Hans", "zh-Hant", "es"):
                 self.assertNotIn(f"packs/{lang}/Skins/Embedded/img/SplashScreen.png", names)
                 self.assertNotIn(f"packs/{lang}/Skins/Embedded/img/SplashScreen_portrait.png", names)
-            # Real built 5.4.0 pack + realistic Gen-2 armhf (38 MiB) and AZ04 (32 MiB) binaries
-            # must fit inside the Mode-C 96 MiB ext4 budget with >= 8 MiB margin.
+            # Real built 5.4.0 pack + realistic Gen-2 armhf (38 MiB + 1.2 MiB bootvid) and AZ04
+            # (32 MiB + 1.7 MiB bootvid) binaries must fit inside the Mode-C 96 MiB ext4 budget with >= 8 MiB margin.
             bdb = _load_mod("test_bdb_budget", REPO_ROOT / "tools/az01-packer/build-data-bundle.py")
             ui_tar = bdb.ui_packs_tar(tar_path)
-            for prefix, bin_mib in (("SCLIVE4", 38), ("PRIME4G2", 32), ("SYSTEMONE", 32)):
+            for prefix, bin_mib, bv_kib in (("SCLIVE4", 38, 1250), ("PRIME4G2", 32, 1800), ("SYSTEMONE", 32, 1800)):
                 alloc = bdb.check_mode_c_budget(
-                    {"bin/enginex-suite": (b"\0" * (bin_mib << 20), 0o755), "ui-packs.tar": (ui_tar, 0o644)},
+                    {
+                        "bin/enginex-suite": (b"\0" * (bin_mib << 20), 0o755),
+                        "bin/enginex-bootvid": (b"\0" * (bv_kib << 10), 0o755),
+                        "ui-packs.tar": (ui_tar, 0o644),
+                    },
                     prefix,
                 )
                 self.assertLessEqual(alloc, bdb.MODE_C_MAX_ALLOC_BYTES)
