@@ -279,7 +279,8 @@
     document.documentElement.lang = { s: "zh-CN", t: "zh-TW", e: "en" }[lang];
     $("#q").placeholder = u.search;
     $("#lang").value = lang;
-    $("#ver").textContent = "v" + D.version;
+    const verEl = $("#ver");
+    if (verEl) verEl.textContent = "v" + D.version;
     const tabLinks = `<a href="#" data-tab="home">${u.tHome}</a><a href="#install" data-tab="docs">${u.tDocs}</a><a href="#downloads" data-tab="dl">${u.tDl}</a><a href="#mods" data-tab="mods">${u.tMods}</a>`;
     $("#nav").innerHTML = `<div class="nav-tabs">${tabLinks}</div>` +
       D.sections.map((s) =>
