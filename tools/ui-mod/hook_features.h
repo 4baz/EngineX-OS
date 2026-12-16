@@ -61,7 +61,8 @@
     X(INTERNAL_HEAL, "internal-heal") \
     X(DRIVE_PROTECT, "drive-protect") \
     X(LC6000_USB_HUB, "lc6000-usb-hub") \
-    X(TRACK_GAIN, "track-gain")
+    X(TRACK_GAIN, "track-gain") \
+    X(DVS, "dvs")
 
 enum {
     HF_ALWAYS = 0,

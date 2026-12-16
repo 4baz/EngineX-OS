@@ -48,6 +48,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "dsp_smooth.h"
 #include "master_limiter.h"
 #include "phono_output.h"
+#include "dvs_rt.h"
 #include "pioneer_fx.h"
 #include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
@@ -58,6 +59,8 @@ static float samples[PAIRS][2][MAX_FRAMES], dry[2][MAX_FRAMES];
 static struct sc_gain gain[PAIRS];
 static struct sc_lim limiter[PAIRS];
 static struct sc_pfx_instance selector;
+static struct dvs_rt_ring dvs_budget_ring;
+static uint32_t dvs_budget_buf[MAX_FRAMES * 2];
 static struct sc_tap tap;
 static struct sc_tap4_shm tap4;
 static int32_t capture_samples[MAX_FRAMES * 2];
@@ -187,6 +190,30 @@ int main(void)
                 failures += misses;
             }
         }
+    }
+    dvs_budget_ring.active_mask = 1u;
+    dvs_budget_ring.packed_aux_mic = 0;
+    {
+        uint64_t best_dvs = UINT64_MAX;
+        unsigned misses = 0;
+        uint64_t budget = 5333333ULL; /* 512 frames @ 96 kHz */
+        for (int pass = 0; pass < PASSES; pass++) {
+            uint64_t peak = 0;
+            for (int b = 0; b < BLOCKS; b++) {
+                dvs_budget_ring.tail = dvs_budget_ring.head;
+                for (unsigned i = 0; i < 512 * 2; i++) dvs_budget_buf[i] = 0x12340000u;
+                uint64_t t0 = now_ns();
+                int muted = dvs_rt_capture_tap_and_mute(&dvs_budget_ring, dvs_budget_buf, 512,
+                                                        DVS_ALSA_FMT_S32_LE, 2, 8, 48000);
+                uint64_t dt = now_ns() - t0;
+                assert(muted == 1 && dvs_budget_buf[0] == 0u);
+                if (dt > peak) peak = dt;
+            }
+            if (peak < best_dvs) best_dvs = peak;
+        }
+        if (best_dvs > budget) misses = 1;
+        report("dvs-rt-tap-mute", 512, 5, budget, best_dvs, misses);
+        failures += misses;
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
