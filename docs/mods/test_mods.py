@@ -22,8 +22,8 @@ ELF_MACHINE = {"enginex-mod-helper-armv7": (1, 40), "enginex-mod-helper-arm64": 
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-12-14")
-        self.assertEqual(len(registry["mods"]), 13)
+        self.assertEqual(registry["updatedAt"], "2026-12-16")
+        self.assertEqual(len(registry["mods"]), 15)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
@@ -39,13 +39,18 @@ class ModTests(unittest.TestCase):
                 if "supportedBoards" in manifest:
                     self.assertEqual(mod["supportedBoards"], manifest["supportedBoards"])
                     self.assertNotEqual(mod["models"], "All 16 Models")
-                if mod["official"] or mod["runtimeStatus"] == "background-helper":
+                if (mod["official"] and mod["runtimeStatus"] != "declarative-qml") or mod["runtimeStatus"] == "background-helper":
                     self.assertIn(manifest["script"], tar.getnames())
                 else:  # community Mod: declarative QML only
                     self.assertNotIn("script", manifest)
                     self.assertEqual(mod["runtimeStatus"], "declarative-qml")
                 for source in manifest.get("qmlFiles", {}):
                     self.assertGreater(len(tar.extractfile(source).read()), 0)
+                for source in manifest.get("assets", {}):
+                    self.assertGreater(len(tar.extractfile(source).read()), 0)
+                if mod["id"] == "keyboard-hebrew":
+                    self.assertIn("OFL.txt", tar.getnames())
+                    self.assertIn("keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf", tar.getnames())
             for key in ("name", "summary", "description"):
                 self.assertEqual(set(mod[key]), {"s", "t", "e"})
 
@@ -69,7 +74,7 @@ class ModTests(unittest.TestCase):
                     data = tar.extractfile(member).read()
                     if member.name.endswith((".sh", ".qml")):
                         self.assertNotIn(b"python", data.lower(), member.name)
-                if mod["id"] == "tailscale-remote" or (not mod["official"] and mod["runtimeStatus"] != "background-helper"):
+                if mod["id"] == "tailscale-remote" or mod["runtimeStatus"] == "declarative-qml" or (not mod["official"] and mod["runtimeStatus"] != "background-helper"):
                     continue
                 self.assertEqual(manifest["script"], "start.sh")
                 self.assertFalse(mod["requiresPython"])

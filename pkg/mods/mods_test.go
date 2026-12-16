@@ -123,7 +123,7 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 13 {
+	if err != nil || len(paths) != 15 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	deck := testCompatibilityDeck(t)
@@ -195,7 +195,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 12 {
+	if err != nil || len(list) != 14 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {
@@ -356,6 +356,53 @@ func TestMods_EnableDisableAndOverlay(t *testing.T) {
 	}
 	if _, err := os.Stat(activeFile); !os.IsNotExist(err) {
 		t.Fatalf("expected active pack file to be cleaned up when mod disabled")
+	}
+}
+
+func TestKeyboardModAssetsAndAvailabilitySurvivePackReplacement(t *testing.T) {
+	mediaRoot, uiDir, active := t.TempDir(), t.TempDir(), t.TempDir()
+	modDir := filepath.Join(mediaRoot, "DRIVE", "mods", "keyboard-hebrew")
+	if err := os.MkdirAll(filepath.Join(modDir, "keyboard_layouts", "he_IL"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := Manifest{
+		ID: "keyboard-hebrew", Name: "Hebrew", Version: "1.0.0", Official: true,
+		QMLFiles: map[string]string{"keyboard_layouts/he_IL/main.qml": "keyboard_layouts/he_IL/main.qml"},
+		Assets:   map[string]string{"font.ttf": "keyboard_layouts/he_IL/font.ttf"},
+	}
+	data, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(modDir, "manifest.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "keyboard_layouts", "he_IL", "main.qml"), []byte("KeyboardLayout {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "font.ttf"), []byte("font"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(mediaRoot, uiDir)
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 1 || got[0] != "en_US" {
+		t.Fatalf("default layouts: %v", got)
+	}
+	if err := mgr.SetModEnabled("keyboard-hebrew", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 2 || got[1] != "he_IL" {
+		t.Fatalf("enabled layouts: %v", got)
+	}
+	if err := mgr.ApplyActiveOverlay(active); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"keyboard_layouts/he_IL/main.qml", "keyboard_layouts/he_IL/font.ttf"} {
+		if _, err := os.Stat(filepath.Join(uiDir, "mods-overlay", p)); err != nil {
+			t.Fatalf("overlay %s: %v", p, err)
+		}
+	}
+	if err := mgr.SetModEnabled("keyboard-hebrew", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 1 || got[0] != "en_US" {
+		t.Fatalf("disabled layouts: %v", got)
 	}
 }
 

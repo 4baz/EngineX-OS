@@ -699,7 +699,8 @@ pre|settings)
         if [ ! -d "$overlay" ] && [ -d "$primary_ui/mods-overlay" ]; then
             overlay=$primary_ui/mods-overlay
         fi
-        if [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ] && [ -d "$overlay" ]; then
+        if [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ]; then
+          if [ -d "$overlay" ]; then
             seen_targets=" "
             for target in "$UI/active" "$primary_ui/active"; do
                 [ -d "$target" ] || continue
@@ -713,6 +714,43 @@ pre|settings)
                     done
                 )
             done
+          fi
+        fi
+        # Keyboard layout Mods live outside the pack's stock keyboard_layouts tree.
+        # The pack installers replace that tree wholesale, so replay the validated
+        # generated overlay after every install and remove only files this overlay
+        # previously installed.
+        kb_overlay=$UI/mods-keyboard-overlay
+        [ -d "$kb_overlay" ] || [ "$UI" = "$primary_ui" ] || kb_overlay=$primary_ui/mods-keyboard-overlay
+        kb_marker=$UI/.mods-keyboard-installed
+        if [ -f "$kb_marker" ]; then
+            while IFS= read -r kb_path || [ -n "$kb_path" ]; do
+                case $kb_path in
+                keyboard_layouts/*|keyboard_layouts/*/*)
+                    rel=${kb_path#keyboard_layouts/}
+                    case $rel in ''|/*|../*|*/../*|*/..|*//* ) continue ;; esac
+                    rm -f "$UI/keyboard_layouts/$rel" 2>/dev/null || :
+                    ;;
+                esac
+            done < "$kb_marker"
+            rm -f "$kb_marker" 2>/dev/null || :
+        fi
+        if [ -f "$kb_overlay/manifest" ] && [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ]; then
+            : > "$kb_marker.tmp"
+            while IFS= read -r kb_path || [ -n "$kb_path" ]; do
+                case $kb_path in
+                keyboard_layouts/*/*)
+                    rel=${kb_path#keyboard_layouts/}
+                    case $rel in ''|/*|*..*|*'//'*) continue ;; esac
+                    src=$kb_overlay/$rel
+                    [ -f "$src" ] || continue
+                    mkdir -p "$UI/keyboard_layouts/$(dirname "$rel")" || continue
+                    cp -p "$src" "$UI/keyboard_layouts/$rel" || continue
+                    printf '%s\n' "$kb_path" >> "$kb_marker.tmp"
+                    ;;
+                esac
+            done < "$kb_overlay/manifest"
+            mv -f "$kb_marker.tmp" "$kb_marker"
         fi
     fi
     fi

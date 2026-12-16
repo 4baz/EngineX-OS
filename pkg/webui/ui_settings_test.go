@@ -2707,6 +2707,14 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 	if code, _ := uiPost(t, srv.URL, "keyboardLayout=de_DE"); code != 400 {
 		t.Fatalf("invalid keyboardLayout expected 400, got %d", code)
 	}
+	if code, _ := uiPost(t, srv.URL, "keyboardLayout=ru_RU"); code != 400 {
+		t.Fatalf("Russian without its Mod expected 400, got %d", code)
+	}
+	for _, locale := range []string{"ru_RU", "he_IL"} {
+		if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, layout := range []string{"ru_RU", "he_IL"} {
 		if code, v := uiPost(t, srv.URL, "keyboardLayout="+layout); code != 200 || v.KeyboardLayout != layout {
 			t.Fatalf("set %s: code=%d got=%q", layout, code, v.KeyboardLayout)
@@ -2715,16 +2723,31 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 			t.Fatalf("expected keyboard_layout=%s in settings.conf, got %q", layout, conf())
 		}
 		fresh := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+		for _, locale := range []string{"ru_RU", "he_IL"} {
+			if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
+				fresh.Close()
+				t.Fatal(err)
+			}
+		}
 		if got := fresh.loadUI().KeyboardLayout; got != layout {
 			fresh.Close()
 			t.Fatalf("reload %s: got %q", layout, got)
 		}
 		fresh.Close()
 	}
-	valid := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
-	exported := copyUIExport(valid.loadUI())
-	valid.Close()
-	merged, _, err := copyUIMerge(uiSettings{KeyboardLayout: "en_US"}, exported, "")
+	if err := os.RemoveAll(filepath.Join(dir, "mods-keyboard-overlay")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := uiPost(t, srv.URL, "keyboardLayout=he_IL"); code != 400 {
+		t.Fatalf("Hebrew after its Mod is disabled expected 400, got %d", code)
+	}
+	for _, locale := range []string{"ru_RU", "he_IL"} {
+		if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exported := copyUIExport(uiSettings{KeyboardLayout: "he_IL", KeyboardLayouts: []string{"en_US", "ru_RU", "he_IL"}, BpmDecimals: 2, LedBrightness: 100, UIScale: 100})
+	merged, _, err := copyUIMerge(uiSettings{KeyboardLayout: "en_US", KeyboardLayouts: []string{"en_US", "ru_RU", "he_IL"}, BpmDecimals: 2, LedBrightness: 100, UIScale: 100}, exported, "")
 	if err != nil || merged.KeyboardLayout != "he_IL" {
 		t.Fatalf("copyUI round-trip: got=%q err=%v", merged.KeyboardLayout, err)
 	}

@@ -361,9 +361,10 @@ int setenv(const char *name, const char *value, int overwrite) {
                  !strcmp(name, "QT_VIRTUALKEYBOARD_LAYOUT_PATH")) &&
         is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK)) {
         if (!strcmp(name, "QT_VIRTUALKEYBOARD_LAYOUT_PATH")) {
-            if (access(UI_ROOT "/keyboard_layouts/en_US/main.qml", F_OK) == 0 &&
-                access(UI_ROOT "/keyboard_layouts/ru_RU/main.qml", F_OK) == 0 &&
-                access(UI_ROOT "/keyboard_layouts/he_IL/main.qml", F_OK) == 0) {
+            /* The stock pack contains only en_US. A generated marker means one
+             * or more validated keyboard-layout Mods are enabled; keep stock
+             * Engine behaviour when it is absent. */
+            if (access(UI_ROOT "/mods-keyboard-overlay/manifest", F_OK) == 0) {
                 value = UI_ROOT "/keyboard_layouts";
             }
         } else if (!strcmp(name, "QML_DISK_CACHE_PATH")) {

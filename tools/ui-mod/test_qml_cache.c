@@ -13,9 +13,7 @@ static int cache_access(const char *path, int mode) {
     assert(mode == F_OK);
     if (!strcmp(path, UI_ROOT "/safe-mode"))
         return stock_fallback ? 0 : -1;
-    if (!strcmp(path, UI_ROOT "/keyboard_layouts/en_US/main.qml") ||
-        !strcmp(path, UI_ROOT "/keyboard_layouts/ru_RU/main.qml") ||
-        !strcmp(path, UI_ROOT "/keyboard_layouts/he_IL/main.qml"))
+    if (!strcmp(path, UI_ROOT "/mods-keyboard-overlay/manifest"))
         return kb_layouts_ok ? 0 : -1;
     assert(0 && "unexpected access path");
     return -1;
@@ -81,13 +79,14 @@ int main(void) {
         unsetenv(mkey);
         assert(rmdir(want_mesa) == 0 && rmdir(xdg_tmp) == 0);
     }
-    /* Verify QT_VIRTUALKEYBOARD_LAYOUT_PATH redirects only when all 3 layouts exist and not in safe-mode. */
+    /* Verify QT_VIRTUALKEYBOARD_LAYOUT_PATH redirects only when a keyboard Mod
+     * marker exists and not in safe-mode. */
     {
         const char *kkey = "QT_VIRTUALKEYBOARD_LAYOUT_PATH";
         const char *kstock = "qrc:/QtQuick/VirtualKeyboard/content/layouts/EngineOS/";
         unsetenv(kkey);
         hook_test_engine = 0;
-        kb_layouts_ok = 1;
+    kb_layouts_ok = 1;
         assert(!setenv(kkey, kstock, 1) && !strcmp(getenv(kkey), kstock));
         hook_test_engine = 1;
         kb_layouts_ok = 0;

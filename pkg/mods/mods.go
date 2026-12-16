@@ -42,6 +42,7 @@ type Manifest struct {
 	Author      string            `json:"author"`             // author
 	Description string            `json:"description"`        // description
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"` // mod relative path -> qrc target relative path
+	Assets      map[string]string `json:"assets,omitempty"`   // mod relative path -> safe data target relative path
 	Script      string            `json:"script,omitempty"`   // optional user script relative path
 }
 
@@ -63,6 +64,7 @@ type Mod struct {
 	Error       string            `json:"error"`
 	QMLCount    int               `json:"qmlCount"`
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"`
+	Assets      map[string]string `json:"assets,omitempty"`
 	Script      string            `json:"script,omitempty"`
 	Dir         string            `json:"-"`
 	Quarantined bool              `json:"quarantined,omitempty"`
@@ -406,12 +408,17 @@ func ValidateMod(modDir string, m *Manifest) error {
 		return fmt.Errorf("cannot resolve mod directory: %w", err)
 	}
 
-	if len(m.QMLFiles) == 0 && m.Script == "" {
+	if len(m.QMLFiles) == 0 && len(m.Assets) == 0 && m.Script == "" {
 		return errors.New("mod must define at least one QML file or script")
 	}
 
 	for src, dst := range m.QMLFiles {
 		if err := validateQMLMapping(modDir, evalModDir, src, dst); err != nil {
+			return err
+		}
+	}
+	for src, dst := range m.Assets {
+		if err := validateAssetMapping(modDir, evalModDir, src, dst); err != nil {
 			return err
 		}
 	}
@@ -422,6 +429,38 @@ func ValidateMod(modDir string, m *Manifest) error {
 		}
 	}
 
+	return nil
+}
+
+func validateAssetMapping(modDir, evalModDir, src, dst string) error {
+	if !isSafeRelPath(src) || !isSafeRelPath(dst) {
+		return fmt.Errorf("insecure asset mapping %q -> %q", src, dst)
+	}
+	if !strings.HasPrefix(filepath.ToSlash(dst), "keyboard_layouts/") {
+		return fmt.Errorf("asset destination %q must be under keyboard_layouts", dst)
+	}
+	if strings.HasPrefix(filepath.Base(filepath.ToSlash(dst)), ".") {
+		return fmt.Errorf("asset destination %q is hidden", dst)
+	}
+	if strings.HasPrefix(filepath.ToSlash(dst), "keyboard_layouts/en_US/") {
+		return fmt.Errorf("keyboard Mods cannot replace the stock English layout")
+	}
+	fullSrc := filepath.Join(modDir, src)
+	evalSrc, err := filepath.EvalSymlinks(fullSrc)
+	if err != nil {
+		return fmt.Errorf("asset source %q cannot be resolved: %w", src, err)
+	}
+	rel, err := filepath.Rel(evalModDir, evalSrc)
+	if err != nil || strings.HasPrefix(rel, "..") || rel == ".." || filepath.IsAbs(rel) {
+		return fmt.Errorf("asset source %q escapes mod directory via symlink", src)
+	}
+	st, err := os.Stat(evalSrc)
+	if err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("asset source %q is not a regular file", src)
+	}
+	if st.Size() == 0 || st.Size() > 4*1024*1024 {
+		return fmt.Errorf("asset source %q has invalid size %d", src, st.Size())
+	}
 	return nil
 }
 
@@ -719,6 +758,7 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 					Enabled:     modState.Enabled,
 					Quarantined: quarantined || modState.Quarantined,
 					QMLFiles:    manifest.QMLFiles,
+					Assets:      manifest.Assets,
 					Script:      manifest.Script,
 					Dir:         modDir,
 					QMLCount:    len(manifest.QMLFiles),
@@ -1078,6 +1118,41 @@ func (m *Manager) IsModEnabled(id string) bool {
 	return ms.Enabled && !ms.Quarantined
 }
 
+// AvailableKeyboardLayouts returns the stock English layout plus locales from
+// enabled, validated Mods. It intentionally derives ids from manifest targets
+// so adding a future keyboard Mod does not require another hard-coded list.
+func (m *Manager) AvailableKeyboardLayouts() []string {
+	if m == nil {
+		return []string{"en_US"}
+	}
+	set := map[string]bool{"en_US": true}
+	entries, _ := os.ReadDir(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
+	for _, entry := range entries {
+		if entry.IsDir() && keyboardLocaleRE.MatchString(entry.Name()) && entry.Name() != "en_US" {
+			set[entry.Name()] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for locale := range set {
+		out = append(out, locale)
+	}
+	slices.Sort(out)
+	return out
+}
+
+var keyboardLocaleRE = regexp.MustCompile(`^[A-Za-z]{2,3}_[A-Za-z]{2}$`)
+
+func keyboardLocale(dst string) (string, bool) {
+	parts := strings.Split(filepath.ToSlash(dst), "/")
+	if len(parts) < 3 || parts[0] != "keyboard_layouts" || parts[1] == "" || parts[1] == "en_US" {
+		return "", false
+	}
+	if !keyboardLocaleRE.MatchString(parts[1]) {
+		return "", false
+	}
+	return parts[1], true
+}
+
 func (m *Manager) isSafeModeQuarantinedLocked(state State) bool {
 	return m.isSafeModeQuarantinedState(state)
 }
@@ -1253,6 +1328,7 @@ func (m *Manager) QuarantineAll() error {
 	_ = os.MkdirAll(m.uiDir, 0755)
 	_ = os.WriteFile(filepath.Join(m.uiDir, "mods-quarantined"), []byte("quarantined\n"), 0644)
 	_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-overlay"))
+	_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 	m.cleanupActivePackDir(filepath.Join(m.uiDir, "active"), nil)
 
 	return nil
@@ -1306,6 +1382,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	state := m.loadStateLocked()
 	if m.isSafeModeQuarantinedLocked(state) {
 		_ = os.RemoveAll(overlayDir)
+		_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 		if activePackDir != "" {
 			m.cleanupActivePackDir(activePackDir, nil)
 		}
@@ -1326,6 +1403,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 
 	if len(activeMods) == 0 {
 		_ = os.RemoveAll(overlayDir)
+		_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 		if activePackDir != "" {
 			m.cleanupActivePackDir(activePackDir, nil)
 		}
@@ -1368,6 +1446,19 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 			}
 			staged = append(staged, dst)
 		}
+		assetSrcs := make([]string, 0, len(mod.Assets))
+		for src := range mod.Assets {
+			assetSrcs = append(assetSrcs, src)
+		}
+		sort.Strings(assetSrcs)
+		for _, src := range assetSrcs {
+			dst := mod.Assets[src]
+			if copyErr = copyFile(filepath.Join(mod.Dir, src), filepath.Join(stagingDir, dst+".modtmp")); copyErr != nil {
+				copyErr = fmt.Errorf("failed to copy asset %s to overlay: %w", src, copyErr)
+				break
+			}
+			staged = append(staged, dst)
+		}
 		if copyErr != nil {
 			for _, dst := range staged {
 				_ = os.Remove(filepath.Join(stagingDir, dst+".modtmp"))
@@ -1398,6 +1489,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 	if len(appliedMods) == 0 {
 		_ = os.RemoveAll(overlayDir)
+		_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 		if activePackDir != "" {
 			m.cleanupActivePackDir(activePackDir, nil)
 		}
@@ -1424,6 +1516,9 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 			return err
 		}
 	}
+	if err := m.syncKeyboardOverlay(overlayDir, appliedFiles); err != nil {
+		return err
+	}
 
 	if activePackDir != "" {
 		if err := m.syncToActivePackDir(activePackDir, overlayDir, appliedFiles, manifestData); err != nil {
@@ -1432,6 +1527,30 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 
 	return nil
+}
+
+// syncKeyboardOverlay keeps only validated Mod keyboard files in a small data
+// overlay. The UI pack installer replaces keyboard_layouts wholesale; the
+// engine-ui-guard reapplies this directory after each replacement.
+func (m *Manager) syncKeyboardOverlay(overlayDir string, appliedFiles []string) error {
+	root := filepath.Join(m.uiDir, "mods-keyboard-overlay")
+	_ = os.RemoveAll(root)
+	var files []string
+	for _, f := range appliedFiles {
+		if !strings.HasPrefix(filepath.ToSlash(f), "keyboard_layouts/") {
+			continue
+		}
+		files = append(files, f)
+		if err := copyFile(filepath.Join(overlayDir, f), filepath.Join(root, strings.TrimPrefix(filepath.ToSlash(f), "keyboard_layouts/"))); err != nil {
+			_ = os.RemoveAll(root)
+			return err
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	slices.Sort(files)
+	return os.WriteFile(filepath.Join(root, "manifest"), []byte(strings.Join(files, "\n")+"\n"), 0644)
 }
 
 func copyFile(src, dst string) error {

@@ -25111,19 +25111,20 @@ assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), false);
         kb_path = bp.ROOT + "Items/Keyboard.qml"
         self.assertIn(kb_path, edits)
         kb_new = edits[kb_path][0][1]
-        self.assertIn('VirtualKeyboardSettings.activeLocales = ["en_US", "ru_RU", "he_IL"]', kb_new)
+        self.assertIn('VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]', kb_new)
         self.assertIn("VirtualKeyboardSettings.locale =", kb_new)
         self.assertIn("function onScKeyboardLayoutChanged()", kb_new)
+        self.assertIn("function onScKeyboardLayoutsChanged()", kb_new)
 
         dev_path = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"
         self.assertIn(dev_path, edits)
         dev_new = "".join(new for _, new in edits[dev_path])
         self.assertIn('objectName: "EngineX_KeyboardLayout"', dev_new)
-        self.assertIn('["en_US", "ru_RU", "he_IL"]', dev_new)
-        self.assertIn('["English", "Русский", "עברית"]', dev_new)
+        self.assertIn('root.scKeyboardLayouts || ["en_US"]', dev_new)
+        self.assertIn('root.scKeyboardLayoutName(id)', dev_new)
 
         self.assertIn('property string scKeyboardLayout: "en_US"', bp.SERVICES_MAIN)
-        self.assertIn('else if (key === "keyboard_layout") root.scKeyboardLayout =', bp.SERVICES_MAIN)
+        self.assertIn('else if (key === "keyboard_layout" && root.scKeyboardLayoutId(val)) root.scKeyboardLayout =', bp.SERVICES_MAIN)
         self.assertIn('root.scKeyboardLayout = "en_US"', bp.SERVICES_MAIN)
         self.assertIn('key === "keyboardLayout"', bp.SERVICES_MAIN)
 

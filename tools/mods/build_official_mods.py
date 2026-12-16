@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-14"
+DATE = "2026-12-16"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -100,6 +100,18 @@ MODS = [
          description=tri("面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：默认 Auto 模式自动检测 DJM-450 插在左机还是右机并自动协商对端局域网音频，始终保持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 声道 48 kHz packed 24-bit（S24_3LE）顺序输出；也支持手动指定 Host/Sender、外接 USB 采集卡（零网线 PCM）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音与独立 EXQM v1 节拍元数据通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。", "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：預設 Auto 模式自動偵測 DJM-450 插在左機還是右機並自動協商對端區網音訊，始終維持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 聲道 48 kHz packed 24-bit（S24_3LE）順序輸出；亦支援手動指定 Host/Sender、外接 USB 擷取卡（零網線 PCM）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音與獨立 EXQM v1 節拍中繼資料通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。", "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): Auto mode detects whether DJM-450 rear USB-B is plugged into the Left or Right SC5000 and negotiates the peer audio sender over LAN while preserving exact Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) 8-channel 48 kHz packed 24-bit (S24_3LE) order. Also supports explicit Left/Right Host, external USB capture (zero LAN PCM), single-deck mode, 4 distinct test tones (440/554/659/880 Hz), and an isolated EXQM v1 beat metadata control path (250 ms stale / 500 ms auto-disarm)."),
          initialComments=[],
          ),
+    dict(id="keyboard-russian", version="1.0.0", category="keyboard", issueNumber=331,
+         keyboard_locale="ru_RU", author="EngineX Official", tags=["Keyboard", "Russian", "On-screen"],
+         name=tri("俄语键盘", "俄語鍵盤", "Russian Keyboard"),
+         summary=tri("为屏幕键盘添加俄语布局。", "為螢幕鍵盤新增俄語佈局。", "Adds the Russian on-screen keyboard layout."),
+         description=tri("官方 Mod：启用后在屏幕键盘布局中加入俄语；停用后恢复仅英文的默认布局。", "官方 Mod：啟用後在螢幕鍵盤佈局中加入俄語；停用後恢復僅英文的預設佈局。", "Official Mod adding Russian to the on-screen keyboard. Disabling it restores the English-only default."),
+         initialComments=[]),
+    dict(id="keyboard-hebrew", version="1.0.0", category="keyboard", issueNumber=331,
+         keyboard_locale="he_IL", author="EngineX Official", tags=["Keyboard", "Hebrew", "On-screen", "OFL"],
+         name=tri("希伯来语键盘", "希伯來語鍵盤", "Hebrew Keyboard"),
+         summary=tri("为屏幕键盘添加希伯来语布局与字体。", "為螢幕鍵盤新增希伯來語佈局與字型。", "Adds the Hebrew on-screen keyboard layout and font."),
+         description=tri("官方 Mod：附带 SIL Open Font License 字体，确保所有支持的碟机显示希伯来字母；停用后恢复仅英文的默认布局。", "官方 Mod：附帶 SIL Open Font License 字型，確保所有支援的播放器顯示希伯來字母；停用後恢復僅英文的預設佈局。", "Official Mod with an SIL Open Font License font so Hebrew glyphs render on supported decks. Disabling it restores the English-only default."),
+         initialComments=[]),
     # Community Mod: the author's mod.json and QML are packaged unchanged (no helper, no script).
     dict(id="settings-polish", version="1.1.0", category="ui", issueNumber=219, community=True,
          compatibility="EngineX OS 5.4.0.3",
@@ -191,6 +203,17 @@ EXTRA_QML = {
 
 def package_files(mod, helpers, standalone_bins):
     mid = mod["id"]
+    if mod.get("keyboard_locale"):
+        manifest = json.loads((SRC / mid / "mod.json").read_text())
+        files = {"mod.json": json_bytes(manifest), "README.md": (SRC / mid / "README.md").read_bytes(), "LICENSE": (ROOT / "LICENSE").read_bytes()}
+        for src in sorted((SRC / mid / "keyboard_layouts").rglob("*.qml")):
+            rel = src.relative_to(SRC / mid).as_posix()
+            files[rel] = src.read_bytes()
+        if mid == "keyboard-hebrew":
+            files["OFL.txt"] = (SRC / mid / "OFL.txt").read_bytes()
+            font = SRC / mid / "keyboard_layouts" / "he_IL" / "NotoSansHebrew-Regular.ttf"
+            files[font.relative_to(SRC / mid).as_posix()] = font.read_bytes()
+        return files
     if mod.get("standalone_go"):
         bin_name = mod["standalone_go"]
         files = {
@@ -258,6 +281,10 @@ def validate(files):
         assert not Path(dst).is_absolute() and ".." not in Path(dst).parts and dst.endswith(".qml")
         assert 0 < len(files[src]) <= 512 * 1024
         files[src].decode("utf-8")
+    for src, dst in manifest.get("assets", {}).items():
+        assert not Path(dst).is_absolute() and ".." not in Path(dst).parts
+        assert dst.startswith("keyboard_layouts/")
+        assert 0 < len(files[src]) <= 4 * 1024 * 1024
     for name, data in files.items():
         assert not Path(name).is_absolute() and ".." not in Path(name).parts
         # The decks have no Python (#208): no package may ship or call it.
@@ -298,6 +325,7 @@ def main():
         has_standalone = bool(mod.get("standalone_go"))
         runtime_status = (
             "system-api-required" if mod["id"] == "tailscale-remote"
+            else "declarative-qml" if mod.get("keyboard_locale")
             else "background-helper" if (not community or has_standalone)
             else "declarative-qml"
         )
@@ -309,7 +337,7 @@ def main():
                      license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
                      sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if community else ""),
                      runtimeStatus=runtime_status,
-                     **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
+                     **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" or mod.get("keyboard_locale") else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
         registry["mods"].append(entry)
         print(f'{mod["id"]}: {len(files)} files, {len(blob)} bytes, sha256={entry["sha256"]}')
     theme = (DEST.parent / THEME["downloadUrl"]).read_bytes()
