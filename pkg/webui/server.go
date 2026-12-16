@@ -415,11 +415,6 @@ func New(cfg Config, jobs *Jobs) *Server {
 			log.Printf("stream-sync: experimental Pro DJ Link export not started: %v", err)
 		}
 	}
-	if initUI.ConsoleHTTPS && cfg.HTTPSAddr != "" {
-		if err := s.applyHTTPS(true); err != nil {
-			log.Printf("stream-sync: HTTPS listener not started: %v", err)
-		}
-	}
 	if cfg.StateDir != "" {
 		os.MkdirAll(cfg.StateDir, 0o700)
 	}
@@ -675,6 +670,13 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.mu.Unlock()
 	}
 	s.startBatchReplay()
+	// Serve can dispatch immediately: publish HTTPS only after the gateway,
+	// routes and job callbacks are ready, just like the external HTTP listener.
+	if initUI.ConsoleHTTPS && cfg.HTTPSAddr != "" {
+		if err := s.applyHTTPS(true); err != nil {
+			log.Printf("stream-sync: HTTPS listener not started: %v", err)
+		}
+	}
 	return s
 }
 
