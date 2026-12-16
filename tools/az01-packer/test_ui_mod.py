@@ -1927,6 +1927,44 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn('visible: root.scColorFxAvailable', bp.PLAYBACK_ENTRIES)
         self.assertIn('scFxSelectorAvailable = scFxMasterBypassed && (Config.audio.fx.hasDJFx || Config.audio.fx.hasNHFx)', SRC)
 
+    def test_fx_type_change_during_track_load_does_not_unmap_selection(self):
+        # #481: Engine can publish a transient stock FX type while a track is
+        # loading.  That is an Engine-owned state change, not a user selection;
+        # sending fxMode=0 from this notification races the stock assignment and
+        # leaves the selection and FX-enable LED out of sync.
+        qml = bp.FX_CONTROLLER
+        self.assertIn("property bool scFxTrackLoadGuard: false", qml)
+        self.assertIn("function scFxMarkTrackLoad()", qml)
+        self.assertIn("root.scFxTrackLoadGuard", qml)
+        self.assertIn("root.scFxMarkTrackLoad()", SRC)
+        handler = qml.split("onScFxTypeNameChanged: {", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("scFxTrackLoadGuard", handler)
+
+        script = f"""
+const assert = require('assert');
+let scFxSelected = 31, scFxIndex = 31, scFxBusy = false;
+let scFxTypeName = 'Echo', scFxTrackLoadGuard = true, calls = [];
+const djFxView = {{ selectionIndex: 4 }};
+const root = {{
+  scFxTrackLoadGuard,
+  scCall(arg) {{ calls.push(arg); }},
+}};
+function scFxTargets() {{ return [{{unit: 3}}, {{unit: 4}}]; }}
+function scFxPublishIndex() {{}}
+function onTypeChanged() {{ {handler} }}
+onTypeChanged();
+assert.strictEqual(scFxSelected, -1, 'load-time type changes clear stale UI selection');
+assert.deepStrictEqual(calls, [], 'load-time type changes must not send fxMode=0');
+
+scFxSelected = 31; scFxIndex = 31; root.scFxTrackLoadGuard = false; calls = [];
+onTypeChanged();
+assert.strictEqual(scFxSelected, -1);
+assert.deepStrictEqual(calls, ['fxUnit=3&fxMode=0', 'fxUnit=4&fxMode=0'],
+  'a user or external non-load type change still removes a stale PX mapping');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_prime4_fx_selector_browsing_and_oled_mapping_issue285(self):
         qml = bp.FX_CONTROLLER
         self.assertIn('id: scFxAutoCommit', qml)
@@ -3031,11 +3069,11 @@ device = {{
     }}
 }};
 const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
-assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 1, g: 0, b: 0, a: 1 }}, b)), [48, 32, 32, 16, 16]);
-assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 1, g: 1, b: 1, a: 1 }}, b)), [63, 42, 42, 21, 21]);
-assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 0.3, g: 0, b: 0, a: 1 }}, b)), [16, 16, 16, 16, 16]);
-assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 0, g: 0, b: 0, a: 1 }}, b)), [0, 0, 0, 0, 0]);
-assert.deepEqual([1, 0.8, 0.6, 0.4, 0.2].map(b => vel({{ r: 1, g: 0.5, b: 0, a: 1 }}, b)), [56, 36, 36, 20, 20]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0, b: 0, a: 1 }}, b)), [48, 32, 32, 32, 32, 32]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 1, b: 1, a: 1 }}, b)), [63, 42, 42, 42, 42, 42]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 0.3, g: 0, b: 0, a: 1 }}, b)), [16, 16, 16, 16, 16, 16]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 0, g: 0, b: 0, a: 1 }}, b)), [0, 0, 0, 0, 0, 0]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0.5, b: 0, a: 1 }}, b)), [56, 36, 36, 36, 36, 36]);
 console.log("jp21 pad brightness PASS");
 """
         res = subprocess.run(["node", "-e", js], capture_output=True, text=True)

@@ -462,13 +462,13 @@ static void test_led(void) {
     led_scaled_sysex(c16, 15, 11, 20, out); assert(out[11] == 2);
     led_scaled_sysex(cue, 15, 11, 100, out);
     assert(out[11] == 30 && out[12] == 10);
-    // 3 states (Off / Available-Inactive Dim / Active-On) x 5 brightness levels (100/80/60/40/20%):
+    // 3 states (Off / Available-Inactive Dim / Active-On) x 6 brightness levels (100/80/60/50/40/20%):
     // single-colour NoteOn velocities (0, 1, 127) pass through verbatim; RGB SysEx keeps Off < Dim < Active.
-    static const int steps[5] = {100, 80, 60, 40, 20};
-    static const uchar exp16[5] = {16, 12, 8, 5, 2}, exp127[5] = {127, 64, 28, 12, 4};
+    static const int steps[6] = {100, 80, 60, 50, 40, 20};
+    static const uchar exp16[6] = {16, 12, 8, 5, 5, 2}, exp127[6] = {127, 64, 28, 12, 12, 4};
     uchar raw_dim1[15] = {0xF0, 0, 0x02, 0x0B, 0, 0, 0x03, 0, 0x05, 0, 0, 1, 1, 1, 0xF7};
     uchar raw_act127[15] = {0xF0, 0, 0x02, 0x0B, 0, 0, 0x03, 0, 0x05, 0, 0, 127, 0, 0, 0xF7};
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         int pct = steps[i];
         led_pct = pct;
         uchar vels[3] = {0, 1, 127}, got[3];

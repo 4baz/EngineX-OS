@@ -62,6 +62,19 @@ def verify_boot_ready_loader(text):
 
 FX_CONTROLLER = r'''
     property var scFxControllers: []
+    // Track loading briefly republishes the stock FX type before the deck's
+    // assignment settles.  Keep that Engine-owned transition from being
+    // mistaken for a user selection and racing an fxMode=0 unmap (#481).
+    property bool scFxTrackLoadGuard: false
+    Timer {
+        id: scFxTrackLoadGuardTimer
+        interval: 750
+        onTriggered: root.scFxTrackLoadGuard = false
+    }
+    function scFxMarkTrackLoad() {
+        scFxTrackLoadGuard = true
+        scFxTrackLoadGuardTimer.restart()
+    }
     property bool scFxMsSending: false
     property int scFxMsRequest: 0
     Timer { id: scFxMsTimeout; interval: 2000; onTriggered: root.scFxMsExpire() }
@@ -139,6 +152,7 @@ FX_CONTROLLER = r'''
         if (scFxSelected >= 0 && !scFxBusy && scFxTypeName !== "Flanger") {
             scFxSelected = -1; scFxIndex = djFxView ? djFxView.selectionIndex : -1
             scFxPublishIndex()
+            if (root.scFxTrackLoadGuard) return
             const ts = scFxTargets()
             for (let i = 0; i < ts.length; ++i) root.scCall("fxUnit=" + ts[i].unit + "&fxMode=0")
         }
@@ -9949,12 +9963,23 @@ SERVICES_MAIN = """
 				const t = root.scHasMixer && root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoaded")
 				return !!(t && t.state)
 			}
-			onScFxLoadedChanged: if (scFxReady && scFxLoaded) root.scClearLoadedFx(deckIdx)
+            readonly property bool scFxLoading: {
+                const t = root.scHasMixer && root.scTr("/Engine/Deck" + deckIdx + "/Track/SongLoading")
+                return !!(t && t.state)
+            }
+            onScFxLoadingChanged: if (scFxReady && scFxLoading) root.scFxMarkTrackLoad()
+            onScFxLoadedChanged: if (scFxReady && scFxLoaded) {
+                root.scFxMarkTrackLoad()
+                root.scClearLoadedFx(deckIdx)
+            }
 			// Pads stay in Engine's own mode (HOT CUE) when a track loads (#71): they
 			// used to jump to STEMS for every stemmed track, which is every track.
 			readonly property QObjProperty pUri: Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(deckIdx))
 			readonly property string uri: pUri && pUri.translator ? pUri.translator.string : ""
-			onUriChanged: root.scSwapStemmed(deckIdx, uri)
+			onUriChanged: {
+				root.scFxMarkTrackLoad()
+				root.scSwapStemmed(deckIdx, uri)
+			}
 		}
 	}
 	property var scPriorityXhr: null
@@ -19748,7 +19773,11 @@ def edits(dev: bool):
          "            var qr = q(outputColor.r), qg = q(outputColor.g), qb = q(outputColor.b)\n"
          "            var m = Math.max(qr, qg, qb)\n"
          "            if (m === 0) return outputColor\n"
-         "            var target = scBrightness >= 0.55 ? (m >= 3 ? 2 : 1) : 1\n"
+         "            // JP21's 2-bit NoteOn protocol treats level 1 as dim/inactive.\n"
+         "            // Preserve every non-zero active level at 2 or above at every\n"
+         "            // brightness step; otherwise 50% turns an FX/pad LED into the\n"
+         "            // controller's dim/off state and reverses its indication.\n"
+         "            var target = m >= 2 ? 2 : 1\n"
          "            function sc(c) { return c === 0 ? 0 : Math.min(target, Math.max(1, Math.round(c * target / m))) }\n"
          "            var enc = [0, 0.30, 0.55, 0.85]\n"
          "            return Qt.rgba(enc[sc(qr)], enc[sc(qg)], enc[sc(qb)], outputColor.a)\n"
