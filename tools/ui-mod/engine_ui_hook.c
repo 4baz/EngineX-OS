@@ -8021,7 +8021,7 @@ bad:
 #define OA_BGX_TIMEOUT_MS 120000
 #endif
 #ifndef OA_BGX_IDLE_MS
-#define OA_BGX_IDLE_MS 120000
+#define OA_BGX_IDLE_MS 15000
 #endif
 #ifndef OA_BGX_STREAM_CAP_MS
 #define OA_BGX_STREAM_CAP_MS (6 * 3600 * 1000LL)
@@ -8704,6 +8704,33 @@ static int oa_bgx_emit_overview(void *o, const struct oa_perf *p, long long unti
     return 1;
 }
 
+// Match deck-load-state's reported FileName against the analyzer's basename.
+// Covers exact match, extensionless stem (if Engine's FileName omits ".wav"/".mp3"),
+// and Engine's /data/inMusicTempFiles/<id>_<name> copy prefix (#460).
+static int oa_deck_filename_match(const char *entry_file, const char *base) {
+    if (!entry_file || !entry_file[0] || !base || !base[0]) return 0;
+    if (strcmp(entry_file, base) == 0) return 1;
+    // Strip leading "<digits>_" copy prefix used by /data/inMusicTempFiles/ copies.
+    const char *cand = base;
+    if (base[0] >= '0' && base[0] <= '9') {
+        const char *u = base;
+        while (*u >= '0' && *u <= '9') u++;
+        if (*u == '_' && u[1] != '\0') {
+            cand = u + 1;
+            if (strcmp(entry_file, cand) == 0) return 1;
+        }
+    }
+    // If entry_file has no extension, compare against the stem before the last '.'.
+    if (!strchr(entry_file, '.')) {
+        const char *dot = strrchr(cand, '.');
+        if (dot && dot > cand) {
+            size_t stem_len = (size_t)(dot - cand);
+            if (strlen(entry_file) == stem_len && memcmp(entry_file, cand, stem_len) == 0) return 1;
+        }
+    }
+    return 0;
+}
+
 // Read the per-deck loader snapshot written by stream-sync (/v1/enginex/analyzer/deck-state).
 // Distinguishes in-progress USB/network loading from settled deck loads and non-deck batch/preview loads.
 static int oa_deck_loader_state(const char *path, long long started_ms, long long now_ms, long long *loaded_ms_out) {
@@ -8758,7 +8785,7 @@ static int oa_deck_loader_state(const char *path, long long started_ms, long lon
                 long long ev_ms = strtoll(ts_str, &e2, 10);
                 if (!errno && e2 != ts_str && ev_ms > 0 && (*e2 == ' ' || *e2 == '\0')) {
                     const char *entry_file = (*e2 == ' ') ? e2 + 1 : "";
-                    int same_file = entry_file[0] != '\0' && strcmp(entry_file, base) == 0;
+                    int same_file = oa_deck_filename_match(entry_file, base);
                     int fresh_loading = (now_ms - ev_ms <= 60000) && (ev_ms <= now_ms + 5000);
                     if (strcmp(st, "loaded") == 0 && same_file) {
                         if (!found_loaded || ev_ms > best_loaded) {

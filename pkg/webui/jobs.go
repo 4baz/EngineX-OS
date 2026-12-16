@@ -2046,6 +2046,9 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	var onChunk func([]float32) error
 	if saErr == nil {
 		defer sa.Close()
+		if h := stream.Meta().TotalFramesHint; h > 0 && stream.SampleRate() > 0 {
+			sa.ReserveDuration(float64(h) / float64(stream.SampleRate()))
+		}
 		onChunk = sa.Push
 	} else {
 		log.Printf("ai-beatgrid: model unavailable, falling back to DSP analyzer: %v", saErr)

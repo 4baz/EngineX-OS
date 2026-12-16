@@ -25231,5 +25231,127 @@ assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), false);
             self.assertEqual(res.returncode, 0, res.stderr)
 
 
+class PendingBpm460Test(unittest.TestCase):
+    """Issue #460: pending BPM must show localized Calculating (计算中), never placeholder 120,
+    while a genuine analyzed 120.00 BPM displays normally across BpmInfo.qml and Items/Bpm.qml."""
+
+    def test_pending_bpm_localized_never_120_and_real_120_shown(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            packs = Path(tmp) / "packs"
+            proc = subprocess.run(
+                [sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            composite = "Skins/EngineOS/UI/CompositeControls"
+            info_en = (packs / "en" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
+            info_zh = (packs / "zh-Hans" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
+            info_hant = (packs / "zh-Hant" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
+            info_es = (packs / "es" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
+            bpm_zh = (packs / "zh-Hans/Skins/Embedded/Items/Bpm.qml").read_text(encoding="utf-8")
+            bpm_en = (packs / "en/Skins/Embedded/Items/Bpm.qml").read_text(encoding="utf-8")
+            main_zh = (packs / "zh-Hans/Skins/Embedded/EmbeddedMain.qml").read_text(encoding="utf-8")
+
+            # Localization dictionary carries Calculating -> 计算中
+            self.assertTrue("Calculating" in main_zh and ("计算中" in main_zh or "\\u8ba1\\u7b97\\u4e2d" in main_zh),
+                            "EmbeddedMain.qml scDicts missing Calculating -> 计算中")
+            # BpmInfo.qml must bake the per-pack localized literal (scI18n.passthrough returns it verbatim)
+            self.assertIn('scI18n.t("Calculating")', info_en, "BpmInfo.qml en pack missing live Calculating")
+            self.assertIn('scI18n.t("计算中")', info_zh, "BpmInfo.qml zh-Hans pack must bake 计算中 for passthrough")
+            self.assertIn('scI18n.t("計算中")', info_hant, "BpmInfo.qml zh-Hant pack must bake 計算中 for passthrough")
+            self.assertIn('scI18n.t("Calculando")', info_es, "BpmInfo.qml es pack must bake Calculando for passthrough")
+            # Items/Bpm.qml must bound width when scCalculating so HorizontalFit works and hide fractionText
+            self.assertIn("width: scCalculating ?", bpm_en, "Items/Bpm.qml missing bounded width for scCalculating")
+            self.assertIn("visible: !parent.scCalculating &&", bpm_en, "Items/Bpm.qml must hide fractionText during scCalculating")
+            # Items/Bpm.qml must localize Calculating in zh-Hans
+            self.assertIn('scI18n.t("计算中")', bpm_zh, "Items/Bpm.qml not localized in zh-Hans")
+
+            m_info = re.search(r"readonly property var scBpm2: \{(.*?)\n    \}", info_zh, re.S)
+            m_pending = re.search(r"readonly property bool scBpmPending: (.*?)\n    readonly property var scBpm2:", info_zh, re.S)
+            m_split = re.search(r"readonly property var currentBPMSplit: \{(.*?)\n    \}", bpm_en, re.S)
+            self.assertIsNotNone(m_info, "missing scBpm2 in BpmInfo.qml")
+            self.assertIsNotNone(m_pending, "missing scBpmPending in BpmInfo.qml")
+            self.assertIsNotNone(m_split, "missing currentBPMSplit in Items/Bpm.qml")
+
+            if not shutil.which("node"):
+                return
+            js = r"""
+const assert = require('node:assert/strict');
+const dicts = { en: { Calculating: "Calculating" }, "zh-Hans": { Calculating: "计算中" }, "zh-Hant": { Calculating: "計算中" }, es: { Calculating: "Calculando" } };
+
+function evalBpmInfo(lang, dec, opts) {
+    const root = { scBpmDecimals: dec };
+    Math.scI18n = { t: (s) => (dicts[lang] && dicts[lang][s]) || s };
+    const deckIndex = 1;
+    const scDeckData = { songLoaded: !!opts.loaded, speedState: opts.pitch || 0 };
+    const scLoaded = { translator: { state: !!opts.loaded } };
+    const scLoading = { translator: { state: !!opts.loading } };
+    const scOrigBpm = { translator: { unnormalized: opts.orig || 0 } };
+    const scBpm = { translator: { unnormalized: opts.cur || 0 } };
+    const scAnalyzed = { translator: { state: !!opts.analyzed } };
+    const scSpeed = { translator: { unnormalized: opts.pitch || 0, string: String(opts.pitch || 0) } };
+    const scMetaBpm = { translator: { string: opts.meta || "" } };
+    const bpmInfoView = opts.view || { bpmText: opts.viewText !== undefined ? opts.viewText : "-", bpmFractionalText: opts.viewFrac || "" };
+    const scBpm2 = (() => { """ + m_info.group(1) + r""" })();
+    const scBpmPending = (""" + m_pending.group(1) + r""");
+    const scCalculating = (!!scBpm2 && !scBpm2.length) || scBpmPending;
+    const text = scCalculating ? Math.scI18n.t("Calculating") : (scBpm2 ? scBpm2[0] : bpmInfoView.bpmText);
+    const frac = scCalculating ? "" : (scBpm2 ? "." + scBpm2[1] : bpmInfoView.bpmFractionalText);
+    return { scCalculating, text: (text || "") + (frac || "") };
+}
+
+function evalBpmItem(opts) {
+    const bpm = { decimalPlaces: opts.dec || 1 };
+    const externalBpm = false;
+    const bpmPropertyName = opts.prop || "CurrentBPM";
+    const deckLoaded = !!opts.loaded;
+    const scSongLoading = !!opts.loading;
+    const songAnalyzed = !!opts.analyzed;
+    const scOrigBpm = { translator: { unnormalized: opts.orig || 0 } };
+    const bpmValue = opts.cur || 0;
+    const scPitch = opts.pitch || 0;
+    const metaDataBpm = opts.meta || "";
+    const hasMetaDataBpm = !!metaDataBpm;
+    const currentBPMSplit = (() => { """ + m_split.group(1) + r""" })();
+    const currentBPMSplitValid = Array.isArray(currentBPMSplit) && currentBPMSplit.length === 2;
+    const scCalculating = (deckLoaded || scSongLoading) && !songAnalyzed && !currentBPMSplitValid && bpmPropertyName === "CurrentBPM";
+    return { scCalculating, split: currentBPMSplit };
+}
+
+// 1. Pending BPM is NEVER shown as 120 while unknown (localized to 计算中 in zh-Hans)
+for (const [lang, want] of [["zh-Hans", "计算中"], ["en", "Calculating"], ["zh-Hant", "計算中"], ["es", "Calculando"]]) {
+    assert.deepEqual(evalBpmInfo(lang, 2, { loaded: true, analyzed: false, orig: 120, cur: 120 }), { scCalculating: true, text: want });
+    assert.deepEqual(evalBpmInfo(lang, 2, { loaded: true, analyzed: false, orig: 0, cur: 120 }), { scCalculating: true, text: want });
+    assert.deepEqual(evalBpmInfo(lang, 2, { loaded: true, analyzed: false, orig: 0, cur: 124.8, pitch: 4 }), { scCalculating: true, text: want });
+    assert.deepEqual(evalBpmInfo(lang, 2, { loaded: true, analyzed: false, orig: 0, cur: 0, viewText: "120", viewFrac: ".0" }), { scCalculating: true, text: want });
+    assert.deepEqual(evalBpmInfo(lang, 2, { loaded: false, loading: true, analyzed: false, orig: 0, cur: 0, viewText: "120", viewFrac: ".0" }), { scCalculating: true, text: want });
+    assert.deepEqual(evalBpmInfo(lang, 2, { loaded: true, analyzed: false, orig: 0, cur: 0, viewText: "-" }), { scCalculating: true, text: want });
+    assert.deepEqual(evalBpmInfo(lang, 1, { loaded: true, analyzed: false, orig: 120, cur: 120 }), { scCalculating: true, text: want });
+}
+
+// 2. Genuine analyzed 120.00 BPM displays normally (never Calculating)
+assert.deepEqual(evalBpmInfo("zh-Hans", 2, { loaded: true, analyzed: true, orig: 120, cur: 120, viewText: "120", viewFrac: ".0" }), { scCalculating: false, text: "120.00" });
+assert.deepEqual(evalBpmInfo("zh-Hans", 1, { loaded: true, analyzed: true, orig: 120, cur: 120, viewText: "120", viewFrac: ".0" }), { scCalculating: false, text: "120.0" });
+assert.deepEqual(evalBpmInfo("zh-Hans", 2, { loaded: true, analyzed: true, orig: 120, cur: 124.8, pitch: 4, viewText: "124", viewFrac: ".8" }), { scCalculating: false, text: "124.80" });
+
+// 3. Unloaded deck stays "-"
+assert.deepEqual(evalBpmInfo("zh-Hans", 2, { loaded: false, loading: false, analyzed: false, orig: 0, cur: 0, viewText: "-" }), { scCalculating: false, text: "-" });
+
+// 4. Items/Bpm.qml catches pitched placeholder 120 and loading state, and shows genuine 120
+assert.equal(evalBpmItem({ loaded: true, analyzed: false, orig: 0, cur: 124.8, pitch: 4 }).scCalculating, true);
+assert.equal(evalBpmItem({ loaded: false, loading: true, analyzed: false, orig: 0, cur: 0 }).scCalculating, true);
+const real120 = evalBpmItem({ loaded: true, analyzed: true, orig: 120, cur: 120, dec: 1 });
+assert.equal(real120.scCalculating, false);
+assert.deepEqual(real120.split, ["120", "0"]);
+console.log("OK_PENDING_BPM_460");
+"""
+            res = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("OK_PENDING_BPM_460", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

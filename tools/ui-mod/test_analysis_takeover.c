@@ -1207,6 +1207,20 @@ int main(void) {
         }
         assert(oa_settle_deadline("", 0, 1000) == 1000 + OA_LOADER_MS); // no header at all
     }
+    // Issue #460: oa_deck_loader_state must match extensionless stems and inMusicTempFiles
+    // <id>_<name> copies so deck-state gating never misses a live load and falls back to the 6s timer.
+    {
+        snprintf(deck_state_file, sizeof deck_state_file, "/tmp/test-deck-state-460-%d", (int)getpid());
+        long long lms = 0;
+        write_ds("ts=1000\n1 loaded 1000 f-124-180s\n");
+        assert(oa_deck_loader_state("/media/USB/Music/f-124-180s.wav", 900, 1050, &lms) == OA_LOADER_LOADED);
+        assert(lms == 1000);
+        write_ds("ts=1200\n2 loaded 1200 Track Name.mp3\n");
+        assert(oa_deck_loader_state("/data/inMusicTempFiles/42_Track Name.mp3", 1100, 1250, &lms) == OA_LOADER_LOADED);
+        assert(lms == 1200);
+        unlink(deck_state_file);
+        deck_state_file[0] = '\0';
+    }
     puts("analysis takeover contract: PASS");
     return 0;
 }

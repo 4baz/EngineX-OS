@@ -162,6 +162,24 @@ func (sa *StreamAnalyzer) Push(chunk []float32) error {
 	return nil
 }
 
+// ReserveDuration pre-allocates streaming output and onset slices when the track's
+// approximate duration is known from the container header, avoiding repeated slice growth.
+func (sa *StreamAnalyzer) ReserveDuration(seconds float64) {
+	if sa == nil || seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return
+	}
+	// Cap pre-allocation to 90 minutes so corrupt headers cannot trigger OOM.
+	if seconds > maxOnsetDurationSec {
+		seconds = maxOnsetDurationSec
+	}
+	if sa.runner != nil {
+		sa.runner.ReserveOutput(int(seconds*bgxfrontend.LogMelFPS) + 64)
+	}
+	if sa.onsetStream != nil {
+		sa.onsetStream.ReserveFrames(int(seconds*sa.onsetStream.FPS()) + 64)
+	}
+}
+
 // Close releases any background worker goroutines if Finish was not called.
 // Safe to call multiple times or after Finish.
 func (sa *StreamAnalyzer) Close() {

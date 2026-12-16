@@ -444,6 +444,13 @@ func analyzeStream(s MonoStream, opts StreamAnalyzeOptions, vector bool) (*Resul
 			return nil, meta, rerr
 		}
 	}
+	if opts.OnOverview != nil {
+		if block, ok := ov.finishProgress(meta.TotalFramesHint); ok {
+			if err := opts.OnOverview(block); err != nil {
+				return nil, meta, err
+			}
+		}
+	}
 	if !opts.SkipWaveform {
 		flushBin()
 		if hadInBin {
