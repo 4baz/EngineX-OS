@@ -81,6 +81,10 @@ read_thermal_state_var() {
         eval "$1=hot"
     elif [ "${2:-cool}" = hot ] && [ "$_rt_hot" -gt 80000 ]; then
         eval "$1=hot"
+    elif [ "$_rt_hot" -ge 80000 ]; then
+        eval "$1=warm"
+    elif [ "${2:-cool}" = warm ] && [ "$_rt_hot" -gt 75000 ]; then
+        eval "$1=warm"
     else
         eval "$1=cool"
     fi
@@ -508,7 +512,7 @@ watch)
 pre|settings)
     if [ "$1" = settings ] && safe_mode; then exit 0; fi
     # Single-pass settings.conf read (zero forks on every boot).
-    cfg_lighting=0 cfg_sources= cfg_has_sources= cfg_known= cfg_scope= cfg_four_deck=0 cfg_four_role=
+    cfg_lighting=0 cfg_sources= cfg_has_sources= cfg_known= cfg_scope= cfg_four_deck=0 cfg_four_role= cfg_perf_mode=
     if [ -r "$UI/settings.conf" ]; then
         while IFS= read -r _sl || [ -n "$_sl" ]; do
             case $_sl in
@@ -520,9 +524,25 @@ pre|settings)
                 four_deck_waveform=1) cfg_four_deck=1 ;;
                 four_deck_waveform=*) cfg_four_deck=0 ;;
                 four_deck_role=*) cfg_four_role=${_sl#four_deck_role=} ;;
+                performance_mode=*) cfg_perf_mode=${_sl#performance_mode=} ;;
             esac
         done < "$UI/settings.conf"
     fi
+    if [ -z "$cfg_perf_mode" ]; then
+        _leg_club=${ENGINEX_LEGACY_CLUB_PATH:-/data/enginex/mods-state/minimal-club-mode/paused.json}
+        if [ -r "$_leg_club" ]; then
+            _lc_txt=
+            while IFS= read -r _lc_l || [ -n "$_lc_l" ]; do _lc_txt=$_lc_txt$_lc_l; done < "$_leg_club"
+            case $_lc_txt in
+                *'"active":true'*|*'"active": true'*)
+                    case $_lc_txt in
+                        *restore-needed*) ;;
+                        *) cfg_perf_mode=club ;;
+                    esac ;;
+            esac
+        fi
+    fi
+    case $cfg_perf_mode in standard|club|minimal|ultra) ;; *) cfg_perf_mode=standard ;; esac
     # Reuse the suite binary already SHA-256-verified by enginex-suite-exec on this boot,
     # avoiding repeated 8 MiB archive hashing inside engine-ui-guard pre. Only enginex-suite-exec
     # writes the marker (so a /data-full RAM fallback is never shadowed by a stale /data binary).
@@ -627,7 +647,33 @@ pre|settings)
         fi
         break
     done
-    if [ -n "$crashed" ] || [ "$count" -ge "$failures" ] || safe_mode; then
+    # Gen-1 Turbo crash/safety fallback (0 forks when flag absent): clear lab flag on
+    # crash, unclean power-off, safe-mode, or leaving Ultra so next boot loads stock DTB.
+    turbo_flag=${ENGINEX_TURBO_FLAG:-/data/enginex/turbo-enabled}
+    if [ -e "$turbo_flag" ]; then
+        turbo_why=
+        if safe_mode; then turbo_why=safe-mode
+        elif [ -n "$crashed" ]; then turbo_why=crash
+        elif [ -n "$dirty" ]; then turbo_why=unclean-boot
+        elif [ "$cfg_perf_mode" != ultra ]; then turbo_why=mode-change
+        fi
+        if [ -n "$turbo_why" ]; then
+            rm -f "$turbo_flag" 2>/dev/null || :
+            record turbo-fallback-reason "$turbo_why" || :
+        fi
+    fi
+    # Purge QML bytecode cache when Performance mode switches (0 forks on warm boot).
+    prev_perf_mode=
+    read_state_var .perf-mode prev_perf_mode
+    perf_mode_changed=
+    if [ -n "$prev_perf_mode" ] && [ "$prev_perf_mode" != "$cfg_perf_mode" ]; then
+        perf_mode_changed=1
+        write_ui_fp .perf-mode "$cfg_perf_mode" || :
+    elif [ -z "$prev_perf_mode" ] && [ "$cfg_perf_mode" != standard ]; then
+        perf_mode_changed=1
+        write_ui_fp .perf-mode "$cfg_perf_mode" || :
+    fi
+    if [ -n "$crashed" ] || [ "$count" -ge "$failures" ] || safe_mode || [ -n "$perf_mode_changed" ]; then
         rm -rf "$UI/qml-cache"
         rm -f "$UI"/packs/*/.pack.bin 2>/dev/null || :
         purge_engine_cache
@@ -718,8 +764,9 @@ pre|settings)
     fi
     # The stock GUI saves only on clean poweroff. Restore the independently
     # persisted stock Lighting choice before every start, including crash restarts.
+    # Ultra Performance mode forces SoundSwitch off reversibly without erasing settings.conf.
     lighting_state=false
-    [ "$cfg_lighting" = 1 ] && lighting_state=true
+    [ "$cfg_lighting" = 1 ] && [ "$cfg_perf_mode" != ultra ] && lighting_state=true
     state_dir=${ENGINEX_STATE_DIR:-/data/AppDataUser/AIR Music Technology/Engine/State}
     gui_state="$state_dir/PlanckGuiState.json"
     [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || :
@@ -889,7 +936,7 @@ pre|settings)
                 esac ;;
         esac
     fi
-    if ! feature_off gateway && ! feature_off sso && [ "$cfg_scope" != tidal ]; then
+    if [ "$cfg_perf_mode" = standard ] && ! feature_off gateway && ! feature_off sso && [ "$cfg_scope" != tidal ]; then
         # The DJ's sign-ins are replaced only by a whole copy. The copy is written next to the file, and it counts as whole when it
         # is not empty and has exactly as many bytes as a second run of the same generator writes into a pipe: a write that stops
         # (no room) leaves a prefix of the output, which is always shorter, whatever the byte it stops at, and an awk that says 0

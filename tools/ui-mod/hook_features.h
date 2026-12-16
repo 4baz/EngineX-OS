@@ -91,6 +91,19 @@ static const char *const hf_names[HF_COUNT] = {
 #ifndef HOOK_DISABLE_PATH
 #define HOOK_DISABLE_PATH "/data/enginex/hook-disable.conf"
 #endif
+#ifndef HOOK_PERF_SETTINGS_PATH
+#define HOOK_PERF_SETTINGS_PATH "/data/enginex/ui/settings.conf"
+#endif
+#ifndef HOOK_LEGACY_CLUB_PATH
+#define HOOK_LEGACY_CLUB_PATH "/data/enginex/mods-state/minimal-club-mode/paused.json"
+#endif
+
+enum {
+    HF_PERF_STANDARD = 0,
+    HF_PERF_CLUB = 1,
+    HF_PERF_MINIMAL = 2,
+    HF_PERF_ULTRA = 3
+};
 
 static int hf_separator(char c) { return c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 
@@ -143,8 +156,77 @@ static uint64_t hf_read(const char *path, unsigned *unknown) {
 }
 
 static const char *hf_path = HOOK_DISABLE_PATH; /* tests point it elsewhere */
+static const char *hf_perf_settings_path = HOOK_PERF_SETTINGS_PATH;
+static const char *hf_legacy_club_path = HOOK_LEGACY_CLUB_PATH;
 static uint64_t hf_mask;
+static int hf_perf_mode;
 static int hf_state; /* 0 not read, 1 being read, 2 read */
+
+static size_t hf_read_small(const char *path, char *buf, size_t cap) {
+    if (!path || !path[0] || cap < 2) return 0;
+    long fd = syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    size_t got = 0;
+    long n;
+    while (got < cap - 1 && (n = syscall(SYS_read, (int)fd, buf + got, cap - 1 - got)) > 0)
+        got += (size_t)n;
+    syscall(SYS_close, (int)fd);
+    buf[got] = 0;
+    return got;
+}
+
+static int hf_parse_perf_val(const char *v, size_t len) {
+    while (len && (*v == ' ' || *v == '\t' || *v == '\r')) { v++; len--; }
+    while (len && (v[len - 1] == ' ' || v[len - 1] == '\t' || v[len - 1] == '\r')) len--;
+    if (len == 4 && !memcmp(v, "club", 4)) return HF_PERF_CLUB;
+    if (len == 7 && !memcmp(v, "minimal", 7)) return HF_PERF_MINIMAL;
+    if (len == 5 && !memcmp(v, "ultra", 5)) return HF_PERF_ULTRA;
+    return HF_PERF_STANDARD;
+}
+
+static int hf_read_perf_mode(void) {
+    char buf[4096];
+    size_t got = hf_read_small(hf_perf_settings_path, buf, sizeof buf);
+    int found = 0, mode = HF_PERF_STANDARD;
+    for (size_t i = 0; i < got; ) {
+        size_t end = i;
+        while (end < got && buf[end] != '\n') end++;
+        const char *line = buf + i;
+        size_t len = end - i;
+        while (len && (*line == ' ' || *line == '\t')) { line++; len--; }
+        if (len >= 17 && !memcmp(line, "performance_mode=", 17)) {
+            found = 1;
+            mode = hf_parse_perf_val(line + 17, len - 17);
+        }
+        i = end < got ? end + 1 : got;
+    }
+    if (found) return mode;
+    got = hf_read_small(hf_legacy_club_path, buf, sizeof buf);
+    if (got > 0 && (strstr(buf, "\"active\":true") || strstr(buf, "\"active\": true")) &&
+        !strstr(buf, "restore-needed")) {
+        return HF_PERF_CLUB;
+    }
+    return HF_PERF_STANDARD;
+}
+
+static uint64_t hf_perf_mask(int mode) {
+    uint64_t club = (UINT64_C(1) << HF_GATEWAY) | (UINT64_C(1) << HF_SSO) |
+                    (UINT64_C(1) << HF_APPLE_MUSIC) | (UINT64_C(1) << HF_STEMS) |
+                    (UINT64_C(1) << HF_STEMS_ENCODE) | (UINT64_C(1) << HF_DEEMIXD) |
+                    (UINT64_C(1) << HF_REC_STREAMING);
+    uint64_t minimal = club | (UINT64_C(1) << HF_STEMS_EQ) | (UINT64_C(1) << HF_FOUR_DECK) |
+                       (UINT64_C(1) << HF_TRACK_GAIN) | (UINT64_C(1) << HF_LIMITER_MENU) |
+                       (UINT64_C(1) << HF_SHADOW_PAUSED_FOLLOW);
+    uint64_t ultra = minimal | (UINT64_C(1) << HF_BLUETOOTH) | (UINT64_C(1) << HF_SWEEP_FX) |
+                     (UINT64_C(1) << HF_ZOOM30) | (UINT64_C(1) << HF_AUX_INPUT) |
+                     (UINT64_C(1) << HF_INSTANT_DOUBLE) | (UINT64_C(1) << HF_PHONO_OUT) |
+                     (UINT64_C(1) << HF_REVERB_TAIL) | (UINT64_C(1) << HF_STAGELINQ_WLAN) |
+                     (UINT64_C(1) << HF_STAGELINQ_TIMEOUT);
+    if (mode == HF_PERF_ULTRA) return ultra;
+    if (mode == HF_PERF_MINIMAL) return minimal;
+    if (mode == HF_PERF_CLUB) return club;
+    return 0;
+}
 
 static void hf_log(const char *text) {
     if (text[0]) syscall(SYS_write, STDERR_FILENO, text, strlen(text));
@@ -164,11 +246,18 @@ static uint64_t hf_disabled(void) {
     int expected = 0;
     if (!__atomic_compare_exchange_n(&hf_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return expected == 2 ? __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE) : mask;
-    mask = hf_with_needs(mask | hf_read(hf_path, &unknown));
+    int pm = hf_read_perf_mode();
+    __atomic_store_n(&hf_perf_mode, pm, __ATOMIC_RELEASE);
+    mask = hf_with_needs(mask | hf_read(hf_path, &unknown) | hf_perf_mask(pm));
     __atomic_store_n(&hf_mask, mask, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_state, 2, __ATOMIC_RELEASE);
     if (unknown) hf_log("engine-ui-hook: hook-disable.conf names an unknown feature; ignored\n");
     return mask;
+}
+
+__attribute__((unused)) static int hf_perf_mode_get(void) {
+    hf_disabled();
+    return __atomic_load_n(&hf_perf_mode, __ATOMIC_ACQUIRE);
 }
 
 /* Forget the cached mask (tests, after changing hf_path or the file). */
@@ -177,6 +266,7 @@ __attribute__((unused)) static void hf_reload(void) {
     __atomic_store_n(&hf_unavailable, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_live_mask, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_unproven, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&hf_perf_mode, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_mask, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hf_state, 0, __ATOMIC_RELEASE);
 }

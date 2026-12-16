@@ -343,6 +343,60 @@ static void test_ui_poll_without_dsp(void) {
     puts("UI LED brightness still follows settings with DSP guards off: PASS");
 }
 
+static void test_perf_modes(void) {
+    char pset[sizeof dir + 32], leg[sizeof dir + 32];
+    snprintf(pset, sizeof pset, "%s/perf-settings.conf", dir);
+    snprintf(leg, sizeof leg, "%s/paused.json", dir);
+    hf_perf_settings_path = pset;
+    hf_legacy_club_path = leg;
+
+    // Default (no files): Standard
+    unlink(pset); unlink(leg);
+    use_conf(NULL);
+    assert(hf_perf_mode_get() == HF_PERF_STANDARD);
+    assert(hf_on(HF_GATEWAY) && hf_on(HF_FOUR_DECK) && hf_on(HF_BLUETOOTH));
+
+    // Legacy paused.json migrates to Club when settings.conf lacks performance_mode=
+    write_file(leg, "{\"active\":true,\"phase\":\"active\"}\n");
+    write_file(pset, "lang=en\n");
+    use_conf(NULL);
+    assert(hf_perf_mode_get() == HF_PERF_CLUB);
+    assert(!hf_on(HF_GATEWAY) && !hf_on(HF_STEMS) && !hf_on(HF_DEEMIXD));
+    assert(hf_on(HF_FOUR_DECK) && hf_on(HF_BLUETOOTH) && hf_on(HF_DRIVE_PROTECT));
+
+    // Explicit performance_mode=standard overrides legacy paused.json
+    write_file(pset, "lang=en\nperformance_mode=standard\n");
+    use_conf(NULL);
+    assert(hf_perf_mode_get() == HF_PERF_STANDARD);
+    assert(hf_on(HF_GATEWAY) && hf_on(HF_STEMS));
+
+    // Minimal disables visual/extra hook features, keeps essential fixes
+    write_file(pset, "performance_mode=minimal\n");
+    use_conf(NULL);
+    assert(hf_perf_mode_get() == HF_PERF_MINIMAL);
+    assert(!hf_on(HF_GATEWAY) && !hf_on(HF_FOUR_DECK) && !hf_on(HF_TRACK_GAIN) && !hf_on(HF_STEMS_EQ));
+    assert(hf_on(HF_BLUETOOTH) && hf_on(HF_UI_PACKS) && hf_on(HF_DRIVE_PROTECT) && hf_on(HF_DSP_GUARDS));
+    assert(minimal_skip_qml("/Skins/Embedded/Views/Common/Waveform/Waveform.qml"));
+    assert(minimal_skip_qml("/Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml"));
+    assert(!minimal_skip_qml("/Skins/Embedded/EmbeddedMain.qml"));
+    assert(!minimal_skip_qml("/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"));
+
+    // Ultra disables non-essential features while preserving essential EngineX fixes
+    write_file(pset, "performance_mode=ultra\n");
+    use_conf(NULL);
+    assert(hf_perf_mode_get() == HF_PERF_ULTRA);
+    assert(!hf_on(HF_GATEWAY) && !hf_on(HF_FOUR_DECK) && !hf_on(HF_BLUETOOTH) && !hf_on(HF_SWEEP_FX) && !hf_on(HF_PHONO_OUT));
+    assert(hf_on(HF_UI_PACKS) && hf_on(HF_DRIVE_PROTECT) && hf_on(HF_FILESYSTEMS) && hf_on(HF_DSP_GUARDS) &&
+           hf_on(HF_ALSA_TIMESTAMP) && hf_on(HF_SQLITE_TUNING) && hf_on(HF_THREAD_TUNING) &&
+           hf_on(HF_TELEMETRY_BLOCK) && hf_on(HF_VENDOR_UPDATE_BLOCK) && hf_on(HF_LINK_TCP) && hf_on(HF_RB_BRIDGE));
+
+    unlink(pset); unlink(leg);
+    hf_perf_settings_path = HOOK_PERF_SETTINGS_PATH;
+    hf_legacy_club_path = HOOK_LEGACY_CLUB_PATH;
+    use_conf(NULL);
+    puts("performance mode hook gating (Standard/Club/Minimal/Ultra + legacy migration): PASS");
+}
+
 int main(void) {
     assert(mkdtemp(dir));
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
@@ -352,6 +406,7 @@ int main(void) {
     product_code_path = board;
     test_parse();
     test_masks();
+    test_perf_modes();
     test_edits_skip();
     test_config_lines();
     test_reverb_tail_switch();

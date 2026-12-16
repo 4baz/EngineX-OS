@@ -2300,6 +2300,100 @@ ok 'db_reserve_zero uses one hexdump per DB when present (never dd), falls back 
 )
 ok 'enginex-suite-exec keys a symlinked archive on its target, falls back silently when the lock cannot be opened, and forks no cut'
 
+# Performance mode runtime behavior (Standard/Club/Minimal/Ultra), Gen-1 Turbo <80 C cap,
+# Turbo crash/unclean fallback, Ultra Bluetooth block & reversible SoundSwitch disable.
+(
+    pm=$TMP/perf-modes
+    mkdir -p "$pm/ui" "$pm/sys/devices/system/cpu/cpu0/cpufreq" "$pm/sys/class/thermal/thermal_zone0" \
+        "$pm/sys/class/devfreq/ffa30000.gpu" "$pm/proc/sys/vm" "$pm/proc/sys/fs" "$pm/state" "$pm/bin"
+    printf 'ondemand\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    printf '1200000\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+    printf '1800000\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    printf '1800000\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"
+    printf '100000000 200000000 300000000 400000000 600000000\n' > "$pm/sys/class/devfreq/ffa30000.gpu/available_frequencies"
+    printf 'simple_ondemand\n' > "$pm/sys/class/devfreq/ffa30000.gpu/governor"
+    printf '300000000\n' > "$pm/sys/class/devfreq/ffa30000.gpu/min_freq"
+    printf '68000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    printf 'inmusic,jp07\0inmusic,az01\0rockchip,rk3288\0' > "$pm/compat"
+
+    run_pm_perf() {
+        ENGINEX_UI_DIR=$pm/ui ENGINEX_SYS_ROOT=$pm/sys ENGINEX_PROC_ROOT=$pm/proc \
+            ENGINEX_DT_COMPAT_FILE=$pm/compat ENGINEX_POWER_STATE_FILE=$pm/power-state \
+            ENGINEX_TURBO_FLAG=$pm/turbo-enabled sh "$PERF" "$@" >/dev/null 2>&1
+    }
+
+    # 1. Ultra cool on mains with Turbo DTB: performance governor + 1800 MHz uncapped.
+    printf 'performance_mode=ultra\n' > "$pm/ui/settings.conf"
+    : > "$pm/turbo-enabled"
+    run_pm_perf
+    has performance "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    has performance "$pm/sys/class/devfreq/ffa30000.gpu/governor"
+    has 1800000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+
+    # 2. At >=80 C in Ultra: Turbo caps scaling_max_freq to 1608000 and drops to safe ondemand >80 C.
+    printf '81000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    run_pm_perf
+    has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+
+    # 3. Hysteresis: at 77 C stays capped; at 74 C uncovers 1800 MHz again.
+    printf '77000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    run_pm_perf
+    has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    printf '74000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    run_pm_perf
+    has 1800000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+
+    # 4. Standard mode caps plain-RK3288 Turbo to 1608 MHz even when cool.
+    printf 'performance_mode=standard\n' > "$pm/ui/settings.conf"
+    run_pm_perf
+    has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+
+    # 5. engine-ui-guard pre: Ultra forces SoundSwitchViewEnabled=false reversibly, skips fake TIDAL,
+    #    and clears turbo-enabled on crash / unclean boot.
+    printf 'engine_lighting=1\nperformance_mode=ultra\n' > "$pm/ui/settings.conf"
+    : > "$pm/turbo-enabled"
+    : > "$pm/ui/running-sentinel"  # simulates unclean power-off
+    mkdir -p "$pm/ui/qml-cache"
+    : > "$pm/ui/qml-cache/stale.qmlc"
+    ENGINEX_UI_DIR=$pm/ui ENGINEX_PRIMARY_UI_DIR=$pm/ui ENGINEX_STATE_DIR=$pm/state \
+        ENGINEX_STREAMING_ACCOUNTS=$pm/accounts.json ENGINEX_ENGINE_DATA_DIR=$pm/edata \
+        ENGINEX_TURBO_FLAG=$pm/turbo-enabled ENGINEX_RB_BRIDGE=/bin/true \
+        ENGINEX_ENGINE_GUARDIAN=/bin/true ENGINEX_GUARD_PRE_MARK=$pm/pre-mark \
+        sh "$GUARD" pre >/dev/null 2>&1
+    [[ ! -e $pm/turbo-enabled ]] || fail 'turbo-enabled must be cleared on unclean boot'
+    has unclean-boot "$pm/ui/turbo-fallback-reason"
+    has '"SoundSwitchViewEnabled":{"state":false' "$pm/state/PlanckGuiState.json"
+    [[ ! -e $pm/accounts.json ]] || fail 'Ultra must not inject fake TIDAL StreamingAccounts.json'
+    [[ ! -e $pm/ui/qml-cache/stale.qmlc ]] || fail 'switching into Ultra must purge qml-cache'
+
+    # Returning to Standard restores SoundSwitchViewEnabled=true from untouched engine_lighting=1.
+    rm -f "$pm/ui/running-sentinel"
+    printf 'engine_lighting=1\nperformance_mode=standard\n' > "$pm/ui/settings.conf"
+    ENGINEX_UI_DIR=$pm/ui ENGINEX_PRIMARY_UI_DIR=$pm/ui ENGINEX_STATE_DIR=$pm/state \
+        ENGINEX_STREAMING_ACCOUNTS=$pm/accounts.json ENGINEX_ENGINE_DATA_DIR=$pm/edata \
+        ENGINEX_TURBO_FLAG=$pm/turbo-enabled ENGINEX_RB_BRIDGE=/bin/true \
+        ENGINEX_ENGINE_GUARDIAN=/bin/true ENGINEX_GUARD_PRE_MARK=$pm/pre-mark \
+        sh "$GUARD" pre >/dev/null 2>&1
+    has '"SoundSwitchViewEnabled":{"state":true' "$pm/state/PlanckGuiState.json"
+    has '"TIDAL"' "$pm/accounts.json"
+
+    # 6. enginex-debloat --apply-runtime blocks Bluetooth in Ultra and unblocks in Standard.
+    printf '#!/bin/sh\necho "$*" >> "%s/rfkill.log"\n' "$pm" > "$pm/bin/rfkill"
+    chmod +x "$pm/bin/rfkill"
+    printf 'performance_mode=ultra\n' > "$pm/ui/settings.conf"
+    PATH=$pm/bin:$PATH ENGINEX_UI_DIR=$pm/ui ENGINEX_CONNMAN_SETTINGS=$pm/none \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat" --apply-runtime >/dev/null 2>&1
+    has 'block bluetooth' "$pm/rfkill.log"
+    rm -f "$pm/rfkill.log"
+    printf 'performance_mode=standard\n' > "$pm/ui/settings.conf"
+    PATH=$pm/bin:$PATH ENGINEX_UI_DIR=$pm/ui ENGINEX_CONNMAN_SETTINGS=$pm/none \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat" --apply-runtime >/dev/null 2>&1
+    has 'unblock bluetooth' "$pm/rfkill.log"
+)
+ok 'Performance modes (Minimal/Ultra governors, Gen-1 Turbo <80 C cap + crash fallback, Ultra Bluetooth/SoundSwitch/TIDAL gating) verified'
+
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
 ok 'host systemctl, pkill, killall, reboot and ip were never called'
