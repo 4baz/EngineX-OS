@@ -64,6 +64,7 @@ struct sc_dsp_state {
     uint32_t next_evict;          /* round-robin victim when the AutoGate table is full */
     struct {
         void *self;               /* AutoGate instance, NULL when free */
+        uint32_t busy;            /* generation and owner change together */
         uint32_t generation;      /* generation it last synced to */
     } autogate[SC_DSP_AUTOGATE_SLOTS];
     struct sc_dsp_chain chain[SC_DSP_CHAIN_SLOTS];
@@ -241,27 +242,42 @@ static inline void sc_dsp_autogate_pre_process(void *autogate_self, uint32_t fra
 {
     struct sc_dsp_state *s = sc_dsp_state();
     uint32_t gen = __atomic_load_n(&s->generation, __ATOMIC_ACQUIRE);
-    int free_slot = -1;
     (void)frames;
     if (!autogate_self)
         return;
-    for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
-        void *self = __atomic_load_n(&s->autogate[i].self, __ATOMIC_ACQUIRE);
-        if (self == autogate_self) {
-            if (__atomic_load_n(&s->autogate[i].generation, __ATOMIC_RELAXED) != gen) {
+    /* Try the matching entry first, then unused entries, then one victim.
+     * The initial read only selects a candidate: another render may claim
+     * it before the exchange. Never wait or evict a busy entry. */
+    for (int pass = 0; pass < 3; ++pass) {
+        int begin = 0, end = SC_DSP_AUTOGATE_SLOTS;
+        if (pass == 2) {
+            begin = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
+            end = begin + 1;
+        }
+        for (int i = begin; i < end; ++i) {
+            void *owner = __atomic_load_n(&s->autogate[i].self, __ATOMIC_ACQUIRE);
+            if ((pass == 0 && owner != autogate_self) || (pass == 1 && owner))
+                continue;
+            if (__atomic_exchange_n(&s->autogate[i].busy, 1u, __ATOMIC_ACQUIRE)) {
+                if (owner == autogate_self) return;
+                continue;
+            }
+            if (__atomic_load_n(&s->autogate[i].self, __ATOMIC_RELAXED) != owner) {
+                __atomic_store_n(&s->autogate[i].busy, 0u, __ATOMIC_RELEASE);
+                continue;
+            }
+            if (owner == autogate_self &&
+                __atomic_load_n(&s->autogate[i].generation, __ATOMIC_RELAXED) != gen) {
                 const float zero = 0.0f;
                 memcpy((char *)autogate_self + SC_DSP_AUTOGATE_PHASE_OFFSET, &zero, sizeof zero);
-                __atomic_store_n(&s->autogate[i].generation, gen, __ATOMIC_RELAXED);
             }
+            __atomic_store_n(&s->autogate[i].generation, gen, __ATOMIC_RELAXED);
+            if (owner != autogate_self)
+                __atomic_store_n(&s->autogate[i].self, autogate_self, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->autogate[i].busy, 0u, __ATOMIC_RELEASE);
             return;
         }
-        if (!self && free_slot < 0)
-            free_slot = i;
     }
-    if (free_slot < 0)
-        free_slot = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
-    __atomic_store_n(&s->autogate[free_slot].generation, gen, __ATOMIC_RELAXED);
-    __atomic_store_n(&s->autogate[free_slot].self, autogate_self, __ATOMIC_RELEASE);
 }
 
 /* Runs on the stereo FX mix tail just before it returns: replaces NaN/Inf
