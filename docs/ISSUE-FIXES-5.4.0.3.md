@@ -106,6 +106,15 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 | **On-deck HTDemucs / EngineX Stems provenance on Desktop-exported USB drives (#478, #479)**: log canonical `.stems` placements in `libengine-ui-hook.so`, bind untagged receipts in `BindRenderedIdentifiers`, and preserve proven EngineX makers in `stemSourceMemory`. | `internal/stems`, `pkg/webui`, `tools/ui-mod/engine_ui_hook.c` | 680 |
 | **PR #469 & #470 Track Gain on Load across all 16 models, BS.1770-4 4× True Peak, and dynamic Master Auto-Gain bypass**: add ITU-R BS.1770-4 4× oversampled True Peak ceiling, suppress dynamic `master_gain` while Track Gain is active, and enable Gen-1 mixers, 64-bit AZ04 mixers, and standalone players (`SplitMini` badge + wait-free smoother). | `pkg/analyzer`, `pkg/webui`, `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/trackgain.h`, `tools/ui-mod/build_packs.py` | 681–682 |
 
+### 5.4.0.3 r5
+
+| Change | Source | Checklist row |
+| --- | --- | --- |
+| **Apple Music → Beatport UAF fix, Beatport cold-boot/catalog/subscription errors, and Gen-2 native Apple Music isolation (#435, #451, #459)**: detach `AIRTouchList` raw `m_model` pointers top-down before stack teardown, make Beatport verify lightweight and refresh-lock cancellable, separate `My Playlists` from `Featured`/`Genres` with clear non-streaming errors, and gate TIDAL-carrier row hiding strictly on `tidal`. | `pkg/providers/beatport.go`, `pkg/webui/tidal_gateway.go`, `tools/ui-mod/build_packs.py` | 683–686 |
+| **Faster first-load BeatGridX analysis, progressive overview EOF tail flush, warm cache, and localized pending BPM (#460)**: flush final overview bins on imprecise length hints, cache recent analyses with in-flight locked-grid re-check, match extensionless/`inMusicTempFiles` stems in `deck-load-state`, show localized `Calculating` during pending BPM, and fuse FFT stages. | `pkg/analyzer`, `pkg/beatgrid`, `pkg/webui/analyzer_service.go`, `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/build_packs.py` | 687 |
+| **Read-only media fixes, three-value insert popup, and experimental read-only APFS on AZ04 (#477, #466, PR #444)**: restore stock read-only status and streaming notice across `5.4.0`/`5.4.0-sclive4`/`5.4.0-az04` while loading v3.4 and no-library drives without writes, add `Ask when inserted` / `Always read-only` / `Always normal` with a 10 s pre-mount popup, and add opt-in shadow-ext4 read-only `APFS` on AZ04. | `cmd/apfs-shadow`, `internal/apfsro`, `internal/shadowext4`, `internal/shadowmount`, `pkg/webui`, `tools/edisksd-hook`, `tools/ui-mod` | 688–690 |
+| **JP21 Pad LED Brightness NoteOn scaling, Desktop Stems icon cleanup, mono `avdec` fallback, and live Stems SHM 0600 hardening (#475, #462)**: scale 2-bit-per-channel NoteOn pad LEDs on SC LIVE 4, omit the `Desktop` label next to the track-list Stems icon, report mono channels for `ffmpeg -ac 1`, and tighten live Stems index permissions to `0600`. | `tools/ui-mod/build_packs.py`, `pkg/analyzer/avdec.go`, `internal/stems/live_index.go` | 691–692 |
+
 ### Development follow-up (not shipped in r3)
 
 | Change | Source | Regression |
