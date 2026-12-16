@@ -18,11 +18,12 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
+. "${ENGINEX_MIGRATION:-$REPO/rootfs-overlay/usr/libexec/enginex-migration}"
 HERE="$REPO/tools/az01-packer"
 W=$(realpath -m "${1:?private sandbox directory required}")
 SCENARIO="${2:-pioneer_cd}"
 INNER="${3:-}"
-LAB="${ENGINEX_LAB:-/root/build/sc5000-lab}"
+LAB="${ENGINEX_LAB:-$legacy_lab}"
 FIXTURES="${DVS_FIXTURE_CACHE:-/var/cache/enginex-dvs-fixtures}"
 
 case "$SCENARIO" in
