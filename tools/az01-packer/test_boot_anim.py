@@ -145,14 +145,17 @@ class BootAnimationPlumbingTest(unittest.TestCase):
             self.assertNotIn("SequentialAnimation", anim_block)
             self.assertNotIn("Canvas {", anim_block)
             self.assertNotIn("Timer {", anim_block)
-            # Both static fallback PNGs (landscape + SYSTEM ONE portrait) shipped in pack.
-            self.assertEqual(_image_size(out / "en/Skins/Embedded/img/SplashScreen.png"), (1280, 800))
-            self.assertEqual(_image_size(out / "en/Skins/Embedded/img/SplashScreen_portrait.png"), (800, 1280))
-            # Shared once in icons/splash/, never duplicated per language pack.
+            # Both static fallback PNGs (landscape + SYSTEM ONE portrait) shipped ONCE under packs/shared/,
+            # never duplicated across per-language packs.
+            self.assertEqual(_image_size(out / "shared/Skins/Embedded/img/SplashScreen.png"), (1280, 800))
+            self.assertEqual(_image_size(out / "shared/Skins/Embedded/img/SplashScreen_portrait.png"), (800, 1280))
+            # Shared once in packs/shared/ and icons/splash/, never duplicated per language pack.
             tar_path = out.with_suffix(".tar.gz")
             with tarfile.open(tar_path, "r:gz") as tf:
                 names = set(tf.getnames())
             for req in (
+                "packs/shared/Skins/Embedded/img/SplashScreen.png",
+                "packs/shared/Skins/Embedded/img/SplashScreen_portrait.png",
                 "icons/splash/version.png",
                 "icons/splash/1280x800/bg.jpg",
                 "icons/splash/1280x800/formation.png",
@@ -165,6 +168,19 @@ class BootAnimationPlumbingTest(unittest.TestCase):
             ):
                 self.assertIn(req, names, f"missing {req} in pack tarball")
             self.assertFalse(any(n.startswith("packs/") and "icons/splash/" in n for n in names))
+            for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+                self.assertNotIn(f"packs/{lang}/Skins/Embedded/img/SplashScreen.png", names)
+                self.assertNotIn(f"packs/{lang}/Skins/Embedded/img/SplashScreen_portrait.png", names)
+            # Real built 5.4.0 pack + realistic Gen-2 armhf (38 MiB) and AZ04 (32 MiB) binaries
+            # must fit inside the Mode-C 96 MiB ext4 budget with >= 8 MiB margin.
+            bdb = _load_mod("test_bdb_budget", REPO_ROOT / "tools/az01-packer/build-data-bundle.py")
+            ui_tar = bdb.ui_packs_tar(tar_path)
+            for prefix, bin_mib in (("SCLIVE4", 38), ("PRIME4G2", 32), ("SYSTEMONE", 32)):
+                alloc = bdb.check_mode_c_budget(
+                    {"bin/enginex-suite": (b"\0" * (bin_mib << 20), 0o755), "ui-packs.tar": (ui_tar, 0o644)},
+                    prefix,
+                )
+                self.assertLessEqual(alloc, bdb.MODE_C_MAX_ALLOC_BYTES)
 
 
 class StaticSplashZitoTest(unittest.TestCase):

@@ -21876,15 +21876,6 @@ def main():
             target = a.out / lang / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-        # Engine's start-up screens: native 1280x800 (15 landscape models) and 800x1280 (SYSTEM ONE).
-        splash = a.splash or HERE.parent.parent / "docs/assets/boot-splash-enginex.png"
-        splash_portrait = a.splash_portrait or HERE.parent.parent / "docs/assets/boot-splash-enginex-portrait.png"
-        if splash.is_file() or splash_portrait.is_file():
-            (a.out / lang / ROOT / "img").mkdir(parents=True, exist_ok=True)
-        if splash.is_file():
-            shutil.copyfile(splash, a.out / lang / ROOT / "img/SplashScreen.png")
-        if splash_portrait.is_file():
-            shutil.copyfile(splash_portrait, a.out / lang / ROOT / "img/SplashScreen_portrait.png")
         print(lang, len(files), "files")
         restart_msg = json.dumps(table.get("Restart Engine to apply? Playback will stop.", "Restart Engine to apply? Playback will stop."), ensure_ascii=False)
         for rel, text in ultra_base.items():
@@ -21894,21 +21885,24 @@ def main():
             u_target.parent.mkdir(parents=True, exist_ok=True)
             u_target.write_text(u_text, encoding="utf-8")
         print(f"{lang}-ultra", len(ultra_base), "files")
+    # Engine's start-up screens: store ONCE in packs/shared/ (not duplicated per language) so
+    # Gen-2/AZ04 unpacked bundles and Mode-C /data images save ~9.5 MiB while engine_ui_hook.c
+    # serves them for every language pack and Ultra mode.
+    splash = a.splash or HERE.parent.parent / "docs/assets/boot-splash-enginex.png"
+    splash_portrait = a.splash_portrait or HERE.parent.parent / "docs/assets/boot-splash-enginex-portrait.png"
+    shared_dir = a.out / "shared"
+    if splash.is_file() or splash_portrait.is_file():
+        (shared_dir / ROOT / "img").mkdir(parents=True, exist_ok=True)
+    if splash.is_file():
+        shutil.copyfile(splash, shared_dir / ROOT / "img/SplashScreen.png")
+    if splash_portrait.is_file():
+        shutil.copyfile(splash_portrait, shared_dir / ROOT / "img/SplashScreen_portrait.png")
     copy_icons(a.out / "icons", a.splash_version)
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
-        # Place identical SplashScreen*.png across languages consecutively so release xz
-        # (dict=8MiB) deduplicates all 4 language copies to ~1 inside Gen-1 ui-packs.tar.xz.
-        seen_names: set[str] = set()
-        for rel in (ROOT + "img/SplashScreen.png", ROOT + "img/SplashScreen_portrait.png"):
-            for lang in LANGUAGES:
-                sp = a.out / lang / rel
-                if sp.is_file():
-                    arc = f"packs/{lang}/{rel}"
-                    t.add(sp, arcname=arc)
-                    seen_names.add(arc)
-        filt = (lambda ti: None if ti.name in seen_names else ti) if seen_names else None
+        if shared_dir.is_dir():
+            t.add(shared_dir, arcname="packs/shared")
         for lang in LANGUAGES:
-            t.add(a.out / lang, arcname=f"packs/{lang}", filter=filt)
+            t.add(a.out / lang, arcname=f"packs/{lang}")
             t.add(a.out / f"{lang}-ultra", arcname=f"packs/{lang}-ultra")
         t.add(a.out / "icons", arcname="icons")
 
