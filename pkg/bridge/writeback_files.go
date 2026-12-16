@@ -495,7 +495,7 @@ func stagedWholeCtxKeys(ctx context.Context, tmp, dst string, keys *rekordbox.Ke
 		}
 		lib, err := rekordbox.ReadPDB(tmp)
 		return err == nil && len(lib.Tracks) > 0 && lib.Validate() == nil
-	case "exportlibrary.db":
+	case "exportlibrary.db", "exportonelibrary.db":
 		_, err := rekordbox.ReadSQLiteWholeKeys(ctx, tmp, keys)
 		return err == nil
 	default:
