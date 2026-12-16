@@ -71,9 +71,23 @@ func (m *stemSourceMemory) entries() int {
 	return n
 }
 
-// fill is the read-only half of reconcile: a file the scan takes for the deck's own Engine's (or could not label) but that
-// is remembered with the same size and time gets its remembered maker. Nothing is added or forgotten. It reports whether
-// any file changed.
+func isProvenStemMaker(engine string) bool {
+	switch stems.NormalizeEngine(engine) {
+	case stems.EngineHTDemucs, stems.EngineOfficial, stems.EngineHPSS:
+		return true
+	default:
+		return false
+	}
+}
+
+func sameMemoStamp(memo stemSourceMemo, f stems.StemFileInfo) bool {
+	d := memo.MTime - f.MTimeUnix
+	return memo.Size == f.SizeBytes && d >= -stemSourceMemoryMTimeSlack && d <= stemSourceMemoryMTimeSlack
+}
+
+// fill is the read-only half of reconcile: a file the scan takes for the deck's own Engine's (or could not label),
+// or a Desktop-named file whose file stamp still matches a proven EngineX render, gets its remembered maker. Nothing is
+// added or forgotten. It reports whether any file changed.
 func (m *stemSourceMemory) fill(files []stems.StemFileInfo) bool {
 	changed := false
 	for i := range files {
@@ -82,25 +96,32 @@ func (m *stemSourceMemory) fill(files []stems.StemFileInfo) bool {
 		if uuid == "" || f.BlockedReason != "" || f.Filename == "" {
 			continue
 		}
-		if tag := stems.SourceTag(*f); tag != "" && tag != "stock" {
+		if isProvenStemMaker(f.Engine) {
 			continue
 		}
+		tag := stems.SourceTag(*f)
 		memo, has := m.Libs[uuid][f.Filename]
-		if !has || memo.Engine == "" {
+		if !has || memo.Engine == "" || !sameMemoStamp(memo, *f) {
 			continue
 		}
-		if d := memo.MTime - f.MTimeUnix; memo.Size == f.SizeBytes && d >= -stemSourceMemoryMTimeSlack && d <= stemSourceMemoryMTimeSlack {
-			f.Engine, f.Model = memo.Engine, memo.Model
-			changed = true
+		if tag == stems.EngineDesktop {
+			if !isProvenStemMaker(memo.Engine) {
+				continue
+			}
+		} else if tag != "" && tag != stems.EngineStock {
+			continue
 		}
+		f.Engine, f.Model = memo.Engine, memo.Model
+		changed = true
 	}
 	return changed
 }
 
 // reconcile folds a scan into the memory and fills in what the scan could not say:
-//   - a file with a known maker (a receipt matched it, or it came from Engine DJ Desktop) is remembered;
-//   - a file the scan takes for the deck's own Engine's but that was remembered with the same size and time keeps its
-//     remembered maker (its receipt has rolled over): files[i].Engine and .Model are set from the memory;
+//   - a file with a proven EngineX maker (a receipt matched it) is remembered;
+//   - a file attributed only heuristically to the deck's own Engine ("stock") or Engine DJ Desktop ("desktop")
+//     keeps its remembered proven EngineX maker while the file size and time match (after the receipt rolled over);
+//     otherwise a "desktop" row is remembered as desktop so gone/replaced files are still tracked accurately;
 //   - a remembered file that is now a different file (new size or time) is forgotten, the new file counts as unlabelled.
 //
 // complete says every library was read; only then are the files that are gone forgotten. It reports whether the memory changed.
@@ -118,7 +139,34 @@ func (m *stemSourceMemory) reconcile(files []stems.StemFileInfo, complete bool) 
 		}
 		seen[uuid][f.Filename] = true
 		memo, has := m.Libs[uuid][f.Filename]
-		if tag := stems.SourceTag(*f); tag != "" && tag != "stock" {
+		tag := stems.SourceTag(*f)
+		if isProvenStemMaker(f.Engine) {
+			want := stemSourceMemo{Engine: stems.NormalizeEngine(f.Engine), Model: stems.SanitizeProvenanceTag(f.Model), Size: f.SizeBytes, MTime: f.MTimeUnix}
+			if !has || memo != want {
+				if m.Libs[uuid] == nil {
+					m.Libs[uuid] = map[string]stemSourceMemo{}
+				}
+				m.Libs[uuid][f.Filename] = want
+				changed = true
+			}
+			continue
+		}
+		if tag == stems.EngineDesktop {
+			if has && isProvenStemMaker(memo.Engine) && sameMemoStamp(memo, *f) {
+				f.Engine, f.Model = memo.Engine, memo.Model
+				continue
+			}
+			want := stemSourceMemo{Engine: stems.EngineDesktop, Size: f.SizeBytes, MTime: f.MTimeUnix}
+			if !has || memo != want {
+				if m.Libs[uuid] == nil {
+					m.Libs[uuid] = map[string]stemSourceMemo{}
+				}
+				m.Libs[uuid][f.Filename] = want
+				changed = true
+			}
+			continue
+		}
+		if tag != "" && tag != stems.EngineStock {
 			want := stemSourceMemo{Engine: stems.NormalizeEngine(f.Engine), Model: stems.SanitizeProvenanceTag(f.Model), Size: f.SizeBytes, MTime: f.MTimeUnix}
 			if !has || memo != want {
 				if m.Libs[uuid] == nil {
@@ -132,7 +180,7 @@ func (m *stemSourceMemory) reconcile(files []stems.StemFileInfo, complete bool) 
 		if !has {
 			continue
 		}
-		if d := memo.MTime - f.MTimeUnix; memo.Size == f.SizeBytes && d >= -stemSourceMemoryMTimeSlack && d <= stemSourceMemoryMTimeSlack {
+		if sameMemoStamp(memo, *f) {
 			f.Engine, f.Model = memo.Engine, memo.Model
 			continue
 		}
