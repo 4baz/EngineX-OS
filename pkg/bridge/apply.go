@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/engineproc"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
@@ -1529,8 +1530,7 @@ func isEngineCopyingForArtwork() bool {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		comm, err := os.ReadFile(filepath.Join(artworkProcDir, e.Name(), "comm"))
-		if err != nil || strings.TrimSpace(string(comm)) != "Engine" {
+		if !engineproc.IsEngine(filepath.Join(artworkProcDir, e.Name())) {
 			continue
 		}
 		fds, err := os.ReadDir(filepath.Join(artworkProcDir, e.Name(), "fd"))
