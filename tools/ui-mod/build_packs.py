@@ -1500,7 +1500,7 @@ SERVICES_MAIN = """
 	// Gen-2 armhf mixers, Gen-1 armhf mixers, Gen-2 AZ04 64-bit mixers, and Gen-1 standalone players.
 	readonly property bool scHasTrackGain: ["JP21", "JP20", "JC11S", "JP11S", "NH08S", "NH10", "JC11", "JC16", "JP11", "NH08", "JP24", "RMZ2", "JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0
 	// The setting is on, the model has the feature and the running hook has not been told otherwise.
-	readonly property bool scTrackGainOn: !scMinimalVisuals && scTrackGain !== "off" && scHasTrackGain && !scOff("track-gain")
+	readonly property bool scTrackGainOn: scTrackGain !== "off" && scHasTrackGain && !scOff("track-gain")
 	// The hook patches Track Gain in only when the setting is on as Engine starts (stream-sync: trackGainLive); false means turning it on needs
 	// an Engine restart, so the selection goes through the restart prompt.
 	property bool scTrackGainLive: true
@@ -5004,25 +5004,6 @@ SERVICES_MAIN = """
 			})
 		})
 	}
-	function scSetPerformanceMode(mode) {
-		const cur = scPerformanceMode || "standard"
-		if (mode === cur) return
-		const needRestart = mode === "minimal" || mode === "ultra" || cur === "minimal" || cur === "ultra"
-		if (needRestart) scRestartCall("performanceMode=" + mode)
-		else scCall("performanceMode=" + mode)
-	}
-	property real scUiBusyAt: 0
-	property var scUiBusyXhr: null
-	function scNotifyUIBusy(kind) {
-		if (scPerformanceMode === "ultra") return
-		const now = Date.now()
-		if (now - scUiBusyAt < 800) return
-		scUiBusyAt = now
-		if (!scUiBusyXhr) scUiBusyXhr = new XMLHttpRequest()
-		else if (scUiBusyXhr.readyState !== 0 && scUiBusyXhr.readyState !== 4) return
-		scUiBusyXhr.open("POST", "http://127.0.0.1:8080/v1/enginex/ui-busy?kind=" + encodeURIComponent(kind || "browse"))
-		scUiBusyXhr.send()
-	}
 	property string scUpdateRepo: "Cd1s/EngineX-OS"
 	// #79: only GET /v1/enginex/ui (loopback) carries these; shown in Settings -> About.
 	property string scConsoleUrl: ""
@@ -6821,6 +6802,25 @@ SERVICES_MAIN = """
 	property string scUiDigest: ""
 	property string scUiEtag: ""
 	property real scUiAppliedAt: 0
+	property real scUiBusyAt: 0
+	property var scUiBusyXhr: null
+	function scSetPerformanceMode(mode) {
+		const cur = scPerformanceMode || "standard"
+		if (mode === cur) return
+		const needRestart = mode === "minimal" || mode === "ultra" || cur === "minimal" || cur === "ultra"
+		if (needRestart) scRestartCall("performanceMode=" + mode)
+		else scCall("performanceMode=" + mode)
+	}
+	function scNotifyUIBusy(kind) {
+		if (scPerformanceMode === "ultra") return
+		const now = Date.now()
+		if (now - scUiBusyAt < 800) return
+		scUiBusyAt = now
+		if (!scUiBusyXhr) scUiBusyXhr = new XMLHttpRequest()
+		else if (scUiBusyXhr.readyState !== 0 && scUiBusyXhr.readyState !== 4) return
+		scUiBusyXhr.open("POST", "http://127.0.0.1:8080/v1/enginex/ui-busy?kind=" + encodeURIComponent(kind || "browse"))
+		scUiBusyXhr.send()
+	}
 	property string scClientId: "qml-" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
 	property int scUiWriteSeq: 0
 	property int scUiAppliedSeq: 0
@@ -12117,7 +12117,7 @@ COLOR_FX_TILE = """
 		Rectangle {
 			id: scColorFxTile
 			objectName: "ControlCenter_ColorFx"
-			visible: !(typeof root !== "undefined" && root && root.scMinimalVisuals) && root.scColorFxAvailable && !root.scOff("dsp-guards")
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
 			width: 256
 			height: 104
 			radius: 16
@@ -20015,7 +20015,7 @@ def edits(dev: bool):
     out.setdefault(v + "BrowseView/Components/TrackList.qml", []).extend([(
         "\t\t\t\treadonly property int stemState: modelData.stems || 0\n"
         "\t\t\t\treadonly property real stemsRenderProgress: modelData.stemsRenderProgress || 0.0\n",
-        '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && root.scStemTotal > 0 && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
+        '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && (root.scStemTotal === undefined || root.scStemTotal > 0) && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
         '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0)\n'
         '\t\t\t\treadonly property real stemsRenderProgress: scStem === "render" ? Math.max(root.scStemOwn, 0.001) : (modelData.stemsRenderProgress || 0.0)\n',
     )])

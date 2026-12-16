@@ -6980,15 +6980,18 @@ static void pack_dir(char *out, size_t size) {
         }
         fclose(f);
     }
+    snprintf(out, size, UI_ROOT "/packs/%s", lang);
+}
+
+static void pack_dir_for_mode(char *out, size_t size) {
+    pack_dir(out, size);
     if (hf_perf_mode_get() == HF_PERF_ULTRA) {
         char ultra[128];
-        if (snprintf(ultra, sizeof ultra, UI_ROOT "/packs/%s-ultra", lang) < (int)sizeof ultra &&
+        if (snprintf(ultra, sizeof ultra, "%s-ultra", out) < (int)sizeof ultra &&
             access(ultra, F_OK) == 0) {
             snprintf(out, size, "%s", ultra);
-            return;
         }
     }
-    snprintf(out, size, UI_ROOT "/packs/%s", lang);
 }
 
 /* Pre-indexed single-file binary pack cache (<pack_dir>/.pack.bin) for O(1)
@@ -7795,7 +7798,7 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     struct walk w = {.tree = (uchar *)tree, .names = names, .data = data, .node_size = version >= 2 ? 22 : 14};
 #ifndef ENGINE_UI_HOOK_TEST
     if (cached_has_pack < 0) {
-        pack_dir(cached_pack, sizeof cached_pack);
+        pack_dir_for_mode(cached_pack, sizeof cached_pack);
         cached_has_pack = dir_exists(cached_pack);
         cached_has_overlay = hf_perf_mode_get() == HF_PERF_STANDARD &&
             access(UI_ROOT "/mods-quarantined", F_OK) != 0 && dir_has_entries(UI_ROOT "/mods-overlay");
@@ -7806,7 +7809,7 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
 #else
     w.has_overlay = hf_perf_mode_get() == HF_PERF_STANDARD &&
         access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0;
-    pack_dir(w.pack, sizeof w.pack);
+    pack_dir_for_mode(w.pack, sizeof w.pack);
     int has_pack = dir_exists(w.pack);
 #endif
     if (!has_pack && !w.has_overlay)
