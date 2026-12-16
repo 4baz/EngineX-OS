@@ -327,17 +327,23 @@ func (s *Server) prolinkPost(w http.ResponseWriter, r *http.Request) {
 	s.prolinkGet(w, r)
 }
 
-// prolinkToggle is POST /v1/enginex/prolink?share=0|1, the same setting as
-// /v1/enginex/prolink?share=1|0 toggles Pro DJ Link (announce + browse + export).
+// Both API spellings control the same Pro DJ Link setting (#59, #63).
 func (s *Server) prolinkToggle(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if !q.Has("share") || (q.Get("share") != "0" && q.Get("share") != "1") {
+	values := append(q["share"], q["export"]...)
+	if len(values) == 0 || (values[0] != "0" && values[0] != "1") {
 		fail(w, 400, errors.New("invalid setting"))
 		return
 	}
+	for _, v := range values[1:] {
+		if v != values[0] {
+			fail(w, 400, errors.New("conflicting Pro DJ Link settings"))
+			return
+		}
+	}
 	s.uiMu.Lock()
 	v := s.loadUI()
-	v.ProlinkShare = q.Get("share") == "1"
+	v.ProlinkShare = values[0] == "1"
 	err := s.saveUI(v, true)
 	s.uiMu.Unlock()
 	if err != nil {
