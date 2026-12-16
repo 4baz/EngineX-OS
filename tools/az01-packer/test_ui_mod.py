@@ -24613,7 +24613,10 @@ class PendingBpm460Test(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             composite = "Skins/EngineOS/UI/CompositeControls"
+            info_en = (packs / "en" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
             info_zh = (packs / "zh-Hans" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
+            info_hant = (packs / "zh-Hant" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
+            info_es = (packs / "es" / composite / "Deck/DeckItem/BpmInfo.qml").read_text(encoding="utf-8")
             bpm_zh = (packs / "zh-Hans/Skins/Embedded/Items/Bpm.qml").read_text(encoding="utf-8")
             bpm_en = (packs / "en/Skins/Embedded/Items/Bpm.qml").read_text(encoding="utf-8")
             main_zh = (packs / "zh-Hans/Skins/Embedded/EmbeddedMain.qml").read_text(encoding="utf-8")
@@ -24621,11 +24624,16 @@ class PendingBpm460Test(unittest.TestCase):
             # Localization dictionary carries Calculating -> 计算中
             self.assertTrue("Calculating" in main_zh and ("计算中" in main_zh or "\\u8ba1\\u7b97\\u4e2d" in main_zh),
                             "EmbeddedMain.qml scDicts missing Calculating -> 计算中")
+            # BpmInfo.qml must bake the per-pack localized literal (scI18n.passthrough returns it verbatim)
+            self.assertIn('scI18n.t("Calculating")', info_en, "BpmInfo.qml en pack missing live Calculating")
+            self.assertIn('scI18n.t("计算中")', info_zh, "BpmInfo.qml zh-Hans pack must bake 计算中 for passthrough")
+            self.assertIn('scI18n.t("計算中")', info_hant, "BpmInfo.qml zh-Hant pack must bake 計算中 for passthrough")
+            self.assertIn('scI18n.t("Calculando")', info_es, "BpmInfo.qml es pack must bake Calculando for passthrough")
             # Items/Bpm.qml must bound width when scCalculating so HorizontalFit works and hide fractionText
             self.assertIn("width: scCalculating ?", bpm_en, "Items/Bpm.qml missing bounded width for scCalculating")
             self.assertIn("visible: !parent.scCalculating &&", bpm_en, "Items/Bpm.qml must hide fractionText during scCalculating")
             # Items/Bpm.qml must localize Calculating in zh-Hans
-            self.assertTrue("计算中" in bpm_zh or 'scI18n.t("Calculating")' in bpm_zh, "Items/Bpm.qml not localized in zh-Hans")
+            self.assertIn('scI18n.t("计算中")', bpm_zh, "Items/Bpm.qml not localized in zh-Hans")
 
             m_info = re.search(r"readonly property var scBpm2: \{(.*?)\n    \}", info_zh, re.S)
             m_pending = re.search(r"readonly property bool scBpmPending: (.*?)\n    readonly property var scBpm2:", info_zh, re.S)

@@ -1061,6 +1061,7 @@ LANGUAGES = ("en", "zh-Hans", "zh-Hant", "es")
 # Skins/EngineOS/ has not been reviewed.
 TRANSLATED_FILES = (
     "Skins/EngineOS/UI/CompositeControls/CrossfaderCalibration/CrossfaderCalibrationView.qml",
+    "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/BpmInfo.qml",
     "Skins/EngineOS/UI/CompositeControls/Deck/MicroDeck.qml",
     "Skins/EngineOS/UI/CompositeControls/MediaDeck/ComputerDeckInfo.qml",
     "Skins/EngineOS/UI/CompositeControls/MediaDeck/LineInDeckInfo.qml",
@@ -18564,7 +18565,7 @@ def edits(dev: bool):
          '                readonly property bool scCalculating: (!!bpmInfo.scBpm2 && !bpmInfo.scBpm2.length) || bpmInfo.scBpmPending\n'
          '                width: scCalculating ? Math.min(implicitWidth, bpmInfo.font.pixelSize > 0 ? 3 * bpmInfo.font.pixelSize : 96) : implicitWidth\n'
          '                fontSizeMode: scCalculating ? Text.HorizontalFit : Text.FixedSize\n'
-         '                text: scCalculating ? (Math.scI18n ? Math.scI18n.t("Calculating") : "Calculating") : bpmInfo.scBpm2 ? bpmInfo.scBpm2[0] : bpmInfoView && bpmInfoView.bpmText\n'),
+         '                text: scCalculating ? "Calculating" : bpmInfo.scBpm2 ? bpmInfo.scBpm2[0] : bpmInfoView && bpmInfoView.bpmText\n'),
         ("                text: bpmInfoView && bpmInfoView.bpmFractionalText\n",
          '                text: bpmInfo.scBpmPending || (bpmInfo.scBpm2 && !bpmInfo.scBpm2.length) ? "" : bpmInfo.scBpm2 ? "." + bpmInfo.scBpm2[1] : bpmInfoView && bpmInfoView.bpmFractionalText\n'),
     ]
