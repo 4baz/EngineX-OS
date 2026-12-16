@@ -1012,7 +1012,7 @@ class Gen1PerfAndModesQmlTest(unittest.TestCase):
     """Gen-1 scene-graph reduction, idle polling, UI-busy yielding, and 4-level Performance Mode QML tests."""
 
     def test_shadow_and_hint_layers_are_lazy_loaded(self):
-        stub = "import QtQuick 2.15\nItem { id: rootItem; property int deckIndex: 1 }\n"
+        stub = "import QtQuick 2.15\nItem {\n    id: rootItem\n    property int deckIndex: 1\n}\n"
         for kind in ("waveform", "overview", "track", "performance"):
             out = packs.shadow_layer(stub, kind, ring=(kind == "waveform"))
             self.assertIn(f'objectName: "EngineX_ShadowLoader_{kind}"', out)

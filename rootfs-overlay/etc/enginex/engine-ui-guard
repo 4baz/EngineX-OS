@@ -936,7 +936,7 @@ pre|settings)
                 esac ;;
         esac
     fi
-    if [ "$cfg_perf_mode" = standard ] && ! feature_off gateway && ! feature_off sso && [ "$cfg_scope" != tidal ]; then
+    if [ "${cfg_perf_mode:-standard}" = standard ] && ! feature_off gateway && ! feature_off sso && [ "$cfg_scope" != tidal ]; then
         # The DJ's sign-ins are replaced only by a whole copy. The copy is written next to the file, and it counts as whole when it
         # is not empty and has exactly as many bytes as a second run of the same generator writes into a pipe: a write that stops
         # (no room) leaves a prefix of the output, which is always shorter, whatever the byte it stops at, and an awk that says 0
