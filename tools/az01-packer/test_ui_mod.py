@@ -3015,6 +3015,23 @@ assert.strictEqual(vfx.enabled, false);
         self.assertIn("if (m <= 3) {\n        target = 1;", hook)
         self.assertIn("if (target < 2) target = 2;", hook)
 
+    def test_jp21_fx_led_resends_when_engine_active_changes_issue481(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn("function scResendFxLeds()", main)
+        self.assertIn("Qt.callLater(root.scResendFxLeds)", main)
+        self.assertIn('indexOf("FX Enable LED") === 0', main)
+        fn = main.split("function scResendFxLeds() {", 1)[1].split("\n\t}\n\tfunction scClearLoadedFx", 1)[0]
+        script = f"""
+const assert = require('assert');
+let sent = 0;
+const root = {{ children: [{{ objectName: 'FX Enable LED 1', send() {{ sent++; }} }}] }};
+function scResendFxLeds() {{ {fn} }}
+scResendFxLeds();
+assert.strictEqual(sent, 1, 'load-time FX LED replay uses the stock assignment send path');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_pad_brightness_reaches_the_controller_engine_without_its_http_poll(self):
         # #325: Pad LED Brightness took up to 10 s to reach the pads. The hook dims the pads, but it can only resend the
         # cached LEDs inside Engine's next LED message, and on an idle deck that message is the controller side's own

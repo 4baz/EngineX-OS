@@ -5414,11 +5414,28 @@ SERVICES_MAIN = """
 	property int scLedBrightness: 100
 	property int scUIScale: 100
 	property bool scFxOffOnLoad: false
+	function scResendFxLeds() {
+		const seen = new Set()
+		function walk(o) {
+			if (!o || seen.has(o)) return
+			seen.add(o)
+			if (String(o.objectName || "").indexOf("FX Enable LED") === 0 && typeof o.send === "function") o.send()
+			if (o.children) for (let i = 0; i < o.children.length; ++i) walk(o.children[i])
+			if (o.contentItem && o.contentItem !== o) walk(o.contentItem)
+		}
+		walk(root)
+	}
 	function scClearLoadedFx(deck) {
 		if (!root.scFxOffOnLoad || !root.scUiLoaded || !root.scHasMixer) return
 		// #468: never touch a shared send unit, assignment or Main FX.
 		const active = root.scTr("/Engine/Mixer/Channel" + deck + "/DJFx/Active")
-		if (active && active.state) active.state = false
+		if (active && active.state) {
+			active.state = false
+			// The stock FX Enable LED assignment sends its initial value on
+			// construction.  This load-time state change bypasses that button
+			// event, so replay the stock assignment output after its binding settles.
+			Qt.callLater(root.scResendFxLeds)
+		}
 	}
 	property bool scStemsEqMode: false
 	// #383: opt-in Parameter arrows in Hot Cue mode trigger the active stem override.
