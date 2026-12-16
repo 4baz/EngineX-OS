@@ -113,14 +113,22 @@ type noted struct {
 	loopColors []byte
 }
 
-type recordHashes map[string]map[rbstate.LibraryKind]string
+type recordUpdate struct {
+	hash string
+	tags bool
+}
+
+type recordHashes map[string]map[rbstate.LibraryKind]recordUpdate
 
 func applyRecordHashes(snap *rbstate.Snapshot, hashes recordHashes) {
 	for key, byKind := range hashes {
 		if t, ok := snap.Tracks[key]; ok {
 			for i := range t.Refs {
-				if hash, ok := byKind[t.Refs[i].Kind]; ok {
-					t.Refs[i].RecordHash = hash
+				if update, ok := byKind[t.Refs[i].Kind]; ok {
+					t.Refs[i].RecordHash = update.hash
+					if t.WriteBackPending != 0 && update.tags {
+						t.Refs[i].PartialTags = true
+					}
 				}
 			}
 		}
@@ -645,6 +653,11 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 		for key, targets := range updates {
 			if t := snap.Tracks[key]; t != nil {
 				t.WriteBackPending = targets
+				if targets == 0 {
+					for i := range t.Refs {
+						t.Refs[i].PartialTags = false
+					}
+				}
 			}
 		}
 	}
@@ -1941,11 +1954,19 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 			continue
 		}
 		change := trackChange{candidate: row, refs: refs, metadata: map[rbstate.LibraryKind]bool{}}
+		// A retry of cues or grids must not reconcile independent export
+		// tags. If the DJ undid a partially published tag edit, restore only
+		// the record that received it (already ID/path/hash checked above).
+		unchangedMetadata := len(row.track.MetaDigest) > 0 && bytes.Equal(row.track.MetaDigest, row.metaDigest)
 		metaDiff := false
 		matchedAnyMeta := false
-		for _, kind := range []rbstate.LibraryKind{rbstate.DeviceLibrary, rbstate.OneLibrary, rbstate.LinkLibrary} {
+		for _, ref := range row.track.Refs {
+			kind := ref.Kind
 			tr, ok := change.refs[kind]
-			if !ok {
+			if !ok || tr.ID != ref.ID {
+				continue
+			}
+			if unchangedMetadata && (row.track.WriteBackPending == 0 || !ref.PartialTags || ref.RecordHash == "" || ref.RecordHash != tr.RecordHash) {
 				continue
 			}
 			diff := row.metadata != (rekordbox.Metadata{Genre: tr.Genre, Comment: tr.Comment, Label: tr.Label})
@@ -1954,16 +1975,13 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 			}
 			change.metadata[kind], metaDiff = diff, metaDiff || diff
 		}
-		// A legacy baseline with no Synced digest is ambiguous unless
-		// the new metadata differs from what EngineX actually imported.
-		knownLocalMetadataEdit := row.track.WriteBackPending != 0 && len(row.track.MetaDigest) > 0 && !bytes.Equal(row.metaDigest, row.track.MetaDigest) && row.now.edit != row.track.Edit
-		// A cue or grid edit does not authorize reconciling divergent
-		// Device Library and OneLibrary tags by rebuilding export.pdb.
-		unchangedMetadata := len(row.track.MetaDigest) > 0 && bytes.Equal(row.track.MetaDigest, row.metaDigest) && row.track.WriteBackPending == 0
+		// A legacy baseline with no Synced digest is ambiguous, except
+		// for a proved partial undo or a freshly edited metadata digest.
+		knownLocalMetadataEdit := row.track.WriteBackPending != 0 && len(row.track.MetaDigest) > 0 && (unchangedMetadata || row.now.edit != row.track.Edit)
 		// Rebuilding the classic file would renumber pages without
 		// updating its extended companion. Keep those tags in Engine;
 		// cue and grid changes are still planned independently below.
-		skipTags := unchangedMetadata || (takeOver && matchedAnyMeta && !knownLocalMetadataEdit)
+		skipTags := takeOver && matchedAnyMeta && !knownLocalMetadataEdit
 		if protectPair && metaDiff && !skipTags {
 			*localOnly = true
 		}

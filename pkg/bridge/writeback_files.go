@@ -139,14 +139,14 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 	}
 
 	hashes := make(recordHashes, len(changes))
-	setHash := func(key string, kind rbstate.LibraryKind, hash string) {
+	setHash := func(key string, kind rbstate.LibraryKind, hash string, tags bool) {
 		if hash == "" {
 			return
 		}
 		if hashes[key] == nil {
-			hashes[key] = map[rbstate.LibraryKind]string{}
+			hashes[key] = map[rbstate.LibraryKind]recordUpdate{}
 		}
-		hashes[key][kind] = hash
+		hashes[key][kind] = recordUpdate{hash: hash, tags: tags}
 	}
 
 	var staged []*target
@@ -199,7 +199,7 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 					}
 					for _, ch := range changes {
 						if tr, ok := ch.refs[rbstate.DeviceLibrary]; ok && ch.metadata[rbstate.DeviceLibrary] {
-							setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID])
+							setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID], true)
 						}
 					}
 				}
@@ -248,7 +248,8 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 					tr.Cues = upd.WrittenCues[tr.ID]
 					updated = true
 				}
-				if m, wroteMeta := upd.WrittenMetadata[tr.ID]; wroteMeta {
+				m, wroteMeta := upd.WrittenMetadata[tr.ID]
+				if wroteMeta {
 					tr.Genre, tr.Comment, tr.Label = m.Genre, m.Comment, m.Label
 					updated = true
 				}
@@ -257,7 +258,7 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 					updated = true
 				}
 				if updated {
-					setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr))
+					setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr), wroteMeta)
 				}
 			}
 			if st, err := os.Stat(tmp); err == nil {
