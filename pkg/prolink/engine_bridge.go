@@ -101,7 +101,8 @@ func SyncEngineToPioneerExport(root string) error {
 			progress = saved
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(root, "PIONEER/rekordbox/.enginex-cursor")); err == nil {
+	cursorPath := filepath.Join(root, "PIONEER/rekordbox/.enginex-cursor")
+	if b, err := os.ReadFile(cursorPath); err == nil {
 		var cursor engineExportProgress
 		if json.Unmarshal(b, &cursor) == nil && cursor.Stamp == progress.Stamp && cursor.LastID > progress.LastID {
 			progress.LastID = cursor.LastID
@@ -124,9 +125,30 @@ func SyncEngineToPioneerExport(root string) error {
 		return nil
 	}
 
+	// Reserve IDs before walking Track: a new row can reuse a moved song's
+	// old path, even before the owner appears in SELECT ... ORDER BY id.
+	// Zero denotes an old PDB ID with no known Engine owner.
+	owners := make(map[uint32]uint32, len(progress.IDs))
+	repair := false
+	if hasMDB {
+		for id, out := range progress.IDs {
+			if prev := owners[out]; prev != 0 {
+				// Old exports could map two songs to one ID. Prefer the
+				// identity mapping, then the lower ID, regardless of map order.
+				repair = true
+				if prev == out || (id != out && prev < id) {
+					continue
+				}
+			}
+			owners[out] = id
+		}
+		if repair {
+			progress.LastID = 0 // the shared ANLZ may belong to either song
+		}
+	}
 	var existingLib *rekordbox.Library
 	if pdbFi, err := os.Stat(pdbPath); err == nil && pdbFi.Mode().IsRegular() {
-		if stampBytes, err := os.ReadFile(stampPath); err == nil && string(stampBytes) == currentStamp {
+		if stampBytes, err := os.ReadFile(stampPath); err == nil && string(stampBytes) == currentStamp && !repair {
 			return nil
 		}
 		if el, err := rekordbox.ReadPDB(pdbPath); err == nil && el != nil {
@@ -135,7 +157,7 @@ func SyncEngineToPioneerExport(root string) error {
 		}
 	}
 
-	existingPaths := make(map[string]rekordbox.Track)
+	existingPaths := make(map[string]uint32)
 	maxTrackID := uint32(0)
 	if existingLib != nil {
 		for _, t := range existingLib.Tracks {
@@ -143,7 +165,10 @@ func SyncEngineToPioneerExport(root string) error {
 				maxTrackID = t.ID
 			}
 			norm := "/" + strings.TrimPrefix(filepath.ToSlash(filepath.Clean(t.Path)), "/")
-			existingPaths[norm] = t
+			existingPaths[norm] = t.ID
+			if _, reserved := owners[t.ID]; !reserved || strings.HasPrefix(norm, "/"+StreamPrefix+"/") {
+				owners[t.ID] = 0
+			}
 		}
 	}
 
@@ -161,10 +186,12 @@ func SyncEngineToPioneerExport(root string) error {
 	}
 
 	trackIDMap := progress.IDs
-	trackMap := make(map[uint32]bool)
-	if existingLib != nil {
-		for _, t := range existingLib.Tracks {
-			trackMap[t.ID] = true
+	nextTrackID := func() uint32 {
+		for {
+			maxTrackID++
+			if _, used := owners[maxTrackID]; maxTrackID != 0 && !used {
+				return maxTrackID
+			}
 		}
 	}
 	claimedPlaylistIDs := make(map[uint32]bool)
@@ -305,19 +332,18 @@ func SyncEngineToPioneerExport(root string) error {
 			}
 
 			newID := id
-			if mapped := trackIDMap[id]; mapped != 0 {
+			if mapped := trackIDMap[id]; mapped != 0 && owners[mapped] == id {
 				newID = mapped
-			} else if exist, ok := existingPaths[cleanPath]; ok {
-				newID = exist.ID
-			} else if trackMap[newID] {
-				maxTrackID++
-				newID = maxTrackID
+			} else if old := existingPaths[cleanPath]; old != 0 && owners[old] == 0 && !strings.HasPrefix(cleanPath, "/"+StreamPrefix+"/") {
+				newID = old
+			} else if _, used := owners[newID]; used {
+				newID = nextTrackID()
 			}
 			if newID > maxTrackID {
 				maxTrackID = newID
 			}
 			trackIDMap[id] = newID
-			trackMap[newID] = true
+			owners[newID] = id
 
 			analysisPath := engineAnalysisPath(newID)
 			var analysis *engineExportAnalysis
@@ -552,11 +578,11 @@ func SyncEngineToPioneerExport(root string) error {
 		var all []uint32
 		for _, st := range streams {
 			path := "/" + StreamPrefix + "/" + st.name
-			id := existingPaths[path].ID
+			id := existingPaths[path]
 			if id == 0 {
 				m := streamMeta(st, meta[strings.ToLower(st.name)])
-				maxTrackID++
-				id = maxTrackID
+				id = nextTrackID()
+				owners[id] = 0
 				analysisPath := engineAnalysisPath(id)
 				if processed < engineExportBatch && (processed == 0 || time.Since(started) < 750*time.Millisecond) {
 					if _, err := writeANLZ(root, id, path, &rekordbox.Analysis{}); err != nil {
@@ -569,7 +595,7 @@ func SyncEngineToPioneerExport(root string) error {
 				m.ID, m.Path, m.AnalysisPath = id, path, analysisPath
 				newTracks = append(newTracks, m)
 			}
-			if existingPaths[path].ID != 0 {
+			if existingPaths[path] != 0 {
 				if _, err := os.Stat(filepath.Join(root, engineAnalysisPath(id))); os.IsNotExist(err) {
 					jobs = append(jobs, engineExportJob{exportID: id, path: path})
 				}
@@ -656,6 +682,15 @@ func SyncEngineToPioneerExport(root string) error {
 	}
 	if hasNativeRekordboxExport(root) {
 		return nil
+	}
+	if repair {
+		// An interrupted repair must not resume at the old cursor or
+		// treat the original completion stamp as proof of fresh ANLZ.
+		for _, path := range []string{stampPath, cursorPath} {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
 	}
 	if err := writeEngineExportFile(pdbPath, pdbData, 0644); err != nil {
 		return err
