@@ -182,9 +182,17 @@ func relocateBackup(ctx context.Context, db *sql.DB, dbPath string) (string, err
 		return "", err
 	}
 	// Timestamped copies older builds left beside it.
-	if old, _ := filepath.Glob(first + ".[0-9]*"); len(old) > 0 {
-		for _, f := range old {
-			os.Remove(f)
+	// Treat the mount label literally, including any brackets in its name.
+	dir := filepath.Dir(first)
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, ent := range entries {
+			suffix, ok := strings.CutPrefix(ent.Name(), filepath.Base(first)+".")
+			if !ok || len(suffix) == 0 || suffix[0] < '0' || suffix[0] > '9' {
+				continue
+			}
+			if st, err := ent.Info(); err == nil && st.Mode().IsRegular() {
+				_ = os.Remove(filepath.Join(dir, ent.Name()))
+			}
 		}
 	}
 	return last, nil
