@@ -1120,116 +1120,90 @@ func queryPerfRow(ctx context.Context, db *sql.DB, query string, args ...any) (o
 	return p, true
 }
 
+const offlineCompletePerf = `
+ SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+ FROM Track t
+ JOIN PerformanceData p ON p.trackId = t.id
+ WHERE length(p.trackData) > 4
+   AND length(p.overviewWaveFormData) > 4
+   AND length(p.beatData) > 4`
+
+const offlinePerfByTitle = offlineCompletePerf + `
+ AND t.title = ? AND (t.artist = ? OR (t.artist IS NULL AND ? = ''))`
+
+// A basename or display label is a hint, not a track identity. Keep a legacy
+// hit only if all complete candidates agree on what the sidecar would contain.
+// Compare as we go (including across stores); never sort a library of blobs.
+func mergeOfflinePerf(ctx context.Context, db *sql.DB, first *offlinePerfBlobs, query string, args ...any) bool {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p offlinePerfBlobs
+		if err := rows.Scan(&p.TrackData, &p.Overview, &p.Beats, &p.QuickCues, &p.Loops); err != nil {
+			return false
+		}
+		if first.TrackData == nil {
+			*first = p
+			continue
+		}
+		if !bytes.Equal(first.TrackData, p.TrackData) || !bytes.Equal(first.Overview, p.Overview) ||
+			!bytes.Equal(first.Beats, p.Beats) || !bytes.Equal(first.QuickCues, p.QuickCues) ||
+			!bytes.Equal(first.Loops, p.Loops) {
+			return false
+		}
+	}
+	return rows.Err() == nil
+}
+
 func lookupOfflinePerfData(gwIDs []int64, realPath, title, artist string) (offlinePerfBlobs, bool) {
 	dbDir := offlineEngineDBDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// 1. Primary: read-only stm.db (never require t.isAnalyzed = 1 because Engine
-	// leaves isAnalyzed = 0 on analyzed stm.db streaming tracks).
-	if db, err := openReadOnlySQLite(filepath.Join(dbDir, "stm.db")); err == nil {
-		defer db.Close()
+	// Prefer exact identities. Engine leaves isAnalyzed=0 on analyzed stm.db tracks.
+	stm, _ := openReadOnlySQLite(filepath.Join(dbDir, "stm.db"))
+	if stm != nil {
+		defer stm.Close()
 		for _, gwID := range gwIDs {
 			if gwID <= 0 {
 				continue
 			}
 			uri := fmt.Sprintf("streaming://TIDAL/Track/%d", gwID)
-			if p, ok := queryPerfRow(ctx, db, `
-				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-				FROM Track t
-				JOIN PerformanceData p ON p.trackId = t.id
-				WHERE t.uri = ?
-				  AND length(p.trackData) > 4
-				  AND length(p.overviewWaveFormData) > 4
-				  AND length(p.beatData) > 4
-				ORDER BY t.id DESC
-				LIMIT 1`, uri); ok {
+			if p, ok := queryPerfRow(ctx, stm, offlineCompletePerf+" AND t.uri = ? ORDER BY t.id DESC LIMIT 1", uri); ok {
 				return p, true
 			}
 		}
-		if title != "" {
-			if artist != "" {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND t.artist = ?
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title, artist); ok {
-					return p, true
-				}
-			} else {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND COALESCE(t.artist, '') = ''
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title); ok {
-					return p, true
-				}
+	}
+	lib, _ := openReadOnlySQLite(filepath.Join(dbDir, "m.db"))
+	if lib != nil {
+		defer lib.Close()
+		// Track.path is relative to Engine Library, not to its Database2 directory.
+		if rel, err := filepath.Rel(filepath.Dir(dbDir), realPath); err == nil {
+			if p, ok := queryPerfRow(ctx, lib, offlineCompletePerf+" AND t.path IN (?, ?) ORDER BY t.id DESC LIMIT 1", realPath, filepath.ToSlash(rel)); ok {
+				return p, true
 			}
 		}
 	}
 
-	// 2. Fallback: read-only m.db by path basename suffix or exact (title, artist).
-	if db, err := openReadOnlySQLite(filepath.Join(dbDir, "m.db")); err == nil {
-		defer db.Close()
-		base := filepath.Base(realPath)
-		suffix := "/" + base
-		suffixRunes := utf8.RuneCountInString(suffix)
-		if base != "" {
-			if p, ok := queryPerfRow(ctx, db, `
-				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-				FROM Track t
-				JOIN PerformanceData p ON p.trackId = t.id
-				WHERE (t.path = ? OR (length(t.path) >= ? AND substr(t.path, length(t.path) - ? + 1) = ?))
-				  AND length(p.trackData) > 4
-				  AND length(p.overviewWaveFormData) > 4
-				  AND length(p.beatData) > 4
-				ORDER BY t.id DESC
-				LIMIT 1`, base, suffixRunes, suffixRunes, suffix); ok {
-				return p, true
+	var first offlinePerfBlobs
+	if stm != nil && title != "" && !mergeOfflinePerf(ctx, stm, &first, offlinePerfByTitle, title, artist, artist) {
+		return offlinePerfBlobs{}, false
+	}
+	if lib != nil {
+		if base := filepath.Base(realPath); base != "" {
+			suffix := "/" + base
+			if !mergeOfflinePerf(ctx, lib, &first, offlineCompletePerf+" AND (t.path = ? OR substr(t.path, ?) = ?)", base, -utf8.RuneCountInString(suffix), suffix) {
+				return offlinePerfBlobs{}, false
 			}
 		}
-		if title != "" {
-			if artist != "" {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND t.artist = ?
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title, artist); ok {
-					return p, true
-				}
-			} else {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND COALESCE(t.artist, '') = ''
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title); ok {
-					return p, true
-				}
-			}
+		if title != "" && !mergeOfflinePerf(ctx, lib, &first, offlinePerfByTitle, title, artist, artist) {
+			return offlinePerfBlobs{}, false
 		}
 	}
-
-	return offlinePerfBlobs{}, false
+	return first, first.TrackData != nil
 }
 
 func (s *Server) scanOfflineLibrary() offlineSnapshot {
