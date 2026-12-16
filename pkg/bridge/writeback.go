@@ -2013,7 +2013,18 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 		// may proceed, but do not touch shared ANLZ or repair it in that pass.
 		if (needsCue || needsGrid) && primary.AnalysisPath != "" && pending&(1<<rbstate.OneLibrary) == 0 {
 			offset, offsetOK := trackRekordboxOffset(resolver, primary.Path)
-			if offsetOK && needsCue {
+			if !offsetOK {
+				// No timebase, no cue/grid comparison. Defer just this row,
+				// including its tags, until the next normal pass or eject.
+				// Do not clear a prior partial write on recovery of the
+				// source alone, or arm an idle timer for missing audio.
+				matched[row.key] = false
+				if pending == 0 && len(pendingOut) > 0 {
+					delete(pendingOut[0], row.key)
+				}
+				continue
+			}
+			if needsCue {
 				if deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.quickCues, row.loops, row.activeLoops); err == nil {
 					parsedDeck, parsedDeckOK = deck, true
 					var anlzExists [3]bool
@@ -2104,7 +2115,7 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 					}
 				}
 			}
-			if offsetOK && needsGrid {
+			if needsGrid {
 				if deckBeats, adjDiff, err := decodeEngineBeatGrid(row.beatData, offset); err == nil && len(deckBeats) > 0 {
 					origPair := readANLZPair(resolver, primary.AnalysisPath)
 					if origPair != nil {
