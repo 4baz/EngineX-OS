@@ -2660,8 +2660,10 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
     unsigned overrides = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
+#if !defined(__aarch64__)
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
+#endif
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
     if (f) {
@@ -2674,9 +2676,11 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (sc_tg_setting_line(line, &track_gain)) { /* parsed in place */ }
             else if (!strncmp(line, "phono_a=", 8)) phono_a = sc_phono_parse_mode(line + 8);
             else if (!strncmp(line, "phono_b=", 8)) phono_b = sc_phono_parse_mode(line + 8);
+#if !defined(__aarch64__)
             else if (!strncmp(line, "reverb_off_tail=", 16)) rev_off_tail = (uint32_t)sc_reverb_parse_off_tail(line + 16);
             else if (!strncmp(line, "jog_nudge_curve=", 16)) j_curve = (uint32_t)sc_jog_nudge_parse_curve(line + 16);
             else if (!strncmp(line, "jog_nudge_max=", 14)) j_max = (uint32_t)sc_jog_nudge_parse_max(line + 14);
+#endif
             else if (dp_setting_line(line) >= 0) dprot = dp_setting_line(line);
             else if (!strncmp(line, "bt_out=", 7)) {
                 int n = atoi(line + 7);
@@ -2724,12 +2728,14 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&phono_is_player, player_bypass, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[0], eff_phono_a, __ATOMIC_RELEASE);
     __atomic_store_n(&phono_mode[1], eff_phono_b, __ATOMIC_RELEASE);
+#if !defined(__aarch64__)
     __atomic_store_n(&reverb_off_tail_mode,
                      (!player_bypass && hf_on(HF_REVERB_TAIL)) ? rev_off_tail : (uint32_t)SC_REVERB_OFF_STOCK,
                      __ATOMIC_RELEASE);
     int jog_ok = player_bypass && hf_on(HF_JOG_NUDGE);
     __atomic_store_n(&jog_nudge_curve_mode, jog_ok ? j_curve : (uint32_t)SC_JOG_CURVE_STOCK, __ATOMIC_RELEASE);
     __atomic_store_n(&jog_nudge_max_mode,   jog_ok ? j_max   : (uint32_t)SC_JOG_MAX_100,     __ATOMIC_RELEASE);
+#endif
 #ifndef ENGINE_UI_HOOK_TEST
     static int logged_phono_a = -1, logged_phono_b = -1;
     if (eff_phono_a != logged_phono_a || eff_phono_b != logged_phono_b) {
@@ -5786,6 +5792,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_AUX_INPUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     HF_STAGELINQ_WLAN, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, the AZ04 decks have a wired port")
     HF_STAGELINQ_TIMEOUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, its WLAN stalls; the AZ04 decks have a wired port")
+    HF_JOG_NUDGE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf standalone players only; AZ04 consoles have no player jog-nudge hook")
     HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
     HF_FOUR_DECK, AZ04_EXEMPT("Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE")
     HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
