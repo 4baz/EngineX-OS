@@ -89,13 +89,21 @@ type Performance struct {
 }
 
 func put(b *bytes.Buffer, order binary.ByteOrder, v any) { _ = binary.Write(b, order, v) }
-func label(b *bytes.Buffer, s string) { // Engine uses an 8-bit UTF-8 byte length
+
+// Engine stores labels with an 8-bit UTF-8 byte length. Edits and imports
+// must truncate at the same complete character, not just the same byte.
+func cueLabelText(s string) string {
 	if len(s) > 255 {
 		s = s[:255]
 		for !utf8.ValidString(s) {
 			s = s[:len(s)-1]
 		}
 	}
+	return s
+}
+
+func label(b *bytes.Buffer, s string) {
+	s = cueLabelText(s)
 	b.WriteByte(byte(len(s)))
 	b.WriteString(s)
 }

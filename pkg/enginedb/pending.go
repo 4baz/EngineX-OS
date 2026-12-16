@@ -353,10 +353,7 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 			continue
 		}
 		pos := raw[end-12 : end-4]
-		lbl := []byte(label)
-		if len(lbl) > 255 {
-			lbl = lbl[:255]
-		}
+		lbl := cueLabelText(label)
 		out = append(out, byte(len(lbl)))
 		out = append(out, lbl...)
 		if posMS != nil {
