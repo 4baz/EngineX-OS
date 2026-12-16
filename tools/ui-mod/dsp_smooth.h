@@ -384,13 +384,24 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
         if (__atomic_load_n(&m->self, __ATOMIC_ACQUIRE) != self) /* evicted meanwhile */
             goto out;
     } else {
-        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++)
-            if (!__atomic_load_n(&s->makeup[i].self, __ATOMIC_ACQUIRE))
-                m = &s->makeup[i];
-        if (!m)
+        /* A free-slot observation is not a reservation. A second renderer
+         * can publish its own state and release busy before our exchange. */
+        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS; ++i) {
+            struct sc_dsp_makeup *slot = &s->makeup[i];
+            if (__atomic_load_n(&slot->self, __ATOMIC_ACQUIRE) ||
+                __atomic_exchange_n(&slot->busy, 1u, __ATOMIC_ACQUIRE))
+                continue;
+            if (!__atomic_load_n(&slot->self, __ATOMIC_RELAXED)) {
+                m = slot;
+                break;
+            }
+            __atomic_store_n(&slot->busy, 0u, __ATOMIC_RELEASE);
+        }
+        if (!m) {
             m = &s->makeup[__atomic_fetch_add(&s->makeup_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_MAKEUP_SLOTS];
-        if (__atomic_exchange_n(&m->busy, 1u, __ATOMIC_ACQUIRE))
-            return;
+            if (__atomic_exchange_n(&m->busy, 1u, __ATOMIC_ACQUIRE))
+                return;
+        }
         m->dry = m->wet = 0.0f;
         m->gain = 1.0f;
         __atomic_store_n(&m->self, self, __ATOMIC_RELEASE); /* publish last */
