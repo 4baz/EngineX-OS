@@ -1424,19 +1424,23 @@ def serve(src, dst, backend='hpss'):
     if encoder:
         record(encoder.session())  # before the first stems: the deck knows at once that packets will come
 
+    def encoded_packets(chunk):
+        nonlocal encoder
+        try:
+            yield from (encoder.finish() if chunk is None else encoder.encode(chunk))
+        except Exception as e:  # the deck then encodes the rest itself
+            print('AAC packets for the deck stopped: %s' % e, file=sys.stderr)
+            encoder = None
+            yield struct.pack('<cBHIQ', b'E', 0, 0, 0, 0)
+
     def encode(chunk):
         """Engine's encode of one reply's stems (chunk None: the tail and the end message)."""
-        nonlocal encoder
         if encoder is None:
             return
         t = time.monotonic()
-        try:
-            for m in (encoder.finish() if chunk is None else encoder.encode(chunk)):
-                record(m)
-        except Exception as e:  # the deck then encodes the rest itself
-            print('AAC packets for the deck stopped: %s' % e, file=sys.stderr)
-            record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0))
-            encoder = None
+        # A codec error can fall back to PCM. A failed transport cannot.
+        for message in encoded_packets(chunk):
+            record(message)
         clock['encode'] += time.monotonic() - t
 
     def write_reply_bytes(chunk, omit_pcm):
@@ -1455,22 +1459,53 @@ def serve(src, dst, backend='hpss'):
     # on CPU-only hosts inline stays the default unless STEMS_ENCODE_THREAD is set explicitly.
     jobs = queue.Queue(maxsize=256)
 
+    encoder_error = None
+    failed = threading.Event()
+
     def encoding():
+        nonlocal encoder_error
+        try:
+            while True:
+                item = jobs.get()
+                try:
+                    if item is None:
+                        encode(None)
+                        return
+                    mode, chunk = item
+                    if mode == 'barrier':
+                        chunk.set()
+                    elif mode == 'zero':
+                        write_reply_bytes(chunk, False)
+                    else:
+                        encode(chunk)
+                        if mode == 'nopcm':
+                            write_reply_bytes(chunk, encoder is not None)
+                finally:
+                    jobs.task_done()
+        except BaseException as exc:
+            encoder_error = exc
+            failed.set()
+
+    def check_encoder():
+        if failed.is_set():
+            raise encoder_error
+
+    def submit(item):
         while True:
-            item = jobs.get()
+            check_encoder()
             try:
-                if item is None:
-                    encode(None)
-                    return
-                mode, chunk = item
-                if mode == 'zero':
-                    write_reply_bytes(chunk, False)
-                    continue
-                encode(chunk)
-                if mode == 'nopcm':
-                    write_reply_bytes(chunk, encoder is not None)
-            finally:
-                jobs.task_done()
+                jobs.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                pass
+
+    def wait_for_packets():
+        # A FIFO marker waits only for work submitted so far. Unlike Queue.join,
+        # it also lets us observe the encoder dying with unprocessed jobs.
+        done = threading.Event()
+        submit(('barrier', done))
+        while not done.wait(0.1):
+            check_encoder()
 
     env_thread = os.environ.get('STEMS_ENCODE_THREAD')
     if env_thread is not None and env_thread.strip():
@@ -1490,12 +1525,13 @@ def serve(src, dst, backend='hpss'):
 
     def reply(frames):
         nonlocal queued, sent_frames, pcm_omitted, pcm_omitted_at, win_flushed
+        check_encoder()
         chunk = queued[:, :, :frames]
         queued = queued[:, :, frames:]
         n = chunk.shape[-1]
         if n == 0:
             if pcm_omitted and encoder_thread and encoder_thread.is_alive():
-                jobs.put(('zero', chunk))
+                submit(('zero', chunk))
                 return
             write_reply_bytes(chunk, False)
             if not encoder_thread:
@@ -1505,11 +1541,11 @@ def serve(src, dst, backend='hpss'):
             return
         if win_tracker is not None and not pcm_omitted and win_tracker.win_end is not None:
             if encoder_thread and not win_flushed and sent_frames >= win_tracker.win_end:
-                jobs.join()  # flush check-window AAC packets 1s before pcm_stop so the deck verifies early
+                wait_for_packets()  # flush check-window AAC packets 1s before pcm_stop so the deck verifies early
                 win_flushed = True
             if win_tracker.pcm_stop is not None and sent_frames >= win_tracker.pcm_stop:
                 if encoder_thread:
-                    jobs.join()  # ensure packets through win_end are flushed before switching to pcm=0
+                    wait_for_packets()  # ensure packets through win_end are flushed before switching to pcm=0
                 with lock:
                     last_end = encoder_last_end[0]
                 if encoder is not None and win_tracker.can_omit_pcm(sent_frames, last_end):
@@ -1517,7 +1553,7 @@ def serve(src, dst, backend='hpss'):
                     pcm_omitted_at = sent_frames / sample_rate
         if pcm_omitted:
             if encoder_thread:
-                jobs.put(('nopcm', chunk))
+                submit(('nopcm', chunk))
             else:
                 encode(chunk)
                 write_reply_bytes(chunk, encoder is not None)
@@ -1531,7 +1567,7 @@ def serve(src, dst, backend='hpss'):
         write_reply_bytes(chunk, False)
         if encoder:
             if encoder_thread:
-                jobs.put(('pcm', chunk))
+                submit(('pcm', chunk))
             else:
                 encode(chunk)
         if not encoder_thread:
@@ -1577,8 +1613,9 @@ def serve(src, dst, backend='hpss'):
             while queued.shape[-1]:
                 reply(max_block)
             if encoder_thread:
-                jobs.put(None)  # the tail and the end message, after every packet
+                submit(None)  # the tail and the end message, after every packet
                 encoder_thread.join()
+                check_encoder()
             else:
                 encode(None)
             reply(0)
