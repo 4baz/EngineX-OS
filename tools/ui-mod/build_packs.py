@@ -17942,6 +17942,8 @@ def edits(dev: bool):
          '    readonly property var scDeckView: deckIndex > 0 && typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.performanceViewController && PlanckGUI.views.performanceViewController.deckController ? PlanckGUI.views.performanceViewController.deckController.deckViews[deckIndex - 1] : null\n'
          "    readonly property var scDeckData: scDeckView ? scDeckView.deckData : null\n"
          '    readonly property var scOrigBpm: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/OriginalBPM".arg(deckIndex)) : null\n'
+         '    readonly property var scLoading: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/Track/SongLoading".arg(deckIndex)) : null\n'
+         '    readonly property bool scSongLoading: !!(scLoading && scLoading.translator && scLoading.translator.state)\n'
          '    readonly property var scSpeed: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex)) : null\n'
          "    readonly property real scPitch: {\n"
          '        if (bpmPropertyName !== "CurrentBPM") return 0\n'
@@ -17959,7 +17961,8 @@ def edits(dev: bool):
          '        if (peer && peer.liveBpm > 0) return peer.liveBpm.toFixed(bpm.decimalPlaces).split(".")\n'
          "        if (songAnalyzed)"),
         ("    text: deckLoaded && currentBPMSplitValid ? currentBPMSplit[0] + fractionSeparator : emptyIntegral\n",
-         "    readonly property bool scCalculating: deckLoaded && !songAnalyzed && !currentBPMSplitValid && bpmPropertyName === \"CurrentBPM\"\n"
+         "    readonly property bool scCalculating: (deckLoaded || scSongLoading) && !songAnalyzed && !currentBPMSplitValid && bpmPropertyName === \"CurrentBPM\"\n"
+         "    width: scCalculating ? Math.min(implicitWidth, font.pixelSize > 0 ? 3 * font.pixelSize : 96) : implicitWidth\n"
          '    text: scCalculating ? "Calculating" : deckLoaded && currentBPMSplitValid ? currentBPMSplit[0] + fractionSeparator : emptyIntegral\n'
          "    fontSizeMode: scCalculating ? Text.HorizontalFit : Text.FixedSize\n"),
         ("pCurrentBPM.translator.unnormalized.toFixed(bpm.decimalPlaces)", "return bpmValue.toFixed(bpm.decimalPlaces)"),
@@ -17969,21 +17972,25 @@ def edits(dev: bool):
          "            const orig = scOrigBpm && scOrigBpm.translator ? scOrigBpm.translator.unnormalized : 0\n"
          '            const metaRaw = hasMetaDataBpm ? metaDataBpm.trim() : ""\n'
          '            const meta = metaRaw ? (parseFloat(metaRaw.replace(",", ".")) || 0) : 0\n'
-         "            if (orig === 120 || (!orig && bpmValue === 120))\n"
-         '                return meta > 0 ? (meta * (1 + scPitch / 100)).toFixed(bpm.decimalPlaces).split(".") : []\n'
+         "            const pitchFactor = 1 + scPitch / 100\n"
+         "            const unpitchedBpm = (bpmValue > 0 && pitchFactor > 0.1) ? bpmValue / pitchFactor : bpmValue\n"
+         "            if ((orig > 0 && Math.abs(orig - 120) < 0.005) || (!orig && bpmValue > 0 && (Math.abs(bpmValue - 120) < 0.05 || Math.abs(unpitchedBpm - 120) < 0.05)))\n"
+         '                return meta > 0 ? (meta * pitchFactor).toFixed(bpm.decimalPlaces).split(".") : []\n'
          "            if (orig > 0) {\n"
-         "                const live = bpmValue > 0 && Math.abs(bpmValue - orig) >= 0.001 ? bpmValue : orig * (1 + scPitch / 100)\n"
+         "                const live = bpmValue > 0 && Math.abs(bpmValue - orig) >= 0.001 ? bpmValue : orig * pitchFactor\n"
          '                return Math.max(0, live).toFixed(bpm.decimalPlaces).split(".")\n'
          "            }\n"
          "            const metaTol = !/[.,]/.test(metaRaw) ? 0.5001 : (/^[+-]?\\d+[.,]\\d$/.test(metaRaw) ? 0.0501 : 0.001)\n"
          "            if (bpmValue > 0 && meta > 0) {\n"
-         "                const live = Math.abs(bpmValue - meta) <= metaTol ? bpmValue * (1 + scPitch / 100) : bpmValue\n"
+         "                const live = Math.abs(bpmValue - meta) <= metaTol ? bpmValue * pitchFactor : bpmValue\n"
          '                return Math.max(0, live).toFixed(bpm.decimalPlaces).split(".")\n'
          "            }\n"
          "            const base = (bpmValue > 0 ? bpmValue : 0) || (meta > 0 ? meta : 0)\n"
          "            if (base > 0)\n"
-         '                return Math.max(0, base * (1 + scPitch / 100)).toFixed(bpm.decimalPlaces).split(".")\n'
+         '                return Math.max(0, base * pitchFactor).toFixed(bpm.decimalPlaces).split(".")\n'
          "            return []\n"),
+        ("        visible: parent.deckLoaded || bpm.emptyFraction\n",
+         "        visible: !parent.scCalculating && (parent.deckLoaded || bpm.emptyFraction)\n"),
     ]
     # Two decimals, and nothing else: the stock Row, colours and tap stay, and whatever stock
     # shows without an analysed tempo ("-", an unanalysed track) is stock's own text.
@@ -18495,19 +18502,22 @@ def edits(dev: bool):
          '    readonly property var scDeckView: deckIndex > 0 && typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.performanceViewController && PlanckGUI.views.performanceViewController.deckController ? PlanckGUI.views.performanceViewController.deckController.deckViews[deckIndex - 1] : null\n'
          "    readonly property var scDeckData: scDeckView ? scDeckView.deckData : null\n"
          '    readonly property var scLoaded: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(deckIndex)) : null\n'
+         '    readonly property var scLoading: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/Track/SongLoading".arg(deckIndex)) : null\n'
          '    readonly property var scOrigBpm: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/OriginalBPM".arg(deckIndex)) : null\n'
          '    readonly property var scBpm: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/CurrentBPM".arg(deckIndex)) : null\n'
          '    readonly property var scAnalyzed: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/Track/SongAnalyzed".arg(deckIndex)) : null\n'
          '    readonly property var scSpeed: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/SpeedState".arg(deckIndex)) : null\n'
          '    readonly property var scMetaBpm: deckIndex > 0 ? Planck.getProperty("/Engine/Deck%1/Track/MetaDataBPM".arg(deckIndex)) : null\n'
+         '    readonly property bool scBpmPending: !!(bpmInfoView && ((scDeckData && typeof scDeckData.songLoaded === "boolean" ? scDeckData.songLoaded : !!(scLoaded && scLoaded.translator && scLoaded.translator.state)) || !!(typeof scLoading !== "undefined" && scLoading && scLoading.translator && scLoading.translator.state)) && !(typeof root !== "undefined" && root && root.scShadowHeadOf && typeof deckIndex !== "undefined" && root.scShadowHeadOf(deckIndex) && root.scShadowHeadOf(deckIndex).liveBpm > 0) && scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state === false && !(scMetaBpm && scMetaBpm.translator && scMetaBpm.translator.string && parseFloat(scMetaBpm.translator.string.trim().replace(",", ".")) > 0) && !(scOrigBpm && scOrigBpm.translator && scOrigBpm.translator.unnormalized > 0 && Math.abs(scOrigBpm.translator.unnormalized - 120) >= 0.005) && ((!!scBpm2 && !scBpm2.length) || (!(scOrigBpm && scOrigBpm.translator && scOrigBpm.translator.unnormalized > 0) && !(scBpm && scBpm.translator && scBpm.translator.unnormalized > 0))))\n'
          "    readonly property var scBpm2: {\n"
          '        const dec = typeof root !== "undefined" && root && root.scBpmDecimals === 1 ? 1 : 2\n'
+         '        const loading = !!(typeof scLoading !== "undefined" && scLoading && scLoading.translator && scLoading.translator.state)\n'
          '        const loaded = scDeckData && typeof scDeckData.songLoaded === "boolean"\n'
          "            ? scDeckData.songLoaded\n"
          '            : (scLoaded && scLoaded.translator && typeof scLoaded.translator.state === "boolean"\n'
          "                ? scLoaded.translator.state\n"
          '                : !!(bpmInfoView && bpmInfoView.bpmText && bpmInfoView.bpmText !== "-"))\n'
-         "        if (!bpmInfoView || !loaded) return null\n"
+         "        if (!bpmInfoView || (!loaded && !loading)) return null\n"
          '        const peer = typeof root !== "undefined" && root && root.scShadowHeadOf && typeof deckIndex !== "undefined" ? root.scShadowHeadOf(deckIndex) : null\n'
          '        if (peer && peer.liveBpm > 0) return peer.liveBpm.toFixed(dec).split(".")\n'
          "        if (scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state\n"
@@ -18526,32 +18536,37 @@ def edits(dev: bool):
          '        const meta = metaRaw ? (parseFloat(metaRaw.replace(",", ".")) || 0) : 0\n'
          '        const textRaw = bpmInfoView.bpmText && bpmInfoView.bpmText !== "-" ? (bpmInfoView.bpmText + (bpmInfoView.bpmFractionalText || "")).trim() : ""\n'
          '        const textVal = textRaw ? (parseFloat(textRaw.replace(",", ".")) || 0) : 0\n'
-         "        if (scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state === false && (orig === 120 || (!orig && cur === 120)))\n"
-         '            return meta > 0 ? (meta * (1 + pitch / 100)).toFixed(dec).split(".") : []\n'
+         "        const pitchFactor = 1 + pitch / 100\n"
+         "        const curBase = (cur > 0 && pitchFactor > 0.1) ? cur / pitchFactor : cur\n"
+         "        const isPlaceholder120 = (orig > 0 && Math.abs(orig - 120) < 0.005)\n"
+         "            || (!orig && cur > 0 && (Math.abs(cur - 120) < 0.05 || Math.abs(curBase - 120) < 0.05))\n"
+         "            || (!orig && !cur && textVal > 0 && Math.abs(textVal - 120) < 0.05)\n"
+         "        if (scAnalyzed && scAnalyzed.translator && scAnalyzed.translator.state === false && (isPlaceholder120 || (loading && !orig && !cur)))\n"
+         '            return meta > 0 ? (meta * pitchFactor).toFixed(dec).split(".") : []\n'
          "        const metaTol = !/[.,]/.test(metaRaw) ? 0.5001 : (/^[+-]?\\d+[.,]\\d$/.test(metaRaw) ? 0.0501 : 0.001)\n"
          "        const synced = orig > 0\n"
          "            ? (cur > 0 && Math.abs(cur - orig) >= 0.001)\n"
          "            : (cur > 0 && meta > 0 && Math.abs(cur - meta) > metaTol)\n"
          "        if (dec === 1 && pitch === 0 && !synced) return null\n"
          "        if (orig > 0) {\n"
-         "            const live = synced ? cur : orig * (1 + pitch / 100)\n"
+         "            const live = synced ? cur : orig * pitchFactor\n"
          '            return Math.max(0, live).toFixed(dec).split(".")\n'
          "        }\n"
          "        if (cur > 0 && meta > 0) {\n"
-         "            const live = synced ? cur : cur * (1 + pitch / 100)\n"
+         "            const live = synced ? cur : cur * pitchFactor\n"
          '            return Math.max(0, live).toFixed(dec).split(".")\n'
          "        }\n"
          "        const base = (cur > 0 ? cur : 0) || (meta > 0 ? meta : 0) || (textVal > 0 ? textVal : 0)\n"
          "        if (base <= 0) return null\n"
-         '        return Math.max(0, base * (1 + pitch / 100)).toFixed(dec).split(".")\n'
+         '        return Math.max(0, base * pitchFactor).toFixed(dec).split(".")\n'
          "    }\n"),
         ("                text: bpmInfoView && bpmInfoView.bpmText\n",
-         '                readonly property bool scCalculating: !!bpmInfo.scBpm2 && !bpmInfo.scBpm2.length\n'
+         '                readonly property bool scCalculating: (!!bpmInfo.scBpm2 && !bpmInfo.scBpm2.length) || bpmInfo.scBpmPending\n'
          '                width: scCalculating ? Math.min(implicitWidth, bpmInfo.font.pixelSize > 0 ? 3 * bpmInfo.font.pixelSize : 96) : implicitWidth\n'
          '                fontSizeMode: scCalculating ? Text.HorizontalFit : Text.FixedSize\n'
          '                text: scCalculating ? (Math.scI18n ? Math.scI18n.t("Calculating") : "Calculating") : bpmInfo.scBpm2 ? bpmInfo.scBpm2[0] : bpmInfoView && bpmInfoView.bpmText\n'),
         ("                text: bpmInfoView && bpmInfoView.bpmFractionalText\n",
-         '                text: bpmInfo.scBpm2 ? (bpmInfo.scBpm2.length ? "." + bpmInfo.scBpm2[1] : "") : bpmInfoView && bpmInfoView.bpmFractionalText\n'),
+         '                text: bpmInfo.scBpmPending || (bpmInfo.scBpm2 && !bpmInfo.scBpm2.length) ? "" : bpmInfo.scBpm2 ? "." + bpmInfo.scBpm2[1] : bpmInfoView && bpmInfoView.bpmFractionalText\n'),
     ]
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadRGBLed.qml"] = [
         ("    enabled: deckConfig.inDJMode\n", "    enabled: deckConfig.inDJMode\n" + pad_brt),
