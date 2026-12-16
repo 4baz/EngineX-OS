@@ -527,6 +527,7 @@ type uiSettings struct {
 	ShadowMode         string   `json:"shadowMode"` // which path draws a shadow deck: auto = Engine loads every source whose file this player can have and stock components draw it (EngineX peer; CDJ playing from USB or SD), a CDJ without such a file goes to the display renderer, engine = Engine loads every source, cdj = display renderer for every source
 	ProlinkWaveform    bool     `json:"prolinkWaveform"`
 	BroadcastEnabled   bool     `json:"broadcastEnabled"`
+	AutoTracklist      bool     `json:"autoTracklist"`
 	UpfaderEcho        bool     `json:"upfaderEcho"`
 	// CrossfaderReverse remembers the software mixer switch across Engine restarts.
 	CrossfaderReverse bool `json:"crossfaderReverse"`
@@ -867,6 +868,8 @@ func (s *Server) loadUI() uiSettings {
 			v.OmniSource = val == "1"
 		case "remote_load":
 			v.RemoteLoad = val == "1"
+		case "auto_tracklist":
+			v.AutoTracklist = val == "1" || strings.EqualFold(val, "true")
 		case "rekordbox_share":
 			if validRekordboxShare(val) {
 				v.RekordboxShare = val
@@ -1314,6 +1317,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.RemoteLoad {
 		text += "remote_load=1\n"
+	}
+	if v.AutoTracklist {
+		text += "auto_tracklist=1\n"
 	}
 	if v.ProlinkShare {
 		text += "prolink_share=1\n"
@@ -2201,6 +2207,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.CrossfaderReverse = b
 	}
+	if q.Has("autoTracklist") {
+		b, ok := parseBoolParam(q.Get("autoTracklist"))
+		if !ok {
+			s.uiMu.Unlock()
+			fail(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AutoTracklist = b
+	}
 	if q.Has("cueCountdown") {
 		b, ok := parseBoolParam(q.Get("cueCountdown"))
 		if !ok {
@@ -2664,8 +2679,12 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		hasBroadcast bool
 		bcastOn      bool
 	)
-	if q.Has("broadcast") {
-		b, ok := parseBoolParam(q.Get("broadcast"))
+	if q.Has("broadcast") || q.Has("broadcastEnabled") {
+		param := q.Get("broadcast")
+		if !q.Has("broadcast") {
+			param = q.Get("broadcastEnabled")
+		}
+		b, ok := parseBoolParam(param)
 		if !ok {
 			s.uiMu.Unlock()
 			s.failUI(w, 400, errors.New("invalid setting"))
