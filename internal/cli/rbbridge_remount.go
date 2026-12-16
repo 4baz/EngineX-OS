@@ -533,7 +533,7 @@ func mountID(mount string) string {
 	b, _ := os.ReadFile(mountinfoPath)
 	id := ""
 	for _, line := range strings.Split(string(b), "\n") {
-		if fields := strings.Fields(line); len(fields) > 4 && strings.ReplaceAll(fields[4], `\040`, " ") == mount {
+		if fields := strings.Fields(line); len(fields) > 4 && decodeMountField(fields[4]) == mount {
 			id = fields[0] // the last one is on top
 		}
 	}
@@ -567,7 +567,7 @@ func mountDevice(mount string) (string, uint64, error) {
 		if len(fields) < 10 {
 			continue
 		}
-		point := strings.ReplaceAll(fields[4], `\040`, " ")
+		point := decodeMountField(fields[4])
 		if point != mount && !strings.HasPrefix(point, mount+"/") {
 			continue
 		}
@@ -608,7 +608,7 @@ func rwHFS(mount string) bool {
 	rw := false
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
-		if len(fields) < 10 || strings.ReplaceAll(fields[4], `\040`, " ") != mount {
+		if len(fields) < 10 || decodeMountField(fields[4]) != mount {
 			continue
 		}
 		// Read-write on the mount (field 6) and on the superblock (after the fstype and the source): a
