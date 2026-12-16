@@ -418,6 +418,13 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
 		return v
 	}
+	// A successful JSON response without a tag is not evidence that
+	// the installed version is current. Retry it like other failures.
+	if strings.TrimSpace(rel.Tag) == "" {
+		v.Error = "missing release tag"
+		v.checked = time.Now().Add(time.Minute - updateCacheFor)
+		return v
+	}
 	v.Latest, v.URL = rel.Tag, rel.URL
 	v.UpdateAvailable = releasesig.NewerVersion(rel.Tag, s.installedRelease())
 	if prefix := imagePrefix(deviceCompatible()); prefix != "" {
