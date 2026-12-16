@@ -1173,6 +1173,17 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		Duration: float64(req.EngineLen),
 		BPM:      req.EngineBPM,
 	}
+	// Engine may report an unknown length on first load. A finite export
+	// duration beats a truncated estimate from the last ANLZ marker.
+	if req.EngineLen <= 0 {
+		rt.Duration = 0
+		if tr.Duration > 0 && !math.IsInf(tr.Duration, 0) {
+			rt.Duration = tr.Duration
+		}
+	}
+	if rt.BPM < 0 || math.IsNaN(rt.BPM) || math.IsInf(rt.BPM, 0) {
+		rt.BPM = 0
+	}
 	if req.EngineKey >= 0 && req.EngineKey < len(engineKeyToCamelot) {
 		rt.Key = engineKeyToCamelot[req.EngineKey]
 	}
