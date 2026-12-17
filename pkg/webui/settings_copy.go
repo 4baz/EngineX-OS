@@ -13,7 +13,7 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "soundSwitchQuickAccess", "trackPreviewAnywhere", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
+	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
 	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",

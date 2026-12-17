@@ -463,7 +463,6 @@ type uiSettings struct {
 	SpotifySource  string            `json:"spotifySource"`
 	EngineLighting bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
 	SoundSwitchQuickAccess bool      `json:"soundSwitchQuickAccess"`
-	TrackPreviewAnywhere bool        `json:"trackPreviewAnywhere"`
 	USBPreparing   bool              `json:"usbPreparing,omitempty"`
 	USBPrepare     *usbPrepareStatus `json:"usbPrepare,omitempty"`
 	Version        string            `json:"version,omitempty"`
@@ -784,8 +783,6 @@ func (s *Server) loadUI() uiSettings {
 			v.EngineLighting = val == "1" || strings.EqualFold(val, "true")
 		case "sound_switch_quick_access":
 			v.SoundSwitchQuickAccess = val == "1" || strings.EqualFold(val, "true")
-		case "track_preview_anywhere":
-			v.TrackPreviewAnywhere = val == "1" || strings.EqualFold(val, "true")
 		case "performance_mode":
 			v.PerformanceMode = NormalizePerformanceMode(val)
 			perfModeSet = true
@@ -1254,9 +1251,6 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.SoundSwitchQuickAccess {
 		text += "sound_switch_quick_access=1\n"
-	}
-	if v.TrackPreviewAnywhere {
-		text += "track_preview_anywhere=1\n"
 	}
 	if pm := NormalizePerformanceMode(v.PerformanceMode); pm != PerfModeStandard || legacyClubModeActive(legacyClubModePausedPath) {
 		text += "performance_mode=" + pm + "\n"
@@ -2127,7 +2121,6 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, setting := range []struct{ query, legacy string; dst *bool }{
 		{"soundSwitchQuickAccess", "sound_switch_quick_access", &v.SoundSwitchQuickAccess},
-		{"trackPreviewAnywhere", "track_preview_anywhere", &v.TrackPreviewAnywhere},
 	} {
 		if q.Has(setting.query) || q.Has(setting.legacy) {
 			param := q.Get(setting.query)
