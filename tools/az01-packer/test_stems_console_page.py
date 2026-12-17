@@ -892,6 +892,34 @@ console.log(JSON.stringify({calls,on,off,refused,other,box:$('instantStems').che
         self.assertEqual(r["other"], "settings_unavailable")
         self.assertFalse(r["box"])
 
+    def test_single_subtitle_visible_across_states(self):
+        r = run_node(r"""
+$('instantStemsSub').hidden=false;
+$('instantStemsHint').hidden=true;
+let mode='offline';
+api=async(p)=>{
+  if(p==='stems/live/config')throw Error('external_compute_required');
+  if(mode==='err')throw Error('boom');
+  if(mode==='offline')return{enabled:false,externalComputeOnline:false};
+  if(mode==='ready')return{enabled:false,externalComputeOnline:true,backend:'htdemucs',endpoint:'http://lan:17890'};
+  return{enabled:true,externalComputeOnline:true,backend:'htdemucs',endpoint:'http://lan:17890',decks:{1:{active:true,readyRanges:[[0,1]]}}};
+};
+const snap=()=>({subHidden:!!$('instantStemsSub').hidden,hintHidden:!!$('instantStemsHint').hidden});
+await showInstantStems();const offline=snap();
+mode='ready';await showInstantStems();const ready=snap();
+mode='active';await showInstantStems();const active=snap();
+mode='offline';$('instantStems').checked=true;await setInstantStems(true);const refused=snap();
+mode='err';await showInstantStems();const err=snap();
+console.log(JSON.stringify({offline,ready,active,refused,err}));
+""", extra_funcs=("showInstantStems", "setInstantStems"))
+        # Offline and 409 refusal show #instantStemsHint and hide #instantStemsSub (never both).
+        self.assertEqual(r["offline"], {"subHidden": True, "hintHidden": False}, r)
+        self.assertEqual(r["refused"], {"subHidden": True, "hintHidden": False}, r)
+        # Online (ready/active) and status errors show #instantStemsSub and hide #instantStemsHint.
+        self.assertEqual(r["ready"], {"subHidden": False, "hintHidden": True}, r)
+        self.assertEqual(r["active"], {"subHidden": False, "hintHidden": True}, r)
+        self.assertEqual(r["err"], {"subHidden": False, "hintHidden": True}, r)
+
 
 if __name__ == "__main__":
     unittest.main()
