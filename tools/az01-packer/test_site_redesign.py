@@ -157,7 +157,9 @@ class SiteRedesignTest(unittest.TestCase):
         self.assertIn("ENGINEX-RB-OFF", ro_text)
         self.assertIn("PIONEER", ro_text)
         new_notes = [b for b in ro["blocks"] if b.get("k") == "note" and b.get("tone") == "new"]
-        self.assertGreaterEqual(len(new_notes), 1, "Read-only USB page must have a tone:'new' upcoming note")
+        # r5 is published as Latest; release-time docs intentionally remove
+        # the pre-release "coming next" marker from shipped sections.
+        self.assertEqual(new_notes, [], "Latest release must not retain a tone:'new' upcoming note")
 
         for sec in docs["sections"]:
             for b in sec["blocks"]:
