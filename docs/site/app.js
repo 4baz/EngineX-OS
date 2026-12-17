@@ -60,6 +60,7 @@
   };
 
   const SHOT_DIR = { s: "zh-CN", t: "zh-TW", e: "en" };
+  const SHOT_V = "2026121702";
   const GH = "https://github.com/Cd1s/EngineX-OS";
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -88,7 +89,7 @@
   const plain = (o) => T(o).replace(/<[^>]+>/g, "");
   const hid = (sec, b) => sec.id + "-" + b.id;
   const heads = (sec) => sec.blocks.filter((b) => b.k === "h");
-  const shotSrc = (s) => (s.src ? (typeof s.src === "string" ? s.src : s.src[lang]) : `assets/screenshots/${SHOT_DIR[lang]}/${s.name.replace(/^zh:/, "")}`);
+  const shotSrc = (s) => (s.src ? (typeof s.src === "string" ? s.src : s.src[lang]) : `assets/screenshots/${SHOT_DIR[lang]}/${s.name.replace(/^zh:/, "")}?v=${SHOT_V}`);
 
   function renderShot(s) {
     const src = shotSrc(s);
