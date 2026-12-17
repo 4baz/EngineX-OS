@@ -1836,6 +1836,160 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertFalse(az_log.exists())
         self.assertFalse((root / 'az01-update.img').exists())
 
+    def base_upgrade_fixture(self, case='firmware'):
+        """Two boots in a temp root; neither an updater nor a live Engine runs."""
+        root = self.tmp / case
+        data, run = root / 'data', root / 'run'
+        dest = data / 'enginex'
+        alsa = data / bdb.alsa_dir('SCLIVE4')
+        (dest / 'bundle/lib').mkdir(parents=True)
+        (dest / 'bundle/lib/libengine-ui-hook.so').write_bytes(b'old hook')
+        (dest / 'bundle/boot-activate.sh').write_text('exit 0\n')
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        alsa.mkdir(parents=True)
+        (alsa / '99-enginex.conf').write_text('old config\n')
+        (root / 'compatible').write_bytes(b'inmusic,jp21\0')
+        (root / 'elf').write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        (root / 'engine-530').write_bytes(fake_engine_build_id('b946c3b8d99d32998c8197d5dc905a6bddaa5d2f'))
+        (root / 'boot-id').write_text('first-boot\n')
+        (root / 'az').write_text('#!/bin/sh\n: > "$2.called"\nexit "$FLASH_RC"\n')
+        (root / 'az').chmod(0o755)
+        src = self.extract(self.build(out='src-' + case, version='5.4.0.3'))
+        (src / 'bin/enginex-suite').write_text(
+            '#!/bin/sh\n#abcdefg(\n'  # EM_ARM at byte 18
+            'case "$2" in --check) exit "$BASE_RC" ;; --stage) echo image > "$3" ;; esac\n')
+        # Stop just after the Engine build-ID gate as in boot_activate_gate().
+        gate = 'mkdir -p /run/systemd/system/engine.service.d\n'
+        for name in ('install.sh', 'boot-activate.sh'):
+            script = src / name
+            text = script.read_text()
+            if name == 'boot-activate.sh':
+                self.assertEqual(text.count(gate), 1)
+                text = text.replace(gate, gate + 'exit 0\n')
+            script.write_text(text.replace('/data', str(data)).replace('/run/', str(run) + '/')
+                              .replace('/proc/sys/kernel/random/boot_id', str(root / 'boot-id')))
+        sums = src / 'SHA256SUMS'
+        sums.write_text(''.join(hashlib.sha256((src / rel).read_bytes()).hexdigest() + '  ' + rel + '\n'
+                                for rel in (line.split('  ', 1)[1] for line in sums.read_text().splitlines())))
+        env = dict(self.env, ENGINEX_COMPATIBLE=str(root / 'compatible'), ENGINEX_SYSTEM_ELF=str(root / 'elf'),
+                   ENGINEX_AZ01_UPDATE=str(root / 'az'), ENGINEX_ALSA_OVERLAY=str(alsa),
+                   ENGINEX_LEAVE_LOCKED='1', BASE_RC='0', FLASH_RC='0')
+        return src / 'install.sh', root, dest, alsa, env
+
+    def test_pending_base_same_boot_then_reboot(self):
+        """A caller immediately invokes boot-activate.sh on the old, still-running base."""
+        for caller, check in (('ota', '0'), ('ota', '10'), ('ssh', '0'), ('ssh', '10')):
+            with self.subTest(caller=caller, base_check=check):
+                install, root, dest, alsa, env = self.base_upgrade_fixture(caller + check)
+                subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+                boot = dest / 'bundle/boot-activate.sh'
+                gate = root / 'run/systemd/system/engine.service.d'
+                if caller == 'ssh':
+                    # installCmd's post-install writes precede sshRead(version.txt).
+                    (dest / 'gen2-unlocked').write_text('1\n')
+                    (dest / 'gen2-locked').unlink(missing_ok=True)
+                self.assertEqual((dest / 'version.txt').read_text(), '5.4.0.3\n')
+                # No services, sockets or deck: both callers end at this no-arg activation.
+                old_env = dict(env, ENGINEX_ENGINE_BIN=str(root / 'engine-530'))
+                subprocess.run(['sh', boot], env=old_env, check=True, capture_output=True)
+                self.assertEqual((dest / 'version.txt').read_text(), '5.4.0.3\n')
+                self.assertTrue((dest / '.install-done/bundle').is_dir())
+                self.assertTrue((dest / '.base-upgrade-pending').is_file())
+                self.assertFalse(gate.exists())
+                (root / 'boot-id').write_text('second-boot\n')
+                new_env = dict(env, BASE_RC='10') if check == '10' else old_env
+                subprocess.run(['sh', boot], env=new_env, check=True, capture_output=True)
+                self.assertEqual(gate.exists(), check == '10')
+                self.assertFalse((dest / '.base-upgrade-pending').exists())
+                self.assertFalse((dest / '.install-done').exists())
+                self.assertEqual((root / 'data/az01-update.img').exists(), check == '0')
+                expected = '5.4.0.3' if check == '10' else '5.3.0.5'
+                self.assertEqual((dest / 'version.txt').read_text().strip(), expected)
+                if check == '0':
+                    self.assertEqual((alsa / '99-enginex.conf').read_text(), 'old config\n')
+                    self.assertEqual((dest / 'bundle/lib/libengine-ui-hook.so').read_bytes(), b'old hook')
+
+    def test_pending_base_second_install_cannot_replace_rollback(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+        retry = subprocess.run(['sh', install], env=env, capture_output=True, text=True)
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertIn('pending', retry.stderr)
+        self.assertEqual((dest / '.install-done/bundle/lib/libengine-ui-hook.so').read_bytes(), b'old hook')
+
+    def test_pending_base_failed_flash_preserves_legacy_boot_entry(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        old = root / 'data' / legacy.DATA_NAME
+        old.symlink_to(dest.name)
+        conf = alsa / legacy.ALSA_FILE
+        (alsa / '99-enginex.conf').rename(conf)
+        original = f'lib "{old}/bundle/lib/libengine-ui-hook.so"\n'
+        conf.write_text(original)
+        res = subprocess.run(['sh', install], env=dict(env, FLASH_RC='9'), capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(conf.read_text(), original)
+        self.assertTrue(old.is_symlink())
+        self.assertEqual((old / 'bundle/lib/libengine-ui-hook.so').read_bytes(), b'old hook')
+        self.assertFalse((alsa / '99-enginex.conf').exists())
+        self.assertNotIn('5.4.0.3 installed', res.stdout)
+
+    def test_pending_base_unknown_boot_or_base_keeps_both_generations(self):
+        for label, value, rc in (('unreadable', None, '0'), ('empty', '', '10'),
+                                 ('check-failed', 'next', '1'), ('unrecognized', 'next', '11')):
+            with self.subTest(label=label):
+                install, root, dest, _, env = self.base_upgrade_fixture(label)
+                subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+                boot = dest / 'bundle/boot-activate.sh'
+                boot_id = root / 'boot-id'
+                if value is None:
+                    boot_id.unlink()
+                else:
+                    boot_id.write_text(value)
+                res = subprocess.run(['sh', boot], env=dict(env, BASE_RC=rc), capture_output=True)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual((dest / 'version.txt').read_text().strip(), '5.4.0.3')
+                self.assertTrue((dest / '.install-done/bundle').is_dir())
+                self.assertTrue((dest / '.base-upgrade-pending').is_file())
+                self.assertFalse((root / 'run/systemd/system/engine.service.d').exists())
+
+        # Positive control: an earlier installer left only the pending file
+        # and .install-done, so the BuildID check must work without boot_id.
+        with self.subTest(label='old-untagged-record'):
+            install, root, dest, alsa, env = self.base_upgrade_fixture()
+            subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+            (dest / '.install-done/flash-boot').unlink(missing_ok=True)
+            (root / 'boot-id').unlink()
+            subprocess.run(['sh', dest / 'bundle/boot-activate.sh'], env=env, check=True, capture_output=True)
+            self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.5\n')
+            self.assertEqual((alsa / '99-enginex.conf').read_text(), 'old config\n')
+
+    def test_pending_base_missing_boot_id_refuses_flash(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        (root / 'boot-id').unlink()
+        res = subprocess.run(['sh', install], env=env, capture_output=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.5\n')
+        self.assertEqual((alsa / '99-enginex.conf').read_text(), 'old config\n')
+        self.assertFalse((dest / '.base-upgrade-pending').exists())
+        self.assertFalse((root / 'data/az01-update.img.called').exists())
+
+    def test_pending_base_confirmed_legacy_activation_migrates_once(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        old = root / 'data' / legacy.DATA_NAME
+        old.symlink_to(dest.name)
+        (alsa / '99-enginex.conf').rename(alsa / legacy.ALSA_FILE)
+        subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+        boot = dest / 'bundle/boot-activate.sh'
+        subprocess.run(['sh', boot, '--restore-tz'], env=env, check=True, capture_output=True)
+        self.assertTrue(old.is_symlink())
+        self.assertFalse((alsa / '99-enginex.conf').exists())
+        (root / 'boot-id').write_text('next\n')
+        subprocess.run(['sh', boot], env=dict(env, BASE_RC='10'), check=True, capture_output=True)
+        self.assertFalse(old.is_symlink())
+        self.assertEqual((alsa / '99-enginex.conf').read_text(), bdb.ALSA_CONF)
+        self.assertFalse((alsa / legacy.ALSA_FILE).exists())
+        self.assertFalse((root / 'data/az01-update.img').exists())
+
     def test_gen2_base_flash_failure_rolls_back_and_keeps_staged_image(self):
         """#396: a stock flash error restores the old generation and leaves the verified image for retry."""
         root = self.tmp / 'base-flash-error'

@@ -317,18 +317,36 @@ if [ "$#" = 0 ] && [ -d "$dest/.install-old" ] && [ ! -L "$dest/.install-old" ];
 fi
 # Keep the previous generation until the stock base upgrade is confirmed at boot. If the updater
 # failed, or power was lost before it ran, the new bundle must not stay committed on the old base.
+# Per-start helpers must not migrate a pending generation either.
+if [ "$#" != 0 ] && [ -f "$dest/.base-upgrade-pending" ]; then
+    exit 0
+fi
 if [ "$#" = 0 ] && [ -f "$dest/.base-upgrade-pending" ] &&
     [ -d "$dest/.install-done" ] && [ ! -L "$dest/.install-done" ]; then
+    # Both OTA and SSH may call this immediately after install.sh returns.
+    # Only a *successful return* from the updater defers same-boot activation.
+    if [ -f "$dest/.install-done/flash-boot" ]; then
+        flash_boot=$(cat "$dest/.install-done/flash-boot")
+        boot_id=$(cat /proc/sys/kernel/random/boot_id)
+        [ -n "$flash_boot" ] && [ -n "$boot_id" ] || exit 1
+        if [ "$boot_id" = "$flash_boot" ]; then
+            echo "base upgrade pending; reboot to activate" >&2
+            exit 0
+        fi
+    fi
     bu_rc=0
     bu_diag=$("$bin_dir/enginex-suite" base-upgrade --check 2>&1) || bu_rc=$?
     if [ "$bu_rc" -eq 10 ]; then
         rm -f "$dest/.base-upgrade-pending"
         rm -rf "$dest/.install-done" "$dest/.boot-loader"
-    else
+    elif [ "$bu_rc" -eq 0 ]; then
         mv "$dest/.install-done" "$dest/.install-old"
         swap_undo
         [ ! -f "$bundle_dir/boot-activate.sh" ] || exec sh "$bundle_dir/boot-activate.sh"
         exit 0
+    else
+        echo "cannot confirm stock base (exit $bu_rc); leaving both generations pending" >&2
+        exit 1
     fi
 fi
 @MIGRATE_IF_DEFAULT@
@@ -1029,6 +1047,11 @@ else
 fi
 cd "$src"
 sha256sum -c SHA256SUMS >/dev/null || { echo "bundle damaged: SHA256SUMS mismatch" >&2; exit 1; }
+# swap_undo would discard the only previous generation while a flash is pending.
+if [ -f "$dest/.base-upgrade-pending" ] && [ -d "$dest/.install-done" ]; then
+    echo "base upgrade pending; reboot before installing again" >&2
+    exit 1
+fi
 # BH-G2-1: on a deck, only a bundle built for its CPU (the ELF machine of its own Engine, not
 # uname: a 64-bit kernel can run the armhf userland) and, when the bundle names one, its model.
 compat=${ENGINEX_COMPATIBLE:-/sys/firmware/devicetree/base/compatible}
@@ -1124,6 +1147,9 @@ trap 'swap_undo; rm -rf "$stage"' 0
 # Mark the base upgrade before moving the old generation. A power cut at the commit-to-flash
 # boundary leaves this record and .install-done for the next boot to verify or undo.
 if [ -n "${need_base_upgrade:-}" ]; then
+    boot_id=$(cat /proc/sys/kernel/random/boot_id)
+    [ -n "$boot_id" ] || exit 1
+    printf '%s\n' "$boot_id" > "$old/flash-boot.new"
     printf '5.4.0\n%s\n' "$base_upgrade_img" > "$dest/.base-upgrade-pending.new"
     mv "$dest/.base-upgrade-pending.new" "$dest/.base-upgrade-pending"
 fi
@@ -1162,13 +1188,6 @@ cp version.txt "$dest/version.txt"
 printf '1\n' > "$dest/gen2-unlocked"
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
-if [ -z "${need_base_upgrade:-}" ]; then
-    rm -rf "$dest/.install-done" "$dest/.boot-loader"
-fi
-[ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
-rm -f "$alsa_dest/$legacy_alsa"
-@MIGRATE_IF_DEFAULT@
-echo "EngineX OS $(cat version.txt) installed in $dest"
 if [ -n "${need_base_upgrade:-}" ]; then
     rm -rf "$stage"
     sync
@@ -1177,10 +1196,20 @@ if [ -n "${need_base_upgrade:-}" ]; then
     if ! env -u LD_PRELOAD "$az_bin" --file "$base_upgrade_img"; then
         mv "$dest/.install-done" "$dest/.install-old"
         swap_undo
-        echo "official Engine OS 5.4.0 base update failed; EngineX $(cat version.txt) will activate once official 5.4.0 is installed" >&2
+        echo "official Engine OS 5.4.0 base update failed; previous installation restored" >&2
         exit 1
     fi
+    mv "$dest/.install-done/flash-boot.new" "$dest/.install-done/flash-boot"
+    echo "EngineX OS $(cat version.txt) staged in $dest; reboot to confirm base upgrade"
+    exit 0
 fi
+# A base upgrade runs migration in boot-activate.sh only after confirmation.
+# Until then the previous generation must retain its original ALSA name and data path.
+rm -rf "$dest/.install-done" "$dest/.boot-loader"
+[ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
+rm -f "$alsa_dest/$legacy_alsa"
+@MIGRATE_IF_DEFAULT@
+echo "EngineX OS $(cat version.txt) installed in $dest"
 '''
 
 UNINSTALL = r'''#!/bin/sh
