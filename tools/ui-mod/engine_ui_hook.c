@@ -3488,6 +3488,11 @@ struct engine_build {
     // even though KnownDevices.vfsb and PresetAssignmentFiles/JC20 already ship LC6000 Deck 3/4.
     uint32_t jp24_config_fn, jp24_str_ctor_fn, jp24_vec_assign_fn, jp24_str_dtor_fn;
     uchar jp24_config_prefix20[20], jp24_str_ctor_prefix16[16], jp24_vec_assign_prefix16[16], jp24_str_dtor_prefix16[16];
+    // #480: RGB -> 3-Band overview loss, recovery, and pure read-only paint fallback.
+    // analyze_skip_site: LoadedTrackData::analyze skip-guard (checked only m_rgbOverview.m_length).
+    // ov_paint_site: WaveformOverviewItem::updatePaintNode overview selection (Deck + TrackList).
+    uint32_t analyze_skip_site, analyze_skip_target, analyze_le_target;
+    uint32_t ov_paint_site, ov_paint_beq_word;
 };
 static const struct engine_build *build;
 
@@ -6341,7 +6346,10 @@ static const struct engine_build engine_builds[] = {
                               0xc1, 0xc0, 0x00, 0xd0, 0x21, 0x88, 0x43, 0xf9},
      .jp24_str_ctor_prefix16 = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbd, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9},
      .jp24_vec_assign_prefix16 = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbb, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf5, 0x5b, 0x02, 0xa9},
-     .jp24_str_dtor_prefix16 = {0x5f, 0x24, 0x03, 0xd5, 0xe2, 0x03, 0x00, 0xaa, 0xe1, 0x03, 0x00, 0xaa, 0x40, 0x04, 0x41, 0xf8}},
+     .jp24_str_dtor_prefix16 = {0x5f, 0x24, 0x03, 0xd5, 0xe2, 0x03, 0x00, 0xaa, 0xe1, 0x03, 0x00, 0xaa, 0x40, 0x04, 0x41, 0xf8},
+     // #480: LoadedTrackData::analyze skip-guard & WaveformOverviewItem::updatePaintNode fallback.
+     .analyze_skip_site = 0x1003f9c, .analyze_skip_target = 0x10047a4, .analyze_le_target = 0x10047a0,
+     .ov_paint_site = 0x6aef58},
 };
 #else
 // 5.4.0 (BuildID cc223c87...): Gen-1 armhf Engine.
@@ -6518,7 +6526,10 @@ static const struct engine_build engine_builds[] = {
      .tg_site_words = {0x01, 0x30, 0xa0, 0xe3, 0xd2, 0x3b, 0x39, 0xeb, 0xac, 0x30, 0x1b, 0xe5},
      .tg_ctor_prefix = {0x68, 0xc3, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
      .tg_setpos_prefix = {0x44, 0x20, 0xd0, 0xe5, 0x04, 0xb0, 0x2d, 0xe5, 0x0f, 0x7a, 0xd0, 0xed},
-     .tg_settarget_prefix = {0x0c, 0x30, 0x90, 0xe5, 0x90, 0x3a, 0x07, 0xee, 0x67, 0x0a, 0xb4, 0xee}},
+     .tg_settarget_prefix = {0x0c, 0x30, 0x90, 0xe5, 0x90, 0x3a, 0x07, 0xee, 0x67, 0x0a, 0xb4, 0xee},
+     // #480: LoadedTrackData::analyze skip-guard & WaveformOverviewItem::updatePaintNode fallback.
+     .analyze_skip_site = 0xf15250,
+     .ov_paint_site = 0x50f5c8, .ov_paint_beq_word = 0x0a00019d},
     {"5.4.0-sclive4", "\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a",
      {0xf410f4, 0xf41120, 0xf411d0, 0xf411fc, 0xf41228, 0xf4114c, 0xf411a4, 0x1883cbc, 0x18861c0,
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
@@ -6572,7 +6583,10 @@ static const struct engine_build engine_builds[] = {
      .tg_site_words = {0x01, 0x30, 0xa0, 0xe3, 0x05, 0xdc, 0x3b, 0xeb, 0xac, 0x30, 0x1b, 0xe5},
      .tg_ctor_prefix = {0x84, 0xc3, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
      .tg_setpos_prefix = {0x44, 0x20, 0xd0, 0xe5, 0x04, 0xb0, 0x2d, 0xe5, 0x0f, 0x7a, 0xd0, 0xed},
-     .tg_settarget_prefix = {0x0c, 0x30, 0x90, 0xe5, 0x90, 0x3a, 0x07, 0xee, 0x67, 0x0a, 0xb4, 0xee}},
+     .tg_settarget_prefix = {0x0c, 0x30, 0x90, 0xe5, 0x90, 0x3a, 0x07, 0xee, 0x67, 0x0a, 0xb4, 0xee},
+     // #480: LoadedTrackData::analyze skip-guard & WaveformOverviewItem::updatePaintNode fallback.
+     .analyze_skip_site = 0xf2b0d0,
+     .ov_paint_site = 0x519bf8, .ov_paint_beq_word = 0x0a0001a9},
 };
 #endif
 
@@ -6622,6 +6636,8 @@ static int edit_group_stock(uintptr_t base, int group) {
 
 static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
+static int install_overview_analyze_fix(uintptr_t base, size_t page);
+static int install_overview_paint_fix(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
 #if defined(__aarch64__)
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
@@ -7585,6 +7601,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK)) install_sqlite_hooks(base, page);
 #endif
     install_uuid_overview_hook(base, page);
+    install_overview_analyze_fix(base, page);
+    install_overview_paint_fix(base, page);
     install_drive_protect_hook(base, page);
 #if defined(__aarch64__)
     install_jp24_lc6000_hook(base, page);
@@ -9745,6 +9763,10 @@ static __thread struct {
     void *obj;
     char path[PATH_MAX];
 } oa_stream_ov_ctx;
+static __thread struct {
+    int active;
+    void *obj;
+} oa_rgb_only_ctx;
 
 static uintptr_t oa_dyn_ptr(uintptr_t val, uintptr_t base, uintptr_t map_start, uintptr_t map_end) {
     if (val >= map_start && val < map_end) return val;
@@ -9838,6 +9860,21 @@ static int oa_emit_raw_ov(void *sender, const void *meta, const uchar *data, siz
 }
 
 static void oa_activate_stream_ov(void *sender, const void *meta, int signal, void **args) {
+    if (oa_rgb_only_ctx.active && sender == oa_rgb_only_ctx.obj && meta == oa_meta && oa_activate) {
+        // #480: RGB-only overview pass runs stock OfflineAnalyzer with prefs[12]=0 so both
+        // genuine 3-Band (OA_OVERVIEW) and RGB (OA_OVERVIEW_RGB) overviews are generated,
+        // while dropping grid/track signals and rewriting OA_DONE to -1.0 so Engine commits
+        // only overviews without altering BPM, key, beatgrid, cues, or loops.
+        if (signal == OA_TRACK || signal == OA_BEATS) return;
+        if (signal == OA_DONE) {
+            double minus_one = -1.0;
+            void *done_args[2] = {args ? args[0] : NULL, &minus_one};
+            oa_activate(sender, meta, signal, done_args);
+            return;
+        }
+        oa_activate(sender, meta, signal, args);
+        return;
+    }
     if (oa_stream_ov_ctx.active && sender == oa_stream_ov_ctx.obj && meta == oa_meta &&
         oa_activate && oa_make_bytes) {
         if (signal == OA_OVERVIEW && !oa_stream_ov_ctx.passthrough && !oa_stream_ov_ctx.finalized &&
@@ -9968,7 +10005,27 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
             armed = 1;
         }
     }
-    oa_orig(o, path, prefs, overview_size);
+    // #480: When Engine sends prefs[12]=1 (RGB-only overview pass), stock OfflineAnalyzer
+    // omits OA_OVERVIEW so Engine overwrites PerformanceData.overviewWaveFormData with an
+    // empty 00000000 blob. Clear prefs[12] (and unused key-detection byte prefs[8]) only when
+    // the QMetaObject::activate GOT filter is active so both genuine 3-Band and RGB overviews
+    // are emitted while OA_TRACK/OA_BEATS are dropped and OA_DONE is rewritten to -1.0.
+    int rgb_only = (prefs && prefs[12] && oa_stream_ov_slot && oa_activate);
+    uchar p2[16] = {0};
+    const uchar *call_prefs = prefs;
+    if (rgb_only) {
+        memcpy(p2, prefs, 13);
+        p2[8] = 0;
+        p2[12] = 0;
+        call_prefs = p2;
+        oa_rgb_only_ctx.obj = o;
+        oa_rgb_only_ctx.active = 1;
+    }
+    oa_orig(o, path, call_prefs, overview_size);
+    if (rgb_only) {
+        oa_rgb_only_ctx.active = 0;
+        oa_rgb_only_ctx.obj = NULL;
+    }
     if (armed) {
         oa_stream_ov_ctx.active = 0;
         if (!oa_stream_ov_ctx.finalized && !oa_stream_ov_ctx.passthrough) {
@@ -10005,7 +10062,6 @@ static int oa_main_bias(struct dl_phdr_info *info, size_t size, void *out) {
 }
 
 static void oa_install(void) {
-    if (!hf_on(HF_RB_BRIDGE) && !hf_on(HF_GATEWAY)) return;
     struct oa_image_info img = {0, 0};
     dl_iterate_phdr(oa_main_bias, &img);
     uintptr_t base = img.base;
@@ -10048,17 +10104,13 @@ static void oa_install(void) {
     __builtin___clear_cache(stub, (char *)stub + sizeof orig);
     oa_meta = meta;
     oa_orig = (oa_process_fn)stub;
-    if (hf_on(HF_RB_BRIDGE)) {
-        if (!try_patch_bytes(HF_RB_BRIDGE, entry, jump, sizeof jump, page)) return;
-    } else {
-        if (!try_patch_bytes(HF_GATEWAY, entry, jump, sizeof jump, page)) return;
-    }
-    if (hf_on(HF_GATEWAY)) {
-        uintptr_t *slot = oa_find_activate_got((void *)oa_activate);
-        if (slot) {
-            patch_pointer(HF_GATEWAY, slot, (uintptr_t)oa_activate_stream_ov, page);
-            oa_stream_ov_slot = slot;
-        }
+    // Install unconditionally under HF_ALWAYS for #480 RGB-only overview completion;
+    // gateway and rb-bridge behaviors inside oa_process keep their own hf_on() gates.
+    if (!try_patch_bytes(HF_ALWAYS, entry, jump, sizeof jump, page)) return;
+    uintptr_t *slot = oa_find_activate_got((void *)oa_activate);
+    if (slot) {
+        patch_pointer(HF_ALWAYS, slot, (uintptr_t)oa_activate_stream_ov, page);
+        oa_stream_ov_slot = slot;
     }
     oa_log("installed", oa_stream_ov_slot ? "stream-ov" : "", 0);
 }
@@ -10140,6 +10192,164 @@ struct oa_bytes q_uncompress(const uchar *data, ssize_t size) {
         fprintf(stderr, "engine-ui-hook: filled overview band maxima (%ld bytes, thread %s)\n", (long)out.size, thread);
     }
     return out;
+}
+
+// #480: Stock Engine 5.3.0 / 5.4.0 has two overview bugs when an already-analyzed track
+// (isAnalyzed=1, e.g. metadata/grid present without overviewWaveFormData) is loaded in RGB
+// mode: (1) LoadedTrackData::analyze sends prefs[12]=1 (RGB-only), causing OfflineAnalyzer to
+// omit OA_OVERVIEW so Engine writes 00000000 into PerformanceData.overviewWaveFormData;
+// (2) LoadedTrackData::analyze's skip-guard checks only m_rgbOverview.m_length != 0 and
+// ignores m_overview.m_length, so already-broken tracks never heal on reload.
+//
+// Site 1 (install_overview_analyze_fix): skip analysis only when BOTH m_rgbOverview.m_length
+// and m_overview.m_length are non-zero, letting pre-broken tracks re-enter the overview-only
+// pass (completed cleanly by Part A in OfflineAnalyzer) on next load.
+// Site 2 (install_overview_paint_fix): pure read-only fallback in WaveformOverviewItem::
+// updatePaintNode so both Deck overview and TrackList mini waveforms (#337) render
+// m_rgbOverview in 3-Band mode whenever m_overview has no bins (covers unvisited TrackList
+// rows and read-only media with zero writes).
+static int ov_has_bins(const void *ov) {
+    if (!ov) return 0;
+    size_t len = *(const size_t *)ov;
+    const uchar *begin = *(const uchar *const *)((const char *)ov + 16);
+    const uchar *end = *(const uchar *const *)((const char *)ov + 16 + sizeof(void *));
+    return len != 0 && begin != NULL && end > begin && (size_t)(end - begin) <= 3072u;
+}
+
+static void *pick_overview_for_paint(void *track_data, int rgb_mode) {
+    if (!track_data) return NULL;
+    typedef void *(*ov_getter_fn)(void *);
+    ov_getter_fn *vt = *(ov_getter_fn **)track_data;
+    if (!vt) return NULL;
+    if (rgb_mode) return vt[40](track_data);
+    void *ov = vt[39](track_data);
+    if (ov_has_bins(ov)) return ov;
+    void *rgb = vt[40](track_data);
+    if (ov_has_bins(rgb)) return rgb;
+    return ov;
+}
+
+static int install_overview_analyze_fix(uintptr_t base, size_t page) {
+    if (!build || !build->analyze_skip_site) return 0;
+    uintptr_t site = base + build->analyze_skip_site;
+#if defined(__aarch64__)
+    if (!build->analyze_skip_target || !build->analyze_le_target) return 0;
+    static const uint32_t expected[4] = {0x7100001fu, 0x5400400du, 0xf9409660u, 0xb5003fe0u};
+    if (memcmp((const void *)site, expected, sizeof expected) != 0) return 0;
+    uint32_t code[18] = {
+        0x7100001fu, /* cmp w0, #0 */
+        0x540000edu, /* b.le +0x1c (le_target) */
+        0xf9409660u, /* ldr x0, [x19, #296] (m_rgbOverview.m_length) */
+        0xb40000e0u, /* cbz x0, +0x1c (cont_target) */
+        0xf9407e60u, /* ldr x0, [x19, #248] (m_overview.m_length) */
+        0xb40000a0u, /* cbz x0, +0x14 (cont_target) */
+        0x580000d0u, /* ldr x16, +0x18 (skip_target) */
+        0xd61f0200u, /* br x16 */
+        0x580000d0u, /* ldr x16, +0x18 (le_target) */
+        0xd61f0200u, /* br x16 */
+        0x580000d0u, /* ldr x16, +0x18 (cont_target) */
+        0xd61f0200u, /* br x16 */
+        0, 0,        /* skip_target */
+        0, 0,        /* le_target */
+        0, 0,        /* cont_target */
+    };
+    uint64_t skip_t = (uint64_t)(base + build->analyze_skip_target);
+    uint64_t le_t = (uint64_t)(base + build->analyze_le_target);
+    uint64_t cont_t = (uint64_t)(site + 16);
+    memcpy(&code[12], &skip_t, 8);
+    memcpy(&code[14], &le_t, 8);
+    memcpy(&code[16], &cont_t, 8);
+    void *stub = rx_code(code, sizeof code, page);
+    if (!stub) return 0;
+    uint32_t jump[4] = {0x58000050u, 0xd61f0200u, 0, 0};
+    uint64_t to = (uint64_t)(uintptr_t)stub;
+    memcpy(&jump[2], &to, 8);
+    if (!try_patch_bytes(HF_ALWAYS, site, jump, sizeof jump, page)) {
+        munmap(stub, page);
+        return 0;
+    }
+#else
+    static const uint32_t expected[3] = {0xe59430a0u, 0xe3530000u, 0x1affffe1u};
+    if (memcmp((const void *)site, expected, sizeof expected) != 0) return 0;
+    uint32_t code[8] = {
+        0xe59430a0u, /* ldr r3, [r4, #0xa0] (m_rgbOverview.m_length) */
+        0xe3530000u, /* cmp r3, #0 */
+        0x15943080u, /* ldrne r3, [r4, #0x80] (m_overview.m_length) */
+        0x13530000u, /* cmpne r3, #0 */
+        0x159ff000u, /* ldrne pc, [pc, #0] -> skip_target */
+        0xe59ff000u, /* ldr pc, [pc, #0] -> cont_target */
+        (uint32_t)(site - 0x6cu),
+        (uint32_t)(site + 12u),
+    };
+    void *stub = rx_code(code, sizeof code, page);
+    if (!stub) return 0;
+    uint32_t jump[3] = {0xe51ff004u, (uint32_t)(uintptr_t)stub, 0xe320f000u};
+    if (!try_patch_bytes(HF_ALWAYS, site, jump, sizeof jump, page)) {
+        munmap(stub, page);
+        return 0;
+    }
+#endif
+    fprintf(stderr, "engine-ui-hook: overview analyze skip-guard fix installed (#480)\n");
+    return 1;
+}
+
+static int install_overview_paint_fix(uintptr_t base, size_t page) {
+    if (!build || !build->ov_paint_site) return 0;
+    uintptr_t site = base + build->ov_paint_site;
+#if defined(__aarch64__)
+    static const uint32_t expected[6] = {
+        0x3943ea80u, 0x36002840u, 0xf9401280u, 0xf9400001u, 0xf940a021u, 0xd63f0020u,
+    };
+    if (memcmp((const void *)site, expected, sizeof expected) != 0) return 0;
+    uint32_t code[10] = {
+        0xf9401280u, /* ldr x0, [x20, #32] (m_trackData) */
+        0x3943ea81u, /* ldrb w1, [x20, #250] (m_rgbMode) */
+        0x58000090u, /* ldr x16, +0x10 (&pick_overview_for_paint) */
+        0xd63f0200u, /* blr x16 */
+        0x58000090u, /* ldr x16, +0x10 (resume) */
+        0xd61f0200u, /* br x16 */
+        0, 0,        /* &pick_overview_for_paint */
+        0, 0,        /* resume (site + 24) */
+    };
+    uint64_t fn = (uint64_t)(uintptr_t)&pick_overview_for_paint;
+    uint64_t resume = (uint64_t)(site + 24);
+    memcpy(&code[6], &fn, 8);
+    memcpy(&code[8], &resume, 8);
+    void *stub = rx_code(code, sizeof code, page);
+    if (!stub) return 0;
+    uint32_t jump[4] = {0x58000050u, 0xd61f0200u, 0, 0};
+    uint64_t to = (uint64_t)(uintptr_t)stub;
+    memcpy(&jump[2], &to, 8);
+    if (!try_patch_bytes(HF_ALWAYS, site, jump, sizeof jump, page)) {
+        munmap(stub, page);
+        return 0;
+    }
+#else
+    if (!build->ov_paint_beq_word) return 0;
+    const uint32_t expected[7] = {
+        0xe5d430b6u, 0xe5940010u, 0xe3530000u, 0xe5903000u,
+        build->ov_paint_beq_word, 0xe59330a0u, 0xe12fff33u,
+    };
+    if (memcmp((const void *)site, expected, sizeof expected) != 0) return 0;
+    uint32_t code[7] = {
+        0xe5940010u, /* ldr r0, [r4, #0x10] (m_trackData) */
+        0xe5d410b6u, /* ldrb r1, [r4, #0xb6] (m_rgbMode) */
+        0xe59f3004u, /* ldr r3, [pc, #4] (&pick_overview_for_paint) */
+        0xe12fff33u, /* blx r3 */
+        0xe59ff000u, /* ldr pc, [pc, #0] (resume) */
+        (uint32_t)(uintptr_t)&pick_overview_for_paint,
+        (uint32_t)(site + 28u),
+    };
+    void *stub = rx_code(code, sizeof code, page);
+    if (!stub) return 0;
+    uint32_t jump[2] = {0xe51ff004u, (uint32_t)(uintptr_t)stub};
+    if (!try_patch_bytes(HF_ALWAYS, site, jump, sizeof jump, page)) {
+        munmap(stub, page);
+        return 0;
+    }
+#endif
+    fprintf(stderr, "engine-ui-hook: overview paint fallback installed (#480)\n");
+    return 1;
 }
 
 // Engine itself raises its analyzers to nice -5 / SCHED_OTHER once they connect
