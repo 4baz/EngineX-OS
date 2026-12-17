@@ -8,6 +8,39 @@ Algoriddim definitions, https://github.com/mixxxdj/mixxx/tree/main/lib/xwax).
 - **Upstream copyright**: Copyright (C) 2021 Mark Hills <mark@xwax.org> and Mixxx contributors
 - **Licence**: GNU General Public License, version 3 (GPL-3.0), compatible with EngineX OS (GPL-3.0-or-later)
 
+## Upstream revision provenance
+
+The import commit (`05e85f175`) and the DVS lane handoff preserve the source
+family (Mixxx `lib/xwax`, originally xwax), but they do not preserve a Mixxx
+release, xwax release, or upstream commit ID. The vendored files also contain
+no revision marker beyond the 2021 copyright notices. An exact revision cannot
+be reconstructed from the available repository history without guessing, so
+the per-file records below deliberately say **not recoverable** rather than
+claiming an unverified pin.
+
+| Vendored file | Upstream revision |
+| --- | --- |
+| `complex.h` | Not recoverable from the imported history |
+| `debug.h` | Not recoverable from the imported history |
+| `filters.c` | Not recoverable from the imported history |
+| `filters.h` | Not recoverable from the imported history |
+| `fmatrix.c` | Not recoverable from the imported history |
+| `fmatrix.h` | Not recoverable from the imported history |
+| `lut.c` | Not recoverable from the imported history |
+| `lut.h` | Not recoverable from the imported history |
+| `lut_mk2.c` | Not recoverable from the imported history |
+| `lut_mk2.h` | Not recoverable from the imported history |
+| `pitch.h` | Not recoverable from the imported history |
+| `pitch_kalman.c` | Not recoverable from the imported history |
+| `pitch_kalman.h` | Not recoverable from the imported history |
+| `ringbuffer.c` | Not recoverable from the imported history |
+| `ringbuffer.h` | Not recoverable from the imported history |
+| `timecoder.c` | Not recoverable from the imported history |
+| `timecoder.h` | Not recoverable from the imported history |
+| `timecoder_mk2.c` | Not recoverable from the imported history |
+| `timecoder_mk2.h` | Not recoverable from the imported history |
+| `types.h` | Not recoverable from the imported history |
+
 ## EngineX OS modifications
 
 1. `timecoder.c`:
