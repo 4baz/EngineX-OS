@@ -1164,7 +1164,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for switch handlers")
     def test_both_bases_follow_external_state_after_clicks_in_all_languages(self):
         expected = {
-            "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scInstantStems": "instantStems", "scProlinkShare": "prolinkShare",
+            "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scInstantStems": "instantStems", "scSoundSwitchQuickAccess": "soundSwitchQuickAccess", "scTrackPreviewAnywhere": "trackPreviewAnywhere", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
@@ -2963,6 +2963,7 @@ assert.strictEqual(vfx.enabled, false);
         # two-state preferences, not an "Off" / "On" list.
         rows = {
             "Instant Stems": ("scInstantStems", "instantStems", bp.SERVICES_ENTRIES),
+            "SoundSwitch Quick Access": ("scSoundSwitchQuickAccess", "soundSwitchQuickAccess", bp.SERVICES_ENTRIES),
             "Live Stream": ("scBroadcastOn", "broadcast", bp.SERVICES_ENTRIES),
             "Pro DJ Link": ("scProlinkShare", "prolinkShare", bp.SERVICES_ENTRIES),
             "Remote Load (LAN API)": ("scRemoteLoad", "remoteLoad", bp.SERVICES_ENTRIES),
@@ -2976,6 +2977,7 @@ assert.strictEqual(vfx.enabled, false);
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
             "Tracklist Waveform": ("scTracklistWaveform", "tracklistWaveform", bp.LIBRARY_ENTRIES),
+            "Track Preview Anywhere": ("scTrackPreviewAnywhere", "trackPreviewAnywhere", bp.LIBRARY_ENTRIES),
             "OmniSource (Drives in Streaming)": ("scOmniSource", "omniSource", bp.LIBRARY_ENTRIES),
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
@@ -11413,6 +11415,16 @@ class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
                         self.assertIn('Config.integrations.soundSwitch.isLightingIntegrationToggleable === false', main)
                         self.assertIn('const ssEn = Planck.getProperty("/GUI/SoundSwitchViewEnabled")', main)
                         self.assertIn('if (ssEn && ssEn.translator) ssEn.translator.state = true', main)
+                        status = (out / lang / f"Skins/{skin}/Views/StatusBar/LegacyStatusBar.qml").read_text()
+                        self.assertIn("SoundSwitchButton {", status)
+                        button = (out / lang / f"Skins/{skin}/Views/StatusBar/Buttons/SoundSwitchButton.qml").read_text()
+                        self.assertIn('objectName: "StatusBar_SoundSwitchButton"', button)
+                        self.assertIn('root.scSoundSwitchQuickAccess', button)
+                        self.assertIn('root.scBoard === "JP20" || root.scBoard === "JP21"', button)
+                        self.assertIn('Planck.getProperty("/GUI/SoundSwitchView")', button)
+                        self.assertIn('soundSwitchView.translator.state = true', button)
+                        self.assertIn('text: "SoundSwitch Quick Access"', bp.SERVICES_ENTRIES)
+                        self.assertIn('text: "Track Preview Anywhere"', bp.LIBRARY_ENTRIES)
         self.assertNotIn('engineLighting=', (REPO / "pkg/webui/index.html").read_text())
         self.assertNotIn('engineLighting=', bp.SERVICES_ENTRIES)
 
@@ -16019,6 +16031,7 @@ const row = {{ offsetX: 0, offsetY: 0, modelData: {{ rowType: 0 }} }};
 const pSongEditMode = {{ translator: {{ state: false }} }};
 const trackList = {{ browseBehaviorIsOpen: true }};
 const PlanckGUI = {{ views: {{ browseViewController: {{ showSingleLibraryView: false }} }} }};
+const root = {{ scTrackPreviewAnywhere: false }};
 const HybridModeRowType = {{ Playlist: 1 }};
 const hasChildrenIcon = {{ width: 0, height: 0, mapFromItem() {{ return {{ x: 0, y: 0 }}; }} }};
 const Qt = {{ point: (x, y) => ({{ x, y }}) }};
@@ -16117,6 +16130,21 @@ assert.equal(previewItem.scPendingSeek, 0.5);
 previewItem.isListening = true;
 previewItem.onIsListeningChanged();
 assert.deepEqual(positions, [0.5]);
+// #490 opt-in mode: metadata-area taps toggle preview, while waveform taps still seek.
+root.scTrackPreviewAnywhere = true;
+reset();
+rowClicked({{ x: 150, y: 50 }});
+assert.equal(pressedCount, 1);
+assert.equal(previewItem.scPendingSeek, -1);
+reset();
+previewItem.isListening = true;
+rowClicked({{ x: 150, y: 50 }});
+assert.equal(pressedCount, 1);
+assert.deepEqual(positions, []);
+reset();
+rowClicked({{ x: 300, y: 50 }});
+assert.equal(pressedCount, 1);
+assert.equal(previewItem.scPendingSeek, 0.5);
 """
                 result = subprocess.run(["node", "-e", js], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)

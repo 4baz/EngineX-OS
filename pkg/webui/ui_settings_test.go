@@ -1281,6 +1281,38 @@ func TestEngineLightingDefaultOffAndPersistence(t *testing.T) {
 	}
 }
 
+func TestQuickAccessSettingsDefaultOffAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	check := func(sound, preview bool) {
+		t.Helper()
+		s.uiMu.Lock(); v := s.loadUI(); s.uiMu.Unlock()
+		if v.SoundSwitchQuickAccess != sound || v.TrackPreviewAnywhere != preview { t.Fatalf("got sound=%v preview=%v", v.SoundSwitchQuickAccess, v.TrackPreviewAnywhere) }
+		var got map[string]any
+		resp, err := http.Get(srv.URL + "/v1/enginex/ui"); if err != nil { t.Fatal(err) }; defer resp.Body.Close()
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil { t.Fatal(err) }
+		if got["soundSwitchQuickAccess"] != sound || got["trackPreviewAnywhere"] != preview { t.Fatalf("GET %#v", got) }
+	}
+	check(false, false)
+	for _, q := range []string{"soundSwitchQuickAccess=1", "trackPreviewAnywhere=1"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 200 { t.Fatalf("%s: HTTP %d", q, code) }
+	}
+	check(true, true)
+	b, err := os.ReadFile(filepath.Join(dir, "settings.conf")); if err != nil { t.Fatal(err) }
+	text := string(b)
+	if !strings.Contains(text, "sound_switch_quick_access=1") || !strings.Contains(text, "track_preview_anywhere=1") { t.Fatalf("settings missing new keys: %s", text) }
+	for _, q := range []string{"soundSwitchQuickAccess=0", "trackPreviewAnywhere=0"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 200 { t.Fatalf("%s: HTTP %d", q, code) }
+	}
+	check(false, false)
+	for _, q := range []string{"soundSwitchQuickAccess=invalid", "trackPreviewAnywhere=invalid"} {
+		if code, _ := uiPost(t, srv.URL, q); code != 400 { t.Fatalf("%s: HTTP %d, want 400", q, code) }
+	}
+}
+
 func TestUISettingsBpmDecimals(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{AccessToken: "code", UIDir: dir, StateDir: t.TempDir()}

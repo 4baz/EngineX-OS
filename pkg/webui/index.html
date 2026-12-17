@@ -207,6 +207,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="trackGain"></b><span class="sub" data-i18n="trackGainHint"></span></div><select id="trackGain" data-i18n-aria="trackGain"><option value="off" data-i18n="trackGainOff"></option><option value="0">0 dB</option><option value="-3">-3 dB</option><option value="-6">-6 dB</option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tTrackPreviewAnywhere"></b><span class="sub" data-i18n="sTrackPreviewAnywhere"></span></div><label class="sw"><input type="checkbox" data-toggle="trackPreviewAnywhere"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tgBackfill"></b><span class="sub" data-i18n="tgBackfillHint"></span><progress id="tgBackfillBar" max="1" value="0" hidden></progress><span class="sub" id="tgBackfillState" role="status"></span></div><button class="btn" id="tgBackfillBtn" data-i18n="tgBackfill"></button></div>
   <div class="setting"><div class="txt"><b data-i18n="tAnalysisEngine"></b><span class="sub" data-i18n="sAnalysisEngine"></span></div><select id="analyzer" data-i18n-aria="tAnalysisEngine"><option value="beatgridx" data-i18n="analyzerBGX"></option><option value="engine" data-i18n="analyzerEngine"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoA"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoA" data-i18n-aria="tPhonoA"><option value="line" data-i18n="phonoLine"></option><option value="1.228v">Line 1.228 V</option><option value="0.316v">Line 0.316 V</option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
@@ -259,6 +260,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <h3><span data-i18n="deckSys"></span></h3>
   <div class="setting"><div class="txt"><b data-i18n="tPerfMode"></b><span class="sub" data-i18n="sPerfMode"></span></div><select id="performanceMode" data-i18n-aria="tPerfMode"><option value="standard" data-i18n="perfStandard"></option><option value="club" data-i18n="perfClub"></option><option value="minimal" data-i18n="perfMinimal"></option><option value="ultra" data-i18n="perfUltra"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tOmni"></b><span class="sub" data-i18n="sOmni"></span></div><label class="sw"><input type="checkbox" data-toggle="omniSource"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tSoundSwitchQuickAccess"></b><span class="sub" data-i18n="sSoundSwitchQuickAccess"></span></div><label class="sw"><input type="checkbox" data-toggle="soundSwitchQuickAccess"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tRbLibraryView"></b><span class="sub" data-i18n="sRbLibraryView"></span></div><select id="rbLibraryView" data-i18n-aria="tRbLibraryView"><option value="folders" data-i18n="rbViewFolders"></option><option value="merged" data-i18n="rbViewMerged"></option><option value="device" data-i18n="rbViewDevice"></option><option value="onelibrary" data-i18n="rbViewOneLibrary"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tShare"></b><span class="sub" data-i18n="sShare"></span></div><label class="sw"><input type="checkbox" data-toggle="prolinkShare"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tRbxShare"></b><span class="sub" data-i18n="sRbxShare"></span></div><input id="rbxShare" data-i18n-ph="phRbxShare" autocomplete="off" spellcheck="false"></div>
@@ -576,6 +578,10 @@ tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jum
 sPitchBendBeatJump:['Mixstream pitch buttons jump backward or forward.','Mixstream 推音按键向前或向后跳。','Mixstream 推音按鍵向前或向後跳。','Los botones de pitch bend saltan atrás o adelante.'],
 tFxOffOnLoad:['FX Off on Track Load','载入时关闭效果','載入時關閉效果','Apagar FX al cargar'],
 sFxOffOnLoad:['Turns off channel FX when loading; main FX stays on.','载入时关闭通道 FX；主 FX 保持开启。','載入時關閉通道 FX；主 FX 維持開啟。','Apaga el FX del canal al cargar; el FX principal sigue activo.'],
+tSoundSwitchQuickAccess:['SoundSwitch quick access','SoundSwitch 快速访问','SoundSwitch 快速存取','Acceso rápido a SoundSwitch'],
+sSoundSwitchQuickAccess:['Show a top-bar lighting button when SoundSwitch is available. Off by default.','SoundSwitch 可用时在顶部栏显示灯光按钮。默认关闭。','SoundSwitch 可用時在頂部列顯示燈光按鈕。預設關閉。','Muestra un botón de iluminación en la barra superior cuando SoundSwitch está disponible. Desactivado por defecto.'],
+tTrackPreviewAnywhere:['Preview from anywhere','任意位置预览曲目','任意位置預覽曲目','Previsualizar desde cualquier lugar'],
+sTrackPreviewAnywhere:['When on, tap anywhere on a browser row to start or stop its preview. Waveform taps still seek.','开启后，点击浏览器曲目行任意位置即可开始或停止预览；波形点击仍用于定位。','開啟後，點擊瀏覽器曲目列任意位置即可開始或停止預覽；波形點擊仍用於定位。','Permite iniciar o detener la preescucha tocando cualquier parte de la fila; las ondas siguen buscando.'],
 tReadOnlyMedia:['Read-only media','只读媒体','唯讀媒體','Medios de solo lectura'],
 sReadOnlyMedia:['Eject and reconnect USB/SD; cues and library changes cannot be saved.','弹出并重新连接 USB/SD；无法保存 Cue 和曲库更改。','請退出並重新連接 USB/SD；無法儲存 Cue 與資料庫變更。','Expulsa y reconecta USB/SD; no se guardan cues ni cambios.'],
 roAsk:['Ask when inserted','插入时询问','插入時詢問','Preguntar al insertar'],
@@ -1166,6 +1172,8 @@ function showUI(v){lastUI=v;
  $('instantStemsRow').hidden=caps.remoteStems===false;
  refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
+ tg('soundSwitchQuickAccess').closest('.setting').hidden=v.board==='SCLIVE2'||v.board==='SCLIVE4';
+ tg('trackPreviewAnywhere').closest('.setting').hidden=false;
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
  const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');

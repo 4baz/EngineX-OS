@@ -1489,6 +1489,7 @@ STREAMING_INTERNAL_SAVE = """
 
 SERVICES_MAIN = """
     property var scLightingBackend: null
+	property bool scSoundSwitchQuickAccess: false
     Item {
         Component.onCompleted: {
             // Resolve the native context object outside the SoundSwitch type/namespace.
@@ -5373,6 +5374,7 @@ SERVICES_MAIN = """
 	property string scLastBroadcastTrack: ""
 	property bool scDualColumn: false
 	property bool scTracklistWaveform: true
+	property bool scTrackPreviewAnywhere: false
 	property bool scCueCountdown: true
 	property bool scDriveProtect: true
 	property int scBpmDecimals: 2
@@ -7159,6 +7161,8 @@ SERVICES_MAIN = """
 			else if (key === "stemsTarget" && val) scStemsTarget = val
 			else if ((key === "performanceMode" || key === "performance_mode") && ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0) scPerformanceMode = val
 			else if (key === "broadcast") scBroadcastOn = on
+			else if (key === "soundSwitchQuickAccess") scSoundSwitchQuickAccess = on
+			else if (key === "trackPreviewAnywhere") scTrackPreviewAnywhere = on
 			else if (key === "prolinkShare") scProlinkShare = on
 			else if (key === "remoteLoad") scRemoteLoad = on
 			else if (key === "bpmDecimals") scBpmDecimals = parseInt(val) === 1 ? 1 : 2
@@ -7811,6 +7815,10 @@ SERVICES_MAIN = """
 			else if (v.browser_dual_column !== undefined) scDualColumn = v.browser_dual_column === "1" || v.browser_dual_column === 1 || v.browser_dual_column === true
 			if (v.tracklistWaveform !== undefined) scTracklistWaveform = !!v.tracklistWaveform
 			else if (v.tracklist_waveform !== undefined) scTracklistWaveform = v.tracklist_waveform === "1" || v.tracklist_waveform === 1 || v.tracklist_waveform === true
+			if (v.soundSwitchQuickAccess !== undefined) scSoundSwitchQuickAccess = !!v.soundSwitchQuickAccess
+			else if (v.sound_switch_quick_access !== undefined) scSoundSwitchQuickAccess = v.sound_switch_quick_access === "1" || v.sound_switch_quick_access === 1 || v.sound_switch_quick_access === true
+			if (v.trackPreviewAnywhere !== undefined) scTrackPreviewAnywhere = !!v.trackPreviewAnywhere
+			else if (v.track_preview_anywhere !== undefined) scTrackPreviewAnywhere = v.track_preview_anywhere === "1" || v.track_preview_anywhere === 1 || v.track_preview_anywhere === true
 			if (v.syncGuardPct !== undefined) scSyncGuardPct = parseInt(v.syncGuardPct) || 0
 			else if (v.sync_guard_pct !== undefined) scSyncGuardPct = parseInt(v.sync_guard_pct) || 0
 			if (v.stagelinqTimeout !== undefined) scStagelinqTimeout = parseInt(v.stagelinqTimeout) || 5
@@ -7958,6 +7966,8 @@ SERVICES_MAIN = """
 		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
 		scBpmDecimals = 2
 		scTracklistWaveform = true
+		root.scSoundSwitchQuickAccess = false
+		root.scTrackPreviewAnywhere = false
 		root.scRbLibraryView = "folders"
 		root.scReadOnlyMedia = "ask"
 		root.scProfileLoadMode = "ask"
@@ -7995,6 +8005,8 @@ SERVICES_MAIN = """
 			const val = line.slice(eq + 1).trim()
 			if (key === "browser_dual_column") root.scDualColumn = val === "1"
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
+			else if (key === "sound_switch_quick_access") root.scSoundSwitchQuickAccess = val === "1" || val === "true"
+			else if (key === "track_preview_anywhere") root.scTrackPreviewAnywhere = val === "1" || val === "true"
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "read_only_media") root.scReadOnlyMedia = root.scNormalizeReadOnlyMedia(val)
@@ -11243,6 +11255,7 @@ INSTANT_STEMS_ENTRY = switch_entry("Instant Stems", "scInstantStems", "instantSt
 # for objectName ControlCenter_LiveStream (it was a Control Center tile up to #50).
 SERVICES_ENTRIES = (QUALITY_ENTRY + INSTANT_STEMS_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
+    + switch_entry("SoundSwitch Quick Access", "scSoundSwitchQuickAccess", "soundSwitchQuickAccess", '\t\t\tvisible: !!(Config.integrations && Config.integrations.soundSwitch) && root.scBoard !== "JP20" && root.scBoard !== "JP21"\n')
     + """\t\tText {\n\t\t\tvisible: !root.scHasMixer\n\t\t\tLayout.fillWidth: true\n\t\t\tleftPadding: 24; rightPadding: 24\n\t\t\twrapMode: Text.WordWrap\n\t\t\tcolor: "#9a9a9a"\n\t\t\tfont.pixelSize: 16\n\t\t\ttext: "No internal mixer: records shared set tracklist across linked players (:8080)"\n\t\t},\n"""
     + switch_entry("Auto Tracklist on Record", "scAutoTracklist", "autoTracklist", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Pro DJ Link", "scProlinkShare", "prolinkShare", '\t\t\tvisible: !root.scOff("rb-bridge")\n')
@@ -11683,7 +11696,7 @@ APFS_SHADOW_ENTRY = switch_entry("APFS drives (read-only, experimental)", "scApf
     1,
 )
 
-LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY + READ_ONLY_MEDIA_ENTRY + APFS_SHADOW_ENTRY + ANALYZER_ENTRY
+LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + switch_entry("Track Preview Anywhere", "scTrackPreviewAnywhere", "trackPreviewAnywhere") + RB_LIBRARY_VIEW_ENTRY + READ_ONLY_MEDIA_ENTRY + APFS_SHADOW_ENTRY + ANALYZER_ENTRY
 
 CUE_COUNTDOWN_ENTRY = switch_entry("Cue Countdown", "scCueCountdown", "cueCountdown")
 
@@ -17476,7 +17489,9 @@ def edits(dev: bool):
         # while Settings -> Mixer keeps Off / All Faders / Upfader Only synced with it.
         v + "StatusBar/LegacyStatusBar.qml": [
             ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null",
-             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null")],
+             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null"),
+            ("            BluetoothIndicator {\n                dividerVisible: statusBar.dividersVisible\n            }\n            WifiIndicator {",
+             "            BluetoothIndicator {\n                dividerVisible: statusBar.dividersVisible\n            }\n            SoundSwitchButton {\n                dividerVisible: statusBar.dividersVisible\n            }\n            WifiIndicator {")],
         v + "StatusBar/SideScreenStatusBar.qml": [
             ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null",
              EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null")],
@@ -20771,6 +20786,32 @@ def edits(dev: bool):
     for rel, fixes in scaled.items():
         assert not isinstance(out.get(rel), str), rel
         out.setdefault(rel, []).extend(fixes)
+    out[v + "StatusBar/Buttons/SoundSwitchButton.qml"] = '''import QtQuick 2.12
+import Planck 1.0
+import EngineOS.UI.Style 1.0
+import UIKit.Elements 1.0
+import UIKit.Compounds 1.0
+
+StatusBarButton {
+    id: soundSwitchButton
+    objectName: "StatusBar_SoundSwitchButton"
+    readonly property var soundSwitchView: Planck.getProperty("/GUI/SoundSwitchView")
+    readonly property bool supported: !!Config.integrations && !!Config.integrations.soundSwitch
+    readonly property bool dedicatedLightingButtons: typeof root !== "undefined" && root && (root.scBoard === "JP20" || root.scBoard === "JP21")
+    visible: supported && !dedicatedLightingButtons && typeof root !== "undefined" && root && !!root.scSoundSwitchQuickAccess
+    iconSize: 48
+    iconItem: Image {
+        source: Qt.resolvedUrl("../Indicators/img/icon_soundswitch.png")
+        fillMode: Image.PreserveAspectFit
+        smooth: true
+    }
+    onClicked: {
+        const controlCenter = PlanckGUI.views.controlCenter
+        if (controlCenter) controlCenter.close()
+        if (soundSwitchView && soundSwitchView.translator) soundSwitchView.translator.state = true
+    }
+}
+'''
     for rel, fixes in legacy_qml_fixes().items():
         assert not isinstance(out.get(rel), str), rel  # a whole-file replacement already owns it
         out.setdefault(rel, []).extend(fixes)
@@ -22261,14 +22302,22 @@ def legacy_qml_fixes():
                 "                        if (!inAlbumArt) {\n"
                 "                            const barLength = mainInfo.width - albumArtImageItem.width\n"
                 "                            if (barLength > 0) {\n"
-                "                                if (previewItem.isListening) {\n"
+                "                                const anywhere = typeof root !== \"undefined\" && root && !!root.scTrackPreviewAnywhere\n"
+                "                                const waveformPoint = overviewItem.mapFromItem(row, mouse.x, mouse.y)\n"
+                "                                const inPreviewWaveform = overviewItem.visible &&\n"
+                "                                    overviewItem.contains(Qt.point(waveformPoint.x, waveformPoint.y))\n"
+                "                                if (previewItem.isListening && !anywhere) {\n"
                 "                                    const positionToSet = Math.max(0, Math.min(1, (mouse.x - albumArtImageItem.width) / barLength))\n"
                 "                                    previewItem.scPendingSeek = -1\n"
                 "                                    Planck.getProperty(\"/Client/Librarian/Preview/Position\").translator.value = positionToSet\n"
+                "                                } else if (previewItem.isListening && inPreviewWaveform && overviewItem.width > 0) {\n"
+                "                                    const positionToSet = Math.max(0, Math.min(1, waveformPoint.x / overviewItem.width))\n"
+                "                                    previewItem.scPendingSeek = -1\n"
+                "                                    Planck.getProperty(\"/Client/Librarian/Preview/Position\").translator.value = positionToSet\n"
+                "                                } else if (previewItem.isListening || (anywhere && !inPreviewWaveform)) {\n"
+                "                                    previewItem.scPendingSeek = -1\n"
+                "                                    previewItem.pressed()\n"
                 "                                } else {\n"
-                "                                    const waveformPoint = overviewItem.mapFromItem(row, mouse.x, mouse.y)\n"
-                "                                    const inPreviewWaveform = overviewItem.visible &&\n"
-                "                                        overviewItem.contains(Qt.point(waveformPoint.x, waveformPoint.y))\n"
                 "                                    if (inPreviewWaveform && overviewItem.width > 0) {\n"
                 "                                        const positionToSet = Math.max(0, Math.min(1, waveformPoint.x / overviewItem.width))\n"
                 "                                        previewItem.scPendingSeek = positionToSet\n"
