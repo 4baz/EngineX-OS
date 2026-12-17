@@ -427,6 +427,50 @@ func TestHotCuesRefusedOnReadOnlyMedia(t *testing.T) {
 	}
 }
 
+func TestHotCuesPropagatesMDBStatError(t *testing.T) {
+	mediaRoot := t.TempDir()
+	driveName := "BAD_STAT_DRIVE"
+	driveDir := filepath.Join(mediaRoot, driveName)
+	dbDir := filepath.Join(driveDir, "Engine Library", "Database2")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A self-referencing m.db symlink causes os.Stat(m.db) to fail with ELOOP
+	// (a non-ErrNotExist error even when tests run as root) while dbDir stays writable.
+	if err := os.Symlink("m.db", filepath.Join(dbDir, "m.db")); err != nil {
+		t.Fatal(err)
+	}
+
+	ui := New(Config{
+		AccessToken: "test-token",
+		MediaRoot:   mediaRoot,
+		UIDir:       t.TempDir(),
+		StateDir:    t.TempDir(),
+	}, nil)
+	defer ui.Close()
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	body, _ := json.Marshal(map[string]any{
+		"drive":   driveName,
+		"trackId": 10,
+		"index":   0,
+		"label":   "Drop",
+		"color":   "#E53935",
+	})
+	resp, err := srv.Client().Post(srv.URL+"/v1/enginex/hotcues", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 {
+		t.Fatalf("expected 409 Conflict on m.db stat error, got %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(dbDir, "enginex_hotcues.json")); !os.IsNotExist(err) {
+		t.Fatalf("sidecar must not be published when m.db stat fails: %v", err)
+	}
+}
+
 func binaryWriteBigEndian(buf *bytes.Buffer, v any) error {
 	switch val := v.(type) {
 	case uint64:

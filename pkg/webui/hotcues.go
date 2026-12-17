@@ -195,8 +195,12 @@ func readHotCuesFromDB(dbPath string, trackID int64) ([]HotCueSlot, bool) {
 // The caller holds the volume's lock in ctx.
 func (s *Server) syncHotCueToDB(ctx context.Context, driveDir string, trackID int64, slotIndex int, label, colorHex string, posMS *float64) (bool, error) {
 	dbPath := filepath.Join(driveDir, "Engine Library", "Database2", "m.db")
-	if st, err := os.Stat(dbPath); err != nil || st.Size() == 0 {
-		return false, nil
+	st, err := os.Stat(dbPath)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && st.Size() == 0) {
+		return false, nil // sidecar-only drive
+	}
+	if err != nil {
+		return false, err
 	}
 	if enginedb.LibraryInUse(driveDir) {
 		err := enginedb.QueuePending(ctx, driveDir, func(p *enginedb.Pending) {
