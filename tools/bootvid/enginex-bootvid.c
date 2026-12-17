@@ -281,6 +281,7 @@ static int run_shm(int argc, char **argv) {
     const char *sentinel_path = NULL;
     double max_sec = 20.0;
     int threads = 1;
+    int start_delay_ms = 0;
     int no_pace = 0;
     int no_wait_start = 0;
 
@@ -291,6 +292,8 @@ static int run_shm(int argc, char **argv) {
             max_sec = atof(argv[++i]);
         } else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
             threads = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--start-delay-ms") == 0 && i + 1 < argc) {
+            start_delay_ms = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--no-pace") == 0) {
             no_pace = 1;
         } else if (strcmp(argv[i], "--no-wait-start") == 0) {
@@ -302,6 +305,8 @@ static int run_shm(int argc, char **argv) {
     }
     if (max_sec < 1.0) max_sec = 1.0;
     if (max_sec > 120.0) max_sec = 120.0;
+    if (start_delay_ms < 0) start_delay_ms = 0;
+    if (start_delay_ms > 30000) start_delay_ms = 30000;
 
     pid_t initial_ppid = getppid();
     (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
@@ -414,9 +419,14 @@ static int run_shm(int argc, char **argv) {
         }
     }
 
-    uint64_t t0_ns = now_ns();
-    /* Extend deadline from display start so slow Qt startup never truncates the video early. */
-    uint64_t play_deadline_ns = t0_ns + (uint64_t)(max_sec * 1e9);
+    uint64_t t_bind_ns = now_ns();
+    uint64_t delay_ns = (uint64_t)start_delay_ms * 1000000ull;
+    /* Extend deadline from display start so slow Qt startup + prologue never truncates the video. */
+    uint64_t play_deadline_ns = t_bind_ns + delay_ns + (uint64_t)(max_sec * 1e9);
+    if (!no_pace && delay_ns > 0 && !g_stop && !__atomic_load_n(&hdr->stop_req, __ATOMIC_ACQUIRE)) {
+        (void)sleep_until_ns(t_bind_ns + delay_ns, play_deadline_ns, hdr, NULL);
+    }
+    uint64_t t0_ns = t_bind_ns + delay_ns;
     uint64_t frame_idx = 1;
     uint32_t cur_slot = 0;
 

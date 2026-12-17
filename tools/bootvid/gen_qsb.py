@@ -20,14 +20,14 @@ import sys
 import zlib
 
 # Core BT.709 limited-range YUV420P->RGB body shared across GLSL ES 1.00, GLSL 1.20, GLSL 1.50.
-_YUV_MAIN_BODY = """    vec2 tc = clamp(qt_TexCoord0, vec2(0.002), vec2(0.998));
-    vec2 yUv = vec2(tc.x, min(tc.y * 0.6666667, 0.6650));
-    vec2 uUv = clamp(vec2(tc.x * 0.5, 0.6666667 + tc.y * 0.3333333), vec2(0.0016, 0.6684), vec2(0.4984, 0.9984));
-    vec2 vUv = clamp(vec2(0.5 + tc.x * 0.5, 0.6666667 + tc.y * 0.3333333), vec2(0.5016, 0.6684), vec2(0.9984, 0.9984));
+_YUV_MAIN_BODY = """    vec2 tc = clamp(qt_TexCoord0, vec2(0.0006, 0.0009), vec2(0.9994, 0.9991));
+    vec2 yUv = vec2(tc.x, min(tc.y * 0.6666667, 0.6658));
+    vec2 uUv = clamp(vec2(tc.x * 0.5, 0.6666667 + tc.y * 0.3333333), vec2(0.0011, 0.6675), vec2(0.4989, 0.9992));
+    vec2 vUv = clamp(vec2(0.5 + tc.x * 0.5, 0.6666667 + tc.y * 0.3333333), vec2(0.5011, 0.6675), vec2(0.9989, 0.9992));
     {mp}float y = ({tex}(source, yUv).r - 0.0627451) * 1.1643836;
     {mp}float u = {tex}(source, uUv).r - 0.5019608;
     {mp}float v = {tex}(source, vUv).r - 0.5019608;
-    {mp}vec3 rgb = clamp({mp}vec3(
+    {mp}vec3 rgb = clamp(vec3(
         y + 1.7927411 * v,
         y - 0.2132486 * u - 0.5329093 * v,
         y + 2.1124018 * u

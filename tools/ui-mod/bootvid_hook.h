@@ -364,12 +364,15 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     if (!threads_arg || !threads_arg[0]) threads_arg = "1";
 #endif
     const char *max_sec_arg = getenv("ENGINEX_BOOTVID_MAX_SEC");
-    if (!max_sec_arg || !max_sec_arg[0]) max_sec_arg = "25";
+    if (!max_sec_arg || !max_sec_arg[0]) max_sec_arg = "30";
+
+    const char *delay_arg = getenv("ENGINEX_BOOTVID_START_DELAY_MS");
+    if (!delay_arg || !delay_arg[0]) delay_arg = "5000";
 
     const char *no_wait_env = getenv("ENGINEX_BOOTVID_NO_WAIT");
     int no_wait = (no_wait_env && no_wait_env[0] == '1');
 
-    char *argv_spawn[12];
+    char *argv_spawn[16];
     int argc_spawn = 0;
     argv_spawn[argc_spawn++] = bin;
     argv_spawn[argc_spawn++] = (char *)"shm";
@@ -381,6 +384,8 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     argv_spawn[argc_spawn++] = (char *)threads_arg;
     argv_spawn[argc_spawn++] = (char *)"--max-sec";
     argv_spawn[argc_spawn++] = (char *)max_sec_arg;
+    argv_spawn[argc_spawn++] = (char *)"--start-delay-ms";
+    argv_spawn[argc_spawn++] = (char *)delay_arg;
     if (no_wait) argv_spawn[argc_spawn++] = (char *)"--no-wait-start";
     argv_spawn[argc_spawn] = NULL;
 
@@ -405,8 +410,8 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     g_bv.child_pid = pid;
     g_bv.init_done = 1;
     __atomic_store_n(&g_bv_active, 1, __ATOMIC_RELEASE);
-    fprintf(stderr, "engine-ui-hook: bootvid started (pid=%ld clip=%s threads=%s)\n",
-            (long)pid, clip, threads_arg);
+    fprintf(stderr, "engine-ui-hook: bootvid started (pid=%ld clip=%s threads=%s delay=%sms)\n",
+            (long)pid, clip, threads_arg, delay_arg);
     pthread_mutex_unlock(&g_bv_mu);
     return 1;
 }
