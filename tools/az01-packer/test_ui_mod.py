@@ -1965,6 +1965,77 @@ assert.deepStrictEqual(calls, ['fxUnit=3&fxMode=0', 'fxUnit=4&fxMode=0'],
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_fx_type_change_during_track_load_reconciles_unmap_after_guard_issue481(self):
+        # #481: clearing scFxSelected during the 750 ms track-load guard without
+        # marking scFxNeedsUnmap and reconciling on guard expiry leaves DSP stuck
+        # on the old PX effect while the UI shows a stock effect.
+        qml = bp.FX_CONTROLLER
+        self.assertIn("onTriggered: root.scFxClearTrackLoadGuard()", qml)
+        self.assertIn("function scFxClearTrackLoadGuard()", qml)
+        handler = qml.split("onScFxTypeNameChanged: {", 1)[1].split("\n    }", 1)[0]
+        clear_fn = qml.split("function scFxClearTrackLoadGuard() {", 1)[1].split("\n    }", 1)[0]
+
+        script = f"""
+const assert = require('assert');
+let calls = [];
+function scCall(arg) {{ calls.push(arg); }}
+function makeCtrl(typeName) {{
+  const c = {{
+    scFxSelected: 31, scFxIndex: 31, scFxBusy: false, scFxNeedsUnmap: false,
+    scFxTypeName: typeName, djFxView: {{ selectionIndex: 4 }},
+    scFxTargets() {{ return [{{unit: 3}}, {{unit: 4}}]; }},
+    scFxPublishIndex() {{}},
+  }};
+  c.onTypeChanged = function() {{
+    let scFxSelected = c.scFxSelected, scFxIndex = c.scFxIndex, scFxBusy = c.scFxBusy;
+    let scFxNeedsUnmap = c.scFxNeedsUnmap, scFxTypeName = c.scFxTypeName;
+    const djFxView = c.djFxView;
+    const scFxTargets = () => c.scFxTargets();
+    const scFxPublishIndex = () => c.scFxPublishIndex();
+    try {{
+      {handler}
+    }} finally {{
+      c.scFxSelected = scFxSelected; c.scFxIndex = scFxIndex; c.scFxNeedsUnmap = scFxNeedsUnmap;
+    }}
+  }};
+  return c;
+}}
+let scFxTrackLoadGuard = true;
+const ctrl = makeCtrl('Echo');
+const scFxControllers = [ctrl];
+const root = {{
+  get scFxTrackLoadGuard() {{ return scFxTrackLoadGuard; }},
+  set scFxTrackLoadGuard(v) {{ scFxTrackLoadGuard = v; }},
+  scCall,
+}};
+function scFxClearTrackLoadGuard() {{ {clear_fn} }}
+
+// 1) Stock FX change inside the 750 ms load window defers unmap but arms scFxNeedsUnmap.
+ctrl.onTypeChanged();
+assert.strictEqual(ctrl.scFxSelected, -1);
+assert.strictEqual(ctrl.scFxNeedsUnmap, true, 'must keep scFxNeedsUnmap armed so scFxCommit barrier is not skipped');
+assert.deepStrictEqual(calls, [], 'must not send fxMode=0 while track-load guard is active');
+
+// 2) Guard expiry reconciles the pending unmap if a stock effect is still shown.
+scFxClearTrackLoadGuard();
+assert.strictEqual(scFxTrackLoadGuard, false);
+assert.strictEqual(ctrl.scFxNeedsUnmap, false);
+assert.deepStrictEqual(calls, ['fxUnit=3&fxMode=0', 'fxUnit=4&fxMode=0']);
+
+// 3) Transient glitch that settled back to Flanger before guard expiry does not unmap.
+calls = [];
+scFxTrackLoadGuard = true;
+ctrl.scFxSelected = 31; ctrl.scFxNeedsUnmap = false; ctrl.scFxTypeName = 'Echo';
+ctrl.onTypeChanged();
+assert.strictEqual(ctrl.scFxNeedsUnmap, true);
+ctrl.scFxTypeName = 'Flanger';
+scFxClearTrackLoadGuard();
+assert.deepStrictEqual(calls, [], 'settled Flanger carrier must not be unmapped on guard expiry');
+assert.strictEqual(ctrl.scFxNeedsUnmap, true, 'scFxNeedsUnmap stays armed for any later stock selection');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_prime4_fx_selector_browsing_and_oled_mapping_issue285(self):
         qml = bp.FX_CONTROLLER
         self.assertIn('id: scFxAutoCommit', qml)
@@ -3051,6 +3122,51 @@ function scRequestFxLedReplay() {
 assert.strictEqual(guiRoot.children.length, 0);
 assert.strictEqual(scRequestFxLedReplay(), true);
 assert.strictEqual(sent, 1, 'assignment-side FX LED receives the replay pulse');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_djfx_activate_rebinds_late_fx_led_replay_property_issue481(self):
+        # #481: the controller assignment engine can instantiate DJFxActivate.qml
+        # before EmbeddedMain creates /GUI/Scripted/EngineXFxLedReplay. A readonly
+        # one-shot lookup stays null forever; a self-stopping timer must rebind
+        # once the GUI property exists and then stop running.
+        rel = "ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml"
+        assignment_patch = "\n".join(new for _old, new in bp.edits(False)[rel])
+        self.assertNotIn("readonly property var scFxLedReplay:", assignment_patch)
+        self.assertIn('property var scFxLedReplay: Planck.getProperty("/GUI/Scripted/EngineXFxLedReplay")', assignment_patch)
+        self.assertIn("id: scFxLedReplayBind", assignment_patch)
+        self.assertIn("running: !(fxLEDsItem.scFxLedReplay && fxLEDsItem.scFxLedReplay.translator)", assignment_patch)
+        self.assertIn('onTriggered: fxLEDsItem.scFxLedReplay = Planck.getProperty("/GUI/Scripted/EngineXFxLedReplay")', assignment_patch)
+
+        script = """
+const assert = require('assert');
+let prop = null, sent = 0, listeners = [];
+const Planck = {
+  getProperty(path) { return path === '/GUI/Scripted/EngineXFxLedReplay' ? prop : null; },
+  createProperty() {
+    const tr = { _state: false, get state() { return this._state; }, set state(v) { this._state = v; listeners.forEach(fn => fn()); } };
+    prop = { translator: tr };
+    return prop;
+  },
+};
+const fxLEDsItem = { scFxLedReplay: Planck.getProperty('/GUI/Scripted/EngineXFxLedReplay') };
+const timerRunning = () => !(fxLEDsItem.scFxLedReplay && fxLEDsItem.scFxLedReplay.translator);
+const target = () => (fxLEDsItem.scFxLedReplay && fxLEDsItem.scFxLedReplay.translator ? fxLEDsItem.scFxLedReplay.translator : null);
+const fxLEDOutput = { send() { sent++; } };
+listeners.push(() => { const t = target(); if (t && t.state) fxLEDOutput.send(); });
+
+// Cold boot: assignment instantiates DJFxActivate before EmbeddedMain creates the property.
+assert.strictEqual(fxLEDsItem.scFxLedReplay, null);
+assert.strictEqual(timerRunning(), true);
+// EmbeddedMain now creates EngineXFxLedReplay; one timer tick binds and stops.
+Planck.createProperty();
+fxLEDsItem.scFxLedReplay = Planck.getProperty('/GUI/Scripted/EngineXFxLedReplay');
+assert.strictEqual(timerRunning(), false, 'rebind timer must stop once translator is bound');
+// Replay pulse now reaches fxLEDOutput.send().
+prop.translator.state = false;
+prop.translator.state = true;
+assert.strictEqual(sent, 1);
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)

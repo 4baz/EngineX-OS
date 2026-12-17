@@ -69,7 +69,17 @@ FX_CONTROLLER = r'''
     Timer {
         id: scFxTrackLoadGuardTimer
         interval: 750
-        onTriggered: root.scFxTrackLoadGuard = false
+        onTriggered: root.scFxClearTrackLoadGuard()
+    }
+    function scFxClearTrackLoadGuard() {
+        scFxTrackLoadGuard = false
+        for (let i = 0; i < scFxControllers.length; ++i) {
+            const c = scFxControllers[i]
+            if (!c || !c.scFxNeedsUnmap || c.scFxSelected >= 0 || c.scFxBusy || c.scFxTypeName === "Flanger") continue
+            c.scFxNeedsUnmap = false
+            const ts = c.scFxTargets()
+            for (let j = 0; j < ts.length; ++j) scCall("fxUnit=" + ts[j].unit + "&fxMode=0")
+        }
     }
     function scFxMarkTrackLoad() {
         scFxTrackLoadGuard = true
@@ -152,7 +162,7 @@ FX_CONTROLLER = r'''
         if (scFxSelected >= 0 && !scFxBusy && scFxTypeName !== "Flanger") {
             scFxSelected = -1; scFxIndex = djFxView ? djFxView.selectionIndex : -1
             scFxPublishIndex()
-            if (root.scFxTrackLoadGuard) return
+            if (root.scFxTrackLoadGuard) { scFxNeedsUnmap = true; return }
             const ts = scFxTargets()
             for (let i = 0; i < ts.length; ++i) root.scCall("fxUnit=" + ts[i].unit + "&fxMode=0")
         }
@@ -21729,7 +21739,14 @@ def edits(dev: bool):
         (
             "                readonly property bool inDJMode: module.isGlobal || mixerChannel.inDJMode\n\n                OutputAssignment {\n                    objectName: \"FX Enable LED %1\".arg(nameSuffix).trim()\n",
             "                readonly property bool inDJMode: module.isGlobal || mixerChannel.inDJMode\n"
-            "                readonly property var scFxLedReplay: Planck.getProperty(\"/GUI/Scripted/EngineXFxLedReplay\")\n\n"
+            "                property var scFxLedReplay: Planck.getProperty(\"/GUI/Scripted/EngineXFxLedReplay\")\n\n"
+            "                Timer {\n"
+            "                    id: scFxLedReplayBind\n"
+            "                    interval: 500\n"
+            "                    repeat: true\n"
+            "                    running: !(fxLEDsItem.scFxLedReplay && fxLEDsItem.scFxLedReplay.translator)\n"
+            "                    onTriggered: fxLEDsItem.scFxLedReplay = Planck.getProperty(\"/GUI/Scripted/EngineXFxLedReplay\")\n"
+            "                }\n\n"
             "                OutputAssignment {\n                    id: fxLEDOutput\n                    objectName: \"FX Enable LED %1\".arg(nameSuffix).trim()\n",
         ),
         (
