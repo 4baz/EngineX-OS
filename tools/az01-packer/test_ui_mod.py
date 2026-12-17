@@ -3015,19 +3015,42 @@ assert.strictEqual(vfx.enabled, false);
         self.assertIn("if (m <= 3) {\n        target = 1;", hook)
         self.assertIn("if (target < 2) target = 2;", hook)
 
-    def test_jp21_fx_led_resends_when_engine_active_changes_issue481(self):
+    def test_jp21_fx_led_replay_crosses_the_assignment_engine_boundary_issue481(self):
         main = bp.SERVICES_MAIN
-        self.assertIn("function scResendFxLeds()", main)
-        self.assertIn("Qt.callLater(root.scResendFxLeds)", main)
-        self.assertIn('indexOf("FX Enable LED") === 0', main)
-        fn = main.split("function scResendFxLeds() {", 1)[1].split("\n\t}\n\tfunction scClearLoadedFx", 1)[0]
-        script = f"""
+        self.assertIn('Planck.createProperty("EngineXFxLedReplay", false, 3)', main)
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXFxLedReplay")', main)
+        self.assertIn("function scRequestFxLedReplay()", main)
+        self.assertIn("Qt.callLater(root.scRequestFxLedReplay)", main)
+        # A GUI-root tree walk is the invalid proof: stock FX Enable LED objects
+        # are created by the assignment engine and are absent from this tree.
+        self.assertNotIn('indexOf("FX Enable LED") === 0', main)
+
+        rel = "ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml"
+        assignment_changes = bp.edits(False)[rel]
+        assignment_patch = "\n".join(new for _old, new in assignment_changes)
+        self.assertIn('import Planck 1.0', assignment_patch)
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXFxLedReplay")', assignment_patch)
+        self.assertIn("fxLEDOutput.send()", assignment_patch)
+        self.assertIn("function onStateChanged()", assignment_patch)
+        self.assertIn('typeof globalConfig !== "undefined" && globalConfig', assignment_patch)
+
+        # Model the real split: the GUI root has no assignment children, while
+        # the assignment engine owns the LED. Only the shared property pulse can
+        # reach the LED's stock send() method.
+        script = """
 const assert = require('assert');
-let sent = 0;
-const root = {{ children: [{{ objectName: 'FX Enable LED 1', send() {{ sent++; }} }}] }};
-function scResendFxLeds() {{ {fn} }}
-scResendFxLeds();
-assert.strictEqual(sent, 1, 'load-time FX LED replay uses the stock assignment send path');
+let sent = 0, state = false, listeners = [];
+const guiRoot = {children: []};
+const assignmentLed = {send() { sent++; }};
+listeners.push(() => { if (state) assignmentLed.send(); });
+function scRequestFxLedReplay() {
+  state = false; for (const f of listeners) f();
+  state = true; for (const f of listeners) f();
+  return true;
+}
+assert.strictEqual(guiRoot.children.length, 0);
+assert.strictEqual(scRequestFxLedReplay(), true);
+assert.strictEqual(sent, 1, 'assignment-side FX LED receives the replay pulse');
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -3035,12 +3058,14 @@ assert.strictEqual(sent, 1, 'load-time FX LED replay uses the stock assignment s
     def test_jp21_fx_led_replay_matches_real_engine_load_sequence_issue481(self):
         main = bp.SERVICES_MAIN
         clear = extract_qml_js_block(main, "function scClearLoadedFx(")
-        replay = main.split("function scResendFxLeds() {", 1)[1].split("\n\t}\n\tfunction scClearLoadedFx", 1)[0]
+        request = extract_qml_js_block(main, "function scRequestFxLedReplay(")
         script = f"""
 const assert = require('assert');
 let active = {{state:true}}, sent = 0, setting = false, brightness = 100;
 const led = {{objectName:'FX Enable LED 1', send() {{ sent++; this.ledValue = active.state ? 127 : 1; }}, ledValue:127}};
-const root = {{scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false, children:[led], scTr() {{ return active; }}, scResendFxLeds() {{ {replay} }}}};
+let bridgeState = false;
+const replay = {{translator: {{get state() {{ return bridgeState; }}, set state(v) {{ bridgeState = !!v; if (bridgeState) led.send(); }}}}}};
+const root = {{scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false, scFxLedReplayProp:replay, scTr() {{ return active; }}, scRequestFxLedReplay() {{ {request} }}}};
 function scClearLoadedFx(deck) {{ {clear} }}
 for (const b of [100, 50]) for (const off of [false, true]) {{
   brightness = b; root.scFxOffOnLoad = off;
@@ -3053,8 +3078,9 @@ for (const b of [100, 50]) for (const off of [false, true]) {{
     assert.strictEqual(led.ledValue, 127);
   }}
 }}
-assert.strictEqual(sent, 180, 'every load-off and delayed user press produced stock LED output');
-console.log('FX481 real-sequence replay PASS loads=120 brightness=100,50 sends=180');
+assert.strictEqual(sent, 180, 'every load replay and delayed user press produced stock LED output');
+assert.strictEqual(replay.translator.state, true, 'load replay leaves the shared bridge asserted');
+console.log('FX481 real-sequence replay PASS loads=120 brightness=100,50 pulses=60 sends=180');
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -11687,7 +11713,7 @@ assert.equal(activeWait.aborted, true);
         fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scClearLoadedFx(")
         subprocess.run(["node", "-e", """
 const assert = require('assert');
-const root = {scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false, scResendFxLeds() {}};
+const root = {scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false, scRequestFxLedReplay() {}};
 const fx = {state:true};
 root.scTr = path => {assert.equal(path, '/Engine/Mixer/Channel2/DJFx/Active'); return fx};
 function scClearLoadedFx(deck) {""" + fn + """}

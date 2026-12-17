@@ -5414,16 +5414,19 @@ SERVICES_MAIN = """
 	property int scLedBrightness: 100
 	property int scUIScale: 100
 	property bool scFxOffOnLoad: false
-	function scResendFxLeds() {
-		const seen = new Set()
-		function walk(o) {
-			if (!o || seen.has(o)) return
-			seen.add(o)
-			if (String(o.objectName || "").indexOf("FX Enable LED") === 0 && typeof o.send === "function") o.send()
-			if (o.children) for (let i = 0; i < o.children.length; ++i) walk(o.children[i])
-			if (o.contentItem && o.contentItem !== o) walk(o.contentItem)
-		}
-		walk(root)
+	// Assignment modules run in a separate QML engine, so the GUI tree cannot
+	// walk to the stock FX Enable LED objects. Pulse a shared property instead;
+	// the patched assignment-side DJFxActivate.qml re-sends its own output.
+	readonly property var scFxLedReplayRef: Planck.createProperty("EngineXFxLedReplay", false, 3)
+	readonly property var scFxLedReplayProp: scFxLedReplayRef && Planck.getProperty("/GUI/Scripted/EngineXFxLedReplay")
+	function scRequestFxLedReplay() {
+		const p = root.scFxLedReplayProp && root.scFxLedReplayProp.translator
+			? root.scFxLedReplayProp : Planck.getProperty("/GUI/Scripted/EngineXFxLedReplay")
+		const t = p && p.translator
+		if (!t) return false
+		t.state = false
+		t.state = true
+		return true
 	}
 	function scClearLoadedFx(deck) {
 		if (!root.scFxOffOnLoad || !root.scUiLoaded || !root.scHasMixer) return
@@ -5432,10 +5435,10 @@ SERVICES_MAIN = """
 		if (active && active.state) {
 			active.state = false
 			// The stock FX Enable LED assignment sends its initial value on
-			// construction.  This load-time state change bypasses that button
-			// event, so replay the stock assignment output after its binding settles.
-			if (typeof Qt !== "undefined" && Qt.callLater) Qt.callLater(root.scResendFxLeds)
-			else root.scResendFxLeds()
+			// construction. This load-time state change bypasses that button
+			// event, so ask the assignment-side object to replay after binding settles.
+			if (typeof Qt !== "undefined" && Qt.callLater) Qt.callLater(root.scRequestFxLedReplay)
+			else root.scRequestFxLedReplay()
 		}
 	}
 	property bool scStemsEqMode: false
@@ -21201,6 +21204,43 @@ def edits(dev: bool):
                 ]
                 readonly property string scCustomName: scPxIndex >= 0 && scPxIndex < scAllNames.length ? scAllNames[scPxIndex] : ""
                 readonly property string fxType: scCustomName !== "" ? scCustomName : fxConfig.channel[modelData].fxType"""),
+    ]
+    # #481: DJFxActivate.qml is instantiated by the controller assignment QML
+    # engine, separate from EmbeddedMain's GUI engine. A load-time Active write
+    # therefore cannot reach its OutputAssignment by walking GUI children.
+    # Listen to the shared scripted property in each stock FX LED item and call
+    # that item's own send(), preserving the stock LED calculation and transport.
+    out["ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml"] = [
+        (
+            "import QtQuick 2.12\n",
+            "import QtQuick 2.12\nimport Planck 1.0\n",
+        ),
+        (
+            "            enabled: (module.fxActivateType !== FxActivateType.Button || !globalConfig.shift) &&\n",
+            "            enabled: (module.fxActivateType !== FxActivateType.Button || !(typeof globalConfig !== \"undefined\" && globalConfig) || !globalConfig.shift) &&\n",
+        ),
+        (
+            "                    enabled: !fxConfig.hasFxDisplays && fxExtrasItem.inDJMode && globalConfig.shift\n",
+            "                    enabled: !fxConfig.hasFxDisplays && fxExtrasItem.inDJMode && typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.shift\n",
+        ),
+        (
+            "                readonly property bool inDJMode: module.isGlobal || mixerChannel.inDJMode\n\n                OutputAssignment {\n                    objectName: \"FX Enable LED %1\".arg(nameSuffix).trim()\n",
+            "                readonly property bool inDJMode: module.isGlobal || mixerChannel.inDJMode\n"
+            "                readonly property var scFxLedReplay: Planck.getProperty(\"/GUI/Scripted/EngineXFxLedReplay\")\n\n"
+            "                OutputAssignment {\n                    id: fxLEDOutput\n                    objectName: \"FX Enable LED %1\".arg(nameSuffix).trim()\n",
+        ),
+        (
+            "                    Component.onCompleted: send()\n                }\n",
+            "                    Component.onCompleted: send()\n                }\n\n"
+            "                Connections {\n"
+            "                    target: fxLEDsItem.scFxLedReplay && fxLEDsItem.scFxLedReplay.translator\n"
+            "                        ? fxLEDsItem.scFxLedReplay.translator : null\n"
+            "                    ignoreUnknownSignals: true\n"
+            "                    function onStateChanged() {\n"
+            "                        if (target && target.state) fxLEDOutput.send()\n"
+            "                    }\n"
+            "                }\n",
+        ),
     ]
     out["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectKnob.qml"] = [
         ("        Item {\n", "        Item {\n" + FX_KNOB),
