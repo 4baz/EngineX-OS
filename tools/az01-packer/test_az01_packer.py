@@ -1767,6 +1767,70 @@ if __name__ == '__main__':
 
 
 class Rename234UpgradeTests(unittest.TestCase):
+    def test_234_failed_publication_keeps_legacy_data_and_retries(self):
+        # migrate_values runs on the left of ||, so even sh -e ignores a bare failed mv.
+        for rel in ('system/var/overlay/lib/alsa/conf.d', 'system/var-lib/alsa/conf.d', 'accounts'):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                data = Path(tmp) / 'data'
+                new = data / 'enginex'
+                new.mkdir(parents=True)
+                alias = data / legacy.DATA_NAME
+                alias.symlink_to(new)
+                if rel == 'accounts':
+                    src = dst = data / 'StreamingAccounts.json'
+                    old_text = '{"TIDAL":"' + legacy.PROJECT + '-token","Other":"saved"}\n'
+                    expected = '{"TIDAL":"enginex","Other":"saved"}\n'
+                else:
+                    (data / rel).mkdir(parents=True)
+                    src = data / rel / legacy.ALSA_FILE
+                    dst = data / rel / '99-enginex.conf'
+                    old_text = f'lib "{alias}/bundle/lib/hook.so"\n'
+                    expected = f'lib "{new}/bundle/lib/hook.so"\n'
+                src.write_text(old_text)
+                src.chmod(0o600)
+                script = az.MIGRATE.replace('/data', str(data))
+                fail_mv = 'mv() { [ "$2" != "$fail_at" ] || return 1; command mv "$@"; }\n'
+                result = subprocess.run(['sh', '-eu', '-c', fail_mv + script],
+                                        env={**os.environ, 'fail_at': str(dst)}, capture_output=True)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(src.read_text(), old_text)
+                self.assertFalse((new / '.migrated-5.3.0.5').exists())
+                self.assertTrue(alias.is_symlink())
+                self.assertEqual(list(src.parent.glob('.enginex-*')), [])
+                for _ in range(2):
+                    subprocess.run(['sh', '-eu', '-c', script], check=True)
+                    self.assertEqual(dst.read_text(), expected)
+                    self.assertEqual(dst.stat().st_mode & 0o777, 0o600)
+                    if src != dst:
+                        self.assertFalse(src.exists())
+                    self.assertFalse(alias.is_symlink())
+                    self.assertTrue((new / '.migrated-5.3.0.5').is_file())
+
+    def test_234_alsa_requires_a_usable_replacement(self):
+        for kind in ('current', 'empty', 'directory', 'link'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                data = Path(tmp) / 'data'
+                alsa = data / 'system/var-lib/alsa/conf.d'
+                alsa.mkdir(parents=True)
+                old, new = alsa / legacy.ALSA_FILE, alsa / '99-enginex.conf'
+                old.write_text('enginex_alsa_boot_hook\n')
+                if kind == 'directory':
+                    new.mkdir()
+                elif kind == 'link':
+                    new.symlink_to(old)
+                else:
+                    new.write_text('current\n' if kind == 'current' else '')
+                script = az.MIGRATE.replace('/data', str(data))
+                result = subprocess.run(['sh', '-eu', '-c', script], capture_output=True)
+                if kind == 'current':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(new.read_text(), 'current\n')
+                    self.assertFalse(old.exists())
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(old.read_text(), 'enginex_alsa_boot_hook\n')
+                    self.assertFalse((data / 'enginex/.migrated-5.3.0.5').exists())
+
     def test_234_r5_data_survives_migration_and_repeated_boot(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp) / 'data'
