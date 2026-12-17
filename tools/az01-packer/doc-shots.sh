@@ -165,6 +165,7 @@ PY
     mkdir -p "$R/data/enginex/ui/packs"
     ln -sf enginex "$R${LEGACY_INPUTS[0]}"
     cp -a "$W/packs/$LANG_PACK" "$R/data/enginex/ui/packs/"
+    [ ! -d "$W/packs/icons" ] || cp -a "$W/packs/icons" "$R/data/enginex/ui/"
     if [ -f "$W/probe.qml" ]; then
         mkdir -p "$R/data/enginex/ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$W/probe.qml" "$R/data/enginex/ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"

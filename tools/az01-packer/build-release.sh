@@ -46,10 +46,10 @@ if [ -z "${QRC:-}" ]; then
     python3 -I tools/ui-mod/extract_qrc.py --image "$FW/SC5000-$BASE-Update.img" --preload "$WORK/qrc_dump.so" --out "$WORK/qrc" >/dev/null
     QRC=$WORK/qrc
 fi
-# The EngineX start-up screen, drawn for THIS version from the official splash (stock icon, word
-# and digits): Engine's own start screen in the UI packs (1) and each firmware group's splash
-# partition (2, keeping that group's stock framebuffer orientation, #226).
-# A committed picture kept showing "5.3.0.3" on 5.3.0.4. Digits it cannot draw stop the build.
+# Render Engine's UI-pack fallback splashes and version badge for THIS version from the official
+# stock splash (validating version digits via splash_tool's glyph check; unknown digits stop the
+# build). The pre-Linux firmware splash partition itself stays unmodified stock on every model so
+# the start animation can open seamlessly from each deck's own stock Engine logo.
 extract_stock_splash() {
     python3 -I - "$1" "$2" <<'PY'
 import sys
@@ -61,8 +61,11 @@ PY
 }
 extract_stock_splash "$FW/SC5000-$BASE-Update.img" "$WORK/stock-splash.bin"
 python3 -I tools/splash/splash_tool.py render --preset enginex --stock "$WORK/stock-splash.bin" --version "$VERSION" \
-    --png "$WORK/splash.png" >/dev/null
-python3 tools/ui-mod/build_packs.py --release --qrc "$QRC" --splash "$WORK/splash.png" --out "$WORK/packs" >/dev/null
+    --png "$WORK/splash.png" --portrait-png "$WORK/splash-portrait.png" --version-png "$WORK/splash-version.png" \
+    --prologue-version-png "$WORK/splash-prologue-version.png" >/dev/null
+python3 tools/ui-mod/build_packs.py --release --qrc "$QRC" --splash "$WORK/splash.png" \
+    --splash-portrait "$WORK/splash-portrait.png" --splash-version "$WORK/splash-version.png" \
+    --splash-prologue-version "$WORK/splash-prologue-version.png" --out "$WORK/packs" >/dev/null
 STAGE=$WORK/overlay
 cp -a rootfs-overlay "$STAGE"
 rm -f "$STAGE/README.md"
@@ -71,17 +74,39 @@ mkdir -p "$STAGE/usr/share/enginex" "$STAGE/usr/sbin"
 # BusyBox xzcat on the deck rejects BCJ filters; lc/lp/pb suit 32-bit ARM code.
 # The 8 MiB dictionary keeps the deck's decoder memory as it was with -6.
 xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB,lc=0,lp=2,pb=2 -c "$WORK/enginex-suite" > "$STAGE/usr/share/enginex/enginex-suite.xz"
-gzip -dc "$WORK/packs.tar.gz" | xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB -c > "$STAGE/usr/share/enginex/ui-packs.tar.xz"
+# Gen-1 models are all 1280x800 landscape; strip unused 800x1280 portrait splash/video
+# assets from Gen-1 ui-packs.tar.xz to preserve rootfs.ext2 headroom above GEN1_MIN_FREE_KIB.
+python3 - "$WORK/packs.tar.gz" <<'PY' | xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB -c > "$STAGE/usr/share/enginex/ui-packs.tar.xz"
+import sys, tarfile
+src_path = sys.argv[1]
+drop_prefixes = ('icons/splash/800x1280', 'icons/splash/clips')
+drop_exact = {'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png'}
+with tarfile.open(src_path, 'r:gz') as src, tarfile.open(fileobj=sys.stdout.buffer, mode='w|', format=tarfile.PAX_FORMAT) as dst:
+    for m in src.getmembers():
+        n = m.name.lstrip('./')
+        if n in drop_exact or any(n == p or n.startswith(p + '/') for p in drop_prefixes):
+            continue
+        dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+PY
 install -m 0755 "$FSCK" "$STAGE/usr/sbin/fsck.hfsplus"
 # The live stream's SHOUTcast mode: a ~10 KB front end over the AAC encoder of the stock libavcodec
 # (tools/aacenc). stream-sync looks for it next to itself, then here.
 OUT=$WORK/enginex-aacenc sh tools/aacenc/build.sh
 OUT=$WORK/enginex-avdec sh tools/avdec/build.sh
 OUT=$WORK/enginex-dvsd sh tools/dvs/build.sh
+BOOTVID_PATH=${BOOTVID:-}
+if [ -z "$BOOTVID_PATH" ]; then
+    OUT=$WORK/enginex-bootvid sh tools/bootvid/build.sh
+    BOOTVID_PATH=$WORK/enginex-bootvid
+fi
+readelf -h "$BOOTVID_PATH" | grep -Eq 'Class:[[:space:]]+ELF32' &&
+readelf -h "$BOOTVID_PATH" | grep -q 'Machine:.*ARM' || { echo "expected 32-bit ARM enginex-bootvid: $BOOTVID_PATH" >&2; exit 2; }
+if readelf -l "$BOOTVID_PATH" | grep -q INTERP; then echo "enginex-bootvid must be static: $BOOTVID_PATH" >&2; exit 2; fi
 mkdir -p "$STAGE/usr/local/lib/enginex"
 install -m 0755 "$WORK/enginex-aacenc" "$STAGE/usr/local/lib/enginex/enginex-aacenc"
 install -m 0755 "$WORK/enginex-avdec" "$STAGE/usr/local/lib/enginex/enginex-avdec"
 install -m 0755 "$WORK/enginex-dvsd" "$STAGE/usr/local/lib/enginex/enginex-dvsd"
+install -m 0755 "$BOOTVID_PATH" "$STAGE/usr/local/lib/enginex/enginex-bootvid"
 # Gen-1 LoadPin loads modules only from the rootfs: without hfsplusx.ko every HFS+ stick stays read-only.
 # Built here for the base image's own kernel (cached across builds) unless HFSPLUSX_KO names one.
 HFSPLUSX=${HFSPLUSX_KO:-}
@@ -139,6 +164,7 @@ install -m 0755 "$WORK/hooks32/libedisksd-hook.so" "$STAGE/etc/enginex/libedisks
 cp "$WORK/enginex-aacenc" "$WORK/hooks32/enginex-aacenc"
 cp "$WORK/enginex-avdec" "$WORK/hooks32/enginex-avdec"
 cp "$WORK/enginex-dvsd" "$WORK/hooks32/enginex-dvsd"
+cp "$BOOTVID_PATH" "$WORK/hooks32/enginex-bootvid"
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" -o "$WORK/enginex-suite-arm64" ./cmd/enginex-suite
 CROSS64=aarch64-linux-gnu-; [ "$(uname -m)" != aarch64 ] || CROSS64=
 CROSS=$CROSS64 OUT=$WORK/hooks64/libengine-ui-hook.so sh tools/ui-mod/build.sh
@@ -146,6 +172,16 @@ CROSS=$CROSS64 OUT=$WORK/hooks64/libedisksd-hook.so sh tools/edisksd-hook/build.
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-aacenc sh tools/aacenc/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-avdec sh tools/avdec/build.sh
 CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-dvsd sh tools/dvs/build.sh
+BOOTVID64_PATH=${BOOTVID64:-}
+if [ -z "$BOOTVID64_PATH" ]; then
+    CROSS=$CROSS64 OUT=$WORK/hooks64/enginex-bootvid sh tools/bootvid/build.sh
+    BOOTVID64_PATH=$WORK/hooks64/enginex-bootvid
+else
+    install -m 0755 "$BOOTVID64_PATH" "$WORK/hooks64/enginex-bootvid"
+fi
+readelf -h "$WORK/hooks64/enginex-bootvid" | grep -Eq 'Class:[[:space:]]+ELF64' &&
+readelf -h "$WORK/hooks64/enginex-bootvid" | grep -q 'Machine:.*AArch64' || { echo "expected AArch64 enginex-bootvid: $BOOTVID64_PATH" >&2; exit 2; }
+if readelf -l "$WORK/hooks64/enginex-bootvid" | grep -q INTERP; then echo "arm64 enginex-bootvid must be static: $BOOTVID64_PATH" >&2; exit 2; fi
 # Read-only APFS on AZ04 (docs/apfs-shadow.md): static arm64 driver packaged for PRIME 4 G2 / SYSTEM ONE
 # only, off by default at runtime until opted in via "APFS drives (read-only, experimental)".
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$WORK/apfs-shadow-arm64" ./cmd/apfs-shadow
@@ -171,18 +207,15 @@ fi
 install -m 0755 "$FSCK64_PATH" "$WORK/hooks64/fsck.hfsplus"
 fi
 
-# 1c. EngineX boot splash (#118, #226). The firmware splash partition shows before Linux starts,
-# and every update rewrites it, so an image carrying the stock one puts the stock picture back on
-# the deck. Each official group renders its own splash.bin from that group's stock splash so panels
-# whose raw framebuffer is rotated 180 degrees (90 deg CW vs 90 deg CCW) stay right-side up.
+# 1c. Pre-Linux firmware splash & recovery splash stay unmodified stock on every Gen-1 group,
+# matching Gen-2 and AZ04 (which already display inMusic's own pre-Linux splash) and preserving
+# each panel's native framebuffer rotation (#226) so the start animation opens seamlessly from
+# the stock Engine logo.
 
 # 2. One image per official group, copied to every model name of the group.
 mkdir -p "$OUT"
 build() { # <official image prefix> <model prefix> <release name>...
     base=$1; shift
-    extract_stock_splash "$FW/$base-$BASE-Update.img" "$WORK/$base-stock-splash.bin"
-    python3 -I tools/splash/splash_tool.py render --preset enginex --stock "$WORK/$base-stock-splash.bin" \
-        --version "$VERSION" --bin "$WORK/$base-splash.bin" >/dev/null
     # --grow: the stock 5.3.0 file system had 4 MiB left once EngineX was in, under what the ext4
     # driver keeps back, so the rootfs grows to a size every 1st-gen partition holds, and the
     # build stops if it ever keeps less than its margin free (az01_packer.py GEN1_ROOTFS_KIB).
@@ -190,8 +223,8 @@ build() { # <official image prefix> <model prefix> <release name>...
         ${KEYARG:+--ssh-public-key "$KEYARG"} --overlay "$STAGE" --set-version "$VERSION" --grow --output "$WORK/$base.ext2" >/dev/null
     sh tools/az01-packer/check-hfsplusx.sh "$WORK/$base.ext2"
     python3 tools/az01-packer/az01_packer.py repack "$FW/$base-$BASE-Update.img" \
-        --rootfs "$WORK/$base.ext2" --grow --splash "$WORK/$base-splash.bin" --output "$WORK/$base.img" >/dev/null
-    rm -f "$WORK/$base.ext2" "$WORK/$base-stock-splash.bin" "$WORK/$base-splash.bin"
+        --rootfs "$WORK/$base.ext2" --grow --output "$WORK/$base.img" >/dev/null
+    rm -f "$WORK/$base.ext2"
     while [ "$#" -ge 2 ]; do
         cmp -s "$FW/$base-$BASE-Update.img" "$FW/$1-$BASE-Update.img" ||
             { echo "$1 is not the same official image as $base" >&2; exit 1; }
@@ -232,12 +265,12 @@ if [ -z "$ONLY_GROUP" ]; then
     # #215: legacy *-Data-Bundle.tar.gz artifacts are retired; ship only *-Update.img.
     for m in SCLIVE4 SCLIVE2 PRIME4PLUS PRIMEGOPLUS MIXSTREAMPROPLUS MIXSTREAMPROGO; do
         python3 tools/az01-packer/build-data-bundle.py "$VERSION" --release-tag "$TAG" --prefix "$m" --suite "$WORK/enginex-suite" \
-            --hook "$WORK/hooks32/libengine-ui-hook.so" --fsck-hfsplus "$FSCK" --lklfuse "$LKLFUSE_PATH" --require-lklfuse --apfs-fuse "$APFS_FUSE_PATH" --aacenc "$WORK/hooks32/enginex-aacenc" --avdec "$WORK/hooks32/enginex-avdec" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
+            --hook "$WORK/hooks32/libengine-ui-hook.so" --fsck-hfsplus "$FSCK" --lklfuse "$LKLFUSE_PATH" --require-lklfuse --apfs-fuse "$APFS_FUSE_PATH" --aacenc "$WORK/hooks32/enginex-aacenc" --avdec "$WORK/hooks32/enginex-avdec" --bootvid "$WORK/hooks32/enginex-bootvid" --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
         cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
     done
     for m in PRIME4G2 SYSTEMONE; do
         python3 tools/az01-packer/build-data-bundle.py "$VERSION" --release-tag "$TAG" --prefix "$m" --suite "$WORK/enginex-suite-arm64" \
-            --hook "$WORK/hooks64/libengine-ui-hook.so" --fsck-hfsplus "$WORK/hooks64/fsck.hfsplus" --aacenc "$WORK/hooks64/enginex-aacenc" --avdec "$WORK/hooks64/enginex-avdec" $APFS_SHADOW_ARG --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
+            --hook "$WORK/hooks64/libengine-ui-hook.so" --fsck-hfsplus "$WORK/hooks64/fsck.hfsplus" --aacenc "$WORK/hooks64/enginex-aacenc" --avdec "$WORK/hooks64/enginex-avdec" --bootvid "$WORK/hooks64/enginex-bootvid" $APFS_SHADOW_ARG --ui-packs "$WORK/packs.tar.gz" --out "$WORK/bundle-$m" >/dev/null
         cp "$WORK/bundle-$m/$m-$VERSION-EngineX-OS-"*-Update.img "$OUT/"
     done
 fi
