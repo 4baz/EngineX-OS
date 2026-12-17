@@ -804,6 +804,52 @@ class DataBundleTest(unittest.TestCase):
         self.assertTrue((dest / 'ui/packs/a/Main.qml').exists())
         self.assertFalse((dest / 'bundle').exists())
 
+    def run_boot_tidal(self, script, accounts, prelude=''):
+        # The real generated account section and its settings guard, without systemd.
+        text = script.read_text()
+        fragment = text[text.index('# Seed /data/StreamingAccounts.json'):text.index('# #160: record')]
+        env = dict(self.env, ENGINEX_STREAMING_ACCOUNTS=str(accounts), ENGINEX_CUSTOM=str(self.tmp))
+        shell = 'set -eu\ndest=$ENGINEX_CUSTOM\nsafe_mode() { return 1; }\nhook_off() { return 1; }\n' + prelude + fragment
+        subprocess.run(['sh', '-c', shell], env=env, check=True, capture_output=True)
+
+    def test_gen2_boot_tidal_edits_just_one_account(self):
+        script = self.extract(self.build()) / 'boot-activate.sh'
+        accounts = self.tmp / 'accounts.json'
+        other = json.dumps({'provider': 'Other', 'display': 'quote " and } and ,'})
+        login = json.dumps({'accessToken': 'real-a'})
+        cases = (json.dumps({'Other': other, 'TIDAL': ''}),
+                 json.dumps({'Other': login, 'TIDAL': '{}'}),
+                 '{"TIDAL":\n   null, "Other": "kept"}',
+                 json.dumps({'Other': other}), '{}')
+        for doc in cases:
+            with self.subTest(document=doc):
+                accounts.write_text(doc)
+                accounts.chmod(0o600)
+                self.run_boot_tidal(script, accounts)
+                try:
+                    actual = json.loads(accounts.read_text())
+                except ValueError:
+                    self.fail('invalid top-level account JSON after boot')
+                self.assertEqual(json.loads(actual.pop('TIDAL')).get('accessToken'), 'enginex')
+                expected = json.loads(doc)
+                expected.pop('TIDAL', None)
+                self.assertEqual(actual, expected)
+                self.assertEqual(accounts.stat().st_mode & 0o777, 0o600)
+        for doc in (json.dumps({'TIDAL': login}), json.dumps({'TIDAL': json.dumps({'refreshToken': 'real-r'})}),
+                    '{"TIDAL":{"unknown":true}}', '{"TIDAL":null,"TIDAL":""}'):
+            with self.subTest(document=doc):
+                accounts.write_text(doc)
+                self.run_boot_tidal(script, accounts)
+                self.assertEqual(accounts.read_text(), doc)
+
+    def test_gen2_boot_tidal_short_write_keeps_the_original(self):
+        script = self.extract(self.build()) / 'boot-activate.sh'
+        accounts = self.tmp / 'accounts.json'
+        accounts.write_text('{}')
+        self.run_boot_tidal(script, accounts, "printf() { command printf '{'; return 0; }\n")
+        self.assertEqual(accounts.read_text(), '{}')
+        self.assertEqual(list(self.tmp.glob('accounts.json.tmp*')), [])
+
     def test_uninstall_removes_the_stand_in_tidal_account_and_both_alsa_files(self):
         # BH2-A7-11: boot-activate.sh's stand-in TIDAL account stayed in /data/StreamingAccounts.json
         # (stock Engine then shows TIDAL signed in and every request fails), and so did the ALSA
@@ -822,6 +868,8 @@ class DataBundleTest(unittest.TestCase):
             'one-line': ('{\n    %s,%s}\n' % (standin, other), {'Beatport'}),
             'compact': ('{%s,%s}' % (other, standin.replace('": "', '":"')), {'Beatport'}),
             'real-login': ('{\n    %s,\n    %s\n}\n' % (real, other), {'TIDAL', 'Beatport'}),
+            'real-prefix': ('{%s,%s}' % (standin.replace('enginex', 'enginex-live'), other), {'TIDAL', 'Beatport'}),
+            'split-standin': ('{%s,%s}' % (standin.replace(': ', ':\n '), other), {'Beatport'}),
             'no-tidal': ('{\n    %s\n}\n' % other, {'Beatport'}),
         }
         import json
@@ -844,7 +892,7 @@ class DataBundleTest(unittest.TestCase):
                 self.assertEqual(set(left), set(want), accounts.read_text())
                 if name == 'real-login':
                     self.assertIn('a-real-token', left['TIDAL'])
-                if name in ('real-login', 'no-tidal'):
+                if name in ('real-login', 'real-prefix', 'no-tidal'):
                     self.assertEqual(accounts.read_text(), text)
                 self.assertFalse((used / '99-enginex.conf').exists())
                 self.assertFalse((unused / '99-enginex.conf').exists(), 'the ALSA file of the unused directory stayed')

@@ -251,6 +251,61 @@ swap_undo() {
     rm -f "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"
 }"""
 
+# Engine stores provider accounts as strings of JSON in a top-level object.
+# Keep unrelated members on compact/multi-line layouts; leave other shapes alone.
+EDIT_TIDAL = r'''edit_tidal() (
+    export T='"{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
+    [ ! -L "$accounts" ] || exit 1
+    src=$accounts
+    if [ ! -e "$src" ]; then
+        [ "$1" = seed ] || exit 0
+        src=/dev/null
+    fi
+    body=$(LC_ALL=C awk -v action="$1" '
+        { s = s $0 "\n"; if (length(s) > 1048576) { too_big = 1; exit } }
+        END {
+            if (too_big) exit 1
+            if (s ~ /^[ \t\r\n]*$/) s = "{}"
+            if (!sub(/^[ \t\r\n]*[{][ \t\r\n]*/, "", s)) exit 1
+            while (s !~ /^[}][ \t\r\n]*$/) {
+                if (n++ && !sub(/^[ \t\r\n]*,[ \t\r\n]*/, "", s)) exit 1
+                if (!match(s, /^"[^"\\]*"[ \t\r\n]*:[ \t\r\n]*/)) exit 1
+                key = substr(s, 1, RLENGTH)
+                s = substr(s, RLENGTH + 1)
+                if (!match(s, /^"([^"\\]|\\.)*"|^null/)) exit 1
+                value = substr(s, 1, RLENGTH)
+                s = substr(s, RLENGTH + 1)
+                sub(/^[ \t\r\n]*/, "", s)
+                if (key ~ /^"TIDAL"/) {
+                    if (seen++) exit 1
+                    if (action == "remove") {
+                        if (value != ENVIRON["T"]) exit
+                        changed = 1
+                        continue
+                    }
+                    if (index(value, "accessToken") || index(value, "refreshToken")) exit
+                    value = ENVIRON["T"]
+                    changed = 1
+                }
+                out = out (out ? "," : "") key value
+            }
+            if (!seen && action == "seed") {
+                out = "\"TIDAL\": " ENVIRON["T"] (out ? "," out : "")
+                changed = 1
+            }
+            if (changed) print "{" out "}"
+        }' "$src") || exit 1
+    [ -n "$body" ] || exit 0
+    tmp=$(mktemp "$accounts.tmp.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' 0
+    [ "$src" = /dev/null ] || cp -p "$src" "$tmp" || exit 1
+    printf '%s\n' "$body" > "$tmp" || exit 1
+    # BusyBox writers may report success on short writes. Verify before publishing.
+    check=$(cat "$tmp") || exit 1
+    [ "$check" = "$body" ] && mv "$tmp" "$accounts"
+)'''
+
+
 BOOT_ACTIVATE = r'''#!/bin/sh
 # One-shot boot activator for SC LIVE 4 (inmusic,jp21) and read-only root decks (#61).
 set -eu
@@ -914,28 +969,8 @@ fi
 # so Engine 5.3.0 logs in to the local gateway at boot instead of waiting for Profile SSO.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
 if ! safe_mode && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
-    export T='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
-    if grep -Eq '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null && ! grep -E '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null | grep -q 'accessToken'; then
-        {
-            awk '{
-                if ($0 ~ /"TIDAL"[[:space:]]*:/ && $0 !~ /accessToken/) {
-                    comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-                    print "    " ENVIRON["T"] comma
-                } else {
-                    print
-                }
-            }' "$accounts" > "$accounts.tmp" && mv "$accounts.tmp" "$accounts"
-        } 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
-    elif ! grep -q '"TIDAL"' "$accounts" 2>/dev/null; then
-        {
-            if grep -q '"' "$accounts" 2>/dev/null; then
-                awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts" > "$accounts.tmp"
-            else
-                printf '{\n    %s\n}\n' "$T" > "$accounts.tmp"
-            fi
-            mv "$accounts.tmp" "$accounts"
-        } 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
-    fi
+@EDIT_TIDAL@
+    edit_tidal seed || :
 fi
 
 # #160: record the 4-deck satellite link role on Gen2/AZ04 consoles when four_deck_waveform=1.
@@ -1258,17 +1293,9 @@ fi
 # fails until the user signs out. A real TIDAL sign-in (any other token) stays.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-}
 [ -n "$accounts" ] || [ -n "${ENGINEX_CUSTOM:-}" ] || accounts=/data/StreamingAccounts.json
-if [ -n "$accounts" ] && grep -q 'accessToken[^,}]*enginex' "$accounts" 2>/dev/null; then
-    awk '{ s = s $0 "\n" }
-        END {
-            if (!match(s, /"TIDAL"[ \t]*:[ \t]*"[{][^}]*accessToken[^,}]*enginex[^}]*[}]"/)) { printf "%s", s; exit }
-            head = substr(s, 1, RSTART - 1); tail = substr(s, RSTART + RLENGTH)
-            if (match(tail, /^[ \t\n]*,/)) tail = substr(tail, RLENGTH + 1) # the next entry keeps its place
-            else sub(/,[ \t\n]*$/, "", head)                               # it was the last one
-            sub(/[ \t]+$/, "", head)
-            if (head ~ /\n$/ && tail ~ /^[ \t]*\n/) sub(/^[ \t]*\n/, "", tail)
-            printf "%s%s", head, tail
-        }' "$accounts" > "$accounts.tmp" && mv "$accounts.tmp" "$accounts" || rm -f "$accounts.tmp"
+if [ -n "$accounts" ]; then
+@EDIT_TIDAL@
+    edit_tidal remove || :
 fi
 if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
     ! mountpoint -q /usr/Engine/Scripts/engine || umount /usr/Engine/Scripts/engine || :
@@ -1323,9 +1350,9 @@ echo "EngineX OS $version removed from $dest"
 
 
 # Every standalone bundle script carries the same migration readers.
-BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
+BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS).replace('@EDIT_TIDAL@', EDIT_TIDAL)
 INSTALL = INSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
-UNINSTALL = UNINSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL)
+UNINSTALL = UNINSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@EDIT_TIDAL@', EDIT_TIDAL)
 
 def fail(msg):
     raise SystemExit(f'build-data-bundle: {msg}')
