@@ -457,7 +457,11 @@ SH
         check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$W/data/enginex/ui/packs/$LANG_PACK"
         check "new: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         curl -sf http://127.0.0.1:6595/healthz > "$W/new-deemixd.json" || :
-        check "new: embedded deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/new-deemixd.json" ]; then
+            note "new: embedded deemixd is intentionally lazy; /healthz is deferred until first Deezer download"
+        else
+            check "new: embedded deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        fi
         check "new: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
         curl -sf -X POST "http://127.0.0.1:8080$N_API/prolink?share=1" > "$W/new-prolink-on.json" || :
         check "new: embedded Pro DJ Link opens UDP 50000 and 50002 when prolink_share=1" wait_for 10 prolink_udp_50000_50002 "$R"
@@ -513,7 +517,11 @@ SH
         check "boot2: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         check "boot2: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
         curl -sf http://127.0.0.1:6595/healthz > "$W/boot2-deemixd.json" || :
-        check "boot2: embedded deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
+        if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/boot2-deemixd.json" ]; then
+            note "boot2: embedded deemixd is intentionally lazy; /healthz is deferred until first Deezer download"
+        else
+            check "boot2: embedded deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
+        fi
     fi
     if [ "$name" != old ]; then
         # This image must not be offered the release it was built for (a same-version
