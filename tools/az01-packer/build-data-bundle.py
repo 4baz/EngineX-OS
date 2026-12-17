@@ -228,9 +228,11 @@ swap_undo() {
         rm -rf "$dest/$su_part.undo" "$dest/$su_part.replaced"
     done
     if [ "$su_have" = 1 ]; then
+        # Same /data volume: restore by rename, not a second fallible copy
+        # that would truncate a live marker or the only ALSA boot entry.
         for su_f in version.txt ui/.pack-version ui/.pack-id gen2-unlocked; do
             if [ -f "$su_old/files/$su_f" ]; then
-                cp -p "$su_old/files/$su_f" "$dest/$su_f"
+                mv -f "$su_old/files/$su_f" "$dest/$su_f"
             elif [ -e "$su_old/files/$su_f.absent" ]; then
                 rm -f "$dest/$su_f"
             fi
@@ -238,7 +240,7 @@ swap_undo() {
         if [ -f "$su_old/alsa-path" ]; then
             su_alsa=$(cat "$su_old/alsa-path")
             if [ -f "$su_old/files/alsa.conf" ]; then
-                cp -p "$su_old/files/alsa.conf" "$su_alsa"
+                mv -f "$su_old/files/alsa.conf" "$su_alsa"
             elif [ -e "$su_old/files/alsa.absent" ]; then
                 rm -f "$su_alsa"
             fi
@@ -1098,8 +1100,9 @@ cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf i
 tar -C "$stage/ui" -xf ui-packs.tar
 [ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
-trap 'swap_undo; rm -rf "$stage"' 0
-old="$dest/.install-old"
+# Recovery trusts every file in .install-old. Do not publish even a partial
+# backup (e.g. after ENOSPC) until the marker and ALSA copies all succeeded.
+old="$stage/rollback"
 mkdir -p "$old/ui" "$old/files/ui"
 for f in version.txt ui/.pack-version ui/.pack-id gen2-unlocked; do
     if [ -f "$dest/$f" ]; then cp -p "$dest/$f" "$old/files/$f"; else : > "$old/files/$f.absent"; fi
@@ -1115,6 +1118,9 @@ if [ -f "$alsa_file" ]; then
 else
     : > "$old/files/alsa.absent"
 fi
+mv "$old" "$dest/.install-old"
+old="$dest/.install-old"
+trap 'swap_undo; rm -rf "$stage"' 0
 # Mark the base upgrade before moving the old generation. A power cut at the commit-to-flash
 # boundary leaves this record and .install-done for the next boot to verify or undo.
 if [ -n "${need_base_upgrade:-}" ]; then

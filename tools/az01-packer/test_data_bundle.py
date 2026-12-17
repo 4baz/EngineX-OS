@@ -1089,6 +1089,47 @@ exec REAL "$@"
                       if p.name.startswith(('.install-', '.bundle.')) or p.name.endswith(('.replaced', '.undo')))
         self.assertEqual(left, [])
 
+    def copy_fault_fixture(self, case):
+        """Source the unmodified script as $0; ash can bypass PATH shims for cp."""
+        dest, alsa = self.tmp / case, self.tmp / (case + '-alsa')
+        self.sh(self.extract(self.build(case + '-a')) / 'install.sh', dest, alsa_dest=alsa)
+        src = self.extract(self.build(case + '-b', version='5.4.0.3'))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_ALSA_OVERLAY=str(alsa))
+
+        def run(fault, **extra):
+            shell = 'cp() {\n' + fault + '\ncommand cp "$@"\n}\n. "$0"'
+            return subprocess.run(['sh', '-c', shell, src / 'install.sh'], env=dict(env, **extra),
+                                  capture_output=True, text=True)
+        return dest, alsa, run
+
+    def test_install_interrupted_backup_keeps_live_markers_and_alsa(self):
+        """A short backup copy must never itself become the rollback source."""
+        for i, name in enumerate(('version.txt', 'ui/.pack-version', 'ui/.pack-id',
+                                  'gen2-unlocked', '99-enginex.conf')):
+            with self.subTest(name=name):
+                dest, alsa, run = self.copy_fault_fixture('short-copy-' + str(i))
+                live = (alsa if name == '99-enginex.conf' else dest) / name
+                before = live.read_bytes()
+                res = run('if [ "$1" = -p ] && [ "$2" = "$FAULT_SRC" ]; then\n'
+                          '    printf "partial" > "$3"; echo "copy interrupted" >&2; return 17\n'
+                          'fi', FAULT_SRC=str(live))
+                self.assertIn('copy interrupted', res.stderr)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(live.read_bytes(), before)
+                self.assert_generation_a(dest, alsa)
+
+    def test_install_rollback_needs_no_new_alsa_copy(self):
+        """After a metadata failure, a second copy may also run out of space."""
+        dest, alsa, run = self.copy_fault_fixture('restore')
+        original = bdb.ALSA_CONF + '# previous generation\n'
+        (alsa / '99-enginex.conf').write_text(original)
+        res = run('if [ "$1" = version.txt ]; then echo "metadata failed" >&2; return 17; fi\n'
+                  'case "$2" in */.install-old/files/alsa.conf) : > "$3"; return 17 ;; esac')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('metadata failed', res.stderr)
+        self.assertEqual((alsa / '99-enginex.conf').read_text(), original)
+        self.assert_generation_a(dest, alsa)
+
     def test_install_failure_keeps_the_previous_generation(self):
         """BH-G2-4: install.sh deleted the old bundle before the UI packs were in place, so a failure
         after that left B's bundle with no packs (A's parked in packs.replaced) and A's markers."""
