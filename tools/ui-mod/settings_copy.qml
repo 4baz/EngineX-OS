@@ -10,6 +10,7 @@
     property int scCopyLoadStage: 0
     property double scCopyLoadDeadline: 0
     property bool scCopyUSBLoading: false
+    property bool scCopyAutoUSB: false
     property bool scCopyReturning: false
     property double scCopyReturnUntil: 0
     property string scCopySaveDrive: ""
@@ -30,7 +31,7 @@
             (scCopyState.operation && scCopyState.operation.phase && scCopyState.operation.phase !== "idle" && scCopyState.operation.phase !== "done" && scCopyState.operation.phase !== "failed"))) ||
         (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenterView && PlanckGUI.views.controlCenterView.visible)
     )
-    onScCopyPollActiveChanged: if (scCopyPollActive && (typeof root === "undefined" || !root || root.scPerformanceMode !== "ultra")) scCopyPoll()
+    onScCopyPollActiveChanged: if (scCopyPollActive && (typeof root === "undefined" || !root || root.scPerformanceMode !== "ultra" || scCopyUSBLoading || scCopyLoadStage > 0)) scCopyPoll()
     Repeater {
         id: scCopySources
         model: Planck.librarianController ? Planck.librarianController.browserSourceControllerPtr().connectedSourceModel() : null
@@ -197,7 +198,7 @@
         }
     }
     function scCopyPoll() {
-        if (typeof root !== "undefined" && root && root.scPerformanceMode === "ultra") return
+        if (typeof root !== "undefined" && root && root.scPerformanceMode === "ultra" && !scCopyUSBLoading && scCopyLoadStage === 0) return
         const now = Date.now()
         for (const request of scCopyRequests) if (!request.done && now - request.at > 12000) {
             request.done = true; request.x.abort()
@@ -232,17 +233,20 @@
             }
             if (op.phase === "done" && scCopyNativeID === op.id && scCopySeenDone !== op.id) {
                 scCopySeenDone = op.id
+                const silentAutoUSB = op.operation === "usb" && scCopyAutoUSB
+                scCopyAutoUSB = false
                 if (op.operation === "undo" || op.operation === "rollback") scCopyNotice(scT("Previous settings restored"))
-                else scCopyNotice(scT("Settings copied"))
+                else if (!silentAutoUSB) scCopyNotice(scT("Settings copied"))
             }
             if (op.phase === "failed" && op.operation === "usb" && scCopyClearedUSBID !== op.id && !Planck.getProperty("/Client/Preferences/Profile/LoadApplicationProfile").translator.state) {
                 scCopyUSBLoading = false
+                scCopyAutoUSB = false
                 scCopyClearedUSBID = op.id
                 scCopyRequest("failed", {id: op.id, loading: false}, function(ok) { if (!ok) scCopyClearedUSBID = "" })
             }
-            if (op.phase === "failed" && scCopySeenDone !== op.id) { scCopySeenDone = op.id; scCopyNotice(op.error) }
+            if (op.phase === "failed" && scCopySeenDone !== op.id) { scCopyAutoUSB = false; scCopySeenDone = op.id; scCopyNotice(op.error) }
         })
-        scSharePoll()
+        if (typeof root === "undefined" || !root || root.scPerformanceMode !== "ultra") scSharePoll()
     }
     function scShareRequest(body, done) {
         const x = new XMLHttpRequest()
@@ -330,40 +334,41 @@
             })
         })
     }
-    Timer { interval: root.scCopyPollActive ? 1000 : 15000; repeat: true; running: root.scPerformanceMode !== "ultra"; onTriggered: root.scCopyPoll() }
+    Timer { interval: root.scCopyPollActive ? 1000 : 15000; repeat: true; running: root.scPerformanceMode !== "ultra" || root.scCopyUSBLoading || root.scCopyLoadStage > 0; onTriggered: root.scCopyPoll() }
     Timer { interval: 200; repeat: true; running: root.scCopyLoadStage > 0; onTriggered: root.scCopyLoadTick() }
     function scCopyUSBPrompt(dialog, show, finished, loadPreferences, extras) {
         const drive = scCopyCurrentDrive()
         const op = scCopyState.operation || {}
         const finish = function() { show.translator.state = false; finished.translator.state = true }
         if (op.phase === "load" || (scCopyReturning && Date.now() < scCopyReturnUntil && drive === op.previousDrive)) { finish(); return }
+        const mode = typeof root !== "undefined" && root && ["ask", "always_yes", "always_no"].indexOf(String(root.scProfileLoadMode || "ask")) >= 0
+            ? String(root.scProfileLoadMode) : "ask"
+        if (mode === "always_no") { finish(); return }
         const body = scCopyCapture(); body.drive = drive
         scCopyRequest("usb-preview", body, function(preview, error) {
             // Engine raised this because a drive was selected, not because the user asked for a copy: say nothing.
             if (!preview) { console.warn("settings-copy: drive profile preview failed: " + error); finish(); return }
             dialog.scCopyIncludeAvailable = !!preview.includeEngineXAvailable
             dialog.scCopyInclude = dialog.scCopyIncludeAvailable
-            const mode = typeof root !== "undefined" && root && ["ask", "always_yes", "always_no"].indexOf(String(root.scProfileLoadMode || "ask")) >= 0
-                ? String(root.scProfileLoadMode) : "ask"
-            if (mode === "always_no") { finish(); return }
-            const apply = function() {
+            const apply = function(autoMode) {
                 const next = scCopyCapture()
                 next.drive = drive; next.includeEngineX = dialog.scCopyInclude
                 next.profileHash = preview.profileHash; next.confirmed = true
                 scCopyRequest("usb-prepare", next, function(ok, failure) {
                     if (!ok) { finish(); scCopyNotice(failure); return }
+                    scCopyAutoUSB = !!autoMode
                     scCopyUSBLoading = true
                     loadPreferences()
                     finish()
                 })
             }
-            if (mode === "always_yes") { apply(); return }
+            if (mode === "always_yes") { apply(true); return }
             const prompt = PlanckGUI.views.prompts.post({id: "LoadPreferencesDialog", title: dialog.messageText,
                 message: scCopyEscape(scCopySummary(preview)), options: Prompt.No | Prompt.Yes})
             prompt.extras = extras
             prompt.finished.connect(function(role) {
                 if (role !== Prompt.AcceptRole) { finish(); return }
-                apply()
+                apply(false)
             })
         })
     }

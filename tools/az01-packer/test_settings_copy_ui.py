@@ -108,26 +108,104 @@ const scCopyCurrentDrive = () => '/media/Stick';
 const scCopyNotice = m => { throw Error(m); };
 const scCopyRequest = (action, body, callback) => { reqs.push(action); cb = callback; };
 const PlanckGUI = {views: {prompts: {post: p => { posts.push(p); return {finished: {connect: f => { answer = f; }}}; }}}};
-let scCopyState, scCopyReturning = false, scCopyReturnUntil = 0, scCopyUSBLoading = false;
+let scCopyState, scCopyReturning = false, scCopyReturnUntil = 0, scCopyUSBLoading = false, scCopyAutoUSB = false;
 const root = {scProfileLoadMode: mode};
 FUNCTION
-function drive(nextMode) {
+function drive(nextMode, preview) {
     mode = nextMode; root.scProfileLoadMode = nextMode;
     posts = []; reqs = []; cb = null; answer = null;
     scCopyState = {operation: {}};
     state = {show: {translator: {state: true}}, done: {translator: {state: false}}, dialog: {messageText: 'Load drive profile?'}, loads: 0};
     scCopyUSBPrompt(state.dialog, state.show, state.done, () => state.loads++, null);
-    assert.deepEqual(reqs, ['usb-preview']);
-    cb({includeEngineXAvailable: false, profileHash: 'h'});
+    if (preview !== false) {
+        assert.deepEqual(reqs, ['usb-preview']);
+        cb({includeEngineXAvailable: false, profileHash: 'h'});
+    }
     return state;
 }
-let no = drive('always_no');
-assert.equal(posts.length, 0); assert.equal(reqs.length, 1); assert.equal(no.loads, 0); assert.equal(no.show.translator.state, false);
+// #487: Always No must dismiss immediately without calling usb-preview or blocking on stream-sync.
+let no = drive('always_no', false);
+assert.equal(posts.length, 0); assert.deepEqual(reqs, []); assert.equal(no.loads, 0);
+assert.equal(no.show.translator.state, false); assert.equal(no.done.translator.state, true);
 let yes = drive('always_yes');
-assert.equal(posts.length, 0); assert.deepEqual(reqs, ['usb-preview', 'usb-prepare']); cb({ok:true}); assert.equal(yes.loads, 1); assert.equal(yes.show.translator.state, false);
+assert.equal(posts.length, 0); assert.deepEqual(reqs, ['usb-preview', 'usb-prepare']); cb({ok:true});
+assert.equal(yes.loads, 1); assert.equal(yes.show.translator.state, false); assert.equal(scCopyAutoUSB, true);
 let ask = drive('ask');
 assert.equal(posts.length, 1); assert.equal(posts[0].options, Prompt.No | Prompt.Yes); assert.equal(ask.loads, 0);
 '''.replace("FUNCTION", js_function("scCopyUSBPrompt"))
+        subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_profile_load_mode_always_yes_silent_and_ultra_completes_issue487(self):
+        qml = UI.read_text(encoding="utf-8")
+        self.assertIn("property bool scCopyAutoUSB: false", qml)
+        self.assertIn('running: root.scPerformanceMode !== "ultra" || root.scCopyUSBLoading || root.scCopyLoadStage > 0', qml)
+        script = r'''
+const assert = require('assert');
+const Prompt = {No: 1, Yes: 2, AcceptRole: 3};
+let notices = [], posts = [], reqs = [], sharePolls = 0, captures = 0, cb = null, answer = null;
+const scT = s => s, scCopyEscape = s => s, scCopySummary = () => 'Stock preferences: 1';
+const scCopyCapture = () => { captures++; return {native: {}}; };
+const scCopyCurrentDrive = () => '/media/Stick';
+const scCopyNotice = m => notices.push(m);
+const scCopyRequest = (action, body, callback) => { reqs.push(action); cb = callback; };
+const scSharePoll = () => { sharePolls++; };
+const Planck = {getProperty: () => ({translator: {state: false}})};
+const PlanckGUI = {views: {prompts: {post: p => { posts.push(p); return {finished: {connect: f => { answer = f; }}}; }}}};
+let scCopyState = {operation: {}}, scCopyRequests = [], scCopyStatusBusy = false, scCopyPeerBusy = false;
+let scCopyPreviewAsked = false, scCopySeenIncoming = '', scCopySeenDone = '', scCopyNativeID = '';
+let scCopyLoadStage = 0, scCopyLoadDeadline = 0, scCopyLoadStarted = 0, scCopyUSBLoading = false, scCopyAutoUSB = false;
+let scCopyReturning = false, scCopyReturnUntil = 0, scCopyClearedUSBID = '', scCopyLastRaw = '';
+const root = {scProfileLoadMode: 'always_no', scPerformanceMode: 'standard'};
+PROMPT_FN
+POLL_FN
+
+// 1) Always No skips scCopyCapture and usb-preview completely.
+let show = {translator: {state: true}}, done = {translator: {state: false}}, loads = 0;
+scCopyUSBPrompt({messageText: 'Load?'}, show, done, () => loads++, null);
+assert.equal(captures, 0); assert.deepEqual(reqs, []); assert.equal(show.translator.state, false); assert.equal(done.translator.state, true); assert.equal(loads, 0);
+
+// 2) Always Yes runs silently through completion with zero blocking "Settings copied" notice.
+root.scProfileLoadMode = 'always_yes';
+show = {translator: {state: true}}; done = {translator: {state: false}};
+scCopyUSBPrompt({messageText: 'Load?'}, show, done, () => loads++, null);
+cb({includeEngineXAvailable: false, profileHash: 'h1'});
+cb({ok: true});
+assert.equal(loads, 1); assert.equal(scCopyAutoUSB, true); assert.equal(scCopyUSBLoading, true);
+scCopyPoll();
+cb({operation: {id: 'op-auto', phase: 'usb-load', operation: 'usb'}}, null, '{"id":"1"}');
+assert.equal(scCopyLoadStage, 2);
+scCopyPoll();
+cb({operation: {id: 'op-auto', phase: 'done', operation: 'usb'}}, null, '{"id":"2"}');
+assert.deepEqual(notices, [], 'Always Yes must not pop a blocking Settings copied modal');
+assert.equal(scCopyAutoUSB, false);
+
+// 3) Explicit Ask + Yes still shows "Settings copied".
+root.scProfileLoadMode = 'ask';
+scCopyUSBLoading = false; scCopyLoadStage = 0;
+scCopyUSBPrompt({messageText: 'Load?'}, {translator: {state: true}}, {translator: {state: false}}, () => loads++, null);
+cb({includeEngineXAvailable: false, profileHash: 'h2'});
+answer(Prompt.AcceptRole);
+cb({ok: true});
+assert.equal(scCopyAutoUSB, false);
+scCopyPoll();
+cb({operation: {id: 'op-ask', phase: 'usb-load', operation: 'usb'}}, null, '{"id":"3"}');
+scCopyPoll();
+cb({operation: {id: 'op-ask', phase: 'done', operation: 'usb'}}, null, '{"id":"4"}');
+assert.deepEqual(notices, ['Settings copied']);
+
+// 4) Ultra mode stays silent while idle, but still finishes an active USB profile load without calling scSharePoll.
+root.scPerformanceMode = 'ultra';
+reqs = []; sharePolls = 0; scCopyUSBLoading = false; scCopyLoadStage = 0;
+scCopyPoll();
+assert.deepEqual(reqs, [], 'Ultra idle must not poll');
+scCopyUSBLoading = true; scCopyAutoUSB = true;
+scCopyPoll();
+assert.deepEqual(reqs, [''], 'Ultra mode must poll active USB load');
+assert.equal(sharePolls, 0, 'Ultra mode must not poll deck share');
+cb({operation: {id: 'op-ultra', phase: 'usb-load', operation: 'usb'}}, null, '{"id":"5"}');
+assert.equal(scCopyLoadStage, 2);
+'''.replace("PROMPT_FN", js_function("scCopyUSBPrompt")).replace("POLL_FN", js_function("scCopyPoll"))
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
