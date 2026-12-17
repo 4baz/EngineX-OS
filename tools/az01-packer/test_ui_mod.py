@@ -16029,7 +16029,6 @@ const row = {{ offsetX: 0, offsetY: 0, modelData: {{ rowType: 0 }} }};
 const pSongEditMode = {{ translator: {{ state: false }} }};
 const trackList = {{ browseBehaviorIsOpen: true }};
 const PlanckGUI = {{ views: {{ browseViewController: {{ showSingleLibraryView: false }} }} }};
-const root = {{}};
 const HybridModeRowType = {{ Playlist: 1 }};
 const hasChildrenIcon = {{ width: 0, height: 0, mapFromItem() {{ return {{ x: 0, y: 0 }}; }} }};
 const Qt = {{ point: (x, y) => ({{ x, y }}) }};

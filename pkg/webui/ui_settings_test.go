@@ -1289,23 +1289,45 @@ func TestSoundSwitchQuickAccessDefaultOffAndPersistence(t *testing.T) {
 	defer srv.Close()
 	check := func(want bool) {
 		t.Helper()
-		s.uiMu.Lock(); v := s.loadUI(); s.uiMu.Unlock()
-		if v.SoundSwitchQuickAccess != want { t.Fatalf("loadUI soundSwitchQuickAccess=%v, want %v", v.SoundSwitchQuickAccess, want) }
-		resp, err := http.Get(srv.URL + "/v1/enginex/ui"); if err != nil { t.Fatal(err) }; defer resp.Body.Close()
+		s.uiMu.Lock()
+		v := s.loadUI()
+		s.uiMu.Unlock()
+		if v.SoundSwitchQuickAccess != want {
+			t.Fatalf("loadUI soundSwitchQuickAccess=%v, want %v", v.SoundSwitchQuickAccess, want)
+		}
+		resp, err := http.Get(srv.URL + "/v1/enginex/ui")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
 		var got map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil { t.Fatal(err) }
-		if got["soundSwitchQuickAccess"] != want { t.Fatalf("GET soundSwitchQuickAccess=%v, want %v", got["soundSwitchQuickAccess"], want) }
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got["soundSwitchQuickAccess"] != want {
+			t.Fatalf("GET soundSwitchQuickAccess=%v, want %v", got["soundSwitchQuickAccess"], want)
+		}
 	}
 	check(false)
-	if code, _ := uiPost(t, srv.URL, "soundSwitchQuickAccess=1"); code != 200 { t.Fatalf("on: HTTP %d", code) }
+	if code, _ := uiPost(t, srv.URL, "soundSwitchQuickAccess=1"); code != 200 {
+		t.Fatalf("on: HTTP %d", code)
+	}
 	check(true)
-	b, err := os.ReadFile(filepath.Join(dir, "settings.conf")); if err != nil { t.Fatal(err) }
-	if !strings.Contains(string(b), "sound_switch_quick_access=1") { t.Fatalf("settings missing quick access: %s", b) }
-	if code, _ := uiPost(t, srv.URL, "soundSwitchQuickAccess=0"); code != 200 { t.Fatalf("off: HTTP %d", code) }
+	b, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "sound_switch_quick_access=1") {
+		t.Fatalf("settings missing quick access: %s", b)
+	}
+	if code, _ := uiPost(t, srv.URL, "soundSwitchQuickAccess=0"); code != 200 {
+		t.Fatalf("off: HTTP %d", code)
+	}
 	check(false)
-	if code, _ := uiPost(t, srv.URL, "soundSwitchQuickAccess=invalid"); code != 400 { t.Fatalf("invalid: HTTP %d", code) }
+	if code, _ := uiPost(t, srv.URL, "soundSwitchQuickAccess=invalid"); code != 400 {
+		t.Fatalf("invalid: HTTP %d", code)
+	}
 }
-
 
 func TestUISettingsBpmDecimals(t *testing.T) {
 	dir := t.TempDir()
