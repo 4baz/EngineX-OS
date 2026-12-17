@@ -3032,6 +3032,34 @@ assert.strictEqual(sent, 1, 'load-time FX LED replay uses the stock assignment s
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_jp21_fx_led_replay_matches_real_engine_load_sequence_issue481(self):
+        main = bp.SERVICES_MAIN
+        clear = extract_qml_js_block(main, "function scClearLoadedFx(")
+        replay = main.split("function scResendFxLeds() {", 1)[1].split("\n\t}\n\tfunction scClearLoadedFx", 1)[0]
+        script = f"""
+const assert = require('assert');
+let active = {{state:true}}, sent = 0, setting = false, brightness = 100;
+const led = {{objectName:'FX Enable LED 1', send() {{ sent++; this.ledValue = active.state ? 127 : 1; }}, ledValue:127}};
+const root = {{scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false, children:[led], scTr() {{ return active; }}, scResendFxLeds() {{ {replay} }}}};
+function scClearLoadedFx(deck) {{ {clear} }}
+for (const b of [100, 50]) for (const off of [false, true]) {{
+  brightness = b; root.scFxOffOnLoad = off;
+  for (let n = 0; n < 30; n++) {{
+    active.state = true; led.ledValue = 127;
+    scClearLoadedFx(1);
+    assert.strictEqual(active.state, !off);
+    assert.strictEqual(led.ledValue, off ? 1 : 127);
+    active.state = true; led.send(); // simulated user press about 200 ms after load
+    assert.strictEqual(led.ledValue, 127);
+  }}
+}}
+assert.strictEqual(sent, 180, 'every load-off and delayed user press produced stock LED output');
+console.log('FX481 real-sequence replay PASS loads=120 brightness=100,50 sends=180');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("FX481 real-sequence replay PASS", res.stdout)
+
     def test_pad_brightness_reaches_the_controller_engine_without_its_http_poll(self):
         # #325: Pad LED Brightness took up to 10 s to reach the pads. The hook dims the pads, but it can only resend the
         # cached LEDs inside Engine's next LED message, and on an idle deck that message is the controller side's own
