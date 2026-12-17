@@ -107,6 +107,15 @@
 - **Read-only USB & Mac APFS**: protect borrowed sticks in Web Console (**Settings → Media / Library → Read-only media**) or per rekordbox drive with an empty `ENGINEX-RB-OFF` folder beside `PIONEER` (an on-deck setting and insert prompt are coming next); 32-bit Gen-2 decks now read Mac `APFS` drives too.
 - **More controls & streaming**: `Hide Roll Triplets`, enforced `Sync Guard Tolerance`, OneDrive / Google Drive / Deezer Family support, portrait layout fit on `SYSTEM ONE`, and `LC6000` over a USB hub.
 
+### Coming in the next update
+
+- **Performance Mode (`Settings → Device → Performance Mode`)**: built-in `Standard`, `Club`, `Minimal`, and `Ultra` modes (replacing the Minimal Club Mode Mod) alongside faster default browsing on Gen-1 decks.
+- **Instant Stems on every deck & Track Gain on Load**: turn on `Settings → Services → Instant Stems` (and Web Console) with multi-deck buffer sizing across all 16 models; balance loudness on load via `Profile → Playback → Track Gain on Load` and `Analyze loudness`.
+- **On-deck Read-only media, AZ04 APFS & Load Profile Prompt**: `Profile → Library → Read-only media` (`Ask when inserted` with a 10 s insert popup, `Always read-only`, `Always normal`), `Profile → Library → APFS drives (read-only, experimental)` on `PRIME 4 G2` / `SYSTEM ONE`, and `Settings → Device → Load Profile Prompt` (`Ask Every Time`, `Always Yes`, `Always No`).
+- **DVS timecode, player audio & jog tuning**: `Profile → Playback → DVS Deck 1–4` on all-in-ones; `Profile → Playback → Layer A Output` / `Layer B Output` (`Line 1.228 V`, `Line 0.316 V`), `Output Resampler` (`5.4 Sinc` / `5.3 Cubic`), and `Settings → Device → Jog Nudge Curve` / `Jog Max Bend` on players; `Profile → Playback → Reverb Off Tail` and wired PX Beat FX knobs on 32-bit consoles; smoother `±8%` pitch-fader steps.
+- **Hot Cue comments, 5% steppers, SoundCloud Go+ & live tracklist**: edit **Hot Cue Comments** (`Hot Cue 1`–`8`) directly in **Track Info**; 5% `- / +` steppers for Sampler and Bluetooth volume in **Control Center**; stock Engine `SoundCloud` restored for Go+ beside `SoundCloud (EngineX)`; `Settings → Services → Auto Tracklist on Record` (plus shared set tracklist on linked players); RGB → 3-Band overview fix, SC LIVE 4 FX LED alignment, and `LC6000` Deck 3/4 on `PRIME 4 G2`.
+- **New official Mods**: **Dual OS Switch** (`dual-os-switch`), **Russian Keyboard** & **Hebrew Keyboard** (`Settings → Device → Keyboard Layout`), and opt-in **Akai LPD8** control (`rmx-lpd8`).
+
 Full changelog and release assets: [GitHub Releases](https://github.com/Cd1s/EngineX-OS/releases)
 
 ---
