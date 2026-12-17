@@ -297,9 +297,6 @@ type Server struct {
 	// device tree never changes while running, and background loadUI calls must not read it again.
 	board string
 
-	automixMu sync.Mutex
-	automix   *AutomixManager
-
 	addUserBusy    atomic.Bool
 	addUserRetryAt atomic.Int64
 	authMu         sync.Mutex
@@ -604,10 +601,6 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /v1/enginex/mounts", s.handleMounts)
 	s.mux.HandleFunc("DELETE /v1/enginex/mounts", s.handleMounts)
 	s.mux.HandleFunc("DELETE /v1/enginex/mounts/{id}", s.handleMounts)
-	s.mux.HandleFunc("GET /api/automix", s.handleAutomix)
-	s.mux.HandleFunc("POST /api/automix", s.handleAutomix)
-	s.mux.HandleFunc("GET /v1/enginex/automix", s.handleAutomix)
-	s.mux.HandleFunc("POST /v1/enginex/automix", s.handleAutomix)
 	s.mux.HandleFunc("POST /api/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	s.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	s.mux.HandleFunc("POST /api/rekordbox/writeback", s.handleRekordboxWriteback)
@@ -622,7 +615,6 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
 	s.mux.HandleFunc("POST "+RekordboxPeerOnDemandRoute, s.handlePeerRekordboxOnDemand)
 	s.mux.HandleFunc("POST "+RekordboxPeerFilledRoute, s.handlePeerRekordboxFilled)
-	s.automix = newAutomixManager(s.automixConfigPath())
 	s.soundCloudAuth = &providers.SoundCloudAuth{TokenURL: cfg.SoundCloudTokenURL, Path: filepath.Join(cfg.StateDir, "soundcloud-token.json"), HTTP: cfg.HTTP}
 	if cfg.BPM != nil {
 		cfg.BPM.SoundCloudAuth = s.soundCloudAuth

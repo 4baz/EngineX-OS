@@ -268,7 +268,7 @@ func TestConsoleHTTPSToggleLifecycleAndBothListeners(t *testing.T) {
 	}
 
 	for _, prefix := range []string{"/v1/enginex"} {
-		for _, p := range []string{"/ssh", "/mounts", "/automix"} {
+		for _, p := range []string{"/ssh", "/mounts", "/bluetooth"} {
 			hc, hb, _ := get(httpClient, httpSrv.URL, prefix+p, nil)
 			tc, tb, _ := get(tlsClient, httpsBase, prefix+p, nil)
 			if hc != 200 || tc != 200 || hb != tb {
