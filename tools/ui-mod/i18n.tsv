@@ -1027,3 +1027,7 @@ Pioneer	Pioneer	Pioneer	Pioneer
 Set Tracklist	歌单记录	歌單記錄	Lista de pistas del set
 Auto Tracklist on Record	录音时自动生成歌单	錄音時自動產生歌單	Lista de pistas automática al grabar
 No internal mixer: records shared set tracklist across linked players (:8080)	独立碟机无内置混音台：开启后自动记录双机合并歌单（在 :8080 查看与导出）	獨立碟機無內建混音器：開啟後自動記錄雙機合併歌單（於 :8080 檢視與匯出）	Sin mezclador interno: registra una lista de pistas del set compartida entre los reproductores enlazados (:8080)
+Load Profile Prompt	加载配置提示	載入設定檔提示	Aviso de carga de perfil
+Ask Every Time	每次询问	每次詢問	Preguntar siempre
+Always Yes	始终确认	始終確認	Siempre sí
+Always No	始终拒绝	始終拒絕	Siempre no

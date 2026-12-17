@@ -2201,6 +2201,7 @@ SERVICES_MAIN = """
 	property string scShadowMode: "auto" // from /v1/enginex/ui: auto (each slot by its source), engine or cdj (every source down one path)
 	property string scRbLibraryView: "folders" // folders, merged, device, onelibrary
 	property string scReadOnlyMedia: "ask" // ask, always, normal (#466, #477)
+	property string scProfileLoadMode: "ask" // ask, always_yes, always_no (#487)
 	property bool scApfsShadow: false // PR #444: opt-in read-only APFS on AZ04 (off by default)
 	property string scMediaRoId: ""
 	property string scMediaRoDrive: ""
@@ -7199,6 +7200,7 @@ SERVICES_MAIN = """
 			else if (key === "shareDecks") scShareDecks = scIsPlayerBoard && on
 			else if (key === "rbLibraryView" && val) scRbLibraryView = val
 			else if (key === "readOnlyMedia" && val !== "") scReadOnlyMedia = scNormalizeReadOnlyMedia(val)
+			else if (key === "profileLoadMode" && ["ask", "always_yes", "always_no"].indexOf(val) >= 0) scProfileLoadMode = val
 			else if (key === "apfsShadow") scApfsShadow = on
 			else if (key === "analyzer" && (val === "beatgridx" || val === "engine")) scAnalyzer = val
 			else if (key === "aiBeatgrid") scAnalyzer = on ? "beatgridx" : "engine"
@@ -7750,6 +7752,8 @@ SERVICES_MAIN = """
 		scRbLibraryView = v.rbLibraryView || "folders"
 		if (v.readOnlyMedia !== undefined) scReadOnlyMedia = scNormalizeReadOnlyMedia(v.readOnlyMedia)
 		else if (v.read_only_media !== undefined) scReadOnlyMedia = scNormalizeReadOnlyMedia(v.read_only_media)
+		if (v.profileLoadMode !== undefined && ["ask", "always_yes", "always_no"].indexOf(String(v.profileLoadMode)) >= 0)
+			scProfileLoadMode = String(v.profileLoadMode)
 		scApfsShadow = !!v.apfsShadow
 		scAnalyzer = v.analyzer === "beatgridx" ? "beatgridx" : "engine"
 		scKeepPlayhead(v.playhead || 0)
@@ -7943,6 +7947,7 @@ SERVICES_MAIN = """
 		scTracklistWaveform = true
 		root.scRbLibraryView = "folders"
 		root.scReadOnlyMedia = "ask"
+		root.scProfileLoadMode = "ask"
 		root.scApfsShadow = false
 		root.scAnalyzer = "engine" // default: only analysis_engine=beatgridx selects BeatGridX; 5.4.0.2's ai_beatgrid is ignored, as in the hook (#10)
 		root.scReverseJogLeft = false
@@ -7980,6 +7985,7 @@ SERVICES_MAIN = """
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "read_only_media") root.scReadOnlyMedia = root.scNormalizeReadOnlyMedia(val)
+			else if (key === "profile_load_mode" && ["ask", "always_yes", "always_no"].indexOf(val) >= 0) root.scProfileLoadMode = val
 			else if (key === "apfs_shadow") root.scApfsShadow = val === "1" || val.toLowerCase() === "true"
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "keyboard_layout" && root.scKeyboardLayoutId(val)) root.scKeyboardLayout = val
@@ -11776,6 +11782,17 @@ ABOUT_CONSOLE_QR = """
 \t\t\t\ttextFormat: Text.PlainText
 \t\t\t}
 \t\t},
+"""
+
+PROFILE_LOAD_ENTRY = """
+        EntryBase.ListEntry {
+            text: "Load Profile Prompt"
+            objectName: "EngineX_ProfileLoadMode"
+            readonly property var ids: ["ask", "always_yes", "always_no"]
+            values: ["Ask Every Time", "Always Yes", "Always No"]
+            currentValue: values[Math.max(0, ids.indexOf(root.scProfileLoadMode))]
+            onSelected: function(index) { root.scCall("profileLoadMode=" + ids[index]) }
+        },
 """
 
 SETTINGS_COPY_ENTRIES = """
@@ -16422,7 +16439,7 @@ def edits(dev: bool):
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + KEYBOARD_LAYOUT_ENTRY + PERFORMANCE_MODE_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + KEYBOARD_LAYOUT_ENTRY + PERFORMANCE_MODE_ENTRY + LED_ENTRY + PROFILE_LOAD_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [

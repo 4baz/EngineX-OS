@@ -98,6 +98,39 @@ drive({phase: 'load'}); assert.deepEqual(reqs, []); assert.equal(state.show.tran
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_profile_load_mode_answers_through_stock_load_path(self):
+        script = r'''
+const assert = require('assert');
+const Prompt = {No: 1, Yes: 2, AcceptRole: 3};
+let posts, reqs, cb, answer, state, mode;
+const scCopyEscape = s => s, scCopySummary = () => 'Stock preferences: 1', scCopyCapture = () => ({native: {}});
+const scCopyCurrentDrive = () => '/media/Stick';
+const scCopyNotice = m => { throw Error(m); };
+const scCopyRequest = (action, body, callback) => { reqs.push(action); cb = callback; };
+const PlanckGUI = {views: {prompts: {post: p => { posts.push(p); return {finished: {connect: f => { answer = f; }}}; }}}};
+let scCopyState, scCopyReturning = false, scCopyReturnUntil = 0, scCopyUSBLoading = false;
+const root = {scProfileLoadMode: mode};
+FUNCTION
+function drive(nextMode) {
+    mode = nextMode; root.scProfileLoadMode = nextMode;
+    posts = []; reqs = []; cb = null; answer = null;
+    scCopyState = {operation: {}};
+    state = {show: {translator: {state: true}}, done: {translator: {state: false}}, dialog: {messageText: 'Load drive profile?'}, loads: 0};
+    scCopyUSBPrompt(state.dialog, state.show, state.done, () => state.loads++, null);
+    assert.deepEqual(reqs, ['usb-preview']);
+    cb({includeEngineXAvailable: false, profileHash: 'h'});
+    return state;
+}
+let no = drive('always_no');
+assert.equal(posts.length, 0); assert.equal(reqs.length, 1); assert.equal(no.loads, 0); assert.equal(no.show.translator.state, false);
+let yes = drive('always_yes');
+assert.equal(posts.length, 0); assert.deepEqual(reqs, ['usb-preview', 'usb-prepare']); cb({ok:true}); assert.equal(yes.loads, 1); assert.equal(yes.show.translator.state, false);
+let ask = drive('ask');
+assert.equal(posts.length, 1); assert.equal(posts[0].options, Prompt.No | Prompt.Yes); assert.equal(ask.loads, 0);
+'''.replace("FUNCTION", js_function("scCopyUSBPrompt"))
+        subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_source_allows_only_after_its_own_prompt(self):
         script = r'''
 const assert=require('assert'); let finish, actions=[], captured=0, scCopySeenIncoming='';

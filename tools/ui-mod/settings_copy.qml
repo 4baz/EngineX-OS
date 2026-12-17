@@ -343,20 +343,27 @@
             if (!preview) { console.warn("settings-copy: drive profile preview failed: " + error); finish(); return }
             dialog.scCopyIncludeAvailable = !!preview.includeEngineXAvailable
             dialog.scCopyInclude = dialog.scCopyIncludeAvailable
-            const prompt = PlanckGUI.views.prompts.post({id: "LoadPreferencesDialog", title: dialog.messageText,
-                message: scCopyEscape(scCopySummary(preview)), options: Prompt.No | Prompt.Yes})
-            prompt.extras = extras
-            prompt.finished.connect(function(role) {
-                if (role !== Prompt.AcceptRole) { finish(); return }
-                const apply = scCopyCapture()
-                apply.drive = drive; apply.includeEngineX = dialog.scCopyInclude
-                apply.profileHash = preview.profileHash; apply.confirmed = true
-                scCopyRequest("usb-prepare", apply, function(ok, failure) {
+            const mode = typeof root !== "undefined" && root && ["ask", "always_yes", "always_no"].indexOf(String(root.scProfileLoadMode || "ask")) >= 0
+                ? String(root.scProfileLoadMode) : "ask"
+            if (mode === "always_no") { finish(); return }
+            const apply = function() {
+                const next = scCopyCapture()
+                next.drive = drive; next.includeEngineX = dialog.scCopyInclude
+                next.profileHash = preview.profileHash; next.confirmed = true
+                scCopyRequest("usb-prepare", next, function(ok, failure) {
                     if (!ok) { finish(); scCopyNotice(failure); return }
                     scCopyUSBLoading = true
                     loadPreferences()
                     finish()
                 })
+            }
+            if (mode === "always_yes") { apply(); return }
+            const prompt = PlanckGUI.views.prompts.post({id: "LoadPreferencesDialog", title: dialog.messageText,
+                message: scCopyEscape(scCopySummary(preview)), options: Prompt.No | Prompt.Yes})
+            prompt.extras = extras
+            prompt.finished.connect(function(role) {
+                if (role !== Prompt.AcceptRole) { finish(); return }
+                apply()
             })
         })
     }

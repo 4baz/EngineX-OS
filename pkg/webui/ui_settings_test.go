@@ -105,6 +105,27 @@ func TestUISettingsRejectBadValues(t *testing.T) {
 	}
 }
 
+func TestProfileLoadModeDefaultsPersistsAndRejectsBad(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(New(Config{AccessToken: "code", UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	if _, v := uiPost(t, srv.URL, ""); v.ProfileLoadMode != uiProfileLoadDefault {
+		t.Fatalf("default profile load mode: %+v", v)
+	}
+	for _, mode := range uiProfileLoadModes {
+		if code, v := uiPost(t, srv.URL, "profileLoadMode="+mode); code != 200 || v.ProfileLoadMode != mode {
+			t.Fatalf("%s: status=%d value=%q", mode, code, v.ProfileLoadMode)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "settings.conf"))
+	if err != nil || !strings.Contains(string(data), "profile_load_mode=always_no\n") {
+		t.Fatalf("settings.conf: %q (%v)", data, err)
+	}
+	if code, _ := uiPost(t, srv.URL, "profileLoadMode=bogus"); code != 400 {
+		t.Fatalf("bad profile load mode accepted: %d", code)
+	}
+}
+
 func TestUISettingsConsoleNeedsLoginAndRemoteGatewayIsRefused(t *testing.T) {
 	ui := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	w := httptest.NewRecorder()
