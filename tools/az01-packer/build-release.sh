@@ -13,8 +13,8 @@ OUT=${5:?new output directory outside any git worktree}
 case $VERSION in *[!0-9.]*|'') echo "version must be digits and dots" >&2; exit 2 ;; esac
 ONLY_GROUP=${ONLY_GROUP:-}
 case $ONLY_GROUP in
-    ''|SC5000) ;;
-    *) echo "ONLY_GROUP must be SC5000 when set" >&2; exit 2 ;;
+    ''|SC5000|PRIME4) ;;
+    *) echo "ONLY_GROUP must be SC5000 or PRIME4 when set" >&2; exit 2 ;;
 esac
 # The tag of the GitHub Release this build is for. A same-version re-release keeps <version>
 # and sets RELEASE_TAG=v<version>-rN: decks compare the tag of a release with the one baked
@@ -112,7 +112,7 @@ install -m 0755 "$APFS_FUSE_PATH" "$STAGE/usr/bin/apfs-fuse"
 chmod 0644 "$STAGE/usr/share/enginex/"*
 
 # 1b. Second generation: /data bundles. 6 armhf models share the 32-bit suite and hooks, AZ04 (PRIME 4 G2, SYSTEM ONE) needs arm64 ones.
-# A SC5000-only test build stops before these artifacts, which keeps the deck-test loop fast.
+# A single-group Gen-1 test build stops before these artifacts, which keeps the deck-test loop fast.
 if [ -z "$ONLY_GROUP" ]; then
 mkdir -p "$WORK/hooks32" "$WORK/hooks64"
 OUT=$WORK/hooks32/libengine-ui-hook.so sh tools/ui-mod/build.sh
@@ -200,20 +200,26 @@ build() { # <official image prefix> <model prefix> <release name>...
     done
     rm -f "$WORK/$base.img"
 }
-if [ -z "$ONLY_GROUP" ]; then
-    build SC5000 SC5000 Denon-SC5000-Prime-JP07 SC5000M Denon-SC5000M-Prime-JP08 PRIMEGO Denon-PRIME-GO-JP11 &
-    p1=$!
-    build SC6000 SC6000 Denon-SC6000-Prime-JP13 SC6000M Denon-SC6000M-Prime-JP14 &
-    p2=$!
-    build PRIME4 PRIME4 Denon-PRIME-4-JC11 PRIME2 Denon-PRIME-2-JC16 MIXSTREAMPRO Numark-Mixstream-Pro-NH08 &
-    p3=$!
-    # One wait per job: "wait a b c" only reports c, so set -e would miss a failed group.
-    wait "$p1"
-    wait "$p2"
-    wait "$p3"
-else
-    build SC5000 SC5000 Denon-SC5000-Prime-JP07 SC5000M Denon-SC5000M-Prime-JP08 PRIMEGO Denon-PRIME-GO-JP11
-fi
+case $ONLY_GROUP in
+    '')
+        build SC5000 SC5000 Denon-SC5000-Prime-JP07 SC5000M Denon-SC5000M-Prime-JP08 PRIMEGO Denon-PRIME-GO-JP11 &
+        p1=$!
+        build SC6000 SC6000 Denon-SC6000-Prime-JP13 SC6000M Denon-SC6000M-Prime-JP14 &
+        p2=$!
+        build PRIME4 PRIME4 Denon-PRIME-4-JC11 PRIME2 Denon-PRIME-2-JC16 MIXSTREAMPRO Numark-Mixstream-Pro-NH08 &
+        p3=$!
+        # One wait per job: "wait a b c" only reports c, so set -e would miss a failed group.
+        wait "$p1"
+        wait "$p2"
+        wait "$p3"
+        ;;
+    SC5000)
+        build SC5000 SC5000 Denon-SC5000-Prime-JP07 SC5000M Denon-SC5000M-Prime-JP08 PRIMEGO Denon-PRIME-GO-JP11
+        ;;
+    PRIME4)
+        build PRIME4 PRIME4 Denon-PRIME-4-JC11 PRIME2 Denon-PRIME-2-JC16 MIXSTREAMPRO Numark-Mixstream-Pro-NH08
+        ;;
+esac
 
 # 3. Verify every 1st-gen AZ01 image as a container again, then copy 2nd-gen images and record checksums.
 mkdir "$OUT/verify"

@@ -7,6 +7,9 @@ mkdir -p "$TMP/bin" "$TMP/fw" "$TMP/qrc"
 printf 'stock\n' > "$TMP/fw/SC5000-5.3.0-Update.img"
 cp "$TMP/fw/SC5000-5.3.0-Update.img" "$TMP/fw/SC5000M-5.3.0-Update.img"
 cp "$TMP/fw/SC5000-5.3.0-Update.img" "$TMP/fw/PRIMEGO-5.3.0-Update.img"
+printf 'stock-prime4\n' > "$TMP/fw/PRIME4-5.3.0-Update.img"
+cp "$TMP/fw/PRIME4-5.3.0-Update.img" "$TMP/fw/PRIME2-5.3.0-Update.img"
+cp "$TMP/fw/PRIME4-5.3.0-Update.img" "$TMP/fw/MIXSTREAMPRO-5.3.0-Update.img"
 printf 'fsck\n' > "$TMP/fsck.hfsplus"
 chmod +x "$TMP/fsck.hfsplus"
 cat > "$TMP/bin/go" <<'MOCK'
@@ -54,6 +57,7 @@ set -eu
 if [[ ${1:-} == tools/az01-packer/check-hfsplusx.sh ]]; then exit 0; fi
 if [[ ${1:-} == tools/aacenc/build.sh ]]; then : > "$OUT"; exit 0; fi  # the SHOUTcast encoder front end
 if [[ ${1:-} == tools/avdec/build.sh ]]; then : > "$OUT"; exit 0; fi  # the streaming audio decoder front end
+if [[ ${1:-} == tools/dvs/build.sh ]]; then : > "$OUT"; exit 0; fi  # the DVS timecode decoder daemon
 exec /bin/sh "$@"
 MOCK
 chmod +x "$TMP/bin"/*
@@ -70,3 +74,29 @@ for image in "${images[@]}"; do [[ $image == SC5000-* || $image == Denon-SC5000-
 ! find "$OUT" -maxdepth 1 -type f -name '*PRIME4*' | grep -q .
 ! find "$OUT" -maxdepth 1 -type f -name '*Data-Bundle.tar.gz' | grep -q .
 printf 'ONLY_GROUP=SC5000 emits only the SC5000 group images\n'
+
+OUT_P4="$TMP/out-prime4"
+(
+    cd "$ROOT"
+    PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=PRIME4 \
+        /bin/sh tools/az01-packer/build-release.sh 5.3.0.5 "$TMP/fw" none "$TMP/fsck.hfsplus" "$OUT_P4"
+)
+mapfile -t p4_images < <(find "$OUT_P4" -maxdepth 1 -type f -name '*-Update.img' -printf '%f\n' | sort)
+[[ ${#p4_images[@]} -eq 3 ]] || { printf 'expected three PRIME4 images, found %s\n' "${#p4_images[@]}" >&2; exit 1; }
+for image in "${p4_images[@]}"; do [[ $image == PRIME4-* || $image == PRIME2-* || $image == MIXSTREAMPRO-* ]] || { echo "unexpected PRIME4 image: $image" >&2; exit 1; }; done
+! find "$OUT_P4" -maxdepth 1 -type f -name '*SC5000*' | grep -q .
+! find "$OUT_P4" -maxdepth 1 -type f -name '*SC6000*' | grep -q .
+! find "$OUT_P4" -maxdepth 1 -type f -name '*PRIMEGO*' | grep -q .
+! find "$OUT_P4" -maxdepth 1 -type f -name '*Data-Bundle.tar.gz' | grep -q .
+printf 'ONLY_GROUP=PRIME4 emits only the PRIME4 group images\n'
+
+set +e
+(
+    cd "$ROOT"
+    PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=SC6000 \
+        /bin/sh tools/az01-packer/build-release.sh 5.3.0.5 "$TMP/fw" none "$TMP/fsck.hfsplus" "$TMP/out-bad"
+) >/dev/null 2>&1
+bad_rc=$?
+set -e
+[[ $bad_rc -eq 2 ]] || { printf 'expected invalid ONLY_GROUP to exit 2, got %s\n' "$bad_rc" >&2; exit 1; }
+printf 'invalid ONLY_GROUP rejected with exit 2\n'
