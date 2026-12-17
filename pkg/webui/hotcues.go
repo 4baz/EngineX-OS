@@ -375,23 +375,7 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 
 	driveDir, drive, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
 	if err != nil {
-		if req.StockEdit && (req.Drive == "" || (req.Drive != "." && req.Drive != ".." && !strings.ContainsAny(req.Drive, `/\`))) {
-			slots := defaultHotCueSlots()
-			slots[req.Index].Label = req.Label
-			if req.Color != "" {
-				slots[req.Index].Color = strings.ToUpper(req.Color)
-			}
-			respond(w, hotCuesResponse{
-				Drive:   req.Drive,
-				TrackID: trackID,
-				Cues:    slots,
-				Slots:   slots,
-				Palette: HotCuePalette,
-				Pending: true,
-			})
-			return
-		}
-		fail(w, 400, err)
+		fail(w, http.StatusBadRequest, err)
 		return
 	}
 	if isDriveReadOnly(driveDir) {
@@ -401,22 +385,6 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 	if trackID <= 0 {
 		trackID, err = findTrackID(r.Context(), driveDir, req.TrackURI, req.NetworkPath)
 		if err != nil {
-			if req.StockEdit {
-				slots := defaultHotCueSlots()
-				slots[req.Index].Label = req.Label
-				if req.Color != "" {
-					slots[req.Index].Color = strings.ToUpper(req.Color)
-				}
-				respond(w, hotCuesResponse{
-					Drive:   drive,
-					TrackID: trackID,
-					Cues:    slots,
-					Slots:   slots,
-					Palette: HotCuePalette,
-					Pending: true,
-				})
-				return
-			}
 			fail(w, http.StatusConflict, err)
 			return
 		}

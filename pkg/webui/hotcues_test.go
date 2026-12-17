@@ -471,6 +471,71 @@ func TestHotCuesPropagatesMDBStatError(t *testing.T) {
 	}
 }
 
+func TestHotCuesUnresolvedStockEditReturnsError(t *testing.T) {
+	mediaRoot := t.TempDir()
+	driveName := "PRESENT_DRIVE"
+	driveDir := filepath.Join(mediaRoot, driveName)
+	dbDir := filepath.Join(driveDir, "Engine Library", "Database2")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dbDir, "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT);`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	ui := New(Config{
+		AccessToken: "test-token",
+		MediaRoot:   mediaRoot,
+		UIDir:       t.TempDir(),
+		StateDir:    t.TempDir(),
+	}, nil)
+	defer ui.Close()
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	// 1. Missing drive with stockEdit=true must fail (400), never 200 Pending:true.
+	missingDriveBody, _ := json.Marshal(map[string]any{
+		"drive":     "ABSENT_USB",
+		"trackUri":  "file:///media/ABSENT_USB/Music/Track.mp3",
+		"stockEdit": true,
+		"index":     0,
+		"label":     "Intro",
+	})
+	resp1, err := srv.Client().Post(srv.URL+"/v1/enginex/hotcues", "application/json", bytes.NewReader(missingDriveBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unresolved drive stockEdit status = %d, want 400", resp1.StatusCode)
+	}
+
+	// 2. Present drive but unresolved track with stockEdit=true must fail (409), never 200 Pending:true.
+	missingTrackBody, _ := json.Marshal(map[string]any{
+		"drive":     driveName,
+		"trackUri":  "file:///media/PRESENT_DRIVE/Music/Unknown.mp3",
+		"stockEdit": true,
+		"index":     0,
+		"label":     "Intro",
+	})
+	resp2, err := srv.Client().Post(srv.URL+"/v1/enginex/hotcues", "application/json", bytes.NewReader(missingTrackBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusConflict {
+		t.Fatalf("unresolved track stockEdit status = %d, want 409", resp2.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(dbDir, "enginex_hotcues.json")); !os.IsNotExist(err) {
+		t.Fatalf("sidecar should not be created for unresolved track")
+	}
+}
+
 func binaryWriteBigEndian(buf *bytes.Buffer, v any) error {
 	switch val := v.(type) {
 	case uint64:
