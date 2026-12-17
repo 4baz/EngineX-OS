@@ -352,7 +352,7 @@
             dialog.scCopyInclude = dialog.scCopyIncludeAvailable
             const apply = function(autoMode) {
                 const next = scCopyCapture()
-                next.drive = drive; next.includeEngineX = dialog.scCopyInclude
+                next.drive = drive; next.includeEngineX = autoMode ? false : dialog.scCopyInclude
                 next.profileHash = preview.profileHash; next.confirmed = true
                 scCopyRequest("usb-prepare", next, function(ok, failure) {
                     if (!ok) { finish(); scCopyNotice(failure); return }

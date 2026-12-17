@@ -143,12 +143,12 @@ assert.equal(posts.length, 1); assert.equal(posts[0].options, Prompt.No | Prompt
         script = r'''
 const assert = require('assert');
 const Prompt = {No: 1, Yes: 2, AcceptRole: 3};
-let notices = [], posts = [], reqs = [], sharePolls = 0, captures = 0, cb = null, answer = null;
+let notices = [], posts = [], reqs = [], bodies = [], sharePolls = 0, captures = 0, cb = null, answer = null;
 const scT = s => s, scCopyEscape = s => s, scCopySummary = () => 'Stock preferences: 1';
 const scCopyCapture = () => { captures++; return {native: {}}; };
 const scCopyCurrentDrive = () => '/media/Stick';
 const scCopyNotice = m => notices.push(m);
-const scCopyRequest = (action, body, callback) => { reqs.push(action); cb = callback; };
+const scCopyRequest = (action, body, callback) => { reqs.push(action); bodies.push(body); cb = callback; };
 const scSharePoll = () => { sharePolls++; };
 const Planck = {getProperty: () => ({translator: {state: false}})};
 const PlanckGUI = {views: {prompts: {post: p => { posts.push(p); return {finished: {connect: f => { answer = f; }}}; }}}};
@@ -165,11 +165,16 @@ let show = {translator: {state: true}}, done = {translator: {state: false}}, loa
 scCopyUSBPrompt({messageText: 'Load?'}, show, done, () => loads++, null);
 assert.equal(captures, 0); assert.deepEqual(reqs, []); assert.equal(show.translator.state, false); assert.equal(done.translator.state, true); assert.equal(loads, 0);
 
-// 2) Always Yes runs silently through completion with zero blocking "Settings copied" notice.
+// 2) Always Yes runs silently through completion with zero blocking "Settings copied" notice,
+// and imports stock application settings ONLY (never EngineX companion settings silently,
+// even when includeEngineXAvailable is true on the drive).
 root.scProfileLoadMode = 'always_yes';
 show = {translator: {state: true}}; done = {translator: {state: false}};
-scCopyUSBPrompt({messageText: 'Load?'}, show, done, () => loads++, null);
-cb({includeEngineXAvailable: false, profileHash: 'h1'});
+const autoDialog = {messageText: 'Load?'};
+scCopyUSBPrompt(autoDialog, show, done, () => loads++, null);
+cb({includeEngineXAvailable: true, profileHash: 'h1'});
+assert.equal(reqs.at(-1), 'usb-prepare');
+assert.equal(bodies.at(-1).includeEngineX, false, 'Always Yes must not silently import EngineX companion settings');
 cb({ok: true});
 assert.equal(loads, 1); assert.equal(scCopyAutoUSB, true); assert.equal(scCopyUSBLoading, true);
 scCopyPoll();
@@ -180,12 +185,16 @@ cb({operation: {id: 'op-auto', phase: 'done', operation: 'usb'}}, null, '{"id":"
 assert.deepEqual(notices, [], 'Always Yes must not pop a blocking Settings copied modal');
 assert.equal(scCopyAutoUSB, false);
 
-// 3) Explicit Ask + Yes still shows "Settings copied".
+// 3) Explicit Ask + Yes honours the prompt checkbox (checked -> true, unchecked -> false) and shows "Settings copied".
 root.scProfileLoadMode = 'ask';
 scCopyUSBLoading = false; scCopyLoadStage = 0;
-scCopyUSBPrompt({messageText: 'Load?'}, {translator: {state: true}}, {translator: {state: false}}, () => loads++, null);
-cb({includeEngineXAvailable: false, profileHash: 'h2'});
+const askDialogOn = {messageText: 'Load?'};
+scCopyUSBPrompt(askDialogOn, {translator: {state: true}}, {translator: {state: false}}, () => loads++, null);
+cb({includeEngineXAvailable: true, profileHash: 'h2'});
+assert.equal(askDialogOn.scCopyInclude, true);
 answer(Prompt.AcceptRole);
+assert.equal(reqs.at(-1), 'usb-prepare');
+assert.equal(bodies.at(-1).includeEngineX, true, 'Explicit Ask + Yes with box checked must include EngineX settings');
 cb({ok: true});
 assert.equal(scCopyAutoUSB, false);
 scCopyPoll();
@@ -193,6 +202,16 @@ cb({operation: {id: 'op-ask', phase: 'usb-load', operation: 'usb'}}, null, '{"id
 scCopyPoll();
 cb({operation: {id: 'op-ask', phase: 'done', operation: 'usb'}}, null, '{"id":"4"}');
 assert.deepEqual(notices, ['Settings copied']);
+
+scCopyUSBLoading = false; scCopyLoadStage = 0;
+const askDialogOff = {messageText: 'Load?'};
+scCopyUSBPrompt(askDialogOff, {translator: {state: true}}, {translator: {state: false}}, () => loads++, null);
+cb({includeEngineXAvailable: true, profileHash: 'h3'});
+askDialogOff.scCopyInclude = false;
+answer(Prompt.AcceptRole);
+assert.equal(reqs.at(-1), 'usb-prepare');
+assert.equal(bodies.at(-1).includeEngineX, false, 'Explicit Ask + Yes with box unchecked must skip EngineX settings');
+cb({ok: true});
 
 // 4) Ultra mode stays silent while idle, but still finishes an active USB profile load without calling scSharePoll.
 root.scPerformanceMode = 'ultra';
