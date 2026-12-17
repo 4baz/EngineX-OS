@@ -1733,6 +1733,26 @@ SDHS_CLOCK_JSON='{"clockApi":true,"decks":[{"deck":1,"playing":true}]}' run_sdhs
     fail 'late boot retry did not defer while deck playing after ui-ready'
 ok 'enginex-sd-highspeed: redundant boot fast-exits once settled while late mmc_host/card enumeration retries cleanly'
 
+# engine-ui-guard falls back to RAM when /data cannot record boot state.
+sdhs_fixture
+mkdir -p "$sd_root/run/guard"
+printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+printf 'engine-start\n' > "$sd_root/ui/boot-stage"
+printf 'ui-ready\n' > "$sd_root/run/guard/boot-stage"
+printf '#!/bin/sh\nexit 99\n' > "$sd_root/bin/dd"; chmod +x "$sd_root/bin/dd"
+ENGINEX_GUARD_RUN_DIR="$sd_root/run/guard" SDHS_CLOCK_JSON='{"clockApi":true,"decks":[{"deck":1,"playing":true}]}' \
+    run_sdhs boot || fail 'RAM ui-ready ignored: SD power cycle attempted during playback'
+[[ $(cat "$sd_root/run/sd-highspeed.state") == deferred && -s $sd_root/run/sd-highspeed.deferred ]] ||
+    fail 'RAM ui-ready did not defer SD re-init while playing'
+sdhs_fixture
+mkdir -p "$sd_root/run/guard"
+printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+: > "$sd_root/run/guard/safe-mode"
+ENGINEX_GUARD_RUN_DIR="$sd_root/run/guard" run_sdhs boot
+[[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/run/sd-highspeed.state") == off ]] ||
+    fail 'RAM safe-mode did not suppress the SD high-speed preference'
+ok 'enginex-sd-highspeed: respect RAM ui-ready and safe-mode when /data cannot save boot state'
+
 # Gen-1 systemd critical path does not block stream-sync/deemixd/Engine on network.target or udev-settle.
 lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-deemixd.service"
