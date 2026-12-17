@@ -46,7 +46,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("metadata field is too long"))
 		return
 	}
-	driveDir, drive, err := s.resolveTrackMetadataDrive(req)
+	driveDir, drive, err := s.resolveTrackMetadataDrive(r.Context(), req)
 	if err != nil {
 		if req.StockEdit && (req.Drive == "" || !strings.ContainsAny(req.Drive, `/\\`)) {
 			respond(w, trackMetadataResponse{Drive: req.Drive, TrackID: req.TrackID, Genre: req.Genre, Comment: req.Comment, Label: req.Label, Pending: true})
@@ -57,7 +57,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	trackID := req.TrackID
 	if trackID <= 0 {
-		trackID, err = findTrackID(context.Background(), driveDir, req.TrackURI, req.NetworkPath)
+		trackID, err = findTrackID(r.Context(), driveDir, req.TrackURI, req.NetworkPath)
 		if err != nil {
 			fail(w, http.StatusConflict, err)
 			return
@@ -134,11 +134,11 @@ func trackExists(ctx context.Context, dbPath string, trackID int64) bool {
 	return db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&one) == nil && one == 1
 }
 
-func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, string, error) {
-	return s.resolveTrackDrive(req.Drive, req.TrackID, req.TrackURI, req.NetworkPath)
+func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadataPostReq) (string, string, error) {
+	return s.resolveTrackDrive(ctx, req.Drive, req.TrackID, req.TrackURI, req.NetworkPath)
 }
 
-func (s *Server) resolveTrackDrive(drive string, trackID int64, trackURI, networkPath string) (string, string, error) {
+func (s *Server) resolveTrackDrive(ctx context.Context, drive string, trackID int64, trackURI, networkPath string) (string, string, error) {
 	if drive != "" {
 		dir, err := validateDrive(s.mediaRoot(), drive)
 		if err != nil {
@@ -163,7 +163,7 @@ func (s *Server) resolveTrackDrive(drive string, trackID int64, trackURI, networ
 				continue
 			}
 			var found int
-			_ = db.QueryRow(`SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&found)
+			_ = db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&found)
 			_ = db.Close()
 			if found != 1 {
 				continue
@@ -182,7 +182,7 @@ func (s *Server) resolveTrackDrive(drive string, trackID int64, trackURI, networ
 		if err != nil {
 			continue
 		}
-		if _, err := findTrackID(context.Background(), dir, trackURI, networkPath); err == nil {
+		if _, err := findTrackID(ctx, dir, trackURI, networkPath); err == nil {
 			return dir, entry, nil
 		}
 	}
@@ -217,9 +217,10 @@ func findTrackID(ctx context.Context, driveDir, trackURI, networkPath string) (i
 		if u, err := url.Parse(identity); err == nil && u.Path != "" {
 			path = u.Path
 		}
-		path, _ = url.PathUnescape(path)
 		base := filepath.Base(path)
-		if err := db.QueryRowContext(ctx, `SELECT id FROM Track WHERE path=? OR filename=? OR path LIKE ? ORDER BY id DESC LIMIT 1`, path, base, "%"+base).Scan(&id); err == nil {
+		if err := db.QueryRowContext(ctx, `SELECT id FROM Track
+			WHERE path=? OR filename=? OR path=? OR substr(path,-length(?))=? COLLATE NOCASE
+			ORDER BY path=? DESC, id DESC LIMIT 1`, path, base, base, "/"+base, "/"+base, path).Scan(&id); err == nil {
 			return id, nil
 		}
 	}

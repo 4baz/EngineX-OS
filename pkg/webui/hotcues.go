@@ -208,6 +208,13 @@ func (s *Server) syncHotCueToDB(ctx context.Context, driveDir string, trackID in
 		return false, err
 	}
 	defer db.Close()
+	var hasCues bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='PerformanceData' COLLATE NOCASE)").Scan(&hasCues); err != nil {
+		return false, err
+	}
+	if !hasCues {
+		return false, nil // sidecar-only library
+	}
 	if err := enginedb.SetQuickCue(ctx, db, trackID, slotIndex, label, colorHex, posMS); err != nil {
 		return false, err
 	}
@@ -314,7 +321,7 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	driveDir, drive, err := s.resolveTrackDrive(req.Drive, trackID, req.TrackURI, req.NetworkPath)
+	driveDir, drive, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
 	if err != nil {
 		if req.StockEdit && (req.Drive == "" || (req.Drive != "." && req.Drive != ".." && !strings.ContainsAny(req.Drive, `/\`))) {
 			slots := defaultHotCueSlots()

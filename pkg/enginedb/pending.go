@@ -320,11 +320,11 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 	}
 	var hasColor bool
 	var rgb uint64
+	var err error
 	if color != "" {
 		if len(color) != 7 || color[0] != '#' {
 			return invalidQuickCue("invalid colour")
 		}
-		var err error
 		rgb, err = strconv.ParseUint(color[1:], 16, 32)
 		if err != nil {
 			return invalidQuickCue("invalid colour")
