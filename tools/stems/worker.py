@@ -1355,7 +1355,6 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
         # The exit status is kept: only a status that is our own TERM/KILL ending the child (a negative one, or one
         # still unknown after the waits) counts as success. A positive status the child reports itself, even
         # from its TERM handler, is its own failure (107 round 2).
-        reap_signals = (-signal.SIGTERM, -signal.SIGKILL)
         try:
             rc = proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
@@ -1368,6 +1367,9 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                     rc = proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     rc = None
+            # Windows has no SIGKILL and reports positive process exit codes.
+            # Only forgive actual POSIX signal statuses after our bounded reap.
+            reap_signals = (-signal.SIGTERM, -signal.SIGKILL) if os.name == 'posix' else ()
             if rc is None or rc in reap_signals:
                 rc = 0
         if rc != 0:
