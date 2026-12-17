@@ -88,7 +88,6 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #endif
 #include "stems_encode.h"
 #include "live_stems.h"
-#include "bootvid_hook.h"
 
 // The A32 trampoline installers: the AArch64 build (AZ04) never calls them.
 #if defined(__aarch64__)
@@ -333,7 +332,6 @@ struct walk {
     const uchar *names, *data;
     size_t node_size;
     char pack[128];
-    char shared[128]; // language-independent pack assets (UI_ROOT "/packs/shared"); empty if unused
     int replaced;
     int has_overlay; // mods-overlay exists and mods are not quarantined: decided once per walk
 #if defined(__aarch64__)
@@ -8345,11 +8343,11 @@ static int minimal_skip_qml(const char *path) {
            strstr(path, "/MainView/ArtistSong.qml") != NULL;
 }
 
-static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_shared, int in_overlay, int use_bin) {
+static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_overlay, int use_bin) {
 #if defined(__aarch64__)
     if (w->failed) return; // no address left: the whole pack is dropped anyway
 #endif
-    if (!in_pack && !in_shared && !in_overlay)
+    if (!in_pack && !in_overlay)
         return;
     uchar *e = w->tree + node * w->node_size;
     uint16_t flags = be16(e + 4);
@@ -8366,7 +8364,6 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
         if (depth > 32)
             return;
         int child_pack = in_pack;
-        int child_shared = in_shared;
         int child_overlay = in_overlay;
         if (node != 0) {
             char dir[700];
@@ -8377,14 +8374,13 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
                     child_pack = snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir);
                 }
             }
-            child_shared = in_shared && w->shared[0] && snprintf(dir, sizeof dir, "%s%s", w->shared, path) < (int)sizeof dir && dir_exists(dir);
             child_overlay = in_overlay && snprintf(dir, sizeof dir, UI_ROOT "/mods-overlay%s", path) < (int)sizeof dir && dir_exists(dir);
-            if (!child_pack && !child_shared && !child_overlay)
+            if (!child_pack && !child_overlay)
                 return;
         }
         uint32_t count = be32(e + 6), first = be32(e + 10);
         for (uint32_t i = 0; i < count; i++)
-            apply_pruned(w, first + i, path, depth + 1, child_pack, child_shared, child_overlay, use_bin);
+            apply_pruned(w, first + i, path, depth + 1, child_pack, child_overlay, use_bin);
         return;
     }
     if (hf_perf_mode_get() == HF_PERF_MINIMAL && minimal_skip_qml(path))
@@ -8415,10 +8411,6 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
             blob = load_blob(file);
         }
     }
-    // Language-independent pack assets (e.g. SplashScreen*.png) are stored once under packs/shared.
-    if (!blob && in_shared && w->shared[0] && snprintf(file, sizeof file, "%s%s", w->shared, path) < (int)sizeof file) {
-        blob = load_blob(file);
-    }
     if (!blob)
         return;
     if (!from_bin) {
@@ -8444,7 +8436,7 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
 
 #ifdef ENGINE_UI_HOOK_TEST
 static __attribute__((unused)) void apply(struct walk *w, uint32_t node, const char *prefix, int depth) {
-    apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->shared[0] && dir_exists(w->shared), w->has_overlay, 0);
+    apply_pruned(w, node, prefix, depth, dir_exists(w->pack), w->has_overlay, 0);
 }
 #endif
 
@@ -8455,16 +8447,13 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
 #ifndef ENGINE_UI_HOOK_TEST
     static char cached_pack[128];
     static int cached_has_pack = -1;
-    static int cached_has_shared = -1;
     static int cached_has_overlay = -1;
 #endif
     register_fn real = next_symbol(&cache, "_Z21qRegisterResourceDataiPKhS0_S0_");
     if (!real)
         return 0;
-    if (active < 0) {
+    if (active < 0)
         active = is_engine() && hf_on(HF_UI_PACKS) && access(UI_ROOT "/safe-mode", F_OK) != 0;
-        if (!active && is_engine()) bootvid_clear_stale_sentinel();
-    }
     if (!active || version < 1 || version > 3)
         return real(version, tree, names, data);
 
@@ -8473,24 +8462,19 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     if (cached_has_pack < 0) {
         pack_dir_for_mode(cached_pack, sizeof cached_pack);
         cached_has_pack = dir_exists(cached_pack);
-        cached_has_shared = dir_exists(UI_ROOT "/packs/shared");
         cached_has_overlay = hf_perf_mode_get() == HF_PERF_STANDARD &&
             access(UI_ROOT "/mods-quarantined", F_OK) != 0 && dir_has_entries(UI_ROOT "/mods-overlay");
     }
     snprintf(w.pack, sizeof w.pack, "%s", cached_pack);
     w.has_overlay = cached_has_overlay;
     int has_pack = cached_has_pack;
-    int has_shared = cached_has_shared;
 #else
     w.has_overlay = hf_perf_mode_get() == HF_PERF_STANDARD &&
         access(UI_ROOT "/mods-quarantined", F_OK) != 0 && access(UI_ROOT "/mods-overlay", F_OK) == 0;
     pack_dir_for_mode(w.pack, sizeof w.pack);
     int has_pack = dir_exists(w.pack);
-    int has_shared = dir_exists(UI_ROOT "/packs/shared");
 #endif
-    if (has_shared)
-        snprintf(w.shared, sizeof w.shared, "%s", UI_ROOT "/packs/shared");
-    if (!has_pack && !has_shared && !w.has_overlay)
+    if (!has_pack && !w.has_overlay)
         return real(version, tree, names, data);
     int use_bin = has_pack ? pack_bin_try_load(w.pack) : 0;
 #ifndef ENGINE_UI_HOOK_TEST
@@ -8503,7 +8487,7 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
         return real(version, tree, names, data);
     memcpy(copy, tree, bytes);
     w.tree = copy;
-    apply_pruned(&w, 0, "", 0, has_pack, has_shared, w.has_overlay, use_bin);
+    apply_pruned(&w, 0, "", 0, has_pack, w.has_overlay, use_bin);
 #if defined(__aarch64__)
     if (w.failed) {
         fprintf(stderr, "engine-ui-hook: %s: no address for a pack file, stock UI\n", w.pack);
@@ -8515,63 +8499,7 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
         return real(version, tree, names, data);
     }
     fprintf(stderr, "engine-ui-hook: %s: %d files%s\n", w.pack, w.replaced, use_bin ? " (pack-bin)" : "");
-#ifndef ENGINE_UI_HOOK_TEST
-    bootvid_start(UI_ROOT, hf_perf_mode_get() != HF_PERF_ULTRA);
-#endif
     return real(version, copy, names, data);
-}
-
-__attribute__((destructor)) static void bootvid_on_exit(void) {
-    bootvid_stop();
-}
-
-HF_INTERPOSE(HF_UI_PACKS)
-void glTexImage2D(bv_glenum_t target, bv_glint_t level, bv_glint_t internalformat,
-                  bv_glsizei_t width, bv_glsizei_t height, bv_glint_t border,
-                  bv_glenum_t format, bv_glenum_t type, const void *pixels) {
-    bootvid_on_tex_image_2d(target, level, internalformat, width, height, border, format, type, pixels);
-}
-
-HF_INTERPOSE(HF_UI_PACKS)
-void glTexSubImage2D(bv_glenum_t target, bv_glint_t level,
-                     bv_glint_t xoffset, bv_glint_t yoffset,
-                     bv_glsizei_t width, bv_glsizei_t height,
-                     bv_glenum_t format, bv_glenum_t type, const void *pixels) {
-    bootvid_on_tex_sub_image_2d(target, level, xoffset, yoffset, width, height, format, type, pixels);
-}
-
-HF_INTERPOSE(HF_UI_PACKS)
-void glTexStorage2D(bv_glenum_t target, bv_glsizei_t levels, bv_glenum_t internalformat,
-                    bv_glsizei_t width, bv_glsizei_t height) {
-    bootvid_on_tex_storage_2d(target, levels, internalformat, width, height);
-}
-
-HF_INTERPOSE(HF_UI_PACKS)
-void glBindTexture(bv_glenum_t target, bv_gluint_t texture) {
-    bootvid_on_bind_texture(target, texture);
-}
-
-HF_INTERPOSE(HF_UI_PACKS)
-void glDeleteTextures(bv_glsizei_t n, const bv_gluint_t *textures) {
-    bootvid_on_delete_textures(n, textures);
-}
-
-HF_INTERPOSE(HF_UI_PACKS)
-unsigned int eglSwapBuffers(void *dpy, void *surface) {
-    return bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
-}
-
-HF_INTERPOSE(HF_UI_PACKS)
-void *eglGetProcAddress(const char *procname) {
-    if (procname && is_engine()) {
-        if (strcmp(procname, "glTexImage2D") == 0) return (void *)&glTexImage2D;
-        if (strcmp(procname, "glTexSubImage2D") == 0) return (void *)&glTexSubImage2D;
-        if (strcmp(procname, "glTexStorage2D") == 0) return (void *)&glTexStorage2D;
-        if (strcmp(procname, "glBindTexture") == 0) return (void *)&glBindTexture;
-        if (strcmp(procname, "glDeleteTextures") == 0) return (void *)&glDeleteTextures;
-    }
-    bv_eglGetProcAddress_fn real = bv_real_egl_get_proc_address();
-    return real ? real(procname) : NULL;
 }
 
 static int thread_class(const char *name) {

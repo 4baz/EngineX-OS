@@ -4,29 +4,13 @@
   "description": "Custom OS & User Guide for 16 Denon DJ, Numark & Rane Standalone Units",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#1a160c",
-  "theme_color": "#c8a24a",
+  "background_color": "#0b1014",
+  "theme_color": "#00e5a3",
   "icons": [
     {
       "src": "/site/favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
-    },
-    {
-      "src": "/site/favicon-32.png",
-      "sizes": "32x32",
-      "type": "image/png"
-    },
-    {
-      "src": "/site/apple-touch-icon.png",
-      "sizes": "180x180",
-      "type": "image/png"
-    },
-    {
-      "src": "/site/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
     }
   ]
 }
