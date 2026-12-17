@@ -515,6 +515,48 @@ touch "$suite_dir/enginex-deemixd" "$suite_dir/stems-processor" "$suite_dir/engi
 [[ ! -e $suite_dir/enginex-deemixd && ! -e $suite_dir/stems-processor && ! -e $suite_dir/enginex-suite.prev && ! -e $suite_dir/enginex-suite.pre-x && -e $suite_dir/drmgrab ]] ||
     fail 'a new image removes the replaced standalone binaries and backups only'
 ok 'suite binary follows the image archive content, not mtime'
+# Snapshot an interrupted A -> B install immediately after renaming the binary.
+# If the next boot goes back to image A, B must never match A's archive id.
+(
+    export turn="$TMP/suite-turn"
+    export real_mv="$(command -v mv)"
+    export ENGINEX_SUITE_RAM_DIR="$turn/ram"
+    suite_dir=$turn/bin
+    mkdir -p "$turn/wrap" "$turn/new"
+    [[ $(run_suite) == 'image-2 x' ]] || fail 'seed suite for rollback'
+    previous=$suite_share
+    suite_share=$turn/new
+    printf '#!/bin/sh\necho next "$@"\n' | gzip -c > "$suite_share/enginex-suite.gz"
+    cat > "$turn/wrap/mv" <<'SH'
+#!/bin/sh
+set -eu
+if [ "$#" -eq 3 ] && [ "$3" = "$turn/bin/enginex-suite" ]; then
+    [ "$mode" != fail ] || exit 1
+    "$real_mv" "$@"
+    cp -a "$turn/bin" "$turn/interrupt"
+    exit 0
+fi
+exec "$real_mv" "$@"
+SH
+    chmod +x "$turn/wrap/mv"
+    # A failed binary rename must leave the previous pair intact and run B from RAM.
+    old_id=$(cat "$suite_dir/enginex-suite.id")
+    [[ $(mode=fail PATH="$turn/wrap:$PATH" run_suite 2>"$turn/err") == 'next x' ]] ||
+        fail 'failed suite rename did not run the RAM fallback'
+    [[ $("$suite_dir/enginex-suite" x) == 'image-2 x' && $(cat "$suite_dir/enginex-suite.id") == "$old_id" ]] ||
+        fail 'failed suite rename disturbed the old binary/id pair'
+    export ENGINEX_SUITE_RAM_DIR="$turn/next-ram"
+    [[ $(mode=snapshot PATH="$turn/wrap:$PATH" run_suite) == 'next x' ]] || fail 'new suite did not launch'
+    suite_dir=$turn/interrupt
+    suite_share=$previous
+    [[ $("$suite_dir/enginex-suite" x) == 'next x' ]] || fail 'fixture missed the suite rename'
+    interrupted_id=$(cat "$suite_dir/enginex-suite.id" 2>/dev/null || :)
+    got=$(run_suite)
+    [[ $got == 'image-2 x' ]] || fail "rollback launched the wrong suite: $got"
+    [[ $interrupted_id != "$old_id" ]] || fail 'legacy rollback would accept the wrong suite'
+    [[ $(cat "$suite_dir/enginex-suite.id") == "$old_id" ]] || fail 'rollback left stale suite id'
+)
+ok 'suite binary and archive id agree after interrupted upgrade and rollback'
 # #234: the first start after an update from 5.3.0.4 (the legacy suite in the same /data bin dir)
 # removes the old-named suite, its id and temporaries, and leaves only the new one.
 printf '#!/bin/sh\necho image-3 "$@"\n' | gzip -c > "$suite_share/enginex-suite.gz"
