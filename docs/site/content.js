@@ -115,9 +115,9 @@
         shot: "16-profile-playback.png",
         t: L("载入曲目增益", "載入曲目增益", "Track Gain on Load"),
         d: L(
-          "切歌自动平衡响度、保留原曲动态，全系 16 款机型通用（下版预告）。",
-          "切歌自動平衡響度、保留原曲動態，全系 16 款機型通用（下版預告）。",
-          "Automatically balances loudness on load while keeping dynamics across all 16 models (coming next)."
+          "切歌自动平衡响度、保留原曲动态，全系 16 款机型通用。",
+          "切歌自動平衡響度、保留原曲動態，全系 16 款機型通用。",
+          "Automatically balances loudness on load while keeping dynamics across all 16 models."
         ),
       },
       {
@@ -272,11 +272,11 @@
           "完整版本紀錄與技術說明請見 <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>。",
           "For full release history and technical notes, see <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>."
         ) },
-        { k: "h", id: "next", x: L("即将推出", "即將推出", "Coming next") },
-        { k: "note", tone: "new", x: L(
-          "以下新功能与改进将于下一版推出，现已提前整理好菜单入口供参考：",
-          "以下新功能與改進將於下一版推出，現已提前整理好選單入口供參考：",
-          "The features and fixes below are arriving in the next update; their menu paths are previewed across this guide:"
+        { k: "h", id: "next", x: L("r5 新功能", "r5 新功能", "New in r5") },
+        { k: "note", x: L(
+          "以下新功能与改进已在 5.4.0.3 r5（5.4.0.4 测试版）中提供，菜单入口见本指南各章：",
+          "以下新功能與改進已在 5.4.0.3 r5（5.4.0.4 測試版）中提供，選單入口見本指南各章：",
+          "The features and fixes below are in 5.4.0.3 r5 (beta of 5.4.0.4); their menu paths are covered across this guide:"
         ) },
         { k: "ul", x: [
           L("**性能模式与更流畅的默认浏览**：`设置 → 设备 → 性能模式` 提供 `标准` / `俱乐部` / `精简` / `极速` 四挡（替代纯粹俱乐部演出模式 Mod）。详见 <a href=\"#controls-perf\">性能模式与碟机偏好</a>。", "**效能模式與更流暢的預設瀏覽**：`設定 → 裝置 → 效能模式` 提供 `標準` / `俱樂部` / `精簡` / `極速` 四段（取代純粹俱樂部演出模式 Mod）。詳見 <a href=\"#controls-perf\">效能模式與播放機偏好</a>。", "**Performance Mode & snappier browsing**: built-in `Standard`, `Club`, `Minimal`, and `Ultra` under `Settings → Device → Performance Mode` (replacing Minimal Club Mode). See <a href=\"#controls-perf\">Performance Mode & preferences</a>."),
@@ -333,10 +333,10 @@
           ],
         },
         { k: "h", id: "instant", x: L("全碟轨即时 Stems", "全碟軌即時 Stems", "Instant Stems on every deck") },
-        { k: "note", tone: "new", x: L(
-          "下一版新增功能：把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器` 且外部渲染电脑在线后，可在碟机 `设置 → 服务 → 即时 Stems`（或网页控制台 `实时 Stems 分轨（滑块即听）`）开启即时分轨。全系 16 款机型按碟轨数量自动分配缓存，所有 2 轨或 4 轨同时载入都能顺畅运行；纯本机离线仍使用 `本机分轨` 预渲染。",
-          "下一版新增功能：將 `Stems 分軌方式` 設為 `自動`、`區域網路電腦` 或 `伺服器` 且外部渲染電腦在線後，可在播放機 `設定 → 服務 → 即時 Stems`（或網頁主控台 `即時 Stems 分軌（滑桿即聽）`）開啟即時分軌。全系 16 款機型依碟軌數量自動分配快取，所有 2 軌或 4 軌同時載入都能順暢運行；純本機離線仍使用 `本機分軌` 預渲染。",
-          "Arriving in the next update: when `Stems Processing` is set to `Auto`, `LAN Computer`, or `Server` with an external renderer online, toggle `Settings → Services → Instant Stems` (or **Real-time Stems (Instant)** in the Web Console). Buffer slots scale across all 16 models so every deck on 2-deck and 4-deck units gets Instant Stems simultaneously; offline separation still uses `On Deck` pre-rendering."
+        { k: "note", x: L(
+          "5.4.0.3 r5 新增：把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器` 且外部渲染电脑在线后，可在碟机 `设置 → 服务 → 即时 Stems`（或网页控制台 `实时 Stems 分轨（滑块即听）`）开启即时分轨。全系 16 款机型按碟轨数量自动分配缓存，所有 2 轨或 4 轨同时载入都能顺畅运行；纯本机离线仍使用 `本机分轨` 预渲染。",
+          "5.4.0.3 r5 新增：將 `Stems 分軌方式` 設為 `自動`、`區域網路電腦` 或 `伺服器` 且外部渲染電腦在線後，可在播放機 `設定 → 服務 → 即時 Stems`（或網頁主控台 `即時 Stems 分軌（滑桿即聽）`）開啟即時分軌。全系 16 款機型依碟軌數量自動分配快取，所有 2 軌或 4 軌同時載入都能順暢運行；純本機離線仍使用 `本機分軌` 預渲染。",
+          "Added in 5.4.0.3 r5: when `Stems Processing` is set to `Auto`, `LAN Computer`, or `Server` with an external renderer online, toggle `Settings → Services → Instant Stems` (or **Real-time Stems (Instant)** in the Web Console). Buffer slots scale across all 16 models so every deck on 2-deck and 4-deck units gets Instant Stems simultaneously; offline separation still uses `On Deck` pre-rendering."
         ) },
         { k: "h", id: "manager", x: L("在网页控制台批量管理", "在網頁主控台批次管理", "Manage Stems in the Web Console") },
         { k: "p", x: L(
@@ -376,10 +376,10 @@
         { k: "h", id: "spotify", x: L("Spotify 浏览与匹配播放", "Spotify 瀏覽與比對播放", "Spotify browsing & matched playback") },
         { k: "note", x: L("Spotify 暂停原生音频，保留登录浏览并匹配其他已登录服务：在碟机登录 Spotify 后可浏览歌单、收藏与搜索，播放新曲目时会自动从你已登录的其他服务匹配音频。Apple Music 保留原厂入口并新增 `Apple Music (EngineX)`。", "Spotify 暫停原生音訊，保留登入瀏覽並比對其他已登入服務：在播放機登入 Spotify 後可瀏覽歌單、收藏與搜尋，播放新曲目時會自動從你已登入的其他服務比對音訊。Apple Music 保留原廠入口並新增 `Apple Music (EngineX)`。", "Spotify native audio is paused; sign in to browse playlists, likes, and search, and play new tracks matched from another signed-in service. Stock `Apple Music` stays available alongside `Apple Music (EngineX)`.") },
         { k: "note", x: L("在 Web 控制台 → 音乐 → **Spotify 音源**（与碟机 `设置 → 服务 → Spotify 音源` 同步）可选择优先匹配的平台。", "在 Web 主控台 → 音樂 → **Spotify 音源**（與播放機 `設定 → 服務 → Spotify 音源` 同步）可選擇優先比對的平台。", "Pick your preferred match provider under Web console → Music → **Spotify audio source** (synced with `Settings → Services → Spotify Audio Source`).") },
-        { k: "note", tone: "new", x: L(
-          "下一版新增功能：原厂 `SoundCloud`（通过 inMusic 账号登录，原生支持 SoundCloud Go+）将与 `SoundCloud (EngineX)` 并存显示，同时改进了令牌校验与碟机错误提示，并修复了 `Apple Music` 切到 `Beatport` 的闪退以及 `Beatport` 我的歌单与榜单混排问题。",
-          "下一版新增功能：原廠 `SoundCloud`（透過 inMusic 帳號登入，原生支援 SoundCloud Go+）將與 `SoundCloud (EngineX)` 並存顯示，同時改進了權杖校驗與播放機錯誤提示，並修復了 `Apple Music` 切到 `Beatport` 的閃退以及 `Beatport` 我的歌單與榜單混排問題。",
-          "Arriving in the next update: stock Engine `SoundCloud` (via inMusic SSO, supporting SoundCloud Go+ natively) returns alongside `SoundCloud (EngineX)` with clearer deck error banners, plus fixes for the Apple Music → Beatport crash and Beatport playlist/chart browsing."
+        { k: "note", x: L(
+          "5.4.0.3 r5 新增：原厂 `SoundCloud`（通过 inMusic 账号登录，原生支持 SoundCloud Go+）将与 `SoundCloud (EngineX)` 并存显示，同时改进了令牌校验与碟机错误提示，并修复了 `Apple Music` 切到 `Beatport` 的闪退以及 `Beatport` 我的歌单与榜单混排问题。",
+          "5.4.0.3 r5 新增：原廠 `SoundCloud`（透過 inMusic 帳號登入，原生支援 SoundCloud Go+）將與 `SoundCloud (EngineX)` 並存顯示，同時改進了權杖校驗與播放機錯誤提示，並修復了 `Apple Music` 切到 `Beatport` 的閃退以及 `Beatport` 我的歌單與榜單混排問題。",
+          "Added in 5.4.0.3 r5: stock Engine `SoundCloud` (via inMusic SSO, supporting SoundCloud Go+ natively) returns alongside `SoundCloud (EngineX)` with clearer deck error banners, plus fixes for the Apple Music → Beatport crash and Beatport playlist/chart browsing."
         ) },
         { k: "shot", name: "24b-spotify-source-console.png", cap: L("网页控制台：Spotify 匹配音源设置", "網頁主控台：Spotify 比對音源設定", "Web Console: Spotify audio source setting") },
         { k: "h", id: "cloud", x: L("WebDAV、NAS 与跨机复制登录", "WebDAV、NAS 與跨機複製登入", "WebDAV, NAS & copy logins") },
@@ -432,10 +432,10 @@
           { name: "30-profile-library-analysis-engine.png", cap: L("配置 → 曲库：选择 Engine 或 BeatGridX", "設定檔 → 曲庫：選擇 Engine 或 BeatGridX", "Profile → Library: choose Engine or BeatGridX") },
           { name: "36-webui-analyze-library.png", cap: L("网页控制台：按文件夹或歌单批量分析", "網頁主控台：依資料夾或歌單批次分析", "Web Console: batch-analyze folders or playlists") },
         ] },
-        { k: "note", tone: "new", x: L(
-          "下一版改进：BeatGridX 首次载入速度更快、概览波形随解码实时铺满、分析中显示本地化「计算中」而非占位 120 BPM，并修复了从 RGB 切到 3-Band 后概览与列表小波形空白的问题（可写盘自动修复，只读盘即刻零写入显示）。",
-          "下一版改進：BeatGridX 首次載入速度更快、概覽波形隨解碼即時鋪滿、分析中顯示在地化「計算中」而非佔位 120 BPM，並修復了從 RGB 切到 3-Band 後概覽與清單小波形空白的問題（可寫碟自動修復，唯讀碟即刻零寫入顯示）。",
-          "Arriving in the next update: faster first-load BeatGridX with progressive overview waveforms and localized “Calculating” pending BPM, plus a fix so switching from RGB to 3-Band preserves and recovers 3-Band overviews (with zero-write fallback on read-only media)."
+        { k: "note", x: L(
+          "5.4.0.3 r5 改进：BeatGridX 首次载入速度更快、概览波形随解码实时铺满、分析中显示本地化「计算中」而非占位 120 BPM，并修复了从 RGB 切到 3-Band 后概览与列表小波形空白的问题（可写盘自动修复，只读盘即刻零写入显示）。",
+          "5.4.0.3 r5 改進：BeatGridX 首次載入速度更快、概覽波形隨解碼即時鋪滿、分析中顯示在地化「計算中」而非佔位 120 BPM，並修復了從 RGB 切到 3-Band 後概覽與清單小波形空白的問題（可寫碟自動修復，唯讀碟即刻零寫入顯示）。",
+          "Added in 5.4.0.3 r5: faster first-load BeatGridX with progressive overview waveforms and localized “Calculating” pending BPM, plus a fix so switching from RGB to 3-Band preserves and recovers 3-Band overviews (with zero-write fallback on read-only media)."
         ) },
       ],
     },
@@ -475,10 +475,10 @@
             t: L("安全弹出后插回碟机——该盘上的导入与 Cue 写回都会自动停用。删掉这个文件夹即可恢复。", "安全退出後插回播放機——該碟上的匯入與 Cue 寫回都會自動停用。刪除這個資料夾即可恢復。", "Eject and plug it into the deck — imports and cue write-back stay off for that drive until you delete the folder."),
           },
         ] },
-        { k: "note", tone: "new", x: L(
-          "下一版新增功能：碟机屏幕 `配置 → 曲库 → 只读媒体`（与网页控制台同步）提供三挡选项：`插入时询问`（默认，插盘弹出 10 秒非阻塞询问「以只读方式使用…？」并在挂载前生效）、`始终只读`、`始终正常`；旧版 v3.4 或无 Engine 曲库的只读 U 盘现可零写入正常读取播放。`PRIME 4 G2` 与 `SYSTEM ONE` 还新增默认关闭的 `配置 → 曲库 → APFS 驱动器（只读，实验性）` 以只读挂载未加密单卷 Mac APFS 磁盘。",
-          "下一版新增功能：播放機螢幕 `設定檔 → 曲庫 → 唯讀媒體`（與網頁主控台同步）提供三段選項：`插入時詢問`（預設，插碟彈出 10 秒非阻塞詢問「以唯讀方式使用…？」並在掛載前生效）、`始終唯讀`、`始終正常`；舊版 v3.4 或無 Engine 曲庫的唯讀隨身碟現可零寫入正常讀取播放。`PRIME 4 G2` 與 `SYSTEM ONE` 另新增預設關閉的 `設定檔 → 曲庫 → APFS 磁碟（唯讀，實驗性）` 以唯讀掛載未加密單卷 Mac APFS 磁碟。",
-          "Arriving in the next update: `Profile → Library → Read-only media` (synced with the Web Console) adds three modes — `Ask when inserted` (default, with a 10 s non-modal “Use <drive> read-only?” popup applied before Engine touches the drive), `Always read-only`, and `Always normal` — and fixes zero-write playback for older v3.4 or no-library sticks. `PRIME 4 G2` and `SYSTEM ONE` also gain an off-by-default `Profile → Library → APFS drives (read-only, experimental)` switch for unencrypted single-volume Mac APFS drives."
+        { k: "note", x: L(
+          "5.4.0.3 r5 新增：碟机屏幕 `配置 → 曲库 → 只读媒体`（与网页控制台同步）提供三挡选项：`插入时询问`（默认，插盘弹出 10 秒非阻塞询问「以只读方式使用…？」并在挂载前生效）、`始终只读`、`始终正常`；旧版 v3.4 或无 Engine 曲库的只读 U 盘现可零写入正常读取播放。`PRIME 4 G2` 与 `SYSTEM ONE` 还新增默认关闭的 `配置 → 曲库 → APFS 驱动器（只读，实验性）` 以只读挂载未加密单卷 Mac APFS 磁盘。",
+          "5.4.0.3 r5 新增：播放機螢幕 `設定檔 → 曲庫 → 唯讀媒體`（與網頁主控台同步）提供三段選項：`插入時詢問`（預設，插碟彈出 10 秒非阻塞詢問「以唯讀方式使用…？」並在掛載前生效）、`始終唯讀`、`始終正常`；舊版 v3.4 或無 Engine 曲庫的唯讀隨身碟現可零寫入正常讀取播放。`PRIME 4 G2` 與 `SYSTEM ONE` 另新增預設關閉的 `設定檔 → 曲庫 → APFS 磁碟（唯讀，實驗性）` 以唯讀掛載未加密單卷 Mac APFS 磁碟。",
+          "Added in 5.4.0.3 r5: `Profile → Library → Read-only media` (synced with the Web Console) adds three modes — `Ask when inserted` (default, with a 10 s non-modal “Use <drive> read-only?” popup applied before Engine touches the drive), `Always read-only`, and `Always normal` — and fixes zero-write playback for older v3.4 or no-library sticks. `PRIME 4 G2` and `SYSTEM ONE` also gain an off-by-default `Profile → Library → APFS drives (read-only, experimental)` switch for unencrypted single-volume Mac APFS drives."
         ) },
       ],
     },
@@ -534,10 +534,10 @@
           },
         ] },
         { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
-        { k: "note", tone: "new", x: L(
-          "下一版新增功能：全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
-          "下一版新增功能：全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
-          "Arriving in the next update for all 16 models: mixers apply channel trim (your trim knob still adjusts on top), and standalone players (SC5000 / SC5000M / SC6000 / SC6000M) apply per-deck digital gain."
+        { k: "note", x: L(
+          "5.4.0.3 r5 新增：全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
+          "5.4.0.3 r5 新增：全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
+          "Added in 5.4.0.3 r5 for all 16 models: mixers apply channel trim (your trim knob still adjusts on top), and standalone players (SC5000 / SC5000M / SC6000 / SC6000M) apply per-deck digital gain."
         ) },
         { k: "steps", items: [
           {
@@ -553,10 +553,10 @@
           },
         ] },
         { k: "h", id: "tuning", x: L("DVS 时间码、播放器输出与效果微调", "DVS 時間碼、播放機輸出與效果微調", "DVS, player audio & FX tuning") },
-        { k: "note", tone: "new", x: L(
-          "下一版新增功能：涵盖一体机 DVS 时间码控盘、独立播放器电平与重采样选项，以及 32 位一体机混响尾音与效果旋钮增强。",
-          "下一版新增功能：涵蓋一體機 DVS 時間碼控盤、獨立播放機電平與重取樣選項，以及 32 位元一體機殘響尾音與效果旋鈕增強。",
-          "Arriving in the next update: DVS timecode deck control on all-in-ones, output level and resampler choices on standalone players, plus Reverb Off Tail and Beat FX fixes on 32-bit consoles."
+        { k: "note", x: L(
+          "5.4.0.3 r5 新增：涵盖一体机 DVS 时间码控盘、独立播放器电平与重采样选项，以及 32 位一体机混响尾音与效果旋钮增强。",
+          "5.4.0.3 r5 新增：涵蓋一體機 DVS 時間碼控盤、獨立播放機電平與重取樣選項，以及 32 位元一體機殘響尾音與效果旋鈕增強。",
+          "Added in 5.4.0.3 r5: DVS timecode deck control on all-in-ones, output level and resampler choices on standalone players, plus Reverb Off Tail and Beat FX fixes on 32-bit consoles."
         ) },
         { k: "ul", x: [
           L("**一体机 DVS 时间码控盘**：在 `配置 → 播放 → DVS 碟轨 1`–`4`（及网页控制台，独立播放器隐藏）可选 `关`、`自动`、`Serato`、`Traktor`、`Pioneer`，音频线程原地静音时间码避免泄漏到主输出、监听或耳机。", "**一體機 DVS 時間碼控盤**：在 `設定檔 → 播放 → DVS 碟軌 1`–`4`（及網頁主控台，獨立播放機隱藏）可選 `關`、`自動`、`Serato`、`Traktor`、`Pioneer`，音訊執行緒原地靜音時間碼避免洩漏至主輸出、監聽或耳機。", "**DVS timecode control (all-in-ones)**: `Profile → Playback → DVS Deck 1`–`4` (`Off`, `Auto`, `Serato`, `Traktor`, `Pioneer`, also in the Web Console; hidden on standalone players) with zero-leakage carrier muting."),
@@ -603,10 +603,10 @@
           { name: "07-bluetooth-audio.png", cap: L("蓝牙音频输入与输出控制", "藍牙音訊輸入與輸出控制", "Bluetooth audio input and output") },
         ] },
         { k: "h", id: "perf", x: L("性能模式、碟机偏好与 Hot Cue 备注", "效能模式、播放機偏好與 Hot Cue 備註", "Performance Mode, preferences & Hot Cues") },
-        { k: "note", tone: "new", x: L(
-          "下一版新增功能：内置四挡性能模式替代旧版俱乐部 Mod，并加入碟机 Hot Cue 备注、加载配置提示、5% 音量步进与转盘微调。",
-          "下一版新增功能：內建四段效能模式取代舊版俱樂部 Mod，並加入播放機 Hot Cue 備註、載入設定檔提示、5% 音量步進與轉盤微調。",
-          "Arriving in the next update: built-in 4-level Performance Mode (replacing Minimal Club Mode), on-deck Hot Cue comments, Load Profile Prompt, 5% volume steppers, and player jog tuning."
+        { k: "note", x: L(
+          "5.4.0.3 r5 新增：内置四挡性能模式替代旧版俱乐部 Mod，并加入碟机 Hot Cue 备注、加载配置提示、5% 音量步进与转盘微调。",
+          "5.4.0.3 r5 新增：內建四段效能模式取代舊版俱樂部 Mod，並加入播放機 Hot Cue 備註、載入設定檔提示、5% 音量步進與轉盤微調。",
+          "Added in 5.4.0.3 r5: built-in 4-level Performance Mode (replacing Minimal Club Mode), on-deck Hot Cue comments, Load Profile Prompt, 5% volume steppers, and player jog tuning."
         ) },
         { k: "ul", x: [
           L("**性能模式（`设置 → 设备 → 性能模式`）**：`标准` 保留全部功能、按需启动可选服务并在浏览时让出后台算力；`俱乐部` 暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod；`精简` 在俱乐部模式基础上隐藏 EngineX 视觉扩展；`极速` 接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。", "**效能模式（`設定 → 裝置 → 效能模式`）**：`標準` 保留全部功能、按需啟動選用服務並在瀏覽時讓出背景算力；`俱樂部` 暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod；`精簡` 在俱樂部模式基礎上隱藏 EngineX 視覺擴充；`極速` 接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。", "**Performance Mode (`Settings → Device → Performance Mode`)**: `Standard` (all features with on-demand services and UI-yielding workers), `Club` (pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis, and Mods), `Minimal` (Club without EngineX visual extras), and `Ultra` (bare stock Engine plus essential EngineX fixes; applies on Engine restart)."),
@@ -645,10 +645,10 @@
           { name: "37-webui-community-mods.png", cap: L("网页控制台：浏览与管理 Mod 插件", "網頁主控台：瀏覽與管理 Mod 外掛", "Web Console: browse and manage Mods") },
         ] },
         { k: "h", id: "nextmods", x: L("自动歌单记录与全新官方 Mod", "自動歌單記錄與全新官方 Mod", "Set tracklist & new official Mods") },
-        { k: "note", tone: "new", x: L(
-          "下一版新增功能：加入演出自动歌单记录与多个官方扩展 Mod（旧版「纯粹俱乐部演出模式」Mod 将由内置性能模式替代）。",
-          "下一版新增功能：加入演出自動歌單記錄與多個官方擴充 Mod（舊版「純粹俱樂部演出模式」Mod 將由內建效能模式取代）。",
-          "Arriving in the next update: automatic live set tracklists and new official Mods (built-in Performance Mode replaces Minimal Club Mode)."
+        { k: "note", x: L(
+          "5.4.0.3 r5 新增：加入演出自动歌单记录与多个官方扩展 Mod（旧版「纯粹俱乐部演出模式」Mod 将由内置性能模式替代）。",
+          "5.4.0.3 r5 新增：加入演出自動歌單記錄與多個官方擴充 Mod（舊版「純粹俱樂部演出模式」Mod 將由內建效能模式取代）。",
+          "Added in 5.4.0.3 r5: automatic live set tracklists and new official Mods (built-in Performance Mode replaces Minimal Club Mode)."
         ) },
         { k: "ul", x: [
           L("**演出自动歌单（`设置 → 服务 → 录音时自动生成歌单`）**：一体机直播或使用原厂录音时自动记录主输出真正出声的曲目；独立碟机（无内置混音台）通过 `设置 → 服务 → 直播推流` 记录双机合并歌单，均可在 `:8080` **演出曲目表** 导出 `.txt`、`.cue`、Mixcloud、JSON 或供 OBS 使用的 `/live/nowplaying.txt`。", "**演出自動歌單（`設定 → 服務 → 錄音時自動產生歌單`）**：一體機直播或使用原廠錄音時自動記錄主輸出真正出聲的曲目；獨立播放機（無內建混音器）透過 `設定 → 服務 → 直播推流` 記錄雙機合併歌單，皆可在 `:8080` **演出曲目表** 匯出 `.txt`、`.cue`、Mixcloud、JSON 或供 OBS 使用的 `/live/nowplaying.txt`。", "**Automatic set tracklist (`Settings → Services → Auto Tracklist on Record`)**: on all-in-ones, records audible master tracks during Live Stream or stock recording; on linked standalone players (no internal mixer), `Settings → Services → Live Stream` records one shared set tracklist — export `.txt`, `.cue`, Mixcloud, JSON, or `/live/nowplaying.txt` (OBS) under **Set tracklist** in `:8080`."),

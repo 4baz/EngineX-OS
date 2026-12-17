@@ -62,7 +62,7 @@
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/en/33-profile-playback-color-fx.png" width="100%" alt="Color FX"><br>
 <b>17 Pioneer-Style Color FX, Track Gain & Audio Guards</b><br>
-<sub>Pick from 17 Color FX styles, balance track loudness on load across all 16 models (coming next), and protect your master output with soft clipping and drive-removal protection.</sub>
+<sub>Pick from 17 Color FX styles, balance track loudness on load across all 16 models, and protect your master output with soft clipping and drive-removal protection.</sub>
 </td>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/en/08-control-center.png" width="100%" alt="Control Center"><br>
@@ -104,10 +104,10 @@
 - **Optional BeatGridX analyzer**: choose `Engine` (default) or `BeatGridX` under `Profile → Library → Analysis Engine`, plus batch `Analyze` for folders and playlists.
 - **Stems Manager & on-deck actions**: manage all `.stems` files in the Web Console, or swipe left to re-analyze and right to delete Stems in the on-deck Stems list.
 - **17 Color FX styles & Mixstream Reverb**: choose from 17 Pioneer-style Color FX under `Profile → Playback → Global Color FX Style`, assign per Sweep FX button, and use `Reverb` on Mixstream Pro models.
-- **Read-only USB & Mac APFS**: protect borrowed sticks in Web Console (**Settings → Media / Library → Read-only media**) or per rekordbox drive with an empty `ENGINEX-RB-OFF` folder beside `PIONEER` (an on-deck setting and insert prompt are coming next); 32-bit Gen-2 decks now read Mac `APFS` drives too.
+- **Read-only USB & Mac APFS**: protect borrowed sticks in Web Console (**Settings → Media / Library → Read-only media**) or per rekordbox drive with an empty `ENGINEX-RB-OFF` folder beside `PIONEER` (an on-deck setting and insert prompt arrive in 5.4.0.3 r5); 32-bit Gen-2 decks now read Mac `APFS` drives too.
 - **More controls & streaming**: `Hide Roll Triplets`, enforced `Sync Guard Tolerance`, OneDrive / Google Drive / Deezer Family support, portrait layout fit on `SYSTEM ONE`, and `LC6000` over a USB hub.
 
-### Coming in the next update
+### 5.4.0.3 r5 (beta of 5.4.0.4)
 
 - **Performance Mode (`Settings → Device → Performance Mode`)**: built-in `Standard`, `Club`, `Minimal`, and `Ultra` modes (replacing the Minimal Club Mode Mod) alongside faster default browsing on Gen-1 decks.
 - **Instant Stems on every deck & Track Gain on Load**: turn on `Settings → Services → Instant Stems` (and Web Console) with multi-deck buffer sizing across all 16 models; balance loudness on load via `Profile → Playback → Track Gain on Load` and `Analyze loudness`.

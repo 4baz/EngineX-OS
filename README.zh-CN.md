@@ -62,7 +62,7 @@
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/zh-CN/33-profile-playback-color-fx.png" width="100%" alt="先锋风格 Color FX"><br>
 <b>17 种先锋风格 Color FX、载入曲目增益与音质保护</b><br>
-<sub>17 种 Color FX 风格任选，支持全系 16 款机型载入曲目增益（下版预告），并带主输出防破音与拔盘保护。</sub>
+<sub>17 种 Color FX 风格任选，支持全系 16 款机型载入曲目增益，并带主输出防破音与拔盘保护。</sub>
 </td>
 <td width="50%" align="center" valign="top">
 <img src="./docs/assets/screenshots/zh-CN/08-control-center.png" width="100%" alt="控制中心与四语切换"><br>
@@ -104,10 +104,10 @@
 - **可选 BeatGridX 分析引擎**：在 `配置 → 曲库 → 分析引擎` 可选 `Engine`（默认）或 `BeatGridX`，文件夹与歌单支持一键 `分析`。
 - **Stems 管理与碟机快捷操作**：网页控制台可统一管理与重算所有 Stems；碟机 Stems 列表支持左滑重算、右滑删除。
 - **17 种 Color FX 与 Mixstream 混响**：`配置 → 播放 → 全局 Color FX 风格` 新增 17 种效果并支持按按键指定；Mixstream Pro 系列 `Reverb` 滤波效果恢复出声。
-- **只读 U 盘与 Mac APFS 只读**：网页控制台（**设置 → 媒体 / 曲库 → 只读媒体**）或在 rekordbox U 盘根目录与 `PIONEER` 同级新建空文件夹 `ENGINEX-RB-OFF` 即可防写入（碟机屏幕开关与插盘弹窗将于下版推出）；二代 32 位机现已支持 Mac `APFS` 只读。
+- **只读 U 盘与 Mac APFS 只读**：网页控制台（**设置 → 媒体 / 曲库 → 只读媒体**）或在 rekordbox U 盘根目录与 `PIONEER` 同级新建空文件夹 `ENGINEX-RB-OFF` 即可防写入（碟机屏幕开关与插盘弹窗见 5.4.0.3 r5）；二代 32 位机现已支持 Mac `APFS` 只读。
 - **更多操控与流媒体改进**：支持 `隐藏 Roll 三连音` 与 `同步保护容差`、OneDrive / Google Drive / Deezer 家庭账号、`SYSTEM ONE` 竖屏排版优化与 `LC6000` 接 USB 集线器。
 
-### 下版预告
+### 5.4.0.3 r5（5.4.0.4 测试版）
 
 - **性能模式（`设置 → 设备 → 性能模式`）**：内置 `标准`、`俱乐部`、`精简`、`极速` 四挡（替代纯粹俱乐部演出模式 Mod），并进一步提升一代机默认浏览流畅度。
 - **全碟轨即时 Stems 与载入曲目增益**：新增 `设置 → 服务 → 即时 Stems`（及网页控制台开关），支持全系 16 款机型多轨同时分轨；`配置 → 播放 → 载入曲目增益` 与 `分析响度` 支持全系 16 款机型自动平衡响度。
