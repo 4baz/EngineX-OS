@@ -44,6 +44,11 @@ class HotCueCommentsUITest(unittest.TestCase):
                 self.assertIn("/v1/enginex/hotcues", patched)
                 self.assertIn("scHotCueDialog", patched)
                 self.assertIn("TextInputDialog", patched)
+                self.assertNotIn("scHotCueDialog.field.", patched)
+                self.assertIn("field.title: trackInfo.scHotCueDialogTitle", patched)
+                self.assertIn("!trackInfo.scHotCueDialogOpen", patched)
+                self.assertIn("scHotCueReadOnly", patched)
+                self.assertIn("Read-only media: hot cue comments cannot be saved", patched)
 
 
 if __name__ == "__main__":

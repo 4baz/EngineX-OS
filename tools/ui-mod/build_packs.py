@@ -20723,6 +20723,15 @@ def edits(dev: bool):
     property var scHotCueNames: ["", "", "", "", "", "", "", ""]
     property var scHotCueExists: [false, false, false, false, false, false, false, false]
     property int scEditHotCueIndex: -1
+    property int scEditHotCueDeck: 0
+    property string scEditHotCueDrive: ""
+    property int scEditHotCueTrackId: 0
+    property string scEditHotCueTrackUri: ""
+    property string scEditHotCueTrackNetworkPath: ""
+    property string scHotCueDialogTitle: ""
+    property string scHotCueDialogLabel: ""
+    property string scHotCueDialogText: ""
+    property bool scHotCueDialogOpen: false
     property string scHotCueStatus: ""
     readonly property QObjProperty scDeckTrackUri: trackData.infoFromDeck && trackData.deckIndex > 0
         ? Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(trackData.deckIndex)) : null
@@ -20817,6 +20826,25 @@ def edits(dev: bool):
         onDone: text => trackInfo.scCommitMetadata(trackInfo.scEditField, text)
     }
 
+    function scHotCueReadOnly() {
+        if (typeof root !== "undefined" && root && root.scReadOnlyMedia === "always") return true
+        try {
+            const lib = Planck && Planck.librarianController
+            const drv = scMetadataDrive()
+            if (lib && drv) {
+                const mp = "/media/" + drv
+                if (lib.isDeviceRegistered && lib.isDeviceRegistered(mp) &&
+                    lib.isStreamingStorageCandidate && !lib.isStreamingStorageCandidate(mp)) {
+                    return true
+                }
+            }
+            if (lib && lib.devicesController && lib.devicesController.isCurrentDeviceReadOnly) {
+                return true
+            }
+        } catch (e) {}
+        return false
+    }
+
     function scRefreshHotCues() {
         const names = ["", "", "", "", "", "", "", ""]
         const exists = [false, false, false, false, false, false, false, false]
@@ -20825,7 +20853,7 @@ def edits(dev: bool):
                 try {
                     const exProp = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Exists".arg(trackData.deckIndex).arg(i + 1))
                     const nmProp = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Name".arg(trackData.deckIndex).arg(i + 1))
-                    exists[i] = !!(exProp && exProp.translator && exProp.translator.value)
+                    exists[i] = !!(exProp && exProp.translator && (exProp.translator.state || exProp.translator.value))
                     names[i] = scTranslatorString(nmProp)
                 } catch (e) {}
             }
@@ -20837,20 +20865,29 @@ def edits(dev: bool):
 
     function scOpenHotCue(index) {
         if (!scMetadataEditable || index < 0 || index > 7) return
+        if (scHotCueReadOnly()) {
+            scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
+            return
+        }
         scEditHotCueIndex = index
+        scEditHotCueDeck = trackData.deckIndex
+        scEditHotCueDrive = scMetadataDrive()
+        scEditHotCueTrackId = scTranslatorNumber(scDeckTrackId)
+        scEditHotCueTrackUri = scTranslatorString(scDeckTrackUri)
+        scEditHotCueTrackNetworkPath = scTranslatorString(scDeckTrackNetworkPath)
         const current = String((scHotCueNames && scHotCueNames[index]) || "")
         const title = root.scT("Hot Cue %1").arg(index + 1)
-        scHotCueDialog.field.title = root.scT("Edit %1").arg(title)
-        scHotCueDialog.field.label = title
-        scHotCueDialog.field.text = current
-        scHotCueDialog.field.placeholder = current
+        scHotCueDialogTitle = root.scT("Edit %1").arg(title)
+        scHotCueDialogLabel = title
+        scHotCueDialogText = current
+        scHotCueDialogOpen = true
         root.openDialogComponent(scHotCueDialog)
     }
 
-    function scWriteStockHotCueName(index, value) {
-        if (!scMetadataEditable || index < 0 || index > 7) return false
+    function scWriteStockHotCueName(deckIdx, index, value) {
+        if (deckIdx <= 0 || index < 0 || index > 7) return false
         try {
-            const prop = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Name".arg(trackData.deckIndex).arg(index + 1))
+            const prop = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Name".arg(deckIdx).arg(index + 1))
             if (!prop || !prop.translator) return false
             prop.translator.string = String(value)
             return true
@@ -20861,51 +20898,73 @@ def edits(dev: bool):
 
     function scCommitHotCue(index, value) {
         if (index < 0 || index > 7) return
+        if (scHotCueReadOnly()) {
+            scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
+            return
+        }
+        const deckIdx = scEditHotCueDeck > 0 ? scEditHotCueDeck : (trackData.infoFromDeck ? trackData.deckIndex : 0)
+        const drive = scEditHotCueDrive || scMetadataDrive()
+        const trackId = scEditHotCueTrackId > 0 ? scEditHotCueTrackId : scTranslatorNumber(scDeckTrackId)
+        const trackUri = scEditHotCueTrackUri || scTranslatorString(scDeckTrackUri)
+        const netPath = scEditHotCueTrackNetworkPath || scTranslatorString(scDeckTrackNetworkPath)
         const previous = scHotCueNames ? scHotCueNames.slice() : ["", "", "", "", "", "", "", ""]
-        const next = previous.slice()
-        next[index] = String(value)
-        const stockWrite = scWriteStockHotCueName(index, value)
-        scHotCueNames = next
+        const label = String(value)
         const req = new XMLHttpRequest()
         req.onreadystatechange = function() {
             if (req.readyState !== 4) return
-            if (req.status !== 200) {
-                if (!stockWrite) scHotCueNames = previous
-                scHotCueStatus = stockWrite ? root.scT("Queued until the drive is inserted") : root.scT("Hot cue comment was not saved")
+            if (req.status === 403) {
+                scHotCueNames = previous
+                scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
                 return
             }
+            if (req.status !== 200) {
+                scHotCueNames = previous
+                scHotCueStatus = root.scT("Hot cue comment was not saved")
+                return
+            }
+            let savedLabel = label
+            let pending = false
             try {
                 const reply = JSON.parse(req.responseText)
                 if (reply && reply.cues && reply.cues[index]) {
-                    const updated = scHotCueNames.slice()
-                    updated[index] = String(reply.cues[index].label || "")
-                    scHotCueNames = updated
+                    savedLabel = String(reply.cues[index].label || "")
                 }
-                scHotCueStatus = reply.pending ? root.scT("Queued until the drive is inserted") : ""
-            } catch (e) {
-                scHotCueStatus = ""
-            }
+                pending = !!(reply && reply.pending)
+            } catch (e) {}
+            const stockWrite = scWriteStockHotCueName(deckIdx, index, savedLabel)
+            const updated = scHotCueNames ? scHotCueNames.slice() : previous.slice()
+            updated[index] = savedLabel
+            scHotCueNames = updated
+            scHotCueStatus = (!stockWrite && pending) ? root.scT("Queued until the drive is inserted") : ""
         }
         req.open("POST", "http://127.0.0.1:8080/v1/enginex/hotcues")
         req.setRequestHeader("Content-Type", "application/json")
         req.send(JSON.stringify({
-            drive: scMetadataDrive(),
-            trackId: scTranslatorNumber(scDeckTrackId),
-            trackUri: scTranslatorString(scDeckTrackUri),
-            trackNetworkPath: scTranslatorString(scDeckTrackNetworkPath),
-            stockEdit: stockWrite,
+            drive: drive,
+            trackId: trackId,
+            trackUri: trackUri,
+            trackNetworkPath: netPath,
+            stockEdit: deckIdx > 0,
             index: index,
-            label: String(value)
+            label: label
         }))
     }
 
     readonly property Component scHotCueDialog: TextInputDialog {
         id: scHotCueDialog
+        objectName: "TrackInfo_HotCueDialog"
+        field.title: trackInfo.scHotCueDialogTitle
+        field.label: trackInfo.scHotCueDialogLabel
+        field.text: trackInfo.scHotCueDialogText
+        field.placeholder: trackInfo.scHotCueDialogText
         field.doneButtonTitle: root.scT("Done")
         field.cancelButtonTitle: root.scT("Cancel")
         onDone: text => trackInfo.scCommitHotCue(trackInfo.scEditHotCueIndex, text)
+        Component.onDestruction: trackInfo.scHotCueDialogOpen = false
     }
 '''),
+        ('            if (root.foregroundHasChildren) {\n                closeOverlay()\n            }\n',
+         '            if (root.foregroundHasChildren && !trackInfo.scHotCueDialogOpen) {\n                closeOverlay()\n            }\n'),
         ('        if (showTrackInfoFromDeck) {\n            trackData.currentRating = trackData.rawRating\n',
          '        if (showTrackInfoFromDeck) {\n'
          '            scGenre = String(trackData.genre || "")\n'

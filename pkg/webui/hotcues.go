@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/Cd1s/EngineX-OS/pkg/dbhealer"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
@@ -285,6 +286,48 @@ func (s *Server) handleHotCuesGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) readOnlyMediaAlways() bool {
+	s.uiMu.Lock()
+	mode := s.loadUI().ReadOnlyMedia
+	s.uiMu.Unlock()
+	return mode == "always"
+}
+
+func isDriveReadOnly(driveDir string) bool {
+	if driveDir == "" {
+		return false
+	}
+	// Mirror #477: an HFS+/APFS volume may be mounted read-only while carrying a
+	// writable Engine Library overlay view; inspect Engine Library first when present.
+	checkDir := driveDir
+	elDir := filepath.Join(driveDir, "Engine Library")
+	if st, err := os.Stat(elDir); err == nil && st.IsDir() {
+		checkDir = elDir
+	}
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(checkDir, &fs); err == nil && fs.Flags&1 != 0 {
+		return true
+	}
+	if st, err := os.Stat(checkDir); err == nil && st.Mode().Perm()&0o222 == 0 {
+		return true
+	}
+	dbDir := filepath.Join(elDir, "Database2")
+	if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
+		if st.Mode().Perm()&0o222 == 0 {
+			return true
+		}
+		var dbfs syscall.Statfs_t
+		if err := syscall.Statfs(dbDir, &dbfs); err == nil && dbfs.Flags&1 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isReadOnlyFSError(err error) bool {
+	return errors.Is(err, syscall.EROFS) || errors.Is(err, os.ErrPermission)
+}
+
 func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 	var req hotCuePostReq
 	r.Body = http.MaxBytesReader(w, r.Body, jsonBodyLimit)
@@ -321,6 +364,11 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.readOnlyMediaAlways() {
+		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
+		return
+	}
+
 	driveDir, drive, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
 	if err != nil {
 		if req.StockEdit && (req.Drive == "" || (req.Drive != "." && req.Drive != ".." && !strings.ContainsAny(req.Drive, `/\`))) {
@@ -340,6 +388,10 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fail(w, 400, err)
+		return
+	}
+	if isDriveReadOnly(driveDir) {
+		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
 		return
 	}
 	if trackID <= 0 {
@@ -379,6 +431,10 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 
 	dbDir := filepath.Join(driveDir, "Engine Library", "Database2")
 	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		if isReadOnlyFSError(err) {
+			fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
+			return
+		}
 		fail(w, 500, err)
 		return
 	}
@@ -421,6 +477,10 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 
 	tmp, err := os.CreateTemp(dbDir, ".enginex_hotcues-*")
 	if err != nil {
+		if isReadOnlyFSError(err) {
+			fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
+			return
+		}
 		fail(w, 500, err)
 		return
 	}
