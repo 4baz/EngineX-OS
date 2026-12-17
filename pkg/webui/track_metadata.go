@@ -135,8 +135,12 @@ func trackExists(ctx context.Context, dbPath string, trackID int64) bool {
 }
 
 func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadataPostReq) (string, string, error) {
-	if req.Drive != "" {
-		dir, err := validateDrive(s.mediaRoot(), req.Drive)
+	return s.resolveTrackDrive(ctx, req.Drive, req.TrackID, req.TrackURI, req.NetworkPath)
+}
+
+func (s *Server) resolveTrackDrive(ctx context.Context, drive string, trackID int64, trackURI, networkPath string) (string, string, error) {
+	if drive != "" {
+		dir, err := validateDrive(s.mediaRoot(), drive)
 		if err != nil {
 			return "", "", err
 		}
@@ -144,9 +148,9 @@ func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadat
 		if err != nil || !st.IsDir() {
 			return "", "", errors.New("drive not found")
 		}
-		return dir, req.Drive, nil
+		return dir, drive, nil
 	}
-	if req.TrackID > 0 && strings.TrimSpace(req.TrackURI) == "" && strings.TrimSpace(req.NetworkPath) == "" {
+	if trackID > 0 && strings.TrimSpace(trackURI) == "" && strings.TrimSpace(networkPath) == "" {
 		var matchDir, matchName string
 		for _, entry := range s.mediaEntries() {
 			dir, err := validateDrive(s.mediaRoot(), entry)
@@ -159,7 +163,7 @@ func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadat
 				continue
 			}
 			var found int
-			_ = db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, req.TrackID).Scan(&found)
+			_ = db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&found)
 			_ = db.Close()
 			if found != 1 {
 				continue
@@ -178,7 +182,7 @@ func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadat
 		if err != nil {
 			continue
 		}
-		if _, err := findTrackID(ctx, dir, req.TrackURI, req.NetworkPath); err == nil {
+		if _, err := findTrackID(ctx, dir, trackURI, networkPath); err == nil {
 			return dir, entry, nil
 		}
 	}
@@ -213,11 +217,7 @@ func findTrackID(ctx context.Context, driveDir, trackURI, networkPath string) (i
 		if u, err := url.Parse(identity); err == nil && u.Path != "" {
 			path = u.Path
 		}
-		// url.Parse has already decoded the URL path. A second unescape can
-		// turn a literal percent into another character, or discard the name.
 		base := filepath.Base(path)
-		// Match a literal final component, never a wildcard pattern or the
-		// tail of a longer filename (e.g. "mix_1" and "remixX1").
 		if err := db.QueryRowContext(ctx, `SELECT id FROM Track
 			WHERE path=? OR filename=? OR path=? OR substr(path,-length(?))=? COLLATE NOCASE
 			ORDER BY path=? DESC, id DESC LIMIT 1`, path, base, base, "/"+base, "/"+base, path).Scan(&id); err == nil {

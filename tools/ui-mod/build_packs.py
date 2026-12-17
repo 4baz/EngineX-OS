@@ -20939,6 +20939,19 @@ def edits(dev: bool):
     property string scLabel: String(trackData.label || "")
     property string scEditField: ""
     property string scMetadataStatus: ""
+    property var scHotCueNames: ["", "", "", "", "", "", "", ""]
+    property var scHotCueExists: [false, false, false, false, false, false, false, false]
+    property int scEditHotCueIndex: -1
+    property int scEditHotCueDeck: 0
+    property string scEditHotCueDrive: ""
+    property int scEditHotCueTrackId: 0
+    property string scEditHotCueTrackUri: ""
+    property string scEditHotCueTrackNetworkPath: ""
+    property string scHotCueDialogTitle: ""
+    property string scHotCueDialogLabel: ""
+    property string scHotCueDialogText: ""
+    property bool scHotCueDialogOpen: false
+    property string scHotCueStatus: ""
     readonly property QObjProperty scDeckTrackUri: trackData.infoFromDeck && trackData.deckIndex > 0
         ? Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(trackData.deckIndex)) : null
     readonly property QObjProperty scDeckTrackNetworkPath: trackData.infoFromDeck && trackData.deckIndex > 0
@@ -21031,13 +21044,153 @@ def edits(dev: bool):
         field.cancelButtonTitle: root.scT("Cancel")
         onDone: text => trackInfo.scCommitMetadata(trackInfo.scEditField, text)
     }
+
+    function scHotCueReadOnly() {
+        if (typeof root !== "undefined" && root && root.scReadOnlyMedia === "always") return true
+        try {
+            const lib = Planck && Planck.librarianController
+            const drv = scMetadataDrive()
+            if (lib && drv) {
+                const mp = "/media/" + drv
+                if (lib.isDeviceRegistered && lib.isDeviceRegistered(mp) &&
+                    lib.isStreamingStorageCandidate && !lib.isStreamingStorageCandidate(mp)) {
+                    return true
+                }
+            }
+            if (lib && lib.devicesController && lib.devicesController.isCurrentDeviceReadOnly) {
+                return true
+            }
+        } catch (e) {}
+        return false
+    }
+
+    function scRefreshHotCues() {
+        const names = ["", "", "", "", "", "", "", ""]
+        const exists = [false, false, false, false, false, false, false, false]
+        if (scMetadataEditable) {
+            for (let i = 0; i < 8; i++) {
+                try {
+                    const exProp = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Exists".arg(trackData.deckIndex).arg(i + 1))
+                    const nmProp = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Name".arg(trackData.deckIndex).arg(i + 1))
+                    exists[i] = !!(exProp && exProp.translator && (exProp.translator.state || exProp.translator.value))
+                    names[i] = scTranslatorString(nmProp)
+                } catch (e) {}
+            }
+        }
+        scHotCueExists = exists
+        scHotCueNames = names
+        scHotCueStatus = ""
+    }
+
+    function scOpenHotCue(index) {
+        if (!scMetadataEditable || index < 0 || index > 7) return
+        if (scHotCueReadOnly()) {
+            scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
+            return
+        }
+        scEditHotCueIndex = index
+        scEditHotCueDeck = trackData.deckIndex
+        scEditHotCueDrive = scMetadataDrive()
+        scEditHotCueTrackId = scTranslatorNumber(scDeckTrackId)
+        scEditHotCueTrackUri = scTranslatorString(scDeckTrackUri)
+        scEditHotCueTrackNetworkPath = scTranslatorString(scDeckTrackNetworkPath)
+        const current = String((scHotCueNames && scHotCueNames[index]) || "")
+        const title = root.scT("Hot Cue %1").arg(index + 1)
+        scHotCueDialogTitle = root.scT("Edit %1").arg(title)
+        scHotCueDialogLabel = title
+        scHotCueDialogText = current
+        scHotCueDialogOpen = true
+        root.openDialogComponent(scHotCueDialog)
+    }
+
+    function scWriteStockHotCueName(deckIdx, index, value) {
+        if (deckIdx <= 0 || index < 0 || index > 7) return false
+        try {
+            const prop = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Name".arg(deckIdx).arg(index + 1))
+            if (!prop || !prop.translator) return false
+            prop.translator.string = String(value)
+            return true
+        } catch (e) {
+            return false
+        }
+    }
+
+    function scCommitHotCue(index, value) {
+        if (index < 0 || index > 7) return
+        if (scHotCueReadOnly()) {
+            scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
+            return
+        }
+        const deckIdx = scEditHotCueDeck > 0 ? scEditHotCueDeck : (trackData.infoFromDeck ? trackData.deckIndex : 0)
+        const drive = scEditHotCueDrive || scMetadataDrive()
+        const trackId = scEditHotCueTrackId > 0 ? scEditHotCueTrackId : scTranslatorNumber(scDeckTrackId)
+        const trackUri = scEditHotCueTrackUri || scTranslatorString(scDeckTrackUri)
+        const netPath = scEditHotCueTrackNetworkPath || scTranslatorString(scDeckTrackNetworkPath)
+        const previous = scHotCueNames ? scHotCueNames.slice() : ["", "", "", "", "", "", "", ""]
+        const label = String(value)
+        const req = new XMLHttpRequest()
+        req.onreadystatechange = function() {
+            if (req.readyState !== 4) return
+            if (req.status === 403) {
+                scHotCueNames = previous
+                scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
+                return
+            }
+            if (req.status !== 200) {
+                scHotCueNames = previous
+                scHotCueStatus = root.scT("Hot cue comment was not saved")
+                return
+            }
+            let savedLabel = label
+            let pending = false
+            try {
+                const reply = JSON.parse(req.responseText)
+                if (reply && reply.cues && reply.cues[index]) {
+                    savedLabel = String(reply.cues[index].label || "")
+                }
+                pending = !!(reply && reply.pending)
+            } catch (e) {}
+            const stockWrite = scWriteStockHotCueName(deckIdx, index, savedLabel)
+            const updated = scHotCueNames ? scHotCueNames.slice() : previous.slice()
+            updated[index] = savedLabel
+            scHotCueNames = updated
+            scHotCueStatus = (!stockWrite && pending) ? root.scT("Queued until the drive is inserted") : ""
+        }
+        req.open("POST", "http://127.0.0.1:8080/v1/enginex/hotcues")
+        req.setRequestHeader("Content-Type", "application/json")
+        req.send(JSON.stringify({
+            drive: drive,
+            trackId: trackId,
+            trackUri: trackUri,
+            trackNetworkPath: netPath,
+            stockEdit: deckIdx > 0,
+            index: index,
+            label: label
+        }))
+    }
+
+    readonly property Component scHotCueDialog: TextInputDialog {
+        id: scHotCueDialog
+        objectName: "TrackInfo_HotCueDialog"
+        field.title: trackInfo.scHotCueDialogTitle
+        field.label: trackInfo.scHotCueDialogLabel
+        field.text: trackInfo.scHotCueDialogText
+        field.placeholder: trackInfo.scHotCueDialogText
+        field.doneButtonTitle: root.scT("Done")
+        field.cancelButtonTitle: root.scT("Cancel")
+        onDone: text => trackInfo.scCommitHotCue(trackInfo.scEditHotCueIndex, text)
+        Component.onDestruction: trackInfo.scHotCueDialogOpen = false
+    }
 '''),
+        ('            if (root.foregroundHasChildren) {\n                closeOverlay()\n            }\n',
+         '            if (root.foregroundHasChildren && !trackInfo.scHotCueDialogOpen) {\n                closeOverlay()\n            }\n'),
         ('        if (showTrackInfoFromDeck) {\n            trackData.currentRating = trackData.rawRating\n',
          '        if (showTrackInfoFromDeck) {\n'
          '            scGenre = String(trackData.genre || "")\n'
          '            scComment = String(trackData.comment || "")\n'
          '            scLabel = String(trackData.label || "")\n'
          '            scMetadataStatus = ""\n'
+         '            scRefreshHotCues()\n'
          '            trackData.currentRating = trackData.rawRating\n'),
         ('            Qt.callLater(() => {\n                trackData.updateRating()\n            })\n',
          '            Qt.callLater(() => {\n'
@@ -21045,6 +21198,7 @@ def edits(dev: bool):
          '                scComment = String(trackData.comment || "")\n'
          '                scLabel = String(trackData.label || "")\n'
          '                scMetadataStatus = ""\n'
+         '                scRefreshHotCues()\n'
          '                trackData.updateRating()\n'
          '            })\n'),
         ('text: trackData.streamingSource || "Local Drive"\n',
@@ -21064,6 +21218,88 @@ def edits(dev: bool):
         ('                        text: trackData.comment || " -"\n',
          '                        text: trackInfo.scComment || " -"\n'
          '                        MouseArea { objectName: "TrackInfo_EditComment"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable; onClicked: trackInfo.scOpenMetadata("Comment", trackInfo.scComment) }\n',
+        ),
+        ('                Item {\n                    Layout.fillWidth: true\n                    Layout.preferredHeight: trackInfo.isPortrait ? 380 : 248\n                }\n',
+         '''                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: trackInfo.isPortrait ? 380 : 248
+
+                    Column {
+                        visible: trackInfo.scMetadataEditable
+                        anchors {
+                            left: parent.left
+                            right: parent.right
+                            top: parent.top
+                            leftMargin: 16
+                            rightMargin: 16
+                            topMargin: 8
+                        }
+                        spacing: 8
+
+                        Text {
+                            objectName: "TrackInfo_HotCueCommentsTitle"
+                            text: trackInfo.scHotCueStatus || root.scT("Hot Cue Comments")
+                            font: Style.fontH4
+                            color: Style.icon01Color
+                            width: parent.width
+                            elide: Text.ElideRight
+                        }
+
+                        Grid {
+                            columns: trackInfo.isPortrait ? 2 : 4
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            width: parent.width
+
+                            Repeater {
+                                model: 8
+                                delegate: Rectangle {
+                                    objectName: "TrackInfo_HotCue" + index
+                                    readonly property bool cueExists: !!(trackInfo.scHotCueExists && trackInfo.scHotCueExists[index])
+                                    readonly property string cueLabel: String((trackInfo.scHotCueNames && trackInfo.scHotCueNames[index]) || "")
+                                    width: Math.floor((parent.width - parent.columnSpacing * (parent.columns - 1)) / parent.columns)
+                                    height: trackInfo.isPortrait ? 64 : 46
+                                    radius: 4
+                                    color: Style.surface02Color
+                                    border.width: 1
+                                    border.color: cueExists ? Style.surface03Color : Style.surface01Color
+                                    opacity: cueExists ? 1.0 : 0.45
+
+                                    Column {
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        spacing: 2
+
+                                        Text {
+                                            text: root.scT("Hot Cue %1").arg(index + 1)
+                                            font: Style.fontH4
+                                            color: Style.icon01Color
+                                            elide: Text.ElideRight
+                                            width: parent.width
+                                        }
+
+                                        Text {
+                                            objectName: "TrackInfo_HotCueLabel" + index
+                                            text: cueLabel || (cueExists ? " -" : root.scT("Empty"))
+                                            font: Style.fontH0
+                                            color: Style.icon02Color
+                                            elide: Text.ElideRight
+                                            width: parent.width
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        objectName: "TrackInfo_EditHotCue" + index
+                                        anchors.fill: parent
+                                        enabled: trackInfo.scMetadataEditable
+                                        onClicked: trackInfo.scOpenHotCue(index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+''',
         )])
     # Stock's pulsing Stems icon in the browse status bar says a render is
     # running whatever list is open. Stock shows it on units with side

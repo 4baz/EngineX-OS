@@ -323,6 +323,108 @@ func TestHotCuesSyncWithMDB(t *testing.T) {
 	if slots[1].Label != "Chorus" || slots[1].Color != "#FB8C00" {
 		t.Fatalf("synced slot 1 mismatch in m.db: %+v", slots[1])
 	}
+
+	// Update slot 1 label only (empty color) via trackUri without drive/trackId:
+	// must resolve the track and preserve the existing #FB8C00 color.
+	_, err = db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT); INSERT INTO Track VALUES (10, 'Music/Test.mp3', 'Test.mp3')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelOnlyBody, _ := json.Marshal(map[string]any{
+		"trackUri":  "file:///media/SYNC_DRIVE/Music/Test.mp3",
+		"stockEdit": true,
+		"index":     1,
+		"label":     "Vocal Drop",
+	})
+	lResp, err := client.Post(srv.URL+"/v1/enginex/hotcues", "application/json", bytes.NewReader(labelOnlyBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lResp.Body.Close()
+	if lResp.StatusCode != 200 {
+		t.Fatalf("expected 200 for label-only update, got %d", lResp.StatusCode)
+	}
+	slots, ok = readHotCuesFromDB(dbPath, 10)
+	if !ok || slots[1].Label != "Vocal Drop" || slots[1].Color != "#FB8C00" {
+		t.Fatalf("label-only update did not preserve color or update label: %+v", slots[1])
+	}
+}
+
+func TestHotCuesRefusedOnReadOnlyMedia(t *testing.T) {
+	mediaRoot := t.TempDir()
+	driveName := "RO_DRIVE"
+	driveDir := filepath.Join(mediaRoot, driveName)
+	dbDir := filepath.Join(driveDir, "Engine Library", "Database2")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dbDir, "m.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT);
+		INSERT INTO Track VALUES (10, 'Music/Test.mp3', 'Test.mp3');
+		CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY, quickCues BLOB);
+		INSERT INTO PerformanceData VALUES (10, NULL);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	uiDir := t.TempDir()
+	ui := New(Config{
+		AccessToken: "test-token",
+		MediaRoot:   mediaRoot,
+		UIDir:       uiDir,
+		StateDir:    t.TempDir(),
+	}, nil)
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	// 1. Read-only media setting = always must refuse with 403 even with stockEdit=true.
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("read_only_media=always\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"drive":     driveName,
+		"trackUri":  "file:///media/RO_DRIVE/Music/Test.mp3",
+		"stockEdit": true,
+		"index":     0,
+		"label":     "ShouldNotSave",
+	})
+	resp, err := srv.Client().Post(srv.URL+"/v1/enginex/hotcues", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("read_only_media=always status = %d, want 403", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(dbDir, "enginex_hotcues.json")); !os.IsNotExist(err) {
+		t.Fatalf("sidecar should not be created under read_only_media=always")
+	}
+
+	// 2. Read-only drive directory (0555) under read_only_media=ask must also refuse with 403 and zero writes.
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("read_only_media=ask\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dbDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dbDir, 0o755) })
+	resp2, err := srv.Client().Post(srv.URL+"/v1/enginex/hotcues", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != 403 {
+		t.Fatalf("read-only dir status = %d, want 403", resp2.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(dbDir, "enginex_hotcues.json")); !os.IsNotExist(err) {
+		t.Fatalf("sidecar should not be created on read-only drive")
+	}
 }
 
 func binaryWriteBigEndian(buf *bytes.Buffer, v any) error {
