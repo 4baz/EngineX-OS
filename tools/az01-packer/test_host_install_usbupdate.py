@@ -1,8 +1,10 @@
 import importlib.util
 import io
 import struct
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('host_install_usbupdate', HERE / 'host-install-usbupdate.py')
@@ -30,6 +32,32 @@ class FakeDeck:
 
 
 class USBUpdateTest(unittest.TestCase):
+    def test_open_deck_requires_exactly_one_update_target(self):
+        # Model PyUSB's default first match vs find_all's iterator. Multiple
+        # AZ0x decks can have the same VID/PID; USB order is not user intent.
+        usb = mock.MagicMock()
+        first, second = mock.MagicMock(), mock.MagicMock()
+        first.is_kernel_driver_active.return_value = False
+        devices = []
+
+        def find(*, idVendor, idProduct, find_all=False):
+            self.assertEqual((idVendor, idProduct), (0x1cc5, 0x2027))
+            return iter(devices) if find_all else next(iter(devices), None)
+
+        usb.core.find.side_effect = find
+        usb.util.find_descriptor.side_effect = ['out', 'in']
+        with mock.patch.dict(sys.modules, {'usb': usb, 'usb.core': usb.core, 'usb.util': usb.util}):
+            with self.assertRaisesRegex(hiu.FlashError, 'no deck'):
+                hiu.open_deck()
+            devices.extend((first, second))
+            with self.assertRaisesRegex(hiu.FlashError, 'multiple decks'):
+                hiu.open_deck()
+            for dev in devices:
+                self.assertEqual(dev.mock_calls, [])
+            devices.pop()
+            self.assertEqual(hiu.open_deck(), ('out', 'in'))
+            first.set_configuration.assert_called_once_with()
+
     def test_header_matches_the_system_one_trace(self):
         # SBDJUK's TX on a Rane SYSTEM ONE (#116), seq 0x0a, 64 bytes.
         want = bytes.fromhex('41 5a 30 4f 04 fb a5 5a 40 00 00 00 00 00 00 00 0a 00 00 00 00 00 2d 00'

@@ -90,11 +90,15 @@ def open_deck():
     except ImportError:
         raise FlashError('pyusb is missing: pip3 install pyusb (macOS also: brew install libusb)')
     try:
-        dev = usb.core.find(idVendor=VID, idProduct=PID)
+        # A write replaces /data. Never let enumeration order pick the target.
+        decks = list(usb.core.find(find_all=True, idVendor=VID, idProduct=PID))
     except usb.core.NoBackendError:
         raise FlashError('libusb is missing: macOS brew install libusb; Linux apt install libusb-1.0-0; Windows pip install libusb-package')
-    if dev is None:
+    if not decks:
         raise FlashError('no deck in Firmware Update Mode (USB 1cc5:2027) found')
+    if len(decks) != 1:
+        raise FlashError('multiple decks in Firmware Update Mode (USB 1cc5:2027); connect only the intended deck')
+    dev = decks[0]
     try:
         if sys.platform.startswith('linux') and dev.is_kernel_driver_active(0):
             dev.detach_kernel_driver(0)
