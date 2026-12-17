@@ -2564,6 +2564,64 @@ func (g *tidalGateway) beatportSubscriptionMessage() string {
 	}
 }
 
+func (g *tidalGateway) soundCloudPlaybackMessage(err error) string {
+	lang := g.uiLang()
+	switch {
+	case errors.Is(err, providers.ErrSoundCloudTokenExpired):
+		switch lang {
+		case "zh-Hans":
+			return "SoundCloud 登录令牌已过期。播放 Go+ 曲目请使用系统自带的 SoundCloud，或扫码重新粘贴新的 oauth_token。"
+		case "zh-Hant":
+			return "SoundCloud 登入權杖已過期。播放 Go+ 曲目請使用系統內建的 SoundCloud，或掃碼重新貼上新的 oauth_token。"
+		case "es":
+			return "El token de SoundCloud ha caducado. Para pistas Go+, usa el SoundCloud integrado o pega un oauth_token nuevo por QR."
+		default:
+			return "SoundCloud token expired. For Go+ tracks, use the built-in SoundCloud source (Sources -> SoundCloud) or paste a fresh oauth_token via QR login."
+		}
+	case errors.Is(err, providers.ErrSoundCloudEncryptedStream):
+		switch lang {
+		case "zh-Hans":
+			return "此 SoundCloud Go+ 曲目在网页接口仅提供加密流（DRM）。请在音源列表使用系统自带的 SoundCloud 播放 Go+ 曲目。"
+		case "zh-Hant":
+			return "此 SoundCloud Go+ 曲目在網頁介面僅提供加密串流（DRM）。請在音源列表使用系統內建的 SoundCloud 播放 Go+ 曲目。"
+		case "es":
+			return "Esta pista de SoundCloud Go+ está cifrada (DRM) en la API web. Usa el SoundCloud integrado (Fuentes -> SoundCloud) para reproducir pistas Go+."
+		default:
+			return "SoundCloud Go+ track is DRM-encrypted on the web API. Use the built-in SoundCloud source (Sources -> SoundCloud) to play Go+ tracks."
+		}
+	case errors.Is(err, providers.ErrNoFullStream):
+		switch lang {
+		case "zh-Hans":
+			return "此 SoundCloud Go+ 曲目仅提供 30 秒试听。请在音源列表使用系统自带的 SoundCloud 播放 Go+，或登录 Deezer、Beatport、Apple Music。"
+		case "zh-Hant":
+			return "此 SoundCloud Go+ 曲目僅提供 30 秒試聽。請在音源列表使用系統內建的 SoundCloud 播放 Go+，或登入 Deezer、Beatport、Apple Music。"
+		case "es":
+			return "Esta pista de SoundCloud Go+ solo ofrece vista previa en la API web. Usa el SoundCloud integrado para Go+ o conecta Deezer, Beatport o Apple Music."
+		default:
+			return "SoundCloud Go+ track is preview-only on the web API. Use the built-in SoundCloud source (Sources -> SoundCloud) for Go+, or connect Deezer, Beatport, or Apple Music."
+		}
+	default:
+		return ""
+	}
+}
+
+func (g *tidalGateway) logManifestError(id int64, track providers.Track, err error) {
+	if err == nil {
+		return
+	}
+	var scErr *providers.SoundCloudMediaError
+	if errors.As(err, &scErr) {
+		log.Printf("stream-sync: load track=%d provider=%s scope=%s step=manifest result=error %s", id, track.Provider, g.s.scope(), scErr.LogSummary())
+		return
+	}
+	var st providers.StatusError
+	status := 0
+	if errors.As(err, &st) {
+		status = int(st)
+	}
+	log.Printf("stream-sync: load track=%d provider=%s scope=%s step=manifest result=error http_status=%d reason=%q", id, track.Provider, g.s.scope(), status, providers.SanitizeSoundCloudLog(err.Error()))
+}
+
 func (g *tidalGateway) beatportEmptyNotice(ctx context.Context, sessions []*Session) (string, string) {
 	canStream, known := false, false
 	for _, s := range sessions {
@@ -3266,18 +3324,27 @@ func fetchFailStatus(err error) int {
 	if errors.Is(err, errNASChanged) || errors.Is(err, errServerGone) {
 		return http.StatusNotFound
 	}
-	if errors.Is(err, providers.ErrBeatportSubscriptionRequired) {
+	if errors.Is(err, providers.ErrBeatportSubscriptionRequired) ||
+		errors.Is(err, providers.ErrSoundCloudTokenExpired) ||
+		errors.Is(err, providers.ErrSoundCloudEncryptedStream) ||
+		errors.Is(err, providers.ErrNoFullStream) {
 		return http.StatusForbidden
 	}
 	return http.StatusBadGateway
 }
 
 // failFetch writes a playback fetch failure. For non-streaming Beatport accounts
-// (#459) it answers HTTP 403 with TIDAL's native userMessage JSON so Engine shows
-// a clear on-screen message without logging the session out (401 triggers logout).
+// (#459) and SoundCloud Go+/token failures (#484) it answers HTTP 403 with
+// TIDAL's native userMessage JSON so Engine shows a clear on-screen message
+// without logging the session out (401 triggers logout).
 func (g *tidalGateway) failFetch(w http.ResponseWriter, err error) {
+	var msg string
 	if errors.Is(err, providers.ErrBeatportSubscriptionRequired) {
-		msg := g.beatportSubscriptionMessage()
+		msg = g.beatportSubscriptionMessage()
+	} else {
+		msg = g.soundCloudPlaybackMessage(err)
+	}
+	if msg != "" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -3344,6 +3411,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
+		g.logManifestError(id, ref.track, err)
 		g.failFetch(w, err)
 		return false
 	}

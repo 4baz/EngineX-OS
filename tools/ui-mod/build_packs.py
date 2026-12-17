@@ -6065,7 +6065,7 @@ SERVICES_MAIN = """
 	property bool scTidalSynthetic: false
 	property string scScope: ""
 	property string scRekordboxName: "" // the computer with rekordbox on Pro DJ Link, while there is one
-	// "Apple Music (EngineX)" is the third-party service on the gateway; Engine's own Apple Music is a row of its own and keeps its name (#323).
+	// "Apple Music (EngineX)" (#323) and "SoundCloud (EngineX)" (#484) are the gateway services; Engine's own Apple Music and SoundCloud keep their stock rows and names.
 	// The Sources list shows these in this order after the drives and Link sources:
 	// the computer with rekordbox and a configured NAS are local libraries, so they come before the services.
 	readonly property var scServices: [
@@ -6078,12 +6078,12 @@ SERVICES_MAIN = """
 		{ id: "netease", name: scT("NetEase Cloud Music") },
 		{ id: "spotify", name: "Spotify" },
 		{ id: "deezer", name: "Deezer" },
-		{ id: "soundcloud", name: "SoundCloud" },
+		{ id: "soundcloud", name: "SoundCloud (EngineX)" },
 		{ id: "beatport", name: "Beatport" },
 		{ id: "applemusic", name: "Apple Music (EngineX)" }
 	]
-	// The label the gateway puts on a streamed row (providerLabels in tidal_gateway.go) is the service's name except for these three.
-	readonly property var scRowLabels: ({ "rekordbox": "rekordbox", "网易云音乐": "netease", "Apple Music": "applemusic", "Google Drive": "googledrive", "OneDrive": "onedrive" })
+	// The label the gateway puts on a streamed row (providerLabels in tidal_gateway.go) is the service's name except for these entries.
+	readonly property var scRowLabels: ({ "rekordbox": "rekordbox", "网易云音乐": "netease", "SoundCloud": "soundcloud", "Apple Music": "applemusic", "Google Drive": "googledrive", "OneDrive": "onedrive" })
 	// Keep inactive dictionaries as scalar JSON strings. Only the selected language
 	// becomes a JS object/GC root; retain all spellings for live language switching.
 	readonly property var scDicts: (@DICTS@)
@@ -8119,10 +8119,10 @@ SERVICES_MAIN = """
 	// so its login, pairing and "Connecting to" boxes would only flash up with the
 	// TIDAL name. They stay closed unless TIDAL itself is open.
 	function scQuiet() { return scSources.indexOf("tidal") < 0 || (scScope !== "" && scScope !== "tidal") }
-	// #323: those guards and the scope's logo are for the providers the pack carries or hides (Engine's TIDAL slot, which every EngineX service
-	// rides; SoundCloud and Beatport LINK, which ours replace). Any other provider (Engine's own Apple Music) signs in as stock does, whatever
+	// #323 / #484: those guards and the scope's logo are for the providers the pack carries or hides (Engine's TIDAL slot, which every EngineX service
+	// rides; Beatport LINK, which ours replaces). Any other provider (Engine's own Apple Music and SoundCloud, for Go+) signs in as stock does, whatever
 	// scope is selected; a provider the dialog does not name stays ours.
-	function scCarries(provider) { return !provider || /^(tidal|soundcloud|beatport)/i.test(String(provider.name)) }
+	function scCarries(provider) { return !provider || /^(tidal|beatport)/i.test(String(provider.name)) }
 	function scBranded(provider) { return scCarries(provider) && scScope !== "" && scScope !== "tidal" }
 	function scUnasked(provider) {
 		if (Date.now() - scAskedAt < 120000) return false
@@ -10529,7 +10529,7 @@ SOURCE_ENTER = """
         const row = available ? nav.availableSourceIndex : nav.connectedSourceIndex
         const name = row >= 0 ? String(model.data(model.index(row, 0), root.scSourceNameRole)).trim() : ""
         const streaming = root.scSourceTypeText(model, row) === "Streaming"
-        if (streaming && ["TIDAL", "Tidal", "SoundCloud", "Beatport LINK"].indexOf(name) >= 0) {
+        if (streaming && ["TIDAL", "Tidal", "Beatport LINK"].indexOf(name) >= 0) {
             if (root.scScope && root.scSources.indexOf(root.scScope) >= 0) root.scOpen(root.scScope)
             return
         }
@@ -10545,7 +10545,7 @@ SOURCE_FOOTER = """
 	readonly property var pScSourceIndex: Planck.getProperty("/Qml/ControlFocus/ScSourceIndex")
 	readonly property var pScSourceSelect: Planck.getProperty("/Qml/ControlFocus/ScSourceSelect")
 	function scHiddenSourceName(name, typeText) {
-		return typeText === "Streaming" && ["TIDAL", "Tidal", "SoundCloud", "Beatport", "Beatport LINK"].indexOf(String(name || "")) >= 0
+		return typeText === "Streaming" && ["TIDAL", "Tidal", "Beatport", "Beatport LINK"].indexOf(String(name || "")) >= 0
 	}
 	// EngineX's internal save drive (engine-ui-guard registers it with -extraDriveDir):
 	// Engine keeps streamed tracks' cues, loops and grids there and has nothing on it
@@ -10760,7 +10760,8 @@ SOURCE_FOOTER = """
 """
 
 # Connect New Sources, minus stock TIDAL (kept integrated for the custom services; Engine
-# names it "Tidal"), SoundCloud and Beatport LINK, which stream-sync replaces. A GridView keeps a blank cell for a hidden delegate; Grid skips it.
+# names it "Tidal") and Beatport LINK, which stream-sync replaces. Stock SoundCloud stays visible
+# for Go+ subscribers (#484). A GridView keeps a blank cell for a hidden delegate; Grid skips it.
 # The GridView properties SourceScreen.qml sets stay declared.
 AVAILABLE_SOURCE = """import QtQuick
 import Planck
@@ -10785,7 +10786,7 @@ Grid {
 		id: scRepeater
 		model: Planck.librarianController.browserSourceControllerPtr().availableSourceModel()
 		delegate: AvailableSourceDelegate {
-			visible: model.typeText !== "Streaming" || ["TIDAL", "Tidal", "SoundCloud", "Beatport LINK"].indexOf(model.name) < 0
+			visible: model.typeText !== "Streaming" || ["TIDAL", "Tidal", "Beatport LINK"].indexOf(model.name) < 0
 			width: availableSource.cellWidth
 			height: availableSource.cellHeight
 			cellContentWidth: availableSource.cellWidth - availableSource.cellPadding * 2
@@ -16269,7 +16270,7 @@ def edits(dev: bool):
             ('	label: "Cloud"\n', '	label: "Cloud"\n' + CLOUD_ENTRIES),
         ],
         prefs + "Entries/StreamingServices.qml": [
-            ("		visible: !isCloudService && !isEaasService\n", '		visible: !isCloudService && !isEaasService && ["TIDAL", "Tidal", "SoundCloud", "Beatport LINK"].indexOf(provider.name) < 0\n'),
+            ("		visible: !isCloudService && !isEaasService\n", '		visible: !isCloudService && !isEaasService && ["TIDAL", "Tidal", "Beatport LINK"].indexOf(provider.name) < 0\n'),
             ('import "Base"\n', 'import QtQuick.Layouts 1.12\nimport "Base"\n'),
             ('	label: "Streaming"\n', '	label: "Streaming"\n' + STREAM_SWITCHES),
         ],

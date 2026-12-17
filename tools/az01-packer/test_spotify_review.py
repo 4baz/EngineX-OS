@@ -68,8 +68,8 @@ connectedSource.scHiddenSource=scHiddenSource; connectedSource.model=model; cons
 for(const name of names) {
  for(const typeText of ['Storage','Remote Library','Cloud','Streaming']) {
   const row={name,typeText}; rows=[row];
-  // #323: the Apple Music row of the stock list is stock again: listed and entered like any other stock row.
-  const ours=typeText==='Streaming' && name!=='Apple Music';
+  // #323 / #484: Engine's own Apple Music and SoundCloud rows are stock again: listed and entered like any other stock row.
+  const ours=typeText==='Streaming' && name!=='Apple Music' && name!=='SoundCloud';
   assert.equal(scHiddenSourceName(name,typeText),ours,name+' / '+typeText);
   const model=row;
   assert.equal(HEIGHT,ours?0:108,name+' height / '+typeText);
