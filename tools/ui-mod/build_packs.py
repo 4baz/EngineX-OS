@@ -10186,14 +10186,15 @@ USB_PREPARING_BANNER = """
 						Rectangle {
 							objectName: "EngineX_ReadOnlyPrompt_RO"
 							width: parent.btnW; height: 52; radius: 10
-							color: scRoBtnMa.pressed ? Style.surface03Color : Style.active01Color
+							color: scRoBtnMa.pressed ? Style.surface01Color : Style.surface03Color
+							border.width: 1; border.color: Style.font03Color
 							Text {
 								anchors.centerIn: parent
 								width: parent.width - 16
 								horizontalAlignment: Text.AlignHCenter
 								elide: Text.ElideRight
 								text: root.scT("Read-only")
-								color: scRoBtnMa.pressed ? Style.font02Color : Style.surface01Color
+								color: Style.font02Color
 								font.pixelSize: 20
 								font.family: root.robotoMediumFontLoader.name
 							}
@@ -10202,15 +10203,14 @@ USB_PREPARING_BANNER = """
 						Rectangle {
 							objectName: "EngineX_ReadOnlyPrompt_Normal"
 							width: parent.btnW; height: 52; radius: 10
-							color: scNormBtnMa.pressed ? Style.surface01Color : Style.surface03Color
-							border.width: 1; border.color: Style.font03Color
+							color: scNormBtnMa.pressed ? Style.surface03Color : Style.active01Color
 							Text {
 								anchors.centerIn: parent
 								width: parent.width - 16
 								horizontalAlignment: Text.AlignHCenter
 								elide: Text.ElideRight
 								text: root.scT("Normal")
-								color: Style.font02Color
+								color: scNormBtnMa.pressed ? Style.font02Color : Style.surface01Color
 								font.pixelSize: 20
 								font.family: root.robotoMediumFontLoader.name
 							}
@@ -10220,14 +10220,18 @@ USB_PREPARING_BANNER = """
 				}
 				Rectangle {
 					id: scMediaRoBar
+					objectName: "EngineX_ReadOnlyPrompt_Bar"
 					anchors { left: parent.left; bottom: parent.bottom; leftMargin: 12; bottomMargin: 4 }
 					height: 4; radius: 2
 					color: Style.active01Color
 					opacity: 0.7
-					width: scMediaRoPopup.visible ? 0 : Math.max(0, parent.width - 24)
-					Behavior on width {
-						enabled: scMediaRoPopup.visible
-						NumberAnimation { duration: root.scMediaRoTimeoutMs }
+					width: Math.max(0, scMediaRoPopup.width - 24)
+					NumberAnimation on width {
+						id: scMediaRoBarAnim
+						running: scMediaRoPopup.visible
+						from: Math.max(0, scMediaRoPopup.width - 24)
+						to: 0
+						duration: root.scMediaRoTimeoutMs
 					}
 				}
 			}

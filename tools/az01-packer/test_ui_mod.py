@@ -11835,6 +11835,21 @@ scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
         self.assertIn('root.scT("Use %1 read-only?").arg(root.scMediaRoDrive)', bp.USB_PREPARING_BANNER)
         self.assertIn("modal: false", bp.USB_PREPARING_BANNER)
         self.assertIn("dim: false", bp.USB_PREPARING_BANNER)
+        # The highlighted accent button must match the real 10 s timeout default (Normal),
+        # and the countdown bar must start at visible popup width and animate to 0 while shown.
+        ro_idx = bp.USB_PREPARING_BANNER.index('objectName: "EngineX_ReadOnlyPrompt_RO"')
+        norm_idx = bp.USB_PREPARING_BANNER.index('objectName: "EngineX_ReadOnlyPrompt_Normal"')
+        bar_idx = bp.USB_PREPARING_BANNER.index("id: scMediaRoBar")
+        ro_block = bp.USB_PREPARING_BANNER[ro_idx:norm_idx]
+        norm_block = bp.USB_PREPARING_BANNER[norm_idx:bar_idx]
+        bar_block = bp.USB_PREPARING_BANNER[bar_idx:bp.USB_PREPARING_BANNER.index('objectName: "EngineX_UsbPreparingBanner"')]
+        self.assertNotIn("Style.active01Color", ro_block)
+        self.assertIn("Style.surface03Color", ro_block)
+        self.assertIn("Style.active01Color", norm_block)
+        self.assertIn("NumberAnimation on width", bar_block)
+        self.assertIn("running: scMediaRoPopup.visible", bar_block)
+        self.assertIn("from: Math.max(0, scMediaRoPopup.width - 24)", bar_block)
+        self.assertNotIn("width: scMediaRoPopup.visible ? 0", bar_block)
         close_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoClose(")
         stop_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoStop(")
         sync_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scMediaRoSync(")
