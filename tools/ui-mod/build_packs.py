@@ -21178,16 +21178,27 @@ def edits(dev: bool):
             scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
             return
         }
-        const deckIdx = scEditHotCueDeck > 0 ? scEditHotCueDeck : (trackData.infoFromDeck ? trackData.deckIndex : 0)
-        const drive = scEditHotCueDrive || scMetadataDrive()
-        const trackId = scEditHotCueTrackId > 0 ? scEditHotCueTrackId : scTranslatorNumber(scDeckTrackId)
-        const trackUri = scEditHotCueTrackUri || scTranslatorString(scDeckTrackUri)
-        const netPath = scEditHotCueTrackNetworkPath || scTranslatorString(scDeckTrackNetworkPath)
+        // A deck number can already belong to the next song when the reply arrives.
+        const deckIdx = scEditHotCueDeck
+        const drive = scEditHotCueDrive
+        const trackId = scEditHotCueTrackId
+        const trackUri = scEditHotCueTrackUri
+        const netPath = scEditHotCueTrackNetworkPath
+        const sameTrack = () => trackData.infoFromDeck && trackData.deckIndex === deckIdx &&
+            scMetadataDrive() === drive &&
+            (trackId > 0 || trackUri !== "" || netPath !== "") &&
+            scTranslatorNumber(scDeckTrackId) === trackId &&
+            scTranslatorString(scDeckTrackUri) === trackUri &&
+            scTranslatorString(scDeckTrackNetworkPath) === netPath
+        if (!sameTrack()) {
+            scHotCueStatus = root.scT("Hot cue comment was not saved")
+            return
+        }
         const previous = scHotCueNames ? scHotCueNames.slice() : ["", "", "", "", "", "", "", ""]
         const label = String(value)
         const req = new XMLHttpRequest()
         req.onreadystatechange = function() {
-            if (req.readyState !== 4) return
+            if (req.readyState !== 4 || !sameTrack()) return
             if (req.status === 403) {
                 scHotCueNames = previous
                 scHotCueStatus = root.scT("Read-only media: hot cue comments cannot be saved")
