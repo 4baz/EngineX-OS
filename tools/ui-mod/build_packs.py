@@ -5434,7 +5434,8 @@ SERVICES_MAIN = """
 			// The stock FX Enable LED assignment sends its initial value on
 			// construction.  This load-time state change bypasses that button
 			// event, so replay the stock assignment output after its binding settles.
-			Qt.callLater(root.scResendFxLeds)
+			if (typeof Qt !== "undefined" && Qt.callLater) Qt.callLater(root.scResendFxLeds)
+			else root.scResendFxLeds()
 		}
 	}
 	property bool scStemsEqMode: false

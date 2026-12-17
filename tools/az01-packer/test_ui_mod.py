@@ -11659,7 +11659,7 @@ assert.equal(activeWait.aborted, true);
         fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scClearLoadedFx(")
         subprocess.run(["node", "-e", """
 const assert = require('assert');
-const root = {scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false};
+const root = {scUiLoaded:true, scHasMixer:true, scFxOffOnLoad:false, scResendFxLeds() {}};
 const fx = {state:true};
 root.scTr = path => {assert.equal(path, '/Engine/Mixer/Channel2/DJFx/Active'); return fx};
 function scClearLoadedFx(deck) {""" + fn + """}
