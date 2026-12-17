@@ -76,6 +76,16 @@ func (s *Server) handleLiveStems(w http.ResponseWriter, r *http.Request) {
 	mux.ServeHTTP(w, r)
 }
 
+// liveStemsDecks is how many decks of this board may hold a track at once: the live
+// scheduler sizes each deck's ring so that all of them fit its shared memory budget.
+// An unknown board counts as four, which fits everywhere.
+func liveStemsDecks(board string) int {
+	if board == "" || fourDeckBoards[board] {
+		return 4
+	}
+	return 2
+}
+
 func (s *Server) ensureLiveStems() *http.ServeMux {
 	svc := s.liveStems
 	if svc == nil {
@@ -91,6 +101,7 @@ func (s *Server) ensureLiveStems() *http.ServeMux {
 	}
 	sched := stems.NewLiveScheduler(stems.LiveSchedulerOptions{
 		OpenSliceReader: stems.NewMultiFormatSliceOpener(analyzer.FindAVDecBinary()),
+		NumSlots:        stems.LiveSlotsForDecks(liveStemsDecks(imagePrefix(deviceCompatible()))),
 		IndexPath:       s.cfg.LiveStemsIndexPath,
 	})
 	ctrl := NewLiveStemsController(LiveStemsControllerOptions{
@@ -348,7 +359,24 @@ func (s *Server) loadInstantStemsSetting() bool {
 	if json.Unmarshal(b, &st) != nil {
 		return false
 	}
+	s.instantStemsOn.Store(st.Enabled)
 	return st.Enabled
+}
+
+// setInstantStems is the deck's own Settings row (POST ui, instantStems=0|1). The live
+// stems routes ask for the console code, also from the deck; the settings route is where
+// its QML may write. Never call it with uiMu held: the controller reads the Stems target.
+func (s *Server) setInstantStems(ctx context.Context, enable bool) error {
+	if s.liveStems == nil || s.ensureLiveStems() == nil {
+		return errors.New("live_stems_closed")
+	}
+	s.liveStems.mu.Lock()
+	ctrl := s.liveStems.ctrl
+	s.liveStems.mu.Unlock()
+	if ctrl == nil {
+		return errors.New("live_stems_closed")
+	}
+	return ctrl.SetEnabled(ctx, enable)
 }
 
 func (s *Server) storeInstantStemsSetting(_ context.Context, enabled bool) error {
@@ -359,7 +387,11 @@ func (s *Server) storeInstantStemsSetting(_ context.Context, enabled bool) error
 	if err != nil {
 		return err
 	}
-	return writeAtomicTemp(s.cfg.StateDir, "."+instantStemsFileName+"-*", filepath.Join(s.cfg.StateDir, instantStemsFileName), b, 0o600)
+	if err := writeAtomicTemp(s.cfg.StateDir, "."+instantStemsFileName+"-*", filepath.Join(s.cfg.StateDir, instantStemsFileName), b, 0o600); err != nil {
+		return err
+	}
+	s.instantStemsOn.Store(enabled)
+	return nil
 }
 
 func (s *Server) resolveLiveStemsTrack(_ context.Context, _ int, rawPath string) (string, error) {

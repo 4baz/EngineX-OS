@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -413,6 +414,31 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 		}
 	}
 
+	// Every deck of the board gets a ring: with the scheduler's default of sixteen slots the
+	// first track took the shared budget and decks 2 to 4 stayed without Stems.
+	postLoopback("/v1/enginex/decks", `[`+strings.Join(func() (decks []string) {
+		for d := 1; d <= 4; d++ {
+			decks = append(decks, fmt.Sprintf(`{"deck":%d,"playing":true,"scratch":false,"songLoading":false,"net":"net://unit/USB1/Music/deck-wav.wav","sampleRate":44100,"totalFrames":441000,"frame":0,"positionMs":0}`, d))
+		}
+		return
+	}(), ",")+`]`)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		decks, missing := fetchStatus(), 0
+		for d := 1; d <= 4; d++ {
+			if c := decks[d]; !c.Active || len(c.ReadyRanges) == 0 {
+				missing = d
+			}
+		}
+		if missing == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("four decks loaded, deck %d has no Stems: %+v", missing, decks[missing])
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
 	if len(seen) < 2 {
@@ -437,5 +463,96 @@ func TestIndexHTMLContainsInstantStemsControlAndRoutes(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("pkg/webui/index.html missing %q", want)
 		}
+	}
+}
+
+// The deck's own Settings row: POST /v1/enginex/ui?instantStems=1 from loopback, without the
+// console code the live stems routes ask for. Off unless switched on; refused with no computer.
+func TestLiveStemsUISettingToggle(t *testing.T) {
+	stateDir, uiDir := t.TempDir(), t.TempDir()
+	s := New(Config{AccessToken: "secret-tok", UIDir: uiDir, StateDir: stateDir, MediaRoot: t.TempDir(),
+		LiveStemsIndexPath: filepath.Join(t.TempDir(), "live-stems-index")}, nil)
+	defer s.Close()
+	ui := func(method, query string) (int, bool) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/v1/enginex/ui"+query, nil)
+		r.RemoteAddr = "127.0.0.1:40000"
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		var v struct {
+			InstantStems *bool `json:"instantStems"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &v)
+		if rec.Code == http.StatusOK && v.InstantStems == nil {
+			t.Fatalf("%s %s: no instantStems in %s", method, query, rec.Body.String())
+		}
+		return rec.Code, v.InstantStems != nil && *v.InstantStems
+	}
+	if code, on := ui("GET", ""); code != 200 || on {
+		t.Fatalf("a fresh deck: %d instantStems=%v, want off", code, on)
+	}
+	// No computer online: refused, nothing saved.
+	if code, _ := ui("POST", "?instantStems=1"); code != http.StatusConflict {
+		t.Fatalf("on without a computer = %d, want 409", code)
+	}
+	if code, on := ui("GET", ""); code != 200 || on || s.loadInstantStemsSetting() {
+		t.Fatalf("after the refusal: %d instantStems=%v", code, on)
+	}
+	if code, _ := ui("POST", "?instantStems=maybe"); code != http.StatusBadRequest {
+		t.Fatalf("invalid value = %d, want 400", code)
+	}
+	lanJSON, _ := json.Marshal(stems.LANState{Endpoint: "http://192.168.1.50:17890", Backend: "htdemucs", Realtime: true,
+		RealtimeProtocol: 1, Online: true, Checked: time.Now().UTC()})
+	if err := os.WriteFile(filepath.Join(stateDir, stems.LANStateName), lanJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("stems_target=lan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, on := ui("POST", "?instantStems=1"); code != 200 || !on {
+		t.Fatalf("on with a LAN computer: %d instantStems=%v", code, on)
+	}
+	if !s.loadInstantStemsSetting() {
+		t.Fatal("not saved")
+	}
+	// The other settings of that request are untouched, and the switch survives a restart.
+	if b, _ := os.ReadFile(filepath.Join(uiDir, "settings.conf")); !strings.Contains(string(b), "stems_target=lan") || strings.Contains(string(b), "instant") {
+		t.Fatalf("settings.conf: %s", b)
+	}
+	s2 := New(Config{AccessToken: "secret-tok", UIDir: uiDir, StateDir: stateDir, MediaRoot: t.TempDir(),
+		LiveStemsIndexPath: filepath.Join(t.TempDir(), "live-stems-index-2")}, nil)
+	if !s2.instantStemsOn.Load() {
+		t.Error("a restarted suite reports the switch off")
+	}
+	s2.Close()
+	if code, on := ui("POST", "?instantStems=0"); code != 200 || on || s.loadInstantStemsSetting() {
+		t.Fatalf("off: %d instantStems=%v", code, on)
+	}
+	// The console code is still required on the live stems routes themselves.
+	r := httptest.NewRequest("POST", liveStemsRoutePrefix+"/config", strings.NewReader(`{"enabled":true}`))
+	r.RemoteAddr = "127.0.0.1:40000"
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, r)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("config without the console code = %d, want 401", rec.Code)
+	}
+}
+
+func TestLiveStemsDecksPerBoard(t *testing.T) {
+	if got := liveStemsDecks(""); got != 4 {
+		t.Errorf("an unknown board = %d decks, want 4", got)
+	}
+	for _, board := range imagePrefixes {
+		want := 2
+		if fourDeckBoards[board] {
+			want = 4
+		}
+		if got := liveStemsDecks(board); got != want {
+			t.Errorf("%s = %d decks, want %d", board, got, want)
+		}
+	}
+	// What the scheduler gets from it: all decks of the board fit the shared budget.
+	if four, two := stems.LiveSlotsForDecks(liveStemsDecks("SCLIVE4")), stems.LiveSlotsForDecks(liveStemsDecks("SCLIVE2")); four != 4 || two != 8 {
+		t.Errorf("slots per deck: SCLIVE4 %d, SCLIVE2 %d, want 4 and 8", four, two)
 	}
 }
