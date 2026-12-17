@@ -114,7 +114,7 @@ assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
         has_stems_m = re.search(r"onScHasStemsEqChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN)
         has_stems_handler = has_stems_m.group(1) if has_stems_m else ""
-        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scApply", "scSetTransitionFx", "onEnabledChanged", "scSetCrossfaderReverse"))
+        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply", "scSetTransitionFx", "onEnabledChanged", "scSetCrossfaderReverse"))
         prop_defs = "\n".join(
             f"Object.defineProperty(root, {k!r}, {{get() {{ return ({v}); }}, configurable: true}});"
             for k, v in props.items()
@@ -144,6 +144,7 @@ root.scSameItems = () => true;
 root.scMidiInitBridge = () => {{}};
 root.scHookTimeZonePicker = () => {{}};
 root.scProbeCueClocks = () => {{}};
+root.scMediaRoSync = () => {{}};
 root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
@@ -372,7 +373,7 @@ assert.deepEqual(faderWrites, [['reverse', true], ['position', 38]]);
             if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView"):
                 props[m.group(1)] = m.group(2).strip()
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
-        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scApply"))
+        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply"))
         prop_defs = "\n".join(
             f"Object.defineProperty(root, {k!r}, {{get() {{ return ({v}); }}, configurable: true}});"
             for k, v in props.items()
@@ -418,6 +419,7 @@ root.scSameItems = () => true;
 root.scMidiInitBridge = () => {{}};
 root.scHookTimeZonePicker = () => {{}};
 root.scProbeCueClocks = () => {{}};
+root.scMediaRoSync = () => {{}};
 root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
