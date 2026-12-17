@@ -168,6 +168,23 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         self.assertNotIn("clamp(mediump ", qsb_mod.GLSL_ES_100)
         self.assertEqual((SPLASH_DIR / "bootvid.frag.qsb").read_bytes(), qsb_mod.build_qsb_bytes())
 
+        # Prologue version stamping must dynamically update all 4 prologue PNGs from --version (never hardcoded).
+        st = _load_mod("test_splash_tool_pro", REPO_ROOT / "tools/splash/splash_tool.py")
+        bp = _load_mod("test_bp_pro", BUILD_PACKS)
+        stock_png = SPLASH_DIR / "1280x800/stock.png"
+        with tempfile.TemporaryDirectory(prefix="pro-ver-") as tmp:
+            td = pathlib.Path(tmp)
+            p3, p9 = td / "v3.png", td / "v9.png"
+            self.assertEqual(st.main(["render", "--preset", "enginex", "--stock", str(stock_png), "--version", "5.4.0.3", "--prologue-version-png", str(p3)]), 0)
+            self.assertEqual(st.main(["render", "--preset", "enginex", "--stock", str(stock_png), "--version", "5.4.0.4", "--prologue-version-png", str(p9)]), 0)
+            self.assertEqual(_image_size(p3), (220, 100))
+            self.assertNotEqual(p3.read_bytes(), p9.read_bytes())
+            ic3, ic9 = td / "ic3", td / "ic9"
+            bp.copy_icons(ic3, splash_prologue_version=p3)
+            bp.copy_icons(ic9, splash_prologue_version=p9)
+            for rel in ("splash/1280x800/version_new.png", "splash/1280x800/logo.png", "splash/800x1280/version_grey.png", "splash/800x1280/logo.png"):
+                self.assertNotEqual((ic3 / rel).read_bytes(), (ic9 / rel).read_bytes(), f"{rel} did not update dynamically")
+
         # Gen-1 optional /dev/fb0 early-boot service must be strictly opt-in and OFF by default.
         svc = REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-bootvid.service"
         self.assertTrue(svc.is_file(), f"missing {svc}")

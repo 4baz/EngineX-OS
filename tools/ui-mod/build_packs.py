@@ -21796,11 +21796,63 @@ def ultra_files(qrc: Path):
     return out
 
 
+def _stamp_prologue_version(splash_out: Path, strip_png: Path):
+    """Stamp a 220x100 transparent grey-126 version strip onto the 2D prologue PNGs
+    so prologue digits always match the release build's --version (never hardcoded)."""
+    import importlib.util
+    st_path = HERE.parent / "splash" / "splash_tool.py"
+    spec = importlib.util.spec_from_file_location("_bp_splash_tool", st_path)
+    st = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(st)
+    sw, sh, spx = st.read_png(str(strip_png))
+    if (sw, sh) != (220, 100):
+        raise SystemExit(f"--splash-prologue-version must be 220x100, got {sw}x{sh}")
+
+    def _over_bg(bg_rgb):
+        br, bg, bb = bg_rgb
+        buf = bytearray(sw * sh * 4)
+        for i in range(0, len(spx), 4):
+            a = spx[i + 3] / 255.0
+            inv = 1.0 - a
+            buf[i] = int(br * inv + spx[i] * a + 0.5)
+            buf[i + 1] = int(bg * inv + spx[i + 1] * a + 0.5)
+            buf[i + 2] = int(bb * inv + spx[i + 2] * a + 0.5)
+            buf[i + 3] = 255
+        return buf
+
+    def _stamp_logo(logo_path: Path, x0: int, y0: int, bg_rgb):
+        if not logo_path.is_file():
+            return
+        lw, lh, lpx = st.read_png(str(logo_path))
+        canvas = bytearray(lpx)
+        patch = _over_bg(bg_rgb)
+        for y in range(sh):
+            ty = y0 + y
+            if not (0 <= ty < lh):
+                continue
+            d_off = (ty * lw + x0) * 4
+            s_off = y * sw * 4
+            canvas[d_off:d_off + sw * 4] = patch[s_off:s_off + sw * 4]
+        st.write_png(str(logo_path), lw, lh, canvas)
+
+    # Landscape (1280x800, #0a0a0a, strip at 1060, 700)
+    land = splash_out / "1280x800"
+    if land.is_dir():
+        st.write_png(str(land / "version_new.png"), sw, sh, _over_bg((10, 10, 10)))
+        _stamp_logo(land / "logo.png", 1060, 700, (10, 10, 10))
+    # Portrait SYSTEM ONE RMZ2 (800x1280, #000000, strip at 580, 1180)
+    port = splash_out / "800x1280"
+    if port.is_dir():
+        shutil.copyfile(strip_png, port / "version_grey.png")
+        _stamp_logo(port / "logo.png", 580, 1180, (0, 0, 0))
+
+
 def copy_icons(
     out: Path,
     splash_version: Path | None = None,
     boot_clip_landscape: Path | None = None,
     boot_clip_portrait: Path | None = None,
+    splash_prologue_version: Path | None = None,
 ):
     shutil.copytree(HERE / "icons", out, ignore=shutil.ignore_patterns("clips"))
     clips_dir = HERE / "icons" / "splash" / "clips"
@@ -21818,6 +21870,8 @@ def copy_icons(
         dst = out / "splash" / "version.png"
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(splash_version, dst)
+    if splash_prologue_version and splash_prologue_version.is_file():
+        _stamp_prologue_version(out / "splash", splash_prologue_version)
 
 
 def main():
@@ -21831,6 +21885,7 @@ def main():
     ap.add_argument("--splash", type=Path, help="1280x800 start-up screen PNG rendered for this version (release builds)")
     ap.add_argument("--splash-portrait", type=Path, help="800x1280 portrait start-up screen PNG for SYSTEM ONE (release builds)")
     ap.add_argument("--splash-version", type=Path, help="transparent bottom-right version badge PNG for animated start screen")
+    ap.add_argument("--splash-prologue-version", type=Path, help="transparent 220x100 grey-126 version strip PNG for the 2D prologue")
     a = ap.parse_args()
     build_tag = detect_build_tag(a.build_tag, a.release)
     if a.print_build_tag:
@@ -21838,7 +21893,12 @@ def main():
         return
     if not a.qrc or not a.out:
         ap.error("--qrc and --out are required")
-    for flag, path in (("--splash", a.splash), ("--splash-portrait", a.splash_portrait), ("--splash-version", a.splash_version)):
+    for flag, path in (
+        ("--splash", a.splash),
+        ("--splash-portrait", a.splash_portrait),
+        ("--splash-version", a.splash_version),
+        ("--splash-prologue-version", a.splash_prologue_version),
+    ):
         if path is not None and not path.is_file():
             raise SystemExit(f"{flag}: file not found: {path}")
     # Only the official 5.4.0 base: its skin root, and a view 5.3.0 did not have.
@@ -21913,7 +21973,7 @@ def main():
         shutil.copyfile(splash, shared_dir / ROOT / "img/SplashScreen.png")
     if splash_portrait.is_file():
         shutil.copyfile(splash_portrait, shared_dir / ROOT / "img/SplashScreen_portrait.png")
-    copy_icons(a.out / "icons", a.splash_version)
+    copy_icons(a.out / "icons", a.splash_version, splash_prologue_version=a.splash_prologue_version)
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
         if shared_dir.is_dir():
             t.add(shared_dir, arcname="packs/shared")

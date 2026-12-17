@@ -288,11 +288,11 @@ def _digit_two():
     return polys
 
 
-def _arc(cx, cy, rx, ry, t, a0, a1, steps=10):
+def _arc(cx, cy, rx, ry, t, a0, a1, steps=12):
     """Convex quads along an elliptical stroke of thickness t, angles in degrees (y down)."""
     polys, a0, a1 = [], math.radians(a0), math.radians(a1)
     for i in range(steps):
-        t0 = a0 + (a1 - a0) * i / steps
+        t0 = a0 + (a1 - a0) * max(0.0, i - 0.15) / steps
         t1 = a0 + (a1 - a0) * (i + 1) / steps
         polys.append([(cx + rx * math.cos(t0), cy - ry * math.sin(t0)),
                       (cx + rx * math.cos(t1), cy - ry * math.sin(t1)),
@@ -554,6 +554,36 @@ def render_version_overlay(stock, version, glyphs=None):
     return bw, bh, out
 
 
+def render_prologue_version(stock, version, glyphs=None):
+    """Return (220, 100, RGBA bytearray) transparent grey-126 version strip for the 2D prologue
+    (rows 700-800, cols 1060-1280 on landscape; shifted (-480, +480) to 580-800, 1180-1280 on portrait)."""
+    bx0, by0, bw, bh, cov = _version_coverage(stock, version, glyphs)
+    pw, ph = 220, 100
+    ox, oy = 1060 - bx0, 700 - by0
+    out = bytearray(pw * ph * 4)
+    if not version:
+        return pw, ph, out
+    for y in range(ph):
+        sy = oy + y
+        if not (0 <= sy < bh):
+            continue
+        s_row = sy * bw
+        d_row = y * pw
+        for x in range(pw):
+            sx = ox + x
+            if not (0 <= sx < bw):
+                continue
+            a = cov[s_row + sx]
+            if a <= 1e-4:
+                continue
+            o = (d_row + x) * 4
+            out[o] = DIGIT_GREY
+            out[o + 1] = DIGIT_GREY
+            out[o + 2] = DIGIT_GREY
+            out[o + 3] = int(max(0.0, min(255.0, a * 255.0 + 0.5)))
+    return pw, ph, out
+
+
 def load_art(art=None, portrait=False):
     if art is None:
         art = DEFAULT_PORTRAIT_ART if portrait else DEFAULT_ART
@@ -602,6 +632,7 @@ def main(argv=None):
     r.add_argument("--portrait-png", action="append", default=[], help="800x1280 portrait PNG preview path for SYSTEM ONE (repeatable)")
     r.add_argument("--bin", action="append", default=[], help="raw BGRA framebuffer path (repeatable)")
     r.add_argument("--version-png", action="append", default=[], help="transparent bottom-right version badge PNG (repeatable)")
+    r.add_argument("--prologue-version-png", action="append", default=[], help="transparent 220x100 grey-126 prologue version strip PNG (repeatable)")
     for name in ("encode", "decode"):
         p = sub.add_parser(name, help=f"{name} PNG {'->' if name == 'encode' else '<-'} splash .bin")
         p.add_argument("--input", required=True)
@@ -621,6 +652,7 @@ def main(argv=None):
                 else None
             )
             ver_img = render_version_overlay((w, h, px), args.version) if args.version_png else None
+            pro_ver_img = render_prologue_version((w, h, px), args.version) if args.prologue_version_png else None
         except ValueError as e:
             sys.exit(f"splash_tool: {e}")
         aw, ah = (PORTRAIT_W, PORTRAIT_H) if len(canvas) == PORTRAIT_W * PORTRAIT_H * 4 and args.art and read_png(args.art)[:2] == (PORTRAIT_W, PORTRAIT_H) else (W, H)
@@ -633,14 +665,17 @@ def main(argv=None):
         for p in args.version_png:
             vw, vh, vpx = ver_img
             write_png(p, vw, vh, vpx)
+        for p in args.prologue_version_png:
+            pw, ph, ppx = pro_ver_img
+            write_png(p, pw, ph, ppx)
         if args.bin:
             raw = encode_bin(aw, ah, canvas)
             if rot180:
                 raw = rotate_180(raw)
             for p in args.bin:
                 _write(p, raw)
-        if not args.png and not args.portrait_png and not args.bin and not args.version_png:
-            ap.error("give --png, --portrait-png, --bin, and/or --version-png")
+        if not args.png and not args.portrait_png and not args.bin and not args.version_png and not args.prologue_version_png:
+            ap.error("give --png, --portrait-png, --bin, --version-png, and/or --prologue-version-png")
     elif args.cmd == "encode":
         raw = encode_bin(*read_png(args.input))
         if args.stock and load_stock(args.stock)[3]:
