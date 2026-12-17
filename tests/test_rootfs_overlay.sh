@@ -737,6 +737,37 @@ printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL
 sh "$GUARD" pre; [[ $(tidal_entry) == 1 ]] || fail 'guard must upgrade legacy tokenless TIDAL entry (#159)'
 cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"; sh "$GUARD" pre
 cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" || fail 'guard must leave an existing TIDAL entry alone'
+# Account keys are JSON members, not lines. A compact legacy TIDAL login can
+# share a line with other saved providers, including another accessToken.
+python3 - "$GUARD" "$ENGINEX_STREAMING_ACCOUNTS" <<'PY'
+import json, pathlib, subprocess, sys
+guard, accounts = sys.argv[1], pathlib.Path(sys.argv[2])
+legacy = json.dumps({'provider': 'TIDAL', 'providerType': 'TIDAL'})
+saved = json.dumps({'provider': 'TIDAL', 'accessToken': 'preserve', 'refreshToken': 'preserve'})
+other = json.dumps({'displayName': 'A, "B" } {', 'provider': 'Other'})
+for values in (
+        {'TIDAL': legacy, 'Other': other},
+        {'Other': saved, 'TIDAL': legacy},
+        {'Other': other, 'TIDAL': saved},
+        {'Other': other, 'TIDAL': json.dumps({'refreshToken': 'keep'})},
+        {'Other': {'TIDAL': 'keep'}, 'TIDAL': legacy}):
+    for separator in (':', ':\n '):
+        original = json.dumps(values, separators=(',', separator))
+        accounts.write_text(original)
+        accounts.chmod(0o600)
+        for _ in range(2):
+            subprocess.run(['sh', guard, 'pre'], check=True)
+            updated = json.loads(accounts.read_text())
+            assert accounts.stat().st_mode & 0o777 == 0o600
+            assert not list(accounts.parent.glob(accounts.name + ".tmp*"))
+            assert updated.keys() == values.keys() and updated['Other'] == values['Other']
+            if values['TIDAL'] != legacy:
+                assert accounts.read_text() == original
+            else:
+                entry = json.loads(updated['TIDAL'])
+                assert entry['accessToken'] == entry['refreshToken'] == 'enginex'
+PY
+ok 'a TIDAL upgrade preserves adjacent logins, split values and existing tokens'
 rm "$ENGINEX_STREAMING_ACCOUNTS"; mkdir -p "$ENGINEX_UI_DIR"; echo scope=tidal > "$ENGINEX_UI_DIR/settings.conf"
 sh "$GUARD" pre; [[ ! -e $ENGINEX_STREAMING_ACCOUNTS ]] || fail 'guard must not touch accounts while TIDAL is selected'
 # #224: disabled TIDAL cannot retain stale upstream routing across boot.

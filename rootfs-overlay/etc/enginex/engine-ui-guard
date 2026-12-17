@@ -979,20 +979,48 @@ pre|settings)
         # is not empty and has exactly as many bytes as a second run of the same generator writes into a pipe: a write that stops
         # (no room) leaves a prefix of the output, which is always shorter, whatever the byte it stops at, and an awk that says 0
         # for output it could not write (BusyBox) is caught the same way. The second run is on this rewrite path only.
-        accounts_swap() { # <generator>: a function that writes the new file to stdout
-            "$1" > "$accounts.tmp" && [ -s "$accounts.tmp" ] && [ "$("$1" | wc -c)" -eq "$(wc -c < "$accounts.tmp")" ] &&
-                mv "$accounts.tmp" "$accounts" || rm -f "$accounts.tmp"
-        }
-        accounts_retoken() {
-            awk '{
-                if ($0 ~ /"TIDAL"[[:space:]]*:/ && $0 !~ /accessToken/) {
-                    comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-                    print "    " ENVIRON["T"] comma
-                } else {
-                    print
+        accounts_swap() ( # <generator>: a function that writes the new file to stdout
+            [ ! -L "$accounts" ] || exit 1
+            tmp=$(mktemp "$accounts.tmp.XXXXXX") || exit 1
+            trap 'rm -f "$tmp"' 0
+            [ ! -f "$accounts" ] || cp -p "$accounts" "$tmp" || exit 1
+            "$1" > "$tmp" && [ -s "$tmp" ] && [ "$("$1" | wc -c)" -eq "$(wc -c < "$tmp")" ] &&
+                mv "$tmp" "$accounts"
+        )
+        # Engine stores each login as a JSON string inside one top-level
+        # object. A row is not a member: it can also hold other providers'
+        # accessToken fields. Find and replace only the TIDAL value.
+        accounts_tidal() {
+            LC_ALL=C awk -v rewrite="$1" '
+            {
+                rest = $0
+                while (!found && match(rest, /"([^"\\]|\\.)*"|null|[^ \t\r]/)) {
+                    token = substr(rest, RSTART, RLENGTH)
+                    if (pending) {
+                        found = 1
+                        upgrade = (substr(token, 1, 1) == "\"" || token == "null") && !index(token, "accessToken") && !index(token, "refreshToken")
+                        if (!rewrite) exit
+                        if (upgrade) {
+                            before = length($0) - length(rest) + RSTART - 1
+                            value = substr(ENVIRON["T"], length("\"TIDAL\": ") + 1)
+                            $0 = substr($0, 1, before) value substr(rest, RSTART + RLENGTH)
+                        }
+                        break
+                    }
+                    pending = depth == 1 && prev == "\"TIDAL\"" && token == ":"
+                    if (token == "{" || token == "[") depth++
+                    if (token == "}" || token == "]") depth--
+                    prev = token
+                    rest = substr(rest, RSTART + RLENGTH)
                 }
+                if (rewrite) print
+            }
+            END {
+                if (!rewrite) exit (!found ? 11 : (upgrade ? 10 : 0))
+                if (!upgrade) exit 1
             }' "$accounts"
         }
+        accounts_retoken() { accounts_tidal 1; }
         accounts_add() {
             if grep -q '"' "$accounts" 2>/dev/null; then
                 awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts"
@@ -1005,8 +1033,7 @@ pre|settings)
         accounts_state=11
         if [ -r "$accounts" ]; then
             accounts_state=0
-            awk '/"TIDAL"[[:space:]]*:/ { a = 1; if (/accessToken/) b = 1 } /"TIDAL"/ { c = 1 }
-                END { exit (a && !b) ? 10 : (c ? 0 : 11) }' "$accounts" 2>/dev/null || accounts_state=$?
+            accounts_tidal 0 || accounts_state=$?
         fi
         case $accounts_state in
             10) accounts_swap accounts_retoken ;;
