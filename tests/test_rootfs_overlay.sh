@@ -1239,6 +1239,43 @@ ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state PATH=$TMP/guard-bi
 cmp -s "$TMP/copy-state/before" "$TMP/copy-state/PlanckGuiState.json" || fail 'settings refresh changed safe-mode state'
 [[ ! -s $GUARD_LOG ]] || fail 'settings refresh changed safe-mode assignments'
 ok 'settings copy refresh preserves colors, role, recovery counters and safe-mode state'
+# A short positive write can also replace Planck state. Bound the awk write
+# only, not the copy preserving the mode. Model BusyBox returning success.
+(
+    d=$TMP/planck-write
+    mkdir -p "$d"/{bin,state,ui}
+    export ENGINEX_UI_DIR=$d/ui ENGINEX_STATE_DIR=$d/state ENGINEX_GUARD_RUN_DIR=$d/run
+    export ENGINEX_ASSIGNMENT_DIR=$d/assign ENGINEX_ASSIGNMENT_PATCHED=$d/patched
+    export ENGINEX_PRODUCT_CODE_FILE=$d/none REAL_AWK
+    REAL_AWK=$(command -v awk)
+    cat > "$d/bin/awk" <<'SH'
+#!/bin/bash
+trap '' XFSZ
+ulimit -f 3
+"$REAL_AWK" "$@"
+exit 0
+SH
+    chmod +x "$d/bin/awk"
+    printf 'engine_lighting=1\nfour_deck_waveform=1\nfour_deck_role=24\n' > "$d/ui/settings.conf"
+    printf '{"data":{"GUI":{"childorder":[],"children":{}},"extra":"台%08000d"}}\n' 0 > "$d/state/PlanckGuiState.json"
+    printf '{"data":{"ShowLayerB":{"state":false},"extra":"台%08000d"}}\n' 0 > "$d/state/PlanckClientState.json"
+    cp "$d"/state/*.json "$d/"
+    # Run the fault under Bash so an ash builtin cannot bypass the awk shim.
+    PATH="$d/bin:$PATH" bash "$GUARD" settings >/dev/null 2>&1
+    for f in PlanckGuiState.json PlanckClientState.json; do
+        cmp -s "$d/$f" "$d/state/$f" || fail "short write replaced $f"
+        [[ ! -e "$d/state/$f.tmp" ]] || fail "stale $f temporary"
+    done
+    sh "$GUARD" settings
+    python3 - "$d/state" <<'PY'
+import json, pathlib, sys
+for kind in ('Gui', 'Client'):
+    data = json.loads((pathlib.Path(sys.argv[1]) / f'Planck{kind}State.json').read_text())['data']
+    assert data['extra'] == '台' + '0' * 8000
+    assert (data['GUI']['children']['SoundSwitchViewEnabled'] if kind == 'Gui' else data['ShowLayerB'])['state'] is True
+PY
+)
+ok 'short writes preserve Planck state, and both state edits retry cleanly'
 unset GUARD_LOG ENGINEX_ASSIGNMENT_DIR ENGINEX_ASSIGNMENT_PATCHED ENGINEX_PLANCK_STATE
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$debloat_root/etc/systemd/system/engine.service.d/override.conf"

@@ -806,6 +806,12 @@ pre|settings)
     lighting_state=false
     [ "$cfg_lighting" = 1 ] && [ "$cfg_perf_mode" != ultra ] && lighting_state=true
     state_dir=${ENGINEX_STATE_DIR:-/data/AppDataUser/AIR Music Technology/Engine/State}
+    # BusyBox awk can report success after a short write. Verify the byte
+    # count it intended to emit before publishing either settings edit.
+    publish_planck() {
+        [ -n "$2" ] && [ -s "$1.tmp" ] && [ "$(wc -c < "$1.tmp")" -eq "$2" ] &&
+            mv "$1.tmp" "$1"
+    }
     gui_state="$state_dir/PlanckGuiState.json"
     [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || :
     if [ ! -s "$gui_state" ]; then
@@ -815,7 +821,7 @@ pre|settings)
         # children/childorder (Decks has identically named nested containers).
         # awk creates the copy itself, and only when it has an edit to make: an unchanged file (every warm
         # boot) leaves no temporary behind, so no rm is needed.
-        awk -v state="$lighting_state" -v out="$gui_state.tmp" '
+        state_bytes=$(LC_ALL=C awk -v state="$lighting_state" -v out="$gui_state.tmp" '
         function skip(i,    closer) {
             if (tok[i] != "{" && tok[i] != "[") return i + 1
             closer = tok[i] == "{" ? "}" : "]"
@@ -904,8 +910,12 @@ pre|settings)
                 ln = eline[e]; col = ecol[e]; del = edel[e]; ins = eins[e]
                 a[ln] = substr(a[ln], 1, col-1) ins substr(a[ln], col+del)
             }
-            for (ln = 1; ln <= NR; ln++) print a[ln] > out
-        }' "$gui_state" && [ -s "$gui_state.tmp" ] && mv "$gui_state.tmp" "$gui_state"
+            for (ln = 1; ln <= NR; ln++) {
+                bytes += length(a[ln]) + 1
+                print a[ln] > out
+            }
+            printf "%.0f\n", bytes
+        }' "$gui_state") && publish_planck "$gui_state" "$state_bytes"
         [ ! -e "$gui_state.tmp" ] || rm -f "$gui_state.tmp"
     fi
     if [ "$1" = pre ]; then
@@ -1063,8 +1073,8 @@ pre|settings)
             if ! grep -Eq '"state"[[:space:]]*:[[:space:]]*false|#ff000000' "$state_file" 2>/dev/null; then
                 continue
             fi
-            cp -p "$state_file" "$state_file.tmp" || continue
-            if awk -v keep_colors="$keep_colors" '
+            cp -p "$state_file" "$state_file.tmp" || { rm -f "$state_file.tmp"; continue; }
+            state_bytes=$(LC_ALL=C awk -v keep_colors="$keep_colors" -v dst="$state_file.tmp" '
                 BEGIN { changed = 0 }
                 /"ShowLayerB"[[:space:]]*:[[:space:]]*\{/ { field="layer" }
                 /"PlayerColor[34]"[[:space:]]*:[[:space:]]*\{/ { field="color" }
@@ -1074,13 +1084,14 @@ pre|settings)
                 { out[NR] = $0 }
                 END {
                     if (!changed) exit 3
-                    for (i = 1; i <= NR; i++) print out[i]
+                    for (i = 1; i <= NR; i++) {
+                        bytes += length(out[i]) + 1
+                        print out[i] > dst
+                    }
+                    printf "%.0f\n", bytes
                 }
-            ' "$state_file" > "$state_file.tmp" && [ -s "$state_file.tmp" ]; then
-                mv "$state_file.tmp" "$state_file"
-            else
+            ' "$state_file") && publish_planck "$state_file" "$state_bytes" ||
                 rm -f "$state_file.tmp"
-            fi
         done
     fi
     role=
