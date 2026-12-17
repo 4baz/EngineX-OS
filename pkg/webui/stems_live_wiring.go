@@ -78,12 +78,17 @@ func (s *Server) handleLiveStems(w http.ResponseWriter, r *http.Request) {
 
 // liveStemsDecks is how many decks of this board may hold a track at once: the live
 // scheduler sizes each deck's ring so that all of them fit its shared memory budget.
-// An unknown board counts as four, which fits everywhere.
+// Any unknown board (empty or absent from imagePrefixes) counts as four, which fits everywhere.
 func liveStemsDecks(board string) int {
 	if board == "" || fourDeckBoards[board] {
 		return 4
 	}
-	return 2
+	for _, known := range imagePrefixes {
+		if known == board {
+			return 2
+		}
+	}
+	return 4
 }
 
 func (s *Server) ensureLiveStems() *http.ServeMux {

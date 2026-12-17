@@ -539,8 +539,13 @@ func TestLiveStemsUISettingToggle(t *testing.T) {
 }
 
 func TestLiveStemsDecksPerBoard(t *testing.T) {
-	if got := liveStemsDecks(""); got != 4 {
-		t.Errorf("an unknown board = %d decks, want 4", got)
+	for _, unknown := range []string{"", "FUTURE4DECK", "UNKNOWN"} {
+		if got := liveStemsDecks(unknown); got != 4 {
+			t.Errorf("unknown board %q = %d decks, want 4", unknown, got)
+		}
+		if slots := stems.LiveSlotsForDecks(liveStemsDecks(unknown)); slots != 4 {
+			t.Errorf("unknown board %q = %d slots/deck, want 4", unknown, slots)
+		}
 	}
 	wantDecks := map[string]int{
 		// Standalone dual-layer players (4-deck shadow mode) and native 4-deck all-in-ones (incl. AZ04 JP24).
