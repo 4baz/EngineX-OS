@@ -105,6 +105,39 @@ class USBUpdateTest(unittest.TestCase):
         with self.assertRaisesRegex(hiu.FlashError, 'short USB write'):
             hiu.flash(deck, deck, io.BytesIO(b'x' * 10), 10, io.StringIO())
 
+    def test_cli_preflights_data_image_before_usb(self):
+        import tempfile
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        # Only the ext superblock fields needed by the preflight; not a mountable image.
+        data = bytearray(4 * 4096)
+        struct.pack_into('<I', data, 1024 + 4, 4)
+        struct.pack_into('<I', data, 1024 + 24, 2)
+        struct.pack_into('<H', data, 1024 + 56, 0xef53)
+        large = data.copy()
+        struct.pack_into('<I', large, 1024 + 96, 0x80)
+        struct.pack_into('<I', large, 1024 + 336, 1)
+        with tempfile.TemporaryDirectory() as d, redirect_stdout(io.StringIO()):
+            path = Path(d) / 'data.img'
+            for raw in (b'', b'ENGINEX_DATA_BUNDLE_IMG_V1\n' + bytes(4096), data[:-1], large):
+                with self.subTest(size=len(raw)), mock.patch.object(hiu, 'open_deck') as connect, \
+                        mock.patch.object(hiu, 'flash', return_value='data') as write:
+                    connect.return_value = (None, None)
+                    path.write_bytes(raw)
+                    with self.assertRaisesRegex(SystemExit, 'image'):
+                        hiu.main([str(path)])
+                    connect.assert_not_called()
+                    write.assert_not_called()
+            # An image may be padded to partition size. Send all bytes, from offset zero.
+            for raw in (data, data + bytes(4096)):
+                path.write_bytes(raw)
+                deck = FakeDeck(hiu.ST_READY, hiu.ST_WRITTEN)
+                with mock.patch.object(hiu, 'open_deck', return_value=(deck, deck)):
+                    hiu.main([str(path)])
+                self.assertEqual(deck.writes[0], hiu.write_part_header(b'data', len(raw), 1))
+                self.assertEqual(b''.join(deck.writes[1:-1]), raw)
+
 
 if __name__ == '__main__':
     unittest.main()
