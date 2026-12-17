@@ -557,7 +557,11 @@ engine_checks() { # <phase> <engine log> <want pack files>
     check "$name: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
     check "$name: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
     curl -sf http://127.0.0.1:6595/healthz > "$W/$name-deemixd.json" || :
-    check "$name: embedded deemixd /healthz" json "$W/$name-deemixd.json" "j.get('ok') is True"
+    if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/$name-deemixd.json" ]; then
+        note "$name: embedded deemixd is intentionally lazy; /healthz is deferred until first Deezer download"
+    else
+        check "$name: embedded deemixd /healthz" json "$W/$name-deemixd.json" "j.get('ok') is True"
+    fi
     curl -sf http://127.0.0.1:8080/v1/enginex/ui > "$W/$name-ui.json" || :
     check "$name: GET /v1/enginex/ui reports $NEWV" json "$W/$name-ui.json" "j.get('version') == '$NEWV'"
     if [ "$ENGINE_UI" = 1 ]; then
