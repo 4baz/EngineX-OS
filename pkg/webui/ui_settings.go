@@ -3282,13 +3282,23 @@ func (s *Server) spotifySource() string {
 	return s.loadUI().SpotifySource
 }
 
+const dvsStatusMaxAge = 500 * time.Millisecond
+
 var dvsStatusPath = "/run/enginex-dvs.json"
 
 func (s *Server) dvsStatusGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	b, err := os.ReadFile(dvsStatusPath)
-	if err != nil || len(strings.TrimSpace(string(b))) == 0 {
+	f, err := os.Open(dvsStatusPath)
+	if err != nil {
+		_, _ = w.Write([]byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n"))
+		return
+	}
+	info, statErr := f.Stat()
+	b, readErr := io.ReadAll(io.LimitReader(f, 64*1024))
+	_ = f.Close()
+	if statErr != nil || readErr != nil || len(strings.TrimSpace(string(b))) == 0 ||
+		time.Since(info.ModTime()) > dvsStatusMaxAge {
 		_, _ = w.Write([]byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n"))
 		return
 	}

@@ -144,6 +144,41 @@ func TestDVSStatusEndpointAndHookFeature(t *testing.T) {
 	}
 }
 
+func TestDVSStatusEndpointRejectsStaleDaemonSnapshot(t *testing.T) {
+	origPath := dvsStatusPath
+	defer func() { dvsStatusPath = origPath }()
+	tmp := filepath.Join(t.TempDir(), "enginex-dvs.json")
+	dvsStatusPath = tmp
+	snap := []byte(`{"tsMs":1000,"rate":44100,"captureBound":true,"decks":[{"deck":1,"mode":"pioneer","active":true,"locked":true,"signal":true,"pitch":1.0}]}`)
+	if err := os.WriteFile(tmp, snap, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{AccessToken: "t", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	// Fresh snapshot (< 500 ms; enginex-dvsd writes every 12-20 ms) is returned verbatim.
+	freshReq := httptest.NewRequest(http.MethodGet, "/v1/enginex/dvs/status", nil)
+	freshReq.RemoteAddr = "127.0.0.1:9999"
+	freshW := httptest.NewRecorder()
+	s.ServeHTTP(freshW, freshReq)
+	if freshW.Code != http.StatusOK || !strings.Contains(freshW.Body.String(), `"active":true`) {
+		t.Fatalf("fresh DVS snapshot was rejected: code=%d body=%s", freshW.Code, freshW.Body.String())
+	}
+
+	// Stale snapshot (> 500 ms) must return inactive JSON so a dead daemon cannot keep moving a deck.
+	old := time.Now().Add(-2 * time.Second)
+	if err := os.Chtimes(tmp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/enginex/dvs/status", nil)
+	req.RemoteAddr = "127.0.0.1:9999"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("stale DVS snapshot was exposed: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestDVSSupervisorLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
