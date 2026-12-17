@@ -133,6 +133,26 @@ static void test_oa_rgb_only_completion(void) {
     puts("Part A (OfflineAnalyzer prefs[12]=1): emits 3-Band + RGB, drops grid/beats, rewrites OA_DONE(-1.0), fail-closed without GOT: PASS");
 }
 
+static void test_oa_build_id_guard(void) {
+    static const uchar good[20] = {
+#if defined(__aarch64__)
+        0x62,0x9e,0xbf,0x66,0xea,0x66,0x16,0x87,0x35,0x05,0xa5,0xc1,0x51,0x37,0x6e,0x14,0x61,0x2e,0x34,0x77
+#else
+        0xc1,0xb5,0xf0,0xc1,0x39,0xa1,0x89,0x20,0xe3,0x85,0xaf,0xf2,0xc5,0x7a,0x07,0xd5,0x8d,0xb3,0x91,0x93
+#endif
+    };
+    uchar bad[20];
+    memcpy(bad, good, sizeof bad);
+    assert(oa_build_id_ok(good));
+    for (size_t i = 0; i < sizeof bad; i++) {
+        bad[i] ^= 1;
+        assert(!oa_build_id_ok(bad));
+        bad[i] ^= 1;
+    }
+    assert(!oa_build_id_ok(NULL));
+    puts("Part A2 (OfflineAnalyzer GNU Build ID guard): exact 20-byte match, any 1-byte mutation rejected: PASS");
+}
+
 // ---- Part C: pick_overview_for_paint (pure read-only in-memory display fallback) ----
 
 struct mock_ov {
@@ -472,10 +492,57 @@ static void test_real_engine_binary(const char *filename) {
     munmap(img, len);
 }
 
+static void test_real_oa_binary(const char *filename) {
+    FILE *f = fopen(filename, "rb");
+    assert(f);
+    assert(!fseek(f, 0, SEEK_END));
+    size_t size = (size_t)ftell(f);
+    rewind(f);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t len = (size + page - 1) / page * page;
+    uchar *img = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(img != MAP_FAILED && fread(img, 1, size, f) == size);
+    fclose(f);
+
+    ElfW(Ehdr) *hdr = (void *)img;
+    struct dl_phdr_info info = {
+        .dlpi_addr = (uintptr_t)img,
+        .dlpi_phdr = (void *)(img + hdr->e_phoff),
+        .dlpi_phnum = hdr->e_phnum,
+    };
+    struct oa_image_info oa_img = {0};
+    oa_main_bias(&info, sizeof info, &oa_img);
+    assert(oa_img.has_id);
+    assert(oa_build_id_ok(oa_img.id));
+    oa_img.id[17] ^= 1;
+    assert(!oa_build_id_ok(oa_img.id));
+    oa_img.id[17] ^= 1;
+
+    int matched = 0;
+    for (size_t i = 0; i < sizeof oa_builds / sizeof *oa_builds; i++) {
+        if (!memcmp(oa_img.id, oa_builds[i].id, 20) &&
+            oa_builds[i].process_fn + sizeof oa_builds[i].prefix <= size &&
+            !memcmp(img + oa_builds[i].process_fn, oa_builds[i].prefix, sizeof oa_builds[i].prefix)) {
+            matched = 1;
+            break;
+        }
+    }
+    assert(matched);
+    printf("Real OfflineAnalyzer %s: GNU Build ID + process() prologue verified: PASS\n", filename);
+    munmap(img, len);
+}
+
 int main(int argc, char **argv) {
     test_oa_rgb_only_completion();
+    test_oa_build_id_guard();
     test_pick_overview_for_paint();
     test_live_stubs();
-    for (int i = 1; i < argc; i++) test_real_engine_binary(argv[i]);
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--oa") && i + 1 < argc) {
+            test_real_oa_binary(argv[++i]);
+        } else {
+            test_real_engine_binary(argv[i]);
+        }
+    }
     return 0;
 }

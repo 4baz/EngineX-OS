@@ -8593,10 +8593,13 @@ static void guard_named_thread(pthread_t thread, const char *name) {
 #if defined(__aarch64__)
 static const struct oa_build {
     uint32_t meta, stringdata, metacall, process_fn;
+    uchar id[20];
     uint32_t prefix[4];
 } oa_builds[] = {
-    /* 5.4.0 AZ04 OfflineAnalyzer (sha256 9476bed7…, BuildID 629ebf66…) */
-    {0x178b70u, 0x127210u, 0x39860u, 0x4a170u, {0xd503233fu, 0xa9b67bfdu, 0x910003fdu, 0xa9046bf9u}},
+    /* 5.4.0 AZ04 OfflineAnalyzer (sha256 9476bed7…, BuildID 629ebf66ea6616873505a5c151376e14612e3477) */
+    {0x178b70u, 0x127210u, 0x39860u, 0x4a170u,
+     {0x62,0x9e,0xbf,0x66,0xea,0x66,0x16,0x87,0x35,0x05,0xa5,0xc1,0x51,0x37,0x6e,0x14,0x61,0x2e,0x34,0x77},
+     {0xd503233fu, 0xa9b67bfdu, 0x910003fdu, 0xa9046bf9u}},
 };
 #define OA_PROGRESS 0xd0 // float member process() keeps in step with detectionProgress
 #define OA_STOP 32       // byte stopBeatDetection() sets under the runner's mutex
@@ -8604,10 +8607,13 @@ static const struct oa_build {
 #else
 static const struct oa_build {
     uint32_t meta, stringdata, metacall, process_fn;
+    uchar id[20];
     uint32_t prefix[2];
 } oa_builds[] = {
-    /* 5.4.0 armhf OfflineAnalyzer (sha256 1caf0c54…, BuildID c1b5f0c1…) */
-    {0x14a35cu, 0x12f0e0u, 0x28974u, 0x3ac10u, {0xe16d42f4u, 0xe1cda1f8u}},
+    /* 5.4.0 armhf Gen-1 + Gen-2 OfflineAnalyzer (sha256 1caf0c54…, BuildID c1b5f0c139a18920e385aff2c57a07d58db39193) */
+    {0x14a35cu, 0x12f0e0u, 0x28974u, 0x3ac10u,
+     {0xc1,0xb5,0xf0,0xc1,0x39,0xa1,0x89,0x20,0xe3,0x85,0xaf,0xf2,0xc5,0x7a,0x07,0xd5,0x8d,0xb3,0x91,0x93},
+     {0xe16d42f4u, 0xe1cda1f8u}},
 };
 #define OA_PROGRESS 0x90
 #define OA_STOP 16
@@ -10045,6 +10051,8 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
 struct oa_image_info {
     uintptr_t base;
     uintptr_t map_end;
+    uchar id[20];
+    int has_id;
 };
 
 static int oa_main_bias(struct dl_phdr_info *info, size_t size, void *out) {
@@ -10058,16 +10066,45 @@ static int oa_main_bias(struct dl_phdr_info *info, size_t size, void *out) {
             max_v = ph->p_vaddr + ph->p_memsz;
     }
     img->map_end = max_v;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+        if (p->p_type != PT_NOTE) continue;
+        const uchar *at = (const uchar *)(info->dlpi_addr + p->p_vaddr);
+        const uchar *end = at + p->p_memsz;
+        while ((size_t)(end - at) >= sizeof(ElfW(Nhdr))) {
+            const ElfW(Nhdr) *n = (const void *)at;
+            size_t names = ((size_t)n->n_namesz + 3u) & ~(size_t)3u;
+            size_t desc = ((size_t)n->n_descsz + 3u) & ~(size_t)3u;
+            at += sizeof *n;
+            if (names > (size_t)(end - at) || desc > (size_t)(end - at) - names) break;
+            if (n->n_type == NT_GNU_BUILD_ID && n->n_namesz == 4 && n->n_descsz == 20 &&
+                !memcmp(at, "GNU", 4)) {
+                memcpy(img->id, at + names, 20);
+                img->has_id = 1;
+            }
+            at += names + desc;
+        }
+    }
     return 1;
 }
 
+static int oa_build_id_ok(const uchar id[20]) {
+    if (!id) return 0;
+    for (size_t i = 0; i < sizeof oa_builds / sizeof *oa_builds; i++)
+        if (!memcmp(id, oa_builds[i].id, 20)) return 1;
+    return 0;
+}
+
 static void oa_install(void) {
-    struct oa_image_info img = {0, 0};
+    struct oa_image_info img = {0};
     dl_iterate_phdr(oa_main_bias, &img);
+    if (!img.has_id || !oa_build_id_ok(img.id)) return;
     uintptr_t base = img.base;
     const struct oa_build *ob = NULL;
     for (size_t i = 0; i < sizeof oa_builds / sizeof *oa_builds; i++) {
         const struct oa_build *cand = &oa_builds[i];
+        if (memcmp(img.id, cand->id, 20) != 0)
+            continue;
         if (cand->meta + 4 * sizeof(uintptr_t) > img.map_end ||
             cand->process_fn + sizeof cand->prefix > img.map_end)
             continue;

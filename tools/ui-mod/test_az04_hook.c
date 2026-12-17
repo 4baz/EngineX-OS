@@ -385,9 +385,22 @@ static void test_bt_send(const char *filename) {
 static void test_offline_analyzer(const char *filename) {
     size_t len;
     uchar *image = map_image(filename, &len);
+    ElfW(Ehdr) *hdr = (void *)image;
+    struct dl_phdr_info info = {
+        .dlpi_addr = (uintptr_t)image,
+        .dlpi_phdr = (void *)(image + hdr->e_phoff),
+        .dlpi_phnum = hdr->e_phnum,
+    };
+    struct oa_image_info oa_img = {0};
+    oa_main_bias(&info, sizeof info, &oa_img);
+    assert(oa_img.has_id && oa_build_id_ok(oa_img.id));
+    oa_img.id[0] ^= 1;
+    assert(!oa_build_id_ok(oa_img.id));
+    oa_img.id[0] ^= 1;
     int matched = 0;
     for (size_t i = 0; i < sizeof oa_builds / sizeof *oa_builds; i++) {
-        if (oa_builds[i].process_fn + sizeof oa_builds[i].prefix <= len &&
+        if (!memcmp(oa_img.id, oa_builds[i].id, 20) &&
+            oa_builds[i].process_fn + sizeof oa_builds[i].prefix <= len &&
             !memcmp(image + oa_builds[i].process_fn, oa_builds[i].prefix, sizeof oa_builds[i].prefix)) {
             matched = 1;
             break;
@@ -395,7 +408,7 @@ static void test_offline_analyzer(const char *filename) {
     }
     assert(matched);
     munmap(image, len);
-    printf("AZ04 OfflineAnalyzer (%s): process() prologue matches the .perf replay hook: PASS\n", filename);
+    printf("AZ04 OfflineAnalyzer (%s): GNU Build ID + process() prologue match the .perf replay hook: PASS\n", filename);
 }
 
 // Pad LED Brightness: SysEx RGB is scaled after gamma and replayed when the level changes; single-colour NoteOn passes through untouched.
