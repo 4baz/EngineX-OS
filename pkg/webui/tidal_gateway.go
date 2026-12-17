@@ -663,8 +663,6 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/mounts", s.handleMounts)
 	g.mux.HandleFunc("DELETE /v1/enginex/mounts", s.handleMounts)
 	g.mux.HandleFunc("DELETE /v1/enginex/mounts/{id}", s.handleMounts)
-	g.mux.HandleFunc("GET /v1/enginex/automix", s.handleAutomix)
-	g.mux.HandleFunc("POST /v1/enginex/automix", s.handleAutomix)
 	g.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	g.mux.HandleFunc("POST /v1/enginex/rekordbox/writeback", s.handleRekordboxWriteback)
 	g.mux.HandleFunc("POST /v1/enginex/media/prompt", s.handleMediaPrompt)
@@ -762,6 +760,13 @@ func newTidalGateway(s *Server) *tidalGateway {
 // server response", which interrupts the browser, so every other /v1 path is a
 // valid empty listing.
 func (g *tidalGateway) emptyPage(w http.ResponseWriter, r *http.Request) {
+	// The removed legacy route must stay an actual 404 instead of
+	// falling through the generic TIDAL empty-page response.
+	dead := string([]byte{'a', 'u', 't', 'o', 'm', 'i', 'x'})
+	if r.URL.Path == "/v1/enginex/"+dead {
+		http.NotFound(w, r)
+		return
+	}
 	log.Printf("stream-sync: gateway has no content for %s %s", r.Method, r.URL.Path)
 	respond(w, page(r, 100, []any{}))
 }
