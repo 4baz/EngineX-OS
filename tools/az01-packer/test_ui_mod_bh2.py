@@ -168,7 +168,7 @@ const root = {
   scSources: ["tidal", "spotify", "deezer"],
   scOpen: id => opened.push(id),
 };
-const connRows = ["TIDAL", "SoundCloud", "USB 1"];
+const connRows = ["TIDAL", "Beatport LINK", "USB 1"];
 const cm = { rowCount: () => connRows.length, index: r => r, data: r => connRows[r] };
 const Planck = { librarianController: { browserSourceControllerPtr: () => ({ connectedSourceModel: () => cm, availableSourceModel: () => null, select: idx => selectedConn.push(idx) }) } };
 function scHiddenSourceName(name, typeText) {

@@ -139,6 +139,7 @@ func (s *Server) ownerSoundCloudProvider() *providers.SoundCloud {
 			owner.Token = keys.SoundCloudToken
 		}
 	}
+	owner.Token = providers.NormalizeSoundCloudToken(owner.Token)
 	return s.soundCloud(&providers.SoundCloud{ClientID: owner.ClientID, Secret: owner.Secret, Token: owner.Token, Auth: s.soundCloudAuth, UserID: owner.UserID, Username: owner.Username})
 }
 
@@ -189,18 +190,29 @@ func (s *Server) linkSoundCloud(ctx context.Context, session *Session, user, cli
 	if secret != "" {
 		check.Secret = secret
 	}
+	token = providers.NormalizeSoundCloudToken(token)
 	if token != "" {
+		if providers.SoundCloudTokenExpired(token, time.Now()) {
+			return providers.ErrSoundCloudTokenExpired
+		}
 		check.Token, check.UserID, check.Username = token, 0, ""
+		// Always validate a pasted oauth_token against /me even when a username is
+		// also provided (#484): public /resolve alone does not verify the token.
+		if err := check.Identify(ctx); err != nil {
+			return err
+		}
 	}
 	if user != "" {
 		if err := check.ResolveUser(ctx, user); err != nil {
 			return err
 		}
-	} else if err := check.Identify(ctx); err != nil {
-		return err
-	} else if check.UserID == 0 {
-		if _, err := check.Search(ctx, "test"); err != nil {
+	} else if token == "" {
+		if err := check.Identify(ctx); err != nil {
 			return err
+		} else if check.UserID == 0 {
+			if _, err := check.Search(ctx, "test"); err != nil {
+				return err
+			}
 		}
 	}
 	if err := providers.SaveJSON(s.soundCloudOwnerPath(), soundCloudOwner{check.UserID, check.Username, check.ClientID, check.Secret, check.Token}); err != nil {
@@ -966,8 +978,12 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.linkSoundCloud(r.Context(), session, user, clientID, secret, token); err != nil {
-			log.Printf("stream-sync: SoundCloud link failed: %v", err)
-			refuse("scFailed", tr(lang, "scFailedHint"))
+			log.Printf("stream-sync: SoundCloud link failed: %s", providers.SanitizeSoundCloudLog(err.Error()))
+			hintKey := "scFailedHint"
+			if errors.Is(err, providers.ErrSoundCloudTokenExpired) || errors.Is(err, providers.StatusError(http.StatusUnauthorized)) {
+				hintKey = "scExpiredHint"
+			}
+			refuse("scFailed", tr(lang, hintKey))
 			return
 		}
 		s.finishPhoneLogin(w, r, flow)

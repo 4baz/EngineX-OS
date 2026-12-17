@@ -136,7 +136,7 @@ what the Engine runs with to `/run/enginex/hook-features`
 Playback DSP rows, Color FX, PX delay and Live Stream with `dsp-guards` off, the
 EngineX streaming switches, quality and NetEase rows with `gateway` off. Other
 rows (for example the Stems entries with `stems` off) stay visible but do nothing.
-The stock TIDAL, SoundCloud and Beatport LINK rows stay hidden with `gateway` off.
+The stock TIDAL and Beatport LINK rows stay hidden with `gateway` off.
 
 The web console's **EngineX features** card (`GET/POST /api/hook-features`) shows
 every feature with its state in the running Engine, writes `hook-disable.conf`

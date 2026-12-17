@@ -1106,8 +1106,11 @@ func (j *Jobs) acquireSoundCloud(ctx context.Context, session string, t provider
 		return dl, nil
 	}
 	dl, err := j.fromSoundCloud(ctx, t)
+	if errors.Is(err, providers.ErrSoundCloudTokenExpired) || errors.Is(err, providers.ErrSoundCloudEncryptedStream) {
+		return nil, err
+	}
 	if errors.Is(err, providers.ErrNoFullStream) {
-		return nil, errors.New(soundCloudLoginHint)
+		return nil, fmt.Errorf("%s: %w", soundCloudLoginHint, err)
 	}
 	return dl, err
 }

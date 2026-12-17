@@ -11720,8 +11720,8 @@ if (v53) {
         hidden = re.search(r'visible: model\.typeText !== "Streaming" \|\| (\[[^\n]+?\])\.indexOf\(model.name\) < 0', bp.AVAILABLE_SOURCE)
         self.assertIsNotNone(hidden)
         hidden_names = json.loads(hidden[1])
-        # #323: Engine's own Apple Music is a row of its own again (this list once held "Apple Music" and sent the row to EngineX's).
-        self.assertEqual(hidden_names, ["TIDAL", "Tidal", "SoundCloud", "Beatport LINK"])
+        # #323 / #484: Engine's own Apple Music and SoundCloud are rows of their own again.
+        self.assertEqual(hidden_names, ["TIDAL", "Tidal", "Beatport LINK"])
         self.run_js("""
 let name='', typeText='Streaming', enters=0, opens=0, last='';
 const model={roles() {return {typeText:273};},index(i) {return i;},data(i,role) {return role===257 ? name : typeText;}};
@@ -11735,7 +11735,7 @@ const Planck={librarianController:{browserSourceControllerPtr() {return {
 for (const kind of ['Streaming','Storage','Remote Library']) for (const available of [false,true]) {
     typeText=kind;
     nav.availableSourceIndex=available ? 0 : -1;
-    for (const visible of ['Beatport','BEATPORT','Beatsource','Amazon Music','Dropbox','USB 1','SD Card','SoundCloud GO+','AppleMusic','Apple Music']) {
+    for (const visible of ['Beatport','BEATPORT','Beatsource','Amazon Music','Dropbox','USB 1','SD Card','SoundCloud','SoundCloud GO+','AppleMusic','Apple Music']) {
         name=visible; enters=0; opens=0; scSourceEnter();
         assert.equal(enters,1,visible); assert.equal(opens,0,visible);
     }
@@ -12274,7 +12274,7 @@ assert.deepEqual(opened, ['deezer']);
                     self.assertIn("Keys.onReturnPressed: scSourceEnter()", source)
                     self.assertIn("Keys.onEnterPressed: scSourceEnter()", source)
                     self.assertIn("root.scSourceNameRole", source)
-                    self.assertIn('["TIDAL", "Tidal", "SoundCloud", "Beatport LINK"]', source)
+                    self.assertIn('["TIDAL", "Tidal", "Beatport LINK"]', source)
                     self.assertIn('"Beatport LINK"', source)
                     main = (base / "EmbeddedMain.qml").read_text()
                     self.assertIn('{ id: "applemusic", name: "Apple Music (EngineX)" }', main)  # #323: Engine's own Apple Music keeps the plain name
@@ -18999,7 +18999,7 @@ class EnginesOwnAppleMusicTest(unittest.TestCase):
     """#323 (5.3.0.6): Engine's own Apple Music row is Engine's again; EngineX's reads "Apple Music (EngineX)"."""
     BASES = (("5.4.0", "Skins/Embedded/"),)
     ENGINE_NAMES = ("Apple Music", "AppleMusic")
-    HIDDEN = ["TIDAL", "Tidal", "SoundCloud", "Beatport LINK"]  # the rows ours replace
+    HIDDEN = ["TIDAL", "Tidal", "Beatport LINK"]  # the rows ours replace (#323 restored Apple Music, #484 restored SoundCloud)
     # Borrowed from the #305 tests: the real scServices and scRowLabels in the Node prelude, and the helper that runs it.
     PRELUDE = StreamingSlotIconTest.PRELUDE
     row_prelude = StreamingSlotIconTest.row_prelude
@@ -19097,12 +19097,12 @@ assert.equal(stopped,2);assert.deepEqual(selected,[0,0]);
                 self.assertNotIn('name: "Apple Music" }', main)
                 self.assertNotIn('scOpen("applemusic")', "".join(n for rel, v in edits.items() if not isinstance(v, str) for _, n in v if rel.endswith("SourceScreen.qml")))
 
-    def test_ours_still_replace_tidal_soundcloud_and_beatport_link_in_every_pack_variant(self):
-        """The maintainer's list of hidden stock rows is unchanged (#323 keeps TIDAL, SoundCloud and Beatport LINK as they were)."""
+    def test_ours_still_replace_tidal_and_beatport_link_in_every_pack_variant(self):
+        """#323 restored Apple Music and #484 restored SoundCloud; TIDAL and Beatport LINK remain hidden."""
         quoted = json.dumps(self.HIDDEN)
         self.assertIn(f"{quoted}.indexOf(model.name) < 0", bp.AVAILABLE_SOURCE)
         self.assertIn(f"if (streaming && {quoted}.indexOf(name) >= 0)", bp.SOURCE_ENTER)
-        self.assertIn('["TIDAL", "Tidal", "SoundCloud", "Beatport", "Beatport LINK"].indexOf(String(name || ""))', bp.SOURCE_FOOTER)
+        self.assertIn('["TIDAL", "Tidal", "Beatport", "Beatport LINK"].indexOf(String(name || ""))', bp.SOURCE_FOOTER)
         for base, root in self.BASES:
             with self.subTest(base=base):
                 if not (LAB / base / "qrc").is_dir():
@@ -19130,7 +19130,7 @@ const Planck = {librarianController: {browserSourceControllerPtr() {return {avai
 // Engine's own Apple Music (its row id is AppleMusic, its tile name Apple Music): Engine's handler runs, nothing of ours opens, the scope stays.
 for (const own of ['AppleMusic', 'Apple Music']) { name = own; enters = 0; opens = []; scSourceEnter(); assert.equal(enters, 1, own); assert.deepEqual(opens, [], own); assert.equal(root.scScope, @SCOPE@); }
 // The rows ours replace still go to the selected service (and never to Engine's handler).
-for (const own of ['TIDAL', 'Tidal', 'SoundCloud', 'Beatport LINK']) { name = own; enters = 0; opens = []; scSourceEnter(); assert.equal(enters, 0, own); }
+for (const own of ['TIDAL', 'Tidal', 'Beatport LINK']) { name = own; enters = 0; opens = []; scSourceEnter(); assert.equal(enters, 0, own); }
 """.replace("@SCOPE@", json.dumps(scope)))
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
@@ -19226,7 +19226,7 @@ for (const scope of ['deezer', 'spotify', 'applemusic']) for (const kind of Obje
     }
     // The providers the pack carries or hides keep the guards: under another service's scope their dialogs stay closed, asked for or not
     // (the gateway logs Engine's TIDAL client in at once, so they would only flash up with the TIDAL name).
-    for (const n of ['TIDAL', 'Tidal', 'SoundCloud', 'Beatport LINK']) for (const asked of [0, Date.now()]) {
+    for (const n of ['TIDAL', 'Tidal', 'Beatport LINK']) for (const asked of [0, Date.now()]) {
         scAskedAt = asked; selected = prov(n);
         assert.equal(run(kind, selected), 'blocked', kind + ' ' + n + ' under ' + scope + ' asked ' + asked);
     }
@@ -19248,12 +19248,102 @@ for (const kind of Object.keys(guards)) {
 }
 // Logos: the scope's mark only on the carried providers.
 scScope = 'deezer';
-assert.equal(scBranded(prov('AppleMusic')), false); assert.equal(scBranded(prov('Amazon Music')), false);
-assert.equal(scBranded(prov('TIDAL')), true); assert.equal(scBranded(prov('SoundCloud')), true); assert.equal(scBranded(null), true);
+assert.equal(scBranded(prov('AppleMusic')), false); assert.equal(scBranded(prov('Amazon Music')), false); assert.equal(scBranded(prov('SoundCloud')), false);
+assert.equal(scBranded(prov('TIDAL')), true); assert.equal(scBranded(prov('Beatport LINK')), true); assert.equal(scBranded(null), true);
 scScope = 'tidal'; assert.equal(scBranded(prov('TIDAL')), false);
 scScope = ''; assert.equal(scBranded(prov('TIDAL')), false);
 """
             self.run_node(script)
+
+
+class EnginesOwnSoundCloudTest(unittest.TestCase):
+    """#484: Engine's own SoundCloud row is Engine's again (for Go+); EngineX's reads "SoundCloud (EngineX)"."""
+    BASES = EnginesOwnAppleMusicTest.BASES
+    HIDDEN = ["TIDAL", "Tidal", "Beatport LINK"]
+    PRELUDE = StreamingSlotIconTest.PRELUDE
+    row_prelude = StreamingSlotIconTest.row_prelude
+    run_node = StreamingSlotIconTest.run_node
+    functions = StreamingSlotIconTest.functions
+    edits_of = EnginesOwnAppleMusicTest.edits_of
+    patched = EnginesOwnAppleMusicTest.patched
+    GUARD_FILES = EnginesOwnAppleMusicTest.GUARD_FILES
+    GUARD_LINE = EnginesOwnAppleMusicTest.GUARD_LINE
+    guards_of = EnginesOwnAppleMusicTest.guards_of
+
+    def test_no_pack_edit_hides_or_redirects_engines_own_soundcloud(self):
+        quoted = json.dumps(self.HIDDEN)
+        self.assertIn(f"{quoted}.indexOf(model.name) < 0", bp.AVAILABLE_SOURCE)
+        self.assertIn(f"if (streaming && {quoted}.indexOf(name) >= 0)", bp.SOURCE_ENTER)
+        self.assertIn('["TIDAL", "Tidal", "Beatport", "Beatport LINK"].indexOf(String(name || ""))', bp.SOURCE_FOOTER)
+        self.assertNotIn('"SoundCloud"', bp.AVAILABLE_SOURCE)
+        self.assertNotIn('"SoundCloud"', bp.SOURCE_ENTER)
+        self.assertNotIn('"SoundCloud"', bp.SOURCE_FOOTER)
+        for base, root in self.BASES:
+            with self.subTest(base=base):
+                if not (LAB / base / "qrc").is_dir():
+                    self.skipTest(f"{LAB / base} QRC not found")
+                prefs = [rel for rel in self.edits_of(base, root) if rel.endswith("Preferences/Entries/StreamingServices.qml")]
+                self.assertEqual(len(prefs), 1)
+                services = self.patched(base, root, prefs[0].split("/Views/", 1)[1])
+                self.assertIn(f"{quoted}.indexOf(provider.name) < 0", services)
+                self.assertNotIn('"SoundCloud"', services)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
+    def test_enter_on_stock_soundcloud_runs_engines_handler_under_any_scope(self):
+        for scope in ("", "tidal", "deezer", "soundcloud"):
+            with self.subTest(scope=scope):
+                self.run_node("const assert = require('node:assert/strict');\n" + r"""
+let name = '', enters = 0, opens = [];
+const model = {index(i) {return i;}, data(i, role) {return role === 257 ? name : 'Streaming';}};
+const nav = {availableSourceIndex: 0, connectedSourceIndex: 0, enter() {enters++;}};
+const controller = {navigation() {return nav;}};
+const root = {scSourceNameRole: 257, scScope: @SCOPE@, scSources: ['spotify', 'deezer', 'soundcloud'], scOpen(id) {opens.push(id);},
+    scSourceTypeText() {return 'Streaming';}};
+const Planck = {librarianController: {browserSourceControllerPtr() {return {availableSourceModel() {return model;}, connectedSourceModel() {return model;}};}}};
+""".replace("@SCOPE@", json.dumps(scope)) + PrimeGoTidalQRTest.function(bp.SOURCE_ENTER, "scSourceEnter") + r"""
+name = 'SoundCloud'; enters = 0; opens = []; scSourceEnter();
+assert.equal(enters, 1, 'SoundCloud must run stock Engine handler');
+assert.deepEqual(opens, [], 'SoundCloud must not open EngineX gateway');
+assert.equal(root.scScope, @SCOPE@);
+for (const own of ['TIDAL', 'Tidal', 'Beatport LINK']) { name = own; enters = 0; opens = []; scSourceEnter(); assert.equal(enters, 0, own); }
+""".replace("@SCOPE@", json.dumps(scope)))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the root helpers")
+    def test_ours_reads_soundcloud_enginex_and_engines_own_dialogs_and_marks_stay_stock(self):
+        self.assertIn('{ id: "soundcloud", name: "SoundCloud (EngineX)" }', bp.SERVICES_MAIN)
+        self.run_node(self.row_prelude() + self.functions("scIcon", "scNoteService", "scOwnService", "scSlotIcon", "scRowIcon", "scBrand", "scCarries", "scBranded") + r"""
+const slot = 'qrc:/Skins/UIKit/Icons/SourceTIDALColored.png';
+const scOwn = 'qrc:/Skins/UIKit/Icons/SourceSoundCloudColored.png';
+assert.equal(scServices.find(v => v.id === 'soundcloud').name, 'SoundCloud (EngineX)');
+for (const scope of ['', 'tidal', 'deezer', 'soundcloud']) {
+    scScope = scope; scTidalLoggedIn = false;
+    assert.equal(scSlotIcon('SoundCloud', 1), '', 'stock deck slot under ' + scope);
+    assert.equal(scRowIcon(scOwn, 'SoundCloud'), '', 'stock row under ' + scope);
+    assert.equal(scRowIcon(slot, 'SoundCloud [128 BPM]'), scOwn, 'gateway row under ' + scope);
+    assert.equal(scRowIcon(slot, 'SoundCloud'), scOwn, 'gateway row under ' + scope);
+    assert.equal(scCarries({name: 'SoundCloud'}), false, 'scCarries must leave stock SoundCloud alone');
+    assert.equal(scBranded({name: 'SoundCloud'}), false, 'scBranded must leave stock SoundCloud alone');
+}
+scScope = 'soundcloud'; scNoteService(1, 'soundcloud');
+assert.equal(scSlotIcon('TIDAL', 1), scOwn);
+assert.equal(scBrand('Please log out of TIDAL'), 'Please log out of SoundCloud (EngineX)');
+assert.equal(scBrand('Log in to SoundCloud to access your tracks'), 'Log in to SoundCloud to access your tracks');
+""")
+        for base, root in self.BASES:
+            guards = self.guards_of(base, root)
+            self.run_node("const assert = require('node:assert/strict');\n" + r"""
+let scScope = 'deezer', scSources = ['tidal', 'spotify', 'deezer', 'soundcloud'], scAskedAt = 0, restored = 0, cancelled = 0, selected = null;
+const Planck = {librarianController: {streamingInterfaceController: {get selectedProvider() {return selected;}, cancelPairing() {cancelled++;}, restorePreviouslySelectedSource() {restored++;}}}};
+const root = {scQuiet: () => scQuiet(), scUnasked: p => scUnasked(p), scCarries: p => scCarries(p)};
+""" + self.functions("scQuiet", "scUnasked", "scCarries") + "\nconst guards = " + json.dumps(guards) + r""";
+const run = (kind, provider) => new Function('root', 'provider', guards[kind].replace(/\) return$/, ') return "blocked"') + '; return "opened"')(root, provider);
+for (const scope of ['deezer', 'spotify', 'soundcloud', 'tidal']) for (const kind of Object.keys(guards)) {
+    scScope = scope; scAskedAt = 0; restored = cancelled = 0;
+    selected = {name: 'SoundCloud', loggedIn: false};
+    assert.equal(run(kind, selected), 'opened', kind + ' SoundCloud under ' + scope);
+    assert.equal(restored + cancelled, 0, kind + ' SoundCloud must not cancel/restore under ' + scope);
+}
+""")
 
 
 class StreamingSortButtonTest(unittest.TestCase):
