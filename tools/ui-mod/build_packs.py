@@ -21796,8 +21796,24 @@ def ultra_files(qrc: Path):
     return out
 
 
-def copy_icons(out: Path, splash_version: Path | None = None):
-    shutil.copytree(HERE / "icons", out)
+def copy_icons(
+    out: Path,
+    splash_version: Path | None = None,
+    boot_clip_landscape: Path | None = None,
+    boot_clip_portrait: Path | None = None,
+):
+    shutil.copytree(HERE / "icons", out, ignore=shutil.ignore_patterns("clips"))
+    clips_dir = HERE / "icons" / "splash" / "clips"
+    land_clip = boot_clip_landscape or (clips_dir / "gen1-960x600.mp4")
+    port_clip = boot_clip_portrait or (clips_dir / "az04-systemone.mp4")
+    if land_clip.is_file():
+        dst = out / "splash" / "1280x800" / "intro.mp4"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(land_clip, dst)
+    if port_clip.is_file():
+        dst = out / "splash" / "800x1280" / "intro.mp4"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(port_clip, dst)
     if splash_version and splash_version.is_file():
         dst = out / "splash" / "version.png"
         dst.parent.mkdir(parents=True, exist_ok=True)

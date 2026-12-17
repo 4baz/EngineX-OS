@@ -1296,8 +1296,25 @@ def fail(msg):
     raise SystemExit(f'build-data-bundle: {msg}')
 
 
-def ui_packs_tar(path):
-    """The UI packs as a plain tar (BusyBox tar on the device), checked for packs/."""
+SPLASH_CLIPS_DIR = Path(__file__).resolve().parents[2] / 'tools/ui-mod/icons/splash/clips'
+
+
+def default_boot_clip(prefix):
+    """Per-platform boot film clip under tools/ui-mod/icons/splash/clips/ (pure file swap)."""
+    if prefix == 'SYSTEMONE':
+        return SPLASH_CLIPS_DIR / 'az04-systemone.mp4'
+    if prefix == 'PRIME4G2':
+        return SPLASH_CLIPS_DIR / 'az04-prime4g2.mp4'
+    return SPLASH_CLIPS_DIR / 'gen2-960x600.mp4'
+
+
+def ui_packs_tar(path, prefix=None, boot_clip=None):
+    """The UI packs as a plain tar (BusyBox tar on the device), checked for packs/.
+
+    When prefix is set and the pack includes icons/splash/, drops opposite-orientation
+    splash assets and installs the model-matched boot film clip (gen2-960x600.mp4,
+    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4.
+    """
     with tarfile.open(path) as src:
         members = src.getmembers()
         for m in members:
@@ -1306,10 +1323,47 @@ def ui_packs_tar(path):
                 fail(f'{path}: unsafe member {m.name!r}')
         if not any([p for p in m.name.split('/') if p not in ('', '.')][:1] == ['packs'] for m in members):
             fail(f'{path} has no packs/ directory')
+
+        has_splash = any(m.name.lstrip('./').startswith('icons/splash/') for m in members)
+        drop_prefixes = ('icons/splash/clips',)
+        drop_exact = set()
+        clip_arc = None
+        clip_bytes = None
+        if prefix and has_splash:
+            is_port = (prefix == 'SYSTEMONE')
+            drop_prefixes = (
+                'icons/splash/clips',
+                'icons/splash/1280x800' if is_port else 'icons/splash/800x1280',
+            )
+            drop_exact.add(
+                'packs/shared/Skins/Embedded/img/SplashScreen.png'
+                if is_port else 'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png'
+            )
+            clip_path = Path(boot_clip) if boot_clip else default_boot_clip(prefix)
+            if boot_clip and not clip_path.is_file():
+                fail(f'--boot-clip not found: {clip_path}')
+            if clip_path.is_file():
+                clip_arc = f'icons/splash/{"800x1280" if is_port else "1280x800"}/intro.mp4'
+                clip_bytes = clip_path.read_bytes()
+
         out = io.BytesIO()
+        wrote_clip = False
         with tarfile.open(fileobj=out, mode='w', format=tarfile.PAX_FORMAT) as dst:
             for m in members:
+                norm = m.name.lstrip('./')
+                if norm in drop_exact or any(norm == p or norm.startswith(p + '/') for p in drop_prefixes):
+                    continue
+                if clip_arc and norm == clip_arc:
+                    info = tarfile.TarInfo(clip_arc)
+                    info.size, info.mode = len(clip_bytes), 0o644
+                    dst.addfile(info, io.BytesIO(clip_bytes))
+                    wrote_clip = True
+                    continue
                 dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+            if clip_arc and not wrote_clip:
+                info = tarfile.TarInfo(clip_arc)
+                info.size, info.mode = len(clip_bytes), 0o644
+                dst.addfile(info, io.BytesIO(clip_bytes))
     return out.getvalue()
 
 
@@ -1443,7 +1497,7 @@ def is_static_elf(data):
                for i in range(phnum))
 
 
-def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None, bootvid=None):
+def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None, bootvid=None, boot_clip=None):
     """no_edisksd_hook leaves the mount hook out: sticks are never converted or healed at mount.
     apfs_fuse: static apfs-fuse for read-only APFS sticks (armhf; AZ04 kernels have no FUSE); the edisksd hook
     runs it from bin/apfs-fuse (default: next to --hook, if present).
@@ -1542,7 +1596,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
                                           'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
     files['bin/enginex-perf-tune'] = ((Path(__file__).resolve().parents[2] /
                                        'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
-    files['ui-packs.tar'] = (ui_packs_tar(ui_packs), 0o644)
+    files['ui-packs.tar'] = (ui_packs_tar(ui_packs, prefix=prefix, boot_clip=boot_clip), 0o644)
     files['version.txt'] = (f'{version}\n'.encode(), 0o644)
     files['model'] = (f'{prefix}\n'.encode(), 0o644)  # install.sh refuses it on another model (BH-G2-1)
     # The release this bundle belongs to (v<version>, or v<version>-rN for a same-version
@@ -1610,6 +1664,7 @@ def main(argv=None):
     p.add_argument('--aacenc', type=Path, help='enginex-aacenc, the SHOUTcast AAC front end (default: next to --hook, if present)')
     p.add_argument('--avdec', type=Path, help='enginex-avdec, the streaming all-format audio decoder front end (default: next to --hook, if present)')
     p.add_argument('--bootvid', type=Path, help='static enginex-bootvid H.264 start-up video player (default: next to --hook, if present)')
+    p.add_argument('--boot-clip', type=Path, help='override model-specific intro.mp4 boot film clip (default: tools/ui-mod/icons/splash/clips/<model>.mp4)')
     p.add_argument('--no-edisksd-hook', action='store_true',
                    help='leave the mount hook out (no rekordbox conversion or library heal when a stick is inserted)')
     p.add_argument('--ui-packs', required=True, type=Path, help='build_packs.py packs.tar(.gz)')
@@ -1617,7 +1672,7 @@ def main(argv=None):
     p.add_argument('--prefix', default='SCLIVE4', choices=PREFIXES, help='model prefix in the file name')
     p.add_argument('--release-tag', help='tag of the release, default v<version>; v<version>-rN for a same-version re-release')
     a = p.parse_args(argv)
-    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow, a.bootvid), sys.stdout, indent=2)
+    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow, a.bootvid, a.boot_clip), sys.stdout, indent=2)
     print()
 
 

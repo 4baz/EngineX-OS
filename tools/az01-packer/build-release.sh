@@ -72,7 +72,20 @@ mkdir -p "$STAGE/usr/share/enginex" "$STAGE/usr/sbin"
 # BusyBox xzcat on the deck rejects BCJ filters; lc/lp/pb suit 32-bit ARM code.
 # The 8 MiB dictionary keeps the deck's decoder memory as it was with -6.
 xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB,lc=0,lp=2,pb=2 -c "$WORK/enginex-suite" > "$STAGE/usr/share/enginex/enginex-suite.xz"
-gzip -dc "$WORK/packs.tar.gz" | xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB -c > "$STAGE/usr/share/enginex/ui-packs.tar.xz"
+# Gen-1 models are all 1280x800 landscape; strip unused 800x1280 portrait splash/video
+# assets from Gen-1 ui-packs.tar.xz to preserve rootfs.ext2 headroom above GEN1_MIN_FREE_KIB.
+python3 - "$WORK/packs.tar.gz" <<'PY' | xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB -c > "$STAGE/usr/share/enginex/ui-packs.tar.xz"
+import sys, tarfile
+src_path = sys.argv[1]
+drop_prefixes = ('icons/splash/800x1280', 'icons/splash/clips')
+drop_exact = {'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png'}
+with tarfile.open(src_path, 'r:gz') as src, tarfile.open(fileobj=sys.stdout.buffer, mode='w|', format=tarfile.PAX_FORMAT) as dst:
+    for m in src.getmembers():
+        n = m.name.lstrip('./')
+        if n in drop_exact or any(n == p or n.startswith(p + '/') for p in drop_prefixes):
+            continue
+        dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+PY
 install -m 0755 "$FSCK" "$STAGE/usr/sbin/fsck.hfsplus"
 # The live stream's SHOUTcast mode: a ~10 KB front end over the AAC encoder of the stock libavcodec
 # (tools/aacenc). stream-sync looks for it next to itself, then here.
