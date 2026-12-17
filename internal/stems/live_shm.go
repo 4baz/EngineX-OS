@@ -19,13 +19,13 @@ import (
 // A mapping is never resized or re-used for another track. The writer owns
 // one scheduler mutex; readers in the audio process never take it.
 const (
-	liveMagic       = 0x534c5845
-	liveHeaderLen   = 64
-	liveSlotLen     = 40
+	liveMagic                 = 0x534c5845
+	liveHeaderLen             = 64
+	liveSlotLen               = 40
 	liveMaxSlots              = 16
 	liveDefaultSegmentSeconds = 4
 	liveCacheBudget           = 48 << 20
-	livePlanes      = 4
+	livePlanes                = 4
 )
 
 type liveHeader struct {
