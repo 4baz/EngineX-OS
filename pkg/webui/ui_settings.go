@@ -269,6 +269,10 @@ var (
 	// normal: mount every USB/SD normally without prompting.
 	uiReadOnlyMediaModes   = []string{"ask", "always", "normal"}
 	uiReadOnlyMediaDefault = "ask"
+	// profileLoadMode controls the stock drive-profile prompt. Ask is the
+	// default; the automated paths still use LoadApplicationProfile.
+	uiProfileLoadModes   = []string{"ask", "always_yes", "always_no"}
+	uiProfileLoadDefault = "ask"
 	// padModeSlots (#381): the four Pad Mode slots, each a pad mode name or Default (the stock mode of that slot).
 	uiPadModeSlotDefaults = []string{"Default", "Default", "Default", "Default"}
 	uiPadModeSlotChoices  = []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"}
@@ -581,6 +585,7 @@ type uiSettings struct {
 	StemsEqMode          bool     `json:"stemsEqMode"`
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
 	ReadOnlyMedia        string   `json:"readOnlyMedia"`
+	ProfileLoadMode      string   `json:"profileLoadMode"`
 	APFSShadow           bool     `json:"apfsShadow"` // PR #444: opt-in read-only APFS via shadow ext4 on AZ04 (off by default)
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
 	BeatJumpPads         bool     `json:"beatJumpPads"`
@@ -750,7 +755,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault,
+		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
 		StagelinqTimeout: 5,
@@ -998,6 +1003,10 @@ func (s *Server) loadUI() uiSettings {
 		case "read_only_media":
 			if mode, ok := parseReadOnlyMedia(val); ok {
 				v.ReadOnlyMedia = mode
+			}
+		case "profile_load_mode":
+			if slices.Contains(uiProfileLoadModes, val) {
+				v.ProfileLoadMode = val
 			}
 		case "apfs_shadow":
 			v.APFSShadow = val == "1" || strings.EqualFold(val, "true")
@@ -1389,6 +1398,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.ReadOnlyMedia != uiReadOnlyMediaDefault && slices.Contains(uiReadOnlyMediaModes, v.ReadOnlyMedia) {
 		text += "read_only_media=" + v.ReadOnlyMedia + "\n"
+	}
+	if v.ProfileLoadMode != uiProfileLoadDefault && slices.Contains(uiProfileLoadModes, v.ProfileLoadMode) {
+		text += "profile_load_mode=" + v.ProfileLoadMode + "\n"
 	}
 	if v.APFSShadow {
 		text += "apfs_shadow=1\n"
@@ -2063,7 +2075,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("keyboardLayout", q.Get("keyboardLayout"), keyboardLayouts) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("keyboardLayout", q.Get("keyboardLayout"), keyboardLayouts) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) || bad("profileLoadMode", q.Get("profileLoadMode"), uiProfileLoadModes) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -2331,6 +2343,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ReadOnlyMedia = mode
+	}
+	if q.Has("profileLoadMode") {
+		v.ProfileLoadMode = q.Get("profileLoadMode")
 	}
 	if q.Has("apfsShadow") || q.Has("apfs_shadow") {
 		param := q.Get("apfsShadow")

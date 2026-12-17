@@ -235,6 +235,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxOffOnLoad"></b><span class="sub" data-i18n="sFxOffOnLoad"></span></div><label class="sw"><input type="checkbox" data-toggle="fxOffOnLoad"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tReadOnlyMedia"></b><span class="sub" data-i18n="sReadOnlyMedia"></span></div><select id="readOnlyMedia" data-i18n-aria="tReadOnlyMedia"><option value="ask" data-i18n="roAsk"></option><option value="always" data-i18n="roAlways"></option><option value="normal" data-i18n="roNormal"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tProfileLoadMode"></b><span class="sub" data-i18n="sProfileLoadMode"></span></div><select id="profileLoadMode" data-i18n-aria="tProfileLoadMode"><option value="ask" data-i18n="profileAsk"></option><option value="always_yes" data-i18n="profileAlwaysYes"></option><option value="always_no" data-i18n="profileAlwaysNo"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tApfsShadow"></b><span class="sub" data-i18n="sApfsShadow"></span></div><label class="sw"><input type="checkbox" data-toggle="apfsShadow"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoMode"></b><span class="sub" data-i18n="sFineTempoMode"></span></div><label class="sw"><input type="checkbox" data-toggle="fineTempoMode"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoRange"></b><span class="sub" data-i18n="sFineTempoRange"></span></div><select id="fineTempoRange" data-i18n-aria="tFineTempoRange"><option value="1">±1%</option><option value="2">±2%</option><option value="4">±4%</option><option value="6">±6%</option><option value="8">±8%</option></select></div>
@@ -579,6 +580,11 @@ sReadOnlyMedia:['Eject and reconnect USB/SD; cues and library changes cannot be 
 roAsk:['Ask when inserted','插入时询问','插入時詢問','Preguntar al insertar'],
 roAlways:['Always read-only','始终只读','始終唯讀','Siempre solo lectura'],
 roNormal:['Always normal','始终正常','始終正常','Siempre normal'],
+tProfileLoadMode:['Load Profile Prompt','加载配置提示','載入設定檔提示','Aviso de carga de perfil'],
+sProfileLoadMode:['Choose how a drive profile is handled. Always Yes imports application settings only; playlists and history stay on the drive.','选择如何处理存储设备上的配置。始终确认只导入应用设置；歌单和历史记录仍保留在存储设备上。','選擇如何處理儲存裝置上的設定檔。始終確認只匯入應用程式設定；歌單與歷史記錄仍保留在儲存裝置上。','Elige cómo tratar el perfil de una unidad. Siempre sí importa solo ajustes de la aplicación; las listas y el historial permanecen en la unidad.'],
+profileAsk:['Ask Every Time','每次询问','每次詢問','Preguntar siempre'],
+profileAlwaysYes:['Always Yes','始终确认','始終確認','Siempre sí'],
+profileAlwaysNo:['Always No','始终拒绝','始終拒絕','Siempre no'],
 tApfsShadow:['APFS drives (read-only, experimental)','APFS 驱动器（只读，实验性）','APFS 磁碟（唯讀，實驗性）','Unidades APFS (solo lectura, experimental)'],
 sApfsShadow:['PRIME 4 G2 / SYSTEM ONE: mount unencrypted single-volume APFS sticks read-only at next insert (off by default).','PRIME 4 G2 / SYSTEM ONE：下次插入时以只读方式挂载未加密的单卷 APFS 驱动器（默认关闭）。','PRIME 4 G2 / SYSTEM ONE：下次插入時以唯讀方式掛載未加密的單卷 APFS 磁碟（預設關閉）。','PRIME 4 G2 / SYSTEM ONE: monta en solo lectura memorias APFS de un volumen sin cifrar al volver a insertarlas (desactivado por defecto).'],
 tFineTempoMode:['Fine Tempo Mode','精细速度模式','精細速度模式','Modo de tempo fino'],
@@ -1175,6 +1181,7 @@ function showUI(v){lastUI=v;
  for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.closest('.setting').hidden=!isMixstream;el.value=fxList[i-1]||'Echo'}
  $('deckBarAction').closest('.setting').hidden=!isMixstream;setVal('deckBarAction',v.deckBarAction||'slip');
  setVal('readOnlyMedia',v.readOnlyMedia||'ask');
+ setVal('profileLoadMode',v.profileLoadMode||'ask');
  tg('apfsShadow').closest('.setting').hidden=!caps.apfsShadow;
  const padSlots=Array.isArray(v.padModeSlots)&&v.padModeSlots.length===4?v.padModeSlots:['Default','Default','Default','Default'];
  for(let i=1;i<=4;i++)setVal('padModeSlot'+i,padSlots[i-1]||'Default');
@@ -1218,6 +1225,7 @@ showBootStatus();setInterval(showBootStatus,5000);
 for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
  const restart=e.dataset.toggle==='verboseLog'||e.dataset.toggle==='rollHideTriplets';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
 $('readOnlyMedia').onchange=()=>{const el=$('readOnlyMedia'),prev=(lastUI&&lastUI.readOnlyMedia)||'ask',next=el.value;if(next==='always'&&prev!=='always'&&!confirm(t('sReadOnlyMedia'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?readOnlyMedia='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})};
+$('profileLoadMode').onchange=()=>action(async()=>showUI(await post('ui?profileLoadMode='+encodeURIComponent($('profileLoadMode').value))));
 $('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$('stagelinqTimeout').value;if(confirm(t('restartAsk')))q+='&restart=1';showUI(await post('ui?'+q))});
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}

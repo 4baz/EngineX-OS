@@ -3015,6 +3015,26 @@ assert.strictEqual(vfx.enabled, false);
         self.assertIn("if (m <= 3) {\n        target = 1;", hook)
         self.assertIn("if (target < 2) target = 2;", hook)
 
+    def test_profile_load_mode_row_and_stock_usb_paths_issue487(self):
+        self.assertIn('text: "Load Profile Prompt"', bp.PROFILE_LOAD_ENTRY)
+        self.assertIn('readonly property var ids: ["ask", "always_yes", "always_no"]', bp.PROFILE_LOAD_ENTRY)
+        self.assertIn('root.scCall("profileLoadMode=" + ids[index])', bp.PROFILE_LOAD_ENTRY)
+        self.assertIn('property string scProfileLoadMode: "ask"', bp.SERVICES_MAIN)
+        self.assertIn('key === "profileLoadMode"', bp.SERVICES_MAIN)
+        self.assertIn('key === "profile_load_mode"', bp.SERVICES_MAIN)
+        copy_src = (REPO / "tools/ui-mod/settings_copy.qml").read_text()
+        self.assertIn('mode === "always_no"', copy_src)
+        self.assertIn('mode === "always_yes"', copy_src)
+        self.assertIn('loadPreferences()', copy_src)
+        rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
+        for row in (
+            ["Load Profile Prompt", "加载配置提示", "載入設定檔提示", "Aviso de carga de perfil"],
+            ["Ask Every Time", "每次询问", "每次詢問", "Preguntar siempre"],
+            ["Always Yes", "始终确认", "始終確認", "Siempre sí"],
+            ["Always No", "始终拒绝", "始終拒絕", "Siempre no"],
+        ):
+            self.assertIn(row, rows)
+
     def test_pad_brightness_reaches_the_controller_engine_without_its_http_poll(self):
         # #325: Pad LED Brightness took up to 10 s to reach the pads. The hook dims the pads, but it can only resend the
         # cached LEDs inside Engine's next LED message, and on an idle deck that message is the controller side's own
