@@ -16052,8 +16052,8 @@ EQ_BADGES = """            Grid {
 _STEPPER_LABELS = (
     "Waveform Style", "Language", "Stems Processing", "Spotify Audio Source",
     "StageLinQ Timeout", "Hint Duration", "Hint Text Size", "Color FX Button",
-    "Global Color FX Style", "Track Gain on Load", "Color FX: Filter", "Color FX: Noise", "Color FX: Echo",
-    "Color FX: Wash", "Color FX: Reverb", "PX Delay Time (ms)", "FX Select Popup",
+    "Global Color FX Style", "Track Gain on Load", "Filter Key", "Noise Key", "Echo Key",
+    "Wash Key", "Reverb Key", "PX Delay Time (ms)", "FX Select Popup",
     "FX Knob Sensitivity", "FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4",
     "Pad Mode Button 1", "Pad Mode Button 2", "Pad Mode Button 3", "Pad Mode Button 4",
     "Fine Tempo Range", "Deck Bar Quick Action", "Sync Guard Tolerance",

@@ -143,8 +143,11 @@ static void measure_start_and_conflict(void) {
     for (int block = 0; block < 300; ++block) {
         struct pair p = render(0, 1, 1);
         if (first_not_stock < 0 && !p.same) first_not_stock = block;
-        if (first_wet < 0 && !p.hook_exact_dry) first_wet = block;
-        if (first_wet >= 0) break;
+        /* The stock twin is already filtering because the knob is off-centre, so
+         * hook_exact_dry is not a Color FX onset oracle.  The first block that
+         * differs from the stock twin is the effect start/conflict boundary. */
+        if (first_wet < 0 && !p.same && !p.hook_exact_dry) first_wet = block;
+        if (first_not_stock >= 0) break;
         usleep(1000);
     }
     const double elapsed = mono_ms() - start;
@@ -155,6 +158,8 @@ static void measure_start_and_conflict(void) {
     knob(0, 0.5f); knob(1, 0.5f);
     write_style_now("lang=en\n");
     usleep(300000);
+    /* Drain the real bank on the audio path before the next independent case. */
+    (void)render(0, 1, 100);
 }
 static void style(const char *conf) {
     FILE *f = fopen("/data/enginex/ui/settings.conf", "w");
