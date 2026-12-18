@@ -143,55 +143,95 @@ class BootAnimationPlumbingTest(unittest.TestCase):
             blocks = re.findall(rf"id: {anim_id}\n\s*(target:[^\n]*)", qml)
             self.assertEqual(len(blocks), 2, anim_id)  # landscape + portrait
             for line in blocks:
-                self.assertIn("running: scBootView.animActive && scBootView.vidUnlocked", line)
+                self.assertIn("running: scBootView.animActive && scBootView.finalePath === 3", line)
                 self.assertNotIn("from:", line, f"{anim_id} must start from the current opacity: {line}")
         for anim_id in ("scTitleNormalIn", "scVersionNormalIn"):
             for line in re.findall(rf"id: {anim_id}\n\s*(target:[^\n]*)", qml):
                 self.assertIn("from: 0.001;", line)
 
-    def test_finale_paths_stay_latched_after_the_film(self):
-        # Real-Engine capture (5.4.0.4 lane): when the film ended by itself, vidDone cleared the video source,
-        # vidReady dropped, and the fallback path started: the title and badge restarted from 0 (back ~5 s later)
-        # and scPrologueFallbackOut (from: 1) put the prologue's aerial back over the finale. Evaluate every
-        # animator's running expression in each state of the start screen.
+    def test_finale_timeline_survives_film_end_and_late_engine_ready(self):
+        # Real-Engine captures (5.4.0.4 lane): the title and badge were gated on vidReady/vidUnlocked. When the film
+        # ended (vidDone clears the video source, vidReady drops) the no-film fallback started and restarted them from
+        # 0 (back ~5 s later) and put the prologue's aerial back over the finale; when Engine became ready later, the
+        # re-evaluated gate restarted the finished fade-in. Simulate Qt: a running binding is re-evaluated when one of
+        # its dependencies changes, and a finished Animation whose binding becomes true again starts over.
         sa = _load_mod("test_splash_anim_paths", SPLASH_ANIM)
         qml = sa.build_splash_qml_snippet()
+        chooser = getattr(sa, "FINALE_PATH_QML", [None, None])[1]
+        groups = {
+            "normal": ("scTitleNormalIn", "scVersionNormalIn"),
+            "fallback": ("scTitleFallbackIn", "scVersionFallbackIn", "scPrologueFallbackOut"),
+            "unlock": ("scTitleEarlyIn", "scVersionEarlyIn"),
+        }
 
         def running(anim_id):
             exprs = set(re.findall(rf"id: {anim_id}\n\s*[^\n]*running: ([^;\n]*)", qml))
             self.assertEqual(len(exprs), 1, anim_id)  # same gate in landscape and portrait
             return exprs.pop()
 
-        def ev(expr, state):
-            py = expr.replace("scBootView.", "").replace("&&", " and ").replace("||", " or ").replace("!", " not ")
-            return bool(eval(py, {"__builtins__": {}}, dict(state)))
+        anims = {a: running(a) for g in groups.values() for a in g}
+        deps = {a: set(re.findall(r"scBootView\.(\w+)", e)) for a, e in anims.items()}
 
-        film = dict(animActive=True, vidReady=True, vidDone=False, vidEndedNormally=False, vidUnlocked=False)
-        ended = dict(film, vidReady=False, vidDone=True, vidEndedNormally=True)       # 17.74 s, source cleared
-        late_unlock = dict(ended, vidUnlocked=True)                                    # Engine ready after the film
-        early_unlock = dict(film, vidUnlocked=True)                                    # Engine ready during the film
-        early_cut_done = dict(early_unlock, vidReady=False, vidDone=True)              # 350 ms later
-        no_film = dict(animActive=True, vidReady=False, vidDone=False, vidEndedNormally=False, vidUnlocked=False)
-        no_film_unlock = dict(no_film, vidUnlocked=True)
+        def ev(expr, st):
+            py = expr.replace("scBootView.", "").replace("===", "==").replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+            return bool(eval(py, {"__builtins__": {}}, dict(st)))
+
+        def simulate(vid_ready, events):
+            st = dict(animActive=False, vidReady=vid_ready, vidDone=False, vidEndedNormally=False, vidUnlocked=False, finalePath=0)
+            run = dict.fromkeys(anims, False)
+            starts = dict.fromkeys(anims, 0)
+
+            def pick():  # scPickFinalePath (FINALE_PATH_QML), mirrored
+                if not st["animActive"]:
+                    return
+                if st["vidUnlocked"] and not st["vidEndedNormally"]:
+                    put("finalePath", 3)
+                    return
+                if st["finalePath"] == 0:
+                    put("finalePath", 1 if st["vidReady"] else 2)
+
+            def put(k, v):
+                if st[k] == v:
+                    return
+                st[k] = v
+                for a, e in anims.items():
+                    if k in deps[a]:
+                        on = ev(e, st)
+                        if on and not run[a]:
+                            run[a] = True
+                            starts[a] += 1
+                        elif not on:
+                            run[a] = False
+                if k in ("animActive", "vidUnlocked"):
+                    pick()
+
+            for e in events:
+                if e[0] == "set":
+                    put(e[1], e[2])
+                else:  # an animation completes by itself
+                    for a in groups[e[1]]:
+                        run[a] = False
+            return starts
+
+        start = [("set", "animActive", True)]
+        film_end = [("set", "vidEndedNormally", True), ("set", "vidDone", True), ("set", "vidReady", False)]
         want = {
-            # state: (normal fade-ins, fallback fade-ins + prologue fallback fade, unlock fade-ins)
-            "film": (film, True, False, False),
-            "ended": (ended, True, False, False),
-            "late_unlock": (late_unlock, True, False, False),
-            "early_unlock": (early_unlock, False, False, True),
-            "early_cut_done": (early_cut_done, False, False, True),
-            "no_film": (no_film, False, True, False),
-            "no_film_unlock": (no_film_unlock, False, False, True),
+            # scenario: (video ready at start, events, starts per group)
+            "film ends, then the title is up, then Engine ready": (True, start + film_end + [("finish", "normal"), ("set", "vidUnlocked", True)], (1, 0, 0)),
+            "title up before the film end reaches the GUI thread, then Engine ready": (True, start + [("finish", "normal")] + film_end + [("set", "vidUnlocked", True)], (1, 0, 0)),
+            "Engine ready during the film": (True, start + [("set", "vidUnlocked", True), ("set", "vidDone", True), ("set", "vidReady", False), ("finish", "unlock")], (1, 0, 1)),
+            "Engine ready before the scene starts": (True, [("set", "vidUnlocked", True)] + start, (0, 0, 1)),
+            "no film, then Engine ready": (False, start + [("finish", "fallback"), ("set", "vidUnlocked", True)], (0, 1, 1)),
         }
-        for name, (state, normal, fallback, unlock) in want.items():
-            with self.subTest(state=name):
-                for anim_id in ("scTitleNormalIn", "scVersionNormalIn"):
-                    self.assertEqual(ev(running(anim_id), state), normal, anim_id)
-                for anim_id in ("scTitleFallbackIn", "scVersionFallbackIn", "scPrologueFallbackOut"):
-                    self.assertEqual(ev(running(anim_id), state), fallback, anim_id)
-                for anim_id in ("scTitleEarlyIn", "scVersionEarlyIn"):
-                    self.assertEqual(ev(running(anim_id), state), unlock, anim_id)
-        # the natural end of the film latches the normal path before it clears the source
+        for name, (ready, events, (n_normal, n_fallback, n_unlock)) in want.items():
+            with self.subTest(scenario=name):
+                starts = simulate(ready, events)
+                for g, n in (("normal", n_normal), ("fallback", n_fallback), ("unlock", n_unlock)):
+                    for a in groups[g]:
+                        self.assertEqual(starts[a], n, f"{a} started {starts[a]} times")
+        # the QML chooser is the one mirrored above, in both layouts
+        self.assertEqual(chooser, "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath === 0) finalePath = vidReady ? 1 : 2 }")
+        self.assertEqual(qml.count(chooser), 2)
         self.assertEqual(qml.count("if (!scBootView.vidUnlocked) { scBootView.vidEndedNormally = true; scBootView.vidDone = true }"), 2)
 
     def test_generated_qml_is_flat_gpu_bezier_only_and_dual_orientation(self):

@@ -28,14 +28,22 @@ DEFAULT_SPLASH_DIR = HERE / "icons" / "splash"
 DEFAULT_LANDSCAPE_SPEC = DEFAULT_SPLASH_DIR / "1280x800" / "spec.json"
 DEFAULT_PORTRAIT_SPEC = DEFAULT_SPLASH_DIR / "800x1280" / "spec.json"
 DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
-# Which finale timeline the title, badge and prologue follow. vidReady drops when the film is over (vidDone
-# clears the video source), so the paths are latched: the fallback path only when no film ever played, the
-# normal path keeps running once the film ended by itself (an Engine ready after that changes nothing), and
-# the unlock path only when Engine was ready before the film ended. (5.4.0.4 real-Engine capture: at 17.74 s the
-# fallback path restarted the title and badge from 0 and put the prologue's aerial back over the finale.)
-NORMAL_PATH = "scBootView.animActive && ((scBootView.vidReady && !scBootView.vidUnlocked) || scBootView.vidEndedNormally)"
-FALLBACK_PATH = "scBootView.animActive && !scBootView.vidReady && !scBootView.vidDone && !scBootView.vidUnlocked"
-UNLOCK_PATH = "scBootView.animActive && scBootView.vidUnlocked && !scBootView.vidEndedNormally"
+# Which finale timeline the title, badge and prologue follow: scBootView.finalePath, chosen once when the scene
+# starts (1 film, 2 no film) and changed at most once more, to 3, when Engine is ready before the film ended.
+# Each gate depends on nothing else, because a finished Animation whose running binding is re-evaluated to true
+# starts again from `from`. (5.4.0.4 real-Engine captures: gating on vidReady/vidUnlocked restarted the title and
+# badge from 0 when the film ended (vidDone clears the video source) and again when Engine became ready, and put
+# the prologue's aerial back over the finale.)
+NORMAL_PATH = "scBootView.animActive && scBootView.finalePath === 1"
+FALLBACK_PATH = "scBootView.animActive && scBootView.finalePath === 2"
+UNLOCK_PATH = "scBootView.animActive && scBootView.finalePath === 3"
+FINALE_PATH_QML = [
+    "property int finalePath: 0",
+    "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath === 0) finalePath = vidReady ? 1 : 2 }",
+    "onAnimActiveChanged: scPickFinalePath()",
+    "onVidUnlockedChanged: scPickFinalePath()",
+    "Component.onCompleted: scPickFinalePath()",
+]
 DEFAULT_VIDEO_START_DELAY_MS = 5000
 DEFAULT_VIDEO_DURATION_MS = 12517
 DEFAULT_VIDEO_EOS_FADE_MS = 220
@@ -1014,6 +1022,7 @@ def _emit_v3_scene_component(
         "\t\t\t\t\tproperty bool vidDone: false",
         "\t\t\t\t\tproperty bool vidEndedNormally: false",
         "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",
+        *("\t\t\t\t\t" + ln for ln in FINALE_PATH_QML),
         f"\t\t\t\t\tRectangle {{ anchors.fill: parent; color: {backdrop} }}",
         *tex_node,
         "\t\t\t\t\tItem {",
