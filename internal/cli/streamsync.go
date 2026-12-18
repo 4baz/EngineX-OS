@@ -251,6 +251,10 @@ func StreamSync(args []string) error {
 	go watchEngineTemp(ctx)
 	go watchPersistentClock(ctx)
 	go ui.WatchCues(ctx) // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	// #451: the journal is in RAM, so a compressed copy of this boot's log is saved to /data
+	// now and then and when stream-sync stops; the next boot's log download includes it.
+	logCopy := make(chan struct{})
+	go func() { ui.KeepLogSnapshots(ctx); close(logCopy) }()
 	// Tunnels and Tailscale forward to a loopback console listener of their own,
 	// which has no route to the deck-local streaming gateway.
 	forward := &http.Server{Addr: webui.ForwardAddr, Handler: ui.ForwardHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
@@ -271,7 +275,13 @@ func StreamSync(args []string) error {
 		shutdown, cancel := webui.ShutdownContext()
 		defer cancel()
 		go forward.Shutdown(shutdown)
-		if err = server.Shutdown(shutdown); err != nil {
+		err = server.Shutdown(shutdown)
+		// The last copy of the log is bounded by its own deadline (a few seconds).
+		select {
+		case <-logCopy:
+		case <-time.After(8 * time.Second):
+		}
+		if err != nil {
 			return err
 		}
 	}
