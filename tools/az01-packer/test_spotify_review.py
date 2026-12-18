@@ -40,7 +40,8 @@ class SpotifyReviewTest(unittest.TestCase):
                 for old, new in patches[rel]:
                     patched = bp.patch(patched, old, new, rel)
                 height = re.search(r"height: (.*)\n\s*visible:", patched).group(1)
-                visible = re.search(r"visible: (.*)\n\s*Component.onCompleted:", patched).group(1)
+                # the B2B USB gate puts the row's enabled: binding between visible: and Component.onCompleted:
+                visible = re.search(r"visible: (.*)\n(?:\s*enabled: .*\n)?\s*Component.onCompleted:", patched).group(1)
                 available = re.search(r"visible: (.*)", bp.AVAILABLE_SOURCE).group(1)
                 kind = function(bp.SERVICES_MAIN, "scSourceTypeText") if "function scSourceTypeText(" in bp.SERVICES_MAIN else ""
                 hidden = function(bp.SOURCE_FOOTER, "scHiddenSourceName") + "\n" + function(bp.SOURCE_FOOTER, "scHiddenSource")

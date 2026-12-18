@@ -58,6 +58,7 @@ PRELUDE = r"""
 const assert = require('node:assert/strict');
 const Prompt = {Info: 1, Warning: 2, Ok: 4, RejectRole: 10, AcceptRole: 12};
 let scReFlow = null, scReFlowPin = null;
+let scPerfBlocksOptional = false;   // root property: Performance Mode Standard, nothing paused (scReRoute checks it first)
 let scReRender = null, scReAsking = '', scReAskSeq = 0, scReOpenAt = {}, scReStaleUid = '';
 let timerArmed = false, renderTimerArmed = false;
 const scReTimeout = {restart() { timerArmed = true; }, stop() { timerArmed = false; }};
@@ -114,7 +115,9 @@ function idle() { for (const d of [1, 2, 3, 4]) decks[d] = {loaded: false, loadi
 idle();
 const row = (stems, extra) => Object.assign({index: 5, stemState: stems, isStreamingTrack: false, streamingProviderName: '',
   modelData: {trackId: 42, stems}}, extra || {});
-const notices = () => prompts.filter(p => p.msg.options === Prompt.Ok).map(p => p.msg.message);
+// A notice has one acknowledgement: Prompt.Ok, or (since Performance Mode's translated buttons) one OK button.
+const isNotice = o => o === Prompt.Ok || (Array.isArray(o) && o.length === 1 && o[0].role === Prompt.AcceptRole && o[0].text === 'OK');
+const notices = () => prompts.filter(p => isNotice(p.msg.options)).map(p => p.msg.message);
 const asks = () => prompts.filter(p => p.msg.id === 'EngineXAnalyzeAgain');
 """
 
