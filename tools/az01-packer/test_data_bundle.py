@@ -67,9 +67,14 @@ class DataBundleTest(unittest.TestCase):
         # boot-activate.sh fails closed without a readable 5.4.0 Engine; hand every test a fake SC LIVE 4 one.
         self.engine_540 = self.tmp / 'Engine-540'
         self.engine_540.write_bytes(fake_engine_build_id('1e672e735deaef5f96f66a89bd0c22fc7942f47a'))
+        self.pid1_non_systemd = self.tmp / 'pid1-non-systemd'
+        self.pid1_non_systemd.write_text('sh\n')
         self.env = {'PATH': f"{shim_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                     'HOST_COMMAND_LOG': str(self.host_commands),
-                    'ENGINEX_ENGINE_BIN': str(self.engine_540)}
+                    'ENGINEX_ENGINE_BIN': str(self.engine_540),
+                    # Keep tests hermetic on a systemd build host. Tests that exercise
+                    # systemd explicitly pass pid1_systemd() in their subprocess env.
+                    'ENGINEX_PID1_COMM': str(self.pid1_non_systemd)}
         self.suite = self.tmp / 'enginex-suite'
         self.suite_bytes = fake_elf(bdb.EM_ARM, b'suite')
         self.suite.write_bytes(self.suite_bytes)
