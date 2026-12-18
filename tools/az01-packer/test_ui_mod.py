@@ -2611,6 +2611,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
                 patched = bp.patch(patched, old, new, "ConnectedSource.qml")
             self.assertIn('section.property: ""', patched)
             self.assertNotIn('section.property: "typeText"', patched)
+            self.assertIn('enabled: !root.scUsbSourceRowBlocked(connectedSource.model.data(modelIndex, root.scSourceNameRole))', patched)
             avail = edits["Skins/Embedded/Views/BrowserSource/AvailableSource.qml"]
             self.assertNotIn("Demo", avail)
             self.assertNotIn("Sampler", avail)
@@ -11536,7 +11537,11 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
 
     def check_feedback(self, main, sources):
         for text in ('property bool scUsbPreparing: false', 'scUsbPreparing = !!v.usbPreparing',
-                     'interval: 2000', 'running: root.scUsbPreparing && root.scBrowserVisible()', 'onTriggered: root.scCall()',
+                     'readonly property bool scUsbSourceInputBlocked: scUsbSourceInputIsBlocked()',
+                     'property string scUsbPrepareMount: ""', 'function scUsbSourceRowBlocked(id)',
+                     'readonly property int scUsbPrepareFreshnessMs: 15000',
+                     'readonly property int scUsbPrepareBlockMaxMs: 180000',
+                     'function scUsbSourceInputIsBlocked()', 'interval: 1000', 'interval: 2000', 'running: root.scUsbPreparing && root.scBrowserVisible()', 'onTriggered: root.scCall()',
                      'objectName: "EngineX_UsbPreparingBanner"', 'enabled: false',
                      'visible: root.scUsbPreparing || root.scUsbPrepareError !== ""', 'Style.surface03Color', 'Style.active01Color',
                      'Style.font02Color', 'root.robotoMediumFontLoader.name', '#142',
@@ -11552,6 +11557,7 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
                      'width: connectedSource.width', 'Style.surface02Color', 'text: root.scUsbLoadingText()'):
             self.assertIn(text, sources)
         self.assertLess(sources.index('EngineX_UsbPreparingRow'), sources.index('Repeater {'))
+        self.assertIn('enabled: !root.scUsbSourceRowBlocked(connectedSource.model.data(modelIndex, root.scSourceNameRole))', sources)
 
     def test_patches_both_versions(self):
         old_root = bp.ROOT
@@ -11635,23 +11641,29 @@ assert.equal(scFormatCount(1e21), '1e+21', 'no separators inside an exponent');
         same = re.search(r'function scSameItems\(a, b\) \{.*?\n\t\}', bp.SERVICES_MAIN, re.S)
         self.assertIsNotNone(same)
         helpers = re.search(r'function scFormatCount\(n\) \{.*?\n\t\}\n\tfunction scUsbLoadingText\(\) \{.*?\n\t\}', bp.SERVICES_MAIN, re.S)
+        blocked = re.search(r'function scUsbPrepareBlocks\(state\) \{[^\n]*\}\n.*?function scUsbSourceInputIsBlocked\(\) \{.*?\n\t\}', bp.SERVICES_MAIN, re.S)
+        path_fn = re.search(r'function scUsbPreparePath\(p\) \{.*?\n\t\}', bp.SERVICES_MAIN, re.S)
+        self.assertIsNotNone(path_fn)
         self.assertIsNotNone(helpers)
+        self.assertIsNotNone(blocked)
         # Execute the complete production function with inert native collaborators.
         script = r"""
 const assert = require('assert/strict');
 const vm = require('vm');
 const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});
 const state = {scUsbPreparing: false, scUsbPrepareKind: 'usb', scUsbPrepareState: '', scUsbPrepareDone: 0,
-    scUsbPrepareTotal: 0, scUsbPrepareError: '', scSources: [], scLoggedIn: [], scHasMixer: false,
+    scUsbPrepareTotal: 0, scUsbPrepareError: '', scUsbPrepareUpdatedAt: 0, scUsbPrepareExpiryTick: 0,
+    scUsbPrepareBlockSince: 0, scUsbPrepareFreshnessMs: 15000, scUsbPrepareBlockMaxMs: 180000, scUsbPrepareMount: '',
+    scSources: [], scLoggedIn: [], scHasMixer: false,
     scHasStemsEq: false, scUiLoaded: true, scLastGoodTimeZone: '',
-    Number, String,
+    Number, String, Date: {now: () => 1000},
     scT: s => s,
     Planck: {getProperty: () => ({translator: {index: 0}})}, Config: noop};
 state.root = state;
 const context = new Proxy(state, {has: () => true, get: (o,k) => k in o ? o[k] : noop,
     set: (o,k,v) => {o[k]=v; return true;}});
 vm.createContext(context);
-""" + 'vm.runInContext(' + json.dumps(same.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(helpers.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(apply.group(0)) + ', context);\n' + r"""
+""" + 'vm.runInContext(' + json.dumps(same.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(helpers.group(0)) + ', context);\nvm.runInContext(' + json.dumps(blocked.group(0) + '\n' + path_fn.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(apply.group(0)) + ', context);\n' + r"""
 assert.equal(state.scUsbPreparing, false);
 for (const [input, expected] of [[{usbPreparing: true}, true], [{usbPreparing: false}, false],
                                 [{usbPreparing: true}, true], [{}, false]]) {
@@ -11665,8 +11677,17 @@ state.scApply({usbPreparing: true, usbPrepare: {state: 'importing', kind: 'usb',
 assert.equal(state.scUsbLoadingText(), 'Importing rekordbox library… (3,200 / 20,000)');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb'}});
 assert.equal(state.scUsbLoadingText(), 'Opening rekordbox library…');
-state.scApply({usbPreparing: true, usbPrepare: {state: 'waiting', kind: 'usb'}});
+state.scApply({usbPreparing: true, usbPrepare: {state: 'waiting', kind: 'usb', mount: '/media/DJ-B'}});
 assert.equal(state.scUsbLoadingText(), 'Waiting for other decks to finish…');
+assert.equal(state.scUsbSourceInputIsBlocked(), false, 'waiting keeps the USB row tappable');
+state.scApply({usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb', mount: '/media/DJ-B'}});
+assert.equal(state.scUsbSourceInputIsBlocked(), true, 'publishing blocks the USB row');
+state.Date.now = () => 15999;
+state.scUsbPrepareExpiryTick++;
+assert.equal(state.scUsbSourceInputIsBlocked(), true, 'a publishing state 15 s old still blocks');
+state.Date.now = () => 16000;
+state.scUsbPrepareExpiryTick++;
+assert.equal(state.scUsbSourceInputIsBlocked(), false, 'stale publishing state expires client-side');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'loading', kind: 'usb', done: 5, total: 9}});
 assert.equal(state.scUsbLoadingText(), 'Loading USB… (5 / 9)');
 state.scApply({usbPreparing: false, usbPrepare: {state: 'error', kind: 'usb', error: 'bridge failed'}});
@@ -11684,6 +11705,227 @@ assert.deepEqual(Array.from(state.scLoggedIn), []);
 """
         result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    # ---- #5404 PE round: the Source gate as one state machine driven through the real poll path ----
+    # Polls answer 304 (or 200 with the same X-UI-Digest) while nothing changes, and those skip scApply:
+    # each one is still a fresh confirmation and must keep the block alive, while the block itself must
+    # end once confirmations stop (service down), on any non-blocking state, and after the hard cap.
+    def poll_gate_run(self, scenario):
+        self.assertIsNotNone(shutil.which('node'), 'Node is required for behavioral coverage')
+        main = bp.SERVICES_MAIN
+        parts = []
+        # The two helpers are optional here (check_feedback requires them) so that this behaviour also runs,
+        # and fails on its assertions, against the code before them.
+        for pat, required in ((r'function scSameItems\(a, b\) \{.*?\n\t\}', True),
+                              (r'function scUsbPrepareBlocks\(state\) \{[^\n]*\}', False),
+                              (r'function scUsbPrepareBlocking\(\) \{[^\n]*\}', False),
+                              (r'function scUsbPrepareStamp\(wasBlocking, mount\) \{.*?\n\t\}', False),
+                              (r'function scUsbPreparePath\(p\) \{.*?\n\t\}', False),
+                              (r'function scUsbSourceRowBlocked\(id\) \{.*?\n\t\}', False),
+                              (r'function scUsbPrepareConfirm\(\) \{.*?\n\t\}', False),
+                              (r'function scUsbSourceInputIsBlocked\(\) \{.*?\n\t\}', True),
+                              (r'function scUiPollReply\(\) \{.*?\n\t\}', True),
+                              (r'function scApply\(v\) \{.*?\n\t\}', True)):
+            m = re.search(pat, main, re.S)
+            if required:
+                self.assertIsNotNone(m, pat)
+            if m:
+                parts.append(m.group(0))
+        fresh = re.search(r'readonly property int scUsbPrepareFreshnessMs: (\d+)', main)
+        cap = re.search(r'readonly property int scUsbPrepareBlockMaxMs: (\d+)', main)
+        self.assertIsNotNone(fresh)
+        # The row's own binding, as the build writes it into ConnectedSource.qml.
+        row = None
+        for key, pairs in bp.edits(False).items():
+            if key.endswith("BrowserSource/ConnectedSource.qml"):
+                for _old, new in pairs:
+                    m = re.search(r'\n\t\tenabled: ([^\n]*scUsbSource[^\n]*)\n', new)
+                    row = row or (m and m.group(1))
+        self.assertIsNotNone(row, 'the ConnectedSource row has no USB preparation binding')
+        script = r"""
+const assert = require('assert/strict');
+const vm = require('vm');
+const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});
+// Times below are ms after T0, a realistic wall clock (the deck's Date.now() is never near 0).
+const T0 = 1766000000000;
+let clock = 1000;
+const state = {scUsbPreparing: false, scUsbPrepareKind: 'usb', scUsbPrepareState: '', scUsbPrepareDone: 0,
+    scUsbPrepareTotal: 0, scUsbPrepareError: '', scUsbPrepareUpdatedAt: 0, scUsbPrepareExpiryTick: 0,
+    scUsbPrepareBlockSince: 0, scUsbPrepareFreshnessMs: FRESH, scUsbPrepareBlockMaxMs: CAP, scUsbPrepareMount: '',
+    scSourceNameRole: 257, scSources: [], scLoggedIn: [], scHasMixer: false, scHasStemsEq: false, scUiLoaded: true, scLastGoodTimeZone: '',
+    scUiPending: 0, scUiPollGen: 0, scUiWriteGen: 0, scUiDigest: '', scUiEtag: '', scUiAppliedAt: 0, scUiAppliedSeq: 0,
+    scScope: '', scScopePending: 0, scUiPollScope: '', scPendingTap: '', scSearchFieldsRetry: false, scLogin: '',
+    Number, String, JSON, Array, Date: {now: () => T0 + clock}, scT: s => s,
+    Planck: {getProperty: () => ({translator: {index: 0}})}, Config: noop};
+state.root = state;
+const context = new Proxy(state, {has: () => true, get: (o,k) => k in o ? o[k] : noop,
+    set: (o,k,v) => {o[k]=v; return true;}});
+vm.createContext(context);
+for (const src of SOURCES) vm.runInContext(src, context);
+// QML keeps this readonly binding current; here it is read through.
+Object.defineProperty(state, 'scUsbSourceInputBlocked', {get: () => state.scUsbSourceInputIsBlocked(), enumerable: true});
+// The delegate's enabled binding for a Source list row whose id (role 257) is id.
+const rowEnabled = new Function('root', 'connectedSource', 'modelIndex', 'return (' + ROWEXPR + ')');
+const rowTappable = id => { state.scUsbPrepareExpiryTick++;
+    return !!rowEnabled(state, {model: {data: (i, role) => role === 257 ? id : undefined}}, 0); };
+let applies = 0;
+const realApply = state.scApply;
+state.scApply = v => { applies++; return realApply(v); };
+// One finished poll: status 200 carries a body and its digest (the server's ETag is the same digest).
+// Real replies always carry sources and loggedIn; without them the UI never caches the digest.
+function poll(status, body, digest) {
+    const headers = {'X-UI-Digest': digest || '', 'ETag': digest ? '"' + digest + '"' : ''};
+    const full = body && typeof body === 'object' ? Object.assign({sources: [], loggedIn: []}, body) : body;
+    state.scUiPoll = {readyState: 4, status: status, responseText: full === undefined ? '' : JSON.stringify(full),
+        getResponseHeader: n => headers[n] || ''};
+    state.scUiPollReply();
+}
+const tick = () => { state.scUsbPrepareExpiryTick++; return state.scUsbSourceInputIsBlocked(); };
+const at = ms => { clock = ms; return tick(); };
+const B = '/media/DJ-B';
+const PUB = {usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb', mount: B}};
+const LOAD = {usbPreparing: true, usbPrepare: {state: 'loading', kind: 'usb', mount: B}};
+const WAIT = {usbPreparing: true, usbPrepare: {state: 'waiting', kind: 'usb', mount: B}};
+const IMPORT = {usbPreparing: true, usbPrepare: {state: 'importing', kind: 'usb', done: 10, total: 900, mount: B}};
+""".replace('FRESH', fresh.group(1)).replace('CAP', cap.group(1) if cap else '0').replace('SOURCES', json.dumps(parts)).replace('ROWEXPR', json.dumps(row)) + scenario
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_304_polls_keep_a_long_publishing_block(self):
+        """Re-check P2: a publishing state the service keeps reporting must block for as long as it is confirmed,
+        although every unchanged poll after the first skips scApply."""
+        self.poll_gate_run(r"""
+poll(200, PUB, 'pub');
+assert.equal(applies, 1);
+assert.equal(state.scUsbSourceInputIsBlocked(), true, 'publishing blocks at once');
+// 20 s of polls every 3 s: 304s, and twice a 200 with the same digest (the other skip path).
+for (let t = 4000; t <= 22000; t += 3000) {
+    assert.equal(at(t - 1), true, 'blocked just before the poll at ' + t);
+    clock = t;
+    if (t === 10000 || t === 19000) poll(200, PUB, 'pub'); else poll(304);
+    assert.equal(tick(), true, 'blocked after the poll at ' + t);
+    assert.equal(at(t + 2999), true, 'blocked until the next poll after ' + t);
+}
+assert.equal(applies, 1, 'every later poll took the unchanged path, not scApply');
+assert.equal(state.scUsbPrepareUpdatedAt - T0, 22000, 'the last confirmation is the 304 at 22 s');
+""")
+
+    def test_publishing_block_frees_after_the_bound_once_confirmations_stop(self):
+        """stream-sync stopped answering (failed polls) or went silent: the row frees FRESH ms after the last confirmation."""
+        self.poll_gate_run(r"""
+poll(200, PUB, 'pub');
+for (let t = 4000; t <= 13000; t += 3000) { clock = t; poll(304); }
+assert.equal(state.scUsbPrepareUpdatedAt - T0, 13000);
+// The service dies: polls fail (status 0) and a hung one returns nothing at all.
+for (let t = 16000; t <= 28000; t += 3000) { clock = t; poll(0); }
+assert.equal(at(13000 + FRESHMS - 1), true, 'still inside the bound');
+assert.equal(at(13000 + FRESHMS), false, 'free once the bound has passed without a confirmation');
+assert.equal(at(13000 + 60000), false, 'and it stays free');
+// The service comes back still publishing (a new body): the block returns at once.
+clock = 80000; poll(200, Object.assign({restarted: 1}, PUB), 'pub2');
+assert.equal(state.scUsbSourceInputIsBlocked(), true);
+""".replace('FRESHMS', '15000'))
+
+    def test_usb_source_gate_state_machine_never_sticks(self):
+        """Every state and failure the service can show: only loading/publishing block, nothing blocks for good."""
+        self.poll_gate_run(r"""
+// waiting and importing never block, however often they are confirmed.
+for (const [body, dig] of [[WAIT, 'wait'], [IMPORT, 'imp']]) {
+    clock += 1000; poll(200, body, dig);
+    for (let i = 0; i < 10; i++) { clock += 3000; poll(304); assert.equal(tick(), false, dig + ' keeps the row usable'); }
+}
+// loading blocks; its progress is a changed body (a full apply) and still blocks.
+clock += 1000; poll(200, LOAD, 'load');
+assert.equal(tick(), true, 'loading blocks');
+clock += 3000; poll(200, {usbPreparing: true, usbPrepare: {state: 'loading', kind: 'usb', done: 4, total: 9, mount: B}}, 'load4');
+assert.equal(tick(), true, 'loading progress blocks');
+// The service's ends: error, a stale or missing status, a dead writer (stick pulled mid-publish), all usbPreparing=false.
+for (const [body, dig] of [[{usbPreparing: false, usbPrepare: {state: 'error', kind: 'usb', error: 'x'}}, 'err'],
+                           [{}, 'none'], [{usbPreparing: false}, 'gone']]) {
+    clock += 3000; poll(200, PUB, 'pub-' + dig); assert.equal(tick(), true);
+    clock += 3000; poll(200, body, dig);
+    assert.equal(tick(), false, dig + ' frees the row at once');
+    assert.equal(state.scUsbPrepareBlockSince, 0);
+}
+// A status the service cannot parse (usbPreparing without a state) does not block.
+clock += 3000; poll(200, {usbPreparing: true}, 'raw'); assert.equal(tick(), false, 'no state, no block');
+// A 304 for an ETag this UI never applied, or one that raced a write, is no confirmation.
+clock += 3000; poll(200, PUB, 'pubA'); const confirmed = state.scUsbPrepareUpdatedAt;
+state.scUiEtag = '"other"'; clock += 3000; poll(304);
+assert.equal(state.scUsbPrepareUpdatedAt, confirmed, 'foreign ETag');
+state.scUiEtag = '"pubA"'; state.scUiPending = 1; clock += 3000; poll(304);
+assert.equal(state.scUsbPrepareUpdatedAt, confirmed, 'write in flight');
+state.scUiPending = 0; state.scUiPollGen = 1; clock += 3000; poll(304);
+assert.equal(state.scUsbPrepareUpdatedAt, confirmed, 'poll older than a write');
+state.scUiPollGen = 0; clock += 3000; poll(304);
+assert.equal(state.scUsbPrepareUpdatedAt - T0, clock, 'a matching 304 confirms');
+// The hard cap: a service that keeps confirming loading -> publishing for ever. The handoff inside the
+// stretch keeps its start; the row frees CAP ms after the stretch began, and stays free.
+clock += 3000; poll(200, WAIT, 'w2'); assert.equal(tick(), false);
+const start = clock += 3000; poll(200, LOAD, 'l2');
+clock += 3000; poll(200, PUB, 'p2');
+assert.equal(state.scUsbPrepareBlockSince - T0, start, 'loading -> publishing is one stretch');
+for (let t = clock + 3000; t < start + CAPMS; t += 3000) {
+    clock = t; poll(t % 9000 === 0 ? 200 : 304, PUB, 'p2');
+    assert.equal(tick(), true, 'blocked inside the cap at ' + (t - start));
+}
+clock = start + CAPMS; poll(304);
+assert.equal(tick(), false, 'free at the cap although the service still confirms');
+for (let i = 0; i < 20; i++) { clock += 3000; poll(304); assert.equal(tick(), false, 'stays free'); }
+// waiting ends the stretch, so a later publishing starts a fresh one.
+clock += 3000; poll(200, WAIT, 'w3');
+clock += 3000; poll(200, PUB, 'p3'); assert.equal(tick(), true, 'a new stretch blocks again');
+// The wall clock goes back an hour: never blocked for the hour; the next confirmation re-arms it.
+clock -= 3600000; assert.equal(tick(), false, 'clock went back: free, not stuck');
+poll(304); assert.equal(tick(), true, 're-armed by the next confirmation');
+assert.equal(state.scUsbPrepareBlockSince - T0, clock, 'the stretch restarts at the earlier clock');
+clock += FRESHMS; assert.equal(tick(), false);
+""".replace('CAPMS', '180000').replace('FRESHMS', '15000'))
+
+
+    def test_only_the_preparing_drives_row_is_blocked(self):
+        """Lead decision (#5404, B2B): while DJ 2's stick prepares, only its row is disabled; DJ 1's drive, a Link
+        source and streaming stay tappable, and a status that names no drive blocks nothing."""
+        self.poll_gate_run(r"""
+const A = '/media/DJ-A', ROWS = [A, B, B + '/', 'TIDAL', 'SoundCloud', 'net://peer/media/DJ-B', '/data/enginex/stream-save', ''];
+const blockedRows = () => ROWS.filter(id => !rowTappable(id));
+assert.deepEqual(blockedRows(), [], 'idle: every row tappable');
+poll(200, PUB, 'pub');
+assert.deepEqual(blockedRows(), [B, B + '/'], 'publishing DJ-B: only its row');
+clock += 3000; poll(200, LOAD, 'load');
+assert.deepEqual(blockedRows(), [B, B + '/'], 'loading DJ-B: only its row');
+// Another drive starts loading: the block moves to it, as a new stretch.
+clock += 3000; poll(200, {usbPreparing: true, usbPrepare: {state: 'loading', kind: 'usb', mount: A + '/'}}, 'loadA');
+assert.deepEqual(blockedRows(), [A], 'the block follows the drive the status names');
+assert.equal(state.scUsbPrepareBlockSince - T0, clock, 'another drive starts a new stretch');
+// A status without a drive (an older service, the hook's bare status) blocks nothing, in every blocking state.
+for (const [st, dig] of [['publishing', 'pub0'], ['loading', 'load0']]) {
+    clock += 3000; poll(200, {usbPreparing: true, usbPrepare: {state: st, kind: 'usb'}}, dig);
+    assert.deepEqual(blockedRows(), [], st + ' without a drive blocks nothing');
+    assert.equal(state.scUsbSourceInputIsBlocked(), false);
+}
+clock += 3000; poll(200, {usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb', mount: ''}}, 'pubE');
+assert.deepEqual(blockedRows(), [], 'an empty drive name blocks nothing');
+clock += 3000; poll(200, {usbPreparing: true}, 'bare');
+assert.deepEqual(blockedRows(), [], 'no usbPrepare at all blocks nothing');
+// waiting/importing for the drive: nothing blocked.
+clock += 3000; poll(200, WAIT, 'wait'); assert.deepEqual(blockedRows(), []);
+clock += 3000; poll(200, IMPORT, 'imp'); assert.deepEqual(blockedRows(), []);
+// The expiry and the cap free the drive's own row too.
+clock += 3000; poll(200, PUB, 'pub2'); const start = clock;
+assert.deepEqual(blockedRows(), [B, B + '/']);
+clock += 14999; assert.deepEqual(blockedRows(), [B, B + '/'], 'inside the bound');
+clock += 1; assert.deepEqual(blockedRows(), [], 'free after the bound without confirmations');
+for (let t = clock + 1000; t < start + 180000; t += 3000) { clock = t; poll(304); }
+assert.deepEqual(blockedRows(), [B, B + '/'], 'confirmed again, still inside the cap');
+clock = start + 180000; poll(304);
+assert.deepEqual(blockedRows(), [], 'free at the cap');
+// The service's end of it frees the row.
+clock += 3000; poll(200, {usbPreparing: false}, 'done');
+assert.equal(state.scUsbPrepareMount, '', 'no drive is named once preparation ends');
+assert.deepEqual(blockedRows(), []);
+""")
 
 
 class SourceScreenBrowseQmlScopeTest(unittest.TestCase):

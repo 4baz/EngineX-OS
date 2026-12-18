@@ -989,6 +989,10 @@ ID_PICKER = r'''
     function scIdSourceTick() {
         const w = scIdSwitch
         if (!w || w.pressed) return false
+        // The touch Source selector owns source changes while it is visible.
+        // Do not let this timer re-enter the native source model during a B2B tap.
+        const sourceScreen = typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.sourceScreenView
+        if (sourceScreen && sourceScreen.visible) return true
         const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
         const ms = Date.now() - w.at
         if (now !== w.device && ms < 20000) return true
@@ -1004,6 +1008,8 @@ ID_PICKER = r'''
     function scIdSourceBackTick() {
         const w = scIdSwitch
         if (!w || !w.pressed) return false // none, or a new switch is on its way (its press starts this again)
+        const sourceScreen = typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.sourceScreenView
+        if (sourceScreen && sourceScreen.visible) return true
         const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
         const ms = Date.now() - w.pressed
         const loaded = !!g("/Track/SongLoaded").state && (!w.was || String(g("/Track/TrackNetworkPath").string || "") !== w.path)
@@ -7021,6 +7027,57 @@ SERVICES_MAIN = """
 	property int scUsbPrepareDone: 0
 	property int scUsbPrepareTotal: 0
 	property string scUsbPrepareError: ""
+	property string scUsbPrepareMount: "" // the preparing drive's mount point: its Source list row's id (role 257)
+	property real scUsbPrepareUpdatedAt: 0 // the service last confirmed scUsbPreparing (an applied reply, a 304 or an unchanged digest)
+	property real scUsbPrepareBlockSince: 0 // the current loading/publishing stretch began
+	property int scUsbPrepareExpiryTick: 0
+	// Polls run every 3 s while preparing and scCall resends one that hangs after 10 s, so a live
+	// service confirms at least every ~13 s: 15 s is five missed polls and still frees the row soon
+	// after stream-sync stops answering (it drops its own status after 30 s).
+	readonly property int scUsbPrepareFreshnessMs: 15000
+	// Last resort against a service that never leaves loading/publishing: rb-bridge's remount gives the
+	// remove 15 s, Engine's handles 10 s and the mount (fsck plus the 20 s mount hook) 60 s, and an
+	// import's own publishing note lasts at most the 30 s the service keeps a status (#301).
+	readonly property int scUsbPrepareBlockMaxMs: 180000
+	function scUsbPrepareBlocks(state) { return state === "loading" || state === "publishing" }
+	function scUsbPrepareBlocking() { return scUsbPreparing && scUsbPrepareBlocks(scUsbPrepareState) }
+	// scApply took a reply: it confirms the state, and a loading/publishing stretch starts or goes on.
+	// Another drive's preparation is a new stretch.
+	function scUsbPrepareStamp(wasBlocking, mount) {
+		const now = Date.now(), sameDrive = scUsbPreparePath(mount) === scUsbPreparePath(scUsbPrepareMount)
+		scUsbPrepareMount = scUsbPreparing ? String(mount || "") : ""
+		scUsbPrepareUpdatedAt = scUsbPreparing ? now : 0
+		if (!scUsbPrepareBlocking()) scUsbPrepareBlockSince = 0
+		else if (!wasBlocking || !sameDrive || scUsbPrepareBlockSince <= 0 || scUsbPrepareBlockSince > now) scUsbPrepareBlockSince = now
+		scUsbPrepareExpiryTick++
+	}
+	// The service still reports the state this UI holds: keep its block fresh.
+	function scUsbPrepareConfirm() {
+		if (!scUsbPreparing) return
+		const now = Date.now()
+		scUsbPrepareUpdatedAt = now
+		if (scUsbPrepareBlockSince > now) scUsbPrepareBlockSince = now // the wall clock went back
+		scUsbPrepareExpiryTick++
+	}
+	// Only the short loading/publishing handoff blocks; waiting and importing keep the old library usable.
+	// A clock that went back counts as expired: the row must never stay blocked for good.
+	// A status that names no drive (an older service) blocks nothing rather than every row.
+	function scUsbSourceInputIsBlocked() {
+		if (!scUsbPreparing || !scUsbPrepareMount || !scUsbPrepareBlocks(scUsbPrepareState) || root.scUsbPrepareExpiryTick < 0) return false
+		const now = Date.now(), age = now - scUsbPrepareUpdatedAt, held = now - scUsbPrepareBlockSince
+		return scUsbPrepareUpdatedAt > 0 && age >= 0 && age < scUsbPrepareFreshnessMs &&
+			scUsbPrepareBlockSince > 0 && held >= 0 && held < scUsbPrepareBlockMaxMs
+	}
+	readonly property bool scUsbSourceInputBlocked: scUsbSourceInputIsBlocked()
+	function scUsbPreparePath(p) {
+		let s = String(p || "")
+		while (s.length > 1 && s[s.length - 1] === "/") s = s.slice(0, -1)
+		return s
+	}
+	// Only the row of the drive being prepared: another drive, a Link source and streaming stay tappable (B2B).
+	function scUsbSourceRowBlocked(id) {
+		return root.scUsbSourceInputBlocked && scUsbPreparePath(id) !== "" && scUsbPreparePath(id) === scUsbPreparePath(root.scUsbPrepareMount)
+	}
 	readonly property var scBrowseProp: Planck.getProperty("/GUI/ShowBrowseView")
 	function scBrowserVisible() {
 		return !!(root.scBrowseProp && root.scBrowseProp.translator && root.scBrowseProp.translator.state) ||
@@ -7049,6 +7106,7 @@ SERVICES_MAIN = """
 		if (root.scUsbPrepareTotal > 0) return base + " (" + root.scFormatCount(root.scUsbPrepareDone) + " / " + root.scFormatCount(root.scUsbPrepareTotal) + ")"
 		return base
 	}
+	Timer { interval: 1000; repeat: true; running: root.scUsbPreparing; onTriggered: root.scUsbPrepareExpiryTick++ }
 	Timer { interval: 2000; repeat: true; running: root.scUsbPreparing && root.scBrowserVisible(); onTriggered: root.scCall() }
 	property var scUiPoll: null
 	property int scScopePending: 0
@@ -7596,6 +7654,8 @@ SERVICES_MAIN = """
 				if (typeof scUiEtag !== "undefined") scUiEtag = ""
 				return
 			}
+			// The ETag is the body's digest: a 304 for the body applied last re-confirms its USB preparation.
+			if (typeof scUiEtag !== "undefined" && String(scUiEtag).split('"').join("") === scUiDigest && typeof scUsbPrepareConfirm === "function") scUsbPrepareConfirm()
 			scEnsureTidal(); if (typeof scDeckClockWatch === "function") scDeckClockWatch(); return
 		}
 		if (scUiPoll.status !== 200) return
@@ -7638,6 +7698,7 @@ SERVICES_MAIN = """
 		const digest = scUiPoll.getResponseHeader("X-UI-Digest") || "", now = Date.now()
 		if (!scopeStripped && !needTapSync && !epochChanged && digest && digest === scUiDigest && now - scUiAppliedAt < 30000 && (!revEnforced || (hdrRev > 0 && hdrRev >= (_rp.scUiRev || 0)))) {
 			if (revEnforced) { _rp.scUiLowPollCount = 0; _rp.scUiLowPollLast = 0 }
+			if (typeof scUsbPrepareConfirm === "function") scUsbPrepareConfirm()
 			scEnsureTidal(); if (typeof scDeckClockWatch === "function") scDeckClockWatch(); return
 		}
 		const prevScope = scScope
@@ -7737,6 +7798,8 @@ SERVICES_MAIN = """
 		else if ((_rp && _rp.scPendingTap) || sfRetry || !hasSources || !hasLogin) { scUiDigest = "" }
 	}
 	function scApply(v) {
+		// Guarded: the stamps live beside the gate, and a caller without them still applies the reply.
+		const prepWasBlocking = typeof scUsbPrepareStamp === "function" && scUsbPrepareBlocking()
 		scUsbPreparing = !!v.usbPreparing
 		const up = v.usbPrepare || null
 		scUsbPrepareKind = (up && up.kind) ? String(up.kind) : "usb"
@@ -7744,6 +7807,7 @@ SERVICES_MAIN = """
 		scUsbPrepareDone = (up && up.done) ? Number(up.done) : 0
 		scUsbPrepareTotal = (up && up.total) ? Number(up.total) : 0
 		scUsbPrepareError = (up && up.state === "error" && up.error) ? String(up.error) : ""
+		if (typeof scUsbPrepareStamp === "function") scUsbPrepareStamp(prepWasBlocking, (up && typeof up.mount === "string") ? up.mount : "")
 		if (v.fxSelectorAvailable !== undefined) {
 			scFxMasterBypassed = !!v.fxSelectorAvailable
 			scFxSelectorAvailable = scFxMasterBypassed && (Config.audio.fx.hasDJFx || Config.audio.fx.hasNHFx)
@@ -16654,7 +16718,7 @@ def edits(dev: bool):
         ],
         v + "BrowserSource/ConnectedSource.qml": [
             ("	currentIndex: -1\n", "	currentIndex: -1\n" + SOURCE_FOOTER),
-            ("		height: 108\n		leftPadding", '		height: connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText) ? 0 : 108\n		visible: !connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText)\n		Component.onCompleted: if (model.typeText === "Streaming" && (model.name === "TIDAL" || model.name === "Tidal")) connectedSource.scTidalRow = this\n		Component.onDestruction: if (connectedSource.scTidalRow === this) connectedSource.scTidalRow = null\n		leftPadding'),
+            ("		height: 108\n		leftPadding", '		height: connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText) ? 0 : 108\n		visible: !connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText)\n		enabled: !root.scUsbSourceRowBlocked(connectedSource.model.data(modelIndex, root.scSourceNameRole))\n		Component.onCompleted: if (model.typeText === "Streaming" && (model.name === "TIDAL" || model.name === "Tidal")) connectedSource.scTidalRow = this\n		Component.onDestruction: if (connectedSource.scTidalRow === this) connectedSource.scTidalRow = null\n		leftPadding'),
             # Hidden stock streaming rows (e.g. "Tidal" at index 0, height 0) leave a
             # zero-height first section above "Demo" / "Cloud" sources; ListView then
             # oscillates currentSection <-> section.delegate.height inside updatePolish()
