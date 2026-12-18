@@ -556,15 +556,23 @@ func rbxMarkLoading() {
 // for rekordbox track tid of the library ip (a computer, or a player's medium), whose audio is file.
 func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath, file string) {
 	defer rbxAnalysisJobs.Done()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	// A cached analysis stays unless the owner's library row has changed kind since it was written
+	// (rb-bridge's background import wrote the Rules 9 grid, or the row no longer holds it): this
+	// load then gets the grid the owner's row holds now (rekordbox_owner_grid.go).
+	replace := false
 	if rbxAnalysisReady(id) {
-		return
+		stamp, _ := os.ReadFile(rbxAnalysisPath(id) + ".source")
+		if _, cachedFitted := rbxReadSourceStamp(stamp); g.rbxOwnerFitted(ctx, ip, rbPath) == cachedFitted {
+			return
+		}
+		replace = true
 	}
 	if _, running := rbxAnalysing.LoadOrStore(id, true); running {
 		return
 	}
 	defer rbxAnalysing.Delete(id)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	defer rbxClaim()()
 	rbxSession.Lock()
 	link, err := g.s.rbxDial(ctx, ip)
@@ -578,7 +586,7 @@ func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath,
 	rbxSession.Unlock()
 	rbxHeader(file, &t)
 	_, slot := rbxMedia(ip)
-	rbxStoreAnalysis(id, t, a, source, slot == 0)
+	rbxStoreAnalysisAs(id, t, a, source, slot == 0, g.rbxOwnerFitted(ctx, ip, rbPath), replace)
 }
 
 func rbxAnalysisPath(id int64) string {
@@ -658,8 +666,15 @@ func rbxWritePublishedLocked(out string, id int64, binBytes, perfBytes []byte) b
 	return true
 }
 
-func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source rbxFingerprint, replay bool) {
-	if id <= 0 || rbxAnalysisReady(id) || t.SampleRate <= 0 || t.SampleCount == 0 {
+// fitted: the owner's library row of the track holds rb-bridge's Rules 9 grid (rbxOwnerFitted).
+func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source rbxFingerprint, replay, fitted bool) {
+	rbxStoreAnalysisAs(id, t, a, source, replay, fitted, false)
+}
+
+// rbxStoreAnalysisAs with replace publishes over a cached analysis of the other grid kind, keeping
+// that one as .previous for the hook, as a refresh does.
+func rbxStoreAnalysisAs(id int64, t rekordbox.Track, a *rekordbox.Analysis, source rbxFingerprint, replay, fitted, replace bool) {
+	if id <= 0 || !replace && rbxAnalysisReady(id) || t.SampleRate <= 0 || t.SampleCount == 0 {
 		return
 	}
 	if len(a.Beats) > 0 && a.Beats[0].BPM >= 499.5 {
@@ -668,9 +683,9 @@ func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source
 	if t.BPM == 0 && len(a.Beats) > 0 {
 		t.BPM = a.Beats[0].BPM
 	}
-	// This cache is refreshed from the stream/manifest path. Rules 9 conversion
-	// belongs to rb-bridge's background import, not a request that Engine waits on.
-	p, err := enginedb.EncodePerformanceOnDemand(t, a)
+	// The grid the owner's row holds: exact until rb-bridge's background import wrote the Rules 9
+	// grid there (rekordbox_owner_grid.go). This runs in the browse/load analysis job.
+	p, err := rbxEncodeFor(fitted, t, a)
 	if err != nil || len(p.Beats) == 0 {
 		log.Printf("stream-sync: load track=%d provider=rekordbox step=analysis result=none error=%v", id, err)
 		return
@@ -684,12 +699,20 @@ func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source
 		}
 	}
 	var sourceBytes []byte
-	if source != (rbxFingerprint{}) {
-		sourceBytes = source[:]
+	if source != (rbxFingerprint{}) || fitted || replace {
+		sourceBytes = rbxSourceStamp(source, fitted) // a replaced entry's old stamp named the other kind
 	}
 
 	rbxCacheMu.Lock()
-	if rbxAnalysisReady(id) || !rbxTrimAnalysisCacheLocked(id, int64(len(binBytes)+len(perfBytes)+len(sourceBytes))) {
+	var previous []byte
+	if replace {
+		previous, _ = os.ReadFile(out)
+	}
+	if !replace && rbxAnalysisReady(id) || !rbxTrimAnalysisCacheLocked(id, int64(len(binBytes)+len(perfBytes)+len(sourceBytes)+len(previous))) {
+		rbxCacheMu.Unlock()
+		return
+	}
+	if len(previous) > 0 && !rbxWriteFileAtomic(out+".previous", previous) {
 		rbxCacheMu.Unlock()
 		return
 	}
@@ -838,13 +861,23 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 	defer rbxAnalysing.Delete(id)
 	out := rbxAnalysisPath(id)
 	stamp, _ := os.ReadFile(out + ".source")
-	var previous rbxFingerprint
-	if len(stamp) == len(previous) {
-		copy(previous[:], stamp)
-	}
+	previous, cachedFitted := rbxReadSourceStamp(stamp)
 	a, next := rbxReadSourceEdits(link, tid, previous)
 	gridChanged := !bytes.Equal(next[:sha256.Size], previous[:sha256.Size])
 	cuesChanged := !bytes.Equal(next[sha256.Size:], previous[sha256.Size:])
+	// The grid follows the owner's library row (rekordbox_owner_grid.go). A browse refresh switches
+	// the cached grid when the owner's background import has written (or no longer holds) the
+	// Rules 9 grid; the manifest refresh, which the deck waits on, keeps the cached kind.
+	fitted := cachedFitted
+	if !manifest && ctx.Err() == nil && rbxOwnerSnapshot(ctx, ip) != nil {
+		if rbPath == "" {
+			rbPath, _ = link.Path(tid)
+		}
+		fitted = g.rbxOwnerFitted(ctx, ip, rbPath)
+	}
+	if fitted != cachedFitted {
+		gridChanged = true
+	}
 	if ctx.Err() != nil || (!gridChanged && !cuesChanged) {
 		return
 	}
@@ -866,9 +899,16 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 	}
 	var t rekordbox.Track
 	rbxApplyHeader(&t, info)
-	// A loaded stream can call this refresh synchronously from the manifest
-	// request; preserve source anchors and leave Rules 9 fitting to rb-bridge.
-	p, err := enginedb.EncodePerformanceOnDemand(t, &a)
+	if fitted && gridChanged && !manifest {
+		// The owner's row was fitted from the export's ANLZ grid with its PQT2 residuals, which the
+		// dbserver grid lacks: take the grid from the same files.
+		if full := rbxAnalysis(link, tid); full != nil && len(full.Beats) > 0 {
+			a.Beats, a.BeatSubUS, a.PQT2Variable = full.Beats, full.BeatSubUS, full.PQT2Variable
+		}
+	}
+	// The manifest refresh keeps the cached kind: it never starts a Rules 9 fit of a newly
+	// imported track on a request the deck waits on.
+	p, err := rbxEncodeFor(fitted, t, &a)
 	if err != nil {
 		return
 	}
@@ -921,7 +961,7 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 				perfBytes = perf
 			}
 		}
-		need := int64(len(b)) + int64(len(binBytes)) + int64(len(perfBytes)) + int64(len(next))
+		need := int64(len(b)) + int64(len(binBytes)) + int64(len(perfBytes)) + int64(len(next)) + 1
 		if !admit(need) {
 			return
 		}
@@ -933,10 +973,10 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 			return
 		}
 		log.Printf("stream-sync: load track=%d provider=rekordbox step=analysis result=refreshed cues=%t grid=%t", id, cuesChanged, gridChanged)
-	} else if !admit(int64(len(next))) {
+	} else if !admit(int64(len(next)) + 1) {
 		return
 	}
-	if rbxWriteFileAtomic(out+".source", next[:]) {
+	if rbxWriteFileAtomic(out+".source", rbxSourceStamp(next, fitted)) {
 		rbxNoteCacheTouchLocked(id)
 	}
 }
@@ -1004,7 +1044,7 @@ func (g *tidalGateway) rbxPrefetchTrack(ctx context.Context, link rbxLink, ip st
 	rbxApplyHeader(&t, info)
 	if ctx.Err() == nil {
 		if _, running := rbxAnalysing.LoadOrStore(id, true); !running {
-			rbxStoreAnalysis(id, t, a, source, true)
+			rbxStoreAnalysis(id, t, a, source, true, g.rbxOwnerFitted(ctx, ip, rbPath))
 			rbxAnalysing.Delete(id)
 		}
 	}

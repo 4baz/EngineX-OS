@@ -953,7 +953,7 @@ func TestRekordboxAnalysisCacheEnforcesBudgetAcrossDisjointPlaylists(t *testing.
 	rbxCacheMu.Unlock()
 
 	writeBundle := func(id int64, hexAlias string, age time.Time) {
-		rbxStoreAnalysis(id, tr, a, rbxFingerprint{byte(id)}, true)
+		rbxStoreAnalysis(id, tr, a, rbxFingerprint{byte(id)}, true, false)
 		out := rbxAnalysisPath(id)
 		_ = os.Link(out+".perf", filepath.Join(rbxAnalysisDir, hexAlias+".perf"))
 		_ = rbxWriteCache(filepath.Join(rbxAnalysisDir, strconv.FormatInt(id, 10)+".cover"), []byte("cover-bytes"))

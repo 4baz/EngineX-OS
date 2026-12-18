@@ -719,7 +719,11 @@ func (g *tidalGateway) rbxFindSMB(ctx context.Context, rbPath string) *rbxRemote
 // rbxPrepare gives a rekordbox row the audio file it plays from, as a drive row has one.
 func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (trackRef, error) {
 	if st, err := os.Stat(ref.file); err == nil && st.Mode().IsRegular() {
-		return ref, nil
+		if !g.rbxOwnerKindStale(ctx, id, ref) {
+			return ref, nil
+		}
+		// The owner's library row changed grid kind since this track was analysed: prepare again
+		// (the copy is reused) so this load gets the row's grid (rekordbox_owner_grid.go).
 	}
 	parts := strings.Split(ref.track.ID, "\x00")
 	tid, err := strconv.ParseUint(parts[len(parts)-1], 10, 32)

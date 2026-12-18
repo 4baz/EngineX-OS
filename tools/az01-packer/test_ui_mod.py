@@ -3081,6 +3081,19 @@ assert.strictEqual(vfx.enabled, false);
                 self.assertIn("overviewItem.mapFromItem(row, px, py)", qml, label)
                 self.assertNotIn("scTapCover", qml, label)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_tap_waveform_preview_reads_settings_conf_as_go_does(self):
+        # The deck turns Tap waveform to preview on only for a value Go reads as on (ui_settings.go:
+        # "1", or "true" in any case); any other value, a typo or "yes", leaves the stock tap.
+        m = re.search(r'else if \(key === "tap_waveform_preview"\) root\.scTapWaveformToPreview = ([^\n]*?)(?: //[^\n]*)?\n', bp.SERVICES_MAIN)
+        self.assertIsNotNone(m)
+        values = ["1", "true", "TRUE", "True", "0", "false", "yes", "on", "2", "", "1x", " 1"]
+        script = "const out = [];\nfor (const raw of %s) { const val = raw.trim(); out.push(!!(%s)) }\nconsole.log(JSON.stringify(out))" % (json.dumps(values), m.group(1))
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        go = [v.strip() == "1" or v.strip().lower() == "true" for v in values]
+        self.assertEqual(json.loads(res.stdout), go)
+
     def test_stems_eq_and_grid_edit_guard_and_four_deck_roles(self):
         # #152: Stems EQ Mode syncs ChannelStrip/Mode, unlocks Shift+PFL, and latches Hot Cue double-tap
         self.assertIn('"/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode"', bp.SERVICES_MAIN)
