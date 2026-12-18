@@ -7022,13 +7022,42 @@ SERVICES_MAIN = """
 	property int scUsbPrepareDone: 0
 	property int scUsbPrepareTotal: 0
 	property string scUsbPrepareError: ""
-	property real scUsbPrepareUpdatedAt: 0
+	property real scUsbPrepareUpdatedAt: 0 // the service last confirmed scUsbPreparing (an applied reply, a 304 or an unchanged digest)
+	property real scUsbPrepareBlockSince: 0 // the current loading/publishing stretch began
 	property int scUsbPrepareExpiryTick: 0
-	readonly property int scUsbPrepareFreshnessMs: 6000 // three 2 s service refreshes
+	// Polls run every 3 s while preparing and scCall resends one that hangs after 10 s, so a live
+	// service confirms at least every ~13 s: 15 s is five missed polls and still frees the row soon
+	// after stream-sync stops answering (it drops its own status after 30 s).
+	readonly property int scUsbPrepareFreshnessMs: 15000
+	// Last resort against a service that never leaves loading/publishing: rb-bridge's remount gives the
+	// remove 15 s, Engine's handles 10 s and the mount (fsck plus the 20 s mount hook) 60 s, and an
+	// import's own publishing note lasts at most the 30 s the service keeps a status (#301).
+	readonly property int scUsbPrepareBlockMaxMs: 180000
+	function scUsbPrepareBlocks(state) { return state === "loading" || state === "publishing" }
+	function scUsbPrepareBlocking() { return scUsbPreparing && scUsbPrepareBlocks(scUsbPrepareState) }
+	// scApply took a reply: it confirms the state, and a loading/publishing stretch starts or goes on.
+	function scUsbPrepareStamp(wasBlocking) {
+		const now = Date.now()
+		scUsbPrepareUpdatedAt = scUsbPreparing ? now : 0
+		if (!scUsbPrepareBlocking()) scUsbPrepareBlockSince = 0
+		else if (!wasBlocking || scUsbPrepareBlockSince <= 0 || scUsbPrepareBlockSince > now) scUsbPrepareBlockSince = now
+		scUsbPrepareExpiryTick++
+	}
+	// The service still reports the state this UI holds: keep its block fresh.
+	function scUsbPrepareConfirm() {
+		if (!scUsbPreparing) return
+		const now = Date.now()
+		scUsbPrepareUpdatedAt = now
+		if (scUsbPrepareBlockSince > now) scUsbPrepareBlockSince = now // the wall clock went back
+		scUsbPrepareExpiryTick++
+	}
+	// Only the short loading/publishing handoff blocks; waiting and importing keep the old library usable.
+	// A clock that went back counts as expired: the row must never stay blocked for good.
 	function scUsbSourceInputIsBlocked() {
-		const fresh = scUsbPreparing && scUsbPrepareUpdatedAt > 0 &&
-			root.scUsbPrepareExpiryTick >= 0 && Date.now() - scUsbPrepareUpdatedAt < scUsbPrepareFreshnessMs
-		return fresh && (scUsbPrepareState === "loading" || scUsbPrepareState === "publishing")
+		if (!scUsbPreparing || !scUsbPrepareBlocks(scUsbPrepareState) || root.scUsbPrepareExpiryTick < 0) return false
+		const now = Date.now(), age = now - scUsbPrepareUpdatedAt, held = now - scUsbPrepareBlockSince
+		return scUsbPrepareUpdatedAt > 0 && age >= 0 && age < scUsbPrepareFreshnessMs &&
+			scUsbPrepareBlockSince > 0 && held >= 0 && held < scUsbPrepareBlockMaxMs
 	}
 	readonly property bool scUsbSourceInputBlocked: scUsbSourceInputIsBlocked()
 	readonly property var scBrowseProp: Planck.getProperty("/GUI/ShowBrowseView")
@@ -7567,6 +7596,8 @@ SERVICES_MAIN = """
 				if (typeof scUiEtag !== "undefined") scUiEtag = ""
 				return
 			}
+			// The ETag is the body's digest: a 304 for the body applied last re-confirms its USB preparation.
+			if (typeof scUiEtag !== "undefined" && String(scUiEtag).split('"').join("") === scUiDigest && typeof scUsbPrepareConfirm === "function") scUsbPrepareConfirm()
 			scEnsureTidal(); if (typeof scDeckClockWatch === "function") scDeckClockWatch(); return
 		}
 		if (scUiPoll.status !== 200) return
@@ -7609,6 +7640,7 @@ SERVICES_MAIN = """
 		const digest = scUiPoll.getResponseHeader("X-UI-Digest") || "", now = Date.now()
 		if (!scopeStripped && !needTapSync && !epochChanged && digest && digest === scUiDigest && now - scUiAppliedAt < 30000 && (!revEnforced || (hdrRev > 0 && hdrRev >= (_rp.scUiRev || 0)))) {
 			if (revEnforced) { _rp.scUiLowPollCount = 0; _rp.scUiLowPollLast = 0 }
+			if (typeof scUsbPrepareConfirm === "function") scUsbPrepareConfirm()
 			scEnsureTidal(); if (typeof scDeckClockWatch === "function") scDeckClockWatch(); return
 		}
 		const prevScope = scScope
@@ -7708,15 +7740,16 @@ SERVICES_MAIN = """
 		else if ((_rp && _rp.scPendingTap) || sfRetry || !hasSources || !hasLogin) { scUiDigest = "" }
 	}
 	function scApply(v) {
+		// Guarded: the stamps live beside the gate, and a caller without them still applies the reply.
+		const prepWasBlocking = typeof scUsbPrepareStamp === "function" && scUsbPrepareBlocking()
 		scUsbPreparing = !!v.usbPreparing
-		scUsbPrepareUpdatedAt = scUsbPreparing ? Date.now() : 0
-		scUsbPrepareExpiryTick++
 		const up = v.usbPrepare || null
 		scUsbPrepareKind = (up && up.kind) ? String(up.kind) : "usb"
 		scUsbPrepareState = (up && up.state) ? String(up.state) : ""
 		scUsbPrepareDone = (up && up.done) ? Number(up.done) : 0
 		scUsbPrepareTotal = (up && up.total) ? Number(up.total) : 0
 		scUsbPrepareError = (up && up.state === "error" && up.error) ? String(up.error) : ""
+		if (typeof scUsbPrepareStamp === "function") scUsbPrepareStamp(prepWasBlocking)
 		if (v.fxSelectorAvailable !== undefined) {
 			scFxMasterBypassed = !!v.fxSelectorAvailable
 			scFxSelectorAvailable = scFxMasterBypassed && (Config.audio.fx.hasDJFx || Config.audio.fx.hasNHFx)
