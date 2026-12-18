@@ -107,6 +107,16 @@ func rbxOwnerSnapshot(ctx context.Context, key string) *rbstate.Snapshot {
 	return store(rbxOwnerSnap{stamp: stamp, snap: snap})
 }
 
+// rbxOwnerKnown reports whether this deck has found an rb-bridge snapshot on the volume of key before:
+// only the share-aware first analysis (rbxOwnerFitted) looks a volume up, so a computer reached
+// through a share is never looked up over NFS by a later refresh.
+func rbxOwnerKnown(key string) bool {
+	rbxOwnerSnaps.Lock()
+	defer rbxOwnerSnaps.Unlock()
+	e, ok := rbxOwnerSnaps.m[key]
+	return ok && e.snap != nil
+}
+
 // rbxSnapshotFitted reports whether the owner's row of the track holds rb-bridge's write under
 // this build's rules: the grid the Link must then give too.
 func rbxSnapshotFitted(snap *rbstate.Snapshot, key, rbPath string) bool {

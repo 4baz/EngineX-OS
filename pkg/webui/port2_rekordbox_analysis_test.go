@@ -476,3 +476,21 @@ func TestPort2PlayerMediaFollowsTheOwnersImport(t *testing.T) {
 		t.Fatalf("the hook's predecessor is not the exact analysis: %v", err)
 	}
 }
+
+// A browse refresh of a computer's ready row looks the computer's volume up for an rb-bridge snapshot
+// only once the share-aware first analysis has found one there: a computer reached through a share
+// (TestSMBRekordboxRangeAndSharedCache: "SMB should precede NFS") is never asked over NFS.
+func TestRbxRefreshDoesNotLookAComputerUpOverNFSFirst(t *testing.T) {
+	paths := map[uint32]string{1: "/Users/dj/Music/x.mp3"}
+	e := newRbxEnv(t, paths)
+	old := rbxAnalysisDir
+	rbxAnalysisDir = t.TempDir()
+	t.Cleanup(func() { rbxAnalysisDir = old })
+	p2ForgetOwners()
+	t.Cleanup(p2ForgetOwners)
+	rbxNFS = func(net.IP) *prolink.NFSClient {
+		t.Error("a browse refresh looked the computer's volume up over NFS")
+		return &prolink.NFSClient{}
+	}
+	e.s.tidal.rbxRefresh(context.Background(), fakeRbxLink{paths}, "127.0.0.1", 7, 1, "", false)
+}

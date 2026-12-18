@@ -869,7 +869,7 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 	// the cached grid when the owner's background import has written (or no longer holds) the
 	// Rules 9 grid; the manifest refresh, which the deck waits on, keeps the cached kind.
 	fitted := cachedFitted
-	if !manifest && ctx.Err() == nil && rbxOwnerSnapshot(ctx, ip) != nil {
+	if !manifest && ctx.Err() == nil && rbxOwnerKnown(ip) {
 		if rbPath == "" {
 			rbPath, _ = link.Path(tid)
 		}
