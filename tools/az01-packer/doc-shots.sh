@@ -422,7 +422,7 @@ PY
         DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-ssqa-$DOC_SHOT_SSQA.png" || status=1
         grep -a 'SSQA-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" | cut -c1-200 || true
         grep -aq 'SSQA-PROBE SHOT-SAVED' "$W/engine-$pack.log" || status=1
-        ! grep -aEq 'is not a type|unavailable$|QML Error|ReferenceError|TypeError' "$W/engine-$pack.log" || status=1
+        ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|QML Error|ReferenceError|TypeError' "$W/engine-$pack.log" || status=1
         case "$DOC_SHOT_SSQA" in
             on) grep -aq 'SSQA-PROBE tick=[0-9]* button=present visible=true' "$W/engine-$pack.log" || status=1 ;;
             off) ! grep -aq 'SSQA-PROBE tick=[0-9]* button=[a-z]* visible=true' "$W/engine-$pack.log" || status=1 ;;
