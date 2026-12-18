@@ -7170,6 +7170,15 @@ class DeckHeaderLayoutTest(unittest.TestCase):
             self.assertLessEqual(round(t * 1.2) + round(a * 1.2), h, (h, t, a))
         self.assertEqual((min(22, int(60 * float(title.group(1)))), min(18, int(60 * float(artist.group(1))))), (22, 18))
         self.assertNotIn("artistVisible", grouped)               # #288 stays
+        # The 2-deck view (GroupedMain) keeps its stock fonts after every edit of the pack.
+        rel_main = composite + "GroupedMainDeckTrackDataContent.qml"
+        text_main = (qrc / rel_main).read_text()
+        for old, new in edits.get(rel_main, []):
+            text_main = bp.patch(text_main, old, new, rel_main)
+        patched_main = re.search(artist_pat, text_main, re.S).group()
+        self.assertIn("songTextFont: Style.fontH1", patched_main)
+        self.assertIn("artistTextFont: Style.fontH3", patched_main)
+        self.assertNotIn("makeFont", patched_main)
 
     def test_grouped_mini_header_keeps_artist_line_288(self):
         qrc = LAB / "5.4.0" / "qrc"
