@@ -1538,9 +1538,9 @@ func modeBGen1(ctx context.Context, o *options, session *updateSession, m model)
 const (
 	azID         = "1cc5:2027"
 	azPrime4G2ID = "15e4:d014"
-	// 96 MiB stays a single ext4 block group with a 4 MiB journal (85.79 MiB usable, vs 55.81 MiB
-	// at 64 MiB) so deduplicated Gen-2 armhf (~63.8 MiB) and AZ04 (~58.3 MiB) payloads fit with
-	// >20 MiB margin before first-boot enginex-data-grow expands /data to the full partition (#244).
+	// 96 MiB is the minimum fresh transfer image.  The actual size is raised from
+	// the verified bundle when a future payload needs it; a 64 MiB image has only
+	// about 14,287 free 4 KiB blocks before injection and is unsafe for r5.
 	azDataSize = 96 << 20
 )
 
@@ -1648,21 +1648,30 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 	}
 	tag := vidPID.FindString(line)
 	o.say("USB Firmware Update Mode（"+tag+"）识别到 "+m.Name, "Firmware Update Mode ("+tag+") found "+m.Name)
+	if o.Backup != "" {
+		return errors.New("Firmware Update Mode uses a fresh data image; --userdata-backup is only supported by fastboot Mode B, nothing flashed")
+	}
 	b, err := obtainBundle(ctx, o, m.Prefix)
 	if err != nil {
 		return err
 	}
-	img, fresh, err := buildImage(ctx, o, b, azDataSize, "data-enginex.img", "data")
+	imageSize, err := azDataImageSize(ctx, b)
+	if err != nil {
+		return fmt.Errorf("size the fresh data image: %w", err)
+	}
+	if imageSize > az04DataPartitionBytes {
+		return fmt.Errorf("fresh data image needs %d bytes, above the verified AZ04 data partition of %d bytes; nothing flashed", imageSize, az04DataPartitionBytes)
+	}
+	// Mode C is a destructive transfer of a fresh /data image.  A supplied
+	// userdata backup belongs to fastboot Mode B; accepting it here recreated
+	// the old 64 MiB/one-block-short failure when that backup was reused.
+	img, _, err := buildImage(ctx, o, b, imageSize, "data-enginex.img", "data")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(img))
-	if fresh {
-		if err = confirmFreshData(o, "data"); err == nil {
-			err = confirmStockBase(o)
-		}
-	} else {
-		err = confirm(o, "即将把 "+img+" 刷入 data 分区，必须是这台碟机的 data 备份。", "This flashes "+img+" to data; it must be a backup of this deck's data.")
+	if err = confirmFreshData(o, "data"); err == nil {
+		err = confirmStockBase(o)
 	}
 	if err != nil {
 		return err

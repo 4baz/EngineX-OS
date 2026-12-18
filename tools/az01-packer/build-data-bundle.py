@@ -207,6 +207,21 @@ SWAP_UNDO = r"""# BH-G2-4: install.sh moves every part it replaces (and copies o
 # place. An .install-old that is still there means an install failed or lost power half-way:
 # put that generation back. Older installers parked a part as <part>.replaced and deleted it on
 # the next run; a part that is missing gets it back instead.
+su_bridge() {
+    [ -f "$su_old/alsa-path" ] && [ -e "$su_old/bundle" ] || return 0
+    su_alsa=$(cat "$su_old/alsa-path")
+    [ -f "$su_alsa" ] && [ ! -L "$su_alsa" ] || return 0
+    grep -q '/bundle/lib/libengine-ui-hook\.so"' "$su_alsa" || return 0
+    su_hook="$dest/.boot-loader/libengine-ui-hook.so"
+    if [ ! -s "$su_hook" ] || [ -L "$su_hook" ]; then
+        su_lib="$su_old/bundle/lib/libengine-ui-hook.so"
+        [ -s "$su_lib" ] || su_lib="$dest/bundle/lib/libengine-ui-hook.so"
+        [ -s "$su_lib" ] && [ ! -L "$dest/.boot-loader" ] || return 1
+        mkdir -p "$dest/.boot-loader" && cp "$su_lib" "$su_hook.new" && mv -f "$su_hook.new" "$su_hook" || return 1
+    fi
+    sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$su_hook\"|" "$su_alsa" > "$su_alsa.bridge" || return 1
+    { sync -f "$dest" 2>/dev/null || sync; } && mv -f "$su_alsa.bridge" "$su_alsa"
+}
 swap_undo() {
     # A stage an interrupted install left: a whole bundle copy taking room on /data.
     for su_stage in "$dest"/.bundle.*; do
@@ -215,6 +230,10 @@ swap_undo() {
     su_old="$dest/.install-old"
     su_have=0
     [ ! -d "$su_old" ] || [ -L "$su_old" ] || su_have=1
+    # #451: the moves below leave a moment with no $dest/bundle, and the ALSA file may already
+    # name the hook inside it: a power cut or kill then boots the stock Engine. Name a hook
+    # outside the bundle first; the ALSA copy restored below names the bundle again.
+    [ "$su_have" = 0 ] || su_bridge || :
     for su_part in bundle ui/packs ui/icons ui/keyboard_layouts; do
         if [ "$su_have" = 1 ] && [ -e "$su_old/$su_part" ]; then
             rm -rf "$dest/$su_part.undo"
@@ -239,6 +258,7 @@ swap_undo() {
         done
         if [ -f "$su_old/alsa-path" ]; then
             su_alsa=$(cat "$su_old/alsa-path")
+            rm -f "$su_alsa.bridge"
             if [ -f "$su_old/files/alsa.conf" ]; then
                 mv -f "$su_old/files/alsa.conf" "$su_alsa"
             elif [ -e "$su_old/files/alsa.absent" ]; then
@@ -255,13 +275,20 @@ swap_undo() {
 # Keep unrelated members on compact/multi-line layouts; leave other shapes alone.
 EDIT_TIDAL = r'''edit_tidal() (
     export T='"{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
+    # #451: the stand-in engine-ui-guard parks (no tokens) at a power-off or reboot from the deck.
+    export P='"{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\"}"'
     [ ! -L "$accounts" ] || exit 1
     src=$accounts
     if [ ! -e "$src" ]; then
         [ "$1" = seed ] || exit 0
         src=/dev/null
     fi
-    body=$(LC_ALL=C awk -v action="$1" '
+    body=$(LC_ALL=C awk -v action="$1" -v parked="${2:-}" '
+        function strip(t, x,   i) {
+            while ((i = index(t, x)))
+                t = substr(t, 1, i - 1) substr(t, i + length(x))
+            return t
+        }
         { s = s $0 "\n"; if (length(s) > 1048576) { too_big = 1; exit } }
         END {
             if (too_big) exit 1
@@ -279,11 +306,14 @@ EDIT_TIDAL = r'''edit_tidal() (
                 if (key ~ /^"TIDAL"/) {
                     if (seen++) exit 1
                     if (action == "remove") {
-                        if (value != ENVIRON["T"]) exit
+                        if (value != ENVIRON["T"] && !(parked == "parked" && value == ENVIRON["P"])) exit
                         changed = 1
                         continue
                     }
-                    if (index(value, "accessToken") || index(value, "refreshToken")) exit
+                    # A token a sign-out emptied ("" or null) is no token, as in engine-ui-guard (#451).
+                    left = strip(strip(value, "\\\"accessToken\\\":\\\"\\\""), "\\\"refreshToken\\\":\\\"\\\"")
+                    left = strip(strip(left, "\\\"accessToken\\\":null"), "\\\"refreshToken\\\":null")
+                    if (index(left, "accessToken") || index(left, "refreshToken")) exit
                     value = ENVIRON["T"]
                     changed = 1
                 }
@@ -651,11 +681,11 @@ leave_old_names() {
 }
 leave_old_names
 
-# #244: EngineX-Installer's mode C writes a 64 MiB /data (it cannot ask the deck how big the
+# #244: EngineX-Installer's mode C writes a fresh payload-sized /data (at least 96 MiB) (it cannot ask the deck how big the
 # partition is) and the stock boot formats only an empty partition, so the kernel grows /data to
 # its partition once, in the background; on a /data that already fills it, this only reads.
 # Written before the gate below: a skipped activation still grows /data, or stock Engine is left
-# on 64 MiB (its Folder view lists no tracks, updates and Stems fail).
+# on an undersized image (its Folder view lists no tracks, updates and Stems fail).
 if [ -x "$bin_dir/enginex-suite" ]; then
     mkdir -p /run/systemd/system
     cat <<EOF > /run/systemd/system/enginex-data-grow.service
@@ -967,8 +997,12 @@ fi
 
 # Seed /data/StreamingAccounts.json with a stored-credential TIDAL entry (#56, #159)
 # so Engine 5.3.0 logs in to the local gateway at boot instead of waiting for Profile SSO.
+# #451: not while engine-ui-guard has the stand-in parked (ui/.tidal-parked, a power-off or
+# reboot from the deck). The boot run of this script starts inside the stock Engine's first
+# run (the ALSA hook), and that Engine would send restored tokens to TIDAL and sign the
+# account out; engine-ui-guard pre gives them back before the hooked Engine starts.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
-if ! safe_mode && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
+if ! safe_mode && [ ! -e "$dest/ui/.tidal-parked" ] && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
 @EDIT_TIDAL@
     edit_tidal seed || :
 fi
@@ -1110,7 +1144,7 @@ case " $boards" in *" inmusic,"*)
         [ "$deck" = "$(cat model)" ] ||
             { echo "bundle is for $(cat model), this deck is ${deck:-not a second-generation model}" >&2; exit 1; }
     fi
-    # #244: a /data that mode C left at 64 MiB has no room for the copy staged below.
+    # #244: a /data that an older mode C left undersized has no room for the copy staged below.
     if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
         reclaim_rebuildable "$dest" "$src"
     fi
@@ -1152,14 +1186,165 @@ stage=$(mktemp -d "$dest/.bundle.XXXXXX")
 printf '%s\n' "$$" > "$stage/.pid" 2>/dev/null || :
 trap 'rm -rf "$stage"' 0
 mkdir "$stage/bundle" "$stage/ui"
-cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh "$stage/bundle/"
-[ ! -f release-tag ] || cp release-tag "$stage/bundle/"
-[ ! -f model ] || cp model "$stage/bundle/"
-tar -C "$stage/ui" -xf ui-packs.tar
+# Compare before writing.  BusyBox carries cmp on all three stock families,
+# but invoke its applet explicitly when the symlink is absent; an unavailable
+# comparator is an install error, never a silent dedupe skip.
+cmp_file() {
+    if command -v cmp >/dev/null 2>&1; then cmp "$@" >/dev/null 2>&1; return $?; fi
+    for sf_bb in /usr/bin/busybox /bin/busybox; do
+        [ -x "$sf_bb" ] || continue
+        "$sf_bb" cmp "$@" >/dev/null 2>&1
+        return $?
+    done
+    # Test/sandbox roots may expose neither the cmp symlink nor BusyBox. The
+    # stock images do, but keep the fallback explicit and fail-safe.
+    [ "$#" = 2 ] || return 125
+    sf_a=$(sha256sum "$1" | awk '{print $1}') || return 125
+    sf_b=$(sha256sum "$2" | awk '{print $1}') || return 125
+    [ "$sf_a" = "$sf_b" ]
+}
+# The old and new generations never edit installed bundle or UI files in place
+# (they only add, rename and remove names), so an unchanged member can share the
+# installed inode: the new name costs no data blocks and the old name stays a
+# valid rollback copy. A refused link (another filesystem, a link limit, a
+# policy) only costs space, so it falls back to a copy.
+stage_file() {
+    sf_src=$1
+    sf_dst=$2
+    sf_old=$3
+    mkdir -p "$(dirname "$sf_dst")" || exit 1
+    if [ -f "$sf_old" ] && [ ! -L "$sf_old" ] &&
+        [ "$(stat -c %a "$sf_old" 2>/dev/null || echo x)" = "$(stat -c %a "$sf_src" 2>/dev/null || echo y)" ]; then
+        if cmp_file "$sf_src" "$sf_old"; then
+            ln "$sf_old" "$sf_dst" 2>/dev/null && return 0
+            rm -f "$sf_dst"
+        else
+            sf_rc=$?
+            [ "$sf_rc" = 1 ] || exit 1
+        fi
+    fi
+    cp -p "$sf_src" "$sf_dst" || exit 1
+}
+for sf_src in bin/* lib/*; do
+    [ -f "$sf_src" ] || continue
+    stage_file "$sf_src" "$stage/bundle/$sf_src" "$dest/bundle/$sf_src"
+done
+for sf_name in SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh release-tag model; do
+    [ -f "$sf_name" ] || continue
+    cp -p "$sf_name" "$stage/bundle/$sf_name" || exit 1
+done
+# UI packs (#451): thousands of small files, most of them unchanged between
+# releases.  With room on /data for the whole pack plus 32 MiB, tar extracts it
+# once, as before: a second copy only lives until the commit below deletes the
+# previous generation, and linking costs time a DJ waits for.  Short of room,
+# the pack is staged as a link tree over the installed generation, so the peak
+# is the changed files plus one chunk:
+# - one cp -al of the installed packs/icons/keyboard_layouts gives every old file
+#   a second name in the stage at no data cost; names the archive does not have,
+#   and anything but plain files and directories, are pruned in batches;
+# - tar extracts chunks of at most 256 4 KiB blocks (1 MiB; a larger file is a
+#   chunk of its own) into a scratch directory with -T lists; the copies whose
+#   type, mode, size and SHA-256 match their link are deleted (stat and sha256sum
+#   run in batches), and one cp -al moves the rest over their unlinked names.  A
+#   file cp -al could not link, either way, ends up as a copy.
+# No command runs once per file, and every extracted file keeps the archive's
+# mode and mtime (a linked one keeps the installed file's mtime; the QML cache
+# is rebuilt after every install anyway).  A fresh install, or names outside a
+# plain character set (xargs, tar -T and the awk joins below split on blanks and
+# treat quotes and globs specially), extracts the archive once.  The joins test
+# FILENAME, not NR == FNR, which breaks when the first list is empty.
+ui_tar=$src/ui-packs.tar
+ui_work=$stage/.ui-work
+ui_x=$ui_work/x
+ui_name='^[A-Za-z0-9_+@,=~][A-Za-z0-9._+@,=~/-]*$'
+mkdir "$ui_work"
+ui_dedupe=
+if [ -d "$dest/ui/packs" ] && [ ! -L "$dest/ui/packs" ] && tar -tvf "$ui_tar" > "$ui_work/list" &&
+    awk -v blocks="${ENGINEX_UI_CHUNK_BLOCKS:-256}" -v w="$ui_work" -v re="$ui_name" '
+    function bad() { exit 1 }
+    BEGIN { chunk = 0 }
+    {
+        if (NF != 6 || $3 !~ /^[0-9]+$/) bad()
+        t = substr($1, 1, 1); n = $6
+        if (t == "d") sub(/\/$/, "", n)
+        if (n !~ re || n ~ /(^|\/)\.\.?(\/|$)/ || n ~ /\/\//) bad()
+        top = n; sub(/\/.*/, "", top)
+        if (!(top in parts)) { parts[top] = 1; print top > (w "/parts") }
+        if (t == "d") { print n > (w "/dirs"); next }
+        if (t != "-") bad()
+        print n > (w "/files")
+        b = int(($3 + 4095) / 4096)
+        total += b
+        if (used > 0 && used + b > blocks) { close(w "/chunk." chunk); chunk++; used = 0 }
+        used += b
+        print n > (w "/chunk." chunk)
+    }
+    END { if (!NR) bad(); printf "%d\n", total * 4 > (w "/kib") }' "$ui_work/list" &&
+    { [ -n "${ENGINEX_UI_CHUNK_BLOCKS:-}" ] || [ "$(avail_kib "$dest")" -lt $(($(cat "$ui_work/kib") + 32768)) ]; }; then
+    ui_dedupe=1
+    while IFS= read -r ui_part; do
+        case $ui_part in packs|icons|keyboard_layouts) ;; *) continue ;; esac
+        [ -d "$dest/ui/$ui_part" ] && [ ! -L "$dest/ui/$ui_part" ] || continue
+        cp -al "$dest/ui/$ui_part" "$stage/ui/$ui_part" 2>/dev/null || :
+    done < "$ui_work/parts"
+    (cd "$stage/ui" && find . ! -name .) | sed 's|^\./||' > "$ui_work/linked"
+    awk -v re="$ui_name" '$0 !~ re || $0 ~ /(^|\/)\.\.?(\/|$)/ || $0 ~ /\/\// { exit 1 }' "$ui_work/linked" || ui_dedupe=
+fi
+if [ -n "$ui_dedupe" ]; then
+    : > "$ui_work/dirs.all"; [ ! -f "$ui_work/dirs" ] || cat "$ui_work/dirs" > "$ui_work/dirs.all"
+    : > "$ui_work/want"; [ ! -f "$ui_work/files" ] || sort -u "$ui_work/files" > "$ui_work/want"
+    (cd "$stage/ui" && find . ! -type d) | sed 's|^\./||' > "$ui_work/have"
+    awk 'FILENAME == ARGV[1] { w[$0]; next } !($0 in w)' "$ui_work/want" "$ui_work/have" > "$ui_work/stale"
+    (cd "$stage/ui" && find . ! -type d ! -type f) | sed 's|^\./||' >> "$ui_work/stale"
+    if [ -s "$ui_work/stale" ]; then (cd "$stage/ui" && xargs rm -f < "$ui_work/stale") || exit 1; fi
+    (cd "$stage/ui" && find . -depth -type d ! -name .) | sed 's|^\./||' > "$ui_work/have"
+    awk 'FILENAME == ARGV[1] { d[$0]; next } !($0 in d)' "$ui_work/dirs.all" "$ui_work/have" > "$ui_work/stale"
+    if [ -s "$ui_work/stale" ]; then (cd "$stage/ui" && xargs rmdir < "$ui_work/stale") 2>/dev/null || :; fi
+    if [ -s "$ui_work/dirs.all" ]; then (cd "$stage/ui" && xargs mkdir -p < "$ui_work/dirs.all") || exit 1; fi
+    for ui_chunk in "$ui_work"/chunk.*; do
+        [ -f "$ui_chunk" ] || continue
+        rm -rf "$ui_x"; mkdir "$ui_x"
+        tar -xf "$ui_tar" -C "$ui_x" -T "$ui_chunk" || exit 1
+        (cd "$ui_x" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/new" || exit 1
+        # A name without a link (new, or one cp -al refused) is changed by definition.
+        (cd "$stage/ui" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/old" 2>/dev/null || :
+        awk 'FILENAME == ARGV[1] { m[$3] = $1 " " $2; next } ($3 in m) && m[$3] == $1 " " $2 { print $3 }' \
+            "$ui_work/new" "$ui_work/old" > "$ui_work/cand"
+        : > "$ui_work/same"
+        if [ -s "$ui_work/cand" ]; then
+            (cd "$ui_x" && xargs sha256sum < "$ui_work/cand") > "$ui_work/new" || exit 1
+            (cd "$stage/ui" && xargs sha256sum < "$ui_work/cand") > "$ui_work/old" 2>/dev/null || :
+            awk 'FILENAME == ARGV[1] { h[$2] = $1; next } ($2 in h) && h[$2] == $1 { print $2 }' \
+                "$ui_work/new" "$ui_work/old" > "$ui_work/same"
+        fi
+        awk 'FILENAME == ARGV[1] { s[$0]; next } !($0 in s)' "$ui_work/same" "$ui_chunk" > "$ui_work/changed"
+        if [ -s "$ui_work/same" ]; then (cd "$ui_x" && xargs rm -f < "$ui_work/same") || exit 1; fi
+        if [ -s "$ui_work/changed" ]; then
+            # Drop the old names first: cp then creates new ones and never writes
+            # into an installed (rollback) inode, even on the copy fallback.
+            (cd "$stage/ui" && xargs rm -f < "$ui_work/changed") || exit 1
+            cp -al "$ui_x"/* "$stage/ui/" 2>/dev/null || cp -a "$ui_x"/* "$stage/ui/" || exit 1
+        fi
+    done
+    rm -rf "$ui_x"
+    # Every file of the archive is in the stage, and nothing else is.
+    (cd "$stage/ui" && find . -type f) | sed 's|^\./||' | sort > "$ui_work/have"
+    cmp_file "$ui_work/want" "$ui_work/have" || { echo "ui-packs.tar: staged UI files do not match the archive" >&2; exit 1; }
+else
+    rm -rf "$stage/ui"; mkdir "$stage/ui"
+    tar -C "$stage/ui" -xf "$ui_tar" || exit 1
+fi
+rm -rf "$ui_work"
 [ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
 # Recovery trusts every file in .install-old. Do not publish even a partial
 # backup (e.g. after ENOSPC) until the marker and ALSA copies all succeeded.
+# #451: a power cut must not publish an empty file either. ext4 commits a new
+# file's name within seconds but its data only on writeback, so after a cut the
+# name can come back with no data: an empty ALSA file restored from the rollback
+# copy, or an ALSA file naming an empty hook, boots the stock Engine. Each step
+# below that makes new files reachable from the boot path syncs them first.
+durable() { sync -f "$dest" 2>/dev/null || sync; }
 old="$stage/rollback"
 mkdir -p "$old/ui" "$old/files/ui"
 for f in version.txt ui/.pack-version ui/.pack-id gen2-unlocked; do
@@ -1176,6 +1361,7 @@ if [ -f "$alsa_file" ]; then
 else
     : > "$old/files/alsa.absent"
 fi
+durable  # the rollback copies, and the staged generation the swap below publishes
 mv "$old" "$dest/.install-old"
 old="$dest/.install-old"
 trap 'swap_undo; rm -rf "$stage"' 0
@@ -1194,6 +1380,7 @@ loader="$dest/.boot-loader"
 mkdir -p "$loader" "$alsa_dest"
 cp lib/libengine-ui-hook.so "$loader/.libengine-ui-hook.so.new"
 mv "$loader/.libengine-ui-hook.so.new" "$loader/libengine-ui-hook.so"
+durable  # the loader hook, before the ALSA file names it
 sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$loader/libengine-ui-hook.so\"|" 99-enginex.conf > "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 for part in bundle ui/packs ui/icons ui/keyboard_layouts; do
@@ -1221,6 +1408,7 @@ sha256sum < ui-packs.tar | cut -d' ' -f1 > "$dest/ui/.pack-id"
 cp version.txt "$dest/version.txt"
 # Opens the *-Update.img upgrade path (screen OTA / USB stick); gen2-locked still wins.
 printf '1\n' > "$dest/gen2-unlocked"
+durable  # the new generation, before the previous one may go
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
 if [ -n "${need_base_upgrade:-}" ]; then
@@ -1293,9 +1481,15 @@ fi
 # fails until the user signs out. A real TIDAL sign-in (any other token) stays.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-}
 [ -n "$accounts" ] || [ -n "${ENGINEX_CUSTOM:-}" ] || accounts=/data/StreamingAccounts.json
+# #451: a deck uninstalled while engine-ui-guard had the stand-in parked keeps it without tokens;
+# only then is the exact parked value ours to remove too.
 if [ -n "$accounts" ]; then
 @EDIT_TIDAL@
-    edit_tidal remove || :
+    if [ -e "$dest/ui/.tidal-parked" ]; then
+        edit_tidal remove parked && rm -f "$dest/ui/.tidal-parked" || :
+    else
+        edit_tidal remove || :
+    fi
 fi
 if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
     ! mountpoint -q /usr/Engine/Scripts/engine || umount /usr/Engine/Scripts/engine || :
@@ -1523,7 +1717,7 @@ Back up /data first and use an image made from your own backup:
 Never flash an empty or someone else's userdata image.
 
 Decks without fastboot (SYSTEM ONE, PRIME 4 G2: Firmware Update Mode shows up
-as USB 1cc5:2027) take a NEW, EMPTY 64 MiB /data image; music, settings and the
+as USB 1cc5:2027) take a NEW, EMPTY payload-sized /data image (at least 96 MiB); music, settings and the
 library on the internal /data are erased. EngineX-Installer does all of this;
 by hand (needs pyusb, see host-install-usbupdate.py):
 
