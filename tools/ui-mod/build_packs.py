@@ -7022,7 +7022,15 @@ SERVICES_MAIN = """
 	property int scUsbPrepareDone: 0
 	property int scUsbPrepareTotal: 0
 	property string scUsbPrepareError: ""
-	readonly property bool scUsbSourceInputBlocked: scUsbPreparing && scUsbPrepareState !== "importing"
+	property real scUsbPrepareUpdatedAt: 0
+	property int scUsbPrepareExpiryTick: 0
+	readonly property int scUsbPrepareFreshnessMs: 6000 // three 2 s service refreshes
+	function scUsbSourceInputIsBlocked() {
+		const fresh = scUsbPreparing && scUsbPrepareUpdatedAt > 0 &&
+			root.scUsbPrepareExpiryTick >= 0 && Date.now() - scUsbPrepareUpdatedAt < scUsbPrepareFreshnessMs
+		return fresh && (scUsbPrepareState === "loading" || scUsbPrepareState === "publishing")
+	}
+	readonly property bool scUsbSourceInputBlocked: scUsbSourceInputIsBlocked()
 	readonly property var scBrowseProp: Planck.getProperty("/GUI/ShowBrowseView")
 	function scBrowserVisible() {
 		return !!(root.scBrowseProp && root.scBrowseProp.translator && root.scBrowseProp.translator.state) ||
@@ -7051,6 +7059,7 @@ SERVICES_MAIN = """
 		if (root.scUsbPrepareTotal > 0) return base + " (" + root.scFormatCount(root.scUsbPrepareDone) + " / " + root.scFormatCount(root.scUsbPrepareTotal) + ")"
 		return base
 	}
+	Timer { interval: 1000; repeat: true; running: root.scUsbPreparing; onTriggered: root.scUsbPrepareExpiryTick++ }
 	Timer { interval: 2000; repeat: true; running: root.scUsbPreparing && root.scBrowserVisible(); onTriggered: root.scCall() }
 	property var scUiPoll: null
 	property int scScopePending: 0
@@ -7700,6 +7709,8 @@ SERVICES_MAIN = """
 	}
 	function scApply(v) {
 		scUsbPreparing = !!v.usbPreparing
+		scUsbPrepareUpdatedAt = scUsbPreparing ? Date.now() : 0
+		scUsbPrepareExpiryTick++
 		const up = v.usbPrepare || null
 		scUsbPrepareKind = (up && up.kind) ? String(up.kind) : "usb"
 		scUsbPrepareState = (up && up.state) ? String(up.state) : ""

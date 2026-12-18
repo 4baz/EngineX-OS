@@ -361,9 +361,20 @@ class InstantDoubleTest(unittest.TestCase):
             assert.equal(backResult, true)
             assert.equal(doubleCalls, 0)
             assert.equal(sourceCalls, 0)
-            console.log(JSON.stringify({{tickResult, backResult, doubleCalls, sourceCalls}}))
+            PlanckGUI.views.sourceScreenView.visible = false
+            clock = 30000
+            scIdSwitch = {{device: '/media/DJ-B', back: '/media/DJ-A', at: 1000, pressed: 0, was: false, path: ''}}
+            const resumedTick = scIdSourceTick()
+            scIdSwitch.pressed = 1500
+            const resumedBack = scIdSourceBackTick()
+            assert.equal(resumedTick, false)
+            assert.equal(resumedBack, false)
+            assert.equal(doubleCalls, 1)
+            assert.equal(sourceCalls, 1)
+            console.log(JSON.stringify({{tickResult, backResult, resumedTick, resumedBack, doubleCalls, sourceCalls}}))
         """)
-        self.assertEqual(out, {"tickResult": True, "backResult": True, "doubleCalls": 0, "sourceCalls": 0})
+        self.assertEqual(out, {"tickResult": True, "backResult": True, "resumedTick": False,
+                                "resumedBack": False, "doubleCalls": 1, "sourceCalls": 1})
 
     def test_a_two_deck_units_decks_3_and_4_are_not_waited_for_in_2_decks(self):
         # Round 5: stock's picker gives every Link unit four decks and a 2-deck unit never answers for 3 and 4, so

@@ -11491,8 +11491,9 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
 
     def check_feedback(self, main, sources):
         for text in ('property bool scUsbPreparing: false', 'scUsbPreparing = !!v.usbPreparing',
-                     'readonly property bool scUsbSourceInputBlocked: scUsbPreparing && scUsbPrepareState !== \"importing\"',
-                     'interval: 2000', 'running: root.scUsbPreparing && root.scBrowserVisible()', 'onTriggered: root.scCall()',
+                     'readonly property bool scUsbSourceInputBlocked: scUsbSourceInputIsBlocked()',
+                     'readonly property int scUsbPrepareFreshnessMs: 6000',
+                     'function scUsbSourceInputIsBlocked()', 'interval: 1000', 'interval: 2000', 'running: root.scUsbPreparing && root.scBrowserVisible()', 'onTriggered: root.scCall()',
                      'objectName: "EngineX_UsbPreparingBanner"', 'enabled: false',
                      'visible: root.scUsbPreparing || root.scUsbPrepareError !== ""', 'Style.surface03Color', 'Style.active01Color',
                      'Style.font02Color', 'root.robotoMediumFontLoader.name', '#142',
@@ -11592,23 +11593,26 @@ assert.equal(scFormatCount(1e21), '1e+21', 'no separators inside an exponent');
         same = re.search(r'function scSameItems\(a, b\) \{.*?\n\t\}', bp.SERVICES_MAIN, re.S)
         self.assertIsNotNone(same)
         helpers = re.search(r'function scFormatCount\(n\) \{.*?\n\t\}\n\tfunction scUsbLoadingText\(\) \{.*?\n\t\}', bp.SERVICES_MAIN, re.S)
+        blocked = re.search(r'function scUsbSourceInputIsBlocked\(\) \{.*?\n\t\}', bp.SERVICES_MAIN, re.S)
         self.assertIsNotNone(helpers)
+        self.assertIsNotNone(blocked)
         # Execute the complete production function with inert native collaborators.
         script = r"""
 const assert = require('assert/strict');
 const vm = require('vm');
 const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});
 const state = {scUsbPreparing: false, scUsbPrepareKind: 'usb', scUsbPrepareState: '', scUsbPrepareDone: 0,
-    scUsbPrepareTotal: 0, scUsbPrepareError: '', scSources: [], scLoggedIn: [], scHasMixer: false,
+    scUsbPrepareTotal: 0, scUsbPrepareError: '', scUsbPrepareUpdatedAt: 0, scUsbPrepareExpiryTick: 0,
+    scUsbPrepareFreshnessMs: 6000, scSources: [], scLoggedIn: [], scHasMixer: false,
     scHasStemsEq: false, scUiLoaded: true, scLastGoodTimeZone: '',
-    Number, String,
+    Number, String, Date: {now: () => 1000},
     scT: s => s,
     Planck: {getProperty: () => ({translator: {index: 0}})}, Config: noop};
 state.root = state;
 const context = new Proxy(state, {has: () => true, get: (o,k) => k in o ? o[k] : noop,
     set: (o,k,v) => {o[k]=v; return true;}});
 vm.createContext(context);
-""" + 'vm.runInContext(' + json.dumps(same.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(helpers.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(apply.group(0)) + ', context);\n' + r"""
+""" + 'vm.runInContext(' + json.dumps(same.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(helpers.group(0)) + ', context);\nvm.runInContext(' + json.dumps(blocked.group(0)) + ', context);\n' + 'vm.runInContext(' + json.dumps(apply.group(0)) + ', context);\n' + r"""
 assert.equal(state.scUsbPreparing, false);
 for (const [input, expected] of [[{usbPreparing: true}, true], [{usbPreparing: false}, false],
                                 [{usbPreparing: true}, true], [{}, false]]) {
@@ -11624,6 +11628,13 @@ state.scApply({usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb'
 assert.equal(state.scUsbLoadingText(), 'Opening rekordbox library…');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'waiting', kind: 'usb'}});
 assert.equal(state.scUsbLoadingText(), 'Waiting for other decks to finish…');
+assert.equal(state.scUsbSourceInputIsBlocked(), false, 'waiting keeps the USB row tappable');
+state.scApply({usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb'}});
+assert.equal(state.scUsbSourceInputIsBlocked(), true, 'publishing blocks the USB row');
+state.Date.now = () => 10000;
+state.scUsbPrepareUpdatedAt = 1000;
+state.scUsbPrepareExpiryTick++;
+assert.equal(state.scUsbSourceInputIsBlocked(), false, 'stale publishing state expires client-side');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'loading', kind: 'usb', done: 5, total: 9}});
 assert.equal(state.scUsbLoadingText(), 'Loading USB… (5 / 9)');
 state.scApply({usbPreparing: false, usbPrepare: {state: 'error', kind: 'usb', error: 'bridge failed'}});
