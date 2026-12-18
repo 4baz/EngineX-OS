@@ -1173,7 +1173,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scFineTempoMode": "fineTempoMode",
             "scRollHideTriplets": "rollHideTriplets",
             "scSwapLoopOrder": "swapLoopOrder", "scDualColumn": "browserDualColumn",
-            "scTracklistWaveform": "tracklistWaveform", "scOmniSource": "omniSource",
+            "scTracklistWaveform": "tracklistWaveform", "scTapWaveformToPreview": "tapWaveformToPreview", "scOmniSource": "omniSource",
             "scCueCountdown": "cueCountdown", "scRemoteLoad": "remoteLoad",
             "scTransitionHints": "transitionHints",
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
@@ -3051,6 +3051,33 @@ assert.strictEqual(vfx.enabled, false);
         self.assertIn("entryWidth: narrow ? 104 : 88", bp.UI_SCALE_ENTRY)
         self.assertIn("entryWidth: 104", bp.FOUR_DECK_ENTRIES)
         self.assertIn("root.scTracklistWaveform", SRC)
+
+    def test_tap_waveform_preview_is_opt_in_and_cover_stays_stock(self):
+        self.assertIn('property bool scTapWaveformToPreview: false', bp.SERVICES_MAIN)
+        self.assertIn('tap_waveform_preview', bp.SERVICES_MAIN)
+        self.assertIn('text: "Tap waveform to preview"', bp.LIBRARY_ENTRIES)
+        rows = {line.split("\t", 1)[0]: line.split("\t")[1:] for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if "\t" in line}
+        self.assertEqual(rows["Tap waveform to preview"], ["点击波形预览", "點擊波形預覽", "Toca la forma de onda para preescuchar"])
+        for version, skin in (("5.4.0", "Embedded"),):
+            qrc = LAB / version / "qrc"
+            self.assertTrue(qrc.is_dir(), str(qrc))
+            with self.subTest(version=version), tempfile.TemporaryDirectory(prefix=f"tap-preview-{version}-") as tmp:
+                out = Path(tmp) / "packs"
+                built = subprocess.run(
+                    ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(built.returncode, 0, built.stderr)
+                qml = (out / "en" / f"Skins/{skin}/Views/BrowseView/Components/TrackList.qml").read_text(encoding="utf-8")
+                label = str(qrc)
+                self.assertIn("} else if (scWaveformTapToPreview(mouse.x, mouse.y)) {", qml, label)
+                self.assertIn("function scWaveformTapToPreview(px, py) {\n                    if (typeof root === \"undefined\" || !root.scTapWaveformToPreview || previewItem.isListening) return false", qml, label)
+                # OFF keeps the r5 branch byte for byte: the new branch only adds an earlier else-if that is a no-op with the flag off.
+                self.assertIn("                        if (point && inAlbumArt) {\n                            previewItem.scPendingSeek = -1\n                            previewItem.pressed()\n                        }\n\n                        if (!inAlbumArt) {\n", qml, label)
+                self.assertIn("} else if (previewItem.visible) {\n                        const point = mapToItem(albumArtImageItem", qml, label)
+                self.assertIn("overviewItem.mapFromItem(row, px, py)", qml, label)
+                self.assertNotIn("scTapCover", qml, label)
 
     def test_stems_eq_and_grid_edit_guard_and_four_deck_roles(self):
         # #152: Stems EQ Mode syncs ChannelStrip/Mode, unlocks Shift+PFL, and latches Hot Cue double-tap
@@ -16009,27 +16036,33 @@ assert.equal(previewItem.scPendingSeek, -1);
                 )
                 self.assertIsNotNone(visible_match)
                 visible_handler = visible_match.group(1)
+                tap_function = extract_qml_js_block(track_list, "function scWaveformTapToPreview(")
                 js = f"""
 const assert = require('node:assert/strict');
 let positions = [], pressedCount = 0;
-const isCurrentRow = true;
+let isCurrentRow = true;
+let trackLoadPossible = true, previewEnabled = true;
+const root = {{ scTapWaveformToPreview: false }};
 const isHybridModeSource = false;
+const Config = {{ audio: {{ hasPreview: true }} }};
 function mapToItem(_item, x, y) {{ return {{ x, y }}; }}
 const row = {{ offsetX: 0, offsetY: 0, modelData: {{ rowType: 0 }} }};
 const pSongEditMode = {{ translator: {{ state: false }} }};
-const trackList = {{ browseBehaviorIsOpen: true }};
+const trackList = {{ browseBehaviorIsOpen: true, isHybridModeSource: false }};
 const PlanckGUI = {{ views: {{ browseViewController: {{ showSingleLibraryView: false }} }} }};
 const HybridModeRowType = {{ Playlist: 1 }};
 const hasChildrenIcon = {{ width: 0, height: 0, mapFromItem() {{ return {{ x: 0, y: 0 }}; }} }};
 const Qt = {{ point: (x, y) => ({{ x, y }}) }};
 const Planck = {{
     getProperty(path) {{
+        if (path === "/Client/Librarian/Preview/Enabled") return {{ translator: {{ state: previewEnabled }} }};
         assert.equal(path, "/Client/Librarian/Preview/Position");
         return {{ translator: {{ set value(v) {{ positions.push(v); }} }} }};
     }}
 }};
 const mainInfo = {{ width: 600 }};
 const albumArtImageItem = {{
+    visible: true,
     width: 100,
     contains(point) {{ return point.x >= 0 && point.x < this.width && point.y >= 0 && point.y < 100; }}
 }};
@@ -16050,6 +16083,7 @@ const previewItem = {{
     onIsListeningChanged() {{ with (this) {{ {listening_handler} }} }}
 }};
 previewItem.onVisibleChanged = function() {{ with (this) {{ {visible_handler} }} }};
+function scWaveformTapToPreview(px, py) {tap_function}
 function rowClicked(mouse) {row_handler}
 function reset() {{
     positions = [];
@@ -16062,6 +16096,12 @@ function reset() {{
     overviewItem.height = 60;
     row.offsetX = 0;
     row.offsetY = 0;
+    isCurrentRow = true;
+    trackLoadPossible = true;
+    previewEnabled = true;
+    trackList.isHybridModeSource = false;
+    albumArtImageItem.visible = true;
+    root.scTapWaveformToPreview = false;
 }}
 // Title/metadata area stays selection-only while idle.
 reset();
@@ -16080,6 +16120,62 @@ row.offsetY = 9;
 rowClicked({{ x: 317, y: 59 }});
 assert.equal(pressedCount, 1);
 assert.equal(previewItem.scPendingSeek, 0.5);
+// An unselected row keeps today's behavior with the toggle off, and previews directly when enabled.
+// (The stock Preview item is hidden on an unselected row, so previewItem.visible is false there.)
+for (const flag of [false, undefined]) {{
+    for (const point of [{{ x: 300, y: 50 }}, {{ x: 50, y: 50 }}, {{ x: 150, y: 50 }}]) {{
+        reset();
+        isCurrentRow = false;
+        previewItem.visible = false;
+        root.scTapWaveformToPreview = flag;
+        rowClicked(point);
+        assert.equal(pressedCount, 0, "off " + JSON.stringify(point));
+        assert.equal(previewItem.scPendingSeek, -1);
+        assert.deepEqual(positions, []);
+    }}
+}}
+reset();
+isCurrentRow = false;
+previewItem.visible = false;
+root.scTapWaveformToPreview = true;
+rowClicked({{ x: 300, y: 50 }});
+assert.equal(pressedCount, 1);
+assert.equal(previewItem.scPendingSeek, 0.5);
+// ON: the cover, the title area and every point outside the drawn waveform stay stock (no preview).
+for (const point of [{{ x: 50, y: 50 }}, {{ x: 150, y: 50 }}, {{ x: 400, y: 50 }}, {{ x: 300, y: 80 }}, {{ x: 300, y: 19 }}]) {{
+    reset();
+    isCurrentRow = false;
+    previewItem.visible = false;
+    root.scTapWaveformToPreview = true;
+    rowClicked(point);
+    assert.equal(pressedCount, 0, "on " + JSON.stringify(point));
+    assert.equal(previewItem.scPendingSeek, -1);
+}}
+// ON: rows that cannot preview stay stock.
+for (const block of [() => trackLoadPossible = false, () => previewEnabled = false, () => trackList.isHybridModeSource = true,
+                     () => albumArtImageItem.visible = false, () => overviewItem.visible = false, () => overviewItem.width = 0,
+                     () => Config.audio.hasPreview = false]) {{
+    reset();
+    Config.audio.hasPreview = true;
+    isCurrentRow = false;
+    previewItem.visible = false;
+    root.scTapWaveformToPreview = true;
+    block();
+    rowClicked({{ x: 300, y: 50 }});
+    assert.equal(pressedCount, 0);
+    assert.equal(previewItem.scPendingSeek, -1);
+}}
+Config.audio.hasPreview = true;
+// ON, already previewing this (selected) row: the waveform is hidden then; the tap seeks by the stock row bar, it does not toggle.
+for (const waveformShown of [false, true]) {{
+    reset();
+    root.scTapWaveformToPreview = true;
+    previewItem.isListening = true;
+    overviewItem.visible = waveformShown;
+    rowClicked({{ x: 300, y: 50 }});
+    assert.equal(pressedCount, 0);
+    assert.deepEqual(positions, [0.4]);
+}}
 // Right/bottom edges and vertical margins are outside the drawn item.
 for (const point of [{{ x: 400, y: 50 }}, {{ x: 300, y: 80 }}, {{ x: 300, y: 19 }}, {{ x: 150, y: 50 }}]) {{
     reset();
@@ -16096,13 +16192,17 @@ for (const state of [{{ visible: false, width: 200 }}, {{ visible: true, width: 
     assert.equal(pressedCount, 0);
     assert.equal(previewItem.scPendingSeek, -1);
 }}
-// Cover art keeps its toggle and clears a queued seek.
+// Cover art keeps stock preview behavior in both waveform modes and clears a queued seek.
 reset();
 previewItem.scPendingSeek = 0.5;
 rowClicked({{ x: 50, y: 50 }});
 assert.equal(pressedCount, 1);
 assert.equal(previewItem.scPendingSeek, -1);
-// Listening seek remains row-wide and uses the #270 clamp.
+reset();
+root.scTapWaveformToPreview = true;
+rowClicked({{ x: 50, y: 50 }});
+assert.equal(pressedCount, 1);
+// Listening seek keeps the current #270 behavior and uses the existing clamp.
 reset();
 previewItem.isListening = true;
 rowClicked({{ x: 150, y: 50 }});

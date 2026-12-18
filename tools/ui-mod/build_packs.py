@@ -5373,6 +5373,7 @@ SERVICES_MAIN = """
 	property string scLastBroadcastTrack: ""
 	property bool scDualColumn: false
 	property bool scTracklistWaveform: true
+	property bool scTapWaveformToPreview: false
 	property bool scCueCountdown: true
 	property bool scDriveProtect: true
 	property int scBpmDecimals: 2
@@ -7811,6 +7812,8 @@ SERVICES_MAIN = """
 			else if (v.browser_dual_column !== undefined) scDualColumn = v.browser_dual_column === "1" || v.browser_dual_column === 1 || v.browser_dual_column === true
 			if (v.tracklistWaveform !== undefined) scTracklistWaveform = !!v.tracklistWaveform
 			else if (v.tracklist_waveform !== undefined) scTracklistWaveform = v.tracklist_waveform === "1" || v.tracklist_waveform === 1 || v.tracklist_waveform === true
+			if (v.tapWaveformToPreview !== undefined) scTapWaveformToPreview = !!v.tapWaveformToPreview
+			else if (v.tap_waveform_preview !== undefined) scTapWaveformToPreview = v.tap_waveform_preview === "1" || v.tap_waveform_preview === 1 || v.tap_waveform_preview === true
 			if (v.syncGuardPct !== undefined) scSyncGuardPct = parseInt(v.syncGuardPct) || 0
 			else if (v.sync_guard_pct !== undefined) scSyncGuardPct = parseInt(v.sync_guard_pct) || 0
 			if (v.stagelinqTimeout !== undefined) scStagelinqTimeout = parseInt(v.stagelinqTimeout) || 5
@@ -7958,6 +7961,7 @@ SERVICES_MAIN = """
 		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
 		scBpmDecimals = 2
 		scTracklistWaveform = true
+		scTapWaveformToPreview = false
 		root.scRbLibraryView = "folders"
 		root.scReadOnlyMedia = "ask"
 		root.scProfileLoadMode = "ask"
@@ -7995,6 +7999,7 @@ SERVICES_MAIN = """
 			const val = line.slice(eq + 1).trim()
 			if (key === "browser_dual_column") root.scDualColumn = val === "1"
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
+			else if (key === "tap_waveform_preview") root.scTapWaveformToPreview = val !== "0" && val !== "false"
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "read_only_media") root.scReadOnlyMedia = root.scNormalizeReadOnlyMedia(val)
@@ -11606,6 +11611,7 @@ DUAL_COLUMN_ENTRY = switch_entry("Dual-Column Browser", "scDualColumn", "browser
 """
 
 TRACKLIST_WAVEFORM_ENTRY = switch_entry("Tracklist Waveform", "scTracklistWaveform", "tracklistWaveform")
+TAP_WAVEFORM_PREVIEW_ENTRY = switch_entry("Tap waveform to preview", "scTapWaveformToPreview", "tapWaveformToPreview")
 
 RB_LIBRARY_VIEW_ENTRY = """
 			EntryBase.ListEntry {
@@ -11683,7 +11689,7 @@ APFS_SHADOW_ENTRY = switch_entry("APFS drives (read-only, experimental)", "scApf
     1,
 )
 
-LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + RB_LIBRARY_VIEW_ENTRY + READ_ONLY_MEDIA_ENTRY + APFS_SHADOW_ENTRY + ANALYZER_ENTRY
+LIBRARY_ENTRIES = switch_entry("OmniSource (Drives in Streaming)", "scOmniSource", "omniSource") + TRACKLIST_WAVEFORM_ENTRY + TAP_WAVEFORM_PREVIEW_ENTRY + RB_LIBRARY_VIEW_ENTRY + READ_ONLY_MEDIA_ENTRY + APFS_SHADOW_ENTRY + ANALYZER_ENTRY
 
 CUE_COUNTDOWN_ENTRY = switch_entry("Cue Countdown", "scCueCountdown", "cueCountdown")
 
@@ -22243,6 +22249,35 @@ def legacy_qml_fixes():
                 "                        root.scNotifyUIBusy(\"scroll\")\n"
                 "                    }\n"
                 "                }\n",
+            ),
+            (
+                "                    } else if (previewItem.visible) {\n"
+                "                        const point = mapToItem(albumArtImageItem, mouse.x, mouse.y)\n",
+                "                    } else if (scWaveformTapToPreview(mouse.x, mouse.y)) {\n"
+                "                        // Tap waveform to preview handled this tap (setting on, tap inside the drawn waveform)\n"
+                "                    } else if (previewItem.visible) {\n"
+                "                        const point = mapToItem(albumArtImageItem, mouse.x, mouse.y)\n",
+            ),
+            (
+                "                onIndexChanged: {\n"
+                "                    // Can't use a binding because payload is a plain JS object.\n",
+                "                // Tap waveform to preview (off by default). A tap inside the row's drawn waveform selects the row and starts\n"
+                "                // the preview from the tapped position. This works on an unselected row too (stock hides its preview item).\n"
+                "                // Returns false, and does nothing, with the setting off, while this row is previewing (the stock row-bar seek\n"
+                "                // handles that tap), for a row that cannot preview, or for a tap outside the waveform.\n"
+                "                function scWaveformTapToPreview(px, py) {\n"
+                "                    if (typeof root === \"undefined\" || !root.scTapWaveformToPreview || previewItem.isListening) return false\n"
+                "                    if (!Config.audio.hasPreview || !albumArtImageItem.visible || !trackLoadPossible ||\n"
+                "                        trackList.isHybridModeSource || !overviewItem.visible || overviewItem.width <= 0) return false\n"
+                "                    if (!Planck.getProperty(\"/Client/Librarian/Preview/Enabled\").translator.state) return false\n"
+                "                    const tapPoint = overviewItem.mapFromItem(row, px, py)\n"
+                "                    if (!overviewItem.contains(Qt.point(tapPoint.x, tapPoint.y))) return false\n"
+                "                    previewItem.scPendingSeek = Math.max(0, Math.min(1, tapPoint.x / overviewItem.width))\n"
+                "                    previewItem.pressed()\n"
+                "                    return true\n"
+                "                }\n"
+                "                onIndexChanged: {\n"
+                "                    // Can't use a binding because payload is a plain JS object.\n",
             ),
             (
                 "                        if (point && inAlbumArt) {\n"
