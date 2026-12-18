@@ -2611,7 +2611,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
                 patched = bp.patch(patched, old, new, "ConnectedSource.qml")
             self.assertIn('section.property: ""', patched)
             self.assertNotIn('section.property: "typeText"', patched)
-            self.assertIn('enabled: !root.scUsbPreparing', patched)
+            self.assertIn('enabled: !root.scUsbSourceInputBlocked', patched)
             avail = edits["Skins/Embedded/Views/BrowserSource/AvailableSource.qml"]
             self.assertNotIn("Demo", avail)
             self.assertNotIn("Sampler", avail)
@@ -11491,6 +11491,7 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
 
     def check_feedback(self, main, sources):
         for text in ('property bool scUsbPreparing: false', 'scUsbPreparing = !!v.usbPreparing',
+                     'readonly property bool scUsbSourceInputBlocked: scUsbPreparing && scUsbPrepareState !== \"importing\"',
                      'interval: 2000', 'running: root.scUsbPreparing && root.scBrowserVisible()', 'onTriggered: root.scCall()',
                      'objectName: "EngineX_UsbPreparingBanner"', 'enabled: false',
                      'visible: root.scUsbPreparing || root.scUsbPrepareError !== ""', 'Style.surface03Color', 'Style.active01Color',
@@ -11507,6 +11508,7 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
                      'width: connectedSource.width', 'Style.surface02Color', 'text: root.scUsbLoadingText()'):
             self.assertIn(text, sources)
         self.assertLess(sources.index('EngineX_UsbPreparingRow'), sources.index('Repeater {'))
+        self.assertIn('enabled: !root.scUsbSourceInputBlocked', sources)
 
     def test_patches_both_versions(self):
         old_root = bp.ROOT
