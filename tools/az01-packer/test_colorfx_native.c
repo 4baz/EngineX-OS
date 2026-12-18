@@ -98,11 +98,11 @@ static void knob(unsigned k, float v) { ((value_fn)(base + SET_VALUE))(controls[
 
 static unsigned lcg = 7;
 static float noise(void) { lcg = lcg * 1664525u + 1013904223u; return 0.25f * (float)((int)(lcg >> 8) % 65536 - 32768) / 65536.0f; }
-struct pair { int same, exact_dry, hook_exact_dry, finite; double ratio_hook, ratio_stock; };
+struct pair { int same, exact_dry, hook_exact_dry, finite; double ratio_hook, ratio_stock, diff_rms; };
 /* The same noise through channel `a` (hooked) and channel `b` (stock's own entry). */
 static struct pair render(unsigned a, unsigned b, unsigned blocks) {
-    struct pair r = {1, 1, 1, 1, 0, 0};
-    double in2 = 0, h2 = 0, s2 = 0;
+    struct pair r = {1, 1, 1, 1, 0, 0, 0};
+    double in2 = 0, h2 = 0, s2 = 0, d2 = 0;
     for (unsigned n = 0; n < blocks; ++n) {
         float il[BLOCK], ir[BLOCK], jl[BLOCK], jr[BLOCK], hl[BLOCK], hr[BLOCK], sl[BLOCK], sr[BLOCK];
         float *hin[2] = {il, ir}, *hout[2] = {hl, hr}, *sin_[2] = {jl, jr}, *sout[2] = {sl, sr};
@@ -115,10 +115,11 @@ static struct pair render(unsigned a, unsigned b, unsigned blocks) {
         if (memcmp(hl, jl, sizeof hl) || memcmp(hr, jr, sizeof hr)) r.hook_exact_dry = 0;
         for (unsigned i = 0; i < BLOCK; ++i) {
             if (!isfinite(hl[i]) || !isfinite(hr[i]) || fabsf(hl[i]) > 4) r.finite = 0;
-            in2 += (double)jl[i] * jl[i]; h2 += (double)hl[i] * hl[i]; s2 += (double)sl[i] * sl[i];
+            double dleft = (double)hl[i] - sl[i], dright = (double)hr[i] - sr[i];
+            in2 += (double)jl[i] * jl[i]; h2 += (double)hl[i] * hl[i]; s2 += (double)sl[i] * sl[i]; d2 += dleft * dleft + dright * dright;
         }
     }
-    r.ratio_hook = sqrt(h2 / in2); r.ratio_stock = sqrt(s2 / in2);
+    r.ratio_hook = sqrt(h2 / in2); r.ratio_stock = sqrt(s2 / in2); r.diff_rms = sqrt(d2 / (2.0 * (double)BLOCK * (double)blocks));
     return r;
 }
 
@@ -132,29 +133,41 @@ static void write_style_now(const char *conf) {
     if (f) { fputs(conf, f); fclose(f); }
 }
 static void measure_start_and_conflict(void) {
-    knob(0, 0.05f); knob(1, 0.05f);
+    /* Configure while both knobs are centred.  This is the worker's normal
+     * pre-prepare path; the measured clock starts at the physical knob move. */
+    knob(0, 0.5f); knob(1, 0.5f);
     write_style_now("lang=en\n");
     usleep(300000);
-    /* Keep the filter knob off centre, then select Color FX.  Compare the hooked
-     * channel with the stock twin once per 128-frame block. */
     write_style_now("lang=en\npioneer_fx=spiral\n");
+    usleep(300000);
+    knob(1, 0.05f);
     const double start = mono_ms();
-    int first_not_stock = -1, first_wet = -1;
-    for (int block = 0; block < 300; ++block) {
-        struct pair p = render(0, 1, 1);
-        if (first_not_stock < 0 && !p.same) first_not_stock = block;
-        /* The stock twin is already filtering because the knob is off-centre, so
-         * hook_exact_dry is not a Color FX onset oracle.  The first block that
-         * differs from the stock twin is the effect start/conflict boundary. */
-        if (first_wet < 0 && !p.same && !p.hook_exact_dry) first_wet = block;
-        if (first_not_stock >= 0) break;
+    knob(0, 0.05f);
+    struct pair samples[240];
+    int first_not_stock = -1, first_audible = -1, full_fade = -1, fade_run = 0;
+    double steady = 0.0;
+    for (int block = 0; block < 240; ++block) {
+        samples[block] = render(0, 1, 1);
+        if (first_not_stock < 0 && !samples[block].same) first_not_stock = block;
+        if (block >= 180) steady += samples[block].diff_rms;
         usleep(1000);
+    }
+    steady /= 60.0;
+    double audible_threshold = steady * 0.01;
+    if (audible_threshold < 1e-5) audible_threshold = 1e-5;
+    double fade_threshold = steady * 0.90;
+    for (int block = 0; block < 240; ++block) {
+        if (first_audible < 0 && samples[block].diff_rms >= audible_threshold) first_audible = block;
+        if (samples[block].diff_rms >= fade_threshold) ++fade_run; else fade_run = 0;
+        if (full_fade < 0 && fade_run >= 3) full_fade = block - 2;
     }
     const double elapsed = mono_ms() - start;
     const double block_ms = 1000.0 * (double)BLOCK / 48000.0;
-    fprintf(stderr, "CFXNATIVE MEASURE|first_not_stock_block=%d|first_wet_block=%d|elapsed_ms=%.3f|block_ms=%.3f|stock_conflict_ms=%.3f|\n",
-            first_not_stock, first_wet, elapsed, block_ms,
-            first_not_stock >= 0 ? first_not_stock * block_ms : -1.0);
+    fprintf(stderr, "CFXNATIVE MEASURE|first_not_stock_block=%d|first_audible_block=%d|full_fade_block=%d|elapsed_ms=%.3f|block_ms=%.3f|stock_conflict_ms=%.3f|audible_ms=%.3f|full_fade_ms=%.3f|steady_diff=%.6f|\n",
+            first_not_stock, first_audible, full_fade, elapsed, block_ms,
+            first_not_stock >= 0 ? first_not_stock * block_ms : -1.0,
+            first_audible >= 0 ? first_audible * block_ms : -1.0,
+            full_fade >= 0 ? full_fade * block_ms : -1.0, steady);
     knob(0, 0.5f); knob(1, 0.5f);
     write_style_now("lang=en\n");
     usleep(300000);
@@ -259,6 +272,13 @@ static void *test(void *unused) {
     struct pair off = render(0, ncontrols, 80);
     CHECK(off.ratio_hook < 0.6 && off.finite, "style Off, knob left: stock low-pass (ratio %.3f)", off.ratio_hook);
     knob(0, 0.5f);
+    if (getenv("CFXN_IDLE")) {
+        /* Leave a configured style idle at centre so an external strace/CPU
+         * sample measures the worker's quiet-state wake budget. */
+        write_style_now("lang=en\npioneer_fx=spiral\n");
+        knob(0, 0.5f); knob(1, 0.5f);
+        sleep(15);
+    }
     fprintf(stderr, "CFXNATIVE done|%s\n", failures ? "FAIL" : "PASS");
     return NULL;
 }

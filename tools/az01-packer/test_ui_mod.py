@@ -22945,13 +22945,13 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
     def test_per_sweep_labels_are_short_and_use_bounded_elided_rows(self):
         pe = bp.PLAYBACK_ENTRIES
         for _type_id, label in self.TYPES:
-            self.assertIn(f'text: "{label} Key"', pe)
+            self.assertIn(f'text: "{label} Button"', pe)
             self.assertNotIn(f'text: "Color FX: {label}"', pe)
         rows = {line.split("\t")[0]: line.split("\t")[1:] for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
                 if line and not line.startswith("#")}
         self.assertIn("Per Sweep FX", rows)
         self.assertTrue(all(value.strip() and len(value) <= 18 for value in rows["Per Sweep FX"]))
-        for key in [f"{label} Key" for _type_id, label in self.TYPES]:
+        for key in [f"{label} Button" for _type_id, label in self.TYPES]:
             self.assertIn(key, rows)
             self.assertEqual(len(rows[key]), len(bp.LANGUAGES) - 1)
             self.assertTrue(all(value.strip() and len(value) <= 18 for value in rows[key]), key)
@@ -22980,7 +22980,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
 
     def test_playback_rows_order_and_enabled_state(self):
         pe = bp.PLAYBACK_ENTRIES
-        order = ['text: "Color FX Button"', 'text: "Global Color FX Style"'] + [f'text: "{l} Key"' for _, l in self.TYPES] + ['text: "PX Delay Time Mode"']
+        order = ['text: "Color FX Button"', 'text: "Global Color FX Style"'] + [f'text: "{l} Button"' for _, l in self.TYPES] + ['text: "PX Delay Time Mode"']
         at = [pe.index(x) for x in order]
         self.assertEqual(at, sorted(at), "Color FX Button, Global Color FX Style, Filter, Noise, Echo, Wash, Reverb, PX Delay")
         button = pe.split('text: "Color FX Button"', 1)[1].split("EntryBase.ListEntry", 1)[0]
@@ -22994,7 +22994,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertIn('currentValue: root.scCfxPerSweep ? "Off" : values[Math.max(0, ids.indexOf(root.scPioneerFx))]', glob)
         self.assertIn('onSelected: function(index) { if (!root.scCfxPerSweep) root.scCall("pioneerFx=" + ids[index]) }', glob)
         for t, label in self.TYPES:
-            row = pe.split(f'text: "{label} Key"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+            row = pe.split(f'text: "{label} Button"', 1)[1].split("EntryBase.ListEntry", 1)[0]
             self.assertIn("enabled: root.scCfxPerSweep", row)  # visible, greyed out with any other Color FX Button
             self.assertIn('values: root.scCfxStyleLabels', row)
             self.assertIn(f'ids.indexOf(root.scCfxOverride("{t}"))', row)
@@ -23086,7 +23086,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
     def test_i18n_rows(self):
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
                 if l and not l.startswith("#")}
-        keys = ["Global Color FX Style", "Per Sweep FX", "Sweep FX Button", "Style for %1"] + [f"{label} Key" for _, label in self.TYPES]
+        keys = ["Global Color FX Style", "Per Sweep FX", "Sweep FX Button", "Style for %1"] + [f"{label} Button" for _, label in self.TYPES]
         for k in keys:
             self.assertIn(k, rows, f"missing translation in tools/ui-mod/i18n.tsv: {k!r}")
             self.assertEqual(len(rows[k]), len(bp.LANGUAGES) - 1, k)
@@ -26280,7 +26280,7 @@ class EngineXStepperSettingsTest(unittest.TestCase):
             "Color FX Button": (bp.PLAYBACK_ENTRIES, 'scCall("colorFxSlot=" + ids[index])'),
             "Global Color FX Style": (bp.PLAYBACK_ENTRIES, 'scCall("pioneerFx=" + ids[index])'),
             "Track Gain on Load": (bp.PLAYBACK_ENTRIES, 'trackGain=" + ids[index])'),
-            "Filter Key": (bp.PLAYBACK_ENTRIES, 'scCfxOverrideKey("filter") + "=" + ids[index]'),
+            "Filter Button": (bp.PLAYBACK_ENTRIES, 'scCfxOverrideKey("filter") + "=" + ids[index]'),
             "Fine Tempo Range": (bp.BEAT_JUMP_ENTRIES, 'scCall("fineTempoRange=" + ids[index])'),
             "Deck Bar Quick Action": (bp.BEAT_JUMP_ENTRIES, 'scCall("deckBarAction=" + ids[index])'),
             "Sync Guard Tolerance": (bp.SAFETY_ENTRIES, 'scCall("syncGuardPct=" + ids[index])'),

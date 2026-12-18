@@ -156,7 +156,7 @@ static void cycle_in(int k, int frames, int inplace) {
 }
 static int auto_poll = 1;
 static unsigned poll_cnt;
-static void tick_worker(void) { if (auto_poll && ++poll_cnt % 17 == 0) cfx_poll(); } /* the poll thread: every 80 ms of 225-frame blocks */
+static void tick_worker(void) { if (auto_poll && ++poll_cnt % 17 == 0) cfx_poll(); } /* stand-in worker cadence: every 17 x 225-frame blocks */
 /* `blocks` cycles of generated music-like input on channel k. */
 static float amp_in = 0.3f;
 static void run(int k, unsigned blocks, struct meter *m) {
@@ -242,6 +242,11 @@ static const struct { int style; const char *name; int effect; int post; } STY[C
     {SC_PFX_FLANGER, "jet", CFX_JET, 0}, {SC_PFX_GATE_COMP, "gate_comp", CFX_GATE_COMP, 0}, {SC_PFX_AUTO_TUNE, "auto_tune", CFX_AUTO_TUNE, 0},
     {SC_PFX_LOW_CUT_ECHO, "low_cut_echo", CFX_LOW_CUT_ECHO, 1}, {SC_PFX_MOBIUS_SAW, "mobius_saw", CFX_MOBIUS_SAW, 0},
 };
+static uint64_t cfx_test_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 #endif
 #ifdef CFXN_PRINT
 #define PR(...) printf(__VA_ARGS__)
@@ -323,6 +328,45 @@ static int until_live(int k, unsigned limit, struct meter *m) {
 static int until_handed_back(int k, unsigned limit, struct meter *m) {
     for (unsigned b = 0; b < limit; ++b) { if (!live(k)) return (int)b; run(k, 1, m); }
     return -1;
+}
+static void test_prepare_costs(void) {
+    /* Time exactly the worker operation requested by the round-2 brief: cfx_create
+     * followed by cfx_prepare on a fresh DIRTY bank.  No audio callback runs here. */
+    for (unsigned i = 0; i < sizeof STY / sizeof *STY; ++i) {
+        world_reset();
+        claim(0);
+        uint64_t t0 = cfx_test_ns();
+        cfxn_service_channel(0, STY[i].effect, 48000u);
+        double us = (double)(cfx_test_ns() - t0) / 1000.0;
+        assert(bstate(0, 0) == SC_PFX_READY || bstate(0, 1) == SC_PFX_READY);
+        printf("CFXN PREPARE|style=%s|create_prepare_us=%.3f|ready=1|rate=48000|\n", STY[i].name, us);
+    }
+    /* The configured style is prepared before it is published, so the first knob
+     * move sees READY.  A style change follows the same worker-before-publish path. */
+    world_reset();
+    claim(0);
+    publish(1, SC_PFX_FILTER, CFX_SLOT_ALL, 0);
+    assert(bstate(0, 0) == SC_PFX_READY || bstate(0, 1) == SC_PFX_READY);
+    printf("CFXN READY|case=first_use_after_boot|before_knob=1|state=%u|\n", bstate(0, 0) == SC_PFX_READY ? bstate(0, 0) : bstate(0, 1));
+    knob(0, 0.85f);
+    assert(until_live(0, 100, NULL) >= 0);
+    knob(0, 0.5f);
+    assert(until_handed_back(0, 100, NULL) >= 0);
+    publish(1, SC_PFX_REVERB, CFX_SLOT_ALL, 0);
+    assert(bstate(0, 0) == SC_PFX_READY || bstate(0, 1) == SC_PFX_READY);
+    printf("CFXN READY|case=after_style_change|before_knob=1|style=reverb|state=%u|\n", bstate(0, 0) == SC_PFX_READY ? bstate(0, 0) : bstate(0, 1));
+    /* Reverb's intentional tail is seconds long; use a short Filter bank for
+     * the DIRTY-after-fade check so this evidence isolates bank ownership. */
+    world_reset();
+    claim(0);
+    publish(1, SC_PFX_FILTER, CFX_SLOT_ALL, 0);
+    knob(0, 0.85f);
+    assert(until_live(0, 100, NULL) >= 0);
+    knob(0, 0.5f);
+    assert(until_handed_back(0, 100, NULL) >= 0);
+    int dirty = bstate(0, 0) == SC_PFX_DIRTY || bstate(0, 1) == SC_PFX_DIRTY;
+    assert(dirty);
+    printf("CFXN READY|case=quick_reengage_after_fade|after_fade_dirty=%d|\n", dirty);
 }
 /* The largest step of the dry input itself (a transition to or from a bright signal can step that much on its own). */
 static float dry_step(void) {
@@ -1197,6 +1241,7 @@ int main(void) {
     test_hold_is_not_handed_back();
     test_pending_and_retain();
     test_start_wake_budget();
+    test_prepare_costs();
     test_rate_changes();
     test_handback_latency();
     test_bright_handovers();

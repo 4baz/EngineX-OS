@@ -2474,6 +2474,20 @@ static int cfx_any_style(void) {
                                   __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
 }
 
+/* A configured style can sit idle with every channel knob in the centre band.
+ * Keep the worker's short wake budget for an engaged knob or a DIRTY bank only;
+ * settings changes still arrive through inotify and are handled immediately. */
+static int cfx_any_knob_active(void) {
+    if (!cfx_installed || !cfx_ever_armed) return 0;
+    for (unsigned i = 0; i < CFX_CHANNELS; ++i) {
+        unsigned bits = __atomic_load_n(&cfx_knobs[i], __ATOMIC_ACQUIRE);
+        float v;
+        memcpy(&v, &bits, sizeof v);
+        if (cfx_amount(v) > 0.0f) return 1;
+    }
+    return 0;
+}
+
 /* The classic banks under the new engine: only for the styles it leaves to them (and the twins, once a new bank failed). */
 static int cfx_classic_wanted(int engine_new, int style, int slot, unsigned overrides) {
     if (!engine_new) return 1;
@@ -3053,7 +3067,7 @@ static void *lim_poll(void *arg) {
         int timeout_ms;
         if (!inotify_ok) {
             timeout_ms = 250;
-        } else if (cfx_any_dirty() || (cfx_installed && cfx_any_style()) ||
+        } else if (cfx_any_dirty() || cfx_any_knob_active() ||
                    px_any_active()) {
             timeout_ms = CFXN_POLL_ACTIVE_MS;
         } else if (cfx_installed || fx_selector_supported) {
