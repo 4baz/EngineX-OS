@@ -23,6 +23,12 @@ static int cfx_bound_enabled;
 #include <math.h>
 #include <sys/stat.h>
 
+/* A base-tree fail-before run carries this test file without the shared hook fix.  Keep the old
+ * worker value as the fallback so the regression fails at runtime instead of only at compile time. */
+#ifndef CFXN_POLL_ACTIVE_MS
+#define CFXN_POLL_ACTIVE_MS 80u
+#endif
+
 enum { N = 225, MAXB = 4096 };
 static float stock_gain = 0.25f;
 static unsigned stock_calls;
@@ -536,13 +542,17 @@ static void test_hold_is_not_handed_back(void) {
     assert(until_handed_back(0, 8000, NULL) >= 0); /* released the moment the hold is off and the tail is gone */
 }
 
-/* Pending: a style selected before the worker has made its bank plays stock, and the style in use stays until the bank is there. */
+/* Pending: a style selected before the worker has made its bank stays dry, and the style in use stays until the bank is there. */
 static void test_pending_and_retain(void) {
     world_reset();
-    claim(0);
     auto_poll = 0;
     publish(1, SC_PFX_FILTER, CFX_SLOT_ALL, 0);
     knob(0, 0.9f);
+    /* Color FX owns the knob before its bank is ready: stock Sweep FX must not run during the handover. */
+    unsigned stock_before = stock_calls;
+    run(0, 1, NULL);
+    assert(stock_calls == stock_before && cfxn[0].base_dry);
+    cfx_new_service(1, SC_PFX_FILTER, CFX_SLOT_ALL, 0); /* worker catches up after the first knob event */
     run(0, 60, NULL);
     assert(live(0));
     __atomic_store_n(&cfx_style, SC_PFX_REVERB, __ATOMIC_RELEASE); /* published without the worker: no READY reverb bank */
@@ -560,12 +570,21 @@ static void test_pending_and_retain(void) {
     __atomic_store_n(&cfx_engine_new, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_style, SC_PFX_CRUSH, __ATOMIC_RELEASE);
     knob(0, 0.9f);
-    assert(stock_blocks(0, 40) && !live(0));
+    assert(dry_blocks(0, 40) && !live(0)); /* the unprepared Color FX owns the off-centre knob; stock is bypassed */
     cfx_new_service(1, SC_PFX_CRUSH, CFX_SLOT_ALL, 0);
     run(0, 10, NULL);
     assert(live(0));
     knob(0, 0.5f);
     assert(until_handed_back(0, 8000, NULL) >= 0 && stock_blocks(0, 10));
+}
+
+/* The worker wake budget is part of the user-visible start path: one or two 225-frame
+ * blocks at 48 kHz is 4.7--9.4 ms.  Keep the bound in the same test binary as the
+ * pending-knob conflict check so a regression cannot silently restore the old 80 ms poll. */
+static void test_start_wake_budget(void) {
+    assert(CFXN_POLL_ACTIVE_MS <= 10u);
+    assert(CFXN_POLL_ACTIVE_MS >= 1u);
+    PR("Color FX active worker wake budget: %u ms\n", (unsigned)CFXN_POLL_ACTIVE_MS);
 }
 
 /* ---- 7. render rate changes ---- */
@@ -1177,6 +1196,7 @@ int main(void) {
     test_crossfade_length();
     test_hold_is_not_handed_back();
     test_pending_and_retain();
+    test_start_wake_budget();
     test_rate_changes();
     test_handback_latency();
     test_bright_handovers();

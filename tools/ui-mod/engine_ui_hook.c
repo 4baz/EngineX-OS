@@ -1993,6 +1993,7 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
 enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
+#define CFXN_POLL_ACTIVE_MS 8 /* Color FX must be ready within one or two 225-frame blocks (about 5--10 ms). */
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
 struct cfxn_chan {
     /* state: (generation << 2) | SC_PFX_DIRTY.. (atomic; the generation counts READY publications, so a bank the worker prepared
@@ -2275,9 +2276,11 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         unsigned word = 0;
         const int j = cfxn_find_ready(n, effect, rate, &word);
         if (j < 0) {
-            /* The worker is one poll behind: what was playing goes on until the bank starts, stock if stock was playing (its own
-             * effect then eases out under our fade-in), the dry input if it was not (stock's effect would step in and out). */
-            if (!n->base_dry) return 0;
+            /* The worker is one poll behind.  Color FX owns this knob as soon as it leaves centre, so do not let the stock
+             * Sweep FX run during bank preparation: that was the audible Filter-vs-Color-FX conflict on NH08 and the other
+             * mixer families.  The dry signal is continuous until the prepared bank is taken, then the normal fade-in starts. */
+            if (amount == 0.0f) return 0;
+            n->base_dry = 1;
             if (frames > CFXN_MAXF) return 0;
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
@@ -3052,7 +3055,7 @@ static void *lim_poll(void *arg) {
             timeout_ms = 250;
         } else if (cfx_any_dirty() || (cfx_installed && cfx_any_style()) ||
                    px_any_active()) {
-            timeout_ms = 80;
+            timeout_ms = CFXN_POLL_ACTIVE_MS;
         } else if (cfx_installed || fx_selector_supported) {
             timeout_ms = 900;
         } else {
