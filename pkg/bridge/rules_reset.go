@@ -406,7 +406,9 @@ func dropStaleStageKeys(ctx context.Context, mount string, view *View, uuid stri
 
 // A rules bump clears Built and the export stamp in window.open. Do not
 // require ExportRefresh: it describes a different event (a re-export).
-const previousOffsetRules = rbstate.Rules - 1
+// Rules 7 is the last coordinate migration. Rules 9 changes grid conversion,
+// so Rules 8 rows must not be mistaken for the old offset coordinate system.
+const previousOffsetRules = 7
 
 type migrateOutcome uint8
 
@@ -557,7 +559,10 @@ func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next engi
 	// The legacy trim is only a hypothesis. migrateKept must verify the
 	// old render against the recorded digest AND the grid in SQLite.
 	rt.StartOffsetSamples = info.RekordboxOffset()
-	old, err = enginedb.EncodePerformance(rt, a)
+	// On-demand mount repair runs in the deck hook window. Preserve source
+	// coordinates here; Rules 9 reconversion is reserved for the background
+	// import and must not extend a UI-facing mount request.
+	old, err = enginedb.EncodePerformanceOnDemand(rt, a)
 	if err != nil {
 		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
@@ -570,7 +575,7 @@ func (w *window) renderRulePair(t *rbstate.Track, vt *ViewTrack) (old, next engi
 		}
 	}
 	rt.StartOffsetSamples = nextOffset
-	next, err = enginedb.EncodePerformance(rt, a)
+	next, err = enginedb.EncodePerformanceOnDemand(rt, a)
 	if err != nil {
 		return enginedb.Performance{}, enginedb.Performance{}, migrateDeferred
 	}
