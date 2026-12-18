@@ -1054,7 +1054,10 @@ int main(int argc, char **argv) {
         // 1. Unstaged track with NO stage directory at all fills on demand over AF_UNIX and creates filled.jsonl with wr + wrnm.
         long long od1 = track(db, "../Contents/OnDemand1.mp3", 1, 1);
         out_id = 0;
+        clock_gettime(CLOCK_MONOTONIC, &a);
         const char *od_res = load_path(db, "../Contents/OnDemand1.mp3", -1, &out_id);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double healthy_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
         assert(starts(od_res, "filled on-demand (") && out_id == od1);
         assert(!strcmp(text(db, ROW, od1), FILLED));
         assert(mock.requests == 1);
@@ -1142,7 +1145,7 @@ int main(int argc, char **argv) {
         clock_gettime(CLOCK_MONOTONIC, &b);
         double default_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
         assert(default_ms < 200.0 && !strcmp(text(db, ROW, od_default), INSERTED) && sqlite3_get_autocommit(db) == 1);
-        fprintf(stderr, "rekordbox on-demand busy default: %.1f ms\n", default_ms);
+        fprintf(stderr, "rekordbox on-demand healthy: %.1f ms busy default: %.1f ms\n", healthy_ms, default_ms);
         // Let the deliberately slow mock finish its abandoned request before
         // the following coalescing test reuses the listener.
         struct timespec slow_done = {0, 450000000L};
