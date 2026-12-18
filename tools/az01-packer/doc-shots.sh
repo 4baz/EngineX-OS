@@ -228,15 +228,17 @@ code = open(sys.argv[1], encoding="utf-8").read().strip()
 opened = [i for i in os.environ.get("DOC_SHOT_CONSOLE_OPEN", "").split(",") if i.strip()]
 # DOC_SHOT_CONSOLE_CLICK="id": console buttons tapped 2.5 s after the page loaded (stemsRefreshBtn lists the Stems)
 clicked = [i for i in os.environ.get("DOC_SHOT_CONSOLE_CLICK", "").split(",") if i.strip()]
+# DOC_SHOT_CONSOLE_JS: a script run 2.5 s after the page loaded (for example choosing a Performance Mode level to show its dialog)
+extra_js = os.environ.get("DOC_SHOT_CONSOLE_JS", "")
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         c = http.client.HTTPConnection("127.0.0.1", 8080, timeout=20)
         c.request("GET", self.path, headers={"Cookie": "stream_sync=" + code})
         r = c.getresponse(); body = r.read()
-        if (opened or clicked) and r.getheader("Content-Type", "").startswith("text/html"):
+        if (opened or clicked or extra_js) and r.getheader("Content-Type", "").startswith("text/html"):
             script = ("<script>addEventListener('load',()=>{for(const id of %s){const d=document.getElementById(id);if(d)d.open=true}"
-                      "setTimeout(()=>{for(const id of %s){const b=document.getElementById(id);if(b)b.click()}},2500)})</script>"
-                      % (repr(opened), repr(clicked)))
+                      "setTimeout(()=>{for(const id of %s){const b=document.getElementById(id);if(b)b.click()}%s},2500)})</script>"
+                      % (repr(opened), repr(clicked), ";" + extra_js if extra_js else ""))
             body = body.replace(b"</html>", script.encode() + b"</html>", 1)   # the console page has no </body>
         self.send_response(r.status)
         for k, v in r.getheaders():
@@ -474,6 +476,10 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 # centre the Global Color FX Style row, which lists the new styles after the classic ones.
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Playback", "播放", "Reproducción"]'; rows='["Global Color FX Style", "全局 Color FX 风格", "全域 Color FX 風格", "Estilo Color FX global"]'
+            elif [ "$page" = layer ]; then
+                # Profile -> Playback on a player: the Layer A / B Output stepper rows
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["Layer A Output", "Layer A 输出模式", "Layer A 輸出模式", "Salida Layer A"]'
             else
                 tabs='["Services", "服务", "服務"]'; rows='["Remote Load (LAN API)", "远程加载（局域网 API）", "遠端載入（區域網路 API）"]'
             fi
@@ -604,6 +610,18 @@ for language in ('en', 'zh-CN', 'zh-TW'):
         Image.open(raw/f'{language}-profile-{page}.png').convert('RGB').save(out)
         print(f"Updated: {out}")
 PY
+    exit 0
+fi
+
+if [ "${DOC_SHOT_PERF_CONFIRM:-0}" = 1 ]; then
+    echo "==> Probing the Performance Mode confirm (${DOC_SHOT_PERF_MODE:-club})..."
+    sed "s/@MODE@/${DOC_SHOT_PERF_MODE:-club}/g" "$REPO/tools/az01-packer/perf-confirm-probe.qml" > "$W/probe.qml"
+    for spec in ${DOC_SHOT_PERF_LANGS:-en:en zh-Hans:zh-CN}; do
+        pack=${spec%%:*}; language=${spec#*:}
+        unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-perf-${DOC_SHOT_PERF_MODE:-club}.png"
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$language-perf-${DOC_SHOT_PERF_MODE:-club}.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
+            grep -a "PERFUI\|QML\|qrc:\|TypeError\|ReferenceError" "$W/engine-$pack.log" > "$DOC_SHOT_RAW_DIR/engine-$pack-perf-${DOC_SHOT_PERF_MODE:-club}.log" 2>/dev/null || true; }
+    done
     exit 0
 fi
 
