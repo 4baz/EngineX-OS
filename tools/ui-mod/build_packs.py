@@ -16329,19 +16329,18 @@ def edits(dev: bool):
         prefs + "Entries/Base/ListEntry.qml": [
             ("    property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n",
              # Measured, not estimated: the stock Button is a Text in Style.fontH2 plus 12 + 12 px padding, so a
-             # hidden Text per option gives its exact width (FontMetrics.advanceWidth came out 7-12 px short).
-             "    property int scMeasureTick: 0\n"
+             # hidden Text per option gives its exact width (FontMetrics.advanceWidth came out 7-12 px short). scNeed reads each
+             # Text's implicitWidth, so it follows a late translation by itself; a counter bumped from onImplicitWidthChanged while
+             # scNeed reads it is a binding loop (5404: Engine logged 174 per language and left scNeed stale, which elided labels).
              "    Repeater {\n"
              "        id: scMeasure\n"
              "        model: entry.values\n"
-             "        onItemAdded: ++entry.scMeasureTick\n"
-             "        Text { visible: false; font: Style.fontH2; text: (typeof root !== \"undefined\" && root && root.scT) ? root.scT(modelData) : modelData; onImplicitWidthChanged: ++entry.scMeasureTick }\n"
+             "        Text { visible: false; font: Style.fontH2; text: (typeof root !== \"undefined\" && root && root.scT) ? root.scT(modelData) : modelData }\n"
              "    }\n"
              "    readonly property int scCount: entry.values ? entry.values.length : 0\n"
              "    readonly property var scNeed: {\n"
-             "        const measureTick = entry.scMeasureTick\n"
              "        const out = []\n"
-             "        for (let i = 0; i < scCount && scMeasure.count === scCount && measureTick >= 0; ++i)\n"
+             "        for (let i = 0; i < scCount && scMeasure.count === scCount; ++i)\n"
              "            out.push(Math.max(54, Math.ceil(scMeasure.itemAt(i).implicitWidth) + 26))\n"
              "        return out\n"
              "    }\n"
