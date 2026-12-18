@@ -3454,16 +3454,72 @@ device = {{
     }}
 }};
 const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
-assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0, b: 0, a: 1 }}, b)), [48, 32, 32, 32, 32, 32]);
-assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 1, b: 1, a: 1 }}, b)), [63, 42, 42, 42, 42, 42]);
+// #475 round 2 (re-reported on r5): 80/60 % one level down, 50 % and below the lowest lit level (was level 2 for
+// every step below 100 %, which the reporter could hardly tell from 100 %). Off stays off, level 1 stays 1.
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0, b: 0, a: 1 }}, b)), [48, 32, 32, 16, 16, 16]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 1, b: 1, a: 1 }}, b)), [63, 42, 42, 21, 21, 21]);
 assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 0.3, g: 0, b: 0, a: 1 }}, b)), [16, 16, 16, 16, 16, 16]);
 assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 0, g: 0, b: 0, a: 1 }}, b)), [0, 0, 0, 0, 0, 0]);
-assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0.5, b: 0, a: 1 }}, b)), [56, 36, 36, 36, 36, 36]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0.5, b: 0, a: 1 }}, b)), [56, 36, 36, 20, 20, 20]);
 console.log("jp21 pad brightness PASS");
 """
         res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("jp21 pad brightness PASS", res.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_jp21_pad_brightness_keeps_stock_pad_states_apart_issue475(self):
+        # #475 round 2: the SC LIVE 4 sends each pad colour as 2 bits per channel in a NoteOn velocity and has no
+        # dimming command (its panel firmware takes only SysEx 04/42/60/79). Stock already uses all three lit levels:
+        # a set hot cue in its colour at level 3, an empty pad in Config.device.rgbPadOffColor #6F6F6F (level-1 grey),
+        # Roll's active size at level 3 next to the others at Qt.darker (level 2). Pad LED Brightness must give the
+        # brightest, a dimmer and the dimmest look the panel has, keep those states apart where the levels allow, and
+        # never turn a lit pad off. r5 put every step below 100 % at level 2 for all of them.
+        old = bp.ROOT
+        bp.ROOT = "Skins/Embedded/"
+        try:
+            coa_edits = bp.edits(False)["airAssignments/OutputAssignment/ColorOutputAssignment.qml"]
+        finally:
+            bp.ROOT = old
+        chunk = next(new for _, new in coa_edits if "function scScaled()" in new)
+        fn_scaled = chunk[chunk.index("function scScaled()"):]
+        js = f"""
+const assert = require('node:assert/strict');
+const Qt = {{ rgba: (r, g, b, a) => ({{ r, g, b, a }}) }};
+let outputColor = null, scBrightness = 1;
+const device = {{
+    colorToMidiVelocity(color) {{
+        let squash = val => Math.min(Math.floor(val * 1.5 * 0b11), 0b11);
+        return (squash(color.r) << 4) + (squash(color.g) << 2) + squash(color.b);
+    }}
+}};
+{fn_scaled}
+const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
+const lvl = v => Math.max(v >> 4 & 3, v >> 2 & 3, v & 3);
+const cue = {{ r: 1, g: 0, b: 0, a: 1 }}, empty = {{ r: 0x6f / 255, g: 0x6f / 255, b: 0x6f / 255, a: 1 }};
+const rollOn = {{ r: 0, g: 1, b: 0, a: 1 }}, rollOff = {{ r: 0, g: 0x80 / 255, b: 0, a: 1 }};
+const steps = [1, 0.8, 0.6, 0.4, 0.2];
+// A set cue: three looks, brightest to dimmest.
+assert.deepEqual(steps.map(b => lvl(vel(cue, b))), [3, 2, 2, 1, 1]);
+// An empty pad stays the stock grey, never off and never brighter than a set cue.
+for (const b of steps) {{ assert.equal(vel(empty, b), 21); assert.ok(lvl(vel(cue, b)) >= lvl(vel(empty, b))); }}
+// The four cue colours the stock 5.4.0 JP21 Engine sent in the sandbox (velocities 60, 56, 55, 49 at 100 %) never
+// look like the empty pad (21), and keep their hue family at the lowest level (55 pink is (1,0,1), not grey).
+const cues = [{{ r: 1, g: 1, b: 0, a: 1 }}, {{ r: 1, g: 0.5, b: 0, a: 1 }}, {{ r: 1, g: 0.3, b: 1, a: 1 }}, {{ r: 1, g: 0, b: 0.3, a: 1 }}];
+assert.deepEqual(cues.map(c => vel(c, 1)), [60, 56, 55, 49]);
+assert.deepEqual(cues.map(c => vel(c, 0.6)), [40, 36, 38, 33]);
+assert.deepEqual(cues.map(c => vel(c, 0.2)), [20, 20, 17, 16]);
+for (const c of cues) for (const b of steps) assert.notEqual(vel(c, b), 21, 'cue ' + JSON.stringify(c) + ' at ' + b);
+// Roll: the active size stays brighter than the others at 100, 80 and 60 % (r5 made them equal below 100 %).
+for (const b of [1, 0.8, 0.6]) assert.ok(lvl(vel(rollOn, b)) > lvl(vel(rollOff, b)), 'roll at ' + b);
+// Nothing lit goes dark at any step.
+for (const c of [cue, empty, rollOn, rollOff, {{ r: 1, g: 0.5, b: 0, a: 1 }}, {{ r: 0.3, g: 0.3, b: 1, a: 1 }}])
+    for (const b of steps) assert.ok(vel(c, b) > 0);
+console.log("jp21 pad states PASS");
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("jp21 pad states PASS", res.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_pad_brightness_property_round_trip(self):
