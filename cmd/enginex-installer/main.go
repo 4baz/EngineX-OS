@@ -1538,9 +1538,9 @@ func modeBGen1(ctx context.Context, o *options, session *updateSession, m model)
 const (
 	azID         = "1cc5:2027"
 	azPrime4G2ID = "15e4:d014"
-	// 96 MiB stays a single ext4 block group with a 4 MiB journal (85.79 MiB usable, vs 55.81 MiB
-	// at 64 MiB) so deduplicated Gen-2 armhf (~63.8 MiB) and AZ04 (~58.3 MiB) payloads fit with
-	// >20 MiB margin before first-boot enginex-data-grow expands /data to the full partition (#244).
+	// 96 MiB is the minimum fresh transfer image.  The actual size is raised from
+	// the verified bundle when a future payload needs it; a 64 MiB image has only
+	// about 14,287 free 4 KiB blocks before injection and is unsafe for r5.
 	azDataSize = 96 << 20
 )
 
@@ -1652,7 +1652,19 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 	if err != nil {
 		return err
 	}
-	img, fresh, err := buildImage(ctx, o, b, azDataSize, "data-enginex.img", "data")
+	if o.Backup != "" {
+		return errors.New("Firmware Update Mode uses a fresh data image; --userdata-backup is only supported by fastboot Mode B, nothing flashed")
+	}
+	imageSize, err := azDataImageSize(ctx, b)
+	if err != nil {
+		return fmt.Errorf("size the fresh data image: %w", err)
+	}
+	// Mode C is a destructive transfer of a fresh /data image.  A supplied
+	// userdata backup belongs to fastboot Mode B; accepting it here recreated
+	// the old 64 MiB/one-block-short failure when that backup was reused.
+	freshOpts := *o
+	freshOpts.Backup = ""
+	img, fresh, err := buildImage(ctx, &freshOpts, b, imageSize, "data-enginex.img", "data")
 	if err != nil {
 		return err
 	}

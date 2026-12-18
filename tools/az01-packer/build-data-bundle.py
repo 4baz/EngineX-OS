@@ -1157,6 +1157,35 @@ cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf i
 [ ! -f model ] || cp model "$stage/bundle/"
 tar -C "$stage/ui" -xf ui-packs.tar
 [ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
+# Keep unchanged regular files as hard links into the staged generation.  The
+# old generation is moved into .install-old for rollback, so the link keeps its
+# blocks alive for both generations without allocating a second copy.  Changed
+# files still get a private staged inode and retain the same rollback boundary.
+dedupe_stage() {
+    ds_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null || echo x; }
+    ds_part=
+    for ds_part in bundle ui/packs ui/icons ui/keyboard_layouts; do
+        [ -d "$stage/$ds_part" ] || continue
+        find "$stage/$ds_part" -type f -print 2>/dev/null | while IFS= read -r ds_new; do
+            ds_rel=${ds_new#"$stage/$ds_part/"}
+            ds_old="$dest/$ds_part/$ds_rel"
+            # Keep rollback control scripts and identity markers independent;
+            # recovery may inspect or replace them while the staged generation
+            # must remain untouched.
+            case "$ds_rel" in
+                boot-activate.sh|install.sh|uninstall.sh|version.txt|release-tag|model|alsa-dir|SHA256SUMS) continue ;;
+            esac
+            [ -f "$ds_old" ] && [ ! -L "$ds_old" ] || continue
+            [ "$(ds_mode "$ds_old")" = "$(ds_mode "$ds_new")" ] || continue
+            cmp -s "$ds_old" "$ds_new" || continue
+            ds_link="$ds_new.link.$$"
+            rm -f "$ds_link" || continue
+            ln "$ds_old" "$ds_link" 2>/dev/null || { rm -f "$ds_link"; continue; }
+            mv -f "$ds_link" "$ds_new" || { rm -f "$ds_link"; continue; }
+        done
+    done
+}
+dedupe_stage
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
 # Recovery trusts every file in .install-old. Do not publish even a partial
 # backup (e.g. after ENOSPC) until the marker and ALSA copies all succeeded.

@@ -224,6 +224,29 @@ func TestPreflightTracksPeakInExecutionOrder(t *testing.T) {
 	mustCheck(t, img3)
 }
 
+func TestApplyKeepsAnUnchangedFileInPlace(t *testing.T) {
+	img, _ := newImage(t, 64<<20, "data")
+	data := pattern(8192, 7)
+	e := memEntry("keep.bin", 0o644, data)
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := img.fs.lstat("keep.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := img.fs.lstat("keep.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.num != second.num {
+		t.Fatalf("unchanged file inode changed from %d to %d", first.num, second.num)
+	}
+}
+
 func TestPlanRejectsParentChildConflicts(t *testing.T) {
 	cases := map[string]ChangeSet{
 		"file-and-dir-below": {Files: []Entry{memEntry("a", 0o644, []byte("x"))}, Directories: []string{"a/b"}},

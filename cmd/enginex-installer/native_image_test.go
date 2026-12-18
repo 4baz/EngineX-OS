@@ -294,3 +294,43 @@ func TestModeCImageBudgetMarginAndOverflowRefusal(t *testing.T) {
 		}
 	})
 }
+
+func TestAZDataImageSizeHasFreshMinimumAndPayloadMargin(t *testing.T) {
+	bundle := buildBundle(t, "SYSTEMONE", "5.4.0.3")
+	b, err := readBundle(ctxT(t), bundle.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, err := azDataImageSize(ctxT(t), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size < azDataSize || size%4096 != 0 {
+		t.Fatalf("fresh AZ04 image size = %d, want >= %d and 4 KiB aligned", size, azDataSize)
+	}
+}
+
+func TestLegacy64MiBModeCIsOneBlockShort(t *testing.T) {
+	const blocks = 14328
+	data := make([]byte, blocks*4096)
+	entry := ext4.Entry{Path: "enginex/ui/r5-payload.bin", Mode: 0o644, Size: int64(len(data)),
+		SHA256: sha256.Sum256(data), Open: func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(data)), nil
+		}}
+	legacy, err := ext4.Create(ctxT(t), filepath.Join(t.TempDir(), "legacy-64.img"), ext4.CreateOptions{Size: 64 << 20, Label: "data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if err := legacy.Apply(ctxT(t), ext4.ChangeSet{Directories: []string{"enginex", "enginex/ui"}, Files: []ext4.Entry{entry}}); !errors.Is(err, ext4.ErrNoSpace) {
+		t.Fatalf("legacy 64 MiB image error = %v, want ErrNoSpace", err)
+	}
+	fresh, err := ext4.Create(ctxT(t), filepath.Join(t.TempDir(), "fresh.img"), ext4.CreateOptions{Size: azDataSize, Label: "data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if err := fresh.Apply(ctxT(t), ext4.ChangeSet{Directories: []string{"enginex", "enginex/ui"}, Files: []ext4.Entry{entry}}); err != nil {
+		t.Fatalf("fresh %d MiB image: %v", azDataSize>>20, err)
+	}
+}

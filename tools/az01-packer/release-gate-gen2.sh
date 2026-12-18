@@ -233,6 +233,30 @@ run_unit() { # <unit name> [drop-in...]: ExecStart under the unit's Environment 
 }
 unit_env_array() { mapfile -d '' "$1" < <(python3 -I "$TOOL" unit-env --root "$R" "${@:2}"); }
 
+seed_realistic_data() {
+    # Stock first boot leaves these Engine databases and account state on /data;
+    # keep them beside the installed bundle so the gate exercises the same
+    # replacement and rollback pressure as a used deck.  The larger media file
+    # is EngineX-owned test content and is removed with the gate work directory.
+    local e="$W/datamnt/AppDataUser/AIR Music Technology/Engine"
+    mkdir -p "$e/Engine Library/Database2" "$e/.cache/qml" "$W/datamnt/Music"
+    python3 -I - "$e/Engine Library/Database2" <<'PY'
+import pathlib, sqlite3, sys
+root = pathlib.Path(sys.argv[1])
+for name, ddl in {
+    'fsm.db': 'create table if not exists fsm (id integer primary key, path text)',
+    'hm.db': 'create table if not exists History (id integer primary key, title text)',
+}.items():
+    db = sqlite3.connect(root / name)
+    db.execute(ddl)
+    db.commit()
+    db.close()
+PY
+    printf '{}\n' > "$W/datamnt/StreamingAccounts.json"
+    printf 'stock-qml-cache\n' > "$e/.cache/qml/stock.qmlc"
+    dd if=/dev/zero of="$W/datamnt/Music/typical-user-track.flac" bs=1M count=8 status=none
+}
+
 # --- phase: one boot of the stock rootfs with /data, PID 1 of its own pid + mount namespace ---
 phase() {
     local name=$1 R=$W/root
@@ -716,6 +740,7 @@ inner() {
     python3 -I "$W/mock/server.py" "$W/mock" "$W/tls/leaf.pem" "$W/tls/leaf.key" 2> "$W/mock.log" &
     # shellcheck disable=SC2064
     trap "kill $! 2>/dev/null" EXIT
+    seed_realistic_data
     wait_for 30 curl -sf --cacert "$W/tls/ca.pem" --resolve api.github.com:443:127.0.0.1 \
         https://api.github.com/repos/Cd1s/EngineX-OS/releases/latest -o /dev/null || { fail "TLS GitHub mock"; return; }
 
@@ -822,7 +847,14 @@ case $(head -c 4 "$W/stock.raw" | od -An -tx1 | tr -d ' ') in
     *) mv "$W/stock.raw" "$W/stock.ext" ;;
 esac
 rm -f "$W/stock.raw"
-truncate -s 2G "$W/data.img"; mkfs.ext4 -F -q -L az01-data "$W/data.img"
+DATA_BYTES=2G
+if [ "$AZ04" = 1 ]; then
+    # PRIME 4 G2 and SYSTEM ONE both report mmcblk0p12 = 21,812,719 KiB
+    # (22,336,224,256 bytes; 5,453,179 4 KiB blocks).
+    DATA_BYTES=${GATE_AZ04_DATA_BYTES:-22336224256}
+fi
+truncate -s "$DATA_BYTES" "$W/data.img"; mkfs.ext4 -F -q -L az01-data "$W/data.img"
+note "sandbox: realistic /data image size ${DATA_BYTES} bytes (AZ04 partition when applicable)"
 
 # Host-side helpers: a stems-probe for the deck's CPU, the Rekordbox fixture, and the internal Engine library.
 [ -r /etc/profile.d/buildtools.sh ] && . /etc/profile.d/buildtools.sh
