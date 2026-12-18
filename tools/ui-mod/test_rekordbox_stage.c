@@ -1129,6 +1129,41 @@ int main(int argc, char **argv) {
         mock.delay_ms = 0;
         pthread_mutex_unlock(&mock.mu);
 
+        // 7b. Production's default deadline is UI-safe even when stream-sync is busy.
+        // This fails with the old 1500 ms default and proves the stock fallback is prompt.
+        long long od_default = track(db, "../Contents/OnDemandDefaultTimeout.mp3", 1, 1);
+        pthread_mutex_lock(&mock.mu);
+        mock.status = 200;
+        mock.delay_ms = 400;
+        pthread_mutex_unlock(&mock.mu);
+        sc_rbs_ondemand_timeout_ms = 0;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        assert(!strcmp(load_path(db, "../Contents/OnDemandDefaultTimeout.mp3", -1, &out_id), "ondemand fetch failed"));
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double default_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+        assert(default_ms < 200.0 && !strcmp(text(db, ROW, od_default), INSERTED) && sqlite3_get_autocommit(db) == 1);
+        fprintf(stderr, "rekordbox on-demand busy default: %.1f ms\n", default_ms);
+        // Let the deliberately slow mock finish its abandoned request before
+        // the following coalescing test reuses the listener.
+        struct timespec slow_done = {0, 450000000L};
+        nanosleep(&slow_done, NULL);
+        sc_rbs_ondemand_timeout_ms = 1500;
+        pthread_mutex_lock(&mock.mu);
+        mock.delay_ms = 0;
+        pthread_mutex_unlock(&mock.mu);
+
+        // An absent service is rejected before any socket wait.
+        long long od_absent = track(db, "../Contents/OnDemandAbsent.mp3", 1, 1);
+        const char *saved_sock = sc_rbs_ondemand_sock;
+        sc_rbs_ondemand_sock = "/tmp/enginex-rb-ondemand-absent.sock";
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        assert(!strcmp(load_path(db, "../Contents/OnDemandAbsent.mp3", -1, &out_id), "skipped (nothing staged for this library)"));
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double absent_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+        assert(absent_ms < 50.0 && !strcmp(text(db, ROW, od_absent), INSERTED));
+        fprintf(stderr, "rekordbox on-demand absent: %.1f ms\n", absent_ms);
+        sc_rbs_ondemand_sock = saved_sock;
+
         // 8. RT thread safety guard (SCHED_RR): immediate bailout, 0 SQL, 0 IPC.
         long long od_rt = track(db, "../Contents/OnDemandRT.mp3", 1, 1);
         reqs_before = mock.requests;
