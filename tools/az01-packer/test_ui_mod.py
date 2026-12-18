@@ -3203,6 +3203,183 @@ console.log('FX481 real-sequence replay PASS loads=120 brightness=100,50 pulses=
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("FX481 real-sequence replay PASS", res.stdout)
 
+    @staticmethod
+    def _fx_group_patch():
+        rel = "ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml"
+        return "\n".join(new for _old, new in bp.edits(False)[rel])
+
+    def test_djfx_activate_publishes_the_channels_its_one_button_switches_issue481(self):
+        # #481 round 4: the stock FX button of SC LIVE 2/4 and PRIME GO toggles DJFx/Active of every channel in
+        # fxConfig.channelNames (isGlobal: one button, several channels). The patched DJFxActivate.qml publishes that
+        # set from the stock assignment; boards with one button per channel or per FX unit publish nothing.
+        patch = self._fx_group_patch()
+        body = extract_qml_js_block(patch, "readonly property int scFxGroup: {")
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXFxGroup")', patch)
+        self.assertIn("p.translator.value = module.scFxGroup / 32", patch)
+        self.assertIn("running: module.scFxGroup !== 0", patch)
+        main = bp.SERVICES_MAIN
+        self.assertIn('Planck.createProperty("EngineXFxGroup", 0.0, 0)', main)
+        self.assertIn("Math.round(scFxGroupProp.translator.value * 32) & 31", main)
+        # The FX sections of the stock 5.4.0 <board>_Controller_Assignments.qml files: channelNames and the number of
+        # DJFxActivate buttons (JC11/JC11S/JP24 are per FX unit; JC16 and the Mixstreams have one per channel).
+        boards = {
+            "JP21": (["Channel3", "Channel1", "Channel2", "Channel4", "Main"], 1, 31),
+            "JP20": (["Channel1", "Channel2", "Main"], 1, 19),
+            "JP11": (["Channel1", "Channel2"], 1, 3),
+            "JP11S": (["Channel1", "Channel2"], 1, 3),
+            "JC11": (["1"], 1, 0),
+            "JC16": (["Channel1"], 1, 0),
+            "NH08": (["Channel1", "Channel2"], 2, 0),
+        }
+        script = "const assert = require('assert');\n"
+        for board, (names, count, want) in boards.items():
+            script += f"""
+{{
+  const fxConfig = {{ channelNames: {json.dumps(names)} }};
+  const module = {{ isGlobal: fxConfig.channelNames.length !== {count} }};
+  const mask = (function () {{ {body} }})();
+  assert.strictEqual(mask, {want}, '{board}');
+  assert.strictEqual(Math.round((mask / 32) * 32) & 31, {want}, '{board} survives the 0..1 property');
+}}
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_fx_off_on_load_switches_a_shared_fx_button_like_its_press_issue481(self):
+        # #481 round 4 (re-reported on v5.4.0.3-r5): the SC LIVE 4 FX LED kept flashing after FX Off on Track Load.
+        # Stock JP21: one FX button (note 26) toggles DJFx/Active of Channel3, 1, 2, 4 and Main together, the FX
+        # assign switch picks the one channel that hears it, and the button's LED shows Channel3's Active (flashing
+        # while on, 1 when off). Turning off only the loaded deck's channel left Channel3 on (LED flashing) and the
+        # channels out of step (the next press switched the deck on and the LED off). After a load the FX must be in
+        # exactly the state a press of the FX button leaves, and nothing may change when the FX is not on that deck.
+        main = bp.SERVICES_MAIN
+        clear = extract_qml_js_block(main, "function scClearLoadedFx(")
+        # The group mask comes from the stock assignment (see the test above): JP21 31, JP20 19, PRIME GO 3.
+        paths = extract_qml_js_block(main, "function scFxGroupPaths(") if "function scFxGroupPaths(" in main else "{ return [] }"
+        script = f"""
+const assert = require('assert');
+const masks = {{ 'Channel3,Channel1,Channel2,Channel4,Main': 31, 'Channel1,Channel2,Main': 19, 'Channel1,Channel2': 3, 'Channel1': 0 }};
+function board(names, assign) {{
+  const st = {{}};
+  for (const n of names) st[n] = {{ active: false, assigned: false }};
+  const tr = {{}};
+  for (const n of names) {{
+    tr['/Engine/Mixer/' + n + '/DJFx/Active'] = {{ get state() {{ return st[n].active; }}, set state(v) {{ st[n].active = !!v; }} }};
+    tr['/Engine/Mixer/' + n + '/DJFx/Assigned'] = {{ get state() {{ return st[n].assigned; }}, set state(v) {{ st[n].assigned = !!v; }} }};
+  }}
+  let replays = 0;
+  const root = {{ scFxOffOnLoad: true, scUiLoaded: true, scHasMixer: true,
+    scFxGroup: masks[names.join(',')],
+    scTr(p) {{ return tr[p] || null; }},
+    scFxGroupPaths(group) {{ {paths} }},
+    scRequestFxLedReplay() {{ replays++; return true; }} }};
+  function scClearLoadedFx(deck) {{ {clear} }}
+  return {{
+    st, root, names,
+    load(deck) {{ scClearLoadedFx(deck); }},
+    // FxActivate (force.auto): the one button toggles every listed channel.
+    press() {{ for (const n of names) st[n].active = !st[n].active; }},
+    assignSwitch(name) {{ for (const n of names) {{ st[n].active = false; st[n].assigned = n === name; }} }},
+    assignButtons(set) {{ for (const n of names) st[n].assigned = set.indexOf(n) >= 0; }},
+    // The stock FX Enable LED of a global button shows the first channel: flashing while on, dim (1) when off.
+    led() {{ return st[names[0]].active ? 'flash' : 'dim'; }},
+    snap() {{ return JSON.stringify(st); }},
+    replays() {{ return replays; }},
+  }};
+}}
+for (const [label, names] of [['JP21', ['Channel3', 'Channel1', 'Channel2', 'Channel4', 'Main']], ['JP20', ['Channel1', 'Channel2', 'Main']]]) {{
+  for (const deck of [1, 2]) {{
+    const b = board(names, 'switch');
+    // The reference: FX on this deck, then off with the FX button.
+    b.assignSwitch('Channel' + deck); b.press();
+    assert.strictEqual(b.led(), 'flash', label + ' FX on flashes');
+    b.press();
+    const pressedOff = b.snap(), pressedLed = b.led();
+    for (let n = 0; n < 30; n++) {{
+      b.press();
+      assert.strictEqual(b.led(), 'flash');
+      b.load(deck);
+      assert.strictEqual(b.snap(), pressedOff, label + ' load ' + n + ' leaves the FX as a press of the FX button');
+      assert.strictEqual(b.led(), pressedLed, label + ' LED is dim after the load, as after a press');
+      // A press right after the load turns the FX on again, on every channel together.
+      b.press();
+      assert.strictEqual(b.led(), 'flash', label + ' next press turns the FX on');
+      for (const ch of names) assert.strictEqual(b.st[ch].active, true);
+      b.press();
+    }}
+    assert.strictEqual(b.replays(), 0, 'the stock LED follows by itself; no replay is pulsed');
+    // FX on another channel or on Main: loading this deck changes nothing.
+    for (const other of names.filter(n => n !== 'Channel' + deck)) {{
+      b.assignSwitch(other); b.press();
+      const before = b.snap();
+      b.load(deck);
+      assert.strictEqual(b.snap(), before, label + ' FX on ' + other + ' untouched by a load on deck ' + deck);
+      assert.strictEqual(b.led(), 'flash');
+      b.press();
+    }}
+    // FX off: nothing to do.
+    b.assignSwitch('Channel' + deck);
+    const off = b.snap();
+    b.load(deck);
+    assert.strictEqual(b.snap(), off);
+    // The setting off: stock behaviour, the FX stays on.
+    b.press(); b.root.scFxOffOnLoad = false;
+    const on = b.snap();
+    b.load(deck);
+    assert.strictEqual(b.snap(), on);
+  }}
+}}
+{{
+  // PRIME GO: assign buttons, both decks may hear the FX. Shared with the other deck: leave it alone (#468).
+  const b = board(['Channel1', 'Channel2'], 'buttons');
+  b.assignButtons(['Channel1', 'Channel2']); b.press();
+  const shared = b.snap();
+  b.load(1);
+  assert.strictEqual(b.snap(), shared, 'FX shared with deck 2 stays on');
+  b.assignButtons(['Channel1']); // the FX is still on, now on deck 1 alone
+  const ref = (() => {{ const c = board(['Channel1', 'Channel2'], 'buttons'); c.assignButtons(['Channel1']); c.press(); c.press(); return c.snap(); }})();
+  b.load(1);
+  assert.strictEqual(b.snap(), ref, 'deck 1 alone: off as a press');
+}}
+{{
+  // One button per channel (no group published): the loaded channel only, as before, with the replay pulse.
+  const b = board(['Channel1'], 'switch');
+  b.root.scFxGroup = 0;
+  b.st.Channel1.active = true;
+  b.load(1);
+  assert.strictEqual(b.st.Channel1.active, false);
+  assert.strictEqual(b.replays(), 1);
+}}
+console.log('FX481 group PASS');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("FX481 group PASS", res.stdout)
+
+    def test_djfx_activate_replay_never_repeats_a_value_the_panel_has_issue481(self):
+        # The stock FX Enable LED sends every ledValue change itself; the r5 replay pulse made it send the same value
+        # a second time. The trace after FX Off on Track Load must equal the trace after a press of the FX button.
+        patch = self._fx_group_patch()
+        self.assertIn("property int scSent: -1", patch)
+        self.assertIn("scSent = ledValue\n", patch)
+        self.assertIn("if (target && target.state && fxLEDOutput.scSent !== fxLEDOutput.ledValue) fxLEDOutput.send()", patch)
+        script = """
+const assert = require('assert');
+const sent = [];
+const fxLEDOutput = { ledValue: 127, scSent: -1, send() { this.scSent = this.ledValue; sent.push(this.ledValue); } };
+const target = { state: false };
+function onStateChanged() { if (target && target.state && fxLEDOutput.scSent !== fxLEDOutput.ledValue) fxLEDOutput.send() }
+fxLEDOutput.send();                    // Component.onCompleted
+fxLEDOutput.ledValue = 1; fxLEDOutput.send(); // the stock binding sends the change
+target.state = false; onStateChanged(); target.state = true; onStateChanged();
+assert.deepStrictEqual(sent, [127, 1], 'no second 1');
+fxLEDOutput.ledValue = 127;            // a value the panel never got
+onStateChanged();
+assert.deepStrictEqual(sent, [127, 1, 127]);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
     def test_profile_load_mode_row_and_stock_usb_paths_issue487(self):
         self.assertIn('text: "Load Profile Prompt"', bp.PROFILE_LOAD_ENTRY)
         self.assertIn('readonly property var ids: ["ask", "always_yes", "always_no"]', bp.PROFILE_LOAD_ENTRY)

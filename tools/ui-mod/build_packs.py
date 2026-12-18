@@ -5443,18 +5443,50 @@ SERVICES_MAIN = """
 		t.state = true
 		return true
 	}
+	// #481: on SC LIVE 2, SC LIVE 4 and PRIME GO one FX button switches the FX of several mixer channels at once: the
+	// stock assignment toggles every listed channel's DJFx/Active and its LED shows the first of them (Channel 3 on
+	// the SC LIVE 4). The patched DJFxActivate.qml publishes those channels here from the stock assignment: bit 0-3
+	// Channel 1-4, bit 4 Main, value = mask / 32. 0 (every other board, or before it is known): one button per channel.
+	readonly property var scFxGroupRef: Planck.createProperty("EngineXFxGroup", 0.0, 0)
+	readonly property var scFxGroupProp: scFxGroupRef && Planck.getProperty("/GUI/Scripted/EngineXFxGroup")
+	readonly property int scFxGroup: scFxGroupProp && scFxGroupProp.translator ? Math.round(scFxGroupProp.translator.value * 32) & 31 : 0
+	function scFxGroupPaths(group) {
+		const out = []
+		for (let i = 0; i < 5; i++)
+			if (group & (1 << i)) out.push("/Engine/Mixer/" + (i < 4 ? "Channel" + (i + 1) : "Main") + "/DJFx/")
+		return out
+	}
 	function scClearLoadedFx(deck) {
 		if (!root.scFxOffOnLoad || !root.scUiLoaded || !root.scHasMixer) return
 		// #468: never touch a shared send unit, assignment or Main FX.
 		const active = root.scTr("/Engine/Mixer/Channel" + deck + "/DJFx/Active")
-		if (active && active.state) {
-			active.state = false
-			// The stock FX Enable LED assignment sends its initial value on
-			// construction. This load-time state change bypasses that button
-			// event, so ask the assignment-side object to replay after binding settles.
-			if (typeof Qt !== "undefined" && Qt.callLater) Qt.callLater(root.scRequestFxLedReplay)
-			else root.scRequestFxLedReplay()
+		if (!active || !active.state) return
+		const group = (root.scFxGroup | 0) & 31
+		if (group & (1 << (deck - 1))) {
+			// #481: one FX button for several channels. Turning only this channel off kept the button's LED flashing
+			// and put the channels out of step, so the next press switched this deck on and the LED off. Turn the FX
+			// off only when it is on this deck alone, and then exactly as the button does: every channel it switches
+			// goes off together, the stock LED follows by itself, and the next press turns the FX on again.
+			const mine = "/Engine/Mixer/Channel" + deck + "/DJFx/"
+			const paths = root.scFxGroupPaths(group)
+			const assigned = root.scTr(mine + "Assigned")
+			if (assigned && !assigned.state) return // the FX is on another channel or Main
+			for (const p of paths) {
+				const other = p === mine ? null : root.scTr(p + "Assigned")
+				if (other && other.state) return // shared with another channel or Main (#468)
+			}
+			for (const p of paths) {
+				const a = root.scTr(p + "Active")
+				if (a && a.state) a.state = false
+			}
+			return
 		}
+		active.state = false
+		// The stock FX Enable LED assignment sends its initial value on
+		// construction. This load-time state change bypasses that button
+		// event, so ask the assignment-side object to replay after binding settles.
+		if (typeof Qt !== "undefined" && Qt.callLater) Qt.callLater(root.scRequestFxLedReplay)
+		else root.scRequestFxLedReplay()
 	}
 	property bool scStemsEqMode: false
 	property bool scInstantStems: false
@@ -21747,6 +21779,10 @@ def edits(dev: bool):
     # therefore cannot reach its OutputAssignment by walking GUI children.
     # Listen to the shared scripted property in each stock FX LED item and call
     # that item's own send(), preserving the stock LED calculation and transport.
+    # Round 4: the LED of a one-button-for-several-channels board (SC LIVE 2/4,
+    # PRIME GO) follows the first channel, so the GUI now switches the whole group
+    # (scFxGroup below) and the stock binding sends the LED change by itself; the
+    # replay only resends a value the panel never received.
     out["ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml"] = [
         (
             "import QtQuick 2.12\n",
@@ -21774,6 +21810,14 @@ def edits(dev: bool):
             "                OutputAssignment {\n                    id: fxLEDOutput\n                    objectName: \"FX Enable LED %1\".arg(nameSuffix).trim()\n",
         ),
         (
+            "                    function send() {\n"
+            "                        device.sendSimpleColor(fxLEDsItem.midiChannel, model.note, ledValue)\n",
+            "                    property int scSent: -1\n"
+            "                    function send() {\n"
+            "                        scSent = ledValue\n"
+            "                        device.sendSimpleColor(fxLEDsItem.midiChannel, model.note, ledValue)\n",
+        ),
+        (
             "                    Component.onCompleted: send()\n                }\n",
             "                    Component.onCompleted: send()\n                }\n\n"
             "                Connections {\n"
@@ -21781,9 +21825,40 @@ def edits(dev: bool):
             "                        ? fxLEDsItem.scFxLedReplay.translator : null\n"
             "                    ignoreUnknownSignals: true\n"
             "                    function onStateChanged() {\n"
-            "                        if (target && target.state) fxLEDOutput.send()\n"
+            "                        // The stock binding already sends every ledValue change; resend only a value the panel\n"
+            "                        // never got, so the panel sees exactly what a button press shows it (#481).\n"
+            "                        if (target && target.state && fxLEDOutput.scSent !== fxLEDOutput.ledValue) fxLEDOutput.send()\n"
             "                    }\n"
             "                }\n",
+        ),
+        # #481: SC LIVE 2/4 and PRIME GO have one FX button for several mixer channels (isGlobal): it toggles every
+        # channel in fxConfig.channelNames, and its LED shows the first. Publish those channels so the GUI's FX Off on
+        # Track Load switches them together, as the button does (bit 0-3 Channel 1-4, bit 4 Main; value = mask / 32).
+        (
+            "    readonly property bool isGlobal: fxConfig.channelNames.length !== activateControlsModel.count\n",
+            "    readonly property bool isGlobal: fxConfig.channelNames.length !== activateControlsModel.count\n"
+            "    readonly property int scFxGroup: {\n"
+            "        if (!module.isGlobal) return 0\n"
+            "        let mask = 0\n"
+            "        for (const name of fxConfig.channelNames) {\n"
+            "            const ch = /^Channel([1-4])$/.exec(name)\n"
+            "            mask |= ch ? 1 << (Number(ch[1]) - 1) : name === \"Main\" ? 16 : 0\n"
+            "        }\n"
+            "        return mask\n"
+            "    }\n"
+            "    Timer {\n"
+            "        id: scFxGroupPublish\n"
+            "        interval: 500\n"
+            "        repeat: true\n"
+            "        triggeredOnStart: true\n"
+            "        running: module.scFxGroup !== 0\n"
+            "        onTriggered: {\n"
+            "            const p = Planck.getProperty(\"/GUI/Scripted/EngineXFxGroup\")\n"
+            "            if (!p || !p.translator) return // the GUI creates it; retry until it has\n"
+            "            p.translator.value = module.scFxGroup / 32\n"
+            "            scFxGroupPublish.stop()\n"
+            "        }\n"
+            "    }\n",
         ),
     ]
     out["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectKnob.qml"] = [
