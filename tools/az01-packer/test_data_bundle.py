@@ -1340,6 +1340,59 @@ exec REAL "$@"
         self.assertIn('sync', lines[last_write + 1:commit], 'committed before the new generation was synced')
         self.assertEqual((dest / 'ui/packs/a/Main.qml').read_bytes(), b'Item { B }')
 
+    def test_451_interrupted_rollback_keeps_a_hook_reachable(self):
+        """#451: a failed SYSTEM ONE update came back as the stock Engine.
+
+        A step after the final ALSA write fails (as ENOSPC does), the trap's swap_undo moves the
+        new bundle aside, and a power cut or kill lands before the old one is back. On 1e4926e27
+        the ALSA file then named <dest>/bundle/lib/libengine-ui-hook.so, which no longer existed:
+        Engine loads no hook, boot-activate never runs, the deck is stock. The ALSA file must name
+        a hook that exists, and the next boot's swap_undo must bring back generation A.
+        """
+        root = self.tmp / 'bridge-root'
+        data = root / 'data'
+        dest, alsa = data / 'enginex', data / 'system/var-lib/alsa/conf.d'
+        self.sh(self.extract(self.build('bridge-a')) / 'install.sh', dest, alsa_dest=alsa)
+        src = self.extract(self.build('bridge-b', version='5.3.0.2'))
+        shims = self.tmp / 'bridge-shims'
+        shims.mkdir()
+        (shims / 'cp').write_text('#!/bin/sh\ncase "$1:$2" in version.txt:*/ui/.pack-version) echo "No space left on device" >&2; exit 28 ;; esac\n'
+                                  f'exec {shutil.which("cp")} "$@"\n')
+        (shims / 'mv').write_text('#!/bin/sh\n'
+                                  f'if [ "$1" = "{dest}/bundle" ] && [ "$2" = "{dest}/bundle.undo" ]; then\n'
+                                  f'    {shutil.which("mv")} "$@"; kill -KILL $PPID; exit 0\n'
+                                  'fi\n'
+                                  f'exec {shutil.which("mv")} "$@"\n')
+        for s in shims.iterdir():
+            s.chmod(0o755)
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa), 'PATH': f"{shims}:{self.env['PATH']}"}
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertFalse((dest / 'bundle').exists(), 'the fault did not land in the rollback gap')
+
+        def hook_named():
+            conf = (alsa / '99-enginex.conf').read_text()
+            lib = conf.split('lib "', 1)[1].split('"', 1)[0]
+            if lib.startswith('/data/enginex/'):
+                lib = str(dest) + lib[len('/data/enginex'):]
+            return Path(lib)
+        lib = hook_named()
+        self.assertTrue(lib.is_file() and lib.stat().st_size > 0,
+                        f'after the cut the ALSA file names {lib}, which is missing: stock Engine')
+        self.assertTrue((dest / '.install-old/bundle/boot-activate.sh').is_file())
+
+        # The next boot: the hook runs .install-old's boot-activate, whose first step is swap_undo.
+        boot = self.tmp / 'bridge-boot.sh'
+        boot.write_text('set -eu\ndest=$1\nsrc=\n' + bdb.SPACE_HELPERS + '\n' + bdb.SWAP_UNDO + '\nswap_undo\n')
+        res = subprocess.run(['sh', str(boot), str(dest)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'bundle/version.txt').read_text(), '5.3.0.1.1\n')
+        self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.1.1\n')
+        self.assertEqual(hook_named(), dest / 'bundle/lib/libengine-ui-hook.so')
+        self.assertTrue(hook_named().is_file())
+        self.assertEqual(sorted(p.name for p in dest.iterdir() if p.name.startswith(('.install-', '.boot-loader', 'bundle.'))), [])
+        self.assertEqual(sorted(p.name for p in alsa.iterdir()), ['99-enginex.conf'])
+
     def test_451_extracted_ui_files_keep_archive_mode_and_mtime(self):
         """Changed and new UI files come out of the archive with its mode and mtime, not 0644 and now."""
         a = {'packs/a/Main.qml': (b'Item {}', 0o644, 1600000000)}

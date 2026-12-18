@@ -207,6 +207,21 @@ SWAP_UNDO = r"""# BH-G2-4: install.sh moves every part it replaces (and copies o
 # place. An .install-old that is still there means an install failed or lost power half-way:
 # put that generation back. Older installers parked a part as <part>.replaced and deleted it on
 # the next run; a part that is missing gets it back instead.
+su_bridge() {
+    [ -f "$su_old/alsa-path" ] && [ -e "$su_old/bundle" ] || return 0
+    su_alsa=$(cat "$su_old/alsa-path")
+    [ -f "$su_alsa" ] && [ ! -L "$su_alsa" ] || return 0
+    grep -q '/bundle/lib/libengine-ui-hook\.so"' "$su_alsa" || return 0
+    su_hook="$dest/.boot-loader/libengine-ui-hook.so"
+    if [ ! -s "$su_hook" ] || [ -L "$su_hook" ]; then
+        su_lib="$su_old/bundle/lib/libengine-ui-hook.so"
+        [ -s "$su_lib" ] || su_lib="$dest/bundle/lib/libengine-ui-hook.so"
+        [ -s "$su_lib" ] && [ ! -L "$dest/.boot-loader" ] || return 1
+        mkdir -p "$dest/.boot-loader" && cp "$su_lib" "$su_hook.new" && mv -f "$su_hook.new" "$su_hook" || return 1
+    fi
+    sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$su_hook\"|" "$su_alsa" > "$su_alsa.bridge" || return 1
+    { sync -f "$dest" 2>/dev/null || sync; } && mv -f "$su_alsa.bridge" "$su_alsa"
+}
 swap_undo() {
     # A stage an interrupted install left: a whole bundle copy taking room on /data.
     for su_stage in "$dest"/.bundle.*; do
@@ -215,6 +230,10 @@ swap_undo() {
     su_old="$dest/.install-old"
     su_have=0
     [ ! -d "$su_old" ] || [ -L "$su_old" ] || su_have=1
+    # #451: the moves below leave a moment with no $dest/bundle, and the ALSA file may already
+    # name the hook inside it: a power cut or kill then boots the stock Engine. Name a hook
+    # outside the bundle first; the ALSA copy restored below names the bundle again.
+    [ "$su_have" = 0 ] || su_bridge || :
     for su_part in bundle ui/packs ui/icons ui/keyboard_layouts; do
         if [ "$su_have" = 1 ] && [ -e "$su_old/$su_part" ]; then
             rm -rf "$dest/$su_part.undo"
@@ -239,6 +258,7 @@ swap_undo() {
         done
         if [ -f "$su_old/alsa-path" ]; then
             su_alsa=$(cat "$su_old/alsa-path")
+            rm -f "$su_alsa.bridge"
             if [ -f "$su_old/files/alsa.conf" ]; then
                 mv -f "$su_old/files/alsa.conf" "$su_alsa"
             elif [ -e "$su_old/files/alsa.absent" ]; then
