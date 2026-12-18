@@ -72,13 +72,13 @@
 |---|---|
 | `Settings → Device`（设置 → 设备） | `Language`、`Pad LED Brightness`、`Power → Turn Off`（插在 `Player #` 之前，`DeviceTabContent.qml`） |
 | `Settings → Mixer`（设置 → 混音台） | `Fader Echo`（插在 `Calibrate Crossfader` 之前）与放开的原厂 `Master Limiter` |
-| `Settings → Services`（设置 → 服务） | `Streaming` 7 个流媒体服务开关（隐藏原厂 TIDAL / SoundCloud / Beatport LINK 行）、`Streaming Quality`、`NetEase Download`、`Spotify Audio Source`、`Stems Processing`、`Live Stream`、`Pro DJ Link Library`、`Pro DJ Link Export to CDJ (Beta)` |
+| `Settings → Services`（设置 → 服务） | `Streaming` 7 个流媒体服务开关（隐藏原厂 TIDAL / SoundCloud / Beatport LINK 行）、`Streaming Quality`、`NetEase Download`、`Spotify Audio Source`、`Stems Processing`、`Live Stream`、`SoundSwitch Quick Access`（5.4.0.4，SoundSwitch 机型，SC LIVE 2/4 隐藏）、`Pro DJ Link Library`、`Pro DJ Link Export to CDJ (Beta)` |
 | `Settings → About / Update`（设置 → 关于 / 更新） | 版本行（含 Web 控制台地址与 8 位访问码 `XXXX-XXXX`）；在线更新改查 GitHub Releases |
 | `Profile → Display`（配置 → 显示） | `Waveform Style`（`Denon` / `RGB` / `3-Band`） |
 | `Profile → Playback`（配置 → 播放） | `Master Soft Clipper`、`Auto-Gain`、`Track Gain on Load`、`Fader Echo`、`Stems EQ Mode`、`Color FX Button`（Color FX 触发按键 / Color FX 觸發按鍵）、`Global Color FX Style` 与各键 `Color FX: <键>`、`PX Delay Time Mode`、`PX Delay Time (ms)`，并放开 `Censor Button Behavior` 下的 `Silent Cue` |
 | `Profile → Cues/Loops`（配置 → Cue / Loop） | 放开原厂 `Link Beat Jump / Loop Size Controls`（`Smart Loops` 保持原厂自带） |
 | `Profile → Safety`（配置 → 安全） | `Sync Guard Tolerance`（`Off` / `10%` / `15%` / `20%`） |
-| `Profile → Library`（配置 → 曲库） | `Stems Processing`（5.4.0.3，在原厂 `Show Stems List` 之上，与 `Settings → Services` 为同一选项）、`Stems List`（armhf 机型放开并附局域网分轨状态提示）、`OmniSource (Drives in Streaming)`、`Tracklist Waveform`、`rekordbox Library View`、`Analysis Engine`（5.4.0.3） |
+| `Profile → Library`（配置 → 曲库） | `Stems Processing`（5.4.0.3，在原厂 `Show Stems List` 之上，与 `Settings → Services` 为同一选项）、`Stems List`（armhf 机型放开并附局域网分轨状态提示）、`OmniSource (Drives in Streaming)`、`Tracklist Waveform`、`Tap waveform to preview`（5.4.0.4）、`rekordbox Library View`、`Analysis Engine`（5.4.0.3） |
 | `Layout → ENGINEX VIEW PRESET`（布局 → ENGINEX 视图预设） | `View 1–5` 视图预设与 `Save View`；下方 `ENGINEX VIEW PRESET` 分组含 `Cue Countdown`、`UI Scale`、`Dual-Column Browser`、`Beat Jump Pad Bank`、`Swap Loop / Beat Jump`、`Show Linked Player` / `Linked View`、`Deck Role`、`Shadow Deck Mode` |
 | `Control Center`（控制中心）磁贴 | `Waveform Style`、`Fader Echo`（无原厂推子回音磁贴且带混音台的一体机显示，独立播放机隐藏）、`Smart Sync`（`Live Stream` 已移至 `Settings → Services`） |
 | `Source`（来源）与曲库 | 每个启用流媒体服务一行 + 右侧 `Scan to log in` / `Switch account`；曲目滑动触发 `Stems` 分轨 |
@@ -108,6 +108,8 @@
 | 16 | `Profile → Safety` | `Sync Guard Tolerance` / 同步保护容差 / 同步保護容差 | 限制大跨度速度同步幅度（`Off` / `10%` / `15%` / `20%`） | `0` | `syncGuardPct=0\|10\|15\|20` | `sync_guard_pct` | — |
 | 17 | `Profile → Library` | `OmniSource (Drives in Streaming)` / OmniSource（在流媒体中显示 U 盘/SD） / OmniSource（在串流中顯示 USB/SD） | U 盘 / SD、自建服务器与 djay 曲库统一显示在流媒体浏览器 | 关 | `omniSource=0\|1` | `omni_source` | #62、#112 |
 | 18 | `Profile → Library` | `Tracklist Waveform` / 曲目列表波形 / 曲目列表波形 | 曲库列表显示曲目缩略波形；关闭后标题与艺人横向延展 | 开 | `tracklistWaveform=0\|1` | `tracklist_waveform` | #153 |
+| 18a | `Profile → Library` | `Tap waveform to preview` / 点击波形预览 / 點擊波形預覽 | 点击曲目列表中绘制出的波形即从该位置试听（未选中的行也可以；正在试听的曲目则跳到新位置）；封面与行内其他位置保持原厂 | 关 | `tapWaveformToPreview=0\|1` | `tap_waveform_preview` | #490（5.4.0.4），不回退 #337 |
+| 18b | `Settings → Services` | `SoundSwitch Quick Access` / SoundSwitch 快速访问 / SoundSwitch 快速存取 | 灯光（`/GUI/SoundSwitchViewEnabled`）开启时在顶部栏时钟旁显示 SoundSwitch 按钮，点按打开原厂灯光界面；无 SoundSwitch 的机型与 SC LIVE 2/4 隐藏 | 关 | `soundSwitchQuickAccess=0\|1` | `sound_switch_quick_access` | #489（5.4.0.4） |
 | 19 | `Layout → ENGINEX VIEW PRESET` | `Cue Countdown` / 热标拍数倒数 / 熱標拍數倒數 | 碟机头部显示下一热标小节.拍数倒数胶囊 | 关 | `cueCountdown=0\|1` | `cue_countdown` | 随 View 1–5 保存（#151） |
 | 20 | `Layout → ENGINEX VIEW PRESET` | `UI Scale` / 界面缩放 / 介面縮放 | 整体缩放界面（`110%`–`75%`），即时生效并记录 `<DATA>/ui-scale.env` | `100` | `uiScale=110\|105\|100\|95\|90\|85\|80\|75` | `ui_scale` | #117、#153 |
 | 21 | `Layout → ENGINEX VIEW PRESET` | `Dual-Column Browser` / 双栏浏览 / 雙欄瀏覽 | 曲库左歌单树、右曲目双栏同屏浏览 | 关 | `browserDualColumn=0\|1` | `browser_dual_column` | — |

@@ -2,8 +2,8 @@
  * Keep copy short, picture-first, and plain for DJs. */
 (function () {
   const L = (s, t, e) => ({ s, t, e });
-  const V = "5.4.0.3";
-  const TAG = "v5.4.0.3";
+  const V = "5.4.0.4";
+  const TAG = "v5.4.0.4";
   const BASE = "https://github.com/Cd1s/EngineX-OS/releases/latest/download/";
 
   const MODELS = [
@@ -25,9 +25,7 @@
     ["SYSTEM ONE", "Rane SYSTEM ONE", "RMZ2", "gen2_64", `SYSTEMONE-${V}-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`],
   ].map(([short, name, board, gen, file]) => ({ short, name, board, gen, file, url: BASE + file }));
 
-  const INSTALLER_BASE = V === "5.4.0.3"
-    ? "https://github.com/Cd1s/EngineX-OS/releases/download/installer-5.4.0.3-20261215/"
-    : BASE;
+  const INSTALLER_BASE = BASE;
   const INSTALLERS = [
     ["Windows 10/11 x64", `EngineX-Installer-${V}-windows-amd64.zip`],
     ["macOS Apple Silicon", `EngineX-Installer-${V}-macos-arm64.zip`],
@@ -251,32 +249,37 @@
     /* ───────────── 4. What's New ───────────── */
     {
       id: "whatsnew",
-      title: L(`5.4.0.3 更新内容`, `5.4.0.3 更新內容`, `What's New in ${V}`),
+      title: L(`${V} 更新内容`, `${V} 更新內容`, `What's New in ${V}`),
       nav: L("更新内容", "更新內容", "What's New"),
       blocks: [
         { k: "p", x: L(
-          "本次更新基于官方 Engine OS 5.4.0，重点提升启动速度、分轨管理与曲目分析体验。",
-          "本次更新基於官方 Engine OS 5.4.0，重點提升啟動速度、分軌管理與曲目分析體驗。",
-          "Built on official Engine OS 5.4.0, this update focuses on faster startup, better Stems management, and smoother track analysis."
+          "本次更新基于官方 Engine OS 5.4.0，带来点击波形预览、SoundSwitch 快速访问、性能模式切换确认与更稳的 rekordbox 拍线，并修复了多项碟机问题。",
+          "本次更新基於官方 Engine OS 5.4.0，帶來點擊波形預覽、SoundSwitch 快速存取、效能模式切換確認與更穩的 rekordbox 拍線，並修復了多項播放機問題。",
+          "Built on official Engine OS 5.4.0, this update adds tap-to-preview on waveforms, SoundSwitch quick access, a confirm step for Performance Mode and steadier rekordbox grids, plus a set of deck fixes."
         ) },
         { k: "ul", x: [
-          L("**启动更快，慢速 U 盘录音更稳**：缩短开机时间；向较慢的 U 盘录音后，停止、弹出或关机不再卡住。", "**啟動更快，慢速隨身碟錄音更穩**：縮短開機時間；向較慢的隨身碟錄音後，停止、退出或關機不再卡住。", "**Faster startup & reliable slow-USB recording**: quicker boot and smooth stop, eject, and shutdown when recording to slower USB drives."),
-          L("**可选 BeatGridX 分析引擎**：在 `配置 → 曲库 → 分析引擎` 选择 `Engine`（默认）或 `BeatGridX`，也可在文件夹和歌单上直接点 `分析`。", "**可選 BeatGridX 分析引擎**：在 `設定檔 → 曲庫 → 分析引擎` 選擇 `Engine`（預設）或 `BeatGridX`，也可在資料夾與歌單上直接點 `分析`。", "**Optional BeatGridX analyzer**: pick `Engine` (default) or `BeatGridX` under `Profile → Library → Analysis Engine`, or batch-analyze folders and playlists."),
-          L("**Stems 管理与来源标记**：在网页控制台 `曲库 → Stems 管理` 集中重算或删除 Stems，在碟机 Stems 列表左滑重算、右滑删除，并显示分轨来源标记。", "**Stems 管理與來源標記**：在網頁主控台 `曲庫 → Stems 管理` 集中重算或刪除 Stems，在播放機 Stems 清單左滑重算、右滑刪除，並顯示分軌來源標記。", "**Stems Manager & source labels**: manage all `.stems` files in the Web Console, swipe left/right in the on-deck Stems list to re-analyze or delete, and see which engine created each file."),
-          L("**17 种 Color FX 与 Mixstream 混响**：`配置 → 播放 → 全局 Color FX 风格` 新增 17 种先锋风格效果并支持按按键分别指定；Mixstream Pro 系列的 `Reverb` 滤波效果恢复出声。", "**17 種 Color FX 與 Mixstream 殘響**：`設定檔 → 播放 → 全域 Color FX 風格` 新增 17 種先鋒風格效果並支援依按鍵分別指定；Mixstream Pro 系列的 `Reverb` 濾波效果恢復出聲。", "**17 Color FX styles & Mixstream Reverb**: choose from 17 Pioneer-style Color FX under `Profile → Playback → Global Color FX Style`, assign styles per Sweep FX button, and use `Reverb` on Mixstream Pro models."),
-          L("**二代 32 位机支持 Mac APFS 只读**：`SC LIVE 2/4`、`PRIME 4+`、`PRIME GO+` 与 `Mixstream Pro+ / Pro Go` 可直接读取 Mac APFS 磁盘。", "**二代 32 位元機支援 Mac APFS 唯讀**：`SC LIVE 2/4`、`PRIME 4+`、`PRIME GO+` 與 `Mixstream Pro+ / Pro Go` 可直接讀取 Mac APFS 磁碟。", "**Read-only Mac APFS on 32-bit Gen-2 decks**: plug in Mac APFS drives read-only on `SC LIVE 2/4`, `PRIME 4+`, `PRIME GO+`, and `Mixstream Pro+ / Pro Go`."),
-          L("**更多流媒体与硬件细节**：支持 OneDrive、Google Drive 与 Deezer 家庭账号；`SYSTEM ONE` 竖屏布局更完整；`LC6000` 可接在 USB 集线器上使用。", "**更多串流與硬體細節**：支援 OneDrive、Google Drive 與 Deezer 家庭帳號；`SYSTEM ONE` 直立螢幕版面更完整；`LC6000` 可接在 USB 集線器上使用。", "**Streaming & hardware polish**: OneDrive, Google Drive, and Deezer Family support; cleaner portrait layout on `SYSTEM ONE`; `LC6000` works through a USB hub."),
+          L("**点击波形预览**：开启 `配置 → 曲库 → 点击波形预览`（默认关闭）后，在列表中点击曲目的波形即可从该位置试听，未选中的曲目行也可以。详见 <a href=\"#controls-quick\">试听与快捷入口</a>。", "**點擊波形預覽**：開啟 `設定檔 → 曲庫 → 點擊波形預覽`（預設關閉）後，在清單中點擊曲目的波形即可從該位置試聽，未選取的曲目列也可以。詳見 <a href=\"#controls-quick\">試聽與快捷入口</a>。", "**Tap waveform to preview**: turn on `Profile → Library → Tap waveform to preview` (off by default) and tap a track's waveform in a list to hear it from that point, even when the row is not selected. See <a href=\"#controls-quick\">Preview & quick access</a>."),
+          L("**SoundSwitch 快速访问**：开启 `设置 → 服务 → SoundSwitch 快速访问`（默认关闭）后，灯光开启时时钟旁会出现灯光按钮，点一下即可打开 SoundSwitch。", "**SoundSwitch 快速存取**：開啟 `設定 → 服務 → SoundSwitch 快速存取`（預設關閉）後，燈光開啟時時鐘旁會出現燈光按鈕，點一下即可開啟 SoundSwitch。", "**SoundSwitch quick access**: turn on `Settings → Services → SoundSwitch Quick Access` (off by default) for a lighting button next to the clock while Lighting is on; one tap opens SoundSwitch."),
+          L("**性能模式切换前先确认**：在碟机或网页控制台切换到 `俱乐部`、`精简` 或 `极速` 前会先说明哪些功能将暂停，被暂停的功能也会标明原因。详见 <a href=\"#controls-perf\">性能模式</a>。", "**效能模式切換前先確認**：在播放機或網頁主控台切換到 `俱樂部`、`精簡` 或 `極速` 前會先說明哪些功能將暫停，被暫停的功能也會標明原因。詳見 <a href=\"#controls-perf\">效能模式</a>。", "**Performance Mode asks first**: switching to `Club`, `Minimal` or `Ultra` on the deck or in the Web Console first lists what will pause, and paused features say why. See <a href=\"#controls-perf\">Performance Mode</a>."),
+          L("**更稳的 rekordbox 拍线与 B2B U 盘**：rekordbox 动态（Dynamic）拍线不再让 BPM 几乎每拍都跳动，恒定速度的拍线载入为一整条可整体移动的直线拍线；新插入的 rekordbox U 盘准备期间只有这块 U 盘需要等待。详见 <a href=\"#rekordbox-usb\">rekordbox U 盘</a>。", "**更穩的 rekordbox 拍線與 B2B 隨身碟**：rekordbox 動態（Dynamic）拍線不再讓 BPM 幾乎每拍都跳動，恆定速度的拍線載入為一整條可整體移動的直線拍線；新插入的 rekordbox 隨身碟準備期間只有這個隨身碟需要等待。詳見 <a href=\"#rekordbox-usb\">rekordbox 隨身碟</a>。", "**Steadier rekordbox grids & B2B sticks**: rekordbox Dynamic grids no longer make the BPM change on almost every beat, constant-tempo grids load as one straight grid you can shift, and while a freshly plugged rekordbox stick is being prepared only that stick waits. See <a href=\"#rekordbox-usb\">rekordbox USB</a>."),
+          /* PENDING-MERGE(lane/5404-uiscale-title): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+          L("**碟轨顶栏重新显示曲名与艺人**：修复 5.4.0.3 r5 中顶栏只剩时间、调性与 BPM 的问题（常见于调整 `界面缩放` 之后）。", "**碟軌頂列重新顯示曲名與演出者**：修復 5.4.0.3 r5 中頂列只剩時間、調性與 BPM 的問題（常見於調整 `介面縮放` 之後）。", "**Track title and artist are back in the deck header**: fixes the 5.4.0.3 r5 bug that left only time, key and BPM in the header, often seen after changing `UI Scale`."),
+          /* PENDING-MERGE(lane/5404-film): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+          L("**全新开机动画**：碟机启动时播放一段短片，最后停在 EngineX 标志上。", "**全新開機動畫**：播放機啟動時播放一段短片，最後停在 EngineX 標誌上。", "**New startup animation**: a short film plays while the deck starts, ending on the EngineX logo."),
+          /* PENDING-MERGE(lane/5404-colorfx): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+          L("**Color FX 即拧即响**：所有带混音台的机型上，旋钮一离开中间位置所选 Color FX 立即接管，原厂滤波不再先插进来。详见 <a href=\"#fx-colorfx\">Color FX</a>。", "**Color FX 即轉即響**：所有帶混音器的機型上，旋鈕一離開中間位置所選 Color FX 立即接管，原廠濾波不再先插進來。詳見 <a href=\"#fx-colorfx\">Color FX</a>。", "**Color FX takes over at once**: on every mixer model the chosen Color FX starts the moment the knob leaves the centre, with no stock filter cutting in first. See <a href=\"#fx-colorfx\">Color FX</a>."),
+          /* PENDING-MERGE(lane/5404-sclive4-leds): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+          L("**SC LIVE 效果灯与打击垫亮度**：`载入时关闭效果` 现在与按下效果键关闭完全一致，效果灯不再一直闪烁（SC LIVE 4、SC LIVE 2、PRIME GO）；SC LIVE 4 的 `打击垫亮度` 各挡都能看出区别。", "**SC LIVE 效果燈與打擊墊亮度**：`載入時關閉效果` 現在與按下效果鍵關閉完全一致，效果燈不再一直閃爍（SC LIVE 4、SC LIVE 2、PRIME GO）；SC LIVE 4 的 `打擊墊亮度` 各段都看得出差別。", "**FX LED and pad brightness on SC LIVE**: `FX Off on Track Load` now switches the effect off exactly like the FX button, so the LED stops flashing (SC LIVE 4, SC LIVE 2, PRIME GO); on SC LIVE 4 every `Pad LED Brightness` step is visibly different."),
+          /* PENDING-MERGE(lane/5404-451): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+          L("**冷启动后的 Beatport 与更完整的日志（PRIME 4 G2、SYSTEM ONE）**：开机时网络已就绪也不会让 Beatport 等 EngineX 服务掉线；网页控制台的 **下载日志** 会保留整次开机以及上一次开机的记录。", "**冷啟動後的 Beatport 與更完整的日誌（PRIME 4 G2、SYSTEM ONE）**：開機時網路已就緒也不會讓 Beatport 等 EngineX 服務登出；網頁主控台的 **下載日誌** 會保留整次開機以及上一次開機的紀錄。", "**Beatport after a cold start & fuller logs (PRIME 4 G2, SYSTEM ONE)**: Beatport and the other EngineX services stay signed in when the deck starts with the network already up, and **Download logs** in the Web Console keeps the whole session plus the previous one."),
+          /* PENDING-MERGE(lane/5404-az04-space): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+          L("**二代机升级占用更少空间**：屏幕在线更新会保留未改动的文件而不再整份复制，电脑安装器也会按升级包大小生成 USB 传输映像，PRIME 4 G2 与 SYSTEM ONE 不会再因空间不足而中止。", "**二代機升級佔用更少空間**：螢幕線上更新會保留未改動的檔案而不再整份複製，電腦安裝器也會依升級包大小產生 USB 傳輸映像，PRIME 4 G2 與 SYSTEM ONE 不會再因空間不足而中止。", "**Second-gen updates need less space**: on-screen updates keep unchanged files instead of copying them, and the PC installer sizes its USB transfer image to the update, so it can no longer run out of room on PRIME 4 G2 and SYSTEM ONE."),
         ] },
-        { k: "p", x: L(
-          "完整版本历史与技术说明请见 <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>。",
-          "完整版本紀錄與技術說明請見 <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>。",
-          "For full release history and technical notes, see <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>."
-        ) },
-        { k: "h", id: "next", x: L("r5 新功能", "r5 新功能", "New in r5") },
+        { k: "h", id: "next", x: L("r5 测试版已加入的功能", "r5 測試版已加入的功能", "Already in the r5 beta") },
         { k: "note", x: L(
-          "以下新功能与改进已在 5.4.0.3 r5（5.4.0.4 测试版）中提供，菜单入口见本指南各章：",
-          "以下新功能與改進已在 5.4.0.3 r5（5.4.0.4 測試版）中提供，選單入口見本指南各章：",
-          "The features and fixes below are in 5.4.0.3 r5 (beta of 5.4.0.4); their menu paths are covered across this guide:"
+          "以下功能已在 5.4.0.3 r5（5.4.0.4 测试版）中提供，5.4.0.4 一并包含，菜单入口见本指南各章：",
+          "以下功能已在 5.4.0.3 r5（5.4.0.4 測試版）中提供，5.4.0.4 一併包含，選單入口見本指南各章：",
+          "These came first in 5.4.0.3 r5, the beta of 5.4.0.4, and are part of 5.4.0.4; their menu paths are covered across this guide:"
         ) },
         { k: "ul", x: [
           L("**性能模式与更流畅的默认浏览**：`设置 → 设备 → 性能模式` 提供 `标准` / `俱乐部` / `精简` / `极速` 四挡（替代纯粹俱乐部演出模式 Mod）。详见 <a href=\"#controls-perf\">性能模式与碟机偏好</a>。", "**效能模式與更流暢的預設瀏覽**：`設定 → 裝置 → 效能模式` 提供 `標準` / `俱樂部` / `精簡` / `極速` 四段（取代純粹俱樂部演出模式 Mod）。詳見 <a href=\"#controls-perf\">效能模式與播放機偏好</a>。", "**Performance Mode & snappier browsing**: built-in `Standard`, `Club`, `Minimal`, and `Ultra` under `Settings → Device → Performance Mode` (replacing Minimal Club Mode). See <a href=\"#controls-perf\">Performance Mode & preferences</a>."),
@@ -285,6 +288,11 @@
           L("**DVS 时间码、播放器音频/转盘微调与效果修复**：`DVS 碟轨 1–4`、`Line 1.228 V / 0.316 V`、`输出重采样器`、`混响关闭尾音`、`转盘微调曲线 / 最大弯音`、RGB 切 3-Band 波形修复与 SC LIVE 4 效果灯同步。详见 <a href=\"#fx-tuning\">DVS 与音质微调</a>。", "**DVS 時間碼、播放機音訊/轉盤微調與效果修復**：`DVS 碟軌 1–4`、`Line 1.228 V / 0.316 V`、`輸出重取樣器`、`混響關閉尾音`、`轉盤微調曲線 / 最大彎音`、RGB 切 3-Band 波形修復與 SC LIVE 4 效果燈同步。詳見 <a href=\"#fx-tuning\">DVS 與音質微調</a>。", "**DVS timecode, player tuning & FX fixes**: `DVS Deck 1–4`, `Line 1.228 V / 0.316 V`, `Output Resampler`, `Reverb Off Tail`, `Jog Nudge Curve / Max Bend`, RGB → 3-Band overview fix, and SC LIVE 4 FX LED alignment. See <a href=\"#fx-tuning\">DVS & player tuning</a>."),
           L("**Hot Cue 备注、SoundCloud Go+、自动歌单与全新官方 Mod**：曲目信息直接编辑 `Hot Cue 备注`、控制中心 5% 音量步进、原厂 `SoundCloud` Go+ 并存、`录音时自动生成歌单`，以及 `双系统切换` / `俄语键盘` / `希伯来语键盘` / `rmx-lpd8` 官方 Mod。详见 <a href=\"#webui-nextmods\">自动歌单与新 Mod</a>。", "**Hot Cue 備註、SoundCloud Go+、自動歌單與全新官方 Mod**：曲目資訊直接編輯 `Hot Cue 備註`、控制中心 5% 音量步進、原廠 `SoundCloud` Go+ 並存、`錄音時自動產生歌單`，以及 `雙系統切換` / `俄語鍵盤` / `希伯來語鍵盤` / `rmx-lpd8` 官方 Mod。詳見 <a href=\"#webui-nextmods\">自動歌單與新 Mod</a>。", "**Hot Cue comments, SoundCloud Go+, set tracklist & new Mods**: on-deck `Hot Cue Comments` in Track Info, 5% Sampler/Bluetooth volume steppers, stock `SoundCloud` for Go+ beside `SoundCloud (EngineX)`, `Auto Tracklist on Record`, and `Dual OS Switch` / keyboard / `rmx-lpd8` Mods. See <a href=\"#webui-nextmods\">Set tracklist & new Mods</a>."),
         ] },
+        { k: "p", x: L(
+          "完整版本历史与技术说明请见 <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>。",
+          "完整版本紀錄與技術說明請見 <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>。",
+          "For full release history and technical notes, see <a href=\"https://github.com/Cd1s/EngineX-OS/releases\" target=\"_blank\" rel=\"noopener\">GitHub Releases ↗</a>."
+        ) },
       ],
     },
 
@@ -408,6 +416,10 @@
             t: L("在 `配置 → 曲库 → rekordbox 曲库视图` 可切换文件夹显示方式。演完请先安全 **弹出**，再插回 rekordbox 或 CDJ。", "在 `設定檔 → 曲庫 → rekordbox 曲庫檢視` 可切換資料夾顯示方式。演出完請先安全 **退出**，再插回 rekordbox 或 CDJ。", "Choose how playlists are grouped in `Profile → Library → rekordbox Library View`. Always **Eject** before moving the stick back to rekordbox or a CDJ."),
           },
         ] },
+        { k: "ul", x: [
+          L("**rekordbox 拍线**：用 rekordbox 动态（Dynamic）模式分析的曲目，BPM 不再几乎每拍都跳动；恒定速度的曲目载入为一整条直线拍线，可以在碟机上整体移动（例如把强拍挪一拍）。", "**rekordbox 拍線**：用 rekordbox 動態（Dynamic）模式分析的曲目，BPM 不再幾乎每拍都跳動；恆定速度的曲目載入為一整條直線拍線，可以在播放機上整體移動（例如把強拍挪一拍）。", "**rekordbox grids**: tracks analysed in rekordbox Dynamic mode no longer change BPM on almost every beat, and constant-tempo tracks load as one straight grid you can shift on the deck (for example to move the downbeat by one beat)."),
+          L("**B2B 换 U 盘**：刚插入的 rekordbox U 盘在准备期间（首次导入或发布时）会短暂不可点，准备好后立即可用；其他 U 盘、SD 卡与流媒体照常使用。", "**B2B 換隨身碟**：剛插入的 rekordbox 隨身碟在準備期間（首次匯入或發佈時）會短暫無法點選，準備好後立即可用；其他隨身碟、SD 卡與串流照常使用。", "**B2B stick changes**: a rekordbox stick you just plugged in is briefly greyed out while it is being prepared (first import or publishing) and opens as soon as it is ready; other sticks, SD cards and streaming stay usable."),
+        ] },
         { k: "note", x: L(
           "如果同一块 U 盘里**同时**已有 Engine 曲库和 rekordbox 导出，EngineX 默认保持你的 Engine 曲库原样不动；想只读不写入请见 <a href=\"#readonly\">只读 U 盘</a>。",
           "如果同一個隨身碟裡**同時**已有 Engine 曲庫與 rekordbox 匯出，EngineX 預設保持你的 Engine 曲庫原樣不動；想唯讀不寫入請見 <a href=\"#readonly\">唯讀隨身碟</a>。",
@@ -530,6 +542,9 @@
             cap: L("配置 → 播放：全局 Color FX 风格", "設定檔 → 播放：全域 Color FX 風格", "Profile → Playback: Global Color FX Style"),
           },
           {
+            /* PENDING-MERGE(lane/5404-colorfx): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+            t: L("想让每个 Sweep FX 按键对应不同效果，把 `Color FX 触发按键` 设为 `按效果键`，再在 `Filter 键`、`Echo 键` 等各行分别选择风格。旋钮一离开中间位置，所选 Color FX 就会立即接管。", "想讓每個 Sweep FX 按鍵對應不同效果，把 `Color FX 觸發按鍵` 設為 `按效果鍵`，再在 `Filter 鍵`、`Echo 鍵` 等各列分別選擇風格。旋鈕一離開中間位置，所選 Color FX 就會立即接管。", "To assign a different effect to each Sweep FX button, set `Color FX Button` to `Per Sweep FX` and pick a style in the `Filter Button`, `Echo Button` and other rows. The chosen Color FX takes over the moment the knob leaves the centre."),
+            /* PENDING-MERGE(lane/5404-colorfx) old wording: if the lane is merged, delete this marker and the next line; if it misses 5.4.0.4, delete only this marker. */
             t: L("想让每个 Sweep FX 按键对应不同效果，把 `Color FX 触发按键` 设为 `按滤波效果按键`，再分别选择各键风格。", "想讓每個 Sweep FX 按鍵對應不同效果，把 `Color FX 觸發按鍵` 設為 `依濾波效果按鍵`，再分別選擇各鍵風格。", "To assign a different effect to each Sweep FX button, set `Color FX Button` to `Per Sweep FX` and pick each button's style."),
           },
         ] },
@@ -562,6 +577,9 @@
           L("**一体机 DVS 时间码控盘**：在 `配置 → 播放 → DVS 碟轨 1`–`4`（及网页控制台，独立播放器隐藏）可选 `关`、`自动`、`Serato`、`Traktor`、`Pioneer`，音频线程原地静音时间码避免泄漏到主输出、监听或耳机。", "**一體機 DVS 時間碼控盤**：在 `設定檔 → 播放 → DVS 碟軌 1`–`4`（及網頁主控台，獨立播放機隱藏）可選 `關`、`自動`、`Serato`、`Traktor`、`Pioneer`，音訊執行緒原地靜音時間碼避免洩漏至主輸出、監聽或耳機。", "**DVS timecode control (all-in-ones)**: `Profile → Playback → DVS Deck 1`–`4` (`Off`, `Auto`, `Serato`, `Traktor`, `Pioneer`, also in the Web Console; hidden on standalone players) with zero-leakage carrier muting."),
           L("**独立播放器平直 Line 电平**：SC5000 / SC5000M / SC6000 / SC6000M 的 `配置 → 播放 → Layer A 输出模式` / `Layer B 输出模式` 新增 `Line 1.228 V`（+4 dBu）与 `Line 0.316 V`（-10 dBV）平直电平（无 RIAA 均衡），适配老式模拟混音台。", "**獨立播放機平直 Line 電平**：SC5000 / SC5000M / SC6000 / SC6000M 的 `設定檔 → 播放 → Layer A 輸出模式` / `Layer B 輸出模式` 新增 `Line 1.228 V`（+4 dBu）與 `Line 0.316 V`（-10 dBV）平直電平（無 RIAA 均衡），適配老式類比混音器。", "**Flat Line output levels (players)**: `Profile → Playback → Layer A Output` / `Layer B Output` on SC5000/SC6000 models add flat `Line 1.228 V` (+4 dBu) and `Line 0.316 V` (-10 dBV) levels with no RIAA EQ for older analog mixers."),
           L("**独立播放器输出重采样器**：在 `配置 → 播放 → 输出重采样器` 可于 `5.4 Sinc`（默认）与 `5.3 Cubic`（经典 4 点三次重采样，切换需重启 Engine）之间自由选择。", "**獨立播放機輸出重取樣器**：在 `設定檔 → 播放 → 輸出重取樣器` 可於 `5.4 Sinc`（預設）與 `5.3 Cubic`（經典 4 點三次重取樣，切換需重新啟動 Engine）之間自由選擇。", "**Output Resampler (players)**: pick `5.4 Sinc` (default) or `5.3 Cubic` under `Profile → Playback → Output Resampler` (restarts Engine)."),
+          /* PENDING-MERGE(lane/5404-sclive4-leds): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. */
+          L("**混响关闭尾音、PX 效果旋钮与 SC LIVE 4 效果灯**：32 位一体机新增 `配置 → 播放 → 混响关闭尾音`（`关`、`5-8 秒`、`8-12 秒`、`跟随旋钮`）并完整接通 PX Beat FX 的频段 / 反馈 / 速率旋钮；开启 `配置 → 播放 → 载入时关闭效果` 后，SC LIVE 4、SC LIVE 2 与 PRIME GO 载入曲目时会像按下效果键一样关闭效果，效果灯不再一直闪烁；SC LIVE 4 的 `设置 → 设备 → 打击垫亮度` 按面板实际支持的三级亮度区分（100%、80–60%、50–20%）。", "**混響關閉尾音、PX 效果旋鈕與 SC LIVE 4 效果燈**：32 位元一體機新增 `設定檔 → 播放 → 混響關閉尾音`（`關`、`5-8 秒`、`8-12 秒`、`跟隨旋鈕`）並完整接通 PX Beat FX 的頻段 / 回授 / 速率旋鈕；開啟 `設定檔 → 播放 → 載入時關閉效果` 後，SC LIVE 4、SC LIVE 2 與 PRIME GO 載入曲目時會像按下效果鍵一樣關閉效果，效果燈不再一直閃爍；SC LIVE 4 的 `設定 → 裝置 → 打擊墊亮度` 依面板實際支援的三級亮度區分（100%、80–60%、50–20%）。", "**Reverb Off Tail, PX Beat FX knobs & SC LIVE 4 FX LEDs**: 32-bit consoles gain `Profile → Playback → Reverb Off Tail` (`Off`, `5-8 s`, `8-12 s`, `Follow Knob`) and wired PX Beat FX Bands/Feedback/Rate knobs; with `Profile → Playback → FX Off on Track Load` on, SC LIVE 4, SC LIVE 2 and PRIME GO switch the effect off on load exactly like the FX button, so the LED stops flashing; SC LIVE 4 `Settings → Device → Pad LED Brightness` uses the three levels the panel really has (100%, 80–60%, 50–20%)."),
+          /* PENDING-MERGE(lane/5404-sclive4-leds) old wording: if the lane is merged, delete this marker and the next line; if it misses 5.4.0.4, delete only this marker. */
           L("**混响关闭尾音、PX 效果旋钮与 SC LIVE 4 效果灯**：32 位一体机新增 `配置 → 播放 → 混响关闭尾音`（`关`、`5-8 秒`、`8-12 秒`、`跟随旋钮`）并完整接通 PX Beat FX 的频段 / 反馈 / 速率旋钮；SC LIVE 4 修复了各亮度档位与 `配置 → 播放 → 载入时关闭效果` 下的效果键 LED 同步。", "**混響關閉尾音、PX 效果旋鈕與 SC LIVE 4 效果燈**：32 位元一體機新增 `設定檔 → 播放 → 混響關閉尾音`（`關`、`5-8 秒`、`8-12 秒`、`跟隨旋鈕`）並完整接通 PX Beat FX 的頻段 / 回授 / 速率旋鈕；SC LIVE 4 修復了各亮度檔位與 `設定檔 → 播放 → 載入時關閉效果` 下的效果鍵 LED 同步。", "**Reverb Off Tail, PX Beat FX knobs & SC LIVE 4 FX LEDs**: 32-bit consoles gain `Profile → Playback → Reverb Off Tail` (`Off`, `5-8 s`, `8-12 s`, `Follow Knob`) and wired PX Beat FX Bands/Feedback/Rate knobs; SC LIVE 4 keeps FX LEDs aligned across all brightness steps and `Profile → Playback → FX Off on Track Load`."),
         ] },
         { k: "h", id: "sound", x: L("音质与现场安全保护", "音質與現場安全保護", "Audio & booth protection") },
@@ -602,6 +620,11 @@
           { name: "24-profile-cues-loops.png", cap: L("配置 → Cue / Loop 设置", "設定檔 → Cue / Loop 設定", "Profile → Cues / Loops settings") },
           { name: "07-bluetooth-audio.png", cap: L("蓝牙音频输入与输出控制", "藍牙音訊輸入與輸出控制", "Bluetooth audio input and output") },
         ] },
+        { k: "h", id: "quick", x: L("试听与快捷入口", "試聽與快捷入口", "Preview & quick access") },
+        { k: "ul", x: [
+          L("**点击波形预览（`配置 → 曲库 → 点击波形预览`，默认关闭）**：开启后，在曲目列表中点击某首歌的波形即可从点击的位置开始试听，未选中的曲目行也可以；正在试听的曲目再点波形会跳到新位置。点击封面和曲目行其他位置的操作保持原厂不变。", "**點擊波形預覽（`設定檔 → 曲庫 → 點擊波形預覽`，預設關閉）**：開啟後，在曲目清單中點擊某首歌的波形即可從點擊的位置開始試聽，未選取的曲目列也可以；正在試聽的曲目再點波形會跳到新位置。點擊封面與曲目列其他位置的操作維持原廠不變。", "**Tap waveform to preview (`Profile → Library → Tap waveform to preview`, off by default)**: tap a track's waveform in a list to preview it from that point, even on a row that is not selected; tapping the waveform of the track already previewing jumps to the new point. Tapping the cover or the rest of the row works as on stock."),
+          L("**SoundSwitch 快速访问（`设置 → 服务 → SoundSwitch 快速访问`，默认关闭）**：在支持 SoundSwitch 的机型上，灯光开启时顶部时钟旁会出现 SoundSwitch 按钮，点一下即可打开与控制中心磁贴相同的灯光界面。SC LIVE 2 / SC LIVE 4 自带实体灯光键，因此不显示此选项。", "**SoundSwitch 快速存取（`設定 → 服務 → SoundSwitch 快速存取`，預設關閉）**：在支援 SoundSwitch 的機型上，燈光開啟時頂部時鐘旁會出現 SoundSwitch 按鈕，點一下即可開啟與控制中心磁貼相同的燈光畫面。SC LIVE 2 / SC LIVE 4 自帶實體燈光鍵，因此不顯示此選項。", "**SoundSwitch quick access (`Settings → Services → SoundSwitch Quick Access`, off by default)**: on models with SoundSwitch, a SoundSwitch button appears next to the clock while Lighting is on and opens the same lighting view as the Control Center tile. SC LIVE 2 and SC LIVE 4 have a hardware lighting button, so the option is hidden there."),
+        ] },
         { k: "h", id: "perf", x: L("性能模式、碟机偏好与 Hot Cue 备注", "效能模式、播放機偏好與 Hot Cue 備註", "Performance Mode, preferences & Hot Cues") },
         { k: "note", x: L(
           "5.4.0.3 r5 新增：内置四挡性能模式替代旧版俱乐部 Mod，并加入碟机 Hot Cue 备注、加载配置提示、5% 音量步进与转盘微调。",
@@ -609,7 +632,7 @@
           "Added in 5.4.0.3 r5: built-in 4-level Performance Mode (replacing Minimal Club Mode), on-deck Hot Cue comments, Load Profile Prompt, 5% volume steppers, and player jog tuning."
         ) },
         { k: "ul", x: [
-          L("**性能模式（`设置 → 设备 → 性能模式`）**：`标准` 保留全部功能、按需启动可选服务并在浏览时让出后台算力；`俱乐部` 暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod；`精简` 在俱乐部模式基础上隐藏 EngineX 视觉扩展；`极速` 接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。", "**效能模式（`設定 → 裝置 → 效能模式`）**：`標準` 保留全部功能、按需啟動選用服務並在瀏覽時讓出背景算力；`俱樂部` 暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod；`精簡` 在俱樂部模式基礎上隱藏 EngineX 視覺擴充；`極速` 接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。", "**Performance Mode (`Settings → Device → Performance Mode`)**: `Standard` (all features with on-demand services and UI-yielding workers), `Club` (pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis, and Mods), `Minimal` (Club without EngineX visual extras), and `Ultra` (bare stock Engine plus essential EngineX fixes; applies on Engine restart)."),
+          L("**性能模式（`设置 → 设备 → 性能模式`）**：`标准` 保留全部功能、按需启动可选服务并在浏览时让出后台算力；`俱乐部` 暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod；`精简` 在俱乐部模式基础上隐藏 EngineX 视觉扩展；`极速` 接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。切换到 `俱乐部`、`精简` 或 `极速` 前会先确认并列出将暂停的功能，被暂停的功能会显示「已被性能模式暂停」。", "**效能模式（`設定 → 裝置 → 效能模式`）**：`標準` 保留全部功能、按需啟動選用服務並在瀏覽時讓出背景算力；`俱樂部` 暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod；`精簡` 在俱樂部模式基礎上隱藏 EngineX 視覺擴充；`極速` 接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。切換到 `俱樂部`、`精簡` 或 `極速` 前會先確認並列出將暫停的功能，被暫停的功能會顯示「已被效能模式暫停」。", "**Performance Mode (`Settings → Device → Performance Mode`)**: `Standard` (all features with on-demand services and UI-yielding workers), `Club` (pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis, and Mods), `Minimal` (Club without EngineX visual extras), and `Ultra` (bare stock Engine plus essential EngineX fixes; applies on Engine restart). Switching to `Club`, `Minimal` or `Ultra` asks first and lists what will pause, and paused features show “Paused by Performance Mode”."),
           L("**加载配置提示（`设置 → 设备 → 加载配置提示`）**：可选 `每次询问`（默认）、`始终确认`（仅导入应用设置，保留曲库与播放历史）或 `始终拒绝`。", "**載入設定檔提示（`設定 → 裝置 → 載入設定檔提示`）**：可選 `每次詢問`（預設）、`始終確認`（僅匯入應用設定，保留曲庫與播放紀錄）或 `始終拒絕`。", "**Load Profile Prompt (`Settings → Device → Load Profile Prompt`)**: choose `Ask Every Time` (default), `Always Yes` (imports application settings only, keeping playlists and history), or `Always No`."),
           L("**碟机编辑 Hot Cue 备注**：加载曲目后打开曲目信息（Track Info），即可直接点击编辑 8 个 `Hot Cue 备注`（`Hot Cue 1`–`8`）；只读媒体会自动拒绝写入。", "**播放機編輯 Hot Cue 備註**：載入曲目後開啟曲目資訊（Track Info），即可直接點擊編輯 8 個 `Hot Cue 備註`（`Hot Cue 1`–`8`）；唯讀媒體會自動拒絕寫入。", "**On-deck Hot Cue Comments**: open **Track Info** on any loaded deck to view and edit all 8 `Hot Cue Comments` (`Hot Cue 1`–`8`) directly on-screen (cleanly refused on Read-only media)."),
           L("**控制中心 5% 音量步进与转盘微调**：**控制中心** 中的 `采样器音量` 与蓝牙音量改用 5% `- / +` 步进器；独立播放器在 `设置 → 设备` 新增 `转盘微调曲线`（`原厂` / `CDJ`）与 `转盘最大弯音`（`100%` / `150%` / `200%`），并优化 `±8%` 速度推子平滑度；`PRIME 4 G2` 现已解锁 `LC6000` 第 3/4 轨；安装俄语/希伯来语键盘 Mod 后可在 `设置 → 设备 → 键盘布局` 切换。", "**控制中心 5% 音量步進與轉盤微調**：**控制中心** 中的 `取樣器音量` 與藍牙音量改用 5% `- / +` 步進器；獨立播放機在 `設定 → 裝置` 新增 `轉盤微調曲線`（`原廠` / `CDJ`）與 `轉盤最大彎音`（`100%` / `150%` / `200%`），並最佳化 `±8%` 速度推桿平滑度；`PRIME 4 G2` 現已解鎖 `LC6000` 第 3/4 軌；安裝俄語/希伯來語鍵盤 Mod 後可在 `設定 → 裝置 → 鍵盤佈局` 切換。", "**5% volume steppers, player jog tuning & keyboards**: 5% `- / +` steppers for `Sampler Volume` and Bluetooth volume in **Control Center**; `Settings → Device → Jog Nudge Curve` (`Stock` / `CDJ`) and `Jog Max Bend` (`100%` / `150%` / `200%`) plus smoother `±8%` pitch steps on standalone players; `LC6000` Deck 3/4 on `PRIME 4 G2`; and `Settings → Device → Keyboard Layout` when official keyboard Mods are enabled."),
