@@ -132,12 +132,13 @@ func (w *window) recoverEmptyRoots(live map[int64]bool) error {
 		}
 		seen[l.Key] = true
 		if old == nil {
-			// New root folders are safe to add after recovering the old
-			// scaffold. A new root playlist is ambiguous: it could be the
-			// DJ's empty playlist and must prevent any ID recovery.
-			if l.Parent == "" && !l.Folder {
-				return nil
-			}
+			// A list the previous source tree did not have (a new root
+			// folder, a new root playlist or a new descendant) is not part
+			// of the rebuilt scaffold: only old root folders are matched
+			// below, every Engine list must be one of them, and the merge
+			// creates the new list afterwards. The DJ's own lists stay safe
+			// through the Engine-side checks (no memberships at all, and no
+			// Engine list beyond the old root folders).
 			continue
 		}
 		if l.Parent != "" {

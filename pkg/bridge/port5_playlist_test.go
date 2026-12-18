@@ -14,8 +14,8 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/testfixture"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
-	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
 func p5DB(t *testing.T, mount string) *sql.DB {
@@ -408,5 +408,40 @@ func TestPort5NewRootFolderPlaylistAfterEngineRebuild(t *testing.T) {
 	got := strings.Join(libraryTree(t, mount), "\n")
 	if strings.Contains(got, "Folder (rekordbox)") || strings.Contains(got, "Other (rekordbox)") || !strings.Contains(got, "New Folder/New Playlist") {
 		t.Fatalf("root folder recovery did not preserve old branches: result=%+v tree=%s", res, got)
+	}
+}
+
+// rekordbox's most common addition is a playlist at the top level. After Engine rebuilt the
+// imported tree as empty root folders, it must not push the old branches into duplicate
+// "(rekordbox)" copies either (maintainer report on r5, 2026-12-18).
+func TestPort5NewRootPlaylistAfterEngineRebuild(t *testing.T) {
+	mount := stick(t)
+	mountNow(t, mount, MountOptions{})
+	db := p5DB(t, mount)
+	if _, err := db.Exec(`DELETE FROM PlaylistEntity; DELETE FROM Playlist WHERE parentListId<>0; DELETE FROM Playlist`); err != nil {
+		t.Fatal(err)
+	}
+	p5NativeList(t, db, "Folder", 0, nil, true)
+	p5NativeList(t, db, "Other", 0, nil, true)
+	db.Close()
+
+	src, err := rekordbox.ReadPDB(filepath.Join(mount, "PIONEER/rekordbox/export.pdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Playlists = append(src.Playlists, rekordbox.Playlist{ID: 200, Name: "New Root Playlist", Tracks: []uint32{1, 2}})
+	pdb, err := prolink.BuildPDB(src.Tracks, src.Playlists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p5Reexport(t, mount, pdb)
+	res := mountNow(t, mount, MountOptions{})
+	if !res.PlaylistsChanged {
+		t.Fatalf("new root playlist was not detected: %+v", res)
+	}
+	got := strings.Join(libraryTree(t, mount), "\n")
+	if strings.Contains(got, "(rekordbox)") || !strings.Contains(got, "New Root Playlist") ||
+		!strings.Contains(got, "Folder/Nested") || !strings.Contains(got, "Other/同名") {
+		t.Fatalf("root playlist re-export duplicated the old branches: result=%+v tree=%s", res, got)
 	}
 }
