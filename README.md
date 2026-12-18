@@ -104,17 +104,12 @@
 - **SoundSwitch quick access**: turn on `Settings → Services → SoundSwitch Quick Access` (off by default) for a lighting button next to the clock while Lighting is on; one tap opens SoundSwitch.
 - **Performance Mode asks first**: `Club`, `Minimal` and `Ultra` now show what they pause before switching (deck and Web Console), and paused features say why; `Layer A Output` / `Layer B Output` use the `- / +` stepper on players.
 - **rekordbox grids & B2B sticks**: rekordbox Dynamic grids no longer make the BPM change on almost every beat, and constant-tempo grids load as one straight grid you can shift; while a freshly plugged rekordbox stick is being prepared, only that stick waits and the other drives and streaming stay usable.
-<!-- PENDING-MERGE(lane/5404-uiscale-title): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **Track title and artist are back in the deck header**: fixes the 5.4.0.3 r5 bug that left only time, key and BPM in the header, often seen after changing `UI Scale` (fix by `@sklempert`).
-<!-- PENDING-MERGE(lane/5404-film): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **DVS decks without timecode leave the platter to you**: with a `DVS Deck` row on and no timecode coming in, the platter scratches and lets go as on stock again, and the MIXSTREAM PRO level meters follow their own decks (fixes a 5.4.0.3 r5 bug on all-in-ones).
 - **New startup animation**: a short film plays while the deck starts, ending on the EngineX logo.
-<!-- PENDING-MERGE(lane/5404-colorfx): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **Color FX takes over at once**: on every mixer model the chosen Color FX starts the moment the knob leaves the centre, with no stock filter cutting in first; per-button rows now read `Filter Button`, `Echo Button` and so on.
-<!-- PENDING-MERGE(lane/5404-sclive4-leds): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **FX LED and pad brightness on SC LIVE**: `FX Off on Track Load` now switches the effect off exactly like the FX button, so the LED stops flashing (SC LIVE 4, SC LIVE 2, PRIME GO); on SC LIVE 4 every `Pad LED Brightness` step is visibly different.
-<!-- PENDING-MERGE(lane/5404-451): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **Beatport after a cold start & fuller logs (PRIME 4 G2, SYSTEM ONE)**: Beatport and the other EngineX services stay signed in when the deck starts with the network already up, and **Download logs** in the Web Console now keeps the whole session plus the previous one.
-<!-- PENDING-MERGE(lane/5404-az04-space): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **Second-gen updates need less space**: on-screen updates keep unchanged files instead of copying them, and the PC installer sizes its USB transfer image to the update, so it can no longer run out of room on PRIME 4 G2 and SYSTEM ONE.
 
 ### 5.4.0.3 r5 (beta of 5.4.0.4)

@@ -104,17 +104,12 @@
 - **SoundSwitch 快速存取**：開啟 `設定 → 服務 → SoundSwitch 快速存取`（預設關閉）後，燈光開啟時時鐘旁會出現燈光按鈕，點一下即可開啟 SoundSwitch。
 - **效能模式切換前先確認**：在播放機或網頁主控台切換到 `俱樂部`、`精簡` 或 `極速` 前會先說明哪些功能將暫停，被暫停的功能也會標明原因；獨立播放機的 `Layer A 輸出模式` / `Layer B 輸出模式` 改用 `- / +` 步進器。
 - **rekordbox 拍線與 B2B 隨身碟**：rekordbox 動態（Dynamic）拍線不再讓 BPM 幾乎每拍都跳動，恆定速度的拍線載入為一整條可整體移動的直線拍線；新插入的 rekordbox 隨身碟準備期間只有這個隨身碟需要等待，其他磁碟與串流照常可用。
-<!-- PENDING-MERGE(lane/5404-uiscale-title): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **碟軌頂列重新顯示曲名與演出者**：修復 5.4.0.3 r5 中頂列只剩時間、調性與 BPM 的問題（常見於調整 `介面縮放` 之後；修復來自 `@sklempert`）。
-<!-- PENDING-MERGE(lane/5404-film): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **未接時間碼的 DVS 碟軌把轉盤交還給你**：`DVS 碟軌` 已開啟但沒有時間碼輸入時，轉盤重新可以像原廠一樣搓碟和放手，MIXSTREAM PRO 的電平表也重新各自跟隨對應碟軌（修復 5.4.0.3 r5 一體機上的問題）。
 - **全新開機動畫**：播放機啟動時播放一段短片，最後停在 EngineX 標誌上。
-<!-- PENDING-MERGE(lane/5404-colorfx): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **Color FX 即轉即響**：所有帶混音器的機型上，旋鈕一離開中間位置所選 Color FX 立即接管，原廠濾波不再先插進來；各按鍵對應的設定列改為 `Filter 鍵`、`Echo 鍵` 等更短的名稱。
-<!-- PENDING-MERGE(lane/5404-sclive4-leds): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **SC LIVE 效果燈與打擊墊亮度**：`載入時關閉效果` 現在與按下效果鍵關閉完全一致，效果燈不再一直閃爍（SC LIVE 4、SC LIVE 2、PRIME GO）；SC LIVE 4 的 `打擊墊亮度` 各段都看得出差別。
-<!-- PENDING-MERGE(lane/5404-451): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **冷啟動後的 Beatport 與更完整的日誌（PRIME 4 G2、SYSTEM ONE）**：開機時網路已就緒也不會讓 Beatport 等 EngineX 服務登出；網頁主控台的 **下載日誌** 會保留整次開機以及上一次開機的紀錄。
-<!-- PENDING-MERGE(lane/5404-az04-space): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
 - **二代機升級佔用更少空間**：螢幕線上更新會保留未改動的檔案而不再整份複製，電腦安裝器也會依升級包大小產生 USB 傳輸映像，PRIME 4 G2 與 SYSTEM ONE 不會再因空間不足而中止。
 
 ### 5.4.0.3 r5（5.4.0.4 測試版）
