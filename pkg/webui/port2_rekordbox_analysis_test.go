@@ -494,3 +494,25 @@ func TestRbxRefreshDoesNotLookAComputerUpOverNFSFirst(t *testing.T) {
 	}
 	e.s.tidal.rbxRefresh(context.Background(), fakeRbxLink{paths}, "127.0.0.1", 7, 1, "", false)
 }
+
+// The first analysis of a computer's track does not ask the computer over NFS for an rb-bridge snapshot
+// when this deck reaches the computer through an SMB mount (rbxFind tries SMB first): the SMB test's
+// "SMB should precede NFS" (TestSMBRekordboxRangeAndSharedCache) failed in full pkg/webui runs.
+func TestRbxOwnerLookupSkipsAComputerReachedOverSMB(t *testing.T) {
+	e := newRbxEnv(t, map[uint32]string{1: "/Users/dj/Music/x.mp3"})
+	m := RemoteMount{ID: "smb", Name: "Music", Protocol: "smb", Host: "127.0.0.1", Port: 445, RemotePath: "music",
+		MountPoint: filepath.Join(e.s.mediaRoot(), "share"), Enabled: true}
+	b, _ := json.Marshal([]RemoteMount{m})
+	if err := os.WriteFile(e.s.mountsConfigPath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p2ForgetOwners()
+	t.Cleanup(p2ForgetOwners)
+	rbxNFS = func(net.IP) *prolink.NFSClient {
+		t.Error("the owner lookup asked the computer over NFS before SMB")
+		return &prolink.NFSClient{}
+	}
+	if e.s.tidal.rbxOwnerFitted(context.Background(), "127.0.0.1", "/Users/dj/Music/x.mp3") {
+		t.Fatal("a computer reached over SMB has no owner's grid")
+	}
+}

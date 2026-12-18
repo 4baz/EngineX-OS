@@ -131,8 +131,9 @@ func rbxSnapshotFitted(snap *rbstate.Snapshot, key, rbPath string) bool {
 	return ok && t.Perf == rbstate.PerfApplied && t.Built.Rules == rbstate.Rules
 }
 
-// rbxOwnerFitted is rbxSnapshotFitted for the track rbPath of library key. A computer's track
-// that this deck reaches through a share (SMB or a local folder) is not looked up over NFS.
+// rbxOwnerFitted is rbxSnapshotFitted for the track rbPath of library key. A computer is looked up
+// over NFS only when this deck reaches it over NFS: rbxFind tries a share folder and the enabled SMB
+// mounts first, so with either the computer's volume is not asked (and NFS is never tried first).
 func (g *tidalGateway) rbxOwnerFitted(ctx context.Context, key, rbPath string) bool {
 	if rbPath == "" {
 		return false
@@ -140,6 +141,11 @@ func (g *tidalGateway) rbxOwnerFitted(ctx context.Context, key, rbPath string) b
 	if _, slot := rbxMedia(key); slot == 0 {
 		if file, _ := g.s.rbxShareFile(rbPath); file != "" {
 			return false
+		}
+		for _, m := range g.s.loadMounts() {
+			if m.Enabled && (m.Protocol == "smb" || m.Protocol == "cifs") {
+				return false
+			}
 		}
 	}
 	return rbxSnapshotFitted(rbxOwnerSnapshot(ctx, key), key, rbPath)
