@@ -87,6 +87,52 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         self.assertTrue((SPLASH_DIR / "title.png").is_file())
         self.assertEqual(_image_size(SPLASH_DIR / "title.png"), (598, 119))
 
+    def test_finale_car_sprites_use_the_background_scale_and_grid(self):
+        # The finale background already holds the car; the hazard sprites must land exactly on it.
+        # 5.4.0.4 lane: the landscape rect was written in finale_bg (960x600) pixels and drawn
+        # unscaled on the 1280x800 stage, so a second, smaller car sat on the field edge.
+        for spec_path in (LANDSCAPE_SPEC, PORTRAIT_SPEC):
+            spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            fin = spec["finale"]
+            k = spec["stage"]["width"] / fin["source_size"][0]
+            self.assertAlmostEqual(spec["stage"]["height"] / fin["source_size"][1], k)
+            self.assertEqual(_image_size(spec_path.parent / fin["background"]), tuple(fin["source_size"]))
+            for key in ("car_off", "car_on"):
+                c = fin[key]
+                w, h = _image_size(spec_path.parent / c["image"])
+                with self.subTest(layout=spec_path.parent.name, sprite=key):
+                    self.assertAlmostEqual(c["w"], w * k, delta=0.01)
+                    self.assertAlmostEqual(c["h"], h * k, delta=0.01)
+                    for v in (c["x"], c["y"]):
+                        self.assertAlmostEqual(v / k, round(v / k), delta=0.01)
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed")
+    def test_finale_car_sprites_are_the_background_car(self):
+        # 'off' must be the background's own pixels (no second car, no halo); 'on' may differ only
+        # at the lit hazard lamps, and must light something.
+        from PIL import Image, ImageChops
+
+        for spec_path in (LANDSCAPE_SPEC, PORTRAIT_SPEC):
+            spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            fin = spec["finale"]
+            k = spec["stage"]["width"] / fin["source_size"][0]
+            bg = Image.open(spec_path.parent / fin["background"]).convert("RGB")
+            for key in ("car_off", "car_on"):
+                c = fin[key]
+                spr = Image.open(spec_path.parent / c["image"]).convert("RGBA")
+                x, y = round(c["x"] / k), round(c["y"] / k)
+                crop = bg.crop((x, y, x + spr.width, y + spr.height))
+                r, g, b = ImageChops.difference(spr.convert("RGB"), crop).split()
+                over = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > 3 else 0)
+                drawn = spr.getchannel("A").point(lambda v: 255 if v else 0)
+                differing = ImageChops.multiply(over, drawn).histogram()[255]
+                with self.subTest(layout=spec_path.parent.name, sprite=key):
+                    if key == "car_off":
+                        self.assertEqual(differing, 0)
+                    else:
+                        self.assertGreater(differing, 0)
+                        self.assertLess(differing, 0.02 * spr.width * spr.height)
+
     def test_generated_qml_is_flat_gpu_bezier_only_and_dual_orientation(self):
         self.assertTrue(SPLASH_ANIM.is_file(), "tools/ui-mod/splash_anim.py missing")
         sa = _load_mod("test_splash_anim_qml", SPLASH_ANIM)
