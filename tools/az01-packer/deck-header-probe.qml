@@ -23,7 +23,7 @@ Item {
         }, new Set())
     }
     readonly property var titles: [
-        ["Extraordinarily Long Track Title Number One (Extended Club Mix)", "The Very Long Named Artist Collective feat. Somebody Else"],
+        ["Jumping Gypsy Puppy, Jiggly Rhythm Type (Deep Mix)", "Jaggy Pygmy Group, Yogi Jay feat. Peggy"],
         ["Another Remarkably Lengthy Song Name That Keeps Going (Dub)", "DJ Someone With An Unusually Long Stage Name and Friends"],
         ["Third Deck Track With A Title Far Longer Than Any Header (Remix)", "Orchestra Of The Seventeen Thousand Sunsets"],
         ["Fourth Track Of The Evening Also Quite Long Indeed (Radio Edit)", "Maximilian Bartholomew Featherstonehaugh-Smythe"]]
@@ -79,6 +79,28 @@ Item {
                 parts.push("line" + i + " y=" + Math.round(w.mapToItem(null, 0, 0).y) + " h=" + Math.round(w.height) + " implicitH=" + Math.round(w.implicitHeight) + " clip=" + w.clip)
             }
             say(tag + " LINES d" + o.deckIndex + " asH=" + Math.round(o.height) + " " + parts.join(" | "))
+        }, new Set())
+        // FIT: every visible title / artist Text lies inside its own line (its ScrollableWrapper, which clips while it scrolls) and
+        // the title line ends where the artist line starts: nothing clipped, nothing overlapping.
+        probe.walk(win, function(o) {
+            if (typeof o.songName !== "string" || typeof o.artistName !== "string" || typeof o.deckIndex !== "number" || !o.visible) return
+            const boxes = {}
+            probe.walk(o, function(t) {
+                if ((t.objectName !== "Deck_Title" && t.objectName !== "Deck_Artist") || !t.visible) return
+                let w = t.parent
+                while (w && !(typeof w.scroll === "boolean" && typeof w.overflow === "boolean")) w = w.parent
+                if (!w) return
+                const tp = t.mapToItem(null, 0, 0), wp = w.mapToItem(null, 0, 0)
+                boxes[t.objectName] = {ty: tp.y, th: t.height, wy: wp.y, wh: w.height, size: t.font.pixelSize}
+            }, new Set())
+            const T = boxes.Deck_Title, A = boxes.Deck_Artist
+            let ok = !!T
+            const inside = b => b.ty >= b.wy - 0.5 && b.ty + b.th <= b.wy + b.wh + 0.5
+            if (T && !inside(T)) ok = false
+            if (A && !inside(A)) ok = false
+            if (T && A && T.wy + T.wh > A.wy + 0.5) ok = false
+            const f = b => b ? "px=" + b.size + " text=" + Math.round(b.ty) + "+" + Math.round(b.th) + " line=" + Math.round(b.wy) + "+" + Math.round(b.wh) : "none"
+            say(tag + " FIT d" + o.deckIndex + " " + (ok ? "ok" : "FAIL") + " title " + f(T) + " | artist " + f(A))
         }, new Set())
         say(tag + " FONTS H0=" + Style.fontH0.pixelSize + "/" + Style.fontH0.pointSize + " H1=" + Style.fontH1.pixelSize + "/" + Style.fontH1.pointSize
             + " H2=" + Style.fontH2.pixelSize + "/" + Style.fontH2.pointSize + " H3=" + Style.fontH3.pixelSize + "/" + Style.fontH3.pointSize)
@@ -160,10 +182,11 @@ Item {
             if (!probe.shotAt) probe.say("loaded=" + all + " at tick " + probe.tick)
             if (!probe.shotAt) { probe.shotAt = probe.tick; return }
             // The sandbox library has no tags for these files: put the long names where the stock deck reads them (Track/SongName, ArtistName).
-            if (probe.tick === probe.shotAt + 2) for (let n = 1; n <= probe.decks; n++) {
+            // Again every tick until the shot: a library that fills the names in later would undo a single write.
+            if (probe.tick >= probe.shotAt + 2) for (let n = 1; n <= probe.decks; n++) {
                 const a = probe.tr("/Engine/Deck" + n + "/Track/SongName"), b = probe.tr("/Engine/Deck" + n + "/Track/ArtistName")
                 try { if (a) a.string = probe.titles[n - 1][0]; if (b) b.string = probe.titles[n - 1][1] } catch (e) { probe.say("set names: " + e) }
-                probe.say("set names deck=" + n + " now=" + (a ? a.string : "none") + " / " + (b ? b.string : "none"))
+                if (probe.tick === probe.shotAt + 2) probe.say("set names deck=" + n + " now=" + (a ? a.string : "none") + " / " + (b ? b.string : "none"))
             }
             if (probe.tick < probe.shotAt + 7) return
             if (probe.tick === probe.shotAt + 7) probe.report(win, "before-shot")
