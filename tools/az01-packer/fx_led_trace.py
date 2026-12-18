@@ -109,7 +109,7 @@ def main():
 
     refs = {}
     for w, vals, state in summary:
-        if w["label"].startswith(a.ref):
+        if re.match(re.escape(a.ref) + r"-b\d+$", w["label"]):
             refs[w["label"].split("-b")[-1]] = settled_value(state)
     bad = checked = 0
     for w, vals, state in summary:
