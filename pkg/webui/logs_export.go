@@ -37,11 +37,14 @@ import (
 const (
 	// The fields the export prints or classifies by; __REALTIME_TIMESTAMP, __CURSOR,
 	// __MONOTONIC_TIMESTAMP and _BOOT_ID are always printed by journalctl.
-	logExportFields = "--output-fields=MESSAGE,_SYSTEMD_UNIT,UNIT,_PID,_TRANSPORT,PRIORITY"
+	logExportFields = "--output-fields=MESSAGE,_SYSTEMD_UNIT,UNIT,_PID,_TRANSPORT,PRIORITY,SYSLOG_IDENTIFIER"
 	// The Engine read: every line of a busy hour fits (about 350 bytes of JSON a line).
 	logEngineLines     = "--lines=120000"
 	logEngineReadLimit = 48 << 20
 	logKernelLines     = "--lines=4000"
+	// A second-generation deck's activation (boot-activate.sh, also run by an on-device update
+	// from a transient unit) logs under this identifier, including "EngineX OS stays off this boot".
+	logActivateIdent   = "enginex-boot-activate"
 	logKernelReadLimit = 4 << 20
 	// Sections of the download, newest lines first in each.
 	logEventsLimit   = 512 << 10
@@ -82,7 +85,8 @@ var (
 		`|OfflineAnalyzer \(\d+\): Analyzed` +
 		`|logged in provider|onLoginSucceeded|autoConnectProvider` +
 		`|Segmentation fault|Aborted|terminate called|core dumped|SIG(?:SEGV|ABRT|BUS|ILL|KILL)` +
-		`|Could not queue DRM page flip`)
+		`|Could not queue DRM page flip` +
+		`|^boot-activate: |EngineX OS stays off`)
 	logKernelEvent  = regexp.MustCompile(`(?i)segfault|unhandled|out of memory|\boom|killed process|hung_task|blocked for more than|i/o error|ext4-fs (?:error|warning)|mmc\d*:.*(?:error|timeout)|watchdog|panic|bug:|oops|call trace|thermal|throttl|under-?voltage`)
 	logRepeatDigits = regexp.MustCompile(`0x[0-9a-fA-F]+|[0-9]+`)
 	// Read by the export and the snapshots; a var so tests can point it at a fixture.
@@ -96,6 +100,7 @@ type exportEntry struct {
 	PID       json.RawMessage `json:"_PID"`
 	Transport json.RawMessage `json:"_TRANSPORT"`
 	Priority  json.RawMessage `json:"PRIORITY"`
+	Ident     json.RawMessage `json:"SYSLOG_IDENTIFIER"`
 	Timestamp json.RawMessage `json:"__REALTIME_TIMESTAMP"`
 }
 
@@ -220,8 +225,12 @@ type logExport struct {
 	engineExits    int
 	read           int
 	newest, oldest string
+	newestUS       int64
+	oldestUS       int64
 	limited        bool
 	kernelSkipped  bool
+	// activateSkipped: the activation read failed; its lines may still be in the units read.
+	activateSkipped bool
 }
 
 func newLogExport(code string, events, recent int) *logExport {
@@ -258,11 +267,24 @@ func logRepeatKey(msg string) string {
 	return logRepeatDigits.ReplaceAllString(msg, "#")
 }
 
+// Which read an entry comes from.
+type logSource int
+
+const (
+	fromUnits    logSource = iota // Engine, stream-sync and the EngineX units
+	fromKernel                    // --dmesg
+	fromActivate                  // --identifier=enginex-boot-activate
+)
+
 // entryLabel says where a line came from: its unit, "systemd" for PID 1's lines about one of
-// the units (Engine exits are only there), "kernel" for the kernel; ok is false for the rest.
-func entryLabel(e exportEntry, units []string, kernel bool) (label, unit string, ok bool) {
-	if kernel {
+// the units (Engine exits are only there), "kernel" for the kernel, "boot-activate" for the
+// Gen-2 activation; ok is false for the rest.
+func entryLabel(e exportEntry, units []string, src logSource) (label, unit string, ok bool) {
+	switch src {
+	case fromKernel:
 		return "kernel", "kernel", rawField(e.Transport) == "kernel"
+	case fromActivate:
+		return "boot-activate", "boot-activate", rawField(e.Ident) == logActivateIdent
 	}
 	u := rawField(e.Unit)
 	if rawField(e.PID) == "1" || u == "init.scope" {
@@ -279,7 +301,7 @@ func entryLabel(e exportEntry, units []string, kernel bool) (label, unit string,
 
 func isLogEvent(label, unit, msg string) bool {
 	switch {
-	case label == "systemd" || label == "kernel":
+	case label == "systemd" || label == "kernel" || label == "boot-activate":
 		return true
 	case logUnitAllowed(logEventUnits, unit):
 		return true
@@ -292,8 +314,12 @@ func isLogEvent(label, unit, msg string) bool {
 }
 
 // add takes one entry of a newest-first read.
-func (x *logExport) add(e exportEntry, units []string, kernel bool) bool {
-	label, unit, ok := entryLabel(e, units, kernel)
+func (x *logExport) add(e exportEntry, units []string, src logSource) bool {
+	kernel := src == fromKernel
+	if src == fromUnits && !x.activateSkipped && rawField(e.Ident) == logActivateIdent {
+		return true // the activation read has it, whatever unit ran the script
+	}
+	label, unit, ok := entryLabel(e, units, src)
 	if !ok {
 		return true
 	}
@@ -316,10 +342,12 @@ func (x *logExport) add(e exportEntry, units []string, kernel bool) bool {
 	line := ts + " " + label + ": " + msg + "\n"
 	if !kernel {
 		x.read++
-		if x.newest == "" {
-			x.newest = ts
+		if x.newest == "" || us > x.newestUS {
+			x.newest, x.newestUS = ts, us
 		}
-		x.oldest = ts
+		if x.oldest == "" || us < x.oldestUS {
+			x.oldest, x.oldestUS = ts, us
+		}
 		if unit == "engine.service" && label != "systemd" && strings.HasPrefix(msg, "Starting application") {
 			x.engineStarts++
 		}
@@ -350,17 +378,23 @@ func (x *logExport) collect(ctx context.Context, lines string, readLimit int64) 
 	base := []string{"--no-pager", "--quiet", "--all", "--reverse", "--boot", "--output=json", logExportFields}
 	kernelArgs := append(append([]string{}, base...), "--dmesg", logKernelLines)
 	kctx, kcancel := context.WithTimeout(ctx, 4*time.Second)
-	if _, err := scanJournal(kctx, kernelArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, true) }); err != nil {
+	if _, err := scanJournal(kctx, kernelArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromKernel) }); err != nil {
 		x.kernelSkipped = true // the kernel's lines are a bonus; the Engine read decides
 	}
 	kcancel()
+	activateArgs := append(append([]string{}, base...), "--identifier="+logActivateIdent, logKernelLines)
+	actx, acancel := context.WithTimeout(ctx, 4*time.Second)
+	if _, err := scanJournal(actx, activateArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromActivate) }); err != nil {
+		x.activateSkipped = true
+	}
+	acancel()
 	// The Engine read comes last, with bounds no request can change. --unit also matches
 	// PID 1's lines about the unit; entryLabel keeps those.
 	args := append(append([]string{}, base...), lines)
 	for _, u := range units {
 		args = append(args, "--unit="+u)
 	}
-	limited, err := scanJournal(ctx, args, readLimit, func(e exportEntry) bool { return x.add(e, units, false) })
+	limited, err := scanJournal(ctx, args, readLimit, func(e exportEntry) bool { return x.add(e, units, fromUnits) })
 	if err != nil && x.read == 0 && ctx.Err() == nil {
 		// A journalctl without --output-fields (systemd before 236) still prints full entries.
 		full := make([]string, 0, len(args))
@@ -369,7 +403,7 @@ func (x *logExport) collect(ctx context.Context, lines string, readLimit int64) 
 				full = append(full, a)
 			}
 		}
-		limited, err = scanJournal(ctx, full, readLimit, func(e exportEntry) bool { return x.add(e, units, false) })
+		limited, err = scanJournal(ctx, full, readLimit, func(e exportEntry) bool { return x.add(e, units, fromUnits) })
 	}
 	x.limited = limited
 	return err

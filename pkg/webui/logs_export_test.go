@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,6 +60,7 @@ type journalLine struct {
 	message string
 	kernel  bool
 	prio    string
+	ident   string // SYSLOG_IDENTIFIER (logger -t)
 }
 
 // writeJournal writes lines (newest first, as --reverse reads) twice: as journalctl prints
@@ -76,6 +78,9 @@ func writeJournal(t *testing.T, dir string, lines []journalLine) (small, full st
 			e["_SYSTEMD_UNIT"], e["UNIT"], e["_PID"] = "init.scope", strings.TrimPrefix(l.unit, "systemd:"), "1"
 		default:
 			e["_SYSTEMD_UNIT"] = l.unit
+		}
+		if l.ident != "" {
+			e["SYSLOG_IDENTIFIER"] = l.ident
 		}
 		b, _ := json.Marshal(e)
 		s.Write(append(b, '\n'))
@@ -102,8 +107,19 @@ func writeJournal(t *testing.T, dir string, lines []journalLine) (small, full st
 // small entries only when it asks for --output-fields.
 func fakeDeckJournal(t *testing.T, engine, kernel []journalLine) {
 	t.Helper()
+	fakeDeckJournalActivate(t, engine, kernel, nil)
+}
+
+// fakeDeckJournalActivate also answers --identifier=enginex-boot-activate with activate.
+func fakeDeckJournalActivate(t *testing.T, engine, kernel, activate []journalLine) {
+	t.Helper()
 	dir := t.TempDir()
 	small, full := writeJournal(t, dir, engine)
+	adir := filepath.Join(dir, "a")
+	if err := os.Mkdir(adir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	asmall, _ := writeJournal(t, adir, activate)
 	kdir := filepath.Join(dir, "k")
 	if err := os.Mkdir(kdir, 0o700); err != nil {
 		t.Fatal(err)
@@ -113,7 +129,7 @@ func fakeDeckJournal(t *testing.T, engine, kernel []journalLine) {
 	if err := os.WriteFile(storage, unitLogEntry("edisksd.service", "mounted 8:18 at /media/STICK"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*--dmesg*) cat '%s' ;;\n*--unit=edisksd.service*) cat '%s' ;;\n*--output-fields=*) cat '%s' ;;\n*) cat '%s' ;;\nesac\n", ksmall, storage, small, full)
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*--dmesg*) cat '%s' ;;\n*--identifier=enginex-boot-activate*) cat '%s' ;;\n*--unit=edisksd.service*) cat '%s' ;;\n*--output-fields=*) cat '%s' ;;\n*) cat '%s' ;;\nesac\n", ksmall, asmall, storage, small, full)
 	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +382,7 @@ func TestScanJournalKeepsWhatItReadAtTheDeadline_451(t *testing.T) {
 	defer cancel()
 	x := newLogExport("", 1<<20, 1<<20)
 	start := time.Now()
-	limited, err := scanJournal(ctx, []string{"--reverse"}, 1<<20, func(e exportEntry) bool { return x.add(e, logEngineUnits, false) })
+	limited, err := scanJournal(ctx, []string{"--reverse"}, 1<<20, func(e exportEntry) bool { return x.add(e, logEngineUnits, fromUnits) })
 	if err != nil || !limited || time.Since(start) > 10*time.Second {
 		t.Fatalf("limited=%v err=%v after %s", limited, err, time.Since(start))
 	}
@@ -391,5 +407,49 @@ func TestLogDownloadWithoutOutputFields_451(t *testing.T) {
 	body := downloadLogText(t, s)
 	if !strings.Contains(section(body, "Recent log"), "engine.service: Starting application ...") || !strings.Contains(body, "kernel=unavailable") {
 		t.Fatalf("no fallback:\n%.800s", body)
+	}
+}
+
+// The SYSTEM ONE of #451 "went back to stock" after a failed on-device update. A second-generation
+// deck says why in boot-activate's lines ("EngineX OS stays off this boot"), which run under
+// engine.service at boot but under a transient unit after an update: both are events, once each.
+func TestLogDownloadKeepsTheGen2ActivationLines_451(t *testing.T) {
+	setBootID(t, "boot-now")
+	const now = 1797600000
+	refused := "guarded activation failed, EngineX OS stays off this boot: bundle version 5.4.0.4 is not installed"
+	atBoot := "boot-activate: the hooked Engine starts"
+	fakeDeckJournalActivate(t, []journalLine{
+		{sec: now - 5, unit: "engine.service", message: "Starting application ..."},
+		{sec: now - 6, unit: "engine.service", ident: logActivateIdent, message: atBoot},
+	}, nil, []journalLine{
+		{sec: now - 2, unit: "run-u42.service", ident: logActivateIdent, message: refused},
+		{sec: now - 6, unit: "engine.service", ident: logActivateIdent, message: atBoot},
+	})
+	s := New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	body := downloadLogText(t, s)
+	events := section(body, "Events this boot")
+	if !strings.Contains(events, "boot-activate: "+refused) {
+		t.Fatalf("the activation refusal is not among the events:\n%.1500s", body)
+	}
+	if n := strings.Count(body, atBoot); n != 2 { // once in the events, once in the recent log
+		t.Fatalf("an activation line logged under engine.service appears %d times, want 2 (events + recent)", n)
+	}
+}
+
+// A failed on-device update was only on the deck's screen; stream-sync now logs it.
+func TestUpdateFailureIsLogged_451(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	s := New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.setUpdateProgress(0.42, "bundle install: not enough free space on /data", true)
+	s.setUpdateProgress(1, "", true)
+	got := buf.String()
+	for _, want := range []string{"stream-sync: update: bundle install: not enough free space on /data (at 42%)", "stream-sync: update: installed"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("log lacks %q:\n%s", want, got)
+		}
 	}
 }
