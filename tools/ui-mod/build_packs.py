@@ -22911,8 +22911,10 @@ def main():
     # Engine's start-up screens: store ONCE in packs/shared/ (not duplicated per language) so
     # Gen-2/AZ04 unpacked bundles and Mode-C /data images save ~9.5 MiB while engine_ui_hook.c
     # serves them for every language pack and Ultra mode.
-    splash = a.splash or HERE.parent.parent / "docs/assets/boot-splash-enginex.png"
-    splash_portrait = a.splash_portrait or HERE.parent.parent / "docs/assets/boot-splash-enginex-portrait.png"
+    # Release builds pass the version-stamped splash explicitly. The test/default path uses
+    # committed splash assets under tools/ so pack construction does not depend on docs/.
+    splash = a.splash or HERE / "icons/splash/1280x800/stock.png"
+    splash_portrait = a.splash_portrait or HERE / "icons/splash/800x1280/stock.png"
     shared_dir = a.out / "shared"
     if splash.is_file() or splash_portrait.is_file():
         (shared_dir / ROOT / "img").mkdir(parents=True, exist_ok=True)

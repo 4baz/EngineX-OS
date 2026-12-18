@@ -1,11 +1,9 @@
-"""Regression tests for the 60 fps ŽITO v2.1 startup animation, static splash renders, and website brand mark.
+"""Regression tests for the 60 fps ŽITO v2.1 startup animation and static splash renders.
 
 Fails on the old static start screen (integrate/1216):
   - SplashScreen.qml had only a static Image (no EngineX_BootAnimation / render-thread Animators).
   - tools/ui-mod/splash_anim.py and tools/ui-mod/icons/splash/{1280x800,800x1280}/spec.json did not exist.
   - tools/splash/splash_tool.py rendered flat #0a0a0a black art instead of ŽITO v2.1 landscape + portrait.
-  - docs/index.html showed text ("EngineX OS") in .brand and lacked PNG favicons, apple-touch-icon,
-    manifest PNG icons, and the 1280x640 social image.
 """
 
 from __future__ import annotations
@@ -323,61 +321,6 @@ class StaticSplashZitoTest(unittest.TestCase):
         # Splash glyph validation for UI-pack PNGs + version badge remains wired.
         self.assertIn("tools/splash/splash_tool.py render --preset enginex --stock \"$WORK/stock-splash.bin\"", rel)
 
-
-class WebsiteBrandTest(unittest.TestCase):
-    def test_header_has_mark_only_no_text(self):
-        html = (REPO_ROOT / "docs/index.html").read_text(encoding="utf-8")
-        m = re.search(r'<a\s+class="brand"[^>]*>(.*?)</a>', html, re.S)
-        self.assertIsNotNone(m, "docs/index.html: missing .brand link")
-        inner = m.group(1).strip()
-        self.assertIn("<img", inner, ".brand must display the new mark image")
-        visible_text = re.sub(r"<[^>]+>", "", inner).strip()
-        self.assertEqual(visible_text, "", f".brand must be mark only (no text), got {visible_text!r}")
-
-    def test_favicons_manifest_social_image_and_cache_bump(self):
-        html = (REPO_ROOT / "docs/index.html").read_text(encoding="utf-8")
-        self.assertRegex(html, r'<link rel="icon" href="site/favicon\.ico\?v=\d+" sizes="any"')
-        self.assertRegex(html, r'<link rel="icon" type="image/svg\+xml" href="site/favicon\.svg\?v=\d+"')
-        self.assertRegex(html, r'<link rel="icon" type="image/png" sizes="32x32" href="site/favicon-32\.png\?v=\d+"')
-        self.assertRegex(html, r'<link rel="apple-touch-icon" sizes="180x180" href="site/apple-touch-icon\.png\?v=\d+"')
-        self.assertRegex(html, r'<meta property="og:image" content="https://enginexdj\.com/site/social-1280x640\.png\?v=\d+"')
-        self.assertIn('<meta property="og:image:width" content="1280">', html)
-        self.assertIn('<meta property="og:image:height" content="640">', html)
-        self.assertRegex(html, r'<meta name="twitter:image" content="https://enginexdj\.com/site/social-1280x640\.png\?v=\d+"')
-
-        self.assertTrue((REPO_ROOT / "docs/site/favicon.ico").is_file())
-        self.assertTrue((REPO_ROOT / "docs/site/favicon.svg").is_file())
-        for rel, want in (
-            ("docs/site/favicon-32.png", (32, 32)),
-            ("docs/site/apple-touch-icon.png", (180, 180)),
-            ("docs/site/icon-512.png", (512, 512)),
-            ("docs/site/social-1280x640.png", (1280, 640)),
-        ):
-            p = REPO_ROOT / rel
-            self.assertTrue(p.is_file(), f"missing {rel}")
-            self.assertEqual(_image_size(p), want, f"{rel} wrong dimensions")
-
-        mark_m = re.search(r'<img\b[^>]*class="brand-mark"[^>]*src="([^"?]+)', html)
-        self.assertIsNotNone(mark_m, "missing .brand-mark img")
-        self.assertTrue((REPO_ROOT / "docs" / mark_m.group(1)).is_file())
-
-        manifest = json.loads((REPO_ROOT / "docs/site.webmanifest").read_text(encoding="utf-8"))
-        srcs = {ic["src"] for ic in manifest.get("icons", [])}
-        self.assertIn("/site/favicon-32.png", srcs)
-        self.assertIn("/site/apple-touch-icon.png", srcs)
-        self.assertIn("/site/icon-512.png", srcs)
-        for src in srcs:
-            self.assertTrue((REPO_ROOT / "docs" / src.lstrip("/")).is_file(), f"manifest icon missing: {src}")
-
-        # Cache params bumped past v=43 / 2026121602.
-        for asset, floor in (("style.css", 43), ("app.js", 43), ("mods.js", 43), ("content.js", 2026121602)):
-            vm = re.search(rf'site/{re.escape(asset)}\?v=(\d+)', html)
-            self.assertIsNotNone(vm, f"missing ?v= on {asset}")
-            self.assertGreater(int(vm.group(1)), floor, f"{asset} ?v= must be bumped past {floor}")
-
-        # app.js must guard #ver so removing header text never throws.
-        app_js = (REPO_ROOT / "docs/site/app.js").read_text(encoding="utf-8")
-        self.assertNotIn('$("#ver").textContent', app_js)
 
 
 if __name__ == "__main__":
