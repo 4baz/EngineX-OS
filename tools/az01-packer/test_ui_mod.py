@@ -13534,8 +13534,9 @@ class ListEntryStackTest(unittest.TestCase):
             self.assertIn(part, entry)
         self.assertIn("property real scLineShift: 0", base)
         self.assertIn("verticalCenterOffset: -entry.scLineShift", base)
-        # The label has the whole width on its own line.
-        self.assertIn("(entry.scLineShift > 0 ? 0 : entry.scRightReserve)", base)
+        # The label is bounded by the control's measured width and clips within its row.
+        self.assertIn("Math.max(0, parent.width - x - entry.scRightReserve)", base)
+        self.assertIn("clip: true", base)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the row rule")
     def test_every_row_width_gives_its_control_the_room_it_needs(self):
@@ -26279,7 +26280,7 @@ class EngineXStepperSettingsTest(unittest.TestCase):
             "Color FX Button": (bp.PLAYBACK_ENTRIES, 'scCall("colorFxSlot=" + ids[index])'),
             "Global Color FX Style": (bp.PLAYBACK_ENTRIES, 'scCall("pioneerFx=" + ids[index])'),
             "Track Gain on Load": (bp.PLAYBACK_ENTRIES, 'trackGain=" + ids[index])'),
-            "Color FX: Filter": (bp.PLAYBACK_ENTRIES, 'scCfxOverrideKey("filter") + "=" + ids[index]'),
+            "Filter Key": (bp.PLAYBACK_ENTRIES, 'scCfxOverrideKey("filter") + "=" + ids[index]'),
             "Fine Tempo Range": (bp.BEAT_JUMP_ENTRIES, 'scCall("fineTempoRange=" + ids[index])'),
             "Deck Bar Quick Action": (bp.BEAT_JUMP_ENTRIES, 'scCall("deckBarAction=" + ids[index])'),
             "Sync Guard Tolerance": (bp.SAFETY_ENTRIES, 'scCall("syncGuardPct=" + ids[index])'),
