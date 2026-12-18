@@ -149,6 +149,51 @@ class BootAnimationPlumbingTest(unittest.TestCase):
             for line in re.findall(rf"id: {anim_id}\n\s*(target:[^\n]*)", qml):
                 self.assertIn("from: 0.001;", line)
 
+    def test_finale_paths_stay_latched_after_the_film(self):
+        # Real-Engine capture (5.4.0.4 lane): when the film ended by itself, vidDone cleared the video source,
+        # vidReady dropped, and the fallback path started: the title and badge restarted from 0 (back ~5 s later)
+        # and scPrologueFallbackOut (from: 1) put the prologue's aerial back over the finale. Evaluate every
+        # animator's running expression in each state of the start screen.
+        sa = _load_mod("test_splash_anim_paths", SPLASH_ANIM)
+        qml = sa.build_splash_qml_snippet()
+
+        def running(anim_id):
+            exprs = set(re.findall(rf"id: {anim_id}\n\s*[^\n]*running: ([^;\n]*)", qml))
+            self.assertEqual(len(exprs), 1, anim_id)  # same gate in landscape and portrait
+            return exprs.pop()
+
+        def ev(expr, state):
+            py = expr.replace("scBootView.", "").replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+            return bool(eval(py, {"__builtins__": {}}, dict(state)))
+
+        film = dict(animActive=True, vidReady=True, vidDone=False, vidEndedNormally=False, vidUnlocked=False)
+        ended = dict(film, vidReady=False, vidDone=True, vidEndedNormally=True)       # 17.74 s, source cleared
+        late_unlock = dict(ended, vidUnlocked=True)                                    # Engine ready after the film
+        early_unlock = dict(film, vidUnlocked=True)                                    # Engine ready during the film
+        early_cut_done = dict(early_unlock, vidReady=False, vidDone=True)              # 350 ms later
+        no_film = dict(animActive=True, vidReady=False, vidDone=False, vidEndedNormally=False, vidUnlocked=False)
+        no_film_unlock = dict(no_film, vidUnlocked=True)
+        want = {
+            # state: (normal fade-ins, fallback fade-ins + prologue fallback fade, unlock fade-ins)
+            "film": (film, True, False, False),
+            "ended": (ended, True, False, False),
+            "late_unlock": (late_unlock, True, False, False),
+            "early_unlock": (early_unlock, False, False, True),
+            "early_cut_done": (early_cut_done, False, False, True),
+            "no_film": (no_film, False, True, False),
+            "no_film_unlock": (no_film_unlock, False, False, True),
+        }
+        for name, (state, normal, fallback, unlock) in want.items():
+            with self.subTest(state=name):
+                for anim_id in ("scTitleNormalIn", "scVersionNormalIn"):
+                    self.assertEqual(ev(running(anim_id), state), normal, anim_id)
+                for anim_id in ("scTitleFallbackIn", "scVersionFallbackIn", "scPrologueFallbackOut"):
+                    self.assertEqual(ev(running(anim_id), state), fallback, anim_id)
+                for anim_id in ("scTitleEarlyIn", "scVersionEarlyIn"):
+                    self.assertEqual(ev(running(anim_id), state), unlock, anim_id)
+        # the natural end of the film latches the normal path before it clears the source
+        self.assertEqual(qml.count("if (!scBootView.vidUnlocked) { scBootView.vidEndedNormally = true; scBootView.vidDone = true }"), 2)
+
     def test_generated_qml_is_flat_gpu_bezier_only_and_dual_orientation(self):
         self.assertTrue(SPLASH_ANIM.is_file(), "tools/ui-mod/splash_anim.py missing")
         sa = _load_mod("test_splash_anim_qml", SPLASH_ANIM)

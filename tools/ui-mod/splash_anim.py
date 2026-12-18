@@ -28,6 +28,14 @@ DEFAULT_SPLASH_DIR = HERE / "icons" / "splash"
 DEFAULT_LANDSCAPE_SPEC = DEFAULT_SPLASH_DIR / "1280x800" / "spec.json"
 DEFAULT_PORTRAIT_SPEC = DEFAULT_SPLASH_DIR / "800x1280" / "spec.json"
 DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
+# Which finale timeline the title, badge and prologue follow. vidReady drops when the film is over (vidDone
+# clears the video source), so the paths are latched: the fallback path only when no film ever played, the
+# normal path keeps running once the film ended by itself (an Engine ready after that changes nothing), and
+# the unlock path only when Engine was ready before the film ended. (5.4.0.4 real-Engine capture: at 17.74 s the
+# fallback path restarted the title and badge from 0 and put the prologue's aerial back over the finale.)
+NORMAL_PATH = "scBootView.animActive && ((scBootView.vidReady && !scBootView.vidUnlocked) || scBootView.vidEndedNormally)"
+FALLBACK_PATH = "scBootView.animActive && !scBootView.vidReady && !scBootView.vidDone && !scBootView.vidUnlocked"
+UNLOCK_PATH = "scBootView.animActive && scBootView.vidUnlocked && !scBootView.vidEndedNormally"
 DEFAULT_VIDEO_START_DELAY_MS = 5000
 DEFAULT_VIDEO_DURATION_MS = 12517
 DEFAULT_VIDEO_EOS_FADE_MS = 220
@@ -852,7 +860,7 @@ def _emit_v3_scene_component(
     #   2) Video missing/corrupt fallback: smoothly cross-fade prologue into live finale at 5.00..5.35 s!
     anims.extend(_emit_delayed_fade_out(
         "scPrologue", delay_s, delay_s + fb_fade_ms / 1000.0, "OutQuad", indent=ind,
-        running_expr="scBootView.animActive && !scBootView.vidReady && !scBootView.vidUnlocked",
+        running_expr=FALLBACK_PATH,
         anim_id="scPrologueFallbackOut",
     ))
     #   3) Early unlock: dissolve prologue quickly (220 ms) before title/version appear (zero overlap)
@@ -891,7 +899,7 @@ def _emit_v3_scene_component(
             "scBootVid", "OpacityAnimator", hold_segs, total_s=vid_eos_end_s, loops=False, indent=ind,
             running_expr="scBootView.vidActive && !scBootView.vidUnlocked",
             anim_id="scBootVidHoldFade",
-            on_finished="if (!scBootView.vidUnlocked) scBootView.vidDone = true",
+            on_finished="if (!scBootView.vidUnlocked) { scBootView.vidEndedNormally = true; scBootView.vidDone = true }",
         ))
         anims.extend([
             f"{ind}OpacityAnimator {{",
@@ -928,12 +936,12 @@ def _emit_v3_scene_component(
     t_ease = tcfg.get("easing", "OutCubic")
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", t_start, t_start + t_dur, 1.0, t_ease, preupload=True, indent=ind,
-        running_expr="scBootView.animActive && scBootView.vidReady && !scBootView.vidUnlocked",
+        running_expr=NORMAL_PATH,
         anim_id="scTitleNormalIn",
     ))
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", delay_s + 0.10, delay_s + 0.10 + t_dur, 1.0, t_ease, preupload=True, indent=ind,
-        running_expr="scBootView.animActive && !scBootView.vidReady && !scBootView.vidUnlocked",
+        running_expr=FALLBACK_PATH,
         anim_id="scTitleFallbackIn",
     ))
     # Unlock path (Engine ready): title and badge fade in 0.18-0.42 s after the unlock, starting from their
@@ -942,7 +950,7 @@ def _emit_v3_scene_component(
     early_in_end_s = early_in_delay_s + 0.24
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", early_in_delay_s, early_in_end_s, 1.0, "OutCubic", preupload=True, indent=ind,
-        running_expr="scBootView.animActive && scBootView.vidUnlocked",
+        running_expr=UNLOCK_PATH,
         anim_id="scTitleEarlyIn", from_current=True,
     ))
 
@@ -953,17 +961,17 @@ def _emit_v3_scene_component(
         v_dur = _num(fin.get("version", {}).get("duration_s", 0.5), "version.duration_s")
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", v_start, v_start + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
-            running_expr="scBootView.animActive && scBootView.vidReady && !scBootView.vidUnlocked",
+            running_expr=NORMAL_PATH,
             anim_id="scVersionNormalIn",
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", delay_s + 0.70, delay_s + 0.70 + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
-            running_expr="scBootView.animActive && !scBootView.vidReady && !scBootView.vidUnlocked",
+            running_expr=FALLBACK_PATH,
             anim_id="scVersionFallbackIn",
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", early_in_delay_s, early_in_end_s, 1.0, "OutQuad", preupload=True, indent=ind,
-            running_expr="scBootView.animActive && scBootView.vidUnlocked",
+            running_expr=UNLOCK_PATH,
             anim_id="scVersionEarlyIn", from_current=True,
         ))
         v_nodes = [
@@ -1004,6 +1012,7 @@ def _emit_v3_scene_component(
         "\t\t\t\t\treadonly property bool vidUnlocked: PlanckGUI.views.splashScreenController.viewModel.isUnlocked",
         "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
         "\t\t\t\t\tproperty bool vidDone: false",
+        "\t\t\t\t\tproperty bool vidEndedNormally: false",
         "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",
         f"\t\t\t\t\tRectangle {{ anchors.fill: parent; color: {backdrop} }}",
         *tex_node,
@@ -1147,7 +1156,7 @@ def _emit_bootvid_overlay_v2(
             "scBootVid", "OpacityAnimator", hold_segs, total_s=dur_s, loops=False,
             indent="\t\t\t\t\t", running_expr="scBootView.vidActive && !scBootView.vidUnlocked",
             anim_id="scBootVidHoldFade",
-            on_finished="if (!scBootView.vidUnlocked) scBootView.vidDone = true",
+            on_finished="if (!scBootView.vidUnlocked) { scBootView.vidEndedNormally = true; scBootView.vidDone = true }",
         ),
         "\t\t\t\t\tOpacityAnimator {",
         "\t\t\t\t\t\tid: scBootVidEarlyCut",
@@ -1187,6 +1196,7 @@ def _emit_scene_component(
         "\t\t\t\t\treadonly property bool vidUnlocked: PlanckGUI.views.splashScreenController.viewModel.isUnlocked",
         "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
         "\t\t\t\t\tproperty bool vidDone: false",
+        "\t\t\t\t\tproperty bool vidEndedNormally: false",
         "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",
         f"\t\t\t\t\tRectangle {{ anchors.fill: parent; color: {backdrop} }}",
         "\t\t\t\t\tItem {",
