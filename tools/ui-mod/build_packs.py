@@ -7077,7 +7077,8 @@ SERVICES_MAIN = """
 		const title = scT(mode === "club" ? "Switch to Club?" : mode === "minimal" ? "Switch to Minimal?" : "Switch to Ultra?")
 		const first = scT(mode === "club" ? "Downloads, Stems, Live Stream, EngineX streaming and sign-ins, library analysis and Mods pause." : mode === "minimal" ? "Same as Club, and the EngineX extras on screen are hidden." : "The stock Engine screen. Bluetooth and SoundSwitch are off.")
 		const second = scT(mode === "ultra" ? "Engine restarts." : "USB/SD, rekordbox, Pro DJ Link and Engine Link keep working.")
-		const message = first + "\\n" + second + "\\n" + scT("Switch back any time in Settings → Device → Performance Mode.")
+		const sep = scLang === "zh-Hans" || scLang === "zh-Hant" ? "" : "\\n"
+		const message = first + sep + second + sep + scT("Switch back any time in Settings → Device → Performance Mode.")
 		try {
 			let p = PlanckGUI.views.prompts.post({
 				id: "EngineXPerformanceConfirm",

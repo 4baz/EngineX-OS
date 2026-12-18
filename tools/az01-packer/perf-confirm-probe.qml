@@ -61,7 +61,7 @@ Item {
             }
             if (probe.tick === 7) {
                 console.warn("PERFUI prompt=" + probe.texts())
-                win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png") })
+                if ("@AFTER@" !== "1") win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png") })
             }
             if (probe.tick === 9) {
                 console.warn("PERFUI cancel-pressed=" + (probe.press(probe.ui.scT("Cancel")) ? 1 : 0))
@@ -76,6 +76,8 @@ Item {
             if (probe.tick === 17) {
                 console.warn("PERFUI after-switch prompts=" + probe.texts())
                 probe.level(function(m) { console.warn("PERFUI after-switch level=" + m + " CHANGED=" + (m === "@MODE@" ? 1 : 0)) })
+                // @AFTER@=1: the picture is the screen after Switch (for a level that restarts Engine, its restart question)
+                if ("@AFTER@" === "1") win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png") })
             }
         }
     }

@@ -480,6 +480,9 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 # Profile -> Playback on a player: the Layer A / B Output stepper rows
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Playback", "播放", "Reproducción"]'; rows='["Layer A Output", "Layer A 输出模式", "Layer A 輸出模式", "Salida Layer A"]'
+            elif [ "$page" = servicestop ]; then
+                # Settings -> Services scrolled to its first rows: the Performance Mode paused line sits above them (use DOC_SHOT_SET_PROPS='{"scPerformanceMode":"club"}')
+                tabs='["Services", "服务", "服務"]'; rows='["Streaming Quality", "流媒体音质", "串流音質", "Calidad de streaming"]'
             else
                 tabs='["Services", "服务", "服務"]'; rows='["Remote Load (LAN API)", "远程加载（局域网 API）", "遠端載入（區域網路 API）"]'
             fi
@@ -615,12 +618,13 @@ fi
 
 if [ "${DOC_SHOT_PERF_CONFIRM:-0}" = 1 ]; then
     echo "==> Probing the Performance Mode confirm (${DOC_SHOT_PERF_MODE:-club})..."
-    sed "s/@MODE@/${DOC_SHOT_PERF_MODE:-club}/g" "$REPO/tools/az01-packer/perf-confirm-probe.qml" > "$W/probe.qml"
+    if [ "${DOC_SHOT_PERF_MODE:-club}" = stems ]; then cp "$REPO/tools/az01-packer/perf-paused-probe.qml" "$W/probe.qml"
+    else sed "s/@MODE@/${DOC_SHOT_PERF_MODE:-club}/g; s/@AFTER@/${DOC_SHOT_PERF_AFTER:-0}/g" "$REPO/tools/az01-packer/perf-confirm-probe.qml" > "$W/probe.qml"; fi
     for spec in ${DOC_SHOT_PERF_LANGS:-en:en zh-Hans:zh-CN}; do
         pack=${spec%%:*}; language=${spec#*:}
-        unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-perf-${DOC_SHOT_PERF_MODE:-club}.png"
-        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$language-perf-${DOC_SHOT_PERF_MODE:-club}.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
-            grep -a "PERFUI\|QML\|qrc:\|TypeError\|ReferenceError" "$W/engine-$pack.log" > "$DOC_SHOT_RAW_DIR/engine-$pack-perf-${DOC_SHOT_PERF_MODE:-club}.log" 2>/dev/null || true; }
+        unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-perf-${DOC_SHOT_PERF_MODE:-club}${DOC_SHOT_PERF_AFTER:+-after}.png"
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$language-perf-${DOC_SHOT_PERF_MODE:-club}${DOC_SHOT_PERF_AFTER:+-after}.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
+            grep -a "PERFUI\|QML\|qrc:\|TypeError\|ReferenceError" "$W/engine-$pack.log" > "$DOC_SHOT_RAW_DIR/engine-$pack-perf-${DOC_SHOT_PERF_MODE:-club}${DOC_SHOT_PERF_AFTER:+-after}.log" 2>/dev/null || true; }
     done
     exit 0
 fi

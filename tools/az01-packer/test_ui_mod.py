@@ -17879,7 +17879,7 @@ assert.equal(scPhonoA, '0.316v');
         ).replace("function scApplyPerformanceMode(mode) ", "function scApplyPerformanceMode(mode) ")
         script = f"""
 const assert = require('node:assert/strict');
-let scPerformanceMode = 'standard', calls = [], restarts = [], posted = [], warns = [];
+let scLang = 'en', scPerformanceMode = 'standard', calls = [], restarts = [], posted = [], warns = [];
 const console = {{ warn: (...a) => warns.push(a.join(' ')) }};
 const scT = s => s;
 const Prompt = {{ Info: 0, RejectRole: 2, AcceptRole: 1 }};
@@ -17905,6 +17905,15 @@ scSetPerformanceMode('club'); assert.deepEqual(calls, ['performanceMode=club']);
 scPerformanceMode = 'standard'; scSetPerformanceMode('minimal'); assert.deepEqual(restarts, ['performanceMode=minimal']);
 scPerformanceMode = 'standard'; scSetPerformanceMode('ultra'); assert.deepEqual(restarts, ['performanceMode=minimal', 'performanceMode=ultra']);
 assert.match(posted[3].p.message, /Engine restarts\\./);
+// Chinese sentences join without a space; other languages keep the line break.
+scLang = 'zh-Hans'; scPerformanceMode = 'standard'; answer = Prompt.RejectRole; postImpl = cfg => {{ posted.push(cfg); const p = {{ message: '', finished: {{ connect: cb => cb(answer) }} }}; cfg.p = p; return p; }};
+scSetPerformanceMode('ultra');
+assert.equal(posted[posted.length - 1].p.message.includes('\\n'), false);
+scLang = 'zh-Hant'; scSetPerformanceMode('club');
+assert.equal(posted[posted.length - 1].p.message.includes('\\n'), false);
+scLang = 'es'; scSetPerformanceMode('club');
+assert.equal(posted[posted.length - 1].p.message.split('\\n').length, 3);
+scLang = 'en';
 // A prompt that cannot be shown fails closed.
 calls = []; restarts = []; scPerformanceMode = 'standard';
 postImpl = () => {{ throw new Error('boom'); }};
