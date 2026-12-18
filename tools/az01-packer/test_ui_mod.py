@@ -2650,6 +2650,47 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
                 self.assertIn("\n        visible: active\n", loader)
                 self.assertNotRegex(loader, r"(?m)^        visible: (?!active$)", "only active may set the Loader's visibility")
 
+    def test_active_shadow_loader_is_parented_outside_header_layouts(self):
+        # The lazy shadow Loader is visible while active (four-deck roles, console Line view, an empty Paired Player lane). Left inside
+        # the stock header RowLayout with anchors.fill, the layout took its width (the whole row) as its size and ArtistSong got none:
+        # no title or artist at UI Scale 100 % and above (SC LIVE 4 sandbox, shadow active: 0 px before, 286 px after). Before r5 the
+        # shadow Rectangle moved itself out of the layout (parent: layoutParent()); the Loader now does the same in both states.
+        # Fails before: the Loader had no parent binding and stayed a layout child.
+        for kind in ("track", "performance", "waveform", "overview"):
+            with self.subTest(kind=kind):
+                layer = bp.shadow_layer("import QtQuick 2.0\nRowLayout {\n    id: deckInfo\n    ArtistSong {\n        Layout.fillWidth: true\n    }\n}\n", kind)
+                loader = layer[layer.index("    Loader {\n        id: scDisplayLoader\n"):]
+                loader = loader[:loader.index("        sourceComponent:")]
+                parent = re.search(r"(?m)^        parent: \{ let p = deckInfo\.parent; while \(p && \((.+?)\)\) p = p\.parent; return p \}$", loader)
+                self.assertIsNotNone(parent, loader)
+                # the same layout types the shadow Rectangle steps over, so both end up on the same ancestor
+                rect = re.search(r"while \(p && \((.+?)\)\) p = p\.parent\n\s+return p", layer)
+                self.assertIsNotNone(rect)
+                self.assertEqual(parent.group(1), rect.group(1))
+                for t in ("RowLayout", "ColumnLayout", "GridLayout", "StackLayout"):
+                    self.assertIn("p instanceof " + t, parent.group(1))
+                # the parent binding comes before anchors.fill (which then fills that ancestor), and visible still follows active only
+                self.assertLess(loader.index("        parent: "), loader.index("        anchors.fill: parent\n"))
+                self.assertIn("\n        visible: active\n", loader)
+
+    def test_shadow_loader_out_of_every_real_header_layout(self):
+        # Every stock shadow target of the 5.4.0 QML (all 16 models load the same pack; the 64-bit AZ04 Engine of PRIME 4 G2 and
+        # SYSTEM ONE ships these DeckTrackData / DeckPerformanceData files byte for byte): whatever its root (RowLayout, ColumnLayout
+        # for the portrait SYSTEM ONE, Control), the generated Loader follows active and is parented outside any layout.
+        qrc = LAB / "5.4.0" / "qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found (run on the build host)")
+        targets = bp.shadow_targets(qrc)
+        self.assertIn("Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/PortraitDeckPerformanceDataContent.qml", targets)
+        self.assertIn("Skins/EngineOS/UI/CompositeControls/DeckTrackData/GroupedMainDeckTrackDataContent.qml", targets)
+        for rel, kind in targets.items():
+            with self.subTest(rel=rel):
+                layer = bp.shadow_layer((qrc / rel).read_text(), kind)
+                loader = layer[layer.index("    Loader {\n        id: scDisplayLoader\n"):]
+                loader = loader[:loader.index("        sourceComponent:")]
+                self.assertIn("\n        visible: active\n", loader)
+                self.assertRegex(loader, r"(?m)^        parent: \{ let p = \w+\.parent; while \(p && \(p instanceof RowLayout \|\| p instanceof ColumnLayout")
+
     def test_translator_cache_replaces_shadow_lookups(self):
         self.assertIn("function scTr(path)", bp.SERVICES_MAIN)
         a = bp.SERVICES_MAIN.index("function scPress(")

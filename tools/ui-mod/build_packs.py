@@ -14686,6 +14686,10 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
         # behaviour) took the row's spare width, and ArtistSong, the only fillWidth
         # item, shrank to nothing, so the deck header lost its title and artist.
         f'        visible: active\n'
+        # Active, the Loader is visible and would still be a layout item (anchors.fill inside a layout, undefined behaviour): its
+        # width, the whole row, counts as its size and the title column (ArtistSong) gets what is left, nothing at 100 % and above.
+        # Parent it to the first ancestor that is not a layout, as the shadow Rectangle inside it already does: out of the layout in both states.
+        f'        parent: {{ let p = {owner_id}.parent; while (p && (p instanceof RowLayout || p instanceof ColumnLayout || p instanceof GridLayout || p instanceof StackLayout || p instanceof Row || p instanceof Column || p instanceof Grid || p instanceof Flow)) p = p.parent; return p }}\n'
         f'        anchors.fill: parent\n'
         f'        sourceComponent: Component {{\n'
         f'            Item {{\n'
