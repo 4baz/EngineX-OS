@@ -3245,6 +3245,183 @@ console.log('FX481 real-sequence replay PASS loads=120 brightness=100,50 pulses=
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("FX481 real-sequence replay PASS", res.stdout)
 
+    @staticmethod
+    def _fx_group_patch():
+        rel = "ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml"
+        return "\n".join(new for _old, new in bp.edits(False)[rel])
+
+    def test_djfx_activate_publishes_the_channels_its_one_button_switches_issue481(self):
+        # #481 round 4: the stock FX button of SC LIVE 2/4 and PRIME GO toggles DJFx/Active of every channel in
+        # fxConfig.channelNames (isGlobal: one button, several channels). The patched DJFxActivate.qml publishes that
+        # set from the stock assignment; boards with one button per channel or per FX unit publish nothing.
+        patch = self._fx_group_patch()
+        body = extract_qml_js_block(patch, "readonly property int scFxGroup: {")
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXFxGroup")', patch)
+        self.assertIn("p.translator.value = module.scFxGroup / 32", patch)
+        self.assertIn("running: module.scFxGroup !== 0", patch)
+        main = bp.SERVICES_MAIN
+        self.assertIn('Planck.createProperty("EngineXFxGroup", 0.0, 0)', main)
+        self.assertIn("Math.round(scFxGroupProp.translator.value * 32) & 31", main)
+        # The FX sections of the stock 5.4.0 <board>_Controller_Assignments.qml files: channelNames and the number of
+        # DJFxActivate buttons (JC11/JC11S/JP24 are per FX unit; JC16 and the Mixstreams have one per channel).
+        boards = {
+            "JP21": (["Channel3", "Channel1", "Channel2", "Channel4", "Main"], 1, 31),
+            "JP20": (["Channel1", "Channel2", "Main"], 1, 19),
+            "JP11": (["Channel1", "Channel2"], 1, 3),
+            "JP11S": (["Channel1", "Channel2"], 1, 3),
+            "JC11": (["1"], 1, 0),
+            "JC16": (["Channel1"], 1, 0),
+            "NH08": (["Channel1", "Channel2"], 2, 0),
+        }
+        script = "const assert = require('assert');\n"
+        for board, (names, count, want) in boards.items():
+            script += f"""
+{{
+  const fxConfig = {{ channelNames: {json.dumps(names)} }};
+  const module = {{ isGlobal: fxConfig.channelNames.length !== {count} }};
+  const mask = (function () {{ {body} }})();
+  assert.strictEqual(mask, {want}, '{board}');
+  assert.strictEqual(Math.round((mask / 32) * 32) & 31, {want}, '{board} survives the 0..1 property');
+}}
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_fx_off_on_load_switches_a_shared_fx_button_like_its_press_issue481(self):
+        # #481 round 4 (re-reported on v5.4.0.3-r5): the SC LIVE 4 FX LED kept flashing after FX Off on Track Load.
+        # Stock JP21: one FX button (note 26) toggles DJFx/Active of Channel3, 1, 2, 4 and Main together, the FX
+        # assign switch picks the one channel that hears it, and the button's LED shows Channel3's Active (flashing
+        # while on, 1 when off). Turning off only the loaded deck's channel left Channel3 on (LED flashing) and the
+        # channels out of step (the next press switched the deck on and the LED off). After a load the FX must be in
+        # exactly the state a press of the FX button leaves, and nothing may change when the FX is not on that deck.
+        main = bp.SERVICES_MAIN
+        clear = extract_qml_js_block(main, "function scClearLoadedFx(")
+        # The group mask comes from the stock assignment (see the test above): JP21 31, JP20 19, PRIME GO 3.
+        paths = extract_qml_js_block(main, "function scFxGroupPaths(") if "function scFxGroupPaths(" in main else "{ return [] }"
+        script = f"""
+const assert = require('assert');
+const masks = {{ 'Channel3,Channel1,Channel2,Channel4,Main': 31, 'Channel1,Channel2,Main': 19, 'Channel1,Channel2': 3, 'Channel1': 0 }};
+function board(names, assign) {{
+  const st = {{}};
+  for (const n of names) st[n] = {{ active: false, assigned: false }};
+  const tr = {{}};
+  for (const n of names) {{
+    tr['/Engine/Mixer/' + n + '/DJFx/Active'] = {{ get state() {{ return st[n].active; }}, set state(v) {{ st[n].active = !!v; }} }};
+    tr['/Engine/Mixer/' + n + '/DJFx/Assigned'] = {{ get state() {{ return st[n].assigned; }}, set state(v) {{ st[n].assigned = !!v; }} }};
+  }}
+  let replays = 0;
+  const root = {{ scFxOffOnLoad: true, scUiLoaded: true, scHasMixer: true,
+    scFxGroup: masks[names.join(',')],
+    scTr(p) {{ return tr[p] || null; }},
+    scFxGroupPaths(group) {{ {paths} }},
+    scRequestFxLedReplay() {{ replays++; return true; }} }};
+  function scClearLoadedFx(deck) {{ {clear} }}
+  return {{
+    st, root, names,
+    load(deck) {{ scClearLoadedFx(deck); }},
+    // FxActivate (force.auto): the one button toggles every listed channel.
+    press() {{ for (const n of names) st[n].active = !st[n].active; }},
+    assignSwitch(name) {{ for (const n of names) {{ st[n].active = false; st[n].assigned = n === name; }} }},
+    assignButtons(set) {{ for (const n of names) st[n].assigned = set.indexOf(n) >= 0; }},
+    // The stock FX Enable LED of a global button shows the first channel: flashing while on, dim (1) when off.
+    led() {{ return st[names[0]].active ? 'flash' : 'dim'; }},
+    snap() {{ return JSON.stringify(st); }},
+    replays() {{ return replays; }},
+  }};
+}}
+for (const [label, names] of [['JP21', ['Channel3', 'Channel1', 'Channel2', 'Channel4', 'Main']], ['JP20', ['Channel1', 'Channel2', 'Main']]]) {{
+  for (const deck of [1, 2]) {{
+    const b = board(names, 'switch');
+    // The reference: FX on this deck, then off with the FX button.
+    b.assignSwitch('Channel' + deck); b.press();
+    assert.strictEqual(b.led(), 'flash', label + ' FX on flashes');
+    b.press();
+    const pressedOff = b.snap(), pressedLed = b.led();
+    for (let n = 0; n < 30; n++) {{
+      b.press();
+      assert.strictEqual(b.led(), 'flash');
+      b.load(deck);
+      assert.strictEqual(b.snap(), pressedOff, label + ' load ' + n + ' leaves the FX as a press of the FX button');
+      assert.strictEqual(b.led(), pressedLed, label + ' LED is dim after the load, as after a press');
+      // A press right after the load turns the FX on again, on every channel together.
+      b.press();
+      assert.strictEqual(b.led(), 'flash', label + ' next press turns the FX on');
+      for (const ch of names) assert.strictEqual(b.st[ch].active, true);
+      b.press();
+    }}
+    assert.strictEqual(b.replays(), 0, 'the stock LED follows by itself; no replay is pulsed');
+    // FX on another channel or on Main: loading this deck changes nothing.
+    for (const other of names.filter(n => n !== 'Channel' + deck)) {{
+      b.assignSwitch(other); b.press();
+      const before = b.snap();
+      b.load(deck);
+      assert.strictEqual(b.snap(), before, label + ' FX on ' + other + ' untouched by a load on deck ' + deck);
+      assert.strictEqual(b.led(), 'flash');
+      b.press();
+    }}
+    // FX off: nothing to do.
+    b.assignSwitch('Channel' + deck);
+    const off = b.snap();
+    b.load(deck);
+    assert.strictEqual(b.snap(), off);
+    // The setting off: stock behaviour, the FX stays on.
+    b.press(); b.root.scFxOffOnLoad = false;
+    const on = b.snap();
+    b.load(deck);
+    assert.strictEqual(b.snap(), on);
+  }}
+}}
+{{
+  // PRIME GO: assign buttons, both decks may hear the FX. Shared with the other deck: leave it alone (#468).
+  const b = board(['Channel1', 'Channel2'], 'buttons');
+  b.assignButtons(['Channel1', 'Channel2']); b.press();
+  const shared = b.snap();
+  b.load(1);
+  assert.strictEqual(b.snap(), shared, 'FX shared with deck 2 stays on');
+  b.assignButtons(['Channel1']); // the FX is still on, now on deck 1 alone
+  const ref = (() => {{ const c = board(['Channel1', 'Channel2'], 'buttons'); c.assignButtons(['Channel1']); c.press(); c.press(); return c.snap(); }})();
+  b.load(1);
+  assert.strictEqual(b.snap(), ref, 'deck 1 alone: off as a press');
+}}
+{{
+  // One button per channel (no group published): the loaded channel only, as before, with the replay pulse.
+  const b = board(['Channel1'], 'switch');
+  b.root.scFxGroup = 0;
+  b.st.Channel1.active = true;
+  b.load(1);
+  assert.strictEqual(b.st.Channel1.active, false);
+  assert.strictEqual(b.replays(), 1);
+}}
+console.log('FX481 group PASS');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("FX481 group PASS", res.stdout)
+
+    def test_djfx_activate_replay_never_repeats_a_value_the_panel_has_issue481(self):
+        # The stock FX Enable LED sends every ledValue change itself; the r5 replay pulse made it send the same value
+        # a second time. The trace after FX Off on Track Load must equal the trace after a press of the FX button.
+        patch = self._fx_group_patch()
+        self.assertIn("property int scSent: -1", patch)
+        self.assertIn("scSent = ledValue\n", patch)
+        self.assertIn("if (target && target.state && fxLEDOutput.scSent !== fxLEDOutput.ledValue) fxLEDOutput.send()", patch)
+        script = """
+const assert = require('assert');
+const sent = [];
+const fxLEDOutput = { ledValue: 127, scSent: -1, send() { this.scSent = this.ledValue; sent.push(this.ledValue); } };
+const target = { state: false };
+function onStateChanged() { if (target && target.state && fxLEDOutput.scSent !== fxLEDOutput.ledValue) fxLEDOutput.send() }
+fxLEDOutput.send();                    // Component.onCompleted
+fxLEDOutput.ledValue = 1; fxLEDOutput.send(); // the stock binding sends the change
+target.state = false; onStateChanged(); target.state = true; onStateChanged();
+assert.deepStrictEqual(sent, [127, 1], 'no second 1');
+fxLEDOutput.ledValue = 127;            // a value the panel never got
+onStateChanged();
+assert.deepStrictEqual(sent, [127, 1, 127]);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
     def test_profile_load_mode_row_and_stock_usb_paths_issue487(self):
         self.assertIn('text: "Load Profile Prompt"', bp.PROFILE_LOAD_ENTRY)
         self.assertIn('readonly property var ids: ["ask", "always_yes", "always_no"]', bp.PROFILE_LOAD_ENTRY)
@@ -3319,16 +3496,129 @@ device = {{
     }}
 }};
 const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
-assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0, b: 0, a: 1 }}, b)), [48, 32, 32, 32, 32, 32]);
-assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 1, b: 1, a: 1 }}, b)), [63, 42, 42, 42, 42, 42]);
+// #475 round 2 (re-reported on r5): 80/60 % one level down, 50 % and below the lowest lit level (was level 2 for
+// every step below 100 %, which the reporter could hardly tell from 100 %). Off stays off, level 1 stays 1.
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0, b: 0, a: 1 }}, b)), [48, 32, 32, 16, 16, 16]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 1, b: 1, a: 1 }}, b)), [63, 42, 42, 21, 21, 21]);
 assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 0.3, g: 0, b: 0, a: 1 }}, b)), [16, 16, 16, 16, 16, 16]);
 assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 0, g: 0, b: 0, a: 1 }}, b)), [0, 0, 0, 0, 0, 0]);
-assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0.5, b: 0, a: 1 }}, b)), [56, 36, 36, 36, 36, 36]);
+assert.deepEqual([1, 0.8, 0.6, 0.5, 0.4, 0.2].map(b => vel({{ r: 1, g: 0.5, b: 0, a: 1 }}, b)), [56, 36, 36, 20, 20, 20]);
 console.log("jp21 pad brightness PASS");
 """
         res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("jp21 pad brightness PASS", res.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_jp21_pad_brightness_keeps_stock_pad_states_apart_issue475(self):
+        # #475 round 2: the SC LIVE 4 sends each pad colour as 2 bits per channel in a NoteOn velocity and has no
+        # dimming command (its panel firmware takes only SysEx 04/42/60/79). Stock already uses all three lit levels:
+        # a set hot cue in its colour at level 3, an empty pad in Config.device.rgbPadOffColor #6F6F6F (level-1 grey),
+        # Roll's active size at level 3 next to the others at Qt.darker (level 2). Pad LED Brightness must give the
+        # brightest, a dimmer and the dimmest look the panel has, keep those states apart where the levels allow, and
+        # never turn a lit pad off. r5 put every step below 100 % at level 2 for all of them.
+        old = bp.ROOT
+        bp.ROOT = "Skins/Embedded/"
+        try:
+            coa_edits = bp.edits(False)["airAssignments/OutputAssignment/ColorOutputAssignment.qml"]
+        finally:
+            bp.ROOT = old
+        chunk = next(new for _, new in coa_edits if "function scScaled()" in new)
+        fn_scaled = chunk[chunk.index("function scScaled()"):]
+        js = f"""
+const assert = require('node:assert/strict');
+const Qt = {{ rgba: (r, g, b, a) => ({{ r, g, b, a }}) }};
+let outputColor = null, scBrightness = 1;
+const device = {{
+    colorToMidiVelocity(color) {{
+        let squash = val => Math.min(Math.floor(val * 1.5 * 0b11), 0b11);
+        return (squash(color.r) << 4) + (squash(color.g) << 2) + squash(color.b);
+    }}
+}};
+{fn_scaled}
+const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
+const lvl = v => Math.max(v >> 4 & 3, v >> 2 & 3, v & 3);
+const cue = {{ r: 1, g: 0, b: 0, a: 1 }}, empty = {{ r: 0x6f / 255, g: 0x6f / 255, b: 0x6f / 255, a: 1 }};
+const rollOn = {{ r: 0, g: 1, b: 0, a: 1 }}, rollOff = {{ r: 0, g: 0x80 / 255, b: 0, a: 1 }};
+const steps = [1, 0.8, 0.6, 0.4, 0.2];
+// A set cue: three looks, brightest to dimmest.
+assert.deepEqual(steps.map(b => lvl(vel(cue, b))), [3, 2, 2, 1, 1]);
+// An empty pad stays the stock grey, never off and never brighter than a set cue.
+for (const b of steps) {{ assert.equal(vel(empty, b), 21); assert.ok(lvl(vel(cue, b)) >= lvl(vel(empty, b))); }}
+// The four cue colours the stock 5.4.0 JP21 Engine sent in the sandbox (velocities 60, 56, 55, 49 at 100 %) never
+// look like the empty pad (21), and keep their hue family at the lowest level (55 pink is (1,0,1), not grey).
+const cues = [{{ r: 1, g: 1, b: 0, a: 1 }}, {{ r: 1, g: 0.5, b: 0, a: 1 }}, {{ r: 1, g: 0.3, b: 1, a: 1 }}, {{ r: 1, g: 0, b: 0.3, a: 1 }}];
+assert.deepEqual(cues.map(c => vel(c, 1)), [60, 56, 55, 49]);
+assert.deepEqual(cues.map(c => vel(c, 0.6)), [40, 36, 38, 33]);
+assert.deepEqual(cues.map(c => vel(c, 0.2)), [20, 20, 17, 16]);
+for (const c of cues) for (const b of steps) assert.notEqual(vel(c, b), 21, 'cue ' + JSON.stringify(c) + ' at ' + b);
+// Roll: the active size stays brighter than the others at 100, 80 and 60 % (r5 made them equal below 100 %).
+for (const b of [1, 0.8, 0.6]) assert.ok(lvl(vel(rollOn, b)) > lvl(vel(rollOff, b)), 'roll at ' + b);
+// Nothing lit goes dark at any step.
+for (const c of [cue, empty, rollOn, rollOff, {{ r: 1, g: 0.5, b: 0, a: 1 }}, {{ r: 0.3, g: 0.3, b: 1, a: 1 }}])
+    for (const b of steps) assert.ok(vel(c, b) > 0);
+console.log("jp21 pad states PASS");
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("jp21 pad states PASS", res.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_jp21_pad_brightness_never_shows_a_coloured_pad_as_the_empty_pad_issue475(self):
+        # #475 round 2 review: at the lowest lit level a colour must not become (1,1,1), the empty pad's grey, unless
+        # it was neutral (grey or white). Rounding every channel at or above half the strongest one turned the
+        # rekordbox cue colours #AA72FF (3,2,3) and #8272FF (2,2,3) into velocity 21 at 50 % and below. Checked for every
+        # 2-bit colour the panel can show and for the whole rekordbox cue palette rb-bridge imports.
+        old = bp.ROOT
+        bp.ROOT = "Skins/Embedded/"
+        try:
+            coa_edits = bp.edits(False)["airAssignments/OutputAssignment/ColorOutputAssignment.qml"]
+        finally:
+            bp.ROOT = old
+        chunk = next(new for _, new in coa_edits if "function scScaled()" in new)
+        fn_scaled = chunk[chunk.index("function scScaled()"):]
+        go = (REPO / "pkg/rekordbox/sqlite.go").read_text(encoding="utf-8")
+        table = go[go.index("var rekordboxCuePalette"):]
+        table = table[:table.index("\n}")]
+        palette = [[int(x, 16) / 255 for x in m] for m in re.findall(r"0x([0-9a-fA-F]{2}),\s*0x([0-9a-fA-F]{2}),\s*0x([0-9a-fA-F]{2})", table)]
+        self.assertEqual(len(palette), 62)
+        js = f"""
+const assert = require('node:assert/strict');
+const Qt = {{ rgba: (r, g, b, a) => ({{ r, g, b, a }}) }};
+let outputColor = null, scBrightness = 1;
+const device = {{
+    colorToMidiVelocity(color) {{
+        let squash = val => Math.min(Math.floor(val * 1.5 * 0b11), 0b11);
+        return (squash(color.r) << 4) + (squash(color.g) << 2) + squash(color.b);
+    }}
+}};
+{fn_scaled}
+const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
+const lv = v => [v >> 4 & 3, v >> 2 & 3, v & 3];
+const neutral = l => l[0] === l[1] && l[1] === l[2];
+const enc = [0, 0.30, 0.55, 0.85];
+const colours = [];
+for (let r = 0; r < 4; r++) for (let g = 0; g < 4; g++) for (let b = 0; b < 4; b++)
+    if (r || g || b) colours.push({{ r: enc[r], g: enc[g], b: enc[b], a: 1 }});
+for (const [r, g, b] of {json.dumps(palette)}) colours.push({{ r, g, b, a: 1 }});
+for (const c of colours) {{
+    const stock = vel(c, 1);
+    for (const b of [0.8, 0.6, 0.5, 0.4, 0.2]) {{
+        const v = vel(c, b);
+        assert.ok(v > 0, 'lit stays lit ' + JSON.stringify(c) + ' at ' + b);
+        if (!neutral(lv(stock))) assert.ok(!neutral(lv(v)), 'coloured pad ' + lv(stock) + ' shown as grey ' + lv(v) + ' at ' + b);
+    }}
+}}
+// The two rekordbox colours that turned into the empty pad's grey: (1,0,1) and (0,0,1) at the lowest level.
+assert.equal(vel({{ r: 0xaa / 255, g: 0x72 / 255, b: 1, a: 1 }}, 0.2), 17);
+assert.equal(vel({{ r: 0x82 / 255, g: 0x72 / 255, b: 1, a: 1 }}, 0.2), 1);
+// White (a held pad) and the empty pad's grey stay neutral: the panel has no other look for them.
+assert.equal(vel({{ r: 1, g: 1, b: 1, a: 1 }}, 0.2), 21);
+console.log("jp21 pad colour PASS " + colours.length);
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("jp21 pad colour PASS", res.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_pad_brightness_property_round_trip(self):
