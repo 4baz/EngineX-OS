@@ -7055,12 +7055,50 @@ SERVICES_MAIN = """
 	property real scUiAppliedAt: 0
 	property real scUiBusyAt: 0
 	property var scUiBusyXhr: null
-	function scSetPerformanceMode(mode) {
+	function scApplyPerformanceMode(mode) {
 		const cur = scPerformanceMode || "standard"
 		if (mode === cur) return
 		const needRestart = mode === "minimal" || mode === "ultra" || cur === "minimal" || cur === "ultra"
 		if (needRestart) scRestartCall("performanceMode=" + mode)
 		else scCall("performanceMode=" + mode)
+	}
+	// Short line for a feature the level has paused; empty on Standard.
+	function scPausedText() {
+		const m = scPerformanceMode
+		if (m !== "club" && m !== "minimal" && m !== "ultra") return ""
+		return scT(m === "club" ? "Paused by Performance Mode (Club)" : m === "minimal" ? "Paused by Performance Mode (Minimal)" : "Paused by Performance Mode (Ultra)")
+	}
+	// A level that pauses features asks first; Standard switches back at once. Cancel, or a prompt that cannot be shown, keeps the level.
+	function scSetPerformanceMode(mode) {
+		const cur = scPerformanceMode || "standard"
+		if (mode === cur) return
+		if (mode !== "club" && mode !== "minimal" && mode !== "ultra") { scApplyPerformanceMode(mode); return }
+		const keep = function() { scPerformanceMode = ""; scPerformanceMode = cur }
+		const title = scT(mode === "club" ? "Switch to Club?" : mode === "minimal" ? "Switch to Minimal?" : "Switch to Ultra?")
+		const first = scT(mode === "club" ? "Downloads, Stems, Live Stream, EngineX streaming and sign-ins, library analysis and Mods pause." : mode === "minimal" ? "Same as Club, and the EngineX extras on screen are hidden." : "The stock Engine screen. Bluetooth and SoundSwitch are off.")
+		const second = scT(mode === "ultra" ? "Engine restarts." : "USB/SD, rekordbox, Pro DJ Link and Engine Link keep working.")
+		const message = first + "\\n" + second + "\\n" + scT("Switch back any time in Settings → Device → Performance Mode.")
+		try {
+			let p = PlanckGUI.views.prompts.post({
+				id: "EngineXPerformanceConfirm",
+				type: Prompt.Info,
+				title: title,
+				options: [
+					{text: scT("Cancel"), role: Prompt.RejectRole},
+					{text: scT("Switch"), role: Prompt.AcceptRole}
+				]
+			})
+			if (!p || !p.finished || typeof p.finished.connect !== "function")
+				throw new Error("performance prompt unavailable")
+			p.message = message
+			p.finished.connect(function(role) {
+				if (role === Prompt.AcceptRole) scApplyPerformanceMode(mode)
+				else keep()
+			})
+		} catch (e) {
+			console.warn("EngineX: Performance Mode confirmation failed, keeping " + cur + ":", e)
+			keep()
+		}
 	}
 	function scNotifyUIBusy(kind) {
 		if (scPerformanceMode === "ultra") return
@@ -9048,6 +9086,7 @@ SERVICES_MAIN = """
 		const lib = Planck.librarianController.collectionController
 		const m = /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.exec(lib.getTrackUrisFromUniversalIds([uid]) || "")
 		if (!m) return false
+		if (root.scPerfBlocksOptional) { root.scReNotice(root.scPausedText(), false); return true }
 		if (typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) return true
 		// The service's track id from the row's uri: every row of one track, in any list, has it (the rows' own ids are per list),
 		// so it is the one key of the row marks, the download and the queue.
@@ -9281,6 +9320,7 @@ SERVICES_MAIN = """
 		if (base) return base
 		const stemmed = !!row && (row.stemState === 3 || (!!row.modelData && row.modelData.stems === 3))
 		if (!stemmed || row.isStreamingTrack || row.streamingProviderName || !(row.modelData && row.modelData.trackId > 0)) return base
+		if (scPerfBlocksOptional) { scReNotice(scPausedText(), false); return true }
 		const uid = String(row.modelData.trackId)
 		if (scReUri(uid).indexOf("streaming:") === 0) return base
 		return scReAsk(uid, render)
@@ -11241,7 +11281,21 @@ INSTANT_STEMS_ENTRY = switch_entry("Instant Stems", "scInstantStems", "instantSt
 
 # Settings -> Services: streaming, live stream and Pro DJ Link. The gate probe looks
 # for objectName ControlCenter_LiveStream (it was a Control Center tile up to #50).
-SERVICES_ENTRIES = (QUALITY_ENTRY + INSTANT_STEMS_ENTRY
+# Services: one line while the Performance Mode level has paused downloads, Stems and EngineX streaming.
+PAUSED_HINT_ENTRY = """
+		Text {
+			objectName: "EngineX_PausedHint"
+			visible: root.scPerfBlocksOptional
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#f0a030"
+			font.pixelSize: 16
+			text: root.scPausedText()
+		},
+"""
+
+SERVICES_ENTRIES = (PAUSED_HINT_ENTRY + QUALITY_ENTRY + INSTANT_STEMS_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + """\t\tText {\n\t\t\tvisible: !root.scHasMixer\n\t\t\tLayout.fillWidth: true\n\t\t\tleftPadding: 24; rightPadding: 24\n\t\t\twrapMode: Text.WordWrap\n\t\t\tcolor: "#9a9a9a"\n\t\t\tfont.pixelSize: 16\n\t\t\ttext: "No internal mixer: records shared set tracklist across linked players (:8080)"\n\t\t},\n"""
     + switch_entry("Auto Tracklist on Record", "scAutoTracklist", "autoTracklist", '\t\t\tvisible: root.scHasMixer\n')
@@ -16059,7 +16113,7 @@ _STEPPER_LABELS = (
     "Fine Tempo Range", "Deck Bar Quick Action", "Sync Guard Tolerance",
     "rekordbox Library View", "UI Scale", "Copy settings from another deck",
     "Copy logins from another deck", "Pad LED Brightness", "Deck Role", "Shadow Deck Mode",
-    "Fader Echo",
+    "Fader Echo", "Layer A Output", "Layer B Output",
 )
 
 

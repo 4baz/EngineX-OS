@@ -17839,6 +17839,86 @@ assert.equal(scPhonoA, '0.316v');
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
+    def test_layer_output_rows_use_the_color_fx_stepper(self):
+        # Layer A/B Output moved to the Color FX-style stepper; the Phono confirm, mute and ramp stay as they were.
+        for layer in ("A", "B"):
+            block = bp.PLAYBACK_ENTRIES.split(f'text: "Layer {layer} Output"')[1].split("EntryBase.ListEntry {")[0]
+            self.assertIn("scEngineXStepper: true", block, layer)
+            self.assertIn(f'root.scConfirmPhono("{layer}", ids[index])', block)
+        self.assertIn('"Layer A Output"', "".join(bp._STEPPER_LABELS))
+        self.assertNotIn("Performance Mode", bp._STEPPER_LABELS)
+        self.assertNotIn("scEngineXStepper", bp.PERFORMANCE_MODE_ENTRY)
+
+    def test_performance_mode_confirm_texts_and_paused_hint_i18n(self):
+        d = bp.load_dict()
+        for key in (
+            "Switch to Club?", "Switch to Minimal?", "Switch to Ultra?", "Switch", "Engine restarts.",
+            "Switch back any time in Settings \u2192 Device \u2192 Performance Mode.",
+            "Paused by Performance Mode (Club)", "Paused by Performance Mode (Minimal)", "Paused by Performance Mode (Ultra)",
+            "USB/SD, rekordbox, Pro DJ Link and Engine Link keep working.",
+            "Same as Club, and the EngineX extras on screen are hidden.",
+            "The stock Engine screen. Bluetooth and SoundSwitch are off.",
+            "Downloads, Stems, Live Stream, EngineX streaming and sign-ins, library analysis and Mods pause.",
+        ):
+            self.assertIn(key, d, key)
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertTrue(d[key].get(lang), (key, lang))
+        self.assertIn("EngineX_PausedHint", bp.SERVICES_ENTRIES)
+        self.assertIn("root.scPausedText()", bp.SERVICES_ENTRIES)
+        main = bp.SERVICES_MAIN
+        self.assertIn("if (root.scPerfBlocksOptional) { root.scReNotice(root.scPausedText(), false); return true }", main)
+        self.assertIn("if (scPerfBlocksOptional) { scReNotice(scPausedText(), false); return true }", main)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the Performance Mode confirm test")
+    def test_performance_mode_confirm_cancel_keeps_level_and_switch_changes_it(self):
+        main = bp.SERVICES_MAIN
+        fns = "".join(
+            f"function {name} " + extract_qml_js_block(main, f"function {name}")
+            for name in ("scApplyPerformanceMode(mode)", "scPausedText()", "scSetPerformanceMode(mode)")
+        ).replace("function scApplyPerformanceMode(mode) ", "function scApplyPerformanceMode(mode) ")
+        script = f"""
+const assert = require('node:assert/strict');
+let scPerformanceMode = 'standard', calls = [], restarts = [], posted = [], warns = [];
+const console = {{ warn: (...a) => warns.push(a.join(' ')) }};
+const scT = s => s;
+const Prompt = {{ Info: 0, RejectRole: 2, AcceptRole: 1 }};
+const scCall = a => calls.push(a), scRestartCall = a => restarts.push(a);
+let answer = null, postImpl = null;
+const PlanckGUI = {{ views: {{ prompts: {{ post: cfg => postImpl(cfg) }} }} }};
+postImpl = cfg => {{ posted.push(cfg); const p = {{ message: '', finished: {{ connect: cb => {{ if (answer !== null) cb(answer) }} }} }}; posted[posted.length - 1].p = p; return p; }};
+{fns}
+// Standard needs no confirm.
+scPerformanceMode = 'club'; scSetPerformanceMode('standard');
+assert.deepEqual(calls, ['performanceMode=standard']); assert.equal(posted.length, 0);
+// Cancel keeps the level and sends nothing.
+calls = []; scPerformanceMode = 'standard'; answer = Prompt.RejectRole;
+scSetPerformanceMode('club');
+assert.equal(posted.length, 1); assert.equal(posted[0].title, 'Switch to Club?');
+assert.deepEqual(posted[0].options.map(o => o.text), ['Cancel', 'Switch']);
+assert.equal(posted[0].p.message.split('\n').length, 3);
+assert.match(posted[0].p.message, /Switch back any time in Settings/);
+assert.equal(calls.length, 0); assert.equal(restarts.length, 0); assert.equal(scPerformanceMode, 'standard');
+// Switch changes it; Minimal and Ultra restart.
+answer = Prompt.AcceptRole;
+scSetPerformanceMode('club'); assert.deepEqual(calls, ['performanceMode=club']);
+scPerformanceMode = 'standard'; scSetPerformanceMode('minimal'); assert.deepEqual(restarts, ['performanceMode=minimal']);
+scPerformanceMode = 'standard'; scSetPerformanceMode('ultra'); assert.deepEqual(restarts, ['performanceMode=minimal', 'performanceMode=ultra']);
+assert.match(posted[2].p.message, /Engine restarts\./);
+// A prompt that cannot be shown fails closed.
+calls = []; restarts = []; scPerformanceMode = 'standard';
+postImpl = () => {{ throw new Error('boom'); }};
+scSetPerformanceMode('ultra');
+assert.equal(calls.length + restarts.length, 0); assert.equal(scPerformanceMode, 'standard'); assert.ok(warns.length >= 1);
+postImpl = () => null;
+scSetPerformanceMode('club');
+assert.equal(calls.length + restarts.length, 0);
+// Paused line.
+scPerformanceMode = 'minimal'; assert.equal(scPausedText(), 'Paused by Performance Mode (Minimal)');
+scPerformanceMode = 'standard'; assert.equal(scPausedText(), '');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
     def test_reverb_off_tail_setting_and_i18n(self):
         main = bp.SERVICES_MAIN
         self.assertIn('property string scReverbOffTail: "off"', main)
