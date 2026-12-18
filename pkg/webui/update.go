@@ -133,6 +133,13 @@ func hasValidAZ01Image(path string) bool {
 }
 
 func (s *Server) setUpdateProgress(p float64, errMsg string, done bool) {
+	// #451: an update that failed or rolled back was only on the screen; the log download
+	// (and the copy the next boot shows) now says so as well.
+	if errMsg != "" {
+		log.Printf("stream-sync: update: %s (at %.0f%%)", errMsg, p*100)
+	} else if done && p >= 1 {
+		log.Printf("stream-sync: update: installed")
+	}
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 	s.updateCache.Progress = p

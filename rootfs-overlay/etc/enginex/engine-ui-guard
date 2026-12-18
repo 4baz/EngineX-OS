@@ -300,6 +300,82 @@ engine_cache_dir() {
         engine_cache=/data/enginex/cache/engine
     fi
 }
+# Engine's saved streaming sign-ins. The EngineX services all run on Engine's TIDAL client, which logs in to
+# the local gateway with the stand-in tokens below (#56, #159); real TIDAL (scope=tidal) keeps the stock login.
+# Not exported: only the awk below reads them, from its own environment (Engine never inherits them).
+accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
+T='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
+# #451: the same entry without tokens, for the stock Engine a second-generation deck starts every boot with
+# (before boot-activate restarts it with the hook). Given the tokens, that Engine sends them to TIDAL's own
+# servers, which refuse them, and Engine signs the account out; without tokens it sends nothing.
+P='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\"}"'
+# The DJ's sign-ins are replaced only by a whole copy. The copy is written next to the file, and it counts as whole when it
+# is not empty and has exactly as many bytes as a second run of the same generator writes into a pipe: a write that stops
+# (no room) leaves a prefix of the output, which is always shorter, whatever the byte it stops at, and an awk that says 0
+# for output it could not write (BusyBox) is caught the same way. The second run is on this rewrite path only.
+accounts_swap() ( # <generator>: a function that writes the new file to stdout
+    [ ! -L "$accounts" ] || exit 1
+    tmp=$(mktemp "$accounts.tmp.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' 0
+    [ ! -f "$accounts" ] || cp -p "$accounts" "$tmp" || exit 1
+    "$1" > "$tmp" && [ -s "$tmp" ] && [ "$("$1" | wc -c)" -eq "$(wc -c < "$tmp")" ] &&
+        mv "$tmp" "$accounts"
+)
+# Engine stores each login as a JSON string inside one top-level
+# object. A row is not a member: it can also hold other providers'
+# accessToken fields. Find and replace only the TIDAL value.
+# check: exit 10 = a TIDAL entry without tokens, 11 = no TIDAL entry, 0 = nothing to do.
+# retoken: give a token-less entry the stand-in's tokens. park: take them from the stand-in.
+# A token Engine emptied ("accessToken":"" or null, how a sign-out leaves it) is no token (#451).
+accounts_tidal() {
+    LC_ALL=C T=$T P=$P awk -v mode="$1" '
+    function strip(t, s,   i) {
+        while ((i = index(t, s)))
+            t = substr(t, 1, i - 1) substr(t, i + length(s))
+        return t
+    }
+    {
+        rest = $0
+        while (!found && match(rest, /"([^"\\]|\\.)*"|null|[^ \t\r]/)) {
+            token = substr(rest, RSTART, RLENGTH)
+            if (pending) {
+                found = 1
+                left = strip(strip(token, "\\\"accessToken\\\":\\\"\\\""), "\\\"refreshToken\\\":\\\"\\\"")
+                left = strip(strip(left, "\\\"accessToken\\\":null"), "\\\"refreshToken\\\":null")
+                if (mode == "park")
+                    change = substr(token, 1, 1) == "\"" && index(token, "\\\"accessToken\\\":\\\"enginex\\\"")
+                else
+                    change = (substr(token, 1, 1) == "\"" || token == "null") && !index(left, "accessToken") && !index(left, "refreshToken")
+                if (mode == "check") exit
+                if (change) {
+                    before = length($0) - length(rest) + RSTART - 1
+                    value = substr(ENVIRON[mode == "park" ? "P" : "T"], length("\"TIDAL\": ") + 1)
+                    $0 = substr($0, 1, before) value substr(rest, RSTART + RLENGTH)
+                }
+                break
+            }
+            pending = depth == 1 && prev == "\"TIDAL\"" && token == ":"
+            if (token == "{" || token == "[") depth++
+            if (token == "}" || token == "]") depth--
+            prev = token
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+        if (mode != "check") print
+    }
+    END {
+        if (mode == "check") exit (!found ? 11 : (change ? 10 : 0))
+        if (!change) exit 1
+    }' "$accounts"
+}
+accounts_retoken() { accounts_tidal retoken; }
+accounts_park() { accounts_tidal park; }
+accounts_add() {
+    if grep -q '"' "$accounts" 2>/dev/null; then
+        T=$T awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts"
+    else
+        printf '{\n    %s\n}\n' "$T"
+    fi
+}
 case ${1:-} in
 runtime)
     ! safe_mode || exit 0
@@ -358,10 +434,17 @@ launch)
     begin_attempt
     LD_PRELOAD=${ENGINEX_UI_HOOK:-/etc/enginex/libengine-ui-hook.so} "$@" &
     child=$!
-    trap 'kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 143' TERM INT HUP
+    # #451: one line per Engine exit, so a log download tells a crash from a restart.
+    trap 'kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; echo "engine-ui-guard: Engine stopped by its service (restart or shutdown)" >&2; exit 143' TERM INT HUP
     wait "$child"; result=$?
     trap - TERM INT HUP
     reason=$(cat "${ENGINEX_QUIT_REASON_FILE:-/tmp/engine-quit-reason}" 2>/dev/null)
+    case $result in
+    0) how="status 0" ;;
+    7) how="status 7 (USB mode)" ;;
+    *) if [ "$result" -gt 128 ]; then how="signal $((result - 128))"; else how="status $result"; fi ;;
+    esac
+    echo "engine-ui-guard: Engine exited with $how${reason:+, quit reason $reason}" >&2
     intentional=
     case $reason in Poweroff|Reboot|UpdateFromLoader|UpdateFromFile|UpdateFromUrl|TestApp|ControllerMode|UpdateFirmware|FactoryReset|AnalyticsChange) intentional=1 ;; esac
     if [ "$result" -ne 0 ] && [ "$result" -ne 7 ] && [ -z "$intentional" ]; then
@@ -959,9 +1042,8 @@ pre|settings)
     # account) to the Engine DJ Profile login (#56, #159), and every EngineX service
     # runs on that client. With stored accessToken/refreshToken credentials Engine
     # logs in to the local gateway at start instead of timing out after 150 s.
-    # Real TIDAL (scope=tidal) keeps the stock login.
+    # Real TIDAL (scope=tidal) keeps the stock login. The helpers are at the top (stop parks the stand-in).
     accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
-    export T='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
     # #224: an old settings file may retain a switched-off service as scope.
     # Only rewrite settings.conf when scope actually names a disabled service,
     # so restarting Engine never touches settings.conf on every boot.
@@ -985,65 +1067,20 @@ pre|settings)
         esac
     fi
     if [ "${cfg_perf_mode:-standard}" = standard ] && ! feature_off gateway && ! feature_off sso && [ "$cfg_scope" != tidal ]; then
-        # The DJ's sign-ins are replaced only by a whole copy. The copy is written next to the file, and it counts as whole when it
-        # is not empty and has exactly as many bytes as a second run of the same generator writes into a pipe: a write that stops
-        # (no room) leaves a prefix of the output, which is always shorter, whatever the byte it stops at, and an awk that says 0
-        # for output it could not write (BusyBox) is caught the same way. The second run is on this rewrite path only.
-        accounts_swap() ( # <generator>: a function that writes the new file to stdout
-            [ ! -L "$accounts" ] || exit 1
-            tmp=$(mktemp "$accounts.tmp.XXXXXX") || exit 1
-            trap 'rm -f "$tmp"' 0
-            [ ! -f "$accounts" ] || cp -p "$accounts" "$tmp" || exit 1
-            "$1" > "$tmp" && [ -s "$tmp" ] && [ "$("$1" | wc -c)" -eq "$(wc -c < "$tmp")" ] &&
-                mv "$tmp" "$accounts"
-        )
-        # Engine stores each login as a JSON string inside one top-level
-        # object. A row is not a member: it can also hold other providers'
-        # accessToken fields. Find and replace only the TIDAL value.
-        accounts_tidal() {
-            LC_ALL=C awk -v rewrite="$1" '
-            {
-                rest = $0
-                while (!found && match(rest, /"([^"\\]|\\.)*"|null|[^ \t\r]/)) {
-                    token = substr(rest, RSTART, RLENGTH)
-                    if (pending) {
-                        found = 1
-                        upgrade = (substr(token, 1, 1) == "\"" || token == "null") && !index(token, "accessToken") && !index(token, "refreshToken")
-                        if (!rewrite) exit
-                        if (upgrade) {
-                            before = length($0) - length(rest) + RSTART - 1
-                            value = substr(ENVIRON["T"], length("\"TIDAL\": ") + 1)
-                            $0 = substr($0, 1, before) value substr(rest, RSTART + RLENGTH)
-                        }
-                        break
-                    }
-                    pending = depth == 1 && prev == "\"TIDAL\"" && token == ":"
-                    if (token == "{" || token == "[") depth++
-                    if (token == "}" || token == "]") depth--
-                    prev = token
-                    rest = substr(rest, RSTART + RLENGTH)
-                }
-                if (rewrite) print
-            }
-            END {
-                if (!rewrite) exit (!found ? 11 : (upgrade ? 10 : 0))
-                if (!upgrade) exit 1
-            }' "$accounts"
-        }
-        accounts_retoken() { accounts_tidal 1; }
-        accounts_add() {
-            if grep -q '"' "$accounts" 2>/dev/null; then
-                awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts"
-            else
-                printf '{\n    %s\n}\n' "$T"
-            fi
-        }
         # One awk read decides (it used to be up to four greps): 10 = a "TIDAL": entry without tokens, 11 = no
         # "TIDAL" at all (or no readable file), 0 = nothing to do.
         accounts_state=11
         if [ -r "$accounts" ]; then
             accounts_state=0
-            accounts_tidal 0 || accounts_state=$?
+            accounts_tidal check || accounts_state=$?
+        fi
+        # #451: say when Engine itself signed the stand-in out (the stop below parks it, and that is no news).
+        accounts_why="was missing"
+        [ "$accounts_state" != 10 ] || accounts_why="had no tokens (Engine signed it out)"
+        if [ -e "$UI/.tidal-parked" ]; then
+            rm -f "$UI/.tidal-parked"
+        elif [ "$accounts_state" != 0 ]; then
+            echo "engine-ui-guard: TIDAL stand-in for the EngineX services $accounts_why; restored" >&2
         fi
         case $accounts_state in
             10) accounts_swap accounts_retoken ;;
@@ -1296,6 +1333,18 @@ stop)
             mark_crash
         fi
     fi
+    # #451: at a power-off or reboot from the deck (Engine's quit reason), take the tokens from the TIDAL
+    # stand-in. The next boot of a second-generation deck starts the stock Engine first, which would send
+    # them to TIDAL, be refused and sign the account out before the hooked Engine starts; `pre` gives them
+    # back. A power cut skips this: then `pre` restores what that Engine signed out. Real TIDAL tokens are
+    # never touched, and an ordinary stop runs no command.
+    case $stop_reason in
+    Poweroff|Reboot)
+        if [ -e "$pre_mark" ] && [ -f "$accounts" ] && accounts_swap accounts_park; then
+            : > "$UI/.tidal-parked" 2>/dev/null || :
+        fi
+        ;;
+    esac
     # The stock script exits 0 after these quit reasons, so Restart=on-failure never
     # brings Engine back and the deck hangs on "Shutting down...". FactoryReset only
     # gets here without a reboot when az01-update --erase-data failed (not on AC power);

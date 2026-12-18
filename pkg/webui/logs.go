@@ -52,9 +52,12 @@ func writeVerboseLog(enabled bool) error {
 }
 
 const (
-	logDownloadLimit = 2 << 20
-	logReadLimit     = 4 << 20
-	logTruncated     = "[Log truncated at export limit]\n"
+	// A download stays small enough for a phone (#451); logs_export.go decides what fills it.
+	logDownloadLimit   = 3 << 20
+	logReadLimit       = 4 << 20
+	logTruncated       = "[Log truncated at export limit]\n"
+	logDownloadTimeout = 25 * time.Second
+	logSummaryReserve  = 8 << 10
 )
 
 var (
@@ -210,7 +213,7 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.logsMu.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), logDownloadTimeout)
 	defer cancel()
 	header := []byte(formatAudioXrunsHeader(readAudioXruns()))
 	storageLimit := logStorageLimit
@@ -225,19 +228,38 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	if storageLimited && len(storage) > 0 {
 		storage = append(storage, logTruncated...)
 	}
-	engineLimit := logDownloadLimit - len(header) - len(storage)
-	body, limited, err := readJournal(ctx, s.cfg.AccessToken, logEngineUnits, "--lines=5000", engineLimit)
-	if err != nil {
+	// The boot before this one, from the copy stream-sync saved (the journal is in RAM).
+	var previous []byte
+	if prev, saved := s.previousBootLog(); len(prev) > 0 {
+		if len(prev) > logPreviousLimit {
+			prev = prev[:logPreviousLimit]
+			if i := bytes.LastIndexByte(prev, '\n'); i >= 0 {
+				prev = prev[:i+1]
+			}
+		}
+		previous = append([]byte("== Previous boot (saved "+orNone(saved)+"; newest first) ==\n"), prev...)
+	}
+	recentLimit := logDownloadLimit - len(header) - logSummaryReserve - logEventsLimit - len(storage) - len(previous) - len(logTruncated)
+	x := newLogExport(s.cfg.AccessToken, logEventsLimit, max(recentLimit, 0))
+	if err := x.collect(ctx, logEngineLines, logEngineReadLimit); err != nil {
 		fail(w, 500, errors.New("could not read logs"))
 		return
 	}
-	if limited {
-		body = append(body, logTruncated...)
-	}
-	out := make([]byte, 0, len(header)+len(storage)+len(body))
+	out := make([]byte, 0, logDownloadLimit)
 	out = append(out, header...)
-	out = append(out, storage...)
-	out = append(out, body...)
+	out = append(out, x.summary(s.installedVersion(), currentBootID())...)
+	out = append(out, "== Events this boot (Engine starts and exits, errors, sign-in, Stems, analysis; newest first) ==\n"...)
+	out = append(out, x.events.bytes()...)
+	out = append(out, previous...)
+	if len(storage) > 0 {
+		out = append(out, "== Storage (newest first) ==\n"...)
+		out = append(out, storage...)
+	}
+	out = append(out, "== Recent log (newest first) ==\n"...)
+	out = append(out, x.recent.bytes()...)
+	if x.limited || x.recent.dropped > 0 || len(x.collapsed) > 0 {
+		out = append(out, logTruncated...)
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="enginex-logs.txt"`)
 	w.Write(out)

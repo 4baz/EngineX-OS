@@ -810,6 +810,43 @@ for values in (
                 assert entry['accessToken'] == entry['refreshToken'] == 'enginex'
 PY
 ok 'a TIDAL upgrade preserves adjacent logins, split values and existing tokens'
+# #451: a PRIME 4 G2 boots the stock Engine first. With network up it sent the stand-in tokens to TIDAL's
+# servers, was refused ("401 ... Triggering logout") and signed the account out: the tokens are emptied.
+# pre must give them back (and say so); a real token stays.
+rm -f "$ENGINEX_UI_DIR/.tidal-parked"; printf 'scope=beatport\n' > "$ENGINEX_UI_DIR/settings.conf"
+for emptied in '\"accessToken\":\"\",\"refreshToken\":\"\"' '\"accessToken\":null,\"refreshToken\":null' '\"refreshToken\":\"\",\"accessToken\":\"\",\"expiresIn\":0'; do
+    printf '{\n    "Other": "{\\"accessToken\\":\\"keep-other\\"}",\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",%s}"\n}\n' "$emptied" > "$ENGINEX_STREAMING_ACCOUNTS"
+    out=$(sh "$GUARD" pre 2>&1)
+    [[ $(tidal_entry) == 2 ]] || fail "#451: a TIDAL stand-in Engine signed out ($emptied) must get its tokens back"
+    grep -q 'keep-other' "$ENGINEX_STREAMING_ACCOUNTS" || fail '#451: restoring the stand-in lost another login'
+    [[ $out == *'engine-ui-guard: TIDAL stand-in for the EngineX services had no tokens (Engine signed it out); restored'* ]] || fail "#451: the restore is not logged: $out"
+done
+printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"accessToken\\":\\"\\",\\"refreshToken\\":\\"real-refresh\\"}"\n}\n' > "$ENGINEX_STREAMING_ACCOUNTS"
+cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"; out=$(sh "$GUARD" pre 2>&1)
+cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" || fail '#451: a TIDAL login with a real refresh token must be kept'
+[[ $out != *'TIDAL stand-in'* ]] || fail '#451: a kept login must not be reported as restored'
+ok '#451: a TIDAL stand-in the stock Engine signed out (emptied tokens) is restored at the next start and logged'
+# #451: at a power-off or reboot the stand-in loses its tokens, so the next boot's stock Engine has nothing to send;
+# the next pre gives them back without calling it a sign-out. A restart keeps them, a real TIDAL login is never parked.
+rm -f "$ENGINEX_STREAMING_ACCOUNTS"; sh "$GUARD" pre 2>/dev/null; [[ $(tidal_entry) == 1 && -e $ENGINEX_GUARD_PRE_MARK ]] || fail '#451: pre must seed the stand-in and leave its boot mark'
+for reason in Poweroff Reboot; do
+    echo "$reason" > "$TMP/quit-451"
+    ENGINEX_QUIT_REASON_FILE=$TMP/quit-451 SERVICE_RESULT=success sh "$GUARD" stop
+    python3 -c 'import json,sys; d=json.loads(json.load(open(sys.argv[1]))["TIDAL"]); assert d == {"provider": "TIDAL", "providerType": "TIDAL"}, d' "$ENGINEX_STREAMING_ACCOUNTS" || fail "#451: $reason must park the stand-in without tokens"
+    [[ -e $ENGINEX_UI_DIR/.tidal-parked ]] || fail "#451: $reason must mark the parked stand-in"
+    out=$(sh "$GUARD" pre 2>&1)
+    [[ $(tidal_entry) == 1 ]] || fail "#451: the next start must give the parked stand-in its tokens back ($reason)"
+    [[ ! -e $ENGINEX_UI_DIR/.tidal-parked && $out != *'TIDAL stand-in'* ]] || fail "#451: a parked stand-in reported as signed out: $out"
+done
+rm -f "$TMP/quit-451"; cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"
+ENGINEX_QUIT_REASON_FILE=$TMP/quit-451 SERVICE_RESULT=success sh "$GUARD" stop
+cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" || fail '#451: an Engine restart must keep the stand-in tokens'
+printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"accessToken\\":\\"real-access\\",\\"refreshToken\\":\\"real-refresh\\"}"\n}\n' > "$ENGINEX_STREAMING_ACCOUNTS"
+cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"; echo Poweroff > "$TMP/quit-451"
+ENGINEX_QUIT_REASON_FILE=$TMP/quit-451 SERVICE_RESULT=success sh "$GUARD" stop
+cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" && [[ ! -e $ENGINEX_UI_DIR/.tidal-parked ]] || fail '#451: a real TIDAL login must not be parked'
+rm -f "$TMP/quit-451" "$ENGINEX_UI_DIR/settings.conf"
+ok '#451: shutdown parks the TIDAL stand-in without tokens, the next start restores it quietly, real logins untouched'
 rm "$ENGINEX_STREAMING_ACCOUNTS"; mkdir -p "$ENGINEX_UI_DIR"; echo scope=tidal > "$ENGINEX_UI_DIR/settings.conf"
 sh "$GUARD" pre; [[ ! -e $ENGINEX_STREAMING_ACCOUNTS ]] || fail 'guard must not touch accounts while TIDAL is selected'
 # #224: disabled TIDAL cannot retain stale upstream routing across boot.
