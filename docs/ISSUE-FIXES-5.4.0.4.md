@@ -62,7 +62,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 
 ### 2.4 Final images and splash
 
-`TBD`. The preview `docs/assets/boot-splash-enginex.png` was rendered from the official SC5000 5.4.0 splash with `splash_tool.py render --preset enginex --version 5.4.0.4` (sha256 `7fe3a5f3…0094`). If the startup film is in the build, its splash changes go with it: render the preview again from the merged tree's `splash_tool.py` and check that the three Gen-1 firmware splashes and the UI-pack `SplashScreen.png` match what workflow step 4 expects.
+`TBD`. The startup film is in the build and the Gen-1 images carry the EngineX pre-Linux splash again, so the step-4 decode must show the EngineX lockup with `5.4.0.4`. The previews were rendered from the official SC5000 5.4.0 splash with the merged tree's tool, the same call `build-release.sh` makes: `splash_tool.py render --preset enginex-logo --version 5.4.0.4 --png docs/assets/boot-splash-enginex.png --portrait-png docs/assets/boot-splash-enginex-portrait.png` (sha256 `91d69b8e…f5ef` landscape, `0a8dd941…a044` portrait, digits checked at 400 %).
 
 ## 3. Release Artifacts SHA-256 (`v5.4.0.4`, 20 Artifacts + `RELEASE-TAG.txt`)
 
