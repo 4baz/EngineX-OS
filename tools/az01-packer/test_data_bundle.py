@@ -348,7 +348,8 @@ class DataBundleTest(unittest.TestCase):
         hook_c = (bdb.Path(__file__).resolve().parents[1] / 'edisksd-hook/edisksd_hook.c').read_text()
         self.assertIn('"/data/enginex/bundle/bin/apfs-fuse"', hook_c)
         self.assertIn('dest=${ENGINEX_CUSTOM:-/data/enginex}', bdb.INSTALL)
-        self.assertIn('cp -R bin lib ', bdb.INSTALL)  # bin/ lands in $dest/bundle
+        self.assertIn('for sf_src in bin/* lib/*', bdb.INSTALL)  # extraction stages members one by one
+        self.assertIn('cmp_file', bdb.INSTALL)
 
         h64_dir = self.tmp / 'h64-apfs'
         h64_dir.mkdir()
@@ -1075,7 +1076,7 @@ exec REAL "$@"
                                            for line in sums.read_text().splitlines()))
                     if fault == 'checksum': (source / 'version.txt').write_text('damaged\n')
                     shims = root / 'bin'; shims.mkdir()
-                    (shims / 'cp').write_text('#!/bin/sh\ncase "$FAULT:$1" in copy:-R|metadata:version.txt) exit 17 ;; esac\nexec ' + shutil.which('cp') + ' "$@"\n')
+                    (shims / 'cp').write_text('#!/bin/sh\ncase "$FAULT:$1" in copy:-p|metadata:version.txt) exit 17 ;; esac\nexec ' + shutil.which('cp') + ' "$@"\n')
                     (shims / 'mv').write_text('#!/bin/sh\nif [ "$FAULT" = power-cut ]; then case "$1" in */.bundle.*/ui/packs) kill -KILL "$PPID"; exit 1 ;; esac; fi\nexec ' + shutil.which('mv') + ' "$@"\n')
                     for shim in shims.iterdir(): shim.chmod(0o755)
                     env = {**self.env, 'PATH': str(shims) + ':' + self.env['PATH'], 'FAULT': fault}
@@ -1099,6 +1100,38 @@ exec REAL "$@"
                     self.assertEqual((previous / 'bundle/lib/libengine-ui-hook.so').read_bytes(), fake_elf(bdb.EM_ARM, old_func.encode()))
                     if layout == 'alias': self.assertEqual(os.readlink(previous), 'enginex')
                     else: self.assertTrue(previous.is_dir() and not previous.is_symlink())
+
+    def test_install_extracts_unchanged_members_as_hardlinks(self):
+        """The staged generation links an unchanged suite member before the old tree moves.
+
+        The mv shim stops at the old-bundle move, while both names still exist;
+        origin/main has no link and fails this assertion.
+        """
+        first = self.extract(self.build('dedupe-a'))
+        dest, alsa = self.tmp / 'dedupe-deck', self.tmp / 'dedupe-alsa'
+        self.sh(first / 'install.sh', dest, alsa_dest=alsa)
+        second = self.extract(self.build('dedupe-b'))
+        marker = self.tmp / 'dedupe-marker'
+        failed = self.tmp / 'dedupe-failed'
+        real_mv = shutil.which('mv')
+        shim_dir = self.tmp / 'dedupe-shim'
+        shim_dir.mkdir()
+        (shim_dir / 'mv').write_text(
+            '#!/bin/sh\n'
+            f'case "$1" in {dest}/bundle)\n'
+            f'  p=$(find {dest}/.bundle.*/bundle/bin/enginex-suite -type f -print -quit 2>/dev/null)\n'
+            f'  if [ -n "$p" ] && [ "$(stat -c %h "$p" 2>/dev/null || echo 0)" -gt 1 ]; then touch {marker}; else touch {failed}; fi\n'
+            '  exit 1 ;;\n'
+            'esac\n'
+            f'exec {real_mv} "$@"\n')
+        (shim_dir / 'mv').chmod(0o755)
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+               'PATH': str(shim_dir) + ':' + self.env['PATH']}
+        res = subprocess.run(['sh', str(second / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(marker.exists(), res.stderr)
+        self.assertFalse(failed.exists(), res.stderr)
+        self.assertEqual((dest / 'bundle/version.txt').read_text(), '5.3.0.1.1\n')
 
     def install_ab(self, mv_on_packs):
         """Install version A, then version B with an mv that does `mv_on_packs` (shell) when B's staged

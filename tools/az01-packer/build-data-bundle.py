@@ -651,11 +651,11 @@ leave_old_names() {
 }
 leave_old_names
 
-# #244: EngineX-Installer's mode C writes a 64 MiB /data (it cannot ask the deck how big the
+# #244: EngineX-Installer's mode C writes a fresh payload-sized /data (at least 96 MiB) (it cannot ask the deck how big the
 # partition is) and the stock boot formats only an empty partition, so the kernel grows /data to
 # its partition once, in the background; on a /data that already fills it, this only reads.
 # Written before the gate below: a skipped activation still grows /data, or stock Engine is left
-# on 64 MiB (its Folder view lists no tracks, updates and Stems fail).
+# on an undersized image (its Folder view lists no tracks, updates and Stems fail).
 if [ -x "$bin_dir/enginex-suite" ]; then
     mkdir -p /run/systemd/system
     cat <<EOF > /run/systemd/system/enginex-data-grow.service
@@ -1110,7 +1110,7 @@ case " $boards" in *" inmusic,"*)
         [ "$deck" = "$(cat model)" ] ||
             { echo "bundle is for $(cat model), this deck is ${deck:-not a second-generation model}" >&2; exit 1; }
     fi
-    # #244: a /data that mode C left at 64 MiB has no room for the copy staged below.
+    # #244: a /data that an older mode C left undersized has no room for the copy staged below.
     if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
         reclaim_rebuildable "$dest" "$src"
     fi
@@ -1152,40 +1152,87 @@ stage=$(mktemp -d "$dest/.bundle.XXXXXX")
 printf '%s\n' "$$" > "$stage/.pid" 2>/dev/null || :
 trap 'rm -rf "$stage"' 0
 mkdir "$stage/bundle" "$stage/ui"
-cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh "$stage/bundle/"
-[ ! -f release-tag ] || cp release-tag "$stage/bundle/"
-[ ! -f model ] || cp model "$stage/bundle/"
-tar -C "$stage/ui" -xf ui-packs.tar
-[ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
-# Keep unchanged regular files as hard links into the staged generation.  The
-# old generation is moved into .install-old for rollback, so the link keeps its
-# blocks alive for both generations without allocating a second copy.  Changed
-# files still get a private staged inode and retain the same rollback boundary.
-dedupe_stage() {
-    ds_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null || echo x; }
-    ds_part=
-    for ds_part in bundle ui/packs ui/icons ui/keyboard_layouts; do
-        [ -d "$stage/$ds_part" ] || continue
-        find "$stage/$ds_part" -type f -print 2>/dev/null | while IFS= read -r ds_new; do
-            ds_rel=${ds_new#"$stage/$ds_part/"}
-            ds_old="$dest/$ds_part/$ds_rel"
-            # Keep rollback control scripts and identity markers independent;
-            # recovery may inspect or replace them while the staged generation
-            # must remain untouched.
-            case "$ds_rel" in
-                boot-activate.sh|install.sh|uninstall.sh|version.txt|release-tag|model|alsa-dir|SHA256SUMS) continue ;;
-            esac
-            [ -f "$ds_old" ] && [ ! -L "$ds_old" ] || continue
-            [ "$(ds_mode "$ds_old")" = "$(ds_mode "$ds_new")" ] || continue
-            cmp -s "$ds_old" "$ds_new" || continue
-            ds_link="$ds_new.link.$$"
-            rm -f "$ds_link" || continue
-            ln "$ds_old" "$ds_link" 2>/dev/null || { rm -f "$ds_link"; continue; }
-            mv -f "$ds_link" "$ds_new" || { rm -f "$ds_link"; continue; }
-        done
+# Compare before writing.  BusyBox carries cmp on all three stock families,
+# but invoke its applet explicitly when the symlink is absent; an unavailable
+# comparator is an install error, never a silent dedupe skip.
+cmp_file() {
+    if command -v cmp >/dev/null 2>&1; then cmp "$@" >/dev/null 2>&1; return $?; fi
+    for sf_bb in /usr/bin/busybox /bin/busybox; do
+        [ -x "$sf_bb" ] || continue
+        "$sf_bb" cmp "$@" >/dev/null 2>&1
+        return $?
     done
+    # Test/sandbox roots may expose neither the cmp symlink nor BusyBox. The
+    # stock images do, but keep the fallback explicit and fail-safe.
+    [ "$#" = 2 ] || return 125
+    sf_cmp=$1
+    sf_tmp=
+    if [ "$sf_cmp" = - ]; then
+        sf_tmp=$(mktemp "${TMPDIR:-/tmp}/.enginex-cmp.XXXXXX") || return 125
+        cat > "$sf_tmp" || { rm -f "$sf_tmp"; return 125; }
+        sf_cmp=$sf_tmp
+    fi
+    sf_a=$(sha256sum "$sf_cmp" | awk '{print $1}') || { rm -f "$sf_tmp"; return 125; }
+    sf_b=$(sha256sum "$2" | awk '{print $1}') || { rm -f "$sf_tmp"; return 125; }
+    rm -f "$sf_tmp"
+    [ "$sf_a" = "$sf_b" ]
 }
-dedupe_stage
+stage_file() {
+    sf_src=$1
+    sf_dst=$2
+    sf_old=$3
+    mkdir -p "$(dirname "$sf_dst")"
+    if [ -f "$sf_old" ] && [ ! -L "$sf_old" ] &&
+        [ "$(stat -c %a "$sf_old" 2>/dev/null || echo x)" = "$(stat -c %a "$sf_src" 2>/dev/null || echo y)" ]; then
+        if cmp_file "$sf_src" "$sf_old"; then
+            # The old and new generations never edit installed bundle/UI files
+            # in place. A hard link therefore lowers extraction peak while the
+            # old name remains a valid rollback copy.
+            sf_link="$sf_dst.link.$$"
+            rm -f "$sf_link"
+            ln "$sf_old" "$sf_link" 2>/dev/null || exit 1
+            mv -f "$sf_link" "$sf_dst" || { rm -f "$sf_link"; exit 1; }
+            return 0
+        fi
+        sf_rc=$?
+        [ "$sf_rc" = 1 ] || exit 1
+    fi
+    cp -p "$sf_src" "$sf_dst" || exit 1
+}
+for sf_src in bin/* lib/*; do
+    [ -f "$sf_src" ] || continue
+    stage_file "$sf_src" "$stage/bundle/$sf_src" "$dest/bundle/$sf_src"
+done
+for sf_name in SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh release-tag model; do
+    [ -f "$sf_name" ] || continue
+    cp -p "$sf_name" "$stage/bundle/$sf_name" || exit 1
+done
+ui_tar=ui-packs.tar
+tar -tf "$ui_tar" | while IFS= read -r sf_rel; do
+    sf_rel=${sf_rel#./}
+    case "$sf_rel" in
+        ''|*/)
+            mkdir -p "$stage/ui/$sf_rel" || exit 1
+            ;;
+        *)
+            sf_dst="$stage/ui/$sf_rel"
+            sf_old="$dest/ui/$sf_rel"
+            mkdir -p "$(dirname "$sf_dst")" || exit 1
+            if [ -f "$sf_old" ] && [ ! -L "$sf_old" ] &&
+                tar -xOf "$ui_tar" "$sf_rel" | cmp_file - "$sf_old"; then
+                sf_link="$sf_dst.link.$$"
+                rm -f "$sf_link"
+                ln "$sf_old" "$sf_link" 2>/dev/null || exit 1
+                mv -f "$sf_link" "$sf_dst" || { rm -f "$sf_link"; exit 1; }
+            else
+                sf_rc=$?
+                [ "$sf_rc" = 1 ] || exit 1
+                tar -xOf "$ui_tar" "$sf_rel" > "$sf_dst" || exit 1
+            fi
+            ;;
+    esac
+done
+[ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
 # Recovery trusts every file in .install-old. Do not publish even a partial
 # backup (e.g. after ENOSPC) until the marker and ALSA copies all succeeded.
@@ -1498,7 +1545,7 @@ Back up /data first and use an image made from your own backup:
 Never flash an empty or someone else's userdata image.
 
 Decks without fastboot (SYSTEM ONE, PRIME 4 G2: Firmware Update Mode shows up
-as USB 1cc5:2027) take a NEW, EMPTY 64 MiB /data image; music, settings and the
+as USB 1cc5:2027) take a NEW, EMPTY payload-sized /data image (at least 96 MiB); music, settings and the
 library on the internal /data are erased. EngineX-Installer does all of this;
 by hand (needs pyusb, see host-install-usbupdate.py):
 

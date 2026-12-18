@@ -1648,33 +1648,30 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 	}
 	tag := vidPID.FindString(line)
 	o.say("USB Firmware Update Mode（"+tag+"）识别到 "+m.Name, "Firmware Update Mode ("+tag+") found "+m.Name)
+	if o.Backup != "" {
+		return errors.New("Firmware Update Mode uses a fresh data image; --userdata-backup is only supported by fastboot Mode B, nothing flashed")
+	}
 	b, err := obtainBundle(ctx, o, m.Prefix)
 	if err != nil {
 		return err
-	}
-	if o.Backup != "" {
-		return errors.New("Firmware Update Mode uses a fresh data image; --userdata-backup is only supported by fastboot Mode B, nothing flashed")
 	}
 	imageSize, err := azDataImageSize(ctx, b)
 	if err != nil {
 		return fmt.Errorf("size the fresh data image: %w", err)
 	}
+	if imageSize > az04DataPartitionBytes {
+		return fmt.Errorf("fresh data image needs %d bytes, above the verified AZ04 data partition of %d bytes; nothing flashed", imageSize, az04DataPartitionBytes)
+	}
 	// Mode C is a destructive transfer of a fresh /data image.  A supplied
 	// userdata backup belongs to fastboot Mode B; accepting it here recreated
 	// the old 64 MiB/one-block-short failure when that backup was reused.
-	freshOpts := *o
-	freshOpts.Backup = ""
-	img, fresh, err := buildImage(ctx, &freshOpts, b, imageSize, "data-enginex.img", "data")
+	img, _, err := buildImage(ctx, o, b, imageSize, "data-enginex.img", "data")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(img))
-	if fresh {
-		if err = confirmFreshData(o, "data"); err == nil {
-			err = confirmStockBase(o)
-		}
-	} else {
-		err = confirm(o, "即将把 "+img+" 刷入 data 分区，必须是这台碟机的 data 备份。", "This flashes "+img+" to data; it must be a backup of this deck's data.")
+	if err = confirmFreshData(o, "data"); err == nil {
+		err = confirmStockBase(o)
 	}
 	if err != nil {
 		return err

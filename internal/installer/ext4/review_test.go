@@ -247,6 +247,41 @@ func TestApplyKeepsAnUnchangedFileInPlace(t *testing.T) {
 	}
 }
 
+func TestUnchangedHardLinkedFileDoesNotConsumeTheLastBlock(t *testing.T) {
+	img, _ := newImage(t, 64<<20, "data")
+	data := pattern(8192, 11)
+	e := memEntry("keep.bin", 0o644, data)
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := img.fs.lstat("keep.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, err := img.fs.mkdirAll([]string{"alias"}, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := img.fs.addEntry(alias, "keep.bin", in.num, ftReg); err != nil {
+		t.Fatal(err)
+	}
+	in.setLinks(in.links() + 1)
+	if err := img.fs.writeInode(in); err != nil {
+		t.Fatal(err)
+	}
+	free := img.Profile().FreeBlocks
+	if free < 8 {
+		t.Fatalf("fixture has only %d free blocks", free)
+	}
+	filler := memEntry("filler.bin", 0o644, make([]byte, int((free-64)*uint64(img.Profile().BlockSize))))
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{filler}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatalf("keeping unchanged hard-linked file: %v", err)
+	}
+}
+
 func TestPlanRejectsParentChildConflicts(t *testing.T) {
 	cases := map[string]ChangeSet{
 		"file-and-dir-below": {Files: []Entry{memEntry("a", 0o644, []byte("x"))}, Directories: []string{"a/b"}},

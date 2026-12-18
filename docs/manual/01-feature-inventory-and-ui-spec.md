@@ -60,7 +60,7 @@
 
 ### 1.3 EngineX-Installer（`cmd/enginex-installer`，#88/#89/#215）
 
-一键自动发现、解锁并刷入 `*-Update.img`，平台包：Windows x64、macOS arm64、macOS x64、Linux x64。三种模式：A 碟机在局域网且 SSH 开放（经 StageLinQ UDP 51337、EAAS 或 EngineX Web 界面发现）→ 校验 `*-Update.img` 128 字节头 SHA-256 后通过 SSH 解锁并更新 `<DATA>`（保留全部音乐与曲库）；B 碟机在 Fastboot（USB）→ 生成含 `gen2-unlocked` 的 `/data` 镜像并刷写（默认新建会清空内置 `/data`，传入 `--userdata-backup` 可保留）；C 无 Fastboot 的 AZ04 机型在 `1cc5:2027` Firmware Update Mode → 生成 64 MiB `/data` 镜像通过 USB 刷入。一代机的 rootfs 刷写是实验功能。
+一键自动发现、解锁并刷入 `*-Update.img`，平台包：Windows x64、macOS arm64、macOS x64、Linux x64。三种模式：A 碟机在局域网且 SSH 开放（经 StageLinQ UDP 51337、EAAS 或 EngineX Web 界面发现）→ 校验 `*-Update.img` 128 字节头 SHA-256 后通过 SSH 解锁并更新 `<DATA>`（保留全部音乐与曲库）；B 碟机在 Fastboot（USB）→ 生成含 `gen2-unlocked` 的 `/data` 镜像并刷写（默认新建会清空内置 `/data`，传入 `--userdata-backup` 可保留）；C 无 Fastboot 的 AZ04 机型在 `1cc5:2027` Firmware Update Mode → 生成全新的、按载荷计算且至少 96 MiB 的 `/data` 镜像通过 USB 刷入（不接受 `--userdata-backup`）。一代机的 rootfs 刷写是实验功能。
 
 ## 2. 碟机屏幕上的开关入口
 
