@@ -133,6 +133,22 @@ class BootAnimationPlumbingTest(unittest.TestCase):
                         self.assertGreater(differing, 0)
                         self.assertLess(differing, 0.02 * spr.width * spr.height)
 
+    def test_unlock_fade_in_keeps_a_title_and_badge_already_shown(self):
+        # Real-Engine capture (5.4.0.4 lane): an Engine that became ready after the title was up dropped the
+        # title and the version badge to 0 and faded them in again at the hand-over. The unlock fade-ins must
+        # start from the current opacity; the normal and fallback fade-ins keep their explicit start.
+        sa = _load_mod("test_splash_anim_unlock", SPLASH_ANIM)
+        qml = sa.build_splash_qml_snippet()
+        for anim_id in ("scTitleEarlyIn", "scVersionEarlyIn"):
+            blocks = re.findall(rf"id: {anim_id}\n\s*(target:[^\n]*)", qml)
+            self.assertEqual(len(blocks), 2, anim_id)  # landscape + portrait
+            for line in blocks:
+                self.assertIn("running: scBootView.animActive && scBootView.vidUnlocked", line)
+                self.assertNotIn("from:", line, f"{anim_id} must start from the current opacity: {line}")
+        for anim_id in ("scTitleNormalIn", "scVersionNormalIn"):
+            for line in re.findall(rf"id: {anim_id}\n\s*(target:[^\n]*)", qml):
+                self.assertIn("from: 0.001;", line)
+
     def test_generated_qml_is_flat_gpu_bezier_only_and_dual_orientation(self):
         self.assertTrue(SPLASH_ANIM.is_file(), "tools/ui-mod/splash_anim.py missing")
         sa = _load_mod("test_splash_anim_qml", SPLASH_ANIM)

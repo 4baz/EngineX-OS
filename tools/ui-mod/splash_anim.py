@@ -284,6 +284,7 @@ def _emit_segs_animator(
     running_expr: str = "scBootView.animActive",
     anim_id: str | None = None,
     on_finished: str | None = None,
+    from_current: bool = False,
 ) -> list[str]:
     if not segs or total_s <= 0:
         return []
@@ -323,8 +324,10 @@ def _emit_segs_animator(
     out = [f"{indent}{animator} {{"]
     if anim_id:
         out.append(f"{indent}\tid: {anim_id}")
+    # from_current: no `from`, so the animator starts at the target's current value (the curve's shape is kept).
+    from_prop = "" if from_current else f"from: {_fmt(v0)}; "
     out.append(
-        f"{indent}\ttarget: {target_id}; from: {_fmt(v0)}; to: {_fmt(to_val)}; "
+        f"{indent}\ttarget: {target_id}; {from_prop}to: {_fmt(to_val)}; "
         f"duration: {dur_ms}; running: {running_expr}{loop_prop}"
     )
     out.append(f"{indent}\teasing.type: Easing.Bezier; easing.bezierCurve: [{', '.join(nums)}]")
@@ -388,6 +391,7 @@ def _emit_delayed_fade_in(
     running_expr: str = "scBootView.animActive",
     anim_id: str | None = None,
     on_finished: str | None = None,
+    from_current: bool = False,
 ) -> list[str]:
     segs: list[Seg] = []
     if preupload and from_s > 0.02:
@@ -399,7 +403,7 @@ def _emit_delayed_fade_in(
     segs.append(_make_seg(from_s, 0.0, to_s, v_to, ease))
     return _emit_segs_animator(
         target_id, "OpacityAnimator", segs, total_s=to_s, loops=False, indent=indent,
-        running_expr=running_expr, anim_id=anim_id, on_finished=on_finished,
+        running_expr=running_expr, anim_id=anim_id, on_finished=on_finished, from_current=from_current,
     )
 
 
@@ -924,12 +928,14 @@ def _emit_v3_scene_component(
         running_expr="scBootView.animActive && !scBootView.vidReady && !scBootView.vidUnlocked",
         anim_id="scTitleFallbackIn",
     ))
+    # Unlock path (Engine ready): title and badge fade in 0.18-0.42 s after the unlock, starting from their
+    # current opacity, so an unlock after they are already shown (a slow boot) leaves them in place.
     early_in_delay_s = 0.18
     early_in_end_s = early_in_delay_s + 0.24
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", early_in_delay_s, early_in_end_s, 1.0, "OutCubic", preupload=True, indent=ind,
         running_expr="scBootView.animActive && scBootView.vidUnlocked",
-        anim_id="scTitleEarlyIn",
+        anim_id="scTitleEarlyIn", from_current=True,
     ))
 
     v_nodes: list[str] = []
@@ -950,7 +956,7 @@ def _emit_v3_scene_component(
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", early_in_delay_s, early_in_end_s, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr="scBootView.animActive && scBootView.vidUnlocked",
-            anim_id="scVersionEarlyIn",
+            anim_id="scVersionEarlyIn", from_current=True,
         ))
         v_nodes = [
             f"{ind}Image {{",
