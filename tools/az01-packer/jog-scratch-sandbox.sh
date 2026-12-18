@@ -13,6 +13,10 @@ ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
 #   JOG_ARM=<label>                  the arm's name in the log lines (default: default)
 #   JOG_SUITE=<armhf enginex-suite>  run that stream-sync next to Engine (the pack then reads the real settings, and
 #   JOG_DVSD=<armhf enginex-dvsd>    with JOG_DVSD stream-sync supervises enginex-dvsd for the DVS decks, #333)
+#   JOG_PROBE=<probe.qml>            another probe in the same sandbox (meter-led-probe.qml: the panel's level meter LEDs)
+#   JOG_CTLSEQ_SRC=<controller-seq-fixture.c>  the panel's ALSA sequencer stand-in (lane 5404-sclive4-leds): Engine then loads
+#                                    the board's controller assignment, every panel MIDI message goes to <dir>/<board>-trace.log
+#                                    (CTLSEQ_* pass through, for example CTLSEQ_IDENTITY)
 #   JOG_CAPTURE=1                    a live capture stream (silence, as an all-in-one's input with nothing plugged in) through
 #                                    the DVS sandbox's ALSA fixture, so the hook's DVS tap and enginex-dvsd run as on a deck
 # Run it under `enginex-run sandbox` (functional, no timing). It passes on "JOGSBX DONE|PASS|<board>-<arm>|".
@@ -43,6 +47,10 @@ if [ "${2:-}" != --inner ]; then
     python3 "${JOG_BUILDER:-$REPO/tools/ui-mod/build_packs.py}" --qrc "$LAB/5.4.0/qrc" --out "$W/packs" > "$W/packs.log"
     # Engine only loads and plays tracks with an audio card: the shadow-twin's sandbox-only ALSA null card on a monotonic clock.
     arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/alsa-null-fixture.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
+    if [ -n "${JOG_CTLSEQ_SRC:-}" ]; then
+        arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/ctlseq.so" "$JOG_CTLSEQ_SRC" -ldl -lpthread
+    fi
+    cp "${JOG_PROBE:-$REPO/tools/az01-packer/jog-scratch-probe.qml}" "$W/probe.qml"
     if [ "${JOG_CAPTURE:-0}" = 1 ]; then
         arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/capture-fixture.so" "$REPO/tools/az01-packer/dvs-sandbox-fixture.c" -ldl -lm
     fi
@@ -141,6 +149,7 @@ if [ -f "$W/capture-fixture.so" ]; then
     cp "$W/capture-fixture.so" "$R/tmp/capture-fixture.so"
     preload=/tmp/libengine-ui-hook.so:/tmp/capture-fixture.so
 fi
+if [ -f "$W/ctlseq.so" ]; then cp "$W/ctlseq.so" "$R/tmp/ctlseq.so"; preload=$preload:/tmp/ctlseq.so; fi
 printf '%s\0' "$board" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
 printf "inmusic,$lower\0rockchip,rk3288\0" > "$R/sys/firmware/devicetree/base/compatible"
 mount -t proc -o ro proc "$R/proc"
@@ -183,7 +192,7 @@ if not any(re.match(r"^\s*JogWheel \{", o) for o in out):
 open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 sed 's/^/  module| /' "$W/$board-modules.qml"
-python3 -I - "$REPO/tools/az01-packer/jog-scratch-probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml" \
+python3 -I - "$W/probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml" \
     "$board" "$ARM" "$W/$board-modules.qml" <<'PY'
 import sys
 src, out, board, arm, modules = sys.argv[1:]
@@ -216,6 +225,8 @@ for _ in range(150):
 PY
 fi
 log=$W/$board-engine.log
+ctl_env=()
+while IFS='=' read -r k v; do ctl_env+=("$k=$v"); done < <(env | grep '^CTLSEQ_' || true)
 # PRIME 4 loads no track on the 4-channel card named after the board: its own card, as dvs-sandbox.sh gives it.
 outs=4 card=$board
 [ "$board" != JC11 ] || { outs=8 card="PRIME 4 Audio"; }
@@ -227,11 +238,47 @@ timeout --kill-after=5s "${JOG_TIMEOUT:-300}s" chroot "$R" /usr/bin/env -i PATH=
     SBX_TRIGGER_FILE=/tmp/no-timecode SBX_SCENARIO_WAV=/tmp/no-timecode.wav SBX_LEAK_LOG=/tmp/capture-leak.txt \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
+    CTLSEQ_TRACE=/tmp/ctlseq-trace.log "${ctl_env[@]}" \
     /usr/Engine/Engine -d0 > "$log" 2>&1 || engine_rc=$?
+[ ! -f "$R/tmp/ctlseq-trace.log" ] || cp "$R/tmp/ctlseq-trace.log" "$W/$board-trace.log"
 if [ -n "$sync_pid" ]; then kill "$sync_pid" 2>/dev/null || true; wait "$sync_pid" 2>/dev/null || true; fi
 grep -aq "engine-ui-hook: Engine " "$log" || { echo "$board: the hook did not start (Engine exit $engine_rc)" >&2; exit 1; }
-grep -aE 'JOGSBX' "$log" | sed 's/ *\[20[0-9T:.Z-]*\].*//; s/^\[W\] //' | cut -c1-260
+grep -aE 'JOGSBX|MSPM (BOOT|MODE|LOADED|PHASE|DONE|ERROR)' "$log" | sed 's/ *\[20[0-9T:.Z-]*\].*//; s/^\[W\] //' | cut -c1-260
 grep -a -E '^\[W\] (qrc|file):/.*(jog-|JogWheel|Wheel\.qml|Vinyl)' "$log" | sed 's/ *\[20[0-9T:.Z-]*\].*//' | sort -u | head -n 12 || true
+if [ -n "${JOG_PROBE:-}" ] && grep -aq "MSPM DONE|$board-$ARM|" "$log"; then
+    # meter-led-probe.qml: the panel's level meter LEDs (VUMeter, CC 32 = channel 1, CC 33 = channel 2, status 0xBF) in
+    # VU Meter Mode "Channel" must follow their own deck: both lit while both play, the playing deck's column lit and the
+    # other one down to 0 while one plays. ("Main" shows the master on both columns, stock: reported, not judged.)
+    [ -f "$W/$board-trace.log" ] || { echo "$board $ARM METER_FAIL (no panel trace)"; exit 1; }
+    # (set -e: the verdict's exit status is read by the if, never left to stop the script)
+    if python3 -I - "$W/$board-trace.log" "$board" "$ARM" <<'PY'
+import re, sys
+trace, board, arm = sys.argv[1:]
+cols, cur = {}, "pre"
+for line in open(trace, errors="replace"):
+    m = re.match(r"\s*[\d.]+ MARK (\S+)", line)
+    if m:
+        cur = m.group(1); continue
+    m = re.match(r"\s*[\d.]+ OUT BF (20|21) ([0-9A-F]{2})", line)
+    if m:
+        cols.setdefault(cur, {32: [], 33: []})[32 if m.group(1) == "20" else 33].append(int(m.group(2), 16))
+def lit(ph, cc): return any(v >= 14 for v in cols.get(ph, {}).get(cc, []))   # 14: the first LED of the column
+def down(ph, cc):
+    v = cols.get(ph, {}).get(cc, [])
+    return not v or v[-1] == 0
+checks = [("Channel-both", "column 1 (deck 1) lit", lit("Channel-both", 32)), ("Channel-both", "column 2 (deck 2) lit", lit("Channel-both", 33)),
+          ("Channel-deck1", "column 1 lit", lit("Channel-deck1", 32)), ("Channel-deck1", "column 2 down", down("Channel-deck1", 33)),
+          ("Channel-deck2", "column 2 lit", lit("Channel-deck2", 33)), ("Channel-deck2", "column 1 down", down("Channel-deck2", 32))]
+for ph, what, ok in checks:
+    print(f"METER {'PASS' if ok else 'FAIL'}|{board}-{arm}|{ph}: {what}| CC32 {cols.get(ph, {}).get(32, [])[:24]} CC33 {cols.get(ph, {}).get(33, [])[:24]}")
+for ph in ("Main-both", "Main-deck1", "Main-deck2"):
+    c = cols.get(ph, {32: [], 33: []})
+    print(f"METER INFO|{board}-{arm}|{ph}: same values on both columns={c[32] == c[33]} (stock Main mode shows the master)")
+sys.exit(0 if all(ok for _, _, ok in checks) else 1)
+PY
+    then echo "$board $ARM METER_PASS"; exit 0; fi
+    echo "$board $ARM METER_FAIL"; exit 1
+fi
 if grep -aq "JOGSBX DONE|PASS|$board-$ARM|" "$log"; then echo "$board $ARM JOG_SCRATCH_PASS"; exit 0; fi
 echo "$board $ARM JOG_SCRATCH_FAIL (Engine exit $engine_rc)"
 exit 1
