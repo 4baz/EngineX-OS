@@ -326,22 +326,50 @@ class Presets(unittest.TestCase):
             self.assertEqual(st._read(p("out-rec.bin")), bytes(cw_rec))
             self.assertEqual(st.read_png(p("rec.png"))[2], rec_px)
 
-        # build-release.sh leaves Gen-1 PART splash and PART recoverysplash unmodified stock
-        # (preserving every group's native panel orientation automatically and matching Gen-2/AZ04),
-        # while still calling splash_tool.py to render UI-pack PNGs and validate version glyphs.
+        # build-release.sh renders each official group's own EngineX lockup splash.bin (from that group's
+        # stock splash, so its panel orientation is kept) and repacks it; the recovery splash stays stock.
+        # 5.4.0.4: the maintainer reverted 8a2bd3cf4 so the deck shows EngineX from power-on.
         repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         with open(os.path.join(repo, "tools", "az01-packer", "build-release.sh"), encoding="utf-8") as f:
             script = f.read()
         self.assertIn("$FW/$base-$BASE-Update.img", script)
-        repack_lines = "\n".join(
-            ln for ln in script.splitlines()
-            if "az01_packer.py repack" in ln or "--rootfs " in ln
-        )
-        self.assertIn("az01_packer.py repack", repack_lines)
-        self.assertNotIn("--splash", repack_lines)
-        self.assertNotIn("--recoverysplash", repack_lines)
-        self.assertNotIn("splash.bin", script.split("build()", 1)[1])
-        self.assertIn("tools/splash/splash_tool.py render --preset enginex", script)
+        self.assertIn("$WORK/$base-splash.bin", script)
+        self.assertNotIn('--splash "$WORK/splash.bin"', script)
+        build_fn = script.split("build()", 1)[1]
+        self.assertIn('render --preset enginex-logo --stock "$WORK/$base-stock-splash.bin"', build_fn)
+        self.assertIn('--splash "$WORK/$base-splash.bin"', build_fn)
+        self.assertNotIn("--recoverysplash", build_fn)
+        self.assertIn("tools/splash/splash_tool.py render --preset enginex-logo", script.split("build()", 1)[0])
+
+    def test_logo_preset_is_the_start_animation_first_frame(self):
+        # The firmware splash, Engine's SplashScreen.png and the animation's first frame are one picture:
+        # the prologue logo.png with this version's grey digits (5.4.0.4: the animation opens on it).
+        stock = fake_stock(10)
+        for portrait, art, (x0, y0, bg) in ((False, st.LOGO_ART, (1060, 700, (10, 10, 10))),
+                                            (True, st.LOGO_PORTRAIT_ART, (580, 1180, (0, 0, 0)))):
+            aw, ah, apx = st.read_png(art)
+            got = st.render_logo_splash(stock, "5.4.0.4", portrait=portrait)
+            self.assertEqual(len(got), aw * ah * 4)
+            # outside the version strip it is the logo art, byte for byte
+            for y in (0, y0 - 1, ah - 1):
+                for x in (0, x0 - 1, aw // 2):
+                    o = (y * aw + x) * 4
+                    self.assertEqual(got[o:o + 4], apx[o:o + 4], (portrait, x, y))
+            # the strip carries grey digits over the stage colour
+            strip = st.render_prologue_version(stock, "5.4.0.4")
+            ref = st.stamp_prologue_strip(bytearray(apx), aw, ah, strip, x0, y0, bg)
+            self.assertEqual(bytes(got), bytes(ref))
+            lit = sum(1 for y in range(y0, ah) for x in range(x0, aw) if got[(y * aw + x) * 4] > 60)
+            self.assertGreater(lit, 300, "version digits missing")
+        with tempfile.TemporaryDirectory() as d:
+            st._write(os.path.join(d, "stock.bin"), st.encode_bin(W, H, stock[2]))
+            st.main(["render", "--preset", "enginex-logo", "--stock", os.path.join(d, "stock.bin"), "--version", "5.4.0.4",
+                     "--png", os.path.join(d, "l.png"), "--portrait-png", os.path.join(d, "p.png"), "--bin", os.path.join(d, "l.bin")])
+            lw, lh, lpx = st.read_png(os.path.join(d, "l.png"))
+            self.assertEqual((lw, lh), (W, H))
+            self.assertEqual(bytes(lpx), bytes(st.render_logo_splash(stock, "5.4.0.4")))
+            self.assertEqual(st.read_png(os.path.join(d, "p.png"))[:2], (st.PORTRAIT_W, st.PORTRAIT_H))
+            self.assertEqual(st._read(os.path.join(d, "l.bin")), bytes(st.encode_bin(W, H, lpx)))
 
 
 

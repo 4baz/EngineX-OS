@@ -584,6 +584,11 @@ def _emit_v3_scene_component(
     pro_stock_url = _qstr(_resolve_url(base_dir, str(pro["stock_image"])))
     pro_logo_url = _qstr(_resolve_url(base_dir, str(pro["logo_image"])))
     logo_start_s = _num(pro["logo_start_s"], "prologue.logo_start_s")
+    # logo_start_s 0 (5.4.0.4): the animation opens on the EngineX lockup (1c), the same picture as the
+    # firmware splash and Engine's SplashScreen.png, and holds it until 1d; the stock -> x -> slide
+    # stack (1a/1b) is not shown and gets no animators.
+    open_on_logo = logo_start_s <= 0.0
+    pre_anims_at = len(anims)
 
     # 1a/1b/1c: stock -> x-strokes -> dj_cover -> slide + version update -> logo
     dj_box = pro["dj_cover"]["box"]
@@ -674,13 +679,16 @@ def _emit_v3_scene_component(
             f"{ind}\tImage {{ id: scProVerGreyPort; source: {vg_url}; x: {_fmt(vb['x'])}; y: {_fmt(vb['y'])}; width: {_fmt(vb['w'])}; height: {_fmt(vb['h'])}; opacity: 0.001; cache: false; asynchronous: false }}",
         ]
 
-    # Logo snap at slide_end (1.85 s), then cull pre-logo stack right behind it (zero overdraw / ghosting)
-    anims.extend(_emit_delayed_fade_in(
-        "scProLogo", max(0.02, logo_start_s - 0.016), logo_start_s, 1.0, "Linear", preupload=True, indent=ind,
-    ))
-    anims.extend(_emit_delayed_fade_out(
-        "scProPreLogo", logo_start_s + 0.016, logo_start_s + 0.032, "Linear", indent=ind,
-    ))
+    if open_on_logo:
+        del anims[pre_anims_at:]
+    else:
+        # Logo snap at slide_end (1.85 s), then cull pre-logo stack right behind it (zero overdraw / ghosting)
+        anims.extend(_emit_delayed_fade_in(
+            "scProLogo", max(0.02, logo_start_s - 0.016), logo_start_s, 1.0, "Linear", preupload=True, indent=ind,
+        ))
+        anims.extend(_emit_delayed_fade_out(
+            "scProPreLogo", logo_start_s + 0.016, logo_start_s + 0.032, "Linear", indent=ind,
+        ))
 
     # 1d: engine cover, x cover, version cover, fly-x arc, mark / mark-x
     fly = pro["fly"]
@@ -1017,7 +1025,7 @@ def _emit_v3_scene_component(
         # ---- Prologue (z: 20)
         f"{ind}Item {{",
         f"{ind}\tid: scPrologue; objectName: \"EngineX_BootPrologue\"; anchors.fill: parent; z: 20; opacity: 1",
-        f"{ind}\tItem {{ id: scProPreLogo; anchors.fill: parent; opacity: 1",
+        f"{ind}\tItem {{ id: scProPreLogo; anchors.fill: parent; " + ("opacity: 0; visible: false" if open_on_logo else "opacity: 1"),
         f"{ind}\t\tImage {{ id: scProStock; source: {pro_stock_url}; x: 0; y: 0; width: {_fmt(sw)}; height: {_fmt(sh)}; cache: false; asynchronous: false; smooth: scBootStage.scale !== 1 }}",
         f"{ind}\t\tRectangle {{ id: scProDjCover; x: {_fmt(dj_box['x'])}; y: {_fmt(dj_box['y'])}; width: {_fmt(dj_box['w'])}; height: {_fmt(dj_box['h'])}; color: {bg_hex}; opacity: 0 }}",
         f"{ind}\t\tRectangle {{ id: scProSlideMask; x: {_fmt(sl_box['x'])}; y: {_fmt(sl_box['y'])}; width: {_fmt(sl_box['w'])}; height: {_fmt(sl_box['h'])}; color: {bg_hex}; opacity: 0 }}",
@@ -1035,7 +1043,7 @@ def _emit_v3_scene_component(
         *ver_trans_nodes,
         f"{ind}\t}}",
         f"{ind}\tItem {{ id: scProMidLogo; anchors.fill: parent; opacity: 1",
-        f"{ind}\t\tImage {{ id: scProLogo; source: {pro_logo_url}; x: 0; y: 0; width: {_fmt(sw)}; height: {_fmt(sh)}; opacity: 0.001; cache: false; asynchronous: false; smooth: scBootStage.scale !== 1 }}",
+        f"{ind}\t\tImage {{ id: scProLogo; source: {pro_logo_url}; x: 0; y: 0; width: {_fmt(sw)}; height: {_fmt(sh)}; opacity: {'1' if open_on_logo else '0.001'}; cache: false; asynchronous: false; smooth: scBootStage.scale !== 1 }}",
         f"{ind}\t\tRectangle {{ id: scProEngCover; x: {_fmt(ec['box']['x'])}; y: {_fmt(ec['box']['y'])}; width: {_fmt(ec['box']['w'])}; height: {_fmt(ec['box']['h'])}; color: {bg_hex}; opacity: 0 }}",
         f"{ind}\t\tRectangle {{ id: scProXCover; x: {_fmt(xc['box']['x'])}; y: {_fmt(xc['box']['y'])}; width: {_fmt(xc['box']['w'])}; height: {_fmt(xc['box']['h'])}; color: {bg_hex}; opacity: 0 }}",
         f"{ind}\t\tRectangle {{ id: scProVerCover; x: {_fmt(vc['box']['x'])}; y: {_fmt(vc['box']['y'])}; width: {_fmt(vc['box']['w'])}; height: {_fmt(vc['box']['h'])}; color: {bg_hex}; opacity: 0 }}",

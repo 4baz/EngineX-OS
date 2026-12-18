@@ -371,17 +371,64 @@ class StaticSplashZitoTest(unittest.TestCase):
         vo = (750 * 1280 + 1200) * 4
         self.assertGreater(base_px[vo], 30)
 
-    def test_gen1_build_release_keeps_unmodified_stock_splash_and_recovery(self):
-        # Pre-Linux Gen-1 PART splash and PART recoverysplash must remain unmodified stock so
-        # every model opens on its own stock Engine splash before the animation overlays "X".
+    def test_gen1_build_release_carries_the_enginex_lockup_splash(self):
+        # 5.4.0.4 (maintainer, reverting 8a2bd3cf4): every Gen-1 group's pre-Linux splash partition is the
+        # EngineX lockup with the version, rendered from that group's stock splash, so the deck shows
+        # EngineX from power-on and the animation opens on the same picture. Recovery splash stays stock.
         rel = (REPO_ROOT / "tools/az01-packer/build-release.sh").read_text(encoding="utf-8")
         repack_lines = [ln for ln in rel.splitlines() if "az01_packer.py repack" in ln or "--rootfs " in ln]
         joined = "\n".join(repack_lines)
         self.assertIn("az01_packer.py repack", joined)
-        self.assertNotIn("--splash", joined)
+        self.assertIn('--splash "$WORK/$base-splash.bin"', joined)
         self.assertNotIn("--recoverysplash", joined)
-        # Splash glyph validation for UI-pack PNGs + version badge remains wired.
-        self.assertIn("tools/splash/splash_tool.py render --preset enginex --stock \"$WORK/stock-splash.bin\"", rel)
+        self.assertIn('render --preset enginex-logo --stock "$WORK/$base-stock-splash.bin"', rel)
+        # Engine's own start screen in the packs is the same lockup (glyph check stays wired).
+        self.assertIn("tools/splash/splash_tool.py render --preset enginex-logo --stock \"$WORK/stock-splash.bin\"", rel)
+
+    def test_firmware_splash_is_the_animation_first_frame(self):
+        # The pack's prologue logo.png (stamped by build_packs.py) and splash_tool's enginex-logo render are
+        # the same pixels in both layouts, so the firmware splash -> animation hand-off has no jump.
+        st = _load_mod("test_splash_tool_lockup", SPLASH_TOOL)
+        bp = _load_mod("test_build_packs_lockup", BUILD_PACKS)
+        # Synthetic stock with flat white digit slots; the tool's digest table points at them (as in
+        # test_splash_tool.py), so no firmware is needed.
+        px = bytearray([10, 10, 10, 255] * (1280 * 800))
+        for a, b in st.VERSION_GLYPHS.values():
+            for y in range(727, 774):
+                px[(y * 1280 + a) * 4:(y * 1280 + b) * 4] = b"\xff\xff\xff\xff" * (b - a)
+        stock = (1280, 800, px)
+        st.STOCK_GLYPHS = {c: (a, b, st.slot_digest(stock, a, b)) for c, (a, b, _) in dict(st.STOCK_GLYPHS).items()}
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            for res in ("1280x800", "800x1280"):
+                (d / "splash" / res).mkdir(parents=True)
+                (d / "splash" / res / "logo.png").write_bytes((SPLASH_DIR / res / "logo.png").read_bytes())
+            pw, ph, ppx = st.render_prologue_version(stock, "5.4.0.4")
+            st.write_png(str(d / "strip.png"), pw, ph, ppx)
+            bp._stamp_prologue_version(d / "splash", d / "strip.png")
+            for res, portrait in (("1280x800", False), ("800x1280", True)):
+                stamped = st.read_png(str(d / "splash" / res / "logo.png"))[2]
+                self.assertEqual(bytes(stamped), bytes(st.render_logo_splash(stock, "5.4.0.4", portrait=portrait)), res)
+
+    def test_prologue_opens_on_the_enginex_lockup(self):
+        # 5.4.0.4 (maintainer): no stock "engine dj" screen and no x drawn over "dj"; the first frame is the
+        # EngineX lockup with the version, held until the x flies (1d), so 1d, 1e and the 5.0 s film seam
+        # keep their timing (bootvid start delay unchanged).
+        sa = _load_mod("test_splash_anim_open", SPLASH_ANIM)
+        for spec_path in (LANDSCAPE_SPEC, PORTRAIT_SPEC):
+            spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            self.assertEqual(spec["prologue"]["logo_start_s"], 0.0)
+            self.assertEqual(spec["prologue"]["fly"]["start_s"], 2.6)
+            self.assertEqual(spec["prologue"]["zoom"]["start_s"], 3.35)
+            self.assertEqual(spec["video"]["start_delay_ms"], 5000)
+        qml = sa.build_splash_qml_snippet()
+        self.assertEqual(len(re.findall(r"id: scProLogo; [^\n]*opacity: 1;", qml)), 2)
+        self.assertEqual(len(re.findall(r"id: scProPreLogo; anchors.fill: parent; opacity: 0; visible: false", qml)), 2)
+        for item in ("scProDjCover", "scProSlideGroup", "scProSlideImg", "scProXaBox", "scProXbBox", "scProVerTrans",
+                     "scProVerMaskPort", "scProVerGreyPort", "scProLogo", "scProPreLogo"):
+            self.assertNotIn(f"target: {item};", qml, item)
+        for item in ("scProEngCover", "scProVerCover", "scProFlyPos"):
+            self.assertIn(f"target: {item};", qml, item)
 
 
 

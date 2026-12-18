@@ -22762,18 +22762,12 @@ def _stamp_prologue_version(splash_out: Path, strip_png: Path):
         return buf
 
     def _stamp_logo(logo_path: Path, x0: int, y0: int, bg_rgb):
+        # Same function as splash_tool.py's enginex-logo preset, so the firmware splash, Engine's
+        # SplashScreen.png and the animation's first frame are one picture.
         if not logo_path.is_file():
             return
         lw, lh, lpx = st.read_png(str(logo_path))
-        canvas = bytearray(lpx)
-        patch = _over_bg(bg_rgb)
-        for y in range(sh):
-            ty = y0 + y
-            if not (0 <= ty < lh):
-                continue
-            d_off = (ty * lw + x0) * 4
-            s_off = y * sw * 4
-            canvas[d_off:d_off + sw * 4] = patch[s_off:s_off + sw * 4]
+        canvas = st.stamp_prologue_strip(bytearray(lpx), lw, lh, (sw, sh, spx), x0, y0, bg_rgb)
         st.write_png(str(logo_path), lw, lh, canvas)
 
     # Landscape (1280x800, #0a0a0a, strip at 1060, 700)

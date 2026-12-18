@@ -8,6 +8,7 @@ The firmware splash partitions hold a raw 800x1280 portrait BGRA8888 framebuffer
 (90 deg CCW on SC5000/SC6000 panels, or 90 deg CW — 180 degrees opposite — on
 panels mounted the other way round such as PRIME 4 / PRIME 2 / Mixstream Pro).
 
+  splash_tool.py render --preset enginex-logo --stock stock-splash.bin --version 5.4.0.4 --png out.png --bin splash.bin
   splash_tool.py render --preset enginex --stock stock-splash.bin --png out.png --bin splash.bin
   splash_tool.py render --preset enginex-recovery --stock stock-recoverysplash.bin --bin recoverysplash.bin
   splash_tool.py encode --input picture.png [--stock stock-splash.bin] --output splash.bin
@@ -30,6 +31,14 @@ PORTRAIT_W, PORTRAIT_H = 800, 1280
 BIN_SIZE = W * H * 4  # 0x3e8000
 DEFAULT_ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zito-splash-base.png")
 DEFAULT_PORTRAIT_ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zito-splash-base-portrait.png")
+# The EngineX logo lockup: the start animation's first frame (prologue logo.png, opaque, full frame)
+# with the grey prologue version strip stamped at the stock digits' place. The firmware splash,
+# Engine's SplashScreen.png and the animation's first frame are this same picture.
+_SPLASH_ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui-mod", "icons", "splash")
+LOGO_ART = os.path.normpath(os.path.join(_SPLASH_ICONS, "1280x800", "logo.png"))
+LOGO_PORTRAIT_ART = os.path.normpath(os.path.join(_SPLASH_ICONS, "800x1280", "logo.png"))
+# (x, y, background) of the 220x100 prologue version strip on each layout.
+PROLOGUE_STRIP_AT = {(W, H): (1060, 700, (10, 10, 10)), (PORTRAIT_W, PORTRAIT_H): (580, 1180, (0, 0, 0))}
 # v2.1 version digits: light stock glyphs straight over picture (no dark corner box).
 # Working box (280x140) extends past the 240x110 glyph strip (1040..1280, 690..800) so the
 # sigma=7 px halo fades completely to zero inside the box with zero edge clipping.
@@ -584,6 +593,39 @@ def render_prologue_version(stock, version, glyphs=None):
     return pw, ph, out
 
 
+def stamp_prologue_strip(canvas, cw, ch, strip, x0, y0, bg_rgb):
+    """Write the 220x100 prologue version strip, composited over bg_rgb and opaque, into an RGBA
+    canvas at (x0, y0). build_packs.py stamps the prologue logo.png with this same function."""
+    sw, sh, spx = strip
+    br, bgc, bb = bg_rgb
+    for y in range(sh):
+        ty = y0 + y
+        if not (0 <= ty < ch):
+            continue
+        for x in range(sw):
+            tx = x0 + x
+            if not (0 <= tx < cw):
+                continue
+            i = (y * sw + x) * 4
+            a = spx[i + 3] / 255.0
+            inv = 1.0 - a
+            o = (ty * cw + tx) * 4
+            canvas[o] = int(br * inv + spx[i] * a + 0.5)
+            canvas[o + 1] = int(bgc * inv + spx[i + 1] * a + 0.5)
+            canvas[o + 2] = int(bb * inv + spx[i + 2] * a + 0.5)
+            canvas[o + 3] = 255
+    return canvas
+
+
+def render_logo_splash(stock, version, glyphs=None, portrait=False):
+    """The EngineX lockup splash (1280x800, or 800x1280 for SYSTEM ONE): the start animation's
+    first frame, i.e. the prologue logo.png with this version's grey digits."""
+    w, h, px = read_png(LOGO_PORTRAIT_ART if portrait else LOGO_ART)
+    canvas = bytearray(px)
+    x0, y0, bg_rgb = PROLOGUE_STRIP_AT[(w, h)]
+    return stamp_prologue_strip(canvas, w, h, render_prologue_version(stock, version, glyphs), x0, y0, bg_rgb)
+
+
 def load_art(art=None, portrait=False):
     if art is None:
         art = DEFAULT_PORTRAIT_ART if portrait else DEFAULT_ART
@@ -615,6 +657,7 @@ def render_recovery(stock):
 PRESETS = {
     "enginex": lambda stock, version, art=None: render_splash(stock, version, art=art),
     "enginex-recovery": lambda stock, version, art=None: render_recovery(stock),
+    "enginex-logo": lambda stock, version, art=None: render_logo_splash(stock, version),
 }
 
 
@@ -649,6 +692,8 @@ def main(argv=None):
             portrait_canvas = (
                 render_splash((w, h, px), args.version, portrait=True)
                 if args.portrait_png and args.preset == "enginex"
+                else render_logo_splash((w, h, px), args.version, portrait=True)
+                if args.portrait_png and args.preset == "enginex-logo"
                 else None
             )
             ver_img = render_version_overlay((w, h, px), args.version) if args.version_png else None
@@ -660,7 +705,7 @@ def main(argv=None):
             write_png(p, aw, ah, canvas)
         for p in args.portrait_png:
             if portrait_canvas is None:
-                ap.error("--portrait-png is only supported for --preset enginex")
+                ap.error("--portrait-png is only supported for --preset enginex and enginex-logo")
             write_png(p, PORTRAIT_W, PORTRAIT_H, portrait_canvas)
         for p in args.version_png:
             vw, vh, vpx = ver_img

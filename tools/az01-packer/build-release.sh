@@ -46,10 +46,11 @@ if [ -z "${QRC:-}" ]; then
     python3 -I tools/ui-mod/extract_qrc.py --image "$FW/SC5000-$BASE-Update.img" --preload "$WORK/qrc_dump.so" --out "$WORK/qrc" >/dev/null
     QRC=$WORK/qrc
 fi
-# Render Engine's UI-pack fallback splashes and version badge for THIS version from the official
-# stock splash (validating version digits via splash_tool's glyph check; unknown digits stop the
-# build). The pre-Linux firmware splash partition itself stays unmodified stock on every model so
-# the start animation can open seamlessly from each deck's own stock Engine logo.
+# The EngineX start-up screen, drawn for THIS version (the EngineX logo lockup with grey version
+# digits, the start animation's first frame): Engine's own start screen in the UI packs (1) and each
+# firmware group's splash partition (2, keeping that group's stock framebuffer orientation, #226), so
+# the deck shows EngineX from power-on and the animation opens on the same picture.
+# A committed picture kept showing "5.3.0.3" on 5.3.0.4. Digits it cannot draw stop the build.
 extract_stock_splash() {
     python3 -I - "$1" "$2" <<'PY'
 import sys
@@ -60,7 +61,7 @@ Path(sys.argv[2]).write_bytes(az01_packer.Image(Path(sys.argv[1]).read_bytes()).
 PY
 }
 extract_stock_splash "$FW/SC5000-$BASE-Update.img" "$WORK/stock-splash.bin"
-python3 -I tools/splash/splash_tool.py render --preset enginex --stock "$WORK/stock-splash.bin" --version "$VERSION" \
+python3 -I tools/splash/splash_tool.py render --preset enginex-logo --stock "$WORK/stock-splash.bin" --version "$VERSION" \
     --png "$WORK/splash.png" --portrait-png "$WORK/splash-portrait.png" --version-png "$WORK/splash-version.png" \
     --prologue-version-png "$WORK/splash-prologue-version.png" >/dev/null
 python3 tools/ui-mod/build_packs.py --release --qrc "$QRC" --splash "$WORK/splash.png" \
@@ -207,15 +208,19 @@ fi
 install -m 0755 "$FSCK64_PATH" "$WORK/hooks64/fsck.hfsplus"
 fi
 
-# 1c. Pre-Linux firmware splash & recovery splash stay unmodified stock on every Gen-1 group,
-# matching Gen-2 and AZ04 (which already display inMusic's own pre-Linux splash) and preserving
-# each panel's native framebuffer rotation (#226) so the start animation opens seamlessly from
-# the stock Engine logo.
+# 1c. EngineX boot splash (#118, #226). The firmware splash partition shows before Linux starts,
+# and every update rewrites it, so an image carrying the stock one puts the stock picture back on
+# the deck. Each official group renders its own splash.bin from that group's stock splash so panels
+# whose raw framebuffer is rotated 180 degrees (90 deg CW vs 90 deg CCW) stay right-side up.
+# The recovery splash stays stock.
 
 # 2. One image per official group, copied to every model name of the group.
 mkdir -p "$OUT"
 build() { # <official image prefix> <model prefix> <release name>...
     base=$1; shift
+    extract_stock_splash "$FW/$base-$BASE-Update.img" "$WORK/$base-stock-splash.bin"
+    python3 -I tools/splash/splash_tool.py render --preset enginex-logo --stock "$WORK/$base-stock-splash.bin" \
+        --version "$VERSION" --bin "$WORK/$base-splash.bin" >/dev/null
     # --grow: the stock 5.3.0 file system had 4 MiB left once EngineX was in, under what the ext4
     # driver keeps back, so the rootfs grows to a size every 1st-gen partition holds, and the
     # build stops if it ever keeps less than its margin free (az01_packer.py GEN1_ROOTFS_KIB).
@@ -223,8 +228,8 @@ build() { # <official image prefix> <model prefix> <release name>...
         ${KEYARG:+--ssh-public-key "$KEYARG"} --overlay "$STAGE" --set-version "$VERSION" --grow --output "$WORK/$base.ext2" >/dev/null
     sh tools/az01-packer/check-hfsplusx.sh "$WORK/$base.ext2"
     python3 tools/az01-packer/az01_packer.py repack "$FW/$base-$BASE-Update.img" \
-        --rootfs "$WORK/$base.ext2" --grow --output "$WORK/$base.img" >/dev/null
-    rm -f "$WORK/$base.ext2"
+        --rootfs "$WORK/$base.ext2" --grow --splash "$WORK/$base-splash.bin" --output "$WORK/$base.img" >/dev/null
+    rm -f "$WORK/$base.ext2" "$WORK/$base-stock-splash.bin" "$WORK/$base-splash.bin"
     while [ "$#" -ge 2 ]; do
         cmp -s "$FW/$base-$BASE-Update.img" "$FW/$1-$BASE-Update.img" ||
             { echo "$1 is not the same official image as $base" >&2; exit 1; }

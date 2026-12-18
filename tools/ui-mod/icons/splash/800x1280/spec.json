@@ -19,7 +19,7 @@
     "rmz2_rebased": true,
     "stock_image": "stock.png",
     "logo_image": "logo.png",
-    "logo_start_s": 1.85,
+    "logo_start_s": 0.0,
     "x_stroke_a": {
       "image": "x_stroke_a.png",
       "box": {
