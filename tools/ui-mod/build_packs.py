@@ -1157,6 +1157,22 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 				1, "userInterfaceLogin")
 		}
 	}
+	// #451: a second-generation deck boots the stock Engine first. With the network up it sent the
+	// stand-in sign-in to TIDAL's own servers, was refused and signed the carrier out, so the EngineX
+	// services found Engine signed out. Once the deck has its EngineX status, sign the carrier back
+	// in for the selected EngineX service; real TIDAL keeps its own login, and nothing happens when
+	// the gateway is off or a performance mode has switched the services off.
+	function scCarrierRecover() {
+		const tp = scTidalProvider()
+		const id = scScope
+		const off = Array.isArray(scFeaturesOff) ? scFeaturesOff : []
+		console.warn("EngineX status carrier=" + (tp ? (tp.loggedIn ? "in" : "out") : "none") + " scope=" + id + " signedIn=" + scLoggedIn.join(","))
+		if (!tp || tp.loggedIn || !id || id === "tidal" || scSources.indexOf(id) < 0) return false
+		if (scPerformanceMode !== "standard" || off.indexOf("gateway") >= 0 || off.indexOf("sso") >= 0 || scTidalLogoutPending) return false
+		console.warn("EngineX load step=carrier action=relogin scope=" + id)
+		scGatewayLogin(tp)
+		return true
+	}
 	function scOpen(id) {
 		if (!id || !scUiLoaded || scSources.indexOf(id) < 0) return
 		const _ro = typeof root !== "undefined" && root ? root : null
@@ -8149,6 +8165,16 @@ SERVICES_MAIN = """
 	}
 	// Every service is backed by Engine's TIDAL provider; the gateway follows the scope.
 @TIDAL_OPEN@
+	// #451: one look at the carrier a little after the first EngineX status (scCarrierRecover).
+	property bool scCarrierChecked: false
+	Timer {
+		interval: 12000; repeat: false
+		running: root.scUiLoaded && !root.scCarrierChecked
+		onTriggered: {
+			root.scCarrierChecked = true
+			if (typeof root.scCarrierRecover === "function") root.scCarrierRecover()
+		}
+	}
 	// Engine's own login and pairing prompts for that provider belong to a tap on a
 	// service in the source list. Engine also raises them by itself, for instance
 	// after a restart with TIDAL last shown or for a track from an old TIDAL login,

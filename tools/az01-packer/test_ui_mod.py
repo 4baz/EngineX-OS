@@ -12177,6 +12177,48 @@ enterTick();
 assert.equal(pushes, 1); assert.equal(stops, 1);
 """)
 
+    def test_carrier_signed_out_by_the_boot_engine_is_signed_back_in_451(self):
+        # #451: a PRIME 4 G2's first, stock Engine of a cold boot sent the stand-in sign-in to TIDAL's
+        # servers ("401 ... Triggering logout") and signed the carrier out; the EngineX services then
+        # found Engine signed out. One look a little after the first EngineX status signs it back in.
+        main = bp.SERVICES_MAIN
+        self.assertEqual(main.count("running: root.scUiLoaded && !root.scCarrierChecked"), 1)
+        self.assertIn("root.scCarrierChecked = true", main)
+        self.assertIn('if (typeof root.scCarrierRecover === "function") root.scCarrierRecover()', main)
+        self.assertLess(main.index("@TIDAL_OPEN@"), main.index("property bool scCarrierChecked: false"))
+        self.run_js("""
+let logins = [];
+const tp = { name: 'TIDAL', loggedIn: false, loginToService(json, kind, why) { logins.push([JSON.parse(json), kind, why]); } };
+globalThis.root = globalThis;
+globalThis.Planck = { librarianController: { streamingInterfaceController: {}, streamingPlaylistsController: { invalidateUI() {} } } };
+const base = {
+    scSources: ['beatport', 'deezer', 'tidal'], scLoggedIn: ['beatport'], scScope: 'beatport', scFeaturesOff: [],
+    scPerformanceMode: 'standard', scUiLoaded: true, scTidalLogoutPending: false, scTidalLoginPending: false,
+    scProviders: { count: 1, objectAt() { return { tidalProvider: tp }; } },
+};
+Object.assign(globalThis, base);
+""" + bp.TIDAL_OPEN_530 + """
+assert.equal(scCarrierRecover(), true, 'a signed-out carrier with Beatport selected is signed back in');
+assert.deepEqual(logins, [[{ provider: 'TIDAL', accessToken: 'enginex', refreshToken: 'enginex' }, 1, 'userInterfaceLogin']]);
+for (const [name, change] of [
+    ['already signed in', () => { tp.loggedIn = true; }],
+    ['real TIDAL keeps its own login', () => { globalThis.scScope = 'tidal'; }],
+    ['no service selected', () => { globalThis.scScope = ''; }],
+    ['service switched off', () => { globalThis.scSources = ['deezer']; }],
+    ['club mode', () => { globalThis.scPerformanceMode = 'club'; }],
+    ['ultra mode', () => { globalThis.scPerformanceMode = 'ultra'; }],
+    ['gateway off', () => { globalThis.scFeaturesOff = ['gateway']; }],
+    ['profile isolation off', () => { globalThis.scFeaturesOff = ['sso']; }],
+    ['a sign-out in progress', () => { globalThis.scTidalLogoutPending = true; }],
+    ['no TIDAL client', () => { globalThis.scProviders = { count: 0, objectAt() { return null; } }; }],
+]) {
+    Object.assign(globalThis, base); tp.loggedIn = false; logins = [];
+    change();
+    assert.equal(scCarrierRecover(), false, name);
+    assert.equal(logins.length, 0, name);
+}
+""")
+
     def test_scopen_exits_offline_library_and_overlay_recovers_on_scuiloaded_451(self):
         self.run_js("""
 let cat = 'OfflineLibrary';

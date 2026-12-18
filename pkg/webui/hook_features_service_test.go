@@ -120,6 +120,17 @@ func TestHookFeatureOffKeepsStockStreamingAccounts(t *testing.T) {
 					t.Fatal("unexpanded @EDIT_TIDAL@ in bundle startup block")
 				}
 			}
+			if kind == "guard" {
+				// #451: the guard's StreamingAccounts helpers sit at the top level (its stop parks the
+				// stand-in too); run the actual definitions with the block.
+				const helpersStart, helpersEnd = "\n# Engine's saved streaming sign-ins.", "\ncase ${1:-} in"
+				hs := strings.Index(src, helpersStart)
+				he := strings.Index(src, helpersEnd)
+				if hs < 0 || he < hs {
+					t.Fatal("missing StreamingAccounts helpers")
+				}
+				extra = "\n" + src[hs:he]
+			}
 			script := src[h:h+hEnd+2] + extra + "\nUI=$ENGINEX_CUSTOM/ui\ndest=$ENGINEX_CUSTOM\n" + body
 			for _, off := range []string{"absent", "", "gateway", "sso", "# gateway\n# sso"} {
 				t.Run(off, func(t *testing.T) {
