@@ -7134,6 +7134,43 @@ class DeckHeaderLayoutTest(unittest.TestCase):
         mini_cue = next(new for _, new in edits[mini_rel] if "EngineX_CueCountdown" in new)
         self.assertIn("Layout.fillWidth: true", mini_cue)
 
+    def test_grouped_mini_header_title_and_artist_fit_496(self):
+        # #496 (PRIME 4 G2, also SC LIVE 4): in the 4-deck view the artist line (#288) was drawn over the title, and a long title lost
+        # its descenders. With a track loaded the title column is 33 px (real Engine); no stock font pair fits two lines in it, so both
+        # lines keep the stock fonts (H1 + H3, stock GroupedMain's two-line pair) while they fit and shrink with the column otherwise.
+        # 0.43 and 0.34 of 33 px give 14 + 11 px: line heights about 1.2x the pixel size (H1 22 px -> 26) give 17 + 13 = 30 <= 33.
+        # Fails on 1e4926e27: the title kept fontH0 (31 px line) over the artist line.
+        qrc = LAB / "5.4.0" / "qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found (run on the build host)")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        composite = "Skins/EngineOS/UI/CompositeControls/DeckTrackData/"
+        artist_pat = r"(?m)^ +ArtistSong \{.*?^ +\}"
+        main = re.search(artist_pat, (qrc / (composite + "GroupedMainDeckTrackDataContent.qml")).read_text(), re.S).group()
+        self.assertIn("songTextFont: Style.fontH1", main)       # stock's two-line header pair, which the 2-deck view keeps
+        self.assertIn("artistTextFont: Style.fontH3", main)
+        rel = composite + "GroupedMiniDeckTrackDataContent.qml"
+        text = (qrc / rel).read_text()
+        for old, new in edits[rel]:
+            text = bp.patch(text, old, new, rel)
+        grouped = re.search(artist_pat, text, re.S).group()
+        self.assertIn("readonly property bool scTwoLines: !onlyFileName && artistName.length > 0", grouped)
+        title = re.search(r"songTextFont: scTwoLines \? Style\.makeFont\(Style\.fontH1\.family, Math\.min\(Style\.fontH1\.pixelSize, Math\.max\(10, Math\.floor\(height \* ([0-9.]+)\)\)\), Style\.fontH1\.weight\) : Style\.fontH0", grouped)
+        artist = re.search(r"artistTextFont: Style\.makeFont\(Style\.fontH3\.family, Math\.min\(Style\.fontH3\.pixelSize, Math\.max\(9, Math\.floor\(height \* ([0-9.]+)\)\)\), Style\.fontH3\.weight\)", grouped)
+        self.assertIsNotNone(title, grouped)
+        self.assertIsNotNone(artist, grouped)
+        # Both lines (about 1.2x their pixel size) fit the loaded 33 px column, and the stock pair returns at 60 px (an unloaded deck).
+        for h in (33, 40, 46, 60):
+            t, a = min(22, max(10, int(h * float(title.group(1))))), min(18, max(9, int(h * float(artist.group(1)))))
+            self.assertLessEqual(round(t * 1.2) + round(a * 1.2), h, (h, t, a))
+        self.assertEqual((min(22, int(60 * float(title.group(1)))), min(18, int(60 * float(artist.group(1))))), (22, 18))
+        self.assertNotIn("artistVisible", grouped)               # #288 stays
+
     def test_grouped_mini_header_keeps_artist_line_288(self):
         qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():

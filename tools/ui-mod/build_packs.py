@@ -19556,7 +19556,15 @@ def edits(dev: bool):
     mini = bj + "DeckTrackData/GroupedMiniDeckTrackDataContent.qml"
     scaled[mini] += [
         # #288: stock hides the artist once a track loads; keep ArtistSong's stock two-line default (as SplitMini).
-        ("                    artistVisible: !deckTrackDataContent.songLoaded\n", ""),
+        # #496: with a track loaded, the 4-deck header's title column is 33 px tall (real Engine: ArtistSong height 33; fonts
+        # H0/H1/H2/H3 = 26/22/20/18 px, line heights 31/26/24/22). No stock pair fits two lines in it: the #288 artist line was drawn
+        # over the title, and a long (scrolling, clipped) title lost its descenders. Both lines now take the stock fonts while they
+        # fit (H1 + H3: unloaded deck, taller layouts) and shrink with the column otherwise (33 px: 14 + 11 px, lines 17 + 13).
+        # A title without an artist line keeps the stock fontH0 (one 31 px line fits).
+        ("                    artistVisible: !deckTrackDataContent.songLoaded\n",
+         "                    readonly property bool scTwoLines: !onlyFileName && artistName.length > 0\n"
+         "                    songTextFont: scTwoLines ? Style.makeFont(Style.fontH1.family, Math.min(Style.fontH1.pixelSize, Math.max(10, Math.floor(height * 0.43))), Style.fontH1.weight) : Style.fontH0\n"
+         "                    artistTextFont: Style.makeFont(Style.fontH3.family, Math.min(Style.fontH3.pixelSize, Math.max(9, Math.floor(height * 0.34))), Style.fontH3.weight)\n"),
         ("                SoftTakeoverIndicators {\n", cue_capsule("                ", "deckTrackDataContent.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=True, badge=True) + "\n                SoftTakeoverIndicators {\n                    iconWidth: 14\n                    iconHeight: 10\n                    flow: Flow.LeftToRight\n                    spacing: -4\n"),
         ("                spacing: 16\n                visible: deckTrackDataContent.songLoaded\n", "                spacing: 2\n                visible: deckTrackDataContent.songLoaded\n"),
         ("                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 72\n", "                    Layout.fillWidth: false\n                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 52\n"),
