@@ -16320,7 +16320,7 @@ def edits(dev: bool):
              # upper line (scLineShift is half a row) and then has the whole width.
              "    property real scLineShift: 0\n"),
             ("            width: parent.width - x\n",
-             "            width: Math.max(0, parent.width - x - entry.scRightReserve)\n"
+             "            width: Math.max(80, parent.width - x - (entry.scLineShift > 0 ? 0 : entry.scRightReserve))\n"
              "            elide: Text.ElideRight\n"
              "            clip: true\n"),
             ("            verticalCenter: parent.verticalCenter\n            left: parent.left\n            right: parent.right\n            margins: 24\n",

@@ -1992,7 +1992,8 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
-enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
+enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250,
+       CFXN_PREPARE_MAX_MS = 50 };
 #define CFXN_POLL_ACTIVE_MS 8 /* Color FX must be ready within one or two 225-frame blocks (about 5--10 ms). */
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
 struct cfxn_chan {
@@ -2007,6 +2008,8 @@ struct cfxn_chan {
     float sk;           /* a post-fader style over stock's pre-fader effect: the weight of that effect still in the main node's output */
     int base_dry;       /* the last block this channel put out skipped stock's effect (dry); 0 when stock ran */
     int from_stock;     /* the live bank is fading in from stock's output (stock played just before it started) */
+    int stock_offcentre;/* stock ran an audible Sweep FX on the preceding block */
+    unsigned prepare_wait; /* audio samples spent waiting for a READY bank after a centre-to-off-centre move */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
     float hist[2][CFXN_HIST_LEN];
     unsigned hist_pos, hist_valid;
@@ -2057,8 +2060,10 @@ static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
     if (__atomic_load_n(&n->fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate)) return;
     for (unsigned b = 0; b < 2; ++b) {
         unsigned st = CFXN_STATE(__atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE));
-        if ((st == SC_PFX_READY || st == SC_PFX_LIVE) && n->bank[b].effect == effect && n->bank[b].rate == rate) return;
+        if (st == SC_PFX_READY && n->bank[b].effect == effect && n->bank[b].rate == rate) return;
     }
+    /* Keep a standby READY bank while the matching bank is LIVE.  When the
+     * live bank fades out, a quick re-engage can take the standby immediately. */
     int claimed = -1;
     unsigned gen = 0;
     for (unsigned pass = 0; pass < 2 && claimed < 0; ++pass)
@@ -2140,6 +2145,8 @@ static void cfxn_drop(struct cfxn_chan *n) {
     n->warm = 0;
     n->idle = 0;
     n->from_stock = 0;
+    n->stock_offcentre = 0;
+    n->prepare_wait = 0;
     n->sk = 0.0f;
     n->hist_pos = n->hist_valid = 0;
 }
@@ -2247,6 +2254,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     n->warm = n->warm > (unsigned)frames ? n->warm - (unsigned)frames : 0u;
     if (g == 1.0f) n->from_stock = 0;
     n->base_dry = amount > 0.0f && !stock;
+    n->stock_offcentre = stock && amount > 0.0f;
     if (g == 0.0f && target == 0.0f) {
         cfxn_drop(n);
         n->base_dry = amount > 0.0f && !to_stock; /* ended on the dry input, or on stock's own output */
@@ -2276,10 +2284,12 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         unsigned word = 0;
         const int j = cfxn_find_ready(n, effect, rate, &word);
         if (j < 0) {
-            /* The worker is one poll behind.  Color FX owns this knob as soon as it leaves centre, so do not let the stock
-             * Sweep FX run during bank preparation: that was the audible Filter-vs-Color-FX conflict on NH08 and the other
-             * mixer families.  The dry signal is continuous until the prepared bank is taken, then the normal fade-in starts. */
-            if (amount == 0.0f) return 0;
+            /* Preserve a stock effect that was already audible.  Dry owns only the
+             * centre-to-off-centre transition, and only for a bounded preparation window. */
+            if (n->stock_offcentre) return 0;
+            unsigned bound = (unsigned)(((uint64_t)rate * CFXN_PREPARE_MAX_MS) / 1000u);
+            if (n->prepare_wait + (unsigned)frames > bound) return 0;
+            n->prepare_wait += (unsigned)frames;
             n->base_dry = 1;
             if (frames > CFXN_MAXF) return 0;
             for (unsigned ch = 0; ch < 2; ++ch)
@@ -2296,6 +2306,7 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         n->warm = cfx_get_latency_samples(cfxn_proc(ci, j));
         n->idle = 0;
         n->from_stock = !n->base_dry;
+        n->prepare_wait = 0;
         n->sk = n->post && n->from_stock ? 1.0f : 0.0f;
     }
     *cstyle = 0;
@@ -2387,7 +2398,11 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         }
     }
     if (!style || amount == 0.0f) {
-        if (stereo && c) cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
+        if (stereo && c) {
+            cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
+            cfxn[ci].stock_offcentre = amount > 0.0f;
+            cfxn[ci].prepare_wait = 0;
+        }
         if (stereo && !main && frames <= CFXN_MAXF) {
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
@@ -2521,21 +2536,6 @@ static void cfx_poll(void) {
 static unsigned char px_unit_ever_armed[SC_PFX_UNITS];
 static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } px_ready_state;
 
-static int px_any_active(void) {
-    if (!fx_selector_supported) return 0;
-    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        if (!px_unit_ever_armed[i] && !(__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7))
-            continue;
-        px_unit_ever_armed[i] = 1;
-        if (__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7) return 1;
-        for (unsigned b = 0; b < 2; ++b)
-            if (__atomic_load_n(&sc_pfx_routes[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
-                return 1;
-    }
-    return 0;
-}
-#else
-static int px_any_active(void) { return 0; }
 #endif
 
 /* Ordinary worker only: never poll files, log, or wait in an audio callback. */
@@ -2846,6 +2846,24 @@ static int track_gain_wake_ms(void) {
 
 static unsigned long long lim_poll_wakeups;
 
+static int lim_poll_timeout(int inotify_ok) {
+    int timeout_ms;
+    if (!inotify_ok) {
+        timeout_ms = 250;
+    } else if (cfx_any_dirty() || cfx_any_knob_active()) {
+        timeout_ms = CFXN_POLL_ACTIVE_MS;
+    } else if (cfx_installed || fx_selector_supported) {
+        timeout_ms = 900;
+    } else {
+        timeout_ms = 2000;
+    }
+    { /* a load must reach the fader before the DJ presses play */
+        int wake = track_gain_wake_ms();
+        if (wake && timeout_ms > wake) timeout_ms = wake;
+    }
+    return timeout_ms;
+}
+
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
@@ -3064,21 +3082,7 @@ static void *lim_poll(void *arg) {
         int inotify_ok = (ifd >= 0 && wd_settings >= 0 && (!need_fx_watch || wd_fx >= 0));
         lim_poll_step(fs_event, inotify_ok);
         __atomic_add_fetch(&lim_poll_wakeups, 1ULL, __ATOMIC_RELAXED);
-        int timeout_ms;
-        if (!inotify_ok) {
-            timeout_ms = 250;
-        } else if (cfx_any_dirty() || cfx_any_knob_active() ||
-                   px_any_active()) {
-            timeout_ms = CFXN_POLL_ACTIVE_MS;
-        } else if (cfx_installed || fx_selector_supported) {
-            timeout_ms = 900;
-        } else {
-            timeout_ms = 2000;
-        }
-        { /* a load must reach the fader before the DJ presses play */
-            int wake = track_gain_wake_ms();
-            if (wake && timeout_ms > wake) timeout_ms = wake;
-        }
+        int timeout_ms = lim_poll_timeout(inotify_ok);
         const char *spath = four_deck_settings ? four_deck_settings : "";
         const char *sslash = strrchr(spath, '/');
         const char *sbase = sslash ? sslash + 1 : spath;

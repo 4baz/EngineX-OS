@@ -362,11 +362,15 @@ static void test_prepare_costs(void) {
     publish(1, SC_PFX_FILTER, CFX_SLOT_ALL, 0);
     knob(0, 0.85f);
     assert(until_live(0, 100, NULL) >= 0);
+    cfxn_service_channel(0, CFX_FILTER, 48000u);
+    int standby_ready = bstate(0, 0) == SC_PFX_READY || bstate(0, 1) == SC_PFX_READY;
+    assert(standby_ready);
     knob(0, 0.5f);
     assert(until_handed_back(0, 100, NULL) >= 0);
     int dirty = bstate(0, 0) == SC_PFX_DIRTY || bstate(0, 1) == SC_PFX_DIRTY;
-    assert(dirty);
-    printf("CFXN READY|case=quick_reengage_after_fade|after_fade_dirty=%d|\n", dirty);
+    int ready_after_fade = bstate(0, 0) == SC_PFX_READY || bstate(0, 1) == SC_PFX_READY;
+    assert(dirty && ready_after_fade);
+    printf("CFXN READY|case=quick_reengage_after_fade|after_fade_dirty=%d|standby_ready=%d|\n", dirty, ready_after_fade);
 }
 /* The largest step of the dry input itself (a transition to or from a bright signal can step that much on its own). */
 static float dry_step(void) {
@@ -614,12 +618,37 @@ static void test_pending_and_retain(void) {
     __atomic_store_n(&cfx_engine_new, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&cfx_style, SC_PFX_CRUSH, __ATOMIC_RELEASE);
     knob(0, 0.9f);
-    assert(dry_blocks(0, 40) && !live(0)); /* the unprepared Color FX owns the off-centre knob; stock is bypassed */
+    assert(dry_blocks(0, 4) && !live(0)); /* the unprepared Color FX owns the off-centre knob briefly */
+    assert(stock_blocks(0, 20) && !live(0)); /* a stalled worker returns the stock path after the bound */
     cfx_new_service(1, SC_PFX_CRUSH, CFX_SLOT_ALL, 0);
     run(0, 10, NULL);
     assert(live(0));
     knob(0, 0.5f);
     assert(until_handed_back(0, 8000, NULL) >= 0 && stock_blocks(0, 10));
+}
+
+/* A style change while stock is already audible must crossfade from stock; the
+ * dry preparation shortcut is only for a centre-to-off-centre click. */
+static void test_stock_handover_and_stall_timeout(void) {
+    world_reset();
+    auto_poll = 0;
+    publish(1, SC_PFX_OFF, CFX_SLOT_ALL, 0);
+    knob(0, 0.9f);
+    assert(stock_blocks(0, 12));
+    unsigned before = stock_calls;
+    __atomic_store_n(&cfx_style, SC_PFX_FILTER, __ATOMIC_RELEASE);
+    run(0, 1, NULL);
+    assert(stock_calls > before && !cfxn[0].base_dry);
+
+    world_reset();
+    auto_poll = 0;
+    __atomic_store_n(&cfx_engine_new, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&cfx_style, SC_PFX_FILTER, __ATOMIC_RELEASE);
+    knob(0, 0.5f);
+    knob(0, 0.9f);
+    before = stock_calls;
+    run(0, 40, NULL); /* > 50 ms at the 225-frame stand-in block size */
+    assert(stock_calls > before && !cfxn[0].base_dry);
 }
 
 /* The worker wake budget is part of the user-visible start path: one or two 225-frame
@@ -629,6 +658,23 @@ static void test_start_wake_budget(void) {
     assert(CFXN_POLL_ACTIVE_MS <= 10u);
     assert(CFXN_POLL_ACTIVE_MS >= 1u);
     PR("Color FX active worker wake budget: %u ms\n", (unsigned)CFXN_POLL_ACTIVE_MS);
+}
+static void test_poll_cadence(void) {
+    world_reset();
+    cfx_installed = 1;
+    cfx_ever_armed = 1;
+    cfx_engine_new = 1;
+    cfx_style = SC_PFX_FILTER;
+    cfx_slot = CFX_SLOT_ALL;
+    assert(lim_poll_timeout(1) == 900); /* configured but centred: quiet heartbeat */
+    claim(0);
+    knob(0, 0.9f);
+    assert(lim_poll_timeout(1) == CFXN_POLL_ACTIVE_MS); /* engaged knob */
+    knob(0, 0.5f);
+    cfx_classic_armed = 1;
+    __atomic_store_n(&cfx_channels[0].dsp.bank_state[0], SC_PFX_DIRTY, __ATOMIC_RELEASE);
+    assert(lim_poll_timeout(1) == CFXN_POLL_ACTIVE_MS); /* DIRTY bank */
+    PR("poll cadence: centred=900 ms, active/dirty=%u ms\n", (unsigned)CFXN_POLL_ACTIVE_MS);
 }
 
 /* ---- 7. render rate changes ---- */
@@ -1240,6 +1286,8 @@ int main(void) {
     test_crossfade_length();
     test_hold_is_not_handed_back();
     test_pending_and_retain();
+    test_stock_handover_and_stall_timeout();
+    test_poll_cadence();
     test_start_wake_budget();
     test_prepare_costs();
     test_rate_changes();

@@ -13534,8 +13534,8 @@ class ListEntryStackTest(unittest.TestCase):
             self.assertIn(part, entry)
         self.assertIn("property real scLineShift: 0", base)
         self.assertIn("verticalCenterOffset: -entry.scLineShift", base)
-        # The label is bounded by the control's measured width and clips within its row.
-        self.assertIn("Math.max(0, parent.width - x - entry.scRightReserve)", base)
+        # The label has the whole width on its own line.
+        self.assertIn("(entry.scLineShift > 0 ? 0 : entry.scRightReserve)", base)
         self.assertIn("clip: true", base)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the row rule")
@@ -22957,7 +22957,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
             self.assertTrue(all(value.strip() and len(value) <= 18 for value in rows[key]), key)
         patches = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/PrefsEntry.qml"]
         prefs_patch = "\n".join(new for _old, new in patches)
-        self.assertIn("Math.max(0, parent.width - x - entry.scRightReserve)", prefs_patch)
+        self.assertIn("Math.max(80, parent.width - x - (entry.scLineShift > 0 ? 0 : entry.scRightReserve))", prefs_patch)
         self.assertIn("elide: Text.ElideRight", prefs_patch)
         self.assertIn("clip: true", prefs_patch)
         list_patches = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"]

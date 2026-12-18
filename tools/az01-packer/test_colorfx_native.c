@@ -174,6 +174,40 @@ static void measure_start_and_conflict(void) {
     /* Drain the real bank on the audio path before the next independent case. */
     (void)render(0, 1, 100);
 }
+static void measure_reengage(void) {
+    knob(0, 0.5f); knob(1, 0.5f);
+    write_style_now("lang=en\npioneer_fx=spiral\n");
+    usleep(300000);
+    knob(1, 0.85f); knob(0, 0.85f);
+    (void)render(0, 1, 180);
+    knob(1, 0.5f); knob(0, 0.5f);
+    (void)render(0, 1, 100); /* let the 30 ms fade-out complete */
+    knob(1, 0.85f);
+    const double start = mono_ms();
+    knob(0, 0.85f);
+    struct pair samples[240];
+    int first = -1, fade = -1, run = 0;
+    double steady = 0.0;
+    for (int block = 0; block < 240; ++block) {
+        samples[block] = render(0, 1, 1);
+        if (first < 0 && samples[block].diff_rms >= 1e-5) first = block;
+        if (block >= 180) steady += samples[block].diff_rms;
+        usleep(1000);
+    }
+    steady /= 60.0;
+    for (int block = 0; block < 240; ++block) {
+        if (samples[block].diff_rms >= steady * 0.90) ++run; else run = 0;
+        if (fade < 0 && run >= 3) fade = block - 2;
+    }
+    const double block_ms = 1000.0 * (double)BLOCK / 48000.0;
+    fprintf(stderr, "CFXNATIVE REENGAGE|first_block=%d|full_fade_block=%d|first_ms=%.3f|full_fade_ms=%.3f|elapsed_ms=%.3f|steady_diff=%.6f|\n",
+            first, fade, first >= 0 ? first * block_ms : -1.0, fade >= 0 ? fade * block_ms : -1.0,
+            mono_ms() - start, steady);
+    knob(0, 0.5f); knob(1, 0.5f);
+    write_style_now("lang=en\n");
+    usleep(300000);
+    (void)render(0, 1, 100);
+}
 static void style(const char *conf) {
     FILE *f = fopen("/data/enginex/ui/settings.conf", "w");
     if (f) { fputs(conf, f); fclose(f); }
@@ -220,6 +254,7 @@ static void *test(void *unused) {
     CHECK(off_same, "style Off: hooked channel bit-identical to stock at 0.5, 0.05, 0.95, 0.3, 0.5");
 
     measure_start_and_conflict();
+    measure_reengage();
 
     /* 2. A style picked, knob in the centre band: still stock, bit for bit. */
     style("lang=en\npioneer_fx=spiral\n");
