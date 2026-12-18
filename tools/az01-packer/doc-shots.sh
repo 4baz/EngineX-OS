@@ -412,6 +412,8 @@ if [ -n "${DOC_SHOT_SSQA:-}" ]; then
         *) echo "Error: DOC_SHOT_SSQA is on, off or tap" >&2; exit 1 ;;
     esac
     tap=false; [ "$DOC_SHOT_SSQA" != tap ] || tap=true
+    # The button is shown only while Engine Lighting is on (as the stock Control Center tile): a tap check turns it on first.
+    [ "$DOC_SHOT_SSQA" != tap ] || export DOC_SHOT_LIGHTING=${DOC_SHOT_LIGHTING:-on}
     python3 -I - "$REPO/tools/az01-packer/soundswitch-quickaccess-probe.qml" "$W/probe.qml" "$props" "$tap" "${DOC_SHOT_LIGHTING:-}" <<'PY'
 import json, sys
 src, dst, props, tap, lighting = sys.argv[1:]
