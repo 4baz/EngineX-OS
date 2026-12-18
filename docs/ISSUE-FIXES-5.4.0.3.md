@@ -1,5 +1,43 @@
 # EngineX OS 5.4.0.3 Release and Issue Fix Record
 
+## r5 release: `v5.4.0.3-r5` (beta of 5.4.0.4), 2026-12-18
+
+- **Release tag in the manifest**: `v5.4.0.3-r5` (same version 5.4.0.3, published on the `-rN` path; the version file, file names and About page stay `5.4.0.3`).
+- **Scope**: `v5.4.0.3-r4` → `v5.4.0.3-r5`. The changes are listed under "5.4.0.3 r5" in section 1a.
+- **Build commit**: `b0aab47d429a572817ad8e80d5c8926d859d6a6a`, built in a clean directory with `RELEASE_TAG=v5.4.0.3-r5`. The two later commits on `main` (`0dc56a258`, `60cf5d4f4`) change only the gate scripts, which do not ship.
+- **Not in r5**: the new startup animation (merged, then reverted before the build; it moves to 5.4.0.4), #489 SoundSwitch quick access and #490 waveform tap preview (both deferred to 5.4.0.4).
+- **Rollback point**: tag `v5.4.0.3-r4` (`2f03c2974b0699e322ea457641e90caef504916a`).
+- **Signature**: `SHA256SUMS.txt.sig` made by `sign-release.sh` and verified on the build host. After the upload, the published `SHA256SUMS.txt` and `.sig` were downloaded again and verified with `enginex-sign --verify`: PASS (all 21 entries). The 23 published asset digests match `SHA256SUMS.txt`.
+- **Upgrade gates** (old image: the `v5.4.0.3-r4` release assets; `GATE_RELEASE_TAG=v5.4.0.3-r5`): Gen-1 SC5000 JP07 217 PASS / 0 FAIL, SC6000 JP13 217 / 0, PRIME 4 JC11 217 / 0; Gen-2 SC LIVE 4 JP21 201 / 0, SYSTEM ONE RMZ2 155 / 0. All five refuse the unsigned, wrong-key, edited-list, tampered-image and old-list-under-new-tag releases. Engine patches applied: 23 (JP07, JP13), 30 (JC11), 35 (JP21), 27 (RMZ2); DSP guards 21. The counts moved from r4's 22 / 31 / 36 / 28 because the hook edit tables changed (#480 replaced the old read-only sites; player-only jog and output-resampler edits were added). The embedded DeeMix daemon now starts on the first download, so the gates record its deferred `/healthz` as INFO.
+- **Suites on the final tree**: `test_ui_mod.py` 607 OK (2 skipped); data bundle, backstop, hook coverage and rootfs audit 112 OK (1 skipped); `tests/test_rootfs_overlay.sh` 62/62; hook C suites (feature coverage, RT budget and callback with zero misses, Stems Gen-1 / SC LIVE, AZ04) PASS; Go `-race` on `internal/stems` and all `pkg/webui` splits PASS; real-Engine overlap renders JP07 and JC11 in four languages PASS with zero QML errors.
+- **Old release**: the `v5.4.0.3` Release assets were replaced with the r5 files (`--clobber`, 23 files, digests identical to `v5.4.0.3-r5`), its notes point to `v5.4.0.3-r5`, and it is no longer Latest. `releases/latest` is `v5.4.0.3-r5`.
+- **Real-deck impact**: not yet checked on a physical deck; acceptance was the real-Engine sandbox and the gates. On first boot the rebuilt `libengine-ui-hook.so` and UI pack are used; Performance Mode starts at `Standard` (a saved Minimal Club Mode Mod state becomes `Club`). New settings start at the stock behaviour. Settings, library and music are kept.
+- **Issues**: 46 replies posted; PRs #488, #444, #437, #415 and #454 closed (#469 shows as merged); issues #197, #470, #480, #481, #483, #484, #485, #487, #451, #459, #460, #462, #464, #475, #476, #477, #418, #423, #369, #391 and #350 closed as fixed; #465, #471, #316 and #336 closed as not planned or superseded; #351 and #352 carry the post-r5 roadmap.
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `294c4e9cc8bf5e5050e5dae6903e3fdd3dc3055c755d3293f1b9c1c66e94eb3a` |
+| `MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `aa448cebcdbd6ee1d730b6c84e2993ea4e5af4faeb2dd892bed6ffe07eea33c6` |
+| `MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `ad322b009b792a694c59a3fa7f4852ce8becbe41a81a024287bb4909764c60e6` |
+| `PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `294c4e9cc8bf5e5050e5dae6903e3fdd3dc3055c755d3293f1b9c1c66e94eb3a` |
+| `PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `294c4e9cc8bf5e5050e5dae6903e3fdd3dc3055c755d3293f1b9c1c66e94eb3a` |
+| `PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `e9e5cdee53aee1c5526a9e905baebc42607d58ad3e7eee4a4286380609f7ab2b` |
+| `PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `a3c30cc67ccf25fa2afbd65eaf4b70fa1341f19885ff3441217807944812b457` |
+| `PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `8dba09b2ca10085ab76767551ea50f997dcdf95b14287a31f9d12cfa5bfd3350` |
+| `PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `19e2e64f3c198846f0225949384e9f341fc4d2395e2a675d583ba5b083bcec98` |
+| `SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `8dba09b2ca10085ab76767551ea50f997dcdf95b14287a31f9d12cfa5bfd3350` |
+| `SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `8dba09b2ca10085ab76767551ea50f997dcdf95b14287a31f9d12cfa5bfd3350` |
+| `SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `00c0d534afbda241bf61f8ec19feb76a3392635dda54fe32bc77c4852097df6b` |
+| `SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `00c0d534afbda241bf61f8ec19feb76a3392635dda54fe32bc77c4852097df6b` |
+| `SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `09b138676dbbfb0d1ae88fcbc0f5b3394c9fa24e9f728aeae574605029364845` |
+| `SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `d913d27ab395c9fcbcb71562e670d105aa421dde648653814090eec00468e8a4` |
+| `SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `1cdae0af0089ced5464abb2d3f3790b2e228d21c193dc592e10ae3042371d283` |
+| `EngineX-Installer-5.4.0.3-linux-amd64.tar.gz` | `62fdbc598b508c2c41daf02de0ab06eb6596b41e8a14d4e23e323b0090793c36` |
+| `EngineX-Installer-5.4.0.3-macos-amd64.zip` | `0c876a2900c1fb3ce786ef8689b5a8526e5fc86c1b51f8ae34109f86ac08dd99` |
+| `EngineX-Installer-5.4.0.3-macos-arm64.zip` | `4882e26da9eca882a39e784943a3725a9c16a83414ce149c55e48e490216ba1b` |
+| `EngineX-Installer-5.4.0.3-windows-amd64.zip` | `e3e5f4c9047d2a47052e29b868a28228d17878146d0a84514dcfc2cbdecbf13b` |
+| `RELEASE-TAG.txt` | `b576b5c7a541d71dbfe220d0a2f2a68db7708414ce733bedda7c2c90c23f380c` |
+
 ## r4 candidate: rekordbox USB round trip
 
 - Preserve a native export alongside Pro DJ Link data. Do not rebuild Device Library for unchanged imported tags. On insert, recover a missing or zero-byte export.pdb only for an interrupted bridge transaction with a readable, validated copy. Never roll back a nonempty export. When exportExt.pdb accompanies the classic library, leave tags local to Engine and continue independent ANLZ cue and grid updates.
@@ -144,6 +182,7 @@ Commits: `7477f6f246` (header), `d43c556059` (analysis), `4e82e3ae14` (Console t
 
 ## 1b. Deferred to 5.4.0.4
 
+- **Startup animation, #489 SoundSwitch quick access and #490 waveform tap preview** were not in `v5.4.0.3-r5`. The animation was reverted before the r5 build; #489 passed code review and the full UI suite but its real-Engine renders were incomplete; #490 is being rebuilt to the maintainer's final behaviour: tapping the cover keeps previewing as today, and a new option, off by default, lets one tap on a track's waveform preview from that point on any row.
 - **Stems Click Action setting, provenance map and queue-based Stems Manager (lane D, branch `lane/d-stems-manager`)** was removed from 5.4.0.3 (reverts of the round 2 and round 3 merges). It failed three cross-family reviews, with P1 findings on delete and recalculate safety, and needs real-deck verification before it ships. Its checklist row and Automated Test Gaps entry were dropped; rows 622-624 were renumbered to 621-623.
 
 ## 1c. Included in this release: simple Stems Manager and `Analyze Again?`
