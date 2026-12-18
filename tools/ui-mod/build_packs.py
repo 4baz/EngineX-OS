@@ -16038,20 +16038,19 @@ SOUNDSWITCH_BUTTON = """            Compounds.StatusBarButton {
                 id: soundSwitchQuickAccess
                 objectName: "StatusBar_SoundSwitchButton"
                 readonly property var soundSwitchView: Planck.getProperty("/GUI/SoundSwitchView")
-                // The stock Control Center Lighting tile (UberSoundSwitch.qml) and the Preferences switch read this property: a shared state.
+                // Like the stock Control Center Lighting tile (UberSoundSwitch.qml), the button is hidden while Engine Lighting is off.
                 readonly property var soundSwitchEnabled: Planck.getProperty("/GUI/SoundSwitchViewEnabled")
                 readonly property bool lightingOn: !!soundSwitchEnabled && !!soundSwitchEnabled.translator && !!soundSwitchEnabled.translator.state
                 visible: typeof root !== "undefined" && root && !!root.scSoundSwitchQuickAccess
                     && !!Config.integrations && !!Config.integrations.soundSwitch
                     && root.scBoard !== "JP20" && root.scBoard !== "JP21"
+                    && lightingOn
                 dividerVisible: statusBar.dividersVisible
                 iconSize: 48
                 iconItem: Image {
                     source: Qt.resolvedUrl("Indicators/img/icon_soundswitch.png")
                     fillMode: Image.PreserveAspectFit
                     smooth: true
-                    // On: the stock green mark; Off: dimmed (the stock tile is simply hidden while Lighting is off).
-                    opacity: soundSwitchQuickAccess.lightingOn ? 1.0 : 0.35
                 }
                 onClicked: {
                     const controlCenter = PlanckGUI.views.controlCenter

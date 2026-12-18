@@ -73,7 +73,7 @@ Item {
             if (probe.tick % 3 === 0)
                 console.log("SSQA-PROBE tick=" + probe.tick + " button=" + (b ? "present" : "absent") + " visible=" + (b ? b.visible : "-")
                     + " size=" + (b ? b.width + "x" + b.height : "-") + " viewState=" + probe.viewState()
-                    + " lightingOn=" + (b ? b.lightingOn : "-") + " iconOpacity=" + (b && b.iconItem ? b.iconItem.opacity : "-")
+                    + " lightingOn=" + (b ? b.lightingOn : "-")
                     + " soundSwitchIntegrated=" + (!!Config.integrations && !!Config.integrations.soundSwitch)
                     + " quickAccess=" + probe.quickAccess(win) + " board=" + probe.board(win))
             if (@TAP@ && !probe.tapped && probe.tick >= 10) {

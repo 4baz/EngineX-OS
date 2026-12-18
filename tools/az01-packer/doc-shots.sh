@@ -18,7 +18,7 @@
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
 #   DOC_SHOT_SSQA=on|off|tap   Top bar with the SoundSwitch quick access on or off (one shot per language), or a tap on the button and
 #                              a check that the stock SoundSwitch view opens; use DOC_SHOT_BOARD=JC11 and DOC_SHOT_PACKS="en zh-Hans"
-#   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA: set the stock Engine Lighting switch before the shot (the quick access icon follows it)
+#   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA=on: set the stock Engine Lighting switch before the shot (the quick access icon is shown only while it is on)
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
@@ -426,7 +426,13 @@ PY
         grep -aq 'SSQA-PROBE SHOT-SAVED' "$W/engine-$pack.log" || status=1
         ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|QML Error|ReferenceError|TypeError' "$W/engine-$pack.log" || status=1
         case "$DOC_SHOT_SSQA" in
-            on) grep -aq 'SSQA-PROBE tick=[0-9]* button=present visible=true' "$W/engine-$pack.log" || status=1 ;;
+            on) if [ "${DOC_SHOT_LIGHTING:-}" = off ]; then
+                    # Engine Lighting off: like the stock Control Center tile, no button (and the probe saw it, hidden)
+                    ! grep -aq 'SSQA-PROBE tick=[0-9]* button=[a-z]* visible=true' "$W/engine-$pack.log" || status=1
+                    grep -aq 'SSQA-PROBE tick=[0-9]* button=present visible=false.*lightingOn=false' "$W/engine-$pack.log" || status=1
+                else
+                    grep -aq 'SSQA-PROBE tick=[0-9]* button=present visible=true.*lightingOn=true' "$W/engine-$pack.log" || status=1
+                fi ;;
             off) ! grep -aq 'SSQA-PROBE tick=[0-9]* button=[a-z]* visible=true' "$W/engine-$pack.log" || status=1 ;;
             tap) grep -aq 'SSQA-PROBE TAP before=false' "$W/engine-$pack.log" && grep -aq 'SSQA-PROBE TAP after=true' "$W/engine-$pack.log" || status=1 ;;
         esac
