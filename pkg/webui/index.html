@@ -1058,7 +1058,7 @@ function perfDialog(pm,restart){return new Promise(resolve=>{const d=$('perfDlg'
  $('perfDlgYes').onclick=()=>fin({restart:warn?(restart&&$('perfDlgRestart').checked):true});
  $('perfDlgNo').onclick=()=>fin(warn?null:{restart:false});
  d.oncancel=e=>{e.preventDefault();fin(warn?null:{restart:false})};
- if(typeof d.showModal==='function')d.showModal();else fin(window.confirm(t(warn?'perfAsk'+cap:'restartAsk'))?{restart:restart}:null)})}
+ if(typeof d.showModal==='function')d.showModal();else{const ok=window.confirm(warn?t(K[0])+'\n\n'+t(K[1])+'\n'+t('perfBack'):t('restartAsk'));fin(warn?(ok?{restart:restart}:null):{restart:ok})}})}
 $('performanceMode').onchange=()=>action(async()=>{const pm=$('performanceMode').value,prev=(lastUI&&lastUI.performanceMode)||'standard';if(pm===prev)return;const restart=pm==='minimal'||pm==='ultra'||prev==='minimal'||prev==='ultra';
  if(pm==='standard'&&!restart){showUI(await api('ui?'+new URLSearchParams({performanceMode:pm}),{method:'POST'}));return}
  const r=await perfDialog(pm,restart);if(!r){$('performanceMode').value=prev;return}
