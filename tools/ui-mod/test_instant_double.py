@@ -321,8 +321,6 @@ class InstantDoubleTest(unittest.TestCase):
         """B2B source taps must not race a custom Instant Double source change."""
         tick = picker_function("scIdSourceTick")
         back = picker_function("scIdSourceBackTick")
-        helper_match = re.search(r"\n    function scIdSourceScreenOpen\(\) \{.*?\n    \}\n", bp.ID_PICKER, re.S)
-        helper = helper_match.group(0) if helper_match else "\nfunction scIdSourceScreenOpen() { return false }\n"
         out = node(f"""
             const assert = require('node:assert/strict')
             let clock = 2000, sourceCalls = 0, doubleCalls = 0
@@ -343,7 +341,7 @@ class InstantDoubleTest(unittest.TestCase):
             const PlanckGUI = {{views: {{sourceScreenView: {{visible: true}}}}}}
             const pScIdSourceNow = Planck.getProperty('/Client/Librarian/DevicesController/CurrentDeviceNetworkPath')
             let shown = false
-            let scIdSwitch = {{device: '/media/DJ-B', back: '/media/DJ-A', at: 1000, pressed: 1500, was: false, path: ''}}
+            let scIdSwitch = {{device: '/media/DJ-B', back: '/media/DJ-A', at: 1000, pressed: 0, was: false, path: ''}}
             function scIdSourceList() {{ return {{bsc: bsc, model: model}} }}
             function scIdSourceRow(s, path) {{
                 for (let i = 0; s.model && i < s.model.rowCount(); ++i) {{
@@ -354,10 +352,10 @@ class InstantDoubleTest(unittest.TestCase):
             }}
             function scIdLog() {{}}
             function scInstantDouble() {{ doubleCalls++ }}
-            {helper}
             {tick}
             {back}
             const tickResult = scIdSourceTick()
+            scIdSwitch.pressed = 1500
             const backResult = scIdSourceBackTick()
             assert.equal(tickResult, true)
             assert.equal(backResult, true)
@@ -365,7 +363,7 @@ class InstantDoubleTest(unittest.TestCase):
             assert.equal(sourceCalls, 0)
             console.log(JSON.stringify({{tickResult, backResult, doubleCalls, sourceCalls}}))
         """)
-        self.assertEqual(out, {{"tickResult": True, "backResult": True, "doubleCalls": 0, "sourceCalls": 0}})
+        self.assertEqual(out, {"tickResult": True, "backResult": True, "doubleCalls": 0, "sourceCalls": 0})
 
     def test_a_two_deck_units_decks_3_and_4_are_not_waited_for_in_2_decks(self):
         # Round 5: stock's picker gives every Link unit four decks and a 2-deck unit never answers for 3 and 4, so

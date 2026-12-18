@@ -989,6 +989,10 @@ ID_PICKER = r'''
     function scIdSourceTick() {
         const w = scIdSwitch
         if (!w || w.pressed) return false
+        // The touch Source selector owns source changes while it is visible.
+        // Do not let this timer re-enter the native source model during a B2B tap.
+        const sourceScreen = typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.sourceScreenView
+        if (sourceScreen && sourceScreen.visible) return true
         const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
         const ms = Date.now() - w.at
         if (now !== w.device && ms < 20000) return true
@@ -1004,6 +1008,8 @@ ID_PICKER = r'''
     function scIdSourceBackTick() {
         const w = scIdSwitch
         if (!w || !w.pressed) return false // none, or a new switch is on its way (its press starts this again)
+        const sourceScreen = typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.sourceScreenView
+        if (sourceScreen && sourceScreen.visible) return true
         const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
         const ms = Date.now() - w.pressed
         const loaded = !!g("/Track/SongLoaded").state && (!w.was || String(g("/Track/TrackNetworkPath").string || "") !== w.path)
