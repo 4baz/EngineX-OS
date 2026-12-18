@@ -456,6 +456,9 @@ type usbPrepareStatus struct {
 	Done  int    `json:"done,omitempty"`
 	Total int    `json:"total,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Mount: the preparing drive's mount point (rb-bridge's status), the id of its Source list row.
+	// The deck blocks only that row; a status without it blocks none (#5404).
+	Mount string `json:"mount,omitempty"`
 }
 
 type uiSettings struct {

@@ -7022,6 +7022,7 @@ SERVICES_MAIN = """
 	property int scUsbPrepareDone: 0
 	property int scUsbPrepareTotal: 0
 	property string scUsbPrepareError: ""
+	property string scUsbPrepareMount: "" // the preparing drive's mount point: its Source list row's id (role 257)
 	property real scUsbPrepareUpdatedAt: 0 // the service last confirmed scUsbPreparing (an applied reply, a 304 or an unchanged digest)
 	property real scUsbPrepareBlockSince: 0 // the current loading/publishing stretch began
 	property int scUsbPrepareExpiryTick: 0
@@ -7036,11 +7037,13 @@ SERVICES_MAIN = """
 	function scUsbPrepareBlocks(state) { return state === "loading" || state === "publishing" }
 	function scUsbPrepareBlocking() { return scUsbPreparing && scUsbPrepareBlocks(scUsbPrepareState) }
 	// scApply took a reply: it confirms the state, and a loading/publishing stretch starts or goes on.
-	function scUsbPrepareStamp(wasBlocking) {
-		const now = Date.now()
+	// Another drive's preparation is a new stretch.
+	function scUsbPrepareStamp(wasBlocking, mount) {
+		const now = Date.now(), sameDrive = scUsbPreparePath(mount) === scUsbPreparePath(scUsbPrepareMount)
+		scUsbPrepareMount = scUsbPreparing ? String(mount || "") : ""
 		scUsbPrepareUpdatedAt = scUsbPreparing ? now : 0
 		if (!scUsbPrepareBlocking()) scUsbPrepareBlockSince = 0
-		else if (!wasBlocking || scUsbPrepareBlockSince <= 0 || scUsbPrepareBlockSince > now) scUsbPrepareBlockSince = now
+		else if (!wasBlocking || !sameDrive || scUsbPrepareBlockSince <= 0 || scUsbPrepareBlockSince > now) scUsbPrepareBlockSince = now
 		scUsbPrepareExpiryTick++
 	}
 	// The service still reports the state this UI holds: keep its block fresh.
@@ -7053,13 +7056,23 @@ SERVICES_MAIN = """
 	}
 	// Only the short loading/publishing handoff blocks; waiting and importing keep the old library usable.
 	// A clock that went back counts as expired: the row must never stay blocked for good.
+	// A status that names no drive (an older service) blocks nothing rather than every row.
 	function scUsbSourceInputIsBlocked() {
-		if (!scUsbPreparing || !scUsbPrepareBlocks(scUsbPrepareState) || root.scUsbPrepareExpiryTick < 0) return false
+		if (!scUsbPreparing || !scUsbPrepareMount || !scUsbPrepareBlocks(scUsbPrepareState) || root.scUsbPrepareExpiryTick < 0) return false
 		const now = Date.now(), age = now - scUsbPrepareUpdatedAt, held = now - scUsbPrepareBlockSince
 		return scUsbPrepareUpdatedAt > 0 && age >= 0 && age < scUsbPrepareFreshnessMs &&
 			scUsbPrepareBlockSince > 0 && held >= 0 && held < scUsbPrepareBlockMaxMs
 	}
 	readonly property bool scUsbSourceInputBlocked: scUsbSourceInputIsBlocked()
+	function scUsbPreparePath(p) {
+		let s = String(p || "")
+		while (s.length > 1 && s[s.length - 1] === "/") s = s.slice(0, -1)
+		return s
+	}
+	// Only the row of the drive being prepared: another drive, a Link source and streaming stay tappable (B2B).
+	function scUsbSourceRowBlocked(id) {
+		return root.scUsbSourceInputBlocked && scUsbPreparePath(id) !== "" && scUsbPreparePath(id) === scUsbPreparePath(root.scUsbPrepareMount)
+	}
 	readonly property var scBrowseProp: Planck.getProperty("/GUI/ShowBrowseView")
 	function scBrowserVisible() {
 		return !!(root.scBrowseProp && root.scBrowseProp.translator && root.scBrowseProp.translator.state) ||
@@ -7749,7 +7762,7 @@ SERVICES_MAIN = """
 		scUsbPrepareDone = (up && up.done) ? Number(up.done) : 0
 		scUsbPrepareTotal = (up && up.total) ? Number(up.total) : 0
 		scUsbPrepareError = (up && up.state === "error" && up.error) ? String(up.error) : ""
-		if (typeof scUsbPrepareStamp === "function") scUsbPrepareStamp(prepWasBlocking)
+		if (typeof scUsbPrepareStamp === "function") scUsbPrepareStamp(prepWasBlocking, (up && typeof up.mount === "string") ? up.mount : "")
 		if (v.fxSelectorAvailable !== undefined) {
 			scFxMasterBypassed = !!v.fxSelectorAvailable
 			scFxSelectorAvailable = scFxMasterBypassed && (Config.audio.fx.hasDJFx || Config.audio.fx.hasNHFx)
@@ -16606,7 +16619,7 @@ def edits(dev: bool):
         ],
         v + "BrowserSource/ConnectedSource.qml": [
             ("	currentIndex: -1\n", "	currentIndex: -1\n" + SOURCE_FOOTER),
-            ("		height: 108\n		leftPadding", '		height: connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText) ? 0 : 108\n		visible: !connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText)\n		enabled: !root.scUsbSourceInputBlocked\n		Component.onCompleted: if (model.typeText === "Streaming" && (model.name === "TIDAL" || model.name === "Tidal")) connectedSource.scTidalRow = this\n		Component.onDestruction: if (connectedSource.scTidalRow === this) connectedSource.scTidalRow = null\n		leftPadding'),
+            ("		height: 108\n		leftPadding", '		height: connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText) ? 0 : 108\n		visible: !connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText)\n		enabled: !root.scUsbSourceRowBlocked(connectedSource.model.data(modelIndex, root.scSourceNameRole))\n		Component.onCompleted: if (model.typeText === "Streaming" && (model.name === "TIDAL" || model.name === "Tidal")) connectedSource.scTidalRow = this\n		Component.onDestruction: if (connectedSource.scTidalRow === this) connectedSource.scTidalRow = null\n		leftPadding'),
             # Hidden stock streaming rows (e.g. "Tidal" at index 0, height 0) leave a
             # zero-height first section above "Demo" / "Cloud" sources; ListView then
             # oscillates currentSection <-> section.delegate.height inside updatePolish()
