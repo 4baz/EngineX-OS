@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./docs/assets/hero-banner-zh-TW.svg" alt="EngineX OS 5.4.0.3" width="100%">
+<img src="./docs/assets/hero-banner-zh-TW.svg" alt="EngineX OS 5.4.0.4" width="100%">
 
 <br>
 
@@ -18,7 +18,7 @@
 
 <br>
 
-**EngineX OS 5.4.0.3** 是基於官方 Engine OS 5.4.0 的開源客製系統，支援 Denon DJ、Numark 與 Rane 共 16 款獨立設備。
+**EngineX OS 5.4.0.4** 是基於官方 Engine OS 5.4.0 的開源客製系統，支援 Denon DJ、Numark 與 Rane 共 16 款獨立設備。
 
 | 世代 | 支援機型 | 安裝方式 |
 | :--- | :--- | :--- |
@@ -86,7 +86,7 @@
 
 <a id="benchmarks"></a>
 
-| SC5000 實測對比 | 原廠 / 舊版 | `EngineX OS 5.4.0.3` |
+| SC5000 實測對比 | 原廠 / 舊版 | `EngineX OS 5.4.0.4` |
 | :--- | :--- | :--- |
 | **Rekordbox 隨身碟開啟速度** | 首次約 8 分鐘，重插 15–24 秒 | **首次 `< 2 秒`**，**重插 `0.03 秒`** |
 | **閒置記憶體（總 2 GB）** | 約 680–780 MB | **`1,042 MB` 可用** |
@@ -96,16 +96,26 @@
 
 <a id="whats-new"></a>
 
-## 5.4.0.3 更新內容
+## 5.4.0.4 更新內容
 
-### 5.4.0.3
+### 5.4.0.4
 
-- **啟動更快，慢速隨身碟錄音更穩**：縮短開機時間，向慢速隨身碟錄音後停止、退出或關機不再卡住。
-- **可選 BeatGridX 分析引擎**：在 `設定檔 → 曲庫 → 分析引擎` 可選 `Engine`（預設）或 `BeatGridX`，資料夾與歌單支援一鍵 `分析`。
-- **Stems 管理與播放機快捷操作**：網頁主控台可統一管理與重算所有 Stems；播放機 Stems 清單支援左滑重算、右滑刪除。
-- **17 種 Color FX 與 Mixstream 殘響**：`設定檔 → 播放 → 全域 Color FX 風格` 新增 17 種效果並支援依按鍵指定；Mixstream Pro 系列 `Reverb` 濾波效果恢復出聲。
-- **唯讀隨身碟與 Mac APFS 唯讀**：網頁主控台（**設定 → 媒體 / 曲庫 → 唯讀媒體**）或在 rekordbox 隨身碟根目錄與 `PIONEER` 同層建立空資料夾 `ENGINEX-RB-OFF` 即可防寫入（播放機螢幕開關與插碟彈窗見 5.4.0.3 r5）；二代 32 位元機現已支援 Mac `APFS` 唯讀。
-- **更多操控與串流改進**：支援 `隱藏 Roll 三連音` 與 `同步保護容差`、OneDrive / Google Drive / Deezer 家庭帳號、`SYSTEM ONE` 直立螢幕排版最佳化與 `LC6000` 接 USB 集線器。
+- **點擊波形預覽**：開啟 `設定檔 → 曲庫 → 點擊波形預覽`（預設關閉）後，在任意清單點擊曲目的波形即可從該位置試聽，未選取的曲目列也可以。
+- **SoundSwitch 快速存取**：開啟 `設定 → 服務 → SoundSwitch 快速存取`（預設關閉）後，燈光開啟時時鐘旁會出現燈光按鈕，點一下即可開啟 SoundSwitch。
+- **效能模式切換前先確認**：在播放機或網頁主控台切換到 `俱樂部`、`精簡` 或 `極速` 前會先說明哪些功能將暫停，被暫停的功能也會標明原因；獨立播放機的 `Layer A 輸出模式` / `Layer B 輸出模式` 改用 `- / +` 步進器。
+- **rekordbox 拍線與 B2B 隨身碟**：rekordbox 動態（Dynamic）拍線不再讓 BPM 幾乎每拍都跳動，恆定速度的拍線載入為一整條可整體移動的直線拍線；新插入的 rekordbox 隨身碟準備期間只有這個隨身碟需要等待，其他磁碟與串流照常可用。
+<!-- PENDING-MERGE(lane/5404-uiscale-title): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **碟軌頂列重新顯示曲名與演出者**：修復 5.4.0.3 r5 中頂列只剩時間、調性與 BPM 的問題（常見於調整 `介面縮放` 之後；修復來自 `@sklempert`）。
+<!-- PENDING-MERGE(lane/5404-film): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **全新開機動畫**：播放機啟動時播放一段短片，最後停在 EngineX 標誌上。
+<!-- PENDING-MERGE(lane/5404-colorfx): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **Color FX 即轉即響**：所有帶混音器的機型上，旋鈕一離開中間位置所選 Color FX 立即接管，原廠濾波不再先插進來；各按鍵對應的設定列改為 `Filter 鍵`、`Echo 鍵` 等更短的名稱。
+<!-- PENDING-MERGE(lane/5404-sclive4-leds): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **SC LIVE 效果燈與打擊墊亮度**：`載入時關閉效果` 現在與按下效果鍵關閉完全一致，效果燈不再一直閃爍（SC LIVE 4、SC LIVE 2、PRIME GO）；SC LIVE 4 的 `打擊墊亮度` 各段都看得出差別。
+<!-- PENDING-MERGE(lane/5404-451): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **冷啟動後的 Beatport 與更完整的日誌（PRIME 4 G2、SYSTEM ONE）**：開機時網路已就緒也不會讓 Beatport 等 EngineX 服務登出；網頁主控台的 **下載日誌** 會保留整次開機以及上一次開機的紀錄。
+<!-- PENDING-MERGE(lane/5404-az04-space): if the lane misses 5.4.0.4, delete this marker and the next line; if it is merged, delete only this marker. -->
+- **二代機升級佔用更少空間**：螢幕線上更新會保留未改動的檔案而不再整份複製，電腦安裝器也會依升級包大小產生 USB 傳輸映像，PRIME 4 G2 與 SYSTEM ONE 不會再因空間不足而中止。
 
 ### 5.4.0.3 r5（5.4.0.4 測試版）
 
@@ -115,6 +125,15 @@
 - **DVS 時間碼與播放機音訊/轉盤微調**：一體機新增 `設定檔 → 播放 → DVS 碟軌 1–4`；獨立播放機新增 `設定檔 → 播放 → Layer A 輸出模式` / `Layer B 輸出模式`（`Line 1.228 V`、`Line 0.316 V`）、`輸出重取樣器`（`5.4 Sinc` / `5.3 Cubic`）與 `設定 → 裝置 → 轉盤微調曲線` / `轉盤最大彎音`；32 位元一體機新增 `設定檔 → 播放 → 混響關閉尾音` 並接通 PX Beat FX 旋鈕；最佳化 `±8%` 速度推桿平滑度。
 - **Hot Cue 備註、5% 音量步進、SoundCloud Go+ 與自動歌單**：在曲目資訊（Track Info）直接編輯 `Hot Cue 備註`（`Hot Cue 1`–`8`）；**控制中心** 取樣器與藍牙音量改用 5% 步進器；恢復原廠 `SoundCloud`（支援 Go+）並與 `SoundCloud (EngineX)` 並存；新增 `設定 → 服務 → 錄音時自動產生歌單`（獨立播放機支援雙機合併歌單）；修復 RGB 切 3-Band 概覽波形與 SC LIVE 4 效果燈同步；`PRIME 4 G2` 解鎖 `LC6000` 第 3/4 軌。
 - **全新官方 Mod**：`雙系統切換`（`dual-os-switch`）、`俄語鍵盤` 與 `希伯來語鍵盤`（`設定 → 裝置 → 鍵盤佈局`），以及可選的 Akai LPD8 控制面板（`rmx-lpd8`）。
+
+### 5.4.0.3
+
+- **啟動更快，慢速隨身碟錄音更穩**：縮短開機時間，向慢速隨身碟錄音後停止、退出或關機不再卡住。
+- **可選 BeatGridX 分析引擎**：在 `設定檔 → 曲庫 → 分析引擎` 可選 `Engine`（預設）或 `BeatGridX`，資料夾與歌單支援一鍵 `分析`。
+- **Stems 管理與播放機快捷操作**：網頁主控台可統一管理與重算所有 Stems；播放機 Stems 清單支援左滑重算、右滑刪除。
+- **17 種 Color FX 與 Mixstream 殘響**：`設定檔 → 播放 → 全域 Color FX 風格` 新增 17 種效果並支援依按鍵指定；Mixstream Pro 系列 `Reverb` 濾波效果恢復出聲。
+- **唯讀隨身碟與 Mac APFS 唯讀**：網頁主控台（**設定 → 媒體 / 曲庫 → 唯讀媒體**）或在 rekordbox 隨身碟根目錄與 `PIONEER` 同層建立空資料夾 `ENGINEX-RB-OFF` 即可防寫入（播放機螢幕開關與插碟彈窗見 5.4.0.3 r5）；二代 32 位元機現已支援 Mac `APFS` 唯讀。
+- **更多操控與串流改進**：支援 `隱藏 Roll 三連音` 與 `同步保護容差`、OneDrive / Google Drive / Deezer 家庭帳號、`SYSTEM ONE` 直立螢幕排版最佳化與 `LC6000` 接 USB 集線器。
 
 完整更新紀錄與發佈檔案見：[GitHub Releases](https://github.com/Cd1s/EngineX-OS/releases)
 
@@ -126,10 +145,10 @@
 
 ### 1. 電腦安裝器（原廠二代機首次必用一次）
 
-- [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-windows-amd64.zip)
-- [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-macos-arm64.zip)
-- [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-macos-amd64.zip)
-- [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.3-linux-amd64.tar.gz)
+- [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.4-windows-amd64.zip)
+- [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.4-macos-arm64.zip)
+- [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.4-macos-amd64.zip)
+- [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.4-linux-amd64.tar.gz)
 
 原廠二代機請先升級至官方 Engine OS `5.4.0+`，拔除所有隨身碟/SD 卡並備份內建音樂（首次 USB 解鎖會清空機身內建儲存空間）。解壓縮後執行 `Install-EngineX.bat` / `.command` / `./install-enginex.sh`。`PRIME 4 G2` 與 `SYSTEM ONE` 寫入完成後需手動關機再開機。
 
@@ -137,27 +156,27 @@
 
 下載對應檔案，不改名複製到 FAT32 / exFAT 隨身碟根目錄，在播放機上開啟 **設定 → 關於 / 更新 → 韌體更新模式 → 選項 → USB/SD**：
 
-- **Denon DJ SC5000 Prime**：[`SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000-5.4.0.3-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img)
-- **Denon DJ SC5000M Prime**：[`SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000M-5.4.0.3-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img)
-- **Denon DJ SC6000 Prime**：[`SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000-5.4.0.3-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img)
-- **Denon DJ SC6000M Prime**：[`SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000M-5.4.0.3-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img)
-- **Denon DJ PRIME 4**：[`PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img)
-- **Denon DJ PRIME 2**：[`PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME2-5.4.0.3-EngineX-OS-Denon-PRIME-2-JC16-Update.img)
-- **Denon DJ PRIME GO**：[`PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGO-5.4.0.3-EngineX-OS-Denon-PRIME-GO-JP11-Update.img)
-- **Numark Mixstream Pro**：[`MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPRO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img)
+- **Denon DJ SC5000 Prime**：[`SC5000-5.4.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000-5.4.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img)
+- **Denon DJ SC5000M Prime**：[`SC5000M-5.4.0.4-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000M-5.4.0.4-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img)
+- **Denon DJ SC6000 Prime**：[`SC6000-5.4.0.4-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000-5.4.0.4-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img)
+- **Denon DJ SC6000M Prime**：[`SC6000M-5.4.0.4-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000M-5.4.0.4-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img)
+- **Denon DJ PRIME 4**：[`PRIME4-5.4.0.4-EngineX-OS-Denon-PRIME-4-JC11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4-5.4.0.4-EngineX-OS-Denon-PRIME-4-JC11-Update.img)
+- **Denon DJ PRIME 2**：[`PRIME2-5.4.0.4-EngineX-OS-Denon-PRIME-2-JC16-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME2-5.4.0.4-EngineX-OS-Denon-PRIME-2-JC16-Update.img)
+- **Denon DJ PRIME GO**：[`PRIMEGO-5.4.0.4-EngineX-OS-Denon-PRIME-GO-JP11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGO-5.4.0.4-EngineX-OS-Denon-PRIME-GO-JP11-Update.img)
+- **Numark Mixstream Pro**：[`MIXSTREAMPRO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPRO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img)
 
 ### 3. 二代機——隨身碟或螢幕線上更新（`*-Update.img`）
 
 完成首次解鎖後，將下方檔案放進隨身碟升級，或連網點擊 **設定 → 關於 / 更新 → 更新**：
 
-- **Denon DJ SC LIVE 4**：[`SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE4-5.4.0.3-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img)
-- **Denon DJ SC LIVE 2**：[`SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE2-5.4.0.3-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img)
-- **Denon DJ PRIME 4+**：[`PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4PLUS-5.4.0.3-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img)
-- **Denon DJ PRIME GO+**：[`PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGOPLUS-5.4.0.3-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img)
-- **Numark Mixstream Pro+**：[`MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROPLUS-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img)
-- **Numark Mixstream Pro Go**：[`MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROGO-5.4.0.3-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img)
-- **Denon DJ PRIME 4 G2**：[`PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4G2-5.4.0.3-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img)
-- **Rane SYSTEM ONE**：[`SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.3-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
+- **Denon DJ SC LIVE 4**：[`SCLIVE4-5.4.0.4-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE4-5.4.0.4-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img)
+- **Denon DJ SC LIVE 2**：[`SCLIVE2-5.4.0.4-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE2-5.4.0.4-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img)
+- **Denon DJ PRIME 4+**：[`PRIME4PLUS-5.4.0.4-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4PLUS-5.4.0.4-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img)
+- **Denon DJ PRIME GO+**：[`PRIMEGOPLUS-5.4.0.4-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGOPLUS-5.4.0.4-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img)
+- **Numark Mixstream Pro+**：[`MIXSTREAMPROPLUS-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROPLUS-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img)
+- **Numark Mixstream Pro Go**：[`MIXSTREAMPROGO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROGO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img)
+- **Denon DJ PRIME 4 G2**：[`PRIME4G2-5.4.0.4-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4G2-5.4.0.4-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img)
+- **Rane SYSTEM ONE**：[`SYSTEMONE-5.4.0.4-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.4-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
 
 **隨時恢復官方系統**：二代機在 `:8080` 網頁主控台點 **解除安裝恢復原廠**；一代機執行安裝器目錄裡的 `Restore-Official-Firmware`。詳細圖文指南見：<https://enginexdj.com>
 
