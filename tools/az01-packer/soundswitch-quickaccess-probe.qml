@@ -46,11 +46,13 @@ Item {
                 if (o.objectName === "NextButton" && typeof o.clicked === "function") o.clicked()
             })
             if (!probe.tapped) probe.setProps(win)
+            // The button sits in the player view's top bar, next to Bluetooth; the sandbox opens on the browse view.
+            if (probe.tick >= 4) Planck.getProperty("/GUI/ShowBrowseView").translator.state = false
             const b = probe.findButton(win)
             if (probe.tick % 3 === 0)
                 console.log("SSQA-PROBE tick=" + probe.tick + " button=" + (b ? "present" : "absent") + " visible=" + (b ? b.visible : "-")
                     + " size=" + (b ? b.width + "x" + b.height : "-") + " viewState=" + probe.viewState())
-            if (@TAP@ && !probe.tapped && probe.tick >= 8) {
+            if (@TAP@ && !probe.tapped && probe.tick >= 10) {
                 if (!b || !b.visible) { console.log("SSQA-PROBE TAP-FAIL button not visible"); probe.tapped = -1; return }
                 console.log("SSQA-PROBE TAP before=" + probe.viewState())
                 b.clicked()
@@ -60,7 +62,7 @@ Item {
                 console.log("SSQA-PROBE TAP after=" + probe.viewState())
                 win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("SSQA-PROBE SHOT-SAVED") })
             }
-            if (!@TAP@ && probe.tick === 12)
+            if (!@TAP@ && probe.tick === 14)
                 win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("SSQA-PROBE SHOT-SAVED") })
         }
     }
