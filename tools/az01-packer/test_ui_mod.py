@@ -1164,7 +1164,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for switch handlers")
     def test_both_bases_follow_external_state_after_clicks_in_all_languages(self):
         expected = {
-            "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scInstantStems": "instantStems", "scProlinkShare": "prolinkShare",
+            "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scInstantStems": "instantStems", "scSoundSwitchQuickAccess": "soundSwitchQuickAccess", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
@@ -2963,6 +2963,7 @@ assert.strictEqual(vfx.enabled, false);
         # two-state preferences, not an "Off" / "On" list.
         rows = {
             "Instant Stems": ("scInstantStems", "instantStems", bp.SERVICES_ENTRIES),
+            "SoundSwitch Quick Access": ("scSoundSwitchQuickAccess", "soundSwitchQuickAccess", bp.SERVICES_ENTRIES),
             "Live Stream": ("scBroadcastOn", "broadcast", bp.SERVICES_ENTRIES),
             "Pro DJ Link": ("scProlinkShare", "prolinkShare", bp.SERVICES_ENTRIES),
             "Remote Load (LAN API)": ("scRemoteLoad", "remoteLoad", bp.SERVICES_ENTRIES),
@@ -11440,6 +11441,24 @@ class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
                         self.assertIn('Config.integrations.soundSwitch.isLightingIntegrationToggleable === false', main)
                         self.assertIn('const ssEn = Planck.getProperty("/GUI/SoundSwitchViewEnabled")', main)
                         self.assertIn('if (ssEn && ssEn.translator) ssEn.translator.state = true', main)
+                        status = (out / lang / f"Skins/{skin}/Views/StatusBar/LegacyStatusBar.qml").read_text()
+                        self.assertIn("import UIKit.Compounds 1.0 as Compounds", status)
+                        self.assertIn("Compounds.StatusBarButton {", status)
+                        # A new file cannot be added to the stock resources, so the button is inline and no separate type is referenced.
+                        self.assertNotIn("SoundSwitchButton {", status)
+                        self.assertFalse((out / lang / f"Skins/{skin}/Views/StatusBar/Buttons/SoundSwitchButton.qml").exists())
+                        self.assertIn('objectName: "StatusBar_SoundSwitchButton"', status)
+                        self.assertIn('root.scSoundSwitchQuickAccess', status)
+                        self.assertIn('root.scBoard !== "JP20" && root.scBoard !== "JP21"', status)
+                        self.assertIn('Planck.getProperty("/GUI/SoundSwitchView")', status)
+                        self.assertIn('soundSwitchView.translator.state = true', status)
+                        # Visibility follows the property the stock Lighting tile and Preferences switch read.
+                        self.assertIn('Planck.getProperty("/GUI/SoundSwitchViewEnabled")', status)
+                        self.assertIn('readonly property bool lightingOn: !!soundSwitchEnabled && !!soundSwitchEnabled.translator && !!soundSwitchEnabled.translator.state', status)
+                        self.assertNotIn('opacity: soundSwitchQuickAccess.lightingOn', status)
+                        # Visible only while Engine Lighting is on, as the stock Control Center tile is.
+                        self.assertRegex(status, r'root\.scBoard !== "JP20" && root\.scBoard !== "JP21"\s+&& lightingOn\s+dividerVisible')
+                        self.assertIn('text: "SoundSwitch Quick Access"', bp.SERVICES_ENTRIES)
         self.assertNotIn('engineLighting=', (REPO / "pkg/webui/index.html").read_text())
         self.assertNotIn('engineLighting=', bp.SERVICES_ENTRIES)
 

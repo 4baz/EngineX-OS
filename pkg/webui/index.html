@@ -260,6 +260,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tPerfMode"></b><span class="sub" data-i18n="sPerfMode"></span></div><select id="performanceMode" data-i18n-aria="tPerfMode"><option value="standard" data-i18n="perfStandard"></option><option value="club" data-i18n="perfClub"></option><option value="minimal" data-i18n="perfMinimal"></option><option value="ultra" data-i18n="perfUltra"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tOmni"></b><span class="sub" data-i18n="sOmni"></span></div><label class="sw"><input type="checkbox" data-toggle="omniSource"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tTapWaveformPreview"></b><span class="sub" data-i18n="sTapWaveformPreview"></span></div><label class="sw"><input type="checkbox" data-toggle="tapWaveformToPreview"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tSoundSwitchQuickAccess"></b><span class="sub" data-i18n="sSoundSwitchQuickAccess"></span></div><label class="sw"><input type="checkbox" data-toggle="soundSwitchQuickAccess"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tRbLibraryView"></b><span class="sub" data-i18n="sRbLibraryView"></span></div><select id="rbLibraryView" data-i18n-aria="tRbLibraryView"><option value="folders" data-i18n="rbViewFolders"></option><option value="merged" data-i18n="rbViewMerged"></option><option value="device" data-i18n="rbViewDevice"></option><option value="onelibrary" data-i18n="rbViewOneLibrary"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tShare"></b><span class="sub" data-i18n="sShare"></span></div><label class="sw"><input type="checkbox" data-toggle="prolinkShare"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tRbxShare"></b><span class="sub" data-i18n="sRbxShare"></span></div><input id="rbxShare" data-i18n-ph="phRbxShare" autocomplete="off" spellcheck="false"></div>
@@ -577,6 +578,8 @@ tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jum
 sPitchBendBeatJump:['Mixstream pitch buttons jump backward or forward.','Mixstream 推音按键向前或向后跳。','Mixstream 推音按鍵向前或向後跳。','Los botones de pitch bend saltan atrás o adelante.'],
 tFxOffOnLoad:['FX Off on Track Load','载入时关闭效果','載入時關閉效果','Apagar FX al cargar'],
 sFxOffOnLoad:['Turns off channel FX when loading; main FX stays on.','载入时关闭通道 FX；主 FX 保持开启。','載入時關閉通道 FX；主 FX 維持開啟。','Apaga el FX del canal al cargar; el FX principal sigue activo.'],
+ tSoundSwitchQuickAccess:['SoundSwitch quick access','SoundSwitch 快速访问','SoundSwitch 快速存取','Acceso rápido a SoundSwitch'],
+sSoundSwitchQuickAccess:['Show a top-bar lighting button when SoundSwitch is available. Off by default.','SoundSwitch 可用时在顶部栏显示灯光按钮。默认关闭。','SoundSwitch 可用時在頂部列顯示燈光按鈕。預設關閉。','Muestra un botón de iluminación en la barra superior cuando SoundSwitch está disponible. Desactivado por defecto.'],
 tReadOnlyMedia:['Read-only media','只读媒体','唯讀媒體','Medios de solo lectura'],
 sReadOnlyMedia:['Eject and reconnect USB/SD; cues and library changes cannot be saved.','弹出并重新连接 USB/SD；无法保存 Cue 和曲库更改。','請退出並重新連接 USB/SD；無法儲存 Cue 與資料庫變更。','Expulsa y reconecta USB/SD; no se guardan cues ni cambios.'],
 roAsk:['Ask when inserted','插入时询问','插入時詢問','Preguntar al insertar'],
@@ -1169,6 +1172,7 @@ function showUI(v){lastUI=v;
  $('instantStemsRow').hidden=caps.remoteStems===false;
  refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
+ tg('soundSwitchQuickAccess').closest('.setting').hidden=v.board==='SCLIVE2'||v.board==='SCLIVE4';
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
  const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');

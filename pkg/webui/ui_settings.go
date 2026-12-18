@@ -459,16 +459,17 @@ type usbPrepareStatus struct {
 }
 
 type uiSettings struct {
-	CloudAvailable []string          `json:"cloudAvailable"`
-	SpotifySource  string            `json:"spotifySource"`
-	EngineLighting bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
-	USBPreparing   bool              `json:"usbPreparing,omitempty"`
-	USBPrepare     *usbPrepareStatus `json:"usbPrepare,omitempty"`
-	Version        string            `json:"version,omitempty"`
-	Quality        string            `json:"quality"`
-	NeteaseMode    string            `json:"neteaseMode"`
-	StemsTarget    string            `json:"stemsTarget"`
-	Playhead       float64           `json:"playhead"`
+	CloudAvailable         []string          `json:"cloudAvailable"`
+	SpotifySource          string            `json:"spotifySource"`
+	EngineLighting         bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
+	SoundSwitchQuickAccess bool              `json:"soundSwitchQuickAccess"`
+	USBPreparing           bool              `json:"usbPreparing,omitempty"`
+	USBPrepare             *usbPrepareStatus `json:"usbPrepare,omitempty"`
+	Version                string            `json:"version,omitempty"`
+	Quality                string            `json:"quality"`
+	NeteaseMode            string            `json:"neteaseMode"`
+	StemsTarget            string            `json:"stemsTarget"`
+	Playhead               float64           `json:"playhead"`
 	// AutoAnalyze retains the user's preference (#55). The UI pack currently
 	// fails closed: no automatic analysis until a bounded native adapter is verified.
 	AutoAnalyze bool `json:"autoAnalyze"`
@@ -781,6 +782,8 @@ func (s *Server) loadUI() uiSettings {
 		switch key {
 		case "engine_lighting":
 			v.EngineLighting = val == "1" || strings.EqualFold(val, "true")
+		case "sound_switch_quick_access":
+			v.SoundSwitchQuickAccess = val == "1" || strings.EqualFold(val, "true")
 		case "performance_mode":
 			v.PerformanceMode = NormalizePerformanceMode(val)
 			perfModeSet = true
@@ -1248,6 +1251,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
+	}
+	if v.SoundSwitchQuickAccess {
+		text += "sound_switch_quick_access=1\n"
 	}
 	if pm := NormalizePerformanceMode(v.PerformanceMode); pm != PerfModeStandard || legacyClubModeActive(legacyClubModePausedPath) {
 		text += "performance_mode=" + pm + "\n"
@@ -2118,6 +2124,26 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.EngineLighting = b
+	}
+	for _, setting := range []struct {
+		query, legacy string
+		dst           *bool
+	}{
+		{"soundSwitchQuickAccess", "sound_switch_quick_access", &v.SoundSwitchQuickAccess},
+	} {
+		if q.Has(setting.query) || q.Has(setting.legacy) {
+			param := q.Get(setting.query)
+			if !q.Has(setting.query) {
+				param = q.Get(setting.legacy)
+			}
+			b, ok := parseBoolParam(param)
+			if !ok {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			*setting.dst = b
+		}
 	}
 	if q.Has("performanceMode") || q.Has("performance_mode") {
 		raw := q.Get("performanceMode")

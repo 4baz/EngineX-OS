@@ -1489,6 +1489,7 @@ STREAMING_INTERNAL_SAVE = """
 
 SERVICES_MAIN = """
     property var scLightingBackend: null
+	property bool scSoundSwitchQuickAccess: false
     Item {
         Component.onCompleted: {
             // Resolve the native context object outside the SoundSwitch type/namespace.
@@ -7160,6 +7161,7 @@ SERVICES_MAIN = """
 			else if (key === "stemsTarget" && val) scStemsTarget = val
 			else if ((key === "performanceMode" || key === "performance_mode") && ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0) scPerformanceMode = val
 			else if (key === "broadcast") scBroadcastOn = on
+			else if (key === "soundSwitchQuickAccess") scSoundSwitchQuickAccess = on
 			else if (key === "prolinkShare") scProlinkShare = on
 			else if (key === "remoteLoad") scRemoteLoad = on
 			else if (key === "bpmDecimals") scBpmDecimals = parseInt(val) === 1 ? 1 : 2
@@ -7814,6 +7816,8 @@ SERVICES_MAIN = """
 			else if (v.tracklist_waveform !== undefined) scTracklistWaveform = v.tracklist_waveform === "1" || v.tracklist_waveform === 1 || v.tracklist_waveform === true
 			if (v.tapWaveformToPreview !== undefined) scTapWaveformToPreview = !!v.tapWaveformToPreview
 			else if (v.tap_waveform_preview !== undefined) scTapWaveformToPreview = v.tap_waveform_preview === "1" || v.tap_waveform_preview === 1 || v.tap_waveform_preview === true
+			if (v.soundSwitchQuickAccess !== undefined) scSoundSwitchQuickAccess = !!v.soundSwitchQuickAccess
+			else if (v.sound_switch_quick_access !== undefined) scSoundSwitchQuickAccess = v.sound_switch_quick_access === "1" || v.sound_switch_quick_access === 1 || v.sound_switch_quick_access === true
 			if (v.syncGuardPct !== undefined) scSyncGuardPct = parseInt(v.syncGuardPct) || 0
 			else if (v.sync_guard_pct !== undefined) scSyncGuardPct = parseInt(v.sync_guard_pct) || 0
 			if (v.stagelinqTimeout !== undefined) scStagelinqTimeout = parseInt(v.stagelinqTimeout) || 5
@@ -7962,6 +7966,7 @@ SERVICES_MAIN = """
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		scTapWaveformToPreview = false
+		root.scSoundSwitchQuickAccess = false
 		root.scRbLibraryView = "folders"
 		root.scReadOnlyMedia = "ask"
 		root.scProfileLoadMode = "ask"
@@ -8000,6 +8005,7 @@ SERVICES_MAIN = """
 			if (key === "browser_dual_column") root.scDualColumn = val === "1"
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
 			else if (key === "tap_waveform_preview") root.scTapWaveformToPreview = val !== "0" && val !== "false"
+			else if (key === "sound_switch_quick_access") root.scSoundSwitchQuickAccess = val === "1" || val === "true"
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "rb_library_view") root.scRbLibraryView = (val === "folders" || val === "merged" || val === "device" || val === "onelibrary") ? val : "folders"
 			else if (key === "read_only_media") root.scReadOnlyMedia = root.scNormalizeReadOnlyMedia(val)
@@ -11248,6 +11254,7 @@ INSTANT_STEMS_ENTRY = switch_entry("Instant Stems", "scInstantStems", "instantSt
 # for objectName ControlCenter_LiveStream (it was a Control Center tile up to #50).
 SERVICES_ENTRIES = (QUALITY_ENTRY + INSTANT_STEMS_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
+    + switch_entry("SoundSwitch Quick Access", "scSoundSwitchQuickAccess", "soundSwitchQuickAccess", '\t\t\tvisible: !!(Config.integrations && Config.integrations.soundSwitch) && root.scBoard !== "JP20" && root.scBoard !== "JP21"\n')
     + """\t\tText {\n\t\t\tvisible: !root.scHasMixer\n\t\t\tLayout.fillWidth: true\n\t\t\tleftPadding: 24; rightPadding: 24\n\t\t\twrapMode: Text.WordWrap\n\t\t\tcolor: "#9a9a9a"\n\t\t\tfont.pixelSize: 16\n\t\t\ttext: "No internal mixer: records shared set tracklist across linked players (:8080)"\n\t\t},\n"""
     + switch_entry("Auto Tracklist on Record", "scAutoTracklist", "autoTracklist", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Pro DJ Link", "scProlinkShare", "prolinkShare", '\t\t\tvisible: !root.scOff("rb-bridge")\n')
@@ -16031,6 +16038,34 @@ class PatchDict(dict):
 
 # #463: read the actual mixer mode, including changes made with SHIFT+CUE.
 # A two-column grid keeps the width constant on four-channel mixers.
+# Quick access to the stock SoundSwitch / Lighting view. A new file cannot be added to the stock resources (only
+# existing files are replaced), so the button is written inline in LegacyStatusBar.
+SOUNDSWITCH_BUTTON = """            Compounds.StatusBarButton {
+                id: soundSwitchQuickAccess
+                objectName: "StatusBar_SoundSwitchButton"
+                readonly property var soundSwitchView: Planck.getProperty("/GUI/SoundSwitchView")
+                // Like the stock Control Center Lighting tile (UberSoundSwitch.qml), the button is hidden while Engine Lighting is off.
+                readonly property var soundSwitchEnabled: Planck.getProperty("/GUI/SoundSwitchViewEnabled")
+                readonly property bool lightingOn: !!soundSwitchEnabled && !!soundSwitchEnabled.translator && !!soundSwitchEnabled.translator.state
+                visible: typeof root !== "undefined" && root && !!root.scSoundSwitchQuickAccess
+                    && !!Config.integrations && !!Config.integrations.soundSwitch
+                    && root.scBoard !== "JP20" && root.scBoard !== "JP21"
+                    && lightingOn
+                dividerVisible: statusBar.dividersVisible
+                iconSize: 48
+                iconItem: Image {
+                    source: Qt.resolvedUrl("Indicators/img/icon_soundswitch.png")
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                }
+                onClicked: {
+                    const controlCenter = PlanckGUI.views.controlCenter
+                    if (controlCenter) controlCenter.close()
+                    if (soundSwitchView && soundSwitchView.translator) soundSwitchView.translator.state = true
+                }
+            }
+"""
+
 EQ_BADGES = """            Grid {
                 objectName: "EngineX_ChannelModes"
                 visible: typeof root !== "undefined" && root && root.scHasStemsEq && !root.scOff("stems-eq")
@@ -17481,8 +17516,11 @@ def edits(dev: bool):
         # hasTransitionFx && !hasHardwareFaderFxButtons); UPFADER_ECHO_TILE hides itself there,
         # while Settings -> Mixer keeps Off / All Faders / Upfader Only synced with it.
         v + "StatusBar/LegacyStatusBar.qml": [
+            ("import \"Indicators\"\n", "import \"Indicators\"\nimport UIKit.Compounds 1.0 as Compounds\n"),
             ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null",
-             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null")],
+             EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null"),
+            ("            BluetoothIndicator {\n                dividerVisible: statusBar.dividersVisible\n            }\n            WifiIndicator {",
+             "            BluetoothIndicator {\n                dividerVisible: statusBar.dividersVisible\n            }\n" + SOUNDSWITCH_BUTTON + "            WifiIndicator {")],
         v + "StatusBar/SideScreenStatusBar.qml": [
             ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null",
              EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null")],
