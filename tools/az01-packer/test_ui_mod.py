@@ -17839,6 +17839,12 @@ assert.equal(scPhonoA, '0.316v');
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
+    def test_i18n_has_no_invisible_joiners(self):
+        # Translation strings stay plain: no word joiner, zero-width joiner or byte-order mark (a font without the glyph shows a box; they leak into copied text).
+        text = (Path(bp.__file__).parent / "i18n.tsv").read_text(encoding="utf-8")
+        for ch in ("\u2060", "\u200d", "\ufeff", "\u200b"):
+            self.assertNotIn(ch, text, hex(ord(ch)))
+
     def test_layer_output_rows_use_the_color_fx_stepper(self):
         # Layer A/B Output moved to the Color FX-style stepper; the Phono confirm, mute and ramp stay as they were.
         for layer in ("A", "B"):
