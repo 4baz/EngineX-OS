@@ -22779,7 +22779,14 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn("readonly property real scUniformWidth: Math.max(entry.entryWidth, scMaxNeed)", le_src)
         self.assertIn("width: entry.scCompactRow ? (entry.scNeed[index] || entry.scUniformWidth) : entry.scUniformWidth", le_src)
         self.assertIn("width: entry.scSpinWidth", le_src)
-        self.assertIn("scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth", le_src)
+        self.assertIn("property int scMeasureTick: 0", le_src)
+        self.assertIn("onItemAdded: ++entry.scMeasureTick", le_src)
+        self.assertIn("onImplicitWidthChanged: ++entry.scMeasureTick", le_src)
+        self.assertIn("const measureTick = entry.scMeasureTick", le_src)
+        self.assertIn("scCompactRowWidth: (scNeed.length === scCount ? scNeed.reduce", le_src)
+        self.assertIn("id: scControlLoader", le_src)
+        self.assertIn("scRightReserve: entry.width > 0 ? Math.max(scControlLoader.width", le_src)
+        self.assertIn("+ entry.rightMargin + 16", le_src)
         self.assertIn("x: control.width - width", le_src)
 
         cc_rel = "Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml"
@@ -22934,9 +22941,45 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertNotIn('"reverb"', code)
         self.assertNotIn('"Reverb"', code)
 
+    def test_per_sweep_labels_are_short_and_use_bounded_elided_rows(self):
+        pe = bp.PLAYBACK_ENTRIES
+        for _type_id, label in self.TYPES:
+            self.assertIn(f'text: "{label} Key"', pe)
+            self.assertNotIn(f'text: "Color FX: {label}"', pe)
+        rows = {line.split("\t")[0]: line.split("\t")[1:] for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
+                if line and not line.startswith("#")}
+        self.assertIn("Per Sweep FX", rows)
+        self.assertTrue(all(value.strip() and len(value) <= 18 for value in rows["Per Sweep FX"]))
+        for key in [f"{label} Key" for _type_id, label in self.TYPES]:
+            self.assertIn(key, rows)
+            self.assertEqual(len(rows[key]), len(bp.LANGUAGES) - 1)
+            self.assertTrue(all(value.strip() and len(value) <= 18 for value in rows[key]), key)
+        patches = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/PrefsEntry.qml"]
+        prefs_patch = "\n".join(new for _old, new in patches)
+        self.assertIn("Math.max(0, parent.width - x - entry.scRightReserve)", prefs_patch)
+        self.assertIn("elide: Text.ElideRight", prefs_patch)
+        self.assertIn("clip: true", prefs_patch)
+        list_patches = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"]
+        list_patch = "\n".join(new for _old, new in list_patches)
+        self.assertIn("property int scMeasureTick: 0", list_patch)
+        self.assertIn("onItemAdded: ++entry.scMeasureTick", list_patch)
+        self.assertIn("onImplicitWidthChanged: ++entry.scMeasureTick", list_patch)
+        self.assertIn("const measureTick = entry.scMeasureTick", list_patch)
+        self.assertIn("scNeed.length === scCount ? scNeed.reduce", list_patch)
+        self.assertIn("id: scControlLoader", list_patch)
+        self.assertIn("Math.max(scControlLoader.width", list_patch)
+        self.assertIn("+ entry.rightMargin + 16", list_patch)
+        self.assertIn("scRightReserve: entry.width > 0", list_patch)
+
+    def test_usb_profile_include_checkbox_uses_light_text(self):
+        dialog = "".join(new for _old, new in bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/LoadPreferencesDialog.qml"])
+        self.assertIn('text: root.scT("Include EngineX settings")', dialog)
+        self.assertIn('contentItem: Text {', dialog)
+        self.assertIn('color: "#f2f4f8"', dialog)
+
     def test_playback_rows_order_and_enabled_state(self):
         pe = bp.PLAYBACK_ENTRIES
-        order = ['text: "Color FX Button"', 'text: "Global Color FX Style"'] + [f'text: "Color FX: {l}"' for _, l in self.TYPES] + ['text: "PX Delay Time Mode"']
+        order = ['text: "Color FX Button"', 'text: "Global Color FX Style"'] + [f'text: "{l} Key"' for _, l in self.TYPES] + ['text: "PX Delay Time Mode"']
         at = [pe.index(x) for x in order]
         self.assertEqual(at, sorted(at), "Color FX Button, Global Color FX Style, Filter, Noise, Echo, Wash, Reverb, PX Delay")
         button = pe.split('text: "Color FX Button"', 1)[1].split("EntryBase.ListEntry", 1)[0]
@@ -22950,7 +22993,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertIn('currentValue: root.scCfxPerSweep ? "Off" : values[Math.max(0, ids.indexOf(root.scPioneerFx))]', glob)
         self.assertIn('onSelected: function(index) { if (!root.scCfxPerSweep) root.scCall("pioneerFx=" + ids[index]) }', glob)
         for t, label in self.TYPES:
-            row = pe.split(f'text: "Color FX: {label}"', 1)[1].split("EntryBase.ListEntry", 1)[0]
+            row = pe.split(f'text: "{label} Key"', 1)[1].split("EntryBase.ListEntry", 1)[0]
             self.assertIn("enabled: root.scCfxPerSweep", row)  # visible, greyed out with any other Color FX Button
             self.assertIn('values: root.scCfxStyleLabels', row)
             self.assertIn(f'ids.indexOf(root.scCfxOverride("{t}"))', row)
@@ -23042,7 +23085,7 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
     def test_i18n_rows(self):
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
                 if l and not l.startswith("#")}
-        keys = ["Global Color FX Style", "Per Sweep FX", "Sweep FX Button", "Style for %1"] + [f"Color FX: {label}" for _, label in self.TYPES]
+        keys = ["Global Color FX Style", "Per Sweep FX", "Sweep FX Button", "Style for %1"] + [f"{label} Key" for _, label in self.TYPES]
         for k in keys:
             self.assertIn(k, rows, f"missing translation in tools/ui-mod/i18n.tsv: {k!r}")
             self.assertEqual(len(rows[k]), len(bp.LANGUAGES) - 1, k)

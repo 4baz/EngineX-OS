@@ -11288,7 +11288,7 @@ def cfx_override_entry(type_id, label):
     return f"""
 		EntryBase.ListEntry {{
 			objectName: "EngineX_ColorFx_{label}"
-			text: "Color FX: {label}"
+			text: "{label} Key"
 			visible: root.scColorFxAvailable{gate} && !root.scOff("dsp-guards")
 			enabled: root.scCfxPerSweep
 			readonly property var ids: root.scCfxStyleIds
@@ -16320,8 +16320,9 @@ def edits(dev: bool):
              # upper line (scLineShift is half a row) and then has the whole width.
              "    property real scLineShift: 0\n"),
             ("            width: parent.width - x\n",
-             "            width: Math.max(80, parent.width - x - (entry.scLineShift > 0 ? 0 : entry.scRightReserve))\n"
-             "            elide: Text.ElideRight\n"),
+             "            width: Math.max(0, parent.width - x - entry.scRightReserve)\n"
+             "            elide: Text.ElideRight\n"
+             "            clip: true\n"),
             ("            verticalCenter: parent.verticalCenter\n            left: parent.left\n            right: parent.right\n            margins: 24\n",
              "            verticalCenter: parent.verticalCenter\n            verticalCenterOffset: -entry.scLineShift\n            left: parent.left\n            right: parent.right\n            margins: 24\n"),
         ],
@@ -16329,15 +16330,18 @@ def edits(dev: bool):
             ("    property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n",
              # Measured, not estimated: the stock Button is a Text in Style.fontH2 plus 12 + 12 px padding, so a
              # hidden Text per option gives its exact width (FontMetrics.advanceWidth came out 7-12 px short).
+             "    property int scMeasureTick: 0\n"
              "    Repeater {\n"
              "        id: scMeasure\n"
              "        model: entry.values\n"
-             "        Text { visible: false; font: Style.fontH2; text: (typeof root !== \"undefined\" && root && root.scT) ? root.scT(modelData) : modelData }\n"
+             "        onItemAdded: ++entry.scMeasureTick\n"
+             "        Text { visible: false; font: Style.fontH2; text: (typeof root !== \"undefined\" && root && root.scT) ? root.scT(modelData) : modelData; onImplicitWidthChanged: ++entry.scMeasureTick }\n"
              "    }\n"
              "    readonly property int scCount: entry.values ? entry.values.length : 0\n"
              "    readonly property var scNeed: {\n"
+             "        const measureTick = entry.scMeasureTick\n"
              "        const out = []\n"
-             "        for (let i = 0; i < scCount && scMeasure.count === scCount; ++i)\n"
+             "        for (let i = 0; i < scCount && scMeasure.count === scCount && measureTick >= 0; ++i)\n"
              "            out.push(Math.max(54, Math.ceil(scMeasure.itemAt(i).implicitWidth) + 26))\n"
              "        return out\n"
              "    }\n"
@@ -16346,7 +16350,7 @@ def edits(dev: bool):
              "    readonly property real scGaps: Math.max(0, scCount - 1) * entry.spacing\n"
              "    readonly property real scUniformWidth: Math.max(entry.entryWidth, scMaxNeed)\n"
              "    readonly property real scFixedRowWidth: scCount * scUniformWidth + scGaps\n"
-             "    readonly property real scCompactRowWidth: scNeed.reduce(function (a, b) { return a + b }, 0) + scGaps\n"
+             "    readonly property real scCompactRowWidth: (scNeed.length === scCount ? scNeed.reduce(function (a, b) { return a + b }, 0) : scFixedRowWidth) + scGaps\n"
              # #453: beside the label there is room for a row of buttons, else for a spin box that shows its widest value between its
              # buttons (scSpinNeed). Where not even that fits, stock's narrow answer is to stack, as OverlayHeader and the tab bar do:
              # the label keeps its line and the control takes the next with the whole width (a row of buttons again where one fits).
@@ -16364,8 +16368,9 @@ def edits(dev: bool):
              "    readonly property real scSpinWidth: Math.min(Math.floor(scLineWidth), scSpinNeed)\n"
              "    scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0\n"
              "    Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default\n"
-             "    scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
+             "    scRightReserve: entry.width > 0 ? Math.max(scControlLoader.width, scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + entry.rightMargin + 16 : 0\n"
              "    property int style: scUseSpinBox ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n"),
+            ("    Loader {\n        anchors {\n", "    Loader {\n        id: scControlLoader\n        anchors {\n"),
             ("import QtQuick 2.12\n", "import QtQuick 2.12\nimport QtQuick.Layouts 1.12\n"),
             ("            right: parent.right\n            rightMargin: entry.rightMargin\n        }\n        height: parent.height\n",
              "            verticalCenterOffset: entry.scLineShift\n            right: parent.right\n            rightMargin: entry.rightMargin\n        }\n"
@@ -21809,7 +21814,7 @@ def edits(dev: bool):
     ]
     # Close the nested stock Row before adding the optional companion switch.
     out[dialog].append(("        }\n    }\n\n    readonly property bool show:",
-        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                checked: loadPreferenceDialog.scCopyInclude\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n        }\n    }\n\n    readonly property bool show:"))
+        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                checked: loadPreferenceDialog.scCopyInclude\n                contentItem: Text {\n                    text: parent.text\n                    font: parent.font\n                    color: \"#f2f4f8\"\n                    verticalAlignment: Text.AlignVCenter\n                    leftPadding: parent.indicator.width + parent.spacing\n                }\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n        }\n    }\n\n    readonly property bool show:"))
     save = prefs + "Entries/PrefsSavePreferences.qml"
     out[save] = [
         ("    onClicked: pSavePreferences.translator.state = true\n", "    onClicked: { root.scCopySaveDrive = root.scCopyCurrentDrive(); pSavePreferences.translator.state = true }\n"),
