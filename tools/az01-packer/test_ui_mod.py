@@ -3522,6 +3522,63 @@ console.log("jp21 pad states PASS");
         self.assertIn("jp21 pad states PASS", res.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_jp21_pad_brightness_never_shows_a_coloured_pad_as_the_empty_pad_issue475(self):
+        # #475 round 2 review: at the lowest lit level a colour must not become (1,1,1), the empty pad's grey, unless
+        # it was neutral (grey or white). Rounding every channel at or above half the strongest one turned the
+        # rekordbox cue colours #AA72FF (3,2,3) and #8272FF (2,2,3) into velocity 21 at 50 % and below. Checked for every
+        # 2-bit colour the panel can show and for the whole rekordbox cue palette rb-bridge imports.
+        old = bp.ROOT
+        bp.ROOT = "Skins/Embedded/"
+        try:
+            coa_edits = bp.edits(False)["airAssignments/OutputAssignment/ColorOutputAssignment.qml"]
+        finally:
+            bp.ROOT = old
+        chunk = next(new for _, new in coa_edits if "function scScaled()" in new)
+        fn_scaled = chunk[chunk.index("function scScaled()"):]
+        go = (REPO / "pkg/rekordbox/sqlite.go").read_text(encoding="utf-8")
+        table = go[go.index("var rekordboxCuePalette"):]
+        table = table[:table.index("\n}")]
+        palette = [[int(x, 16) / 255 for x in m] for m in re.findall(r"0x([0-9a-fA-F]{2}),\s*0x([0-9a-fA-F]{2}),\s*0x([0-9a-fA-F]{2})", table)]
+        self.assertEqual(len(palette), 62)
+        js = f"""
+const assert = require('node:assert/strict');
+const Qt = {{ rgba: (r, g, b, a) => ({{ r, g, b, a }}) }};
+let outputColor = null, scBrightness = 1;
+const device = {{
+    colorToMidiVelocity(color) {{
+        let squash = val => Math.min(Math.floor(val * 1.5 * 0b11), 0b11);
+        return (squash(color.r) << 4) + (squash(color.g) << 2) + squash(color.b);
+    }}
+}};
+{fn_scaled}
+const vel = (c, b) => {{ outputColor = c; scBrightness = b; return device.colorToMidiVelocity(scScaled()); }};
+const lv = v => [v >> 4 & 3, v >> 2 & 3, v & 3];
+const neutral = l => l[0] === l[1] && l[1] === l[2];
+const enc = [0, 0.30, 0.55, 0.85];
+const colours = [];
+for (let r = 0; r < 4; r++) for (let g = 0; g < 4; g++) for (let b = 0; b < 4; b++)
+    if (r || g || b) colours.push({{ r: enc[r], g: enc[g], b: enc[b], a: 1 }});
+for (const [r, g, b] of {json.dumps(palette)}) colours.push({{ r, g, b, a: 1 }});
+for (const c of colours) {{
+    const stock = vel(c, 1);
+    for (const b of [0.8, 0.6, 0.5, 0.4, 0.2]) {{
+        const v = vel(c, b);
+        assert.ok(v > 0, 'lit stays lit ' + JSON.stringify(c) + ' at ' + b);
+        if (!neutral(lv(stock))) assert.ok(!neutral(lv(v)), 'coloured pad ' + lv(stock) + ' shown as grey ' + lv(v) + ' at ' + b);
+    }}
+}}
+// The two rekordbox colours that turned into the empty pad's grey: (1,0,1) and (0,0,1) at the lowest level.
+assert.equal(vel({{ r: 0xaa / 255, g: 0x72 / 255, b: 1, a: 1 }}, 0.2), 17);
+assert.equal(vel({{ r: 0x82 / 255, g: 0x72 / 255, b: 1, a: 1 }}, 0.2), 1);
+// White (a held pad) and the empty pad's grey stay neutral: the panel has no other look for them.
+assert.equal(vel({{ r: 1, g: 1, b: 1, a: 1 }}, 0.2), 21);
+console.log("jp21 pad colour PASS " + colours.length);
+"""
+        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("jp21 pad colour PASS", res.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_pad_brightness_property_round_trip(self):
         import ast
         fn_main = re.search(r"function scSyncPadBrightness\(\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN)

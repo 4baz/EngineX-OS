@@ -20120,13 +20120,16 @@ def edits(dev: bool):
          "            // command, and stock uses all three: a set hot cue is 3, Roll's other\n"
          "            // sizes 2 next to the active 3, an empty pad level-1 grey (#475).\n"
          "            // 80/60%: one level down, so those states stay apart. 50% and below:\n"
-         "            // the lowest lit level, keeping only a colour's strongest channels so a\n"
-         "            // set cue never turns into the empty pad's grey. A lit pad stays lit.\n"
+         "            // the lowest lit level. A colour never becomes the empty pad's level-1\n"
+         "            // grey unless it was grey or white: then only its strongest channels stay\n"
+         "            // lit (lavender #AA72FF is (1,0,1), not (1,1,1)). A lit pad stays lit.\n"
          "            var down = scBrightness >= 0.55 ? 1 : 2\n"
          "            var target = Math.max(1, m - down)\n"
          "            function sc(c) { return c === 0 ? 0 : target === 1 ? Math.round(c / m) : Math.min(target, Math.max(1, Math.round(c * target / m))) }\n"
          "            var enc = [0, 0.30, 0.55, 0.85]\n"
-         "            return Qt.rgba(enc[sc(qr)], enc[sc(qg)], enc[sc(qb)], outputColor.a)\n"
+         "            var lr = sc(qr), lg = sc(qg), lb = sc(qb)\n"
+         "            if (target === 1 && lr && lg && lb && !(qr === qg && qg === qb)) { lr = qr === m ? 1 : 0; lg = qg === m ? 1 : 0; lb = qb === m ? 1 : 0 }\n"
+         "            return Qt.rgba(enc[lr], enc[lg], enc[lb], outputColor.a)\n"
          "        }\n"),
     ])
     # Stock defects that surface mid-set when the deck booted offline (path is
