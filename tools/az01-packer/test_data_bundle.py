@@ -1133,6 +1133,190 @@ exec REAL "$@"
         self.assertFalse(failed.exists(), res.stderr)
         self.assertEqual((dest / 'bundle/version.txt').read_text(), '5.3.0.1.1\n')
 
+    def ui_tar_meta(self, files, name):
+        """A UI tarball whose members carry their own (data, mode, mtime)."""
+        path = self.tmp / name
+        with tarfile.open(path, 'w:gz') as t:
+            for n, (data, mode, mtime) in files.items():
+                info = tarfile.TarInfo(n)
+                info.size, info.mode, info.mtime = len(data), mode, mtime
+                t.addfile(info, io.BytesIO(data))
+        return path
+
+    def install_pair(self, case, ui_a, ui_b, shims=None, extra_env=None, between=None, **build_b):
+        """Install generation A, record its inodes, then run B's install.sh with optional PATH shims."""
+        dest, alsa = self.tmp / case, self.tmp / (case + '-alsa')
+        self.sh(self.extract(self.build(case + '-a', ui_packs=ui_a)) / 'install.sh', dest, alsa_dest=alsa)
+        if between:
+            between(dest)
+        inodes = {str(q.relative_to(dest)): q.stat().st_ino for q in dest.rglob('*') if q.is_file() and not q.is_symlink()}
+        src = self.extract(self.build(case + '-b', **{'version': '5.3.0.2', 'ui_packs': ui_b, **build_b}))
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa), **(extra_env or {})}
+        if shims:
+            shim_dir = self.tmp / (case + '-shims')
+            shim_dir.mkdir()
+            for tool, body in shims.items():
+                (shim_dir / tool).write_text('#!/bin/sh\n' + body + f'\nexec {shutil.which(tool)} "$@"\n')
+                (shim_dir / tool).chmod(0o755)
+            env['PATH'] = f"{shim_dir}:{env['PATH']}"
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        return dest, inodes, res
+
+    def many_ui(self):
+        files = {f'packs/a/f{i:03}.qml': f'Item {{ {i} }}\n'.encode() for i in range(300)}
+        files['icons/x.svg'] = b'<svg/>'
+        changed = {n: (b'Item { changed }\n' if n.endswith(('0.qml', '5.qml')) else d) for n, d in files.items()}
+        return files, changed
+
+    def assert_many_ui(self, dest, inodes, files, changed):
+        for n, data in changed.items():
+            got = dest / 'ui' / n
+            self.assertEqual(got.read_bytes(), data, n)
+            if data == files[n]:
+                self.assertEqual(got.stat().st_ino, inodes['ui/' + n], n + ' was rewritten, not linked')
+            else:
+                self.assertNotEqual(got.stat().st_ino, inodes['ui/' + n], n + ' still the old inode')
+        self.assertEqual((dest / 'ui/.pack-version').read_text(), '5.3.0.2\n')
+
+    def test_451_ui_extraction_reads_the_archive_a_bounded_number_of_times(self):
+        """#451: the r5 extractor ran tar once or twice per UI member (2,121 on SYSTEM ONE)."""
+        files, changed = self.many_ui()
+        for case, env, most in (('whole', {}, 2), ('chunked', {'ENGINEX_UI_CHUNK_BLOCKS': '256'}, 3)):
+            with self.subTest(case=case):
+                log = self.tmp / f'tar-calls-{case}.log'
+                dest, inodes, res = self.install_pair(
+                    'tar-' + case, self.ui_tar(files, f'calls-a-{case}.tar.gz'), self.ui_tar(changed, f'calls-b-{case}.tar.gz'),
+                    shims={'tar': f'printf "%s\\n" "$*" >> {log}'}, extra_env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                calls = log.read_text().splitlines()
+                # One listing, then one pass for the whole pack, or one per chunk:
+                # 301 one-block files make two 256-block chunks.
+                self.assertLessEqual(len(calls), most, calls[:6])
+                self.assert_many_ui(dest, inodes, files, changed)
+
+    def test_451_small_data_extracts_the_ui_in_chunks(self):
+        """Without room for the whole pack plus 32 MiB, the extraction goes chunk by chunk."""
+        files, changed = self.many_ui()
+        log = self.tmp / 'tar-small.log'
+        df = 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nscratch 100000 80000 20000 80% /\\n"; exit 0'
+        dest, inodes, res = self.install_pair(
+            'small', self.ui_tar(files, 'small-a.tar.gz'), self.ui_tar(changed, 'small-b.tar.gz'),
+            shims={'tar': f'printf "%s\\n" "$*" >> {log}', 'df': df})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = log.read_text().splitlines()
+        self.assertEqual(sum(' -T ' in c for c in calls), 2, calls)
+        self.assert_many_ui(dest, inodes, files, changed)
+
+    def test_451_ui_dedupe_is_exact_across_chunk_boundaries(self):
+        """One-block chunks: every file is its own tar pass; links, copies and new files all land right."""
+        a = {'packs/a/same.qml': b'same', 'packs/a/gone.qml': b'gone', 'packs/b/edit.qml': b'v1',
+             'packs/b/mode.qml': b'mode', 'icons/x.svg': b'<svg/>'}
+        b = {'packs/a/same.qml': b'same', 'packs/b/edit.qml': b'v2', 'packs/b/mode.qml': b'mode',
+             'packs/c/new.qml': b'new', 'icons/x.svg': b'<svg/>'}
+        meta = lambda files, modes={}: {n: (d, modes.get(n, 0o644), 1700000000) for n, d in files.items()}
+        dest, inodes, res = self.install_pair(
+            'chunks', self.ui_tar_meta(meta(a), 'chunks-a.tar.gz'),
+            self.ui_tar_meta(meta(b, {'packs/b/mode.qml': 0o755}), 'chunks-b.tar.gz'),
+            extra_env={'ENGINEX_UI_CHUNK_BLOCKS': '1'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        ui = dest / 'ui'
+        self.assertEqual(sorted(str(q.relative_to(ui)) for q in (ui / 'packs').rglob('*') if q.is_file()),
+                         ['packs/a/same.qml', 'packs/b/edit.qml', 'packs/b/mode.qml', 'packs/c/new.qml'])
+        for n, data in b.items():
+            self.assertEqual((ui / n).read_bytes(), data, n)
+        self.assertEqual((ui / 'packs/a/same.qml').stat().st_ino, inodes['ui/packs/a/same.qml'])
+        self.assertEqual((ui / 'icons/x.svg').stat().st_ino, inodes['ui/icons/x.svg'])
+        # Same bytes, new mode: a fresh file with the archive's mode, never the old inode.
+        self.assertNotEqual((ui / 'packs/b/mode.qml').stat().st_ino, inodes['ui/packs/b/mode.qml'])
+        self.assertEqual((ui / 'packs/b/mode.qml').stat().st_mode & 0o7777, 0o755)
+        self.assertEqual([q.name for q in dest.iterdir() if q.name.startswith(('.bundle.', '.install-'))], [])
+
+    def test_451_failed_link_falls_back_to_a_copy(self):
+        """A refused hard link (another filesystem, a link limit) costs space, not the update."""
+        log = self.tmp / 'ln-calls.log'
+        dest, inodes, res = self.install_pair(
+            'no-link', self.ui, self.ui, shims={'ln': f'printf "%s\\n" "$*" >> {log}; exit 1',
+                                                'cp': f'case "$1" in -al) printf "cp %s\\n" "$*" >> {log}; exit 1 ;; esac'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('enginex-suite', log.read_text(), 'no hard link of a bundle member was attempted')
+        self.assertIn('cp -al', log.read_text(), 'no UI link tree was attempted')
+        self.assertEqual((dest / 'bundle/version.txt').read_text(), '5.3.0.2\n')
+        for rel, data in (('bundle/bin/enginex-suite', self.suite_bytes), ('bundle/lib/libengine-ui-hook.so', self.hook_bytes),
+                          ('ui/packs/a/Main.qml', b'Item {}'), ('ui/icons/x.svg', b'<svg/>')):
+            got = dest / rel
+            self.assertEqual(got.read_bytes(), data, rel)
+            self.assertNotEqual(got.stat().st_ino, inodes[rel], rel + ' should be a fresh copy')
+        self.assertEqual((dest / 'bundle/bin/enginex-suite').stat().st_mode & 0o777, 0o755)
+
+    def test_451_partly_linked_ui_tree_extracts_what_is_missing(self):
+        """cp -al that stops halfway: the files it linked stay linked, the rest are extracted."""
+        dest, inodes, res = self.install_pair(
+            'half-link', self.ui, self.ui,
+            shims={'cp': f'case "$1:$2" in -al:*/.bundle.*) ;; -al:*) {shutil.which("cp")} "$@"; find "$3" -name "*.svg" -exec rm -f {{}} +; exit 1 ;; esac'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'ui/packs/a/Main.qml').stat().st_ino, inodes['ui/packs/a/Main.qml'])
+        self.assertNotEqual((dest / 'ui/icons/x.svg').stat().st_ino, inodes['ui/icons/x.svg'])
+        self.assertEqual((dest / 'ui/icons/x.svg').read_bytes(), b'<svg/>')
+
+    def test_451_update_with_a_changed_suite_over_an_installed_one(self):
+        """Every real update changes enginex-suite; the unchanged hook is linked, the suite copied.
+
+        32e86605c read $? after an if without else (always 0) and failed every such update.
+        """
+        new_suite = self.tmp / 'enginex-suite-b'
+        new_suite.write_bytes(fake_elf(bdb.EM_ARM, b'suite v2'))
+        dest, inodes, res = self.install_pair('suite-v2', self.ui, self.ui, suite=new_suite)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'bundle/bin/enginex-suite').read_bytes(), fake_elf(bdb.EM_ARM, b'suite v2'))
+        self.assertEqual((dest / 'bundle/bin/enginex-suite').stat().st_mode & 0o777, 0o755)
+        self.assertEqual((dest / 'bundle/lib/libengine-ui-hook.so').stat().st_ino, inodes['bundle/lib/libengine-ui-hook.so'])
+        self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.2\n')
+
+    def test_451_ui_link_tree_never_writes_through_installed_symlinks(self):
+        """A symlink in the installed UI (file or directory) is replaced by the archive's file, never followed."""
+        outside = self.tmp / 'outside'
+        (outside / 'dir').mkdir(parents=True)
+        (outside / 'Main.qml').write_bytes(b'Item {}')
+        (outside / 'dir/x.qml').write_bytes(b'keep me')
+
+        def plant(dest):
+            main = dest / 'ui/packs/a/Main.qml'
+            main.unlink()
+            main.symlink_to(outside / 'Main.qml')
+            (dest / 'ui/packs/b').symlink_to(outside / 'dir')
+        ui = self.ui_tar({'packs/a/Main.qml': b'Item {}', 'packs/b/x.qml': b'new x', 'icons/x.svg': b'<svg/>'}, 'sym-b.tar.gz')
+        dest, _, res = self.install_pair('symlinks', self.ui, ui, between=plant)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for rel, data in (('packs/a/Main.qml', b'Item {}'), ('packs/b/x.qml', b'new x')):
+            got = dest / 'ui' / rel
+            self.assertFalse(got.is_symlink() or got.parent.is_symlink(), rel)
+            self.assertEqual(got.read_bytes(), data, rel)
+        self.assertEqual((outside / 'Main.qml').read_bytes(), b'Item {}')
+        self.assertEqual((outside / 'dir/x.qml').read_bytes(), b'keep me')
+        self.assertEqual((outside / 'Main.qml').stat().st_nlink, 1)
+
+    def test_451_extracted_ui_files_keep_archive_mode_and_mtime(self):
+        """Changed and new UI files come out of the archive with its mode and mtime, not 0644 and now."""
+        a = {'packs/a/Main.qml': (b'Item {}', 0o644, 1600000000)}
+        b = {'packs/a/Main.qml': (b'Item { B }', 0o600, 1650000000),
+             'packs/a/tool.sh': (b'#!/bin/sh\n', 0o755, 1660000000),
+             'icons/x.svg': (b'<svg/>', 0o640, 1670000000)}
+        dest, _, res = self.install_pair('meta', self.ui_tar_meta(a, 'meta-a.tar.gz'), self.ui_tar_meta(b, 'meta-b.tar.gz'))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for n, (data, mode, mtime) in b.items():
+            st = (dest / 'ui' / n).stat()
+            self.assertEqual((dest / 'ui' / n).read_bytes(), data, n)
+            self.assertEqual(oct(st.st_mode & 0o7777), oct(mode), n)
+            self.assertEqual(int(st.st_mtime), mtime, n)
+
+    def test_451_unusual_ui_names_take_the_single_extraction(self):
+        """Names xargs or tar -T would split or glob skip the dedupe and still install whole."""
+        files = {'packs/a/Main.qml': b'Item {}', 'packs/a/My File [1].qml': b'Item { spaced }', 'icons/x.svg': b'<svg/>'}
+        dest, _, res = self.install_pair('names', self.ui_tar(files, 'names-a.tar.gz'), self.ui_tar(files, 'names-b.tar.gz'))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for n, data in files.items():
+            self.assertEqual((dest / 'ui' / n).read_bytes(), data, n)
+
     def install_ab(self, mv_on_packs):
         """Install version A, then version B with an mv that does `mv_on_packs` (shell) when B's staged
         ui/packs is moved into place, i.e. after B's bundle is already active (BH-G2-4)."""

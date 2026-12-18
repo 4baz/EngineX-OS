@@ -1165,37 +1165,29 @@ cmp_file() {
     # Test/sandbox roots may expose neither the cmp symlink nor BusyBox. The
     # stock images do, but keep the fallback explicit and fail-safe.
     [ "$#" = 2 ] || return 125
-    sf_cmp=$1
-    sf_tmp=
-    if [ "$sf_cmp" = - ]; then
-        sf_tmp=$(mktemp "${TMPDIR:-/tmp}/.enginex-cmp.XXXXXX") || return 125
-        cat > "$sf_tmp" || { rm -f "$sf_tmp"; return 125; }
-        sf_cmp=$sf_tmp
-    fi
-    sf_a=$(sha256sum "$sf_cmp" | awk '{print $1}') || { rm -f "$sf_tmp"; return 125; }
-    sf_b=$(sha256sum "$2" | awk '{print $1}') || { rm -f "$sf_tmp"; return 125; }
-    rm -f "$sf_tmp"
+    sf_a=$(sha256sum "$1" | awk '{print $1}') || return 125
+    sf_b=$(sha256sum "$2" | awk '{print $1}') || return 125
     [ "$sf_a" = "$sf_b" ]
 }
+# The old and new generations never edit installed bundle or UI files in place
+# (they only add, rename and remove names), so an unchanged member can share the
+# installed inode: the new name costs no data blocks and the old name stays a
+# valid rollback copy. A refused link (another filesystem, a link limit, a
+# policy) only costs space, so it falls back to a copy.
 stage_file() {
     sf_src=$1
     sf_dst=$2
     sf_old=$3
-    mkdir -p "$(dirname "$sf_dst")"
+    mkdir -p "$(dirname "$sf_dst")" || exit 1
     if [ -f "$sf_old" ] && [ ! -L "$sf_old" ] &&
         [ "$(stat -c %a "$sf_old" 2>/dev/null || echo x)" = "$(stat -c %a "$sf_src" 2>/dev/null || echo y)" ]; then
         if cmp_file "$sf_src" "$sf_old"; then
-            # The old and new generations never edit installed bundle/UI files
-            # in place. A hard link therefore lowers extraction peak while the
-            # old name remains a valid rollback copy.
-            sf_link="$sf_dst.link.$$"
-            rm -f "$sf_link"
-            ln "$sf_old" "$sf_link" 2>/dev/null || exit 1
-            mv -f "$sf_link" "$sf_dst" || { rm -f "$sf_link"; exit 1; }
-            return 0
+            ln "$sf_old" "$sf_dst" 2>/dev/null && return 0
+            rm -f "$sf_dst"
+        else
+            sf_rc=$?
+            [ "$sf_rc" = 1 ] || exit 1
         fi
-        sf_rc=$?
-        [ "$sf_rc" = 1 ] || exit 1
     fi
     cp -p "$sf_src" "$sf_dst" || exit 1
 }
@@ -1207,31 +1199,118 @@ for sf_name in SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf 
     [ -f "$sf_name" ] || continue
     cp -p "$sf_name" "$stage/bundle/$sf_name" || exit 1
 done
-ui_tar=ui-packs.tar
-tar -tf "$ui_tar" | while IFS= read -r sf_rel; do
-    sf_rel=${sf_rel#./}
-    case "$sf_rel" in
-        ''|*/)
-            mkdir -p "$stage/ui/$sf_rel" || exit 1
-            ;;
-        *)
-            sf_dst="$stage/ui/$sf_rel"
-            sf_old="$dest/ui/$sf_rel"
-            mkdir -p "$(dirname "$sf_dst")" || exit 1
-            if [ -f "$sf_old" ] && [ ! -L "$sf_old" ] &&
-                tar -xOf "$ui_tar" "$sf_rel" | cmp_file - "$sf_old"; then
-                sf_link="$sf_dst.link.$$"
-                rm -f "$sf_link"
-                ln "$sf_old" "$sf_link" 2>/dev/null || exit 1
-                mv -f "$sf_link" "$sf_dst" || { rm -f "$sf_link"; exit 1; }
-            else
-                sf_rc=$?
-                [ "$sf_rc" = 1 ] || exit 1
-                tar -xOf "$ui_tar" "$sf_rel" > "$sf_dst" || exit 1
-            fi
-            ;;
-    esac
-done
+# UI packs (#451): thousands of small files, most of them unchanged between
+# releases.  Over an installed generation they are staged as a link tree:
+# - one cp -al of the installed packs/icons/keyboard_layouts gives every old file
+#   a second name in the stage at no data cost; names the archive does not have,
+#   and anything but plain files and directories, are pruned in batches;
+# - tar extracts the archive into a scratch directory, the copies whose type,
+#   mode, size and SHA-256 match their link are deleted (stat and sha256sum run in
+#   batches), and one cp -al moves the rest over their unlinked names.  A file cp
+#   -al could not link, either way, ends up as a copy.
+# With room for the whole pack plus 32 MiB that is one plain tar pass.  Short of
+# room, tar extracts chunks of at most 256 4 KiB blocks (1 MiB; a larger file is a
+# chunk of its own) with -T lists, so the peak stays the changed files plus one
+# chunk; BusyBox matches every member against the list, so this path costs more
+# CPU and is kept for small /data.  No command runs once per file, and every
+# extracted file keeps the archive's mode and mtime (a linked one keeps the
+# installed file's mtime; the QML cache is rebuilt after every install anyway).
+# A fresh install, or names outside a plain character set (xargs, tar -T and the
+# awk joins below split on blanks and treat quotes and globs specially), extracts
+# the archive once.  The joins test FILENAME, not NR == FNR, which breaks when
+# the first list is empty.
+ui_tar=$src/ui-packs.tar
+ui_work=$stage/.ui-work
+ui_x=$ui_work/x
+ui_name='^[A-Za-z0-9_+@,=~][A-Za-z0-9._+@,=~/-]*$'
+mkdir "$ui_work"
+ui_dedupe=
+if [ -d "$dest/ui/packs" ] && [ ! -L "$dest/ui/packs" ] && tar -tvf "$ui_tar" > "$ui_work/list" &&
+    awk -v blocks="${ENGINEX_UI_CHUNK_BLOCKS:-256}" -v w="$ui_work" -v re="$ui_name" '
+    function bad() { exit 1 }
+    BEGIN { chunk = 0 }
+    {
+        if (NF != 6 || $3 !~ /^[0-9]+$/) bad()
+        t = substr($1, 1, 1); n = $6
+        if (t == "d") sub(/\/$/, "", n)
+        if (n !~ re || n ~ /(^|\/)\.\.?(\/|$)/ || n ~ /\/\//) bad()
+        top = n; sub(/\/.*/, "", top)
+        if (!(top in parts)) { parts[top] = 1; print top > (w "/parts") }
+        if (t == "d") { print n > (w "/dirs"); next }
+        if (t != "-") bad()
+        print n > (w "/files")
+        b = int(($3 + 4095) / 4096)
+        total += b
+        if (used > 0 && used + b > blocks) { close(w "/chunk." chunk); chunk++; used = 0 }
+        used += b
+        print n > (w "/chunk." chunk)
+    }
+    END { if (!NR) bad(); printf "%d\n", total * 4 > (w "/kib") }' "$ui_work/list"; then
+    ui_dedupe=1
+    while IFS= read -r ui_part; do
+        case $ui_part in packs|icons|keyboard_layouts) ;; *) continue ;; esac
+        [ -d "$dest/ui/$ui_part" ] && [ ! -L "$dest/ui/$ui_part" ] || continue
+        cp -al "$dest/ui/$ui_part" "$stage/ui/$ui_part" 2>/dev/null || :
+    done < "$ui_work/parts"
+    (cd "$stage/ui" && find . ! -name .) | sed 's|^\./||' > "$ui_work/linked"
+    awk -v re="$ui_name" '$0 !~ re || $0 ~ /(^|\/)\.\.?(\/|$)/ || $0 ~ /\/\// { exit 1 }' "$ui_work/linked" || ui_dedupe=
+fi
+if [ -n "$ui_dedupe" ]; then
+    : > "$ui_work/dirs.all"; [ ! -f "$ui_work/dirs" ] || cat "$ui_work/dirs" > "$ui_work/dirs.all"
+    : > "$ui_work/want"; [ ! -f "$ui_work/files" ] || sort -u "$ui_work/files" > "$ui_work/want"
+    (cd "$stage/ui" && find . ! -type d) | sed 's|^\./||' > "$ui_work/have"
+    awk 'FILENAME == ARGV[1] { w[$0]; next } !($0 in w)' "$ui_work/want" "$ui_work/have" > "$ui_work/stale"
+    (cd "$stage/ui" && find . ! -type d ! -type f) | sed 's|^\./||' >> "$ui_work/stale"
+    if [ -s "$ui_work/stale" ]; then (cd "$stage/ui" && xargs rm -f < "$ui_work/stale") || exit 1; fi
+    (cd "$stage/ui" && find . -depth -type d ! -name .) | sed 's|^\./||' > "$ui_work/have"
+    awk 'FILENAME == ARGV[1] { d[$0]; next } !($0 in d)' "$ui_work/dirs.all" "$ui_work/have" > "$ui_work/stale"
+    if [ -s "$ui_work/stale" ]; then (cd "$stage/ui" && xargs rmdir < "$ui_work/stale") 2>/dev/null || :; fi
+    if [ -s "$ui_work/dirs.all" ]; then (cd "$stage/ui" && xargs mkdir -p < "$ui_work/dirs.all") || exit 1; fi
+    ui_whole=
+    if [ -z "${ENGINEX_UI_CHUNK_BLOCKS:-}" ] &&
+        [ "$(avail_kib "$dest")" -ge $(($(cat "$ui_work/kib") + 32768)) ]; then
+        ui_whole=1
+        rm -f "$ui_work"/chunk.*
+        cat "$ui_work/want" > "$ui_work/chunk.0"
+    fi
+    for ui_chunk in "$ui_work"/chunk.*; do
+        [ -f "$ui_chunk" ] || continue
+        rm -rf "$ui_x"; mkdir "$ui_x"
+        if [ -n "$ui_whole" ]; then
+            tar -xf "$ui_tar" -C "$ui_x" || exit 1
+        else
+            tar -xf "$ui_tar" -C "$ui_x" -T "$ui_chunk" || exit 1
+        fi
+        (cd "$ui_x" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/new" || exit 1
+        # A name without a link (new, or one cp -al refused) is changed by definition.
+        (cd "$stage/ui" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/old" 2>/dev/null || :
+        awk 'FILENAME == ARGV[1] { m[$3] = $1 " " $2; next } ($3 in m) && m[$3] == $1 " " $2 { print $3 }' \
+            "$ui_work/new" "$ui_work/old" > "$ui_work/cand"
+        : > "$ui_work/same"
+        if [ -s "$ui_work/cand" ]; then
+            (cd "$ui_x" && xargs sha256sum < "$ui_work/cand") > "$ui_work/new" || exit 1
+            (cd "$stage/ui" && xargs sha256sum < "$ui_work/cand") > "$ui_work/old" 2>/dev/null || :
+            awk 'FILENAME == ARGV[1] { h[$2] = $1; next } ($2 in h) && h[$2] == $1 { print $2 }' \
+                "$ui_work/new" "$ui_work/old" > "$ui_work/same"
+        fi
+        awk 'FILENAME == ARGV[1] { s[$0]; next } !($0 in s)' "$ui_work/same" "$ui_chunk" > "$ui_work/changed"
+        if [ -s "$ui_work/same" ]; then (cd "$ui_x" && xargs rm -f < "$ui_work/same") || exit 1; fi
+        if [ -s "$ui_work/changed" ]; then
+            # Drop the old names first: cp then creates new ones and never writes
+            # into an installed (rollback) inode, even on the copy fallback.
+            (cd "$stage/ui" && xargs rm -f < "$ui_work/changed") || exit 1
+            cp -al "$ui_x"/* "$stage/ui/" 2>/dev/null || cp -a "$ui_x"/* "$stage/ui/" || exit 1
+        fi
+    done
+    rm -rf "$ui_x"
+    # Every file of the archive is in the stage, and nothing else is.
+    (cd "$stage/ui" && find . -type f) | sed 's|^\./||' | sort > "$ui_work/have"
+    cmp_file "$ui_work/want" "$ui_work/have" || { echo "ui-packs.tar: staged UI files do not match the archive" >&2; exit 1; }
+else
+    rm -rf "$stage/ui"; mkdir "$stage/ui"
+    tar -C "$stage/ui" -xf "$ui_tar" || exit 1
+fi
+rm -rf "$ui_work"
 [ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
 # Recovery trusts every file in .install-old. Do not publish even a partial
