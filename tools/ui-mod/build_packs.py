@@ -11454,7 +11454,7 @@ def cfx_override_entry(type_id, label):
     return f"""
 		EntryBase.ListEntry {{
 			objectName: "EngineX_ColorFx_{label}"
-			text: "Color FX: {label}"
+			text: "{label} Button"
 			visible: root.scColorFxAvailable{gate} && !root.scOff("dsp-guards")
 			enabled: root.scCfxPerSweep
 			readonly property var ids: root.scCfxStyleIds
@@ -16247,8 +16247,8 @@ EQ_BADGES = """            Grid {
 _STEPPER_LABELS = (
     "Waveform Style", "Language", "Stems Processing", "Spotify Audio Source",
     "StageLinQ Timeout", "Hint Duration", "Hint Text Size", "Color FX Button",
-    "Global Color FX Style", "Track Gain on Load", "Color FX: Filter", "Color FX: Noise", "Color FX: Echo",
-    "Color FX: Wash", "Color FX: Reverb", "PX Delay Time (ms)", "FX Select Popup",
+    "Global Color FX Style", "Track Gain on Load", "Filter Button", "Noise Button", "Echo Button",
+    "Wash Button", "Reverb Button", "PX Delay Time (ms)", "FX Select Popup",
     "FX Knob Sensitivity", "FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4",
     "Pad Mode Button 1", "Pad Mode Button 2", "Pad Mode Button 3", "Pad Mode Button 4",
     "Fine Tempo Range", "Deck Bar Quick Action", "Sync Guard Tolerance",
@@ -16516,14 +16516,17 @@ def edits(dev: bool):
              "    property real scLineShift: 0\n"),
             ("            width: parent.width - x\n",
              "            width: Math.max(80, parent.width - x - (entry.scLineShift > 0 ? 0 : entry.scRightReserve))\n"
-             "            elide: Text.ElideRight\n"),
+             "            elide: Text.ElideRight\n"
+             "            clip: true\n"),
             ("            verticalCenter: parent.verticalCenter\n            left: parent.left\n            right: parent.right\n            margins: 24\n",
              "            verticalCenter: parent.verticalCenter\n            verticalCenterOffset: -entry.scLineShift\n            left: parent.left\n            right: parent.right\n            margins: 24\n"),
         ],
         prefs + "Entries/Base/ListEntry.qml": [
             ("    property int style: narrow && values.length > 4 ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n",
              # Measured, not estimated: the stock Button is a Text in Style.fontH2 plus 12 + 12 px padding, so a
-             # hidden Text per option gives its exact width (FontMetrics.advanceWidth came out 7-12 px short).
+             # hidden Text per option gives its exact width (FontMetrics.advanceWidth came out 7-12 px short). scNeed reads each
+             # Text's implicitWidth, so it follows a late translation by itself; a counter bumped from onImplicitWidthChanged while
+             # scNeed reads it is a binding loop (5404: Engine logged 174 per language and left scNeed stale, which elided labels).
              "    Repeater {\n"
              "        id: scMeasure\n"
              "        model: entry.values\n"
@@ -16541,7 +16544,7 @@ def edits(dev: bool):
              "    readonly property real scGaps: Math.max(0, scCount - 1) * entry.spacing\n"
              "    readonly property real scUniformWidth: Math.max(entry.entryWidth, scMaxNeed)\n"
              "    readonly property real scFixedRowWidth: scCount * scUniformWidth + scGaps\n"
-             "    readonly property real scCompactRowWidth: scNeed.reduce(function (a, b) { return a + b }, 0) + scGaps\n"
+             "    readonly property real scCompactRowWidth: (scNeed.length === scCount ? scNeed.reduce(function (a, b) { return a + b }, 0) : scFixedRowWidth) + scGaps\n"
              # #453: beside the label there is room for a row of buttons, else for a spin box that shows its widest value between its
              # buttons (scSpinNeed). Where not even that fits, stock's narrow answer is to stack, as OverlayHeader and the tab bar do:
              # the label keeps its line and the control takes the next with the whole width (a row of buttons again where one fits).
@@ -16559,8 +16562,11 @@ def edits(dev: bool):
              "    readonly property real scSpinWidth: Math.min(Math.floor(scLineWidth), scSpinNeed)\n"
              "    scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0\n"
              "    Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default\n"
-             "    scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
+             # The label sits in an item with 24 px margins, the same 24 as the control's rightMargin: the reserve is the control's
+             # own width (never less than the loaded one) plus the 16 px gap, exactly what scLabelCut assumes when it decides to stack.
+             "    scRightReserve: entry.width > 0 ? Math.max(scControlLoader.width, scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
              "    property int style: scUseSpinBox ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n"),
+            ("    Loader {\n        anchors {\n", "    Loader {\n        id: scControlLoader\n        anchors {\n"),
             ("import QtQuick 2.12\n", "import QtQuick 2.12\nimport QtQuick.Layouts 1.12\n"),
             ("            right: parent.right\n            rightMargin: entry.rightMargin\n        }\n        height: parent.height\n",
              "            verticalCenterOffset: entry.scLineShift\n            right: parent.right\n            rightMargin: entry.rightMargin\n        }\n"
@@ -22056,7 +22062,7 @@ def edits(dev: bool):
     ]
     # Close the nested stock Row before adding the optional companion switch.
     out[dialog].append(("        }\n    }\n\n    readonly property bool show:",
-        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                checked: loadPreferenceDialog.scCopyInclude\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n        }\n    }\n\n    readonly property bool show:"))
+        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                checked: loadPreferenceDialog.scCopyInclude\n                contentItem: Text {\n                    text: parent.text\n                    font: parent.font\n                    color: \"#f2f4f8\"\n                    verticalAlignment: Text.AlignVCenter\n                    leftPadding: parent.indicator.width + parent.spacing\n                }\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n        }\n    }\n\n    readonly property bool show:"))
     save = prefs + "Entries/PrefsSavePreferences.qml"
     out[save] = [
         ("    onClicked: pSavePreferences.translator.state = true\n", "    onClicked: { root.scCopySaveDrive = root.scCopyCurrentDrive(); pSavePreferences.translator.state = true }\n"),

@@ -1992,7 +1992,12 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
-enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250 };
+/* CFXN_PREPARE_MAX_MS: how long a knob that left the centre band with no READY bank stays on the dry input before stock gets it
+ * back. Longer than the slowest normal worker wake (80 ms, a configured style with every knob centred), so only a worker that
+ * really stalls ends it; counted once per audio block (on the main node), not once per node call. */
+enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250,
+       CFXN_PREPARE_MAX_MS = 100 };
+#define CFXN_POLL_ACTIVE_MS 8 /* Color FX must be ready within one or two 225-frame blocks (about 5--10 ms). */
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
 struct cfxn_chan {
     /* state: (generation << 2) | SC_PFX_DIRTY.. (atomic; the generation counts READY publications, so a bank the worker prepared
@@ -2006,6 +2011,8 @@ struct cfxn_chan {
     float sk;           /* a post-fader style over stock's pre-fader effect: the weight of that effect still in the main node's output */
     int base_dry;       /* the last block this channel put out skipped stock's effect (dry); 0 when stock ran */
     int from_stock;     /* the live bank is fading in from stock's output (stock played just before it started) */
+    int stock_offcentre;/* stock ran an audible Sweep FX on the preceding block */
+    unsigned prepare_wait; /* audio samples spent waiting for a READY bank after a centre-to-off-centre move */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
     float hist[2][CFXN_HIST_LEN];
     unsigned hist_pos, hist_valid;
@@ -2056,8 +2063,10 @@ static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
     if (__atomic_load_n(&n->fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate)) return;
     for (unsigned b = 0; b < 2; ++b) {
         unsigned st = CFXN_STATE(__atomic_load_n(&n->bank[b].state, __ATOMIC_ACQUIRE));
-        if ((st == SC_PFX_READY || st == SC_PFX_LIVE) && n->bank[b].effect == effect && n->bank[b].rate == rate) return;
+        if (st == SC_PFX_READY && n->bank[b].effect == effect && n->bank[b].rate == rate) return;
     }
+    /* Keep a standby READY bank while the matching bank is LIVE.  When the
+     * live bank fades out, a quick re-engage can take the standby immediately. */
     int claimed = -1;
     unsigned gen = 0;
     for (unsigned pass = 0; pass < 2 && claimed < 0; ++pass)
@@ -2139,6 +2148,8 @@ static void cfxn_drop(struct cfxn_chan *n) {
     n->warm = 0;
     n->idle = 0;
     n->from_stock = 0;
+    n->stock_offcentre = 0;
+    n->prepare_wait = 0;
     n->sk = 0.0f;
     n->hist_pos = n->hist_valid = 0;
 }
@@ -2246,6 +2257,7 @@ static void cfxn_owner(struct cfxn_chan *n, unsigned ci, int main, void *node, i
     n->warm = n->warm > (unsigned)frames ? n->warm - (unsigned)frames : 0u;
     if (g == 1.0f) n->from_stock = 0;
     n->base_dry = amount > 0.0f && !stock;
+    n->stock_offcentre = stock && amount > 0.0f;
     if (g == 0.0f && target == 0.0f) {
         cfxn_drop(n);
         n->base_dry = amount > 0.0f && !to_stock; /* ended on the dry input, or on stock's own output */
@@ -2275,9 +2287,13 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         unsigned word = 0;
         const int j = cfxn_find_ready(n, effect, rate, &word);
         if (j < 0) {
-            /* The worker is one poll behind: what was playing goes on until the bank starts, stock if stock was playing (its own
-             * effect then eases out under our fade-in), the dry input if it was not (stock's effect would step in and out). */
-            if (!n->base_dry) return 0;
+            /* Preserve a stock effect that was already audible.  Dry owns only the
+             * centre-to-off-centre transition, and only for a bounded preparation window. */
+            if (n->stock_offcentre) return 0;
+            unsigned bound = (unsigned)(((uint64_t)rate * CFXN_PREPARE_MAX_MS) / 1000u);
+            if (n->prepare_wait + (unsigned)frames > bound) return 0;
+            if (main) n->prepare_wait += (unsigned)frames; /* audio time: the spare node of the same block does not count again */
+            n->base_dry = 1;
             if (frames > CFXN_MAXF) return 0;
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
@@ -2293,6 +2309,7 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         n->warm = cfx_get_latency_samples(cfxn_proc(ci, j));
         n->idle = 0;
         n->from_stock = !n->base_dry;
+        n->prepare_wait = 0;
         n->sk = n->post && n->from_stock ? 1.0f : 0.0f;
     }
     *cstyle = 0;
@@ -2376,6 +2393,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (defer) {
             /* A classic bank is still playing and a new style is wanted: the bank rings down over the dry input, then it starts. */
             cfxn[ci].base_dry = 1;
+            cfxn[ci].stock_offcentre = 0; /* what plays is the dry input: the start waits on it, not on stock's effect */
             if (frames <= CFXN_MAXF) for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
             int post_owner = c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
@@ -2384,7 +2402,11 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         }
     }
     if (!style || amount == 0.0f) {
-        if (stereo && c) cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
+        if (stereo && c) {
+            cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
+            cfxn[ci].stock_offcentre = amount > 0.0f;
+            cfxn[ci].prepare_wait = 0;
+        }
         if (stereo && !main && frames <= CFXN_MAXF) {
             for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
@@ -2469,6 +2491,37 @@ static int cfx_any_dirty(void) {
 static int cfx_any_style(void) {
     return cfx_route_plays_engine(__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE),
                                   __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
+}
+
+/* Ordinary worker only: Color FX has work for the next wake, so it must come within CFXN_POLL_ACTIVE_MS. That is a classic
+ * bank to clear, a channel whose knob is off centre on a style the new engine plays (the DJ can press another Sweep FX button
+ * while holding it, and a re-engage takes the standby bank, which is made again), or a channel whose style has no READY bank
+ * yet (both banks busy, or a button change during a long wake). A configured style with every knob centred and its banks READY
+ * is not work: it keeps the 80 ms wake (lim_poll_timeout). Settings changes wake the worker through inotify in any case. */
+static int cfx_fast_poll(void) {
+    if (!cfx_installed || !cfx_ever_armed) return 0;
+    if (cfx_any_dirty()) return 1;
+    if (!__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE)) return 0;
+    const int style = __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE), slot = __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE);
+    const unsigned overrides = __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE), rate = cfxn_rate_want();
+    if (!cfxn_rate_ok(rate)) return 0;
+    for (unsigned ci = 0; ci < CFX_CHANNELS; ++ci) {
+        if (!__atomic_load_n(&cfx_channels[ci].node, __ATOMIC_ACQUIRE)) continue;
+        const int type = (int)__atomic_load_n(&cfx_types[ci], __ATOMIC_ACQUIRE);
+        const int effect = cfxn_effect_of(cfx_type_style(style, slot, overrides, type)); /* as cfx_new_service picks it */
+        if (effect < 0 || __atomic_load_n(&cfxn[ci].fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate)) continue;
+        unsigned bits = __atomic_load_n(&cfx_knobs[ci], __ATOMIC_ACQUIRE);
+        float v;
+        memcpy(&v, &bits, sizeof v);
+        if (cfx_amount(v) > 0.0f) return 1;
+        int ready = 0;
+        for (unsigned b = 0; b < 2 && !ready; ++b)
+            ready = CFXN_STATE(__atomic_load_n(&cfxn[ci].bank[b].state, __ATOMIC_ACQUIRE)) == SC_PFX_READY &&
+                    __atomic_load_n(&cfxn[ci].bank[b].effect, __ATOMIC_RELAXED) == effect &&
+                    __atomic_load_n(&cfxn[ci].bank[b].rate, __ATOMIC_RELAXED) == rate;
+        if (!ready) return 1;
+    }
+    return 0;
 }
 
 /* The classic banks under the new engine: only for the styles it leaves to them (and the twins, once a new bank failed). */
@@ -2829,6 +2882,26 @@ static int track_gain_wake_ms(void) {
 
 static unsigned long long lim_poll_wakeups;
 
+static int lim_poll_timeout(int inotify_ok) {
+    int timeout_ms;
+    if (!inotify_ok) {
+        timeout_ms = 250;
+    } else if (cfx_fast_poll()) {
+        timeout_ms = CFXN_POLL_ACTIVE_MS; /* Color FX at work: only while a knob is engaged or a bank is not ready */
+    } else if ((cfx_installed && cfx_any_style()) || px_any_active()) {
+        timeout_ms = 80; /* a configured style, knobs centred, banks READY; PX FX units as before */
+    } else if (cfx_installed || fx_selector_supported) {
+        timeout_ms = 900;
+    } else {
+        timeout_ms = 2000;
+    }
+    { /* a load must reach the fader before the DJ presses play */
+        int wake = track_gain_wake_ms();
+        if (wake && timeout_ms > wake) timeout_ms = wake;
+    }
+    return timeout_ms;
+}
+
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
@@ -3047,21 +3120,7 @@ static void *lim_poll(void *arg) {
         int inotify_ok = (ifd >= 0 && wd_settings >= 0 && (!need_fx_watch || wd_fx >= 0));
         lim_poll_step(fs_event, inotify_ok);
         __atomic_add_fetch(&lim_poll_wakeups, 1ULL, __ATOMIC_RELAXED);
-        int timeout_ms;
-        if (!inotify_ok) {
-            timeout_ms = 250;
-        } else if (cfx_any_dirty() || (cfx_installed && cfx_any_style()) ||
-                   px_any_active()) {
-            timeout_ms = 80;
-        } else if (cfx_installed || fx_selector_supported) {
-            timeout_ms = 900;
-        } else {
-            timeout_ms = 2000;
-        }
-        { /* a load must reach the fader before the DJ presses play */
-            int wake = track_gain_wake_ms();
-            if (wake && timeout_ms > wake) timeout_ms = wake;
-        }
+        int timeout_ms = lim_poll_timeout(inotify_ok);
         const char *spath = four_deck_settings ? four_deck_settings : "";
         const char *sslash = strrchr(spath, '/');
         const char *sbase = sslash ? sslash + 1 : spath;
