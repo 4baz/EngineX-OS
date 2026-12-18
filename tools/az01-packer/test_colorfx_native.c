@@ -21,12 +21,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { BLOCK = 128 };
 static const struct build { unsigned char id[20]; uintptr_t ctrl_vt, node_vt, set_value, process, identity; } builds[] = {
     {"\xbe\x53\x7e\x90\x81\x21\xe7\x61\x64\xdd\xbb\xf9\x73\x0d\x47\x2b\xa0\xb8\xf9\xd4", 0x2b1e478, 0x2b22f5c, 0xd8ba3c, 0xec127c, 0},
     {"\xb9\x46\xc3\xb8\xd9\x9d\x32\x99\x8c\x81\x97\xd5\xdc\x90\x5a\x6b\xdd\xaa\x5d\x2f", 0x2b9e0a0, 0x2ba23c8, 0xd9619c, 0xecdbd4, 0x3a6794},
+    /* Engine 5.4.0 profiles used by the current release lane.  The node vtable is
+     * discovered from the control's node pointer, so it is deliberately 0 here. */
+    {"\xcc\x22\x3c\x87\x41\xb4\x65\xa4\x9a\x98\x36\x19\xba\xe9\xfa\xb0\xbc\x13\x29\x58", 0x2c8920c, 0, 0xe53d64, 0xfa87e8, 0},
+    {"\x1e\x67\x2e\x73\x5d\xea\xef\x5f\x96\xf6\x6a\x89\xbd\x0c\x22\xfc\x79\x42\xf4\x7a", 0x2d0a96c, 0, 0xe632dc, 0xfb83a4, 0},
 };
 static const struct build *eng;
 #define CTRL_VT (eng->ctrl_vt)
@@ -82,7 +87,7 @@ static void find_controls(void) {
         uint32_t w[16], vt = 0;
         char *p = __atomic_load_n(&allocs[i], __ATOMIC_ACQUIRE);
         if (pread64(fd, w, sizeof w, (off64_t)(uintptr_t)(p + 12)) != sizeof w || w[0] != base + CTRL_VT) continue;
-        if (pread64(fd, &vt, 4, (off64_t)w[14]) != 4 || vt != base + NODE_VT) continue;
+        if (pread64(fd, &vt, 4, (off64_t)w[14]) != 4 || (NODE_VT && vt != base + NODE_VT)) continue;
         controls[ncontrols++] = p + 12;
     }
     close(fd);
@@ -93,10 +98,10 @@ static void knob(unsigned k, float v) { ((value_fn)(base + SET_VALUE))(controls[
 
 static unsigned lcg = 7;
 static float noise(void) { lcg = lcg * 1664525u + 1013904223u; return 0.25f * (float)((int)(lcg >> 8) % 65536 - 32768) / 65536.0f; }
-struct pair { int same, exact_dry, finite; double ratio_hook, ratio_stock; };
+struct pair { int same, exact_dry, hook_exact_dry, finite; double ratio_hook, ratio_stock; };
 /* The same noise through channel `a` (hooked) and channel `b` (stock's own entry). */
 static struct pair render(unsigned a, unsigned b, unsigned blocks) {
-    struct pair r = {1, 1, 1, 0, 0};
+    struct pair r = {1, 1, 1, 1, 0, 0};
     double in2 = 0, h2 = 0, s2 = 0;
     for (unsigned n = 0; n < blocks; ++n) {
         float il[BLOCK], ir[BLOCK], jl[BLOCK], jr[BLOCK], hl[BLOCK], hr[BLOCK], sl[BLOCK], sr[BLOCK];
@@ -107,6 +112,7 @@ static struct pair render(unsigned a, unsigned b, unsigned blocks) {
         if (b < ncontrols) stock(node_of(b, 0), 2, sin_, 2, sout, BLOCK, ctx, ctx);
         if (b < ncontrols && (memcmp(hl, sl, sizeof hl) || memcmp(hr, sr, sizeof hr))) r.same = 0;
         if (memcmp(hl, jl, sizeof hl) || memcmp(hr, jr, sizeof hr)) r.exact_dry = 0;
+        if (memcmp(hl, jl, sizeof hl) || memcmp(hr, jr, sizeof hr)) r.hook_exact_dry = 0;
         for (unsigned i = 0; i < BLOCK; ++i) {
             if (!isfinite(hl[i]) || !isfinite(hr[i]) || fabsf(hl[i]) > 4) r.finite = 0;
             in2 += (double)jl[i] * jl[i]; h2 += (double)hl[i] * hl[i]; s2 += (double)sl[i] * sl[i];
@@ -114,6 +120,41 @@ static struct pair render(unsigned a, unsigned b, unsigned blocks) {
     }
     r.ratio_hook = sqrt(h2 / in2); r.ratio_stock = sqrt(s2 / in2);
     return r;
+}
+
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+static void write_style_now(const char *conf) {
+    FILE *f = fopen("/data/enginex/ui/settings.conf", "w");
+    if (f) { fputs(conf, f); fclose(f); }
+}
+static void measure_start_and_conflict(void) {
+    knob(0, 0.05f); knob(1, 0.05f);
+    write_style_now("lang=en\n");
+    usleep(300000);
+    /* Keep the filter knob off centre, then select Color FX.  Compare the hooked
+     * channel with the stock twin once per 128-frame block. */
+    write_style_now("lang=en\npioneer_fx=spiral\n");
+    const double start = mono_ms();
+    int first_not_stock = -1, first_wet = -1;
+    for (int block = 0; block < 300; ++block) {
+        struct pair p = render(0, 1, 1);
+        if (first_not_stock < 0 && !p.same) first_not_stock = block;
+        if (first_wet < 0 && !p.hook_exact_dry) first_wet = block;
+        if (first_wet >= 0) break;
+        usleep(1000);
+    }
+    const double elapsed = mono_ms() - start;
+    const double block_ms = 1000.0 * (double)BLOCK / 48000.0;
+    fprintf(stderr, "CFXNATIVE MEASURE|first_not_stock_block=%d|first_wet_block=%d|elapsed_ms=%.3f|block_ms=%.3f|stock_conflict_ms=%.3f|\n",
+            first_not_stock, first_wet, elapsed, block_ms,
+            first_not_stock >= 0 ? first_not_stock * block_ms : -1.0);
+    knob(0, 0.5f); knob(1, 0.5f);
+    write_style_now("lang=en\n");
+    usleep(300000);
 }
 static void style(const char *conf) {
     FILE *f = fopen("/data/enginex/ui/settings.conf", "w");
@@ -159,6 +200,8 @@ static void *test(void *unused) {
         if (i == 1) CHECK(p.ratio_stock < 0.6, "stock low-pass at 0.05 (ratio %.3f)", p.ratio_stock);
     }
     CHECK(off_same, "style Off: hooked channel bit-identical to stock at 0.5, 0.05, 0.95, 0.3, 0.5");
+
+    measure_start_and_conflict();
 
     /* 2. A style picked, knob in the centre band: still stock, bit for bit. */
     style("lang=en\npioneer_fx=spiral\n");
