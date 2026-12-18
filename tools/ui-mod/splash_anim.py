@@ -28,8 +28,9 @@ DEFAULT_SPLASH_DIR = HERE / "icons" / "splash"
 DEFAULT_LANDSCAPE_SPEC = DEFAULT_SPLASH_DIR / "1280x800" / "spec.json"
 DEFAULT_PORTRAIT_SPEC = DEFAULT_SPLASH_DIR / "800x1280" / "spec.json"
 DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
-# Which finale timeline the title, badge and prologue follow: scBootView.finalePath, chosen once when the scene
-# starts (1 film, 2 no film) and changed at most once more, to 3, when Engine is ready before the film ended.
+# Which finale timeline the title, badge and prologue follow: scBootView.finalePath, chosen once (1 film as soon as
+# the video texture is ready, 2 no film only when it definitely failed to load, nothing while it is still loading)
+# and changed at most once more, to 3, when Engine is ready before the film ended.
 # Each gate depends on nothing else, because a finished Animation whose running binding is re-evaluated to true
 # starts again from `from`. (5.4.0.4 real-Engine captures: gating on vidReady/vidUnlocked restarted the title and
 # badge from 0 when the film ended (vidDone clears the video source) and again when Engine became ready, and put
@@ -39,9 +40,11 @@ FALLBACK_PATH = "scBootView.animActive && scBootView.finalePath === 2"
 UNLOCK_PATH = "scBootView.animActive && scBootView.finalePath === 3"
 FINALE_PATH_QML = [
     "property int finalePath: 0",
-    "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath === 0) finalePath = vidReady ? 1 : 2 }",
+    "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath !== 0) return; if (vidReady) finalePath = 1; else if (vidFailed) finalePath = 2 }",
     "onAnimActiveChanged: scPickFinalePath()",
     "onVidUnlockedChanged: scPickFinalePath()",
+    "onVidReadyChanged: scPickFinalePath()",
+    "onVidFailedChanged: scPickFinalePath()",
     "Component.onCompleted: scPickFinalePath()",
 ]
 DEFAULT_VIDEO_START_DELAY_MS = 5000
@@ -1019,6 +1022,8 @@ def _emit_v3_scene_component(
         "\t\t\t\t\treadonly property bool animActive: scBootAnim.visible && splashscreenLoader.active && bgReady",
         "\t\t\t\t\treadonly property bool vidUnlocked: PlanckGUI.views.splashScreenController.viewModel.isUnlocked",
         "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
+        # The sentinel is missing or broken (the clip is absent or failed before frame 0): the no-film path.
+        "\t\t\t\t\treadonly property bool vidFailed: " + ("scBootVidTex.status === Image.Error" if include_video else "true"),
         "\t\t\t\t\tproperty bool vidDone: false",
         "\t\t\t\t\tproperty bool vidEndedNormally: false",
         "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",

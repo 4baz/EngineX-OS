@@ -176,8 +176,9 @@ class BootAnimationPlumbingTest(unittest.TestCase):
             py = expr.replace("scBootView.", "").replace("===", "==").replace("&&", " and ").replace("||", " or ").replace("!", " not ")
             return bool(eval(py, {"__builtins__": {}}, dict(st)))
 
-        def simulate(vid_ready, events):
-            st = dict(animActive=False, vidReady=vid_ready, vidDone=False, vidEndedNormally=False, vidUnlocked=False, finalePath=0)
+        def simulate(vid, events):  # vid: state of the video texture when the scene starts ("ready", "loading", "failed")
+            st = dict(animActive=False, vidReady=vid == "ready", vidFailed=vid == "failed", vidDone=False, vidEndedNormally=False,
+                      vidUnlocked=False, finalePath=0)
             run = dict.fromkeys(anims, False)
             starts = dict.fromkeys(anims, 0)
 
@@ -187,8 +188,12 @@ class BootAnimationPlumbingTest(unittest.TestCase):
                 if st["vidUnlocked"] and not st["vidEndedNormally"]:
                     put("finalePath", 3)
                     return
-                if st["finalePath"] == 0:
-                    put("finalePath", 1 if st["vidReady"] else 2)
+                if st["finalePath"] != 0:
+                    return
+                if st["vidReady"]:
+                    put("finalePath", 1)
+                elif st["vidFailed"]:
+                    put("finalePath", 2)
 
             def put(k, v):
                 if st[k] == v:
@@ -202,7 +207,7 @@ class BootAnimationPlumbingTest(unittest.TestCase):
                             starts[a] += 1
                         elif not on:
                             run[a] = False
-                if k in ("animActive", "vidUnlocked"):
+                if k in ("animActive", "vidUnlocked", "vidReady", "vidFailed"):
                     pick()
 
             for e in events:
@@ -217,11 +222,14 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         film_end = [("set", "vidEndedNormally", True), ("set", "vidDone", True), ("set", "vidReady", False)]
         want = {
             # scenario: (video ready at start, events, starts per group)
-            "film ends, then the title is up, then Engine ready": (True, start + film_end + [("finish", "normal"), ("set", "vidUnlocked", True)], (1, 0, 0)),
-            "title up before the film end reaches the GUI thread, then Engine ready": (True, start + [("finish", "normal")] + film_end + [("set", "vidUnlocked", True)], (1, 0, 0)),
-            "Engine ready during the film": (True, start + [("set", "vidUnlocked", True), ("set", "vidDone", True), ("set", "vidReady", False), ("finish", "unlock")], (1, 0, 1)),
-            "Engine ready before the scene starts": (True, [("set", "vidUnlocked", True)] + start, (0, 0, 1)),
-            "no film, then Engine ready": (False, start + [("finish", "fallback"), ("set", "vidUnlocked", True)], (0, 1, 1)),
+            "film ends, then the title is up, then Engine ready": ("ready", start + film_end + [("finish", "normal"), ("set", "vidUnlocked", True)], (1, 0, 0)),
+            "title up before the film end reaches the GUI thread, then Engine ready": ("ready", start + [("finish", "normal")] + film_end + [("set", "vidUnlocked", True)], (1, 0, 0)),
+            # the video texture finishes loading after the scene became active (seen on the real Engine)
+            "video texture ready just after the scene starts": ("loading", start + [("set", "vidReady", True)] + film_end + [("finish", "normal"), ("set", "vidUnlocked", True)], (1, 0, 0)),
+            "Engine ready during the film": ("ready", start + [("set", "vidUnlocked", True), ("set", "vidDone", True), ("set", "vidReady", False), ("finish", "unlock")], (1, 0, 1)),
+            "Engine ready before the scene starts": ("ready", [("set", "vidUnlocked", True)] + start, (0, 0, 1)),
+            "no film (clip missing), then Engine ready": ("failed", start + [("finish", "fallback"), ("set", "vidUnlocked", True)], (0, 1, 1)),
+            "clip fails while loading, then Engine ready": ("loading", start + [("set", "vidFailed", True), ("finish", "fallback"), ("set", "vidUnlocked", True)], (0, 1, 1)),
         }
         for name, (ready, events, (n_normal, n_fallback, n_unlock)) in want.items():
             with self.subTest(scenario=name):
@@ -230,7 +238,10 @@ class BootAnimationPlumbingTest(unittest.TestCase):
                     for a in groups[g]:
                         self.assertEqual(starts[a], n, f"{a} started {starts[a]} times")
         # the QML chooser is the one mirrored above, in both layouts
-        self.assertEqual(chooser, "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath === 0) finalePath = vidReady ? 1 : 2 }")
+        self.assertEqual(chooser, "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath !== 0) return; if (vidReady) finalePath = 1; else if (vidFailed) finalePath = 2 }")
+        for handler in ("onAnimActiveChanged", "onVidUnlockedChanged", "onVidReadyChanged", "onVidFailedChanged"):
+            self.assertEqual(qml.count(f"{handler}: scPickFinalePath()"), 2, handler)
+        self.assertEqual(qml.count("readonly property bool vidFailed: scBootVidTex.status === Image.Error"), 2)
         self.assertEqual(qml.count(chooser), 2)
         self.assertEqual(qml.count("if (!scBootView.vidUnlocked) { scBootView.vidEndedNormally = true; scBootView.vidDone = true }"), 2)
 
