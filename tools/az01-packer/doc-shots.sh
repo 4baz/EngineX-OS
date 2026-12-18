@@ -261,7 +261,7 @@ PY
     fi
 
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
-    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOME=/tmp/home \
@@ -275,7 +275,7 @@ PY
             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
-            if [ -s "$R/tmp/shot.png" ] && grep -aq 'OVERLAP-PROBE SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+            if [ -s "$R/tmp/shot.png" ] && grep -aqE '(OVERLAP|TAPPV)-PROBE SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
                 sleep 0.5
                 kill "$ENG_PID" 2>/dev/null || true
                 break
@@ -395,6 +395,26 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }
     done
     [ "$status" = 0 ] && echo "PASS: no list row overlaps" || echo "FAIL: list rows overlap (lines above)"
+    exit "$status"
+fi
+
+# Tap waveform to preview on the real Engine's browser (sandbox-only probe, never shipped): the setting off, then on.
+# DOC_SHOT_TAP_PREVIEW_MODES="off on" picks the runs; every run needs its TAPPV DONE line with fails=0 and the mode's own PASS lines.
+if [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ]; then
+    echo "==> Tap waveform to preview on the real browser (${DOC_SHOT_BOARD:-JP07})..."
+    status=0
+    for mode in ${DOC_SHOT_TAP_PREVIEW_MODES:-off on}; do
+        sed -e "s/@MODE@/$mode/" -e "s/@BOARD@/${DOC_SHOT_BOARD:-JP07}/" "$REPO/tools/az01-packer/tap-preview-probe.qml" > "$W/probe.qml"
+        conf=; [ "$mode" != on ] || conf="tap_waveform_preview=1"
+        DOC_SHOT_SETTINGS_CONF="$conf" DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-300} \
+            unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" en en "v$CURR_VERSION" "$W/raw/tap-$mode.png" || status=1
+        grep -a 'TAPPV' "$W/engine-en.log" | sed "s/^/$mode: /" || true
+        grep -aEq 'TAPPV DONE passes=[1-9][0-9]* fails=0\|' "$W/engine-en.log" || status=1
+        ! grep -aq 'TAPPV FAIL' "$W/engine-en.log" || status=1
+        ! grep -aq 'QML Error' "$W/engine-en.log" || status=1
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/tap-$mode.png" "$DOC_SHOT_RAW_DIR/" 2>/dev/null || true; cp "$W/engine-en.log" "$DOC_SHOT_RAW_DIR/engine-tap-$mode.log" 2>/dev/null || true; }
+    done
+    [ "$status" = 0 ] && echo "PASS: tap waveform to preview" || echo "FAIL: tap waveform to preview (lines above)"
     exit "$status"
 fi
 
