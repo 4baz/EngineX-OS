@@ -368,6 +368,39 @@ func TestPQT2OnDemandKeepsSourceAnchors(t *testing.T) {
 	}
 }
 
+func TestPQTZOnDemandKeepsSourceAnchors(t *testing.T) {
+	const sr = 44100.0
+	beats := make([]rekordbox.Beat, 96)
+	pos := 500.0
+	for i := range beats {
+		if i > 0 {
+			pos += 60000 / (120.0 + float64(i%5-2)*0.03)
+		}
+		if i == 31 {
+			pos += 17
+		}
+		if i == 72 {
+			pos -= 23
+		}
+		beats[i] = rekordbox.Beat{Number: uint16(i%4 + 1), BPM: 120, TimeMS: uint32(math.Round(pos))}
+	}
+	p, err := EncodePerformanceOnDemand(rekordbox.Track{SampleRate: int(sr), Duration: 120}, &rekordbox.Analysis{Beats: beats})
+	if err != nil {
+		t.Fatal(err)
+	}
+	markers := testMarkers(t, p.Beats)[1]
+	if len(markers) != len(beats) {
+		t.Fatalf("PQTZ on-demand markers = %d, want %d source anchors", len(markers), len(beats))
+	}
+	got := interpolatedMarkers(markers, len(beats))
+	for i, b := range beats {
+		want := sourceBeatMS(b) * sr / 1000
+		if math.Abs(got[i]-want) > 1e-6 {
+			t.Fatalf("PQTZ on-demand beat %d moved %.6f samples", i, got[i]-want)
+		}
+	}
+}
+
 func makeJitteredPQT2(sr, bpm float64, count int, jitterUS func(i int) float64) (*rekordbox.Analysis, []float64) {
 	beats := make([]rekordbox.Beat, count)
 	sub := make([]uint16, count)

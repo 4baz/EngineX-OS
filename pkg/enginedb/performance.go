@@ -614,7 +614,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
 		var positions []float64
-		if len(a.BeatSubUS) == len(a.Beats) {
+		if !reconvertGrid || len(a.BeatSubUS) == len(a.Beats) {
 			// ParseAnalysis/Merge attached the matching PQT2 residuals to Beats.
 			// A residual of zero is just as authoritative as a nonzero one.
 			positions = exactBeatPositions(a.Beats, float64(sr), offset)
