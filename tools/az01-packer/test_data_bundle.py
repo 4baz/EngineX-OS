@@ -1168,10 +1168,12 @@ exec REAL "$@"
         changed = {n: (b'Item { changed }\n' if n.endswith(('0.qml', '5.qml')) else d) for n, d in files.items()}
         return files, changed
 
-    def assert_many_ui(self, dest, inodes, files, changed):
+    def assert_many_ui(self, dest, inodes, files, changed, linked=True):
         for n, data in changed.items():
             got = dest / 'ui' / n
             self.assertEqual(got.read_bytes(), data, n)
+            if not linked:
+                continue
             if data == files[n]:
                 self.assertEqual(got.stat().st_ino, inodes['ui/' + n], n + ' was rewritten, not linked')
             else:
@@ -1181,6 +1183,8 @@ exec REAL "$@"
     def test_451_ui_extraction_reads_the_archive_a_bounded_number_of_times(self):
         """#451: the r5 extractor ran tar once or twice per UI member (2,121 on SYSTEM ONE)."""
         files, changed = self.many_ui()
+        # With room to spare the pack is one plain extraction (unchanged files are not linked: the old
+        # generation is deleted at the commit anyway); short of room it is the chunked link tree.
         for case, env, most in (('whole', {}, 2), ('chunked', {'ENGINEX_UI_CHUNK_BLOCKS': '256'}, 3)):
             with self.subTest(case=case):
                 log = self.tmp / f'tar-calls-{case}.log'
@@ -1192,7 +1196,8 @@ exec REAL "$@"
                 # One listing, then one pass for the whole pack, or one per chunk:
                 # 301 one-block files make two 256-block chunks.
                 self.assertLessEqual(len(calls), most, calls[:6])
-                self.assert_many_ui(dest, inodes, files, changed)
+                self.assertEqual(any(' -T ' in c for c in calls), case == 'chunked', calls)
+                self.assert_many_ui(dest, inodes, files, changed, linked=case == 'chunked')
 
     def test_451_small_data_extracts_the_ui_in_chunks(self):
         """Without room for the whole pack plus 32 MiB, the extraction goes chunk by chunk."""
@@ -1236,7 +1241,8 @@ exec REAL "$@"
         log = self.tmp / 'ln-calls.log'
         dest, inodes, res = self.install_pair(
             'no-link', self.ui, self.ui, shims={'ln': f'printf "%s\\n" "$*" >> {log}; exit 1',
-                                                'cp': f'case "$1" in -al) printf "cp %s\\n" "$*" >> {log}; exit 1 ;; esac'})
+                                                'cp': f'case "$1" in -al) printf "cp %s\\n" "$*" >> {log}; exit 1 ;; esac'},
+            extra_env={'ENGINEX_UI_CHUNK_BLOCKS': '256'})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('enginex-suite', log.read_text(), 'no hard link of a bundle member was attempted')
         self.assertIn('cp -al', log.read_text(), 'no UI link tree was attempted')
@@ -1252,7 +1258,8 @@ exec REAL "$@"
         """cp -al that stops halfway: the files it linked stay linked, the rest are extracted."""
         dest, inodes, res = self.install_pair(
             'half-link', self.ui, self.ui,
-            shims={'cp': f'case "$1:$2" in -al:*/.bundle.*) ;; -al:*) {shutil.which("cp")} "$@"; find "$3" -name "*.svg" -exec rm -f {{}} +; exit 1 ;; esac'})
+            shims={'cp': f'case "$1:$2" in -al:*/.bundle.*) ;; -al:*) {shutil.which("cp")} "$@"; find "$3" -name "*.svg" -exec rm -f {{}} +; exit 1 ;; esac'},
+            extra_env={'ENGINEX_UI_CHUNK_BLOCKS': '256'})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual((dest / 'ui/packs/a/Main.qml').stat().st_ino, inodes['ui/packs/a/Main.qml'])
         self.assertNotEqual((dest / 'ui/icons/x.svg').stat().st_ino, inodes['ui/icons/x.svg'])
@@ -1285,15 +1292,17 @@ exec REAL "$@"
             main.symlink_to(outside / 'Main.qml')
             (dest / 'ui/packs/b').symlink_to(outside / 'dir')
         ui = self.ui_tar({'packs/a/Main.qml': b'Item {}', 'packs/b/x.qml': b'new x', 'icons/x.svg': b'<svg/>'}, 'sym-b.tar.gz')
-        dest, _, res = self.install_pair('symlinks', self.ui, ui, between=plant)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        for rel, data in (('packs/a/Main.qml', b'Item {}'), ('packs/b/x.qml', b'new x')):
-            got = dest / 'ui' / rel
-            self.assertFalse(got.is_symlink() or got.parent.is_symlink(), rel)
-            self.assertEqual(got.read_bytes(), data, rel)
-        self.assertEqual((outside / 'Main.qml').read_bytes(), b'Item {}')
-        self.assertEqual((outside / 'dir/x.qml').read_bytes(), b'keep me')
-        self.assertEqual((outside / 'Main.qml').stat().st_nlink, 1)
+        for case, env in (('whole', {}), ('linked', {'ENGINEX_UI_CHUNK_BLOCKS': '256'})):
+            with self.subTest(case=case):
+                dest, _, res = self.install_pair('symlinks-' + case, self.ui, ui, between=plant, extra_env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                for rel, data in (('packs/a/Main.qml', b'Item {}'), ('packs/b/x.qml', b'new x')):
+                    got = dest / 'ui' / rel
+                    self.assertFalse(got.is_symlink() or got.parent.is_symlink(), rel)
+                    self.assertEqual(got.read_bytes(), data, rel)
+                self.assertEqual((outside / 'Main.qml').read_bytes(), b'Item {}')
+                self.assertEqual((outside / 'dir/x.qml').read_bytes(), b'keep me')
+                self.assertEqual((outside / 'Main.qml').stat().st_nlink, 1)
 
     def test_451_extracted_ui_files_keep_archive_mode_and_mtime(self):
         """Changed and new UI files come out of the archive with its mode and mtime, not 0644 and now."""
@@ -1301,13 +1310,16 @@ exec REAL "$@"
         b = {'packs/a/Main.qml': (b'Item { B }', 0o600, 1650000000),
              'packs/a/tool.sh': (b'#!/bin/sh\n', 0o755, 1660000000),
              'icons/x.svg': (b'<svg/>', 0o640, 1670000000)}
-        dest, _, res = self.install_pair('meta', self.ui_tar_meta(a, 'meta-a.tar.gz'), self.ui_tar_meta(b, 'meta-b.tar.gz'))
-        self.assertEqual(res.returncode, 0, res.stderr)
-        for n, (data, mode, mtime) in b.items():
-            st = (dest / 'ui' / n).stat()
-            self.assertEqual((dest / 'ui' / n).read_bytes(), data, n)
-            self.assertEqual(oct(st.st_mode & 0o7777), oct(mode), n)
-            self.assertEqual(int(st.st_mtime), mtime, n)
+        for case, env in (('whole', {}), ('linked', {'ENGINEX_UI_CHUNK_BLOCKS': '256'})):
+            with self.subTest(case=case):
+                dest, _, res = self.install_pair('meta-' + case, self.ui_tar_meta(a, f'meta-a-{case}.tar.gz'),
+                                                 self.ui_tar_meta(b, f'meta-b-{case}.tar.gz'), extra_env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                for n, (data, mode, mtime) in b.items():
+                    st = (dest / 'ui' / n).stat()
+                    self.assertEqual((dest / 'ui' / n).read_bytes(), data, n)
+                    self.assertEqual(oct(st.st_mode & 0o7777), oct(mode), n)
+                    self.assertEqual(int(st.st_mtime), mtime, n)
 
     def test_451_unusual_ui_names_take_the_single_extraction(self):
         """Names xargs or tar -T would split or glob skip the dedupe and still install whole."""

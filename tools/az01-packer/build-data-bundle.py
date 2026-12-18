@@ -1200,25 +1200,25 @@ for sf_name in SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf 
     cp -p "$sf_name" "$stage/bundle/$sf_name" || exit 1
 done
 # UI packs (#451): thousands of small files, most of them unchanged between
-# releases.  Over an installed generation they are staged as a link tree:
+# releases.  With room on /data for the whole pack plus 32 MiB, tar extracts it
+# once, as before: a second copy only lives until the commit below deletes the
+# previous generation, and linking costs time a DJ waits for.  Short of room,
+# the pack is staged as a link tree over the installed generation, so the peak
+# is the changed files plus one chunk:
 # - one cp -al of the installed packs/icons/keyboard_layouts gives every old file
 #   a second name in the stage at no data cost; names the archive does not have,
 #   and anything but plain files and directories, are pruned in batches;
-# - tar extracts the archive into a scratch directory, the copies whose type,
-#   mode, size and SHA-256 match their link are deleted (stat and sha256sum run in
-#   batches), and one cp -al moves the rest over their unlinked names.  A file cp
-#   -al could not link, either way, ends up as a copy.
-# With room for the whole pack plus 32 MiB that is one plain tar pass.  Short of
-# room, tar extracts chunks of at most 256 4 KiB blocks (1 MiB; a larger file is a
-# chunk of its own) with -T lists, so the peak stays the changed files plus one
-# chunk; BusyBox matches every member against the list, so this path costs more
-# CPU and is kept for small /data.  No command runs once per file, and every
-# extracted file keeps the archive's mode and mtime (a linked one keeps the
-# installed file's mtime; the QML cache is rebuilt after every install anyway).
-# A fresh install, or names outside a plain character set (xargs, tar -T and the
-# awk joins below split on blanks and treat quotes and globs specially), extracts
-# the archive once.  The joins test FILENAME, not NR == FNR, which breaks when
-# the first list is empty.
+# - tar extracts chunks of at most 256 4 KiB blocks (1 MiB; a larger file is a
+#   chunk of its own) into a scratch directory with -T lists; the copies whose
+#   type, mode, size and SHA-256 match their link are deleted (stat and sha256sum
+#   run in batches), and one cp -al moves the rest over their unlinked names.  A
+#   file cp -al could not link, either way, ends up as a copy.
+# No command runs once per file, and every extracted file keeps the archive's
+# mode and mtime (a linked one keeps the installed file's mtime; the QML cache
+# is rebuilt after every install anyway).  A fresh install, or names outside a
+# plain character set (xargs, tar -T and the awk joins below split on blanks and
+# treat quotes and globs specially), extracts the archive once.  The joins test
+# FILENAME, not NR == FNR, which breaks when the first list is empty.
 ui_tar=$src/ui-packs.tar
 ui_work=$stage/.ui-work
 ui_x=$ui_work/x
@@ -1245,7 +1245,8 @@ if [ -d "$dest/ui/packs" ] && [ ! -L "$dest/ui/packs" ] && tar -tvf "$ui_tar" > 
         used += b
         print n > (w "/chunk." chunk)
     }
-    END { if (!NR) bad(); printf "%d\n", total * 4 > (w "/kib") }' "$ui_work/list"; then
+    END { if (!NR) bad(); printf "%d\n", total * 4 > (w "/kib") }' "$ui_work/list" &&
+    { [ -n "${ENGINEX_UI_CHUNK_BLOCKS:-}" ] || [ "$(avail_kib "$dest")" -lt $(($(cat "$ui_work/kib") + 32768)) ]; }; then
     ui_dedupe=1
     while IFS= read -r ui_part; do
         case $ui_part in packs|icons|keyboard_layouts) ;; *) continue ;; esac
@@ -1266,21 +1267,10 @@ if [ -n "$ui_dedupe" ]; then
     awk 'FILENAME == ARGV[1] { d[$0]; next } !($0 in d)' "$ui_work/dirs.all" "$ui_work/have" > "$ui_work/stale"
     if [ -s "$ui_work/stale" ]; then (cd "$stage/ui" && xargs rmdir < "$ui_work/stale") 2>/dev/null || :; fi
     if [ -s "$ui_work/dirs.all" ]; then (cd "$stage/ui" && xargs mkdir -p < "$ui_work/dirs.all") || exit 1; fi
-    ui_whole=
-    if [ -z "${ENGINEX_UI_CHUNK_BLOCKS:-}" ] &&
-        [ "$(avail_kib "$dest")" -ge $(($(cat "$ui_work/kib") + 32768)) ]; then
-        ui_whole=1
-        rm -f "$ui_work"/chunk.*
-        cat "$ui_work/want" > "$ui_work/chunk.0"
-    fi
     for ui_chunk in "$ui_work"/chunk.*; do
         [ -f "$ui_chunk" ] || continue
         rm -rf "$ui_x"; mkdir "$ui_x"
-        if [ -n "$ui_whole" ]; then
-            tar -xf "$ui_tar" -C "$ui_x" || exit 1
-        else
-            tar -xf "$ui_tar" -C "$ui_x" -T "$ui_chunk" || exit 1
-        fi
+        tar -xf "$ui_tar" -C "$ui_x" -T "$ui_chunk" || exit 1
         (cd "$ui_x" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/new" || exit 1
         # A name without a link (new, or one cp -al refused) is changed by definition.
         (cd "$stage/ui" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/old" 2>/dev/null || :
