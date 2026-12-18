@@ -90,7 +90,8 @@ Item {
                 let w = t.parent
                 while (w && !(typeof w.scroll === "boolean" && typeof w.overflow === "boolean")) w = w.parent
                 if (!w) return
-                const tp = t.mapToItem(null, 0, 0), wp = w.mapToItem(null, 0, 0)
+                // In ArtistSong's own (logical) coordinates: the scene is scaled by UI Scale, the heights are not.
+                const tp = t.mapToItem(o, 0, 0), wp = w.mapToItem(o, 0, 0)
                 boxes[t.objectName] = {ty: tp.y, th: t.height, wy: wp.y, wh: w.height, size: t.font.pixelSize}
             }, new Set())
             const T = boxes.Deck_Title, A = boxes.Deck_Artist
@@ -100,7 +101,7 @@ Item {
             if (A && !inside(A)) ok = false
             if (T && A && T.wy + T.wh > A.wy + 0.5) ok = false
             const f = b => b ? "px=" + b.size + " text=" + Math.round(b.ty) + "+" + Math.round(b.th) + " line=" + Math.round(b.wy) + "+" + Math.round(b.wh) : "none"
-            say(tag + " FIT d" + o.deckIndex + " " + (ok ? "ok" : "FAIL") + " title " + f(T) + " | artist " + f(A))
+            say(tag + " FIT d" + o.deckIndex + " " + (ok ? "ok" : "FAIL") + " column=" + Math.round(o.height) + " title " + f(T) + " | artist " + f(A))
         }, new Set())
         say(tag + " FONTS H0=" + Style.fontH0.pixelSize + "/" + Style.fontH0.pointSize + " H1=" + Style.fontH1.pixelSize + "/" + Style.fontH1.pointSize
             + " H2=" + Style.fontH2.pixelSize + "/" + Style.fontH2.pointSize + " H3=" + Style.fontH3.pixelSize + "/" + Style.fontH3.pointSize)
