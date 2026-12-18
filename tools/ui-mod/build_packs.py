@@ -7022,6 +7022,7 @@ SERVICES_MAIN = """
 	property int scUsbPrepareDone: 0
 	property int scUsbPrepareTotal: 0
 	property string scUsbPrepareError: ""
+	readonly property bool scUsbSourceInputBlocked: scUsbPreparing && scUsbPrepareState !== "importing"
 	readonly property var scBrowseProp: Planck.getProperty("/GUI/ShowBrowseView")
 	function scBrowserVisible() {
 		return !!(root.scBrowseProp && root.scBrowseProp.translator && root.scBrowseProp.translator.state) ||
@@ -16561,7 +16562,7 @@ def edits(dev: bool):
         ],
         v + "BrowserSource/ConnectedSource.qml": [
             ("	currentIndex: -1\n", "	currentIndex: -1\n" + SOURCE_FOOTER),
-            ("		height: 108\n		leftPadding", '		height: connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText) ? 0 : 108\n		visible: !connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText)\n		enabled: !root.scUsbPreparing\n		Component.onCompleted: if (model.typeText === "Streaming" && (model.name === "TIDAL" || model.name === "Tidal")) connectedSource.scTidalRow = this\n		Component.onDestruction: if (connectedSource.scTidalRow === this) connectedSource.scTidalRow = null\n		leftPadding'),
+            ("		height: 108\n		leftPadding", '		height: connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText) ? 0 : 108\n		visible: !connectedSource.scHiddenSource(connectedSource.model.data(modelIndex, root.scSourceNameRole), model.name, model.typeText)\n		enabled: !root.scUsbSourceInputBlocked\n		Component.onCompleted: if (model.typeText === "Streaming" && (model.name === "TIDAL" || model.name === "Tidal")) connectedSource.scTidalRow = this\n		Component.onDestruction: if (connectedSource.scTidalRow === this) connectedSource.scTidalRow = null\n		leftPadding'),
             # Hidden stock streaming rows (e.g. "Tidal" at index 0, height 0) leave a
             # zero-height first section above "Demo" / "Cloud" sources; ListView then
             # oscillates currentSection <-> section.delegate.height inside updatePolish()
