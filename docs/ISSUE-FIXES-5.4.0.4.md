@@ -31,6 +31,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **#491 Dynamic PQT2 grids use a bounded global fit; on-demand wait capped at 75 ms; the Link serves the owner's staged row** | `pkg/enginedb`, `pkg/bridge`, `pkg/webui` (`rekordbox_owner_grid.go`), `rekordbox_stage.h` | 719 | `961441a83` (merge of `3024a21c2`); `720c43a4d`; owner grid `2cd470c1d`, `4523a9ede`, `f99e50059`, `313073d1f` | deck BPM read not checked (sandbox stalls before `SongLoaded` on main too) |
 | **Startup film (AAA), reviewed seams, version badge, EngineX firmware splash** | `tools/bootvid`, `tools/ui-mod` (`bootvid_hook.h`, `splash_anim.py`), `build_packs.py`, `build-release.sh`, `build-data-bundle.py`, `splash_tool.py` | 717, 730 | `4970f649a` (merge of `4f7374775`); hook `f0aebccd0` | real-Engine seam grabs on JP07, JC11 / SYSTEM ONE layout; the physical panel hand-over is owed (gap entry 57) |
 | **PR #495 (sklempert) and UI-scale lane: deck header keeps title and artist** | `build_packs.py` (shadow Loader) | 728–729 | `d3e0d4fdd` (cda4ce9a6, author Simon Klempert), `08e738ffe` (0bf521019) | real-Engine header renders on armhf boards; AZ04 by the static QML check; not checked on a deck |
+| **#496 4-deck view: title and artist fit without overlapping** | `build_packs.py` (4-deck header) | 745 | `7c5dc2ea5` (fd32a27d0); probe and tests `643efbd6b` (df682dfa0), `55ac49c81` (7eecc9fdc), `cb8a5a09c` (df21e5f30), `12efda2ec` (bebe61d28) | real-Engine deck-header probe (lines measured at every UI Scale, 2-deck and 4-deck); not checked on a deck |
 | **Color FX hand-over and start on all mixer models** | `engine_ui_hook.c`, `build_packs.py`, `i18n.tsv` | 726–727 | `ada6d8ca0` (merge of `7236298df`); hook `559678e15` | C tests native / armhf / ASan and RT budget; CPU of the off-centre wake not measured on a deck |
 | **#481 FX Off on Track Load on one-button FX boards; #475 SC LIVE 4 pad levels** | `build_packs.py` (controller QML) | 724–725 | `e254c0d6b` (merge of `9dbcad92e`) | JP21 real-Engine probes (`fx-led-sandbox.sh`, `PADLED … PASS`); LED levels not seen on hardware |
 | **#451 cold-boot sign-in, log export, Engine exit lines** | `engine-ui-guard`, `build_packs.py`, `pkg/webui/logs*.go`, `internal/cli` | 739–741 | `3526ccef1` (merge of `f56fd489f`) | cause read from the reported PRIME 4 G2 export; overlay / boot-safety / Go tests; not shown on a deck |
@@ -43,7 +44,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 
 - **#493 microphone reverb on SC LIVE 2 / SC LIVE 4**: the armhf Engine has the Mic FX classes but does not construct the processor on JP20 / JP21; an injected stock assignment does not create it. No change shipped (`docs/issue493-micreverb.md` on `lane/5404-micreverb`).
 - **#494 SSH password login**: waiting for the maintainer's decision.
-- Every wave-2 lane that misses the build: one line here with the reason.
+- Every other wave-2 lane is in the build (film, Color FX, SC LIVE 4 LEDs, UI-scale header with #496, AZ04 space, #451, MIXSTREAM PRO DVS jog/meters, rekordbox re-export playlists).
 
 ---
 
