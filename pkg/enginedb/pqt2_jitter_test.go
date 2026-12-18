@@ -332,6 +332,42 @@ func TestPQT2HandAuthoredDynamicNudgesStayExact(t *testing.T) {
 	}
 }
 
+func TestPQT2OnDemandKeepsSourceAnchors(t *testing.T) {
+	const sr = 44100.0
+	const n = 320
+	beats := make([]rekordbox.Beat, n)
+	pos := 500.0
+	for i := range beats {
+		bpm := 111.0 + 3.0*float64(i)/float64(n-1)
+		if i > 0 {
+			prev := 111.0 + 3.0*float64(i-1)/float64(n-1)
+			pos += 30000 * (1/bpm + 1/prev)
+		}
+		jitter := float64(i%3-1) * 4
+		us := uint64(math.Round((pos + jitter) * 1000))
+		beats[i] = rekordbox.Beat{Number: uint16(i%4 + 1), BPM: bpm, TimeMS: uint32(us / 1000), SubUS: uint16(us % 1000)}
+	}
+	a := &rekordbox.Analysis{Beats: beats, BeatSubUS: make([]uint16, n), PQT2Variable: true}
+	for i := range beats {
+		a.BeatSubUS[i] = beats[i].SubUS
+	}
+	p, err := EncodePerformanceOnDemand(rekordbox.Track{SampleRate: int(sr), Duration: 180}, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markers := testMarkers(t, p.Beats)[1]
+	if len(markers) != n {
+		t.Fatalf("on-demand markers = %d, want %d source anchors", len(markers), n)
+	}
+	got := interpolatedMarkers(markers, n)
+	for i, b := range beats {
+		want := sourceBeatMS(b) * sr / 1000
+		if math.Abs(got[i]-want) > 1e-6 {
+			t.Fatalf("on-demand beat %d moved %.6f samples", i, got[i]-want)
+		}
+	}
+}
+
 func makeJitteredPQT2(sr, bpm float64, count int, jitterUS func(i int) float64) (*rekordbox.Analysis, []float64) {
 	beats := make([]rekordbox.Beat, count)
 	sub := make([]uint16, count)

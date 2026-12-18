@@ -395,7 +395,8 @@ func dynamicTempoNeedsFit(beats []rekordbox.Beat, timesMS []float64) bool {
 // Each segment is at most 64 beats, has a Huber timing cost (10 ms scale), and
 // may move its shared endpoints by a 4 ms lattice in [-20,20] ms. A 30 ms hard
 // cap keeps every reconstructed beat close to rekordbox while the boundary cost
-// prefers bar starts. The offset state makes adjacent segments continuous.
+// prefers bar starts. Each segment is anchored at its source endpoints, so
+// adjacent segments are continuous without carrying a separate offset state.
 func dynamicBeatRuns(timesMS []float64, beats []rekordbox.Beat, sampleRate, offsetSamples float64) []beatRun {
 	const (
 		maxLen = 64
@@ -549,14 +550,22 @@ func OverviewMaxima(raw []byte) []byte {
 }
 
 func EncodePerformance(t rekordbox.Track, a *rekordbox.Analysis) (Performance, error) {
-	return encodePerformance(t, a, false)
+	return encodePerformance(t, a, false, true)
+}
+
+// EncodePerformanceOnDemand emits the source beat positions without the Rules 9
+// reconversion. It is used by direct-read/UI paths, where the request may be
+// waiting for this one track. Rules 9 fitting belongs to the background bridge
+// import, which publishes the converted library before the deck reads it.
+func EncodePerformanceOnDemand(t rekordbox.Track, a *rekordbox.Analysis) (Performance, error) {
+	return encodePerformance(t, a, false, false)
 }
 
 func encodeCuesOnly(t rekordbox.Track, cues []rekordbox.Cue) (Performance, error) {
-	return encodePerformance(t, &rekordbox.Analysis{Cues: cues}, true)
+	return encodePerformance(t, &rekordbox.Analysis{Cues: cues}, true, true)
 }
 
-func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) (Performance, error) {
+func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, reconvertGrid bool) (Performance, error) {
 	if a == nil {
 		a = &rekordbox.Analysis{}
 	}
@@ -625,7 +634,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		markers := make([]marker, 0, len(positions))
 		hasPQT2 := len(a.BeatSubUS) == len(a.Beats)
 		var runs []beatRun
-		if hasPQT2 && pqt2FourFour(a.Beats) {
+		if reconvertGrid && hasPQT2 && pqt2FourFour(a.Beats) {
 			timesMS := make([]float64, len(a.Beats))
 			for i, b := range a.Beats {
 				timesMS[i] = sourceBeatMS(b)
@@ -644,7 +653,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 					runs = pqt2StraightRuns(positions, tolSamples/3)
 				}
 			}
-		} else if !hasPQT2 && pqt2FourFour(a.Beats) && !variableTempoLabels(a.Beats) {
+		} else if reconvertGrid && !hasPQT2 && pqt2FourFour(a.Beats) && !variableTempoLabels(a.Beats) {
 			// PQTZ stores whole milliseconds. E21's 606-grid scan found the
 			// constant class within a 0.6 ms floor; retain edits and real tempo
 			// changes by collapsing only when the complete grid is one run.

@@ -668,7 +668,9 @@ func rbxStoreAnalysis(id int64, t rekordbox.Track, a *rekordbox.Analysis, source
 	if t.BPM == 0 && len(a.Beats) > 0 {
 		t.BPM = a.Beats[0].BPM
 	}
-	p, err := enginedb.EncodePerformance(t, a)
+	// This cache is refreshed from the stream/manifest path. Rules 9 conversion
+	// belongs to rb-bridge's background import, not a request that Engine waits on.
+	p, err := enginedb.EncodePerformanceOnDemand(t, a)
 	if err != nil || len(p.Beats) == 0 {
 		log.Printf("stream-sync: load track=%d provider=rekordbox step=analysis result=none error=%v", id, err)
 		return
@@ -864,7 +866,9 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 	}
 	var t rekordbox.Track
 	rbxApplyHeader(&t, info)
-	p, err := enginedb.EncodePerformance(t, &a)
+	// A loaded stream can call this refresh synchronously from the manifest
+	// request; preserve source anchors and leave Rules 9 fitting to rb-bridge.
+	p, err := enginedb.EncodePerformanceOnDemand(t, &a)
 	if err != nil {
 		return
 	}
