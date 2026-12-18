@@ -12832,7 +12832,13 @@ SMART_SYNC_MAIN = """
 					scDeckStateReq = x
 					x.onreadystatechange = function() {
 						if (x.readyState !== 4) return
-						if (scDeckStateReq === x) scDeckStateReq = null
+						// The Instantiator rebuilds this object when the deck list changes (4-deck consoles); an answer
+						// that arrives after that finds no deck state here to update (was a ReferenceError on JC11).
+						try {
+							if (scDeckStateReq === x) scDeckStateReq = null
+						} catch (e) {
+							return
+						}
 						if (x.status === 204) {
 							scAckKey = wantKey
 							if (scWantState + "|" + scWantFile !== scAckKey) scFlushDeckState()

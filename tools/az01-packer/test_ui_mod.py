@@ -26586,6 +26586,50 @@ console.log("OK_DECK_STATE");
     def test_deck_state_notifier_in_smart_sync_source(self):
         self._assert_notifier_behavior(bp.SMART_SYNC_MAIN)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_late_answer_after_the_deck_object_is_rebuilt_is_ignored(self):
+        # JC11 renders logged "EmbeddedMain.qml: ReferenceError: scDeckStateReq is not defined", four at once: the
+        # Instantiator (model root.scDeckList()) rebuilt the per-deck objects while their deck-state request was out,
+        # and each late answer ran in a scope that no longer resolves the object's properties. A late answer must be
+        # dropped quietly. The real scFlushDeckState runs inside `with (scope)`; the scope stops resolving the
+        # delegate's names once the object is "destroyed", as QML's does.
+        inst_m = re.search(
+            r"\t// BeatGridX loader-state bridge:[\s\S]*?"
+            r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+            bp.SMART_SYNC_MAIN,
+        )
+        self.assertIsNotNone(inst_m)
+        fn_flush = re.search(r"\t\t\tfunction scFlushDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", inst_m.group(1))
+        self.assertIsNotNone(fn_flush)
+        flush_js = "function scFlushDeckState() {" + fn_flush.group(1) + "\n}"
+        js = """
+const assert = require('node:assert/strict');
+const inFlight = [];
+globalThis.XMLHttpRequest = class {
+    open(m, url) { this.url = url; }
+    setRequestHeader() {}
+    send(body) { this.body = JSON.parse(body); inFlight.push(this); }
+    complete(status) { this.readyState = 4; this.status = status; this.onreadystatechange(); }
+};
+const timer = { restart() {}, stop() {} };
+let alive = true;
+const vars = { scWantState: "loading", scWantFile: "", scAckKey: "", scDeckStateSeq: 0, scDeckStateReq: null,
+    deckIdx: 3, scDeckStateRetryTimer: timer };
+const scope = new Proxy(vars, { has: (t, k) => alive && k in t });
+const flush = new Function("scope", "with (scope) { return " + %s + " }")(scope);
+flush();
+assert.equal(inFlight.length, 1);
+assert.equal(inFlight[0].body.deck, 3);
+alive = false; // the deck list changed: this deck object is gone while its request is out
+inFlight[0].complete(204); // must not throw
+alive = true;
+assert.equal(vars.scAckKey, "", "a dropped late answer changes nothing");
+console.log("OK_LATE_ANSWER");
+""" % json.dumps(flush_js)
+        proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK_LATE_ANSWER", proc.stdout)
+
     def test_deck_state_notifier_in_built_packs(self):
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
