@@ -17845,6 +17845,23 @@ assert.equal(scPhonoA, '0.316v');
         for ch in ("\u2060", "\u200d", "\ufeff", "\u200b"):
             self.assertNotIn(ch, text, hex(ord(ch)))
 
+    def test_our_prompts_carry_translated_ok_and_cancel_buttons(self):
+        # Stock Prompt.Ok / Prompt.Cancel flags show Engine's untranslated "Ok"; our own restart question and Stems notice name their buttons.
+        main = bp.SERVICES_MAIN
+        restart = main.split("function scRestartCall(query)")[1].split("prompt.finished.connect")[0]
+        self.assertIn('{text: root.scT("Cancel"), role: Prompt.RejectRole}', restart)
+        self.assertIn('{text: root.scT("OK"), role: Prompt.AcceptRole}', restart)
+        self.assertNotIn("Prompt.Ok", restart)
+        notice = main.split("function scReNotice(text, good)")[1].split("} catch")[0]
+        self.assertIn('options: [{text: scT("OK"), role: Prompt.AcceptRole}]', notice)
+        self.assertIn("@CANCEL_TEXT@", bp.ULTRA_MAIN)
+        self.assertIn("@OK_TEXT@", bp.ULTRA_MAIN)
+        self.assertNotIn("Prompt.Ok", bp.ULTRA_MAIN)
+        d = bp.load_dict()
+        for key in ("OK", "Cancel"):
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertNotEqual(d[key][lang], key, (key, lang))
+
     def test_layer_output_rows_use_the_color_fx_stepper(self):
         # Layer A/B Output moved to the Color FX-style stepper; the Phono confirm, mute and ramp stay as they were.
         for layer in ("A", "B"):

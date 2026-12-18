@@ -5211,7 +5211,10 @@ SERVICES_MAIN = """
 		const prompt = PlanckGUI.views.prompts.post({
 			type: Prompt.Warning,
 			message: root.scT("Restart Engine to apply? Playback will stop."),
-			options: Prompt.Cancel | Prompt.Ok
+			options: [
+				{text: root.scT("Cancel"), role: Prompt.RejectRole},
+				{text: root.scT("OK"), role: Prompt.AcceptRole}
+			]
 		})
 		prompt.finished.connect(function(r) {
 			if (r === Prompt.AcceptRole) scCall(query, function(reply, drained) {
@@ -9309,7 +9312,7 @@ SERVICES_MAIN = """
 	}
 	function scReNotice(text, good) {
 		try {
-			PlanckGUI.views.prompts.post({type: good ? Prompt.Info : Prompt.Warning, title: scT("Stems"), message: scT(text), options: Prompt.Ok})
+			PlanckGUI.views.prompts.post({type: good ? Prompt.Info : Prompt.Warning, title: scT("Stems"), message: scT(text), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
 		} catch (e) {
 			console.warn("EngineX stems analyze again: " + text)
 		}
@@ -22688,7 +22691,10 @@ ULTRA_MAIN = r"""
 		const prompt = PlanckGUI.views.prompts.post({
 			type: Prompt.Warning,
 			message: @RESTART_MSG@,
-			options: Prompt.Cancel | Prompt.Ok
+			options: [
+				{text: @CANCEL_TEXT@, role: Prompt.RejectRole},
+				{text: @OK_TEXT@, role: Prompt.AcceptRole}
+			]
 		})
 		prompt.finished.connect(function(r) {
 			if (r !== Prompt.AcceptRole) return
@@ -22853,10 +22859,12 @@ def main():
             (a.out / lang / ROOT / "img").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(splash, a.out / lang / ROOT / "img/SplashScreen.png")
         print(lang, len(files), "files")
+        cancel_text = json.dumps(table.get("Cancel", "Cancel"), ensure_ascii=False)
+        ok_text = json.dumps(table.get("OK", "OK"), ensure_ascii=False)
         restart_msg = json.dumps(table.get("Restart Engine to apply? Playback will stop.", "Restart Engine to apply? Playback will stop."), ensure_ascii=False)
         for rel, text in ultra_base.items():
             u_text = translate(text, table, skip, live=False)
-            u_text = u_text.replace("@LANG@", lang).replace("@RESTART_MSG@", restart_msg)
+            u_text = u_text.replace("@LANG@", lang).replace("@RESTART_MSG@", restart_msg).replace("@CANCEL_TEXT@", cancel_text).replace("@OK_TEXT@", ok_text)
             u_target = a.out / f"{lang}-ultra" / rel
             u_target.parent.mkdir(parents=True, exist_ok=True)
             u_target.write_text(u_text, encoding="utf-8")
