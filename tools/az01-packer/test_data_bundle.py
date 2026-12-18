@@ -1304,6 +1304,42 @@ exec REAL "$@"
                 self.assertEqual((outside / 'dir/x.qml').read_bytes(), b'keep me')
                 self.assertEqual((outside / 'Main.qml').stat().st_nlink, 1)
 
+    def test_451_power_cut_never_publishes_unsynced_files(self):
+        """#451: a failed or interrupted SYSTEM ONE update came back as the stock Engine.
+
+        ext4 commits a new file's name within seconds but its data only on writeback, so a power
+        cut can leave the rollback copy of the ALSA file, the loader hook, or the new bundle as
+        names with no data; the next boot then restores an empty ALSA file or loads an empty hook.
+        Each publishing step must come after a sync of what it publishes: the rollback record
+        (.install-old), the loader hook the ALSA file is switched to, and the new generation before
+        the commit gives up the previous one. 1e4926e27 never syncs.
+        """
+        log = self.tmp / 'durable.log'
+        ui_b = self.ui_tar({'packs/a/Main.qml': b'Item { B }', 'icons/x.svg': b'<svg/>'}, 'durable-b.tar.gz')
+        dest, _, res = self.install_pair('durable', self.ui, ui_b, shims={
+            'sync': f'echo sync >> {log}',
+            'mv': f'echo "mv $*" >> {log}',
+            'cp': f'echo "cp $*" >> {log}'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = log.read_text().splitlines()
+
+        def first(pred, what):
+            for i, line in enumerate(lines):
+                if pred(line):
+                    return i
+            self.fail(f'no {what} in {lines}')
+        publish = first(lambda l: l.startswith('mv ') and l.endswith('/.install-old') and '/rollback ' in l, 'rollback publish')
+        record = max(i for i, l in enumerate(lines[:publish]) if l.startswith('cp ') and '/rollback/' in l)
+        loader = first(lambda l: l.startswith('mv ') and '.libengine-ui-hook.so.new' in l, 'loader publish')
+        switch = first(lambda l: l.startswith('mv ') and '.99-enginex.conf.new' in l, 'ALSA switch')
+        commit = first(lambda l: l.startswith('mv ') and l.endswith('/.install-done'), 'commit')
+        self.assertIn('sync', lines[record + 1:publish], 'rollback record published before it was synced')
+        self.assertLess(loader, switch)
+        self.assertIn('sync', lines[loader + 1:switch], 'ALSA file switched to a loader hook that was not synced')
+        last_write = max(i for i, l in enumerate(lines[:commit]) if l.startswith(('mv ', 'cp ')))
+        self.assertIn('sync', lines[last_write + 1:commit], 'committed before the new generation was synced')
+        self.assertEqual((dest / 'ui/packs/a/Main.qml').read_bytes(), b'Item { B }')
+
     def test_451_extracted_ui_files_keep_archive_mode_and_mtime(self):
         """Changed and new UI files come out of the archive with its mode and mtime, not 0644 and now."""
         a = {'packs/a/Main.qml': (b'Item {}', 0o644, 1600000000)}

@@ -1305,6 +1305,12 @@ rm -rf "$ui_work"
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
 # Recovery trusts every file in .install-old. Do not publish even a partial
 # backup (e.g. after ENOSPC) until the marker and ALSA copies all succeeded.
+# #451: a power cut must not publish an empty file either. ext4 commits a new
+# file's name within seconds but its data only on writeback, so after a cut the
+# name can come back with no data: an empty ALSA file restored from the rollback
+# copy, or an ALSA file naming an empty hook, boots the stock Engine. Each step
+# below that makes new files reachable from the boot path syncs them first.
+durable() { sync -f "$dest" 2>/dev/null || sync; }
 old="$stage/rollback"
 mkdir -p "$old/ui" "$old/files/ui"
 for f in version.txt ui/.pack-version ui/.pack-id gen2-unlocked; do
@@ -1321,6 +1327,7 @@ if [ -f "$alsa_file" ]; then
 else
     : > "$old/files/alsa.absent"
 fi
+durable  # the rollback copies, and the staged generation the swap below publishes
 mv "$old" "$dest/.install-old"
 old="$dest/.install-old"
 trap 'swap_undo; rm -rf "$stage"' 0
@@ -1339,6 +1346,7 @@ loader="$dest/.boot-loader"
 mkdir -p "$loader" "$alsa_dest"
 cp lib/libengine-ui-hook.so "$loader/.libengine-ui-hook.so.new"
 mv "$loader/.libengine-ui-hook.so.new" "$loader/libengine-ui-hook.so"
+durable  # the loader hook, before the ALSA file names it
 sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$loader/libengine-ui-hook.so\"|" 99-enginex.conf > "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 for part in bundle ui/packs ui/icons ui/keyboard_layouts; do
@@ -1366,6 +1374,7 @@ sha256sum < ui-packs.tar | cut -d' ' -f1 > "$dest/ui/.pack-id"
 cp version.txt "$dest/version.txt"
 # Opens the *-Update.img upgrade path (screen OTA / USB stick); gen2-locked still wins.
 printf '1\n' > "$dest/gen2-unlocked"
+durable  # the new generation, before the previous one may go
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
 if [ -n "${need_base_upgrade:-}" ]; then
