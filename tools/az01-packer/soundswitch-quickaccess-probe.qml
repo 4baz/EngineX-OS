@@ -26,6 +26,16 @@ Item {
         probe.walk(win, function(o) { if (o.objectName === "StatusBar_SoundSwitchButton") b = o })
         return b
     }
+    function quickAccess(win) {
+        let v = "none"
+        probe.walk(win, function(o) { if (typeof o.scSoundSwitchQuickAccess !== "undefined") v = o.scSoundSwitchQuickAccess })
+        return v
+    }
+    function board(win) {
+        let v = "none"
+        probe.walk(win, function(o) { if (typeof o.scBoard !== "undefined") v = o.scBoard })
+        return v
+    }
     function viewState() {
         const p = Planck.getProperty("/GUI/SoundSwitchView")
         return p && p.translator ? p.translator.state : "none"
@@ -51,7 +61,9 @@ Item {
             const b = probe.findButton(win)
             if (probe.tick % 3 === 0)
                 console.log("SSQA-PROBE tick=" + probe.tick + " button=" + (b ? "present" : "absent") + " visible=" + (b ? b.visible : "-")
-                    + " size=" + (b ? b.width + "x" + b.height : "-") + " viewState=" + probe.viewState())
+                    + " size=" + (b ? b.width + "x" + b.height : "-") + " viewState=" + probe.viewState()
+                    + " soundSwitchIntegrated=" + (!!Config.integrations && !!Config.integrations.soundSwitch)
+                    + " quickAccess=" + probe.quickAccess(win) + " board=" + probe.board(win))
             if (@TAP@ && !probe.tapped && probe.tick >= 10) {
                 if (!b || !b.visible) { console.log("SSQA-PROBE TAP-FAIL button not visible"); probe.tapped = -1; return }
                 console.log("SSQA-PROBE TAP before=" + probe.viewState())
