@@ -1049,9 +1049,9 @@ $('tgBackfillBtn').onclick=()=>action(async()=>{const active=$('tgBackfillBtn').
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
 $('instantStems').onchange=()=>{const el=$('instantStems'),next=el.checked;el.disabled=true;action(async()=>{try{await setInstantStems(next)}finally{await refreshInstantStems().catch(()=>{})}})};
 $('analyzer').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({analyzer:$('analyzer').value}),{method:'POST'}))});
-function perfDialog(pm,restart){return new Promise(resolve=>{const d=$('perfDlg');const cap=pm==='club'?'Club':pm==='minimal'?'Minimal':pm==='ultra'?'Ultra':'';const warn=!!cap;
- $('perfDlgTitle').textContent=warn?t('perfAsk'+cap):t('restartAsk');
- $('perfDlgBody').textContent=warn?t('perfBody'+cap)+'\n'+t('perfBack'):'';$('perfDlgBody').hidden=!warn;
+function perfDialog(pm,restart){return new Promise(resolve=>{const d=$('perfDlg');const K={club:['perfAskClub','perfBodyClub'],minimal:['perfAskMinimal','perfBodyMinimal'],ultra:['perfAskUltra','perfBodyUltra']}[pm];const warn=!!K;
+ $('perfDlgTitle').textContent=warn?t(K[0]):t('restartAsk');
+ $('perfDlgBody').textContent=warn?t(K[1])+'\n'+t('perfBack'):'';$('perfDlgBody').hidden=!warn;
  $('perfDlgRestartRow').hidden=!(warn&&restart);$('perfDlgRestart').checked=true;
  $('perfDlgYes').textContent=t(warn?'perfSwitch':'perfRestart');$('perfDlgNo').textContent=t(warn?'perfCancel':'perfLater');
  let done=false;const fin=r=>{if(done)return;done=true;if(d.open)d.close();resolve(r)};

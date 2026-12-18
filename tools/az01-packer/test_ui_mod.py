@@ -17845,7 +17845,8 @@ assert.equal(scPhonoA, '0.316v');
             block = bp.PLAYBACK_ENTRIES.split(f'text: "Layer {layer} Output"')[1].split("EntryBase.ListEntry {")[0]
             self.assertIn("scEngineXStepper: true", block, layer)
             self.assertIn(f'root.scConfirmPhono("{layer}", ids[index])', block)
-        self.assertIn('"Layer A Output"', "".join(bp._STEPPER_LABELS))
+        self.assertIn("Layer A Output", bp._STEPPER_LABELS)
+        self.assertIn("Layer B Output", bp._STEPPER_LABELS)
         self.assertNotIn("Performance Mode", bp._STEPPER_LABELS)
         self.assertNotIn("scEngineXStepper", bp.PERFORMANCE_MODE_ENTRY)
 
@@ -17895,7 +17896,7 @@ calls = []; scPerformanceMode = 'standard'; answer = Prompt.RejectRole;
 scSetPerformanceMode('club');
 assert.equal(posted.length, 1); assert.equal(posted[0].title, 'Switch to Club?');
 assert.deepEqual(posted[0].options.map(o => o.text), ['Cancel', 'Switch']);
-assert.equal(posted[0].p.message.split('\n').length, 3);
+assert.equal(posted[0].p.message.split('\\n').length, 3);
 assert.match(posted[0].p.message, /Switch back any time in Settings/);
 assert.equal(calls.length, 0); assert.equal(restarts.length, 0); assert.equal(scPerformanceMode, 'standard');
 // Switch changes it; Minimal and Ultra restart.
@@ -17903,7 +17904,7 @@ answer = Prompt.AcceptRole;
 scSetPerformanceMode('club'); assert.deepEqual(calls, ['performanceMode=club']);
 scPerformanceMode = 'standard'; scSetPerformanceMode('minimal'); assert.deepEqual(restarts, ['performanceMode=minimal']);
 scPerformanceMode = 'standard'; scSetPerformanceMode('ultra'); assert.deepEqual(restarts, ['performanceMode=minimal', 'performanceMode=ultra']);
-assert.match(posted[2].p.message, /Engine restarts\./);
+assert.match(posted[3].p.message, /Engine restarts\\./);
 // A prompt that cannot be shown fails closed.
 calls = []; restarts = []; scPerformanceMode = 'standard';
 postImpl = () => {{ throw new Error('boom'); }};
