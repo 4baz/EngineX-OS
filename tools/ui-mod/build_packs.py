@@ -16032,6 +16032,30 @@ class PatchDict(dict):
 
 # #463: read the actual mixer mode, including changes made with SHIFT+CUE.
 # A two-column grid keeps the width constant on four-channel mixers.
+# Quick access to the stock SoundSwitch / Lighting view. A new file cannot be added to the stock resources (only
+# existing files are replaced), so the button is written inline in LegacyStatusBar.
+SOUNDSWITCH_BUTTON = """            Compounds.StatusBarButton {
+                id: soundSwitchQuickAccess
+                objectName: "StatusBar_SoundSwitchButton"
+                readonly property var soundSwitchView: Planck.getProperty("/GUI/SoundSwitchView")
+                visible: typeof root !== "undefined" && root && !!root.scSoundSwitchQuickAccess
+                    && !!Config.integrations && !!Config.integrations.soundSwitch
+                    && root.scBoard !== "JP20" && root.scBoard !== "JP21"
+                dividerVisible: statusBar.dividersVisible
+                iconSize: 48
+                iconItem: Image {
+                    source: Qt.resolvedUrl("Indicators/img/icon_soundswitch.png")
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                }
+                onClicked: {
+                    const controlCenter = PlanckGUI.views.controlCenter
+                    if (controlCenter) controlCenter.close()
+                    if (soundSwitchView && soundSwitchView.translator) soundSwitchView.translator.state = true
+                }
+            }
+"""
+
 EQ_BADGES = """            Grid {
                 objectName: "EngineX_ChannelModes"
                 visible: typeof root !== "undefined" && root && root.scHasStemsEq && !root.scOff("stems-eq")
@@ -17482,10 +17506,11 @@ def edits(dev: bool):
         # hasTransitionFx && !hasHardwareFaderFxButtons); UPFADER_ECHO_TILE hides itself there,
         # while Settings -> Mixer keeps Off / All Faders / Upfader Only synced with it.
         v + "StatusBar/LegacyStatusBar.qml": [
+            ("import \"Indicators\"\n", "import \"Indicators\"\nimport UIKit.Compounds 1.0 as Compounds\n"),
             ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null",
              EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stems || null"),
             ("            BluetoothIndicator {\n                dividerVisible: statusBar.dividersVisible\n            }\n            WifiIndicator {",
-             "            BluetoothIndicator {\n                dividerVisible: statusBar.dividersVisible\n            }\n            SoundSwitchButton {\n                dividerVisible: statusBar.dividersVisible\n            }\n            WifiIndicator {")],
+             "            BluetoothIndicator {\n                dividerVisible: statusBar.dividersVisible\n            }\n" + SOUNDSWITCH_BUTTON + "            WifiIndicator {")],
         v + "StatusBar/SideScreenStatusBar.qml": [
             ("            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null",
              EQ_BADGES + "            ChannelSoftTakeOverIndicator {\n                stemsView: PlanckGUI.views.stemsLeft || null")],
@@ -20780,32 +20805,6 @@ def edits(dev: bool):
     for rel, fixes in scaled.items():
         assert not isinstance(out.get(rel), str), rel
         out.setdefault(rel, []).extend(fixes)
-    out[v + "StatusBar/Buttons/SoundSwitchButton.qml"] = '''import QtQuick 2.12
-import Planck 1.0
-import EngineOS.UI.Style 1.0
-import UIKit.Elements 1.0
-import UIKit.Compounds 1.0
-
-StatusBarButton {
-    id: soundSwitchButton
-    objectName: "StatusBar_SoundSwitchButton"
-    readonly property var soundSwitchView: Planck.getProperty("/GUI/SoundSwitchView")
-    readonly property bool supported: !!Config.integrations && !!Config.integrations.soundSwitch
-    readonly property bool dedicatedLightingButtons: typeof root !== "undefined" && root && (root.scBoard === "JP20" || root.scBoard === "JP21")
-    visible: supported && !dedicatedLightingButtons && typeof root !== "undefined" && root && !!root.scSoundSwitchQuickAccess
-    iconSize: 48
-    iconItem: Image {
-        source: Qt.resolvedUrl("../Indicators/img/icon_soundswitch.png")
-        fillMode: Image.PreserveAspectFit
-        smooth: true
-    }
-    onClicked: {
-        const controlCenter = PlanckGUI.views.controlCenter
-        if (controlCenter) controlCenter.close()
-        if (soundSwitchView && soundSwitchView.translator) soundSwitchView.translator.state = true
-    }
-}
-'''
     for rel, fixes in legacy_qml_fixes().items():
         assert not isinstance(out.get(rel), str), rel  # a whole-file replacement already owns it
         out.setdefault(rel, []).extend(fixes)
