@@ -22787,7 +22787,8 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn("scCompactRowWidth: (scNeed.length === scCount ? scNeed.reduce", le_src)
         self.assertIn("id: scControlLoader", le_src)
         self.assertIn("scRightReserve: entry.width > 0 ? Math.max(scControlLoader.width", le_src)
-        self.assertIn("+ entry.rightMargin + 16", le_src)
+        self.assertIn("scFixedRowWidth)) + 16 : 0", le_src)  # the label's parent already has the 24 px margin
+        self.assertNotIn("entry.rightMargin + 16", le_src)
         self.assertIn("x: control.width - width", le_src)
 
         cc_rel = "Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml"
@@ -22968,7 +22969,8 @@ class ColorFxPerSweepTypeTest(unittest.TestCase):
         self.assertIn("scNeed.length === scCount ? scNeed.reduce", list_patch)
         self.assertIn("id: scControlLoader", list_patch)
         self.assertIn("Math.max(scControlLoader.width", list_patch)
-        self.assertIn("+ entry.rightMargin + 16", list_patch)
+        self.assertIn("scFixedRowWidth)) + 16 : 0", list_patch)  # the label's parent already has the 24 px margin
+        self.assertNotIn("entry.rightMargin + 16", list_patch)
         self.assertIn("scRightReserve: entry.width > 0", list_patch)
 
     def test_usb_profile_include_checkbox_uses_light_text(self):

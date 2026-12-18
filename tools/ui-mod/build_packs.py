@@ -16367,7 +16367,9 @@ def edits(dev: bool):
              "    readonly property real scSpinWidth: Math.min(Math.floor(scLineWidth), scSpinNeed)\n"
              "    scLineShift: scStacked ? PrefsComponentSizes.Heights.Default / 2 : 0\n"
              "    Layout.preferredHeight: scStacked ? 2 * PrefsComponentSizes.Heights.Default : PrefsComponentSizes.Heights.Default\n"
-             "    scRightReserve: entry.width > 0 ? Math.max(scControlLoader.width, scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + entry.rightMargin + 16 : 0\n"
+             # The label sits in an item with 24 px margins, the same 24 as the control's rightMargin: the reserve is the control's
+             # own width (never less than the loaded one) plus the 16 px gap, exactly what scLabelCut assumes when it decides to stack.
+             "    scRightReserve: entry.width > 0 ? Math.max(scControlLoader.width, scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
              "    property int style: scUseSpinBox ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n"),
             ("    Loader {\n        anchors {\n", "    Loader {\n        id: scControlLoader\n        anchors {\n"),
             ("import QtQuick 2.12\n", "import QtQuick 2.12\nimport QtQuick.Layouts 1.12\n"),
