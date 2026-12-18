@@ -554,17 +554,21 @@ func rbxMarkLoading() {
 
 // rbxWriteAnalysis writes track id's analysis (the gateway's id, the one in Engine's uri)
 // for rekordbox track tid of the library ip (a computer, or a player's medium), whose audio is file.
-func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath, file string) {
+// overNFS: the load reached the track over the source's NFS export (rbxPrepare decides it, so this
+// job, which outlives the request, reads no share or mount state); only then is the volume asked for
+// the owner's grid.
+func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath, file string, overNFS bool) {
 	defer rbxAnalysisJobs.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	// A cached analysis stays unless the owner's library row has changed kind since it was written
 	// (rb-bridge's background import wrote the Rules 9 grid, or the row no longer holds it): this
 	// load then gets the grid the owner's row holds now (rekordbox_owner_grid.go).
+	ownerFitted := func() bool { return overNFS && rbxSnapshotFitted(rbxOwnerSnapshot(ctx, ip), ip, rbPath) }
 	replace := false
 	if rbxAnalysisReady(id) {
 		stamp, _ := os.ReadFile(rbxAnalysisPath(id) + ".source")
-		if _, cachedFitted := rbxReadSourceStamp(stamp); g.rbxOwnerFitted(ctx, ip, rbPath) == cachedFitted {
+		if _, cachedFitted := rbxReadSourceStamp(stamp); ownerFitted() == cachedFitted {
 			return
 		}
 		replace = true
@@ -586,7 +590,7 @@ func (g *tidalGateway) rbxWriteAnalysis(id int64, ip string, tid uint32, rbPath,
 	rbxSession.Unlock()
 	rbxHeader(file, &t)
 	_, slot := rbxMedia(ip)
-	rbxStoreAnalysisAs(id, t, a, source, slot == 0, g.rbxOwnerFitted(ctx, ip, rbPath), replace)
+	rbxStoreAnalysisAs(id, t, a, source, slot == 0, ownerFitted(), replace)
 }
 
 func rbxAnalysisPath(id int64) string {

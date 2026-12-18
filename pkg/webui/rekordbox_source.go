@@ -789,9 +789,10 @@ func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (
 	// ready for most tracks; a load it did not reach waits for its own, within bounds.
 	rbxAnalysisJobs.Add(1)
 	written := make(chan struct{})
+	overNFS := via == "nfs" // decided here: the job never reads the share and mount state
 	go func() {
 		defer close(written)
-		g.rbxWriteAnalysis(id, parts[1], uint32(tid), rbPath, file)
+		g.rbxWriteAnalysis(id, parts[1], uint32(tid), rbPath, file, overNFS)
 	}()
 	select {
 	case <-written:
