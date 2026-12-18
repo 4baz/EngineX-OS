@@ -21,6 +21,10 @@
 #   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA=on: set the stock Engine Lighting switch before the shot (the quick access icon is shown only while it is on)
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
+#   DOC_SHOT_GEN2              (set by itself for an official AZ0x image such as fw-5.4.0/SCLIVE4-5.4.0-Update.img) hook, identity fixture
+#                              and suite come from this checkout; DOC_SHOT_SUITE is copied into the sandbox
+#   DOC_SHOT_VIEW=4d           With DOC_SHOT_DECK_HEADER: the stock four-deck view (deck count 4) instead of two decks
+#   DOC_SHOT_TRACK_DIR=dir     With a second-generation image: *.wav files copied to /data/music and the sandbox ALSA null card (tracks can load)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
 #   DOC_SHOT_SCREEN_WIDTH / DOC_SHOT_SCREEN_HEIGHT   Screen size (default 1280x800); 800x1280 is the portrait SYSTEM ONE
 #   DOC_SHOT_CONSOLE_HEIGHT=6600   Height in CSS pixels of the Web Console window (default 6600: the page is taller since the Stems Manager)
@@ -195,7 +199,7 @@ PY
     printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\",\\"refreshToken\\":\\"enginex\\"}"\n}\n' > "$R/data/StreamingAccounts.json"
 
     # Console shots: serve the console of the suite built from this checkout.
-    if [ -n "${DOC_SHOT_SUITE:-}" ]; then
+    if [ -n "${DOC_SHOT_SUITE:-}" ] && [ "${DOC_SHOT_GEN2:-0}" != 1 ]; then
         mount --bind "$DOC_SHOT_SUITE" "$R/usr/local/bin/stream-sync"
     fi
 
@@ -206,10 +210,40 @@ PY
         python3 -I "$REPO/tools/az01-packer/doc-shots-stems-fixture.py" "$R"
     fi
 
+    # The sandbox ALSA null card's output channels: a player's 4, an all-in-one's mixer 8 (as layer-switch-sandbox.sh); with 4 an
+    # all-in-one's Engine never finishes loading a track.
+    case "${DOC_SHOT_BOARD:-JP07}" in JP07|JP08|JP13|JP14) SBX_OUTS=4 ;; *) SBX_OUTS=8 ;; esac
+    SBX_OUTS=${DOC_SHOT_SBX_OUT:-$SBX_OUTS}
+    # The card name the device manager matches: PRIME 4 (JC11) names its card "PRIME 4 Audio" (as dvs-sandbox.sh); with the board code
+    # Engine finds no audio device there and never loads a track.
+    case "${DOC_SHOT_BOARD:-JP07}" in JC11) SBX_CARDNAME="PRIME 4 Audio" ;; *) SBX_CARDNAME=${DOC_SHOT_BOARD:-JP07} ;; esac
+    SBX_CARDNAME=${DOC_SHOT_SBX_CARD:-$SBX_CARDNAME}
+
+    # Second-generation model (DOC_SHOT_GEN2): the stock rootfs has no hook, no suite and no identity; stage them in a tmpfs.
+    PRELOAD=/etc/enginex/libengine-ui-hook.so
+    SYNC_BIN=/usr/local/bin/stream-sync
+    if [ "${DOC_SHOT_GEN2:-0}" = 1 ]; then
+        [ -d "$R/mnt" ] || { echo "FAIL: the image has no /mnt" >&2; exit 1; }
+        mount -t tmpfs tmpfs "$R/mnt"
+        mkdir -p "$R/mnt/gen2"
+        cp "$W"/gen2/* "$R/mnt/gen2/"
+        PRELOAD=/mnt/gen2/gen2-identity.so:/mnt/gen2/libengine-ui-hook.so
+        [ ! -f "$W/gen2/alsa-null-fixture.so" ] || PRELOAD=$PRELOAD:/mnt/gen2/alsa-null-fixture.so
+        [ -z "${DOC_SHOT_SUITE:-}" ] || { cp "$DOC_SHOT_SUITE" "$R/mnt/gen2/stream-sync"; chmod 755 "$R/mnt/gen2/stream-sync"; SYNC_BIN=/mnt/gen2/stream-sync; }
+    fi
+
+    # Tracks and the sandbox ALSA null card (DOC_SHOT_DECK_HEADER): staged for first-generation images too
+    if [ -n "${DOC_SHOT_TRACK_DIR:-}" ]; then
+        mkdir -p "$R/data/music"; cp "$DOC_SHOT_TRACK_DIR"/*.wav "$R/data/music/"
+        if [ "${DOC_SHOT_GEN2:-0}" != 1 ] && [ -f "$W/gen2/alsa-null-fixture.so" ]; then
+            cp "$W/gen2/alsa-null-fixture.so" "$R/tmp/alsa-null-fixture.so"; PRELOAD=$PRELOAD:/tmp/alsa-null-fixture.so
+        fi
+    fi
+
     # Start stream-sync
     mkdir -p "$R/tmp/home"
     [ "${DOC_SHOT_PAGE_SHOTS:-0}" != 1 ] || mkdir -p "$R/tmp/probe-shots"
-    chroot "$R" /usr/local/bin/stream-sync --listen :8080 --cpu 3 > "$W/stream-sync.log" 2>&1 &
+    chroot "$R" $SYNC_BIN --listen :8080 --cpu 3 > "$W/stream-sync.log" 2>&1 &
     SYNC_PID=$!
 
     # Wait for stream-sync to be ready
@@ -267,12 +301,13 @@ PY
     fi
 
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
-    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ]; then
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOME=/tmp/home \
             LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib \
-            LD_PRELOAD=/etc/enginex/libengine-ui-hook.so \
+            LD_PRELOAD=$PRELOAD \
+            "SBX_CARD=$SBX_CARDNAME" SBX_OUT=$SBX_OUTS SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 \
             QT_QPA_PLATFORM=eglfs \
             QT_QPA_EGLFS_INTEGRATION=eglfs_kms \
             LIBGL_ALWAYS_SOFTWARE=1 \
@@ -281,7 +316,7 @@ PY
             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
-            if [ -s "$R/tmp/shot.png" ] && grep -aEq '(OVERLAP|TAPPV|SSQA)-PROBE SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
                 sleep 0.5
                 kill "$ENG_PID" 2>/dev/null || true
                 break
@@ -290,7 +325,7 @@ PY
         done
         wait "$ENG_PID" 2>/dev/null || true
     else
-        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i             PATH=/usr/bin:/bin:/usr/sbin:/sbin             HOME=/tmp/home             LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib             LD_PRELOAD=/etc/enginex/libengine-ui-hook.so             QT_QPA_PLATFORM=eglfs             QT_QPA_EGLFS_INTEGRATION=eglfs_kms             LIBGL_ALWAYS_SOFTWARE=1             QML_DISABLE_DISK_CACHE=1             MALLOC_ARENA_MAX=1             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 || true
+        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i             PATH=/usr/bin:/bin:/usr/sbin:/sbin             HOME=/tmp/home             LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib             LD_PRELOAD=$PRELOAD             "SBX_CARD=$SBX_CARDNAME" SBX_OUT=$SBX_OUTS SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1             QT_QPA_PLATFORM=eglfs             QT_QPA_EGLFS_INTEGRATION=eglfs_kms             LIBGL_ALWAYS_SOFTWARE=1             QML_DISABLE_DISK_CACHE=1             MALLOC_ARENA_MAX=1             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 || true
     fi
 
     kill "$SYNC_PID" 2>/dev/null || true
@@ -320,7 +355,29 @@ mkdir -p "$W/tls" "$W/mock" "$W/packs" "$W/raw"
 trap 'rm -rf "$W" 2>/dev/null || true' EXIT
 
 echo "==> Unpacking image $IMG..."
-if [ "$(dd if="$IMG" bs=1 count=8 2>/dev/null)" = "ENGINEX_" ]
+if [ "$(dd if="$IMG" bs=1 count=4 2>/dev/null)" = "AZ0x" ]
+then
+    # DOC_SHOT_GEN2=1: the official image of a second-generation model (its rootfs stays stock; EngineX only adds the UI hook and
+    # the UI pack under /data on a real deck). The hook and a sandbox-only identity fixture come from this checkout.
+    python3 - "$REPO" "$IMG" "$W/image" <<'PY'
+import gzip, importlib.util, lzma, subprocess, sys
+from pathlib import Path
+repo, image, out = map(Path, sys.argv[1:])
+spec = importlib.util.spec_from_file_location('az0x', repo/'tools/az01-packer/az0x_packer.py')
+az0x = importlib.util.module_from_spec(spec); spec.loader.exec_module(az0x)
+with open(image, 'rb') as f:
+    head = f.read(az0x.HEADER_SIZE)
+    r = next(r for r in az0x.parse_header(head)['records'] if r['name'] == 'rootfs')
+    f.seek(r['offset']); payload = f.read(r['size'])
+out.mkdir(parents=True)
+if payload.startswith(b'\xfd7zXZ\0'): data = lzma.decompress(payload)
+elif payload.startswith(b'\x28\xb5\x2f\xfd'): data = subprocess.run(['zstd', '-dc'], input=payload, capture_output=True, check=True).stdout
+elif payload.startswith(b'\x1f\x8b'): data = gzip.decompress(payload)
+else: data = payload
+(out/'rootfs.ext2').write_bytes(data)
+PY
+    export DOC_SHOT_GEN2=1
+elif [ "$(dd if="$IMG" bs=1 count=8 2>/dev/null)" = "ENGINEX_" ]
 then
     python3 - "$REPO" "$IMG" "$W/image" <<'PY'
 import gzip, importlib.util, lzma, sys
@@ -336,12 +393,23 @@ PY
 else
     python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$IMG" --output "$W/image" > "$W/unpack.json"
 fi
+if [ "${DOC_SHOT_GEN2:-0}" = 1 ]; then
+    mkdir -p "$W/gen2"
+    command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "Error: arm-linux-gnueabihf-gcc is required for a second-generation model" >&2; exit 1; }
+    arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+    cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/gen2/libengine-ui-hook.so"
+    # Engine only loads and plays tracks with an audio card: the sandbox-only ALSA null card (DOC_SHOT_TRACK_DIR)
+    if [ -n "${DOC_SHOT_TRACK_DIR:-}" ]; then
+        arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/gen2/alsa-null-fixture.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
+    fi
+fi
 IMG_EXT2=$W/image/rootfs.ext2
 [ -f "$IMG_EXT2" ] || { echo "Error: unpacked rootfs.ext2 not found" >&2; exit 1; }
 
 # /etc/enginex since 5.3.0.5 (#234); use the migration reader for older images.
 CURR_VERSION=$(debugfs -R "cat /etc/enginex/version.txt" "$IMG_EXT2" 2>/dev/null | grep -E '^[0-9]' | head -1 || true)
 [ -n "$CURR_VERSION" ] || CURR_VERSION=$(debugfs -R "cat ${LEGACY_INPUTS[1]}/version.txt" "$IMG_EXT2" 2>/dev/null | grep -E '^[0-9]' | head -1 || true)
+[ -n "$CURR_VERSION" ] || CURR_VERSION=$(cat "$REPO/rootfs-overlay/etc/enginex/version.txt" 2>/dev/null || echo 5.4.0.3)
 echo "Detected current version in image: $CURR_VERSION (mock next: $NEXTV)"
 
 echo "==> Building language packs..."
@@ -464,6 +532,38 @@ PY
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-ssqa-$DOC_SHOT_SSQA.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; cp "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR/engine-$pack-ssqa-$DOC_SHOT_SSQA.log" 2>/dev/null || true; }
     done
     [ "$status" = 0 ] && echo "PASS: SoundSwitch quick access $DOC_SHOT_SSQA" || echo "FAIL: SoundSwitch quick access $DOC_SHOT_SSQA"
+    exit "$status"
+fi
+
+# Deck headers at a UI Scale with a long title and artist loaded on every deck (DOC_SHOT_DECK_HEADER=1, DOC_SHOT_DECKS=2|4,
+# DOC_SHOT_UI_SCALE=75..110, DOC_SHOT_SCREEN_WIDTH/HEIGHT of the model). Passes when the screen is saved and no QML type fails;
+# the title widths are in the DECKHDR log lines, the picture is for a person (and a test reads the lines).
+if [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ]; then
+    echo "==> Deck headers ${DOC_SHOT_BOARD:-JP07} at UI Scale ${DOC_SHOT_UI_SCALE:-100} with ${DOC_SHOT_DECKS:-2} decks loaded..."
+    export DOC_SHOT_TRACK_DIR=${DOC_SHOT_TRACK_DIR:-$W/tracks}
+    [ -d "$DOC_SHOT_TRACK_DIR" ] || python3 -I "$REPO/tools/az01-packer/deck-header-fixture.py" "$DOC_SHOT_TRACK_DIR"
+    # Engine only loads and plays tracks with an audio card: the sandbox-only ALSA null card (staged by --render-one)
+    mkdir -p "$W/gen2"
+    arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/gen2/alsa-null-fixture.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
+    DECKHDR_PROPS=${DOC_SHOT_SET_PROPS:-}; [ -n "$DECKHDR_PROPS" ] || DECKHDR_PROPS='{}'
+    python3 -I - "$REPO/tools/az01-packer/deck-header-probe.qml" "$W/probe.qml" "$DOC_SHOT_TRACK_DIR" "${DOC_SHOT_DECKS:-2}" "$DECKHDR_PROPS" <<'PY'
+import json, sys
+from pathlib import Path
+src, dst, tracks, decks, props = sys.argv[1:]
+json.loads(props)
+files = ["file:///data/music/" + p.name for p in sorted(Path(tracks).glob("hdr-*.wav"))]
+assert len(files) >= int(decks)
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TRACKS@", json.dumps(files)).replace("@DECKS@", decks).replace("@SETPROPS@", props).replace("@VIEW@", __import__("os").environ.get("DOC_SHOT_VIEW", "2d")).replace("@DUMP@", "true" if __import__("os").environ.get("DOC_SHOT_DUMP") else "false"))
+PY
+    status=0
+    for pack in ${DOC_SHOT_PACKS:-en}; do
+        DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-200} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-deckhdr.png" || status=1
+        grep -a 'DECKHDR' "$W/engine-$pack.log" | grep -v 'tick=\|names deck' | sed "s/^/$pack: /" | cut -c1-230 || true
+        grep -aq 'DECKHDR SHOT-SAVED' "$W/engine-$pack.log" || status=1
+        ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|ReferenceError|TypeError' "$W/engine-$pack.log" || status=1
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-deckhdr.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; cp "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR/engine-$pack-deckhdr.log" 2>/dev/null || true; }
+    done
+    [ "$status" = 0 ] && echo "PASS: deck headers rendered" || echo "FAIL: deck headers"
     exit "$status"
 fi
 
