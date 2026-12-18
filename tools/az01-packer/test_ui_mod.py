@@ -11425,6 +11425,10 @@ class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
                         self.assertIn('root.scBoard !== "JP20" && root.scBoard !== "JP21"', status)
                         self.assertIn('Planck.getProperty("/GUI/SoundSwitchView")', status)
                         self.assertIn('soundSwitchView.translator.state = true', status)
+                        # The look follows the property the stock Lighting tile and Preferences switch read.
+                        self.assertIn('Planck.getProperty("/GUI/SoundSwitchViewEnabled")', status)
+                        self.assertIn('readonly property bool lightingOn: !!soundSwitchEnabled && !!soundSwitchEnabled.translator && !!soundSwitchEnabled.translator.state', status)
+                        self.assertIn('opacity: soundSwitchQuickAccess.lightingOn ? 1.0 : 0.35', status)
                         self.assertIn('text: "SoundSwitch Quick Access"', bp.SERVICES_ENTRIES)
         self.assertNotIn('engineLighting=', (REPO / "pkg/webui/index.html").read_text())
         self.assertNotIn('engineLighting=', bp.SERVICES_ENTRIES)

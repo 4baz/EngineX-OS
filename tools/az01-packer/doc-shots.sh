@@ -18,6 +18,7 @@
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
 #   DOC_SHOT_SSQA=on|off|tap   Top bar with the SoundSwitch quick access on or off (one shot per language), or a tap on the button and
 #                              a check that the stock SoundSwitch view opens; use DOC_SHOT_BOARD=JC11 and DOC_SHOT_PACKS="en zh-Hans"
+#   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA: set the stock Engine Lighting switch before the shot (the quick access icon follows it)
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
@@ -411,11 +412,12 @@ if [ -n "${DOC_SHOT_SSQA:-}" ]; then
         *) echo "Error: DOC_SHOT_SSQA is on, off or tap" >&2; exit 1 ;;
     esac
     tap=false; [ "$DOC_SHOT_SSQA" != tap ] || tap=true
-    python3 -I - "$REPO/tools/az01-packer/soundswitch-quickaccess-probe.qml" "$W/probe.qml" "$props" "$tap" <<'PY'
+    python3 -I - "$REPO/tools/az01-packer/soundswitch-quickaccess-probe.qml" "$W/probe.qml" "$props" "$tap" "${DOC_SHOT_LIGHTING:-}" <<'PY'
 import json, sys
-src, dst, props, tap = sys.argv[1:]
+src, dst, props, tap, lighting = sys.argv[1:]
 json.loads(props)
-open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@SETPROPS@", props).replace("@TAP@", tap))
+assert lighting in ("", "on", "off")
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@SETPROPS@", props).replace("@TAP@", tap).replace("@LIGHTING@", lighting))
 PY
     status=0
     for pack in ${DOC_SHOT_PACKS:-en zh-Hans}; do

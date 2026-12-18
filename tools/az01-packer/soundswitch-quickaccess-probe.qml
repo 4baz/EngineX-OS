@@ -57,6 +57,11 @@ Item {
                 if (o.objectName === "NextButton" && typeof o.clicked === "function") o.clicked()
             })
             if (!probe.tapped) probe.setProps(win)
+            // @LIGHTING@: "on" or "off" sets the stock Engine Lighting switch before the shot; "" leaves it alone.
+            if ("@LIGHTING@" !== "" && "@LIGHTING@" !== "@" + "LIGHTING@") {
+                const ssEn = Planck.getProperty("/GUI/SoundSwitchViewEnabled")
+                if (ssEn && ssEn.translator) ssEn.translator.state = ("@LIGHTING@" === "on")
+            }
             // The button sits in the player view's top bar, next to Bluetooth; the sandbox opens on the browse view.
             if (probe.tick >= 4) Planck.getProperty("/GUI/ShowBrowseView").translator.state = false
             const b = probe.findButton(win)
@@ -68,6 +73,7 @@ Item {
             if (probe.tick % 3 === 0)
                 console.log("SSQA-PROBE tick=" + probe.tick + " button=" + (b ? "present" : "absent") + " visible=" + (b ? b.visible : "-")
                     + " size=" + (b ? b.width + "x" + b.height : "-") + " viewState=" + probe.viewState()
+                    + " lightingOn=" + (b ? b.lightingOn : "-") + " iconOpacity=" + (b && b.iconItem ? b.iconItem.opacity : "-")
                     + " soundSwitchIntegrated=" + (!!Config.integrations && !!Config.integrations.soundSwitch)
                     + " quickAccess=" + probe.quickAccess(win) + " board=" + probe.board(win))
             if (@TAP@ && !probe.tapped && probe.tick >= 10) {
