@@ -378,17 +378,22 @@ func dynamicTempoNeedsFit(beats []rekordbox.Beat, timesMS []float64) bool {
 		return true
 	}
 	noisy := 0
+	valid := 0
 	for i := 1; i < len(beats); i++ {
 		dt := timesMS[i] - timesMS[i-1]
 		if dt <= 0 {
 			continue
 		}
+		valid++
 		observed := 60000 / dt
 		if math.Abs(observed-beats[i].BPM) > 0.25 {
 			noisy++
 		}
 	}
-	return noisy*8 >= len(beats)
+	if valid == 0 {
+		return true
+	}
+	return noisy*8 >= valid
 }
 
 // dynamicBeatRuns ports the bounded global fit used for rekordbox dynamic grids.

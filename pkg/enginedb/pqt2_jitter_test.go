@@ -288,6 +288,68 @@ func TestPQT2DynamicGlobalFitKeepsBeatsCloseAndReducesJitter(t *testing.T) {
 	}
 }
 
+func TestDynamicTempoNeedsFitUsesValidIntervals(t *testing.T) {
+	baseBeats := func() []rekordbox.Beat {
+		beats := make([]rekordbox.Beat, 9)
+		for i := range beats {
+			beats[i] = rekordbox.Beat{BPM: 120}
+		}
+		return beats
+	}
+	baseTimes := func() []float64 {
+		return []float64{0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000}
+	}
+	for _, tc := range []struct {
+		name  string
+		beats func() []rekordbox.Beat
+		times func() []float64
+		want  bool
+	}{
+		{
+			name: "one_of_eight_valid_intervals_is_exact_boundary",
+			beats: func() []rekordbox.Beat {
+				beats := baseBeats()
+				beats[1].BPM = 121
+				return beats
+			},
+			times: baseTimes,
+			want:  true,
+		},
+		{
+			name:  "smooth_grid_has_no_disagreements",
+			beats: baseBeats,
+			times: baseTimes,
+			want:  false,
+		},
+		{
+			name: "one_non_positive_interval_uses_valid_denominator",
+			beats: func() []rekordbox.Beat {
+				beats := baseBeats()
+				beats[1].BPM = 121
+				return beats
+			},
+			times: func() []float64 {
+				return []float64{0, 500, 1000, 1000, 1500, 2000, 2500, 3000, 3500}
+			},
+			want: true,
+		},
+		{
+			name:  "all_intervals_non_positive_are_fit_candidates",
+			beats: baseBeats,
+			times: func() []float64 {
+				return []float64{0, 0, 0, 0, 0, 0, 0, 0, 0}
+			},
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dynamicTempoNeedsFit(tc.beats(), tc.times()); got != tc.want {
+				t.Fatalf("dynamicTempoNeedsFit() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPQT2HandAuthoredDynamicNudgesStayExact(t *testing.T) {
 	const sr = 44100.0
 	const n = 320
