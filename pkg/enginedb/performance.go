@@ -402,36 +402,44 @@ func dynamicBeatRuns(timesMS []float64, beats []rekordbox.Beat, sampleRate, offs
 		capMS  = 30.0
 		sigma  = 10.0
 	)
-	offsets := [...]float64{-20, -16, -12, -8, -4, 0, 4, 8, 12, 16, 20}
-	const states = len(offsets)
 	n := len(timesMS)
 	if n < 2 {
 		return nil
 	}
 
 	type predecessor struct {
-		length, startState int
+		length int
 	}
-	best := make([][states]float64, n)
-	back := make([][states]predecessor, n)
+	best := make([]float64, n)
+	back := make([]predecessor, n)
 	for i := range best {
-		for j := range best[i] {
-			best[i][j] = math.Inf(1)
-		}
+		best[i] = math.Inf(1)
 	}
-	for j, off := range offsets {
-		best[0][j] = (off / sigma) * (off / sigma)
-	}
+	best[0] = 0
 
 	for end := 1; end < n; end++ {
 		for length := 1; length <= min(maxLen, end); length++ {
 			start := end - length
-			base := [maxLen + 1]float64{}
 			invLength := 1.0 / float64(length)
 			span := timesMS[end] - timesMS[start]
+			step := span * invLength
+			cost := 0.0
+			valid := true
 			for i := 1; i <= length; i++ {
-				f := float64(i) * invLength
-				base[i] = timesMS[start] + f*span - timesMS[start+i]
+				err := timesMS[start] + float64(i)*step - timesMS[start+i]
+				if math.Abs(err) > capMS {
+					valid = false
+					break
+				}
+				a := math.Abs(err)
+				if a <= sigma {
+					cost += (err / sigma) * (err / sigma)
+				} else {
+					cost += (2*sigma*a - sigma*sigma) / (sigma * sigma)
+				}
+			}
+			if !valid {
+				continue
 			}
 			boundaryCost := 0.0
 			if end != n-1 && beats[end].Number > 0 && beats[end].Number != 1 {
@@ -441,68 +449,33 @@ func dynamicBeatRuns(timesMS []float64, beats []rekordbox.Beat, sampleRate, offs
 			if short := 16.0/float64(length) - 1; short > 0 {
 				segmentCost += 4 * short
 			}
-			for endState, endOffset := range offsets {
-				bestValue := math.Inf(1)
-				bestStart := -1
-				for startState, startOffset := range offsets {
-					lineOffset := startOffset
-					offsetSlope := (endOffset - startOffset) * invLength
-					cost := 0.0
-					valid := true
-					for i := 1; i <= length; i++ {
-						err := base[i] + lineOffset + float64(i)*offsetSlope
-						if math.Abs(err) > capMS {
-							valid = false
-							break
-						}
-						a := math.Abs(err)
-						if a <= sigma {
-							cost += (err / sigma) * (err / sigma)
-						} else {
-							cost += (2*sigma*a - sigma*sigma) / (sigma * sigma)
-						}
-					}
-					if valid {
-						value := best[start][startState] + cost + segmentCost + boundaryCost
-						if value < bestValue {
-							bestValue, bestStart = value, startState
-						}
-					}
-				}
-				if bestStart >= 0 && bestValue < best[end][endState] {
-					best[end][endState] = bestValue
-					back[end][endState] = predecessor{length: length, startState: bestStart}
-				}
+			value := best[start] + cost + segmentCost + boundaryCost
+			if value < best[end] {
+				best[end] = value
+				back[end] = predecessor{length: length}
 			}
 		}
 	}
 
 	end := n - 1
-	endState := 0
-	for j := 1; j < states; j++ {
-		if best[end][j] < best[end][endState] {
-			endState = j
-		}
-	}
-	if math.IsInf(best[end][endState], 1) {
+	if math.IsInf(best[end], 1) {
 		return nil
 	}
 	runs := make([]beatRun, 0, n/maxLen+2)
 	for end > 0 {
-		p := back[end][endState]
+		p := back[end]
 		if p.length < 1 || p.length > end {
 			return nil
 		}
 		start := end - p.length
-		startPos := (timesMS[start] + offsets[p.startState]) * sampleRate / 1000
-		endPos := (timesMS[end] + offsets[endState]) * sampleRate / 1000
+		startPos := timesMS[start] * sampleRate / 1000
+		endPos := timesMS[end] * sampleRate / 1000
 		runs = append(runs, beatRun{
 			a: start,
 			z: end,
 			b: (endPos - startPos) / float64(p.length),
 			c: startPos - offsetSamples,
 		})
-		endState = p.startState
 		end = start
 	}
 	slices.Reverse(runs)
@@ -657,8 +630,13 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 			for i, b := range a.Beats {
 				timesMS[i] = sourceBeatMS(b)
 			}
-			if (a.PQT2Variable || variableTempoLabels(a.Beats)) && dynamicTempoNeedsFit(a.Beats, timesMS) {
-				runs = dynamicBeatRuns(timesMS, a.Beats, float64(sr), offset)
+			if a.PQT2Variable || variableTempoLabels(a.Beats) {
+				if dynamicTempoNeedsFit(a.Beats, timesMS) {
+					runs = dynamicBeatRuns(timesMS, a.Beats, float64(sr), offset)
+				}
+				// A variable grid whose interval labels already agree with its
+				// positions is hand-authored or otherwise smooth. Keep every
+				// source beat exact; do not apply even the 100 µs lattice fit.
 			} else {
 				tolSamples := 100e-6 * float64(sr)
 				runs = pqt2StraightRuns(positions, tolSamples)
