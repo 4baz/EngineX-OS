@@ -27267,5 +27267,143 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         self.assertIn('http://127.0.0.1:8080/v1/enginex/dvs/status', src)
 
 
+class DvsJogHandBackTest(unittest.TestCase):
+    """Maintainer 2026-12-18 (MIXSTREAM PRO, r5): the left platter would not scratch. A deck whose DVS row was on held
+    its jog touch from the moment enginex-dvsd reported the deck active, timecode or not, and put it back every 16 ms,
+    so the platter could never let go of the deck. The record holds a deck only while its timecode is heard; the #333
+    behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
+
+    NAMES = ("scDvsModeFor", "scDvsDeckProps", "scDvsReleaseDeck", "scDvsHeard", "scDvsHandBack", "scDvsDriveDeck")
+
+    def functions(self):
+        main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
+        # Before the fix scDvsHeard / scDvsHandBack did not exist: run what there is, so the old follower fails on behaviour.
+        return "\n".join(PrimeGoTidalQRTest.function(main, n) for n in self.NAMES if "function " + n + "(" in main)
+
+    PRELUDE = r"""
+const assert = require('node:assert/strict');
+function tr(init) { return Object.assign({state: false, value: 0, unnormalized: 0, writes: [], incs: 0, decs: 0,
+    incValue(n) { this.incs += n }, decValue(n) { this.decs += n } }, init || {}) }
+const props = {};
+function deck(d, lenMs) {
+    const p = '/Engine/Deck' + d;
+    props[p + '/Track/SongLoaded'] = tr({state: true});
+    props[p + '/Track/SampleRate'] = tr({value: 44100});
+    props[p + '/Track/TrackLength'] = tr({unnormalized: lenMs / 1000 * 44100});
+    props[p + '/Track/TrackPosition'] = tr({unnormalized: 20 * 44100});
+    props[p + '/Track/SetSongPosition'] = tr();
+    props[p + '/PlayState'] = tr();
+    props[p + '/Play'] = tr();
+    for (const k of ['ExternalScratchWheelScratchEnable', 'ExternalScratchWheelTouch']) props[p + '/' + k] = tr();
+    props[p + '/ExternalScratchWheelScratchEnable'].state = true; // vinyl mode, as the MIXSTREAM PRO boots
+    // The jog's ticks move the deck as Engine does: about 20 ticks a track millisecond (NH08 sandbox: 10000 -> 492 ms).
+    const pos = props[p + '/Track/TrackPosition'];
+    props[p + '/ExternalScratchWheelMove'] = tr({ incValue(n) { this.incs += n; pos.unnormalized += n / 20 / 1000 * 44100 },
+                                                 decValue(n) { this.decs += n; pos.unnormalized -= n / 20 / 1000 * 44100 } });
+}
+// Every write the follower makes to a jog property is recorded with the time it happened.
+let clock = 1000000;
+function watched(path) {
+    const t = props[path];
+    let v = t.state;
+    Object.defineProperty(t, 'state', { get() { return v }, set(x) { if (x !== v) t.writes.push([clock, x]); v = x } });
+    return t;
+}
+var scDvsDeck1 = 'auto', scDvsDeck2 = 'off', scDvsDeck3 = 'off', scDvsDeck4 = 'off';
+var scDvsAt = {}, scDvsSnap = {};
+const root = { scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null };
+deck(1, 60000); deck(2, 60000);
+const touch1 = watched('/Engine/Deck1/ExternalScratchWheelTouch'), vinyl1 = watched('/Engine/Deck1/ExternalScratchWheelScratchEnable');
+const move1 = props['/Engine/Deck1/ExternalScratchWheelMove'], seek1 = props['/Engine/Deck1/Track/SetSongPosition'];
+const touch2 = watched('/Engine/Deck2/ExternalScratchWheelTouch');
+const play1 = watched('/Engine/Deck1/Play'), playState1 = props['/Engine/Deck1/PlayState'];
+// The 16 ms timer, as scDvsTimer runs it, for ms milliseconds.
+function run(ms) { for (const end = clock + ms; clock < end; clock += 16) for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock) }
+function status(d, s) { scDvsSnap = Object.assign({}, scDvsSnap, {[d]: Object.assign({deck: d, active: true, signal: false, locked: false,
+    stopped: true, pitch: 0, needleSeq: 0, needleMs: -1}, s)}) }
+"""
+
+    def run_node(self, script):
+        self.assertIsNotNone(shutil.which("node"), "node is required for the DVS follower behaviour")
+        result = subprocess.run(["node", "-e", self.PRELUDE + self.functions() + script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_dvs_deck_without_timecode_leaves_the_jog_alone(self):
+        """The maintainer's case: DVS Deck 1 on, no timecode. The platter touches, scratches and lets go as stock."""
+        self.run_node(r"""
+status(1, {});                         // enginex-dvsd: deck 1 active, no signal
+run(1000);
+assert.deepEqual(touch1.writes, [], 'no timecode: the follower never holds the jog touch');
+assert.deepEqual(vinyl1.writes, [], 'no timecode: vinyl mode is left as the DJ set it');
+assert.equal(move1.incs + move1.decs, 0, 'no timecode: no ticks');
+touch1.state = true; run(300);         // the hand on the platter
+touch1.state = false; const at = clock; run(1000);  // and off it again
+assert.deepEqual(touch1.writes.filter(w => w[0] > at), [], 'the platter lets go of the deck: nothing puts the touch back');
+assert.equal(touch1.state, false);
+assert.deepEqual(touch2.writes, [], 'deck 2 (DVS off) is untouched');
+""")
+
+    def test_the_record_still_drives_the_deck_and_hands_it_back(self):
+        """#333 stays: timecode heard -> the record holds and drives the deck; silence stops it dead; a needle drop
+        relocks and seeks. After 2 s without timecode the deck is the jog's again, paused where the record left it."""
+        self.run_node(r"""
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, needleSeq: 1, needleMs: 5000});
+run(500);
+assert.equal(touch1.state, true, 'timecode heard: the record holds the deck');
+assert.equal(vinyl1.state, true);
+assert.ok(move1.incs > 4000, 'timecode at 1x drives the deck forward with ticks (' + move1.incs + ')');
+assert.equal(seek1.writes.length, 0, 'the first timecode starts where the deck is: no seek');
+status(1, {pitch: -1.0, signal: true, locked: true, stopped: false, needleSeq: 1});
+const decs = move1.decs; run(300);
+assert.ok(move1.decs - decs > 2000, 'reverse timecode drives it back');
+status(1, {});                         // the record stops: silence
+const incs = move1.incs, decs2 = move1.decs; run(1500);
+assert.equal(touch1.state, true, 'silence: the deck is held, stopped dead');
+assert.equal(move1.incs - incs + move1.decs - decs2, 0, 'silence: no ticks');
+play1.state = true; playState1.state = true;  // the DJ had pressed PLAY under the record
+run(800);
+assert.equal(touch1.state, false, 'over 2 s without timecode: the jog has the deck again');
+assert.equal(play1.state, false, 'handed back paused where the record left it, never running on by itself');
+const handed = clock; run(1000);
+assert.deepEqual(touch1.writes.filter(w => w[0] > handed), [], 'handed back: the follower does not take the touch again without timecode');
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, needleSeq: 2, needleMs: 40000});
+run(200);
+assert.equal(touch1.state, true, 'the timecode is back: the record has the deck again');
+assert.ok(Math.abs(seek1.value - 40000 / 60000) < 1e-9, 'a needle drop made while the deck was the jog\'s still seeks (' + seek1.value + ')');
+""")
+
+    def test_a_lost_daemon_hands_the_deck_back(self):
+        """enginex-dvsd stops answering (no status for the deck) while the record held it: the jog gets it back."""
+        self.run_node(r"""
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, needleSeq: 1});
+run(300);
+assert.equal(touch1.state, true);
+scDvsSnap = {};
+run(1500);
+assert.equal(touch1.state, true, 'a short gap holds the deck');
+run(700);
+assert.equal(touch1.state, false, 'no status for over 2 s: the deck is the jog\'s');
+""")
+
+    def test_dvs_off_writes_nothing(self):
+        self.run_node(r"""
+scDvsDeck1 = 'off';
+status(1, {signal: true, locked: true, stopped: false, pitch: 1.0, needleSeq: 1});
+run(1000);
+assert.deepEqual(touch1.writes, []);
+assert.deepEqual(vinyl1.writes, []);
+assert.equal(move1.incs + move1.decs, 0);
+""")
+
+    def test_hand_back_time_is_the_follower_property(self):
+        main = bp.SERVICES_MAIN
+        self.assertIn("readonly property int scDvsHandBackMs: 2000", main)
+        drive = PrimeGoTidalQRTest.function(main, "scDvsDriveDeck")
+        self.assertIn("root.scDvsHandBackMs", drive)
+        # The follower still writes the jog's own properties, nothing else (#333 sandbox paths).
+        for path in ("ExternalScratchWheelScratchEnable", "ExternalScratchWheelTouch", "ExternalScratchWheelMove", "Track/SetSongPosition"):
+            self.assertIn(path, PrimeGoTidalQRTest.function(main, "scDvsDeckProps"))
+
+
 if __name__ == "__main__":
     unittest.main()

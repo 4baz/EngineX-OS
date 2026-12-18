@@ -1614,7 +1614,7 @@ SERVICES_MAIN = """
 				en: root.scTr(p + "/ExternalScratchWheelScratchEnable"),
 				tc: root.scTr(p + "/ExternalScratchWheelTouch"),
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
-				engaged: false, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0,
+				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -1659,14 +1659,35 @@ SERVICES_MAIN = """
 		x.open("GET", root.scDvsStatusUrl, true)
 		x.send()
 	}
+	// The record holds the deck (jog touch held, ticks from the timecode) only while its timecode is heard. A DVS
+	// deck with no timecode (no turntable, needle up, the record stopped) stays the DJ's: its jog touches,
+	// scratches and lets go as stock. Before 5.4.0.4 a deck was held from the moment its DVS row was on, so the
+	// jog could not let go of it (maintainer, MIXSTREAM PRO, 2026-12-18: the left platter would not scratch).
+	readonly property int scDvsHandBackMs: 2000
+	function scDvsHeard(ds) {
+		const pitch = ds && typeof ds.pitch === "number" && isFinite(ds.pitch) ? ds.pitch : 0
+		return !!(ds && ds.active && ds.signal && (ds.locked || Math.abs(pitch) >= 0.015))
+	}
+	// The timecode is gone: the deck stays where the record left it, paused, and the jog has it again.
+	function scDvsHandBack(d) {
+		const st = scDvsAt[d]
+		if (!st || !st.engaged) return
+		const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), play = root.scTr("/Engine/Deck" + d + "/Play")
+		if (ps && ps.state && play) play.state = false
+		scDvsReleaseDeck(d)
+	}
 	function scDvsDriveDeck(d, now) {
 		const mode = scDvsModeFor(d)
 		if (!root.scHasDvs || mode === "off") { scDvsReleaseDeck(d); return }
 		const st = scDvsDeckProps(d)
 		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsReleaseDeck(d); return }
 		const ds = scDvsSnap[d]
+		const heard = scDvsHeard(ds)
+		if (heard) st.heardAt = now
+		if (!st.engaged && !heard) return
+		if (st.engaged && !heard && !(now - (st.heardAt || 0) < root.scDvsHandBackMs)) { scDvsHandBack(d); return }
 		if (!ds || !ds.active) {
-			if (st.engaged) { st.frameAt = now; st.rem = 0 }
+			st.frameAt = now; st.rem = 0
 			return
 		}
 		const srVal = st.sr ? st.sr.value : 0
@@ -1681,7 +1702,9 @@ SERVICES_MAIN = """
 			st.targetMs = posMs
 			st.calTicks = 0
 			st.calStartPos = posMs
-			st.lastNeedleSeq = ds.needleSeq || 0
+			// The first timecode starts where the deck is; a needle drop while the deck was the jog's still seeks.
+			if (!st.everEngaged) st.lastNeedleSeq = ds.needleSeq || 0
+			st.everEngaged = true
 		} else {
 			if (st.en && !st.en.state) st.en.state = true
 			if (st.tc && !st.tc.state) st.tc.state = true
