@@ -275,13 +275,20 @@ swap_undo() {
 # Keep unrelated members on compact/multi-line layouts; leave other shapes alone.
 EDIT_TIDAL = r'''edit_tidal() (
     export T='"{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
+    # #451: the stand-in engine-ui-guard parks (no tokens) at a power-off or reboot from the deck.
+    export P='"{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\"}"'
     [ ! -L "$accounts" ] || exit 1
     src=$accounts
     if [ ! -e "$src" ]; then
         [ "$1" = seed ] || exit 0
         src=/dev/null
     fi
-    body=$(LC_ALL=C awk -v action="$1" '
+    body=$(LC_ALL=C awk -v action="$1" -v parked="${2:-}" '
+        function strip(t, x,   i) {
+            while ((i = index(t, x)))
+                t = substr(t, 1, i - 1) substr(t, i + length(x))
+            return t
+        }
         { s = s $0 "\n"; if (length(s) > 1048576) { too_big = 1; exit } }
         END {
             if (too_big) exit 1
@@ -299,11 +306,14 @@ EDIT_TIDAL = r'''edit_tidal() (
                 if (key ~ /^"TIDAL"/) {
                     if (seen++) exit 1
                     if (action == "remove") {
-                        if (value != ENVIRON["T"]) exit
+                        if (value != ENVIRON["T"] && !(parked == "parked" && value == ENVIRON["P"])) exit
                         changed = 1
                         continue
                     }
-                    if (index(value, "accessToken") || index(value, "refreshToken")) exit
+                    # A token a sign-out emptied ("" or null) is no token, as in engine-ui-guard (#451).
+                    left = strip(strip(value, "\\\"accessToken\\\":\\\"\\\""), "\\\"refreshToken\\\":\\\"\\\"")
+                    left = strip(strip(left, "\\\"accessToken\\\":null"), "\\\"refreshToken\\\":null")
+                    if (index(left, "accessToken") || index(left, "refreshToken")) exit
                     value = ENVIRON["T"]
                     changed = 1
                 }
@@ -987,8 +997,12 @@ fi
 
 # Seed /data/StreamingAccounts.json with a stored-credential TIDAL entry (#56, #159)
 # so Engine 5.3.0 logs in to the local gateway at boot instead of waiting for Profile SSO.
+# #451: not while engine-ui-guard has the stand-in parked (ui/.tidal-parked, a power-off or
+# reboot from the deck). The boot run of this script starts inside the stock Engine's first
+# run (the ALSA hook), and that Engine would send restored tokens to TIDAL and sign the
+# account out; engine-ui-guard pre gives them back before the hooked Engine starts.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
-if ! safe_mode && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
+if ! safe_mode && [ ! -e "$dest/ui/.tidal-parked" ] && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
 @EDIT_TIDAL@
     edit_tidal seed || :
 fi
@@ -1467,9 +1481,15 @@ fi
 # fails until the user signs out. A real TIDAL sign-in (any other token) stays.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-}
 [ -n "$accounts" ] || [ -n "${ENGINEX_CUSTOM:-}" ] || accounts=/data/StreamingAccounts.json
+# #451: a deck uninstalled while engine-ui-guard had the stand-in parked keeps it without tokens;
+# only then is the exact parked value ours to remove too.
 if [ -n "$accounts" ]; then
 @EDIT_TIDAL@
-    edit_tidal remove || :
+    if [ -e "$dest/ui/.tidal-parked" ]; then
+        edit_tidal remove parked && rm -f "$dest/ui/.tidal-parked" || :
+    else
+        edit_tidal remove || :
+    fi
 fi
 if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
     ! mountpoint -q /usr/Engine/Scripts/engine || umount /usr/Engine/Scripts/engine || :

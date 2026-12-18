@@ -843,6 +843,60 @@ class DataBundleTest(unittest.TestCase):
                 self.run_boot_tidal(script, accounts)
                 self.assertEqual(accounts.read_text(), doc)
 
+    def test_451_boot_leaves_a_parked_tidal_stand_in_to_the_guard(self):
+        """#451: engine-ui-guard parks the stand-in without tokens at a power-off or reboot from the deck
+        (ui/.tidal-parked), because the next boot starts the stock Engine first and that Engine would send
+        the tokens to TIDAL and sign the account out. boot-activate runs inside that first stock run (the
+        ALSA hook) and must not give the tokens back; engine-ui-guard pre does, before the hooked Engine.
+        An entry whose tokens a sign-out emptied counts as having none, as in the guard."""
+        script = self.extract(self.build()) / 'boot-activate.sh'
+        accounts = self.tmp / 'accounts.json'
+        compact = lambda o: json.dumps(o, separators=(',', ':'))
+        parked = compact({'Beatport': compact({'provider': 'Beatport', 'accessToken': 'real-b'}),
+                          'TIDAL': compact({'provider': 'TIDAL', 'providerType': 'TIDAL'})})
+        marker = self.tmp / 'ui/.tidal-parked'
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        accounts.write_text(parked)
+        self.run_boot_tidal(script, accounts)
+        self.assertEqual(accounts.read_text(), parked, 'boot-activate restored the parked stand-in during the stock run')
+        self.assertTrue(marker.exists(), 'the marker is the guard\'s to clear')
+        marker.unlink()
+        for name, tokens in (('empty', {'accessToken': '', 'refreshToken': ''}), ('null', {'accessToken': None, 'refreshToken': None})):
+            with self.subTest(emptied=name):
+                accounts.write_text(compact({'TIDAL': compact({'provider': 'TIDAL', 'providerType': 'TIDAL', **tokens})}))
+                self.run_boot_tidal(script, accounts)
+                self.assertEqual(json.loads(json.loads(accounts.read_text())['TIDAL']).get('accessToken'), 'enginex')
+        accounts.write_text(parked)  # no marker: a token-less entry is seeded as before
+        self.run_boot_tidal(script, accounts)
+        self.assertEqual(json.loads(json.loads(accounts.read_text())['TIDAL']).get('accessToken'), 'enginex')
+
+    def test_451_uninstall_removes_a_parked_tidal_stand_in(self):
+        """#451: uninstalled while engine-ui-guard had the stand-in parked, the token-less stand-in stayed and
+        stock Engine showed an extra TIDAL Profile entry. With the marker it is ours to remove; without the
+        marker the same token-less value may be the DJ's own Profile entry and stays."""
+        parked = '"TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\"}"'
+        other = '"Beatport": "{\\"provider\\":\\"Beatport\\",\\"accessToken\\":\\"real-b\\"}"'
+        text = '{\n    %s,\n    %s\n}\n' % (parked, other)
+        src = self.extract(self.build())
+        for marked in (True, False):
+            with self.subTest(marker=marked):
+                root = self.tmp / ('parked-%s' % marked)
+                dest, alsa = root / 'enginex', root / 'system/var-lib/alsa/conf.d'
+                self.sh(src / 'install.sh', dest, alsa_dest=alsa)
+                if marked:
+                    (dest / 'ui/.tidal-parked').touch()
+                accounts = root / 'StreamingAccounts.json'
+                accounts.write_text(text)
+                env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+                       'ENGINEX_STREAMING_ACCOUNTS': str(accounts)}
+                subprocess.run(['sh', str(dest / 'bundle/uninstall.sh')], env=env, capture_output=True, text=True, check=True)
+                if marked:
+                    self.assertEqual(set(json.loads(accounts.read_text())), {'Beatport'}, accounts.read_text())
+                    self.assertFalse((dest / 'ui/.tidal-parked').exists())
+                else:
+                    self.assertEqual(accounts.read_text(), text)
+
     def test_gen2_boot_tidal_short_write_keeps_the_original(self):
         script = self.extract(self.build()) / 'boot-activate.sh'
         accounts = self.tmp / 'accounts.json'
