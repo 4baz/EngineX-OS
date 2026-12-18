@@ -22,8 +22,9 @@ Item {
         })
     }
     function findButton(win) {
+        // Several status bars may exist (player view, browse view, Loaders that are not active): take a visible one.
         let b = null
-        probe.walk(win, function(o) { if (o.objectName === "StatusBar_SoundSwitchButton") b = o })
+        probe.walk(win, function(o) { if (o.objectName === "StatusBar_SoundSwitchButton" && (!b || o.visible)) b = o })
         return b
     }
     function quickAccess(win) {
@@ -59,6 +60,11 @@ Item {
             // The button sits in the player view's top bar, next to Bluetooth; the sandbox opens on the browse view.
             if (probe.tick >= 4) Planck.getProperty("/GUI/ShowBrowseView").translator.state = false
             const b = probe.findButton(win)
+            if (probe.tick === 12) probe.walk(win, function(o) {
+                if (o.objectName === "StatusBar_SoundSwitchButton")
+                    console.log("SSQA-PROBE instance visible=" + o.visible + " size=" + o.width + "x" + o.height + " parent=" + o.parent
+                        + " parentVisible=" + (o.parent ? o.parent.visible : "-") + " enabled=" + o.enabled + " opacity=" + o.opacity)
+            })
             if (probe.tick % 3 === 0)
                 console.log("SSQA-PROBE tick=" + probe.tick + " button=" + (b ? "present" : "absent") + " visible=" + (b ? b.visible : "-")
                     + " size=" + (b ? b.width + "x" + b.height : "-") + " viewState=" + probe.viewState()
