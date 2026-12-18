@@ -1992,8 +1992,11 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
  * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
+/* CFXN_PREPARE_MAX_MS: how long a knob that left the centre band with no READY bank stays on the dry input before stock gets it
+ * back. Longer than the slowest normal worker wake (80 ms, a configured style with every knob centred), so only a worker that
+ * really stalls ends it; counted once per audio block (on the main node), not once per node call. */
 enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE_MS = 30, CFXN_RATE_FADE_MS = 10, CFXN_IDLE_MS = 250,
-       CFXN_PREPARE_MAX_MS = 50 };
+       CFXN_PREPARE_MAX_MS = 100 };
 #define CFXN_POLL_ACTIVE_MS 8 /* Color FX must be ready within one or two 225-frame blocks (about 5--10 ms). */
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
 struct cfxn_chan {
@@ -2289,7 +2292,7 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
             if (n->stock_offcentre) return 0;
             unsigned bound = (unsigned)(((uint64_t)rate * CFXN_PREPARE_MAX_MS) / 1000u);
             if (n->prepare_wait + (unsigned)frames > bound) return 0;
-            n->prepare_wait += (unsigned)frames;
+            if (main) n->prepare_wait += (unsigned)frames; /* audio time: the spare node of the same block does not count again */
             n->base_dry = 1;
             if (frames > CFXN_MAXF) return 0;
             for (unsigned ch = 0; ch < 2; ++ch)
@@ -2390,6 +2393,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
         if (defer) {
             /* A classic bank is still playing and a new style is wanted: the bank rings down over the dry input, then it starts. */
             cfxn[ci].base_dry = 1;
+            cfxn[ci].stock_offcentre = 0; /* what plays is the dry input: the start waits on it, not on stock's effect */
             if (frames <= CFXN_MAXF) for (unsigned ch = 0; ch < 2; ++ch)
                 if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
             int post_owner = c->dsp_post && __atomic_load_n(&c->spare, __ATOMIC_ACQUIRE) != NULL;
@@ -2489,16 +2493,33 @@ static int cfx_any_style(void) {
                                   __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE), __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE));
 }
 
-/* A configured style can sit idle with every channel knob in the centre band.
- * Keep the worker's short wake budget for an engaged knob or a DIRTY bank only;
- * settings changes still arrive through inotify and are handled immediately. */
-static int cfx_any_knob_active(void) {
+/* Ordinary worker only: Color FX has work for the next wake, so it must come within CFXN_POLL_ACTIVE_MS. That is a classic
+ * bank to clear, a channel whose knob is off centre on a style the new engine plays (the DJ can press another Sweep FX button
+ * while holding it, and a re-engage takes the standby bank, which is made again), or a channel whose style has no READY bank
+ * yet (both banks busy, or a button change during a long wake). A configured style with every knob centred and its banks READY
+ * is not work: it keeps the 80 ms wake (lim_poll_timeout). Settings changes wake the worker through inotify in any case. */
+static int cfx_fast_poll(void) {
     if (!cfx_installed || !cfx_ever_armed) return 0;
-    for (unsigned i = 0; i < CFX_CHANNELS; ++i) {
-        unsigned bits = __atomic_load_n(&cfx_knobs[i], __ATOMIC_ACQUIRE);
+    if (cfx_any_dirty()) return 1;
+    if (!__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE)) return 0;
+    const int style = __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE), slot = __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE);
+    const unsigned overrides = __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE), rate = cfxn_rate_want();
+    if (!cfxn_rate_ok(rate)) return 0;
+    for (unsigned ci = 0; ci < CFX_CHANNELS; ++ci) {
+        if (!__atomic_load_n(&cfx_channels[ci].node, __ATOMIC_ACQUIRE)) continue;
+        const int type = (int)__atomic_load_n(&cfx_types[ci], __ATOMIC_ACQUIRE);
+        const int effect = cfxn_effect_of(cfx_type_style(style, slot, overrides, type)); /* as cfx_new_service picks it */
+        if (effect < 0 || __atomic_load_n(&cfxn[ci].fail, __ATOMIC_ACQUIRE) == cfxn_fail_word(effect, rate)) continue;
+        unsigned bits = __atomic_load_n(&cfx_knobs[ci], __ATOMIC_ACQUIRE);
         float v;
         memcpy(&v, &bits, sizeof v);
         if (cfx_amount(v) > 0.0f) return 1;
+        int ready = 0;
+        for (unsigned b = 0; b < 2 && !ready; ++b)
+            ready = CFXN_STATE(__atomic_load_n(&cfxn[ci].bank[b].state, __ATOMIC_ACQUIRE)) == SC_PFX_READY &&
+                    __atomic_load_n(&cfxn[ci].bank[b].effect, __ATOMIC_RELAXED) == effect &&
+                    __atomic_load_n(&cfxn[ci].bank[b].rate, __ATOMIC_RELAXED) == rate;
+        if (!ready) return 1;
     }
     return 0;
 }
@@ -2536,6 +2557,21 @@ static void cfx_poll(void) {
 static unsigned char px_unit_ever_armed[SC_PFX_UNITS];
 static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } px_ready_state;
 
+static int px_any_active(void) {
+    if (!fx_selector_supported) return 0;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        if (!px_unit_ever_armed[i] && !(__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7))
+            continue;
+        px_unit_ever_armed[i] = 1;
+        if (__atomic_load_n(&sc_pfx_routes[i].route, __ATOMIC_RELAXED) & 7) return 1;
+        for (unsigned b = 0; b < 2; ++b)
+            if (__atomic_load_n(&sc_pfx_routes[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
+                return 1;
+    }
+    return 0;
+}
+#else
+static int px_any_active(void) { return 0; }
 #endif
 
 /* Ordinary worker only: never poll files, log, or wait in an audio callback. */
@@ -2850,8 +2886,10 @@ static int lim_poll_timeout(int inotify_ok) {
     int timeout_ms;
     if (!inotify_ok) {
         timeout_ms = 250;
-    } else if (cfx_any_dirty() || cfx_any_knob_active()) {
-        timeout_ms = CFXN_POLL_ACTIVE_MS;
+    } else if (cfx_fast_poll()) {
+        timeout_ms = CFXN_POLL_ACTIVE_MS; /* Color FX at work: only while a knob is engaged or a bank is not ready */
+    } else if ((cfx_installed && cfx_any_style()) || px_any_active()) {
+        timeout_ms = 80; /* a configured style, knobs centred, banks READY; PX FX units as before */
     } else if (cfx_installed || fx_selector_supported) {
         timeout_ms = 900;
     } else {
