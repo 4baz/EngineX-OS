@@ -6,7 +6,7 @@ ConditionPathExists=/data/enginex/early-bootvid.enabled
 ConditionPathExists=!/data/enginex/ui/safe-mode
 ConditionPathExists=/dev/fb0
 ConditionPathExists=/data/enginex/ui/icons/splash/1280x800/intro.mp4
-After=local-fs.target data.mount
+After=local-fs.target data.mount enginex-prepare.service
 Before=engine.service
 
 [Service]
