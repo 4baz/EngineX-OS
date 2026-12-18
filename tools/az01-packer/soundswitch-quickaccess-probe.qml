@@ -1,0 +1,67 @@
+// Check and documentation only: the top-bar SoundSwitch quick access button.
+// doc-shots.sh (DOC_SHOT_SSQA=on|off|tap) fills @SETPROPS@ (JSON object of EngineX UI state properties, set before the shot) and @TAP@
+// (true: tap the button and read the stock SoundSwitch view state). The probe logs SSQA-PROBE lines and saves /tmp/shot.png.
+import QtQuick 2.12
+import QtQuick.Window 2.2
+import Planck 1.0
+Item {
+    id: probe
+    visible: false
+    property int tick: 0
+    property int tapped: 0
+    function walk(o, f) {
+        if (!o) return
+        f(o)
+        if (o.children) for (let i = 0; i < o.children.length; i++) walk(o.children[i], f)
+    }
+    function setProps(win) {
+        const props = @SETPROPS@
+        probe.walk(win, function(o) {
+            if (typeof o.scSoundSwitchQuickAccess === "undefined") return
+            for (const k in props) o[k] = props[k]
+        })
+    }
+    function findButton(win) {
+        let b = null
+        probe.walk(win, function(o) { if (o.objectName === "StatusBar_SoundSwitchButton") b = o })
+        return b
+    }
+    function viewState() {
+        const p = Planck.getProperty("/GUI/SoundSwitchView")
+        return p && p.translator ? p.translator.state : "none"
+    }
+    Timer {
+        interval: 1000; repeat: true; running: true
+        onTriggered: {
+            probe.tick++
+            const win = probe.Window.window ? probe.Window.window.contentItem : null
+            if (!win) return
+            if (PlanckGUI.views.outOfBoxUpdateScreenShowing) PlanckGUI.views.outOfBoxUpdateScreenShowing = false
+            if (PlanckGUI.views.onBoardingController) PlanckGUI.views.onBoardingController.close()
+            PlanckGUI.views.prompts.drop("StemsDownload")
+            if (!probe.tapped) Planck.getProperty("/GUI/CloseDialogs").translator.state = true
+            probe.walk(win, function(o) {
+                if (probe.tapped) return
+                if (o.objectName === "DismissButton" && typeof o.clicked === "function") o.clicked()
+                if (o.objectName === "NextButton" && typeof o.clicked === "function") o.clicked()
+            })
+            if (!probe.tapped) probe.setProps(win)
+            const b = probe.findButton(win)
+            if (probe.tick % 3 === 0)
+                console.log("SSQA-PROBE tick=" + probe.tick + " button=" + (b ? "present" : "absent") + " visible=" + (b ? b.visible : "-")
+                    + " size=" + (b ? b.width + "x" + b.height : "-") + " viewState=" + probe.viewState())
+            if (@TAP@ && !probe.tapped && probe.tick >= 8) {
+                if (!b || !b.visible) { console.log("SSQA-PROBE TAP-FAIL button not visible"); probe.tapped = -1; return }
+                console.log("SSQA-PROBE TAP before=" + probe.viewState())
+                b.clicked()
+                probe.tapped = probe.tick
+            }
+            if (probe.tapped > 0 && probe.tick === probe.tapped + 2) {
+                console.log("SSQA-PROBE TAP after=" + probe.viewState())
+                win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("SSQA-PROBE SHOT-SAVED") })
+            }
+            if (!@TAP@ && probe.tick === 12)
+                win.grabToImage(function(result) { result.saveToFile("/tmp/shot.png"); console.log("SSQA-PROBE SHOT-SAVED") })
+        }
+    }
+}

@@ -16,6 +16,8 @@
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
+#   DOC_SHOT_SSQA=on|off|tap   Top bar with the SoundSwitch quick access on or off (one shot per language), or a tap on the button and
+#                              a check that the stock SoundSwitch view opens; use DOC_SHOT_BOARD=JC11 and DOC_SHOT_PACKS="en zh-Hans"
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
@@ -261,7 +263,7 @@ PY
     fi
 
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
-    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOME=/tmp/home \
@@ -275,7 +277,7 @@ PY
             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
-            if [ -s "$R/tmp/shot.png" ] && grep -aq 'OVERLAP-PROBE SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+            if [ -s "$R/tmp/shot.png" ] && grep -aEq '(OVERLAP|SSQA)-PROBE SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
                 sleep 0.5
                 kill "$ENG_PID" 2>/dev/null || true
                 break
@@ -395,6 +397,40 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-overlap.png" "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; rm -rf "$DOC_SHOT_RAW_DIR/$pack-pages"; [ ! -d "$W/raw/$pack-pages" ] || cp -r "$W/raw/$pack-pages" "$DOC_SHOT_RAW_DIR/$pack-pages"; }
     done
     [ "$status" = 0 ] && echo "PASS: no list row overlaps" || echo "FAIL: list rows overlap (lines above)"
+    exit "$status"
+fi
+
+# Top-bar SoundSwitch quick access (DOC_SHOT_SSQA=on|off|tap): one screenshot of the player view with the option on or off,
+# or (tap) a tap on the button and a check that the stock SoundSwitch view opens. Pass needs SSQA-PROBE SHOT-SAVED, no QML error
+# and, for on and tap, a visible button (a board with a dedicated lighting control, or without SoundSwitch, shows none by design).
+if [ -n "${DOC_SHOT_SSQA:-}" ]; then
+    echo "==> Rendering the top bar with SoundSwitch quick access $DOC_SHOT_SSQA (${DOC_SHOT_BOARD:-JP07})..."
+    case "$DOC_SHOT_SSQA" in
+        on|tap) props='{"scSoundSwitchQuickAccess":true}' ;;
+        off) props='{"scSoundSwitchQuickAccess":false}' ;;
+        *) echo "Error: DOC_SHOT_SSQA is on, off or tap" >&2; exit 1 ;;
+    esac
+    tap=false; [ "$DOC_SHOT_SSQA" != tap ] || tap=true
+    python3 -I - "$REPO/tools/az01-packer/soundswitch-quickaccess-probe.qml" "$W/probe.qml" "$props" "$tap" <<'PY'
+import json, sys
+src, dst, props, tap = sys.argv[1:]
+json.loads(props)
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@SETPROPS@", props).replace("@TAP@", tap))
+PY
+    status=0
+    for pack in ${DOC_SHOT_PACKS:-en zh-Hans}; do
+        DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-ssqa-$DOC_SHOT_SSQA.png" || status=1
+        grep -a 'SSQA-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" | cut -c1-200 || true
+        grep -aq 'SSQA-PROBE SHOT-SAVED' "$W/engine-$pack.log" || status=1
+        ! grep -aEq 'is not a type|unavailable$|QML Error|ReferenceError|TypeError' "$W/engine-$pack.log" || status=1
+        case "$DOC_SHOT_SSQA" in
+            on) grep -aq 'SSQA-PROBE tick=[0-9]* button=present visible=true' "$W/engine-$pack.log" || status=1 ;;
+            off) ! grep -aq 'SSQA-PROBE tick=[0-9]* button=[a-z]* visible=true' "$W/engine-$pack.log" || status=1 ;;
+            tap) grep -aq 'SSQA-PROBE TAP before=false' "$W/engine-$pack.log" && grep -aq 'SSQA-PROBE TAP after=true' "$W/engine-$pack.log" || status=1 ;;
+        esac
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-ssqa-$DOC_SHOT_SSQA.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; cp "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR/engine-$pack-ssqa-$DOC_SHOT_SSQA.log" 2>/dev/null || true; }
+    done
+    [ "$status" = 0 ] && echo "PASS: SoundSwitch quick access $DOC_SHOT_SSQA" || echo "FAIL: SoundSwitch quick access $DOC_SHOT_SSQA"
     exit "$status"
 fi
 
