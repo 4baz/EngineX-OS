@@ -22,7 +22,8 @@ const (
 	// 7: #318 M4A priming after leading empty edits, and the refresh of on-demand rows filled under
 	// rules 5 and 6 (pkg/bridge/rules_reset.go).
 	// 8: MP3 tag-frame header restarts and the Engine player coordinate for AAC edit lists.
-	Rules  = 8
+	// 9: rekordbox grid conversion (PQTZ straight runs and global dynamic fits).
+	Rules  = 9
 	Format = 2 // of the snapshot file
 
 	// ModeFull is the full background-perf build mode (and empty legacy default).

@@ -406,7 +406,9 @@ func dropStaleStageKeys(ctx context.Context, mount string, view *View, uuid stri
 
 // A rules bump clears Built and the export stamp in window.open. Do not
 // require ExportRefresh: it describes a different event (a re-export).
-const previousOffsetRules = rbstate.Rules - 1
+// Rules 7 is the last coordinate migration. Rules 9 changes grid conversion,
+// so Rules 8 rows must not be mistaken for the old offset coordinate system.
+const previousOffsetRules = 7
 
 type migrateOutcome uint8
 

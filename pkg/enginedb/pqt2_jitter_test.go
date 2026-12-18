@@ -207,12 +207,84 @@ func TestPQT2RoundTripMicrosecondsAndPQTZPath(t *testing.T) {
 			t.Fatalf("beat %d changed from %d.%03d to %d.%03d", i, first[i].TimeMS, first[i].SubUS, a2.Beats[i].TimeMS, a2.Beats[i].SubUS)
 		}
 	}
+	for i := range beats {
+		beats[i].SubUS = 0 // a PQTZ-only analysis has no extended residuals
+	}
 	legacy, err := EncodePerformance(rekordbox.Track{SampleRate: 44100, Duration: 30}, &rekordbox.Analysis{Beats: beats})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(testMarkers(t, legacy.Beats)[1]); got != len(beats) {
-		t.Fatalf("PQTZ-only markers = %d, want %d", got, len(beats))
+	if got := len(testMarkers(t, legacy.Beats)[1]); got != 2 {
+		t.Fatalf("PQTZ-only constant markers = %d, want 2", got)
+	}
+}
+
+func TestPQTZDynamicAndHandEditKeepTheirStructure(t *testing.T) {
+	const sr = 44100.0
+	beats := make([]rekordbox.Beat, 320)
+	pos := 0.0
+	for i := range beats {
+		if i > 0 {
+			bpm := 128.0
+			if i >= 160 {
+				bpm = 128.5
+			}
+			pos += 60000 / bpm
+		}
+		if i == 237 {
+			pos += 5
+		}
+		beats[i] = rekordbox.Beat{Number: uint16(i%4 + 1), BPM: 128, TimeMS: uint32(math.Round(pos))}
+	}
+	p, err := EncodePerformance(rekordbox.Track{SampleRate: int(sr), Duration: 300}, &rekordbox.Analysis{Beats: beats})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(testMarkers(t, p.Beats)[1]); got <= 2 {
+		t.Fatalf("PQTZ dynamic/edited markers = %d, want the original structure", got)
+	}
+}
+
+func TestPQT2DynamicGlobalFitKeepsBeatsCloseAndReducesJitter(t *testing.T) {
+	const sr = 44100.0
+	const n = 560
+	beats := make([]rekordbox.Beat, n)
+	pos := 0.0
+	for i := range beats {
+		bpm := 111.3 + 3.1*float64(i)/float64(n-1)
+		if i > 0 {
+			prev := 111.3 + 3.1*float64(i-1)/float64(n-1)
+			pos += 30000 * (1/bpm + 1/prev) // trapezoid integration in milliseconds
+		}
+		jitter := float64(i%3-1) * 4
+		us := uint64(math.Round((pos + jitter) * 1000))
+		beats[i] = rekordbox.Beat{
+			Number: uint16(i%4 + 1),
+			BPM:    bpm,
+			TimeMS: uint32(us / 1000),
+			SubUS:  uint16(us % 1000),
+		}
+	}
+	a := &rekordbox.Analysis{Beats: beats, BeatSubUS: make([]uint16, n), PQT2Variable: true}
+	for i := range beats {
+		a.BeatSubUS[i] = beats[i].SubUS
+	}
+	p, err := EncodePerformance(rekordbox.Track{SampleRate: int(sr), Duration: 300}, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markers := testMarkers(t, p.Beats)[1]
+	if len(markers) <= 2 || len(markers) >= n/2 {
+		t.Fatalf("dynamic global-fit markers = %d, want 3..%d", len(markers), n/2-1)
+	}
+	got := interpolatedMarkers(markers, n)
+	var maxShift float64
+	for i, b := range beats {
+		want := sourceBeatMS(b) * sr / 1000
+		maxShift = math.Max(maxShift, math.Abs(got[i]-want))
+	}
+	if maxShift > 30e-3*sr+1 {
+		t.Fatalf("dynamic global-fit max shift %.3f samples, want <= %.3f", maxShift, 30e-3*sr)
 	}
 }
 

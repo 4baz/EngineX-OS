@@ -2131,14 +2131,37 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 						origBeats = origPair.Beats
 					}
 					hasSubUS := origPair != nil && len(origPair.BeatSubUS) == len(origBeats) && len(origBeats) > 0
-					var gridChanged bool
-					if adjDiff {
-						gridChanged = !beatsEquivalentAdjusted(origBeats, deckBeats, hasSubUS)
-					} else {
-						gridChanged = !beatsEquivalent(origBeats, deckBeats, 2.5, 0.05)
+					baselineBeats := origBeats
+					haveConvertedBaseline := false
+					if converted, berr := decodeEngineBeatGridDefault(row.beatData, offset); berr == nil && len(converted) > 0 {
+						baselineBeats = converted
+						haveConvertedBaseline = true
 					}
-					if takeOver && gridChanged && !adjDiff {
-						if deckZero, _, zerr := decodeEngineBeatGrid(row.beatData, 0); zerr == nil && beatsEquivalent(origBeats, deckZero, 2.5, 0.05) {
+					var gridChanged bool
+					// Once an adjusted grid has been written back, the export itself
+					// becomes the new baseline. Keep the saved-again path quiet before
+					// consulting the converted default grid used for a fresh import.
+					sameExportGrid := len(origBeats) > 0
+					if sameExportGrid {
+						if adjDiff {
+							sameExportGrid = beatsEquivalentAdjusted(origBeats, deckBeats, hasSubUS)
+						} else {
+							sameExportGrid = beatsEquivalent(origBeats, deckBeats, 2.5, 0.05)
+						}
+					}
+					if sameExportGrid {
+						gridChanged = false
+					} else if adjDiff {
+						gridChanged = !beatsEquivalentAdjusted(baselineBeats, deckBeats, hasSubUS)
+					} else {
+						gridChanged = !beatsEquivalent(baselineBeats, deckBeats, 2.5, 0.05)
+					}
+					if takeOver && gridChanged && !adjDiff && !haveConvertedBaseline {
+						baselineZero := origBeats
+						if converted, berr := decodeEngineBeatGridDefault(row.beatData, 0); berr == nil && len(converted) > 0 {
+							baselineZero = converted
+						}
+						if deckZero, zerr := decodeEngineBeatGridDefault(row.beatData, 0); zerr == nil && beatsEquivalent(baselineZero, deckZero, 2.5, 0.05) {
 							gridChanged = false
 						}
 					}
@@ -2864,10 +2887,25 @@ func decodeEngineBeatGrid(blob []byte, offsetSamples float64) ([]rekordbox.Beat,
 		return nil, false, err
 	}
 	adjustedDiffers := len(adj) >= 2 && !engineBeatMarkersEqual(def, adj)
-	m := adj
-	if len(m) < 2 {
-		m = def
+	if adjustedDiffers {
+		return decodeEngineBeatGridMarkers(sr, adj, offsetSamples, adjustedDiffers)
 	}
+	return decodeEngineBeatGridMarkers(sr, def, offsetSamples, false)
+}
+
+// decodeEngineBeatGridDefault expands the bridge's converted baseline even
+// when the adjusted grid differs. Write-back compares deck edits with this
+// baseline, so a new conversion rule cannot make an untouched track look dirty.
+func decodeEngineBeatGridDefault(blob []byte, offsetSamples float64) ([]rekordbox.Beat, error) {
+	sr, _, def, _, err := parseEngineBeatDataMarkers(blob)
+	if err != nil {
+		return nil, err
+	}
+	beats, _, err := decodeEngineBeatGridMarkers(sr, def, offsetSamples, false)
+	return beats, err
+}
+
+func decodeEngineBeatGridMarkers(sr float64, m []engineBeatMarker, offsetSamples float64, adjustedDiffers bool) ([]rekordbox.Beat, bool, error) {
 	if len(m) < 2 {
 		return nil, adjustedDiffers, nil
 	}
