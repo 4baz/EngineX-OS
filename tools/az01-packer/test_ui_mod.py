@@ -2611,6 +2611,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
                 patched = bp.patch(patched, old, new, "ConnectedSource.qml")
             self.assertIn('section.property: ""', patched)
             self.assertNotIn('section.property: "typeText"', patched)
+            self.assertIn('enabled: !root.scUsbPreparing', patched)
             avail = edits["Skins/Embedded/Views/BrowserSource/AvailableSource.qml"]
             self.assertNotIn("Demo", avail)
             self.assertNotIn("Sampler", avail)
