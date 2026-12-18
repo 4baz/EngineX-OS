@@ -115,7 +115,7 @@ func legacyOwned(ctx context.Context, file, dir string) bool {
 // IDs. Match the complete set of source keys before recovering that scaffold.
 // An empty root playlist could be the DJ's: never fill it based on its title.
 func (w *window) recoverEmptyRoots(live map[int64]bool) error {
-	if w.partial || w.view == nil || len(live) == 0 || len(w.view.Lists) != len(w.snap.Lists) {
+	if w.partial || w.view == nil || len(live) == 0 {
 		return nil
 	}
 	for _, l := range w.snap.Lists {
@@ -127,10 +127,19 @@ func (w *window) recoverEmptyRoots(live map[int64]bool) error {
 	seen := make(map[string]bool, len(w.view.Lists))
 	for _, l := range w.view.Lists {
 		old := w.snap.Lists[l.Key]
-		if old == nil || seen[l.Key] {
+		if seen[l.Key] {
 			return nil
 		}
 		seen[l.Key] = true
+		if old == nil {
+			// New root folders are safe to add after recovering the old
+			// scaffold. A new root playlist is ambiguous: it could be the
+			// DJ's empty playlist and must prevent any ID recovery.
+			if l.Parent == "" && !l.Folder {
+				return nil
+			}
+			continue
+		}
 		if l.Parent != "" {
 			continue
 		}
@@ -138,6 +147,17 @@ func (w *window) recoverEmptyRoots(live map[int64]bool) error {
 			return nil
 		}
 		roots[l.Name] = old
+	}
+	// Every list from the previous source tree must still be present. New
+	// descendants are allowed, but a missing or renamed old child means the
+	// source tree is not the rebuilt scaffold we can safely recover.
+	if len(seen) < len(w.snap.Lists) {
+		return nil
+	}
+	for key := range w.snap.Lists {
+		if !seen[key] {
+			return nil
+		}
 	}
 	if len(roots) != len(live) {
 		return nil
