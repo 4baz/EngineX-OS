@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the UI packs engine_ui_hook.c loads into Engine (see README.md)."""
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -8,6 +9,19 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path
+
+
+def _load_splash_anim():
+    path = Path(__file__).resolve().parent / "splash_anim.py"
+    spec = importlib.util.spec_from_file_location("enginex_splash_anim", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _splash_anim_qml():
+    return _load_splash_anim().build_splash_qml_snippet()
 
 BOOT_READY = r'''
                     id: scBootSplash
@@ -16427,11 +16441,19 @@ def edits(dev: bool):
              "\t\t\tanchors.fill: parent\n"),
         ],
         # #175: natural PNG dimensions shrink with UI Scale; fill the logical canvas.
-        # Keep the stock geometryTag and multi-screen image selection for every panel.
+        # Keep the stock geometryTag and multi-screen image selection for every panel,
+        # and layer the 60 fps GPU scene-graph ŽITO boot animation over the static fallback.
         ROOT + "Items/SplashScreen.qml": [
+            ("import QtQuick 2.0\n", "import QtQuick 2.15\n"),
             ("\t\tImage {\n\t\t\tsource:",
              "\t\tImage {\n\t\t\tanchors.fill: parent\n\t\t\tsource:"),
+            ("source: splashscreen.hasConfirmation && splashscreen.isReady",
+             "source: (!scBootAnim.visible || scBootAnim.bgFailed) ? (splashscreen.hasConfirmation && splashscreen.isReady"),
+            (": splashscreenLoader.source\n",
+             ": splashscreenLoader.source) : \"\"\n\t\t\tvisible: !scBootAnim.visible || scBootAnim.opacity < 1\n"),
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
+            ("\t\tImage {\n\t\t\tid: overlay\n",
+             _splash_anim_qml() + "\n\t\tImage {\n\t\t\tid: overlay\n"),
         ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never
@@ -23016,8 +23038,76 @@ def ultra_files(qrc: Path):
     return out
 
 
-def copy_icons(out: Path):
-    shutil.copytree(HERE / "icons", out)
+def _stamp_prologue_version(splash_out: Path, strip_png: Path):
+    """Stamp a 220x100 transparent grey-126 version strip onto the 2D prologue PNGs
+    so prologue digits always match the release build's --version (never hardcoded)."""
+    import importlib.util
+    st_path = HERE.parent / "splash" / "splash_tool.py"
+    spec = importlib.util.spec_from_file_location("_bp_splash_tool", st_path)
+    st = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(st)
+    sw, sh, spx = st.read_png(str(strip_png))
+    if (sw, sh) != (220, 100):
+        raise SystemExit(f"--splash-prologue-version must be 220x100, got {sw}x{sh}")
+
+    def _over_bg(bg_rgb):
+        br, bg, bb = bg_rgb
+        buf = bytearray(sw * sh * 4)
+        for i in range(0, len(spx), 4):
+            a = spx[i + 3] / 255.0
+            inv = 1.0 - a
+            buf[i] = int(br * inv + spx[i] * a + 0.5)
+            buf[i + 1] = int(bg * inv + spx[i + 1] * a + 0.5)
+            buf[i + 2] = int(bb * inv + spx[i + 2] * a + 0.5)
+            buf[i + 3] = 255
+        return buf
+
+    def _stamp_logo(logo_path: Path, x0: int, y0: int, bg_rgb):
+        # Same function as splash_tool.py's enginex-logo preset, so the firmware splash, Engine's
+        # SplashScreen.png and the animation's first frame are one picture.
+        if not logo_path.is_file():
+            return
+        lw, lh, lpx = st.read_png(str(logo_path))
+        canvas = st.stamp_prologue_strip(bytearray(lpx), lw, lh, (sw, sh, spx), x0, y0, bg_rgb)
+        st.write_png(str(logo_path), lw, lh, canvas)
+
+    # Landscape (1280x800, #0a0a0a, strip at 1060, 700)
+    land = splash_out / "1280x800"
+    if land.is_dir():
+        st.write_png(str(land / "version_new.png"), sw, sh, _over_bg((10, 10, 10)))
+        _stamp_logo(land / "logo.png", 1060, 700, (10, 10, 10))
+    # Portrait SYSTEM ONE RMZ2 (800x1280, #000000, strip at 580, 1180)
+    port = splash_out / "800x1280"
+    if port.is_dir():
+        shutil.copyfile(strip_png, port / "version_grey.png")
+        _stamp_logo(port / "logo.png", 580, 1180, (0, 0, 0))
+
+
+def copy_icons(
+    out: Path,
+    splash_version: Path | None = None,
+    boot_clip_landscape: Path | None = None,
+    boot_clip_portrait: Path | None = None,
+    splash_prologue_version: Path | None = None,
+):
+    shutil.copytree(HERE / "icons", out, ignore=shutil.ignore_patterns("clips"))
+    clips_dir = HERE / "icons" / "splash" / "clips"
+    land_clip = boot_clip_landscape or (clips_dir / "gen1-960x600.mp4")
+    port_clip = boot_clip_portrait or (clips_dir / "az04-systemone.mp4")
+    if land_clip.is_file():
+        dst = out / "splash" / "1280x800" / "intro.mp4"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(land_clip, dst)
+    if port_clip.is_file():
+        dst = out / "splash" / "800x1280" / "intro.mp4"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(port_clip, dst)
+    if splash_version and splash_version.is_file():
+        dst = out / "splash" / "version.png"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(splash_version, dst)
+    if splash_prologue_version and splash_prologue_version.is_file():
+        _stamp_prologue_version(out / "splash", splash_prologue_version)
 
 
 def copy_keyboard_layouts(out: Path):
@@ -23035,6 +23125,9 @@ def main():
     ap.add_argument("--release", action="store_true", help="omit dev/sandbox commit tag from UI")
     ap.add_argument("--print-build-tag", action="store_true", help="print computed build tag and exit")
     ap.add_argument("--splash", type=Path, help="1280x800 start-up screen PNG rendered for this version (release builds)")
+    ap.add_argument("--splash-portrait", type=Path, help="800x1280 portrait start-up screen PNG for SYSTEM ONE (release builds)")
+    ap.add_argument("--splash-version", type=Path, help="transparent bottom-right version badge PNG for animated start screen")
+    ap.add_argument("--splash-prologue-version", type=Path, help="transparent 220x100 grey-126 version strip PNG for the 2D prologue")
     a = ap.parse_args()
     build_tag = detect_build_tag(a.build_tag, a.release)
     if a.print_build_tag:
@@ -23042,6 +23135,14 @@ def main():
         return
     if not a.qrc or not a.out:
         ap.error("--qrc and --out are required")
+    for flag, path in (
+        ("--splash", a.splash),
+        ("--splash-portrait", a.splash_portrait),
+        ("--splash-version", a.splash_version),
+        ("--splash-prologue-version", a.splash_prologue_version),
+    ):
+        if path is not None and not path.is_file():
+            raise SystemExit(f"{flag}: file not found: {path}")
     # Only the official 5.4.0 base: its skin root, and a view 5.3.0 did not have.
     if not (a.qrc / ROOT / "EmbeddedMain.qml").is_file():
         raise SystemExit(f"{a.qrc}: no {ROOT}EmbeddedMain.qml (not an Engine 5.4.0 qrc)")
@@ -23093,11 +23194,6 @@ def main():
             target = a.out / lang / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-        # Engine's start-up screen. Only the 1280x800 one: _16x9 is 1366x768 and would stretch.
-        splash = a.splash or HERE.parent.parent / "docs/assets/boot-splash-enginex.png"
-        if splash.is_file():
-            (a.out / lang / ROOT / "img").mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(splash, a.out / lang / ROOT / "img/SplashScreen.png")
         print(lang, len(files), "files")
         cancel_text = json.dumps(table.get("Cancel", "Cancel"), ensure_ascii=False)
         ok_text = json.dumps(table.get("OK", "OK"), ensure_ascii=False)
@@ -23109,9 +23205,25 @@ def main():
             u_target.parent.mkdir(parents=True, exist_ok=True)
             u_target.write_text(u_text, encoding="utf-8")
         print(f"{lang}-ultra", len(ultra_base), "files")
-    copy_icons(a.out / "icons")
+    # Engine's start-up screens: store ONCE in packs/shared/ (not duplicated per language) so
+    # Gen-2/AZ04 unpacked bundles and Mode-C /data images save ~9.5 MiB while engine_ui_hook.c
+    # serves them for every language pack and Ultra mode.
+    # Release builds pass the version-stamped splash explicitly. The test/default path uses
+    # committed splash assets under tools/ so pack construction does not depend on docs/.
+    splash = a.splash or HERE / "icons/splash/1280x800/stock.png"
+    splash_portrait = a.splash_portrait or HERE / "icons/splash/800x1280/stock.png"
+    shared_dir = a.out / "shared"
+    if splash.is_file() or splash_portrait.is_file():
+        (shared_dir / ROOT / "img").mkdir(parents=True, exist_ok=True)
+    if splash.is_file():
+        shutil.copyfile(splash, shared_dir / ROOT / "img/SplashScreen.png")
+    if splash_portrait.is_file():
+        shutil.copyfile(splash_portrait, shared_dir / ROOT / "img/SplashScreen_portrait.png")
+    copy_icons(a.out / "icons", a.splash_version, splash_prologue_version=a.splash_prologue_version)
     copy_keyboard_layouts(a.out / "keyboard_layouts")
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
+        if shared_dir.is_dir():
+            t.add(shared_dir, arcname="packs/shared")
         for lang in LANGUAGES:
             t.add(a.out / lang, arcname=f"packs/{lang}")
             t.add(a.out / f"{lang}-ultra", arcname=f"packs/{lang}-ultra")
