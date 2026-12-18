@@ -259,6 +259,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <h3><span data-i18n="deckSys"></span></h3>
   <div class="setting"><div class="txt"><b data-i18n="tPerfMode"></b><span class="sub" data-i18n="sPerfMode"></span></div><select id="performanceMode" data-i18n-aria="tPerfMode"><option value="standard" data-i18n="perfStandard"></option><option value="club" data-i18n="perfClub"></option><option value="minimal" data-i18n="perfMinimal"></option><option value="ultra" data-i18n="perfUltra"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tOmni"></b><span class="sub" data-i18n="sOmni"></span></div><label class="sw"><input type="checkbox" data-toggle="omniSource"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tTapWaveformPreview"></b><span class="sub" data-i18n="sTapWaveformPreview"></span></div><label class="sw"><input type="checkbox" data-toggle="tapWaveformToPreview"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tRbLibraryView"></b><span class="sub" data-i18n="sRbLibraryView"></span></div><select id="rbLibraryView" data-i18n-aria="tRbLibraryView"><option value="folders" data-i18n="rbViewFolders"></option><option value="merged" data-i18n="rbViewMerged"></option><option value="device" data-i18n="rbViewDevice"></option><option value="onelibrary" data-i18n="rbViewOneLibrary"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tShare"></b><span class="sub" data-i18n="sShare"></span></div><label class="sw"><input type="checkbox" data-toggle="prolinkShare"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tRbxShare"></b><span class="sub" data-i18n="sRbxShare"></span></div><input id="rbxShare" data-i18n-ph="phRbxShare" autocomplete="off" spellcheck="false"></div>
@@ -631,6 +632,8 @@ btLayerA:['Layer A','Layer A','Layer A','Capa A'],
 btLayerB:['Layer B','Layer B','Layer B','Capa B'],
 tOmni:['OmniSource','OmniSource 全源同屏混排','OmniSource 全源同屏混排','OmniSource'],
 sOmni:['Shows USB and SD drives beside streaming sources.','在流媒体来源旁显示 USB 和 SD 驱动器。','在串流來源旁顯示 USB 與 SD 磁碟機。','Muestra unidades USB y SD junto al streaming.'],
+tTapWaveformPreview:['Tap waveform to preview','点击波形预览','點擊波形預覽','Toca la forma de onda para preescuchar'],
+sTapWaveformPreview:['On: tapping a drawn waveform previews from that position, even on an unselected row. Off: keep the current preview and selection behavior.','开启：点击绘制的波形从该位置预览，即使曲目行未选中。关闭：保持当前预览和选择行为。','開啟：點擊繪製的波形從該位置預覽，即使曲目列未選取。關閉：保持目前預覽與選取行為。','Activado: toca una forma de onda dibujada para preescuchar desde esa posición, incluso en una fila no seleccionada. Desactivado: conserva el comportamiento actual de preescucha y selección.'],
 tRbLibraryView:['rekordbox Library View','rekordbox 曲库视图','rekordbox 曲庫檢視','Vista de biblioteca rekordbox'],
 sRbLibraryView:['Chooses the USB root view for the next insert.','选择下次插入时使用的 USB 根目录视图。','選擇下次插入時使用的 USB 根目錄檢視。','Elige la vista raíz USB para la próxima inserción.'],
 rbViewFolders:['Three Folders','三个文件夹','三個資料夾','Tres carpetas'],

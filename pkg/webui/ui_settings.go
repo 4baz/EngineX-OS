@@ -560,20 +560,21 @@ type uiSettings struct {
 	DebugTelemetry bool `json:"debugTelemetry"`
 	VerboseLog     bool `json:"verboseLog"`
 
-	StreamSortRole    string   `json:"streamSortRole,omitempty"`
-	StreamSortOrder   string   `json:"streamSortOrder,omitempty"`
-	SearchFields      []string `json:"searchFields"`
-	BrowserDualColumn bool     `json:"browserDualColumn"`
-	TracklistWaveform bool     `json:"tracklistWaveform"`
-	RbLibraryView     string   `json:"rbLibraryView"`
-	CueCountdown      bool     `json:"cueCountdown"`
-	DriveProtect      bool     `json:"driveProtect"`
-	BpmDecimals       int      `json:"bpmDecimals"`
-	SyncGuardPct      int      `json:"syncGuardPct"`
-	StagelinqTimeout  int      `json:"stagelinqTimeout"` // s a StageLinQ peer may stay silent (stagelinq_timeout=, engine_ui_hook.c; 5 = stock)
-	BtOut             int      `json:"btOut"`            // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
-	SwapLoopOrder     bool     `json:"swapLoopOrder"`
-	LedBrightness     int      `json:"ledBrightness"`
+	StreamSortRole       string   `json:"streamSortRole,omitempty"`
+	StreamSortOrder      string   `json:"streamSortOrder,omitempty"`
+	SearchFields         []string `json:"searchFields"`
+	BrowserDualColumn    bool     `json:"browserDualColumn"`
+	TracklistWaveform    bool     `json:"tracklistWaveform"`
+	TapWaveformToPreview bool     `json:"tapWaveformToPreview"`
+	RbLibraryView        string   `json:"rbLibraryView"`
+	CueCountdown         bool     `json:"cueCountdown"`
+	DriveProtect         bool     `json:"driveProtect"`
+	BpmDecimals          int      `json:"bpmDecimals"`
+	SyncGuardPct         int      `json:"syncGuardPct"`
+	StagelinqTimeout     int      `json:"stagelinqTimeout"` // s a StageLinQ peer may stay silent (stagelinq_timeout=, engine_ui_hook.c; 5 = stock)
+	BtOut                int      `json:"btOut"`            // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
+	SwapLoopOrder        bool     `json:"swapLoopOrder"`
+	LedBrightness        int      `json:"ledBrightness"`
 	// TransitionHints shows Remote Load crowd announcements on the waveform;
 	// HintSeconds is how long they stay while the track is audible (0: until
 	// the DJ taps them away). HintSize is their text size, 0 Small to 3 Extra Large.
@@ -753,7 +754,7 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
-		AIBeatgrid: false, TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
@@ -971,6 +972,8 @@ func (s *Server) loadUI() uiSettings {
 			} else if val == "1" || strings.EqualFold(val, "true") {
 				v.TracklistWaveform = true
 			}
+		case "tap_waveform_preview":
+			v.TapWaveformToPreview = val == "1" || strings.EqualFold(val, "true")
 		case "rb_library_view":
 			if slices.Contains(uiRbLibraryViews, val) {
 				v.RbLibraryView = val
@@ -1369,6 +1372,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.TracklistWaveform {
 		text += "tracklist_waveform=0\n"
+	}
+	if v.TapWaveformToPreview {
+		text += "tap_waveform_preview=1\n"
 	}
 	if slices.Contains(uiRbLibraryViews, v.RbLibraryView) && v.RbLibraryView != "folders" {
 		text += "rb_library_view=" + v.RbLibraryView + "\n"
@@ -2309,6 +2315,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.TracklistWaveform = b
+	}
+	if q.Has("tapWaveformToPreview") {
+		b, ok := parseBoolParam(q.Get("tapWaveformToPreview"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.TapWaveformToPreview = b
 	}
 	if q.Has("swapLoopOrder") {
 		b, ok := parseBoolParam(q.Get("swapLoopOrder"))

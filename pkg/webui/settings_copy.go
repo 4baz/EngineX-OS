@@ -15,7 +15,7 @@ import (
 var copyUIBools = []string{
 	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
-	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
+	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
 	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
