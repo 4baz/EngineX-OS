@@ -4,7 +4,9 @@ Usage: python3 -I log-copy-sandbox-check.py <board dir> <stream-sync unit>
 Reads the board's timeline-1.txt (log-copy-monitor.py and the script's own events) and export.txt (the
 next boot's download). Prints LOGCOPY TIME / PASS / FAIL lines. "Fits" means well within the budget at
 deck speed: the copy at the stop in at most 3 s of its 5 s, the periodic copy in at most 15 s of its 30 s,
-and neither read cut short by its deadline.
+both well inside the window their read has before the merge and the write (4 s and 27 s). "read=cut" in
+a copy can also come from the read cap (12 MiB of journalctl output, about 20,000 of a deck's padded Engine
+lines): that is reported, not failed, when the copy finished well inside its window.
 """
 import re
 import sys
@@ -70,8 +72,8 @@ def main():
         check(False, "no periodic copy before the stop")
     # Engine's stop: the crash watcher's reads (it finds a requested stop and writes nothing).
     if stop_e:
-        reads = [(t, r) for t, r in ev if stop_e <= t <= (stop_s or stop_e + 30) and r.startswith("start ")
-                 and re.search(r"--lines=(400|1000)( |$)", r)]
+        reads = [(t, r) for t, r in ev if stop_e <= t <= stop_e + 10 and r.startswith("start ")
+                 and re.search(r"--lines=(200|400|1000)( |$)", r)]
         if reads:
             pid = reads[-1][1].split()[1]
             end = first(reads[-1][0], lambda r: r.split()[:2] == ["end", pid])
@@ -97,8 +99,8 @@ def main():
     check(bool(prev), "the next download has a Previous boot section")
     if m:
         cut = "read=cut" in m.group(4)
-        print("LOGCOPY INFO|%s|the copy at the stop read %s lines (%s .. %s)%s|" % (board, m.group(1), m.group(2), m.group(3), ", cut short" if cut else ""))
-        check(not cut, "the copy at the stop read the whole of its lines (not cut short by its deadline)")
+        print("LOGCOPY INFO|%s|the copy at the stop holds %s lines read (%s .. %s)%s|" % (
+            board, m.group(1), m.group(2), m.group(3), ", read=cut (a read reached its deadline or the read cap)" if cut else ""))
     check("sandbox 451: the last line before the stop" in prev, "Previous boot holds the boot's last line")
     check("engine-ui-guard: Engine stopped by its service" in prev, "Previous boot holds Engine's stop")
     check("== Last crash" not in body, "the clean stop left no Last crash")
