@@ -1132,28 +1132,73 @@ int main(int argc, char **argv) {
         mock.delay_ms = 0;
         pthread_mutex_unlock(&mock.mu);
 
-        // 7b. Production's default deadline is UI-safe even when stream-sync is busy.
-        // This fails with the old 1500 ms default and proves the stock fallback is prompt.
-        long long od_default = track(db, "../Contents/OnDemandDefaultTimeout.mp3", 1, 1);
-        pthread_mutex_lock(&mock.mu);
-        mock.status = 200;
-        mock.delay_ms = 400;
-        pthread_mutex_unlock(&mock.mu);
-        sc_rbs_ondemand_timeout_ms = 0;
-        clock_gettime(CLOCK_MONOTONIC, &a);
-        assert(!strcmp(load_path(db, "../Contents/OnDemandDefaultTimeout.mp3", -1, &out_id), "ondemand fetch failed"));
-        clock_gettime(CLOCK_MONOTONIC, &b);
-        double default_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
-        assert(default_ms < 200.0 && !strcmp(text(db, ROW, od_default), INSERTED) && sqlite3_get_autocommit(db) == 1);
-        fprintf(stderr, "rekordbox on-demand healthy: %.1f ms busy default: %.1f ms\n", healthy_ms, default_ms);
-        // Let the deliberately slow mock finish its abandoned request before
-        // the following coalescing test reuses the listener.
-        struct timespec slow_done = {0, 450000000L};
-        nanosleep(&slow_done, NULL);
-        sc_rbs_ondemand_timeout_ms = 1500;
-        pthread_mutex_lock(&mock.mu);
-        mock.delay_ms = 0;
-        pthread_mutex_unlock(&mock.mu);
+        // 7b. r5's 1500 ms on-demand default is back (revert of 1e872d400 at the maintainer's
+        //     order, 2026-12-19). A cold rekordbox stick that answers in 300 ms or 1000 ms still
+        //     hands Engine its RBXA1 cue payload on the first load. Under 5.4.0.4's 75 ms default
+        //     both loads returned "ondemand fetch failed" and the deck showed no hot cues.
+        _Static_assert(SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS == 1500, "on-demand default must stay r5's 1500 ms");
+        {
+            static const struct {
+                const char *path, *key;
+                int delay_ms;
+            } cold[] = {
+                {"../Contents/OnDemandColdStick300.mp3", "contents/ondemandcoldstick300.mp3", 300},
+                {"../Contents/OnDemandColdStick1000.mp3", "contents/ondemandcoldstick1000.mp3", 1000},
+            };
+            char saved_key[sizeof mock.key];
+            pthread_mutex_lock(&mock.mu);
+            snprintf(saved_key, sizeof saved_key, "%s", mock.key);
+            pthread_mutex_unlock(&mock.mu);
+            for (size_t i = 0; i < sizeof cold / sizeof cold[0]; i++) {
+                long long cold_id = track(db, cold[i].path, 1, 1);
+                pthread_mutex_lock(&mock.mu);
+                mock.status = 200;
+                mock.delay_ms = cold[i].delay_ms;
+                snprintf(mock.key, sizeof mock.key, "%s", cold[i].key);
+                pthread_mutex_unlock(&mock.mu);
+                sc_rbs_ondemand_timeout_ms = 0; // 0 selects the compiled default
+                reqs_before = mock.requests;
+                out_id = 0;
+                clock_gettime(CLOCK_MONOTONIC, &a);
+                const char *cold_res = load_path(db, cold[i].path, -1, &out_id);
+                clock_gettime(CLOCK_MONOTONIC, &b);
+                double cold_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+                fprintf(stderr, "rekordbox on-demand cold stick %d ms: %s after %.1f ms (default %d ms)\n",
+                        cold[i].delay_ms, cold_res ? cold_res : "(null)", cold_ms, SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS);
+                assert(starts(cold_res, "filled on-demand (") && out_id == cold_id);
+                assert(!strcmp(text(db, ROW, cold_id), FILLED) && sqlite3_get_autocommit(db) == 1);
+                assert(mock.requests == reqs_before + 1);
+                assert(cold_ms >= cold[i].delay_ms - 5 && cold_ms < SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS + 300.0);
+            }
+            sc_rbs_ondemand_timeout_ms = 1500;
+            pthread_mutex_lock(&mock.mu);
+            mock.delay_ms = 0;
+            snprintf(mock.key, sizeof mock.key, "%s", saved_key);
+            pthread_mutex_unlock(&mock.mu);
+        }
+        fprintf(stderr, "rekordbox on-demand healthy: %.1f ms\n", healthy_ms);
+
+        // 7c. The ENGINEX_RB_ONDEMAND_TIMEOUT_MS override takes r5's 15000 ms cap again
+        //     (1e872d400 had cut it to 90 ms); a value past the cap is ignored.
+        {
+            const char *saved_sock_env = sc_rbs_ondemand_sock;
+            const char *saved_url_env = sc_rbs_ondemand_url;
+            pthread_mutex_lock(&sc_rbs_mu);
+            setenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS", "15000", 1);
+            sc_rbs_ondemand_env_init = 0;
+            sc_rbs_ondemand_timeout_ms = 1500;
+            sc_rbs_ondemand_load_env_locked();
+            assert(sc_rbs_ondemand_timeout_ms == 15000);
+            setenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS", "15001", 1);
+            sc_rbs_ondemand_env_init = 0;
+            sc_rbs_ondemand_timeout_ms = 1500;
+            sc_rbs_ondemand_load_env_locked();
+            assert(sc_rbs_ondemand_timeout_ms == 1500);
+            unsetenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS");
+            sc_rbs_ondemand_sock = saved_sock_env;
+            sc_rbs_ondemand_url = saved_url_env;
+            pthread_mutex_unlock(&sc_rbs_mu);
+        }
 
         // An absent service is rejected before any socket wait.
         long long od_absent = track(db, "../Contents/OnDemandAbsent.mp3", 1, 1);

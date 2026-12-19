@@ -51,8 +51,7 @@
 #define SC_RBS_ONDEMAND_ROUTE "/v1/enginex/rekordbox/track-data"
 #define SC_RBS_ONDEMAND_FILLED_ROUTE "/v1/enginex/rekordbox/track-filled"
 #define SC_RBS_ONDEMAND_MAX_BODY (4 << 20)
-#define SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS 75
-#define SC_RBS_ONDEMAND_TIMEOUT_ENV_MAX_MS 90
+#define SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS 1500
 #define SC_RBS_LINK_TIMEOUT_DEFAULT_MS 800
 #define SC_RBS_FILLED_NOTIFY_TIMEOUT_MS 150
 #define SC_RBS_NEG_SLOTS 64
@@ -1011,9 +1010,7 @@ static void sc_rbs_ondemand_load_env_locked(void) {
     const char *env_ms = getenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS");
     if (env_ms && env_ms[0]) {
         int v = atoi(env_ms);
-        // Keep the production override inside the UI-safe budget. Unit tests may
-        // set the internal variable directly to exercise slower mock responses.
-        if (v > 0 && v <= SC_RBS_ONDEMAND_TIMEOUT_ENV_MAX_MS) sc_rbs_ondemand_timeout_ms = v;
+        if (v > 0 && v <= 15000) sc_rbs_ondemand_timeout_ms = v;
     }
     const char *env_link_ms = getenv("ENGINEX_RB_LINK_TIMEOUT_MS");
     if (env_link_ms && env_link_ms[0]) {
