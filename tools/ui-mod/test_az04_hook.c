@@ -1432,6 +1432,198 @@ static void test_overview_rgb_3band_az04(const char *filename) {
     printf("#480 AZ04 overview skip-guard & paint fallback (%s): verified and patched cleanly: PASS\n", build->name);
 }
 
+/* Lane C PX decision: AZ04 keeps stock DJFx/Flanger but does not ship the
+ * Pioneer PX selector's extra effect names or its fxMode route. */
+static void test_px_az04_stock(const char *filename) {
+    size_t len;
+    uchar *img = map_image(filename, &len);
+    assert(memmem(img, len, "N7Effects7FlangerE", sizeof "N7Effects7FlangerE" - 1));
+    assert(memmem(img, len, "hasDJFxSelectionPopout", sizeof "hasDJFxSelectionPopout" - 1));
+    assert(!memmem(img, len, "Pitch Echo", sizeof "Pitch Echo" - 1));
+    assert(!memmem(img, len, "Slip Roll", sizeof "Slip Roll" - 1));
+    assert(!memmem(img, len, "Jet Flanger", sizeof "Jet Flanger" - 1));
+    assert(!memmem(img, len, "fxMode", sizeof "fxMode" - 1));
+    munmap(img, len);
+    puts("Lane C AZ04 PX: stock Flanger/generic DJFx present; PX-only effects and fxMode selector absent: PASS");
+}
+
+/* AZ04 Reverb is stock software, not a missing hardware capability.  The
+ * mapped A64 setter explicitly handles zero and computes finite reciprocal
+ * values; feedback-gain/tail-length measurement remains a lane-A sandbox item. */
+static void test_reverb_az04_stock(const char *filename) {
+    size_t len;
+    uchar *img = map_image(filename, &len);
+    static const uchar process_prefix[] = {0x3f,0x23,0x03,0xd5,0xff,0xc3,0x00,0xd1,
+                                           0xe2,0x03,0x01,0xaa,0x84,0xf4,0x00,0x90};
+    static const uchar setter_prefix[] = {0x5f,0x24,0x03,0xd5,0x02,0x5c,0x40,0xf9,
+                                          0x08,0x20,0x20,0x1e,0xe3,0x03,0x01,0xaa};
+    /* Ghidra addresses include the AZ04 image base 0x100000; hook RVAs/file
+     * offsets are the corresponding addresses minus that base. */
+    assert(0x01098320u + sizeof process_prefix <= len &&
+           !memcmp(img + 0x01098320u, process_prefix, sizeof process_prefix));
+    assert(0x010985c0u + sizeof setter_prefix <= len &&
+           !memcmp(img + 0x010985c0u, setter_prefix, sizeof setter_prefix));
+    /* setter: param==0 branches to the clear-state path; nonzero path stores
+     * 1/param and a reciprocal derived from the finite 1/60 constant. */
+    static const uchar div_s3[] = {0x63,0x18,0x20,0x1e};
+    static const uchar div_d0[] = {0x20,0x18,0x65,0x1e};
+    static const uchar mul_rate[] = {0x21,0x08,0x64,0x1e};
+    assert(!memcmp(img + 0x01098624u, div_s3, sizeof div_s3)); /* fdiv s3, s3, s0 */
+    assert(!memcmp(img + 0x01098628u, div_d0, sizeof div_d0)); /* fdiv d0, d1, d5 */
+    assert(!memcmp(img + 0x0109861cu, mul_rate, sizeof mul_rate)); /* fmul d1, d1, d4; d4 is the 1/60 constant */
+    munmap(img, len);
+    puts("Lane C AZ04 Reverb: stock Effects::Reverb setter/process mapped; reciprocal path proven, feedback/tail measurement pending: PASS");
+}
+
+static int oa_test_signals;
+static size_t oa_test_overview_len;
+static uchar oa_test_overview[SC_STREAM_OV_RAW_LEN];
+static int oa_test_refs;
+static uchar oa_test_bytes[SC_STREAM_OV_RAW_LEN + 64];
+static int oa_test_orig_calls;
+
+static void oa_test_orig(void *o, const struct oa_string *s, const uchar *prefs, int overview_size) {
+    (void)o; (void)s; (void)prefs; (void)overview_size;
+    oa_test_orig_calls++;
+}
+
+static void oa_test_activate(void *sender, const void *meta, int sig, void **args) {
+    (void)sender; (void)meta;
+    oa_test_signals |= 1 << (sig & 15);
+    if (args && args[1] && (sig == OA_OVERVIEW || sig == OA_OVERVIEW_RGB)) {
+        const struct oa_bytes *b = args[1];
+        if (b->size >= 0 && (size_t)b->size <= sizeof oa_test_overview) {
+            oa_test_overview_len = (size_t)b->size;
+            memcpy(oa_test_overview, b->ptr, oa_test_overview_len);
+        }
+    }
+}
+
+static void oa_test_make_bytes(struct oa_bytes *out, const char *data, ssize_t len) {
+    assert(len >= 0 && (size_t)len <= sizeof oa_test_bytes);
+    oa_test_refs = 2;
+    memcpy(oa_test_bytes, data, (size_t)len);
+    out->d = &oa_test_refs;
+    out->ptr = (char *)oa_test_bytes;
+    out->size = len;
+}
+
+static void oa_test_put_be64(uchar *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) p[i] = (uchar)(v >> (56 - 8 * i));
+}
+
+static void oa_test_touch_file(const char *path, const void *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(data, 1, len, f) == len && !fclose(f));
+}
+
+static void oa_test_join3(char *out, size_t cap, const char *a, const char *b, const char *c) {
+    size_t na = strlen(a), nb = strlen(b), nc = strlen(c);
+    assert(na + nb + nc + 1 < cap);
+    memcpy(out, a, na); memcpy(out + na, b, nb); memcpy(out + na + nb, c, nc);
+    out[na + nb + nc] = '\0';
+}
+
+static void test_az04_stream_replay_a64(void) {
+    char root[] = "/tmp/az04-oa-replay-XXXXXX";
+    assert(mkdtemp(root));
+    char ovdir[256], downloads[256], audio[256], replay[256], run[256], log[256];
+    snprintf(ovdir, sizeof ovdir, "%s/ov", root);
+    snprintf(downloads, sizeof downloads, "%s/downloads", root);
+    assert(!mkdir(ovdir, 0700) && !mkdir(downloads, 0700));
+    oa_test_join3(audio, sizeof audio, downloads, "/", "0123456789abcdef0123456789abcdef01234567.mp3");
+    oa_test_touch_file(audio, "audio", 5);
+    char fp[65]; assert(sc_stream_ov_fingerprint(audio, fp));
+    char fp_run[80], fp_replay[80];
+    snprintf(fp_replay, sizeof fp_replay, "%s.replay", fp);
+    snprintf(fp_run, sizeof fp_run, "%s.replay.run", fp);
+    oa_test_join3(replay, sizeof replay, ovdir, "/", fp_replay);
+    oa_test_join3(run, sizeof run, ovdir, "/", fp_run);
+    snprintf(log, sizeof log, "%s/oa.log", root);
+    char disabled[256];
+    snprintf(disabled, sizeof disabled, "%s/hook-disable.conf", root);
+    oa_test_touch_file(disabled, "rb-bridge\n", sizeof "rb-bridge\n" - 1);
+    const char *saved_hf_path = hf_path;
+    hf_path = disabled;
+    hf_reload();
+    sc_stream_ov_dir = ovdir;
+    sc_stream_ov_downloads = downloads;
+    sc_stream_ov_downloads_rel = NULL;
+    oa_log_path = log;
+    oa_activate = oa_test_activate;
+    oa_make_bytes = oa_test_make_bytes;
+    oa_orig = oa_test_orig;
+
+    uchar raw[SC_STREAM_OV_RAW_LEN] = {0};
+    oa_test_put_be64(raw, SC_STREAM_OV_BINS);
+    oa_test_put_be64(raw + 8, SC_STREAM_OV_BINS);
+    double step = 4410.0; uint64_t bits = 0; memcpy(&bits, &step, sizeof bits);
+    oa_test_put_be64(raw + 16, bits);
+    for (size_t i = 0; i < SC_STREAM_OV_BINS; i++) {
+        raw[24 + i * 3] = 7; raw[24 + i * 3 + 1] = 11; raw[24 + i * 3 + 2] = 13;
+    }
+    raw[SC_STREAM_OV_RAW_LEN - 3] = 7; raw[SC_STREAM_OV_RAW_LEN - 2] = 11; raw[SC_STREAM_OV_RAW_LEN - 1] = 13;
+    assert(sc_stream_ov_validate_raw(raw));
+    const uint32_t lens[3] = {20, 4, SC_STREAM_OV_RAW_LEN};
+    size_t expf_len = 16 + 4 + lens[0] + 4 + lens[1] + 4 + lens[2];
+    uchar *expf = calloc(1, expf_len); assert(expf);
+    memcpy(expf, "EXPF", 4); uint32_t ver = 1; double bpm = 128.0;
+    memcpy(expf + 4, &ver, 4); memcpy(expf + 8, &bpm, 8);
+    size_t off = 16; memcpy(expf + off, &lens[0], 4); off += 4; memset(expf + off, 0x11, lens[0]); off += lens[0];
+    memcpy(expf + off, &lens[1], 4); off += 4; memcpy(expf + off, "GRID", lens[1]); off += lens[1];
+    memcpy(expf + off, &lens[2], 4); off += 4; memcpy(expf + off, raw, lens[2]);
+    oa_test_touch_file(replay, expf, expf_len); oa_test_touch_file(run, fp, strlen(fp));
+
+    uint16_t path16[PATH_MAX]; size_t pn = strlen(audio); assert(pn < PATH_MAX);
+    for (size_t i = 0; i < pn; i++) path16[i] = (uint16_t)(unsigned char)audio[i];
+    struct oa_string qs = {NULL, path16, (ssize_t)pn};
+    uchar obj[256] = {0}, prefs[16] = {0};
+    oa_test_signals = 0; oa_test_overview_len = 0;
+    oa_test_orig_calls = 0;
+    oa_process(obj, &qs, prefs, 0);
+    assert(oa_test_overview_len == SC_STREAM_OV_RAW_LEN && !memcmp(oa_test_overview, raw, sizeof raw));
+    assert(oa_test_orig_calls == 0);
+    assert(access(run, F_OK) != 0 && access(replay, F_OK) != 0);
+
+    /* Not-found is a harmless miss. */
+    oa_test_overview_len = 0;
+    oa_process(obj, &qs, prefs, 0);
+    assert(oa_test_overview_len == 0 && oa_test_orig_calls == 1);
+
+    /* A corrupt replay is consumed and fail-closed without emitting overview bytes. */
+    oa_test_touch_file(replay, "BAD", 3); oa_test_touch_file(run, fp, strlen(fp));
+    oa_test_overview_len = 0;
+    oa_process(obj, &qs, prefs, 0);
+    assert(oa_test_overview_len == 0 && oa_test_orig_calls == 1);
+    assert(access(run, F_OK) != 0 && access(replay, F_OK) != 0);
+    oa_orig = NULL; oa_activate = NULL; oa_make_bytes = NULL;
+    hf_path = saved_hf_path; hf_reload();
+    free(expf); unlink(audio); unlink(log); unlink(disabled); rmdir(ovdir); rmdir(downloads); rmdir(root);
+    puts("Lane C AZ04 A64 stream overview replay: oa_process dispatches real oa_string/OA_STOP layout, valid/missing/bad EXPF paths: PASS");
+}
+
+/* Lane C parity decisions are intentionally fail-closed on AZ04.  Shadow Deck
+ * Mode is generated only for standalone player boards; PRIME4G2/RMZ2 are
+ * console boards, and the armhf #369 edit table has no AZ04 Reverb site. */
+static void test_lane_c_az04_decisions(void) {
+    assert(build && !strcmp(build->name, "5.4.0-az04"));
+    char path[] = "/tmp/az04-product-XXXXXX";
+    int fd = mkstemp(path); assert(fd >= 0);
+    assert(write(fd, "JP24\n", 5) == 5); close(fd);
+    const char *saved = product_code_path;
+    product_code_path = path;
+    assert(!player_board());
+    assert(build->shadow_position_fn == 0x69a520u);
+    assert(build->shadow_owner_fn == 0xb83884u);
+    for (unsigned i = 0; i < build->edit_count; i++)
+        assert(build->edits[i].replacement != (const char *)reverb_time_jump);
+    FILE *f = fopen(path, "w"); assert(f && fputs("RMZ2\n", f) >= 0 && !fclose(f));
+    assert(!player_board());
+    product_code_path = saved;
+    unlink(path);
+    puts("Lane C AZ04 parity decisions: player-only shadow features fail closed; stock A64 Reverb mapping recorded, measurement pending: PASS");
+}
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1443,7 +1635,7 @@ int main(int argc, char **argv) {
     test_stems_processor_fallback();
     test_vendor_update_dns_az04();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

@@ -1,6 +1,9 @@
 """A new untagged site must fail the same guard run by build.sh."""
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +26,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
         self.assertTrue(any('not in the ratchet allowlist' in e for e in errs), errs)
 
         removed = source.replace(
-            'AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")', '')
+            'AZ04_EXEMPT("Batch 3: streamed overview live replay awaiting AZ04 RE")', '')
         errs = coverage.check(removed)
         self.assertTrue(any('allowlist entry no longer exists' in e for e in errs), errs)
 
@@ -32,6 +35,59 @@ class HookFeatureCoverageTest(unittest.TestCase):
             'AZ04_EXEMPT("review note")', 1)
         errs = coverage.check(invalid)
         self.assertTrue(any('must start with hardware N/A' in e for e in errs), errs)
+
+    def test_release_a64_stream_replay_guard_and_mutation(self):
+        """The release hook must not call the unproven A64 replay path.
+
+        The native test build defines ENGINE_UI_HOOK_TEST and intentionally
+        exercises oa_replay_stream_ov. The shipping AArch64 build does not.
+        Preprocessing the real source gives a small, deterministic call-graph
+        check; the same helper is run on a guard-removed mutation to prove the
+        test fails when the release guard is deleted.
+        """
+        source_path = ROOT / 'tools/ui-mod/engine_ui_hook.c'
+        source = source_path.read_text()
+        guard = '#if !defined(__aarch64__) || defined(ENGINE_UI_HOOK_TEST)'
+        call = 'oa_replay_stream_ov(o, path, prefs)'
+        self.assertIn(guard, source)
+
+        ui_dir = ROOT / 'tools/ui-mod'
+        cross = os.environ.get('CROSS64', 'aarch64-linux-gnu-')
+        build = ui_dir / 'build.sh'
+        with tempfile.TemporaryDirectory(prefix='az04-release-guard-', dir=ui_dir) as td:
+            out = Path(td) / 'libengine-ui-hook.so'
+            env = os.environ.copy()
+            env.pop('ENGINE_UI_HOOK_TEST', None)
+            env['CROSS'] = cross
+            env['OUT'] = str(out)
+            subprocess.run(['sh', str(build)], cwd=ui_dir, env=env, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            header = subprocess.check_output([f'{cross}readelf', '-h', str(out)], text=True)
+            self.assertIn('AArch64', header)
+
+            def release_process_body(text):
+                path = Path(td) / ('mutated.c' if text is not source else 'release.c')
+                path.write_text(text)
+                pre = subprocess.check_output(
+                    [f'{cross}gcc', '-E', '-P', '-x', 'c', str(path), '-I', str(ui_dir)],
+                    cwd=ui_dir, text=True,
+                )
+                start = pre.index('static void oa_process(')
+                brace = pre.index('{', start)
+                depth = 0
+                for i in range(brace, len(pre)):
+                    if pre[i] == '{': depth += 1
+                    elif pre[i] == '}':
+                        depth -= 1
+                        if depth == 0: return pre[start:i + 1]
+                raise AssertionError('oa_process body did not close')
+
+            self.assertNotIn(call, release_process_body(source))
+            mutated = source.replace(guard, '#if 1', 1)
+            with self.assertRaises(AssertionError):
+                body = release_process_body(mutated)
+                if call in body:
+                    raise AssertionError('release oa_process reaches oa_replay_stream_ov')
 
     def test_current_hook_and_untagged_mutations(self):
         source = (ROOT / 'tools/ui-mod/engine_ui_hook.c').read_text()
@@ -107,7 +163,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Removing an existing A32-only installer exemption fails.
         removed_px = source.replace(
-            'AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")\nstatic int install_px_scope',
+            'AZ04_EXEMPT("stock AZ04: Effects::Flanger and generic DJFx are present, but Effects::EffectNames has no Pitch Echo, Slip Roll or Jet Flanger and no fxMode PX selector path")\nstatic int install_px_scope',
             'static int install_px_scope',
             1,
         )
@@ -125,7 +181,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Removing an existing AZ04 feature exemption fails.
         removed_reverb = source.replace(
-            '    HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")\n',
+            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")\n',
             '',
             1,
         )
@@ -143,8 +199,8 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # An unannotated call immediately after an inline-exempt call (engine_ui_hook.c:2854) must fail.
         line_borrow = documented_def.replace(
-            '    AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
-            '    AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n    install_future_a32(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n    install_future_a32(base, page);\n',
             1,
         )
         self.assertNotEqual(line_borrow, documented_def, 'anchor missing for line_borrow')
@@ -152,8 +208,8 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # A second unannotated call on the SAME line after an inline-exempt call must fail.
         same_line_two_calls = documented_def.replace(
-            '    AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
-            '    AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page); install_future_a32(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page); install_future_a32(base, page);\n',
             1,
         )
         self.assertNotEqual(same_line_two_calls, documented_def, 'anchor missing for same_line_two_calls')
@@ -170,7 +226,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Multiple HF_* entries on one line in az04_exempt_features[] cannot share a single AZ04_EXEMPT.
         shared_feature_exempt = source.replace(
-            '    HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")\n',
+            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")\n',
             '    HF_REVERB_TAIL, HF_AUX_INPUT, AZ04_EXEMPT("shared")\n',
             1,
         )
@@ -311,3 +367,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
                 )
                 self.assertNotEqual(call_barrier, documented_def, f'anchor missing for {label}')
                 self.assertTrue(any('install_future_a32' in e for e in coverage.check(call_barrier)), label)
+
+
+if __name__ == '__main__':
+    unittest.main()

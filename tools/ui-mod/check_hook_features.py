@@ -273,18 +273,11 @@ _EXEMPT_STR_RE = re.compile(r'\bAZ04_EXEMPT\s*\(\s*"((?:\\.|[^"\\])*)"\s*\)')
 
 # Temporary Batch 2/3 gaps are ratcheted here. The set may only shrink as lanes close entries.
 AZ04_BATCH_ALLOWLIST = frozenset({
-    'Batch 2: Reverb tail hook awaiting AZ04 RE',
     'Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)',
     'Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE',
     'Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE',
     'Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE',
     'Batch 3 / hardware N/A: AZ04 consoles have no battery',
-    'Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector',
-    'Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE',
-    'Batch 3: peer shadow browse deferral awaiting AZ04 RE',
-    'Batch 3: peer shadow instant analysis awaiting AZ04 RE',
-    'Batch 3: player-only shadow sync play',
-    'Batch 3: shadow live regrid awaiting AZ04 RE',
     'Batch 3: streamed overview live replay awaiting AZ04 RE',
 })
 

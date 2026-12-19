@@ -1259,6 +1259,7 @@ function showUI(v){lastUI=v;
  // model has (CFX_BOARD_TYPES; a saved color_fx_slot of a missing button still shows). Per Sweep FX: the global style is
  // disabled and shows Off (its saved value is kept), the per-button rows are enabled only then.
  const cfxOn=!!v.colorFxAvailable&&!off.includes('dsp-guards'),cfxTypes=CFX_BOARD_TYPES[v.board]||CFX_DEFAULT_TYPES,perSweep=v.colorFxSlot==='per_sweep';
+ // #369 is armhf-console-only: AZ04 uses stock 64-bit Effects::Reverb and has no verified off-tail hook.
  const revTailBoards=['PRIME4','PRIME4PLUS','PRIME2','PRIMEGO','PRIMEGOPLUS','SCLIVE2','SCLIVE4'];
  $('reverbOffTail').closest('.setting').hidden=!revTailBoards.includes(v.board)||off.includes('reverb-tail');
  setVal('reverbOffTail',v.reverbOffTail||'off');
