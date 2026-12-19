@@ -76,6 +76,7 @@ static void test_board_matrix(void) {
     assert(dvs_rt_capture_pair_for_deck(4) == 3u);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:PRIME 4 Audio") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11S", "plughw:PRIME 4 Audio") == 1);
+    assert(dvs_rt_is_prime4_capture_name("JC11", "hw:0") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:UAC2Gadget") == 0);
     assert(dvs_rt_is_prime4_capture_name("JC16", "hw:PRIME 4 Audio") == 0);
 }

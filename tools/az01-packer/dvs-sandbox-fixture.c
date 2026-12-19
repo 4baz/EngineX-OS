@@ -145,6 +145,7 @@ int snd_pcm_hw_params_test_format(snd_pcm_t *pcm, void *params, int format) {
 static unsigned hw_rate_hz = 44100;
 static unsigned clock_hz = 44100;
 static unsigned out_channels = 8;
+static unsigned in_channels = 2;
 
 int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     int (*real_hw)(snd_pcm_t *, void *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params");
@@ -158,6 +159,7 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     clock_hz = env_uint("SBX_CLOCK_HZ", hw_rate_hz);
     if (get_ch) get_ch(params, &ch);
     if (st == 0 && ch > 0 && ch <= 8) out_channels = ch;
+    if (st == 1 && ch > 0 && ch <= 8) in_channels = ch;
     fprintf(stderr, "DVSSBX HW|pcm=%p|name=%s|stream=%d|hw_rate=%u|clock_hz=%u|ch=%u|rc=%d|\n",
             (void *)pcm, snd_pcm_name(pcm), st, hw_rate_hz, clock_hz, ch, rc);
     fflush(stderr);
@@ -256,6 +258,9 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     if (rc <= 0 || !buf) return rc;
 
     int32_t *out = (int32_t *)buf;
+    unsigned pair = env_uint("SBX_DVS_PAIR", 0u);
+    if (in_channels < 2u) in_channels = 2u;
+    if (pair * 2u + 1u >= in_channels) pair = 0u;
     if (check_trigger() && scen_pcm && scen_pos < scen_frames) {
         cap_blocks_fed++;
         for (snd_pcm_sframes_t i = 0; i < rc; i++) {
@@ -270,11 +275,12 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
             int32_t ar = r < 0 ? -(int32_t)r : (int32_t)r;
             if (al > cap_peak_in) cap_peak_in = al;
             if (ar > cap_peak_in) cap_peak_in = ar;
-            out[i * 2 + 0] = (int32_t)((uint32_t)(uint16_t)l << 16);
-            out[i * 2 + 1] = (int32_t)((uint32_t)(uint16_t)r << 16);
+            for (unsigned c = 0u; c < in_channels; c++) out[i * in_channels + c] = 0;
+            out[i * in_channels + pair * 2u + 0u] = (int32_t)((uint32_t)(uint16_t)l << 16);
+            out[i * in_channels + pair * 2u + 1u] = (int32_t)((uint32_t)(uint16_t)r << 16);
         }
     } else {
-        memset(out, 0, (size_t)rc * 2 * sizeof(int32_t));
+        memset(out, 0, (size_t)rc * in_channels * sizeof(int32_t));
     }
     return rc;
 }

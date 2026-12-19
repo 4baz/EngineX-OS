@@ -118,7 +118,9 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
 static inline int dvs_rt_is_prime4_capture_name(const char *board_code, const char *name) {
     if (!board_code || !name) return 0;
     if (!(dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S"))) return 0;
-    return dvs_rt_ascii_eq_ci(name, "hw:PRIME 4 Audio") ||
+    return dvs_rt_ascii_eq_ci(name, "hw:0") || dvs_rt_ascii_eq_ci(name, "plughw:0") ||
+           dvs_rt_ascii_eq_ci(name, "hw:0,0") || dvs_rt_ascii_eq_ci(name, "plughw:0,0") ||
+           dvs_rt_ascii_eq_ci(name, "hw:PRIME 4 Audio") ||
            dvs_rt_ascii_eq_ci(name, "plughw:PRIME 4 Audio");
 }
 

@@ -380,7 +380,7 @@ timeout --kill-after=5s 150s chroot "$R" /usr/bin/env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib \
     LD_PRELOAD=/tmp/libengine-ui-hook.so:/tmp/dvs-sandbox-fixture.so \
-    SBX_CARD="PRIME 4 Audio" SBX_OUT=8 SBX_IN=2 SBX_CLOCK_HZ=44100 SBX_HEADLESS_VSYNC=1 \
+    SBX_CARD="${SBX_CARD:-PRIME 4 Audio}" SBX_OUT=8 SBX_IN="${SBX_IN:-2}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-0}" SBX_CLOCK_HZ=44100 SBX_HEADLESS_VSYNC=1 \
     SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 \

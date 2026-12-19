@@ -1040,9 +1040,9 @@ static int dvs_pcm_is_capture_name(const char *name, int *out_board_mode) {
     if (out_board_mode) *out_board_mode = bm;
 
     if (alsa_ascii_prefix_ci(name, "bt")) return 0;
-    /* JC11/JC11S stock Engine passes this exact internal PCM name. It is the
-     * eight-channel PRIME 4 Audio interface, despite ALSA labelling card 0 as
-     * USB-Audio. UAC2Gadget remains denied below: it is computer audio. */
+    /* JC11/JC11S stock Engine passes hw:0 for the card whose label is
+     * "PRIME 4 Audio". It is the eight-channel internal interface, despite
+     * ALSA labelling card 0 as USB-Audio. UAC2Gadget remains denied below. */
     static const char *const deny[] = {
         "bluealsa", "bluetooth", "loopback", "null", "dummy", "dmix", "dsnoop",
         "display", "controller", "usb"
