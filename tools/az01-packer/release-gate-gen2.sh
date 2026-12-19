@@ -467,8 +467,8 @@ SH
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
-    if [ "$name" != old ] && [ -s "$R/tmp/enginex-gate-ui.png" ]; then
-        cp "$R/tmp/enginex-gate-ui.png" "$W/$name-engine.png"
+    if [ "$name" != old ] && [ -s "$D/ui/enginex-gate-ui.png" ]; then
+        cp "$D/ui/enginex-gate-ui.png" "$W/$name-engine.png"
     fi
     local ENGINE_UI=1
     set_engine_ui "$log"
