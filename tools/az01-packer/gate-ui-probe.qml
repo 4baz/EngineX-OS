@@ -101,7 +101,7 @@ Item {
         if (!probe.screenshotTaken && main && main.grabToImage) {
             probe.screenshotTaken = true
             main.grabToImage(function(result) {
-                console.warn("SCPROBE screenshot|" + result.saveToFile("/data/enginex/ui/packs/zh-Hans/enginex-gate-ui.png") + "|")
+                console.warn("SCPROBE screenshot|" + result.saveToFile("/run/gate/enginex-gate-ui.png") + "|")
             })
         }
         const spActive = splashLoader ? (splashLoader.active ? 1 : 0) : 1
