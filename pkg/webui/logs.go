@@ -102,14 +102,48 @@ func hasBasicLogCredential(message string) bool {
 }
 
 func redactLog(message, accessCode string) string {
+	return redactLogWith(message, accessCode, true)
+}
+
+// Literals at least one of which every match of a credential pattern holds (case-folded: the patterns
+// are case-insensitive). A copy at deck speed spent two thirds of its CPU in these regexes on lines
+// that hold none of them (#451).
+var (
+	logSensitiveWords = []string{"token", "password", "passwd", "passphrase", "pwd", "cookie", "authorization", "credential",
+		"signature", "jwt", "secret", "api", "access", "psk", "email", "arl", "music_u", "session", "sid", "bearer"}
+	logAuthFieldWords   = []string{"code", "pin"}
+	logProviderPrefixes = []string{"xox", "xapp-", "gh", "github_pat_"}
+	logBasicWord        = []string{"basic"}
+)
+
+// redactLogWith is redactLog; guard skips each pattern when the text lacks the literals every match of it
+// holds, which gives the same result: the rules are the patterns. The case-folded words are looked for
+// only in ASCII text, because Go's case folding also maps K (Kelvin) and ſ (long s) onto k and s;
+// other text runs every pattern. The tests compare guard on and off.
+func redactLogWith(message, accessCode string, guard bool) string {
 	message = strings.ReplaceAll(message, `\/`, `/`)
+	folded := guard && isASCIIText(message)
+	lower := message
+	if folded {
+		lower = strings.ToLower(message)
+	}
+	words := func(ws []string) bool { return !folded || containsAnyOf(lower, ws) }
+	chars := func(cs string) bool { return !guard || strings.ContainsAny(message, cs) }
 	// Hide encoded messages in full: malformed or repeated escapes must not
 	// bypass credential checks or turn encoded spaces into partial URL leaks.
 	// stdout continuations can be separate journal entries, so hide indentation too.
-	if sensitiveLog.MatchString(message) || authFieldLog.MatchString(message) || providerTokenLog.MatchString(message) || hasBasicLogCredential(message) ||
-		emailLog.MatchString(message) || encodedLog.MatchString(message) || strings.HasPrefix(message, " ") || strings.HasPrefix(message, "\t") ||
+	if words(logSensitiveWords) && sensitiveLog.MatchString(message) ||
+		words(logAuthFieldWords) && chars(":=") && authFieldLog.MatchString(message) ||
+		words(logProviderPrefixes) && providerTokenLog.MatchString(message) ||
+		words(logBasicWord) && hasBasicLogCredential(message) ||
+		chars("@") && emailLog.MatchString(message) || chars("%") && encodedLog.MatchString(message) ||
+		strings.HasPrefix(message, " ") || strings.HasPrefix(message, "\t") ||
 		accessCode != "" && bootCodeText(accessCode) != "" && strings.Contains(bootCodeText(message), bootCodeText(accessCode)) {
 		return "[REDACTED: credential-related message]"
+	}
+	if guard && !strings.Contains(message, "//") && !(strings.Contains(message, "/") && strings.ContainsAny(message, "?#")) &&
+		!(strings.ContainsAny(message, "?&") && strings.Contains(message, "=")) {
+		return message // no URL, no request target with a query or fragment, no query field
 	}
 	message = logURL.ReplaceAllStringFunc(message, func(raw string) string {
 		u, err := url.Parse(raw)
@@ -139,6 +173,15 @@ func redactLog(message, accessCode string) string {
 		return target
 	})
 	return logQuery.ReplaceAllString(message, "${1}REDACTED")
+}
+
+func isASCIIText(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // Units in a log download. The storage units come first, with their own
@@ -239,7 +282,12 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		previous = append([]byte("== Previous boot (saved "+orNone(saved)+"; newest first) ==\n"), prev...)
 	}
-	recentLimit := logDownloadLimit - len(header) - logSummaryReserve - logEventsLimit - len(storage) - len(previous) - len(logTruncated)
+	// The moments before the newest unexpected Engine stop, saved apart within a second (#451).
+	var crash []byte
+	if text, label := s.lastCrashLog(); len(text) > 0 {
+		crash = append([]byte("== Last crash ("+label+"; newest first) ==\n"), cutAtLine(text, logCrashLimit)...)
+	}
+	recentLimit := logDownloadLimit - len(header) - logSummaryReserve - logEventsLimit - len(storage) - len(previous) - len(crash) - len(logTruncated)
 	x := newLogExport(s.cfg.AccessToken, logEventsLimit, max(recentLimit, 0))
 	if err := x.collect(ctx, logEngineLines, logEngineReadLimit); err != nil {
 		fail(w, 500, errors.New("could not read logs"))
@@ -250,6 +298,7 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	out = append(out, x.summary(s.installedVersion(), currentBootID())...)
 	out = append(out, "== Events this boot (Engine starts and exits, errors, sign-in, Stems, analysis; newest first) ==\n"...)
 	out = append(out, x.events.bytes()...)
+	out = append(out, crash...)
 	out = append(out, previous...)
 	if len(storage) > 0 {
 		out = append(out, "== Storage (newest first) ==\n"...)

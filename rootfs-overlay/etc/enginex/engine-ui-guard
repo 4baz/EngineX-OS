@@ -581,6 +581,9 @@ watch)
                         if fallback ui-ready-timeout; then
                             # Do not wait for report generation or restart a unit during shutdown.
                             if [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
+                                # #451: stream-sync keeps the log of an Engine stop nobody asked for; this
+                                # restart looks like a service stop without the line.
+                                echo "engine-ui-guard: no main view $limit s after the start: Engine restarts in safe mode" >&2
                                 systemctl reset-failed engine.service >/dev/null 2>&1 || :
                                 systemctl restart --no-block engine.service >/dev/null 2>&1 || :
                             fi
