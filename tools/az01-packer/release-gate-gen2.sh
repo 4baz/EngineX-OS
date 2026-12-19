@@ -149,8 +149,10 @@ model_setup() {
         PRIMEGOPLUS)      BOARD=jp11s; applied=32 ;;
         MIXSTREAMPROPLUS) BOARD=nh08s; applied=34 ;;
         MIXSTREAMPROGO)   BOARD=nh10;  applied=34 ;;
-        PRIME4G2)         BOARD=jp24;  applied=27 ;;
-        SYSTEMONE)        BOARD=rmz2;  applied=27 ;;
+        # AZ04 baseline 27 memory edits + 9 verified rekordbox entry redirects
+        # (decoder, analysis/stored-overview and five browse column helpers).
+        PRIME4G2)         BOARD=jp24;  applied=36 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=36 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in

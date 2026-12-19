@@ -2,6 +2,7 @@
 //   gcc -O2 -o test_az04_hook test_az04_hook.c -ldl -lpthread && ./test_az04_hook <AZ04 rootfs>/usr/Engine/Engine
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
+unsigned az04_test_applied_count;
 static char stems_bundle_file[4096], stems_bin_file[4096];
 #define STEMS_BUNDLE_PROCESSOR stems_bundle_file
 #define STEMS_BUNDLE_BIN_PROCESSOR stems_bin_file
@@ -205,19 +206,84 @@ static void test_rekordbox_az04(const char *filename) {
     const uint32_t targets[] = {
         0x1c411e0, 0x1c4112c, 0x1c4100c, 0x1c45900, 0x1c453f0, 0x1c000d0,
         0x1c103e0, 0x1c102c0, 0x1c48308, 0x1c0fe48, 0x1c00120, 0x1cc7608,
-        0x1cacba0, 0x1bfdf68, 0x1bfdf84, 0x1c01f60, 0x1c0b344, 0x1c01a40,
+        0x1cac800, 0x1bfdf68, 0x1bfdf84, 0x1c01f60, 0x1c0b344, 0x1c01a40,
         0x1c7d4cc, 0x1c150ec, 0x1c15080};
     for (size_t i = 0; i < sizeof slots / sizeof *slots; i++) api[slots[i]] = base + targets[i];
     install_rekordbox_rows(base, page);
     install_rekordbox_analysis(base, page);
     install_rekordbox_browse(base, page);
+    assert(az04_test_applied_count == 9);
     assert(((uint32_t *)(image + 0x1325470u))[0] == 0x58000050u);
     assert(((uint32_t *)(image + targets[12]))[0] == 0x58000050u);
     assert(((uint32_t *)(image + targets[1]))[0] == 0x58000050u);
     assert(((uint32_t *)(image + targets[3]))[0] == 0x58000050u);
     assert(((uint32_t *)(image + targets[9]))[0] == 0x58000050u);
+
+    /* Wrong decoder bytes and a missing prepare slot fail closed. */
+    size_t bad_len;
+    uchar *bad = map_image(filename, &bad_len);
+    uintptr_t bad_base = (uintptr_t)bad;
+    select_elf_build(bad);
+    uint64_t *bad_api = (uint64_t *)(bad + build->sqlite_api);
+    for (size_t i = 0; i < sizeof slots / sizeof *slots; i++) bad_api[slots[i]] = bad_base + targets[i];
+    bad[0x1325470u] ^= 1u;
+    az04_tidal_track_decode_original = NULL;
+    install_rekordbox_rows(bad_base, page);
+    assert(!az04_tidal_track_decode_original);
+    munmap(bad, bad_len);
+    bad = map_image(filename, &bad_len);
+    bad_base = (uintptr_t)bad;
+    select_elf_build(bad);
+    bad_api = (uint64_t *)(bad + build->sqlite_api);
+    for (size_t i = 0; i < sizeof slots / sizeof *slots; i++) bad_api[slots[i]] = bad_base + targets[i];
+    bad_api[116] = 0;
+    az04_prepare_v2_original = NULL;
+    install_rekordbox_analysis(bad_base, page);
+    assert(!az04_prepare_v2_original);
+    munmap(bad, bad_len);
+    bad = map_image(filename, &bad_len);
+    bad_base = (uintptr_t)bad;
+    select_elf_build(bad);
+    bad_api = (uint64_t *)(bad + build->sqlite_api);
+    for (size_t i = 0; i < sizeof slots / sizeof *slots; i++) bad_api[slots[i]] = bad_base + targets[i];
+    ((uint32_t *)(bad + 0x1c45900u))[0] ^= 1u; /* BTI/PAC mismatch in browse column_blob */
+    memset(&sc_rbb_sq, 0, sizeof sc_rbb_sq);
+    install_rekordbox_browse(bad_base, page);
+    assert(!sc_rbb_sq.col_blob);
+    munmap(bad, bad_len);
     munmap(image, len);
     printf("AZ04 rekordbox analysis/browse API maps (%s): 64-bit SQLite slots, stored overview fallback and browse redirects: PASS\n", build->name);
+}
+
+static int az04_fake_prepare_calls;
+static int az04_fake_prepare(void *db, const char *sql, int n, void **stmt, const char **tail) {
+    (void)db; (void)sql; (void)n; (void)stmt; (void)tail;
+    az04_fake_prepare_calls++;
+    return 7;
+}
+
+static void az04_fake_decoder(void *json, void *track) { (void)json; (void)track; }
+
+static void test_rekordbox_behavior(void) {
+    unsigned char track[0x600] = {0};
+    const char label[] = "rekordbox [126 BPM 6A]";
+    char *key = (char *)track + 0x4bc;
+    memcpy(track + 0x410, &label, sizeof label - 1); /* overwritten below with a real pointer */
+    const char *label_ptr = label;
+    memcpy(track + 0x410, &label_ptr, sizeof label_ptr);
+    memcpy(track + 0x4b4, &key, sizeof key);
+    az04_tidal_track_decode_original = az04_fake_decoder;
+    az04_rekordbox_track_decode(NULL, track);
+    double bpm = 0;
+    memcpy(&bpm, track + 0x49c, sizeof bpm);
+    assert(bpm == 126.0 && *(unsigned *)(track + 0x4b0) == 6 && track[0x4ac] == 1 && key[0] == 'A');
+
+    az04_prepare_v2_original = az04_fake_prepare;
+    az04_fake_prepare_calls = 0;
+    assert(az04_rbx_prepare_v2(NULL, "UPDATE Track SET label='x'", -1, NULL, NULL) == 7);
+    assert(az04_fake_prepare_calls == 1);
+    assert(sc_rbx_analysis_bound(SC_RBX_ANALYSIS_SELECT "?"));
+    puts("AZ04 rekordbox synthetic behavior: BPM/Key carrier writes, prepare pass-through and analysis SQL guard: PASS");
 }
 
 static uchar *map_image(const char *filename, size_t *len_out) {
@@ -1450,7 +1516,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_az04(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_az04(argv[i]); test_rekordbox_behavior(); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

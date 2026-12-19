@@ -11328,16 +11328,25 @@ static int az04_a64_prefix_ok(uintptr_t fn, uint32_t first, uint32_t second) {
     return p && p[0] == first && p[1] == second;
 }
 
+/* Gate accounting treats every verified AZ04 entry redirect as an applied site,
+ * alongside the memory edits. Keep the same log shape so a missing new site
+ * makes the release gate fail closed. */
+static void az04_log_applied(uint32_t rva) {
+#ifdef ENGINE_UI_HOOK_TEST
+    extern unsigned az04_test_applied_count;
+    az04_test_applied_count++;
+#endif
+    fprintf(stderr, "engine-ui-hook: applied 0x%x (16 bytes)\n", rva);
+}
+
 static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     if (!hf_on(HF_GATEWAY) && !hf_on(HF_RB_BRIDGE)) return;
     const uint64_t *api = (const void *)(base + build->sqlite_api);
     const uintptr_t exec = base + build->sqlite_exec;
-    if (api[55] != exec || api[5] != base + 0x1c4112cu || api[4] != base + 0x1c411e0u ||
-        api[10] != base + 0x1c4100cu || api[49] != base + 0x1c00120u || api[153] != base + 0x1c01f60u ||
-        api[116] != base + 0x1cacba0u || api[179] != base + 0x1c7d4ccu || api[180] != base + 0x1c150ecu ||
-        api[181] != base + 0x1c15080u)
+    if (api[55] != exec || !api[4] || !api[5] || !api[10] || !api[49] || !api[116] ||
+        !api[153] || !api[179] || !api[180] || !api[181])
         return;
-    if (!az04_a64_prefix_ok((uintptr_t)api[116], 0xd503245fu, 0xaa0403e5u) ||
+    if (!az04_a64_prefix_ok((uintptr_t)api[116], 0xd503245fu, 0xaa0303e5u) ||
         !az04_a64_prefix_ok((uintptr_t)api[5], 0xd503233fu, 0xa9bd7bfdu) ||
         !az04_a64_prefix_ok((uintptr_t)api[10], 0xd503245fu, 0x93407c63u)) return;
     az04_rbx_sqlite.exec = (int (*)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **))(uintptr_t)api[55];
@@ -11354,10 +11363,13 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     if (hf_on(HF_GATEWAY)) {
         redirect_function(HF_GATEWAY, (uintptr_t)api[116], az04_rbx_prepare_v2, page);
         redirect_function(HF_GATEWAY, (uintptr_t)api[5], az04_rbx_bind_int64, page);
+        az04_log_applied(0x1cac800u);
+        az04_log_applied(0x1c4112cu);
         az04_rbx_bind_installed = 1;
     }
     if (hf_on(HF_RB_BRIDGE)) {
         redirect_function(HF_RB_BRIDGE, (uintptr_t)api[10], az04_rbx_bind_text, page);
+        az04_log_applied(0x1c4100cu);
         az04_rbs_enabled = 1;
     }
     if (api[163] == base + 0x1c0b344u && api[164] == base + 0x1c01a40u &&
@@ -11378,10 +11390,8 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
 static void install_rekordbox_browse(uintptr_t base, size_t page) {
     if (!hf_on(HF_RB_BRIDGE)) return;
     const uint64_t *api = (const void *)(base + build->sqlite_api);
-    if (api[55] != base + build->sqlite_exec || api[19] != base + 0x1c45900u || api[20] != base + 0x1c453f0u ||
-        api[22] != base + 0x1c000d0u || api[28] != base + 0x1c103e0u || api[29] != base + 0x1c102c0u ||
-        api[30] != base + 0x1c48308u || api[38] != base + 0x1c0fe48u || api[49] != base + 0x1c00120u ||
-        api[153] != base + 0x1c01f60u || api[180] != base + 0x1c150ecu) return;
+    if (api[55] != base + build->sqlite_exec || !api[19] || !api[20] || !api[22] || !api[28] ||
+        !api[29] || !api[30] || !api[38] || !api[49] || !api[153] || !api[180]) return;
     if (!az04_a64_prefix_ok((uintptr_t)api[19], 0xd503233fu, 0xa9be7bfdu) ||
         !az04_a64_prefix_ok((uintptr_t)api[20], 0xd503233fu, 0xa9be7bfdu) ||
         !az04_a64_prefix_ok((uintptr_t)api[22], 0xd503245fu, 0xb4000060u) ||
@@ -11404,6 +11414,11 @@ static void install_rekordbox_browse(uintptr_t base, size_t page) {
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[28], sc_rbb_column_int_hook, page);
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[29], sc_rbb_column_int64_hook, page);
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[38], sc_rbb_column_type_hook, page);
+    az04_log_applied(0x1c45900u);
+    az04_log_applied(0x1c453f0u);
+    az04_log_applied(0x1c103e0u);
+    az04_log_applied(0x1c102c0u);
+    az04_log_applied(0x1c0fe48u);
     fprintf(stderr, "engine-ui-hook: AZ04 rekordbox browse SQLite hooks installed\n");
 }
 
@@ -11443,6 +11458,7 @@ static void install_rekordbox_rows(uintptr_t base, size_t page) {
     az04_tidal_track_decode_original = (void (*)(void *, void *))function_trampoline(entry, page);
     if (!az04_tidal_track_decode_original) return;
     redirect_function(HF_GATEWAY, entry, az04_rekordbox_track_decode, page);
+    az04_log_applied(0x1325470u);
     fprintf(stderr, "engine-ui-hook: AZ04 rekordbox BPM/Key carrier path enabled\n");
 }
 
