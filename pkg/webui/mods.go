@@ -26,6 +26,11 @@ type modItemResponse struct {
 	Valid       bool   `json:"valid"`
 	Error       string `json:"error"`
 	QMLCount    int    `json:"qmlCount"`
+	// Quarantined: the Mod is switched on but not loaded. Set by itself, never by the DJ: an overlay file of
+	// the Mod could not be copied, a crash loop put every Mod in quarantine, or the Mod does not fit this
+	// firmware. It stays (across restarts and updates) until the Mod is switched off and on again or the
+	// quarantine is reset, so the console shows it (clean-state lane, 2026-12-19).
+	Quarantined bool `json:"quarantined,omitempty"`
 }
 
 type modsListResponse struct {
@@ -87,6 +92,7 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 				Valid:       m.Valid,
 				Error:       m.Error,
 				QMLCount:    m.QMLCount,
+				Quarantined: m.Quarantined,
 			})
 		}
 		respond(w, res)
