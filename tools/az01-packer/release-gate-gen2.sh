@@ -324,6 +324,9 @@ SH
     mkdir "$R/proc/irq/41"
     printf 'f\n' > "$R/proc/irq/41/smp_affinity"
     printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
+    mkdir "$R/proc/irq/42"
+    printf 'f\n' > "$R/proc/irq/42/smp_affinity"
+    printf '0-3\n' > "$R/proc/irq/42/smp_affinity_list"
     mkdir -p "$R/run/dbus" "$R/tmp"
     local B=/data/enginex/bundle
 
