@@ -434,6 +434,19 @@ assert.deepEqual(log.filter(s => s.startsWith('report:')), ['report:1'], log.joi
         checked = subprocess.run(["node", "-e", script], input=probe, capture_output=True, text=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
+    def test_doc_shots_render_without_the_held_splash_unless_asked(self):
+        # The film keeps Engine's splash up until its finale; under llvmpipe its timeline runs slow, so documentation shots
+        # and probes taken a few seconds after Engine's GUI is free showed the splash for ~20 s more. doc-shots.sh starts
+        # Engine with the stock -noSplashScreen and without the film player unless DOC_SHOT_SPLASH=1.
+        script = (REPO_ROOT / "tools/az01-packer/doc-shots.sh").read_text(encoding="utf-8")
+        self.assertIn("SPLASH_ARGS=-noSplashScreen SPLASH_ENV=ENGINEX_BOOTVID=0\n", script)
+        self.assertIn('[ "${DOC_SHOT_SPLASH:-0}" != 1 ] || SPLASH_ARGS= SPLASH_ENV=\n', script)
+        engines = re.findall(r"[^\n]*/usr/Engine/Engine -d0[^\n]*", script)
+        self.assertEqual(len(engines), 2, engines)
+        for line in engines:
+            self.assertIn("$SPLASH_ENV /usr/Engine/Engine -d0 $SPLASH_ARGS ", line)
+        self.assertIn("DOC_SHOT_SPLASH=1", script.split("set -euo pipefail", 1)[0])  # documented in the usage
+
     def test_generated_qml_is_flat_gpu_bezier_only_and_dual_orientation(self):
         self.assertTrue(SPLASH_ANIM.is_file(), "tools/ui-mod/splash_anim.py missing")
         sa = _load_mod("test_splash_anim_qml", SPLASH_ANIM)

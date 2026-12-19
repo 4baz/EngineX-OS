@@ -26,6 +26,7 @@
 #   DOC_SHOT_VIEW=4d           With DOC_SHOT_DECK_HEADER: the stock four-deck view (deck count 4) instead of two decks
 #   DOC_SHOT_TRACK_DIR=dir     With a second-generation image: *.wav files copied to /data/music and the sandbox ALSA null card (tracks can load)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
+#   DOC_SHOT_SPLASH=1          Keep Engine's boot splash and the startup film (default: -noSplashScreen, no film player)
 #   DOC_SHOT_SCREEN_WIDTH / DOC_SHOT_SCREEN_HEIGHT   Screen size (default 1280x800); 800x1280 is the portrait SYSTEM ONE
 #   DOC_SHOT_CONSOLE_HEIGHT=6600   Height in CSS pixels of the Web Console window (default 6600: the page is taller since the Stems Manager)
 #   DOC_SHOT_CONSOLE_OPEN="libraryAnalyzeCard"   Web Console cards (<details id=...>) rendered opened
@@ -300,6 +301,11 @@ PY
         exit 0
     fi
 
+    # The startup film holds Engine's splash until its finale (checklist row 755); under llvmpipe the film's timeline runs slow, so the
+    # splash would cover shots and probes for about 20 s more. Render without it (stock -noSplashScreen, no film player) unless
+    # DOC_SHOT_SPLASH=1.
+    SPLASH_ARGS=-noSplashScreen SPLASH_ENV=ENGINEX_BOOTVID=0
+    [ "${DOC_SHOT_SPLASH:-0}" != 1 ] || SPLASH_ARGS= SPLASH_ENV=
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
     if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
@@ -313,7 +319,7 @@ PY
             LIBGL_ALWAYS_SOFTWARE=1 \
             QML_DISABLE_DISK_CACHE=1 \
             MALLOC_ARENA_MAX=1 \
-            /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 &
+            $SPLASH_ENV /usr/Engine/Engine -d0 $SPLASH_ARGS > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
             if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
@@ -325,7 +331,7 @@ PY
         done
         wait "$ENG_PID" 2>/dev/null || true
     else
-        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i             PATH=/usr/bin:/bin:/usr/sbin:/sbin             HOME=/tmp/home             LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib             LD_PRELOAD=$PRELOAD             "SBX_CARD=$SBX_CARDNAME" SBX_OUT=$SBX_OUTS SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1             QT_QPA_PLATFORM=eglfs             QT_QPA_EGLFS_INTEGRATION=eglfs_kms             LIBGL_ALWAYS_SOFTWARE=1             QML_DISABLE_DISK_CACHE=1             MALLOC_ARENA_MAX=1             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 || true
+        timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i             PATH=/usr/bin:/bin:/usr/sbin:/sbin             HOME=/tmp/home             LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib             LD_PRELOAD=$PRELOAD             "SBX_CARD=$SBX_CARDNAME" SBX_OUT=$SBX_OUTS SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1             QT_QPA_PLATFORM=eglfs             QT_QPA_EGLFS_INTEGRATION=eglfs_kms             LIBGL_ALWAYS_SOFTWARE=1             QML_DISABLE_DISK_CACHE=1             MALLOC_ARENA_MAX=1             $SPLASH_ENV /usr/Engine/Engine -d0 $SPLASH_ARGS > "$W/engine-$LANG_SETTING.log" 2>&1 || true
     fi
 
     kill "$SYNC_PID" 2>/dev/null || true
