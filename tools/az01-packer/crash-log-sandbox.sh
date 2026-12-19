@@ -173,6 +173,22 @@ journald=/lib/systemd/systemd-journald; [ -x "$R$journald" ] || journald=/usr/li
 env_base=(/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home)
 # Each daemon joins its unit's cgroup before it starts, so journald names its lines after the unit.
 in_unit() { local u=$1; shift; ( echo "$BASHPID" > "$CG/system.slice/$u/cgroup.procs"; exec chroot "$R" "$@" ); }
+# The same, with stdout and stderr on a journal stream whose header names the unit (journald's stdout protocol:
+# identifier, unit, priority, level prefix, forward to syslog, kmsg, console), then the command in the chroot.
+in_unit_stream() {
+    local u=$1 id=$2; shift 2
+    ( echo "$BASHPID" > "$CG/system.slice/$u/cgroup.procs"
+      exec python3 -I -c '
+import os, socket, sys
+path, unit, ident = sys.argv[1:4]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(path)
+s.shutdown(socket.SHUT_RD)
+s.sendall(("%s\n%s\n6\n1\n0\n0\n0\n" % (ident, unit)).encode())
+fd = s.detach()
+os.dup2(fd, 1); os.dup2(fd, 2); os.close(fd)
+os.execvp(sys.argv[4], sys.argv[4:])' "$R/run/systemd/journal/stdout" "$u" "$id" chroot "$R" "$@" )
+}
 in_unit systemd-journald.service "$journald" > "$B/journald-$boot.log" 2>&1 &
 for _ in $(seq 100); do [ -S "$R/run/systemd/journal/stdout" ] && break; sleep 0.1; done
 [ -S "$R/run/systemd/journal/stdout" ] || { echo "CRASHLOG FAIL|$board|boot $boot: journald did not start|"; cat "$B/journald-$boot.log"; exit 1; }
@@ -198,8 +214,16 @@ if [ "$boot" = 1 ]; then
         gen2) preload="/tmp/enginex/identity.so /tmp/enginex/libengine-ui-hook.so" ;;
         az04) preload=/tmp/enginex/identity.so ;;
     esac
-    in_unit engine.service "${env_base[@]}" LD_LIBRARY_PATH=/usr/qt/lib QT_QPA_PLATFORM=offscreen QML_DISABLE_DISK_CACHE=1 \
-        MALLOC_ARENA_MAX=1 ENGINEX_UI_HOOK="$preload" systemd-cat -t Engine sh -c 'ulimit -c 0; exec /tmp/enginex/engine-ui-guard launch /usr/Engine/Engine -d0' &
+    # Engine's output goes to a journal stream that names its unit, as the stream PID 1 opens for engine.service
+    # does (CRASHLOG_UNIT_STREAM=0: systemd-cat's, which names none). journald falls back to that name when it cannot
+    # read a line's cgroup: with systemd-cat the guard's last line at a stop sometimes had no unit (2 of 6 runs).
+    if [ "${CRASHLOG_UNIT_STREAM:-1}" = 0 ]; then
+        in_unit engine.service "${env_base[@]}" LD_LIBRARY_PATH=/usr/qt/lib QT_QPA_PLATFORM=offscreen QML_DISABLE_DISK_CACHE=1 \
+            MALLOC_ARENA_MAX=1 ENGINEX_UI_HOOK="$preload" systemd-cat -t Engine sh -c 'ulimit -c 0; exec /tmp/enginex/engine-ui-guard launch /usr/Engine/Engine -d0' &
+    else
+        in_unit_stream engine.service Engine "${env_base[@]}" LD_LIBRARY_PATH=/usr/qt/lib QT_QPA_PLATFORM=offscreen QML_DISABLE_DISK_CACHE=1 \
+            MALLOC_ARENA_MAX=1 ENGINEX_UI_HOOK="$preload" sh -c 'ulimit -c 0; exec /tmp/enginex/engine-ui-guard launch /usr/Engine/Engine -d0' &
+    fi
     sleep "${CRASHLOG_ENGINE_SECONDS:-30}"
     for p in "$R"/proc/[0-9]*; do
         printf '%s comm=%s exe=%s cmd=%s\n' "${p##*/}" "$(cat "$p/comm" 2>/dev/null)" "$(readlink "$p/exe" 2>/dev/null)" "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null | cut -c1-80)"
@@ -236,6 +260,8 @@ if [ "$boot" = 1 ]; then
     # Evidence only (read-only): what this boot's journal said, before the reset loses it.
     chroot "$R" journalctl --no-pager -o short-iso -u "$unit" -n 15 > "$B/boot1-stream-sync.txt" 2>&1 || :
     chroot "$R" journalctl --no-pager -o short-iso -u engine.service -n 15 > "$B/boot1-engine.txt" 2>&1 || :
+    # The guard's stream, whatever unit its lines got (evidence for the stream's attribution).
+    chroot "$R" journalctl --no-pager -o json --output-fields=MESSAGE,_SYSTEMD_UNIT,_PID -t Engine -n 6 > "$B/boot1-guard-stream.json" 2>&1 || :
     # The hard reset: stream-sync gets SIGKILL, then everything else in this boot (unshare --kill-child).
     kill -KILL "$sspid"
     echo "CRASHLOG INFO|$board|boot 1 reset hard $(( ($(date +%s%N) - t0) / 1000000 )) ms after Engine's stop|"
