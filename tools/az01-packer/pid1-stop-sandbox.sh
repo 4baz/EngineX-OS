@@ -33,6 +33,9 @@ if [ "${2:-}" != --inner ]; then
 int main(void) { prctl(PR_SET_NAME, "SceneGraph"); for (;;) pause(); }
 C
     arm-linux-gnueabihf-gcc -O2 -static -o "$W/Engine" "$W/standin.c"
+    # The same, hung at a stop: it ignores SIGTERM, so PID 1 kills it after TimeoutStopSec.
+    sed 's/prctl(PR_SET_NAME, "SceneGraph");/prctl(PR_SET_NAME, "SceneGraph"); signal(SIGTERM, SIG_IGN);/; s/#include <unistd.h>/#include <unistd.h>\n#include <signal.h>/' "$W/standin.c" > "$W/standin-hang.c"
+    arm-linux-gnueabihf-gcc -O2 -static -o "$W/Engine-hang" "$W/standin-hang.c"
     # The boot's cgroup, removed however the run ends (EXIT trap; INT and TERM exit through it).
     CG=/sys/fs/cgroup/enginex-pid1-$$.slice
     child=
@@ -69,7 +72,7 @@ for name in ("boot-timeline.txt", "steps.txt"):
                 print("PID1 " + line[6:] + "|")
             else:
                 print("PID1 INFO|" + line + "|")
-ok = len(checks) == 4 and all(c.startswith("CHECK PASS") for c in checks)
+ok = len(checks) == 5 and all(c.startswith("CHECK PASS") for c in checks)
 print("PID1 RESULT|%s|%d checks|" % ("PASS" if ok else "FAIL", len(checks)))
 sys.exit(0 if ok else 1)
 PY
@@ -238,6 +241,23 @@ PY
     echo "after crash: crash copy ${ms} ms after the signal (-1: none)"
     [ "$ms" -ge 0 ] && [ "$ms" -le 2000 ]; check $? "a crash under real PID 1: crash copy within 2 s (${ms} ms)"
     sleep 5
+    # A stop that hangs: Engine ignores SIGTERM; PID 1 kills it when TimeoutStopSec=30 runs out. That is not
+    # a clean stop: a crash copy names the kill (it may come when the pacer's gap after the crash copy above
+    # ends, read up to the stop).
+    install -m 0755 "$W/Engine-hang" "$R/usr/Engine/Engine.new" && mv -f "$R/usr/Engine/Engine.new" "$R/usr/Engine/Engine"
+    sc restart engine.service; up engine.service; sleep 5
+    echo "step hung stop: $(mono)"
+    sc stop engine.service
+    echo "after hung stop: engine.service $(sc is-active engine.service || :) at $(mono)"
+    hung=
+    for _ in $(seq 120); do
+        hung=$(zcat "$R/data/enginex/state/log-crash.txt.gz" 2>/dev/null | grep -m1 '^-- Engine stop at' || :)
+        case $hung in *SIGKILL*|*"timed out"*|*timeout*) break ;; esac
+        sleep 1
+    done
+    echo "after hung stop: newest crash copy block: $hung"
+    case $hung in *SIGKILL*|*"timed out"*|*timeout*) r=0 ;; *) r=1 ;; esac
+    check $r "a stop that hung until PID 1's SIGKILL: crash copy naming the kill"
     timeout 60 chroot "$R" journalctl --no-pager -o short-precise -u engine.service -u stream-sync.service > "$W/journal-units.txt" 2>&1 || :
     timeout 60 chroot "$R" journalctl --no-pager -o short-precise > "$W/journal-all.txt" 2>&1 || :
     timeout 60 chroot "$R" journalctl --no-pager -o json -u engine.service > "$W/journal-engine.json" 2>&1 || :
