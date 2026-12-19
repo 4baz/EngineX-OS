@@ -3425,20 +3425,21 @@ SERVICES_MAIN = """
 	Connections { target: root.scConsoleLine ? root.scTr("/Engine/Mixer/Channel2/Line") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineSync() } }
 	Connections { target: root.scConsoleLine ? root.scTr("/Engine/Mixer/Channel3/Line") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineSync() } }
 	Connections { target: root.scConsoleLine ? root.scTr("/Engine/Mixer/Channel4/Line") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineSync() } }
-	// Keep a deck's track across its channel's LINE switch (PRIME 4 / PRIME 4+). Stock Engine unloads the deck the moment
-	// the channel's hardware source switch asks for LINE (/Engine/Mixer/Channel<N>/RequestLineIn = 1, written by the
-	// switch's controller assignment). The deck's track (Engine's TrackNetworkPath; stream-sync names the file, once at
+	// Keep a deck's track across its channel's LINE switch. Stock Engine unloads the deck the moment the channel goes to
+	// LINE: on PRIME 4 / PRIME 4+ the hardware source switch writes /Engine/Mixer/Channel<N>/RequestLineIn = 1 (its
+	// controller assignment), on SC LIVE 4 and PRIME 4 G2 the Mixer menu's "Line In" sets /Engine/Mixer/Channel<N>/Line
+	// without that request. Either one puts the channel on LINE here; it is back when both are off. The deck's track (Engine's TrackNetworkPath; stream-sync names the file, once at
 	// the switch and once on the way back) and its position are kept; when the switch comes back and the deck is still
 	// empty, the same file is loaded through Engine's own load action, paused, at the same position (the library, if it
 	// was on screen, is shown again; an open stock dialog delays the load). Nothing is loaded when the deck got another
 	// track meanwhile, the file or its drive is gone or changed, the name was not one file at the switch (two drives hold
 	// the path), it is a streamed track or another unit's (Link) track, or the channel stayed on LINE for more than 30
-	// minutes; each of those logs one line. Only the request's change starts this: a plain eject, Bluetooth (#339) and
-	// the Line state itself are not touched. No control. Runs on the GUI thread only, nothing waits.
+	// minutes; each of those logs one line. Only a change of those two starts this: a plain eject and Bluetooth (#339)
+	// never do, and neither property is written here. No control. Runs on the GUI thread only, nothing waits.
 	readonly property int scLineKeepMaxMs: 1800000
 	property var scLineKeepDeck: ({})   // deck -> what is kept: net, norm, at, path, key, phase (kept|asking|wait|loading|seek), until, ...
 	property var scLineKeepUnload: ({}) // deck -> its last unload (Engine's unload can reach the pack before the request's change)
-	property var scLineKeepOn: ({})     // channel -> the request last seen: true = LINE, with the time it changed in scLineKeepOnAt
+	property var scLineKeepOn: ({})     // channel -> on LINE as last seen (request or Line), with the time it changed in scLineKeepOnAt
 	property var scLineKeepOnAt: ({})
 	function scLineKeepLog(text) { console.warn("EngineX line keep: " + text) }
 	function scLineKeepGet(d, p) { return root.scTr("/Engine/Deck" + d + p) }
@@ -3495,8 +3496,8 @@ SERVICES_MAIN = """
 		scLineKeepAsk(d, e, function(a, status) { e.captured = status > 0; if (a) { e.path = a.path; e.key = a.key } })
 	}
 	function scLineKeepRequest(ch, now) {
-		const r = root.scTr("/Engine/Mixer/Channel" + ch + "/RequestLineIn")
-		const on = !!r && Number(r.value) >= 0.5
+		const r = root.scTr("/Engine/Mixer/Channel" + ch + "/RequestLineIn"), l = root.scTr("/Engine/Mixer/Channel" + ch + "/Line")
+		const on = (!!r && Number(r.value) >= 0.5) || (!!l && !!l.state)
 		if (on === !!scLineKeepOn[ch]) return
 		scLineKeepOn[ch] = on
 		scLineKeepOnAt[ch] = now
@@ -3622,13 +3623,17 @@ SERVICES_MAIN = """
 	}
 	Timer { id: scLineKeepTimer; interval: 250; repeat: true; running: false; onTriggered: root.scLineKeepTick(Date.now()) }
 	Connections { target: root.scTr("/Engine/Mixer/Channel1/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(1, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel1/Line"); ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepRequest(1, Date.now()) } }
 	Connections { target: root.scTr("/Engine/Mixer/Channel2/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(2, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel2/Line"); ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepRequest(2, Date.now()) } }
 	Connections { target: root.scTr("/Engine/Mixer/Channel3/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(3, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel3/Line"); ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepRequest(3, Date.now()) } }
 	Connections { target: root.scTr("/Engine/Mixer/Channel4/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(4, Date.now()) } }
-	Connections { target: root.scTr("/Engine/Mixer/Channel1/RequestLineIn") ? root.scTr("/Engine/Deck1/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(1, Date.now()) } }
-	Connections { target: root.scTr("/Engine/Mixer/Channel2/RequestLineIn") ? root.scTr("/Engine/Deck2/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(2, Date.now()) } }
-	Connections { target: root.scTr("/Engine/Mixer/Channel3/RequestLineIn") ? root.scTr("/Engine/Deck3/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(3, Date.now()) } }
-	Connections { target: root.scTr("/Engine/Mixer/Channel4/RequestLineIn") ? root.scTr("/Engine/Deck4/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(4, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel4/Line"); ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepRequest(4, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel1/RequestLineIn") || root.scTr("/Engine/Mixer/Channel1/Line") ? root.scTr("/Engine/Deck1/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(1, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel2/RequestLineIn") || root.scTr("/Engine/Mixer/Channel2/Line") ? root.scTr("/Engine/Deck2/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(2, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel3/RequestLineIn") || root.scTr("/Engine/Mixer/Channel3/Line") ? root.scTr("/Engine/Deck3/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(3, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel4/RequestLineIn") || root.scTr("/Engine/Mixer/Channel4/Line") ? root.scTr("/Engine/Deck4/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(4, Date.now()) } }
 	// Console linking, stage 2: a linked player can show this console's decks. The console samples and posts them
 	// only while stream-sync says a player asks (a held request, below), with Line In on. Without an asker nothing
 	// of this runs: no sampler, no post, one held request to this unit's own stream-sync, answered at most every 25 s.
