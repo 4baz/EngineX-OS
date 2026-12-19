@@ -165,7 +165,15 @@ printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
 cp "$W/libengine-ui-hook.so" "$R/tmp/libengine-ui-hook.so"
 cp "$W/alsa-null-fixture.so" "$R/tmp/alsa-null-fixture.so"
 cp "$W/jog-1.wav" "$W/jog-2.wav" "$R/data/music/"
-cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"
+# JOG_STOCK=1: stock QML everywhere: the pack holds only the probe. JOG_STOCK=all also switches off every hook
+# feature but ui-packs (which carries the probe); the sandbox's null sound card then crashes Engine at the first load.
+if [ "${JOG_STOCK:-0}" != 0 ]; then
+    mkdir -p "$R/data/enginex/ui/packs/en"
+    [ "$JOG_STOCK" != all ] || JOG_HOOK_DISABLE="$(sed -n 's/^ *X([A-Z0-9_]*, "\([a-z0-9-]*\)").*/\1/p' "$REPO/tools/ui-mod/hook_features.h" | grep -vx ui-packs | tr '\n' ' ') ${JOG_HOOK_DISABLE:-}"
+    export JOG_HOOK_DISABLE
+else
+    cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"
+fi
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 # The jog modules of one deck as the board's assignment file places them (JogWheel, and Wheel or Vinyl).
 stock=$R/usr/Engine/AssignmentFiles/PresetAssignmentFiles/$board/${board}_Controller_Assignments.qml

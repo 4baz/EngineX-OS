@@ -15,6 +15,13 @@
 //   btx        - the pack's real touchscreen X (BluetoothDeckInfo onClose) on decks 2 and 1, and the "" / "-1" values
 //   btfreeze   - Bluetooth input closed and no track loaded: the deck is empty (stock unloads it), then reloads
 //   vinylsave  - Shift+WHEEL switches deck 1's Vinyl mode; with JOG_RESTART=1 the second run shows it was saved
+//   srcinfo    - the Mixer menu's channel sections and their inputs (Engine, Bluetooth, Computer, Line In)
+//   src        - a deck's channel switched to another input and back (the Mixer menu's dropdown as tapped, stock's
+//                C++, /Engine/Mixer/Channel<N>/Line, the PRIME 4/4+ hardware switch's RequestLineIn, Bluetooth):
+//                is the track still loaded, at its position; @LOCK@ = On sets Engine's Lock Playing Deck first
+//   layer      - a playing deck's layer switched away (deck 3/4) and back, slow and fast, the other layer empty and
+//                loaded; through the board's Layer button when the panel is stood in (SC LIVE 4), else the property
+// Every src/layer case logs a PTRACE of the decks' track, play and unload properties.
 // @TRACK1@ / @TRACK2@ name the sandbox's test tracks (default jog-1.wav / jog-2.wav).
 // Lines: "JMID ..." in Engine's log; a failed check logs what the deck's controller state is at that moment.
 import QtQuick 2.12
@@ -36,7 +43,7 @@ Item {
         JP11: { ch: [0, 4, 5], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: true },
         JC11: { ch: [0, 4, 5], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: false },
         JC11S: { ch: [0, 4, 5], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: false },
-        JP21: { ch: [0, 4, 5], touch: 33, msb: 0x11, lsb: 0x31, wheel: 35, shift: 28, play: 10, cue: 9, search: false }
+        JP21: { ch: [0, 4, 5], touch: 33, msb: 0x11, lsb: 0x31, wheel: 35, shift: 28, play: 10, cue: 9, search: false, layer: 31 }
     })[board] || ({ ch: [0, 2, 3], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: true })
     // The sandbox's two test tracks (jog-scratch-sandbox.sh: jog-1/jog-2, fx-led-sandbox.sh: fxled-a/fxled-b).
     readonly property var tracks: ["", "@TRACK1@".charAt(0) === "@" ? "jog-1.wav" : "@TRACK1@", "@TRACK2@".charAt(0) === "@" ? "jog-2.wav" : "@TRACK2@"]
@@ -57,10 +64,12 @@ Item {
     function say(s) { console.warn("JMID " + board + "-" + arm + "|" + s + "|") }
     function tr(path) { const p = Planck.getProperty(path); return p ? p.translator : null }
     function http(path) {
-        const x = new XMLHttpRequest()
-        x.open("GET", "http://127.0.0.1:8098" + path, false)
-        x.send()
-        return String(x.responseText || "")
+        try {
+            const x = new XMLHttpRequest()
+            x.open("GET", "http://127.0.0.1:8098" + path, false)
+            x.send()
+            return String(x.responseText || "")
+        } catch (e) { return "" }
     }
     function mark(l) { http("/mark?l=" + l) }
     // The stand-in phone (fake-bluez.py, JOG_FAKE_BLUEZ=1): /disconnect, /connect, /pause, /play, /state.
@@ -231,6 +240,117 @@ Item {
             + " play=" + (pl ? (pl.state ? 1 : 0) : "-") + " song=" + (sn ? JSON.stringify(sn.string) : "-") + " pos=" + Math.round(pos) + " len=" + Math.round(len)
     }
     function tinfo(d, s) { return [[50, function() { say("TRACK deck" + d + " " + s + " " + trackState(d)) }]] }
+    // The channel's input as stock's Mixer menu sets it (PlanckGUI.views.mixerMenu → page.sections[] → inputs,
+    // currentInput, selectInput(index)); JC11's hardware switch writes /Engine/Mixer/Channel<N>/RequestLineIn instead.
+    function mixerSections() {
+        const out = []
+        try {
+            const mm = PlanckGUI.views.mixerMenu, pages = mm ? mm.pages : null
+            for (let i = 0; pages && i < pages.length; i++) {
+                const p = pages[i]
+                if (p && p.sections) for (let j = 0; j < p.sections.length; j++) out.push(p.sections[j])
+            }
+        } catch (e) { say("MIXER error " + e) }
+        return out
+    }
+    function keysOf(o) { const k = []; try { for (const n in o) if (typeof o[n] !== "function") k.push(n) } catch (e) {} return k.join(",") }
+    function sectionFor(d) {
+        const secs = mixerSections()
+        for (const sec of secs) {
+            for (const k of ["channel", "channelIndex", "channelNumber", "index", "deckIndex", "name", "title", "channelName"]) {
+                if (sec[k] !== undefined && String(sec[k]).replace(/[^0-9]/g, "") === String(d)) return sec
+            }
+        }
+        return secs.length >= d ? secs[d - 1] : null
+    }
+    function mixerInfo() {
+        const secs = mixerSections()
+        let t = secs.length + " sections"
+        for (let i = 0; i < secs.length; i++) {
+            const sec = secs[i]
+            t += " | #" + i + " keys=" + keysOf(sec) + " inputs=" + JSON.stringify(sec.inputs) + " current=" + JSON.stringify(sec.currentInput)
+        }
+        return t
+    }
+    function selectInputNamed(d, re) {
+        const sec = sectionFor(d), ins = sec && sec.inputs ? sec.inputs : []
+        for (let i = 0; i < ins.length; i++) if (re.test(String(ins[i]))) { say("INPUT ch" + d + " select [" + ins[i] + "] #" + i); sec.selectInput(i); return String(ins[i]) }
+        say("INPUT ch" + d + " none matching " + re + " in " + JSON.stringify(ins))
+        return ""
+    }
+    function tapInput(d, re) {
+        const mm = PlanckGUI.views.mixerMenu
+        if (!mm) { say("INPUT ch" + d + " no Mixer menu"); return false }
+        try { if (typeof mm.show === "function") mm.show(); else mm.visible = true } catch (e) {}
+        try { for (let i = 0; mm.pages && i < mm.pages.length; i++) if (mm.pages[i] && mm.pages[i].sections) { mm.tabIndex = i; break } } catch (e) {}
+        const w = probe.Window.window, rootItem = w ? w.contentItem : null
+        const sec = sectionFor(d)
+        const found = []
+        ;(function walk(it, depth) {
+            if (!it || depth > 80) return
+            if (it.objectName === "InputSelect_DropDownButton") found.push(it)
+            const kids = it.children || []
+            for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1)
+        })(rootItem, 0)
+        for (const dd of found) {
+            let p = dd.parent
+            while (p && p.controller === undefined) p = p.parent
+            if (!p || p.controller !== sec) continue
+            const opts = dd.options
+            for (let k = 0; opts && k < opts.count; k++) {
+                const name = String(opts.get(k).optionName)
+                if (re.test(name)) { say("INPUT ch" + d + " tap [" + name + "] option " + k + " of " + opts.count); dd.optionSelected(k); return true }
+            }
+            const names = []; for (let k = 0; opts && k < opts.count; k++) names.push(String(opts.get(k).optionName))
+            say("INPUT ch" + d + " no option matching " + re + " in " + JSON.stringify(names))
+            return false
+        }
+        say("INPUT ch" + d + " dropdown not found (" + found.length + " dropdowns on screen)")
+        return false
+    }
+    // Property trace: every change of a deck's track, play and load/unload properties, with the time since t0.
+    property var traced: ({})
+    function traceDeck(d) {
+        if (traced[d]) return
+        traced[d] = true
+        const D = "/Engine/Deck" + d + "/"
+        for (const k of ["Track/SongLoaded", "Track/SongName", "Track/SongLoading", "Track/TrackNetworkPath", "Track/Unload", "Unload", "TryUnload",
+                         "Play", "PlayState", "Track/PlayPauseButtonState", "Track/CueAction", "Track/LoopEnableState"]) {
+            const t = tr(D + k)
+            if (!t) continue
+            const show = () => t.string !== undefined && t.string !== "" ? JSON.stringify(t.string) : t.state !== undefined ? (t.state ? 1 : 0) : t.value
+            const f = function() { say("PTRACE +" + (Date.now() - probe.t0) + "ms deck" + d + " " + k + "=" + show()) }
+            for (const sig of ["stateChanged", "stringChanged", "valueChanged", "triggered"]) {
+                try { if (t[sig] && typeof t[sig].connect === "function") t[sig].connect(f) } catch (e) {}
+            }
+        }
+    }
+    function layerProp(side) { return tr("/GUI/Decks/Deck" + side + "/Layer") }
+    function layerState() {
+        const l = layerProp("Left"), r = layerProp("Right"), al = tr("/GUI/Decks/DeckLeft/ActiveDeck"), ar = tr("/GUI/Decks/DeckRight/ActiveDeck")
+        return "layerL=" + (l ? l.index + "/" + JSON.stringify(l.entries) : "-") + " activeL=" + (al ? al.string : "-")
+            + " layerR=" + (r ? r.index : "-") + " activeR=" + (ar ? ar.string : "-")
+    }
+    // One press of the deck-select button, as stock DeckSelect does it (IncDecValueOutput, roundRobin, +1).
+    function pressLayer(side) {
+        const t = layerProp(side)
+        if (!t) { say("LAYER " + side + " no property"); return }
+        if (panel.layer !== undefined) {
+            // The board's own Layer button through the panel MIDI (stock Layer module, IncDecValueOutput roundRobin).
+            const ch = panel.ch[side === "Left" ? 1 : 2]
+            note(ch, panel.layer, 127); note(ch, panel.layer, 0)
+            say("LAYER panel press " + side + " (ch " + ch + " note " + panel.layer + ") " + layerState())
+            return
+        }
+        const n = t.numEntries || (t.entries ? t.entries.length : 2)
+        t.index = (t.index + 1) % n
+        say("LAYER press " + side + " -> index " + t.index + " " + layerState())
+    }
+    function chanState(d) {
+        const l = tr("/Engine/Mixer/Channel" + d + "/Line"), sec = sectionFor(d)
+        const bt = tr("/Engine/Bluetooth/DeckNumber")
+        return "line=" + (l ? (l.state ? 1 : 0) : "-") + " input=" + (sec ? JSON.stringify(sec.currentInput) : "-") + " bt=" + (bt ? bt.string : "-")
+    }
     function health(tag) { return [].concat(healthSteps(1, tag), healthSteps(2, tag)) }
     function info(s) { return [[50, function() { say(s + " " + btState()) }]] }
     function ph0(cmd) { return [[50, function() { say("PHONE " + cmd + " " + phone(cmd)) }]] }
@@ -447,6 +567,112 @@ Item {
             s.push([50, function() { probe.noRecover = true }])
             s = s.concat(healthSteps(1, "vinyl-switched", false))
             s.push([2000, function() { say("VINYL deck1 left " + state(1)) }])
+        } else if (mode === "srcinfo") {
+            s = s.concat(info("boot"))
+            s.push([500, function() { say("MIXER " + mixerInfo()) }])
+            s.push([500, function() { const mm = PlanckGUI.views.mixerMenu; say("MIXERMENU keys=" + keysOf(mm) + " pages=" + (mm && mm.pages ? mm.pages.length : "-")) }])
+        } else if (mode === "src") {
+            // Report 12-19: a deck's channel switched to an external input and back to the deck: is the track still there?
+            // Ways: the Mixer menu's Input dropdown as tapped (menu-*: the QML item, so the pack's patch runs), the same
+            // through stock's C++ (cxx-line), /Engine/Mixer/Channel<N>/Line written (prop-line: what Engine's line-in
+            // control sets; NH08 has a hardware line input and no Mixer menu), JC11's hardware switch (requestline),
+            // Bluetooth input closed by the X or the menu. Playing and paused. TRACK before / during / after and a
+            // SRC PASS|FAIL|SKIP verdict per case; then the jog (information only).
+            s = s.concat(info("boot"))
+            s.push([500, function() {
+                // @LOCK@ = On: Engine's own Lock Playing Deck setting (Settings, Profile) for the run.
+                if ("@LOCK@" === "On") { const lk = tr("/Client/Preferences/Profile/Application/LockPlayingDeck"); if (lk) lk.string = "On"; say("LOCKPLAYINGDECK " + (lk ? lk.string : "-")) }
+                for (let d = 1; d <= 4; d++) traceDeck(d)
+                say("CONFIG hasSoftwareLineIn=" + Config.audio.hasSoftwareLineIn + " hasHardwareLineIn=" + Config.audio.hasHardwareLineIn
+                    + " hasMixerMenu=" + Config.ui.hasMixerMenu + " decks=" + Config.audio.numberOfDecks)
+                say("MIXER " + mixerInfo())
+            }])
+            const ways = ["menu-line", "menu-bluetooth", "menu-computer", "cxx-line", "prop-line", "requestline", "bt-x", "bt-menu"]
+            for (const d of [1, 2]) for (const w of ways) for (const playing of [true, false]) {
+                const D = "/Engine/Deck" + d + "/", tag = "deck" + d + "-" + w + (playing ? "-playing" : "-paused")
+                let ctx = {}
+                s.push([50, function() { mark("src-" + tag); say("SRC " + tag) }])
+                s.push([3000, function() {
+                    // Start each case from the deck's own input with its own track loaded.
+                    const l = tr("/Engine/Mixer/Channel" + d + "/Line"); if (l && l.state) l.state = false
+                    const sl = tr(D + "Track/SongLoaded"); if (!sl || !sl.state || tr(D + "Track/SongName").string !== tracks[d]) load(d)
+                }])
+                s.push([600, function() {
+                    const len = lenMs(d); if (len > 0) tr(D + "Track/SetSongPosition").value = Math.min(20000, len / 3) / len
+                    const p = tr(D + "Play"); if (p) p.state = playing
+                }])
+                s.push([1500, function() { ctx.song = tr(D + "Track/SongName").string; ctx.pos = posMs(d); say("TRACK " + tag + " before " + trackState(d) + " " + chanState(d)) }])
+                s.push([2500, function() {
+                    ctx.did = true
+                    if (w.indexOf("menu-") === 0) ctx.did = tapInput(d, w === "menu-line" ? /line/i : w === "menu-bluetooth" ? /bluetooth/i : /computer/i)
+                    else if (w === "cxx-line") ctx.did = !!selectInputNamed(d, /line/i)
+                    else if (w === "prop-line") { const l = tr("/Engine/Mixer/Channel" + d + "/Line"); if (l) { say("LINE ch" + d + " on"); l.state = true } else ctx.did = false }
+                    else if (w === "requestline") { const r = tr("/Engine/Mixer/Channel" + d + "/RequestLineIn"); if (r) { say("REQUESTLINE ch" + d + " 1"); r.value = 1 } else ctx.did = false }
+                    else btChannelNamed("Deck " + d)
+                }])
+                s.push([50, function() { say("TRACK " + tag + " during " + trackState(d) + " " + chanState(d)) }])
+                s.push([2500, function() {
+                    if (!ctx.did) return
+                    if (w.indexOf("menu-") === 0) tapInput(d, /^engine$|engine/i)
+                    else if (w === "cxx-line") selectInputNamed(d, /^engine$/i)
+                    else if (w === "prop-line") { const l = tr("/Engine/Mixer/Channel" + d + "/Line"); say("LINE ch" + d + " off"); l.state = false }
+                    else if (w === "requestline") { const r = tr("/Engine/Mixer/Channel" + d + "/RequestLineIn"); say("REQUESTLINE ch" + d + " 0"); r.value = 0 }
+                    else if (w === "bt-x") tapX(d)
+                    else btChannelNamed("None")
+                }])
+                s.push([50, function() {
+                    if (!ctx.did) { say("SRC SKIP|" + tag + "|no such input on this board"); return }
+                    const sl = tr(D + "Track/SongLoaded"), song = tr(D + "Track/SongName").string, pos = posMs(d)
+                    const kept = !!(sl && sl.state) && song === ctx.song
+                    const posKept = kept && (playing ? pos >= ctx.pos - 200 : Math.abs(pos - ctx.pos) < 300)
+                    probe.checks++; if (!kept) probe.fails++
+                    say("SRC " + (kept ? "PASS" : "FAIL") + "|" + tag + "|track " + (kept ? "kept" : "GONE") + " position " + (posKept ? "kept" : "moved")
+                        + " before=" + Math.round(ctx.pos) + " after=" + Math.round(pos) + " " + trackState(d) + " " + chanState(d))
+                }])
+                s = s.concat(healthSteps(d, "jog-after-" + tag, false))
+            }
+        } else if (mode === "layer") {
+            // Report 12-19 (PRIME 4+): a playing track, the deck layer switched away and back: is it still loaded and playing?
+            // Left side (deck 1 / 3) and right side (deck 2 / 4); slow (2 s on the other layer) and fast (250 ms);
+            // the other layer empty and loaded; a property trace of every deck's track, play and unload properties.
+            s.push([500, function() { for (let d = 1; d <= 4; d++) traceDeck(d); say("CONFIG decks=" + Config.audio.numberOfDecks + " " + layerState()) }])
+            for (const side of ["Left", "Right"]) {
+                const d = side === "Left" ? 1 : 2, o = d + 2
+                for (const otherLoaded of [false, true]) for (const dwell of [2000, 250]) for (let rep = 1; rep <= 2; rep++) {
+                    const tag = "deck" + d + "-via" + o + (otherLoaded ? "-loaded" : "-empty") + "-" + dwell + "ms-" + rep
+                    let ctx = {}
+                    s.push([50, function() { mark("layer-" + tag); say("LAYERCASE " + tag) }])
+                    s.push([200, function() {
+                        // Back on the deck's own layer first.
+                        const t = layerProp(side), a = tr("/GUI/Decks/Deck" + side + "/ActiveDeck")
+                        if (t && a && a.string !== String(d)) pressLayer(side)
+                    }])
+                    s.push([3000, function() {
+                        const sl = tr("/Engine/Deck" + d + "/Track/SongLoaded")
+                        if (!sl || !sl.state) load(d)
+                        const so = tr("/Engine/Deck" + o + "/Track/SongLoaded")
+                        if (otherLoaded && (!so || !so.state)) tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + o).url = "file:///data/music/" + tracks[2]
+                        if (!otherLoaded && so && so.state) { const u = tr("/Engine/Deck" + o + "/TryUnload"); if (u) u.trigger() }
+                    }])
+                    s.push([1500, function() {
+                        const D = "/Engine/Deck" + d + "/", len = lenMs(d)
+                        if (len > 0) tr(D + "Track/SetSongPosition").value = Math.min(20000, len / 3) / len
+                        tr(D + "Play").state = true
+                    }])
+                    s.push([1000, function() { ctx.song = tr("/Engine/Deck" + d + "/Track/SongName").string; ctx.pos = posMs(d); say("TRACK " + tag + " before " + trackState(d) + " | deck" + o + " " + trackState(o) + " " + layerState()) }])
+                    s.push([dwell, function() { pressLayer(side) }])
+                    s.push([50, function() { say("TRACK " + tag + " on-other " + trackState(d) + " " + layerState()) }])
+                    s.push([1500, function() { pressLayer(side) }])
+                    s.push([50, function() {
+                        const D = "/Engine/Deck" + d + "/"
+                        const sl = tr(D + "Track/SongLoaded"), ps = tr(D + "PlayState"), song = tr(D + "Track/SongName").string, pos = posMs(d)
+                        const kept = !!(sl && sl.state) && song === ctx.song, playing = !!(ps && ps.state) && pos > ctx.pos
+                        probe.checks++; if (!(kept && playing)) probe.fails++
+                        say("LAYER " + (kept && playing ? "PASS" : "FAIL") + "|" + tag + "|track " + (kept ? "kept" : "GONE") + " " + (playing ? "playing" : "NOT PLAYING")
+                            + " before=" + Math.round(ctx.pos) + " after=" + Math.round(pos) + " " + trackState(d) + " " + layerState())
+                    }])
+                }
+            }
         } else if (mode === "btx") {
             // #339 steps with the real touchscreen X (the pack's BluetoothDeckInfo.onClose), each deck, then the jog;
             // plus the property check the first fix relied on: does Engine take "" / "-1" for DeckNumber?
