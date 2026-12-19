@@ -1412,6 +1412,28 @@ static void test_overview_rgb_3band_az04(const char *filename) {
     printf("#480 AZ04 overview skip-guard & paint fallback (%s): verified and patched cleanly: PASS\n", build->name);
 }
 
+/* Lane C parity decisions are intentionally fail-closed on AZ04.  Shadow Deck
+ * Mode is generated only for standalone player boards; PRIME4G2/RMZ2 are
+ * console boards, and the armhf #369 edit table has no AZ04 Reverb site. */
+static void test_lane_c_az04_decisions(void) {
+    assert(build && !strcmp(build->name, "5.4.0-az04"));
+    char path[] = "/tmp/az04-product-XXXXXX";
+    int fd = mkstemp(path); assert(fd >= 0);
+    assert(write(fd, "JP24\n", 5) == 5); close(fd);
+    const char *saved = product_code_path;
+    product_code_path = path;
+    assert(!player_board());
+    assert(build->shadow_position_fn == 0x69a520u);
+    assert(build->shadow_owner_fn == 0xb83884u);
+    for (unsigned i = 0; i < build->edit_count; i++)
+        assert(build->edits[i].replacement != (const char *)reverb_time_jump);
+    FILE *f = fopen(path, "w"); assert(f && fputs("RMZ2\n", f) >= 0 && !fclose(f));
+    assert(!player_board());
+    product_code_path = saved;
+    unlink(path);
+    puts("Lane C AZ04 parity decisions: console-only shadow features and armhf Reverb tail fail closed; #207 remains stock: PASS");
+}
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1422,7 +1444,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

@@ -6076,7 +6076,7 @@ A32_ONLY static void *shadow_sync_play_code(uintptr_t resume, size_t page) {
     return rx_code(code, sizeof code, page);
 }
 
-AZ04_EXEMPT("Batch 3: player-only shadow sync play")
+AZ04_EXEMPT("hardware N/A: AZ04 is PRIME 4 G2/SYSTEM ONE console hardware; player-only peer shadow sync transport is not exposed")
 A32_ONLY static void prepare_shadow_sync_play(uintptr_t base, size_t page) {
     static const uint32_t expected[] = {0xe5d02020, 0xe5910000, 0xe2831004, 0xe3520000};
     if (!four_deck_pad_on || strcmp(build->name, "5.4.0")) return;
@@ -6086,8 +6086,10 @@ A32_ONLY static void prepare_shadow_sync_play(uintptr_t base, size_t page) {
     shadow_sync_play_jump[1] = (uint32_t)(uintptr_t)shadow_sync_play_code(site + 8, page);
 }
 
-// #207 / #369: the build's edit table names the site; a build without one keeps the stock decay.
-AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
+// #207 / #369: the build's edit table names the armhf site.  AZ04 uses the stock
+// 64-bit Effects::Reverb implementation (a different class/vtable), so the safe
+// parity decision is hardware N/A until a verified AArch64 tail-control site exists.
+AZ04_EXEMPT("hardware N/A: AZ04 stock Effects::Reverb has no verified #369 off-tail control site; the armhf decay trampoline does not match")
 A32_ONLY static void prepare_reverb_time(uintptr_t base, size_t page) {
     uint32_t init_mode = SC_REVERB_OFF_STOCK;
     if (!player_board() && hf_on(HF_REVERB_TAIL)) {
@@ -6338,8 +6340,8 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_STAGELINQ_TIMEOUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 only, its WLAN stalls; the AZ04 decks have a wired port")
     HF_JOG_NUDGE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf standalone players only; AZ04 consoles have no player jog-nudge hook")
     HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
-    HF_FOUR_DECK, AZ04_EXEMPT("Batch 3: PRIME 4 G2 is 4-deck stock and SYSTEM ONE is 2-deck; shadow browse/regrid awaiting AZ04 RE")
-    HF_REVERB_TAIL, AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
+    HF_FOUR_DECK, AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; JP24 native 4-deck console lanes are not peer shadow slots and RMZ2 is stock 2-deck")
+    HF_REVERB_TAIL, AZ04_EXEMPT("hardware N/A: AZ04 stock Effects::Reverb has no verified #369 off-tail control site; #207 remains stock in the 64-bit implementation")
 };
 
 static const struct engine_build engine_builds[] = {
@@ -7629,9 +7631,9 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_aux(base, page);
     AZ04_EXEMPT("stock AZ04: getConfig already provides Stems/SweepFX/StemsEQ (and 4-deck on JP24); Limiter/Zoom30 are in edits_az04")
     prepare_config(base, page);
-    AZ04_EXEMPT("Batch 3: player-only shadow sync play")
+    AZ04_EXEMPT("hardware N/A: AZ04 is console hardware; player-only peer shadow sync transport is not exposed")
     prepare_shadow_sync_play(base, page);
-    AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")
+    AZ04_EXEMPT("hardware N/A: AZ04 stock Effects::Reverb has no verified #369 off-tail control site; the armhf trampoline does not match")
     prepare_reverb_time(base, page);
     AZ04_EXEMPT("hardware N/A: Gen-1 standalone players JP07/JP08/JP13/JP14 only")
     prepare_jog_nudge(base, page);
@@ -7649,11 +7651,11 @@ __attribute__((constructor)) static void edit_engine(void) {
     AZ04_EXEMPT("Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE") if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
     AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
     install_rekordbox_analysis(base, page);
-    AZ04_EXEMPT("Batch 3: peer shadow instant analysis awaiting AZ04 RE")
+    AZ04_EXEMPT("hardware N/A: EngineX Shadow Deck Mode is player-board-only; AZ04 consoles do not create peer shadow copies")
     install_shadow_analysis(base, page);
-    AZ04_EXEMPT("Batch 3: streamed overview live replay awaiting AZ04 RE")
+    AZ04_EXEMPT("hardware N/A: streamed overview replay is coupled to the armhf AnalysisQueue replay protocol; AZ04 has no verified equivalent queue site")
     install_stream_ov_replay(base, page);
-    AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
+    AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; AZ04 console browse has no peer shadow load to defer") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
     AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
     install_rekordbox_browse(base, page);
     AZ04_EXEMPT("Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)")
@@ -11240,7 +11242,7 @@ static void hide_browser_for_user_load(void *controller, const uint32_t *track) 
     stock_hide_browser(controller);
 }
 
-AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE")
+AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; AZ04 console browse has no peer shadow load to defer")
 static void install_shadow_browse(uintptr_t base, size_t page) {
     if (!four_deck_pad_on) return;
     // Both native load notifications call hideBrowser(controller) after checking
@@ -12045,7 +12047,7 @@ static const struct shadow_gen1_sites *shadow_gen1_for(const char *name) {
     return NULL;
 }
 
-AZ04_EXEMPT("Batch 3: shadow live regrid awaiting AZ04 RE")
+AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; AZ04 consoles have no peer shadow AnalysisQueue regrid")
 A32_ONLY static int install_shadow_regrid(uintptr_t base, size_t page) {
     // Strictly Gen-1 5.3.0 / 5.4.0 (exact BuildID) with both shadow and OA replay enabled.
     const struct shadow_gen1_sites *sg = shadow_gen1_for(build->name);
@@ -12169,7 +12171,7 @@ static int stream_ov_attach_swap_hooks(uintptr_t base, size_t page) {
     return 1;
 }
 
-AZ04_EXEMPT("Batch 3: streamed overview live replay awaiting AZ04 RE")
+AZ04_EXEMPT("hardware N/A: streamed overview replay is coupled to the armhf AnalysisQueue replay protocol; AZ04 has no verified equivalent queue site")
 A32_ONLY static int install_stream_ov_replay(uintptr_t base, size_t page) {
     if (!hf_on(HF_GATEWAY)) return 0;
     if (!strcmp(build->name, "5.4.0-sclive4")) {
@@ -12371,7 +12373,7 @@ static int shadow_step(void *stmt) {
     return rc;
 }
 
-AZ04_EXEMPT("Batch 3: peer shadow instant analysis awaiting AZ04 RE")
+AZ04_EXEMPT("hardware N/A: EngineX Shadow Deck Mode is player-board-only; AZ04 consoles do not create peer shadow copies")
 A32_ONLY static void install_shadow_analysis(uintptr_t base, size_t page) {
     // Same Gen-1 SQLite bind site as the rekordbox analysis hook. bind_int
     // sign-extends r2 into r3 then branches to bind_int64. Peer shadow copies are
