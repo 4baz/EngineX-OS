@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -87,7 +88,11 @@ func newLiveJournal(t testing.TB) *liveJournal {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\nd='%s'\ncase \"$*\" in\n*--dmesg*) cat \"$d/kernel.json\" ;;\n*--identifier=enginex-boot-activate*|*--unit=edisksd.service*) : ;;\n*) cat \"$d/units.json\" ;;\nesac\n", j.dir)
+	// slowNext: the next read of the whole boot (a periodic copy or the copy at the stop) takes seconds,
+	// as 30,000 lines do on a deck; short sleeps, so that a stopped read ends at once.
+	script := fmt.Sprintf("#!/bin/sh\nd='%s'\ncase \"$*\" in\n*--dmesg*) cat \"$d/kernel.json\" ;;\n*--identifier=enginex-boot-activate*|*--unit=edisksd.service*) : ;;\n"+
+		"*--lines=30000*) if [ -e \"$d/slow\" ]; then n=$(cat \"$d/slow\"); rm -f \"$d/slow\"; : > \"$d/slow-started\"; i=0; while [ $i -lt $n ]; do sleep 0.1; i=$((i+1)); done; fi; cat \"$d/units.json\" ;;\n"+
+		"*) cat \"$d/units.json\" ;;\nesac\n", j.dir)
 	if err := os.WriteFile(filepath.Join(bin, "journalctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +115,27 @@ func (j *liveJournal) set(units, kernel []journalLine) {
 			j.t.Fatal(err)
 		}
 	}
+}
+
+// slowNext makes the next read of the whole boot take d.
+func (j *liveJournal) slowNext(d time.Duration) {
+	j.t.Helper()
+	os.Remove(filepath.Join(j.dir, "slow-started"))
+	if err := os.WriteFile(filepath.Join(j.dir, "slow"), []byte(strconv.Itoa(int(d/(100*time.Millisecond)))), 0o600); err != nil {
+		j.t.Fatal(err)
+	}
+}
+
+// waitSlow waits until that slow read has begun.
+func (j *liveJournal) waitSlow() {
+	j.t.Helper()
+	for i := 0; i < 500; i++ {
+		if _, err := os.Stat(filepath.Join(j.dir, "slow-started")); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	j.t.Fatal("the slow read never began")
 }
 
 // engineLines is Engine at work from second from to second to after the boot (one line every 2 s,
@@ -371,6 +397,68 @@ func TestCrashLogLoopKeepsTheFirstCrash_451(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("after a crash loop and a hard reset the next export lacks %q:\n%.4000s", want, body)
 		}
+	}
+}
+
+// #451 review: a crash while a periodic copy was being read (the whole boot's lines, seconds on a
+// deck) was saved only after that copy, so a hard reset in those seconds lost it. The crash copy now
+// goes first, within the 2 s target, and the periodic copy runs again after it.
+func TestCrashLogDoesNotWaitForAPeriodicCopy_451(t *testing.T) {
+	j := newLiveJournal(t)
+	j.set(engineLines(5, 118, "before"), nil)
+	b := startCrashBoot(t, "boot-crash-in-periodic", t.TempDir())
+	j.slowNext(8 * time.Second)
+	b.clock.set(120)
+	j.waitSlow()
+	cu, ck := crashLines(121, "451-crash-during-periodic")
+	j.set(joinLines(cu, engineLines(5, 119, "before")), ck)
+	start := time.Now()
+	b.engineStopped(5, 121)
+	if !b.waitFor(2*time.Second, "crash") {
+		t.Fatalf("no crash copy within 2 s of an Engine stop while a periodic copy was being read")
+	}
+	t.Logf("crash copy %s after the stop, a periodic copy being read", time.Since(start).Round(time.Millisecond))
+	if !b.waitFor(15*time.Second, "periodic") {
+		t.Fatal("the periodic copy did not run again after the crash copy")
+	}
+	kept := b.hardReset()
+	body := nextBootExport(t, kept, j)
+	if !strings.Contains(section(body, "Last crash"), "search typed 451-crash-during-periodic") {
+		t.Fatalf("the next export lacks the crash:\n%.3000s", body)
+	}
+	if !strings.Contains(section(body, "Previous boot"), "search typed 451-crash-during-periodic") {
+		t.Fatalf("the periodic copy that ran again lacks the newest lines:\n%.3000s", body)
+	}
+}
+
+// #451 review: the same during the copy at stream-sync's stop (a reboot or power-off): the crash copy
+// is saved side by side with it, within the 2 s target, and both reach /data.
+func TestCrashLogDoesNotWaitForTheCopyAtTheStop_451(t *testing.T) {
+	j := newLiveJournal(t)
+	j.set(engineLines(5, 118, "before"), nil)
+	b := startCrashBoot(t, "boot-crash-in-final", t.TempDir())
+	b.periodic(120)
+	j.slowNext(2500 * time.Millisecond) // within the copy's read window (4 s of its 5 s)
+	b.cancel()
+	j.waitSlow()
+	cu, ck := crashLines(200, "451-crash-during-final")
+	j.set(joinLines(cu, engineLines(130, 198, "later")), ck)
+	start := time.Now()
+	b.engineStopped(130, 200)
+	if !b.waitFor(2*time.Second, "crash") {
+		t.Fatalf("no crash copy within 2 s of an Engine stop during the copy at stream-sync's stop")
+	}
+	t.Logf("crash copy %s after the stop, the copy at the stop being read", time.Since(start).Round(time.Millisecond))
+	if !b.waitFor(10*time.Second, "final") {
+		t.Fatal("the copy at stream-sync's stop did not end")
+	}
+	b.end()
+	body := nextBootExport(t, b.state, j)
+	if !strings.Contains(section(body, "Last crash"), "search typed 451-crash-during-final") {
+		t.Fatalf("the next export lacks the crash:\n%.3000s", body)
+	}
+	if !strings.Contains(section(body, "Previous boot"), "browse row later") {
+		t.Fatalf("the copy at the stop lacks the boot's newest lines:\n%.3000s", body)
 	}
 }
 

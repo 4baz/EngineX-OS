@@ -682,7 +682,11 @@ func (s *Server) saveLogSnapshot(ctx context.Context) error {
 		rctx, cancel = context.WithDeadline(ctx, d.Add(-tail))
 		defer cancel()
 	}
-	if err := x.collect(rctx, logSnapshotLines, logSnapshotReadLimit); err != nil && x.read == 0 && earlier == nil {
+	err := x.collect(rctx, logSnapshotLines, logSnapshotReadLimit)
+	if errors.Is(context.Cause(ctx), errLogCopyYield) {
+		return errLogCopyYield
+	}
+	if err != nil && x.read == 0 && earlier == nil {
 		return err
 	}
 	if earlier != nil {
@@ -700,14 +704,25 @@ func (s *Server) saveLogSnapshot(ctx context.Context) error {
 	z, _ := gzip.NewWriterLevel(&gz, gzip.BestCompression)
 	z.Write(text.Bytes())
 	z.Close()
+	if errors.Is(context.Cause(ctx), errLogCopyYield) {
+		return errLogCopyYield
+	}
 	return writeAtomicTemp(filepath.Dir(path), ".log-snapshot-*", path, gz.Bytes(), 0o600)
 }
+
+// errLogCopyYield ends a periodic copy that gives way to a crash copy: it writes nothing and runs
+// again right after the crash copy.
+var errLogCopyYield = errors.New("the log copy gave way to a crash copy")
 
 // KeepLogSnapshots runs for the life of stream-sync: it keeps the copy an earlier boot
 // saved, saves this boot's a little after the start and then every few minutes, and once
 // more when stream-sync is stopped (a reboot or power-off stops it). When Engine stops
 // unexpectedly it saves the lines before the stop to their own file within about a second
 // (#451): a hard reset after a crash between two saves left no copy of it.
+//
+// A crash copy never waits for the other copies: a periodic copy being read gives way (it is
+// dropped and runs again after the crash copy), and a stop during the copy at stream-sync's stop is
+// saved side by side with it.
 func (s *Server) KeepLogSnapshots(ctx context.Context) {
 	if s.cfg.StateDir == "" {
 		return
@@ -729,43 +744,145 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 			logSnapshotDone(kind, err)
 		}
 	}
-	save := func(parent context.Context, d time.Duration, kind string) {
-		c, cancel := context.WithTimeout(parent, d)
-		defer cancel()
-		report(kind, s.saveLogSnapshot(c))
+	// The copy of the boot's log being saved, if any (periodic or final), in a goroutine of its own.
+	type copyRun struct {
+		kind   string
+		cancel context.CancelCauseFunc
+		done   chan error
+	}
+	var snap *copyRun
+	startSnap := func(parent context.Context, d time.Duration, kind string) {
+		c, cancel := context.WithCancelCause(parent)
+		snap = &copyRun{kind: kind, cancel: cancel, done: make(chan error, 1)}
+		go func(done chan<- error) {
+			tc, stop := context.WithTimeout(c, d)
+			defer stop()
+			done <- s.saveLogSnapshot(tc)
+		}(snap.done)
+	}
+	type crashRun struct {
+		saved  bool
+		reason string
+		err    error
+		took   time.Duration
 	}
 	pacer := crashPacer{gap: logCrashGap}
-	saveCrash := func(stop engineStop, deferred bool) {
-		// Its own deadline: a stop that is a reboot's first step still gets its copy while
-		// stream-sync is being stopped (the copy at the stop comes after it).
-		c, cancel := context.WithTimeout(context.Background(), logCrashBudget)
-		defer cancel()
-		start := time.Now()
-		saved, reason, err := s.saveCrashCopy(c, stop, deferred)
+	var crashDone chan crashRun // the crash copy being saved, if any
+	startCrash := func(stop engineStop, deferred bool) {
+		if snap != nil && snap.kind == "periodic" {
+			snap.cancel(errLogCopyYield)
+		}
+		crashDone = make(chan crashRun, 1)
+		go func(done chan<- crashRun) {
+			// Its own deadline: a stop that is a reboot's first step still gets its copy while
+			// stream-sync is being stopped.
+			c, cancel := context.WithTimeout(context.Background(), logCrashBudget)
+			defer cancel()
+			start := time.Now()
+			saved, reason, err := s.saveCrashCopy(c, stop, deferred)
+			done <- crashRun{saved, reason, err, time.Since(start)}
+		}(crashDone)
+	}
+	crashEnded := func(r crashRun) {
+		crashDone = nil
 		switch {
-		case saved:
+		case r.saved:
 			pacer.saved(clock.Now())
-			log.Printf("stream-sync: Engine stopped (%s): log copy saved in %.1f s", oneLine(reason), time.Since(start).Seconds())
+			log.Printf("stream-sync: Engine stopped (%s): log copy saved in %.1f s", oneLine(r.reason), r.took.Seconds())
 			report("crash", nil)
-		case err != nil:
-			report("crash", err)
+		case r.err != nil:
+			report("crash", r.err)
 		default:
 			report("crash-skipped", nil)
 		}
 	}
-	stops := logEngineStops(ctx)
+	// snapEnded reports the copy that ended; true when it gave way and is still due.
+	snapEnded := func(err error) bool {
+		kind := snap.kind
+		snap.cancel(nil)
+		snap = nil
+		if errors.Is(err, errLogCopyYield) {
+			return true
+		}
+		report(kind, err)
+		return false
+	}
+	// The watcher outlives ctx by the copy at stream-sync's stop.
+	wctx, wcancel := context.WithCancel(context.Background())
+	defer wcancel()
+	stops := logEngineStops(wctx)
 	var pending *engineStop
 	var pendingAt <-chan time.Time
+	periodicDue := false
+	runPeriodic := func() {
+		periodicDue = snap != nil || crashDone != nil
+		if !periodicDue {
+			// Not under ctx: at stream-sync's stop it gives way to the copy at the stop, unwritten.
+			startSnap(context.Background(), 30*time.Second, "periodic")
+		}
+	}
 	next := clock.After(logSnapshotFirst)
 	for {
+		var snapC <-chan error
+		if snap != nil {
+			snapC = snap.done
+		}
+		// While a crash copy is saved, newer stops wait in the watcher's channel (the copy reads up
+		// to now), as does a deferred copy that comes due.
+		in, due := stops, pendingAt
+		if crashDone != nil {
+			in, due = nil, nil
+		}
 		select {
 		case <-ctx.Done():
-			save(context.Background(), logSnapshotFinal, "final")
+			// The copy at stream-sync's stop replaces a periodic one being read; a crash copy being
+			// saved ends first (a stop that is a reboot's first step keeps its copy).
+			if snap != nil {
+				snap.cancel(errLogCopyYield)
+				<-snap.done
+				snap = nil
+			}
+			if crashDone != nil {
+				crashEnded(<-crashDone)
+			}
+			startSnap(context.Background(), logSnapshotFinal, "final")
+			for snap != nil || crashDone != nil {
+				var snapC <-chan error
+				if snap != nil {
+					snapC = snap.done
+				}
+				in := stops
+				if crashDone != nil {
+					in = nil
+				}
+				select {
+				case err := <-snapC:
+					snapEnded(err)
+				case r := <-crashDone:
+					crashEnded(r)
+				case stop, ok := <-in:
+					switch {
+					case !ok:
+						stops = nil
+					case pacer.wait(clock.Now()) == 0:
+						startCrash(stop, false)
+					}
+				}
+			}
 			return
 		case <-next:
 			next = clock.After(logSnapshotEvery)
-			save(ctx, 30*time.Second, "periodic")
-		case stop, ok := <-stops:
+			runPeriodic()
+		case err := <-snapC:
+			if snapEnded(err) || periodicDue {
+				runPeriodic()
+			}
+		case r := <-crashDone:
+			crashEnded(r)
+			if periodicDue {
+				runPeriodic()
+			}
+		case stop, ok := <-in:
 			switch {
 			case !ok:
 				stops = nil
@@ -779,12 +896,12 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 					}
 					continue
 				}
-				saveCrash(stop, false)
+				startCrash(stop, false)
 			}
-		case <-pendingAt:
+		case <-due:
 			stop := *pending
 			pending, pendingAt = nil, nil
-			saveCrash(stop, true)
+			startCrash(stop, true)
 		}
 	}
 }
