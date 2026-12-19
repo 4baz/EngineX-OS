@@ -12,6 +12,7 @@ import Planck 1.0
 Item {
     id: probe
     visible: false
+    property bool screenshotTaken: false
 
     function kids(o) {
         const k = []
@@ -78,6 +79,12 @@ Item {
         return ok || probe.artWait > 5
     }
     function report() {
+        if (!probe.screenshotTaken && probe.Window.window && probe.Window.window.grabToImage) {
+            probe.screenshotTaken = true
+            probe.Window.window.grabToImage(function(result) {
+                console.warn("SCPROBE screenshot|" + result.saveToFile("/tmp/enginex-gate-ui.png") + "|")
+            })
+        }
         const lighting = Planck.getProperty("/GUI/SoundSwitchViewEnabled")
         const toggleable = !!(typeof Config !== "undefined" && Config && Config.integrations && Config.integrations.soundSwitch && Config.integrations.soundSwitch.isLightingIntegrationToggleable)
         console.warn("SCPROBE lighting|" + (toggleable ? 1 : 0) + "|" +

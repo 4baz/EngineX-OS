@@ -135,8 +135,8 @@ model_setup() {
         PRIMEGOPLUS)      BOARD=jp11s; applied=32 ;;
         MIXSTREAMPROPLUS) BOARD=nh08s; applied=34 ;;
         MIXSTREAMPROGO)   BOARD=nh10;  applied=34 ;;
-        PRIME4G2)         BOARD=jp24;  applied=27 ;;
-        SYSTEMONE)        BOARD=rmz2;  applied=27 ;;
+        PRIME4G2)         BOARD=jp24;  applied=28 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=28 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in
@@ -467,6 +467,9 @@ SH
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
+    if [ "$name" != old ] && [ -s "$R/tmp/enginex-gate-ui.png" ]; then
+        cp "$R/tmp/enginex-gate-ui.png" "$W/$name-engine.png"
+    fi
     local ENGINE_UI=1
     set_engine_ui "$log"
     [ "$name" != new ] || : > "$W/new-engine-ui"
@@ -553,6 +556,7 @@ engine_checks() { # <phase> <engine log> <want pack files>
     check "$name: SQLite hooks installed" grep -aq 'engine-ui-hook: SQLite open/open_v2 hooks installed' "$log"
     check "$name: Color FX channel knobs installed (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log"
     check "$name: no Engine crash" bash -c "! grep -aE 'Crash with|Unknown exit code' '$log'"
+    check "$name: real Engine screenshot captured" test -s "$W/$name-engine.png"
     local v; for v in "${!pid[@]}"; do
         check "$name: $v still running after ${ENGINE_SECONDS}s" kill -0 "${pid[$v]}"
     done
