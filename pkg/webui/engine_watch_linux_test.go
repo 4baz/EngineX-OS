@@ -272,10 +272,10 @@ func TestEngineWatchFollowsOnlyEnginesPath_451(t *testing.T) {
 	}
 }
 
-// #451 review: an Engine that started and ended between two looks through /proc was never reported:
-// the looks came a second apart (5 s apart after the first minute). Now they come 5 times a second,
-// so an Engine that lives 0.8 s after a look (inside the old gap) is followed.
-func TestEngineWatchSeesAnEngineInsideTheOldGap_451(t *testing.T) {
+// #451 review: an Engine that started and ended between two looks through /proc (a second apart
+// while no Engine runs) was never reported. One that lives 0.8 s after a look ends before the next
+// look; the guard's crash record, written right after that exit, reports it (no PID: no look saw it).
+func TestEngineWatchCatchesAnEngineBetweenTwoLooksFromTheGuardRecord_451(t *testing.T) {
 	start := standInEngine(t)
 	looks := scanLooks(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -285,12 +285,21 @@ func TestEngineWatchSeesAnEngineInsideTheOldGap_451(t *testing.T) {
 	cmd := start()
 	time.Sleep(time.Until(look.Add(800 * time.Millisecond)))
 	cmd.Process.Signal(syscall.SIGSEGV)
-	stop, took := waitStop(t, stops, time.Second)
 	cmd.Wait()
-	if stop.PID != cmd.Process.Pid {
-		t.Fatalf("stop of PID %d, want %d", stop.PID, cmd.Process.Pid)
+	// What engine-ui-guard does after an exit it counts as a crash.
+	written := time.Now()
+	if err := os.WriteFile(engineCrashMarkers[0], nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("an Engine of 0.8 s, inside the old 1 s gap: stop reported %s after its end", took)
+	stop, took := waitStop(t, stops, time.Second)
+	if stop.PID != 0 {
+		t.Fatalf("stop of PID %d: a look through /proc saw the 0.8 s Engine, want the stop from the guard's record", stop.PID)
+	}
+	if d := stop.At.Sub(written); d < -time.Second || d > time.Second {
+		t.Fatalf("stop at %s, the record was written at %s", stop.At, written)
+	}
+	noStop(t, stops, 1500*time.Millisecond, "a second stop for one crash")
+	t.Logf("an Engine of 0.8 s, between two looks: stop reported %s after the guard's record", took)
 }
 
 // #451 review: an Engine that fails at its start lives a few ms, too short for any look through
@@ -355,7 +364,7 @@ func TestEngineWatchOneStopPerCrash_451(t *testing.T) {
 	stops := watchEngineStops(ctx)
 	defer endWatch(cancel, stops)
 	cmd := start()
-	time.Sleep(700 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
 	cmd.Process.Signal(syscall.SIGSEGV)
 	stop, _ := waitStop(t, stops, time.Second)
 	cmd.Wait()

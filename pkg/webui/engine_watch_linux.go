@@ -12,11 +12,11 @@ package webui
 // process name; and not the base name, which any other program may have.
 //
 // Cheap: while Engine runs the watcher sleeps on a pidfd in Go's poller (no timer, no wake-up);
-// it wakes once when Engine ends. Only when no Engine runs does it look through /proc, 5 times a
-// second, so an Engine that starts and ends between two looks lived less than 0.2 s. Such an
-// Engine is one that failed at its start, and the guard records that exit (last-crash) as a crash:
-// the watcher also follows that record, through inotify on its directory, at no cost until the
-// guard writes it. A record already there when stream-sync starts is an Engine of this boot that
+// it wakes once when Engine ends. Only when no Engine runs does it look through /proc, once a
+// second (controller mode can keep Engine down for hours), so an Engine that starts and ends
+// between two looks lived less than a second. Such an Engine is one that failed at its start (its
+// UI is not up yet), and the guard records that exit (last-crash) as a crash: the watcher also
+// follows that record, through inotify on its directory, at no cost until the guard writes it. A record already there when stream-sync starts is an Engine of this boot that
 // ended before stream-sync watched. Kernels before 5.3 have no pidfd: there it reads one
 // /proc/<pid>/stat a second.
 
@@ -51,8 +51,8 @@ var (
 const (
 	// The look through /proc while no Engine runs: one readlink a process, about 2.5 µs each on a
 	// build host core and so about 15 µs on a deck core; with 150 to 250 processes (half of them kernel
-	// threads), 2 to 4 ms a look and 1 to 2 % of one deck core, only while no Engine runs.
-	engineScanEvery = 200 * time.Millisecond
+	// threads), 2 to 4 ms a look and 0.2 to 0.4 % of one deck core, only while no Engine runs.
+	engineScanEvery = time.Second
 	enginePollEvery = time.Second
 	// A guard record this soon after a reported stop is that stop's (the guard writes it once Engine
 	// has ended, or in its stop hook once the unit's processes are gone).
