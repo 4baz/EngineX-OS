@@ -938,6 +938,9 @@ def etc_reset(epoch='engine-5.0.4', managed=()):
 
 ETC_RESET = etc_reset() if MIGRATE else b''
 
+# Keys only by default. A root password set in the Web Console turns password login on with
+# command-line options in a runtime drop-in (pkg/webui/system_admin.go, #494). No UsePAM line: the
+# deck's OpenSSH has no PAM (sshd -t warns "Unsupported option UsePAM") and its default is no.
 SSHD_CONFIG = b'''Port 22
 HostKey /data/enginex/ssh_host_ed25519_key
 AuthorizedKeysFile /data/enginex/authorized_keys
@@ -947,7 +950,6 @@ PermitEmptyPasswords no
 KbdInteractiveAuthentication no
 AuthenticationMethods publickey
 PubkeyAuthentication yes
-UsePAM no
 AllowUsers root
 PidFile /run/enginex-sshd.pid
 Subsystem sftp /usr/libexec/sftp-server
@@ -1120,9 +1122,10 @@ def inject(fs, key=None, services=(), overlay=None, version=None):
         # directories go, since the image ships the canonical /etc/enginex directory.
         managed = legacy.managed_paths(managed)
     fs.write('/usr/libexec/enginex-etc-reset', etc_reset(epoch, managed), 0o755)
-    # A locked root account is rejected even for public-key auth with UsePAM=no.
+    # A locked root account is rejected even for public-key auth without PAM.
     # A fresh random unreachable password hash unlocks the account; SSH password
-    # and interactive authentication remain explicitly disabled.
+    # and interactive authentication stay off until the owner sets a password in
+    # the Web Console, which bind-mounts its own copy over /etc/shadow (#494).
     shadow = fs.read('/etc/shadow').decode().splitlines()
     require(sum(line.startswith('root:') for line in shadow) == 1, 'ambiguous root account')
     p = subprocess.run(['openssl', 'passwd', '-6', '-stdin'], input=secrets.token_hex(64),

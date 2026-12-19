@@ -293,7 +293,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 </div>
 <div class="col">
 <details class="card" id="relayCard"><summary><span data-i18n="relayTitle"></span></summary><div class="in"><small id="relayState"></small><div class="bar"><input id="relayUrl" data-i18n-ph="relayUrl" autocomplete="off"></div><div class="bar"><input id="relayPassword" type="password" data-i18n-ph="newPassword" autocomplete="off"></div><button class="btn" onclick="action(saveRelay)" data-i18n="save"></button></div></details>
-<details class="card"><summary><span data-i18n="sshTitle"></span></summary><div class="in"><small data-i18n="sshHint"></small><small id="sshState"></small><div class="setting"><div class="txt"><b data-i18n="sshEnabled"></b></div><label class="sw"><input type="checkbox" id="sshEnabled"><span></span></label></div><div class="bar"><input id="sshPort" type="number" min="1" max="65535" value="22" data-i18n-ph="sshPort" autocomplete="off"><input id="sshPass" type="password" data-i18n-ph="sshPass" autocomplete="new-password"></div><div class="bar"><input id="sshKey" data-i18n-ph="sshKey" autocomplete="off" spellcheck="false"></div><div class="bar"><button class="btn primary" id="sshSave" data-i18n="save"></button></div></div></details>
+<details class="card"><summary><span data-i18n="sshTitle"></span></summary><div class="in"><small data-i18n="sshHint"></small><small id="sshState"></small><div class="setting"><div class="txt"><b data-i18n="sshEnabled"></b></div><label class="sw"><input type="checkbox" id="sshEnabled"><span></span></label></div><div class="bar"><input id="sshPort" type="number" min="1" max="65535" value="22" data-i18n-ph="sshPort" autocomplete="off"><input id="sshPass" type="password" data-i18n-ph="sshPass" autocomplete="new-password"></div><small data-i18n="sshKeySafer"></small><div class="bar"><input id="sshKey" data-i18n-ph="sshKey" autocomplete="off" spellcheck="false"></div><div class="bar"><button class="btn primary" id="sshSave" data-i18n="save"></button><button class="btn" id="sshPassClear" data-i18n="sshPassClear" hidden></button></div></div></details>
 </div>
 </div>
 </section>
@@ -878,6 +878,9 @@ sshKey:['ssh-ed25519 ... / ssh-rsa ...','ssh-ed25519 ... / ssh-rsa ...','ssh-ed2
 sshRunning:['SSH is running','SSH 运行中','SSH 執行中','SSH en marcha'],
 sshStopped:['SSH is stopped','SSH 已停止','SSH 已停止','SSH detenido'],
 sshKeySet:['public key set','已设置公钥','已設定公鑰','clave pública configurada'],
+sshPassSet:['password set','已设置密码','已設定密碼','contraseña configurada'],
+sshKeySafer:['A public key is safer than a password.','公钥比密码更安全。','公鑰比密碼更安全。','Una clave pública es más segura que una contraseña.'],
+sshPassClear:['Remove password','删除密码','刪除密碼','Quitar contraseña'],
 tsTitle:['Private network (Tailscale / Headscale)','私有网络（Tailscale / Headscale）','私有網路（Tailscale / Headscale）','Red privada (Tailscale / Headscale)'],
 tsHint:['Reach this deck from anywhere through your own tailnet, no public IP needed. Runs in userspace mode and only the services ticked below are forwarded. Needs internet on the deck.','通过你自己的 tailnet 从任何地方访问碟机，不需要公网 IP。以用户态模式运行，只转发下面勾选的服务。碟机需要联网。','透過你自己的 tailnet 從任何地方存取碟機，不需要公網 IP。以使用者態模式執行，只轉發下面勾選的服務。碟機需要連網。','Accede a este deck desde cualquier lugar a través de tu propia tailnet, sin IP pública. Funciona en modo userspace y solo se reenvían los servicios marcados abajo. El deck necesita conexión a internet.'],
 tsServer:['Control server (empty = Tailscale, or https://your-headscale)','控制服务器（留空 = Tailscale，或填 https://你的-headscale）','控制伺服器（留空 = Tailscale，或填 https://你的-headscale）','Servidor de control (vacío = Tailscale, o https://tu-headscale)'],
@@ -1342,7 +1345,8 @@ function hfNeedsApply(){const all=[...document.querySelectorAll('[data-hf]')];co
 $('hfSave').onclick=()=>action(async()=>{const off=[...document.querySelectorAll('[data-hf]')].filter(i=>i.dataset.blocked?i.dataset.was!=='1':!i.checked&&!i.disabled).map(i=>i.dataset.hf);const reboot=lastHF.rebootNeeded||lastHF.features.some(f=>f.reboot&&off.includes(f.name)!==f.off);lastHF=await post('hook-features',{off,restart:!reboot&&confirm(t('hfRestartAsk'))});renderHF();if(lastHF.rebootNeeded)notice(t('hfReboot'))});
 $('gen2Unlock').onclick=()=>action(async()=>{await post('unlock-gen2');await showGen2()});
 $('gen2Uninstall').onclick=()=>action(async()=>{if(!confirm(t('gen2UninstallConfirm')))return;await post('uninstall-gen2');notice(t('gen2UninstallDone'));await showGen2()});
-async function showSSH(){const v=await api('ssh');$('sshEnabled').checked=!!v.enabled;setVal('sshPort',v.port||22);$('sshState').textContent=t(v.running?'sshRunning':'sshStopped')+(v.hasAuthorizedKey?' · '+t('sshKeySet'):'')}
+async function showSSH(){const v=await api('ssh');$('sshEnabled').checked=!!v.enabled;setVal('sshPort',v.port||22);$('sshState').textContent=t(v.running?'sshRunning':'sshStopped')+(v.hasAuthorizedKey?' · '+t('sshKeySet'):'')+(v.hasPassword?' · '+t('sshPassSet'):'');$('sshPassClear').hidden=!(v.hasPassword&&v.canClearPassword)}
+$('sshPassClear').onclick=()=>action(async()=>{await post('ssh',{clearPassword:true});$('sshPass').value='';await showSSH()});
 $('sshSave').onclick=()=>action(async()=>{const b={enabled:$('sshEnabled').checked,port:+$('sshPort').value||22};if($('sshPass').value)b.password=$('sshPass').value;if($('sshKey').value.trim())b.authorizedKey=$('sshKey').value;await post('ssh',b);$('sshPass').value='';$('sshKey').value='';await showSSH()});
 async function showTailscale(){tsShow(await api('tailscale'))}
 $('tsInstall').onclick=()=>action(async()=>tsShow(await post('tailscale',{action:'install'})));

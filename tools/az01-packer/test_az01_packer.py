@@ -893,6 +893,23 @@ class FilesystemTests(unittest.TestCase):
         go = re.search(r'var bootReportName = regexp\.MustCompile\(`([^`]+)`\)', report).group(1)
         self.assertIn(go.replace('(?:', '(').replace(r'\.', '[.]'), az.PREPARE.decode())
 
+    def test_public_image_ships_keys_only_ssh_and_no_password_494(self):
+        # #494: the Web Console can turn a root password on, but a fresh public image has none
+        # and takes keys only (#46): no stored password, sshd_config keeps password login off, and
+        # the root hash is a fresh random one per build. No UsePAM line: the deck's OpenSSH 9.6 has
+        # no PAM, and `sshd -t` warned about the line (the default is no).
+        az.inject(self.fs, None)
+        config = self.fs.read('/usr/share/enginex/sshd_config').decode()
+        for line in ('PasswordAuthentication no', 'AuthenticationMethods publickey',
+                     'PermitRootLogin prohibit-password', 'KbdInteractiveAuthentication no',
+                     'PermitEmptyPasswords no'):
+            self.assertIn(line + '\n', config)
+        self.assertNotIn('UsePAM', config)
+        self.assertNotIn('ssh-shadow', self.fs.entries('/usr/share/enginex'))
+        root = [l for l in self.fs.read('/etc/shadow').decode().splitlines() if l.startswith('root:')]
+        self.assertEqual(len(root), 1)
+        self.assertTrue(root[0].split(':')[1].startswith('$6$'))
+
     def test_public_image_ships_no_key_and_retires_the_old_release_key(self):
         # #46: public images seed no key, sshd needs a non-empty authorized_keys,
         # and the key public images up to 5.0.4.1 seeded is dropped from /data.
