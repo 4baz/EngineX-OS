@@ -723,6 +723,43 @@ Item {
             s.push([4000, function() { const n = (tr(D + "Track/TrackNetworkPath") || {}).string.replace(/\/[0-9a-f]{16}\//, "/deadbeefdeadbeef/"); say("KEEPINFO missing volume net " + n); tr("/Client/Librarian/AddToDatabaseAndLoadToDeck2").url = n }])
             s.push([50, function() { say("KEEPINFO missing volume deck2 " + trackState(2)) }])
             s.push([2000, function() { say("KEEPINFO end deck2 " + trackState(2)) }])
+        } else if (mode === "inputsel") {
+            // Which properties the stock Mixer-menu input change writes (SC LIVE 4, PRIME 4 G2: no hardware LINE switch)
+            // and whether it unloads the deck; then the PRIME 4 switch's own write, RequestLineIn, on channel 1.
+            const D = (d, k) => tr("/Engine/Deck" + d + "/" + k)
+            const lines = () => { let t = ""; for (let c = 1; c <= 4; c++) { const r = tr("/Engine/Mixer/Channel" + c + "/RequestLineIn"), l = tr("/Engine/Mixer/Channel" + c + "/Line"); t += " ch" + c + "(req=" + (r ? r.value : "-") + " line=" + (l ? (l.state ? 1 : 0) : "-") + ")" } return t }
+            const decks = () => { let t = ""; for (let d = 1; d <= 4; d++) t += " | deck" + d + " " + trackState(d); return t }
+            s.push([3000, function() {
+                for (let c = 1; c <= 4; c++) {
+                    const ch = c, r = tr("/Engine/Mixer/Channel" + c + "/RequestLineIn"), l = tr("/Engine/Mixer/Channel" + c + "/Line"), sl = D(c, "Track/SongLoaded")
+                    if (r) r.valueChanged.connect(function() { say("TRACE ch" + ch + " RequestLineIn=" + r.value) })
+                    if (l) l.stateChanged.connect(function() { say("TRACE ch" + ch + " Line=" + l.state) })
+                    if (sl) sl.stateChanged.connect(function() { say("TRACE deck" + ch + " SongLoaded=" + sl.state) })
+                }
+                const o = PlanckGUI.views.onBoardingController
+                if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                say("INPUTSEL " + mixerInfo())
+            }])
+            for (let d = 1; d <= 4; d++) { const dd = d; s.push([2500, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + dd).url = "file:///data/music/" + tracks[dd <= 2 ? dd : dd - 2] }]) }
+            s.push([1500, function() { for (let d = 1; d <= 4; d++) { const p = D(d, "Track/SetSongPosition"); if (p) p.value = 0.4 } }],
+                [1000, function() { say("INPUTSEL loaded" + lines() + decks()) }])
+            for (let i = 0; i < 4; i++) {
+                const idx = i, st = {}
+                s.push([2000, function() {
+                        const sec = mixerSections()[idx], ins = sec && sec.inputs ? sec.inputs : []
+                        st.line = -1; st.engine = -1
+                        for (let k = 0; k < ins.length; k++) { if (/line/i.test(String(ins[k]))) st.line = k; if (/engine/i.test(String(ins[k]))) st.engine = k }
+                        say("INPUTSEL section " + idx + " title=" + JSON.stringify(sec ? sec.title : null) + " inputs=" + JSON.stringify(ins) + " current=" + JSON.stringify(sec ? sec.currentInput : null))
+                        if (sec && st.line >= 0) { say("INPUTSEL section " + idx + " selectInput(" + st.line + ") " + ins[st.line]); sec.selectInput(st.line) }
+                    }],
+                    [6000, function() { say("INPUTSEL section " + idx + " on line" + lines() + decks())
+                        const sec = mixerSections()[idx]
+                        if (sec && st.line >= 0 && st.engine >= 0) { say("INPUTSEL section " + idx + " selectInput(" + st.engine + ") back"); sec.selectInput(st.engine) } }],
+                    [50, function() { say("INPUTSEL section " + idx + " back" + lines() + decks()) }])
+            }
+            s.push([1500, function() { say("INPUTSEL request ch1 1"); const r = tr("/Engine/Mixer/Channel1/RequestLineIn"); if (r) r.value = 1 }],
+                [6000, function() { say("INPUTSEL request ch1 on" + lines() + decks()); const r = tr("/Engine/Mixer/Channel1/RequestLineIn"); if (r) r.value = 0 }],
+                [50, function() { say("INPUTSEL request ch1 back" + lines() + decks()) }])
         } else if (mode === "keep") {
             // The pack keeps a deck's track across its channel's LINE switch (fx-led-sandbox.sh with FXLED_SUITE for
             // stream-sync and FXLED_MEDIA=LINEKEEP for a drive holding stick-a.wav / stick-b.wav). Engine's log hides
