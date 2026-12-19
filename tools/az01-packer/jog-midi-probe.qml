@@ -760,6 +760,95 @@ Item {
             s.push([1500, function() { say("INPUTSEL request ch1 1"); const r = tr("/Engine/Mixer/Channel1/RequestLineIn"); if (r) r.value = 1 }],
                 [6000, function() { say("INPUTSEL request ch1 on" + lines() + decks()); const r = tr("/Engine/Mixer/Channel1/RequestLineIn"); if (r) r.value = 0 }],
                 [50, function() { say("INPUTSEL request ch1 back" + lines() + decks()) }])
+        } else if (mode === "inputback") {
+            // What a switch back from "Line In" to "Engine" changes, per channel with a line input (SC LIVE 4, PRIME 4 G2):
+            // the section is found by its title every time, the menu's own dropdown is tapped as a DJ would.
+            const chs = [3, 4]
+            const st = (c) => {
+                const g = (k) => tr("/Engine/Mixer/Channel" + c + "/" + k), sec = sectionFor(c)
+                const r = g("RequestLineIn"), l = g("Line"), cp = g("Computer"), bt = tr("/Engine/Bluetooth/DeckNumber")
+                return "ch" + c + " section=" + JSON.stringify(sec ? sec.title : null) + " current=" + JSON.stringify(sec ? sec.currentInput : null)
+                    + " req=" + (r ? r.value : "-") + " line=" + (l ? (l.state ? 1 : 0) : "-") + " computer=" + (cp ? (cp.state ? 1 : 0) : "-")
+                    + " bt=" + (bt ? JSON.stringify(bt.string) : "-") + " | deck" + c + " " + trackState(c)
+            }
+            s.push([3000, function() {
+                for (const c of chs) {
+                    const ch = c, l = tr("/Engine/Mixer/Channel" + c + "/Line"), cp = tr("/Engine/Mixer/Channel" + c + "/Computer"), sl = tr("/Engine/Deck" + c + "/Track/SongLoaded")
+                    if (l) l.stateChanged.connect(function() { say("TRACE ch" + ch + " Line=" + l.state) })
+                    if (cp) cp.stateChanged.connect(function() { say("TRACE ch" + ch + " Computer=" + cp.state) })
+                    if (sl) sl.stateChanged.connect(function() { say("TRACE deck" + ch + " SongLoaded=" + sl.state) })
+                }
+                const o = PlanckGUI.views.onBoardingController
+                if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                say("INPUTBACK " + mixerInfo())
+            }])
+            for (const c of chs) {
+                const ch = c
+                s.push([4000, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + ch).url = "file:///data/music/" + tracks[ch - 2] }],
+                    [1000, function() { const p = tr("/Engine/Deck" + ch + "/Track/SetSongPosition"); if (p) p.value = 0.4 }],
+                    [500, function() { say("INPUTBACK start " + st(ch)) }],
+                    [2000, function() { selectInputNamed(ch, /line/i) }],
+                    [50, function() { say("INPUTBACK on line " + st(ch)) }],
+                    [1500, function() { selectInputNamed(ch, /engine/i) }],
+                    [1000, function() { say("INPUTBACK engine by controller +1s " + st(ch)) }],
+                    [3000, function() { say("INPUTBACK engine by controller +4s " + st(ch)) }],
+                    [1500, function() { selectInputNamed(ch, /line/i) }],
+                    [1500, function() { say("INPUTBACK line again " + st(ch)); tapInput(ch, /engine/i) }],
+                    [3000, function() { say("INPUTBACK engine by dropdown +3s " + st(ch)) }],
+                    [500, function() { const mm = PlanckGUI.views.mixerMenu; try { if (mm && typeof mm.hide === "function") mm.hide(); else if (mm) mm.visible = false } catch (e) {} }])
+            }
+        } else if (mode === "keepmenu") {
+            // The keeper on SC LIVE 4 / PRIME 4 G2: "Line In" and back to "Engine" through each channel's stock Mixer-menu
+            // section (found by title), as the DJ's dropdown does. Channels 3 and 4 have the line input.
+            const DATA = "file:///data/music/"
+            const ld = (d, url) => { say("KEEP load deck" + d + " " + url); tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = url }
+            const net = (d) => String((tr("/Engine/Deck" + d + "/Track/TrackNetworkPath") || {}).string || "")
+            const loaded = (d) => !!(tr("/Engine/Deck" + d + "/Track/SongLoaded") || {}).state
+            const playingNow = (d) => !!(tr("/Engine/Deck" + d + "/PlayState") || {}).state
+            const lineOf = (d) => !!(tr("/Engine/Mixer/Channel" + d + "/Line") || {}).state
+            const check = (name, ok, detail) => { probe.checks++; if (!ok) probe.fails++; say("CHECK " + (ok ? "PASS" : "FAIL") + "|" + name + "|" + detail) }
+            const sel = (d, re) => { const r = selectInputNamed(d, re); say("KEEP ch" + d + " input now " + JSON.stringify((sectionFor(d) || {}).currentInput) + " line=" + lineOf(d)) ; return r }
+            const ctx = {}
+            // The AZ04 sandbox (software GL) loads a track in seconds, not milliseconds: give it time.
+            const slow = board === "JP24" || board === "RMZ2" ? 3 : 1
+            const restore = (name, d, url, posNorm, play) => [
+                [3000 * slow, function() { ld(d, url) }],
+                [800 * slow, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = posNorm; if (play) tr("/Engine/Deck" + d + "/Play").state = true }],
+                [1500 * slow, function() { say("KEEP " + name + " before " + trackState(d)) }],
+                [1500, function() { ctx[name] = {net: net(d), pos: posMs(d)}; say("KEEP " + name + " Line In at " + Math.round(ctx[name].pos)); sel(d, /line/i) }],
+                [50, function() { say("KEEP " + name + " on LINE " + trackState(d)); check(name + " stock-unloads", !loaded(d) && lineOf(d), "line=" + lineOf(d) + " " + trackState(d)) }],
+                [5000 * slow, function() { say("KEEP " + name + " back to Engine"); sel(d, /engine/i) }],
+                [50, function() { const c = ctx[name], dp = Math.abs(posMs(d) - c.pos)
+                    check(name, loaded(d) && net(d) === c.net && dp <= 500 && !playingNow(d) && !lineOf(d), "line=" + lineOf(d)
+                        + " kept=" + Math.round(c.pos) + " now=" + Math.round(posMs(d)) + " off=" + Math.round(dp) + "ms " + trackState(d)) }]
+            ]
+            s.push([3000, function() {
+                const o = PlanckGUI.views.onBoardingController
+                if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                say("KEEP " + mixerInfo())
+            }])
+            s = s.concat(restore("menu-restore-playing", 3, DATA + "fxled-a.wav", 0.4, true))
+            s = s.concat(restore("menu-restore-paused", 4, DATA + "fxled-b.wav", 0.25, false))
+            // The DJ loads another track while on LINE: it stays.
+            s.push([1500, function() { ctx.n = {old: net(3)}; sel(3, /line/i) }],
+                [2500, function() { ld(3, DATA + "fxled-b.wav") }],
+                [3000 * slow, function() { ctx.n.net = net(3); ctx.n.pos = posMs(3); say("KEEP menu-new-track on LINE " + trackState(3)) }],
+                [5000 * slow, function() { sel(3, /engine/i) }],
+                [50, function() { check("menu-new-track-kept", loaded(3) && net(3) === ctx.n.net && Math.abs(posMs(3) - ctx.n.pos) < 100, "pos " + Math.round(ctx.n.pos) + "->" + Math.round(posMs(3)) + " " + trackState(3)) }])
+            // Bluetooth on the deck and back: never LINE, so the keeper stays out of it (without a phone stock leaves the
+            // deck as it is; with one it unloads it, #339, which the Node tests cover).
+            s.push([1500, function() { ctx.b = {loaded: loaded(3), net: net(3)}; sel(3, /bluetooth/i) }],
+                [2500, function() { say("KEEP bluetooth " + trackState(3)); sel(3, /engine/i) }],
+                [5000 * slow, function() { check("menu-bluetooth-no-keeper", loaded(3) === ctx.b.loaded && net(3) === ctx.b.net && !lineOf(3), trackState(3)) }])
+            // Fast toggles on the paused deck 4.
+            s.push([3000 * slow, function() { ld(4, DATA + "fxled-b.wav") }],
+                [800 * slow, function() { tr("/Engine/Deck4/Track/SetSongPosition").value = 0.3 }],
+                [1500 * slow, function() { ctx.f = {net: net(4), pos: posMs(4)}; say("KEEP menu-toggles before " + trackState(4)) }])
+            for (let i = 0; i < 20; i++) s.push([60 + Math.floor(rand() * 240), function() { selectInputNamed(4, /line/i) }], [60 + Math.floor(rand() * 240), function() { selectInputNamed(4, /engine/i) }])
+            s.push([8000 * slow, function() { say("KEEP menu-toggles done " + trackState(4)) }],
+                [50, function() { const dp = Math.abs(posMs(4) - ctx.f.pos)
+                    check("menu-twenty-toggles", loaded(4) && net(4) === ctx.f.net && dp <= 500 && !playingNow(4) && !lineOf(4), "kept=" + Math.round(ctx.f.pos) + " now=" + Math.round(posMs(4)) + " line=" + lineOf(4) + " " + trackState(4)) }],
+                [500, function() { check("engine-alive", true, "deck3 " + trackState(3) + " deck4 " + trackState(4)) }])
         } else if (mode === "keep") {
             // The pack keeps a deck's track across its channel's LINE switch (fx-led-sandbox.sh with FXLED_SUITE for
             // stream-sync and FXLED_MEDIA=LINEKEEP for a drive holding stick-a.wav / stick-b.wav). Engine's log hides
