@@ -96,6 +96,11 @@ var (
 // What KeepLogSnapshots waits with, listens to and writes by; tests replace them.
 var (
 	logSnapshotClock logClock = realLogClock{}
+	// Where stream-sync keeps the journal place of the last line its Engine watcher handled (RAM, this
+	// boot only); not used yet.
+	logWatchPosPath = "/run/enginex/stream-sync/log-watch.pos"
+	// The journal's monotonic clock now, in µs; not used yet.
+	logMonotonicNow = func() int64 { return 0 }
 	// logEngineStops reports each time the Engine process ends, for the life of ctx.
 	logEngineStops   = func(context.Context) <-chan engineStop { return nil }
 	logSnapshotSpace = freeSpace
@@ -114,10 +119,12 @@ func (realLogClock) Now() time.Time                         { return time.Now() 
 func (realLogClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 // engineStop is one end of the Engine process: its PID, when it started and when it ended.
+// FromRecord: known only from the guard's crash record (no PID, no start).
 type engineStop struct {
-	PID     int
-	Started time.Time
-	At      time.Time
+	PID        int
+	Started    time.Time
+	At         time.Time
+	FromRecord bool
 }
 
 type exportEntry struct {

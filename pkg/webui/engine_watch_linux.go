@@ -81,7 +81,7 @@ func watchEngineStops(ctx context.Context) <-chan engineStop {
 			}
 		}
 		if at, ok := crashMarkerThisBoot(markers); ok {
-			send(engineStop{At: at})
+			send(engineStop{At: at, FromRecord: true})
 		}
 		for ctx.Err() == nil {
 			pid, start, ok := findEngine(programs)
@@ -99,7 +99,7 @@ func watchEngineStops(ctx context.Context) <-chan engineStop {
 				case at := <-records.times():
 					t.Stop()
 					if at.Sub(last) > engineMarkerSame {
-						send(engineStop{At: at})
+						send(engineStop{At: at, FromRecord: true})
 					}
 				}
 				continue
