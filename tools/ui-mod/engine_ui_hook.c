@@ -11177,16 +11177,124 @@ static uintptr_t a64_branch_target(uintptr_t at) {
     return at + (uintptr_t)((int64_t)((int32_t)(insn << 6) >> 6) * 4);
 }
 
-// The displaced 16 bytes, then ldr x16, #8; br x16 to entry + 16. The caller has checked
-// they are position independent. Hooked pages lose PROT_BTI when made RX again, so
-// landing mid-function is allowed.
+static int a64_sext(int value, unsigned bits) {
+    const int shift = 32 - (int)bits;
+    return (value << shift) >> shift;
+}
+
+static int a64_is_adr(uint32_t insn) { return (insn & 0x9f000000u) == 0x10000000u; }
+static int a64_is_adrp(uint32_t insn) { return (insn & 0x9f000000u) == 0x90000000u; }
+static int a64_is_b(uint32_t insn) { return (insn & 0x7c000000u) == 0x14000000u; }
+static int a64_is_bcond(uint32_t insn) { return (insn & 0xff000010u) == 0x54000000u; }
+static int a64_is_cb(uint32_t insn) { return (insn & 0x7e000000u) == 0x34000000u; }
+static int a64_is_tb(uint32_t insn) { return (insn & 0x7e000000u) == 0x36000000u; }
+static int a64_is_ldr_lit(uint32_t insn) {
+    return (insn & 0x3b000000u) == 0x18000000u;
+}
+
+static uintptr_t a64_pc_target(uint32_t insn, uintptr_t pc) {
+    if (a64_is_b(insn)) return pc + (uintptr_t)((int64_t)a64_sext((int)(insn & 0x03ffffffu), 26) * 4);
+    if (a64_is_bcond(insn) || a64_is_cb(insn))
+        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x7ffffu), 19) * 4);
+    if (a64_is_tb(insn))
+        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x3fffu), 14) * 4);
+    if (a64_is_adr(insn)) {
+        int64_t imm = ((int64_t)((insn >> 5) & 0x7ffffu) << 2) | ((insn >> 29) & 3u);
+        return pc + (uintptr_t)((int64_t)a64_sext((int)imm, 21));
+    }
+    if (a64_is_adrp(insn)) {
+        int64_t imm = ((int64_t)((insn >> 5) & 0x7ffffu) << 2) | ((insn >> 29) & 3u);
+        return (pc & ~(uintptr_t)0xfffu) + (uintptr_t)((int64_t)a64_sext((int)imm, 21) << 12);
+    }
+    if (a64_is_ldr_lit(insn))
+        return pc + (uintptr_t)((int64_t)a64_sext((int)((insn >> 5) & 0x7ffffu), 19) * 4);
+    return 0;
+}
+
+static unsigned a64_reloc_words(uint32_t insn) {
+    if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) return 5;
+    if (a64_is_adr(insn) || a64_is_adrp(insn)) return 3;
+    if (a64_is_ldr_lit(insn)) {
+        /* Integer LDR/LDRSW literal forms. Other literal forms are refused rather than copied. */
+        uint32_t op = insn & 0xff000000u;
+        if (op == 0x18000000u || op == 0x58000000u || op == 0x98000000u) return 5;
+        return 0;
+    }
+    return 1;
+}
+
+static uint32_t a64_inv_cond(uint32_t insn, unsigned words) {
+    return (insn & ~((uint32_t)0x7ffffu << 5)) | ((words & 0x7ffffu) << 5) | ((insn ^ 1u) & 0xfu);
+}
+
+/* Relocate the four displaced AArch64 instructions. Every PC-relative class is
+ * rewritten to an absolute literal sequence; an unrecognised literal form is
+ * rejected so it cannot execute stale/zero trampoline bytes. */
+static size_t a64_relocate_prologue(uintptr_t entry, const uint32_t *src, uint32_t *out, size_t cap) {
+    unsigned map[5] = {0}, words[4];
+    for (unsigned i = 0; i < 4; i++) {
+        words[i] = a64_reloc_words(src[i]);
+        if (!words[i]) return 0;
+        map[i + 1] = map[i] + words[i];
+    }
+    if (map[4] + 4 > cap) return 0;
+    unsigned at = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        const uint32_t insn = src[i];
+        const uintptr_t pc = entry + i * 4u;
+        uintptr_t target = a64_pc_target(insn, pc);
+        if (!target && (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn) ||
+                        a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn))) return 0;
+        if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) {
+            uintptr_t relocated = target;
+            /* A branch back into the displaced four instructions needs a second
+             * relocation pass and is rejected here until that path is explicitly
+             * represented; jumping to the original prologue would recurse. */
+            if (target >= entry && target < entry + 16u && ((target - entry) & 3u) == 0)
+                return 0;
+            out[at++] = a64_is_bcond(insn) ? a64_inv_cond(insn, 5) :
+                        a64_is_cb(insn) ? ((insn ^ 0x01000000u) & ~((uint32_t)0x7ffffu << 5)) | (5u << 5) :
+                        a64_is_tb(insn) ? ((insn ^ 0x01000000u) & ~((uint32_t)0x3fffu << 5)) | (5u << 5) :
+                        0x14000000u | (insn & 0x03ffffffu); /* replaced below for B */
+            if (a64_is_b(insn)) {
+                out[at - 1] = 0x58000050u;
+                out[at++] = 0xd61f0200u;
+            } else {
+                out[at++] = 0x58000050u;
+                out[at++] = 0xd61f0200u;
+            }
+            memcpy(&out[at], &relocated, 8); at += 2;
+            continue;
+        }
+        if (a64_is_adr(insn) || a64_is_adrp(insn)) {
+            unsigned rd = insn & 31u, scratch = rd == 16 ? 17 : 16;
+            out[at++] = 0x58000000u | (2u << 5) | scratch;
+            memcpy(&out[at], &target, 8); at += 2;
+            continue;
+        }
+        if (a64_is_ldr_lit(insn)) {
+            uint32_t op = insn & 0xff000000u;
+            if (op != 0x18000000u && op != 0x58000000u && op != 0x98000000u) return 0;
+            unsigned rt = insn & 31u, scratch = rt == 16 ? 17 : 16;
+            out[at++] = 0x58000000u | (2u << 5) | scratch;
+            out[at++] = (op == 0x18000000u ? 0xb9400000u : op == 0x98000000u ? 0xb9800000u : 0xf9400000u) |
+                        (scratch << 5) | rt;
+            memcpy(&out[at], &target, 8); at += 2;
+            continue;
+        }
+        out[at++] = insn;
+    }
+    out[at++] = 0x58000050u; out[at++] = 0xd61f0200u;
+    uintptr_t back = entry + 16u;
+    memcpy(&out[at], &back, 8); at += 2;
+    return at;
+}
+
 static void *function_trampoline(uintptr_t entry, size_t page) {
-    uint32_t code[8];
-    memcpy(code, (const void *)entry, 16);
-    code[4] = 0x58000050; code[5] = 0xd61f0200;
-    uint64_t back = entry + 16;
-    memcpy(&code[6], &back, 8);
-    return rx_code(code, sizeof code, page);
+    uint32_t code[64] = {0};
+    size_t words = a64_relocate_prologue(entry, (const uint32_t *)entry, code, 64);
+    if (!words) return NULL;
+    return rx_code(code, words * sizeof *code, page);
 }
 
 static void redirect_function(int feature, uintptr_t entry, const void *handler, size_t page) {

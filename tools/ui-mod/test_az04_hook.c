@@ -286,6 +286,24 @@ static void test_rekordbox_behavior(void) {
     puts("AZ04 rekordbox synthetic behavior: BPM/Key carrier writes, prepare pass-through and analysis SQL guard: PASS");
 }
 
+static void test_a64_pc_relative_relocator(void) {
+    /* Synthetic displaced prologue: ADR, B.cond, CBZ and LDR literal. The
+     * relocator must expand each into an absolute-literal sequence and refuse
+     * an unsupported SIMD literal instead of emitting stale bytes. */
+    const uint32_t src[4] = {
+        0x10000400u, /* adr x0, +0x100 */
+        0x54000800u, /* b.eq +0x100 */
+        0x34000800u, /* cbz w0, +0x100 */
+        0x58000800u, /* ldr x0, +0x100 */
+    };
+    uint32_t out[64] = {0};
+    assert(a64_relocate_prologue((uintptr_t)src, src, out, 64) > 0);
+    assert(out[0] == 0x58000050u);
+    assert(a64_is_bcond(out[3]) && (out[3] & 0xfu) == 1u);
+    assert(a64_reloc_words(0x1c000000u) == 0); /* SIMD literal: fail closed */
+    puts("AZ04 AArch64 PC-relative trampoline relocation: ADR/B.cond/CBZ/LDR rewritten, SIMD literal refused: PASS");
+}
+
 static uchar *map_image(const char *filename, size_t *len_out) {
     FILE *f = fopen(filename, "rb"); assert(f);
     assert(!fseek(f, 0, SEEK_END)); size_t size = (size_t)ftell(f); rewind(f);
@@ -1511,6 +1529,7 @@ int main(int argc, char **argv) {
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
     test_thread_policy();
     test_resources();
+    test_a64_pc_relative_relocator();
     test_collision();
     test_led();
     test_led_replay_on_engine_thread();
