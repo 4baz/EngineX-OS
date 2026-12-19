@@ -116,6 +116,10 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.frames = (uint16_t)chunk;
         hdr.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
         hdr.modes[0] = m1;
+        hdr.pair_peak[0] = 111u;
+        hdr.pair_peak[1] = 222u;
+        hdr.pair_peak[2] = 333u;
+        hdr.pair_peak[3] = 444u;
         if (write_all(fd, &hdr, sizeof hdr) != 0) return -1;
         if (write_all(fd, pcm + pos * 2, chunk * 2 * sizeof(int16_t)) != 0) return -1;
         pos += chunk;
@@ -179,6 +183,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (!strstr(json, "\"locked\":true") || !strstr(json, "\"profile\":\"serato_cd\"") ||
+        !strstr(json, "\"capturePairs\":[111,222,333,444]") ||
         fabs(parse_pitch(json) - 1.0) > 0.02) {
         fprintf(stderr, "FAIL: forward status unexpected: %s\n", json);
         return 1;
