@@ -6095,7 +6095,7 @@ A32_ONLY static void prepare_shadow_sync_play(uintptr_t base, size_t page) {
 // callback and advances elapsed time. These wrappers expose no feedback-gain
 // clamp or FX-off state, so g(decay) < 1 and the armhf #369 selectable curve
 // still require lane A's A64 sandbox measurement; no armhf edit is applied here.
-AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 has an explicit zero path and finite 1/param plus (stored_rate/60)/param reciprocals; process at 0x1198320 calls the native DJReverb callback. Feedback gain and FX-off tail-mode semantics remain pending lane A measurement because the A64 wrappers expose no matching clamp/state.")
+AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
 A32_ONLY static void prepare_reverb_time(uintptr_t base, size_t page) {
     uint32_t init_mode = SC_REVERB_OFF_STOCK;
     if (!player_board() && hf_on(HF_REVERB_TAIL)) {
@@ -6347,7 +6347,7 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
     HF_JOG_NUDGE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf standalone players only; AZ04 consoles have no player jog-nudge hook")
     HF_SRC_MODE, AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 runs native 48 kHz")
     HF_FOUR_DECK, AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow four-deck browse/regrid either; JP24 native 4-deck lanes are console slots and RMZ2 is stock 2-deck")
-    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 handles zero explicitly and computes a finite reciprocal for nonzero time; Effects::Reverb::process at 0x1198320 always calls the internal DJReverb callback, so #207 has no runaway and #369 tail remains stock")
+    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
 };
 
 static const struct engine_build engine_builds[] = {
@@ -7639,7 +7639,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_config(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run player-only shadow sync either")
     prepare_shadow_sync_play(base, page);
-    AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 has an explicit zero path and finite 1/param plus (stored_rate/60)/param reciprocals; process at 0x1198320 calls the native DJReverb callback. Feedback gain and FX-off tail-mode semantics remain pending lane A measurement because the A64 wrappers expose no matching clamp/state.")
+    AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
     prepare_reverb_time(base, page);
     AZ04_EXEMPT("hardware N/A: Gen-1 standalone players JP07/JP08/JP13/JP14 only")
     prepare_jog_nudge(base, page);
