@@ -7,8 +7,9 @@ Supports both:
     fast 220 ms EOS cross-fade into the ray-traced live finale (960x600 scaled 4/3 for
     landscape, native 800x1280 for SYSTEM ONE portrait), phase-locked 1.0 s hazard blink
     (first ON at 17.8 s), v2.2 vignette inside the stage (zero double-vignette), lowercase
-    "engine x" title fade (17.6-18.6 s), version badge fade (18.2-18.7 s), 350 ms early-ready
-    cut on isUnlocked, and automatic fallback when intro.mp4 is missing or corrupt.
+    "engine x" title fade (17.6-18.6 s), version badge fade (18.2-18.7 s), 350 ms cut when an
+    unlock-to-boot deck is unlocked during the film, the stock hand-over held until the finale is in,
+    and automatic fallback when intro.mp4 is missing or corrupt.
   - spec_version 2 (legacy v2.1 layered scene, retained for compatibility).
 
 All timeline motion uses flat render-thread *Animator nodes with Easing.Bezier curves
@@ -38,15 +39,30 @@ DEFAULT_VIDEO_SENTINEL_URL = "file:///tmp/enginex-bootvid-surface.png"
 NORMAL_PATH = "scBootView.animActive && scBootView.finalePath === 1"
 FALLBACK_PATH = "scBootView.animActive && scBootView.finalePath === 2"
 UNLOCK_PATH = "scBootView.animActive && scBootView.finalePath === 3"
+# Engine's splashScreenController.viewModel.isUnlocked is the unlock-to-boot state (stock main.qml arms its timers only
+# when Config.device.unlockToBoot), not "Engine is ready": on every deck without unlock-to-boot it is true from the start,
+# so it is already true when EmbeddedMain creates the splash and this view. 5.4.0.4 cut to the finale on it at creation,
+# and no deck ever showed the film (real Engine, JP07, 2026-12-19). vidUnlocked is therefore "unlocked since the view was
+# created": scLockedAtStart is taken once in Component.onCompleted, and only an unlock-to-boot deck unlocked while the
+# film plays takes path 3.
+UNLOCKED_SINCE_START = "scLockedAtStart && PlanckGUI.views.splashScreenController.viewModel.isUnlocked"
+LOCKED_AT_START = "scLockedAtStart = !PlanckGUI.views.splashScreenController.viewModel.isUnlocked"
 FINALE_PATH_QML = [
     "property int finalePath: 0",
     "function scPickFinalePath() { if (!animActive) return; if (vidUnlocked && !vidEndedNormally) { finalePath = 3; return } if (finalePath !== 0) return; if (vidReady) finalePath = 1; else if (vidFailed) finalePath = 2 }",
+    "property bool scLockedAtStart: false",
+    # Set when the chosen path's finale is in (title and version), or by scHandOverClock: the stock hand-over waits for it.
+    "property bool finaleShown: false",
     "onAnimActiveChanged: scPickFinalePath()",
     "onVidUnlockedChanged: scPickFinalePath()",
     "onVidReadyChanged: scPickFinalePath()",
     "onVidFailedChanged: scPickFinalePath()",
-    "Component.onCompleted: scPickFinalePath()",
+    "Component.onCompleted: { " + LOCKED_AT_START + "; scPickFinalePath() }",
 ]
+# The stock hand-over (SequentialAnimation on isUnlocked: 0.5 s pause, 2 s fade, splash loader inactive) waits until the
+# boot view has shown its finale. Render-timeline cap: the film path's version badge is in at 18.7 s.
+HANDOVER_CLOCK_MS = 24000
+FINALE_SHOWN = "scBootView.finaleShown = true"
 DEFAULT_VIDEO_START_DELAY_MS = 5000
 DEFAULT_VIDEO_DURATION_MS = 12517
 DEFAULT_VIDEO_EOS_FADE_MS = 220
@@ -526,7 +542,7 @@ def _emit_v3_scene_component(
       - scBootVidReveal / scBootVid (z: 50): delayed GPU-scaled YUV ShaderEffect (binds Frame 0 at
         t=0 so enginex-bootvid --start-delay-ms 5000 stays in lockstep, reveals at 5.000 s, plays
         751 frames to 17.500 s, fast 220 ms EOS cross-fade finishing before 17.8 s hazard blink,
-        350 ms early-ready cut on isUnlocked, automatic prologue->finale fallback if video absent).
+        350 ms cut on an unlock during the film, automatic prologue->finale fallback if video absent).
       - scBootTitle (z: 60): lowercase "engine x" in official boot lettering (17.6-18.6 s OutCubic).
       - scBootVersion (z: 65): version digits badge (18.2-18.7 s).
     """
@@ -945,25 +961,35 @@ def _emit_v3_scene_component(
     t_start = _num(tcfg["start_s"], "title.start_s")
     t_dur = _num(tcfg["duration_s"], "title.duration_s")
     t_ease = tcfg.get("easing", "OutCubic")
+    # The finale is in when the version badge is (the title, without a badge): the stock hand-over waits for it.
+    title_done = None if version_url else FINALE_SHOWN
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", t_start, t_start + t_dur, 1.0, t_ease, preupload=True, indent=ind,
         running_expr=NORMAL_PATH,
-        anim_id="scTitleNormalIn",
+        anim_id="scTitleNormalIn", on_finished=title_done,
     ))
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", delay_s + 0.10, delay_s + 0.10 + t_dur, 1.0, t_ease, preupload=True, indent=ind,
         running_expr=FALLBACK_PATH,
-        anim_id="scTitleFallbackIn",
+        anim_id="scTitleFallbackIn", on_finished=title_done,
     ))
-    # Unlock path (Engine ready): title and badge fade in 0.18-0.42 s after the unlock, starting from their
-    # current opacity, so an unlock after they are already shown (a slow boot) leaves them in place.
+    # Unlock path (an unlock-to-boot deck unlocked during the film): title and badge fade in 0.18-0.42 s after the
+    # unlock, starting from their current opacity, so an unlock after they are already shown leaves them in place.
     early_in_delay_s = 0.18
     early_in_end_s = early_in_delay_s + 0.24
     anims.extend(_emit_delayed_fade_in(
         "scBootTitle", early_in_delay_s, early_in_end_s, 1.0, "OutCubic", preupload=True, indent=ind,
         running_expr=UNLOCK_PATH,
-        anim_id="scTitleEarlyIn", from_current=True,
+        anim_id="scTitleEarlyIn", from_current=True, on_finished=title_done,
     ))
+    # Render-timeline cap of the hand-over hold, for a path that never reaches its finale (no running path animator).
+    anims.extend([
+        f"{ind}OpacityAnimator {{",
+        f"{ind}\tid: scHandOverClock",
+        f"{ind}\ttarget: scHandOverClockItem; from: 0; to: 1; duration: {HANDOVER_CLOCK_MS}; running: scBootView.animActive",
+        f"{ind}\tonFinished: {FINALE_SHOWN}",
+        f"{ind}}}",
+    ])
 
     v_nodes: list[str] = []
     if version_url:
@@ -973,17 +999,17 @@ def _emit_v3_scene_component(
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", v_start, v_start + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=NORMAL_PATH,
-            anim_id="scVersionNormalIn",
+            anim_id="scVersionNormalIn", on_finished=FINALE_SHOWN,
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", delay_s + 0.70, delay_s + 0.70 + v_dur, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=FALLBACK_PATH,
-            anim_id="scVersionFallbackIn",
+            anim_id="scVersionFallbackIn", on_finished=FINALE_SHOWN,
         ))
         anims.extend(_emit_delayed_fade_in(
             "scBootVersion", early_in_delay_s, early_in_end_s, 1.0, "OutQuad", preupload=True, indent=ind,
             running_expr=UNLOCK_PATH,
-            anim_id="scVersionEarlyIn", from_current=True,
+            anim_id="scVersionEarlyIn", from_current=True, on_finished=FINALE_SHOWN,
         ))
         v_nodes = [
             f"{ind}Image {{",
@@ -1020,7 +1046,7 @@ def _emit_v3_scene_component(
         "\t\t\t\t\treadonly property bool bgReady: scBootBg.status === Image.Ready && scProStock.status === Image.Ready",
         "\t\t\t\t\treadonly property bool bgFailed: scBootBg.status === Image.Error || scProStock.status === Image.Error",
         "\t\t\t\t\treadonly property bool animActive: scBootAnim.visible && splashscreenLoader.active && bgReady",
-        "\t\t\t\t\treadonly property bool vidUnlocked: PlanckGUI.views.splashScreenController.viewModel.isUnlocked",
+        "\t\t\t\t\treadonly property bool vidUnlocked: " + UNLOCKED_SINCE_START,
         "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
         # The sentinel is missing or broken (the clip is absent or failed before frame 0): the no-film path.
         "\t\t\t\t\treadonly property bool vidFailed: " + ("scBootVidTex.status === Image.Error" if include_video else "true"),
@@ -1029,6 +1055,7 @@ def _emit_v3_scene_component(
         "\t\t\t\t\treadonly property bool vidActive: animActive && vidReady && !vidDone",
         *("\t\t\t\t\t" + ln for ln in FINALE_PATH_QML),
         f"\t\t\t\t\tRectangle {{ anchors.fill: parent; color: {backdrop} }}",
+        "\t\t\t\t\tItem { id: scHandOverClockItem; width: 1; height: 1; opacity: 0 }",
         *tex_node,
         "\t\t\t\t\tItem {",
         "\t\t\t\t\t\tid: scBootStage",
@@ -1207,7 +1234,11 @@ def _emit_scene_component(
         "\t\t\t\t\treadonly property bool bgReady: scBootBg.status === Image.Ready",
         "\t\t\t\t\treadonly property bool bgFailed: scBootBg.status === Image.Error",
         "\t\t\t\t\treadonly property bool animActive: scBootAnim.visible && splashscreenLoader.active && bgReady",
-        "\t\t\t\t\treadonly property bool vidUnlocked: PlanckGUI.views.splashScreenController.viewModel.isUnlocked",
+        # Same unlock rule as spec_version 3 (FINALE_PATH_QML); no finale to wait for, so the hand-over is not held.
+        "\t\t\t\t\tproperty bool scLockedAtStart: false",
+        "\t\t\t\t\treadonly property bool finaleShown: true",
+        "\t\t\t\t\tComponent.onCompleted: " + LOCKED_AT_START,
+        "\t\t\t\t\treadonly property bool vidUnlocked: " + UNLOCKED_SINCE_START,
         "\t\t\t\t\treadonly property bool vidReady: " + ("scBootVidTex.status === Image.Ready" if include_video else "false"),
         "\t\t\t\t\tproperty bool vidDone: false",
         "\t\t\t\t\tproperty bool vidEndedNormally: false",
@@ -1390,6 +1421,11 @@ def build_splash_qml_snippet(
         "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady)",
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
+        # The stock hand-over (build_packs.py) runs only once this is true: no animation (stock acknowledgement screen,
+        # failed or inactive scene), or the boot view's finale is in (FINALE_PATH_QML finaleShown).
+        "\t\t\treadonly property bool handOverReady: !scBootAnimLoader.active || scBootAnimLoader.status === Loader.Error"
+        " || (scBootAnimLoader.item !== null && (scBootAnimLoader.item.bgFailed || !scBootAnimLoader.item.animActive"
+        " || scBootAnimLoader.item.finaleShown))",
         "\t\t\tLoader {",
         "\t\t\t\tid: scBootAnimLoader",
         "\t\t\t\tanchors.fill: parent",

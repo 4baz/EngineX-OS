@@ -16514,6 +16514,14 @@ def edits(dev: bool):
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
             ("\t\tImage {\n\t\t\tid: overlay\n",
              _splash_anim_qml() + "\n\t\tImage {\n\t\t\tid: overlay\n"),
+            # Stock hands over on isUnlocked, which is true before this splash exists (unlock-to-boot state, 5.4.0.4
+            # real Engine): wait for the boot view's finale (splash_anim.py handOverReady). The 60 s wall-clock cap
+            # covers a scene whose render thread never runs its animators.
+            ("SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n",
+             "Timer {\n            id: scHandOverCap\n            property bool expired: false\n"
+             "            interval: 60000; running: true\n            onTriggered: expired = true\n        }\n\n"
+             "        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked"
+             " && (scBootAnim.handOverReady || scHandOverCap.expired)\n"),
         ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never
