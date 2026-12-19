@@ -19,6 +19,8 @@
 #   DOC_SHOT_SSQA=on|off|tap   Top bar with the SoundSwitch quick access on or off (one shot per language), or a tap on the button and
 #                              a check that the stock SoundSwitch view opens; use DOC_SHOT_BOARD=JC11 and DOC_SHOT_PACKS="en zh-Hans"
 #   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA=on: set the stock Engine Lighting switch before the shot (the quick access icon is shown only while it is on)
+#   DOC_SHOT_EQ_BADGES=off|on  Status bar channel EQ/Stems mode badges (#463) with the setting off or on as Engine starts, then switched
+#                              live twice the way the Settings row does it; a shot of each state (eq-badges-probe.qml; an all-in-one board)
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_GEN2              (set by itself for an official AZ0x image such as fw-5.4.0/SCLIVE4-5.4.0-Update.img) hook, identity fixture
@@ -305,7 +307,7 @@ PY
     fi
 
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
-    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ]; then
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ] || [ -n "${DOC_SHOT_EQ_BADGES:-}" ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOME=/tmp/home \
@@ -320,7 +322,7 @@ PY
             /usr/Engine/Engine -d0 > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
-            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA|EQBADGE)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
                 sleep 0.5
                 kill "$ENG_PID" 2>/dev/null || true
                 break
@@ -496,6 +498,32 @@ if [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ]; then
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/tap-$mode.png" "$DOC_SHOT_RAW_DIR/" 2>/dev/null || true; cp "$W/engine-en.log" "$DOC_SHOT_RAW_DIR/engine-tap-$mode.log" 2>/dev/null || true; }
     done
     [ "$status" = 0 ] && echo "PASS: tap waveform to preview" || echo "FAIL: tap waveform to preview (lines above)"
+    exit "$status"
+fi
+
+# Channel EQ/Stems mode badges (#463, DOC_SHOT_EQ_BADGES=off|on: the setting as Engine starts). The probe reads the status bar's
+# badge grid on the player view, switches the setting with the Settings row's own call (stream-sync; give DOC_SHOT_SUITE on an image
+# whose stream-sync predates eq_mode_badges), reads it again, switches it back and reads it a third time, with no Engine restart.
+# Pass needs EQBADGE-PROBE DONE fails=0 and no QML error; the three states are saved in DOC_SHOT_RAW_DIR/en-pages/.
+if [ -n "${DOC_SHOT_EQ_BADGES:-}" ]; then
+    echo "==> Channel EQ/Stems mode badges, setting $DOC_SHOT_EQ_BADGES at start (${DOC_SHOT_BOARD:-JP07})..."
+    case "$DOC_SHOT_EQ_BADGES" in
+        on) conf="eq_mode_badges=1" ;;
+        off) conf= ;;
+        *) echo "Error: DOC_SHOT_EQ_BADGES is on or off" >&2; exit 1 ;;
+    esac
+    sed "s/@START@/$DOC_SHOT_EQ_BADGES/" "$REPO/tools/az01-packer/eq-badges-probe.qml" > "$W/probe.qml"
+    status=0
+    DOC_SHOT_PAGE_SHOTS=1 DOC_SHOT_SETTINGS_CONF="$conf" DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-120} \
+        unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" en en "v$CURR_VERSION" "$W/raw/en-eqbadges-$DOC_SHOT_EQ_BADGES.png" || status=1
+    grep -a 'EQBADGE-PROBE' "$W/engine-en.log" | cut -c1-220 || true
+    grep -aq 'EQBADGE-PROBE DONE fails=0' "$W/engine-en.log" || status=1
+    ! grep -aq 'EQBADGE-PROBE FAIL' "$W/engine-en.log" || status=1
+    ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|QML Error|ReferenceError|TypeError' "$W/engine-en.log" || status=1
+    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/en-eqbadges-$DOC_SHOT_EQ_BADGES.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
+        cp -r "$W/raw/en-pages" "$DOC_SHOT_RAW_DIR/en-pages-$DOC_SHOT_EQ_BADGES" 2>/dev/null || true
+        cp "$W/engine-en.log" "$DOC_SHOT_RAW_DIR/engine-en-eqbadges-$DOC_SHOT_EQ_BADGES.log" 2>/dev/null || true; }
+    [ "$status" = 0 ] && echo "PASS: EQ/Stems mode badges $DOC_SHOT_EQ_BADGES" || echo "FAIL: EQ/Stems mode badges $DOC_SHOT_EQ_BADGES"
     exit "$status"
 fi
 

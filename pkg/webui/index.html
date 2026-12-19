@@ -239,6 +239,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting-group-title" data-i18n="groupTempoPads"></div>
   <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxOffOnLoad"></b><span class="sub" data-i18n="sFxOffOnLoad"></span></div><label class="sw"><input type="checkbox" data-toggle="fxOffOnLoad"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tEqModeBadges"></b><span class="sub" data-i18n="sEqModeBadges"></span></div><label class="sw"><input type="checkbox" data-toggle="eqModeBadges"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tReadOnlyMedia"></b><span class="sub" data-i18n="sReadOnlyMedia"></span></div><select id="readOnlyMedia" data-i18n-aria="tReadOnlyMedia"><option value="ask" data-i18n="roAsk"></option><option value="always" data-i18n="roAlways"></option><option value="normal" data-i18n="roNormal"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tProfileLoadMode"></b><span class="sub" data-i18n="sProfileLoadMode"></span></div><select id="profileLoadMode" data-i18n-aria="tProfileLoadMode"><option value="ask" data-i18n="profileAsk"></option><option value="always_yes" data-i18n="profileAlwaysYes"></option><option value="always_no" data-i18n="profileAlwaysNo"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tApfsShadow"></b><span class="sub" data-i18n="sApfsShadow"></span></div><label class="sw"><input type="checkbox" data-toggle="apfsShadow"><span></span></label></div>
@@ -584,6 +585,8 @@ tPitchBendBeatJump:['Pitch Bend → Beat Jump','Pitch Bend 按键改为 Beat Jum
 sPitchBendBeatJump:['Mixstream pitch buttons jump backward or forward.','Mixstream 推音按键向前或向后跳。','Mixstream 推音按鍵向前或向後跳。','Los botones de pitch bend saltan atrás o adelante.'],
 tFxOffOnLoad:['FX Off on Track Load','载入时关闭效果','載入時關閉效果','Apagar FX al cargar'],
 sFxOffOnLoad:['Turns off channel FX when loading; main FX stays on.','载入时关闭通道 FX；主 FX 保持开启。','載入時關閉通道 FX；主 FX 維持開啟。','Apaga el FX del canal al cargar; el FX principal sigue activo.'],
+tEqModeBadges:['Show EQ/Stems Mode Badges','显示 EQ/分轨模式标识','顯示 EQ/分軌模式標識','Mostrar indicadores de modo EQ/Stems'],
+sEqModeBadges:['Shows each channel\'s EQ or Stems mode (1 EQ, 2 ST) in the top bar. Off by default.','在顶部栏显示每个通道的 EQ 或分轨模式（1 EQ、2 ST）。默认关闭。','在頂部列顯示每個通道的 EQ 或分軌模式（1 EQ、2 ST）。預設關閉。','Muestra el modo EQ o Stems de cada canal (1 EQ, 2 ST) en la barra superior. Desactivado por defecto.'],
  tSoundSwitchQuickAccess:['SoundSwitch quick access','SoundSwitch 快速访问','SoundSwitch 快速存取','Acceso rápido a SoundSwitch'],
 sSoundSwitchQuickAccess:['Show a top-bar lighting button when SoundSwitch is available. Off by default.','SoundSwitch 可用时在顶部栏显示灯光按钮。默认关闭。','SoundSwitch 可用時在頂部列顯示燈光按鈕。預設關閉。','Muestra un botón de iluminación en la barra superior cuando SoundSwitch está disponible. Desactivado por defecto.'],
 tReadOnlyMedia:['Read-only media','只读媒体','唯讀媒體','Medios de solo lectura'],
@@ -1215,6 +1218,7 @@ function showUI(v){lastUI=v;
  $('instantStemsRow').hidden=caps.remoteStems===false;
  refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;
+ tg('eqModeBadges').closest('.setting').hidden=caps.stemsEq===false||off.includes('stems-eq'); // #463: as the deck's row
  tg('soundSwitchQuickAccess').closest('.setting').hidden=v.board==='SCLIVE2'||v.board==='SCLIVE4';
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
