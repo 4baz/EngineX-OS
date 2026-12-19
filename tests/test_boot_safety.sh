@@ -78,6 +78,8 @@ launch; has_file "$ENGINEX_UI_DIR/boot-token"; watch
 has_file "$ENGINEX_UI_DIR/safe-mode"
 grep -q '^ui-ready-timeout$' "$ENGINEX_UI_DIR/boot-stage" || fail 'hang stage missing'
 has_text 'restart --no-block engine.service' "$BOOT_TEST_LOG"
+# #451: the guardian's restart is said in the log, so stream-sync keeps the moments before it.
+grep -q 'engine-ui-guard: no main view 2 s after the start: Engine restarts in safe mode' "$W/watch.log" || fail '#451: the guardian restart must be logged'
 BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine"
 [ "$(cat "$ENGINEX_UI_DIR/observed-preload")" = unset ] || fail 'fallback inherited LD_PRELOAD'
 [ -e "$ENGINEX_UI_DIR/mods-quarantined" ] || fail 'mods not quarantined'

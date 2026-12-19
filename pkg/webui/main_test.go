@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"os"
@@ -36,6 +37,9 @@ func TestMain(m *testing.M) {
 	procAsoundDir = at("proc", "asound-absent")
 	// The update keeps updateReserve free for Engine; the tests run on whatever disk the host has.
 	freeBytes = func(string) (int64, bool) { return 1 << 40, true }
+	// A build host runs other sandboxes' Engines: no test follows them (#451's watcher tests use a
+	// stand-in process of their own).
+	logEngineStops = func(context.Context) <-chan engineStop { return nil }
 	role := fourDeckRolePath
 	xrunState, asound := audioXrunsStatePath, procAsoundDir
 	code := m.Run()

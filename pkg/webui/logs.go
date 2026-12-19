@@ -239,7 +239,12 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		previous = append([]byte("== Previous boot (saved "+orNone(saved)+"; newest first) ==\n"), prev...)
 	}
-	recentLimit := logDownloadLimit - len(header) - logSummaryReserve - logEventsLimit - len(storage) - len(previous) - len(logTruncated)
+	// The moments before the newest unexpected Engine stop, saved apart within a second (#451).
+	var crash []byte
+	if text, label := s.lastCrashLog(); len(text) > 0 {
+		crash = append([]byte("== Last crash ("+label+"; newest first) ==\n"), cutAtLine(text, logCrashLimit)...)
+	}
+	recentLimit := logDownloadLimit - len(header) - logSummaryReserve - logEventsLimit - len(storage) - len(previous) - len(crash) - len(logTruncated)
 	x := newLogExport(s.cfg.AccessToken, logEventsLimit, max(recentLimit, 0))
 	if err := x.collect(ctx, logEngineLines, logEngineReadLimit); err != nil {
 		fail(w, 500, errors.New("could not read logs"))
@@ -250,6 +255,7 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	out = append(out, x.summary(s.installedVersion(), currentBootID())...)
 	out = append(out, "== Events this boot (Engine starts and exits, errors, sign-in, Stems, analysis; newest first) ==\n"...)
 	out = append(out, x.events.bytes()...)
+	out = append(out, crash...)
 	out = append(out, previous...)
 	if len(storage) > 0 {
 		out = append(out, "== Storage (newest first) ==\n"...)

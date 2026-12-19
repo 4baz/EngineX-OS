@@ -258,6 +258,8 @@ type logExport struct {
 	kernelSkipped  bool
 	// activateSkipped: the activation read failed; its lines may still be in the units read.
 	activateSkipped bool
+	// signs: what the lines read say about how Engine stopped (logs_crash.go).
+	signs []exitSign
 }
 
 func newLogExport(code string, events, recent int) *logExport {
@@ -382,6 +384,10 @@ func (x *logExport) add(e exportEntry, units []string, src logSource) bool {
 			x.engineExits++
 		}
 	}
+	if sg, ok := engineExitSign(label, unit, msg); ok {
+		sg.us = us
+		x.signs = append(x.signs, sg)
+	}
 	if kernel || isLogEvent(label, unit, msg) {
 		x.events.add(line, us)
 	}
@@ -399,17 +405,33 @@ func (x *logExport) add(e exportEntry, units []string, src logSource) bool {
 	return true
 }
 
+// logReadPlan bounds one read of the journal.
+type logReadPlan struct {
+	lines       string // --lines=N of Engine, stream-sync and the EngineX units
+	readLimit   int64
+	kernelLines string // --lines=N of the kernel and of the activation
+	until       string // --until=..., or "" for the newest lines
+}
+
 // collect reads the current boot: Engine, stream-sync and the EngineX units, then the kernel.
 func (x *logExport) collect(ctx context.Context, lines string, readLimit int64) error {
+	return x.collectPlan(ctx, logReadPlan{lines: lines, readLimit: readLimit, kernelLines: logKernelLines})
+}
+
+func (x *logExport) collectPlan(ctx context.Context, plan logReadPlan) error {
+	lines, readLimit := plan.lines, plan.readLimit
 	units := append(append([]string{}, logEngineUnits...), logEventUnits...)
 	base := []string{"--no-pager", "--quiet", "--all", "--reverse", "--boot", "--output=json", logExportFields}
-	kernelArgs := append(append([]string{}, base...), "--dmesg", logKernelLines)
+	if plan.until != "" {
+		base = append(base, plan.until)
+	}
+	kernelArgs := append(append([]string{}, base...), "--dmesg", plan.kernelLines)
 	kctx, kcancel := context.WithTimeout(ctx, 4*time.Second)
 	if _, err := scanJournal(kctx, kernelArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromKernel) }); err != nil {
 		x.kernelSkipped = true // the kernel's lines are a bonus; the Engine read decides
 	}
 	kcancel()
-	activateArgs := append(append([]string{}, base...), "--identifier="+logActivateIdent, logKernelLines)
+	activateArgs := append(append([]string{}, base...), "--identifier="+logActivateIdent, plan.kernelLines)
 	actx, acancel := context.WithTimeout(ctx, 4*time.Second)
 	if _, err := scanJournal(actx, activateArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromActivate) }); err != nil {
 		x.activateSkipped = true
@@ -577,8 +599,8 @@ func (s *Server) saveLogSnapshot(ctx context.Context) error {
 	if path == "" {
 		return nil
 	}
-	if free, _, ro, err := logSnapshotSpace(filepath.Dir(path)); err == nil && (ro || free < logSnapshotMinFree) {
-		return errors.New("not enough free space for the log copy")
+	if err := logCopySpaceErr(filepath.Dir(path)); err != nil {
+		return err
 	}
 	x := newLogExport(s.cfg.AccessToken, logSnapshotEvents, logSnapshotRecent)
 	if err := x.collect(ctx, logSnapshotLines, logSnapshotReadLimit); err != nil && x.read == 0 {
@@ -601,24 +623,57 @@ func (s *Server) saveLogSnapshot(ctx context.Context) error {
 
 // KeepLogSnapshots runs for the life of stream-sync: it keeps the copy an earlier boot
 // saved, saves this boot's a little after the start and then every few minutes, and once
-// more when stream-sync is stopped (a reboot or power-off stops it).
+// more when stream-sync is stopped (a reboot or power-off stops it). When Engine stops
+// unexpectedly it saves the lines before the stop to their own file within about a second
+// (#451): a hard reset after a crash between two saves left no copy of it.
 func (s *Server) KeepLogSnapshots(ctx context.Context) {
 	if s.cfg.StateDir == "" {
 		return
 	}
 	s.rotateLogSnapshot()
+	s.dropStaleLogTemps()
 	clock := logSnapshotClock
-	save := func(parent context.Context, d time.Duration, kind string) {
-		c, cancel := context.WithTimeout(parent, d)
-		defer cancel()
-		err := s.saveLogSnapshot(c)
-		if err != nil {
+	// A full or read-only /data is said once, not at every attempt; a save that works resets it.
+	var warned string
+	report := func(kind string, err error) {
+		switch {
+		case err == nil:
+			warned = ""
+		case err.Error() != warned:
+			warned = err.Error()
 			log.Printf("stream-sync: log copy not saved: %v", err)
 		}
 		if logSnapshotDone != nil {
 			logSnapshotDone(kind, err)
 		}
 	}
+	save := func(parent context.Context, d time.Duration, kind string) {
+		c, cancel := context.WithTimeout(parent, d)
+		defer cancel()
+		report(kind, s.saveLogSnapshot(c))
+	}
+	pacer := crashPacer{gap: logCrashGap}
+	saveCrash := func(stop engineStop, deferred bool) {
+		// Its own deadline: a stop that is a reboot's first step still gets its copy while
+		// stream-sync is being stopped (the copy at the stop comes after it).
+		c, cancel := context.WithTimeout(context.Background(), logCrashBudget)
+		defer cancel()
+		start := time.Now()
+		saved, reason, err := s.saveCrashCopy(c, stop, deferred)
+		switch {
+		case saved:
+			pacer.saved(clock.Now())
+			log.Printf("stream-sync: Engine stopped (%s): log copy saved in %.1f s", oneLine(reason), time.Since(start).Seconds())
+			report("crash", nil)
+		case err != nil:
+			report("crash", err)
+		default:
+			report("crash-skipped", nil)
+		}
+	}
+	stops := logEngineStops(ctx)
+	var pending *engineStop
+	var pendingAt <-chan time.Time
 	next := clock.After(logSnapshotFirst)
 	for {
 		select {
@@ -628,6 +683,26 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 		case <-next:
 			next = clock.After(logSnapshotEvery)
 			save(ctx, 30*time.Second, "periodic")
+		case stop, ok := <-stops:
+			switch {
+			case !ok:
+				stops = nil
+			case pending != nil:
+				pending = &stop // the copy that is due reads up to the newest stop
+			default:
+				if wait := pacer.wait(clock.Now()); wait > 0 {
+					pending, pendingAt = &stop, clock.After(wait)
+					if logSnapshotDone != nil {
+						logSnapshotDone("crash-deferred", nil)
+					}
+					continue
+				}
+				saveCrash(stop, false)
+			}
+		case <-pendingAt:
+			stop := *pending
+			pending, pendingAt = nil, nil
+			saveCrash(stop, true)
 		}
 	}
 }

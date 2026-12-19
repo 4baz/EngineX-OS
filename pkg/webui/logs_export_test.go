@@ -65,7 +65,7 @@ type journalLine struct {
 
 // writeJournal writes lines (newest first, as --reverse reads) twice: as journalctl prints
 // them with --output-fields (small) and without it (full).
-func writeJournal(t *testing.T, dir string, lines []journalLine) (small, full string) {
+func writeJournal(t testing.TB, dir string, lines []journalLine) (small, full string) {
 	t.Helper()
 	var s, f bytes.Buffer
 	for _, l := range lines {
@@ -175,7 +175,7 @@ func section(body, title string) string {
 	return rest
 }
 
-func setBootID(t *testing.T, id string) {
+func setBootID(t testing.TB, id string) {
 	t.Helper()
 	old := logBootIDPath
 	logBootIDPath = filepath.Join(t.TempDir(), "boot_id")
