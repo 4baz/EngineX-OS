@@ -84,7 +84,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Removing an existing A32-only installer exemption fails.
         removed_px = source.replace(
-            'AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")\nstatic int install_px_scope',
+            'AZ04_EXEMPT("stock AZ04: Effects::Flanger and generic DJFx are present, but Effects::EffectNames has no Pitch Echo, Slip Roll or Jet Flanger and no fxMode PX selector path")\nstatic int install_px_scope',
             'static int install_px_scope',
             1,
         )

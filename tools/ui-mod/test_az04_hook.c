@@ -1412,6 +1412,21 @@ static void test_overview_rgb_3band_az04(const char *filename) {
     printf("#480 AZ04 overview skip-guard & paint fallback (%s): verified and patched cleanly: PASS\n", build->name);
 }
 
+/* Lane C PX decision: AZ04 keeps stock DJFx/Flanger but does not ship the
+ * Pioneer PX selector's extra effect names or its fxMode route. */
+static void test_px_az04_stock(const char *filename) {
+    size_t len;
+    uchar *img = map_image(filename, &len);
+    assert(memmem(img, len, "N7Effects7FlangerE", sizeof "N7Effects7FlangerE" - 1));
+    assert(memmem(img, len, "hasDJFxSelectionPopout", sizeof "hasDJFxSelectionPopout" - 1));
+    assert(!memmem(img, len, "Pitch Echo", sizeof "Pitch Echo" - 1));
+    assert(!memmem(img, len, "Slip Roll", sizeof "Slip Roll" - 1));
+    assert(!memmem(img, len, "Jet Flanger", sizeof "Jet Flanger" - 1));
+    assert(!memmem(img, len, "fxMode", sizeof "fxMode" - 1));
+    munmap(img, len);
+    puts("Lane C AZ04 PX: stock Flanger/generic DJFx present; PX-only effects and fxMode selector absent: PASS");
+}
+
 /* Lane C parity decisions are intentionally fail-closed on AZ04.  Shadow Deck
  * Mode is generated only for standalone player boards; PRIME4G2/RMZ2 are
  * console boards, and the armhf #369 edit table has no AZ04 Reverb site. */
@@ -1444,7 +1459,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

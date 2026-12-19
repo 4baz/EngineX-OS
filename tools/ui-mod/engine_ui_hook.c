@@ -5153,7 +5153,7 @@ static const void *dsp_expected(unsigned slot, size_t *size) {
 
 
 #if !defined(__aarch64__)
-AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")
+AZ04_EXEMPT("stock AZ04: Effects::Flanger and generic DJFx are present, but Effects::EffectNames has no Pitch Echo, Slip Roll or Jet Flanger and no fxMode PX selector path")
 static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     uintptr_t destroy_rva, lit0_rva, lit1_rva, rate_rva, cut1_rva, cut2_rva, setp_rva, vt_rva, fl_rva;
     if (!strcmp(version, "5.4.0")) {
@@ -7681,7 +7681,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
 #if !defined(__aarch64__)
-        AZ04_EXEMPT("Batch 3 / hardware N/A: player PX selector; AZ04 consoles have no native PX selector")
+        AZ04_EXEMPT("stock AZ04: Effects::Flanger and generic DJFx are present, but Effects::EffectNames has no Pitch Echo, Slip Roll or Jet Flanger and no fxMode PX selector path")
         fx_selector_supported = install_px_scope(base, page, build->name);
 #endif
         cfx_installed = install_cfx_scope(base, page, build->name);
