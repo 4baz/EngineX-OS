@@ -96,28 +96,14 @@ stop_activator_stream_sync() {
         wait_for 30 stream_sync_ports_free
 }
 
-# Did the Engine get as far as its UI, so that the live-UI checks apply? Always on armhf. The AZ04 Engine stops at the deck's
-# OP-TEE secure element in this sandbox, and only that exact outcome is reported as "not covered": it quit with the TestApp reason
-# and the render probe printed nothing at all. Anything else on AZ04 (a crash, a probe that started and stopped, an error line, no
-# TestApp quit at all) keeps every live-UI check, so it can FAIL.
-engine_ui_reached() { # <engine log>
-    [ "$AZ04" = 1 ] || return 0
-    grep -aq 'SCPROBE' "$1" && return 0
-    grep -aq 'Engine quit with reason: TestApp' "$1" || return 0
-    return 1
-}
-set_engine_ui() { # <engine log>: ENGINE_UI=1 when the live-UI checks apply, 0 when AZ04's Engine demonstrably stopped before its UI
-    if engine_ui_reached "$1"; then ENGINE_UI=1; else ENGINE_UI=0; fi
-}
+# The identity fixture is mandatory for every Gen-2 Engine. A missing or mismatched fixture leaves the stock Engine at
+# TestApp, and the live-UI checks below must then FAIL instead of being reported as not covered.
+set_engine_ui() { ENGINE_UI=1; }
 
 # The stock QML cache one stock Engine run leaves on /data, which the EngineX boot must purge (the 5.3.0.1 deck kept the stock UI).
 stock_qml_cached() { find "$W/datamnt" -name "$1" | grep -q .; }  # <cache file name>
-stale_cache_seed() { # <cache file name>: 0 = a stock cache is on /data, 1 = AZ04's Engine never got to compile QML (nothing planted)
+stale_cache_seed() { # <cache file name>: 0 = a stock cache is on /data, 1 = nothing was cached (the purge is still exercised)
     local qmlc=$1
-    if [ "$AZ04" = 1 ] && ! wait_for "${GATE_AZ04_STOCK_WAIT:-60}" stock_qml_cached "$qmlc"; then
-        note "new: AZ04 stock Engine never reached its UI in the sandbox (OP-TEE): the stale-cache seed cannot be planted; the guard purge is covered by boot2's seeded files"
-        return 1
-    fi
     if wait_for "$ENGINE_START" stock_qml_cached "$qmlc"; then
         pass "new: a stock Engine run cached StreamingServices.qml in /data (stale-cache seed)"
     else
@@ -315,10 +301,10 @@ done
 exit "$rc"
 SH
     chmod 755 "$R/run/gate/"*
-    if [ "$AZ04" = 0 ]; then
-        cp "$W/bin/gen2-identity.so" "$R/run/gate/gen2-identity.so"
-        chmod 755 "$R/run/gate/gen2-identity.so"
-    fi
+    mkdir -p "$W/frame" "$R/run/gate/frames"
+    mount --bind "$W/frame" "$R/run/gate/frames"
+    cp "$W/bin/gen2-identity.so" "$R/run/gate/gen2-identity.so"
+    chmod 755 "$R/run/gate/gen2-identity.so"
     local p
     for p in /usr/sbin/kexec /usr/bin/systemctl /bin/systemctl /usr/bin/systemd-run /sbin/reboot /usr/Engine/Scripts/encrypt-fs.sh; do
         p=$(chroot "$R" /bin/readlink -f "$p") && [ -e "$R$p" ] && ! mountpoint -q "$R$p" && mount --bind "$R/run/gate/record" "$R$p" || :
@@ -334,12 +320,18 @@ SH
         echo 0 > "$R/proc/sys/$k"
     done
     # Engine aborts without the deck's serial IRQ ("No IRQ matching 'ttyS0'") and pins it to CPU 0.
-    printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n' > "$R/run/gate/interrupts"
+    printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n 42:        100     GICv2  32 Level     dwc3\n 43:        100     GICv2  32 Level     fea10000.dma-controller\n' > "$R/run/gate/interrupts"
     mount --bind "$R/run/gate/interrupts" "$R/proc/interrupts"
     mount -t tmpfs tmpfs "$R/proc/irq"
     mkdir "$R/proc/irq/41"
     printf 'f\n' > "$R/proc/irq/41/smp_affinity"
     printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
+    mkdir "$R/proc/irq/42"
+    printf 'f\n' > "$R/proc/irq/42/smp_affinity"
+    printf '0-3\n' > "$R/proc/irq/42/smp_affinity_list"
+    mkdir "$R/proc/irq/43"
+    printf 'f\n' > "$R/proc/irq/43/smp_affinity"
+    printf '0-3\n' > "$R/proc/irq/43/smp_affinity_list"
     mkdir -p "$R/run/dbus" "$R/tmp"
     local B=/data/enginex/bundle
 
@@ -415,8 +407,7 @@ SH
     unit_env_array engine_env "$R$UD/engine.service.d/99-enginex.conf"
     engine_env=(HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M QML_DISABLE_DISK_CACHE=1
         QT_QPA_PLATFORM=offscreen MALLOC_ARENA_MAX=1 LD_LIBRARY_PATH=/usr/qt/lib)
-    local engine_preload="$B/lib/libengine-ui-hook.so"
-    [ "$AZ04" = 0 ] && engine_preload="/run/gate/gen2-identity.so:$engine_preload"
+    local engine_preload="/run/gate/gen2-identity.so:$B/lib/libengine-ui-hook.so"
     local want=0
     if [ "$name" = new ]; then
         # The 5.3.0.1 deck kept the stock UI (2026-11-05): Engine 5.x once ran without the pack, and its forced QML
@@ -461,12 +452,8 @@ SH
     elif [ "$name" = boot2 ]; then
         check "boot2: engine-ui-guard purged dirty QML cache after power cut (#140)" \
             test ! -e "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml/powercut-truncated.qmlc" -a ! -e "$ui/qml-cache/powercut-truncated.qmlc"
-        if [ -e "$W/new-engine-ui" ]; then
-            check "boot2: healthy boot before power cut did not trigger safe-mode (#140)" \
-                bash -c "test ! -e '$ui/safe-mode' && test \"\$(cat '$ui/boot-count')\" = 1"
-        else
-            note "boot2: the new boot's Engine never reached its UI (AZ04, no OP-TEE here), so \"a healthy boot does not trigger safe-mode\" is not covered"
-        fi
+        check "boot2: healthy boot before power cut did not trigger safe-mode (#140)" \
+            bash -c "test ! -e '$ui/safe-mode' && test \"\$(cat '$ui/boot-count')\" = 1"
         check "boot2: running-sentinel re-armed for second boot (#140)" test -e "$ui/running-sentinel"
     fi
     local svc_cmd
@@ -482,18 +469,15 @@ SH
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
-    # The checks that need a live Engine or a rendered screen are "not covered" only when AZ04's Engine demonstrably stopped
-    # before its UI (engine_ui_reached); on the armhf models ENGINE_UI is always 1.
+    if [ "$name" != old ] && [ -s "$W/frame/enginex-gate-ui.png" ]; then
+        cp "$W/frame/enginex-gate-ui.png" "$W/$name-engine.png"
+    fi
     local ENGINE_UI=1
     set_engine_ui "$log"
-    [ "$name" != new ] || [ "$ENGINE_UI" = 0 ] || : > "$W/new-engine-ui"
+    [ "$name" != new ] || : > "$W/new-engine-ui"
     if [ "$name" != old ]; then
-        if [ "$ENGINE_UI" = 1 ]; then
-            check "$name: EngineX generated private QML bytecode" \
-                bash -c "find '$ui/qml-cache' -name '*.qmlc' -print -quit 2>/dev/null | grep -q ."
-        else
-            note "$name: AZ04 Engine stopped before its UI: EngineX QML bytecode generation is not covered"
-        fi
+        check "$name: EngineX generated private QML bytecode" \
+            bash -c "find '$ui/qml-cache' -name '*.qmlc' -print -quit 2>/dev/null | grep -q ."
         check "$name: stock's shared QML cache contains no EngineX bytecode" \
             bash -c "! find '$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml' -name '*.qmlc' -print -quit 2>/dev/null | grep -q ."
     fi
@@ -574,8 +558,8 @@ engine_checks() { # <phase> <engine log> <want pack files>
     check "$name: SQLite hooks installed" grep -aq 'engine-ui-hook: SQLite open/open_v2 hooks installed' "$log"
     check "$name: Color FX channel knobs installed (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log"
     check "$name: no Engine crash" bash -c "! grep -aE 'Crash with|Unknown exit code' '$log'"
+    check "$name: real Engine screenshot captured" test -s "$W/$name-engine.png"
     local v; for v in "${!pid[@]}"; do
-        [ "$v" != engine ] || [ "$ENGINE_UI" = 1 ] || { note "$name: AZ04 Engine stopped before its UI (OP-TEE): its liveness is not covered"; continue; }
         check "$name: $v still running after ${ENGINE_SECONDS}s" kill -0 "${pid[$v]}"
     done
     check "$name: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
@@ -588,8 +572,7 @@ engine_checks() { # <phase> <engine log> <want pack files>
     fi
     curl -sf http://127.0.0.1:8080/v1/enginex/ui > "$W/$name-ui.json" || :
     check "$name: GET /v1/enginex/ui reports $NEWV" json "$W/$name-ui.json" "j.get('version') == '$NEWV'"
-    if [ "$ENGINE_UI" = 1 ]; then
-        check "$name: render probe reported (Settings -> Services, About)" wait_for "$ENGINE_START" grep -aq 'SCPROBE done|' "$log"
+    check "$name: render probe reported (Settings -> Services, About)" wait_for "$ENGINE_START" grep -aq 'SCPROBE done|' "$log"
         files=$(sed -n "s|.*packs/$LANG_PACK: \([0-9]*\) files.*|\1|p" "$log" | awk '{s += $1} END {print s + 0}')
         check "$name: UI hook replaced all $want pack files + the gate probe (got ${files:-0})" test "${files:-0}" -ge $((want + 1)) -a "$want" -gt 0
         check "$name: main UI acknowledged the current boot attempt without fallback (#140)" \
@@ -605,27 +588,26 @@ engine_checks() { # <phase> <engine log> <want pack files>
         check "$name: Streaming shows Beatport once (stock row hidden)" test "$(grep -acF "SCPROBE entry|$label|Beatport|1|" "$log")" -eq 1
         check "$name: Streaming hides stock Tidal" bash -c "! grep -aqF 'SCPROBE entry|$label|Tidal|1|' '$log'"
         check "$name: About shows EngineX OS $NEWV" grep -aqF "SCPROBE version|EngineX OS $NEWV " "$log"
-        check "$name: no QML load errors" bash -c "! grep -aE 'Type [A-Za-z_][A-Za-z0-9_]* unavailable|PropertyChanges does not support creating|state-specific objects|is not a type|is not installed|Cannot assign to non-existent|Expected token|Syntax error|QQmlComponent: Component is not ready|failed to load component|possible QQuickItem::polish\\(\\)|called polish\\(\\) inside updatePolish' '$log'"
-    else
-        note "$name: AZ04 Engine stopped before its UI (it needs the deck's OP-TEE secure element): hook, patches and daemons are checked, the rendered screens are not"
-    fi
+    check "$name: no QML load errors" bash -c "! grep -aE 'Type [A-Za-z_][A-Za-z0-9_]* unavailable|PropertyChanges does not support creating|state-specific objects|is not a type|is not installed|Cannot assign to non-existent|Expected token|Syntax error|QQmlComponent: Component is not ready|failed to load component|possible QQuickItem::polish\\(\\)|called polish\\(\\) inside updatePolish' '$log'"
 }
 
 new_function_checks() { # <engine log>
     local log=$1
-    if [ "$ENGINE_UI" = 1 ]; then
-        check "new: Settings -> Services has the Live Stream entry (#50)" grep -aqF 'SCPROBE tile|ControlCenter_LiveStream|1|' "$log" || :
+    check "new: Settings -> Services has the Live Stream entry (#50)" grep -aqF 'SCPROBE tile|ControlCenter_LiveStream|1|' "$log" || :
         check "new: Control Center has the waveform style tile (#45)" grep -aqF 'SCPROBE tile|ControlCenter_WaveformStyle|1|' "$log" || :
-        check "new: Control Center uses stock Fader Echo tile without duplicate on console $PRODUCT (#52)" bash -c "grep -aqF 'SCPROBE tile|ControlCenter_StockFaderEcho|1|' '$log' && grep -aqF 'SCPROBE tile|ControlCenter_UpfaderEcho|0|' '$log'" || :
+        if [ "$AZ04" = 1 ]; then
+            # AZ04 exposes transition FX through hardware controls. The software tile is
+            # absent by design; the former console expectation was armhf-only.
+            check "new: AZ04 hardware has no software Fader Echo tile (#52)" bash -c "grep -aqF 'SCPROBE tile|ControlCenter_StockFaderEcho|0|' '$log' && grep -aqF 'SCPROBE tile|ControlCenter_UpfaderEcho|0|' '$log'"
+        else
+            check "new: Control Center uses stock Fader Echo tile without duplicate on console $PRODUCT (#52)" bash -c "grep -aqF 'SCPROBE tile|ControlCenter_StockFaderEcho|1|' '$log' && grep -aqF 'SCPROBE tile|ControlCenter_UpfaderEcho|0|' '$log'" || :
+        fi
         check "new: recording active + streaming selection: loads, no record block/abort (#206)" grep -aqF 'SCPROBE recstream|1|1|1|0|0|' "$log" || :
         check "new: Control Center fills uiContainer at UI Scale 75 %" grep -aq 'SCPROBE ccsize|75|[0-9x]*|[0-9x]*|1|' "$log" || :
         check "new: stock Engine Lighting defaults off on toggleable hardware" grep -aq 'SCPROBE lighting|1|0|\|SCPROBE lighting|0|1|' "$log" || :
         check "new: auto-analyze preference retained, automatic submission unavailable (#55)" grep -aqF 'SCPROBE analyze|boolean|false|' "$log" || :
         note "new: render probe: $(grep -ao 'SCPROBE [a-z]*|.*|' "$log" | grep -v 'SCPROBE done' | tr '\n' ' ')"
-        check "new: OfflineAnalyzer uses SCHED_OTHER and nice 10 (#55)" bash -c "chroot '$R' /bin/sh -c 'cat /proc/[0-9]*/stat 2>/dev/null' | awk '\$2 == \"(OfflineAnalyzer)\" { n++; if (\$41 != 0 || \$19 != 10) bad = 1 } END { exit !(n && !bad) }'" || :
-    else
-        note "new: AZ04 Engine stopped before its UI: the render probe checks (#50 #45 #52 #206 #55) and the OfflineAnalyzer scheduling check are not covered"
-    fi
+    check "new: OfflineAnalyzer uses SCHED_OTHER and nice 10 (#55)" bash -c "chroot '$R' /bin/sh -c 'cat /proc/[0-9]*/stat 2>/dev/null' | awk '\$2 == \"(OfflineAnalyzer)\" { n++; if (\$41 != 0 || \$19 != 10) bad = 1 } END { exit !(n && !bad) }'" || :
     check "new: edisksd starts with the hook preloaded (LD_BIND_NOW)" bash -c "grep -aq 'Loaded configuration' '$W/new-edisksd.log' && ! grep -aiE 'symbol lookup error|undefined symbol|cannot open shared object|cannot be preloaded' '$W/new-edisksd.log'"
     check "new: retired API namespace returns 404" test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080${legacy_api}/ui)" = 404
     curl -sf -X POST "http://127.0.0.1:8080/v1/enginex/ui?upfaderEcho=1" > "$W/new-ui-echo.json" || :
@@ -656,12 +638,8 @@ new_function_checks() { # <engine log>
         check "new: apfs-fuse runs (usage) in this userland" bash -c "chroot '$R' /data/enginex/bundle/bin/apfs-fuse 2>&1 | grep -q 'vol=N'"
         check "new: lklfuse is present and a 32-bit ARM executable" bash -c "readelf -h '$R/data/enginex/bundle/bin/lklfuse' | grep -q 'Machine:.*ARM'"
     fi
-    if [ "$ENGINE_UI" = 1 ]; then
-        check "new: UI-ready cleared the crash count while Engine stayed up (#140)" \
-            bash -c 'test ! -e "$1/boot-count" && cmp -s "$1/boot-token" "$1/boot-ready"' sh "$D/ui"
-    else
-        note "new: AZ04 Engine stopped before its UI: the UI-ready crash-count reset (#140) is not covered"
-    fi
+    check "new: UI-ready cleared the crash count while Engine stayed up (#140)" \
+        bash -c 'test ! -e "$1/boot-count" && cmp -s "$1/boot-token" "$1/boot-ready"' sh "$D/ui"
     check "new: running-sentinel armed before power cut (#140)" test -e "$D/ui/running-sentinel"
 }
 
@@ -861,6 +839,10 @@ note "sandbox: realistic /data image size ${DATA_BYTES} bytes (AZ04 partition wh
 if [ "$AZ04" = 0 ]; then
     command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "missing arm-linux-gnueabihf-gcc for the Gen-2 identity fixture" >&2; exit 2; }
     arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC \
+        -o "$W/bin/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+else
+    command -v gcc >/dev/null || { echo "missing gcc for the AZ04 Gen-2 identity fixture" >&2; exit 2; }
+    gcc -O2 -Wall -Wextra -Werror -shared -fPIC \
         -o "$W/bin/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
 fi
 (cd "$REPO" && GOOS=linux GOARCH=$GOARCH_PROBE GOARM=7 CGO_ENABLED=0 go build -trimpath -o "$W/bin/stems-probe" ./cmd/stems-probe)

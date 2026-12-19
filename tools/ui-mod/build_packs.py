@@ -14497,7 +14497,7 @@ SHADOW_BUSY = r"""
             x: 8; y: 2
             visible: scDisplay.live && !!scDisplay.sample && scDisplay.sample.console > 0
             color: Style.font02Color; font: Style.fontH5
-            text: "Console deck" + " " + (scDisplay.sample ? scDisplay.sample.console : 0) + (scDisplay.sample && scDisplay.sample.model ? " · " + ({PRIME4: "PRIME 4", PRIME4PLUS: "PRIME 4+", SCLIVE4: "SC LIVE 4", PRIME4G2: "PRIME 4 G2"}[scDisplay.sample.model] || scDisplay.sample.model) : "")
+            text: "Console deck" + " " + (scDisplay.sample ? scDisplay.sample.console : 0) + (scDisplay.sample && scDisplay.sample.model ? " · " + ({PRIME4: "PRIME 4", PRIME4PLUS: "PRIME 4+", SCLIVE4: "SC LIVE 4", PRIME4G2: "PRIME 4 G2", SYSTEMONE: "SYSTEM ONE"}[scDisplay.sample.model] || scDisplay.sample.model) : "")
         }
 """
 

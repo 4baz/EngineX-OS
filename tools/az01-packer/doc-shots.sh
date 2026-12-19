@@ -23,6 +23,13 @@
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_GEN2              (set by itself for an official AZ0x image such as fw-5.4.0/SCLIVE4-5.4.0-Update.img) hook, identity fixture
 #                              and suite come from this checkout; DOC_SHOT_SUITE is copied into the sandbox
+#   DOC_SHOT_AZ04_HOOK         A native AArch64 hook already built on the GPU host. With JP24/RMZ2 this selects the
+#                              AZ04 identity fixture compiler and stages that hook; armhf images keep the cross build.
+#   DOC_SHOT_CUSTOM_PROBE      A QML probe to capture one real eglfs frame to DOC_SHOT_CUSTOM_OUT.
+#   DOC_SHOT_STOCK_ONLY        For an AZ04 stock comparison: stage only the sandbox identity fixture, no EngineX hook or UI pack.
+#   DOC_SHOT_STOCK_QRC         Use the lab's unmodified 5.4.0 QRC tree as the staged UI pack; the sandbox hook remains only to
+#                              preload the identity fixture and replace files with that stock QRC (safe-mode stock UI comparison).
+#   DOC_SHOT_MOCK_VERSION      Bind this version into the stock rootfs for a release-bundle screenshot (for example 5.4.0.4).
 #   DOC_SHOT_VIEW=4d           With DOC_SHOT_DECK_HEADER: the stock four-deck view (deck count 4) instead of two decks
 #   DOC_SHOT_TRACK_DIR=dir     With a second-generation image: *.wav files copied to /data/music and the sandbox ALSA null card (tracks can load)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
@@ -147,12 +154,23 @@ PY
     mount -t proc -o ro proc "$R/proc"
     mount --bind "$W/interrupts" "$R/proc/interrupts"
     mount -t tmpfs tmpfs "$R/proc/irq"
-    mkdir -p "$R/proc/irq/41"
-    printf 'f\n' > "$R/proc/irq/41/smp_affinity"
-    printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
+    irq_names='41:ttyS0'
+    case "$BOARD" in
+        JP24|RMZ2) irq_names='41:ttyS0 42:dwc3 43:fea10000.dma-controller' ;;
+    esac
+    for spec in $irq_names; do
+        n=${spec%%:*}
+        mkdir -p "$R/proc/irq/$n"
+        printf 'f\n' > "$R/proc/irq/$n/smp_affinity"
+        printf '0-3\n' > "$R/proc/irq/$n/smp_affinity_list"
+    done
 
     # Network / hosts & TLS trust
     mount --bind "$W/hosts" "$R/etc/hosts"
+    if [ -n "${DOC_SHOT_MOCK_VERSION:-}" ] && [ -f "$R/etc/enginex/version.txt" ]; then
+        printf '%s\n' "$DOC_SHOT_MOCK_VERSION" > "$W/mock-version.txt"
+        mount --bind "$W/mock-version.txt" "$R/etc/enginex/version.txt"
+    fi
     bundle=$R$(chroot "$R" /bin/readlink -f /etc/ssl/certs/ca-certificates.crt)
     cat "$bundle" "$W/tls/ca.pem" > "$W/ca.crt"
     mount --bind "$W/ca.crt" "$bundle"
@@ -171,8 +189,12 @@ PY
     # /data setup
     mkdir -p "$R/data/enginex/ui/packs"
     ln -sf enginex "$R${LEGACY_INPUTS[0]}"
-    cp -a "$W/packs/$LANG_PACK" "$R/data/enginex/ui/packs/"
-    [ ! -d "$W/packs/icons" ] || cp -a "$W/packs/icons" "$R/data/enginex/ui/"
+    if [ "${DOC_SHOT_STOCK_ONLY:-0}" != 1 ]; then
+        cp -a "$W/packs/$LANG_PACK" "$R/data/enginex/ui/packs/"
+        [ ! -d "$W/packs/icons" ] || cp -a "$W/packs/icons" "$R/data/enginex/ui/"
+    else
+        mkdir -p "$R/data/enginex/ui/packs/$LANG_PACK/Skins/Common/Items"
+    fi
     if [ -f "$W/probe.qml" ]; then
         mkdir -p "$R/data/enginex/ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$W/probe.qml" "$R/data/enginex/ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
@@ -226,8 +248,13 @@ PY
         [ -d "$R/mnt" ] || { echo "FAIL: the image has no /mnt" >&2; exit 1; }
         mount -t tmpfs tmpfs "$R/mnt"
         mkdir -p "$R/mnt/gen2"
-        cp "$W"/gen2/* "$R/mnt/gen2/"
-        PRELOAD=/mnt/gen2/gen2-identity.so:/mnt/gen2/libengine-ui-hook.so
+        cp "$W/gen2/gen2-identity.so" "$R/mnt/gen2/"
+        if [ "${DOC_SHOT_STOCK_ONLY:-0}" != 1 ]; then
+            cp "$W/gen2/libengine-ui-hook.so" "$R/mnt/gen2/"
+            PRELOAD=/mnt/gen2/gen2-identity.so:/mnt/gen2/libengine-ui-hook.so
+        else
+            PRELOAD=/mnt/gen2/gen2-identity.so
+        fi
         [ ! -f "$W/gen2/alsa-null-fixture.so" ] || PRELOAD=$PRELOAD:/mnt/gen2/alsa-null-fixture.so
         [ -z "${DOC_SHOT_SUITE:-}" ] || { cp "$DOC_SHOT_SUITE" "$R/mnt/gen2/stream-sync"; chmod 755 "$R/mnt/gen2/stream-sync"; SYNC_BIN=/mnt/gen2/stream-sync; }
     fi
@@ -352,7 +379,11 @@ fi
 
 W=/var/tmp/doc-shots-work-$$
 mkdir -p "$W/tls" "$W/mock" "$W/packs" "$W/raw"
-trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+if [ "${DOC_SHOT_KEEP_WORK:-0}" = 1 ]; then
+    trap ':' EXIT
+else
+    trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+fi
 
 echo "==> Unpacking image $IMG..."
 if [ "$(dd if="$IMG" bs=1 count=4 2>/dev/null)" = "AZ0x" ]
@@ -395,9 +426,17 @@ else
 fi
 if [ "${DOC_SHOT_GEN2:-0}" = 1 ]; then
     mkdir -p "$W/gen2"
-    command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "Error: arm-linux-gnueabihf-gcc is required for a second-generation model" >&2; exit 1; }
-    arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
-    cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/gen2/libengine-ui-hook.so"
+    if [ "${DOC_SHOT_STOCK_ONLY:-0}" = 1 ]; then
+        gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+    elif [ -n "${DOC_SHOT_AZ04_HOOK:-}" ]; then
+        gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+        [ -s "$DOC_SHOT_AZ04_HOOK" ] || { echo "Error: DOC_SHOT_AZ04_HOOK is not a file" >&2; exit 1; }
+        cp "$DOC_SHOT_AZ04_HOOK" "$W/gen2/libengine-ui-hook.so"
+    else
+        command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "Error: arm-linux-gnueabihf-gcc is required for a second-generation model" >&2; exit 1; }
+        arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+        cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/gen2/libengine-ui-hook.so"
+    fi
     # Engine only loads and plays tracks with an audio card: the sandbox-only ALSA null card (DOC_SHOT_TRACK_DIR)
     if [ -n "${DOC_SHOT_TRACK_DIR:-}" ]; then
         arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/gen2/alsa-null-fixture.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
@@ -415,6 +454,10 @@ echo "Detected current version in image: $CURR_VERSION (mock next: $NEXTV)"
 echo "==> Building language packs..."
 QRC_SRC="${LEGACY_INPUTS[2]}/5.4.0/qrc"
 python3 "$REPO/tools/ui-mod/build_packs.py" --release --qrc "$QRC_SRC" --out "$W/packs" > "$W/packs.log"
+if [ "${DOC_SHOT_STOCK_QRC:-0}" = 1 ]; then
+    rm -rf "$W/packs/en"
+    cp -a "$QRC_SRC" "$W/packs/en"
+fi
 if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
     mkdir -p "$W/keyboard_layouts"
     cp -a "$REPO/tools/ui-mod/keyboard_layouts/en_US" "$W/keyboard_layouts/"
@@ -434,9 +477,17 @@ extendedKeyUsage=serverAuth
 printf '127.0.0.1 localhost
 127.0.0.1 api.github.com github.com
 ' > "$W/hosts"
-printf '           CPU0
+if [ "${DOC_SHOT_BOARD:-JP07}" = JP24 ] || [ "${DOC_SHOT_BOARD:-JP07}" = RMZ2 ]; then
+    printf '           CPU0
+ 41:        100     GICv2  32 Level     ttyS0
+ 42:        100     GICv2  32 Level     dwc3
+ 43:        100     GICv2  32 Level     fea10000.dma-controller
+' > "$W/interrupts"
+else
+    printf '           CPU0
  41:        100     GICv2  32 Level     ttyS0
 ' > "$W/interrupts"
+fi
 
 DRM_CARD=${DOC_SHOT_DRM_CARD:-card0}
 SCREEN_WIDTH=${DOC_SHOT_SCREEN_WIDTH:-1280}
@@ -451,6 +502,19 @@ JSON
 
 if [ -z "${DOC_SHOT_SUITE:-}" ] && [ -x /var/tmp/enginex-suite-5305 ]; then
     export DOC_SHOT_SUITE=/var/tmp/enginex-suite-5305
+fi
+
+if [ -n "${DOC_SHOT_CUSTOM_PROBE:-}" ]; then
+    [ -s "$DOC_SHOT_CUSTOM_PROBE" ] || { echo "Error: DOC_SHOT_CUSTOM_PROBE is not a file" >&2; exit 1; }
+    [ -n "${DOC_SHOT_CUSTOM_OUT:-}" ] || { echo "Error: DOC_SHOT_CUSTOM_OUT is required with DOC_SHOT_CUSTOM_PROBE" >&2; exit 1; }
+    cp "$DOC_SHOT_CUSTOM_PROBE" "$W/probe.qml"
+    pack=${DOC_SHOT_CUSTOM_PACK:-en}
+    language=${DOC_SHOT_CUSTOM_LANG:-$pack}
+    unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-custom.png"
+    mkdir -p "$(dirname "$DOC_SHOT_CUSTOM_OUT")"
+    cp "$W/raw/$language-custom.png" "$DOC_SHOT_CUSTOM_OUT"
+    echo "Updated: $DOC_SHOT_CUSTOM_OUT"
+    exit 0
 fi
 
 if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
@@ -589,7 +653,7 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_CONSOLE:-0}" = 1 ]; then
     : "${DOC_SHOT_SUITE:?set DOC_SHOT_SUITE to the enginex-suite binary built from this checkout}"
     export DOC_SHOT_SUITE
     echo "==> Rendering Web Console screenshots (14, 15)..."
-    for spec in en:en zh-Hans:zh-CN zh-Hant:zh-TW; do
+    for spec in ${DOC_SHOT_PACKS_SPECS:-en:en zh-Hans:zh-CN zh-Hant:zh-TW}; do
         pack=${spec%%:*}; language=${spec#*:}
         DOC_SHOT_CONSOLE_LANG=$pack unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-console.png"
     done
@@ -604,7 +668,8 @@ from PIL import Image
 import sys
 raw, repo = map(Path, sys.argv[1:3])
 fixture, opened = sys.argv[3] == '1', sys.argv[4].split(',')
-for language in ('en', 'zh-CN', 'zh-TW'):
+languages = sorted(p.name[:-len('-console.png')] for p in raw.glob('*-console.png'))
+for language in languages:
     img = Image.open(raw/f'{language}-console.png').convert('RGB')
     out = repo/'docs/assets/screenshots'/language
     out.mkdir(parents=True, exist_ok=True)
@@ -625,7 +690,7 @@ fi
 # Settings -> Device and Settings -> Services in the three languages (06b, 13).
 if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
     echo "==> Rendering Settings pages screenshots (06b, 13)..."
-    for spec in en:en zh-Hans:zh-CN zh-Hant:zh-TW; do
+    for spec in ${DOC_SHOT_PACKS_SPECS:-en:en zh-Hans:zh-CN zh-Hant:zh-TW}; do
         pack=${spec%%:*}; language=${spec#*:}
         for page in ${DOC_SHOT_PAGES:-device services}; do
             cctab=ControlCenterTabNameSettings
@@ -671,7 +736,8 @@ from pathlib import Path
 from PIL import Image
 import sys
 raw, repo = map(Path, sys.argv[1:])
-for language in ('en', 'zh-CN', 'zh-TW'):
+languages = sorted(p.name[:-len('-device.png')] for p in raw.glob('*-device.png'))
+for language in languages:
     for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png'),
                        ('library', '26-profile-library.png'), ('analysis', '30-profile-library-analysis-engine.png'),
                        ('colorfx', '33-profile-playback-color-fx.png')):

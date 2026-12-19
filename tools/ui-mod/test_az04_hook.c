@@ -14,6 +14,26 @@ static char stems_settings_file[4096];
 #include "engine_ui_hook.c"
 #include <assert.h>
 
+static int az04_dns_calls;
+static int az04_dns_mock(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **result) {
+    (void)node; (void)service; (void)hints;
+    az04_dns_calls++;
+    *result = NULL;
+    return EAI_AGAIN;
+}
+
+static void test_vendor_update_dns_az04(void) {
+    void *saved = getaddrinfo_cache;
+    getaddrinfo_cache = az04_dns_mock;
+    hook_test_engine = 1;
+    struct addrinfo *result = NULL;
+    assert(getaddrinfo("autoupdate.airmusictech.com", "443", NULL, &result) == EAI_AGAIN);
+    assert(az04_dns_calls == 1);
+    hook_test_engine = 0;
+    getaddrinfo_cache = saved;
+    puts("AZ04 vendor update host remains resolvable for the shared PrimeUpdates.xml Stems source: PASS (firmware split remains HOLD)");
+}
+
 static void *named_policy_worker(void *arg) {
     const char *name = arg;
     int before = getpriority(PRIO_PROCESS, 0);
@@ -1421,6 +1441,7 @@ int main(int argc, char **argv) {
     test_led();
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
+    test_vendor_update_dns_az04();
     test_dsp_event_guards();
     for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
