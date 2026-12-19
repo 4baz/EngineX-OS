@@ -170,9 +170,9 @@ int main(int argc, char **argv) {
         double cyc = (double)i / (double)sr * (double)def->resolution;
         size_t k = (size_t)floor(cyc); if (k >= nbits) k = nbits - 1;
         double ph = 2.0 * M_PI * cyc;
-        double amp = bits[k] ? 23500.0 : 4500.0;
-        pcm[i * 2] = (int16_t)lrint(14000.0 * sin(ph));
-        pcm[i * 2 + 1] = (int16_t)lrint(amp * cos(ph));
+        double amp = bits[k] ? (14000.0 + 9500.0) : (14000.0 - 9500.0);
+        pcm[i * 2] = (int16_t)lrint(amp * sin(ph));
+        pcm[i * 2 + 1] = (int16_t)lrint(14000.0 * cos(ph));
     }
     FILE *fp = fopen(argv[2], "wb"); if (!fp) return 5;
     uint32_t data_sz = (uint32_t)(nf * 4), riff_sz = 36 + data_sz, br = sr * 4, fsz = 16;
