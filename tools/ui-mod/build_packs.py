@@ -22595,6 +22595,15 @@ def legacy_qml_fixes():
                 "                }\n",
             ),
             (
+                "                property bool clickedOnce: false\n",
+                "                property bool clickedOnce: false\n"
+                "                // True while the finger that is down landed on a row that was not selected yet. Stock selects a row when\n"
+                "                // that finger lifts, just before onClicked, so onClicked alone cannot tell \"select this row\" from \"tap the\n"
+                "                // selected row\" (#503): with Tap waveform to preview off, the tap that selects a row only selects it.\n"
+                "                property bool scSelectedByPress: false\n"
+                "                onPressedChanged: if (pressed) scSelectedByPress = !isCurrentRow\n",
+            ),
+            (
                 "                    } else if (previewItem.visible) {\n"
                 "                        const point = mapToItem(albumArtImageItem, mouse.x, mouse.y)\n",
                 "                    } else if (scWaveformTapToPreview(mouse.x, mouse.y)) {\n"
@@ -22606,7 +22615,8 @@ def legacy_qml_fixes():
                 "                onIndexChanged: {\n"
                 "                    // Can't use a binding because payload is a plain JS object.\n",
                 "                // Tap waveform to preview (off by default). A tap inside the row's drawn waveform selects the row and starts\n"
-                "                // the preview from the tapped position. This works on an unselected row too (stock hides its preview item).\n"
+                "                // the preview from the tapped position, on the tap that selects an unselected row too (with the setting off that\n"
+                "                // tap only selects the row: scSelectedByPress).\n"
                 "                // Returns false, and does nothing, with the setting off, while this row is previewing (the stock row-bar seek\n"
                 "                // handles that tap), for a row that cannot preview, or for a tap outside the waveform.\n"
                 "                function scWaveformTapToPreview(px, py) {\n"
@@ -22648,7 +22658,8 @@ def legacy_qml_fixes():
                 "                                    const waveformPoint = overviewItem.mapFromItem(row, mouse.x, mouse.y)\n"
                 "                                    const inPreviewWaveform = overviewItem.visible &&\n"
                 "                                        overviewItem.contains(Qt.point(waveformPoint.x, waveformPoint.y))\n"
-                "                                    if (inPreviewWaveform && overviewItem.width > 0) {\n"
+                "                                    // Only a row selected before this tap; the tap that selects it is Tap waveform to preview's (#503)\n"
+                "                                    if (inPreviewWaveform && overviewItem.width > 0 && !row.scSelectedByPress) {\n"
                 "                                        const positionToSet = Math.max(0, Math.min(1, waveformPoint.x / overviewItem.width))\n"
                 "                                        previewItem.scPendingSeek = positionToSet\n"
                 "                                        previewItem.pressed()\n"
