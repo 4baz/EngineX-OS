@@ -93,6 +93,33 @@ var (
 	logBootIDPath = "/proc/sys/kernel/random/boot_id"
 )
 
+// What KeepLogSnapshots waits with, listens to and writes by; tests replace them.
+var (
+	logSnapshotClock logClock = realLogClock{}
+	// logEngineStops reports each time the Engine process ends, for the life of ctx.
+	logEngineStops   = func(context.Context) <-chan engineStop { return nil }
+	logSnapshotSpace = freeSpace
+	// logSnapshotDone, when set, hears the end of every save KeepLogSnapshots attempts.
+	logSnapshotDone func(kind string, err error)
+)
+
+type logClock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
+type realLogClock struct{}
+
+func (realLogClock) Now() time.Time                         { return time.Now() }
+func (realLogClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// engineStop is one end of the Engine process: its PID, when it started and when it ended.
+type engineStop struct {
+	PID     int
+	Started time.Time
+	At      time.Time
+}
+
 type exportEntry struct {
 	Message   json.RawMessage `json:"MESSAGE"`
 	Unit      json.RawMessage `json:"_SYSTEMD_UNIT"`
@@ -550,7 +577,7 @@ func (s *Server) saveLogSnapshot(ctx context.Context) error {
 	if path == "" {
 		return nil
 	}
-	if free, _, ro, err := freeSpace(filepath.Dir(path)); err == nil && (ro || free < logSnapshotMinFree) {
+	if free, _, ro, err := logSnapshotSpace(filepath.Dir(path)); err == nil && (ro || free < logSnapshotMinFree) {
 		return errors.New("not enough free space for the log copy")
 	}
 	x := newLogExport(s.cfg.AccessToken, logSnapshotEvents, logSnapshotRecent)
@@ -580,23 +607,27 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 		return
 	}
 	s.rotateLogSnapshot()
-	save := func(parent context.Context, d time.Duration) {
+	clock := logSnapshotClock
+	save := func(parent context.Context, d time.Duration, kind string) {
 		c, cancel := context.WithTimeout(parent, d)
 		defer cancel()
-		if err := s.saveLogSnapshot(c); err != nil {
+		err := s.saveLogSnapshot(c)
+		if err != nil {
 			log.Printf("stream-sync: log copy not saved: %v", err)
 		}
+		if logSnapshotDone != nil {
+			logSnapshotDone(kind, err)
+		}
 	}
-	t := time.NewTimer(logSnapshotFirst)
-	defer t.Stop()
+	next := clock.After(logSnapshotFirst)
 	for {
 		select {
 		case <-ctx.Done():
-			save(context.Background(), logSnapshotFinal)
+			save(context.Background(), logSnapshotFinal, "final")
 			return
-		case <-t.C:
-			save(ctx, 30*time.Second)
-			t.Reset(logSnapshotEvery)
+		case <-next:
+			next = clock.After(logSnapshotEvery)
+			save(ctx, 30*time.Second, "periodic")
 		}
 	}
 }
