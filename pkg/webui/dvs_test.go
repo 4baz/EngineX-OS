@@ -133,7 +133,7 @@ func TestDVSStatusEndpointAndHookFeature(t *testing.T) {
 	}
 
 	// Written snapshot is returned verbatim.
-	snap := `{"tsMs":1000,"rate":44100,"captureBound":true,"decks":[{"deck":1,"mode":"pioneer","active":true,"locked":true,"pitch":1.0}]}`
+    snap := `{"tsMs":1000,"rate":44100,"captureBound":false,"captureRefused":"channels=4 pair=4","decks":[{"deck":1,"mode":"pioneer","active":true,"locked":true,"pitch":1.0}]}`
 	if err := os.WriteFile(tmp, []byte(snap), 0o644); err != nil {
 		t.Fatal(err)
 	}
