@@ -79,12 +79,6 @@ Item {
         return ok || probe.artWait > 5
     }
     function report() {
-        if (!probe.screenshotTaken && probe.Window.window && probe.Window.window.grabToImage) {
-            probe.screenshotTaken = true
-            probe.Window.window.grabToImage(function(result) {
-                console.warn("SCPROBE screenshot|" + result.saveToFile("/tmp/enginex-gate-ui.png") + "|")
-            })
-        }
         const lighting = Planck.getProperty("/GUI/SoundSwitchViewEnabled")
         const toggleable = !!(typeof Config !== "undefined" && Config && Config.integrations && Config.integrations.soundSwitch && Config.integrations.soundSwitch.isLightingIntegrationToggleable)
         console.warn("SCPROBE lighting|" + (toggleable ? 1 : 0) + "|" +
@@ -104,6 +98,12 @@ Item {
             if (isSection(o))
                 entries(o, function (c) { console.warn("SCPROBE entry|" + o.label + "|" + c.text + "|" + (c.visible ? 1 : 0) + "|") })
         })
+        if (!probe.screenshotTaken && main && main.grabToImage) {
+            probe.screenshotTaken = true
+            main.grabToImage(function(result) {
+                console.warn("SCPROBE screenshot|" + result.saveToFile("/tmp/enginex-gate-ui.png") + "|")
+            })
+        }
         const spActive = splashLoader ? (splashLoader.active ? 1 : 0) : 1
         console.warn("SCPROBE splash|" + spActive + "|" + (splashUnlocked() ? 1 : 0) + "|")
         // UI Scale < 100 %: Control Center must follow uiContainer (root.transformed), not
