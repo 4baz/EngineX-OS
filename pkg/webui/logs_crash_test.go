@@ -580,7 +580,7 @@ func TestCrashLogOnlyForUnexpectedStops_451(t *testing.T) {
 			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=143/n/a"},
 		}, false, ""},
 		{"service stop, main process killed by TERM", []journalLine{
-			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'signal'."},
+			// No 'signal' result follows: systemd counts the main process's death by SIGTERM as clean.
 			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=killed, status=15/TERM"},
 			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
 		}, false, ""},
@@ -609,6 +609,32 @@ func TestCrashLogOnlyForUnexpectedStops_451(t *testing.T) {
 			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=143/n/a"},
 			{sec: crashBootT0 + 10, unit: "systemd:engine.service", message: "Stopping Engine..."},
 		}, true, "status=143/n/a"},
+		// #451 re-check: a requested stop that ends in SIGKILL is not a clean stop. Engine hung while
+		// stopping: PID 1 waited TimeoutStopSec=30 and killed what was left (the guard with it, so its
+		// line is often missing); its 'timeout' result may come only after the stop hooks.
+		{"a stop that timed out: PID 1 kills Engine", []journalLine{
+			{sec: crashBootT0 + 61, unit: "systemd:engine.service", message: "engine.service: Failed with result 'timeout'."},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Killing process 1120 (SceneGraph) with signal SIGKILL."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: State 'stop-sigterm' timed out. Killing."},
+			{sec: crashBootT0 + 30, unit: "systemd:engine.service", message: "Stopping Engine..."},
+		}, true, "with signal SIGKILL"},
+		{"a stop that timed out, before PID 1's result line", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Killing process 1120 (SceneGraph) with signal SIGKILL."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: State 'stop-sigterm' timed out. Killing."},
+			{sec: crashBootT0 + 30, unit: "systemd:engine.service", message: "Stopping Engine..."},
+		}, true, "with signal SIGKILL"},
+		{"a stop whose main process was killed by KILL", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'signal'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=killed, status=9/KILL"},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+			{sec: crashBootT0 + 59, unit: "systemd:engine.service", message: "Stopping Engine..."},
+		}, true, "status=9/KILL"},
+		{"result 'signal' next to a requested stop", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'signal'."},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+			{sec: crashBootT0 + 59, unit: "systemd:engine.service", message: "Stopping Engine..."},
+		}, true, "result 'signal'"},
 		{"no line about the exit", nil, true, "no exit line"},
 		{"a requested stop long after an earlier crash", []journalLine{
 			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},

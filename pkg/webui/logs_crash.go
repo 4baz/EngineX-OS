@@ -82,11 +82,13 @@ type exitSign struct {
 
 // PID 1's lines on engine.service's main process (the stock engine script's loop: the stock unit is
 // Type=forking with its PID file, on every family) when it ended the way a requested stop ends it: a
-// shell without a TERM trap (the stock script, busybox ash) dies of the signal, the guard's trap exits
-// 143 (129 and 130 for HUP and INT); "Failed with result" then says 'exit-code' or 'signal'. They are
-// part of the stop only next to a requested-stop line; on their own (someone else's SIGTERM) they stay
-// unexpected, and so does any other status (a crash while stopping, a kill after the stop timed out).
-var logStopResult = regexp.MustCompile(`code=exited, status=(143|130|129)/|code=killed, status=(15/TERM|2/INT|1/HUP)\b|Failed with result '(exit-code|signal)'`)
+// shell without a TERM trap (the stock script, busybox ash) dies of the signal, which systemd counts as
+// clean; a main process that traps TERM (as the guard does) exits 143 (129 and 130 for HUP and INT),
+// and "Failed with result 'exit-code'" follows. They are part of the stop only next to a requested-stop
+// line; on their own (someone else's SIGTERM) they stay unexpected, and so does every other status and
+// result: a crash while stopping, and above all a stop that ended in SIGKILL ('signal' with 9/KILL,
+// 'timeout' after the 30 s stop timeout): Engine hung while stopping, which is a copy worth keeping.
+var logStopResult = regexp.MustCompile(`code=exited, status=(143|130|129)/|code=killed, status=(15/TERM|2/INT|1/HUP)\b|Failed with result 'exit-code'`)
 
 // A requested-stop line and PID 1's result line belong to one stop when they are at most this far apart,
 // either way round: the main process dies at systemd's SIGTERM, the guard says so once Engine has ended,
@@ -123,6 +125,13 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 			return exitSign{}, true
 		case strings.Contains(msg, "Main process exited"), strings.Contains(msg, "Failed with result"):
 			return exitSign{unexpected: true, rank: 2, reason: "systemd: " + msg, stopResult: logStopResult.MatchString(msg)}, true
+		case strings.Contains(msg, "Killing process ") && (strings.Contains(msg, "with signal SIGKILL") || strings.Contains(msg, "with signal SIGABRT")):
+			// The stop timed out (or the watchdog fired) and PID 1 kills what is left, Engine first among
+			// it: logged before the kill, so a copy read just after Engine's end sees it even when "Failed
+			// with result 'timeout'" comes later, after the unit's stop hooks.
+			return exitSign{unexpected: true, rank: 3, reason: "systemd: " + msg}, true
+		case strings.Contains(msg, "timed out. Killing"), strings.Contains(msg, "timed out. Terminating"):
+			return exitSign{unexpected: true, rank: 2, reason: "systemd: " + msg}, true
 		case strings.HasPrefix(msg, "Stopping "):
 			return exitSign{requested: true}, true
 		case strings.HasPrefix(msg, "Stopped "), strings.Contains(msg, "Deactivated successfully"):
