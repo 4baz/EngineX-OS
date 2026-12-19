@@ -6087,9 +6087,15 @@ A32_ONLY static void prepare_shadow_sync_play(uintptr_t base, size_t page) {
 }
 
 // #207 / #369: armhf uses the edit-table trampoline below. AZ04 uses its stock
-// 64-bit Effects::Reverb implementation; the mapped process/setter path is
-// bounded and owns the native tail, so no armhf edit is applied on AZ04.
-AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 handles zero explicitly and computes a finite reciprocal for nonzero time; Effects::Reverb::process at 0x1198320 always calls the internal DJReverb callback, so #207 has no runaway and #369 tail remains stock")
+// 64-bit Effects::Reverb implementation. The A64 setter decompiles to:
+//   state->decay = param; state->inv_decay = 1 / param;
+//   state->rate = (state->stored_rate * (1 / 60)) / param;
+//   state->period = 1 / state->rate;
+// with an explicit zero path. The process wrapper calls the native DJReverb
+// callback and advances elapsed time. These wrappers expose no feedback-gain
+// clamp or FX-off state, so g(decay) < 1 and the armhf #369 selectable curve
+// still require lane A's A64 sandbox measurement; no armhf edit is applied here.
+AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 has an explicit zero path and finite 1/param plus (stored_rate/60)/param reciprocals; process at 0x1198320 calls the native DJReverb callback. Feedback gain and FX-off tail-mode semantics remain pending lane A measurement because the A64 wrappers expose no matching clamp/state.")
 A32_ONLY static void prepare_reverb_time(uintptr_t base, size_t page) {
     uint32_t init_mode = SC_REVERB_OFF_STOCK;
     if (!player_board() && hf_on(HF_REVERB_TAIL)) {
@@ -6713,7 +6719,7 @@ static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 static void install_rekordbox_rows(uintptr_t base, size_t page);
 static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_shadow_analysis(uintptr_t base, size_t page);
-static int install_stream_ov_replay(uintptr_t base, size_t page);
+static int stream_ov_replay_a32_impl(uintptr_t base, size_t page);
 static void install_shadow_browse(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
 static void install_stems_folder_row(uintptr_t base, size_t page);
@@ -7633,7 +7639,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_config(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run player-only shadow sync either")
     prepare_shadow_sync_play(base, page);
-    AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 handles zero explicitly and computes a finite reciprocal for nonzero time; Effects::Reverb::process at 0x1198320 always calls the internal DJReverb callback, so #207 has no runaway and #369 tail remains stock")
+    AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 has an explicit zero path and finite 1/param plus (stored_rate/60)/param reciprocals; process at 0x1198320 calls the native DJReverb callback. Feedback gain and FX-off tail-mode semantics remain pending lane A measurement because the A64 wrappers expose no matching clamp/state.")
     prepare_reverb_time(base, page);
     AZ04_EXEMPT("hardware N/A: Gen-1 standalone players JP07/JP08/JP13/JP14 only")
     prepare_jog_nudge(base, page);
@@ -7653,8 +7659,9 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_rekordbox_analysis(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow instant analysis either")
     install_shadow_analysis(base, page);
-    AZ04_EXEMPT("stock AZ04: 64-bit OfflineAnalyzer uses oa_install/oa_replay_stream_ov directly; the armhf AnalysisQueue listener is not required")
-    install_stream_ov_replay(base, page);
+    /* The A64 OfflineAnalyzer path is real EngineX behavior; only the legacy
+     * armhf AnalysisQueue installer below remains A32-only. */
+    stream_ov_replay_a32_impl(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
     AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
     install_rekordbox_browse(base, page);
@@ -12167,8 +12174,7 @@ static int stream_ov_attach_swap_hooks(uintptr_t base, size_t page) {
     return 1;
 }
 
-AZ04_EXEMPT("stock AZ04: 64-bit OfflineAnalyzer uses oa_install/oa_replay_stream_ov directly; the armhf AnalysisQueue listener is not required")
-A32_ONLY static int install_stream_ov_replay(uintptr_t base, size_t page) {
+static int stream_ov_replay_a32_impl(uintptr_t base, size_t page) {
     if (!hf_on(HF_GATEWAY)) return 0;
     if (!strcmp(build->name, "5.4.0-sclive4")) {
         if (stream_ov_attach_swap_hooks(base, page))

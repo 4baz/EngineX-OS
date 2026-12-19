@@ -102,7 +102,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Removing an existing AZ04 feature exemption fails.
         removed_reverb = source.replace(
-            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 handles zero explicitly and computes a finite reciprocal for nonzero time; Effects::Reverb::process at 0x1198320 always calls the internal DJReverb callback, so #207 has no runaway and #369 tail remains stock")\n',
+            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 has an explicit zero path and finite 1/param plus (stored_rate/60)/param reciprocals; process at 0x1198320 calls the native DJReverb callback. Feedback gain and FX-off tail-mode semantics remain pending lane A measurement because the A64 wrappers expose no matching clamp/state.")\n',
             '',
             1,
         )
@@ -147,7 +147,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Multiple HF_* entries on one line in az04_exempt_features[] cannot share a single AZ04_EXEMPT.
         shared_feature_exempt = source.replace(
-            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 handles zero explicitly and computes a finite reciprocal for nonzero time; Effects::Reverb::process at 0x1198320 always calls the internal DJReverb callback, so #207 has no runaway and #369 tail remains stock")\n',
+            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 has an explicit zero path and finite 1/param plus (stored_rate/60)/param reciprocals; process at 0x1198320 calls the native DJReverb callback. Feedback gain and FX-off tail-mode semantics remain pending lane A measurement because the A64 wrappers expose no matching clamp/state.")\n',
             '    HF_REVERB_TAIL, HF_AUX_INPUT, AZ04_EXEMPT("shared")\n',
             1,
         )
