@@ -139,7 +139,7 @@ static void publish_status(const char *status_path,
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
                 "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,\"profile\":\"%s\","
-                "\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
+                "\"pair\":%d,\"pairPeak\":%u,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f}",
                 d ? "," : "",
                 d + 1,
@@ -150,6 +150,8 @@ static void publish_status(const char *status_path,
                 (!active || st->stopped) ? "true" : "false",
                 (active && st->swapped_lr) ? "true" : "false",
                 prof,
+                d + 1,
+                pair_peaks ? pair_peaks[d] : 0u,
                 pitch, pos, db,
                 active ? (unsigned)st->needle_seq : 0u,
                 nms);
@@ -303,7 +305,8 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
             bool prev_lock = ctx->states[d].locked;
             bool prev_stop = ctx->states[d].stopped;
             uint32_t prev_seq = ctx->states[d].needle_seq;
-            dvs_decoder_process(ctx->dec[d], pcm, hdr->frames, &ctx->states[d]);
+            dvs_decoder_process(ctx->dec[d], pcm + (size_t)d * hdr->frames * 2u,
+                                hdr->frames, &ctx->states[d]);
             if (ctx->states[d].locked != prev_lock ||
                 ctx->states[d].stopped != prev_stop ||
                 ctx->states[d].needle_seq != prev_seq) {
@@ -362,7 +365,7 @@ int main(int argc, char **argv) {
     ctx_reset_all(&ctx, status_path, 0);
 
     int cfd = -1;
-    enum { MAX_PKT_BYTES = (int)(sizeof(struct dvs_ipc_hdr) + DVS_IPC_MAX_FRAMES * 2u * sizeof(int16_t)) };
+    enum { MAX_PKT_BYTES = (int)(sizeof(struct dvs_ipc_hdr) + DVS_IPC_MAX_FRAMES * 2u * sizeof(int16_t) * 4u) };
     _Alignas(4) uint8_t rxbuf[MAX_PKT_BYTES * 2];
     size_t rxlen = 0;
 
@@ -436,7 +439,7 @@ int main(int argc, char **argv) {
                             ctx_reset_all(&ctx, status_path, 0);
                             break;
                         }
-                        size_t need = sizeof hdr + (size_t)hdr.frames * 2u * sizeof(int16_t);
+                        size_t need = sizeof hdr + (size_t)hdr.frames * 2u * sizeof(int16_t) * 4u;
                         if (rxlen < need) break;
                         const int16_t *pcm = (const int16_t *)(rxbuf + sizeof hdr);
                         ctx_handle_packet(&ctx, status_path, &hdr, pcm);

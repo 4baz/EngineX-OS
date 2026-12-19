@@ -15,6 +15,7 @@
 #
 # Usage (on an ARM build host under flock /var/lock/enginex-heavy.lock):
 #   bash tools/az01-packer/dvs-sandbox.sh <work-dir> [pioneer_cd|virtualdj_cd|serato_cd|traktor_a]
+#   SBX_MULTI=1 ... traktor_a on pair 2 + serato_2a on pair 3 (decks 3/4)
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -133,6 +134,9 @@ int main(int argc, char **argv) {
 }
 CEOF
         "$W/gen_tc" "$SCENARIO" "$W/src-tc.wav"
+        if [ "${SBX_MULTI:-0}" = 1 ]; then
+            "$W/gen_tc" serato_2a "$W/pair3-tc.wav"
+        fi
     elif [ "$SCENARIO" = "traktor_mk2_a" ]; then
         gcc -std=c11 -O2 -I"$REPO/third_party/xwax" -x c - "$REPO/third_party/xwax/"*.c -lm -o "$W/gen_tc" <<'CEOF'
 #include "timecoder.h"
@@ -240,6 +244,10 @@ with wave.open(out_path, 'wb') as w:
 print(f"Scenario built: {len(out)//2} frames ({len(out)//2/sr:.2f} s)")
 PY
 
+    if [ "${SBX_MULTI:-0}" = 1 ]; then
+        cp "$W/pair3-tc.wav" "$W/dvs-pair3.wav"
+    fi
+
     export ENGINEX_OUTER_MNTNS ENGINEX_OUTER_NETNS
     ENGINEX_OUTER_MNTNS=$(readlink /proc/self/ns/mnt)
     ENGINEX_OUTER_NETNS=$(readlink /proc/self/ns/net)
@@ -248,12 +256,33 @@ PY
     echo "sandbox inner rc=$rc"
 
     echo "=== Verifying DVS sandbox results ($SCENARIO) ==="
-    python3 -I - "$W" "$SCENARIO" <<'PY'
+python3 -I - "$W" "$SCENARIO" <<'PY'
 import re, sys
 
 W, scenario = sys.argv[1], sys.argv[2]
 eng_log = open(f"{W}/engine.log", "r", errors="replace").read()
 leak_txt = open(f"{W}/dvs-leakage.txt", "r", errors="replace").read() if True else ""
+
+if __import__("os").environ.get("SBX_MULTI") == "1":
+    status_path = f"{W}/dvs-status-snapshot.json"
+    try:
+        status = open(status_path, "r", errors="replace").read()
+    except FileNotFoundError:
+        status = open(f"{W}/enginex-dvs.json", "r", errors="replace").read()
+    assert '"deck":3' in status and '"deck":4' in status, status
+    assert '"deck":3,"mode":"traktor","active":true' in status, status
+    assert '"deck":4,"mode":"serato","active":true' in status, status
+    assert '"profile":"traktor_a"' in status and '"profile":"serato_2a"' in status, status
+    assert status.count('"locked":true') >= 2, status
+    assert '"pair":3' in status and '"pair":4' in status, status
+    kv = dict(re.findall(r"(\w+)=([-\d.]+)", leak_txt))
+    assert int(float(kv.get("capture_peak_in", "0"))) > 5000, leak_txt
+    for c in range(8):
+        assert float(kv[f"ch{c}_1000_db"]) <= -50.0, leak_txt
+        assert float(kv[f"ch{c}_2000_db"]) <= -50.0, leak_txt
+    assert "accepted pairs=3,4" in eng_log, eng_log
+    print("PASS: JC11 real-Engine two-pair DVS sandbox — deck 3 traktor_a + deck 4 serato_2a, both pairs muted, leakage clean")
+    sys.exit(0)
 
 frames = []
 for m in re.finditer(
@@ -355,7 +384,9 @@ for d in class devices bus; do
     mount -o remount,bind,ro "$R/sys/$d"
 done
 # Provide JC11 card0 sysfs identity matching real PRIME 4 hardware.
-mount -t tmpfs tmpfs "$R/sys/class/sound"
+mkdir -p "$R/sys/class"
+mount -t tmpfs tmpfs "$R/sys/class"
+mkdir -p "$R/sys/class/sound"
 mkdir -p "$R/sys/class/sound/card0"
 printf 'PRIME 4 Audio\n' > "$R/sys/class/sound/card0/id"
 
@@ -391,10 +422,19 @@ cp "$W/suite" "$R/tmp/dvs-suite"; ln -sf dvs-suite "$R/tmp/stream-sync"
 cp "$W/enginex-dvsd" "$R/tmp/enginex-dvsd"
 cp "$W/dvs-track.wav" "$R/data/music/dvs-track.wav"
 cp "$W/dvs-scenario.wav" "$R/tmp/dvs-scenario.wav"
+[ "${SBX_MULTI:-0}" = 1 ] && cp "$W/dvs-pair3.wav" "$R/tmp/dvs-pair3.wav"
 cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
-cp "$HERE/dvs-sandbox-probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
-printf 'lang=en\ndvs_deck1=%s\n' "$DVS_MODE" > "$R/data/enginex/ui/settings.conf"
+if [ "${SBX_MULTI:-0}" = 1 ]; then
+    cp "$HERE/dvs-sandbox-multi-probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
+else
+    cp "$HERE/dvs-sandbox-probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
+fi
+if [ "${SBX_MULTI:-0}" = 1 ]; then
+    printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
+else
+    printf 'lang=en\ndvs_deck1=%s\n' "$DVS_MODE" > "$R/data/enginex/ui/settings.conf"
+fi
 
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/dbus.log" 2>&1 || true
 
@@ -431,8 +471,8 @@ timeout --kill-after=5s 150s chroot "$R" /usr/bin/env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib \
     LD_PRELOAD=/tmp/libengine-ui-hook.so:/tmp/dvs-sandbox-fixture.so \
-    SBX_CARD="${SBX_CARD:-PRIME 4 Audio}" SBX_OUT=8 SBX_IN="${SBX_IN:-2}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-0}" SBX_CLOCK_HZ=44100 SBX_HEADLESS_VSYNC=1 \
-    SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
+    SBX_CARD="${SBX_CARD:-PRIME 4 Audio}" SBX_OUT=8 SBX_IN="${SBX_IN:-8}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-0}" SBX_CLOCK_HZ=44100 SBX_HEADLESS_VSYNC=1 \
+    SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_SCENARIO_PAIR3_WAV="${SBX_MULTI:+/tmp/dvs-pair3.wav}" SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 \
     QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
@@ -440,5 +480,6 @@ timeout --kill-after=5s 150s chroot "$R" /usr/bin/env -i \
 
 cp "$R/tmp/dvs-leakage.txt" "$W/dvs-leakage.txt" 2>/dev/null || true
 cp "$R/run/enginex-dvs.json" "$W/enginex-dvs.json" 2>/dev/null || true
+cp "$R/tmp/dvs-status-snapshot.json" "$W/dvs-status-snapshot.json" 2>/dev/null || true
 echo "$engine_rc" > "$W/engine.rc"
 exit "$engine_rc"

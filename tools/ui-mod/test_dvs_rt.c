@@ -111,30 +111,52 @@ static void test_zero_leakage_jc11_and_jp21(void) {
     assert(dvs_rt_pop(&g_ring, popped, &nf, &rate) == 1);
     assert(nf == 256 && rate == 44100);
 
-    /* 2b. A four-channel USB capture selects the active deck's stereo pair and
-     * leaves the other pair untouched. This models Engine's UAC2Gadget path. */
+    /* 2b. An eight-channel PRIME 4 capture carries four independent pairs.
+     * Decks 3 and 4 are tapped and muted together; pairs 0 and 1 stay exact. */
     memset(&g_ring, 0, sizeof g_ring);
-    g_ring.active_mask = 1u << 3;
-    g_ring.input_pair = 1u;
-    int32_t multi[64 * 4];
+    g_ring.active_mask = (1u << 2) | (1u << 3);
+    int32_t multi[64 * 8];
     for (int i = 0; i < 64; i++) {
-        multi[i * 4 + 0] = (int32_t)(0x1111 << 16);
-        multi[i * 4 + 1] = (int32_t)(0x2222 << 16);
-        multi[i * 4 + 2] = (int32_t)(0x3333 << 16);
-        multi[i * 4 + 3] = (int32_t)(0x4444 << 16);
+        multi[i * 8 + 0] = (int32_t)(UINT32_C(0x1111) << 16);
+        multi[i * 8 + 1] = (int32_t)(UINT32_C(0x2222) << 16);
+        multi[i * 8 + 2] = (int32_t)(UINT32_C(0x3333) << 16);
+        multi[i * 8 + 3] = (int32_t)(UINT32_C(0x4444) << 16);
+        multi[i * 8 + 4] = (int32_t)(UINT32_C(0x5555) << 16);
+        multi[i * 8 + 5] = (int32_t)(UINT32_C(0x6666) << 16);
+        multi[i * 8 + 6] = (int32_t)(UINT32_C(0x7777) << 16);
+        multi[i * 8 + 7] = (int32_t)(UINT32_C(0x8888) << 16);
     }
-    muted = dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE, 4, 16, 44100);
+    muted = dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE, 8, 32, 44100);
     assert(muted == 1);
     for (int i = 0; i < 64; i++) {
-        assert(multi[i * 4 + 0] == (int32_t)(0x1111 << 16));
-        assert(multi[i * 4 + 1] == (int32_t)(0x2222 << 16));
-        assert(multi[i * 4 + 2] == 0);
-        assert(multi[i * 4 + 3] == 0);
+        assert(multi[i * 8 + 0] == (int32_t)(0x1111 << 16));
+        assert(multi[i * 8 + 1] == (int32_t)(0x2222 << 16));
+        assert(multi[i * 8 + 2] == (int32_t)(0x3333 << 16));
+        assert(multi[i * 8 + 3] == (int32_t)(0x4444 << 16));
+        assert(multi[i * 8 + 4] == 0 && multi[i * 8 + 5] == 0);
+        assert(multi[i * 8 + 6] == 0 && multi[i * 8 + 7] == 0);
     }
     uint16_t pair_peaks[4] = {0, 0, 0, 0};
-    assert(dvs_rt_pop_with_peaks(&g_ring, popped, &nf, &rate, pair_peaks) == 1);
-    assert(nf == 64 && rate == 44100 && popped[0] == 0x3333 && popped[1] == 0x4444);
+    int16_t streams[4][DVS_RT_MAX_FRAMES * 2u];
+    assert(dvs_rt_pop_with_streams(&g_ring, streams, &nf, &rate, pair_peaks) == 1);
+    assert(nf == 64 && rate == 44100);
+    assert(streams[0][0] == 0x1111 && streams[0][1] == 0x2222);
+    assert(streams[1][0] == 0x3333 && streams[1][1] == 0x4444);
+    assert(streams[2][0] == 0x5555 && streams[2][1] == 0x6666);
+    assert(streams[3][0] == 0x7777 && streams[3][1] == (int16_t)0x8888);
     assert(pair_peaks[0] == 0x2222 && pair_peaks[1] == 0x4444);
+    assert(pair_peaks[2] == 0x6666 && pair_peaks[3] == dvs_rt_abs_sample((int16_t)0x8888));
+
+    /* Turning deck 3 off leaves its pair untouched while deck 4 remains live. */
+    g_ring.active_mask = 1u << 3;
+    for (int i = 0; i < 64 * 8; i++) multi[i] = (int32_t)(UINT32_C(0x1234) << 16);
+    muted = dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE, 8, 32, 44100);
+    assert(muted == 1);
+    for (int i = 0; i < 64; i++) {
+        assert(multi[i * 8 + 4] == (int32_t)(0x1234 << 16));
+        assert(multi[i * 8 + 5] == (int32_t)(0x1234 << 16));
+        assert(multi[i * 8 + 6] == 0 && multi[i * 8 + 7] == 0);
+    }
 
     /* 3. JP21 packed AUX<<16 | MIC: upper 16b 100% zeroed, lower 16b MIC bit-exact! */
     memset(&g_ring, 0, sizeof g_ring);

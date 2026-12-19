@@ -999,6 +999,19 @@ static void dvs_diag_close(void *pcm) {
     pthread_mutex_unlock(&dvs_diag_mu);
 }
 
+static unsigned dvs_required_capture_channels(void) {
+    uint32_t mask = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_RELAXED);
+    unsigned max_pair = 0u;
+    int have = 0;
+    for (unsigned d = 0u; d < 4u; d++) {
+        if (mask & (UINT32_C(1) << d)) {
+            max_pair = d;
+            have = 1;
+        }
+    }
+    return have ? (max_pair * 2u + 2u) : 2u;
+}
+
 static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsigned channels,
                                int format, int access, int accepted, const char *reason) {
     if (!pcm) return;
@@ -1016,10 +1029,20 @@ static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsig
     }
     if (slot) slot->logged = 1;
     const char *log_name = slot && slot->name[0] ? slot->name : (name ? name : "");
-    unsigned pair = __atomic_load_n(&dvs_ring.input_pair, __ATOMIC_RELAXED);
+    unsigned need_channels = dvs_required_capture_channels();
     if (accepted) {
-        fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d accepted pair=%u\n",
-                log_name, channels, format, rate, access, pair + 1u);
+        fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d accepted pairs=",
+                log_name, channels, format, rate, access);
+        uint32_t mask = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_RELAXED);
+        int first = 1;
+        for (unsigned p = 0u; p < 4u; p++) {
+            if (mask & (UINT32_C(1) << p)) {
+                fprintf(stderr, "%s%u", first ? "" : ",", p + 1u);
+                first = 0;
+            }
+        }
+        if (first) fprintf(stderr, "none");
+        fprintf(stderr, " need_channels=%u\n", need_channels);
     } else {
         fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d refused reason=%s\n",
                 log_name, channels, format, rate, access, reason ? reason : "unknown");
@@ -1121,9 +1144,9 @@ static const char *dvs_capture_refusal_reason(const char *name, unsigned rate, u
         snprintf(buf, cap, "name=%s", name && *name ? name : "empty");
         return buf;
     }
-    unsigned pair = __atomic_load_n(&dvs_ring.input_pair, __ATOMIC_RELAXED);
-    if (channels < 2u || pair * 2u + 1u >= channels) {
-        snprintf(buf, cap, "channels=%u pair=%u", channels, pair + 1u);
+    unsigned need_channels = dvs_required_capture_channels();
+    if (channels < need_channels) {
+        snprintf(buf, cap, "channels=%u need=%u", channels, need_channels);
         return buf;
     }
     if (!sc_phono_rate_supported(rate)) {
@@ -1174,9 +1197,9 @@ static void dvs_pcm_record_capture(void *pcm, const char *name, unsigned rate, u
     pthread_mutex_lock(&alsa_dac_write_mu);
     uintptr_t cur = __atomic_load_n(&dvs_capture_pcm, __ATOMIC_RELAXED);
     int bm = DVS_BOARD_NONE;
-    unsigned pair = __atomic_load_n(&dvs_ring.input_pair, __ATOMIC_RELAXED);
+    unsigned need_channels = dvs_required_capture_channels();
     int eligible = pcm && !is_playback && dvs_pcm_is_capture_name(name, &bm) &&
-                   channels >= pair * 2u + 2u && sc_phono_rate_supported(rate) && dvs_format_supported(format) &&
+                   channels >= need_channels && sc_phono_rate_supported(rate) && dvs_format_supported(format) &&
                    (access == 0 || access == 3 || access < 0);
     if (!eligible) {
         if (pcm && cur == (uintptr_t)pcm) {
@@ -1617,14 +1640,11 @@ int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsi
     struct alsa_pcm_info dvs_info;
     if (dvs_pcm_enter_capture(pcm, &dvs_info)) {
         const struct alsa_channel_area *da = *(const struct alsa_channel_area *const *)areas;
-        unsigned pair = __atomic_load_n(&dvs_ring.input_pair, __ATOMIC_RELAXED);
-        unsigned c0 = pair * 2u, c1 = c0 + 1u;
-        if (da && da[c0].addr && da[c1].addr && da[c0].addr == da[c1].addr && da[c0].step == da[c1].step &&
-            (da[c0].first & 7u) == 0u && (da[c0].step & 7u) == 0u &&
-            da[c0].step / 8u == dvs_info.frame_bytes &&
-            da[c1].first == da[c0].first + (dvs_info.frame_bytes / 2u) * 8u &&
+        if (da && dvs_info.channels >= 2u && da[0].addr &&
+            (da[0].first & 7u) == 0u && (da[0].step & 7u) == 0u &&
+            da[0].step / 8u == dvs_info.frame_bytes &&
             (unsigned long)(uint32_t)*frames == *frames) {
-            unsigned char *mbuf = (unsigned char *)(uintptr_t)da[c0].addr + da[c0].first / 8u +
+            unsigned char *mbuf = (unsigned char *)(uintptr_t)da[0].addr + da[0].first / 8u +
                                   (size_t)*offset * dvs_info.frame_bytes;
             int muted = dvs_rt_capture_tap_and_mute(&dvs_ring, mbuf, (uint32_t)*frames,
                                                     dvs_info.format, dvs_info.channels,
@@ -1639,14 +1659,10 @@ int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsi
     if (!alsa_pcm_lookup_capture(pcm, &info)) return rc;
     const struct alsa_channel_area *a = *(const struct alsa_channel_area *const *)areas;
     if (!a) return rc;
-    unsigned pair = __atomic_load_n(&dvs_ring.input_pair, __ATOMIC_RELAXED);
-    unsigned c0 = pair * 2u, c1 = c0 + 1u;
-    if (!a[c0].addr || !a[c1].addr || a[c0].addr != a[c1].addr || a[c0].step != a[c1].step ||
-        (a[c0].first & 7u) != 0u || (a[c0].step & 7u) != 0u ||
-        a[c0].step / 8u != info.frame_bytes ||
-        a[c1].first != a[c0].first + (info.frame_bytes / 2u) * 8u)
+    if (!a[0].addr || (a[0].first & 7u) != 0u || (a[0].step & 7u) != 0u ||
+        a[0].step / 8u != info.frame_bytes)
         return rc;
-    const unsigned char *buffer = (const unsigned char *)a[c0].addr + a[c0].first / 8u +
+    const unsigned char *buffer = (const unsigned char *)a[0].addr + a[0].first / 8u +
                                   (size_t)*offset * info.frame_bytes;
     alsa_mmap_pending.pcm = pcm;
     alsa_mmap_pending.buffer = buffer;
@@ -3186,16 +3202,11 @@ static void lim_poll_step(int fs_event, int inotify_active) {
                            alsa_read_trimmed_line(product_code_path, dvs_board, sizeof dvs_board) &&
                            dvs_rt_board_mode(dvs_board) != DVS_BOARD_NONE;
         uint32_t dvs_mask = 0u;
-        unsigned dvs_pair = 0u;
         for (int di = 0; di < 4; di++) {
             int eff = dvs_board_ok ? dvs_m[di] : 0;
             __atomic_store_n(&dvs_deck_modes[di], eff, __ATOMIC_RELEASE);
-            if (eff) {
-                dvs_mask |= (UINT32_C(1) << di);
-                if (dvs_mask == (UINT32_C(1) << di)) dvs_pair = dvs_rt_capture_pair_for_deck((unsigned)di + 1u);
-            }
+            if (eff) dvs_mask |= (UINT32_C(1) << di);
         }
-        __atomic_store_n(&dvs_ring.input_pair, dvs_pair, __ATOMIC_RELEASE);
         __atomic_store_n(&dvs_ring.active_mask, dvs_mask, __ATOMIC_RELEASE);
         if (dvs_mask && __atomic_exchange_n(&dvs_worker_started, 1, __ATOMIC_ACQ_REL) == 0) {
             start_dvs_worker_once();
@@ -3441,7 +3452,7 @@ static void *dvs_worker_thread(void *arg) {
 
     struct {
         struct dvs_ipc_hdr hdr;
-        int16_t pcm[DVS_RT_MAX_FRAMES * 2u];
+        int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u];
     } pkt;
 
     for (;;) {
@@ -3478,7 +3489,7 @@ static void *dvs_worker_thread(void *arg) {
             memcpy(prev_modes, want, 4);
             prev_bound = bound;
             uint32_t nf = 0, r = 0;
-            while (dvs_rt_pop_with_peaks(&dvs_ring, pkt.pcm, &nf, &r, last_pair_peaks)) {}
+            while (dvs_rt_pop_with_streams(&dvs_ring, pkt.pcm, &nf, &r, last_pair_peaks)) {}
             usleep(50000);
             continue;
         }
@@ -3495,7 +3506,7 @@ static void *dvs_worker_thread(void *arg) {
         int got_any = 0;
         uint32_t nf = 0, blk_rate = 0;
         uint16_t pair_peaks[4] = {0, 0, 0, 0};
-        while (dvs_rt_pop_with_peaks(&dvs_ring, pkt.pcm, &nf, &blk_rate, pair_peaks)) {
+        while (dvs_rt_pop_with_streams(&dvs_ring, pkt.pcm, &nf, &blk_rate, pair_peaks)) {
             got_any = 1;
             memcpy(last_pair_peaks, pair_peaks, sizeof last_pair_peaks);
             if (blk_rate >= 8000u && blk_rate <= 192000u) cur_rate = blk_rate;
@@ -3507,8 +3518,12 @@ static void *dvs_worker_thread(void *arg) {
                 pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
                 memcpy(pkt.hdr.modes, want, 4);
                 memcpy(pkt.hdr.pair_peak, pair_peaks, sizeof pkt.hdr.pair_peak);
-                size_t bytes = sizeof pkt.hdr + (size_t)nf * 2u * sizeof(int16_t);
-                if (dvs_ipc_send_all(sock_fd, &pkt, bytes) != 0) {
+                int send_ok = dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr);
+                for (unsigned p = 0u; send_ok == 0 && p < 4u; p++) {
+                    send_ok = dvs_ipc_send_all(sock_fd, pkt.pcm[p],
+                                               (size_t)nf * 2u * sizeof(int16_t));
+                }
+                if (send_ok != 0) {
                     close(sock_fd);
                     sock_fd = -1;
                     next_conn_ms = mono_ms_now() + 150ULL;
