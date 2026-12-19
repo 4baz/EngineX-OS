@@ -36,17 +36,19 @@ type stopRace struct {
 	reached  chan struct{}
 	release  chan struct{}
 	starts   atomic.Int32
-	observe  atomic.Bool // the runner reports a CDJ of its own while it runs
+	observe  atomic.Bool   // the runner reports a CDJ of its own while it runs
+	rbOff    atomic.Bool   // rb-bridge off in hook-disable.conf
+	exit     chan struct{} // closed: the runner ends on its own (not cancelled)
 }
 
 func newStopRace(t *testing.T) *stopRace {
 	t.Helper()
 	oldOff := rbBridgeOff
 	t.Cleanup(func() { rbBridgeOff = oldOff })
-	rbBridgeOff = func() bool { return false }
 	uiDir := t.TempDir()
 	r := &stopRace{t: t, stateDir: t.TempDir(), live: filepath.Join(t.TempDir(), "enginex-prolink.json"),
-		reached: make(chan struct{}), release: make(chan struct{})}
+		reached: make(chan struct{}), release: make(chan struct{}), exit: make(chan struct{})}
+	rbBridgeOff = func() bool { return r.rbOff.Load() }
 	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("prolink_share=0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +62,10 @@ func newStopRace(t *testing.T) *stopRace {
 		if r.observe.Load() && opts.OnDevice != nil {
 			opts.OnDevice(prolink.Device{Number: 2, Name: "CDJ-2000NXS2", Address: "192.0.2.22", Title: "Seen By The Runner", LastSeen: time.Now()})
 		}
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-r.exit:
+		}
 		return nil
 	}
 	r.mgr.beforeStopClear = func() {
@@ -247,5 +252,43 @@ func TestEmbeddedProlinkStopStillReleasesWhatCameBefore_51(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.stateDir, "prolink.json")); !os.IsNotExist(err) {
 		t.Fatalf("the snapshot written before the stop request stayed: %v", err)
+	}
+}
+
+// Review of 3f61ba3e5: a runner that ended on its own (not stopped), then rb-bridge switched off in
+// hook-disable.conf (no console request): that reconcile is a real stop and its own request, so the
+// device posted while the runner ran and its snapshot go, as they would had the runner still run.
+func TestEmbeddedProlinkStopAfterTheRunnerEndedOnItsOwn_51(t *testing.T) {
+	r := newStopRace(t)
+	r.running()
+	r.serve(http.MethodPost, "/v1/enginex/prolink", gateCDJ)
+	close(r.exit)
+	waitFor(t, "the runner did not end on its own", func() bool { return !r.mgr.Running() })
+	r.rbOff.Store(true)
+	r.mgr.Reconcile()
+	if got := r.titles(); has(got, "Prolink Gate") {
+		t.Fatalf("rb-bridge switched off after the runner ended kept the device posted while it ran: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.stateDir, "prolink.json")); !os.IsNotExist(err) {
+		t.Fatalf("rb-bridge switched off after the runner ended kept the snapshot written while it ran: %v", err)
+	}
+}
+
+// A boot with Pro DJ Link off never starts a runner: its reconciles (one at start, more for every hook,
+// mod or performance change) are not stop requests, so a device posted through the loopback API stays.
+func TestEmbeddedProlinkDisabledBootReconcilesKeepAPostedDevice_51(t *testing.T) {
+	r := newStopRace(t)
+	r.mgr.Reconcile()
+	r.serve(http.MethodPost, "/v1/enginex/prolink", gateCDJ)
+	r.mgr.Reconcile()
+	r.mgr.Reconcile()
+	if r.starts.Load() != 0 {
+		t.Fatal("a runner started with Pro DJ Link off")
+	}
+	if got := r.titles(); !has(got, "Prolink Gate") {
+		t.Fatalf("a reconcile at a disabled boot wiped a posted device: %v", got)
+	}
+	if got := r.snapshotTitles(); !has(got, "Prolink Gate") {
+		t.Fatalf("a reconcile at a disabled boot removed the snapshot: %v", got)
 	}
 }

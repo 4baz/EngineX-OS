@@ -85,6 +85,7 @@ type embeddedProlink struct {
 	retryStep       int
 	runGen          uint64
 	runEpoch        uint64 // the latest stop request's epoch when the runner started
+	ranSinceStop    bool   // a runner started since the last stop settled its request
 	deferred        bool
 	stateWritten    atomic.Bool
 	busyLogged      bool
@@ -116,17 +117,21 @@ func newEmbeddedProlink(enabled bool, bindIP net.IP, stateFile, anlzRoot, mediaC
 }
 
 // stopRequestLocked is the epoch of the stop request a stop clears up to: the latest one (share
-// turned off in the console, which comes before this reconcile), unless none came since the runner
-// started (rb-bridge off in hook-disable.conf, which the file watch reconciles): then this stop is the
-// request. A device posted after the request stays; a reconcile while Pro DJ Link stays off reruns
-// the stop path with the same epoch, so it keeps such a device too. m.mu held.
-func (m *embeddedProlink) stopRequestLocked(wasRunning bool) uint64 {
+// turned off in the console, which comes before this reconcile), unless none came since the last
+// runner started (rb-bridge off in hook-disable.conf, which the file watch reconciles), whether that
+// runner still runs or already ended on its own: then this stop is the request. The first stop after
+// a run settles it; a later reconcile while Pro DJ Link stays off, and every reconcile of a boot that
+// never ran it, keep the epoch, so a device posted after the request stays. m.mu held.
+func (m *embeddedProlink) stopRequestLocked() uint64 {
 	var epoch uint64
 	if m.stopEpoch != nil {
 		epoch = m.stopEpoch()
 	}
-	if wasRunning && epoch <= m.runEpoch && m.beginStop != nil {
-		epoch = m.beginStop()
+	if m.ranSinceStop {
+		if epoch <= m.runEpoch && m.beginStop != nil {
+			epoch = m.beginStop()
+		}
+		m.ranSinceStop = false
 	}
 	return epoch
 }
@@ -205,7 +210,7 @@ func (m *embeddedProlink) Reconcile() {
 		cancel := m.cancel
 		done := m.done
 		wasRunning := cancel != nil
-		epoch := m.stopRequestLocked(wasRunning)
+		epoch := m.stopRequestLocked()
 		m.cancel = nil
 		m.done = nil
 		m.busyLogged = false
@@ -253,6 +258,7 @@ func (m *embeddedProlink) Reconcile() {
 	if m.stopEpoch != nil {
 		m.runEpoch = m.stopEpoch()
 	}
+	m.ranSinceStop = true
 	m.deferred = false
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
