@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -125,24 +126,30 @@ func gen1SSHDropIn(port int, passwordStore, keyStore string) string {
 	return fmt.Sprintf("%s[Service]\nExecStart=\nExecStart=/usr/sbin/sshd -D -e -f /usr/share/enginex/sshd_config -p %d%s\n", unitSection, port, auth)
 }
 
-// writeGen1SSHDropIn writes the first-generation unit's drop-in: /etc where it is writable,
-// /run otherwise (review of 03cf399: EROFS was ignored, the port silently not set). changed is
-// false when the drop-in in force already says the same, so a restart of this service in the
-// same boot does not restart sshd and end everyone's SSH session.
-func writeGen1SSHDropIn(port int, passwordStore, keyStore string) (changed bool, err error) {
-	dropIn := []byte(gen1SSHDropIn(port, passwordStore, keyStore))
-	for _, p := range []string{gen1SSHDropInPath, gen1SSHRunDropInPath} {
-		if old, err := os.ReadFile(p); err == nil && string(old) == string(dropIn) {
+// writeSSHDropIn replaces an SSH unit's drop-in atomically (writeAtomic: never a partial unit file,
+// also after a power cut): /etc where it is writable, /run otherwise (review of 03cf399: EROFS was
+// ignored, the port silently not set). changed is false when the drop-in in force already says the
+// same, so a restart of this service in the same boot does not restart sshd and end everyone's SSH
+// session, and true only once the new one is in place. A failed write to an /etc that already holds
+// one is an error: /etc outranks /run, so a copy in /run would never apply.
+func writeSSHDropIn(etcPath, runPath string, dropIn []byte) (changed bool, err error) {
+	for _, p := range []string{etcPath, runPath} {
+		if old, rerr := os.ReadFile(p); rerr == nil && bytes.Equal(old, dropIn) {
 			return false, nil
 		}
-		if err = os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
-			err = os.WriteFile(p, dropIn, 0o644)
+		if err = writeAtomic(filepath.Dir(p), filepath.Base(p), dropIn); err == nil {
+			return true, nil
 		}
-		if err == nil || p == gen1SSHRunDropInPath {
-			return err == nil, err
+		if _, serr := os.Lstat(p); serr == nil {
+			return false, err
 		}
 	}
-	return false, nil
+	return false, err
+}
+
+// writeGen1SSHDropIn writes the first-generation unit's drop-in (writeSSHDropIn).
+func writeGen1SSHDropIn(port int, passwordStore, keyStore string) (changed bool, err error) {
+	return writeSSHDropIn(gen1SSHDropInPath, gen1SSHRunDropInPath, []byte(gen1SSHDropIn(port, passwordStore, keyStore)))
 }
 
 // gen1BindShadow makes the stored password root's on the first generation: /etc is read-only on
@@ -155,10 +162,28 @@ mount --bind "$1" "$2"`
 // gen1UnbindShadow gives /etc/shadow back to the image (its root password cannot be reached).
 const gen1UnbindShadow = `while umount "$1" 2>/dev/null; do :; done`
 
-// usableShadowStore: a stored password is used only from a non-empty regular file of its own.
+// usableShadowStore: a stored password is used only from a regular file of its own that is a whole
+// shadow file with one root line holding a hash. It replaces all of /etc/shadow: a damaged one
+// (cut off by a power cut, say) could lock root out of key logins too, so it is never mounted.
 func usableShadowStore(p string) bool {
 	st, err := os.Lstat(p)
-	return err == nil && st.Mode().IsRegular() && st.Size() > 0
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > 1<<20 {
+		return false
+	}
+	b, err := os.ReadFile(p)
+	if err != nil || !bytes.HasSuffix(b, []byte("\n")) {
+		return false
+	}
+	roots := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Split(line, ":"); f[0] == "root" {
+			if len(f) != 9 || !strings.HasPrefix(f[1], "$") {
+				return false
+			}
+			roots++
+		}
+	}
+	return roots == 1
 }
 
 // gen1PasswordOn makes a stored password root's on a first-generation deck and returns its
@@ -238,6 +263,8 @@ var sshPersistKeyDir = "/data/enginex"
 
 // chpasswd replaces files in /etc, which is read-only on both generations. Keep the shadow
 // copy on /data instead; openssl reads the password on stdin and produces crypt(3)'s SHA-512 hash.
+// The new copy is on disk before it is renamed over the old one, and the rename before the console
+// answers: a power cut leaves the old store or the new one, never part of one.
 const sshSetPassword = `set -eu
 umask 077
 hash=$(printf '%s\n' "$1" | openssl passwd -6 -stdin)
@@ -248,7 +275,9 @@ $1 == "root" { $2=hash; $3=day; found=1 }
 { print }
 END { if (!found) exit 1 }
 ' "$2" > "$2.tmp"
-mv "$2.tmp" "$2"`
+sync
+mv "$2.tmp" "$2"
+sync`
 
 func (s *Server) sshKeyStorePath() string {
 	if st, err := os.Stat(sshPersistKeyDir); err == nil && st.IsDir() {
@@ -523,14 +552,10 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 			auth = " -o PasswordAuthentication=yes -o PermitRootLogin=yes"
 		}
 		portDropIn := fmt.Sprintf("[Service]\nExecStart=\nExecStart=/usr/sbin/sshd -D -e -p %d%s\n", cfg.Port, auth)
-		_ = os.MkdirAll(filepath.Dir(sshPortDropInPath), 0o755)
-		if err := os.WriteFile(sshPortDropInPath, []byte(portDropIn), 0o644); err != nil {
-			// read-only /etc (2nd-gen decks): /run is honoured by systemd until reboot
-			_ = os.MkdirAll(filepath.Dir(sshRunDropInPath), 0o755)
-			if err := os.WriteFile(sshRunDropInPath, []byte(portDropIn), 0o644); err != nil {
-				fail(w, http.StatusInternalServerError, errors.New("could not configure SSH"))
-				return
-			}
+		// read-only /etc (2nd-gen decks): /run is honoured by systemd until reboot
+		if _, err := writeSSHDropIn(sshPortDropInPath, sshRunDropInPath, []byte(portDropIn)); err != nil {
+			fail(w, http.StatusInternalServerError, errors.New("could not configure SSH"))
+			return
 		}
 		_, _ = runner(r.Context(), "systemctl", "daemon-reload") // the drop-in is ignored until reloaded
 	}

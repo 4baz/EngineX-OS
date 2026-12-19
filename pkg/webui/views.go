@@ -193,7 +193,12 @@ func (s *Server) viewsPost(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]bool{"ok": true})
 }
 
-// writeAtomic replaces dir/name with data, never leaving a partial file.
+// writeAtomicFailForTest lets tests fail a replacement part-way, after the temporary copy was written.
+var writeAtomicFailForTest func(tmp string) error
+
+// writeAtomic replaces dir/name with data (mode 0644), never leaving a partial file: a temporary
+// copy in the same directory is written and synced, then renamed over the old one, and the
+// directory is synced where it can be so the rename survives a power cut too.
 func writeAtomic(dir, name string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -203,7 +208,10 @@ func writeAtomic(dir, name string, data []byte) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(data); err == nil {
+	if _, err = tmp.Write(data); err == nil && writeAtomicFailForTest != nil {
+		err = writeAtomicFailForTest(tmp.Name())
+	}
+	if err == nil {
 		err = tmp.Sync()
 	}
 	if cerr := tmp.Close(); err == nil {
@@ -215,5 +223,12 @@ func writeAtomic(dir, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, name))
+	if err = os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	if d, derr := os.Open(dir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
