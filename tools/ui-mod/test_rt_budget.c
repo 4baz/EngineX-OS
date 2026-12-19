@@ -199,7 +199,7 @@ int main(void)
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {
-        const uint32_t masks[] = {UINT32_C(0x3), UINT32_C(0xf)};
+        const uint32_t masks[] = {UINT32_C(0x1), UINT32_C(0x3), UINT32_C(0xf)};
         for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
             uint64_t best_dvs = UINT64_MAX;
             unsigned misses = 0;
@@ -228,7 +228,7 @@ int main(void)
                 if (peak < best_dvs) best_dvs = peak;
             }
             if (best_dvs > budget) misses = 1;
-            report(mi == 0u ? "dvs-rt-tap-2-pairs" : "dvs-rt-tap-4-pairs",
+            report(mi == 0u ? "dvs-rt-tap-1-pair" : (mi == 1u ? "dvs-rt-tap-2-pairs" : "dvs-rt-tap-4-pairs"),
                    512, 5, budget, best_dvs, misses);
             failures += misses;
         }

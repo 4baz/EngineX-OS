@@ -158,6 +158,36 @@ static void test_zero_leakage_jc11_and_jp21(void) {
         assert(multi[i * 8 + 6] == 0 && multi[i * 8 + 7] == 0);
     }
 
+    /* Release mask matrix: one, two, and four active pairs all mute their own
+     * channels while every inactive pair remains bit-exact. */
+    const uint32_t masks[] = {1u, 3u, 15u};
+    for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
+        memset(&g_ring, 0, sizeof g_ring);
+        g_ring.active_mask = masks[mi];
+        for (int i = 0; i < 64; i++) {
+            for (unsigned p = 0u; p < 4u; p++) {
+                int32_t l = (int32_t)(UINT32_C(0x1000) + p * UINT32_C(0x0100)) << 16;
+                int32_t r = (int32_t)(UINT32_C(0x2000) + p * UINT32_C(0x0100)) << 16;
+                multi[i * 8 + p * 2u] = l;
+                multi[i * 8 + p * 2u + 1u] = r;
+            }
+        }
+        assert(dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE,
+                                           8, 32, 44100) == 1);
+        for (int i = 0; i < 64; i++) {
+            for (unsigned p = 0u; p < 4u; p++) {
+                if (masks[mi] & (1u << p)) {
+                    assert(multi[i * 8 + p * 2u] == 0 && multi[i * 8 + p * 2u + 1u] == 0);
+                } else {
+                    assert(multi[i * 8 + p * 2u] == (int32_t)((UINT32_C(0x1000) + p * UINT32_C(0x0100)) << 16));
+                    assert(multi[i * 8 + p * 2u + 1u] == (int32_t)((UINT32_C(0x2000) + p * UINT32_C(0x0100)) << 16));
+                }
+            }
+        }
+        assert(dvs_rt_pop_with_streams(&g_ring, streams, &nf, &rate, pair_peaks) == 1);
+        assert(nf == 64 && rate == 44100);
+    }
+
     /* 3. JP21 packed AUX<<16 | MIC: upper 16b 100% zeroed, lower 16b MIC bit-exact! */
     memset(&g_ring, 0, sizeof g_ring);
     g_ring.active_mask = 1u;
