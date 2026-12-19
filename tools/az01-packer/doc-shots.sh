@@ -630,7 +630,7 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_CONSOLE:-0}" = 1 ]; then
     : "${DOC_SHOT_SUITE:?set DOC_SHOT_SUITE to the enginex-suite binary built from this checkout}"
     export DOC_SHOT_SUITE
     echo "==> Rendering Web Console screenshots (14, 15)..."
-    for spec in en:en zh-Hans:zh-CN zh-Hant:zh-TW; do
+    for spec in ${DOC_SHOT_PACKS_SPECS:-en:en zh-Hans:zh-CN zh-Hant:zh-TW}; do
         pack=${spec%%:*}; language=${spec#*:}
         DOC_SHOT_CONSOLE_LANG=$pack unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-console.png"
     done
@@ -645,7 +645,8 @@ from PIL import Image
 import sys
 raw, repo = map(Path, sys.argv[1:3])
 fixture, opened = sys.argv[3] == '1', sys.argv[4].split(',')
-for language in ('en', 'zh-CN', 'zh-TW'):
+languages = sorted(p.name[:-len('-console.png')] for p in raw.glob('*-console.png'))
+for language in languages:
     img = Image.open(raw/f'{language}-console.png').convert('RGB')
     out = repo/'docs/assets/screenshots'/language
     out.mkdir(parents=True, exist_ok=True)
@@ -666,7 +667,7 @@ fi
 # Settings -> Device and Settings -> Services in the three languages (06b, 13).
 if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
     echo "==> Rendering Settings pages screenshots (06b, 13)..."
-    for spec in en:en zh-Hans:zh-CN zh-Hant:zh-TW; do
+    for spec in ${DOC_SHOT_PACKS_SPECS:-en:en zh-Hans:zh-CN zh-Hant:zh-TW}; do
         pack=${spec%%:*}; language=${spec#*:}
         for page in ${DOC_SHOT_PAGES:-device services}; do
             cctab=ControlCenterTabNameSettings
@@ -712,7 +713,8 @@ from pathlib import Path
 from PIL import Image
 import sys
 raw, repo = map(Path, sys.argv[1:])
-for language in ('en', 'zh-CN', 'zh-TW'):
+languages = sorted(p.name[:-len('-device.png')] for p in raw.glob('*-device.png'))
+for language in languages:
     for page, name in (('device', '06b-preferences-device.png'), ('services', '13-preferences-services.png'),
                        ('library', '26-profile-library.png'), ('analysis', '30-profile-library-analysis-engine.png'),
                        ('colorfx', '33-profile-playback-color-fx.png')):
