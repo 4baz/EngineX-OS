@@ -31,8 +31,13 @@ const (
 	logCrashLines       = "--lines=1000"
 	logCrashReadLimit   = 1 << 20
 	logCrashKernelLines = "--lines=400"
-	logCrashEvents      = 40 << 10
-	logCrashRecent      = 112 << 10
+	// The first look at a stop: the newest lines of the units only. A stop systemd or the owner asked
+	// for shows there (the guard's line, PID 1's), and costs this instead of a copy's read: about a
+	// quarter of a second on a deck core, at every shutdown and every restart from the console.
+	logCrashProbeLines = "--lines=200"
+	logCrashProbeLimit = 256 << 10
+	logCrashEvents     = 40 << 10
+	logCrashRecent     = 112 << 10
 	// The download's "Last crash" section; the recent log gives up the same amount.
 	logCrashLimit = 320 << 10
 	// The whole save, read included, whatever stream-sync is doing meanwhile.
@@ -197,20 +202,27 @@ func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bo
 	} else if err := sleepCtx(ctx, logCrashSettle); err != nil {
 		return false, "", err
 	}
-	read := func() (*logExport, error) {
+	read := func(plan logReadPlan) (*logExport, error) {
 		x := newLogExport(s.cfg.AccessToken, logCrashEvents, logCrashRecent)
 		if err := x.collectPlan(ctx, plan); err != nil && x.read == 0 {
 			return nil, err
 		}
 		return x, nil
 	}
-	x, err := read()
+	if !deferred {
+		if p, err := read(logReadPlan{lines: logCrashProbeLines, readLimit: logCrashProbeLimit}); err == nil {
+			if _, unexpected, found := p.stopVerdict(since.UnixMicro()); found && !unexpected {
+				return false, "", nil // a stop systemd or the owner asked for
+			}
+		}
+	}
+	x, err := read(plan)
 	if err != nil {
 		return false, "", err
 	}
 	reason, unexpected, found := x.stopVerdict(since.UnixMicro())
 	if !found && !deferred && sleepCtx(ctx, logCrashRetry) == nil {
-		if x2, err := read(); err == nil {
+		if x2, err := read(plan); err == nil {
 			x = x2
 			reason, unexpected, found = x.stopVerdict(since.UnixMicro())
 		}

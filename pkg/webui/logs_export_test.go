@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"log"
 	"net/http"
@@ -68,8 +69,20 @@ type journalLine struct {
 func writeJournal(t testing.TB, dir string, lines []journalLine) (small, full string) {
 	t.Helper()
 	var s, f bytes.Buffer
-	for _, l := range lines {
-		e := map[string]string{"MESSAGE": l.message, "__REALTIME_TIMESTAMP": strconv.FormatInt(l.sec*1_000_000, 10)}
+	// journalctl prints every entry's cursor and monotonic time: here stable across rewrites of the
+	// journal (an entry keeps them when newer lines come in front of it).
+	cursors, monos := make([]string, len(lines)), make([]int64, len(lines))
+	seen := map[string]int{}
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := lines[i]
+		id := fmt.Sprintf("%x;m=%08x", l.sec, crc32.ChecksumIEEE([]byte(l.unit+"\x00"+l.message)))
+		cursors[i] = fmt.Sprintf("s=test;t=%s;n=%d", id, seen[id])
+		monos[i] = l.sec*1_000_000 + int64(seen[id])
+		seen[id]++
+	}
+	for i, l := range lines {
+		e := map[string]string{"MESSAGE": l.message, "__REALTIME_TIMESTAMP": strconv.FormatInt(l.sec*1_000_000, 10),
+			"__CURSOR": cursors[i], "__MONOTONIC_TIMESTAMP": strconv.FormatInt(monos[i], 10)}
 		switch {
 		case l.kernel:
 			e["_TRANSPORT"] = "kernel"

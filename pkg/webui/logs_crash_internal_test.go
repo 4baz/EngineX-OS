@@ -258,3 +258,73 @@ func BenchmarkCrashCopy(b *testing.B) {
 	st, _ := os.Stat(filepath.Join(state, logCrashFile))
 	b.ReportMetric(float64(st.Size()), "bytes/copy")
 }
+
+// A stop that was asked for (every shutdown, every restart from the console) costs one short look at
+// the units' newest lines, not a copy's read: at deck speed the full read held up the copy stream-sync
+// saves when it is stopped next by almost 2 s. A crash still gets the full read after that look.
+func TestCrashLogRequestedStopLooksOnlyAtTheNewestLines_451(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []journalLine
+		reads []string // the --lines of each journalctl, in order
+	}{
+		{"service stop", []journalLine{
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+		}, []string{"--lines=200"}},
+		{"crash", []journalLine{
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine exited with signal 11"},
+		}, []string{"--lines=200", "--lines=400", "--lines=400", "--lines=1000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newLiveJournal(t)
+			args := filepath.Join(t.TempDir(), "args")
+			script := filepath.Join(j.dir, "bin", "journalctl")
+			old, _ := os.ReadFile(script)
+			if err := os.WriteFile(script, bytes.Replace(old, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\necho \"$*\" >> '"+args+"'\n"), 1), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			j.set(joinLines(tc.lines, engineLines(5, 58, "probe")), nil)
+			b := startCrashBoot(t, "boot-probe", t.TempDir())
+			b.engineStopped(5, 60)
+			b.wait("crash", "crash-skipped")
+			got, _ := os.ReadFile(args)
+			var reads []string
+			for _, l := range strings.Split(strings.TrimSpace(string(got)), "\n") {
+				for _, f := range strings.Fields(l) {
+					if strings.HasPrefix(f, "--lines=") {
+						reads = append(reads, f)
+					}
+				}
+			}
+			if strings.Join(reads, " ") != strings.Join(tc.reads, " ") {
+				t.Fatalf("a %s read %v, want %v:\n%s", tc.name, reads, tc.reads, got)
+			}
+			if tc.name == "service stop" && strings.Contains(string(got), "--dmesg") {
+				t.Fatal("the first look read the kernel's lines")
+			}
+		})
+	}
+}
+
+// A log copy's read on a real deck journal (ENGINEX_LOG_FIXTURE: journalctl's JSON of a copy's units read,
+// as tools/az01-packer/log-copy-sandbox.sh keeps it); skipped without one.
+func BenchmarkSnapshotRealJournal(b *testing.B) {
+	fixture := os.Getenv("ENGINEX_LOG_FIXTURE")
+	if fixture == "" {
+		b.Skip("ENGINEX_LOG_FIXTURE not set")
+	}
+	dir := b.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*--dmesg*|*--identifier=*) : ;;\n*) cat '%s' ;;\nesac\n", fixture)
+	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte(script), 0o755); err != nil {
+		b.Fatal(err)
+	}
+	b.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		x := newLogExport("console-code", logSnapshotEvents, logSnapshotRecent)
+		if err := x.collect(context.Background(), logSnapshotLines, logSnapshotReadLimit); err != nil {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(x.read), "lines")
+	}
+}

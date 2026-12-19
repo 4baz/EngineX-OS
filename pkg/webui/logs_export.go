@@ -129,6 +129,9 @@ type exportEntry struct {
 	Priority  json.RawMessage `json:"PRIORITY"`
 	Ident     json.RawMessage `json:"SYSLOG_IDENTIFIER"`
 	Timestamp json.RawMessage `json:"__REALTIME_TIMESTAMP"`
+	// Where the entry is in the journal; a copy of the boot reads on from there next time.
+	Cursor    json.RawMessage `json:"__CURSOR"`
+	Monotonic json.RawMessage `json:"__MONOTONIC_TIMESTAMP"`
 }
 
 // A journal field is a string, or an array when it is binary or repeated: only a string counts.
@@ -260,6 +263,14 @@ type logExport struct {
 	activateSkipped bool
 	// signs: what the lines read say about how Engine stopped (logs_crash.go).
 	signs []exitSign
+	// Copies of one boot build on each other (logs_snapshot_merge.go): pos is each read's newest entry
+	// (by logSource), stop where a read ends because the boot's earlier copy holds everything from there
+	// back, stopped whether it got there, and collapsedOther the repeated lines an earlier copy counted
+	// under keys it did not print.
+	pos            [3]journalPos
+	stop           [3]journalPos
+	stopped        [3]bool
+	collapsedOther int
 }
 
 func newLogExport(code string, events, recent int) *logExport {
@@ -337,13 +348,55 @@ func isLogEvent(label, unit, msg string) bool {
 	case unit == "stream-sync.service" || unit == "enginex-stream-sync.service":
 		return !strings.Contains(msg, "stream-sync guard: tid=")
 	case unit == "engine.service":
-		return logEngineEvent.MatchString(msg)
+		return logEngineEventMaybe(msg) && logEngineEvent.MatchString(msg)
 	}
 	return false
 }
 
-// add takes one entry of a newest-first read.
+// Literals at least one of which every match of logEngineEvent holds (it has no case folding); a line
+// with none of them is not an event, and the regex, about a fifth of a copy's CPU, is not run for it.
+var (
+	logEventPrefixes = []string{"Setting up prerequisites", "Starting application", "engine-ui-hook: ", "engine-ui-guard: ",
+		"[C] ", "[E] ", "[F] ", "boot-activate: "}
+	logEventWarnWords = []string{"EventError", "Logout", "logout", "logged out", "Failed", "failed", "Error", "error",
+		"Timeout", "timeout", "crash", "abort", "denied", "refused"}
+	logEventNeedles = []string{"EngineX ", "OfflineAnalyzer (", "logged in provider", "onLoginSucceeded", "autoConnectProvider",
+		"Segmentation fault", "Aborted", "terminate called", "core dumped", "SIG", "Could not queue DRM page flip"}
+)
+
+func logEngineEventMaybe(msg string) bool {
+	for _, p := range logEventPrefixes {
+		if strings.HasPrefix(msg, p) {
+			return true
+		}
+	}
+	if strings.HasPrefix(msg, "[W] ") && containsAnyOf(msg[4:], logEventWarnWords) {
+		return true
+	}
+	return containsAnyOf(msg, logEventNeedles)
+}
+
+func containsAnyOf(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// add takes one entry of a newest-first read; false ends the read where an earlier copy of the boot
+// takes over.
 func (x *logExport) add(e exportEntry, units []string, src logSource) bool {
+	if p := entryPos(e); p.set() {
+		if x.stop[src].set() && x.stop[src].reaches(p) {
+			x.stopped[src] = true
+			return false
+		}
+		if !x.pos[src].set() {
+			x.pos[src] = p
+		}
+	}
 	kernel := src == fromKernel
 	if src == fromUnits && !x.activateSkipped && rawField(e.Ident) == logActivateIdent {
 		return true // the activation read has it, whatever unit ran the script
@@ -409,7 +462,7 @@ func (x *logExport) add(e exportEntry, units []string, src logSource) bool {
 type logReadPlan struct {
 	lines       string // --lines=N of Engine, stream-sync and the EngineX units
 	readLimit   int64
-	kernelLines string // --lines=N of the kernel and of the activation
+	kernelLines string // --lines=N of the kernel and of the activation; "" reads the units only
 	until       string // --until=..., or "" for the newest lines
 }
 
@@ -425,18 +478,23 @@ func (x *logExport) collectPlan(ctx context.Context, plan logReadPlan) error {
 	if plan.until != "" {
 		base = append(base, plan.until)
 	}
-	kernelArgs := append(append([]string{}, base...), "--dmesg", plan.kernelLines)
-	kctx, kcancel := context.WithTimeout(ctx, 4*time.Second)
-	if _, err := scanJournal(kctx, kernelArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromKernel) }); err != nil {
-		x.kernelSkipped = true // the kernel's lines are a bonus; the Engine read decides
+	if plan.kernelLines == "" {
+		// The units only (the crash watcher's first look): activation lines come with them.
+		x.kernelSkipped, x.activateSkipped = true, true
+	} else {
+		kernelArgs := append(append([]string{}, base...), "--dmesg", plan.kernelLines)
+		kctx, kcancel := context.WithTimeout(ctx, 4*time.Second)
+		if _, err := scanJournal(kctx, kernelArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromKernel) }); err != nil {
+			x.kernelSkipped = true // the kernel's lines are a bonus; the Engine read decides
+		}
+		kcancel()
+		activateArgs := append(append([]string{}, base...), "--identifier="+logActivateIdent, plan.kernelLines)
+		actx, acancel := context.WithTimeout(ctx, 4*time.Second)
+		if _, err := scanJournal(actx, activateArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromActivate) }); err != nil {
+			x.activateSkipped = true
+		}
+		acancel()
 	}
-	kcancel()
-	activateArgs := append(append([]string{}, base...), "--identifier="+logActivateIdent, plan.kernelLines)
-	actx, acancel := context.WithTimeout(ctx, 4*time.Second)
-	if _, err := scanJournal(actx, activateArgs, logKernelReadLimit, func(e exportEntry) bool { return x.add(e, nil, fromActivate) }); err != nil {
-		x.activateSkipped = true
-	}
-	acancel()
 	// The Engine read comes last, with bounds no request can change. --unit also matches
 	// PID 1's lines about the unit; entryLabel keeps those.
 	args := append(append([]string{}, base...), lines)
@@ -454,7 +512,8 @@ func (x *logExport) collectPlan(ctx context.Context, plan logReadPlan) error {
 		}
 		limited, err = scanJournal(ctx, full, readLimit, func(e exportEntry) bool { return x.add(e, units, fromUnits) })
 	}
-	x.limited = limited
+	// Reaching the earlier copy's last entry ends the read early, and nothing is missing.
+	x.limited = limited && !x.stopped[fromUnits]
 	return err
 }
 
@@ -471,7 +530,7 @@ func (x *logExport) summary(version, boot string) string {
 	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "# recent log: %s (%d lines left out", x.recent.span(), x.recent.dropped)
-	total := 0
+	total := x.collapsedOther
 	for _, n := range x.collapsed {
 		total += n
 	}
@@ -602,13 +661,36 @@ func (s *Server) saveLogSnapshot(ctx context.Context) error {
 	if err := logCopySpaceErr(filepath.Dir(path)); err != nil {
 		return err
 	}
+	boot := currentBootID()
 	x := newLogExport(s.cfg.AccessToken, logSnapshotEvents, logSnapshotRecent)
-	if err := x.collect(ctx, logSnapshotLines, logSnapshotReadLimit); err != nil && x.read == 0 {
+	// The boot's earlier copy holds everything up to where it read: only newer lines are read, and its
+	// lines follow them under the same caps (at deck speed a whole boot's 30,000 lines do not fit the
+	// copy at a stop's 5 s, nor journalctl alone).
+	var earlier *snapshotState
+	if b, err := readLogSnapshot(path); err == nil {
+		if old, ok := parseSnapshot(b); ok && old.boot == boot {
+			earlier = old
+			x.stop = old.pos
+		}
+	}
+	// The read leaves time to merge, compress and write within the copy's budget; what it did not reach
+	// by then is left out and the copy says read=cut.
+	rctx := ctx
+	if d, ok := ctx.Deadline(); ok {
+		tail := min(max(time.Until(d)/5, 750*time.Millisecond), 3*time.Second)
+		var cancel context.CancelFunc
+		rctx, cancel = context.WithDeadline(ctx, d.Add(-tail))
+		defer cancel()
+	}
+	if err := x.collect(rctx, logSnapshotLines, logSnapshotReadLimit); err != nil && x.read == 0 && earlier == nil {
 		return err
 	}
+	if earlier != nil {
+		x.absorb(earlier)
+	}
 	var text bytes.Buffer
-	fmt.Fprintf(&text, "# enginex-log-snapshot boot=%s saved=%s version=%s\n", currentBootID(), time.Now().UTC().Format(time.RFC3339), s.installedVersion())
-	text.WriteString(x.summary(s.installedVersion(), currentBootID()))
+	fmt.Fprintf(&text, "# enginex-log-snapshot boot=%s saved=%s version=%s%s\n", boot, time.Now().UTC().Format(time.RFC3339), s.installedVersion(), x.posFields())
+	text.WriteString(x.summary(s.installedVersion(), boot))
 	// "--" headers: the download puts this whole copy under its own "==" section.
 	text.WriteString("-- Events (newest first) --\n")
 	text.Write(x.events.bytes())
