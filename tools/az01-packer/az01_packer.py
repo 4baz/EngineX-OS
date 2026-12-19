@@ -694,6 +694,9 @@ settle 'SSH keys' retire_key
 settle 'SSH host key' host_key
 host_key_ok() { [ -f /data/enginex/ssh_host_ed25519_key ] && /usr/bin/ssh-keygen -y -P '' -f /data/enginex/ssh_host_ed25519_key >/dev/null; }
 settle 'SSH host key' host_key_ok
+@SETTINGS_SCHEMA@
+# A settings.conf an older release wrote with an older default (settings schema, above): once, before Engine.
+hold 'settings' || migrate_settings_schema "${ENGINEX_UI_DIR:-/data/enginex/ui}" || :
 
 # A firmware update rewrites / but never /data: install the image's UI packs
 # once per release, before Engine starts (engine.service orders after this unit).
@@ -891,7 +894,38 @@ RETIRED_RELEASE_KEY = b'AAAAC3NzaC1lZDI1NTE5AAAAIC6p0NjBPb0vPCGB3XloshlMtXoYgVc6
 # unpacks, the 10,816 KiB of QML byte-code Engine builds again (all measured in the sandbox on the SC5000 image), about
 # 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still counts as free: 70 MiB, taken as 72.
 DATA_FLOOR_KIB = 72 * 1024
+# Settings schema: what a settings.conf written by an older release means now, applied once per deck before
+# Engine starts, by enginex-prepare (first generation) and boot-activate.sh (second generation, armhf and AZ04).
+# 2 (5.4.0.5, clean-state lane): 5.3.0.5 to 5.4.0.1 had Stems processing "Auto" as their default and wrote
+# stems_target=auto into settings.conf with every save, so a deck updated from them kept it though nobody chose
+# it. 5.4.0.2 made "Official (Engine)" the default (#427) and only a Factory Reset gave it to such a deck; with
+# auto the hook hands Engine's own Stems processor over to EngineX's fallback chain. Once per deck that auto
+# becomes official. The marker makes it once: Auto chosen again afterwards stays. One line in the start-up
+# report says what was changed.
+SETTINGS_SCHEMA = r'''migrate_settings_schema() { # <ui dir>
+    ss_ui=$1 ss_have=
+    [ -d "$ss_ui" ] && [ ! -L "$ss_ui" ] && [ ! -L "$ss_ui/.settings-schema" ] || return 0
+    [ ! -f "$ss_ui/.settings-schema" ] || { IFS= read -r ss_have < "$ss_ui/.settings-schema" || :; } 2>/dev/null
+    case $ss_have in ''|*[!0-9]*) ss_have=0 ;; esac
+    [ "$ss_have" -lt 2 ] || return 0
+    ss_conf=$ss_ui/settings.conf
+    if [ -f "$ss_conf" ] && [ ! -L "$ss_conf" ] && grep -qx 'stems_target=auto' "$ss_conf"; then
+        # A copy of its own, used only when it is whole: as many lines as the original and the new value in it.
+        if sed 's/^stems_target=auto$/stems_target=official/' "$ss_conf" > "$ss_conf.schema" 2>/dev/null &&
+            [ "$(wc -l < "$ss_conf.schema")" -eq "$(wc -l < "$ss_conf")" ] && grep -qx 'stems_target=official' "$ss_conf.schema" &&
+            chmod 644 "$ss_conf.schema" && mv -f "$ss_conf.schema" "$ss_conf"; then
+            echo "enginex-settings: Stems processing was Auto, the default 5.3.0.5 to 5.4.0.1 saved; now Official (Engine), once (settings schema 2)" >&2
+        else
+            rm -f "$ss_conf.schema"
+            echo "enginex-settings: settings schema 2 not applied (settings.conf not written); tried again at the next start" >&2
+            return 1
+        fi
+    fi
+    { printf '2\n' > "$ss_ui/.settings-schema.new" && mv -f "$ss_ui/.settings-schema.new" "$ss_ui/.settings-schema"; } 2>/dev/null ||
+        { rm -f "$ss_ui/.settings-schema.new"; return 1; }
+}'''
 PREPARE = (PREPARE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
+           .replace(b'@SETTINGS_SCHEMA@', SETTINGS_SCHEMA.encode())
            .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode())) if MIGRATE else b''
 
 # Engine 4.3.4 left copies of these in the /etc overlay upper layer; they

@@ -876,6 +876,42 @@ class DataBundleTest(unittest.TestCase):
         self.run_boot_tidal(script, accounts)
         self.assertEqual(json.loads(json.loads(accounts.read_text())['TIDAL']).get('accessToken'), 'enginex')
 
+    def test_boot_activate_settings_schema_2_turns_the_old_auto_default_into_official_once(self):
+        """clean-state lane: second generation (armhf and AZ04, one boot-activate.sh). 5.3.0.5 to 5.4.0.1 saved
+        stems_target=auto, their default, with every save; with it the hook hands Engine's own Stems processor over
+        to EngineX's fallback chain. boot-activate turns it into official once (settings schema 2), before the hooked
+        Engine, and logs it; an Auto chosen afterwards stays."""
+        text = (self.extract(self.build()) / 'boot-activate.sh').read_text()
+        fragment = text[text.index('migrate_settings_schema() {'):text.index('# The guard belongs to this invocation')]
+        dest = self.tmp / 'schema/enginex'
+        ui = dest / 'ui'
+        ui.mkdir(parents=True)
+        conf = ui / 'settings.conf'
+        old = 'lang=en\nstems_target=auto\nplayhead=0.33000001311302185\n'
+        conf.write_text(old)
+        log_bin = self.tmp / 'logger-bin'
+        log_bin.mkdir()
+        logged = self.tmp / 'logger.log'
+        (log_bin / 'logger').write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$LOGGER_LOG"\n')
+        (log_bin / 'logger').chmod(0o755)
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), LOGGER_LOG=str(logged), PATH=f"{log_bin}:{self.env['PATH']}")
+        run = lambda: subprocess.run(['sh', '-c', 'set -eu\ndest=$ENGINEX_CUSTOM\n' + fragment], env=env,
+                                     capture_output=True, text=True, check=True)
+        said = 'Stems processing was Auto, the default 5.3.0.5 to 5.4.0.1 saved; now Official (Engine), once (settings schema 2)'
+        r = run()
+        self.assertEqual(conf.read_text(), old.replace('stems_target=auto', 'stems_target=official'))
+        self.assertIn('boot-activate: enginex-settings: ' + said, r.stderr)
+        self.assertIn(said, logged.read_text())
+        self.assertEqual((ui / '.settings-schema').read_text(), '2\n')
+        conf.write_text(old)  # Auto chosen again
+        r = run()
+        self.assertEqual(conf.read_text(), old)
+        self.assertEqual(r.stderr, '')
+        (ui / '.settings-schema').unlink()
+        conf.write_text(old.replace('auto', 'lan'))
+        run()
+        self.assertEqual(conf.read_text(), old.replace('auto', 'lan'))
+
     def test_451_uninstall_removes_a_parked_tidal_stand_in(self):
         """#451: uninstalled while engine-ui-guard had the stand-in parked, the token-less stand-in stayed and
         stock Engine showed an extra TIDAL Profile entry. With the marker it is ours to remove; without the

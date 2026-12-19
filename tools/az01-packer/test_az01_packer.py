@@ -855,6 +855,61 @@ class FilesystemTests(unittest.TestCase):
         self.assertEqual((e/'ui/packs/en/Main.qml').read_text(), 'new')
         self.assertIn('Europe/Berlin', conf.read_text())
 
+    def test_prepare_settings_schema_2_turns_the_old_auto_default_into_official_once(self):
+        """clean-state lane: 5.3.0.5 to 5.4.0.1 saved their default stems_target=auto with every save, and 5.4.0.2
+        made Official (Engine) the default, but an updated deck kept auto until a Factory Reset (long-lived deck diff,
+        2026-12-19). enginex-prepare turns that auto into official once (settings schema 2) and says so in its
+        journal; an Auto chosen afterwards stays, other values are never touched, links are refused."""
+        data = self.root/'data-schema'
+        ui = data/'enginex/ui'
+        ui.mkdir(parents=True)
+        conf = ui/'settings.conf'
+        old = ('lang=en\nwaveform=denon\nsources=tidal,deezer\nscope=deezer\nquality=flac\nspotify_source=auto\n'
+               'netease_mode=official\nstems_target=auto\nplayhead=0.33000001311302185\nmaster_limiter=1\n')
+        conf.write_text(old)
+        conf.chmod(0o644)
+        script = az.PREPARE.replace(b'/data', str(data).encode())
+        run = lambda: subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        said = b'Stems processing was Auto, the default 5.3.0.5 to 5.4.0.1 saved; now Official (Engine), once (settings schema 2)'
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(conf.read_text(), old.replace('stems_target=auto', 'stems_target=official'))
+        self.assertIn(said, r.stderr)
+        self.assertEqual((ui/'.settings-schema').read_text(), '2\n')
+        self.assertEqual(stat.S_IMODE(conf.stat().st_mode), 0o644)
+        self.assertEqual(list(ui.glob('*.schema')) + list(ui.glob('.settings-schema.new')), [])
+        # The DJ picks Auto again: it stays, at every later start, and nothing is said.
+        conf.write_text(old)
+        for _ in range(2):
+            r = run()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(conf.read_text(), old)
+            self.assertNotIn(b'settings schema', r.stderr)
+        # Any other value is never touched, also on a deck that has not had the migration yet.
+        for value in ('official', 'lan', 'server', 'local'):
+            with self.subTest(value=value):
+                (ui/'.settings-schema').unlink()
+                conf.write_text(old.replace('stems_target=auto', 'stems_target=' + value))
+                r = run()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(conf.read_text(), old.replace('stems_target=auto', 'stems_target=' + value))
+                self.assertNotIn(b'settings schema', r.stderr)
+                self.assertEqual((ui/'.settings-schema').read_text(), '2\n')
+        # No settings.conf yet (a fresh install, a deck after a reset): only the marker.
+        (ui/'.settings-schema').unlink()
+        conf.unlink()
+        self.assertEqual(run().returncode, 0)
+        self.assertFalse(conf.exists())
+        self.assertEqual((ui/'.settings-schema').read_text(), '2\n')
+        # A settings.conf that is a link is not followed or replaced.
+        (ui/'.settings-schema').unlink()
+        target = self.root/'elsewhere.conf'
+        target.write_text(old)
+        conf.symlink_to(target)
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(target.read_text(), old)
+        self.assertTrue(conf.is_symlink())
+
     def test_prepare_keeps_engine_conf_when_awk_cuts_its_output_and_still_says_0(self):
         # BusyBox awk reported 0 for output it could not write; the empty copy then replaced the DJ's Engine.conf
         seed, data, script = self._prepare_lab('awk')

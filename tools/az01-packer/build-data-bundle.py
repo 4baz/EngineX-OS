@@ -23,7 +23,7 @@ import tarfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from az01_packer import MIGRATE, LEGACY_SHELL, MIGRATION_SOURCE, migration_helper_problem  # one migration snippet for the image and the bundle
+from az01_packer import MIGRATE, LEGACY_SHELL, MIGRATION_SOURCE, SETTINGS_SCHEMA, migration_helper_problem  # one migration snippet for the image and the bundle
 if not (MIGRATE and LEGACY_SHELL):  # az01_packer degrades to '' on a damaged checkout; never build a bundle without the helper
     _why = migration_helper_problem(MIGRATION_SOURCE.read_text()) if MIGRATION_SOURCE.is_file() else 'file absent'
     raise SystemExit(f'missing migration helper: {MIGRATION_SOURCE} ({_why})')
@@ -460,6 +460,14 @@ if [ "$#" = 0 ] && [ -f "$dest/.base-upgrade-pending" ] &&
     fi
 fi
 @MIGRATE_IF_DEFAULT@
+@SETTINGS_SCHEMA@
+# A settings.conf an older release wrote with an older default (settings schema, az01_packer.py): once, before the
+# hooked Engine starts. Its one line goes to Engine's journal (the start-up report) and to syslog.
+ss_log=$(migrate_settings_schema "$dest/ui" 2>&1) || :
+if [ -n "$ss_log" ]; then
+    echo "boot-activate: $ss_log" >&2
+    ! command -v logger >/dev/null 2>&1 || logger -p user.notice -t enginex-boot-activate "$ss_log" 2>/dev/null || :
+fi
 # The guard belongs to this invocation; daemons it starts must take their own lock later.
 unset ENGINEX_LEAVE_LOCKED ENGINEX_LEAVE_PID ENGINEX_SPACE_CHECKED
 
@@ -1901,7 +1909,8 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     # re-release): stream-sync compares a release's tag with it, see installedRelease.
     files['release-tag'] = (f'{release_tag}\n'.encode(), 0o644)
     ntp_dropin = (Path(__file__).resolve().parents[2] / 'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf').read_text()
-    files['boot-activate.sh'] = (BOOT_ACTIVATE.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT).replace('@TIMESYNCD_DROPIN@', ntp_dropin).encode(), 0o755)
+    files['boot-activate.sh'] = (BOOT_ACTIVATE.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT)
+                                 .replace('@SETTINGS_SCHEMA@', SETTINGS_SCHEMA).replace('@TIMESYNCD_DROPIN@', ntp_dropin).encode(), 0o755)
     files['99-enginex.conf'] = (ALSA_CONF.encode(), 0o644)
     files['alsa-dir'] = (f'{alsa_dir(prefix)}\n'.encode(), 0o644)
     files['install.sh'] = (INSTALL.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT).encode(), 0o755)
