@@ -13,7 +13,6 @@ Item {
     id: probe
     visible: false
     property bool screenshotTaken: false
-    property var screenshotSurface: null
 
     function kids(o) {
         const k = []
@@ -99,21 +98,11 @@ Item {
             if (isSection(o))
                 entries(o, function (c) { console.warn("SCPROBE entry|" + o.label + "|" + c.text + "|" + (c.visible ? 1 : 0) + "|") })
         })
-        if (!probe.screenshotTaken) {
-            const component = Qt.createComponent("qrc:/Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml")
-            if (component.status === Component.Ready && probe.Window.window && probe.Window.window.contentItem) {
-                screenshotSurface = Qt.createQmlObject('import QtQuick 2.12; Rectangle { color: "#1c1c1c" Rectangle { width: parent.width; height: 80; color: "#2e2e2e" } Rectangle { y: parent.height - 80; width: parent.width; height: 80; color: "#2e2e2e" } }', probe.Window.window.contentItem)
-                screenshotSurface.width = 800
-                screenshotSurface.height = 800
-                screenshotSurface.z = 10000
-                const tab = component.createObject(screenshotSurface, {y: 80, width: 800, height: 640})
-                if (tab && screenshotSurface.grabToImage) {
-                    probe.screenshotTaken = true
-                    screenshotSurface.grabToImage(function(result) {
-                        console.warn("SCPROBE screenshot|" + result.saveToFile("/run/gate/frames/enginex-gate-ui.png") + "|")
-                    })
-                }
-            }
+        if (!probe.screenshotTaken && main && main.grabToImage) {
+            probe.screenshotTaken = true
+            main.grabToImage(function(result) {
+                console.warn("SCPROBE screenshot|" + result.saveToFile("/run/gate/frames/enginex-gate-ui.png") + "|")
+            })
         }
         const spActive = splashLoader ? (splashLoader.active ? 1 : 0) : 1
         console.warn("SCPROBE splash|" + spActive + "|" + (splashUnlocked() ? 1 : 0) + "|")
