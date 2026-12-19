@@ -30,8 +30,8 @@ case "$SCENARIO" in
     pioneer_cd)   DVS_MODE="pioneer" ;;
     virtualdj_cd) DVS_MODE="auto" ;;
     serato_cd)    DVS_MODE="serato" ;;
-    traktor_a)    DVS_MODE="traktor" ;;
-    *) echo "Unknown scenario: $SCENARIO (use pioneer_cd|virtualdj_cd|serato_cd|traktor_a)" >&2; exit 2 ;;
+    traktor_a|traktor_mk2_a) DVS_MODE="traktor" ;;
+    *) echo "Unknown scenario: $SCENARIO (use pioneer_cd|virtualdj_cd|serato_cd|traktor_a|traktor_mk2_a)" >&2; exit 2 ;;
 esac
 
 if [ "$INNER" != "--inner" ]; then
@@ -72,7 +72,7 @@ with wave.open(sys.argv[1], 'wb') as w:
 PY
 
     echo "=== Building 20s DVS timecode scenario WAV ($SCENARIO) ==="
-    if [ "$SCENARIO" = "serato_cd" ] || [ "$SCENARIO" = "traktor_a" ]; then
+    if [ "$SCENARIO" = "serato_cd" ] || [ "$SCENARIO" = "traktor_a" ] || [ "$SCENARIO" = "traktor_mk2_a" ]; then
         gcc -std=c11 -O2 -I"$REPO/third_party/xwax" -x c - "$REPO/third_party/xwax/"*.c -lm -o "$W/gen_tc" <<'CEOF'
 #include "timecoder.h"
 #include <math.h>
