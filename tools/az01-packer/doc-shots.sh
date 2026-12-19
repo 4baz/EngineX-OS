@@ -29,6 +29,7 @@
 #   DOC_SHOT_STOCK_ONLY        For an AZ04 stock comparison: stage only the sandbox identity fixture, no EngineX hook or UI pack.
 #   DOC_SHOT_STOCK_QRC         Use the lab's unmodified 5.4.0 QRC tree as the staged UI pack; the sandbox hook remains only to
 #                              preload the identity fixture and replace files with that stock QRC (safe-mode stock UI comparison).
+#   DOC_SHOT_MOCK_VERSION      Bind this version into the stock rootfs for a release-bundle screenshot (for example 5.4.0.4).
 #   DOC_SHOT_VIEW=4d           With DOC_SHOT_DECK_HEADER: the stock four-deck view (deck count 4) instead of two decks
 #   DOC_SHOT_TRACK_DIR=dir     With a second-generation image: *.wav files copied to /data/music and the sandbox ALSA null card (tracks can load)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
@@ -166,6 +167,10 @@ PY
 
     # Network / hosts & TLS trust
     mount --bind "$W/hosts" "$R/etc/hosts"
+    if [ -n "${DOC_SHOT_MOCK_VERSION:-}" ] && [ -f "$R/etc/enginex/version.txt" ]; then
+        printf '%s\n' "$DOC_SHOT_MOCK_VERSION" > "$W/mock-version.txt"
+        mount --bind "$W/mock-version.txt" "$R/etc/enginex/version.txt"
+    fi
     bundle=$R$(chroot "$R" /bin/readlink -f /etc/ssl/certs/ca-certificates.crt)
     cat "$bundle" "$W/tls/ca.pem" > "$W/ca.crt"
     mount --bind "$W/ca.crt" "$bundle"
