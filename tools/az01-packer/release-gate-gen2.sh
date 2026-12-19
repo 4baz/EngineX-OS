@@ -301,6 +301,8 @@ done
 exit "$rc"
 SH
     chmod 755 "$R/run/gate/"*
+    mkdir -p "$W/frame" "$R/run/gate/frames"
+    mount --bind "$W/frame" "$R/run/gate/frames"
     cp "$W/bin/gen2-identity.so" "$R/run/gate/gen2-identity.so"
     chmod 755 "$R/run/gate/gen2-identity.so"
     local p
@@ -467,8 +469,8 @@ SH
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
-    if [ "$name" != old ] && [ -s "$R/run/gate/enginex-gate-ui.png" ]; then
-        cp "$R/run/gate/enginex-gate-ui.png" "$W/$name-engine.png"
+    if [ "$name" != old ] && [ -s "$W/frame/enginex-gate-ui.png" ]; then
+        cp "$W/frame/enginex-gate-ui.png" "$W/$name-engine.png"
     fi
     local ENGINE_UI=1
     set_engine_ui "$log"
