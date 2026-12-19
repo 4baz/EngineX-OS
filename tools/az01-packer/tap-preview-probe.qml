@@ -28,6 +28,8 @@ Item {
     property var touchList: null
     property var mainItem: null
     property var rows: []
+    property int ia: 1   // row A: the row the waveform taps go to
+    property int ib: 0   // row B: the other row
 
     TestEvent { id: ev }
 
@@ -269,6 +271,16 @@ Item {
             })
             if (!trackList) { if (++wait > 30) { check(false, "track-list", ""); finish() } return }
             walk(trackList, new Set(), function (o) { if (!touchList && "currentRowIndex" in o && "rowCount" in o) touchList = o })
+            const bvc = PlanckGUI.views.browseViewController
+            if (!bvc.showTrackOverview) { try { bvc.showTrackOverview = true } catch (e) { say("setfail|" + e) } }
+            rows = findRows()
+            // Two rows are enough (the SC5000 Demo list shows two): A is tapped while B is selected, and the other way round.
+            if (rows.length < 2 || !touchList) { if (++wait > 30) { check(false, "rows>=2", String(rows.length)); finish() } return }
+            ib = rows[0].index
+            ia = rows[1].index
+            const lay = Planck.getProperty("/GUI/SongListLayoutStyle")
+            say("layout|" + (lay && lay.translator ? lay.translator.string : "none") + " showTrackOverview=" + bvc.showTrackOverview)
+            say("rows|" + rows.length + " A=" + ia + " B=" + ib + " pressedSignal=" + typeof rows[0].pressedChanged)
             walk(probe.Window.window.contentItem, new Set(), function (o) { if (!mainItem && "scTapWaveformToPreview" in o) mainItem = o })
             if (mode === "stock") {
                 check(!mainItem, "stock: no EngineX pack in this run", "")
@@ -277,13 +289,6 @@ Item {
             } else {
                 check(mainItem.scTapWaveformToPreview === modeOn, "setting from settings.conf is " + mode, "flag=" + flag())
             }
-            const bvc = PlanckGUI.views.browseViewController
-            if (!bvc.showTrackOverview) { try { bvc.showTrackOverview = true } catch (e) { say("setfail|" + e) } }
-            const lay = Planck.getProperty("/GUI/SongListLayoutStyle")
-            say("layout|" + (lay && lay.translator ? lay.translator.string : "none") + " showTrackOverview=" + bvc.showTrackOverview)
-            rows = findRows()
-            say("rows|" + rows.length + " touchList=" + !!touchList + " pressedSignal=" + (rows.length ? typeof rows[0].pressedChanged : "none"))
-            if (rows.length < 6 || !touchList) { if (++wait > 30) { check(false, "rows>=6", String(rows.length)); finish() } return }
             for (const r of rows) {
                 const ov = named(r, "overview_tracklist")
                 say("row" + r.index + "|cur=" + r.isCurrentRow + " ov=" + (ov ? ov.visible + "/" + Math.round(ov.width) : "none") +
@@ -318,65 +323,65 @@ Item {
         if (name === undefined) { finish(); return }
         const t = scTick++
         if (name === "T1") {
-            // An unselected row's waveform, row 0 selected and silent.
-            const r = rowAt(2)
-            if (t === 0) { stopPreview(); setCurrent(0); return }
+            // An unselected row's waveform (A), B selected and silent.
+            const r = rowAt(ia)
+            if (t === 0) { stopPreview(); setCurrent(ib); return }
             if (t === tapAt) { before = snapshot("T1 before"); touchTap(r, named(r, "overview_tracklist"), 0.25, 0.5); return }
             if (t < readAt) return
             const s = snapshot("T1 after tap on an unselected row's waveform")
-            check(s.cur === "2", "T1 the tap selects the row", "cur=" + s.cur)
+            check(s.cur === String(ia), "T1 the tap selects the row", "cur=" + s.cur)
             if (modeOn) {
-                check(s.playing && s.listening === "2", "T1 on: the tap starts the row's preview", "playing=" + s.playing)
+                check(s.playing && s.listening === String(ia), "T1 on: the tap starts the row's preview", "playing=" + s.playing)
                 check(Math.abs(s.pos - 0.25) < 0.12, "T1 on: from the tapped point", "pos=" + s.pos.toFixed(3))
             } else {
                 check(!s.playing, "T1 " + mode + ": the tap only selects the row (no preview)", "playing=" + s.playing + " pos=" + s.pos.toFixed(3))
             }
         } else if (name === "T2") {
             // The selected, silent row's waveform.
-            const r = rowAt(2)
-            if (t === 0) { stopPreview(); setCurrent(2); return }
+            const r = rowAt(ia)
+            if (t === 0) { stopPreview(); setCurrent(ia); return }
             if (t === tapAt) { before = snapshot("T2 before"); touchTap(r, named(r, "overview_tracklist"), 0.60, 0.5); return }
             if (t < readAt) return
             const s = snapshot("T2 after tap on the selected row's waveform")
             if (mode === "stock") {
                 check(!s.playing, "T2 stock: no preview from a waveform tap", "playing=" + s.playing)
             } else {
-                check(s.playing && s.listening === "2", "T2 " + mode + ": the selected row previews (#270)", "playing=" + s.playing)
+                check(s.playing && s.listening === String(ia), "T2 " + mode + ": the selected row previews (#270)", "playing=" + s.playing)
                 check(Math.abs(s.pos - 0.60) < 0.12, "T2 " + mode + ": from the tapped point", "pos=" + s.pos.toFixed(3))
             }
         } else if (name === "T3") {
             // The waveform of the row that previews: started from its cover the stock way if T2 did not start it.
-            const r = rowAt(2)
-            if (t === 0) { setCurrent(2); if (!previewCtl().isPlaying) touchTap(r, named(r, "albumArt_tracklist"), 0.5, 0.5); return }
+            const r = rowAt(ia)
+            if (t === 0) { setCurrent(ia); if (!previewCtl().isPlaying) touchTap(r, named(r, "albumArt_tracklist"), 0.5, 0.5); return }
             if (t < 4) return
             if (t === 4) { before = snapshot("T3 before"); touchTap(r, named(r, "overview_tracklist"), 0.90, 0.5); return }
             if (t < 8) return
             const s = snapshot("T3 after tap on the previewing row's waveform")
             check(before.playing, "T3 the row previews before the tap", "")
-            check(s.playing && s.listening === "2", "T3 the preview keeps running", "playing=" + s.playing)
+            check(s.playing && s.listening === String(ia), "T3 the preview keeps running", "playing=" + s.playing)
             // Stock seeks a previewing row by the whole row bar right of the cover: (x - cover) / (row - cover).
             const art = named(r, "albumArt_tracklist")
             const want = (tapX - art.width) / (r.width - art.width)
             check(Math.abs(s.pos - want) < 0.05, "T3 the tap seeks by the stock row bar", "before=" + before.pos.toFixed(3) + " after=" + s.pos.toFixed(3) + " bar=" + want.toFixed(3))
         } else if (name === "T4") {
-            const r = rowAt(3)
-            if (t === 0) { stopPreview(); setCurrent(0); return }
+            const r = rowAt(ib)
+            if (t === 0) { stopPreview(); setCurrent(ia); return }
             if (t === tapAt) { before = snapshot("T4 before"); touchTap(r, named(r, "song_tracklist"), 0.3, 0.5); return }
             if (t < readAt) return
             const s = snapshot("T4 after tap on an unselected row's title")
-            check(s.cur === "3" && !s.playing, "T4 a title tap selects only (#337)", "cur=" + s.cur + " playing=" + s.playing)
+            check(s.cur === String(ib) && !s.playing, "T4 a title tap selects only (#337)", "cur=" + s.cur + " playing=" + s.playing)
         } else if (name === "T5") {
-            const r = rowAt(4)
-            if (t === 0) { stopPreview(); setCurrent(0); return }
+            const r = rowAt(ib)
+            if (t === 0) { stopPreview(); setCurrent(ia); return }
             if (t === tapAt) { before = snapshot("T5 before"); touchTap(r, named(r, "albumArt_tracklist"), 0.5, 0.5); return }
             if (t < readAt) return
             const s = snapshot("T5 after tap on an unselected row's cover")
             say("T5 cover|stock-way=" + (s.playing ? "selects and previews" : "selects only"))
-            check(s.cur === "4" && s.playing && s.listening === "4", "T5 a cover tap selects the row and previews it, as stock", "cur=" + s.cur + " playing=" + s.playing)
+            check(s.cur === String(ib) && s.playing && s.listening === String(ib), "T5 a cover tap selects the row and previews it, as stock", "cur=" + s.cur + " playing=" + s.playing)
         } else if (name === "T6") {
-            // Live: the switch row's own call (stream-sync), then T1 on another unselected row.
-            const r = rowAt(5)
-            if (t === 0) { stopPreview(); setCurrent(0); mainItem.scCall("tapWaveformToPreview=" + (modeOn ? 0 : 1)); return }
+            // Live: the switch row's own call (stream-sync), then T1 again (A unselected, B selected).
+            const r = rowAt(ia)
+            if (t === 0) { stopPreview(); setCurrent(ib); mainItem.scCall("tapWaveformToPreview=" + (modeOn ? 0 : 1)); return }
             if (t < 100) {
                 if (t < tapAt) return
                 if (mainItem.scTapWaveformToPreview === modeOn) {
@@ -390,8 +395,8 @@ Item {
             }
             if (t < 100 + readAt - tapAt) return
             const s = snapshot("T6 after tap on an unselected row's waveform, setting switched live to " + flag())
-            check(s.cur === "5", "T6 the tap selects the row", "cur=" + s.cur)
-            if (!modeOn) check(s.playing && s.listening === "5", "T6 off->on live: the tap previews without a restart", "playing=" + s.playing)
+            check(s.cur === String(ia), "T6 the tap selects the row", "cur=" + s.cur)
+            if (!modeOn) check(s.playing && s.listening === String(ia), "T6 off->on live: the tap previews without a restart", "playing=" + s.playing)
             else check(!s.playing, "T6 on->off live: the tap only selects, without a restart", "playing=" + s.playing)
         }
         sc++
