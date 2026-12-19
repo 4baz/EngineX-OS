@@ -318,7 +318,7 @@ SH
         echo 0 > "$R/proc/sys/$k"
     done
     # Engine aborts without the deck's serial IRQ ("No IRQ matching 'ttyS0'") and pins it to CPU 0.
-    printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n 42:        100     GICv2  32 Level     dwc3\n' > "$R/run/gate/interrupts"
+    printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n 42:        100     GICv2  32 Level     dwc3\n 43:        100     GICv2  32 Level     fea10000.dma-controller\n' > "$R/run/gate/interrupts"
     mount --bind "$R/run/gate/interrupts" "$R/proc/interrupts"
     mount -t tmpfs tmpfs "$R/proc/irq"
     mkdir "$R/proc/irq/41"
@@ -327,6 +327,9 @@ SH
     mkdir "$R/proc/irq/42"
     printf 'f\n' > "$R/proc/irq/42/smp_affinity"
     printf '0-3\n' > "$R/proc/irq/42/smp_affinity_list"
+    mkdir "$R/proc/irq/43"
+    printf 'f\n' > "$R/proc/irq/43/smp_affinity"
+    printf '0-3\n' > "$R/proc/irq/43/smp_affinity_list"
     mkdir -p "$R/run/dbus" "$R/tmp"
     local B=/data/enginex/bundle
 
