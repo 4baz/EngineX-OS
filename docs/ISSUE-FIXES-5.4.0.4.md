@@ -43,6 +43,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **r2: a second-generation Factory Reset equals the stock reset; EngineX stays installed as a fresh install** | `engine_ui_hook.c` (Factory Reset hook, service stop check and retry), `test_gen2_img.c` | 752 | `0535f6252`, `6b6725f31` (lane `36d49e0b7`, `93102e3ea`); hook binaries `2c42edd9d` (section 7) | reset on a deck owed (gap entry 59) |
 | **r2: a Mod EngineX quarantined by itself is shown in the Web Console with its error** | `pkg/webui` (`mods.go`, `index.html`) | 753 | `8dd3c304b` (lane `eea331d84`, section 7) | - |
 | **r2: #339 closing Bluetooth audio with the on-screen X gives the deck's platter back (stock's "-1" release, all models)** | `build_packs.py`, `test_ui_mod.py`; sandbox tools `jog-midi-probe.qml`, `fake-bluez.py`, `jog-scratch-sandbox.sh` (not packaged) | 754 | `cae4c385b` (lane `9c54b7aeb`); tooling `01b293487`, `995d9aed0` (lane `23fd42f7f`, `aff64e52f`) (section 7) | JP07 / JC11 real-Engine renders; the X on a deck owed |
+| **r2: the startup film plays on every deck: Engine's unlock-to-boot state (true before the splash exists) no longer cuts it to the finale, and the stock hand-over waits for the finale** | `splash_anim.py`, `build_packs.py` (`SplashScreen.qml` hand-over), `test_boot_anim.py` | 755 | lane `bootfilm-real-deck` | the film on a deck owed |
 
 ## 1b. Deferred to the next update
 

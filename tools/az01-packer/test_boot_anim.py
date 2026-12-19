@@ -245,6 +245,150 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         self.assertEqual(qml.count(chooser), 2)
         self.assertEqual(qml.count("if (!scBootView.vidUnlocked) { scBootView.vidEndedNormally = true; scBootView.vidDone = true }"), 2)
 
+    @staticmethod
+    def _js(expr: str) -> str:
+        """A QML/JS boolean expression of the boot view as Python (the few operators the generator uses)."""
+        e = expr.replace("PlanckGUI.views.splashScreenController.viewModel.isUnlocked", "isUnlocked")
+        e = e.replace("scBootAnimLoader.item.", "item_").replace("scBootAnimLoader.", "loader_").replace("scBootView.", "")
+        e = e.replace("Loader.Error", "'Error'").replace("Image.Error", "'Error'").replace("Image.Ready", "'Ready'")
+        e = e.replace("!==", " != ").replace("===", " == ").replace("&&", " and ").replace("||", " or ")
+        e = re.sub(r"!(?!=)", " not ", e)
+        return e.replace("true", "True").replace("false", "False").replace("null", "None")
+
+    def test_film_plays_when_engine_is_unlocked_before_the_boot_view_exists(self):
+        # Real 5.4.0.4 Engine (JP07 sandbox, uncapped and at 72 % and 25 % CPU quotas, 2026-12-19): Engine's
+        # splashScreenController.viewModel.isUnlocked is the unlock-to-boot state (stock main.qml only arms its timers
+        # when Config.device.unlockToBoot), true from the start on every deck without unlock-to-boot, and already true
+        # when EmbeddedMain creates the splash and the boot view. The view took the "Engine ready" path (3) at creation:
+        # the prologue and the film were cut within 350 ms and only the finale ("engine x" and the version) showed for
+        # the whole boot, on every model (maintainer, 5.4.0.4: "only the final enginex"). The film must be chosen at
+        # creation; only an unlock that happens while the film plays (an unlock-to-boot deck) may cut it.
+        sa = _load_mod("test_splash_anim_unlocked_at_start", SPLASH_ANIM)
+        qml = sa.build_splash_qml_snippet()
+        defs = set(re.findall(r"readonly property bool vidUnlocked: ([^\n]*)", qml))
+        self.assertEqual(len(defs), 1, defs)  # landscape and portrait alike
+        vid_unlocked = self._js(defs.pop())
+        plain = dict(re.findall(r"\n\t*property bool (\w+): (true|false)\n", qml))
+        completed = set(re.findall(r"\n\t{5}Component\.onCompleted: ([^\n]*)", qml))
+        self.assertEqual(len(completed), 1, completed)
+        on_completed = completed.pop().strip()
+        if on_completed.startswith("{"):
+            on_completed = on_completed[1:-1]
+        gates = {}
+        for anim_id in ("scBootVidDelayGate", "scBootVidHoldFade", "scBootVidEarlyCut", "scPrologueVidHide", "scPrologueEarlyCut"):
+            exprs = set(re.findall(rf"id: {anim_id}\n\s*(?:target:[^\n]*running: ([^;\n]*)|[^\n]*\n\s*running: ([^\n]*))", qml))
+            exprs = {a or b for a, b in exprs}
+            self.assertEqual(len(exprs), 1, (anim_id, exprs))
+            gates[anim_id] = self._js(exprs.pop())
+
+        def boot(unlocked_at_start, video, events=()):
+            st = dict(isUnlocked=unlocked_at_start, animActive=False, vidReady=video == "ready", vidFailed=video == "failed",
+                      vidDone=False, vidEndedNormally=False, finalePath=0)
+            st.update({k: v == "true" for k, v in plain.items() if k not in st})
+
+            def val(expr):
+                s = dict(st)
+                s["vidUnlocked"] = bool(eval(vid_unlocked, {"__builtins__": {}}, s))
+                s["vidActive"] = s["animActive"] and s["vidReady"] and not s["vidDone"]
+                return bool(eval(expr, {"__builtins__": {}}, s)) if expr is not None else s
+
+            def pick():  # scPickFinalePath (FINALE_PATH_QML), mirrored as in the test above
+                s = val(None)
+                if not s["animActive"]:
+                    return
+                if s["vidUnlocked"] and not s["vidEndedNormally"]:
+                    st["finalePath"] = 3
+                    return
+                if st["finalePath"] != 0:
+                    return
+                if s["vidReady"]:
+                    st["finalePath"] = 1
+                elif s["vidFailed"]:
+                    st["finalePath"] = 2
+
+            # Creation: the bindings evaluate (animActive turns true, onAnimActiveChanged picks), then onCompleted runs.
+            st["animActive"] = True
+            pick()
+            for stmt in (s.strip() for s in on_completed.split(";") if s.strip()):
+                if stmt == "scPickFinalePath()":
+                    pick()
+                else:
+                    name, rhs = (x.strip() for x in stmt.split("=", 1))
+                    st[name] = bool(eval(self._js(rhs), {"__builtins__": {}}, val(None)))
+            for name, value in events:  # later changes; vidUnlocked changes re-pick
+                before = val(None)["vidUnlocked"]
+                st[name] = value
+                if name in ("animActive", "vidReady", "vidFailed") or val(None)["vidUnlocked"] != before:
+                    pick()
+            return st, {a: val(g) for a, g in gates.items()}
+
+        # Every deck without unlock-to-boot: Engine unlocked before the view exists, and it stays unlocked.
+        st, run = boot(True, "ready")
+        self.assertEqual(st["finalePath"], 1, "the film path, not the Engine-ready cut")
+        self.assertTrue(run["scBootVidDelayGate"] and run["scBootVidHoldFade"] and run["scPrologueVidHide"], run)
+        self.assertFalse(run["scBootVidEarlyCut"] or run["scPrologueEarlyCut"], run)
+        st, _ = boot(True, "failed")
+        self.assertEqual(st["finalePath"], 2, "no clip: the no-film finale, not the Engine-ready cut")
+        # An unlock-to-boot deck that is unlocked while the film plays still cuts to the finale.
+        st, run = boot(False, "ready", [("isUnlocked", True)])
+        self.assertEqual(st["finalePath"], 3)
+        self.assertTrue(run["scBootVidEarlyCut"] and run["scPrologueEarlyCut"], run)
+        self.assertFalse(run["scBootVidHoldFade"], run)
+        st, run = boot(False, "ready")
+        self.assertEqual(st["finalePath"], 1)
+        self.assertFalse(run["scBootVidEarlyCut"], run)
+
+    def test_stock_hand_over_waits_for_the_finale(self):
+        # Same captures: the stock hand-over (`SequentialAnimation { running: isUnlocked }`: 0.5 s pause, 2 s fade,
+        # then the splash loader goes inactive) was running from the view's creation, so it took the splash away as
+        # soon as Engine's GUI thread was free, wherever the film was. It now also waits until the boot view has shown
+        # its finale (title and version in), with a render-timeline cap in the view and a wall-clock cap in the
+        # stock part (60 s) for a scene whose render thread never runs.
+        sa = _load_mod("test_splash_anim_handover", SPLASH_ANIM)
+        qml = sa.build_splash_qml_snippet()
+        ready = set(re.findall(r"readonly property bool handOverReady: ([^\n]*)", qml))
+        self.assertEqual(len(ready), 1, ready)
+        ready_expr = self._js(ready.pop())
+
+        def hand_over(item=True, **kw):
+            s = dict(loader_active=True, loader_status="Ready", loader_item=object() if item else None,
+                     item_bgFailed=False, item_animActive=True, item_finaleShown=False)
+            s.update(kw)
+            return bool(eval(ready_expr, {"__builtins__": {}}, s))
+
+        self.assertFalse(hand_over(), "the film is still playing: hold the stock hand-over")
+        self.assertFalse(hand_over(item=False, loader_status="Null"), "the view is being created: no hand-over yet")
+        self.assertTrue(hand_over(item_finaleShown=True))
+        self.assertTrue(hand_over(loader_active=False), "the stock acknowledgement screen or no animation: stock hand-over")
+        self.assertTrue(hand_over(loader_status="Error"))
+        self.assertTrue(hand_over(item_bgFailed=True))
+        self.assertTrue(hand_over(item_animActive=False))
+        # finaleShown: false at creation, set when the version badge (or the title) of every path is in, and by the
+        # render-thread cap, in both layouts
+        self.assertEqual(qml.count("\t\t\t\t\tproperty bool finaleShown: false\n"), 2)
+        for anim_id in ("scVersionNormalIn", "scVersionFallbackIn", "scVersionEarlyIn", "scHandOverClock"):
+            blocks = re.findall(rf"id: {anim_id}\n(?:\s*[^\n]*\n){{0,3}}?\s*onFinished: ([^\n]*)", qml)
+            self.assertEqual(blocks, ["scBootView.finaleShown = true"] * 2, anim_id)
+        clock = re.findall(r"id: scHandOverClock\n\s*target: (\w+); from: 0; to: 1; duration: (\d+); running: ([^\n]*)", qml)
+        self.assertEqual(len(clock), 2, clock)
+        for target, dur, running in clock:
+            self.assertIn(f"id: {target};", qml)
+            self.assertEqual(running, "scBootView.animActive")
+            self.assertGreater(int(dur), 18700)  # after the film path's badge (18.2-18.7 s)
+            self.assertLess(int(dur), 30000)
+        # The stock SequentialAnimation waits for it; a wall-clock cap guards a scene that never renders.
+        bp = _load_mod("test_bp_splash_handover", BUILD_PACKS)
+        edits = dict(bp.edits(False))[bp.ROOT + "Items/SplashScreen.qml"]
+        stock = [(o, n) for o, n in edits if "running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n" in o]
+        self.assertEqual(len(stock), 1, "one edit of the stock hand-over")
+        old, new = stock[0]
+        self.assertIn("SequentialAnimation {", old)
+        self.assertIn("running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked && (scBootAnim.handOverReady || scHandOverCap.expired)\n", new)
+        cap = re.search(r"Timer \{\s*id: scHandOverCap\s*property bool expired: false\s*interval: (\d+); running: true\s*onTriggered: expired = true\s*\}", new)
+        self.assertIsNotNone(cap, new)
+        self.assertEqual(int(cap[1]), 60000)
+        self.assertLess(new.index("Timer {"), new.index("SequentialAnimation {"))
+
     def test_generated_qml_is_flat_gpu_bezier_only_and_dual_orientation(self):
         self.assertTrue(SPLASH_ANIM.is_file(), "tools/ui-mod/splash_anim.py missing")
         sa = _load_mod("test_splash_anim_qml", SPLASH_ANIM)
@@ -378,6 +522,11 @@ class BootAnimationPlumbingTest(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             qml = (out / "en/Skins/Embedded/Items/SplashScreen.qml").read_text(encoding="utf-8")
+            # The stock hand-over waits for the boot view's finale (5.4.0.4 real Engine: isUnlocked is true at creation).
+            gated = "running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked && (scBootAnim.handOverReady || scHandOverCap.expired)\n"
+            self.assertEqual(qml.count(gated), 1)
+            self.assertNotIn("running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n", qml)
+            self.assertIn("id: scHandOverCap", qml.split("id: overlay", 1)[1])
             self.assertIn("import QtQuick 2.15", qml)
             self.assertIn('objectName: "EngineX_BootAnimation"', qml)
             self.assertIn("scBootAnimLandscape", qml)
