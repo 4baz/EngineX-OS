@@ -299,7 +299,7 @@ static void test_a64_pc_relative_relocator(void) {
     uint32_t out[64] = {0};
     assert(a64_relocate_prologue((uintptr_t)src, src, out, 64) > 0);
     assert(out[0] == 0x58000040u); /* ADR x0 keeps x0 as the destination */
-    assert(a64_is_bcond(out[3]) && (out[3] & 0xfu) == 1u);
+    assert(a64_is_bcond(out[4]) && (out[4] & 0xfu) == 1u);
     assert(a64_reloc_words(0x1c000000u) == 0); /* SIMD literal: fail closed */
     assert(a64_reloc_words(0x94000000u) == 0); /* BL: link semantics are not copied */
     assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x34000010,0,0,0}, out, 64) == 0); /* CBZ x16 */
@@ -315,48 +315,149 @@ static void test_a64_pc_relative_relocator(void) {
     puts("AZ04 AArch64 PC-relative trampoline relocation: ADR/B.cond/CBZ/LDR rewritten, SIMD literal refused: PASS");
 }
 
+static void test_a64_ip_liveness_table(void) {
+    static const uint32_t shipped[][4] = {
+        {0xd503233f,0xd10243ff,0xa9037bfd,0x9100c3fd}, /* SQLite opendb */
+        {0xd503245f,0xa9418805,0xf9401403,0x9341fc64}, /* DSP event */
+        {0xd503233f,0xa9ba7bfd,0x910003fd,0xa90153f3}, /* DSP common */
+        {0xd503233f,0xa9b87bfd,0x910003fd,0xa90153f3}, /* DSP flanger */
+        {0xd503233f,0xa9bd7bfd,0x910003fd,0xa90153f3}, /* CFX value */
+        {0xd503233f,0xa9bc7bfd,0x910003fd,0xa90153f3}, /* CFX process */
+        {0xd503233f,0xa9be7bfd,0xaa0003e1,0x910003fd}, /* Stems canUse */
+        {0xd503233f,0xd10343ff,0xa9067bfd,0x910183fd}, /* Track Gain */
+        {0xd503233f,0xd10203ff,0xa9037bfd,0x9100c3fd}, /* Bluetooth */
+        {0xd503233f,0xa9ba7bfd,0x52800003,0x910003fd}, /* reset UUID */
+        {0xd503233f,0xa9ba7bfd,0xd282040d,0x910003fd}, /* recorder */
+    };
+    for (unsigned i = 0; i < sizeof shipped / sizeof *shipped; i++)
+        for (unsigned j = 0; j < 4; j++) assert(!a64_uses_ip(shipped[i][j]));
+    assert(a64_uses_ip(0x34000010u)); /* CBZ w16 */
+    assert(a64_uses_ip(0x36000031u)); /* TBZ w17 */
+    assert(a64_uses_ip(0x91000210u)); /* ADD x16,x16,#0 */
+    assert(a64_uses_ip(0xf9400211u)); /* LDR x17,[x16] */
+    puts("AZ04 IP0/IP1 liveness: shipped prologues allowed, x16/x17 live cases refused: PASS");
+}
+
 static uint32_t call_u32(uint32_t value, void *p) {
-    uint32_t out;
-    __asm__ volatile("mov w0, %w1\n\tblr %2\n\tmov %w0, w0" : "=r"(out) : "r"(value), "r"(p)
-                     : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc");
-    return out;
+    return ((uint32_t (*)(uint32_t))p)(value);
+}
+
+/* Set and check every caller-saved/callee-saved GPR which the veneer promises
+ * to preserve.  x16/x17 are deliberately omitted: they are the IP0/IP1
+ * scratch registers used by the veneer, and the destination x0 is omitted
+ * when the displaced instruction writes it. */
+static void call_preserve(void *p, uint64_t out[27]) {
+    register void *fn asm("x16") = p;
+    register uint64_t *dst asm("x17") = out;
+    __asm__ volatile(
+        "mov x1, #0x101\n\tmov x2, #0x102\n\tmov x3, #0x103\n\tmov x4, #0x104\n"
+        "mov x5, #0x105\n\tmov x6, #0x106\n\tmov x7, #0x107\n\tmov x8, #0x108\n"
+        "mov x9, #0x109\n\tmov x10, #0x10a\n\tmov x11, #0x10b\n\tmov x12, #0x10c\n"
+        "mov x13, #0x10d\n\tmov x14, #0x10e\n\tmov x15, #0x10f\n"
+        "mov x18, #0x112\n\tmov x19, #0x113\n\tmov x20, #0x114\n\tmov x21, #0x115\n"
+        "mov x22, #0x116\n\tmov x23, #0x117\n\tmov x24, #0x118\n\tmov x25, #0x119\n"
+        "mov x26, #0x11a\n\tmov x27, #0x11b\n\tmov x28, #0x11c\n\tmov x29, #0x11d\n"
+        "str x17, [sp, #-16]!\n\tblr x16\n\tldr x17, [sp], #16\n"
+        "stp x1, x2, [x17, #0]\n\tstp x3, x4, [x17, #16]\n"
+        "stp x5, x6, [x17, #32]\n\tstp x7, x8, [x17, #48]\n"
+        "stp x9, x10, [x17, #64]\n\tstp x11, x12, [x17, #80]\n"
+        "stp x13, x14, [x17, #96]\n\tstr x15, [x17, #112]\n"
+        "stp x18, x19, [x17, #120]\n\tstp x20, x21, [x17, #136]\n"
+        "stp x22, x23, [x17, #152]\n\tstp x24, x25, [x17, #168]\n"
+        "stp x26, x27, [x17, #184]\n\tstp x28, x29, [x17, #200]\n"
+        : : [fn] "r" (fn), [out] "r" (dst)
+        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+          "x12", "x13", "x14", "x15", "x18", "x19", "x20", "x21", "x22",
+          "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30", "memory", "cc");
+}
+
+static void assert_preserved(const uint64_t out[27]) {
+    static const uint64_t expected[27] = {
+        0x101,0x102,0x103,0x104,0x105,0x106,0x107,0x108,0x109,0x10a,0x10b,0x10c,0x10d,0x10e,0x10f,
+        0x112,0x113,0x114,0x115,0x116,0x117,0x118,0x119,0x11a,0x11b,0x11c,0x11d
+    };
+    for (unsigned i = 0; i < 27; i++) assert(out[i] == expected[i]);
+}
+
+static void flush_test_src(uint32_t *src) {
+    __builtin___clear_cache((char *)src, (char *)src + 0x120);
 }
 
 static void test_a64_relocator_execution(void) {
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    uint32_t *mem = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC,
+    uint32_t *mem = mmap(NULL, page * 2, PROT_READ | PROT_WRITE | PROT_EXEC,
                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(mem != MAP_FAILED);
-    uint32_t *src = mem, *fall = mem + 4, *taken = mem + 8;
-    src[1] = 0xd503201f; src[2] = 0xd503201f; src[3] = 0xd503201f;
-    fall[0] = 0x52800060; fall[1] = 0xd65f03c0; /* mov w0,#3; ret */
-    taken[0] = 0x528000e0; taken[1] = 0xd65f03c0; /* mov w0,#7; ret */
-
-    /* ADR: the relocated code must execute and return the original target. */
-    src[0] = 0x10000200; /* adr x0, +0x40 -> mem + 16 */
+    uint32_t *src = mem;
+    src[4] = 0x52800060; src[5] = 0xd65f03c0; /* fallthrough: mov w0,#3; ret */
+    src[16] = 0x528000e0; src[17] = 0xd65f03c0; /* target: mov w0,#7; ret */
     uint32_t adr[64] = {0};
-    size_t n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
     void *tr = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    assert(tr != MAP_FAILED); memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
-    assert(((uint32_t *)tr)[0] == 0x58000040u);
+    assert(tr != MAP_FAILED);
 
-    /* B.cond, CBZ and TBZ: both taken and not-taken paths execute. */
-    src[0] = 0x7100001f; src[1] = 0x540000e0; /* cmp w0,#0; b.eq +28 */
-    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n); memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+    /* ADR and ADRP execute and preserve all non-IP registers. */
+    src[4] = 0xd65f03c0; /* ret: keep the relocated destination value */
+    src[0] = 0x10000800; src[1] = src[2] = src[3] = 0xd503201f; /* adr x0,+0x100 */
+    flush_test_src(src);
+    size_t n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+    assert(((uint64_t (*)(void))tr)() == (uintptr_t)src + 0x100u);
+    { uint64_t regs[27]; call_preserve(tr, regs); assert_preserved(regs); }
+    src[0] = 0xb0000000; /* adrp x0,+0x1000 (immlo=1, immhi=0) */
+    flush_test_src(src);
+    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+    assert(((uint64_t (*)(void))tr)() == (uintptr_t)src + page);
+    { uint64_t regs[27]; call_preserve(tr, regs); assert_preserved(regs); }
+
+    /* Conditional branches: taken and not-taken outcomes for B.cond, CBZ,
+     * CBNZ, TBZ and TBNZ, with the other registers live across the veneer. */
+    src[4] = 0x52800060; /* mov w0,#3 for the fallthrough branch outcome */
+    src[0] = 0x7100001f; src[1] = 0x540001e0; /* cmp w0,#0; b.eq +0x3c */
+    src[2] = src[3] = 0xd503201f;
+    flush_test_src(src);
+    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
     assert(call_u32(0, tr) == 7 && call_u32(1, tr) == 3);
-    src[0] = 0x34000100; /* cbz w0,+32 */
-    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
-    src[0] = 0x36000100; /* tbz w0,#0,+32 */
-    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    { uint64_t regs[27]; call_preserve(tr, regs); assert_preserved(regs); }
+    const uint32_t branches[] = {0x34000200u, 0x35000200u, 0x36000200u, 0x37000200u};
+    for (unsigned i = 0; i < sizeof branches / sizeof *branches; i++) {
+        src[0] = branches[i]; src[1] = src[2] = src[3] = 0xd503201f;
+        flush_test_src(src);
+        n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+        memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+        if (i == 0) assert(call_u32(0, tr) == 7 && call_u32(1, tr) == 3);
+        if (i == 1) assert(call_u32(0, tr) == 3 && call_u32(1, tr) == 7);
+        if (i == 2) assert(call_u32(0, tr) == 7 && call_u32(1, tr) == 3);
+        if (i == 3) assert(call_u32(0, tr) == 3 && call_u32(1, tr) == 7);
+        { uint64_t regs[27]; call_preserve(tr, regs); assert_preserved(regs); }
+    }
 
-    /* B/LDR/LDRSW are structurally relocated and range/refusal checked above;
-     * the executable branch oracle is B.cond, which exercises both outcomes. */
+    /* LDR (64-bit) and LDRSW literal forms execute through their rewritten
+     * address-load plus memory-load sequence, and preserve live registers. */
+    src[4] = 0xd65f03c0; /* ret: keep the loaded destination value */
+    *(uint64_t *)((char *)src + 0x100) = 0x1122334455667788ULL;
+    src[0] = 0x58000800; src[1] = src[2] = src[3] = 0xd503201f; /* ldr x0,+0x100 */
+    flush_test_src(src);
+    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+    assert(((uint64_t (*)(void))tr)() == 0x1122334455667788ULL);
+    { uint64_t regs[27]; call_preserve(tr, regs); assert_preserved(regs); }
+    *(int32_t *)((char *)src + 0x100) = -1234;
+    src[0] = 0x98000800; /* ldrsw x0,+0x100 */
+    flush_test_src(src);
+    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+    assert(((int64_t (*)(void))tr)() == -1234);
+    { uint64_t regs[27]; call_preserve(tr, regs); assert_preserved(regs); }
+
+    /* Range/refusal checks remain explicit: BL has link semantics and is not
+     * copied, while a branch into the displaced bytes is rejected. */
     assert(a64_reloc_words(0x14000008u) == 5);
-    assert(a64_reloc_words(0x18000100u) == 5);
-    assert(a64_reloc_words(0x98000100u) == 5);
     assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x94000000,0,0,0}, adr, 64) == 0);
-    munmap(tr, page); munmap(mem, page);
-    puts("AZ04 AArch64 relocator executable classes: ADR/B.cond, CBZ/TBZ expansion, B/LDR/LDRSW ranges and BL refusal: PASS");
+    assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x34000020,0,0,0}, adr, 64) == 0);
+    munmap(tr, page); munmap(mem, page * 2);
+    puts("AZ04 AArch64 relocator executable classes: ADR/ADRP, B.cond, CBZ/CBNZ, TBZ/TBNZ, LDR/LDRSW with both outcomes and live-register checks: PASS");
 }
 
 static uchar *map_image(const char *filename, size_t *len_out) {
@@ -1585,6 +1686,7 @@ int main(int argc, char **argv) {
     test_thread_policy();
     test_resources();
     test_a64_pc_relative_relocator();
+    test_a64_ip_liveness_table();
     test_a64_relocator_execution();
     test_collision();
     test_led();
@@ -1594,5 +1696,6 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_az04(argv[i]); test_rekordbox_behavior(); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
+    puts("AZ04 native harness summary: ALL CHECKS PASS");
     return 0;
 }

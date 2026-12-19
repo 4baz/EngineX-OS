@@ -11200,12 +11200,24 @@ static int a64_is_ldr_lit(uint32_t insn) {
  * writes either register would make that scratch live, however; refuse the
  * whole site instead of guessing at register liveness. */
 static int a64_uses_ip(uint32_t insn) {
-    unsigned rd = insn & 31u, rn = (insn >> 5) & 31u, ra = (insn >> 10) & 31u,
+    unsigned rd = insn & 31u, rn = (insn >> 5) & 31u, rt2 = (insn >> 10) & 31u,
              rm = (insn >> 16) & 31u;
-    if (a64_is_b(insn) || a64_is_bcond(insn)) return 0;
-    if (a64_is_cb(insn) || a64_is_tb(insn) || a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn))
-        return rd == 16u || rd == 17u;
-    return rd == 16u || rd == 17u || rn == 16u || rn == 17u || ra == 16u || ra == 17u || rm == 16u || rm == 17u;
+    #define IP(r) ((r) == 16u || (r) == 17u)
+    if ((insn & 0xfffff000u) == 0xd5032000u) return 0; /* HINT/PAC/BTI */
+    if (a64_is_b(insn) || a64_is_bcond(insn)) return 0; /* no register operands */
+    if (a64_is_cb(insn) || a64_is_tb(insn)) return IP(rd); /* Rt is bits 4:0 */
+    if (a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn)) return IP(rd); /* Rd/Rt */
+    if ((insn & 0x1f000000u) == 0x11000000u) return IP(rd) || IP(rn); /* add/sub immediate */
+    if ((insn & 0x3a000000u) == 0x28000000u) return IP(rd) || IP(rn) || IP(rt2); /* load/store pair */
+    if ((insn & 0x3a000000u) == 0x38000000u)
+        return IP(rd) || IP(rn); /* load/store unsigned, pre/post, register offset */
+    if ((insn & 0x1f800000u) == 0x12800000u) return IP(rd); /* move-wide */
+    if ((insn & 0x1f000000u) == 0x0a000000u || (insn & 0x1f000000u) == 0x0b000000u)
+        return IP(rd) || IP(rn) || IP(rm); /* register arithmetic/logical */
+    if ((insn & 0x1f800000u) == 0x13000000u || (insn & 0x1f800000u) == 0x13800000u)
+        return IP(rd) || IP(rn); /* bitfield/extract */
+    return 1; /* unknown class: do not guess liveness */
+    #undef IP
 }
 
 static uintptr_t a64_pc_target(uint32_t insn, uintptr_t pc) {
@@ -11230,7 +11242,7 @@ static uintptr_t a64_pc_target(uint32_t insn, uintptr_t pc) {
 static unsigned a64_reloc_words(uint32_t insn) {
     if ((insn & 0xfc000000u) == 0x94000000u) return 0; /* BL: preserve x30 or refuse */
     if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) return 5;
-    if (a64_is_adr(insn) || a64_is_adrp(insn)) return 3;
+    if (a64_is_adr(insn) || a64_is_adrp(insn)) return 4;
     if (a64_is_ldr_lit(insn)) {
         /* Integer LDR/LDRSW literal forms. Other literal forms are refused rather than copied. */
         uint32_t op = insn & 0xff000000u;
@@ -11290,6 +11302,7 @@ static size_t a64_relocate_prologue(uintptr_t entry, const uint32_t *src, uint32
              * ADRP x2 is followed by LDR x2,[x2,#1808]; loading x16 here
              * leaves x2 caller-dependent and crashes on a real deck. */
             out[at++] = 0x58000000u | (2u << 5) | rd;
+            out[at++] = 0x14000003u; /* skip the two-word literal pool entry */
             memcpy(&out[at], &target, 8); at += 2;
             continue;
         }
@@ -11300,9 +11313,10 @@ static size_t a64_relocate_prologue(uintptr_t entry, const uint32_t *src, uint32
             /* rt is overwritten by the literal load, so it is the only safe
              * address scratch under the IP0/IP1 invariant above. */
             out[at++] = 0x58000000u | (2u << 5) | rt;
+            out[at++] = 0x14000003u; /* skip the two-word address literal */
+            memcpy(&out[at], &target, 8); at += 2;
             out[at++] = (op == 0x18000000u ? 0xb9400000u : op == 0x98000000u ? 0xb9800000u : 0xf9400000u) |
                         (rt << 5) | rt;
-            memcpy(&out[at], &target, 8); at += 2;
             continue;
         }
         out[at++] = insn;
