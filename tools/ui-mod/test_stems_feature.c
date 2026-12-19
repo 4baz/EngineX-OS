@@ -2574,7 +2574,7 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
     shadow_op_new = mock_op_new;
     shadow_qobj_event_sym = (void *)(uintptr_t)mock_aq_event_orig;
     shadow_qobj_connect_sym = (void *)(uintptr_t)mock_aq_connect_orig;
-    int installed = install_stream_ov_replay(base, page);
+    int installed = stream_ov_replay_a32_impl(base, page);
     assert(installed == expect_enabled);
     assert(stream_ov_replay_enabled == expect_enabled);
     assert(shadow_regrid_enabled == 0);
@@ -2808,7 +2808,7 @@ static void test_stream_ov_swap_sclive4(void) {
     *(uint32_t *)(image + wov_mc_fn + 0x04) = 0xe16d41f4u;
     *(uint32_t *)(image + wov_mc_fn + 0xe8) = 0xea0001d1u;
     *(uint32_t *)(image + wov_mc_fn + 0xec) = 0xea0001ccu;
-    assert(install_stream_ov_replay(base, page) == 0);
+    assert(stream_ov_replay_a32_impl(base, page) == 0);
     assert(stream_ov_swap_enabled == 1 && stream_ov_replay_enabled == 0);
     // Stage 2 end-of-analysis 3099-byte swap resets progressive vector on 5.3.0-sclive4.
     const char *sha = "7e5595e4d16838776a7143b800e1e6c51ee22046";
