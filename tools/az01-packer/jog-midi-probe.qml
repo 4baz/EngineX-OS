@@ -1,0 +1,487 @@
+// Sandbox only (jog-scratch-sandbox.sh with JOG_PROBE and JOG_CTLSEQ_SRC), never shipped: swapped in for QmlWarnings.qml.
+// All-in-one jog through the panel's own MIDI: controller-seq-fixture.c feeds Engine's real MIDI input, so the board's
+// stock controller assignment (JogWheel: touch note, high-speed rotation CCs; Wheel/Vinyl; Shift) handles every message
+// exactly as from the panel. A health check: playing, touch the platter, turn it forward and back (the track must
+// follow), release; paused, Shift+jog (the track must seek, on boards whose JogWheel has hasTrackSearch). Mode "@MODE@":
+//   calibrate  - which encoding of the rotation CCs moves the deck (absolute 14-bit MSB+LSB, LSB+MSB, or relative)
+//   soak       - a long seeded random sequence of things a DJ and EngineX do (Bluetooth input on a deck and closed,
+//                the WHEEL button tap/hold, Shift+WHEEL, Shift+jog, loads, Reverse Jog, grid edit, Control Center,
+//                play/pause), a health check of decks 1 and 2 after every step (@SEED@, @STEPS@)
+//   bt         - #339 with /Engine/Bluetooth/DeckNumber written directly ("", "-1", closeClicked, the BT switch)
+//   bt2        - stock's own Bluetooth calls without a device: what setChannel / closeClicked write, which values Engine takes
+//   bt3        - #339 steps through stock calls (setChannel, closeClicked, menu None, Main Out), decks 2 and 1
+//   btreal     - the same with a connected phone (JOG_FAKE_BLUEZ=1), plus the phone dropping, reconnecting, pausing
+//   btfuzz     - random stock Bluetooth actions with the phone; logs SPLIT when DeckNumber names a deck without its view
+//   btx        - the pack's real touchscreen X (BluetoothDeckInfo onClose) on decks 2 and 1, and the "" / "-1" values
+// @TRACK1@ / @TRACK2@ name the sandbox's test tracks (default jog-1.wav / jog-2.wav).
+// Lines: "JMID ..." in Engine's log; a failed check logs what the deck's controller state is at that moment.
+import QtQuick 2.12
+import QtQuick.Window 2.12
+import Planck 1.0
+
+Item {
+    id: probe
+    visible: false
+    readonly property string board: "@BOARD@"
+    readonly property string arm: "@ARM@"
+    readonly property string mode: "@MODE@"
+    readonly property int seed: Number("@SEED@") || 1
+    readonly property int stepsWanted: Number("@STEPS@") || 60
+    // The board's panel layout (stock <board>_Controller_Assignments.qml).
+    readonly property var panel: ({
+        // search: the board's JogWheel has hasTrackSearch (Shift+jog seeks); without it Shift+jog still scratches.
+        NH08: { ch: [0, 2, 3], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: true },
+        JP11: { ch: [0, 4, 5], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: true },
+        JC11: { ch: [0, 4, 5], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: false },
+        JC11S: { ch: [0, 4, 5], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: false },
+        JP21: { ch: [0, 4, 5], touch: 33, msb: 0x11, lsb: 0x31, wheel: 35, shift: 28, play: 10, cue: 9, search: false }
+    })[board] || ({ ch: [0, 2, 3], touch: 33, msb: 0x37, lsb: 0x4d, wheel: 35, shift: 28, play: 10, cue: 9, search: true })
+    // The sandbox's two test tracks (jog-scratch-sandbox.sh: jog-1/jog-2, fx-led-sandbox.sh: fxled-a/fxled-b).
+    readonly property var tracks: ["", "@TRACK1@".charAt(0) === "@" ? "jog-1.wav" : "@TRACK1@", "@TRACK2@".charAt(0) === "@" ? "jog-2.wav" : "@TRACK2@"]
+    function load(d) { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = "file:///data/music/" + tracks[d] }
+    property var steps: []
+    property int at: 0
+    property real stepAt: 0
+    property real t0: Date.now()
+    property var cnt: ({})
+    property int fails: 0
+    property int checks: 0
+    property var jogPos: [0, 8192, 8192, 8192, 8192]
+    property int rng: 1
+    property int pendingSplit: 0
+    property bool noReload: false
+
+    function say(s) { console.warn("JMID " + board + "-" + arm + "|" + s + "|") }
+    function tr(path) { const p = Planck.getProperty(path); return p ? p.translator : null }
+    function http(path) {
+        const x = new XMLHttpRequest()
+        x.open("GET", "http://127.0.0.1:8098" + path, false)
+        x.send()
+        return String(x.responseText || "")
+    }
+    function mark(l) { http("/mark?l=" + l) }
+    // The stand-in phone (fake-bluez.py, JOG_FAKE_BLUEZ=1): /disconnect, /connect, /pause, /play, /state.
+    function phone(cmd) {
+        try {
+            const x = new XMLHttpRequest()
+            x.open("GET", "http://127.0.0.1:8097/" + cmd, false)
+            x.send()
+            return String(x.responseText || "")
+        } catch (e) { return "no phone" }
+    }
+    function note(ch, n, v) { http("/note?ch=" + ch + "&note=" + n + "&vel=" + v) }
+    function cc(ch, n, v) { http("/cc?ch=" + ch + "&cc=" + n + "&val=" + v) }
+    function rand() { rng = (rng * 1103515245 + 12345) & 0x7fffffff; return rng / 0x7fffffff }
+    function posMs(d) {
+        const sr = tr("/Engine/Deck" + d + "/Track/SampleRate"), pos = tr("/Engine/Deck" + d + "/Track/TrackPosition")
+        return sr && pos && sr.value > 0 ? pos.unnormalized / sr.value * 1000 : -1
+    }
+    function lenMs(d) {
+        const sr = tr("/Engine/Deck" + d + "/Track/SampleRate"), len = tr("/Engine/Deck" + d + "/Track/TrackLength")
+        return sr && len && sr.value > 0 ? len.unnormalized / sr.value * 1000 : 0
+    }
+    // Counters on what the controller writes: Move (scratch), PhaseMove (grid edit), Touch.
+    function watch(d) {
+        for (const k of ["ExternalScratchWheelMove", "ExternalScratchWheelPhaseMove", "ExternalScratchWheelLoopInMove", "ExternalScratchWheelLoopOutMove", "ExternalScratchWheelTouch"]) {
+            const t = tr("/Engine/Deck" + d + "/" + k), key = d + k
+            if (!t) continue
+            cnt[key] = 0
+            t.valueChanged.connect(function() { probe.cnt[key] = (probe.cnt[key] || 0) + 1 })
+        }
+    }
+    function c(d, k) { return cnt[d + k] || 0 }
+    // One turn of n messages through the panel's rotation CCs, in the encoding e.
+    function turn(d, n, step, e) {
+        const ch = panel.ch[d]
+        for (let i = 0; i < n; i++) {
+            if (e === "rel") { cc(ch, panel.msb, step > 0 ? 1 : 127); continue }
+            jogPos[d] = (jogPos[d] + step + 16384) % 16384
+            const msb = jogPos[d] >> 7, lsb = jogPos[d] & 127
+            if (e === "msblsb") { cc(ch, panel.msb, msb); cc(ch, panel.lsb, lsb) }
+            else { cc(ch, panel.lsb, lsb); cc(ch, panel.msb, msb) }
+        }
+    }
+    property string enc: "msblsb"
+    // Is a beat-grid editor on screen? (the controller's grid edit follows /GUI/TrackDeckEditBPM<N>, the screen follows
+    // PlanckGUI's editor; a flag on with no editor shown would send the platter's turns to the grid, unseen).
+    function editorOpen() {
+        try {
+            const v = PlanckGUI.views
+            const loc = typeof root !== "undefined" && root && root.planckQuickView && root.planckQuickView.screenLocation !== undefined ? root.planckQuickView.screenLocation : 0
+            const ed = v && typeof v.beatGridEditor === "function" ? v.beatGridEditor(loc) : null
+            return ed ? (ed.isOpen ? 1 : 0) : "-"
+        } catch (e) { return "err" }
+    }
+    function state(d) {
+        const g = tr("/GUI/TrackDeckEditBPM" + d), ce = tr("/GUI/ShowCueEdit" + d), li = tr("/GUI/TrackDeckEditLoopIn" + d), lo = tr("/GUI/TrackDeckEditLoopOut" + d)
+        const bt = tr("/Engine/Bluetooth/DeckNumber"), en = tr("/Engine/Deck" + d + "/ExternalScratchWheelScratchEnable"), tc = tr("/Engine/Deck" + d + "/ExternalScratchWheelTouch")
+        const ad = tr("/GUI/Decks/Deck" + (d === 1 ? "Left" : "Right") + "/ActiveDeck"), line = tr("/Engine/Mixer/Channel" + d + "/Line")
+        const pl = tr("/Client/Librarian/PlaylistDeck/Active"), inv = tr("/GUI/Scripted/EngineXJogInvert" + (d === 1 ? "Left" : "Right"))
+        return "grid=" + (g && g.state ? 1 : 0) + " editor=" + editorOpen() + " cue=" + (ce && ce.state ? 1 : 0) + " loopIn=" + (li && li.state ? 1 : 0) + " loopOut=" + (lo && lo.state ? 1 : 0)
+            + " bt=" + (bt ? "'" + bt.string + "'" : "-") + " vinyl=" + (en && en.state ? 1 : 0) + " touch=" + (tc && tc.state ? 1 : 0)
+            + " active=" + (ad ? ad.string : "-") + " line=" + (line && line.state ? 1 : 0) + " playlist=" + (pl && pl.state ? 1 : 0) + " invert=" + (inv && inv.state ? 1 : 0)
+    }
+    // Health of one deck's jog, as a DJ feels it: playing, touch the platter (vinyl: the deck holds still), turn it forward
+    // and back (the track moves), let go; then paused, Shift+jog track search (the position moves). counted=false: the
+    // deck is expected to be dead (Bluetooth on it), the result is only logged.
+    function healthSteps(d, tag, counted) {
+        const D = "/Engine/Deck" + d + "/"
+        if (counted === undefined) counted = true
+        let ctx = {}
+        return [
+            [250, function() {
+                // A Bluetooth input assigned to a deck unloads its track (stock: SongLoaded goes false, the old length and
+                // position stay behind): load one first, as a DJ would.
+                const songLoaded = tr(D + "Track/SongLoaded")
+                if (songLoaded && !songLoaded.state && !probe.noReload) { load(d); probe.steps[probe.at][0] = 3500; say("NOTRACK deck" + d + " " + tag + " loaded again"); return }
+                const p = tr(D + "Play"); if (p) p.state = false
+                const len = lenMs(d); ctx.start = len > 40000 ? 20000 : len / 3; if (len > 0) tr(D + "Track/SetSongPosition").value = ctx.start / len
+            }],
+            [500, function() {
+                const len = lenMs(d); ctx.start = len > 40000 ? 20000 : len / 3; if (len > 0) tr(D + "Track/SetSongPosition").value = ctx.start / len
+                const p = tr(D + "Play"); if (p) p.state = true
+            }],
+            [400, function() { ctx.m0 = c(d, "ExternalScratchWheelMove"); ctx.p0 = c(d, "ExternalScratchWheelPhaseMove"); ctx.t0 = c(d, "ExternalScratchWheelTouch"); ctx.a = posMs(d); note(panel.ch[d], panel.touch, 127) }],
+            [200, function() { ctx.b = posMs(d); turn(d, 40, 48, enc) }],
+            [300, function() { ctx.c = posMs(d); turn(d, 40, -48, enc) }],
+            [300, function() {
+                ctx.d = posMs(d); note(panel.ch[d], panel.touch, 0)
+                const p = tr(D + "Play"); if (p) p.state = false
+            }],
+            [300, function() { ctx.e = posMs(d); note(panel.ch[d], panel.shift, 127) }],
+            [100, function() { turn(d, 30, 96, enc) }],
+            [400, function() {
+                ctx.f = posMs(d); note(panel.ch[d], panel.shift, 0)
+                // Touch: with the platter held the deck stops (it would run ~200 ms in 200 ms otherwise); the 400 ms before
+                // the touch must have played (the deck is live at all).
+                const fwd = ctx.c - ctx.b, back = ctx.d - ctx.c, search = ctx.f - ctx.e
+                const rot = fwd > 40 && back < -40
+                const srch = !panel.search || Math.abs(search) > 150
+                const ok = rot && srch
+                if (counted) { probe.checks++; if (!ok) probe.fails++ }
+                say((counted ? "CHECK " + (ok ? "PASS" : "FAIL") : "INFO " + (ok ? "live" : "dead")) + "|" + tag + "|deck" + d
+                    + " rotation=" + (rot ? "ok" : "DEAD") + " search=" + (!panel.search ? "n/a" : srch ? "ok" : "DEAD")
+                    + " fwd=" + Math.round(fwd) + " back=" + Math.round(back) + " search=" + Math.round(search) + " played=" + Math.round(ctx.a > 0 ? ctx.a - ctx.start : -1) + " len=" + Math.round(lenMs(d))
+                    + " move+" + (c(d, "ExternalScratchWheelMove") - ctx.m0) + " phase+" + (c(d, "ExternalScratchWheelPhaseMove") - ctx.p0)
+                    + " touch+" + (c(d, "ExternalScratchWheelTouch") - ctx.t0) + " " + state(d))
+                if (counted && !ok) recover(d, tag)
+            }]
+        ]
+    }
+    // The stock Bluetooth deck as Engine's C++ sees it (Planck.bluetooth, PlanckGUI.views.bluetoothSelect/bluetoothDeck).
+    function btState() {
+        try {
+            const b = Planck.bluetooth, sel = PlanckGUI.views.bluetoothSelect, bd = PlanckGUI.views.bluetoothDeck, n = tr("/Engine/Bluetooth/DeckNumber")
+            return "planck.bluetooth=" + (b ? "yes enabled=" + b.isBluetoothEnabled + " connected=" + b.isDeviceConnected : "null")
+                + " select=" + (sel ? "channels=" + JSON.stringify(sel.availableChannels) + " current=" + JSON.stringify(sel.currentChannel) : "null")
+                + " deck=" + (bd ? "deckIndex=" + bd.deckIndex + " playing=" + bd.isPlaying + " title=" + bd.trackTitle : "null")
+                + " DeckNumber=" + (n ? "'" + n.string + "'" : "-")
+        } catch (e) { return "btState error " + e }
+    }
+    function btChannel(i) {
+        const sel = PlanckGUI.views.bluetoothSelect
+        const ch = sel && sel.availableChannels ? sel.availableChannels[i] : undefined
+        say("BT setChannel [" + ch + "]")
+        if (ch !== undefined) sel.setChannel(ch)
+    }
+    function btChannelNamed(name) {
+        const sel = PlanckGUI.views.bluetoothSelect, chs = sel && sel.availableChannels ? sel.availableChannels : []
+        for (let i = 0; i < chs.length; i++) if (String(chs[i]) === name) return btChannel(i)
+        say("BT no channel [" + name + "] in " + JSON.stringify(chs))
+    }
+    // The touchscreen X itself: the deck's BluetoothDeckInfo (objectName "BluetoothDeck_Info", the pack's patched
+    // onClose) found in the window's item tree and its close() signal emitted, as a tap on X does.
+    function findItem(item, name, depth) {
+        if (!item || depth > 60) return null
+        if (item.objectName === name) return item
+        const kids = item.children || []
+        for (let i = 0; i < kids.length; i++) { const f = findItem(kids[i], name, depth + 1); if (f) return f }
+        return null
+    }
+    function tapX(d) {
+        const w = probe.Window.window, rootItem = w ? w.contentItem : null
+        const info = findItem(rootItem, "BluetoothDeck_Info", 0)
+        say("BT tap X deck" + d + " " + (info ? "found deckIndex=" + info.deckIndex : "NOT FOUND"))
+        if (info && typeof info.close === "function") info.close()
+        else btClose()
+    }
+    function btClose() { say("BT closeClicked()"); const bd = PlanckGUI.views.bluetoothDeck; if (bd) bd.closeClicked() }
+    function btSet(v) { say("BT set DeckNumber to [" + v + "]"); const n = tr("/Engine/Bluetooth/DeckNumber"); if (n) n.string = v }
+    // After a failed check: what brings the jog back? Undo one thing at a time and log it (the next checks need a working jog).
+    function recover(d, tag) {
+        const fixes = []
+        const g = tr("/GUI/TrackDeckEditBPM" + d); if (g && g.state) { g.state = false; fixes.push("grid flag off") }
+        const ce = tr("/GUI/ShowCueEdit" + d); if (ce && ce.state) { ce.state = false; fixes.push("cue edit off") }
+        for (const k of ["LoopIn", "LoopOut"]) { const t = tr("/GUI/TrackDeckEdit" + k + d); if (t && t.state) { t.state = false; fixes.push(k + " edit off") } }
+        const bt = tr("/Engine/Bluetooth/DeckNumber"); if (bt && bt.string !== "-1") { fixes.push("BT deck [" + bt.string + "] set to [-1]"); bt.string = "-1" }
+        const en = tr("/Engine/Deck" + d + "/ExternalScratchWheelScratchEnable"); if (en && !en.state) { en.state = true; fixes.push("vinyl on") }
+        note(panel.ch[d], panel.touch, 0); note(panel.ch[d], panel.shift, 0)
+        say("RECOVER|" + tag + "|deck" + d + " " + (fixes.length ? fixes.join(", ") : "nothing to undo"))
+    }
+    // What the deck holds, as Engine and the GUI see it.
+    function trackState(d) {
+        const D = "/Engine/Deck" + d + "/"
+        const g = (k) => { const t = tr(D + k); return t }
+        const sl = g("Track/SongLoaded"), ps = g("PlayState"), pl = g("Play"), sn = g("Track/SongName"), ld = g("Track/SongLoading")
+        const pos = posMs(d), len = lenMs(d)
+        return "loaded=" + (sl ? (sl.state ? 1 : 0) : "-") + " loading=" + (ld ? (ld.state ? 1 : 0) : "-") + " playState=" + (ps ? (ps.state ? 1 : 0) : "-")
+            + " play=" + (pl ? (pl.state ? 1 : 0) : "-") + " song=" + (sn ? JSON.stringify(sn.string) : "-") + " pos=" + Math.round(pos) + " len=" + Math.round(len)
+    }
+    function tinfo(d, s) { return [[50, function() { say("TRACK deck" + d + " " + s + " " + trackState(d)) }]] }
+    function health(tag) { return [].concat(healthSteps(1, tag), healthSteps(2, tag)) }
+    function info(s) { return [[50, function() { say(s + " " + btState()) }]] }
+    function ph0(cmd) { return [[50, function() { say("PHONE " + cmd + " " + phone(cmd)) }]] }
+    // #339 as reported, on deck d, through the stock Bluetooth controller where the sandbox has one, else the property.
+    function bt339(d, how) {
+        const other = d === 1 ? 2 : 1
+        let s = [[50, function() { mark("bt339-" + d + "-" + how); say("BT339 deck" + d + " " + how) }]]
+        s = s.concat(info("before"))
+        s.push([1500, function() { btSet(String(d)) }])
+        s = s.concat(info("assigned"), healthSteps(d, "bt-on-deck" + d + "-" + how, false), healthSteps(other, "bt-on-deck" + d + "-other", true))
+        if (how === "x") s.push([1000, function() { btClose() }])
+        else if (how === "x-patch") s.push([1000, function() { btSet("") ; btClose() }])
+        else if (how === "menu") s.push([1000, function() { btSet("-1") }])
+        else if (how === "toggle") s.push([1000, function() { const b = Planck.bluetooth; if (b) { b.toggleBluetoothEnabled(); b.toggleBluetoothEnabled() } }])
+        s = s.concat(info("closed"))
+        s.push([3000, function() { load(d) }])
+        s = s.concat(info("reloaded"), health("after-bt339-deck" + d + "-" + how))
+        return s
+    }
+    // The random actions; each is a list of [delay-after, fn] steps.
+    function press(ch, n, ms) { return [[ms, function() { note(ch, n, 127) }], [150, function() { note(ch, n, 0) }]] }
+    function actions() {
+        const L = panel.ch[1], R = panel.ch[2]
+        return [
+            ["wheel-tap-1", () => press(L, panel.wheel, 120)],
+            ["wheel-hold-1", () => press(L, panel.wheel, 1400)],
+            ["shift-wheel-1", () => [[60, function() { note(L, panel.shift, 127) }]].concat(press(L, panel.wheel, 120), [[150, function() { note(L, panel.shift, 0) }]])],
+            ["shift-jog-1", () => [[60, function() { note(L, panel.shift, 127) }], [200, function() { turn(1, 30, 64, enc) }], [150, function() { note(L, panel.shift, 0) }]]],
+            ["touch-only-1", () => [[400, function() { note(L, panel.touch, 127) }], [100, function() { note(L, panel.touch, 0) }]]],
+            ["play-pause-1", () => press(L, panel.play, 120).concat([[1500, function() {}]], press(L, panel.play, 120))],
+            ["play-scratch-1", () => press(L, panel.play, 120).concat([[600, function() { note(L, panel.touch, 127) }], [300, function() { turn(1, 30, -64, enc) }], [400, function() { note(L, panel.touch, 0) }]], press(L, panel.play, 120))],
+            // Bluetooth input on a deck through stock's own calls, closed by the X (the pack's onClose) or the menu.
+            ["bt-deck1-x", () => [[1500, function() { btChannelNamed("Deck 1") }], [800, function() { tapX(1) }]]],
+            ["bt-deck1-menu", () => [[1500, function() { btChannelNamed("Deck 1") }], [800, function() { btChannelNamed("None") }]]],
+            ["bt-deck2-x", () => [[1500, function() { btChannelNamed("Deck 2") }], [800, function() { tapX(2) }]]],
+            ["bt-deck1-touch-held", () => [[300, function() { note(panel.ch[1], panel.touch, 127) }], [1500, function() { btChannelNamed("Deck 1") }],
+                                           [300, function() { note(panel.ch[1], panel.touch, 0) }], [800, function() { tapX(1) }]]],
+            ["shift-held-bt-1", () => [[300, function() { note(panel.ch[1], panel.shift, 127) }], [1500, function() { btChannelNamed("Deck 1") }],
+                                       [300, function() { note(panel.ch[1], panel.shift, 0) }], [800, function() { btChannelNamed("None") }]]],
+            ["grid-open-close-1", () => [[1200, function() { tr("/GUI/TrackDeckEditBPM1").state = true }], [600, function() { tr("/GUI/TrackDeckEditBPM1").state = false }]]],
+            ["grid-open-load-1", () => [[1200, function() { tr("/GUI/TrackDeckEditBPM1").state = true }], [3000, function() { load(1) }]]],
+            ["load-1", () => [[3000, function() { load(1) }]]],
+            ["load-2", () => [[3000, function() { load(2) }]]],
+            ["reverse-jog-left-on-off", () => [[1200, function() { const r = tr("/GUI/Scripted/EngineXJogInvertLeft"), y = tr("/GUI/Scripted/EngineXJogInvertReady"); if (y) y.state = true; if (r) r.state = true }],
+                                               [600, function() { const r = tr("/GUI/Scripted/EngineXJogInvertLeft"); if (r) r.state = false }]]],
+            ["control-center-1", () => [[800, function() { const p = tr("/GUI/ShowControlCenter"); if (p) p.state = true }], [800, function() { const p = tr("/GUI/ShowControlCenter"); if (p) p.state = false }]]],
+            ["browse-open-close", () => [[800, function() { const p = tr("/GUI/ShowBrowseView"); if (p) p.state = true }], [800, function() { const p = tr("/GUI/ShowBrowseView"); if (p) p.state = false }]]],
+            ["shift-hold-long", () => [[2500, function() { note(L, panel.shift, 127) }], [300, function() { note(L, panel.shift, 0) }]]],
+            ["vinyl-off-on-1", () => [[600, function() { tr("/Engine/Deck1/ExternalScratchWheelScratchEnable").state = false }], [600, function() { tr("/Engine/Deck1/ExternalScratchWheelScratchEnable").state = true }]]]
+        ]
+    }
+
+    function loadSteps() {
+        return [
+            [6000, function() { const cl = tr("/GUI/CloseDialogs"); if (cl) cl.state = true; say("BOOT product=" + Config.device.name); watch(1); watch(2) }],
+            [500, function() { for (let d = 1; d <= 2; d++) { const p = tr("/Engine/Deck" + d + "/Play"); if (p) p.state = false }
+                               load(1) }],
+            [3000, function() { load(2) }],
+            [3000, function() {
+                const l1 = tr("/Engine/Deck1/Track/SongLoaded"), l2 = tr("/Engine/Deck2/Track/SongLoaded")
+                say("LOADED " + (l1 && l1.state ? 1 : 0) + (l2 && l2.state ? 1 : 0) + " deck1 " + state(1) + " | deck2 " + state(2))
+                for (const ch of [0, 1]) { cc(ch, 14, 127); cc(ch, 3, 64) }
+            }]
+        ]
+    }
+
+    Component.onCompleted: {
+        rng = seed
+        let s = loadSteps()
+        if (mode === "bt2") {
+            // Stock's own Bluetooth API without a device: what writes DeckNumber, what clears it, which values it takes.
+            const step = (ms, f, tag) => [[ms, function() { f(); }], [50, function() { say("AFTER " + tag + " " + btState()) }]]
+            s = s.concat(info("boot"), health("boot"))
+            s = s.concat(step(1500, () => btChannelNamed("Deck 2"), "setChannel-deck2"), healthSteps(2, "channel-deck2", false))
+            s = s.concat(step(1500, () => btClose(), "closeClicked"))
+            s = s.concat(step(1500, () => btChannelNamed("None"), "setChannel-none"))
+            s = s.concat(step(1500, () => btChannelNamed("Deck 1"), "setChannel-deck1"))
+            s = s.concat(step(1500, () => { const b = Planck.bluetooth; if (b) b.toggleBluetoothEnabled() }, "toggle-enabled-1"))
+            s = s.concat(step(1500, () => { const b = Planck.bluetooth; if (b) b.toggleBluetoothEnabled() }, "toggle-enabled-2"))
+            s = s.concat(step(1500, () => btChannelNamed("Main Out"), "setChannel-main"))
+            s = s.concat(step(1500, () => btChannelNamed("None"), "setChannel-none-2"))
+            for (const v of ["2", "", "-1", "2", "0", "-1", "1", "none", "-1"]) s = s.concat(step(600, () => btSet(v), "set-" + (v === "" ? "empty" : v)))
+            s = s.concat(health("after-values"))
+            // Left on Bluetooth for JOG_RESTART=1: does the assignment survive a restart?
+            s = s.concat(step(1000, () => btChannelNamed("Deck 2"), "leave-channel-deck2"), step(1000, () => btSet("2"), "leave-decknumber-2"))
+        } else if (mode === "bt3") {
+            // #339 through stock's own calls: Bluetooth input assigned to the deck (setChannel), closed by the X
+            // (closeClicked) or the menu (setChannel None), a local track loaded (before or after the close), then the jog.
+            s = s.concat(info("boot"), health("boot"))
+            for (const d of [2, 1]) {
+                const other = d === 1 ? 2 : 1, deckName = "Deck " + d
+                for (const v of ["x", "menu", "load-while-assigned-x", "turned-while-assigned-x", "touch-held-x", "main-out"]) {
+                    s.push([50, function() { mark("bt3-" + d + "-" + v); say("BT3 deck" + d + " " + v) }])
+                    s.push([1500, function() { btChannelNamed(deckName) }])
+                    s = s.concat(info("assigned"), healthSteps(other, "assigned-deck" + d + "-other", true))
+                    if (v === "load-while-assigned-x") s.push([3000, function() { load(d) }])
+                    if (v === "turned-while-assigned-x") s.push([400, function() { note(panel.ch[d], panel.touch, 127); turn(d, 60, 120, enc); note(panel.ch[d], panel.touch, 0) }])
+                    if (v === "touch-held-x") s.push([300, function() { note(panel.ch[d], panel.touch, 127) }])
+                    if (v === "menu") s.push([1000, function() { btChannelNamed("None") }])
+                    else if (v === "main-out") s.push([1000, function() { btChannelNamed("Main Out") }], [1000, function() { btChannelNamed("None") }])
+                    else s.push([1000, function() { btClose() }])
+                    if (v === "touch-held-x") s.push([300, function() { note(panel.ch[d], panel.touch, 0) }])
+                    s = s.concat(info("closed"))
+                    if (v !== "load-while-assigned-x") s.push([3000, function() { load(d) }])
+                    s = s.concat(info("reloaded"), health("after-" + d + "-" + v))
+                }
+            }
+        } else if (mode === "btreal") {
+            // #339 with a connected phone (stand-in BlueZ): the deck really is the Bluetooth deck while the phone plays.
+            const ph = (cmd) => [[50, function() { say("PHONE " + cmd + " " + phone(cmd)) }]]
+            s = s.concat(ph("state"), info("boot"))
+            s.push([3000, function() { const b = Planck.bluetooth; if (b && !b.isBluetoothEnabled) { say("BT enable"); b.toggleBluetoothEnabled() } }])
+            s = s.concat(info("enabled"), health("boot"))
+            for (const d of [2, 1]) {
+                const deckName = "Deck " + d
+                for (const v of ["x", "menu", "phone-drop", "phone-drop-reconnect-x", "phone-pause-x"]) {
+                    s.push([50, function() { mark("btreal-" + d + "-" + v); say("BTREAL deck" + d + " " + v) }])
+                    s = s.concat(ph("connect"), ph("play"))
+                    s.push([3000, function() { btChannelNamed(deckName) }])
+                    s = s.concat(info("assigned"), healthSteps(d, "assigned-deck" + d, false))
+                    if (v === "x") s.push([1500, function() { btClose() }])
+                    else if (v === "menu") s.push([1500, function() { btChannelNamed("None") }])
+                    else if (v === "phone-drop") {
+                        s.push([3000, function() { say("PHONE disconnect " + phone("disconnect")) }])
+                        s = s.concat(info("dropped"))
+                        s.push([3000, function() { load(d) }])
+                        s = s.concat(info("dropped-reloaded"), health("after-drop-" + d))
+                        s.push([3000, function() { say("PHONE connect " + phone("connect")) }])
+                        s = s.concat(info("reconnected"))
+                        s.push([1500, function() { btClose() }])
+                    } else if (v === "phone-drop-reconnect-x") {
+                        s.push([3000, function() { say("PHONE disconnect " + phone("disconnect")) }], [3000, function() { say("PHONE connect " + phone("connect")) }])
+                        s = s.concat(info("reconnected"))
+                        s.push([1500, function() { btClose() }])
+                    } else if (v === "phone-pause-x") {
+                        s.push([2000, function() { say("PHONE pause " + phone("pause")) }], [1500, function() { btClose() }])
+                    }
+                    s = s.concat(info("closed"), ph("state"))
+                    s.push([3000, function() { load(d) }])
+                    s = s.concat(info("reloaded"), health("after-" + d + "-" + v))
+                }
+            }
+            // Left for JOG_RESTART=1: deck 2 on Bluetooth, the phone connected (the restarted run logs what came back).
+            s = s.concat(ph("connect"), ph("play"))
+            s.push([3000, function() { btChannelNamed("Deck 2") }])
+            s = s.concat(info("left-for-restart"))
+        } else if (mode === "btfuzz") {
+            // Random walks through stock's Bluetooth controls with a connected phone. After every step, the split that
+            // kills a jog with nothing on screen: DeckNumber names a deck that does not show the Bluetooth deck
+            // (bluetoothDeck.deckIndex). A split is checked with the jog (health) and logged as SPLIT.
+            const acts = [
+                ["assign-1", () => btChannelNamed("Deck 1")], ["assign-2", () => btChannelNamed("Deck 2")],
+                ["main-out", () => btChannelNamed("Main Out")], ["menu-none", () => btChannelNamed("None")],
+                ["x", () => btClose()], ["phone-drop", () => phone("disconnect")], ["phone-connect", () => phone("connect")],
+                ["phone-pause", () => phone("pause")], ["phone-play", () => phone("play")],
+                ["load-1", () => load(1)], ["load-2", () => load(2)],
+                ["bt-switch", () => { const b = Planck.bluetooth; if (b) b.toggleBluetoothEnabled() }]
+            ]
+            s = s.concat(ph0("state"), info("boot"))
+            s.push([3000, function() { const b = Planck.bluetooth; if (b && !b.isBluetoothEnabled) b.toggleBluetoothEnabled() }])
+            s = s.concat(health("boot"))
+            for (let i = 0; i < stepsWanted; i++) {
+                const a = acts[Math.floor(rand() * acts.length)], n = i + 1
+                s.push([2500, function() { mark("fuzz" + n + "-" + a[0]); a[1]() }])
+                s.push([50, function() {
+                    const bd = PlanckGUI.views.bluetoothDeck, dn = tr("/Engine/Bluetooth/DeckNumber")
+                    const num = dn ? dn.string : "?", view = bd ? bd.deckIndex : -9
+                    const split = (num === "1" || num === "2") && String(view) !== num
+                    say((split ? "SPLIT " : "STEP ") + n + " " + a[0] + " " + btState())
+                    if (split) {
+                        // Check the jog of the deck the number names, then leave the split as it is (the walk goes on).
+                        probe.pendingSplit = Number(num)
+                    }
+                }])
+                s.push([10, function() {
+                    if (!probe.pendingSplit) return
+                    const d = probe.pendingSplit
+                    probe.pendingSplit = 0
+                    // Inline health (the step list is fixed in advance): run the steps now on the deck named.
+                    probe.steps.splice.apply(probe.steps, [probe.at + 1, 0].concat(
+                        [[3000, function() { load(d) }]], healthSteps(d, "split-" + n, true)))
+                }])
+            }
+        } else if (mode === "btfreeze") {
+            // Bluetooth input on a deck closed by the X (or the menu), then NO new load: is the deck still playable?
+            // Then the same track loaded again, then the other test track.
+            s = s.concat(info("boot"), health("boot"))
+            for (const d of [1, 2]) for (const how of ["x", "menu"]) {
+                const deckName = "Deck " + d, other = d === 1 ? 2 : 1
+                s.push([50, function() { mark("freeze-" + d + "-" + how); say("FREEZE deck" + d + " " + how) }])
+                s = s.concat(tinfo(d, "before"))
+                s.push([3000, function() { btChannelNamed(deckName) }])
+                s = s.concat(tinfo(d, "assigned"), info("assigned"))
+                s.push([1500, function() { if (how === "x") tapX(d); else btChannelNamed("None") }])
+                s = s.concat(tinfo(d, "closed"), info("closed"))
+                s.push([1000, function() { probe.noReload = true }])
+                s = s.concat(healthSteps(d, "closed-no-load-" + d + "-" + how, true))
+                s.push([50, function() { probe.noReload = false }])
+                s = s.concat(tinfo(d, "after-check"))
+                s.push([3000, function() { load(d) }])
+                s = s.concat(tinfo(d, "same-track-loaded"), healthSteps(d, "same-track-" + d + "-" + how, true))
+                s.push([3000, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = "file:///data/music/" + tracks[other] }])
+                s = s.concat(tinfo(d, "other-track-loaded"), healthSteps(d, "other-track-" + d + "-" + how, true))
+                s.push([3000, function() { load(d) }])
+            }
+        } else if (mode === "btx") {
+            // #339 steps with the real touchscreen X (the pack's BluetoothDeckInfo.onClose), each deck, then the jog;
+            // plus the property check the first fix relied on: does Engine take "" / "-1" for DeckNumber?
+            s = s.concat(info("boot"), health("boot"))
+            for (const d of [2, 1]) {
+                const deckName = "Deck " + d
+                s.push([50, function() { mark("btx-" + d); say("BTX deck" + d) }])
+                s.push([3000, function() { btChannelNamed(deckName) }])
+                s = s.concat(info("assigned"), healthSteps(d, "assigned-deck" + d, false))
+                s.push([1500, function() { tapX(d) }])
+                s = s.concat(info("closed"))
+                s.push([3000, function() { load(d) }])
+                s = s.concat(info("reloaded"), health("after-x-" + d))
+            }
+            for (const v of ["", "-1"]) {
+                s.push([600, function() { btSet("2") }], [600, function() { btSet(v) }])
+                s = s.concat(info("value-" + (v || "empty")), healthSteps(2, "value-" + (v || "empty"), v === "-1"))
+                s.push([600, function() { btSet("-1") }])
+            }
+        } else if (mode === "bt") {
+            s = s.concat(info("boot"), health("baseline"))
+            for (const d of [2, 1]) for (const how of ["x", "x-patch", "menu", "toggle"]) s = s.concat(bt339(d, how))
+        } else if (mode === "calibrate") {
+            for (const e of ["msblsb", "lsbmsb", "rel"]) {
+                s = s.concat([[50, function() { probe.enc = e; mark("enc-" + e); say("ENC " + e) }]], healthSteps(1, "enc-" + e))
+            }
+        } else {
+            s = s.concat(health("baseline"))
+            const acts = actions()
+            for (let i = 0; i < stepsWanted; i++) {
+                const a = acts[Math.floor(rand() * acts.length)]
+                const name = a[0], n = i + 1
+                s = s.concat([[50, function() { mark("step" + n + "-" + name); say("STEP " + n + " " + name) }]], a[1](), health("after-" + n + "-" + name))
+            }
+        }
+        s = s.concat([[500, function() {
+            say("SUMMARY checks=" + probe.checks + " fails=" + probe.fails)
+            console.warn("JMID DONE|" + (probe.fails ? "FAIL" : "PASS") + "|" + probe.board + "-" + probe.arm + "|")
+        }], [1000, function() { Planck.quit(QuitReasons.AnalyticsChange, true) }]])
+        steps = s
+    }
+    Timer {
+        interval: 20; running: true; repeat: true
+        onTriggered: {
+            const now = Date.now()
+            if (probe.at >= probe.steps.length || now < probe.stepAt) return
+            try { probe.steps[probe.at][1]() } catch (e) { console.warn("JMID ERROR|" + probe.at + "|" + e + "|") }
+            probe.stepAt = now + probe.steps[probe.at][0]
+            probe.at++
+        }
+    }
+}

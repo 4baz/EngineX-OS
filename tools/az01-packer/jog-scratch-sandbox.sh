@@ -13,7 +13,9 @@ ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
 #   JOG_ARM=<label>                  the arm's name in the log lines (default: default)
 #   JOG_SUITE=<armhf enginex-suite>  run that stream-sync next to Engine (the pack then reads the real settings, and
 #   JOG_DVSD=<armhf enginex-dvsd>    with JOG_DVSD stream-sync supervises enginex-dvsd for the DVS decks, #333)
-#   JOG_PROBE=<probe.qml>            another probe in the same sandbox (meter-led-probe.qml: the panel's level meter LEDs)
+#   JOG_PROBE=<probe.qml>            another probe in the same sandbox (meter-led-probe.qml: the panel's level meter LEDs;
+#                                    jog-midi-probe.qml: the jog through the panel's own MIDI, JOG_PROBE_VARS="MODE=soak SEED=3 STEPS=60")
+#   JOG_PROBE_VARS='K=V ...'         fills @K@ in the probe
 #   JOG_CTLSEQ_SRC=<controller-seq-fixture.c>  the panel's ALSA sequencer stand-in (lane 5404-sclive4-leds): Engine then loads
 #                                    the board's controller assignment, every panel MIDI message goes to <dir>/<board>-trace.log
 #                                    (CTLSEQ_* pass through, for example CTLSEQ_IDENTITY)
@@ -199,14 +201,33 @@ src, out, board, arm, modules = sys.argv[1:]
 text = open(src, encoding="utf-8").read()
 mods = open(modules, encoding="utf-8").read().rstrip("\n")
 js = mods.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-for key, value in (("@BOARD@", board), ("@ARM@", arm), ("@MODULES@", js)):
+import os
+extra = [("@" + kv.split("=", 1)[0] + "@", kv.split("=", 1)[1]) for kv in os.environ.get("JOG_PROBE_VARS", "").split() if "=" in kv]
+for key, value in [("@BOARD@", board), ("@ARM@", arm), ("@MODULES@", js)] + extra:
     text = text.replace(key, value)
 open(out, "w", encoding="utf-8").write(text)
 PY
 printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
+# JOG_HOOK_DISABLE='name ...': hook features switched off for this run (/data/enginex/hook-disable.conf), e.g.
+# "bluetooth" for Engine's own Bluetooth config. ui-packs carries the probe and must stay on.
+[ -z "${JOG_HOOK_DISABLE:-}" ] || printf '%s\n' $JOG_HOOK_DISABLE > "$R/data/enginex/hook-disable.conf"
 for kv in ${JOG_SETTINGS:-}; do printf '%s\n' "$kv" >> "$R/data/enginex/ui/settings.conf"; done
 sed 's/^/  settings.conf| /' "$R/data/enginex/ui/settings.conf"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/$board-dbus.log" 2>&1 || true
+# JOG_FAKE_BLUEZ=1: a stand-in BlueZ (tools/az01-packer/fake-bluez.py, host python3 with gi) owns org.bluez on the
+# chroot's system bus: one adapter and one connected phone streaming A2DP with a playing AVRCP player. Its calls are
+# logged to $board-bluez.log; the probe drives it on 127.0.0.1:8097 (/disconnect, /connect, /pause, /play).
+bluez_pid=
+start_fake_bluez() {
+    [ "${JOG_FAKE_BLUEZ:-0}" = 1 ] || return 0
+    for _ in $(seq 50); do [ -S "$R/run/dbus/system_bus_socket" ] && break; sleep 0.1; done
+    python3 -I "$REPO/tools/az01-packer/fake-bluez.py" "$R/run/dbus/system_bus_socket" "$W/$board-bluez.log" 8097 \
+        > "$W/$board-bluez.err" 2>&1 &
+    bluez_pid=$!
+    for _ in $(seq 50); do grep -q '^.* OWN org.bluez' "$W/$board-bluez.log" 2>/dev/null && break; sleep 0.1; done
+    grep -q ' OWN org.bluez' "$W/$board-bluez.log" 2>/dev/null || { echo "fake BlueZ did not start:" >&2; cat "$W/$board-bluez.err" >&2; }
+}
+start_fake_bluez
 sync_pid=
 if [ -f "$W/suite" ]; then
     cp "$W/suite" "$R/tmp/enginex-suite"; ln -sf enginex-suite "$R/tmp/stream-sync"
@@ -240,11 +261,38 @@ timeout --kill-after=5s "${JOG_TIMEOUT:-300}s" chroot "$R" /usr/bin/env -i PATH=
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
     CTLSEQ_TRACE=/tmp/ctlseq-trace.log "${ctl_env[@]}" \
     /usr/Engine/Engine -d0 > "$log" 2>&1 || engine_rc=$?
+# JOG_RESTART=1: start Engine a second time on the same /data (what survives a reboot: Engine's saved state, the
+# stand-in phone still connected). The same probe runs again (the pack as installed; its first lines show the restored
+# state); its log is $board-engine-2.log, Engine's saved state after each run is in $board-state-1/ and -2/.
+if [ "${JOG_RESTART:-0}" = 1 ]; then
+    find "$R/data" -type f -newer "$R/data/enginex/ui/settings.conf" 2>/dev/null | sed "s|^$R||" | sort > "$W/$board-data-files.txt" || true
+    save_state() {  # Engine's own saved state after run $1 (what a reboot reads back)
+        mkdir -p "$W/$board-state-$1"
+        cp -a "$R/data/AppDataUser/AIR Music Technology/Engine/State/." "$W/$board-state-$1/" 2>/dev/null || true
+        find "$R/data/.config" -name Engine.conf -exec cp {} "$W/$board-state-$1/" \; 2>/dev/null || true
+        cp "$R/data/AppDataUser/AIR Music Technology/Engine/DeviceConfiguration.json" "$W/$board-state-$1/" 2>/dev/null || true
+    }
+    save_state 1
+    timeout --kill-after=5s "${JOG_TIMEOUT:-300}s" chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
+        LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib \
+        LD_PRELOAD=$preload SBX_CARD="$card" SBX_OUT=$outs SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 \
+        SBX_TRIGGER_FILE=/tmp/no-timecode SBX_SCENARIO_WAV=/tmp/no-timecode.wav SBX_LEAK_LOG=/tmp/capture-leak.txt \
+        QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 \
+        QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
+        CTLSEQ_TRACE=/tmp/ctlseq-trace-2.log "${ctl_env[@]}" \
+        /usr/Engine/Engine -d0 > "$W/$board-engine-2.log" 2>&1 || true
+    save_state 2
+    grep -aE 'JMID ' "$W/$board-engine-2.log" | sed 's/ *\[20[0-9T:.Z-]*\].*//; s/^\[W\] /restart| /' | cut -c1-260
+fi
 [ ! -f "$R/tmp/ctlseq-trace.log" ] || cp "$R/tmp/ctlseq-trace.log" "$W/$board-trace.log"
+if [ -n "$bluez_pid" ]; then kill "$bluez_pid" 2>/dev/null || true; wait "$bluez_pid" 2>/dev/null || true; fi
 if [ -n "$sync_pid" ]; then kill "$sync_pid" 2>/dev/null || true; wait "$sync_pid" 2>/dev/null || true; fi
 grep -aq "engine-ui-hook: Engine " "$log" || { echo "$board: the hook did not start (Engine exit $engine_rc)" >&2; exit 1; }
-grep -aE 'JOGSBX|MSPM (BOOT|MODE|LOADED|PHASE|DONE|ERROR)' "$log" | sed 's/ *\[20[0-9T:.Z-]*\].*//; s/^\[W\] //' | cut -c1-260
+grep -aE 'JOGSBX|MSPM (BOOT|MODE|LOADED|PHASE|DONE|ERROR)|JMID ' "$log" | sed 's/ *\[20[0-9T:.Z-]*\].*//; s/^\[W\] //' | cut -c1-260
 grep -a -E '^\[W\] (qrc|file):/.*(jog-|JogWheel|Wheel\.qml|Vinyl)' "$log" | sed 's/ *\[20[0-9T:.Z-]*\].*//' | sort -u | head -n 12 || true
+# jog-midi-probe.qml judges itself: "JMID DONE|PASS|" when every jog check passed.
+if grep -aq "JMID DONE|PASS|$board-$ARM|" "$log"; then echo "$board $ARM JOG_MIDI_PASS"; exit 0; fi
+if grep -aq "JMID DONE|FAIL|$board-$ARM|" "$log"; then echo "$board $ARM JOG_MIDI_FAIL"; exit 1; fi
 if [ -n "${JOG_PROBE:-}" ] && grep -aq "MSPM DONE|$board-$ARM|" "$log"; then
     # meter-led-probe.qml: the panel's level meter LEDs (VUMeter, CC 32 = channel 1, CC 33 = channel 2, status 0xBF) in
     # VU Meter Mode "Channel" must follow their own deck: both lit while both play, the playing deck's column lit and the
