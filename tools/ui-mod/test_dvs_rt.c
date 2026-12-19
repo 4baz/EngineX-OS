@@ -70,6 +70,14 @@ static void test_board_matrix(void) {
     assert(dvs_rt_parse_mode("traktor\r\n") == 3);
     assert(dvs_rt_parse_mode("pioneer") == 4);
     assert(dvs_rt_parse_mode("bogus") == 0);
+    assert(dvs_rt_capture_pair_for_deck(1) == 0u);
+    assert(dvs_rt_capture_pair_for_deck(2) == 1u);
+    assert(dvs_rt_capture_pair_for_deck(3) == 2u);
+    assert(dvs_rt_capture_pair_for_deck(4) == 3u);
+    assert(dvs_rt_is_prime4_capture_name("JC11", "hw:PRIME 4 Audio") == 1);
+    assert(dvs_rt_is_prime4_capture_name("JC11S", "plughw:PRIME 4 Audio") == 1);
+    assert(dvs_rt_is_prime4_capture_name("JC11", "hw:UAC2Gadget") == 0);
+    assert(dvs_rt_is_prime4_capture_name("JC16", "hw:PRIME 4 Audio") == 0);
 }
 
 static void test_zero_leakage_jc11_and_jp21(void) {
@@ -122,8 +130,10 @@ static void test_zero_leakage_jc11_and_jp21(void) {
         assert(multi[i * 4 + 2] == 0);
         assert(multi[i * 4 + 3] == 0);
     }
-    assert(dvs_rt_pop(&g_ring, popped, &nf, &rate) == 1);
+    uint16_t pair_peaks[4] = {0, 0, 0, 0};
+    assert(dvs_rt_pop_with_peaks(&g_ring, popped, &nf, &rate, pair_peaks) == 1);
     assert(nf == 64 && rate == 44100 && popped[0] == 0x3333 && popped[1] == 0x4444);
+    assert(pair_peaks[0] == 0x2222 && pair_peaks[1] == 0x4444);
 
     /* 3. JP21 packed AUX<<16 | MIC: upper 16b 100% zeroed, lower 16b MIC bit-exact! */
     memset(&g_ring, 0, sizeof g_ring);

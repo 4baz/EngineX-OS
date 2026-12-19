@@ -103,6 +103,7 @@ static void publish_status(const char *status_path,
                            uint64_t ts_ms,
                            uint32_t sample_rate,
                            int capture_bound,
+                           const uint16_t pair_peaks[4],
                            const uint8_t modes[4],
                            const dvs_state_t states[4]) {
     char tmp[512];
@@ -121,7 +122,11 @@ static void publish_status(const char *status_path,
             capture_refused[0] ? ",\"captureRefused\":\"" : "",
             capture_refused[0] ? capture_refused : "");
     if (capture_refused[0]) fputc('"', fp);
-    fputs(",\"decks\":[", fp);
+    fprintf(fp, ",\"capturePairs\":[%u,%u,%u,%u],\"decks\":[",
+            pair_peaks ? pair_peaks[0] : 0u,
+            pair_peaks ? pair_peaks[1] : 0u,
+            pair_peaks ? pair_peaks[2] : 0u,
+            pair_peaks ? pair_peaks[3] : 0u);
     for (int d = 0; d < 4; d++) {
         const dvs_state_t *st = &states[d];
         int active = modes[d] != 0 && st->active;
@@ -199,6 +204,7 @@ struct dvsd_ctx {
     dvs_state_t states[4];
     uint32_t sample_rate;
     int capture_bound;
+    uint16_t pair_peaks[4];
     uint64_t last_pub_ms;
     int any_luts_used;
 };
@@ -224,7 +230,7 @@ static void ctx_reset_all(struct dvsd_ctx *ctx, const char *status_path, int fre
     ctx->capture_bound = 0;
     uint64_t now = mono_ms();
     publish_status(status_path, now, ctx->sample_rate ? ctx->sample_rate : 44100u,
-                   0, ctx->cur_mode, ctx->states);
+                   0, ctx->pair_peaks, ctx->cur_mode, ctx->states);
     ctx->last_pub_ms = now;
 }
 
@@ -238,6 +244,10 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     int bound = (hdr->flags & DVS_IPC_FLAG_CAPTURE_BOUND) != 0u ? 1 : 0;
     int urgent = (bound != ctx->capture_bound);
     ctx->capture_bound = bound;
+    if (memcmp(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks) != 0) {
+        memcpy(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks);
+        urgent = 1;
+    }
 
     int any_active = 0;
 
@@ -310,7 +320,8 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
 
     uint64_t now = mono_ms();
     if (urgent || now - ctx->last_pub_ms >= 12u) {
-        publish_status(status_path, now, rate, ctx->capture_bound, ctx->cur_mode, ctx->states);
+        publish_status(status_path, now, rate, ctx->capture_bound, ctx->pair_peaks,
+                       ctx->cur_mode, ctx->states);
         ctx->last_pub_ms = now;
     }
 }
@@ -378,7 +389,7 @@ int main(int argc, char **argv) {
             uint64_t now = mono_ms();
             if (now - ctx.last_pub_ms >= 20u) {
                 publish_status(status_path, now, ctx.sample_rate ? ctx.sample_rate : 44100u,
-                               ctx.capture_bound, ctx.cur_mode, ctx.states);
+                               ctx.capture_bound, ctx.pair_peaks, ctx.cur_mode, ctx.states);
                 ctx.last_pub_ms = now;
             }
             continue;

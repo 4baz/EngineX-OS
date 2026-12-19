@@ -1016,10 +1016,14 @@ static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsig
     }
     if (slot) slot->logged = 1;
     const char *log_name = slot && slot->name[0] ? slot->name : (name ? name : "");
-    fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d %s%s%s\n",
-            log_name, channels, format, rate, access,
-            accepted ? "accepted" : "refused reason=", accepted ? "" : (reason ? reason : "unknown"),
-            accepted ? "" : "");
+    unsigned pair = __atomic_load_n(&dvs_ring.input_pair, __ATOMIC_RELAXED);
+    if (accepted) {
+        fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d accepted pair=%u\n",
+                log_name, channels, format, rate, access, pair + 1u);
+    } else {
+        fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d refused reason=%s\n",
+                log_name, channels, format, rate, access, reason ? reason : "unknown");
+    }
     fflush(stderr);
     if (accepted) dvs_diag_refusal_file("");
     else if (reason) dvs_diag_refusal_file(reason);
@@ -1036,7 +1040,9 @@ static int dvs_pcm_is_capture_name(const char *name, int *out_board_mode) {
     if (out_board_mode) *out_board_mode = bm;
 
     if (alsa_ascii_prefix_ci(name, "bt")) return 0;
-    int gadget = alsa_ascii_eq_ci(name, "hw:UAC2Gadget") || alsa_ascii_eq_ci(name, "plughw:UAC2Gadget");
+    /* JC11/JC11S stock Engine passes this exact internal PCM name. It is the
+     * eight-channel PRIME 4 Audio interface, despite ALSA labelling card 0 as
+     * USB-Audio. UAC2Gadget remains denied below: it is computer audio. */
     static const char *const deny[] = {
         "bluealsa", "bluetooth", "loopback", "null", "dummy", "dmix", "dsnoop",
         "display", "controller", "usb"
@@ -1044,7 +1050,8 @@ static int dvs_pcm_is_capture_name(const char *name, int *out_board_mode) {
     for (size_t i = 0; i < sizeof deny / sizeof *deny; i++)
         if (alsa_ascii_contains_ci(name, deny[i])) return 0;
 
-    if (gadget) return 1; /* Engine's USB4/USB source path; it is a real capture stream, not a virtual PCM. */
+    if (dvs_rt_is_prime4_capture_name(board_code, name))
+        return 1;
 
     const char *p = NULL;
     if (alsa_ascii_prefix_ci(name, "hw:")) p = name + 3;
@@ -3185,7 +3192,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             __atomic_store_n(&dvs_deck_modes[di], eff, __ATOMIC_RELEASE);
             if (eff) {
                 dvs_mask |= (UINT32_C(1) << di);
-                if (dvs_mask == (UINT32_C(1) << di)) dvs_pair = (unsigned)di;
+                if (dvs_mask == (UINT32_C(1) << di)) dvs_pair = dvs_rt_capture_pair_for_deck((unsigned)di + 1u);
             }
         }
         __atomic_store_n(&dvs_ring.input_pair, dvs_pair, __ATOMIC_RELEASE);
@@ -3430,6 +3437,7 @@ static void *dvs_worker_thread(void *arg) {
     uint8_t prev_modes[4] = {0, 0, 0, 0};
     int prev_bound = -1;
     unsigned int cur_rate = 44100u;
+    uint16_t last_pair_peaks[4] = {0, 0, 0, 0};
 
     struct {
         struct dvs_ipc_hdr hdr;
@@ -3460,6 +3468,7 @@ static void *dvs_worker_thread(void *arg) {
                 pkt.hdr.frames = 0;
                 pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
                 memcpy(pkt.hdr.modes, want, 4);
+                memcpy(pkt.hdr.pair_peak, last_pair_peaks, sizeof pkt.hdr.pair_peak);
                 (void)dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr);
             }
             if (sock_fd >= 0) {
@@ -3469,7 +3478,7 @@ static void *dvs_worker_thread(void *arg) {
             memcpy(prev_modes, want, 4);
             prev_bound = bound;
             uint32_t nf = 0, r = 0;
-            while (dvs_rt_pop(&dvs_ring, pkt.pcm, &nf, &r)) {}
+            while (dvs_rt_pop_with_peaks(&dvs_ring, pkt.pcm, &nf, &r, last_pair_peaks)) {}
             usleep(50000);
             continue;
         }
@@ -3485,8 +3494,10 @@ static void *dvs_worker_thread(void *arg) {
 
         int got_any = 0;
         uint32_t nf = 0, blk_rate = 0;
-        while (dvs_rt_pop(&dvs_ring, pkt.pcm, &nf, &blk_rate)) {
+        uint16_t pair_peaks[4] = {0, 0, 0, 0};
+        while (dvs_rt_pop_with_peaks(&dvs_ring, pkt.pcm, &nf, &blk_rate, pair_peaks)) {
             got_any = 1;
+            memcpy(last_pair_peaks, pair_peaks, sizeof last_pair_peaks);
             if (blk_rate >= 8000u && blk_rate <= 192000u) cur_rate = blk_rate;
             if (nf > DVS_IPC_MAX_FRAMES) nf = DVS_IPC_MAX_FRAMES;
             if (sock_fd >= 0) {
@@ -3495,6 +3506,7 @@ static void *dvs_worker_thread(void *arg) {
                 pkt.hdr.frames = (uint16_t)nf;
                 pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
                 memcpy(pkt.hdr.modes, want, 4);
+                memcpy(pkt.hdr.pair_peak, pair_peaks, sizeof pkt.hdr.pair_peak);
                 size_t bytes = sizeof pkt.hdr + (size_t)nf * 2u * sizeof(int16_t);
                 if (dvs_ipc_send_all(sock_fd, &pkt, bytes) != 0) {
                     close(sock_fd);
@@ -3515,6 +3527,7 @@ static void *dvs_worker_thread(void *arg) {
             pkt.hdr.frames = 0;
             pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
             memcpy(pkt.hdr.modes, want, 4);
+            memcpy(pkt.hdr.pair_peak, last_pair_peaks, sizeof pkt.hdr.pair_peak);
             if (dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr) != 0) {
                 close(sock_fd);
                 sock_fd = -1;
