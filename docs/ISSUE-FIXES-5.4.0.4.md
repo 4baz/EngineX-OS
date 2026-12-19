@@ -42,6 +42,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **r2: an old "Auto" Stems processing setting from 5.3.0.5-5.4.0.1 returns to "Official (Engine)" once (settings schema 2)** | `az01_packer.py`, `build-data-bundle.py` | 751 | `d5d44840d` (lane `9c6230209`, section 7) | - |
 | **r2: a second-generation Factory Reset equals the stock reset; EngineX stays installed as a fresh install** | `engine_ui_hook.c` (Factory Reset hook, service stop check and retry), `test_gen2_img.c` | 752 | `0535f6252`, `6b6725f31` (lane `36d49e0b7`, `93102e3ea`); hook binaries `2c42edd9d` (section 7) | reset on a deck owed (gap entry 59) |
 | **r2: a Mod EngineX quarantined by itself is shown in the Web Console with its error** | `pkg/webui` (`mods.go`, `index.html`) | 753 | `8dd3c304b` (lane `eea331d84`, section 7) | - |
+| **r2: #339 closing Bluetooth audio with the on-screen X gives the deck's platter back (stock's "-1" release, all models)** | `build_packs.py`, `test_ui_mod.py`; sandbox tools `jog-midi-probe.qml`, `fake-bluez.py`, `jog-scratch-sandbox.sh` (not packaged) | 754 | `cae4c385b` (lane `9c54b7aeb`); tooling `01b293487`, `995d9aed0` (lane `23fd42f7f`, `aff64e52f`) (section 7) | JP07 / JC11 real-Engine renders; the X on a deck owed |
 
 ## 1b. Deferred to the next update
 
