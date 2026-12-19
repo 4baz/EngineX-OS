@@ -72,16 +72,18 @@ type embeddedProlink struct {
 	externalBusy func() bool
 	runLoop      func(context.Context, prolinkRunOpts) error
 	onRetry      func()
-	cancel       context.CancelFunc
-	done         chan struct{}
-	retryTimer   *time.Timer
-	retryGen     uint64
-	retryStep    int
-	runGen       uint64
-	deferred     bool
-	stateWritten atomic.Bool
-	busyLogged   bool
-	stopped      bool
+	// Tests hold a stop here: its runner has ended, nothing is cleared yet.
+	beforeStopClear func()
+	cancel          context.CancelFunc
+	done            chan struct{}
+	retryTimer      *time.Timer
+	retryGen        uint64
+	retryStep       int
+	runGen          uint64
+	deferred        bool
+	stateWritten    atomic.Bool
+	busyLogged      bool
+	stopped         bool
 }
 
 func newEmbeddedProlink(enabled bool, bindIP net.IP, stateFile, anlzRoot, mediaCache, uiSettings string, ui *webui.Server) *embeddedProlink {
@@ -192,6 +194,9 @@ func (m *embeddedProlink) Reconcile() {
 		}
 		if done != nil {
 			<-done
+		}
+		if m.beforeStopClear != nil {
+			m.beforeStopClear()
 		}
 		if m.stateFile != "" && (wasRunning || !m.isExternalBusy()) {
 			_ = os.Remove(m.stateFile)
