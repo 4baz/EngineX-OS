@@ -145,21 +145,33 @@ int snd_pcm_hw_params_test_format(snd_pcm_t *pcm, void *params, int format) {
 static unsigned hw_rate_hz = 44100;
 static unsigned clock_hz = 44100;
 static unsigned out_channels = 8;
+static unsigned in_channels = 2;
+static unsigned period_frames = 0;
+static unsigned buffer_frames = 0;
 
 int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     int (*real_hw)(snd_pcm_t *, void *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params");
     int (*get_rate)(const void *, unsigned *, int *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_rate");
     int (*get_stream)(snd_pcm_t *) = dlsym(RTLD_NEXT, "snd_pcm_stream");
     int (*get_ch)(const void *, unsigned *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_channels");
+    int (*set_period)(snd_pcm_t *, void *, snd_pcm_uframes_t, int) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_set_period_size");
+    int (*set_buffer)(snd_pcm_t *, void *, snd_pcm_uframes_t) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_set_buffer_size");
+    int st = get_stream ? get_stream(pcm) : -1;
+    if (st == 1) {
+        if (set_period) (void)set_period(pcm, params, 256u, 0);
+        if (set_buffer) (void)set_buffer(pcm, params, 512u);
+    }
     int rc = real_hw(pcm, params), dir = 0;
     unsigned r = 0, ch = 0;
-    int st = get_stream ? get_stream(pcm) : -1;
     if (rc >= 0 && get_rate && get_rate(params, &r, &dir) >= 0 && r) hw_rate_hz = r;
     clock_hz = env_uint("SBX_CLOCK_HZ", hw_rate_hz);
     if (get_ch) get_ch(params, &ch);
     if (st == 0 && ch > 0 && ch <= 8) out_channels = ch;
-    fprintf(stderr, "DVSSBX HW|pcm=%p|name=%s|stream=%d|hw_rate=%u|clock_hz=%u|ch=%u|rc=%d|\n",
-            (void *)pcm, snd_pcm_name(pcm), st, hw_rate_hz, clock_hz, ch, rc);
+    if (st == 1 && ch > 0 && ch <= 8) in_channels = ch;
+    if (st == 1) { period_frames = 256u; buffer_frames = 512u; }
+    fprintf(stderr, "DVSSBX HW|pcm=%p|name=%s|stream=%d|hw_rate=%u|clock_hz=%u|ch=%u|period=%u|buffer=%u|rc=%d|\n",
+            (void *)pcm, snd_pcm_name(pcm), st, hw_rate_hz, clock_hz, ch,
+            period_frames, buffer_frames, rc);
     fflush(stderr);
     return rc;
 }
@@ -201,35 +213,51 @@ static void pace_stream(int stream, snd_pcm_uframes_t frames) {
 static int16_t *scen_pcm;
 static size_t scen_frames;
 static size_t scen_pos;
+static int16_t *scen_pair3_pcm;
+static size_t scen_pair3_frames;
+static size_t scen_pair3_pos;
 static int scen_loaded;
 static int trigger_active;
 static uint64_t cap_blocks_fed;
 static uint64_t cap_frames_fed;
 static int32_t cap_peak_in;
 
-static void load_scenario_once(void) {
-    if (scen_loaded) return;
-    scen_loaded = 1;
-    const char *path = getenv("SBX_SCENARIO_WAV");
-    if (!path || !*path) path = "/tmp/dvs-scenario.wav";
+static int load_wav(const char *path, int16_t **out_pcm, size_t *out_frames) {
+    if (!path || !*path || !out_pcm || !out_frames) return 0;
     FILE *fp = fopen(path, "rb");
-    if (!fp) return;
+    if (!fp) return 0;
     uint8_t hdr[12];
-    if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "RIFF", 4) != 0) { fclose(fp); return; }
+    if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "RIFF", 4) != 0) { fclose(fp); return 0; }
     while (!feof(fp)) {
         uint8_t ch[8];
         if (fread(ch, 1, 8, fp) != 8) break;
         uint32_t sz = (uint32_t)ch[4] | ((uint32_t)ch[5] << 8) | ((uint32_t)ch[6] << 16) | ((uint32_t)ch[7] << 24);
         if (memcmp(ch, "data", 4) == 0) {
             size_t nf = sz / 4;
-            scen_pcm = malloc(nf * 2 * sizeof(int16_t));
-            if (scen_pcm) scen_frames = fread(scen_pcm, 4, nf, fp);
+            int16_t *pcm = malloc(nf * 2 * sizeof(int16_t));
+            if (pcm) {
+                size_t got = fread(pcm, 4, nf, fp);
+                if (got) { *out_pcm = pcm; *out_frames = got; fclose(fp); return 1; }
+                free(pcm);
+            }
             break;
         }
         fseek(fp, (long)(sz + (sz & 1u)), SEEK_CUR);
     }
     fclose(fp);
+    return 0;
+}
+
+static void load_scenario_once(void) {
+    if (scen_loaded) return;
+    scen_loaded = 1;
+    const char *path = getenv("SBX_SCENARIO_WAV");
+    if (!path || !*path) path = "/tmp/dvs-scenario.wav";
+    (void)load_wav(path, &scen_pcm, &scen_frames);
     fprintf(stderr, "DVSSBX SCENARIO|path=%s|frames=%zu|\n", path, scen_frames);
+    const char *pair3 = getenv("SBX_SCENARIO_PAIR3_WAV");
+    if (pair3 && *pair3 && load_wav(pair3, &scen_pair3_pcm, &scen_pair3_frames))
+        fprintf(stderr, "DVSSBX SCENARIO_PAIR3|path=%s|frames=%zu|\n", pair3, scen_pair3_frames);
     fflush(stderr);
 }
 
@@ -256,25 +284,35 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     if (rc <= 0 || !buf) return rc;
 
     int32_t *out = (int32_t *)buf;
-    if (check_trigger() && scen_pcm && scen_pos < scen_frames) {
+    unsigned pair = env_uint("SBX_DVS_PAIR", 0u);
+    if (in_channels < 2u) in_channels = 2u;
+    if (pair * 2u + 1u >= in_channels) pair = 0u;
+    int multi = scen_pair3_pcm != NULL;
+    if (check_trigger() && ((scen_pcm && scen_pos < scen_frames) ||
+                            (scen_pair3_pcm && scen_pair3_pos < scen_pair3_frames))) {
         cap_blocks_fed++;
         for (snd_pcm_sframes_t i = 0; i < rc; i++) {
-            int16_t l = 0, r = 0;
-            if (scen_pos < scen_frames) {
-                l = scen_pcm[scen_pos * 2 + 0];
-                r = scen_pcm[scen_pos * 2 + 1];
-                scen_pos++;
-                cap_frames_fed++;
+            for (unsigned c = 0u; c < in_channels; c++) out[i * in_channels + c] = 0;
+            for (unsigned p = 0u; p < 4u && p * 2u + 1u < in_channels; p++) {
+                int16_t *src = NULL;
+                size_t *pos = NULL, limit = 0;
+                if (multi && p == 2u) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
+                else if (multi && p == 3u) { src = scen_pair3_pcm; pos = &scen_pair3_pos; limit = scen_pair3_frames; }
+                else if (!multi && p == pair) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
+                if (!src || !pos || *pos >= limit) continue;
+                int16_t l = src[*pos * 2 + 0], r = src[*pos * 2 + 1];
+                (*pos)++;
+                if (p == 2u || (!multi && p == pair)) cap_frames_fed++;
+                int32_t al = l < 0 ? -(int32_t)l : (int32_t)l;
+                int32_t ar = r < 0 ? -(int32_t)r : (int32_t)r;
+                if (al > cap_peak_in) cap_peak_in = al;
+                if (ar > cap_peak_in) cap_peak_in = ar;
+                out[i * in_channels + p * 2u + 0u] = (int32_t)((uint32_t)(uint16_t)l << 16);
+                out[i * in_channels + p * 2u + 1u] = (int32_t)((uint32_t)(uint16_t)r << 16);
             }
-            int32_t al = l < 0 ? -(int32_t)l : (int32_t)l;
-            int32_t ar = r < 0 ? -(int32_t)r : (int32_t)r;
-            if (al > cap_peak_in) cap_peak_in = al;
-            if (ar > cap_peak_in) cap_peak_in = ar;
-            out[i * 2 + 0] = (int32_t)((uint32_t)(uint16_t)l << 16);
-            out[i * 2 + 1] = (int32_t)((uint32_t)(uint16_t)r << 16);
         }
     } else {
-        memset(out, 0, (size_t)rc * 2 * sizeof(int32_t));
+        memset(out, 0, (size_t)rc * in_channels * sizeof(int32_t));
     }
     return rc;
 }
@@ -289,6 +327,25 @@ static double max_1000_db[AUDIT_CH];
 static double max_2000_db[AUDIT_CH];
 static int audit_inited;
 static uint64_t audit_windows;
+static unsigned status_snapshot_div;
+
+static void snapshot_dvs_status(void) {
+    if ((++status_snapshot_div & 15u) != 0u) return;
+    FILE *src = fopen("/run/enginex-dvs.json", "rb");
+    if (!src) return;
+    char buf[4096];
+    size_t n = fread(buf, 1, sizeof buf - 1u, src);
+    buf[n] = '\0';
+    fclose(src);
+    if (!strstr(buf, "\"profile\":\"traktor_a\"") ||
+        !strstr(buf, "\"profile\":\"serato_2a\"") ||
+        !strstr(buf, "\"locked\":true")) return;
+    FILE *dst = fopen("/tmp/dvs-status-snapshot.json.tmp", "wb");
+    if (!dst) return;
+    fwrite(buf, 1, n, dst);
+    fclose(dst);
+    rename("/tmp/dvs-status-snapshot.json.tmp", "/tmp/dvs-status-snapshot.json");
+}
 
 static double goertzel_db(const float *x, unsigned n, double freq_hz, double sr) {
     double k = (double)n * freq_hz / sr;
@@ -378,6 +435,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     static snd_pcm_sframes_t (*real_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
     if (!real_writei) real_writei = dlsym(RTLD_NEXT, "snd_pcm_writei");
     if (buf && frames) audit_playback((const int32_t *)buf, frames);
+    snapshot_dvs_status();
     pace_stream(0, frames);
     return real_writei(pcm, buf, frames);
 }

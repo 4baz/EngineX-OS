@@ -69,6 +69,26 @@ static int read_file(const char *path, char *buf, size_t cap) {
     return (int)n;
 }
 
+static int wait_for_two_locked_profiles(const char *path, char *json, size_t cap, unsigned timeout_ms) {
+    unsigned waited = 0u;
+    while (waited <= timeout_ms) {
+        int n = read_file(path, json, cap);
+        if (n > 0 && strstr(json, "\"profile\":\"traktor_a\"") &&
+            strstr(json, "\"profile\":\"serato_2a\"")) {
+            const char *p = json;
+            unsigned locks = 0u;
+            while ((p = strstr(p, "\"locked\":true")) != NULL) {
+                locks++;
+                p += 14;
+            }
+            if (locks >= 2u) return 1;
+        }
+        sleep_us(20 * 1000L);
+        waited += 20u;
+    }
+    return 0;
+}
+
 static void gen_profile(const char *prof, int16_t *pcm, size_t nframes, unsigned sr) {
     const struct timecode_def *def = NULL;
     for (size_t i = 0; i < timecoder_definition_count(); i++) {
@@ -116,8 +136,46 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.frames = (uint16_t)chunk;
         hdr.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
         hdr.modes[0] = m1;
+        hdr.pair_peak[0] = 111u;
+        hdr.pair_peak[1] = 222u;
+        hdr.pair_peak[2] = 333u;
+        hdr.pair_peak[3] = 444u;
         if (write_all(fd, &hdr, sizeof hdr) != 0) return -1;
         if (write_all(fd, pcm + pos * 2, chunk * 2 * sizeof(int16_t)) != 0) return -1;
+        int16_t zero[512] = {0};
+        for (int p = 1; p < 4; p++) {
+            if (write_all(fd, zero, chunk * 2 * sizeof(int16_t)) != 0) return -1;
+        }
+        pos += chunk;
+        sleep_us(1000);
+    }
+    return 0;
+}
+
+static int send_pcm_two(int fd, const int16_t *pcm_a, const int16_t *pcm_b,
+                        size_t nframes, unsigned sr, uint8_t mode_a, uint8_t mode_b) {
+    size_t pos = 0;
+    while (pos < nframes) {
+        size_t chunk = nframes - pos;
+        if (chunk > 256) chunk = 256;
+        struct dvs_ipc_hdr hdr;
+        memset(&hdr, 0, sizeof hdr);
+        hdr.magic = DVS_IPC_MAGIC;
+        hdr.rate = sr;
+        hdr.frames = (uint16_t)chunk;
+        hdr.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
+        hdr.modes[2] = mode_a;
+        hdr.modes[3] = mode_b;
+        hdr.pair_peak[0] = 111u;
+        hdr.pair_peak[1] = 222u;
+        hdr.pair_peak[2] = 333u;
+        hdr.pair_peak[3] = 444u;
+        if (write_all(fd, &hdr, sizeof hdr) != 0) return -1;
+        int16_t zero[512] = {0};
+        if (write_all(fd, zero, chunk * 2 * sizeof(int16_t)) != 0) return -1;
+        if (write_all(fd, zero, chunk * 2 * sizeof(int16_t)) != 0) return -1;
+        if (write_all(fd, pcm_a + pos * 2, chunk * 2 * sizeof(int16_t)) != 0) return -1;
+        if (write_all(fd, pcm_b + pos * 2, chunk * 2 * sizeof(int16_t)) != 0) return -1;
         pos += chunk;
         sleep_us(1000);
     }
@@ -167,18 +225,55 @@ int main(int argc, char **argv) {
     if (!pcm) abort();
     gen_profile("serato_cd", pcm, nframes, sr);
 
+    int16_t *pcm_pair3 = malloc(nframes * 2 * sizeof(int16_t));
+    int16_t *pcm_pair4 = malloc(nframes * 2 * sizeof(int16_t));
+    if (!pcm_pair3 || !pcm_pair4) abort();
+    gen_profile("traktor_a", pcm_pair3, nframes, sr);
+    gen_profile("serato_2a", pcm_pair4, nframes, sr);
+
+    /* 0. Two physical DVS pairs at once: deck 3 gets pair 2 and deck 4 gets
+     * pair 3. Each decoder must lock its own stream and status must expose the
+     * one-based physical pair and level. */
+    if (send_pcm_two(fd, pcm_pair3, pcm_pair4, nframes, sr, 3, 2) != 0) {
+        fprintf(stderr, "FAIL: send_pcm_two simultaneous\n");
+        return 1;
+    }
+    char json[4096];
+    if (!wait_for_two_locked_profiles(status, json, sizeof json, 5000u) ||
+        !strstr(json, "\"deck\":3") || !strstr(json, "\"deck\":4") ||
+        !strstr(json, "\"pair\":3,\"pairPeak\":333") ||
+        !strstr(json, "\"pair\":4,\"pairPeak\":444") ||
+        !strstr(json, "\"profile\":\"traktor_a\"") ||
+        !strstr(json, "\"profile\":\"serato_2a\"")) {
+        fprintf(stderr, "FAIL: simultaneous status timeout/unexpected: %s\n", json);
+        return 1;
+    }
+
+    /* Switch deck 3 off while deck 4 continues to receive its own pair. */
+    if (send_pcm_two(fd, pcm_pair4, pcm_pair4, nframes, sr, 0, 2) != 0) {
+        fprintf(stderr, "FAIL: send_pcm_two deck-off\n");
+        return 1;
+    }
+    sleep_us(50000);
+    read_file(status, json, sizeof json);
+    if (!strstr(json, "\"deck\":3,\"mode\":\"off\",\"active\":false") ||
+        !strstr(json, "\"deck\":4,\"mode\":\"serato\",\"active\":true")) {
+        fprintf(stderr, "FAIL: deck-off status unexpected: %s\n", json);
+        return 1;
+    }
+
     /* 1. Forward playback in serato mode (2) */
     if (send_pcm(fd, pcm, nframes, sr, 2) != 0) {
         fprintf(stderr, "FAIL: send_pcm forward\n");
         return 1;
     }
     sleep_us(50000);
-    char json[4096];
     if (read_file(status, json, sizeof json) <= 0) {
         fprintf(stderr, "FAIL: status json missing\n");
         return 1;
     }
     if (!strstr(json, "\"locked\":true") || !strstr(json, "\"profile\":\"serato_cd\"") ||
+        !strstr(json, "\"capturePairs\":[111,222,333,444]") ||
         fabs(parse_pitch(json) - 1.0) > 0.02) {
         fprintf(stderr, "FAIL: forward status unexpected: %s\n", json);
         return 1;
@@ -232,7 +327,8 @@ int main(int argc, char **argv) {
     }
 
     /* 4. Turn deck off -> active:false */
-    struct dvs_ipc_hdr off = { DVS_IPC_MAGIC, sr, 0, DVS_IPC_FLAG_CAPTURE_BOUND, {0, 0, 0, 0} };
+    struct dvs_ipc_hdr off = { DVS_IPC_MAGIC, sr, 0, DVS_IPC_FLAG_CAPTURE_BOUND,
+                               {0, 0, 0, 0}, {0, 0, 0, 0} };
     if (write_all(fd, &off, sizeof off) != 0) return 1;
     sleep_us(50000);
     read_file(status, json, sizeof json);
@@ -256,6 +352,8 @@ int main(int argc, char **argv) {
     }
 
     free(pcm);
+    free(pcm_pair3);
+    free(pcm_pair4);
     free(rev);
     unlink(status);
     rmdir(dir);

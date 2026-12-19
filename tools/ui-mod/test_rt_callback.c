@@ -134,7 +134,9 @@ static int rt_capture_handle;
 static int rt_capture_enabled;
 static struct alsa_pcm_info rt_capture_info;
 static int32_t rt_phono_pcm[MAX_FRAMES * 4];
-static int32_t rt_capture_pcm[MAX_FRAMES * 2];
+static int32_t rt_capture_pcm[MAX_FRAMES * 8];
+static int32_t rt_dvs_pcm[MAX_FRAMES * 8];
+static unsigned rt_dvs_blocks;
 static long rt_alsa_writei_ok(void *p, const void *b, unsigned long n) { (void)p; (void)b; return (long)n; }
 static long rt_alsa_writei_epipe(void *p, const void *b, unsigned long n) { (void)p; (void)b; (void)n; return -EPIPE; }
 static unsigned long long fake_clock(void) { return clock_ns; }
@@ -142,6 +144,28 @@ static void fake_sender(void *self, const float *const *in, int frames) { (void)
 static void fake_event(void *h, const void *e) { (void)h; (void)e; event_calls++; }
 static void fake_process(void *self, float *const *in, float *const *o, uint32_t frames) {
     (void)self; (void)in; (void)o; (void)frames;
+}
+
+static void test_dvs_pair_gate(const char *product_path) {
+    FILE *product = fopen(product_path, "w");
+    assert(product && fputs("JC16\n", product) >= 0 && !fclose(product));
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+    for (unsigned d = 1u; d < 4u; d++) {
+        dvs_requested_modes[d] = 3;
+        dvs_refresh_deck_bindings("JC16", 1u);
+        assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 0u);
+        assert(dvs_deck_modes[d] == 0 && dvs_deck_refusal[d][0]);
+        dvs_requested_modes[d] = 0;
+    }
+    dvs_requested_modes[0] = 3;
+    dvs_refresh_deck_bindings("JC16", 1u);
+    assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 1u);
+    dvs_requested_modes[0] = 0;
+    dvs_refresh_deck_bindings("JC16", 1u);
+    product = fopen(product_path, "w");
+    assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+    dvs_refresh_deck_bindings("JC11", 4u);
 }
 /* Engine fills every output and calls its Bluetooth sender inside the callback. */
 static uint32_t fake_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
@@ -182,6 +206,22 @@ static void audio_block(int channels, int frames) {
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_epipe, NULL, NULL) == -EPIPE);
     assert(phono_writei_dispatch(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
+    /* Exercise the same RT DVS tap with two and four active physical pairs.
+     * The alternating masks model decks switching independently without any
+     * allocation, lock, syscall, or wait on this callback. */
+    dvs_ring.tail = dvs_ring.head;
+    dvs_ring.active_mask = (rt_dvs_blocks++ & 1u) ? UINT32_C(0xf) : UINT32_C(0x3);
+    dvs_ring.packed_aux_mic = 0;
+    for (int i = 0; i < frames * 8; i++) rt_dvs_pcm[i] = (int32_t)(0x12340000u + (unsigned)i);
+    assert(dvs_rt_capture_tap_and_mute(&dvs_ring, rt_dvs_pcm, (uint32_t)frames,
+                                       DVS_ALSA_FMT_S32_LE, 8u, 32u, 48000u) == 1);
+    for (int i = 0; i < frames; i++) {
+        for (unsigned p = 0u; p < 4u; p++) {
+            if (dvs_ring.active_mask & (UINT32_C(1) << p)) {
+                assert(rt_dvs_pcm[i * 8 + p * 2] == 0 && rt_dvs_pcm[i * 8 + p * 2 + 1] == 0);
+            }
+        }
+    }
     if (rt_capture_enabled) live_capture_push(rt_capture_pcm, (uint32_t)frames, &rt_capture_info);
     if (trip) usleep(0);
     in_audio = 0;
@@ -197,7 +237,7 @@ static unsigned long long now_ns(void) {
 int main(int argc, char **argv) {
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
-    for (unsigned i = 0; i < MAX_FRAMES * 2u; i++) rt_capture_pcm[i] = (i & 1u) ? -100000000 : 100000000;
+    for (unsigned i = 0; i < MAX_FRAMES * 8u; i++) rt_capture_pcm[i] = (i & 1u) ? -100000000 : 100000000;
     for (int ch = 0; ch < 8; ch++) out[ch] = buffers[ch];
     for (int slot = 0; slot < DSP_HOOK_COUNT; slot++) dsp_originals[slot] = (void *)fake_event;
     dsp_originals[DSP_AUTOGATE] = dsp_originals[DSP_COMMON] = dsp_originals[DSP_DUB_ECHO] = (void *)fake_process;
@@ -229,11 +269,12 @@ int main(int argc, char **argv) {
     FILE *product = fopen(product_path, "w");
     assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
     product_code_path = product_path;
-    alsa_pcm_record_capture(&rt_capture_handle, "hw:JC11", 48000u, 2u,
+    test_dvs_pair_gate(product_path);
+    alsa_pcm_record_capture(&rt_capture_handle, "hw:JC11", 48000u, 8u,
                             SC_PHONO_FMT_S32_LE, 32u, 3, 0);
     rt_capture_info = (struct alsa_pcm_info){
-        .pcm = &rt_capture_handle, .rate = 48000u, .channels = 2u,
-        .frame_bytes = 8u, .format = SC_PHONO_FMT_S32_LE, .is_playback = 0, .access_ok = 1
+        .pcm = &rt_capture_handle, .rate = 48000u, .channels = 8u,
+        .frame_bytes = 32u, .format = SC_PHONO_FMT_S32_LE, .is_playback = 0, .access_ok = 1
     };
     rt_capture_enabled = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&rt_capture_handle;
     phono_is_player = 1;

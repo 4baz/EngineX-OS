@@ -81,10 +81,29 @@ static void json_sanitize_profile(char *dst, size_t cap, const char *src) {
     dst[j] = '\0';
 }
 
+static void read_capture_refusal(char *dst, size_t cap) {
+    if (!dst || cap == 0u) return;
+    dst[0] = '\0';
+    const char *path = getenv("ENGINEX_DVS_REFUSAL");
+    if (!path || !*path) path = "/run/enginex-dvs-capture-refused";
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return;
+    size_t n = fread(dst, 1, cap - 1u, fp);
+    fclose(fp);
+    dst[n] = '\0';
+    for (size_t i = 0; i < n; i++) {
+        if (dst[i] == '\n' || dst[i] == '\r' || dst[i] == '\t' || dst[i] == '"' || dst[i] == '\\') {
+            dst[i] = '\0';
+            break;
+        }
+    }
+}
+
 static void publish_status(const char *status_path,
                            uint64_t ts_ms,
                            uint32_t sample_rate,
                            int capture_bound,
+                           const uint16_t pair_peaks[4],
                            const uint8_t modes[4],
                            const dvs_state_t states[4]) {
     char tmp[512];
@@ -94,9 +113,20 @@ static void publish_status(const char *status_path,
     FILE *fp = fopen(tmp, "wb");
     if (!fp) return;
 
-    fprintf(fp, "{\"tsMs\":%llu,\"rate\":%u,\"captureBound\":%s,\"decks\":[",
+    char capture_refused[128];
+    read_capture_refusal(capture_refused, sizeof capture_refused);
+
+    fprintf(fp, "{\"tsMs\":%llu,\"rate\":%u,\"captureBound\":%s%s%s",
             (unsigned long long)ts_ms, (unsigned)sample_rate,
-            capture_bound ? "true" : "false");
+            capture_bound ? "true" : "false",
+            capture_refused[0] ? ",\"captureRefused\":\"" : "",
+            capture_refused[0] ? capture_refused : "");
+    if (capture_refused[0]) fputc('"', fp);
+    fprintf(fp, ",\"capturePairs\":[%u,%u,%u,%u],\"decks\":[",
+            pair_peaks ? pair_peaks[0] : 0u,
+            pair_peaks ? pair_peaks[1] : 0u,
+            pair_peaks ? pair_peaks[2] : 0u,
+            pair_peaks ? pair_peaks[3] : 0u);
     for (int d = 0; d < 4; d++) {
         const dvs_state_t *st = &states[d];
         int active = modes[d] != 0 && st->active;
@@ -109,7 +139,7 @@ static void publish_status(const char *status_path,
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
                 "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,\"profile\":\"%s\","
-                "\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
+                "\"pair\":%d,\"pairPeak\":%u,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f}",
                 d ? "," : "",
                 d + 1,
@@ -120,6 +150,8 @@ static void publish_status(const char *status_path,
                 (!active || st->stopped) ? "true" : "false",
                 (active && st->swapped_lr) ? "true" : "false",
                 prof,
+                d + 1,
+                pair_peaks ? pair_peaks[d] : 0u,
                 pitch, pos, db,
                 active ? (unsigned)st->needle_seq : 0u,
                 nms);
@@ -174,6 +206,7 @@ struct dvsd_ctx {
     dvs_state_t states[4];
     uint32_t sample_rate;
     int capture_bound;
+    uint16_t pair_peaks[4];
     uint64_t last_pub_ms;
     int any_luts_used;
 };
@@ -199,7 +232,7 @@ static void ctx_reset_all(struct dvsd_ctx *ctx, const char *status_path, int fre
     ctx->capture_bound = 0;
     uint64_t now = mono_ms();
     publish_status(status_path, now, ctx->sample_rate ? ctx->sample_rate : 44100u,
-                   0, ctx->cur_mode, ctx->states);
+                   0, ctx->pair_peaks, ctx->cur_mode, ctx->states);
     ctx->last_pub_ms = now;
 }
 
@@ -213,6 +246,10 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     int bound = (hdr->flags & DVS_IPC_FLAG_CAPTURE_BOUND) != 0u ? 1 : 0;
     int urgent = (bound != ctx->capture_bound);
     ctx->capture_bound = bound;
+    if (memcmp(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks) != 0) {
+        memcpy(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks);
+        urgent = 1;
+    }
 
     int any_active = 0;
 
@@ -268,7 +305,8 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
             bool prev_lock = ctx->states[d].locked;
             bool prev_stop = ctx->states[d].stopped;
             uint32_t prev_seq = ctx->states[d].needle_seq;
-            dvs_decoder_process(ctx->dec[d], pcm, hdr->frames, &ctx->states[d]);
+            dvs_decoder_process(ctx->dec[d], pcm + (size_t)d * hdr->frames * 2u,
+                                hdr->frames, &ctx->states[d]);
             if (ctx->states[d].locked != prev_lock ||
                 ctx->states[d].stopped != prev_stop ||
                 ctx->states[d].needle_seq != prev_seq) {
@@ -285,7 +323,8 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
 
     uint64_t now = mono_ms();
     if (urgent || now - ctx->last_pub_ms >= 12u) {
-        publish_status(status_path, now, rate, ctx->capture_bound, ctx->cur_mode, ctx->states);
+        publish_status(status_path, now, rate, ctx->capture_bound, ctx->pair_peaks,
+                       ctx->cur_mode, ctx->states);
         ctx->last_pub_ms = now;
     }
 }
@@ -326,7 +365,7 @@ int main(int argc, char **argv) {
     ctx_reset_all(&ctx, status_path, 0);
 
     int cfd = -1;
-    enum { MAX_PKT_BYTES = (int)(sizeof(struct dvs_ipc_hdr) + DVS_IPC_MAX_FRAMES * 2u * sizeof(int16_t)) };
+    enum { MAX_PKT_BYTES = (int)(sizeof(struct dvs_ipc_hdr) + DVS_IPC_MAX_FRAMES * 2u * sizeof(int16_t) * 4u) };
     _Alignas(4) uint8_t rxbuf[MAX_PKT_BYTES * 2];
     size_t rxlen = 0;
 
@@ -353,7 +392,7 @@ int main(int argc, char **argv) {
             uint64_t now = mono_ms();
             if (now - ctx.last_pub_ms >= 20u) {
                 publish_status(status_path, now, ctx.sample_rate ? ctx.sample_rate : 44100u,
-                               ctx.capture_bound, ctx.cur_mode, ctx.states);
+                               ctx.capture_bound, ctx.pair_peaks, ctx.cur_mode, ctx.states);
                 ctx.last_pub_ms = now;
             }
             continue;
@@ -400,7 +439,7 @@ int main(int argc, char **argv) {
                             ctx_reset_all(&ctx, status_path, 0);
                             break;
                         }
-                        size_t need = sizeof hdr + (size_t)hdr.frames * 2u * sizeof(int16_t);
+                        size_t need = sizeof hdr + (size_t)hdr.frames * 2u * sizeof(int16_t) * 4u;
                         if (rxlen < need) break;
                         const int16_t *pcm = (const int16_t *)(rxbuf + sizeof hdr);
                         ctx_handle_packet(&ctx, status_path, &hdr, pcm);

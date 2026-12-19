@@ -70,6 +70,49 @@ static void test_board_matrix(void) {
     assert(dvs_rt_parse_mode("traktor\r\n") == 3);
     assert(dvs_rt_parse_mode("pioneer") == 4);
     assert(dvs_rt_parse_mode("bogus") == 0);
+    assert(dvs_rt_capture_pair_for_deck(1) == 0u);
+    assert(dvs_rt_capture_pair_for_deck(2) == 1u);
+    assert(dvs_rt_capture_pair_for_deck(3) == 2u);
+    assert(dvs_rt_capture_pair_for_deck(4) == 3u);
+    assert(dvs_rt_capture_pair_for_board("JC11", 4) == 3u);
+    assert(dvs_rt_capture_pair_for_board("JC11S", 3) == 2u);
+    const char *single_pair_boards[] = {"JC16", "JP11", "JP11S", "NH08", "NH08S", "NH10", "JP20", "JP24", "RMZ2"};
+    for (size_t i = 0; i < sizeof single_pair_boards / sizeof *single_pair_boards; i++) {
+        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == 0u);
+        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 2) == DVS_RT_PAIR_INVALID);
+    }
+    assert(dvs_rt_is_prime4_capture_name("JC11", "hw:PRIME 4 Audio") == 1);
+    assert(dvs_rt_is_prime4_capture_name("JC11S", "plughw:PRIME 4 Audio") == 1);
+    assert(dvs_rt_is_prime4_capture_name("JC11", "hw:0") == 1);
+    assert(dvs_rt_is_prime4_capture_name("JC11", "hw:UAC2Gadget") == 0);
+    assert(dvs_rt_is_prime4_capture_name("JC16", "hw:PRIME 4 Audio") == 0);
+}
+
+static void test_unavailable_pair_is_not_reported_muted(void) {
+    struct dvs_rt_ring ring;
+    int32_t buf[2] = {(int32_t)(UINT32_C(0x1234) << 16), (int32_t)(UINT32_C(0x5678) << 16)};
+    const uint32_t masks[] = {2u, 4u, 8u};
+    for (unsigned i = 0u; i < sizeof masks / sizeof *masks; i++) {
+        memset(&ring, 0, sizeof ring);
+        ring.active_mask = masks[i];
+        int32_t before[2] = {buf[0], buf[1]};
+        assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 0);
+        assert(buf[0] == before[0] && buf[1] == before[1]);
+    }
+
+    /* Settings transition while the already-bound stereo capture remains open. */
+    memset(&ring, 0, sizeof ring);
+    ring.active_mask = 1u;
+    buf[0] = (int32_t)(UINT32_C(0x1234) << 16);
+    buf[1] = (int32_t)(UINT32_C(0x5678) << 16);
+    assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 1);
+    assert(buf[0] == 0 && buf[1] == 0);
+    ring.active_mask = 4u;
+    buf[0] = (int32_t)(UINT32_C(0x1234) << 16);
+    buf[1] = (int32_t)(UINT32_C(0x5678) << 16);
+    assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 0);
+    assert(buf[0] == (int32_t)(UINT32_C(0x1234) << 16));
+    assert(buf[1] == (int32_t)(UINT32_C(0x5678) << 16));
 }
 
 static void test_zero_leakage_jc11_and_jp21(void) {
@@ -101,6 +144,83 @@ static void test_zero_leakage_jc11_and_jp21(void) {
     uint32_t nf = 0, rate = 0;
     assert(dvs_rt_pop(&g_ring, popped, &nf, &rate) == 1);
     assert(nf == 256 && rate == 44100);
+
+    /* 2b. An eight-channel PRIME 4 capture carries four independent pairs.
+     * Decks 3 and 4 are tapped and muted together; pairs 0 and 1 stay exact. */
+    memset(&g_ring, 0, sizeof g_ring);
+    g_ring.active_mask = (1u << 2) | (1u << 3);
+    int32_t multi[64 * 8];
+    for (int i = 0; i < 64; i++) {
+        multi[i * 8 + 0] = (int32_t)(UINT32_C(0x1111) << 16);
+        multi[i * 8 + 1] = (int32_t)(UINT32_C(0x2222) << 16);
+        multi[i * 8 + 2] = (int32_t)(UINT32_C(0x3333) << 16);
+        multi[i * 8 + 3] = (int32_t)(UINT32_C(0x4444) << 16);
+        multi[i * 8 + 4] = (int32_t)(UINT32_C(0x5555) << 16);
+        multi[i * 8 + 5] = (int32_t)(UINT32_C(0x6666) << 16);
+        multi[i * 8 + 6] = (int32_t)(UINT32_C(0x7777) << 16);
+        multi[i * 8 + 7] = (int32_t)(UINT32_C(0x8888) << 16);
+    }
+    muted = dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE, 8, 32, 44100);
+    assert(muted == 1);
+    for (int i = 0; i < 64; i++) {
+        assert(multi[i * 8 + 0] == (int32_t)(0x1111 << 16));
+        assert(multi[i * 8 + 1] == (int32_t)(0x2222 << 16));
+        assert(multi[i * 8 + 2] == (int32_t)(0x3333 << 16));
+        assert(multi[i * 8 + 3] == (int32_t)(0x4444 << 16));
+        assert(multi[i * 8 + 4] == 0 && multi[i * 8 + 5] == 0);
+        assert(multi[i * 8 + 6] == 0 && multi[i * 8 + 7] == 0);
+    }
+    uint16_t pair_peaks[4] = {0, 0, 0, 0};
+    int16_t streams[4][DVS_RT_MAX_FRAMES * 2u];
+    assert(dvs_rt_pop_with_streams(&g_ring, streams, &nf, &rate, pair_peaks) == 1);
+    assert(nf == 64 && rate == 44100);
+    assert(streams[0][0] == 0x1111 && streams[0][1] == 0x2222);
+    assert(streams[1][0] == 0x3333 && streams[1][1] == 0x4444);
+    assert(streams[2][0] == 0x5555 && streams[2][1] == 0x6666);
+    assert(streams[3][0] == 0x7777 && streams[3][1] == (int16_t)0x8888);
+    assert(pair_peaks[0] == 0x2222 && pair_peaks[1] == 0x4444);
+    assert(pair_peaks[2] == 0x6666 && pair_peaks[3] == dvs_rt_abs_sample((int16_t)0x8888));
+
+    /* Turning deck 3 off leaves its pair untouched while deck 4 remains live. */
+    g_ring.active_mask = 1u << 3;
+    for (int i = 0; i < 64 * 8; i++) multi[i] = (int32_t)(UINT32_C(0x1234) << 16);
+    muted = dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE, 8, 32, 44100);
+    assert(muted == 1);
+    for (int i = 0; i < 64; i++) {
+        assert(multi[i * 8 + 4] == (int32_t)(0x1234 << 16));
+        assert(multi[i * 8 + 5] == (int32_t)(0x1234 << 16));
+        assert(multi[i * 8 + 6] == 0 && multi[i * 8 + 7] == 0);
+    }
+
+    /* Release mask matrix: one, two, and four active pairs all mute their own
+     * channels while every inactive pair remains bit-exact. */
+    const uint32_t masks[] = {1u, 3u, 15u};
+    for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
+        memset(&g_ring, 0, sizeof g_ring);
+        g_ring.active_mask = masks[mi];
+        for (int i = 0; i < 64; i++) {
+            for (unsigned p = 0u; p < 4u; p++) {
+                int32_t l = (int32_t)(UINT32_C(0x1000) + p * UINT32_C(0x0100)) << 16;
+                int32_t r = (int32_t)(UINT32_C(0x2000) + p * UINT32_C(0x0100)) << 16;
+                multi[i * 8 + p * 2u] = l;
+                multi[i * 8 + p * 2u + 1u] = r;
+            }
+        }
+        assert(dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE,
+                                           8, 32, 44100) == 1);
+        for (int i = 0; i < 64; i++) {
+            for (unsigned p = 0u; p < 4u; p++) {
+                if (masks[mi] & (1u << p)) {
+                    assert(multi[i * 8 + p * 2u] == 0 && multi[i * 8 + p * 2u + 1u] == 0);
+                } else {
+                    assert(multi[i * 8 + p * 2u] == (int32_t)((UINT32_C(0x1000) + p * UINT32_C(0x0100)) << 16));
+                    assert(multi[i * 8 + p * 2u + 1u] == (int32_t)((UINT32_C(0x2000) + p * UINT32_C(0x0100)) << 16));
+                }
+            }
+        }
+        assert(dvs_rt_pop_with_streams(&g_ring, streams, &nf, &rate, pair_peaks) == 1);
+        assert(nf == 64 && rate == 44100);
+    }
 
     /* 3. JP21 packed AUX<<16 | MIC: upper 16b 100% zeroed, lower 16b MIC bit-exact! */
     memset(&g_ring, 0, sizeof g_ring);
@@ -223,6 +343,7 @@ static void test_concurrent_spsc_decode(void) {
 
 int main(void) {
     test_board_matrix();
+    test_unavailable_pair_is_not_reported_muted();
     test_zero_leakage_jc11_and_jp21();
     test_concurrent_spsc_decode();
     printf("PASS: test_dvs_rt (board matrix, JC11/JP21 zero-leakage mute, concurrent SPSC decode)\n");

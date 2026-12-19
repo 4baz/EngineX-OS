@@ -62,7 +62,7 @@ static struct sc_gain gain[PAIRS];
 static struct sc_lim limiter[PAIRS];
 static struct sc_pfx_instance selector;
 static struct dvs_rt_ring dvs_budget_ring;
-static uint32_t dvs_budget_buf[MAX_FRAMES * 2];
+static uint32_t dvs_budget_buf[MAX_FRAMES * 8];
 static struct sc_tap tap;
 static struct sc_tap4_shm tap4;
 static int32_t capture_samples[MAX_FRAMES * 2];
@@ -199,26 +199,39 @@ int main(void)
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {
-        uint64_t best_dvs = UINT64_MAX;
-        unsigned misses = 0;
-        uint64_t budget = 5333333ULL; /* 512 frames @ 96 kHz */
-        for (int pass = 0; pass < PASSES; pass++) {
-            uint64_t peak = 0;
-            for (int b = 0; b < BLOCKS; b++) {
-                dvs_budget_ring.tail = dvs_budget_ring.head;
-                for (unsigned i = 0; i < 512 * 2; i++) dvs_budget_buf[i] = 0x12340000u;
-                uint64_t t0 = now_ns();
-                int muted = dvs_rt_capture_tap_and_mute(&dvs_budget_ring, dvs_budget_buf, 512,
-                                                        DVS_ALSA_FMT_S32_LE, 2, 8, 48000);
-                uint64_t dt = now_ns() - t0;
-                assert(muted == 1 && dvs_budget_buf[0] == 0u);
-                if (dt > peak) peak = dt;
+        const uint32_t masks[] = {UINT32_C(0x1), UINT32_C(0x3), UINT32_C(0xf)};
+        for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
+            uint64_t best_dvs = UINT64_MAX;
+            unsigned misses = 0;
+            uint64_t budget = 5333333ULL; /* 512 frames @ 96 kHz */
+            dvs_budget_ring.active_mask = masks[mi];
+            for (int pass = 0; pass < PASSES; pass++) {
+                uint64_t peak = 0;
+                for (int b = 0; b < BLOCKS; b++) {
+                    dvs_budget_ring.tail = dvs_budget_ring.head;
+                    for (unsigned i = 0; i < 512 * 8; i++) dvs_budget_buf[i] = 0x12340000u;
+                    uint64_t t0 = now_ns();
+                    int muted = dvs_rt_capture_tap_and_mute(&dvs_budget_ring, dvs_budget_buf, 512,
+                                                            DVS_ALSA_FMT_S32_LE, 8, 32, 48000);
+                    uint64_t dt = now_ns() - t0;
+                    assert(muted == 1);
+                    for (unsigned f = 0u; f < 512u; f++) {
+                        for (unsigned p = 0u; p < 4u; p++) {
+                            uint32_t v0 = dvs_budget_buf[f * 8u + p * 2u];
+                            uint32_t v1 = dvs_budget_buf[f * 8u + p * 2u + 1u];
+                            if (masks[mi] & (UINT32_C(1) << p)) assert(v0 == 0u && v1 == 0u);
+                            else assert(v0 == 0x12340000u && v1 == 0x12340000u);
+                        }
+                    }
+                    if (dt > peak) peak = dt;
+                }
+                if (peak < best_dvs) best_dvs = peak;
             }
-            if (peak < best_dvs) best_dvs = peak;
+            if (best_dvs > budget) misses = 1;
+            report(mi == 0u ? "dvs-rt-tap-1-pair" : (mi == 1u ? "dvs-rt-tap-2-pairs" : "dvs-rt-tap-4-pairs"),
+                   512, 5, budget, best_dvs, misses);
+            failures += misses;
         }
-        if (best_dvs > budget) misses = 1;
-        report("dvs-rt-tap-mute", 512, 5, budget, best_dvs, misses);
-        failures += misses;
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
