@@ -60,7 +60,7 @@ prolink_udp_ports() { :; }
 in_root() { echo "in_root $*" >> "$CALLS"; }
 '''
 
-FUNCTIONS = ('engine_checks', 'engine_ui_reached', 'set_engine_ui', 'stock_qml_cached', 'stale_cache_seed',
+FUNCTIONS = ('engine_checks', 'set_engine_ui', 'stock_qml_cached', 'stale_cache_seed',
              'stop_activator_stream_sync', 'update_installed')
 
 SCENARIOS = r'''
@@ -169,13 +169,13 @@ def problems(script):
         return res.get(name) or {'kv': {}, 'lines': []}
 
     live = ('render probe reported', 'still running after')
-    # --- engine_ui_reached / the live-UI checks
+    # --- the live-UI checks always apply after the mandatory identity fixture
     s = sc('armhf-dead-testapp')
     expect(s['kv'].get('ui') == '1' and has(s, 'FAIL', 'engine still running') and has(s, 'FAIL', 'render probe reported')
            and not has(s, 'INFO', 'not covered'), 'armhf with a dead Engine must FAIL its live-UI checks')
     s = sc('az04-testapp')
-    expect(s['kv'].get('ui') == '0' and has(s, 'INFO', 'liveness is not covered') and has(s, 'INFO', 'rendered screens are not')
-           and not any(has(s, 'FAIL', t) for t in live), 'AZ04 stopped at TestApp with no probe line is reported as not covered, not failed')
+    expect(s['kv'].get('ui') == '1' and has(s, 'FAIL', 'engine still running') and has(s, 'FAIL', 'render probe reported')
+           and not has(s, 'INFO', 'not covered'), 'AZ04 stopped at TestApp must FAIL its live-UI checks')
     s = sc('az04-crash')
     expect(s['kv'].get('ui') == '1' and has(s, 'FAIL', 'no Engine crash') and has(s, 'FAIL', 'engine still running')
            and has(s, 'FAIL', 'render probe reported'), 'an AZ04 crash (no TestApp quit) must FAIL')
@@ -196,8 +196,8 @@ def problems(script):
     expect(s['kv'].get('rc') == '0' and s['kv'].get('planted') == '0' and has(s, 'PASS', 'a stock Engine run cached')
            and not has(s, 'FAIL', 'cache'), 'armhf: a real stock cache passes and nothing is planted')
     s = sc('az04-never-cached')
-    expect(s['kv'].get('rc') == '1' and s['kv'].get('planted') == '0' and has(s, 'INFO', 'AZ04 stock Engine never reached its UI')
-           and not any(l.startswith(('PASS', 'FAIL')) for l in s['lines']), 'AZ04: nothing planted, reported as not covered')
+    expect(s['kv'].get('planted') == '1' and has(s, 'FAIL', 'did not cache StreamingServices.qml'),
+           'AZ04: a stock Engine that cached nothing is a FAIL')
     s = sc('az04-cached')
     expect(s['kv'].get('rc') == '0' and has(s, 'PASS', 'a stock Engine run cached'), 'AZ04 that did cache passes')
     # --- stop_activator_stream_sync
@@ -255,27 +255,13 @@ class GuardBehaviourTests(unittest.TestCase):
         self.assertEqual(wiring_problems(SCRIPT), [])
 
     MUTANTS = (
-        # engine_ui_reached and its wiring
-        ('AZ04 condition dropped', '    [ "$AZ04" = 1 ] || return 0\n', '    :\n'),
-        ('probe line test inverted (&& -> ||)', '''    grep -aq 'SCPROBE' "$1" && return 0\n''', '''    grep -aq 'SCPROBE' "$1" || return 0\n'''),
-        ('probe line test deleted', '''    grep -aq 'SCPROBE' "$1" && return 0\n''', '    :\n'),
-        ('TestApp test inverted (|| -> &&)', '''    grep -aq 'Engine quit with reason: TestApp' "$1" || return 0\n''',
-         '''    grep -aq 'Engine quit with reason: TestApp' "$1" && return 0\n'''),
-        ('TestApp test deleted', '''    grep -aq 'Engine quit with reason: TestApp' "$1" || return 0\n''', '    :\n'),
-        ('TestApp test negated', '''    grep -aq 'Engine quit with reason: TestApp' "$1" || return 0\n''',
-         '''    ! grep -aq 'Engine quit with reason: TestApp' "$1" || return 0\n'''),
-        ('set_engine_ui inverted', 'if engine_ui_reached "$1"; then', 'if ! engine_ui_reached "$1"; then'),
-        ('probe block keyed on AZ04 again', '''    if [ "$ENGINE_UI" = 1 ]; then\n        check "$name: render probe reported''',
-         '''    if [ "$AZ04" = 0 ]; then\n        check "$name: render probe reported'''),
-        ('liveness exemption for every phase', '''        [ "$v" != engine ] || [ "$ENGINE_UI" = 1 ] || {''', '''        [ "$v" != engine ] || [ "$ENGINE_UI" = 7 ] || {'''),
-        ('liveness exemption always on', '''        [ "$v" != engine ] || [ "$ENGINE_UI" = 1 ] || {''', '''        [ "$v" != engine ] || {'''),
+        # The identity fixture must never regain an AZ04 exemption.
+        ('UI checks deleted', '    check "$name: render probe reported (Settings -> Services, About)"', '    : # render probe omitted'),
+        ('liveness check deleted', '        check "$name: $v still running after ${ENGINE_SECONDS}s" kill -0 "${pid[$v]}"', '        : # liveness omitted'),
         # stale_cache_seed
         ('planted cache reported as a pass', '        fail "new: the stock Engine run did not cache StreamingServices.qml',
          '        pass "new: the stock Engine run did not cache StreamingServices.qml'),
         ('planted cache not planted', '''        printf 'stock-qml-cache\\n' > ''', '''        : > /dev/null # '''),
-        ('AZ04 skip applied to armhf', '    if [ "$AZ04" = 1 ] && ! wait_for', '    if [ "$AZ04" = 0 ] && ! wait_for'),
-        ('AZ04 skip dropped', '    if [ "$AZ04" = 1 ] && ! wait_for "${GATE_AZ04_STOCK_WAIT:-60}" stock_qml_cached "$qmlc"; then',
-         '    if false; then'),
         # stop_activator_stream_sync
         ('stream-sync stop deleted', "    in_root /run/gate/pkill -TERM -f 'enginex-suite stream-sync --listen' || :\n", '    :\n'),
         ('stream-sync stop commented out', "    in_root /run/gate/pkill -TERM -f 'enginex-suite stream-sync --listen' || :\n",
@@ -311,15 +297,17 @@ class GuardBehaviourTests(unittest.TestCase):
 # --- the sandbox identity fixture, run for real -------------------------------------------------------------------------
 ID_530 = 'b946c3b8d99d32998c8197d5dc905a6bddaa5d2f'
 ID_540 = '1e672e735deaef5f96f66a89bd0c22fc7942f47a'
+ID_AZ04 = 'aa7f6cc4b06396d69a498e5e0228649ad58f9729'
 ID_NONE = '00' * 19 + '01'
 
 PROGRAM = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-/* The two patch sites as the fixture sees them: PIE base + 0x3a6794 and + 0x3d6df4, each in a page of its own. */
+/* The three patch sites as the fixture sees them, each in a page of its own. */
 __attribute__((section(".site53"), aligned(4096), used)) const volatile uint32_t site53[1024] = {[(0x3a6794 - 0x3a6000) / 4] = W53_0, [(0x3a6794 - 0x3a6000) / 4 + 1] = W53_1};
 __attribute__((section(".site54"), aligned(4096), used)) const volatile uint32_t site54[1024] = {[(0x3d6df4 - 0x3d6000) / 4] = W54_0, [(0x3d6df4 - 0x3d6000) / 4 + 1] = W54_1};
+__attribute__((section(".site04"), aligned(4096), used)) const volatile uint32_t site04[1024] = {[(0x5814e0 - 0x581000) / 4] = W04_0, [(0x5814e0 - 0x581000) / 4 + 1] = W04_1};
 static void report(const char *tag, const volatile uint32_t *p) {
     char perms[8] = "?", line[512];
     FILE *m = fopen("/proc/self/maps", "r");
@@ -334,6 +322,7 @@ static void report(const char *tag, const volatile uint32_t *p) {
 int main(void) {
     report("site53", site53 + (0x3a6794 - 0x3a6000) / 4);
     report("site54", site54 + (0x3d6df4 - 0x3d6000) / 4);
+    report("site04", site04 + (0x5814e0 - 0x581000) / 4);
     return 0;
 }
 '''
@@ -345,7 +334,9 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
     CC = shutil.which('gcc') or shutil.which('cc')
     ORIG_530 = (0xe16d42f4, 0xe3031e54)
     ORIG_540 = (0xe16d42f4, 0xe3011971)
+    ORIG_AZ04 = (0xd503233f, 0xd10643ff)
     PATCHED = (0xe3a00001, 0xe12fff1e)
+    PATCHED_AZ04 = (0x52800020, 0xd65f03c0)
 
     @classmethod
     def setUpClass(cls):
@@ -369,12 +360,15 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
             self.so[key] = out
         return self.so[key]
 
-    def run_program(self, build_id, w53, w54, source=None, path=None):
+    def run_program(self, build_id, w53, w54, w04=None, source=None, path=None):
+        if w04 is None:
+            w04 = self.ORIG_AZ04
         prog = Path(self.tmp.name, 'prog.c')
         prog.write_text(PROGRAM)
-        defs = ['-DW53_0=0x%x' % w53[0], '-DW53_1=0x%x' % w53[1], '-DW54_0=0x%x' % w54[0], '-DW54_1=0x%x' % w54[1]]
+        defs = ['-DW53_0=0x%x' % w53[0], '-DW53_1=0x%x' % w53[1], '-DW54_0=0x%x' % w54[0], '-DW54_1=0x%x' % w54[1],
+                '-DW04_0=0x%x' % w04[0], '-DW04_1=0x%x' % w04[1]]
         r = subprocess.run([self.CC, '-O1', '-pie', '-fPIE', *defs, '-Wl,-z,max-page-size=4096',
-                            '-Wl,--section-start=.site53=0x3a6000', '-Wl,--section-start=.site54=0x3d6000',
+                            '-Wl,--section-start=.site53=0x3a6000', '-Wl,--section-start=.site54=0x3d6000', '-Wl,--section-start=.site04=0x581000',
                             '-Wl,--build-id=0x' + build_id, '-o', self.exe, str(prog)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         r = subprocess.run([self.exe], capture_output=True, text=True, timeout=30,
@@ -386,15 +380,18 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
         # control: the test program itself, no LD_PRELOAD (a path that never matches)
         rc, words, _ = self.run_program(ID_540, self.ORIG_530, self.ORIG_540, path='/nonexistent/Engine')
         self.assertEqual((rc, words['site54'][:2], words['site53'][:2]), (0, self.ORIG_540, self.ORIG_530))
+        self.assertEqual(words['site04'][:2], self.ORIG_AZ04)
 
     def test_known_build_is_patched_and_its_page_is_read_execute_again(self):
-        for build_id, site, orig in ((ID_530, 'site53', self.ORIG_530), (ID_540, 'site54', self.ORIG_540)):
+        for build_id, site, orig, patched in ((ID_530, 'site53', self.ORIG_530, self.PATCHED),
+                                              (ID_540, 'site54', self.ORIG_540, self.PATCHED),
+                                              (ID_AZ04, 'site04', self.ORIG_AZ04, self.PATCHED_AZ04)):
             rc, words, err = self.run_program(build_id, self.ORIG_530, self.ORIG_540)
             self.assertEqual(rc, 0, err)
-            self.assertEqual(words[site][:2], self.PATCHED, site)
+            self.assertEqual(words[site][:2], patched, site)
             self.assertEqual(words[site][2][:3], 'r-x', 'the page must be restored to read+execute, not left writable: ' + words[site][2])
-            other = 'site54' if site == 'site53' else 'site53'
-            self.assertNotEqual(words[other][:2], self.PATCHED, 'the other build\'s site must not be touched')
+            other = [x for x in ('site53', 'site54', 'site04') if x != site]
+            self.assertTrue(all(words[x][:2] not in (self.PATCHED, self.PATCHED_AZ04) for x in other), 'the other build sites must not be touched')
 
     def test_unknown_build_exits_127_and_patches_nothing(self):
         rc, words, err = self.run_program(ID_NONE, self.ORIG_530, self.ORIG_540)
@@ -410,10 +407,16 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
         # and the 5.3.0 words at the 5.4.0 site (a table whose sites were swapped) must be refused as well
         rc, _, err = self.run_program(ID_540, self.ORIG_530, self.ORIG_530)
         self.assertEqual(rc, 127, err)
+        for second in (self.ORIG_AZ04[1] ^ 1, 0):
+            rc, words, err = self.run_program(ID_AZ04, self.ORIG_530, self.ORIG_540, (self.ORIG_AZ04[0], second))
+            self.assertEqual(rc, 127, err)
+            self.assertIn('original instructions differ', err)
+        rc, _, err = self.run_program(ID_AZ04, self.ORIG_530, self.ORIG_540, self.ORIG_540)
+        self.assertEqual(rc, 127, err)
 
     def test_another_executable_is_left_alone(self):
         rc, words, err = self.run_program(ID_540, self.ORIG_530, self.ORIG_540, path='/usr/Engine/Engine')
-        self.assertEqual((rc, words['site54'][:2], words['site53'][:2]), (0, self.ORIG_540, self.ORIG_530), err)
+        self.assertEqual((rc, words['site54'][:2], words['site53'][:2], words['site04'][:2]), (0, self.ORIG_540, self.ORIG_530, self.ORIG_AZ04), err)
 
     MUTANTS = (
         ('unknown-build exit deleted', 'if (!base || !found) refuse("no table entry for this Engine build id");', ''),
@@ -422,6 +425,8 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
         ('path check deleted', 'if (strcmp(exe, CC_FIT_ENGINE_PATH)) return;', ''),
         ('5.4.0 build skipped again', '    dl_iterate_phdr(identify, NULL);\n', '    dl_iterate_phdr(identify, NULL);\n    if (found && found->site == 0x3d6df4) return;\n'),
         ('5.4.0 site wrong', '0x3d6df4, {0xe16d42f4, 0xe3011971}', '0x3a6794, {0xe16d42f4, 0xe3011971}'),
+        ('AZ04 build skipped again', '    dl_iterate_phdr(identify, NULL);\n', '    dl_iterate_phdr(identify, NULL);\n    if (found && found->site == 0x5814e0) return;\n'),
+        ('AZ04 site wrong', '0x5814e0, {0xd503233f, 0xd10643ff}', '0x3d6df4, {0xd503233f, 0xd10643ff}'),
     )
 
     def test_a_mutant_of_every_refusal_is_noticed(self):
@@ -431,8 +436,13 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
             self.assertEqual(src.count(old), 1, name)
             mutant = src.replace(old, new)
             outcomes = []
-            for args in ((ID_NONE, self.ORIG_530, self.ORIG_540), (ID_540, self.ORIG_530, (self.ORIG_540[0], 0)),
-                         (ID_540, self.ORIG_530, self.ORIG_540), (ID_530, self.ORIG_530, self.ORIG_540)):
+            cases = ((ID_NONE, self.ORIG_530, self.ORIG_540, self.ORIG_AZ04),
+                     (ID_540, self.ORIG_530, (self.ORIG_540[0], 0), self.ORIG_AZ04),
+                     (ID_540, self.ORIG_530, self.ORIG_540, self.ORIG_AZ04),
+                     (ID_530, self.ORIG_530, self.ORIG_540, self.ORIG_AZ04),
+                     (ID_AZ04, self.ORIG_530, self.ORIG_540, self.ORIG_AZ04),
+                     (ID_AZ04, self.ORIG_530, self.ORIG_540, (self.ORIG_AZ04[0], 0)))
+            for args in cases:
                 try:
                     rc, words, _ = self.run_program(*args, source=mutant)
                 except (AssertionError, subprocess.SubprocessError):
@@ -440,8 +450,7 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
                     continue
                 outcomes.append((rc, words))
             other = self.run_program(ID_540, self.ORIG_530, self.ORIG_540, source=mutant, path='/usr/Engine/Engine')
-            good = [self.run_program(*a)[:2] for a in ((ID_NONE, self.ORIG_530, self.ORIG_540), (ID_540, self.ORIG_530, (self.ORIG_540[0], 0)),
-                                                       (ID_540, self.ORIG_530, self.ORIG_540), (ID_530, self.ORIG_530, self.ORIG_540))]
+            good = [self.run_program(*a)[:2] for a in cases]
             good_other = self.run_program(ID_540, self.ORIG_530, self.ORIG_540, path='/usr/Engine/Engine')[:2]
             if outcomes == [tuple(g) for g in good] and other[:2] == good_other:
                 survivors.append(name)
