@@ -22,6 +22,10 @@ Item {
             Planck.getProperty("/GUI/CloseDialogs").translator.state = true
             const win = probe.Window.window ? probe.Window.window.contentItem : null
             if (!win) return
+            probe.walk(win, function(o) {
+                if (o.objectName === "DismissButton" && typeof o.clicked === "function") o.clicked()
+                if (o.objectName === "NextButton" && typeof o.clicked === "function") o.clicked()
+            })
             if (!probe.selected) {
                 PlanckGUI.views.controlCenter.openTab(ControlCenterTabNameSettings)
                 probe.walk(win, function(o) {
