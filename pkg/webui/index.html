@@ -40,7 +40,7 @@ progress{width:100%;height:6px;border:0;border-radius:99px;overflow:hidden;accen
 .job{padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--raise)}.job:last-child{margin-bottom:0}#jobs:empty::after{content:"—";color:var(--dim)}
 canvas{width:100%;height:70px;border-radius:8px;background:#07090c;margin-top:8px}
 details.card{padding:0}details.card>summary{list-style:none;cursor:pointer;padding:15px 18px;border-radius:10px}details.card>summary::-webkit-details-marker{display:none}details.card>summary::after{content:"›";margin-left:auto;color:var(--dim);transition:transform .15s;font-size:20px;line-height:1}details.card[open]>summary::after{transform:rotate(90deg)}details.card>.in{padding:0 18px 18px}
-#bootFallback,#notice{padding:10px 14px;border-radius:8px;background:#2a2110;border:1px solid #7a6124;color:var(--warn);font-size:14px}#bootFallback{margin:16px 0 0}
+#bootFallback,#settingsUnsaved,#notice{padding:10px 14px;border-radius:8px;background:#2a2110;border:1px solid #7a6124;color:var(--warn);font-size:14px}#bootFallback,#settingsUnsaved{margin:16px 0 0}
 #notice{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);max-width:92vw;z-index:9}#notice:empty{display:none}
 #login{display:none;margin-top:12px;padding:14px;border-radius:8px;background:var(--raise);border:1px solid var(--line)}#qr{width:200px;max-width:60vw;background:#fff;border-radius:8px;padding:6px}#consoleQr{display:block;margin-bottom:10px;max-width:60vw;height:auto}
 a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:pointer}
@@ -59,6 +59,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 <nav class="nav" data-i18n-aria="navAria"><a href="#s-music" data-i18n="navMusic"></a><a href="#s-files" data-i18n="navFiles"></a><a href="#s-deck" data-i18n="navDeck"></a><a href="#s-remote" data-i18n="navRemote"></a><a href="#s-more" data-i18n="navMore"></a></nav>
 <div class="wrap">
 <p id="bootFallback" role="status" hidden></p>
+<p id="settingsUnsaved" role="status" data-i18n="settingsUnsaved" hidden></p>
 <section class="sec" id="s-music"><h2 class="sech" data-i18n="navMusic"></h2>
 <div class="grid">
 <div class="col">
@@ -789,6 +790,9 @@ bootFallbackNoReport:['EngineX fell back to stock Engine. The boot report is cur
 current:['Now','当前','目前','Actual'],
 on:['on','开','開','activado'],
 off:['off','关','關','desactivado'],
+safeModeApply:['Settings you change now are saved, but EngineX features apply only after Retry EngineX or the next normal start.','现在更改的设置会保存，但 EngineX 功能要在点“重试 EngineX”或下次正常启动后才生效。','現在變更的設定會儲存，但 EngineX 功能要在點「重試 EngineX」或下次正常啟動後才生效。','Los ajustes que cambies ahora se guardan, pero las funciones de EngineX solo se aplican tras Reintentar EngineX o el próximo inicio normal.'],
+settingsUnsaved:['Storage is full: settings can\'t be saved. Free some space on the deck, then change them again.','存储空间已满，设置无法保存。请先在碟机上释放空间，再重新更改。','儲存空間已滿，設定無法儲存。請先在碟機上釋出空間，再重新變更。','El almacenamiento está lleno: no se pueden guardar los ajustes. Libera espacio en el equipo y vuelve a cambiarlos.'],
+storageFullNoRestart:['Not saved: storage is full. Engine was not restarted.','未保存：存储空间已满，未重启 Engine。','未儲存：儲存空間已滿，未重新啟動 Engine。','No guardado: el almacenamiento está lleno. Engine no se ha reiniciado.'],
 safeMode:['Safe mode: stock Engine is active. Use Retry EngineX to try again; Mods stay quarantined.','安全模式：当前运行原厂 Engine，点“重试 EngineX”可再试；Mods 保持隔离。','安全模式：目前執行原廠 Engine，點「重試 EngineX」可再試；Mods 維持隔離。','Modo seguro: Engine original activo. Usa Reintentar EngineX para volver a intentarlo; los Mods siguen en cuarentena.'],
 restartAsk:['Restart Engine? Playback stops.','重启 Engine？播放会中断。','重新啟動 Engine？播放會中斷。','¿Reiniciar Engine? La reproducción se detiene.'],
 kInternal:['Internal storage','内置存储','內建儲存','Almacenamiento interno'],
@@ -1273,15 +1277,19 @@ function showUI(v){lastUI=v;
  }
  const lname={en:'English','zh-Hans':'简体中文','zh-Hant':'繁體中文',es:'Español'}[v.language]||v.language;
  $('bootRetryActions').hidden=!v.safeMode;
+ $('settingsUnsaved').hidden=!v.settingsUnsaved;
  $('uiState').textContent=t('current')+': '+lname+' · '+v.quality+(v.safeMode?' · '+t('safeMode'):'')}
 // A refused switch says why under its own label, not only in the toast.
 function why(e,m){const txt=e.closest('.setting').querySelector('.txt');let w=txt.querySelector('.why');if(!m){if(w)w.remove();return}if(!w){w=document.createElement('span');w.className='sub why';txt.append(w)}w.textContent=/rekordbox usb export/i.test(m)?t('needRbUsb'):m}
 $('rbxShare').onchange=()=>action(async()=>showUI(await post('ui?rekordboxShare='+encodeURIComponent($('rbxShare').value.trim()))));
 $('bootRetry').onclick=()=>action(async()=>{if(!confirm(t('restartAsk')))return;await post('boot-reset');$('bootRetryActions').hidden=true;notice(t('bootRetryStarted'))});
-async function showBootStatus(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')}catch{}}
+async function showBootStatus(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')+' '+t('safeModeApply')}catch{}}
 showBootStatus();setInterval(showBootStatus,5000);
 for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
- const restart=e.dataset.toggle==='verboseLog'||e.dataset.toggle==='rollHideTriplets';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
+ // Hide Roll Triplets is read by EngineX when Engine starts. Safe mode runs stock Engine without EngineX, so a restart
+ // there cannot apply it: save only, and say so under the switch.
+ const hook=e.dataset.toggle==='rollHideTriplets',safe=hook&&!!(lastUI&&lastUI.safeMode);
+ const restart=!safe&&(e.dataset.toggle==='verboseLog'||hook);if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);const v=await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':''));showUI(v);if(safe)why(e,t('safeModeApply'));else if(restart&&v.settingsUnsaved)why(e,t('storageFullNoRestart'))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
 $('readOnlyMedia').onchange=()=>{const el=$('readOnlyMedia'),prev=(lastUI&&lastUI.readOnlyMedia)||'ask',next=el.value;if(next==='always'&&prev!=='always'&&!confirm(t('sReadOnlyMedia'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?readOnlyMedia='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})};
 $('profileLoadMode').onchange=()=>action(async()=>showUI(await post('ui?profileLoadMode='+encodeURIComponent($('profileLoadMode').value))));
 $('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$('stagelinqTimeout').value;if(confirm(t('restartAsk')))q+='&restart=1';showUI(await post('ui?'+q))});

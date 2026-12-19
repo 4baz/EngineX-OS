@@ -526,6 +526,7 @@ type uiSettings struct {
 	Scope              string   `json:"scope"`
 	GitHubRepo         string   `json:"githubRepo"`
 	SafeMode           bool     `json:"safeMode"`
+	SettingsUnsaved    bool     `json:"settingsUnsaved,omitempty"` // status only: /data had no room, settings are only in the guard's /run copy (#497)
 	LoggedIn           []string `json:"loggedIn"`
 	AmHelperConfigured bool     `json:"amHelperConfigured"`
 	TidalLoggedIn      bool     `json:"tidalLoggedIn"`
@@ -776,7 +777,8 @@ func (s *Server) loadUI() uiSettings {
 			v.CloudAvailable = append(v.CloudAvailable, k)
 		}
 	}
-	b, _ := readSettingsBytes(s.uiDir())
+	b, fromRun, _ := readSettingsSource(s.uiDir())
+	v.SettingsUnsaved = fromRun
 	for _, line := range strings.Split(string(b), "\n") {
 		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
@@ -3151,7 +3153,12 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if q.Get("restart") == "1" && r.Context().Err() == nil {
-		if err := s.restartEngine(); err != nil {
+		if settingsOnlyInRunFallback(s.uiDir()) {
+			// #497: /data had no room, so the settings are only in the guard's /run copy. Engine's UI hook reads
+			// <ui>/settings.conf when it starts, so a restart would stop playback and change nothing. The reply's
+			// settingsUnsaved tells the console to say so.
+			log.Printf("stream-sync: settings are only in the /run fallback (storage full); Engine not restarted")
+		} else if err := s.restartEngine(); err != nil {
 			log.Printf("stream-sync: restart Engine: %v", err)
 			s.failUI(w, 500, errors.New("settings saved, but Engine did not restart"))
 			return

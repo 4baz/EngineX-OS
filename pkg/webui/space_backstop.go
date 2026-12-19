@@ -450,24 +450,38 @@ func writeSettingsWithBackstop(uiDir, path string, data []byte, perm os.FileMode
 }
 
 func readSettingsBytes(uiDir string) ([]byte, error) {
+	b, _, err := readSettingsSource(uiDir)
+	return b, err
+}
+
+// settingsOnlyInRunFallback reports whether stream-sync reads its settings from the guard's /run copy, which
+// writeSettingsWithBackstop writes only when /data has no room at all. Engine's UI hook and the boot scripts read
+// only <uiDir>/settings.conf, so what is only in that copy never reaches them, and the copy is gone after a power-off.
+func settingsOnlyInRunFallback(uiDir string) bool {
+	_, fromRun, _ := readSettingsSource(uiDir)
+	return fromRun
+}
+
+// readSettingsSource is readSettingsBytes plus whether the bytes came from the /run fallback.
+func readSettingsSource(uiDir string) ([]byte, bool, error) {
 	primaryPath := filepath.Join(uiDir, "settings.conf")
 	primary, err := os.ReadFile(primaryPath)
 	runDir := bootRunDir(uiDir)
 	if runDir == "" {
-		return primary, err
+		return primary, false, err
 	}
 	fallbackPath := filepath.Join(runDir, "settings.conf")
 	fallback, ferr := os.ReadFile(fallbackPath)
 	if ferr != nil {
-		return primary, err
+		return primary, false, err
 	}
 	if err != nil {
-		return fallback, nil
+		return fallback, true, nil
 	}
 	pInfo, pErr := os.Stat(primaryPath)
 	rInfo, rErr := os.Stat(fallbackPath)
 	if pErr == nil && rErr == nil && rInfo.ModTime().After(pInfo.ModTime()) {
-		return fallback, nil
+		return fallback, true, nil
 	}
-	return primary, err
+	return primary, false, err
 }
