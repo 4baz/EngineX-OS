@@ -186,50 +186,117 @@ static void test_other_model_refused(void) {
     puts("BH-G2-1: an image for another model or CPU, or on an unknown board, is refused: PASS");
 }
 
+static int file_has(const char *path, const char *text) {
+    char buf[4096] = "";
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return strstr(buf, text) != NULL;
+}
+
+// Factory Reset on a /data-bundle deck = the stock reset, except that EngineX stays installed and boots as a
+// fresh install (clean-state lane, 2026-12-19). Before, it kept /data/system (Wi-Fi passwords, Bluetooth
+// pairings, sound settings), hook-disable.conf, the Tailscale login, SSH credentials, Mod state, caches, logs and
+// the legacy data directory, which the stock reset wipes.
 static void test_erase(void) {
-    char root[] = "/tmp/gen2-erase-XXXXXX", cmd[PATH_MAX + 16];
+    char root[] = "/tmp/gen2-erase-XXXXXX", cmd[PATH_MAX + 16], svc[PATH_MAX];
     assert(mkdtemp(root));
     static const char *const wiped[] = {
         "AppDataUser/x.db", "Engine Library/m.db", "StreamingAccounts.json", "Wi-Fi Drop/a.wav", "az01-update.img",
         "enginex/state/tokens.json", "enginex/mods/m1/mod.json", "enginex/Stream/track.flac", "enginex/shadow-v3/a",
         "enginex/ui-scale.env", "enginex/ui/settings.conf", "enginex/ui/views.json",
         "enginex/ui/mods-overlay/a.qml", "enginex/ui/mods-quarantined/b", "enginex/ui/safe-mode", "enginex/ui/boot-count",
-        "enginex/ui/boot-token", "enginex/ui/last-crash", "enginex/ui/running-sentinel"};
+        "enginex/ui/boot-token", "enginex/ui/last-crash", "enginex/ui/running-sentinel",
+        // what the stock reset also wipes and the partial wipe kept
+        "system/var-lib/connman/wifi_0011_home_managed_psk/settings", "system/var-lib/connman/settings",
+        "system/var-lib/bluetooth/00:11:22:33:44:55/AA:BB:CC:DD:EE:FF/info", "system/var-lib/alsa/asound.state",
+        "system/var-lib/systemd/timesync/clock", "system/var/overlay/lib/connman/wifi_x/settings",
+        "system/var/overlay/lib/bluetooth/00:11/settings", "system/var/overlay/lib/alsa/asound.state",
+        "system/var/overlay/cache/fontconfig/x", "system/etc/overlay/hosts",
+        "enginex/hook-disable.conf", "enginex/tailscale/state/tailscaled.state", "enginex/authorized_keys",
+        "enginex/keep-release-key", "enginex/ssh-shadow", "enginex/ssh_host_ed25519_key", "enginex/ssh_host_ed25519_key.pub",
+        "enginex/hfs-libraries/vol/Database2/m.db", "enginex/cache/browse-v1/x", "enginex/cache/engine/mesa/x",
+        "enginex/logs/EngineX-boot-report-x.txt", "enginex/console-cert.pem", "enginex/console-key.pem",
+        "enginex/settings-copy/undo.json", "enginex/prolink-export/PIONEER/x", "enginex/stream-save/x", "enginex/samples/x",
+        "enginex/instant-stems.json", "enginex/mods-state/m1/x", "enginex/bin/enginex-suite", "enginex/a-file-of-a-later-release",
+        "enginex/ui/qml-cache/a.qmlc", "enginex/ui/mods-state.json", "enginex/ui/mods-keyboard-overlay/manifest",
+        "enginex/ui/boot-failures", "enginex/ui/boot-window", "enginex/ui/boot-report-latest", "enginex/ui/.tidal-parked",
+        "enginex/ui/.settings-schema", "enginex/ui/fx-selector.request"};
     static const char *const kept[] = {
         "enginex/bundle/boot-activate.sh", "enginex/bundle/bin/enginex-suite", "enginex/ui/packs/a/Main.qml", "enginex/ui/icons/x.svg",
-        "enginex/version.txt", "enginex/gen2-unlocked", "enginex/authorized_keys", "enginex/ssh_host_ed25519_key",
-        "system/var-lib/alsa/conf.d/99-enginex.conf"};
+        "enginex/ui/keyboard_layouts/en_US/dialpad.qml", "enginex/ui/.pack-version", "enginex/ui/.pack-id",
+        "enginex/ui/.mods-keyboard-installed", "enginex/version.txt", "enginex/gen2-unlocked", "enginex/gen2-locked",
+        "enginex/.boot-loader/libengine-ui-hook.so", "enginex/.install-done/flash-boot", "enginex/.migrated-5.3.0.5",
+        "system/var-lib/alsa/conf.d/99-enginex.conf", "system/var/overlay/lib/alsa/conf.d/99-enginex.conf"};
     for (size_t i = 0; i < sizeof wiped / sizeof *wiped; i++) put(root, wiped[i], "x");
     for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) put(root, kept[i], "x");
     char link[PATH_MAX];
     snprintf(link, sizeof link, "%s/" LEGACY_DATA_NAME, root);
-    assert(symlink("enginex", link) == 0);
+    assert(symlink("enginex", link) == 0);  // an old compatibility link: removed, never followed
     snprintf(link, sizeof link, "%s/AppDataUser/out", root);  // a symlink out of /data is removed, never followed
     char outside[] = "/tmp/gen2-outside-XXXXXX";
     assert(mkdtemp(outside));
     put(outside, "precious", "x");
     assert(symlink(outside, link) == 0);
+    snprintf(link, sizeof link, "%s/system/var-lib/alsa/conf.d/out", root);
+    assert(symlink(outside, link) == 0);
+    snprintf(svc, sizeof svc, "%s.services", root);
 
     setenv("ENGINEX_TEST_DATA_ROOT", root, 1);
+    setenv("ENGINEX_TEST_RESET_SERVICES_LOG", svc, 1);
     setenv("ENGINEX_TEST_PASSTHROUGH_ERASE", "1", 1);  // passthrough: no stock function here -> -1, nothing wiped
     assert(az01_erase_data_partition() == -1 && exists(root, "AppDataUser/x.db"));
     unsetenv("ENGINEX_TEST_PASSTHROUGH_ERASE");
     if (access("/usr/share/enginex/enginex-suite.xz", F_OK) == 0) { puts("erase: SKIP (1st-gen rootfs host)"); return; }
     assert(az01_erase_data_partition() == 0);
-    for (size_t i = 0; i < sizeof wiped / sizeof *wiped; i++) assert(!exists(root, wiped[i]));
-    for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) assert(exists(root, kept[i]));
-    assert(exists(root, LEGACY_DATA_NAME) && exists(root, "enginex/state") && exists(root, "enginex/mods"));
-    assert(exists(outside, "precious"));
+    for (size_t i = 0; i < sizeof wiped / sizeof *wiped; i++) {
+        if (exists(root, wiped[i])) fprintf(stderr, "Factory Reset left %s\n", wiped[i]);
+        assert(!exists(root, wiped[i]));
+    }
+    for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) {
+        if (!exists(root, kept[i])) fprintf(stderr, "Factory Reset removed %s\n", kept[i]);
+        assert(exists(root, kept[i]));
+    }
+    struct stat lst;
+    snprintf(link, sizeof link, "%s/" LEGACY_DATA_NAME, root);
+    assert(lstat(link, &lst) != 0 && errno == ENOENT);
+    assert(exists(root, "enginex/state") && exists(root, "enginex/mods"));
+    assert(!exists(root, "system/var-lib/alsa/conf.d/out") && exists(outside, "precious"));
+    // the services that write /var/lib when they stop are stopped before it is pruned, never started again
+    assert(file_has(svc, "stop connman.service bluetooth.service systemd-timesyncd.service") && !file_has(svc, "start "));
+
+    // the legacy data directory goes when it is not the installed EngineX
+    snprintf(cmd, sizeof cmd, "rm -rf %s/enginex %s", root, svc);
+    assert(system(cmd) == 0);
+    put(root, "enginex/bundle/boot-activate.sh", "x");
+    put(root, LEGACY_DATA_NAME "/ui/settings.conf", "stems_target=auto");
+    put(root, LEGACY_DATA_NAME "/tailscale/state", "x");
+    assert(az01_erase_data_partition() == 0);
+    assert(!exists(root, LEGACY_DATA_NAME) && exists(root, "enginex/bundle/boot-activate.sh"));
+
+    // ... and stays when /data/enginex is only a link to it (EngineX still lives there)
+    snprintf(cmd, sizeof cmd, "rm -rf %s/enginex", root);
+    assert(system(cmd) == 0);
+    put(root, LEGACY_DATA_NAME "/bundle/boot-activate.sh", "x");
+    snprintf(link, sizeof link, "%s/enginex", root);
+    assert(symlink(LEGACY_DATA_NAME, link) == 0);
+    put(root, "AppDataUser/z.db", "x");
+    assert(az01_erase_data_partition() == 0);
+    assert(exists(root, LEGACY_DATA_NAME "/bundle/boot-activate.sh") && !exists(root, "AppDataUser/z.db"));
+    assert(unlink(link) == 0);
 
     // a 1st-gen layout (no bundle/install.sh) is handed to the stock function
-    snprintf(cmd, sizeof cmd, "rm -rf %s/enginex/bundle", root);
+    snprintf(cmd, sizeof cmd, "rm -rf %s/" LEGACY_DATA_NAME " %s", root, svc);
     assert(system(cmd) == 0);
     put(root, "AppDataUser/y.db", "x");
     assert(az01_erase_data_partition() == -1 && exists(root, "AppDataUser/y.db"));
     unsetenv("ENGINEX_TEST_DATA_ROOT");
-    snprintf(cmd, sizeof cmd, "rm -rf %s %s", root, outside);
+    unsetenv("ENGINEX_TEST_RESET_SERVICES_LOG");
+    snprintf(cmd, sizeof cmd, "rm -rf %s %s %s", root, outside, svc);
     assert(system(cmd) == 0);
-    puts("Factory Reset keeps EngineX: PASS");
+    puts("Factory Reset equals the stock reset and keeps only what EngineX needs to boot: PASS");
 }
 
 // BH-G2-6: a /data that cannot be written (read-only or error-remounted) left every user file in place
@@ -248,9 +315,15 @@ static void test_erase_reports_failure(void) {
         // Own mount namespace: the read-only bind exists only in this child.
         if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) _exit(77);
         if (mount(root, root, NULL, MS_BIND, NULL) != 0 || mount(NULL, root, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL) != 0) _exit(77);
+        char svc[PATH_MAX];
+        snprintf(svc, sizeof svc, "%s.services", root);  // outside the read-only bind
         setenv("ENGINEX_TEST_DATA_ROOT", root, 1);
+        setenv("ENGINEX_TEST_RESET_SERVICES_LOG", svc, 1);
         int rc = az01_erase_data_partition();
-        _exit(rc == -1 && exists(root, "StreamingAccounts.json") && exists(root, "AppDataUser/x.db") ? 0 : 1);
+        // the services stopped for /data/system are started again when the reset fails
+        int restarted = file_has(svc, "stop connman.service") && file_has(svc, "start connman.service bluetooth.service systemd-timesyncd.service");
+        unlink(svc);
+        _exit(rc == -1 && exists(root, "StreamingAccounts.json") && exists(root, "AppDataUser/x.db") && restarted ? 0 : 1);
     }
     int status;
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status));

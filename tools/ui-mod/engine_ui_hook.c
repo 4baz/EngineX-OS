@@ -14520,10 +14520,98 @@ static int rm_tree(int parent, const char *name, dev_t root_dev) {
     return failed ? -1 : 0;
 }
 
-// Factory Reset on a /data-bundle deck: wipes the user's data and EngineX's own settings but keeps
-// the installed bundle, UI packs, version, unlock flag, SSH keys and /data/system, so EngineX OS
-// survives. Current data and a not-yet-migrated real data directory are preserved.
-// ENGINEX_TEST_DATA_ROOT redirects /data (and skips the reboot) for the unit test.
+// Removes every entry of the directory dirfd except the names in keep (a NULL-terminated list) and,
+// for a name in descend, the entries of that subdirectory that its own list keeps. Used by the Factory
+// Reset below, so that what stays is a short list of names and anything else, also files a later
+// release adds, is wiped like the stock reset wipes it. A kept name that is a symlink or another file
+// system is left as it is, never followed.
+struct reset_keep {
+    const char *name;
+    const struct reset_keep *below; // NULL: the whole entry stays
+};
+
+static int reset_prune(int dirfd, const struct reset_keep *keep, dev_t root_dev) {
+    int dup_fd = fcntl(dirfd, F_DUPFD_CLOEXEC, 0);
+    if (dup_fd < 0) return -1;
+    DIR *d = fdopendir(dup_fd);
+    if (!d) { close(dup_fd); return -1; }
+    int failed = 0;
+    struct dirent *e;
+    errno = 0;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) { errno = 0; continue; }
+        const struct reset_keep *k = NULL;
+        for (const struct reset_keep *p = keep; p && p->name; p++)
+            if (!strcmp(e->d_name, p->name)) { k = p; break; }
+        if (!k) {
+            if (rm_tree(dirfd, e->d_name, root_dev)) failed = -1;
+        } else if (k->below) {
+            int sub = openat(dirfd, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            struct stat st;
+            if (sub >= 0 && fstat(sub, &st) == 0 && st.st_dev == root_dev && reset_prune(sub, k->below, root_dev)) failed = -1;
+            if (sub >= 0) close(sub);
+        }
+        errno = 0;
+    }
+    if (errno) failed = -1;
+    closedir(d);
+    return failed;
+}
+
+// What a Factory Reset leaves on a /data-bundle deck: exactly what EngineX needs to boot as a fresh
+// install (clean-state lane, 2026-12-19). Everything else goes, as on the stock reset: music, Engine's
+// library, settings and state, Wi-Fi passwords, Bluetooth pairings, sound settings (/data/system is
+// stock /var/lib), EngineX's settings, feature switches, sign-ins, Tailscale login, SSH keys, password
+// and host key, Mods and their state, caches, logs and the legacy data directory.
+//   enginex/bundle, .boot-loader, .install-done, .install-old, .base-upgrade-pending(.new): the installed
+//     bundle and its install and rollback state (boot-activate.sh and the ALSA file run from them);
+//   enginex/version.txt, gen2-unlocked, gen2-locked: the installed version and the .img update channel;
+//   enginex/.migrated-5.3.0.5: the one-time rename migration is done;
+//   enginex/ui/packs, icons, keyboard_layouts, .pack-version, .pack-id: the installed interface (the
+//     same files a fresh install unpacks); .mods-keyboard-installed lists Mod keyboard files the guard
+//     still has to take out of keyboard_layouts;
+//   system/var/overlay/lib/alsa/conf.d (armhf) and system/var-lib/alsa/conf.d (AZ04): only
+//     99-enginex.conf (and the pre-5.3.0.5 name), the stock ALSA include that starts EngineX at boot.
+static const struct reset_keep reset_keep_alsa[] = {{"99-enginex.conf", NULL}, {"99-" LEGACY_DATA_NAME ".conf", NULL}, {NULL, NULL}};
+static const struct reset_keep reset_keep_alsa_dir[] = {{"conf.d", reset_keep_alsa}, {NULL, NULL}};
+static const struct reset_keep reset_keep_var_lib[] = {{"alsa", reset_keep_alsa_dir}, {NULL, NULL}};
+static const struct reset_keep reset_keep_overlay[] = {{"lib", reset_keep_var_lib}, {NULL, NULL}};
+static const struct reset_keep reset_keep_var[] = {{"overlay", reset_keep_overlay}, {NULL, NULL}};
+static const struct reset_keep reset_keep_system[] = {{"var", reset_keep_var}, {"var-lib", reset_keep_var_lib}, {NULL, NULL}};
+static const struct reset_keep reset_keep_ui[] = {
+    {"packs", NULL}, {"icons", NULL}, {"keyboard_layouts", NULL}, {".pack-version", NULL}, {".pack-id", NULL},
+    {".mods-keyboard-installed", NULL}, {NULL, NULL}};
+static const struct reset_keep reset_keep_enginex[] = {
+    {"bundle", NULL}, {".boot-loader", NULL}, {".install-done", NULL}, {".install-old", NULL},
+    {".base-upgrade-pending", NULL}, {".base-upgrade-pending.new", NULL}, {"version.txt", NULL},
+    {"gen2-unlocked", NULL}, {"gen2-locked", NULL}, {".migrated-5.3.0.5", NULL}, {"ui", reset_keep_ui}, {NULL, NULL}};
+
+// The services that write into /var/lib when they stop (connman its Wi-Fi services with their
+// passwords, bluetoothd its pairings, timesyncd its clock): stopped before /data/system is pruned,
+// or the reboot below would write the Wi-Fi password back. A failed reset starts them again.
+static const char *const reset_var_lib_writers[] = {"connman.service", "bluetooth.service", "systemd-timesyncd.service"};
+
+static void reset_services(const char *verb, int testing) {
+    const char *log = testing ? getenv("ENGINEX_TEST_RESET_SERVICES_LOG") : NULL;
+    if (testing) { // never the build host's own services
+        FILE *f = log && *log ? fopen(log, "a") : NULL;
+        if (f) {
+            fprintf(f, "%s", verb);
+            for (size_t i = 0; i < sizeof reset_var_lib_writers / sizeof *reset_var_lib_writers; i++) fprintf(f, " %s", reset_var_lib_writers[i]);
+            fputc('\n', f);
+            fclose(f);
+        }
+        return;
+    }
+    char *argv[2 + sizeof reset_var_lib_writers / sizeof *reset_var_lib_writers + 1] = {"systemctl", (char *)verb};
+    for (size_t i = 0; i < sizeof reset_var_lib_writers / sizeof *reset_var_lib_writers; i++) argv[2 + i] = (char *)reset_var_lib_writers[i];
+    if (run_wait("/bin/systemctl", argv) != 0) run_wait("/usr/bin/systemctl", argv);
+}
+
+// Factory Reset on a /data-bundle deck: the same as the stock reset, except that EngineX OS stays
+// installed and boots as a fresh install (reset_keep_* above lists all that stays). A legacy data
+// directory goes only when /data/enginex is a real directory of its own.
+// ENGINEX_TEST_DATA_ROOT redirects /data (and skips the reboot and the service stops) for the unit test.
 HF_INTERPOSE(HF_ALWAYS)
 __attribute__((visibility("default")))
 int az01_erase_data_partition(void) {
@@ -14547,22 +14635,27 @@ int az01_erase_data_partition(void) {
     if (fstat(rootfd, &root_st) != 0) { close(rootfd); return -1; }
     DIR *d = fdopendir(rootfd);
     if (!d) { close(rootfd); return -1; }
-    static const char *const keep[] = {"enginex", "system", LEGACY_DATA_NAME, "lost+found"};
+    // The installed EngineX: a real directory of its own (never a link to the legacy one).
+    int ef = openat(rootfd, "enginex", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat ef_st;
+    if (ef >= 0 && (fstat(ef, &ef_st) != 0 || ef_st.st_dev != root_st.st_dev)) { close(ef); ef = -1; }
+    static const char *const keep[] = {"enginex", "system", "lost+found"};
     int failed = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         int skip = !strcmp(e->d_name, ".") || !strcmp(e->d_name, "..");
         for (size_t i = 0; i < sizeof keep / sizeof *keep; i++) skip |= !strcmp(e->d_name, keep[i]);
+        skip |= ef < 0 && !strcmp(e->d_name, LEGACY_DATA_NAME);
         if (!skip && rm_tree(rootfd, e->d_name, root_st.st_dev)) failed = -1;
     }
-    int ef = openat(rootfd, "enginex", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    reset_services("stop", testing);
+    int sf = openat(rootfd, "system", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat sf_st;
+    if (sf >= 0 && fstat(sf, &sf_st) == 0 && sf_st.st_dev == root_st.st_dev && reset_prune(sf, reset_keep_system, root_st.st_dev))
+        failed = -1;
+    if (sf >= 0) close(sf);
     if (ef >= 0) {
-        static const char *const gone[] = {
-            "state", "mods", "Stream", "shadow-v3", "ui-scale.env", "ssh-config.json", "mounts.json", "automix.json",
-            "ui/settings.conf", "ui/views.json", "ui/mods-overlay", "ui/mods-quarantined",
-            "ui/safe-mode", "ui/boot-count", "ui/boot-token", "ui/last-crash", "ui/running-sentinel"};
-        for (size_t i = 0; i < sizeof gone / sizeof *gone; i++)
-            if (rm_tree(ef, gone[i], root_st.st_dev)) failed = -1;
+        if (reset_prune(ef, reset_keep_enginex, root_st.st_dev)) failed = -1;
         static const char *const fresh[] = {"state", "mods"};
         for (size_t i = 0; i < sizeof fresh / sizeof *fresh; i++)
             if (mkdirat(ef, fresh[i], 0755) != 0 && errno != EEXIST) failed = -1;
@@ -14573,6 +14666,7 @@ int az01_erase_data_partition(void) {
     // not as success with a reboot; Engine shows the error and the deck keeps running.
     if (failed) {
         fprintf(stderr, "engine-ui-hook: Factory Reset failed: user data is still on %s\n", root);
+        reset_services("start", testing);
         sync();
         return -1;
     }
