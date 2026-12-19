@@ -12,6 +12,7 @@ import importlib.util
 import json
 import pathlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -388,6 +389,50 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         self.assertIsNotNone(cap, new)
         self.assertEqual(int(cap[1]), 60000)
         self.assertLess(new.index("Timer {"), new.index("SequentialAnimation {"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node runs the gate probe's QML JavaScript")
+    def test_gate_probe_reports_the_splash_once_the_film_hand_over_ran(self):
+        # With the stock hand-over held for the film's finale, the release gate's probe (gate-ui-probe.qml, checks
+        # "boot splash unlocked and dismissed (#140)") sampled the splash while the film still played: it must wait for
+        # the splash loader to go (bounded by its 40-step budget) before it opens Control Center and reports.
+        probe = (REPO_ROOT / "tools/az01-packer/gate-ui-probe.qml").read_text()
+        script = r'''
+const assert = require('node:assert/strict'), vm = require('node:vm');
+const source = require('node:fs').readFileSync(0, 'utf8');
+function scenario(heldTicks) {
+    const loader = {objectName: 'SplashScreenLoader', active: true, children: []};
+    const section = {visible: true, parent: null, children: []};
+    const windowRoot = {children: [loader]};
+    const log = [];
+    const probe = {phase: 0, section: null, tabNames: [], tabTry: 0, splashLoader: null,
+        Window: {window: {contentItem: windowRoot}}};
+    const context = vm.createContext({probe, Set, step: 0, running: true,
+        console: {warn: s => log.push(s)},
+        ControlCenterTabNameSettings: 'Settings', ControlCenterTabNameControlCenter: 'ControlCenter',
+        PlanckGUI: {views: {splashScreenController: {viewModel: {isUnlocked: true}},
+            controlCenter: {openTab: t => log.push('open:' + t + ':' + (loader.active ? 1 : 0)), selectSubTab: () => {}}}}});
+    vm.runInContext(source.slice(source.indexOf('    function kids('), source.indexOf('    function report()')), context);
+    context.streamingSection = () => section;
+    context.report = () => log.push('report:' + (loader.active ? 1 : 0));
+    const start = source.indexOf('        onTriggered: {') + '        onTriggered: {'.length;
+    const end = source.lastIndexOf('\n        }\n    }\n}');
+    vm.runInContext('function tick() {' + source.slice(start, end) + '\n}', context);
+    for (let i = 0; i < 60 && context.probe.phase === 0; i++) {
+        if (i === heldTicks) loader.active = false; // the film's finale is in: the stock hand-over ran
+        context.tick();
+    }
+    return log;
+}
+// Film held for 6 ticks (18 s): nothing opens or reports while the splash is up, then one report with it gone.
+let log = scenario(6);
+assert.deepEqual(log.filter(s => s.startsWith('open:') || s.startsWith('report:')),
+    ['open:Settings:0', 'report:0', 'open:ControlCenter:0'], log.join('\n'));
+// A splash that never goes still gets reported (as active, so the gate fails) once the 40-step budget is spent.
+log = scenario(1000);
+assert.deepEqual(log.filter(s => s.startsWith('report:')), ['report:1'], log.join('\n'));
+'''
+        checked = subprocess.run(["node", "-e", script], input=probe, capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
 
     def test_generated_qml_is_flat_gpu_bezier_only_and_dual_orientation(self):
         self.assertTrue(SPLASH_ANIM.is_file(), "tools/ui-mod/splash_anim.py missing")

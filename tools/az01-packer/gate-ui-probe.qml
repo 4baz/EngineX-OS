@@ -43,6 +43,13 @@ Item {
         const sc = PlanckGUI.views ? PlanckGUI.views.splashScreenController : null
         return !!(sc && sc.viewModel && sc.viewModel.isUnlocked)
     }
+    function splashActive() { // the stock splash loader, found once
+        if (!probe.splashLoader)
+            walk(probe.Window.window.contentItem, new Set(), function (o) {
+                if (!probe.splashLoader && o.objectName === "SplashScreenLoader") probe.splashLoader = o
+            })
+        return !!(probe.splashLoader && probe.splashLoader.active)
+    }
     function reportTrackArt() {
         // AlbumArt needs TrackList's delegate context; inspect real Demo rows.
         let count = 0, placeholders = 0
@@ -155,6 +162,7 @@ Item {
     property int artWait: 0
     property var artRoot: null
     property bool artFallbackWalked: false
+    property var splashLoader: null
 
     Repeater {
         id: scAvailSources
@@ -290,6 +298,9 @@ Item {
                 // #140: wait for the boot splash controller to unlock before opening
                 // Control Center, without walking the item tree on every early tick.
                 if (!splashUnlocked() && step <= 40) return
+                // The startup film holds the stock hand-over until its finale is in (checklist row 755):
+                // report the splash once it has gone, as a DJ waits for it, not while the film still plays.
+                if (splashActive() && step <= 40) return
                 if (!probe.section) {
                     PlanckGUI.views.controlCenter.openTab(ControlCenterTabNameSettings)
                     probe.section = streamingSection()
