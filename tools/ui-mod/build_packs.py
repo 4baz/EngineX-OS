@@ -5553,6 +5553,8 @@ SERVICES_MAIN = """
 		else root.scRequestFxLedReplay()
 	}
 	property bool scStemsEqMode: false
+	// #463: the 1 EQ / 1 ST channel mode badges in the status bar, off unless eq_mode_badges=1.
+	property bool scEqModeBadges: false
 	property bool scInstantStems: false
 	// #383: opt-in Parameter arrows in Hot Cue mode trigger the active stem override.
 	property bool scHotCueParameterStems: false
@@ -7366,6 +7368,7 @@ SERVICES_MAIN = """
 					scTransitionFxView.enabled = on
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
+			else if (key === "eqModeBadges") scEqModeBadges = on
 			else if (key === "instantStems") scInstantStems = on
 			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
@@ -8026,6 +8029,8 @@ SERVICES_MAIN = """
 			else if (v.led_brightness !== undefined) { const brt = parseInt(v.led_brightness) || 100; scLedBrightness = brt; if (typeof scLedBrightnessSaved !== "undefined") scLedBrightnessSaved = brt }
 			if (v.uiScale !== undefined) scUIScale = parseInt(v.uiScale) || 100
 			else if (v.ui_scale !== undefined) scUIScale = parseInt(v.ui_scale) || 100
+			if (v.eqModeBadges !== undefined) scEqModeBadges = !!v.eqModeBadges
+			else if (v.eq_mode_badges !== undefined) scEqModeBadges = v.eq_mode_badges === "1" || v.eq_mode_badges === 1 || v.eq_mode_badges === true
 			if (v.stemsEqMode !== undefined) scStemsEqMode = !!v.stemsEqMode
 			else if (v.stems_eq_mode !== undefined) scStemsEqMode = v.stems_eq_mode === "1" || v.stems_eq_mode === 1 || v.stems_eq_mode === true
 			if (v.fxOffOnLoad !== undefined) scFxOffOnLoad = !!v.fxOffOnLoad
@@ -8158,6 +8163,7 @@ SERVICES_MAIN = """
 		scTracklistWaveform = true
 		scTapWaveformToPreview = false
 		root.scSoundSwitchQuickAccess = false
+		root.scEqModeBadges = false
 		root.scRbLibraryView = "folders"
 		root.scReadOnlyMedia = "ask"
 		root.scProfileLoadMode = "ask"
@@ -8226,6 +8232,7 @@ SERVICES_MAIN = """
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
+			else if (key === "eq_mode_badges") root.scEqModeBadges = val === "1" || val.toLowerCase() === "true" // as Go reads it
 			else if (key === "fx_off_on_load") root.scFxOffOnLoad = val === "1" || val === "true"
 			else if (key === "hot_cue_parameter_stems") root.scHotCueParameterStems = val === "1" || val === "true"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
@@ -11632,6 +11639,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
     + switch_entry("FX Off on Track Load", "scFxOffOnLoad", "fxOffOnLoad", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
+    + switch_entry("Show EQ/Stems Mode Badges", "scEqModeBadges", "eqModeBadges", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
 		EntryBase.ListEntry {
 			text: "Color FX Button"
@@ -16301,7 +16309,8 @@ SOUNDSWITCH_BUTTON = """            Compounds.StatusBarButton {
 
 EQ_BADGES = """            Grid {
                 objectName: "EngineX_ChannelModes"
-                visible: typeof root !== "undefined" && root && root.scHasStemsEq && !root.scOff("stems-eq")
+                // #463: off by default; Settings -> Show EQ/Stems Mode Badges (eq_mode_badges=1) shows them, live.
+                visible: typeof root !== "undefined" && root && root.scHasStemsEq && !root.scOff("stems-eq") && !!root.scEqModeBadges
                 columns: 2
                 spacing: 2
                 Repeater {
@@ -22595,6 +22604,15 @@ def legacy_qml_fixes():
                 "                }\n",
             ),
             (
+                "                property bool clickedOnce: false\n",
+                "                property bool clickedOnce: false\n"
+                "                // True while the finger that is down landed on a row that was not selected yet. Stock selects a row when\n"
+                "                // that finger lifts, just before onClicked, so onClicked alone cannot tell \"select this row\" from \"tap the\n"
+                "                // selected row\" (#503): with Tap waveform to preview off, the tap that selects a row only selects it.\n"
+                "                property bool scSelectedByPress: false\n"
+                "                onPressedChanged: if (pressed) scSelectedByPress = !isCurrentRow\n",
+            ),
+            (
                 "                    } else if (previewItem.visible) {\n"
                 "                        const point = mapToItem(albumArtImageItem, mouse.x, mouse.y)\n",
                 "                    } else if (scWaveformTapToPreview(mouse.x, mouse.y)) {\n"
@@ -22606,7 +22624,8 @@ def legacy_qml_fixes():
                 "                onIndexChanged: {\n"
                 "                    // Can't use a binding because payload is a plain JS object.\n",
                 "                // Tap waveform to preview (off by default). A tap inside the row's drawn waveform selects the row and starts\n"
-                "                // the preview from the tapped position. This works on an unselected row too (stock hides its preview item).\n"
+                "                // the preview from the tapped position, on the tap that selects an unselected row too (with the setting off that\n"
+                "                // tap only selects the row: scSelectedByPress).\n"
                 "                // Returns false, and does nothing, with the setting off, while this row is previewing (the stock row-bar seek\n"
                 "                // handles that tap), for a row that cannot preview, or for a tap outside the waveform.\n"
                 "                function scWaveformTapToPreview(px, py) {\n"
@@ -22648,7 +22667,8 @@ def legacy_qml_fixes():
                 "                                    const waveformPoint = overviewItem.mapFromItem(row, mouse.x, mouse.y)\n"
                 "                                    const inPreviewWaveform = overviewItem.visible &&\n"
                 "                                        overviewItem.contains(Qt.point(waveformPoint.x, waveformPoint.y))\n"
-                "                                    if (inPreviewWaveform && overviewItem.width > 0) {\n"
+                "                                    // Only a row selected before this tap; the tap that selects it is Tap waveform to preview's (#503)\n"
+                "                                    if (inPreviewWaveform && overviewItem.width > 0 && !row.scSelectedByPress) {\n"
                 "                                        const positionToSet = Math.max(0, Math.min(1, waveformPoint.x / overviewItem.width))\n"
                 "                                        previewItem.scPendingSeek = positionToSet\n"
                 "                                        previewItem.pressed()\n"

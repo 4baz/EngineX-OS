@@ -590,6 +590,7 @@ type uiSettings struct {
 	// Engine start, so the Control Center row asks before applying it.
 	UIScale              int      `json:"uiScale"`
 	StemsEqMode          bool     `json:"stemsEqMode"`
+	EqModeBadges         bool     `json:"eqModeBadges"` // #463: the status bar's 1 EQ / 1 ST channel badges (eq_mode_badges=1; off by default)
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
 	ReadOnlyMedia        string   `json:"readOnlyMedia"`
 	ProfileLoadMode      string   `json:"profileLoadMode"`
@@ -1010,6 +1011,8 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "stems_eq_mode":
 			v.StemsEqMode = val == "1" || strings.EqualFold(val, "true")
+		case "eq_mode_badges":
+			v.EqModeBadges = val == "1" || strings.EqualFold(val, "true")
 		case "fx_off_on_load":
 			v.FxOffOnLoad = val == "1" || strings.EqualFold(val, "true")
 		case "read_only_media":
@@ -1410,6 +1413,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.StemsEqMode {
 		text += "stems_eq_mode=1\n"
+	}
+	if v.EqModeBadges {
+		text += "eq_mode_badges=1\n"
 	}
 	if v.FxOffOnLoad {
 		text += "fx_off_on_load=1\n"
@@ -2135,6 +2141,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		dst           *bool
 	}{
 		{"soundSwitchQuickAccess", "sound_switch_quick_access", &v.SoundSwitchQuickAccess},
+		{"eqModeBadges", "eq_mode_badges", &v.EqModeBadges},
 	} {
 		if q.Has(setting.query) || q.Has(setting.legacy) {
 			param := q.Get(setting.query)

@@ -1168,7 +1168,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
-            "scStemsEqMode": "stemsEqMode", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
+            "scStemsEqMode": "stemsEqMode", "scEqModeBadges": "eqModeBadges", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
             "scFineTempoMode": "fineTempoMode",
             "scRollHideTriplets": "rollHideTriplets",
@@ -3028,6 +3028,7 @@ assert.strictEqual(vfx.enabled, false);
             "Fader Echo": ("scUpfaderEcho", "upfaderEcho", bp.PLAYBACK_ENTRIES),
             "FX Off on Track Load": ("scFxOffOnLoad", "fxOffOnLoad", bp.PLAYBACK_ENTRIES),
             "Stems EQ Mode": ("scStemsEqMode", "stemsEqMode", bp.PLAYBACK_ENTRIES),
+            "Show EQ/Stems Mode Badges": ("scEqModeBadges", "eqModeBadges", bp.PLAYBACK_ENTRIES),
             "Hot Cue Parameter Arrows": ("scHotCueParameterStems", "hotCueParameterStems", bp.PLAYBACK_ENTRIES),
             "Beat Jump Pad Bank": ("scBeatJumpPads", "beatJumpPads", bp.BEAT_JUMP_ENTRIES),
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
@@ -12425,6 +12426,62 @@ assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 ST']);
 """
         subprocess.run(["node", "-e", js], check=True)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_badges_show_only_with_their_switch_463(self):
+        # #463 (maintainer, 2026-12-19): the "1 EQ 2 EQ" grid is off by default and shows only with
+        # Settings -> Show EQ/Stems Mode Badges on, where the Stems EQ Mode row shows; on, it is today's grid.
+        visible = next(l.split("visible: ", 1)[1] for l in bp.EQ_BADGES.splitlines() if l.strip().startswith("visible: "))
+        self.assertIn("root.scEqModeBadges", visible)
+        js = """
+const assert = require('assert');
+function shown(root) { return !!(""" + visible + """); }
+const base = {scHasStemsEq: true, scOff: k => false};
+assert.equal(shown(Object.assign({}, base)), false, 'no setting read yet');
+assert.equal(shown(Object.assign({}, base, {scEqModeBadges: false})), false, 'switch off');
+assert.equal(shown(Object.assign({}, base, {scEqModeBadges: true})), true, 'switch on');
+assert.equal(shown(Object.assign({}, base, {scEqModeBadges: true, scHasStemsEq: false})), false, 'no Stems EQ on the board');
+assert.equal(shown(Object.assign({}, base, {scEqModeBadges: true, scOff: k => k === 'stems-eq'})), false, 'stems-eq feature off');
+"""
+        subprocess.run(["node", "-e", js], check=True)
+        main = bp.SERVICES_MAIN
+        self.assertIn("\tproperty bool scEqModeBadges: false\n", main)
+        self.assertIn('\t\t\telse if (key === "eqModeBadges") scEqModeBadges = on\n', main)  # the switch's own call, live
+        self.assertIn("\t\t\tif (v.eqModeBadges !== undefined) scEqModeBadges = !!v.eqModeBadges\n", main)  # stream-sync's answer
+        self.assertIn("\t\troot.scEqModeBadges = false\n", main[main.index("function scParseSettingsConf("):])
+        m = re.search(r'else if \(key === "eq_mode_badges"\) root\.scEqModeBadges = ([^\n]*?)(?: //[^\n]*)?\n', main)
+        self.assertIsNotNone(m)
+        values = ["1", "true", "TRUE", "0", "false", "yes", "", " 1"]
+        script = "const out = [];\nfor (const raw of %s) { const val = raw.trim(); out.push(!!(%s)) }\nconsole.log(JSON.stringify(out))" % (json.dumps(values), m.group(1))
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout), [v.strip() == "1" or v.strip().lower() == "true" for v in values])  # as ui_settings.go
+        rows = bp.load_dict()
+        self.assertEqual([rows["Show EQ/Stems Mode Badges"].get(l) for l in ("zh-Hans", "zh-Hant", "es")],
+                         ["显示 EQ/分轨模式标识", "顯示 EQ/分軌模式標識", "Mostrar indicadores de modo EQ/Stems"])
+        qrc = LAB / "5.4.0" / "qrc"
+        self.assertTrue(qrc.is_dir(), str(qrc))
+        with tempfile.TemporaryDirectory(prefix="eq-badges-463-") as tmp:
+            out = Path(tmp) / "packs"
+            built = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for bar in ("LegacyStatusBar.qml", "SideScreenStatusBar.qml"):
+                text = (out / "en/Skins/Embedded/Views/StatusBar" / bar).read_text(encoding="utf-8")
+                self.assertEqual(text.count('objectName: "EngineX_ChannelModes"'), 1, bar)
+                self.assertIn("visible: " + visible + "\n", text, bar)
+            playback = (out / "en/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PlaybackTabContent.qml").read_text(encoding="utf-8")
+            rule = '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n'
+            # Rows are translated at run time: text: (Math.scI18n ? Math.scI18n.t("<English>") : "<English>")
+            stems = playback.index('Math.scI18n.t("Stems EQ Mode")')
+            badges = playback.index('Math.scI18n.t("Show EQ/Stems Mode Badges")')
+            self.assertLess(stems, badges)
+            self.assertEqual(playback[stems:badges].count("EntryBase."), 1, "the badge switch comes right after Stems EQ Mode")
+            row = playback[badges:playback.index("}", badges)]
+            self.assertIn(rule, row)
+            self.assertIn("checkedExternally: !!root.scEqModeBadges", row)
+            self.assertIn('onClicked: root.scCall("eqModeBadges=" + (root.scEqModeBadges ? 0 : 1))', row)
+            zh = (out / "zh-Hans/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PlaybackTabContent.qml").read_text(encoding="utf-8")
+            self.assertIn("显示 EQ/分轨模式标识", zh)
+
     def test_read_only_warning(self):
         html = (REPO / "pkg/webui/index.html").read_text()
         self.assertIn('<select id="readOnlyMedia"', html)
@@ -16971,6 +17028,145 @@ assert.deepEqual(positions, [0.5]);
 """
                 result = subprocess.run(["node", "-e", js], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_tap_that_selects_a_row_only_selects_it_with_tap_waveform_to_preview_off_503(self):
+        """#503: the setting made no difference on a deck. Stock selects a row when the finger lifts, just before
+        onClicked (real-Engine touch log on JP21: pressed=true cur=false, cur=true pressed=true, clicked previewVisible=true),
+        so the #270 / #337 idle-waveform start also ran on the tap that selected an unselected row. This runs the generated
+        press and click handlers in that order: off, that tap only selects; on, it previews from the tapped point."""
+        qrc = LAB / "5.4.0" / "qrc"
+        self.assertTrue(qrc.is_dir(), str(qrc))
+        with tempfile.TemporaryDirectory(prefix="tap-preview-503-") as tmp:
+            out = Path(tmp) / "packs"
+            built = subprocess.run(
+                ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            track_list = (out / "en/Skins/Embedded/Views/BrowseView/Components/TrackList.qml").read_text(encoding="utf-8")
+        row_handler = extract_qml_js_block(track_list, "onClicked: mouse => {")
+        tap_function = extract_qml_js_block(track_list, "function scWaveformTapToPreview(")
+        # Absent on the code before the fix: the press then records nothing and the behavior checks below fail.
+        pressed = re.search(r"\n {16}onPressedChanged: (if \(pressed\) [^\n]*)\n", track_list)
+        pressed_handler = pressed.group(1) if pressed else ""
+        js = f"""
+const assert = require('node:assert/strict');
+let positions = [], pressedCount = 0;
+let isCurrentRow = false, pressed = false;
+let trackLoadPossible = true;
+const root = {{ scTapWaveformToPreview: false }};
+const isHybridModeSource = false;
+const Config = {{ audio: {{ hasPreview: true }} }};
+function mapToItem(_item, x, y) {{ return {{ x, y }}; }}
+const row = {{ offsetX: 0, offsetY: 0, modelData: {{ rowType: 0 }}, scSelectedByPress: false }};
+const pSongEditMode = {{ translator: {{ state: false }} }};
+const trackList = {{ browseBehaviorIsOpen: true, isHybridModeSource: false }};
+const PlanckGUI = {{ views: {{ browseViewController: {{ showSingleLibraryView: false }} }} }};
+const HybridModeRowType = {{ Playlist: 1 }};
+const hasChildrenIcon = {{ width: 0, height: 0, mapFromItem() {{ return {{ x: 0, y: 0 }}; }} }};
+const Qt = {{ point: (x, y) => ({{ x, y }}) }};
+const Planck = {{
+    getProperty(path) {{
+        if (path === "/Client/Librarian/Preview/Enabled") return {{ translator: {{ state: true }} }};
+        assert.equal(path, "/Client/Librarian/Preview/Position");
+        return {{ translator: {{ set value(v) {{ positions.push(v); }} }} }};
+    }}
+}};
+const mainInfo = {{ width: 600 }};
+const albumArtImageItem = {{
+    visible: true,
+    width: 100,
+    contains(point) {{ return point.x >= 0 && point.x < this.width && point.y >= 0 && point.y < 100; }}
+}};
+const overviewItem = {{
+    visible: true, x: 200, y: 20, width: 200, height: 60,
+    mapFromItem(source, x, y) {{ return {{ x: x - source.offsetX - this.x, y: y - source.offsetY - this.y }}; }},
+    contains(point) {{ return point.x >= 0 && point.x < this.width && point.y >= 0 && point.y < this.height; }}
+}};
+// Stock Preview.qml: visible only on the selected row; pressed() toggles the preview (counted here).
+const previewItem = {{
+    get visible() {{ return isCurrentRow; }},
+    isListening: false,
+    scPendingSeek: -1,
+    pressed() {{ pressedCount++; }}
+}};
+function scWaveformTapToPreview(px, py) {tap_function}
+function rowClicked(mouse) {row_handler}
+function rowPressedChanged() {{ with (row) {{ {pressed_handler} }} }}
+// A finger tap as Engine delivers it: press, the row selected on release, onClicked, then pressed goes false.
+function tap(point) {{
+    pressed = true; rowPressedChanged();
+    isCurrentRow = true;
+    rowClicked(point);
+    pressed = false; rowPressedChanged();
+}}
+function fresh(selected, on) {{
+    positions = []; pressedCount = 0;
+    isCurrentRow = selected; pressed = false;
+    previewItem.isListening = false; previewItem.scPendingSeek = -1;
+    root.scTapWaveformToPreview = on;
+}}
+const waveform = {{ x: 300, y: 50 }}, cover = {{ x: 50, y: 50 }}, title = {{ x: 150, y: 50 }};
+// OFF: the tap that selects a row, on its waveform, only selects it (the #503 report; stock does the same).
+fresh(false, false);
+tap(waveform);
+assert.equal(isCurrentRow, true);
+assert.equal(pressedCount, 0, "off: the selecting tap started the preview");
+assert.equal(previewItem.scPendingSeek, -1);
+// OFF: the next tap on the now selected row's waveform previews from that point (#270, kept).
+tap({{ x: 250, y: 50 }});
+assert.equal(pressedCount, 1);
+assert.equal(previewItem.scPendingSeek, 0.25);
+// OFF: a row selected before (the encoder, an earlier tap) previews on the first waveform tap (#270 / #337, kept).
+fresh(true, false);
+tap(waveform);
+assert.equal(pressedCount, 1);
+assert.equal(previewItem.scPendingSeek, 0.5);
+// ON: the tap that selects a row, on its waveform, previews from the tapped point.
+fresh(false, true);
+tap(waveform);
+assert.equal(pressedCount, 1);
+assert.equal(previewItem.scPendingSeek, 0.5);
+// Both: the cover of an unselected row selects it and toggles the preview, as stock; the title only selects (#337).
+for (const on of [false, true]) {{
+    fresh(false, on);
+    previewItem.scPendingSeek = 0.5;
+    tap(cover);
+    assert.equal(pressedCount, 1, "cover " + on);
+    assert.equal(previewItem.scPendingSeek, -1);
+    fresh(false, on);
+    tap(title);
+    assert.equal(pressedCount, 0, "title " + on);
+    assert.equal(previewItem.scPendingSeek, -1);
+}}
+// Both: a tap on the previewing row seeks by the stock row bar, never toggles.
+for (const on of [false, true]) {{
+    fresh(true, on);
+    previewItem.isListening = true;
+    tap(waveform);
+    assert.equal(pressedCount, 0);
+    assert.deepEqual(positions, [0.4]);
+}}
+// Live: the switch changes the next tap with no rebuild or restart.
+fresh(false, false);
+tap(waveform);
+assert.equal(pressedCount, 0);
+fresh(false, false);
+root.scTapWaveformToPreview = true;
+tap(waveform);
+assert.equal(pressedCount, 1);
+fresh(false, true);
+root.scTapWaveformToPreview = false;
+tap(waveform);
+assert.equal(pressedCount, 0);
+// A press on an unselected row that became a scroll (no click) does not block the next tap once the row is selected.
+fresh(false, false);
+pressed = true; rowPressedChanged(); pressed = false; rowPressedChanged();
+isCurrentRow = true;
+tap(waveform);
+assert.equal(pressedCount, 1);
+"""
+        result = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class StreamingStemsProgressTest(unittest.TestCase):
