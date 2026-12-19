@@ -74,11 +74,45 @@ static void test_board_matrix(void) {
     assert(dvs_rt_capture_pair_for_deck(2) == 1u);
     assert(dvs_rt_capture_pair_for_deck(3) == 2u);
     assert(dvs_rt_capture_pair_for_deck(4) == 3u);
+    assert(dvs_rt_capture_pair_for_board("JC11", 4) == 3u);
+    assert(dvs_rt_capture_pair_for_board("JC11S", 3) == 2u);
+    const char *single_pair_boards[] = {"JC16", "JP11", "JP11S", "NH08", "NH08S", "NH10", "JP20", "JP24", "RMZ2"};
+    for (size_t i = 0; i < sizeof single_pair_boards / sizeof *single_pair_boards; i++) {
+        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == 0u);
+        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 2) == DVS_RT_PAIR_INVALID);
+    }
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:PRIME 4 Audio") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11S", "plughw:PRIME 4 Audio") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:0") == 1);
     assert(dvs_rt_is_prime4_capture_name("JC11", "hw:UAC2Gadget") == 0);
     assert(dvs_rt_is_prime4_capture_name("JC16", "hw:PRIME 4 Audio") == 0);
+}
+
+static void test_unavailable_pair_is_not_reported_muted(void) {
+    struct dvs_rt_ring ring;
+    int32_t buf[2] = {(int32_t)(UINT32_C(0x1234) << 16), (int32_t)(UINT32_C(0x5678) << 16)};
+    const uint32_t masks[] = {2u, 4u, 8u};
+    for (unsigned i = 0u; i < sizeof masks / sizeof *masks; i++) {
+        memset(&ring, 0, sizeof ring);
+        ring.active_mask = masks[i];
+        int32_t before[2] = {buf[0], buf[1]};
+        assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 0);
+        assert(buf[0] == before[0] && buf[1] == before[1]);
+    }
+
+    /* Settings transition while the already-bound stereo capture remains open. */
+    memset(&ring, 0, sizeof ring);
+    ring.active_mask = 1u;
+    buf[0] = (int32_t)(UINT32_C(0x1234) << 16);
+    buf[1] = (int32_t)(UINT32_C(0x5678) << 16);
+    assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 1);
+    assert(buf[0] == 0 && buf[1] == 0);
+    ring.active_mask = 4u;
+    buf[0] = (int32_t)(UINT32_C(0x1234) << 16);
+    buf[1] = (int32_t)(UINT32_C(0x5678) << 16);
+    assert(dvs_rt_capture_tap_and_mute(&ring, buf, 1, DVS_ALSA_FMT_S32_LE, 2, 8, 44100) == 0);
+    assert(buf[0] == (int32_t)(UINT32_C(0x1234) << 16));
+    assert(buf[1] == (int32_t)(UINT32_C(0x5678) << 16));
 }
 
 static void test_zero_leakage_jc11_and_jp21(void) {
@@ -309,6 +343,7 @@ static void test_concurrent_spsc_decode(void) {
 
 int main(void) {
     test_board_matrix();
+    test_unavailable_pair_is_not_reported_muted();
     test_zero_leakage_jc11_and_jp21();
     test_concurrent_spsc_decode();
     printf("PASS: test_dvs_rt (board matrix, JC11/JP21 zero-leakage mute, concurrent SPSC decode)\n");

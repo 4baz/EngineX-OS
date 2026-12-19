@@ -933,6 +933,9 @@ static uint32_t dvs_capture_meta;
 static uint32_t dvs_capture_epoch = 1u;
 static int dvs_capture_in_use;
 static int dvs_deck_modes[4];       /* 0=off, 1=auto, 2=serato, 3=traktor, 4=pioneer */
+static int dvs_requested_modes[4];
+static uint32_t dvs_capture_pair_count;
+static char dvs_deck_refusal[4][96];
 static int dvs_worker_started;
 
 #define DVS_CAPTURE_REFUSAL_PATH "/run/enginex-dvs-capture-refused"
@@ -966,6 +969,46 @@ static void dvs_diag_refusal_file(const char *reason) {
     fprintf(f, "%s\n", reason);
     if (fclose(f) == 0) (void)rename(tmp, DVS_CAPTURE_REFUSAL_PATH);
     else (void)unlink(tmp);
+}
+
+static unsigned dvs_board_pair_capacity(const char *board_code) {
+    if (!board_code) return 0u;
+    return (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S")) ? 4u : 1u;
+}
+
+static void dvs_publish_deck_refusals(void) {
+    char buf[sizeof dvs_deck_refusal * 2u];
+    size_t used = 0u;
+    for (unsigned d = 0u; d < 4u; d++) {
+        if (!dvs_deck_refusal[d][0]) continue;
+        int n = snprintf(buf + used, sizeof buf - used, "%s%s", used ? ";" : "", dvs_deck_refusal[d]);
+        if (n <= 0 || (size_t)n >= sizeof buf - used) break;
+        used += (size_t)n;
+    }
+    buf[used] = '\0';
+    dvs_diag_refusal_file(buf);
+}
+
+static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_pairs) {
+    unsigned capacity = observed_pairs ? observed_pairs : dvs_board_pair_capacity(board_code);
+    if (capacity > 4u) capacity = 4u;
+    uint32_t mask = 0u;
+    for (unsigned d = 0u; d < 4u; d++) {
+        dvs_deck_refusal[d][0] = '\0';
+        int requested = dvs_requested_modes[d];
+        unsigned pair = dvs_rt_capture_pair_for_board(board_code, d + 1u);
+        if (requested && (pair == DVS_RT_PAIR_INVALID || pair >= capacity)) {
+            snprintf(dvs_deck_refusal[d], sizeof dvs_deck_refusal[d],
+                     "deck%u:pair%u-unavailable(capture_pairs=%u)", d + 1u,
+                     pair == DVS_RT_PAIR_INVALID ? d + 1u : pair + 1u, capacity);
+            __atomic_store_n(&dvs_deck_modes[d], 0, __ATOMIC_RELEASE);
+            continue;
+        }
+        __atomic_store_n(&dvs_deck_modes[d], requested, __ATOMIC_RELEASE);
+        if (requested) mask |= UINT32_C(1) << d;
+    }
+    __atomic_store_n(&dvs_ring.active_mask, mask, __ATOMIC_RELEASE);
+    dvs_publish_deck_refusals();
 }
 
 static void dvs_diag_open(void *pcm, const char *name, int stream) {
@@ -1206,6 +1249,7 @@ static void dvs_pcm_record_capture(void *pcm, const char *name, unsigned rate, u
             __atomic_add_fetch(&dvs_capture_epoch, 1u, __ATOMIC_RELEASE);
             __atomic_store_n(&dvs_capture_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
             __atomic_store_n(&dvs_capture_meta, UINT32_C(0), __ATOMIC_RELEASE);
+            __atomic_store_n(&dvs_capture_pair_count, 0u, __ATOMIC_RELEASE);
             (void)dvs_pcm_wait_capture_idle();
         }
         pthread_mutex_unlock(&alsa_dac_write_mu);
@@ -1224,6 +1268,12 @@ static void dvs_pcm_record_capture(void *pcm, const char *name, unsigned rate, u
                     ((fbytes & 0xffu) << 14) |
                     (access == 3 ? ALSA_META_ACCESS_OK : UINT32_C(0)) |
                     ALSA_META_VALID;
+    unsigned pair_count = channels / 2u;
+    if (pair_count > 4u) pair_count = 4u;
+    __atomic_store_n(&dvs_capture_pair_count, pair_count, __ATOMIC_RELEASE);
+    char board_code[32] = "";
+    (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
+    dvs_refresh_deck_bindings(board_code, pair_count);
     __atomic_store_n(&dvs_ring.packed_aux_mic, bm == DVS_BOARD_PACKED_AUX_MIC ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&dvs_ring.sample_rate, rate, __ATOMIC_RELEASE);
     __atomic_add_fetch(&dvs_capture_epoch, 1u, __ATOMIC_RELEASE);
@@ -1239,6 +1289,7 @@ static void dvs_pcm_forget_capture(void *pcm) {
         __atomic_add_fetch(&dvs_capture_epoch, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&dvs_capture_pcm, (uintptr_t)0, __ATOMIC_RELEASE);
         __atomic_store_n(&dvs_capture_meta, UINT32_C(0), __ATOMIC_RELEASE);
+        __atomic_store_n(&dvs_capture_pair_count, 0u, __ATOMIC_RELEASE);
         (void)dvs_pcm_wait_capture_idle();
     }
     pthread_mutex_unlock(&alsa_dac_write_mu);
@@ -3201,13 +3252,12 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         int dvs_board_ok = !player_bypass && hf_on(HF_DSP_GUARDS) && hf_on(HF_DVS) &&
                            alsa_read_trimmed_line(product_code_path, dvs_board, sizeof dvs_board) &&
                            dvs_rt_board_mode(dvs_board) != DVS_BOARD_NONE;
-        uint32_t dvs_mask = 0u;
         for (int di = 0; di < 4; di++) {
             int eff = dvs_board_ok ? dvs_m[di] : 0;
-            __atomic_store_n(&dvs_deck_modes[di], eff, __ATOMIC_RELEASE);
-            if (eff) dvs_mask |= (UINT32_C(1) << di);
+            dvs_requested_modes[di] = eff;
         }
-        __atomic_store_n(&dvs_ring.active_mask, dvs_mask, __ATOMIC_RELEASE);
+        dvs_refresh_deck_bindings(dvs_board_ok ? dvs_board : NULL, __atomic_load_n(&dvs_capture_pair_count, __ATOMIC_ACQUIRE));
+        uint32_t dvs_mask = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE);
         if (dvs_mask && __atomic_exchange_n(&dvs_worker_started, 1, __ATOMIC_ACQ_REL) == 0) {
             start_dvs_worker_once();
         }

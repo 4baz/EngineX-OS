@@ -69,6 +69,26 @@ static int read_file(const char *path, char *buf, size_t cap) {
     return (int)n;
 }
 
+static int wait_for_two_locked_profiles(const char *path, char *json, size_t cap, unsigned timeout_ms) {
+    unsigned waited = 0u;
+    while (waited <= timeout_ms) {
+        int n = read_file(path, json, cap);
+        if (n > 0 && strstr(json, "\"profile\":\"traktor_a\"") &&
+            strstr(json, "\"profile\":\"serato_2a\"")) {
+            const char *p = json;
+            unsigned locks = 0u;
+            while ((p = strstr(p, "\"locked\":true")) != NULL) {
+                locks++;
+                p += 14;
+            }
+            if (locks >= 2u) return 1;
+        }
+        sleep_us(20 * 1000L);
+        waited += 20u;
+    }
+    return 0;
+}
+
 static void gen_profile(const char *prof, int16_t *pcm, size_t nframes, unsigned sr) {
     const struct timecode_def *def = NULL;
     for (size_t i = 0; i < timecoder_definition_count(); i++) {
@@ -218,15 +238,14 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: send_pcm_two simultaneous\n");
         return 1;
     }
-    sleep_us(80000);
     char json[4096];
-    if (read_file(status, json, sizeof json) <= 0 ||
+    if (!wait_for_two_locked_profiles(status, json, sizeof json, 5000u) ||
         !strstr(json, "\"deck\":3") || !strstr(json, "\"deck\":4") ||
         !strstr(json, "\"pair\":3,\"pairPeak\":333") ||
         !strstr(json, "\"pair\":4,\"pairPeak\":444") ||
         !strstr(json, "\"profile\":\"traktor_a\"") ||
         !strstr(json, "\"profile\":\"serato_2a\"")) {
-        fprintf(stderr, "FAIL: simultaneous status unexpected: %s\n", json);
+        fprintf(stderr, "FAIL: simultaneous status timeout/unexpected: %s\n", json);
         return 1;
     }
 

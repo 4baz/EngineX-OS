@@ -34,7 +34,8 @@ enum {
 
 enum {
     DVS_RT_SLOTS = 32u,
-    DVS_RT_MAX_FRAMES = 512u
+    DVS_RT_MAX_FRAMES = 512u,
+    DVS_RT_PAIR_INVALID = 0xffu
 };
 
 /* Mirror of ALSA snd_pcm_format_t values used in phono_output.h. */
@@ -112,6 +113,23 @@ static inline int dvs_rt_parse_mode(const char *val) {
  * eight-channel interleaved stream: channel N uses pair N-1. */
 static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
     return deck >= 1u && deck <= 4u ? deck - 1u : 0u;
+}
+
+/* Engine routing from the read-only 5.4 RE library: JC11/JC11S expose four
+ * contiguous logical stereo inputs (Deck N -> pair N-1). The other listed
+ * all-in-one profiles construct one stereo input path; Engine presents it to
+ * the first logical mixer channel, so only Deck 1 can bind pair 0 there.
+ * Relevant constructors: FUN_01667084 (JC11), FUN_016694c0 (JP11/Prime Go),
+ * FUN_016707f8/FUN_01670d58 (NH08/NH08S), and FUN_01806f6c (JP24/RMZ2).
+ * ALSACombinedDevice::start/allocateBuffers FUN_0178457c is the shared
+ * deinterleave path; its 0x01785728 four-input branch is only the PRIME 4 path. */
+static inline unsigned dvs_rt_capture_pair_for_board(const char *board_code, unsigned deck) {
+    if (!board_code || deck < 1u || deck > 4u) return DVS_RT_PAIR_INVALID;
+    if (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S"))
+        return deck - 1u;
+    if (dvs_rt_board_mode(board_code) != DVS_BOARD_NONE && deck == 1u)
+        return 0u;
+    return DVS_RT_PAIR_INVALID;
 }
 
 static inline int dvs_rt_is_prime4_capture_name(const char *board_code, const char *name) {
@@ -229,6 +247,7 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
 
     /* Mute timecode in place before Engine reads the buffer (explicit volatile
      * stores avoid plt-bound memset on the RT audio thread). */
+    uint32_t zeroed = 0u;
     if (packed && format == DVS_ALSA_FMT_S32_LE && channels == 2u && frame_bytes == 8u &&
         (((uintptr_t)buffer) & 3u) == 0u) {
         volatile uint32_t *w = (volatile uint32_t *)buffer;
@@ -236,6 +255,7 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
         for (uint32_t i = 0u; i < total_words; i++) {
             w[i] = w[i] & 0x0000FFFFu; /* silence upper-16b AUX, preserve lower-16b MIC */
         }
+        zeroed = active & 1u;
     } else if (frame_bytes > 0u) {
         volatile uint8_t *b = (volatile uint8_t *)buffer;
         unsigned pair_count = channels / 2u;
@@ -249,11 +269,12 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                 for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
                 ch += bps;
                 for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
+                zeroed |= UINT32_C(1) << p;
             }
         }
     }
 
-    return 1;
+    return zeroed == active;
 }
 
 /* Consumer pop for the off-RT DVS decoder worker thread.
