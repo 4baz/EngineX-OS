@@ -76,7 +76,22 @@ type exitSign struct {
 	unexpected bool
 	rank       int // which of several unexpected lines names the stop: the higher, the more exact
 	reason     string
+	requested  bool // systemd was asked to stop Engine (its "Stopping" line, the guard's TERM trap)
+	stopResult bool // PID 1's line on a main process that ended the way such a stop ends it
 }
+
+// PID 1's lines on engine.service's main process (the stock engine script's loop: the stock unit is
+// Type=forking with its PID file, on every family) when it ended the way a requested stop ends it: a
+// shell without a TERM trap (the stock script, busybox ash) dies of the signal, the guard's trap exits
+// 143 (129 and 130 for HUP and INT); "Failed with result" then says 'exit-code' or 'signal'. They are
+// part of the stop only next to a requested-stop line; on their own (someone else's SIGTERM) they stay
+// unexpected, and so does any other status (a crash while stopping, a kill after the stop timed out).
+var logStopResult = regexp.MustCompile(`code=exited, status=(143|130|129)/|code=killed, status=(15/TERM|2/INT|1/HUP)\b|Failed with result '(exit-code|signal)'`)
+
+// A requested-stop line and PID 1's result line belong to one stop when they are at most this far apart,
+// either way round: the main process dies at systemd's SIGTERM, the guard says so once Engine has ended,
+// within the stock unit's TimeoutStopSec=30.
+const logStopPair = 35 * time.Second
 
 // engineExitSign reads one line of the copy for what it says about an Engine stop.
 func engineExitSign(label, unit, msg string) (exitSign, bool) {
@@ -97,14 +112,16 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 		}
 		return exitSign{unexpected: true, rank: 4, reason: how}, true
 	case strings.HasPrefix(msg, "engine-ui-guard: Engine stopped by its service"):
-		return exitSign{}, true
+		return exitSign{requested: true}, true
 	case strings.HasPrefix(msg, "engine-ui-guard: no main view"):
 		return exitSign{unexpected: true, rank: 3, reason: strings.TrimPrefix(msg, "engine-ui-guard: ")}, true
 	case label == "systemd" && unit == "engine.service":
 		switch {
 		case strings.Contains(msg, "Main process exited"), strings.Contains(msg, "Failed with result"):
-			return exitSign{unexpected: true, rank: 2, reason: "systemd: " + msg}, true
-		case strings.HasPrefix(msg, "Stopping "), strings.HasPrefix(msg, "Stopped "), strings.Contains(msg, "Deactivated successfully"):
+			return exitSign{unexpected: true, rank: 2, reason: "systemd: " + msg, stopResult: logStopResult.MatchString(msg)}, true
+		case strings.HasPrefix(msg, "Stopping "):
+			return exitSign{requested: true}, true
+		case strings.HasPrefix(msg, "Stopped "), strings.Contains(msg, "Deactivated successfully"):
 			return exitSign{}, true
 		}
 	case unit == "engine.service" && label != "systemd" && strings.Contains(msg, "quit with reason"):
@@ -124,15 +141,24 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 }
 
 // stopVerdict says how the Engine that started at sinceUS stopped: any unexpected line wins over a
-// requested stop (systemd's restart of a crashed unit logs "Stopped" too); found is false when no
-// line says anything.
+// requested stop (systemd's restart of a crashed unit logs "Stopped" too), except PID 1's result
+// lines of that requested stop itself; found is false when no line says anything.
 func (x *logExport) stopVerdict(sinceUS int64) (reason string, unexpected, found bool) {
+	var requested []int64
+	for _, sg := range x.signs {
+		if sg.us >= sinceUS && sg.requested {
+			requested = append(requested, sg.us)
+		}
+	}
 	best := exitSign{rank: -1}
 	for _, sg := range x.signs {
 		if sg.us < sinceUS {
 			continue
 		}
 		found = true
+		if sg.stopResult && nearAny(requested, sg.us, logStopPair.Microseconds()) {
+			continue
+		}
 		if sg.unexpected && (sg.rank > best.rank || sg.rank == best.rank && sg.us > best.us) {
 			best = sg
 		}
@@ -141,6 +167,15 @@ func (x *logExport) stopVerdict(sinceUS int64) (reason string, unexpected, found
 		return best.reason, true, true
 	}
 	return "", false, found
+}
+
+func nearAny(times []int64, us, within int64) bool {
+	for _, t := range times {
+		if t-us <= within && us-t <= within {
+			return true
+		}
+	}
+	return false
 }
 
 // crashPacer spaces the crash copies of one stream-sync run.
@@ -193,6 +228,13 @@ func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bo
 	}
 	if err := logCopySpaceErr(filepath.Dir(path)); err != nil {
 		return false, "", err
+	}
+	// A stop known only from the guard's record, which a copy saved since then already holds (the
+	// record stays until Engine starts again; stream-sync may have restarted meanwhile).
+	if stop.PID == 0 {
+		if st, err := os.Stat(path); err == nil && !st.ModTime().Before(stop.At) {
+			return false, "", nil
+		}
 	}
 	since := stop.Started.Add(-2 * time.Second)
 	if stop.Started.IsZero() {
@@ -265,7 +307,10 @@ func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bo
 		return false, reason, err
 	}
 	// The rename reaches the disk now, not at the file system's next commit: a hard reset may follow.
-	logSyncDir(dir)
+	// A copy whose rename may not survive one is not reported as saved.
+	if err := logSyncDir(dir); err != nil {
+		return false, reason, fmt.Errorf("crash copy written but not made durable: %w", err)
+	}
 	return true, reason, nil
 }
 

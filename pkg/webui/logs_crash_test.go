@@ -565,6 +565,39 @@ func TestCrashLogOnlyForUnexpectedStops_451(t *testing.T) {
 			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
 			{sec: crashBootT0 + 59, unit: "engine-guardian.service", message: "engine-ui-guard: no main view 180 s after the start: Engine restarts in safe mode"},
 		}, true, "no main view"},
+		// #451 review: PID 1's own lines on a requested stop. On the decks the stock script (no TERM trap)
+		// dies of the signal, which systemd counts as clean and logs at debug level only; a main process
+		// that traps TERM would exit 143 and PID 1 would log it, and the result, as a failure.
+		{"service stop, main process exits 143", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'exit-code'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=143/n/a"},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+			{sec: crashBootT0 + 59, unit: "systemd:engine.service", message: "Stopping Engine..."},
+		}, false, ""},
+		{"service stop, PID 1's line before the guard's", []journalLine{
+			{sec: crashBootT0 + 62, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'exit-code'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=143/n/a"},
+		}, false, ""},
+		{"service stop, main process killed by TERM", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'signal'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=killed, status=15/TERM"},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+		}, false, ""},
+		{"exit 143 with no requested stop (someone else's SIGTERM)", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'exit-code'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=143/n/a"},
+		}, true, "status=143/n/a"},
+		{"a crash while stopping", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'core-dump'."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=dumped, status=11/SEGV"},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+			{sec: crashBootT0 + 59, unit: "systemd:engine.service", message: "Stopping Engine..."},
+		}, true, "status=11/SEGV"},
+		{"exit 143 long after a requested stop", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=143/n/a"},
+			{sec: crashBootT0 + 10, unit: "systemd:engine.service", message: "Stopping Engine..."},
+		}, true, "status=143/n/a"},
 		{"no line about the exit", nil, true, "no exit line"},
 		{"a requested stop long after an earlier crash", []journalLine{
 			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},

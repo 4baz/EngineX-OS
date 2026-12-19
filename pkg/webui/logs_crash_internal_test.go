@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -326,5 +327,51 @@ func BenchmarkSnapshotRealJournal(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.ReportMetric(float64(x.read), "lines")
+	}
+}
+
+// #451 review: a crash copy whose directory sync failed was reported as saved, although a hard reset
+// may then lose its rename. It is reported as not saved, and stream-sync's log says why.
+func TestCrashLogNotMadeDurableIsNotSaved_451(t *testing.T) {
+	j := newLiveJournal(t)
+	cu, ck := crashLines(60, "451-not-durable")
+	j.set(joinLines(cu, engineLines(5, 58, "nd")), ck)
+	setBootID(t, "boot-not-durable")
+	old := logSyncDir
+	logSyncDir = func(string) error { return syscall.EIO }
+	t.Cleanup(func() { logSyncDir = old })
+	s := New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), logCrashBudget)
+	defer cancel()
+	stop := engineStop{PID: 1120, Started: time.Unix(crashBootT0+5, 0), At: time.Unix(crashBootT0+60, 0)}
+	saved, _, err := s.saveCrashCopy(ctx, stop, false)
+	if saved || err == nil || !strings.Contains(err.Error(), "durable") {
+		t.Fatalf("a crash copy whose directory sync failed: saved=%v err=%v, want not saved with the reason", saved, err)
+	}
+}
+
+// A stop known only from the guard's record (no PID, no start): the copy reads the 30 s before it; a
+// copy saved after the record already holds that stop and is not saved again.
+func TestCrashLogFromTheGuardRecord_451(t *testing.T) {
+	j := newLiveJournal(t)
+	cu, ck := crashLines(60, "451-record")
+	j.set(joinLines(cu, engineLines(5, 58, "rec")), ck)
+	setBootID(t, "boot-record")
+	state := t.TempDir()
+	s := New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: state}, nil)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), logCrashBudget)
+	defer cancel()
+	at := time.Now()
+	saved, reason, err := s.saveCrashCopy(ctx, engineStop{At: time.Unix(crashBootT0+60, 0)}, false)
+	if !saved || err != nil || !strings.Contains(reason, "signal 11") {
+		t.Fatalf("a stop from the guard's record: saved=%v reason=%q err=%v", saved, reason, err)
+	}
+	before, _ := os.ReadFile(filepath.Join(state, logCrashFile))
+	saved, _, err = s.saveCrashCopy(ctx, engineStop{At: at.Add(-time.Second)}, false)
+	after, _ := os.ReadFile(filepath.Join(state, logCrashFile))
+	if saved || err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("a record the copy already holds was saved again: saved=%v err=%v", saved, err)
 	}
 }
