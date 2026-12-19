@@ -4,9 +4,9 @@
 // "@MODE@" is "stock" (a pack holding only this probe: stock track list), "off" or "on" (Tap waveform to preview).
 //   T1 a tap on an unselected row's waveform: stock and off select the row only; on selects it and previews from the tap.
 //   T2 a tap on the waveform of the selected, silent row: stock does nothing; off and on preview from the tap (#270 / #337).
-//   T3 a tap on the waveform of the row that previews: every mode keeps the preview and seeks (stock row-bar seek).
+//   T3 a tap on the waveform of the row that previews: every mode keeps the preview and seeks by the stock row bar.
 //   T4 a tap on an unselected row's title: every mode selects only (#337).
-//   T5 a tap on an unselected row's cover: every mode does what stock does (recorded, compared with the stock run).
+//   T5 a tap on an unselected row's cover: every mode selects it and previews it, as stock (stock run of 2026-12-19, JP21).
 //   T6 (off and on) the setting is switched the way the switch row does it (stream-sync), live: T1 again shows the new behavior.
 // Lines are short "TAPPV kind|field|...|" records.
 import QtQuick 2.12
@@ -138,6 +138,7 @@ Item {
     // The tap: a real touch press, 120 ms, a real touch release, at a point of an item of the row.
     property var seq: null
     property var held: null
+    property real tapX: 0
     Timer {
         id: releaseTimer
         interval: 120
@@ -150,9 +151,16 @@ Item {
         }
     }
     function touchTap(row, item, fx, fy) {
+        // The sandbox browse controller drops showTrackOverview after each touch selection (its value on a fresh /data; the
+        // deck in the #503 video keeps the list waveforms), so the probe shows them again before every tap.
+        const bvc = PlanckGUI.views.browseViewController
+        if (!bvc.showTrackOverview) { bvc.showTrackOverview = true; say("overview|shown again") }
         const x = item.width * fx, y = item.height * fy
         held = {row: row, item: item, x: x, y: y}
-        say("touch|down|row=" + row.index + " on=" + item.objectName + " fx=" + fx.toFixed(2) + " flag=" + flag() + " curBefore=" + row.isCurrentRow)
+        const at = item.mapToItem(row, x, y)
+        tapX = at.x
+        say("touch|down|row=" + row.index + " on=" + item.objectName + " fx=" + fx.toFixed(2) + " flag=" + flag() + " curBefore=" + row.isCurrentRow +
+            " atRow=" + Math.round(at.x) + "," + Math.round(at.y))
         seq = ev.touchEvent(item)
         seq.press(0, item, x, y)
         seq.commit()
@@ -166,7 +174,29 @@ Item {
         const p = previewOf(row)
         if (row.pressedChanged) row.pressedChanged.connect(function () { probe.say("ev|row=" + row.index + " pressed=" + row.pressed + " cur=" + row.isCurrentRow) })
         if (row.isCurrentRowChanged) row.isCurrentRowChanged.connect(function () { probe.say("ev|row=" + row.index + " cur=" + row.isCurrentRow + " pressed=" + row.pressed) })
-        row.clicked.connect(function () { probe.say("ev|row=" + row.index + " clicked cur=" + row.isCurrentRow + " previewVisible=" + (p ? p.visible : "none")) })
+        row.clicked.connect(function (mouse) {
+            const ov = probe.named(row, "overview_tracklist")
+            let where = ""
+            if (mouse && ov) {
+                const q = ov.mapFromItem(row, mouse.x, mouse.y)
+                const o = ov.mapToItem(row, 0, 0)
+                where = " mouse=" + Math.round(mouse.x) + "," + Math.round(mouse.y) + " row=" + Math.round(row.width) + "x" + Math.round(row.height) +
+                    " ov@" + Math.round(o.x) + "," + Math.round(o.y) + " " + Math.round(ov.width) + "x" + Math.round(ov.height) + " vis=" + ov.visible +
+                    " inOv=" + ov.contains(Qt.point(q.x, q.y))
+            }
+            probe.say("ev|row=" + row.index + " clicked cur=" + row.isCurrentRow + " previewVisible=" + (p ? p.visible : "none") + where)
+        })
+        if (p && p.isListeningChanged) p.isListeningChanged.connect(function () { probe.say("ev|row=" + row.index + " listening=" + p.isListening + " pos=" + probe.previewPos().toFixed(3)) })
+        if (p && p.scPendingSeekChanged) p.scPendingSeekChanged.connect(function () { probe.say("ev|row=" + row.index + " pendingSeek=" + p.scPendingSeek) })
+    }
+    property bool pcWired: false
+    function wirePreview() {
+        if (pcWired) return
+        pcWired = true
+        const pc = previewCtl()
+        if (pc.isPlayingChanged) pc.isPlayingChanged.connect(function () { probe.say("ev|preview playing=" + pc.isPlaying + " pos=" + probe.previewPos().toFixed(3)) })
+        const bvc = PlanckGUI.views.browseViewController
+        if (bvc.showTrackOverviewChanged) bvc.showTrackOverviewChanged.connect(function () { probe.say("ev|showTrackOverview=" + bvc.showTrackOverview) })
     }
     function setCurrent(i) {
         if (touchList.currentRowIndex !== i) touchList.currentRowIndex = i
@@ -249,6 +279,8 @@ Item {
             }
             const bvc = PlanckGUI.views.browseViewController
             if (!bvc.showTrackOverview) { try { bvc.showTrackOverview = true } catch (e) { say("setfail|" + e) } }
+            const lay = Planck.getProperty("/GUI/SongListLayoutStyle")
+            say("layout|" + (lay && lay.translator ? lay.translator.string : "none") + " showTrackOverview=" + bvc.showTrackOverview)
             rows = findRows()
             say("rows|" + rows.length + " touchList=" + !!touchList + " pressedSignal=" + (rows.length ? typeof rows[0].pressedChanged : "none"))
             if (rows.length < 6 || !touchList) { if (++wait > 30) { check(false, "rows>=6", String(rows.length)); finish() } return }
@@ -258,6 +290,7 @@ Item {
                     " art=" + !!named(r, "albumArt_tracklist") + " preview=" + !!previewOf(r))
                 wire(r)
             }
+            wirePreview()
             wait = 0
             phase = 4
             return
@@ -321,7 +354,10 @@ Item {
             const s = snapshot("T3 after tap on the previewing row's waveform")
             check(before.playing, "T3 the row previews before the tap", "")
             check(s.playing && s.listening === "2", "T3 the preview keeps running", "playing=" + s.playing)
-            check(s.pos - before.pos > 0.15, "T3 the tap seeks forward", "before=" + before.pos.toFixed(3) + " after=" + s.pos.toFixed(3))
+            // Stock seeks a previewing row by the whole row bar right of the cover: (x - cover) / (row - cover).
+            const art = named(r, "albumArt_tracklist")
+            const want = (tapX - art.width) / (r.width - art.width)
+            check(Math.abs(s.pos - want) < 0.05, "T3 the tap seeks by the stock row bar", "before=" + before.pos.toFixed(3) + " after=" + s.pos.toFixed(3) + " bar=" + want.toFixed(3))
         } else if (name === "T4") {
             const r = rowAt(3)
             if (t === 0) { stopPreview(); setCurrent(0); return }
@@ -336,7 +372,7 @@ Item {
             if (t < readAt) return
             const s = snapshot("T5 after tap on an unselected row's cover")
             say("T5 cover|stock-way=" + (s.playing ? "selects and previews" : "selects only"))
-            check(s.cur === "4", "T5 a cover tap selects the row", "cur=" + s.cur)
+            check(s.cur === "4" && s.playing && s.listening === "4", "T5 a cover tap selects the row and previews it, as stock", "cur=" + s.cur + " playing=" + s.playing)
         } else if (name === "T6") {
             // Live: the switch row's own call (stream-sync), then T1 on another unselected row.
             const r = rowAt(5)
