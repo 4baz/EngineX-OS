@@ -59,16 +59,20 @@ func udpPortBoundInProcNet(dir string, port int) bool {
 // hook-disable.conf, backs off cleanly on EADDRINUSE until an external owner
 // releases UDP 50000–50002, and unconditionally cleans stale snapshots on disable.
 type embeddedProlink struct {
-	mu           sync.Mutex
-	enabled      bool
-	bindIP       net.IP
-	stateFile    string
-	anlzRoot     string
-	mediaCache   string
-	uiSettings   string
-	wantEnabled  func() bool
-	onDevice     func(prolink.Device)
-	onStopClear  func()
+	mu          sync.Mutex
+	enabled     bool
+	bindIP      net.IP
+	stateFile   string
+	anlzRoot    string
+	mediaCache  string
+	uiSettings  string
+	wantEnabled func() bool
+	onDevice    func(prolink.Device)
+	// onStopClear clears what belongs to before the stop request of an epoch (webui's
+	// ClearEmbeddedProlinkBefore); stopEpoch is the latest request's, beginStop makes one.
+	onStopClear  func(epoch uint64)
+	stopEpoch    func() uint64
+	beginStop    func() uint64
 	externalBusy func() bool
 	runLoop      func(context.Context, prolinkRunOpts) error
 	onRetry      func()
@@ -80,6 +84,7 @@ type embeddedProlink struct {
 	retryGen        uint64
 	retryStep       int
 	runGen          uint64
+	runEpoch        uint64 // the latest stop request's epoch when the runner started
 	deferred        bool
 	stateWritten    atomic.Bool
 	busyLogged      bool
@@ -103,9 +108,27 @@ func newEmbeddedProlink(enabled bool, bindIP net.IP, stateFile, anlzRoot, mediaC
 		}
 		m.wantEnabled = ui.ProlinkShareEnabled
 		m.onDevice = ui.ObserveProlinkDevice
-		m.onStopClear = ui.ClearEmbeddedProlink
+		m.onStopClear = ui.ClearEmbeddedProlinkBefore
+		m.stopEpoch = ui.ProlinkStopEpoch
+		m.beginStop = ui.BeginProlinkStop
 	}
 	return m
+}
+
+// stopRequestLocked is the epoch of the stop request a stop clears up to: the latest one (share
+// turned off in the console, which comes before this reconcile), unless none came since the runner
+// started (rb-bridge off in hook-disable.conf, which the file watch reconciles): then this stop is the
+// request. A device posted after the request stays; a reconcile while Pro DJ Link stays off reruns
+// the stop path with the same epoch, so it keeps such a device too. m.mu held.
+func (m *embeddedProlink) stopRequestLocked(wasRunning bool) uint64 {
+	var epoch uint64
+	if m.stopEpoch != nil {
+		epoch = m.stopEpoch()
+	}
+	if wasRunning && epoch <= m.runEpoch && m.beginStop != nil {
+		epoch = m.beginStop()
+	}
+	return epoch
 }
 
 func (m *embeddedProlink) wantActive() bool {
@@ -182,6 +205,7 @@ func (m *embeddedProlink) Reconcile() {
 		cancel := m.cancel
 		done := m.done
 		wasRunning := cancel != nil
+		epoch := m.stopRequestLocked(wasRunning)
 		m.cancel = nil
 		m.done = nil
 		m.busyLogged = false
@@ -198,11 +222,12 @@ func (m *embeddedProlink) Reconcile() {
 		if m.beforeStopClear != nil {
 			m.beforeStopClear()
 		}
+		// The runner's own state file is its alone, and a new runner starts only after this stop.
 		if m.stateFile != "" && (wasRunning || !m.isExternalBusy()) {
 			_ = os.Remove(m.stateFile)
 		}
 		if m.onStopClear != nil {
-			m.onStopClear()
+			m.onStopClear(epoch)
 		}
 		if wasRunning {
 			debug.FreeOSMemory()
@@ -225,6 +250,9 @@ func (m *embeddedProlink) Reconcile() {
 	m.stopRetryTimerLocked()
 	m.runGen++
 	myGen := m.runGen
+	if m.stopEpoch != nil {
+		m.runEpoch = m.stopEpoch()
+	}
 	m.deferred = false
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -321,6 +349,11 @@ func (m *embeddedProlink) Stop() {
 		_ = os.Remove(m.stateFile)
 	}
 	if m.onStopClear != nil {
-		m.onStopClear()
+		// stream-sync's own stop: everything up to now goes, as before.
+		var epoch uint64
+		if m.beginStop != nil {
+			epoch = m.beginStop()
+		}
+		m.onStopClear(epoch)
 	}
 }

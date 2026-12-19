@@ -254,6 +254,12 @@ type Server struct {
 	inputBoost             inputBooster
 	embeddedProlinkManaged atomic.Bool
 	prolinkShareOn         atomic.Bool
+	// The epoch of the latest request to stop Pro DJ Link (prolinkstop.go); 0: none yet.
+	prolinkEpoch atomic.Uint64
+	// <StateDir>/prolink.json: whether this process wrote it, and the epoch its content belongs to.
+	prolinkFileMu    sync.Mutex
+	prolinkFileOurs  bool
+	prolinkFileEpoch uint64
 
 	streamOvMu sync.Mutex
 	streamOv   *streamOverviewQueue
@@ -833,13 +839,16 @@ func (s *Server) ObserveProlinkDevice(d prolink.Device) {
 	prolinkMu.Lock()
 	for key, old := range postedDevices[s] {
 		if time.Since(old.LastSeen) > postedDeviceTTL {
-			delete(postedDevices[s], key)
+			deletePostedLocked(s, key)
 		}
 	}
 	if postedDevices[s] == nil {
 		postedDevices[s] = make(map[string]prolink.Device)
 	}
 	key := deviceKey(d)
+	if _, ok := postedDevices[s][key]; !ok {
+		delete(postedAt[s], key) // a device only the runner reports: never "posted"
+	}
 	merged := mergeDevice(postedDevices[s][key], d)
 	postedDevices[s][key] = merged
 	prolinkMu.Unlock()
@@ -856,23 +865,6 @@ func (s *Server) SetEmbeddedProlinkManaged(on bool) {
 		return
 	}
 	s.embeddedProlinkManaged.Store(on)
-}
-
-// ClearEmbeddedProlink releases Pro DJ Link device tables and CDJ shadow state on disable.
-func (s *Server) ClearEmbeddedProlink() {
-	if s == nil {
-		return
-	}
-	prolinkMu.Lock()
-	delete(postedDevices, s)
-	prolinkMu.Unlock()
-	if s.cfg.StateDir != "" {
-		_ = os.Remove(filepath.Join(s.cfg.StateDir, "prolink.json"))
-	}
-	if s.shadow != nil {
-		s.shadow.clearCDJ()
-	}
-	debug.FreeOSMemory()
 }
 
 func (s *Server) releaseBrowseCaches() {
@@ -1005,6 +997,7 @@ func (s *Server) Close() {
 	s.closeBroadcaster()
 	prolinkMu.Lock()
 	delete(postedDevices, s)
+	delete(postedAt, s)
 	prolinkMu.Unlock()
 	s.inputBoost.close()
 	s.closeBroadcast()
