@@ -584,6 +584,17 @@ func TestCrashLogOnlyForUnexpectedStops_451(t *testing.T) {
 			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=killed, status=15/TERM"},
 			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
 		}, false, ""},
+		{"service stop, PID 1 at debug level (the deck's systemd 255)", []journalLine{
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Deactivated successfully."},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Control process exited, code=exited, status=0/SUCCESS (success)"},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=killed, status=15/TERM (success)"},
+			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "Stopping Engine..."},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+		}, false, ""},
+		{"power-off from the deck, PID 1 at debug level", []journalLine{
+			{sec: crashBootT0 + 61, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=0/SUCCESS (success)"},
+			{sec: crashBootT0 + 60, unit: "engine.service", message: "engine-ui-guard: Engine exited with status 0, quit reason Poweroff"},
+		}, false, ""},
 		{"exit 143 with no requested stop (someone else's SIGTERM)", []journalLine{
 			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Failed with result 'exit-code'."},
 			{sec: crashBootT0 + 60, unit: "systemd:engine.service", message: "engine.service: Main process exited, code=exited, status=143/n/a"},

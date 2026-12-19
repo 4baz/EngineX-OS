@@ -117,6 +117,10 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 		return exitSign{unexpected: true, rank: 3, reason: strings.TrimPrefix(msg, "engine-ui-guard: ")}, true
 	case label == "systemd" && unit == "engine.service":
 		switch {
+		case strings.Contains(msg, "Main process exited") && strings.HasSuffix(msg, "(success)"):
+			// PID 1 at debug level on a main process it counts as clean: "Main process exited,
+			// code=killed, status=15/TERM (success)" at every requested stop (the deck's systemd 255).
+			return exitSign{}, true
 		case strings.Contains(msg, "Main process exited"), strings.Contains(msg, "Failed with result"):
 			return exitSign{unexpected: true, rank: 2, reason: "systemd: " + msg, stopResult: logStopResult.MatchString(msg)}, true
 		case strings.HasPrefix(msg, "Stopping "):
