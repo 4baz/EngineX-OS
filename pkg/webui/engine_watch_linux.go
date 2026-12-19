@@ -7,43 +7,56 @@ package webui
 // AZ04 all run one process of the program /usr/Engine/Engine (through engine-ui-guard, or the
 // stock script in safe mode), whatever starts it and whatever ends it: a crash, a quit with a
 // reason, a restart by the guardian, systemd or the stock script, the switch to update mode. So
-// stream-sync follows that process and needs nothing from them. The program, not the process
-// name: Engine renames its main thread ("EMain", then "SceneGraph"), and that is the process name.
+// stream-sync follows that process and needs nothing from them. The program's path, not the
+// process name: Engine renames its main thread ("EMain", then "SceneGraph"), and that is the
+// process name; and not the base name, which any other program may have.
 //
 // Cheap: while Engine runs the watcher sleeps on a pidfd in Go's poller (no timer, no wake-up);
-// it wakes once when Engine ends. Only when no Engine runs does it look through /proc, every
-// second for a minute and then every 5 seconds. Kernels before 5.3 have no pidfd: there it reads
-// one /proc/<pid>/stat a second.
+// it wakes once when Engine ends. Only when no Engine runs does it look through /proc, 5 times a
+// second, so an Engine that starts and ends between two looks lived less than 0.2 s. Such an
+// Engine is one that failed at its start, and the guard records that exit (last-crash) as a crash:
+// the watcher also follows that record, through inotify on its directory, at no cost until the
+// guard writes it. A record already there when stream-sync starts is an Engine of this boot that
+// ended before stream-sync watched. Kernels before 5.3 have no pidfd: there it reads one
+// /proc/<pid>/stat a second.
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 var (
-	// The programs followed (their base names, against /proc/<pid>/exe); a var so tests can follow
-	// a stand-in of their own.
+	// The programs followed, by their path (/proc/<pid>/exe, argv[0] when exe is not ours to read):
+	// the stock /usr/Engine/Engine on every family, which the guard, the stock script and safe mode
+	// all start by that path. A var so tests can follow a stand-in of their own.
 	enginePrograms = []string{"/usr/Engine/Engine"}
 	// Tests turn pidfd off to run the fallback.
 	enginePidfd = true
-	// Where engine-ui-guard records an Engine exit it counts as a crash; not read yet.
+	// Where engine-ui-guard records an Engine exit it counts as a crash (mark_crash, right after the
+	// exit; removed at the next start): /data, or /run while /data takes no writes.
 	engineCrashMarkers = []string{defaultUIDir + "/last-crash", "/run/enginex/guard/last-crash"}
 	// Tests hear each look through /proc that found no Engine.
 	engineScanHook func()
 )
 
 const (
-	engineScanFast    = time.Second
-	engineScanSlow    = 5 * time.Second
-	engineScanFastFor = time.Minute
-	enginePollEvery   = time.Second
+	// The look through /proc while no Engine runs: one readlink a process, about 2.5 µs each on a
+	// build host core and so about 15 µs on a deck core; with 150 to 250 processes (half of them kernel
+	// threads), 2 to 4 ms a look and 1 to 2 % of one deck core, only while no Engine runs.
+	engineScanEvery = 200 * time.Millisecond
+	enginePollEvery = time.Second
+	// A guard record this soon after a reported stop is that stop's (the guard writes it once Engine
+	// has ended, or in its stop hook once the unit's processes are gone).
+	engineMarkerSame = 10 * time.Second
 	// USER_HZ: /proc/<pid>/stat counts start times in these ticks on every architecture.
 	procTicks = 100
 )
@@ -52,37 +65,157 @@ func init() { logEngineStops = watchEngineStops }
 
 // watchEngineStops reports each end of the Engine process until ctx ends. A report never waits
 // for the reader: when it is still busy with earlier stops, the newest is dropped (the copy being
-// saved reads up to now anyway).
+// saved reads up to now anyway). A stop known only from the guard's record has no PID and no start.
 func watchEngineStops(ctx context.Context) <-chan engineStop {
 	ch := make(chan engineStop, 4)
-	programs, pidfd := enginePrograms, enginePidfd
+	programs, pidfd, markers, scanned := enginePrograms, enginePidfd, engineCrashMarkers, engineScanHook
 	go func() {
 		defer close(ch)
-		lastSeen := time.Now()
+		records := watchCrashMarkers(ctx, markers)
+		var last time.Time
+		send := func(s engineStop) {
+			last = s.At
+			select {
+			case ch <- s:
+			default:
+			}
+		}
+		if at, ok := crashMarkerThisBoot(markers); ok {
+			send(engineStop{At: at})
+		}
 		for ctx.Err() == nil {
 			pid, start, ok := findEngine(programs)
 			if !ok {
-				if engineScanHook != nil {
-					engineScanHook()
+				if scanned != nil {
+					scanned()
 				}
-				d := engineScanFast
-				if time.Since(lastSeen) > engineScanFastFor {
-					d = engineScanSlow
+				records.retry()
+				t := time.NewTimer(engineScanEvery)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return
+				case <-t.C:
+				case at := <-records.times():
+					t.Stop()
+					if at.Sub(last) > engineMarkerSame {
+						send(engineStop{At: at})
+					}
 				}
-				sleepCtx(ctx, d)
 				continue
 			}
 			if err := waitEngineExit(ctx, pid, start, pidfd); err != nil {
 				return
 			}
-			lastSeen = time.Now()
-			select {
-			case ch <- engineStop{PID: pid, Started: procStartTime(start), At: lastSeen}:
-			default:
-			}
+			send(engineStop{PID: pid, Started: procStartTime(start), At: time.Now()})
 		}
 	}()
 	return ch
+}
+
+// crashMarkers follows the guard's crash records: one inotify descriptor on their directories,
+// parked in Go's poller. A directory that does not exist yet (the first boot after a flash, before
+// the guard's first start) is watched from the next look through /proc after it appears.
+type crashMarkers struct {
+	file  *os.File
+	names map[string]bool
+	mu    sync.Mutex
+	dirs  map[string]int // watch descriptor, -1 while not watched
+	marks chan time.Time
+}
+
+func watchCrashMarkers(ctx context.Context, markers []string) *crashMarkers {
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		return nil
+	}
+	w := &crashMarkers{file: os.NewFile(uintptr(fd), "inotify"), names: map[string]bool{}, dirs: map[string]int{}, marks: make(chan time.Time, 4)}
+	for _, m := range markers {
+		w.names[filepath.Base(m)] = true
+		w.dirs[filepath.Dir(m)] = -1
+	}
+	w.retry()
+	context.AfterFunc(ctx, func() { w.file.Close() })
+	go w.read()
+	return w
+}
+
+// times is the channel of records; nil (never ready) without inotify.
+func (w *crashMarkers) times() <-chan time.Time {
+	if w == nil {
+		return nil
+	}
+	return w.marks
+}
+
+func (w *crashMarkers) retry() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	rc, err := w.file.SyscallConn()
+	if err != nil {
+		return
+	}
+	for dir, wd := range w.dirs {
+		if wd >= 0 {
+			continue
+		}
+		rc.Control(func(fd uintptr) {
+			if n, err := unix.InotifyAddWatch(int(fd), dir, unix.IN_CREATE|unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO); err == nil {
+				w.dirs[dir] = n
+			}
+		})
+	}
+}
+
+func (w *crashMarkers) read() {
+	buf := make([]byte, 4096)
+	for {
+		n, err := w.file.Read(buf)
+		if err != nil {
+			return // closed with ctx
+		}
+		now, hit := time.Now(), false
+		for off := 0; off+unix.SizeofInotifyEvent <= n; {
+			wd := int(int32(binary.NativeEndian.Uint32(buf[off:])))
+			mask := binary.NativeEndian.Uint32(buf[off+4:])
+			size := int(binary.NativeEndian.Uint32(buf[off+12:]))
+			end := min(off+unix.SizeofInotifyEvent+size, n)
+			name := string(bytes.TrimRight(buf[off+unix.SizeofInotifyEvent:end], "\x00"))
+			switch {
+			case mask&unix.IN_IGNORED != 0: // the directory went (a reset of /data): watched again once it is back
+				w.mu.Lock()
+				for dir, d := range w.dirs {
+					if d == wd {
+						w.dirs[dir] = -1
+					}
+				}
+				w.mu.Unlock()
+			case w.names[name]:
+				hit = true
+			}
+			off = end
+		}
+		if hit {
+			select {
+			case w.marks <- now:
+			default:
+			}
+		}
+	}
+}
+
+// crashMarkerThisBoot is the time of a guard record written during this boot, if one is there.
+func crashMarkerThisBoot(markers []string) (time.Time, bool) {
+	boot := procStartTime(0)
+	for _, m := range markers {
+		if st, err := os.Stat(m); err == nil && st.Mode().IsRegular() && !boot.IsZero() && !st.ModTime().Before(boot) {
+			return st.ModTime(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 type procStat struct {
@@ -176,9 +309,8 @@ func findEngine(programs []string) (pid int, start uint64, ok bool) {
 }
 
 func isEngineProgram(exe []byte, programs []string) bool {
-	base := string(exe[bytes.LastIndexByte(exe, '/')+1:])
 	for _, p := range programs {
-		if base == p[strings.LastIndexByte(p, '/')+1:] {
+		if string(exe) == p {
 			return true
 		}
 	}
