@@ -57,6 +57,7 @@ struct dvs_rt_ring {
     uint32_t tail;         /* consumer advances (release) */
     uint32_t dropped;      /* overrun count (relaxed) */
     uint32_t active_mask;  /* bit i = deck i+1 active (0..3); published by poller */
+    uint32_t input_pair;   /* selected stereo pair for multichannel capture (deck 1=0) */
     uint32_t sample_rate;  /* most recent capture sample rate */
     int packed_aux_mic;    /* 1 on JP21 (upper 16b AUX | lower 16b MIC), else 0 */
 };
@@ -166,7 +167,10 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
     unsigned bps = dvs_rt_sample_bytes(format);
     int packed = __atomic_load_n(&ring->packed_aux_mic, __ATOMIC_RELAXED);
 
-    if (bps > 0u && channels >= 2u && frame_bytes >= bps * 2u) {
+    unsigned pair = __atomic_load_n(&ring->input_pair, __ATOMIC_RELAXED);
+    unsigned first_channel = pair * 2u;
+    if (first_channel + 1u >= channels) first_channel = 0u;
+    if (bps > 0u && channels >= 2u && frame_bytes >= bps * (first_channel + 2u)) {
         if (rate) __atomic_store_n(&ring->sample_rate, rate, __ATOMIC_RELAXED);
         const uint8_t *src = (const uint8_t *)buffer;
         uint32_t done = 0u;
@@ -182,8 +186,9 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                 slot->rate = rate;
                 for (uint32_t i = 0u; i < chunk; i++) {
                     const uint8_t *fp = src + (size_t)(done + i) * frame_bytes;
-                    slot->pcm[i * 2u + 0u] = dvs_rt_extract_sample(fp, format, packed);
-                    slot->pcm[i * 2u + 1u] = dvs_rt_extract_sample(fp + bps, format, packed);
+                    slot->pcm[i * 2u + 0u] = dvs_rt_extract_sample(fp + (size_t)first_channel * bps, format, packed);
+                    slot->pcm[i * 2u + 1u] = dvs_rt_extract_sample(fp + (size_t)(first_channel + 1u) * bps,
+                                                                     format, packed);
                 }
                 __atomic_store_n(&ring->head, head + 1u, __ATOMIC_RELEASE);
             } else {
@@ -195,7 +200,7 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
 
     /* Mute timecode in place before Engine reads the buffer (explicit volatile
      * stores avoid plt-bound memset on the RT audio thread). */
-    if (packed && format == DVS_ALSA_FMT_S32_LE && channels == 2u && frame_bytes == 8u &&
+    if (packed && format == DVS_ALSA_FMT_S32_LE && channels == 2u && frame_bytes == 8u && first_channel == 0u &&
         (((uintptr_t)buffer) & 3u) == 0u) {
         volatile uint32_t *w = (volatile uint32_t *)buffer;
         uint32_t total_words = frames * 2u;
@@ -203,14 +208,13 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
             w[i] = w[i] & 0x0000FFFFu; /* silence upper-16b AUX, preserve lower-16b MIC */
         }
     } else if (frame_bytes > 0u) {
-        size_t total_bytes = (size_t)frames * (size_t)frame_bytes;
-        if ((((uintptr_t)buffer) & 3u) == 0u && (total_bytes & 3u) == 0u) {
-            volatile uint32_t *w = (volatile uint32_t *)buffer;
-            size_t nwords = total_bytes >> 2;
-            for (size_t i = 0; i < nwords; i++) w[i] = 0u;
-        } else {
-            volatile uint8_t *b = (volatile uint8_t *)buffer;
-            for (size_t i = 0; i < total_bytes; i++) b[i] = 0u;
+        volatile uint8_t *b = (volatile uint8_t *)buffer;
+        size_t channel_offset = (size_t)first_channel * bps;
+        for (uint32_t i = 0u; i < frames; i++) {
+            volatile uint8_t *fp = b + (size_t)i * frame_bytes + channel_offset;
+            for (unsigned j = 0u; j < bps; j++) fp[j] = 0u;
+            fp += bps;
+            for (unsigned j = 0u; j < bps; j++) fp[j] = 0u;
         }
     }
 

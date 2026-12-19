@@ -81,6 +81,24 @@ static void json_sanitize_profile(char *dst, size_t cap, const char *src) {
     dst[j] = '\0';
 }
 
+static void read_capture_refusal(char *dst, size_t cap) {
+    if (!dst || cap == 0u) return;
+    dst[0] = '\0';
+    const char *path = getenv("ENGINEX_DVS_REFUSAL");
+    if (!path || !*path) path = "/run/enginex-dvs-capture-refused";
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return;
+    size_t n = fread(dst, 1, cap - 1u, fp);
+    fclose(fp);
+    dst[n] = '\0';
+    for (size_t i = 0; i < n; i++) {
+        if (dst[i] == '\n' || dst[i] == '\r' || dst[i] == '\t' || dst[i] == '"' || dst[i] == '\\') {
+            dst[i] = '\0';
+            break;
+        }
+    }
+}
+
 static void publish_status(const char *status_path,
                            uint64_t ts_ms,
                            uint32_t sample_rate,
@@ -94,9 +112,16 @@ static void publish_status(const char *status_path,
     FILE *fp = fopen(tmp, "wb");
     if (!fp) return;
 
-    fprintf(fp, "{\"tsMs\":%llu,\"rate\":%u,\"captureBound\":%s,\"decks\":[",
+    char capture_refused[128];
+    read_capture_refusal(capture_refused, sizeof capture_refused);
+
+    fprintf(fp, "{\"tsMs\":%llu,\"rate\":%u,\"captureBound\":%s%s%s",
             (unsigned long long)ts_ms, (unsigned)sample_rate,
-            capture_bound ? "true" : "false");
+            capture_bound ? "true" : "false",
+            capture_refused[0] ? ",\"captureRefused\":\"" : "",
+            capture_refused[0] ? capture_refused : "");
+    if (capture_refused[0]) fputc('"', fp);
+    fputs(",\"decks\":[", fp);
     for (int d = 0; d < 4; d++) {
         const dvs_state_t *st = &states[d];
         int active = modes[d] != 0 && st->active;

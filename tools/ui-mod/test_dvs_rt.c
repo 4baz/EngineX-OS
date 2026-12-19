@@ -102,6 +102,29 @@ static void test_zero_leakage_jc11_and_jp21(void) {
     assert(dvs_rt_pop(&g_ring, popped, &nf, &rate) == 1);
     assert(nf == 256 && rate == 44100);
 
+    /* 2b. A four-channel USB capture selects the active deck's stereo pair and
+     * leaves the other pair untouched. This models Engine's UAC2Gadget path. */
+    memset(&g_ring, 0, sizeof g_ring);
+    g_ring.active_mask = 1u << 3;
+    g_ring.input_pair = 1u;
+    int32_t multi[64 * 4];
+    for (int i = 0; i < 64; i++) {
+        multi[i * 4 + 0] = (int32_t)(0x1111 << 16);
+        multi[i * 4 + 1] = (int32_t)(0x2222 << 16);
+        multi[i * 4 + 2] = (int32_t)(0x3333 << 16);
+        multi[i * 4 + 3] = (int32_t)(0x4444 << 16);
+    }
+    muted = dvs_rt_capture_tap_and_mute(&g_ring, multi, 64, DVS_ALSA_FMT_S32_LE, 4, 16, 44100);
+    assert(muted == 1);
+    for (int i = 0; i < 64; i++) {
+        assert(multi[i * 4 + 0] == (int32_t)(0x1111 << 16));
+        assert(multi[i * 4 + 1] == (int32_t)(0x2222 << 16));
+        assert(multi[i * 4 + 2] == 0);
+        assert(multi[i * 4 + 3] == 0);
+    }
+    assert(dvs_rt_pop(&g_ring, popped, &nf, &rate) == 1);
+    assert(nf == 64 && rate == 44100 && popped[0] == 0x3333 && popped[1] == 0x4444);
+
     /* 3. JP21 packed AUX<<16 | MIC: upper 16b 100% zeroed, lower 16b MIC bit-exact! */
     memset(&g_ring, 0, sizeof g_ring);
     g_ring.active_mask = 1u;
