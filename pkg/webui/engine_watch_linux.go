@@ -61,7 +61,16 @@ const (
 	procTicks = 100
 )
 
-func init() { logEngineStops = watchEngineStops }
+func init() {
+	logEngineStops = watchEngineStops
+	logMonotonicNow = func() int64 {
+		var ts unix.Timespec
+		if unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts) != nil {
+			return 0
+		}
+		return ts.Nano() / 1000
+	}
+}
 
 // watchEngineStops reports each end of the Engine process until ctx ends. A report never waits
 // for the reader: when it is still busy with earlier stops, the newest is dropped (the copy being

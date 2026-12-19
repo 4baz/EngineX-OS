@@ -364,12 +364,12 @@ func TestCrashLogFromTheGuardRecord_451(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), logCrashBudget)
 	defer cancel()
 	at := time.Now()
-	saved, reason, err := s.saveCrashCopy(ctx, engineStop{At: time.Unix(crashBootT0+60, 0)}, false)
+	saved, reason, err := s.saveCrashCopy(ctx, engineStop{At: time.Unix(crashBootT0+60, 0), FromRecord: true}, false)
 	if !saved || err != nil || !strings.Contains(reason, "signal 11") {
 		t.Fatalf("a stop from the guard's record: saved=%v reason=%q err=%v", saved, reason, err)
 	}
 	before, _ := os.ReadFile(filepath.Join(state, logCrashFile))
-	saved, _, err = s.saveCrashCopy(ctx, engineStop{At: at.Add(-time.Second)}, false)
+	saved, _, err = s.saveCrashCopy(ctx, engineStop{At: at.Add(-time.Second), FromRecord: true}, false)
 	after, _ := os.ReadFile(filepath.Join(state, logCrashFile))
 	if saved || err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("a record the copy already holds was saved again: saved=%v err=%v", saved, err)

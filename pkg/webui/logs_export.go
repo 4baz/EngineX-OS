@@ -97,9 +97,10 @@ var (
 var (
 	logSnapshotClock logClock = realLogClock{}
 	// Where stream-sync keeps the journal place of the last line its Engine watcher handled (RAM, this
-	// boot only); not used yet.
+	// boot only), for the catch-up after its own restart (logs_catchup.go).
 	logWatchPosPath = "/run/enginex/stream-sync/log-watch.pos"
-	// The journal's monotonic clock now, in µs; not used yet.
+	// The journal's monotonic clock now, in µs (CLOCK_MONOTONIC, as __MONOTONIC_TIMESTAMP); 0 where
+	// there is none. The place stream-sync starts from before it has handled a line.
 	logMonotonicNow = func() int64 { return 0 }
 	// logEngineStops reports each time the Engine process ends, for the life of ctx.
 	logEngineStops   = func(context.Context) <-chan engineStop { return nil }
@@ -767,12 +768,6 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 			done <- s.saveLogSnapshot(tc)
 		}(snap.done)
 	}
-	type crashRun struct {
-		saved  bool
-		reason string
-		err    error
-		took   time.Duration
-	}
 	pacer := crashPacer{gap: logCrashGap}
 	var crashDone chan crashRun // the crash copy being saved, if any
 	startCrash := func(stop engineStop, deferred bool) {
@@ -786,12 +781,11 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 			c, cancel := context.WithTimeout(context.Background(), logCrashBudget)
 			defer cancel()
 			start := time.Now()
-			saved, reason, err := s.saveCrashCopy(c, stop, deferred)
-			done <- crashRun{saved, reason, err, time.Since(start)}
+			saved, reason, reached, err := s.saveCrashCopyAt(c, stop, deferred)
+			done <- crashRun{saved, reason, err, time.Since(start), reached}
 		}(crashDone)
 	}
-	crashEnded := func(r crashRun) {
-		crashDone = nil
+	noteCrash := func(r crashRun) {
 		switch {
 		case r.saved:
 			pacer.saved(clock.Now())
@@ -802,6 +796,37 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 		default:
 			report("crash-skipped", nil)
 		}
+	}
+	// The watcher starts first (no stop goes unwatched while the catch-up reads); a stop it reports that
+	// the catch-up already went through is not saved twice.
+	wctx, wcancel := context.WithCancel(context.Background())
+	defer wcancel()
+	stops := logEngineStops(wctx)
+	boot := currentBootID()
+	cctx, ccancel := context.WithTimeout(context.Background(), logCatchUpStops*logCrashBudget)
+	handled, caughtUp := s.catchUpEngineStops(cctx, noteCrash)
+	ccancel()
+	writeWatchPos(boot, handled)
+	// When the watcher stops, the place of the last line it handled stays for the next start.
+	defer func() { writeWatchPos(boot, handled) }()
+	var pending *engineStop
+	crashEnded := func(r crashRun) {
+		crashDone = nil
+		noteCrash(r)
+		// Everything up to the copy's newest line is handled, unless a stop still waits (deferred by
+		// the pacer, or in the watcher's channel): a restart then catches up from before it.
+		if r.err == nil && pending == nil && len(stops) == 0 && r.pos.set() && (!handled.set() || r.pos.mono > handled.mono) {
+			handled = r.pos
+			writeWatchPos(boot, handled)
+		}
+	}
+	caughtUpWith := func(stop engineStop) bool {
+		for _, at := range caughtUp {
+			if d := stop.At.UnixMicro() - at; d >= -logStopApart.Microseconds() && d <= logStopApart.Microseconds() {
+				return true
+			}
+		}
+		return false
 	}
 	// snapEnded reports the copy that ended; true when it gave way and is still due.
 	snapEnded := func(err error) bool {
@@ -814,11 +839,6 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 		report(kind, err)
 		return false
 	}
-	// The watcher outlives ctx by the copy at stream-sync's stop.
-	wctx, wcancel := context.WithCancel(context.Background())
-	defer wcancel()
-	stops := logEngineStops(wctx)
-	var pending *engineStop
 	var pendingAt <-chan time.Time
 	periodicDue := false
 	runPeriodic := func() {
@@ -893,6 +913,8 @@ func (s *Server) KeepLogSnapshots(ctx context.Context) {
 			switch {
 			case !ok:
 				stops = nil
+			case caughtUpWith(stop):
+				// saved (or found requested) by the catch-up at the start
 			case pending != nil:
 				pending = &stop // the copy that is due reads up to the newest stop
 			default:

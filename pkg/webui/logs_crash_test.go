@@ -203,17 +203,21 @@ func startCrashBoot(t *testing.T, bootID, state string) *crashBoot {
 	t.Helper()
 	setBootID(t, bootID)
 	b := &crashBoot{t: t, state: state, clock: &fakeLogClock{now: time.Unix(crashBootT0, 0)}, stops: make(chan engineStop, 8), done: make(chan string, 64), exited: make(chan struct{})}
-	oldClock, oldStops, oldDone := logSnapshotClock, logEngineStops, logSnapshotDone
+	oldClock, oldStops, oldDone, oldPos, oldMono := logSnapshotClock, logEngineStops, logSnapshotDone, logWatchPosPath, logMonotonicNow
 	logSnapshotClock = b.clock
 	logEngineStops = func(context.Context) <-chan engineStop { return b.stops }
 	logSnapshotDone = func(kind string, _ error) { b.done <- kind }
+	// This deck's /run (it outlives a stream-sync restart, not a boot) and its journal's monotonic
+	// clock, in the fake journal's scale.
+	logWatchPosPath = strings.TrimRight(state, "/") + ".run-watch-pos"
+	logMonotonicNow = func() int64 { return b.clock.Now().Unix() * 1e6 }
 	b.s = New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: state}, nil)
 	var ctx context.Context
 	ctx, b.cancel = context.WithCancel(context.Background())
 	go func() { b.s.KeepLogSnapshots(ctx); close(b.exited) }()
 	t.Cleanup(func() {
 		b.end()
-		logSnapshotClock, logEngineStops, logSnapshotDone = oldClock, oldStops, oldDone
+		logSnapshotClock, logEngineStops, logSnapshotDone, logWatchPosPath, logMonotonicNow = oldClock, oldStops, oldDone, oldPos, oldMono
 	})
 	// The first save is armed before the test moves the clock.
 	for i := 0; b.clock.pending() == 0; i++ {
@@ -459,6 +463,93 @@ func TestCrashLogDoesNotWaitForTheCopyAtTheStop_451(t *testing.T) {
 	}
 	if !strings.Contains(section(body, "Previous boot"), "browse row later") {
 		t.Fatalf("the copy at the stop lacks the boot's newest lines:\n%.3000s", body)
+	}
+}
+
+// #451 re-check: an Engine stop while stream-sync itself was down (its own crash, or a restart after an
+// update) was never saved: nothing watched Engine, and the guard leaves no record for a quit with a
+// reason. stream-sync keeps the journal place it handled up to in /run; started again in the same boot
+// it reads the newest lines back to that place and saves the stop it finds there, once. The crash it
+// had already saved before the restart is not saved again.
+func TestCrashLogCatchesUpAfterStreamSyncRestarts_451(t *testing.T) {
+	j := newLiveJournal(t)
+	args := filepath.Join(t.TempDir(), "args")
+	script := filepath.Join(j.dir, "bin", "journalctl")
+	old, _ := os.ReadFile(script)
+	if err := os.WriteFile(script, bytes.Replace(old, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\necho \"$*\" >> '"+args+"'\n"), 1), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	j.set(engineLines(5, 58, "before"), nil)
+	b := startCrashBoot(t, "boot-restart", state)
+	b.clock.set(58)
+	cu, ck := crashLines(60, "451-before-restart")
+	j.set(joinLines(cu, engineLines(5, 58, "before")), ck)
+	b.engineStopped(5, 60)
+	if !b.wait("crash") {
+		t.Fatal("no crash copy before the restart")
+	}
+	b.end() // stream-sync stops (an update of it); the place it handled up to stays in /run
+	// While it is down, Engine quits with a reason nobody asked for: no crash record, only these lines.
+	quit := []journalLine{
+		{sec: crashBootT0 + 90, unit: "engine.service", message: "engine-ui-guard: Engine exited with status 1, quit reason SOFT RESET"},
+		{sec: crashBootT0 + 90, unit: "engine.service", message: "[ ] Engine quit with reason: SOFT RESET"},
+		{sec: crashBootT0 + 89, unit: "engine.service", message: "[ ] search typed 451-while-down"},
+	}
+	j.set(joinLines(quit, engineLines(70, 88, "after"), cu, engineLines(5, 58, "before")), ck)
+	os.Remove(args)
+	b2 := startCrashBoot(t, "boot-restart", state)
+	if !b2.wait("crash") {
+		t.Fatal("the quit while stream-sync was down was not saved after its restart")
+	}
+	body := downloadLogText(t, b2.s)
+	got := section(body, "Last crash")
+	for _, want := range []string{"quit reason SOFT RESET", "search typed 451-while-down", "search typed 451-before-restart"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("after the restart the crash copy lacks %q:\n%.4000s", want, body)
+		}
+	}
+	if !strings.Contains(body, "2 Engine stops") {
+		t.Fatalf("the crash before the restart was saved again, or the new stop not added:\n%.1500s", body)
+	}
+	read, _ := os.ReadFile(args)
+	for _, want := range []string{"--lines=2000", "--until=@" + strconv.FormatInt(crashBootT0+92, 10)} {
+		if !strings.Contains(string(read), want) {
+			t.Fatalf("the catch-up's reads lack %s:\n%s", want, read)
+		}
+	}
+	b2.end()
+	// Once: a third start in the same boot finds nothing new.
+	b3 := startCrashBoot(t, "boot-restart", state)
+	if b3.waitFor(time.Second, "crash", "crash-skipped") {
+		t.Fatal("a third start went through the same stop again")
+	}
+	if body := downloadLogText(t, b3.s); !strings.Contains(body, "2 Engine stops") {
+		t.Fatalf("the third start changed the crash copy:\n%.1500s", body)
+	}
+}
+
+// #451 re-check: a requested stop (a restart from the console) while stream-sync was down goes through
+// the same verdict after the restart and writes nothing.
+func TestCrashLogCatchUpWritesNothingForARequestedStop_451(t *testing.T) {
+	j := newLiveJournal(t)
+	state := t.TempDir()
+	j.set(engineLines(5, 58, "before"), nil)
+	b := startCrashBoot(t, "boot-restart-requested", state)
+	b.end()
+	restart := []journalLine{
+		{sec: crashBootT0 + 91, unit: "systemd:engine.service", message: "Started Engine."},
+		{sec: crashBootT0 + 90, unit: "systemd:engine.service", message: "engine.service: Deactivated successfully."},
+		{sec: crashBootT0 + 90, unit: "engine.service", message: "engine-ui-guard: Engine stopped by its service (restart or shutdown)"},
+		{sec: crashBootT0 + 89, unit: "systemd:engine.service", message: "Stopping Engine..."},
+	}
+	j.set(joinLines(restart, engineLines(5, 58, "before")), nil)
+	b2 := startCrashBoot(t, "boot-restart-requested", state)
+	if !b2.wait("crash-skipped") {
+		t.Fatal("the catch-up did not go through the requested stop")
+	}
+	if got := section(downloadLogText(t, b2.s), "Last crash"); got != "" {
+		t.Fatalf("a requested stop while stream-sync was down left a crash copy:\n%.2000s", got)
 	}
 }
 

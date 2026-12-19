@@ -78,6 +78,7 @@ type exitSign struct {
 	reason     string
 	requested  bool // systemd was asked to stop Engine (its "Stopping" line, the guard's TERM trap)
 	stopResult bool // PID 1's line on a main process that ended the way such a stop ends it
+	stop       bool // the line by itself says an Engine stop happened (the catch-up after a restart looks for these)
 }
 
 // PID 1's lines on engine.service's main process (the stock engine script's loop: the stock unit is
@@ -107,16 +108,16 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 	case strings.HasPrefix(msg, "engine-ui-guard: Engine exited with "):
 		how := strings.TrimPrefix(msg, "engine-ui-guard: ")
 		if strings.HasPrefix(how, "Engine exited with status 7 (USB mode)") {
-			return exitSign{}, true
+			return exitSign{stop: true}, true
 		}
 		if m := logGuardQuit.FindStringSubmatch(how); m != nil && logRoutineQuit[strings.TrimSpace(m[1])] {
-			return exitSign{}, true
+			return exitSign{stop: true}, true
 		}
-		return exitSign{unexpected: true, rank: 4, reason: how}, true
+		return exitSign{unexpected: true, rank: 4, reason: how, stop: true}, true
 	case strings.HasPrefix(msg, "engine-ui-guard: Engine stopped by its service"):
-		return exitSign{requested: true}, true
+		return exitSign{requested: true, stop: true}, true
 	case strings.HasPrefix(msg, "engine-ui-guard: no main view"):
-		return exitSign{unexpected: true, rank: 3, reason: strings.TrimPrefix(msg, "engine-ui-guard: ")}, true
+		return exitSign{unexpected: true, rank: 3, reason: strings.TrimPrefix(msg, "engine-ui-guard: "), stop: true}, true
 	case label == "systemd" && unit == "engine.service":
 		switch {
 		case strings.Contains(msg, "Main process exited") && strings.HasSuffix(msg, "(success)"):
@@ -129,9 +130,9 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 			// The stop timed out (or the watchdog fired) and PID 1 kills what is left, Engine first among
 			// it: logged before the kill, so a copy read just after Engine's end sees it even when "Failed
 			// with result 'timeout'" comes later, after the unit's stop hooks.
-			return exitSign{unexpected: true, rank: 3, reason: "systemd: " + msg}, true
+			return exitSign{unexpected: true, rank: 3, reason: "systemd: " + msg, stop: true}, true
 		case strings.Contains(msg, "timed out. Killing"), strings.Contains(msg, "timed out. Terminating"):
-			return exitSign{unexpected: true, rank: 2, reason: "systemd: " + msg}, true
+			return exitSign{unexpected: true, rank: 2, reason: "systemd: " + msg, stop: true}, true
 		case strings.HasPrefix(msg, "Stopping "):
 			return exitSign{requested: true}, true
 		case strings.HasPrefix(msg, "Stopped "), strings.Contains(msg, "Deactivated successfully"):
@@ -141,13 +142,13 @@ func engineExitSign(label, unit, msg string) (exitSign, bool) {
 		if m := logEngineQuit.FindStringSubmatch(msg); m != nil {
 			why := strings.TrimSpace(m[1])
 			if logRoutineQuit[why] {
-				return exitSign{}, true
+				return exitSign{stop: true}, true
 			}
-			return exitSign{unexpected: true, rank: 2, reason: "Engine quit with reason " + why}, true
+			return exitSign{unexpected: true, rank: 2, reason: "Engine quit with reason " + why, stop: true}, true
 		}
 	case unit == "engine.service" && label != "systemd" && strings.Contains(msg, "Crash with signal"):
 		if m := logEngineCrash.FindString(msg); m != "" {
-			return exitSign{unexpected: true, rank: 3, reason: "Engine: " + m}, true
+			return exitSign{unexpected: true, rank: 3, reason: "Engine: " + m, stop: true}, true
 		}
 	}
 	return exitSign{}, false
@@ -233,20 +234,27 @@ func logCopySpaceErr(dir string) error {
 }
 
 // saveCrashCopy reads the lines before an Engine stop and keeps them unless the stop was asked for.
-// deferred: the stop came inside the pacer's gap and is saved now; the read ends at the stop.
+// deferred: the stop came inside the pacer's gap (or before stream-sync's restart) and is saved now;
+// the read ends at the stop.
 func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bool) (saved bool, reason string, err error) {
+	saved, reason, _, err = s.saveCrashCopyAt(ctx, stop, deferred)
+	return saved, reason, err
+}
+
+// saveCrashCopyAt is saveCrashCopy that also says the newest journal place its reads reached.
+func (s *Server) saveCrashCopyAt(ctx context.Context, stop engineStop, deferred bool) (saved bool, reason string, reached journalPos, err error) {
 	path := s.logSnapshotPath(logCrashFile)
 	if path == "" {
-		return false, "", nil
+		return false, "", reached, nil
 	}
 	if err := logCopySpaceErr(filepath.Dir(path)); err != nil {
-		return false, "", err
+		return false, "", reached, err
 	}
 	// A stop known only from the guard's record, which a copy saved since then already holds (the
 	// record stays until Engine starts again; stream-sync may have restarted meanwhile).
-	if stop.PID == 0 {
+	if stop.FromRecord {
 		if st, err := os.Stat(path); err == nil && !st.ModTime().Before(stop.At) {
-			return false, "", nil
+			return false, "", reached, nil
 		}
 	}
 	since := stop.Started.Add(-2 * time.Second)
@@ -257,25 +265,28 @@ func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bo
 	if deferred {
 		plan.until = "--until=@" + strconv.FormatInt(stop.At.Add(2*time.Second).Unix(), 10)
 	} else if err := sleepCtx(ctx, logCrashSettle); err != nil {
-		return false, "", err
+		return false, "", reached, err
 	}
 	read := func(plan logReadPlan) (*logExport, error) {
 		x := newLogExport(s.cfg.AccessToken, logCrashEvents, logCrashRecent)
 		if err := x.collectPlan(ctx, plan); err != nil && x.read == 0 {
 			return nil, err
 		}
+		if p := x.pos[fromUnits]; p.set() && (!reached.set() || p.mono > reached.mono) {
+			reached = p
+		}
 		return x, nil
 	}
 	if !deferred {
 		if p, err := read(logReadPlan{lines: logCrashProbeLines, readLimit: logCrashProbeLimit}); err == nil {
 			if _, unexpected, found := p.stopVerdict(since.UnixMicro()); found && !unexpected {
-				return false, "", nil // a stop systemd or the owner asked for
+				return false, "", reached, nil // a stop systemd or the owner asked for
 			}
 		}
 	}
 	x, err := read(plan)
 	if err != nil {
-		return false, "", err
+		return false, "", reached, err
 	}
 	reason, unexpected, found := x.stopVerdict(since.UnixMicro())
 	if !found && !deferred && sleepCtx(ctx, logCrashRetry) == nil {
@@ -285,7 +296,7 @@ func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bo
 		}
 	}
 	if found && !unexpected {
-		return false, "", nil // a stop systemd or the owner asked for
+		return false, "", reached, nil // a stop systemd or the owner asked for
 	}
 	if !found {
 		reason = "Engine stopped; no exit line in the journal"
@@ -317,14 +328,14 @@ func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bo
 	z.Close()
 	dir := filepath.Dir(path)
 	if err := writeAtomicTemp(dir, ".log-crash-*", path, gz.Bytes(), 0o600); err != nil {
-		return false, reason, err
+		return false, reason, reached, err
 	}
 	// The rename reaches the disk now, not at the file system's next commit: a hard reset may follow.
 	// A copy whose rename may not survive one is not reported as saved.
 	if err := logSyncDir(dir); err != nil {
-		return false, reason, fmt.Errorf("crash copy written but not made durable: %w", err)
+		return false, reason, reached, fmt.Errorf("crash copy written but not made durable: %w", err)
 	}
-	return true, reason, nil
+	return true, reason, reached, nil
 }
 
 func oneLine(s string) string {

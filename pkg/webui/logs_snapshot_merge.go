@@ -20,6 +20,7 @@ import (
 type journalPos struct {
 	cursor string
 	mono   int64
+	us     int64 // its wall-clock time (not kept in a copy's first line)
 }
 
 func (p journalPos) set() bool { return p.cursor != "" || p.mono > 0 }
@@ -34,7 +35,8 @@ func (stop journalPos) reaches(p journalPos) bool {
 
 func entryPos(e exportEntry) journalPos {
 	mono, _ := strconv.ParseInt(rawField(e.Monotonic), 10, 64)
-	return journalPos{cursor: rawField(e.Cursor), mono: mono}
+	us, _ := strconv.ParseInt(rawField(e.Timestamp), 10, 64)
+	return journalPos{cursor: rawField(e.Cursor), mono: mono, us: us}
 }
 
 // The copy's first line (never shown in a download) keeps where each read ended.
