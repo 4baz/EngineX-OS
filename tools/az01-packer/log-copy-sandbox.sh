@@ -38,8 +38,12 @@ kind_of() {
 
 # The boot's cgroups (outside the boot's namespaces, so cpu.max can be set): the boot's processes start in
 # init.scope; journald takes its parent as the root, so engine.service and the rest keep the deck's names.
+# Every cgroup this run makes is listed first and removed at its exit, however the run ends (an EXIT,
+# INT or TERM trap), so none is left on the host.
+CGROUPS=()
 make_cgroups() {
     local cg=$1 unit=$2
+    CGROUPS+=("$cg")
     mkdir -p "$cg/init.scope"
     for u in systemd-journald.service engine.service edisksd.service "$unit"; do mkdir -p "$cg/system.slice/$u"; done
     if [ "$CPU" != 0 ]; then
@@ -49,15 +53,48 @@ make_cgroups() {
     fi
 }
 drop_cgroups() {
-    local cg=$1 d
+    local cg=$1 d i
     [ -d "$cg" ] || return 0
+    # What an interrupted boot left in it goes first (only this run's processes are in it), so the tree empties.
+    if ! grep -q '^populated 0' "$cg/cgroup.events" 2>/dev/null; then
+        if [ -e "$cg/cgroup.kill" ]; then
+            echo 1 > "$cg/cgroup.kill" 2>/dev/null || :
+        else
+            for d in $(find "$cg" -name cgroup.procs); do while read -r i; do kill -KILL "$i" 2>/dev/null || :; done < "$d"; done
+        fi
+        for i in $(seq 100); do grep -q '^populated 0' "$cg/cgroup.events" 2>/dev/null && break; sleep 0.1; done
+    fi
+    grep -q '^populated 0' "$cg/cgroup.events" 2>/dev/null || echo "LOGCOPY WARN|cgroup $cg still has processes|"
     for d in $(find "$cg" -mindepth 1 -type d | sort -r) "$cg"; do rmdir "$d" 2>/dev/null || echo "LOGCOPY WARN|cgroup $d not removed|"; done
+}
+drop_all_cgroups() {
+    local cg
+    [ -z "${child:-}" ] || kill -TERM "$child" 2>/dev/null || :
+    for cg in "${CGROUPS[@]}"; do drop_cgroups "$cg"; done
+    CGROUPS=()
+    for cg in /sys/fs/cgroup/enginex-logcopy-$$-*; do
+        [ -e "$cg" ] && echo "LOGCOPY FAIL|cgroup $cg left on the host|"
+    done
+    return 0
+}
+# Scratch is deleted only when nothing is mounted under it, and never across a file system boundary.
+remove_scratch() {
+    local d=$1
+    if findmnt -rn -o TARGET | awk -v d="$d" 'index($0, d) == 1 && (length($0) == length(d) || substr($0, length(d) + 1, 1) == "/") { f = 1 } END { exit !f }'; then
+        echo "LOGCOPY FAIL|something is still mounted under $d; not deleted|"
+        exit 1
+    fi
+    rm -rf --one-file-system -- "$d"
 }
 
 if [ "${2:-}" != --inner ]; then
     [ "$(uname -m)" = aarch64 ] || { echo 'native ARM build host (aarch64) required' >&2; exit 1; }
     [ "$(id -u)" = 0 ] || { echo 'root required' >&2; exit 1; }
     [ ! -e "$W" ] || { echo "refusing existing sandbox $W" >&2; exit 1; }
+    child=
+    trap drop_all_cgroups EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     shift
     sources=()
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do sources+=("$(realpath "$1")"); shift; done
@@ -93,13 +130,14 @@ GO
         printf 'module calib\n\ngo 1.24\n' > "$W/calib/go.mod"
         (cd "$W/calib" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o calib .)
         cg=/sys/fs/cgroup/enginex-logcopy-$$-calib.slice
+        CGROUPS+=("$cg")
         mkdir -p "$cg"
         [ "$CPU" = 0 ] || echo "$((CPU * 1000)) 100000" > "$cg/cpu.max"
         for i in 1 2 3; do
             t=$( (echo "$BASHPID" > "$cg/cgroup.procs"; exec "$W/calib/calib") )
             echo "LOGCOPY CALIBRATION|cpu.max $((CPU * 1000)) 100000|PBKDF2-SHA512 256,000 rounds (armhf) $t s; a deck: 5.8-5.9 s|"
         done
-        rmdir "$cg"
+        drop_cgroups "$cg"
     fi
     fail=0
     for board in "${boards[@]}"; do
@@ -111,7 +149,7 @@ GO
                 img=${CRASHLOG_JP07_IMG:-$LAB/release-5.4.0.4/SC5000-5.4.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img}
                 python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$img" --output "$B/image" > "$B/unpack.json"
                 grep -q '"verified": true' "$B/unpack.json" || { echo "LOGCOPY FAIL|$board|image not verified|"; exit 1; }
-                mv "$B/image/rootfs.ext2" "$B/rootfs.ext2"; rm -rf "$B/image"
+                mv "$B/image/rootfs.ext2" "$B/rootfs.ext2"; remove_scratch "$B/image"
                 ;;
             JP21)
                 python3 - "$REPO" "$LAB/fw-5.4.0/SCLIVE4-5.4.0-Update.img" "$B/rootfs.ext2" <<'PY'
@@ -130,7 +168,11 @@ PY
         for boot in 1 2; do
             cg=/sys/fs/cgroup/enginex-logcopy-$$-$board-$boot.slice
             make_cgroups "$cg" "$unit"
-            ( echo "$BASHPID" > "$cg/init.scope/cgroup.procs"; exec unshare -m -n -p -f --kill-child bash "$0" "$W" --inner "$board" "$boot" "$cg" ) || ok=0
+            # In the background, so that an INT or TERM is handled at once (the trap ends the boot and its cgroups).
+            ( echo "$BASHPID" > "$cg/init.scope/cgroup.procs"; exec unshare -m -n -p -f --kill-child bash "$0" "$W" --inner "$board" "$boot" "$cg" ) &
+            child=$!
+            wait "$child" || ok=0
+            child=
             drop_cgroups "$cg"
             [ "$ok" = 1 ] || break
         done

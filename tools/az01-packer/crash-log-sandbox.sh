@@ -65,7 +65,12 @@ if [ "${2:-}" != --inner ]; then
                 img=${CRASHLOG_JP07_IMG:-$LAB/release-5.4.0.4/SC5000-5.4.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img}
                 python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$img" --output "$B/image" > "$B/unpack.json"
                 grep -q '"verified": true' "$B/unpack.json" || { echo "CRASHLOG FAIL|$board|image not verified|"; exit 1; }
-                mv "$B/image/rootfs.ext2" "$B/rootfs.ext2"; rm -rf "$B/image"
+                mv "$B/image/rootfs.ext2" "$B/rootfs.ext2"
+                # Scratch is deleted only when nothing is mounted under it, and never across a file system boundary.
+                if findmnt -rn -o TARGET | awk -v d="$B/image" 'index($0, d) == 1 && (length($0) == length(d) || substr($0, length(d) + 1, 1) == "/") { f = 1 } END { exit !f }'; then
+                    echo "CRASHLOG FAIL|$board|something is still mounted under $B/image; not deleted|"; exit 1
+                fi
+                rm -rf --one-file-system -- "$B/image"
                 echo "CRASHLOG INFO|$board|rootfs of $(basename "$img") sha256 $(sha256sum "$img" | cut -c1-16)|"
                 ;;
             JP21)
@@ -133,6 +138,9 @@ case $kind in
     az04) printf "inmusic,%s\0rockchip,rk3588\0" "$lower" > "$R/sys/firmware/devicetree/base/compatible" ;;
 esac
 mount -t proc proc "$R/proc"
+# A boot that fails keeps its RAM journal's files (the journal goes with the boot otherwise; read them with
+# journalctl --directory on the host).
+trap 'rc=$?; if [ "$rc" != 0 ]; then mkdir -p "$B/journal-boot$boot" && cp -a "$R/run/log/journal/." "$B/journal-boot$boot/" 2>/dev/null; fi; exit "$rc"' EXIT
 # A boot of its own: journald, journalctl --boot and stream-sync all read this boot id.
 python3 -I -c 'import uuid; print(uuid.uuid4())' > "$B/boot-id-$boot"
 mount --bind "$B/boot-id-$boot" "$R/proc/sys/kernel/random/boot_id"
@@ -197,7 +205,12 @@ if [ "$boot" = 1 ]; then
         printf '%s comm=%s exe=%s cmd=%s\n' "${p##*/}" "$(cat "$p/comm" 2>/dev/null)" "$(readlink "$p/exe" 2>/dev/null)" "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null | cut -c1-80)"
     done > "$B/boot1-processes.txt"
     engine=$(ns_pid Engine) || { echo "CRASHLOG FAIL|$board|Engine is not running after ${CRASHLOG_ENGINE_SECONDS:-30} s|"; chroot "$R" journalctl --no-pager -n 40 > "$B/boot1-journal.txt"; exit 1; }
-    sspid=$(ns_pid enginex-suite) || { echo "CRASHLOG FAIL|$board|stream-sync is not running after ${CRASHLOG_ENGINE_SECONDS:-30} s|"; chroot "$R" journalctl --no-pager -o short-iso -u "$unit" -n 80 > "$B/boot1-stream-sync.txt" 2>&1; exit 1; }
+    if ! sspid=$(ns_pid enginex-suite); then
+        st=0; wait "$ss" || st=$?
+        echo "CRASHLOG FAIL|$board|stream-sync is not running after ${CRASHLOG_ENGINE_SECONDS:-30} s; it ended with status $st|"
+        timeout 20 chroot "$R" journalctl --no-pager -o short-iso -u "$unit" -n 200 > "$B/boot1-stream-sync.txt" 2>&1 || :
+        exit 1
+    fi
     ls "$state" > "$B/boot1-state-before.txt" 2>&1 || :
     # A line Engine's unit logs just before the crash: the copy must hold the moments before the stop.
     # The writer stays a moment, so journald still finds its cgroup (its unit) when it takes the stream.
