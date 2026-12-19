@@ -171,8 +171,12 @@ PY
     # /data setup
     mkdir -p "$R/data/enginex/ui/packs"
     ln -sf enginex "$R${LEGACY_INPUTS[0]}"
-    cp -a "$W/packs/$LANG_PACK" "$R/data/enginex/ui/packs/"
-    [ ! -d "$W/packs/icons" ] || cp -a "$W/packs/icons" "$R/data/enginex/ui/"
+    if [ "${DOC_SHOT_STOCK_UI:-0}" = 1 ]; then
+        mkdir -p "$R/data/enginex/ui/packs/$LANG_PACK"  # stock track list: the pack holds only the probe below
+    else
+        cp -a "$W/packs/$LANG_PACK" "$R/data/enginex/ui/packs/"
+        [ ! -d "$W/packs/icons" ] || cp -a "$W/packs/icons" "$R/data/enginex/ui/"
+    fi
     if [ -f "$W/probe.qml" ]; then
         mkdir -p "$R/data/enginex/ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$W/probe.qml" "$R/data/enginex/ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
@@ -472,15 +476,18 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
     exit "$status"
 fi
 
-# Tap waveform to preview on the real Engine's browser (sandbox-only probe, never shipped): the setting off, then on.
-# DOC_SHOT_TAP_PREVIEW_MODES="off on" picks the runs; every run needs its TAPPV DONE line with fails=0 and the mode's own PASS lines.
+# Tap waveform to preview on the real Engine's browser (sandbox-only probe, never shipped), with real touch events: stock (a pack
+# holding only the probe), the setting off, then on. DOC_SHOT_TAP_PREVIEW_MODES="stock off on" picks the runs; every run needs
+# its TAPPV DONE line with fails=0 and the mode's own PASS lines. A second-generation image needs DOC_SHOT_SUITE (the setting
+# reaches the pack through stream-sync).
 if [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ]; then
     echo "==> Tap waveform to preview on the real browser (${DOC_SHOT_BOARD:-JP07})..."
     status=0
-    for mode in ${DOC_SHOT_TAP_PREVIEW_MODES:-off on}; do
+    for mode in ${DOC_SHOT_TAP_PREVIEW_MODES:-stock off on}; do
         sed -e "s/@MODE@/$mode/" -e "s/@BOARD@/${DOC_SHOT_BOARD:-JP07}/" "$REPO/tools/az01-packer/tap-preview-probe.qml" > "$W/probe.qml"
         conf=; [ "$mode" != on ] || conf="tap_waveform_preview=1"
-        DOC_SHOT_SETTINGS_CONF="$conf" DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-300} \
+        stock=0; [ "$mode" != stock ] || stock=1
+        DOC_SHOT_STOCK_UI=$stock DOC_SHOT_SETTINGS_CONF="$conf" DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-300} \
             unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" en en "v$CURR_VERSION" "$W/raw/tap-$mode.png" || status=1
         grep -a 'TAPPV' "$W/engine-en.log" | sed "s/^/$mode: /" || true
         grep -aEq 'TAPPV DONE passes=[1-9][0-9]* fails=0\|' "$W/engine-en.log" || status=1
