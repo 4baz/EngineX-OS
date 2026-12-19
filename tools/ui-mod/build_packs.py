@@ -3425,6 +3425,210 @@ SERVICES_MAIN = """
 	Connections { target: root.scConsoleLine ? root.scTr("/Engine/Mixer/Channel2/Line") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineSync() } }
 	Connections { target: root.scConsoleLine ? root.scTr("/Engine/Mixer/Channel3/Line") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineSync() } }
 	Connections { target: root.scConsoleLine ? root.scTr("/Engine/Mixer/Channel4/Line") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineSync() } }
+	// Keep a deck's track across its channel's LINE switch (PRIME 4 / PRIME 4+). Stock Engine unloads the deck the moment
+	// the channel's hardware source switch asks for LINE (/Engine/Mixer/Channel<N>/RequestLineIn = 1, written by the
+	// switch's controller assignment). The deck's track (Engine's TrackNetworkPath; stream-sync names the file, once at
+	// the switch and once on the way back) and its position are kept; when the switch comes back and the deck is still
+	// empty, the same file is loaded through Engine's own load action, paused, at the same position (the library, if it
+	// was on screen, is shown again; an open stock dialog delays the load). Nothing is loaded when the deck got another
+	// track meanwhile, the file or its drive is gone or changed, the name was not one file at the switch (two drives hold
+	// the path), it is a streamed track or another unit's (Link) track, or the channel stayed on LINE for more than 30
+	// minutes; each of those logs one line. Only the request's change starts this: a plain eject, Bluetooth (#339) and
+	// the Line state itself are not touched. No control. Runs on the GUI thread only, nothing waits.
+	readonly property int scLineKeepMaxMs: 1800000
+	property var scLineKeepDeck: ({})   // deck -> what is kept: net, norm, at, path, key, phase (kept|asking|wait|loading|seek), until, ...
+	property var scLineKeepUnload: ({}) // deck -> its last unload (Engine's unload can reach the pack before the request's change)
+	property var scLineKeepOn: ({})     // channel -> the request last seen: true = LINE, with the time it changed in scLineKeepOnAt
+	property var scLineKeepOnAt: ({})
+	function scLineKeepLog(text) { console.warn("EngineX line keep: " + text) }
+	function scLineKeepGet(d, p) { return root.scTr("/Engine/Deck" + d + p) }
+	function scLineKeepLoaded(d) { const t = scLineKeepGet(d, "/Track/SongLoaded"); return !!(t && t.state) }
+	function scLineKeepName(net) {
+		const tail = String(net).split("/").pop() || String(net)
+		try { return decodeURIComponent(tail) } catch (err) { return tail }
+	}
+	// What deck d holds, or held: Engine leaves an unloaded track's name and position in place.
+	function scLineKeepHeld(d, now) {
+		const n = scLineKeepGet(d, "/Track/TrackNetworkPath"), p = scLineKeepGet(d, "/Track/TrackPosition"), l = scLineKeepGet(d, "/Track/TrackLength")
+		const len = l ? Number(l.unnormalized) : 0, pos = p ? Number(p.unnormalized) : 0
+		return {at: now, net: String((n && n.string) || ""), norm: len > 0 && pos > 0 ? Math.min(1, pos / len) : 0}
+	}
+	// A request that is no longer wanted. Qt's abort() reports it done at once: the handler checks e.xhr first.
+	function scLineKeepAbort(e) {
+		const x = e.xhr
+		e.xhr = null
+		if (x && x.readyState > 0 && x.readyState < 4) x.abort()
+	}
+	function scLineKeepDrop(d, why) {
+		const e = scLineKeepDeck[d]
+		if (!e) return
+		delete scLineKeepDeck[d]
+		scLineKeepAbort(e)
+		if (why) scLineKeepLog("deck " + d + " " + why)
+	}
+	// stream-sync names the one file behind Engine's name on this unit, or answers 404 (gone, on two drives, not audio);
+	// then(answer or null, HTTP status: 0 when stream-sync did not answer).
+	function scLineKeepAsk(d, e, then) {
+		scLineKeepAbort(e)
+		const x = new XMLHttpRequest()
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4 || root.scLineKeepDeck[d] !== e || e.xhr !== x) return
+			e.xhr = null
+			let a = null
+			if (x.status === 200) { try { a = JSON.parse(x.responseText) } catch (err) { a = null } }
+			then(a && a.path && a.key ? a : null, x.status)
+		}
+		e.xhr = x
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/line-keep?net=" + encodeURIComponent(e.net))
+		x.send()
+	}
+	// The channel's switch went to LINE while deck d held a track: keep it (one entry per deck; fast toggles keep the first).
+	function scLineKeepTake(d, held, now) {
+		const name = scLineKeepName(held.net)
+		if (held.net.indexOf("net://") !== 0) { scLineKeepLog("deck " + d + " " + name + " is not a file on this unit, not kept"); return }
+		const host = held.net.slice(6).split("/")[0].replace("{", "").replace("}", "").toLowerCase()
+		const own = String(typeof scShadowReadLink === "function" ? scShadowReadLink(now) : "").replace("{", "").replace("}", "").toLowerCase()
+		if (!own || host !== own) { scLineKeepLog("deck " + d + " " + name + " is another unit's track, not kept"); return }
+		const e = {net: held.net, norm: held.norm, at: now, phase: "kept", path: "", key: "", until: 0, xhr: null}
+		scLineKeepDeck[d] = e
+		// The file is named while its drive is surely there; only that file is loaded back.
+		scLineKeepAsk(d, e, function(a, status) { e.captured = status > 0; if (a) { e.path = a.path; e.key = a.key } })
+	}
+	function scLineKeepRequest(ch, now) {
+		const r = root.scTr("/Engine/Mixer/Channel" + ch + "/RequestLineIn")
+		const on = !!r && Number(r.value) >= 0.5
+		if (on === !!scLineKeepOn[ch]) return
+		scLineKeepOn[ch] = on
+		scLineKeepOnAt[ch] = now
+		const d = ch, e = scLineKeepDeck[d]
+		if (on) {
+			if (e) {
+				// Back to LINE before the track was back: Engine unloads again; what was kept stays kept.
+				e.phase = "kept"
+				scLineKeepAbort(e)
+				return
+			}
+			const u = scLineKeepUnload[d]
+			const held = scLineKeepLoaded(d) ? scLineKeepHeld(d, now) : (u && now - u.at <= 500 ? u : null)
+			if (held && held.net) scLineKeepTake(d, held, now)
+			return
+		}
+		if (!e || e.phase !== "kept") return
+		if (now - e.at > scLineKeepMaxMs) { scLineKeepDrop(d, "not restored: on LINE for more than 30 minutes"); return }
+		if (scLineKeepLoaded(d)) { scLineKeepDrop(d, ""); return }
+		e.phase = "asking"
+		e.until = now + 5000
+		scLineKeepAsk(d, e, function(a, status) { root.scLineKeepAnswer(d, e, a, status, Date.now()) })
+		scLineKeepTimer.start()
+	}
+	function scLineKeepAnswer(d, e, a, status, now) {
+		if (scLineKeepDeck[d] !== e || e.phase !== "asking") return
+		const name = scLineKeepName(e.net)
+		if (!a && !status) { scLineKeepDrop(d, "not restored: stream-sync did not answer"); return }
+		if (e.captured && !e.path) { scLineKeepDrop(d, "not restored: " + name + " was not one file on this unit at the switch (not found, or on two drives)"); return }
+		if (!a) { scLineKeepDrop(d, "not restored: " + name + " is not on this unit any more (drive removed?)"); return }
+		if (e.path && (a.path !== e.path || a.key !== e.key)) { scLineKeepDrop(d, "not restored: " + name + " changed or its drive was removed"); return }
+		e.path = a.path
+		e.key = a.key
+		scLineKeepLoad(d, e, now)
+	}
+	function scLineKeepLoad(d, e, now) {
+		if (scLineKeepLoaded(d)) { scLineKeepDrop(d, ""); return }
+		if (root.dialogOpen) {
+			if (!e.waitLogged) scLineKeepLog("deck " + d + " waits for the open dialog")
+			e.waitLogged = true
+			e.phase = "wait"
+			return
+		}
+		// Engine handles this URL like a file dropped on a deck and leaves the library: it is shown again once the
+		// track is back (the PRIME 4 / 4+ screen shows the library most of the time; the DJ only flipped a switch).
+		const b = root.scTr("/GUI/ShowBrowseView")
+		if (e.phase !== "loading") e.browse = !!(b && b.state)
+		if (e.phase !== "loading") e.until = now + 15000
+		e.phase = "loading"
+		// Fast switching: our last load is still on its way (Engine keeps a load that lands while on LINE); wait for it.
+		if (e.pending && now - e.asked < 3000) return
+		const t = root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d)
+		if (!t) { scLineKeepDrop(d, "not restored: no load action"); return }
+		e.asked = now
+		e.pending = true
+		t.url = "file://" + encodeURI(e.path)
+	}
+	// Engine puts a loaded track at its start or cue: move it to the kept position until it stays there, paused.
+	function scLineKeepSeek(d, e, now) {
+		const ps = scLineKeepGet(d, "/PlayState"), play = scLineKeepGet(d, "/Play"), sp = scLineKeepGet(d, "/Track/SetSongPosition")
+		if (ps && ps.state && play) play.state = false
+		if (sp) sp.value = e.norm
+		e.seeks = (e.seeks || 0) + 1
+	}
+	function scLineKeepSong(d, now) {
+		const e = scLineKeepDeck[d]
+		if (!scLineKeepLoaded(d)) {
+			const held = scLineKeepHeld(d, now)
+			scLineKeepUnload[d] = held
+			// Engine's unload after the request's change already arrived: the switch went to LINE just now.
+			if (!e && scLineKeepOn[d] && now - (scLineKeepOnAt[d] || 0) <= 500 && held.net) scLineKeepTake(d, held, now)
+			return
+		}
+		if (!e) return
+		// Our load, also one that lands after fast switching: the same track goes to the kept position. Each landing
+		// starts the settling again (a second load of ours puts the track back at its start).
+		if (e.asked && now - e.asked < 15000 && scLineKeepHeld(d, now).net === e.net) {
+			scLineKeepAbort(e)
+			e.pending = false
+			e.phase = "seek"
+			e.landed = now
+			e.until = now + 1200
+			e.seeks = 0
+			scLineKeepSeek(d, e, now)
+			scLineKeepTimer.start()
+			return
+		}
+		if (e.phase === "seek") return
+		scLineKeepDrop(d, "keeps " + scLineKeepName(scLineKeepHeld(d, now).net) + ", loaded after the LINE switch")
+	}
+	function scLineKeepTick(now) {
+		let busy = false
+		for (let d = 1; d <= 4; d++) {
+			const e = scLineKeepDeck[d]
+			if (!e || e.phase === "kept") continue
+			const name = scLineKeepName(e.net)
+			if (e.phase === "asking" && now > e.until) { scLineKeepDrop(d, "not restored: stream-sync did not answer"); continue }
+			if (e.phase === "wait") {
+				if (now - e.at > scLineKeepMaxMs) { scLineKeepDrop(d, "not restored: on LINE for more than 30 minutes"); continue }
+				if (!root.dialogOpen) scLineKeepLoad(d, e, now)
+			} else if (e.phase === "loading") {
+				if (scLineKeepLoaded(d) && scLineKeepHeld(d, now).net === e.net) scLineKeepSong(d, now)
+				else if (now > e.until) { scLineKeepDrop(d, "not restored: Engine did not load " + name); continue }
+				else if (e.pending && now - e.asked >= 3000 && !scLineKeepLoaded(d)) scLineKeepLoad(d, e, now) // that load never landed: ask again
+			} else if (e.phase === "seek") {
+				if (!scLineKeepLoaded(d)) { scLineKeepDrop(d, ""); continue }
+				const b = root.scTr("/GUI/ShowBrowseView")
+				if (e.browse && b && !b.state && now - e.landed < 1500) { b.state = true; e.browse = false } // the library, as it was
+				const l = scLineKeepGet(d, "/Track/TrackLength"), sr = scLineKeepGet(d, "/Track/SampleRate")
+				const off = Math.abs(scLineKeepHeld(d, now).norm - e.norm) * (l ? Number(l.unnormalized) : 0) / Math.max(1, sr ? Number(sr.value) : 44100)
+				if (off > 0.05) { if (e.seeks < 12) scLineKeepSeek(d, e, now) }
+				else if (now >= e.until && now - e.asked >= 3000) { // settled, and no load of ours can still land
+					const at = Math.round(e.norm * (l ? Number(l.unnormalized) : 0) / Math.max(1, sr ? Number(sr.value) : 44100))
+					delete scLineKeepDeck[d]
+					scLineKeepLog("deck " + d + " restored " + name + " at " + Math.floor(at / 60) + ":" + ("0" + at % 60).slice(-2) + ", paused")
+					continue
+				}
+				if (now > e.until + 3000) { scLineKeepDrop(d, "restored " + name + ", but Engine kept it " + off.toFixed(1) + " s from the kept position"); continue }
+			}
+			if (scLineKeepDeck[d]) busy = true
+		}
+		if (!busy) scLineKeepTimer.stop()
+	}
+	Timer { id: scLineKeepTimer; interval: 250; repeat: true; running: false; onTriggered: root.scLineKeepTick(Date.now()) }
+	Connections { target: root.scTr("/Engine/Mixer/Channel1/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(1, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel2/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(2, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel3/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(3, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel4/RequestLineIn"); ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(4, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel1/RequestLineIn") ? root.scTr("/Engine/Deck1/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(1, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel2/RequestLineIn") ? root.scTr("/Engine/Deck2/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(2, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel3/RequestLineIn") ? root.scTr("/Engine/Deck3/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(3, Date.now()) } }
+	Connections { target: root.scTr("/Engine/Mixer/Channel4/RequestLineIn") ? root.scTr("/Engine/Deck4/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(4, Date.now()) } }
 	// Console linking, stage 2: a linked player can show this console's decks. The console samples and posts them
 	// only while stream-sync says a player asks (a held request, below), with Line In on. Without an asker nothing
 	// of this runs: no sampler, no post, one held request to this unit's own stream-sync, answered at most every 25 s.

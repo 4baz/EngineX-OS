@@ -706,6 +706,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/clock", s.deckClockPost)
 	g.mux.HandleFunc("GET /v1/enginex/shadow", s.shadowGet)
 	g.mux.HandleFunc("GET /v1/enginex/consolesend", s.consoleSendGet)
+	g.mux.HandleFunc("GET /v1/enginex/line-keep", s.serveLineKeep) // the file behind a deck's track, to load it again after a LINE switch
 	g.mux.HandleFunc("GET /v1/enginex/shadow/display", s.shadowDisplayGet)
 	g.mux.HandleFunc("GET /v1/enginex/shadow/waveform.png", s.shadowWaveformGet)
 	g.mux.HandleFunc("GET /v1/enginex/shadow/artwork", s.shadowArtworkGet)
