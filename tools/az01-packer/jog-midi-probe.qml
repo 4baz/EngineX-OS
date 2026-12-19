@@ -13,6 +13,8 @@
 //   btreal     - the same with a connected phone (JOG_FAKE_BLUEZ=1), plus the phone dropping, reconnecting, pausing
 //   btfuzz     - random stock Bluetooth actions with the phone; logs SPLIT when DeckNumber names a deck without its view
 //   btx        - the pack's real touchscreen X (BluetoothDeckInfo onClose) on decks 2 and 1, and the "" / "-1" values
+//   btfreeze   - Bluetooth input closed and no track loaded: the deck is empty (stock unloads it), then reloads
+//   vinylsave  - Shift+WHEEL switches deck 1's Vinyl mode; with JOG_RESTART=1 the second run shows it was saved
 // @TRACK1@ / @TRACK2@ name the sandbox's test tracks (default jog-1.wav / jog-2.wav).
 // Lines: "JMID ..." in Engine's log; a failed check logs what the deck's controller state is at that moment.
 import QtQuick 2.12
@@ -50,6 +52,7 @@ Item {
     property int rng: 1
     property int pendingSplit: 0
     property bool noReload: false
+    property bool noRecover: false
 
     function say(s) { console.warn("JMID " + board + "-" + arm + "|" + s + "|") }
     function tr(path) { const p = Planck.getProperty(path); return p ? p.translator : null }
@@ -164,7 +167,7 @@ Item {
                     + " fwd=" + Math.round(fwd) + " back=" + Math.round(back) + " search=" + Math.round(search) + " played=" + Math.round(ctx.a > 0 ? ctx.a - ctx.start : -1) + " len=" + Math.round(lenMs(d))
                     + " move+" + (c(d, "ExternalScratchWheelMove") - ctx.m0) + " phase+" + (c(d, "ExternalScratchWheelPhaseMove") - ctx.p0)
                     + " touch+" + (c(d, "ExternalScratchWheelTouch") - ctx.t0) + " " + state(d))
-                if (counted && !ok) recover(d, tag)
+                if (counted && !ok && !probe.noRecover) recover(d, tag)
             }]
         ]
     }
@@ -433,6 +436,17 @@ Item {
                 s = s.concat(tinfo(d, "other-track-loaded"), healthSteps(d, "other-track-" + d + "-" + how, true))
                 s.push([3000, function() { load(d) }])
             }
+        } else if (mode === "vinylsave") {
+            // Shift+WHEEL (stock NH08: Wheel shiftAction Action.Scratch) switches deck 1's Vinyl mode; with JOG_RESTART=1
+            // the second run's LOADED line shows whether Engine brought the deck back with it.
+            s = s.concat(health("boot"))
+            s.push([60, function() { say("VINYL deck1 before " + state(1)); note(panel.ch[1], panel.shift, 127) }],
+                   [150, function() { note(panel.ch[1], panel.wheel, 127) }], [150, function() { note(panel.ch[1], panel.wheel, 0) }],
+                   [500, function() { note(panel.ch[1], panel.shift, 0) }],
+                   [50, function() { say("VINYL deck1 after shift-wheel " + state(1)) }])
+            s.push([50, function() { probe.noRecover = true }])
+            s = s.concat(healthSteps(1, "vinyl-switched", false))
+            s.push([2000, function() { say("VINYL deck1 left " + state(1)) }])
         } else if (mode === "btx") {
             // #339 steps with the real touchscreen X (the pack's BluetoothDeckInfo.onClose), each deck, then the jog;
             // plus the property check the first fix relied on: does Engine take "" / "-1" for DeckNumber?
