@@ -23,7 +23,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
         self.assertTrue(any('not in the ratchet allowlist' in e for e in errs), errs)
 
         removed = source.replace(
-            'AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")', '', 1)
+            'AZ04_EXEMPT("Batch 2: Reverb tail hook awaiting AZ04 RE")', '')
         errs = coverage.check(removed)
         self.assertTrue(any('allowlist entry no longer exists' in e for e in errs), errs)
 

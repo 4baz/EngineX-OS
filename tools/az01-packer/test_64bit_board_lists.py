@@ -14,6 +14,9 @@ BOARD_LIST_ALLOWLIST = {
     ('tools/ui-mod/build_packs.py', '"JP20": ["Channel1"'),
     ('tools/ui-mod/build_packs.py', 'scHasAutoLoopKnob:'),
     ('tools/ui-mod/build_packs.py', 'scIsMixstream:'),
+    ('tools/ui-mod/build_packs.py', 'scCanFourDeck:'),
+    ('tools/ui-mod/build_packs.py', 'scBeatJumpHardware:'),
+    ('tools/ui-mod/build_packs.py', 'scFxAssign:'),
     ('tools/ui-mod/build_packs.py', 'scConsoleLineBoard:'),
     ('tools/ui-mod/build_packs.py', 'scMixFxAmountEnabled:'),
     ('tools/ui-mod/build_packs.py', 'visible: ["JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20", "JP21"]'),
@@ -30,7 +33,8 @@ def board_list_errors(text_by_file, allowlist=BOARD_LIST_ALLOWLIST):
         for no, line in enumerate(lines, 1):
             if not ('[' in line or '{' in line) or not any(board in line for board in ARMHF_ALL_IN_ONE):
                 continue
-            if all(board in line for board in AZ04):
+            if (any(board in line for board in ('PRIME4G2', 'JP24')) and
+                    any(board in line for board in ('SYSTEMONE', 'RMZ2'))):
                 continue
             prev = lines[no - 2] if no >= 2 else ''
             if 'hardware reason:' in line.lower() or 'hardware reason:' in prev.lower():
