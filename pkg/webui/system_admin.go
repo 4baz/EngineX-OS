@@ -551,6 +551,9 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 			// Command-line options take precedence over stock 10-az0x.conf.
 			auth = " -o PasswordAuthentication=yes -o PermitRootLogin=yes"
 		}
+		// No -h: boot-activate.sh binds this deck's own host key over the firmware's shared one, where the
+		// stock config looks (#494). An -h key comes on top of the one the config names, and sshd offers
+		// clients every key it holds.
 		portDropIn := fmt.Sprintf("[Service]\nExecStart=\nExecStart=/usr/sbin/sshd -D -e -p %d%s\n", cfg.Port, auth)
 		// read-only /etc (2nd-gen decks): /run is honoured by systemd until reboot
 		if _, err := writeSSHDropIn(sshPortDropInPath, sshRunDropInPath, []byte(portDropIn)); err != nil {

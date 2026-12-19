@@ -2769,6 +2769,102 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertFalse(dropin.exists())
         self.assertEqual((root / 'root-ssh/authorized_keys').read_text(), k)
 
+    @unittest.skipUnless(shutil.which('ssh-keygen'), 'needs ssh-keygen')
+    def test_boot_activate_serves_a_host_key_of_the_decks_own_494(self):
+        """#494 HOSTKEY: boot-activate.sh started the stock sshd with the firmware's host key from its
+        read-only /etc/ssh. The sshd it starts now
+        reads a key of this deck's own: made once in /data/enginex (0600), bound over the stock pair that
+        the stock config names, kept across boots, never in the bundle. Without one SSH still starts."""
+        r = self.build()
+        with tarfile.open(r['bundle']) as t:
+            self.assertFalse([n for n in t.getnames() if 'ssh_host' in n])
+        src = self.extract(r)
+        root = self.tmp / 'gen2-hostkey'
+        dest = root / 'enginex'
+        (dest / 'state').mkdir(parents=True)
+        etc_ssh = root / 'etc-ssh'
+        etc_ssh.mkdir()
+        stock = etc_ssh / 'ssh_host_ed25519_key'  # the firmware's pair; never the build host's /etc/ssh
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'firmware', '-f', str(stock)], check=True)
+        firmware = Path(str(stock) + '.pub').read_text().split()[:2]
+        run_dir = self.tmp / 'run-hostkey'
+        ba = self.tmp / 'boot-activate-hostkey.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+        sshd = self.tmp / 'fake-sshd'
+        sshd.write_text('#!/bin/sh\nexit 0\n')
+        sshd.chmod(0o755)
+        quiet = self.tmp / 'quiet-bin'  # the warning goes to stderr; never to the build host's journal
+        quiet.mkdir()
+        (quiet / 'logger').write_text('#!/bin/sh\nexit 0\n')
+        (quiet / 'logger').chmod(0o755)
+        env = dict(self.env, PATH=f"{quiet}:{self.env['PATH']}", ENGINEX_CUSTOM=str(dest), ENGINEX_SSHD=str(sshd),
+                   ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
+                   ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
+                   ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'),
+                   ENGINEX_SSH_HOST_KEY=str(stock))
+        (dest / 'authorized_keys').write_text('ssh-ed25519 AAAA test\n')
+        hk, pub = dest / 'ssh_host_ed25519_key', dest / 'ssh_host_ed25519_key.pub'
+
+        def boot(path=None):
+            self.host_commands.write_text('')
+            res = subprocess.run(['sh', str(ba)], env=dict(env, PATH=path or env['PATH']), capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cmds = self.host_commands.read_text()
+            self.host_commands.write_text('')
+            return cmds, res.stderr
+
+        def valid():
+            p = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(hk)], capture_output=True, text=True)
+            return p.returncode == 0 and p.stdout.split()[:2] == pub.read_text().split()[:2]
+
+        cmds, err = boot()
+        self.assertTrue(hk.is_file() and pub.is_file(), 'no host key of the deck\'s own')
+        self.assertEqual(hk.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(valid())
+        self.assertNotEqual(pub.read_text().split()[:2], firmware)
+        self.assertIn(f'mount --bind {pub} {stock}.pub\n', cmds)
+        self.assertIn(f'mount --bind {hk} {stock}\n', cmds)
+        self.assertLess(cmds.index(f'{stock}.pub\n'), cmds.index(f'{stock}\n'))  # the public half first
+        self.assertIn('start --no-block sshd.service', cmds)
+        self.assertNotIn('warning', err)
+        self.assertNotIn(hk.read_text(), cmds + err)
+        first = hk.read_bytes()
+        # Kept across a reboot, and when its mode was changed by hand.
+        boot()
+        self.assertEqual(hk.read_bytes(), first)
+        hk.chmod(0o644)
+        boot()
+        self.assertEqual(hk.read_bytes(), first)
+        self.assertEqual(hk.stat().st_mode & 0o777, 0o600)
+        # A damaged key is made again; a link is never followed.
+        hk.write_text('damaged\n')
+        boot()
+        self.assertNotEqual(hk.read_bytes(), first)
+        self.assertTrue(valid())
+        outside = self.tmp / 'outside-key'
+        outside.write_bytes(hk.read_bytes())
+        hk.unlink()
+        hk.symlink_to(outside)
+        boot()
+        self.assertFalse(hk.is_symlink())
+        self.assertTrue(valid())
+        # No key can be made: SSH still starts, on the firmware's key, and says so.
+        hk.unlink()
+        pub.unlink()
+        failing = self.tmp / 'no-keygen'
+        failing.mkdir()
+        (failing / 'ssh-keygen').write_text('#!/bin/sh\nexit 1\n')
+        (failing / 'ssh-keygen').chmod(0o755)
+        cmds, err = boot(f"{failing}:{env['PATH']}")
+        self.assertFalse(hk.exists() or pub.exists())
+        self.assertNotIn('ssh_host_ed25519_key', cmds)
+        self.assertIn('start --no-block sshd.service', cmds)
+        self.assertIn("no SSH host key of this deck's own", err)
+
     @unittest.skipUnless(all(p.is_file() for p in STOCK_GEN2), 'needs the second-generation stock rootfs of the build-host lab')
     def test_boot_activate_guards_the_stock_update_file_step(self):
         # The stock scripts themselves: a base whose line no longer matches fails here instead of

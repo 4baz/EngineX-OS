@@ -271,6 +271,31 @@ swap_undo() {
     rm -f "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"
 }"""
 
+# A host key of this deck's own (#494), in place of the firmware's key in its read-only /etc/ssh. One is
+# made once in /data/enginex (kept
+# across updates and reboots, never in an image or a bundle) and bind-mounted over the stock pair, so the
+# stock sshd and its stock config serve it and hold no other. Not sshd -h: the stock config still loads
+# the firmware key beside it, and sshd hands every key it holds to the client (UpdateHostKeys), which then
+# trusts the firmware key for this deck too. Returns non-zero when the deck keeps the stock key.
+SSH_HOST_KEY = r'''ssh_host_key() { # <dir> <stock private key>
+    hk=$1/ssh_host_ed25519_key stock=$2
+    for f in "$hk" "$hk.pub"; do [ ! -L "$f" ] || rm -f "$f" || return 1; done
+    # ssh-keygen refuses a private key others can read: a changed mode must not cost the deck its key.
+    [ ! -f "$hk" ] || chmod 600 "$hk" || return 1
+    if ! { [ -s "$hk" ] && [ -s "$hk.pub" ] &&
+            [ "$(ssh-keygen -y -P '' -f "$hk" 2>/dev/null | cut -d' ' -f1,2)" = "$(cut -d' ' -f1,2 "$hk.pub")" ]; }; then
+        rm -f "$hk.new" "$hk.new.pub"
+        { (umask 077 && ssh-keygen -q -t ed25519 -N '' -C '' -f "$hk.new") && chmod 644 "$hk.new.pub" &&
+            mv -f "$hk.new.pub" "$hk.pub" && mv -f "$hk.new" "$hk"; } >/dev/null 2>&1 ||
+            { rm -f "$hk.new" "$hk.new.pub"; return 1; }
+    fi
+    # The public half first; a pair that would not match is taken back.
+    { cmp -s "$hk.pub" "$stock.pub" || mount --bind "$hk.pub" "$stock.pub"; } 2>/dev/null &&
+        { cmp -s "$hk" "$stock" || mount --bind "$hk" "$stock"; } 2>/dev/null && return 0
+    ! cmp -s "$hk.pub" "$stock.pub" || umount "$stock.pub" 2>/dev/null || :
+    return 1
+}'''
+
 # Engine stores provider accounts as strings of JSON in a top-level object.
 # Keep unrelated members on compact/multi-line layouts; leave other shapes alone.
 EDIT_TIDAL = r'''edit_tidal() (
@@ -974,6 +999,17 @@ if [ -s "$dest/authorized_keys" ] && [ -x "$sshd_bin" ]; then
     fi
 fi
 
+# SSH host key of this deck's own, also when SSH is off: the console can turn it on later (#494). Tests
+# opt in with ENGINEX_SSH_HOST_KEY (never the build host's own /etc/ssh).
+@SSH_HOST_KEY@
+if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_SSH_HOST_KEY:-}" ]; then
+    ssh_host_key "$dest" "${ENGINEX_SSH_HOST_KEY:-/etc/ssh/ssh_host_ed25519_key}" || {
+        msg="boot-activate: warning: no SSH host key of this deck's own; sshd uses the firmware's shared key"
+        echo "$msg" >&2
+        ! command -v logger >/dev/null 2>&1 || logger -p user.warning -t enginex-boot-activate "$msg" 2>/dev/null || :
+    }
+fi
+
 # SSH as set in the Web Console (state/ssh-config.json, BH-GC2-9, BH-GF4-15): "off" keeps
 # sshd off even with a key, "on" with a root password starts it without one, and the port
 # comes back on every boot (the console's drop-in lives in /run, /etc is read-only here).
@@ -1544,7 +1580,7 @@ echo "EngineX OS $version removed from $dest"
 
 
 # Every standalone bundle script carries the same migration readers.
-BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS).replace('@EDIT_TIDAL@', EDIT_TIDAL)
+BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS).replace('@EDIT_TIDAL@', EDIT_TIDAL).replace('@SSH_HOST_KEY@', SSH_HOST_KEY)
 INSTALL = INSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
 UNINSTALL = UNINSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@EDIT_TIDAL@', EDIT_TIDAL)
 
