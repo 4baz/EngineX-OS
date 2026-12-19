@@ -145,6 +145,28 @@ static void fake_event(void *h, const void *e) { (void)h; (void)e; event_calls++
 static void fake_process(void *self, float *const *in, float *const *o, uint32_t frames) {
     (void)self; (void)in; (void)o; (void)frames;
 }
+
+static void test_dvs_pair_gate(const char *product_path) {
+    FILE *product = fopen(product_path, "w");
+    assert(product && fputs("JC16\n", product) >= 0 && !fclose(product));
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+    for (unsigned d = 1u; d < 4u; d++) {
+        dvs_requested_modes[d] = 3;
+        dvs_refresh_deck_bindings("JC16", 1u);
+        assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 0u);
+        assert(dvs_deck_modes[d] == 0 && dvs_deck_refusal[d][0]);
+        dvs_requested_modes[d] = 0;
+    }
+    dvs_requested_modes[0] = 3;
+    dvs_refresh_deck_bindings("JC16", 1u);
+    assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 1u);
+    dvs_requested_modes[0] = 0;
+    dvs_refresh_deck_bindings("JC16", 1u);
+    product = fopen(product_path, "w");
+    assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+    dvs_refresh_deck_bindings("JC11", 4u);
+}
 /* Engine fills every output and calls its Bluetooth sender inside the callback. */
 static uint32_t fake_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
     (void)host; (void)context; (void)ic; (void)in;
@@ -247,6 +269,7 @@ int main(int argc, char **argv) {
     FILE *product = fopen(product_path, "w");
     assert(product && fputs("JC11\n", product) >= 0 && !fclose(product));
     product_code_path = product_path;
+    test_dvs_pair_gate(product_path);
     alsa_pcm_record_capture(&rt_capture_handle, "hw:JC11", 48000u, 8u,
                             SC_PHONO_FMT_S32_LE, 32u, 3, 0);
     rt_capture_info = (struct alsa_pcm_info){
