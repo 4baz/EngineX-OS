@@ -32,9 +32,9 @@ func standInEngine(t *testing.T) func() *exec.Cmd {
 	if err := os.WriteFile(bin, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := engineProgram
-	engineProgram = name
-	t.Cleanup(func() { engineProgram = old })
+	old := enginePrograms
+	enginePrograms = []string{bin}
+	t.Cleanup(func() { enginePrograms = old })
 	return func() *exec.Cmd {
 		cmd := exec.Command("sh", "-c", `ulimit -c 0; exec "$0" 60`, bin)
 		if err := cmd.Start(); err != nil {
@@ -160,7 +160,7 @@ func TestEngineWatchIsQuietWhileEngineRuns_451(t *testing.T) {
 // What one look through /proc costs (the watcher's only work while no Engine runs).
 func BenchmarkFindEngine(b *testing.B) {
 	for i := 0; i < b.N; i++ {
-		findEngine("enxw-none")
+		findEngine([]string{"/usr/Engine/enxw-none"})
 	}
 }
 
@@ -183,7 +183,7 @@ func TestEngineWatchPicksTheParentEngine_451(t *testing.T) {
 	}
 	defer func() { cmd.Process.Kill(); cmd.Wait() }()
 	time.Sleep(300 * time.Millisecond)
-	pid, _, ok := findEngine(name)
+	pid, _, ok := findEngine([]string{bin})
 	if !ok || pid != cmd.Process.Pid {
 		t.Fatalf("found PID %d (%v), want the parent %d", pid, ok, cmd.Process.Pid)
 	}

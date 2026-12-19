@@ -21,17 +21,22 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 var (
-	// The program followed (the base name of /proc/<pid>/exe); a var so tests can follow a
-	// stand-in of their own.
-	engineProgram = "Engine"
+	// The programs followed (their base names, against /proc/<pid>/exe); a var so tests can follow
+	// a stand-in of their own.
+	enginePrograms = []string{"/usr/Engine/Engine"}
 	// Tests turn pidfd off to run the fallback.
 	enginePidfd = true
+	// Where engine-ui-guard records an Engine exit it counts as a crash; not read yet.
+	engineCrashMarkers = []string{defaultUIDir + "/last-crash", "/run/enginex/guard/last-crash"}
+	// Tests hear each look through /proc that found no Engine.
+	engineScanHook func()
 )
 
 const (
@@ -50,13 +55,16 @@ func init() { logEngineStops = watchEngineStops }
 // saved reads up to now anyway).
 func watchEngineStops(ctx context.Context) <-chan engineStop {
 	ch := make(chan engineStop, 4)
-	program, pidfd := engineProgram, enginePidfd
+	programs, pidfd := enginePrograms, enginePidfd
 	go func() {
 		defer close(ch)
 		lastSeen := time.Now()
 		for ctx.Err() == nil {
-			pid, start, ok := findEngine(program)
+			pid, start, ok := findEngine(programs)
 			if !ok {
+				if engineScanHook != nil {
+					engineScanHook()
+				}
 				d := engineScanFast
 				if time.Since(lastSeen) > engineScanFastFor {
 					d = engineScanSlow
@@ -111,9 +119,9 @@ func exited(st procStat, ok bool, start uint64) bool {
 	return !ok || st.start != start || st.state == 'Z' || st.state == 'X'
 }
 
-// findEngine looks through /proc for the live Engine: a process of program whose parent is not
-// one too (a child Engine forked would be one), the oldest when there are several.
-func findEngine(program string) (pid int, start uint64, ok bool) {
+// findEngine looks through /proc for the live Engine: a process of one of programs whose parent is
+// not one too (a child Engine forked would be one), the oldest when there are several.
+func findEngine(programs []string) (pid int, start uint64, ok bool) {
 	d, err := os.Open("/proc")
 	if err != nil {
 		return 0, 0, false
@@ -140,7 +148,7 @@ func findEngine(program string) (pid int, start uint64, ok bool) {
 				exe, _, _ = bytes.Cut(cmd, []byte{0})
 			}
 		}
-		if len(exe) == 0 || string(exe[bytes.LastIndexByte(exe, '/')+1:]) != program {
+		if len(exe) == 0 || !isEngineProgram(exe, programs) {
 			continue
 		}
 		p, err := strconv.Atoi(name)
@@ -165,6 +173,16 @@ func findEngine(program string) (pid int, start uint64, ok bool) {
 		return 0, 0, false
 	}
 	return found[best].pid, found[best].st.start, true
+}
+
+func isEngineProgram(exe []byte, programs []string) bool {
+	base := string(exe[bytes.LastIndexByte(exe, '/')+1:])
+	for _, p := range programs {
+		if base == p[strings.LastIndexByte(p, '/')+1:] {
+			return true
+		}
+	}
+	return false
 }
 
 // procStartTime turns a start time in ticks since boot into wall-clock time.

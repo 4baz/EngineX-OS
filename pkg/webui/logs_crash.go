@@ -61,6 +61,8 @@ var (
 	logEngineQuit  = regexp.MustCompile(`Engine quit with reason:? *([A-Za-z][A-Za-z_ ]*)`)
 	logGuardQuit   = regexp.MustCompile(`quit reason ([A-Za-z][A-Za-z_ ]*)`)
 	logEngineCrash = regexp.MustCompile(`Crash with signal \d+`)
+	// The crash copy's directory sync; tests make it fail.
+	logSyncDir = syncDir
 )
 
 // Quit reasons that are the owner's own doing and come at the end of ordinary use: the deck's
@@ -263,7 +265,7 @@ func (s *Server) saveCrashCopy(ctx context.Context, stop engineStop, deferred bo
 		return false, reason, err
 	}
 	// The rename reaches the disk now, not at the file system's next commit: a hard reset may follow.
-	syncDir(dir)
+	logSyncDir(dir)
 	return true, reason, nil
 }
 
