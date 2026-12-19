@@ -23,6 +23,9 @@
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_GEN2              (set by itself for an official AZ0x image such as fw-5.4.0/SCLIVE4-5.4.0-Update.img) hook, identity fixture
 #                              and suite come from this checkout; DOC_SHOT_SUITE is copied into the sandbox
+#   DOC_SHOT_AZ04_HOOK         A native AArch64 hook already built on the GPU host. With JP24/RMZ2 this selects the
+#                              AZ04 identity fixture compiler and stages that hook; armhf images keep the cross build.
+#   DOC_SHOT_CUSTOM_PROBE      A QML probe to capture one real eglfs frame to DOC_SHOT_CUSTOM_OUT.
 #   DOC_SHOT_VIEW=4d           With DOC_SHOT_DECK_HEADER: the stock four-deck view (deck count 4) instead of two decks
 #   DOC_SHOT_TRACK_DIR=dir     With a second-generation image: *.wav files copied to /data/music and the sandbox ALSA null card (tracks can load)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
@@ -147,9 +150,16 @@ PY
     mount -t proc -o ro proc "$R/proc"
     mount --bind "$W/interrupts" "$R/proc/interrupts"
     mount -t tmpfs tmpfs "$R/proc/irq"
-    mkdir -p "$R/proc/irq/41"
-    printf 'f\n' > "$R/proc/irq/41/smp_affinity"
-    printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
+    irq_names='41:ttyS0'
+    case "$BOARD" in
+        JP24|RMZ2) irq_names='41:ttyS0 42:dwc3 43:fea10000.dma-controller' ;;
+    esac
+    for spec in $irq_names; do
+        n=${spec%%:*}
+        mkdir -p "$R/proc/irq/$n"
+        printf 'f\n' > "$R/proc/irq/$n/smp_affinity"
+        printf '0-3\n' > "$R/proc/irq/$n/smp_affinity_list"
+    done
 
     # Network / hosts & TLS trust
     mount --bind "$W/hosts" "$R/etc/hosts"
@@ -352,7 +362,11 @@ fi
 
 W=/var/tmp/doc-shots-work-$$
 mkdir -p "$W/tls" "$W/mock" "$W/packs" "$W/raw"
-trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+if [ "${DOC_SHOT_KEEP_WORK:-0}" = 1 ]; then
+    trap ':' EXIT
+else
+    trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+fi
 
 echo "==> Unpacking image $IMG..."
 if [ "$(dd if="$IMG" bs=1 count=4 2>/dev/null)" = "AZ0x" ]
@@ -395,9 +409,15 @@ else
 fi
 if [ "${DOC_SHOT_GEN2:-0}" = 1 ]; then
     mkdir -p "$W/gen2"
-    command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "Error: arm-linux-gnueabihf-gcc is required for a second-generation model" >&2; exit 1; }
-    arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
-    cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/gen2/libengine-ui-hook.so"
+    if [ -n "${DOC_SHOT_AZ04_HOOK:-}" ]; then
+        gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+        [ -s "$DOC_SHOT_AZ04_HOOK" ] || { echo "Error: DOC_SHOT_AZ04_HOOK is not a file" >&2; exit 1; }
+        cp "$DOC_SHOT_AZ04_HOOK" "$W/gen2/libengine-ui-hook.so"
+    else
+        command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "Error: arm-linux-gnueabihf-gcc is required for a second-generation model" >&2; exit 1; }
+        arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
+        cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/gen2/libengine-ui-hook.so"
+    fi
     # Engine only loads and plays tracks with an audio card: the sandbox-only ALSA null card (DOC_SHOT_TRACK_DIR)
     if [ -n "${DOC_SHOT_TRACK_DIR:-}" ]; then
         arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/gen2/alsa-null-fixture.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
@@ -434,9 +454,17 @@ extendedKeyUsage=serverAuth
 printf '127.0.0.1 localhost
 127.0.0.1 api.github.com github.com
 ' > "$W/hosts"
-printf '           CPU0
+if [ "${DOC_SHOT_BOARD:-JP07}" = JP24 ] || [ "${DOC_SHOT_BOARD:-JP07}" = RMZ2 ]; then
+    printf '           CPU0
+ 41:        100     GICv2  32 Level     ttyS0
+ 42:        100     GICv2  32 Level     dwc3
+ 43:        100     GICv2  32 Level     fea10000.dma-controller
+' > "$W/interrupts"
+else
+    printf '           CPU0
  41:        100     GICv2  32 Level     ttyS0
 ' > "$W/interrupts"
+fi
 
 DRM_CARD=${DOC_SHOT_DRM_CARD:-card0}
 SCREEN_WIDTH=${DOC_SHOT_SCREEN_WIDTH:-1280}
@@ -451,6 +479,19 @@ JSON
 
 if [ -z "${DOC_SHOT_SUITE:-}" ] && [ -x /var/tmp/enginex-suite-5305 ]; then
     export DOC_SHOT_SUITE=/var/tmp/enginex-suite-5305
+fi
+
+if [ -n "${DOC_SHOT_CUSTOM_PROBE:-}" ]; then
+    [ -s "$DOC_SHOT_CUSTOM_PROBE" ] || { echo "Error: DOC_SHOT_CUSTOM_PROBE is not a file" >&2; exit 1; }
+    [ -n "${DOC_SHOT_CUSTOM_OUT:-}" ] || { echo "Error: DOC_SHOT_CUSTOM_OUT is required with DOC_SHOT_CUSTOM_PROBE" >&2; exit 1; }
+    cp "$DOC_SHOT_CUSTOM_PROBE" "$W/probe.qml"
+    pack=${DOC_SHOT_CUSTOM_PACK:-en}
+    language=${DOC_SHOT_CUSTOM_LANG:-$pack}
+    unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$language-custom.png"
+    mkdir -p "$(dirname "$DOC_SHOT_CUSTOM_OUT")"
+    cp "$W/raw/$language-custom.png" "$DOC_SHOT_CUSTOM_OUT"
+    echo "Updated: $DOC_SHOT_CUSTOM_OUT"
+    exit 0
 fi
 
 if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
