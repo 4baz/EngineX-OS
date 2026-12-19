@@ -318,7 +318,7 @@ SH
         echo 0 > "$R/proc/sys/$k"
     done
     # Engine aborts without the deck's serial IRQ ("No IRQ matching 'ttyS0'") and pins it to CPU 0.
-    printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n' > "$R/run/gate/interrupts"
+    printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n 42:        100     GICv2  32 Level     dwc3\n' > "$R/run/gate/interrupts"
     mount --bind "$R/run/gate/interrupts" "$R/proc/interrupts"
     mount -t tmpfs tmpfs "$R/proc/irq"
     mkdir "$R/proc/irq/41"
