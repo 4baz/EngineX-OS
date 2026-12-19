@@ -293,6 +293,25 @@ class GuardBehaviourTests(unittest.TestCase):
                  'wait_for "$UPDATE_TIMEOUT" bash -c "grep -qx \'$NEWV\' \'$D/bundle/version.txt\'"')):
             self.assertTrue(wiring_problems(mutate(SCRIPT, old, new)), name)
 
+    def test_az04_fader_echo_expectation_is_hardware_aware(self):
+        fn = shell_function(SCRIPT, 'new_function_checks')
+        with tempfile.TemporaryDirectory() as out:
+            log = Path(out, 'engine.log')
+            log.write_text(
+                'SCPROBE tile|ControlCenter_StockFaderEcho|0|\n'
+                'SCPROBE tile|ControlCenter_UpfaderEcho|0|\n'
+            )
+            prog = f'OUT={out!r}\n' + PRELUDE + '\n' + fn + f'''\nW={out!r}; R={out!r}; D={out!r}; RES={out!r}/results.txt; : > "$RES"
+legacy_api=/legacy NEWV=5.4.0.4 LANG_PACK=en PROFILE=5.4.0-az04 EXPECT_APPLIED=27 EXPECT_DSP=21 ENGINE_START=1 ENGINE_SECONDS=1
+AZ04=1 PRODUCT=JP24 PATH_DECK=/bin
+mkdir -p "$R/tmp" "$R/bin"; : > "$R/bin/stems-probe"
+new_function_checks {str(log)!r}
+grep -q 'PASS new: AZ04 hardware has no software Fader Echo tile (#52)' "$RES"
+! grep -q 'FAIL new: AZ04 hardware has no software Fader Echo tile (#52)' "$RES"
+'''
+            r = subprocess.run(['bash', '-c', prog], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr + '\n' + Path(out, 'results.txt').read_text())
+
 
 # --- the sandbox identity fixture, run for real -------------------------------------------------------------------------
 ID_530 = 'b946c3b8d99d32998c8197d5dc905a6bddaa5d2f'

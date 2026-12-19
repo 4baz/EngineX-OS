@@ -135,8 +135,8 @@ model_setup() {
         PRIMEGOPLUS)      BOARD=jp11s; applied=32 ;;
         MIXSTREAMPROPLUS) BOARD=nh08s; applied=34 ;;
         MIXSTREAMPROGO)   BOARD=nh10;  applied=34 ;;
-        PRIME4G2)         BOARD=jp24;  applied=28 ;;
-        SYSTEMONE)        BOARD=rmz2;  applied=28 ;;
+        PRIME4G2)         BOARD=jp24;  applied=27 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=27 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in
@@ -595,7 +595,13 @@ new_function_checks() { # <engine log>
     local log=$1
     check "new: Settings -> Services has the Live Stream entry (#50)" grep -aqF 'SCPROBE tile|ControlCenter_LiveStream|1|' "$log" || :
         check "new: Control Center has the waveform style tile (#45)" grep -aqF 'SCPROBE tile|ControlCenter_WaveformStyle|1|' "$log" || :
-        check "new: Control Center uses stock Fader Echo tile without duplicate on console $PRODUCT (#52)" bash -c "grep -aqF 'SCPROBE tile|ControlCenter_StockFaderEcho|1|' '$log' && grep -aqF 'SCPROBE tile|ControlCenter_UpfaderEcho|0|' '$log'" || :
+        if [ "$AZ04" = 1 ]; then
+            # AZ04 exposes transition FX through hardware controls. The software tile is
+            # absent by design; the former console expectation was armhf-only.
+            check "new: AZ04 hardware has no software Fader Echo tile (#52)" bash -c "grep -aqF 'SCPROBE tile|ControlCenter_StockFaderEcho|0|' '$log' && grep -aqF 'SCPROBE tile|ControlCenter_UpfaderEcho|0|' '$log'"
+        else
+            check "new: Control Center uses stock Fader Echo tile without duplicate on console $PRODUCT (#52)" bash -c "grep -aqF 'SCPROBE tile|ControlCenter_StockFaderEcho|1|' '$log' && grep -aqF 'SCPROBE tile|ControlCenter_UpfaderEcho|0|' '$log'" || :
+        fi
         check "new: recording active + streaming selection: loads, no record block/abort (#206)" grep -aqF 'SCPROBE recstream|1|1|1|0|0|' "$log" || :
         check "new: Control Center fills uiContainer at UI Scale 75 %" grep -aq 'SCPROBE ccsize|75|[0-9x]*|[0-9x]*|1|' "$log" || :
         check "new: stock Engine Lighting defaults off on toggleable hardware" grep -aq 'SCPROBE lighting|1|0|\|SCPROBE lighting|0|1|' "$log" || :
