@@ -7659,8 +7659,9 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_rekordbox_analysis(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow instant analysis either")
     install_shadow_analysis(base, page);
-    /* The A64 OfflineAnalyzer path is real EngineX behavior; only the legacy
-     * armhf AnalysisQueue installer below remains A32-only. */
+    AZ04_EXEMPT("Batch 3: streamed overview live replay awaiting AZ04 RE")
+    /* The A64 OfflineAnalyzer path remains in the native test harness, but the
+     * shipped hook is guarded until the real streamed-track sandbox passes. */
     stream_ov_replay_a32_impl(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
     AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
@@ -10111,7 +10112,12 @@ static int oa_replay_stream_ov(void *o, const struct oa_string *s, const uchar *
 }
 
 static void oa_process(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
+#if !defined(__aarch64__) || defined(ENGINE_UI_HOOK_TEST)
+    /* The A64 layout is covered by the native test, but the shipped A64 hook
+     * stays fail-closed until a real streamed-track sandbox proves the full
+     * cache -> EXPF -> overview path. */
     if (hf_on(HF_GATEWAY) && oa_replay_stream_ov(o, path, prefs)) return;
+#endif
     if (hf_on(HF_RB_BRIDGE) && oa_replay(o, path, prefs)) return;
     char bgx_path[PATH_MAX];
     if (path && path->size > 0 && utf16_to_utf8(path->ptr, path->size, bgx_path, sizeof bgx_path) &&
