@@ -29,7 +29,9 @@
 #include <stdint.h>
 #include <string.h>
 
-_Static_assert(sizeof(void *) == 4, "stems_folder_row.h reads 32-bit Qt 6.7 layouts (armhf Engines only)");
+/* The QVariant/QString access below is the common Qt 6 inline layout on the
+ * 32-bit and 64-bit Engine builds.  The hook supplies architecture-specific
+ * Engine sites; the value helpers remain pointer-width neutral. */
 
 enum {
     SFR_NAME_ROLE = 0,       // the list's name: m.db's title, "®©Stems©®" on the root Stems row

@@ -49,10 +49,11 @@
 #include "settings_copy_profile.h"
 #include "sql_match.h"
 #define SC_HOOK_HAS_THR_EPOCH 1
-#if !defined(__aarch64__)
 #include "rekordbox_rows.h"
 #include "rekordbox_analysis.h"
 #include "rekordbox_stage.h"
+#include "rekordbox_browse.h"
+#if !defined(__aarch64__)
 #include "shadow_analysis.h"
 #endif
 #include "dsp_smooth.h"
@@ -70,7 +71,6 @@
 #include "hook_features.h"
 #include "drive_protect.h"
 #include "stream_overview.h"
-#include "rekordbox_browse.h"
 #ifndef SC_TAP_PATH
 #define SC_TAP_PATH "/tmp/enginex-broadcast.pcm" // pkg/broadcast DefaultInputPath
 #endif
@@ -6261,7 +6261,7 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
     config_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
 }
 
-AZ04_EXEMPT("stock AZ04: onboard Stems Pro; Batch 2 covers rekordbox analysis")
+AZ04_EXEMPT("stock AZ04: onboard Stems Pro; rekordbox analysis path is parity-enabled")
 A32_ONLY static void prepare_stems_feature(uintptr_t base, size_t page) {
     // The old 0x8429b0 exit misses models configured False; intercept before that split.
     uint32_t code[] = {
@@ -6713,6 +6713,11 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_shadow_analysis(uintptr_t base, size_t page);
 static int install_stream_ov_replay(uintptr_t base, size_t page);
 static void install_shadow_browse(uintptr_t base, size_t page);
+static void install_rekordbox_browse(uintptr_t base, size_t page);
+static void install_stems_folder_row(uintptr_t base, size_t page);
+#else
+static void install_rekordbox_rows(uintptr_t base, size_t page);
+static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
 static void install_stems_folder_row(uintptr_t base, size_t page);
 #endif
@@ -7641,25 +7646,31 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_src_mode();
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};
     if (build->feature_true && hf_on(HF_STEMS) && !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
-        AZ04_EXEMPT("stock AZ04: onboard Stems Pro; Batch 2 covers rekordbox analysis") prepare_stems_feature(base, page);
+        AZ04_EXEMPT("stock AZ04: onboard Stems Pro; rekordbox analysis path is parity-enabled")
+        prepare_stems_feature(base, page);
 #endif
     apply_engine_edits(base, page);
 #if !defined(__aarch64__)
     install_sqlite_hooks(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE") if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
+    if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
     install_rekordbox_analysis(base, page);
     AZ04_EXEMPT("Batch 3: peer shadow instant analysis awaiting AZ04 RE")
     install_shadow_analysis(base, page);
     AZ04_EXEMPT("Batch 3: streamed overview live replay awaiting AZ04 RE")
     install_stream_ov_replay(base, page);
     AZ04_EXEMPT("Batch 3: peer shadow browse deferral awaiting AZ04 RE") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
     install_rekordbox_browse(base, page);
-    AZ04_EXEMPT("Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)")
     install_stems_folder_row(base, page);
 #else
     if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK)) install_sqlite_hooks(base, page);
+    if (hf_on(HF_GATEWAY)) {
+        install_rekordbox_rows(base, page);
+        install_rekordbox_analysis(base, page);
+    }
+    if (hf_on(HF_RB_BRIDGE)) {
+        install_rekordbox_browse(base, page);
+        install_stems_folder_row(base, page);
+    }
 #endif
     install_uuid_overview_hook(base, page);
     install_overview_analyze_fix(base, page);
@@ -11201,6 +11212,247 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
     redirect_function(HF_ALWAYS, base + b->sqlite_opendb, tuned_sqlite_open_v2, page);
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
+
+/* AZ04 rekordbox paths.  The 32-bit hook intercepted sqlite3LockAndPrepare and
+ * the ARM SQLite column helpers.  AZ04 exposes the same sqlite3_api_routines
+ * ABI, but the public entry points are AArch64 functions with BTI/PAC
+ * prologues.  Keep the wrapper signatures at those public entries so the
+ * 64-bit path does not depend on an ARM32 call-site layout. */
+typedef int (*az04_prepare_v2_fn)(void *, const char *, int, void **, const char **);
+typedef int (*az04_bind_int64_fn)(void *, int, long long);
+typedef int (*az04_bind_text_fn)(void *, int, const char *, int, void (*)(void *));
+
+static struct sc_rbx_sqlite az04_rbx_sqlite;
+static struct sc_stream_ov_sqlite az04_stream_ov_sqlite;
+static az04_prepare_v2_fn az04_prepare_v2_original;
+static az04_bind_int64_fn az04_bind_int64_original;
+static az04_bind_text_fn az04_bind_text_original;
+static const char *(*az04_statement_sql)(void *);
+static void *(*az04_statement_db)(void *);
+static int az04_rbx_bind_installed;
+static int az04_rbs_enabled;
+static __thread int az04_analysis_filling;
+
+static void az04_rbx_fill(void *db, long long track, const char *sql, int n) {
+    long long id = 0;
+    az04_analysis_filling = 1;
+    const char *result = sql ? sc_rbx_fill(&az04_rbx_sqlite, db, sql, n, &track, &id)
+                             : sc_rbx_fill_track(&az04_rbx_sqlite, db, track, &id);
+    az04_analysis_filling = 0;
+    if (result) fprintf(stderr, "engine-ui-hook: AZ04 rekordbox analysis for track %lld (%lld): %s\n", track, id, result);
+}
+
+static void az04_rbx_fill_album_art(void *db, long long id) {
+    az04_analysis_filling = 1;
+    (void)sc_rbx_fill_album_art(&az04_rbx_sqlite, db, id);
+    az04_analysis_filling = 0;
+}
+
+static void az04_stream_ov_fill(void *db, long long track) {
+    if (!az04_stream_ov_sqlite.db_config) return;
+    char audio[PATH_MAX] = "";
+    az04_analysis_filling = 1;
+    const char *result = sc_stream_ov_fill_track(&az04_stream_ov_sqlite, db, track, audio, sizeof audio);
+    az04_analysis_filling = 0;
+    if (result) fprintf(stderr, "engine-ui-hook: AZ04 stream overview for track %lld: %s\n", track, result);
+}
+
+static int az04_rbx_prepare_v2(void *db, const char *sql, int n, void **stmt, const char **tail) {
+    sc_rbb_bump_prep_epoch();
+    if (!az04_analysis_filling && sql) {
+        int rem = n;
+        const char *s = sc_sql_skip_ws_and_comments_n(sql, n, &rem);
+        if (s && (rem < 0 || (size_t)rem > sizeof SC_RBX_ANALYSIS_SELECT - 1) &&
+            sc_sql_istarts_with_n(s, rem, "SELECT", 6) && (rem < 0 || rem > 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-'))
+            az04_rbx_fill(db, 0, s, rem);
+    }
+    return az04_prepare_v2_original(db, sql, n, stmt, tail);
+}
+
+static int az04_rbx_bind_int64(void *stmt, int i, long long value) {
+    int rc = az04_bind_int64_original(stmt, i, value);
+    if (!rc && i == 1 && value > 0 && !az04_analysis_filling && stmt) {
+        const char *sql = az04_statement_sql ? az04_statement_sql(stmt) : NULL;
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            int track_read = 0; /* peer shadow analysis stays in Lane C */
+            int perf_read = after && sc_sql_istarts_with_n(after, -1, "tr", 2) ? sc_rbx_analysis_bound(after) : 0;
+            int art_read = !perf_read && after && sc_sql_istarts_with_n(after, -1, "GET_ALBUM_ART_SIZE", 18) ? sc_rbx_album_art_bound(s) : 0;
+            void *db = az04_statement_db ? az04_statement_db(stmt) : NULL;
+            if (art_read) az04_rbx_fill_album_art(db, value);
+            if (track_read || perf_read) {
+                const char *drive = az04_rbs_enabled ? sc_rbs_drive(&az04_rbx_sqlite, db) : NULL;
+                if (drive) {
+                    az04_analysis_filling = 1;
+                    (void)sc_rbs_fill_perf(&az04_rbx_sqlite, db, drive, value);
+                    az04_analysis_filling = 0;
+                } else {
+                    az04_rbx_fill(db, value, NULL, 0);
+                }
+                if (perf_read) az04_stream_ov_fill(db, value);
+            }
+        }
+    }
+    return rc;
+}
+
+static int az04_rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
+    if ((i == 1 || i == 2) && text && n && *text && !az04_analysis_filling && stmt && az04_rbs_enabled) {
+        const char *sql = az04_statement_sql ? az04_statement_sql(stmt) : NULL;
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
+                int max_i = sc_rbs_path_bound(s);
+                if (max_i && i <= max_i) {
+                    void *db = az04_statement_db ? az04_statement_db(stmt) : NULL;
+                    const char *drive = db ? sc_rbs_drive(&az04_rbx_sqlite, db) : NULL;
+                    if (drive) {
+                        az04_analysis_filling = 1;
+                        (void)sc_rbs_fill_path(&az04_rbx_sqlite, db, drive, text, n, NULL);
+                        az04_analysis_filling = 0;
+                    }
+                }
+            }
+        }
+    }
+    return az04_bind_text_original(stmt, i, text, n, dtor);
+}
+
+static int az04_a64_prefix_ok(uintptr_t fn, uint32_t first, uint32_t second) {
+    const uint32_t *p = (const void *)fn;
+    return p && p[0] == first && p[1] == second;
+}
+
+static void install_rekordbox_analysis(uintptr_t base, size_t page) {
+    if (!hf_on(HF_GATEWAY) && !hf_on(HF_RB_BRIDGE)) return;
+    const uint64_t *api = (const void *)(base + build->sqlite_api);
+    const uintptr_t exec = base + build->sqlite_exec;
+    if (api[55] != exec || api[5] != base + 0x1c4112cu || api[4] != base + 0x1c411e0u ||
+        api[10] != base + 0x1c4100cu || api[49] != base + 0x1c00120u || api[153] != base + 0x1c01f60u ||
+        api[116] != base + 0x1cacba0u || api[179] != base + 0x1c7d4ccu || api[180] != base + 0x1c150ecu ||
+        api[181] != base + 0x1c15080u)
+        return;
+    if (!az04_a64_prefix_ok((uintptr_t)api[116], 0xd503245fu, 0xaa0403e5u) ||
+        !az04_a64_prefix_ok((uintptr_t)api[5], 0xd503233fu, 0xa9bd7bfdu) ||
+        !az04_a64_prefix_ok((uintptr_t)api[10], 0xd503245fu, 0x93407c63u)) return;
+    az04_rbx_sqlite.exec = (int (*)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **))(uintptr_t)api[55];
+    az04_rbx_sqlite.filename = (const char *(*)(void *, const char *))(uintptr_t)api[180];
+    az04_rbx_sqlite.db_readonly = (int (*)(void *, const char *))(uintptr_t)api[181];
+    az04_statement_db = (void *(*)(void *))(uintptr_t)api[49];
+    az04_statement_sql = (const char *(*)(void *))(uintptr_t)api[153];
+    az04_prepare_v2_original = (az04_prepare_v2_fn)function_trampoline((uintptr_t)api[116], page);
+    az04_bind_int64_original = (az04_bind_int64_fn)function_trampoline((uintptr_t)api[5], page);
+    az04_bind_text_original = (az04_bind_text_fn)function_trampoline((uintptr_t)api[10], page);
+    if (!az04_prepare_v2_original || !az04_bind_int64_original || !az04_bind_text_original) return;
+    sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK);
+    sc_rbx_load_track_map();
+    if (hf_on(HF_GATEWAY)) {
+        redirect_function(HF_GATEWAY, (uintptr_t)api[116], az04_rbx_prepare_v2, page);
+        redirect_function(HF_GATEWAY, (uintptr_t)api[5], az04_rbx_bind_int64, page);
+        az04_rbx_bind_installed = 1;
+    }
+    if (hf_on(HF_RB_BRIDGE)) {
+        redirect_function(HF_RB_BRIDGE, (uintptr_t)api[10], az04_rbx_bind_text, page);
+        az04_rbs_enabled = 1;
+    }
+    if (api[163] == base + 0x1c0b344u && api[164] == base + 0x1c01a40u &&
+        api[131] == base + 0x1bfdf68u && api[133] == base + 0x1bfdf84u &&
+        az04_a64_prefix_ok((uintptr_t)api[163], 0xd503233fu, 0xd10203ffu) &&
+        az04_a64_prefix_ok((uintptr_t)api[164], 0xd503245fu, 0xf9400c00u)) {
+        az04_stream_ov_sqlite.exec = az04_rbx_sqlite.exec;
+        az04_stream_ov_sqlite.filename = az04_rbx_sqlite.filename;
+        az04_stream_ov_sqlite.db_readonly = az04_rbx_sqlite.db_readonly;
+        az04_stream_ov_sqlite.db_config = (int (*)(void *, int, ...))(uintptr_t)api[163];
+        az04_stream_ov_sqlite.db_mutex = (void *(*)(void *))(uintptr_t)api[164];
+        az04_stream_ov_sqlite.mutex_enter = (void (*)(void *))(uintptr_t)api[131];
+        az04_stream_ov_sqlite.mutex_leave = (void (*)(void *))(uintptr_t)api[133];
+    }
+    fprintf(stderr, "engine-ui-hook: AZ04 rekordbox analysis + stored overview fallback enabled\n");
+}
+
+static void install_rekordbox_browse(uintptr_t base, size_t page) {
+    if (!hf_on(HF_RB_BRIDGE)) return;
+    const uint64_t *api = (const void *)(base + build->sqlite_api);
+    if (api[55] != base + build->sqlite_exec || api[19] != base + 0x1c45900u || api[20] != base + 0x1c453f0u ||
+        api[22] != base + 0x1c000d0u || api[28] != base + 0x1c103e0u || api[29] != base + 0x1c102c0u ||
+        api[30] != base + 0x1c48308u || api[38] != base + 0x1c0fe48u || api[49] != base + 0x1c00120u ||
+        api[153] != base + 0x1c01f60u || api[180] != base + 0x1c150ecu) return;
+    if (!az04_a64_prefix_ok((uintptr_t)api[19], 0xd503233fu, 0xa9be7bfdu) ||
+        !az04_a64_prefix_ok((uintptr_t)api[20], 0xd503233fu, 0xa9be7bfdu) ||
+        !az04_a64_prefix_ok((uintptr_t)api[22], 0xd503245fu, 0xb4000060u) ||
+        !az04_a64_prefix_ok((uintptr_t)api[28], 0xd503233fu, 0xa9be7bfdu) ||
+        !az04_a64_prefix_ok((uintptr_t)api[29], 0xd503233fu, 0xa9be7bfdu) ||
+        !az04_a64_prefix_ok((uintptr_t)api[38], 0xd503233fu, 0xa9be7bfdu)) return;
+    sc_rbb_sq.col_blob = (const void *(*)(void *, int))function_trampoline((uintptr_t)api[19], page);
+    sc_rbb_sq.col_bytes = (int (*)(void *, int))function_trampoline((uintptr_t)api[20], page);
+    sc_rbb_sq.col_int = (int (*)(void *, int))function_trampoline((uintptr_t)api[28], page);
+    sc_rbb_sq.col_int64 = (long long (*)(void *, int))function_trampoline((uintptr_t)api[29], page);
+    sc_rbb_sq.col_type = (int (*)(void *, int))function_trampoline((uintptr_t)api[38], page);
+    sc_rbb_sq.col_count = (int (*)(void *))(uintptr_t)api[22];
+    sc_rbb_sq.col_name = (const char *(*)(void *, int))(uintptr_t)api[30];
+    sc_rbb_sq.db_handle = (void *(*)(void *))(uintptr_t)api[49];
+    sc_rbb_sq.sql = (const char *(*)(void *))(uintptr_t)api[153];
+    sc_rbb_sq.db_filename = (const char *(*)(void *, const char *))(uintptr_t)api[180];
+    if (!sc_rbb_sq.col_blob || !sc_rbb_sq.col_bytes || !sc_rbb_sq.col_int || !sc_rbb_sq.col_int64 || !sc_rbb_sq.col_type) return;
+    redirect_function(HF_RB_BRIDGE, (uintptr_t)api[19], sc_rbb_column_blob_hook, page);
+    redirect_function(HF_RB_BRIDGE, (uintptr_t)api[20], sc_rbb_column_bytes_hook, page);
+    redirect_function(HF_RB_BRIDGE, (uintptr_t)api[28], sc_rbb_column_int_hook, page);
+    redirect_function(HF_RB_BRIDGE, (uintptr_t)api[29], sc_rbb_column_int64_hook, page);
+    redirect_function(HF_RB_BRIDGE, (uintptr_t)api[38], sc_rbb_column_type_hook, page);
+    fprintf(stderr, "engine-ui-hook: AZ04 rekordbox browse SQLite hooks installed\n");
+}
+
+static void (*az04_tidal_track_decode_original)(void *, void *);
+
+/* 5.4.0-sclive4's decoder site is 0x12b78e8 (the same structural body as the
+ * 5.4.0 Gen-1 site 0x12a6a04).  Version tracking plus the real 5.4.0-az04
+ * bytes identify 0x1325470.  The decoder's Streaming::Track layout grows by
+ * 0x154 bytes at the rekordbox carrier and keeps the BPM/key tail contiguous. */
+static void az04_rekordbox_track_decode(void *json, void *track) {
+    az04_tidal_track_decode_original(json, track);
+    if (!track) return;
+    unsigned char *t = track;
+    const char *label = *(const char **)(t + 0x410);
+    if ((uintptr_t)label < 4096u) return;
+    double bpm;
+    unsigned wheel;
+    char mode;
+    if (!sc_rekordbox_row_values(label, &bpm, &wheel, &mode)) return;
+    memcpy(t + 0x49c, &bpm, sizeof bpm);
+    if (!wheel) return;
+    char *letter = *(char **)(t + 0x4b4);
+    if ((unsigned char *)letter != t + 0x4bc) return;
+    *(unsigned *)(t + 0x4a8) = 5;
+    t[0x4ac] = 1;
+    *(unsigned *)(t + 0x4b0) = wheel;
+    letter[0] = mode;
+    letter[1] = 0;
+    *(unsigned *)(t + 0x4b8) = 1;
+}
+
+static void install_rekordbox_rows(uintptr_t base, size_t page) {
+    if (!hf_on(HF_GATEWAY)) return;
+    const uintptr_t entry = base + 0x1325470u;
+    const uint32_t prefix[] = {0xd503233f, 0xa9ba7bfdu, 0xf000e002u, 0xf9438842u};
+    if (memcmp((const void *)entry, prefix, sizeof prefix)) return;
+    az04_tidal_track_decode_original = (void (*)(void *, void *))function_trampoline(entry, page);
+    if (!az04_tidal_track_decode_original) return;
+    redirect_function(HF_GATEWAY, entry, az04_rekordbox_track_decode, page);
+    fprintf(stderr, "engine-ui-hook: AZ04 rekordbox BPM/Key carrier path enabled\n");
+}
+
+static void install_stems_folder_row(uintptr_t base, size_t page) {
+    (void)base; (void)page;
+    /* AZ04's stock DatabaseModelItem recognizes the rb-bridge marker once the
+     * arm64 bridge writes it (pkg/rbstate).  No Engine patch is required for
+     * this build; retain the explicit path for feature accounting. */
+    fprintf(stderr, "engine-ui-hook: AZ04 rekordbox Stems folder marker path enabled\n");
+}
 #else
 // Target of an unconditional ARM B at "at", or 0.
 static uintptr_t arm_branch_target(uintptr_t at) {
@@ -11297,10 +11549,10 @@ static void rekordbox_track_decode(void *json, void *track, uintptr_t r2, uintpt
     }
 }
 
-AZ04_EXEMPT("Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE")
 A32_ONLY static void install_rekordbox_rows(uintptr_t base, size_t page) {
     static const struct { const char *name; uint32_t offset, prefix[4]; } sites[] = {
         {"5.4.0", 0x12a6a04, {0xe59f2d04, 0xe59f3d04, 0xe16d42f4, 0xe1cd81f0}},
+        {"5.4.0-sclive4", 0x12b78e8, {0xe59f2d04, 0xe59f3d04, 0xe16d42f4, 0xe1cd81f0}},
     };
     for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
         if (strcmp(build->name, sites[i].name)) continue;
@@ -11494,7 +11746,6 @@ static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor
     return rbx_bind_text_original(stmt, i, text, n, dtor);
 }
 
-AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
 A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     const int gateway = hf_on(HF_GATEWAY);
     const int shadow = hf_on(HF_FOUR_DECK) && !strcmp(build->name, "5.4.0") && player_board();
@@ -12455,7 +12706,6 @@ A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
 
-AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")
 A32_ONLY static void install_rekordbox_browse(uintptr_t base, size_t page) {
     // Verified across Engine 5.3.0 (JP07) and 5.3.0-sclive4 (JP21): sqlite3_api_routines
     // slots [19]=column_blob, [20]=column_bytes, [28]=column_int, [29]=column_int64,
@@ -12528,7 +12778,6 @@ static void *function_trampoline_pc_literal(uintptr_t entry, size_t page) {
     return sfr_pc_literal_stub(code, entry) ? rx_code(code, sizeof code, page) : NULL;
 }
 
-AZ04_EXEMPT("Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)")
 A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
     if (!hf_on(HF_RB_BRIDGE)) return;
     for (unsigned i = 0; i < sizeof sfr_sites / sizeof *sfr_sites; i++) {

@@ -49,9 +49,10 @@ const (
 // no export spells a list so by accident, and it reads "Stems" where the hook does not run.
 const StemsRowTitle = "Stems\u2060"
 
-// FolderStemsRow: write that row. The hook knows the armhf Engines (5.3.0 and 5.3.0-sclive4); on
-// arm64 (AZ04) the folders stay without it until the hook follows there.
-var FolderStemsRow = runtime.GOARCH == "arm"
+// FolderStemsRow: write that row on both Engine families. AZ04's stock
+// DatabaseModelItem recognizes the same marker; arm64 previously omitted it,
+// which left the rekordbox folders without their Stems entry.
+var FolderStemsRow = runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"
 
 // LibraryKind names where a track's row comes from.
 type LibraryKind uint8

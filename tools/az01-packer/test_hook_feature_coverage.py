@@ -138,8 +138,8 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Two consecutive unannotated calls cannot share one standalone AZ04_EXEMPT line.
         standalone_shared = documented_def.replace(
-            '    AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")\n    install_rekordbox_browse(base, page);\n',
-            '    AZ04_EXEMPT("Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE")\n    install_rekordbox_browse(base, page);\n    install_future_a32(base, page);\n',
+            '    install_rekordbox_browse(base, page);\n',
+            '    install_rekordbox_browse(base, page);\n    install_future_a32(base, page);\n',
             1,
         )
         self.assertNotEqual(standalone_shared, documented_def, 'anchor missing for standalone_shared')

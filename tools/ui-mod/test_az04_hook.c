@@ -192,6 +192,34 @@ static void test_sqlite(const char *filename) {
     puts("AZ04 SQLite open_v2 hook: trampoline + redirect built, changed prologue refused: PASS");
 }
 
+static uchar *map_image(const char *filename, size_t *len_out);
+static void select_elf_build(uchar *image);
+
+static void test_rekordbox_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *image = map_image(filename, &len);
+    uintptr_t base = (uintptr_t)image;
+    select_elf_build(image);
+    uint64_t *api = (uint64_t *)(image + build->sqlite_api);
+    const uint32_t slots[] = {4, 5, 10, 19, 20, 22, 28, 29, 30, 38, 49, 55, 116, 131, 133, 153, 163, 164, 179, 180, 181};
+    const uint32_t targets[] = {
+        0x1c411e0, 0x1c4112c, 0x1c4100c, 0x1c45900, 0x1c453f0, 0x1c000d0,
+        0x1c103e0, 0x1c102c0, 0x1c48308, 0x1c0fe48, 0x1c00120, 0x1cc7608,
+        0x1cacba0, 0x1bfdf68, 0x1bfdf84, 0x1c01f60, 0x1c0b344, 0x1c01a40,
+        0x1c7d4cc, 0x1c150ec, 0x1c15080};
+    for (size_t i = 0; i < sizeof slots / sizeof *slots; i++) api[slots[i]] = base + targets[i];
+    install_rekordbox_rows(base, page);
+    install_rekordbox_analysis(base, page);
+    install_rekordbox_browse(base, page);
+    assert(((uint32_t *)(image + 0x1325470u))[0] == 0x58000050u);
+    assert(((uint32_t *)(image + targets[12]))[0] == 0x58000050u);
+    assert(((uint32_t *)(image + targets[1]))[0] == 0x58000050u);
+    assert(((uint32_t *)(image + targets[3]))[0] == 0x58000050u);
+    assert(((uint32_t *)(image + targets[9]))[0] == 0x58000050u);
+    munmap(image, len);
+    printf("AZ04 rekordbox analysis/browse API maps (%s): 64-bit SQLite slots, stored overview fallback and browse redirects: PASS\n", build->name);
+}
+
 static uchar *map_image(const char *filename, size_t *len_out) {
     FILE *f = fopen(filename, "rb"); assert(f);
     assert(!fseek(f, 0, SEEK_END)); size_t size = (size_t)ftell(f); rewind(f);
@@ -1422,7 +1450,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_az04(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;
