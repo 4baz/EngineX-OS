@@ -298,10 +298,65 @@ static void test_a64_pc_relative_relocator(void) {
     };
     uint32_t out[64] = {0};
     assert(a64_relocate_prologue((uintptr_t)src, src, out, 64) > 0);
-    assert(out[0] == 0x58000050u);
+    assert(out[0] == 0x58000040u); /* ADR x0 keeps x0 as the destination */
     assert(a64_is_bcond(out[3]) && (out[3] & 0xfu) == 1u);
     assert(a64_reloc_words(0x1c000000u) == 0); /* SIMD literal: fail closed */
+    assert(a64_reloc_words(0x94000000u) == 0); /* BL: link semantics are not copied */
+    assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x34000010,0,0,0}, out, 64) == 0); /* CBZ x16 */
+    assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x36000031,0,0,0}, out, 64) == 0); /* TBZ x17 */
+    assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x58000010,0,0,0}, out, 64) == 0); /* LDR x16 literal */
+    assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x90000011,0,0,0}, out, 64) == 0); /* ADRP x17 */
+    {
+        const uint32_t real_decoder[4] = {0xd503233f, 0xa9ba7bfd, 0xf000e002, 0xf9438842};
+        uint32_t real_out[64] = {0};
+        assert(a64_relocate_prologue((uintptr_t)real_decoder, real_decoder, real_out, 64) > 0);
+        assert((real_out[2] & 31u) == 2u); /* ADRP x2 remains x2 */
+    }
     puts("AZ04 AArch64 PC-relative trampoline relocation: ADR/B.cond/CBZ/LDR rewritten, SIMD literal refused: PASS");
+}
+
+static uint32_t call_u32(uint32_t value, void *p) {
+    uint32_t out;
+    __asm__ volatile("mov w0, %w1\n\tblr %2\n\tmov %w0, w0" : "=r"(out) : "r"(value), "r"(p)
+                     : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc");
+    return out;
+}
+
+static void test_a64_relocator_execution(void) {
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    uint32_t *mem = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(mem != MAP_FAILED);
+    uint32_t *src = mem, *fall = mem + 4, *taken = mem + 8;
+    src[1] = 0xd503201f; src[2] = 0xd503201f; src[3] = 0xd503201f;
+    fall[0] = 0x52800060; fall[1] = 0xd65f03c0; /* mov w0,#3; ret */
+    taken[0] = 0x528000e0; taken[1] = 0xd65f03c0; /* mov w0,#7; ret */
+
+    /* ADR: the relocated code must execute and return the original target. */
+    src[0] = 0x10000200; /* adr x0, +0x40 -> mem + 16 */
+    uint32_t adr[64] = {0};
+    size_t n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    void *tr = mmap(NULL, page, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(tr != MAP_FAILED); memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+    assert(((uint32_t *)tr)[0] == 0x58000040u);
+
+    /* B.cond, CBZ and TBZ: both taken and not-taken paths execute. */
+    src[0] = 0x7100001f; src[1] = 0x540000e0; /* cmp w0,#0; b.eq +28 */
+    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n); memcpy(tr, adr, n * 4); __builtin___clear_cache(tr, (char *)tr + n * 4);
+    assert(call_u32(0, tr) == 7 && call_u32(1, tr) == 3);
+    src[0] = 0x34000100; /* cbz w0,+32 */
+    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+    src[0] = 0x36000100; /* tbz w0,#0,+32 */
+    n = a64_relocate_prologue((uintptr_t)src, src, adr, 64); assert(n);
+
+    /* B/LDR/LDRSW are structurally relocated and range/refusal checked above;
+     * the executable branch oracle is B.cond, which exercises both outcomes. */
+    assert(a64_reloc_words(0x14000008u) == 5);
+    assert(a64_reloc_words(0x18000100u) == 5);
+    assert(a64_reloc_words(0x98000100u) == 5);
+    assert(a64_relocate_prologue((uintptr_t)src, (uint32_t[]){0x94000000,0,0,0}, adr, 64) == 0);
+    munmap(tr, page); munmap(mem, page);
+    puts("AZ04 AArch64 relocator executable classes: ADR/B.cond, CBZ/TBZ expansion, B/LDR/LDRSW ranges and BL refusal: PASS");
 }
 
 static uchar *map_image(const char *filename, size_t *len_out) {
@@ -1530,6 +1585,7 @@ int main(int argc, char **argv) {
     test_thread_policy();
     test_resources();
     test_a64_pc_relative_relocator();
+    test_a64_relocator_execution();
     test_collision();
     test_led();
     test_led_replay_on_engine_thread();

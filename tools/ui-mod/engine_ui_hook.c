@@ -11184,12 +11184,28 @@ static int a64_sext(int value, unsigned bits) {
 
 static int a64_is_adr(uint32_t insn) { return (insn & 0x9f000000u) == 0x10000000u; }
 static int a64_is_adrp(uint32_t insn) { return (insn & 0x9f000000u) == 0x90000000u; }
-static int a64_is_b(uint32_t insn) { return (insn & 0x7c000000u) == 0x14000000u; }
+/* B and BL share the old mask.  BL must be refused until link-register
+ * preservation is implemented; silently turning it into BR loses x30. */
+static int a64_is_b(uint32_t insn) { return (insn & 0xfc000000u) == 0x14000000u; }
 static int a64_is_bcond(uint32_t insn) { return (insn & 0xff000010u) == 0x54000000u; }
 static int a64_is_cb(uint32_t insn) { return (insn & 0x7e000000u) == 0x34000000u; }
 static int a64_is_tb(uint32_t insn) { return (insn & 0x7e000000u) == 0x36000000u; }
 static int a64_is_ldr_lit(uint32_t insn) {
     return (insn & 0x3b000000u) == 0x18000000u;
+}
+
+/* These veneers are only valid at verified function entries.  AAPCS64 makes
+ * x16/x17 IP0/IP1 dead at such an entry (a linker veneer may clobber them),
+ * so the branch veneer may use x16.  A displaced instruction that reads or
+ * writes either register would make that scratch live, however; refuse the
+ * whole site instead of guessing at register liveness. */
+static int a64_uses_ip(uint32_t insn) {
+    unsigned rd = insn & 31u, rn = (insn >> 5) & 31u, ra = (insn >> 10) & 31u,
+             rm = (insn >> 16) & 31u;
+    if (a64_is_b(insn) || a64_is_bcond(insn)) return 0;
+    if (a64_is_cb(insn) || a64_is_tb(insn) || a64_is_adr(insn) || a64_is_adrp(insn) || a64_is_ldr_lit(insn))
+        return rd == 16u || rd == 17u;
+    return rd == 16u || rd == 17u || rn == 16u || rn == 17u || ra == 16u || ra == 17u || rm == 16u || rm == 17u;
 }
 
 static uintptr_t a64_pc_target(uint32_t insn, uintptr_t pc) {
@@ -11212,6 +11228,7 @@ static uintptr_t a64_pc_target(uint32_t insn, uintptr_t pc) {
 }
 
 static unsigned a64_reloc_words(uint32_t insn) {
+    if ((insn & 0xfc000000u) == 0x94000000u) return 0; /* BL: preserve x30 or refuse */
     if (a64_is_b(insn) || a64_is_bcond(insn) || a64_is_cb(insn) || a64_is_tb(insn)) return 5;
     if (a64_is_adr(insn) || a64_is_adrp(insn)) return 3;
     if (a64_is_ldr_lit(insn)) {
@@ -11233,6 +11250,7 @@ static uint32_t a64_inv_cond(uint32_t insn, unsigned words) {
 static size_t a64_relocate_prologue(uintptr_t entry, const uint32_t *src, uint32_t *out, size_t cap) {
     unsigned map[5] = {0}, words[4];
     for (unsigned i = 0; i < 4; i++) {
+        if (a64_uses_ip(src[i])) return 0;
         words[i] = a64_reloc_words(src[i]);
         if (!words[i]) return 0;
         map[i + 1] = map[i] + words[i];
@@ -11267,18 +11285,23 @@ static size_t a64_relocate_prologue(uintptr_t entry, const uint32_t *src, uint32
             continue;
         }
         if (a64_is_adr(insn) || a64_is_adrp(insn)) {
-            unsigned rd = insn & 31u, scratch = rd == 16 ? 17 : 16;
-            out[at++] = 0x58000000u | (2u << 5) | scratch;
+            unsigned rd = insn & 31u;
+            /* Keep the architectural destination register.  The decoder's
+             * ADRP x2 is followed by LDR x2,[x2,#1808]; loading x16 here
+             * leaves x2 caller-dependent and crashes on a real deck. */
+            out[at++] = 0x58000000u | (2u << 5) | rd;
             memcpy(&out[at], &target, 8); at += 2;
             continue;
         }
         if (a64_is_ldr_lit(insn)) {
             uint32_t op = insn & 0xff000000u;
             if (op != 0x18000000u && op != 0x58000000u && op != 0x98000000u) return 0;
-            unsigned rt = insn & 31u, scratch = rt == 16 ? 17 : 16;
-            out[at++] = 0x58000000u | (2u << 5) | scratch;
+            unsigned rt = insn & 31u;
+            /* rt is overwritten by the literal load, so it is the only safe
+             * address scratch under the IP0/IP1 invariant above. */
+            out[at++] = 0x58000000u | (2u << 5) | rt;
             out[at++] = (op == 0x18000000u ? 0xb9400000u : op == 0x98000000u ? 0xb9800000u : 0xf9400000u) |
-                        (scratch << 5) | rt;
+                        (rt << 5) | rt;
             memcpy(&out[at], &target, 8); at += 2;
             continue;
         }
@@ -11317,6 +11340,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
         memcmp((const void *)(base + b->sqlite_opendb), b->sqlite_prefix[1], 16)) return;
     sqlite_exec_original = (sqlite_exec_fn)(base + b->sqlite_exec);
     sqlite_open_v2_original = (sqlite_open_v2_fn)function_trampoline(base + b->sqlite_opendb, page);
+    if (!sqlite_open_v2_original) return;
     redirect_function(HF_ALWAYS, base + b->sqlite_opendb, tuned_sqlite_open_v2, page);
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
@@ -11341,7 +11365,16 @@ static int az04_rbx_bind_installed;
 static int az04_rbs_enabled;
 static __thread int az04_analysis_filling;
 
+/* SQLite/analysis callbacks can be entered from Engine's RR audio/render
+ * workers.  The shared staged path performs this guard before any stat/open,
+ * allocation, mutex or SQLite work; AZ04 must do the same and let the worker
+ * path handle the next read. */
+static int az04_non_rt_safe(void) {
+    return sc_rbs_thread_safe_for_ondemand() == 0;
+}
+
 static void az04_rbx_fill(void *db, long long track, const char *sql, int n) {
+    if (!az04_non_rt_safe()) return;
     long long id = 0;
     az04_analysis_filling = 1;
     const char *result = sql ? sc_rbx_fill(&az04_rbx_sqlite, db, sql, n, &track, &id)
@@ -11351,12 +11384,14 @@ static void az04_rbx_fill(void *db, long long track, const char *sql, int n) {
 }
 
 static void az04_rbx_fill_album_art(void *db, long long id) {
+    if (!az04_non_rt_safe()) return;
     az04_analysis_filling = 1;
     (void)sc_rbx_fill_album_art(&az04_rbx_sqlite, db, id);
     az04_analysis_filling = 0;
 }
 
 static void az04_stream_ov_fill(void *db, long long track) {
+    if (!az04_non_rt_safe()) return;
     if (!az04_stream_ov_sqlite.db_config) return;
     char audio[PATH_MAX] = "";
     az04_analysis_filling = 1;
@@ -11367,7 +11402,7 @@ static void az04_stream_ov_fill(void *db, long long track) {
 
 static int az04_rbx_prepare_v2(void *db, const char *sql, int n, void **stmt, const char **tail) {
     sc_rbb_bump_prep_epoch();
-    if (!az04_analysis_filling && sql) {
+    if (!az04_analysis_filling && sql && az04_non_rt_safe()) {
         int rem = n;
         const char *s = sc_sql_skip_ws_and_comments_n(sql, n, &rem);
         if (s && (rem < 0 || (size_t)rem > sizeof SC_RBX_ANALYSIS_SELECT - 1) &&
@@ -11380,14 +11415,14 @@ static int az04_rbx_prepare_v2(void *db, const char *sql, int n, void **stmt, co
 
 static int az04_rbx_bind_int64(void *stmt, int i, long long value) {
     int rc = az04_bind_int64_original(stmt, i, value);
-    if (!rc && i == 1 && value > 0 && !az04_analysis_filling && stmt) {
+    if (!rc && i == 1 && value > 0 && !az04_analysis_filling && stmt && az04_non_rt_safe()) {
         const char *sql = az04_statement_sql ? az04_statement_sql(stmt) : NULL;
         const char *s = sc_sql_skip_ws_and_comments(sql);
         if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
             (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
             const char *after = sc_sql_skip_ws_and_comments(s + 6);
             int track_read = 0; /* peer shadow analysis stays in Lane C */
-            int perf_read = after && sc_sql_istarts_with_n(after, -1, "tr", 2) ? sc_rbx_analysis_bound(after) : 0;
+            int perf_read = after && sc_sql_istarts_with_n(after, -1, "tr", 2) ? sc_rbx_analysis_bound(s) : 0;
             int art_read = !perf_read && after && sc_sql_istarts_with_n(after, -1, "GET_ALBUM_ART_SIZE", 18) ? sc_rbx_album_art_bound(s) : 0;
             void *db = az04_statement_db ? az04_statement_db(stmt) : NULL;
             if (art_read) az04_rbx_fill_album_art(db, value);
@@ -11408,7 +11443,7 @@ static int az04_rbx_bind_int64(void *stmt, int i, long long value) {
 }
 
 static int az04_rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
-    if ((i == 1 || i == 2) && text && n && *text && !az04_analysis_filling && stmt && az04_rbs_enabled) {
+    if ((i == 1 || i == 2) && text && n && *text && !az04_analysis_filling && stmt && az04_rbs_enabled && az04_non_rt_safe()) {
         const char *sql = az04_statement_sql ? az04_statement_sql(stmt) : NULL;
         const char *s = sc_sql_skip_ws_and_comments(sql);
         if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
@@ -12949,6 +12984,7 @@ static void install_bt_send(uintptr_t base, size_t page) {
     uintptr_t entry = base + build->bt_send;
     if (!build->bt_send || memcmp((const void *)entry, prefix, sizeof prefix)) return;
     bt_send_orig = function_trampoline(entry, page);
+    if (!bt_send_orig) return;
     redirect_function(HF_BLUETOOTH, entry, hook_bt_send, page);
     fprintf(stderr, "engine-ui-hook: Bluetooth output sender hooked\n");
 }
