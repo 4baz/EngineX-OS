@@ -16397,17 +16397,19 @@ def edits(dev: bool):
     services = (services_main + FX_CONTROLLER + SETTINGS_COPY_MAIN).replace("@ICONS@", "Skins/UIKit/Icons") \
         .replace("@ART_PLACEHOLDER@", ART_PLACEHOLDER_53) + SMART_SYNC_MAIN
     out = PatchDict({
-        # #339: BluetoothDeckInfo leaves /Engine/Bluetooth/DeckNumber assigned after the
-        # touchscreen X closes the playback view. Clear the assignment before forwarding
-        # closeClicked(), restoring DeckAssignmentConfig.inDJMode and jog input on Deck 2.
+        # #339: while /Engine/Bluetooth/DeckNumber names a deck, that deck's controller is not in DJ mode
+        # (DeckAssignmentConfig.inBluetoothMode): jog touch, rotation and Shift+jog search are all off. The
+        # touchscreen X runs stock closeClicked() first, which sets the Bluetooth input to None and DeckNumber to
+        # "-1" (measured in the real-Engine sandbox, with and without a connected phone). If the number still names
+        # this deck afterwards, write stock's own "no Bluetooth deck" value "-1". Engine ignores "" (the first
+        # version wrote "" and so never changed anything).
         "Skins/EngineOS/UI/CompositeControls/MediaDeck/BluetoothDeckInfo.qml": [(
             "    onClose: PlanckGUI.views.bluetoothDeck.closeClicked()\n",
             '    onClose: {\n'
-            '        const p = Planck.getProperty("/Engine/Bluetooth/DeckNumber")\n'
-            '        if (p && p.translator) {\n'
-            '            p.translator.string = ""\n'
-            '        }\n'
             '        PlanckGUI.views.bluetoothDeck.closeClicked()\n'
+            '        const p = Planck.getProperty("/Engine/Bluetooth/DeckNumber")\n'
+            '        if (p && p.translator && p.translator.string === String(deckInfo.deckIndex))\n'
+            '            p.translator.string = "-1"\n'
             '    }\n',
         )],
         # The file name shadows the native SoundSwitch context object.

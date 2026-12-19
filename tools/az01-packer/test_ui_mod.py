@@ -9184,8 +9184,10 @@ class StockJogControlsTest(unittest.TestCase):
             bp.ROOT = old_root
 
     def test_bluetooth_deck_info_on_close_clears_deck_number(self):
-        # #339: closing Bluetooth playback via the touchscreen X must release the
-        # Engine Bluetooth deck assignment before the GUI forwards closeClicked().
+        # #339: the touchscreen X runs stock closeClicked() first; if /Engine/Bluetooth/DeckNumber still names
+        # this deck afterwards (its jog stays off while it does), it is set to stock's "-1". Engine ignores ""
+        # (real-Engine sandbox, NH08: DeckNumber stayed '2' after a write of ""), so the first version, which
+        # wrote "" before closeClicked(), never changed anything. Fails on 642a5799.
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -9194,15 +9196,56 @@ class StockJogControlsTest(unittest.TestCase):
             self.assertEqual(len(patches), 1)
             old, new = patches[0]
             self.assertIn("onClose: PlanckGUI.views.bluetoothDeck.closeClicked()", old)
-            self.assertIn('p.translator.string = ""', new)
+            self.assertNotIn('string = ""', new)
+            self.assertIn('p.translator.string = "-1"', new)
+            # Only this deck's own assignment, and only after stock had its go.
+            self.assertIn('p.translator.string === String(deckInfo.deckIndex)', new)
+            self.assertLess(new.index("closeClicked()"), new.index('p.translator.string = "-1"'))
 
             qrc = LAB / "5.4.0/qrc"
             stock = (qrc / rel).read_text(encoding="utf-8")
             patched = bp.patch(stock, old, new, rel)
-            self.assertIn('p.translator.string = ""', patched)
-            self.assertIn("PlanckGUI.views.bluetoothDeck.closeClicked()", patched)
+            self.assertIn('p.translator.string = "-1"', patched)
+            self.assertEqual(patched.count("PlanckGUI.views.bluetoothDeck.closeClicked()"), 1)
+            # deckInfo is the file's own id and MediaDeckInfo declares deckIndex.
+            self.assertIn("id: deckInfo", patched)
+            base = (qrc / "Skins/EngineOS/UI/CompositeControls/MediaDeck/MediaDeckInfo.qml").read_text(encoding="utf-8")
+            self.assertIn("property int deckIndex", base)
         finally:
             bp.ROOT = old_root
+
+    def test_bluetooth_deck_info_on_close_logic(self):
+        # #339: the onClose body run in node against a fake Planck: stock's own clear is left alone, a number
+        # still naming this deck becomes "-1", another deck's assignment is never touched.
+        import json as _json
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        rel = "Skins/EngineOS/UI/CompositeControls/MediaDeck/BluetoothDeckInfo.qml"
+        old, new = bp.edits(False)[rel][0]
+        body = new.split("onClose: {\n", 1)[1].rsplit("    }\n", 1)[0]
+        js = (
+            "const cases = %s; const out = [];\n"
+            "for (const c of cases) {\n"
+            "  const t = {string: c.before};\n"
+            "  const Planck = {getProperty: () => ({translator: t})};\n"
+            "  const PlanckGUI = {views: {bluetoothDeck: {closeClicked: () => { if (c.stockClears) t.string = '-1' }}}};\n"
+            "  const deckInfo = {deckIndex: c.deck};\n"
+            "  (function() {\n%s\n  })();\n"
+            "  out.push(t.string);\n"
+            "}\n"
+            "console.log(JSON.stringify(out));\n"
+        ) % (_json.dumps([
+            {"before": "2", "deck": 2, "stockClears": True},
+            {"before": "2", "deck": 2, "stockClears": False},
+            {"before": "1", "deck": 2, "stockClears": False},
+            {"before": "-1", "deck": 1, "stockClears": False},
+        ]), body)
+        res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(_json.loads(res.stdout), ["-1", "-1", "1", "-1"])
 
 
 class MotorizedPlatterRoleTest(unittest.TestCase):
