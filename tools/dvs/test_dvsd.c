@@ -232,7 +232,8 @@ int main(int argc, char **argv) {
     }
 
     /* 4. Turn deck off -> active:false */
-    struct dvs_ipc_hdr off = { DVS_IPC_MAGIC, sr, 0, DVS_IPC_FLAG_CAPTURE_BOUND, {0, 0, 0, 0} };
+    struct dvs_ipc_hdr off = { DVS_IPC_MAGIC, sr, 0, DVS_IPC_FLAG_CAPTURE_BOUND,
+                               {0, 0, 0, 0}, {0, 0, 0, 0} };
     if (write_all(fd, &off, sizeof off) != 0) return 1;
     sleep_us(50000);
     read_file(status, json, sizeof json);
