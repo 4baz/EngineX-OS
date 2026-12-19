@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -162,9 +163,14 @@ mount --bind "$1" "$2"`
 // gen1UnbindShadow gives /etc/shadow back to the image (its root password cannot be reached).
 const gen1UnbindShadow = `while umount "$1" 2>/dev/null; do :; done`
 
+// sha512CryptHash is a whole SHA-512 crypt hash as sshSetPassword's `openssl passwd -6` writes it:
+// $6$, an optional rounds=N$, a salt of 1-16 and a hash of exactly 86 characters of [./0-9A-Za-z].
+var sha512CryptHash = regexp.MustCompile(`^\$6\$(rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$`)
+
 // usableShadowStore: a stored password is used only from a regular file of its own that is a whole
-// shadow file with one root line holding a hash. It replaces all of /etc/shadow: a damaged one
-// (cut off by a power cut, say) could lock root out of key logins too, so it is never mounted.
+// shadow file with one root line holding a whole hash (sha512CryptHash). It replaces all of
+// /etc/shadow: a damaged one (cut off by a power cut, say) could lock root out of key logins too,
+// so it is never mounted.
 func usableShadowStore(p string) bool {
 	st, err := os.Lstat(p)
 	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > 1<<20 {
@@ -177,7 +183,7 @@ func usableShadowStore(p string) bool {
 	roots := 0
 	for _, line := range strings.Split(string(b), "\n") {
 		if f := strings.Split(line, ":"); f[0] == "root" {
-			if len(f) != 9 || !strings.HasPrefix(f[1], "$") {
+			if len(f) != 9 || !sha512CryptHash.MatchString(f[1]) {
 				return false
 			}
 			roots++

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -129,11 +130,12 @@ func TestSSHDropInsAreReplacedNotRewritten494(t *testing.T) {
 // lose its key logins too. Password login stays off and the keys keep working.
 func TestSSHGen1DamagedStoreIsNeverMounted494(t *testing.T) {
 	for name, store := range map[string]string{
-		"cut off":      "root:$6$salt$hash:20000:0:99999:7:::\ndaemon:*:20000:0:9",
+		"cut off":      "root:" + wholeHash494 + ":20000:0:99999:7:::\ndaemon:*:20000:0:9",
 		"no root line": "daemon:*:20000:0:99999:7:::\n",
 		"root no hash": "root::20000:0:99999:7:::\n",
-		"root cut":     "root:$6$salt$hash:20000\n",
-		"two roots":    "root:$6$a$b:20000:0:99999:7:::\nroot:$6$c$d:20000:0:99999:7:::\n",
+		"root hash $":  "root:$:20000:0:99999:7:::\n",
+		"root cut":     "root:" + wholeHash494 + ":20000\n",
+		"two roots":    "root:" + wholeHash494 + ":20000:0:99999:7:::\nroot:" + wholeHash494 + ":20000:0:99999:7:::\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			asDeck(t, "inmusic,jp07")
@@ -159,5 +161,70 @@ func TestSSHGen1DamagedStoreIsNeverMounted494(t *testing.T) {
 				t.Fatalf("drop-in with a damaged store: %v %q", err, b)
 			}
 		})
+	}
+}
+
+// wholeHash494 has the shape of a SHA-512 crypt hash from `openssl passwd -6`: 16-character salt, 86-character hash.
+var wholeHash494 = "$6$abcdefghABCDEFGH$" + strings.Repeat("./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 2)[:86]
+
+// Re-check of #494: the store check took any root field that began with "$", so a store cut off inside
+// the hash ("$", "$6$", "$6$salt$...") could still be mounted over /etc/shadow. Only a whole SHA-512
+// crypt hash of the shape the store's own script writes is taken; a store that script makes from a
+// shadow laid out like the 5.4.0.4 image's is taken (the real image's store: test_gen1_ssh_password.sh).
+func TestSSHGen1StoreNeedsAWholeHash494(t *testing.T) {
+	body := wholeHash494[len("$6$abcdefghABCDEFGH$"):]
+	cases := map[string]bool{
+		wholeHash494: true,
+		"$6$rounds=5000$abcdefghABCDEFGH$" + body: true,
+		"$6$ab$" + body:                          true,
+		"":                                       false,
+		"$":                                      false,
+		"$6":                                     false,
+		"$6$":                                    false,
+		"$6$salt":                                false,
+		"$6$salt$":                               false,
+		"$6$salt$" + body[:85]:                   false, // short hash
+		"$6$salt$" + body + "x":                  false, // long hash
+		"$6$salt$" + body[:40]:                   false, // cut inside the hash
+		"$6$salt$" + body[:40] + "!" + body[41:]: false, // a character crypt never writes
+		"$6$salt:x$" + body:                      false,
+		"$6$abcdefghABCDEFGHI$" + body:           false, // 17-character salt
+		"$6$rounds=$abcdefghABCDEFGH$" + body:    false,
+		"$5$abcdefghABCDEFGH$" + body[:43]:       false, // SHA-256 crypt: not what the script writes
+		"!" + wholeHash494:                       false, // locked
+		"*":                                      false,
+	}
+	dir := t.TempDir()
+	for hash, want := range cases {
+		store := filepath.Join(dir, "ssh-shadow")
+		if err := os.WriteFile(store, []byte("root:"+hash+":20000:0:99999:7:::\ndaemon:*:20000:0:99999:7:::\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := usableShadowStore(store); got != want {
+			t.Errorf("root hash %q: usable=%v, want %v", hash, got, want)
+		}
+	}
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("needs openssl for the store script")
+	}
+	// The 5.4.0.4 image's accounts and ageing fields, its root hash replaced by one nobody knows.
+	image := filepath.Join(dir, "image-shadow")
+	lines := "root:" + wholeHash494 + ":15069:0:99999:7:::\n"
+	for _, a := range []string{"daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "www-data", "backup", "list", "irc", "_apt"} {
+		lines += a + ":*:15069:0:99999:7:::\n"
+	}
+	for _, a := range []string{"systemd-timesync", "systemd-resolve", "systemd-network"} {
+		lines += a + ":!*:15069::::::\n"
+	}
+	if err := os.WriteFile(image, []byte(lines), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(dir, "made-by-the-script")
+	if out, err := exec.Command("sh", "-c", sshSetPassword, "sh", "test-only-494", store, image).CombinedOutput(); err != nil {
+		t.Fatalf("store script: %v %s", err, out)
+	}
+	if !usableShadowStore(store) {
+		b, _ := os.ReadFile(store)
+		t.Fatalf("the script's own store is not taken: %d bytes", len(b))
 	}
 }
