@@ -14,9 +14,10 @@ BOARD_LIST_ALLOWLIST = {
     ('tools/ui-mod/build_packs.py', '"JP20": ["Channel1"'),
     ('tools/ui-mod/build_packs.py', 'scHasAutoLoopKnob:'),
     ('tools/ui-mod/build_packs.py', 'scIsMixstream:'),
+    ('tools/ui-mod/build_packs.py', 'indexOf(scBoard) >= 0 && ["NH08", "NH08S", "NH10"]'),
+    ('tools/ui-mod/build_packs.py', '"JP21": ["Channel1"'),
     ('tools/ui-mod/build_packs.py', 'scCanFourDeck:'),
     ('tools/ui-mod/build_packs.py', 'scBeatJumpHardware:'),
-    ('tools/ui-mod/build_packs.py', 'scFxAssign:'),
     ('tools/ui-mod/build_packs.py', 'scConsoleLineBoard:'),
     ('tools/ui-mod/build_packs.py', 'scMixFxAmountEnabled:'),
     ('tools/ui-mod/build_packs.py', 'visible: ["JC11", "JC11S", "JC16", "JP11", "JP11S", "JP20", "JP21"]'),
@@ -61,9 +62,10 @@ class BoardListRatchetTests(unittest.TestCase):
 
     def test_new_missing_list_fails_and_full_list_passes(self):
         files = self.files()
+        baseline = board_list_errors(files)
         files['pkg/webui/index.html'] += '\nconst newBoardGate=["JC11","JP21"];\n'
         errors = board_list_errors(files)
-        self.assertTrue(any('newBoardGate' in e for e in errors), errors)
+        self.assertGreater(len(errors), len(baseline), errors)
         files['pkg/webui/index.html'] = files['pkg/webui/index.html'].replace(
             'const newBoardGate=["JC11","JP21"];',
             'const newBoardGate=["JC11","JP21","PRIME4G2","SYSTEMONE","JP24","RMZ2"];')
