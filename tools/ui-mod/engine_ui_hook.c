@@ -14563,6 +14563,7 @@ static int reset_prune(int dirfd, const struct reset_keep *keep, dev_t root_dev)
 // library, settings and state, Wi-Fi passwords, Bluetooth pairings, sound settings (/data/system is
 // stock /var/lib), EngineX's settings, feature switches, sign-ins, Tailscale login, SSH keys, password
 // and host key, Mods and their state, caches, logs and the legacy data directory.
+// On purpose, like stock: it wipes the internal-storage music, library, accounts and Engine state; EngineX updates never do.
 //   enginex/bundle, .boot-loader, .install-done, .install-old, .base-upgrade-pending(.new): the installed
 //     bundle and its install and rollback state (boot-activate.sh and the ALSA file run from them);
 //   enginex/version.txt, gen2-unlocked, gen2-locked: the installed version and the .img update channel;
@@ -14590,22 +14591,57 @@ static const struct reset_keep reset_keep_enginex[] = {
 // passwords, bluetoothd its pairings, timesyncd its clock): stopped before /data/system is pruned,
 // or the reboot below would write the Wi-Fi password back. A failed reset starts them again.
 static const char *const reset_var_lib_writers[] = {"connman.service", "bluetooth.service", "systemd-timesyncd.service"};
+#define RESET_WRITERS (sizeof reset_var_lib_writers / sizeof *reset_var_lib_writers)
 
-static void reset_services(const char *verb, int testing) {
-    const char *log = testing ? getenv("ENGINEX_TEST_RESET_SERVICES_LOG") : NULL;
-    if (testing) { // never the build host's own services
+// systemctl <verb> [<opt>] <unit, or all the writers when unit is NULL>; returns its exit status. Under the unit
+// test the call is written to ENGINEX_TEST_RESET_SERVICES_LOG and run only with the program
+// ENGINEX_TEST_RESET_SYSTEMCTL names (never the build host's systemctl); without one every stop works and
+// no service is active.
+static int reset_systemctl(const char *verb, const char *opt, const char *unit, int testing) {
+    char *argv[3 + RESET_WRITERS + 1];
+    size_t n = 0;
+    argv[n++] = "systemctl";
+    argv[n++] = (char *)verb;
+    if (opt) argv[n++] = (char *)opt;
+    if (unit) argv[n++] = (char *)unit;
+    else for (size_t i = 0; i < RESET_WRITERS; i++) argv[n++] = (char *)reset_var_lib_writers[i];
+    argv[n] = NULL;
+    if (testing) {
+        const char *log = getenv("ENGINEX_TEST_RESET_SERVICES_LOG");
         FILE *f = log && *log ? fopen(log, "a") : NULL;
         if (f) {
-            fprintf(f, "%s", verb);
-            for (size_t i = 0; i < sizeof reset_var_lib_writers / sizeof *reset_var_lib_writers; i++) fprintf(f, " %s", reset_var_lib_writers[i]);
+            for (size_t i = 1; i < n; i++) fprintf(f, "%s%s", i > 1 ? " " : "", argv[i]);
             fputc('\n', f);
             fclose(f);
         }
-        return;
+        const char *prog = getenv("ENGINEX_TEST_RESET_SYSTEMCTL");
+        if (prog && *prog) return run_wait(prog, argv);
+        return strcmp(verb, "is-active") ? 0 : 3;
     }
-    char *argv[2 + sizeof reset_var_lib_writers / sizeof *reset_var_lib_writers + 1] = {"systemctl", (char *)verb};
-    for (size_t i = 0; i < sizeof reset_var_lib_writers / sizeof *reset_var_lib_writers; i++) argv[2 + i] = (char *)reset_var_lib_writers[i];
-    if (run_wait("/bin/systemctl", argv) != 0) run_wait("/usr/bin/systemctl", argv);
+    return run_wait(access("/bin/systemctl", X_OK) == 0 ? "/bin/systemctl" : "/usr/bin/systemctl", argv);
+}
+
+// Stops the writers before /data/system is pruned and checks the result: a service still active after the
+// stop is stopped once more. Every outcome goes to the reset log (stderr, the journal); the prune follows.
+static void reset_services_stop(int testing) {
+    int rc = reset_systemctl("stop", NULL, NULL, testing);
+    fprintf(stderr, "engine-ui-hook: Factory Reset: systemctl stop of the Wi-Fi, Bluetooth and clock services: exit %d\n", rc);
+    for (size_t i = 0; i < RESET_WRITERS; i++) {
+        const char *unit = reset_var_lib_writers[i];
+        if (reset_systemctl("is-active", "--quiet", unit, testing) != 0) continue;
+        fprintf(stderr, "engine-ui-hook: Factory Reset: %s still active after the stop; stopping it again\n", unit);
+        rc = reset_systemctl("stop", NULL, unit, testing);
+        if (reset_systemctl("is-active", "--quiet", unit, testing) != 0)
+            fprintf(stderr, "engine-ui-hook: Factory Reset: %s stopped on the second try (exit %d)\n", unit, rc);
+        else
+            fprintf(stderr, "engine-ui-hook: Factory Reset: %s still active after a second stop (exit %d); "
+                            "it may write its data back\n", unit, rc);
+    }
+}
+
+static void reset_services_start(int testing) {
+    int rc = reset_systemctl("start", NULL, NULL, testing);
+    fprintf(stderr, "engine-ui-hook: Factory Reset: Wi-Fi, Bluetooth and clock services started again: exit %d\n", rc);
 }
 
 // Factory Reset on a /data-bundle deck: the same as the stock reset, except that EngineX OS stays
@@ -14648,7 +14684,7 @@ int az01_erase_data_partition(void) {
         skip |= ef < 0 && !strcmp(e->d_name, LEGACY_DATA_NAME);
         if (!skip && rm_tree(rootfd, e->d_name, root_st.st_dev)) failed = -1;
     }
-    reset_services("stop", testing);
+    reset_services_stop(testing);
     int sf = openat(rootfd, "system", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat sf_st;
     if (sf >= 0 && fstat(sf, &sf_st) == 0 && sf_st.st_dev == root_st.st_dev && reset_prune(sf, reset_keep_system, root_st.st_dev))
@@ -14666,7 +14702,7 @@ int az01_erase_data_partition(void) {
     // not as success with a reboot; Engine shows the error and the deck keeps running.
     if (failed) {
         fprintf(stderr, "engine-ui-hook: Factory Reset failed: user data is still on %s\n", root);
-        reset_services("start", testing);
+        reset_services_start(testing);
         sync();
         return -1;
     }

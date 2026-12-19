@@ -201,7 +201,7 @@ static int file_has(const char *path, const char *text) {
 // pairings, sound settings), hook-disable.conf, the Tailscale login, SSH credentials, Mod state, caches, logs and
 // the legacy data directory, which the stock reset wipes.
 static void test_erase(void) {
-    char root[] = "/tmp/gen2-erase-XXXXXX", cmd[PATH_MAX + 16], svc[PATH_MAX];
+    char root[] = "/tmp/gen2-erase-XXXXXX", cmd[2 * PATH_MAX + 64], svc[PATH_MAX];
     assert(mkdtemp(root));
     static const char *const wiped[] = {
         "AppDataUser/x.db", "Engine Library/m.db", "StreamingAccounts.json", "Wi-Fi Drop/a.wav", "az01-update.img",
@@ -334,6 +334,55 @@ static void test_erase_reports_failure(void) {
     puts("Factory Reset on a /data it cannot write reports failure, keeps the files, does not reboot (BH-G2-6): PASS");
 }
 
+// Review of the clean-state lane: a failed `systemctl stop` was ignored, so a service still running could write the
+// Wi-Fi password back after the wipe. The reset checks the stop, stops a service that is still active once more,
+// logs each outcome, then prunes as before.
+static void test_erase_retries_a_failed_stop(void) {
+    char root[] = "/tmp/gen2-erase-stop-XXXXXX", ctl[64], svc[64], err[64], cmd[384];
+    assert(mkdtemp(root));
+    if (access("/usr/share/enginex/enginex-suite.xz", F_OK) == 0) { puts("erase stop retry: SKIP (1st-gen rootfs host)"); return; }
+    put(root, "enginex/bundle/boot-activate.sh", "x");
+    put(root, "system/var-lib/connman/wifi_0011_home_managed_psk/settings", "x");
+    // A systemctl whose stop of all three fails and leaves connman active; stopping connman by itself works.
+    snprintf(ctl, sizeof ctl, "%s.systemctl", root);
+    FILE *f = fopen(ctl, "w");
+    assert(f && fputs("#!/bin/sh\n"
+                      "case \"$1 $#\" in\n"
+                      "'stop 4') exit 1 ;;\n"
+                      "'stop 2') [ \"$2\" != connman.service ] || : > \"$0.connman-stopped\"; exit 0 ;;\n"
+                      "'is-active 3') [ \"$3\" = connman.service ] && [ ! -e \"$0.connman-stopped\" ] && exit 0; exit 3 ;;\n"
+                      "esac\n"
+                      "exit 0\n", f) >= 0 && !fclose(f));
+    assert(chmod(ctl, 0755) == 0);
+    snprintf(svc, sizeof svc, "%s.services", root);
+    snprintf(err, sizeof err, "%s.stderr", root);
+    setenv("ENGINEX_TEST_DATA_ROOT", root, 1);
+    setenv("ENGINEX_TEST_RESET_SERVICES_LOG", svc, 1);
+    setenv("ENGINEX_TEST_RESET_SYSTEMCTL", ctl, 1);
+    fflush(stderr);
+    int saved = dup(2), fd = open(err, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(saved >= 0 && fd >= 0 && dup2(fd, 2) == 2);
+    close(fd);
+    int rc = az01_erase_data_partition();
+    fflush(stderr);
+    assert(dup2(saved, 2) == 2);
+    close(saved);
+    unsetenv("ENGINEX_TEST_RESET_SYSTEMCTL");
+    unsetenv("ENGINEX_TEST_RESET_SERVICES_LOG");
+    unsetenv("ENGINEX_TEST_DATA_ROOT");
+    if (!file_has(svc, "\nstop connman.service\n")) fprintf(stderr, "no second stop of connman.service\n");
+    assert(rc == 0 && file_has(svc, "stop connman.service bluetooth.service systemd-timesyncd.service\n"));
+    assert(file_has(svc, "is-active --quiet connman.service\nstop connman.service\nis-active --quiet connman.service\n"));
+    assert(!file_has(svc, "\nstop bluetooth.service\n") && !file_has(svc, "\nstop systemd-timesyncd.service\n"));
+    assert(file_has(err, "engine-ui-hook: Factory Reset: systemctl stop of the Wi-Fi, Bluetooth and clock services: exit 1\n"));
+    assert(file_has(err, "engine-ui-hook: Factory Reset: connman.service still active after the stop; stopping it again\n"));
+    assert(file_has(err, "engine-ui-hook: Factory Reset: connman.service stopped on the second try (exit 0)\n"));
+    assert(!exists(root, "system/var-lib/connman/wifi_0011_home_managed_psk/settings"));  // then pruned as before
+    snprintf(cmd, sizeof cmd, "rm -rf %s %s %s %s.connman-stopped %s", root, svc, err, ctl, ctl);
+    assert(system(cmd) == 0);
+    puts("Factory Reset checks the service stop, stops a still-active service once more and logs it: PASS");
+}
+
 // USB image apply delegates to the installed upgrade guard before any installer runs.
 static void apply_with(const char *dir, const char *install, int want) {
     char cmd[PATH_MAX * 3], img[PATH_MAX], hex[65] = {0};
@@ -384,5 +433,6 @@ int main(void) {
     test_other_model_refused();
     test_erase();
     test_erase_reports_failure();
+    test_erase_retries_a_failed_stop();
     return 0;
 }
