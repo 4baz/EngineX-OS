@@ -1427,6 +1427,32 @@ static void test_px_az04_stock(const char *filename) {
     puts("Lane C AZ04 PX: stock Flanger/generic DJFx present; PX-only effects and fxMode selector absent: PASS");
 }
 
+/* AZ04 Reverb is stock software, not a missing hardware capability.  The
+ * mapped A64 setter explicitly handles zero and computes a finite reciprocal;
+ * the process wrapper always calls the internal DJReverb callback. */
+static void test_reverb_az04_stock(const char *filename) {
+    size_t len;
+    uchar *img = map_image(filename, &len);
+    static const uchar process_prefix[] = {0x3f,0x23,0x03,0xd5,0xff,0xc3,0x00,0xd1,
+                                           0xe2,0x03,0x01,0xaa,0x84,0xf4,0x00,0x90};
+    static const uchar setter_prefix[] = {0x5f,0x24,0x03,0xd5,0x02,0x5c,0x40,0xf9,
+                                          0x08,0x20,0x20,0x1e,0xe3,0x03,0x01,0xaa};
+    /* Ghidra addresses include the AZ04 image base 0x100000; hook RVAs/file
+     * offsets are the corresponding addresses minus that base. */
+    assert(0x01098320u + sizeof process_prefix <= len &&
+           !memcmp(img + 0x01098320u, process_prefix, sizeof process_prefix));
+    assert(0x010985c0u + sizeof setter_prefix <= len &&
+           !memcmp(img + 0x010985c0u, setter_prefix, sizeof setter_prefix));
+    /* setter: param==0 branches to the clear-state path; nonzero path stores
+     * 1/param and a reciprocal derived from the finite 1/60 constant. */
+    static const uchar div_s3[] = {0x63,0x18,0x20,0x1e};
+    static const uchar div_d0[] = {0x20,0x18,0x65,0x1e};
+    assert(!memcmp(img + 0x01098624u, div_s3, sizeof div_s3)); /* fdiv s3, s3, s0 */
+    assert(!memcmp(img + 0x01098628u, div_d0, sizeof div_d0)); /* fdiv d0, d1, d5 */
+    munmap(img, len);
+    puts("Lane C AZ04 Reverb: stock Effects::Reverb setter/process mapped; #207 finite and #369 tail stock: PASS");
+}
+
 /* Lane C parity decisions are intentionally fail-closed on AZ04.  Shadow Deck
  * Mode is generated only for standalone player boards; PRIME4G2/RMZ2 are
  * console boards, and the armhf #369 edit table has no AZ04 Reverb site. */
@@ -1446,7 +1472,7 @@ static void test_lane_c_az04_decisions(void) {
     assert(!player_board());
     product_code_path = saved;
     unlink(path);
-    puts("Lane C AZ04 parity decisions: console-only shadow features and armhf Reverb tail fail closed; #207 remains stock: PASS");
+    puts("Lane C AZ04 parity decisions: player-only shadow features fail closed; stock A64 Reverb owns #207/#369: PASS");
 }
 
 int main(int argc, char **argv) {
@@ -1459,7 +1485,7 @@ int main(int argc, char **argv) {
     test_led_replay_on_engine_thread();
     test_stems_processor_fallback();
     test_dsp_event_guards();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

@@ -102,7 +102,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Removing an existing AZ04 feature exemption fails.
         removed_reverb = source.replace(
-            '    HF_REVERB_TAIL, AZ04_EXEMPT("hardware N/A: AZ04 stock Effects::Reverb has no verified #369 off-tail control site; #207 remains stock in the 64-bit implementation")\n',
+            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 handles zero explicitly and computes a finite reciprocal for nonzero time; Effects::Reverb::process at 0x1198320 always calls the internal DJReverb callback, so #207 has no runaway and #369 tail remains stock")\n',
             '',
             1,
         )
@@ -120,8 +120,8 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # An unannotated call immediately after an inline-exempt call (engine_ui_hook.c:2854) must fail.
         line_borrow = documented_def.replace(
-            '    AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; AZ04 console browse has no peer shadow load to defer") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
-            '    AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; AZ04 console browse has no peer shadow load to defer") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n    install_future_a32(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n    install_future_a32(base, page);\n',
             1,
         )
         self.assertNotEqual(line_borrow, documented_def, 'anchor missing for line_borrow')
@@ -129,8 +129,8 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # A second unannotated call on the SAME line after an inline-exempt call must fail.
         same_line_two_calls = documented_def.replace(
-            '    AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; AZ04 console browse has no peer shadow load to defer") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
-            '    AZ04_EXEMPT("hardware N/A: Shadow Deck Mode is player-board-only; AZ04 console browse has no peer shadow load to defer") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page); install_future_a32(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page);\n',
+            '    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don\'t run peer shadow browse deferral either") if (hf_on(HF_FOUR_DECK)) install_shadow_browse(base, page); install_future_a32(base, page);\n',
             1,
         )
         self.assertNotEqual(same_line_two_calls, documented_def, 'anchor missing for same_line_two_calls')
@@ -147,7 +147,7 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # Multiple HF_* entries on one line in az04_exempt_features[] cannot share a single AZ04_EXEMPT.
         shared_feature_exempt = source.replace(
-            '    HF_REVERB_TAIL, AZ04_EXEMPT("hardware N/A: AZ04 stock Effects::Reverb has no verified #369 off-tail control site; #207 remains stock in the 64-bit implementation")\n',
+            '    HF_REVERB_TAIL, AZ04_EXEMPT("stock AZ04: Effects::Reverb::setParameter at 0x11985c0 handles zero explicitly and computes a finite reciprocal for nonzero time; Effects::Reverb::process at 0x1198320 always calls the internal DJReverb callback, so #207 has no runaway and #369 tail remains stock")\n',
             '    HF_REVERB_TAIL, HF_AUX_INPUT, AZ04_EXEMPT("shared")\n',
             1,
         )
