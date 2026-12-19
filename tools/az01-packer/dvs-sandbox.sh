@@ -133,6 +133,57 @@ int main(int argc, char **argv) {
 }
 CEOF
         "$W/gen_tc" "$SCENARIO" "$W/src-tc.wav"
+    elif [ "$SCENARIO" = "traktor_mk2_a" ]; then
+        gcc -std=c11 -O2 -I"$REPO/third_party/xwax" -x c - "$REPO/third_party/xwax/"*.c -lm -o "$W/gen_tc" <<'CEOF'
+#include "timecoder.h"
+#include "timecoder_mk2.h"
+#include "lut_mk2.h"
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+int main(int argc, char **argv) {
+    const struct timecode_def *def = NULL;
+    for (size_t i = 0; i < timecoder_definition_count(); i++) {
+        const struct timecode_def *d = timecoder_definition_at(i);
+        if (d && strcmp(d->name, argv[1]) == 0) { def = d; break; }
+    }
+    if (!def || !(def->flags & TIMECODER_TRAKTOR_MK2)) return 2;
+    unsigned sr = 44100, dur = 60;
+    size_t nf = (size_t)sr * dur, nbits = (size_t)dur * (size_t)def->resolution + 256;
+    uint8_t *bits = calloc(nbits, 1);
+    if (!bits) return 3;
+    struct timecode_def tmp = *def;
+    mk2bits_t st = def->seed_mk2;
+    for (size_t k = 0; k < nbits; k++) {
+        mk2bits_t msb = u128_rshift(st, def->bits - 1);
+        bits[k] = (uint8_t)(msb.low & 1u);
+        st = fwd_mk2(st, &tmp);
+    }
+    int16_t *pcm = calloc(nf * 2, sizeof *pcm);
+    if (!pcm) return 4;
+    for (size_t i = 0; i < nf; i++) {
+        double cyc = (double)i / (double)sr * (double)def->resolution;
+        size_t k = (size_t)floor(cyc); if (k >= nbits) k = nbits - 1;
+        double ph = 2.0 * M_PI * cyc;
+        double amp = bits[k] ? 23500.0 : 4500.0;
+        pcm[i * 2] = (int16_t)lrint(14000.0 * sin(ph));
+        pcm[i * 2 + 1] = (int16_t)lrint(amp * cos(ph));
+    }
+    FILE *fp = fopen(argv[2], "wb"); if (!fp) return 5;
+    uint32_t data_sz = (uint32_t)(nf * 4), riff_sz = 36 + data_sz, br = sr * 4, fsz = 16;
+    uint16_t tag = 1, ch = 2, ba = 4, bps = 16;
+    fwrite("RIFF",1,4,fp); fwrite(&riff_sz,4,1,fp); fwrite("WAVEfmt ",1,8,fp); fwrite(&fsz,4,1,fp);
+    fwrite(&tag,2,1,fp); fwrite(&ch,2,1,fp); fwrite(&sr,4,1,fp); fwrite(&br,4,1,fp);
+    fwrite(&ba,2,1,fp); fwrite(&bps,2,1,fp); fwrite("data",1,4,fp); fwrite(&data_sz,4,1,fp);
+    fwrite(pcm,4,nf,fp); fclose(fp); free(pcm); free(bits); return 0;
+}
+CEOF
+        "$W/gen_tc" "$SCENARIO" "$W/src-tc.wav"
     elif [ "$SCENARIO" = "pioneer_cd" ]; then
         [ -f "$FIXTURES/rekordbox_Control_Signal.wav" ] || bash "$REPO/tools/dvs/fetch_fixtures.sh"
         ln -s "$FIXTURES/rekordbox_Control_Signal.wav" "$W/src-tc.wav"
