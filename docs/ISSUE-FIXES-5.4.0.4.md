@@ -1,19 +1,15 @@
 # EngineX OS 5.4.0.4 Release and Issue Fix Record
 
-<!-- Skeleton written by the docs lane before the build. Fill every TBD at release (release-workflow steps 4-6, 9),
-     resolve the docs lane's pending markers with the lead's merged / missed list, and give every wave-2 lane its
-     renumbered checklist rows in section 1 (test_docs_5403_labels.test_fix_record_cites_every_new_regression_row
-     fails until every row from 600 up is cited by a change in this record or the 5.4.0.3 one). -->
-
+- **Published**: 2026-12-19 00:05:11 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.4>, tag `v5.4.0.4` on the build commit, marked Latest (`releases/latest` returns `v5.4.0.4`).
 - **Release tag in the manifest**: `v5.4.0.4` (new version; `newerVersion` sees `5.4.0.4` as newer than `5.4.0.3` and every `v5.4.0.3-rN`).
 - **Scope**: `v5.4.0.3-r5` → `v5.4.0.4`. `v5.4.0.3-r5` was the beta of 5.4.0.4, so 5.4.0.4 also carries every r5 change for decks that skipped r5 (see `docs/ISSUE-FIXES-5.4.0.3.md`, section 1a, "5.4.0.3 r5").
 - **Build commit**: `b0f3aa74dfb89c52f5df962d6f06ffe7da1b9af2` (`origin/main` when built), built in a clean directory (`build-release.sh 5.4.0.4 … none …`, `build-installer.sh`, `sign-release.sh`).
 - **Rollback point**: tag `v5.4.0.3-r5` (`b0aab47d429a572817ad8e80d5c8926d859d6a6a`).
 - **Artifacts**: 20 release artifacts (`16 *-Update.img` [8 Gen-1 + 8 Gen-2] + `4 EngineX-Installer-5.4.0.4-*`), plus `RELEASE-TAG.txt`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` (23 files).
-- **Signature**: `SHA256SUMS.txt.sig` made by `sign-release.sh` and verified on the build host; checked again from the output with `enginex-sign --verify --tag v5.4.0.4`: verified (a control with `--tag v5.4.0.5` is refused). After the upload, the published files are downloaded again and checked the same way (`TBD` at publication).
+- **Signature**: `SHA256SUMS.txt.sig` made by `sign-release.sh` and verified on the build host; checked again from the output with `enginex-sign --verify --tag v5.4.0.4`: verified (a control with `--tag v5.4.0.5` is refused). After the upload: the Release has 23 assets and each asset's digest equals the build's (`SHA256SUMS.txt` lines plus `SHA256SUMS.txt` and `.sig` themselves, 23 of 23); `SHA256SUMS.txt` and `.sig` downloaded again into a fresh directory are byte-identical to the build's and verify with `enginex-sign --verify --tag v5.4.0.4`. All 20 download links of the READMEs and the docs site (`releases/latest/download/...`) return 200.
 - **Upgrade gates** (old image: `release-5.4.0.3-r5`): Gen-1 SC5000 JP07 217 PASS / 0 FAIL, SC6000 JP13 217 / 0, PRIME 4 JC11 217 / 0; Gen-2 SC LIVE 4 JP21 201 / 0, SYSTEM ONE RMZ2 155 / 0 (exit 0 each, no WARN line, `systemd-analyze verify` output empty). Engine patches applied 23 / 23 / 30, 35, 27 and 21 DSP guards on every model: unchanged from r5.
-- **Real-deck impact**: `TBD`. Known at the time of writing: the rebuilt `libengine-ui-hook.so` and UI pack load on first boot; the new settings start at the stock behaviour (`Tap waveform to preview` off, `SoundSwitch Quick Access` off); Performance Mode keeps its level; settings, library and music are kept.
-- **Issues**: `TBD` (drafts in the lead's release folder: `REPLIES.md`).
+- **Real-deck impact**: no deck run before publication (section 4 lists the checks owed). Expected: the rebuilt `libengine-ui-hook.so` and UI pack load on first boot; the new settings start at the stock behaviour (`Tap waveform to preview` off, `SoundSwitch Quick Access` off); Performance Mode keeps its level; settings, library and music are kept.
+- **Issues**: see section 5.
 
 ---
 
@@ -140,11 +136,12 @@ No deck run in this release; every change was proven in sandboxes, the real Engi
 
 ## 5. Issues commented or closed
 
-`TBD`
+The replies (#489, #490, #491, #492, #475, #481, #451, #495 thanks and close, #493 and #496 status) are posted by the maintainer's lead after the published release was verified; they are not recorded here.
 
 ## 6. Build-host cleanup
 
-`TBD` (lab baseline `release-5.4.0.4` replaces `release-5.4.0.3-r5`).
+- Lab baseline: `release-5.4.0.4/` holds the 3 Gen-1 gate images (JP07, JP13, JC11), the 4 Gen-2 baselines (SC LIVE 4, PRIME 4+, PRIME 4 G2, SYSTEM ONE), `SHA256SUMS.txt` and `SHA256SUMS.gen2.txt` (all verified). `release-5.4.0.3-r5/` was removed (its assets stay on its Release); `release-5.4.0.3/` stays with its `WHY-KEPT.txt` (the only copy of the original 5.4.0.3 build).
+- Step 9 on the three ARM build hosts: build, gate, sandbox and scratch directories removed (nothing mounted under them; entries a running process used, and fresh `/tmp` entries, left alone); the firmware lab, the BeatGridX directories and the `hfsplusx` / `apfs-fuse` build caches kept; `go clean -cache -testcache`. Free space afterwards: 70 GB (63 % used), 111 GB (41 %) and 24 GB (73 %).
 
 ## Appendix A. Regression checklist walk, per row
 
