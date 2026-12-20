@@ -871,7 +871,18 @@ func TestTrackGainBackfillWaitsForTheDecksAndCanBeStopped(t *testing.T) {
 	if _, ok := analyzer.LookupLoudness(tgLibUUID, 2); !ok {
 		t.Error("the load's job did not write its reading")
 	}
-	// Stop: what is queued is dropped (track 3 is never tried), the track that was being read finishes.
+	// Stop: what is queued is dropped (track 3 is never tried), the track that was being read finishes. The worker
+	// takes the backfill's waiting track (1) back from its list right after the load's job; a stop sent before that
+	// moment finds it queued and drops it, which is the stop's rule, not what this step checks: wait for it first.
+	for i := 0; i < 500; i++ {
+		if _, st = tgBackfill(t, f.srv.URL, "GET"); st.Current == "anti.wav" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st.Current != "anti.wav" {
+		t.Fatalf("the backfill's track did not come back after the load's job: %+v", st)
+	}
 	_, st = tgBackfill(t, f.srv.URL, "DELETE")
 	if st.State != "canceled" {
 		t.Errorf("after DELETE: %+v", st)
