@@ -21,6 +21,8 @@
 #   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA=on: set the stock Engine Lighting switch before the shot (the quick access icon is shown only while it is on)
 #   DOC_SHOT_EQ_BADGES=off|on  Status bar channel EQ/Stems mode badges (#463) with the setting off or on as Engine starts, then switched
 #                              live twice the way the Settings row does it; a shot of each state (eq-badges-probe.qml; an all-in-one board)
+#   DOC_SHOT_LANG_SWITCH=zh-Hans:en  Switch the deck language on Settings > Device > Language (real touch), no restart, and name every
+#                              text still in another language on the library views, the Settings page and Sources (lang-switch-probe.qml)
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_GEN2              (set by itself for an official AZ0x image such as fw-5.4.0/SCLIVE4-5.4.0-Update.img) hook, identity fixture
@@ -338,7 +340,7 @@ PY
     SPLASH_ARGS=-noSplashScreen SPLASH_ENV=ENGINEX_BOOTVID=0
     [ "${DOC_SHOT_SPLASH:-0}" != 1 ] || SPLASH_ARGS= SPLASH_ENV=
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
-    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ] || [ -n "${DOC_SHOT_EQ_BADGES:-}" ]; then
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ] || [ -n "${DOC_SHOT_EQ_BADGES:-}" ] || [ -n "${DOC_SHOT_LANG_SWITCH:-}" ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOME=/tmp/home \
@@ -353,7 +355,7 @@ PY
             $SPLASH_ENV /usr/Engine/Engine -d0 $SPLASH_ARGS > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
-            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA|EQBADGE)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA|EQBADGE|LANGSW)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
                 sleep 0.5
                 kill "$ENG_PID" 2>/dev/null || true
                 break
@@ -566,6 +568,36 @@ if [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ]; then
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/tap-$mode.png" "$DOC_SHOT_RAW_DIR/" 2>/dev/null || true; cp "$W/engine-en.log" "$DOC_SHOT_RAW_DIR/engine-tap-$mode.log" 2>/dev/null || true; }
     done
     [ "$status" = 0 ] && echo "PASS: tap waveform to preview" || echo "FAIL: tap waveform to preview (lines above)"
+    exit "$status"
+fi
+
+# Deck language switched on the deck (DOC_SHOT_LANG_SWITCH=<from>:<to>, default zh-Hans:en): Engine starts with the <from> pack and
+# lang=<from>; lang-switch-probe.qml opens the library, taps <to> on Settings > Device > Language with a real touch event (stream-sync
+# saves lang=, as on a deck) and, with no Engine restart, walks the library views, the Settings page and the source screen, naming
+# every text still in another language (LANGSW-PROBE STALE lines). <from> equal to <to> is the run after a restart (no switch).
+# Pass needs LANGSW-PROBE DONE with stale=0 fails=0 (switched=true when the languages differ) and no QML error; the shots are saved in
+# DOC_SHOT_RAW_DIR/<from>-pages/.
+if [ -n "${DOC_SHOT_LANG_SWITCH:-}" ]; then
+    pair=${DOC_SHOT_LANG_SWITCH}
+    [ "$pair" != 1 ] || pair=zh-Hans:en
+    from=${pair%%:*}; to=${pair#*:}
+    for l in "$from" "$to"; do
+        case "$l" in en|zh-Hans|zh-Hant|es) ;; *) echo "Error: DOC_SHOT_LANG_SWITCH languages are en, zh-Hans, zh-Hant or es" >&2; exit 1 ;; esac
+    done
+    echo "==> Deck language $from -> $to without a restart (${DOC_SHOT_BOARD:-JP07})..."
+    sed -e "s/@FROM@/$from/" -e "s/@TO@/$to/" -e "s/@BOARD@/${DOC_SHOT_BOARD:-JP07}/" "$REPO/tools/az01-packer/lang-switch-probe.qml" > "$W/probe.qml"
+    status=0
+    DOC_SHOT_PAGE_SHOTS=1 DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-300} \
+        unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$from" "$from" "v$CURR_VERSION" "$W/raw/$from-langswitch-$to.png" || status=1
+    grep -a 'LANGSW-PROBE' "$W/engine-$from.log" | cut -c1-200 || true
+    want="stale=0 fails=0"
+    grep -aEq "LANGSW-PROBE DONE switched=$([ "$from" = "$to" ] && echo false || echo true) touched=[a-z]+ lang=$to $want" "$W/engine-$from.log" || status=1
+    ! grep -aq 'LANGSW-PROBE FAIL' "$W/engine-$from.log" || status=1
+    ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|QML Error|ReferenceError|TypeError' "$W/engine-$from.log" || status=1
+    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$from-langswitch-$to.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
+        rm -rf "$DOC_SHOT_RAW_DIR/$from-$to-pages"; cp -r "$W/raw/$from-pages" "$DOC_SHOT_RAW_DIR/$from-$to-pages" 2>/dev/null || true
+        cp "$W/engine-$from.log" "$DOC_SHOT_RAW_DIR/engine-langswitch-$from-$to.log" 2>/dev/null || true; }
+    [ "$status" = 0 ] && echo "PASS: deck language $from -> $to" || echo "FAIL: deck language $from -> $to (lines above)"
     exit "$status"
 fi
 

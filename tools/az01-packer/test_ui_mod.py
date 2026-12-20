@@ -16512,6 +16512,167 @@ int main(void) {{
                     self.assertEqual(out, expected, f"lang={lang} got {out}, want {expected}")
 
 
+class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
+    """Deck report 2026-12-20: after Settings > Device > Language was switched from Chinese to English, the library sidebar kept
+    歌单 / 准备 / 文件夹 / 搜索 (and the History hint, UIKit's Sources / Playlists / Search / Done) until Engine restarted. The row
+    changes scLang live and no restart follows, so every translated literal must follow scLang: a sidebar `switch` branch value and
+    UIKit files were baked in the pack's language. A baked spelling shared by two rows (设备: Device and Devices; 完成: Done and
+    DONE; 搜索: Search and SEARCH) must read back as the row it came from, and a template literal must switch too."""
+
+    @classmethod
+    def setUpClass(cls):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            raise unittest.SkipTest(f"{qrc} not found")
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.packs = Path(cls.tmp.name) / "packs"
+        proc = subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(cls.packs)], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise AssertionError(proc.stdout + proc.stderr)
+        cls.rows = bp.load_dict()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def read(self, lang, rel):
+        return (self.packs / lang / rel).read_text(encoding="utf-8")
+
+    def spelling(self, en, lang):
+        return en if lang == "en" else self.rows[en][lang]
+
+    def i18n_js(self, pack, lang):
+        """The pack's own scT / scI18n.t / scI18n.pick, run with scLang = lang (Node)."""
+        main = self.read(pack, "Skins/Embedded/EmbeddedMain.qml")
+        dicts = re.search(r"readonly property var scDicts: \((.*)\)\n", main).group(1)
+        prefer_m = re.search(r"readonly property var scPrefer: \((.*)\)\n", main)
+        prefer = prefer_m.group(1) if prefer_m else "{}"
+        sc_t = re.search(r"\n\s*(function scT\(s\) \{.*\})\n", main).group(1)
+        t = re.search(r"\n\s*(function t\(s(?:, k)?\) \{.*\})\n", main).group(1)
+        pick = re.search(r"\n\s*(function pick\(o\) \{.*\})\n", main)
+        return ("const scDicts = %s;\nconst scPrefer = %s;\nconst scLang = %s;\nconst scDict = JSON.parse(scDicts[scLang] || scDicts.en);\n%s\n"
+                "const root = { scLang, scT };\nconst passthrough = scLang === %s;\n%s\n%s\nMath.scI18n = { t, pick: typeof pick === 'function' ? pick : undefined };\n"
+                % (dicts, prefer, json.dumps(lang), sc_t, json.dumps(pack), t, pick.group(1) if pick else ""))
+
+    def run_js(self, pack, lang, body):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is required")
+        proc = subprocess.run([node, "-"], input=self.i18n_js(pack, lang) + body, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_sidebar_rows_follow_the_language_row_without_a_restart(self):
+        legacy = self.read("zh-Hans", "Skins/Embedded/Views/Common/Sidebar/LegacySidebar.qml")
+        block = extract_qml_js_block(legacy, "text: {", legacy.index("iconItem: {"))
+        names = ["CollectionNameCraylist", "CollectionNamePreparelist", "CollectionNameFiles", "CollectionNameSearch", "CollectionNameHistory"]
+        uikit = self.read("zh-Hans", "Skins/UIKit/Compounds/Sidebar.qml")
+        side = [re.search(r"\n\s*text: (.*)\n", uikit[uikit.index(o):]).group(1) for o in ('objectName: "Sidebar_SourceButton"', 'objectName: "Sidebar_PlaylistButton"')]
+        # The LegacySidebar `text` binding is a switch whose branches are bare values: return each one instead.
+        sw = block[1:-1]
+        sw = re.sub(r"\n(\s*)(\(Math\.scI18n[^\n]*\)|\"[^\"\n]*\"|root\.scT\([^\n]*\))\n(\s*)break", r"\n\1return \2", sw)
+        consts = names + ["CollectionNameStreamingPlaylists", "CollectionNameStreamingFiles", "CollectionNameStreamingSearch"]
+        body = "".join("const %s = %s;\n" % (n, json.dumps(n)) for n in consts)
+        body += "function label(display) {%s}\n" % sw
+        body += "process.stdout.write(JSON.stringify({rows: [%s].map(label), uikit: [%s]}))" % (", ".join(names), ", ".join(side))
+        for lang in bp.LANGUAGES:
+            with self.subTest(lang=lang):
+                got = self.run_js("zh-Hans", lang, body)
+                want = [self.spelling(en, lang) for en in ("Playlists", "Prepare")]
+                self.assertEqual(got["rows"][:2], want, "sidebar Playlists / Prepare after the Language row picked " + lang)
+                self.assertEqual(got["rows"][3:], [self.spelling("Search", lang), self.spelling("History", lang)])
+                self.assertEqual(got["uikit"][1], self.spelling("Playlists", lang), "UIKit library sidebar Playlists")
+                if lang != "zh-Hans":
+                    for text in got["rows"] + got["uikit"]:
+                        self.assertNotRegex(text, "[一-鿿]" if lang in ("en", "es") else "^$", f"{lang}: {text}")
+
+    def test_a_shared_spelling_reads_back_as_its_own_row(self):
+        # Settings > Device's tab (a ListElement shown through scT), the UIKit overlay's Done and the Search sidebar row.
+        tab = re.search(r'display: "([^"]+)"', self.read("zh-Hans", "Skins/Embedded/Views/ControlCenter/Tabs/SettingsTab.qml")).group(1)
+        self.assertEqual(tab, "设备")
+        done = re.search(r"labelText: (.*)\n", self.read("zh-Hans", "Skins/UIKit/Elements/Settings/SettingsOverlay.qml")).group(1)
+        for pack in ("zh-Hans", "zh-Hant"):
+            tab = re.search(r'display: "([^"]+)"', self.read(pack, "Skins/Embedded/Views/ControlCenter/Tabs/SettingsTab.qml")).group(1)
+            done = re.search(r"labelText: (.*)\n", self.read(pack, "Skins/UIKit/Elements/Settings/SettingsOverlay.qml")).group(1)
+            for lang in bp.LANGUAGES:
+                with self.subTest(pack=pack, lang=lang):
+                    got = self.run_js(pack, lang, "process.stdout.write(JSON.stringify([scT(%s), %s]))" % (json.dumps(tab), done))
+                    self.assertEqual(got, [self.spelling("Device", lang), self.spelling("Done", lang)])
+
+    def test_template_and_two_line_hints_follow_the_language_row(self):
+        midi = re.search(r"\n\s*value: (.*)\n", self.read("zh-Hans", "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/MidiDevices.qml")).group(1)
+        browse = self.read("zh-Hans", "Skins/Embedded/Views/BrowseView/BrowseView.qml")
+        hint = extract_qml_js_block(browse, "missingContentHint: {")
+        body = ("const version = '1.2';\nconst isSearching = false;\nlet collectionController = {isCollectionJobRunning: false, isCurrentCollectionFileSystem: true};\n"
+                "const hint = () => { let r; %s; return r };\n" % re.sub(r";\(((?:\(Math[^\n]*\))|\"[^\"\n]*\")\)", r"r = \1", hint[1:-1]))
+        body += ("const files = hint(); collectionController = {isCurrentCollectionHistorylist: true};\nconst history = hint();\n"
+                 "process.stdout.write(JSON.stringify([%s, files, history]))" % midi)
+        for lang in bp.LANGUAGES:
+            with self.subTest(lang=lang):
+                got = self.run_js("zh-Hans", lang, body)
+                self.assertEqual(got[0], self.spelling("Version: ${version}", lang).replace("${version}", "1.2"))
+                self.assertEqual(got[1], self.spelling("No tracks on this folder level.\\nTracks may be contained in subfolders.", lang).replace("\\n", "\n"))
+                self.assertNotIn("\\n", got[1])
+                self.assertNotRegex(got[2], "[一-鿿]" if lang in ("en", "es") else "^$")
+
+    def test_no_translated_literal_stays_baked_in_the_pack_language(self):
+        """Every pack: a row's spelling written as a plain literal (not inside Math.scI18n.t / pick or an scT call) would stay in
+        the pack's language after the Language row switched. Allowed: the language names, the ListElement tab titles (shown
+        through scT), EmbeddedMain's dictionaries and row-label keys."""
+        allowed_files = {"Skins/Embedded/Views/ControlCenter/Tabs/SettingsTab.qml", "Skins/Embedded/Views/ControlCenter/Tabs/AdvancedTab.qml"}
+        lit = re.compile(r'"((?:[^"\\\n]|\\.)*)"|`([^`\\]*)`')
+        live_call = re.compile(r'(?:Math\.scI18n\.t|scI18n\.t|scT)\(\s*$')
+        fallback = re.compile(r'Math\.scI18n\.(?:t\((?:"(?:[^"\\]|\\.)*"|`[^`]*`)(?:,\s*"(?:[^"\\]|\\.)*")?\)|pick\(\{[^}]*\}\))\s*:\s*$')
+        for pack in ("zh-Hans", "zh-Hant", "es"):
+            spellings = {self.spelling(en, pack) for en in self.rows if self.spelling(en, pack) != en}
+            spellings -= {"简体中文", "繁體中文", "English", "Español"}
+            spellings -= set(self.rows)  # also an English row: not pack-language text
+            bad = []
+            for f in sorted((self.packs / pack).rglob("*.qml")):
+                rel = f.relative_to(self.packs / pack).as_posix()
+                if rel in allowed_files or not (rel.startswith(bp.TRANSLATED) or rel in bp.TRANSLATED_FILES):
+                    continue
+                # The same line of the English pack: a literal it has too ("FX", a comparison with "Master", a comment) is no translation.
+                en_file = self.packs / "en" / rel
+                en_lines = (en_file if en_file.is_file() else LAB / "5.4.0/qrc" / rel).read_text(encoding="utf-8").split("\n")
+                for no, line in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
+                    if any(k in line for k in ("scDicts:", "scPrefer:", "scRowLabels:")) or line.lstrip().startswith("//"):
+                        continue
+                    en_line = en_lines[no - 1] if no <= len(en_lines) else ""
+                    for m in lit.finditer(line):
+                        s = m.group(1) if m.group(1) is not None else m.group(2)
+                        before = line[:m.start()]
+                        if s in spellings and '"%s"' % s not in en_line and not live_call.search(before) and not fallback.search(before) and "pick({" not in before:
+                            bad.append(f"{pack} {rel}:{no}: {s}")
+            self.assertEqual(bad, [], "baked in the pack language:\n" + "\n".join(bad[:40]))
+
+    def test_list_root_titles_show_in_the_deck_language(self):
+        """The real Engine (JP07, zh-Hans pack) showed the Collection root's header in English: the English titles were compared
+        with a list translate() had turned into Chinese. A crate's own name stays as it is."""
+        for pack in bp.LANGUAGES:
+            header = self.read(pack, "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewHeader.qml")
+            expr = re.search(r"readonly property string scTitle: (.*)\n", header).group(1)
+            self.assertIn("text: scTitle\n", header)
+            body = ("const out = [];\nfor (const title of ['Collection', 'My Playlists', 'My Collection', 'Demo Tracks']) {\n"
+                    " const breadcrumbViewHeader = { title };\n out.push(%s);\n}\nprocess.stdout.write(JSON.stringify(out))" % expr.replace("root.scT", "scT"))
+            for lang in bp.LANGUAGES:
+                with self.subTest(pack=pack, lang=lang):
+                    got = self.run_js(pack, lang, body)
+                    self.assertEqual(got, [self.spelling(t, lang) for t in ("Collection", "My Playlists", "My Collection")] + ["Demo Tracks"])
+
+    def test_keyed_rows_refuse_an_english_row_that_reads_as_another(self):
+        rows = {"Device": {"zh-Hans": "设备", "zh-Hant": "裝置", "es": "Dispositivo"},
+                "Devices": {"zh-Hans": "设备", "zh-Hant": "裝置", "es": "Dispositivos"}}
+        keyed = bp.keyed_rows(rows)
+        self.assertEqual(keyed["zh-Hans"], {"Device"})
+        self.assertEqual(keyed["en"], frozenset())
+        self.assertEqual(keyed["es"], frozenset())
+        rows["Mic"] = {"zh-Hans": "麦克风", "zh-Hant": "麥克風", "es": "Device"}
+        with self.assertRaises(SystemExit):
+            bp.keyed_rows(rows)
+        self.assertEqual(bp.live_literal("设备", "Device"), '(Math.scI18n ? Math.scI18n.t("设备", "Device") : "设备")')
+        self.assertEqual(bp.live_literal("计算中"), '(Math.scI18n ? Math.scI18n.t("计算中") : "计算中")')
+
 class Prime4ViewsTests(unittest.TestCase):
     def test_all_in_one_unsaved_views_keep_stock_and_shift_view_cycles(self):
         with tempfile.TemporaryDirectory() as tmp:
