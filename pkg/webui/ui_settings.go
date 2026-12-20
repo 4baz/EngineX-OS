@@ -574,6 +574,7 @@ type uiSettings struct {
 	RbLibraryView        string   `json:"rbLibraryView"`
 	CueCountdown         bool     `json:"cueCountdown"`
 	DriveProtect         bool     `json:"driveProtect"`
+	LoudnessOnDrive      bool     `json:"loudnessOnDrive"` // #504: Track Gain readings also kept on the library's drive (track_gain_drive.go); on unless loudness_on_drive=0
 	BpmDecimals          int      `json:"bpmDecimals"`
 	SyncGuardPct         int      `json:"syncGuardPct"`
 	StagelinqTimeout     int      `json:"stagelinqTimeout"` // s a StageLinQ peer may stay silent (stagelinq_timeout=, engine_ui_hook.c; 5 = stock)
@@ -760,7 +761,7 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
-		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, LoudnessOnDrive: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
@@ -957,6 +958,8 @@ func (s *Server) loadUI() uiSettings {
 			v.CueCountdown = val != "0" && !strings.EqualFold(val, "false")
 		case "drive_protect":
 			v.DriveProtect = val != "0" && !strings.EqualFold(val, "false")
+		case "loudness_on_drive":
+			v.LoudnessOnDrive = val != "0" && !strings.EqualFold(val, "false")
 		case "transition_hints":
 			v.TransitionHints = val != "0"
 		case "hint_seconds":
@@ -1368,6 +1371,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.DriveProtect {
 		text += "drive_protect=0\n"
+	}
+	if !v.LoudnessOnDrive {
+		text += "loudness_on_drive=0\n"
 	}
 	if !v.TransitionHints {
 		text += "transition_hints=0\n"
@@ -2291,6 +2297,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.DriveProtect = b
+	}
+	if q.Has("loudnessOnDrive") {
+		b, ok := parseBoolParam(q.Get("loudnessOnDrive"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.LoudnessOnDrive = b
 	}
 	if q.Has("transitionHints") {
 		b, ok := parseBoolParam(q.Get("transitionHints"))
