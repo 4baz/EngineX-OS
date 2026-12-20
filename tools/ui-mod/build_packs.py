@@ -3570,13 +3570,23 @@ SERVICES_MAIN = """
 		e.load = null
 		return false
 	}
-	// SongLoading on: our load in progress, or, once ours has landed, a load that is not ours (the DJ's, the same track
-	// too): the deck is the DJ's from then on.
+	// SongLoading on: the first rise while our load is out is ours. A second rise while it is out, or any rise once ours
+	// has landed, is a load that is not ours (the DJ's, the same track too): the deck is the DJ's from then on.
 	function scLineKeepLoadingChanged(d) {
 		const e = scLineKeepDeck[d]
 		if (!e || !scLineKeepLoading(d)) return
-		if (e.load) { e.load.seen = true; e.load.idle = 0 }
+		const o = e.load
+		if (o) {
+			o.rises = (o.rises || 0) + 1
+			if (o.rises > 1) { scLineKeepDjLoad(d); return }
+			o.seen = true; o.idle = 0
+		}
 		else if (e.phase === "seek") scLineKeepRelease(d, e, Date.now())
+	}
+	// A load the keeper did not start came while its own was out. Engine cannot tell the keeper whose track lands, so the
+	// keeper lets go: no seek, no restore line (its own load may still land, at the track's start).
+	function scLineKeepDjLoad(d) {
+		scLineKeepDrop(d, "not restored: a track was loaded on the deck while the restore was on its way")
 	}
 	function scLineKeepLoad(d, e, now) {
 		if (scLineKeepLoaded(d) && !e.load) { scLineKeepDrop(d, ""); return }
@@ -3595,6 +3605,8 @@ SERVICES_MAIN = """
 		if (e.phase !== "loading") { e.browse = !!(b && b.state); e.until = now + 15000 }
 		e.phase = "loading"
 		if (scLineKeepLoadOut(d, e, now)) { e.until = Math.max(e.until, e.load.asked + 15000); return } // ours is on its way
+		// Something is loading that the keeper did not ask for (the DJ was quicker): the deck is the DJ's.
+		if (scLineKeepLoading(d)) { scLineKeepDjLoad(d); return }
 		const t = root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d)
 		if (!t) { scLineKeepDrop(d, "not restored: no load action"); return }
 		e.load = {asked: now, seen: false}
@@ -3647,6 +3659,8 @@ SERVICES_MAIN = """
 			scLineKeepUnload[d] = held
 			// Unloaded after ours landed: the DJ ejected or reloads it.
 			if (e && e.phase === "seek") { scLineKeepRelease(d, e, now); return }
+			// The deck was empty when ours was asked for: an unload while it is out comes from a load we did not start.
+			if (e && e.load) { scLineKeepDjLoad(d); return }
 			// Engine's unload after the switch's change already arrived: the channel went to LINE just now.
 			if (!e && scLineKeepOn[d] && now - (scLineKeepOnAt[d] || 0) <= 500 && held.net) scLineKeepTake(d, held, now)
 			return

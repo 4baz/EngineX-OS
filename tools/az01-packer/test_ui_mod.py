@@ -27704,8 +27704,8 @@ class LineKeepAcrossLineSwitchTest(unittest.TestCase):
     NAMES = ("scLineKeepLog", "scLineKeepGet", "scLineKeepLoaded", "scLineKeepLoading", "scLineKeepName", "scLineKeepUrl",
              "scLineKeepOnLine", "scLineKeepHeld", "scLineKeepAbort", "scLineKeepDrop", "scLineKeepAsk", "scLineKeepTake",
              "scLineKeepRequest", "scLineKeepCheck", "scLineKeepAnswer", "scLineKeepLoadOut", "scLineKeepLoadingChanged",
-             "scLineKeepLoad", "scLineKeepSeek", "scLineKeepDjActs", "scLineKeepDone", "scLineKeepRelease", "scLineKeepDj",
-             "scLineKeepAnalysed", "scLineKeepSong", "scLineKeepTick")
+             "scLineKeepDjLoad", "scLineKeepLoad", "scLineKeepSeek", "scLineKeepDjActs", "scLineKeepDone", "scLineKeepRelease",
+             "scLineKeepDj", "scLineKeepAnalysed", "scLineKeepSong", "scLineKeepTick")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -28166,6 +28166,33 @@ assert.equal(loadedNet(1), N1);
 assert.equal(posS(1), 0, 'the DJ\'s reload stays at its start: ' + posS(1));
 assert.equal(Object.keys(scLineKeepDeck).length, 0);
 assert.equal(loads.length, 1, 'the keeper loaded once');
+""" % how)
+
+    def test_dj_load_during_the_keepers_load_is_left_alone(self):
+        # Review 3 of 49d5e4e5: a same-track DJ load that starts while the keeper's own load is still on its way was taken
+        # for the keeper's landing, seeked to the kept position and logged as restored.
+        for how in ("unload-notice", "second-rise", "dj-first"):
+            with self.subTest(how=how):
+                self.run_node(r"""
+const how = '%s';
+request(1, 1); advance(1000); request(1, 0);
+if (how === 'dj-first') {
+    setLoading(1, true);                                   // the DJ was quicker: Engine is loading before the keeper asks
+    engineQueue.push([clock + 600, () => { engineLoad(1, N1, 60); setLoading(1, false) }]);
+} else {
+    advance(60);
+    assert.equal(loads.length, 1, 'the keeper\'s load is out');
+    if (how === 'unload-notice') djReload(1, N1, 30);      // the review's repro
+    else { setLoading(1, false); setLoading(1, true); engineQueue.push([clock + 100, () => { engineLoad(1, N1, 60); setLoading(1, false) }]) }
+}
+advance(4000);
+assert.equal(d1('Track/SetSongPosition').sets, 0, 'the keeper moved the DJ\'s load');
+assert.equal(posS(1), 0, 'at the start, where Engine put it: ' + posS(1));
+assert.equal(loadedNet(1), N1);
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+assert.ok(!logs.some(l => /restored/.test(l) && !/not restored/.test(l)), 'no restore line: ' + JSON.stringify(logs));
+assert.deepEqual(logs, ['EngineX line keep: deck 1 not restored: a track was loaded on the deck while the restore was on its way']);
+assert.equal(loads.length, how === 'dj-first' ? 0 : 1, 'the keeper loads at most once');
 """ % how)
 
     def test_hot_cue_below_one_second_is_left_alone(self):
