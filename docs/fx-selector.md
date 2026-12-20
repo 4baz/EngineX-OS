@@ -28,6 +28,32 @@ The original beat choices, verified through the native BEAT actions and paramete
 
 A timeout can still race a command already being processed: expiry and removal prevent unread stale requests, but do not prove cancellation after the worker has begun applying a reused route. A complete two-phase commit is deferred. Also, the native destructor hook clears cached handlers, but its serialization with a concurrent native Mix restoration still needs hardware/thread evidence; the NULL-owner guard alone does not establish lifetime safety.
 
+## Route state machine (#502)
+
+Several FX units can expose one native ChannelDJFx owner (the shared carrier on SC LIVE 4 JP21 and the other shared-single boards): one Flanger instance, one pair of processor buffers, one stock Mix. Whether that stock Mix holds unity is a fact about the owner, so it must move with the owner, not stay with the route that set it. Every route flag changes only in `tools/ui-mod/fx_selector.h`; `engine_ui_hook.c` supplies the native operations (`struct sc_pfx_native`: carrier lookup, active-effect check, the original Mix target, buffer addresses, Rate and FilterCutoff caches) and forwards what the header decides.
+
+Route words: `route` (generation and mode, written by the polling worker), the challenge words, `owner` (the owner proven by the latest completed challenge of this selection), `bound`/`effect`/`input_a`/`input_b` (the binding the audio callback matches), `native_owner`/`mix_handler` (the owner and Mix handler this route last drove), `native_override` (this route has put unity into that owner's stock Mix and holds the user's Mix in `mix`) and `restore_mix` (ask the owner's audio callback to give the stock Mix back).
+
+Rules, checked after every step by `test_route_state_matrix`:
+
+- R1, one owner, one route: at most one route names an owner in `owner` or `native_owner`. The unit whose handshake completed last owns it.
+- R2, the override is the truth: `native_override` is 1 exactly while the stock Mix of `native_owner` holds unity because of this route. Unity is never left without a route that will give it back.
+- R3, restoration only when leaving PX: `restore_mix` is set only for a route that left PX (stock, re-armed, unbound) while holding the override, and never stays set on a route bound to its PX selection.
+- R4, one audible route: the audio callback renders PX only through the single bound route of its effect and buffers, and only while that route holds the override. Otherwise the stock effect plays at the user's Mix.
+
+| Event (thread) | Required result |
+| --- | --- |
+| PX on a unit already bound to its proven carrier (worker) | Mode changes in place; every other word unchanged; no stock gap |
+| PX or stock on an unbound unit, or stock on any unit (worker) | New generation, challenge armed for PX, `owner` and `bound` cleared; `native_owner`/`effect`/`mix_handler` kept; with the override held, `restore_mix` is set |
+| Handshake completes on owner O (event) | If the unit last drove another owner, that owner's stock Mix is restored now. Its own pending restoration is cancelled. Every other route naming O is retired: unbound, identities cleared, and an override it held moves to this route with the user's Mix (the carrier stays at unity, nothing restores stock Mix underneath). An alias's own open handshake stays open. Then the carrier is looked up: none means the moved unity is given back now and the unit stays stock; else the unit binds |
+| Normal Mix event on O (event) | The live route on O (bound, carrier active) records the value, takes the override and stock receives unity. Otherwise stock receives the value and every route naming O records it and drops override and restoration |
+| Audio callback of the carrier (audio) | Pending restorations for this effect are applied first (the stock Mix gets the recorded Mix once), then the single bound route renders PX if it holds the override, else stock renders |
+| Type change or switch on O (event) | Every override on O is restored at the event, then routes owned by O are unbound |
+| Owner destroyed (event) | All words naming it are cleared without calling it; an open handshake of a unit stays open for the next owner |
+| Off/on (event) | Reset epoch only |
+
+Same-unit PX -> stock Flanger -> PX before a callback therefore keeps the unity carrier and renders the new mode at once (before, the callback restored the stock Mix under the bound route). PX on unit A -> PX on unit B of the same owner moves the duty (before, the old alias's override was dropped without restoring and stock Flanger played at full wet until B's activation Mix). PX -> stock still restores the user's Mix on the next callback.
+
 ## Independently checked armhf details
 
 All addresses below are virtual offsets relative to the Engine PIE base.

@@ -3,6 +3,7 @@
  * Repeat with -fsanitize=address,undefined and -fsanitize=thread. */
 #define _GNU_SOURCE
 #include <math.h>
+#include <stddef.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -336,6 +337,405 @@ static void test_shared_carrier_aliases(void) {
     puts("test_shared_carrier_aliases PASS (increasing,decreasing,reselect,mix-restore,stock-transition)");
 }
 
+/* ---------------------------------------------------------------------------
+ * #502 route state machine: transition matrix. Test doubles of the hook's
+ * native operations sit in front of a physical model of each ChannelDJFx owner
+ * (the value its stock Mix holds, the user's Mix, whether Flanger is its active
+ * effect, which object version is alive). Every event goes through the same
+ * fx_selector.h entry points engine_ui_hook.c calls, in the same order. After
+ * every step the rules R1-R4 of fx_selector.h are checked, and at every audio
+ * callback also the route sc_pfx_enter_input() returns and what the deck plays:
+ * PX only through the latest claim and with the stock Mix at unity, otherwise
+ * stock at the user's Mix (no double wet/dry, no full-wet stock Flanger). The
+ * matrix runs every sequence of TM_DEPTH events from several seed states.
+ * ------------------------------------------------------------------------- */
+#define TM_UNITS 3
+#define TM_OWNERS 2
+#define TM_VERSIONS 16
+enum { TM_ARM, TM_HS, TM_MIX, TM_TYPE, TM_CB, TM_DESTROY, TM_REASSIGN, TM_CARRIER };
+struct tm_event { unsigned char kind, a, b; };
+struct tm_model {
+    unsigned ver[TM_OWNERS], stock[TM_OWNERS], user[TM_OWNERS];
+    int flanger[TM_OWNERS], carrierless[TM_OWNERS], claim[TM_OWNERS];
+    int map[TM_UNITS], open[TM_UNITS];
+    unsigned sel[TM_UNITS], ca[TM_UNITS], cb[TM_UNITS];
+    unsigned arms, mixes, stock_calls;
+};
+struct tm_snap {
+    struct tm_model m;
+    unsigned char routes[SC_PFX_UNITS][offsetof(struct sc_pfx_route, dsp)];
+};
+static struct tm_model tm;
+static char tm_owner_mem[TM_OWNERS][TM_VERSIONS], tm_effect_mem[TM_OWNERS][TM_VERSIONS];
+static char tm_handler_mem[TM_OWNERS][TM_VERSIONS];
+static void *tm_buf_mem[TM_OWNERS][TM_VERSIONS][2];
+static struct tm_event tm_trace[64];
+static unsigned tm_trace_n, tm_printed;
+static unsigned long tm_nodes, tm_bad;
+
+static void tm_print_trace(void) {
+    static const char *mode[] = {"stock", "px1", "px2"};
+    for (unsigned i = 0; i < tm_trace_n; ++i) {
+        struct tm_event e = tm_trace[i];
+        switch (e.kind) {
+        case TM_ARM: fprintf(stderr, " arm(u%u,%s)", e.a, mode[e.b]); break;
+        case TM_HS: fprintf(stderr, " handshake(u%u)", e.a); break;
+        case TM_MIX: fprintf(stderr, " mix(%c)", 'A' + e.a); break;
+        case TM_TYPE: fprintf(stderr, " type(%c,%s)", 'A' + e.a, e.b ? "Flanger" : "other"); break;
+        case TM_CB: fprintf(stderr, " callback(%c)", 'A' + e.a); break;
+        case TM_DESTROY: fprintf(stderr, " destroy(%c)", 'A' + e.a); break;
+        case TM_REASSIGN: fprintf(stderr, " reassign(u%u)", e.a); break;
+        default: fprintf(stderr, " carrier-lost(%c)", 'A' + e.a); break;
+        }
+    }
+    fputc('\n', stderr);
+}
+/* One example sequence per failing check, then a count per check. */
+static struct { int line; unsigned long count; } tm_lines[48];
+static void tm_fail(int line, const char *what) {
+    ++tm_bad;
+    unsigned i = 0;
+    while (i < tm_printed && tm_lines[i].line != line) ++i;
+    if (i == tm_printed) {
+        if (tm_printed == sizeof tm_lines / sizeof tm_lines[0]) return;
+        tm_lines[tm_printed++].line = line;
+        fprintf(stderr, "matrix %d: %s after", line, what);
+        tm_print_trace();
+    }
+    ++tm_lines[i].count;
+}
+#define TM_CHECK(x) do { if (!(x)) tm_fail(__LINE__, #x); } while (0)
+#define TM_LOAD(p) __atomic_load_n(&(p), __ATOMIC_ACQUIRE)
+
+static int tm_find(const void *p, char (*mem)[TM_VERSIONS], unsigned *ver) {
+    for (int o = 0; o < TM_OWNERS; ++o)
+        for (unsigned v = 0; v < TM_VERSIONS; ++v)
+            if (p == &mem[o][v]) { *ver = v; return o; }
+    return -1;
+}
+static void *tm_owner(int o) { return &tm_owner_mem[o][tm.ver[o]]; }
+static void *tm_effect(int o) { return &tm_effect_mem[o][tm.ver[o]]; }
+static void *tm_handler(int o) { return &tm_handler_mem[o][tm.ver[o]]; }
+static void *tm_buffers(int o) { return &tm_buf_mem[o][tm.ver[o]][0]; }
+static int tm_live(struct sc_pfx_route *r) {
+    unsigned route = TM_LOAD(r->route), bound = TM_LOAD(r->bound);
+    return (route & 7) && bound && !((bound ^ route) & ~7u);
+}
+
+/* Test doubles of px_carrier, px_is_carrier, px_stock_mix and px_inputs. */
+static void *tm_carrier(void *owner) {
+    unsigned v; int o = tm_find(owner, tm_owner_mem, &v);
+    return o < 0 || tm.carrierless[o] ? NULL : &tm_effect_mem[o][v];
+}
+static int tm_carrier_active(void *owner) {
+    unsigned v; int o = tm_find(owner, tm_owner_mem, &v);
+    return o >= 0 && v == tm.ver[o] && tm.flanger[o];
+}
+static void tm_stock_mix(void *handler, unsigned mix) {
+    unsigned v; int o = tm_find(handler, tm_handler_mem, &v);
+    TM_CHECK(o >= 0 && v == tm.ver[o]); /* never into a destroyed owner */
+    if (o >= 0 && v == tm.ver[o]) tm.stock[o] = mix;
+    ++tm.stock_calls;
+}
+static void tm_inputs(void *owner, void **a, void **b) {
+    unsigned v; int o = tm_find(owner, tm_owner_mem, &v);
+    *a = o < 0 ? NULL : &tm_buf_mem[o][v][0];
+    *b = o < 0 ? NULL : &tm_buf_mem[o][v][1];
+}
+static float tm_neutral(void *owner) { (void)owner; return 0.5f; }
+static const struct sc_pfx_native tm_native = {
+    tm_carrier, tm_carrier_active, tm_stock_mix, tm_inputs, tm_neutral, tm_neutral
+};
+
+/* engine_ui_hook.c dsp_finite_event(DSP_MIX): forward what the header decides. */
+static int tm_mix_event(int o, float value) {
+    struct sc_pfx_route *live;
+    int forward = sc_pfx_mix_dispatch(tm_owner(o), tm_handler(o), value, &tm_native, &live);
+    if (forward == SC_PFX_MIX_UNITY) {
+        tm.stock[o] = sc_pfx_bits(1.0f);
+        sc_pfx_mix_unity_applied(live);
+    } else if (forward == SC_PFX_MIX_STOCK) tm.stock[o] = sc_pfx_bits(value);
+    return forward;
+}
+
+static void tm_challenge(unsigned u, int second) {
+    int o = tm.map[u];
+    unsigned bits = second ? tm.cb[u] : tm.ca[u];
+    int forward = tm_mix_event(o, sc_pfx_float(bits));
+    if (forward != SC_PFX_MIX_CONSUMED) tm.user[o] = bits; /* it reached stock Mix like a knob value */
+    if (!tm.open[u]) { TM_CHECK(forward != SC_PFX_MIX_CONSUMED); return; }
+    TM_CHECK(forward == SC_PFX_MIX_CONSUMED); /* an open handshake is never leaked to stock Mix */
+    if (!second) return;
+    for (int p = 0; p < TM_OWNERS; ++p) if (tm.claim[p] == (int)u) tm.claim[p] = -1;
+    tm.claim[o] = tm.carrierless[o] ? -1 : (int)u; /* the latest completed challenge owns the owner */
+    tm.open[u] = 0;
+}
+
+/* engine_ui_hook.c hook_flanger on the owner's carrier and first buffer array. */
+static void tm_callback(int o) {
+    if (!tm.flanger[o]) return; /* another stock effect: no Flanger process call */
+    void *effect = tm_effect(o), *buffers = tm_buffers(o);
+    sc_pfx_restore_pending(effect, &tm_native);
+    unsigned candidates = 0;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        if (tm_live(r) && TM_LOAD(r->effect) == effect &&
+            (TM_LOAD(r->input_a) == buffers || TM_LOAD(r->input_b) == buffers)) ++candidates;
+    }
+    TM_CHECK(candidates <= 1); /* R4: never two bound routes for one carrier */
+    unsigned mode = 0;
+    struct sc_pfx_route *r = sc_pfx_enter_input(effect, buffers, &mode);
+    int want = tm.claim[o];
+    if (want >= 0) TM_CHECK(r == &sc_pfx_routes[want] && mode == tm.sel[want]); /* latest claim wins */
+    else TM_CHECK(!r); /* no stale route renders */
+    if (r && TM_LOAD(r->native_override)) {
+        TM_CHECK(tm.stock[o] == sc_pfx_bits(1.0f)); /* PX renders: no second stock Wet/Dry */
+        TM_CHECK(TM_LOAD(r->mix) == tm.user[o]);
+    } else {
+        TM_CHECK(tm.stock[o] == tm.user[o]); /* stock renders at the user's Mix, never full wet */
+    }
+    if (r) sc_pfx_leave(r);
+}
+
+static void tm_rules(void) {
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        void *own = TM_LOAD(r->owner), *nat = TM_LOAD(r->native_owner);
+        TM_CHECK(!own || nat == own); /* a claimed route names its native owner */
+        for (unsigned j = 0; j < SC_PFX_UNITS; ++j) {
+            if (j == i) continue;
+            void *jo = TM_LOAD(sc_pfx_routes[j].owner), *jn = TM_LOAD(sc_pfx_routes[j].native_owner);
+            TM_CHECK(!own || (jo != own && jn != own)); /* R1 */
+            TM_CHECK(!nat || (jo != nat && jn != nat)); /* R1 */
+        }
+        int live = tm_live(r);
+        unsigned override = TM_LOAD(r->native_override), restore = TM_LOAD(r->restore_mix);
+        TM_CHECK(!restore || (override && !live)); /* R3: never a restoration under a bound PX route */
+        TM_CHECK(!override || live || restore);    /* R2/R3: unity is never left unscheduled */
+        if (override) {
+            int found = 0;
+            for (int o = 0; o < TM_OWNERS; ++o) if (nat == tm_owner(o)) found = 1;
+            TM_CHECK(found); /* the override names a live owner */
+        }
+    }
+    for (int o = 0; o < TM_OWNERS; ++o) {
+        unsigned holders = 0;
+        for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+            struct sc_pfx_route *r = &sc_pfx_routes[i];
+            if (!TM_LOAD(r->native_override) || TM_LOAD(r->native_owner) != tm_owner(o)) continue;
+            ++holders;
+            TM_CHECK(TM_LOAD(r->mix) == tm.user[o]);
+            TM_CHECK(TM_LOAD(r->effect) == tm_effect(o)); /* the callback can find it */
+            TM_CHECK(TM_LOAD(r->mix_handler) == tm_handler(o));
+        }
+        TM_CHECK(holders <= 1);
+        TM_CHECK(tm.stock[o] == (holders ? sc_pfx_bits(1.0f) : tm.user[o])); /* R2 */
+        TM_CHECK(tm.flanger[o] || !holders); /* another stock effect never runs at unity */
+    }
+}
+
+static void tm_step(struct tm_event e) {
+    tm_trace[tm_trace_n++] = e;
+    switch (e.kind) {
+    case TM_ARM: {
+        unsigned u = e.a, m = e.b;
+        int bound = 0;
+        for (int o = 0; o < TM_OWNERS; ++o) if (tm.claim[o] == (int)u) bound = 1;
+        int fast = m && tm.sel[u] && bound;
+        ++tm.arms;
+        unsigned a = 0x35800000u | ((tm.arms & 0xffffu) << 3) | u;
+        unsigned b = 0x36000000u | ((tm.arms & 0xffffu) << 3) | u;
+        TM_CHECK(sc_pfx_arm(u, m, a, b) == fast);
+        tm.sel[u] = m;
+        if (!fast) {
+            for (int o = 0; o < TM_OWNERS; ++o) if (tm.claim[o] == (int)u) tm.claim[o] = -1;
+            tm.open[u] = m != 0;
+            tm.ca[u] = a; tm.cb[u] = b;
+        }
+        break;
+    }
+    case TM_HS: tm_challenge(e.a, 0); tm_challenge(e.a, 1); break;
+    case TM_MIX: {
+        float value = 0.2f * (float)(1 + tm.mixes++ % 4);
+        tm.user[e.a] = sc_pfx_bits(value);
+        int want = tm.claim[e.a] >= 0 && tm.flanger[e.a] ? SC_PFX_MIX_UNITY : SC_PFX_MIX_STOCK;
+        TM_CHECK(tm_mix_event(e.a, value) == want);
+        break;
+    }
+    case TM_TYPE: /* engine_ui_hook.c dsp_transition(DSP_CHANGE / DSP_SWITCH) */
+        sc_pfx_restore_owner(tm_owner(e.a), &tm_native);
+        sc_pfx_unbind_owner(tm_owner(e.a));
+        tm.flanger[e.a] = e.b;
+        tm.claim[e.a] = -1;
+        break;
+    case TM_CB: tm_callback(e.a); break;
+    case TM_DESTROY: /* engine_ui_hook.c hook_px_destroy, then a new owner object */
+        sc_pfx_forget_owner(tm_owner(e.a));
+        tm.ver[e.a] = (tm.ver[e.a] + 1) % TM_VERSIONS;
+        tm.stock[e.a] = tm.user[e.a];
+        tm.flanger[e.a] = 1;
+        tm.carrierless[e.a] = 0;
+        tm.claim[e.a] = -1;
+        break;
+    case TM_REASSIGN: tm.map[e.a] ^= 1; break;
+    default: tm.carrierless[e.a] ^= 1; break;
+    }
+    tm_rules();
+}
+
+static void tm_reset(void) {
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) memset(&sc_pfx_routes[i], 0, offsetof(struct sc_pfx_route, dsp));
+    memset(&tm, 0, sizeof tm);
+    tm.map[0] = 0; tm.map[1] = 0; tm.map[2] = 1; /* units 0 and 1 are aliases of owner A */
+    for (int o = 0; o < TM_OWNERS; ++o) {
+        tm.flanger[o] = 1;
+        tm.stock[o] = tm.user[o] = sc_pfx_bits(0.5f);
+        tm.claim[o] = -1;
+    }
+    tm_trace_n = 0;
+}
+static void tm_save(struct tm_snap *s) {
+    s->m = tm;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) memcpy(s->routes[i], &sc_pfx_routes[i], sizeof s->routes[i]);
+}
+static void tm_load(const struct tm_snap *s) {
+    tm = s->m;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) memcpy(&sc_pfx_routes[i], s->routes[i], sizeof s->routes[i]);
+}
+
+#define EV(k, x, y) ((struct tm_event){ (unsigned char)(k), (unsigned char)(x), (unsigned char)(y) })
+static const struct tm_event *tm_alphabet;
+static unsigned tm_alphabet_n;
+static void tm_dfs(unsigned depth) {
+    struct tm_snap snap;
+    unsigned trace = tm_trace_n;
+    tm_save(&snap);
+    for (unsigned e = 0; e < tm_alphabet_n; ++e) {
+        tm_step(tm_alphabet[e]);
+        ++tm_nodes;
+        if (depth > 1) tm_dfs(depth - 1);
+        tm_load(&snap);
+        tm_trace_n = trace;
+    }
+}
+static void tm_run(const struct tm_event *ev, unsigned n) { for (unsigned i = 0; i < n; ++i) tm_step(ev[i]); }
+#define TM_RUN(...) do { const struct tm_event ev_[] = { __VA_ARGS__ }; tm_run(ev_, sizeof ev_ / sizeof ev_[0]); } while (0)
+#define ARM(u, m) EV(TM_ARM, u, m)
+#define HS(u) EV(TM_HS, u, 0)
+#define MIX(o) EV(TM_MIX, o, 0)
+#define TYPE(o, f) EV(TM_TYPE, o, f)
+#define CB(o) EV(TM_CB, o, 0)
+#define DESTROY(o) EV(TM_DESTROY, o, 0)
+#define REASSIGN(u) EV(TM_REASSIGN, u, 0)
+#define CARRIER(o) EV(TM_CARRIER, o, 0)
+
+static void test_route_state_matrix(void) {
+    enum { A = 0, B = 1, STOCK = 0, PX1 = 1, PX2 = 2 };
+    struct sc_pfx_route *r0 = &sc_pfx_routes[0], *r1 = &sc_pfx_routes[1];
+    unsigned calls;
+    /* Same unit, PX -> stock Flanger -> PX before any callback: the new route
+     * keeps the unity carrier; nothing restores stock Mix underneath it. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK));
+    TM_CHECK(TM_LOAD(r0->restore_mix) && TM_LOAD(r0->native_override)); /* PX -> stock keeps its restoration */
+    TM_RUN(ARM(0, PX2), HS(0));
+    TM_CHECK(tm_live(r0) && !TM_LOAD(r0->restore_mix) && TM_LOAD(r0->native_override));
+    calls = tm.stock_calls;
+    TM_RUN(CB(A));
+    TM_CHECK(tm.stock_calls == calls);
+    TM_RUN(MIX(A), CB(A));
+    /* PX -> stock Flanger: the callback still restores the stock Mix. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK), CB(A));
+    TM_CHECK(!TM_LOAD(r0->restore_mix) && !TM_LOAD(r0->native_override) && tm.stock[A] == tm.user[A]);
+    /* Rapid PX -> stock -> PX -> stock before any callback: still restored. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK), ARM(0, PX2), HS(0), ARM(0, STOCK));
+    TM_CHECK(TM_LOAD(r0->restore_mix) && TM_LOAD(r0->native_override));
+    TM_RUN(CB(A));
+    TM_CHECK(tm.stock[A] == tm.user[A]);
+    /* Another unit on the same owner, activation Mix late (#502): the old alias
+     * is retired and its unity duty moves; no full-wet stock Flanger burst. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(1, PX2), HS(1));
+    TM_CHECK(!TM_LOAD(r0->owner) && !TM_LOAD(r0->native_owner) && !TM_LOAD(r0->effect) && !TM_LOAD(r0->bound));
+    TM_CHECK(!TM_LOAD(r0->native_override) && !TM_LOAD(r0->restore_mix));
+    TM_CHECK(tm_live(r1) && TM_LOAD(r1->native_override) && !TM_LOAD(r1->restore_mix));
+    TM_RUN(CB(A), MIX(A), CB(A));
+    /* Another unit after a stock transition: the pending restoration moves too. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK), ARM(1, PX2), HS(1), CB(A));
+    TM_CHECK(!TM_LOAD(r0->restore_mix) && !TM_LOAD(r0->native_owner));
+    /* Late normal Mix after the unit went back to stock. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), ARM(0, STOCK), MIX(A), CB(A), ARM(0, PX1), HS(0), ARM(1, PX2), HS(1), MIX(A), CB(A));
+    /* Unit reassigned to another owner: the old owner gets its Mix back now. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), REASSIGN(0), ARM(0, STOCK), ARM(0, PX2), HS(0));
+    TM_CHECK(tm.stock[A] == tm.user[A] && TM_LOAD(r0->owner) == tm_owner(B));
+    TM_RUN(CB(A), CB(B), MIX(B), CB(B));
+    /* Owner destroyed with a restoration pending: nothing reaches the dead owner. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK), DESTROY(A), CB(A), ARM(0, PX1), HS(0), MIX(A), CB(A));
+    /* Carrier type change: restored at the event, a later PX selection is fresh. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), TYPE(A, 0), ARM(0, STOCK), TYPE(A, 1), ARM(0, PX2), HS(0), CB(A), MIX(A), CB(A));
+    /* A claim without a unique carrier gives the moved unity back at once. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), CARRIER(A), ARM(1, PX2), HS(1));
+    TM_CHECK(!tm_live(r1) && !TM_LOAD(r1->native_override) && tm.stock[A] == tm.user[A]);
+    TM_RUN(CB(A));
+    /* A newer selection still open on an alias is not cancelled by a claim:
+     * its handshake is consumed (never leaked to stock Mix) and wins. */
+    tm_reset();
+    TM_RUN(ARM(1, PX1), HS(1), MIX(A), ARM(1, STOCK), CB(A), ARM(1, PX2), ARM(0, PX1), HS(0), HS(1), CB(A));
+    TM_CHECK(tm_live(r1) && !TM_LOAD(r0->bound));
+
+    /* Exhaustive orders from seed states. */
+    const struct tm_event alphabet[] = {
+        ARM(0, STOCK), ARM(0, PX1), ARM(0, PX2), ARM(1, STOCK), ARM(1, PX1), ARM(1, PX2),
+        ARM(2, STOCK), ARM(2, PX1), ARM(2, PX2), HS(0), HS(1), HS(2), MIX(A), MIX(B),
+        TYPE(A, 0), TYPE(A, 1), TYPE(B, 0), TYPE(B, 1), CB(A), CB(B), DESTROY(A), DESTROY(B),
+        REASSIGN(0), REASSIGN(1), REASSIGN(2), CARRIER(A), CARRIER(B)
+    };
+#if defined(__SANITIZE_THREAD__)
+    const unsigned depth = 3;
+#else
+    const unsigned depth = 4;
+#endif
+    tm_alphabet = alphabet;
+    tm_alphabet_n = sizeof alphabet / sizeof alphabet[0];
+    unsigned seeds = 0;
+    for (unsigned seed = 0; seed < 8; ++seed, ++seeds) {
+        tm_reset();
+        switch (seed) {
+        case 0: break;                                                   /* nothing selected */
+        case 1: TM_RUN(ARM(0, PX1), HS(0), MIX(A)); break;               /* PX live on unit 0 */
+        case 2: TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK)); break; /* restoration pending */
+        case 3: TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(1, PX2), HS(1)); break; /* alias claimed, Mix late */
+        case 4: TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(2, PX2), HS(2), MIX(B)); break; /* two owners live */
+        case 5: TM_RUN(ARM(0, PX1), HS(0), MIX(A), REASSIGN(0)); break;  /* unit moved, route on A */
+        case 6: TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK), ARM(0, PX2)); break; /* re-armed, pending */
+        default: TM_RUN(ARM(0, PX1), ARM(1, PX2)); break;                /* two open handshakes */
+        }
+        tm_dfs(depth);
+    }
+    tm_reset();
+    for (unsigned i = 0; i < tm_printed; ++i)
+        fprintf(stderr, "matrix check line %d failed %lu times\n", tm_lines[i].line, tm_lines[i].count);
+    if (tm_bad) failures += tm_bad > 100000 ? 100000 : (int)tm_bad;
+    printf("test_route_state_matrix %s (scenarios=13 seeds=%u depth=%u events=%u nodes=%lu failed_checks=%lu)\n",
+           tm_bad ? "FAIL" : "PASS", seeds, depth, tm_alphabet_n, tm_nodes, tm_bad);
+}
+#undef ARM
+#undef HS
+#undef MIX
+#undef TYPE
+#undef CB
+#undef DESTROY
+#undef REASSIGN
+#undef CARRIER
+
 static void test_null_owner(void) {
     int owner, effect;
     unsigned mode = 0;
@@ -494,7 +894,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
 
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
-    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_null_owner(); test_concurrent_routes();
+    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_null_owner(); test_concurrent_routes();
     test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));

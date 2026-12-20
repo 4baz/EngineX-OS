@@ -4431,23 +4431,21 @@ static int px_is_carrier(void *owner) {
     return length == 7 && name && !memcmp(name, "Flanger", 7);
 }
 
-static void px_restore(struct sc_pfx_route *r) {
-    if (!__atomic_exchange_n(&r->native_override, 0, __ATOMIC_ACQ_REL)) return;
-    void *h = __atomic_load_n(&r->mix_handler, __ATOMIC_ACQUIRE);
-    if (!h) return;
+/* Native operations for the route state machine in fx_selector.h. */
+static void px_stock_mix(void *handler, unsigned mix) {
     unsigned char event[16] = {0};
-    unsigned mix = __atomic_load_n(&r->mix, __ATOMIC_ACQUIRE);
     memcpy(event + 0x0c, &mix, 4);
-    ((dsp_event_fn)dsp_originals[DSP_MIX])(h, event);
-    __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
+    ((dsp_event_fn)dsp_originals[DSP_MIX])(handler, event);
 }
 
-static void px_restore_owner(void *owner) {
-    if (!owner) return;
-    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-        if (__atomic_load_n(&sc_pfx_routes[i].native_owner, __ATOMIC_ACQUIRE) == owner)
-            px_restore(&sc_pfx_routes[i]);
+static void px_inputs(void *owner, void **a, void **b) {
+    *a = (char *)owner + 0x30 + 0xf8;
+    *b = (char *)owner + 0x160 + 0xf8;
 }
+
+static const struct sc_pfx_native px_native = {
+    px_carrier, px_is_carrier, px_stock_mix, px_inputs, px_rate_value, px_bands_value
+};
 #endif
 
 static void *dsp_bound_owner(void *handler) {
@@ -4523,7 +4521,7 @@ static void hook_px_set_param(void *obj, int id, float value) {
 static void dsp_transition(unsigned slot, uint32_t kind, void *handler, const void *event) {
 #if !defined(__aarch64__)
     if (fx_selector_supported && (slot == DSP_SWITCH || slot == DSP_CHANGE)) {
-        px_restore_owner(dsp_bound_owner(handler));
+        sc_pfx_restore_owner(dsp_bound_owner(handler), &px_native);
         sc_pfx_unbind_owner(dsp_bound_owner(handler));
     }
 #endif
@@ -4561,60 +4559,27 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
 #if !defined(__aarch64__)
         if (fx_selector_supported && (slot == DSP_MIX || slot == DSP_PARAMETER)) {
             void *owner = dsp_bound_owner(handler);
-            if (slot == DSP_MIX && sc_pfx_challenge(owner, value)) {
-                for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-                    struct sc_pfx_route *r = &sc_pfx_routes[i];
-                    if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
-                    void *carrier = px_carrier(owner);
-                    if (!carrier) { sc_pfx_unbind_owner(owner); break; }
-                    __atomic_store_n(&r->mix_handler, handler, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->native_owner, owner, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->input_a, (char *)owner + 0x30 + 0xf8, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->input_b, (char *)owner + 0x160 + 0xf8, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->time, sc_pfx_bits(px_rate_value(owner)), __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->bands, sc_pfx_bits(px_bands_value(owner)), __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->bands_set, 1, __ATOMIC_RELEASE);
-                    sc_pfx_bind(i, owner, carrier);
+            if (slot == DSP_MIX) {
+                /* fx_selector.h decides; this only forwards to stock Mix. */
+                struct sc_pfx_route *live;
+                int forward = sc_pfx_mix_dispatch(owner, handler, value, &px_native, &live);
+                if (forward == SC_PFX_MIX_CONSUMED) return;
+                if (forward == SC_PFX_MIX_UNITY) {
+                    unsigned char copy[16];
+                    const float one = 1.0f;
+                    memcpy(copy, event, sizeof copy);
+                    memcpy(copy + 0x0c, &one, 4);
+                    // Our DSP owns Wet/Dry. Keep the stock carrier's surrounding
+                    // processor at unity, avoiding a second application of Mix.
+                    ((dsp_event_fn)dsp_originals[slot])(handler, copy);
+                    sc_pfx_mix_unity_applied(live);
+                    return;
                 }
-                return;
-            }
-            int target_parameter = 1;
-            if (slot == DSP_PARAMETER) {
+            } else {
                 const char *name = NULL; uint32_t length;
                 memcpy(&name, (const char *)event + 8, 4);
                 memcpy(&length, (const char *)event + 12, 4);
-                target_parameter = length == 7 && name && !memcmp(name, "Flanger", 7);
-            }
-            if (target_parameter) sc_pfx_control(owner, slot == DSP_MIX ? 0 : 1, value);
-            if (slot == DSP_MIX) for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-                struct sc_pfx_route *r = &sc_pfx_routes[i];
-                if (__atomic_load_n(&r->native_owner, __ATOMIC_ACQUIRE) != owner) continue;
-                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7) ||
-                    !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE)) {
-                    __atomic_store_n(&r->mix, sc_pfx_bits(value), __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->native_override, 0, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
-                }
-            }
-            if (slot == DSP_MIX) for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-                struct sc_pfx_route *r = &sc_pfx_routes[i];
-                if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
-                unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
-                if (!(route & 7) || !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE) || !px_is_carrier(owner)) continue;
-                unsigned char copy[16];
-                const float one = 1.0f;
-                memcpy(copy, event, sizeof copy);
-                memcpy(copy + 0x0c, &one, 4);
-                __atomic_store_n(&r->mix_handler, handler, __ATOMIC_RELEASE);
-                __atomic_store_n(&r->native_owner, owner, __ATOMIC_RELEASE);
-                sc_pfx_activate(r);
-                // Our DSP owns Wet/Dry. Keep the stock carrier's surrounding
-                // processor at unity, avoiding a second application of Mix.
-                ((dsp_event_fn)dsp_originals[slot])(handler, copy);
-                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7) ||
-                    !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE))
-                    __atomic_store_n(&r->restore_mix, 1, __ATOMIC_RELEASE);
-                return;
+                if (length == 7 && name && !memcmp(name, "Flanger", 7)) sc_pfx_control(owner, 1, value);
             }
         }
 #endif
@@ -4693,11 +4658,7 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
     {
         // A disabled mapping can still have a deferred stock-Mix restoration.
         // This executes on the original DSP thread, never the polling worker.
-        for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-            struct sc_pfx_route *r = &sc_pfx_routes[i];
-            if (__atomic_load_n(&r->effect, __ATOMIC_ACQUIRE) == self &&
-                __atomic_exchange_n(&r->restore_mix, 0, __ATOMIC_ACQ_REL)) px_restore(r);
-        }
+        sc_pfx_restore_pending(self, &px_native);
         unsigned mode;
         struct sc_pfx_route *r = channels == 2 && input && input[0] && input[1] ? sc_pfx_enter_input(self, (void *)input, &mode) : NULL;
         if (r) {

@@ -336,6 +336,118 @@ static void test_px_bands_render(void) {
     puts("test_px_bands_render PASS (LPF cuts highs, HPF cuts lows, 0.5 bypasses)");
 }
 
+/* #502: the route state machine through the production entry points: the
+ * stock MIX dispatcher hook (challenges, activation, unity), the Type change
+ * hook and the Flanger process hook, on one native owner shared by two units.
+ * The fake owner has the verified armhf layout (vtable, EffectCollection at
+ * +0x28, active effect name at +0x294, processor buffer arrays at +0x128). */
+static unsigned e2e_mix_calls, e2e_stock_renders;
+static float e2e_stock_mix;
+static void e2e_mix_original(void *handler, const void *event) {
+    (void)handler;
+    memcpy(&e2e_stock_mix, (const char *)event + 0x0c, 4);
+    ++e2e_mix_calls;
+}
+static void e2e_flanger_original(void *self, float *const *in, int channels, uint32_t frames) {
+    (void)self; (void)in; (void)frames;
+    assert(channels == 2);
+    ++e2e_stock_renders;
+}
+static void e2e_mix(void *handler, float value) {
+    unsigned char event[64] = {0};
+    memcpy(event + 0x0c, &value, 4);
+    hook_fx_mix(handler, event);
+}
+static void e2e_select(void *handler, unsigned unit, unsigned mode, unsigned serial) {
+    unsigned a = 0x35800000u | (serial << 3) | unit, b = 0x36000000u | (serial << 3) | unit;
+    assert(!sc_pfx_arm(unit, mode, a, b)); /* polling worker, then the QML handshake */
+    if (mode) sc_pfx_instance_prepare(&sc_pfx_routes[unit].dsp);
+    unsigned calls = e2e_mix_calls;
+    e2e_mix(handler, sc_pfx_float(a));
+    e2e_mix(handler, sc_pfx_float(b));
+    assert(e2e_mix_calls == calls); /* consumed, never reached stock Mix */
+}
+static void e2e_render(void *effect, float *const *buffers) {
+    hook_flanger(effect, buffers, (float *const *)2, 128);
+}
+static void test_px_route_hook_e2e(void) {
+    static uint32_t owner_vtable[4], effect_vtable[4], collection[3], effect_slot;
+    static unsigned char owner[0x2a0] __attribute__((aligned(8))), effect[0x30] __attribute__((aligned(8)));
+    static unsigned char handler[24] __attribute__((aligned(8)));
+    static const char flanger[] = "Flanger";
+    static float l[128], r[128];
+    uint32_t word; unsigned length = 7;
+    void *saved_flanger = dsp_originals[DSP_FLANGER];
+    uintptr_t base = px_engine_base, vt_rva = px_vtable_rva, fl_rva = px_flanger_rva;
+    px_engine_base = 0; px_vtable_rva = (uintptr_t)owner_vtable; px_flanger_rva = 0x1234;
+    effect_vtable[2] = 0x1234;
+    word = (uint32_t)(uintptr_t)owner_vtable; memcpy(owner, &word, 4);
+    word = (uint32_t)(uintptr_t)collection; memcpy(owner + 0x28, &word, 4);
+    word = (uint32_t)(uintptr_t)flanger; memcpy(owner + 0x294, &word, 4); memcpy(owner + 0x298, &length, 4);
+    effect_slot = (uint32_t)(uintptr_t)effect;
+    collection[1] = (uint32_t)(uintptr_t)&effect_slot; collection[2] = collection[1] + 4;
+    word = (uint32_t)(uintptr_t)effect_vtable; memcpy(effect, &word, 4);
+    word = (uint32_t)(uintptr_t)flanger; memcpy(effect + 0x28, &word, 4); memcpy(effect + 0x2c, &length, 4);
+    word = (uint32_t)(uintptr_t)owner; memcpy(handler + 0x0c, &word, 4);
+    float **buffers = (float **)(void *)(owner + 0x30 + 0xf8);
+    buffers[0] = l; buffers[1] = r;
+    assert(px_carrier(owner) == effect && px_is_carrier(owner));
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    memset(px_rates, 0, sizeof px_rates); memset(px_bands, 0, sizeof px_bands);
+    dsp_originals[DSP_MIX] = (void *)e2e_mix_original;
+    dsp_originals[DSP_FLANGER] = (void *)e2e_flanger_original;
+    dsp_originals[DSP_CHANGE] = (void *)transition_original;
+    fx_selector_supported = 1;
+    e2e_mix_calls = e2e_stock_renders = 0;
+
+    /* PX on unit 1, activated by the normal Mix event: stock Mix at unity. */
+    e2e_select(handler, 0, SC_PFX_SPIRAL, 1);
+    e2e_mix(handler, 0.6f);
+    assert(e2e_stock_mix == 1.0f && e2e_mix_calls == 1);
+    e2e_render(effect, buffers);
+    assert(e2e_stock_renders == 0);
+    /* Same unit, PX -> stock Flanger -> PX before the callback runs: no stock
+     * Mix is restored underneath the new route and PX renders at once. */
+    assert(!sc_pfx_arm(0, 0, 0, 0));
+    e2e_select(handler, 0, SC_PFX_DUB_ECHO, 2);
+    e2e_render(effect, buffers);
+    assert(e2e_mix_calls == 1 && e2e_stock_mix == 1.0f && e2e_stock_renders == 0);
+    e2e_mix(handler, 0.7f);
+    assert(e2e_stock_mix == 1.0f && sc_pfx_float(sc_pfx_routes[0].mix) == 0.7f);
+    /* PX -> stock Flanger: the callback restores the user's Mix exactly once. */
+    assert(!sc_pfx_arm(0, 0, 0, 0));
+    e2e_render(effect, buffers);
+    assert(e2e_stock_mix == 0.7f && e2e_mix_calls == 3 && e2e_stock_renders == 1);
+    e2e_render(effect, buffers);
+    assert(e2e_mix_calls == 3 && e2e_stock_renders == 2);
+    /* PX on unit 1, then unit 2 on the same owner (#502): one route, no
+     * full-wet stock Flanger before unit 2's activation Mix arrives. */
+    e2e_select(handler, 0, SC_PFX_SPIRAL, 3);
+    e2e_mix(handler, 0.7f);
+    assert(e2e_stock_mix == 1.0f);
+    unsigned renders = e2e_stock_renders, calls = e2e_mix_calls;
+    e2e_select(handler, 1, SC_PFX_SPACE, 4);
+    assert(!sc_pfx_routes[0].bound && !sc_pfx_routes[0].native_owner && sc_pfx_routes[1].native_override);
+    e2e_render(effect, buffers);
+    assert(e2e_stock_renders == renders && e2e_mix_calls == calls && e2e_stock_mix == 1.0f);
+    unsigned mode;
+    struct sc_pfx_route *route = sc_pfx_enter_input(effect, buffers, &mode);
+    assert(route == &sc_pfx_routes[1] && mode == SC_PFX_SPACE);
+    sc_pfx_leave(route);
+    /* Type change: the stock effect gets the user's Mix back at the event. */
+    unsigned char event[64] = {0};
+    hook_fx_change(handler, event);
+    assert(e2e_stock_mix == 0.7f && e2e_mix_calls == calls + 1 && !sc_pfx_routes[1].bound);
+    e2e_render(effect, buffers);
+    assert(e2e_stock_renders == renders + 1 && e2e_mix_calls == calls + 1);
+
+    fx_selector_supported = 0;
+    dsp_originals[DSP_FLANGER] = saved_flanger;
+    px_engine_base = base; px_vtable_rva = vt_rva; px_flanger_rva = fl_rva;
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    puts("test_px_route_hook_e2e PASS (same-unit stock->PX, PX->stock restore, shared alias, type change)");
+}
+
 int main(void) {
     int self;
     dsp_originals[DSP_FLANGER] = (void *)stock;
@@ -365,6 +477,7 @@ int main(void) {
     test_px_ms_render();
     test_px_bands_and_set_param();
     test_px_bands_render();
+    test_px_route_hook_e2e();
     puts("test_flanger_scope PASS; test_px_null_owner PASS");
     return 0;
 }
