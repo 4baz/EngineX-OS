@@ -100,11 +100,38 @@ static inline int sc_pfx_bind_context(void *owner, void *effect) {
     return found != SC_PFX_UNITS && sc_pfx_bind(found, owner, effect);
 }
 
+/* A shared-single mixer can expose several unit aliases for one native
+ * ChannelDJFx owner. They carry the same Flanger instance and the same input
+ * buffers, so keeping more than one bound route would leave the audio callback
+ * with an ambiguous mode. Retire the older alias before publishing the new
+ * one; a live stock carrier is restored on its next callback. */
+static inline void sc_pfx_drop_shared_aliases(unsigned unit, void *owner, void *effect,
+                                              void *input_a, void *input_b) {
+    if (!input_a || !input_b) return;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        if (i == unit) continue;
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner ||
+            __atomic_load_n(&r->effect, __ATOMIC_ACQUIRE) != effect ||
+            __atomic_load_n(&r->input_a, __ATOMIC_ACQUIRE) != input_a ||
+            __atomic_load_n(&r->input_b, __ATOMIC_ACQUIRE) != input_b) continue;
+        if (__atomic_load_n(&r->native_override, __ATOMIC_ACQUIRE))
+            __atomic_store_n(&r->restore_mix, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->challenge_route, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->challenge_owner, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->bound, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->owner, NULL, __ATOMIC_RELEASE);
+    }
+}
+
 static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect) {
     if (unit >= SC_PFX_UNITS || !owner || !effect) return 0;
     struct sc_pfx_route *r = &sc_pfx_routes[unit];
     unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
     if (!(route & 7)) return 0;
+    sc_pfx_drop_shared_aliases(unit, owner, effect,
+                               __atomic_load_n(&r->input_a, __ATOMIC_ACQUIRE),
+                               __atomic_load_n(&r->input_b, __ATOMIC_ACQUIRE));
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
     if (bound && !((bound ^ route) & ~7u) &&
         __atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) == owner &&

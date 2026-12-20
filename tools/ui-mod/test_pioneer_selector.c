@@ -257,6 +257,25 @@ static void test_routes(void) {
     sc_pfx_select(0, 0);
 }
 
+static void test_shared_carrier_aliases(void) {
+    int owner, effect, buffers[2];
+    unsigned mode = 0;
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    sc_pfx_select(0, 1);
+    sc_pfx_select(1, 2);
+    __atomic_store_n(&sc_pfx_routes[0].input_a, &buffers[0], __ATOMIC_RELEASE);
+    __atomic_store_n(&sc_pfx_routes[0].input_b, &buffers[1], __ATOMIC_RELEASE);
+    CHECK(sc_pfx_bind(0, &owner, &effect));
+    __atomic_store_n(&sc_pfx_routes[1].input_a, &buffers[0], __ATOMIC_RELEASE);
+    __atomic_store_n(&sc_pfx_routes[1].input_b, &buffers[1], __ATOMIC_RELEASE);
+    CHECK(sc_pfx_bind(1, &owner, &effect));
+    CHECK(!__atomic_load_n(&sc_pfx_routes[0].bound, __ATOMIC_ACQUIRE));
+    struct sc_pfx_route *r = sc_pfx_enter_input(&effect, &buffers[0], &mode);
+    CHECK(r == &sc_pfx_routes[1] && mode == 2);
+    if (r) sc_pfx_leave(r);
+    puts("test_shared_carrier_aliases PASS");
+}
+
 static void test_null_owner(void) {
     int owner, effect;
     unsigned mode = 0;
@@ -415,7 +434,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
 
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
-    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_null_owner(); test_concurrent_routes();
+    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_null_owner(); test_concurrent_routes();
     test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));
