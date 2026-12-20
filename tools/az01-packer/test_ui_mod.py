@@ -1359,6 +1359,107 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
         finally:
             bp.ROOT = old_root
 
+    @staticmethod
+    def _swipe_parts_451(side):
+        """The generated #451 helpers and commit block of one swipe side (no lab needed)."""
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        path = "Skins/Embedded/" + f"Views/BrowseView/Components/Components/Swipe{side}Item.qml"
+        pairs = edits[path]
+        joined = "\n".join(new for _, new in pairs)
+        helpers = re.search(r"    function scRowStreamUri\(\) \{[\s\S]*?\n    \}\n    function scStockStreamRow\(\) \{[\s\S]*?\n    \}\n", joined)
+        actions = "leftActions" if side == "Left" else "rightActions"
+        commit = next(new for old, new in pairs if old == f"        {actions}[actionIndex].trigger(row.index)\n")
+        return helpers.group(0) if helpers else "", commit, actions
+
+    # Row kinds as Engine shows them. Gateway rows (every EngineX service, Beatport included) ride Engine's TIDAL slot.
+    ROWS_451 = {
+        "gateway Beatport": ("TIDAL", "streaming://TIDAL/Track/222", ""),
+        "gateway row, uri only in the library": ("", "", "uri=streaming://TIDAL/Track/222#streaming%3A%2F%2FTIDAL%2FTrack%2F222"),
+        "gateway Deezer (Tidal spelling)": ("Tidal", "streaming://TIDAL/Track/901", ""),
+        "stock SoundCloud": ("SoundCloud", "streaming://SoundCloud/Track/5", ""),
+        "stock Apple Music, uri only in the library": ("AppleMusic", "", "uri=streaming://AppleMusic/Track/1440"),
+        "stock Amazon Music": ("Amazon Music", "streaming://AmazonMusic/Track/B0X", ""),
+        "local file": ("", "", "/Engine Library/Music/a.mp3?trackId=3"),
+    }
+
+    def _eval_451(self, helpers, provider, uri, lib, target="official", embedded="true"):
+        script = f"""
+const root = {{scStemsTarget: {json.dumps(target)}}};
+const Config = {{device: {{hasStemsProEmbeddedRendering: {embedded}}}}};
+const row = {{index: 4, isStreamingTrack: {json.dumps(bool(provider or uri or 'streaming' in lib))}, streamingProviderName: {json.dumps(provider)},
+             modelData: {{trackId: 77, uri: {json.dumps(uri)}}}}};
+const Planck = {{librarianController: {{collectionController: {{getTrackUrisFromUniversalIds: () => {json.dumps(lib)}}}}}}};
+{helpers}
+console.log(JSON.stringify(scStockStreamRow()));
+"""
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for #451")
+    def test_stock_streaming_rows_keep_the_stock_stems_action_gateway_rows_do_not_451(self):
+        """#451: a stock streaming row keeps stock's Stems action on a deck that renders Stems itself with Official (Engine); a
+        gateway row (provider TIDAL / streaming://TIDAL/Track/N) never does, and nothing changes for another Stems target or a
+        deck without Engine's own rendering."""
+        expect = {"gateway Beatport": False, "gateway row, uri only in the library": False, "gateway Deezer (Tidal spelling)": False,
+                  "stock SoundCloud": True, "stock Apple Music, uri only in the library": True, "stock Amazon Music": True,
+                  "local file": False}
+        for side in ("Left", "Right"):
+            helpers, _, _ = self._swipe_parts_451(side)
+            self.assertTrue(helpers, f"{side}: scRowStreamUri/scStockStreamRow are missing")
+            for name, (provider, uri, lib) in self.ROWS_451.items():
+                with self.subTest(side=side, row=name):
+                    self.assertEqual(self._eval_451(helpers, provider, uri, lib), expect[name])
+            for target in ("", "official"):
+                with self.subTest(side=side, target=target):
+                    self.assertTrue(self._eval_451(helpers, "SoundCloud", "streaming://SoundCloud/Track/5", "", target))
+            for target in ("auto", "lan", "server", "local"):
+                with self.subTest(side=side, target=target):
+                    self.assertFalse(self._eval_451(helpers, "SoundCloud", "streaming://SoundCloud/Track/5", "", target))
+            with self.subTest(side=side, embedded=False):
+                self.assertFalse(self._eval_451(helpers, "SoundCloud", "streaming://SoundCloud/Track/5", "", "official", "false"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for #451")
+    def test_swipe_commit_hands_stock_rows_to_stock_and_gateway_rows_to_the_import_451(self):
+        """#451: run the generated commit block. A stock SoundCloud row's Stems tap triggers stock's own action and nothing of ours;
+        a gateway row's tap goes to scStemStream (the EngineX import) and never to stock's action; Deck N loads stay ours."""
+        for side in ("Left", "Right"):
+            helpers, commit, actions = self._swipe_parts_451(side)
+            for name, provider, uri, label, want in (
+                    ("stock SoundCloud Stems", "SoundCloud", "streaming://SoundCloud/Track/5", "Stems", "stock"),
+                    ("gateway Beatport Stems", "TIDAL", "streaming://TIDAL/Track/222", "Stems", "import"),
+                    ("stock SoundCloud Deck 1", "SoundCloud", "streaming://SoundCloud/Track/5", "Deck 1", "stock")):
+                with self.subTest(side=side, case=name):
+                    script = f"""
+const calls = [];
+const root = {{scStemsTarget: "official", scStemStream: id => {{ calls.push("import:" + id); return true }},
+              scReRoute: () => {{ calls.push("reroute"); return false }} }};
+const Config = {{device: {{hasStemsProEmbeddedRendering: true}}}};
+const row = {{index: 4, isStreamingTrack: true, streamingProviderName: {json.dumps(provider)}, modelData: {{trackId: 77, uri: {json.dumps(uri)}}}}};
+const Planck = {{librarianController: {{collectionController: {{getTrackUrisFromUniversalIds: () => ""}},
+                 stemsQueueManager: {{startRenderTracks: id => calls.push("render:" + id)}}}}}};
+const {actions} = [{{display: {{label: {json.dumps(label)}}}, trigger: i => calls.push("stock:" + i)}}];
+const actionCommitMessages = ["m"];
+const scStemsRow = false, scDeck = 0, trackList = {{}};
+let scStemBusy = false, textCommitValid = "";
+{helpers}
+const actionIndex = 0;
+{commit}
+console.log(JSON.stringify(calls));
+"""
+                    r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    calls = json.loads(r.stdout)
+                    if want == "stock":
+                        self.assertEqual(calls, ["stock:4"])
+                    else:
+                        self.assertEqual(calls, ["import:77"])
+
     @unittest.skipUnless(shutil.which("node"), "Node is required for #224")
     def test_both_swipes_offer_stems_except_in_stems_collection_or_on_az04(self):
         for version in ("5.4.0",):
