@@ -23384,6 +23384,17 @@ def legacy_qml_fixes():
             ("			right: parent.right\n			margins: parent.margins\n		}\n\n		spacing: -15\n",
              "			right: scSkipKeys.visible ? scSkipKeys.left : parent.right\n			margins: parent.margins\n		}\n\n		spacing: -15\n"),
         ],
+        # The stock Spinner runs its turning animation whenever `running` is set, also while the spinner is hidden. Every
+        # track-list row (FetchMore.qml), Playlists/Folder row (BreadcrumbViewListEntryDelegate.qml) and Wi-Fi row
+        # (WifiListEntry.qml) has one with `running: true` that shows only on the rare fetching or connecting row, so each
+        # row turned a hidden spinner every frame: one animation tick on the GUI thread and one changed node per row and
+        # frame, behind the deck view too once the browser exists (qt.quick.dirty in the real-Engine sandbox: 9 hidden
+        # Spinner transforms per frame on the Standard deck view). The animation now runs only while the spinner can be
+        # seen; a shown spinner turns as before (stock DeviceListEntry.qml already binds running to visible).
+        ROOT + "Items/Spinner.qml": [(
+            "        duration: 1500\n        running: spinner.running\n",
+            "        duration: 1500\n        running: spinner.running && spinner.visible\n",
+        )],
     })
 
 

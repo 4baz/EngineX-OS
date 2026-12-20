@@ -29257,5 +29257,50 @@ console.log(JSON.stringify(out));
         self.assertIn('print("SCRSAVER-PIXELS "', shots)
         self.assertIn("bad = [k for k, v in got.items() if v is not None and v > 0.6]", shots)
 
+
+class HiddenSpinnersRestTest(unittest.TestCase):
+    """perf-ui lane: the stock Spinner ran its turning animation whenever `running` was set, also while hidden. Every
+    track-list row, Playlists/Folder row and Wi-Fi row carries one with `running: true` that shows only on the rare
+    fetching or connecting row, so each row turned a hidden spinner every frame (qt.quick.dirty in the real-Engine
+    sandbox: 9 hidden Spinner transforms per frame on the Standard deck view). The animation now runs only while the
+    spinner can be seen."""
+
+    REL = bp.ROOT + "Items/Spinner.qml"
+    USERS = (  # stock rows whose hidden spinner has running: true
+        bp.ROOT + "Views/BrowseView/Components/Components/FetchMore.qml",
+        bp.ROOT + "Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml",
+        bp.ROOT + "Views/WifiSelect/WifiListEntry.qml",
+    )
+
+    def test_the_spinner_animation_runs_only_while_visible(self):
+        fixes = bp.legacy_qml_fixes()
+        self.assertIn(self.REL, fixes)
+        self.assertEqual(fixes[self.REL], [(
+            "        duration: 1500\n        running: spinner.running\n",
+            "        duration: 1500\n        running: spinner.running && spinner.visible\n",
+        )])
+
+    def test_the_rows_keep_their_stock_spinner_lines(self):
+        # The fix is in the one shared component: the rows that use it (and their own tests) stay stock.
+        fixes = bp.legacy_qml_fixes()
+        for rel in self.USERS:
+            with self.subTest(rel=rel):
+                self.assertFalse(any("running:" in old for old, _ in fixes.get(rel, [])))
+
+    @unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+    def test_stock_spinner_patches_cleanly_and_rows_still_set_running_true(self):
+        stock = (LAB / "5.4.0/qrc" / self.REL).read_text()
+        text = stock
+        for old, new in bp.legacy_qml_fixes()[self.REL]:
+            text = bp.patch(text, old, new, self.REL)
+        anim = text[text.index("property NumberAnimation spinnerAnimation"):]
+        self.assertIn("running: spinner.running && spinner.visible", anim)
+        self.assertIn("loops: Animation.Infinite", anim)
+        # Only the animation's running line differs from stock.
+        self.assertEqual(text.replace("running: spinner.running && spinner.visible", "running: spinner.running"), stock)
+        for rel in self.USERS:
+            with self.subTest(rel=rel):
+                self.assertIn("running: true", (LAB / "5.4.0/qrc" / rel).read_text())
+
 if __name__ == "__main__":
     unittest.main()
