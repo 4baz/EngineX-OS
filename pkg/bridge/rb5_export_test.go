@@ -6,12 +6,15 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"fmt"
+	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf16"
 
 	"github.com/Cd1s/EngineX-OS/internal/testfixture"
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	_ "modernc.org/sqlite"
 )
@@ -146,18 +149,78 @@ func rb5TrackRows(t *testing.T, mount string) map[string]int64 {
 	return got
 }
 
+// rb5AssertHotCues decodes the fixed eight-slot quickCues blob directly. The
+// fixture audio is intentionally tiny, so ParseDeckCuesAndLoops would reject
+// its valid cue positions as beyond the sample count.
+func rb5AssertHotCues(t *testing.T, p rbstate.Perf, wantName string, wantSet int, mp3 bool) {
+	t.Helper()
+	track, err := enginedb.QUncompress(p.TrackData, 4096)
+	if err != nil || len(track) < 16 {
+		t.Fatalf("trackData: %v", err)
+	}
+	rate := math.Float64frombits(binary.BigEndian.Uint64(track))
+	raw, err := enginedb.QUncompress(p.QuickCues, 64<<10)
+	if err != nil || len(raw) < 8 {
+		t.Fatalf("quickCues: %v", err)
+	}
+	count := int(binary.BigEndian.Uint64(raw))
+	if count != 8 {
+		t.Fatalf("quickCues slot count=%d, want 8", count)
+	}
+	off, set := 8, 0
+	slot2, slot2Name := -1.0, ""
+	for slot := 0; slot < count; slot++ {
+		if off >= len(raw) {
+			t.Fatalf("quickCues slot %d label is truncated", slot+1)
+		}
+		n := int(raw[off])
+		off++
+		if n > len(raw)-off-12 {
+			t.Fatalf("quickCues slot %d label length=%d is truncated", slot+1, n)
+		}
+		name := string(raw[off : off+n])
+		off += n
+		pos := math.Float64frombits(binary.BigEndian.Uint64(raw[off:]))
+		off += 12 // position plus RGBA color
+		if pos >= 0 {
+			set++
+		}
+		if slot == 1 {
+			slot2, slot2Name = pos, name
+		}
+	}
+	ms := slot2 * 1000 / rate
+	wantMS := 500.0
+	if mp3 {
+		wantMS = 448.8 // the bridge removes the fixture's encoder delay
+	}
+	if set != wantSet || math.Abs(ms-wantMS) > 60 || slot2Name != wantName {
+		t.Fatalf("hot cues set=%d slot2=(%.1f ms, %q), want %d at %.1f ms %q", set, ms, slot2Name, wantSet, wantMS, wantName)
+	}
+}
+
 func TestRB5ExportFormatsPlaylistAndCues(t *testing.T) {
-	for _, mode := range []struct {
+	for _, tc := range []struct {
 		name     string
 		onDemand bool
+		datOnly  bool
+		wantSet  int
+		wantName string
 	}{
-		{name: "background"}, {name: "on-demand", onDemand: true},
+		{name: "background", wantSet: 2, wantName: "B 原有"},
+		{name: "background-dat-only", datOnly: true, wantSet: 1},
+		{name: "on-demand", onDemand: true, wantSet: 2, wantName: "B 原有"},
 	} {
-		t.Run(mode.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			paths := writeRB5Export(t, root)
+			if tc.datOnly {
+				if err := os.Remove(filepath.Join(root, "PIONEER/USBANLZ/P001/ANLZ0000.EXT")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			t.Setenv(rbstate.StageEnv, filepath.Join(root, "stage"))
-			res, err := ConvertAtMount(context.Background(), root, MountOptions{OnDemand: mode.onDemand, StartBackground: func() error { return nil }})
+			res, err := ConvertAtMount(context.Background(), root, MountOptions{OnDemand: tc.onDemand, StartBackground: func() error { return nil }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +236,7 @@ func TestRB5ExportFormatsPlaylistAndCues(t *testing.T) {
 			if got := query(t, root, `SELECT count(*) FROM PlaylistEntity`)[0][0]; got != "6" {
 				t.Fatalf("playlist memberships=%s, want 6", got)
 			}
-			if mode.onDemand {
+			if tc.onDemand {
 				if got := query(t, root, `SELECT count(*) FROM PerformanceData WHERE quickCues IS NOT NULL AND length(quickCues)>0`)[0][0]; got != "0" {
 					t.Fatalf("on-demand import wrote %s non-empty cue rows before load", got)
 				}
@@ -181,7 +244,7 @@ func TestRB5ExportFormatsPlaylistAndCues(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, rel := range []string{paths[1], paths[2]} {
+				for _, rel := range paths {
 					var tr *rbstate.Track
 					for _, candidate := range snap.Tracks {
 						if strings.EqualFold(candidate.Rel, rel) {
@@ -200,9 +263,10 @@ func TestRB5ExportFormatsPlaylistAndCues(t *testing.T) {
 						t.Fatalf("on-demand %s: %v", rel, err)
 					}
 					perf, err := rbstate.DecodePerf(od.RBXA1)
-					if err != nil || len(perf.QuickCues) == 0 {
-						t.Fatalf("on-demand %s cues=%d err=%v", rel, len(perf.QuickCues), err)
+					if err != nil {
+						t.Fatalf("on-demand %s performance: %v", rel, err)
 					}
+					rb5AssertHotCues(t, perf, tc.wantName, tc.wantSet, strings.EqualFold(filepath.Ext(rel), ".mp3"))
 				}
 				return
 			}
@@ -213,12 +277,20 @@ func TestRB5ExportFormatsPlaylistAndCues(t *testing.T) {
 			if _, err := ConvertAtMount(context.Background(), root, MountOptions{Publish: true, StartBackground: func() error { return nil }}); err != nil {
 				t.Fatal(err)
 			}
-			for _, rel := range []string{paths[1], paths[2]} {
+			for _, rel := range paths {
 				id := rows[strings.ToLower(filepath.Base(rel))]
-				got := query(t, root, `SELECT length(quickCues) FROM PerformanceData WHERE trackId=?`, id)
-				if len(got) != 1 || got[0][0] == "" || got[0][0] == "0" {
-					t.Fatalf("background %s quickCues=%v", rel, got)
+				var p rbstate.Perf
+				if err := func() error {
+					db, err := sql.Open("sqlite", "file:"+filepath.Join(dbDir(root), "m.db")+"?mode=ro")
+					if err != nil {
+						return err
+					}
+					defer db.Close()
+					return db.QueryRow(`SELECT trackData, quickCues, loops FROM PerformanceData WHERE trackId=?`, id).Scan(&p.TrackData, &p.QuickCues, &p.Loops)
+				}(); err != nil {
+					t.Fatalf("background %s performance: %v", rel, err)
 				}
+				rb5AssertHotCues(t, p, tc.wantName, tc.wantSet, strings.EqualFold(filepath.Ext(rel), ".mp3"))
 			}
 		})
 	}

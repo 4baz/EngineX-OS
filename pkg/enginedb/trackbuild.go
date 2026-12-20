@@ -180,7 +180,6 @@ func BuildTrack(res *compat.Resolver, t rekordbox.Track, src TrackSources, read 
 	}
 	out := &rbstate.Staged{Key: key, Sig: src.Sig, Rel: src.Rel, Missing: src.Missing}
 	if src.Missing {
-		log.Printf("rb-bridge: track %d (%s) skipped: audio file missing at the exported path", t.ID, src.Rel)
 		return out, nil
 	}
 	out.Facts.FileBytes = src.Sig.Audio.Size
