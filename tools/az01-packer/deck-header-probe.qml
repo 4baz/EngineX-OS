@@ -22,7 +22,8 @@ Item {
             for (const k in probe.setProps) o[k] = probe.setProps[k]
         }, new Set())
     }
-    readonly property var titles: [
+    // [title, artist] per deck: @TITLES@ is DOC_SHOT_HDR_TITLES (a JSON array of pairs) or null for these long ones.
+    readonly property var titles: @TITLES@ || [
         ["Jumping Gypsy Puppy, Jiggly Rhythm Type (Deep Mix)", "Jaggy Pygmy Group, Yogi Jay feat. Peggy"],
         ["Another Remarkably Lengthy Song Name That Keeps Going (Dub)", "DJ Someone With An Unusually Long Stage Name and Friends"],
         ["Third Deck Track With A Title Far Longer Than Any Header (Remix)", "Orchestra Of The Seventeen Thousand Sunsets"],
@@ -42,6 +43,9 @@ Item {
         if (PlanckGUI.views.outOfBoxUpdateScreenShowing) PlanckGUI.views.outOfBoxUpdateScreenShowing = false
         if (PlanckGUI.views.onBoardingController) PlanckGUI.views.onBoardingController.close()
         PlanckGUI.views.prompts.drop("StemsDownload")
+        // The stock "Failed to load track" prompt of the JC11 sandbox (one deck's file, a sandbox timing artefact) dims the whole
+        // screen: drop it by its stock id (FileLoadErrorMessageBox.qml), so the shot shows every header undimmed.
+        for (let n = 1; n <= 4; n++) PlanckGUI.views.prompts.drop("FileLoadErrorMessageBox Deck" + n)
         Planck.getProperty("/GUI/CloseDialogs").translator.state = true
         probe.walk(win, function(o) {
             if (o.objectName === "DismissButton" && typeof o.clicked === "function") o.clicked()
@@ -80,8 +84,11 @@ Item {
             }
             say(tag + " LINES d" + o.deckIndex + " asH=" + Math.round(o.height) + " " + parts.join(" | "))
         }, new Set())
-        // FIT: every visible title / artist Text lies inside its own line (its ScrollableWrapper, which clips while it scrolls) and
-        // the title line ends where the artist line starts: nothing clipped, nothing overlapping.
+        // FIT: every visible title / artist Text lies inside its own line (its ScrollableWrapper, which clips while it scrolls),
+        // the two lines do not overlap (the title line ends where the artist line starts, below it or beside it), both lines lie
+        // inside the ArtistSong column, a Text wider than its line is clipped by it, and the column does not reach into the items
+        // next to it in its row: nothing clipped, nothing overlapping. RECT gives each line's on-screen box (scene pixels) for the
+        // pixel measurement of the saved shot.
         probe.walk(win, function(o) {
             if (typeof o.songName !== "string" || typeof o.artistName !== "string" || typeof o.deckIndex !== "number" || !o.visible) return
             const boxes = {}
@@ -92,16 +99,44 @@ Item {
                 if (!w) return
                 // In ArtistSong's own (logical) coordinates: the scene is scaled by UI Scale, the heights are not.
                 const tp = t.mapToItem(o, 0, 0), wp = w.mapToItem(o, 0, 0)
-                boxes[t.objectName] = {ty: tp.y, th: t.height, wy: wp.y, wh: w.height, size: t.font.pixelSize}
+                const ws = w.mapToItem(null, 0, 0), we = w.mapToItem(null, w.width, w.height)
+                // The first copy of a scrolling line is the one at rest; the second Loader's copy only exists while it scrolls.
+                if (boxes[t.objectName] && boxes[t.objectName].tx <= tp.x) return
+                boxes[t.objectName] = {tx: tp.x, ty: tp.y, tw: t.width, th: t.height, wx: wp.x, wy: wp.y, ww: w.width, wh: w.height, size: t.font.pixelSize,
+                    clip: w.clip, sx: ws.x, sy: ws.y, ex: we.x, ey: we.y}
             }, new Set())
             const T = boxes.Deck_Title, A = boxes.Deck_Artist
             let ok = !!T
+            const why = []
             const inside = b => b.ty >= b.wy - 0.5 && b.ty + b.th <= b.wy + b.wh + 0.5
-            if (T && !inside(T)) ok = false
-            if (A && !inside(A)) ok = false
-            if (T && A && T.wy + T.wh > A.wy + 0.5) ok = false
-            const f = b => b ? "px=" + b.size + " text=" + Math.round(b.ty) + "+" + Math.round(b.th) + " line=" + Math.round(b.wy) + "+" + Math.round(b.wh) : "none"
-            say(tag + " FIT d" + o.deckIndex + " " + (ok ? "ok" : "FAIL") + " column=" + Math.round(o.height) + " title " + f(T) + " | artist " + f(A))
+            const inColumn = b => b.wx >= -0.5 && b.wx + b.ww <= o.width + 0.5 && b.wy >= -0.5 && b.wy + b.wh <= o.height + 0.5
+            const clipped = b => b.clip || (b.tx >= b.wx - 0.5 && b.tx + b.tw <= b.wx + b.ww + 0.5)
+            for (const [n, b] of [["title", T], ["artist", A]]) {
+                if (!b) continue
+                if (!inside(b)) { ok = false; why.push(n + "-outside-line") }
+                if (!inColumn(b)) { ok = false; why.push(n + "-outside-column") }
+                if (!clipped(b)) { ok = false; why.push(n + "-unclipped") }
+            }
+            let mode = A ? "stacked" : "one-line"
+            if (T && A) {
+                const below = T.wy + T.wh <= A.wy + 0.5, beside = T.wx + T.ww <= A.wx + 0.5
+                if (beside && !below) mode = "beside"
+                if (!below && !beside) { ok = false; why.push("lines-overlap") }
+            }
+            // The column against its row neighbours (the time / key / BPM block): no overlap on screen.
+            const op = o.mapToItem(null, 0, 0), oe = o.mapToItem(null, o.width, o.height)
+            if (o.parent) for (let i = 0; i < o.parent.children.length; i++) {
+                const c = o.parent.children[i]
+                if (c === o || !c.visible || c.width <= 0 || c.height <= 0) continue
+                const cp = c.mapToItem(null, 0, 0), ce = c.mapToItem(null, c.width, c.height)
+                if (cp.x < oe.x - 0.5 && ce.x > op.x + 0.5 && cp.y < oe.y - 0.5 && ce.y > op.y + 0.5) { ok = false; why.push("column-overlaps-row-item") }
+            }
+            const f = b => b ? "px=" + b.size + " text=" + Math.round(b.ty) + "+" + Math.round(b.th) + " line=" + Math.round(b.wy) + "+" + Math.round(b.wh)
+                + " x=" + Math.round(b.wx) + "+" + Math.round(b.ww) : "none"
+            say(tag + " FIT d" + o.deckIndex + " " + (ok ? "ok" : "FAIL") + " mode=" + mode + " column=" + Math.round(o.width) + "x" + Math.round(o.height)
+                + " title " + f(T) + " | artist " + f(A) + (why.length ? " why=" + why.join(",") : ""))
+            const r = b => b ? Math.round(b.sx) + "," + Math.round(b.sy) + "," + Math.round(b.ex) + "," + Math.round(b.ey) + "," + b.size : "none"
+            say(tag + " RECT d" + o.deckIndex + " title=" + r(T) + " artist=" + r(A))
         }, new Set())
         say(tag + " FONTS H0=" + Style.fontH0.pixelSize + "/" + Style.fontH0.pointSize + " H1=" + Style.fontH1.pixelSize + "/" + Style.fontH1.pointSize
             + " H2=" + Style.fontH2.pixelSize + "/" + Style.fontH2.pointSize + " H3=" + Style.fontH3.pixelSize + "/" + Style.fontH3.pointSize)
@@ -190,6 +225,7 @@ Item {
                 if (probe.tick === probe.shotAt + 2) probe.say("set names deck=" + n + " now=" + (a ? a.string : "none") + " / " + (b ? b.string : "none"))
             }
             if (probe.tick < probe.shotAt + 7) return
+            if (probe.tick === probe.shotAt + 6) probe.dismiss(win)
             if (probe.tick === probe.shotAt + 7) probe.report(win, "before-shot")
             if (probe.tick === probe.shotAt + 8)
                 win.grabToImage(function(result) { probe.say("SHOT " + result.saveToFile("/tmp/shot.png")); probe.say("SHOT-SAVED") })

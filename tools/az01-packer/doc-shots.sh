@@ -33,6 +33,7 @@
 #                              preload the identity fixture and replace files with that stock QRC (safe-mode stock UI comparison).
 #   DOC_SHOT_MOCK_VERSION      Bind this version into the stock rootfs for a release-bundle screenshot (for example 5.4.0.4).
 #   DOC_SHOT_VIEW=4d           With DOC_SHOT_DECK_HEADER: the stock four-deck view (deck count 4) instead of two decks
+#   DOC_SHOT_HDR_TITLES        With DOC_SHOT_DECK_HEADER: JSON [[title, artist], ...] per deck (default: four long pairs)
 #   DOC_SHOT_TRACK_DIR=dir     With a second-generation image: *.wav files copied to /data/music and the sandbox ALSA null card (tracks can load)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
 #   DOC_SHOT_SPLASH=1          Keep Engine's boot splash and the startup film (default: -noSplashScreen, no film player)
@@ -260,7 +261,8 @@ PY
         else
             PRELOAD=/mnt/gen2/gen2-identity.so
         fi
-        [ ! -f "$W/gen2/alsa-null-fixture.so" ] || PRELOAD=$PRELOAD:/mnt/gen2/alsa-null-fixture.so
+        # The sandbox ALSA null card goes into the sandbox too (it was only named on LD_PRELOAD: no audio card, no track loaded)
+        [ ! -f "$W/gen2/alsa-null-fixture.so" ] || { cp "$W/gen2/alsa-null-fixture.so" "$R/mnt/gen2/"; PRELOAD=$PRELOAD:/mnt/gen2/alsa-null-fixture.so; }
         [ -z "${DOC_SHOT_SUITE:-}" ] || { cp "$DOC_SHOT_SUITE" "$R/mnt/gen2/stream-sync"; chmod 755 "$R/mnt/gen2/stream-sync"; SYNC_BIN=/mnt/gen2/stream-sync; }
     fi
 
@@ -656,7 +658,10 @@ src, dst, tracks, decks, props = sys.argv[1:]
 json.loads(props)
 files = ["file:///data/music/" + p.name for p in sorted(Path(tracks).glob("hdr-*.wav"))]
 assert len(files) >= int(decks)
-open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TRACKS@", json.dumps(files)).replace("@DECKS@", decks).replace("@SETPROPS@", props).replace("@VIEW@", __import__("os").environ.get("DOC_SHOT_VIEW", "2d")).replace("@DUMP@", "true" if __import__("os").environ.get("DOC_SHOT_DUMP") else "false"))
+titles = __import__("os").environ.get("DOC_SHOT_HDR_TITLES") or "null"
+pairs = json.loads(titles)
+assert pairs is None or (len(pairs) >= int(decks) and all(len(p) == 2 and all(isinstance(x, str) for x in p) for p in pairs)), "DOC_SHOT_HDR_TITLES: [[title, artist], ...] per deck"
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TRACKS@", json.dumps(files)).replace("@DECKS@", decks).replace("@SETPROPS@", props).replace("@TITLES@", json.dumps(pairs)).replace("@VIEW@", __import__("os").environ.get("DOC_SHOT_VIEW", "2d")).replace("@DUMP@", "true" if __import__("os").environ.get("DOC_SHOT_DUMP") else "false"))
 PY
     status=0
     for pack in ${DOC_SHOT_PACKS:-en}; do
