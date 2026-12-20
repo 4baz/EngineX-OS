@@ -6,7 +6,7 @@
 # BFX_HOOK picks another hook build (default rootfs-overlay/etc/enginex/libengine-ui-hook.so), BFX_ROOTFS and
 # BFX_PACKS reuse an extracted 5.4.0 PRIME 4 rootfs.ext2 and build_packs.py output, BFX_TIMEOUT (default 480) caps Engine.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel 2>/dev/null)/rootfs-overlay/usr/libexec/enginex-migration}" 2>/dev/null || true
-LAB=${ENGINEX_LAB:-${legacy_lab:-/root/build/sc5000-lab}}
+LAB=${ENGINEX_LAB:-${legacy_lab:?set ENGINEX_LAB: the lab path comes from enginex-migration}}
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(realpath -m "${1:?new private sandbox directory required}")
