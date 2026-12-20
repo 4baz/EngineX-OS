@@ -3570,7 +3570,14 @@ SERVICES_MAIN = """
 		e.load = null
 		return false
 	}
-	function scLineKeepLoadingChanged(d) { const e = scLineKeepDeck[d]; if (e && e.load && scLineKeepLoading(d)) { e.load.seen = true; e.load.idle = 0 } }
+	// SongLoading on: our load in progress, or, once ours has landed, a load that is not ours (the DJ's, the same track
+	// too): the deck is the DJ's from then on.
+	function scLineKeepLoadingChanged(d) {
+		const e = scLineKeepDeck[d]
+		if (!e || !scLineKeepLoading(d)) return
+		if (e.load) { e.load.seen = true; e.load.idle = 0 }
+		else if (e.phase === "seek") scLineKeepRelease(d, e, Date.now())
+	}
 	function scLineKeepLoad(d, e, now) {
 		if (scLineKeepLoaded(d) && !e.load) { scLineKeepDrop(d, ""); return }
 		if (root.dialogOpen) {
@@ -3602,22 +3609,52 @@ SERVICES_MAIN = """
 		if (sp) sp.value = e.norm
 		e.seeks = (e.seeks || 0) + 1
 	}
-	// The DJ took the deck (play, CUE, a touch on the jog): the keeper stops moving it.
+	// The DJ took the deck (play, CUE, a touch on the jog): the keeper stops moving it. Sampled by the timer as a backup;
+	// the same three signals end the hold the moment they change (scLineKeepDj).
 	function scLineKeepDjActs(d) {
 		const ps = scLineKeepGet(d, "/PlayState"), cue = scLineKeepGet(d, "/Track/CueAction"), touch = scLineKeepGet(d, "/ExternalScratchWheelTouch")
 		return !!(ps && ps.state) || !!(cue && Number(cue.value) > 0) || !!(touch && touch.state)
+	}
+	function scLineKeepDone(d, e) {
+		const l = scLineKeepGet(d, "/Track/TrackLength"), sr = scLineKeepGet(d, "/Track/SampleRate")
+		const at = Math.round(e.norm * (l ? Number(l.unnormalized) : 0) / Math.max(1, sr ? Number(sr.value) : 44100))
+		return "restored " + scLineKeepName(e.net) + " at " + Math.floor(at / 60) + ":" + ("0" + at % 60).slice(-2) + ", paused"
+	}
+	// Our track is back and from now on the DJ's: never moved again.
+	function scLineKeepRelease(d, e, now) {
+		if (scLineKeepDeck[d] !== e) return
+		delete scLineKeepDeck[d]
+		scLineKeepLog("deck " + d + " " + scLineKeepDone(d, e))
+	}
+	// A DJ action on the deck while the keeper holds it: play, CUE, a touch on the jog, even a tap between two timer ticks.
+	function scLineKeepDj(d, now) {
+		const e = scLineKeepDeck[d]
+		if (!e || e.phase !== "seek" || now - e.landed <= 300 || !scLineKeepDjActs(d)) return
+		scLineKeepRelease(d, e, now)
+	}
+	// The track's analysis: seen not done after ours landed, then done. At that end Engine may put the deck at its cue,
+	// the one move the keeper undoes (once, within a second). A track already analysed gets no such move.
+	function scLineKeepAnalysed(d, now) {
+		const e = scLineKeepDeck[d], an = scLineKeepGet(d, "/Track/SongAnalyzed")
+		if (!e || e.phase !== "seek" || !an) return
+		if (!an.state) { e.unanalysed = true; e.analysedAt = 0 }
+		else if (e.unanalysed && !e.analysedAt) { e.analysedAt = now; e.until = Math.max(e.until, now + 1200) }
 	}
 	function scLineKeepSong(d, now) {
 		const e = scLineKeepDeck[d]
 		if (!scLineKeepLoaded(d)) {
 			const held = scLineKeepHeld(d, now)
 			scLineKeepUnload[d] = held
+			// Unloaded after ours landed: the DJ ejected or reloads it.
+			if (e && e.phase === "seek") { scLineKeepRelease(d, e, now); return }
 			// Engine's unload after the switch's change already arrived: the channel went to LINE just now.
 			if (!e && scLineKeepOn[d] && now - (scLineKeepOnAt[d] || 0) <= 500 && held.net) scLineKeepTake(d, held, now)
 			return
 		}
 		if (!e) return
 		// Our load landed (also during a later stay on LINE): the same track goes to the kept position.
+		// Ownership: only the one landing of our one outstanding load is ours (e.load is cleared there); any later load,
+		// the same track included, is not.
 		if (e.load && scLineKeepHeld(d, now).net === e.net) {
 			scLineKeepAbort(e, "xCheck")
 			e.load = null
@@ -3625,12 +3662,17 @@ SERVICES_MAIN = """
 			e.landed = now
 			e.until = now + 1200
 			e.seeks = 0
+			e.settled = false
+			e.analysedAt = 0
+			e.unanalysed = false
+			scLineKeepAnalysed(d, now)
 			scLineKeepSeek(d, e, now)
 			scLineKeepTimer.start()
 			return
 		}
-		if (e.phase === "seek") return
-		scLineKeepDrop(d, "keeps " + scLineKeepName(scLineKeepHeld(d, now).net) + ", loaded after the LINE switch")
+		const net = scLineKeepHeld(d, now).net
+		if (e.phase === "seek" && net === e.net) { scLineKeepRelease(d, e, now); return } // the DJ reloaded the same track
+		scLineKeepDrop(d, "keeps " + scLineKeepName(net) + ", loaded after the LINE switch")
 	}
 	function scLineKeepTick(now) {
 		let busy = false
@@ -3655,22 +3697,25 @@ SERVICES_MAIN = """
 				const b = root.scTr("/GUI/ShowBrowseView")
 				if (e.browse && b && !b.state && now - e.landed < 1500) { b.state = true; e.browse = false } // the library, as it was
 				const l = scLineKeepGet(d, "/Track/TrackLength"), sr = scLineKeepGet(d, "/Track/SampleRate"), an = scLineKeepGet(d, "/Track/SongAnalyzed")
-				const secs = (l ? Number(l.unnormalized) : 0) / Math.max(1, sr ? Number(sr.value) : 44100)
-				const off = Math.abs(scLineKeepHeld(d, now).norm - e.norm) * secs, at = Math.round(e.norm * secs)
-				const done = "restored " + name + " at " + Math.floor(at / 60) + ":" + ("0" + at % 60).slice(-2) + ", paused"
+				const rate = Math.max(1, sr ? Number(sr.value) : 44100), secs = (l ? Number(l.unnormalized) : 0) / rate
+				const pos = scLineKeepHeld(d, now).norm * secs, off = Math.abs(pos - e.norm * secs)
 				// The analysis must be done: its end can move the deck to its cue again.
 				const analysed = !an || !!an.state
-				if (analysed && !e.analysedAt) { e.analysedAt = now; e.until = Math.max(e.until, now + 1200) }
-				if (now - e.landed > 300 && scLineKeepDjActs(d)) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
-				// Once in place, only Engine's own move back to the start is undone; a move anywhere else (a hot cue)
-				// is the DJ's.
-				const pos = scLineKeepHeld(d, now).norm * secs
-				if (off > 0.05 && e.settled && pos >= 1.0) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
-				if (off > 0.05) { if (e.seeks < 20) scLineKeepSeek(d, e, now) }
-				else if (now >= e.until && analysed) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
+				scLineKeepAnalysed(d, now)
+				if (now - e.landed > 300 && scLineKeepDjActs(d)) { scLineKeepRelease(d, e, now); continue }
+				if (off > 0.05) {
+					// Before the track first stands in place, Engine's load position is moved; after that, only Engine's
+					// known move at the end of the analysis, to the cue, once and within a second. Any other move is the DJ's.
+					const cue = scLineKeepGet(d, "/Track/CuePosition"), cueS = cue && Number(cue.unnormalized) > 0 ? Number(cue.unnormalized) / rate : 0
+					const reset = e.settled && !e.resetUndone && e.unanalysed && e.analysedAt && now - e.analysedAt <= 1000 && Math.abs(pos - cueS) <= 0.05
+					if (e.settled && !reset) { scLineKeepRelease(d, e, now); continue }
+					if (reset) e.resetUndone = true
+					if (e.seeks < 20) scLineKeepSeek(d, e, now)
+				}
+				else if (now >= e.until && analysed) { scLineKeepRelease(d, e, now); continue }
 				else e.settled = true
 				if (now - e.landed > 20000) {
-					if (off <= 0.05) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
+					if (off <= 0.05) { scLineKeepRelease(d, e, now); continue }
 					scLineKeepDrop(d, "restored " + name + ", but Engine kept it " + off.toFixed(1) + " s from the kept position"); continue
 				}
 			}
@@ -3689,12 +3734,28 @@ SERVICES_MAIN = """
 	Connections { target: root.scLineKeepMenuBoard ? root.scTr("/Engine/Mixer/Channel4/Line") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepRequest(4, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck1/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(1, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck1/Track/SongLoading") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepLoadingChanged(1) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck1/PlayState") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(1, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck1/Track/CueAction") : null; ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepDj(1, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck1/ExternalScratchWheelTouch") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(1, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck1/Track/SongAnalyzed") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepAnalysed(1, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck2/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(2, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck2/Track/SongLoading") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepLoadingChanged(2) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck2/PlayState") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(2, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck2/Track/CueAction") : null; ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepDj(2, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck2/ExternalScratchWheelTouch") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(2, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck2/Track/SongAnalyzed") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepAnalysed(2, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck3/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(3, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck3/Track/SongLoading") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepLoadingChanged(3) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck3/PlayState") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(3, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck3/Track/CueAction") : null; ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepDj(3, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck3/ExternalScratchWheelTouch") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(3, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck3/Track/SongAnalyzed") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepAnalysed(3, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck4/Track/SongLoaded") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(4, Date.now()) } }
 	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck4/Track/SongLoading") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepLoadingChanged(4) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck4/PlayState") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(4, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck4/Track/CueAction") : null; ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepDj(4, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck4/ExternalScratchWheelTouch") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepDj(4, Date.now()) } }
+	Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck4/Track/SongAnalyzed") : null; ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepAnalysed(4, Date.now()) } }
 	// Console linking, stage 2: a linked player can show this console's decks. The console samples and posts them
 	// only while stream-sync says a player asks (a held request, below), with Line In on. Without an asker nothing
 	// of this runs: no sampler, no post, one held request to this unit's own stream-sync, answered at most every 25 s.

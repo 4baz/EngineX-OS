@@ -27704,7 +27704,8 @@ class LineKeepAcrossLineSwitchTest(unittest.TestCase):
     NAMES = ("scLineKeepLog", "scLineKeepGet", "scLineKeepLoaded", "scLineKeepLoading", "scLineKeepName", "scLineKeepUrl",
              "scLineKeepOnLine", "scLineKeepHeld", "scLineKeepAbort", "scLineKeepDrop", "scLineKeepAsk", "scLineKeepTake",
              "scLineKeepRequest", "scLineKeepCheck", "scLineKeepAnswer", "scLineKeepLoadOut", "scLineKeepLoadingChanged",
-             "scLineKeepLoad", "scLineKeepSeek", "scLineKeepDjActs", "scLineKeepSong", "scLineKeepTick")
+             "scLineKeepLoad", "scLineKeepSeek", "scLineKeepDjActs", "scLineKeepDone", "scLineKeepRelease", "scLineKeepDj",
+             "scLineKeepAnalysed", "scLineKeepSong", "scLineKeepTick")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -27763,6 +27764,25 @@ function deck(d, lenS) {
     props['/Engine/Mixer/Channel' + d + '/Line'].stateChanged.connect(() => scLineKeepRequest(d, Date.now()));
     props[p + '/Track/SongLoaded'].stateChanged.connect(() => scLineKeepSong(d, Date.now()));
     props[p + '/Track/SongLoading'].stateChanged.connect(() => { if (typeof scLineKeepLoadingChanged === 'function') scLineKeepLoadingChanged(d) });
+    const dj = () => { if (typeof scLineKeepDj === 'function') scLineKeepDj(d, Date.now()) };
+    props[p + '/PlayState'].stateChanged.connect(dj);
+    props[p + '/Track/CueAction'].valueChanged.connect(dj);
+    props[p + '/ExternalScratchWheelTouch'].stateChanged.connect(dj);
+    props[p + '/Track/SongAnalyzed'].stateChanged.connect(() => { if (typeof scLineKeepAnalysed === 'function') scLineKeepAnalysed(d, Date.now()) });
+}
+// The DJ loads a track onto a loaded deck: loading, the deck empty for gapMs (0: no empty state seen), then the track.
+function djReload(d, net, gapMs, quiet) {
+    if (!quiet) setLoading(d, true);
+    const sl = props['/Engine/Deck' + d + '/Track/SongLoaded'];
+    if (gapMs) { sl.state = false; sl.stateChanged() }
+    engineQueue.push([clock + (gapMs || 0), () => { engineLoad(d, net, 60); if (!quiet) setLoading(d, false) }]);
+}
+// A short tap between two of the keeper's 250 ms timer ticks: on, the deck moved to toS (or not), off 40 ms later.
+function tap(prop, d, toS) {
+    const t = props['/Engine/Deck' + d + '/' + prop], isValue = prop === 'Track/CueAction';
+    if (isValue) { t.value = 1; t.valueChanged() } else { t.state = true; t.stateChanged() }
+    if (toS !== undefined) props['/Engine/Deck' + d + '/Track/TrackPosition'].unnormalized = toS * 44100;
+    engineQueue.push([clock + 40, () => { if (isValue) { t.value = 0; t.valueChanged() } else { t.state = false; t.stateChanged() } }]);
 }
 function setLoading(d, on) { const t = props['/Engine/Deck' + d + '/Track/SongLoading']; if (t.state !== on) { t.state = on; t.stateChanged() } }
 function engineLoad(d, net, lenS) {
@@ -28114,6 +28134,84 @@ assert.equal(posS(1), 0, 'the DJ\'s track stays at its start');
 assert.deepEqual(logs, ['EngineX line keep: deck 1 keeps Two.wav, loaded after the LINE switch']);
 """)
 
+    # Review 2 of 49d5e4e5: once ours is back, the deck is the DJ's at the first sign of the DJ. The setup: ours landed,
+    # its analysis still running (the PRIME 4 G2 case), so the keeper is holding the kept position.
+    HOLD = r"""
+const an = props['/Engine/Deck1/Track/SongAnalyzed'];
+request(1, 1); advance(1000);
+an.state = false;
+request(1, 0);
+advance(2010);                  // landed, in place, holding; 10 ms past a timer tick
+assert.ok(Math.abs(posS(1) - 24) < 0.05);
+assert.equal(Object.keys(scLineKeepDeck).length, 1, 'holding');
+"""
+
+    def test_same_track_reload_during_the_hold_is_left_alone(self):
+        for how in ("quick", "notice", "slow"):
+            with self.subTest(how=how):
+                self.run_node(self.HOLD + r"""
+const how = '%s';
+if (how === 'quick') djReload(1, N1, 30);        // loading, empty for 30 ms, the same track again at its start
+else if (how === 'notice') djReload(1, N1, 0, true); // only Engine's "song loaded" notice, nothing else seen
+else djReload(1, N1, 600);                        // empty for 600 ms
+advance(700);
+an.state = true; an.stateChanged();
+advance(4000);
+assert.equal(loadedNet(1), N1);
+assert.equal(posS(1), 0, 'the DJ\'s reload stays at its start: ' + posS(1));
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+assert.equal(loads.length, 1, 'the keeper loaded once');
+""" % how)
+
+    def test_hot_cue_below_one_second_is_left_alone(self):
+        for toS in ("0.5", "0.0"):
+            with self.subTest(to=toS):
+                self.run_node(self.HOLD + r"""
+d1('Track/TrackPosition').unnormalized = %s * 44100;   // a hot cue, the deck still paused
+advance(1000);
+an.state = true; an.stateChanged();
+advance(4000);
+assert.equal(posS(1), %s, 'left at the hot cue: ' + posS(1));
+assert.deepEqual(logs, [%s]);
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+""" % (toS, toS, self.RESTORED))
+
+    def test_hot_cue_to_zero_on_an_analysed_track_is_left_alone(self):
+        # No analysis ran after ours landed: Engine has no move of its own to make; a jump to 0:00 is the DJ's.
+        self.run_node(r"""
+request(1, 1); advance(1000); request(1, 0);
+advance(650);                   // landed about 300 ms ago, in place
+d1('Track/TrackPosition').unnormalized = 0;
+advance(3000);
+assert.equal(posS(1), 0, 'left at 0:00: ' + posS(1));
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+""")
+
+    def test_short_cue_and_jog_taps_between_ticks_end_the_hold(self):
+        for prop, to_s in (("Track/CueAction", "0"), ("ExternalScratchWheelTouch", "0.4"), ("PlayState", None)):
+            with self.subTest(prop=prop):
+                self.run_node(self.HOLD + r"""
+tap('%s', 1%s);
+advance(1000);
+an.state = true; an.stateChanged();
+advance(4000);
+assert.equal(Object.keys(scLineKeepDeck).length, 0, 'released');
+assert.ok(%s, 'not moved back: ' + posS(1));
+assert.deepEqual(logs, [%s]);
+""" % (prop, "" if to_s is None else ", " + to_s, "Math.abs(posS(1) - 24) < 0.05" if to_s is None else "Math.abs(posS(1) - %s) < 0.01" % to_s, self.RESTORED))
+
+    def test_engine_reset_is_undone_once_a_later_jump_is_the_djs(self):
+        self.run_node(self.HOLD + r"""
+an.state = true; an.stateChanged();
+d1('Track/TrackPosition').unnormalized = 0;   // Engine at the analysis end: to the cue
+advance(500);
+assert.ok(Math.abs(posS(1) - 24) < 0.05, 'Engine\'s reset undone: ' + posS(1));
+d1('Track/TrackPosition').unnormalized = 0;   // and again: not Engine's known move any more
+advance(3000);
+assert.equal(posS(1), 0, 'the second jump is left alone');
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+""")
+
     def test_on_line_again_while_loading_keeps_the_track(self):
         self.run_node(r"""
 request(1, 1);
@@ -28299,6 +28397,10 @@ assert.deepEqual(logs, []);
                           'ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(%d, Date.now()) } }' % (ch, ch), main)
             self.assertIn('Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck%d/Track/SongLoading") : null; '
                           'ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepLoadingChanged(%d) } }' % (ch, ch), main)
+            for prop, sig, fn in (("PlayState", "onStateChanged", "scLineKeepDj"), ("Track/CueAction", "onValueChanged", "scLineKeepDj"),
+                                  ("ExternalScratchWheelTouch", "onStateChanged", "scLineKeepDj"), ("Track/SongAnalyzed", "onStateChanged", "scLineKeepAnalysed")):
+                self.assertIn('Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck%d/%s") : null; '
+                              'ignoreUnknownSignals: true; function %s() { root.%s(%d, Date.now()) } }' % (ch, prop, sig, fn, ch), main)
         self.assertIn('"http://127.0.0.1:8080/v1/enginex/line-keep?net=" + encodeURIComponent(e.net)', main)
         self.assertIn('root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d)', PrimeGoTidalQRTest.function(main, "scLineKeepLoad"))
         # Bluetooth's deck assignment stays as #339 left it: the keeper never writes it, nor the two LINE properties.
