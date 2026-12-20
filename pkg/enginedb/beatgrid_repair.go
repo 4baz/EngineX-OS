@@ -126,6 +126,9 @@ func RepairBeatgrid(ctx context.Context, root string, rep BeatgridRepair) (strin
 	if !bytes.Equal(blob, rep.Audited) {
 		return "", ErrGridChanged
 	}
+	if TraktorGridImported(root, rep.TrackID, blob) {
+		return "", ErrGridImported // the grid a Traktor import wrote (#505) is the DJ's
+	}
 	// The first repair on a drive keeps a full snapshot; later ones rely on the untouched default grid.
 	backup, err := beatgridBackup(ctx, db, dbPath)
 	if err != nil {

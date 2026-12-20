@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -46,6 +47,8 @@ type Pending struct {
 	TrackMetadata []PendingTrackMetadata `json:"trackMetadata,omitempty"`
 	// BeatGrids are AI beatgrid repairs (beatgrid_repair.go): only the adjusted grid changes.
 	BeatGrids []PendingBeatgrid `json:"beatGrids,omitempty"`
+	// Traktor imports (traktor_import.go, #505): merged with the row as it is when applied.
+	Traktor []PendingTraktor `json:"traktor,omitempty"`
 }
 
 var pendingMu sync.Mutex
@@ -248,6 +251,10 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 				return 0, err
 			}
 			sha := g.AuditedSHA256
+			var current []byte
+			if err := tx.QueryRowContext(ctx, `SELECT beatData FROM PerformanceData WHERE trackId=?`, g.TrackID).Scan(&current); err == nil && TraktorGridImported(root, g.TrackID, current) {
+				continue // a grid the Traktor import wrote is the DJ's, like a rekordbox one
+			}
 			// A stale, locked, edited or imported row drops its repair; only a database error aborts.
 			_, err := repairBeatgridTx(ctx, tx, g.TrackID, func(b []byte) bool { return BeatDataSHA256(b) == sha }, g.Anchors)
 			switch {
@@ -260,8 +267,20 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 		}
 	}
+	traktorDone := map[int64]TraktorRecord{}
+	if len(p.Traktor) > 0 {
+		k, done, err := applyPendingTraktor(ctx, tx, p.Traktor, time.Now())
+		if err != nil {
+			return 0, err // roll back the batch and leave the queue for a retry
+		}
+		n += k
+		traktorDone = done
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
+	}
+	if err := updateTraktorRecord(root, traktorDone); err != nil {
+		log.Printf("enginedb: Traktor import record: %v", err)
 	}
 	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 && len(remaining.BeatGrids) == 0 {
 		return n, os.Remove(path)
