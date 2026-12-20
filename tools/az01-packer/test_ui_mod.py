@@ -13323,6 +13323,35 @@ for (const [name, change] of [
 }
 """)
 
+    def test_carrier_is_not_signed_in_for_a_service_nobody_signed_in_to_508(self):
+        # #508: the selected service is Deezer on a deck that never signed in to anything. The #451 look
+        # signed Engine's TIDAL client in for it anyway; in the real-Engine sandbox (JC11, full pack,
+        # gateway + sso) Engine then asked the gateway for that account 12-14 times a second, the
+        # "Importing tracks" job of the folder being opened was aborted (EErrorCode 29) and the 630-file
+        # folder never listed. The carrier is signed back in only for a service the DJ is signed in to,
+        # as scOpen does; signed-in services keep the #451 recovery.
+        self.run_js("""
+let logins = [];
+const tp = { name: 'TIDAL', loggedIn: false, loginToService(json, kind, why) { logins.push(why); } };
+globalThis.root = globalThis;
+globalThis.Planck = { librarianController: { streamingInterfaceController: {}, streamingPlaylistsController: { invalidateUI() {} } } };
+const base = {
+    scSources: ['tidal', 'netease', 'spotify', 'deezer', 'soundcloud', 'beatport', 'applemusic'], scLoggedIn: [], scScope: 'deezer',
+    scFeaturesOff: [], scPerformanceMode: 'standard', scUiLoaded: true, scTidalLogoutPending: false, scTidalLoginPending: false,
+    scProviders: { count: 1, objectAt() { return { tidalProvider: tp }; } },
+};
+Object.assign(globalThis, base);
+""" + bp.TIDAL_OPEN_530 + """
+assert.equal(scCarrierRecover(), false, 'no EngineX service signed in: the carrier stays signed out');
+assert.equal(logins.length, 0);
+globalThis.scLoggedIn = ['beatport'];
+assert.equal(scCarrierRecover(), false, 'another service signed in: still no sign-in for Deezer');
+assert.equal(logins.length, 0);
+globalThis.scLoggedIn = ['deezer'];
+assert.equal(scCarrierRecover(), true, 'the selected service is signed in: #451 recovery as before');
+assert.deepEqual(logins, ['userInterfaceLogin']);
+""")
+
     def test_scopen_exits_offline_library_and_overlay_recovers_on_scuiloaded_451(self):
         self.run_js("""
 let cat = 'OfflineLibrary';

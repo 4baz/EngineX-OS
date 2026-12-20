@@ -1182,12 +1182,17 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 	// services found Engine signed out. Once the deck has its EngineX status, sign the carrier back
 	// in for the selected EngineX service; real TIDAL keeps its own login, and nothing happens when
 	// the gateway is off or a performance mode has switched the services off.
+	// #508: only for a service the DJ is signed in to, as scOpen does. The selected service is Deezer
+	// on a deck that never signed in to anything; signing the carrier in for it made Engine's TIDAL
+	// client ask the gateway for an account it cannot serve, again and again (12-14 refused requests
+	// a second in the real-Engine sandbox), and the library jobs of a folder being opened were aborted
+	// ("Importing tracks" EErrorCode 29): the folder stayed empty or listed only after a long wait.
 	function scCarrierRecover() {
 		const tp = scTidalProvider()
 		const id = scScope
 		const off = Array.isArray(scFeaturesOff) ? scFeaturesOff : []
 		console.warn("EngineX status carrier=" + (tp ? (tp.loggedIn ? "in" : "out") : "none") + " scope=" + id + " signedIn=" + scLoggedIn.join(","))
-		if (!tp || tp.loggedIn || !id || id === "tidal" || scSources.indexOf(id) < 0) return false
+		if (!tp || tp.loggedIn || !id || id === "tidal" || scSources.indexOf(id) < 0 || scLoggedIn.indexOf(id) < 0) return false
 		if (scPerformanceMode !== "standard" || off.indexOf("gateway") >= 0 || off.indexOf("sso") >= 0 || scTidalLogoutPending) return false
 		console.warn("EngineX load step=carrier action=relogin scope=" + id)
 		scGatewayLogin(tp)
