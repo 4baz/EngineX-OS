@@ -849,6 +849,30 @@ Item {
                 [50, function() { const dp = Math.abs(posMs(4) - ctx.f.pos)
                     check("menu-twenty-toggles", loaded(4) && net(4) === ctx.f.net && dp <= 500 && !playingNow(4) && !lineOf(4), "kept=" + Math.round(ctx.f.pos) + " now=" + Math.round(posMs(4)) + " line=" + lineOf(4) + " " + trackState(4)) }],
                 [500, function() { check("engine-alive", true, "deck3 " + trackState(3) + " deck4 " + trackState(4)) }])
+        } else if (mode === "keeptrace") {
+            // What moves a restored, paused deck after the keeper's restore (PRIME 4 G2 sandbox: back to 0:00 some seconds
+            // later): deck 4's load, play and cue properties traced, its position sampled every 250 ms for 40 s.
+            const DATA = "file:///data/music/", d = 4
+            const slow = board === "JP24" || board === "RMZ2" ? 3 : 1
+            const ctx = {last: -1}
+            s.push([3000, function() {
+                const o = PlanckGUI.views.onBoardingController
+                if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                traceDeck(d)
+                for (const k of ["Track/TrackLength", "Track/TrackBytes", "Track/CurrentBPM", "Track/TrackWasPlayed", "Track/CuePosition", "Track/SongAnalyzed", "Track/TrackData"]) {
+                    const t = tr("/Engine/Deck" + d + "/" + k)
+                    if (t) { const kk = k; const sig = t.valueChanged || t.stateChanged || t.stringChanged; if (sig) sig.connect(function() { say("PTRACE deck" + d + " " + kk + "=" + JSON.stringify(t.string !== undefined && t.string !== "" ? t.string : t.state !== undefined ? t.state : t.value)) }) }
+                }
+                say("KEEPTRACE start")
+            }],
+                [3000 * slow, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" }],
+                [800 * slow, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }],
+                [1500 * slow, function() { say("KEEPTRACE before " + trackState(d)); selectInputNamed(d, /line/i) }],
+                [5000 * slow, function() { say("KEEPTRACE on line " + trackState(d)); selectInputNamed(d, /engine/i); ctx.back = Date.now() }])
+            for (let i = 0; i < 160; i++) s.push([250, function() {
+                const p = Math.round(posMs(d))
+                if (Math.abs(p - ctx.last) > 200) { say("KEEPTRACE +" + (Date.now() - ctx.back) + "ms pos=" + p + " " + trackState(d)); ctx.last = p }
+            }])
         } else if (mode === "keep") {
             // The pack keeps a deck's track across its channel's LINE switch (fx-led-sandbox.sh with FXLED_SUITE for
             // stream-sync and FXLED_MEDIA=LINEKEEP for a drive holding stick-a.wav / stick-b.wav). Engine's log hides
@@ -900,6 +924,8 @@ Item {
             // 1. A playing track on a drive (deck 1); 2. a paused track on /data (deck 2).
             s = s.concat(restore("restore-playing-drive", 1, STICK + "stick-a.wav", 0.4, true))
             s = s.concat(restore("restore-paused-data", 2, DATA + "fxled-b.wav", 0.25, false))
+            // 2a. A name with '#', '?' and '%' (review 49d5e4e5): the restore URL must name that file, not a cut-off one.
+            s = s.concat(restore("restore-special-name", 2, STICK + "stick%20%232%20%3Ftake%20100%25.wav", 0.3, false))
             // 2b. The library on screen (the usual PRIME 4 / 4+ screen): Engine's load of a file leaves it; it comes back.
             s.push([800, function() { const b = tr("/GUI/ShowBrowseView"); if (b) b.state = true; say("KEEP library shown " + lib()) }])
             s = s.concat(restore("restore-library-on-screen", 1, STICK + "stick-a.wav", 0.6, false))

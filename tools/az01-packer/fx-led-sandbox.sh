@@ -7,8 +7,8 @@
 #   bash tools/az01-packer/fx-led-sandbox.sh <new-private-dir> <probe.qml> [arm ...]   (arm names only label runs)
 # FXLED_STOCK=1 runs Engine with only the probe in the pack (stock QML); =all also turns every hook feature but ui-packs off.
 # FXLED_SUITE=<armhf enginex-suite> runs its stream-sync in the sandbox on 127.0.0.1:8080 (log: <arm>/stream-sync.log).
-# FXLED_MEDIA=<name> mounts a drive at /media/<name> holding the test tracks as music/stick-a.wav and stick-b.wav (names
-# /data does not have); the probe line "KEEP PULL-DRIVE|" pulls it (lazy unmount, as an unplugged stick; <arm>/pull.log).
+# FXLED_MEDIA=<name> mounts a drive at /media/<name> holding the test tracks as music/stick-a.wav, stick-b.wav and
+# "stick #2 ?take 100%.wav" (names /data does not have); the probe line "KEEP PULL-DRIVE|" pulls it (lazy unmount, as an unplugged stick; <arm>/pull.log).
 # FXLED_CARD names the null sound card (default the board; PRIME 4 loads tracks only on "PRIME 4 Audio").
 # FXLED_BOARD (JP21 default; JP20, JP11, JC11, JC11S, NH08), FXLED_ROOTFS=<rootfs.ext2> and FXLED_PACKS=<build_packs
 # output> reuse earlier extractions, FXLED_SECONDS (default 150) caps each Engine run, FXLED_SETTINGS is extra
@@ -138,6 +138,7 @@ if [ -n "${FXLED_MEDIA:-}" ]; then
     mkdir -p "$R/media/$FXLED_MEDIA/music"
     cp "$W/music/fxled-a.wav" "$R/media/$FXLED_MEDIA/music/stick-a.wav"
     cp "$W/music/fxled-b.wav" "$R/media/$FXLED_MEDIA/music/stick-b.wav"
+    cp "$W/music/fxled-a.wav" "$R/media/$FXLED_MEDIA/music/stick #2 ?take 100%.wav" # '#', '?' and '%' in a real name
 fi
 printf 'lang=en\n%s' "${FXLED_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/$arm/dbus.log" 2>&1 || true
