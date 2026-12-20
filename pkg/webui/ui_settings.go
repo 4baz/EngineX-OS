@@ -574,12 +574,18 @@ type uiSettings struct {
 	RbLibraryView        string   `json:"rbLibraryView"`
 	CueCountdown         bool     `json:"cueCountdown"`
 	DriveProtect         bool     `json:"driveProtect"`
-	BpmDecimals          int      `json:"bpmDecimals"`
-	SyncGuardPct         int      `json:"syncGuardPct"`
-	StagelinqTimeout     int      `json:"stagelinqTimeout"` // s a StageLinQ peer may stay silent (stagelinq_timeout=, engine_ui_hook.c; 5 = stock)
-	BtOut                int      `json:"btOut"`            // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
-	SwapLoopOrder        bool     `json:"swapLoopOrder"`
-	LedBrightness        int      `json:"ledBrightness"`
+	// PauseHiddenWaveforms (perf wave 2, "Rest the screen while the deck view is hidden"): while the browser or the Control Center
+	// hides the main deck view, the waveforms of decks that stand still stop asking for a new frame every frame (the hook drops their
+	// update calls) and hidden busy indicators stop turning; they resume on the first frame they are shown again. Web Console only (no deck-screen
+	// control, 11-26 rule). On by default in test builds until the maintainer has checked it on a deck; settings.conf keeps only
+	// the off state (pause_hidden_waveforms=0).
+	PauseHiddenWaveforms bool `json:"pauseHiddenWaveforms"`
+	BpmDecimals          int  `json:"bpmDecimals"`
+	SyncGuardPct         int  `json:"syncGuardPct"`
+	StagelinqTimeout     int  `json:"stagelinqTimeout"` // s a StageLinQ peer may stay silent (stagelinq_timeout=, engine_ui_hook.c; 5 = stock)
+	BtOut                int  `json:"btOut"`            // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
+	SwapLoopOrder        bool `json:"swapLoopOrder"`
+	LedBrightness        int  `json:"ledBrightness"`
 	// TransitionHints shows Remote Load crowd announcements on the waveform;
 	// HintSeconds is how long they stay while the track is audible (0: until
 	// the DJ taps them away). HintSize is their text size, 0 Small to 3 Extra Large.
@@ -756,11 +762,15 @@ func uiFxTimeInteger(text string) (int64, error) {
 }
 
 // loadUI must be called with uiMu held. Bad or missing values get defaults.
+// uiPauseHiddenWaveformsDefault is the default of PauseHiddenWaveforms. Test builds of the perf wave carry it on; to ship it
+// off (or on) by default, change this one constant: settings.conf stores a value only when it differs from the default.
+const uiPauseHiddenWaveformsDefault = true
+
 func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
-		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
@@ -957,6 +967,8 @@ func (s *Server) loadUI() uiSettings {
 			v.CueCountdown = val != "0" && !strings.EqualFold(val, "false")
 		case "drive_protect":
 			v.DriveProtect = val != "0" && !strings.EqualFold(val, "false")
+		case "pause_hidden_waveforms":
+			v.PauseHiddenWaveforms = val != "0" && !strings.EqualFold(val, "false")
 		case "transition_hints":
 			v.TransitionHints = val != "0"
 		case "hint_seconds":
@@ -1368,6 +1380,13 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.DriveProtect {
 		text += "drive_protect=0\n"
+	}
+	if v.PauseHiddenWaveforms != uiPauseHiddenWaveformsDefault {
+		if v.PauseHiddenWaveforms {
+			text += "pause_hidden_waveforms=1\n"
+		} else {
+			text += "pause_hidden_waveforms=0\n"
+		}
 	}
 	if !v.TransitionHints {
 		text += "transition_hints=0\n"
@@ -2291,6 +2310,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.DriveProtect = b
+	}
+	if q.Has("pauseHiddenWaveforms") {
+		b, ok := parseBoolParam(q.Get("pauseHiddenWaveforms"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.PauseHiddenWaveforms = b
 	}
 	if q.Has("transitionHints") {
 		b, ok := parseBoolParam(q.Get("transitionHints"))

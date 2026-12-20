@@ -2955,6 +2955,140 @@ static int dp_active(void) {
            __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE);
 }
 
+/* Perf wave 2, Web Console switch "Rest the screen while the deck view is hidden" (settings.conf
+ * pause_hidden_waveforms, pkg/webui/ui_settings.go). Stock hides the deck view while the browser or the fully
+ * open Control Center covers it, yet every deck WaveFormItem keeps calling QQuickItem::update() each frame, so
+ * a hidden view still makes the whole screen redraw at full rate. Engine calls update() through its PLT, so the
+ * hook defines it: a call on a deck waveform that is not visible (QQuickItem::isVisible(), the effective
+ * visibility that includes every ancestor) is dropped while the switch is on. Nothing else about the item
+ * changes: its position and zoom items, track data and scene-graph node stay as they are, so nothing has to be
+ * rebuilt when it shows again (nulling positionItem from QML instead stalled the first frame ~0.7 s).
+ * Only the waveforms the pack marks are rested, and only while their content is still: the two in SlipWaveform.qml
+ * declare the bool scRestWhileHidden, true once the deck's play position, zoom and track have not changed for a
+ * second. A waveform rested while its deck moved showed an older position on its first frame and scrolled in, so a
+ * deck that plays, jumps, zooms or loads makes the property false at once and the waveform asks for a frame and keeps
+ * following while hidden, as stock. A marked waveform also asks for a frame the moment it becomes visible again. Every other item, every
+ * visible item and every other process is untouched; with the switch off every call goes straight to Qt.
+ * Keep SC_REST_HIDDEN_DEFAULT equal to uiPauseHiddenWaveformsDefault (Go) and PAUSE_HIDDEN_WAVEFORMS_DEFAULT
+ * (build_packs.py): settings.conf stores the key only when it differs from that default (test_ui_mod.py checks). */
+#ifndef SC_REST_HIDDEN_DEFAULT
+#define SC_REST_HIDDEN_DEFAULT 1
+#endif
+#define SC_REST_MARK "scRestWhileHidden"
+static void *qqi_update_cache, *qqi_visible_cache, *qmo_classname_cache, *qmo_indexofprop_cache, *qmo_metacall_cache;
+static int rest_hidden_enabled = SC_REST_HIDDEN_DEFAULT;
+static uint64_t rest_hidden_checked_ms;
+static unsigned long rest_hidden_dropped; // updates dropped (tests)
+#define REST_KINDS 64
+struct rest_entry { const void *key; int yes; };
+static struct rest_entry rest_kinds[REST_KINDS];
+static unsigned rest_nkinds;
+
+// settings.conf line "pause_hidden_waveforms=<v>": 1 on, 0 off (0 or false), -1 another key.
+static int rest_hidden_setting_line(const char *line) {
+    if (strncmp(line, "pause_hidden_waveforms=", 23)) return -1;
+    return line[23] != '0' && strncasecmp(line + 23, "false", 5);
+}
+
+// Re-reads settings.conf (a few hundred bytes) at most once a second. Called only for an update() on a hidden marked
+// waveform, so a visible screen never pays for it.
+static void rest_hidden_poll(uint64_t now_ms) {
+    if (rest_hidden_checked_ms && now_ms - rest_hidden_checked_ms < 1000ULL) return;
+    rest_hidden_checked_ms = now_ms ? now_ms : 1;
+    int on = SC_REST_HIDDEN_DEFAULT;
+    FILE *f = fopen(four_deck_settings, "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof line, f)) {
+            int v = rest_hidden_setting_line(line);
+            if (v >= 0) on = v;
+        }
+        fclose(f);
+    }
+    __atomic_store_n(&rest_hidden_enabled, on, __ATOMIC_RELAXED);
+}
+
+static int rest_lookup(const void *key, int *yes, const struct rest_entry *table, unsigned n) {
+    for (unsigned i = 0; i < n; ++i)
+        if (table[i].key == key) { *yes = table[i].yes; return 1; }
+    return 0;
+}
+
+static void rest_store(const void *key, int yes, struct rest_entry *table, unsigned *n) {
+    if (*n < REST_KINDS) {
+        table[*n].key = key;
+        table[*n].yes = yes;
+        ++*n;
+    }
+}
+
+// Is this item a WaveFormItem (or a QML type built on it)? Learned once per C++ class (vtable, static in Engine) from
+// the meta-object chain: the vtable's first slot is QObject::metaObject(), a QMetaObject starts with its superclass.
+static int rest_is_waveform(void *item) {
+    const void *vt = *(const void *const *)item;
+    int wave;
+    if (rest_lookup(vt, &wave, rest_kinds, rest_nkinds)) return wave;
+    const void *(*meta_object)(const void *) = (const void *(*)(const void *))((void *const *)vt)[0];
+    const char *(*class_name)(const void *) =
+        (const char *(*)(const void *))next_symbol_ver(&qmo_classname_cache, "_ZNK11QMetaObject9classNameEv", "Qt_6");
+    wave = 0;
+    if (class_name && meta_object) {
+        int depth = 0;
+        for (const void *mo = meta_object(item); mo && depth < 32; mo = *(const void *const *)mo, ++depth) {
+            const char *name = class_name(mo);
+            if (name && !strcmp(name, "WaveFormItem")) { wave = 1; break; }
+        }
+    }
+    rest_store(vt, wave, rest_kinds, &rest_nkinds);
+    return wave;
+}
+
+// Absolute index of SC_REST_MARK in this waveform's meta-object (its QML type), or -1 for a Waveform the pack did not
+// mark. Looked up on each call (QML meta-objects can be freed and their addresses reused), and only for a hidden one.
+static int rest_mark_index(void *item) {
+    const void *vt = *(const void *const *)item;
+    const void *(*meta_object)(const void *) = (const void *(*)(const void *))((void *const *)vt)[0];
+    int (*index_of_property)(const void *, const char *) = (int (*)(const void *, const char *))next_symbol_ver(
+        &qmo_indexofprop_cache, "_ZNK11QMetaObject15indexOfPropertyEPKc", "Qt_6");
+    const void *mo = meta_object ? meta_object(item) : NULL;
+    int index = mo && index_of_property ? index_of_property(mo, SC_REST_MARK) : -1;
+    return index < 0 ? -1 : index;
+}
+
+// The marked waveform's scRestWhileHidden, read as QMetaProperty::read does: QMetaObject::metacall(object,
+// ReadProperty = 1, absolute index, argv), argv[0] = the value's storage, argv[2] = status.
+static int rest_still(void *item, int index) {
+    int (*metacall)(void *, int, int, void **) = (int (*)(void *, int, int, void **))next_symbol_ver(
+        &qmo_metacall_cache, "_ZN11QMetaObject8metacallEP7QObjectNS_4CallEiPPv", "Qt_6");
+    if (!metacall) return 0;
+    _Bool still = 0;
+    int status = -1;
+    void *argv[3] = {&still, NULL, &status};
+    metacall(item, 1, index, argv);
+    return still ? 1 : 0;
+}
+
+// Drop this update()? Only for a hidden, marked and still deck waveform in Engine with the switch on.
+static int rest_hidden_drop(void *item) {
+    if (!item || !is_engine() || !rest_is_waveform(item)) return 0;
+    int (*is_visible)(const void *) =
+        (int (*)(const void *))next_symbol_ver(&qqi_visible_cache, "_ZNK10QQuickItem9isVisibleEv", "Qt_6");
+    if (!is_visible || is_visible(item)) return 0;
+    int index = rest_mark_index(item);
+    if (index < 0 || !rest_still(item, index)) return 0;
+    rest_hidden_poll(mono_ms_now());
+    if (!__atomic_load_n(&rest_hidden_enabled, __ATOMIC_RELAXED)) return 0;
+    rest_hidden_dropped++;
+    return 1;
+}
+
+// QQuickItem::update(), as Engine calls it (GUI thread only, as Qt requires).
+__attribute__((visibility("default"))) void _ZN10QQuickItem6updateEv(void *self) {
+    void (*real)(void *) = (void (*)(void *))next_symbol_ver(&qqi_update_cache, "_ZN10QQuickItem6updateEv", "Qt_6");
+    if (rest_hidden_drop(self)) return;
+    if (real) real(self);
+}
+
 /* Track Gain on Load (HF_TRACK_GAIN, tools/ui-mod/trackgain.h, pkg/webui/track_gain.go).
  *
  * Mixers (12 models across 5.4.0-sclive4, 5.4.0, and 5.4.0-az04):

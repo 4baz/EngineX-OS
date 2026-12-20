@@ -29302,5 +29302,190 @@ class HiddenSpinnersRestTest(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.assertIn("running: true", (LAB / "5.4.0/qrc" / rel).read_text())
 
+
+class PerfWave2RestHiddenTest(unittest.TestCase):
+    """perf wave 2: with the Web Console switch "Rest the screen while the deck view is hidden" on (settings.conf
+    pause_hidden_waveforms, the default of test builds), the hook drops QQuickItem::update() for a hidden deck waveform the pack
+    marks (engine_ui_hook.c rest_hidden_drop, tested in test_rest_hidden_waveforms.c), the marked waveform asks for a frame the
+    moment it is shown, and a hidden UIKit BusyIndicator stops turning. In the real-Engine sandbox the eight hidden deck waveforms
+    dirtied every frame behind the browser, and one hidden BusyIndicator kept Qt's animation driver running from boot on; with
+    both the browser at rest drew no frame. Dropping the waveforms' position item from QML instead stopped the frames too, but
+    the first frame after the browser closed came ~0.7 s late and scrolled in, so nothing about the waveform is unbound.
+    With the switch off both behave as stock."""
+
+    SLIP = bp.ROOT + "Views/Common/Waveform/SlipWaveform.qml"
+    BUSY = "Skins/UIKit/Elements/BusyIndicator.qml"
+    HOOK = REPO / "tools/ui-mod/engine_ui_hook.c"
+    # The stock lines (two Waveforms in SlipWaveform.qml: the deck waveform and its slip copy).
+    FIXTURE = ("            Waveform {\n                id: originalWaveView\n"
+               "                positionItem: slipWaveform.positionItem\n                zoomItem: slipWaveform.zoomItem\n"
+               "            }\n            Waveform {\n                id: slipModeWaveView\n"
+               "                positionItem: slipWaveform.positionItem\n                zoomItem: slipWaveform.zoomItem\n            }\n")
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    # The stock SlipWaveform root lines rest_hidden_waveforms needs.
+    ROOT_FIXTURE = ("import Planck 1.0\nItem {\n    id: slipWaveform\n    property int deckIndex: 1\n"
+                    "    readonly property bool isRemoteDeck: false\n    readonly property real waveformZoom: 5\n"
+                    "    property bool songLoaded: true\n" + FIXTURE + "}\n")
+
+    def test_both_deck_waveforms_are_marked_and_redraw_when_shown_or_woken(self):
+        text = bp.rest_hidden_waveforms(self.ROOT_FIXTURE)
+        for block in text.split("Waveform {")[1:]:
+            lines = [l.strip() for l in block.split("}")[0].splitlines() if l.strip()]
+            self.assertIn("readonly property bool scRestWhileHidden: slipWaveform.scRestStill", lines)
+            self.assertIn("onVisibleChanged: if (visible) update()", lines)
+            self.assertIn("onScRestWhileHiddenChanged: if (!scRestWhileHidden) update()", lines)
+            # Position, zoom and everything else stay bound exactly as stock (unbinding them rebuilt the waveform).
+            self.assertIn("positionItem: slipWaveform.positionItem", lines)
+            self.assertIn("zoomItem: slipWaveform.zoomItem", lines)
+        self.assertEqual(text.count("property bool scRestWhileHidden"), 2)
+        # One stillness tracker on the SlipWaveform root, after both Waveforms (needs deckIndex, waveformZoom, songLoaded, isRemoteDeck).
+        self.assertEqual(text.count("property bool scRestStill: false"), 1)
+        self.assertGreater(text.index("property bool scRestStill"), text.rindex("Waveform {"))
+        # The hook looks for exactly this property name.
+        self.assertIn('#define SC_REST_MARK "scRestWhileHidden"', self.HOOK.read_text())
+        with self.assertRaises(ValueError):
+            bp.rest_hidden_waveforms(self.ROOT_FIXTURE.replace("positionItem: slipWaveform.positionItem\n", "positionItem: other\n", 1))
+        with self.assertRaises(ValueError):
+            bp.rest_hidden_waveforms(self.ROOT_FIXTURE.replace("id: slipWaveform\n", "id: other\n", 1))
+        with self.assertRaises(ValueError):
+            bp.rest_hidden_waveforms(self.ROOT_FIXTURE.replace("property bool songLoaded", "property bool loaded", 1))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_a_marked_waveform_asks_for_a_frame_when_shown_or_woken_only(self):
+        shown = bp.REST_WAVEFORM_RESUME[len("onVisibleChanged: "):]
+        woken = bp.REST_WAVEFORM_WAKE[len("onScRestWhileHiddenChanged: "):]
+        got = self._node(f"""
+const out = [];
+for (const flag of [true, false]) {{
+    let calls = 0;
+    const update = function () {{ calls++ }};
+    (function (visible, update) {{ {shown} }})(flag, update);
+    (function (scRestWhileHidden, update) {{ {woken} }})(flag, update);
+    out.push(calls);
+}}
+console.log(JSON.stringify(out));
+""")
+        # Shown (visible true): one frame; no longer still while hidden (scRestWhileHidden false): one frame.
+        self.assertEqual(got, [1, 1])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_still_only_after_a_second_without_movement_and_woken_at_once(self):
+        block = bp.REST_WAVEFORM_STILL
+        pos_handler = re.search(r"onScRestPosChanged: (.*)", block).group(1)
+        track_handler = re.search(r"onScRestWakeChanged: (.*)", block).group(1)
+        self.assertIn('Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))', block)
+        self.assertIn("[waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]", block)
+        tick = re.search(r"onTriggered: \{(.*?)\n        \}", block, re.S).group(1)
+        got = self._node(f"""
+const s = {{scRestStill: false, scRestSeen: -1, scRestPos: 0, isRemoteDeck: false}};
+const slipWaveform = s;
+const running = () => !s.scRestStill;           // Timer.running binding
+const tick = () => {{ if (running()) {{ {tick} }} }};
+const move = (p) => {{ s.scRestPos = p; with (s) {{ {pos_handler.replace("scRestStill = false", "s.scRestStill = false")} }} }};
+const load = () => {{ {track_handler.replace("scRestStill", "s.scRestStill").replace("scRestSeen", "s.scRestSeen")} }};
+const out = [];
+tick(); out.push(s.scRestStill);                // first second: position just seen
+tick(); out.push(s.scRestStill);                // a second without movement: still
+move(5); out.push(s.scRestStill);               // the deck moves: woken at once
+tick(); out.push(s.scRestStill); move(9);       // keeps moving
+tick(); out.push(s.scRestStill);
+tick(); out.push(s.scRestStill);                // stopped for a second: still again
+load(); out.push(s.scRestStill);                // a new track: woken at once
+tick(); tick(); out.push(s.scRestStill);
+s.isRemoteDeck = true; load();                  // a remote deck never rests
+tick(); tick(); tick(); out.push(s.scRestStill);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got, [False, True, False, False, False, True, False, True, False])
+
+    def test_the_hook_rests_only_hidden_marked_waveforms_through_qquickitem_update(self):
+        hook = self.HOOK.read_text()
+        body = hook[hook.index("static int rest_hidden_drop(void *item) {"):]
+        body = body[:body.index("\n}\n") + 3]
+        for need in ("is_engine()", "rest_is_waveform(item)", "is_visible(item)", "rest_mark_index(item)",
+                     "rest_still(item, index)", "rest_hidden_enabled"):
+            self.assertIn(need, body)
+        # Visible waveforms pay only the class check and isVisible: the mark and its value are read after it.
+        self.assertLess(body.index("is_visible(item)"), body.index("rest_mark_index(item)"))
+        self.assertIn('void _ZN10QQuickItem6updateEv(void *self) {', hook)
+        self.assertIn('"WaveFormItem"', hook)
+        self.assertIn('rest_hidden_setting_line', hook)
+        self.assertIn('strncmp(line, "pause_hidden_waveforms=", 23)', hook)
+        # The C test exists and is wired the same way as the other hook tests.
+        test = (REPO / "tools/ui-mod/test_rest_hidden_waveforms.c").read_text()
+        self.assertIn('#include "engine_ui_hook.c"', test)
+        self.assertIn("_ZN10QQuickItem6updateEv", test)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_a_hidden_busy_indicator_stops_turning_only_with_the_switch_on(self):
+        fixes = bp.legacy_qml_fixes()
+        self.assertIn(self.BUSY, fixes)
+        [(old, new)] = fixes[self.BUSY]
+        self.assertEqual(old, "            running: control.running\n")
+        expr = new.strip()[len("running: "):]
+        cases = [[running, visible, r] for running in (True, False) for visible in (True, False) for r in ("on", "off", "none")]
+        got = self._node(f"""
+const out = [];
+for (const [running, visible, r] of {json.dumps(cases)}) {{
+    const root = r === "none" ? undefined : {{scPauseHiddenWaveforms: r === "on"}};
+    const control = {{running: running, visible: visible}};
+    out.push((function (control, root) {{ return {expr} }})(control, root));
+}}
+console.log(JSON.stringify(out));
+""")
+        want = [running and (visible or r != "on") for running, visible, r in cases]
+        self.assertEqual(got, want)
+
+    @unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+    def test_stock_files_take_the_marks_and_change_nothing_else(self):
+        qrc = LAB / "5.4.0/qrc"
+        stock = (qrc / self.SLIP).read_text()
+        marked = bp.rest_hidden_waveforms(stock)
+        for line in (bp.REST_WAVEFORM_MARK, bp.REST_WAVEFORM_RESUME, bp.REST_WAVEFORM_WAKE):
+            self.assertEqual(marked.count(line), 2, line)
+        self.assertNotIn("onVisibleChanged", stock)  # no stock handler on these Waveforms to collide with
+        self.assertNotIn("scRest", stock)
+        back = "".join(l for l in marked.replace(bp.REST_WAVEFORM_STILL.lstrip("\n"), "").splitlines(True)
+                       if l.strip() not in (bp.REST_WAVEFORM_MARK, bp.REST_WAVEFORM_RESUME, bp.REST_WAVEFORM_WAKE))
+        self.assertEqual(back, stock)
+        busy = (qrc / self.BUSY).read_text()
+        text = busy
+        for old, new in bp.legacy_qml_fixes()[self.BUSY]:
+            text = bp.patch(text, old, new, self.BUSY)
+        self.assertIn("loops: Animation.Infinite", text)
+        self.assertNotEqual(text, busy)
+
+    def test_the_switch_reaches_the_deck_with_one_default(self):
+        go = (REPO / "pkg/webui/ui_settings.go").read_text()
+        m = re.search(r"(?m)^const uiPauseHiddenWaveformsDefault = (true|false)$", go)
+        self.assertIsNotNone(m, "uiPauseHiddenWaveformsDefault is missing in ui_settings.go")
+        self.assertEqual(m.group(1) == "true", bp.PAUSE_HIDDEN_WAVEFORMS_DEFAULT)
+        c = re.search(r"(?m)^#define SC_REST_HIDDEN_DEFAULT ([01])$", self.HOOK.read_text())
+        self.assertIsNotNone(c, "SC_REST_HIDDEN_DEFAULT is missing in engine_ui_hook.c")
+        self.assertEqual(c.group(1) == "1", bp.PAUSE_HIDDEN_WAVEFORMS_DEFAULT)
+        main = bp.SERVICES_MAIN
+        self.assertNotIn("@PAUSE_HIDDEN_WAVEFORMS_DEFAULT@", main)
+        want = "true" if bp.PAUSE_HIDDEN_WAVEFORMS_DEFAULT else "false"
+        self.assertIn("\tproperty bool scPauseHiddenWaveforms: " + want + "\n", main)
+        self.assertIn("\t\troot.scPauseHiddenWaveforms = " + want + "\n", main)  # settings.conf without the key
+        self.assertIn('if (v.pauseHiddenWaveforms !== undefined) scPauseHiddenWaveforms = !!v.pauseHiddenWaveforms', main)
+        self.assertIn('else if (key === "pause_hidden_waveforms") root.scPauseHiddenWaveforms = val !== "0" && val.toLowerCase() !== "false"', main)
+
+    def test_the_switch_is_a_web_console_row_only(self):
+        html = (REPO / "pkg/webui/index.html").read_text()
+        self.assertIn('data-toggle="pauseHiddenWaveforms"', html)
+        self.assertIn("'driveProtect','apfsShadow','pauseHiddenWaveforms'];", html)
+        for key in ("tPauseHiddenWaveforms", "sPauseHiddenWaveforms"):
+            row = re.search(r"(?m)^" + key + r":\[(.*)\],$", html)
+            self.assertIsNotNone(row, key)
+            self.assertEqual(len(re.findall(r"'(?:[^'\\]|\\.)*'", row.group(1))), 4, key)  # en, zh-Hans, zh-Hant, es
+        # No deck-screen control (maintainer's 11-26 rule): the pack only reads the value.
+        self.assertNotIn('scCall("pauseHiddenWaveforms=', bp.SERVICES_MAIN)
+
 if __name__ == "__main__":
     unittest.main()

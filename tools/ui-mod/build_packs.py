@@ -5822,6 +5822,9 @@ SERVICES_MAIN = """
 	property bool scTapWaveformToPreview: false
 	property bool scCueCountdown: true
 	property bool scDriveProtect: true
+	// Perf wave 2: Web Console switch "Rest hidden waveforms" (pauseHiddenWaveforms / pause_hidden_waveforms). Its default follows
+	// uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PAUSE_HIDDEN_WAVEFORMS_DEFAULT here; a test keeps both equal).
+	property bool scPauseHiddenWaveforms: @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
 	property int scBpmDecimals: 2
 	property int scSyncGuardPct: 0
 	property int scStagelinqTimeout: 5
@@ -8385,6 +8388,7 @@ SERVICES_MAIN = """
 		else if (v) {
 			if (v.cueCountdown !== undefined) scCueCountdown = !!v.cueCountdown
 			else if (v.cue_countdown !== undefined) scCueCountdown = v.cue_countdown !== "0" && v.cue_countdown !== 0 && v.cue_countdown !== false
+			if (v.pauseHiddenWaveforms !== undefined) scPauseHiddenWaveforms = !!v.pauseHiddenWaveforms
 			if (v.driveProtect !== undefined) scDriveProtect = !!v.driveProtect
 			else if (v.drive_protect !== undefined) scDriveProtect = v.drive_protect !== "0" && v.drive_protect !== 0 && v.drive_protect !== false
 			if (v.transitionHints !== undefined) scTransitionHints = !!v.transitionHints
@@ -8547,6 +8551,7 @@ SERVICES_MAIN = """
 		root.scKeyboardLayout = "en_US"
 		root.scKeyboardLayouts = ["en_US"]
 		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
+		root.scPauseHiddenWaveforms = @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		scTapWaveformToPreview = false
@@ -8599,6 +8604,7 @@ SERVICES_MAIN = """
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "keyboard_layout" && root.scKeyboardLayoutId(val)) root.scKeyboardLayout = val
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
+			else if (key === "pause_hidden_waveforms") root.scPauseHiddenWaveforms = val !== "0" && val.toLowerCase() !== "false"
 			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
 			else if (key === "hint_seconds") root.scHintSeconds = root.scHintSecondsOf(val)
 			else if (key === "hint_size") root.scHintSize = root.scHintSizeOf(val)
@@ -10736,6 +10742,10 @@ SERVICES_MAIN = """
 		}
 	}
 """
+# Perf wave 2: the deck-side default of the Web Console switch "Rest hidden waveforms"; keep equal to
+# uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PauseHiddenWaveformsDefaultTest checks it).
+PAUSE_HIDDEN_WAVEFORMS_DEFAULT = True
+SERVICES_MAIN = SERVICES_MAIN.replace("@PAUSE_HIDDEN_WAVEFORMS_DEFAULT@", "true" if PAUSE_HIDDEN_WAVEFORMS_DEFAULT else "false")
 
 USB_PREPARING_BANNER = """
 		// Like stock RetryingHint.qml: passive feedback. Modal prompts.post would
@@ -15093,6 +15103,60 @@ def hint_layer(text: str) -> str:
         raise ValueError("SlipWaveform has no root id or deckIndex")
     end = text.rfind("}")
     return text[:end] + TRANSITION_HINT_LAYER.replace("@OWNER@", owner.group(1)) + text[end:]
+
+
+# Perf wave 2 (Web Console switch "Rest the screen while the deck view is hidden", settings.conf pause_hidden_waveforms). Stock deck
+# waveforms ask for a new frame on every frame, also while they are not shown: the browser or a fully open Control Center hides the
+# whole main view (stock EmbeddedView binds its visible to that), and every deck has a hidden vertical copy and a hidden slip copy.
+# In the real-Engine sandbox that kept the whole window redrawing at 11-21 frames a second behind the browser (qt.quick.dirty: the
+# eight Deck_Waveform / Deck_Waveform_Slip items, nothing else). The hook drops QQuickItem::update() for a hidden waveform whose
+# scRestWhileHidden is true (engine_ui_hook.c, rest_hidden_drop) and leaves everything else about it alone (dropping its position
+# item from QML instead rebuilt the waveform when shown). scRestWhileHidden is true only once the deck's play position, zoom and track
+# have not changed for a second: a waveform rested while its deck played showed an older position on its first frame and scrolled in,
+# so a deck that plays, jumps, zooms or loads wakes it at once and it follows while hidden, as stock. The moment a marked waveform is shown
+# again (QML visible is the effective visibility) it asks for a frame itself. Without the switch, or without the hook, these lines
+# change nothing: stock already redraws these waveforms every frame.
+REST_WAVEFORM_MARK = "readonly property bool scRestWhileHidden: slipWaveform.scRestStill"
+REST_WAVEFORM_RESUME = "onVisibleChanged: if (visible) update()"
+REST_WAVEFORM_WAKE = "onScRestWhileHiddenChanged: if (!scRestWhileHidden) update()"
+REST_WAVEFORM_STILL = """
+    // Perf wave 2: true once this deck's play position, zoom and track have not changed for a second (rest_hidden_waveforms).
+    // The play position is the Engine's (the one the deck strip's overview follows), not the waveform's own position item,
+    // which stops moving while the waveform rests. A remote deck never rests.
+    property bool scRestStill: false
+    property real scRestSeen: -1
+    readonly property QObjProperty scRestPlayPos: Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))
+    readonly property real scRestPos: scRestPlayPos && scRestPlayPos.translator ? scRestPlayPos.translator.value : -1
+    readonly property var scRestWake: [waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]
+    onScRestPosChanged: if (scRestStill) scRestStill = false
+    onScRestWakeChanged: { scRestStill = false; scRestSeen = -1 }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: !slipWaveform.scRestStill
+        onTriggered: {
+            if (slipWaveform.isRemoteDeck) slipWaveform.scRestSeen = -1
+            else if (slipWaveform.scRestPos === slipWaveform.scRestSeen) slipWaveform.scRestStill = true
+            else slipWaveform.scRestSeen = slipWaveform.scRestPos
+        }
+    }
+"""
+
+
+def rest_hidden_waveforms(text: str) -> str:
+    """Mark both deck Waveforms of SlipWaveform.qml for the hook's rest while hidden and still (perf wave 2)."""
+    text, n = re.subn(r"(?m)^(\s*)positionItem: slipWaveform\.positionItem\n",
+                      lambda m: m.group(0) + "".join(m.group(1) + line + "\n" for line in
+                                                     (REST_WAVEFORM_MARK, REST_WAVEFORM_RESUME, REST_WAVEFORM_WAKE)), text)
+    if n != 2:
+        raise ValueError(f"SlipWaveform.qml: expected 2 positionItem bindings, found {n}")
+    for need in (r"(?m)^    id: slipWaveform$", r"(?m)^\s+id: originalWaveView$", r"(?m)^    property int deckIndex\b",
+                 r"(?m)^    readonly property real waveformZoom\b", r"(?m)^    property bool songLoaded\b",
+                 r"(?m)^    readonly property bool isRemoteDeck\b", r"(?m)^import Planck 1\.0$"):
+        if not re.search(need, text):
+            raise ValueError(f"SlipWaveform.qml: {need} is missing")
+    end = text.rfind("}")
+    return text[:end] + REST_WAVEFORM_STILL.lstrip("\n") + text[end:]
 
 
 def hint_host(text: str) -> str:
@@ -23395,6 +23459,15 @@ def legacy_qml_fixes():
             "        duration: 1500\n        running: spinner.running\n",
             "        duration: 1500\n        running: spinner.running && spinner.visible\n",
         )],
+        # Perf wave 2 (same Web Console switch as the deck waveforms, root.scPauseHiddenWaveforms): the UIKit BusyIndicator turns
+        # an infinite RotationAnimation on control.running, which Qt Quick Controls default to true, also while the indicator is
+        # hidden. One such hidden indicator kept Qt's animation driver running from boot on, so the window was redrawn on every
+        # frame on every screen (sandbox render loop: "advancing animations" each frame, no dirty node). Qt's own Basic style runs
+        # its indicator only while visible; a shown indicator turns as before.
+        "Skins/UIKit/Elements/BusyIndicator.qml": [(
+            "            running: control.running\n",
+            "            running: control.running && (control.visible || !(typeof root !== \"undefined\" && !!root && root.scPauseHiddenWaveforms))\n",
+        )],
     })
 
 
@@ -23806,7 +23879,7 @@ def main():
     rel = ROOT + "Views/Common/Waveform/SlipWaveform.qml"
     if (a.qrc / rel).is_file():
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
-        base[rel] = hint_layer(text)
+        base[rel] = rest_hidden_waveforms(hint_layer(text))
         rel = ROOT + "Views/Common/Waveform/RotateableSlipWaveform.qml"
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
         base[rel] = hint_host(text)
