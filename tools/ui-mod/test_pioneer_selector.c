@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
 #if !defined(__SANITIZE_THREAD__)
 #include <ucontext.h>
 #endif
@@ -15,7 +16,8 @@
  * scheduling point (a no-op unless the explorer runs). */
 static void (*tm_yield_hook)(const volatile void *addr);
 static void (*tm_block_hook)(void); /* an event-thread wait: the explorer runs the other thread */
-#define SC_PFX_SPIN_PAUSE() (tm_block_hook ? tm_block_hook() : (void)0)
+#define SC_PFX_SPIN_PAUSE() (tm_block_hook ? tm_block_hook() : (void)0)          /* 16179bc94 */
+#define SC_PFX_EVENT_WAIT(spins) ((void)(spins), tm_block_hook ? tm_block_hook() : sched_yield())
 #define TM_YIELD(p) (tm_yield_hook ? tm_yield_hook((const volatile void *)(p)) : (void)0)
 #define __atomic_load_n(p, m) (TM_YIELD(p), __atomic_load_n(p, m))
 #define __atomic_store_n(p, v, m) (TM_YIELD(p), __atomic_store_n(p, v, m))
@@ -386,7 +388,7 @@ static struct tm_model tm;
 static char tm_owner_mem[TM_OWNERS][TM_VERSIONS], tm_effect_mem[TM_OWNERS][TM_VERSIONS];
 static char tm_handler_mem[TM_OWNERS][TM_VERSIONS];
 static void *tm_buf_mem[TM_OWNERS][TM_VERSIONS][2];
-static struct tm_event tm_trace[64];
+static struct tm_event tm_trace[256];
 static unsigned tm_trace_n, tm_printed;
 static unsigned long tm_nodes, tm_bad;
 
@@ -775,111 +777,6 @@ static void test_route_state_matrix(void) {
     printf("test_route_state_matrix %s (scenarios=13 seeds=%u depth=%u events=%u nodes=%lu failed_checks=%lu)\n",
            tm_bad ? "FAIL" : "PASS", seeds, depth, tm_alphabet_n, tm_nodes, tm_bad);
 }
-/* Control events while the audio callback holds the gate for a block
- * (REVIEW-GPT-3/4): the event mutates nothing and changes no stock Mix under
- * the block in flight; it runs when the block ends. test_px_interleave in this
- * file explores every interleaving at every atomic step. */
-static int tm_held_begin(int o, struct sc_pfx_route **r, int *px) {
-    unsigned mode; int hold;
-    *r = sc_pfx_audio_begin(tm_effect(o), tm_buffers(o), &mode, &hold, &tm_native);
-    *px = *r && SC_PFX_RENDER_OVERRIDE(*r);
-    return !hold;
-}
-static void test_route_interleavings(void) {
-    enum { A = 0, B = 1, STOCK = 0, PX1 = 1, PX2 = 2 };
-    struct sc_pfx_route *r0 = &sc_pfx_routes[0], *r1 = &sc_pfx_routes[1];
-    unsigned long before = tm_bad;
-    unsigned calls, stock;
-    struct sc_pfx_route *r;
-    int px;
-    /* Block -> same-unit stock -> PX claim -> end: the block restored first
-     * (the unit had left PX), the claim runs at block end. */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK));
-    tm_quiet = 1;
-    TM_CHECK(tm_held_begin(A, &r, &px) && !r && tm.stock[A] == tm.user[A]);
-    calls = tm.stock_calls; stock = tm.stock[A];
-    TM_RUN(ARM(0, PX2), HS(0));
-    TM_CHECK(tm.stock_calls == calls && tm.stock[A] == stock && !tm_live(r0)); /* queued, nothing mutated */
-    sc_pfx_audio_end(&tm_native);
-    tm_quiet = 0; tm_rules();
-    TM_CHECK(tm_live(r0));
-    TM_RUN(CB(A), MIX(A), CB(A));
-    /* Block on the alias -> another unit claims the shared owner -> end. */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A));
-    tm_quiet = 1;
-    TM_CHECK(tm_held_begin(A, &r, &px) && r == r0 && px);
-    TM_RUN(ARM(1, PX2), HS(1));
-    TM_CHECK(TM_LOAD(r0->native_override) && !TM_LOAD(r1->native_override) && tm.stock[A] == sc_pfx_bits(1.0f));
-    sc_pfx_audio_end(&tm_native);
-    tm_quiet = 0; tm_rules();
-    TM_CHECK(tm_live(r1) && TM_LOAD(r1->native_override) && !TM_LOAD(r0->native_owner));
-    TM_RUN(CB(A));
-    /* Block -> owner destroyed -> end: nothing calls the dead owner. */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A));
-    tm_quiet = 1;
-    TM_CHECK(tm_held_begin(A, &r, &px) && px);
-    TM_RUN(DESTROY(A));
-    calls = tm.stock_calls;
-    sc_pfx_audio_end(&tm_native);
-    TM_CHECK(tm.stock_calls == calls);
-    tm_quiet = 0; tm_rules();
-    TM_RUN(CB(A), ARM(0, PX2), HS(0), MIX(A), CB(A));
-    /* Block -> Type change -> end: no stock Mix call under the block. */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A));
-    tm_quiet = 1;
-    TM_CHECK(tm_held_begin(A, &r, &px) && px);
-    calls = tm.stock_calls;
-    TM_RUN(TYPE(A, 0));
-    TM_CHECK(tm.stock_calls == calls && tm.stock[A] == sc_pfx_bits(1.0f));
-    sc_pfx_audio_end(&tm_native);
-    tm_quiet = 0; tm_rules();
-    TM_CHECK(tm.stock[A] == tm.user[A] && tm.stock_calls == calls + 1);
-    /* Block (bound, not activated: stock) -> activation Mix -> end. */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0));
-    tm_quiet = 1;
-    TM_CHECK(tm_held_begin(A, &r, &px) && r == r0 && !px);
-    stock = tm.stock[A];
-    tm.user[A] = sc_pfx_bits(0.4f);
-    TM_CHECK(tm_mix_event(A, 0.4f) == SC_PFX_MIX_CONSUMED);
-    TM_CHECK(tm.stock[A] == stock); /* this stock block keeps its Mix */
-    sc_pfx_audio_end(&tm_native);
-    tm.stock[A] = sc_pfx_bits(1.0f); /* the queued event went to stock as unity (tm_stock_mix records it too) */
-    tm_quiet = 0; tm_rules();
-    TM_CHECK(TM_LOAD(r0->native_override));
-    TM_RUN(CB(A));
-    /* Block -> stock selection + knob Mix (REVIEW-GPT-4 finding 3) -> end. */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A));
-    tm_quiet = 1;
-    TM_CHECK(tm_held_begin(A, &r, &px) && px);
-    TM_RUN(ARM(0, STOCK), MIX(A));
-    TM_CHECK(tm.stock[A] == sc_pfx_bits(1.0f) && TM_LOAD(r0->native_override)); /* not under the block */
-    sc_pfx_audio_end(&tm_native);
-    tm_quiet = 0; tm_rules();
-    TM_RUN(CB(A));
-    /* Block -> unit moved to another owner and claimed there (finding 1). */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A), REASSIGN(0));
-    tm_quiet = 1;
-    TM_CHECK(tm_held_begin(A, &r, &px) && px);
-    calls = tm.stock_calls;
-    TM_RUN(ARM(0, STOCK), ARM(0, PX2), HS(0));
-    TM_CHECK(tm.stock_calls == calls && tm.stock[A] == sc_pfx_bits(1.0f));
-    sc_pfx_audio_end(&tm_native);
-    tm_quiet = 0; tm_rules();
-    TM_CHECK(TM_LOAD(r0->owner) == tm_owner(B) && tm.stock[A] == tm.user[A]);
-    TM_RUN(CB(A), CB(B));
-    tm_reset();
-    printf("test_route_interleavings %s (claim, alias claim, destroy, type, activation, stock+mix, unit move; failed_checks=%lu)\n",
-           tm_bad == before ? "PASS" : "FAIL", tm_bad - before);
-    if (tm_bad != before) failures += (int)(tm_bad - before);
-}
-
 #ifndef SC_PFX_LEGACY
 /* Threaded stress of the handoff protocol (data races under TSan, no stuck
  * token or request): a control thread claims, activates, returns to stock and
@@ -898,7 +795,7 @@ static int st_done;
 static void st_mix(float value) {
     struct sc_pfx_route *live;
     int forward = sc_pfx_mix_dispatch(&st_owner, &st_handler, value, &st_native, &live);
-    if (forward == SC_PFX_MIX_CONSUMED) return;
+    if (forward == SC_PFX_MIX_CONSUMED) return; /* a challenge */
     st_stock_mix(&st_handler, forward == SC_PFX_MIX_UNITY || forward == SC_PFX_MIX_UNITY_HELD ? sc_pfx_bits(1.0f) : sc_pfx_bits(value));
     sc_pfx_mix_forwarded(live, forward, &st_native);
 }
@@ -924,6 +821,7 @@ static void *st_audio(void *unused) {
         if (hold) continue;
         if (r) CHECK(mode >= 1 && mode <= SC_PFX_FLANGER);
         sc_pfx_audio_end(&st_native);
+        sched_yield(); /* the rest of an audio period: the gate is free between blocks */
     }
     return NULL;
 }
@@ -937,7 +835,6 @@ static void test_route_handoff_stress(void) {
     CHECK(!pthread_join(c, NULL)); CHECK(!pthread_join(a, NULL));
     CHECK(!pthread_barrier_destroy(&st_start));
     CHECK(__atomic_load_n(&sc_pfx_gate, __ATOMIC_ACQUIRE) == 0); /* gate free, nothing stranded */
-    CHECK(__atomic_load_n(&sc_pfx_queue_full, __ATOMIC_ACQUIRE) == 0);
     tm_reset();
     puts("test_route_handoff_stress PASS");
 }
@@ -946,6 +843,7 @@ static void test_route_handoff_stress(void) {}
 #endif
 
 
+static void test_route_interleavings(void);
 static void test_null_owner(void) {
     int owner, effect;
     unsigned mode = 0;
@@ -1131,15 +1029,22 @@ static unsigned x_prog_n;
 static unsigned long x_runs, x_bad_runs;
 static struct tm_snap x_seed;
 #ifndef SC_PFX_LEGACY
-static unsigned x_seed_gate, x_seed_head, x_seed_tail;
+static unsigned x_seed_gate;
+#endif
+#ifdef SC_PFX_HAS_QUEUE
+static unsigned x_seed_head, x_seed_tail;
 #endif
 
 static void x_swap(int from, int to) {
     x_cur = to;
     swapcontext(&x_ctx[from], &x_ctx[to]);
 }
+static unsigned x_audio_steps, x_in_block, x_force_render;
+static unsigned long x_stall, x_stalled; /* stall mode: the event thread's waits do not run the block */
+enum { X_AUDIO_STEPS = 256 };              /* atomic steps one block may take, whatever the event thread does */
 static void x_yield(const volatile void *addr) {
     if (!x_active) return;
+    if (x_cur == 0 && x_in_block) ++x_audio_steps;
     if (x_nfilter) {
         unsigned hit = 0;
         for (unsigned i = 0; i < x_nfilter; ++i) hit |= x_filter[i] == addr;
@@ -1164,6 +1069,7 @@ static int x_owner_has_routes(int o) {
 }
 static void x_block(void) { /* the event thread waits: run the other thread (not a preemption) */
     if (!x_active || x_done[!x_cur]) return;
+    if (x_cur == 1 && x_stalled < x_stall) { ++x_stalled; return; } /* the audio thread is stalled */
     x_swap(x_cur, !x_cur);
 }
 static void x_finish(int me) {
@@ -1176,8 +1082,14 @@ static void x_audio(void) {
     unsigned mode;
     int hold;
     unsigned version = tm.ver[o];
+    x_audio_steps = 0;
+    x_in_block = 1;
     struct sc_pfx_route *r = sc_pfx_audio_begin(effect, buffers, &mode, &hold, &tm_native);
-    if (hold) { ++x_dry; x_finish(0); return; } /* dry block: always safe */
+    if (hold) {
+        x_in_block = 0;
+        TM_CHECK(x_audio_steps <= X_AUDIO_STEPS);
+        ++x_dry; x_finish(0); return; /* dry block: always safe */
+    }
     int px = r && SC_PFX_RENDER_OVERRIDE(r);
     int involved = px || r || x_owner_has_routes(o);
     unsigned stock = tm.stock[o];
@@ -1186,12 +1098,15 @@ static void x_audio(void) {
         else TM_CHECK(stock != sc_pfx_bits(1.0f));      /* stock never at the unity Mix (full-wet Jet) */
     }
     for (unsigned step = 0; step < 3; ++step) {         /* the block renders */
+        if (!step && x_force_render && !x_done[1]) x_swap(0, 1); /* named cases: the event thread runs here */
         x_yield(&x_render_token);
         /* Nothing changes the stock Mix of a PX-involved carrier in flight (a
          * carrier no route ever named keeps stock Engine behaviour). */
         if (involved && tm.ver[o] == version) TM_CHECK(tm.stock[o] == stock);
     }
     sc_pfx_audio_end(&tm_native);
+    x_in_block = 0;
+    TM_CHECK(x_audio_steps <= X_AUDIO_STEPS); /* bounded, whatever the event thread does */
     x_finish(0);
 }
 static void x_control(void) {
@@ -1202,6 +1117,8 @@ static void x_restore_seed(void) {
     tm_load(&x_seed);
 #ifndef SC_PFX_LEGACY
     __atomic_store_n(&sc_pfx_gate, x_seed_gate, __ATOMIC_SEQ_CST);
+#endif
+#ifdef SC_PFX_HAS_QUEUE
     __atomic_store_n(&sc_pfx_head, x_seed_head, __ATOMIC_SEQ_CST);
     sc_pfx_tail = x_seed_tail;
 #endif
@@ -1234,6 +1151,7 @@ static void x_run(int start) {
     unsigned trace = tm_trace_n;
     x_k = x_switches = x_nbranch = 0;
     x_done[0] = x_done[1] = 0;
+    x_stalled = 0;
     for (int t = 0; t < 2; ++t) {
         getcontext(&x_ctx[t]);
         x_ctx[t].uc_stack.ss_sp = x_stack[t];
@@ -1289,11 +1207,73 @@ static void x_scenario(const struct tm_event *seed, unsigned seed_n, const struc
     tm_run(seed, seed_n);
     tm_save(&x_seed);
 #ifndef SC_PFX_LEGACY
-    x_seed_gate = sc_pfx_gate; x_seed_head = sc_pfx_head; x_seed_tail = sc_pfx_tail;
+    x_seed_gate = sc_pfx_gate;
+#endif
+#ifdef SC_PFX_HAS_QUEUE
+    x_seed_head = sc_pfx_head; x_seed_tail = sc_pfx_tail;
 #endif
     x_prog = prog; x_prog_n = prog_n; x_carrier = carrier; x_bound = bound;
     for (int start = 0; start < 2; ++start) x_dfs(start, NULL, 0);
 }
+/* Named control events during a block (REVIEW-GPT-3/4/5 cases): the block
+ * starts, lets the event thread run at its first render point; the event
+ * thread waits for the gate (so nothing changes under the block) and runs its
+ * events once the block ended. */
+static void x_named(const struct tm_event *seed, unsigned seed_n, const struct tm_event *prog, unsigned prog_n) {
+    x_force_render = 1;
+    x_nfilter = 0;
+    x_scenario(seed, seed_n, prog, prog_n, 0, 0, 100);
+    x_force_render = 0;
+}
+static void test_route_interleavings(void) {
+    enum { A = 0, B = 1, STOCK = 0, PX1 = 1, PX2 = 2 };
+    struct sc_pfx_route *r0 = &sc_pfx_routes[0], *r1 = &sc_pfx_routes[1];
+    unsigned long before = tm_bad;
+    const struct tm_event live_a[] = {ARM(0, PX1), HS(0), MIX(A)};
+    const struct tm_event pending[] = {ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK)};
+    const struct tm_event claimed[] = {ARM(0, PX1), HS(0)};
+    const struct tm_event moved[] = {ARM(0, PX1), HS(0), MIX(A), REASSIGN(0)};
+    const struct tm_event p1[] = {ARM(0, PX2), HS(0)}, p2[] = {ARM(1, PX2), HS(1)}, p3[] = {DESTROY(A)};
+    const struct tm_event p4[] = {TYPE(A, 0)}, p5[] = {MIX(A)}, p6[] = {ARM(0, STOCK), MIX(A)};
+    const struct tm_event p7[] = {EV(TM_RESELECT, 0, PX2), HS(0)};
+    x_named(pending, 4, p1, 2); TM_CHECK(tm_live(r0));                       /* claim after the block's restoration */
+    x_named(live_a, 3, p2, 2); TM_CHECK(tm_live(r1) && TM_LOAD(r1->native_override) && !TM_LOAD(r0->native_owner));
+    x_named(live_a, 3, p3, 1);                                              /* nothing calls the dead owner */
+    x_named(live_a, 3, p4, 1); TM_CHECK(tm.stock[A] == tm.user[A]);        /* Type change after the block */
+    x_named(claimed, 2, p5, 1); TM_CHECK(TM_LOAD(r0->native_override));    /* activation after the stock block */
+    x_named(live_a, 3, p6, 2);                                              /* REVIEW-GPT-4 finding 3 */
+    x_named(moved, 4, p7, 2); TM_CHECK(TM_LOAD(r0->owner) == tm_owner(B) && tm.stock[A] == tm.user[A]); /* finding 1 */
+    tm_reset();
+    printf("test_route_interleavings %s (claim, alias claim, destroy, type, activation, stock+mix, unit move; failed_checks=%lu)\n",
+           tm_bad == before ? "PASS" : "FAIL", tm_bad - before);
+    if (tm_bad != before) failures += (int)(tm_bad - before);
+}
+
+/* REVIEW-GPT-5: an event thread that keeps operating during blocks, and an
+ * audio thread stalled inside a block while 66 events arrive (more than the
+ * old 64-slot queue). Every event is applied (final rules and stock-Mix model,
+ * including the last Mix value), and no block takes more than X_AUDIO_STEPS
+ * atomic steps. */
+static unsigned long test_px_flood(void) {
+    enum { A = 0, B = 1, STOCK = 0, PX1 = 1, PX2 = 2 };
+    unsigned long runs = x_runs;
+    const struct tm_event live_a[] = {ARM(0, PX1), HS(0), MIX(A)};
+    const struct tm_event busy[3][8] = {
+        {HS(0), MIX(A), TYPE(A, 0), TYPE(A, 1), ARM(1, PX2), HS(1), MIX(A), DESTROY(A)},
+        {MIX(A), MIX(A), MIX(A), MIX(A), MIX(A), MIX(A), MIX(A), MIX(A)},
+        {ARM(0, STOCK), ARM(0, PX2), HS(0), MIX(A), ARM(0, STOCK), MIX(A), ARM(0, PX1), HS(0)},
+    };
+    x_nfilter = 0;
+    for (unsigned p = 0; p < 3; ++p) x_scenario(live_a, 3, busy[p], 8, 0, 1, 200 + p);
+    struct tm_event flood[66]; /* 65 knob moves then a Type change: a lost one shows as the wrong stock Mix */
+    for (unsigned i = 0; i < 65; ++i) flood[i] = MIX(A);
+    flood[65] = TYPE(A, 0);
+    x_stall = (1ul << 22) + 8; /* longer than any bounded event-thread spin */
+    x_named(live_a, 3, flood, 66);
+    x_stall = 0;
+    return x_runs - runs;
+}
+
 static void test_px_interleave(void) {
     enum { A = 0, B = 1, STOCK = 0, PX1 = 1, PX2 = 2 };
     static const struct tm_event seeds[8][8] = {
@@ -1335,21 +1315,28 @@ static void test_px_interleave(void) {
         {ARM(1, PX2), HS(1), MIX(A)},
     };
 #ifndef SC_PFX_LEGACY
-    x_filter[0] = &sc_pfx_gate; x_filter[1] = &sc_pfx_head; x_nfilter = 2;
+    x_filter[0] = &sc_pfx_gate; x_nfilter = 1;
+#ifdef SC_PFX_HAS_QUEUE
+    x_filter[1] = &sc_pfx_head; x_nfilter = 2;
+#endif
 #else
     for (unsigned i = 0; i < 2; ++i) { x_filter[2 * i] = &sc_pfx_routes[i].busy; x_filter[2 * i + 1] = &sc_pfx_routes[i].req; }
     x_nfilter = 4;
 #endif
     for (unsigned f = 0; f < 3; ++f) x_scenario(seeds[1], seed_n[1], floods[f], 3, A, 6, 1);
     x_nfilter = 0;
+    unsigned long window_runs = x_runs - bound1_runs;
+    unsigned long flood_runs = test_px_flood();
     tm_reset();
-    printf("test_px_interleave %s (seeds=8 singles=%lu pairs=%lu bound=1 runs=%lu; release window bound=6 runs=%lu; dry_blocks=%u; failed_runs=%lu failed_checks=%lu)\n",
-           tm_bad == start_bad ? "PASS" : "FAIL", singles, pairs, bound1_runs, x_runs - bound1_runs, x_dry,
-           x_bad_runs, tm_bad - start_bad);
+    printf("test_px_interleave %s (seeds=8 singles=%lu pairs=%lu bound=1 runs=%lu; release window bound=6 runs=%lu; "
+           "busy event thread + stalled block x66 runs=%lu; audio steps/block <= %u; dry_blocks=%u; failed_runs=%lu failed_checks=%lu)\n",
+           tm_bad == start_bad ? "PASS" : "FAIL", singles, pairs, bound1_runs, window_runs, flood_runs, (unsigned)X_AUDIO_STEPS,
+           x_dry, x_bad_runs, tm_bad - start_bad);
     if (tm_bad != start_bad) failures += tm_bad - start_bad > 100000 ? 100000 : (int)(tm_bad - start_bad);
 }
 #else
 static void test_px_interleave(void) { puts("test_px_interleave SKIP under TSan (coroutines; test_route_handoff_stress runs real threads)"); }
+static void test_route_interleavings(void) { puts("test_route_interleavings SKIP under TSan (coroutines)"); }
 #endif
 #undef ARM
 #undef HS
