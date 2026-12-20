@@ -5642,6 +5642,33 @@ SERVICES_MAIN = """
 	// #79: only GET /v1/enginex/ui (loopback) carries these; shown in Settings -> About.
 	property string scConsoleUrl: ""
 	property string scAccessCode: ""
+	// About shows the access code and the console QR code only after a tap on their own "Tap to show" button: people post screenshots of
+	// About in issues and black out the code but not the QR code. Both hide again when About closes (Version.qml), after a minute, and when
+	// the screensaver comes on (its dim layer leaves the screen readable). One-shot timer: it runs only after a tap, there is no poll.
+	property bool scAccessCodeShown: false
+	property bool scConsoleQrShown: false
+	function scConsoleSecretToggle(which) {
+		if (which === "qr") scConsoleQrShown = !scConsoleQrShown
+		else scAccessCodeShown = !scAccessCodeShown
+		if (scAccessCodeShown || scConsoleQrShown) scConsoleSecretTimer.restart()
+		else scConsoleSecretTimer.stop()
+	}
+	function scConsoleSecretHide() {
+		scConsoleSecretTimer.stop()
+		if (scAccessCodeShown) scAccessCodeShown = false
+		if (scConsoleQrShown) scConsoleQrShown = false
+	}
+	Timer { id: scConsoleSecretTimer; interval: 60000; repeat: false; onTriggered: root.scConsoleSecretHide() }
+	Connections {
+		target: PlanckGUI.views.screensaverView ? PlanckGUI.views.screensaverView : null
+		ignoreUnknownSignals: true
+		function onVisibleChanged() { if (PlanckGUI.views.screensaverView.visible) root.scConsoleSecretHide() }
+	}
+	Connections {
+		target: PlanckGUI.views.controlCenter
+		ignoreUnknownSignals: true
+		function onIsOpenChanged() { if (!PlanckGUI.views.controlCenter.isOpen) root.scConsoleSecretHide() }
+	}
 	property bool scRemoteAccess: false
 	property string scRemoteAccessStatus: "stopped"
 	property string scRemoteAccessUrl: ""
@@ -12352,54 +12379,83 @@ DEVICE_REMOTE_ACCESS_ENTRIES = """
 \t\t},
 """
 
+# The QR code at the bottom of About: a stock button row "Scan to open the console  [Tap to show]" (root.scConsoleQrShown, see
+# SERVICES_MAIN); the code and its address show under the row only after the tap, and the image is fetched only then (scAboutConsoleQr is
+# visible only while shown and while About is on screen).
 ABOUT_CONSOLE_QR = """
 \t\tColumnLayout {
-\t\t\tid: scAboutConsoleQr
 \t\t\tobjectName: "EngineX_AboutConsoleQR"
 \t\t\tLayout.fillWidth: true
 \t\t\tLayout.topMargin: 8
 \t\t\tLayout.bottomMargin: 8
 \t\t\tspacing: 8
 \t\t\tvisible: !!root.scConsoleUrl
-\t\t\tText {
-\t\t\t\tLayout.alignment: Qt.AlignHCenter
-\t\t\t\tcolor: "#ffffff"
-\t\t\t\tfont.pixelSize: 18
-\t\t\t\tfont.bold: true
+\t\t\tPrefsButtonEntry {
+\t\t\t\tobjectName: "EngineX_AboutConsoleQRShow"
 \t\t\t\ttext: "Scan to open the console"
+\t\t\t\tbuttonText: root.scConsoleQrShown ? "Tap to hide" : "Tap to show"
+\t\t\t\tonClicked: root.scConsoleSecretToggle("qr")
 \t\t\t}
-\t\t\tRectangle {
-\t\t\t\tLayout.alignment: Qt.AlignHCenter
-\t\t\t\twidth: 196
-\t\t\t\theight: 196
-\t\t\t\tradius: 10
-\t\t\t\tcolor: "#ffffff"
-\t\t\t\tImage {
-\t\t\t\t\tid: scAboutQrImage
-\t\t\t\t\tobjectName: "EngineX_AboutConsoleQRImage"
-\t\t\t\t\tanchors.centerIn: parent
-\t\t\t\t\twidth: 180
-\t\t\t\t\theight: 180
-\t\t\t\t\tsmooth: false
-\t\t\t\t\tcache: false
-\t\t\t\t\tfillMode: Image.PreserveAspectFit
-\t\t\t\t\tsource: scAboutConsoleQr.visible ? ("http://127.0.0.1:8080/v1/enginex/console-qr?url=" + encodeURIComponent(root.scConsoleUrl)) : ""
-\t\t\t\t}
-\t\t\t}
-\t\t\tText {
-\t\t\t\tobjectName: "EngineX_AboutConsoleQRUrl"
-\t\t\t\tLayout.alignment: Qt.AlignHCenter
+\t\t\tColumnLayout {
+\t\t\t\tid: scAboutConsoleQr
+\t\t\t\tobjectName: "EngineX_AboutConsoleQRShown"
 \t\t\t\tLayout.fillWidth: true
-\t\t\t\tleftPadding: 24; rightPadding: 24
-\t\t\t\thorizontalAlignment: Text.AlignHCenter
-\t\t\t\twrapMode: Text.WrapAnywhere
-\t\t\t\tcolor: "#9a9a9a"
-\t\t\t\tfont.pixelSize: 15
-\t\t\t\ttext: root.scConsoleUrl
-\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\tspacing: 8
+\t\t\t\tvisible: root.scConsoleQrShown
+\t\t\t\tRectangle {
+\t\t\t\t\tLayout.alignment: Qt.AlignHCenter
+\t\t\t\t\twidth: 196
+\t\t\t\t\theight: 196
+\t\t\t\t\tradius: 10
+\t\t\t\t\tcolor: "#ffffff"
+\t\t\t\t\tImage {
+\t\t\t\t\t\tid: scAboutQrImage
+\t\t\t\t\t\tobjectName: "EngineX_AboutConsoleQRImage"
+\t\t\t\t\t\tanchors.centerIn: parent
+\t\t\t\t\t\twidth: 180
+\t\t\t\t\t\theight: 180
+\t\t\t\t\t\tsmooth: false
+\t\t\t\t\t\tcache: false
+\t\t\t\t\t\tfillMode: Image.PreserveAspectFit
+\t\t\t\t\t\tsource: scAboutConsoleQr.visible ? ("http://127.0.0.1:8080/v1/enginex/console-qr?url=" + encodeURIComponent(root.scConsoleUrl)) : ""
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t\tText {
+\t\t\t\t\tobjectName: "EngineX_AboutConsoleQRUrl"
+\t\t\t\t\tLayout.alignment: Qt.AlignHCenter
+\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\tleftPadding: 24; rightPadding: 24
+\t\t\t\t\thorizontalAlignment: Text.AlignHCenter
+\t\t\t\t\twrapMode: Text.WrapAnywhere
+\t\t\t\t\tcolor: "#9a9a9a"
+\t\t\t\t\tfont.pixelSize: 15
+\t\t\t\t\ttext: root.scConsoleUrl
+\t\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\t}
 \t\t\t}
 \t\t},
 """
+
+# The access code under the About version line (Version.qml, a stock headline Text): not in the text any more, but a stock button row
+# "Access Code  [Tap to show]" in the Text's bottom padding (the headline's Loader takes the Text's implicitHeight, #453). The button
+# shows the code after a tap and hides it on the next tap (root.scConsoleSecretToggle). z: 1 keeps it above stock's secret-tap MouseArea.
+# The page closing (Settings sub-tab, Control Center tab or the drawer shut) makes the headline invisible: both secrets hide.
+ABOUT_ACCESS_CODE_ROW = (
+    "	bottomPadding: scAccessCodeRow.visible ? scAccessCodeRow.height + PrefsComponentSizes.ColumnSpacings.Wider : 0\n"
+    "	onVisibleChanged: if (!visible && typeof root !== \"undefined\" && root && root.scConsoleSecretHide) root.scConsoleSecretHide()\n"
+    "	PrefsButtonEntry {\n"
+    "		id: scAccessCodeRow\n"
+    "		objectName: \"EngineX_AboutAccessCode\"\n"
+    "		z: 1\n"
+    "		anchors.left: parent.left\n"
+    "		anchors.right: parent.right\n"
+    "		anchors.bottom: parent.bottom\n"
+    "		height: PrefsComponentSizes.Heights.Default\n"
+    "		visible: typeof root !== \"undefined\" && !!root && !!root.scAccessCode\n"
+    "		text: \"Access Code\"\n"
+    "		buttonText: root.scAccessCodeShown ? root.scAccessCode : \"Tap to show\"\n"
+    "		onClicked: root.scConsoleSecretToggle(\"code\")\n"
+    "	}")
 
 PROFILE_LOAD_ENTRY = """
         EntryBase.ListEntry {
@@ -16889,7 +16945,8 @@ def edits(dev: bool):
             # #453: the line carries the release page and the console URL, which have no place to break; stock wraps such text anywhere (PlaylistDeckTracklist).
             "	wrapMode: Text.WrapAtWordBoundaryOrAnywhere\n"
             "	Layout.preferredHeight: implicitHeight\n"
-            "	text: `EngineX OS ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}<br>${root.scT(\"Access Code\")} ${root.scAccessCode}${(!root.scIsAZ04 || (!!root.scStemsTarget && root.scStemsTarget !== \"official\")) && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`")],
+            "	text: `EngineX OS ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}${(!root.scIsAZ04 || (!!root.scStemsTarget && root.scStemsTarget !== \"official\")) && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`\n"
+            + ABOUT_ACCESS_CODE_ROW)],
         prefs + "Entries/Analytics.qml": [(
             "\t\tchecked = pAnalyticsEnabled.translator.state\n\t\tPlanck.quit(QuitReasons.AnalyticsChange, false)",
             "\t\tpAnalyticsEnabled.translator.state = !pAnalyticsEnabled.translator.state")],
