@@ -221,9 +221,101 @@ Item {
             const t = ("" + o).replace(/\(0x[0-9a-f]+\)/, "").replace(/_QML_[0-9]+/, "")
             say(tag + " dump " + t + "|" + (o.objectName || "-") + "|x=" + Math.round(p.x) + "|y=" + Math.round(p.y) + "|w=" + Math.round(o.width) + "|h=" + Math.round(o.height) + (typeof o.text === "string" ? "|text=" + o.text.slice(0, 20) : ""))
         }, new Set())
+        probe.headerItems(win, tag)
         say(tag + " found=" + out.length + " screen=" + Math.round(win.width) + "x" + Math.round(win.height))
         for (const l of out) say(tag + " " + l)
         return out.length
+    }
+    // HDR: every item of each deck header row, track data (album art, time, key, BPM) and performance data (Auto Loop, Beat Jump,
+    // LEAD, Cue, soft takeover, pitch range and pitch), lies inside its header on screen and inside any item that clips it, and no two
+    // of its texts or icons overlap (the photo of 2026-12-20: the 2-deck pitch "%" under the next deck's loop icon, the other deck's
+    // pitch cut at the screen edge). Texts are measured by what they paint (contentWidth at their alignment), not by their box. The
+    // title and artist lines (ScrollableWrapper: they fade and scroll by design) are FIT's. slack= is the room left at the header's
+    // right edge after its rightmost item (negative: cut). HROW lists what each item of a row asks for.
+    function headerItems(win, tag) {
+        const typeOf = o => ("" + o).replace(/\(0x[0-9a-f]+.*$/, "").replace(/_QML.*$/, "")
+        probe.walk(win, function(r) {
+            const type = typeOf(r)
+            if (!/(DeckTrackDataContent|DeckPerformanceDataContent)$/.test(type) || !r.visible || r.width <= 0 || r.height <= 0) return
+            const deck = typeof r.deckIndex === "number" ? r.deckIndex : (r.deckData ? r.deckData.deckIndex : 0)
+            const rs = r.mapToItem(null, 0, 0), re = r.mapToItem(null, r.width, r.height)
+            const items = []
+            probe.walk(r, function(o) {
+                if (o === r || !o.visible || o.width <= 0 || o.height <= 0) return
+                const t = typeOf(o)
+                const isText = typeof o.text === "string" && typeof o.contentWidth === "number" && typeof o.font === "object"
+                const isImage = (t.indexOf("QQuickImage") === 0 && o.status === 1) || /ColoredImage$/.test(t)
+                const isSync = /SyncIndicator$/.test(t) || /SoftTakeoverIcon$/.test(t)
+                if (!isSync && !isImage && !(isText && o.text.trim() !== "")) return
+                let alpha = 1, clipper = null, skip = false
+                for (let a = o; a && a !== win; a = a.parent) {
+                    alpha *= a.opacity
+                    if (a !== o && a !== r && /(SyncIndicator|ColoredImage|SoftTakeoverIcon)$/.test(typeOf(a))) skip = true  // inside a measured item
+                    if (a !== o && typeof a.scroll === "boolean" && typeof a.overflow === "boolean") skip = true                   // FIT's lines
+                    if (a !== o && a.clip && !clipper && a !== r) clipper = a
+                    if (a === r) break
+                }
+                if (skip || alpha < 0.05) return
+                let x0 = 0, x1 = o.width, y0 = 0, y1 = o.height
+                if (isText) {
+                    const al = typeof o.effectiveHorizontalAlignment === "number" ? o.effectiveHorizontalAlignment : o.horizontalAlignment
+                    const cw = Math.min(o.contentWidth, o.elide !== Text.ElideNone ? o.width : o.contentWidth)
+                    x0 = al === Text.AlignRight ? o.width - cw : al === Text.AlignHCenter ? (o.width - cw) / 2 : 0
+                    x1 = x0 + cw
+                    // Vertically the glyphs (baseline + the font's tight bounds), not the box: the 4-deck BPM's box reaches into the
+                    // controls row by its touch margins without any glyph there.
+                    if (!probe.inkMetrics) probe.inkMetrics = Qt.createQmlObject("import QtQuick 2.12; TextMetrics {}", probe)
+                    probe.inkMetrics.font = o.font
+                    probe.inkMetrics.text = o.text
+                    const ink = probe.inkMetrics.tightBoundingRect
+                    y0 = o.baselineOffset + ink.y
+                    y1 = y0 + ink.height
+                }
+                const a = o.mapToItem(null, x0, y0), b = o.mapToItem(null, x1, y1)
+                const name = isText ? "t:" + JSON.stringify(o.text.slice(0, 14)) : /SoftTakeoverIcon$/.test(t) ? "takeover" : isSync ? "sync" : "img:" + ("" + (o.source || t)).replace(/^.*\//, "").slice(0, 24)
+                const it = {o: o, name: name, x0: a.x, x1: b.x, y0: a.y, y1: b.y, why: []}
+                if (it.x0 < rs.x - 0.5 || it.x1 > re.x + 0.5) it.why.push("past-header-edge")
+                if (it.x1 > win.width + 0.5 || it.x0 < -0.5) it.why.push("past-screen-edge")
+                if (clipper) {
+                    const cs = clipper.mapToItem(null, 0, 0), ce = clipper.mapToItem(null, clipper.width, clipper.height)
+                    if (it.x0 < cs.x - 0.5 || it.x1 > ce.x + 0.5) it.why.push("clipped-by-" + (clipper.objectName || typeOf(clipper)))
+                }
+                items.push(it)
+            }, new Set())
+            const isAncestor = (p, c) => { for (let a = c.parent; a; a = a.parent) if (a === p) return true; return false }
+            for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+                const A = items[i], B = items[j]
+                if (isAncestor(A.o, B.o) || isAncestor(B.o, A.o)) continue
+                const ox = Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0), oy = Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0)
+                if (ox > 1 && oy > 2) { A.why.push("overlaps-" + B.name); B.why.push("overlaps-" + A.name) }
+            }
+            let right = rs.x, last = "none"
+            for (const it of items) if (it.x1 > right) { right = it.x1; last = it.name }
+            const bad = items.filter(it => it.why.length)
+            say(tag + " HDR d" + deck + " " + type.replace(/DataContent$/, "") + " " + (bad.length ? "FAIL" : "ok") + " x=" + Math.round(rs.x) + ".." + Math.round(re.x) + " n=" + items.length
+                + " slack=" + (Math.round((re.x - right) * 10) / 10) + " last=" + last.slice(0, 18))
+            // Engine's log wraps a line after about 120 characters (the rest goes to an unprefixed line): one short line per finding.
+            for (const it of bad) say(tag + " HDRBAD d" + deck + " " + it.name + " x=" + Math.round(it.x0) + ".." + Math.round(it.x1) + " " + it.why.join(",").slice(0, 60))
+            // What each item of the row asks for (the RowLayout gives a fillWidth item its minimum..maximum and any other item its preferred width).
+            const rowsOf = []
+            probe.walk(r, function(o) {
+                if (!o.visible || !o.children || typeOf(o).indexOf("QQuickRowLayout") !== 0 && o !== r) return
+                let n = 0
+                for (let i = 0; i < o.children.length; i++) if (o.children[i].visible) n++
+                if (n >= 3 && typeof o.spacing === "number") rowsOf.push(o)
+            }, new Set())
+            for (let k = 0; k < rowsOf.length; k++) {
+                const row = rowsOf[k]
+                say(tag + " HROW d" + deck + " " + type.replace(/DataContent$/, "") + "#" + k + " w=" + Math.round(row.width) + " sp=" + row.spacing)
+                for (let i = 0; i < row.children.length; i++) {
+                    const c = row.children[i], L = c.Layout
+                    if (!c.visible || ("" + c).indexOf("Repeater") >= 0) continue
+                    say(tag + " HROWI d" + deck + "#" + k + " " + (c.objectName || typeOf(c)).replace(/^EngineX_/, "").slice(0, 26) + " w=" + Math.round(c.width) + " [" + Math.round(L.minimumWidth)
+                        + "/" + Math.round(L.preferredWidth >= 0 ? L.preferredWidth : c.implicitWidth) + "/" + (L.maximumWidth > 1e6 ? "inf" : Math.round(L.maximumWidth)) + (L.fillWidth ? " fill" : "")
+                        + "] m=" + Math.round(L.leftMargin) + "+" + Math.round(L.rightMargin))
+                }
+            }
+        }, new Set())
     }
     Timer {
         interval: 1000; repeat: true; running: true
@@ -267,6 +359,16 @@ Item {
                 const a = probe.tr("/Engine/Deck" + n + "/Track/SongName"), b = probe.tr("/Engine/Deck" + n + "/Track/ArtistName")
                 try { if (a) a.string = probe.titles[n - 1][0]; if (b) b.string = probe.titles[n - 1][1] } catch (e) { probe.say("set names: " + e) }
                 if (probe.tick === probe.shotAt + 2) probe.say("set names deck=" + n + " now=" + (a ? a.string : "none") + " / " + (b ? b.string : "none"))
+            }
+            // Negative and positive pitch on the decks (the tempo fader's value, 0.5 = centre, as cue-countdown-probe.qml moves it): the
+            // pitch readout at its widest ("-8.00%") and with a plus sign, as in the photo of 2026-12-20.
+            if (probe.tick === probe.shotAt + 2) for (let n = 1; n <= probe.decks; n++) {
+                const sp = probe.tr("/Engine/Deck" + n + "/Speed")
+                try { if (sp) sp.value = [0.0, 0.6, 1.0, 0.45][n - 1] } catch (e) { probe.say("set pitch: " + e) }
+            }
+            if (probe.tick === probe.shotAt + 4) for (let n = 1; n <= probe.decks; n++) {
+                const st = probe.tr("/Engine/Deck" + n + "/SpeedState")
+                probe.say("pitch deck=" + n + " " + (st ? (st.string || st.unnormalized) : "none"))
             }
             // "l2s": 4 decks at +4 (reported at +7), back to 2 at +8 (+11), 4 again at +12; the shot follows 8 ticks later than "s2l".
             const late = probe.flow === "l2s" && "@VIEW@" === "4d" ? 8 : 0
