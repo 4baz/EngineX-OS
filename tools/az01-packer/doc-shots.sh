@@ -21,8 +21,8 @@
 #   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA=on: set the stock Engine Lighting switch before the shot (the quick access icon is shown only while it is on)
 #   DOC_SHOT_EQ_BADGES=off|on  Status bar channel EQ/Stems mode badges (#463) with the setting off or on as Engine starts, then switched
 #                              live twice the way the Settings row does it; a shot of each state (eq-badges-probe.qml; an all-in-one board)
-#   DOC_SHOT_LANG_SWITCH=zh-Hans:en  Switch the deck language on Settings > Device > Language (real touch), no restart, and name every
-#                              text still in another language on the library views, the Settings page and Sources (lang-switch-probe.qml)
+#   DOC_SHOT_LANG_SWITCH=zh-Hans:en  Switch the deck language on Settings > Device > Language (real touch), no restart, then start fresh
+#                              in the new language; fails when any text of Settings > Device, the library views or Sources differs (lang_switch_compare.py)
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_GEN2              (set by itself for an official AZ0x image such as fw-5.4.0/SCLIVE4-5.4.0-Update.img) hook, identity fixture
@@ -573,10 +573,12 @@ fi
 
 # Deck language switched on the deck (DOC_SHOT_LANG_SWITCH=<from>:<to>, default zh-Hans:en): Engine starts with the <from> pack and
 # lang=<from>; lang-switch-probe.qml opens the library, taps <to> on Settings > Device > Language with a real touch event (stream-sync
-# saves lang=, as on a deck) and, with no Engine restart, walks the library views, the Settings page and the source screen, naming
-# every text still in another language (LANGSW-PROBE STALE lines). <from> equal to <to> is the run after a restart (no switch).
-# Pass needs LANGSW-PROBE DONE with stale=0 fails=0 (switched=true when the languages differ) and no QML error; the shots are saved in
-# DOC_SHOT_RAW_DIR/<from>-pages/.
+# saves lang=, as on a deck) and, with no Engine restart, walks Settings > Device, the library views and the source screen, listing every
+# text on screen (TXT). A second Engine then starts fresh in <to> (pack and lang=<to>, as after a restart) and the probe walks the same
+# views. lang_switch_compare.py is the gate: every view's texts must be the same in both runs; it lists each differing string.
+# Pass also needs LANGSW-PROBE DONE switched=true lang=<to> fails=0 in the switch run, fails=0 in the fresh run and no QML error.
+# STALE lines (texts the dictionaries place in another language) are diagnostics only. <from> equal to <to> runs only the fresh start.
+# Shots: DOC_SHOT_RAW_DIR/<from>-<to>-pages/ (switch) and <to>-<to>-pages/ (fresh), logs engine-langswitch-<from>-<to>.log.
 if [ -n "${DOC_SHOT_LANG_SWITCH:-}" ]; then
     pair=${DOC_SHOT_LANG_SWITCH}
     [ "$pair" != 1 ] || pair=zh-Hans:en
@@ -584,19 +586,30 @@ if [ -n "${DOC_SHOT_LANG_SWITCH:-}" ]; then
     for l in "$from" "$to"; do
         case "$l" in en|zh-Hans|zh-Hant|es) ;; *) echo "Error: DOC_SHOT_LANG_SWITCH languages are en, zh-Hans, zh-Hant or es" >&2; exit 1 ;; esac
     done
-    echo "==> Deck language $from -> $to without a restart (${DOC_SHOT_BOARD:-JP07})..."
-    sed -e "s/@FROM@/$from/" -e "s/@TO@/$to/" -e "s/@BOARD@/${DOC_SHOT_BOARD:-JP07}/" "$REPO/tools/az01-packer/lang-switch-probe.qml" > "$W/probe.qml"
     status=0
-    DOC_SHOT_PAGE_SHOTS=1 DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-300} \
-        unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$from" "$from" "v$CURR_VERSION" "$W/raw/$from-langswitch-$to.png" || status=1
-    grep -a 'LANGSW-PROBE' "$W/engine-$from.log" | cut -c1-200 || true
-    want="stale=0 fails=0"
-    grep -aEq "LANGSW-PROBE DONE switched=$([ "$from" = "$to" ] && echo false || echo true) touched=[a-z]+ lang=$to $want" "$W/engine-$from.log" || status=1
-    ! grep -aq 'LANGSW-PROBE FAIL' "$W/engine-$from.log" || status=1
-    ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|QML Error|ReferenceError|TypeError' "$W/engine-$from.log" || status=1
-    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$from-langswitch-$to.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
-        rm -rf "$DOC_SHOT_RAW_DIR/$from-$to-pages"; cp -r "$W/raw/$from-pages" "$DOC_SHOT_RAW_DIR/$from-$to-pages" 2>/dev/null || true
-        cp "$W/engine-$from.log" "$DOC_SHOT_RAW_DIR/engine-langswitch-$from-$to.log" 2>/dev/null || true; }
+    lang_run() { # <pack and lang at start> <probe from> : one Engine run of the probe
+        sed -e "s/@FROM@/$2/" -e "s/@TO@/$to/" -e "s/@BOARD@/${DOC_SHOT_BOARD:-JP07}/" "$REPO/tools/az01-packer/lang-switch-probe.qml" > "$W/probe.qml"
+        DOC_SHOT_PAGE_SHOTS=1 DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-300} \
+            unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$1" "$1" "v$CURR_VERSION" "$W/raw/$2-langswitch-$to.png" || status=1
+        grep -a 'LANGSW-PROBE' "$W/engine-$1.log" | grep -av 'LANGSW-PROBE TXT' | cut -c1-200 || true
+        ! grep -aq 'LANGSW-PROBE FAIL' "$W/engine-$1.log" || status=1
+        ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|QML Error|ReferenceError|TypeError' "$W/engine-$1.log" || status=1
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$2-langswitch-$to.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
+            rm -rf "$DOC_SHOT_RAW_DIR/$2-$to-pages"; cp -r "$W/raw/$1-pages" "$DOC_SHOT_RAW_DIR/$2-$to-pages" 2>/dev/null || true
+            cp "$W/engine-$1.log" "$DOC_SHOT_RAW_DIR/engine-langswitch-$2-$to.log" 2>/dev/null || true; }
+    }
+    if [ "$from" != "$to" ]; then
+        echo "==> Deck language $from -> $to without a restart (${DOC_SHOT_BOARD:-JP07})..."
+        lang_run "$from" "$from"
+        grep -aEq "LANGSW-PROBE DONE switched=true touched=true lang=$to stale=[0-9]+ fails=0 " "$W/engine-$from.log" || status=1
+    fi
+    echo "==> Fresh start in $to, as after a restart (${DOC_SHOT_BOARD:-JP07})..."
+    lang_run "$to" "$to"
+    grep -aEq "LANGSW-PROBE DONE switched=false touched=false lang=$to stale=[0-9]+ fails=0 " "$W/engine-$to.log" || status=1
+    if [ "$from" != "$to" ]; then
+        python3 -I "$REPO/tools/az01-packer/lang_switch_compare.py" "$W/engine-$from.log" "$W/engine-$to.log" "$to" | tee "$W/langswitch-compare.txt" || status=1
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || cp "$W/langswitch-compare.txt" "$DOC_SHOT_RAW_DIR/langswitch-compare-$from-$to.txt" 2>/dev/null || true
+    fi
     [ "$status" = 0 ] && echo "PASS: deck language $from -> $to" || echo "FAIL: deck language $from -> $to (lines above)"
     exit "$status"
 fi

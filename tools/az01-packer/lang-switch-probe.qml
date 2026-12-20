@@ -4,7 +4,8 @@
 // Engine restart it then walks the library views (Playlists, Prepare, Files, History, Search), the Settings page and the source
 // screen, and names every text on screen that is still in another language than <to>: a text the pack's dictionaries know whose
 // <to> spelling differs, or, for en and es, any CJK text. With <from> equal to <to> there is no switch (the run after a restart).
-// Every text a scan sees is also listed (TXT), so a run can be compared with the run after a restart (same views, <to> pack).
+// Every text a scan sees is also listed (TXT): doc-shots.sh runs a fresh start in <to> too and lang_switch_compare.py fails the check
+// when any view's texts differ between the two runs. STALE lines only help to read a failure.
 // Lines are short "LANGSW-PROBE ..." records (Engine's logger cuts a message at about 120 characters). Shots: /tmp/probe-shots.
 import QtQuick 2.12
 import QtQuick.Window 2.2
@@ -102,6 +103,7 @@ Item {
             const p = o.mapToItem(null, 0, 0)
             if (p.x + o.width <= 0 || p.y + o.height <= 0 || p.x >= w.width || p.y >= w.height) return
             const t = o.text.replace(/\n/g, " ").trim()
+            if (/^(上午|下午)?\s*\d{1,2}:\d{2}(:\d{2})?\s*([AaPp]\.?\s?[Mm]\.?)?$/.test(t)) return // the clock: not translated text, and it moves on
             const key = t + "@" + Math.round(p.x) + "," + Math.round(p.y)
             if (!t || seen[key]) return
             seen[key] = true
