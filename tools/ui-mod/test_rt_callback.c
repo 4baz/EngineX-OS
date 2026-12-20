@@ -15,7 +15,8 @@
  *   W=$W,--wrap=pthread_cond_wait,--wrap=read,--wrap=write,--wrap=close,--wrap=usleep
  *   W=$W,--wrap=nanosleep,--wrap=poll,--wrap=fwrite,--wrap=fputs,--wrap=puts,--wrap=fprintf
  *   W=$W,--wrap=vfprintf,--wrap=printf,--wrap=fopen,--wrap=readlink,--wrap=dlsym
- *   W=$W,--wrap=memset,--wrap=memcpy,--wrap=memmove
+ *   W=$W,--wrap=memset,--wrap=memcpy,--wrap=memmove,--wrap=sched_yield,--wrap=clock_nanosleep
+ *   W=$W,--wrap=sem_wait,--wrap=pthread_cond_timedwait,--wrap=pthread_spin_lock
  *   gcc -std=gnu11 -O2 -U_FORTIFY_SOURCE tools/ui-mod/test_rt_callback.c $W -ldl -lpthread -lm -o rt-callback
  *   ./rt-callback && ./rt-callback selftest
  * Also armhf: arm-linux-gnueabihf-gcc -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard.
@@ -24,7 +25,11 @@
  * build host's CPU, and a block's time is the least it took in three identical passes (a
  * shared host preempts a block now and then; a wait in the code costs every pass). The
  * least only filters the host out: a banned call fails the test however quick it is.
- * No Engine, rootfs or device is needed. */
+ * No Engine, rootfs or device is needed.
+ * armhf also runs the selector's control hooks (Mix, Parameter, Type change/switch, Enable, Turn
+ * on/off) while another thread's Flanger block holds the selector gate, on a SCHED_FIFO thread
+ * (Engine runs them on its SCHED_RR 49 render threads; #502 round 9): no banned call, no wait,
+ * and the next block applies what they left before it renders. */
 #define _GNU_SOURCE
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -36,6 +41,7 @@ int hook_test_engine;
 #include <assert.h>
 #include <math.h>
 #include <poll.h>
+#include <semaphore.h>
 
 static __thread int in_audio; /* an audio function of the hook is on the stack */
 static unsigned banned;
@@ -68,6 +74,11 @@ WRAP(int, vfprintf, (FILE *f, const char *fmt, va_list ap), (f, fmt, ap))
 WRAP(FILE *, fopen, (const char *p, const char *m), (p, m))
 WRAP(ssize_t, readlink, (const char *p, char *b, size_t n), (p, b, n))
 WRAP(void *, dlsym, (void *h, const char *n), (h, n))
+WRAP(int, sched_yield, (void), ())
+WRAP(int, clock_nanosleep, (clockid_t c, int f, const struct timespec *a, struct timespec *b), (c, f, a, b))
+WRAP(int, sem_wait, (sem_t *s), (s))
+WRAP(int, pthread_cond_timedwait, (pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *t), (c, m, t))
+WRAP(int, pthread_spin_lock, (pthread_spinlock_t *l), (l))
 void *__real_memset(void *, int, size_t);
 void *__real_memcpy(void *, const void *, size_t);
 void *__real_memmove(void *, const void *, size_t);
@@ -101,6 +112,7 @@ static unsigned phase;
 static int trip; /* selftest: make one banned call inside an audio block */
 #if !defined(__aarch64__)
 static int px_owner, px_effect; /* #195: an FX unit whose selector plays the Jet Flanger */
+static int px_effect2;          /* #502: the carrier of `owner`, the event hooks' bound object */
 #endif
 static struct { char head[sizeof(void *) == 8 ? 0x60 : 0x38]; void *node, *spare; } cfx_control; /* a SweepFxControl and its two nodes */
 static char cfx_nodes[2];
@@ -233,6 +245,53 @@ static unsigned long long now_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (unsigned long long)t.tv_sec * 1000000000ull + (unsigned long long)t.tv_nsec;
 }
+
+#if !defined(__aarch64__)
+/* #502 round 9: `owner` has a live PX route holding its stock Mix at unity, and another thread's
+ * Flanger block holds the selector gate. The control hooks run with the trap armed: they record what
+ * they cannot do, give the stock Mix back at a Type change at once, and return; the next block takes
+ * the gate, applies what was left and renders. */
+enum { RT_CTL_ROUNDS = 400 };
+static unsigned rt_ctl_calls, rt_ctl_left, rt_ctl_applied, rt_ctl_restored, rt_ctl_mix_calls;
+static void rt_ctl_mix_event(void *h, const void *e) { (void)h; (void)e; rt_ctl_mix_calls++; }
+static unsigned long long rt_ctl_worst;
+static void *rt_contended_controls(void *unused) {
+    (void)unused;
+    struct sc_pfx_route *r = &sc_pfx_routes[1];
+    void *mix_original = dsp_originals[DSP_MIX];
+    dsp_originals[DSP_MIX] = (void *)rt_ctl_mix_event; /* count every stock Mix call */
+    for (unsigned round = 0; round < RT_CTL_ROUNDS; ++round) {
+        sc_pfx_select(1, SC_PFX_FLANGER);
+        assert(sc_pfx_bind(1, owner, &px_effect2));
+        __atomic_store_n(&r->native_owner, (void *)owner, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->mix_handler, (void *)handler, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->mix, sc_pfx_bits(0.5f), __ATOMIC_RELEASE);
+        __atomic_store_n(&r->native_override, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&sc_pfx_gate, SC_PFX_AUDIO, __ATOMIC_SEQ_CST); /* another thread's block holds it */
+        in_audio = 1;
+        unsigned long long start = now_ns();
+        hook_fx_mix(handler, event);       /* recorded (the gate is busy), not forwarded */
+        hook_fx_parameter(handler, event);
+        hook_fx_change(handler, event);    /* the stock Mix goes back now, lock-free; the rest is recorded */
+        hook_fx_switch(handler, event); hook_fx_enable(handler, event);
+        hook_fx_turn_on(handler, event); hook_fx_turn_off(handler, event);
+        unsigned long long elapsed = now_ns() - start;
+        in_audio = 0;
+        rt_ctl_calls += 7;
+        if (elapsed > rt_ctl_worst) rt_ctl_worst = elapsed;
+        rt_ctl_left += __atomic_load_n(&sc_pfx_pending, __ATOMIC_SEQ_CST) != 0;
+        rt_ctl_restored += !__atomic_load_n(&r->native_override, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&sc_pfx_gate, SC_PFX_FREE, __ATOMIC_SEQ_CST); /* that block ends */
+        in_audio = 1;
+        hook_flanger(&px_effect, pair, (float *const *)2, 225u); /* the next block applies it, then renders */
+        in_audio = 0;
+        rt_ctl_applied += !__atomic_load_n(&sc_pfx_pending, __ATOMIC_SEQ_CST) &&
+                          __atomic_load_n(&r->owner, __ATOMIC_SEQ_CST) == NULL;
+    }
+    dsp_originals[DSP_MIX] = mix_original;
+    return NULL;
+}
+#endif
 
 int main(int argc, char **argv) {
     trip = argc > 1 && !strcmp(argv[1], "selftest");
@@ -404,6 +463,22 @@ int main(int argc, char **argv) {
     assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 15));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
+    {
+        pthread_attr_t attr;
+        pthread_t ctl;
+        struct sched_param sp = { .sched_priority = 49 };
+        int fifo = !pthread_attr_init(&attr) && !pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) &&
+                   !pthread_attr_setschedpolicy(&attr, SCHED_FIFO) && !pthread_attr_setschedparam(&attr, &sp) &&
+                   !pthread_create(&ctl, &attr, rt_contended_controls, NULL);
+        if (!fifo) assert(!pthread_create(&ctl, NULL, rt_contended_controls, NULL));
+        assert(!pthread_join(ctl, NULL));
+        pthread_attr_destroy(&attr);
+        assert(rt_ctl_left == RT_CTL_ROUNDS && rt_ctl_restored == RT_CTL_ROUNDS && rt_ctl_applied == RT_CTL_ROUNDS);
+        assert(rt_ctl_mix_calls == RT_CTL_ROUNDS); /* one stock Mix call per round: the give-back at the Type change */
+        printf("rt-callback contended control hooks: thread=%s rounds=%u calls=%u left_for_next_block=%u stock_mix_back_at_type=%u "
+               "applied_by_next_block=%u stock_mix_calls=%u worst_ns=%llu banned=%u %s\n", fifo ? "SCHED_FIFO-49" : "default(no privilege)",
+               (unsigned)RT_CTL_ROUNDS, rt_ctl_calls, rt_ctl_left, rt_ctl_restored, rt_ctl_applied, rt_ctl_mix_calls, rt_ctl_worst, banned, banned_name);
+    }
 #endif
     assert(cfx_peak > 0.85f); /* and a channel knob's Color FX */
     assert(tg_player_smooth[0].init == 1);

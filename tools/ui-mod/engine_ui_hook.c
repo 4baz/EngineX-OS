@@ -2849,6 +2849,13 @@ static void fx_selector_poll_mode(int check_req) {
             }
         }
     }
+    static unsigned logged_overflow;
+    unsigned overflow = __atomic_load_n(&sc_pfx_want_overflow, __ATOMIC_ACQUIRE);
+    if (overflow != logged_overflow) {
+        /* Logged here, never by the hooks themselves (they run on render threads). */
+        logged_overflow = overflow;
+        fprintf(stderr, "engine-ui-hook: PX selector want_overflow=%u (expected 0; SC_PFX_WANTS)\n", overflow);
+    }
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         unsigned bound = __atomic_load_n(&sc_pfx_routes[i].bound, __ATOMIC_ACQUIRE);
         if (bound && bound != last_bound[i])
@@ -4431,23 +4438,21 @@ static int px_is_carrier(void *owner) {
     return length == 7 && name && !memcmp(name, "Flanger", 7);
 }
 
-static void px_restore(struct sc_pfx_route *r) {
-    if (!__atomic_exchange_n(&r->native_override, 0, __ATOMIC_ACQ_REL)) return;
-    void *h = __atomic_load_n(&r->mix_handler, __ATOMIC_ACQUIRE);
-    if (!h) return;
+/* Native operations for the route state machine in fx_selector.h. */
+static void px_stock_mix(void *handler, unsigned mix) {
     unsigned char event[16] = {0};
-    unsigned mix = __atomic_load_n(&r->mix, __ATOMIC_ACQUIRE);
     memcpy(event + 0x0c, &mix, 4);
-    ((dsp_event_fn)dsp_originals[DSP_MIX])(h, event);
-    __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
+    ((dsp_event_fn)dsp_originals[DSP_MIX])(handler, event);
 }
 
-static void px_restore_owner(void *owner) {
-    if (!owner) return;
-    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-        if (__atomic_load_n(&sc_pfx_routes[i].native_owner, __ATOMIC_ACQUIRE) == owner)
-            px_restore(&sc_pfx_routes[i]);
+static void px_inputs(void *owner, void **a, void **b) {
+    *a = (char *)owner + 0x30 + 0xf8;
+    *b = (char *)owner + 0x160 + 0xf8;
 }
+
+static const struct sc_pfx_native px_native = {
+    px_carrier, px_is_carrier, px_stock_mix, px_inputs, px_rate_value, px_bands_value
+};
 #endif
 
 static void *dsp_bound_owner(void *handler) {
@@ -4523,8 +4528,7 @@ static void hook_px_set_param(void *obj, int id, float value) {
 static void dsp_transition(unsigned slot, uint32_t kind, void *handler, const void *event) {
 #if !defined(__aarch64__)
     if (fx_selector_supported && (slot == DSP_SWITCH || slot == DSP_CHANGE)) {
-        px_restore_owner(dsp_bound_owner(handler));
-        sc_pfx_unbind_owner(dsp_bound_owner(handler));
+        sc_pfx_type_change(dsp_bound_owner(handler), &px_native);
     }
 #endif
 #if !defined(__aarch64__)
@@ -4561,60 +4565,32 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
 #if !defined(__aarch64__)
         if (fx_selector_supported && (slot == DSP_MIX || slot == DSP_PARAMETER)) {
             void *owner = dsp_bound_owner(handler);
-            if (slot == DSP_MIX && sc_pfx_challenge(owner, value)) {
-                for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-                    struct sc_pfx_route *r = &sc_pfx_routes[i];
-                    if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
-                    void *carrier = px_carrier(owner);
-                    if (!carrier) { sc_pfx_unbind_owner(owner); break; }
-                    __atomic_store_n(&r->mix_handler, handler, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->native_owner, owner, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->input_a, (char *)owner + 0x30 + 0xf8, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->input_b, (char *)owner + 0x160 + 0xf8, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->time, sc_pfx_bits(px_rate_value(owner)), __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->bands, sc_pfx_bits(px_bands_value(owner)), __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->bands_set, 1, __ATOMIC_RELEASE);
-                    sc_pfx_bind(i, owner, carrier);
+            if (slot == DSP_MIX) {
+                /* fx_selector.h decides; this only forwards to stock Mix. */
+                struct sc_pfx_route *live;
+                int forward = sc_pfx_mix_dispatch(owner, handler, value, &px_native, &live);
+                if (forward == SC_PFX_MIX_CONSUMED) return;
+                if (forward == SC_PFX_MIX_STOCK_HELD || forward == SC_PFX_MIX_BYPASS) {
+                    ((dsp_event_fn)dsp_originals[slot])(handler, event);
+                    sc_pfx_mix_forwarded(live, forward, &px_native);
+                    return;
                 }
-                return;
-            }
-            int target_parameter = 1;
-            if (slot == DSP_PARAMETER) {
+                if (forward == SC_PFX_MIX_UNITY || forward == SC_PFX_MIX_UNITY_HELD) {
+                    unsigned char copy[16];
+                    const float one = 1.0f;
+                    memcpy(copy, event, sizeof copy);
+                    memcpy(copy + 0x0c, &one, 4);
+                    // Our DSP owns Wet/Dry. Keep the stock carrier's surrounding
+                    // processor at unity, avoiding a second application of Mix.
+                    ((dsp_event_fn)dsp_originals[slot])(handler, copy);
+                    sc_pfx_mix_forwarded(live, forward, &px_native);
+                    return;
+                }
+            } else {
                 const char *name = NULL; uint32_t length;
                 memcpy(&name, (const char *)event + 8, 4);
                 memcpy(&length, (const char *)event + 12, 4);
-                target_parameter = length == 7 && name && !memcmp(name, "Flanger", 7);
-            }
-            if (target_parameter) sc_pfx_control(owner, slot == DSP_MIX ? 0 : 1, value);
-            if (slot == DSP_MIX) for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-                struct sc_pfx_route *r = &sc_pfx_routes[i];
-                if (__atomic_load_n(&r->native_owner, __ATOMIC_ACQUIRE) != owner) continue;
-                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7) ||
-                    !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE)) {
-                    __atomic_store_n(&r->mix, sc_pfx_bits(value), __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->native_override, 0, __ATOMIC_RELEASE);
-                    __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
-                }
-            }
-            if (slot == DSP_MIX) for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-                struct sc_pfx_route *r = &sc_pfx_routes[i];
-                if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
-                unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
-                if (!(route & 7) || !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE) || !px_is_carrier(owner)) continue;
-                unsigned char copy[16];
-                const float one = 1.0f;
-                memcpy(copy, event, sizeof copy);
-                memcpy(copy + 0x0c, &one, 4);
-                __atomic_store_n(&r->mix_handler, handler, __ATOMIC_RELEASE);
-                __atomic_store_n(&r->native_owner, owner, __ATOMIC_RELEASE);
-                sc_pfx_activate(r);
-                // Our DSP owns Wet/Dry. Keep the stock carrier's surrounding
-                // processor at unity, avoiding a second application of Mix.
-                ((dsp_event_fn)dsp_originals[slot])(handler, copy);
-                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7) ||
-                    !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE))
-                    __atomic_store_n(&r->restore_mix, 1, __ATOMIC_RELEASE);
-                return;
+                if (length == 7 && name && !memcmp(name, "Flanger", 7)) sc_pfx_control(owner, 1, value);
             }
         }
 #endif
@@ -4691,42 +4667,40 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
     }
     int channels = (int)(uintptr_t)output; /* verified JP07/JC11 5.3.0 only */
     {
-        // A disabled mapping can still have a deferred stock-Mix restoration.
-        // This executes on the original DSP thread, never the polling worker.
-        for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-            struct sc_pfx_route *r = &sc_pfx_routes[i];
-            if (__atomic_load_n(&r->effect, __ATOMIC_ACQUIRE) == self &&
-                __atomic_exchange_n(&r->restore_mix, 0, __ATOMIC_ACQ_REL)) px_restore(r);
-        }
+        // The selector gate is held for the whole block: deferred stock-Mix
+        // restorations run first, on this DSP thread (never the polling
+        // worker), and nothing changes the carrier's stock Mix until the block
+        // ends. The gate is only tried: if it is busy (or a destruction
+        // waits for it) the block is left dry; this thread never waits.
         unsigned mode;
-        struct sc_pfx_route *r = channels == 2 && input && input[0] && input[1] ? sc_pfx_enter_input(self, (void *)input, &mode) : NULL;
-        if (r) {
-            if (__atomic_load_n(&r->native_override, __ATOMIC_ACQUIRE)) {
-                unsigned reset = __atomic_load_n(&r->reset_epoch, __ATOMIC_ACQUIRE);
-                if (r->audio_effect != self || r->audio_epoch != r->render_epoch || r->audio_reset != reset) {
-                    sc_pfx_instance_reset(&r->dsp);
-                    r->audio_effect = self; r->audio_epoch = r->render_epoch; r->audio_reset = reset;
-                }
-                float mix = sc_pfx_float(__atomic_load_n(&r->mix, __ATOMIC_ACQUIRE));
-                float param = sc_pfx_float(__atomic_load_n(&r->parameter, __ATOMIC_ACQUIRE));
-                float time = sc_pfx_float(__atomic_load_n(&r->time, __ATOMIC_ACQUIRE));
-                float bands = __atomic_load_n(&r->bands_set, __ATOMIC_ACQUIRE)
-                    ? sc_pfx_float(__atomic_load_n(&r->bands, __ATOMIC_ACQUIRE)) : 0.5f;
-                unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
-                if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
-                (void)sc_pfx_process_bands(&r->dsp, input[0], input[1], frames, (int)mode, time, param, bands, mix);
-                sc_pfx_leave(r);
-                /* No READY bank after rapid resets: reset Wet is zero. The
-                 * Mix=1 processor must receive untouched dry input, never a
-                 * full-wet native Flanger burst while the worker prepares. */
-                return;
+        int hold = 0, gated = channels == 2 && input && input[0] && input[1];
+        struct sc_pfx_route *r = gated ? sc_pfx_audio_begin(self, (void *)input, &mode, &hold, &px_native) : NULL;
+        if (hold) return; /* gate held by the event thread: leave the block dry, never stock at unity */
+        if (r && r->render_override) {
+            unsigned reset = __atomic_load_n(&r->reset_epoch, __ATOMIC_ACQUIRE);
+            if (r->audio_effect != self || r->audio_epoch != r->render_epoch || r->audio_reset != reset) {
+                sc_pfx_instance_reset(&r->dsp);
+                r->audio_effect = self; r->audio_epoch = r->render_epoch; r->audio_reset = reset;
             }
-            sc_pfx_leave(r);
+            float mix = sc_pfx_float(__atomic_load_n(&r->mix, __ATOMIC_ACQUIRE));
+            float param = sc_pfx_float(__atomic_load_n(&r->parameter, __ATOMIC_ACQUIRE));
+            float time = sc_pfx_float(__atomic_load_n(&r->time, __ATOMIC_ACQUIRE));
+            float bands = __atomic_load_n(&r->bands_set, __ATOMIC_ACQUIRE)
+                ? sc_pfx_float(__atomic_load_n(&r->bands, __ATOMIC_ACQUIRE)) : 0.5f;
+            unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
+            if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
+            (void)sc_pfx_process_bands(&r->dsp, input[0], input[1], frames, (int)mode, time, param, bands, mix);
+            sc_pfx_audio_end(&px_native);
+            /* No READY bank after rapid resets: reset Wet is zero. The
+             * Mix=1 processor must receive untouched dry input, never a
+             * full-wet native Flanger burst while the worker prepares. */
+            return;
         }
+        float dry = channels == 2 ? sc_dsp_block_energy(input, frames) : 0.0f;
+        ((dsp_effect_fn)dsp_originals[DSP_FLANGER])(self, input, channels, frames);
+        if (channels == 2) sc_dsp_makeup_apply(self, input, frames, dry);
+        if (gated) sc_pfx_audio_end(&px_native);
     }
-    float dry = channels == 2 ? sc_dsp_block_energy(input, frames) : 0.0f;
-    ((dsp_effect_fn)dsp_originals[DSP_FLANGER])(self, input, channels, frames);
-    if (channels == 2) sc_dsp_makeup_apply(self, input, frames, dry);
 }
 #endif
 
