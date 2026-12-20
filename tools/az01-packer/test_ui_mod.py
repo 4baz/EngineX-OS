@@ -28080,6 +28080,23 @@ assert.deepEqual(logs, [%s]);
 assert.equal(Object.keys(scLineKeepDeck).length, 0);
 """ % self.RESTORED)
 
+    def test_hot_cue_during_the_wait_is_never_undone(self):
+        # While the keeper waits for the analysis, the DJ jumps the paused deck to a hot cue: it stays there.
+        self.run_node(r"""
+const an = props['/Engine/Deck1/Track/SongAnalyzed'];
+request(1, 1); advance(1000);
+an.state = false;
+request(1, 0);
+advance(2000);
+d1('Track/TrackPosition').unnormalized = 40 * 44100; // a hot cue at 0:40, still paused
+advance(1000);
+an.state = true;
+advance(3000);
+assert.ok(Math.abs(posS(1) - 40) < 0.05, 'left at the hot cue: ' + posS(1));
+assert.deepEqual(logs, [%s]);
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+""" % self.RESTORED)
+
     def test_track_loaded_by_the_dj_during_the_wait_is_never_moved(self):
         # Ours landed and waits for its analysis; the DJ loads another track: that track is not moved to our position.
         self.run_node(r"""

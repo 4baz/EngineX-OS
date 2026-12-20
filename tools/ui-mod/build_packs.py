@@ -3662,8 +3662,13 @@ SERVICES_MAIN = """
 				const analysed = !an || !!an.state
 				if (analysed && !e.analysedAt) { e.analysedAt = now; e.until = Math.max(e.until, now + 1200) }
 				if (now - e.landed > 300 && scLineKeepDjActs(d)) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
+				// Once in place, only Engine's own move back to the start is undone; a move anywhere else (a hot cue)
+				// is the DJ's.
+				const pos = scLineKeepHeld(d, now).norm * secs
+				if (off > 0.05 && e.settled && pos >= 1.0) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
 				if (off > 0.05) { if (e.seeks < 20) scLineKeepSeek(d, e, now) }
 				else if (now >= e.until && analysed) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
+				else e.settled = true
 				if (now - e.landed > 20000) {
 					if (off <= 0.05) { delete scLineKeepDeck[d]; scLineKeepLog("deck " + d + " " + done); continue }
 					scLineKeepDrop(d, "restored " + name + ", but Engine kept it " + off.toFixed(1) + " s from the kept position"); continue
