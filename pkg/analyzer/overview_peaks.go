@@ -1038,6 +1038,10 @@ func consumeStereoPeakStream(ctx context.Context, s *AVDecStereoStream) (*Overvi
 	if err != nil {
 		return nil, err
 	}
+	// The helper downmixes a source of more than two channels to L/R (meta.Channels is the source's count). Track
+	// Gain's own measurement of such a file is no stereo reading (measureAVDecStereo: Stereo=false), so the pass
+	// gives none; mono and stereo sources reach the meter as Track Gain's measurement reads them.
+	bank.loudExact = meta.Channels >= 1 && meta.Channels <= 2
 	left := make([]float32, 4096)
 	var right []float32
 	if outCh == 2 {

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -70,6 +71,7 @@ type streamGainRig struct {
 	s                  *Server
 	dataRoot, media    string
 	ovDir, loudnessDir string
+	helperDir          string // useStreamHelper's payloads
 }
 
 func newStreamGainRig(t *testing.T) *streamGainRig {
@@ -101,13 +103,25 @@ func (r *streamGainRig) streamTrack(t *testing.T, drive, uuid, sha string, id in
 	return audio, lib
 }
 
-// runPass runs the stream-overview pass as stream-sync does for a load and waits for it to end.
+// runPass runs the stream-overview pass as stream-sync does for a load, waits for it to end and checks that it
+// wrote the sidecar.
 func (r *streamGainRig) runPass(t *testing.T, id int64, audio string) *analyzer.OverviewPeaks {
 	t.Helper()
 	fp, err := analyzer.OverviewFileFingerprint(audio)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ov := r.waitPass(t, id, audio)
+	if _, err := os.Stat(filepath.Join(r.ovDir, fp+".ov")); err != nil {
+		t.Fatalf("no sidecar after the pass: %v", err)
+	}
+	return ov
+}
+
+// waitPass runs the stream-overview pass for a load and waits for it to end; it returns the overview the pass
+// computes for audio.
+func (r *streamGainRig) waitPass(t *testing.T, id int64, audio string) *analyzer.OverviewPeaks {
+	t.Helper()
 	r.s.enqueueStreamOverviewStep(id, "netease", audio, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
 	r.s.streamOvMu.Lock()
 	q := r.s.streamOv
@@ -129,10 +143,60 @@ func (r *streamGainRig) runPass(t *testing.T, id int64, audio string) *analyzer.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(r.ovDir, fp+".ov")); err != nil {
-		t.Fatalf("no sidecar after the pass: %v", err)
-	}
 	return ov
+}
+
+// useStreamHelper installs a stand-in enginex-avdec: --framed-stereo answers with the payload kept for the file's
+// name by streamHelperTrack, every other mode fails (no worker mode), as an old helper does.
+func (r *streamGainRig) useStreamHelper(t *testing.T) {
+	t.Helper()
+	r.helperDir = t.TempDir()
+	script := filepath.Join(r.helperDir, "enginex-avdec")
+	body := "#!/bin/sh\ncase \"$1\" in\n--framed-stereo) exec cat '" + r.helperDir + "'/\"$(basename \"$2\")\".exa3 ;;\n*) exit 2 ;;\nesac\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENGINEX_AVDEC", script)
+}
+
+// streamHelperTrack is streamTrack for a download the libav helper decodes (Engine's <sha>.mp3, here an MP3 frame
+// header): the helper's stand-in answers with the loud club loop of writeStreamGainWAV as float L/R, the way the
+// helper writes a 16-bit source, under an EXA3 header that names source channels (more than two: a downmix).
+func (r *streamGainRig) streamHelperTrack(t *testing.T, drive, uuid, sha string, id int64, source int) (audio, lib string) {
+	t.Helper()
+	wav := filepath.Join(t.TempDir(), "loop.wav")
+	writeStreamGainWAV(t, wav, 14, 1)
+	b, err := os.ReadFile(wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := b[44:]
+	payload := make([]byte, 40+2*len(pcm))
+	copy(payload[0:4], "EXA3")
+	binary.LittleEndian.PutUint32(payload[4:], 44100)
+	binary.LittleEndian.PutUint32(payload[8:], uint32(source))
+	binary.LittleEndian.PutUint32(payload[12:], 16)
+	copy(payload[16:32], "mp3")
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int16(binary.LittleEndian.Uint16(pcm[i:]))
+		binary.LittleEndian.PutUint32(payload[40+2*i:], math.Float32bits(float32(v)/32768))
+	}
+	dl := filepath.Join(r.dataRoot, "downloads", "TIDAL")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	audio = filepath.Join(dl, sha+".mp3")
+	head := append([]byte{0xff, 0xfb, 0x90, 0x00}, make([]byte, 512)...)
+	if err := os.WriteFile(audio, append(head, sha...), 0o644); err != nil { // the name makes each fingerprint its own
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.helperDir, sha+".mp3.exa3"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib = filepath.Join(r.media, drive, "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, lib, sha, fmt.Sprintf("streaming://TIDAL/Track/%d", id), 250, 2000)
+	execLib(t, lib, `UPDATE Information SET uuid = ?`, uuid)
+	return audio, lib
 }
 
 // resolve is Track Gain's lookup of the row as a deck load does it.
@@ -239,4 +303,49 @@ func TestStreamOverviewLoudnessOutlivesChurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantMeasured(t, "after churn", r.resolve(t, lib, "library-cccc", 1), audio)
+}
+
+// A loud stream whose source has more than two channels, decoded by the libav helper as its L/R downmix, gets no
+// reading from the pass: Track Gain's own measurement of that file is the downmix with Stereo=false, not the
+// reading the pass would record. Its overview is scaled, so the pass writes nothing (reason=no-loudness): no
+// sidecar, no kept reading, and Track Gain resolves the row exactly as before the pass (Engine's own overview, the
+// base estimate). The same audio from a stereo source through the same helper is measured (re-check 3 of c43ebdec9).
+func TestStreamOverviewGivesNoReadingForAHelperDownmix(t *testing.T) {
+	r := newStreamGainRig(t)
+	r.useStreamHelper(t)
+	for _, source := range []int{3, 6, 8} {
+		t.Run(fmt.Sprintf("%d channels", source), func(t *testing.T) {
+			id := int64(400 + source)
+			uuid := fmt.Sprintf("library-multi%d", source)
+			audio, lib := r.streamHelperTrack(t, fmt.Sprintf("USB-M%d", source), uuid, fmt.Sprintf("%040x", 0x6b0+source), id, source)
+			before := r.resolve(t, lib, uuid, 1)
+			ov := r.waitPass(t, id, audio)
+			if !ov.Scaled {
+				t.Fatal("test track: its overview is not scaled, so the no-reading rule is not exercised")
+			}
+			if ov.HasLoudness {
+				t.Errorf("the pass offers %+v as Track Gain's reading of a %d-channel downmix", ov.Loudness, source)
+			}
+			fp, err := analyzer.OverviewFileFingerprint(audio)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ext := range []string{".ov", ".lufs"} {
+				if _, err := os.Stat(filepath.Join(r.ovDir, fp+ext)); err == nil {
+					t.Errorf("the pass wrote %s%s for a %d-channel downmix", fp, ext, source)
+				}
+			}
+			after := r.resolve(t, lib, uuid, 1)
+			if !reflect.DeepEqual(before, after) {
+				t.Fatalf("Track Gain resolves the row as %+v (loud %+v) after the pass, %+v (loud %+v) before", after, after.loud, before, before.loud)
+			}
+		})
+	}
+	audio, lib := r.streamHelperTrack(t, "USB-S", "library-stereo", fmt.Sprintf("%040x", 0x5a2), 402, 2)
+	ov := r.runPass(t, 402, audio)
+	if !ov.Scaled || !ov.HasLoudness {
+		t.Fatalf("stereo source through the helper: scaled=%t reading=%t, want both", ov.Scaled, ov.HasLoudness)
+	}
+	execLib(t, lib, `UPDATE PerformanceData SET overviewWaveFormData = ? WHERE trackId = 1`, ov.Compressed)
+	wantMeasured(t, "stereo source", r.resolve(t, lib, "library-stereo", 1), audio)
 }
