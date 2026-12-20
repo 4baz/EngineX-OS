@@ -1,7 +1,6 @@
 package mods
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -79,47 +78,57 @@ func modScriptArgs(mod Mod, action string) []string {
 	return []string{"/bin/sh", "-c", modResetShell, "sh", filepath.Join(mod.Dir, mod.Script), action}
 }
 
+// modStartedMarker runs inside the scope before anything else: it writes one byte to fd 3 (a pipe
+// only the launcher reads) and closes it, then the reset and the Mod script follow. A byte on the
+// pipe is a fact the script can neither produce early nor take back: the scope started and the
+// script was handed over (checked with systemd 252 and 257: systemd-run --scope keeps fd 3 and
+// exits with the script's own status). If fd 3 cannot be written the wrapper exits before the
+// script, so the direct fallback is still the script's only start.
+const modStartedMarker = `printf s >&3 || exit 125; exec 3>&-; `
+
 func modScopeArgs(runner string, mod Mod, action string) []string {
-	return append([]string{runner, "--scope", "--quiet", "--collect", "--slice=system.slice",
+	return []string{runner, "--scope", "--quiet", "--collect", "--slice=system.slice",
 		"--unit=" + modScopeUnit(mod.ID, action), "--description=EngineX Mod " + mod.ID + " (" + action + ")",
-		"--property=CPUWeight=" + modScopeWeight, "--property=IOWeight=" + modScopeWeight, "--"},
-		modScriptArgs(mod, action)...)
+		"--property=CPUWeight=" + modScopeWeight, "--property=IOWeight=" + modScopeWeight, "--",
+		"/bin/sh", "-c", modStartedMarker + modResetShell, "sh", filepath.Join(mod.Dir, mod.Script), action}
 }
 
-// scopeRefused reports whether systemd-run failed before it ran the script (no bus, scope not
-// created), as opposed to the script itself failing.
-func scopeRefused(stderr []byte) bool {
-	s := string(stderr)
-	return strings.Contains(s, "Failed to connect to bus") || strings.Contains(s, "Failed to create bus connection") ||
-		strings.Contains(s, "Failed to start transient scope unit") || strings.Contains(s, "System has not been booted with systemd")
-}
-
-// tailBuffer keeps the last 4 KiB written to it.
-type tailBuffer struct{ b []byte }
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.b = append(t.b, p...)
-	if len(t.b) > 4096 {
-		t.b = t.b[len(t.b)-4096:]
-	}
-	return len(p), nil
+// scopeStarted reports whether the scope wrapper wrote its byte, waiting at most a second after
+// systemd-run has exited (every writer of the pipe is closed by then).
+func scopeStarted(r *os.File) bool {
+	_ = r.SetReadDeadline(time.Now().Add(time.Second))
+	var b [1]byte
+	n, _ := r.Read(b[:])
+	return n == 1
 }
 
 // runModScript runs the Mod's lifecycle script with the given environment, in a scope of its
-// own when systemd can give one, else (or when systemd-run refuses before starting it) directly.
+// own when systemd can give one, else directly. It falls back to a direct start only when the
+// scope never started (no byte from modStartedMarker); a script that started is never run again,
+// whatever it printed or returned.
 func runModScript(ctx context.Context, mod Mod, action string, env []string, configure func(*exec.Cmd)) error {
 	if runner, ok := modScopeRunner(); ok {
-		args := modScopeArgs(runner, mod, action)
-		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		cmd.Env = env
-		configure(cmd)
-		var stderr tailBuffer
-		cmd.Stderr = &stderr
-		err := cmd.Run()
-		if err == nil || !scopeRefused(stderr.b) {
-			return err
+		if r, w, err := os.Pipe(); err == nil {
+			args := modScopeArgs(runner, mod, action)
+			cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+			cmd.Env = env
+			configure(cmd)
+			cmd.ExtraFiles = []*os.File{w}
+			startErr := cmd.Start()
+			w.Close()
+			if startErr == nil {
+				err := cmd.Wait()
+				started := scopeStarted(r)
+				r.Close()
+				if started || err == nil {
+					return err
+				}
+				logScopeFallback(mod.ID, []byte("systemd-run exited before the scope started: "+err.Error()))
+			} else {
+				r.Close()
+				logScopeFallback(mod.ID, []byte(startErr.Error()))
+			}
 		}
-		logScopeFallback(mod.ID, bytes.TrimSpace(stderr.b))
 	}
 	args := modScriptArgs(mod, action)
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)

@@ -4,11 +4,13 @@ package usb4ch
 
 import (
 	"errors"
+	"net"
 	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -155,12 +157,48 @@ func sleepThread(d time.Duration) {
 	}
 }
 
-// waitReadable blocks the calling OS thread in poll(2) until fd is readable or the timeout ends.
-func waitReadable(fd int, timeout time.Duration) bool {
-	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(pfd, int(timeout/time.Millisecond))
-	if err == unix.EINTR {
+// udpDest is the peer address the sender's loop passes to sendto(2) (reused, never reallocated).
+type udpDest = unix.SockaddrInet4
+
+func newUDPDest(ip net.IP, port int) *udpDest {
+	d := &udpDest{Port: port}
+	copy(d.Addr[:], ip.To4())
+	return d
+}
+
+// sockSource waits and reads on the receiver's UDP socket with plain system calls on the calling
+// thread; its poll and sockaddr buffers are reused, so a read allocates nothing.
+type sockSource struct {
+	fd   int
+	rsa  unix.RawSockaddrInet4
+	rlen uint32
+	pfd  [1]unix.PollFd
+}
+
+func (s *sockSource) Wait() bool {
+	s.pfd[0] = unix.PollFd{Fd: int32(s.fd), Events: unix.POLLIN}
+	n, err := unix.Poll(s.pfd[:], 100)
+	if err != nil && err != unix.EINTR {
+		sleepThread(100 * time.Millisecond) // never spin on a broken socket at real-time priority
 		return false
 	}
-	return err != nil || n > 0 // on an error, let the read report it
+	return n > 0
+}
+
+func (s *sockSource) Recv(p []byte) (int, uint32, bool) {
+	s.rlen = unix.SizeofSockaddrInet4
+	r, _, e := unix.Syscall6(unix.SYS_RECVFROM, uintptr(s.fd), uintptr(unsafe.Pointer(&p[0])), uintptr(len(p)),
+		unix.MSG_DONTWAIT, uintptr(unsafe.Pointer(&s.rsa)), uintptr(unsafe.Pointer(&s.rlen)))
+	if e != 0 {
+		return 0, 0, false
+	}
+	a := s.rsa.Addr
+	return int(r), uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8 | uint32(a[3]), true
+}
+
+// sockSink sends with sendto(2) on the target's socket without blocking.
+type sockSink struct{}
+
+func (sockSink) Send(t *senderTarget, p []byte) bool {
+	return unix.Sendto(t.fd, p, unix.MSG_DONTWAIT, t.dst) == nil
 }

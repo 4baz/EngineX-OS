@@ -2,7 +2,10 @@
 
 package usb4ch
 
-import "time"
+import (
+	"net"
+	"time"
+)
 
 const rtAudioPriority = 10
 
@@ -25,4 +28,15 @@ func leaveRealtimeAudioThread(rtToken) rtReport { return currentRTReport() }
 
 func sleepThread(d time.Duration) { time.Sleep(d) }
 
-func waitReadable(int, time.Duration) bool { return true }
+type udpDest struct{}
+
+func newUDPDest(net.IP, int) *udpDest { return &udpDest{} }
+
+type sockSource struct{ fd int }
+
+func (s *sockSource) Wait() bool                      { time.Sleep(100 * time.Millisecond); return false }
+func (s *sockSource) Recv([]byte) (int, uint32, bool) { return 0, 0, false }
+
+type sockSink struct{}
+
+func (sockSink) Send(*senderTarget, []byte) bool { return false }

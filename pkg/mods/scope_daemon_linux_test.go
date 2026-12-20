@@ -96,3 +96,53 @@ func TestModScriptStartsInItsOwnNormalWeightScope(t *testing.T) {
 		t.Fatalf("the Mod script kept stream-sync's I/O class: ionice says %q, want best-effort", strings.TrimSpace(string(ran)))
 	}
 }
+
+// Review finding: the launcher used to decide "systemd-run refused the scope" from stderr text, so
+// a script that started, printed a systemd-like phrase and failed was started a second time,
+// directly. A script that started must never run again, whatever it prints or returns.
+func TestModScriptThatFailsWithSystemdPhrasesStartsOnce(t *testing.T) {
+	if st, err := os.Stat("/run/systemd/system"); err != nil || !st.IsDir() {
+		t.Skip("needs a systemd-booted machine; the scope stand-in only replaces systemd-run")
+	}
+	writeSystemdRunStandIn(t, standInExecAfterDashes)
+	dir := t.TempDir()
+	count := filepath.Join(dir, "runs")
+	script := "#!/bin/sh\necho run >> " + count + "\n" +
+		"echo 'Failed to connect to bus: No such file or directory' >&2\n" +
+		"echo 'Failed to start transient scope unit: Unit exists' >&2\n" +
+		"echo 'Failed to create bus connection' >&2\n" +
+		"echo 'System has not been booted with systemd as init system' >&2\n" +
+		"exit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "start.sh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Manager{}).lifecycle(Mod{ID: "probe-mod", Dir: dir, Script: "start.sh"}, "start"); err == nil {
+		t.Fatal("a failing script must report its failure")
+	}
+	b, _ := os.ReadFile(count)
+	if n := strings.Count(string(b), "run"); n != 1 {
+		t.Fatalf("the script started %d times, want exactly 1", n)
+	}
+}
+
+// A systemd-run that does not hand fd 3 to the scope (the marker cannot be written): the wrapper
+// stops before the script, and the direct fallback is the script's one and only start.
+func TestModScriptStartsOnceWhenTheScopeCannotWriteTheMarker(t *testing.T) {
+	if st, err := os.Stat("/run/systemd/system"); err != nil || !st.IsDir() {
+		t.Skip("needs a systemd-booted machine; the scope stand-in only replaces systemd-run")
+	}
+	writeSystemdRunStandIn(t, "exec 3>&-\n"+standInExecAfterDashes)
+	dir := t.TempDir()
+	count := filepath.Join(dir, "runs")
+	script := "#!/bin/sh\necho run >> " + count + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "start.sh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Manager{}).lifecycle(Mod{ID: "probe-mod", Dir: dir, Script: "start.sh"}, "start"); err == nil {
+		t.Fatal("a failing script must report its failure")
+	}
+	b, _ := os.ReadFile(count)
+	if n := strings.Count(string(b), "run"); n != 1 {
+		t.Fatalf("the script started %d times, want exactly 1", n)
+	}
+}

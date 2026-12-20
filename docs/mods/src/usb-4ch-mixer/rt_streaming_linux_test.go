@@ -3,10 +3,10 @@
 package usb4ch
 
 import (
-	"errors"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,8 +126,8 @@ func TestHostRoleRunsTheALSAWriterRealtimeAndStopRestores(t *testing.T) {
 		return []PCMDevice{{Card: 3, ID: "DJM450", Name: "DJM-450", USBID: "2b73:0013",
 			Device: "hw:3,0", HasPlayback: true, PlayChans: 8, IsDJM450: true}}
 	}
-	f.openPlaybackFunc = func(card, dev, channels, rate, format, wantPeriod, wantPeriods int) (*PCMStream, error) {
-		return nil, errors.New("fake pcm unavailable")
+	f.openPlaybackFunc = func(card, dev, channels, rate, format, wantPeriod, wantPeriods int) (pcmPlayback, error) {
+		return &pacedPlayback{}, nil
 	}
 	for _, a := range []map[string]any{
 		{"action": "set_right_source", "rightSource": RightSourceOff},
@@ -180,3 +180,16 @@ func TestHostRoleRunsTheALSAWriterRealtimeAndStopRestores(t *testing.T) {
 		t.Fatalf("memory still locked after the Mod stopped: VmLck %d kB", kb)
 	}
 }
+
+// pacedPlayback stands in for the DJM-450: each period write takes a period of time.
+type pacedPlayback struct{ xruns atomic.Uint64 }
+
+func (p *pacedPlayback) WriteFrames(buf []byte, frames int, stop *atomic.Bool) (int, error) {
+	time.Sleep(time.Duration(frames) * time.Second / SampleRate)
+	return frames, nil
+}
+func (p *pacedPlayback) Xruns() uint64     { return p.xruns.Load() }
+func (p *pacedPlayback) PeriodFrames() int { return 256 }
+func (p *pacedPlayback) BufferFrames() int { return 1024 }
+func (p *pacedPlayback) Format() int       { return sndPcmFormatS24_3LE }
+func (p *pacedPlayback) Close() error      { return nil }
