@@ -27727,7 +27727,7 @@ const files = {};
 function file(net, path, key) { files[net] = [path, key || '100-1'] }
 const byPath = {};
 const loads = [];
-let engineQueue = [], xhrs = [], delays = [], xhrDelay = 20, loadMs = 300, cancelOnRise = false, overlap = 0;
+let engineQueue = [], xhrs = [], delays = [], xhrDelay = 20, loadMs = 300, cancelOnRise = false, overlap = 0, seekLag = 0;
 const loadingNow = {};
 function deck(d, lenS) {
     const p = '/Engine/Deck' + d;
@@ -27745,7 +27745,12 @@ function deck(d, lenS) {
     Object.defineProperty(play, 'state', {get() { return ps.state }, set(v) { ps.state = !!v }});
     props[p + '/Play'] = play;
     const pos = props[p + '/Track/TrackPosition'], len = props[p + '/Track/TrackLength'];
-    props[p + '/Track/SetSongPosition'] = { sets: 0, set value(v) { pos.unnormalized = v * len.unnormalized; this.sets++ }, get value() { return 0 } };
+    // A position command takes effect seekLag later (in the order given), as on a busy Engine.
+    props[p + '/Track/SetSongPosition'] = { sets: 0, set value(v) {
+        this.sets++;
+        if (!seekLag) { pos.unnormalized = v * len.unnormalized; return }
+        engineQueue.push([clock + seekLag, () => { pos.unnormalized = v * len.unnormalized }]);
+    }, get value() { return 0 } };
     // Engine's load action: loading at once, the track loadMs later at its start (no dialog for a missing file).
     props['/Client/Librarian/AddToDatabaseAndLoadToDeck' + d] = { set url(u) {
         loads.push([d, u]);
@@ -28219,6 +28224,28 @@ engineQueue.push([clock + 900, () => { d1('Track/TrackPosition').unnormalized = 
 advance(1500);
 assert.ok(Math.abs(posS(1) - 24) < 0.05, 'analysis-end cue undone: ' + posS(1));
 assert.equal(Object.keys(scLineKeepDeck).length, 0, 'done');
+assert.deepEqual(logs, [%s]);
+""" % self.RESTORED)
+
+    def test_dj_jump_made_with_engines_cue_move_is_left_alone(self):
+        # Real PRIME 4 G2 Engine (kd5): the DJ jumped to 0.5 s in the moment Engine moved the deck to its cue after the
+        # analysis. The keeper saw the cue, sent its seek, and that seek landed after the DJ's jump and wiped it out.
+        self.run_node(r"""
+seekLag = 200;                                 // position commands take effect 200 ms later, in order
+const an = props['/Engine/Deck1/Track/SongAnalyzed'];
+request(1, 1); advance(1000);
+an.state = false;
+request(1, 0);
+advance(1500);                                 // landed, in place
+assert.ok(Math.abs(posS(1) - 24) < 0.05, 'in place: ' + posS(1));
+an.state = true; an.stateChanged();
+advance(900);
+while (clock %% 250 !== 100) advance(10);      // the keeper's next tick comes before the DJ's jump takes effect
+d1('Track/TrackPosition').unnormalized = 0;    // Engine's move to the cue after the analysis
+d1('Track/SetSongPosition').value = 0.5 / 60;  // the DJ's jump, given in the same moment
+advance(3000);
+assert.ok(Math.abs(posS(1) - 0.5) < 0.01, 'the DJ\'s jump stands: ' + posS(1));
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
 assert.deepEqual(logs, [%s]);
 """ % self.RESTORED)
 

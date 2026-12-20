@@ -3663,6 +3663,7 @@ SERVICES_MAIN = """
 			e.until = now + 1200
 			e.seeks = 0
 			e.settled = false
+			e.cueAt = 0
 			e.analysedAt = 0
 			e.unanalysed = false
 			scLineKeepAnalysed(d, now)
@@ -3709,12 +3710,16 @@ SERVICES_MAIN = """
 					// the PRIME 4 G2 Engine) or of the end of an analysis seen running (about 0.9 s after it). Any other
 					// move, a hot cue to 0:00 outside those windows too, is the DJ's.
 					const cue = scLineKeepGet(d, "/Track/CuePosition"), cueS = cue && Number(cue.unnormalized) > 0 ? Number(cue.unnormalized) / rate : 0
-					const engineMove = Math.abs(pos - cueS) <= 0.05 && (now - e.landed <= 2000 || (e.unanalysed && e.analysedAt && now - e.analysedAt <= 2000))
-					if (e.settled && !engineMove) { scLineKeepRelease(d, e, now); continue }
-					if (e.seeks < 20) scLineKeepSeek(d, e, now)
+					const inWindow = (t) => t - e.landed <= 2000 || (e.unanalysed && e.analysedAt && t - e.analysedAt <= 2000)
+					const atCue = Math.abs(pos - cueS) <= 0.05
+					if (e.settled && !(atCue && (inWindow(now) || (e.cueAt && inWindow(e.cueAt))))) { scLineKeepRelease(d, e, now); continue }
+					// Engine's move must still stand at the next tick before it is undone: a DJ jump made in the same moment
+					// shows by then, and the keeper's seek would otherwise land after it and wipe it out.
+					if (e.settled && !e.cueAt) e.cueAt = now
+					else if (e.seeks < 20) { e.cueAt = 0; scLineKeepSeek(d, e, now) }
 				}
 				else if (now >= e.until && analysed) { scLineKeepRelease(d, e, now); continue }
-				else e.settled = true
+				else { e.settled = true; e.cueAt = 0 }
 				if (now - e.landed > 20000) {
 					if (off <= 0.05) { scLineKeepRelease(d, e, now); continue }
 					scLineKeepDrop(d, "restored " + name + ", but Engine kept it " + off.toFixed(1) + " s from the kept position"); continue
