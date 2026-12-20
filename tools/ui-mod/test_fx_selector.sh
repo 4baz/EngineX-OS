@@ -24,7 +24,7 @@ echo "test_flanger_scope armhf PASS"
 arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror "$repo/tools/ui-mod/test_color_fx_hook.c" -ldl -lpthread -lm -o "$work/test_color_fx_hook"
 "$work/test_color_fx_hook" > "$work/test_color_fx_hook.log" 2>&1
 echo "test_color_fx_hook armhf PASS"
-arm-linux-gnueabihf-gcc -O2 -mfpu=neon-vfpv4 -Wall -Wextra -Werror "$repo/tools/ui-mod/test_reverb_time.c" -o "$work/test_reverb_time"
+arm-linux-gnueabihf-gcc -O2 -mfpu=neon-vfpv4 -Wall -Wextra -Werror "$repo/tools/ui-mod/test_reverb_time.c" -o "$work/test_reverb_time" -lm
 "$work/test_reverb_time" > "$work/test_reverb_time.log" 2>&1
 echo "test_reverb_time armhf PASS"
 for arch in AZ04 armhf; do
