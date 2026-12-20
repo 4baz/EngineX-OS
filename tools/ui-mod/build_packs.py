@@ -19925,16 +19925,14 @@ def edits(dev: bool):
         ]
     mini = bj + "DeckTrackData/GroupedMiniDeckTrackDataContent.qml"
     scaled[mini] += [
-        # #288: stock hides the artist once a track loads; keep ArtistSong's stock two-line default (as SplitMini).
-        # #496: with a track loaded, the 4-deck header's title column is 33 px tall (real Engine: ArtistSong height 33; fonts
-        # H0/H1/H2/H3 = 26/22/20/18 px, line heights 31/26/24/22). No stock pair fits two lines in it: the #288 artist line was drawn
-        # over the title, and a long (scrolling, clipped) title lost its descenders. Both lines now take the stock fonts while they
-        # fit (H1 + H3: unloaded deck, taller layouts) and shrink with the column otherwise (33 px: 14 + 11 px, lines 17 + 13).
-        # A title without an artist line keeps the stock fontH0 (one 31 px line fits).
+        # #288: stock hides the artist once a track loads; keep the artist on every deck (as SplitMini shows it).
+        # #501 (maintainer: "use the factory default"): both lines keep stock ArtistSong's own fonts (songTextFont Style.fontH0,
+        # artistTextFont Style.fontH3; this header sets neither), never a fitted size. With a track loaded the title column is
+        # 33 px tall (fonts H0/H3 = 26/18 px, lines 31/22): one stock line, which is why stock hides the artist there, and the
+        # #496 overlap. So a loaded deck shows the artist beside the title on that line (scArtistBeside in ArtistSong.qml); an
+        # unloaded deck keeps stock's two lines (60 px column). The 2-deck view (GroupedMain) is unchanged.
         ("                    artistVisible: !deckTrackDataContent.songLoaded\n",
-         "                    readonly property bool scTwoLines: !onlyFileName && artistName.length > 0\n"
-         "                    songTextFont: scTwoLines ? Style.makeFont(Style.fontH1.family, Math.min(Style.fontH1.pixelSize, Math.max(10, Math.floor(height * 0.43))), Style.fontH1.weight) : Style.fontH0\n"
-         "                    artistTextFont: Style.makeFont(Style.fontH3.family, Math.min(Style.fontH3.pixelSize, Math.max(9, Math.floor(height * 0.34))), Style.fontH3.weight)\n"),
+         "                    scArtistBeside: deckTrackDataContent.songLoaded\n"),
         ("                SoftTakeoverIndicators {\n", cue_capsule("                ", "deckTrackDataContent.deckIndex", 22, 16, compact=True, lead_sep=False, fill_width=True, badge=True) + "\n                SoftTakeoverIndicators {\n                    iconWidth: 14\n                    iconHeight: 10\n                    flow: Flow.LeftToRight\n                    spacing: -4\n"),
         ("                spacing: 16\n                visible: deckTrackDataContent.songLoaded\n", "                spacing: 2\n                visible: deckTrackDataContent.songLoaded\n"),
         ("                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 72\n", "                    Layout.fillWidth: false\n                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 52\n"),
@@ -20876,6 +20874,66 @@ def edits(dev: bool):
         "            Layout.topMargin: artistSong.titleTopPadding\n"
         '            scKeepScroll: ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0\n',
     ))
+    # #501: scArtistBeside (set only by the 4-deck GroupedMini header of a loaded deck) puts the artist beside the title, both in
+    # their stock fonts (songTextFont / artistTextFont; no size is changed), when the column has room for one stock line only.
+    # The title takes its own width (text plus its icons) up to the room left by the artist, but never under 60 % of the column;
+    # the artist gets the rest. A longer text is clipped with the stock fade and scrolls on the active deck (stock
+    # ScrollableWrapper), so the two never overlap. Widths go through Layout.maximumWidth, not preferredWidth, so the row's
+    # implicit width does not follow its own width (no binding loop). The artist sits on the title's baseline.
+    # Those child maxima follow ArtistSong's own width, and a layout's implicit maximum is the sum of its children's: the header
+    # row could then shrink ArtistSong but never widen it again (a header created on a loaded deck, 2 -> 4 decks mid-set, kept
+    # 157 of 258 px). ArtistSong's own maximum is therefore set explicitly to stock's (unbounded: stock's children have none).
+    scaled[bj + "Deck/DeckItem/ArtistSong.qml"] += [
+        # The stock artist line under the title steps aside through its own artistVisible (default true, so every other header
+        # and a header that sets artistVisible keep stock behaviour); its stock visible binding stays as it is.
+        ("    property bool artistVisible: true\n",
+         "    property bool scArtistBeside: false\n    property bool artistVisible: !scArtistBeside\n"
+         "    Layout.maximumWidth: Number.POSITIVE_INFINITY\n"),
+        ("    ColumnLayout {\n        id: textColumn\n        Layout.fillHeight: true\n        Layout.fillWidth: true\n",
+         "    ColumnLayout {\n        id: textColumn\n        Layout.fillHeight: true\n        Layout.fillWidth: true\n"
+         "        Layout.maximumWidth: artistSong.scBesideShown ? artistSong.scTitleWidth : Number.POSITIVE_INFINITY\n"),
+        ("    readonly property bool scNoSkipKeys: ",
+         "    readonly property bool scBesideShown: scArtistBeside && !onlyFileName && artistName.length > 0\n"
+         # The provider icon shows for a streaming track and, through the pack's own service mark (#305), on a shadow copy of a
+         # streaming deck: the same condition as the icon's.
+         "    readonly property string scTitleMark: typeof root !== \"undefined\" && root && root.scSlotIcon ? root.scSlotIcon(trackSource, deckIndex) : \"\"\n"
+         "    readonly property real scTitleIcons: {\n"
+         "        let n = 0\n"
+         "        if (isStemmed && (Planck.hasStemsPreRenderedPlayback() || (isDemoContent && Config.device.hasDemoContentPreRenderedStems))) n++\n"
+         "        if (isComputerDeck && iconImage !== \"\") n++\n"
+         "        if (isStreamingTrack || scTitleMark !== \"\") n++\n"
+         "        if (isDownloaded) n++\n"
+         "        if (explicitLyrics) n++\n"
+         "        return n * (iconWidth + 4)\n"
+         "    }\n"
+         "    readonly property real scBesideRoom: Math.max(0, width - spacing - (scSkipKeys.visible ? scSkipKeys.width + spacing : 0))\n"
+         "    readonly property real scTitleWidth: Math.floor(Math.min(Math.ceil(songTextMetrics.advanceWidth) + scTitleIcons,\n"
+         "        Math.max(scBesideRoom * 0.6, scBesideRoom - Math.ceil(artistTextMetrics.advanceWidth))))\n"
+         "    FontMetrics {\n        id: scSongMetrics\n        font: artistSong.songTextFont\n    }\n"
+         "    FontMetrics {\n        id: scArtistMetrics\n        font: artistSong.artistTextFont\n    }\n"
+         "    ScrollableWrapper {\n"
+         "        objectName: \"EngineX_ArtistBeside\"\n"
+         "        visible: artistSong.scBesideShown\n"
+         "        Layout.fillHeight: true\n"
+         "        Layout.fillWidth: true\n"
+         "        Layout.maximumWidth: Math.max(0, artistSong.scBesideRoom - artistSong.scTitleWidth)\n"
+         "        horizontalAlignment: Qt.AlignLeft\n"
+         "        scroll: artistSong.scroll\n"
+         "        itemComponent: Text {\n"
+         "            objectName: \"Deck_Artist\"\n"
+         "            readonly property int scBaseline: Math.round((scArtistMetrics.height - scSongMetrics.height) / 2 + scSongMetrics.ascent - scArtistMetrics.ascent)\n"
+         "            anchors.verticalCenter: parent.verticalCenter\n"
+         "            topPadding: Math.max(0, 2 * scBaseline)\n"
+         "            bottomPadding: Math.max(0, -2 * scBaseline)\n"
+         "            font: artistSong.artistTextFont\n"
+         "            color: artistSong.artistTextColor\n"
+         "            text: artistSong.artistName\n"
+         "            textFormat: Text.PlainText\n"
+         "            verticalAlignment: Text.AlignVCenter\n"
+         "        }\n"
+         "    }\n"
+         "    readonly property bool scNoSkipKeys: "),
+    ]
     # #461: swapping one layer for another momentarily reports a different
     # waveform count. Coalesce only the size calculation, never the layer,
     # input target, visible deck identities or audio. Keep hidden loaders

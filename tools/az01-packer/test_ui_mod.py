@@ -7137,10 +7137,10 @@ class DeckHeaderLayoutTest(unittest.TestCase):
 
     def test_grouped_mini_header_title_and_artist_fit_496(self):
         # #496 (PRIME 4 G2, also SC LIVE 4): in the 4-deck view the artist line (#288) was drawn over the title, and a long title lost
-        # its descenders. With a track loaded the title column is 33 px (real Engine); no stock font pair fits two lines in it, so both
-        # lines keep the stock fonts (H1 + H3, stock GroupedMain's two-line pair) while they fit and shrink with the column otherwise.
-        # 0.43 and 0.34 of 33 px give 14 + 11 px: line heights about 1.2x the pixel size (H1 22 px -> 26) give 17 + 13 = 30 <= 33.
-        # Fails on 1e4926e27: the title kept fontH0 (31 px line) over the artist line.
+        # its descenders. With a track loaded the title column is 33 px (real Engine); no stock font pair fits two lines in it.
+        # #501 (maintainer, 2026-12-20: "use the factory default") replaced the fitted 14 + 11 px of the first fix: both lines keep
+        # stock ArtistSong's fonts (H0 26 px, line 31; H3 18 px, line 22), and a loaded deck shows the artist beside the title on
+        # its one line instead of under it. Fails on 1e4926e27: the title kept fontH0 (31 px line) over the artist line.
         qrc = LAB / "5.4.0" / "qrc"
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
@@ -7160,17 +7160,31 @@ class DeckHeaderLayoutTest(unittest.TestCase):
         for old, new in edits[rel]:
             text = bp.patch(text, old, new, rel)
         grouped = re.search(artist_pat, text, re.S).group()
-        self.assertIn("readonly property bool scTwoLines: !onlyFileName && artistName.length > 0", grouped)
-        title = re.search(r"songTextFont: scTwoLines \? Style\.makeFont\(Style\.fontH1\.family, Math\.min\(Style\.fontH1\.pixelSize, Math\.max\(10, Math\.floor\(height \* ([0-9.]+)\)\)\), Style\.fontH1\.weight\) : Style\.fontH0", grouped)
-        artist = re.search(r"artistTextFont: Style\.makeFont\(Style\.fontH3\.family, Math\.min\(Style\.fontH3\.pixelSize, Math\.max\(9, Math\.floor\(height \* ([0-9.]+)\)\)\), Style\.fontH3\.weight\)", grouped)
-        self.assertIsNotNone(title, grouped)
-        self.assertIsNotNone(artist, grouped)
-        # Both lines (about 1.2x their pixel size) fit the loaded 33 px column, and the stock pair returns at 60 px (an unloaded deck).
-        for h in (33, 40, 46, 60):
-            t, a = min(22, max(10, int(h * float(title.group(1))))), min(18, max(9, int(h * float(artist.group(1)))))
-            self.assertLessEqual(round(t * 1.2) + round(a * 1.2), h, (h, t, a))
-        self.assertEqual((min(22, int(60 * float(title.group(1)))), min(18, int(60 * float(artist.group(1))))), (22, 18))
+        # A loaded deck (33 px column) puts the artist beside the title; an unloaded one keeps stock's two lines (60 px column).
+        self.assertIn("scArtistBeside: deckTrackDataContent.songLoaded", grouped)
         self.assertNotIn("artistVisible", grouped)               # #288 stays
+        # In the generated ArtistSong the loaded deck's two lines can never be drawn over each other: the beside line is a child
+        # of the root RowLayout (next to the title column), not of the title column, and the stacked artist line inside the title
+        # column is hidden whenever the artist is beside the title.
+        rel_song = "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/ArtistSong.qml"
+        song = (qrc / rel_song).read_text()
+        for old, new in edits[rel_song]:
+            song = bp.patch(song, old, new, rel_song)
+        column = re.search(r"(?m)^    ColumnLayout \{\n        id: textColumn\n.*?^    \}\n", song, re.S)
+        self.assertIsNotNone(column)
+        self.assertNotIn("EngineX_ArtistBeside", column.group())
+        self.assertIn("            visible: artistSong.artistVisible && !artistSong.onlyFileName && artistSong.artistName.length > 0\n", column.group())
+        self.assertRegex(song, r'(?m)^    ScrollableWrapper \{\n        objectName: "EngineX_ArtistBeside"\n')
+        self.assertIn("    property bool artistVisible: !scArtistBeside\n", song)
+        # The loaded / unloaded split rests on the stock header height (64 px: 33 px column loaded, 60 px unloaded), which the
+        # pack keeps for the Grouped mini state.
+        rel_data = "Skins/EngineOS/UI/CompositeControls/DeckTrackData/DeckTrackData.qml"
+        data = (qrc / rel_data).read_text()
+        for old, new in edits.get(rel_data, []):
+            data = bp.patch(data, old, new, rel_data)
+        mini_state = re.search(r'(?m)^        State \{\n            name: "Grouped_Mini"\n.*?^        \}', data, re.S).group()
+        self.assertIn("Layout.minimumHeight: 64", mini_state)
+        self.assertIn("Layout.maximumHeight: 64", mini_state)
         # The 2-deck view (GroupedMain) keeps its stock fonts after every edit of the pack.
         rel_main = composite + "GroupedMainDeckTrackDataContent.qml"
         text_main = (qrc / rel_main).read_text()
@@ -7180,6 +7194,123 @@ class DeckHeaderLayoutTest(unittest.TestCase):
         self.assertIn("songTextFont: Style.fontH1", patched_main)
         self.assertIn("artistTextFont: Style.fontH3", patched_main)
         self.assertNotIn("makeFont", patched_main)
+        self.assertNotIn("scArtistBeside", patched_main)
+
+    def test_grouped_mini_header_stock_fonts_501(self):
+        # #501 (SC LIVE 4, 5.4.0.4): the 4-deck title and artist were 14 and 11 px (the #496 fit) and hard to read. The maintainer's
+        # decision: the factory default size. The 4-deck header sets no font of its own, so ArtistSong's stock defaults apply
+        # (songTextFont Style.fontH0, artistTextFont Style.fontH3), never a fitted or shrunk size. A loaded deck's column holds one
+        # stock line, so the artist goes beside the title (scArtistBeside), each line clipped with the stock fade and scrolling on
+        # the active deck; nothing shrinks, nothing overlaps. Fails on af008e0c6 (makeFont sizes from the column height).
+        qrc = LAB / "5.4.0" / "qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found (run on the build host)")
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        composite = "Skins/EngineOS/UI/CompositeControls/"
+        artist_pat = r"(?m)^ +ArtistSong \{.*?^ +\}"
+        for rel in ("DeckTrackData/GroupedMiniDeckTrackDataContent.qml", "DeckTrackData/SplitMiniDeckTrackDataContent.qml"):
+            text = (qrc / (composite + rel)).read_text()
+            for old, new in edits.get(composite + rel, []):
+                text = bp.patch(text, old, new, rel)
+            block = re.search(artist_pat, text, re.S).group()
+            # Both 4-deck headers (all-in-ones: GroupedMini; players: SplitMini) take ArtistSong's own stock fonts.
+            for word in ("songTextFont", "artistTextFont", "makeFont", "pixelSize", "font."):
+                self.assertNotIn(word, block, rel)
+        rel = composite + "Deck/DeckItem/ArtistSong.qml"
+        stock = (qrc / rel).read_text()
+        self.assertIn("    property font songTextFont: Style.fontH0\n", stock)
+        self.assertIn("    property font artistTextFont: Style.fontH3\n", stock)
+        text = stock
+        for old, new in edits[rel]:
+            text = bp.patch(text, old, new, rel)
+        self.assertIn("    property font songTextFont: Style.fontH0\n", text)
+        self.assertIn("    property font artistTextFont: Style.fontH3\n", text)
+        self.assertIn("    property bool scArtistBeside: false\n    property bool artistVisible: !scArtistBeside\n", text)
+        self.assertNotIn("makeFont", text)
+        beside = re.search(r'(?m)^    ScrollableWrapper \{\n        objectName: "EngineX_ArtistBeside"\n.*?^    \}\n', text, re.S)
+        self.assertIsNotNone(beside, "the artist line beside the title")
+        beside = beside.group()
+        self.assertIn("visible: artistSong.scBesideShown", beside)
+        self.assertIn("font: artistSong.artistTextFont", beside)  # the stock artist font, as the stock artist line
+        self.assertIn("color: artistSong.artistTextColor", beside)
+        self.assertIn("scroll: artistSong.scroll", beside)        # long text: the stock fade and scroll
+        self.assertIn('objectName: "Deck_Artist"', beside)
+        # Widths through maximumWidth only: the row's implicit width never follows its own width (no binding loop).
+        self.assertNotIn("preferredWidth", beside)
+        self.assertIn("Layout.maximumWidth: Math.max(0, artistSong.scBesideRoom - artistSong.scTitleWidth)", beside)
+        self.assertIn("        Layout.maximumWidth: artistSong.scBesideShown ? artistSong.scTitleWidth : Number.POSITIVE_INFINITY\n", text)
+        # The stock artist line under the title steps aside only while the artist is beside it (its artistVisible default), and its
+        # stock visible binding stays word for word (PatchTableIntegrityTest); the beside line shows on the same conditions.
+        self.assertIn("visible: artistSong.artistVisible && !artistSong.onlyFileName && artistSong.artistName.length > 0", text)
+        self.assertIn("readonly property bool scBesideShown: scArtistBeside && !onlyFileName && artistName.length > 0", text)
+        # The title keeps at least 60 % of the line (it is what the DJ reads first); the artist gets the rest.
+        self.assertIn("Math.max(scBesideRoom * 0.6, scBesideRoom - Math.ceil(artistTextMetrics.advanceWidth))", text)
+        # The children's maxima follow ArtistSong's own width; a layout's implicit maximum is their sum, so without an explicit
+        # maximum of its own the header row could shrink ArtistSong but never widen it (review of 2efb16e3e: a header created on a
+        # loaded deck, 2 -> 4 decks mid-set, kept 157 of 258 px on the real JP21 / JC11 Engine). Any child maximum that reads the
+        # width needs ArtistSong's own explicit, unbounded maximum at its root.
+        follows = [l for l in text.splitlines() if "Layout.maximumWidth:" in l and re.search(r"scBesideRoom|scTitleWidth|artistSong\.width", l)]
+        self.assertTrue(follows)
+        self.assertRegex(text, r"(?m)^    Layout\.maximumWidth: Number\.POSITIVE_INFINITY$")
+        # The title width counts the provider icon wherever the icon shows: a streaming track and a shadow copy of a streaming
+        # deck (the pack's own service mark, #305), the same condition as the icon's.
+        self.assertIn('    readonly property string scTitleMark: typeof root !== "undefined" && root && root.scSlotIcon ? root.scSlotIcon(trackSource, deckIndex) : ""\n', text)
+        self.assertIn('        if (isStreamingTrack || scTitleMark !== "") n++\n', text)
+        self.assertIn("visible: artistSong.isStreamingTrack || scMark !== \"\"", text)
+        # Only the 4-deck GroupedMini header turns it on.
+        users = sorted({path for path, pairs in edits.items() for pair in pairs
+                        if isinstance(pair, tuple) and len(pair) == 2 and "scArtistBeside:" in pair[1] and not path.endswith("DeckItem/ArtistSong.qml")})
+        self.assertEqual(users, [composite + "DeckTrackData/GroupedMiniDeckTrackDataContent.qml"])
+
+    def test_deck_header_probe_covers_headers_created_on_loaded_decks_501(self):
+        # Review of 2efb16e3e: a Grouped mini header created on a loaded deck (2 -> 4 decks mid-set) kept its title column at 157
+        # of 258 px, and the header renders never saw it: they switched to 4 decks first and loaded after, and FIT looked at
+        # overlap only. The probe now has the load-then-switch flow (and back), FIT fails a column narrower than the free width of
+        # its row, and doc-shots.sh fails the render on a FIT FAIL from any report.
+        probe = (REPO / "tools/az01-packer/deck-header-probe.qml").read_text()
+        shots = (REPO / "tools/az01-packer/doc-shots.sh").read_text()
+        self.assertIn('readonly property string flow: "@FLOW@"', probe)
+        self.assertIn('if ("@VIEW@" === "4d" && probe.flow !== "l2s") probe.setView(true)', probe)
+        for step in ('probe.report(win, "after-switch")', "probe.setView(false)", 'probe.report(win, "back-2d")', 'probe.report(win, "before-shot")'):
+            self.assertIn(step, probe)
+        self.assertIn('.replace("@FLOW@", flow)', shots)
+        self.assertIn('assert flow in ("s2l", "l2s")', shots)
+        self.assertIn("! grep -aEq 'DECKHDR [a-z0-9-]+ FIT d[0-9]+ FAIL' \"$W/engine-$pack.log\" || status=1", shots)
+        # The width rule itself, on the real Engine's rows: JC11 4-deck header, ArtistSong in a row with the time / key / BPM block
+        # (285 px, spacing 8, ArtistSong right margin 8), that row in the header's column of rows (535 px wide). On 2efb16e3e the
+        # header created on loaded decks had ArtistSong at 133 px and its row short by the same 101 px; the full layout passes.
+        rule = re.search(r"(?s)            let free = -1, shortBy = \"\"\n.*?if \(shortBy\) \{ ok = false; why\.push\(\"column-short\(\" \+ shortBy \+ \"\)\"\) \}\n", probe)
+        self.assertIsNotNone(rule)
+        if not shutil.which("node"):
+            self.skipTest("node not found")
+        js = """
+function item(name, x, y, w, h, L, extra) {
+  return Object.assign({name: name, x: x, y: y, width: w, height: h, visible: true, children: [], Layout: L,
+                        mapToItem() { return {x: this.x, y: this.y} }, toString() { return name }}, extra || {})
+}
+const lay = (fill, pref, min, max, l, r) => ({fillWidth: fill, preferredWidth: pref, minimumWidth: min, maximumWidth: max, leftMargin: l, rightMargin: r})
+function check(cut) {
+  const why = []; let ok = true
+  const column = item("QQuickColumnLayout", 88, 100, 535, 64, lay(true, -1, 0, Infinity, 0, 0), {spacing: 0})
+  const row = item("QQuickRowLayout", 88, 100, 535 - cut, 37, lay(true, -1, 0, Infinity, 0, 0), {spacing: 8, implicitWidth: 397})
+  const o = item("ArtistSong", 88, 100, 234 - cut, 33, lay(true, -1, 8, 234 - cut, 0, 8), {implicitWidth: 104})
+  const block = item("QQuickRowLayout", 88 + 242 - cut, 103, 285, 26, lay(false, -1, 285, 285, 0, 0), {implicitWidth: 285})
+  const controls = item("QQuickRowLayout", 88, 137, 535, 27, lay(true, -1, 0, Infinity, 0, 0), {implicitWidth: 400})
+  o.parent = row; block.parent = row; row.children = [o, block, item("QQuickRepeater", 0, 0, 0, 0, null, {implicitWidth: 0})]
+  row.parent = column; controls.parent = column; column.children = [row, controls]
+  column.parent = {children: [column], width: 600}
+""" + rule.group() + """
+  return [ok, Math.round(free), why.join(",")]
+}
+console.log(JSON.stringify([check(101), check(0)]))
+"""
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(json.loads(out), [[False, 133, "column-short(L1:434<535)"], [True, 234, ""]])
 
     def test_grouped_mini_header_keeps_artist_line_288(self):
         qrc = LAB / "5.4.0" / "qrc"
