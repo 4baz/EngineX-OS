@@ -5,6 +5,11 @@
 # (swapped in for the pack's QmlWarnings.qml, never shipped) drives the deck and presses panel buttons through the
 # fixture's loopback port. Output: <dir>/<arm>/trace.log (every MIDI message to and from the panel) and engine.log.
 #   bash tools/az01-packer/fx-led-sandbox.sh <new-private-dir> <probe.qml> [arm ...]   (arm names only label runs)
+# FXLED_STOCK=1 runs Engine with only the probe in the pack (stock QML); =all also turns every hook feature but ui-packs off.
+# FXLED_SUITE=<armhf enginex-suite> runs its stream-sync in the sandbox on 127.0.0.1:8080 (log: <arm>/stream-sync.log).
+# FXLED_MEDIA=<name> mounts a drive at /media/<name> holding the test tracks as music/stick-a.wav, stick-b.wav and
+# "stick #2 ?take 100%.wav" (names /data does not have); the probe line "KEEP PULL-DRIVE|" pulls it (lazy unmount, as an unplugged stick; <arm>/pull.log).
+# FXLED_CARD names the null sound card (default the board; PRIME 4 loads tracks only on "PRIME 4 Audio").
 # FXLED_BOARD (JP21 default; JP20, JP11, JC11, JC11S, NH08), FXLED_ROOTFS=<rootfs.ext2> and FXLED_PACKS=<build_packs
 # output> reuse earlier extractions, FXLED_SECONDS (default 150) caps each Engine run, FXLED_SETTINGS is extra
 # settings.conf text, FXLED_OFFONLOAD (1) and FXLED_LOADS (30) fill the probe's @OFFONLOAD@ / @LOADS@, CTLSEQ_* pass
@@ -113,10 +118,28 @@ printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
 cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/ctlseq.so" "$W/alsa-null.so" "$R/tmp/"
 preload=/tmp/alsa-null.so:/tmp/libengine-ui-hook.so:/tmp/ctlseq.so
 [ "$KIND" = gen2 ] && { cp "$W/identity.so" "$R/tmp/identity.so"; preload=/tmp/identity.so:$preload; }
-cp -a "$W/packs/en" "$R/data/enginex/ui/packs/en"
+# FXLED_STOCK=1: stock QML everywhere: the pack holds only the probe. FXLED_STOCK=all also switches off every hook
+# feature but ui-packs (which carries the probe); the sandbox's null sound card then crashes Engine at the first load.
+if [ "${FXLED_STOCK:-0}" != 0 ]; then
+    mkdir -p "$R/data/enginex/ui/packs/en"
+    # FXLED_HOOK_KEEP='name ...': features left on with FXLED_STOCK=all (besides ui-packs).
+    [ "$FXLED_STOCK" != all ] || sed -n 's/^ *X([A-Z0-9_]*, "\([a-z0-9-]*\)").*/\1/p' "$REPO/tools/ui-mod/hook_features.h" \
+        | grep -vx -e ui-packs $(for k in ${FXLED_HOOK_KEEP:-}; do printf -- '-e %s ' "$k"; done) > "$R/data/enginex/hook-disable.conf"
+else
+    cp -a "$W/packs/en" "$R/data/enginex/ui/packs/en"
+fi
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@BOARD@/$BOARD/g; s/@ARM@/$arm/g; s/@OFFONLOAD@/${FXLED_OFFONLOAD:-1}/g; s/@LOADS@/${FXLED_LOADS:-30}/g" "$W/probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 cp "$W/music/"*.wav "$R/data/music/"
+if [ -n "${FXLED_MEDIA:-}" ]; then
+    mount -t tmpfs tmpfs "$R/media"
+    mkdir -p "$R/media/$FXLED_MEDIA"
+    mount -t tmpfs tmpfs "$R/media/$FXLED_MEDIA"
+    mkdir -p "$R/media/$FXLED_MEDIA/music"
+    cp "$W/music/fxled-a.wav" "$R/media/$FXLED_MEDIA/music/stick-a.wav"
+    cp "$W/music/fxled-b.wav" "$R/media/$FXLED_MEDIA/music/stick-b.wav"
+    cp "$W/music/fxled-a.wav" "$R/media/$FXLED_MEDIA/music/stick #2 ?take 100%.wav" # '#', '?' and '%' in a real name
+fi
 printf 'lang=en\n%s' "${FXLED_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/$arm/dbus.log" 2>&1 || true
 # The panel answers Engine's MIDI Identity Request with its family code (Engine's KnownDevices.xml names the board's
@@ -129,19 +152,35 @@ if [ -z "${CTLSEQ_IDENTITY:-}" ]; then
 fi
 ctl_env=()
 while IFS='=' read -r k v; do ctl_env+=("$k=$v"); done < <(env | grep '^CTLSEQ_' || true)
+suite=
+if [ -n "${FXLED_SUITE:-}" ]; then
+    cp "$FXLED_SUITE" "$R/tmp/enginex-suite"
+    chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home /tmp/enginex-suite stream-sync \
+        --listen 127.0.0.1:8080 --disable-guard --embed-prolink=false --state-dir /tmp/home/state > "$W/$arm/stream-sync.log" 2>&1 &
+    suite=$!
+    for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.2; done
+    [ -z "${FXLED_MEDIA:-}" ] || chroot "$R" /bin/ls -la /media "/media/$FXLED_MEDIA/music" > "$W/$arm/media-check.txt" 2>&1 || true
+fi
 rc=0
 # The probe ends with "<TAG> DONE|": stop Engine then (timeout passes the TERM on) instead of waiting FXLED_SECONDS.
 timeout --kill-after=5s "${FXLED_SECONDS:-150}s" chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/qt/lib LD_PRELOAD="$preload" QT_QPA_PLATFORM=offscreen QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
-    SBX_CARD="$BOARD" SBX_OUT="${FXLED_OUT:-8}" SBX_IN=2 SBX_CLOCK_HZ=48000 \
+    SBX_CARD="${FXLED_CARD:-$BOARD}" SBX_OUT="${FXLED_OUT:-8}" SBX_IN=2 SBX_CLOCK_HZ=48000 \
     QT_LOGGING_RULES="${FXLED_LOGGING_RULES:-}" CTLSEQ_TRACE=/tmp/ctlseq-trace.log "${ctl_env[@]}" \
     /usr/Engine/Engine -d0 > "$W/$arm/engine.log" 2>&1 &
 engine=$!
+pulled=
 while kill -0 "$engine" 2>/dev/null; do
     if grep -aq '^\[W\] [A-Z]* DONE|' "$W/$arm/engine.log" 2>/dev/null; then sleep 3; kill -TERM "$engine" 2>/dev/null; break; fi
-    sleep 2
+    if [ -n "${FXLED_MEDIA:-}" ] && [ -z "$pulled" ] && grep -aq 'KEEP PULL-DRIVE|' "$W/$arm/engine.log" 2>/dev/null; then
+        umount -l "$R/media/$FXLED_MEDIA" && rmdir "$R/media/$FXLED_MEDIA"
+        pulled=1
+        echo "$(date +%T.%N) pulled /media/$FXLED_MEDIA: $(ls "$R/media" | tr '\n' ' ')" > "$W/$arm/pull.log"
+    fi
+    sleep 0.5
 done
 wait "$engine" || rc=$?
+[ -z "$suite" ] || { kill "$suite" 2>/dev/null; wait "$suite" 2>/dev/null || true; }
 cp "$R/tmp/ctlseq-trace.log" "$W/$arm/trace.log" 2>/dev/null || : > "$W/$arm/trace.log"
 cp "$R/tmp/engine-quit-reason" "$W/$arm/quit-reason" 2>/dev/null || true
 echo "FXLED $arm: Engine exit $rc, $(grep -c ' OUT ' "$W/$arm/trace.log" || true) panel messages, $(grep -c ' IN ' "$W/$arm/trace.log" || true) presses"
