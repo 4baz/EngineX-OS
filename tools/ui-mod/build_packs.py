@@ -20529,21 +20529,28 @@ def edits(dev: bool):
     # the artist gets the rest. A longer text is clipped with the stock fade and scrolls on the active deck (stock
     # ScrollableWrapper), so the two never overlap. Widths go through Layout.maximumWidth, not preferredWidth, so the row's
     # implicit width does not follow its own width (no binding loop). The artist sits on the title's baseline.
+    # Those child maxima follow ArtistSong's own width, and a layout's implicit maximum is the sum of its children's: the header
+    # row could then shrink ArtistSong but never widen it again (a header created on a loaded deck, 2 -> 4 decks mid-set, kept
+    # 157 of 258 px). ArtistSong's own maximum is therefore set explicitly to stock's (unbounded: stock's children have none).
     scaled[bj + "Deck/DeckItem/ArtistSong.qml"] += [
         # The stock artist line under the title steps aside through its own artistVisible (default true, so every other header
         # and a header that sets artistVisible keep stock behaviour); its stock visible binding stays as it is.
         ("    property bool artistVisible: true\n",
-         "    property bool scArtistBeside: false\n    property bool artistVisible: !scArtistBeside\n"),
+         "    property bool scArtistBeside: false\n    property bool artistVisible: !scArtistBeside\n"
+         "    Layout.maximumWidth: Number.POSITIVE_INFINITY\n"),
         ("    ColumnLayout {\n        id: textColumn\n        Layout.fillHeight: true\n        Layout.fillWidth: true\n",
          "    ColumnLayout {\n        id: textColumn\n        Layout.fillHeight: true\n        Layout.fillWidth: true\n"
          "        Layout.maximumWidth: artistSong.scBesideShown ? artistSong.scTitleWidth : Number.POSITIVE_INFINITY\n"),
         ("    readonly property bool scNoSkipKeys: ",
          "    readonly property bool scBesideShown: scArtistBeside && !onlyFileName && artistName.length > 0\n"
+         # The provider icon shows for a streaming track and, through the pack's own service mark (#305), on a shadow copy of a
+         # streaming deck: the same condition as the icon's.
+         "    readonly property string scTitleMark: typeof root !== \"undefined\" && root && root.scSlotIcon ? root.scSlotIcon(trackSource, deckIndex) : \"\"\n"
          "    readonly property real scTitleIcons: {\n"
          "        let n = 0\n"
          "        if (isStemmed && (Planck.hasStemsPreRenderedPlayback() || (isDemoContent && Config.device.hasDemoContentPreRenderedStems))) n++\n"
          "        if (isComputerDeck && iconImage !== \"\") n++\n"
-         "        if (isStreamingTrack) n++\n"
+         "        if (isStreamingTrack || scTitleMark !== \"\") n++\n"
          "        if (isDownloaded) n++\n"
          "        if (explicitLyrics) n++\n"
          "        return n * (iconWidth + 4)\n"
