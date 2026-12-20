@@ -105,8 +105,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/dmx-studio-1.2.0.tar.gz",
-      "sha256": "a1d13b7c0e7a61cecaafee9f8b3f49d8b544f521a331f2d49fdd208c5da371ec",
-      "size": 4306726,
+      "sha256": "d5b08a22fcfa034187de1d794e8eb7292aa9a9b305fd6c74dad7bd1ef46ce0f0",
+      "size": 4324266,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -158,8 +158,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/jog-logo-studio-1.2.0.tar.gz",
-      "sha256": "f0b528beb31da53614aa198bb4b1e55e3085d32a56e04b19a3134fcb1e332c21",
-      "size": 4291242,
+      "sha256": "e1a3b088c4a1a61096513aaef2121696846aabe635291c05dc8bc0db6945b7be",
+      "size": 4306772,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -222,8 +222,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/sampler-pad-studio-1.2.0.tar.gz",
-      "sha256": "ded478fe2e802f11b536cf231061183e6cc02772c6b0789372615a1d6627a476",
-      "size": 4292956,
+      "sha256": "c3f2405e57ff7fc42c34a0709732ac0153f3588272e38ff3e67b5d0bd21a211d",
+      "size": 4308540,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -278,8 +278,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/minimal-club-mode-1.2.2.tar.gz",
-      "sha256": "0ab827f0542539b9aa662d1041d2d55321cff7f7cfcb49c9cda3d9cead5dd85a",
-      "size": 4290713,
+      "sha256": "742da4cba3eec5169113e5f55c58752f2dcf53e97c4d68ce9951fa39e5783af1",
+      "size": 4306212,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -332,8 +332,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/midi-controller-mapper-1.2.0.tar.gz",
-      "sha256": "8f9eca1f7ffddeadcab05b7f924d5afd8e26cdfd48274811becdd9666da28f8a",
-      "size": 4310556,
+      "sha256": "6a15bfc30cb9c8ef9a278501a293932667b5d3bb6dda7e16ab0e804a5ea673c7",
+      "size": 4328208,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -377,8 +377,8 @@
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/sampler-sequencer-1.0.0.tar.gz",
-      "sha256": "7457cda70c7b1cc6906269e3399c4928b7c646253123ad6136418d92dd214b76",
-      "size": 4292318,
+      "sha256": "8cb70b9cafb2b9b5f494e9285ab6554af37db466093af5ba2c26f4bb601dbc6e",
+      "size": 4308097,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -430,8 +430,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/cpu-ram-monitor-1.0.0.tar.gz",
-      "sha256": "43fd46f881a711ccee478312a3a261ecd956f5e8890bc60744eef0a1c7b262b9",
-      "size": 4288797,
+      "sha256": "c18359385a62be26de51a29f6129efe31ce26e503db766b2384cf0261b5a493d",
+      "size": 4304089,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -490,6 +490,140 @@
         "arm64"
       ],
       "requiresPython": false
+    },
+    {
+      "id": "dual-os-switch",
+      "version": "1.0.0",
+      "category": "system",
+      "issueNumber": 482,
+      "author": "EngineX Official & @Djpd66",
+      "tags": [
+        "Dual OS",
+        "Switch",
+        "Control Center",
+        "Boot Choice"
+      ],
+      "name": {
+        "s": "双系统切换",
+        "t": "雙系統切換",
+        "e": "Dual OS Switch"
+      },
+      "summary": {
+        "s": "在 Engine OS 与用户自行安装于 /data/enginex/rkb 的第三方运行时之间一键切换并安全返回。",
+        "t": "於 Engine OS 與使用者自行安裝於 /data/enginex/rkb 的第三方執行時期之間一鍵切換並安全返回。",
+        "e": "Switch between Engine OS and a user-installed alternate runtime under /data/enginex/rkb with guaranteed return."
+      },
+      "description": {
+        "s": "官方独立静态 Go helper（armhf + arm64，无需 Python）与 QML 叠加层：在控制中心和 Web Console 中一键切换到用户自行安装于 /data/enginex/rkb/ 的兼容运行时，并支持可选开机选择（默认直接进入 Engine OS、开机询问 10 秒自动继续或仅本次启动自动切换）。严格校验 root 属主、非符号链接与权限，由 systemd 托管启动并在退出或崩溃时自动恢复 Engine OS。本 Mod 不包含任何第三方固件、二进制、密钥或解密代码。",
+        "t": "官方獨立靜態 Go helper（armhf + arm64，無須 Python）與 QML 疊加層：於控制中心與 Web Console 中一鍵切換至使用者自行安裝於 /data/enginex/rkb/ 的相容執行時期，並支援選用開機選擇（預設直接進入 Engine OS、開機詢問 10 秒自動繼續或僅本次啟動自動切換）。嚴格校驗 root 屬主、非符號連結與權限，由 systemd 託管啟動並於退出或當機時自動恢復 Engine OS。本 Mod 不包含任何第三方韌體、二進位檔、金鑰或解密程式碼。",
+        "e": "Official standalone static Go helper (armhf + arm64, zero Python) and QML overlay to switch from Control Center or the Web Console to a user-installed alternate runtime under /data/enginex/rkb/, with optional boot choice (Engine OS default, once-per-boot 10 s prompt, or crash-loop-guarded auto-switch). Validates root ownership, non-symlink paths, and permissions before handing off to systemd with automatic return to Engine OS on exit or crash. Ships no third-party firmware, binaries, keys, or decryption code."
+      },
+      "initialComments": [
+        {
+          "author": "Djpd66",
+          "body": "Switch between Engine OS and an alternate runtime without reflashing",
+          "date": "2026-12-16",
+          "issueNumber": 482,
+          "url": "https://github.com/Cd1s/EngineX-OS/issues/482"
+        }
+      ],
+      "official": true,
+      "downloadUrl": "mods/packages/dual-os-switch-1.0.0.tar.gz",
+      "sha256": "b57df81a412f2a74561868870ac2005e1ac21db930dbc136ed8f7bff40f1f70b",
+      "size": 2802485,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/dual-os-switch",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7",
+        "arm64"
+      ],
+      "requiresPython": false
+    },
+    {
+      "id": "keyboard-russian",
+      "version": "1.0.0",
+      "category": "keyboard",
+      "issueNumber": 331,
+      "keyboard_locale": "ru_RU",
+      "author": "EngineX Official",
+      "tags": [
+        "Keyboard",
+        "Russian",
+        "On-screen"
+      ],
+      "name": {
+        "s": "俄语键盘",
+        "t": "俄語鍵盤",
+        "e": "Russian Keyboard"
+      },
+      "summary": {
+        "s": "为屏幕键盘添加俄语布局。",
+        "t": "為螢幕鍵盤新增俄語佈局。",
+        "e": "Adds the Russian on-screen keyboard layout."
+      },
+      "description": {
+        "s": "官方 Mod：启用后在屏幕键盘布局中加入俄语；停用后恢复仅英文的默认布局。",
+        "t": "官方 Mod：啟用後在螢幕鍵盤佈局中加入俄語；停用後恢復僅英文的預設佈局。",
+        "e": "Official Mod adding Russian to the on-screen keyboard. Disabling it restores the English-only default."
+      },
+      "initialComments": [],
+      "official": true,
+      "downloadUrl": "mods/packages/keyboard-russian-1.0.0.tar.gz",
+      "sha256": "7444232f9e95f89be78ccfd5f7526bf250ddce7519d52070b430b28aa8beae92",
+      "size": 14591,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
+      "runtimeStatus": "declarative-qml"
+    },
+    {
+      "id": "keyboard-hebrew",
+      "version": "1.0.0",
+      "category": "keyboard",
+      "issueNumber": 331,
+      "keyboard_locale": "he_IL",
+      "author": "EngineX Official",
+      "tags": [
+        "Keyboard",
+        "Hebrew",
+        "On-screen",
+        "OFL"
+      ],
+      "name": {
+        "s": "希伯来语键盘",
+        "t": "希伯來語鍵盤",
+        "e": "Hebrew Keyboard"
+      },
+      "summary": {
+        "s": "为屏幕键盘添加希伯来语布局与字体。",
+        "t": "為螢幕鍵盤新增希伯來語佈局與字型。",
+        "e": "Adds the Hebrew on-screen keyboard layout and font."
+      },
+      "description": {
+        "s": "官方 Mod：附带 SIL Open Font License 字体，确保所有支持的碟机显示希伯来字母；停用后恢复仅英文的默认布局。",
+        "t": "官方 Mod：附帶 SIL Open Font License 字型，確保所有支援的播放器顯示希伯來字母；停用後恢復僅英文的預設佈局。",
+        "e": "Official Mod with an SIL Open Font License font so Hebrew glyphs render on supported decks. Disabling it restores the English-only default."
+      },
+      "initialComments": [],
+      "official": true,
+      "downloadUrl": "mods/packages/keyboard-hebrew-1.0.0.tar.gz",
+      "sha256": "1ec1bfb65b03db4948065c0b4016641f3958b009da337b178a77eb349938b57d",
+      "size": 25950,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
+      "runtimeStatus": "declarative-qml"
     },
     {
       "id": "settings-polish",
@@ -669,140 +803,6 @@
       "downloadUrl": "mods/packages/xdj-az-ui-theme-3.0.0.tar.gz",
       "size": 142835,
       "sha256": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f"
-    },
-    {
-      "id": "keyboard-russian",
-      "version": "1.0.0",
-      "category": "keyboard",
-      "issueNumber": 331,
-      "keyboard_locale": "ru_RU",
-      "author": "EngineX Official",
-      "tags": [
-        "Keyboard",
-        "Russian",
-        "On-screen"
-      ],
-      "name": {
-        "s": "俄语键盘",
-        "t": "俄語鍵盤",
-        "e": "Russian Keyboard"
-      },
-      "summary": {
-        "s": "为屏幕键盘添加俄语布局。",
-        "t": "為螢幕鍵盤新增俄語佈局。",
-        "e": "Adds the Russian on-screen keyboard layout."
-      },
-      "description": {
-        "s": "官方 Mod：启用后在屏幕键盘布局中加入俄语；停用后恢复仅英文的默认布局。",
-        "t": "官方 Mod：啟用後在螢幕鍵盤佈局中加入俄語；停用後恢復僅英文的預設佈局。",
-        "e": "Official Mod adding Russian to the on-screen keyboard. Disabling it restores the English-only default."
-      },
-      "initialComments": [],
-      "official": true,
-      "downloadUrl": "mods/packages/keyboard-russian-1.0.0.tar.gz",
-      "sha256": "aa846a90f6a9b51214b0000c36fabc09f37bffd8662f837150bc0325424066e6",
-      "size": 14817,
-      "models": "All 16 Models",
-      "hardwareValidation": "not-tested",
-      "stars": 0,
-      "downloads": 0,
-      "license": "GPL-3.0-or-later",
-      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
-      "runtimeStatus": "declarative-qml"
-    },
-    {
-      "id": "keyboard-hebrew",
-      "version": "1.0.0",
-      "category": "keyboard",
-      "issueNumber": 331,
-      "keyboard_locale": "he_IL",
-      "author": "EngineX Official",
-      "tags": [
-        "Keyboard",
-        "Hebrew",
-        "On-screen",
-        "OFL"
-      ],
-      "name": {
-        "s": "希伯来语键盘",
-        "t": "希伯來語鍵盤",
-        "e": "Hebrew Keyboard"
-      },
-      "summary": {
-        "s": "为屏幕键盘添加希伯来语布局与字体。",
-        "t": "為螢幕鍵盤新增希伯來語佈局與字型。",
-        "e": "Adds the Hebrew on-screen keyboard layout and font."
-      },
-      "description": {
-        "s": "官方 Mod：附带 SIL Open Font License 字体，确保所有支持的碟机显示希伯来字母；停用后恢复仅英文的默认布局。",
-        "t": "官方 Mod：附帶 SIL Open Font License 字型，確保所有支援的播放器顯示希伯來字母；停用後恢復僅英文的預設佈局。",
-        "e": "Official Mod with an SIL Open Font License font so Hebrew glyphs render on supported decks. Disabling it restores the English-only default."
-      },
-      "initialComments": [],
-      "official": true,
-      "downloadUrl": "mods/packages/keyboard-hebrew-1.0.0.tar.gz",
-      "sha256": "006392cba77e181e3969f0710cee945ca6a20b0bb6a98446060883eefdc9127e",
-      "size": 26081,
-      "models": "All 16 Models",
-      "hardwareValidation": "not-tested",
-      "stars": 0,
-      "downloads": 0,
-      "license": "GPL-3.0-or-later",
-      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
-      "runtimeStatus": "declarative-qml"
-    },
-    {
-      "id": "dual-os-switch",
-      "version": "1.0.0",
-      "category": "system",
-      "issueNumber": 482,
-      "author": "EngineX Official & @Djpd66",
-      "tags": [
-        "Dual OS",
-        "Switch",
-        "Control Center",
-        "Boot Choice"
-      ],
-      "name": {
-        "s": "双系统切换",
-        "t": "雙系統切換",
-        "e": "Dual OS Switch"
-      },
-      "summary": {
-        "s": "在 Engine OS 与用户自行安装于 /data/enginex/rkb 的第三方运行时之间一键切换并安全返回。",
-        "t": "於 Engine OS 與使用者自行安裝於 /data/enginex/rkb 的第三方執行時期之間一鍵切換並安全返回。",
-        "e": "Switch between Engine OS and a user-installed alternate runtime under /data/enginex/rkb with guaranteed return."
-      },
-      "description": {
-        "s": "官方独立静态 Go helper（armhf + arm64，无需 Python）与 QML 叠加层：在控制中心和 Web Console 中一键切换到用户自行安装于 /data/enginex/rkb/ 的兼容运行时，并支持可选开机选择（默认直接进入 Engine OS、开机询问 10 秒自动继续或仅本次启动自动切换）。严格校验 root 属主、非符号链接与权限，由 systemd 托管启动并在退出或崩溃时自动恢复 Engine OS。本 Mod 不包含任何第三方固件、二进制、密钥或解密代码。",
-        "t": "官方獨立靜態 Go helper（armhf + arm64，無須 Python）與 QML 疊加層：於控制中心與 Web Console 中一鍵切換至使用者自行安裝於 /data/enginex/rkb/ 的相容執行時期，並支援選用開機選擇（預設直接進入 Engine OS、開機詢問 10 秒自動繼續或僅本次啟動自動切換）。嚴格校驗 root 屬主、非符號連結與權限，由 systemd 託管啟動並於退出或當機時自動恢復 Engine OS。本 Mod 不包含任何第三方韌體、二進位檔、金鑰或解密程式碼。",
-        "e": "Official standalone static Go helper (armhf + arm64, zero Python) and QML overlay to switch from Control Center or the Web Console to a user-installed alternate runtime under /data/enginex/rkb/, with optional boot choice (Engine OS default, once-per-boot 10 s prompt, or crash-loop-guarded auto-switch). Validates root ownership, non-symlink paths, and permissions before handing off to systemd with automatic return to Engine OS on exit or crash. Ships no third-party firmware, binaries, keys, or decryption code."
-      },
-      "initialComments": [
-        {
-          "author": "Djpd66",
-          "body": "Switch between Engine OS and an alternate runtime without reflashing",
-          "date": "2026-12-16",
-          "issueNumber": 482,
-          "url": "https://github.com/Cd1s/EngineX-OS/issues/482"
-        }
-      ],
-      "official": true,
-      "downloadUrl": "mods/packages/dual-os-switch-1.0.0.tar.gz",
-      "sha256": "b57df81a412f2a74561868870ac2005e1ac21db930dbc136ed8f7bff40f1f70b",
-      "size": 2802485,
-      "models": "All 16 Models",
-      "hardwareValidation": "not-tested",
-      "stars": 0,
-      "downloads": 0,
-      "license": "GPL-3.0-or-later",
-      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/dual-os-switch",
-      "runtimeStatus": "background-helper",
-      "helperArch": [
-        "armv7",
-        "arm64"
-      ],
-      "requiresPython": false
     }
   ]
 }
