@@ -45,7 +45,7 @@ func tgCopy(t *testing.T, media, drive, uuid string, ids ...int64) {
 	defer db.Close()
 	for _, q := range []string{
 		`CREATE TABLE Information(id INTEGER PRIMARY KEY, uuid TEXT)`,
-		`CREATE TABLE Track(id INTEGER PRIMARY KEY, path TEXT, filename TEXT)`,
+		`CREATE TABLE Track(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, filename TEXT)`, // as Engine's
 		`INSERT INTO Information(uuid) VALUES('` + uuid + `')`,
 	} {
 		if _, err := db.Exec(q); err != nil {
@@ -54,6 +54,11 @@ func tgCopy(t *testing.T, media, drive, uuid string, ids ...int64) {
 	}
 	for _, id := range ids {
 		if _, err := db.Exec(`INSERT INTO Track VALUES(?, '', '')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ids) > 0 { // Engine's mark: tracks up to 1000 were in this library once
+		if _, err := db.Exec(`UPDATE sqlite_sequence SET seq = 1000 WHERE name = 'Track'`); err != nil {
 			t.Fatal(err)
 		}
 	}

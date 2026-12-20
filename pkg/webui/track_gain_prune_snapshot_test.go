@@ -62,6 +62,7 @@ func TestTrackGainBackfillKeepsARowAddedAfterTheRead(t *testing.T) {
 	f := newTgFix(t, nil)
 	tgReading(t, tgLibUUID, 99) // gone from the library: dropped
 	mdb := filepath.Join(f.vol, "Engine Library", "Database2", "m.db")
+	var added int64
 	tgDuringScan(f, 1, func() {
 		db, err := sql.Open("sqlite", mdb)
 		if err != nil {
@@ -69,14 +70,16 @@ func TestTrackGainBackfillKeepsARowAddedAfterTheRead(t *testing.T) {
 			return
 		}
 		defer db.Close()
-		if _, err := db.Exec(`INSERT INTO Track VALUES(9, 'streaming://tidal/777', '777')`); err != nil {
+		res, err := db.Exec(`INSERT INTO Track(path, filename) VALUES('streaming://tidal/777', '777')`)
+		if err != nil {
 			t.Error(err)
 			return
 		}
-		tgReading(t, tgLibUUID, 9)
+		added, _ = res.LastInsertId() // the next id Engine gives out: 1001
+		tgReading(t, tgLibUUID, added)
 	})
 	tgRunBackfill(t, f)
-	if !tgHas(tgLibUUID, 9) {
+	if added == 0 || !tgHas(tgLibUUID, added) {
 		t.Error("the reading of a streamed row added after the scan read the library was dropped")
 	}
 	if tgHas(tgLibUUID, 99) {

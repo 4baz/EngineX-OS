@@ -73,6 +73,18 @@ func TestTrackGainKeepSets(t *testing.T) {
 			t.Errorf("%s: a rule was given", name)
 		}
 	}
+	// With Track's AUTOINCREMENT mark: a missing id at or below it is a deleted track, above it a newer row.
+	withSeq := trackGainSnapshot{"/m/A": {uuid: "u", ids: []int64{1, 2}, seq: 10, file: a}}
+	withSeq2 := trackGainSnapshot{"/m/A": {uuid: "u", ids: []int64{1, 2, 11}, seq: 11, file: a}}
+	keep, ok = trackGainKeepSets(withSeq, withSeq2, "")
+	if !ok {
+		t.Fatal("two matching reads with a mark gave no rule")
+	}
+	for id, want := range map[int64]bool{2: true, 3: false, 10: false, 11: true, 12: true} {
+		if got := keep["u"](id); got != want {
+			t.Errorf("with the mark: keep(%d) = %v, want %v", id, got, want)
+		}
+	}
 	empty := trackGainSnapshot{"/m/A": {uuid: "u", ids: []int64{}, file: a}}
 	if keep, ok := trackGainKeepSets(empty, empty, ""); !ok || keep["u"] != nil {
 		t.Errorf("a library without tracks: ok=%v rule=%v, want ok and no rule", ok, keep["u"] != nil)

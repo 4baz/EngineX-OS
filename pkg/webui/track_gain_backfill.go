@@ -262,6 +262,7 @@ var errLibraryUnreadable = fmt.Errorf("%w: unreadable", errNoLibrary)
 type trackGainLib struct {
 	uuid string
 	ids  []int64
+	seq  int64 // Track's AUTOINCREMENT high-water mark (sqlite_sequence): no row older than the read has a higher id
 	file os.FileInfo
 }
 
@@ -289,6 +290,7 @@ func readTrackGainLib(ctx context.Context, mdb string) (trackGainLib, []scanRow,
 	if err != nil {
 		return trackGainLib{}, nil, err
 	}
+	seq := trackGainTrackSeq(ctx, mdb)
 	after, err := os.Stat(mdb)
 	if err != nil || !os.SameFile(before, after) {
 		return trackGainLib{}, nil, errLibraryUnreadable // replaced while it was read
@@ -296,7 +298,22 @@ func readTrackGainLib(ctx context.Context, mdb string) (trackGainLib, []scanRow,
 	if readTrackGainLibHook != nil {
 		readTrackGainLibHook(mdb)
 	}
-	return trackGainLib{uuid: uuid, ids: ids, file: after}, rows, nil
+	return trackGainLib{uuid: uuid, ids: ids, seq: seq, file: after}, rows, nil
+}
+
+// trackGainTrackSeq is the highest Track id the library ever gave out (Engine's Track id is AUTOINCREMENT and never
+// reused), or 0 when the library has no such record (then the highest id read stands in for it).
+func trackGainTrackSeq(ctx context.Context, mdb string) int64 {
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)")
+	if err != nil {
+		return 0
+	}
+	defer db.Close()
+	var seq sql.NullInt64
+	if db.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name = 'Track'").Scan(&seq) != nil || !seq.Valid {
+		return 0
+	}
+	return seq.Int64
 }
 
 // readTrackGainLibHook is called after each library read for a prune (tests).
@@ -328,9 +345,11 @@ func (s *Server) readTrackGainLibs(ctx context.Context) (trackGainSnapshot, bool
 }
 
 // trackGainKeepSets compares two complete reads of the mounted libraries and gives, for each library uuid (or only
-// the one named), what its loudness readings must keep: a track id in either read, or above the highest id either
-// read saw (Engine's Track ids only grow: a row made after the read is newer). ok is false when the two reads do not
-// cover the same copies (a stick pulled, plugged in or replaced in between): then nothing may be dropped.
+// the one named), what its loudness readings must keep: a track id in either read, or above the highest id the
+// library had given out by either read (Track's AUTOINCREMENT mark, else the highest id read): Engine never reuses an
+// id, so a row made after the reads is newer, while a missing id at or below the mark is a deleted track. ok is false
+// when the two reads do not cover the same copies (a stick pulled, plugged in or replaced in between): then nothing
+// may be dropped.
 func trackGainKeepSets(first, second trackGainSnapshot, only string) (map[string]func(int64) bool, bool) {
 	if len(first) != len(second) {
 		return nil, false
@@ -353,6 +372,7 @@ func trackGainKeepSets(first, second trackGainSnapshot, only string) (map[string
 			st = &set{ids: map[int64]bool{}}
 			sets[a.uuid] = st
 		}
+		st.max = max(st.max, a.seq, b.seq)
 		for _, ids := range [][]int64{a.ids, b.ids} {
 			for _, id := range ids {
 				st.ids[id] = true
@@ -373,7 +393,8 @@ func trackGainKeepSets(first, second trackGainSnapshot, only string) (map[string
 // trackGainPruneVerified drops, from the loudness sidecar of each library of first (or only the one named), the
 // readings of tracks no longer in it (#504). first is a complete read of every mounted library; right before the
 // prune every library is read again, and nothing is dropped unless that read is complete and finds the same copies
-// (same paths, uuids and m.db files). A reading stays while its id is in either read or newer than both. The
+// (same paths, uuids and m.db files). A reading stays while its id is in either read or newer than the library's
+// AUTOINCREMENT mark at both reads. The
 // sidecars of libraries that are not mounted are never touched: their drive may only be unplugged.
 func (s *Server) trackGainPruneVerified(ctx context.Context, first trackGainSnapshot, only string) {
 	second, ok := s.readTrackGainLibs(ctx)

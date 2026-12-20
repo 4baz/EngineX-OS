@@ -147,7 +147,7 @@ func newTgFix(t *testing.T, measure func(string, analyzer.Ticker) (analyzer.File
 	}
 	for _, q := range []string{
 		`CREATE TABLE Information(id INTEGER PRIMARY KEY, uuid TEXT)`,
-		`CREATE TABLE Track(id INTEGER PRIMARY KEY, path TEXT, filename TEXT)`,
+		`CREATE TABLE Track(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, filename TEXT)`, // as Engine's
 		`CREATE TABLE PerformanceData(trackId INTEGER PRIMARY KEY, overviewWaveFormData BLOB)`,
 		`INSERT INTO Information(uuid) VALUES('` + tgLibUUID + `')`,
 		`INSERT INTO Track VALUES(1,'Music/anti.wav','anti.wav')`,
@@ -165,6 +165,10 @@ func newTgFix(t *testing.T, measure func(string, analyzer.Ticker) (analyzer.File
 	}
 	for _, id := range []int{1, 2, 3} {
 		db.Exec(`INSERT INTO PerformanceData VALUES(?,?)`, id, tgOverviewBlob(t, 120, 120, 40))
+	}
+	// Engine's mark: tracks up to 1000 were in this library once (deleted since, but for 1-8).
+	if _, err := db.Exec(`UPDATE sqlite_sequence SET seq = 1000 WHERE name = 'Track'`); err != nil {
+		t.Fatal(err)
 	}
 	db.Close()
 
