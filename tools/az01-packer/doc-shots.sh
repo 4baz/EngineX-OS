@@ -698,7 +698,12 @@ if [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ]; then
     mkdir -p "$W/gen2"
     arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/gen2/alsa-null-fixture.so" "$REPO/tools/shadow-twin/alsa_null_fixture.c" -ldl
     DECKHDR_PROPS=${DOC_SHOT_SET_PROPS:-}; [ -n "$DECKHDR_PROPS" ] || DECKHDR_PROPS='{}'
-    python3 -I - "$REPO/tools/az01-packer/deck-header-probe.qml" "$W/probe.qml" "$DOC_SHOT_TRACK_DIR" "${DOC_SHOT_DECKS:-2}" "$DECKHDR_PROPS" <<'PY'
+    # DOC_SHOT_UI_SCALES="110 105 100" and DOC_SHOT_VIEWS="2d 4d": one render per scale and view from the same packs and rootfs
+    # (default: DOC_SHOT_UI_SCALE and DOC_SHOT_VIEW). Each run's shot and log keep the scale and view in their names.
+    status=0
+    for DECKHDR_VIEW in ${DOC_SHOT_VIEWS:-${DOC_SHOT_VIEW:-2d}}; do
+    export DECKHDR_VIEW
+        python3 -I - "$REPO/tools/az01-packer/deck-header-probe.qml" "$W/probe.qml" "$DOC_SHOT_TRACK_DIR" "${DOC_SHOT_DECKS:-2}" "$DECKHDR_PROPS" <<'PY'
 import json, sys
 from pathlib import Path
 src, dst, tracks, decks, props = sys.argv[1:]
@@ -710,16 +715,25 @@ pairs = json.loads(titles)
 assert pairs is None or (len(pairs) >= int(decks) and all(len(p) == 2 and all(isinstance(x, str) for x in p) for p in pairs)), "DOC_SHOT_HDR_TITLES: [[title, artist], ...] per deck"
 flow = __import__("os").environ.get("DOC_SHOT_HDR_FLOW", "s2l")
 assert flow in ("s2l", "l2s"), "DOC_SHOT_HDR_FLOW: s2l or l2s"
-open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TRACKS@", json.dumps(files)).replace("@DECKS@", decks).replace("@SETPROPS@", props).replace("@TITLES@", json.dumps(pairs)).replace("@FLOW@", flow).replace("@VIEW@", __import__("os").environ.get("DOC_SHOT_VIEW", "2d")).replace("@DUMP@", "true" if __import__("os").environ.get("DOC_SHOT_DUMP") else "false"))
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TRACKS@", json.dumps(files)).replace("@DECKS@", decks).replace("@SETPROPS@", props).replace("@TITLES@", json.dumps(pairs)).replace("@FLOW@", flow).replace("@VIEW@", __import__("os").environ["DECKHDR_VIEW"]).replace("@DUMP@", "true" if __import__("os").environ.get("DOC_SHOT_DUMP") else "false"))
 PY
-    status=0
+    for DECKHDR_SCALE in ${DOC_SHOT_UI_SCALES:-${DOC_SHOT_UI_SCALE:-default}}; do
+    run="$DECKHDR_VIEW-s$DECKHDR_SCALE"
+    [ "$DECKHDR_SCALE" = default ] && unset DOC_SHOT_UI_SCALE || export DOC_SHOT_UI_SCALE=$DECKHDR_SCALE
     for pack in ${DOC_SHOT_PACKS:-en}; do
-        DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-200} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-deckhdr.png" || status=1
-        grep -a 'DECKHDR' "$W/engine-$pack.log" | grep -v 'tick=\|names deck' | sed "s/^/$pack: /" | cut -c1-230 || true
+        echo "==> Deck headers $run ($pack)"
+        DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-360} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-deckhdr.png" || status=1
+        grep -a 'DECKHDR' "$W/engine-$pack.log" | grep -v 'tick=\|names deck' | sed "s/^/$pack $run: /" | cut -c1-400 || true
         grep -aq 'DECKHDR SHOT-SAVED' "$W/engine-$pack.log" || status=1
+        # A header whose deck never loaded has no second row: nothing was checked, so the render fails (the JC11 sandbox sometimes loads no track).
+        ! grep -aq 'DECKHDR loaded=false' "$W/engine-$pack.log" || { echo "FAIL: $run: the decks did not load, the headers were not checked"; status=1; }
         ! grep -aEq 'DECKHDR [a-z0-9-]+ FIT d[0-9]+ FAIL' "$W/engine-$pack.log" || status=1
+        # Every header item inside its header, unclipped, not overlapping (HDR lines; DOC_SHOT_HDR_ITEMS=0 reports without failing).
+        [ "${DOC_SHOT_HDR_ITEMS:-1}" = 0 ] || ! grep -aEq 'DECKHDR [a-z0-9-]+ HDR d[0-9]+ [A-Za-z]+ FAIL' "$W/engine-$pack.log" || status=1
         ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|ReferenceError|TypeError' "$W/engine-$pack.log" || status=1
-        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-deckhdr.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; cp "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR/engine-$pack-deckhdr.log" 2>/dev/null || true; }
+        [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-deckhdr.png" "$DOC_SHOT_RAW_DIR/$pack-deckhdr-$run.png" 2>/dev/null || true; cp "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR/engine-$pack-deckhdr-$run.log" 2>/dev/null || true; }
+    done
+    done
     done
     [ "$status" = 0 ] && echo "PASS: deck headers rendered" || echo "FAIL: deck headers"
     exit "$status"

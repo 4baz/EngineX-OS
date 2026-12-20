@@ -7375,7 +7375,11 @@ console.log(JSON.stringify([check(101), check(0)]))
             joined = "\n".join(new for _, new in edits[rel])
             self.assertIn("speedRangeTextWidth: 0", joined, rel)
             self.assertIn("speedStateTextWidth: 0", joined, rel)
-            self.assertGreaterEqual(joined.count("Layout.fillWidth: false"), 3, rel)
+            # Every compact item (AutoLoop, BeatJump, LEAD) has a bounded width: fixed (fillWidth: false), or, for LEAD in the all-in-one
+            # rows, a fill that gives way down to a minimum and never grows past its preferred width (maximum = preferred; the photo of
+            # 2026-12-20, DeckHeaderRowFitTest).
+            bounded = len(re.findall(r"Layout\.fillWidth: true\n\s+Layout\.minimumWidth: \d+\n\s+Layout\.preferredWidth: (\d+)\n\s+Layout\.maximumWidth: \1\n", joined))
+            self.assertGreaterEqual(joined.count("Layout.fillWidth: false") + bounded, 3, rel)
             for m in re.finditer(r"speed(?:Range|State)TextWidth:\s*(\d+)", joined):
                 self.assertEqual(int(m.group(1)), 0, rel)
             for m in re.finditer(r"(?:AutoLoop|target:\s*autoLoop)\b[^}]*?Layout\.preferredWidth:\s*(\d+)", joined, re.S):
@@ -7435,11 +7439,11 @@ console.log(JSON.stringify([check(101), check(0)]))
                         pattern = r"(?m)^( +)DeckInfoTimeInfo \{.*?^\1\}"
                         self.assertEqual(re.search(pattern, text, re.S).group(), re.search(pattern, stock, re.S).group())
                     # SpeedInfo preserves stock minimum widths via Math.max(speed*TextWidth, Math.ceil(implicitWidth))
-                    # while compact rows set speed*TextWidth: 0, JP07SyncIndicator keeps a fixed 135 px width,
-                    # and AutoLoop/BeatJump keep 52/64 px.
+                    # while compact rows set speed*TextWidth: 0, JP07SyncIndicator keeps 135 px wherever the row has the room and
+                    # gives way down to 88 at UI Scale 110 % (the photo of 2026-12-20, DeckHeaderRowFitTest), and AutoLoop/BeatJump keep 52/64 px.
                     mini = (base / composite / "DeckTrackData/GroupedMiniDeckTrackDataContent.qml").read_text()
                     speed = (base / composite / "Deck/DeckItem/SpeedInfo.qml").read_text()
-                    self.assertIn("Layout.fillWidth: false\n                    Layout.minimumWidth: 135\n                    Layout.preferredWidth: 135\n                    Layout.maximumWidth: 135", mini)
+                    self.assertIn("Layout.fillWidth: true\n                    Layout.minimumWidth: 88\n                    Layout.preferredWidth: 135\n                    Layout.maximumWidth: 135", mini)
                     self.assertIn("speedRangeTextHorizontalAlignment: Text.AlignRight", mini)
                     self.assertNotIn("speedRangeTextHorizontalAlignment: Text.AlignLeft", mini)
                     self.assertIn("speedRangeTextHorizontalAlignment: Text.AlignRight", performance)
@@ -28774,6 +28778,149 @@ assert.deepEqual(logs, []);
             body = PrimeGoTidalQRTest.function(main, n)
             self.assertNotIn("Bluetooth", body)
             self.assertNotRegex(body, r"\b(r|l)\.(value|state)\s*=[^=]")
+
+
+class DeckHeaderRowFitTest(unittest.TestCase):
+    """Maintainer photo 2026-12-20 (PRIME 4+, 2-deck view): the pitch % of deck 1 ran under deck 2's header and deck 2's was cut at the
+    screen edge. Real Engine, JC11 2-deck view at UI Scale 110 %: row 2 (DeckPerformanceDataContent) is 549 px wide and its items asked
+    for 640 (HROWI lines): Auto Loop 52 + 4, Beat Jump 64, two separators, LEAD a fixed 164 + 12, the Cue slot 112 + 5, the soft takeover
+    arrows 28 + 8 and the speed group 189, whose range slot was sized for "FINE ±8%" on every board. At 100 % the pane is 607 px: cut
+    there too. Stock fits: its LEAD is the one item that gives way (fillWidth, up to 200)."""
+
+    PERF = "Skins/EngineOS/UI/CompositeControls/DeckPerformanceData/DeckPerformanceDataContent.qml"
+    SPEED = "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"
+    # Measured on the real Engine (deck-header-probe.qml HROWI lines, JC11 2-deck view; 549 at 110 %, the others from the same
+    # 1280 px screen less the 66 px of margins): the 2-deck pane per UI Scale, the soft takeover arrows (two 16 px icons, spacing -4) and
+    # the speed group (range slot + columnSpacing 8 + "-100.00%" slot, Style.fontH1): 189 with the range slot sized for "FINE ±8%"
+    # (45920f89a), 146 for "±100" (the fix).
+    PANE = {110: 549, 105: 577, 100: 607}
+    TAKEOVER = 28
+    SPEED_FINE = 189
+    SPEED_PLAIN = 146
+
+    def _edits(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            return bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+    def _fine_board(self, speed: str, config: dict) -> bool:
+        """Evaluates the patched SpeedInfo's Fine Tempo board gate (true: the range slot keeps the "FINE ±8%" width) with node."""
+        m = re.search(r"readonly property bool scFineTempoBoard: (.+)\n", speed)
+        if not m:
+            return True  # no gate: the "FINE ±8%" width is reserved on every board
+        out = subprocess.run(["node", "-e", f"const Config = {json.dumps(config)}; process.stdout.write(String(!!({m.group(1)})))"],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout == "true"
+
+    def _row_min(self, perf: str, nh: bool, fine: bool) -> int:
+        """The narrowest the patched 2-deck row (Grouped_Main) can get: a RowLayout keeps every item that does not fill at its preferred
+        width and gives a filling item down to its minimum; plus margins and the separators."""
+        state = perf.split('name: "Grouped_Main"', 1)[1].split("State {", 1)[0]
+        prefs = dict(re.findall(r"target: (autoLoop|beatJump)\n\s+Layout\.preferredWidth: (\d+)", state))
+        loop_margin = int(re.search(r"id: autoLoop\n(?:.*\n)*?\s+Layout\.rightMargin: (\d+)", perf).group(1))
+        sync = re.search(r"id: syncIndicator\n((?:.*\n)*?)\s+visible:", perf).group(1)
+        sync_fill = "Layout.fillWidth: true" in sync
+        sync_w = int(re.search(r"Layout\.(?:minimumWidth|preferredWidth): (\d+)" if sync_fill else r"Layout\.preferredWidth: (\d+)", sync).group(1))
+        sync_m = sum(int(v) for v in re.findall(r"Layout\.(?:left|right)Margin: (\d+)", sync))
+        cue = perf.split('objectName: "EngineX_CueCountdown"', 1)[0].rsplit("Item {", 1)[1]
+        cue_min = int(re.search(r"Config\.audio\.fx\.hasNHFx \? (\d+) : (\d+)", cue).group(1 if nh else 2))
+        cue_m = sum(int(v) for v in re.findall(r"Layout\.(?:left|right)Margin: (\d+)", cue))
+        bar = 0
+        if nh:
+            loader = perf.split('objectName: "EngineX_DeckBarActionLoader_"', 1)[1].split("SoftTakeoverIndicators {", 1)[0]
+            bar = int(re.search(r'scDeckBarAction === "beatjump" \? (\d+) :', loader).group(1)) + sum(int(v) for v in re.findall(r"Layout\.(?:left|right)Margin: (\d+)", loader))
+        take = re.search(r"target: softTakeoverIndicators\n\s+Layout\.leftMargin: (\d+)\n\s+Layout\.rightMargin: (\d+)", state)
+        return (int(prefs["autoLoop"]) + loop_margin + int(prefs["beatJump"]) + 2 + sync_w + sync_m + cue_min + cue_m + bar
+                + self.TAKEOVER + int(take.group(1)) + int(take.group(2)) + (self.SPEED_FINE if fine else self.SPEED_PLAIN))
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_2deck_row_fits_its_pane_at_every_ui_scale(self):
+        edits = self._edits()
+        perf = Issue422MixstreamBeatJumpTest._patch_one(self, self.PERF, Issue422MixstreamBeatJumpTest.STOCK_540_PERF_DATA)
+        speed = "\n".join(new for _, new in edits[self.SPEED])
+        boards = {
+            "JC11": {"device": {"name": "JC11"}, "audio": {"fx": {"hasNHFx": False}}},
+            "JC11S": {"device": {"name": "JC11S"}, "audio": {"fx": {"hasNHFx": False}}},
+            "JP21": {"device": {"name": "JP21"}, "audio": {"fx": {"hasNHFx": False}}},
+            "JP24": {"device": {"name": "JP24"}, "audio": {"fx": {"hasNHFx": False}}},
+            "NH08": {"device": {"name": "NH08"}, "audio": {"fx": {"hasNHFx": True}}},
+        }
+        for board, config in boards.items():
+            nh = config["audio"]["fx"]["hasNHFx"]
+            need = self._row_min(perf, nh, self._fine_board(speed, config))
+            for scale, pane in self.PANE.items():
+                with self.subTest(board=board, scale=scale):
+                    self.assertLessEqual(need, pane, f"{board} 2-deck row needs {need} px, the pane at UI Scale {scale} % is {pane}")
+        # LEAD keeps its stock-sized room wherever the row has it: preferred and maximum 164, as before.
+        sync = re.search(r"id: syncIndicator\n((?:.*\n)*?)\s+visible:", perf).group(1)
+        self.assertIn("Layout.preferredWidth: 164", sync)
+        self.assertIn("Layout.maximumWidth: 164", sync)
+        # The pitch and its range keep the stock font of this row (Style.fontH1): nothing is made smaller to fit.
+        self.assertIn("speedRangeTextFont: Style.fontH1", perf)
+        self.assertIn("speedStateTextFont: Style.fontH1", perf)
+
+    def test_4deck_row_fits_its_column_at_every_ui_scale(self):
+        # Real Engine, SC LIVE 4 4-deck view at UI Scale 110 % (JP21; JC11, JC11S and JP24 use the same GroupedMini header): the
+        # column beside the album art is 477 px; the controls row's items asked for 535 (45920f89a) and still 492 after the "FINE ±8%"
+        # fix (LEAD a fixed 135, the Cue slot at its 50 px minimum, spacing 2), so the column grew and the BPM and the pitch % ended
+        # past the header (HROW sp=2 w=492, HDRBAD ".40" x=582..636 against 621).
+        qrc = LAB / "5.4.0" / "qrc"
+        rel = "Skins/EngineOS/UI/CompositeControls/DeckTrackData/GroupedMiniDeckTrackDataContent.qml"
+        if not (qrc / rel).is_file():
+            self.skipTest(f"{qrc} not found (run on the build host)")
+        text = (qrc / rel).read_text()
+        for old, new in self._edits()[rel]:
+            text = bp.patch(text, old, new, rel)
+        head, row = text.split("AutoLoop {", 1)
+        # The controls row's own spacing: the last "spacing" before its AutoLoop (the time / key / BPM block above has spacing 0).
+        spacing = int(re.findall(r"spacing: (\d+)\n\s+visible: deckTrackDataContent\.songLoaded", head)[-1])
+        loop = int(re.search(r"Layout\.preferredWidth: (\d+)", row.split("BeatJump {", 1)[0]).group(1))
+        jump = int(re.search(r"Layout\.preferredWidth: (\d+)", row.split("BeatJump {", 1)[1].split("JP07SyncIndicator {", 1)[0]).group(1))
+        sync = row.split("JP07SyncIndicator {", 1)[1].split("deckIndex:", 1)[0]
+        fill = "Layout.fillWidth: true" in sync
+        sync_w = int(re.search(r"Layout\.minimumWidth: (\d+)" if fill else r"Layout\.preferredWidth: (\d+)", sync).group(1))
+        cue = text.split('objectName: "EngineX_CueCountdown"', 1)[0].rsplit("Item {", 1)[1]
+        cue_w = int(re.search(r"Layout\.minimumWidth: (\d+)", cue).group(1)) + sum(int(v) for v in re.findall(r"Layout\.(?:left|right)Margin: (\d+)", cue))
+        # AutoLoop, BeatJump, separator, LEAD, separator, Cue, soft takeover (two 14 px icons, spacing -4), speed group: 7 gaps.
+        speed = "\n".join(new for _, new in self._edits()[self.SPEED])
+        fine = self._fine_board(speed, {"device": {"name": "JP21"}, "audio": {"fx": {"hasNHFx": False}}}) if shutil.which("node") else True
+        need = loop + jump + 1 + sync_w + 1 + cue_w + 24 + (self.SPEED_FINE if fine else self.SPEED_PLAIN) + 7 * spacing
+        self.assertLessEqual(need, 477, f"4-deck controls row needs {need} px, the column at UI Scale 110 % is 477")
+        self.assertIn("Layout.preferredWidth: 135", sync)
+        self.assertIn("Layout.maximumWidth: 135", sync)
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_fine_range_width_only_where_fine_tempo_exists(self):
+        speed = "\n".join(new for _, new in self._edits()[self.SPEED])
+        # The same boards as GlobalAssignmentConfig's scFineTempoSupported (Fine Tempo Mode, the Mixstream boards).
+        self.assertTrue(self._fine_board(speed, {"device": {"name": "NH08"}, "audio": {"fx": {"hasNHFx": True}}}))
+        self.assertTrue(self._fine_board(speed, {"device": {"name": "NH10"}, "audio": {"fx": {}}}))
+        for board in ("JC11", "JC11S", "JP21", "JP24", "RMZ2", "JP07"):
+            self.assertFalse(self._fine_board(speed, {"device": {"name": board}, "audio": {"fx": {"hasNHFx": False}}}), board)
+        self.assertIn('TextMetrics { id: scFineRangeWorstMetrics; font: speedRangeText.font; text: scFineTempoBoard ? "FINE \\u00b18%" : "" }', speed)
+        # The FINE readout shows only where its width is reserved.
+        self.assertEqual(speed.count("when: scFineTempoBoard && scFineDeckVal > 0;"), 2)
+        self.assertNotIn("when: scFineDeckVal > 0;", speed)
+        # The widest FINE text is still the reserved one there: Fine Tempo Range is at most 8 (uiFineTempoRanges).
+        ranges = re.search(r"uiFineTempoRanges\s*=\s*\[\]int\{([^}]*)\}", (REPO / "pkg/webui/ui_settings.go").read_text()).group(1)
+        self.assertEqual(max(int(v) for v in ranges.split(",")), 8)
+
+    def test_deck_header_probe_checks_every_header_item(self):
+        probe = (REPO / "tools/az01-packer/deck-header-probe.qml").read_text()
+        shots = (REPO / "tools/az01-packer/doc-shots.sh").read_text()
+        self.assertIn("function headerItems(win, tag)", probe)
+        self.assertIn("probe.headerItems(win, tag)", probe)
+        # What a text paints (contentWidth at its alignment), the takeover arrows and LEAD, past the header or screen edge, clipped, overlapping.
+        for needle in ('o.width - cw', '/SoftTakeoverIcon$/', '"past-header-edge"', '"past-screen-edge"', '"clipped-by-"', '"overlaps-"'):
+            self.assertIn(needle, probe)
+        self.assertIn("! grep -aEq 'DECKHDR [a-z0-9-]+ HDR d[0-9]+ [A-Za-z]+ FAIL' \"$W/engine-$pack.log\" || status=1", shots)
+        self.assertIn("for DECKHDR_SCALE in ${DOC_SHOT_UI_SCALES:-${DOC_SHOT_UI_SCALE:-default}}; do", shots)
+        # A render whose decks never loaded checked nothing (no second row): it fails.
+        self.assertIn("! grep -aq 'DECKHDR loaded=false' \"$W/engine-$pack.log\" || {", shots)
 
 if __name__ == "__main__":
     unittest.main()
