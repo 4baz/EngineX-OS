@@ -115,19 +115,23 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// stream-sync runs SCHED_IDLE, nice 19 and pinned to the background CPU; mod daemons must not
-	// inherit that. Reset best-effort inside the child before handing over to the script.
-	const reset = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; taskset -pc 0-3 $$ >/dev/null 2>&1; exec /bin/sh "$@"`
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", reset, "sh", filepath.Join(mod.Dir, mod.Script), action)
-	cmd.Env = append(os.Environ(), "ENGINEX_MOD_ID="+mod.ID, "ENGINEX_MOD_DIR="+mod.Dir, "ENGINEX_MOD_ACTION="+action)
-	// Own process group: a timeout kills the script's children too, not just sh.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
+	// stream-sync runs SCHED_IDLE, nice 19, pinned to the background CPU, with the idle I/O class
+	// and in enginex-background.slice; mod daemons must not inherit that (scope.go).
+	env := append(os.Environ(), "ENGINEX_MOD_ID="+mod.ID, "ENGINEX_MOD_DIR="+mod.Dir, "ENGINEX_MOD_ACTION="+action)
+	err := runModScript(ctx, mod, action, env, func(cmd *exec.Cmd) {
+		// Own process group: a timeout kills the script's children too, not just sh.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = time.Second
+	})
+	if err != nil {
 		return fmt.Errorf("mod %s %s: %w", mod.ID, action, err)
 	}
 	return nil
+}
+
+func logScopeFallback(id string, why []byte) {
+	log.Printf("mods: %s: no scope of its own (%s); started from stream-sync's group", id, why)
 }
 
 // StartEnabled runs the "start" script of every enabled, valid, non-quarantined mod; used at boot
