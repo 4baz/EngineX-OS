@@ -945,6 +945,64 @@ Item {
                     const reloaded = ctx.loadEdges > c.edges
                     check("dj-same-track-load-left-alone", c.acted && loaded() && (reloaded ? posMs(d) < 1000 : Math.abs(posMs(d) - c.kept) <= 100), "engineReloaded=" + reloaded + " " + trackState(d))
                 })
+        } else if (mode === "keepoverlap") {
+            // Review 3 of 49d5e4e5 on a real Engine: the DJ loads a track while the keeper's own load is still on its way
+            // (the first moment the deck shows loading after the switch back). The keeper must not move the DJ's load; what
+            // Engine does with two loads is traced (KSIG), and the keeper's line is in the log.
+            const DATA = "file:///data/music/", d = 4
+            const slow = board === "JP24" || board === "RMZ2" ? 3 : 1
+            const loaded = () => !!(tr("/Engine/Deck" + d + "/Track/SongLoaded") || {}).state
+            const loading = () => !!(tr("/Engine/Deck" + d + "/Track/SongLoading") || {}).state
+            const net = () => String((tr("/Engine/Deck" + d + "/Track/TrackNetworkPath") || {}).string || "")
+            const check = (name, ok, detail) => { probe.checks++; if (!ok) probe.fails++; say("CHECK " + (ok ? "PASS" : "FAIL") + "|" + name + "|" + detail) }
+            const ctx = {back: 0, rises: 0, landings: 0, unloads: 0}
+            s.push([3000, function() {
+                const o = PlanckGUI.views.onBoardingController
+                if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                for (const k of ["Track/SongLoading", "Track/SongLoaded", "Track/SongAnalyzed", "PlayState"]) {
+                    const t = tr("/Engine/Deck" + d + "/" + k)
+                    if (!t) continue
+                    const kk = k
+                    t.stateChanged.connect(function() {
+                        if (kk === "Track/SongLoading" && t.state) ctx.rises++
+                        if (kk === "Track/SongLoaded") { if (t.state) ctx.landings++; else ctx.unloads++ }
+                        say("KSIG +" + (Date.now() - ctx.back) + "ms " + kk + " " + t.state + " pos=" + Math.round(posMs(d)) + " net=" + net().replace(/.*\//, ""))
+                    })
+                }
+                say("KEEPOV start")
+            }],
+                [3000 * slow, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" }],
+                [800 * slow, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }],
+                [1500 * slow, function() { say("KEEPOV before " + trackState(d)) }])
+            const cycle = (name, track, verify) => {
+                const c = {}
+                s.push([1500, function() { c.kept = posMs(d); selectInputNamed(d, /line/i) }],
+                    [5000 * slow, function() {}],
+                    [50, function() { say("KEEPOV " + name + " back to Engine"); selectInputNamed(d, /engine/i); c.back = ctx.back = Date.now(); c.r0 = ctx.rises; c.l0 = ctx.landings; c.u0 = ctx.unloads }])
+                for (let i = 0; i < 60; i++) s.push([50, function() {   // the AZ04 sandbox runs these about 1 s apart
+                    if (c.acted || !loading()) return
+                    c.acted = true
+                    say("KEEPOV " + name + " keeper's load seen +" + (Date.now() - c.back) + "ms; DJ loads " + track + " " + trackState(d))
+                    tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + track
+                }])
+                s.push([15000, function() {
+                    c.rises = ctx.rises - c.r0; c.landings = ctx.landings - c.l0; c.unloads = ctx.unloads - c.u0
+                    say("KEEPOV " + name + " after rises=" + c.rises + " landings=" + c.landings + " unloads=" + c.unloads + " net=" + net().replace(/.*\//, "") + " " + trackState(d))
+                    verify(c)
+                }])
+            }
+            // The same track: if Engine shows the DJ's load (a second loading rise, an unload or a second landing) the deck
+            // is the DJ's and stays where Engine put it; if Engine shows nothing of it, only the keeper's load happened.
+            cycle("same", "fxled-b.wav", function(c) {
+                const djSeen = c.rises > 1 || c.unloads > 0 || c.landings > 1
+                check("dj-same-track-load-during-restore-left-alone", c.acted && loaded() && (djSeen ? posMs(d) < 1000 : Math.abs(posMs(d) - c.kept) <= 100), "djSeen=" + djSeen + " " + trackState(d))
+            })
+            s.push([2000, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" }],
+                [1500 * slow, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }])
+            // Another track: whatever Engine does, the keeper never moves it.
+            cycle("other", "fxled-a.wav", function(c) {
+                check("dj-other-track-load-during-restore-left-alone", c.acted && loaded() && (/fxled-a/.test(net()) ? posMs(d) < 1000 : Math.abs(posMs(d) - c.kept) <= 100), "net=" + net().replace(/.*\//, "") + " " + trackState(d))
+            })
         } else if (mode === "keeptrace2") {
             // The restore's first seconds on a real Engine, 50 ms apart: position, load, analysis and play/cue signals of
             // deck 4 from the moment the channel is back (to tell Engine's own moves from a DJ's).
