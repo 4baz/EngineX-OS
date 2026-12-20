@@ -116,8 +116,9 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// stream-sync runs SCHED_IDLE, nice 19, pinned to the background CPU, with the idle I/O class
-	// and in enginex-background.slice; mod daemons must not inherit that (scope.go).
-	env := append(os.Environ(), "ENGINEX_MOD_ID="+mod.ID, "ENGINEX_MOD_DIR="+mod.Dir, "ENGINEX_MOD_ACTION="+action)
+	// and in enginex-background.slice; mod daemons must not inherit that (scope.go), nor its
+	// environment with cloud credentials and Go limits (env.go).
+	env := modScriptEnv(mod, action)
 	err := runModScript(ctx, mod, action, env, func(cmd *exec.Cmd) {
 		// Own process group: a timeout kills the script's children too, not just sh.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
