@@ -194,7 +194,7 @@ func rb5AssertHotCues(t *testing.T, p rbstate.Perf, wantName string, wantSet int
 	if mp3 {
 		wantMS = 448.8 // the bridge removes the fixture's encoder delay
 	}
-	if set != wantSet || math.Abs(ms-wantMS) > 60 || slot2Name != wantName {
+	if set != wantSet || math.Abs(ms-wantMS) > 2 || slot2Name != wantName {
 		t.Fatalf("hot cues set=%d slot2=(%.1f ms, %q), want %d at %.1f ms %q", set, ms, slot2Name, wantSet, wantMS, wantName)
 	}
 }

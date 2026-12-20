@@ -41,7 +41,8 @@ func TestMissingAudioLoggingIsCappedAndSummarized(t *testing.T) {
 	if !strings.Contains(text, fmt.Sprintf("(%q)", testfixture.LargeTrackPath(2))) {
 		t.Fatalf("missing path is not quoted in log:\n%s", text)
 	}
-	if !strings.Contains(text, fmt.Sprintf("%d more not listed", wantMissing-maxMissingPathLogs)) {
+	wantSummary := fmt.Sprintf("; %d more not listed)", wantMissing-maxMissingPathLogs)
+	if !strings.Contains(text, wantSummary) {
 		t.Fatalf("summary omitted suppressed count:\n%s", text)
 	}
 }
