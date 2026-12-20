@@ -175,6 +175,83 @@ The replies (#489, #490, #491, #492, #475, #481, #451, #495 thanks and close, #4
 - Lab baseline: `release-5.4.0.4/` holds the 3 Gen-1 gate images (JP07, JP13, JC11), the 4 Gen-2 baselines (SC LIVE 4, PRIME 4+, PRIME 4 G2, SYSTEM ONE), `SHA256SUMS.txt` and `SHA256SUMS.gen2.txt` (all verified). `release-5.4.0.3-r5/` was removed (its assets stay on its Release); `release-5.4.0.3/` stays with its `WHY-KEPT.txt` (the only copy of the original 5.4.0.3 build).
 - Step 9 on the three ARM build hosts: build, gate, sandbox and scratch directories removed (nothing mounted under them; entries a running process used, and fresh `/tmp` entries, left alone); the firmware lab, the BeatGridX directories and the `hfsplusx` / `apfs-fuse` build caches kept; `go clean -cache -testcache`. Free space afterwards: 70 GB (63 % used), 111 GB (41 %) and 24 GB (73 %).
 
+## 7. Re-release `v5.4.0.4-r2`
+
+- **Published**: not yet; waits for the maintainer's approval (then: new Release `v5.4.0.4-r2`, titled "EngineX OS 5.4.0.4 r2", marked Latest; the `v5.4.0.4` Release keeps its tag, gets the r2 files and a note at the top, and is no longer Latest).
+- **Why**: on 2026-12-19 the maintainer ordered an urgent patch for the missing rekordbox hot cues, the #497 console notices and #494 SSH; the scope was then widened ("Get everything into r2 ... ship it only after everything has been handled"), and on 2026-12-20 the fixes for the maintainer's and users' new deck reports were added. Earlier r2 candidates (`6d15c16ec`, `92e66fb7b`, `af008e0c6`) were built and gated as baselines only, never published.
+- **Release tag**: `v5.4.0.4-r2` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.4`; a deck on `v5.4.0.4` sees `v5.4.0.4-r2` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commit**: `3ff234030b283d9935c0bc62ec7e424032ba1645` (`origin/release/5404-rpatch` when built, checked with `git ls-remote`), `git archive` into a fresh directory, `RELEASE_TAG=v5.4.0.4-r2` inside the remote build script right before `build-release.sh 5.4.0.4 … none …`, then `build-installer.sh` and `sign-release.sh`.
+- **Rollback point**: `v5.4.0.4` as first built, `b0f3aa74dfb89c52f5df962d6f06ffe7da1b9af2`.
+- **Not in r2**: #451 Beatport Stems on 64-bit (decided 2026-12-20; next update); 64-bit lane B (rekordbox extras on AZ04); Roll FX option A; the rekordbox late-delivery worker.
+
+### 7.1 Scope
+
+Every r2 change has its own line in section 1 (rows marked "r2:"), with the files, checklist rows and commits. In short: rekordbox on-demand wait back to 1500 ms (row 750) and the overview guard (769); #497 notices (746-747); #494 SSH (748-749); clean-state (751-753); #339 (754); #451 crash logs (755-757); 64-bit lanes A and C (758, 761-762); #503 / #463 (759-760); #333 DVS (702); boot film (763); #51 Pro DJ Link stop race (764); #506 LINE keep (765); #501 4-deck text (766); language follows the deck (767); rekordbox 5 tests and missing-file log (768); #502 PX on shared owners (770); deck header at every UI Scale (771); DJM-450 Mod and Mod scope / environment (772-774); About hides the access code and QR (775); #510 screen saver (776); #504 sidecar prune and device-tree read once (777-778); streamed overview shape and Track Gain reading (779); #508 folder import (780); #509 Beat FX Reverb level (781); official Mod archives reproducible again (285). Hook binaries: rebuilt from the merged source after every hook-source change; the shipped armhf `libengine-ui-hook.so` is `a7812246…` (both copies), byte-identical to a fresh build (overlay test) and to the #509 lane's own build; the AArch64 hook is unchanged by #509 (`dec54fcf…` from the merge base and from the head).
+
+### 7.2 Verification
+
+All on ARM build hosts. On the build commit's code (`3ff234030b283d9935c0bc62ec7e424032ba1645`; the only change after `53aafe09f` is #509 in `reverb_time.h`, its tests and docs):
+- C and sandbox suites: rootfs overlay 64 PASS (hooks byte-identical); DSP smooth plain, ASan/UBSan and TSan; AZ04 hook; edisksd; rekordbox stage (native, armhf, ASan/UBSan); stems; boot safety; bootvid native and armhf; QML cache; Color FX; RT budget and callback native and armhf with selftests (0 misses); 5.4.0 fixtures; `test_stems_feature.c` against the three 32-bit 5.4.0 Engines; both bootstraps (SC LIVE 4 + PRIME 4+, AZ04); `test_reverb_time` armhf; `test_reverb_beatfx_sandbox.sh` (real JC11 5.4.0 Beat FX Reverb, 22 PASS); `test_fx_selector.sh` (all modes, armhf) on `033261567` (on the build commit the script's own link of `test_reverb_time` failed: #509 added `log10f` and the script had no `-lm`; `033261567` adds `-lm` to that test script only, no shipped file changes); overlap renders JP07 51 / JC11 66 rows bad=0 in four languages, 0 binding loops, 0 QML errors.
+- Python and docs: full `test_ui_mod.py` 696 OK (2 skipped); `docs/mods/test_mods.py` 8 OK; checklist shape, docs labels (fix-record citations), docs audit, rename and renumber tests OK; `build_official_mods.py --check` passes in full (at `1b6984636`; `docs/mods` unchanged since).
+- Go (unchanged since `53aafe09f`): gofmt empty, `go vet ./...` clean; race `pkg/analyzer` 440 PASS; race of `pkg/analyzer` and `pkg/webui` for TrackGain / Loudness / StreamOverview / Overview 182 PASS; full race `internal/cli` and `pkg/webui` ok (no failed test); full race `pkg/webui` again at `3ff234030b283d9935c0bc62ec7e424032ba1645` ok (1264 s). `TestStreamOverviewGatewayScope` fails only when a process named `OfflineAnalyzer` (a real-Engine sandbox) runs on the same host: the test does not stub the analyser scan and the decode then waits 15 s + 3 s, past its 5 s deadline; older than r2 (`8c4a24265`), test-only, fix owed.
+- Real-Engine probes on earlier heads of the same code: QR about-reveal JP07 35 / 35 and screen saver JP07 at 90 % and 110 % (`a70ffefa2`); #508 folder repro JC11 630 rows in 2.17 s (`53aafe09f`).
+
+Build (2026-12-20, 21:12-21:36Z, on an ARM build host): `build-release.sh` exit 0 in 1399 s, then `build-installer.sh` and `sign-release.sh`; `check-release-manifest.sh` and `sha256sum -c` 0 failures (16 `*-Update.img` + 4 installers + `RELEASE-TAG.txt`, which reads `v5.4.0.4-r2`); the signature verifies with the built-in public key under the tag `v5.4.0.4-r2`. One SHA-256 per Gen-1 group. Step 4: JP07, JP13 and JC11 unpack with `"verified": true`; in each `rootfs.ext2`, `/etc/enginex/version.txt` is `5.4.0.4`, `/etc/enginex/release-tag` is `v5.4.0.4-r2`, and the armhf hook `/usr/local/lib/enginex/libengine-ui-hook.so` is `a7812246…`. Splash: the SC5000, SC6000 and PRIME 4 decodes and the SC LIVE 4, PRIME 4+ and PRIME 4 G2 `img/SplashScreen.png` are one image (`91d69b8e…`, upright, `5.4.0.4` bottom right); SYSTEM ONE's portrait splash is `0a8dd941…`. Gen-2: the four gate models' bundles read version `5.4.0.4` and tag `v5.4.0.4-r2`. `SHA256SUMS.txt` is `adf51390c7cea0a2917cf1e605665d8375c337a80c072383f3e64718ebffcee8`, `SHA256SUMS.txt.sig` is `a48dfcc053bb63158ea4e88aee4d36c1b3d1b83d0abd6475e561de8b5215a5cd`.
+
+
+### 7.3 Upgrade gates (`v5.4.0.4` → `v5.4.0.4-r2`)
+
+Old images: the lab's `release-5.4.0.4` (the published 5.4.0.4 build); `GATE_RELEASE_TAG=v5.4.0.4-r2`, `GATE_DEEMIXD_LAZY=1`; the 64-bit gates reach the Engine's UI (lane A).
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 217 | 0 | 0 | 23 / 21 | 5 / 5 | 347 s |
+| SC6000 JP13 | 0 | 217 | 0 | 0 | 23 / 21 | 5 / 5 | 351 s |
+| PRIME 4 JC11 | 0 | 217 | 0 | 0 | 30 / 21 | 5 / 5 | 442 s |
+| SC LIVE 4 JP21 | 0 | 203 | 0 | 0 | 35 / 21 | 5 / 5 | 461 s |
+| SYSTEM ONE RMZ2 | 0 | 200 | 0 | 0 | 27 / 21 | 5 / 5 | 402 s |
+| PRIME 4 G2 JP24 | 0 | 200 | 0 | 0 | 27 / 21 | 5 / 5 | 687 s |
+
+Every gate: `systemd-analyze verify` clean; 5.4.0.4 is offered `v5.4.0.4-r2` and installs it; the installed r2 is not offered again; unsigned, bad-signature, edited-list, tampered-image and old-list-under-new-tag releases are refused and the signed next version is offered after them; power cut and second boot clean.
+
+### 7.4 Artifacts SHA-256 (`v5.4.0.4-r2`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `6a5453c029187b53f1b6008b24ea26a3206c7829911e7cbb218d003776122454` |
+| `PRIME2-5.4.0.4-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `6a5453c029187b53f1b6008b24ea26a3206c7829911e7cbb218d003776122454` |
+| `PRIME4-5.4.0.4-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `6a5453c029187b53f1b6008b24ea26a3206c7829911e7cbb218d003776122454` |
+| `PRIMEGO-5.4.0.4-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `dd1d9c8abe37858dcd767ae79e87bbfd76972966f7f9c3869adfa34a6d948b50` |
+| `SC5000-5.4.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `dd1d9c8abe37858dcd767ae79e87bbfd76972966f7f9c3869adfa34a6d948b50` |
+| `SC5000M-5.4.0.4-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `dd1d9c8abe37858dcd767ae79e87bbfd76972966f7f9c3869adfa34a6d948b50` |
+| `SC6000-5.4.0.4-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `069fbaca74117387b02d764124c05e8e2b01c2f11e2ad53c12bd2aeb19ad6f61` |
+| `SC6000M-5.4.0.4-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `069fbaca74117387b02d764124c05e8e2b01c2f11e2ad53c12bd2aeb19ad6f61` |
+| `MIXSTREAMPROGO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `9bfea6531f9f949dd0784b85f1765757fea3f07f6e480bc2d76088800b2131c7` |
+| `MIXSTREAMPROPLUS-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `a23e46d69a47ca2c031b92b22c2b1420cfd57e81280f7d3987dbfd512c49a8e3` |
+| `PRIME4G2-5.4.0.4-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `97d024f8100a155f948b4709bf15f64da42875ce3583d8a5df9e70a728c90808` |
+| `PRIME4PLUS-5.4.0.4-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `5a7930fa8abba2a9dc53983de5710e257ee52d951f764e3d345069af4a233ca7` |
+| `PRIMEGOPLUS-5.4.0.4-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `a8264c6856908f66f12954347ae7c578f472a7cf7c14489b940cf6a866959757` |
+| `SCLIVE2-5.4.0.4-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `f710c2c53f5cbb6d7cb425e5514a512f0939ecd9d83110a7cf9b215341dadc83` |
+| `SCLIVE4-5.4.0.4-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `50d2b58ac5de27dc6301accf2c3c2c7fb16fc65c4db8bf59f33aaa125c7fc8b6` |
+| `SYSTEMONE-5.4.0.4-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `f4cf087d4e6c3ade8c99327614d64d08b323c74ca393ad852b42b994af245cb6` |
+| `EngineX-Installer-5.4.0.4-linux-amd64.tar.gz` | `ab3380099983dcd97dcf3110aac58e2936cbb89259e329121390cfdb9d72eec9` |
+| `EngineX-Installer-5.4.0.4-macos-amd64.zip` | `3e1133eef4fe55257edbddb63379c6b4c4102153f63899404a362a4cdb721d4e` |
+| `EngineX-Installer-5.4.0.4-macos-arm64.zip` | `db134d686df5955f9f68adcfbd3eeb52f4d585842b5fb7585555d12c08648abc` |
+| `EngineX-Installer-5.4.0.4-windows-amd64.zip` | `bce56f63267ba1a21001911f89eb3e9c2869ca097c72508427bed253116ae96c` |
+| `RELEASE-TAG.txt` | `9ca43a10e4a38509d338477d8e6f637fecac30acff7f34d11a7c62696ebe3319` |
+
+### 7.5 Real-deck impact
+
+No deck run before publication. Owed, each row's own deck step: 750 / 769 (rekordbox stick: hot cues and overview on the first load), 748 / 749 (SSH password; one host-key warning on Gen-2), 752 (Gen-2 Factory Reset), 754 (Bluetooth X), 755-757 (crash log after a SEGV and a power cut), 702 (DVS on PRIME 4 / 4+ turntables), 763 (boot film), 765 (LINE switch), 766 / 771 (deck header and 4-deck text at 110 %), 767 (language switch), 770 (six PX modes on JP21), 772-774 (DJM-450 with a stick inserted), 775 (About reveal), 776 (screen saver at 90 %), 779 (loud streamed track), 780 (folder after a cold boot), 781 (Reverb held at 100 %).
+
+### 7.6 Regression checklist walk
+
+Rows 285, 702 and 746-781 walked on the code of the build commit; every named automated test passed (section 7.2), with one expected skip (`TestRedactionPreChecksChangeNothingOnARealJournal_451` needs `ENGINEX_LOG_FIXTURE`, as row 756 says). Rows 772-774 (DJM-450 Mod, Mod scope and environment): race of `pkg/mods`, `docs/mods/src/usb-4ch-mixer` and `docs/mods/src/helper` ok at `d4c212fea`, and that code is unchanged up to the build commit; row 285: `build_official_mods.py --check` and `docs/mods/test_mods.py` at `1b6984636` (`docs/mods` and `tools/mods` unchanged since) plus the start smoke of every Mod with a helper on SC LIVE 4 and SYSTEM ONE; rows 775 and 776: the real-Engine probes at `a70ffefa2` (QR 35 / 35, screen saver at 90 % and 110 %), on the same pack code; rows 777-779 by the Go races above; row 780 by `test_ui_mod.py` and the JC11 folder repro; row 781 by `test_reverb_time`, `test_stems_feature.c` and the Beat FX sandbox on the build commit's code. Rows whose own sandbox runs were the lanes' (751 stems route check, 752 reset sandbox, 754 jog / LED sandboxes, 755-757 crash-log and log-copy sandboxes, 759 / 760 / 765 / 767 doc-shots probes, 763 boot-view probe) passed in the lanes and their reviews and were not rerun on the final tree. Every `[NO AUTOMATED TEST]` deck step is owed (7.5). The rest of the checklist is covered by the full suites above and the six gates. No existing row or test was removed or weakened; one test was changed as a fix of a racy test (`TestTrackGainBackfillWaitsForTheDecksAndCanBeStopped`, reviewed).
+
+### 7.7 Issues
+
+To comment after publication: #494, #497, #339, #333, #451 (crash logs), #503, #463, #51, #506, #501, #502, #504, #508, #509, #510.
+
 ## Appendix A. Regression checklist walk, per row
 
 Evidence: Go packages (`go test -race`), Python suites, C tests (own build lines), shell tests, the five upgrade gates and the real-Engine renders, all on the final tree. PASS\* = passed, and the row also names a sandbox script not rerun on the final tree (named in Notes).
