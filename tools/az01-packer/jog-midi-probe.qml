@@ -875,49 +875,76 @@ Item {
             }])
         } else if (mode === "keepdj") {
             // Review 2 of 49d5e4e5 on a real Engine (PRIME 4 G2 sandbox, where every load is analysed again, so the keeper
-            // holds the kept position for a while): the paused deck comes back and is kept; a DJ jump (as a hot cue does,
-            // to 0.5 s and to 0:00) and a DJ reload of the same track made while the keeper holds it are left alone.
+            // holds the kept position for a while): the paused deck comes back and is kept; while the keeper holds it, a DJ
+            // jump to 0.5 s, a momentary hot cue at 0:00 (jump, play while held, release) and a DJ load of the same track
+            // are left alone. A bare jump exactly to the cue inside Engine's own cue windows is only reported (INFO): by
+            // position alone it is Engine's move, which the keeper undoes once (the known limit).
             const DATA = "file:///data/music/", d = 4
             const slow = board === "JP24" || board === "RMZ2" ? 3 : 1
             const net = () => String((tr("/Engine/Deck" + d + "/Track/TrackNetworkPath") || {}).string || "")
             const loaded = () => !!(tr("/Engine/Deck" + d + "/Track/SongLoaded") || {}).state
             const analysed = () => !!(tr("/Engine/Deck" + d + "/Track/SongAnalyzed") || {}).state
+            const paused = () => !(tr("/Engine/Deck" + d + "/PlayState") || {}).state
             const check = (name, ok, detail) => { probe.checks++; if (!ok) probe.fails++; say("CHECK " + (ok ? "PASS" : "FAIL") + "|" + name + "|" + detail) }
-            const ctx = {}
+            const ctx = {back: 0, loadEdges: 0}
             s.push([3000, function() {
                 const o = PlanckGUI.views.onBoardingController
                 if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                // Engine's own load and analysis signals, to tell whether a same-track load reloads the deck at all.
+                for (const k of ["Track/SongLoading", "Track/SongLoaded", "Track/SongAnalyzed", "PlayState"]) {
+                    const t = tr("/Engine/Deck" + d + "/" + k)
+                    if (!t) continue
+                    const kk = k
+                    t.stateChanged.connect(function() {
+                        if ((kk === "Track/SongLoading" && t.state) || (kk === "Track/SongLoaded" && !t.state)) ctx.loadEdges++
+                        say("KSIG +" + (Date.now() - ctx.back) + "ms " + kk + " " + t.state + " pos=" + Math.round(posMs(d)))
+                    })
+                }
                 say("KEEPDJ start")
             }],
                 [3000 * slow, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" }],
                 [800 * slow, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }],
-                [1500 * slow, function() { ctx.kept = posMs(d); say("KEEPDJ before " + trackState(d)) }])
-            // One LINE stay; act(): the DJ's move, made the first moment ours is back in place while its analysis runs.
-            const cycle = (name, act, verify) => {
+                [1500 * slow, function() { say("KEEPDJ before " + trackState(d)) }])
+            // One LINE stay; act(c): the DJ's move, made the first moment ours is back in place while the keeper holds it.
+            // tick(c) runs on every later step (the AZ04 sandbox runs them about 1 s apart).
+            const cycle = (name, act, verify, tick) => {
                 const c = {}
                 s.push([1500, function() { c.kept = posMs(d); selectInputNamed(d, /line/i) }],
                     [5000 * slow, function() {}],
-                    [50, function() { say("KEEPDJ " + name + " back to Engine"); selectInputNamed(d, /engine/i); c.back = Date.now() }])
-                for (let i = 0; i < 60; i++) s.push([50, function() {   // the AZ04 sandbox runs these about 1 s apart
-                    if (c.acted || !loaded() || Math.abs(posMs(d) - c.kept) > 50) return
+                    [50, function() { say("KEEPDJ " + name + " back to Engine"); selectInputNamed(d, /engine/i); c.back = ctx.back = Date.now() }])
+                for (let i = 0; i < 60; i++) s.push([50, function() {
+                    if (c.acted) { if (tick) tick(c); return }
+                    if (!loaded() || Math.abs(posMs(d) - c.kept) > 50) return
                     c.acted = true
+                    c.edges = ctx.loadEdges
                     say("KEEPDJ " + name + " in place +" + (Date.now() - c.back) + "ms analysed=" + analysed() + " " + trackState(d))
-                    act()
+                    act(c)
                 }])
                 s.push([15000, function() { say("KEEPDJ " + name + " after " + trackState(d)); verify(c) }])
             }
-            cycle("hold", function() {}, function(c) { check("paused-deck-kept", c.acted && loaded() && Math.abs(posMs(d) - c.kept) <= 500 && !(tr("/Engine/Deck" + d + "/PlayState") || {}).state, "kept=" + Math.round(c.kept) + " " + trackState(d)) })
+            cycle("hold", function() {}, function(c) { check("paused-deck-kept", c.acted && loaded() && Math.abs(posMs(d) - c.kept) <= 500 && paused(), "kept=" + Math.round(c.kept) + " " + trackState(d)) })
             // Each DJ cycle starts from the kept 0:05 again.
             const back5 = () => s.push([2000, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }])
-            for (const to of [0.025, 0]) {   // 0.5 s and 0:00 of the 20 s track
-                const t = to
-                back5()
-                cycle("hotcue-" + (t * 20), function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = t },
-                    function(c) { check("dj-jump-to-" + (t * 20) + "s-left-alone", c.acted && loaded() && Math.abs(posMs(d) - t * 20000) <= 100, trackState(d)) })
-            }
+            const jump = (t) => { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = t }
+            back5()
+            cycle("hotcue-0.5", function() { jump(0.025) },   // 0.5 s of the 20 s track
+                function(c) { check("dj-jump-to-0.5s-left-alone", c.acted && loaded() && Math.abs(posMs(d) - 500) <= 100, trackState(d)) })
+            back5()
+            // A hot cue on a paused deck plays while the pad is held (stock "Paused Hot Cue Behavior"): jump, play, release.
+            cycle("hotcue-0-held", function(c) { jump(0); tr("/Engine/Deck" + d + "/Play").state = true; c.playAt = Date.now() },
+                function(c) { check("dj-hot-cue-at-0s-held-left-alone", c.acted && c.released && loaded() && paused() && posMs(d) < 3000, trackState(d)) },
+                function(c) { if (c.playAt && !c.released && Date.now() - c.playAt >= 300) { tr("/Engine/Deck" + d + "/Play").state = false; c.released = true } })
+            back5()
+            cycle("jump-0-bare", function() { jump(0) },
+                function(c) { say("KEEPDJ INFO bare jump to 0:00 at the landing (inside Engine's cue windows; known limit) ends at " + Math.round(posMs(d)) + " ms") })
             back5()
             cycle("reload", function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" },
-                function(c) { check("dj-same-track-reload-left-alone", c.acted && loaded() && posMs(d) < 1000, trackState(d)) })
+                function(c) {
+                    // Left alone: if Engine reloads it, it stays where Engine put it (its start); if Engine ignores a load
+                    // of the track already on the deck, nothing moves.
+                    const reloaded = ctx.loadEdges > c.edges
+                    check("dj-same-track-load-left-alone", c.acted && loaded() && (reloaded ? posMs(d) < 1000 : Math.abs(posMs(d) - c.kept) <= 100), "engineReloaded=" + reloaded + " " + trackState(d))
+                })
         } else if (mode === "keeptrace2") {
             // The restore's first seconds on a real Engine, 50 ms apart: position, load, analysis and play/cue signals of
             // deck 4 from the moment the channel is back (to tell Engine's own moves from a DJ's).

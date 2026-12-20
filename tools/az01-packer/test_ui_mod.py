@@ -28225,7 +28225,7 @@ assert.deepEqual(logs, [%s]);
     def test_jump_to_the_cue_after_the_windows_is_the_djs(self):
         self.run_node(self.HOLD + r"""
 an.state = true; an.stateChanged();
-advance(2500);                                 // past the analysis-end window, still within the hold's settle? no: done
+advance(2500);                                 // past the analysis-end window (the hold itself ended 1.2 s after it)
 d1('Track/TrackPosition').unnormalized = 0;
 advance(2000);
 assert.equal(posS(1), 0, 'left at 0:00');
