@@ -349,3 +349,98 @@ func TestStreamOverviewGivesNoReadingForAHelperDownmix(t *testing.T) {
 	execLib(t, lib, `UPDATE PerformanceData SET overviewWaveFormData = ? WHERE trackId = 1`, ov.Compressed)
 	wantMeasured(t, "stereo source", r.resolve(t, lib, "library-stereo", 1), audio)
 }
+
+// Without enginex-avdec, a format the native readers refuse goes to the ffmpeg fallback, which always decodes a
+// mono mix (-ac 1) and reports Channels 1, its output count. Track Gain's own reading of such a file is that mono
+// mix with Stereo=false, so the pass gives no reading: its scaled overview of a loud stream is not written
+// (reason=no-loudness) and Track Gain resolves the row as before the pass (re-check 4 of 5277e90cf). The stand-in
+// ffmpeg answers with the mono mix of a loud stereo source, an IMA ADPCM WAV.
+func TestStreamOverviewGivesNoReadingForAnFFmpegMonoMix(t *testing.T) {
+	r := newStreamGainRig(t)
+	bin := t.TempDir()
+	t.Setenv("ENGINEX_AVDEC", "")
+	t.Setenv("BGX_AVDEC", "")
+	t.Setenv("PATH", bin)
+	if analyzer.FindAVDecBinary() != "" {
+		t.Skip("this host has enginex-avdec in a fixed location")
+	}
+	wav := filepath.Join(t.TempDir(), "loop.wav")
+	writeStreamGainWAV(t, wav, 14, 1)
+	b, err := os.ReadFile(wav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := b[44:]
+	frames := len(pcm) / 4
+	mix := make([]byte, 4*frames)
+	for i := 0; i < frames; i++ {
+		l := float32(int16(binary.LittleEndian.Uint16(pcm[4*i:]))) / 32768
+		rr := float32(int16(binary.LittleEndian.Uint16(pcm[4*i+2:]))) / 32768
+		binary.LittleEndian.PutUint32(mix[4*i:], math.Float32bits((l+rr)/2))
+	}
+	if err := os.WriteFile(filepath.Join(bin, "mix.f32"), mix, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte("#!/bin/sh\nexec /bin/cat '"+filepath.Join(bin, "mix.f32")+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const id, uuid = int64(501), "library-ffmpeg"
+	sha := fmt.Sprintf("%040x", 0xff501)
+	dl := filepath.Join(r.dataRoot, "downloads", "TIDAL")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A stereo IMA ADPCM WAV header: the native readers refuse it, so it reaches ffmpeg.
+	data := append(make([]byte, 4096), sha...)
+	h := make([]byte, 48)
+	copy(h[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(h[4:], uint32(40+len(data)))
+	copy(h[8:16], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(h[16:], 20)
+	binary.LittleEndian.PutUint16(h[20:], 0x11)
+	binary.LittleEndian.PutUint16(h[22:], 2)
+	binary.LittleEndian.PutUint32(h[24:], 44100)
+	binary.LittleEndian.PutUint32(h[28:], 44359)
+	binary.LittleEndian.PutUint16(h[32:], 2048)
+	binary.LittleEndian.PutUint16(h[34:], 4)
+	binary.LittleEndian.PutUint16(h[36:], 2)
+	binary.LittleEndian.PutUint16(h[38:], 2041)
+	copy(h[40:44], "data")
+	binary.LittleEndian.PutUint32(h[44:], uint32(len(data)))
+	audio := filepath.Join(dl, sha+".wav")
+	if err := os.WriteFile(audio, append(h, data...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(r.media, "USB-F", "Engine Library", "Database2", "m.db")
+	writeStreamLib(t, lib, sha, fmt.Sprintf("streaming://TIDAL/Track/%d", id), 250, 2000)
+	execLib(t, lib, `UPDATE Information SET uuid = ?`, uuid)
+
+	before := r.resolve(t, lib, uuid, 1)
+	ov := r.waitPass(t, id, audio)
+	if ov.Samples != int64(frames) {
+		t.Fatalf("the pass read %d frames, the stand-in ffmpeg wrote %d: it did not take the ffmpeg fallback", ov.Samples, frames)
+	}
+	if !ov.Scaled {
+		t.Fatal("test track: its overview is not scaled, so the no-reading rule is not exercised")
+	}
+	if tg, err := analyzer.MeasureFileLoudness(audio, nil); err != nil || tg.Stereo {
+		t.Fatalf("Track Gain's own reading: %+v err=%v, want the mono mix with Stereo=false", tg, err)
+	}
+	if ov.HasLoudness {
+		t.Errorf("the pass offers %+v as Track Gain's reading of ffmpeg's mono mix of a stereo source", ov.Loudness)
+	}
+	fp, err := analyzer.OverviewFileFingerprint(audio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{".ov", ".lufs"} {
+		if _, err := os.Stat(filepath.Join(r.ovDir, fp+ext)); err == nil {
+			t.Errorf("the pass wrote %s%s for ffmpeg's mono mix", fp, ext)
+		}
+	}
+	after := r.resolve(t, lib, uuid, 1)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("Track Gain resolves the row as %+v (loud %+v) after the pass, %+v (loud %+v) before", after, after.loud, before, before.loud)
+	}
+}

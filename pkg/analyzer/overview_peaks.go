@@ -1019,7 +1019,9 @@ func consumePeakStream(ctx context.Context, s MonoStream) (*OverviewPeaks, error
 	if err != nil {
 		return nil, err
 	}
-	bank.loudExact = meta.Channels == 1 // a mono mix of more channels is not Track Gain's stereo reading
+	// A mono mix of more channels is not Track Gain's stereo reading. The ffmpeg fallback forces -ac 1 and reports
+	// that output count, not the source's, so it never gives a reading.
+	bank.loudExact = meta.Channels == 1 && meta.Decoder != "ffmpeg"
 	buf := make([]float32, 4096)
 	return runPeakConsumeLoop(ctx, bank, meta.Format, func() (int, error) {
 		n, err := s.ReadMono(buf)
