@@ -16,7 +16,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/release"
@@ -458,10 +460,33 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 }
 
 // deviceCompatiblePath lists the board's device-tree compatible strings.
-var deviceCompatiblePath = "/sys/firmware/devicetree/base/compatible"
+var deviceCompatiblePath = sysfsCompatiblePath
+
+const sysfsCompatiblePath = "/sys/firmware/devicetree/base/compatible"
+
+// The deck's own device tree does not change while it runs, and deviceCompatible has dozens of callers, several
+// in every answer to the UI pack's poll (about a sixth of its CPU): the sysfs file is read until it gives a
+// value, then that value is kept. A test that points deviceCompatiblePath elsewhere reads its file every time.
+var (
+	deviceCompatibleMu     sync.Mutex
+	deviceCompatibleCached []string
+	readDeviceCompatible   = os.ReadFile
+)
 
 func deviceCompatible() []string {
-	b, err := os.ReadFile(deviceCompatiblePath)
+	path := deviceCompatiblePath
+	if path != sysfsCompatiblePath {
+		return parseCompatible(readDeviceCompatible(path))
+	}
+	deviceCompatibleMu.Lock()
+	defer deviceCompatibleMu.Unlock()
+	if deviceCompatibleCached == nil {
+		deviceCompatibleCached = parseCompatible(readDeviceCompatible(path))
+	}
+	return slices.Clone(deviceCompatibleCached)
+}
+
+func parseCompatible(b []byte, err error) []string {
 	if err != nil {
 		return nil
 	}
