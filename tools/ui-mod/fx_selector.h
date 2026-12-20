@@ -20,24 +20,33 @@
  *  R4 the audio callback renders PX only through the single bound route of
  *     its effect and buffers; otherwise it renders stock at the user's Mix.
  *
- * Handoff between the audio callback and the control (event) thread: one
+ * Handoff between the audio callback and the control (event) threads: one
  * gate word for all selector state (free, audio, or control).
  *  - Every write of a duty word (`native_override`, and `restore_mix` beyond
  *    the worker's mailbox bit), of the binding words a callback renders from,
- *    and every stock Mix call for a carrier with routes happen under the
- *    gate. Those transitions are the sequential state machine above.
+ *    every stock Mix call for a carrier with routes, and every native lookup
+ *    of an owner (carrier, buffers, Rate, FilterCutoff, active effect) happen
+ *    under the gate. Those transitions are the sequential state machine above.
  *  - The audio callback takes the gate (one CAS) for its whole Flanger block,
  *    restores, decides, renders from that state and lets it go (one store).
- *    It never carries out control work, so its steps per block are bounded.
- *    If the gate is held it leaves the block dry (never stock at unity) and
- *    never waits.
- *  - A control operation (claim, normal Mix of an owner with routes, Type
- *    change, owner destruction) waits for the gate and runs under it on its
- *    own thread: at once when no block is in flight (also when the carrier
- *    is not running), otherwise within that block (the callback holds the
- *    gate only inside one Flanger call). Nothing is queued, so nothing can
- *    overflow, be dropped or be left behind, and any number of control
- *    threads are serialized by the same gate.
+ *    It never carries out control work and never waits: if the gate is held
+ *    or a control caller is waiting for it, the block is left dry (never
+ *    stock at unity).
+ *  - A control operation (claim, Mix, Type change, owner destruction) takes a
+ *    ticket, waits for its turn and the gate, then looks up and changes
+ *    state under it on its own thread. While any ticket is outstanding the
+ *    callback does not take the gate, so a caller waits for at most the block
+ *    already in flight plus the control operations ahead of it, in ticket
+ *    order. Nothing is queued: nothing can overflow, be dropped or be left.
+ *  - Deadline: a caller still waiting after SC_PFX_DEADLINE_NS (10 ms; the
+ *    holder is stalled or dead) enters the sticky fault state (sc_pfx_fault_*): PX is
+ *    off until Engine restarts, every gated block is dry, claims are refused
+ *    and counted, and control events act as stock does. No route is changed
+ *    half-way: the late caller never got the gate.
+ *  - Before PX is first selected in the process nothing can name an owner,
+ *    so Mix events forward to stock without the gate, announced in
+ *    `sc_pfx_bypass`; the first selection waits for those to finish (poll
+ *    worker) before any challenge can be sent.
  * The poll worker (sc_pfx_arm) is the one writer outside the gate: it writes
  * the selection words, clears `owner`/`bound` (a re-armed route is never
  * live: its generation changed) and sets the `restore_mix` mailbox; it never
@@ -72,11 +81,49 @@ struct sc_pfx_native {
     float (*bands)(void *owner);                   /* last native FilterCutoff, 0.5 before one */
 };
 enum { SC_PFX_MIX_STOCK = 0, SC_PFX_MIX_CONSUMED = 1, SC_PFX_MIX_UNITY = 2, SC_PFX_MIX_UNITY_HELD = 3,
-       SC_PFX_MIX_STOCK_HELD = 4 };
+       SC_PFX_MIX_STOCK_HELD = 4, SC_PFX_MIX_BYPASS = 5 };
 enum { SC_PFX_FREE = 0, SC_PFX_AUDIO = 1, SC_PFX_CTRL = 2 };       /* gate holder */
 enum { SC_PFX_RESTORE_PENDING = 1 };                                /* `restore_mix` mailbox */
 #define SC_PFX_HOLDER(w) ((w) & 3u)
 static struct sc_pfx_route sc_pfx_routes[SC_PFX_UNITS];
+#define SC_PFX_HAS_TICKETS 1
+static unsigned sc_pfx_gate;                     /* SC_PFX_FREE, SC_PFX_AUDIO or SC_PFX_CTRL */
+static unsigned sc_pfx_next, sc_pfx_serving;     /* control tickets: they differ while a caller holds or waits */
+static unsigned sc_pfx_fault;                    /* sticky: a control caller missed the deadline */
+static unsigned sc_pfx_timeouts, sc_pfx_refused; /* callers that missed it; claims refused in the fault state */
+static unsigned sc_pfx_used;                     /* PX was selected in this process */
+static unsigned sc_pfx_bypass;                   /* Mix events on the stock path from before that, in flight */
+
+/* Control callers and the poll worker, never the Flanger block itself: one
+ * step of a bounded wait. Engine delivers the DSP events on its real-time
+ * render threads (JP21: AudioDuplex and AudioRenderer2-4, SCHED_RR 49), so
+ * this is the only wait on those threads. It normally ends within one
+ * Flanger call (well under 1 ms). Spin briefly, then sleep 20 us per step (a
+ * holder preempted on the same core still finishes). Returns 1 once
+ * SC_PFX_DEADLINE_NS have passed since the first sleep: the holder is
+ * stalled or dead, and the caller enters the fault state. */
+#ifndef SC_PFX_DEADLINE_NS
+#define SC_PFX_DEADLINE_NS 10000000LL
+#endif
+#include <time.h>
+struct sc_pfx_wait { unsigned spins; long long start; };
+static inline long long sc_pfx_now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+static inline int sc_pfx_wait_default(struct sc_pfx_wait *w) {
+    if (++w->spins <= 256) return 0;
+    long long now = sc_pfx_now_ns();
+    if (w->spins == 257) w->start = now;
+    else if (now - w->start > SC_PFX_DEADLINE_NS) return 1;
+    struct timespec pause = { 0, 20000 };
+    nanosleep(&pause, NULL);
+    return 0;
+}
+#ifndef SC_PFX_WAIT_STEP
+#define SC_PFX_WAIT_STEP(w) sc_pfx_wait_default(w)
+#endif
 static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect);
 static inline unsigned sc_pfx_bits(float f) { unsigned n; memcpy(&n, &f, 4); return n; }
 static inline float sc_pfx_float(unsigned n) { float f; memcpy(&f, &n, 4); return f; }
@@ -90,6 +137,15 @@ static inline int sc_pfx_live(const struct sc_pfx_route *r) {
 
 static inline void sc_pfx_select(unsigned unit, unsigned mode) {
     if (unit >= SC_PFX_UNITS || mode > SC_PFX_FLANGER) return;
+    if (mode && !__atomic_load_n(&sc_pfx_used, __ATOMIC_SEQ_CST)) {
+        /* First PX selection (poll worker): from now on Mix events take the
+         * gate. One that took the stock path before may still be forwarding;
+         * let it finish, so no such forward lands after a claim. The handshake
+         * cannot start before this returns (its challenges follow the ack). */
+        __atomic_store_n(&sc_pfx_used, 1, __ATOMIC_SEQ_CST);
+        struct sc_pfx_wait w = { 0, 0 };
+        while (__atomic_load_n(&sc_pfx_bypass, __ATOMIC_SEQ_CST) && !SC_PFX_WAIT_STEP(&w)) {}
+    }
     struct sc_pfx_route *r = &sc_pfx_routes[unit];
     unsigned old = __atomic_load_n(&r->route, __ATOMIC_RELAXED);
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
@@ -497,28 +553,8 @@ static inline struct sc_pfx_route *sc_pfx_enter_input(void *effect, void *buffer
 static inline struct sc_pfx_route *sc_pfx_enter(void *effect, unsigned *mode) { return sc_pfx_enter_input(effect, NULL, mode); }
 static inline void sc_pfx_leave(struct sc_pfx_route *r) { __atomic_store_n(&r->busy, 0, __ATOMIC_RELEASE); }
 
-/* ---- Gate between the audio callback and the control thread -------------- */
-enum { SC_PFX_OP_CLAIM = 1, SC_PFX_OP_TYPE = 3, SC_PFX_OP_DROP = 4 };
-struct sc_pfx_op {
-    unsigned kind, unit, time, bands, gen;
-    void *owner, *handler, *carrier, *a, *b;
-};
-static unsigned sc_pfx_gate;                     /* SC_PFX_FREE, SC_PFX_AUDIO or SC_PFX_CTRL */
+/* ---- Gate between the audio callback and the control threads ------------- */
 static const struct sc_pfx_native *sc_pfx_ops;   /* native operations for callers without them */
-
-#ifndef SC_PFX_EVENT_WAIT
-#include <time.h>
-extern int nanosleep(const struct timespec *, struct timespec *);
-/* Control thread only, while the audio callback holds the gate: it is inside
- * one Flanger call, so spin briefly, then sleep (a preempted audio thread on
- * the same core then still finishes its block and lets the gate go). */
-static inline void sc_pfx_event_wait(unsigned spins) {
-    if (spins < 256) return;
-    struct timespec pause = { 0, 20000 };
-    nanosleep(&pause, NULL);
-}
-#define SC_PFX_EVENT_WAIT(spins) sc_pfx_event_wait(spins)
-#endif
 
 static inline const struct sc_pfx_native *sc_pfx_native_for(const struct sc_pfx_native *n) {
     if (n) {
@@ -536,39 +572,29 @@ static inline int sc_pfx_gate_take(unsigned who) {
 static inline void sc_pfx_gate_release(void) {
     __atomic_store_n(&sc_pfx_gate, SC_PFX_FREE, __ATOMIC_SEQ_CST);
 }
-/* Control thread: wait for the gate. The audio callback holds it only inside
- * one Flanger call and does bounded work there, so this ends within one
- * block; nothing is queued, dropped or left for anyone else. */
-static inline void sc_pfx_gate_wait(void) {
-    for (unsigned spins = 0; !sc_pfx_gate_take(SC_PFX_CTRL); ++spins) SC_PFX_EVENT_WAIT(spins);
-}
 
-/* Under the gate: carry out one control operation. */
-static inline void sc_pfx_run_op(const struct sc_pfx_op *op, const struct sc_pfx_native *n) {
-    switch (op->kind) {
-    case SC_PFX_OP_CLAIM:
-        /* A unit re-armed since its challenge completed waits for its new one. */
-        if (op->unit < SC_PFX_UNITS &&
-            !((__atomic_load_n(&sc_pfx_routes[op->unit].route, __ATOMIC_ACQUIRE) ^ op->gen) & ~7u))
-            sc_pfx_claim_with(op->unit, op->owner, op->handler, op->carrier, op->a, op->b, op->time, op->bands, n);
-        break;
-    case SC_PFX_OP_TYPE:
-        sc_pfx_restore_owner(op->owner, n);
-        sc_pfx_unbind_owner(op->owner);
-        break;
-    case SC_PFX_OP_DROP:
-        sc_pfx_forget_seq(op->owner);
-        break;
-    default:
-        break;
+/* Control thread: take a ticket, wait for its turn and the gate. While the
+ * ticket is outstanding the audio callback leaves the gate alone, so this
+ * waits for at most the block in flight and the callers ahead (in ticket
+ * order). Returns 1 holding the gate; 0 in the fault state, entered here when
+ * the deadline passes (the holder is stalled or dead), or already entered. */
+static inline int sc_pfx_ctrl_acquire(void) {
+    if (__atomic_load_n(&sc_pfx_fault, __ATOMIC_SEQ_CST)) return 0;
+    unsigned ticket = __atomic_fetch_add(&sc_pfx_next, 1, __ATOMIC_SEQ_CST);
+    struct sc_pfx_wait w = { 0, 0 };
+    while (__atomic_load_n(&sc_pfx_serving, __ATOMIC_SEQ_CST) != ticket || !sc_pfx_gate_take(SC_PFX_CTRL)) {
+        if (__atomic_load_n(&sc_pfx_fault, __ATOMIC_SEQ_CST)) return 0;
+        if (SC_PFX_WAIT_STEP(&w)) {
+            __atomic_fetch_add(&sc_pfx_timeouts, 1, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&sc_pfx_fault, 1, __ATOMIC_SEQ_CST);
+            return 0;
+        }
     }
+    return 1;
 }
-
-/* Control thread: wait for the gate, carry the operation out, let go. */
-static inline void sc_pfx_control_op(const struct sc_pfx_op *op, const struct sc_pfx_native *n) {
-    sc_pfx_gate_wait();
-    sc_pfx_run_op(op, n);
-    sc_pfx_gate_release();
+static inline void sc_pfx_ctrl_release(void) {
+    __atomic_store_n(&sc_pfx_gate, SC_PFX_FREE, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&sc_pfx_serving, 1, __ATOMIC_SEQ_CST); /* only the holder advances it */
 }
 
 static inline int sc_pfx_names_any(void *owner) {
@@ -579,77 +605,148 @@ static inline int sc_pfx_names_any(void *owner) {
     return 0;
 }
 
-/* Control thread, the stock MIX dispatcher. Returns SC_PFX_MIX_CONSUMED (a
- * challenge: drop the event), SC_PFX_MIX_STOCK (no route names the owner:
- * forward unchanged), or SC_PFX_MIX_UNITY_HELD / SC_PFX_MIX_STOCK_HELD
- * (forward unity / unchanged under the gate, then sc_pfx_mix_forwarded). A
- * route starts naming an owner only through a claim under the gate. */
+/* ---- Fault state: a control caller missed the deadline -------------------
+ * PX is off until Engine restarts. The audio callback leaves every gated
+ * block dry, whatever the routes say (the stalled holder may be half-way).
+ * Claims are refused (the challenge is consumed, the unit stays stock, the
+ * count is in `sc_pfx_refused`, the poll worker logs the fault). Every other
+ * event acts as stock does and touches only these words, never through a
+ * dead owner: a Mix reaches stock unchanged and the owner's routes drop the
+ * override (stock holds the user's Mix again); a Type change gives the stock
+ * Mix back first; a destroyed owner is forgotten. Nothing dereferences an
+ * owner here. A holder that ever resumes finishes its own operation. */
+static inline int sc_pfx_challenge_bits(unsigned bits) {
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        unsigned generation = __atomic_load_n(&r->challenge_route, __ATOMIC_ACQUIRE);
+        if (generation && (bits == __atomic_load_n(&r->challenge_a, __ATOMIC_RELAXED) ||
+                           bits == __atomic_load_n(&r->challenge_b, __ATOMIC_RELAXED))) return 1;
+    }
+    return 0;
+}
+static inline void sc_pfx_fault_mix(void *owner) {
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
+        if (__atomic_load_n(&sc_pfx_routes[i].native_owner, __ATOMIC_ACQUIRE) == owner) {
+            __atomic_store_n(&sc_pfx_routes[i].native_override, 0, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&sc_pfx_routes[i].restore_mix, 0, __ATOMIC_SEQ_CST);
+        }
+}
+static inline void sc_pfx_fault_type(void *owner, const struct sc_pfx_native *n) {
+    sc_pfx_restore_owner(owner, n); /* whoever clears the override applies the user's Mix, once */
+}
+static inline void sc_pfx_fault_forget(void *owner) {
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) == owner ||
+            __atomic_load_n(&r->native_owner, __ATOMIC_ACQUIRE) == owner) {
+            __atomic_store_n(&r->native_override, 0, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->restore_mix, 0, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->bound, 0, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->owner, NULL, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->native_owner, NULL, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->mix_handler, NULL, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->effect, NULL, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->input_a, NULL, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&r->input_b, NULL, __ATOMIC_SEQ_CST);
+        }
+        if (__atomic_load_n(&r->challenge_owner, __ATOMIC_ACQUIRE) == owner)
+            __atomic_store_n(&r->challenge_owner, NULL, __ATOMIC_RELEASE);
+    }
+}
+
+/* Control thread, the stock MIX dispatcher. Returns:
+ *  SC_PFX_MIX_CONSUMED   a challenge: drop the event;
+ *  SC_PFX_MIX_STOCK      forward unchanged (no owner, or the fault state);
+ *  SC_PFX_MIX_BYPASS     forward unchanged, then sc_pfx_mix_forwarded (PX
+ *                        never selected yet: the announced stock path);
+ *  SC_PFX_MIX_UNITY_HELD / SC_PFX_MIX_STOCK_HELD  forward unity / unchanged
+ *                        under the gate, then sc_pfx_mix_forwarded.
+ * Every lookup of the owner (carrier, buffers, Rate, FilterCutoff, active
+ * effect) happens under the gate: an owner destroyed on another thread was
+ * forgotten before, so nothing binds or calls it. */
 static inline int sc_pfx_mix_dispatch(void *owner, void *handler, float value,
                                       const struct sc_pfx_native *n, struct sc_pfx_route **live) {
     *live = NULL;
+    if (!owner) return SC_PFX_MIX_STOCK;
     n = sc_pfx_native_for(n);
+    __atomic_fetch_add(&sc_pfx_bypass, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&sc_pfx_used, __ATOMIC_SEQ_CST)) return SC_PFX_MIX_BYPASS;
+    __atomic_fetch_sub(&sc_pfx_bypass, 1, __ATOMIC_SEQ_CST);
+    if (!sc_pfx_ctrl_acquire()) {
+        if (sc_pfx_challenge_bits(sc_pfx_bits(value))) {
+            __atomic_fetch_add(&sc_pfx_refused, 1, __ATOMIC_SEQ_CST);
+            return SC_PFX_MIX_CONSUMED;
+        }
+        sc_pfx_fault_mix(owner);
+        return SC_PFX_MIX_STOCK;
+    }
     unsigned claimed;
     if (sc_pfx_challenge_match(owner, value, &claimed)) {
         if (claimed < SC_PFX_UNITS) {
-            struct sc_pfx_op op;
-            memset(&op, 0, sizeof op);
-            op.kind = SC_PFX_OP_CLAIM; op.unit = claimed; op.owner = owner; op.handler = handler;
-            op.gen = __atomic_load_n(&sc_pfx_routes[claimed].route, __ATOMIC_ACQUIRE);
-            op.carrier = n && n->carrier ? n->carrier(owner) : NULL;
-            if (op.carrier && n->inputs) n->inputs(owner, &op.a, &op.b);
-            op.time = sc_pfx_bits(n && n->rate ? n->rate(owner) : 0.5f);
-            op.bands = sc_pfx_bits(n && n->bands ? n->bands(owner) : 0.5f);
-            sc_pfx_control_op(&op, n);
+            struct sc_pfx_route *r = &sc_pfx_routes[claimed];
+            unsigned gen = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
+            void *carrier = n && n->carrier ? n->carrier(owner) : NULL, *a = NULL, *b = NULL;
+            if (carrier && n->inputs) n->inputs(owner, &a, &b);
+            unsigned time = sc_pfx_bits(n && n->rate ? n->rate(owner) : 0.5f);
+            unsigned bands = sc_pfx_bits(n && n->bands ? n->bands(owner) : 0.5f);
+            /* A unit the poll worker re-armed meanwhile waits for its new challenge. */
+            if (!((__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) ^ gen) & ~7u))
+                sc_pfx_claim_with(claimed, owner, handler, carrier, a, b, time, bands, n);
         }
+        sc_pfx_ctrl_release();
         return SC_PFX_MIX_CONSUMED;
     }
-    if (!owner || !sc_pfx_names_any(owner)) return SC_PFX_MIX_STOCK;
+    /* No route names the owner: forwarded under the gate all the same, so a
+     * claim of this owner on another thread cannot slip in before it lands. */
+    if (!sc_pfx_names_any(owner)) return SC_PFX_MIX_STOCK_HELD;
     int active = n && n->carrier_active && n->carrier_active(owner);
-    sc_pfx_gate_wait();
     *live = sc_pfx_mix_event(owner, handler, value, active);
     return *live ? SC_PFX_MIX_UNITY_HELD : SC_PFX_MIX_STOCK_HELD;
 }
-/* After forwarding a *_HELD decision: post-check, then let the gate go. */
+/* After forwarding a *_HELD or BYPASS decision: post-check, let go. */
 static inline void sc_pfx_mix_forwarded(struct sc_pfx_route *live, int forward, const struct sc_pfx_native *n) {
     (void)n;
+    if (forward == SC_PFX_MIX_BYPASS) { __atomic_fetch_sub(&sc_pfx_bypass, 1, __ATOMIC_SEQ_CST); return; }
     if (forward != SC_PFX_MIX_UNITY_HELD && forward != SC_PFX_MIX_STOCK_HELD) return;
     sc_pfx_unity_check(live);
-    sc_pfx_gate_release();
+    sc_pfx_ctrl_release();
 }
 
 /* Control thread, native Type change/switch on `owner`: the stock effect gets
  * its Mix back and the owner's routes are unbound. */
 static inline void sc_pfx_type_change(void *owner, const struct sc_pfx_native *n) {
-    if (!owner || !sc_pfx_names_any(owner)) return;
-    struct sc_pfx_op op;
-    memset(&op, 0, sizeof op);
-    op.kind = SC_PFX_OP_TYPE; op.owner = owner;
-    sc_pfx_control_op(&op, sc_pfx_native_for(n));
+    if (!owner || !__atomic_load_n(&sc_pfx_used, __ATOMIC_SEQ_CST)) return; /* nothing names an owner yet */
+    n = sc_pfx_native_for(n);
+    if (!sc_pfx_ctrl_acquire()) { sc_pfx_fault_type(owner, n); return; }
+    sc_pfx_restore_owner(owner, n);
+    sc_pfx_unbind_owner(owner);
+    sc_pfx_ctrl_release();
 }
 
 /* Control thread, owner destruction: nothing is restored (the stock object is
- * gone). The routes are dropped under the gate before this returns, so no
- * audio block can still call the owner's stock Mix once it is freed. */
+ * gone). Its routes and challenge words are dropped under the gate before
+ * this returns, so no audio block or later claim can still use the owner. */
 static inline void sc_pfx_forget_owner(void *owner) {
-    if (!owner) return;
-    if (!sc_pfx_names_any(owner)) { sc_pfx_forget_seq(owner); return; } /* challenge words only */
-    struct sc_pfx_op op;
-    memset(&op, 0, sizeof op);
-    op.kind = SC_PFX_OP_DROP; op.owner = owner;
-    sc_pfx_control_op(&op, sc_pfx_native_for(NULL));
+    if (!owner || !__atomic_load_n(&sc_pfx_used, __ATOMIC_SEQ_CST)) return;
+    if (!sc_pfx_ctrl_acquire()) { sc_pfx_fault_forget(owner); return; }
+    sc_pfx_forget_seq(owner);
+    sc_pfx_ctrl_release();
 }
 
 /* Audio callback of `effect`, start of a block: take the gate (one CAS),
- * give back pending stock Mix restorations of this carrier, and decide. The returned route renders PX when `render_override`
- * is 1, stock at the user's Mix when 0; NULL without *hold: stock. In all
- * three the gate stays held until sc_pfx_audio_end(). NULL with *hold: the
- * gate is held by the event thread, or the state is ambiguous; the gate is
- * not held, leave the block dry (never stock at unity). */
+ * give back pending stock Mix restorations of this carrier, and decide. The
+ * returned route renders PX when `render_override` is 1, stock at the user's
+ * Mix when 0; NULL without *hold: stock. In all three the gate stays held
+ * until sc_pfx_audio_end(). NULL with *hold: a control caller holds or waits
+ * for the gate, the state is ambiguous, or the fault state; the gate is not
+ * held, leave the block dry (never stock at unity). */
 static inline struct sc_pfx_route *sc_pfx_audio_begin(void *effect, void *buffers, unsigned *mode, int *hold,
                                                       const struct sc_pfx_native *n) {
     *hold = 0;
     *mode = 0;
-    if (!sc_pfx_gate_take(SC_PFX_AUDIO)) { *hold = 1; return NULL; }
+    if (__atomic_load_n(&sc_pfx_fault, __ATOMIC_SEQ_CST) ||
+        __atomic_load_n(&sc_pfx_next, __ATOMIC_SEQ_CST) != __atomic_load_n(&sc_pfx_serving, __ATOMIC_SEQ_CST) ||
+        !sc_pfx_gate_take(SC_PFX_AUDIO)) { *hold = 1; return NULL; }
     n = sc_pfx_native_for(n);
     sc_pfx_restore_pending(effect, n);
     struct sc_pfx_route *found = NULL;

@@ -26,7 +26,7 @@ The original beat choices, verified through the native BEAT actions and paramete
 
 **PX Time/Rate uses relative positions, not beat synchronization.** The original beat labels on the screen/OLED remain unchanged and indicate the selected relative position for PX; they do not describe the PX delay in beats. For example, the existing echo delay spans 4800–43200 samples (50–450 ms at 96 kHz), while Slip Roll and Space retain their own existing timing ranges. Accurate BPM synchronization, matching displayed beat values to actual PX durations and revising the delay buffers, is a follow-up for 5.3.0.5.
 
-A timeout can still race a command already being processed: expiry and removal prevent unread stale requests, but do not prove cancellation after the worker has begun applying a reused route. A complete two-phase commit is deferred. The native destructor hook waits for the selector gate (below) and drops the owner's routes under it before it returns, so no audio block can still call that owner's stock Mix target once it is freed; whether Engine ever destroys a ChannelDJFx while its own audio thread renders it is outside this hook.
+A timeout can still race a command already being processed: expiry and removal prevent unread stale requests, but do not prove cancellation after the worker has begun applying a reused route. A complete two-phase commit is deferred. The native destructor hook waits for the selector gate (below) and drops the owner's routes and challenge words under it before it returns, so no audio block or later claim can still use that owner once it is freed (past the 10 ms deadline it clears them without the gate, in the fault state); whether Engine ever destroys a ChannelDJFx while its own audio thread renders it is outside this hook.
 
 ## Route state machine (#502)
 
@@ -52,34 +52,62 @@ Rules, checked after every step by `test_route_state_matrix`:
 | Owner destroyed (event) | All words naming it are cleared without calling it; an open handshake of a unit stays open for the next owner |
 | Off/on (event) | Reset epoch only |
 
-### Gate between the audio callback and the control thread
+### Gate between the audio callback and the control threads
 
-The table above is per whole event, and every transition in it runs whole: one gate word (`sc_pfx_gate`: free, audio or control) serializes all selector state between the audio callback and the event thread. There is no queue.
+The table above is per whole event, and every transition in it runs whole: one gate word (`sc_pfx_gate`: free, audio or control) serializes all selector state between the audio callback and the control threads. There is no queue.
 
-- The audio callback takes the gate with one CAS for its whole Flanger block (`sc_pfx_audio_begin` ... `sc_pfx_audio_end`). Under it, it gives back pending stock Mix restorations of its carrier, decides and renders, then lets the gate go with one store. It never carries out control work, so its steps per block are bounded (the explorer asserts at most 256 atomic steps). If the gate is held, the block is left dry, never stock at the unity Mix, and the callback never waits.
-- A control operation waits for the gate and runs under it on its own thread. The operations are a claim (`sc_pfx_mix_dispatch`), a normal Mix event on an owner that has routes (forwarded to stock under the gate, then `sc_pfx_mix_forwarded`), a Type change (`sc_pfx_type_change`) and owner destruction (`sc_pfx_forget_owner`).
-  - When no block is in flight it runs at once, including when the carrier is not running.
-  - Otherwise it runs within that block: the callback holds the gate only inside one Flanger call and does bounded work there.
-  - The wait spins briefly, then sleeps 20 µs at a time, so an audio thread preempted on the same core still finishes its block.
-- Nothing is queued, so nothing can overflow, be dropped or be left for anyone else, and owner destruction always completes its drop before the owner is freed. The event thread does the owner lookups itself, while the owner is alive. Any number of control threads are serialized by the same gate.
-- The poll worker (`sc_pfx_arm`) is the one writer outside the gate. It writes the selection words, clears `owner`/`bound` (a re-armed route is never live, because its generation changed) and sets the `restore_mix` mailbox bit; it never writes `native_override` and never calls stock Mix. A mailbox bit left after the override went back is stale and harmless.
-- Engine renders the carriers on its one audio thread; were a second one to contend for the gate, its block would render dry, never wrong.
+**Which threads.** On a JP21 Engine in the sandbox (round 8 evidence), Engine delivers the DSP events on its real-time render threads (SCHED_RR 49):
+- the Flanger's own Mix and FilterCutoff on AudioDuplex, the thread that renders that Flanger;
+- Type change, Enable and Turn on/off on AudioDuplex and on AudioRenderer2-4, once per channel.
+
+So the control side runs on real-time threads, and the gate wait below is the only wait on them.
+
+- **Audio side.** The callback takes the gate with one CAS for its whole Flanger block (`sc_pfx_audio_begin` ... `sc_pfx_audio_end`). Under it, it gives back pending stock Mix restorations of its carrier, decides and renders, then lets the gate go with one store.
+  - It never carries out control work, so its steps per block are bounded (the explorer asserts at most 256 atomic steps).
+  - It never waits. If the gate is held, a control caller is waiting for it, or the fault state is set, the block is left dry, never stock at the unity Mix.
+- **Control side.** A control operation takes a ticket (`sc_pfx_next`), waits for its turn (`sc_pfx_serving`) and the gate, then looks up and changes state under the gate on its own thread. The operations are a claim and a Mix (`sc_pfx_mix_dispatch`, forwarded to stock under the gate, then `sc_pfx_mix_forwarded`), a Type change (`sc_pfx_type_change`) and owner destruction (`sc_pfx_forget_owner`).
+  - **Handoff.** While any ticket is outstanding the callback does not take the gate. A caller therefore waits for at most the block already in flight (one Flanger call) plus the control operations ahead of it, served in ticket order; repeated blocks cannot pass it.
+  - **Waiting.** The wait spins briefly, then sleeps 20 µs at a time (a holder preempted on the same core still finishes). Nothing is queued, so nothing can overflow, be dropped or be left behind.
+  - **Gate first.** Every lookup of the owner (carrier, buffers, Rate, FilterCutoff, active effect) and every route change happens under the gate, so an owner destroyed on another control thread was forgotten first: nothing binds it, looks it up or calls it later.
+  - **Mix of an unnamed owner.** A Mix of an owner no route names is also forwarded under the gate, so a claim of that owner on another thread cannot land in between.
+- **Deadline and fault state.** A caller still waiting after `SC_PFX_DEADLINE_NS` (10 ms) means the holder is stalled or dead. It enters the sticky fault state (`sc_pfx_fault`; `sc_pfx_timeouts` counts the late callers). PX is off until Engine restarts:
+  - every gated Flanger block is dry, whatever the routes say;
+  - claims are refused (consumed, the unit stays stock, `sc_pfx_refused`);
+  - every other event acts as stock does: a Mix reaches stock unchanged and the owner's routes drop the override, a Type change gives the stock Mix back first, and a destroyed owner's route words are cleared without calling it;
+  - the poll worker logs the fault once; the late caller itself never logs.
+
+  No route is changed half-way, because the late caller never got the gate. The stalled holder, if it ever resumes, finishes its own block or operation with what it read.
+- **Before the first PX selection.** Before PX is first selected in the process nothing can name an owner, so a Mix forwards to stock without the gate, announced in `sc_pfx_bypass`. The first selection (`sc_pfx_select`, poll worker) waits until no such forward is in flight before the handshake can start. Stock-only use therefore never meets the gate from the control side.
+- **Lock-free writers.** The poll worker (`sc_pfx_arm`) is the one writer outside the gate. It writes the selection words, clears `owner`/`bound` (a re-armed route is never live, because its generation changed) and sets the `restore_mix` mailbox bit; it never writes `native_override` and never calls stock Mix. A mailbox bit left after the override went back is stale and harmless. The parameter setters (Rate, Parameter, FilterCutoff) store one parameter word into routes already naming the owner, without the gate; they never dereference the owner or call stock.
+- **Trade-off.** Once PX has been used, a control operation on any owner briefly holds the gate (a few microseconds). A Flanger block that starts in that window plays dry.
 
 `test_px_interleave` (in `test_pioneer_selector.c`) explores the protocol:
-- **Threads:** an audio coroutine runs one `hook_flanger` block; a control coroutine runs one control event, or every ordered pair, from 22 events. Every atomic operation (`__atomic_*`) and the block's render points are scheduling points.
+- **Threads:** an audio coroutine runs one or more `hook_flanger` blocks; one or two control coroutines run event programs. Every atomic operation (`__atomic_*`) and the block's render points are scheduling points; a control wait step is a free switch to the next thread.
 - **Coverage:**
-  - from the 8 matrix seeds, every schedule with at most one preemption, both threads starting first;
-  - a release window with only the gate word as scheduling point and up to six preemptions;
-  - an event thread that keeps operating during the block (three 8-event programs);
-  - a block stalled for longer than any bounded spin while 66 events arrive.
+  - from the 8 matrix seeds, every schedule with at most one preemption for each of 22 control events and every ordered pair, every thread starting first;
+  - a release window with only the gate and ticket words as scheduling points and up to six preemptions;
+  - a control thread that keeps operating during the block (three 8-event programs);
+  - a waiter against an audio thread running four blocks, with up to three preemptions at the gate words;
+  - two control threads, among them a claim, a Mix, a Type change and an alias claim each against a destroy, two waiters on one owner and on two owners, and the first PX selection against a stock-path Mix;
+  - a block stalled past the deadline while 66 events, a claim, a destroy, or two control callers wait.
 - **Checks:**
   - PX only over the unity carrier, stock never at unity;
-  - no stock Mix change on a PX-involved carrier in flight;
-  - no call into a destroyed owner;
+  - no stock Mix change on a PX-involved carrier in flight (outside the fault state);
+  - no lookup in or call into a destroyed owner, and no route naming a destroyed owner, carrier or handler;
   - at most 256 atomic steps per audio block;
-  - nothing held at the end;
+  - at most one block passes a waiting caller, and every wait stays within the deadline unless the block is stalled;
+  - nothing held or waiting at the end;
   - then sequential callbacks plus the rules R1–R4 and the stock-Mix model (every event applied, including the last Mix value).
-- **Result:** against the previous queue version (`16179bc94`) it fails both the per-block step bound and the lost operation; against the per-route tokens (`2cdeb4179`) it fails each REVIEW-GPT-4 finding; against the gate without a queue it passes. `test_route_interleavings` runs the named cases on the same coroutines, and `test_route_handoff_stress` runs real threads under TSan.
+- **Result:**
+  - Against the previous gate (`e6ea0a58d`) it fails:
+    - the unbounded wait;
+    - a waiter passed by more than one block;
+    - the claim against a destroy, which binds and looks up the dead owner;
+    - the first selection against a stock-path Mix, which breaks R2.
+  - Against `16179bc94` and `2cdeb4179` it fails the earlier reviews' findings.
+  - Against the current gate it passes.
+
+  `test_route_interleavings` runs the named cases on the same coroutines, and `test_route_handoff_stress` runs one audio and two control threads under TSan.
 
 Same-unit PX -> stock Flanger -> PX with no block in between therefore keeps the unity carrier and renders the new mode at once (before, the callback restored the stock Mix under the bound route); when a block runs in between, it gives the Mix back first (the unit was stock for that block) and the claim runs when the block ends. PX on unit A -> PX on unit B of the same owner moves the duty (before, the old alias's override was dropped without restoring and stock Flanger played at full wet until B's activation Mix). PX -> stock still restores the user's Mix on the next callback.
 

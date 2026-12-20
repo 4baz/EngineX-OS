@@ -2849,6 +2849,13 @@ static void fx_selector_poll_mode(int check_req) {
             }
         }
     }
+    static int fault_logged;
+    if (!fault_logged && __atomic_load_n(&sc_pfx_fault, __ATOMIC_ACQUIRE)) {
+        fault_logged = 1; /* the late caller never logs: it runs on a real-time render thread */
+        fprintf(stderr, "engine-ui-hook: PX selector gate missed its deadline (timeouts=%u): PX off until Engine "
+                "restarts, Flanger blocks dry, claims refused (refused=%u)\n",
+                __atomic_load_n(&sc_pfx_timeouts, __ATOMIC_ACQUIRE), __atomic_load_n(&sc_pfx_refused, __ATOMIC_ACQUIRE));
+    }
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         unsigned bound = __atomic_load_n(&sc_pfx_routes[i].bound, __ATOMIC_ACQUIRE);
         if (bound && bound != last_bound[i])
@@ -4563,7 +4570,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                 struct sc_pfx_route *live;
                 int forward = sc_pfx_mix_dispatch(owner, handler, value, &px_native, &live);
                 if (forward == SC_PFX_MIX_CONSUMED) return;
-                if (forward == SC_PFX_MIX_STOCK_HELD) {
+                if (forward == SC_PFX_MIX_STOCK_HELD || forward == SC_PFX_MIX_BYPASS) {
                     ((dsp_event_fn)dsp_originals[slot])(handler, event);
                     sc_pfx_mix_forwarded(live, forward, &px_native);
                     return;
@@ -4660,10 +4667,11 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
     }
     int channels = (int)(uintptr_t)output; /* verified JP07/JC11 5.3.0 only */
     {
-        // The selector gate is held for the whole block: queued control
-        // operations and deferred stock-Mix restorations run first, on this
-        // DSP thread (never the polling worker), and nothing changes the
-        // carrier's stock Mix until the block ends.
+        // The selector gate is held for the whole block: deferred stock-Mix
+        // restorations run first, on this DSP thread (never the polling
+        // worker), and nothing changes the carrier's stock Mix until the block
+        // ends. A control caller holding or waiting for the gate, or the
+        // fault state, leaves the block dry; this thread never waits.
         unsigned mode;
         int hold = 0, gated = channels == 2 && input && input[0] && input[1];
         struct sc_pfx_route *r = gated ? sc_pfx_audio_begin(self, (void *)input, &mode, &hold, &px_native) : NULL;
