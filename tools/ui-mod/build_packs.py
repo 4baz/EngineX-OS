@@ -6570,12 +6570,17 @@ SERVICES_MAIN = """
 	// becomes a JS object/GC root; retain all spellings for live language switching.
 	readonly property var scDicts: (@DICTS@)
 	readonly property var scDict: JSON.parse(scDicts[scLang] || scDicts.en)
-	function scT(s) { return scDict[s] || s }
+	// A spelling this pack bakes where the English is not unique (设备 is Device and Devices) reads as the row it was baked from.
+	readonly property var scPrefer: (@PREFER@)
+	function scT(s) { const k = scPrefer[s]; return scDict[k === undefined ? s : k] || s }
 	// Translated literals reach this through Math.scI18n: ids here are not visible from every file.
+	// t(baked, english): the English row, given where the baked spelling alone could be read as another row.
+	// pick({lang: text}): a template literal (`Version: ${version}`) in each language.
 	QtObject {
 		id: scI18n
 		readonly property bool passthrough: root.scLang === "@LANG@"
-		function t(s) { return passthrough ? s : root.scT(s) }
+		function t(s, k) { return passthrough ? s : root.scT(k === undefined ? s : k) }
+		function pick(o) { return passthrough || o[root.scLang] === undefined ? o["@LANG@"] : o[root.scLang] }
 	}
 	// Evaluated while this file's bindings are enabled, before any Loader below creates its content.
 	readonly property bool scI18nShared: { Math.scI18n = scI18n; return true }
@@ -17261,7 +17266,12 @@ def edits(dev: bool):
             # Fit Device Library beside the Chinese action. Longer titles keep stock elision and focus scrolling.
             ('id: headerFont\n                    pointSizeF: 26\n',
              'id: headerFont\n                    pointSizeF: breadcrumbView.scHeaderRightInset > 0 ? 22 : 26\n'),
-            ("text: breadcrumbViewHeader.title\n", 'text: ["My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'),
+            # Engine's own English names of a list root (Collection, History, the streaming roots) are shown in the deck's language;
+            # a crate's own name is not. The list sits outside the `text:` line: translate() turns a text line's literals into the
+            # pack's language, and the English title never matched them, so a Chinese deck showed these titles in English.
+            ("text: breadcrumbViewHeader.title\n",
+             'readonly property string scTitle: ["Collection", "History", "My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'
+             "                text: scTitle\n"),
         ],
         v + "BrowseView/Components/Files.qml": [
             ('import "BreadcrumbView"\n', 'import "BreadcrumbView"\nimport EngineOS.UI.Style 1.0\n'),
@@ -23330,8 +23340,31 @@ def encoded_dicts(rows):
             to = en if lang == "en" else t[lang]
             for spelling in (en, t["zh-Hans"], t["zh-Hant"], t["es"]):
                 d[spelling] = to
+                if "\\n" in spelling:
+                    # QML reads the literal "a\nb" as a line break, so a live lookup asks with one.
+                    d[spelling.replace("\\n", "\n")] = to.replace("\\n", "\n")
         result[lang] = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
     return result
+
+
+def spelling_of(rows, en, lang):
+    return en if lang == "en" else rows[en][lang]
+
+
+def keyed_rows(rows):
+    """Per language, the English rows whose spelling in that language does not lead back to them through the dictionaries
+    (Device and Devices are both 设备; the last row wins the lookup). A live literal of such a row carries its English, and a
+    baked value of it (a ListElement) is named in the pack's scPrefer."""
+    resolved = {lang: json.loads(text) for lang, text in encoded_dicts(rows).items()}
+    for en in rows:
+        for lang in LANGUAGES:
+            if resolved[lang].get(en) != spelling_of(rows, en, lang):
+                raise SystemExit(f"i18n.tsv: the English {en!r} is another row's spelling and reads as {resolved[lang].get(en)!r} in {lang}")
+    out = {}
+    for lang in LANGUAGES:
+        out[lang] = frozenset(en for en in rows if any(
+            resolved[m].get(spelling_of(rows, en, lang)) != spelling_of(rows, en, m) for m in LANGUAGES))
+    return out
 
 
 def detect_build_tag(explicit=None, release=False):
@@ -23380,8 +23413,9 @@ def detect_build_tag(explicit=None, release=False):
     return f"{track} {sha}"
 
 
-def render_language(text, lang, dicts, build_tag=""):
+def render_language(text, lang, dicts, build_tag="", prefer=None):
     return (text.replace("@DICTS@", json.dumps(dicts, ensure_ascii=False))
+            .replace("@PREFER@", json.dumps(prefer or {}, ensure_ascii=False, sort_keys=True))
             .replace("@LANG@", lang)
             .replace("@BUILD_TAG@", json.dumps(build_tag)))
 
@@ -23401,26 +23435,43 @@ def compared_strings(qrc: Path):
     return found
 
 
-def live_literal(t):
+def live_literal(t, key=None):
     """A literal that follows scLang at run time. EmbeddedMain's ids are not visible from
     every file, but the engine's Math object is (Qt refuses new properties): EmbeddedMain hangs scI18n on it (see SERVICES_MAIN). Before
     that, or if it never happens, the baked text shows."""
-    t = json.dumps(t, ensure_ascii=False)
-    return f'(Math.scI18n ? Math.scI18n.t({t}) : {t})'
+    t = json.dumps(t.replace("\\n", "\n"), ensure_ascii=False)
+    if key is None:
+        return f'(Math.scI18n ? Math.scI18n.t({t}) : {t})'
+    return f'(Math.scI18n ? Math.scI18n.t({t}, {json.dumps(key.replace(chr(92) + "n", chr(10)), ensure_ascii=False)}) : {t})'
 
 
-def translate(text, table, skip, live=False):
+def live_template(en, baked, rows):
+    """A template literal (`Version: ${version}`) that follows scLang: each language's template, picked at run time."""
+    alts = ", ".join(f'"{lang}": `{spelling_of(rows, en, lang)}`' for lang in LANGUAGES)
+    return f'(Math.scI18n ? Math.scI18n.pick({{{alts}}}) : `{baked}`)'
+
+
+def translate(text, table, skip, live=False, keyed=frozenset(), rows=None, prefer=None):
+    """keyed: rows whose baked spelling is ambiguous (keyed_rows); rows: i18n.tsv, for live template literals; prefer: collects
+    {baked spelling: English row} of the ambiguous values that must stay baked (a ListElement) for the pack's scPrefer."""
     # ListElement values must be constants, so lines inside such a block keep static text.
     in_element = 0
     static = False
+
+    def baked(s):
+        if prefer is not None and s in keyed:
+            prefer.setdefault(table[s], s)
+        return table[s]
 
     def literal(m):
         s, q = (m.group(1), '"') if m.group(1) is not None else (m.group(2), "`")
         if s not in table or s in skip:
             return m.group(0)
         if live and not static and "${" not in s:
-            return live_literal(table[s])
-        return f"{q}{table[s]}{q}"
+            return live_literal(table[s], s if s in keyed else None)
+        if live and not static and q == "`" and rows is not None and s in rows:
+            return live_template(s, table[s], rows)
+        return f"{q}{baked(s)}{q}"
     out = []
     for line in text.split("\n"):
         static = in_element > 0 or "ListElement" in line
@@ -23432,7 +23483,12 @@ def translate(text, table, skip, live=False):
         else:
             b = BARE_LITERAL.match(line)
             if b and b.group(2) in table and b.group(2) not in skip:
-                line = f'{b.group(1)}"{table[b.group(2)]}"{b.group(3)}'
+                s = b.group(2)
+                # A branch value `;("text")` or a prompt's `message:\n  "text",` is an expression: live like a text line.
+                if live and not static:
+                    line = f'{b.group(1)}{live_literal(table[s], s if s in keyed else None)}{b.group(3)}'
+                else:
+                    line = f'{b.group(1)}"{baked(s)}"{b.group(3)}'
         out.append(line)
     return "\n".join(out)
 
@@ -23677,16 +23733,20 @@ def main():
     rows = load_dict()
     skip = compared_strings(a.qrc)
     dicts = encoded_dicts(rows)
+    keyed = keyed_rows(rows)
     for lang in LANGUAGES:
         table = {en: (en if lang == "en" else t[lang]) for en, t in rows.items()}
         files = dict(base)
+        prefer = {}
+        # Every translated file follows the deck's Language row at run time (UIKit's library sidebar and search screen too):
+        # a literal baked in the pack's language would stay in it until Engine restarts.
         for f, rel in translated_qml(a.qrc):
             source = files.get(rel) or f.read_text(encoding="utf-8", errors="strict")
-            changed = translate(source, table, skip, live=rel.startswith(ROOT) or rel in TRANSLATED_FILES)
+            changed = translate(source, table, skip, live=True, keyed=keyed[lang], rows=rows, prefer=prefer)
             if changed != source:
                 files[rel] = changed
         for rel, text in files.items():
-            text = render_language(text, lang, dicts, build_tag)
+            text = render_language(text, lang, dicts, build_tag, prefer)
             target = a.out / lang / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
