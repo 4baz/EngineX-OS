@@ -257,23 +257,65 @@ static void test_routes(void) {
     sc_pfx_select(0, 0);
 }
 
-static void test_shared_carrier_aliases(void) {
-    int owner, effect, buffers[2];
-    unsigned mode = 0;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
-    sc_pfx_select(0, 1);
-    sc_pfx_select(1, 2);
-    __atomic_store_n(&sc_pfx_routes[0].input_a, &buffers[0], __ATOMIC_RELEASE);
-    __atomic_store_n(&sc_pfx_routes[0].input_b, &buffers[1], __ATOMIC_RELEASE);
-    CHECK(sc_pfx_bind(0, &owner, &effect));
-    __atomic_store_n(&sc_pfx_routes[1].input_a, &buffers[0], __ATOMIC_RELEASE);
-    __atomic_store_n(&sc_pfx_routes[1].input_b, &buffers[1], __ATOMIC_RELEASE);
-    CHECK(sc_pfx_bind(1, &owner, &effect));
-    CHECK(!__atomic_load_n(&sc_pfx_routes[0].bound, __ATOMIC_ACQUIRE));
-    struct sc_pfx_route *r = sc_pfx_enter_input(&effect, &buffers[0], &mode);
-    CHECK(r == &sc_pfx_routes[1] && mode == 2);
+static void mix_challenge_loop(unsigned unit, unsigned mode, void *owner, void *effect,
+                               void *input_a, void *input_b) {
+    unsigned a = 0x35800000u | unit, b = 0x36000000u | unit;
+    CHECK(!sc_pfx_arm(unit, mode, a, b));
+    CHECK(sc_pfx_challenge(owner, sc_pfx_float(a)));
+    CHECK(sc_pfx_challenge(owner, sc_pfx_float(b)));
+    /* This is the production MIX-challenge loop in engine_ui_hook.c. */
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
+        __atomic_store_n(&r->input_a, input_a, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->input_b, input_b, __ATOMIC_RELEASE);
+        CHECK(sc_pfx_bind(i, owner, effect));
+    }
+}
+
+static void check_only_route(unsigned keep, unsigned mode, void *owner, void *effect, void *input) {
+    (void)owner;
+    unsigned seen = 0;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        unsigned bound = __atomic_load_n(&sc_pfx_routes[i].bound, __ATOMIC_ACQUIRE);
+        if (bound) {
+            CHECK(i == keep && (bound & 7) == mode);
+            ++seen;
+        }
+    }
+    CHECK(seen == 1);
+    unsigned got = 0;
+    struct sc_pfx_route *r = sc_pfx_enter_input(effect, input, &got);
+    CHECK(r == &sc_pfx_routes[keep] && got == mode);
     if (r) sc_pfx_leave(r);
-    puts("test_shared_carrier_aliases PASS");
+    CHECK(!__atomic_load_n(&sc_pfx_routes[keep].restore_mix, __ATOMIC_ACQUIRE));
+}
+
+static void test_shared_carrier_aliases(void) {
+    static const unsigned increasing[] = {0, 1, 2, 3, 4, 5};
+    static const unsigned decreasing[] = {5, 4, 3, 2, 1, 0};
+    static const unsigned reselect[] = {0, 2, 4, 1, 3, 5, 2};
+    int owner, effect, buffers[2];
+    const unsigned *orders[] = {increasing, decreasing, reselect};
+    const unsigned lengths[] = {6, 6, 7};
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+        for (unsigned n = 0; n < lengths[pass]; ++n) {
+            unsigned unit = orders[pass][n], mode = (n % SC_PFX_FLANGER) + 1;
+            if (n) {
+                unsigned old = orders[pass][n - 1];
+                __atomic_store_n(&sc_pfx_routes[old].native_override, 1, __ATOMIC_RELEASE);
+                __atomic_store_n(&sc_pfx_routes[old].restore_mix, 1, __ATOMIC_RELEASE);
+            }
+            mix_challenge_loop(unit, mode, &owner, &effect, &buffers[0], &buffers[1]);
+            check_only_route(unit, mode, &owner, &effect, &buffers[0]);
+            for (unsigned i = 0; i < SC_PFX_UNITS; ++i) if (i != unit) {
+                CHECK(!__atomic_load_n(&sc_pfx_routes[i].native_override, __ATOMIC_ACQUIRE));
+                CHECK(!__atomic_load_n(&sc_pfx_routes[i].restore_mix, __ATOMIC_ACQUIRE));
+            }
+        }
+    }
+    puts("test_shared_carrier_aliases PASS (increasing,decreasing,reselect,mix-restore)");
 }
 
 static void test_null_owner(void) {

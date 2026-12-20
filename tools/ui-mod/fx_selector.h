@@ -59,6 +59,31 @@ static inline int sc_pfx_arm(unsigned unit, unsigned mode, unsigned a, unsigned 
     return 0;
 }
 
+/* A native ChannelDJFx owner is one audio path even when several physical FX
+ * units expose it. Once a new challenge completes, make that route the only
+ * owner-visible route before the MIX handler walks the route table. This keeps
+ * the existing handler loop safe in either unit order. A retired alias must
+ * not restore stock Mix: the new route still owns the same carrier. */
+static inline void sc_pfx_retire_owner_aliases(unsigned keep, void *owner) {
+    if (!owner) return;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        if (i == keep) continue;
+        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
+        __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->native_override, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->bound, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->owner, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->native_owner, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->effect, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->input_a, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->input_b, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->mix_handler, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->challenge_route, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->challenge_owner, NULL, __ATOMIC_RELEASE);
+    }
+}
+
 /* Two exact float challenges below a MIDI detent identify a unit's native
  * ChannelDJFx owner. Both must arrive on the same owner in the same generation.
  * Consumed messages never reach stock Mix, so the handshake cannot duck audio. */
@@ -77,6 +102,7 @@ static inline int sc_pfx_challenge(void *owner, float value) {
             void *first = __atomic_load_n(&r->challenge_owner, __ATOMIC_ACQUIRE);
             if (first == owner) {
                 __atomic_store_n(&r->owner, owner, __ATOMIC_RELEASE);
+                sc_pfx_retire_owner_aliases(i, owner);
                 __atomic_store_n(&r->challenge_route, 0, __ATOMIC_RELEASE);
             }
             return 1; /* An out-of-order challenge also must not touch stock Mix. */
@@ -115,8 +141,8 @@ static inline void sc_pfx_drop_shared_aliases(unsigned unit, void *owner, void *
             __atomic_load_n(&r->effect, __ATOMIC_ACQUIRE) != effect ||
             __atomic_load_n(&r->input_a, __ATOMIC_ACQUIRE) != input_a ||
             __atomic_load_n(&r->input_b, __ATOMIC_ACQUIRE) != input_b) continue;
-        if (__atomic_load_n(&r->native_override, __ATOMIC_ACQUIRE))
-            __atomic_store_n(&r->restore_mix, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->native_override, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&r->challenge_route, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&r->challenge_owner, NULL, __ATOMIC_RELEASE);
         __atomic_store_n(&r->bound, 0, __ATOMIC_RELEASE);
