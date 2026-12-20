@@ -19902,10 +19902,14 @@ def edits(dev: bool):
          '    readonly property var scFineDeckProp: scDeckIdx > 0 ? Planck.getProperty("/GUI/Scripted/EngineXFineTempoDeck" + scDeckIdx) : null\n'
          '    readonly property real scFineDeckVal: scFineDeckProp && scFineDeckProp.translator ? scFineDeckProp.translator.value : 0\n'
          '    TextMetrics { id: scRangeWorstMetrics; font: speedRangeText.font; text: "\\u00b1100" }\n'
-         '    TextMetrics { id: scFineRangeWorstMetrics; font: speedRangeText.font; text: "FINE \\u00b18%" }\n'
+         # "FINE ±N%" can show only where Fine Tempo Mode exists (the Mixstream boards: hasNHFx, as scFineTempoSupported), so only there
+         # does the range keep its width; elsewhere the slot is the "±100" one and the deck header row keeps that room (photo 2026-12-20:
+         # the 2-deck pitch % cut at the pane edge on PRIME 4 / 4+ / SC LIVE 4).
+         '    readonly property bool scFineTempoBoard: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx !== undefined ? !!Config.audio.fx.hasNHFx : (typeof Config !== "undefined" && Config && Config.device ? ["NH08", "NH08S", "NH10"].indexOf(String(Config.device.name)) >= 0 : false)\n'
+         '    TextMetrics { id: scFineRangeWorstMetrics; font: speedRangeText.font; text: scFineTempoBoard ? "FINE \\u00b18%" : "" }\n'
          '    TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }\n'
-         '    Binding { target: speedRangeText; property: "text"; when: scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "FINE 0" : ("FINE \\u00b1" + (typeof root !== "undefined" && root ? root.scFineTempoRange : 4) + "%") }\n'
-         '    Binding { target: speedRangeText; property: "color"; when: scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "#ffb020" : "#4cd964" }\n\n'
+         '    Binding { target: speedRangeText; property: "text"; when: scFineTempoBoard && scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "FINE 0" : ("FINE \\u00b1" + (typeof root !== "undefined" && root ? root.scFineTempoRange : 4) + "%") }\n'
+         '    Binding { target: speedRangeText; property: "color"; when: scFineTempoBoard && scFineDeckVal > 0; value: scFineDeckVal < 0.5 ? "#ffb020" : "#4cd964" }\n\n'
          "    Text {\n        id: speedRangeText\n"),
         ("        Layout.minimumWidth: speedRangeTextWidth\n",
          "        Layout.minimumWidth: speedRangeTextWidth > 0 ? speedRangeTextWidth : Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width), Math.ceil(scFineRangeWorstMetrics.width))\n"
@@ -19916,7 +19920,10 @@ def edits(dev: bool):
     ]
     scaled[performance] += [
         ("        Layout.fillWidth: true\n        Layout.preferredHeight: 24\n        Layout.maximumWidth: 200\n        Layout.leftMargin: 24\n        Layout.rightMargin: 24\n",
-         "        Layout.fillWidth: false\n        Layout.preferredHeight: 24\n        Layout.minimumWidth: 164\n        Layout.preferredWidth: 164\n        Layout.maximumWidth: 164\n        Layout.leftMargin: 6\n        Layout.rightMargin: 6\n"),
+         # LEAD keeps its 164 px wherever the row has the room; where it has not (UI Scale above 100 % on the 2-deck all-in-ones) it gives
+         # way down to 88 px the stock way (stock: fillWidth, up to 200), so the pitch % and every other item keep theirs. Its width
+         # depends only on the pane (every other item of the row has a fixed width), so it never changes while a deck plays.
+         "        Layout.fillWidth: true\n        Layout.preferredHeight: 24\n        Layout.minimumWidth: 88\n        Layout.preferredWidth: 164\n        Layout.maximumWidth: 164\n        Layout.leftMargin: 6\n        Layout.rightMargin: 6\n"),
         ("                Layout.leftMargin: 24\n                Layout.rightMargin: 12\n",
          "                Layout.leftMargin: 4\n                Layout.rightMargin: 4\n"),
         ("                target: softTakeoverIndicators\n                Layout.rightMargin: 32\n",
@@ -19947,8 +19954,11 @@ def edits(dev: bool):
         ("                spacing: 16\n                visible: deckTrackDataContent.songLoaded\n", "                spacing: 2\n                visible: deckTrackDataContent.songLoaded\n"),
         ("                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 72\n", "                    Layout.fillWidth: false\n                    Layout.alignment: Qt.AlignLeft\n                    Layout.preferredWidth: 52\n"),
         ("                    textFont: Style.fontH1\n                    Layout.preferredWidth: 72\n", "                    Layout.fillWidth: false\n                    textFont: Style.fontH3\n                    Layout.preferredWidth: 64\n"),
+        # LEAD in the 4-deck row: 135 px wherever the row has the room; at UI Scale 110 % the row's other items need all but 88 of it
+        # (their minimum, 492 px with a fixed 135, against 477), so LEAD gives way down to 88 px, the stock way (fillWidth), instead of
+        # pushing the BPM and the pitch % past the header's edge.
         ("                    Layout.preferredHeight: 24\n                    Layout.fillWidth: true\n                    Layout.maximumWidth: 200\n",
-         "                    Layout.preferredHeight: 24\n                    Layout.fillWidth: false\n                    Layout.minimumWidth: 135\n                    Layout.preferredWidth: 135\n                    Layout.maximumWidth: 135\n"),
+         "                    Layout.preferredHeight: 24\n                    Layout.fillWidth: true\n                    Layout.minimumWidth: 88\n                    Layout.preferredWidth: 135\n                    Layout.maximumWidth: 135\n"),
         ("                    speedRangeTextFont: Style.fontH1\n                    speedStateTextFont: Style.fontH1\n                    speedRangeTextHorizontalAlignment: Text.AlignRight\n                    speedStateTextHorizontalAlignment: Text.AlignRight\n                    textLayoutAlignment: Qt.AlignRight | Qt.AlignVCenter\n                    flat: true\n",
          "                    speedRangeTextFont: Style.fontH1\n                    speedRangeTextWidth: 0\n                    speedRangeTextHorizontalAlignment: Text.AlignRight\n                    speedStateTextFont: Style.fontH1\n                    speedStateTextWidth: 0\n                    speedStateTextHorizontalAlignment: Text.AlignRight\n                    textLayoutAlignment: Qt.AlignRight | Qt.AlignVCenter\n                    columnSpacing: 8\n                    flat: true\n"),
     ]
