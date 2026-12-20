@@ -192,6 +192,37 @@ def with_registry_override(entry, override):
 
 HELPERS = {"armv7": dict(GOARCH="arm", GOARM="7"), "arm64": dict(GOARCH="arm64")}
 
+# Archives whose Go programs were built with a newer Go than the build hosts' pinned toolchain (Go 1.27.1).
+# Rebuilding them here would downgrade their Go runtime, so the builder keeps exactly these committed bytes:
+# a build leaves them as they are and --check accepts them only with this sha256, and only when every file
+# other than the Go programs in bin/ equals what the committed sources build today. Any other archive for
+# them fails. Drop an entry when the hosts' Go is at least the version named, and rebuild.
+PINNED_ARCHIVES = {
+    "dual-os-switch-1.0.0.tar.gz": (
+        "b57df81a412f2a74561868870ac2005e1ac21db930dbc136ed8f7bff40f1f70b",
+        "dual-os-helper built with go1.27.3 (2026-12-16), newer than the build hosts' Go 1.27.1"),
+    "splash-manager-1.0.3.tar.gz": (
+        "9924c0ba0744b028c277d6bd94d93135bf0ed9e3c784c7ce0c4e0579d2450060",
+        "splash-server built with go1.27.3 (2026-12-08), newer than the build hosts' Go 1.27.1"),
+}
+
+
+def pinned_archive(path, files):
+    """The committed bytes of a PINNED_ARCHIVES entry, after checking its sha256 and that it holds exactly the
+    files built from the committed sources, byte for byte apart from the Go programs in bin/."""
+    sha, reason = PINNED_ARCHIVES[path.name]
+    blob = path.read_bytes()
+    assert hashlib.sha256(blob).hexdigest() == sha, f"{path.name}: not the pinned archive ({reason})"
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+        packed = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+    assert set(packed) == set(files), f"{path.name}: files differ from the committed sources ({reason})"
+    for name, data in files.items():
+        if name.startswith("bin/"):
+            assert packed[name][:4] == b"\x7fELF", f"{path.name}: {name} is not an ELF binary"
+        else:
+            assert packed[name] == data, f"{path.name}: {name} differs from the committed source ({reason})"
+    return blob
+
 
 def build_helpers(out):
     """One static helper per architecture; -trimpath keeps builds reproducible for a given Go."""
@@ -360,6 +391,8 @@ def main():
         blob = archive(files)
         assert blob == archive(files), "archive must be deterministic"
         path = DEST / "packages" / f'{mod["id"]}-{mod["version"]}.tar.gz'
+        if path.name in PINNED_ARCHIVES:
+            blob = pinned_archive(path, files)
         if not args.check:
             for stale in (DEST / "packages").glob(f'{mod["id"]}-*.tar.gz'):
                 if stale != path:

@@ -13,6 +13,7 @@ import shutil
 import struct
 import subprocess
 import tarfile
+import tempfile
 import unittest
 
 BASE = Path(__file__).resolve().parent
@@ -82,6 +83,32 @@ class ModTests(unittest.TestCase):
         merged = builder.with_registry_override({"id": "x", "version": "1", "tags": ["a"], "size": 1}, {"tags": ["b"], "supersededBy": "y"})
         self.assertEqual(list(merged), ["id", "version", "supersededBy", "tags", "size"])
         self.assertEqual(merged["tags"], ["b"])
+
+    def test_pinned_archives_are_accepted_only_as_committed(self):
+        # dual-os-switch and splash-manager were built with go1.27.3, newer than the build hosts' Go 1.27.1:
+        # the builder keeps exactly those bytes (no Go downgrade) and refuses any other archive for them.
+        builder = load_builder()
+        registry = {m["downloadUrl"].rsplit("/", 1)[1]: m for m in json.loads((BASE / "registry.json").read_text())["mods"]}
+        self.assertEqual(set(builder.PINNED_ARCHIVES), {"dual-os-switch-1.0.0.tar.gz", "splash-manager-1.0.3.tar.gz"})
+        for name, (sha, reason) in builder.PINNED_ARCHIVES.items():
+            path = BASE / "packages" / name
+            blob = path.read_bytes()
+            self.assertEqual(hashlib.sha256(blob).hexdigest(), sha, name)
+            self.assertEqual(registry[name]["sha256"], sha, name)
+            self.assertIn("go1.27.3", reason)
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+                files = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+            self.assertEqual(builder.pinned_archive(path, dict(files)), blob)
+            source = next(n for n in files if not n.startswith("bin/"))
+            with self.assertRaises(AssertionError):  # a source edited without a rebuild
+                builder.pinned_archive(path, dict(files, **{source: files[source] + b"\n"}))
+            with self.assertRaises(AssertionError):  # a file added to the sources
+                builder.pinned_archive(path, dict(files, **{"README.extra": b"x"}))
+            with tempfile.TemporaryDirectory() as temp:  # any other archive under the pinned name
+                other = Path(temp) / name
+                other.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
+                with self.assertRaises(AssertionError):
+                    builder.pinned_archive(other, dict(files))
 
     def test_packaged_sources_are_the_committed_sources(self):
         # The archives ship their Go sources: one edited without a rebuild leaves its package stale.
