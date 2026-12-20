@@ -147,7 +147,7 @@ func newTgFix(t *testing.T, measure func(string, analyzer.Ticker) (analyzer.File
 	}
 	for _, q := range []string{
 		`CREATE TABLE Information(id INTEGER PRIMARY KEY, uuid TEXT)`,
-		`CREATE TABLE Track(id INTEGER PRIMARY KEY, path TEXT, filename TEXT)`,
+		`CREATE TABLE Track(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, filename TEXT)`, // as Engine's
 		`CREATE TABLE PerformanceData(trackId INTEGER PRIMARY KEY, overviewWaveFormData BLOB)`,
 		`INSERT INTO Information(uuid) VALUES('` + tgLibUUID + `')`,
 		`INSERT INTO Track VALUES(1,'Music/anti.wav','anti.wav')`,
@@ -165,6 +165,10 @@ func newTgFix(t *testing.T, measure func(string, analyzer.Ticker) (analyzer.File
 	}
 	for _, id := range []int{1, 2, 3} {
 		db.Exec(`INSERT INTO PerformanceData VALUES(?,?)`, id, tgOverviewBlob(t, 120, 120, 40))
+	}
+	// Engine's mark: tracks up to 1000 were in this library once (deleted since, but for 1-8).
+	if _, err := db.Exec(`UPDATE sqlite_sequence SET seq = 1000 WHERE name = 'Track'`); err != nil {
+		t.Fatal(err)
 	}
 	db.Close()
 
@@ -867,7 +871,18 @@ func TestTrackGainBackfillWaitsForTheDecksAndCanBeStopped(t *testing.T) {
 	if _, ok := analyzer.LookupLoudness(tgLibUUID, 2); !ok {
 		t.Error("the load's job did not write its reading")
 	}
-	// Stop: what is queued is dropped (track 3 is never tried), the track that was being read finishes.
+	// Stop: what is queued is dropped (track 3 is never tried), the track that was being read finishes. The worker
+	// takes the backfill's waiting track (1) back from its list right after the load's job; a stop sent before that
+	// moment finds it queued and drops it, which is the stop's rule, not what this step checks: wait for it first.
+	for i := 0; i < 500; i++ {
+		if _, st = tgBackfill(t, f.srv.URL, "GET"); st.Current == "anti.wav" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st.Current != "anti.wav" {
+		t.Fatalf("the backfill's track did not come back after the load's job: %+v", st)
+	}
 	_, st = tgBackfill(t, f.srv.URL, "DELETE")
 	if st.State != "canceled" {
 		t.Errorf("after DELETE: %+v", st)

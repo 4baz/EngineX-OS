@@ -54,7 +54,10 @@ type trackGainQueueSeams struct {
 	done func(job *trackGainJob, l *analyzer.TrackLoudness)
 	// jobFailed is told of each job that ended without a reading (the file is gone, unreadable, or gave nothing before).
 	jobFailed func(job *trackGainJob, err error)
-	holdPoll  time.Duration
+	// prune drops the readings of a library's tracks that left it (#504). Run once per library and process, after
+	// the first reading written for it, on the worker while the decks leave it alone.
+	prune    func(ctx context.Context, uuid string)
+	holdPoll time.Duration
 }
 
 type trackGainBackfillError struct {
@@ -76,6 +79,7 @@ type trackGainQueue struct {
 	worker bool // the worker goroutine exists
 	closed bool
 	failed map[trackGainFailKey]bool // readings that gave nothing for this version of the file
+	pruned map[string]bool           // libraries whose sidecar was pruned by this process
 	// Totals since the process started.
 	measured, failedTotal int
 	// The backfill's own run (POST .../backfill): counters reset when a new run starts.
@@ -117,7 +121,7 @@ func newTrackGainQueue(seams trackGainQueueSeams) *trackGainQueue {
 	if seams.holdPoll <= 0 {
 		seams.holdPoll = 250 * time.Millisecond
 	}
-	return &trackGainQueue{trackGainQueueSeams: seams, ctx: ctx, cancel: cancel, queued: map[trackGainKey]*trackGainJob{}, failed: map[trackGainFailKey]bool{}}
+	return &trackGainQueue{trackGainQueueSeams: seams, ctx: ctx, cancel: cancel, queued: map[trackGainKey]*trackGainJob{}, failed: map[trackGainFailKey]bool{}, pruned: map[string]bool{}}
 }
 
 // trackGainQueue returns the server's queue, made on first use.
@@ -135,6 +139,7 @@ func (s *Server) trackGainQueue() *trackGainQueue {
 			busy:      s.trackGainBusy,
 			done:      s.trackGainJobDone,
 			jobFailed: s.trackGainJobFailed,
+			prune:     s.trackGainPruneLibrary,
 		})
 	}
 	return s.trackGainQ
@@ -427,7 +432,28 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	if q.done != nil {
 		q.done(job, &analyzer.TrackLoudness{LUFS: math.Round(fl.LUFS*100) / 100, PeakDB: math.Round(max(fl.PeakDB, -200)*100) / 100, PeakKnown: true, Source: analyzer.LoudnessBS1770})
 	}
+	q.pruneOnce(job.key.uuid)
 	return true
+}
+
+// pruneOnce drops the readings of library uuid's tracks that left it, the first time this process writes a reading
+// for the library while no deck plays or loads (a deck that does puts it off to the next reading).
+func (q *trackGainQueue) pruneOnce(uuid string) {
+	if q.prune == nil || q.ctx.Err() != nil {
+		return
+	}
+	if q.busy != nil {
+		if wait, _ := q.busy(true); wait {
+			return
+		}
+	}
+	q.mu.Lock()
+	done := q.pruned[uuid]
+	q.pruned[uuid] = true
+	q.mu.Unlock()
+	if !done {
+		q.prune(q.ctx, uuid)
+	}
 }
 
 // trackGainBusy is the queue's idea of "a deck needs the disk and the CPU now": the tick's states (loading blocks
