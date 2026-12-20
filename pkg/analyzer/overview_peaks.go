@@ -760,30 +760,22 @@ func (b *peakFilterBank) finish(format string) (*OverviewPeaks, error) {
 	binary.BigEndian.PutUint64(out.Raw[16:24], math.Float64bits(step))
 
 	// The deck's Half and Tri-Band strips draw each bin divided by its band's trailer byte, so only a bin's
-	// ratio to the band's loudest bin is ever seen. A fixed full scale (127 for a peak of 1.0) clamped the
-	// filtered peaks of a loud master, which pass 1.0 in nearly every bin: every bin equalled the trailer and the
-	// strip was one flat full-height band (maintainer's photo, 2026-12-20). Each band is mapped to its own
-	// loudest bin instead, which keeps every peak's ratio, so a track that never reached the old clamp draws as
-	// before.
-	scaleL, scaleM, scaleH := peakBandScale(&b.pkL), peakBandScale(&b.pkM), peakBandScale(&b.pkH)
+	// ratio to the band's loudest bin is ever seen. The old bytes were the peaks on a fixed grid (127 for a
+	// peak of 1.0) clamped at 127: the filtered peaks of a loud master pass 1.0 in nearly every bin, so every
+	// bin equalled the trailer and the strip was one flat full-height band (maintainer's photo, 2026-12-20).
+	// The bins keep that grid without the clamp and each band is then scaled so its loudest bin is 127: a track
+	// that never reached the old clamp draws as before, a loud one gets its real peak envelope.
+	var l, m, h [OverviewEntries]byte
+	peakBandBytes(&b.pkL, &l)
+	peakBandBytes(&b.pkM, &m)
+	peakBandBytes(&b.pkH, &h)
 	var maxL, maxM, maxH byte
 	for i := 0; i < OverviewEntries; i++ {
-		l := clampPeakByte(b.pkL[i] * scaleL)
-		m := clampPeakByte(b.pkM[i] * scaleM)
-		h := clampPeakByte(b.pkH[i] * scaleH)
 		off := 24 + i*3
-		out.Raw[off] = l
-		out.Raw[off+1] = m
-		out.Raw[off+2] = h
-		if l > maxL {
-			maxL = l
-		}
-		if m > maxM {
-			maxM = m
-		}
-		if h > maxH {
-			maxH = h
-		}
+		out.Raw[off] = l[i]
+		out.Raw[off+1] = m[i]
+		out.Raw[off+2] = h[i]
+		maxL, maxM, maxH = max(maxL, l[i]), max(maxM, m[i]), max(maxH, h[i])
 	}
 	out.Trailer = [3]byte{maxL, maxM, maxH}
 	copy(out.Raw[OverviewRawSize-3:], out.Trailer[:])
@@ -795,33 +787,34 @@ func (b *peakFilterBank) finish(format string) (*OverviewPeaks, error) {
 	return out, nil
 }
 
-// peakBandScale returns the factor that maps a band's loudest bin to 1.0 (byte 127): 1/max, or 0 for a band
-// with no finite positive peak, which then stays at zero.
-func peakBandScale(pk *[OverviewEntries]float32) float32 {
-	var top float32
-	for _, v := range pk {
-		if v > top && !math.IsInf(float64(v), 1) {
-			top = v
-		}
-	}
-	if top <= 0 {
-		return 0
-	}
-	return 1 / top
-}
+// peakQuantumCap bounds a bin on the peak grid: 64 times full scale, which no decoded peak reaches.
+const peakQuantumCap = 127 * 64
 
-func clampPeakByte(v float32) byte {
+// peakQuantum is a bin's peak on the old fixed grid (127 for a peak of 1.0) without the old clamp at 127;
+// 0 for a negative, NaN or infinite value. Rounding on this grid first keeps the NEON and scalar filter paths,
+// which differ in the last float bits, on the same integers (TestBiquadSIMD*OverviewMatchesLegacyBins).
+func peakQuantum(v float32) int32 {
 	if !(v > 0) || math.IsInf(float64(v), 1) {
 		return 0
 	}
-	iv := int(math.Round(float64(v) * 127.0))
-	if iv < 0 {
-		return 0
+	return int32(min(math.Round(float64(v)*127), peakQuantumCap))
+}
+
+// peakBandBytes writes one band's bytes: every bin's peakQuantum scaled so the band's loudest bin is 127
+// (integer rounding). A band with no peak on the grid stays at zero.
+func peakBandBytes(pk *[OverviewEntries]float32, out *[OverviewEntries]byte) {
+	var q [OverviewEntries]int32
+	var top int32
+	for i, v := range pk {
+		q[i] = peakQuantum(v)
+		top = max(top, q[i])
 	}
-	if iv > 127 {
-		return 127
+	for i := range out {
+		out[i] = 0
+		if top > 0 {
+			out[i] = byte((q[i]*127 + top/2) / top)
+		}
 	}
-	return byte(iv)
 }
 
 type ctxTicker struct{ ctx context.Context }
