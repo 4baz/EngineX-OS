@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -174,18 +175,28 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 		}
 		return ctx.Err() == nil
 	}
-	for _, mdb := range streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot) {
+	// Every Track id of each library, for dropping the readings of tracks that left it once the scan is through.
+	libs := streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot)
+	live := trackGainLiveIDs{incomplete: len(libs) >= streamLibMax} // a full list may leave a drive out
+	for _, mdb := range libs {
 		if !pause() {
 			err = ctx.Err()
 			return
 		}
-		uuid, rows, e := trackGainLibraryRows(ctx, mdb)
+		uuid, rows, ids, e := trackGainLibraryRows(ctx, mdb)
 		if e != nil {
 			if !errors.Is(e, errNoLibrary) {
 				scanErr("%s: %v", mdb, e)
+				live.incomplete = true
+			} else if errors.Is(e, errLibraryUnreadable) {
+				live.incomplete = true
 			}
 			continue
 		}
+		if ids == nil {
+			live.incomplete = true
+		}
+		live.add(uuid, ids)
 		q.mu.Lock()
 		q.bf.libs++
 		q.bf.rows += len(rows)
@@ -225,40 +236,130 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			}
 		}
 	}
+	live.prune()
 }
 
 var errNoLibrary = errors.New("no library")
 
-// trackGainLibraryRows reads, read only, the library's uuid and its Track rows that have a path. The database is
-// closed again before anything is looked up on the volume.
-func trackGainLibraryRows(ctx context.Context, mdb string) (string, []scanRow, error) {
+// errLibraryUnreadable: the file is there but its uuid could not be read (damaged, or locked past the timeout). The
+// backfill passes over it as before; nothing is dropped from any sidecar while one is (it may hold a copy's rows).
+var errLibraryUnreadable = fmt.Errorf("%w: unreadable", errNoLibrary)
+
+// trackGainLiveIDs collects the Track ids of the mounted libraries, by library uuid (two drives can carry copies of
+// one library: a reading stays while any copy has its track).
+type trackGainLiveIDs struct {
+	ids        map[string]map[int64]bool
+	incomplete bool // a library could not be read: its uuid is unknown, so nothing is dropped
+}
+
+func (l *trackGainLiveIDs) add(uuid string, ids []int64) {
+	if l.ids == nil {
+		l.ids = map[string]map[int64]bool{}
+	}
+	set := l.ids[uuid]
+	if set == nil {
+		set = make(map[int64]bool, len(ids))
+		l.ids[uuid] = set
+	}
+	for _, id := range ids {
+		set[id] = true
+	}
+}
+
+// prune drops, from the loudness sidecar of each library read, the readings of tracks no longer in it (#504). The
+// sidecars of libraries that are not mounted are left alone: their drive may only be unplugged.
+func (l *trackGainLiveIDs) prune() {
+	if l.incomplete {
+		return
+	}
+	for uuid, set := range l.ids {
+		if len(set) == 0 {
+			continue // a library without a single track keeps what it had
+		}
+		n, err := analyzer.PruneLoudness(uuid, func(id int64) bool { return set[id] })
+		if err != nil {
+			log.Printf("track-gain: loudness sidecar %s: %v", uuid, err)
+		} else if n > 0 {
+			log.Printf("track-gain: dropped the readings of %d tracks no longer in library %s", n, uuid)
+		}
+	}
+}
+
+// trackGainPruneLibrary drops the readings of library uuid's tracks that left it, reading every mounted copy of the
+// library. Nothing is dropped when no copy is mounted or one of the libraries cannot be read.
+func (s *Server) trackGainPruneLibrary(ctx context.Context, uuid string) {
+	libs := streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot)
+	if len(libs) >= streamLibMax { // a full list may leave a drive out
+		return
+	}
+	var live trackGainLiveIDs
+	for _, mdb := range libs {
+		got, _, ids, err := trackGainLibraryRows(ctx, mdb)
+		if err != nil {
+			if !errors.Is(err, errNoLibrary) || errors.Is(err, errLibraryUnreadable) {
+				return
+			}
+			continue
+		}
+		if ids == nil {
+			return
+		}
+		if got == uuid {
+			live.add(uuid, ids)
+		}
+	}
+	live.prune()
+}
+
+// trackGainLibraryRows reads, read only, the library's uuid, its Track rows that have a path, and the ids of all its
+// Track rows (nil when a row could not be read: the list is then not complete). The database is closed again before
+// anything is looked up on the volume.
+func trackGainLibraryRows(ctx context.Context, mdb string) (string, []scanRow, []int64, error) {
 	if st, err := os.Stat(mdb); err != nil || !st.Mode().IsRegular() {
-		return "", nil, errNoLibrary
+		return "", nil, nil, errNoLibrary
 	}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)")
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	var uuid string
-	if err := db.QueryRowContext(ctx, "SELECT uuid FROM Information LIMIT 1").Scan(&uuid); err != nil || uuid == "" {
-		return "", nil, errNoLibrary
+	var uuid sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT uuid FROM Information LIMIT 1").Scan(&uuid); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil, nil, errNoLibrary
+		}
+		return "", nil, nil, errLibraryUnreadable
 	}
-	rs, err := db.QueryContext(ctx, "SELECT id, path FROM Track WHERE path IS NOT NULL AND path != '' ORDER BY id")
+	if !uuid.Valid || uuid.String == "" {
+		return "", nil, nil, errNoLibrary
+	}
+	rs, err := db.QueryContext(ctx, "SELECT id, path FROM Track ORDER BY id")
 	if err != nil {
-		return "", nil, err
+		return uuid.String, nil, nil, err
 	}
 	defer rs.Close()
 	var rows []scanRow
+	ids := []int64{}
 	for rs.Next() {
-		var r scanRow
-		if rs.Scan(&r.id, &r.path) == nil && r.id > 0 {
-			rows = append(rows, r)
+		var id int64
+		var path sql.NullString
+		if rs.Scan(&id, &path) != nil {
+			ids = nil // skipped as before, but the id list is no longer complete
+			continue
+		}
+		if id <= 0 {
+			continue
+		}
+		if ids != nil {
+			ids = append(ids, id)
+		}
+		if path.Valid && path.String != "" {
+			rows = append(rows, scanRow{id: id, path: path.String})
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].id < rows[j].id })
-	return uuid, rows, rs.Err()
+	return uuid.String, rows, ids, rs.Err()
 }
 
 func (s *Server) trackGainBackfillPost(w http.ResponseWriter, r *http.Request) {

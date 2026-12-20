@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"sync"
 )
 
@@ -19,11 +22,18 @@ import (
 // LoudnessDir is where the sidecar files live. A variable for tests.
 var LoudnessDir = "/data/enginex/loudness"
 
+// A file is compacted once it is past sidecarCompactBytes and has doubled since its last compaction: a library
+// with more distinct tracks than fit in sidecarCompactBytes stays above it after a compaction, and rewrote the
+// whole file on every new reading (#504).
 const sidecarCompactBytes = 2 << 20
 
 var (
 	sidecarMu   sync.Mutex
 	sidecarUUID = regexp.MustCompile(`^[0-9A-Za-z-]{8,64}$`)
+	// sidecarCompacted is each file's size right after this process last rewrote it (compaction or prune).
+	sidecarCompacted = map[string]int64{}
+	// sidecarRewrites counts the rewrites (compactions and prunes), for tests.
+	sidecarRewrites int
 )
 
 type sidecarLine struct {
@@ -94,14 +104,8 @@ func LookupLoudnessEntry(uuid string, trackID int64) (LoudnessEntry, bool) {
 	if path == "" || trackID <= 0 {
 		return LoudnessEntry{}, false
 	}
-	var found *sidecarLine
 	sidecarMu.Lock()
-	err := scanSidecar(path, func(l sidecarLine) {
-		if l.Track == trackID {
-			c := l
-			found = &c
-		}
-	})
+	found, err := scanSidecarTrack(path, trackID)
 	sidecarMu.Unlock()
 	if err != nil || found == nil {
 		return LoudnessEntry{}, false
@@ -145,7 +149,7 @@ func recordLoudness(dir, uuid string, l sidecarLine) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if st, err := os.Stat(path); err == nil && st.Size() > sidecarCompactBytes {
+	if st, err := os.Stat(path); err == nil && st.Size() > sidecarCompactBytes && st.Size() > 2*sidecarCompacted[path] {
 		compactSidecar(path)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -176,25 +180,117 @@ func scanSidecar(path string, fn func(sidecarLine)) error {
 	return sc.Err()
 }
 
+// scanSidecarTrack returns the last valid line of track id in path, or nil. A lookup runs on every load with Track
+// Gain on and used to decode every line of the library's file; json.Marshal writes the track first, so a line that
+// starts with another track's number is skipped without decoding it. A line in any other form is decoded.
+func scanSidecarTrack(path string, id int64) (*sidecarLine, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	want := []byte(`{"t":` + strconv.FormatInt(id, 10) + `,`)
+	var found *sidecarLine
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		b := sc.Bytes()
+		if bytes.HasPrefix(b, sidecarTrackKey) && !bytes.HasPrefix(b, want) {
+			if rest := b[len(sidecarTrackKey):]; len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
+				continue // another track's line
+			}
+		}
+		var l sidecarLine
+		if json.Unmarshal(b, &l) == nil && l.Track == id {
+			c := l
+			found = &c
+		}
+	}
+	return found, sc.Err()
+}
+
+var sidecarTrackKey = []byte(`{"t":`)
+
 // compactSidecar rewrites path with the last line of each track. Caller holds sidecarMu.
 func compactSidecar(path string) {
 	last := map[int64]sidecarLine{}
 	if scanSidecar(path, func(l sidecarLine) { last[l.Track] = l }) != nil {
 		return
 	}
+	rewriteSidecar(path, last)
+}
+
+// rewriteSidecar replaces path with one line per track, in track order, and remembers its new size. On a failed
+// write the old file stays and its current size is remembered, so a full disk is not retried on every reading.
+// Caller holds sidecarMu.
+func rewriteSidecar(path string, last map[int64]sidecarLine) error {
+	sidecarRewrites++
+	ids := make([]int64, 0, len(last))
+	for id := range last {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
 	tmp := path + ".tmp"
-	f, err := os.Create(tmp)
+	err := func() error {
+		f, err := os.Create(tmp)
+		if err != nil {
+			return err
+		}
+		w := bufio.NewWriter(f)
+		for _, id := range ids {
+			b, _ := json.Marshal(last[id])
+			w.Write(append(b, '\n'))
+		}
+		err = w.Flush()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(tmp, path)
+		}
+		return err
+	}()
 	if err != nil {
-		return
-	}
-	w := bufio.NewWriter(f)
-	for _, l := range last {
-		b, _ := json.Marshal(l)
-		w.Write(append(b, '\n'))
-	}
-	if w.Flush() != nil || f.Close() != nil || os.Rename(tmp, path) != nil {
 		os.Remove(tmp)
 	}
+	if st, serr := os.Stat(path); serr == nil {
+		sidecarCompacted[path] = st.Size()
+	}
+	return err
+}
+
+// PruneLoudness drops the readings of library uuid's tracks that are no longer in it (#504): live says whether a
+// track id is still a row of the library. The caller has read every Track row of every mounted copy of the library;
+// the files of other libraries (drives that are not plugged in) are never touched. Engine never gives a deleted
+// track's id to another track, so a reading whose row is gone can serve nothing. The file is rewritten only when a
+// track is dropped. It returns the number of tracks dropped.
+func PruneLoudness(uuid string, live func(int64) bool) (int, error) {
+	path := sidecarPath(LoudnessDir, uuid)
+	if path == "" || live == nil {
+		return 0, os.ErrInvalid
+	}
+	sidecarMu.Lock()
+	defer sidecarMu.Unlock()
+	last := map[int64]sidecarLine{}
+	if err := scanSidecar(path, func(l sidecarLine) { last[l.Track] = l }); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	dropped := 0
+	for id := range last {
+		if !live(id) {
+			delete(last, id)
+			dropped++
+		}
+	}
+	if dropped == 0 {
+		return 0, nil
+	}
+	if err := rewriteSidecar(path, last); err != nil {
+		return 0, err
+	}
+	return dropped, nil
 }
 
 // LookupLoudness returns the stored reading of a track (read only).
@@ -207,14 +303,8 @@ func lookupLoudness(dir, uuid string, trackID int64) (*TrackLoudness, bool) {
 	if path == "" || trackID <= 0 {
 		return nil, false
 	}
-	var found *sidecarLine
 	sidecarMu.Lock()
-	err := scanSidecar(path, func(l sidecarLine) {
-		if l.Track == trackID {
-			c := l
-			found = &c
-		}
-	})
+	found, err := scanSidecarTrack(path, trackID)
 	sidecarMu.Unlock()
 	if err != nil || found == nil {
 		return nil, false
