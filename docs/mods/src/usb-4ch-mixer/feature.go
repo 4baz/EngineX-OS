@@ -86,7 +86,6 @@ type mixerMod struct {
 	leftDriftPPM   float64
 
 	tap4Status        Tap4Status
-	realtime          rtReport
 	activeToneChannel string
 	devices           []PCMDevice
 	activeRole        string
@@ -445,7 +444,7 @@ func (f *mixerMod) statusLocked() object {
 			"ch4RightB": meterObj(3, "CH4 · Right B (MIC)", FreqRightB),
 		},
 		"quantize": qSnap,
-		"realtime": f.realtime,
+		"realtime": currentRTReport(),
 		"devices":  f.devices,
 		"error":    errText,
 	}
@@ -636,8 +635,6 @@ func (f *mixerMod) startLocked() {
 	rightSrc := f.rightSource
 	go func() {
 		defer close(done)
-		// Back to normal scheduling once the Mod stops streaming (disabled or role changed).
-		defer f.setRealtime(leaveRealtimeAudio)
 		switch role {
 		case RoleAuto:
 			f.runAuto(stop, rightSrc)
@@ -679,27 +676,38 @@ func (f *mixerMod) stopWorkers() {
 	f.mu.Unlock()
 }
 
-// setRealtime applies a scheduling change (enterRealtimeAudio or leaveRealtimeAudio) and keeps
-// its report for /status.
-func (f *mixerMod) setRealtime(apply func() rtReport) {
-	rep := apply()
-	f.mu.Lock()
-	f.realtime = rep
-	f.mu.Unlock()
+// loopPacer paces a real-time audio loop with a nanosleep on its own thread (sleepThread). After a
+// stall of more than 50 ms it restarts from now instead of bursting through the missed ticks.
+type loopPacer struct {
+	period time.Duration
+	next   time.Time
 }
 
-// keepRealtime re-applies the real-time policy every 5 s while a role streams, for any thread the
-// Go runtime started from a thread that had not been switched yet.
-func (f *mixerMod) keepRealtime(stop <-chan struct{}) {
-	t := time.NewTicker(5 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-stop:
-			return
-		case <-t.C:
-			f.setRealtime(refreshRealtimeAudio)
-		}
+func newLoopPacer(period time.Duration) *loopPacer {
+	return &loopPacer{period: period, next: time.Now()}
+}
+
+func (p *loopPacer) Wait() time.Time {
+	p.next = p.next.Add(p.period)
+	if d := time.Until(p.next); d > 0 {
+		sleepThread(d)
+	}
+	now := time.Now()
+	if now.Sub(p.next) > 50*time.Millisecond {
+		p.next = now
+	}
+	return now
+}
+
+// realtimeAudioLoop pins the calling goroutine to its OS thread and runs that thread at
+// SCHED_FIFO (rt_linux.go) until the returned function is called. Use it at the top of each
+// audio loop: defer realtimeAudioLoop()().
+func realtimeAudioLoop() func() {
+	runtime.LockOSThread()
+	tok, _ := enterRealtimeAudioThread()
+	return func() {
+		leaveRealtimeAudioThread(tok)
+		runtime.UnlockOSThread()
 	}
 }
 
@@ -863,6 +871,7 @@ func (d *localTap4Drainer) Drain(now time.Time) {
 
 // runUSBCapture reads 4ch (or 2ch) external USB audio into f.rightQueue (strict zero-LAN-PCM path).
 func (f *mixerMod) runUSBCapture(stop <-chan struct{}, mixerCard int) {
+	defer realtimeAudioLoop()()
 	for {
 		select {
 		case <-stop:
@@ -1090,11 +1099,10 @@ func (f *mixerMod) runAuto(stop <-chan struct{}, rightSrc string) {
 }
 
 func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exitOnDisconnect bool) {
-	// The ALSA writer stays on one real-time OS thread; it waits only in poll(2), so the kernel
+	// The ALSA writer runs on its own real-time OS thread; it waits only in poll(2), so the kernel
 	// wakes it directly when the DJM-450 has room for the next period.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	f.setRealtime(enterRealtimeAudio)
+	defer realtimeAudioLoop()()
+	boostProcessNice(-15)
 	debug.SetGCPercent(200)
 	if hostSide != "right" {
 		hostSide = "left"
@@ -1120,12 +1128,6 @@ func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exit
 
 	tapDrainer := newLocalTap4Drainer(f)
 	defer tapDrainer.Close()
-
-	subWG.Add(1)
-	go func() {
-		defer subWG.Done()
-		f.keepRealtime(subStop)
-	}()
 
 	// Optional LAN UDP receiver (only when rightSrc == "lan-peer").
 	if rightSrc == RightSourceLANPeer {
@@ -1220,8 +1222,6 @@ func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exit
 			}
 		}
 
-		// Cover the threads started since (LAN receiver, capture, quantize) before streaming.
-		f.setRealtime(enterRealtimeAudio)
 		period := pcm.PeriodFrames()
 		if period < 16 {
 			period = 48
@@ -1352,7 +1352,8 @@ func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exit
 // (or generates 2-tone verification signals) and streams packed 24-bit 4ch UDP packets to the peer USB Host.
 // Automatically prefers wired Ethernet/USB links over Wi-Fi and binds the sender socket to the matching interface.
 func (f *mixerMod) runSender(stop <-chan struct{}, senderSide string, exitOnMixerPlugged bool) {
-	f.setRealtime(enterRealtimeAudio)
+	defer realtimeAudioLoop()()
+	boostProcessNice(-15)
 	debug.SetGCPercent(200)
 	if senderSide != "left" {
 		senderSide = "right"
@@ -1442,16 +1443,10 @@ func (f *mixerMod) runSender(stop <-chan struct{}, senderSide string, exitOnMixe
 		defer close(quantDone)
 		f.runQuantizeRightSender(discStop, &discoveredRoute, manualPeer)
 	}()
-	keepDone := make(chan struct{})
-	go func() {
-		defer close(keepDone)
-		f.keepRealtime(discStop)
-	}()
 	defer func() {
 		close(discStop)
 		<-discDone
 		<-quantDone
-		<-keepDone
 	}()
 
 	openSenderConn := func(localIP string) (*net.UDPConn, error) {
@@ -1511,14 +1506,16 @@ func (f *mixerMod) runSender(stop <-chan struct{}, senderSide string, exitOnMixe
 	// 1.5 ms SHM poll (~0.75 ms avg wake, 3x fewer wakeups than 500 us): wired Ethernet flushes
 	// every Engine 225f burst immediately in <=113f non-fragmented packets; Wi-Fi packs 96f (2 ms).
 	const toneDuration = 2 * time.Millisecond
-	tick := time.NewTicker(1500 * time.Microsecond)
-	defer tick.Stop()
+	// Paced by a plain nanosleep on this real-time thread, so the kernel wakes the sender directly;
+	// a Go ticker would wake it through the runtime's normal threads.
+	pace := newLoopPacer(1500 * time.Microsecond)
 
 	for {
 		select {
 		case <-localStop:
 			return
-		case now := <-tick.C:
+		default:
+			now := pace.Wait()
 			var route peerRoute
 			if manualPeer != "" {
 				if manualRoute.PeerIP != manualPeer || now.Sub(lastManualCheck) >= 2*time.Second {

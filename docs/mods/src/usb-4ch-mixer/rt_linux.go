@@ -7,34 +7,38 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// The Mod loader starts this helper from stream-sync, so the helper inherits stream-sync's cgroup
-// (enginex-background.slice, cpu.weight 10) and its idle I/O class. pkg/mods resets the policy, the
-// nice level and the CPU mask, not those two. A nice level only counts inside its own cgroup, so
-// the helper's nice -15 still left it weighted about like a nice +10 task against Engine and the
-// kernel. While a USB stick mounts, every core has normal work, and the helper's 16 ms ALSA ring
-// ran dry.
+// The Mod loader started this helper from stream-sync, so it inherited stream-sync's cgroup
+// (enginex-background.slice, cpu.weight 10) and idle I/O class; pkg/mods now starts Mods in a
+// scope of their own (weight 100), but a nice level still only counts inside its own cgroup, so
+// against Engine's service the helper's nice -15 is worth nothing either way. Measured with the
+// USB stick load (lane djm450-usb-choppy): the ALSA ring (16 ms) still ran dry in a weight-100
+// scope, never with the audio loop at SCHED_FIFO.
 //
-// A real-time policy sits outside CFS group weights (the deck kernels have no RT_GROUP_SCHED), so
-// while it streams the helper runs every one of its threads at SCHED_FIFO rtAudioPriority. That is
-// above every normal task and below Engine's audio threads (RR/FIFO 45-49) and the kernel's IRQ
-// threads (FIFO 50), so the helper never delays Engine's own audio or the USB and network
-// interrupt work. It covers all threads, not only the writer: Go wakes a goroutine blocked in
-// netpoll, on a timer or by a stop-the-world through whatever runtime thread runs the scheduler,
-// so a single real-time thread would still wait on starved normal ones. Threads the runtime starts
-// later inherit the policy from the thread that creates them.
+// So each audio loop (the ALSA writer, the LAN receiver, the LAN sender, the USB capture reader)
+// runs on its own locked OS thread at SCHED_FIFO rtAudioPriority: above every normal task, below
+// Engine's audio threads (RR/FIFO 45-49) and the kernel's IRQ threads (FIFO 50). Only those threads:
+// the Go runtime, its garbage collector and the HTTP handlers stay normal, so they never run ahead
+// of Engine's UI threads; a runaway real-time thread would starve a CPU-pinned UI thread for as
+// long as it spins (measured: 2.5 s of frames lost on a 3 s spin with 950 ms/s RT throttling).
+// The real-time thread sets SCHED_RESET_ON_FORK and Go starts new threads for a locked thread from
+// its template thread, so the policy never spreads.
 const (
 	rtAudioPriority = 10
-	// Previous behaviour, and the fallback when the kernel refuses a real-time policy.
+	// Normal threads keep the earlier nice -15; it is also the fallback for an audio loop when the
+	// kernel refuses a real-time policy.
 	rtFallbackNice = -15
-	// IOPRIO_CLASS_BE level 4: the kernel default, instead of the inherited idle class.
+	// IOPRIO_CLASS_BE level 4: the kernel default, instead of an inherited idle class.
 	ioprioWhoProcess = 1
 	ioprioClassBE    = 2
 	ioprioClassShift = 13
 	ioprioBENormal   = ioprioClassBE<<ioprioClassShift | 4
+	schedResetOnFork = 0x01 // SCHED_FLAG_RESET_ON_FORK
 )
 
 // Hooks for tests.
@@ -45,22 +49,20 @@ var (
 )
 
 var (
-	rtMu           sync.Mutex
-	rtMemoryLocked bool
+	rtMu        sync.Mutex
+	rtThreads   atomic.Int32 // audio loops currently at SCHED_FIFO
+	rtRefused   atomic.Int32 // audio loops the kernel kept at SCHED_OTHER
+	rtLockCount int          // audio loops holding the memory lock
+	rtLastError atomic.Value // string
 )
 
-func joinRTError(a, b string) string {
-	if a == "" {
-		return b
-	}
-	return a + "; " + b
-}
+// rtToken records what enterRealtimeAudioThread changed, for the matching leave.
+type rtToken struct{ rt, locked bool }
 
 // rtReport is the scheduling state shown in /status.
 type rtReport struct {
 	Policy       string `json:"policy"`
 	Priority     int    `json:"priority,omitempty"`
-	Nice         int    `json:"nice,omitempty"`
 	Threads      int    `json:"threads"`
 	Failed       int    `json:"failed"`
 	MemoryLocked bool   `json:"memoryLocked"`
@@ -81,69 +83,84 @@ func helperThreadIDs() []int {
 	return tids
 }
 
-func setIOPrioBE(tid int) {
-	_, _, _ = unix.Syscall(unix.SYS_IOPRIO_SET, ioprioWhoProcess, uintptr(tid), ioprioBENormal)
-}
-
-// enterRealtimeAudio switches every helper thread to SCHED_FIFO rtAudioPriority, gives them the
-// normal best-effort I/O class and locks the memory mapped now (the binary, so a busy eMMC never
-// stalls the audio loop on a page fault). It is idempotent: callers repeat it so that threads the
-// runtime created in between are covered. When the kernel refuses a real-time policy it keeps the
-// old nice -15 boost and says why.
-func enterRealtimeAudio() rtReport { return applyRealtimeAudio(true) }
-
-// refreshRealtimeAudio re-applies the policy and I/O class only, without walking the memory map
-// again (mlockall holds the mmap lock while it populates new mappings).
-func refreshRealtimeAudio() rtReport { return applyRealtimeAudio(false) }
-
-func applyRealtimeAudio(lockMemory bool) rtReport {
+func currentRTReport() rtReport {
 	rtMu.Lock()
-	defer rtMu.Unlock()
-	tids := helperThreadIDs()
-	rep := rtReport{Policy: "SCHED_FIFO", Priority: rtAudioPriority, Threads: len(tids)}
-	var firstErr error
-	for _, tid := range tids {
-		setIOPrioBE(tid)
-		attr := unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_FIFO, Priority: rtAudioPriority}
-		if err := rtSchedSetAttr(tid, &attr, 0); err != nil && !errors.Is(err, unix.ESRCH) {
-			rep.Failed++
-			if firstErr == nil {
-				firstErr = err
-			}
-		}
+	locked := rtLockCount > 0
+	rtMu.Unlock()
+	rep := rtReport{Policy: "SCHED_OTHER", Threads: int(rtThreads.Load()), Failed: int(rtRefused.Load()), MemoryLocked: locked}
+	if rep.Threads > 0 {
+		rep.Policy, rep.Priority = "SCHED_FIFO", rtAudioPriority
 	}
-	if rep.Failed > 0 {
-		// All or nothing: a mix would let real-time threads wait on starved normal ones.
-		for _, tid := range tids {
-			attr := unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_NORMAL, Nice: rtFallbackNice}
-			_ = rtSchedSetAttr(tid, &attr, 0)
-		}
-		boostProcessNice(rtFallbackNice)
-		rep.Policy, rep.Priority, rep.Nice = "SCHED_OTHER", 0, rtFallbackNice
-		rep.Error = "real-time scheduling refused: " + firstErr.Error()
-	}
-	switch {
-	case !lockMemory:
-		rep.MemoryLocked = rtMemoryLocked
-	case rtMlockall(unix.MCL_CURRENT) == nil:
-		rep.MemoryLocked, rtMemoryLocked = true, true
-	default:
-		rep.Error = joinRTError(rep.Error, "memory lock refused")
+	if s, _ := rtLastError.Load().(string); s != "" && rep.Failed > 0 {
+		rep.Error = s
 	}
 	return rep
 }
 
-// leaveRealtimeAudio returns every helper thread to SCHED_OTHER at nice -15 and unlocks memory,
-// for when the Mod stops streaming.
-func leaveRealtimeAudio() rtReport {
-	rtMu.Lock()
-	defer rtMu.Unlock()
-	tids := helperThreadIDs()
-	for _, tid := range tids {
-		attr := unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_NORMAL, Nice: rtFallbackNice}
-		_ = rtSchedSetAttr(tid, &attr, 0)
+// enterRealtimeAudioThread puts the calling OS thread at SCHED_FIFO rtAudioPriority. The caller
+// must hold runtime.LockOSThread until the matching leave. It also gives every helper thread the
+// best-effort I/O class (Mods started from stream-sync inherit the idle class) and locks the
+// memory mapped now, so a busy eMMC never stalls the loop on a page fault in the binary.
+func enterRealtimeAudioThread() (rtToken, rtReport) {
+	var tok rtToken
+	for _, tid := range helperThreadIDs() {
+		_, _, _ = unix.Syscall(unix.SYS_IOPRIO_SET, ioprioWhoProcess, uintptr(tid), ioprioBENormal)
 	}
-	_ = rtMunlockall()
-	rtMemoryLocked = false
-	return rtReport{Policy: "SCHED_OTHER", Nice: rtFallbackNice, Threads: len(tids)}
+	attr := unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_FIFO, Priority: rtAudioPriority, Flags: schedResetOnFork}
+	if err := rtSchedSetAttr(unix.Gettid(), &attr, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+		rtRefused.Add(1)
+		rtLastError.Store("real-time scheduling refused: " + err.Error())
+		back := unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_NORMAL, Nice: rtFallbackNice}
+		_ = rtSchedSetAttr(unix.Gettid(), &back, 0)
+	} else {
+		rtThreads.Add(1)
+		tok.rt = true
+	}
+	rtMu.Lock()
+	if rtMlockall(unix.MCL_CURRENT) == nil {
+		rtLockCount++
+		tok.locked = true
+	} else {
+		rtLastError.Store("memory lock refused")
+	}
+	rtMu.Unlock()
+	return tok, currentRTReport()
+}
+
+// leaveRealtimeAudioThread returns the calling thread to SCHED_OTHER nice -15 (call it before
+// runtime.UnlockOSThread) and drops the memory lock with the last audio loop.
+func leaveRealtimeAudioThread(tok rtToken) rtReport {
+	back := unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_NORMAL, Nice: rtFallbackNice}
+	_ = rtSchedSetAttr(unix.Gettid(), &back, 0)
+	if tok.rt {
+		rtThreads.Add(-1)
+	} else {
+		rtRefused.Add(-1)
+	}
+	rtMu.Lock()
+	if tok.locked {
+		rtLockCount--
+		if rtLockCount == 0 {
+			_ = rtMunlockall()
+		}
+	}
+	rtMu.Unlock()
+	return currentRTReport()
+}
+
+// sleepThread blocks the calling OS thread in nanosleep(2).
+func sleepThread(d time.Duration) {
+	ts := unix.NsecToTimespec(int64(d))
+	for unix.Nanosleep(&ts, &ts) == unix.EINTR {
+	}
+}
+
+// waitReadable blocks the calling OS thread in poll(2) until fd is readable or the timeout ends.
+func waitReadable(fd int, timeout time.Duration) bool {
+	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	n, err := unix.Poll(pfd, int(timeout/time.Millisecond))
+	if err == unix.EINTR {
+		return false
+	}
+	return err != nil || n > 0 // on an error, let the read report it
 }

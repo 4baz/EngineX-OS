@@ -101,11 +101,13 @@ func requireRealtimeAllowed(t *testing.T) {
 	_ = unix.SchedSetAttr(tid, &back, 0)
 }
 
-// The DJM-450 stream turned choppy while a USB stick mounted: the helper inherits stream-sync's
-// cgroup (cpu.weight 10) and idle I/O class, and its nice -15 does not count across cgroups. While
-// a role streams, every helper thread must be SCHED_FIFO rtAudioPriority with best-effort I/O and
-// locked memory; once the Mod stops, all threads go back to normal scheduling.
-func TestHostRoleRunsEveryHelperThreadRealtimeAndStopRestores(t *testing.T) {
+// The DJM-450 stream turned choppy while a USB stick mounted: the helper inherited stream-sync's
+// cgroup (cpu.weight 10) and idle I/O class, and even in a normal-weight scope its nice -15 does
+// not count against Engine's service. While the host role streams, the ALSA writer must run on
+// its own SCHED_FIFO 10 thread (reset-on-fork) and only there: the Go runtime, its garbage
+// collector and the HTTP handlers stay normal so they never run ahead of Engine's UI threads.
+// Every thread gets best-effort I/O, memory is locked, and stopping the Mod undoes all of it.
+func TestHostRoleRunsTheALSAWriterRealtimeAndStopRestores(t *testing.T) {
 	requireRealtimeAllowed(t)
 	restoreTestProcess(t)
 	// As on a deck: the helper starts with stream-sync's idle I/O class on every thread.
@@ -137,23 +139,30 @@ func TestHostRoleRunsEveryHelperThreadRealtimeAndStopRestores(t *testing.T) {
 		}
 	}
 
-	wantRT := strconv.Itoa(unix.SCHED_FIFO) + "/" + strconv.Itoa(wantRTPriority) + "/" + strconv.Itoa(ioClassBE)
+	fifo := strconv.Itoa(unix.SCHED_FIFO) + "/" + strconv.Itoa(wantRTPriority) + "/"
 	var states map[int]string
+	var rt []int
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		states = threadStates(t)
-		all := len(states) > 0
-		for _, s := range states {
-			all = all && s == wantRT
+		states, rt = threadStates(t), nil
+		allBE := len(states) > 0
+		for tid, s := range states {
+			if strings.HasPrefix(s, fifo) {
+				rt = append(rt, tid)
+			}
+			allBE = allBE && strings.HasSuffix(s, "/"+strconv.Itoa(ioClassBE))
 		}
-		if all {
+		if len(rt) == 1 && allBE {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("while the host role streams every thread must be SCHED_FIFO %d with best-effort I/O (policy/prio/ioclass %s); got %v",
-				wantRTPriority, wantRT, states)
+			t.Fatalf("while the host role streams exactly one thread (the ALSA writer) must be SCHED_FIFO %d and every thread best-effort I/O (policy/prio/ioclass); got %v",
+				wantRTPriority, states)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if a, err := unix.SchedGetAttr(rt[0], 0); err != nil || a.Flags&0x01 == 0 {
+		t.Fatalf("the real-time writer thread must set SCHED_RESET_ON_FORK so the policy never spreads: %+v %v", a, err)
 	}
 	if kb := vmLockedKB(t); kb == 0 {
 		t.Fatalf("helper memory is not locked while streaming (VmLck 0 kB)")

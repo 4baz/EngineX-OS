@@ -288,6 +288,7 @@ func DecodeLANPacketWithFlags(pkt []byte, dst []float32) (uint32, int, uint16, e
 // runLANReceiver listens on UDP :17842 for 4-channel S24_3LE packets from Right SC5000
 // and broadcasts 1 Hz per-interface discovery beacons on :17843 (Ethernet prioritized over Wi-Fi).
 func (f *mixerMod) runLANReceiver(stop <-chan struct{}) {
+	defer realtimeAudioLoop()()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: LANAudioPort})
 	if err != nil {
 		f.setRightErr("LAN UDP bind failed: " + err.Error())
@@ -311,11 +312,21 @@ func (f *mixerMod) runLANReceiver(stop <-chan struct{}) {
 	var lastClassifyAt time.Time
 	var deadlineAt time.Time
 
+	// Wait for packets in poll(2) on this real-time thread, so the kernel wakes the receiver directly;
+	// a read that blocks would be woken through the runtime's normal threads.
+	sockFD := -1
+	if rc, err := conn.SyscallConn(); err == nil {
+		_ = rc.Control(func(fd uintptr) { sockFD = int(fd) })
+	}
+
 	for {
 		select {
 		case <-stop:
 			return
 		default:
+		}
+		if sockFD >= 0 && !waitReadable(sockFD, 100*time.Millisecond) {
+			continue
 		}
 		now := time.Now()
 		if now.After(deadlineAt) {
