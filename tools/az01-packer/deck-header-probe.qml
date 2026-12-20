@@ -11,11 +11,22 @@ Item {
     visible: false
     property int tick: 0
     property int shotAt: 0
+    property var inkMetrics: null
     readonly property var tracks: @TRACKS@
     readonly property int decks: @DECKS@
     // UI state properties of the EngineX root set every tick (JSON object, DOC_SHOT_SET_PROPS), for example {"scPairedEmpty":1} to make the
     // lazy shadow layer active, which a lone deck never does (four-deck roles, console Line view and an empty Paired Player lane do).
     readonly property var setProps: @SETPROPS@
+    // @FLOW@ (DOC_SHOT_HDR_FLOW): "s2l" switches to the view first and loads after; "l2s" loads every deck in the 2-deck view first,
+    // then switches to the 4-deck view (headers created on loaded decks, as when a DJ switches 2 -> 4 decks mid-set), back to 2 decks
+    // and to 4 again, reporting after each switch.
+    readonly property string flow: "@FLOW@"
+    function setView(four) {
+        const pvc = PlanckGUI.views.performanceViewController, dc = pvc && pvc.deckController, wc = pvc && pvc.waveformController
+        if (dc && dc.deckCountSetting) dc.deckCountSetting.setCurrentIndex(four ? 1 : 0)
+        if (wc && wc.waveformCountSetting) wc.waveformCountSetting.setCurrentIndex(four ? 1 : 0)
+        probe.say("view " + (four ? "4d" : "2d") + " deckCount=" + (dc && dc.deckCountSetting ? dc.deckCountSetting.currentIndex : "none"))
+    }
     function applyProps(win) {
         probe.walk(win, function(o) {
             if (typeof o.scPairedEmpty === "undefined") return
@@ -102,13 +113,19 @@ Item {
                 const ws = w.mapToItem(null, 0, 0), we = w.mapToItem(null, w.width, w.height)
                 // The first copy of a scrolling line is the one at rest; the second Loader's copy only exists while it scrolls.
                 if (boxes[t.objectName] && boxes[t.objectName].tx <= tp.x) return
+                // The glyphs' own extent (ink, from the baseline): a Text box may stand a pixel past its line by its font's leading
+                // (stock's 2-deck H1 title: a 27 px box in a 26 px line) without clipping anything.
+                if (!probe.inkMetrics) probe.inkMetrics = Qt.createQmlObject("import QtQuick 2.12; TextMetrics {}", probe)
+                probe.inkMetrics.font = t.font
+                probe.inkMetrics.text = t.text
+                const ink = probe.inkMetrics.tightBoundingRect
                 boxes[t.objectName] = {tx: tp.x, ty: tp.y, tw: t.width, th: t.height, wx: wp.x, wy: wp.y, ww: w.width, wh: w.height, size: t.font.pixelSize,
-                    clip: w.clip, sx: ws.x, sy: ws.y, ex: we.x, ey: we.y}
+                    clip: w.clip, sx: ws.x, sy: ws.y, ex: we.x, ey: we.y, it: tp.y + t.baselineOffset + ink.y, ib: tp.y + t.baselineOffset + ink.y + ink.height}
             }, new Set())
             const T = boxes.Deck_Title, A = boxes.Deck_Artist
             let ok = !!T
             const why = []
-            const inside = b => b.ty >= b.wy - 0.5 && b.ty + b.th <= b.wy + b.wh + 0.5
+            const inside = b => b.it >= b.wy - 0.5 && b.ib <= b.wy + b.wh + 0.5
             const inColumn = b => b.wx >= -0.5 && b.wx + b.ww <= o.width + 0.5 && b.wy >= -0.5 && b.wy + b.wh <= o.height + 0.5
             const clipped = b => b.clip || (b.tx >= b.wx - 0.5 && b.tx + b.tw <= b.wx + b.ww + 0.5)
             for (const [n, b] of [["title", T], ["artist", A]]) {
@@ -123,6 +140,36 @@ Item {
                 if (beside && !below) mode = "beside"
                 if (!below && !beside) { ok = false; why.push("lines-overlap") }
             }
+            // The column takes the free width of its row, and so does every fill layout above it up to the header: the parent
+            // minus what the other items ask for (their preferred width, or implicit width, within their minimum and maximum),
+            // their margins and the spacing (beside it in a row; a column gives the full width). A layout maximum that followed
+            // its own width caps an item below that, and the cap shows at the level it sits (the review of 2efb16e3e: ArtistSong
+            // 133 of 234 px, its row short by the same amount) -> column-short.
+            let free = -1, shortBy = ""
+            for (let it = o, level = 0; it && it.parent && level < 4; it = it.parent, level++) {
+                const p = it.parent
+                if (!it.Layout || !it.Layout.fillWidth || typeof p.spacing !== "number" || !p.children) break
+                const ip = it.mapToItem(null, 0, 0)
+                let others = 0, count = 0, fills = 0, row = true
+                for (let i = 0; i < p.children.length; i++) {
+                    const c = p.children[i]
+                    if (!c.visible || ("" + c).indexOf("Repeater") >= 0) continue
+                    count++
+                    if (c === it) continue
+                    const cp = c.mapToItem(null, 0, 0)
+                    if (c.height > 0 && (cp.y >= ip.y + it.height - 0.5 || cp.y + c.height <= ip.y + 0.5)) row = false
+                    const L = c.Layout
+                    const want = L && L.preferredWidth >= 0 ? L.preferredWidth : c.implicitWidth
+                    others += (L ? Math.min(Math.max(want, L.minimumWidth), L.maximumWidth) + L.leftMargin + L.rightMargin : c.width)
+                    if (L && L.fillWidth) fills++
+                }
+                const room = row ? (fills ? -1 : p.width - others - p.spacing * (count - 1)) : p.width
+                if (room < 0) break
+                const f = room - it.Layout.leftMargin - it.Layout.rightMargin
+                if (level === 0) free = f
+                if (it.width < f - 1.5) shortBy += (shortBy ? "," : "") + "L" + level + ":" + Math.round(it.width) + "<" + Math.round(f)
+            }
+            if (shortBy) { ok = false; why.push("column-short(" + shortBy + ")") }
             // The column against its row neighbours (the time / key / BPM block): no overlap on screen.
             const op = o.mapToItem(null, 0, 0), oe = o.mapToItem(null, o.width, o.height)
             if (o.parent) for (let i = 0; i < o.parent.children.length; i++) {
@@ -131,9 +178,10 @@ Item {
                 const cp = c.mapToItem(null, 0, 0), ce = c.mapToItem(null, c.width, c.height)
                 if (cp.x < oe.x - 0.5 && ce.x > op.x + 0.5 && cp.y < oe.y - 0.5 && ce.y > op.y + 0.5) { ok = false; why.push("column-overlaps-row-item") }
             }
-            const f = b => b ? "px=" + b.size + " text=" + Math.round(b.ty) + "+" + Math.round(b.th) + " line=" + Math.round(b.wy) + "+" + Math.round(b.wh)
+            const f = b => b ? "px=" + b.size + " text=" + Math.round(b.ty) + "+" + Math.round(b.th) + " ink=" + Math.round(b.it) + ".." + Math.round(b.ib)
+                + " line=" + Math.round(b.wy) + "+" + Math.round(b.wh)
                 + " x=" + Math.round(b.wx) + "+" + Math.round(b.ww) : "none"
-            say(tag + " FIT d" + o.deckIndex + " " + (ok ? "ok" : "FAIL") + " mode=" + mode + " column=" + Math.round(o.width) + "x" + Math.round(o.height)
+            say(tag + " FIT d" + o.deckIndex + " " + (ok ? "ok" : "FAIL") + " mode=" + mode + " column=" + Math.round(o.width) + "x" + Math.round(o.height) + " free=" + Math.round(free)
                 + " title " + f(T) + " | artist " + f(A) + (why.length ? " why=" + why.join(",") : ""))
             const r = b => b ? Math.round(b.sx) + "," + Math.round(b.sy) + "," + Math.round(b.ex) + "," + Math.round(b.ey) + "," + b.size : "none"
             say(tag + " RECT d" + o.deckIndex + " title=" + r(T) + " artist=" + r(A))
@@ -192,13 +240,9 @@ Item {
             if (probe.tick < 4) return
             if (probe.tick === 4) {
                 try { Planck.getProperty("/GUI/ShowBrowseView").translator.state = false } catch (e) {}
-                // @VIEW@: "4d" shows the stock four-deck view (deck count 4, four waveforms), as layer-switch-probe.qml does.
-                if ("@VIEW@" === "4d") {
-                    const pvc = PlanckGUI.views.performanceViewController, dc = pvc && pvc.deckController, wc = pvc && pvc.waveformController
-                    if (dc && dc.deckCountSetting) dc.deckCountSetting.setCurrentIndex(1)
-                    if (wc && wc.waveformCountSetting) wc.waveformCountSetting.setCurrentIndex(1)
-                    probe.say("view 4d deckCount=" + (dc && dc.deckCountSetting ? dc.deckCountSetting.currentIndex : "none"))
-                }
+                // @VIEW@: "4d" shows the stock four-deck view (deck count 4, four waveforms), as layer-switch-probe.qml does; with the
+                // "l2s" flow only after every deck has loaded.
+                if ("@VIEW@" === "4d" && probe.flow !== "l2s") probe.setView(true)
                 for (let n = 1; n <= probe.decks; n++) {
                     const t = probe.tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + n)
                     if (t) t.url = probe.tracks[n - 1]; else probe.say("no load property for deck " + n)
@@ -224,10 +268,18 @@ Item {
                 try { if (a) a.string = probe.titles[n - 1][0]; if (b) b.string = probe.titles[n - 1][1] } catch (e) { probe.say("set names: " + e) }
                 if (probe.tick === probe.shotAt + 2) probe.say("set names deck=" + n + " now=" + (a ? a.string : "none") + " / " + (b ? b.string : "none"))
             }
-            if (probe.tick < probe.shotAt + 7) return
-            if (probe.tick === probe.shotAt + 6) probe.dismiss(win)
-            if (probe.tick === probe.shotAt + 7) probe.report(win, "before-shot")
-            if (probe.tick === probe.shotAt + 8)
+            // "l2s": 4 decks at +4 (reported at +7), back to 2 at +8 (+11), 4 again at +12; the shot follows 8 ticks later than "s2l".
+            const late = probe.flow === "l2s" && "@VIEW@" === "4d" ? 8 : 0
+            if (late) {
+                if (probe.tick === probe.shotAt + 4 || probe.tick === probe.shotAt + 12) probe.setView(true)
+                if (probe.tick === probe.shotAt + 7) probe.report(win, "after-switch")
+                if (probe.tick === probe.shotAt + 8) probe.setView(false)
+                if (probe.tick === probe.shotAt + 11) probe.report(win, "back-2d")
+            }
+            if (probe.tick === probe.shotAt + 6 + late) probe.dismiss(win)
+            if (probe.tick < probe.shotAt + 7 + late) return
+            if (probe.tick === probe.shotAt + 7 + late) probe.report(win, "before-shot")
+            if (probe.tick === probe.shotAt + 8 + late)
                 win.grabToImage(function(result) { probe.say("SHOT " + result.saveToFile("/tmp/shot.png")); probe.say("SHOT-SAVED") })
         }
     }

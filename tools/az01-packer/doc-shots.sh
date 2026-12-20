@@ -34,6 +34,8 @@
 #   DOC_SHOT_MOCK_VERSION      Bind this version into the stock rootfs for a release-bundle screenshot (for example 5.4.0.4).
 #   DOC_SHOT_VIEW=4d           With DOC_SHOT_DECK_HEADER: the stock four-deck view (deck count 4) instead of two decks
 #   DOC_SHOT_HDR_TITLES        With DOC_SHOT_DECK_HEADER: JSON [[title, artist], ...] per deck (default: four long pairs)
+#   DOC_SHOT_HDR_FLOW=l2s      With DOC_SHOT_VIEW=4d: load every deck in the 2-deck view first, then switch to 4 decks, back to 2 and to 4
+#                              again (headers created on loaded decks); default s2l switches first and loads after
 #   DOC_SHOT_TRACK_DIR=dir     With a second-generation image: *.wav files copied to /data/music and the sandbox ALSA null card (tracks can load)
 #   DOC_SHOT_BOARD=JC11        Board the sandbox reports (default JP07); use the image of the same board
 #   DOC_SHOT_SPLASH=1          Keep Engine's boot splash and the startup film (default: -noSplashScreen, no film player)
@@ -661,14 +663,16 @@ assert len(files) >= int(decks)
 titles = __import__("os").environ.get("DOC_SHOT_HDR_TITLES") or "null"
 pairs = json.loads(titles)
 assert pairs is None or (len(pairs) >= int(decks) and all(len(p) == 2 and all(isinstance(x, str) for x in p) for p in pairs)), "DOC_SHOT_HDR_TITLES: [[title, artist], ...] per deck"
-open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TRACKS@", json.dumps(files)).replace("@DECKS@", decks).replace("@SETPROPS@", props).replace("@TITLES@", json.dumps(pairs)).replace("@VIEW@", __import__("os").environ.get("DOC_SHOT_VIEW", "2d")).replace("@DUMP@", "true" if __import__("os").environ.get("DOC_SHOT_DUMP") else "false"))
+flow = __import__("os").environ.get("DOC_SHOT_HDR_FLOW", "s2l")
+assert flow in ("s2l", "l2s"), "DOC_SHOT_HDR_FLOW: s2l or l2s"
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("@TRACKS@", json.dumps(files)).replace("@DECKS@", decks).replace("@SETPROPS@", props).replace("@TITLES@", json.dumps(pairs)).replace("@FLOW@", flow).replace("@VIEW@", __import__("os").environ.get("DOC_SHOT_VIEW", "2d")).replace("@DUMP@", "true" if __import__("os").environ.get("DOC_SHOT_DUMP") else "false"))
 PY
     status=0
     for pack in ${DOC_SHOT_PACKS:-en}; do
         DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-200} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-deckhdr.png" || status=1
         grep -a 'DECKHDR' "$W/engine-$pack.log" | grep -v 'tick=\|names deck' | sed "s/^/$pack: /" | cut -c1-230 || true
         grep -aq 'DECKHDR SHOT-SAVED' "$W/engine-$pack.log" || status=1
-        ! grep -aq 'DECKHDR before-shot FIT d[0-9]* FAIL' "$W/engine-$pack.log" || status=1
+        ! grep -aEq 'DECKHDR [a-z0-9-]+ FIT d[0-9]+ FAIL' "$W/engine-$pack.log" || status=1
         ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|ReferenceError|TypeError' "$W/engine-$pack.log" || status=1
         [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/$pack-deckhdr.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true; cp "$W/engine-$pack.log" "$DOC_SHOT_RAW_DIR/engine-$pack-deckhdr.log" 2>/dev/null || true; }
     done
