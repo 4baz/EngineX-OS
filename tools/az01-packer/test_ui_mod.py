@@ -28922,5 +28922,134 @@ class DeckHeaderRowFitTest(unittest.TestCase):
         # A render whose decks never loaded checked nothing (no second row): it fails.
         self.assertIn("! grep -aq 'DECKHDR loaded=false' \"$W/engine-$pack.log\" || {", shots)
 
+
+class UIScaleScreensaverIssue510Test(unittest.TestCase):
+    """#510 (PRIME 4 G2 photo): with UI Scale below 100 % the stock screen saver dimmed only the middle of the screen and left a
+    bright band round the edges (the real-Engine sandbox on JP07 at 90 %: dim layer 64,40 to 1216,760 in a 1280x800 window, the
+    photo's margins). UI Scale makes uiContainer and the Overlay defaultScreenSize * 100 / scale and scales both about the screen
+    centre; the stock screen saver is a Popup in that Overlay sized to defaultScreenSize, so it covered only `scale` of the screen.
+    The pack sizes it to the scaled canvas like the other full-screen views (#175 splash and shutdown, the Drawer's dim).
+    The real-Engine check is DOC_SHOT_SCREENSAVER in doc-shots.sh (screensaver-probe.qml)."""
+
+    QRC = LAB / "5.4.0/qrc"
+    SAVER = "Skins/Embedded/Views/Screensaver/Screensaver.qml"
+    # The sizing lines of the stock 5.4.0 Screensaver.qml.
+    STOCK = ("    parent: root\n"
+             "    width: planckQuickView.defaultScreenSize.width\n"
+             "    height: planckQuickView.defaultScreenSize.height\n"
+             "    anchors.centerIn: parent\n")
+    # Stock files sized to defaultScreenSize that keep that size under UI Scale, and why.
+    NOT_SCALED = {
+        "Skins/UIKit/Demo/Demo.qml": "the UIKit demo, never loaded by the Embedded skin",
+        "Skins/EngineOS/UI/CompositeControls/SideWindow/SideWindow.qml":
+            "its own desktop Window (Config.device.hasSideScreens), outside the scaled Overlay",
+    }
+    FULL = re.compile(r"^[ \t]*(?:implicitWidth|implicitHeight|width|height):[ \t]*planckQuickView\.defaultScreenSize\.(?:width|height)"
+                      r"[ \t]*(?:\+.*)?$", re.M)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.edits = bp.edits(True)
+
+    def patched(self, rel, text):
+        for old, new in self.edits.get(rel, []):
+            text = bp.patch(text, old, new, rel)
+        return text
+
+    def stock(self, rel):
+        path = self.QRC / rel
+        if not path.is_file():
+            raise unittest.SkipTest("requires the stock 5.4.0 QML (build host)")
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    def test_screensaver_is_sized_to_the_scaled_canvas(self):
+        self.assertIn(self.SAVER, self.edits, "the pack leaves the stock screen saver at defaultScreenSize")
+        qml = self.patched(self.SAVER, self.STOCK)
+        self.assertIsNone(self.FULL.search(qml), qml)
+        self.assertIn("root.transformed.width", qml)
+        self.assertIn("root.transformed.height", qml)
+        # Still the stock Popup, parented and centred as stock does it.
+        self.assertIn("    parent: root\n", qml)
+        self.assertIn("    anchors.centerIn: parent\n", qml)
+
+    @unittest.skipUnless(shutil.which("node"), "Node evaluates the bindings")
+    def test_dim_layer_covers_the_screen_at_every_ui_scale(self):
+        # The Popup is centred on the screen and the Overlay it lives in is scaled by scale / 100 about the same centre, so the
+        # screen shows the bound size times scale / 100. That must be the whole screen at every preset, landscape and portrait.
+        scales = re.search(r"uiUIScales\s*=\s*\[\]int\{([^}]*)\}", (REPO / "pkg/webui/ui_settings.go").read_text()).group(1)
+        scales = [int(s) for s in scales.split(",")]
+        self.assertIn(90, scales)
+        line = lambda qml, name: re.search(r"^\s*" + name + r":\s*(.+)$", qml, re.M).group(1)
+        qml = self.patched(self.SAVER, self.STOCK)
+        script = """
+const out = [];
+for (const [sw, sh] of [[1280, 800], [800, 1280]]) for (const s of %s) {
+    const planckQuickView = { defaultScreenSize: { width: sw, height: sh } };
+    const root = { scUIScale: s, transformed: { width: sw * 100 / s, height: sh * 100 / s } };
+    out.push([sw, sh, s, (%s) * s / 100, (%s) * s / 100, (%s) * s / 100, (%s) * s / 100]);
+}
+console.log(JSON.stringify(out));
+""" % (json.dumps(scales), line(qml, "width"), line(qml, "height"), line(self.STOCK, "width"), line(self.STOCK, "height"))
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        rows = json.loads(res.stdout)
+        self.assertEqual(len(rows), 2 * len(scales))
+        for sw, sh, s, vw, vh, _ow, _oh in rows:
+            self.assertAlmostEqual(vw, sw, places=3, msg=f"{sw}x{sh} at {s} %")
+            self.assertAlmostEqual(vh, sh, places=3, msg=f"{sw}x{sh} at {s} %")
+        # The same model gives the reported band for stock's size: 1152x720 of 1280x800 at 90 %, 64 px and 40 px each side.
+        old = {(r[0], r[1], r[2]): (round(r[5], 3), round(r[6], 3)) for r in rows}
+        self.assertEqual(old[(1280, 800, 90)], (1152.0, 720.0))
+
+    def test_screensaver_root_is_embedded_mains_window(self):
+        # Screensaver is created inline in EmbeddedMain.qml, whose `root` (stock already parents the Popup to it) has the stock alias
+        # `transformed` for uiContainer, the box UI Scale enlarges; the pack's Overlay follows uiContainer's scale.
+        main = self.stock("Skins/Embedded/EmbeddedMain.qml")
+        self.assertIn("    property alias transformed: uiContainer\n", main)
+        self.assertRegex(main, r"sourceComponent: Screensaver \{\n\s*view: PlanckGUI\.views\.screensaverView\n")
+        saver = self.stock(self.SAVER)
+        for stock_line in self.STOCK.splitlines(True):
+            self.assertIn(stock_line, saver)
+        self.assertIsNone(self.FULL.search(self.patched(self.SAVER, saver)))
+        main_edits = "\n".join(new for _old, new in self.edits["Skins/Embedded/EmbeddedMain.qml"])
+        self.assertIn("width: planckQuickView.defaultScreenSize.width * 100 / (root.scUIScale || 100)", main_edits)
+        self.assertIn("Overlay.overlay.scale = Qt.binding(function() { return uiContainer.scale })", main_edits)
+
+    def test_every_stock_view_sized_to_the_screen_follows_ui_scale(self):
+        # A ratchet over the whole stock QRC: an item bound to defaultScreenSize shows at `scale` of the screen under UI Scale, so
+        # the pack resizes it to the scaled canvas or NOT_SCALED says why it needs no change.
+        self.stock(self.SAVER)
+        found, left = [], []
+        for path in sorted(self.QRC.rglob("*.qml")):
+            rel = path.relative_to(self.QRC).as_posix()
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if not self.FULL.search(text):
+                continue
+            found.append(rel)
+            if rel in self.NOT_SCALED:
+                continue
+            rest = [m.group(0).strip() for m in self.FULL.finditer(self.patched(rel, text))]
+            if rest:
+                left.append(f"{rel}: {rest}")
+        self.assertIn(self.SAVER, found)
+        self.assertIn("Skins/Embedded/Views/ControlCenter/ControlCenter.qml", found)
+        self.assertEqual(left, [], "stock views still sized to defaultScreenSize under UI Scale")
+        self.assertEqual(sorted(set(self.NOT_SCALED) - set(found)), [], "NOT_SCALED names a file the base no longer sizes that way")
+
+    def test_real_engine_check_is_wired(self):
+        probe = (REPO / "tools/az01-packer/screensaver-probe.qml").read_text()
+        shots = (REPO / "tools/az01-packer/doc-shots.sh").read_text()
+        # Stock's own trigger (the Screen Saver Time preview) and stock's dim Rectangle, measured in window pixels.
+        self.assertIn("PlanckGUI.views.screensaverView.previewPressed()", probe)
+        self.assertIn('o.objectName === "ScreenSaver"', probe)
+        self.assertIn("a.x <= 1 && a.y <= 1 && b.x >= win.width - 1 && b.y >= win.height - 1", probe)
+        self.assertIn('sed -e "s/@VIEW@/$DOC_SHOT_SCREENSAVER/" -e "s/@SCALE@/$((${DOC_SHOT_UI_SCALE:-0}))/" "$REPO/tools/az01-packer/screensaver-probe.qml" > "$W/probe.qml"', shots)
+        self.assertIn("grep -aq 'SCRSAVER-PROBE PASS' \"$W/engine-en.log\" || status=1", shots)
+        self.assertIn("! grep -aq 'SCRSAVER-PROBE FAIL' \"$W/engine-en.log\" || status=1", shots)
+        self.assertIn("SCRSAVER)-PROBE|DECKHDR) SHOT-SAVED", shots)
+        # The frame's own edge pixels are checked too (the band the user saw was not dimmed at all, a ratio of 1.00).
+        self.assertIn('print("SCRSAVER-PIXELS "', shots)
+        self.assertIn("bad = [k for k, v in got.items() if v is not None and v > 0.6]", shots)
+
 if __name__ == "__main__":
     unittest.main()

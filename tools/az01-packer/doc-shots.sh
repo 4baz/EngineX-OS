@@ -21,6 +21,9 @@
 #   DOC_SHOT_LIGHTING=on|off   With DOC_SHOT_SSQA=on: set the stock Engine Lighting switch before the shot (the quick access icon is shown only while it is on)
 #   DOC_SHOT_EQ_BADGES=off|on  Status bar channel EQ/Stems mode badges (#463) with the setting off or on as Engine starts, then switched
 #                              live twice the way the Settings row does it; a shot of each state (eq-badges-probe.qml; an all-in-one board)
+#   DOC_SHOT_SCREENSAVER=settings|main  Start the stock screen saver (Settings > Device > Screen Saver Time preview) on Settings >
+#                              About / Update or the main view, at DOC_SHOT_UI_SCALE; fails unless its dim layer covers the whole window
+#                              (screensaver-probe.qml); with DOC_SHOT_STOCK_QRC=1 the same on stock
 #   DOC_SHOT_LANG_SWITCH=zh-Hans:en  Switch the deck language on Settings > Device > Language (real touch), no restart, then start fresh
 #                              in the new language; fails when any text of Settings > Device, the library views or Sources differs (lang_switch_compare.py)
 #   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
@@ -344,7 +347,7 @@ PY
     SPLASH_ARGS=-noSplashScreen SPLASH_ENV=ENGINEX_BOOTVID=0
     [ "${DOC_SHOT_SPLASH:-0}" != 1 ] || SPLASH_ARGS= SPLASH_ENV=
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
-    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ] || [ -n "${DOC_SHOT_EQ_BADGES:-}" ] || [ -n "${DOC_SHOT_LANG_SWITCH:-}" ]; then
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ] || [ -n "${DOC_SHOT_EQ_BADGES:-}" ] || [ -n "${DOC_SHOT_LANG_SWITCH:-}" ] || [ -n "${DOC_SHOT_SCREENSAVER:-}" ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOME=/tmp/home \
@@ -359,7 +362,7 @@ PY
             $SPLASH_ENV /usr/Engine/Engine -d0 $SPLASH_ARGS > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
-            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA|EQBADGE|LANGSW)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA|EQBADGE|LANGSW|SCRSAVER)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
                 sleep 0.5
                 kill "$ENG_PID" 2>/dev/null || true
                 break
@@ -641,6 +644,53 @@ if [ -n "${DOC_SHOT_EQ_BADGES:-}" ]; then
         cp -r "$W/raw/en-pages" "$DOC_SHOT_RAW_DIR/en-pages-$DOC_SHOT_EQ_BADGES" 2>/dev/null || true
         cp "$W/engine-en.log" "$DOC_SHOT_RAW_DIR/engine-en-eqbadges-$DOC_SHOT_EQ_BADGES.log" 2>/dev/null || true; }
     [ "$status" = 0 ] && echo "PASS: EQ/Stems mode badges $DOC_SHOT_EQ_BADGES" || echo "FAIL: EQ/Stems mode badges $DOC_SHOT_EQ_BADGES"
+    exit "$status"
+fi
+
+# Stock screen saver at a UI Scale (#510, DOC_SHOT_SCREENSAVER=settings|main with DOC_SHOT_UI_SCALE): the probe starts the stock
+# screen saver as Settings > Device > Screen Saver Time previews it and logs where its dim layer lands in the window. Passes when the
+# dim layer covers the whole window, the frame is saved and no QML type fails.
+if [ -n "${DOC_SHOT_SCREENSAVER:-}" ]; then
+    echo "==> Stock screen saver on the $DOC_SHOT_SCREENSAVER view at UI Scale ${DOC_SHOT_UI_SCALE:-100} (${DOC_SHOT_BOARD:-JP07})..."
+    case "$DOC_SHOT_SCREENSAVER" in
+        settings|main) ;;
+        *) echo "Error: DOC_SHOT_SCREENSAVER is settings or main" >&2; exit 1 ;;
+    esac
+    sed -e "s/@VIEW@/$DOC_SHOT_SCREENSAVER/" -e "s/@SCALE@/$((${DOC_SHOT_UI_SCALE:-0}))/" "$REPO/tools/az01-packer/screensaver-probe.qml" > "$W/probe.qml"
+    run="screensaver-$DOC_SHOT_SCREENSAVER-s${DOC_SHOT_UI_SCALE:-100}"
+    status=0
+    DOC_SHOT_PAGE_SHOTS=1 DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-90} \
+        unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" en en "v$CURR_VERSION" "$W/raw/en-$run.png" || status=1
+    grep -a 'SCRSAVER-PROBE' "$W/engine-en.log" | sed 's/^.*SCRSAVER-PROBE/SCRSAVER-PROBE/' | cut -c1-110 || true
+    grep -aq 'SCRSAVER-PROBE PASS' "$W/engine-en.log" || status=1
+    ! grep -aq 'SCRSAVER-PROBE FAIL' "$W/engine-en.log" || status=1
+    grep -aq 'SCRSAVER-PROBE SHOT-SAVED' "$W/engine-en.log" || status=1
+    ! grep -aEq 'is not a type|Type [A-Za-z]+ unavailable|QML Error' "$W/engine-en.log" || status=1
+    # The frame itself: along each screen edge and in the middle, what was not dark before the screen saver must be dimmed (stock:
+    # 60 % of its background colour on top, about 0.4 of the brightness). The edge bands are 16 px, inside the 20 px band UI Scale
+    # 95 % left bright; a band with too few lit pixels is not measured, and a view dark along every edge is reported, not failed.
+    python3 -I - "$W/raw/en-pages/before.png" "$W/raw/en-$run.png" <<'PY' || status=1
+import sys
+from PIL import Image
+before, after = (Image.open(p).convert("L") for p in sys.argv[1:3])
+w, h = before.size
+pb, pa = before.load(), after.load()
+def ratio(x0, y0, x1, y1):
+    lit = [(pb[x, y], pa[x, y]) for y in range(y0, y1) for x in range(x0, x1) if pb[x, y] > 24]
+    return None if len(lit) < 20 else sum(a for _, a in lit) / sum(b for b, _ in lit)
+strips = {"top": (0, 0, w, 16), "bottom": (0, h - 16, w, h), "left": (0, 0, 16, h), "right": (w - 16, 0, w, h),
+          "middle": (w // 4, h // 4, 3 * w // 4, 3 * h // 4)}
+got = {k: ratio(*b) for k, b in strips.items()}
+print("SCRSAVER-PIXELS " + " ".join(f"{k}={'n/a' if v is None else f'{v:.2f}'}" for k, v in got.items()))
+if all(v is None for k, v in got.items() if k != "middle"):
+    print("SCRSAVER-PIXELS WARN: the view is dark along every edge, only the probe's rect is checked there")
+bad = [k for k, v in got.items() if v is not None and v > 0.6]
+sys.exit(1 if bad or got["middle"] is None else 0)
+PY
+    [ -z "${DOC_SHOT_RAW_DIR:-}" ] || { mkdir -p "$DOC_SHOT_RAW_DIR"; cp "$W/raw/en-$run.png" "$DOC_SHOT_RAW_DIR"/ 2>/dev/null || true
+        cp "$W/raw/en-pages/before.png" "$DOC_SHOT_RAW_DIR/en-$run-before.png" 2>/dev/null || true
+        cp "$W/engine-en.log" "$DOC_SHOT_RAW_DIR/engine-en-$run.log" 2>/dev/null || true; }
+    [ "$status" = 0 ] && echo "PASS: the screen saver covers the screen ($run)" || echo "FAIL: the screen saver does not cover the screen ($run)"
     exit "$status"
 fi
 

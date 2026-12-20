@@ -18249,6 +18249,9 @@ def edits(dev: bool):
         v + "StorageMode/StorageModeOverlay.qml": size,
         ROOT + "Items/Pads/PadModeSelectDialogue.qml": size,
         prefs + "Entries/private/ColorWheelDialog.qml": size,
+        # #510: the stock screen saver is a Popup in the same Overlay, centred on the screen; at a defaultScreenSize size its
+        # dim covered only the middle 90 % at UI Scale 90 %, a bright band round the edges. EmbeddedMain's `root` has the alias.
+        v + "Screensaver/Screensaver.qml": size,
         # Settings -> Device -> Pad LED Brightness also dims the on-screen pads.
         ROOT + "Items/Pads/Pads.qml": [("id: pads\n", "id: pads\n    opacity: typeof root !== \"undefined\" && root && root.scLedBrightness ? Math.max(0.2, Math.min(1, root.scLedBrightness / 100)) : 1\n")],
     })
