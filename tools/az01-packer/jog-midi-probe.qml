@@ -895,23 +895,27 @@ Item {
             // One LINE stay; act(): the DJ's move, made the first moment ours is back in place while its analysis runs.
             const cycle = (name, act, verify) => {
                 const c = {}
-                s.push([1500, function() { selectInputNamed(d, /line/i) }],
+                s.push([1500, function() { c.kept = posMs(d); selectInputNamed(d, /line/i) }],
                     [5000 * slow, function() {}],
                     [50, function() { say("KEEPDJ " + name + " back to Engine"); selectInputNamed(d, /engine/i); c.back = Date.now() }])
                 for (let i = 0; i < 60; i++) s.push([50, function() {   // the AZ04 sandbox runs these about 1 s apart
-                    if (c.acted || !loaded() || Math.abs(posMs(d) - ctx.kept) > 50) return
+                    if (c.acted || !loaded() || Math.abs(posMs(d) - c.kept) > 50) return
                     c.acted = true
                     say("KEEPDJ " + name + " in place +" + (Date.now() - c.back) + "ms analysed=" + analysed() + " " + trackState(d))
                     act()
                 }])
                 s.push([15000, function() { say("KEEPDJ " + name + " after " + trackState(d)); verify(c) }])
             }
-            cycle("hold", function() {}, function(c) { check("paused-deck-kept", c.acted && loaded() && Math.abs(posMs(d) - ctx.kept) <= 500 && !(tr("/Engine/Deck" + d + "/PlayState") || {}).state, "kept=" + Math.round(ctx.kept) + " " + trackState(d)) })
+            cycle("hold", function() {}, function(c) { check("paused-deck-kept", c.acted && loaded() && Math.abs(posMs(d) - c.kept) <= 500 && !(tr("/Engine/Deck" + d + "/PlayState") || {}).state, "kept=" + Math.round(c.kept) + " " + trackState(d)) })
+            // Each DJ cycle starts from the kept 0:05 again.
+            const back5 = () => s.push([2000, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }])
             for (const to of [0.025, 0]) {   // 0.5 s and 0:00 of the 20 s track
                 const t = to
+                back5()
                 cycle("hotcue-" + (t * 20), function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = t },
                     function(c) { check("dj-jump-to-" + (t * 20) + "s-left-alone", c.acted && loaded() && Math.abs(posMs(d) - t * 20000) <= 100, trackState(d)) })
             }
+            back5()
             cycle("reload", function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" },
                 function(c) { check("dj-same-track-reload-left-alone", c.acted && loaded() && posMs(d) < 1000, trackState(d)) })
         } else if (mode === "keeptrace2") {
