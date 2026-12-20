@@ -759,11 +759,18 @@ func (b *peakFilterBank) finish(format string) (*OverviewPeaks, error) {
 	step := float64(b.sampleIdx) / float64(OverviewEntries)
 	binary.BigEndian.PutUint64(out.Raw[16:24], math.Float64bits(step))
 
+	// The deck's Half and Tri-Band strips draw each bin divided by its band's trailer byte, so only a bin's
+	// ratio to the band's loudest bin is ever seen. A fixed full scale (127 for a peak of 1.0) clamped the
+	// filtered peaks of a loud master, which pass 1.0 in nearly every bin: every bin equalled the trailer and the
+	// strip was one flat full-height band (maintainer's photo, 2026-12-20). Each band is mapped to its own
+	// loudest bin instead, which keeps every peak's ratio, so a track that never reached the old clamp draws as
+	// before.
+	scaleL, scaleM, scaleH := peakBandScale(&b.pkL), peakBandScale(&b.pkM), peakBandScale(&b.pkH)
 	var maxL, maxM, maxH byte
 	for i := 0; i < OverviewEntries; i++ {
-		l := clampPeakByte(b.pkL[i])
-		m := clampPeakByte(b.pkM[i])
-		h := clampPeakByte(b.pkH[i])
+		l := clampPeakByte(b.pkL[i] * scaleL)
+		m := clampPeakByte(b.pkM[i] * scaleM)
+		h := clampPeakByte(b.pkH[i] * scaleH)
 		off := 24 + i*3
 		out.Raw[off] = l
 		out.Raw[off+1] = m
@@ -788,7 +795,25 @@ func (b *peakFilterBank) finish(format string) (*OverviewPeaks, error) {
 	return out, nil
 }
 
+// peakBandScale returns the factor that maps a band's loudest bin to 1.0 (byte 127): 1/max, or 0 for a band
+// with no finite positive peak, which then stays at zero.
+func peakBandScale(pk *[OverviewEntries]float32) float32 {
+	var top float32
+	for _, v := range pk {
+		if v > top && !math.IsInf(float64(v), 1) {
+			top = v
+		}
+	}
+	if top <= 0 {
+		return 0
+	}
+	return 1 / top
+}
+
 func clampPeakByte(v float32) byte {
+	if !(v > 0) || math.IsInf(float64(v), 1) {
+		return 0
+	}
 	iv := int(math.Round(float64(v) * 127.0))
 	if iv < 0 {
 		return 0
