@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -85,6 +86,7 @@ type mixerMod struct {
 	leftDriftPPM   float64
 
 	tap4Status        Tap4Status
+	realtime          rtReport
 	activeToneChannel string
 	devices           []PCMDevice
 	activeRole        string
@@ -443,6 +445,7 @@ func (f *mixerMod) statusLocked() object {
 			"ch4RightB": meterObj(3, "CH4 · Right B (MIC)", FreqRightB),
 		},
 		"quantize": qSnap,
+		"realtime": f.realtime,
 		"devices":  f.devices,
 		"error":    errText,
 	}
@@ -633,6 +636,8 @@ func (f *mixerMod) startLocked() {
 	rightSrc := f.rightSource
 	go func() {
 		defer close(done)
+		// Back to normal scheduling once the Mod stops streaming (disabled or role changed).
+		defer f.setRealtime(leaveRealtimeAudio)
 		switch role {
 		case RoleAuto:
 			f.runAuto(stop, rightSrc)
@@ -672,6 +677,30 @@ func (f *mixerMod) stopWorkers() {
 	}
 	f.quantize.SetControlContext(false, f.effectiveQuantizeRoleLocked(), f.rightSource)
 	f.mu.Unlock()
+}
+
+// setRealtime applies a scheduling change (enterRealtimeAudio or leaveRealtimeAudio) and keeps
+// its report for /status.
+func (f *mixerMod) setRealtime(apply func() rtReport) {
+	rep := apply()
+	f.mu.Lock()
+	f.realtime = rep
+	f.mu.Unlock()
+}
+
+// keepRealtime re-applies the real-time policy every 5 s while a role streams, for any thread the
+// Go runtime started from a thread that had not been switched yet.
+func (f *mixerMod) keepRealtime(stop <-chan struct{}) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			f.setRealtime(refreshRealtimeAudio)
+		}
+	}
 }
 
 func (f *mixerMod) setRightErr(msg string) {
@@ -1061,7 +1090,11 @@ func (f *mixerMod) runAuto(stop <-chan struct{}, rightSrc string) {
 }
 
 func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exitOnDisconnect bool) {
-	boostProcessNice(-15)
+	// The ALSA writer stays on one real-time OS thread; it waits only in poll(2), so the kernel
+	// wakes it directly when the DJM-450 has room for the next period.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	f.setRealtime(enterRealtimeAudio)
 	debug.SetGCPercent(200)
 	if hostSide != "right" {
 		hostSide = "left"
@@ -1087,6 +1120,12 @@ func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exit
 
 	tapDrainer := newLocalTap4Drainer(f)
 	defer tapDrainer.Close()
+
+	subWG.Add(1)
+	go func() {
+		defer subWG.Done()
+		f.keepRealtime(subStop)
+	}()
 
 	// Optional LAN UDP receiver (only when rightSrc == "lan-peer").
 	if rightSrc == RightSourceLANPeer {
@@ -1181,6 +1220,8 @@ func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exit
 			}
 		}
 
+		// Cover the threads started since (LAN receiver, capture, quantize) before streaming.
+		f.setRealtime(enterRealtimeAudio)
 		period := pcm.PeriodFrames()
 		if period < 16 {
 			period = 48
@@ -1311,7 +1352,7 @@ func (f *mixerMod) runHost(stop <-chan struct{}, rightSrc, hostSide string, exit
 // (or generates 2-tone verification signals) and streams packed 24-bit 4ch UDP packets to the peer USB Host.
 // Automatically prefers wired Ethernet/USB links over Wi-Fi and binds the sender socket to the matching interface.
 func (f *mixerMod) runSender(stop <-chan struct{}, senderSide string, exitOnMixerPlugged bool) {
-	boostProcessNice(-15)
+	f.setRealtime(enterRealtimeAudio)
 	debug.SetGCPercent(200)
 	if senderSide != "left" {
 		senderSide = "right"
@@ -1401,10 +1442,16 @@ func (f *mixerMod) runSender(stop <-chan struct{}, senderSide string, exitOnMixe
 		defer close(quantDone)
 		f.runQuantizeRightSender(discStop, &discoveredRoute, manualPeer)
 	}()
+	keepDone := make(chan struct{})
+	go func() {
+		defer close(keepDone)
+		f.keepRealtime(discStop)
+	}()
 	defer func() {
 		close(discStop)
 		<-discDone
 		<-quantDone
+		<-keepDone
 	}()
 
 	openSenderConn := func(localIP string) (*net.UDPConn, error) {
