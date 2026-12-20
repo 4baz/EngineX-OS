@@ -10,7 +10,8 @@
  *
  * #509: held over music at the top of the Time knob, the #207 decay (0.99) settled 7 dB above stock's top
  * (0.90) and drove the output past full scale. The hook now scales the DSP's input send above stock's top
- * decay, so the held level stays at stock's while the tail keeps its length. */
+ * decay, so the held level stays at stock's while the tail keeps its length. Round 4: Classic is the only type
+ * that reaches the formula and the only one scaled; the other five effects are checked to stay stock. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <link.h>
@@ -98,11 +99,11 @@ static int find_unit(void) {
     close(fd);
     return unit != NULL;
 }
+static const char *fx_name = "Reverb"; /* the effect the events name */
 static void send(uintptr_t dispatcher, float value) {
-    static const char name[] = "Reverb";
-    const char *np = name;
+    const char *np = fx_name;
     unsigned char e[64] = {0};
-    unsigned length = 6;
+    unsigned length = (unsigned)strlen(fx_name);
     memcpy(e + 8, &np, 4);
     if (dispatcher == MIX) memcpy(e + 0x0c, &value, 4); else memcpy(e + 12, &length, 4);
     memcpy(e + 0x20, &value, 4);
@@ -114,12 +115,12 @@ static void send(uintptr_t dispatcher, float value) {
 static unsigned lcg = 12345;
 static float amp = 0.5f; /* uniform noise, peaks at -6 dBFS: loud music */
 static float noise(void) { lcg = lcg * 1664525u + 1013904223u; return amp * (float)((int)(lcg >> 8) % 65536 - 32768) / 32768.0f; }
-struct level { double peak, power, edge, interior; unsigned over, n; int finite; };
+struct level { double peak, power, pl, pr, edge, interior; unsigned over, n; int finite; };
 /* `blocks` blocks of noise (loud) or silence. Second differences at block edges against the interior: a parameter
  * step that the DSP does not ramp shows at the first samples after the event's edge (`events` marks those blocks). */
 static float prev[2][2];
 static struct level run_blocks(unsigned blocks, int loud, const unsigned char *events) {
-    struct level v = {0, 0, 0, 0, 0, 0, 1};
+    struct level v = {0, 0, 0, 0, 0, 0, 0, 0, 1};
     double edge_n = 0, int_n = 0;
     for (unsigned k = 0; k < blocks; ++k) {
         float il[BLOCK], ir[BLOCK], ol[BLOCK], orr[BLOCK]; float *in[2] = {il, ir}, *out[2] = {ol, orr};
@@ -133,6 +134,7 @@ static struct level run_blocks(unsigned blocks, int loud, const unsigned char *e
                 if (fabsf(x) > v.peak) v.peak = fabsf(x);
                 if (fabsf(x) > 1.0f) v.over++;
                 v.power += (double)x * x;
+                if (c) v.pr += (double)x * x; else v.pl += (double)x * x;
                 double d2 = (double)x - 2.0 * prev[c][1] + prev[c][0];
                 prev[c][0] = prev[c][1]; prev[c][1] = x;
                 if (i < 2) { if (events && events[k]) { v.edge += d2 * d2; edge_n++; } }
@@ -142,6 +144,8 @@ static struct level run_blocks(unsigned blocks, int loud, const unsigned char *e
         v.n += BLOCK;
     }
     v.power /= 2.0 * (v.n ? v.n : 1);
+    v.pl /= v.n ? v.n : 1;
+    v.pr /= v.n ? v.n : 1;
     v.edge = edge_n ? v.edge / edge_n : 0;
     v.interior = int_n ? v.interior / int_n : 0;
     return v;
@@ -149,17 +153,22 @@ static struct level run_blocks(unsigned blocks, int loud, const unsigned char *e
 static unsigned secs(double s) { return (unsigned)(s * rate_hz / BLOCK + 0.5); }
 static struct level run(double seconds, int loud) { return run_blocks(secs(seconds), loud, NULL); }
 static double db(double p) { return 10 * log10(p > 1e-30 ? p : 1e-30); }
+static double loud_ch(struct level v) { return db(v.pl > v.pr ? v.pl : v.pr); } /* the louder channel */
 
 static char *current_effect(void) { return *(char **)(*(char **)(unit + 0x290) + 0x18); }
-static int is_reverb(char *e) { return e && *(unsigned *)(e + 0x2c) == 6 && !memcmp(*(char **)(e + 0x28), "Reverb", 6); }
-static int select_reverb(void) {
+static int is_named(char *e, const char *name) {
+    return e && *(unsigned *)(e + 0x2c) == strlen(name) && !memcmp(*(char **)(e + 0x28), name, strlen(name));
+}
+static int select_effect(const char *name) {
+    fx_name = name;
     for (int tries = 0; tries < 16; ++tries) {
-        if (is_reverb(current_effect()) && tries) return 1;
+        if (is_named(current_effect(), name) && tries) return 1;
         send(CHANGE, 0);
         run(0.5, 0);
     }
     return 0;
 }
+static int select_reverb(void) { return select_effect("Reverb"); }
 static float decay_now(void) { return *(float *)(dsp + 0x194); }
 static float send_target(void) { return *(float *)(dsp + 0x610); }
 static void turn_on(void) { send(TURN_ON, 0); send(MIX, 1.0f); }
@@ -274,8 +283,10 @@ static void *test(void *unused) {
     struct level p100q = held(1.0f);
     amp = 0.5f;
     CHECK(s100.finite && p100.finite && p95.finite && p100q.finite, "finite");
-    CHECK(db(p100.power) <= db(s100.power) + 0.3 && db(p95.power) <= db(s100.power) + 0.3,
-          "held at 100%%: %.2f dB, at 95%%: %.2f dB (stock's top %.2f dB)", db(p100.power), db(p95.power), db(s100.power));
+    CHECK(db(p100.power) <= db(s100.power) + 0.3 && db(p95.power) <= db(s100.power) + 0.3 &&
+          loud_ch(p100) <= loud_ch(s100) + 0.3 && loud_ch(p95) <= loud_ch(s100) + 0.3,
+          "held at 100%%: %.2f dB, at 95%%: %.2f dB (stock's top %.2f dB); louder channel %.2f / %.2f dB (stock %.2f dB)",
+          db(p100.power), db(p95.power), db(s100.power), loud_ch(p100), loud_ch(p95), loud_ch(s100));
     CHECK(20 * log10(p100q.peak) <= 20 * log10(s100q.peak) + 0.5 && p100q.over == 0 && s100q.over == 0,
           "held peak at 100%%, input peaks -8 dBFS: %.2f dBFS, %u samples over full scale (stock %.2f dBFS, %u); at -6 dBFS %.2f (stock %.2f)",
           20 * log10(p100q.peak), p100q.over, 20 * log10(s100q.peak), s100q.over, 20 * log10(p100.peak), 20 * log10(s100.peak));
@@ -308,6 +319,46 @@ static void *test(void *unused) {
     double p_up = sweep_edges(0.80f, 1.0f), p_down = sweep_edges(1.0f, 0.80f);
     CHECK(p_up <= s_up + 2.0 && p_down <= s_down + 2.0, "knob-step edges over the interior: up %+.1f dB, down %+.1f dB (stock %+.1f, %+.1f)",
           p_up, p_down, s_up, s_down);
+
+    /* 7. #509 round 4: the other five effects of this DSP (Swell 1, LFO 4, Reverse 5, Drop 7, Rise 8). In 5.4.0 only
+     * Classic reaches the decay formula, and the send gain is calibrated and gated for Classic alone: with the hook,
+     * each of them must keep stock's send (1.0), settle no louder than stock (louder channel, 0.5 dB for LFO Verb's
+     * modulation phase) and keep stock's FX-OFF decay in every #369 mode. Drop and Rise stay silent offline. */
+    static const char *const others[] = {"Swell Verb", "LFO Verb", "Reverse Verb", "Reverb Drop", "Reverb Rise"};
+    static const float knobs[] = {1.0f, 0.95f, 0.92f};
+    for (unsigned i = 0; i < sizeof others / sizeof *others; ++i) {
+        if (!select_effect(others[i])) { CHECK(0, "%s selected", others[i]); continue; }
+        dsp = *(char **)(current_effect() + 0x68);
+        turn_on(); run(0.3, 0);
+        int type = ((int *)dsp)[0xe];
+        float sends[3]; double over_db = -1e9, s_db[3], p_db[3];
+        for (unsigned k = 0; k < 3; ++k) {
+            write_site(stock_words);
+            struct level st = held(knobs[k]);
+            write_site(patched);
+            flush(knobs[k]);
+            sends[k] = send_target();
+            lcg = 777;
+            run(20, 1);
+            struct level hk = run(10, 1);
+            s_db[k] = loud_ch(st); p_db[k] = loud_ch(hk);
+            if (p_db[k] - s_db[k] > over_db) over_db = p_db[k] - s_db[k];
+        }
+        float off_stock, off_hook[4];
+        write_site(stock_words);
+        flush(1.0f); send(TURN_OFF, 0); run(0.05, 0); off_stock = decay_now();
+        write_site(patched);
+        int off_same = 1;
+        for (uint32_t m = 0; m < 4; ++m) {
+            __atomic_store_n(mode_word, m, __ATOMIC_RELEASE);
+            flush(1.0f); send(TURN_OFF, 0); run(0.05, 0); off_hook[m] = decay_now();
+            if (off_hook[m] != off_stock) off_same = 0;
+        }
+        __atomic_store_n(mode_word, SC_REVERB_OFF_STOCK, __ATOMIC_RELEASE);
+        CHECK(type != 0 && sends[0] == 1.0f && sends[1] == 1.0f && sends[2] == 1.0f && over_db <= 0.5 && off_same,
+              "%s (type %d): send %.4f/%.4f/%.4f at 100/95/92%%, held %.2f/%.2f/%.2f dB (stock %.2f/%.2f/%.2f), OFF decay %.4f in all modes (stock %.4f)",
+              others[i], type, sends[0], sends[1], sends[2], p_db[0], p_db[1], p_db[2], s_db[0], s_db[1], s_db[2], off_hook[3], off_stock);
+    }
 out:
     fprintf(stderr, "BFXREVERB done|%s\n", failures ? "FAIL" : "PASS");
     fflush(stderr);

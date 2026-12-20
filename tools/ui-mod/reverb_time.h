@@ -28,7 +28,7 @@
  * code also scales the DSP's input send target ([dsp + 0x610], which Engine's process ramps to
  * per block) by sc_reverb_send_gain(decay): the held level stays at stock's top level and the
  * tail keeps its length (the decay value is unchanged). At and below 0.90 and while FX is OFF
- * (send 0.0, the #369 tail modes) nothing changes. */
+ * (send 0.0, the #369 tail modes) nothing changes, and only the Classic type is scaled. */
 #ifndef SC_REVERB_TIME_H
 #define SC_REVERB_TIME_H
 #include <stddef.h>
@@ -124,9 +124,13 @@ static inline float sc_reverb_send_gain(float decay) {
  * written by the same function before the site and ramped to by Engine's process.
  * s14 is dead after that vfma and the flags are set again before their next use; ip is written
  * before it is read on both paths after the site (sc_reverb_time_context checks them), and
- * s11-s13 are saved on the stack around their use.
+ * s11-s13 are saved on the stack around their use. The send gain is gated to the Classic type
+ * ([dsp + 0x38] == 0, the field the function loads into r5 before its type dispatch): it was
+ * calibrated on Classic only. In 5.4.0 only Classic reaches the formula at all (every other type
+ * branches past it), so the gate restates that rather than changes it; #509 round 4 measured the
+ * other five reverb effects unchanged in decay, send and held level.
  * off_mode_ptr points to an aligned 32-bit word (0..3) updated off-RT; NULL keeps stock OFF. */
-enum { SC_REVERB_CODE_WORDS = 75, SC_REVERB_CURVES_AT = 55,
+enum { SC_REVERB_CODE_WORDS = 78, SC_REVERB_CURVES_AT = 58, SC_REVERB_TYPE_AT = 0x38 /* dsp + 0x38: 0 = Classic */,
        SC_REVERB_FUNCTION = 0x280 /* from the function's start to the site */ };
 
 static inline uint32_t sc_reverb_float_bits(float f) {
@@ -147,20 +151,20 @@ static inline void sc_reverb_time_code_ex(uint32_t code[SC_REVERB_CODE_WORDS], u
         sc_reverb_curve_for(1, SC_REVERB_OFF_STOCK),
     };
     const uint32_t text[SC_REVERB_CURVES_AT] = {
-        0xe1a0c000u, /*  0: mov        ip, r0           dsp + 0x5f0, kept for the send store */
+        0xe1a0c000u, /*  0: mov        ip, r0           dsp + 0x5f0, kept for the type and the send store */
         0xee377a67u, /*  1: vsub.f32   s14, s14, s15    displaced: d = A - 0.5 */
         0xed908a08u, /*  2: vldr       s16, [r0, #32]   on: 1.0, off: 0.0 */
         0xeeb58ac0u, /*  3: vcmpe.f32  s16, #0.0 */
         0xeef1fa10u, /*  4: vmrs       APSR_nzcv, fpscr */
         0xc3a00004u, /*  5: movgt      r0, #4           on -> curves[4] */
         0xca000003u, /*  6: bgt        word 11 */
-        0xe59f00a8u, /*  7: ldr        r0, [pc, #168]   word 51 (mode_addr) */
+        0xe59f00b4u, /*  7: ldr        r0, [pc, #180]   word 54 (mode_addr) */
         0xe5900000u, /*  8: ldr        r0, [r0]         atomic 32-bit off_mode */
         0xe3500003u, /*  9: cmp        r0, #3 */
         0x83a00000u, /* 10: movhi      r0, #0           invalid -> stock */
         0xe1a00200u, /* 11: lsl        r0, r0, #4       idx * sizeof(curve) */
         0xe080000fu, /* 12: add        r0, r0, pc       pc = word 14 */
-        0xe28000a4u, /* 13: add        r0, r0, #164     word 14 + 41 = word 55 (&curves[0]) */
+        0xe28000b0u, /* 13: add        r0, r0, #176     word 14 + 44 = word 58 (&curves[0]) */
         0xed908a02u, /* 14: vldr       s16, [r0, #8]    knee_d */
         0xee378a48u, /* 15: vsub.f32   s16, s14, s16    e = d - knee_d */
         0xeeb58ac0u, /* 16: vcmpe.f32  s16, #0.0 */
@@ -173,35 +177,38 @@ static inline void sc_reverb_time_code_ex(uint32_t code[SC_REVERB_CODE_WORDS], u
         0xed908a01u, /* 23: vldr       s16, [r0, #4]    scale */
         0xee277a08u, /* 24: vmul.f32   s14, s14, s16    d *= scale */
         0xed908a00u, /* 25: vldr       s16, [r0, #0]    base */
-        0xed6d5a03u, /* 26: vpush      {s11-s13}        #509 send gain from here to word 48 */
-        0xeddc6a08u, /* 27: vldr       s13, [ip, #32]   the send target stock just wrote */
-        0xeef56ac0u, /* 28: vcmpe.f32  s13, #0.0 */
-        0xeef1fa10u, /* 29: vmrs       APSR_nzcv, fpscr */
-        0xda000010u, /* 30: ble        word 48          off: the send stays 0.0 */
-        0xeef06a48u, /* 31: vmov.f32   s13, s16 */
-        0xeee76a27u, /* 32: vfma.f32   s13, s14, s15    the decay Engine computes next */
-        0xed9f6a11u, /* 33: vldr       s12, [pc, #68]   word 52: SC_REVERB_SEND_TOP */
-        0xee766ac6u, /* 34: vsub.f32   s13, s13, s12    u = decay - 0.90 */
-        0xeef56ac0u, /* 35: vcmpe.f32  s13, #0.0 */
-        0xeef1fa10u, /* 36: vmrs       APSR_nzcv, fpscr */
-        0xda000009u, /* 37: ble        word 48          at or below stock's top (or NaN): send untouched */
-        0xeddf5a0du, /* 38: vldr       s11, [pc, #52]   word 53: SC_REVERB_SEND_B */
-        0xed9f6a0du, /* 39: vldr       s12, [pc, #52]   word 54: SC_REVERB_SEND_C */
-        0xeee65a26u, /* 40: vfma.f32   s11, s12, s13    B + C * u */
-        0xeeb76a00u, /* 41: vmov.f32   s12, #1.0 */
-        0xeea56aa6u, /* 42: vfma.f32   s12, s11, s13    k^2 = 1 + u * (B + C * u) */
-        0xeeb56ac0u, /* 43: vcmpe.f32  s12, #0.0 */
-        0xeef1fa10u, /* 44: vmrs       APSR_nzcv, fpscr */
-        0xda000001u, /* 45: ble        word 48 */
-        0xeeb16ac6u, /* 46: vsqrt.f32  s12, s12 */
-        0xed8c6a08u, /* 47: vstr       s12, [ip, #32]   send target = k */
-        0xecfd5a03u, /* 48: vpop       {s11-s13} */
-        0xe51ff004u, /* 49: ldr        pc, [pc, #-4]    -> resume (vfma s16, s14, s15) */
-        resume,      /* 50: resume address */
-        mode_addr,   /* 51: pointer to volatile uint32_t off_mode */
-        sc_reverb_float_bits(SC_REVERB_SEND_TOP), /* 52 */
-        sc_reverb_float_bits(SC_REVERB_SEND_B),   /* 53 */
-        sc_reverb_float_bits(SC_REVERB_SEND_C),   /* 54 */
+        0xed6d5a03u, /* 26: vpush      {s11-s13}        #509 send gain from here to word 51 */
+        0xe51c05b8u, /* 27: ldr        r0, [ip, #-1464] the type (dsp + 0x38): 0 is Classic */
+        0xe3500000u, /* 28: cmp        r0, #0 */
+        0x1a000014u, /* 29: bne        word 51          another type: send untouched (it never reaches here in 5.4.0) */
+        0xeddc6a08u, /* 30: vldr       s13, [ip, #32]   the send target stock just wrote */
+        0xeef56ac0u, /* 31: vcmpe.f32  s13, #0.0 */
+        0xeef1fa10u, /* 32: vmrs       APSR_nzcv, fpscr */
+        0xda000010u, /* 33: ble        word 51          off: the send stays 0.0 */
+        0xeef06a48u, /* 34: vmov.f32   s13, s16 */
+        0xeee76a27u, /* 35: vfma.f32   s13, s14, s15    the decay Engine computes next */
+        0xed9f6a11u, /* 36: vldr       s12, [pc, #68]   word 55: SC_REVERB_SEND_TOP */
+        0xee766ac6u, /* 37: vsub.f32   s13, s13, s12    u = decay - 0.90 */
+        0xeef56ac0u, /* 38: vcmpe.f32  s13, #0.0 */
+        0xeef1fa10u, /* 39: vmrs       APSR_nzcv, fpscr */
+        0xda000009u, /* 40: ble        word 51          at or below stock's top (or NaN): send untouched */
+        0xeddf5a0du, /* 41: vldr       s11, [pc, #52]   word 56: SC_REVERB_SEND_B */
+        0xed9f6a0du, /* 42: vldr       s12, [pc, #52]   word 57: SC_REVERB_SEND_C */
+        0xeee65a26u, /* 43: vfma.f32   s11, s12, s13    B + C * u */
+        0xeeb76a00u, /* 44: vmov.f32   s12, #1.0 */
+        0xeea56aa6u, /* 45: vfma.f32   s12, s11, s13    k^2 = 1 + u * (B + C * u) */
+        0xeeb56ac0u, /* 46: vcmpe.f32  s12, #0.0 */
+        0xeef1fa10u, /* 47: vmrs       APSR_nzcv, fpscr */
+        0xda000001u, /* 48: ble        word 51 */
+        0xeeb16ac6u, /* 49: vsqrt.f32  s12, s12 */
+        0xed8c6a08u, /* 50: vstr       s12, [ip, #32]   send target = k */
+        0xecfd5a03u, /* 51: vpop       {s11-s13} */
+        0xe51ff004u, /* 52: ldr        pc, [pc, #-4]    -> resume (vfma s16, s14, s15) */
+        resume,      /* 53: resume address */
+        mode_addr,   /* 54: pointer to volatile uint32_t off_mode */
+        sc_reverb_float_bits(SC_REVERB_SEND_TOP), /* 55 */
+        sc_reverb_float_bits(SC_REVERB_SEND_B),   /* 56 */
+        sc_reverb_float_bits(SC_REVERB_SEND_C),   /* 57 */
     };
     memcpy(code, text, sizeof text);
     memcpy(&code[SC_REVERB_CURVES_AT], curves, sizeof curves);
@@ -216,6 +223,7 @@ static inline void sc_reverb_time_code(uint32_t code[SC_REVERB_CODE_WORDS], uint
 static inline int sc_reverb_time_context(const void *site) {
     static const struct { int at; uint32_t word; } expected[] = {
         {-SC_REVERB_FUNCTION + 0x24, 0xe5d02644}, /* ldrb r2, [r0, #0x644]  the on/off byte */
+        {-SC_REVERB_FUNCTION + 0x5c, 0xe5945038}, /* ldr  r5, [r4, #0x38]   the type the send gain is gated on */
         {-SC_REVERB_FUNCTION + 0x30, 0xe280ce61}, /* add  ip, r0, #0x610 */
         {-SC_REVERB_FUNCTION + 0x4c, 0x1eb06a47}, /* vmovne.f32 s12, s14    1.0 when on */
         {-SC_REVERB_FUNCTION + 0x54, 0xed8c6a00}, /* vstr s12, [ip] */

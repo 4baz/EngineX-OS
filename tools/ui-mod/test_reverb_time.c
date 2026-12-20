@@ -4,7 +4,8 @@
  *   arm-linux-gnueabihf-gcc -O2 -mfpu=neon-vfpv4 -Wall -Wextra -Werror tools/ui-mod/test_reverb_time.c -o out/test_reverb_time -lm
  * (VFPv4 for Engine's own vfma, which the deck's Cortex-A17 has).
  * #509: while on, above stock's top decay the code also writes the input send target (r0 + 32):
- * sc_reverb_send_gain(decay), so the level a held Reverb settles at stays at stock's top. */
+ * sc_reverb_send_gain(decay), so the level a held Reverb settles at stays at stock's top; only for
+ * the Classic type (DSP + 0x38 == 0), which the stand-in DSP below carries. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <math.h>
@@ -29,7 +30,10 @@ int main(void) {
     sc_reverb_time_code(code, (uint32_t)(uintptr_t)resume & ~1u);
     assert(!mprotect(code, 4096, PROT_READ | PROT_EXEC));
     __builtin___clear_cache((char *)code, (char *)code + 4096);
-    float on[9] = {0}, off[9] = {0};
+    /* r0 at the site is the DSP + 0x5f0: the code reads the type at DSP + 0x38 and the send at r0 + 32 (+0x610). */
+    static union { float f[0x620 / 4]; uint32_t u[0x620 / 4]; } on_dsp, off_dsp; /* zeroed: type 0, Classic */
+    float *on = &on_dsp.f[0x5f0 / 4], *off = &off_dsp.f[0x5f0 / 4];
+    uint32_t *on_type = &on_dsp.u[SC_REVERB_TYPE_AT / 4], *off_type = &off_dsp.u[SC_REVERB_TYPE_AT / 4];
     on[8] = 1.0f;
 
     float last = 0, last_send = 1.0f;
@@ -72,6 +76,23 @@ int main(void) {
     on[8] = 1.0f;
     formula(NAN, code, on);
     assert(on[8] == 1.0f); /* a NaN knob never writes a NaN send */
+    /* #509 round 4: the send gain is Classic's only. Any other type keeps stock's send whatever the knob
+     * (in 5.4.0 they never reach the formula; Swell 1, LFO 4, Reverse 5, Drop 7, Rise 8). */
+    const uint32_t others[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 0x80000000u, 0xffffffffu};
+    for (unsigned i = 0; i < sizeof others / sizeof *others; ++i) {
+        *on_type = others[i]; *off_type = others[i];
+        for (unsigned n = 2048; n <= 4096; n += 64) {
+            float a = (float)n / 4096.0f;
+            on[8] = 1.0f;
+            assert(formula(a, code, on) == sc_reverb_time(a, 1) && on[8] == 1.0f);
+            off[8] = 0.0f;
+            assert(formula(a, code, off) == sc_reverb_time(a, 0) && off[8] == 0.0f);
+        }
+    }
+    *on_type = 0; *off_type = 0;
+    on[8] = 1.0f;
+    formula(1.0f, code, on);
+    assert(fabsf(20.0f * log10f(on[8]) + 7.50f) < 0.02f); /* Classic again: scaled */
     /* The C mirror: exactly 1.0 at and below the top, finite and in (0, 1] everywhere above it. */
     assert(sc_reverb_send_gain(0.0f) == 1.0f && sc_reverb_send_gain(SC_REVERB_SEND_TOP) == 1.0f && sc_reverb_send_gain(NAN) == 1.0f);
     for (float d = 0.9001f; d < 1.0f; d += 0.0007f) assert(sc_reverb_send_gain(d) > 0.0f && sc_reverb_send_gain(d) < 1.0f);

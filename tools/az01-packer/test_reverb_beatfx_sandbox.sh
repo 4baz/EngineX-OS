@@ -4,7 +4,7 @@
 # Reverb offline and prints BFXREVERB PASS/FAIL lines (see the driver for the checks).
 #   enginex-run sandbox -- bash tools/az01-packer/test_reverb_beatfx_sandbox.sh <new-private-dir>
 # BFX_HOOK picks another hook build (default rootfs-overlay/etc/enginex/libengine-ui-hook.so), BFX_ROOTFS and
-# BFX_PACKS reuse an extracted 5.4.0 PRIME 4 rootfs.ext2 and build_packs.py output, BFX_TIMEOUT (default 300) caps Engine.
+# BFX_PACKS reuse an extracted 5.4.0 PRIME 4 rootfs.ext2 and build_packs.py output, BFX_TIMEOUT (default 480) caps Engine.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel 2>/dev/null)/rootfs-overlay/usr/libexec/enginex-migration}" 2>/dev/null || true
 LAB=${ENGINEX_LAB:-${legacy_lab:-/root/build/sc5000-lab}}
 set -euo pipefail
@@ -58,7 +58,7 @@ printf 'lang=en\nreverb_off_tail=off\n' > "$R/data/enginex/ui/settings.conf"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/dbus.log" 2>&1 || true
 set +e
 # No audio device in the sandbox, so Engine's own audio thread never runs the unit; only the driver does.
-timeout --kill-after=5s "${BFX_TIMEOUT:-300}s" chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
+timeout --kill-after=5s "${BFX_TIMEOUT:-480}s" chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/qt/lib LD_PRELOAD=/tmp/libengine-ui-hook.so:/tmp/driver.so QT_QPA_PLATFORM=offscreen \
     QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 /usr/Engine/Engine -d0 > "$W/engine.log" 2>&1
 rc=$?
