@@ -16647,18 +16647,18 @@ class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
             self.assertEqual(bad, [], "baked in the pack language:\n" + "\n".join(bad[:40]))
 
     def test_list_root_titles_show_in_the_deck_language(self):
-        """The real Engine (JP07, zh-Hans pack) showed the Collection root's header in English: the English titles were compared
+        """The real Engine (JP07, zh-Hans pack) showed the Collection and History roots' headers in English: the English titles were compared
         with a list translate() had turned into Chinese. A crate's own name stays as it is."""
         for pack in bp.LANGUAGES:
             header = self.read(pack, "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewHeader.qml")
             expr = re.search(r"readonly property string scTitle: (.*)\n", header).group(1)
             self.assertIn("text: scTitle\n", header)
-            body = ("const out = [];\nfor (const title of ['Collection', 'My Playlists', 'My Collection', 'Demo Tracks']) {\n"
+            body = ("const out = [];\nfor (const title of ['Collection', 'History', 'My Playlists', 'My Collection', 'Demo Tracks']) {\n"
                     " const breadcrumbViewHeader = { title };\n out.push(%s);\n}\nprocess.stdout.write(JSON.stringify(out))" % expr.replace("root.scT", "scT"))
             for lang in bp.LANGUAGES:
                 with self.subTest(pack=pack, lang=lang):
                     got = self.run_js(pack, lang, body)
-                    self.assertEqual(got, [self.spelling(t, lang) for t in ("Collection", "My Playlists", "My Collection")] + ["Demo Tracks"])
+                    self.assertEqual(got, [self.spelling(t, lang) for t in ("Collection", "History", "My Playlists", "My Collection")] + ["Demo Tracks"])
 
     def test_keyed_rows_refuse_an_english_row_that_reads_as_another(self):
         rows = {"Device": {"zh-Hans": "设备", "zh-Hant": "裝置", "es": "Dispositivo"},

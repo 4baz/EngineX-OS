@@ -17266,11 +17266,11 @@ def edits(dev: bool):
             # Fit Device Library beside the Chinese action. Longer titles keep stock elision and focus scrolling.
             ('id: headerFont\n                    pointSizeF: 26\n',
              'id: headerFont\n                    pointSizeF: breadcrumbView.scHeaderRightInset > 0 ? 22 : 26\n'),
-            # Engine's own English names of a list root are shown in the deck's language (a crate's own name is not). The list sits
-            # outside the `text:` line: translate() turns a text line's literals into the pack's language, and the English title
-            # never matched them, so a Chinese deck showed Collection and My Playlists in English.
+            # Engine's own English names of a list root (Collection, History, the streaming roots) are shown in the deck's language;
+            # a crate's own name is not. The list sits outside the `text:` line: translate() turns a text line's literals into the
+            # pack's language, and the English title never matched them, so a Chinese deck showed these titles in English.
             ("text: breadcrumbViewHeader.title\n",
-             'readonly property string scTitle: ["Collection", "My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'
+             'readonly property string scTitle: ["Collection", "History", "My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'
              "                text: scTitle\n"),
         ],
         v + "BrowseView/Components/Files.qml": [
