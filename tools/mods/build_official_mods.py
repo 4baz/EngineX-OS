@@ -71,6 +71,15 @@ MODS = [
          summary=tri("暂停可选后台服务，优先本地 USB/SD 与 Pro DJ Link 演出。", "暫停選用背景服務，優先本機 USB/SD 與 Pro DJ Link 演出。", "Pause optional background services for local USB/SD and Pro DJ Link performance."),
          description=tri("记录并暂停下载、deemix、stems、广播后台服务，退出时只恢复之前运行的服务。保留 Engine、音频、Rekordbox 桥和 Pro DJ Link；不修改音频调度，不承诺未经测量的 100% 算力或绝对稳定性。显式启用且可恢复，不永久 mask 服务。", "記錄並暫停下載、deemix、stems、廣播背景服務，退出時僅恢復原先執行中的服務。保留 Engine、音訊、Rekordbox 橋與 Pro DJ Link；不修改音訊排程，不承諾未經量測的 100% 算力或絕對穩定性。明確啟用且可還原，不永久 mask 服務。", "Records and pauses optional download, deemix, stems and broadcasting services, restoring only those previously running. Preserves Engine, audio, Rekordbox bridge and Pro DJ Link. Does not change audio scheduling or promise an unmeasured 100% CPU budget or absolute stability. Explicit, reversible activation; no permanent service masks."),
          initialComments=[comment("u/krimsamp (quoted in issue #136)", "Can we have a stripped down version", 136)],
+         # The built-in Performance mode replaced this Mod (fe3050c7c). Only its catalogue entry says so; the
+         # package and its mod.json stay the 1.2.2 that decks already run, so a rebuild must not change them.
+         registry_override=dict(
+             supersededBy="built-in Performance mode (Settings -> Device)",
+             tags=["Club", "USB", "SD", "Pro DJ Link", "Offline", "Superseded"],
+             name=tri("纯粹俱乐部演出模式（已由内置性能模式替代）", "純粹俱樂部演出模式（已由內建效能模式取代）", "Minimal Club Mode (Superseded)"),
+             summary=tri("已由内置「设置 → 设备 → 性能模式」（标准 / 俱乐部 / 精简 / 极速）替代；旧版暂停状态会自动迁移到俱乐部模式。",
+                         "已由內建「設定 → 裝置 → 效能模式」（標準 / 俱樂部 / 精簡 / 極速）取代；舊版暫停狀態會自動遷移至俱樂部模式。",
+                         "Superseded by built-in Settings -> Device -> Performance mode (Standard / Club / Minimal / Ultra); saved pause state migrates automatically to Club.")),
          ),
     dict(id="midi-controller-mapper", version="1.2.0", category="midi", issueNumber=137,
          author="EngineX Official", tags=["MIDI", "CDJ-400", "4-Deck", "Jog", "Soft Takeover"],
@@ -168,6 +177,17 @@ THEME = dict(
 
 def json_bytes(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def with_registry_override(entry, override):
+    """The catalogue entry with a Mod's registry_override applied: overridden keys keep their place, new keys
+    (supersededBy) follow "version"."""
+    out = {}
+    for key, value in entry.items():
+        out[key] = override.get(key, value)
+        if key == "version":
+            out.update({k: v for k, v in override.items() if k not in entry})
+    return out
 
 
 HELPERS = {"armv7": dict(GOARCH="arm", GOARM="7"), "arm64": dict(GOARCH="arm64")}
@@ -357,7 +377,7 @@ def main():
             else "background-helper" if (not community or has_standalone)
             else "declarative-qml"
         )
-        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "license")},
+        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "license", "registry_override")},
                      official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
                      models="PRIME 4 (JC11)" if mod["id"] == "prime4-steady-leds" else "All 16 Models",
@@ -366,6 +386,8 @@ def main():
                      sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + (f"/{mod['id']}" if (community or has_standalone) else ""),
                      runtimeStatus=runtime_status,
                      **({} if (community and not has_standalone) or mod["id"] == "tailscale-remote" or mod.get("keyboard_locale") else dict(helperArch=["armv7", "arm64"], requiresPython=False)))
+        if mod.get("registry_override"):
+            entry = with_registry_override(entry, mod["registry_override"])
         if args.only:
             replaced = False
             for idx, existing in enumerate(registry["mods"]):

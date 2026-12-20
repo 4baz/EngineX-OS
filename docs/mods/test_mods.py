@@ -16,6 +16,18 @@ import tarfile
 import unittest
 
 BASE = Path(__file__).resolve().parent
+BUILDER = BASE.parents[1] / "tools/mods/build_official_mods.py"
+
+
+def load_builder():
+    """The official-Mod builder as a module (stdlib only; nothing is built on import)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_official_mods", BUILDER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 ELF_MACHINE = {"enginex-mod-helper-armv7": (1, 40), "enginex-mod-helper-arm64": (2, 183)}  # (EI_CLASS, e_machine)
 
 
@@ -53,6 +65,23 @@ class ModTests(unittest.TestCase):
                     self.assertIn("keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf", tar.getnames())
             for key in ("name", "summary", "description"):
                 self.assertEqual(set(mod[key]), {"s", "t", "e"})
+
+    def test_superseded_catalogue_entry_comes_from_the_builder(self):
+        # fe3050c7c marked Minimal Club Mode superseded by editing registry.json alone, so every full rebuild
+        # undid it. The builder's metadata now carries the entry; the package's mod.json keeps the plain name.
+        builder = load_builder()
+        mod = next(m for m in builder.MODS if m["id"] == "minimal-club-mode")
+        override = mod["registry_override"]
+        entry = next(m for m in json.loads((BASE / "registry.json").read_text())["mods"] if m["id"] == "minimal-club-mode")
+        for key, value in override.items():
+            self.assertEqual(entry[key], value, key)
+        self.assertEqual(list(entry)[list(entry).index("version") + 1], "supersededBy")
+        self.assertIn("Superseded", entry["tags"])
+        with tarfile.open(BASE / "packages" / Path(entry["downloadUrl"]).name) as tar:
+            self.assertEqual(json.load(tar.extractfile("mod.json"))["name"], mod["name"]["e"])
+        merged = builder.with_registry_override({"id": "x", "version": "1", "tags": ["a"], "size": 1}, {"tags": ["b"], "supersededBy": "y"})
+        self.assertEqual(list(merged), ["id", "version", "supersededBy", "tags", "size"])
+        self.assertEqual(merged["tags"], ["b"])
 
     def test_packaged_sources_are_the_committed_sources(self):
         # The archives ship their Go sources: one edited without a rebuild leaves its package stale.
