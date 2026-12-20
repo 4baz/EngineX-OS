@@ -898,7 +898,7 @@ Item {
                 s.push([1500, function() { selectInputNamed(d, /line/i) }],
                     [5000 * slow, function() {}],
                     [50, function() { say("KEEPDJ " + name + " back to Engine"); selectInputNamed(d, /engine/i); c.back = Date.now() }])
-                for (let i = 0; i < 300; i++) s.push([50, function() {
+                for (let i = 0; i < 60; i++) s.push([50, function() {   // the AZ04 sandbox runs these about 1 s apart
                     if (c.acted || !loaded() || Math.abs(posMs(d) - ctx.kept) > 50) return
                     c.acted = true
                     say("KEEPDJ " + name + " in place +" + (Date.now() - c.back) + "ms analysed=" + analysed() + " " + trackState(d))
