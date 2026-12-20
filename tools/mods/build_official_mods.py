@@ -354,6 +354,10 @@ def validate(files):
         assert 0 < len(files[src]) <= 4 * 1024 * 1024
     for name, data in files.items():
         assert not Path(name).is_absolute() and ".." not in Path(name).parts
+        # A Mac checkout leaves AppleDouble ._ files and .DS_Store next to the sources; the 1.0.0 keyboard
+        # archives shipped ._main.qml and friends that way. They never go into a package.
+        assert not any(part.startswith("._") or part in (".DS_Store", "__MACOSX") for part in Path(name).parts), \
+            f"{name}: macOS metadata file, remove it from the sources"
         # The decks have no Python (#208): no package may ship or call it.
         assert not name.endswith((".py", ".pyc")), f"{name}: no Python on the deck"
         if name.endswith((".sh", ".qml")):

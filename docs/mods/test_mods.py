@@ -110,6 +110,23 @@ class ModTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     builder.pinned_archive(other, dict(files))
 
+    def test_no_package_ships_macos_metadata(self):
+        # keyboard-russian / keyboard-hebrew 1.0.0 once shipped ._main.qml, ._numbers.qml and ._symbols.qml.
+        for path in sorted((BASE / "packages").glob("*.tar.gz")):
+            with tarfile.open(path) as tar:
+                for member in tar.getnames():
+                    parts = Path(member).parts
+                    self.assertFalse(any(p.startswith("._") or p in (".DS_Store", "__MACOSX") for p in parts), f"{path.name}: {member}")
+
+    def test_builder_refuses_macos_metadata(self):
+        builder = load_builder()
+        clean = {"mod.json": json.dumps({"id": "demo", "qmlFiles": {"Panel.qml": "EngineXMods/demo/Panel.qml"}}).encode(),
+                 "Panel.qml": b"import QtQuick 2.0\nItem {}\n"}
+        builder.validate(dict(clean))
+        for junk in ("keyboard_layouts/ru_RU/._main.qml", "._README.md", ".DS_Store", "src/demo/.DS_Store", "__MACOSX/Panel.qml"):
+            with self.assertRaises(AssertionError, msg=junk):
+                builder.validate(dict(clean, **{junk: b"x"}))
+
     def test_packaged_sources_are_the_committed_sources(self):
         # The archives ship their Go sources: one edited without a rebuild leaves its package stale.
         registry = json.loads((BASE / "registry.json").read_text())
