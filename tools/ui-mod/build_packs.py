@@ -18119,10 +18119,24 @@ def edits(dev: bool):
              '        const m = /(?:^|[?&\\r\\n])uri=(streaming:\\/\\/[^#&\\r\\n]*)/i.exec(String(c.getTrackUrisFromUniversalIds([row.modelData.trackId]) || ""))\n'
              '        return m ? m[1] : ""\n'
              '    }\n'
+             # #451: a TIDAL-slot row is a real TIDAL row only in the EngineX TIDAL scope with the real account signed in (the carrier is real
+             # TIDAL, not the stand-in for another service), with no scope change in flight, and only when the row itself arrived under that
+             # settled scope (scRowScope, noted when its data arrives): the same streaming://TIDAL/Track/N of Deezer, Beatport or any other
+             # EngineX service, or a row left over from before a scope switch, keeps the EngineX import.
+             '    property string scRowScope: ""\n'
+             '    function scNoteRowScope() { scRowScope = typeof root !== "undefined" && root && !root.scScopePending ? String(root.scScope || "") : "" }\n'
+             '    Component.onCompleted: scNoteRowScope()\n'
+             '    Connections {\n'
+             '        target: row\n'
+             '        function onModelDataChanged() { scNoteRowScope() }\n'
+             '    }\n'
+             '    function scRealTidalRow() {\n'
+             '        return typeof root !== "undefined" && !!root && root.scScope === "tidal" && !!root.scTidalLoggedIn && !root.scTidalSynthetic && !root.scScopePending && scRowScope === "tidal"\n'
+             '    }\n'
              '    function scStockStreamRow() {\n'
              '        if (!(' + stock_official_stems + ')) return false\n'
              '        const provider = String(row.streamingProviderName || ""), uri = scRowStreamUri()\n'
-             '        if (/^tidal/i.test(provider) || /^streaming:\\/\\/tidal\\//i.test(uri)) return false\n'
+             '        if (/^tidal/i.test(provider) || /^streaming:\\/\\/tidal\\//i.test(uri)) return scRealTidalRow()\n'
              '        return !!provider || /^streaming:\\/\\//i.test(uri)\n'
              '    }\n'
              '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
