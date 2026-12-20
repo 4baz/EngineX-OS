@@ -82,14 +82,19 @@ Hence the project's audio rule (#237) holds for every hook: no allocation, lock,
 - **Type change with the gate busy.** The part that cannot wait runs at once, lock-free:
   - the owner's routes are unbound;
   - the stock Mix is given back exactly once, with the owner's latest Mix if one is still recorded. Whoever moves `native_override` from 1 to 2 applies it, and clears it only after the stock call (`SC_PFX_RESTORING`), so no newer Mix lands before the older value.
+  - That give-back is the only stock call the busy Type change makes (`test_busy_type_one_stock_call`). A recorded Mix that no give-back carried stays recorded: stock is not at unity then, and the next holder makes its one call.
 
   The new stock effect renders on that thread right after the event, so it never renders at unity. A holder applying this owner's Mix meanwhile sees the routes unbound, or its post-check (`sc_pfx_unity_check`) gives the Mix back. Unbinding the aliases is recorded as the owner's intent.
 - **Owners PX does not involve take no gate.** If no handshake is open, no route naming the owner is bound or holds or owes its stock Mix, and nothing is recorded or being applied for it (`sc_pfx_involved`, pointer compares only), its Mix forwards to stock unchanged.
   - The forward is announced in `sc_pfx_bypass`, and `sc_pfx_arm` (the poll worker) waits for those forwards after it opens a handshake, so none lands after a claim.
   - Stock-only use never meets the gate from the control side.
-- **Owner destruction (non-real-time, may wait).** It raises `sc_pfx_destroying`, so no hook or block takes the gate meanwhile. It waits for the one holder in flight (at most one Flanger call), applies what was left, and forgets the owner's routes, challenge words, handshake stages and desired-state slot before it returns.
-  - Past 1 s (a holder stalled inside its bounded section) it forgets them without the gate and counts `sc_pfx_late_destroys`; the poll worker logs it.
+- **Owner destruction (non-real-time, may wait).** It raises `sc_pfx_destroying`, so no hook or block takes the gate meanwhile. It waits for the one holder in flight (at most one Flanger call), applies what was left, and forgets the owner's routes, challenge words, handshake stages and desired-state slot under the gate before it returns.
+  - No holder can touch the owner after that: none holds the gate, none takes it before the destruction returns, and Engine frees the owner only afterwards.
+  - There is no deadline. If a holder stalls inside its bounded section, the destruction waits until it has left, logging once per second (`sc_pfx_slow_destroys`).
   - There is no fault mode.
+- **Desired-state slots.** There are `SC_PFX_WANTS` (16) slots, one per owner that ever needed one, freed at its destruction. An owner gets a slot only while a unit's route or handshake names it, so the owners holding slots are live ChannelDJFx objects a unit was mapped to. Engine creates one per FX mixer slot and keeps it for the whole process (JP21: 3, destroyed only at quit).
+  - A static assertion keeps 16 at least one route owner plus one handshake owner per unit, plus headroom.
+  - `test_want_slots_bound` checks that 2 x 6 distinct owners fit and that one past the table is counted (`sc_pfx_want_overflow`, logged by the poll worker); that owner's event then reaches stock unchanged.
 - **Lock-free writers.** The poll worker (`sc_pfx_arm`) is the one writer outside the gate besides the Type change's lock-free part. It writes the selection words, clears `owner`/`bound` and sets the `restore_mix` mailbox; it never writes `native_override` or calls stock Mix. The parameter setters store one parameter word into routes already naming the owner.
 
 `test_px_interleave` (in `test_pioneer_selector.c`) explores the protocol:
@@ -101,7 +106,8 @@ Hence the project's audio rule (#237) holds for every hook: no allocation, lock,
   - a busy control thread;
   - events against an audio thread running four blocks, with up to three preemptions;
   - two control threads (claim, Mix, Type change and alias claim against a destroy, two Mix events on one owner and on two owners, the first selection against a stock-path Mix);
-  - blocks stalled while 66 events, a claim, a destroy or two control threads act.
+  - blocks stalled while 66 events, a claim, a destroy or two control threads act;
+  - a holder (another owner's block) stalled past the old 1 s deadline while it applies an owner's recorded Mix, with that owner destroyed on another thread.
 - **Checks:**
   - no wait on any render-thread hook (only destruction and the poll worker may wait), and a destruction is passed by at most one block;
   - PX only over the unity carrier, stock never at unity, no stock Mix change on a PX-involved carrier in flight;
@@ -110,6 +116,7 @@ Hence the project's audio rule (#237) holds for every hook: no allocation, lock,
   - nothing held, waiting or announced at the end;
   - then sequential callbacks plus R1–R4 and the stock-Mix model (every event applied, including the last Mix value; the user's Mix is recorded where the selector accepts it, `SC_PFX_TRACE_MIX`).
 - **Result:**
+  - against round 9 (`e525f297e`) the stalled-holder case fails: the stock call reaches the destroyed owner after the destruction escaped its deadline. `test_busy_type_one_stock_call` fails too: two stock calls;
   - against round 8 (`e22ef030f`) it fails: the gate wait runs on the Mix, challenge and Type change hooks;
   - against `e6ea0a58d`, `16179bc94` and `2cdeb4179` the earlier reviews' findings stand;
   - `test_route_handoff_stress` runs one audio and two control threads under TSan;

@@ -2849,13 +2849,12 @@ static void fx_selector_poll_mode(int check_req) {
             }
         }
     }
-    static unsigned logged_late, logged_overflow;
-    unsigned late = __atomic_load_n(&sc_pfx_late_destroys, __ATOMIC_ACQUIRE);
+    static unsigned logged_overflow;
     unsigned overflow = __atomic_load_n(&sc_pfx_want_overflow, __ATOMIC_ACQUIRE);
-    if (late != logged_late || overflow != logged_overflow) {
+    if (overflow != logged_overflow) {
         /* Logged here, never by the hooks themselves (they run on render threads). */
-        logged_late = late; logged_overflow = overflow;
-        fprintf(stderr, "engine-ui-hook: PX selector late_destroys=%u want_overflow=%u (both expected 0)\n", late, overflow);
+        logged_overflow = overflow;
+        fprintf(stderr, "engine-ui-hook: PX selector want_overflow=%u (expected 0; SC_PFX_WANTS)\n", overflow);
     }
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         unsigned bound = __atomic_load_n(&sc_pfx_routes[i].bound, __ATOMIC_ACQUIRE);

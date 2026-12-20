@@ -24,6 +24,8 @@ static int (*tm_wait_hook)(struct sc_pfx_wait *w); /* one bounded-wait step; 1 =
 #define TM_YIELD(p) (tm_yield_hook ? tm_yield_hook((const volatile void *)(p)) : (void)0)
 static void tm_trace_mix(const void *owner, unsigned bits); /* the selector accepted a user Mix value */
 #define SC_PFX_TRACE_MIX(owner, bits) tm_trace_mix((owner), (bits))
+static unsigned long tm_slow_logs; /* a destruction reported waiting for a stalled holder */
+#define SC_PFX_DESTROY_SLOW(owner, seconds) ((void)(owner), (void)(seconds), ++tm_slow_logs)
 #define __atomic_load_n(p, m) (TM_YIELD(p), __atomic_load_n(p, m))
 #define __atomic_store_n(p, v, m) (TM_YIELD(p), __atomic_store_n(p, v, m))
 #define __atomic_exchange_n(p, v, m) (TM_YIELD(p), __atomic_exchange_n(p, v, m))
@@ -398,8 +400,13 @@ struct tm_snap {
 };
 static unsigned tm_no_global[8] __attribute__((unused));
 #if defined(SC_PFX_HAS_WANTS)
+#ifdef SC_PFX_DESTROY_SLOW_COUNTS
+#define TM_SLOW_DESTROYS sc_pfx_slow_destroys
+#else
+#define TM_SLOW_DESTROYS sc_pfx_late_destroys /* e525f297e, for the fail-before run */
+#endif
 static unsigned *const tm_globals[8] = { &sc_pfx_gate, &sc_pfx_pending, &sc_pfx_destroying, &sc_pfx_bypass,
-                                         &sc_pfx_late_destroys, &sc_pfx_want_overflow, &tm_no_global[0], &tm_no_global[1] };
+                                         &TM_SLOW_DESTROYS, &sc_pfx_want_overflow, &tm_no_global[0], &tm_no_global[1] };
 #define TM_FAULT() 0
 #elif defined(SC_PFX_HAS_TICKETS) /* e22ef030f, for the fail-before run */
 static unsigned *const tm_globals[8] = { &sc_pfx_gate, &sc_pfx_next, &sc_pfx_serving, &sc_pfx_fault,
@@ -957,7 +964,7 @@ static void test_route_handoff_stress(void) {
     CHECK(!pthread_barrier_destroy(&st_start));
     CHECK(__atomic_load_n(&sc_pfx_gate, __ATOMIC_ACQUIRE) == 0); /* gate free, nothing stranded */
 #if defined(SC_PFX_HAS_WANTS)
-    CHECK(!sc_pfx_destroying && !sc_pfx_bypass && !sc_pfx_late_destroys && !sc_pfx_want_overflow);
+    CHECK(!sc_pfx_destroying && !sc_pfx_bypass && !TM_SLOW_DESTROYS && !sc_pfx_want_overflow);
 #elif defined(SC_PFX_HAS_TICKETS)
     CHECK(sc_pfx_next == sc_pfx_serving && !sc_pfx_fault && !sc_pfx_bypass); /* every caller served in time */
 #endif
@@ -968,6 +975,69 @@ static void test_route_handoff_stress(void) {
 static void test_route_handoff_stress(void) {}
 #endif
 
+
+#ifdef SC_PFX_HAS_WANTS
+/* REVIEW-GPT-7 probe: a live PX route holds the stock Mix at unity, the gate
+ * is busy, a Mix is recorded, then a Type change: exactly one stock call (the
+ * give-back, with the latest Mix); the next holder makes none more. Without
+ * an override the recorded Mix stays recorded and the next holder makes the
+ * one call. */
+static int bt_owner, bt_effect, bt_handler;
+static unsigned bt_calls, bt_last;
+static void bt_stock_mix(void *h, unsigned mix) { (void)h; ++bt_calls; bt_last = mix; }
+static void *bt_carrier(void *o) { return o == &bt_owner ? &bt_effect : NULL; }
+static int bt_active(void *o) { return o == &bt_owner; }
+static void bt_inputs(void *o, void **a, void **b) { (void)o; *a = *b = NULL; }
+static const struct sc_pfx_native bt_native = { bt_carrier, bt_active, bt_stock_mix, bt_inputs, tm_neutral, tm_neutral };
+static void test_busy_type_one_stock_call(void) {
+    for (int held = 1; held >= 0; --held) {
+        tm_reset();
+        struct sc_pfx_route *r = &sc_pfx_routes[0], *live;
+        sc_pfx_select(0, SC_PFX_FLANGER);
+        CHECK(sc_pfx_bind(0, &bt_owner, &bt_effect));
+        __atomic_store_n(&r->native_owner, (void *)&bt_owner, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->mix_handler, (void *)&bt_handler, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->mix, sc_pfx_bits(0.5f), __ATOMIC_RELEASE);
+        __atomic_store_n(&r->native_override, (unsigned)held, __ATOMIC_RELEASE);
+        bt_calls = 0;
+        __atomic_store_n(&sc_pfx_gate, SC_PFX_AUDIO, __ATOMIC_SEQ_CST); /* another thread's block */
+        CHECK(sc_pfx_mix_dispatch(&bt_owner, &bt_handler, 0.4f, &bt_native, &live) == SC_PFX_MIX_CONSUMED);
+        CHECK(bt_calls == 0);
+        sc_pfx_type_change(&bt_owner, &bt_native);
+        CHECK(bt_calls == (unsigned)held);                              /* one give-back, or none */
+        if (held) CHECK(bt_last == sc_pfx_bits(0.4f));                  /* with the latest Mix */
+        CHECK(!__atomic_load_n(&r->native_override, __ATOMIC_SEQ_CST)); /* never left at unity */
+        __atomic_store_n(&sc_pfx_gate, SC_PFX_FREE, __ATOMIC_SEQ_CST);
+        unsigned mode; int hold;
+        sc_pfx_audio_begin(&bt_effect, NULL, &mode, &hold, &bt_native); /* the next holder */
+        if (!hold) sc_pfx_audio_end(&bt_native);
+        CHECK(bt_calls == 1 && bt_last == sc_pfx_bits(0.4f)); /* exactly one stock call in all, the latest Mix */
+        CHECK(!__atomic_load_n(&sc_pfx_pending, __ATOMIC_SEQ_CST));
+    }
+    tm_reset();
+    printf("test_busy_type_one_stock_call %s (override held: 1 call at the Type change; none: 1 call by the next holder)\n",
+           failures ? "FAIL" : "PASS");
+}
+/* SC_PFX_WANTS: every unit naming one owner in its route and another in its
+ * handshake fits; one owner past SC_PFX_WANTS is counted (never silent) and
+ * its Mix reaches stock unchanged. */
+static void test_want_slots_bound(void) {
+    static int owners[SC_PFX_WANTS + 1];
+    int bad = failures;
+    tm_reset();
+    for (unsigned i = 0; i < 2 * SC_PFX_UNITS; ++i) CHECK(sc_pfx_post_mix(&owners[i], &bt_handler, sc_pfx_bits(0.5f)));
+    CHECK(!sc_pfx_want_overflow);
+    for (unsigned i = 2 * SC_PFX_UNITS; i < SC_PFX_WANTS; ++i) CHECK(sc_pfx_post_mix(&owners[i], &bt_handler, sc_pfx_bits(0.5f)));
+    CHECK(!sc_pfx_want_overflow);
+    CHECK(!sc_pfx_post_mix(&owners[SC_PFX_WANTS], &bt_handler, sc_pfx_bits(0.5f)) && sc_pfx_want_overflow == 1);
+    tm_reset();
+    printf("test_want_slots_bound %s (slots=%u: %u owners of %u units fit, one past the table is counted)\n",
+           failures == bad ? "PASS" : "FAIL", (unsigned)SC_PFX_WANTS, 2u * SC_PFX_UNITS, (unsigned)SC_PFX_UNITS);
+}
+#else
+static void test_busy_type_one_stock_call(void) {}
+static void test_want_slots_bound(void) {}
+#endif
 
 static void test_route_interleavings(void);
 static void test_null_owner(void) {
@@ -1172,6 +1242,7 @@ static void x_swap(int from, int to) {
 }
 static unsigned x_audio_steps, x_in_block, x_force_render, x_blocks = 1;
 static unsigned long x_stall, x_stalled; /* stall mode: control waits never run the audio thread */
+static int x_stall_after_preempt;       /* the stall starts at the first preemption */
 static unsigned x_waits[X_THREADS], x_wait_open[X_THREADS], x_passes[X_THREADS];
 static const volatile void *x_last_addr[X_THREADS];
 static int x_sneak_valid, x_audio_first_only;
@@ -1239,7 +1310,9 @@ static void x_next(void) { /* free switch to the next runnable thread, round rob
     for (int dd = 1; dd < x_nthreads; ++dd) {
         int to = (x_cur + dd) % x_nthreads;
         if (x_done[to]) continue;
-        if (to == 0 && x_cur != 0 && x_stalled < x_stall) { ++x_stalled; continue; } /* audio stalled in its block */
+        if (to == 0 && x_cur != 0 && x_stalled < x_stall && (!x_stall_after_preempt || x_switches)) {
+            ++x_stalled; continue; /* audio stalled in its block */
+        }
         x_swap(x_cur, to);
         return;
     }
@@ -1250,7 +1323,8 @@ static void x_note_wait(void) {
     /* Engine runs the Mix, Type and challenge hooks on its real-time render
      * threads: only owner destruction and the poll worker (arm) may wait. */
     TM_CHECK(x_kind[x_cur] == TM_DESTROY || x_kind[x_cur] == TM_ARM || x_kind[x_cur] == TM_RESELECT);
-    TM_CHECK(x_waits[x_cur] != X_DEADLINE + 2); /* and that wait is bounded (deadline) */
+    /* and that wait is bounded by one holder's section unless the holder stalls */
+    if (!x_stall) TM_CHECK(x_waits[x_cur] != X_DEADLINE + 2);
 #ifdef TM_HAS_WAIT
     if (x_last_addr[x_cur] == &sc_pfx_bypass) return; /* the poll worker waiting for a stock-path Mix */
 #endif
@@ -1432,7 +1506,7 @@ static void x_run(int start) {
     TM_CHECK(!x_stranded()); /* nothing left held or waiting with nobody to carry it out */
     if (!x_stall) TM_CHECK(!TM_FAULT()); /* without a stalled holder no caller reaches its deadline */
 #ifdef SC_PFX_HAS_WANTS
-    if (!x_stall) TM_CHECK(!sc_pfx_late_destroys); /* nor does a destruction */
+    if (!x_stall) TM_CHECK(!TM_SLOW_DESTROYS); /* a destruction waits only for a stalled holder */
     TM_CHECK(!sc_pfx_want_overflow);
 #endif
     tm_quiet = 0;
@@ -1555,15 +1629,15 @@ static unsigned long test_px_flood(void) {
     x_audio_first_only = 1;    /* the block holds the gate first, then stalls */
     x_named(live_a, 3, flood, 66);
 #ifdef SC_PFX_HAS_WANTS
-    TM_CHECK(tm.stock[A] == tm.user[A] && !sc_pfx_late_destroys); /* the last knob value and the Type change landed */
+    TM_CHECK(tm.stock[A] == tm.user[A] && !TM_SLOW_DESTROYS); /* the last knob value and the Type change landed */
 #endif
     x_named(open0, 1, hs0, 1);                   /* a claim behind a stalled block binds when it ends */
 #ifdef SC_PFX_HAS_WANTS
     TM_CHECK(tm_live(&sc_pfx_routes[0]));
 #endif
-    x_named(live_a, 3, destroy_a, 1);            /* a destruction behind it: past its deadline, without the gate */
-#ifdef SC_PFX_HAS_WANTS
-    TM_CHECK(sc_pfx_late_destroys == 1);
+    x_named(live_a, 3, destroy_a, 1);            /* a destruction behind it waits until the block has left */
+#ifdef SC_PFX_DESTROY_SLOW_COUNTS
+    TM_CHECK(sc_pfx_slow_destroys >= 1 && !sc_pfx_destroying);
 #endif
     x_force_render = 1;                          /* two control callers behind the stalled block */
     x_scenario_n(live_a, 3, mix_a, 1, type_a, 1, 0, 0, 101);
@@ -1573,6 +1647,26 @@ static unsigned long test_px_flood(void) {
     x_force_render = 0;
     x_audio_first_only = 0;
     x_stall = 0;
+    /* REVIEW-GPT-7: a holder (owner B's block) stalls past the old 1 s deadline
+     * while it applies owner A's recorded Mix, and A is destroyed on another
+     * thread meanwhile. The destruction waits until the holder has left: the
+     * holder's stock call reaches a live owner, never a freed one. */
+    const struct tm_event live_ab[] = {ARM(0, PX1), HS(0), MIX(A), ARM(2, PX2), HS(2), MIX(B)};
+    unsigned long slow_before = tm_slow_logs;
+    x_stall = 4u * X_DEADLINE;   /* past the old deadline (X_DEADLINE steps) */
+    x_stall_after_preempt = 1;
+    x_force_render = 1;
+    x_audio_first_only = 1;
+    x_scenario_n(live_ab, 6, mix_a, 1, destroy_a, 1, B, 1, 102);
+    x_audio_first_only = 0;
+    x_force_render = 0;
+    x_stall_after_preempt = 0;
+    x_stall = 0;
+#ifdef SC_PFX_DESTROY_SLOW_COUNTS
+    TM_CHECK(tm_slow_logs > slow_before); /* it reported while it waited */
+#else
+    (void)slow_before;
+#endif
     return x_runs - runs;
 }
 
@@ -1703,7 +1797,7 @@ static void test_route_interleavings(void) { puts("test_route_interleavings SKIP
 
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
-    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_px_interleave(); test_null_owner(); test_concurrent_routes();
+    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_px_interleave(); test_busy_type_one_stock_call(); test_want_slots_bound(); test_null_owner(); test_concurrent_routes();
     test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));

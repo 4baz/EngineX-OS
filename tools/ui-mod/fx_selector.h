@@ -91,16 +91,27 @@ static unsigned sc_pfx_gate;                  /* SC_PFX_FREE, SC_PFX_AUDIO or SC
 static unsigned sc_pfx_pending;               /* desired state was left that no holder has applied yet */
 static unsigned sc_pfx_destroying;            /* owner destructions waiting for the gate */
 static unsigned sc_pfx_bypass;                /* Mix events of uninvolved owners forwarding to stock now */
-static unsigned sc_pfx_late_destroys;         /* destructions past their deadline (stalled holder), expected 0 */
+#define SC_PFX_DESTROY_SLOW_COUNTS 1
+static unsigned sc_pfx_slow_destroys;         /* seconds a destruction waited for a stalled holder, expected 0 */
 static unsigned sc_pfx_want_overflow;         /* desired-state slots exhausted, expected 0 (see SC_PFX_WANTS) */
 
 /* Desired state left by a control hook that found the gate busy, coalesced.
  * Per owner: the latest user Mix and its handler, and the latest PX intent
  * (a claim of unit u in route generation g, or "left PX by a Type change";
  * the later one wins). One slot per owner that ever needed one, never reused
- * while the owner lives (freed by its destruction); owners that need one are
- * the ones PX involves, a handful, far below SC_PFX_WANTS. */
+ * while the owner lives (freed by its destruction).
+ * Bound: an owner gets a slot only while PX involves it, that is while a
+ * unit's route or handshake names it, so the owners holding slots are live
+ * ChannelDJFx objects a unit was mapped to. Engine creates one per FX mixer
+ * slot and keeps it for the whole process (JP21: 3, destroyed only at quit;
+ * FX reassignment creates none). SC_PFX_WANTS covers every unit naming a
+ * different owner in its route and another in its handshake at the same time,
+ * plus headroom; test_pioneer_selector.c checks that 2 x SC_PFX_UNITS distinct
+ * owners fit and that one past SC_PFX_WANTS is counted, never silent (the
+ * poll worker logs `sc_pfx_want_overflow`; its event then reaches stock
+ * unchanged). */
 #define SC_PFX_WANTS 16
+_Static_assert(SC_PFX_WANTS >= 2 * SC_PFX_UNITS + 4, "one route owner and one handshake owner per unit, plus headroom");
 enum { SC_PFX_WANT_MIX = 1, SC_PFX_WANT_INTENT = 2 };
 enum { SC_PFX_INTENT_LEFT = 7 };              /* else (generation & ~7) | (unit + 1): a claim */
 struct sc_pfx_want { void *owner, *handler; unsigned mix, intent, flags, applying; };
@@ -112,9 +123,10 @@ static unsigned sc_pfx_ch_state[SC_PFX_UNITS];
 static void *sc_pfx_ch_owner[SC_PFX_UNITS];
 
 /* Non-real-time callers only (owner destruction, the poll worker), never a
- * hook on a render thread: one step of a bounded wait. Spin briefly, then
- * sleep 20 us per step. Returns 1 once SC_PFX_DEADLINE_NS have passed since
- * the first sleep (a holder stalled inside its bounded section). */
+ * hook on a render thread: one step of a wait. Spin briefly, then sleep 20 us
+ * per step. Returns 1 once SC_PFX_DEADLINE_NS have passed since the first
+ * sleep (a holder stalled inside its bounded section): the caller reports
+ * it, and resets the step to measure the next interval. */
 #ifndef SC_PFX_DEADLINE_NS
 #define SC_PFX_DEADLINE_NS 1000000000LL
 #endif
@@ -140,6 +152,13 @@ static inline int sc_pfx_wait_default(struct sc_pfx_wait *w) {
 /* Test hook: the moment the selector accepts a user Mix value of an owner. */
 #ifndef SC_PFX_TRACE_MIX
 #define SC_PFX_TRACE_MIX(owner, bits) ((void)0)
+#endif
+/* A destruction still waiting for a stalled holder, once per SC_PFX_DEADLINE_NS
+ * (Engine's main thread, not a render thread: it may log). */
+#ifndef SC_PFX_DESTROY_SLOW
+#include <stdio.h>
+#define SC_PFX_DESTROY_SLOW(owner, seconds) \
+    fprintf(stderr, "engine-ui-hook: PX destruction of %p still waits for the selector gate (%u s)\n", (owner), (seconds))
 #endif
 static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect);
 static inline unsigned sc_pfx_bits(float f) { unsigned n; memcpy(&n, &f, 4); return n; }
@@ -209,14 +228,15 @@ static inline int sc_pfx_arm(unsigned unit, unsigned mode, unsigned a, unsigned 
  * Without a native restorer (unit tests of the legacy entry points) only the
  * flags change. */
 enum { SC_PFX_RESTORING = 2 };                    /* `native_override`: the stock call is under way */
-static inline void sc_pfx_restore(struct sc_pfx_route *r, const struct sc_pfx_native *n) {
+static inline int sc_pfx_restore(struct sc_pfx_route *r, const struct sc_pfx_native *n) {
     unsigned held = 1;
     if (!__atomic_compare_exchange_n(&r->native_override, &held, SC_PFX_RESTORING, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-        return;
+        return 0;
     void *h = __atomic_load_n(&r->mix_handler, __ATOMIC_ACQUIRE);
     if (h && n && n->stock_mix) n->stock_mix(h, __atomic_load_n(&r->mix, __ATOMIC_ACQUIRE));
     __atomic_store_n(&r->native_override, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
+    return 1;
 }
 
 /* Audio callback of `effect`, before rendering: apply its pending restorations
@@ -864,10 +884,11 @@ static inline void sc_pfx_mix_forwarded(struct sc_pfx_route *live, int forward, 
  * at once, lock-free: the owner's routes are unbound (no holder makes them
  * live again: one applying this owner's Mix sees them unbound, or its
  * post-check gives the Mix back), and the stock Mix is given back exactly
- * once (whoever clears `native_override` applies it), with the owner's latest
- * Mix if one is still recorded. The new stock effect never renders at unity.
- * The rest (the restore of a route that moved meanwhile, the unbinding of
- * every alias) is recorded as the owner's intent. */
+ * once, by whoever wins `native_override` 1 -> 2, with the owner's latest Mix
+ * if one is still recorded. The new stock effect never renders at unity. No
+ * other stock call is made here: a recorded Mix that no give-back carried
+ * stays recorded (stock is not at unity then), and the unbinding of every
+ * alias is recorded as the owner's intent. */
 static inline void sc_pfx_type_change(void *owner, const struct sc_pfx_native *n) {
     if (!owner || !sc_pfx_involved(owner)) return;
     n = sc_pfx_native_for(n);
@@ -884,16 +905,15 @@ static inline void sc_pfx_type_change(void *owner, const struct sc_pfx_native *n
     struct sc_pfx_want *w = sc_pfx_want_find(owner);
     int pending_mix = w && (__atomic_fetch_and(&w->flags, ~(unsigned)SC_PFX_WANT_MIX, __ATOMIC_SEQ_CST) & SC_PFX_WANT_MIX);
     unsigned latest = pending_mix ? __atomic_load_n(&w->mix, __ATOMIC_SEQ_CST) : 0;
+    int gave_back = 0;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         struct sc_pfx_route *r = &sc_pfx_routes[i];
         if (__atomic_load_n(&r->native_owner, __ATOMIC_SEQ_CST) != owner) continue;
         if (pending_mix) __atomic_store_n(&r->mix, latest, __ATOMIC_SEQ_CST);
-        sc_pfx_restore(r, n);
+        gave_back |= sc_pfx_restore(r, n);
     }
-    if (pending_mix) {
-        void *h = __atomic_load_n(&w->handler, __ATOMIC_SEQ_CST);
-        if (h && n && n->stock_mix) n->stock_mix(h, latest); /* the latest Mix reaches stock either way */
-    }
+    /* Not carried by a give-back: record it again for the next holder. */
+    if (pending_mix && !gave_back) sc_pfx_post_mix(owner, __atomic_load_n(&w->handler, __ATOMIC_SEQ_CST), latest);
     sc_pfx_post_intent(owner, NULL, SC_PFX_INTENT_LEFT);
     sc_pfx_posted_try(n);
 }
@@ -903,9 +923,13 @@ static inline void sc_pfx_type_change(void *owner, const struct sc_pfx_native *n
  * raises `sc_pfx_destroying`, so no hook or block takes the gate meanwhile,
  * waits for the one holder in flight, applies what was left, and forgets the
  * owner's routes, challenge words, handshake stages and desired-state slot
- * before it returns: no block, hook or later claim can still use the owner.
- * Past SC_PFX_DEADLINE_NS (a holder stalled inside its bounded section) it
- * forgets them without the gate and counts it in `sc_pfx_late_destroys`. */
+ * under the gate before it returns: no block, hook or later claim can still
+ * use the owner, because none holds the gate and none takes it before it
+ * returns. There is no deadline: if a holder stalls inside its bounded
+ * section, this waits until it has left, reporting once per
+ * SC_PFX_DEADLINE_NS (`sc_pfx_slow_destroys`); Engine frees the owner only
+ * after it returns. Engine runs it on its main thread at quit (sandbox
+ * evidence), never on a render thread. */
 static inline void sc_pfx_forget_slots(void *owner) {
     for (unsigned u = 0; u < SC_PFX_UNITS; ++u)
         if (__atomic_load_n(&sc_pfx_ch_owner[u], __ATOMIC_SEQ_CST) == owner) {
@@ -924,15 +948,18 @@ static inline void sc_pfx_forget_owner(void *owner) {
     const struct sc_pfx_native *n = sc_pfx_native_for(NULL);
     __atomic_fetch_add(&sc_pfx_destroying, 1, __ATOMIC_SEQ_CST);
     struct sc_pfx_wait wait = { 0, 0 };
-    int held = 1;
+    unsigned seconds = 0;
     while (!sc_pfx_gate_take(SC_PFX_DESTROYER))
-        if (SC_PFX_WAIT_STEP(&wait)) { held = 0; break; }
-    if (held) sc_pfx_drain(n);
+        if (SC_PFX_WAIT_STEP(&wait)) {
+            __atomic_fetch_add(&sc_pfx_slow_destroys, 1, __ATOMIC_SEQ_CST);
+            SC_PFX_DESTROY_SLOW(owner, ++seconds);
+            wait.spins = 256; /* the next step starts the next interval */
+        }
+    sc_pfx_drain(n);
     sc_pfx_forget_seq(owner);
     sc_pfx_forget_slots(owner);
     __atomic_fetch_sub(&sc_pfx_destroying, 1, __ATOMIC_SEQ_CST);
-    if (held) sc_pfx_gate_release_drain(SC_PFX_CTRL, n);
-    else __atomic_fetch_add(&sc_pfx_late_destroys, 1, __ATOMIC_SEQ_CST);
+    sc_pfx_gate_release_drain(SC_PFX_CTRL, n);
 }
 
 /* Audio callback of `effect`, start of a block: try the gate once (never

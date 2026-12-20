@@ -252,11 +252,14 @@ static unsigned long long now_ns(void) {
  * they cannot do, give the stock Mix back at a Type change at once, and return; the next block takes
  * the gate, applies what was left and renders. */
 enum { RT_CTL_ROUNDS = 400 };
-static unsigned rt_ctl_calls, rt_ctl_left, rt_ctl_applied, rt_ctl_restored;
+static unsigned rt_ctl_calls, rt_ctl_left, rt_ctl_applied, rt_ctl_restored, rt_ctl_mix_calls;
+static void rt_ctl_mix_event(void *h, const void *e) { (void)h; (void)e; rt_ctl_mix_calls++; }
 static unsigned long long rt_ctl_worst;
 static void *rt_contended_controls(void *unused) {
     (void)unused;
     struct sc_pfx_route *r = &sc_pfx_routes[1];
+    void *mix_original = dsp_originals[DSP_MIX];
+    dsp_originals[DSP_MIX] = (void *)rt_ctl_mix_event; /* count every stock Mix call */
     for (unsigned round = 0; round < RT_CTL_ROUNDS; ++round) {
         sc_pfx_select(1, SC_PFX_FLANGER);
         assert(sc_pfx_bind(1, owner, &px_effect2));
@@ -285,6 +288,7 @@ static void *rt_contended_controls(void *unused) {
         rt_ctl_applied += !__atomic_load_n(&sc_pfx_pending, __ATOMIC_SEQ_CST) &&
                           __atomic_load_n(&r->owner, __ATOMIC_SEQ_CST) == NULL;
     }
+    dsp_originals[DSP_MIX] = mix_original;
     return NULL;
 }
 #endif
@@ -470,9 +474,10 @@ int main(int argc, char **argv) {
         assert(!pthread_join(ctl, NULL));
         pthread_attr_destroy(&attr);
         assert(rt_ctl_left == RT_CTL_ROUNDS && rt_ctl_restored == RT_CTL_ROUNDS && rt_ctl_applied == RT_CTL_ROUNDS);
+        assert(rt_ctl_mix_calls == RT_CTL_ROUNDS); /* one stock Mix call per round: the give-back at the Type change */
         printf("rt-callback contended control hooks: thread=%s rounds=%u calls=%u left_for_next_block=%u stock_mix_back_at_type=%u "
-               "applied_by_next_block=%u worst_ns=%llu banned=%u %s\n", fifo ? "SCHED_FIFO-49" : "default(no privilege)",
-               (unsigned)RT_CTL_ROUNDS, rt_ctl_calls, rt_ctl_left, rt_ctl_restored, rt_ctl_applied, rt_ctl_worst, banned, banned_name);
+               "applied_by_next_block=%u stock_mix_calls=%u worst_ns=%llu banned=%u %s\n", fifo ? "SCHED_FIFO-49" : "default(no privilege)",
+               (unsigned)RT_CTL_ROUNDS, rt_ctl_calls, rt_ctl_left, rt_ctl_restored, rt_ctl_applied, rt_ctl_mix_calls, rt_ctl_worst, banned, banned_name);
     }
 #endif
     assert(cfx_peak > 0.85f); /* and a channel knob's Color FX */
