@@ -342,6 +342,14 @@ func (s *Server) trackGainResolve(ctx context.Context, db *sql.DB, lib string, k
 		f.loud = l
 		return f
 	}
+	// A streamed row whose audio stream-sync decoded for its overview gets that pass's loudness reading (the overview
+	// may be scaled for drawing and is then no level to estimate from).
+	if db != nil && s.streamOverviewLoudnessFor(ctx, db, lib, key) {
+		if l, ok := trackGainReading(key, file); ok {
+			f.loud = l
+			return f
+		}
+	}
 	if db != nil {
 		f.loud = overviewLoudness(ctx, db, key.id)
 	}
@@ -377,9 +385,7 @@ func overviewLoudness(ctx context.Context, db *sql.DB, trackID int64) *analyzer.
 	if err != nil {
 		return nil
 	}
-	// Levels, not the drawn ratios: a stream-sync overview whose loud bands were scaled for drawing reads as the
-	// absolute bytes kept for it (analyzer.RecordOverviewAbsolute); every other overview reads as it is.
-	bins, err := analyzer.OverviewLevelBins(raw)
+	bins, err := analyzer.ParseOverview(raw)
 	if err != nil {
 		return nil
 	}
