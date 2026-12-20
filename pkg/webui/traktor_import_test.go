@@ -2,6 +2,8 @@ package webui
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,9 @@ import (
 
 	tf "github.com/Cd1s/EngineX-OS/internal/testfixture"
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
+	"github.com/Cd1s/EngineX-OS/internal/testsmb"
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 func traktorServer(t *testing.T) (*Server, string, []byte) {
@@ -121,5 +126,96 @@ func TestTraktorRoutesReachTheHandlersThroughTheGateway(t *testing.T) {
 	}
 	if code, v := call(http.MethodPost, "/v1/enginex/traktor/import?preview=1&drive="+drive, ""); code != 200 || v["withTag"] != float64(1) {
 		t.Fatalf("preview: %d %v", code, v)
+	}
+}
+
+// #505 round 2: a track EngineX serves from an SMB NAS (read-only share) gets its Traktor data in
+// Engine's streamed row (stm.db), through the queue the guardian applies before Engine starts.
+func TestTraktorNASImportFromAReadOnlyShare(t *testing.T) {
+	smb := testsmb.Start(t)
+	tree := tf.TraktorSample()
+	mp3 := tf.TraktorMP3(&tree, 40, 576)
+	if err := os.MkdirAll(filepath.Join(smb.Root, "Sets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(smb.Root, "Sets", "a.mp3"), mp3, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	data := t.TempDir()
+	old := shadowDataRoot
+	shadowDataRoot = data
+	t.Cleanup(func() { shadowDataRoot = old })
+	internal := filepath.Join(data, "AppDataUser/AIR Music Technology/Engine")
+	db2 := filepath.Join(internal, "Engine Library", "Database2")
+	src, _, _ := testlibrary.Create(t)
+	empty, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(db2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"m.db", enginedb.STMFile} {
+		if err := os.WriteFile(filepath.Join(db2, name), empty, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stm, err := sql.Open("sqlite", filepath.Join(db2, enginedb.STMFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stm.Close()
+	if _, err := stm.Exec(`INSERT INTO Track(id,path,filename,uri) VALUES(5,'../../../data/downloads/TIDAL/x.mp3','x.mp3',?)`, enginedb.StreamingURIPrefix+"42"); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	s := New(Config{UIDir: dir, MediaRoot: t.TempDir(), HTTP: http.DefaultClient}, nil)
+	cfg := providers.NASConfig{Protocol: "smb", URL: smb.URL, Username: smb.User, Password: smb.Password, Enabled: true}
+	b, _ := json.Marshal(cfg)
+	w := httptest.NewRecorder()
+	s.handleNASConfig(w, httptest.NewRequest("POST", "/api/nas", bytes.NewReader(b)))
+	if w.Code != 200 {
+		t.Fatalf("NAS save: %d %s", w.Code, w.Body.String())
+	}
+	s.tidal.mu.Lock()
+	s.tidal.tracks[42] = trackRef{track: providers.Track{ID: "Sets/a.mp3", Title: "a", Provider: "smb"}, session: nasScope}
+	s.tidal.tracks[43] = trackRef{track: providers.Track{ID: "Sets/b.flac", Title: "b", Provider: "smb"}, session: nasScope}
+	s.tidal.mu.Unlock()
+
+	if code, _ := traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?source=nas", ""); code != http.StatusConflict {
+		t.Fatalf("NAS import while off: %d", code)
+	}
+	if code, _ := traktorCall(t, s.handleTraktorSettings, http.MethodPost, "/api/traktor", `{"enabled":true}`); code != 200 {
+		t.Fatal("enable")
+	}
+	code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?source=nas&preview=1", "")
+	if code != 200 || v["preview"] != float64(1) || v["withTag"] != float64(1) || v["checked"] != float64(1) {
+		t.Fatalf("NAS preview: %d %v", code, v)
+	}
+	if _, err := os.Stat(filepath.Join(db2, enginedb.PendingFile)); !os.IsNotExist(err) {
+		t.Fatal("preview queued")
+	}
+	code, v = traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?source=nas&folder=Sets", "")
+	if code != 200 || v["queued"] != float64(1) {
+		t.Fatalf("NAS import: %d %v", code, v)
+	}
+	if n, err := enginedb.ApplyPending(context.Background(), internal); err != nil || n != 1 {
+		t.Fatalf("apply before Engine starts: %d %v", n, err)
+	}
+	var cues []byte
+	if err := stm.QueryRow(`SELECT quickCues FROM PerformanceData WHERE trackId=5`).Scan(&cues); err != nil || len(cues) == 0 {
+		t.Fatalf("stm row: %v", err)
+	}
+	code, v = traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?source=nas", "")
+	if code != 200 || v["queued"] != float64(0) || v["skipped"] != float64(1) {
+		t.Fatalf("second NAS import: %d %v", code, v)
+	}
+	if code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?source=nas&folder=Other", ""); code != 200 || v["checked"] != float64(0) {
+		t.Fatalf("folder filter: %d %v", code, v)
+	}
+	got, _ := os.ReadFile(filepath.Join(smb.Root, "Sets", "a.mp3"))
+	if !bytes.Equal(got, mp3) {
+		t.Fatal("the file on the share changed")
 	}
 }

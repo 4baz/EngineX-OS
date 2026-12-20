@@ -267,9 +267,17 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 		}
 	}
-	traktorDone := map[int64]TraktorRecord{}
-	if len(p.Traktor) > 0 {
-		k, done, err := applyPendingTraktor(ctx, tx, p.Traktor, time.Now())
+	var libTraktor, stmTraktor []PendingTraktor
+	for _, e := range p.Traktor {
+		if e.DB == STMFile {
+			stmTraktor = append(stmTraktor, e)
+		} else {
+			libTraktor = append(libTraktor, e)
+		}
+	}
+	traktorDone := map[string]TraktorRecord{}
+	if len(libTraktor) > 0 {
+		k, done, err := applyPendingTraktor(ctx, tx, libTraktor, time.Now())
 		if err != nil {
 			return 0, err // roll back the batch and leave the queue for a retry
 		}
@@ -282,7 +290,16 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 	if err := updateTraktorRecord(root, traktorDone); err != nil {
 		log.Printf("enginedb: Traktor import record: %v", err)
 	}
-	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 && len(remaining.BeatGrids) == 0 {
+	if len(stmTraktor) > 0 {
+		// Streamed rows (traktor_streamed.go): Engine's stm.db, only when nothing has it open.
+		k, keep, err := applyPendingTraktorSTM(ctx, root, stmTraktor)
+		if err != nil {
+			log.Printf("enginedb: Traktor import of streamed rows kept for a retry: %v", err)
+		}
+		n += k
+		remaining.Traktor = append(remaining.Traktor, keep...)
+	}
+	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 && len(remaining.BeatGrids) == 0 && len(remaining.Traktor) == 0 {
 		return n, os.Remove(path)
 	}
 	if err := writePending(path, remaining); err != nil {

@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"os"
@@ -146,6 +147,11 @@ type PendingTraktor struct {
 	Key       *int     `json:"key,omitempty"`
 	Overwrite bool     `json:"overwrite,omitempty"`
 	GridOnly  bool     `json:"gridOnly,omitempty"` // the cues were imported before; only the grid is left
+	// DB is the database file of the row: "" for the library's m.db, STMFile for Engine's streaming
+	// database (a streamed track's row, traktor_streamed.go). URI, when set, names the row instead
+	// of Path: the row is used only while its uri is still this one.
+	DB  string `json:"db,omitempty"`
+	URI string `json:"uri,omitempty"`
 }
 
 var traktorRecordMu sync.Mutex
@@ -179,7 +185,16 @@ func readTraktorRecord(root string) (traktorRecordFile, error) {
 	return rec, nil
 }
 
-func updateTraktorRecord(root string, add map[int64]TraktorRecord) error {
+// recordKey names a row in the record: its id for the library's m.db, "stm:<id>" for Engine's
+// streaming database (both live in the same Database2).
+func recordKey(db string, id int64) string {
+	if db == STMFile {
+		return "stm:" + fmt.Sprint(id)
+	}
+	return fmt.Sprint(id)
+}
+
+func updateTraktorRecord(root string, add map[string]TraktorRecord) error {
 	if len(add) == 0 {
 		return nil
 	}
@@ -189,8 +204,8 @@ func updateTraktorRecord(root string, add map[int64]TraktorRecord) error {
 	if err != nil {
 		return err
 	}
-	for id, r := range add {
-		rec.Tracks[fmt.Sprint(id)] = r
+	for k, r := range add {
+		rec.Tracks[k] = r
 	}
 	b, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -286,7 +301,9 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 	}
 	queuedTag := map[int64]string{}
 	for _, q := range pend.Traktor {
-		queuedTag[q.TrackID] = q.Tag
+		if q.DB == "" {
+			queuedTag[q.TrackID] = q.Tag
+		}
 	}
 	add := func(t TraktorTrack) {
 		if len(rep.Tracks) < opts.MaxListed {
@@ -296,7 +313,7 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 		}
 	}
 	libDir := filepath.Join(root, "Engine Library")
-	done := map[int64]TraktorRecord{}
+	done := map[string]TraktorRecord{}
 	for _, c := range cands {
 		if ctx.Err() != nil {
 			rep.Interrupted = true
@@ -360,7 +377,7 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 		switch {
 		case res.result == TraktorImported:
 			rep.Imported++
-			done[c.id] = TraktorRecord{Path: c.path, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: now().UTC().Format(time.RFC3339)}
+			done[recordKey("", c.id)] = TraktorRecord{Path: c.path, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: now().UTC().Format(time.RFC3339)}
 		case res.result == TraktorQueued:
 			rep.Queued++
 		case res.result == TraktorWouldImport:
@@ -369,7 +386,7 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 			rep.Skipped++
 			if (res.why == WhyNothingNew || res.why == WhyGridWaits) && !opts.DryRun {
 				// Nothing to add now; recorded so a pad the DJ clears later is not filled again.
-				done[c.id] = TraktorRecord{Path: c.path, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, GridPending: res.gridWaiting, At: now().UTC().Format(time.RFC3339)}
+				done[recordKey("", c.id)] = TraktorRecord{Path: c.path, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, GridPending: res.gridWaiting, At: now().UTC().Format(time.RFC3339)}
 			}
 		}
 		add(line)
@@ -453,7 +470,13 @@ func readTraktorJob(full string, c traktorCandidate, opts TraktorOptions) (*trak
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, WhyFileUnreadable
 	}
-	meta, payload, err := traktor.ReadMP3(f, st.Size())
+	return readTraktorJobFrom(f, st.Size(), full, c, opts)
+}
+
+// readTraktorJobFrom is readTraktorJob on any reader: a local file, or the start of a NAS file
+// (a bounded providers.HeadReader). name only gives the format hint.
+func readTraktorJobFrom(f io.ReaderAt, size int64, name string, c traktorCandidate, opts TraktorOptions) (*traktorJob, string) {
+	meta, payload, err := traktor.ReadMP3(f, size)
 	switch {
 	case errors.Is(err, traktor.ErrNoTag):
 		return nil, WhyNoTraktorData
@@ -462,7 +485,7 @@ func readTraktorJob(full string, c traktorCandidate, opts TraktorOptions) (*trak
 	}
 	sum := sha256.Sum256(payload)
 	j := &traktorJob{cand: c, tag: hex.EncodeToString(sum[:]), plan: traktor.MakePlan(meta, opts.SlotMode)}
-	facts, err := offsetengine.ProbeReader(f, st.Size(), full)
+	facts, err := offsetengine.ProbeReader(f, size, name)
 	if err != nil {
 		return j, WhyTimingUnknown
 	}
@@ -636,7 +659,7 @@ func applyTraktorJob(ctx context.Context, root string, j *traktorJob, opts Trakt
 		err = QueuePending(ctx, root, func(q *Pending) {
 			out := q.Traktor[:0]
 			for _, e := range q.Traktor {
-				if e.TrackID != p.TrackID {
+				if e.TrackID != p.TrackID || e.DB != p.DB {
 					out = append(out, e)
 				}
 			}
@@ -699,7 +722,7 @@ func (j *traktorJob) pendingForm(overwrite bool) PendingTraktor {
 // traktorRow is the library row as the merge sees it.
 type traktorRow struct {
 	exists                        bool
-	path                          string
+	path, uri                     string
 	quickCues, loops, beats, data []byte
 	locked, analyzed              bool
 	pdbKey, thirdParty            int64
@@ -713,10 +736,10 @@ type traktorQuerier interface {
 func readTraktorRow(ctx context.Context, q traktorQuerier, id int64) (traktorRow, error) {
 	var r traktorRow
 	var hasPerf int64
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(t.path,''), COALESCE(t.isBeatGridLocked,0), COALESCE(t.isAnalyzed,0), COALESCE(t.pdbImportKey,0), t.key,
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(t.path,''), COALESCE(t.uri,''), COALESCE(t.isBeatGridLocked,0), COALESCE(t.isAnalyzed,0), COALESCE(t.pdbImportKey,0), t.key,
 		p.trackId IS NOT NULL, p.quickCues, p.loops, p.beatData, p.trackData, COALESCE(p.thirdPartySourceId,0)
 		FROM Track t LEFT JOIN PerformanceData p ON p.trackId=t.id WHERE t.id=?`, id).
-		Scan(&r.path, &r.locked, &r.analyzed, &r.pdbKey, &r.key, &hasPerf, &r.quickCues, &r.loops, &r.beats, &r.data, &r.thirdParty)
+		Scan(&r.path, &r.uri, &r.locked, &r.analyzed, &r.pdbKey, &r.key, &hasPerf, &r.quickCues, &r.loops, &r.beats, &r.data, &r.thirdParty)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, nil
 	}
@@ -790,11 +813,13 @@ func loopSet(slot []byte) (float64, float64, bool) {
 // mergeTraktor combines the tag's blobs with the row under the rules at the top of this file.
 func mergeTraktor(row traktorRow, p PendingTraktor) traktorMerge {
 	var m traktorMerge
-	if row.path == "" {
-		m.applied.result, m.applied.why = TraktorSkipped, WhyRowChanged
-		return m
-	}
-	if row.path != p.Path {
+	if p.URI != "" {
+		// A streamed row: Engine may move its download, so the uri names it.
+		if row.uri != p.URI {
+			m.applied.result, m.applied.why = TraktorSkipped, WhyRowChanged
+			return m
+		}
+	} else if row.path == "" || row.path != p.Path {
 		m.applied.result, m.applied.why = TraktorSkipped, WhyRowChanged
 		return m
 	}
@@ -932,7 +957,9 @@ func mergeTraktor(row traktorRow, p PendingTraktor) traktorMerge {
 			why = "grid: locked"
 		case row.pdbKey != 0 || row.thirdParty != 0:
 			why = "grid: rekordbox"
-		case !row.analyzed || len(row.beats) == 0 || rerr != nil || !gridOK || terr != nil || len(trackRaw) < 16:
+		// Engine leaves isAnalyzed=0 on analysed rows of its streaming database: a grid that
+		// parses with its trackData is the analysis there.
+		case !(row.analyzed || p.DB == STMFile) || len(row.beats) == 0 || rerr != nil || !gridOK || terr != nil || len(trackRaw) < 16:
 			why = "grid: track not analysed yet"
 		case !bytes.Equal(def, adj) && !p.Overwrite:
 			why = "grid: edited on the deck"
@@ -1050,9 +1077,9 @@ func applyPendingTraktorTx(ctx context.Context, tx sqlExecQuerier, p PendingTrak
 
 // applyPendingTraktor replays queued Traktor imports in ApplyPending's transaction and returns the
 // record lines for those that were written.
-func applyPendingTraktor(ctx context.Context, tx sqlExecQuerier, queued []PendingTraktor, now time.Time) (int, map[int64]TraktorRecord, error) {
+func applyPendingTraktor(ctx context.Context, tx sqlExecQuerier, queued []PendingTraktor, now time.Time) (int, map[string]TraktorRecord, error) {
 	n := 0
-	done := map[int64]TraktorRecord{}
+	done := map[string]TraktorRecord{}
 	for _, p := range queued {
 		if err := ctx.Err(); err != nil {
 			return 0, nil, err
@@ -1069,7 +1096,11 @@ func applyPendingTraktor(ctx context.Context, tx sqlExecQuerier, queued []Pendin
 			if res.result == TraktorImported {
 				n++
 			}
-			done[p.TrackID] = TraktorRecord{Path: p.Path, Tag: p.Tag, Model: offsetengine.ModelVersion, Delta: p.Delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: now.UTC().Format(time.RFC3339)}
+			id := p.Path
+			if p.URI != "" {
+				id = p.URI // a streamed row is known by its uri
+			}
+			done[recordKey(p.DB, p.TrackID)] = TraktorRecord{Path: id, Tag: p.Tag, Model: offsetengine.ModelVersion, Delta: p.Delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: now.UTC().Format(time.RFC3339)}
 		}
 	}
 	return n, done, nil

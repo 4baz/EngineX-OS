@@ -6,16 +6,24 @@ package webui
 // drive's Engine library (or queues the edit while Engine has it open, enginedb.ImportTraktor).
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/traktor"
 )
 
@@ -34,6 +42,16 @@ var (
 )
 
 const traktorPace = 2 * time.Millisecond
+
+// A NAS file's start is read with these bounds (#505 round 2): at most traktorHeadBudget bytes
+// (frame headers, the TRAKTOR4 frame and the first MPEG frames; a cover in between is skipped, not
+// read), all of it within traktorHeadTimeout; a few unreadable files in a row stop the NAS part.
+var (
+	traktorHeadBudget  int64 = 2<<20 + 512<<10
+	traktorHeadTimeout       = 8 * time.Second
+)
+
+const traktorNASSource = "nas"
 
 func (s *Server) traktorSettingsPath() string { return filepath.Join(s.uiDir(), "traktor-import.json") }
 
@@ -100,6 +118,10 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if q.Get("source") == traktorNASSource {
+		s.handleTraktorImportNAS(w, r, set)
+		return
+	}
 	driveDir, err := validateDrive(s.mediaRoot(), strings.TrimSpace(q.Get("drive")))
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -146,4 +168,132 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, traktorImportResponse{Drive: filepath.Base(driveDir), DryRun: opts.DryRun, TraktorReport: rep})
+}
+
+// handleTraktorImportNAS imports for the tracks EngineX serves from a NAS or WebDAV server, into
+// the rows Engine plays them from (enginedb.ImportTraktorStreamed): ?source=nas[&folder=<path on
+// the server>][&preview=1][&overwrite=1]. The files are read read-only over the server access the
+// gateway uses for them; the rows are queued for Engine's next start.
+func (s *Server) handleTraktorImportNAS(w http.ResponseWriter, r *http.Request, set traktorSettings) {
+	q := r.URL.Query()
+	opts := enginedb.TraktorStreamOptions{
+		TraktorOptions: enginedb.TraktorOptions{
+			SlotMode:  traktor.ParseSlotMode(set.Slots),
+			Overwrite: q.Get("overwrite") == "1",
+			DryRun:    q.Get("preview") == "1",
+			Budget:    traktorImportBudget,
+			Pace:      traktorPace,
+		},
+		PerFile: traktorHeadTimeout,
+	}
+	if !opts.DryRun && s.readOnlyMediaAlways() {
+		fail(w, http.StatusForbidden, errors.New("read-only media: the import cannot be saved"))
+		return
+	}
+	folder := strings.Trim(path.Clean("/"+strings.TrimSpace(q.Get("folder"))), "/")
+	remotes := s.traktorNASRemotes(folder)
+	libs := s.traktorStreamLibs(opts.DryRun)
+	if !traktorImportMu.TryLock() {
+		fail(w, http.StatusTooManyRequests, errors.New("an import is already running"))
+		return
+	}
+	defer traktorImportMu.Unlock()
+	rep, err := enginedb.ImportTraktorStreamed(r.Context(), libs, remotes, opts)
+	if err != nil {
+		code := http.StatusConflict
+		if isReadOnlyFSError(err) {
+			code = http.StatusForbidden
+		}
+		fail(w, code, err)
+		return
+	}
+	respond(w, traktorImportResponse{Drive: traktorNASSource, DryRun: opts.DryRun, TraktorReport: rep})
+}
+
+// traktorStreamLibs are the databases that may hold Engine's streamed rows: the internal
+// library's streaming database and m.db, the EngineX save library and mounted drives
+// (streamedRowLibraries). Read-only drives are left out unless the run only previews.
+func (s *Server) traktorStreamLibs(preview bool) []enginedb.TraktorStreamLib {
+	internal := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine")
+	libs := []enginedb.TraktorStreamLib{{Root: internal, DB: enginedb.STMFile}}
+	for _, mdb := range streamedRowLibraries(shadowDataRoot, s.mediaRoot()) {
+		root := filepath.Dir(filepath.Dir(filepath.Dir(mdb)))
+		if !preview && strings.HasPrefix(root, filepath.Clean(s.mediaRoot())+string(filepath.Separator)) && isDriveReadOnly(root) {
+			continue
+		}
+		libs = append(libs, enginedb.TraktorStreamLib{Root: root, DB: "m.db"})
+	}
+	return libs
+}
+
+// traktorNASRemotes are the gateway's SMB and WebDAV tracks (the NAS slot's and named servers'),
+// optionally only those under folder on their server. Peer decks' shares, Subsonic and Plex
+// (which may transcode) are not offered.
+func (s *Server) traktorNASRemotes(folder string) []enginedb.TraktorRemote {
+	g := s.tidal
+	if g == nil {
+		return nil
+	}
+	type cand struct {
+		id int64
+		t  providers.Track
+	}
+	var cands []cand
+	g.mu.Lock()
+	for id, ref := range g.tracks {
+		if ref.track.Provider == kindNAS.protocol || ref.track.Provider == webdavScope {
+			cands = append(cands, cand{id, ref.track})
+		}
+	}
+	g.mu.Unlock()
+	slices.SortFunc(cands, func(a, b cand) int { return cmp.Compare(a.id, b.id) })
+	var out []enginedb.TraktorRemote
+	for _, c := range cands {
+		t := c.t
+		ref := t.ID
+		if _, _, ok := rowServer(t); ok {
+			_, ref, _ = splitServerID(t.ID) // the path on that server
+		}
+		shown := ref
+		if t.Provider == webdavScope {
+			if u, err := url.Parse(ref); err == nil {
+				if p, err := url.PathUnescape(u.Path); err == nil {
+					shown = p
+				}
+			}
+		}
+		if strings.ToLower(path.Ext(shown)) != ".mp3" {
+			continue
+		}
+		if folder != "" && !strings.HasPrefix(strings.TrimPrefix(shown, "/"), folder+"/") {
+			continue
+		}
+		out = append(out, enginedb.TraktorRemote{
+			URI:  enginedb.StreamingURIPrefix + strconv.FormatInt(c.id, 10),
+			Name: shown,
+			Open: func(ctx context.Context) (io.ReaderAt, int64, func(), error) {
+				sh := s.traktorProviderFor(t)
+				if sh == nil {
+					return nil, 0, nil, errors.New("the server is off or gone")
+				}
+				h, err := sh.OpenHead(ctx, ref, traktorHeadBudget)
+				if err != nil {
+					return nil, 0, nil, err
+				}
+				return h, h.Size(), func() { h.Close() }, nil
+			},
+		})
+	}
+	return out
+}
+
+// traktorProviderFor is the server the gateway streams t from (Jobs.selfHostedFor).
+func (s *Server) traktorProviderFor(t providers.Track) *providers.SelfHostedProvider {
+	if s.jobs != nil {
+		return s.jobs.selfHostedFor(t)
+	}
+	if _, _, named := rowServer(t); named {
+		return nil
+	}
+	return s.ownerSelfHosted()
 }
