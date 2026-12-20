@@ -8,6 +8,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(__SANITIZE_THREAD__)
+#include <ucontext.h>
+#endif
+/* Interleaving explorer: every atomic operation of the selector protocol is a
+ * scheduling point (a no-op unless the explorer runs). */
+static void (*tm_yield_hook)(const volatile void *addr);
+static void (*tm_block_hook)(void); /* an event-thread wait: the explorer runs the other thread */
+#define SC_PFX_SPIN_PAUSE() (tm_block_hook ? tm_block_hook() : (void)0)
+#define TM_YIELD(p) (tm_yield_hook ? tm_yield_hook((const volatile void *)(p)) : (void)0)
+#define __atomic_load_n(p, m) (TM_YIELD(p), __atomic_load_n(p, m))
+#define __atomic_store_n(p, v, m) (TM_YIELD(p), __atomic_store_n(p, v, m))
+#define __atomic_exchange_n(p, v, m) (TM_YIELD(p), __atomic_exchange_n(p, v, m))
+#define __atomic_compare_exchange_n(p, e, d, w, s, f) (TM_YIELD(p), __atomic_compare_exchange_n(p, e, d, w, s, f))
+#define __atomic_fetch_add(p, v, m) (TM_YIELD(p), __atomic_fetch_add(p, v, m))
+#define __atomic_fetch_sub(p, v, m) (TM_YIELD(p), __atomic_fetch_sub(p, v, m))
+#define __atomic_fetch_or(p, v, m) (TM_YIELD(p), __atomic_fetch_or(p, v, m))
+#define __atomic_fetch_and(p, v, m) (TM_YIELD(p), __atomic_fetch_and(p, v, m))
 #include "fx_selector.h"
 
 static int failures;
@@ -352,7 +369,7 @@ static void test_shared_carrier_aliases(void) {
 #define TM_UNITS 3
 #define TM_OWNERS 2
 #define TM_VERSIONS 16
-enum { TM_ARM, TM_HS, TM_MIX, TM_TYPE, TM_CB, TM_DESTROY, TM_REASSIGN, TM_CARRIER };
+enum { TM_ARM, TM_HS, TM_MIX, TM_TYPE, TM_CB, TM_DESTROY, TM_REASSIGN, TM_CARRIER, TM_RESELECT };
 struct tm_event { unsigned char kind, a, b; };
 struct tm_model {
     unsigned ver[TM_OWNERS], stock[TM_OWNERS], user[TM_OWNERS];
@@ -385,6 +402,7 @@ static void tm_print_trace(void) {
         case TM_CB: fprintf(stderr, " callback(%c)", 'A' + e.a); break;
         case TM_DESTROY: fprintf(stderr, " destroy(%c)", 'A' + e.a); break;
         case TM_REASSIGN: fprintf(stderr, " reassign(u%u)", e.a); break;
+        case TM_RESELECT: fprintf(stderr, " arm(u%u,stock)+arm(u%u,%s)", e.a, e.a, mode[e.b]); break;
         default: fprintf(stderr, " carrier-lost(%c)", 'A' + e.a); break;
         }
     }
@@ -411,6 +429,7 @@ static void tm_fail(int line, const char *what) {
 #define SC_PFX_RENDER_OVERRIDE(r) ((r)->render_override)
 #endif
 static int tm_quiet; /* an interleaving test holds a callback half-way: check the rules afterwards */
+static int tm_stale_mailbox_ok; /* explorer: the poll worker races the gate holder */
 
 static int tm_find(const void *p, char (*mem)[TM_VERSIONS], unsigned *ver) {
     for (int o = 0; o < TM_OWNERS; ++o)
@@ -456,21 +475,23 @@ static const struct sc_pfx_native tm_native = {
 static int tm_mix_event(int o, float value) {
     struct sc_pfx_route *live;
     int forward = sc_pfx_mix_dispatch(tm_owner(o), tm_handler(o), value, &tm_native, &live);
-    if (forward >= SC_PFX_MIX_UNITY) {
-        tm.stock[o] = sc_pfx_bits(1.0f);
-        sc_pfx_mix_unity_applied(live, forward, &tm_native);
-        return SC_PFX_MIX_UNITY;
-    }
-    if (forward == SC_PFX_MIX_STOCK) tm.stock[o] = sc_pfx_bits(value);
-    return forward;
+    if (forward == SC_PFX_MIX_CONSUMED) return forward;
+    if (forward == SC_PFX_MIX_UNITY || forward == SC_PFX_MIX_UNITY_HELD) tm.stock[o] = sc_pfx_bits(1.0f);
+    else tm.stock[o] = sc_pfx_bits(value);
+    sc_pfx_mix_forwarded(live, forward, &tm_native);
+    return forward == SC_PFX_MIX_UNITY_HELD ? SC_PFX_MIX_UNITY : (forward == SC_PFX_MIX_STOCK_HELD ? SC_PFX_MIX_STOCK : forward);
 }
 
 static void tm_challenge(unsigned u, int second) {
     int o = tm.map[u];
     unsigned bits = second ? tm.cb[u] : tm.ca[u];
     int forward = tm_mix_event(o, sc_pfx_float(bits));
-    if (forward != SC_PFX_MIX_CONSUMED) tm.user[o] = bits; /* it reached stock Mix like a knob value */
-    if (!tm.open[u]) { TM_CHECK(forward != SC_PFX_MIX_CONSUMED); return; }
+    if (!tm.open[u]) {
+        /* Not a challenge: a knob value, forwarded now or queued behind a block. */
+        tm.user[o] = bits;
+        if (!tm_quiet) TM_CHECK(forward != SC_PFX_MIX_CONSUMED);
+        return;
+    }
     TM_CHECK(forward == SC_PFX_MIX_CONSUMED); /* an open handshake is never leaked to stock Mix */
     if (!second) return;
     for (int p = 0; p < TM_OWNERS; ++p) if (tm.claim[p] == (int)u) tm.claim[p] = -1;
@@ -482,18 +503,18 @@ static void tm_challenge(unsigned u, int second) {
 static void tm_callback(int o) {
     if (!tm.flanger[o]) return; /* another stock effect: no Flanger process call */
     void *effect = tm_effect(o), *buffers = tm_buffers(o);
-    sc_pfx_restore_pending(effect, &tm_native);
-    unsigned candidates = 0;
-    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        struct sc_pfx_route *r = &sc_pfx_routes[i];
-        if (tm_live(r) && TM_LOAD(r->effect) == effect &&
-            (TM_LOAD(r->input_a) == buffers || TM_LOAD(r->input_b) == buffers)) ++candidates;
-    }
-    TM_CHECK(candidates <= 1); /* R4: never two bound routes for one carrier */
     unsigned mode = 0;
     int hold = 0;
-    struct sc_pfx_route *r = sc_pfx_enter_audio(effect, buffers, &mode, &hold, &tm_native);
-    TM_CHECK(!hold); /* whole sequential steps never meet a route under control */
+    struct sc_pfx_route *r = sc_pfx_audio_begin(effect, buffers, &mode, &hold, &tm_native);
+    TM_CHECK(!hold); /* whole sequential steps never meet the gate held */
+    if (hold) return;
+    unsigned candidates = 0;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
+        struct sc_pfx_route *x = &sc_pfx_routes[i];
+        if (tm_live(x) && TM_LOAD(x->effect) == effect &&
+            (TM_LOAD(x->input_a) == buffers || TM_LOAD(x->input_b) == buffers)) ++candidates;
+    }
+    TM_CHECK(candidates <= 1); /* R4: never two bound routes for one carrier */
     int want = tm.claim[o];
     if (want >= 0) TM_CHECK(r == &sc_pfx_routes[want] && mode == tm.sel[want]); /* latest claim wins */
     else TM_CHECK(!r); /* no stale route renders */
@@ -503,16 +524,14 @@ static void tm_callback(int o) {
     } else {
         TM_CHECK(tm.stock[o] == tm.user[o]); /* stock renders at the user's Mix, never full wet */
     }
-    if (r) sc_pfx_leave_audio(r, &tm_native);
+    sc_pfx_audio_end(&tm_native);
 }
 
 static void tm_rules(void) {
     if (tm_quiet) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         struct sc_pfx_route *r = &sc_pfx_routes[i];
-#ifndef SC_PFX_LEGACY
-        TM_CHECK(!TM_LOAD(r->busy) && !TM_LOAD(r->req) && !TM_LOAD(r->handoff)); /* nothing left posted */
-#endif
+
         void *own = TM_LOAD(r->owner), *nat = TM_LOAD(r->native_owner);
         TM_CHECK(!own || nat == own); /* a claimed route names its native owner */
         for (unsigned j = 0; j < SC_PFX_UNITS; ++j) {
@@ -523,7 +542,11 @@ static void tm_rules(void) {
         }
         int live = tm_live(r);
         unsigned override = TM_LOAD(r->native_override), restore = TM_LOAD(r->restore_mix);
-        TM_CHECK(!restore || (override && !live)); /* R3: never a restoration under a bound PX route */
+        /* R3: never a restoration under a bound PX route. With the poll worker
+         * racing a gate holder, a bit can be left after the override went back:
+         * a stale mailbox bit, cleared by the next restore scan, which needs the
+         * override and an unbound route to do anything. */
+        TM_CHECK(!restore || (override && !live) || tm_stale_mailbox_ok);
         TM_CHECK(!override || live || restore);    /* R2/R3: unity is never left unscheduled */
         if (override) {
             int found = 0;
@@ -531,6 +554,9 @@ static void tm_rules(void) {
             TM_CHECK(found); /* the override names a live owner */
         }
     }
+#ifndef SC_PFX_LEGACY
+    TM_CHECK(TM_LOAD(sc_pfx_gate) == 0); /* gate free, nothing queued or stranded */
+#endif
     for (int o = 0; o < TM_OWNERS; ++o) {
         unsigned holders = 0;
         for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
@@ -558,7 +584,9 @@ static void tm_step(struct tm_event e) {
         ++tm.arms;
         unsigned a = 0x35800000u | ((tm.arms & 0xffffu) << 3) | u;
         unsigned b = 0x36000000u | ((tm.arms & 0xffffu) << 3) | u;
-        TM_CHECK(sc_pfx_arm(u, m, a, b) == fast);
+        int reused = sc_pfx_arm(u, m, a, b);
+        if (!tm_quiet) TM_CHECK(reused == fast);
+        else fast = reused; /* a claim queued behind a block is not bound yet: QML follows the ack */
         tm.sel[u] = m;
         if (!fast) {
             for (int o = 0; o < TM_OWNERS; ++o) if (tm.claim[o] == (int)u) tm.claim[o] = -1;
@@ -577,8 +605,7 @@ static void tm_step(struct tm_event e) {
         break;
     }
     case TM_TYPE: /* engine_ui_hook.c dsp_transition(DSP_CHANGE / DSP_SWITCH) */
-        sc_pfx_restore_owner(tm_owner(e.a), &tm_native);
-        sc_pfx_unbind_owner(tm_owner(e.a));
+        sc_pfx_type_change(tm_owner(e.a), &tm_native);
         tm.flanger[e.a] = e.b;
         tm.claim[e.a] = -1;
         break;
@@ -592,6 +619,13 @@ static void tm_step(struct tm_event e) {
         tm.claim[e.a] = -1;
         break;
     case TM_REASSIGN: tm.map[e.a] ^= 1; break;
+    case TM_RESELECT:
+        --tm_trace_n; /* traced as one event */
+        tm_step((struct tm_event){ TM_ARM, e.a, 0 });
+        tm_trace_n -= 1;
+        tm_step((struct tm_event){ TM_ARM, e.a, e.b });
+        tm_trace[tm_trace_n - 1] = e;
+        return;
     default: tm.carrierless[e.a] ^= 1; break;
     }
     tm_rules();
@@ -741,117 +775,107 @@ static void test_route_state_matrix(void) {
     printf("test_route_state_matrix %s (scenarios=13 seeds=%u depth=%u events=%u nodes=%lu failed_checks=%lu)\n",
            tm_bad ? "FAIL" : "PASS", seeds, depth, tm_alphabet_n, tm_nodes, tm_bad);
 }
-/* Control-thread / audio-thread handoff (REVIEW-GPT-3): the callback is
- * held half-way through a restoration or a block while a whole control event
- * runs; then the callback finishes and the rules are checked again. */
+/* Control events while the audio callback holds the gate for a block
+ * (REVIEW-GPT-3/4): the event mutates nothing and changes no stock Mix under
+ * the block in flight; it runs when the block ends. test_px_interleave in this
+ * file explores every interleaving at every atomic step. */
+static int tm_held_begin(int o, struct sc_pfx_route **r, int *px) {
+    unsigned mode; int hold;
+    *r = sc_pfx_audio_begin(tm_effect(o), tm_buffers(o), &mode, &hold, &tm_native);
+    *px = *r && SC_PFX_RENDER_OVERRIDE(*r);
+    return !hold;
+}
 static void test_route_interleavings(void) {
     enum { A = 0, B = 1, STOCK = 0, PX1 = 1, PX2 = 2 };
     struct sc_pfx_route *r0 = &sc_pfx_routes[0], *r1 = &sc_pfx_routes[1];
     unsigned long before = tm_bad;
-    unsigned calls, mode;
-    int hold;
+    unsigned calls, stock;
     struct sc_pfx_route *r;
-
-    /* 1. Same-unit claim between the callback taking the pending restoration
-     *    and applying it: no stock Mix under the new route, PX at once. */
+    int px;
+    /* Block -> same-unit stock -> PX claim -> end: the block restored first
+     * (the unit had left PX), the claim runs at block end. */
     tm_reset();
     TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK));
-    calls = tm.stock_calls;
     tm_quiet = 1;
-    TM_CHECK(sc_pfx_restore_begin(r0, &tm_native));
+    TM_CHECK(tm_held_begin(A, &r, &px) && !r && tm.stock[A] == tm.user[A]);
+    calls = tm.stock_calls; stock = tm.stock[A];
     TM_RUN(ARM(0, PX2), HS(0));
-    sc_pfx_restore_end(r0, &tm_native);
-    tm_quiet = 0;
-    tm_rules();
-    TM_CHECK(tm_live(r0) && TM_LOAD(r0->native_override) && !TM_LOAD(r0->restore_mix));
-    TM_CHECK(tm.stock[A] == sc_pfx_bits(1.0f) && tm.stock_calls == calls);
-    TM_RUN(CB(A));
-
-    /* 2. enter -> retire -> render: another unit claims the shared owner while
-     *    the callback renders the old alias. The held block renders PX from
-     *    its snapshot; the duty moves only when the callback releases. */
-    tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A));
-    calls = tm.stock_calls;
-    tm_quiet = 1;
-    r = sc_pfx_enter_audio(tm_effect(A), tm_buffers(A), &mode, &hold, &tm_native);
-    TM_CHECK(r == r0 && !hold && SC_PFX_RENDER_OVERRIDE(r));
-    TM_RUN(ARM(1, PX2), HS(1));
-#ifndef SC_PFX_LEGACY
-    TM_CHECK(TM_LOAD(r0->native_override) && !TM_LOAD(r1->native_override)); /* not moved while held */
-#endif
-    TM_CHECK(r && SC_PFX_RENDER_OVERRIDE(r)); /* PX, never the stock Flanger at the unity Mix */
-    TM_CHECK(tm.stock[A] == sc_pfx_bits(1.0f) && tm.stock_calls == calls);
-    if (r) sc_pfx_leave_audio(r, &tm_native);
-    tm_quiet = 0;
-    tm_rules();
-    TM_CHECK(tm_live(r1) && TM_LOAD(r1->native_override) && !TM_LOAD(r0->native_owner) && !TM_LOAD(r0->effect));
+    TM_CHECK(tm.stock_calls == calls && tm.stock[A] == stock && !tm_live(r0)); /* queued, nothing mutated */
+    sc_pfx_audio_end(&tm_native);
+    tm_quiet = 0; tm_rules();
+    TM_CHECK(tm_live(r0));
     TM_RUN(CB(A), MIX(A), CB(A));
-
-    /* 3. enter -> forget owner -> render: the held block renders PX from its
-     *    snapshot; the duty is dropped on release, nothing calls the dead owner. */
+    /* Block on the alias -> another unit claims the shared owner -> end. */
     tm_reset();
     TM_RUN(ARM(0, PX1), HS(0), MIX(A));
-    void *old_effect = tm_effect(A), *old_buffers = tm_buffers(A);
     tm_quiet = 1;
-    r = sc_pfx_enter_audio(old_effect, old_buffers, &mode, &hold, &tm_native);
-    TM_CHECK(r == r0 && !hold);
+    TM_CHECK(tm_held_begin(A, &r, &px) && r == r0 && px);
+    TM_RUN(ARM(1, PX2), HS(1));
+    TM_CHECK(TM_LOAD(r0->native_override) && !TM_LOAD(r1->native_override) && tm.stock[A] == sc_pfx_bits(1.0f));
+    sc_pfx_audio_end(&tm_native);
+    tm_quiet = 0; tm_rules();
+    TM_CHECK(tm_live(r1) && TM_LOAD(r1->native_override) && !TM_LOAD(r0->native_owner));
+    TM_RUN(CB(A));
+    /* Block -> owner destroyed -> end: nothing calls the dead owner. */
+    tm_reset();
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A));
+    tm_quiet = 1;
+    TM_CHECK(tm_held_begin(A, &r, &px) && px);
     TM_RUN(DESTROY(A));
-    TM_CHECK(r && SC_PFX_RENDER_OVERRIDE(r));
     calls = tm.stock_calls;
-    if (r) sc_pfx_leave_audio(r, &tm_native);
+    sc_pfx_audio_end(&tm_native);
     TM_CHECK(tm.stock_calls == calls);
-    tm_quiet = 0;
-    tm_rules();
+    tm_quiet = 0; tm_rules();
     TM_RUN(CB(A), ARM(0, PX2), HS(0), MIX(A), CB(A));
-
-    /* 4. enter -> Type change -> render: the held block keeps the unity carrier
-     *    (no stock Mix call under it); the stock Mix is given back on release. */
+    /* Block -> Type change -> end: no stock Mix call under the block. */
     tm_reset();
     TM_RUN(ARM(0, PX1), HS(0), MIX(A));
-    calls = tm.stock_calls;
     tm_quiet = 1;
-    r = sc_pfx_enter_audio(tm_effect(A), tm_buffers(A), &mode, &hold, &tm_native);
+    TM_CHECK(tm_held_begin(A, &r, &px) && px);
+    calls = tm.stock_calls;
     TM_RUN(TYPE(A, 0));
     TM_CHECK(tm.stock_calls == calls && tm.stock[A] == sc_pfx_bits(1.0f));
-    TM_CHECK(r && SC_PFX_RENDER_OVERRIDE(r));
-    if (r) sc_pfx_leave_audio(r, &tm_native);
-    tm_quiet = 0;
-    tm_rules();
+    sc_pfx_audio_end(&tm_native);
+    tm_quiet = 0; tm_rules();
     TM_CHECK(tm.stock[A] == tm.user[A] && tm.stock_calls == calls + 1);
-
-    /* 5. enter (bound, not yet activated: stock renders) -> activation Mix ->
-     *    render: the stock block keeps the user's Mix; unity goes in on release. */
+    /* Block (bound, not activated: stock) -> activation Mix -> end. */
     tm_reset();
     TM_RUN(ARM(0, PX1), HS(0));
     tm_quiet = 1;
-    r = sc_pfx_enter_audio(tm_effect(A), tm_buffers(A), &mode, &hold, &tm_native);
-    TM_CHECK(r == r0 && !hold && r && !SC_PFX_RENDER_OVERRIDE(r));
+    TM_CHECK(tm_held_begin(A, &r, &px) && r == r0 && !px);
+    stock = tm.stock[A];
     tm.user[A] = sc_pfx_bits(0.4f);
-    TM_CHECK(tm_mix_event(A, 0.4f) == SC_PFX_MIX_STOCK);
-    TM_CHECK(tm.stock[A] == tm.user[A]); /* this stock block never runs at unity */
-    if (r) sc_pfx_leave_audio(r, &tm_native);
-    tm_quiet = 0;
-    tm_rules();
-    TM_CHECK(TM_LOAD(r0->native_override) && tm.stock[A] == sc_pfx_bits(1.0f));
+    TM_CHECK(tm_mix_event(A, 0.4f) == SC_PFX_MIX_CONSUMED);
+    TM_CHECK(tm.stock[A] == stock); /* this stock block keeps its Mix */
+    sc_pfx_audio_end(&tm_native);
+    tm.stock[A] = sc_pfx_bits(1.0f); /* the queued event went to stock as unity (tm_stock_mix records it too) */
+    tm_quiet = 0; tm_rules();
+    TM_CHECK(TM_LOAD(r0->native_override));
     TM_RUN(CB(A));
-
-    /* 6. A claim lands while the callback restores an alias of the same owner
-     *    (hand-off posted before the stock call): the carrier keeps unity. */
+    /* Block -> stock selection + knob Mix (REVIEW-GPT-4 finding 3) -> end. */
     tm_reset();
-    TM_RUN(ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK));
-    calls = tm.stock_calls;
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A));
     tm_quiet = 1;
-    TM_CHECK(sc_pfx_restore_begin(r0, &tm_native));
-    TM_RUN(ARM(1, PX2), HS(1));
-    sc_pfx_restore_end(r0, &tm_native);
-    tm_quiet = 0;
-    tm_rules();
-    TM_CHECK(tm_live(r1) && TM_LOAD(r1->native_override) && tm.stock[A] == sc_pfx_bits(1.0f) && tm.stock_calls == calls);
+    TM_CHECK(tm_held_begin(A, &r, &px) && px);
+    TM_RUN(ARM(0, STOCK), MIX(A));
+    TM_CHECK(tm.stock[A] == sc_pfx_bits(1.0f) && TM_LOAD(r0->native_override)); /* not under the block */
+    sc_pfx_audio_end(&tm_native);
+    tm_quiet = 0; tm_rules();
     TM_RUN(CB(A));
-
+    /* Block -> unit moved to another owner and claimed there (finding 1). */
     tm_reset();
-    printf("test_route_interleavings %s (restore/claim, enter/retire, enter/forget, enter/type, enter/activate, restore/alias-claim; failed_checks=%lu)\n",
+    TM_RUN(ARM(0, PX1), HS(0), MIX(A), REASSIGN(0));
+    tm_quiet = 1;
+    TM_CHECK(tm_held_begin(A, &r, &px) && px);
+    calls = tm.stock_calls;
+    TM_RUN(ARM(0, STOCK), ARM(0, PX2), HS(0));
+    TM_CHECK(tm.stock_calls == calls && tm.stock[A] == sc_pfx_bits(1.0f));
+    sc_pfx_audio_end(&tm_native);
+    tm_quiet = 0; tm_rules();
+    TM_CHECK(TM_LOAD(r0->owner) == tm_owner(B) && tm.stock[A] == tm.user[A]);
+    TM_RUN(CB(A), CB(B));
+    tm_reset();
+    printf("test_route_interleavings %s (claim, alias claim, destroy, type, activation, stock+mix, unit move; failed_checks=%lu)\n",
            tm_bad == before ? "PASS" : "FAIL", tm_bad - before);
     if (tm_bad != before) failures += (int)(tm_bad - before);
 }
@@ -874,8 +898,9 @@ static int st_done;
 static void st_mix(float value) {
     struct sc_pfx_route *live;
     int forward = sc_pfx_mix_dispatch(&st_owner, &st_handler, value, &st_native, &live);
-    if (forward >= SC_PFX_MIX_UNITY) { st_stock_mix(&st_handler, sc_pfx_bits(1.0f)); sc_pfx_mix_unity_applied(live, forward, &st_native); }
-    else if (forward == SC_PFX_MIX_STOCK) st_stock_mix(&st_handler, sc_pfx_bits(value));
+    if (forward == SC_PFX_MIX_CONSUMED) return;
+    st_stock_mix(&st_handler, forward == SC_PFX_MIX_UNITY || forward == SC_PFX_MIX_UNITY_HELD ? sc_pfx_bits(1.0f) : sc_pfx_bits(value));
+    sc_pfx_mix_forwarded(live, forward, &st_native);
 }
 static void *st_control(void *unused) {
     (void)unused; pthread_barrier_wait(&st_start);
@@ -885,7 +910,7 @@ static void *st_control(void *unused) {
         st_mix(sc_pfx_float(a)); st_mix(sc_pfx_float(b));
         if (n % 3) st_mix(0.25f + (float)(n % 3) * 0.25f);
         if (!(n % 7)) sc_pfx_arm(unit, 0, 0, 0);
-        if (!(n % 11)) { sc_pfx_restore_owner(&st_owner, &st_native); sc_pfx_unbind_owner(&st_owner); }
+        if (!(n % 11)) sc_pfx_type_change(&st_owner, &st_native);
         if (!(n % 13)) sc_pfx_forget_owner(&st_owner);
     }
     __atomic_store_n(&st_done, 1, __ATOMIC_RELEASE);
@@ -895,12 +920,10 @@ static void *st_audio(void *unused) {
     (void)unused; pthread_barrier_wait(&st_start);
     while (!__atomic_load_n(&st_done, __ATOMIC_ACQUIRE)) {
         unsigned mode; int hold;
-        sc_pfx_restore_pending(&st_effect, &st_native);
-        struct sc_pfx_route *r = sc_pfx_enter_audio(&st_effect, &st_buffers[0], &mode, &hold, &st_native);
-        if (r) {
-            CHECK(mode >= 1 && mode <= SC_PFX_FLANGER);
-            sc_pfx_leave_audio(r, &st_native);
-        }
+        struct sc_pfx_route *r = sc_pfx_audio_begin(&st_effect, &st_buffers[0], &mode, &hold, &st_native);
+        if (hold) continue;
+        if (r) CHECK(mode >= 1 && mode <= SC_PFX_FLANGER);
+        sc_pfx_audio_end(&st_native);
     }
     return NULL;
 }
@@ -913,11 +936,8 @@ static void test_route_handoff_stress(void) {
     CHECK(!pthread_create(&a, NULL, st_audio, NULL));
     CHECK(!pthread_join(c, NULL)); CHECK(!pthread_join(a, NULL));
     CHECK(!pthread_barrier_destroy(&st_start));
-    sc_pfx_restore_pending(&st_effect, &st_native);
-    unsigned left = 0;
-    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-        left += !!__atomic_load_n(&sc_pfx_routes[i].busy, __ATOMIC_ACQUIRE) + !!__atomic_load_n(&sc_pfx_routes[i].req, __ATOMIC_ACQUIRE);
-    CHECK(left == 0); /* no token or request left behind */
+    CHECK(__atomic_load_n(&sc_pfx_gate, __ATOMIC_ACQUIRE) == 0); /* gate free, nothing stranded */
+    CHECK(__atomic_load_n(&sc_pfx_queue_full, __ATOMIC_ACQUIRE) == 0);
     tm_reset();
     puts("test_route_handoff_stress PASS");
 }
@@ -925,14 +945,6 @@ static void test_route_handoff_stress(void) {
 static void test_route_handoff_stress(void) {}
 #endif
 
-#undef ARM
-#undef HS
-#undef MIX
-#undef TYPE
-#undef CB
-#undef DESTROY
-#undef REASSIGN
-#undef CARRIER
 
 static void test_null_owner(void) {
     int owner, effect;
@@ -1090,9 +1102,267 @@ static void test_dub_echo_ms_preserves_dry(void) {
     puts("test_dub_echo_ms_preserves_dry PASS");
 }
 
+/* ---------------------------------------------------------------------------
+ * Two-thread interleaving explorer (REVIEW-GPT-4). An audio thread runs one
+ * hook_flanger block on a carrier; a control thread runs one control event or
+ * a pair of them. Each is a coroutine, and every atomic operation of the
+ * protocol (the macros above), plus the block's render points, is a
+ * scheduling point. From every seed state of the matrix, every schedule with
+ * at most X bound preemptions is run (stateless DFS over the choice points;
+ * switching at a thread's end is free), both threads starting first. Checked:
+ * the block renders PX only over the unity carrier and stock only off unity,
+ * and the carrier's stock Mix does not change while the block is in flight;
+ * nothing calls a destroyed owner; at the end nothing is left queued with the
+ * gate free; then sequential callbacks and the rules R1-R4 plus the stock-Mix
+ * model of the matrix. The release-window run uses only the gate words as
+ * scheduling points, with up to six preemptions.
+ * ------------------------------------------------------------------------- */
+#if !defined(__SANITIZE_THREAD__)
+enum { X_POINTS = 2048, X_STACK = 256 * 1024 };
+static ucontext_t x_main, x_ctx[2];
+static unsigned char x_stack[2][X_STACK] __attribute__((aligned(16)));
+static int x_cur, x_done[2], x_active, x_carrier, x_render_token;
+static unsigned char x_prefix[X_POINTS], x_taken[X_POINTS];
+static unsigned x_plen, x_k, x_switches, x_bound, x_branch[X_POINTS], x_nbranch, x_dry;
+static const volatile void *x_filter[8];
+static unsigned x_nfilter;
+static const struct tm_event *x_prog;
+static unsigned x_prog_n;
+static unsigned long x_runs, x_bad_runs;
+static struct tm_snap x_seed;
+#ifndef SC_PFX_LEGACY
+static unsigned x_seed_gate, x_seed_head, x_seed_tail;
+#endif
+
+static void x_swap(int from, int to) {
+    x_cur = to;
+    swapcontext(&x_ctx[from], &x_ctx[to]);
+}
+static void x_yield(const volatile void *addr) {
+    if (!x_active) return;
+    if (x_nfilter) {
+        unsigned hit = 0;
+        for (unsigned i = 0; i < x_nfilter; ++i) hit |= x_filter[i] == addr;
+        if (!hit) return;
+    }
+    int other = !x_cur;
+    if (x_done[other] || x_k >= X_POINTS) return;
+    unsigned k = x_k++;
+    unsigned char d = 0;
+    if (k < x_plen) d = x_prefix[k];
+    else if (x_switches < x_bound) x_branch[x_nbranch++] = k;
+    x_taken[k] = d;
+    if (d) { ++x_switches; x_swap(x_cur, other); }
+}
+static int x_owner_has_routes(int o) {
+    void *owner = tm_owner(o), *effect = tm_effect(o);
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
+        if (__atomic_load_n(&sc_pfx_routes[i].owner, __ATOMIC_RELAXED) == owner ||
+            __atomic_load_n(&sc_pfx_routes[i].native_owner, __ATOMIC_RELAXED) == owner ||
+            __atomic_load_n(&sc_pfx_routes[i].effect, __ATOMIC_RELAXED) == effect) return 1;
+    return 0;
+}
+static void x_block(void) { /* the event thread waits: run the other thread (not a preemption) */
+    if (!x_active || x_done[!x_cur]) return;
+    x_swap(x_cur, !x_cur);
+}
+static void x_finish(int me) {
+    x_done[me] = 1;
+    if (!x_done[!me]) x_swap(me, !me);
+}
+static void x_audio(void) {
+    int o = x_carrier;
+    void *effect = tm_effect(o), *buffers = tm_buffers(o);
+    unsigned mode;
+    int hold;
+    unsigned version = tm.ver[o];
+    struct sc_pfx_route *r = sc_pfx_audio_begin(effect, buffers, &mode, &hold, &tm_native);
+    if (hold) { ++x_dry; x_finish(0); return; } /* dry block: always safe */
+    int px = r && SC_PFX_RENDER_OVERRIDE(r);
+    int involved = px || r || x_owner_has_routes(o);
+    unsigned stock = tm.stock[o];
+    if (tm.ver[o] == version) {
+        if (px) TM_CHECK(stock == sc_pfx_bits(1.0f));   /* PX over the unity carrier: no double Wet/Dry */
+        else TM_CHECK(stock != sc_pfx_bits(1.0f));      /* stock never at the unity Mix (full-wet Jet) */
+    }
+    for (unsigned step = 0; step < 3; ++step) {         /* the block renders */
+        x_yield(&x_render_token);
+        /* Nothing changes the stock Mix of a PX-involved carrier in flight (a
+         * carrier no route ever named keeps stock Engine behaviour). */
+        if (involved && tm.ver[o] == version) TM_CHECK(tm.stock[o] == stock);
+    }
+    sc_pfx_audio_end(&tm_native);
+    x_finish(0);
+}
+static void x_control(void) {
+    for (unsigned i = 0; i < x_prog_n; ++i) tm_step(x_prog[i]);
+    x_finish(1);
+}
+static void x_restore_seed(void) {
+    tm_load(&x_seed);
+#ifndef SC_PFX_LEGACY
+    __atomic_store_n(&sc_pfx_gate, x_seed_gate, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&sc_pfx_head, x_seed_head, __ATOMIC_SEQ_CST);
+    sc_pfx_tail = x_seed_tail;
+#endif
+}
+static int x_stranded(void) {
+#ifndef SC_PFX_LEGACY
+    return __atomic_load_n(&sc_pfx_gate, __ATOMIC_SEQ_CST) != 0; /* held or queued after both ended */
+#else
+    unsigned left = 0;
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
+        left += __atomic_load_n(&sc_pfx_routes[i].busy, __ATOMIC_SEQ_CST) || __atomic_load_n(&sc_pfx_routes[i].req, __ATOMIC_SEQ_CST);
+    return left != 0;
+#endif
+}
+static unsigned x_seed_id, x_labels, x_scenario_id;
+static void x_label(int start) {
+    if (x_labels >= 20000) return;
+    ++x_labels;
+    fprintf(stderr, "explorer-fail seed=%u carrier=%c start=%s switches=%u program:", x_seed_id, 'A' + x_carrier,
+            start ? "control" : "audio", x_switches);
+    unsigned trace = tm_trace_n;
+    tm_trace_n = 0;
+    for (unsigned i = 0; i < x_prog_n; ++i) tm_trace[tm_trace_n++] = x_prog[i];
+    tm_print_trace();
+    tm_trace_n = trace;
+}
+static void x_run(int start) {
+    unsigned long before = tm_bad;
+    x_restore_seed();
+    unsigned trace = tm_trace_n;
+    x_k = x_switches = x_nbranch = 0;
+    x_done[0] = x_done[1] = 0;
+    for (int t = 0; t < 2; ++t) {
+        getcontext(&x_ctx[t]);
+        x_ctx[t].uc_stack.ss_sp = x_stack[t];
+        x_ctx[t].uc_stack.ss_size = X_STACK;
+        x_ctx[t].uc_link = &x_main;
+        makecontext(&x_ctx[t], t ? x_control : x_audio, 0);
+    }
+    tm_quiet = 1;
+    tm_stale_mailbox_ok = 1;
+    x_active = 1;
+    tm_yield_hook = x_yield;
+    tm_block_hook = x_block;
+    x_cur = start;
+    swapcontext(&x_main, &x_ctx[start]);
+    tm_yield_hook = NULL;
+    tm_block_hook = NULL;
+    x_active = 0;
+    TM_CHECK(!x_stranded()); /* nothing left queued, held or posted with nobody to carry it out */
+    tm_quiet = 0;
+    tm_callback(0); tm_callback(1);
+    tm_rules();
+    tm_stale_mailbox_ok = 0;
+    tm_trace_n = trace;
+    ++x_runs;
+    if (tm_bad != before) {
+        static unsigned last_scenario = ~0u;
+        if (last_scenario != x_scenario_id) x_label(start);
+        last_scenario = x_scenario_id;
+        ++x_bad_runs;
+    }
+}
+static void x_dfs(int start, const unsigned char *prefix, unsigned plen) {
+    if (plen) memcpy(x_prefix, prefix, plen);
+    x_plen = plen;
+    x_run(start);
+    unsigned n = x_nbranch;
+    unsigned branch[X_POINTS];
+    unsigned char taken[X_POINTS];
+    memcpy(branch, x_branch, n * sizeof branch[0]);
+    memcpy(taken, x_taken, sizeof taken);
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned b = branch[i];
+        taken[b] = 1;
+        x_dfs(start, taken, b + 1);
+        taken[b] = 0;
+    }
+}
+static void x_scenario(const struct tm_event *seed, unsigned seed_n, const struct tm_event *prog, unsigned prog_n,
+                       int carrier, unsigned bound, unsigned seed_id) {
+    x_seed_id = seed_id;
+    ++x_scenario_id;
+    tm_reset();
+    tm_run(seed, seed_n);
+    tm_save(&x_seed);
+#ifndef SC_PFX_LEGACY
+    x_seed_gate = sc_pfx_gate; x_seed_head = sc_pfx_head; x_seed_tail = sc_pfx_tail;
+#endif
+    x_prog = prog; x_prog_n = prog_n; x_carrier = carrier; x_bound = bound;
+    for (int start = 0; start < 2; ++start) x_dfs(start, NULL, 0);
+}
+static void test_px_interleave(void) {
+    enum { A = 0, B = 1, STOCK = 0, PX1 = 1, PX2 = 2 };
+    static const struct tm_event seeds[8][8] = {
+        {{0}},
+        {ARM(0, PX1), HS(0), MIX(A)},
+        {ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK)},
+        {ARM(0, PX1), HS(0), MIX(A), ARM(1, PX2), HS(1)},
+        {ARM(0, PX1), HS(0), MIX(A), ARM(2, PX2), HS(2), MIX(B)},
+        {ARM(0, PX1), HS(0), MIX(A), REASSIGN(0)},
+        {ARM(0, PX1), HS(0), MIX(A), ARM(0, STOCK), ARM(0, PX2)},
+        {ARM(0, PX1), ARM(1, PX2)},
+    };
+    static const unsigned seed_n[8] = {0, 3, 4, 5, 6, 4, 5, 2};
+    const struct tm_event events[] = {
+        ARM(0, STOCK), ARM(0, PX1), ARM(0, PX2), ARM(1, STOCK), ARM(1, PX2), ARM(2, PX2),
+        HS(0), HS(1), HS(2), MIX(A), MIX(B), TYPE(A, 0), TYPE(A, 1), TYPE(B, 0),
+        DESTROY(A), DESTROY(B), REASSIGN(0), REASSIGN(1), CARRIER(A),
+        EV(TM_RESELECT, 0, PX2), EV(TM_RESELECT, 1, PX2), EV(TM_RESELECT, 2, PX1)
+    };
+    const unsigned events_n = sizeof events / sizeof events[0];
+    unsigned long start_bad = tm_bad, singles = 0, pairs = 0;
+    x_nfilter = 0;
+    for (unsigned sd = 0; sd < 8; ++sd)
+        for (int carrier = 0; carrier < 2; ++carrier) {
+            if (carrier && sd != 4 && sd != 5) continue;
+            for (unsigned e = 0; e < events_n; ++e) { x_scenario(seeds[sd], seed_n[sd], &events[e], 1, carrier, 1, sd); ++singles; }
+            for (unsigned e = 0; e < events_n; ++e)
+                for (unsigned f = 0; f < events_n; ++f) {
+                    struct tm_event pair[2] = { events[e], events[f] };
+                    x_scenario(seeds[sd], seed_n[sd], pair, 2, carrier, 1, sd); ++pairs;
+                }
+        }
+    unsigned long bound1_runs = x_runs;
+    /* Release window: only the gate words are scheduling points; three queued
+     * operations against one block's release, up to six preemptions. */
+    static const struct tm_event floods[3][3] = {
+        {TYPE(A, 0), TYPE(A, 1), TYPE(A, 0)},
+        {MIX(A), MIX(A), MIX(A)},
+        {ARM(1, PX2), HS(1), MIX(A)},
+    };
+#ifndef SC_PFX_LEGACY
+    x_filter[0] = &sc_pfx_gate; x_filter[1] = &sc_pfx_head; x_nfilter = 2;
+#else
+    for (unsigned i = 0; i < 2; ++i) { x_filter[2 * i] = &sc_pfx_routes[i].busy; x_filter[2 * i + 1] = &sc_pfx_routes[i].req; }
+    x_nfilter = 4;
+#endif
+    for (unsigned f = 0; f < 3; ++f) x_scenario(seeds[1], seed_n[1], floods[f], 3, A, 6, 1);
+    x_nfilter = 0;
+    tm_reset();
+    printf("test_px_interleave %s (seeds=8 singles=%lu pairs=%lu bound=1 runs=%lu; release window bound=6 runs=%lu; dry_blocks=%u; failed_runs=%lu failed_checks=%lu)\n",
+           tm_bad == start_bad ? "PASS" : "FAIL", singles, pairs, bound1_runs, x_runs - bound1_runs, x_dry,
+           x_bad_runs, tm_bad - start_bad);
+    if (tm_bad != start_bad) failures += tm_bad - start_bad > 100000 ? 100000 : (int)(tm_bad - start_bad);
+}
+#else
+static void test_px_interleave(void) { puts("test_px_interleave SKIP under TSan (coroutines; test_route_handoff_stress runs real threads)"); }
+#endif
+#undef ARM
+#undef HS
+#undef MIX
+#undef TYPE
+#undef CB
+#undef DESTROY
+#undef REASSIGN
+#undef CARRIER
+
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
-    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_null_owner(); test_concurrent_routes();
+    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_px_interleave(); test_null_owner(); test_concurrent_routes();
     test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));

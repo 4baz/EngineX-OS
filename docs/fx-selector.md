@@ -26,7 +26,7 @@ The original beat choices, verified through the native BEAT actions and paramete
 
 **PX Time/Rate uses relative positions, not beat synchronization.** The original beat labels on the screen/OLED remain unchanged and indicate the selected relative position for PX; they do not describe the PX delay in beats. For example, the existing echo delay spans 4800–43200 samples (50–450 ms at 96 kHz), while Slip Roll and Space retain their own existing timing ranges. Accurate BPM synchronization, matching displayed beat values to actual PX durations and revising the delay buffers, is a follow-up for 5.3.0.5.
 
-A timeout can still race a command already being processed: expiry and removal prevent unread stale requests, but do not prove cancellation after the worker has begun applying a reused route. A complete two-phase commit is deferred. Also, the native destructor hook clears cached handlers, but its serialization with a concurrent native Mix restoration still needs hardware/thread evidence; the NULL-owner guard alone does not establish lifetime safety.
+A timeout can still race a command already being processed: expiry and removal prevent unread stale requests, but do not prove cancellation after the worker has begun applying a reused route. A complete two-phase commit is deferred. The native destructor hook waits for the selector gate (below) before it drops the owner's routes, so no audio block can still call that owner's stock Mix target once it returns; whether Engine ever destroys a ChannelDJFx while its own audio thread renders it is outside this hook.
 
 ## Route state machine (#502)
 
@@ -52,18 +52,30 @@ Rules, checked after every step by `test_route_state_matrix`:
 | Owner destroyed (event) | All words naming it are cleared without calling it; an open handshake of a unit stays open for the next owner |
 | Off/on (event) | Reset epoch only |
 
-### Handoff between the audio callback and the control thread
+### Gate between the audio callback and the control thread
 
-The table above is per whole event. The audio callback and the event thread also overlap, so each route's `busy` word is a token: free, held by the audio callback, or held by the control thread. A route's unity duty (`native_override`, `restore_mix`) changes only under its token.
+The table above is per whole event, and every transition in it now runs whole: one gate word (`sc_pfx_gate`) serializes all selector state between the audio callback and the event thread. The holder (free, audio, control) sits in its low bits and the number of queued control operations above them.
 
-- The callback takes the token to restore (`sc_pfx_restore_begin` takes it together with the pending restoration, `PENDING -> RESTORING`) and to render (`sc_pfx_enter_audio`). It renders from the snapshot taken under the token (`render_override`), not from words read later.
-- A control change that finds the token taken is posted in `req` and carried out by whoever releases the token (`sc_pfx_release`): KEEP (a same-unit claim cancels, or undoes, the restoration in flight), HANDOFF (a retired alias moves its duty to the claimer only when the callback rendering it releases), ADOPT (the claimer takes a duty handed over; the carrier is already at unity), RESTORE (Type change), ACTIVATE (the activation Mix arrived while the callback rendered the not yet activated route: that block stays stock at the user's Mix, unity goes in on release), DROP (owner destroyed: dropped without calling it).
-- A claim holds the claiming unit's token and names its carrier before retiring an alias. A callback of that carrier then sees a route under control and leaves the block dry.
-- Neither side waits. A callback that cannot take a token, finds a route of its carrier under control, finds two bound routes, or finds unity held by an unbound route renders dry for that block, never stock at the unity Mix. Requests posted after the holder's last check are taken by their poster, which retries the token. The audio side only does bounded atomic work and the same original Mix call as before.
+- The audio callback takes the gate for its whole Flanger block (`sc_pfx_audio_begin` ... `sc_pfx_audio_end`). Under it, it first carries out queued operations (block start), then gives back pending stock Mix restorations of its carrier, decides, and renders. Nothing changes the carrier's stock Mix or its routes until the block ends.
+- A control operation runs at once when the gate is free, so it works when the carrier is not running (FX off, another stock effect, no block). The operations are a claim (`sc_pfx_mix_dispatch`), a normal Mix event on an owner that has routes, a Type change (`sc_pfx_type_change`) and owner destruction (`sc_pfx_forget_owner`).
+- While a block holds the gate, a control operation is queued in a bounded single-producer ring and mutates nothing. The event thread makes the native lookups (carrier, buffers, Rate, FilterCutoff, active effect) itself, while the owner is alive. A Mix event queued this way is held back from stock and applied when the block ends: unity for a live PX route, else the value.
+- The holder frees the gate only in the same atomic step that sees nothing queued, so an operation is never stranded. Queuing is plain stores, a release store and one fetch-add plus one acquire attempt, with no retry loop. A claim carries its route generation and is dropped if the unit was re-armed meanwhile; that newer selection gets its own handshake.
+- The audio thread never waits: if the event thread holds the gate, the block is left dry, never stock at the unity Mix. The event thread waits in two places, both bounded. Owner destruction waits for the gate, because the owner is freed on return and a block in flight may still call its stock Mix target; this closes the open destructor race noted above. A full ring (64 operations within one block) also waits.
+- The poll worker (`sc_pfx_arm`) is the one writer outside the gate. It writes the selection words, clears `owner`/`bound` (a re-armed route is never live, because its generation changed) and sets the `restore_mix` mailbox bit; it never writes `native_override` and never calls stock Mix. A mailbox bit left after the override went back is stale and harmless: the next restore scan needs both the override and an unbound route to act.
+- Engine renders the carriers on its one audio thread; were a second one to contend for the gate, its block would render dry, never wrong.
 
-`test_route_interleavings` holds the callback half-way and runs a whole control event in between: bind between taking and applying a restoration, enter -> alias retirement -> render, enter -> owner destruction -> render, enter -> Type change -> render, enter (not yet activated) -> activation Mix -> render, and an alias claim during a restoration. `test_route_handoff_stress` runs the two threads against each other under TSan.
+`test_px_interleave` (in `test_pioneer_selector.c`) explores the protocol exhaustively within preemption bounds:
+- **Threads:** an audio coroutine runs one `hook_flanger` block; a control coroutine runs one control event, or every ordered pair, from 22 events. Every atomic operation (`__atomic_*`) and the block's render points are scheduling points.
+- **Coverage:** from the 8 matrix seeds, every schedule with at most one preemption, both threads starting first (419,528 schedules). A release window with only the gate words as scheduling points runs three queued operations against a block's release with up to six preemptions (61,272).
+- **Checks:**
+  - PX only over the unity carrier, stock never at unity;
+  - no stock Mix change on a PX-involved carrier while its block is in flight;
+  - no call into a destroyed owner;
+  - nothing held or queued at the end;
+  - then sequential callbacks plus the rules R1–R4 and the stock-Mix model.
+- **Result:** against the previous token protocol (`2cdeb4179`) it fails 10,156 schedules, among them each reviewer finding; against the gate it passes. `test_route_interleavings` keeps the named cases, and `test_route_handoff_stress` runs real threads under TSan.
 
-Same-unit PX -> stock Flanger -> PX before a callback therefore keeps the unity carrier and renders the new mode at once (before, the callback restored the stock Mix under the bound route). PX on unit A -> PX on unit B of the same owner moves the duty (before, the old alias's override was dropped without restoring and stock Flanger played at full wet until B's activation Mix). PX -> stock still restores the user's Mix on the next callback.
+Same-unit PX -> stock Flanger -> PX with no block in between therefore keeps the unity carrier and renders the new mode at once (before, the callback restored the stock Mix under the bound route); when a block runs in between, it gives the Mix back first (the unit was stock for that block) and the claim follows at block end. PX on unit A -> PX on unit B of the same owner moves the duty (before, the old alias's override was dropped without restoring and stock Flanger played at full wet until B's activation Mix). PX -> stock still restores the user's Mix on the next callback.
 
 ## Independently checked armhf details
 

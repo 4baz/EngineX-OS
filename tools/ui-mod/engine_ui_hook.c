@@ -4521,8 +4521,7 @@ static void hook_px_set_param(void *obj, int id, float value) {
 static void dsp_transition(unsigned slot, uint32_t kind, void *handler, const void *event) {
 #if !defined(__aarch64__)
     if (fx_selector_supported && (slot == DSP_SWITCH || slot == DSP_CHANGE)) {
-        sc_pfx_restore_owner(dsp_bound_owner(handler), &px_native);
-        sc_pfx_unbind_owner(dsp_bound_owner(handler));
+        sc_pfx_type_change(dsp_bound_owner(handler), &px_native);
     }
 #endif
 #if !defined(__aarch64__)
@@ -4564,7 +4563,12 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                 struct sc_pfx_route *live;
                 int forward = sc_pfx_mix_dispatch(owner, handler, value, &px_native, &live);
                 if (forward == SC_PFX_MIX_CONSUMED) return;
-                if (forward >= SC_PFX_MIX_UNITY) {
+                if (forward == SC_PFX_MIX_STOCK_HELD) {
+                    ((dsp_event_fn)dsp_originals[slot])(handler, event);
+                    sc_pfx_mix_forwarded(live, forward, &px_native);
+                    return;
+                }
+                if (forward == SC_PFX_MIX_UNITY || forward == SC_PFX_MIX_UNITY_HELD) {
                     unsigned char copy[16];
                     const float one = 1.0f;
                     memcpy(copy, event, sizeof copy);
@@ -4572,7 +4576,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                     // Our DSP owns Wet/Dry. Keep the stock carrier's surrounding
                     // processor at unity, avoiding a second application of Mix.
                     ((dsp_event_fn)dsp_originals[slot])(handler, copy);
-                    sc_pfx_mix_unity_applied(live, forward, &px_native);
+                    sc_pfx_mix_forwarded(live, forward, &px_native);
                     return;
                 }
             } else {
@@ -4656,16 +4660,15 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
     }
     int channels = (int)(uintptr_t)output; /* verified JP07/JC11 5.3.0 only */
     {
-        // A disabled mapping can still have a deferred stock-Mix restoration.
-        // This executes on the original DSP thread, never the polling worker.
-        sc_pfx_restore_pending(self, &px_native);
+        // The selector gate is held for the whole block: queued control
+        // operations and deferred stock-Mix restorations run first, on this
+        // DSP thread (never the polling worker), and nothing changes the
+        // carrier's stock Mix until the block ends.
         unsigned mode;
-        int hold = 0;
-        struct sc_pfx_route *r = channels == 2 && input && input[0] && input[1]
-            ? sc_pfx_enter_audio(self, (void *)input, &mode, &hold, &px_native) : NULL;
+        int hold = 0, gated = channels == 2 && input && input[0] && input[1];
+        struct sc_pfx_route *r = gated ? sc_pfx_audio_begin(self, (void *)input, &mode, &hold, &px_native) : NULL;
+        if (hold) return; /* gate held by the event thread: leave the block dry, never stock at unity */
         if (r && r->render_override) {
-            /* Render from the snapshot taken under the route's token: a claim,
-             * retirement or destruction meanwhile is carried out on release. */
             unsigned reset = __atomic_load_n(&r->reset_epoch, __ATOMIC_ACQUIRE);
             if (r->audio_effect != self || r->audio_epoch != r->render_epoch || r->audio_reset != reset) {
                 sc_pfx_instance_reset(&r->dsp);
@@ -4679,28 +4682,17 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
             unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
             if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
             (void)sc_pfx_process_bands(&r->dsp, input[0], input[1], frames, (int)mode, time, param, bands, mix);
-            sc_pfx_leave_audio(r, &px_native);
+            sc_pfx_audio_end(&px_native);
             /* No READY bank after rapid resets: reset Wet is zero. The
              * Mix=1 processor must receive untouched dry input, never a
              * full-wet native Flanger burst while the worker prepares. */
             return;
         }
-        /* A route of this carrier is under control or holds unity unbound:
-         * leave the block dry, never the stock Flanger at the unity Mix. */
-        if (hold) return;
-        if (r) {
-            /* Bound before its activation Mix: stock renders at the user's Mix
-             * while the route is held, so an activation lands after the block. */
-            float dry = sc_dsp_block_energy(input, frames);
-            ((dsp_effect_fn)dsp_originals[DSP_FLANGER])(self, input, channels, frames);
-            sc_dsp_makeup_apply(self, input, frames, dry);
-            sc_pfx_leave_audio(r, &px_native);
-            return;
-        }
+        float dry = channels == 2 ? sc_dsp_block_energy(input, frames) : 0.0f;
+        ((dsp_effect_fn)dsp_originals[DSP_FLANGER])(self, input, channels, frames);
+        if (channels == 2) sc_dsp_makeup_apply(self, input, frames, dry);
+        if (gated) sc_pfx_audio_end(&px_native);
     }
-    float dry = channels == 2 ? sc_dsp_block_energy(input, frames) : 0.0f;
-    ((dsp_effect_fn)dsp_originals[DSP_FLANGER])(self, input, channels, frames);
-    if (channels == 2) sc_dsp_makeup_apply(self, input, frames, dry);
 }
 #endif
 
