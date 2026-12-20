@@ -3649,6 +3649,9 @@ SERVICES_MAIN = """
 				else if (!scLineKeepLoadOut(d, e, now) && !scLineKeepLoaded(d)) scLineKeepLoad(d, e, now) // Engine ended ours without the track
 			} else if (e.phase === "seek") {
 				if (!scLineKeepLoaded(d)) { scLineKeepDrop(d, ""); continue }
+				// The DJ loaded another track over ours: that one is never moved.
+				const now_net = scLineKeepHeld(d, now).net
+				if (now_net !== e.net) { scLineKeepDrop(d, "keeps " + scLineKeepName(now_net) + ", loaded after the LINE switch"); continue }
 				const b = root.scTr("/GUI/ShowBrowseView")
 				if (e.browse && b && !b.state && now - e.landed < 1500) { b.state = true; e.browse = false } // the library, as it was
 				const l = scLineKeepGet(d, "/Track/TrackLength"), sr = scLineKeepGet(d, "/Track/SampleRate"), an = scLineKeepGet(d, "/Track/SongAnalyzed")

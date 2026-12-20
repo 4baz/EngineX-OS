@@ -28080,6 +28080,23 @@ assert.deepEqual(logs, [%s]);
 assert.equal(Object.keys(scLineKeepDeck).length, 0);
 """ % self.RESTORED)
 
+    def test_track_loaded_by_the_dj_during_the_wait_is_never_moved(self):
+        # Ours landed and waits for its analysis; the DJ loads another track: that track is not moved to our position.
+        self.run_node(r"""
+const an = props['/Engine/Deck1/Track/SongAnalyzed'];
+request(1, 1); advance(1000);
+an.state = false;
+request(1, 0);
+advance(2000);
+engineLoad(1, N2, 60);          // the DJ's track, at its start
+advance(3000);
+an.state = true;
+advance(3000);
+assert.equal(loadedNet(1), N2);
+assert.equal(posS(1), 0, 'the DJ\'s track stays at its start');
+assert.deepEqual(logs, ['EngineX line keep: deck 1 keeps Two.wav, loaded after the LINE switch']);
+""")
+
     def test_on_line_again_while_loading_keeps_the_track(self):
         self.run_node(r"""
 request(1, 1);
