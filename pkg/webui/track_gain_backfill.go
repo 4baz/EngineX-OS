@@ -177,26 +177,31 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 	}
 	// Every Track id of each library, for dropping the readings of tracks that left it once the scan is through.
 	libs := streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot)
-	live := trackGainLiveIDs{incomplete: len(libs) >= streamLibMax} // a full list may leave a drive out
+	present := trackGainPresent(libs)
+	first := trackGainSnapshot{}
+	incomplete := len(libs) >= streamLibMax // a full list may leave a drive out
 	for _, mdb := range libs {
 		if !pause() {
 			err = ctx.Err()
 			return
 		}
-		uuid, rows, ids, e := trackGainLibraryRows(ctx, mdb)
+		lib, rows, e := readTrackGainLib(ctx, mdb)
 		if e != nil {
 			if !errors.Is(e, errNoLibrary) {
 				scanErr("%s: %v", mdb, e)
-				live.incomplete = true
-			} else if errors.Is(e, errLibraryUnreadable) {
-				live.incomplete = true
+			}
+			// A library that was there when the scan listed it and cannot be read now (unplugged before its turn,
+			// damaged, locked) may hold the only copy of some rows: nothing is dropped this time.
+			if present[mdb] || !errors.Is(e, errNoLibrary) || errors.Is(e, errLibraryUnreadable) {
+				incomplete = true
 			}
 			continue
 		}
-		if ids == nil {
-			live.incomplete = true
+		if lib.ids == nil {
+			incomplete = true
 		}
-		live.add(uuid, ids)
+		first[mdb] = lib
+		uuid := lib.uuid
 		q.mu.Lock()
 		q.bf.libs++
 		q.bf.rows += len(rows)
@@ -236,7 +241,14 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			}
 		}
 	}
-	live.prune()
+	if incomplete {
+		return
+	}
+	if !pause() { // the second read touches the drives too
+		err = ctx.Err()
+		return
+	}
+	s.trackGainPruneVerified(ctx, first, "")
 }
 
 var errNoLibrary = errors.New("no library")
@@ -245,38 +257,136 @@ var errNoLibrary = errors.New("no library")
 // backfill passes over it as before; nothing is dropped from any sidecar while one is (it may hold a copy's rows).
 var errLibraryUnreadable = fmt.Errorf("%w: unreadable", errNoLibrary)
 
-// trackGainLiveIDs collects the Track ids of the mounted libraries, by library uuid (two drives can carry copies of
-// one library: a reading stays while any copy has its track).
-type trackGainLiveIDs struct {
-	ids        map[string]map[int64]bool
-	incomplete bool // a library could not be read: its uuid is unknown, so nothing is dropped
+// trackGainLib is one library as read for a prune: its uuid, its Track ids (nil: a row could not be read) and the
+// m.db file it came from (a stick pulled and another plugged in at the same path is another file).
+type trackGainLib struct {
+	uuid string
+	ids  []int64
+	file os.FileInfo
 }
 
-func (l *trackGainLiveIDs) add(uuid string, ids []int64) {
-	if l.ids == nil {
-		l.ids = map[string]map[int64]bool{}
+// trackGainSnapshot is every library read, by m.db path.
+type trackGainSnapshot map[string]trackGainLib
+
+// trackGainPresent says which listed m.db files exist now.
+func trackGainPresent(libs []string) map[string]bool {
+	present := map[string]bool{}
+	for _, mdb := range libs {
+		if st, err := os.Stat(mdb); err == nil && st.Mode().IsRegular() {
+			present[mdb] = true
+		}
 	}
-	set := l.ids[uuid]
-	if set == nil {
-		set = make(map[int64]bool, len(ids))
-		l.ids[uuid] = set
-	}
-	for _, id := range ids {
-		set[id] = true
-	}
+	return present
 }
 
-// prune drops, from the loudness sidecar of each library read, the readings of tracks no longer in it (#504). The
-// sidecars of libraries that are not mounted are left alone: their drive may only be unplugged.
-func (l *trackGainLiveIDs) prune() {
-	if l.incomplete {
-		return
+// readTrackGainLib reads one library for a prune (and its rows for the backfill), with the identity of its file.
+func readTrackGainLib(ctx context.Context, mdb string) (trackGainLib, []scanRow, error) {
+	before, err := os.Stat(mdb)
+	if err != nil || !before.Mode().IsRegular() {
+		return trackGainLib{}, nil, errNoLibrary
 	}
-	for uuid, set := range l.ids {
-		if len(set) == 0 {
+	uuid, rows, ids, err := trackGainLibraryRows(ctx, mdb)
+	if err != nil {
+		return trackGainLib{}, nil, err
+	}
+	after, err := os.Stat(mdb)
+	if err != nil || !os.SameFile(before, after) {
+		return trackGainLib{}, nil, errLibraryUnreadable // replaced while it was read
+	}
+	if readTrackGainLibHook != nil {
+		readTrackGainLibHook(mdb)
+	}
+	return trackGainLib{uuid: uuid, ids: ids, file: after}, rows, nil
+}
+
+// readTrackGainLibHook is called after each library read for a prune (tests).
+var readTrackGainLibHook func(mdb string)
+
+// readTrackGainLibs reads every library listed now. ok is false when one that is there cannot be read completely, or
+// the list is full (it may leave a drive out).
+func (s *Server) readTrackGainLibs(ctx context.Context) (trackGainSnapshot, bool) {
+	libs := streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot)
+	if len(libs) >= streamLibMax {
+		return nil, false
+	}
+	present := trackGainPresent(libs)
+	snap := trackGainSnapshot{}
+	for _, mdb := range libs {
+		lib, _, err := readTrackGainLib(ctx, mdb)
+		if err != nil {
+			if present[mdb] || !errors.Is(err, errNoLibrary) || errors.Is(err, errLibraryUnreadable) {
+				return nil, false
+			}
+			continue
+		}
+		if lib.ids == nil {
+			return nil, false
+		}
+		snap[mdb] = lib
+	}
+	return snap, true
+}
+
+// trackGainKeepSets compares two complete reads of the mounted libraries and gives, for each library uuid (or only
+// the one named), what its loudness readings must keep: a track id in either read, or above the highest id either
+// read saw (Engine's Track ids only grow: a row made after the read is newer). ok is false when the two reads do not
+// cover the same copies (a stick pulled, plugged in or replaced in between): then nothing may be dropped.
+func trackGainKeepSets(first, second trackGainSnapshot, only string) (map[string]func(int64) bool, bool) {
+	if len(first) != len(second) {
+		return nil, false
+	}
+	type set struct {
+		ids map[int64]bool
+		max int64
+	}
+	sets := map[string]*set{}
+	for mdb, a := range first {
+		b, ok := second[mdb]
+		if !ok || a.uuid != b.uuid || a.ids == nil || b.ids == nil || a.file == nil || b.file == nil || !os.SameFile(a.file, b.file) {
+			return nil, false
+		}
+		if only != "" && a.uuid != only {
+			continue
+		}
+		st := sets[a.uuid]
+		if st == nil {
+			st = &set{ids: map[int64]bool{}}
+			sets[a.uuid] = st
+		}
+		for _, ids := range [][]int64{a.ids, b.ids} {
+			for _, id := range ids {
+				st.ids[id] = true
+				st.max = max(st.max, id)
+			}
+		}
+	}
+	keep := map[string]func(int64) bool{}
+	for uuid, st := range sets {
+		if len(st.ids) == 0 {
 			continue // a library without a single track keeps what it had
 		}
-		n, err := analyzer.PruneLoudness(uuid, func(id int64) bool { return set[id] })
+		keep[uuid] = func(id int64) bool { return st.ids[id] || id > st.max }
+	}
+	return keep, true
+}
+
+// trackGainPruneVerified drops, from the loudness sidecar of each library of first (or only the one named), the
+// readings of tracks no longer in it (#504). first is a complete read of every mounted library; right before the
+// prune every library is read again, and nothing is dropped unless that read is complete and finds the same copies
+// (same paths, uuids and m.db files). A reading stays while its id is in either read or newer than both. The
+// sidecars of libraries that are not mounted are never touched: their drive may only be unplugged.
+func (s *Server) trackGainPruneVerified(ctx context.Context, first trackGainSnapshot, only string) {
+	second, ok := s.readTrackGainLibs(ctx)
+	if !ok {
+		return
+	}
+	keep, ok := trackGainKeepSets(first, second, only)
+	if !ok {
+		log.Printf("track-gain: the mounted libraries changed during the read; no loudness reading dropped")
+		return
+	}
+	for uuid, live := range keep {
+		n, err := analyzer.PruneLoudness(uuid, live)
 		if err != nil {
 			log.Printf("track-gain: loudness sidecar %s: %v", uuid, err)
 		} else if n > 0 {
@@ -285,30 +395,14 @@ func (l *trackGainLiveIDs) prune() {
 	}
 }
 
-// trackGainPruneLibrary drops the readings of library uuid's tracks that left it, reading every mounted copy of the
-// library. Nothing is dropped when no copy is mounted or one of the libraries cannot be read.
+// trackGainPruneLibrary drops the readings of library uuid's tracks that left it, reading every mounted library twice
+// (trackGainPruneVerified). Nothing is dropped when no copy is mounted or a library cannot be read.
 func (s *Server) trackGainPruneLibrary(ctx context.Context, uuid string) {
-	libs := streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot)
-	if len(libs) >= streamLibMax { // a full list may leave a drive out
+	first, ok := s.readTrackGainLibs(ctx)
+	if !ok {
 		return
 	}
-	var live trackGainLiveIDs
-	for _, mdb := range libs {
-		got, _, ids, err := trackGainLibraryRows(ctx, mdb)
-		if err != nil {
-			if !errors.Is(err, errNoLibrary) || errors.Is(err, errLibraryUnreadable) {
-				return
-			}
-			continue
-		}
-		if ids == nil {
-			return
-		}
-		if got == uuid {
-			live.add(uuid, ids)
-		}
-	}
-	live.prune()
+	s.trackGainPruneVerified(ctx, first, uuid)
 }
 
 // trackGainLibraryRows reads, read only, the library's uuid, its Track rows that have a path, and the ids of all its
