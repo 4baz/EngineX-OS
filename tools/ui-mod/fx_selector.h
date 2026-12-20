@@ -130,7 +130,7 @@ static inline int sc_pfx_bind_context(void *owner, void *effect) {
  * ChannelDJFx owner. They carry the same Flanger instance and the same input
  * buffers, so keeping more than one bound route would leave the audio callback
  * with an ambiguous mode. Retire the older alias before publishing the new
- * one; a live stock carrier is restored on its next callback. */
+ * one; the replacement route keeps ownership of the stock carrier. */
 static inline void sc_pfx_drop_shared_aliases(unsigned unit, void *owner, void *effect,
                                               void *input_a, void *input_b) {
     if (!input_a || !input_b) return;
