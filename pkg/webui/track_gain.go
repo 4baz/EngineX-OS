@@ -377,7 +377,9 @@ func overviewLoudness(ctx context.Context, db *sql.DB, trackID int64) *analyzer.
 	if err != nil {
 		return nil
 	}
-	bins, err := analyzer.ParseOverview(raw)
+	// Levels, not the drawn ratios: a stream-sync overview whose loud bands were scaled for drawing reads as the
+	// absolute bytes kept for it (analyzer.RecordOverviewAbsolute); every other overview reads as it is.
+	bins, err := analyzer.OverviewLevelBins(raw)
 	if err != nil {
 		return nil
 	}

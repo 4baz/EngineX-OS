@@ -51,6 +51,10 @@ var ErrUnsupportedOverviewFormat = errors.New("analyzer: overview peaks: unsuppo
 type OverviewPeaks struct {
 	Raw        [OverviewRawSize]byte
 	Compressed []byte
+	// Absolute is the overview on the fixed level grid (127 for a peak of 1.0, clamped at 127), the bytes
+	// stream-sync wrote before the per-band scaling of loud bands. Equal to Raw unless a band passed the clamp.
+	// Track Gain's overview estimate reads levels, not ratios: see RecordOverviewAbsolute.
+	Absolute   [OverviewRawSize]byte
 	SampleRate int
 	Channels   int
 	Samples    int64
@@ -196,6 +200,11 @@ func validateOverviewRaw(raw []byte) error {
 func WriteOverviewSidecar(dir, fp string, p *OverviewPeaks, maxEntries int) (string, error) {
 	if p == nil || len(fp) != 64 || !isHexLower(fp) {
 		return "", errors.New("analyzer: invalid overview sidecar arguments")
+	}
+	// Track Gain reads Engine's row, which gets these drawn bytes: the levels they stand for are kept first, and
+	// a scaled overview whose levels cannot be kept is not offered (the deck keeps Engine's own overview).
+	if err := RecordOverviewAbsolute(p); err != nil {
+		return "", fmt.Errorf("analyzer: overview levels not kept: %w", err)
 	}
 	data, err := EncodeOverviewSidecar(p.Raw[:], p.Compressed)
 	if err != nil {
@@ -760,25 +769,27 @@ func (b *peakFilterBank) finish(format string) (*OverviewPeaks, error) {
 	binary.BigEndian.PutUint64(out.Raw[16:24], math.Float64bits(step))
 
 	// The deck's Half and Tri-Band strips draw each bin divided by its band's trailer byte, so only a bin's
-	// ratio to the band's loudest bin is ever seen. The old bytes were the peaks on a fixed grid (127 for a
-	// peak of 1.0) clamped at 127: the filtered peaks of a loud master pass 1.0 in nearly every bin, so every
-	// bin equalled the trailer and the strip was one flat full-height band (maintainer's photo, 2026-12-20).
-	// The bins keep that grid without the clamp and each band is then scaled so its loudest bin is 127: a track
-	// that never reached the old clamp draws as before, a loud one gets its real peak envelope.
-	var l, m, h [OverviewEntries]byte
-	peakBandBytes(&b.pkL, &l)
-	peakBandBytes(&b.pkM, &m)
-	peakBandBytes(&b.pkH, &h)
-	var maxL, maxM, maxH byte
+	// ratio to the band's loudest bin is ever seen. The bytes are the peaks on a fixed grid (127 for a peak of
+	// 1.0), and they used to be clamped at 127: the filtered peaks of a loud master pass 1.0 in nearly every bin,
+	// so every bin equalled the trailer and the strip was one flat full-height band (maintainer's photo,
+	// 2026-12-20). A band that stays within the grid keeps its bytes exactly; only a band that passes 127 is
+	// scaled so its loudest bin is 127. Absolute keeps the clamped grid bytes for the readers of levels.
+	var l, m, h, al, am, ah [OverviewEntries]byte
+	peakBandBytes(&b.pkL, &l, &al)
+	peakBandBytes(&b.pkM, &m, &am)
+	peakBandBytes(&b.pkH, &h, &ah)
+	copy(out.Absolute[:24], out.Raw[:24])
+	var maxL, maxM, maxH, absL, absM, absH byte
 	for i := 0; i < OverviewEntries; i++ {
 		off := 24 + i*3
-		out.Raw[off] = l[i]
-		out.Raw[off+1] = m[i]
-		out.Raw[off+2] = h[i]
+		out.Raw[off], out.Raw[off+1], out.Raw[off+2] = l[i], m[i], h[i]
+		out.Absolute[off], out.Absolute[off+1], out.Absolute[off+2] = al[i], am[i], ah[i]
 		maxL, maxM, maxH = max(maxL, l[i]), max(maxM, m[i]), max(maxH, h[i])
+		absL, absM, absH = max(absL, al[i]), max(absM, am[i]), max(absH, ah[i])
 	}
 	out.Trailer = [3]byte{maxL, maxM, maxH}
 	copy(out.Raw[OverviewRawSize-3:], out.Trailer[:])
+	copy(out.Absolute[OverviewRawSize-3:], []byte{absL, absM, absH})
 	z, err := enginedb.QCompress(out.Raw[:])
 	if err != nil {
 		return nil, err
@@ -800,9 +811,11 @@ func peakQuantum(v float32) int32 {
 	return int32(min(math.Round(float64(v)*127), peakQuantumCap))
 }
 
-// peakBandBytes writes one band's bytes: every bin's peakQuantum scaled so the band's loudest bin is 127
-// (integer rounding). A band with no peak on the grid stays at zero.
-func peakBandBytes(pk *[OverviewEntries]float32, out *[OverviewEntries]byte) {
+// peakBandBytes writes one band's bytes. abs is every bin's peakQuantum clamped at 127 (the fixed grid the
+// sidecar always used). out is the same while the band's loudest bin is within 127, so such a band is byte for
+// byte what it was; past 127 every bin is scaled so the loudest is 127 (integer rounding), and the band keeps
+// its shape instead of clamping flat. A band with no peak on the grid stays at zero.
+func peakBandBytes(pk *[OverviewEntries]float32, out, abs *[OverviewEntries]byte) {
 	var q [OverviewEntries]int32
 	var top int32
 	for i, v := range pk {
@@ -810,11 +823,82 @@ func peakBandBytes(pk *[OverviewEntries]float32, out *[OverviewEntries]byte) {
 		top = max(top, q[i])
 	}
 	for i := range out {
-		out[i] = 0
-		if top > 0 {
+		abs[i] = byte(min(q[i], 127))
+		out[i] = abs[i]
+		if top > 127 {
 			out[i] = byte((q[i]*127 + top/2) / top)
 		}
 	}
+}
+
+// overviewAbsoluteMax bounds the absolute overviews kept for Track Gain (about 3 KB each).
+const overviewAbsoluteMax = 512
+
+// overviewAbsoluteDir holds, for each stream-sync overview whose loud bands were scaled, the clamped grid bytes
+// (Absolute), named by the SHA-256 of the drawn bins and trailer. It sits next to the loudness sidecar files
+// under LoudnessDir, on /data: the drawn bytes outlive /run in Engine's own rows.
+func overviewAbsoluteDir() string { return filepath.Join(LoudnessDir, "overview-abs") }
+
+func overviewBinsKey(raw []byte) string {
+	sum := sha256.Sum256(raw[24:])
+	return hex.EncodeToString(sum[:])
+}
+
+// RecordOverviewAbsolute keeps p.Absolute for OverviewLevelBins when the drawn bytes differ from it (a band
+// passed the fixed grid and was scaled). Nothing is written for a track whose bytes are unchanged.
+func RecordOverviewAbsolute(p *OverviewPeaks) error {
+	if p == nil || bytes.Equal(p.Raw[24:], p.Absolute[24:]) {
+		return nil
+	}
+	if err := validateOverviewRaw(p.Absolute[:]); err != nil {
+		return err
+	}
+	z, err := enginedb.QCompress(p.Absolute[:])
+	if err != nil {
+		return err
+	}
+	data, err := EncodeOverviewSidecar(p.Absolute[:], z)
+	if err != nil {
+		return err
+	}
+	dir := overviewAbsoluteDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	dest := filepath.Join(dir, overviewBinsKey(p.Raw[:])+".ov")
+	tmp, err := os.CreateTemp(dir, ".abs-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), dest)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+		return werr
+	}
+	pruneOverviewSidecars(dir, dest, overviewAbsoluteMax)
+	return nil
+}
+
+// OverviewLevelBins returns the bins of a raw overviewWaveFormData as levels on a fixed scale, for readers that
+// turn bytes into loudness (Track Gain's overview estimate). A stream-sync overview whose loud bands were
+// scaled for drawing reads as the absolute bytes RecordOverviewAbsolute kept for it; every other overview
+// (Engine's, BeatGridX's, rb-bridge's, an unscaled stream-sync one) reads as it is.
+func OverviewLevelBins(raw []byte) ([][3]uint8, error) {
+	if len(raw) == OverviewRawSize {
+		if data, err := os.ReadFile(filepath.Join(overviewAbsoluteDir(), overviewBinsKey(raw)+".ov")); err == nil {
+			if abs, _, err := ParseOverviewSidecar(data); err == nil {
+				return ParseOverview(abs)
+			}
+		}
+	}
+	return ParseOverview(raw)
 }
 
 type ctxTicker struct{ ctx context.Context }
