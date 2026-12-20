@@ -234,7 +234,7 @@ func TestTraktorStreamedBoundsTheNetwork(t *testing.T) {
 	for _, l := range rep.Tracks {
 		whys[l.Why]++
 	}
-	if whys[WhyNASUnreadable] != 2 || whys[WhyNASUnreachable] != 1 || rep.Checked != 4 {
+	if whys[WhyNASUnreadable] != 2 || whys[WhyNASUnreachable] != 1 || rep.Checked != 4 || rep.NotInEngine != 1 {
 		t.Fatalf("report: %+v", rep)
 	}
 	// Preview, with Engine's own pad A on the stm row: kept, nothing queued.

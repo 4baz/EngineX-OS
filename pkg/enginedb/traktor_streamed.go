@@ -34,7 +34,6 @@ const StreamingURIPrefix = "streaming://TIDAL/Track/"
 const (
 	WhyNASUnreadable  = "nas-unreadable"  // the server did not give the file's start in time
 	WhyNASUnreachable = "nas-unreachable" // several files in a row failed: the rest was not tried
-	WhyNoEngineRow    = "no-engine-row"   // Engine has no row for the track yet: play it once
 )
 
 // TraktorRemote is one NAS track Engine has rows for.
@@ -181,7 +180,8 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 		rep.Checked++
 		mine := rows[remote.URI]
 		if len(mine) == 0 {
-			continue // not listed: Engine never made a row for it (counted only)
+			rep.NotInEngine++ // Engine never made a row for it: counted, not read
+			continue
 		}
 		line := TraktorTrack{Path: remote.Name}
 		if failures >= opts.MaxFailures {

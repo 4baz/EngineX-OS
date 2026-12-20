@@ -101,13 +101,15 @@ type TraktorTrack struct {
 
 // TraktorReport is the result of ImportTraktor.
 type TraktorReport struct {
-	Checked     int            `json:"checked"`  // MP3 rows looked at
-	WithTag     int            `json:"withTag"`  // rows whose file has Traktor data
-	Imported    int            `json:"imported"` // written now
-	Queued      int            `json:"queued"`   // written when Engine next opens the library
-	Preview     int            `json:"preview"`  // would be written (DryRun)
-	Skipped     int            `json:"skipped"`  // with Traktor data but nothing written
-	Interrupted bool           `json:"interrupted,omitempty"`
+	Checked     int  `json:"checked"`  // MP3 rows looked at
+	WithTag     int  `json:"withTag"`  // rows whose file has Traktor data
+	Imported    int  `json:"imported"` // written now
+	Queued      int  `json:"queued"`   // written when Engine next opens the library
+	Preview     int  `json:"preview"`  // would be written (DryRun)
+	Skipped     int  `json:"skipped"`  // with Traktor data but nothing written
+	Interrupted bool `json:"interrupted,omitempty"`
+	// NotInEngine counts NAS tracks Engine has no row for yet (never played): play once, import again.
+	NotInEngine int            `json:"notInEngine,omitempty"`
 	Tracks      []TraktorTrack `json:"tracks"`
 	More        int            `json:"more,omitempty"` // lines left out of Tracks
 }
