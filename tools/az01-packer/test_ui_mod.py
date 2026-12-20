@@ -4213,6 +4213,183 @@ assert.equal(SOURCE, 'http://127.0.0.1:8080/v1/enginex/console-qr?url=' + encode
                         else:
                             self.assertIn("Scan the QR code at the bottom of About / Update to open the console", dev_qml)
 
+    # 2026-12-20 (maintainer, #510's screenshot): people post screenshots of Settings > About in issues and black out the Web Console
+    # address and the access code, but the QR code under them still carried the console address. The access code and the QR code now show
+    # only after a tap on their own "Tap to show" button, and hide again on a second tap, when About closes, after a minute and when the
+    # screensaver comes on. The console address stays in the version line.
+    ABOUT_SECRET_CODE = "K7M9-P4X2"
+    ABOUT_SECRET_URL = "http://192.0.2.10:8080"
+
+    @staticmethod
+    def about_version_text_of(qml):
+        m = re.search(r"^\s*text: (`EngineX OS .*`)\s*$", qml, re.M)
+        assert m, "the About version line is missing"
+        return m.group(1)
+
+    def about_version_render(self, template, lang_stems=""):
+        """What the About version line reads, with an access code known to the UI."""
+        script = """
+const versionString = '5.4.0.3', grey = '#888888';
+const root = {scVersion: '5.4.0.3', scAboutBuildTag: () => '', scUpdateRepo: 'Cd1s/EngineX-OS', scAccessCode: CODE, scConsoleUrl: URL,
+              scT: s => s, scIsAZ04: false, scStemsTarget: 'official', scLanStems: STEMS};
+process.stdout.write(TEMPLATE);
+""".replace("TEMPLATE", template).replace("CODE", json.dumps(self.ABOUT_SECRET_CODE)).replace("URL", json.dumps(self.ABOUT_SECRET_URL)) \
+            .replace("STEMS", json.dumps(lang_stems))
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    @unittest.skipUnless(shutil.which("node"), "node is required to run the QML expressions")
+    def test_about_access_code_and_console_qr_stay_hidden_until_tapped(self):
+        version_edit = "".join(new for _, new in bp.edits(False)[bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Entries/Version.qml"])
+        # The version line keeps the console address and drops the access code (the old line printed it for every screenshot).
+        line = self.about_version_render(self.about_version_text_of(version_edit), "High-quality stems: host (htdemucs)")
+        self.assertIn("Web Console " + self.ABOUT_SECRET_URL, line)
+        self.assertIn("High-quality stems: host (htdemucs)", line)
+        self.assertNotIn(self.ABOUT_SECRET_CODE, line)
+        self.assertNotIn("Access Code", line)
+
+        # The access code row: a stock button row under the line, "Tap to show" until tapped, then the code; a tap toggles it.
+        row = extract_qml_js_block(version_edit, "PrefsButtonEntry {")
+        self.assertIn('objectName: "EngineX_AboutAccessCode"', row)
+        self.assertIn('text: "Access Code"', row)
+        self.assertIn('onClicked: root.scConsoleSecretToggle("code")', row)
+        self.assertIn("z: 1", row)  # above stock's secret-tap MouseArea on the version line
+        self.assertIn("bottomPadding: scAccessCodeRow.visible ? scAccessCodeRow.height + PrefsComponentSizes.ColumnSpacings.Wider : 0",
+                      version_edit)
+        button = re.search(r"^\s*buttonText: (.+)$", row, re.M).group(1)
+        shown = re.search(r"^\s*visible: (.+)$", row, re.M).group(1)
+        hide_on_close = re.search(r"^\s*onVisibleChanged: (.+)$", version_edit, re.M).group(1)
+        script = """
+const assert = require('assert');
+const root = {scAccessCode: CODE, scAccessCodeShown: false, hidden: 0, scConsoleSecretHide() { this.hidden++ }};
+assert.equal(BUTTON, 'Tap to show');
+root.scAccessCodeShown = true;
+assert.equal(BUTTON, CODE);
+assert.equal(!!(SHOWN), true);
+root.scAccessCode = '';
+assert.equal(!!(SHOWN), false); // no code from stream-sync yet: no row, as the old line had no Access Code line then
+let visible = true;
+HIDE
+assert.equal(root.hidden, 0);
+visible = false;
+HIDE
+assert.equal(root.hidden, 1); // the headline is not visible: About closed, another page or tab, the drawer shut
+""".replace("BUTTON", button).replace("SHOWN", shown).replace("HIDE", hide_on_close).replace("CODE", json.dumps(self.ABOUT_SECRET_CODE))
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        # The QR code: the row "Scan to open the console [Tap to show]"; the image and its address sit in a column shown only after the
+        # tap, and the image is fetched only while that column is on screen (the source test above: scAboutConsoleQr.visible).
+        qr = bp.ABOUT_CONSOLE_QR
+        inner_at = qr.rindex("ColumnLayout {", 0, qr.index("id: scAboutConsoleQr"))
+        self.assertGreater(inner_at, qr.index("ColumnLayout {"))
+        inner = extract_qml_js_block(qr, "ColumnLayout {", inner_at)
+        self.assertIn("visible: root.scConsoleQrShown", inner)
+        self.assertIn('objectName: "EngineX_AboutConsoleQRImage"', inner)
+        self.assertIn('objectName: "EngineX_AboutConsoleQRUrl"', inner)
+        outer_rest = qr.replace(inner, "")
+        self.assertIn('objectName: "EngineX_AboutConsoleQRShow"', outer_rest)
+        qr_row = extract_qml_js_block(qr, "PrefsButtonEntry {")
+        self.assertIn('text: "Scan to open the console"', qr_row)
+        self.assertIn('onClicked: root.scConsoleSecretToggle("qr")', qr_row)
+        qr_button = re.search(r"^\s*buttonText: (.+)$", qr_row, re.M).group(1)
+        for state, want in ((False, "Tap to show"), (True, "Tap to hide")):
+            r = subprocess.run(["node", "-e", "const root = {scConsoleQrShown: %s}; process.stdout.write(%s)" % (json.dumps(state), qr_button)],
+                               capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, want), r.stderr)
+
+        # The shared state: hidden at start, one toggle per row, a one-shot timer while anything shows, hidden by the screensaver and by
+        # the Control Center closing.
+        main = bp.SERVICES_MAIN
+        self.assertIn("property bool scAccessCodeShown: false", main)
+        self.assertIn("property bool scConsoleQrShown: false", main)
+        timer = re.search(r"Timer \{ id: scConsoleSecretTimer; interval: (\d+); repeat: false; onTriggered: root\.scConsoleSecretHide\(\) \}", main)
+        self.assertIsNotNone(timer)
+        self.assertTrue(10000 <= int(timer.group(1)) <= 120000, timer.group(1))
+        funcs = "\n".join(re.search(r"function %s\([^)]*\)\s*\{[\s\S]*?\n\t\}" % name, main).group(0)
+                          for name in ("scConsoleSecretToggle", "scConsoleSecretHide"))
+        saver = extract_qml_js_block(main, "Connections {", main.rindex("Connections {", 0, main.index("target: PlanckGUI.views.screensaverView")))
+        self.assertIn("target: PlanckGUI.views.screensaverView ? PlanckGUI.views.screensaverView : null", saver)
+        saver_body = re.search(r"function onVisibleChanged\(\) \{ (.+) \}", saver).group(1)
+        cc_at = main.index("function onIsOpenChanged() { if (!PlanckGUI.views.controlCenter.isOpen) root.scConsoleSecretHide() }")
+        cc = extract_qml_js_block(main, "Connections {", main.rindex("Connections {", 0, cc_at))
+        self.assertIn("target: PlanckGUI.views.controlCenter\n", cc)
+        cc_body = re.search(r"function onIsOpenChanged\(\) \{ (.+) \}", cc).group(1)
+        script = """
+const assert = require('assert');
+let scAccessCodeShown = false, scConsoleQrShown = false;
+const scConsoleSecretTimer = {running: false, restarts: 0, restart() { this.running = true; this.restarts++ }, stop() { this.running = false }};
+FUNCS
+const root = {scConsoleSecretHide};
+const PlanckGUI = {views: {screensaverView: {visible: false}, controlCenter: {isOpen: true}}};
+const state = () => [scAccessCodeShown, scConsoleQrShown, scConsoleSecretTimer.running];
+assert.deepEqual(state(), [false, false, false]);
+scConsoleSecretToggle('code');
+assert.deepEqual(state(), [true, false, true]);   // the code only, not the QR code
+scConsoleSecretToggle('qr');
+assert.deepEqual(state(), [true, true, true]);
+assert.equal(scConsoleSecretTimer.restarts, 2);   // each tap gives a full minute
+scConsoleSecretToggle('code');
+assert.deepEqual(state(), [false, true, true]);   // a second tap hides it again
+scConsoleSecretToggle('qr');
+assert.deepEqual(state(), [false, false, false]); // nothing shows: no timer
+scConsoleSecretToggle('code'); scConsoleSecretToggle('qr');
+scConsoleSecretHide();                            // the timer, About closing
+assert.deepEqual(state(), [false, false, false]);
+scConsoleSecretToggle('code'); scConsoleSecretToggle('qr');
+SAVER
+assert.deepEqual(state(), [true, true, true]);    // the screensaver going away changes nothing
+PlanckGUI.views.screensaverView.visible = true;
+SAVER
+assert.deepEqual(state(), [false, false, false]); // the screensaver came on
+scConsoleSecretToggle('code'); scConsoleSecretToggle('qr');
+CC
+assert.deepEqual(state(), [true, true, true]);    // the Control Center opening changes nothing
+PlanckGUI.views.controlCenter.isOpen = false;
+CC
+assert.deepEqual(state(), [false, false, false]); // the Control Center closed
+""".replace("FUNCS", funcs).replace("SAVER", saver_body).replace("CC", cc_body)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        rows = bp.load_dict()
+        for en, want in (("Tap to show", ("点击显示", "點擊顯示", "Toca para mostrar")),
+                         ("Tap to hide", ("点击隐藏", "點擊隱藏", "Toca para ocultar")),
+                         ("Access Code", ("访问码", "存取碼", "Código de acceso"))):
+            self.assertEqual(tuple(rows[en][lang] for lang in ("zh-Hans", "zh-Hant", "es")), want, en)
+
+    @unittest.skipUnless(shutil.which("node"), "node is required to run the QML expressions")
+    def test_about_access_code_and_console_qr_hidden_in_the_built_packs(self):
+        qrc = LAB / "5.4.0" / "qrc"
+        if not qrc.is_dir():
+            self.skipTest(f"{qrc} not found")
+        prefs = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
+        rows = bp.load_dict()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            built = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+                with self.subTest(lang=lang):
+                    t = (lambda en: en if lang == "en" else rows[en][lang])
+                    version = (out / lang / prefs / "Entries/Version.qml").read_text(encoding="utf-8")
+                    about = (out / lang / prefs / "AboutTabContent.qml").read_text(encoding="utf-8")
+                    line = self.about_version_render("(() => { const Math = {}; return %s })()" % self.about_version_text_of(version))
+                    self.assertIn(self.ABOUT_SECRET_URL, line)
+                    self.assertNotIn(self.ABOUT_SECRET_CODE, line)
+                    row = extract_qml_js_block(version, "PrefsButtonEntry {")
+                    self.assertIn('objectName: "EngineX_AboutAccessCode"', row)
+                    self.assertIn(t("Access Code"), row)
+                    self.assertIn(t("Tap to show"), row)
+                    qr_row = extract_qml_js_block(about, "PrefsButtonEntry {")
+                    self.assertIn('objectName: "EngineX_AboutConsoleQRShow"', qr_row)
+                    for en in ("Scan to open the console", "Tap to show", "Tap to hide"):
+                        self.assertIn(t(en), qr_row)
+                    inner = extract_qml_js_block(about, "ColumnLayout {", about.rindex("ColumnLayout {", 0, about.index("id: scAboutConsoleQr")))
+                    self.assertIn("visible: root.scConsoleQrShown", inner)
+                    self.assertIn('objectName: "EngineX_AboutConsoleQRImage"', inner)
+
 
 
     def test_display_only_shadow_lane_and_overview_match_stock(self):

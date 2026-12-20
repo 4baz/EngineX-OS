@@ -29,7 +29,7 @@
 #                              and suite come from this checkout; DOC_SHOT_SUITE is copied into the sandbox
 #   DOC_SHOT_AZ04_HOOK         A native AArch64 hook already built on the GPU host. With JP24/RMZ2 this selects the
 #                              AZ04 identity fixture compiler and stages that hook; armhf images keep the cross build.
-#   DOC_SHOT_CUSTOM_PROBE      A QML probe to capture one real eglfs frame to DOC_SHOT_CUSTOM_OUT.
+#   DOC_SHOT_CUSTOM_PROBE      A QML probe to capture one real eglfs frame to DOC_SHOT_CUSTOM_OUT (Engine stops once it logs "CUSTOM-PROBE SHOT-SAVED").
 #   DOC_SHOT_STOCK_ONLY        For an AZ04 stock comparison: stage only the sandbox identity fixture, no EngineX hook or UI pack.
 #   DOC_SHOT_STOCK_QRC         Use the lab's unmodified 5.4.0 QRC tree as the staged UI pack; the sandbox hook remains only to
 #                              preload the identity fixture and replace files with that stock QRC (safe-mode stock UI comparison).
@@ -344,7 +344,7 @@ PY
     SPLASH_ARGS=-noSplashScreen SPLASH_ENV=ENGINEX_BOOTVID=0
     [ "${DOC_SHOT_SPLASH:-0}" != 1 ] || SPLASH_ARGS= SPLASH_ENV=
     # Run Engine (in overlap mode stop promptly once the probe writes /tmp/shot.png, since Qt.quit() has no receiver in Engine 5.4.0)
-    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ] || [ -n "${DOC_SHOT_EQ_BADGES:-}" ] || [ -n "${DOC_SHOT_LANG_SWITCH:-}" ]; then
+    if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ] || [ "${DOC_SHOT_TAP_PREVIEW:-0}" = 1 ] || [ -n "${DOC_SHOT_SSQA:-}" ] || [ "${DOC_SHOT_DECK_HEADER:-0}" = 1 ] || [ -n "${DOC_SHOT_EQ_BADGES:-}" ] || [ -n "${DOC_SHOT_LANG_SWITCH:-}" ] || [ -n "${DOC_SHOT_CUSTOM_PROBE:-}" ]; then
         timeout --kill-after=5s "${DOC_SHOT_ENGINE_TIMEOUT:-35}s" chroot "$R" /usr/bin/env -i \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             HOME=/tmp/home \
@@ -359,7 +359,7 @@ PY
             $SPLASH_ENV /usr/Engine/Engine -d0 $SPLASH_ARGS > "$W/engine-$LANG_SETTING.log" 2>&1 &
         ENG_PID=$!
         while kill -0 "$ENG_PID" 2>/dev/null; do
-            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA|EQBADGE|LANGSW)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
+            if [ -s "$R/tmp/shot.png" ] && grep -aEq '((OVERLAP|TAPPV|SSQA|EQBADGE|LANGSW|CUSTOM)-PROBE|DECKHDR) SHOT-SAVED' "$W/engine-$LANG_SETTING.log" 2>/dev/null; then
                 sleep 0.5
                 kill "$ENG_PID" 2>/dev/null || true
                 break
