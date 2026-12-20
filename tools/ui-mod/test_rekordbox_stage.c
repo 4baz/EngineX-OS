@@ -63,6 +63,18 @@ static char *text(sqlite3 *db, const char *fmt, long long id) {
     return out;
 }
 
+static long long scalar_i64(sqlite3 *db, const char *column, long long id) {
+    char sql[256];
+    sqlite3_stmt *st;
+    snprintf(sql, sizeof sql, "SELECT %s FROM PerformanceData WHERE trackId = ?", column);
+    assert(sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK);
+    assert(sqlite3_bind_int64(st, 1, id) == SQLITE_OK);
+    assert(sqlite3_step(st) == SQLITE_ROW);
+    long long out = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return out;
+}
+
 // A stick at dir/media/<label> whose library is the bridge's schema, with uuid in Information
 // and, with snapshot, the bridge's snapshot naming snapshot as the library.
 static sqlite3 *stick(const char *label, const char *uuid, const char *snapshot) {
@@ -1167,6 +1179,11 @@ int main(int argc, char **argv) {
                         cold[i].delay_ms, cold_res ? cold_res : "(null)", cold_ms, SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS);
                 assert(starts(cold_res, "filled on-demand (") && out_id == cold_id);
                 assert(!strcmp(text(db, ROW, cold_id), FILLED) && sqlite3_get_autocommit(db) == 1);
+                // The first PerformanceData read must already contain both the
+                // bridge's trackData and overview. If a short on-demand deadline
+                // falls back to Engine, this is zero and Engine starts analysis.
+                assert(scalar_i64(db, "length(trackData)", cold_id) > 0);
+                assert(scalar_i64(db, "length(overviewWaveFormData)", cold_id) > 0);
                 assert(mock.requests == reqs_before + 1);
                 assert(cold_ms >= cold[i].delay_ms - 5 && cold_ms < SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS + 300.0);
             }
