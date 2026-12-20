@@ -52,6 +52,17 @@ Rules, checked after every step by `test_route_state_matrix`:
 | Owner destroyed (event) | All words naming it are cleared without calling it; an open handshake of a unit stays open for the next owner |
 | Off/on (event) | Reset epoch only |
 
+### Handoff between the audio callback and the control thread
+
+The table above is per whole event. The audio callback and the event thread also overlap, so each route's `busy` word is a token: free, held by the audio callback, or held by the control thread. A route's unity duty (`native_override`, `restore_mix`) changes only under its token.
+
+- The callback takes the token to restore (`sc_pfx_restore_begin` takes it together with the pending restoration, `PENDING -> RESTORING`) and to render (`sc_pfx_enter_audio`). It renders from the snapshot taken under the token (`render_override`), not from words read later.
+- A control change that finds the token taken is posted in `req` and carried out by whoever releases the token (`sc_pfx_release`): KEEP (a same-unit claim cancels, or undoes, the restoration in flight), HANDOFF (a retired alias moves its duty to the claimer only when the callback rendering it releases), ADOPT (the claimer takes a duty handed over; the carrier is already at unity), RESTORE (Type change), ACTIVATE (the activation Mix arrived while the callback rendered the not yet activated route: that block stays stock at the user's Mix, unity goes in on release), DROP (owner destroyed: dropped without calling it).
+- A claim holds the claiming unit's token and names its carrier before retiring an alias. A callback of that carrier then sees a route under control and leaves the block dry.
+- Neither side waits. A callback that cannot take a token, finds a route of its carrier under control, finds two bound routes, or finds unity held by an unbound route renders dry for that block, never stock at the unity Mix. Requests posted after the holder's last check are taken by their poster, which retries the token. The audio side only does bounded atomic work and the same original Mix call as before.
+
+`test_route_interleavings` holds the callback half-way and runs a whole control event in between: bind between taking and applying a restoration, enter -> alias retirement -> render, enter -> owner destruction -> render, enter -> Type change -> render, enter (not yet activated) -> activation Mix -> render, and an alias claim during a restoration. `test_route_handoff_stress` runs the two threads against each other under TSan.
+
 Same-unit PX -> stock Flanger -> PX before a callback therefore keeps the unity carrier and renders the new mode at once (before, the callback restored the stock Mix under the bound route). PX on unit A -> PX on unit B of the same owner moves the duty (before, the old alias's override was dropped without restoring and stock Flanger played at full wet until B's activation Mix). PX -> stock still restores the user's Mix on the next callback.
 
 ## Independently checked armhf details

@@ -4564,7 +4564,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                 struct sc_pfx_route *live;
                 int forward = sc_pfx_mix_dispatch(owner, handler, value, &px_native, &live);
                 if (forward == SC_PFX_MIX_CONSUMED) return;
-                if (forward == SC_PFX_MIX_UNITY) {
+                if (forward >= SC_PFX_MIX_UNITY) {
                     unsigned char copy[16];
                     const float one = 1.0f;
                     memcpy(copy, event, sizeof copy);
@@ -4572,7 +4572,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                     // Our DSP owns Wet/Dry. Keep the stock carrier's surrounding
                     // processor at unity, avoiding a second application of Mix.
                     ((dsp_event_fn)dsp_originals[slot])(handler, copy);
-                    sc_pfx_mix_unity_applied(live);
+                    sc_pfx_mix_unity_applied(live, forward, &px_native);
                     return;
                 }
             } else {
@@ -4660,29 +4660,42 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
         // This executes on the original DSP thread, never the polling worker.
         sc_pfx_restore_pending(self, &px_native);
         unsigned mode;
-        struct sc_pfx_route *r = channels == 2 && input && input[0] && input[1] ? sc_pfx_enter_input(self, (void *)input, &mode) : NULL;
-        if (r) {
-            if (__atomic_load_n(&r->native_override, __ATOMIC_ACQUIRE)) {
-                unsigned reset = __atomic_load_n(&r->reset_epoch, __ATOMIC_ACQUIRE);
-                if (r->audio_effect != self || r->audio_epoch != r->render_epoch || r->audio_reset != reset) {
-                    sc_pfx_instance_reset(&r->dsp);
-                    r->audio_effect = self; r->audio_epoch = r->render_epoch; r->audio_reset = reset;
-                }
-                float mix = sc_pfx_float(__atomic_load_n(&r->mix, __ATOMIC_ACQUIRE));
-                float param = sc_pfx_float(__atomic_load_n(&r->parameter, __ATOMIC_ACQUIRE));
-                float time = sc_pfx_float(__atomic_load_n(&r->time, __ATOMIC_ACQUIRE));
-                float bands = __atomic_load_n(&r->bands_set, __ATOMIC_ACQUIRE)
-                    ? sc_pfx_float(__atomic_load_n(&r->bands, __ATOMIC_ACQUIRE)) : 0.5f;
-                unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
-                if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
-                (void)sc_pfx_process_bands(&r->dsp, input[0], input[1], frames, (int)mode, time, param, bands, mix);
-                sc_pfx_leave(r);
-                /* No READY bank after rapid resets: reset Wet is zero. The
-                 * Mix=1 processor must receive untouched dry input, never a
-                 * full-wet native Flanger burst while the worker prepares. */
-                return;
+        int hold = 0;
+        struct sc_pfx_route *r = channels == 2 && input && input[0] && input[1]
+            ? sc_pfx_enter_audio(self, (void *)input, &mode, &hold, &px_native) : NULL;
+        if (r && r->render_override) {
+            /* Render from the snapshot taken under the route's token: a claim,
+             * retirement or destruction meanwhile is carried out on release. */
+            unsigned reset = __atomic_load_n(&r->reset_epoch, __ATOMIC_ACQUIRE);
+            if (r->audio_effect != self || r->audio_epoch != r->render_epoch || r->audio_reset != reset) {
+                sc_pfx_instance_reset(&r->dsp);
+                r->audio_effect = self; r->audio_epoch = r->render_epoch; r->audio_reset = reset;
             }
-            sc_pfx_leave(r);
+            float mix = sc_pfx_float(__atomic_load_n(&r->mix, __ATOMIC_ACQUIRE));
+            float param = sc_pfx_float(__atomic_load_n(&r->parameter, __ATOMIC_ACQUIRE));
+            float time = sc_pfx_float(__atomic_load_n(&r->time, __ATOMIC_ACQUIRE));
+            float bands = __atomic_load_n(&r->bands_set, __ATOMIC_ACQUIRE)
+                ? sc_pfx_float(__atomic_load_n(&r->bands, __ATOMIC_ACQUIRE)) : 0.5f;
+            unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
+            if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
+            (void)sc_pfx_process_bands(&r->dsp, input[0], input[1], frames, (int)mode, time, param, bands, mix);
+            sc_pfx_leave_audio(r, &px_native);
+            /* No READY bank after rapid resets: reset Wet is zero. The
+             * Mix=1 processor must receive untouched dry input, never a
+             * full-wet native Flanger burst while the worker prepares. */
+            return;
+        }
+        /* A route of this carrier is under control or holds unity unbound:
+         * leave the block dry, never the stock Flanger at the unity Mix. */
+        if (hold) return;
+        if (r) {
+            /* Bound before its activation Mix: stock renders at the user's Mix
+             * while the route is held, so an activation lands after the block. */
+            float dry = sc_dsp_block_energy(input, frames);
+            ((dsp_effect_fn)dsp_originals[DSP_FLANGER])(self, input, channels, frames);
+            sc_dsp_makeup_apply(self, input, frames, dry);
+            sc_pfx_leave_audio(r, &px_native);
+            return;
         }
     }
     float dry = channels == 2 ? sc_dsp_block_energy(input, frames) : 0.0f;
