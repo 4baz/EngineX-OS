@@ -69,9 +69,11 @@ static inline void sc_pfx_retire_owner_aliases(unsigned keep, void *owner) {
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         if (i == keep) continue;
         struct sc_pfx_route *r = &sc_pfx_routes[i];
-        if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
-        __atomic_store_n(&r->restore_mix, 0, __ATOMIC_RELEASE);
-        __atomic_store_n(&r->native_override, 0, __ATOMIC_RELEASE);
+        void *route_owner = __atomic_load_n(&r->owner, __ATOMIC_ACQUIRE);
+        void *route_native = __atomic_load_n(&r->native_owner, __ATOMIC_ACQUIRE);
+        if (route_owner != owner && route_native != owner) continue;
+        __atomic_exchange_n(&r->restore_mix, 0, __ATOMIC_ACQ_REL);
+        __atomic_exchange_n(&r->native_override, 0, __ATOMIC_ACQ_REL);
         __atomic_store_n(&r->bound, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&r->owner, NULL, __ATOMIC_RELEASE);
         __atomic_store_n(&r->native_owner, NULL, __ATOMIC_RELEASE);

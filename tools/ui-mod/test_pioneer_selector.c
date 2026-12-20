@@ -315,7 +315,25 @@ static void test_shared_carrier_aliases(void) {
             }
         }
     }
-    puts("test_shared_carrier_aliases PASS (increasing,decreasing,reselect,mix-restore)");
+    /* A stock transition leaves native_owner/effect until the callback can
+     * restore Mix.  A later alias on the same carrier must retire that stale
+     * restoration before the MIX loop binds the new route. */
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    mix_challenge_loop(0, 1, &owner, &effect, &buffers[0], &buffers[1]);
+    __atomic_store_n(&sc_pfx_routes[0].native_owner, &owner, __ATOMIC_RELEASE);
+    __atomic_store_n(&sc_pfx_routes[0].native_override, 1, __ATOMIC_RELEASE);
+    CHECK(!sc_pfx_arm(0, 0, 0, 0));
+    CHECK(!__atomic_load_n(&sc_pfx_routes[0].owner, __ATOMIC_ACQUIRE));
+    CHECK(!__atomic_load_n(&sc_pfx_routes[0].bound, __ATOMIC_ACQUIRE));
+    CHECK(__atomic_load_n(&sc_pfx_routes[0].restore_mix, __ATOMIC_ACQUIRE));
+    CHECK(__atomic_load_n(&sc_pfx_routes[0].native_owner, __ATOMIC_ACQUIRE) == &owner);
+    CHECK(__atomic_load_n(&sc_pfx_routes[0].effect, __ATOMIC_ACQUIRE) == &effect);
+    mix_challenge_loop(1, 2, &owner, &effect, &buffers[0], &buffers[1]);
+    CHECK(!__atomic_load_n(&sc_pfx_routes[0].restore_mix, __ATOMIC_ACQUIRE));
+    CHECK(!__atomic_load_n(&sc_pfx_routes[0].native_owner, __ATOMIC_ACQUIRE));
+    CHECK(!__atomic_load_n(&sc_pfx_routes[0].effect, __ATOMIC_ACQUIRE));
+    check_only_route(1, 2, &owner, &effect, &buffers[0]);
+    puts("test_shared_carrier_aliases PASS (increasing,decreasing,reselect,mix-restore,stock-transition)");
 }
 
 static void test_null_owner(void) {
