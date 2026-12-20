@@ -3632,8 +3632,8 @@ SERVICES_MAIN = """
 		if (!e || e.phase !== "seek" || now - e.landed <= 300 || !scLineKeepDjActs(d)) return
 		scLineKeepRelease(d, e, now)
 	}
-	// The track's analysis: seen not done after ours landed, then done. At that end Engine may put the deck at its cue,
-	// the one move the keeper undoes (once, within a second). A track already analysed gets no such move.
+	// The track's analysis: seen not done after ours landed, then done. After that end Engine puts the deck at its cue
+	// once more (the keeper undoes that, see scLineKeepTick). A track already analysed gets no such move.
 	function scLineKeepAnalysed(d, now) {
 		const e = scLineKeepDeck[d], an = scLineKeepGet(d, "/Track/SongAnalyzed")
 		if (!e || e.phase !== "seek" || !an) return
@@ -3704,12 +3704,13 @@ SERVICES_MAIN = """
 				scLineKeepAnalysed(d, now)
 				if (now - e.landed > 300 && scLineKeepDjActs(d)) { scLineKeepRelease(d, e, now); continue }
 				if (off > 0.05) {
-					// Before the track first stands in place, Engine's load position is moved; after that, only Engine's
-					// known move at the end of the analysis, to the cue, once and within a second. Any other move is the DJ's.
+					// Before the track first stands in place, Engine's load position is moved. After that only Engine's own
+					// known moves are undone: to the cue, within 2 s of the landing (its load cue, about 0.9 s after it on
+					// the PRIME 4 G2 Engine) or of the end of an analysis seen running (about 0.9 s after it). Any other
+					// move, a hot cue to 0:00 outside those windows too, is the DJ's.
 					const cue = scLineKeepGet(d, "/Track/CuePosition"), cueS = cue && Number(cue.unnormalized) > 0 ? Number(cue.unnormalized) / rate : 0
-					const reset = e.settled && !e.resetUndone && e.unanalysed && e.analysedAt && now - e.analysedAt <= 1000 && Math.abs(pos - cueS) <= 0.05
-					if (e.settled && !reset) { scLineKeepRelease(d, e, now); continue }
-					if (reset) e.resetUndone = true
+					const engineMove = Math.abs(pos - cueS) <= 0.05 && (now - e.landed <= 2000 || (e.unanalysed && e.analysedAt && now - e.analysedAt <= 2000))
+					if (e.settled && !engineMove) { scLineKeepRelease(d, e, now); continue }
 					if (e.seeks < 20) scLineKeepSeek(d, e, now)
 				}
 				else if (now >= e.until && analysed) { scLineKeepRelease(d, e, now); continue }

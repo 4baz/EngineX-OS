@@ -873,6 +873,73 @@ Item {
                 const p = Math.round(posMs(d))
                 if (Math.abs(p - ctx.last) > 200) { say("KEEPTRACE +" + (Date.now() - ctx.back) + "ms pos=" + p + " " + trackState(d)); ctx.last = p }
             }])
+        } else if (mode === "keepdj") {
+            // Review 2 of 49d5e4e5 on a real Engine (PRIME 4 G2 sandbox, where every load is analysed again, so the keeper
+            // holds the kept position for a while): the paused deck comes back and is kept; a DJ jump (as a hot cue does,
+            // to 0.5 s and to 0:00) and a DJ reload of the same track made while the keeper holds it are left alone.
+            const DATA = "file:///data/music/", d = 4
+            const slow = board === "JP24" || board === "RMZ2" ? 3 : 1
+            const net = () => String((tr("/Engine/Deck" + d + "/Track/TrackNetworkPath") || {}).string || "")
+            const loaded = () => !!(tr("/Engine/Deck" + d + "/Track/SongLoaded") || {}).state
+            const analysed = () => !!(tr("/Engine/Deck" + d + "/Track/SongAnalyzed") || {}).state
+            const check = (name, ok, detail) => { probe.checks++; if (!ok) probe.fails++; say("CHECK " + (ok ? "PASS" : "FAIL") + "|" + name + "|" + detail) }
+            const ctx = {}
+            s.push([3000, function() {
+                const o = PlanckGUI.views.onBoardingController
+                if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                say("KEEPDJ start")
+            }],
+                [3000 * slow, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" }],
+                [800 * slow, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }],
+                [1500 * slow, function() { ctx.kept = posMs(d); say("KEEPDJ before " + trackState(d)) }])
+            // One LINE stay; act(): the DJ's move, made the first moment ours is back in place while its analysis runs.
+            const cycle = (name, act, verify) => {
+                const c = {}
+                s.push([1500, function() { selectInputNamed(d, /line/i) }],
+                    [5000 * slow, function() {}],
+                    [50, function() { say("KEEPDJ " + name + " back to Engine"); selectInputNamed(d, /engine/i); c.back = Date.now() }])
+                for (let i = 0; i < 300; i++) s.push([50, function() {
+                    if (c.acted || !loaded() || Math.abs(posMs(d) - ctx.kept) > 50) return
+                    c.acted = true
+                    say("KEEPDJ " + name + " in place +" + (Date.now() - c.back) + "ms analysed=" + analysed() + " " + trackState(d))
+                    act()
+                }])
+                s.push([15000, function() { say("KEEPDJ " + name + " after " + trackState(d)); verify(c) }])
+            }
+            cycle("hold", function() {}, function(c) { check("paused-deck-kept", c.acted && loaded() && Math.abs(posMs(d) - ctx.kept) <= 500 && !(tr("/Engine/Deck" + d + "/PlayState") || {}).state, "kept=" + Math.round(ctx.kept) + " " + trackState(d)) })
+            for (const to of [0.025, 0]) {   // 0.5 s and 0:00 of the 20 s track
+                const t = to
+                cycle("hotcue-" + (t * 20), function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = t },
+                    function(c) { check("dj-jump-to-" + (t * 20) + "s-left-alone", c.acted && loaded() && Math.abs(posMs(d) - t * 20000) <= 100, trackState(d)) })
+            }
+            cycle("reload", function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" },
+                function(c) { check("dj-same-track-reload-left-alone", c.acted && loaded() && posMs(d) < 1000, trackState(d)) })
+        } else if (mode === "keeptrace2") {
+            // The restore's first seconds on a real Engine, 50 ms apart: position, load, analysis and play/cue signals of
+            // deck 4 from the moment the channel is back (to tell Engine's own moves from a DJ's).
+            const DATA = "file:///data/music/", d = 4
+            const slow = board === "JP24" || board === "RMZ2" ? 3 : 1
+            const ctx = {last: -2}
+            s.push([3000, function() {
+                const o = PlanckGUI.views.onBoardingController
+                if (o) { o.close(); if (typeof o.onIgnoreOnBoarding === "function") o.onIgnoreOnBoarding() }
+                for (const k of ["Track/SongLoaded", "Track/SongLoading", "PlayState", "Track/CueAction", "Track/SongAnalyzed", "ExternalScratchWheelTouch"]) {
+                    const t = tr("/Engine/Deck" + d + "/" + k)
+                    if (!t) continue
+                    const kk = k, show = () => "s=" + t.state + " v=" + t.value + " str=" + JSON.stringify(t.string)
+                    t.stateChanged.connect(function() { say("SIG +" + (Date.now() - (ctx.back || 0)) + "ms " + kk + " " + show() + " pos=" + Math.round(posMs(d))) })
+                    if (t.valueChanged) t.valueChanged.connect(function() { say("SIGV +" + (Date.now() - (ctx.back || 0)) + "ms " + kk + " " + show() + " pos=" + Math.round(posMs(d))) })
+                }
+            }],
+                [3000 * slow, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = DATA + "fxled-b.wav" }],
+                [800 * slow, function() { tr("/Engine/Deck" + d + "/Track/SetSongPosition").value = 0.25 }],
+                [1500 * slow, function() { say("KT2 before " + trackState(d)) }],
+                [5000 * slow, function() { selectInputNamed(d, /line/i) }],
+                [50, function() { ctx.back = Date.now(); say("KT2 back to Engine"); selectInputNamed(d, /engine/i) }])
+            for (let i = 0; i < 400; i++) s.push([50, function() {
+                const p = Math.round(posMs(d))
+                if (p !== ctx.last) { say("POS +" + (Date.now() - ctx.back) + "ms " + p + " loaded=" + !!(tr("/Engine/Deck" + d + "/Track/SongLoaded") || {}).state); ctx.last = p }
+            }])
         } else if (mode === "keep") {
             // The pack keeps a deck's track across its channel's LINE switch (fx-led-sandbox.sh with FXLED_SUITE for
             // stream-sync and FXLED_MEDIA=LINEKEEP for a drive holding stick-a.wav / stick-b.wav). Engine's log hides

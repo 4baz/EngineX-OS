@@ -28141,7 +28141,7 @@ const an = props['/Engine/Deck1/Track/SongAnalyzed'];
 request(1, 1); advance(1000);
 an.state = false;
 request(1, 0);
-advance(2010);                  // landed, in place, holding; 10 ms past a timer tick
+advance(3010);                  // landed 2.7 s ago (past Engine's load-cue window), holding; 10 ms past a timer tick
 assert.ok(Math.abs(posS(1) - 24) < 0.05);
 assert.equal(Object.keys(scLineKeepDeck).length, 1, 'holding');
 """
@@ -28177,10 +28177,10 @@ assert.equal(Object.keys(scLineKeepDeck).length, 0);
 """ % (toS, toS, self.RESTORED))
 
     def test_hot_cue_to_zero_on_an_analysed_track_is_left_alone(self):
-        # No analysis ran after ours landed: Engine has no move of its own to make; a jump to 0:00 is the DJ's.
+        # No analysis ran after ours landed: past Engine's load-cue window, a jump to 0:00 is the DJ's.
         self.run_node(r"""
 request(1, 1); advance(1000); request(1, 0);
-advance(650);                   // landed about 300 ms ago, in place
+advance(2650);                  // landed 2.3 s ago, in place
 d1('Track/TrackPosition').unnormalized = 0;
 advance(3000);
 assert.equal(posS(1), 0, 'left at 0:00: ' + posS(1));
@@ -28200,15 +28200,35 @@ assert.ok(%s, 'not moved back: ' + posS(1));
 assert.deepEqual(logs, [%s]);
 """ % (prop, "" if to_s is None else ", " + to_s, "Math.abs(posS(1) - 24) < 0.05" if to_s is None else "Math.abs(posS(1) - %s) < 0.01" % to_s, self.RESTORED))
 
-    def test_engine_reset_is_undone_once_a_later_jump_is_the_djs(self):
+    def test_engine_moves_to_the_cue_are_undone_only_in_their_windows(self):
+        # Real PRIME 4 G2 Engine (kt3 trace): to the cue about 0.9 s after the landing and again about 0.9 s after the end of
+        # the analysis. Those are undone; the same jump later is the DJ's.
+        self.run_node(r"""
+const an = props['/Engine/Deck1/Track/SongAnalyzed'];
+request(1, 1); advance(1000);
+an.state = false;
+request(1, 0);
+advance(560);                                  // landed, in place
+assert.ok(Math.abs(posS(1) - 24) < 0.05);
+d1('Track/TrackPosition').unnormalized = 0;    // Engine's load cue, 0.9 s after the landing
+advance(1500);
+assert.ok(Math.abs(posS(1) - 24) < 0.05, 'load cue undone: ' + posS(1));
+advance(2000);
+an.state = true; an.stateChanged();
+engineQueue.push([clock + 900, () => { d1('Track/TrackPosition').unnormalized = 0 }]); // 0.9 s after the analysis end
+advance(1500);
+assert.ok(Math.abs(posS(1) - 24) < 0.05, 'analysis-end cue undone: ' + posS(1));
+assert.equal(Object.keys(scLineKeepDeck).length, 0, 'done');
+assert.deepEqual(logs, [%s]);
+""" % self.RESTORED)
+
+    def test_jump_to_the_cue_after_the_windows_is_the_djs(self):
         self.run_node(self.HOLD + r"""
 an.state = true; an.stateChanged();
-d1('Track/TrackPosition').unnormalized = 0;   // Engine at the analysis end: to the cue
-advance(500);
-assert.ok(Math.abs(posS(1) - 24) < 0.05, 'Engine\'s reset undone: ' + posS(1));
-d1('Track/TrackPosition').unnormalized = 0;   // and again: not Engine's known move any more
-advance(3000);
-assert.equal(posS(1), 0, 'the second jump is left alone');
+advance(2500);                                 // past the analysis-end window, still within the hold's settle? no: done
+d1('Track/TrackPosition').unnormalized = 0;
+advance(2000);
+assert.equal(posS(1), 0, 'left at 0:00');
 assert.equal(Object.keys(scLineKeepDeck).length, 0);
 """)
 
