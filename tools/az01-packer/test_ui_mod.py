@@ -27691,22 +27691,24 @@ assert.equal(move1.incs + move1.decs, 0);
 
 
 class LineKeepAcrossLineSwitchTest(unittest.TestCase):
-    """Maintainer 2026-12-20 (PRIME 4+): switching a channel to LINE and back lost the deck's song. Stock Engine unloads
-    the deck the moment the channel's hardware switch writes /Engine/Mixer/Channel<N>/RequestLineIn = 1 (real-Engine
-    sandbox, JC11S and JC11, stock QML and hook off too). The pack keeps the deck's track and position and loads the same
-    file back, paused, when the switch returns; not when the deck got another track, the file or its drive is gone or
-    changed, it is a streamed or another unit's track, or after 30 minutes. Bluetooth (#339) unloads are not touched.
-    SC LIVE 4 and PRIME 4 G2 put a channel on LINE through the Mixer menu, which sets /Engine/Mixer/Channel<N>/Line and
-    unloads the deck without the request (real JP21 / JP24 Engines): Line counts too, and the channel is back only when
-    both are off. Runs the pack's own functions in Node against a fake Engine that unloads as stock does."""
+    """Maintainer 2026-12-20 (PRIME 4+; again in #506 on a PRIME 4): switching a channel to LINE and back lost the deck's
+    song. Stock Engine unloads the deck the moment the channel goes to LINE: the PRIME 4 / 4+ hardware switch writes
+    /Engine/Mixer/Channel<N>/RequestLineIn (real JC11S and JC11 Engines), the SC LIVE 4 / PRIME 4 G2 Mixer menu's
+    "Line In" sets /Engine/Mixer/Channel<N>/Line (real JP21 and JP24 Engines). The pack keeps the deck's track and
+    position and loads the same file back, paused, when the channel is back; only each board's own signal counts. Not
+    when the deck got another track, the file or its drive is gone or changed, the name was not one file at the switch,
+    it is a streamed or another unit's track, a dialog stays open, or after 30 minutes. Bluetooth (#339) unloads are not
+    touched. Review 49d5e4e5: escaped restore URLs, the switch-time proof kept when its lookup is slow, a bounded dialog
+    wait; and one load at a time. Runs the pack's own functions in Node against a fake Engine that unloads as stock does."""
 
-    NAMES = ("scLineKeepLog", "scLineKeepGet", "scLineKeepLoaded", "scLineKeepName", "scLineKeepHeld", "scLineKeepAbort",
-             "scLineKeepDrop", "scLineKeepAsk", "scLineKeepTake", "scLineKeepRequest", "scLineKeepAnswer", "scLineKeepLoad",
-             "scLineKeepSeek", "scLineKeepSong", "scLineKeepTick")
+    NAMES = ("scLineKeepLog", "scLineKeepGet", "scLineKeepLoaded", "scLineKeepLoading", "scLineKeepName", "scLineKeepUrl",
+             "scLineKeepOnLine", "scLineKeepHeld", "scLineKeepAbort", "scLineKeepDrop", "scLineKeepAsk", "scLineKeepTake",
+             "scLineKeepRequest", "scLineKeepCheck", "scLineKeepAnswer", "scLineKeepLoadOut", "scLineKeepLoadingChanged",
+             "scLineKeepLoad", "scLineKeepSeek", "scLineKeepDjActs", "scLineKeepSong", "scLineKeepTick")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
-        # Before the feature none of these existed: run what there is, so the old pack fails on behaviour.
+        # Functions an older pack does not have are left out, so the older pack fails on behaviour.
         return "\n".join(PrimeGoTidalQRTest.function(main, n) for n in self.NAMES if "function " + n + "(" in main)
 
     PRELUDE = r"""
@@ -27718,41 +27720,51 @@ console.warn = (m) => logs.push(String(m));
 function sig() { const fs = []; const f = function() { for (const g of fs.slice()) g() }; f.connect = g => fs.push(g); return f }
 function tr(init) { return Object.assign({state: false, value: 0, unnormalized: 0, string: '', stateChanged: sig(), valueChanged: sig()}, init || {}) }
 const props = {'/GUI/ShowBrowseView': tr()};
-// The files on this unit, as stream-sync names them: net name -> [path, key]; missing = 404.
+// The files on this unit, as stream-sync names them: net name -> [path, key]; missing = 404. An answer reflects the
+// files when the request was sent, delivered xhrDelay later (or the next value of delays[]).
 const files = {};
 function file(net, path, key) { files[net] = [path, key || '100-1'] }
 const byPath = {};
 const loads = [];
-let engineQueue = [];
-let xhrs = [];
+let engineQueue = [], xhrs = [], delays = [], xhrDelay = 20, loadMs = 300, cancelOnRise = false, overlap = 0;
+const loadingNow = {};
 function deck(d, lenS) {
     const p = '/Engine/Deck' + d;
     props[p + '/Track/SongLoaded'] = tr();
+    props[p + '/Track/SongLoading'] = tr();
     props[p + '/Track/TrackNetworkPath'] = tr();
     props[p + '/Track/SampleRate'] = tr({value: 44100});
     props[p + '/Track/TrackLength'] = tr();
     props[p + '/Track/TrackPosition'] = tr();
     props[p + '/PlayState'] = tr();
+    props[p + '/Track/SongAnalyzed'] = tr({state: true});
+    props[p + '/Track/CueAction'] = tr();
+    props[p + '/ExternalScratchWheelTouch'] = tr();
     const play = tr(), ps = props[p + '/PlayState'];
     Object.defineProperty(play, 'state', {get() { return ps.state }, set(v) { ps.state = !!v }});
     props[p + '/Play'] = play;
     const pos = props[p + '/Track/TrackPosition'], len = props[p + '/Track/TrackLength'];
     props[p + '/Track/SetSongPosition'] = { sets: 0, set value(v) { pos.unnormalized = v * len.unnormalized; this.sets++ }, get value() { return 0 } };
-    // Engine's load action: the file is there or the deck stays empty (no dialog), 300 ms later, at the track's start.
+    // Engine's load action: loading at once, the track loadMs later at its start (no dialog for a missing file).
     props['/Client/Librarian/AddToDatabaseAndLoadToDeck' + d] = { set url(u) {
         loads.push([d, u]);
-        engineQueue.push([clock + 300, () => {
-            const net = byPath[decodeURI(u.replace('file://', ''))];
-            if (net) { engineLoad(d, net, lenS); props['/GUI/ShowBrowseView'].state = false } // a dropped file leaves the library
-        }]);
+        if (loadingNow[d]) overlap++;
+        const path = decodeURIComponent(u.replace('file://', ''));
+        const net = byPath[path];
+        if (!net) return;
+        loadingNow[d] = true; setLoading(d, true);
+        engineQueue.push([clock + loadMs, () => { if (!loadingNow[d]) return; loadingNow[d] = false; engineLoad(d, net, lenS); setLoading(d, false); props['/GUI/ShowBrowseView'].state = false }, d]);
     }, get url() { return '' } };
     props['/Engine/Mixer/Channel' + d + '/RequestLineIn'] = tr();
     props['/Engine/Mixer/Channel' + d + '/Line'] = tr();
-    // The pack's Connections on the request, on Line and on SongLoaded.
+    // The pack's Connections, without their board gate (test_wiring checks it): the keeper itself must still tell which
+    // signal is this board's.
     props['/Engine/Mixer/Channel' + d + '/RequestLineIn'].valueChanged.connect(() => scLineKeepRequest(d, Date.now()));
     props['/Engine/Mixer/Channel' + d + '/Line'].stateChanged.connect(() => scLineKeepRequest(d, Date.now()));
     props[p + '/Track/SongLoaded'].stateChanged.connect(() => scLineKeepSong(d, Date.now()));
+    props[p + '/Track/SongLoading'].stateChanged.connect(() => { if (typeof scLineKeepLoadingChanged === 'function') scLineKeepLoadingChanged(d) });
 }
+function setLoading(d, on) { const t = props['/Engine/Deck' + d + '/Track/SongLoading']; if (t.state !== on) { t.state = on; t.stateChanged() } }
 function engineLoad(d, net, lenS) {
     const p = '/Engine/Deck' + d;
     props[p + '/Track/TrackNetworkPath'].string = net;
@@ -27761,22 +27773,24 @@ function engineLoad(d, net, lenS) {
     props[p + '/Track/SongLoaded'].state = true;
     props[p + '/Track/SongLoaded'].stateChanged();
 }
-// Stock PRIME 4 / 4+: the switch's request unloads the deck (stopped; name and position left in place), the pack hears
-// the unload first, and Engine's line-in control then sets Line, which follows the request back.
+// Stock: the switch unloads the deck (stopped; name and position left in place) and the pack hears the unload first;
+// a load still in progress is cancelled when cancelOnRise.
 let unloadFirst = true, lineFollows = true;
+function engineUnload(d) {
+    const p = '/Engine/Deck' + d;
+    if (loadingNow[d] && cancelOnRise) { loadingNow[d] = false; setLoading(d, false) }
+    if (!props[p + '/Track/SongLoaded'].state) return;
+    props[p + '/PlayState'].state = false;
+    props[p + '/Track/SongLoaded'].state = false;
+    props[p + '/Track/SongLoaded'].stateChanged();
+}
 function line(ch, on) {
     const l = props['/Engine/Mixer/Channel' + ch + '/Line'];
     if (l.state === !!on) return;
     l.state = !!on;
     l.stateChanged();
 }
-function engineUnload(d) {
-    const p = '/Engine/Deck' + d;
-    if (!props[p + '/Track/SongLoaded'].state) return;
-    props[p + '/PlayState'].state = false;
-    props[p + '/Track/SongLoaded'].state = false;
-    props[p + '/Track/SongLoaded'].stateChanged();
-}
+// PRIME 4 / 4+: the hardware switch's request; Engine's line-in control then sets Line, which follows it.
 function request(ch, v) {
     const r = props['/Engine/Mixer/Channel' + ch + '/RequestLineIn'];
     r.value = v;
@@ -27785,7 +27799,7 @@ function request(ch, v) {
     if (v >= 0.5 && !unloadFirst) engineUnload(ch);
     if (lineFollows) line(ch, v >= 0.5);
 }
-// Stock SC LIVE 4 / PRIME 4 G2: the Mixer menu's "Line In" unloads the deck and sets Line; no request is written.
+// SC LIVE 4 / PRIME 4 G2: the Mixer menu's "Line In" unloads the deck and sets Line; no request is written.
 function menu(ch, on, lineFirst) {
     if (on && lineFirst) { line(ch, true); engineUnload(ch); return }
     if (on) engineUnload(ch);
@@ -27794,28 +27808,33 @@ function menu(ch, on, lineFirst) {
 class XMLHttpRequest {
     constructor() { this.readyState = 0; this.status = 0; this.responseText = ''; xhrs.push(this) }
     open(m, u) { this.method = m; this.url = u; this.readyState = 1 }
-    send() { this.sentAt = clock }
+    send() {
+        const net = decodeURIComponent(this.url.split('?net=')[1]);
+        this.snapshot = files[net] ? files[net].slice() : null;
+        this.dueAt = clock + (delays.length ? delays.shift() : xhrDelay);
+    }
     abort() { this.aborted = true; this.readyState = 4; this.status = 0; if (this.onreadystatechange) this.onreadystatechange(); this.readyState = 0 }
     answer() {
-        const net = decodeURIComponent(this.url.split('?net=')[1]);
-        const f = files[net];
+        const f = this.snapshot;
         this.readyState = 4;
-        this.status = f ? 200 : 404;
-        this.responseText = f ? JSON.stringify({path: f[0], key: f[1]}) : '{"error":"track not found"}';
+        this.status = silent ? 0 : f ? 200 : 404;
+        this.responseText = f && !silent ? JSON.stringify({path: f[0], key: f[1]}) : '{"error":"track not found"}';
         if (this.onreadystatechange) this.onreadystatechange();
     }
 }
+let silent = false;
 var scLineKeepMaxMs = 1800000, scLineKeepDeck = {}, scLineKeepUnload = {}, scLineKeepOn = {}, scLineKeepOnAt = {};
 let timerOn = false;
 const scLineKeepTimer = { start() { timerOn = true }, stop() { timerOn = false } };
 function scShadowReadLink(now) { return '{' + OWN.toUpperCase() + '}' }
-const root = { scTr: p => props[p] || null, dialogOpen: false,
-    get scLineKeepDeck() { return scLineKeepDeck }, scLineKeepAnswer: (...a) => scLineKeepAnswer(...a) };
-// Time passes: stream-sync answers after 20 ms, Engine's loads land, the pack's 250 ms timer runs while started.
+const root = { scTr: p => props[p] || null, dialogOpen: false, scLineKeepSwitchBoard: true, scLineKeepMenuBoard: false,
+    get scLineKeepDeck() { return scLineKeepDeck }, scLineKeepAnswer: (...a) => scLineKeepAnswer(...a), scLineKeepCheck: (...a) => scLineKeepCheck(...a) };
+function board(name) { root.scLineKeepSwitchBoard = ['JC11', 'JC11S'].includes(name); root.scLineKeepMenuBoard = ['JP21', 'JP24'].includes(name) }
+// Time passes: stream-sync answers, Engine's loads land, the pack's 250 ms timer runs while started.
 function advance(ms) {
     for (const end = clock + ms; clock < end; ) {
         clock += 10;
-        for (const x of xhrs) if (x.readyState === 1 && !x.aborted && clock - x.sentAt >= 20) x.answer();
+        for (const x of xhrs) if (x.readyState === 1 && !x.aborted && clock >= x.dueAt) x.answer();
         const due = engineQueue.filter(q => q[0] <= clock);
         engineQueue = engineQueue.filter(q => q[0] > clock);
         for (const q of due) q[1]();
@@ -27830,7 +27849,8 @@ file(N1, P1); file(N2, P2); byPath[P1] = N1; byPath[P2] = N2;
 function d1(k) { return props['/Engine/Deck1/' + k] }
 function posS(d) { return props['/Engine/Deck' + d + '/Track/TrackPosition'].unnormalized / 44100 }
 function loadedNet(d) { return props['/Engine/Deck' + d + '/Track/SongLoaded'].state ? props['/Engine/Deck' + d + '/Track/TrackNetworkPath'].string : '' }
-// Deck 1 holds track one, 24 s in, playing.
+// Deck 1 holds track one, 24 s in, playing; a PRIME 4+ by default.
+board('JC11S');
 engineLoad(1, N1, 60); d1('Track/TrackPosition').unnormalized = 24 * 44100; d1('PlayState').state = true;
 """
 
@@ -27838,6 +27858,8 @@ engineLoad(1, N1, 60); d1('Track/TrackPosition').unnormalized = 24 * 44100; d1('
         self.assertIsNotNone(shutil.which("node"), "node is required for the LINE switch behaviour")
         result = subprocess.run(["node", "-e", self.PRELUDE + self.functions() + script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    RESTORED = "'EngineX line keep: deck 1 restored Artist - One.wav at 0:24, paused'"
 
     def test_track_comes_back_paused_at_the_same_position(self):
         for unload_first in ("true", "false"):
@@ -27854,20 +27876,34 @@ assert.equal(loadedNet(1), N1, 'the same track is back');
 assert.deepEqual(loads, [[1, 'file://' + encodeURI(P1)]], 'one load of the kept file, through Engine\'s load action');
 assert.ok(Math.abs(posS(1) - 24) < 0.05, 'at the kept position: ' + posS(1));
 assert.equal(d1('PlayState').state, false, 'never plays by itself');
-assert.deepEqual(logs, ['EngineX line keep: deck 1 restored Artist - One.wav at 0:24, paused']);
+assert.deepEqual(logs, [%s]);
 assert.equal(timerOn, false, 'the timer stops when nothing is pending');
-""" % unload_first)
+""" % (unload_first, self.RESTORED))
+
+    def test_restore_url_escapes_hash_query_and_percent(self):
+        # Review 49d5e4e5 #1: encodeURI leaves '#' and '?', which end a URL's path: Engine would read another file.
+        self.run_node(r"""
+const NX = 'net://' + OWN + '/STICK/Music/Mix%20%232%20Take%3F1%20100%25.wav', PX = '/media/STICK/Music/Mix #2 Take?1 100%.wav';
+file(NX, PX); byPath[PX] = NX;
+engineLoad(2, NX, 60); props['/Engine/Deck2/Track/TrackPosition'].unnormalized = 30 * 44100;
+request(2, 1); advance(1000); request(2, 0); advance(4000);
+assert.equal(loads.length, 1);
+assert.equal(loads[0][1], 'file:///media/STICK/Music/Mix%20%232%20Take%3F1%20100%25.wav');
+assert.equal(loadedNet(2), NX, 'Engine reads the same file back from that URL');
+assert.ok(Math.abs(posS(2) - 30) < 0.05);
+""")
 
     def test_new_track_loaded_on_line_is_kept(self):
         self.run_node(r"""
 request(1, 1);
 advance(1000);
 props['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].url = 'file://' + encodeURI(P2); // the DJ loads another track
+loads.length = 0;
 advance(1000);
 request(1, 0);
-advance(3000);
+advance(4000);
 assert.equal(loadedNet(1), N2, 'the new track stays');
-assert.equal(loads.length, 1, 'nothing loaded over it');
+assert.equal(loads.length, 0, 'nothing loaded over it');
 assert.equal(posS(1), 0);
 assert.deepEqual(logs, ['EngineX line keep: deck 1 keeps Two.wav, loaded after the LINE switch']);
 """)
@@ -27910,57 +27946,30 @@ assert.equal(loads.length, 0);
 assert.deepEqual(logs, ['EngineX line keep: deck 1 not restored: Artist - One.wav was not one file on this unit at the switch (not found, or on two drives)']);
 """)
 
-    def test_mixer_menu_line_in_brings_the_track_back(self):
-        # SC LIVE 4 / PRIME 4 G2 (real JP21 and JP24 Engines): "Line In" in the Mixer menu sets Line and unloads the deck
-        # without RequestLineIn; back on "Engine" Line clears and the deck stays empty.
-        for line_first in ("false", "true"):
-            with self.subTest(line_first=line_first):
-                self.run_node(r"""
-menu(1, true, %s);
-assert.equal(loadedNet(1), '', 'stock unloads the deck');
-assert.equal(props['/Engine/Mixer/Channel1/RequestLineIn'].value, 0, 'no request on this path');
-advance(2000);
-menu(1, false);
-advance(4000);
-assert.equal(loadedNet(1), N1, 'the same track is back');
-assert.equal(loads.length, 1);
-assert.ok(Math.abs(posS(1) - 24) < 0.05, 'at the kept position: ' + posS(1));
-assert.equal(d1('PlayState').state, false, 'never plays by itself');
-assert.deepEqual(logs, ['EngineX line keep: deck 1 restored Artist - One.wav at 0:24, paused']);
-""" % line_first)
-
-    def test_prime4_restores_once_when_both_request_and_line_are_off(self):
-        # PRIME 4 / 4+: the request and Line both change for one switch. One entry per deck: one capture, one load, and
-        # only once the channel has left LINE (Line can fall after the request).
+    def test_slow_switch_time_lookup_keeps_its_proof(self):
+        # Review 49d5e4e5 #2: the lookup at the switch is slow; the channel is back before it answers. Its answer (two
+        # drives held the path then) decides, not the second lookup, which would find one file after a drive was pulled.
         self.run_node(r"""
+delete files[N1];
+delays = [2000];                // the switch-time lookup answers after 2 s
 request(1, 1);
-assert.equal(props['/Engine/Mixer/Channel1/Line'].state, true);
-assert.equal(xhrs.length, 1, 'one capture for the two rising properties');
-advance(2000);
-lineFollows = false;
-request(1, 0);                  // the request is off, Line is still on: the channel is still on LINE
-advance(3000);
-assert.equal(loads.length, 0, 'nothing loads while Line is on');
+advance(300);
+file(N1, P1);                   // one drive pulled: the path is one file now
+request(1, 0);
+advance(5000);
+assert.equal(loads.length, 0, 'never loaded on the later lookup alone');
 assert.equal(loadedNet(1), '');
-line(1, false);
-advance(4000);
-assert.equal(loadedNet(1), N1);
-assert.equal(loads.length, 1, 'loaded once');
-assert.ok(Math.abs(posS(1) - 24) < 0.05, 'at the kept position: ' + posS(1));
-assert.deepEqual(logs, ['EngineX line keep: deck 1 restored Artist - One.wav at 0:24, paused']);
+assert.deepEqual(logs, ['EngineX line keep: deck 1 not restored: Artist - One.wav was not one file on this unit at the switch (not found, or on two drives)']);
+assert.equal(xhrs.filter(x => x.aborted).length, 0, 'the switch-time lookup is never cut off');
 """)
 
-    def test_line_on_again_before_the_request_falls_keeps_waiting(self):
-        # Line alone keeps the channel on LINE: a request that falls while Line is on, then rises again, is one stay.
+    def test_slow_switch_time_lookup_that_proves_the_file_restores(self):
         self.run_node(r"""
-lineFollows = false;
-menu(1, true);
-advance(1000);
-request(1, 1); advance(500); request(1, 0);
-advance(3000);
-assert.equal(loads.length, 0, 'still on LINE through Line');
-menu(1, false);
-advance(4000);
+delays = [2000];
+request(1, 1);
+advance(300);
+request(1, 0);
+advance(5000);
 assert.equal(loadedNet(1), N1);
 assert.equal(loads.length, 1);
 assert.ok(Math.abs(posS(1) - 24) < 0.05);
@@ -27987,9 +27996,89 @@ assert.ok(Math.abs(posS(1) - 24) < 0.05, 'at the kept position: ' + posS(1));
 assert.equal(d1('PlayState').state, false);
 assert.equal(Object.keys(scLineKeepDeck).length, 0, 'nothing left pending');
 assert.equal(timerOn, false);
+assert.equal(overlap, 0, 'never a second load while one is out');
 assert.ok(logs.every(l => l.startsWith('EngineX line keep: deck 1 restored')), logs.join('\n'));
 assert.ok(xhrs.filter(x => x.readyState === 1 && !x.aborted).length === 0, 'no request left open');
 """)
+
+    def test_fifty_fast_toggles_with_engine_cancelling_loads(self):
+        # A switch to LINE while Engine is still loading our track cancels that load (it never lands).
+        self.run_node(r"""
+cancelOnRise = true;
+for (let i = 0; i < 50; i++) { request(1, 1); advance(30 + (i % 7) * 40); request(1, 0); advance(20 + (i % 5) * 70); }
+advance(6000);
+assert.equal(loadedNet(1), N1);
+assert.ok(Math.abs(posS(1) - 24) < 0.05, 'at the kept position: ' + posS(1));
+assert.equal(overlap, 0, 'never a second load while one is out');
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+""")
+
+    def test_slow_load_is_never_doubled(self):
+        # A big file on a slow stick: Engine takes 6 s to load it. No second load is asked for meanwhile.
+        self.run_node(r"""
+loadMs = 6000;
+request(1, 1); advance(1000); request(1, 0);
+advance(10000);
+assert.equal(loads.length, 1, 'one load: ' + loads.length);
+assert.equal(overlap, 0);
+assert.equal(loadedNet(1), N1);
+assert.ok(Math.abs(posS(1) - 24) < 0.05);
+assert.deepEqual(logs, [%s]);
+""" % self.RESTORED)
+
+    def test_load_cancelled_by_a_new_switch_is_asked_again(self):
+        # Back to LINE while Engine loads ours: Engine's unload cancels it. On the next return a new load goes out once
+        # Engine shows the first one ended, not on a timer that could double it.
+        self.run_node(r"""
+cancelOnRise = true; loadMs = 800;
+request(1, 1); advance(1000);
+request(1, 0); advance(200);            // our load is out, Engine is loading it
+request(1, 1); advance(150);            // cancelled by the switch
+request(1, 0);
+advance(2400);
+assert.equal(loadedNet(1), N1, 'back within 2.4 s of the return');
+assert.ok(Math.abs(posS(1) - 24) < 0.05);
+assert.equal(loads.length, 2);
+assert.equal(overlap, 0);
+""")
+
+    def test_late_analysis_moving_the_deck_to_its_cue_is_put_back(self):
+        # PRIME 4 G2 sandbox: each load is analysed again; when that ends after the restore, Engine moves the paused deck
+        # to its cue (0:00). The keeper holds the kept position until the analysis is done.
+        self.run_node(r"""
+const an = props['/Engine/Deck1/Track/SongAnalyzed'];
+request(1, 1); advance(1000);
+an.state = false;
+request(1, 0);
+advance(3000);                  // landed, seeked, analysis still running
+assert.ok(Math.abs(posS(1) - 24) < 0.05);
+engineQueue.push([clock + 3000, () => { an.state = true; d1('Track/TrackPosition').unnormalized = 0 }]); // analysis ends: to the cue
+advance(6000);
+assert.ok(Math.abs(posS(1) - 24) < 0.05, 'put back after the analysis: ' + posS(1));
+assert.equal(d1('PlayState').state, false);
+assert.equal(loads.length, 1);
+assert.deepEqual(logs, [%s]);
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+""" % self.RESTORED)
+
+    def test_dj_taking_the_deck_ends_the_wait_for_the_analysis(self):
+        # While the keeper waits for the analysis, the DJ presses play: the deck is the DJ's, never paused or moved again.
+        self.run_node(r"""
+const an = props['/Engine/Deck1/Track/SongAnalyzed'];
+request(1, 1); advance(1000);
+an.state = false;
+request(1, 0);
+advance(2000);
+d1('PlayState').state = true;   // the DJ plays it
+advance(500);
+d1('Track/TrackPosition').unnormalized = 26 * 44100;
+an.state = true;
+advance(3000);
+assert.equal(d1('PlayState').state, true, 'still playing');
+assert.ok(Math.abs(posS(1) - 26) < 0.05, 'not moved: ' + posS(1));
+assert.deepEqual(logs, [%s]);
+assert.equal(Object.keys(scLineKeepDeck).length, 0);
+""" % self.RESTORED)
 
     def test_on_line_again_while_loading_keeps_the_track(self):
         self.run_node(r"""
@@ -27997,18 +28086,17 @@ request(1, 1);
 advance(1000);
 request(1, 0);
 advance(100);           // asked, the load not landed yet
-request(1, 1);          // back to LINE
+request(1, 1);          // back to LINE; this Engine keeps loading
 advance(4000);          // the load lands while on LINE
 request(1, 0);
 advance(4000);
 assert.equal(loadedNet(1), N1);
 assert.ok(Math.abs(posS(1) - 24) < 0.05, 'at the kept position: ' + posS(1));
 assert.equal(d1('PlayState').state, false);
+assert.equal(loads.length, 1);
 """)
 
     def test_library_on_screen_stays_on_screen(self):
-        # The PRIME 4 / 4+ screen shows the library most of the time: the track comes back at once and the library,
-        # which Engine's load of a file leaves, is shown again.
         self.run_node(r"""
 props['/GUI/ShowBrowseView'].state = true;
 request(1, 1);
@@ -28018,14 +28106,14 @@ advance(4000);
 assert.equal(loadedNet(1), N1);
 assert.ok(Math.abs(posS(1) - 24) < 0.05);
 assert.equal(props['/GUI/ShowBrowseView'].state, true, 'the library is on screen again');
-assert.deepEqual(logs, ['EngineX line keep: deck 1 restored Artist - One.wav at 0:24, paused']);
-props['/GUI/ShowBrowseView'].state = false; // without the library on screen it stays closed
+assert.deepEqual(logs, [%s]);
+props['/GUI/ShowBrowseView'].state = false;
 request(1, 1); advance(500); request(1, 0); advance(4000);
 assert.equal(loadedNet(1), N1);
 assert.equal(props['/GUI/ShowBrowseView'].state, false);
-""")
+""" % self.RESTORED)
 
-    def test_open_dialog_waits_once(self):
+    def test_open_dialog_waits_briefly(self):
         self.run_node(r"""
 request(1, 1);
 advance(1000);
@@ -28038,20 +28126,35 @@ root.dialogOpen = false;
 advance(4000);
 assert.equal(loadedNet(1), N1);
 assert.ok(Math.abs(posS(1) - 24) < 0.05);
-assert.deepEqual(logs, ['EngineX line keep: deck 1 waits for the open dialog',
-                        'EngineX line keep: deck 1 restored Artist - One.wav at 0:24, paused']);
+assert.deepEqual(logs, ['EngineX line keep: deck 1 waits for the open dialog', %s]);
+""" % self.RESTORED)
+
+    def test_dialog_open_too_long_drops_the_restore(self):
+        # Review 49d5e4e5 #3: a dialog left open for minutes must not trigger a restore at an unrelated moment later.
+        self.run_node(r"""
+request(1, 1);
+advance(1000);
+root.dialogOpen = true;
+request(1, 0);
+advance(60000);
+root.dialogOpen = false;
+advance(10000);
+assert.equal(loads.length, 0, 'no late load');
+assert.equal(loadedNet(1), '');
+assert.equal(Object.keys(scLineKeepDeck).length, 0, 'nothing left pending');
+assert.deepEqual(logs, ['EngineX line keep: deck 1 waits for the open dialog', 'EngineX line keep: deck 1 not restored: a dialog stayed open']);
 """)
 
     def test_no_stream_sync_says_so(self):
         self.run_node(r"""
-XMLHttpRequest.prototype.answer = function() { this.readyState = 4; this.status = 0; if (this.onreadystatechange) this.onreadystatechange() };
+silent = true;
 request(1, 1);
 advance(1000);
 request(1, 0);
-advance(3000);
+advance(6000);
 assert.equal(loadedNet(1), '');
 assert.equal(loads.length, 0);
-assert.deepEqual(logs, ['EngineX line keep: deck 1 not restored: stream-sync did not answer']);
+assert.deepEqual(logs, ['EngineX line keep: deck 1 not restored: stream-sync did not answer at the switch']);
 """)
 
     def test_bluetooth_and_other_unloads_are_not_touched(self):
@@ -28078,21 +28181,97 @@ assert.deepEqual(logs, ['EngineX line keep: deck 2 123 is not a file on this uni
                         'EngineX line keep: deck 3 Peer.wav is another unit\'s track, not kept']);
 """)
 
+    def test_mixer_menu_line_in_brings_the_track_back(self):
+        # SC LIVE 4 / PRIME 4 G2 (real JP21 and JP24 Engines): "Line In" in the Mixer menu sets Line and unloads the deck
+        # without RequestLineIn; back on "Engine" Line clears.
+        for b in ("JP21", "JP24"):
+            for line_first in ("false", "true"):
+                with self.subTest(board=b, line_first=line_first):
+                    self.run_node(r"""
+board('%s');
+menu(1, true, %s);
+assert.equal(loadedNet(1), '', 'stock unloads the deck');
+advance(2000);
+menu(1, false);
+advance(4000);
+assert.equal(loadedNet(1), N1, 'the same track is back');
+assert.equal(loads.length, 1);
+assert.ok(Math.abs(posS(1) - 24) < 0.05, 'at the kept position: ' + posS(1));
+assert.equal(d1('PlayState').state, false, 'never plays by itself');
+assert.deepEqual(logs, [%s]);
+""" % (b, line_first, self.RESTORED))
+
+    def test_prime4_follows_the_switch_request_only(self):
+        # PRIME 4 / 4+: Line follows the request but is not this board's signal: the return is the request's.
+        for b in ("JC11", "JC11S"):
+            with self.subTest(board=b):
+                self.run_node(r"""
+board('%s');
+request(1, 1);
+assert.equal(xhrs.length, 1, 'one switch-time lookup');
+advance(2000);
+lineFollows = false;
+request(1, 0);                  // Line is still on: not this board's signal
+advance(4000);
+assert.equal(loadedNet(1), N1);
+assert.equal(loads.length, 1, 'loaded once');
+assert.ok(Math.abs(posS(1) - 24) < 0.05);
+line(1, false); advance(2000);
+assert.equal(loads.length, 1, 'Line falling later changes nothing');
+assert.deepEqual(logs, [%s]);
+""" % (b, self.RESTORED))
+
+    def test_line_alone_is_not_a_switch_on_prime4_or_other_boards(self):
+        # Review 49d5e4e5: the Line signal only where it is the Mixer menu's "Line In"; never on other boards.
+        for b in ("JC11S", "NH08", "JP07"):
+            with self.subTest(board=b):
+                self.run_node(r"""
+board('%s');
+menu(1, true);                  // Line on with an unload, as the menu path would do
+advance(1000);
+menu(1, false);
+advance(4000);
+assert.equal(xhrs.length, 0, 'the keeper never starts');
+assert.equal(loads.length, 0);
+assert.deepEqual(logs, []);
+""" % b)
+
+    def test_request_alone_is_not_a_switch_on_menu_boards(self):
+        # RequestLineIn only on the boards whose source switch writes it (JC11, JC11S).
+        for b in ("JP21", "JP24", "NH08"):
+            with self.subTest(board=b):
+                self.run_node(r"""
+board('%s');
+lineFollows = false;
+request(1, 1);
+advance(1000);
+request(1, 0);
+advance(4000);
+assert.equal(xhrs.length, 0, 'the keeper never starts');
+assert.equal(loads.length, 0);
+assert.deepEqual(logs, []);
+""" % b)
+
     def test_wiring(self):
         main = bp.SERVICES_MAIN
+        self.assertIn('readonly property bool scLineKeepSwitchBoard: ["JC11", "JC11S"].indexOf(scBoard) >= 0', main)
+        self.assertIn('readonly property bool scLineKeepMenuBoard: ["JP21", "JP24"].indexOf(scBoard) >= 0', main)
         for ch in range(1, 5):
-            self.assertIn('Connections { target: root.scTr("/Engine/Mixer/Channel%d/RequestLineIn"); ignoreUnknownSignals: true; '
-                          'function onValueChanged() { root.scLineKeepRequest(%d, Date.now()) } }' % (ch, ch), main)
-            self.assertIn('Connections { target: root.scTr("/Engine/Mixer/Channel%d/Line"); ignoreUnknownSignals: true; '
-                          'function onStateChanged() { root.scLineKeepRequest(%d, Date.now()) } }' % (ch, ch), main)
-            self.assertIn('root.scTr("/Engine/Deck%d/Track/SongLoaded") : null; ignoreUnknownSignals: true; '
-                          'function onStateChanged() { root.scLineKeepSong(%d, Date.now()) } }' % (ch, ch), main)
+            self.assertIn('Connections { target: root.scLineKeepSwitchBoard ? root.scTr("/Engine/Mixer/Channel%d/RequestLineIn") : null; '
+                          'ignoreUnknownSignals: true; function onValueChanged() { root.scLineKeepRequest(%d, Date.now()) } }' % (ch, ch), main)
+            self.assertIn('Connections { target: root.scLineKeepMenuBoard ? root.scTr("/Engine/Mixer/Channel%d/Line") : null; '
+                          'ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepRequest(%d, Date.now()) } }' % (ch, ch), main)
+            self.assertIn('Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck%d/Track/SongLoaded") : null; '
+                          'ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepSong(%d, Date.now()) } }' % (ch, ch), main)
+            self.assertIn('Connections { target: root.scLineKeepSwitchBoard || root.scLineKeepMenuBoard ? root.scTr("/Engine/Deck%d/Track/SongLoading") : null; '
+                          'ignoreUnknownSignals: true; function onStateChanged() { root.scLineKeepLoadingChanged(%d) } }' % (ch, ch), main)
         self.assertIn('"http://127.0.0.1:8080/v1/enginex/line-keep?net=" + encodeURIComponent(e.net)', main)
         self.assertIn('root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d)', PrimeGoTidalQRTest.function(main, "scLineKeepLoad"))
-        # Bluetooth's deck assignment stays as #339 left it: the keeper never writes it.
+        # Bluetooth's deck assignment stays as #339 left it: the keeper never writes it, nor the two LINE properties.
         for n in self.NAMES:
-            self.assertNotIn("Bluetooth", PrimeGoTidalQRTest.function(main, n))
-
+            body = PrimeGoTidalQRTest.function(main, n)
+            self.assertNotIn("Bluetooth", body)
+            self.assertNotRegex(body, r"\b(r|l)\.(value|state)\s*=[^=]")
 
 if __name__ == "__main__":
     unittest.main()
