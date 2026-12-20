@@ -342,7 +342,7 @@ func applyPendingTraktorSTM(ctx context.Context, root string, queued []PendingTr
 	if OpenElsewhere(p) != 0 {
 		return 0, queued, nil
 	}
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: p}).String()+"?_pragma=busy_timeout(5000)")
+	db, err := openLibraryFileRW(ctx, root, STMFile, "_pragma=busy_timeout(5000)") // ApplyPending holds the volume
 	if err != nil {
 		return 0, queued, err
 	}
