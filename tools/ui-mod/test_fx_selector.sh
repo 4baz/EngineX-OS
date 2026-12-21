@@ -21,6 +21,10 @@ arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 \
     "$repo/tools/ui-mod/test_flanger_scope.c" -ldl -lpthread -lm -o "$work/test_flanger_scope"
 "$work/test_flanger_scope" > "$work/test_flanger_scope.log" 2>&1
 echo "test_flanger_scope armhf PASS"
+arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 \
+    "$repo/tools/ui-mod/test_px_phase_bands.c" -ldl -lpthread -lm -o "$work/test_px_phase_bands"
+"$work/test_px_phase_bands" > "$work/test_px_phase_bands.log" 2>&1
+echo "test_px_phase_bands armhf PASS"
 arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror "$repo/tools/ui-mod/test_color_fx_hook.c" -ldl -lpthread -lm -o "$work/test_color_fx_hook"
 "$work/test_color_fx_hook" > "$work/test_color_fx_hook.log" 2>&1
 echo "test_color_fx_hook armhf PASS"
