@@ -3495,6 +3495,86 @@ assert.strictEqual(sent, 1);
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_djfx_select_knob_and_select_rebind_late_px_properties_issue518(self):
+        # #518: on SC LIVE 4 (JP21), the controller assignment engine can instantiate
+        # DJFxSelectKnob.qml and DJFxSelect.qml before EmbeddedMain creates
+        # /GUI/Scripted/EngineXFx<unit>{Ready,Index} and EngineXFxHide{Lo,Hi,N}.
+        # One-shot readonly lookups stay null forever, causing scFxCanUse() to
+        # return false and the physical FX Select knob to skip all PX effects.
+        self.assertNotIn("readonly property var scFxReady:", bp.FX_KNOB)
+        self.assertIn("if (!scFxReady || !scFxReady.translator) scFxReady = Planck.getProperty(scFxBus + \"Ready\")", bp.FX_KNOB)
+        self.assertNotIn("readonly property var scFxHideLo:", bp.FX_KNOB)
+        self.assertIn("function scFxHideRefresh()", bp.FX_KNOB)
+        self.assertIn("function scFxHideSteps(cur, dir) {\n                scFxHideRefresh()", bp.FX_KNOB)
+
+        sel_rel = "ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"
+        sel_patch = "\n".join(new for _old, new in bp.edits(False)[sel_rel])
+        self.assertNotIn("readonly property var scPxProp:", sel_patch)
+        self.assertIn('property var scPxProp: Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")', sel_patch)
+        self.assertIn("running: !(scPxProp && scPxProp.translator)", sel_patch)
+
+        script = """
+const assert = require('assert');
+const props = {};
+const Planck = {
+  getProperty(path) { return props[path] || { translator: null }; },
+  createProperty(name, state, value = 0) {
+    props['/GUI/Scripted/' + name] = { translator: { state, value } };
+  },
+};
+const scFxBus = '/GUI/Scripted/EngineXFx3';
+let scFxReady = Planck.getProperty(scFxBus + 'Ready');
+function scFxCanUse() {
+  if (!scFxReady || !scFxReady.translator) scFxReady = Planck.getProperty(scFxBus + 'Ready');
+  const ready = scFxReady && scFxReady.translator;
+  const plus = ready ? Planck.getProperty(scFxBus + 'Plus') : null;
+  const minus = ready ? Planck.getProperty(scFxBus + 'Minus') : null;
+  const accept = ready ? Planck.getProperty(scFxBus + 'Accept') : null;
+  return !!(ready && ready.state && plus && plus.translator &&
+      minus && minus.translator && accept && accept.translator);
+}
+let scFxHideLo = Planck.getProperty('/GUI/Scripted/EngineXFxHideLo');
+let scFxHideHi = Planck.getProperty('/GUI/Scripted/EngineXFxHideHi');
+let scFxHideN = Planck.getProperty('/GUI/Scripted/EngineXFxHideN');
+function scFxHideRefresh() {
+  if (!scFxHideLo || !scFxHideLo.translator) scFxHideLo = Planck.getProperty('/GUI/Scripted/EngineXFxHideLo');
+  if (!scFxHideHi || !scFxHideHi.translator) scFxHideHi = Planck.getProperty('/GUI/Scripted/EngineXFxHideHi');
+  if (!scFxHideN || !scFxHideN.translator) scFxHideN = Planck.getProperty('/GUI/Scripted/EngineXFxHideN');
+}
+function scFxHideWord(p) { return p && p.translator ? Math.round(p.translator.value * 65536) : 0; }
+function scFxHideSteps(cur, dir) {
+  scFxHideRefresh();
+  const lo = scFxHideWord(scFxHideLo), hi = scFxHideWord(scFxHideHi);
+  const n = scFxHideN && scFxHideN.translator ? Math.round(scFxHideN.translator.value * 64) : 0;
+  if ((!lo && !hi) || !(n > 0) || !isFinite(cur)) return 1;
+  for (let i = cur + dir, s = 1; i >= 0 && i < n; i += dir, ++s)
+    if (!((i < 16 ? lo >> i : hi >> (i - 16)) & 1)) return s;
+  return 0;
+}
+let scPxProp = Planck.getProperty('/GUI/Scripted/EngineXFx3Index');
+const scPxIndex = () => (scPxProp && scPxProp.translator && scPxProp.translator.value > 0 ? Math.round(scPxProp.translator.value * 32.0) - 1 : -1);
+
+assert.strictEqual(scFxCanUse(), false, 'before EmbeddedMain creates properties, scFxCanUse is false');
+assert.strictEqual(scFxHideSteps(0, 1), 1, 'before hide properties exist, scFxHideSteps falls back to 1');
+assert.strictEqual(scPxIndex(), -1, 'before Index property exists, scPxIndex is -1');
+
+Planck.createProperty('EngineXFx3Ready', true);
+Planck.createProperty('EngineXFx3Plus', false);
+Planck.createProperty('EngineXFx3Minus', false);
+Planck.createProperty('EngineXFx3Accept', false);
+Planck.createProperty('EngineXFxHideLo', false, 2 / 65536); // hide index 1
+Planck.createProperty('EngineXFxHideHi', false, 0);
+Planck.createProperty('EngineXFxHideN', false, 4 / 64);
+Planck.createProperty('EngineXFx3Index', false, 31 / 32.0); // Space (PX) at index 30
+
+assert.strictEqual(scFxCanUse(), true, 'once EmbeddedMain creates properties, scFxCanUse must refresh and return true');
+assert.strictEqual(scFxHideSteps(0, 1), 2, 'scFxHideSteps must refresh late hide properties and skip hidden index 1');
+scPxProp = Planck.getProperty('/GUI/Scripted/EngineXFx3Index');
+assert.strictEqual(scPxIndex(), 30, 'once DJFxSelect timer rebinds scPxProp, scPxIndex resolves to 30');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_jp21_fx_led_replay_matches_real_engine_load_sequence_issue481(self):
         main = bp.SERVICES_MAIN
         clear = extract_qml_js_block(main, "function scClearLoadedFx(")

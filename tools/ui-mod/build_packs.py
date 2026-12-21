@@ -850,23 +850,33 @@ FX_KNOB = r'''
             readonly property int scFxUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : (scFxIsSharedSingle ? 3 : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1))
             readonly property bool scFxIsPrimary: !scFxIsSharedSingle || index === 0
             readonly property string scFxBus: "/GUI/Scripted/EngineXFx" + scFxUnit
-            readonly property var scFxReady: Planck.getProperty(scFxBus + "Ready")
+            property var scFxReady: Planck.getProperty(scFxBus + "Ready")
             property bool scFxPushOwned: false
             function scFxCanUse() {
+                if (!scFxReady || !scFxReady.translator) scFxReady = Planck.getProperty(scFxBus + "Ready")
                 const ready = scFxReady && scFxReady.translator
-                return ready && ready.state && Planck.getProperty(scFxBus + "Plus").translator &&
-                    Planck.getProperty(scFxBus + "Minus").translator && Planck.getProperty(scFxBus + "Accept").translator
+                const plus = ready ? Planck.getProperty(scFxBus + "Plus") : null
+                const minus = ready ? Planck.getProperty(scFxBus + "Minus") : null
+                const accept = ready ? Planck.getProperty(scFxBus + "Accept") : null
+                return !!(ready && ready.state && plus && plus.translator &&
+                    minus && minus.translator && accept && accept.translator)
             }
             function scFxAction(suffix) { if (scFxIsPrimary) Planck.getProperty(scFxBus + suffix).translator.state = true }
             // #509: hidden Beat FX, published by the GUI (root.scBeatFxPublish) in Engine's effect order.
-            readonly property var scFxHideLo: Planck.getProperty("/GUI/Scripted/EngineXFxHideLo")
-            readonly property var scFxHideHi: Planck.getProperty("/GUI/Scripted/EngineXFxHideHi")
-            readonly property var scFxHideN: Planck.getProperty("/GUI/Scripted/EngineXFxHideN")
+            property var scFxHideLo: Planck.getProperty("/GUI/Scripted/EngineXFxHideLo")
+            property var scFxHideHi: Planck.getProperty("/GUI/Scripted/EngineXFxHideHi")
+            property var scFxHideN: Planck.getProperty("/GUI/Scripted/EngineXFxHideN")
+            function scFxHideRefresh() {
+                if (!scFxHideLo || !scFxHideLo.translator) scFxHideLo = Planck.getProperty("/GUI/Scripted/EngineXFxHideLo")
+                if (!scFxHideHi || !scFxHideHi.translator) scFxHideHi = Planck.getProperty("/GUI/Scripted/EngineXFxHideHi")
+                if (!scFxHideN || !scFxHideN.translator) scFxHideN = Planck.getProperty("/GUI/Scripted/EngineXFxHideN")
+            }
             function scFxHideWord(p) { return p && p.translator ? Math.round(p.translator.value * 65536) : 0 }
-            function scFxHideActive() { return scFxHideWord(scFxHideLo) !== 0 || scFxHideWord(scFxHideHi) !== 0 }
+            function scFxHideActive() { scFxHideRefresh(); return scFxHideWord(scFxHideLo) !== 0 || scFxHideWord(scFxHideHi) !== 0 }
             // Entries to move from `cur` to the next shown effect `dir`-wards: 1 with nothing hidden (stock),
             // 0 with nothing shown further that way (stay, as at the stock list's end).
             function scFxHideSteps(cur, dir) {
+                scFxHideRefresh()
                 const lo = scFxHideWord(scFxHideLo), hi = scFxHideWord(scFxHideHi)
                 const n = scFxHideN && scFxHideN.translator ? Math.round(scFxHideN.translator.value * 64) : 0
                 if ((!lo && !hi) || !(n > 0) || !isFinite(cur)) return 1
@@ -23043,7 +23053,13 @@ def edits(dev: bool):
         ("import QtQuick 2.12", "import QtQuick 2.12\nimport Planck 1.0"),
         ("                readonly property string fxType: fxConfig.channel[modelData].fxType", """                readonly property bool scFxIsSharedSingle: !fxConfig.hasSendStyleEffects && !(typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasDualFx)
                 readonly property int scUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : (scFxIsSharedSingle ? 3 : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1))
-                readonly property var scPxProp: Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")
+                property var scPxProp: Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")
+                Timer {
+                    interval: 500
+                    repeat: true
+                    running: !(scPxProp && scPxProp.translator)
+                    onTriggered: scPxProp = Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")
+                }
                 readonly property int scPxIndex: scPxProp && scPxProp.translator && scPxProp.translator.value > 0 ? Math.round(scPxProp.translator.value * 32.0) - 1 : -1
                 readonly property var scAllNames: [
                     "ECHO", "ECHO OUT", "SWELL VERB", "DELAY", "FLANGER", "PHASER", "HOLD ECHO",
