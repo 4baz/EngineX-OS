@@ -8,6 +8,8 @@
 #   tools/stems/run-home-worker.sh --engine auto|torch|mlx # select the neural implementation
 #   tools/stems/run-home-worker.sh hpss                   # fast spectral split, numpy + scipy only
 #   tools/stems/run-home-worker.sh --with-tunnel [hpss]   # also launch domain-free Cloudflare Quick Tunnel
+#   tools/stems/run-home-worker.sh --high-quality          # also fetch htdemucs_ft (Demucs' four-model bag) so
+#                                                          # decks set to Stems quality High can use it
 #
 # Needs python3 and the enginex-stemsd binary (in PATH, next to this script, or
 # ENGINEX_STEMSD=/path).
@@ -21,6 +23,7 @@ backend=""
 engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_STEMS_OFFICIAL_BIN:-${ENGINEX_NATIVE_STEMS_BIN:-}}}
 engine_stems_pkg=${ENGINEX_ENGINE_STEMS_PACKAGE:-${ENGINEX_OFFICIAL_STEMS_PACKAGE:-}}
 switch_mode=0
+high_quality=${ENGINEX_STEMS_HIGH_QUALITY:-0}
 
 engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
 while [ "$#" -gt 0 ]; do
@@ -29,6 +32,7 @@ while [ "$#" -gt 0 ]; do
   case "$arg" in
     --with-tunnel|--tunnel) with_tunnel=1 ;;
     --switch) switch_mode=1 ;;
+    --high-quality) high_quality=1 ;;
     --backend) [ "$#" -gt 0 ] || { echo "missing value for --backend" >&2; exit 2; }; backend=$1; shift ;;
     --backend=*) backend=${arg#*=} ;;
     --engine-stems-bin|--official-bin) [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }; engine_stems_bin=$1; shift ;;
@@ -140,6 +144,17 @@ prepare_torch() {
   "$py" -c 'import demucs, torch, julius' 2>/dev/null || "$py" -m pip install -q demucs || return 1
   "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
 }
+# #507: High Stems quality is htdemucs_ft. Its weights (about 320 MB) come from the Demucs project's own download, as
+# htdemucs' do, and carry the same terms: the Demucs authors provide the pretrained weights for scientific use, not
+# under the code's MIT licence. EngineX never bundles them. They are fetched only when asked for, here, never by a
+# deck or during a render; enginex-stemsd offers High once they load offline.
+prepare_high() {
+  if [ "$1" = mlx ]; then
+    "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs_ft")'
+  else
+    "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs_ft")'
+  fi
+}
 prepared=
 if [ "$backend" != hpss ] && [ "$backend" != engine ]; then
   if [ "$is_apple_silicon" = 1 ] && [ "$engine" != torch ] && prepare_mlx; then
@@ -233,6 +248,13 @@ else
   echo "EngineX OS: LAN Stems worker starting (tip: pass --with-tunnel to also launch a domain-free Cloudflare Quick Tunnel)" >&2
 fi
 
+if [ "$high_quality" = 1 ] && [ -n "$prepared" ]; then
+  if prepare_high "$prepared"; then
+    echo "EngineX OS: High Stems quality (htdemucs_ft) is ready" >&2
+  else
+    echo "EngineX OS: High Stems quality (htdemucs_ft) could not be prepared on $prepared; decks get Standard" >&2
+  fi
+fi
 # One render at a time on a computer with 8 GB or less: two htdemucs sessions next to other work made an 8 GB Mac
 # mini swap and stall a render (#197 round 3). ENGINEX_STEMS_SESSIONS overrides; unknown memory keeps two.
 sessions=${ENGINEX_STEMS_SESSIONS:-}

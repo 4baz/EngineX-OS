@@ -205,6 +205,7 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting-group-title" data-i18n="groupPlayback"></div>
   <div class="setting"><div class="txt"><b data-i18n="quality"></b><span class="sub" data-i18n="qualitySub"></span></div><div class="seg" data-seg="quality"><button data-v="flac">FLAC</button><button data-v="320k">320 kbps</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
+  <div class="setting" id="stemsQualityRow"><div class="txt"><b data-i18n="stemsQuality"></b><span class="sub" data-i18n="stemsQualityHint"></span></div><select id="stemsQuality" data-i18n-aria="stemsQuality"><option value="standard" data-i18n="stemsQualityStandard"></option><option value="high" data-i18n="stemsQualityHigh"></option></select></div>
   <div class="setting" id="instantStemsRow"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span><span class="sub" id="instantStemsHint" data-i18n="sInstantStemsNeedExt" hidden></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><select id="deckLang" data-seg="lang" data-i18n-aria="deckLang"><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="es">Español</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="keyboardLayout"></b><span class="sub" data-i18n="keyboardLayoutSub"></span></div><div class="seg" data-seg="keyboardLayout"></div></div>
@@ -343,6 +344,10 @@ stemsTargetAuto:['Auto','自动','自動','Automático'],
 stemsTargetLan:['LAN Computer','局域网电脑','區域網路電腦','Ordenador LAN'],
 stemsTargetServer:['Server','服务器','伺服器','Servidor'],
 stemsTargetLocal:['On Deck','本机分轨','本機分軌','En reproductor'],
+stemsQuality:['Stems quality','分轨音质','分軌音質','Calidad de Stems'],
+stemsQualityHint:['High is cleaner but takes about four times as long and needs more memory on the computer. Only for a LAN Computer or Server that has it; others use Standard.','高音质更干净，但耗时约四倍，电脑也需要更多内存。仅用于已安装它的局域网电脑或服务器，其他情况使用标准。','高音質更乾淨，但耗時約四倍，電腦也需要更多記憶體。僅用於已安裝它的區域網路電腦或伺服器，其他情況使用標準。','Alta es más limpia, pero tarda unas cuatro veces más y necesita más memoria en el ordenador. Solo para un ordenador LAN o servidor que la tenga; los demás usan Estándar.'],
+stemsQualityStandard:['Standard','标准','標準','Estándar'],
+stemsQualityHigh:['High','高','高','Alta'],
 tInstantStems:['Real-time Stems (Instant)','实时 Stems 分轨（滑块即听）','即時 Stems 分軌（滑桿即聽）','Stems en tiempo real (Instantáneo)'],
 sInstantStemsNeedExt:['Requires an online external neural realtime renderer (LAN Computer or Server); never runs on the deck CPU.','需要在线的外部神经网络实时渲染器（局域网电脑或服务器）；绝不占用碟机本机 CPU。','需要線上的外部神經網路即時算繪器（區域網路電腦或伺服器）；絕不佔用碟機本機 CPU。','Requiere un renderizador neuronal externo en tiempo real en línea (ordenador LAN o servidor); nunca se ejecuta en la CPU del deck.'],
 sInstantStemsReady:['External realtime neural renderer ready: {0} ({1}). Toggle on to separate tracks on the fly as you scrub.','外部实时神经网络渲染器就绪：{0}（{1}）。开启后可在拖动播放条时实时分离音轨。','外部即時神經網路算繪器就緒：{0}（{1}）。開啟後可在拖動播放條時即時分離音軌。','Renderizador neuronal externo en tiempo real listo: {0} ({1}). Actívalo para separar pistas al instante al desplazarte.'],
@@ -1096,6 +1101,7 @@ function tgBackfillShow(st){const active=st.state==='scanning'||st.state==='runn
 async function tgBackfillRefresh(){const active=tgBackfillShow(await api('trackgain/backfill'));clearTimeout(tgPoll);if(active)tgPoll=setTimeout(()=>tgBackfillRefresh().catch(()=>{}),1500)}
 $('tgBackfillBtn').onclick=()=>action(async()=>{const active=$('tgBackfillBtn').dataset.active==='1';tgBackfillShow(await api('trackgain/backfill',{method:active?'DELETE':'POST'}));await tgBackfillRefresh()});
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
+$('stemsQuality').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsQuality:$('stemsQuality').value}),{method:'POST'}))});
 $('instantStems').onchange=()=>{const el=$('instantStems'),next=el.checked;el.disabled=true;action(async()=>{try{await setInstantStems(next)}finally{await refreshInstantStems().catch(()=>{})}})};
 $('analyzer').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({analyzer:$('analyzer').value}),{method:'POST'}))});
 function perfDialog(pm,restart){return new Promise(resolve=>{const d=$('perfDlg');const K={club:['perfAskClub','perfBodyClub'],minimal:['perfAskMinimal','perfBodyMinimal'],ultra:['perfAskUltra','perfBodyUltra']}[pm];const warn=!!K;
@@ -1251,6 +1257,7 @@ function showUI(v){lastUI=v;
  const tg=k=>document.querySelector('[data-toggle="'+k+'"]');
  setVal('spotifySource',v.spotifySource||'auto');
  setVal('stemsTarget',v.stemsTarget||'official');
+ setVal('stemsQuality',v.stemsQuality==='high'?'high':'standard');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  setVal('performanceMode',v.performanceMode||'standard');
  {const lv={club:'perfLvlClub',minimal:'perfLvlMinimal',ultra:'perfLvlUltra'}[v.performanceMode];for(const e of document.querySelectorAll('[data-paused]')){e.hidden=!lv;e.textContent=lv?t('perfPaused',t(lv)):''}}
@@ -1258,6 +1265,7 @@ function showUI(v){lastUI=v;
  const caps=v.capabilities||{},off=Array.isArray(v.featuresOff)?v.featuresOff:[];
  const tgHas=caps.trackGain!==false&&!off.includes('track-gain');tgLive=v.trackGainLive!==false;$('trackGain').closest('.setting').hidden=!tgHas;$('tgBackfillBtn').closest('.setting').hidden=!tgHas;document.querySelector('[data-toggle="loudnessOnDrive"]').closest('.setting').hidden=!tgHas;setVal('trackGain',v.trackGain||'off');if(tgHas&&tgFirst){tgFirst=false;tgBackfillRefresh().catch(()=>{})}
  $('stemsTarget').closest('.setting').hidden=caps.remoteStems===false;
+ $('stemsQualityRow').hidden=caps.remoteStems===false||v.stemsTarget==='local';
  $('instantStemsRow').hidden=caps.remoteStems===false;
  refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||!!v.player;

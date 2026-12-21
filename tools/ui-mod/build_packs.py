@@ -10148,18 +10148,29 @@ SERVICES_MAIN = """
 	// A player swipe is already confirmed. Pin its exact output before asking
 	// Engine to remove anything: on some players there is no tracksRemoved.
 	property var scRePreparing: null
+	// The server's check reads every Stems library on every drive: with two large drives it took 95 to 105 s. The deck
+	// waits while that request is still open (our own server answers it or drops it, and a dropped one ends here at
+	// once); it gives up only when the request has ended without an answer, or after scRePrepareMax. Each tick looks again.
+	readonly property int scRePrepareMax: 600000
 	Timer {
 		id: scRePrepareTimeout
 		interval: 15000
 		onTriggered: {
-			if (!root.scRePreparing) return
+			const p = root.scRePreparing
+			if (!p) return
+			if (p.xhr && p.xhr.readyState !== 4 && Date.now() - p.at < root.scRePrepareMax) {
+				scRePrepareTimeout.restart()
+				return
+			}
 			root.scRePreparing = null
+			// A request still open is ended: the server stops its check, and no late answer starts anything.
+			try { if (p.xhr && p.xhr.readyState !== 4) p.xhr.abort() } catch (e) {}
 			root.scReChanged("", false)
 		}
 	}
 	function scRePrepare(uid, render, pin) {
 		const action = render ? "recalculate" : "delete"
-		const pending = {uid: uid}
+		const pending = {uid: uid, at: Date.now(), xhr: null}
 		root.scRePreparing = pending
 		scRePrepareTimeout.restart()
 		const finish = function(req) {
@@ -10185,6 +10196,7 @@ SERVICES_MAIN = """
 		}
 		try {
 			const x = new XMLHttpRequest()
+			pending.xhr = x
 			x.open("POST", "http://127.0.0.1:8080/v1/enginex/stems/requests/player")
 			x.setRequestHeader("Content-Type", "application/json")
 			x.onreadystatechange = function() {
@@ -10650,7 +10662,8 @@ SERVICES_MAIN = """
 		const names = {htdemucs: "HTDemucs", engine: "Engine", hpss: "HPSS", stock: "Deck"}
 		if (!Object.prototype.hasOwnProperty.call(names, parts[0])) return ""
 		const name = names[parts[0]]
-		const model = parts.length > 1 ? parts.slice(1).join(":").slice(0, 10) : ""
+		// The model's own "htdemucs_" prefix is not repeated after the name: htdemucs_ft (the High quality) reads "HTDemucs ft".
+		const model = parts.length > 1 ? parts.slice(1).join(":").replace(/^htdemucs_/i, "").slice(0, 10) : ""
 		return scT(name) + (model ? " " + model : "")
 	}
 	// Engine asks before it removes a Stems file: confirmed only for the removal this flow itself started, once.

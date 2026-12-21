@@ -24,6 +24,7 @@ var copyUIEnums = map[string][]string{
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,
+	"stemsQuality":   uiStemsQualities,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
 	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
@@ -110,7 +111,7 @@ func copyUISupported(key, board string) bool {
 			return deviceCapabilities(deviceCompatible()).TrackGain
 		}
 		return c.TrackGain
-	case "stemsTarget":
+	case "stemsTarget", "stemsQuality":
 		return c.RemoteStems
 	}
 	return true
