@@ -268,7 +268,7 @@ Replied on 2026-12-21 (01:25-01:26 UTC) after publication, each reply naming `v5
 
 ## 8. Re-release `v5.4.0.4-r3`
 
-- **Published**: pending at the time of writing (new Release `v5.4.0.4-r3`, titled "EngineX OS 5.4.0.4 r3", marked Latest; the `v5.4.0.4` Release keeps its tag, gets the r3 files and a note at the top, and stays not Latest; `v5.4.0.4-r2` is left as it is).
+- **Published**: 2026-12-21 18:31:47 UTC on the maintainer's approval, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.4-r3>, titled "EngineX OS 5.4.0.4 r3", Latest; tag `v5.4.0.4-r3` = build commit `ead23b119b5588d875d3c1591b333c10b878e51c`. Checked after the upload: 23 assets, every asset digest equal to `SHA256SUMS.txt` (and to the two signature files' own SHA-256); the downloaded `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `RELEASE-TAG.txt` byte-identical to the build; `enginex-sign --verify --tag v5.4.0.4-r3` exit 0, and the same list under the tag `v5.4.0.5` refused (exit 1). `v5.4.0.4` (tag unchanged, `b0f3aa74d`) got the same 23 files with `--clobber` (same checks, all equal), a note at the top of its notes and is not Latest; `v5.4.0.4-r2` is unchanged. `releases/latest` = `v5.4.0.4-r3`; the 20 README download links answer 200.
 - **Why**: the maintainer approved r3 on 2026-12-21 (about 15:05 UTC) to ship the fixes that followed r2: #502 (r2's PX effects were silent on SC LIVE 4), #512, #451 part 2 / #513, #500, #509 part 1, #504, #505, #507, perf wave 2, the Deck language live switch and #516.
 - **Release tag**: `v5.4.0.4-r3` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.4`; a deck on `v5.4.0.4` or `v5.4.0.4-r2` sees `v5.4.0.4-r3` as newer, is not offered it again once installed, and still sees the next version).
 - **Build commit**: `ead23b119b5588d875d3c1591b333c10b878e51c` (`origin/release/5404-r3` when built, checked with `git ls-remote`), `git archive` into a fresh directory, `RELEASE_TAG=v5.4.0.4-r3` inside the remote build script right before `build-release.sh 5.4.0.4 … none …`, then `build-installer.sh` and `sign-release.sh`.
@@ -345,7 +345,7 @@ Regression checklist walk on the build commit's code, rows 782-794 (the rows add
 
 ### 8.6 Issues
 
-Commented after publication: #502, #512, #513, #500, #509, #504, #505, #507, #516.
+Commented after publication (2026-12-21): #502, #512, #500, #509, #504, #505 and #507 closed as done; #513 left open until the reporter confirms Stems on a Mixstream Pro Go; #516 (already closed) told the installer now asks again.
 
 ## Appendix A. Regression checklist walk, per row
 
