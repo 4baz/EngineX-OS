@@ -98,6 +98,20 @@
 
 ## What's New in 5.4.0.4
 
+### 5.4.0.4 r2
+
+Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
+
+- **rekordbox hot cues are back**: tracks from a freshly plugged rekordbox stick load with their hot cues again, and the overview waveform comes from the stick's rekordbox data again (fixes a 5.4.0.4 regression).
+- **Access code and QR code hidden**: `Settings → About / Update` shows the console access code and QR code only after a tap on **Tap to show**; they hide again on a second tap, when you leave the page, when the screen saver starts, or after a minute.
+- **SSH password on first-gen decks**: set a root password (only its hash is kept) or add a public key in the Web Console under **Remote & live → SSH access**; **Remove password** takes it away. A fresh install keeps SSH off until you add one.
+- **Big folders list at once again**, on decks signed in to no EngineX streaming service.
+- **4-deck view, deck header and screen saver**: stock text sizes for the 4-deck title and artist, no cut-off header text at `UI Scale` above 100 %, and the stock screen saver dims the whole screen.
+- **EQ/Stems badges are optional**: off by default; turn them on in `Profile → Playback → Show EQ/Stems Mode Badges`.
+- **A LINE switch keeps the deck's track** on PRIME 4 / PRIME 4+ (and `Line In` on SC LIVE 4 / PRIME 4 G2); **DVS on the all-in-ones** works on several decks at once and the Web Console shows the input and its level.
+- **PX effects on SC LIVE 4** play the selected effect, and a held Beat FX `Reverb` no longer crackles.
+- **More**: the opening film plays in full (hold the screen to skip), the deck language changes at once, the Web Console says when a setting applies in safe mode or on full storage, crash logs are kept, and Factory Reset on second-gen decks matches the stock reset.
+
 ### 5.4.0.4
 
 - **Tap waveform to preview**: turn on `Profile → Library → Tap waveform to preview` (off by default), then tap a track's waveform in any list to hear it from that point, even when the row is not selected.
@@ -106,7 +120,6 @@
 - **rekordbox grids & B2B sticks**: rekordbox Dynamic grids no longer make the BPM change on almost every beat, and constant-tempo grids load as one straight grid you can shift; while a freshly plugged rekordbox stick is being prepared, only that stick waits and the other drives and streaming stay usable.
 - **rekordbox playlists added after a re-export appear again**: a playlist you add in rekordbox (at the top level or inside a folder) and re-export now shows up on the deck in its original folders, instead of the old tree coming back as duplicate `Folder (rekordbox)` branches (fixes a 5.4.0.3 r5 regression).
 - **Track title and artist are back in the deck header**: fixes the 5.4.0.3 r5 bug that left only time, key and BPM in the header, often seen after changing `UI Scale` (fix by `@sklempert`).
-- **4-deck view: title and artist fit without overlapping**: in the 4-deck view the artist line sits under the title instead of over it, and no letter is cut off at the bottom (reported on PRIME 4 G2; the 2-deck view keeps its stock fonts).
 - **DVS decks without timecode leave the platter to you**: with a `DVS Deck` row on and no timecode coming in, the platter scratches and lets go as on stock again, and the MIXSTREAM PRO level meters follow their own decks (fixes a 5.4.0.3 r5 bug on all-in-ones).
 - **New startup animation**: a short film plays while the deck starts, ending on the EngineX logo.
 - **Color FX takes over at once**: on every mixer model the chosen Color FX starts the moment the knob leaves the centre, with no stock filter cutting in first; per-button rows now read `Filter Button`, `Echo Button` and so on.
