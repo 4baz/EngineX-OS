@@ -535,7 +535,7 @@ groupHardware:['Hardware output','硬件输出','硬體輸出','Salida de hardwa
 quality:['Streaming quality','流媒体音质','串流音質','Calidad de streaming'],
 qualitySub:['Applies immediately.','立即生效。','立即生效。','Se aplica al instante.'],
 deckLang:['Deck language','碟机界面语言','碟機介面語言','Idioma del deck'],
-deckLangSub:['Restarts Engine and stops playback.','重启 Engine 并停止播放。','重新啟動 Engine 並停止播放。','Reinicia Engine y detiene la reproducción.'],
+deckLangSub:['Switches live without restarting Engine. In Ultra mode, restarts Engine.','立即切换碟机界面，不重启 Engine。极速模式下会重启 Engine 并停止播放。','立即切換碟機介面，不重新啟動 Engine。極速模式下會重新啟動 Engine 並停止播放。','Cambia el deck al instante, sin reiniciar Engine. En modo Ultra reinicia Engine y detiene la reproducción.'],
 keyboardLayout:['Keyboard layout','键盘布局','鍵盤佈局','Disposición del teclado'],
 keyboardLayoutSub:['On-screen keyboard layout; extra layouts appear when their Mods are enabled','屏幕键盘布局；启用对应 Mod 后显示额外布局','螢幕鍵盤佈局；啟用對應 Mod 後顯示額外佈局','Disposición del teclado en pantalla; los diseños adicionales aparecen al activar sus Mods'],
 tEcho:['Fader Echo','推子回音','推桿回音','Fader Echo'],
@@ -1374,7 +1374,7 @@ for(let i=1;i<=4;i++){const k='dvsDeck'+i;$(k).onchange=()=>action(async()=>show
 const isPhonoMode=v=>v==='2mv'||v==='5mv'||v==='10mv'||v==='20mv';
 for(const key of ['phonoA','phonoB']){$(key).onchange=()=>{const el=$(key),prev=(lastUI&&lastUI[key])||'line',next=el.value;if(!isPhonoMode(prev)&&isPhonoMode(next)&&!confirm(t('phonoEnableAsk'))){el.value=prev;return}if(isPhonoMode(prev)&&!isPhonoMode(next)&&!confirm(t('phonoDisableAsk'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?'+key+'='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})}}
 for(const g of document.querySelectorAll('[data-seg]')){
-  const send=()=>action(async()=>{let value=g.matches('select')?g.value:g.querySelector('button.on')?.dataset.v;if(!value)return;let q=g.dataset.seg+'='+value;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
+  const send=()=>action(async()=>{let value=g.matches('select')?g.value:g.querySelector('button.on')?.dataset.v;if(!value)return;let q=g.dataset.seg+'='+value;if(g.dataset.seg==='lang'&&lastUI&&lastUI.performanceMode==='ultra'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
   if(g.matches('select'))g.onchange=send;else for(const b of g.querySelectorAll('button'))b.onclick=()=>{g.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');send()};
  }
 const kinds={internal:'kInternal',hd:'kHd',sd:'kSd',usb:'kUsb',drive:'kDrive'},gb=n=>(n/2**30).toFixed(1),DROP_RESERVE=256*1024*1024,DROP_EXTS=['.mp3','.flac','.wav','.aiff','.aif','.m4a','.aac','.ogg','.opus'];

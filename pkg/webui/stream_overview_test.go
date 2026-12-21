@@ -57,9 +57,13 @@ func writeTestWAV(t *testing.T, path string, secs int) {
 
 func TestStreamOverviewGatewayScope(t *testing.T) {
 	tmp := t.TempDir()
-	oldDir := streamOverviewDir
+	oldDir, oldPIDs := streamOverviewDir, engineAnalysers
 	streamOverviewDir = filepath.Join(tmp, "ov")
-	defer func() { streamOverviewDir = oldDir }()
+	engineAnalysers = func() []int { return nil }
+	defer func() {
+		streamOverviewDir = oldDir
+		engineAnalysers = oldPIDs
+	}()
 
 	wav := filepath.Join(tmp, "deezer.wav")
 	writeTestWAV(t, wav, 5)

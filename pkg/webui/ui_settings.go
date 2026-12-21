@@ -2064,9 +2064,11 @@ func canonicalStreamSortRole(name string) (string, bool) {
 	return "", false
 }
 
-// uiUpdate changes the settings named in the query string. A language only
-// takes effect when Engine starts, so restart=1 restarts it and also leaves
-// safe mode: the user has asked for the UI to be tried again.
+// uiUpdate changes the settings named in the query string. restart=1 restarts
+// Engine afterwards, for settings that take effect when Engine starts. A
+// language switches the deck live (the pack follows lang= through its UI
+// poll); only the Ultra pack bakes its language, so the console asks for a
+// restart there.
 func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if r.Body != nil && strings.Contains(r.Header.Get("Content-Type"), "application/json") {
