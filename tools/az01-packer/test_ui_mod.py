@@ -25458,7 +25458,8 @@ class Issue432Az04StemsUiGatesTest(unittest.TestCase):
                     self.assertIsNotNone(sl_m, "StemsList.qml active binding missing")
 
                     lib = (views / "ControlCenter/Tabs/Preferences/LibraryTabContent.qml").read_text()
-                    lib_m = re.search(r"StemsList \{\},\s*Text \{\s*visible:\s*([^\n]+)", lib)
+                    # The Text is the first EngineX row after stock's StemsList, inside its lazy run's column since perf wave 2 item 2.
+                    lib_m = re.search(r"StemsList \{\},\s*(?:Loader \{(?:(?!\bText \{).)*?ColumnLayout \{\s*spacing: [^\n]+\s*)?Text \{\s*visible:\s*([^\n]+)", lib, re.S)
                     self.assertIsNotNone(lib_m, "LibraryTabContent.qml LAN Stems Text visible binding missing")
                     self.assertIn("root.scLanStemsLine(root.scLanStemsInfo, root.scLang)", lib)
 
@@ -29668,6 +29669,407 @@ assert.deepEqual(written, []); // not while no one is choosing
         # The functions read the controller's names through `root`; `const` locals stand in for QML properties.
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class HiddenSpinnersRestTest(unittest.TestCase):
+    """perf-ui lane: the stock Spinner ran its turning animation whenever `running` was set, also while hidden. Every
+    track-list row, Playlists/Folder row and Wi-Fi row carries one with `running: true` that shows only on the rare
+    fetching or connecting row, so each row turned a hidden spinner every frame (qt.quick.dirty in the real-Engine
+    sandbox: 9 hidden Spinner transforms per frame on the Standard deck view). The animation now runs only while the
+    spinner can be seen."""
+
+    REL = bp.ROOT + "Items/Spinner.qml"
+    USERS = (  # stock rows whose hidden spinner has running: true
+        bp.ROOT + "Views/BrowseView/Components/Components/FetchMore.qml",
+        bp.ROOT + "Views/BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml",
+        bp.ROOT + "Views/WifiSelect/WifiListEntry.qml",
+    )
+
+    def test_the_spinner_animation_runs_only_while_visible(self):
+        fixes = bp.legacy_qml_fixes()
+        self.assertIn(self.REL, fixes)
+        self.assertEqual(fixes[self.REL], [(
+            "        duration: 1500\n        running: spinner.running\n",
+            "        duration: 1500\n        running: spinner.running && spinner.visible\n",
+        )])
+
+    def test_the_rows_keep_their_stock_spinner_lines(self):
+        # The fix is in the one shared component: the rows that use it (and their own tests) stay stock.
+        fixes = bp.legacy_qml_fixes()
+        for rel in self.USERS:
+            with self.subTest(rel=rel):
+                self.assertFalse(any("running:" in old for old, _ in fixes.get(rel, [])))
+
+    @unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+    def test_stock_spinner_patches_cleanly_and_rows_still_set_running_true(self):
+        stock = (LAB / "5.4.0/qrc" / self.REL).read_text()
+        text = stock
+        for old, new in bp.legacy_qml_fixes()[self.REL]:
+            text = bp.patch(text, old, new, self.REL)
+        anim = text[text.index("property NumberAnimation spinnerAnimation"):]
+        self.assertIn("running: spinner.running && spinner.visible", anim)
+        self.assertIn("loops: Animation.Infinite", anim)
+        # Only the animation's running line differs from stock.
+        self.assertEqual(text.replace("running: spinner.running && spinner.visible", "running: spinner.running"), stock)
+        for rel in self.USERS:
+            with self.subTest(rel=rel):
+                self.assertIn("running: true", (LAB / "5.4.0/qrc" / rel).read_text())
+
+
+class PerfWave2RestHiddenTest(unittest.TestCase):
+    """perf wave 2: with the Web Console switch "Rest the screen while the deck view is hidden" on (settings.conf
+    pause_hidden_waveforms, the default of test builds), the hook drops QQuickItem::update() for a hidden deck waveform the pack
+    marks (engine_ui_hook.c rest_hidden_drop, tested in test_rest_hidden_waveforms.c), the marked waveform asks for a frame the
+    moment it is shown, and a hidden UIKit BusyIndicator stops turning. In the real-Engine sandbox the eight hidden deck waveforms
+    dirtied every frame behind the browser, and one hidden BusyIndicator kept Qt's animation driver running from boot on; with
+    both the browser at rest drew no frame. Dropping the waveforms' position item from QML instead stopped the frames too, but
+    the first frame after the browser closed came ~0.7 s late and scrolled in, so nothing about the waveform is unbound.
+    With the switch off both behave as stock."""
+
+    SLIP = bp.ROOT + "Views/Common/Waveform/SlipWaveform.qml"
+    BUSY = "Skins/UIKit/Elements/BusyIndicator.qml"
+    HOOK = REPO / "tools/ui-mod/engine_ui_hook.c"
+    # The stock lines (two Waveforms in SlipWaveform.qml: the deck waveform and its slip copy).
+    FIXTURE = ("            Waveform {\n                id: originalWaveView\n"
+               "                positionItem: slipWaveform.positionItem\n                zoomItem: slipWaveform.zoomItem\n"
+               "            }\n            Waveform {\n                id: slipModeWaveView\n"
+               "                positionItem: slipWaveform.positionItem\n                zoomItem: slipWaveform.zoomItem\n            }\n")
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    # The stock SlipWaveform root lines rest_hidden_waveforms needs.
+    ROOT_FIXTURE = ("import Planck 1.0\nItem {\n    id: slipWaveform\n    property int deckIndex: 1\n"
+                    "    readonly property bool isRemoteDeck: false\n    readonly property real waveformZoom: 5\n"
+                    "    property bool songLoaded: true\n" + FIXTURE + "}\n")
+
+    def test_both_deck_waveforms_are_marked_and_redraw_when_shown_or_woken(self):
+        text = bp.rest_hidden_waveforms(self.ROOT_FIXTURE)
+        for block in text.split("Waveform {")[1:]:
+            lines = [l.strip() for l in block.split("}")[0].splitlines() if l.strip()]
+            self.assertIn("readonly property bool scRestWhileHidden: slipWaveform.scRestStill", lines)
+            self.assertIn("onVisibleChanged: if (visible) update()", lines)
+            self.assertIn("onScRestWhileHiddenChanged: if (!scRestWhileHidden) update()", lines)
+            # Position, zoom and everything else stay bound exactly as stock (unbinding them rebuilt the waveform).
+            self.assertIn("positionItem: slipWaveform.positionItem", lines)
+            self.assertIn("zoomItem: slipWaveform.zoomItem", lines)
+        self.assertEqual(text.count("property bool scRestWhileHidden"), 2)
+        # One stillness tracker on the SlipWaveform root, after both Waveforms (needs deckIndex, waveformZoom, songLoaded, isRemoteDeck).
+        self.assertEqual(text.count("property bool scRestStill: false"), 1)
+        self.assertGreater(text.index("property bool scRestStill"), text.rindex("Waveform {"))
+        # The hook looks for exactly this property name.
+        self.assertIn('#define SC_REST_MARK "scRestWhileHidden"', self.HOOK.read_text())
+        with self.assertRaises(ValueError):
+            bp.rest_hidden_waveforms(self.ROOT_FIXTURE.replace("positionItem: slipWaveform.positionItem\n", "positionItem: other\n", 1))
+        with self.assertRaises(ValueError):
+            bp.rest_hidden_waveforms(self.ROOT_FIXTURE.replace("id: slipWaveform\n", "id: other\n", 1))
+        with self.assertRaises(ValueError):
+            bp.rest_hidden_waveforms(self.ROOT_FIXTURE.replace("property bool songLoaded", "property bool loaded", 1))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_a_marked_waveform_asks_for_a_frame_when_shown_or_woken_only(self):
+        shown = bp.REST_WAVEFORM_RESUME[len("onVisibleChanged: "):]
+        woken = bp.REST_WAVEFORM_WAKE[len("onScRestWhileHiddenChanged: "):]
+        got = self._node(f"""
+const out = [];
+for (const flag of [true, false]) {{
+    let calls = 0;
+    const update = function () {{ calls++ }};
+    (function (visible, update) {{ {shown} }})(flag, update);
+    (function (scRestWhileHidden, update) {{ {woken} }})(flag, update);
+    out.push(calls);
+}}
+console.log(JSON.stringify(out));
+""")
+        # Shown (visible true): one frame; no longer still while hidden (scRestWhileHidden false): one frame.
+        self.assertEqual(got, [1, 1])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_still_only_after_a_second_without_movement_and_woken_at_once(self):
+        block = bp.REST_WAVEFORM_STILL
+        pos_handler = re.search(r"onScRestPosChanged: (.*)", block).group(1)
+        track_handler = re.search(r"onScRestWakeChanged: (.*)", block).group(1)
+        self.assertIn('Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))', block)
+        self.assertIn("[waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]", block)
+        tick = re.search(r"onTriggered: \{(.*?)\n        \}", block, re.S).group(1)
+        got = self._node(f"""
+const s = {{scRestStill: false, scRestSeen: -1, scRestPos: 0, isRemoteDeck: false}};
+const slipWaveform = s;
+const running = () => !s.scRestStill;           // Timer.running binding
+const tick = () => {{ if (running()) {{ {tick} }} }};
+const move = (p) => {{ s.scRestPos = p; with (s) {{ {pos_handler.replace("scRestStill = false", "s.scRestStill = false")} }} }};
+const load = () => {{ {track_handler.replace("scRestStill", "s.scRestStill").replace("scRestSeen", "s.scRestSeen")} }};
+const out = [];
+tick(); out.push(s.scRestStill);                // first second: position just seen
+tick(); out.push(s.scRestStill);                // a second without movement: still
+move(5); out.push(s.scRestStill);               // the deck moves: woken at once
+tick(); out.push(s.scRestStill); move(9);       // keeps moving
+tick(); out.push(s.scRestStill);
+tick(); out.push(s.scRestStill);                // stopped for a second: still again
+load(); out.push(s.scRestStill);                // a new track: woken at once
+tick(); tick(); out.push(s.scRestStill);
+s.isRemoteDeck = true; load();                  // a remote deck never rests
+tick(); tick(); tick(); out.push(s.scRestStill);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got, [False, True, False, False, False, True, False, True, False])
+
+    def test_the_hook_rests_only_hidden_marked_waveforms_through_qquickitem_update(self):
+        hook = self.HOOK.read_text()
+        body = hook[hook.index("static int rest_hidden_drop(void *item) {"):]
+        body = body[:body.index("\n}\n") + 3]
+        for need in ("is_engine()", "rest_is_waveform(item)", "is_visible(item)", "rest_mark_index(item)",
+                     "rest_still(item, index)", "rest_hidden_enabled"):
+            self.assertIn(need, body)
+        # Visible waveforms pay only the class check and isVisible: the mark and its value are read after it.
+        self.assertLess(body.index("is_visible(item)"), body.index("rest_mark_index(item)"))
+        self.assertIn('void _ZN10QQuickItem6updateEv(void *self) {', hook)
+        self.assertIn('"WaveFormItem"', hook)
+        self.assertIn('rest_hidden_setting_line', hook)
+        self.assertIn('strncmp(line, "pause_hidden_waveforms=", 23)', hook)
+        # The C test exists and is wired the same way as the other hook tests.
+        test = (REPO / "tools/ui-mod/test_rest_hidden_waveforms.c").read_text()
+        self.assertIn('#include "engine_ui_hook.c"', test)
+        self.assertIn("_ZN10QQuickItem6updateEv", test)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_a_hidden_busy_indicator_stops_turning_only_with_the_switch_on(self):
+        fixes = bp.legacy_qml_fixes()
+        self.assertIn(self.BUSY, fixes)
+        [(old, new)] = fixes[self.BUSY]
+        self.assertEqual(old, "            running: control.running\n")
+        expr = new.strip()[len("running: "):]
+        cases = [[running, visible, r] for running in (True, False) for visible in (True, False) for r in ("on", "off", "none")]
+        got = self._node(f"""
+const out = [];
+for (const [running, visible, r] of {json.dumps(cases)}) {{
+    const root = r === "none" ? undefined : {{scPauseHiddenWaveforms: r === "on"}};
+    const control = {{running: running, visible: visible}};
+    out.push((function (control, root) {{ return {expr} }})(control, root));
+}}
+console.log(JSON.stringify(out));
+""")
+        want = [running and (visible or r != "on") for running, visible, r in cases]
+        self.assertEqual(got, want)
+
+    @unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+    def test_stock_files_take_the_marks_and_change_nothing_else(self):
+        qrc = LAB / "5.4.0/qrc"
+        stock = (qrc / self.SLIP).read_text()
+        marked = bp.rest_hidden_waveforms(stock)
+        for line in (bp.REST_WAVEFORM_MARK, bp.REST_WAVEFORM_RESUME, bp.REST_WAVEFORM_WAKE):
+            self.assertEqual(marked.count(line), 2, line)
+        self.assertNotIn("onVisibleChanged", stock)  # no stock handler on these Waveforms to collide with
+        self.assertNotIn("scRest", stock)
+        back = "".join(l for l in marked.replace(bp.REST_WAVEFORM_STILL.lstrip("\n"), "").splitlines(True)
+                       if l.strip() not in (bp.REST_WAVEFORM_MARK, bp.REST_WAVEFORM_RESUME, bp.REST_WAVEFORM_WAKE))
+        self.assertEqual(back, stock)
+        busy = (qrc / self.BUSY).read_text()
+        text = busy
+        for old, new in bp.legacy_qml_fixes()[self.BUSY]:
+            text = bp.patch(text, old, new, self.BUSY)
+        self.assertIn("loops: Animation.Infinite", text)
+        self.assertNotEqual(text, busy)
+
+    def test_the_switch_reaches_the_deck_with_one_default(self):
+        go = (REPO / "pkg/webui/ui_settings.go").read_text()
+        m = re.search(r"(?m)^const uiPauseHiddenWaveformsDefault = (true|false)$", go)
+        self.assertIsNotNone(m, "uiPauseHiddenWaveformsDefault is missing in ui_settings.go")
+        self.assertEqual(m.group(1) == "true", bp.PAUSE_HIDDEN_WAVEFORMS_DEFAULT)
+        c = re.search(r"(?m)^#define SC_REST_HIDDEN_DEFAULT ([01])$", self.HOOK.read_text())
+        self.assertIsNotNone(c, "SC_REST_HIDDEN_DEFAULT is missing in engine_ui_hook.c")
+        self.assertEqual(c.group(1) == "1", bp.PAUSE_HIDDEN_WAVEFORMS_DEFAULT)
+        main = bp.SERVICES_MAIN
+        self.assertNotIn("@PAUSE_HIDDEN_WAVEFORMS_DEFAULT@", main)
+        want = "true" if bp.PAUSE_HIDDEN_WAVEFORMS_DEFAULT else "false"
+        self.assertIn("\tproperty bool scPauseHiddenWaveforms: " + want + "\n", main)
+        self.assertIn("\t\troot.scPauseHiddenWaveforms = " + want + "\n", main)  # settings.conf without the key
+        self.assertIn('if (v.pauseHiddenWaveforms !== undefined) scPauseHiddenWaveforms = !!v.pauseHiddenWaveforms', main)
+        self.assertIn('else if (key === "pause_hidden_waveforms") root.scPauseHiddenWaveforms = val !== "0" && val.toLowerCase() !== "false"', main)
+
+    def test_the_switch_is_a_web_console_row_only(self):
+        html = (REPO / "pkg/webui/index.html").read_text()
+        self.assertIn('data-toggle="pauseHiddenWaveforms"', html)
+        self.assertIn("'driveProtect','apfsShadow','pauseHiddenWaveforms'];", html)
+        for key in ("tPauseHiddenWaveforms", "sPauseHiddenWaveforms"):
+            row = re.search(r"(?m)^" + key + r":\[(.*)\],$", html)
+            self.assertIsNotNone(row, key)
+            self.assertEqual(len(re.findall(r"'(?:[^'\\]|\\.)*'", row.group(1))), 4, key)  # en, zh-Hans, zh-Hant, es
+        # No deck-screen control (maintainer's 11-26 rule): the pack only reads the value.
+        self.assertNotIn('scCall("pauseHiddenWaveforms=', bp.SERVICES_MAIN)
+
+
+class PerfWave2LazyControlCenterRowsTest(unittest.TestCase):
+    """perf wave 2, item 2: the Control Center's EngineX rows are built per page, the first time the page is shown
+    (bp.lazy_engine_rows). With the drawer open on one tab the real-Engine sandbox counted ~3,500 (JP07) to ~4,500 (JC11) more
+    live items than stock, nearly all rows of pages nobody had opened. Each run of EngineX entries becomes one Loader of a column with
+    the page's spacing, active from the page's first showing (FlickableTabContent.scBuilt, latched before stock registers the page),
+    shown exactly when one of its rows is (a Qt layout sizes itself from its children's own visibility), so the page is laid out as
+    before. Stock entries, and EngineX entries that act when created, stay as they are."""
+
+    PAGE = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/SafetyTabContent.qml"
+    FLICK = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Base/FlickableTabContent.qml"
+    STOCK = ('import QtQuick 2.12\nimport "Entries"\nimport "Base"\n\nFlickableTabContent {\n    content: [\n'
+             '        LockPlayingDeck {},\n        NeedleLock {},\n        KeyAdjust {}\n    ]\n}\n')
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def _pack(self, extra_after_lock, extra_end):
+        return self.STOCK.replace("LockPlayingDeck {},\n", "LockPlayingDeck {},\n" + extra_after_lock, 1).replace(
+            "        KeyAdjust {}\n", "        KeyAdjust {},\n" + extra_end, 1)
+
+    def test_the_list_splitter_keeps_strings_comments_and_nesting_whole(self):
+        text = 'x: [A { t: "a, b ] }"; f: function() { return [1, 2] } }, // c, ]\n B { s: \'}\' }, /* , */ C {}]'
+        end, spans = bp.qml_split_list(text, text.index("["))
+        self.assertEqual(text[end], "]")
+        self.assertEqual(end, len(text) - 1)
+        self.assertEqual([text[a:b] for a, b in spans],
+                         ['A { t: "a, b ] }"; f: function() { return [1, 2] } }', "// c, ]\n B { s: '}' }", "/* , */ C {}"])
+
+    def test_runs_of_engine_x_entries_become_one_lazy_loader_each_and_stock_stays(self):
+        row1 = '        EntryBase.SwitchEntry {\n            text: "A"\n            id: scA\n            visible: scA.width >= 0\n        },\n'
+        row2 = '        EntryBase.ListEntry {\n            text: "B"\n        },\n'
+        row3 = '        EntryBase.ListEntry {\n            text: "C"\n        }\n'
+        out = bp.lazy_engine_rows(self._pack(row1 + row2, row3), self.STOCK, bp.LAZY_ROW_PAGE, "fixture")
+        self.assertEqual(out.count("Loader {"), 2)                  # A+B together, C alone
+        self.assertIn("    id: scPage\n", out)                       # the page's latch is reachable
+        self.assertEqual(out.count("active: scPage.scBuilt"), 2)
+        # Room and spacing exactly when a row is shown; the rows sit in a column with the page's spacing, as wide as the page.
+        self.assertEqual(out.count("visible: !!item && item.implicitHeight > 0"), 2)
+        self.assertEqual(out.count("spacing: scPage.scSpacing"), 2)
+        self.assertEqual(out.count("Layout.fillWidth: true"), 2)
+        self.assertEqual(out.count("ColumnLayout {"), 2)
+        self.assertIn("import QtQuick.Layouts 1.12\n", out)
+        # Stock entries in order, outside any Loader.
+        _, spans = bp.qml_split_list(out, out.index("content: [") + len("content: "))
+        top = [out[a:b] for a, b in spans]
+        self.assertEqual([e.split("{")[0].strip() for e in top], ["LockPlayingDeck", "Loader", "NeedleLock", "KeyAdjust", "Loader"])
+        self.assertIn('text: "A"', top[1])
+        self.assertIn('text: "B"', top[1])
+        self.assertIn('text: "C"', top[4])
+        # Unwrapped, the page is the stock page plus the same entries in the same order.
+        for name in ('text: "A"', 'text: "B"', 'text: "C"'):
+            self.assertEqual(out.count(name), 1)
+        self.assertLess(out.index('text: "A"'), out.index('text: "B"'))
+        self.assertLess(out.index("NeedleLock"), out.index('text: "C"'))
+
+    def test_entries_that_act_when_created_stay_eager(self):
+        acts = ('        EntryBase.PrefsButtonEntry {\n            text: "Analyze"\n            Component.onCompleted: root.scBfRequest("GET")\n'
+                '            Timer { interval: 2000 }\n        },\n')
+        plain = '        EntryBase.ListEntry {\n            text: "B"\n        },\n'
+        out = bp.lazy_engine_rows(self._pack(plain + acts + plain.replace('"B"', '"D"'), ""), self.STOCK, bp.LAZY_ROW_PAGE, "fixture")
+        _, spans = bp.qml_split_list(out, out.index("content: [") + len("content: "))
+        kinds = [out[a:b].split("{")[0].strip() for a, b in spans]
+        self.assertEqual(kinds, ["LockPlayingDeck", "Loader", "EntryBase.PrefsButtonEntry", "Loader", "NeedleLock", "KeyAdjust"])
+
+    def test_an_id_used_outside_its_lazy_run_or_a_grandparent_reference_is_refused(self):
+        row = '        EntryBase.SwitchEntry {\n            id: scLazyOnly\n        },\n'
+        with self.assertRaisesRegex(ValueError, "scLazyOnly"):
+            bp.lazy_engine_rows(self._pack(row, "").replace("NeedleLock {}", "NeedleLock { visible: scLazyOnly.checked }"),
+                                self.STOCK.replace("NeedleLock {}", "NeedleLock { visible: scLazyOnly.checked }"),
+                                bp.LAZY_ROW_PAGE, "fixture")
+        with self.assertRaisesRegex(ValueError, "parent.parent"):
+            bp.lazy_engine_rows(self._pack('        Item { width: parent.parent.width },\n', ""), self.STOCK, bp.LAZY_ROW_PAGE, "fixture")
+
+    def test_the_page_latches_before_stock_registers_it(self):
+        [(old, new)] = bp.edits(False)[self.FLICK]
+        self.assertIn("onVisibleChanged: PlanckGUI.views.controlCenter.currentFlickable", old)
+        self.assertIn("property bool scBuilt: false", new)
+        self.assertIn("Component.onCompleted: if (visible) scBuilt = true", new)
+        handler = new[new.index("onVisibleChanged: {"):]
+        self.assertLess(handler.index("if (visible) scBuilt = true"), handler.index("currentFlickable = visible ? flickable : null"))
+        self.assertNotIn("scBuilt = false", new)                      # built once, never torn down
+        self.assertIn("readonly property real scSpacing: columnLayout.spacing", new)
+
+    @staticmethod
+    def _block(text, start):
+        """The text inside the braces of the block whose '{' is the first one at or after start."""
+        i = text.index("{", start)
+        depth = 0
+        for j in range(i, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[j], 0)
+            if depth == 0:
+                return text[i + 1:j]
+        raise ValueError("unbalanced")
+
+    @unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+    def test_every_control_center_page_keeps_its_entries_and_stock_order(self):
+        qrc = LAB / "5.4.0/qrc"
+        ed = bp.edits(False)
+        lazy_runs = 0
+        first = lambda src: re.search(r"\bcontent:\s*\[", src).end() - 1
+        for rel, page_id in bp.LAZY_ROW_PAGES.items():
+            with self.subTest(rel=rel):
+                stock = (qrc / rel).read_text()
+                text = stock
+                for old, new in ed[rel]:
+                    text = bp.patch(text, old, new, rel)
+                out = bp.lazy_engine_rows(text, stock, page_id, rel)
+                stock_entries = [bp._norm(stock[a:b]) for a, b in bp.qml_split_list(stock, first(stock))[1]]
+                entries = [bp._norm(text[a:b]) for a, b in bp.qml_split_list(text, first(text))[1]]
+                flat, eager = [], []
+                for a, b in bp.qml_split_list(out, first(out))[1]:
+                    e = out[a:b]
+                    if e.startswith("Loader {") and "lazy_engine_rows" in e:
+                        lazy_runs += 1
+                        self.assertIn(f"active: {page_id}.scBuilt", e)
+                        self.assertIn("visible: !!item && item.implicitHeight > 0", e)
+                        flat.append(bp._norm(self._block(e, e.index("ColumnLayout {")).replace(f"spacing: {page_id}.scSpacing", "", 1)))
+                    else:
+                        flat.append(bp._norm(e))
+                        eager.append(bp._norm(e))
+                # Every entry is there exactly once and in its order, stock ones eager and in stock order.
+                self.assertEqual("".join(entries), "".join(flat))
+                self.assertEqual([e for e in entries if e in stock_entries], [e for e in eager if e in stock_entries])
+                self.assertTrue(set(stock_entries) <= set(eager))
+        self.assertGreaterEqual(lazy_runs, 9)
+
+    def _patched(self, rel, needle):
+        hits = [new for old, new in bp.edits(False)[rel] if needle in new]
+        self.assertEqual(len(hits), 1, rel)
+        return hits[0]
+
+    def test_holding_a_tab_button_builds_that_pages_rows(self):
+        top = bp.ROOT + "Views/ControlCenter/ControlCenterTabView.qml"
+        sub = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/PreferencesTabView.qml"
+        self.assertIn("onPressedChanged: if (pressed) tabView.scPrebuild(index)", self._patched(top, "onPressedChanged"))
+        self.assertIn("onPressedChanged: if (pressed) tabView.scPrebuild(index)", self._patched(sub, "onPressedChanged"))
+        sub_fn = self._patched(sub, "function scPrebuild(i)")
+        self.assertIn("if (page && page.scBuilt === false) page.scBuilt = true", sub_fn)
+        self.assertIn("function scPrebuildCurrent() { scPrebuild(tabBar.currentIndex) }", sub_fn)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_a_top_tab_builds_the_sub_page_it_would_show_and_nothing_else(self):
+        fn = self._patched(bp.ROOT + "Views/ControlCenter/ControlCenterTabView.qml", "function scPrebuild(i)")
+        body = fn[fn.index("function scPrebuild(i) {"):fn.index("    TabBar {")]
+        got = self._node(f"""
+const calls = [];
+const flick = {{ scBuilt: false, children: [] }};                       // Layout: a FlickableTabContent inside the page
+const layoutPage = {{ children: [{{ children: [] }}, {{ children: [flick] }}] }};
+const prefs = {{ children: [], scPrebuildCurrent: function () {{ calls.push("current") }} }};
+const profilePage = {{ children: [{{ children: [prefs] }}] }};          // Settings / User Profile: a PreferencesTabView
+const built = {{ scBuilt: true, children: [{{ scBuilt: false, children: [] }}] }};  // already built: nothing below is touched
+const pages = [layoutPage, profilePage, built];
+const stackRepeater = {{ itemAt: function (i) {{ return pages[i] || null }} }};
+{body.replace("function scPrebuild(i)", "function scPrebuild(i)")}
+scPrebuild(0); scPrebuild(1); scPrebuild(2); scPrebuild(9);
+console.log(JSON.stringify([flick.scBuilt, calls, built.children[0].scBuilt]));
+""")
+        self.assertEqual(got, [True, ["current"], False])
+
+    def test_the_lazy_pages_are_the_control_center_pages_with_engine_x_rows(self):
+        names = sorted(rel.rsplit("/", 1)[1] for rel in bp.LAZY_ROW_PAGES)
+        self.assertEqual(names, sorted(["DeviceTabContent.qml", "AboutTabContent.qml", "DisplayTabContent.qml", "ServicesTabContent.qml",
+                                        "PlaybackTabContent.qml", "SafetyTabContent.qml", "LibraryTabContent.qml", "MixerTabContent.qml"]))
+        # The Layout page keeps its rows from the start: they take longer to build than a tap is held (first visit ~90 ms later).
+        self.assertNotIn(bp.ROOT + "Views/ControlCenter/Tabs/LayoutManagerTab.qml", bp.LAZY_ROW_PAGES)
+        main = (REPO / "tools/ui-mod/build_packs.py").read_text()
+        self.assertIn("base[rel] = lazy_engine_rows(base[rel], (a.qrc / rel).read_text(encoding=\"utf-8\"), page_id, rel)", main)
 
 if __name__ == "__main__":
     unittest.main()

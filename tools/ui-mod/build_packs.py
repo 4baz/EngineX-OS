@@ -5916,6 +5916,9 @@ SERVICES_MAIN = """
 	property bool scTapWaveformToPreview: false
 	property bool scCueCountdown: true
 	property bool scDriveProtect: true
+	// Perf wave 2: Web Console switch "Rest hidden waveforms" (pauseHiddenWaveforms / pause_hidden_waveforms). Its default follows
+	// uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PAUSE_HIDDEN_WAVEFORMS_DEFAULT here; a test keeps both equal).
+	property bool scPauseHiddenWaveforms: @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
 	property int scBpmDecimals: 2
 	property int scSyncGuardPct: 0
 	property int scStagelinqTimeout: 5
@@ -8553,6 +8556,7 @@ SERVICES_MAIN = """
 		else if (v) {
 			if (v.cueCountdown !== undefined) scCueCountdown = !!v.cueCountdown
 			else if (v.cue_countdown !== undefined) scCueCountdown = v.cue_countdown !== "0" && v.cue_countdown !== 0 && v.cue_countdown !== false
+			if (v.pauseHiddenWaveforms !== undefined) scPauseHiddenWaveforms = !!v.pauseHiddenWaveforms
 			if (v.driveProtect !== undefined) scDriveProtect = !!v.driveProtect
 			else if (v.drive_protect !== undefined) scDriveProtect = v.drive_protect !== "0" && v.drive_protect !== 0 && v.drive_protect !== false
 			if (v.transitionHints !== undefined) scTransitionHints = !!v.transitionHints
@@ -8725,6 +8729,7 @@ SERVICES_MAIN = """
 		root.scKeyboardLayout = "en_US"
 		root.scKeyboardLayouts = ["en_US"]
 		root.scDriveProtect = true // default on: only an explicit drive_protect=0 turns it off
+		root.scPauseHiddenWaveforms = @PAUSE_HIDDEN_WAVEFORMS_DEFAULT@
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		scTapWaveformToPreview = false
@@ -8778,6 +8783,7 @@ SERVICES_MAIN = """
 			else if (key === "cue_countdown") root.scCueCountdown = val !== "0"
 			else if (key === "keyboard_layout" && root.scKeyboardLayoutId(val)) root.scKeyboardLayout = val
 			else if (key === "drive_protect") root.scDriveProtect = val !== "0" && val !== "false"
+			else if (key === "pause_hidden_waveforms") root.scPauseHiddenWaveforms = val !== "0" && val.toLowerCase() !== "false"
 			else if (key === "transition_hints") root.scTransitionHints = val !== "0"
 			else if (key === "hint_seconds") root.scHintSeconds = root.scHintSecondsOf(val)
 			else if (key === "hint_size") root.scHintSize = root.scHintSizeOf(val)
@@ -10929,6 +10935,10 @@ SERVICES_MAIN = """
 		}
 	}
 """
+# Perf wave 2: the deck-side default of the Web Console switch "Rest hidden waveforms"; keep equal to
+# uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PauseHiddenWaveformsDefaultTest checks it).
+PAUSE_HIDDEN_WAVEFORMS_DEFAULT = True
+SERVICES_MAIN = SERVICES_MAIN.replace("@PAUSE_HIDDEN_WAVEFORMS_DEFAULT@", "true" if PAUSE_HIDDEN_WAVEFORMS_DEFAULT else "false")
 
 USB_PREPARING_BANNER = """
 		// Like stock RetryingHint.qml: passive feedback. Modal prompts.post would
@@ -15288,6 +15298,208 @@ def hint_layer(text: str) -> str:
     return text[:end] + TRANSITION_HINT_LAYER.replace("@OWNER@", owner.group(1)) + text[end:]
 
 
+# Perf wave 2 (Web Console switch "Rest the screen while the deck view is hidden", settings.conf pause_hidden_waveforms). Stock deck
+# waveforms ask for a new frame on every frame, also while they are not shown: the browser or a fully open Control Center hides the
+# whole main view (stock EmbeddedView binds its visible to that), and every deck has a hidden vertical copy and a hidden slip copy.
+# In the real-Engine sandbox that kept the whole window redrawing at 11-21 frames a second behind the browser (qt.quick.dirty: the
+# eight Deck_Waveform / Deck_Waveform_Slip items, nothing else). The hook drops QQuickItem::update() for a hidden waveform whose
+# scRestWhileHidden is true (engine_ui_hook.c, rest_hidden_drop) and leaves everything else about it alone (dropping its position
+# item from QML instead rebuilt the waveform when shown). scRestWhileHidden is true only once the deck's play position, zoom and track
+# have not changed for a second: a waveform rested while its deck played showed an older position on its first frame and scrolled in,
+# so a deck that plays, jumps, zooms or loads wakes it at once and it follows while hidden, as stock. The moment a marked waveform is shown
+# again (QML visible is the effective visibility) it asks for a frame itself. Without the switch, or without the hook, these lines
+# change nothing: stock already redraws these waveforms every frame.
+REST_WAVEFORM_MARK = "readonly property bool scRestWhileHidden: slipWaveform.scRestStill"
+REST_WAVEFORM_RESUME = "onVisibleChanged: if (visible) update()"
+REST_WAVEFORM_WAKE = "onScRestWhileHiddenChanged: if (!scRestWhileHidden) update()"
+REST_WAVEFORM_STILL = """
+    // Perf wave 2: true once this deck's play position, zoom and track have not changed for a second (rest_hidden_waveforms).
+    // The play position is the Engine's (the one the deck strip's overview follows), not the waveform's own position item,
+    // which stops moving while the waveform rests. A remote deck never rests.
+    property bool scRestStill: false
+    property real scRestSeen: -1
+    readonly property QObjProperty scRestPlayPos: Planck.getProperty("/Engine/Deck%1/Track/PlayPosition".arg(deckIndex))
+    readonly property real scRestPos: scRestPlayPos && scRestPlayPos.translator ? scRestPlayPos.translator.value : -1
+    readonly property var scRestWake: [waveformZoom, songLoaded, isRemoteDeck, originalWaveView.trackData]
+    onScRestPosChanged: if (scRestStill) scRestStill = false
+    onScRestWakeChanged: { scRestStill = false; scRestSeen = -1 }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: !slipWaveform.scRestStill
+        onTriggered: {
+            if (slipWaveform.isRemoteDeck) slipWaveform.scRestSeen = -1
+            else if (slipWaveform.scRestPos === slipWaveform.scRestSeen) slipWaveform.scRestStill = true
+            else slipWaveform.scRestSeen = slipWaveform.scRestPos
+        }
+    }
+"""
+
+
+def rest_hidden_waveforms(text: str) -> str:
+    """Mark both deck Waveforms of SlipWaveform.qml for the hook's rest while hidden and still (perf wave 2)."""
+    text, n = re.subn(r"(?m)^(\s*)positionItem: slipWaveform\.positionItem\n",
+                      lambda m: m.group(0) + "".join(m.group(1) + line + "\n" for line in
+                                                     (REST_WAVEFORM_MARK, REST_WAVEFORM_RESUME, REST_WAVEFORM_WAKE)), text)
+    if n != 2:
+        raise ValueError(f"SlipWaveform.qml: expected 2 positionItem bindings, found {n}")
+    for need in (r"(?m)^    id: slipWaveform$", r"(?m)^\s+id: originalWaveView$", r"(?m)^    property int deckIndex\b",
+                 r"(?m)^    readonly property real waveformZoom\b", r"(?m)^    property bool songLoaded\b",
+                 r"(?m)^    readonly property bool isRemoteDeck\b", r"(?m)^import Planck 1\.0$"):
+        if not re.search(need, text):
+            raise ValueError(f"SlipWaveform.qml: {need} is missing")
+    end = text.rfind("}")
+    return text[:end] + REST_WAVEFORM_STILL.lstrip("\n") + text[end:]
+
+
+# Perf wave 2, item 2: the Control Center's EngineX rows are built per page, the first time the page is shown. Stock creates every
+# Control Center page with the drawer (ObjectModel pages in StackLayouts), and EngineX adds its rows to those pages: with the drawer
+# open on one tab the real-Engine sandbox counted ~3,500 (JP07) to ~4,500 (JC11) more live items than stock, nearly all of them rows
+# of pages nobody had opened. Each run of consecutive EngineX entries in a page's `content: [...]` list becomes one Loader whose item
+# is a ColumnLayout holding exactly those entries with the page's spacing; it is active from the first time the page is visible
+# (FlickableTabContent.scBuilt, set in the same onVisibleChanged that registers the page with the Control Center, before the page's
+# first frame), so the page is complete on that frame. A Qt layout sizes itself from its children's own (explicit) visibility, so the
+# Loader is shown, and takes the page's spacing, exactly when one of its rows is: the column is laid out as before. (Moving the rows
+# into the page's column is not possible: Engine's QML has no Item.stackBefore.) An EngineX entry that acts when it is created
+# (Component.onCompleted, a Timer, Connections: "Analyze loudness" asks the console at start-up whether to show itself) stays eager. Stock entries stay where and as they are (an entry counts as stock when it is in the
+# stock list, whitespace aside). An id defined in a lazy run and used outside it would not resolve, so the build refuses that.
+LAZY_ROW_PAGE = "scPage"
+LAZY_ROW_PAGES = {
+    ROOT + "Views/ControlCenter/Tabs/Preferences/" + name + "TabContent.qml": LAZY_ROW_PAGE
+    for name in ("Device", "About", "Display", "Services", "Playback", "Safety", "Library", "Mixer")
+}
+# Not the Layout page (LayoutManagerTab.qml, its FlickableTabContent is `flickable`): its EngineX rows (the view presets) take
+# ~0.4-0.5 s to build at the deck's CPU budget in the sandbox, more than a tap is held, so its first visit after a start came ~90 ms
+# later than before. It keeps its rows from the start, as before.
+
+
+def qml_split_list(text: str, start: int) -> tuple[int, list[tuple[int, int]]]:
+    """Split the QML/JS list whose '[' is at text[start]: returns the index of its ']' and the (start, end) span of each top-level
+    element, commas and surrounding whitespace excluded. Strings, template literals and comments are skipped."""
+    assert text[start] == "["
+    depth, i, spans, elem = 0, start + 1, [], start + 1
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in "\"'`":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if text.startswith("//", i):
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+            continue
+        if text.startswith("/*", i):
+            i = text.index("*/", i) + 2
+            continue
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            if depth == 0:
+                if c != "]":
+                    raise ValueError(f"unbalanced '{c}' at {i}")
+                if text[elem:i].strip():
+                    spans.append(_strip_span(text, elem, i))
+                return i, spans
+            depth -= 1
+        elif c == "," and depth == 0:
+            spans.append(_strip_span(text, elem, i))
+            elem = i + 1
+        i += 1
+    raise ValueError("unterminated list")
+
+
+def _strip_span(text: str, a: int, b: int) -> tuple[int, int]:
+    while a < b and text[a].isspace():
+        a += 1
+    while b > a and text[b - 1].isspace():
+        b -= 1
+    if a == b:
+        raise ValueError(f"empty list element at {a}")
+    return a, b
+
+
+def _norm(qml: str) -> str:
+    return re.sub(r"\s+", "", qml)
+
+
+def lazy_engine_rows(text: str, stock: str, page_id: str, rel: str = "") -> str:
+    """Wrap each run of EngineX entries in the page's content list in a Loader active from the page's first showing."""
+    def content_list(src: str, what: str) -> int:
+        hits = [m.end() - 1 for m in re.finditer(r"\bcontent:\s*\[", src)]
+        if len(hits) != 1:
+            raise ValueError(f"{rel}: {what} has {len(hits)} content lists, expected 1")
+        return hits[0]
+    s0 = content_list(stock, "stock")
+    _, stock_spans = qml_split_list(stock, s0)
+    stock_items = {_norm(stock[a:b]) for a, b in stock_spans}
+    s = content_list(text, "pack")
+    end, spans = qml_split_list(text, s)
+    runs, run = [], []
+    for a, b in spans:
+        # Stock entries, and EngineX entries that act when created (a request, a timer, a connection), stay where they are.
+        if _norm(text[a:b]) in stock_items or re.search(r"Component\.onCompleted|\bTimer\s*\{|\bConnections\s*\{", text[a:b]):
+            if run:
+                runs.append(run)
+                run = []
+        else:
+            run.append((a, b))
+    if run:
+        runs.append(run)
+    if not runs:
+        return text
+    if not re.search(r"(?m)^\s*id:\s*" + page_id + r"\s*$", text):
+        if page_id != LAZY_ROW_PAGE:
+            raise ValueError(f"{rel}: no id {page_id}")
+        root = re.search(r"(?m)^FlickableTabContent\s*\{\n", text)
+        if not root:
+            raise ValueError(f"{rel}: root is not FlickableTabContent")
+        text = text[:root.end()] + "    id: " + LAZY_ROW_PAGE + "\n" + text[root.end():]
+        shift = len("    id: " + LAZY_ROW_PAGE + "\n")
+        runs = [[(a + shift, b + shift) for a, b in r] for r in runs]
+    out, pos = [], 0
+    for r in runs:
+        a, b = r[0][0], r[-1][1]
+        body = text[a:b]
+        ids = set(re.findall(r"(?m)^\s*id:\s*([A-Za-z_]\w*)\s*$", body))
+        rest = text[:a] + text[b:]
+        used = sorted(i for i in ids if re.search(r"\b" + i + r"\b", rest))
+        if used:
+            raise ValueError(f"{rel}: id {', '.join(used)} of a lazy EngineX run is used outside it")
+        if "parent.parent" in body:
+            raise ValueError(f"{rel}: a lazy EngineX run reaches parent.parent (its parent becomes the run's column)")
+        indent = re.match(r"[ \t]*", text[text.rfind("\n", 0, a) + 1:a]).group(0)
+        entries = "\n".join(indent + "\t\t\t" + text[x:y] for x, y in r)
+        out.append(text[pos:a])
+        out.append(
+            "Loader {\n"
+            f"{indent}\t// EngineX rows of this page, built the first time it is shown (perf wave 2, lazy_engine_rows), in a column with the\n"
+            f"{indent}\t// page's spacing. A Qt layout sizes itself from its children's own visibility, so this Loader takes room (and the\n"
+            f"{indent}\t// page's spacing) exactly when one of its rows is shown, as the rows did as the page's own children.\n"
+            f"{indent}\tLayout.fillWidth: true\n"
+            f"{indent}\tactive: {page_id}.scBuilt\n"
+            f"{indent}\tvisible: !!item && item.implicitHeight > 0\n"
+            f"{indent}\tsourceComponent: Component {{\n"
+            f"{indent}\t\tColumnLayout {{\n"
+            f"{indent}\t\t\tspacing: {page_id}.scSpacing\n"
+            f"{entries}\n"
+            f"{indent}\t\t}}\n"
+            f"{indent}\t}}\n"
+            f"{indent}}}"
+        )
+        pos = b
+    out.append(text[pos:])
+    text = "".join(out)
+    if not re.search(r"(?m)^import QtQuick\.Layouts\b", text):
+        first = re.search(r"(?m)^import QtQuick [\d.]+\n", text)
+        if not first:
+            raise ValueError(f"{rel}: no QtQuick import")
+        text = text[:first.end()] + "import QtQuick.Layouts 1.12\n" + text[first.end():]
+    return text
+
+
 def hint_host(text: str) -> str:
     """Mark the SlipWaveform of a deck waveform (RotateableSlipWaveform) as the hint's host."""
     new, n = re.subn(r"(?m)^(\s*)id: slipWaveform\n", r"\g<0>\1scHintHost: true\n", text, count=1)
@@ -17488,9 +17700,39 @@ def edits(dev: bool):
             ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
             ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE),
         ] + CC_FIT_EDITS,
-        v + "ControlCenter/ControlCenterTabView.qml": [("text: tabView.hideTabButtonLabel ? \"\" : modelData", "text: tabView.hideTabButtonLabel ? \"\" : root.scT(modelData)")],
+        v + "ControlCenter/ControlCenterTabView.qml": [
+            ("text: tabView.hideTabButtonLabel ? \"\" : modelData", "text: tabView.hideTabButtonLabel ? \"\" : root.scT(modelData)"),
+            # Perf wave 2 (lazy_engine_rows): a page's EngineX rows are built while its tab button is held, so the tap lands on a
+            # complete page; a tab chosen any other way builds them as it shows.
+            ("                icon.source: Qt.resolvedUrl(`Base/img/${modelData.toLowerCase()}.png`)\n",
+             "                icon.source: Qt.resolvedUrl(`Base/img/${modelData.toLowerCase()}.png`)\n"
+             "                onPressedChanged: if (pressed) tabView.scPrebuild(index)\n"),
+            ("    TabBar {\n        id: tabBar\n        objectName: \"ControlCenter_TabBar\"\n",
+             "    // Perf wave 2: build the EngineX rows of the page tab i would show (its current sub-page, for Settings and User Profile).\n"
+             "    function scPrebuild(i) {\n"
+             "        const visit = function (o, depth) {\n"
+             "            if (!o || depth > 6) return\n"
+             "            if (typeof o.scPrebuildCurrent === \"function\") { o.scPrebuildCurrent(); return }\n"
+             "            if (typeof o.scBuilt === \"boolean\") { if (!o.scBuilt) o.scBuilt = true; return }\n"
+             "            for (let k = 0; k < o.children.length; ++k) visit(o.children[k], depth + 1)\n"
+             "        }\n"
+             "        visit(stackRepeater.itemAt(i), 0)\n"
+             "    }\n\n"
+             "    TabBar {\n        id: tabBar\n        objectName: \"ControlCenter_TabBar\"\n"),
+        ],
         prefs + "PreferencesTabView.qml": [
             ("					text: modelData\n", "					text: root.scT(modelData)\n"),
+            # Perf wave 2 (lazy_engine_rows): build the sub-page's EngineX rows while its button is held.
+            ("                    onClicked: tabBar.currentIndex = index\n",
+             "                    onClicked: tabBar.currentIndex = index\n"
+             "                    onPressedChanged: if (pressed) tabView.scPrebuild(index)\n"),
+            ("    TabBar {\n        id: tabBar\n        objectName: \"ControlCenter_SubTabBar\"\n",
+             "    function scPrebuild(i) {\n"
+             "        const page = stackRepeater.itemAt(i)\n"
+             "        if (page && page.scBuilt === false) page.scBuilt = true\n"
+             "    }\n"
+             "    function scPrebuildCurrent() { scPrebuild(tabBar.currentIndex) }\n\n"
+             "    TabBar {\n        id: tabBar\n        objectName: \"ControlCenter_SubTabBar\"\n"),
             ("    property bool spreadHeader: narrow\n", PREFS_TAB_ROWS),
             ("        currentIndex: 0\n        height: 64\n", "        currentIndex: 0\n        height: 64 * tabView.scRows\n"),
             ("        contentItem: RowLayout {\n            spacing: 0\n",
@@ -17506,6 +17748,18 @@ def edits(dev: bool):
             ("        width: parent.width\n        height: 40\n",
              "        width: parent.width\n        Layout.fillWidth: true\n"
              "        Layout.preferredHeight: Math.max(40, headlineLoader.item ? headlineLoader.item.implicitHeight : 40)\n        height: 40\n"),
+        ],
+        # Perf wave 2, item 2 (lazy_engine_rows): a page's EngineX rows are built from the first time the page is shown. The latch is
+        # set before stock registers the page with the Control Center, in the same handler, so the rows exist on the page's first frame.
+        prefs + "Base/FlickableTabContent.qml": [
+            ("    onVisibleChanged: PlanckGUI.views.controlCenter.currentFlickable = visible ? flickable : null\n",
+             "    property bool scBuilt: false\n"
+             "    readonly property real scSpacing: columnLayout.spacing\n"
+             "    Component.onCompleted: if (visible) scBuilt = true\n"
+             "    onVisibleChanged: {\n"
+             "        if (visible) scBuilt = true\n"
+             "        PlanckGUI.views.controlCenter.currentFlickable = visible ? flickable : null\n"
+             "    }\n"),
         ],
         prefs + "Base/PreferencesTab.qml": [
             ("import QtQuick 2.15\n", "import QtQuick 2.15\nimport QtQuick.Layouts 1.12\n"),
@@ -23627,6 +23881,26 @@ def legacy_qml_fixes():
             ("			right: parent.right\n			margins: parent.margins\n		}\n\n		spacing: -15\n",
              "			right: scSkipKeys.visible ? scSkipKeys.left : parent.right\n			margins: parent.margins\n		}\n\n		spacing: -15\n"),
         ],
+        # The stock Spinner runs its turning animation whenever `running` is set, also while the spinner is hidden. Every
+        # track-list row (FetchMore.qml), Playlists/Folder row (BreadcrumbViewListEntryDelegate.qml) and Wi-Fi row
+        # (WifiListEntry.qml) has one with `running: true` that shows only on the rare fetching or connecting row, so each
+        # row turned a hidden spinner every frame: one animation tick on the GUI thread and one changed node per row and
+        # frame, behind the deck view too once the browser exists (qt.quick.dirty in the real-Engine sandbox: 9 hidden
+        # Spinner transforms per frame on the Standard deck view). The animation now runs only while the spinner can be
+        # seen; a shown spinner turns as before (stock DeviceListEntry.qml already binds running to visible).
+        ROOT + "Items/Spinner.qml": [(
+            "        duration: 1500\n        running: spinner.running\n",
+            "        duration: 1500\n        running: spinner.running && spinner.visible\n",
+        )],
+        # Perf wave 2 (same Web Console switch as the deck waveforms, root.scPauseHiddenWaveforms): the UIKit BusyIndicator turns
+        # an infinite RotationAnimation on control.running, which Qt Quick Controls default to true, also while the indicator is
+        # hidden. One such hidden indicator kept Qt's animation driver running from boot on, so the window was redrawn on every
+        # frame on every screen (sandbox render loop: "advancing animations" each frame, no dirty node). Qt's own Basic style runs
+        # its indicator only while visible; a shown indicator turns as before.
+        "Skins/UIKit/Elements/BusyIndicator.qml": [(
+            "            running: control.running\n",
+            "            running: control.running && (control.visible || !(typeof root !== \"undefined\" && !!root && root.scPauseHiddenWaveforms))\n",
+        )],
     })
 
 
@@ -24038,10 +24312,13 @@ def main():
     rel = ROOT + "Views/Common/Waveform/SlipWaveform.qml"
     if (a.qrc / rel).is_file():
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
-        base[rel] = hint_layer(text)
+        base[rel] = rest_hidden_waveforms(hint_layer(text))
         rel = ROOT + "Views/Common/Waveform/RotateableSlipWaveform.qml"
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
         base[rel] = hint_host(text)
+    for rel, page_id in LAZY_ROW_PAGES.items():
+        if rel in base and (a.qrc / rel).is_file():
+            base[rel] = lazy_engine_rows(base[rel], (a.qrc / rel).read_text(encoding="utf-8"), page_id, rel)
     ultra_base = ultra_files(a.qrc)
     # A qrc path this base does not ship renders as a blank icon.
     for rel, text in base.items():
