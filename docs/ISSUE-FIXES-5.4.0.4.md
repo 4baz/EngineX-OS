@@ -266,6 +266,87 @@ Replied on 2026-12-21 (01:25-01:26 UTC) after publication, each reply naming `v5
 - Kept open: #509 (part 2, the Reverb crackle, is fixed in r2; part 1, choosing the Beat FX list, is for the next update) and #451 (crash logs are in r2; Beatport Stems waits for the log asked for on 2026-12-20).
 - Not commented: #504 (r2 only prunes old readings; the request, readings on the library drive, is for the next update) and #51 (the maintainer's own feature issue; r2 has only the Pro DJ Link stop-race fix).
 
+## 8. Re-release `v5.4.0.4-r3`
+
+- **Published**: pending at the time of writing (new Release `v5.4.0.4-r3`, titled "EngineX OS 5.4.0.4 r3", marked Latest; the `v5.4.0.4` Release keeps its tag, gets the r3 files and a note at the top, and stays not Latest; `v5.4.0.4-r2` is left as it is).
+- **Why**: the maintainer approved r3 on 2026-12-21 (about 15:05 UTC) to ship the fixes that followed r2: #502 (r2's PX effects were silent on SC LIVE 4), #512, #451 part 2 / #513, #500, #509 part 1, #504, #505, #507, perf wave 2, the Deck language live switch and #516.
+- **Release tag**: `v5.4.0.4-r3` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.4`; a deck on `v5.4.0.4` or `v5.4.0.4-r2` sees `v5.4.0.4-r3` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commit**: `ead23b119b5588d875d3c1591b333c10b878e51c` (`origin/release/5404-r3` when built, checked with `git ls-remote`), `git archive` into a fresh directory, `RELEASE_TAG=v5.4.0.4-r3` inside the remote build script right before `build-release.sh 5.4.0.4 … none …`, then `build-installer.sh` and `sign-release.sh`.
+- **Rollback point**: `v5.4.0.4-r2`, build commit `3ff234030b283d9935c0bc62ec7e424032ba1645` (its Release and tag are unchanged).
+- **Not in r3**: #511 / #493 (no license bypass, decision 115; the parked Output EQ patch was not applied); #451 part 1 (Beatport Stems on 64-bit, the reporter's new log is still being analysed); PR #357.
+
+### 8.1 Scope
+
+Every r3 change has its own line in section 1 (rows marked "r3:"), with the files, checklist rows and commits: #502 PX bands (row 782), #512 Windows rekordbox NFS (783), #451 part 2 / #513 stock Stems on Official (784), #500 Mixstream Touch FX (785), #509 part 1 Beat FX list (786), #504 loudness on the drive (787), #505 Traktor ID3 import (788), #507 Stems quality and the re-analyse wait (789-790), perf wave 2 (791-793, the armhf hook rebuilt in `00c0d2242`), the Deck language live switch (`ff1d70bd8`), #516 installer re-prompt (794).
+
+### 8.2 Verification
+
+All on ARM build hosts, on the build commit's code (`ead23b119`; local main's verified 28 commits, `0393cfca0` #516 and its checklist row):
+- Go: gofmt empty, `go vet ./...` clean; the full race run 70 packages ok, one failure `pkg/bridge::TestMountLeavesWhatDoesNotFitToTheJob` (`next_test.go:837`, the load-dependent flake already listed after r2): alone 10 of 10 on the r2 base `b5e1cf5ac` and 10 of 10 on the build commit, interleaved, plus 3 of 3 right after the run; `pkg/bridge` has no change between the two. A second full `pkg/webui` race run on another host: ok, no failed test. `cmd/enginex-installer` race with `-v`: 298 PASS (#516; fail-before of its new test on `c8ca7b4b5`).
+- Python: `test_ui_mod.py` 724 OK (2 skipped); `unittest discover -s tools/az01-packer` 1437 OK (11 skipped), no failure; `tools/stems` OK; `tools/ui-mod` discover OK; checklist shape, docs labels and docs audit OK with row 794.
+- C and sandbox suites: rootfs overlay (both 32-bit hooks byte-identical to fresh builds); DSP smooth plain, ASan/UBSan and TSan; AZ04 hook on both stock AZ04 Engines; edisksd (`--mounts`, `--media-ro`); rekordbox stage (native, armhf); boot safety; bootvid and QML cache native and armhf; Color FX armhf and aarch64; RT budget and callback native and armhf with selftests; 5.4.0 fixtures; `test_stems_feature.c` against the three 32-bit 5.4.0 Engines; both bootstraps (SC LIVE 4 with the PRIME 4+ rootfs, AZ04); `test_gen2_img`; Gen-2 SSH host key (SC LIVE 4, SYSTEM ONE) and Gen-1 SSH password sandboxes; gate guards; hook feature coverage; board lists; DVS RT, decoder and daemon IPC (no daemon left); boot animation and splash tools; r3's own: `test_mixstream_hook.c` armhf on the 5.4.0 Gen-1 and SC LIVE 4 Engines, `test_hook_features.c` armhf, `test_rest_hidden_waveforms.c` armhf and aarch64, `test_link_socket.c` ASan/UBSan, `test_fx_selector.sh` (all modes, incl. `test_px_phase_bands.c` armhf).
+- Gate probe fix after the build (test-only, never shipped): the first gate run failed one check on JP21 and JP24, "new: real Engine screenshot captured". r3's still screen draws no frame of its own (hidden spinners and the hidden BusyIndicator no longer animate, rows 791-792), so the probe's next step, a whole-tree walk of about 23 s, ran before the frame that serves its `grabToImage`, and the screenshot came one walk after the gate's look at 90 s (r3 105-107 s; the r2 code on the same host 87 s; `report()` itself at 59 s on r3 and 61 s on r2, with the screen-rest switch on or off). Stock 5.4.0 and the packs never call `grabToImage`. `ea0049094` makes the probe hold its next step until its grab is saved (up to 10 ticks), with a regression test that fails on the previous probe; the gate's checks are unchanged. All six gates were then run again on the unchanged images.
+
+Build (2026-12-21 15:32-15:44 UTC, 693 s, exit 0): `IMAGES_OK`, `INSTALLERS_OK`, `SIGN_VERIFY_OK`, `sha256sum -c` all OK, 21 manifest lines, `RELEASE-TAG.txt` = `v5.4.0.4-r3`; `SHA256SUMS.txt` `595f5f9f2a9fd13c2b15e9d4599d7c7b8982c6971ec9cf8af64c456195ca5a65`, `SHA256SUMS.txt.sig` `b4e60cfee488de8401a83004d767e9f4e037de9b415ebb45835190a47d7e41bd`. GitHub's `lkl/linux.git` stalled from the build host during the first attempt (an idle connection, no bytes for 8 minutes), so the pinned LKL commit `d0f76a77e8c2ca68bd7d96190b8da09040eab072` (`build_lklfuse.sh` `LKL_REF`) was fetched on another ARM build host, its `.git` copied over with a sha256 check, checked out clean and placed at `prototypes/hfs-lkl/.build/src/lkl-linux` in the fresh archive tree, the prefetched-source path `build-release.sh` supports; everything else, `lklfuse` included, was built from source as usual (`prototypes/hfs-lkl` is unchanged since r2).
+Image checks: JP07 / JP13 / JC11 unpack `"verified": true`, `version.txt` 5.4.0.4, release tag `v5.4.0.4-r3`, shipped armhf hook = committed `7cad98a08c2fec3c62591d485ed114ede3c694b01dc32e107d509b5018299bb8`, bootvid present; one sha256 per Gen-1 group; Gen-2 SC LIVE 4 / PRIME 4+ / PRIME 4 G2 / SYSTEM ONE: header, payload sha256, version, tag, bootvid, opening clip; the armhf bundles carry the committed hook and the AZ04 bundles the hook a fresh native build of the same tree gives (`116ac0397c3fb33b4830b160f4f7db2accf0b6205dfafbd21d3a2c9b88bd4637`); splash decodes of SC5000, SC6000, PRIME4 and the Gen-2 `SplashScreen.png` = `91d69b8e…` (= `docs/assets/boot-splash-enginex.png`), SYSTEM ONE portrait `0a8dd941…`, upright, `5.4.0.4`.
+
+### 8.3 Upgrade gates (`v5.4.0.4` r2 images → `v5.4.0.4-r3`)
+
+Old images: the lab's `release-5.4.0.4` (the r2 build, equal to the public `v5.4.0.4` and `v5.4.0.4-r2` assets); `GATE_RELEASE_TAG=v5.4.0.4-r3`, `GATE_DEEMIXD_LAZY=1`. New images: the build's, unchanged. Gate tree: a fresh `git archive` of `ea0049094` (the build commit's tree plus the r3 docs and the gate probe fix of 8.2; no shipped file differs). The first run on the build commit's own tree (2026-12-21 15:45-16:32 UTC) had 0 FAIL on JP07, JP13, JC11 and RMZ2 with the same counts, and one FAIL each on JP21 and JP24, the probe's screenshot timing (8.2).
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC LIVE 4 JP21 | 0 | 203 | 0 | 0 | 35 / 21 | 5 / 5 | 450 s |
+| PRIME 4 G2 JP24 | 0 | 200 | 0 | 0 | 27 / 21 | 5 / 5 | 471 s |
+| SC5000 JP07 | 0 | 217 | 0 | 0 | 23 / 21 | 5 / 5 | 353 s |
+| SC6000 JP13 | 0 | 217 | 0 | 0 | 23 / 21 | 5 / 5 | 349 s |
+| PRIME 4 JC11 | 0 | 217 | 0 | 0 | 30 / 21 | 5 / 5 | 442 s |
+| SYSTEM ONE RMZ2 | 0 | 200 | 0 | 0 | 27 / 21 | 5 / 5 | 401 s |
+
+Every gate: `systemd-analyze verify` clean; the r2 image is offered `v5.4.0.4-r3` and installs it; the installed r3 is not offered again; unsigned, bad-signature, edited-list, tampered-image and old-list-under-new-tag releases are refused and the signed next version is offered after them; power cut and second boot clean.
+
+### 8.4 Artifacts SHA-256 (`v5.4.0.4-r3`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `a96aedae0729a4a3b0ff457cc354a97932b7e92f27e65753a27b1053970f6afe` |
+| `PRIME2-5.4.0.4-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `a96aedae0729a4a3b0ff457cc354a97932b7e92f27e65753a27b1053970f6afe` |
+| `PRIME4-5.4.0.4-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `a96aedae0729a4a3b0ff457cc354a97932b7e92f27e65753a27b1053970f6afe` |
+| `PRIMEGO-5.4.0.4-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `00df7c52675b15c7e05f53c39a10af7244d998eea29a12cf41ebc50606335b66` |
+| `SC5000-5.4.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `00df7c52675b15c7e05f53c39a10af7244d998eea29a12cf41ebc50606335b66` |
+| `SC5000M-5.4.0.4-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `00df7c52675b15c7e05f53c39a10af7244d998eea29a12cf41ebc50606335b66` |
+| `SC6000-5.4.0.4-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `0d106c54274481ec3351e32e9aaab31ef6388cfa1351f81cc69a3f0933240c65` |
+| `SC6000M-5.4.0.4-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `0d106c54274481ec3351e32e9aaab31ef6388cfa1351f81cc69a3f0933240c65` |
+| `MIXSTREAMPROGO-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `1cc777b0e4b34b4c97ac6c75a4d9fce0afcee3c14c71073bc3e3c4bcbe234969` |
+| `MIXSTREAMPROPLUS-5.4.0.4-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `ad54c46a9b531e54ce14b42a86f50da2e1b40cc44b94400d2a89279ce1bca64f` |
+| `PRIME4G2-5.4.0.4-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `af1fbabde4836b46744bf77fe322f5e0aa140f0f8f29313b121323879be160ba` |
+| `PRIME4PLUS-5.4.0.4-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `bf4a6d02ec581cb23cd23b72f4d845f2a0fb7cb0b922b5e0a3e16ac135ff47fa` |
+| `PRIMEGOPLUS-5.4.0.4-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `395d945ae7b11849174711de167f3f38569c157ace3b81397aa5853296a817a9` |
+| `SCLIVE2-5.4.0.4-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `a54e1e05d218684eec202638f71a29970de8aecf1566c86f7a12b4586053d01b` |
+| `SCLIVE4-5.4.0.4-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `48eded0f75555745f92255141f8cda70507747c7bb92555337a77f6633315702` |
+| `SYSTEMONE-5.4.0.4-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `9ec2bb5f33f049f80331891fbe9ff21b6746929d71845c31f58517935e006607` |
+| `EngineX-Installer-5.4.0.4-linux-amd64.tar.gz` | `7d998239c3e791681d81d3e5bea08709a8a2b5569da83a1240b5d36298ad1b6d` |
+| `EngineX-Installer-5.4.0.4-macos-amd64.zip` | `9b6fffdf3879f43628f057101dbe751796c513935dd3dfcebc7b331252e96ab5` |
+| `EngineX-Installer-5.4.0.4-macos-arm64.zip` | `aa64f021c8d18fc92192b1b968d1814c7fed9e1778a6453a602f19e2e157a893` |
+| `EngineX-Installer-5.4.0.4-windows-amd64.zip` | `e8d2755881f4253eec0dead02082a17fc2ecfe2ebaf02dfcee9af5441e9e6c57` |
+| `RELEASE-TAG.txt` | `c112558a741641e20371dd27c3706b2b872f91136f154453d8c6be3a7105f7cb` |
+
+### 8.5 Real-deck impact and regression checklist walk
+
+No deck run before publication. Owed, each row's own deck step: 782 (every PX effect heard on a SC LIVE 4 / PRIME GO with Wet/Dry up), 783 (gap 69: a Windows PC with rekordbox 7.3.0 and tracks on `C:` and another drive), 784 (gap 70: a stock streaming row and a real TIDAL row on a deck that renders Stems itself), 785 (gap 71: the 10 Touch FX on Mixstream Pro Go / Pro+), 786 (gap 72: hidden Beat FX skipped by FX SELECT and the touch list), 787 (a second deck takes the card's readings), 788 (a Traktor-prepared MP3 imported and loaded), 789-790 (gaps 75-76: a real `htdemucs_ft` render; Analyze Again on a large library), 791-793 (gaps 77-79: spinners, the resting screen and Control Center pages on a deck's GPU), 794 (a first Gen-2 install with an extra Enter).
+
+Regression checklist walk on the build commit's code, rows 782-794 (the rows added since r2) plus every automated row through the full suites and the six gates:
+- 782: `test_px_phase_bands.c` armhf inside `test_fx_selector.sh` (all modes, exit 0), `test_flanger_scope.c` in the same script; the lane's real-Engine JP21 panel sandbox was not rerun.
+- 783, 787, 788, 789, 794: the named Go tests are in packages that passed the full race run (`pkg/prolink`, `pkg/webui` twice, `pkg/analyzer`, `pkg/traktor`, `pkg/offsetengine`, `pkg/enginedb`, `internal/stems`, `internal/stemsproc`, `cmd/enginex-relay`, `cmd/enginex-installer`); 794 also alone with `-v` (`TestConfirmStockBaseRepromptsBlankAndSeparatesErrors`, `TestStockBaseOK`, `TestFirstInstallStopsOnAStockBaseBelow540`) and its fail-before on `c8ca7b4b5`.
+- 784, 786, 791, 792, 793: `test_ui_mod.py` 724 OK (`PrimeGoSwipeStemsTest`, `BeatFxHideTest`, `HiddenSpinnersRestTest`, `PerfWave2RestHiddenTest`, `PerfWave2LazyControlCenterRowsTest`), the `pkg/webui` tests, and `test_rest_hidden_waveforms.c` armhf and aarch64.
+- 785: `test_hook_features.c` armhf, `test_mixstream_hook.c` armhf against the 5.4.0 Gen-1 and SC LIVE 4 Engines, `test_stems_feature.c` against the three 32-bit Engines, RT budget and callback native and armhf with selftests; the lane's real-Engine NH10 / NH08S Touch FX probes were not rerun.
+- 789-790: `tools/stems` (numpy) OK, `test_stems_deck_list_qml.py` and `test_stems_prepare507_qml.py` in the `tools/az01-packer` discover (1437 OK).
+- Rows whose own sandbox runs were the lanes' (782 JP21 panel, 785 Touch FX picker, 786 `fx-led-sandbox.sh`, 792-793 real-Engine rest and Control Center probes) passed in the lanes and their reviews and were not rerun on the final tree. No existing row or test was removed or weakened; one test was added for the gate probe (`test_gate_probe_waits_for_its_screenshot_grab_before_the_next_step`).
+
+### 8.6 Issues
+
+Commented after publication: #502, #512, #513, #500, #509, #504, #505, #507, #516.
+
 ## Appendix A. Regression checklist walk, per row
 
 Evidence: Go packages (`go test -race`), Python suites, C tests (own build lines), shell tests, the five upgrade gates and the real-Engine renders, all on the final tree. PASS\* = passed, and the row also names a sandbox script not rerun on the final tree (named in Notes).
