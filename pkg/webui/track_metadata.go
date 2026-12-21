@@ -110,7 +110,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		db.SetMaxOpenConns(1)
-		result, execErr := db.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=? WHERE id=?`, req.Genre, req.Comment, req.Label, trackID)
+		result, execErr := db.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=?, isMetadataOfPackedTrackChanged=1 WHERE id=?`, req.Genre, req.Comment, req.Label, trackID)
 		_ = db.Close()
 		if execErr != nil {
 			fail(w, http.StatusConflict, execErr)
