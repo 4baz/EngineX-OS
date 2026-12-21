@@ -344,8 +344,9 @@ type Server struct {
 	libraryAnalysis      *libraryAnalysisManager
 	liveStems            *liveStemsService
 	trackGainQMu         sync.Mutex
-	trackGainQ           *trackGainQueue // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
-	instantStemsOn       atomic.Bool     // the saved Instant Stems switch, for the settings view (no lock)
+	trackGainQ           *trackGainQueue    // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
+	loudDrive            loudnessDriveState // Track Gain readings on the library drive (track_gain_drive.go, #504)
+	instantStemsOn       atomic.Bool        // the saved Instant Stems switch, for the settings view (no lock)
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -598,6 +599,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	}
 	if !PerfModeBlocksOptionalServices(initUI.PerformanceMode) {
 		go s.modsResume() // enabled mods' daemons do not survive a reboot on their own
+	}
+	if isDeckStateDir(cfg.StateDir) { // on the deck, not in tests
+		s.startLoudnessDrive()
 	}
 	s.syncDVSProcess(initUI)
 	s.mux.HandleFunc("GET /api/mounts", s.handleMounts)
@@ -1020,6 +1024,7 @@ func (s *Server) Close() {
 	if tgq != nil {
 		tgq.close()
 	}
+	s.stopLoudnessDrive()
 	s.offline.wait()
 }
 

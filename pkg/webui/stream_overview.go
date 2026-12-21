@@ -964,7 +964,9 @@ func (s *Server) recordStreamRowLoudness(r streamOverviewLibraryRow, fl analyzer
 	if err != nil {
 		return err
 	}
-	return analyzer.RecordFileLoudness(r.uuid, r.id, fl, analyzer.StampOf(fi))
+	// Streamed rows live in the internal library and the stamp is that of a file in /data: the reading stays on this
+	// deck and is never copied to a drive (track_gain_drive.go).
+	return analyzer.RecordOwnFileLoudness(r.uuid, r.id, fl, analyzer.StampOf(fi))
 }
 
 // streamOverviewLoudnessFor is Track Gain's look at a row it has no reading for: when the row's download is the
