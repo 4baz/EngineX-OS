@@ -250,7 +250,11 @@ Rows 285, 702 and 746-781 walked on the code of the build commit; every named au
 
 ### 7.7 Issues
 
-To comment after publication: #494, #497, #339, #333, #451 (crash logs), #503, #463, #51, #506, #501, #502, #504, #508, #509, #510.
+Replied on 2026-12-21 (01:25-01:26 UTC) after publication, each reply naming `v5.4.0.4-r2` and how to update:
+- Fixed in r2 and closed: #501 (4-deck text), #502 (PX on SC LIVE 4), #503 (tap to preview), #506 (DVS on the all-in-ones and the LINE switch), #508 (folders in Standard), #510 (screen saver), #497 (notices; the reporter had confirmed the switch works), #494 (SSH password on first-generation units).
+- Already closed when the fix reached `main`, reply only: #339 (Bluetooth X), #463 (EQ/Stems badges switch), #333 (DVS).
+- Kept open: #509 (part 2, the Reverb crackle, is fixed in r2; part 1, choosing the Beat FX list, is for the next update) and #451 (crash logs are in r2; Beatport Stems waits for the log asked for on 2026-12-20).
+- Not commented: #504 (r2 only prunes old readings; the request, readings on the library drive, is for the next update) and #51 (the maintainer's own feature issue; r2 has only the Pro DJ Link stop-race fix).
 
 ## Appendix A. Regression checklist walk, per row
 
