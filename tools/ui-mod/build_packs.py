@@ -16800,6 +16800,10 @@ def edits(dev: bool):
     # AZ04 keeps stock Stems UI only while "Official (Engine)" is selected; any
     # EngineX Stems backend ("auto"/"lan"/"server"/"local") uses the armhf UI (#432).
     az04_official_stems = 'typeof root !== "undefined" && root && root.scIsAZ04 && (!root.scStemsTarget || root.scStemsTarget === "official")'
+    # #451: Engine renders Stems on this deck itself (Config.device.hasStemsProEmbeddedRendering: true on AZ04 and, through the hook's config
+    # patch, on 32-bit boards, whose Engine pipeline runs EngineX's processor) and the DJ keeps Official (Engine): stock streaming rows keep
+    # stock's own Stems action there.
+    stock_official_stems = 'typeof root !== "undefined" && root && (!root.scStemsTarget || root.scStemsTarget === "official") && typeof Config !== "undefined" && !!(Config.device && Config.device.hasStemsProEmbeddedRendering)'
     wave = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}FadeColor", f'rgbMode ? "{RGB_COLORS[b]}" : ' + three_band(f"waveform{b}FadeColor", b, BAND_FADE)) for b in BAND_COLORS]
     wave += [(f"color{b}Color: Style.waveform{b}Color", f"color{b}Color: {three_band(f'waveform{b}Color', b)}") for b in BAND_COLORS]
     overview = [(f"rgbMode ? Style.waveformRGB{b}Color : Style.waveform{b}Color", f'rgbMode ? "{RGB_COLORS[b]}" : ' + three_band(f"waveform{b}Color", b)) for b in BAND_COLORS]
@@ -18108,6 +18112,38 @@ def edits(dev: bool):
         swipe_edits = [
             (f"    readonly property list<string> actionLabels: {a}.map(action => action.display.label)\n",
              '    property bool scStemBusy: false\n'
+             # #451: a stock streaming row (Engine's own SoundCloud, Apple Music, Amazon Music...: a streamed row that is not a gateway row)
+             # keeps stock's Stems action where Engine renders Stems on the deck and Official (Engine) is selected. Gateway rows ride
+             # Engine's TIDAL slot (provider TIDAL, streaming://TIDAL/Track/N) and keep the EngineX import path. Read at commit time only:
+             # the library lookup is not a per-row binding.
+             '    function scRowStreamUri() {\n'
+             '        const u = String(row.modelData && row.modelData.uri || "")\n'
+             '        if (/^streaming:\\/\\//i.test(u)) return u\n'
+             '        const c = Planck.librarianController && Planck.librarianController.collectionController\n'
+             '        if (!c || !c.getTrackUrisFromUniversalIds || !(row.modelData && row.modelData.trackId > 0)) return ""\n'
+             '        const m = /(?:^|[?&\\r\\n])uri=(streaming:\\/\\/[^#&\\r\\n]*)/i.exec(String(c.getTrackUrisFromUniversalIds([row.modelData.trackId]) || ""))\n'
+             '        return m ? m[1] : ""\n'
+             '    }\n'
+             # #451: a TIDAL-slot row is a real TIDAL row only in the EngineX TIDAL scope with the real account signed in (the carrier is real
+             # TIDAL, not the stand-in for another service), with no scope change in flight, and only when the row itself arrived under that
+             # settled scope (scRowScope, noted when its data arrives): the same streaming://TIDAL/Track/N of Deezer, Beatport or any other
+             # EngineX service, or a row left over from before a scope switch, keeps the EngineX import.
+             '    property string scRowScope: ""\n'
+             '    function scNoteRowScope() { scRowScope = typeof root !== "undefined" && root && !root.scScopePending ? String(root.scScope || "") : "" }\n'
+             '    Component.onCompleted: scNoteRowScope()\n'
+             '    Connections {\n'
+             '        target: row\n'
+             '        function onModelDataChanged() { scNoteRowScope() }\n'
+             '    }\n'
+             '    function scRealTidalRow() {\n'
+             '        return typeof root !== "undefined" && !!root && root.scScope === "tidal" && !!root.scTidalLoggedIn && !root.scTidalSynthetic && !root.scScopePending && scRowScope === "tidal"\n'
+             '    }\n'
+             '    function scStockStreamRow() {\n'
+             '        if (!(' + stock_official_stems + ')) return false\n'
+             '        const provider = String(row.streamingProviderName || ""), uri = scRowStreamUri()\n'
+             '        if (/^tidal/i.test(provider) || /^streaming:\\/\\/tidal\\//i.test(uri)) return scRealTidalRow()\n'
+             '        return !!provider || /^streaming:\\/\\//i.test(uri)\n'
+             '    }\n'
              '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(' + az04_official_stems + ') && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
              # The Stems list (Engine's own list of tracks that have Stems) has no "Stems" action; its stemmed local rows get one of
              # ours instead: left Analyze Again, right Delete Stems. Both ask first (scReRoute -> scReAsk) and then use Engine's own removal.
@@ -18121,7 +18157,9 @@ def edits(dev: bool):
             (f"    readonly property list<color> actionColors: {a}.map(action => action.display.color)\n",
              f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : []).concat(scStemsRow ? [{scs_color}] : [])\n"),
             (f"        {a}[actionIndex].trigger(row.index)\n",
-             "        if (actionIndex >= leftActions.length || /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\"))) {\n"
+             # #451: stock's own Stems action for a stock streaming row (scStockStreamRow); stock's swipedLeft/Right still follows.
+             "        if (actionIndex < leftActions.length && /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\")) && scStockStreamRow()) leftActions[actionIndex].trigger(row.index)\n"
+             "        else if (actionIndex >= leftActions.length || /stem/i.test(String(leftActions[actionIndex].display && leftActions[actionIndex].display.label || \"\"))) {\n"
              "            // streamed rows go through the gateway; local USB/SD tracks are rendered by Engine itself (also via the stock Stem entry)\n"
              "            scStemBusy = false\n"
              # The Stems list's own extra action (scStemsRow) shares this branch for the one message line. It only asks its question

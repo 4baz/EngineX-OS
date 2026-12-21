@@ -1338,6 +1338,16 @@ for (const accept of [true, false]) {
                     self.assertEqual(result.returncode, 0, result.stderr)
 
 
+def bp_swipe_pairs_451(side):
+    """The (old, new) pairs of one swipe item, without the lab (#451)."""
+    old_root = bp.ROOT
+    try:
+        bp.ROOT = "Skins/Embedded/"
+        return bp.edits(False)["Skins/Embedded/" + f"Views/BrowseView/Components/Components/Swipe{side}Item.qml"]
+    finally:
+        bp.ROOT = old_root
+
+
 class PrimeGoSwipeStemsTest(unittest.TestCase):
     """#224: both JP11 swipe menus offer Stems without changing full-swipe load."""
 
@@ -1358,6 +1368,221 @@ class PrimeGoSwipeStemsTest(unittest.TestCase):
                     self.assertIn('.concat(scStem ? [root.scT(scStemLabel)] : [])', replacements)
         finally:
             bp.ROOT = old_root
+
+    @staticmethod
+    def _swipe_parts_451(side):
+        """The generated #451 helpers and commit block of one swipe side (no lab needed)."""
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        path = "Skins/Embedded/" + f"Views/BrowseView/Components/Components/Swipe{side}Item.qml"
+        pairs = edits[path]
+        joined = "\n".join(new for _, new in pairs)
+        parts = []
+        for name in ("scRowStreamUri", "scRealTidalRow", "scStockStreamRow"):
+            m = re.search(r"    function " + name + r"\(\) \{[\s\S]*?\n    \}\n", joined)
+            parts.append(m.group(0) if m else "")
+        note = re.search(r"    function scNoteRowScope\(\) \{.*\}\n", joined)
+        # scRealTidalRow / scNoteRowScope arrive with the real-TIDAL rule; the stock-row helpers alone stand for the first rule.
+        helpers = (parts[0] + (note.group(0) if note else "") + parts[1] + parts[2]) if parts[0] and parts[2] else ""
+        actions = "leftActions" if side == "Left" else "rightActions"
+        commit = next(new for old, new in pairs if old == f"        {actions}[actionIndex].trigger(row.index)\n")
+        return helpers, commit, actions
+
+    # Row kinds as Engine shows them. Gateway rows (every EngineX service, Beatport included) ride Engine's TIDAL slot.
+    ROWS_451 = {
+        "gateway Beatport": ("TIDAL", "streaming://TIDAL/Track/222", ""),
+        "gateway row, uri only in the library": ("", "", "uri=streaming://TIDAL/Track/222#streaming%3A%2F%2FTIDAL%2FTrack%2F222"),
+        "gateway Deezer (Tidal spelling)": ("Tidal", "streaming://TIDAL/Track/901", ""),
+        "stock SoundCloud": ("SoundCloud", "streaming://SoundCloud/Track/5", ""),
+        "stock Apple Music, uri only in the library": ("AppleMusic", "", "uri=streaming://AppleMusic/Track/1440"),
+        "stock Amazon Music": ("Amazon Music", "streaming://AmazonMusic/Track/B0X", ""),
+        "local file": ("", "", "/Engine Library/Music/a.mp3?trackId=3"),
+    }
+
+    def _eval_451(self, helpers, provider, uri, lib, target="official", embedded="true"):
+        script = f"""
+const root = {{scStemsTarget: {json.dumps(target)}}};
+const Config = {{device: {{hasStemsProEmbeddedRendering: {embedded}}}}};
+const row = {{index: 4, isStreamingTrack: {json.dumps(bool(provider or uri or 'streaming' in lib))}, streamingProviderName: {json.dumps(provider)},
+             modelData: {{trackId: 77, uri: {json.dumps(uri)}}}}};
+const Planck = {{librarianController: {{collectionController: {{getTrackUrisFromUniversalIds: () => {json.dumps(lib)}}}}}}};
+let scRowScope = "";
+{helpers}
+console.log(JSON.stringify(scStockStreamRow()));
+"""
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for #451")
+    def test_stock_streaming_rows_keep_the_stock_stems_action_gateway_rows_do_not_451(self):
+        """#451: a stock streaming row keeps stock's Stems action on a deck that renders Stems itself with Official (Engine); a
+        gateway row (provider TIDAL / streaming://TIDAL/Track/N) never does, and nothing changes for another Stems target or a
+        deck without Engine's own rendering."""
+        expect = {"gateway Beatport": False, "gateway row, uri only in the library": False, "gateway Deezer (Tidal spelling)": False,
+                  "stock SoundCloud": True, "stock Apple Music, uri only in the library": True, "stock Amazon Music": True,
+                  "local file": False}
+        for side in ("Left", "Right"):
+            helpers, _, _ = self._swipe_parts_451(side)
+            self.assertTrue(helpers, f"{side}: scRowStreamUri/scStockStreamRow are missing")
+            for name, (provider, uri, lib) in self.ROWS_451.items():
+                with self.subTest(side=side, row=name):
+                    self.assertEqual(self._eval_451(helpers, provider, uri, lib), expect[name])
+            for target in ("", "official"):
+                with self.subTest(side=side, target=target):
+                    self.assertTrue(self._eval_451(helpers, "SoundCloud", "streaming://SoundCloud/Track/5", "", target))
+            for target in ("auto", "lan", "server", "local"):
+                with self.subTest(side=side, target=target):
+                    self.assertFalse(self._eval_451(helpers, "SoundCloud", "streaming://SoundCloud/Track/5", "", target))
+            with self.subTest(side=side, embedded=False):
+                self.assertFalse(self._eval_451(helpers, "SoundCloud", "streaming://SoundCloud/Track/5", "", "official", "false"))
+
+    # EngineX scope states. root: scScope, scTidalLoggedIn (the real TIDAL account), scTidalSynthetic (the carrier holds only the
+    # stand-in), scScopePending (a scope change in flight); row: the settled scope the row's data arrived under (scRowScope).
+    SCOPES_451 = {
+        "TIDAL scope, real account, settled": ("tidal", True, False, 0, "tidal"),
+        "TIDAL scope, stand-in carrier only": ("tidal", False, True, 0, "tidal"),
+        "TIDAL scope, real account but stand-in carrier": ("tidal", True, True, 0, "tidal"),
+        "TIDAL scope, nobody signed in": ("tidal", False, False, 0, "tidal"),
+        "Deezer scope, TIDAL account also signed in": ("deezer", True, False, 0, "deezer"),
+        "Beatport scope, TIDAL account also signed in": ("beatport", True, False, 0, "beatport"),
+        "switching Deezer -> TIDAL, in flight": ("tidal", True, False, 1, "deezer"),
+        "switched Deezer -> TIDAL, row left from Deezer": ("tidal", True, False, 0, "deezer"),
+        "row arrived while a switch was in flight": ("tidal", True, False, 0, ""),
+        "switching TIDAL -> Beatport, in flight": ("beatport", True, False, 1, "tidal"),
+    }
+    TIDAL_ROWS_451 = {
+        "TIDAL-slot row": ("TIDAL", "streaming://TIDAL/Track/222", ""),
+        "TIDAL-slot row, uri only in the library": ("", "", "uri=streaming://TIDAL/Track/222#streaming%3A%2F%2FTIDAL%2FTrack%2F222"),
+    }
+
+    def _eval_scopes_451(self, helpers, cases):
+        """Evaluate scStockStreamRow() for many (scope, row, target, embedded) cases in one node run."""
+        script = f"""
+let root, Config, row, Planck, scRowScope;
+{helpers}
+const out = [];
+for (const [sc, real, synthetic, pending, rowScope, provider, uri, lib, target, embedded] of {json.dumps(cases)}) {{
+    root = {{scStemsTarget: target, scScope: sc, scTidalLoggedIn: real, scTidalSynthetic: synthetic, scScopePending: pending}};
+    Config = {{device: {{hasStemsProEmbeddedRendering: embedded}}}};
+    row = {{index: 4, isStreamingTrack: true, streamingProviderName: provider, modelData: {{trackId: 77, uri: uri}}}};
+    Planck = {{librarianController: {{collectionController: {{getTrackUrisFromUniversalIds: () => lib}}}}}};
+    scRowScope = rowScope;
+    out.push(scStockStreamRow());
+}}
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for #451")
+    def test_real_tidal_rows_go_to_stock_only_in_the_settled_signed_in_tidal_scope_451(self):
+        """#451: the same streaming://TIDAL/Track/N row is a real TIDAL row (stock's Stems action) only in the EngineX TIDAL scope with
+        the real account signed in, the carrier not the stand-in, no scope change in flight and the row from that same scope; under
+        Deezer or Beatport, during or after a scope switch, or with the stand-in it keeps the EngineX import. Every scope x row kind x
+        Stems target, and a deck without Engine's own rendering."""
+        rows = dict(self.TIDAL_ROWS_451)
+        rows["stock SoundCloud"] = ("SoundCloud", "streaming://SoundCloud/Track/5", "")
+        rows["local file"] = ("", "", "/Engine Library/Music/a.mp3?trackId=3")
+        for side in ("Left", "Right"):
+            helpers, _, _ = self._swipe_parts_451(side)
+            self.assertIn("function scRealTidalRow()", helpers, f"{side}: scRealTidalRow is missing")
+            self.assertIn("function scNoteRowScope()", helpers, f"{side}: scNoteRowScope is missing")
+            cases, labels = [], []
+            for scope_name, scope in self.SCOPES_451.items():
+                for row_name, row in rows.items():
+                    for target, embedded in [(t, True) for t in ("", "official", "auto", "lan", "server", "local")] + [("official", False)]:
+                        official = target in ("", "official") and embedded
+                        if row_name in self.TIDAL_ROWS_451:
+                            want = official and scope_name == "TIDAL scope, real account, settled"
+                        else:
+                            want = official and row_name == "stock SoundCloud"
+                        cases.append(list(scope) + list(row) + [target, embedded])
+                        labels.append((scope_name, row_name, target, embedded, want))
+            got = self._eval_scopes_451(helpers, cases)
+            self.assertEqual(len(got), len(labels))
+            for (scope_name, row_name, target, embedded, want), value in zip(labels, got):
+                with self.subTest(side=side, scope=scope_name, row=row_name, target=target, embedded=embedded):
+                    self.assertEqual(value, want)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for #451")
+    def test_a_row_takes_the_scope_it_arrived_under_through_a_scope_switch_451(self):
+        """#451: scNoteRowScope notes the settled scope when a row's data arrives and nothing while a scope change is in flight, so a
+        Deezer row still on screen when the TIDAL scope comes up is never handed to stock until its data is refreshed under TIDAL."""
+        for side in ("Left", "Right"):
+            helpers, _, _ = self._swipe_parts_451(side)
+            script = f"""
+const root = {{scStemsTarget: "official", scScope: "deezer", scTidalLoggedIn: true, scTidalSynthetic: false, scScopePending: 0}};
+const Config = {{device: {{hasStemsProEmbeddedRendering: true}}}};
+const row = {{index: 4, isStreamingTrack: true, streamingProviderName: "TIDAL", modelData: {{trackId: 77, uri: "streaming://TIDAL/Track/222"}}}};
+const Planck = {{librarianController: {{collectionController: {{getTrackUrisFromUniversalIds: () => ""}}}}}};
+let scRowScope = "";
+{helpers}
+const steps = [];
+scNoteRowScope(); steps.push(["deezer row", scRowScope, scStockStreamRow()]);
+root.scScope = "tidal"; root.scScopePending = 1; steps.push(["switch in flight", scRowScope, scStockStreamRow()]);
+scNoteRowScope(); steps.push(["data during the switch", scRowScope, scStockStreamRow()]);
+root.scScopePending = 0; steps.push(["switch done, old data", scRowScope, scStockStreamRow()]);
+scNoteRowScope(); steps.push(["data under TIDAL", scRowScope, scStockStreamRow()]);
+root.scScope = "beatport"; root.scScopePending = 1; steps.push(["away to Beatport", scRowScope, scStockStreamRow()]);
+root.scScopePending = 0; scNoteRowScope(); steps.push(["data under Beatport", scRowScope, scStockStreamRow()]);
+console.log(JSON.stringify(steps));
+"""
+            r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout), [
+                ["deezer row", "deezer", False], ["switch in flight", "deezer", False], ["data during the switch", "", False],
+                ["switch done, old data", "", False], ["data under TIDAL", "tidal", True], ["away to Beatport", "tidal", False],
+                ["data under Beatport", "beatport", False]], side)
+            gen = "\n".join(new for _, new in bp_swipe_pairs_451(side))
+            self.assertIn("Component.onCompleted: scNoteRowScope()", gen)
+            self.assertRegex(gen, r"target: row\n\s+function onModelDataChanged\(\) \{ scNoteRowScope\(\) \}")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for #451")
+    def test_swipe_commit_hands_stock_rows_to_stock_and_gateway_rows_to_the_import_451(self):
+        """#451: run the generated commit block. A stock SoundCloud row's Stems tap triggers stock's own action and nothing of ours;
+        a gateway row's tap goes to scStemStream (the EngineX import) and never to stock's action; Deck N loads stay ours."""
+        for side in ("Left", "Right"):
+            helpers, commit, actions = self._swipe_parts_451(side)
+            for name, provider, uri, label, want, scope in (
+                    ("stock SoundCloud Stems", "SoundCloud", "streaming://SoundCloud/Track/5", "Stems", "stock", ("deezer", 0, "deezer")),
+                    ("gateway Beatport Stems", "TIDAL", "streaming://TIDAL/Track/222", "Stems", "import", ("beatport", 0, "beatport")),
+                    ("stock SoundCloud Deck 1", "SoundCloud", "streaming://SoundCloud/Track/5", "Deck 1", "stock", ("deezer", 0, "deezer")),
+                    ("real TIDAL Stems", "TIDAL", "streaming://TIDAL/Track/222", "Stems", "stock", ("tidal", 0, "tidal")),
+                    ("same row under Deezer", "TIDAL", "streaming://TIDAL/Track/222", "Stems", "import", ("deezer", 0, "deezer")),
+                    ("same row while switching to TIDAL", "TIDAL", "streaming://TIDAL/Track/222", "Stems", "import", ("tidal", 1, "deezer")),
+                    ("Deezer row left after the switch", "TIDAL", "streaming://TIDAL/Track/222", "Stems", "import", ("tidal", 0, "deezer"))):
+                with self.subTest(side=side, case=name):
+                    script = f"""
+const calls = [];
+const root = {{scStemsTarget: "official", scStemStream: id => {{ calls.push("import:" + id); return true }},
+              scReRoute: () => {{ calls.push("reroute"); return false }},
+              scScope: {json.dumps(scope[0])}, scTidalLoggedIn: true, scTidalSynthetic: false, scScopePending: {scope[1]} }};
+const Config = {{device: {{hasStemsProEmbeddedRendering: true}}}};
+const row = {{index: 4, isStreamingTrack: true, streamingProviderName: {json.dumps(provider)}, modelData: {{trackId: 77, uri: {json.dumps(uri)}}}}};
+const Planck = {{librarianController: {{collectionController: {{getTrackUrisFromUniversalIds: () => ""}},
+                 stemsQueueManager: {{startRenderTracks: id => calls.push("render:" + id)}}}}}};
+const {actions} = [{{display: {{label: {json.dumps(label)}}}, trigger: i => calls.push("stock:" + i)}}];
+const actionCommitMessages = ["m"];
+const scStemsRow = false, scDeck = 0, trackList = {{}};
+let scStemBusy = false, textCommitValid = "", scRowScope = {json.dumps(scope[2])};
+{helpers}
+const actionIndex = 0;
+{commit}
+console.log(JSON.stringify(calls));
+"""
+                    r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    calls = json.loads(r.stdout)
+                    if want == "stock":
+                        self.assertEqual(calls, ["stock:4"])
+                    else:
+                        self.assertEqual(calls, ["import:77"])
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for #224")
     def test_both_swipes_offer_stems_except_in_stems_collection_or_on_az04(self):
