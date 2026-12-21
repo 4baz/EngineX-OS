@@ -230,6 +230,8 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting-group-title" data-i18n="groupColorFx"></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tReverbOffTail"></b><span class="sub" data-i18n="sReverbOffTail"></span></div><select id="reverbOffTail" data-i18n-aria="tReverbOffTail"><option value="off" data-i18n="cfxOff"></option><option value="5-8s">5–8 s</option><option value="8-12s">8–12 s</option><option value="follow" data-i18n="revOffFollow"></option></select></div>
+  <div class="setting" id="beatFxHideRow"><div class="txt"><b data-i18n="tBeatFxHide"></b><span class="sub" data-i18n="sBeatFxHide"></span></div></div>
+  <div class="setting" id="beatFxHideList" role="group" data-i18n-aria="tBeatFxHide" style="display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:flex-start"></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFx"></b><span class="sub" data-i18n="sColorFx"></span></div><select id="pioneerFx" data-i18n-aria="tColorFx"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxFilter"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxFilter" data-i18n-aria="tColorFxFilter"></select></div>
@@ -580,6 +582,8 @@ tFxTimeMode:['PX delay time mode','先锋效果延时模式 (PX)','先鋒效果�
 sFxTimeMode:['Spiral, Pitch Echo and Dub Echo only; choose beats or milliseconds.','仅限 Spiral、Pitch Echo 和 Dub Echo；选择节拍或毫秒。','僅限 Spiral、Pitch Echo 與 Dub Echo；選擇節拍或毫秒。','Solo Spiral, Pitch Echo y Dub Echo; elige beats o milisegundos.'],
 fxBeats:['Default (Off)','默认（关闭）','預設（關閉）','Predeterminado (desactivado)'],
 tReverbOffTail:['Reverb Off Tail','混响关闭尾音','混響關閉尾音','Cola de Reverb al apagar'],
+tBeatFxHide:['Beat FX in the effects list','效果列表中的节拍效果','效果列表中的節拍效果','Beat FX en la lista de efectos'],
+sBeatFxHide:['Untick an effect to hide it from the deck: the FX list, the FX select knobs and buttons, and the touch list. At least one stays. Applies right away; an effect that is on keeps running until you change it.','取消勾选即可在碟机上隐藏该效果：效果列表、效果选择旋钮与按键、触摸列表。至少保留一个。立即生效；正在使用的效果会保留到你更换为止。','取消勾選即可在碟機上隱藏該效果：效果列表、效果選擇旋鈕與按鍵、觸控列表。至少保留一個。立即生效；正在使用的效果會保留到你更換為止。','Desmarca un efecto para ocultarlo en el equipo: la lista FX, las perillas y botones de selección FX y la lista táctil. Queda al menos uno. Se aplica al instante; un efecto activo sigue sonando hasta que lo cambies.'],
 sReverbOffTail:['Classic Beat FX Reverb tail after switching FX OFF while new incoming audio stays dry (Off = stock, 5–8 s, 8–12 s, or Follow Knob); applies right away','关闭经典节拍效果 Reverb 后让已有混响自然衰减（新输入音频保持干声）：关闭 = 原厂、5–8 秒、8–12 秒或跟随时间旋钮，立即生效','關閉經典節拍效果 Reverb 後讓已有混響自然衰減（新輸入音訊保持乾聲）：關閉 = 原廠、5–8 秒、8–12 秒或跟隨時間旋鈕，立即生效','Cola natural de Reverb Beat FX al apagar FX mientras el audio entrante sigue seco (Desactivado = fábrica, 5–8 s, 8–12 s o Seguir perilla); se aplica al instante'],
 revOffFollow:['Follow Knob','跟随旋钮','跟隨旋鈕','Seguir perilla'],
 tJogNudgeCurve:['Jog Nudge Curve','转盘微调曲线','轉盤微調曲線','Curva de nudge del jog'],
@@ -1099,6 +1103,14 @@ async function toggleBroadcast(){const v=await api('broadcast');await post('broa
 let noticeTimer=null;function notice(m){$('notice').textContent=m||'';clearTimeout(noticeTimer);if(m)noticeTimer=setTimeout(()=>notice(''),6000)}
 async function api(path,opts={}){const r=await fetch('/api/'+path,{...opts,headers:{'Content-Type':'application/json'}});const v=await r.json();if(!r.ok)throw Error(v.error||r.status);return v}
 const post=(p,v={})=>api(p,{method:'POST',body:JSON.stringify(v)});
+// #509: Engine writes "Flanger (–)" with an en dash; names compare as the deck's pack compares them.
+function beatFxKey(n){return String(n).replace('\u2013','-').trim().toLowerCase()}
+function renderBeatFxHide(names,hid){const box=$('beatFxHideList'),sig=JSON.stringify([names,hid]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ const shown=names.filter(n=>!hid.includes(beatFxKey(n))).length;
+ for(const n of names){const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.dataset.n=n;c.checked=!hid.includes(beatFxKey(n));
+  c.disabled=c.checked&&shown<=1; // at least one effect stays on the deck
+  c.onchange=()=>action(async()=>{const now=[...box.querySelectorAll('input')].filter(x=>!x.checked).map(x=>x.dataset.n);showUI(await post('ui?beatFxHidden='+encodeURIComponent(now.join(','))))});
+  l.append(c,document.createTextNode(' '+n));box.append(l)}}
 async function action(fn){try{notice('');await fn()}catch(e){notice(srvText(e.message))}}
 let lastTracklists=[],lastTracklistUnavailable=[];
 function renderTracklists(){const sel=$('tracklistSet'),keep=sel.value;sel.replaceChildren();for(const set of lastTracklists){const o=document.createElement('option');o.value=new URLSearchParams({drive:set.drive,id:set.id}).toString();o.textContent=set.drive+' · '+(set.title||set.id)+(set.startTime?' · '+set.startTime:'');sel.append(o)}if(!lastTracklists.length){const o=document.createElement('option');o.value='';o.dataset.i18n='tlEmpty';o.textContent=t('tlEmpty');sel.append(o)}else if([...sel.options].some(o=>o.value===keep))sel.value=keep;sel.disabled=$('tracklistTxt').disabled=$('tracklistCsv').disabled=!lastTracklists.length;$('tracklistState').textContent=lastTracklistUnavailable.length?t('tlReadError',lastTracklistUnavailable.join(', ')):''}
@@ -1273,6 +1285,10 @@ function showUI(v){lastUI=v;
  const revTailBoards=['PRIME4','PRIME4PLUS','PRIME2','PRIMEGO','PRIMEGOPLUS','SCLIVE2','SCLIVE4'];
  $('reverbOffTail').closest('.setting').hidden=!revTailBoards.includes(v.board)||off.includes('reverb-tail');
  setVal('reverbOffTail',v.reverbOffTail||'off');
+ // #509: this board's Beat FX as the deck reported them (Engine's list, plus PX where it runs); a tick shows one.
+ {const names=Array.isArray(v.beatFxNames)?v.beatFxNames:[],hid=(Array.isArray(v.beatFxHidden)?v.beatFxHidden:[]).map(beatFxKey);
+  $('beatFxHideRow').hidden=$('beatFxHideList').hidden=!names.length||off.includes('ui-packs');
+  renderBeatFxHide(names,hid)}
  for(const id of CFX_IDS)$(id).closest('.setting').hidden=!cfxOn||(id.startsWith('pioneerFx')&&id.length>9&&!cfxTypes.includes(id.slice(9)));
  for(const n of CFX_TYPES){const o=$('colorFxSlot').querySelector('option[value="'+n.toLowerCase()+'"]'),has=cfxTypes.includes(n);o.hidden=o.disabled=!has}
  setVal('colorFxSlot',v.colorFxSlot||'all');

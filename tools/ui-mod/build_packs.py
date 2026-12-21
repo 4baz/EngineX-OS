@@ -353,7 +353,7 @@ FX_CONTROLLER = r'''
             scFxTurnDir = dir
             if (step === 1) {
                 scFxTurnAccum = 0
-                const next = Math.max(0, Math.min(scFxNames.length - 1, cur + dir))
+                const next = scFxStep(cur, dir)
                 if (next !== cur) {
                     scFxIndex = next
                     scFxPublishIndex()
@@ -374,7 +374,7 @@ FX_CONTROLLER = r'''
             if (scFxTurnAccum < step) return
             scFxTurnAccum = 0
             let at = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : djFxView.selectionIndex)
-            const next = Math.max(0, Math.min(scFxNames.length - 1, at + dir))
+            const next = scFxStep(at, dir)
             if (next === at) return
             scFxIndex = next
             scFxPublishIndex()
@@ -395,6 +395,16 @@ FX_CONTROLLER = r'''
             scFxPxCommit.restart()
             scFxCancelHandshake()
         }
+    }
+    // #509: the next entry a turn lands on, skipping hidden effects (the one that is on stays reachable);
+    // nothing shown further that way: stay, as at the stock list's end. Nothing hidden: the next entry.
+    function scFxStep(at, dir) {
+        const next = Math.max(0, Math.min(scFxNames.length - 1, at + dir))
+        if (typeof root.scBeatFxIsHidden !== "function" || !root.scBeatFxHideOn || next === at) return next
+        const cur = root.scBeatFxKey(scFxTypeName)
+        for (let i = next; i >= 0 && i < scFxNames.length; i += dir)
+            if (!root.scBeatFxIsHidden(scFxNames[i]) || i === scFxSelected || root.scBeatFxKey(scFxNames[i]) === cur) return i
+        return at
     }
     function scFxTargets() {
         const isSharedSingle = typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx &&
@@ -717,6 +727,46 @@ FX_SELECTOR = r'''
         if (scFxController && scFxController.scFxEnabled) scFxController.scFxAccept(index)
         else if (djFxView) djFxView.selectEffect(index)
     }
+    // #509: the popup lists the shown effects; the one that is on (and a PX mode in use) stays listed.
+    readonly property string scFxCurName: scFromEngineFx(djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "")
+    readonly property var scFxShown: {
+        const out = []
+        const on = typeof root !== "undefined" && root && !!root.scBeatFxHideOn
+        const cur = on ? root.scBeatFxKey(scFxCurName) : ""
+        for (let i = 0; i < scFxNames.length; ++i)
+            if (!on || !root.scBeatFxIsHidden(scFxNames[i]) || i === scFxSelected || root.scBeatFxKey(scFxNames[i]) === cur) out.push(i)
+        return out
+    }
+    readonly property var scFxShownNames: scFxShown.map(i => scFxNames[i])
+    function scFxToShown(i) {
+        const p = scFxShown.indexOf(i)
+        if (p >= 0) return p
+        for (let k = 0; k < scFxShown.length; ++k) if (scFxShown[k] > i) return k
+        return Math.max(0, scFxShown.length - 1)
+    }
+    function scFxFromShown(p) { return p >= 0 && p < scFxShown.length ? scFxShown[p] : -1 }
+    readonly property string scFxEnginePath: Config.audio.fx.sendEffectSlots > 0 ? "/Engine/Mixer/DJFxUnit" + scFxUnit + "/" : "/Engine/Mixer/Channel" + (scFxUnit - 2) + "/DJFx/"
+    // Engine's own index moves by the screen encoder (IncIndex) and the stepped select knobs: when it lands on a
+    // hidden effect while the popup is up, it moves on the same way to the next shown one (back at the list's end).
+    property int scFxLastSelection: -1
+    Connections {
+        target: djFx.djFxView
+        ignoreUnknownSignals: true
+        function onSelectionIndexChanged() { djFx.scFxSkipHidden() }
+    }
+    function scFxSkipHidden() {
+        if (!djFxView) return
+        const i = djFxView.selectionIndex, prev = scFxLastSelection
+        scFxLastSelection = i
+        if (scMixFxOpen || (scFxController && scFxController.scFxEnabled) || !djFxView.selectionPopoutVisible) return
+        if (i < 0 || i >= scFxNames.length || scFxShown.indexOf(i) >= 0) return
+        const dir = prev >= 0 && i < prev ? -1 : 1
+        let t = -1
+        for (let k = i + dir; t < 0 && k >= 0 && k < scFxNames.length; k += dir) if (scFxShown.indexOf(k) >= 0) t = k
+        for (let k = i - dir; t < 0 && k >= 0 && k < scFxNames.length; k -= dir) if (scFxShown.indexOf(k) >= 0) t = k
+        const p = t >= 0 ? Planck.getProperty(scFxEnginePath + "PreselectIndex") : null
+        if (p && p.translator) p.translator.unnormalized = t
+    }
     function scFxAbort() {
         if (scMixFxOpen) {
             if (typeof root !== "undefined" && root) root.scMixstreamFxOpen = false
@@ -808,6 +858,43 @@ FX_KNOB = r'''
                     Planck.getProperty(scFxBus + "Minus").translator && Planck.getProperty(scFxBus + "Accept").translator
             }
             function scFxAction(suffix) { if (scFxIsPrimary) Planck.getProperty(scFxBus + suffix).translator.state = true }
+            // #509: hidden Beat FX, published by the GUI (root.scBeatFxPublish) in Engine's effect order.
+            readonly property var scFxHideLo: Planck.getProperty("/GUI/Scripted/EngineXFxHideLo")
+            readonly property var scFxHideHi: Planck.getProperty("/GUI/Scripted/EngineXFxHideHi")
+            readonly property var scFxHideN: Planck.getProperty("/GUI/Scripted/EngineXFxHideN")
+            function scFxHideWord(p) { return p && p.translator ? Math.round(p.translator.value * 65536) : 0 }
+            function scFxHideActive() { return scFxHideWord(scFxHideLo) !== 0 || scFxHideWord(scFxHideHi) !== 0 }
+            // Entries to move from `cur` to the next shown effect `dir`-wards: 1 with nothing hidden (stock),
+            // 0 with nothing shown further that way (stay, as at the stock list's end).
+            function scFxHideSteps(cur, dir) {
+                const lo = scFxHideWord(scFxHideLo), hi = scFxHideWord(scFxHideHi)
+                const n = scFxHideN && scFxHideN.translator ? Math.round(scFxHideN.translator.value * 64) : 0
+                if ((!lo && !hi) || !(n > 0) || !isFinite(cur)) return 1
+                for (let i = cur + dir, s = 1; i >= 0 && i < n; i += dir, ++s)
+                    if (!((i < 16 ? lo >> i : hi >> (i - 16)) & 1)) return s
+                return 0
+            }
+            function scFxHideStep(translator, dir) {
+                const cur = Math.round(translator.unnormalized), s = scFxHideSteps(cur, dir)
+                if (s) translator.unnormalized = cur + dir * s
+            }
+            // Continuous knobs without the PX selector: EffectIndex takes no direct write, and stepping it would pass
+            // through the hidden effects. The turn goes to the GUI (root.scBeatFxTurn), which sets the next shown effect
+            // by name in one change; one property per FX path, a running count makes every turn a change.
+            readonly property int scFxHidePath: ["/Engine/Mixer/DJFxUnit1/", "/Engine/Mixer/DJFxUnit2/", "/Engine/Mixer/Channel1/DJFx/",
+                "/Engine/Mixer/Channel2/DJFx/", "/Engine/Mixer/Channel3/DJFx/", "/Engine/Mixer/Channel4/DJFx/",
+                "/Engine/Mixer/Main/DJFx/"].indexOf(fxConfig.channel && fxConfig.channel[modelData] ? fxConfig.channel[modelData].djfxPath : "")
+            property int scFxHideSeq: 0
+            function scFxHideTurn(dir) {
+                const p = scFxHidePath >= 0 ? Planck.getProperty("/GUI/Scripted/EngineXFxHideTurn" + scFxHidePath) : null
+                if (!p || !p.translator) {
+                    const t = fxConfig.channel[modelData].pEffectIndex.translator
+                    if (dir > 0) t.incValue(1); else t.decValue(1)
+                    return
+                }
+                scFxHideSeq = (scFxHideSeq + 1) % 128
+                p.translator.value = (scFxHideSeq * 2 + (dir > 0 ? 1 : 0)) / 256
+            }
             function scFxMove(direction, amount) {
                 if (!(amount > 0)) return // MIDI zero means no movement.
                 // Stock EffectIndex.translator.incValue/decValue steps one entry per
@@ -823,7 +910,14 @@ FX_JOG_TARGET = r'''
                         function incValue(amount) { scFxMove(1, amount) }
                         function decValue(amount) { scFxMove(-1, amount) }
                     }
+                    // #509: one move straight to the next shown effect (never through a hidden one).
+                    property QtObject hide: QtObject {
+                        readonly property bool editable: true
+                        function incValue(amount) { if (amount > 0) scFxHideTurn(1) }
+                        function decValue(amount) { if (amount > 0) scFxHideTurn(-1) }
+                    }
                     function get(channel, value) {
+                        if (!scFxCanUse() && scFxHideActive()) return hide
                         return scFxCanUse() ? px : fxConfig.channel[modelData].pEffectIndex.translator
                     }
                 }
@@ -6282,6 +6376,79 @@ SERVICES_MAIN = """
 	property string scSrcMode: "sinc"
 	property bool scFxSelectorAvailable: false
 	property bool scColorFxAvailable: false
+	// #509: Beat FX the DJ hid from the effects list (Web Console only, beatfx_hidden=, by name; empty shows all).
+	// Hidden entries leave every list the DJ picks from: the touch popups, the PX selector, the hardware FX select
+	// encoders (the controller assignments read the mask below) and the screen encoder. The effect that is on keeps
+	// running and stays listed until the DJ changes it. Only display and Engine's own selection properties are used.
+	property var scBeatFxHidden: []
+	readonly property var scBeatFxView: typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.embeddedDJFx ? PlanckGUI.views.embeddedDJFx.fx1 : null
+	// The DJ FX list; a player without one has the Touch FX list (TouchFxViewLowerBar).
+	readonly property var scBeatFxEngine: {
+		const dj = scBeatFxView && scBeatFxView.effectsNames ? Array.from(scBeatFxView.effectsNames) : []
+		if (dj.length) return dj
+		const touch = typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.touchFxView ? PlanckGUI.views.touchFxView.fxList : null
+		return touch ? Array.from(touch) : []
+	}
+	readonly property var scBeatFxAll: scBeatFxEngine.concat(scFxSelectorAvailable && scBeatFxEngine.indexOf("Flanger") >= 0
+		? ["Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)"] : [])
+	function scBeatFxKey(name) { return String(name || "").replace("\u2013", "-").trim().toLowerCase() }
+	readonly property var scBeatFxHiddenKeys: (scBeatFxHidden || []).map(n => scBeatFxKey(n))
+	// Never hide everything: a list that would be empty shows all (the Web Console also keeps one).
+	readonly property bool scBeatFxHideOn: scBeatFxHiddenKeys.length > 0 &&
+		!(scBeatFxAll.length > 0 && scBeatFxAll.every(n => scBeatFxHiddenKeys.indexOf(scBeatFxKey(n)) >= 0))
+	function scBeatFxIsHidden(name) { return scBeatFxHideOn && scBeatFxHiddenKeys.indexOf(scBeatFxKey(name)) >= 0 }
+	// The controller assignments run in their own QML engine: the mask crosses through Planck, Engine's effect
+	// order (EffectIndex / PreselectIndex), 16 entries per word, plus the count.
+	readonly property var scBeatFxMaskProps: [Planck.createProperty("EngineXFxHideLo", 0.0, 0),
+		Planck.createProperty("EngineXFxHideHi", 0.0, 0), Planck.createProperty("EngineXFxHideN", 0.0, 0)]
+	function scBeatFxPublish() {
+		const lo = Planck.getProperty("/GUI/Scripted/EngineXFxHideLo"), hi = Planck.getProperty("/GUI/Scripted/EngineXFxHideHi"),
+			n = Planck.getProperty("/GUI/Scripted/EngineXFxHideN")
+		if (!lo || !lo.translator || !hi || !hi.translator || !n || !n.translator) { scBeatFxPublishRetry.restart(); return }
+		let a = 0, b = 0
+		const count = Math.min(32, scBeatFxEngine.length)
+		for (let i = 0; i < count; ++i) if (scBeatFxIsHidden(scBeatFxEngine[i])) { if (i < 16) a |= 1 << i; else b |= 1 << (i - 16) }
+		lo.translator.value = a / 65536
+		hi.translator.value = b / 65536
+		n.translator.value = count / 64
+	}
+	Timer { id: scBeatFxPublishRetry; interval: 500; onTriggered: root.scBeatFxPublish() }
+	// Continuous FX SELECT knobs without the PX selector post each turn here (DJFxSelectKnob scFxHideTurn): the next
+	// shown effect `dir`-wards of the one that is on, set by name in one change (none further that way: stay).
+	readonly property var scBeatFxTurnPaths: ["/Engine/Mixer/DJFxUnit1/", "/Engine/Mixer/DJFxUnit2/", "/Engine/Mixer/Channel1/DJFx/",
+		"/Engine/Mixer/Channel2/DJFx/", "/Engine/Mixer/Channel3/DJFx/", "/Engine/Mixer/Channel4/DJFx/", "/Engine/Mixer/Main/DJFx/"]
+	readonly property var scBeatFxTurnProps: scBeatFxTurnPaths.map((p, i) => Planck.createProperty("EngineXFxHideTurn" + i, 0.0, 0))
+	function scBeatFxTurn(at, value) {
+		const code = Math.round(value * 256)
+		if (!code || at < 0 || at >= scBeatFxTurnPaths.length) return
+		const dir = code & 1 ? 1 : -1, t = Planck.getProperty(scBeatFxTurnPaths[at] + "Type")
+		if (!t || !t.translator) return
+		const names = scBeatFxEngine, cur = scBeatFxKey(t.translator.string)
+		const i = names.findIndex(n => scBeatFxKey(n) === cur)
+		if (i < 0) return
+		for (let k = i + dir; k >= 0 && k < names.length; k += dir)
+			if (!scBeatFxIsHidden(names[k])) { t.translator.string = names[k]; return }
+	}
+	Repeater {
+		model: 7
+		delegate: Item {
+			visible: false
+			readonly property var scTurn: Planck.getProperty("/GUI/Scripted/EngineXFxHideTurn" + index)
+			readonly property real scValue: scTurn && scTurn.translator ? scTurn.translator.value : 0
+			onScValueChanged: root.scBeatFxTurn(index, scValue)
+		}
+	}
+	onScBeatFxHideOnChanged: scBeatFxPublish()
+	onScBeatFxHiddenKeysChanged: scBeatFxPublish()
+	onScBeatFxEngineChanged: { scBeatFxPublish(); scBeatFxReport() }
+	// The Web Console lists exactly this board's effects: Engine's list (plus PX where the selector runs).
+	property string scBeatFxReported: ""
+	function scBeatFxReport() {
+		const names = scBeatFxAll.join("|")
+		if (!names || names === scBeatFxReported) return
+		scBeatFxReported = names
+		scCall("beatFxNames=" + encodeURIComponent(names))
+	}
 	property bool scFxMasterBypassed: false
 	readonly property bool scHasPxDelay: scFxSelectorAvailable
 	// Offers this model's release image to EngineX's online updater.
@@ -7838,6 +8005,7 @@ SERVICES_MAIN = """
 				if (["slip", "beatjump", "off"].indexOf(val) >= 0) root.scDeckBarAction = val
 			}
 			else if (key === "rollHideTriplets") root.scRollHideTriplets = on
+			else if (key === "beatFxHidden") root.scBeatFxHidden = val ? val.split(",").map(x => x.trim()).filter(Boolean) : []
 			else if (key.indexOf("padModeSlot") === 0 && key.length === 12) {
 				const idx = parseInt(key.slice(11)) - 1
 				const valid = ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]
@@ -8447,6 +8615,16 @@ SERVICES_MAIN = """
 			}
 			if (v.rollHideTriplets !== undefined) root.scRollHideTriplets = !!v.rollHideTriplets
 			else if (v.roll_hide_triplets !== undefined) root.scRollHideTriplets = v.roll_hide_triplets === "1" || v.roll_hide_triplets === 1 || v.roll_hide_triplets === true || String(v.roll_hide_triplets).toLowerCase() === "true"
+			if (Array.isArray(v.beatFxHidden)) { if (!scSameItems(root.scBeatFxHidden, v.beatFxHidden)) root.scBeatFxHidden = v.beatFxHidden.map(String) }
+			else if (typeof v.beatfx_hidden === "string") {
+				const bh = v.beatfx_hidden.split(",").map(x => x.trim()).filter(Boolean)
+				if (!scSameItems(root.scBeatFxHidden, bh)) root.scBeatFxHidden = bh
+			}
+			const bfxAll = root.scBeatFxAll || []
+			if (Array.isArray(v.beatFxNames) && bfxAll.length && v.beatFxNames.join("|") !== bfxAll.join("|")) {
+				root.scBeatFxReported = ""
+				root.scBeatFxReport()
+			}
 			if (v.padModeSlots && typeof v.padModeSlots !== "string" && v.padModeSlots.length === 4) {
 				if (v.padModeSlots.every(x => root.scPadModeSlotAll.indexOf(x) >= 0) && !scSameItems(root.scPadModeSlots, v.padModeSlots)) root.scPadModeSlots = v.padModeSlots
 			} else if (typeof v.pad_mode_slots === "string") {
@@ -8573,6 +8751,7 @@ SERVICES_MAIN = """
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
 		root.scRollHideTriplets = false
+		root.scBeatFxHidden = []
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
 		root.scShadowDebug = false
 		root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off" // only styles are saved
@@ -8635,6 +8814,7 @@ SERVICES_MAIN = """
 			else if (key === "track_gain") root.scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
+			else if (key === "beatfx_hidden") root.scBeatFxHidden = val.split(",").map(x => x.trim()).filter(Boolean)
 			else if (key === "pad_mode_slots") {
 				const pm = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (pm.length === 4 && pm.every(x => root.scPadModeSlotAll.indexOf(x) >= 0)) root.scPadModeSlots = pm
@@ -21615,6 +21795,16 @@ def edits(dev: bool):
     scaled[v + "TouchFx/TouchFxViewLowerBar.qml"] = [(
         "            visible: Config.device.isPlayer && PlanckGUI.views.touchFxView.hasMute\n",
         f"            visible: {is_player} && PlanckGUI.views.touchFxView.hasMute\n",
+    ), (  # #509: hidden Beat FX leave the Touch FX list too; the loaded one stays listed.
+        "                    model: PlanckGUI.views.touchFxView.fxList\n"
+        "                    index: model.indexOf(PlanckGUI.views.touchFxView.loadedEffectName)\n",
+        "                    readonly property var scAll: Array.from(PlanckGUI.views.touchFxView.fxList || [])\n"
+        "                    readonly property var scShown: scAll.map((n, i) => i).filter(i => typeof root === \"undefined\" || !root.scBeatFxIsHidden || !root.scBeatFxIsHidden(scAll[i]) || scAll[i] === PlanckGUI.views.touchFxView.loadedEffectName)\n"
+        "                    model: scShown.map(i => scAll[i])\n"
+        "                    index: model.indexOf(PlanckGUI.views.touchFxView.loadedEffectName)\n",
+    ), (
+        "                        PlanckGUI.views.touchFxView.selectEffect(result)\n",
+        "                        PlanckGUI.views.touchFxView.selectEffect(popup.scShown[result])\n",
     )]
     scaled[ROOT + "Items/Base/DialogHeader.qml"] = [(
         "        if (Config.device.isPlayer) {\n",
@@ -22560,13 +22750,13 @@ def edits(dev: bool):
         ("model: djFxView ? djFxView.effectsNames : {}",
          "title: djFx.scMixFxOpen ? (typeof root !== \"undefined\" && root.scT ? root.scT(\"Beat FX\") : \"Beat FX\") : \"\"\n"
          "                bottomContentItem: djFx.scMixFxOpen ? scMixFxSlotBarComp : null\n"
-         "                model: djFx.scFxNames"),
+         "                model: djFx.scFxShownNames"),
         ("index: djFxView ? djFxView.selectionIndex : 0",
-         "index: djFx.scMixFxOpen ? djFx.scMixFxCurrentIndex() : (djFx.scFxIndex >= 0 ? djFx.scFxIndex : (djFxView ? djFxView.selectionIndex : 0))\n"
-         "                readonly property int scCommittedIndex: djFx.scFxSelected >= 0 ? djFx.scFxSelected : (djFxView ? djFxView.selectionIndex : 0)\n"
+         "index: djFx.scFxToShown(djFx.scMixFxOpen ? djFx.scMixFxCurrentIndex() : (djFx.scFxIndex >= 0 ? djFx.scFxIndex : (djFxView ? djFxView.selectionIndex : 0)))\n"
+         "                readonly property int scCommittedIndex: djFx.scFxToShown(djFx.scFxSelected >= 0 ? djFx.scFxSelected : (djFxView ? djFxView.selectionIndex : 0))\n"
          "                onScCommittedIndexChanged: if (!djFx.scMixFxOpen && visible) current = scCommittedIndex\n"
          "                onIndexChanged: if (djFx.scMixFxOpen && visible) current = index"),
-        ("onAccepted: result => djFxView.selectEffect(result)", "onAccepted: result => djFx.scFxAccept(result)"),
+        ("onAccepted: result => djFxView.selectEffect(result)", "onAccepted: result => djFx.scFxAccept(djFx.scFxFromShown(result))"),
         ("onRejected: djFxView.abortSelecting()", "onRejected: djFx.scFxAbort()"),
         ("                visible: (Config.device.hasSideScreens || playerViewVisible) &&\n"
          "                    djFxView &&\n"
@@ -22694,6 +22884,8 @@ def edits(dev: bool):
                             } else fxConfig.channel[modelData].pSelectPressed.translator.state = value > 0"""),
         ("                    if (fxConfig.channel[modelData].selecting) {", """                    if (scFxCanUse()) { scFxAction(value > 0.5 ? "Minus" : "Plus"); return }
                     if (fxConfig.channel[modelData].selecting) {"""),
+        ("                        fxConfig.channel[modelData].pSelectionIndex.translator.unnormalized += value > 0.5 ? -1 : 1",
+         "                        scFxHideStep(fxConfig.channel[modelData].pSelectionIndex.translator, value > 0.5 ? -1 : 1) // #509: past hidden effects"),
         ("""                target: PropertyTarget {
                     prop: fxConfig.channel[modelData].pEffectIndex
                 }""", FX_JOG_TARGET.strip("\n")),

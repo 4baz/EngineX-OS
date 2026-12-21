@@ -602,10 +602,12 @@ type uiSettings struct {
 	FineTempoRange       int      `json:"fineTempoRange"`
 	RestoreBpmOnUnsync   bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
 	MixstreamFx          []string `json:"mixstreamFx"`
-	TrackGain            string   `json:"trackGain"`        // off | 0 | -3 | -6: Track Gain on Load level in dB (track_gain=, engine_ui_hook.c)
-	DeckBarAction        string   `json:"deckBarAction"`    // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
-	RollHideTriplets     bool     `json:"rollHideTriplets"` // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
-	PadModeSlots         []string `json:"padModeSlots"`     // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
+	TrackGain            string   `json:"trackGain"`             // off | 0 | -3 | -6: Track Gain on Load level in dB (track_gain=, engine_ui_hook.c)
+	DeckBarAction        string   `json:"deckBarAction"`         // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
+	RollHideTriplets     bool     `json:"rollHideTriplets"`      // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
+	BeatFxHidden         []string `json:"beatFxHidden"`          // #509: Beat FX hidden from the deck's effects lists (beatfx_hidden=, beatfx_hide.go)
+	BeatFxNames          []string `json:"beatFxNames,omitempty"` // #509: this board's list as the deck's UI pack reported it (not saved)
+	PadModeSlots         []string `json:"padModeSlots"`          // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
 	JogInvertLeft        bool     `json:"jogInvertLeft"`
 	JogInvertRight       bool     `json:"jogInvertRight"`
 	SdHighSpeed          bool     `json:"sdHighSpeed"`
@@ -1053,6 +1055,8 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "roll_hide_triplets":
 			v.RollHideTriplets = val == "1" || strings.EqualFold(val, "true")
+		case "beatfx_hidden":
+			v.BeatFxHidden = loadBeatFxHidden(val)
 		case "pad_mode_slots":
 			if slots, ok := parsePadModeSlots(val); ok {
 				v.PadModeSlots = slots
@@ -1461,6 +1465,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.RollHideTriplets {
 		text += "roll_hide_triplets=1\n"
+	}
+	if hidden := loadBeatFxHidden(strings.Join(v.BeatFxHidden, ",")); len(hidden) > 0 {
+		text += "beatfx_hidden=" + strings.Join(hidden, ",") + "\n"
 	}
 	if len(v.PadModeSlots) == len(uiPadModeSlotDefaults) && !slices.Equal(v.PadModeSlots, uiPadModeSlotDefaults) {
 		text += "pad_mode_slots=" + strings.Join(v.PadModeSlots, ",") + "\n"
@@ -1902,6 +1909,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		v.DVSDeck4 = uiDVSDefault
 	}
 	v.SdHighSpeedPending = s.sdHighSpeedPending(v.SdHighSpeed)
+	v.BeatFxNames = s.beatFxNames()
+	if v.BeatFxHidden == nil {
+		v.BeatFxHidden = []string{}
+	}
 	v.FourDeckRoleActive = s.activeRole(v)
 	now := time.Now()
 	v.DeckClock = s.deckClockWanted(now)
@@ -2050,6 +2061,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("timezone") && len(q) == 1 {
 		s.timezoneUpdate(w, q.Get("timezone"))
+		return
+	}
+	// #509: the deck's UI pack reports the board's Beat FX list; never from the LAN console API.
+	if q.Has("beatFxNames") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || len(q) != 1 {
+			s.failUI(w, 400, errors.New("beatFxNames is reported by the deck alone"))
+			return
+		}
+		s.beatFxNamesUpdate(w, q.Get("beatFxNames"))
 		return
 	}
 	// The switch belongs to the deck: not from the LAN console API. Tunnels
@@ -2503,6 +2523,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("deckBarAction") {
 		v.DeckBarAction = q.Get("deckBarAction") // validated against uiDeckBarActions above
+	}
+	if q.Has("beatFxHidden") {
+		hidden, ok := parseBeatFxHidden(q.Get("beatFxHidden"), s.beatFxNames())
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.BeatFxHidden = hidden
 	}
 	if q.Has("rollHideTriplets") {
 		b, ok := parseBoolParam(q.Get("rollHideTriplets"))

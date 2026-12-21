@@ -5,7 +5,8 @@
 # (swapped in for the pack's QmlWarnings.qml, never shipped) drives the deck and presses panel buttons through the
 # fixture's loopback port. Output: <dir>/<arm>/trace.log (every MIDI message to and from the panel) and engine.log.
 #   bash tools/az01-packer/fx-led-sandbox.sh <new-private-dir> <probe.qml> [arm ...]   (arm names only label runs)
-# FXLED_STOCK=1 runs Engine with only the probe in the pack (stock QML); =all also turns every hook feature but ui-packs off.
+# FXLED_STOCK=1 runs Engine with only the probe in the pack (stock QML); =all also turns every hook feature but ui-packs off;
+# FXLED_HOOK_OFF='name ...' turns just those features off with the full pack.
 # FXLED_SUITE=<armhf enginex-suite> runs its stream-sync in the sandbox on 127.0.0.1:8080 (log: <arm>/stream-sync.log).
 # FXLED_MEDIA=<name> mounts a drive at /media/<name> holding the test tracks as music/stick-a.wav, stick-b.wav and
 # "stick #2 ?take 100%.wav" (names /data does not have); the probe line "KEEP PULL-DRIVE|" pulls it (lazy unmount, as an unplugged stick; <arm>/pull.log).
@@ -128,6 +129,9 @@ if [ "${FXLED_STOCK:-0}" != 0 ]; then
 else
     cp -a "$W/packs/en" "$R/data/enginex/ui/packs/en"
 fi
+# FXLED_HOOK_OFF='name ...': these hook features off (hook-disable.conf) with the full pack, e.g. dsp-guards for a
+# console without the PX selector (#509 part 1 checks the stock FX SELECT path that way).
+[ -z "${FXLED_HOOK_OFF:-}" ] || printf '%s\n' ${FXLED_HOOK_OFF} > "$R/data/enginex/hook-disable.conf"
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@BOARD@/$BOARD/g; s/@ARM@/$arm/g; s/@OFFONLOAD@/${FXLED_OFFONLOAD:-1}/g; s/@LOADS@/${FXLED_LOADS:-30}/g" "$W/probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 cp "$W/music/"*.wav "$R/data/music/"
