@@ -31,11 +31,14 @@ class DictionaryTest(unittest.TestCase):
                 self.assertAlmostEqual(len(selected) / original_entries, 1 / len(packs.LANGUAGES))
                 self.assertIn(f'property string scLang: "{lang}"', generated)
                 self.assertIn("JSON.parse(scDicts[scLang] || scDicts.en)", generated)
-                # Live switches must translate every baked spelling exactly as before.
+                # Live switches must translate every baked spelling (and real-newline runtime spellings) exactly as before.
                 expected = {}
                 for en, translations in rows.items():
+                    to = en if lang == "en" else translations[lang]
                     for spelling in (en, *translations.values()):
-                        expected[spelling] = en if lang == "en" else translations[lang]
+                        expected[spelling] = to
+                        if "\\n" in spelling:
+                            expected[spelling.replace("\\n", "\n")] = to.replace("\\n", "\n")
                 self.assertEqual(selected, expected)
 
 

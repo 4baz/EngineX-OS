@@ -57,7 +57,7 @@ def extract_function(text, name, optional=False):
 
 
 def run_node(script):
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True)
     if res.returncode != 0:
         raise AssertionError(f"node failed ({res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
     return res.stdout
