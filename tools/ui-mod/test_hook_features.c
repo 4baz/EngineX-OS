@@ -252,13 +252,15 @@ static void test_config_lines(void) {
     assert(code[8] != nop);                         // disableHfsPlus = 0
     assert(code[15] == nop && code[16] == nop);     // zoom30 off in this build
     assert(code[17] == 0xe5d0212e);                 // #166 sweep-fx
+    assert(code[26] == 0xe5d0212e && code[29] == 0x15c0212d); // NH Touch FX board limit clear
     use_conf("stems bluetooth filesystems stems-eq sweep-fx");
     code = config_code(page);
     for (unsigned i = 1; i <= 8; i++) if (i != 7) assert(code[i] == nop);
     assert(code[7] == 0xe3a02000);                  // mov r2,#0 stays, nothing stores it
     for (unsigned i = 9; i <= 23; i++) assert(code[i] == nop);
     assert(code[24] == nop && code[25] == nop);    // no Bluetooth output site on this build
-    assert(code[26] == 0xe59f2004 && code[28] == 0xe59ff004); // the displaced loads and return remain
+    for (unsigned i = 26; i <= 29; i++) assert(code[i] == nop); // Touch FX remains stock when sweep-fx is off
+    assert(code[30] == 0xe59f2004 && code[32] == 0xe59ff004); // displaced loads and return remain
     use_conf(NULL);
     build = saved;
     puts("getConfig keeps Engine's values for switched-off features, the return path stays: PASS");

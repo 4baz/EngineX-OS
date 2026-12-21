@@ -537,8 +537,10 @@ static void test_config(void) {
             expected[0x2b8] = 1; // gen1 only: hasStemsProcessorFactoryInstalled
         expected[0x54] = 1; // #152: Config.audio.hasStemsLevel
         expected[3] = 1; // Config.audio.hasBluetoothOutput: Engine's own A2DP source
-        if (config[0x12e])
+        if (config[0x12e]) {
+            expected[0x12d] = 0; // NH Mixstream clears the board-only Touch FX limit.
             expected[0xe1] = expected[0x19c] = expected[0x19d] = expected[0x4fd] = 1; // #166; retain hasNHFx
+        }
         *(uint32_t *)(expected + build->config_zoom) = 30; // #77
         uint32_t out[3];
         invoke_config(config, (void *)(uintptr_t)config_jump[1], out);
