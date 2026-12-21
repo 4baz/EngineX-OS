@@ -98,6 +98,17 @@
 
 ## What's New in 5.4.0.4
 
+### 5.4.0.4 r3
+
+Decks already on 5.4.0.4 or 5.4.0.4 r2 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
+
+- **PX effects are audible again** on SC LIVE 4 and the other boards that share one FX unit (in r2 they were nearly silent).
+- **rekordbox 7.3 on Windows over Pro DJ Link**: tracks load instead of "Track download failed"; the **rekordbox music folder** field takes several folders separated by `;`.
+- **Stems**: on **Official (Engine)**, the swipe-left **Stems** on stock streaming rows (SoundCloud for Go+, Apple Music, Amazon Music) and real TIDAL rows runs Engine's own Stems again; Web Console **Deck → Stems quality** adds **High** (`htdemucs_ft`) for a LAN Computer or Server that has it.
+- **FX lists**: all 10 Touch FX on Mixstream Pro / Pro+ / Pro Go; hide the Beat FX you never use in Web Console **Deck → Beat FX in the effects list**.
+- **Library**: Track Gain readings are also kept on the library's USB drive or SD card; Web Console **Extras → Import Traktor cues from MP3 files** imports the hot cues, loops, grid and key Traktor saved inside MP3 files (off by default).
+- **More**: the screen rests while the deck view is covered and still, **Deck language** in the Web Console switches without restarting Engine (except in `Ultra`), and the installer asks again after a blank stock-version answer.
+
 ### 5.4.0.4 r2
 
 Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
