@@ -6383,6 +6383,10 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
         HF_CONFIG(HF_SWEEP_FX, 0xe320f000), // strbne r2, [r0, #0x4cd] (hasSweepFxSelectionPopup)
         HF_CONFIG(HF_BLUETOOTH, 0xe3a02001), // mov r2, #1
         HF_CONFIG(HF_BLUETOOTH, 0xe5c02003), // Config.audio.hasBluetoothOutput: Engine's own A2DP source
+        HF_CONFIG(HF_SWEEP_FX, 0xe320f000), // NH Touch FX: load hasNHFx before clearing hasLimitedTouchFx
+        HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
+        HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
+        HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
         HF_CONFIG(HF_ALWAYS, 0xe59f2004), // replay the two displaced literal loads
         HF_CONFIG(HF_ALWAYS, 0xe59f3004),
         HF_CONFIG(HF_ALWAYS, 0xe59ff004),
@@ -6405,13 +6409,17 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
         code[6] = HF_CONFIG(HF_STEMS_EQ, 0xe5c02054);
     }
     if (build->config_zoom >= 0x52c && hf_on(HF_SWEEP_FX)) {
-        // Keep hasNHFx: Mixstream's Main FX switches still need Nh effects.
-        // Only its channel Sweep FX collection changes; every non-NH config
-        // retains these bytes, including models with Beat Jump disabled.
+        // Keep hasNHFx: Mixstream's Main FX switches still need NH effects.
+        // Clear the separate board limit for the NH Touch FX list. The read is
+        // the existing board value at +0x12e; non-NH configs retain all bytes.
         // Both return tails execute eors before the next conditional branch,
         // so no incoming CPSR flags are consumed after this cmp.
         const uint32_t mixstream[] = {HF_CONFIG(HF_SWEEP_FX, 0xe5d0212e), HF_CONFIG(HF_SWEEP_FX, 0xe3520000), HF_CONFIG(HF_SWEEP_FX, 0x13a02001), HF_CONFIG(HF_SWEEP_FX, 0x15c020e1), HF_CONFIG(HF_SWEEP_FX, 0x15c0219c), HF_CONFIG(HF_SWEEP_FX, 0x15c0219d), HF_CONFIG(HF_SWEEP_FX, 0x15c024fdu)};
         HF_CONFIG_COPY(HF_SWEEP_FX, code + 17, mixstream, sizeof mixstream);
+        code[26] = HF_CONFIG(HF_SWEEP_FX, 0xe5d0212e); // ldrb r2, [r0, #0x12e] (hasNHFx)
+        code[27] = HF_CONFIG(HF_SWEEP_FX, 0xe3520000); // cmp r2, #0
+        code[28] = HF_CONFIG(HF_SWEEP_FX, 0x13a02000); // movne r2, #0
+        code[29] = HF_CONFIG(HF_SWEEP_FX, 0x15c0212d); // strbne r2, [r0, #0x12d] (hasLimitedTouchFx = false)
     }
     if (build->config_zoom && hf_on(HF_ZOOM30)) {
         // #77: the players' 30 s zoom-out limit on every model (same SoC; Engine
