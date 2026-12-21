@@ -22313,6 +22313,10 @@ def edits(dev: bool):
     property string scComment: String(trackData.comment || "")
     property string scLabel: String(trackData.label || "")
     property string scEditField: ""
+    property string scMetadataDialogTitle: ""
+    property string scMetadataDialogLabel: ""
+    property string scMetadataDialogText: ""
+    property bool scMetadataDialogOpen: false
     property string scMetadataStatus: ""
     property var scHotCueNames: ["", "", "", "", "", "", "", ""]
     property var scHotCueExists: [false, false, false, false, false, false, false, false]
@@ -22347,10 +22351,10 @@ def edits(dev: bool):
     function scOpenMetadata(field, value) {
         if (!scMetadataEditable) return
         scEditField = field
-        scMetadataDialog.field.title = root.scT("Edit %1").arg(field)
-        scMetadataDialog.field.label = root.scT(field)
-        scMetadataDialog.field.text = value
-        scMetadataDialog.field.placeholder = value
+        scMetadataDialogTitle = root.scT("Edit %1").arg(field)
+        scMetadataDialogLabel = root.scT(field)
+        scMetadataDialogText = String(value || "")
+        scMetadataDialogOpen = true
         root.openDialogComponent(scMetadataDialog)
     }
 
@@ -22415,9 +22419,15 @@ def edits(dev: bool):
 
     readonly property Component scMetadataDialog: TextInputDialog {
         id: scMetadataDialog
+        objectName: "TrackInfo_MetadataDialog"
+        field.title: trackInfo.scMetadataDialogTitle
+        field.label: trackInfo.scMetadataDialogLabel
+        field.text: trackInfo.scMetadataDialogText
+        field.placeholder: trackInfo.scMetadataDialogText
         field.doneButtonTitle: root.scT("Done")
         field.cancelButtonTitle: root.scT("Cancel")
         onDone: text => trackInfo.scCommitMetadata(trackInfo.scEditField, text)
+        Component.onDestruction: trackInfo.scMetadataDialogOpen = false
     }
 
     function scHotCueReadOnly() {
@@ -22569,7 +22579,7 @@ def edits(dev: bool):
     }
 '''),
         ('            if (root.foregroundHasChildren) {\n                closeOverlay()\n            }\n',
-         '            if (root.foregroundHasChildren && !trackInfo.scHotCueDialogOpen) {\n                closeOverlay()\n            }\n'),
+         '            if (root.foregroundHasChildren && !trackInfo.scHotCueDialogOpen && !trackInfo.scMetadataDialogOpen) {\n                closeOverlay()\n            }\n'),
         ('        if (showTrackInfoFromDeck) {\n            trackData.currentRating = trackData.rawRating\n',
          '        if (showTrackInfoFromDeck) {\n'
          '            scGenre = String(trackData.genre || "")\n'
