@@ -73,7 +73,7 @@
 | `Settings → Device`（设置 → 设备） | `Language`、`Pad LED Brightness`、`Power → Turn Off`（插在 `Player #` 之前，`DeviceTabContent.qml`） |
 | `Settings → Mixer`（设置 → 混音台） | `Fader Echo`（插在 `Calibrate Crossfader` 之前）与放开的原厂 `Master Limiter` |
 | `Settings → Services`（设置 → 服务） | `Streaming` 7 个流媒体服务开关（隐藏原厂 TIDAL / SoundCloud / Beatport LINK 行）、`Streaming Quality`、`NetEase Download`、`Spotify Audio Source`、`Stems Processing`、`Live Stream`、`SoundSwitch Quick Access`（5.4.0.4，SoundSwitch 机型，SC LIVE 2/4 隐藏）、`Pro DJ Link Library`、`Pro DJ Link Export to CDJ (Beta)` |
-| `Settings → About / Update`（设置 → 关于 / 更新） | 版本行（含 Web 控制台地址与 8 位访问码 `XXXX-XXXX`）；在线更新改查 GitHub Releases |
+| `Settings → About / Update`（设置 → 关于 / 更新） | 版本行（含 Web 控制台地址）；8 位访问码 `XXXX-XXXX` 与控制台二维码默认隐藏，各自点 `Tap to show` 显示（5.4.0.4 r2 起）；在线更新改查 GitHub Releases |
 | `Profile → Display`（配置 → 显示） | `Waveform Style`（`Denon` / `RGB` / `3-Band`） |
 | `Profile → Playback`（配置 → 播放） | `Master Soft Clipper`、`Auto-Gain`、`Track Gain on Load`、`Fader Echo`、`Stems EQ Mode`、`Color FX Button`（Color FX 触发按键 / Color FX 觸發按鍵）、`Global Color FX Style` 与各键 `Color FX: <键>`、`PX Delay Time Mode`、`PX Delay Time (ms)`，并放开 `Censor Button Behavior` 下的 `Silent Cue` |
 | `Profile → Cues/Loops`（配置 → Cue / Loop） | 放开原厂 `Link Beat Jump / Loop Size Controls`（`Smart Loops` 保持原厂自带） |
@@ -147,7 +147,8 @@
 
 ### 2.6 设置 → 关于 / 更新
 
-- 版本行：`EngineX OS <版本> (github.com/<仓库>)`，下面两行 **Web Console `http://<IP>:8080`** 和 **Access Code `<访问码>`**（#79）。
+- 版本行：`EngineX OS <版本> (github.com/<仓库>)`，下面一行 **Web Console `http://<IP>:8080`**（#79）。
+- 访问码与控制台二维码（5.4.0.4 r2 起默认隐藏）：版本行下一行是原厂按钮行 **Access Code**（访问码 / 存取碼），按钮写 `Tap to show`（点击显示 / 點擊顯示），点一下按钮上显示 8 位访问码；页面底部 **Scan to open the console**（扫码打开控制台 / 掃碼開啟控制台）一行点 `Tap to show` 才显示二维码与地址，按钮变为 `Tap to hide`（点击隐藏 / 點擊隱藏）。再点一次、离开关于页、屏幕保护启动或 60 秒后两者都重新隐藏；二维码图片只在显示时才请求。
 - 更新页：模型改成 GitHub Release；"有新版本：EngineX OS x.y.z"、"已是最新"、"无法连接 GitHub"、"未找到发布版本"；点更新弹确认，一代机与已解锁二代机统一匹配各自型号的 `*-Update.img` 在线升级，并保留原厂的 USB/SD 扫描（固件更新模式）。
 - 原厂条目被改：`Send Anonymous Usage Statistics` 切换不再触发 Engine 重启（`Analytics.qml` 补丁）；原厂"有新固件"弹窗被抑制；`Sync Time` 在任一碟播放时禁用（RA002，避免调时钟扰动音频）。
 
@@ -235,7 +236,7 @@
 | `enginex-debloat` | `engine.service` ExecStartPre + 开机 | 有线网口 100 → 1000 Mbps、IRQ 亲和、关闭自动擦除、遥测屏蔽、修脚本 |
 | `enginex-perf-tune` | 开机 + 每次 Engine 启动后 | CPU 1.2 GHz 起 ondemand、GPU 降频、网络栈与 Wi-Fi 吞吐参数调优、sysctl、I/O 调度、U 盘 SD 预读 1 MiB、USB/SATA 不休眠；中断与 Engine 线程按原厂摆放（#298） |
 | 存储 | `edisksd` 钩子 + `enginex-storage@.service`、`enginex-storage-discover` | exFAT / NTFS（内核自带）、HFS+（只读，只读盘上叠可写 overlay `Engine Library`）；HFS+ 绝不可写（内核 BUG 会重启并损坏盘）；去掉"未安全弹出"弹窗 |
-| SSH / SFTP | `sshd` drop-in，后台 slice | 没有默认密码，密码登录关闭，公开固件不带公钥；公钥放 `<DATA>/authorized_keys` |
+| SSH / SFTP | `sshd` drop-in，后台 slice | 没有默认密码，公开固件不带公钥；全新安装在添加公钥或密码之前 SSH 关闭。在 Web 控制台 **SSH access**（SSH 终端访问）添加公钥或设置 root 密码（全部 16 款，一代机自 5.4.0.4 r2 起；只保存哈希，`Remove password` 删除）；公钥放 `<DATA>/authorized_keys`；二代机每台有自己的主机密钥 |
 | 资源隔离 | `resourceguard`、`enginex-background.slice` | 后台工作 SCHED_IDLE + nice 19 + 空闲 I/O，不碰音频核 |
 
 ### 4.2 Engine 内存钩子（`libengine-ui-hook.so`，`LD_PRELOAD`）
