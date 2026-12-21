@@ -3538,8 +3538,8 @@ SERVICES_MAIN = """
 	// track, or the channel stayed on LINE for more than 30 minutes; each of those logs one line. A plain eject and
 	// Bluetooth (#339) never start this, and neither property is written here. No control. GUI thread only, nothing waits.
 	readonly property int scLineKeepMaxMs: 1800000
-	readonly property bool scLineKeepSwitchBoard: ["JC11", "JC11S"].indexOf(scBoard) >= 0 // RequestLineIn: the hardware switch
-	readonly property bool scLineKeepMenuBoard: ["JP21", "JP24"].indexOf(scBoard) >= 0    // Line: the Mixer menu's "Line In"
+	readonly property bool scLineKeepSwitchBoard: ["JC11", "JC11S"].indexOf(scBoard) >= 0 // hardware reason: RequestLineIn hardware switch exists only on PRIME 4 / 4+
+	readonly property bool scLineKeepMenuBoard: ["JP21", "JP24"].indexOf(scBoard) >= 0    // hardware reason: Mixer menu Line In exists on SC LIVE 4 and PRIME 4 G2 (not RMZ2)
 	property var scLineKeepDeck: ({})   // deck -> what is kept: net, norm, at, phase (kept|asking|wait|loading|seek), proof, load, ...
 	property var scLineKeepUnload: ({}) // deck -> its last unload (Engine's unload can reach the pack before the switch's change)
 	property var scLineKeepOn: ({})     // channel -> on LINE as last seen, with the time it changed in scLineKeepOnAt
@@ -20455,6 +20455,7 @@ def edits(dev: bool):
          # "FINE ±N%" can show only where Fine Tempo Mode exists (the Mixstream boards: hasNHFx, as scFineTempoSupported), so only there
          # does the range keep its width; elsewhere the slot is the "±100" one and the deck header row keeps that room (photo 2026-12-20:
          # the 2-deck pitch % cut at the pane edge on PRIME 4 / 4+ / SC LIVE 4).
+         # Hardware reason: Fine Tempo Mode exists only on the short-fader Mixstream boards (NH08/NH08S/NH10).
          '    readonly property bool scFineTempoBoard: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx !== undefined ? !!Config.audio.fx.hasNHFx : (typeof Config !== "undefined" && Config && Config.device ? ["NH08", "NH08S", "NH10"].indexOf(String(Config.device.name)) >= 0 : false)\n'
          '    TextMetrics { id: scFineRangeWorstMetrics; font: speedRangeText.font; text: scFineTempoBoard ? "FINE \\u00b18%" : "" }\n'
          '    TextMetrics { id: scStateWorstMetrics; font: speedStateText.font; text: "-100.00%" }\n'
