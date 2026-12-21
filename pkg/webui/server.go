@@ -141,6 +141,7 @@ type Config struct {
 }
 type Server struct {
 	cfg          Config
+	beatFx       beatFxState // #509: the board's Beat FX list the deck's UI pack reports
 	jobs         *Jobs
 	cueWatch     atomic.Pointer[bridge.CueWatcher] // #321: set by WatchCues
 	stemsSrc     stemsSourceCache                  // per-track stem source labels for the deck

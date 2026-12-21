@@ -29257,5 +29257,192 @@ console.log(JSON.stringify(out));
         self.assertIn('print("SCRSAVER-PIXELS "', shots)
         self.assertIn("bad = [k for k, v in got.items() if v is not None and v > 0.6]", shots)
 
+
+def _js_function(text, name):
+    """The source of `function name(...) { ... }` in QML text, by brace matching."""
+    start = text.index("function " + name + "(")
+    depth = 0
+    for i in range(text.index("{", start), len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    raise AssertionError(name)
+
+
+class BeatFxHideTest(unittest.TestCase):
+    """#509 part 1: hidden Beat FX leave every list the DJ picks from (touch popups, the PX selector, the
+    hardware select knobs through Engine's PreselectIndex / EffectIndex, the screen encoder), the effect that
+    is on stays, and nothing hides everything."""
+
+    def _edits(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            return bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+
+    def test_lists_and_hardware_paths_are_filtered(self):
+        edits = self._edits()
+        djfx = "\n".join(rep for _, rep in edits["Skins/Embedded/Views/MainView/Fx/DJFx.qml"])
+        self.assertIn("model: djFx.scFxShownNames", djfx)
+        self.assertIn("onAccepted: result => djFx.scFxAccept(djFx.scFxFromShown(result))", djfx)
+        self.assertIn("index: djFx.scFxToShown(", djfx)
+        self.assertIn("readonly property int scCommittedIndex: djFx.scFxToShown(", djfx)
+        self.assertIn("function onSelectionIndexChanged() { djFx.scFxSkipHidden() }", djfx)
+        self.assertIn('Planck.getProperty(scFxEnginePath + "PreselectIndex")', djfx)
+        knob = edits["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectKnob.qml"]
+        olds = [old for old, _ in knob]
+        self.assertIn("                        fxConfig.channel[modelData].pSelectionIndex.translator.unnormalized += value > 0.5 ? -1 : 1", olds)
+        code = "\n".join(rep for _, rep in knob)
+        self.assertIn("scFxHideStep(fxConfig.channel[modelData].pSelectionIndex.translator, value > 0.5 ? -1 : 1)", code)
+        self.assertIn("if (!scFxCanUse() && scFxHideActive()) return hide", code)
+        self.assertIn("return scFxCanUse() ? px : fxConfig.channel[modelData].pEffectIndex.translator", code)
+        self.assertIn("function incValue(amount) { if (amount > 0) scFxHideTurn(1) }", code)
+        self.assertIn('Planck.getProperty("/GUI/Scripted/EngineXFxHideTurn" + scFxHidePath)', code)
+        self.assertIn("const next = scFxStep(cur, dir)", bp.FX_CONTROLLER)
+        self.assertIn("const next = scFxStep(at, dir)", bp.FX_CONTROLLER)
+        self.assertNotIn("Math.min(scFxNames.length - 1, cur + dir)", bp.FX_CONTROLLER)
+        touch = "\n".join(rep for _, rep in edits["Skins/Embedded/Views/TouchFx/TouchFxViewLowerBar.qml"])
+        self.assertIn("model: scShown.map(i => scAll[i])", touch)
+        self.assertIn("PlanckGUI.views.touchFxView.selectEffect(popup.scShown[result])", touch)
+        main = (REPO / "tools" / "ui-mod" / "build_packs.py").read_text(encoding="utf-8")
+        for want in ('Planck.createProperty("EngineXFxHideLo", 0.0, 0)', 'else if (key === "beatfx_hidden")',
+                     'if (Array.isArray(v.beatFxHidden))', 'scCall("beatFxNames=" + encodeURIComponent(names))',
+                     'root.scBeatFxHidden = []'):
+            self.assertIn(want, main)
+        # No hook and no render-thread code: the selection paths are QML and Engine's own properties.
+        self.assertNotIn("beatfx", (REPO / "tools" / "ui-mod" / "engine_ui_hook.c").read_text(encoding="utf-8").lower())
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the hardware select steps")
+    def test_hardware_knob_steps_past_hidden_effects(self):
+        knob = "\n".join(rep for _, rep in self._edits()["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectKnob.qml"])
+        fns = "\n".join(_js_function(knob, n) for n in ("scFxHideWord", "scFxHideActive", "scFxHideSteps", "scFxHideStep"))
+        script = r"""
+const assert = require('assert');
+let lo = 0, hi = 0, n = 0;
+const prop = v => ({ translator: { get value() { return v() } } });
+const scFxHideLo = prop(() => lo / 65536), scFxHideHi = prop(() => hi / 65536), scFxHideN = prop(() => n / 64);
+FUNCTIONS
+const t = { unnormalized: 0 };
+// Nothing hidden: stock, one entry per tick (Engine clamps at the ends).
+n = 26; t.unnormalized = 3; scFxHideStep(t, 1); assert.equal(t.unnormalized, 4); assert.equal(scFxHideActive(), false);
+// Hide 5, 6, 7 and 20: from 4 a turn up lands on 8, down from 8 on 4; across the second word too.
+lo = (1 << 5) | (1 << 6) | (1 << 7); hi = 1 << 4;
+assert.equal(scFxHideActive(), true);
+t.unnormalized = 4; scFxHideStep(t, 1); assert.equal(t.unnormalized, 8);
+scFxHideStep(t, -1); assert.equal(t.unnormalized, 4);
+t.unnormalized = 19; scFxHideStep(t, 1); assert.equal(t.unnormalized, 21);
+// From a hidden effect that is on (it keeps running): away from it, never back onto it.
+t.unnormalized = 6; scFxHideStep(t, 1); assert.equal(t.unnormalized, 8);
+t.unnormalized = 6; scFxHideStep(t, -1); assert.equal(t.unnormalized, 4);
+// The list's end: everything beyond hidden, stay.
+lo = 0; hi = (1 << 8) | (1 << 9); // 24, 25 hidden
+t.unnormalized = 23; scFxHideStep(t, 1); assert.equal(t.unnormalized, 23);
+// An index Engine does not give: stock single step, never stuck.
+assert.equal(scFxHideSteps(NaN, 1), 1);
+""".replace("FUNCTIONS", fns)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the continuous knob fallback")
+    def test_continuous_knob_fallback_sets_the_next_shown_effect_by_name(self):
+        # Without the PX selector a continuous FX SELECT knob cannot write EffectIndex (Engine ignores it, JC11
+        # sandbox) and stepping it would pass through hidden effects: the knob posts the turn, the GUI sets the name.
+        knob = "\n".join(rep for _, rep in self._edits()["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectKnob.qml"])
+        main = (REPO / "tools" / "ui-mod" / "build_packs.py").read_text(encoding="utf-8")
+        script = r"""
+const assert = require('assert');
+const props = {}, types = { '/Engine/Mixer/DJFxUnit1/Type': 'Echo' };
+const Planck = { getProperty: path => {
+  if (path in types) return { translator: { get string() { return types[path] }, set string(v) { types[path] = v } } };
+  if (path.indexOf('/GUI/Scripted/EngineXFxHideTurn') === 0) { if (!(path in props)) props[path] = { translator: { value: 0 } }; return props[path] }
+  return null } };
+const hidden = ['echo out', 'swell verb'];
+const root = { scBeatFxEngine: ['Echo', 'Echo Out', 'Swell Verb', 'Delay'], scBeatFxKey: n => String(n).toLowerCase(),
+  scBeatFxIsHidden: n => hidden.indexOf(String(n).toLowerCase()) >= 0,
+  scBeatFxTurnPaths: ['/Engine/Mixer/DJFxUnit1/', '/Engine/Mixer/DJFxUnit2/'] };
+TURN
+root.scBeatFxTurn = scBeatFxTurn.bind(root);
+let scFxHideSeq = 0; const scFxHidePath = 0; const fxConfig = null; const modelData = null;
+KNOB
+scFxHideTurn(1);
+root.scBeatFxTurn(0, props['/GUI/Scripted/EngineXFxHideTurn0'].translator.value);
+assert.equal(types['/Engine/Mixer/DJFxUnit1/Type'], 'Delay'); // one change, past Echo Out and Swell Verb
+scFxHideTurn(1); root.scBeatFxTurn(0, props['/GUI/Scripted/EngineXFxHideTurn0'].translator.value);
+assert.equal(types['/Engine/Mixer/DJFxUnit1/Type'], 'Delay'); // the end: stay
+scFxHideTurn(-1); root.scBeatFxTurn(0, props['/GUI/Scripted/EngineXFxHideTurn0'].translator.value);
+assert.equal(types['/Engine/Mixer/DJFxUnit1/Type'], 'Echo');
+const a = props['/GUI/Scripted/EngineXFxHideTurn0'].translator.value; scFxHideTurn(-1);
+assert.notEqual(props['/GUI/Scripted/EngineXFxHideTurn0'].translator.value, a); // every turn is a change
+""".replace("TURN", _js_function(main, "scBeatFxTurn").replace("function scBeatFxTurn(at, value) {", "function scBeatFxTurn(at, value) { const scBeatFxTurnPaths = this.scBeatFxTurnPaths, scBeatFxEngine = this.scBeatFxEngine, scBeatFxKey = this.scBeatFxKey, scBeatFxIsHidden = this.scBeatFxIsHidden;")).replace(
+            "KNOB", _js_function(knob, "scFxHideTurn"))
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the list filters")
+    def test_popup_list_px_turn_and_screen_encoder_skip(self):
+        djfx = "\n".join(rep for _, rep in self._edits()["Skins/Embedded/Views/MainView/Fx/DJFx.qml"])
+        shown = djfx[djfx.index("readonly property var scFxShown: {"):]
+        shown = shown[shown.index("{"):]
+        depth = 0
+        for i, ch in enumerate(shown):
+            depth += ch == "{"
+            depth -= ch == "}"
+            if depth == 0:
+                shown = shown[:i + 1]
+                break
+        fns = "\n".join(_js_function(djfx, n) for n in ("scFxToShown", "scFxFromShown", "scFxSkipHidden"))
+        root_src = (REPO / "tools" / "ui-mod" / "build_packs.py").read_text(encoding="utf-8")
+        step = _js_function(bp.FX_CONTROLLER, "scFxStep")
+        script = r"""
+const assert = require('assert');
+const hidden = ['swell verb', 'flanger (-)', 'crush'];
+const root = {
+  scBeatFxHideOn: true,
+  scBeatFxKey: n => String(n || '').replace('–', '-').trim().toLowerCase(),
+  scBeatFxIsHidden(n) { return this.scBeatFxHideOn && hidden.indexOf(this.scBeatFxKey(n)) >= 0 },
+};
+let scFxNames = ['Echo', 'Swell Verb', 'Delay', 'Flanger (–)', 'Reverb', 'Crush'];
+let scFxSelected = -1, scFxCurName = 'Reverb', scMixFxOpen = false, scFxController = null, scFxTypeName = 'Reverb';
+let scFxShown;
+const computeShown = () => { scFxShown = (function() SHOWN)() };
+FUNCTIONS
+STEP
+computeShown();
+assert.deepEqual(scFxShown, [0, 2, 4]);
+assert.equal(scFxToShown(4), 2); assert.equal(scFxFromShown(1), 2); assert.equal(scFxFromShown(9), -1);
+assert.equal(scFxToShown(1), 1); // a hidden index highlights the next shown entry
+// The effect that is on stays listed while it is hidden.
+scFxCurName = 'Swell Verb'; computeShown(); assert.deepEqual(scFxShown, [0, 1, 2, 4]);
+scFxCurName = 'Reverb'; computeShown();
+// Nothing hidden (or all hidden, which the root turns off): the stock list, untouched.
+root.scBeatFxHideOn = false; computeShown(); assert.deepEqual(scFxShown, [0, 1, 2, 3, 4, 5]); root.scBeatFxHideOn = true; computeShown();
+// PX selector turns: past hidden ones, the one that is on reachable, stay at the end.
+assert.equal(scFxStep(0, 1), 2); assert.equal(scFxStep(2, 1), 4); assert.equal(scFxStep(4, 1), 4); assert.equal(scFxStep(2, -1), 0);
+scFxTypeName = 'Crush'; assert.equal(scFxStep(4, 1), 5); scFxTypeName = 'Reverb';
+// Engine's own index (screen encoder, stepped knob) landing on a hidden effect moves on the same way.
+let written = [];
+const Planck = { getProperty: path => ({ translator: { set unnormalized(v) { written.push([path, v]) } } }) };
+const scFxEnginePath = '/Engine/Mixer/DJFxUnit1/';
+const djFxView = { selectionIndex: 0, selectionPopoutVisible: true };
+let scFxLastSelection = -1;
+djFxView.selectionIndex = 0; scFxSkipHidden();
+djFxView.selectionIndex = 1; scFxSkipHidden();
+assert.deepEqual(written, [['/Engine/Mixer/DJFxUnit1/PreselectIndex', 2]]);
+written = []; scFxLastSelection = 4; djFxView.selectionIndex = 3; scFxSkipHidden();
+assert.deepEqual(written, [['/Engine/Mixer/DJFxUnit1/PreselectIndex', 2]]);
+written = []; scFxLastSelection = 4; djFxView.selectionIndex = 5; scFxSkipHidden(); // the end: back to the last shown
+assert.deepEqual(written, [['/Engine/Mixer/DJFxUnit1/PreselectIndex', 4]]);
+written = []; djFxView.selectionPopoutVisible = false; scFxLastSelection = 0; djFxView.selectionIndex = 1; scFxSkipHidden();
+assert.deepEqual(written, []); // not while no one is choosing
+""".replace("SHOWN", shown).replace("FUNCTIONS", fns).replace("STEP", step)
+        # The functions read the controller's names through `root`; `const` locals stand in for QML properties.
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 if __name__ == "__main__":
     unittest.main()
