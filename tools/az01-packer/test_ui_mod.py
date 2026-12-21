@@ -3329,11 +3329,26 @@ assert.strictEqual(vfx.enabled, false);
         self.assertIn('text: "Tracklist Waveform"', bp.LIBRARY_ENTRIES)
         self.assertIn("root.scTracklistWaveform", bp.LIBRARY_ENTRIES)
         self.assertIn("tracklistWaveform=", bp.LIBRARY_ENTRIES)
-        self.assertIn('"110", "105", "100"', bp.UI_SCALE_ENTRY)
-        self.assertIn('"110%", "105%", "100%"', bp.UI_SCALE_ENTRY)
+        self.assertIn('"75", "80", "85", "90", "95", "100", "105", "110"', bp.UI_SCALE_ENTRY)
+        self.assertIn('"75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%"', bp.UI_SCALE_ENTRY)
         self.assertIn("entryWidth: narrow ? 104 : 88", bp.UI_SCALE_ENTRY)
         self.assertIn("entryWidth: 104", bp.FOUR_DECK_ENTRIES)
         self.assertIn("root.scTracklistWaveform", SRC)
+
+    def test_ui_scale_stepper_increases_on_plus_and_decreases_on_minus(self):
+        # SpinBox '+' increments the index and '-' decrements it; UI Scale must
+        # therefore be ordered ascending so '+' enlarges and '-' shrinks (#519).
+        self.assertIn("scEngineXStepper: true", bp.UI_SCALE_ENTRY)
+        ids_m = re.search(r"readonly property var ids:\s*(\[[^\]]+\])", bp.UI_SCALE_ENTRY)
+        vals_m = re.search(r"values:\s*(\[[^\]]+\])", bp.UI_SCALE_ENTRY)
+        self.assertIsNotNone(ids_m)
+        self.assertIsNotNone(vals_m)
+        ids = json.loads(ids_m.group(1))
+        vals = json.loads(vals_m.group(1))
+        self.assertEqual([f"{x}%" for x in ids], vals)
+        nums = [int(x) for x in ids]
+        self.assertEqual(nums, sorted(nums))
+        self.assertEqual(nums, [75, 80, 85, 90, 95, 100, 105, 110])
 
     def test_tap_waveform_preview_is_opt_in_and_cover_stays_stock(self):
         self.assertIn('property bool scTapWaveformToPreview: false', bp.SERVICES_MAIN)

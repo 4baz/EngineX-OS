@@ -12520,8 +12520,8 @@ UI_SCALE_ENTRY = """
 		EntryBase.ListEntry {
 			text: "UI Scale"
 			entryWidth: narrow ? 104 : 88
-			readonly property var ids: ["110", "105", "100", "95", "90", "85", "80", "75"]
-			values: ["110%", "105%", "100%", "95%", "90%", "85%", "80%", "75%"]
+			readonly property var ids: ["75", "80", "85", "90", "95", "100", "105", "110"]
+			values: ["75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%"]
 			currentValue: values[Math.max(0, ids.indexOf(String(root.scUIScale)))]
 			onSelected: function(index) { if (ids[index] !== String(root.scUIScale)) root.scCall("uiScale=" + ids[index]) }
 		},
