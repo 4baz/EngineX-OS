@@ -434,6 +434,55 @@ assert.deepEqual(log.filter(s => s.startsWith('report:')), ['report:1'], log.joi
         checked = subprocess.run(["node", "-e", script], input=probe, capture_output=True, text=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "Node runs the gate probe's QML JavaScript")
+    def test_gate_probe_waits_for_its_screenshot_grab_before_the_next_step(self):
+        # 5.4.0.4 r3 gates (JP21, JP24): with no hidden animation left, a still screen draws no frame of its own, and the
+        # probe's next step (a whole-tree walk, ~23 s on the build host) ran before the frame that serves report()'s grab,
+        # so the screenshot came one walk late, after the gate's look. The probe now holds its next step while the grab is
+        # pending (asking the window for a frame each tick), and gives up waiting after 10 ticks.
+        probe = (REPO_ROOT / "tools/az01-packer/gate-ui-probe.qml").read_text()
+        self.assertIn("probe.grabPending = main.grabToImage(", probe)
+        script = r'''
+const assert = require('node:assert/strict'), vm = require('node:vm');
+const source = require('node:fs').readFileSync(0, 'utf8');
+function scenario(servedAfter) {
+    const log = [];
+    let updates = 0;
+    const probe = {phase: 0, section: {visible: true, parent: null, children: []}, tabNames: [], tabTry: 0,
+        splashLoader: null, grabPending: false, grabWait: 0,
+        Window: {window: {contentItem: {children: []}, update: () => updates++}}};
+    const context = vm.createContext({probe, Set, step: 0, running: true, restart: () => {},
+        console: {warn: s => log.push(s)},
+        ControlCenterTabNameSettings: 'Settings', ControlCenterTabNameControlCenter: 'ControlCenter',
+        PlanckGUI: {views: {splashScreenController: {viewModel: {isUnlocked: true}},
+            controlCenter: {openTab: t => log.push('open:' + t), selectSubTab: () => {}}}}});
+    vm.runInContext(source.slice(source.indexOf('    function kids('), source.indexOf('    function report()')), context);
+    context.splashActive = () => false;
+    context.report = () => { log.push('report'); probe.grabPending = true };
+    const start = source.indexOf('        onTriggered: {') + '        onTriggered: {'.length;
+    const end = source.lastIndexOf('\n        }\n    }\n}');
+    vm.runInContext('function tick() {' + source.slice(start, end) + '\n}', context);
+    let ticksAfterReport = -1;
+    for (let i = 0; i < 40; i++) {
+        if (ticksAfterReport >= 0 && ++ticksAfterReport === servedAfter) probe.grabPending = false; // the grab's callback ran
+        context.tick();
+        if (ticksAfterReport < 0 && log.includes('report')) ticksAfterReport = 0;
+        if (log.some(s => s.startsWith('SCPROBE tile|') || s.startsWith('SCPROBE error|'))) break; // phase 1 started
+    }
+    return {log, updates, phase1: log.findIndex(s => s.startsWith('SCPROBE tile|') || s.startsWith('SCPROBE error|'))};
+}
+// Served after 3 ticks: phase 1 (the next walk) starts only after that, and the window was asked for frames meanwhile.
+let r = scenario(3);
+assert.ok(r.log.indexOf('report') >= 0 && r.phase1 > r.log.indexOf('report'), r.log.join('\n'));
+assert.equal(r.updates, 2, r.log.join('\n'));
+// Never served: the probe still moves on after its 10-tick budget.
+r = scenario(1000);
+assert.ok(r.phase1 >= 0, r.log.join('\n'));
+assert.equal(r.updates, 10, r.log.join('\n'));
+'''
+        checked = subprocess.run(["node", "-e", script], input=probe, capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
     def test_doc_shots_render_without_the_held_splash_unless_asked(self):
         # The film keeps Engine's splash up until its finale; under llvmpipe its timeline runs slow, so documentation shots
         # and probes taken a few seconds after Engine's GUI is free showed the splash for ~20 s more. doc-shots.sh starts

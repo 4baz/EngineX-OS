@@ -13,6 +13,11 @@ Item {
     id: probe
     visible: false
     property bool screenshotTaken: false
+    // The grab is served by a later frame. Each step of this probe walks the whole item tree (about 23 s on the build
+    // host), so the next step waits until the grab has been saved: on a still screen (5.4.0.4 r3: hidden spinners and the
+    // hidden BusyIndicator no longer animate) the next step otherwise ran first and the file came one walk late.
+    property bool grabPending: false
+    property int grabWait: 0
 
     function kids(o) {
         const k = []
@@ -107,8 +112,9 @@ Item {
         })
         if (!probe.screenshotTaken && main && main.grabToImage) {
             probe.screenshotTaken = true
-            main.grabToImage(function(result) {
+            probe.grabPending = main.grabToImage(function(result) {
                 console.warn("SCPROBE screenshot|" + result.saveToFile("/run/gate/frames/enginex-gate-ui.png") + "|")
+                probe.grabPending = false
             })
         }
         const spActive = splashLoader ? (splashLoader.active ? 1 : 0) : 1
@@ -205,6 +211,11 @@ Item {
         running: true
         onTriggered: {
             try {
+                // Hold the next step while the screenshot grab is pending (up to 10 ticks), asking for a frame each tick.
+                if (probe.grabPending && ++probe.grabWait <= 10) {
+                    if (probe.Window.window) probe.Window.window.update()
+                    return
+                }
                 if (probe.phase === 1) {
                     let stockFaderEcho = 0
                     walk(probe.Window.window.contentItem, new Set(), function (o) {
