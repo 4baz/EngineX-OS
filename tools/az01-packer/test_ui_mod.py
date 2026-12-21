@@ -25233,7 +25233,8 @@ class Issue432Az04StemsUiGatesTest(unittest.TestCase):
                     self.assertIsNotNone(sl_m, "StemsList.qml active binding missing")
 
                     lib = (views / "ControlCenter/Tabs/Preferences/LibraryTabContent.qml").read_text()
-                    lib_m = re.search(r"StemsList \{\},\s*Text \{\s*visible:\s*([^\n]+)", lib)
+                    # The Text is the first EngineX row after stock's StemsList, inside its lazy run's column since perf wave 2 item 2.
+                    lib_m = re.search(r"StemsList \{\},\s*(?:Loader \{(?:(?!\bText \{).)*?ColumnLayout \{\s*spacing: [^\n]+\s*)?Text \{\s*visible:\s*([^\n]+)", lib, re.S)
                     self.assertIsNotNone(lib_m, "LibraryTabContent.qml LAN Stems Text visible binding missing")
                     self.assertIn("root.scLanStemsLine(root.scLanStemsInfo, root.scLang)", lib)
 
@@ -29486,6 +29487,177 @@ console.log(JSON.stringify(out));
             self.assertEqual(len(re.findall(r"'(?:[^'\\]|\\.)*'", row.group(1))), 4, key)  # en, zh-Hans, zh-Hant, es
         # No deck-screen control (maintainer's 11-26 rule): the pack only reads the value.
         self.assertNotIn('scCall("pauseHiddenWaveforms=', bp.SERVICES_MAIN)
+
+
+class PerfWave2LazyControlCenterRowsTest(unittest.TestCase):
+    """perf wave 2, item 2: the Control Center's EngineX rows are built per page, the first time the page is shown
+    (bp.lazy_engine_rows). With the drawer open on one tab the real-Engine sandbox counted ~3,500 (JP07) to ~4,500 (JC11) more
+    live items than stock, nearly all rows of pages nobody had opened. Each run of EngineX entries becomes one Loader of a column with
+    the page's spacing, active from the page's first showing (FlickableTabContent.scBuilt, latched before stock registers the page),
+    shown exactly when one of its rows is (a Qt layout sizes itself from its children's own visibility), so the page is laid out as
+    before. Stock entries, and EngineX entries that act when created, stay as they are."""
+
+    PAGE = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/SafetyTabContent.qml"
+    FLICK = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Base/FlickableTabContent.qml"
+    STOCK = ('import QtQuick 2.12\nimport "Entries"\nimport "Base"\n\nFlickableTabContent {\n    content: [\n'
+             '        LockPlayingDeck {},\n        NeedleLock {},\n        KeyAdjust {}\n    ]\n}\n')
+
+    def _node(self, script):
+        r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def _pack(self, extra_after_lock, extra_end):
+        return self.STOCK.replace("LockPlayingDeck {},\n", "LockPlayingDeck {},\n" + extra_after_lock, 1).replace(
+            "        KeyAdjust {}\n", "        KeyAdjust {},\n" + extra_end, 1)
+
+    def test_the_list_splitter_keeps_strings_comments_and_nesting_whole(self):
+        text = 'x: [A { t: "a, b ] }"; f: function() { return [1, 2] } }, // c, ]\n B { s: \'}\' }, /* , */ C {}]'
+        end, spans = bp.qml_split_list(text, text.index("["))
+        self.assertEqual(text[end], "]")
+        self.assertEqual(end, len(text) - 1)
+        self.assertEqual([text[a:b] for a, b in spans],
+                         ['A { t: "a, b ] }"; f: function() { return [1, 2] } }', "// c, ]\n B { s: '}' }", "/* , */ C {}"])
+
+    def test_runs_of_engine_x_entries_become_one_lazy_loader_each_and_stock_stays(self):
+        row1 = '        EntryBase.SwitchEntry {\n            text: "A"\n            id: scA\n            visible: scA.width >= 0\n        },\n'
+        row2 = '        EntryBase.ListEntry {\n            text: "B"\n        },\n'
+        row3 = '        EntryBase.ListEntry {\n            text: "C"\n        }\n'
+        out = bp.lazy_engine_rows(self._pack(row1 + row2, row3), self.STOCK, bp.LAZY_ROW_PAGE, "fixture")
+        self.assertEqual(out.count("Loader {"), 2)                  # A+B together, C alone
+        self.assertIn("    id: scPage\n", out)                       # the page's latch is reachable
+        self.assertEqual(out.count("active: scPage.scBuilt"), 2)
+        # Room and spacing exactly when a row is shown; the rows sit in a column with the page's spacing, as wide as the page.
+        self.assertEqual(out.count("visible: !!item && item.implicitHeight > 0"), 2)
+        self.assertEqual(out.count("spacing: scPage.scSpacing"), 2)
+        self.assertEqual(out.count("Layout.fillWidth: true"), 2)
+        self.assertEqual(out.count("ColumnLayout {"), 2)
+        self.assertIn("import QtQuick.Layouts 1.12\n", out)
+        # Stock entries in order, outside any Loader.
+        _, spans = bp.qml_split_list(out, out.index("content: [") + len("content: "))
+        top = [out[a:b] for a, b in spans]
+        self.assertEqual([e.split("{")[0].strip() for e in top], ["LockPlayingDeck", "Loader", "NeedleLock", "KeyAdjust", "Loader"])
+        self.assertIn('text: "A"', top[1])
+        self.assertIn('text: "B"', top[1])
+        self.assertIn('text: "C"', top[4])
+        # Unwrapped, the page is the stock page plus the same entries in the same order.
+        for name in ('text: "A"', 'text: "B"', 'text: "C"'):
+            self.assertEqual(out.count(name), 1)
+        self.assertLess(out.index('text: "A"'), out.index('text: "B"'))
+        self.assertLess(out.index("NeedleLock"), out.index('text: "C"'))
+
+    def test_entries_that_act_when_created_stay_eager(self):
+        acts = ('        EntryBase.PrefsButtonEntry {\n            text: "Analyze"\n            Component.onCompleted: root.scBfRequest("GET")\n'
+                '            Timer { interval: 2000 }\n        },\n')
+        plain = '        EntryBase.ListEntry {\n            text: "B"\n        },\n'
+        out = bp.lazy_engine_rows(self._pack(plain + acts + plain.replace('"B"', '"D"'), ""), self.STOCK, bp.LAZY_ROW_PAGE, "fixture")
+        _, spans = bp.qml_split_list(out, out.index("content: [") + len("content: "))
+        kinds = [out[a:b].split("{")[0].strip() for a, b in spans]
+        self.assertEqual(kinds, ["LockPlayingDeck", "Loader", "EntryBase.PrefsButtonEntry", "Loader", "NeedleLock", "KeyAdjust"])
+
+    def test_an_id_used_outside_its_lazy_run_or_a_grandparent_reference_is_refused(self):
+        row = '        EntryBase.SwitchEntry {\n            id: scLazyOnly\n        },\n'
+        with self.assertRaisesRegex(ValueError, "scLazyOnly"):
+            bp.lazy_engine_rows(self._pack(row, "").replace("NeedleLock {}", "NeedleLock { visible: scLazyOnly.checked }"),
+                                self.STOCK.replace("NeedleLock {}", "NeedleLock { visible: scLazyOnly.checked }"),
+                                bp.LAZY_ROW_PAGE, "fixture")
+        with self.assertRaisesRegex(ValueError, "parent.parent"):
+            bp.lazy_engine_rows(self._pack('        Item { width: parent.parent.width },\n', ""), self.STOCK, bp.LAZY_ROW_PAGE, "fixture")
+
+    def test_the_page_latches_before_stock_registers_it(self):
+        [(old, new)] = bp.edits(False)[self.FLICK]
+        self.assertIn("onVisibleChanged: PlanckGUI.views.controlCenter.currentFlickable", old)
+        self.assertIn("property bool scBuilt: false", new)
+        self.assertIn("Component.onCompleted: if (visible) scBuilt = true", new)
+        handler = new[new.index("onVisibleChanged: {"):]
+        self.assertLess(handler.index("if (visible) scBuilt = true"), handler.index("currentFlickable = visible ? flickable : null"))
+        self.assertNotIn("scBuilt = false", new)                      # built once, never torn down
+        self.assertIn("readonly property real scSpacing: columnLayout.spacing", new)
+
+    @staticmethod
+    def _block(text, start):
+        """The text inside the braces of the block whose '{' is the first one at or after start."""
+        i = text.index("{", start)
+        depth = 0
+        for j in range(i, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[j], 0)
+            if depth == 0:
+                return text[i + 1:j]
+        raise ValueError("unbalanced")
+
+    @unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+    def test_every_control_center_page_keeps_its_entries_and_stock_order(self):
+        qrc = LAB / "5.4.0/qrc"
+        ed = bp.edits(False)
+        lazy_runs = 0
+        first = lambda src: re.search(r"\bcontent:\s*\[", src).end() - 1
+        for rel, page_id in bp.LAZY_ROW_PAGES.items():
+            with self.subTest(rel=rel):
+                stock = (qrc / rel).read_text()
+                text = stock
+                for old, new in ed[rel]:
+                    text = bp.patch(text, old, new, rel)
+                out = bp.lazy_engine_rows(text, stock, page_id, rel)
+                stock_entries = [bp._norm(stock[a:b]) for a, b in bp.qml_split_list(stock, first(stock))[1]]
+                entries = [bp._norm(text[a:b]) for a, b in bp.qml_split_list(text, first(text))[1]]
+                flat, eager = [], []
+                for a, b in bp.qml_split_list(out, first(out))[1]:
+                    e = out[a:b]
+                    if e.startswith("Loader {") and "lazy_engine_rows" in e:
+                        lazy_runs += 1
+                        self.assertIn(f"active: {page_id}.scBuilt", e)
+                        self.assertIn("visible: !!item && item.implicitHeight > 0", e)
+                        flat.append(bp._norm(self._block(e, e.index("ColumnLayout {")).replace(f"spacing: {page_id}.scSpacing", "", 1)))
+                    else:
+                        flat.append(bp._norm(e))
+                        eager.append(bp._norm(e))
+                # Every entry is there exactly once and in its order, stock ones eager and in stock order.
+                self.assertEqual("".join(entries), "".join(flat))
+                self.assertEqual([e for e in entries if e in stock_entries], [e for e in eager if e in stock_entries])
+                self.assertTrue(set(stock_entries) <= set(eager))
+        self.assertGreaterEqual(lazy_runs, 9)
+
+    def _patched(self, rel, needle):
+        hits = [new for old, new in bp.edits(False)[rel] if needle in new]
+        self.assertEqual(len(hits), 1, rel)
+        return hits[0]
+
+    def test_holding_a_tab_button_builds_that_pages_rows(self):
+        top = bp.ROOT + "Views/ControlCenter/ControlCenterTabView.qml"
+        sub = bp.ROOT + "Views/ControlCenter/Tabs/Preferences/PreferencesTabView.qml"
+        self.assertIn("onPressedChanged: if (pressed) tabView.scPrebuild(index)", self._patched(top, "onPressedChanged"))
+        self.assertIn("onPressedChanged: if (pressed) tabView.scPrebuild(index)", self._patched(sub, "onPressedChanged"))
+        sub_fn = self._patched(sub, "function scPrebuild(i)")
+        self.assertIn("if (page && page.scBuilt === false) page.scBuilt = true", sub_fn)
+        self.assertIn("function scPrebuildCurrent() { scPrebuild(tabBar.currentIndex) }", sub_fn)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for perf wave 2")
+    def test_a_top_tab_builds_the_sub_page_it_would_show_and_nothing_else(self):
+        fn = self._patched(bp.ROOT + "Views/ControlCenter/ControlCenterTabView.qml", "function scPrebuild(i)")
+        body = fn[fn.index("function scPrebuild(i) {"):fn.index("    TabBar {")]
+        got = self._node(f"""
+const calls = [];
+const flick = {{ scBuilt: false, children: [] }};                       // Layout: a FlickableTabContent inside the page
+const layoutPage = {{ children: [{{ children: [] }}, {{ children: [flick] }}] }};
+const prefs = {{ children: [], scPrebuildCurrent: function () {{ calls.push("current") }} }};
+const profilePage = {{ children: [{{ children: [prefs] }}] }};          // Settings / User Profile: a PreferencesTabView
+const built = {{ scBuilt: true, children: [{{ scBuilt: false, children: [] }}] }};  // already built: nothing below is touched
+const pages = [layoutPage, profilePage, built];
+const stackRepeater = {{ itemAt: function (i) {{ return pages[i] || null }} }};
+{body.replace("function scPrebuild(i)", "function scPrebuild(i)")}
+scPrebuild(0); scPrebuild(1); scPrebuild(2); scPrebuild(9);
+console.log(JSON.stringify([flick.scBuilt, calls, built.children[0].scBuilt]));
+""")
+        self.assertEqual(got, [True, ["current"], False])
+
+    def test_the_lazy_pages_are_the_control_center_pages_with_engine_x_rows(self):
+        names = sorted(rel.rsplit("/", 1)[1] for rel in bp.LAZY_ROW_PAGES)
+        self.assertEqual(names, sorted(["DeviceTabContent.qml", "AboutTabContent.qml", "DisplayTabContent.qml", "ServicesTabContent.qml",
+                                        "PlaybackTabContent.qml", "SafetyTabContent.qml", "LibraryTabContent.qml", "MixerTabContent.qml"]))
+        # The Layout page keeps its rows from the start: they take longer to build than a tap is held (first visit ~90 ms later).
+        self.assertNotIn(bp.ROOT + "Views/ControlCenter/Tabs/LayoutManagerTab.qml", bp.LAZY_ROW_PAGES)
+        main = (REPO / "tools/ui-mod/build_packs.py").read_text()
+        self.assertIn("base[rel] = lazy_engine_rows(base[rel], (a.qrc / rel).read_text(encoding=\"utf-8\"), page_id, rel)", main)
 
 if __name__ == "__main__":
     unittest.main()
