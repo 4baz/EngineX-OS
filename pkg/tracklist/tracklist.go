@@ -158,9 +158,7 @@ func (m *Manager) loadHistoryLocked() {
 		if err != nil {
 			continue
 		}
-		var s Session
-		if json.Unmarshal(raw, &s) == nil && s.ID != "" {
-			s.Active = false
+		if s, ok := decodeSavedSession(raw); ok {
 			loaded = append(loaded, s)
 		}
 	}
@@ -171,6 +169,26 @@ func (m *Manager) loadHistoryLocked() {
 		loaded = loaded[:maxSavedSessions]
 	}
 	m.history = loaded
+}
+
+// decodeSavedSession reads a tracklist JSON file written by WriteSidecars, which nests
+// the set under "session" next to the Mixcloud fields, and also accepts a bare Session
+// object, so a set saved before a restart can still be looked up by its ID (#199).
+func decodeSavedSession(raw []byte) (Session, bool) {
+	var wrapped struct {
+		Session *Session `json:"session"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Session != nil && wrapped.Session.ID != "" {
+		s := *wrapped.Session
+		s.Active = false
+		return s, true
+	}
+	var s Session
+	if json.Unmarshal(raw, &s) == nil && s.ID != "" {
+		s.Active = false
+		return s, true
+	}
+	return Session{}, false
 }
 
 func cleanField(s string) string {
@@ -314,6 +332,29 @@ func (m *Manager) Sessions() []Session {
 		out = append(out, cloneSession(s))
 	}
 	return out
+}
+
+// SetAudioFile records the recording a completed saved set belongs to (for example the
+// stock Engine WAV found after Record stopped), re-saves the set, and returns it.
+func (m *Manager) SetAudioFile(id, audioFile string) (Session, bool) {
+	audioFile = filepath.Base(cleanField(audioFile))
+	if id == "" || audioFile == "" || audioFile == "." {
+		return Session{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.history {
+		if m.history[i].ID != id {
+			continue
+		}
+		if m.history[i].AudioFile != audioFile {
+			m.history[i].AudioFile = audioFile
+			m.history[i].Revision++
+			m.persistSessionLocked(m.history[i])
+		}
+		return cloneSession(m.history[i]), true
+	}
+	return Session{}, false
 }
 
 // ObserveCandidates evaluates all physical decks at timestamp now and appends any

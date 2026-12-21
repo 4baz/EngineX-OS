@@ -503,20 +503,77 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 	respond(w, s.tracklistStatusPayload())
 }
 
-// writeMediaSessionSidecars mirrors finalized tracklist sidecars into any writable
-// mounted media's Sessions/ folder alongside stock Engine recordings (#199).
+// writeMediaSessionSidecars writes a finished stock-recorder set's sidecars next to
+// the WAV that the stock Engine recorder wrote during that set, and nowhere else (#199).
+// Only "recorder" sets are aligned to a stock recording; Live Stream sets already write
+// next to their own recording. Other drives' Sessions/ folders are left untouched.
 func (s *Server) writeMediaSessionSidecars(done tracklist.Session) {
-	root := s.cfg.MediaRoot
-	if root == "" {
-		return // only mirror to external media when MediaRoot is configured or on-deck
-	}
-	entries, err := filepath.Glob(filepath.Join(root, "*", "Sessions"))
-	if err != nil {
+	if done.Mode != "recorder" {
 		return
 	}
-	for _, sessDir := range entries {
-		_ = tracklist.WriteSidecars(done, sessDir, done.ID, done.AudioFile)
+	root := s.cfg.MediaRoot
+	if root == "" {
+		root = stockRecordingRoot // normal deck boot passes no --media-root
 	}
+	wav, ok := findStockRecording(root, done.StartedAt, done.EndedAt)
+	if !ok {
+		return
+	}
+	name := filepath.Base(wav)
+	if saved, ok := s.tracklistState().mgr.SetAudioFile(done.ID, name); ok {
+		done = saved
+	} else {
+		done.AudioFile = name
+	}
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	_ = tracklist.WriteSidecars(done, filepath.Dir(wav), base, name)
+}
+
+// stockRecordingRoot is where the deck mounts drives; a variable so tests can move it.
+var stockRecordingRoot = defaultMediaRoot
+
+// stockRecordingSlack allows for clock rounding and the stock recorder finishing its
+// WAV header a little after Record was switched off.
+const stockRecordingSlack = 2 * time.Minute
+
+// findStockRecording returns the WAV under <mediaRoot>/<drive>/Sessions/ that the stock
+// recorder wrote during [start, end]: the newest one modified in that window.
+func findStockRecording(mediaRoot string, start, end time.Time) (string, bool) {
+	if mediaRoot == "" || start.IsZero() {
+		return "", false
+	}
+	if end.IsZero() || end.Before(start) {
+		end = time.Now()
+	}
+	dirs, err := filepath.Glob(filepath.Join(mediaRoot, "*", "Sessions"))
+	if err != nil {
+		return "", false
+	}
+	var best string
+	var bestMod time.Time
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.Type().IsRegular() || !strings.EqualFold(filepath.Ext(e.Name()), ".wav") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || info.Size() <= 44 {
+				continue
+			}
+			mod := info.ModTime()
+			if mod.Before(start.Add(-5*time.Second)) || mod.After(end.Add(stockRecordingSlack)) {
+				continue
+			}
+			if best == "" || mod.After(bestMod) {
+				best, bestMod = filepath.Join(dir, e.Name()), mod
+			}
+		}
+	}
+	return best, best != ""
 }
 
 func (s *Server) handleTracklistExport(w http.ResponseWriter, r *http.Request) {
