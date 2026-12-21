@@ -1132,6 +1132,16 @@ ok 'warm-sealed qml-cache survives healthy power cuts while purging untrusted fi
     rm -f "$skip_root/rb.log" "$skip_root/gd.log"
     sh "$GUARD" pre
     [[ ! -s $skip_root/rb.log && ! -s $skip_root/gd.log ]] || fail 'second clean run after re-seal did not skip'
+    # #505: edits queued while Engine had the internal library open (enginex-pending.json, e.g. the
+    # Traktor import of streamed NAS rows) are applied by engine-guardian's heal: a queue must run it
+    # even though m.db has not changed; once the queue is gone the run is skipped again.
+    printf '{"traktor":[]}\n' > "$db2/enginex-pending.json"
+    sh "$GUARD" pre
+    [[ -s $skip_root/gd.log ]] || fail 'a queued edit for the internal library did not run engine-guardian'
+    rm -f "$skip_root/gd.log" "$skip_root/rb.log" "$db2/enginex-pending.json"
+    sh "$GUARD" pre
+    [[ ! -s $skip_root/gd.log ]] || fail 'engine-guardian ran again after the queue was applied'
+    rm -f "$skip_root/gd.log" "$skip_root/rb.log"
     # P1 #1: Replacing .rgb file with older mtime must invoke rb-bridge.
     rm -f "$db2/OverviewData/u1/1.rgb"
     printf 'replacement-rgb-v2' > "$db2/OverviewData/u1/1.rgb"

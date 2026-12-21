@@ -1029,6 +1029,10 @@ pre|settings)
             { IFS= read -r stored_mp3_fp < "$UI/.mp3-guard-fp" || [ -n "$stored_mp3_fp" ]; } 2>/dev/null || stored_mp3_fp=
             [ "$cur_mp3_fp" != "$stored_mp3_fp" ] || run_guard=
         fi
+        # Edits the Web Console queued while Engine had this library open (enginex-pending.json:
+        # Hot Cues, the Traktor import of streamed NAS rows, #505) are applied by this heal, so a
+        # queue always runs it even when m.db has not changed since the last start.
+        [ ! -e "$db2/enginex-pending.json" ] || run_guard=1
         if [ -n "$run_guard" ]; then
             if run_guardian_tool --heal-mount "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}" --normalize-reserve --fix-mp3-grids --timeout 10s > /dev/null 2>&1; then
                 if new_mp3_fp=$(mp3_guard_fp "$db2"); then
