@@ -40,7 +40,7 @@ static float part(unsigned k, unsigned ch, int64_t t) {
     return t < 0 ? 0.0f : loud[k] * (ch ? 0.09f : 0.17f) * wave[k][t];
 }
 /* A deck's two readers, for the track and for its Stems. Engine keeps them; a load only gives them another source, deep inside. */
-static struct stems { void **vtable, *between[3]; unsigned char *stream; int refuse, reads, back; int64_t next; unsigned char state[0x98]; const void *cache[2]; } readers[4][2];
+static struct stems { void **vtable, *between[3]; unsigned char *stream; double rate; int refuse, reads, back; int64_t next; unsigned char state[0x98]; const void *cache[2]; } readers[4][2];
 #define track_a readers[1][0]
 #define stems_a readers[1][1]
 static int stems_read(void *self, float *const *ch, uint32_t channels, int64_t at, uint32_t n) {
@@ -142,10 +142,12 @@ static const char sources[3][2]; /* objects to have addresses of */
 static int64_t swapped_at;      /* what deck 2 had heard when its new source was there */
 static struct song *meanwhile; /* set: deck 2 plays on while the next load is under way */
 static void plays_on(void);
+static double song_rate = 48000.0;
 static void *attach(void *self, void *source) { /* Engine's own: slot 11 */
     if (meanwhile) plays_on();
     swapped_at = sfx_decks[1].tape.total;
     ((struct stems *)self)->cache[1] = source;
+    ((struct stems *)self)->rate = song_rate;
     return self;
 }
 static int hooked = 1; /* 0: the same Engine without the hook, for comparison */
@@ -172,7 +174,8 @@ static void engine_starts(void) {
     for (unsigned d = 0; d < 4; d++) {
         PUT(sas[d], build->ls_sas_playback_state_off, void *, playback[d]);
         PUT(playback[d], build->ls_sas_direction_off, uint32_t, 0);
-        PUT(sas[d], build->sfx_sas_rate_off, double, 48000.0);
+        PUT(deck[d], build->sfx_deck_bpm_off - 8, double, 44100.0); /* the sound card's rate, and behind StemAccessSource another object of the heap: */
+        PUT(sas[d], 0x300, double, d & 1 ? 44100.0 : 0.0); /* neither is the track's (every third start on JP07 had no echo) */
         PUT(deck[d], build->sfx_deck_bpm_off, double, 120.0);
         PUT(pads[d], build->ls_can_use_stems_cb_off, void *, cb);
         PUT(pads[d], build->ls_can_use_stems_qobj_off, void *, qobj[d]);
@@ -339,6 +342,7 @@ static void s_lost(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 
 static void s_hole(unsigned d, struct song *s) { play(d, s, P - 20 * READ, READ); stems_a.refuse = 1; play(d, s, 2 * READ, READ); stems_a.refuse = 0; play(d, s, 18 * READ, READ); fx_pad(d, 0); play(d, s, 13 * BEAT, READ); }
 static void s_late(unsigned d, struct song *s) { play(d, s, P, READ); press(d, ARM, 1); if (sfx_decks[d].armed_ms) sfx_decks[d].armed_ms -= 400; press(d, 0, 0); play(d, s, BEAT, READ); }
 static void s_no_tempo(unsigned d, struct song *s) { PUT(deck[d], build->sfx_deck_bpm_off, double, 0.0); play(d, s, P, READ); fx_pad(d, 0); play(d, s, BEAT, READ); }
+static void s_no_rate(unsigned d, struct song *s) { readers[d][0].rate = 0.0; play(d, s, P, READ); fx_pad(d, 0); play(d, s, BEAT, READ); }
 static void s_two(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 30 * READ, READ); fx_pad(d, BASS); play(d, s, 14 * BEAT, READ); }
 
 static void only(int k) { for (int i = 0; i < 4; i++) loud[i] = k < 0 || i == k ? 1.0f : 0.0f; }
@@ -377,6 +381,18 @@ static void test_press(void) {
     }
     the_part = VOCAL;
     puts("press: 12 repeats one beat apart, the others bit for bit the same, no step at the edges");
+}
+
+/* One repeat is one beat of the track, counted at the track's own sample rate, whatever the sound card runs at. */
+static void test_rate(void) {
+    const uint32_t beat = 22050; /* 120 BPM at 44.1 kHz */
+    float rest;
+    song_rate = 44100.0;
+    the_part = VOCAL;
+    both(s_press);
+    const float g = match(VOCAL, P + 1000, beat - 1000, AT - (int64_t)beat, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "a track at 44.1 kHz: first repeat %.4f of the part one beat ago, %.4f left over", g, rest);
+    song_rate = 48000.0;
 }
 
 static void test_ends(void) {
@@ -600,6 +616,8 @@ static void test_never(void) {
     CHECK(same(0, heard.n), "no Stems in memory: the pad is a plain mute");
     both(s_no_tempo);
     CHECK(same(0, heard.n), "no tempo: the pad is a plain mute");
+    both(s_no_rate);
+    CHECK(same(0, heard.n), "no sample rate: the pad is a plain mute");
     float rest;
     both(s_lost);
     for (int b = 0; b < 2; b++) {
@@ -902,7 +920,7 @@ int main(int argc, char **argv) {
     static _Alignas(4096) uintptr_t table[4096 / sizeof(uintptr_t)]; /* where StemAccessSource's vtable would be */
     build = NULL;
     for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) if (!strcmp(engine_builds[i].name, "5.4.0")) build = &engine_builds[i];
-    assert(build && build->sfx_deck_bpm_off + 8 < sizeof deck[0]);
+    assert(build && build->sfx_deck_bpm_off + 8 < sizeof deck[0] && offsetof(struct stems, stream) == 0x10 && offsetof(struct stems, rate) == 0x18); /* as DirectAccessSource */
     sfx_reader_vtable = (uintptr_t)stems_vtable;
     stems_vtable[11] = (void *)attach;
     sfx_attach_original = attach;
@@ -925,6 +943,7 @@ int main(int argc, char **argv) {
     CHECK(stems_vtable[11] == (void *)hook_sfx_attach, "the loads are not counted");
     CHECK(table[2] == (uintptr_t)hook_sfx_read && table[4] == (uintptr_t)hook_ls_single && !table[3] && !table[5], "not both ways of reading are taken");
     test_press();
+    test_rate();
     test_ends();
     test_place();
     test_without_key_lock();
