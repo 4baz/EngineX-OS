@@ -97,6 +97,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **After r3: server files (WebDAV, Subsonic, Plex) of any size load over a slow link; a saved WAV, AIFF or AAC is found again after a restart** (own streaming audit) | `pkg/providers/media_do.go`, `pkg/providers/selfhosted.go`, `pkg/webui/jobs.go` | 821, 824 | `main` after r3 | Go race tests with slow and silent servers |
 | **After r3: a cut-off Apple Music helper stream is a failed load, a failed library import is tried again, and a linked deck that stops sending is given up after 30 s** (own streaming audit) | `pkg/webui/tidal_gateway.go`, `pkg/webui/jobs.go`, `pkg/webui/peer_servers.go` | 822-823, 828 | `main` after r3 | Go race tests; two linked decks owed |
 | **After r3: the internal stream cache fits the disk, gives room back every minute, clears unfinished files and never drops an Offline Library track** | `internal/cli/streamsync.go`, `pkg/deemixclient/fetch.go` | 825-827 | `main` after r3 | Go tests of the limit, the timer, open files and shared names; a full `/data` on a deck owed |
+| **After r3: the Web Console fills every card when one request fails, says in its own language when the deck is out of reach, translates the common server answers, and fits a phone** (own walk-through) | `pkg/webui/index.html`, `pkg/webui/server.go` | 829-832 | `main` after r3 | node tests of the page's own code; walked in Chromium in four languages and three sizes |
 
 ## 1b. Deferred to the next update
 
