@@ -103,7 +103,7 @@ def start_engine(drives):
     procs["engine"] = subprocess.Popen(
         chroot_env("LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib",
                    "LD_PRELOAD=/tmp/libengine-ui-hook.so:/tmp/alsa-fixture.so",
-                   "SBX_CARD=PRIME 4 Audio", "SBX_OUT=8", "SBX_IN=8", "SBX_CLOCK_HZ=44100", "SBX_HEADLESS_VSYNC=1",
+                   "SBX_CARD=PRIME 4 Audio", "SBX_OUT=8", "SBX_IN=8", "SBX_LOOPBACK=1", "SBX_CLOCK_HZ=44100", "SBX_HEADLESS_VSYNC=1",
                    "QT_QPA_PLATFORM=eglfs", "QT_QPA_EGLFS_INTEGRATION=eglfs_kms", "LIBGL_ALWAYS_SOFTWARE=1",
                    "GALLIUM_DRIVER=llvmpipe", "LP_NUM_THREADS=2", "QML_DISABLE_DISK_CACHE=1", "MALLOC_ARENA_MAX=1",
                    "/usr/Engine/Engine", "-d0", *[f"-extraDriveDir=/media/{d}" for d in drives]),
@@ -190,24 +190,20 @@ def rec_event(name):
 
 
 def mixer():
-    """What PRIME 4's panel sends at boot; without it every knob is at zero and the master is silent."""
-    levels = {"Output/Volume/Level": 1.0, "CrossfaderPosition": 0.5}
-    for d in (1, 2):
-        levels |= {f"Channel{d}/Volume/Level": 1.0, f"Channel{d}/Trim/Knob": 0.5}
-        levels |= {f"Channel{d}/{k}": 0.5 for k in ("Equalizer/EqHigh", "Equalizer/EqMid", "Equalizer/EqLow", "ChannelStrip/Level0", "ChannelStrip/Level1", "ChannelStrip/Level2")}
-    say("mixer", js("""(function(levels) { return Object.keys(levels).map(k => {
-        const p = Planck.getProperty("/Engine/Mixer/" + k), t = p && p.translator
-        if (!t) return k + " -"
-        const was = t.value + "/" + t.unnormalized
-        t.value = levels[k]
-        return k + " " + was + " -> " + t.value + "/" + t.unnormalized }).join(", ") })(%s)""" % json.dumps(levels)))
+    """What PRIME 4's panel sends at boot: the faders and the crossfader. Engine works out the crossfader's gains when it moves;
+    until then the master is silent."""
+    for path, values in (("Channel1/Volume/Level", (0, 1)), ("Channel2/Volume/Level", (0, 1)), ("CrossfaderPosition", (0, 1, 0.5))):
+        for v in values:
+            setp("/Engine/Mixer/" + path, "value", v)
+            time.sleep(0.1)
+    decks("mixer")
 
 
 def decks(label):
-    say(label, json.dumps(js("""(function() { const t = p => { const q = Planck.getProperty(p); return q && q.translator ? q.translator : {} }, r = probe.pack()
+    say(label, json.dumps(js("""(function() { const t = p => { const q = Planck.getProperty(p); return q && q.translator ? q.translator : {} }, r = probe.pack(), raw = x => x.value + " / " + x.unnormalized
         return {decks: [1, 2].map(d => ({play: t("/Engine/Deck" + d + "/PlayState").state, song: t("/Engine/Deck" + d + "/Track/SongName").string,
-            artist: t("/Engine/Deck" + d + "/Track/ArtistName").string, fader: t("/Engine/Mixer/Channel" + d + "/Volume/Level").unnormalized,
-            post: t("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel").unnormalized, audible: r.scDeckAudibleOnMaster(d)})),
+            artist: t("/Engine/Deck" + d + "/Track/ArtistName").string, fader: raw(t("/Engine/Mixer/Channel" + d + "/Volume/Level")),
+            post: raw(t("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel")), audible: r.scDeckAudibleOnMaster(d)})),
             since: r.scAudibleSince, rec: r.scRec, waiting: r.scSetWaiting} })()""")))
 
 
@@ -315,13 +311,17 @@ def beside(drive, wav):
     return out
 
 
+def titles(entries):
+    return [e["title"].removesuffix(".wav") for e in entries]
+
+
 def cue_tracks(text):
     """[(seconds, title)] of a CUE sheet."""
     out, title, seen = [], None, ""
     for line in text.splitlines():
         line = line.strip()
         if line.startswith("TITLE") and "TRACK" in seen:
-            title = line[7:-1]
+            title = line[7:-1].removesuffix(".wav") # an untagged file: Engine shows its name
         elif line.startswith("INDEX 01"):
             m, s, f = line.split()[2].split(":")
             out.append((int(m) * 60 + int(s) + int(f) / 75, title))
@@ -405,7 +405,7 @@ def one_set():
     time.sleep(1.5)
     check_set("My Set.wav", ["alpha", "bravo"])
     listed = [x for x in api("GET", "tracklist")["sessions"] if x.get("audioFile") == "My Set.wav"]
-    check("the Web Console lists the set", len(listed) == 1 and [e["title"] for e in listed[0]["entries"]] == ["alpha", "bravo"], listed)
+    check("the Web Console lists the set", len(listed) == 1 and titles(listed[0]["entries"]) == ["alpha", "bravo"], listed)
     back()
     before = drive_files("USB-A")
     record_view()
@@ -527,7 +527,7 @@ def drives():
           [drive_files("USB-A"), drive_files("USB-B")])
     subprocess.run(["mount", "-o", "loop,rw,utf8", str(W / "USB-A.img"), str(R / "media/USB-A")], check=False)
     say("on the pulled drive", before.keys(), "->", drive_files("USB-A").keys())
-    check("the console kept the set", any([e["title"] for e in x["entries"]] == ["alpha"] for x in api("GET", "tracklist")["sessions"][:1]),
+    check("the console kept the set", any(titles(x["entries"]) == ["alpha"] for x in api("GET", "tracklist")["sessions"][:1]),
           api("GET", "tracklist")["sessions"][:1])
 
 
@@ -535,20 +535,28 @@ def newest_wav():
     return max((R / "media/USB-A/Sessions").glob("*.wav"), key=lambda p: (p.stat().st_mtime, p.name)).name
 
 
-SCENARIOS = {"set": one_set, "names": names, "restarts": restarts, "drives": drives}
+def hold(seconds=240):
+    """For work on this driver or the pack: runs what appears in <dir>/cmd.py, until none came for a while or it says done."""
+    end, cmd = time.time() + seconds, W / "cmd.py"
+    globals()["done"] = False
+    while time.time() < end and not globals()["done"]:
+        if cmd.exists():
+            text = cmd.read_text()
+            cmd.unlink()
+            try:
+                exec(compile(text, "cmd.py", "exec"), globals())
+            except Exception as e:  # noqa: BLE001
+                say("CMD", type(e).__name__, e)
+            say("CMD ran")
+            end = time.time() + seconds
+        time.sleep(0.2)
 
 
-def main():
-    (R / "media").mkdir(exist_ok=True)
-    threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 18999), Ctrl).serve_forever, daemon=True).start()
-    make_drive("USB-A")
-    make_drive("USB-B")
-    make_track("alpha.wav", 150, 220)
-    make_track("bravo.wav", 150, 330)
-    start_sync()
-    check("the switch is on", bool(api("POST", "ui?autoTracklist=1")) and api("GET", "ui")["autoTracklist"])
-    start_engine(["USB-A", "USB-B"])
-    for name in sys.argv[2:] or list(SCENARIOS):
+SCENARIOS = {"set": one_set, "names": names, "restarts": restarts, "drives": drives, "hold": hold}
+
+
+def run_scenarios(names):
+    for name in names:
         say("=====", name)
         try:
             if "engine" not in procs:
@@ -566,6 +574,19 @@ def main():
                 look("then")
         for d in (1, 2):
             play(d, False)
+
+
+def main():
+    (R / "media").mkdir(exist_ok=True)
+    threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 18999), Ctrl).serve_forever, daemon=True).start()
+    make_drive("USB-A")
+    make_drive("USB-B")
+    make_track("alpha.wav", 150, 220)
+    make_track("bravo.wav", 150, 330)
+    start_sync()
+    check("the switch is on", bool(api("POST", "ui?autoTracklist=1")) and api("GET", "ui")["autoTracklist"])
+    start_engine(["USB-A", "USB-B"])
+    run_scenarios(sys.argv[2:] or ["set", "names", "restarts", "drives"])
 
 
 try:

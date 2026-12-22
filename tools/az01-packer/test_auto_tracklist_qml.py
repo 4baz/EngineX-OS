@@ -3,7 +3,8 @@
 The pack's own property declarations, functions, timer and recorder connection run in Node, one simulated second per
 timer tick. Engine's recorder is a model of what the real PRIME 4 Engine 5.4.0 did in auto-tracklist-sandbox.sh: Recorder/Active
 stays true after a failed recording, FileName is Engine's own name until the DJ types one and is empty again by the time the
-recording is saved, and RecordTime reads 00:00:00 before the first recording, then MM:SS, and stands still while paused.
+recording is saved, and RecordTime reads 00:00:00 before the first recording, then MM:SS, and stands still while paused. A fader's
+unnormalized value runs to 127 and the level after the crossfader is in dB there (0 is fully open), so only .value tells.
 """
 import importlib.util
 import json
@@ -17,7 +18,7 @@ spec = importlib.util.spec_from_file_location("build_packs_auto_tracklist", REPO
 bp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bp)
 
-FUNCTIONS = ("scDeckAudibleOnMaster", "scSetPost", "scSetSend", "scRecSeconds", "scRecNamed", "scRecEnd", "scRecorderStep", "scSyncBroadcastMeta")
+FUNCTIONS = ("scHintAudible", "scDeckAudibleOnMaster", "scSetPost", "scSetSend", "scRecSeconds", "scRecNamed", "scRecEnd", "scRecorderStep", "scSyncBroadcastMeta")
 PROPERTIES = ("scBroadcastOn", "scAutoTracklist", "scAudibleSince", "scReportedTracks", "scLastBroadcastTrack",
               "scRec", "scRecChecked", "scSetPosts", "scSetWaiting", "scSetBusy")
 
@@ -29,7 +30,8 @@ def pack():
     for name in FUNCTIONS:
         at = src.find(f"\tfunction {name}(")
         if at >= 0:
-            funcs[name] = src[at:src.index("\n\t}", at) + 3].strip()
+            line = src[at:src.index("\n", at)]
+            funcs[name] = (line if line.endswith("}") else src[at:src.index("\n\t}", at) + 3]).strip()
     for name in PROPERTIES:
         m = re.search(rf"^\tproperty \w+ {name}: ([^\n]*?)(?: //[^\n]*)?$", src, re.M)
         if m:
@@ -50,14 +52,18 @@ const S = RecordingViewStateController
 
 const props = {}
 const tr = (path, init) => props[path] = Object.assign(props[path] || {}, init)
+function level(d, v) {
+    tr(`/Engine/Mixer/Channel${d}/Volume/Level`, {value: v, unnormalized: Math.round(v * 127)})
+    tr(`/Engine/Mixer/Channel${d}/Crossfader/PostCrossfadeLevel`, {value: v, unnormalized: v > 0 ? 20 * Math.log10(v) : -Infinity})
+}
 tr('/Engine/Mixer/Recorder/Active', {state: false})
 tr('/Engine/Mixer/Recorder/FileName', {string: ''})
 tr('/Engine/Mixer/Recorder/RecordTime', {string: '00:00:00'})
 tr('/Engine/Mixer/Recorder/RecordTimeDecimals', {string: '0'})
 for (let d = 1; d <= 4; d++) {
     tr(`/Engine/Deck${d}/PlayState`, {state: false})
-    tr(`/Engine/Mixer/Channel${d}/Volume/Level`, {unnormalized: 1})
-    tr(`/Engine/Mixer/Channel${d}/Crossfader/PostCrossfadeLevel`, {unnormalized: 1})
+    tr(`/Engine/Mixer/Channel${d}/Line`, {state: false})
+    level(d, 1)
     tr(`/Engine/Deck${d}/Track/SongName`, {string: ''})
     tr(`/Engine/Deck${d}/Track/ArtistName`, {string: ''})
 }
@@ -162,6 +168,21 @@ assert.ok(Math.abs(rec[0].id - start) <= 1000, 'the recording starts at ' + rec[
 assert.equal(new Set(rec.map(p => p.id)).size, 1)
 near(rec[1].pos, 0); near(rec[2].pos, 20); near(rec[3].pos, 30)
 assert.deepEqual([rec[4].saved, rec[4].name], ['1', 'My Set #1'])
+""")
+
+    def test_only_what_is_heard(self):
+        """The fader, the crossfader and the line input decide, for the recording and for the Live Stream's titles alike."""
+        for switch in ("scAutoTracklist", "scBroadcastOn"):
+            with self.subTest(switch):
+                self.node(f"root.{switch} = true" + r"""
+state('Ready'); seconds(1); state('Recording')
+level(1, 0); play(1, 'Fader down')
+props['/Engine/Mixer/Channel2/Line'].state = true; play(2, 'Channel on its line input')
+play(3, 'Full level'); level(4, 0.5); play(4, 'Half way')
+seconds(5)
+assert.deepEqual(take().filter(p => p.title).map(p => p.title), ['Full level', 'Half way'])
+level(1, 1); seconds(5)
+assert.deepEqual(take().filter(p => p.title).map(p => p.title), ['Fader down'])
 """)
 
     def test_two_recordings_in_a_row_and_what_is_not_saved(self):

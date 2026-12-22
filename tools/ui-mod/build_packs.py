@@ -8941,14 +8941,9 @@ SERVICES_MAIN = """
 	}
 	function scDeckAudibleOnMaster(d) {
 		if (root.scDeckLocked(d) || root.scShadowHeldBy(d)) return false
-		const play = root.scTr("/Engine/Deck" + d + "/PlayState")
-		if (!(play && play.state)) return false
-		if (!root.scHasMixer) return true
-		const vol = root.scTr("/Engine/Mixer/Channel" + d + "/Volume/Level")
-		if (vol && typeof vol.unnormalized === "number" && vol.unnormalized <= 0.05) return false
-		const postXf = root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel")
-		if (postXf && typeof postXf.unnormalized === "number" && postXf.unnormalized <= 0.05) return false
-		return true
+		const play = root.scTr("/Engine/Deck" + d + "/PlayState"), line = root.scTr("/Engine/Mixer/Channel" + d + "/Line")
+		const level = root.scHasMixer ? root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel") : null
+		return root.scHintAudible(play && play.state, level ? Number(level.value) : 0, line && line.state, !!level)
 	}
 	// A set's posts go out one at a time and in order. While stream-sync restarts or hangs they wait, and the timer below sends them
 	// again; it takes a post it already has as the same one.
