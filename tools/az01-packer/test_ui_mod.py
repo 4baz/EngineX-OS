@@ -2791,7 +2791,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
         # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites; NH08: + 2 #381/Filter Reverb Mixstream sites
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=23 ;; NH08) applied=32 ;; *) applied=30 ;; esac", gate)
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=24 ;; NH08) applied=33 ;; *) applied=31 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_gen2_release_gate_expected_edits_for_each_image(self):
