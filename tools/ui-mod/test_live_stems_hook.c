@@ -326,6 +326,24 @@ static void test_functional(const char *tmp_dir) {
     puts("PASS live stems hook functional: ctor, index poll, alignment, +10dB boost, native/reverse bypass, without key lock, hot swap, unload");
 }
 
+/* At Engine's start: the read without key lock is taken where this Engine has the known one, on the 64-bit models too. */
+static void test_find_single(void) {
+    const size_t len = build->ls_stem_read_slot + 3 * sizeof(uintptr_t);
+    unsigned char *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    assert(m != MAP_FAILED);
+    uintptr_t *slot = (uintptr_t *)(m + build->ls_stem_read_slot) + 2;
+    ls_single_slot = NULL;
+    ls_single_original = NULL;
+    *slot = (uintptr_t)m + build->ls_single_fn + 4; /* another Engine */
+    find_ls_single((uintptr_t)m);
+    assert(!ls_single_slot && !ls_single_original);
+    *slot -= 4;
+    find_ls_single((uintptr_t)m);
+    assert(ls_single_slot == slot && ls_single_original == (ls_single_fn)*slot);
+    munmap(m, len);
+    printf("PASS the read without key lock is found in build %s\n", build->name);
+}
+
 static char stress_idx[256], stress_shm_a[256], stress_shm_b[256];
 static int stress_stop;
 
@@ -471,6 +489,7 @@ int main(void) {
     snprintf(tmp_dir, sizeof tmp_dir, "/tmp/engx-ls-hook-%ld", (long)getpid());
     assert(mkdir(tmp_dir, 0755) == 0);
 
+    test_find_single();
     test_functional(tmp_dir);
     test_tsan_stress(tmp_dir);
     rmdir(tmp_dir);
