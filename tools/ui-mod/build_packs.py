@@ -17676,6 +17676,47 @@ EQ_BADGES = """            Grid {
 """
 
 
+# The answer "Ignore" of the import prompt, as in stock, but not from inside Engine's own signal: Engine asks while it is still taking
+# the stick in (often before the stick's playlists are there), and stock answers only when the DJ has tapped. A function of its own for
+# each stick: callLater runs a function it already waits for only once.
+REKORDBOX_IGNORE_IMPORT = (
+    "		function onRequestChanged(devicePath) {\n"
+    "			Qt.callLater(function () {\n"
+    "				Planck.librarianController.allowDeviceForNfs(devicePath)\n"
+    "				Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
+    "			})\n"
+    "			return\n"
+)
+
+
+# "Remove", "Yes": the list is removed when "Removed" has slid over the row, half a second later. A drive pulled or ejected in that time
+# takes the row with it, and Engine dies on removeList() without a list. Stock's own mistake, in both lists that have the swipe.
+REMOVE_LIST_GUARD = ("        controller.removeList(index)\n", "        if (index && index.valid) controller.removeList(index)\n")
+
+# A playlist held under the finger (edit mode) when its drive goes: the drag handle has a copy of the row, not one that follows the tree,
+# and lifting the finger gives it to Engine (deepSelect, getListPath), which dies on it. While Engine says which rows are about to go they
+# can still be followed up to the drive; after that nobody can tell the copy is dead ("valid" stays true). Stock's own mistake.
+DRAGGED_LIST_GUARD = [
+    ("        function onRowsAboutToBeRemoved(parent, first, last) {\n",
+     "        function onRowsAboutToBeRemoved(parent, first, last) {\n            scLetGoOfDragged(parent, first, last)\n"),
+    ("    onDropped: info => {\n",
+     "    // The dragged playlist goes, with its drive or alone: the finger holds nothing from now on.\n"
+     "    function scLetGoOfDragged(parent, first, last) {\n"
+     "        for (const handle of children) {\n"
+     "            if (handle.objectName !== \"DragHandle\" || !handle.isDragged) continue\n"
+     "            for (let i = handle.payload; i && i.valid; i = i.parent) {\n"
+     "                if (i.row >= first && i.row <= last && i.parent === parent) {\n"
+     "                    handle.payload = model.index(-1, -1)\n"
+     "                    break\n"
+     "                }\n"
+     "            }\n"
+     "        }\n"
+     "    }\n"
+     "    onDropped: info => {\n"
+     "        if (info.payload && info.payload.valid === false) return // scLetGoOfDragged\n"),
+]
+
+
 def edits(dev: bool):
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
@@ -17938,6 +17979,7 @@ def edits(dev: bool):
         # The other player's drive over Link (a network drive) offers no Stems, as in stock:
         # Engine has nowhere to write them and answers "not enough space" for a card with room.
         v + "BrowseView/Components/Craylist.qml": [
+            REMOVE_LIST_GUARD, *DRAGGED_LIST_GUARD,
             ("                controller.select(currentModelIndex, 1, true, updateIndexOnly)",
              "                controller.select(scStemsSelection(currentModelIndex, updateIndexOnly), 1, true, updateIndexOnly)"),
             ("    onCurrentModelIndexChanged: {", r"""    // The bridge's nested Stems rows are shortcuts, not track containers.
@@ -17962,6 +18004,7 @@ def edits(dev: bool):
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemAnyRow ? root.scStemAnyRow(trackInfo) : root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
+        v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
@@ -18496,10 +18539,7 @@ def edits(dev: bool):
         # large library corrupted m.db, so always take the prompt's "Ignore" branch.
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [(
             "		function onRequestChanged(devicePath) {\n",
-            "		function onRequestChanged(devicePath) {\n"
-            "			Planck.librarianController.allowDeviceForNfs(devicePath)\n"
-            "			Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-            "			return\n",
+            REKORDBOX_IGNORE_IMPORT,
         )],
         v + "BrowseView/Components/RetryingHint.qml": [
             (
@@ -24386,6 +24426,7 @@ def legacy_qml_fixes():
                 "                searchConstraints = dialog.searchConstraint\n"
                 "            })\n",
                 "            dialog.searchConstraintChanged.connect(function () {\n"
+                "                if (!search) return // the search page went away under its menu (another drive, the browser closed)\n"
                 "                if (search.scSyncingSearchFields) return\n"
                 "                searchConstraints = dialog.searchConstraint\n"
                 "                if (typeof root !== \"undefined\" && root && root.scSaveSearchFields) {\n"
@@ -24801,11 +24842,7 @@ def ultra_files(qrc: Path):
             ('source: row.modelData.albumArt ? row.modelData.albumArt : ""', 'source: ""'),
         ],
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [
-            ("\t\tfunction onRequestChanged(devicePath) {\n",
-             "\t\tfunction onRequestChanged(devicePath) {\n"
-             "\t\t\tPlanck.librarianController.allowDeviceForNfs(devicePath)\n"
-             "\t\t\tPlanck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-             "\t\t\treturn\n"),
+            ("\t\tfunction onRequestChanged(devicePath) {\n", REKORDBOX_IGNORE_IMPORT),
         ],
         ROOT + "Items/MessageBoxes/FirmwareUpdateAvailableMessageBox.qml": [
             ("\tonUpdateAvailableChanged: {\n", "\tonUpdateAvailableChanged: {\n\t\treturn\n"),
