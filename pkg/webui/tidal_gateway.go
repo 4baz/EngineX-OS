@@ -176,6 +176,7 @@ type tidalGateway struct {
 	takeover         tidalTakeover                        // the grant of a newer login Engine is renewing now, under refreshMu
 	loginSeen        []string                             // seenPath in memory, under authMu
 	loginSeenLoaded  bool
+	refusedLogin     string // the access token of the last login without a refresh grant that TIDAL refused, under authMu
 	browse           *browseCache
 	searches         *searchCache
 	s                *Server

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,9 +29,13 @@ type issuer struct {
 	good   map[string]bool   // access tokens TIDAL accepts
 	grants map[string]string // refresh grant -> "access refresh" it gives; it is used up unless the pair names it again
 	calls  []string          // "GET <bearer>" or "POST <grant>"
+	hold   func(bearer string)
 }
 
 func (i *issuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if hold := i.hold; hold != nil {
+		hold(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
@@ -259,6 +264,84 @@ func TestTidalProfileLoginChangesUnderLoad_513(t *testing.T) {
 	d.want("after", d.get("first"), "GET second")
 	if a := d.stored(); a.AccessToken != "second" {
 		t.Errorf("stored %+v", a)
+	}
+}
+
+// The same crossing, forced: TIDAL has refused the old token, and before the gateway drops that login Engine's new token is accepted and
+// stored. The new login stays. It was dropped in the old one's place: neither has a refresh grant.
+func TestTidalNewProfileLoginSurvivesTheRefusalOfTheOldOne_513(t *testing.T) {
+	d := newLoginDeck(t, "")
+	d.tidal.set("first")
+	d.want("first", d.get("first"), "GET first")
+	d.tidal.set("second")
+	hook, reached, resume := pauseOnce("drop-login")
+	t.Cleanup(resume)
+	d.s.tidal.pause = hook
+	old := make(chan int, 1)
+	go func() { old <- d.get("first") }()
+	nasWaitFor(t, reached, "the refused login is about to go")
+	if code := d.get("second"); code != http.StatusOK {
+		t.Fatalf("the new token: HTTP %d", code)
+	}
+	resume()
+	if code := <-old; code != http.StatusServiceUnavailable { // a 401 would sign Engine out of the new login
+		t.Errorf("the request with the old token: HTTP %d", code)
+	}
+	if a := d.stored(); a.AccessToken != "second" {
+		t.Fatalf("stored %+v, want the new login", a)
+	}
+	// A login that nothing replaces still goes when TIDAL refuses it, and Engine hears that it must sign in.
+	d.tidal.set()
+	if code := d.get("second"); code != http.StatusUnauthorized || d.s.tidal.hasRealAuth() {
+		t.Errorf("a refused login with nothing after it: HTTP %d, stored %+v", code, d.stored())
+	}
+}
+
+// The other order: the refused login is dropped while Engine's new token is on its way, so for a moment none is stored. The new one is
+// taken in when TIDAL accepts it, and a late request with the old token does not bring that back.
+func TestTidalNewProfileLoginFillsThePlaceOfTheRefusedOne_513(t *testing.T) {
+	d := newLoginDeck(t, "")
+	d.tidal.set("first")
+	d.want("first", d.get("first"), "GET first")
+	d.tidal.set("second")
+	arrived, answer := make(chan struct{}, 1), make(chan struct{})
+	var once atomic.Bool
+	d.tidal.hold = func(bearer string) {
+		if bearer == "second" && once.CompareAndSwap(false, true) {
+			arrived <- struct{}{}
+			<-answer
+		}
+	}
+	next := make(chan int, 1)
+	go func() { next <- d.get("second") }()
+	nasWaitFor(t, arrived, "TIDAL has the new token")
+	if code := d.get("first"); code != http.StatusUnauthorized || d.s.tidal.hasRealAuth() {
+		t.Fatalf("the old token: HTTP %d, stored %+v", code, d.stored())
+	}
+	close(answer)
+	if code := <-next; code != http.StatusOK || d.stored().AccessToken != "second" {
+		t.Fatalf("the new token: HTTP %d, stored %+v", code, d.stored())
+	}
+	d.tidal.take()
+	d.want("a late request with the old token", d.get("first"), "GET second")
+
+	// Late requests only: the dead token is not stored again. After a sign-out by hand no request in flight brings a login back.
+	d.tidal.set()
+	d.get("second")
+	d.get("second")
+	if d.s.tidal.hasRealAuth() {
+		t.Errorf("a refused login is stored again: %+v", d.stored())
+	}
+	d.tidal.set("second") // refused by mistake
+	if code := d.get("second"); code != http.StatusOK || d.stored().AccessToken != "second" {
+		t.Errorf("a login TIDAL accepts again: HTTP %d, stored %+v", code, d.stored())
+	}
+	if err := d.s.tidal.clearRealAuth(); err != nil {
+		t.Fatal(err)
+	}
+	d.s.tidal.takeEngineLogin("third")
+	if d.s.tidal.hasRealAuth() {
+		t.Errorf("signed out by hand, stored %+v", d.stored())
 	}
 }
 
