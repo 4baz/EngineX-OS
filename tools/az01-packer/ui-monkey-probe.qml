@@ -220,13 +220,15 @@ Item {
     property int nextGap: 0
     onNextGapChanged: if (nextGap > 0) { const g = nextGap; nextGap = 0; Qt.callLater(function () { probe.nextAt = Date.now() + g }) }
     // The screen answers: a swipe down from the top edge opens the Control Center (stock's own gesture).
-    function qAlive(label) {
+    function qAlive(label, again) {
         let was = 0
         add("alive", 1, function () { was = PlanckGUI.views.controlCenter.isOpen ? 1 : 0 })
         qSwipe(area.width * 0.45, 4, area.width * 0.45, area.height * 0.7, 8)
         add("alive wait", 100, function () {}, function () { return PlanckGUI.views.controlCenter.isOpen })
         add("alive check", 10, function () {
             if (PlanckGUI.views.controlCenter.isOpen && !was) return
+            // A drawer that was still closing can stop half way under the finger; the next swipe has to open it.
+            if (mode === "storm" && !again) { say("HALF|" + label); shot("half"); next(function () { add("half closed", 600, function () { closeAll() }); qAlive(label, true) }); return }
             dead++
             say("DEAD|" + label + "|the swipe from the top edge did not open the Control Center (open before: " + was + ")|" + frontItems())
             shot("dead-" + dead)
