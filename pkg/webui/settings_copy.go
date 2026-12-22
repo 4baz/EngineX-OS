@@ -16,7 +16,7 @@ var copyUIBools = []string{
 	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid", "analyzePlaylist", "outputEq", "outputEqBooth",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
+	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
 var copyUIEnums = map[string][]string{
@@ -100,6 +100,8 @@ func copyUISupported(key, board string) bool {
 		return c.StemsEq
 	case "hotCueParameterStems":
 		return c.ParameterButtons
+	case "stemsFx":
+		return c.StemsFX
 	case "beatJumpPads":
 		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
 	case "fineTempoMode", "fineTempoRange":

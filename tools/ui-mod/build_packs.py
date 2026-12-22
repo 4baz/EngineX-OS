@@ -6197,6 +6197,41 @@ SERVICES_MAIN = """
 		interval: 250; running: root.scUiLoaded && !root.scHotCueParameterStemsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncHotCueParameterStems()
 	}
+	// #511: EngineX's own Stems FX. In the Stems pad mode pads 5-8 (Shift + pad on a four-pad deck) take a part out and leave its echo:
+	// install_stem_fx in engine_ui_hook.c. Off unless stems_fx=1, and never beside Engine's own (the 64-bit models have it). The controller
+	// engine reads it from /GUI/Scripted/EngineXStemsFx, as EngineXRestoreBpm.
+	property bool scStemsFx: false
+	readonly property bool scHasStemsFx: scBoard !== "" && !scIsAZ04 && !scOff("stems") && !Planck.stemsFxFeature
+	readonly property bool scHasFxPads: !Config.device || !(Config.device.hardwarePadsCount <= 4) // a second row of pads
+	readonly property bool scStemsFxOn: scStemsFx && scHasStemsFx
+	property bool scStemsFxSynced: false
+	readonly property var scStemsFxPropRef: Planck.createProperty("EngineXStemsFx", false, 1)
+	readonly property var scStemsFxProp: scStemsFxPropRef && Planck.getProperty("/GUI/Scripted/EngineXStemsFx")
+	function scSyncStemsFx() {
+		const p = scStemsFxProp && scStemsFxProp.translator ? scStemsFxProp : Planck.getProperty("/GUI/Scripted/EngineXStemsFx")
+		if (!p || !p.translator) { scStemsFxSynced = false; return }
+		p.translator.state = scStemsFxOn
+		scStemsFxSynced = true
+	}
+	onScStemsFxOnChanged: scSyncStemsFx()
+	Timer {
+		interval: 250; running: !root.scStemsFxSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncStemsFx()
+	}
+	// Out of the Stems pad mode nothing goes on ringing (Stems/InstrumentalEcho ends every echo of the deck, hook_sfx_end).
+	Repeater {
+		model: root.scStemsFxOn ? 4 : 0
+		delegate: Item {
+			visible: false
+			readonly property string scDeckPath: "/Engine/Deck" + (index + 1) + "/"
+			readonly property var scView: Planck.getProperty(scDeckPath + "Pads/View")
+			readonly property bool scStemsPads: !!(scView && scView.translator) && scView.translator.string === "STEMS"
+			onScStemsPadsChanged: {
+				const p = scStemsPads ? null : Planck.getProperty(scDeckPath + "Stems/InstrumentalEcho")
+				if (p && p.translator) p.translator.state = true
+			}
+		}
+	}
 	property bool scStemsEqApplied: false
 	property bool scStemsEqWatched: false
 	function scSyncStemsEqChannel(ch) {
@@ -8095,6 +8130,7 @@ SERVICES_MAIN = """
 			else if (key === "instantStems") scInstantStems = on
 			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
+			else if (key === "stemsFx") scStemsFx = on
 			else if (key === "pioneerFx") scPioneerFx = val || "off"
 			else if (key === "colorFxSlot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)
@@ -8775,6 +8811,8 @@ SERVICES_MAIN = """
 			if (v.fxOffOnLoad !== undefined) scFxOffOnLoad = !!v.fxOffOnLoad
 			if (v.hotCueParameterStems !== undefined) scHotCueParameterStems = !!v.hotCueParameterStems
 			else if (v.hot_cue_parameter_stems !== undefined) scHotCueParameterStems = v.hot_cue_parameter_stems === "1" || v.hot_cue_parameter_stems === 1 || v.hot_cue_parameter_stems === true
+			if (v.stemsFx !== undefined) scStemsFx = !!v.stemsFx
+			else if (v.stems_fx !== undefined) scStemsFx = v.stems_fx === "1" || v.stems_fx === 1 || v.stems_fx === true
 			if (v.beatJumpPads !== undefined) scBeatJumpPads = !!v.beatJumpPads
 			else if (v.beat_jump_pads !== undefined) scBeatJumpPads = v.beat_jump_pads === "1" || v.beat_jump_pads === 1 || v.beat_jump_pads === true
 			if (v.pitchBendBeatJump !== undefined) scPitchBendBeatJump = !!v.pitchBendBeatJump
@@ -8932,6 +8970,7 @@ SERVICES_MAIN = """
 		root.scDvsDeck3 = "off"
 		root.scDvsDeck4 = "off"
 		root.scHotCueParameterStems = false
+		root.scStemsFx = false
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
@@ -8989,6 +9028,7 @@ SERVICES_MAIN = """
 			else if (key === "eq_mode_badges") root.scEqModeBadges = val === "1" || val.toLowerCase() === "true" // as Go reads it
 			else if (key === "fx_off_on_load") root.scFxOffOnLoad = val === "1" || val === "true"
 			else if (key === "hot_cue_parameter_stems") root.scHotCueParameterStems = val === "1" || val === "true"
+			else if (key === "stems_fx") root.scStemsFx = val === "1"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
 			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
@@ -12658,6 +12698,15 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
     + switch_entry("FX Off on Track Load", "scFxOffOnLoad", "fxOffOnLoad", '\t\t\tvisible: root.scHasMixer\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
     + switch_entry("Show EQ/Stems Mode Badges", "scEqModeBadges", "eqModeBadges", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n')
+    + switch_entry("Stems FX Pads", "scStemsFx", "stemsFx", '\t\t\tvisible: root.scHasStemsFx\n') + """
+		PrefsHeadline {
+			visible: root.scHasStemsFx
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: root.scT(root.scHasFxPads ? "In Stems mode, pads 5-8 take out one part and leave its echo" : "In Stems mode, Shift + pad takes out one part and leaves its echo")
+		},"""
     + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
 		EntryBase.ListEntry {
 			text: "Color FX Button"
@@ -19628,7 +19677,9 @@ def edits(dev: bool):
                         implicitHeight: 32
 
                         required property int index
-                        readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[index]
+                        // #511: with Stems FX on, tiles 5-8 of the Stems mode show the parts of tiles 1-4 as "Vocal FX" ...
+                        scFxTile: index > 3 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn
+                        readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[scFxTile ? index - 4 : index]
                         model: view.model
                         padStyle: view.padStyle
                         scDeckIndex: pads.deckIndex
@@ -19880,6 +19931,8 @@ def edits(dev: bool):
         '        const v = t ? t.value : 0\n'
         '        if (v !== scGlobalConfig.scBeatJumpPadsState) scGlobalConfig.scBeatJumpPadsState = v\n'
         '    }\n'
+        '    property var pStemsFx: Planck.getProperty("/GUI/Scripted/EngineXStemsFx")\n'
+        '    readonly property bool scStemsFx: !!(pStemsFx && pStemsFx.translator && pStemsFx.translator.state)\n'
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
@@ -20057,6 +20110,8 @@ def edits(dev: bool):
         '            scGlobalConfig.pReverseJogReady = Planck.getProperty("/GUI/Scripted/EngineXJogInvertReady")\n'
         '        if (!scGlobalConfig.pPerfLibVisible || !scGlobalConfig.pPerfLibVisible.translator)\n'
         '            scGlobalConfig.pPerfLibVisible = Planck.getProperty("/GUI/Scripted/EngineXPerfLibVisible")\n'
+        '        if (!scGlobalConfig.pStemsFx || !scGlobalConfig.pStemsFx.translator)\n'
+        '            scGlobalConfig.pStemsFx = Planck.getProperty("/GUI/Scripted/EngineXStemsFx")\n'
         '        if (!scGlobalConfig.pRestoreBpm || !scGlobalConfig.pRestoreBpm.translator)\n'
         '            scGlobalConfig.pRestoreBpm = Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '        const ready = !!(scGlobalConfig.pReverseJogReady && scGlobalConfig.pReverseJogReady.translator && scGlobalConfig.pReverseJogReady.translator.state)\n'
@@ -20605,6 +20660,22 @@ def edits(dev: bool):
         "        const t = p && p.translator\n"
         "        if (t && t.editable !== false) t.state = true\n"
         "    }\n"
+        "    // #511, EngineX's Stems FX: in the Stems pad mode pads 5-8 take out the part of pads 1-4 and leave its echo; four-pad decks\n"
+        "    // have it on Shift + pad. Engine uses neither there. The pad itself is Engine's: Stems/AcapellaEcho only tells the hook\n"
+        "    // (hook_sfx_arm) that the press that follows is the FX pad's.\n"
+        "    readonly property bool scStemsFxMode: deckConfig.padsModeIsStems && typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scStemsFx\n"
+        "    function scStemsFxPart(padIndex) {\n"
+        "        if (!scStemsFxMode || globalConfig.leftParameter) return 0\n"
+        "        if (padIndex > 4) return globalConfig.shift ? 0 : padIndex - 4\n"
+        "        return module.padsCount <= 4 && globalConfig.shift ? padIndex : 0\n"
+        "    }\n"
+        "    function scStemsFxPress(part) {\n"
+        "        const arm = Planck.getProperty(deckConfig.activeDeckPath + \"Stems/AcapellaEcho\")\n"
+        "        const pad = Planck.getProperty(deckConfig.activeDeckPath + \"Pads/Pad\" + part + \"/Action\")\n"
+        "        if (!arm || !arm.translator || !pad || !pad.translator) return\n"
+        "        arm.translator.state = true // as stock's ActionOutput presses an action\n"
+        "        pad.translator.state = true\n"
+        "    }\n"
         "    function scIsHotCueLoop(slot) {\n"
         "        if (deckConfig.padsMode !== \"CUES\" || slot < 1 || slot > 8) return false\n"
         "        const base = deckConfig.activeDeckTrackPath\n"
@@ -20636,15 +20707,27 @@ def edits(dev: bool):
         "                    }\n"
         "                    property bool scStockHeld: false\n"
         "                    property bool scLoopHeld: false\n"
+        "                    property bool scStemsFxHeld: false\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
         "                        if (value > 0 && assignmentEnabled && globalConfig.scParameterPadPress) globalConfig.scParameterPadPress(deckConfig.name)\n"
         "                        if (value > 0) scLoopHeld = false\n"
+        "                        if (value > 0) scStemsFxHeld = false\n"
         "                        const anyBj = module.scBeatJumpOn || !!module.scCustomBeatJumpOn\n"
         "                        if (anyBj && !(scStockHeld && !(value > 0))) {\n"
         "                            if (assignmentEnabled && value > 0 && !globalConfig.shift) {\n"
         "                                if (module.scBeatJumpOn) module.scBeatJumpPress(actionPad.padIndex)\n"
         "                                else if (typeof module.scCustomBeatJumpPress === \"function\") module.scCustomBeatJumpPress(actionPad.padIndex)\n"
         "                            }\n"
+        "                            return\n"
+        "                        }\n"
+        "                        if (typeof scStemsFxHeld !== \"undefined\" && scStemsFxHeld && !(value > 0)) {\n"
+        "                            scStemsFxHeld = false\n"
+        "                            return\n"
+        "                        }\n"
+        "                        const scFxPart = assignmentEnabled && value > 0 && typeof module.scStemsFxPart === \"function\" ? module.scStemsFxPart(actionPad.padIndex) : 0\n"
+        "                        if (scFxPart) {\n"
+        "                            scStemsFxHeld = true\n"
+        "                            module.scStemsFxPress(scFxPart)\n"
         "                            return\n"
         "                        }\n"
         "                        if (typeof scLoopHeld !== \"undefined\" && scLoopHeld && !(value > 0)) {\n"
@@ -20665,12 +20748,25 @@ def edits(dev: bool):
         "                    }\n"
         "                }\n",
     ), (
+        "                    readonly property QObjProperty pLabel: Planck.getProperty(actionPad.path + \"Label\")\n",
+        "                    readonly property bool scFxPad: model.index > 3 && module.scStemsFxMode // #511\n"
+        "                    readonly property string scPath: scFxPad ? deckConfig.activeDeckPath + \"Pads/Pad\" + (model.index - 3) + \"/\" : actionPad.path\n"
+        "                    readonly property QObjProperty pLabel: Planck.getProperty(scPath + \"Label\")\n",
+    ), (
+        "                    readonly property QObjProperty pFlash: Planck.getProperty(actionPad.path + \"Flash\")\n",
+        "                    readonly property QObjProperty pFlash: Planck.getProperty(scPath + \"Flash\")\n",
+    ), (
+        "                    readonly property QObjProperty pBackgroundActive: Planck.getProperty(\n"
+        "                        actionPad.path + \"BackgroundActive\"\n",
+        "                    readonly property QObjProperty pBackgroundActive: Planck.getProperty(\n"
+        "                        scPath + \"BackgroundActive\"\n",
+    ), (
         "                    readonly property string label: pLabel && pLabel.translator ? pLabel.translator.string : \"\"\n",
         "                    readonly property string label: module.scBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : \"\")\n"
         "                        : module.scCustomBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : model.index === 2 ? \"\\u00d71/2\" : model.index === 3 ? \"\\u00d72\" : \"\")\n"
-        "                        : (pLabel && pLabel.translator ? pLabel.translator.string : \"\")\n",
+        "                        : (pLabel && pLabel.translator ? pLabel.translator.string : \"\") + (scFxPad && pLabel && pLabel.translator && pLabel.translator.string ? \" FX\" : \"\")\n",
     ), (
         "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
@@ -21892,7 +21988,12 @@ def edits(dev: bool):
         ("                text: bpmInfoView && bpmInfoView.bpmFractionalText\n",
          '                text: bpmInfo.scBpmPending || (bpmInfo.scBpm2 && !bpmInfo.scBpm2.length) ? "" : bpmInfo.scBpm2 ? "." + bpmInfo.scBpm2[1] : bpmInfoView && bpmInfoView.bpmFractionalText\n'),
     ]
+    # #511: with Stems FX on, pads 5-8 of the Stems mode are lit like pads 1-4, whose parts they take out.
+    stems_fx_led = ("    readonly property string padPath: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(padIndex)\n",
+                    "    readonly property string padPath: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(index > 3 && deckConfig.padsModeIsStems &&\n"
+                    "        typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scStemsFx ? index - 3 : padIndex)\n")
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadRGBLed.qml"] = [
+        stems_fx_led,
         ("    enabled: deckConfig.inDJMode\n", "    enabled: deckConfig.inDJMode\n" + pad_brt),
         # Beat Jump pad mode (players + custom pad mode button): stock palette colours through the same brightness path.
         ("    readonly property int padIndex: index + 1\n",
@@ -21927,6 +22028,7 @@ def edits(dev: bool):
          "            deckConfig.pTempoSyncedFlashState\n"),
     ]
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadSimpleLed.qml"] = [
+        stems_fx_led,
         ("    readonly property int padIndex: index + 1\n",
          "    readonly property int padIndex: index + 1\n"
          "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
@@ -22368,6 +22470,7 @@ def edits(dev: bool):
          "    property int scDeckIndex: 0\n"
          "    property string scPadMode: \"\"\n"
          "    property int scSlotIndex: -1\n"
+         "    property bool scFxTile: false // #511\n"
          "    readonly property var pScPadOffset: scDeckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Pads/IndexOffset\") : null\n"
          "    readonly property int scRealSlot: scSlotIndex >= 0 ? (scSlotIndex + 1 + (pScPadOffset && pScPadOffset.translator ? Math.round(pScPadOffset.translator.unnormalized) : 0)) : 0\n"
          "    readonly property var pScQcExists: pad.visible && scPadMode === \"CUES\" && scDeckIndex > 0 && scRealSlot >= 1 && scRealSlot <= 8\n"
@@ -22417,7 +22520,7 @@ def edits(dev: bool):
          "                visible: pad.padStyle === PadViewInterface.Verbal\n"
          "                elide: Text.ElideMiddle\n"
          "                readonly property string scRawLabel: model.label ? String(model.label) : \"\"\n"
-         "                text: scRawLabel.trim() !== \"\" ? scRawLabel\n"
+         "                text: scRawLabel.trim() !== \"\" ? scRawLabel + (pad.scFxTile ? \" FX\" : \"\")\n"
          "                    : (!model.empty && index === 0 && pad.scRealSlot >= 1 && pad.scPadMode === \"CUES\" ? (\"Cue \" + pad.scRealSlot)\n"
          "                    : (!model.empty && index === 0 && pad.scRealSlot >= 1 && pad.scPadMode === \"LOOPS\" ? (\"Loop \" + pad.scRealSlot) : scRawLabel))\n"
          "                color: model.backgroundActive ? Style.font02Color : Style.font01Color\n"
