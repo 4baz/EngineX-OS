@@ -975,6 +975,7 @@ func (g *tidalGateway) rbxFindSMB(ctx context.Context, rbPath string) *rbxRemote
 func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (trackRef, error) {
 	if st, err := os.Stat(ref.file); err == nil && st.Mode().IsRegular() {
 		if !g.rbxOwnerKindStale(ctx, id, ref) {
+			g.rbxLoadAgain(ctx, id, ref)
 			return ref, nil
 		}
 		// The owner's library row changed grid kind since this track was analysed: prepare again
@@ -1049,16 +1050,68 @@ func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (
 		defer close(written)
 		g.rbxWriteAnalysis(id, parts[1], uint32(tid), rbPath, file, overNFS)
 	}()
-	select {
-	case <-written:
-	case <-time.After(rbxAnalysisWait):
-	case <-ctx.Done():
-	}
+	rbxAwaitAnalysis(ctx, written)
 	ref.file, ref.drive = file, root
 	g.mu.Lock()
 	g.tracks[id] = ref
 	g.mu.Unlock()
 	return ref, nil
+}
+
+// rbxAwaitAnalysis holds a load's answer for its analysis, within bounds.
+func rbxAwaitAnalysis(ctx context.Context, written <-chan struct{}) {
+	select {
+	case <-written:
+	case <-time.After(rbxAnalysisWait):
+	case <-ctx.Done():
+	}
+}
+
+// rbxLoadAgain is the load of a track whose audio is already here. The hook is let in again
+// (Engine's row may still be empty, and a player's track has no other mark), and a track with no
+// analysis at all, because its first read failed or is still running, is read now (#434). One
+// that is cached stays as it is: Engine fills only an empty row. The load never fails here.
+func (g *tidalGateway) rbxLoadAgain(ctx context.Context, id int64, ref trackRef) {
+	parts := strings.Split(ref.track.ID, "\x00")
+	if len(parts) != 3 {
+		return
+	}
+	tid, err := strconv.ParseUint(parts[2], 10, 32)
+	if err != nil {
+		return
+	}
+	rbxMarkLoading()
+	if rbxAnalysisReady(id) || rbxRunning(ref.file) != nil { // a copy still arriving has its own read
+		return
+	}
+	key := parts[1]
+	if ip, slot := rbxMedia(key); slot == 0 && !g.s.rekordboxReady(ip) || slot != 0 && !rbxMediaReady(ip) {
+		return // the source is gone: nothing to wait for
+	}
+	rbxAnalysisJobs.Add(1) // rbxWriteAnalysis takes it over
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		dial, cancel := context.WithTimeout(context.Background(), rbxProbeTime)
+		defer cancel()
+		release := rbxClaim()
+		rbxSession.Lock()
+		link, err := g.s.rbxDial(dial, key)
+		var rbPath string
+		if err == nil {
+			rbPath, err = link.Path(uint32(tid))
+			link.Close()
+		}
+		rbxSession.Unlock()
+		release()
+		if err != nil {
+			rbxAnalysisJobs.Done()
+			return
+		}
+		_, slot := rbxMedia(key)
+		g.rbxWriteAnalysis(id, key, uint32(tid), rbPath, ref.file, slot != 0)
+	}()
+	rbxAwaitAnalysis(ctx, written)
 }
 
 // rbxStage starts the copy of a track from the computer's NFS export into a drive's cache
