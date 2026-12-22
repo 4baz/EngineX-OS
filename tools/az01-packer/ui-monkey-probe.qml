@@ -193,16 +193,19 @@ Item {
         return b.length ? b[Math.floor(homeTry / d.length) % b.length] : null
     }
     property int homeTry: 0
+    property string homeSeen: ""
     function qHome(label) {
-        add("home " + label, 350, function () { homeTry = 0; closeAll() })
+        add("home " + label, 350, function () { homeTry = 0; homeSeen = ""; closeAll() })
         for (let i = 0; i < (mode === "storm" ? 12 : 4); i++) { // a storm leaves several, one behind the other
             let it = null, x = 0, y = 0
             add("dialog", 1, function () {
                 it = null
-                if (!root.messageBoxOpen && !dialogs().length) return
+                const d = dialogs()
+                if (!root.messageBoxOpen && !d.length) return
+                const what = d.length + (d.length ? describe(d[d.length - 1]) : "")
+                if (what !== homeSeen) { homeSeen = what; homeTry = 0 } // another dialog: its harmless button first again
                 it = dialogButton()
                 homeTry++
-                const d = dialogs()
                 say("DIALOG|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen") + "|button=" + (it ? (caption(it) || it.objectName || "?") : "none"))
                 if (it) { const p = it.mapToItem(area, it.width / 2, it.height / 2); x = p.x; y = p.y; press(area, x, y); nextGap = 70 }
             })
