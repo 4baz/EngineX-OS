@@ -22762,6 +22762,14 @@ def edits(dev: bool):
         "                stackView.currentItem.model ? stackView.currentItem.model.sourceParentIndex : currentModelIndexHandler.currentModelIndex\n",
     ))
 
+    # An AIRTouchList keeps a bare pointer to its model. A list the DJ leaves slides out for about 0.4 s after it left the stack,
+    # so who still shows a model is asked of scLists (every list from its creation until it let go of its model), not of the
+    # stack; and a sub-list's model belongs to the stack view, not to the list above it, which may be replaced during the slide.
+    # Otherwise the end of the slide reads a freed model and Engine segfaults: another USB drive chosen right after Back, or
+    # Filters with a category open when stock resets them.
+    # scLists is changed in place: the rows' childModel bindings read it, and a change must not run them again.
+    # A model index is a bare pointer too (Files: currentModelIndex points into the list's model, and stock applies it 100 ms
+    # late), so the models of a list that is given up live five seconds longer; only a row's replaced model goes at once.
     def _breadcrumb_lifecycle_edits(i):
         clear_body = (
             f"{i*5}const prevModels = contentView.childModels\n"
@@ -22772,25 +22780,30 @@ def edits(dev: bool):
         rows_inserted = (f"{i*5}contentView.childModels = []\n", clear_body)
         return [
             (f"{i}function deepSelectRememberedLocation(",
-             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n\n"
+             f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n"
+             f"{i}property var scLists: ({{ all: [] }})\n\n"
              f"{i}function scNotifyChildModels(cv) {{\n"
              f"{i*2}if (!cv) return\n"
              f"{i*2}scChildModelsSeq.n = (scChildModelsSeq.n + 1) % 1000000000\n"
              f"{i*2}cv.scChildModelsRev = scChildModelsSeq.n\n"
              f"{i}}}\n\n"
-             f"{i}function scReleaseChildModel(m) {{\n"
+             f"{i}function scReleaseChildModel(m, wait) {{\n"
              f"{i*2}if (!m || typeof m.destroy !== \"function\") return\n"
-             f"{i*2}for (let i = 0; i < stackView.depth; i++) {{\n"
-             f"{i*3}const it = stackView.get(i, StackView.DontLoad)\n"
-             f"{i*3}if (it && it.model === m) {{\n"
+             f"{i*2}for (const it of scLists.all) {{\n"
+             f"{i*3}if (it.model === m) {{\n"
              f"{i*4}it.scOwnsModel = true\n"
              f"{i*4}return\n"
              f"{i*3}}}\n"
              f"{i*2}}}\n"
-             f"{i*2}m.destroy()\n"
+             f"{i*2}m.destroy(wait || 0)\n"
+             f"{i}}}\n\n"
+             f"{i}function scForgetList(it) {{\n"
+             f"{i*2}const at = scLists.all.indexOf(it)\n"
+             f"{i*2}if (at >= 0) scLists.all.splice(at, 1)\n"
              f"{i}}}\n\n"
              f"{i}function scDetachItem(it) {{\n"
              f"{i*2}if (!it) return\n"
+             f"{i*2}scForgetList(it)\n"
              f"{i*2}const owned = it.scOwnsModel ? it.model : null\n"
              f"{i*2}it.scOwnsModel = false\n"
              f"{i*2}if (it.model) it.model = null\n"
@@ -22798,16 +22811,27 @@ def edits(dev: bool):
              f"{i*2}if (prevModels && prevModels.length) {{\n"
              f"{i*3}it.childModels = []\n"
              f"{i*3}scNotifyChildModels(it)\n"
-             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i])\n"
+             f"{i*3}for (let i = 0; i < prevModels.length; i++) scReleaseChildModel(prevModels[i], 5000)\n"
              f"{i*2}}}\n"
-             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy()\n"
+             f"{i*2}if (owned && typeof owned.destroy === \"function\") owned.destroy(5000)\n"
              f"{i}}}\n\n"
              f"{i}function scDetachAll() {{\n"
-             f"{i*2}for (let i = stackView.depth - 1; i >= 0; i--) {{\n"
-             f"{i*3}scDetachItem(stackView.get(i, StackView.DontLoad))\n"
-             f"{i*2}}}\n"
+             f"{i*2}for (const it of scLists.all.slice().reverse()) scDetachItem(it)\n"
              f"{i}}}\n\n"
              f"{i}function deepSelectRememberedLocation("),
+            (f"{i*4}let childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
+             f"{i*4}let childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
+            (f"{i*5}var childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
+             f"{i*5}var childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
+            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}contentView,\n",
+             f"{i*7}newChildModel = breadcrumbView.createChildModelComponentWithSubModel(\n{i*8}stackView,\n"),
+            (f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}contentView,\n",
+             f"{i*7}newChildModel = breadcrumbView.createChildModelComponent(\n{i*8}stackView,\n"),
+            (f"{i*3}Component.onCompleted: updateHasChildren()\n",
+             f"{i*3}Component.onCompleted: {{\n"
+             f"{i*4}stackView.scLists.all.push(contentView)\n"
+             f"{i*4}updateHasChildren()\n"
+             f"{i*3}}}\n"),
             (f"{i*6}model: childModel,\n{i*6}name: itemId,\n",
              f"{i*6}model: childModel,\n{i*6}scOwnsModel: true,\n{i*6}name: itemId,\n"),
             (f"{i*7}model: childModel,\n{i*7}name: currentItem.model.data(index),\n",
@@ -22826,13 +22850,14 @@ def edits(dev: bool):
              f"{i*4}target: model ? model.sourceModel : null\n"),
             (f"{i*4}breadcrumbView.stackviewContentDestroyed()\n{i*3}}}\n",
              f"{i*4}breadcrumbView.stackviewContentDestroyed()\n"
+             f"{i*4}if (stackView) stackView.scForgetList(contentView)\n"
              f"{i*4}if (scOwnsModel && model && typeof model.destroy === \"function\") {{\n"
              f"{i*5}const scOwned = model\n"
              f"{i*5}if (typeof contentView !== \"undefined\") {{\n"
              f"{i*6}contentView.scOwnsModel = false\n"
              f"{i*6}contentView.model = null\n"
              f"{i*5}}}\n"
-             f"{i*5}scOwned.destroy()\n"
+             f"{i*5}scOwned.destroy(5000)\n"
              f"{i*4}}} else if (typeof contentView !== \"undefined\" && contentView.model) {{\n"
              f"{i*5}contentView.model = null\n"
              f"{i*4}}}\n"

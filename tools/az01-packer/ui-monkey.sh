@@ -9,7 +9,8 @@
 # with their dialogs: a picture of every screenful, and the report lists cut, overlapping and English text. enginex-lang
 # changes the language forty times, to see in memory.tsv whether it gives the memory back. enginex-air (#531) reads deck 1's
 # level on the master with the channel fader and the crossfader moved, and follows the Live Stream's title (AIR| and LIVE| lines).
-# stock-repro and enginex-repro pull the playlist down and tap "Create Playlist" twelve times (the SC LIVE 2 segfault). Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
+# stock-repro and enginex-repro pull the playlist down and tap "Create Playlist" twelve times. stock-source and enginex-source pick
+# another source with a playlist open, sixteen times. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
@@ -55,7 +56,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-monkey | enginex-monkey | ultra-monkey) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | enginex-air | stock-repro | enginex-repro | stock-source | enginex-source | stock-back | enginex-back | stock-filter | enginex-filter | stock-usb | enginex-usb | stock-monkey | enginex-monkey | ultra-monkey) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
@@ -118,7 +119,8 @@ for n in range(1, 5):
 PY
     # The Demo library with two streamed rows, for the swipe actions (#513).
     debugfs -R "dump \"/usr/Engine/Content/DemoDevice/Engine Library/Database2/m.db\" $W/demo.db" "$W/rootfs.ext2" 2>/dev/null
-    python3 -I - "$W/demo.db" <<'PY'
+    case " ${arms[*]} " in *-back*) nested=1 ;; *) nested=0 ;; esac
+    python3 -I - "$W/demo.db" $nested <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 uuid, = db.execute('SELECT uuid FROM Information').fetchone()
@@ -139,15 +141,21 @@ for (playlist,) in lists:   # at the head of each: a list shows few rows on some
     for n, (track, origin) in enumerate(order):
         db.execute('INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(?,?,?,?,?,0)',
                    (first + n, playlist, track, origin, first + n + 1 if n + 1 < len(order) else 0))
+if sys.argv[2] == '1':   # the back arms need a playlist folder: the Demo library has none
+    add = 'INSERT INTO Playlist(title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported) VALUES(?,?,1,0,1700000000,1)'
+    folder = db.execute(add, ('UIMK Set', 0)).lastrowid
+    for title in ('UIMK One', 'UIMK Two', 'UIMK Three'):
+        db.execute(add, (title, folder))
 db.commit()
 db.execute('VACUUM')
 PY
+    case " ${arms[*]} " in *-usb*) python3 "$REPO/tools/az01-packer/ui_monkey_drives.py" "$W/demo.db" "$W/music" "$W/drives" ;; esac
     for arm in "${arms[@]}"; do
         unshare -m -n -p -f --kill-child bash "$0" "$W" "$BOARD" --inner "$arm"
     done
     # A run keeps what the report and a person read (logs, tables, pictures); the image and the stand-ins go (up to 900 MB a board).
     if [ "${UIMONKEY_KEEP:-0}" != 1 ]; then
-        rm -rf "$W/rootfs.ext2" "$W/music" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
+        rm -rf "$W/rootfs.ext2" "$W/music" "$W/drives" "$W/enginex-suite" "$W/demo.db" "$W/packs" "$W"/*.so "$W"/*/root
     fi
     exec python3 -I "$REPO/tools/az01-packer/ui_monkey_report.py" "$W"
 fi
@@ -239,6 +247,22 @@ cp "$W/music/"*.wav "$R/data/music/"
 printf 'lang=en\n%b' "${UIMONKEY_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 [ "$ui" != ultra ] || printf 'performance_mode=ultra\n' >> "$R/data/enginex/ui/settings.conf"
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
+# USB drives by a stand-in for the deck's drive service, all plugged in at the start; the probe pulls and plugs them.
+if [ "$mode" = usb ]; then
+    mount -t tmpfs tmpfs "$R/media"
+    cp "$W/enginex-suite" "$R/tmp/rb-bridge"
+    names=()
+    for d in "$W"/drives/*; do
+        names+=("${d##*/}")
+        [ -d "$d/PIONEER" ] && [ ! -d "$d/Engine Library" ] || continue
+        mkdir -p "$R/media/${d##*/}"; mount --bind "$d" "$R/media/${d##*/}"
+        chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home /tmp/rb-bridge --mount-path "/media/${d##*/}" >> "$O/rb-bridge.log" 2>&1 || echo "rb-bridge failed on ${d##*/}"
+        umount "$R/media/${d##*/}"
+    done
+    python3 "$REPO/tools/az01-packer/edisksd_fixture.py" "$R" "$W/drives" 18001 "${names[@]}" > "$O/drives.log" 2>&1 &
+    fixture=$!
+    for _ in $(seq 50); do grep -q ready "$O/drives.log" 2>/dev/null && break; sleep 0.1; done
+fi
 # The panel answers Engine's MIDI Identity Request with its family code and the firmware version the image ships, or Engine quits to
 # update the panel. The other boards' panels need more than an identity reply: they run without a panel.
 case "$BOARD" in JP21) family=12 ;; JP20) family=11 ;; *) family= ;; esac
@@ -313,12 +337,15 @@ while :; do
     cp "$R/tmp/engine-quit-reason" "$O/quit-reason-$runs" 2>/dev/null && rm -f "$R/tmp/engine-quit-reason" || : > "$O/quit-reason-$runs"
     printf '%s\t%s\t%s\t%s\n' "$runs" "$why" "$rc" "$(tr '\n' ' ' < "$O/quit-reason-$runs")" >> "$O/runs.tsv"
     # A random tap can end Engine the regular way (Computer mode, Reboot): start it again, with another seed, for the time that is left.
-    [ "$why" = exit ] && [ "$mode" = monkey ] && [ "$runs" -lt 6 ] && [ $((SECONDS - start)) -lt $((limit - 90)) ] || break
-    sed -i "s/Number(\"[0-9]*\") || 1$/Number(\"$((${UIMONKEY_SEED:-1} + 1000 * runs))\") || 1/; s/skipTour: false/skipTour: true/" "$R"/data/enginex/ui/packs/*/Skins/Common/Items/QmlWarnings.qml
+    [ "$why" = exit ] && { [ "$mode" = monkey ] || [ "$mode" = usb ]; } && [ "$runs" -lt 6 ] && [ $((SECONDS - start)) -lt $((limit - 90)) ] || break
+    seed=$((${UIMONKEY_SEED:-1} + 1000 * runs))
+    [ "$mode" != usb ] || seed=$(($(grep -aoE 'ACT\|usb\|[0-9]+' "$R/tmp/qt-$runs.tsv" | tail -n 1 | grep -oE '[0-9]+$' || echo 0) + 2))
+    sed -i "s/Number(\"[0-9]*\") || 1$/Number(\"$seed\") || 1/; s/skipTour: false/skipTour: true/" "$R"/data/enginex/ui/packs/*/Skins/Common/Items/QmlWarnings.qml
     # The hook keeps the pack it read in here; without this Engine would start with the first probe again.
     rm -f "$R"/data/enginex/ui/packs/*/.pack.bin
 done
 [ -z "${suite:-}" ] || kill "$suite" 2>/dev/null || true
+[ -z "${fixture:-}" ] || kill "$fixture" 2>/dev/null || true
 cat "$R"/tmp/qt-*.tsv > "$O/qt.tsv" 2>/dev/null || true
 cp "$R"/tmp/uimk-shots/*.png "$O/shots/" 2>/dev/null || true
 cp "$R/tmp/blocked.log" "$O/" 2>/dev/null || true
