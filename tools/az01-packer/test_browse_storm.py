@@ -107,6 +107,7 @@ class Reader(unittest.TestCase):
         got = bs.last(self.arm / "qt-1.tsv", 20)
         self.assertEqual([a[1] for a in got["acts"]], list(range(11, 31)))
         self.assertEqual(got["start"], STATE)
+        self.assertEqual(got["states"], [STATE] * 20)
 
 
 class Probe(unittest.TestCase):

@@ -70,7 +70,7 @@
         return v ? v.depth : 0
     }
     function rowsNow() { const l = kept("Browser_TrackList"); return l && l.rowCount !== undefined ? l.rowCount : -1 }
-    function stormState() { return { depth: depthNow(), rows: rowsNow(), in: inDrives, device: currentDevice().slice(-28), collection: collection(), browsing: browsing() } }
+    function stormState() { return { depth: depthNow(), rows: rowsNow(), in: inDrives, device: currentDevice().slice(-28), collection: collection(), browsing: browsing(), wide: PlanckGUI.views.browseViewController.showExtendedTrackList } }
     // Touches at a place worked out when their turn comes.
     function tapAt(where, hold) {
         let p = null
@@ -210,6 +210,18 @@
         if (kind) kind[2](act.slice(1, -1))
         add("pause", gap, function () {})
     }
+    function driveOf(state) { return stormDrives.find(function (d) { return String(state.device).indexOf(d) >= 0 }) || "" }
+    function align(state) { // a replay: the source, the browser and its page as they were before this action, when they are not
+        add("align", 1, function () {
+            const d = driveOf(state), n = d ? sourceIndex(d) : -1
+            if (n >= 0 && currentDevice().indexOf(d) < 0) { bsc().select(bsc().connectedSourceModel().index(n, 0)); nextGap = 700 }
+            if (browsing() !== state.browsing) setState("/GUI/ShowBrowseView", state.browsing)
+            const v = PlanckGUI.views.browseViewController
+            if (state.wide !== undefined && v.showExtendedTrackList !== state.wide) v.showExtendedTrackList = state.wide
+            const t = tr("/Client/Librarian/Collections")
+            if (t && state.collection && t.string !== state.collection) t.string = state.collection
+        })
+    }
     function plugged(names) { return names.every(function (n) { return sourceIndex(n) >= 0 }) }
     function qDrives(names, timeout) {
         add("drives", 300, function () { for (const n of stormDrives) if (names.indexOf(n) >= 0) ask(control + "/plug?d=" + n); else ask(control + "/pull?d=" + n) }, function () { return plugged(names) })
@@ -221,14 +233,14 @@
             const start = replayList ? replayList.start : null
             qHome("storm")
             qDrives(start ? start.in : stormDrives)
-            add("first source", 900, function () { const n = sourceIndex(start && start.device ? stormDrives.find(function (d) { return start.device.indexOf(d) >= 0 }) || "Demo" : "BIG"); if (n >= 0) bsc().select(bsc().connectedSourceModel().index(n, 0)); browse(start && start.collection ? start.collection : CollectionNameCraylist) })
+            add("first source", 900, function () { const n = sourceIndex(start && start.device ? driveOf(start) || "Demo" : "BIG"); if (n >= 0) bsc().select(bsc().connectedSourceModel().index(n, 0)); browse(start && start.collection ? start.collection : CollectionNameCraylist) })
             add("browser", 300, function () { setState("/GUI/ShowBrowseView", start ? !!start.browsing : true); shot("storm-start") })
             add("storm", 1, function () { say("STORM|" + (replayList ? "replay of " + replayList.acts.length : "seed @SEED@")); monkeyEnd = Date.now() + seconds * 1000 })
             return
         }
-        if (replayList && replayRound < 3) { // three times over: the pauses are never quite the same
-            if (replayRound++) { qHome("replay " + replayRound); qDrives(replayList.start.in); add("same source", 900, function () { const n = sourceIndex(stormDrives.find(function (d) { return String(replayList.start.device).indexOf(d) >= 0 }) || "Demo"); if (n >= 0) bsc().select(bsc().connectedSourceModel().index(n, 0)); browse(replayList.start.collection || CollectionNameCraylist) }) }
-            for (const a of replayList.acts) perform(a)
+        if (replayList && replayRound < 6) { // six times over: the pauses are never quite the same
+            if (replayRound++) { qHome("replay " + replayRound); qDrives(replayList.start.in) }
+            replayList.acts.forEach(function (a, i) { if (replayList.states) align(replayList.states[i]); perform(a) })
             return
         }
         if (replayList || Date.now() >= monkeyEnd) {

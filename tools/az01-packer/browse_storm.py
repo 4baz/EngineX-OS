@@ -68,7 +68,7 @@ def actions(log):
 
 def last(log, n):
     a = actions(log)[-n:]
-    return {"start": a[0][2] if a else {"in": ["BIG", "RB", "SMALL"]}, "acts": [x[1] for x in a]}
+    return {"start": a[0][2] if a else {"in": ["BIG", "RB", "SMALL"]}, "acts": [x[1] for x in a], "states": [x[2] for x in a]}
 
 
 def runs(arm):
