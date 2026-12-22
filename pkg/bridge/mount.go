@@ -406,7 +406,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		}()
 	}
 	unchanged := headErr == nil && head.Stamp == stamp && head.Rules == rbstate.Rules && errors.Is(nextErr, os.ErrNotExist) &&
-		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID && len(cuesOwed(head.LibraryUUID)) == 0
+		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID && !head.CuesOwed && len(cuesOwedOn(dir, head.LibraryUUID)) == 0
 	st.done("stat", "%d export files, snapshot %v, unchanged %v", len(files), headErr == nil, unchanged)
 	onDemandPendingRepairOnly := o.OnDemand && !head.Pending.None() && head.Pending.Rows == 0 && !head.Pending.Lists && !head.Pending.Verify
 	if unchanged && (head.Pending.None() || onDemandPendingRepairOnly) {

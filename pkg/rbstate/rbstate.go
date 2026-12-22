@@ -126,6 +126,9 @@ type Header struct {
 	// DjayOneLibrary reports that exportLibrary.db contains Algoriddim djay vendor tables
 	// (djay_content / djay_migrations), so cue write-back stays read-only until verified (#112).
 	DjayOneLibrary bool `json:"djayOneLibrary,omitempty"`
+	// CuesOwed: a row waits for the next insert to put its cues right (Track.CuesOwed). Not Pending: the stick's library is
+	// complete, and write-back goes on for every other track.
+	CuesOwed bool `json:"cuesOwed,omitempty"`
 }
 
 // ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 )
@@ -72,13 +73,17 @@ func (s *Server) serveRekordboxAnalysis(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	entry, err := s.buildOnDemandEntry(r.Context(), track, false)
+	// A slow stick: the hook stops waiting, Engine analyses the track itself and stores it without its cues all the same. The
+	// answer is still worked out then, for the mark below.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	entry, err := s.buildOnDemandEntry(ctx, track, false)
 	if errors.Is(err, bridge.ErrOnDemandNotFound) || errors.Is(err, bridge.ErrOnDemandUUIDMismatch) {
 		// The row is not the bridge's: Engine made it itself (the DJ opened the file before the export was read), or
 		// the drive has no library of the bridge's at all (it is read-only). Not cached: it is asked for once.
 		track.FromExport = true
 		var res *bridge.OnDemandResult
-		if res, err = s.rbOnDemandBuilder().Build(r.Context(), track); err == nil {
+		if res, err = s.rbOnDemandBuilder().Build(ctx, track); err == nil {
 			entry = &rbOnDemandCacheEntry{res: res}
 		}
 	}
@@ -92,15 +97,17 @@ func (s *Server) serveRekordboxAnalysis(w http.ResponseWriter, r *http.Request) 
 		writeOnDemandError(w, fmt.Errorf("%w: %v", bridge.ErrOnDemandDegraded, err))
 		return
 	}
+	// Engine holds the track without rekordbox's cues now. Noted before it can store it like that. Without the note Engine
+	// has to analyse the track itself: that grid tells write-back later that the cues were never there.
+	if !req.RGB && entry.id.importKey > 0 && entry.res.CuesToOwe {
+		if err := bridge.NoteCuesOwedOn(entry.id.mount, entry.id.liveUUID, entry.id.engineID); err != nil {
+			writeOnDemandError(w, fmt.Errorf("the cues of %s cannot be noted as owed: %w", track.EnginePath, err))
+			return
+		}
+	}
 	body := append(make([]byte, 0, 13+len(expf)+len(entry.res.RGB)), "RBXP1"...)
 	for _, part := range [][]byte{expf, entry.res.RGB} {
 		body = append(binary.LittleEndian.AppendUint32(body, uint32(len(part))), part...)
-	}
-	// Engine holds the track without rekordbox's cues now. Noted before it can store it like that.
-	if !req.RGB && entry.id.importKey > 0 && entry.res.CuesToOwe {
-		if err := bridge.NoteCuesOwed(entry.id.liveUUID, entry.id.engineID); err != nil {
-			log.Printf("stream-sync: the cues of %s are not noted as owed: %v", track.EnginePath, err)
-		}
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))

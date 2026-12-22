@@ -81,6 +81,15 @@ def build_pmai(*sections: bytes) -> bytes:
     return b"PMAI" + struct.pack(">II", 28, 28 + len(body)) + b"\x00" * 16 + body
 
 
+def cue_ms(b0_ms: float) -> int:
+    """Where build_anlz puts a track's hot cue: at another place on every track, or the last track's cue would pass."""
+    return int(round(b0_ms * 4))
+
+
+def cue_at(pos: float, b0_ms: float) -> bool:
+    return abs(pos - cue_ms(b0_ms) * 44.1) <= 5
+
+
 def build_anlz(bpm: float, duration_s: float, b0_ms: float, cue_name: str):
     step_ms = 60000.0 / bpm
     n_beats = max(8, int((duration_s * 1000.0 - b0_ms) / step_ms))
@@ -103,7 +112,7 @@ def build_anlz(bpm: float, duration_s: float, b0_ms: float, cue_name: str):
     hot = bytearray(12)
     struct.pack_into(">I", hot, 0, 1)
     struct.pack_into(">H", hot, 6, 1)
-    hot += pcpt(1, 1000)
+    hot += pcpt(1, cue_ms(b0_ms))
     pcob_sec = build_pioneer_section(b"PCOB", 24, bytes(hot))
 
     name_u16 = (cue_name + "\x00").encode("utf-16-be")
@@ -111,7 +120,7 @@ def build_anlz(bpm: float, duration_s: float, b0_ms: float, cue_name: str):
     pcp2[0:4] = b"PCP2"
     struct.pack_into(">III", pcp2, 4, 16, len(pcp2), 1)
     pcp2[16] = 1
-    struct.pack_into(">II", pcp2, 20, 1000, 0)
+    struct.pack_into(">II", pcp2, 20, cue_ms(b0_ms), 0)
     struct.pack_into(">I", pcp2, 40, len(name_u16))
     pcp2[44 : 44 + len(name_u16)] = name_u16
     q = 44 + len(name_u16)
@@ -245,6 +254,7 @@ def deck_info(side: str, d: int):
         f'(() => {{ const g = p => root.rtTr("/Engine/Deck{d}" + p) || {{}};'
         f' return JSON.stringify({{'
         f' loaded: !!g("/Track/SongLoaded").state,'
+        f' loading: !!g("/Track/SongLoading").state,'
         f' analyzed: !!g("/Track/SongAnalyzed").state,'
         f' fn: g("/Track/FileName").string || "",'
         f' net: g("/Track/TrackNetworkPath").string || "",'
@@ -254,6 +264,12 @@ def deck_info(side: str, d: int):
         f' sr: g("/Track/SampleRate").value || 0'
         f' }}); }})()',
     )
+
+
+def deck_done(s, filename: str) -> bool:
+    """True once the load is over for the DJ. Engine names the new file when a load begins, while SongLoaded, SongAnalyzed
+    and the cues are still the last track's; it puts the new track's in when SongLoading ends (0.3 to 0.7 s later here)."""
+    return bool(s["loaded"] and s["analyzed"] and not s["loading"] and s["fn"] == filename)
 
 
 def wait_for(fn, timeout: float = 45.0, interval: float = 0.1, label: str = "cond"):
@@ -415,17 +431,7 @@ def start_side_custom(side: str, src_dir: Path, extra_args: str = "", extra_env:
         raise RuntimeError(f"stream-sync on {side} failed to listen")
 
     eng_log = open(sdir / "logs/engine.log", "w")
-    eng_cmd = (
-        "exec /usr/bin/env "
-        "HOME=/tmp/home "
-        "LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib "
-        "LD_PRELOAD=/tmp/alsa-null-fixture.so:/etc/enginex/libengine-ui-hook.so "
-        "SBX_CARD=JP07 SBX_OUT=4 SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
-        "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms "
-        "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 "
-        "QML_DISABLE_DISK_CACHE=1 QML_XHR_ALLOW_FILE_READ=1 MALLOC_ARENA_MAX=1 "
-        f"{extra_env} /usr/Engine/Engine -d0 {extra_args}"
-    )
+    eng_cmd = twin.engine_command(sdir, extra_env, extra_args)
     proc_eng = subprocess.Popen(twin.ns_chroot_cmd(side, eng_cmd), stdout=eng_log, stderr=subprocess.STDOUT)
     (sdir / "engine.pid").write_text(str(proc_eng.pid))
 
@@ -659,9 +665,9 @@ def load_b_row(title_sub: str, expected_fn: str, timeout: float = 45.0):
     while time.monotonic() < dl:
         s = deck_info("B", 2)
         tnow = now_ms()
-        if s["loaded"] and s["fn"] == expected_fn and t_loaded is None:
+        if s["loaded"] and not s["loading"] and s["fn"] == expected_fn and t_loaded is None:
             t_loaded = tnow - t0
-        if s["loaded"] and s["analyzed"] and s["fn"] == expected_fn:
+        if deck_done(s, expected_fn):
             t_analyzed = tnow - t0
             final_state = s
             break
@@ -825,7 +831,7 @@ def main():
         # Pre-fill Case 2 track on Unit A BEFORE Unit B opens the remote source.
         if not args.base_only:
             twin.ev("A", 'root.rtTr("/Client/Librarian/AddToDatabaseAndLoadToDeck1").url="file:///media/RB_ONDEMAND/Contents/RBOD/case2-prefill.wav"; "ok"')
-            wait_for(lambda: (s := deck_info("A", 1))["loaded"] and s["analyzed"] and s["fn"] == "case2-prefill.wav" and s, timeout=30, label="A prefill case2")
+            wait_for(lambda: deck_done(s := deck_info("A", 1), "case2-prefill.wav") and s, timeout=30, label="A prefill case2")
             time.sleep(0.8)
             twin.ev("A", 'var t=root.rtTr("/Engine/Deck1/Track/EjectTrack"); if(t) t.state=true; "eject"')
             time.sleep(1.0)
@@ -863,7 +869,7 @@ def main():
             "cue1": st["cue1"],
             "cue1pos": st["cue1pos"],
             "qc": row1["qc"] if row1 else 0,
-            "cue_kept": st["cue1"] == "Case1Cue" and abs(st["cue1pos"] - 44100) <= 5 and row1["qc"] > 26,
+            "cue_kept": st["cue1"] == "Case1Cue" and cue_at(st["cue1pos"], 250.0) and row1["qc"] > 26,
             "filled_jsonl": 1 in filled_ids,
         }
         results.append(rec1)
@@ -898,7 +904,7 @@ def main():
             "cue1": st["cue1"],
             "cue1pos": st["cue1pos"],
             "qc": row2["qc"] if row2 else 0,
-            "cue_kept": st["cue1"] == "Case2Cue" and abs(st["cue1pos"] - 44100) <= 5 and row2["qc"] > 26,
+            "cue_kept": st["cue1"] == "Case2Cue" and cue_at(st["cue1pos"], 260.0) and row2["qc"] > 26,
             "filled_jsonl": 2 in read_filled_ids(a_filled_path),
         }
         results.append(rec2)
@@ -907,7 +913,7 @@ def main():
 
         # CASE 3: Filled on A AFTER B browsed -> 0 LAN reqs, 0 B OA
         twin.ev("A", 'root.rtTr("/Client/Librarian/AddToDatabaseAndLoadToDeck1").url="file:///media/RB_ONDEMAND/Contents/RBOD/case3-latefill.wav"; "ok"')
-        wait_for(lambda: (s := deck_info("A", 1))["loaded"] and s["analyzed"] and s["fn"] == "case3-latefill.wav" and s, timeout=30, label="A latefill case3")
+        wait_for(lambda: deck_done(s := deck_info("A", 1), "case3-latefill.wav") and s, timeout=30, label="A latefill case3")
         time.sleep(0.8)
         twin.ev("A", 'var t=root.rtTr("/Engine/Deck1/Track/EjectTrack"); if(t) t.state=true; "eject"')
         time.sleep(0.8)
@@ -931,7 +937,7 @@ def main():
             "cue1": st["cue1"],
             "cue1pos": st["cue1pos"],
             "qc": row3["qc"] if row3 else 0,
-            "cue_kept": st["cue1"] == "Case3Cue" and abs(st["cue1pos"] - 44100) <= 5 and row3["qc"] > 26,
+            "cue_kept": st["cue1"] == "Case3Cue" and cue_at(st["cue1pos"], 270.0) and row3["qc"] > 26,
             "filled_jsonl": 3 in read_filled_ids(a_filled_path),
         }
         results.append(rec3)
@@ -965,7 +971,7 @@ def main():
                 "cue1": st["cue1"],
                 "cue1pos": st["cue1pos"],
                 "qc": row4["qc"] if row4 else 0,
-                "cue_kept": st["cue1"] == "Case4Cue" and abs(st["cue1pos"] - 44100) <= 5 and row4["qc"] > 26,
+                "cue_kept": st["cue1"] == "Case4Cue" and cue_at(st["cue1pos"], 280.0) and row4["qc"] > 26,
                 "filled_jsonl": 4 in filled_ids,
             }
             results.append(rec4)
@@ -1134,7 +1140,7 @@ def main():
         # CASE 8: Insert-time repair of stock-OA-overwritten rekordbox rows (8a local on A + 8b Link on B, 0 LAN).
         # 8a: Local load on Unit A of Case 6's repaired row.
         twin.ev("A", 'root.rtTr("/Client/Librarian/AddToDatabaseAndLoadToDeck1").url="file:///media/RB_ONDEMAND/Contents/RBOD/case6-hang.wav"; "ok"')
-        wait_for(lambda: (s := deck_info("A", 1))["loaded"] and s["analyzed"] and s["fn"] == "case6-hang.wav" and s, timeout=30, label="Case 8a local load on A")
+        wait_for(lambda: deck_done(s := deck_info("A", 1), "case6-hang.wav") and s, timeout=30, label="Case 8a local load on A")
         time.sleep(1.0)
         st8a = deck_info("A", 1)
         row8a = read_mdb_row(rb_mdb, "case6-hang.wav")
@@ -1164,14 +1170,14 @@ def main():
             "local_pqtz_err_ms": round(err8a, 3),
             "local_n_def": row8a["beat"]["n_def"] if row8a and row8a["beat"] else 0,
             "local_cue1": st8a["cue1"],
-            "local_cue_kept": st8a["cue1"] == "Case6Cue" and abs(st8a["cue1pos"] - 44100) <= 5,
+            "local_cue_kept": st8a["cue1"] == "Case6Cue" and cue_at(st8a["cue1pos"], 290.0),
             "link_load_ms": t_ld8b,
             "link_analyzed_ms": t_an8b,
             "link_b0_ms": row8b["beat"]["b0_ms"] if row8b and row8b["beat"] else None,
             "link_pqtz_err_ms": round(err8b, 3),
             "link_n_def": row8b["beat"]["n_def"] if row8b and row8b["beat"] else 0,
             "link_cue1": st8b["cue1"],
-            "link_cue_kept": st8b["cue1"] == "Case8Cue" and abs(st8b["cue1pos"] - 44100) <= 5,
+            "link_cue_kept": st8b["cue1"] == "Case8Cue" and cue_at(st8b["cue1pos"], 320.0),
             "link_lan_reqs_1": lan8b_1,
             "link_lan_reqs_2": lan8b_2,
         }
@@ -1199,7 +1205,7 @@ def main():
         twin.ev("B", 'var t=root.rtTr("/Engine/Deck2/Track/EjectTrack"); if(t) t.state=true; "eject"')
         time.sleep(0.5)
         twin.ev("A", 'root.rtTr("/Client/Librarian/AddToDatabaseAndLoadToDeck1").url="file:///media/RB_ONDEMAND/Contents/RBOD/case9-djkeep.wav"; "ok"')
-        wait_for(lambda: (s := deck_info("A", 1))["loaded"] and s["analyzed"] and s["fn"] == "case9-djkeep.wav" and s, timeout=30, label="Case 9 local reload on A")
+        wait_for(lambda: deck_done(s := deck_info("A", 1), "case9-djkeep.wav") and s, timeout=30, label="Case 9 local reload on A")
         time.sleep(0.8)
         st9_a = deck_info("A", 1)
         row9_after_a = read_mdb_row(rb_mdb, "case9-djkeep.wav")

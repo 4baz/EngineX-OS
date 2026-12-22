@@ -5900,6 +5900,36 @@ title='Late Name'; now+=520; scShadowTick();
 assert.equal(bodies.length,2); assert.equal(bodies[1][0].title,'Late Name'); // next heartbeat, not 2 s later
 """)
 
+    def test_a_loading_deck_never_sends_the_last_tracks_cues_under_the_new_tracks_name(self):
+        # Two real 5.4.0 Engines: TrackUri is the new track's when the load begins, the QuickCue and CUE properties are
+        # the last track's until it ends (0.3 to 0.7 s, a slow drive longer). The other unit drew them on the new track,
+        # and with a cue at the same place it kept the old name and colour for up to 2 s after the load.
+        self.js(r"""
+let bodies=[], uri='file:///one.mp3', loading=false, name='One', color='#ff0000', pos=44100, cue=11025;
+globalThis.XMLHttpRequest=class {
+    constructor(){this.readyState=0;}
+    open(m,url){this.url=url;this.readyState=1;}
+    send(body){if(!this.url.endsWith('/alive'))bodies.push(JSON.parse(body)[0]);this.readyState=4;this.status=200;}
+};
+globalThis.scShadowPoll=()=>{};
+scFourDeckRole='1';
+globalThis.scTr=path=>({
+    get value(){return path.endsWith('/SampleRate')?44100:path.endsWith('/QuickCue1Position')?pos:path.endsWith('/CuePosition')?cue:0},
+    unnormalized:0,
+    get state(){return path.endsWith('/SongLoaded')||path.endsWith('/QuickCue1Exists')||(path.endsWith('/SongLoading')&&loading)},
+    get string(){return path.endsWith('/TrackUri')?uri:path.endsWith('/QuickCue1Name')?name:''},
+    get color(){return color}});
+const tick=ms=>{for(let t=0;t<ms;t+=40){now+=40;scShadowTick();}}, last=()=>bodies[bodies.length-1];
+tick(600);
+assert.deepEqual(last().cues,[{i:1,p:44100,n:'One',c:'#ff0000'}]); assert.equal(last().cuePos,11025);
+uri='file:///two.mp3'; loading=true; tick(700);
+const named=bodies.filter(b=>b.net===uri);
+assert(named.length>0, 'the new track is not named while it loads');
+for(const b of named){assert.equal(b.cues,null,'the last track\'s cues went out under the new name: '+JSON.stringify(b.cues));assert.equal(b.cuePos,undefined);}
+loading=false; name='Two'; color='#00ff00'; cue=22050; tick(40); // the same place, another name: at once
+assert.deepEqual(last().cues,[{i:1,p:44100,n:'Two',c:'#00ff00'}]); assert.equal(last().cuePos,22050); assert.equal(last().net,uri);
+""")
+
     def test_unchanged_version_keeps_samples_alive_without_parsing(self):
         self.js(r"""
 let header='5:true:13:false:false:ab', parsed=0;
@@ -28299,6 +28329,57 @@ console.log("OK_LATE_ANSWER");
         proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK_LATE_ANSWER", proc.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_late_answer_into_an_object_whose_names_read_undefined_is_ignored(self):
+        # The other end of a rebuilt deck object, logged at every start on JP07: "EmbeddedMain.qml: Error: Invalid write
+        # to global property "scAckKey"". Its names still resolve, but read undefined, and Qt refuses every write.
+        inst_m = re.search(
+            r"\t// BeatGridX loader-state bridge:[\s\S]*?"
+            r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+            bp.SMART_SYNC_MAIN,
+        )
+        self.assertIsNotNone(inst_m)
+        fn_flush = re.search(r"\t\t\tfunction scFlushDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", inst_m.group(1))
+        self.assertIsNotNone(fn_flush)
+        flush_js = "function scFlushDeckState() {" + fn_flush.group(1) + "\n}"
+        js = """
+const assert = require('node:assert/strict');
+const inFlight = [];
+globalThis.XMLHttpRequest = class {
+    open(m, url) { this.url = url; }
+    setRequestHeader() {}
+    send(body) { this.body = JSON.parse(body); inFlight.push(this); }
+    complete(status) { this.readyState = 4; this.status = status; this.onreadystatechange(); }
+};
+let restarts = 0;
+const timer = { restart() { restarts++; }, stop() {} };
+let alive = true;
+const vars = { scWantState: "loading", scWantFile: "", scAckKey: "", scDeckStateSeq: 0, scDeckStateReq: null,
+    deckIdx: 3, scDeckStateRetryTimer: timer };
+const scope = new Proxy(vars, {
+    has: (t, k) => k in t,
+    get: (t, k) => k === Symbol.unscopables || !alive ? undefined : t[k],
+    set: (t, k, v) => { if (!alive) throw new Error('Invalid write to global property "' + k + '"'); t[k] = v; return true; } });
+const flush = new Function("scope", "with (scope) { return " + %s + " }")(scope);
+for (const status of [204, 500]) { // taken, or refused: neither may touch the object that is gone
+    vars.scDeckStateReq = null; alive = true;
+    flush();
+    const x = inFlight.pop();
+    assert.ok(x, "no request out");
+    alive = false;
+    x.complete(status); // must not throw
+    assert.equal(vars.scAckKey, "", "a dropped late answer changes nothing");
+    assert.equal(restarts, 0);
+}
+// An object that is alive takes its own answer as before.
+vars.scDeckStateReq = null; alive = true; flush(); inFlight.pop().complete(204);
+assert.equal(vars.scAckKey, "loading|"); assert.equal(vars.scDeckStateReq, null);
+console.log("OK_LATE_UNDEFINED");
+""" % json.dumps(flush_js)
+        proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK_LATE_UNDEFINED", proc.stdout)
 
     def test_deck_state_notifier_in_built_packs(self):
         qrc = LAB / "5.4.0/qrc"

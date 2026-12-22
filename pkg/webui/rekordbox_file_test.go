@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -200,5 +201,113 @@ func TestRekordboxFileRoutesRefuse(t *testing.T) {
 	}
 	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: file}); status != http.StatusNotFound {
 		t.Errorf("import switched off: status %d", status)
+	}
+}
+
+// A file with cues that the drive does not give once: the row is not filled, or write-back would take the cues it lacks
+// for deleted ones. Engine still gets rekordbox's analysis, with the row marked, and the next load asks the drive again.
+func TestRowIsNotFilledWithoutAllCues(t *testing.T) {
+	t.Setenv(rbstate.StageEnv, t.TempDir())
+	media := t.TempDir()
+	stick := filepath.Join(media, "STICK")
+	if err := os.MkdirAll(stick, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testfixture.LargeExport(t, stick, 1)
+	convert(t)(stick)
+	srv := New(Config{StateDir: t.TempDir(), MediaRoot: media}, nil)
+	t.Cleanup(func() { srv.Close() })
+	post := func(h func(http.ResponseWriter, *http.Request), req any) int {
+		t.Helper()
+		body, _ := json.Marshal(req)
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+		return w.Code
+	}
+	fill := func() int {
+		return post(func(w http.ResponseWriter, r *http.Request) { srv.serveRekordboxOnDemand(w, r, true) },
+			rbOnDemandRequest{Mount: stick, Path: "../" + testfixture.LargeTrackPath(1)})
+	}
+	ext := filepath.Join(stick, "PIONEER/USBANLZ/P001/ANLZ0000.EXT")
+	if err := os.Rename(ext, ext+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc/self/mem", ext); err != nil {
+		t.Fatal(err)
+	}
+	analysis := post(srv.serveRekordboxAnalysis, rbFileRequest{File: filepath.Join(stick, filepath.FromSlash(testfixture.LargeTrackPath(1)))})
+	if code := fill(); code != http.StatusServiceUnavailable || analysis != http.StatusOK {
+		t.Fatalf("row fill: status %d, analysis %d; want 503 and 200", code, analysis)
+	}
+	head, err := rbstate.ReadHeader(filepath.Join(stick, "Engine Library", "Database2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := rbstate.StageRoot()
+	if files, _ := os.ReadDir(filepath.Join(root, head.LibraryUUID, "owed")); len(files) != 1 {
+		t.Fatalf("%d rows marked, want 1", len(files))
+	}
+	if err := os.Rename(ext+".away", ext); err != nil {
+		t.Fatal(err)
+	}
+	if code := fill(); code != http.StatusOK {
+		t.Fatalf("the drive answers again: status %d", code)
+	}
+}
+
+// The hook gave up waiting for a slow stick. Engine stores the track without rekordbox's cues then, so the row is marked.
+func TestRowIsMarkedWhenNobodyWaitsForTheAnalysis(t *testing.T) {
+	t.Setenv(rbstate.StageEnv, t.TempDir())
+	media := t.TempDir()
+	stick := filepath.Join(media, "STICK")
+	if err := os.MkdirAll(stick, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testfixture.LargeExport(t, stick, 1)
+	convert(t)(stick)
+	srv := New(Config{StateDir: t.TempDir(), MediaRoot: media}, nil)
+	t.Cleanup(func() { srv.Close() })
+	body, _ := json.Marshal(rbFileRequest{File: filepath.Join(stick, filepath.FromSlash(testfixture.LargeTrackPath(1)))})
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	srv.serveRekordboxAnalysis(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)).WithContext(gone))
+	root, err := rbstate.StageRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marks, _ := filepath.Glob(filepath.Join(root, "*", "owed", "*")); len(marks) != 1 {
+		t.Fatalf("%d rows marked, want 1", len(marks))
+	}
+}
+
+// The row cannot be marked: Engine does not get rekordbox's analysis then. Its own grid in the row tells write-back later
+// that rekordbox's cues were never on the deck (pkg/bridge, engineGrid).
+func TestNoAnalysisWithoutTheMark(t *testing.T) {
+	stick, ask := fileServer(t, 1, convert(t))
+	full := filepath.Join(t.TempDir(), "full")
+	if err := os.WriteFile(full, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(rbstate.StageEnv, filepath.Join(full, "stage")) // below a file: nothing can be written there
+	mark := filepath.Join(stick, "Engine Library", "Database2", ".rb-cues-owed")
+	if err := os.Mkdir(mark, 0o755); err != nil { // nor on the stick
+		t.Fatal(err)
+	}
+	file := filepath.Join(stick, filepath.FromSlash(testfixture.LargeTrackPath(1)))
+	if status, body := ask(RekordboxAnalysisRoute, rbFileRequest{File: file}); status != http.StatusServiceUnavailable {
+		t.Fatalf("status %d (%d bytes), want 503", status, len(body))
+	}
+	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: file, RGB: true}); status != http.StatusOK {
+		t.Fatalf("only the colours: status %d", status)
+	}
+	// One of the two marks is enough.
+	if err := os.Remove(mark); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: file}); status != http.StatusOK {
+		t.Fatalf("marked on the stick only: status %d", status)
+	}
+	if b, err := os.ReadFile(mark); err != nil || len(b) == 0 {
+		t.Fatalf("no mark on the stick: %v", err)
 	}
 }

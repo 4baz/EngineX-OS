@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 )
 
 // The tests of the library job's mechanics run it with the quick DSP analyzer and Engine selected; a
@@ -186,6 +187,19 @@ func TestAnalyzePlaylistRefusesAForeignRow(t *testing.T) {
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("track_id %q: %d", id, resp.StatusCode)
 		}
+	}
+}
+
+// A deck another test left playing or loading stopped TestAnalyzePlaylistWaitsForTheDecks and TestAnalyzePlaylistAsksEngine.
+func TestAnalyzePlaylistFixtureIgnoresAnotherTestsDecks(t *testing.T) {
+	noOtherTestsDecks(t) // this test's own leftovers stay out of the others' way too
+	bridge.NewPriorityQueue().UpdateDeckState(true, true, time.Now())
+	if active, loading, fresh := bridge.DeckActivityState(); !active || !loading || !fresh {
+		t.Fatal("the other test's deck is not there")
+	}
+	_, s := engineServer(t)
+	if playing, loading := s.deckBusy(""); playing || loading {
+		t.Fatalf("the library job waits for another test's deck (playing %v, loading %v)", playing, loading)
 	}
 }
 

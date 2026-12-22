@@ -4652,7 +4652,10 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 // earlier attempt brought stays; one that broke off is carried on where it stopped, if the source still has that file.
 func (s *Server) takePeerAudio(ctx context.Context, cp *shadowCopy, dir, audioURL string) (err error) {
 	if cp.staged != "" && cp.whole {
-		return nil
+		if regularFile(cp.staged) {
+			return nil
+		}
+		cp.dropStaged() // a full /data was cleared meanwhile (reapRebuildable)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

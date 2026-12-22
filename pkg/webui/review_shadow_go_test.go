@@ -1243,6 +1243,7 @@ func TestReviewShadowR2RejectsEXPFWithUnreadableBeatGrid(t *testing.T) {
 // deck state when analysis finishes, waking a terminal copy without reload or
 // extra polling.
 func TestReviewShadowR3OrdinarySourcesWakeTerminalCopyWhenAnalysisFinishes(t *testing.T) {
+	noOtherTestsDecks(t) // leaves a deck that loads
 	oldBoard := shadowIsPlayerBoard
 	oldWait, oldTries := perfRetryWait, perfRetries
 	oldMaxFails, oldTimeout := shadowPendingMaxFails, shadowPendingTimeout

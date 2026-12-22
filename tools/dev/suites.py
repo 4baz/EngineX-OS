@@ -22,9 +22,11 @@ build cache keeps its paths, so a second run is faster). Exit status: 0 nothing 
 import argparse
 import ast
 import collections
+import concurrent.futures
 import contextlib
 import fcntl
 import glob
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -60,6 +62,7 @@ NO_RACE = {
 # builds with race detection next to each other have already made a host with 4 cores stop answering.
 HOST_JOBS = 3
 PAUSE = float(os.environ.get("ENGINEX_TEST_PAUSE", "1"))   # scales the waits between remote calls (the tests of this file)
+PART_BYTES = int(os.environ.get("ENGINEX_TEST_PART", "900000"))   # a longer upload is sent in parts: some lines drop it
 # What systemd tells the programs it starts, and this runner its own worker. The tests get a plain root shell's surroundings:
 # some programs behave differently as a service.
 SERVICE_ENV = re.compile(r"(INVOCATION_ID|JOURNAL_STREAM|NOTIFY_SOCKET|MAINPID|MANAGERPID|MANAGERPIDFDID|SYSTEMD_.*|LISTEN_.*"
@@ -925,11 +928,31 @@ class Host:
             raise RuntimeError(f"{self.name}: exit {p.returncode}: {(p.stderr or p.stdout).strip()[-400:]}")
         return p.stdout
 
-    def put(self, local, remote):
+    def put_one(self, local, remote):
         p = subprocess.run([self.sshctl, "put", self.name, str(local), remote], text=True, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, timeout=300)
         if p.returncode:
             raise RuntimeError(f"{self.name}: upload failed: {p.stdout.strip()[-400:]}")
+
+    def put(self, local, remote):
+        """A big file goes in parts, four at once; what is there already is not sent again when a part breaks off."""
+        data = Path(local).read_bytes()
+        if len(data) <= PART_BYTES:
+            return self.put_one(local, remote)
+        parts = {f"{n // PART_BYTES:05d}": data[n:n + PART_BYTES] for n in range(0, len(data), PART_BYTES)}
+        there = self.remote("sh", "-c", 'mkdir -p "$1.parts" && cd "$1.parts" && for f in *; do [ ! -f "$f" ] || '
+                            'echo "$f" $(wc -c < "$f"); done', "sh", remote)
+        have = {line.split()[0]: int(line.split()[1]) for line in there.splitlines() if len(line.split()) == 2}
+        with tempfile.TemporaryDirectory(prefix="suites-put-") as tmp:
+            def send(name):
+                part = Path(tmp) / name
+                part.write_bytes(parts[name])
+                self.retry(lambda: self.put_one(part, f"{remote}.parts/{name}"))
+                part.unlink()
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                list(pool.map(send, [n for n, d in parts.items() if have.get(n) != len(d)]))
+        self.remote("sh", "-c", 'cat "$1.parts"/* > "$1" && rm -rf "$1.parts" && echo "$2  $1" | sha256sum -c --quiet', "sh",
+                    remote, hashlib.sha256(data).hexdigest())
 
     def retry(self, action, tries=5):
         for n in range(tries):
@@ -1298,6 +1321,8 @@ def remote_run(options):
                 ready = next((h for h in hosts if h.catalog and h.caps), None)
                 if ready:
                     units = choose(ready.catalog, options)
+                    if not units:   # said here: every host would wait for work that never comes
+                        print(f"nothing is called {options.only}; --list shows the names (go:pkg/webui, py, tests/...)", file=sys.stderr)
                     with drive.lock:
                         drive.units = {u["id"]: u for u in units}
                         drive.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"], only=u.get("only")) for u in units]

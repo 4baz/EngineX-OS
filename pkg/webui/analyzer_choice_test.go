@@ -24,6 +24,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
@@ -85,8 +86,18 @@ type analyzerHarness struct {
 	root string
 }
 
+// noOtherTestsDecks gives the test a place of its own for stream-sync's record of the decks. The record stands for 10 s in a
+// place all tests of the process share, and some 40 of them (shadow, peer, console, share, clock) post a deck that plays
+// or loads: whatever makes way for the decks would wait for one of theirs. What listens calls this, and so does a test
+// that leaves a deck loading (that stops every library job). On a player there is one stream-sync and one record.
+func noOtherTestsDecks(t *testing.T) {
+	t.Helper()
+	t.Cleanup(bridge.SetPriorityDirForTest(t.TempDir()))
+}
+
 func newAnalyzerHarness(t *testing.T) *analyzerHarness {
 	t.Helper()
+	noOtherTestsDecks(t)
 	mdb, root, _ := testlibrary.Create(t)
 	db := harnessDB(t, mdb)
 	lib, err := analyzer.OpenLibrary(mdb)

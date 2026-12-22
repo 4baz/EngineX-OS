@@ -56,6 +56,8 @@ jet-flanger-tsan any gcc -std=c11 $TSAN -pthread tools/ui-mod/test_jet_flanger.c
 fx-ms any gcc -std=c11 -O1 -g -Wall -Wextra -Werror -pthread tools/ui-mod/test_fx_ms.c -lm -o $O && $O
 fx-ms-asan any gcc -std=c11 $ASAN -pthread tools/ui-mod/test_fx_ms.c -lm -o $O && $O
 fx-ms-tsan any gcc -std=c11 $TSAN -pthread tools/ui-mod/test_fx_ms.c -lm -o $O && $O
+fx-ramp-owner arm gcc -std=gnu11 -O2 tools/ui-mod/test_fx_ramp_owner.c $LIBS -o $O && $O
+fx-ramp-owner-armhf arm32 $A32 $NEON -std=gnu11 -O2 tools/ui-mod/test_fx_ramp_owner.c $LIBS -o $O && $O
 ms-lazy any gcc -std=c11 -O1 -g -Wall -Wextra -Werror -pthread tools/ui-mod/test_ms_lazy.c -lm -o $O && $O
 ms-master-hook arm gcc -O2 tools/ui-mod/test_ms_master_hook.c $LIBS -o $O && $O
 ms-master-hook-armhf arm32 $A32 -O2 tools/ui-mod/test_ms_master_hook.c $LIBS -o $O && $O
@@ -139,6 +141,8 @@ link-clock-start-armhf arm32 $A32 -std=gnu11 -O1 -Wall -Wextra -Werror -o $O too
 
 # --- library, waveforms, analysis
 analysis-takeover arm gcc -O2 -Wall -Wextra -Werror -pthread -o $O tools/ui-mod/test_analysis_takeover.c -ldl -lm && $O
+library-analyze arm gcc -O2 -rdynamic -o $O tools/ui-mod/test_library_analyze.c -ldl -lpthread && $O $ENGINE_AZ04
+library-analyze-armhf arm32 $A32 -O2 -rdynamic -o $O tools/ui-mod/test_library_analyze.c -ldl -lpthread && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 overview-maxima arm gcc -O2 -Wall -Wextra -Itools/ui-mod tools/ui-mod/test_overview_maxima.c $LIBS -o $O && $O
 overview-maxima-armhf arm32 $A32 -O2 -Wall -Wextra -Itools/ui-mod tools/ui-mod/test_overview_maxima.c $LIBS -o $O && $O
 overview-rgb-3band arm gcc -O2 -Wall -Wextra -o $O tools/ui-mod/test_overview_rgb_3band.c -ldl -lpthread && $O
@@ -155,6 +159,7 @@ rekordbox-unwind-armhf arm32 sh tools/ui-mod/test_rekordbox_unwind.sh
 shadow-analysis any gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/ui-mod/test_shadow_analysis.c -lsqlite3 -lpthread -o $O && $O
 shadow-master-armhf arm32 $A32 -O2 tools/ui-mod/test_shadow_master.c $LIBS -o $O && $O $ENGINE_GEN1
 shadow-position-follow-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_position_follow.c $LIBS && $O
+shadow-line-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_line.c $LIBS && $O
 
 # --- Stems
 stems-feature-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_stems_feature.c $SQLITE32 $LIBS && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
@@ -177,6 +182,10 @@ hide-title-stems-armhf arm32 $A32 -O2 tools/ui-mod/test_hide_title_stems.c $LIBS
 dvs-decoder any gcc -std=c11 -O2 $DVS_INC tools/dvs/test_dvs_decoder.c $DVS_SRC -lm -lpthread -o $O && $O
 dvs-rt any gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
 dvs-rt-tsan any gcc -std=c11 $TSAN -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
+dvs-motion any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O
+dvs-motion-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O
+dvs-route arm gcc -std=gnu11 -O2 -Wall -Wextra -Itools/ui-mod tools/ui-mod/test_dvs_route.c $LIBS -o $O && $O
+dvs-route-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Itools/ui-mod tools/ui-mod/test_dvs_route.c $LIBS -o $O && $O
 dvsd any CROSS= OUT=$W/enginex-dvsd sh tools/dvs/build.sh && gcc -std=c11 -O2 -pthread $DVS_INC tools/dvs/test_dvsd.c $DVS_SRC -lm -o $O && $O $W/enginex-dvsd
 
 # --- drive mounting (the --mounts half runs in a private mount namespace; ARM hosts only: with the 6.12 kernel of an x86
