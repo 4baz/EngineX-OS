@@ -17724,25 +17724,39 @@ REMOVE_LIST_GUARD = ("        controller.removeList(index)\n", "        if (inde
 # A playlist held under the finger (edit mode) when its drive goes: the drag handle has a copy of the row, not one that follows the tree,
 # and lifting the finger gives it to Engine (deepSelect, getListPath), which dies on it. While Engine says which rows are about to go they
 # can still be followed up to the drive; after that nobody can tell the copy is dead ("valid" stays true). Stock's own mistake.
+LET_GO_OF_DRAGGED = (
+    "    // The dragged playlist goes, with its drive or alone: the finger holds nothing from now on.\n"
+    "    function scLetGoOfDragged(parent, first, last) {\n"
+    "        for (const handle of children) {\n"
+    "            if (handle.objectName !== \"DragHandle\" || !handle.isDragged) continue\n"
+    "            for (let i = handle.payload; i && i.valid; i = i.parent) {\n"
+    "                if (i.row >= first && i.row <= last && i.parent === parent) {\n"
+    "                    handle.payload = model.index(-1, -1)\n"
+    "                    break\n"
+    "                }\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+)
 DRAGGED_LIST_GUARD = [
     ("        function onRowsAboutToBeRemoved(parent, first, last) {\n",
      "        function onRowsAboutToBeRemoved(parent, first, last) {\n            scLetGoOfDragged(parent, first, last)\n"),
     ("    onDropped: info => {\n",
-     "    // The dragged playlist goes, with its drive or alone: the finger holds nothing from now on.\n"
-     "    function scLetGoOfDragged(parent, first, last) {\n"
-     "        for (const handle of children) {\n"
-     "            if (handle.objectName !== \"DragHandle\" || !handle.isDragged) continue\n"
-     "            for (let i = handle.payload; i && i.valid; i = i.parent) {\n"
-     "                if (i.row >= first && i.row <= last && i.parent === parent) {\n"
-     "                    handle.payload = model.index(-1, -1)\n"
-     "                    break\n"
-     "                }\n"
-     "            }\n"
-     "        }\n"
-     "    }\n"
+     LET_GO_OF_DRAGGED +
      "    onDropped: info => {\n"
      "        if (info.payload && info.payload.valid === false) return // scLetGoOfDragged\n"),
 ]
+# The history lists have the same handle in edit mode; stock's file does not listen to its rows.
+DRAGGED_HISTORY_GUARD = (
+    "    onSongEditModeChanged: {\n",
+    "    Connections {\n"
+    "        target: model\n"
+    "        function onRowsAboutToBeRemoved(parent, first, last) {\n"
+    "            scLetGoOfDragged(parent, first, last)\n"
+    "        }\n"
+    "    }\n" + LET_GO_OF_DRAGGED +
+    "    onSongEditModeChanged: {\n",
+)
 
 
 def edits(dev: bool):
@@ -18032,7 +18046,7 @@ def edits(dev: bool):
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemAnyRow ? root.scStemAnyRow(trackInfo) : root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
-        v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD],
+        v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD, DRAGGED_HISTORY_GUARD],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
