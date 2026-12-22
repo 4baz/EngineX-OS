@@ -28546,21 +28546,28 @@ assert.equal(shown(), '100%%');
         self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the row rule")
-    def test_language_is_a_row_of_buttons_on_every_screen(self):
-        # The maintainer named this row. Widths read in the real Engine (px at 100 %): the four names need 91, 106, 106 and 98; the longest
-        # label is "Language", 87. The narrowest row is the 800 px SYSTEM ONE's at UI Scale 110 %, 679 px.
+    def test_language_is_a_row_of_buttons_and_copy_logins_keeps_its_label(self):
+        # Widths from the real Engine (px at 100 %). The maintainer named Language: its four names need 91, 106, 106 and 98, the longest label is
+        # "Language", 87. The narrowest row is the 800 px SYSTEM ONE's at UI Scale 110 %, 679 px. On that page, in Spanish, "Copiar inicios de
+        # sesión de otro deck" (326) lost its end beside a forced 305 px stepper with nothing to step through: its one value needs 197.
         shared = "\n".join(new for _, new in bp.edits(False)[self.LIST_ENTRY])
         names = ["scAvailWidth", "scGaps", "scUniformWidth", "scFixedRowWidth", "scCompactRowWidth", "scSpinNeed", "scForcedSpin", "scSpinBeside",
                  "scBesideControl", "scLabelCut", "scStacked", "scLineWidth", "scUseSpinBox"]
         code = "".join(f"const {n} = " + re.search(r"readonly property \w+ " + n + r": (.*)\n", shared).group(1) + ";\n" for n in names)
+        forced = {label: "scEngineXStepper: true" in qml.split(f'text: "{label}"')[1].split("},")[0]
+                  for label, qml in (("Language", bp.LANGUAGE_ENTRY), ("Copy logins from another deck", bp.SETTINGS_COPY_ENTRIES))}
         script = r"""
 const assert = require('node:assert/strict');
-const rule = (width, label, scNeed, narrow) => new Function('entry', 'narrow', 'scNeed', 'scCount', 'scMaxNeed', %s + 'return {spin: scUseSpinBox, stacked: scStacked}')(
-    {width, rightMargin: 24, spacing: 0, entryWidth: narrow ? 128 : 136, scLabelWidth: label}, narrow, scNeed, scNeed.length, Math.max(...scNeed));
-for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, false], [1104, false], [1472, false]])
+const forced = %s;
+const rule = (row, width, label, scNeed, narrow) => new Function('scEngineXStepper', 'entry', 'narrow', 'scNeed', 'scCount', 'scMaxNeed',
+    %s + 'return {spin: scUseSpinBox, stacked: scStacked, cut: scLabelCut}')(
+    forced[row], {width, rightMargin: 24, spacing: 0, entryWidth: narrow ? 128 : 136, scLabelWidth: label}, narrow, scNeed, scNeed.length, Math.max(...scNeed));
+for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, false], [1104, false], [1472, false]]) {
     for (const label of [40, 61, 87])
-        assert.deepEqual(rule(width, label, [91, 106, 106, 98], narrow), {spin: false, stacked: false}, `${width} px, label ${label}`);
-""" % json.dumps(code)
+        assert.deepEqual(rule('Language', width, label, [91, 106, 106, 98], narrow), {spin: false, stacked: false, cut: false}, `Language, ${width} px, label ${label}`);
+    assert.deepEqual(rule('Copy logins from another deck', width, 326, [197], narrow), {spin: false, stacked: false, cut: false}, `Copy logins, ${width} px`);
+}
+""" % (json.dumps(forced), json.dumps(code))
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(bp.LANGUAGE_ENTRY, r'values: \["English", "简体中文", "繁體中文", "Español"\]')
