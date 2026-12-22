@@ -2073,7 +2073,9 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			// ShadowPausedFollow: the running hook moves a paused shadow deck's line;
 			// always sent (also false) so a running UI clears stale true state.
 			ShadowPausedFollow bool `json:"shadowPausedFollow"`
-		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow})
+			// ModsOff: this EngineX start runs without the DJ's Mods (see modsSwitchedOff); the deck says so once.
+			ModsOff bool `json:"modsOff,omitempty"`
+		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, s.modsSwitchedOff()})
 		if err != nil {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return

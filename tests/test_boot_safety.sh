@@ -216,6 +216,77 @@ for kind in script-only performance no-marker explicit; do
 done
 echo 'PASS #514 no extra start without a theme in use, when the quarantine cannot be written, or on an explicit fallback'
 
+# #514: Qt's loader can run for ever when interface files change over a bytecode cache made with other files. The cache goes
+# whenever the Mods' files, the language or the pack are not those it was made with, and stays in every other case.
+unset ENGINEX_GUARD_RUN_DIR
+fixture cache514
+qc=$ENGINEX_UI_DIR/qml-cache; theme=$ENGINEX_UI_DIR/mods-overlay/Skins/Theme.qml; kbd=$ENGINEX_UI_DIR/mods-keyboard-overlay/ru_RU
+bc=$ENGINEX_UI_DIR/packs/en/.pack.bin
+mkdir -p "$ENGINEX_UI_DIR/packs/en"
+printf 'pack-a\n' > "$ENGINEX_UI_DIR/.pack-id"; printf 'lang=en\n' > "$ENGINEX_UI_DIR/settings.conf"
+start514() { # a healthy start with the present files: the cache is filled and sealed; $1 is run while Engine is up
+    sh "$GUARD" pre
+    BOOT_TEST_MODE=ready launch; e514=$!
+    has_file "$ENGINEX_UI_DIR/boot-ready"; mkdir -p "$qc"; printf '%0200d' 0 > "$qc/unit.qmlc"; echo index > "$bc"
+    [ "${2:-}" != early ] || eval "$1"
+    watch; w514=$!
+    has_text "^$(cat "$ENGINEX_UI_DIR/.qml-cache-id" 2>/dev/null || cat "$ENGINEX_UI_DIR/.pack-id")\$" "$qc/.warm"
+    [ "${2:-}" = early ] || eval "${1:-:}"
+    kill "$e514" "$w514"; wait "$e514" "$w514" 2>/dev/null || :
+    SERVICE_RESULT=success sh "$GUARD" stop
+}
+next514() { # keep|purge|all <what>: what the next start does with the cache (all: the index of the pack too)
+    sh "$GUARD" pre
+    case $1 in
+    keep) [ -f "$qc/unit.qmlc" ] || fail "#514: $2 cleared a good cache" ;;
+    *) [ ! -e "$qc" ] || fail "#514: $2 started over a cache made with other files" ;;
+    esac
+    case $1 in all) [ ! -e "$bc" ] ;; *) [ -e "$bc" ] ;; esac || fail "#514: $2: wrong handling of the pack index"
+    SERVICE_RESULT=success sh "$GUARD" stop
+}
+start514; [ "$(cat "$qc/.warm")" = pack-a ] || fail '#514: without Mods the seal is the pack alone'
+next514 keep 'an ordinary start'
+mkdir -p "${theme%/*}"; echo 'Item { x: 1 }' > "$theme"; echo '{"generated":"1"}' > "$ENGINEX_UI_DIR/mods-overlay/manifest.json"
+next514 purge 'a theme switched on'
+start514; next514 keep 'the same theme'
+echo '{"generated":"2"}' > "$ENGINEX_UI_DIR/mods-overlay/manifest.json"; next514 keep 'a rebuilt overlay with the same files'
+touch -r "$theme" "$W/then"; echo 'Item { x: 2 }' > "$theme"; touch -r "$W/then" "$theme"
+next514 purge 'an updated theme (same size and time)'
+start514; echo 'Item {}' > "${theme%/*}/More.qml"; next514 purge 'a theme with one file more'
+start514; mv "${theme%/*}/More.qml" "${theme%/*}/Moved.qml"; next514 purge 'a theme with a renamed file'
+start514; : > "$ENGINEX_UI_DIR/mods-quarantined"; next514 purge 'Mods in quarantine'
+rm "$ENGINEX_UI_DIR/mods-quarantined"; start514; rm -r "$ENGINEX_UI_DIR/mods-overlay"; next514 purge 'a theme switched off'
+start514; mkdir -p "$kbd"; echo 'KeyboardLayout {}' > "$kbd/main.qml"; next514 purge 'a keyboard Mod switched on'
+start514; next514 keep 'the same keyboard Mod'; rm -r "$ENGINEX_UI_DIR/mods-keyboard-overlay"
+start514; printf 'lang=zh-Hans\n' > "$ENGINEX_UI_DIR/settings.conf"; next514 purge 'another language'
+start514; next514 keep 'the same language'; printf 'lang=en\n' > "$ENGINEX_UI_DIR/settings.conf"
+start514; printf 'pack-b\n' > "$ENGINEX_UI_DIR/.pack-id"; next514 all 'another pack'
+start514; mkdir -p "$ENGINEX_UI_DIR/mods-overlay"; echo '{}' > "$ENGINEX_UI_DIR/mods-overlay/manifest.json"
+next514 keep 'a Mod without interface files'; rm -r "$ENGINEX_UI_DIR/mods-overlay"
+echo 'PASS #514 the bytecode cache goes with changed Mod files, language or pack, and only then'
+
+# The console changes the theme while Engine is up, before or after the cache is sealed: the seal names the files Engine started with.
+for when in early late; do
+    mkdir -p "${theme%/*}"; echo 'Item { x: 1 }' > "$theme"
+    start514 'echo "Item { x: 3 }" > "$theme"' "$when"; next514 purge "a theme changed while Engine was up ($when)"
+    rm -r "$ENGINEX_UI_DIR/mods-overlay"
+done
+start514
+mkdir -p "${theme%/*}"; echo 'Item { x: 1 }' > "$theme"
+BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine" > /dev/null 2>&1
+[ ! -e "$qc" ] || fail '#514: Engine started again by the vendor loop, without pre, over a cache made with other files'
+echo 'PASS #514 a theme changed under a running Engine, and a start without pre'
+
+# /data takes no more data: the name goes to the run-time folder, the start goes on and the old cache still goes.
+start514
+export ENGINEX_GUARD_RUN_DIR=$W/run-guard-514
+rm -f "$ENGINEX_UI_DIR/.qml-cache-id"; mkdir -p "$ENGINEX_UI_DIR/.qml-cache-id/full"; echo 'Item { x: 4 }' > "$theme"
+next514 purge 'a theme change on a full /data'
+grep -q '^pack-b+mods-' "$ENGINEX_GUARD_RUN_DIR/.qml-cache-id" || fail '#514: no name kept on a full /data'
+rm -r "$ENGINEX_UI_DIR/.qml-cache-id"
+unset ENGINEX_GUARD_RUN_DIR
+echo 'PASS #514 a full /data'
+
 # #451: a restart or shutdown (systemd's SIGTERM to the launcher) is logged apart from a crash.
 fixture stopped451
 sh "$GUARD" pre

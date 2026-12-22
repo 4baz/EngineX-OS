@@ -1129,6 +1129,17 @@ func (m *Manager) IsSafeModeQuarantined() bool {
 	return m.isSafeModeQuarantinedLocked(state)
 }
 
+// AnyModEnabled reports whether the DJ has a mod switched on, also one that is not loaded now. Safe for
+// concurrent reads from /v1/enginex/ui, as IsModEnabled is.
+func (m *Manager) AnyModEnabled() bool {
+	for _, ms := range m.loadStateFile().Mods {
+		if ms.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
 // IsModEnabled reports whether id is enabled and not quarantined without taking
 // managerMu or scanning media drives. Safe for concurrent reads from /v1/enginex/ui
 // because saveStateLocked writes mods-state.json atomically via temp file + rename.
