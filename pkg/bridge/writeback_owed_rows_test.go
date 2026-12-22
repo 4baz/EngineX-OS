@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/testfixture"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -26,10 +27,16 @@ func owedOneStick(t *testing.T, kind string, cues []rekordbox.Cue) (mount, onePa
 	mount = t.TempDir()
 	rel := "Contents/A/Track.mp3"
 	file := rules8File{kind, 0, 0}
-	if kind == "aac" {
+	rate := "44100"
+	if kind == "aac" || kind == "aac48" {
 		rel = "Contents/A/Track.m4a"
 	}
-	file.write(t, mount, rel, false)
+	if kind == "aac48" { // 48 kHz, and the library does not say so: the insert counts with 44.1
+		testfixture.Write(t, mount, rel, m4aWithEdits(48000, [2]int64{48000 * 60, 1024}))
+		rate = "NULL"
+	} else {
+		file.write(t, mount, rel, false)
+	}
 	issue381WriteTrackANLZ(t, mount, 1, cues, time.Unix(1700000000, 0))
 	onePath = filepath.Join(mount, "PIONEER", "rekordbox", "exportLibrary.db")
 	if err := os.MkdirAll(filepath.Dir(onePath), 0o755); err != nil {
@@ -44,7 +51,7 @@ func owedOneStick(t *testing.T, kind string, cues []rekordbox.Cue) (mount, onePa
 			djComment varchar, analysisDataFilePath varchar, hasModified integer, cueUpdateCount integer, analysisDataUpdateCount integer);
 		CREATE TABLE cue(cue_id integer primary key, content_id integer, kind integer, colorTableIndex integer, cueComment varchar, isActiveLoop integer,
 			beatLoopNumerator integer, beatLoopDenominator integer, inUsec integer, outUsec integer, in150FramePerSec integer, out150FramePerSec integer);
-		INSERT INTO content VALUES (1, 'Track', 12000, 60, '/` + rel + `', 44100, '', '/` + issue381ANLZRel(1, "DAT") + `', 0, NULL, NULL)`); err == nil {
+		INSERT INTO content VALUES (1, 'Track', 12000, 60, '/` + rel + `', ` + rate + `, '', '/` + issue381ANLZRel(1, "DAT") + `', 0, NULL, NULL)`); err == nil {
 		err = db.Close()
 	}
 	if err != nil {
@@ -132,24 +139,39 @@ func b2u(b bool) uint32 {
 	return 0
 }
 
-// The deck shows the loops of the insert at the place the insert or Engine put them, which is off by the file's encoder delay.
-// They are rekordbox's own, not new ones of the DJ's: nothing is added to rekordbox's files for them.
+// The deck shows the loops of the insert at the place the insert or Engine put them, which is off by the file's encoder delay,
+// and by more where the library does not say the file's rate. They are rekordbox's own, not new ones of the DJ's: nothing is
+// added to rekordbox's files for them, whether the snapshot has a note of the insert's cues or not.
 func TestLoopsOfTheInsertAreNotAddedAsNewOnes(t *testing.T) {
-	cues := []rekordbox.Cue{rules8A, {Loop: true, TimeMS: 1500, EndMS: 2500, Name: "Break"}}
+	cues := []rekordbox.Cue{rules8A, {Loop: true, TimeMS: 1500, EndMS: 2500, Name: "Break"},
+		{HotCue: 3, Loop: true, TimeMS: 2000, EndMS: 2400, Name: "HotLoop", Color: rules8A.Color}} // a hot loop takes a loop slot too
 	for _, tc := range []struct {
-		kind  string
-		shift float64
-	}{{"aac", 0}, {"lame", 2292}, {"restart", 2292}, {"lame", 0}} {
-		t.Run(fmt.Sprintf("%s moved by %.0f", tc.kind, tc.shift), func(t *testing.T) {
+		kind    string
+		shift   float64
+		unknown bool // an older snapshot: no note of what the insert wrote
+	}{{"aac", 0, false}, {"lame", 2292, false}, {"restart", 2292, false}, {"lame", 0, false}, {"aac48", 0, false},
+		{"aac", 0, true}, {"lame", 2292, true}, {"aac48", 0, true}} {
+		t.Run(fmt.Sprintf("%s moved by %.0f, noted %v", tc.kind, tc.shift, !tc.unknown), func(t *testing.T) {
 			mount, onePath, note := owedOneStick(t, tc.kind, cues)
 			before := rekordboxCues(t, mount, onePath)
 			if err := NoteCuesOwedOn(mount, snapshot(t, mount).LibraryUUID, note.EngineID); err != nil {
 				t.Fatal(err)
 			}
 			engineSavesStub(t, mount, note, tc.shift, false)
-			for i := range 3 {
-				if i == 2 { // the DJ's own hot cue goes beside them
+			if tc.unknown {
+				s := snapshot(t, mount)
+				n := trackOf(t, s, note.Rel)
+				n.FastCues, n.FastLoops, n.FastActive, n.FastKnown = nil, nil, 0, false
+				if err := s.Save(dbDir(mount)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 4 {
+				switch i {
+				case 2: // the DJ's own hot cue goes beside them
 					rules8Edit(t, mount, note.EngineID, 1, 1000, 1700001000)
+				case 3: // a pad emptied on the deck leaves the hot loop's slot alone with it
+					deletePad(t, mount, note.EngineID, 2)
 				}
 				passNow(t, mount)
 				for file, had := range before {
@@ -227,5 +249,41 @@ func TestOwedRowIsComparedOnce(t *testing.T) {
 	rules8Edit(t, mount, tracks[0].id, 2, 1300, 1700003000)
 	if pass(); !extHasPad(t, mount, 1, 3) || !extHasPad(t, mount, 1, 1) {
 		t.Fatal("the DJ's next cue on the row is not in rekordbox's file, or rekordbox's own is gone")
+	}
+}
+
+// The next insert settles the row: what the session noted of it before is gone, also for an edit in the very second it noted.
+func TestSettledRowIsComparedAgain(t *testing.T) {
+	mount, tracks := storedWithoutCues(t, 1, false, true)
+	const at = 1700000900
+	stamp := func() {
+		t.Helper()
+		db := openStickDB(t, mount)
+		defer db.Close()
+		if _, err := db.Exec("UPDATE Track SET lastEditTime=? WHERE id=?", at, tracks[0].id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp()
+	sess := &CueSession{keys: newKeyCache()}
+	pass := func() {
+		t.Helper()
+		if _, err := WriteBackCues(t.Context(), mount, WriteBackOptions{DateDir: "2026-12-22", SkipPreparingCheck: true, Session: sess}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	if !sess.has(trackOf(t, snapshot(t, mount), tracks[0].rel).Key, at) {
+		t.Fatal("the row is not noted")
+	}
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	s := snapshot(t, mount)
+	note := trackOf(t, s, tracks[0].rel)
+	if note.CuesOwed || !hookFill(t, mount, s.LibraryUUID, note, onDemandPerf(t, mount, s.LibraryUUID, note), rbstate.Rules) {
+		t.Fatal("the insert did not settle the row")
+	}
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, at)
+	if pass(); !extHasPad(t, mount, 1, 2) || !extHasPad(t, mount, 1, 1) {
+		t.Fatal("the DJ's hot cue B is not beside A in rekordbox's file")
 	}
 }

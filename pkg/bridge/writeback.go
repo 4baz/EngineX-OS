@@ -2198,7 +2198,7 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 				if deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.quickCues, row.loops, row.activeLoops); err == nil {
 					parsedDeck, parsedDeckOK = deck, true
 					if owed || row.track.CuesKept {
-						dropInsertCues(&deck, row)
+						dropInsertCues(&deck, row, change.refs[rbstate.OneLibrary])
 					}
 					var anlzExists [3]bool
 					hasANLZCues := false
@@ -3595,10 +3595,15 @@ func mergeEngineCues(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float6
 }
 
 // dropInsertCues takes out of deck what is not the DJ's: the cues and loops the row still has from the insert. They stand where
-// the insert put them, which knows no encoder delay, or where Engine moved them when it loaded the track, so beside
-// rekordbox's own they look like new ones.
-func dropInsertCues(deck *enginedb.DeckCues, row dbCandidate) {
-	fast, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.track.FastCues, row.track.FastLoops, int64(row.track.FastActive))
+// the insert put them, which knows no encoder delay and sometimes not the file's rate, or where Engine moved them when it
+// loaded the track: beside rekordbox's own they look like new ones. Only the samples say it, so nothing is converted here. one
+// is the track in the OneLibrary, the only library with cues: it gives the insert's cues where the snapshot has no note of them.
+func dropInsertCues(deck *enginedb.DeckCues, row dbCandidate, one rekordbox.Track) {
+	base := enginedb.FastBaseData{Cues: row.track.FastCues, Loops: row.track.FastLoops, Active: row.track.FastActive}
+	if !row.track.FastKnown {
+		base = enginedb.FastBaseForTrack(one)
+	}
+	fast, err := enginedb.ParseDeckCuesAndLoops(row.trackData, base.Cues, base.Loops, int64(base.Active))
 	if err != nil { // what the insert put there cannot be told: nothing of the row is taken for the DJ's
 		deck.QuickCuesUnknown, deck.LoopsUnknown = true, true
 		return
