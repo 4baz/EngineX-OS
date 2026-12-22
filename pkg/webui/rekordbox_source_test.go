@@ -73,10 +73,13 @@ func newRbxEnv(t *testing.T, paths map[uint32]string) *rbxEnv {
 	ui := t.TempDir()
 	os.WriteFile(filepath.Join(ui, "settings.conf"), []byte("scope=rekordbox\nprolink_share=1\nrekordbox_share=/Users/dj/Music\n"), 0o644)
 	state := t.TempDir()
-	snap, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.1", PacketType: 0x29, LastSeen: time.Now()}}})
+	// The computer stays on the link for the whole test: stamped "now", it left after prolink.DeviceTimeout,
+	// which a busy host spends building a test's fixtures. A test of a computer that leaves sets its own times.
+	stays := time.Now().Add(time.Hour)
+	snap, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.1", PacketType: 0x29, LastSeen: stays}}})
 	os.WriteFile(filepath.Join(state, "prolink.json"), snap, 0o644)
 	e.s = New(Config{AccessToken: "code", UIDir: ui, StateDir: state, MediaRoot: media, DeezerURL: fakeDeezer(t).URL}, nil)
-	e.s.rbxPresence = map[string]*rbxPresence{"127.0.0.1": {checked: time.Now(), seen: time.Now()}}
+	e.s.rbxPresence = map[string]*rbxPresence{"127.0.0.1": {checked: time.Now(), seen: stays}}
 	mounts, _ := json.Marshal([]RemoteMount{{ID: "m", Name: "Music", MountPoint: e.share, Enabled: true}})
 	os.WriteFile(e.s.mountsConfigPath(), mounts, 0o644)
 	srv := httptest.NewServer(e.s)
