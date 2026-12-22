@@ -103,6 +103,7 @@
     // ---- what a DJ does: weight, how to draw it, how to do it -----------------------------------------------------------------
     readonly property var collections: [CollectionNameCraylist, CollectionNameCraylist, CollectionNameCraylist, CollectionNameCraylist, CollectionNameSearch, CollectionNameSearch,
         CollectionNameFiles, CollectionNamePreparelist, CollectionNameHistory]
+    readonly property var options: ["analyzePlaylist", "browserDualColumn", "tracklistWaveform", "remoteLoad"]
     readonly property var typed: ["big", "0001", "a", "é", "mix", "zzz", "rek", "small 0", "list", " "]
     readonly property var stormKinds: ({
         source: [12, function () { return [pick(stormDrives.concat(["BIG", "BIG", "Demo", "Tidal", ""])), rand() < 0.5 ? 1 : 0] }, function (d) {
@@ -182,6 +183,8 @@
         pulltwo: [1, function () { return [irand(3)] }, function (d) { add("pull two", 1, function () { for (let i = 0; i < 3; i++) if (i !== d[0]) ask(control + "/pull?d=" + stormDrives[i]) }) }],
         plug: [4, function () { return [pick(stormDrives)] }, function (d) { add("plug", 1, function () { ask(control + "/plug?d=" + d[0]) }) }],
         slow: [hasPack ? 1 : 0, function () { return [pick([0, 0, 0, 1500, 6000, 40000]), rand() < 0.2 ? 1 : 0] }, function (d) { add("slow service", 1, function () { ask(services + "/agent/slow?ms=" + d[0] + "&fail=" + d[1]) }) }],
+        // Settings that rebuild the lists or read them again. Every start has its own mix of them (stormMore).
+        option: [hasPack ? 1.5 : 0, function () { return [irand(options.length), rand() < 0.6 ? 1 : 0] }, function (d) { add("option", 150, function () { if (typeof root.scCall === "function") root.scCall(options[d[0]] + "=" + d[1]) }) }],
         lang: [hasPack ? 0.4 : 0, function () { return [pick(languages)] }, function (d) { add("lang", 300, function () { setLang(d[0]) }) }]
     })
     function drawAction() {
@@ -235,6 +238,7 @@
             qDrives(start ? start.in : stormDrives)
             add("first source", 900, function () { const n = sourceIndex(start && start.device ? driveOf(start) || "Demo" : "BIG"); if (n >= 0) bsc().select(bsc().connectedSourceModel().index(n, 0)); browse(start && start.collection ? start.collection : CollectionNameCraylist) })
             add("browser", 300, function () { setState("/GUI/ShowBrowseView", start ? !!start.browsing : true); shot("storm-start") })
+            if (!replayList && hasPack) for (let i = 0; i < options.length; i++) if (rand() < 0.5) { const n = i; add("option", 200, function () { say("OPTION|" + options[n]); root.scCall(options[n] + "=1") }) }
             add("storm", 1, function () { say("STORM|" + (replayList ? "replay of " + replayList.acts.length : "seed @SEED@")); monkeyEnd = Date.now() + seconds * 1000 })
             return
         }
