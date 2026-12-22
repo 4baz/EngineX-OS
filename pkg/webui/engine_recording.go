@@ -3,7 +3,6 @@ package webui
 import (
 	"bufio"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -82,32 +81,40 @@ type recordingPart struct {
 	from, to float64
 }
 
-var partOfWAV = regexp.MustCompile(`(?i)\.part\d+\.wav$`)
+var partOfWAV = regexp.MustCompile(`(?i)(\.part\d+)?\.wav$`)
 
-// recordingParts are the files of the recording wav: itself, or what Engine splits one longer than its file limit (4 GB)
-// into, <name>.part1.wav, <name>.part2.wav and so on. A file last written before the recording began is another one of the
-// same name (FAT times are 2 s apart).
+// recordingParts are the files of the recording saved as wav. Engine never overwrites: a taken name, also its own
+// Session-0001.wav while it levels the recording, becomes <name>_1.wav, _2 and so on. A recording longer than its file limit
+// (4 GB) goes on in <name>.part2.wav, .part3.wav. Ours is the last one written of each, and not before the recording began
+// (FAT times are 2 s apart).
 func recordingParts(mediaRoot, wav string, began time.Time) []recordingPart {
-	ours := func(p string) bool {
-		if _, ok := stockRecordingPath(mediaRoot, p); !ok {
-			return false
+	dir, base := filepath.Dir(wav), partOfWAV.ReplaceAllString(filepath.Base(wav), "")
+	ours := regexp.MustCompile(`(?i)^` + regexp.QuoteMeta(base) + `(?:_\d+)?(?:\.part(\d+)(?:_\d+)?)?\.wav$`)
+	files, written := map[int]string{}, map[int]time.Time{}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		m := ours.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
 		}
-		info, err := os.Stat(p)
-		return err == nil && !info.ModTime().Before(began.Add(-5*time.Second))
-	}
-	wav = partOfWAV.ReplaceAllString(wav, ".wav")
-	if ours(wav) {
-		return []recordingPart{{wav, 0, math.Inf(1)}}
+		p, ok := stockRecordingPath(mediaRoot, filepath.Join(dir, e.Name()))
+		info, err := e.Info()
+		if !ok || err != nil || info.ModTime().Before(began.Add(-5*time.Second)) {
+			continue
+		}
+		n := 1
+		if m[1] != "" {
+			n, _ = strconv.Atoi(m[1])
+		}
+		if !info.ModTime().Before(written[n]) {
+			files[n], written[n] = p, info.ModTime()
+		}
 	}
 	var parts []recordingPart
 	at := 0.0
-	for n := 1; ; n++ {
-		p := fmt.Sprintf("%s.part%d.wav", strings.TrimSuffix(wav, filepath.Ext(wav)), n)
-		if !ours(p) {
-			break
-		}
-		length := wavSeconds(p)
-		parts = append(parts, recordingPart{p, at, at + length})
+	for n := 1; files[n] != ""; n++ {
+		length := wavSeconds(files[n])
+		parts = append(parts, recordingPart{files[n], at, at + length})
 		at += length
 	}
 	if len(parts) > 0 {

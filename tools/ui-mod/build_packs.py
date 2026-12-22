@@ -5960,7 +5960,7 @@ SERVICES_MAIN = """
 	property bool scAutoTracklist: false
 	property var scAudibleSince: ({})
 	property var scReportedTracks: ({})
-	// #199, Auto Tracklist on Record: the stock recording under way ({id, over, tracks}), and the posts to stream-sync in order.
+	// #199, Auto Tracklist on Record: the stock recording under way ({id, name, over, tracks}), and the posts to stream-sync in order.
 	property var scRec: null
 	property bool scRecChecked: false
 	property var scSetPosts: []
@@ -8980,9 +8980,13 @@ SERVICES_MAIN = """
 		const dec = /\\d+/.exec(f ? f.string : "")
 		return String(t ? t.string : "").split(":").reduce((s, v) => s * 60 + (parseInt(v) || 0), 0) + (dec ? Number("0." + dec[0]) : 0)
 	}
-	function scRecEnd(saved) {
+	// Engine's name for the file, then the one the DJ types. Engine empties it before it says the recording is saved.
+	function scRecNamed() {
 		const f = root.scTr("/Engine/Mixer/Recorder/FileName")
-		scSetPost("tracklist?recorderActive=0&recording=" + scRec.id + (saved ? "&saved=1&name=" + encodeURIComponent(f ? f.string || "" : "") : ""))
+		if (scRec && f && f.string) scRec.name = f.string
+	}
+	function scRecEnd(saved) {
+		scSetPost("tracklist?recorderActive=0&recording=" + scRec.id + (saved ? "&saved=1&name=" + encodeURIComponent(scRec.name) : ""))
 		scRec = null
 	}
 	// Engine keeps one recording from Start until the DJ saved it (Result) or cleared it (Ready). Its name is final only then.
@@ -8998,7 +9002,8 @@ SERVICES_MAIN = """
 		if (running && (!scRec || scRec.over)) {
 			if (scRec) scRecEnd(false)
 			const pos = scRecSeconds()
-			scRec = {id: Math.round(Date.now() - pos * 1000), over: false, tracks: {}}
+			scRec = {id: Math.round(Date.now() - pos * 1000), name: "", over: false, tracks: {}}
+			scRecNamed()
 			for (const d in scAudibleSince) scAudibleSince[d].pos = pos
 			scSetPost("tracklist?recorderActive=1&recording=" + scRec.id)
 		} else if (scRec && !running) {
@@ -9048,6 +9053,10 @@ SERVICES_MAIN = """
 	Connections {
 		target: root.scHasMixer ? Planck.recordingViewController : null
 		function onStateChanged() { root.scRecorderStep() }
+	}
+	Connections {
+		target: root.scHasMixer ? root.scTr("/Engine/Mixer/Recorder/FileName") : null
+		function onStringChanged() { root.scRecNamed() }
 	}
 
 	// Settings and the Control Center selector both switch the palette here.

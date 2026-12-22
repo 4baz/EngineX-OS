@@ -486,10 +486,7 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 				// The DJ's name for it, then the name Engine wrote it under. An Engine that went away (no recording named)
 				// leaves the latter.
 				if name := q.Get("name"); name != "" && filepath.Base(name) == name && done.AudioFile != "" {
-					if !strings.HasSuffix(name, ".wav") { // as Engine does
-						name += ".wav"
-					}
-					wavs = append(wavs, filepath.Join(filepath.Dir(done.AudioFile), name))
+					wavs = append(wavs, filepath.Join(filepath.Dir(done.AudioFile), strings.TrimSuffix(name, ".wav")+".wav"))
 				}
 				wavs = append(wavs, done.AudioFile)
 			}

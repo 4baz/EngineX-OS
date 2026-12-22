@@ -189,6 +189,28 @@ def rec_event(name):
     say("record:", name, "->", js(f'probe.recEvent("{name}")'))
 
 
+def mixer():
+    """What PRIME 4's panel sends at boot; without it every knob is at zero and the master is silent."""
+    levels = {"Output/Volume/Level": 1.0, "CrossfaderPosition": 0.5}
+    for d in (1, 2):
+        levels |= {f"Channel{d}/Volume/Level": 1.0, f"Channel{d}/Trim/Knob": 0.5}
+        levels |= {f"Channel{d}/{k}": 0.5 for k in ("Equalizer/EqHigh", "Equalizer/EqMid", "Equalizer/EqLow", "ChannelStrip/Level0", "ChannelStrip/Level1", "ChannelStrip/Level2")}
+    say("mixer", js("""(function(levels) { return Object.keys(levels).map(k => {
+        const p = Planck.getProperty("/Engine/Mixer/" + k), t = p && p.translator
+        if (!t) return k + " -"
+        const was = t.value + "/" + t.unnormalized
+        t.value = levels[k]
+        return k + " " + was + " -> " + t.value + "/" + t.unnormalized }).join(", ") })(%s)""" % json.dumps(levels)))
+
+
+def decks(label):
+    say(label, json.dumps(js("""(function() { const t = p => { const q = Planck.getProperty(p); return q && q.translator ? q.translator : {} }, r = probe.pack()
+        return {decks: [1, 2].map(d => ({play: t("/Engine/Deck" + d + "/PlayState").state, song: t("/Engine/Deck" + d + "/Track/SongName").string,
+            artist: t("/Engine/Deck" + d + "/Track/ArtistName").string, fader: t("/Engine/Mixer/Channel" + d + "/Volume/Level").unnormalized,
+            post: t("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel").unnormalized, audible: r.scDeckAudibleOnMaster(d)})),
+            since: r.scAudibleSince, rec: r.scRec, waiting: r.scSetWaiting} })()""")))
+
+
 def engine_pid():
     for p in Path("/proc").iterdir():
         if p.name.isdigit():
@@ -368,6 +390,8 @@ def one_set():
     """Two tracks with a pause in between, saved under the DJ's name; then a second recording in a row, cleared."""
     start_recording()
     play(1)
+    until(5)
+    decks("one deck plays")
     until(7)
     rec_event("Pause")
     time.sleep(6)
@@ -396,37 +420,45 @@ def one_set():
     check("a cleared recording leaves nothing on the drive", drive_files("USB-A") == before, drive_files("USB-A"))
 
 
+def written(before):
+    """The WAVs in Sessions that were not there before, in the order of their parts."""
+    now = {n[9:] for n in drive_files("USB-A") if n.startswith("Sessions/") and n.endswith(".wav")}
+    return sorted(now - before, key=lambda n: (".part" in n, n))
+
+
 def names():
     """What Engine calls the file: no name typed, a name with .wav, a name that is taken, and a recording split at a length limit."""
     play(1)
-    for typed, wav in (("", None), ("dotted.wav", "dotted.wav"), ("twice", "twice.wav"), ("twice", "twice.wav")):
+    for typed in ("", "dotted.wav", "twice", "twice"):
+        before = set(written(set()))
         start_recording()
-        look("recording")
         until(3)
-        wav = wav or newest_wav()
+        decks("recording")
         stop_and_save(typed)
         time.sleep(1.5)
-        got = beside("USB-A", wav)
-        check(f"typed {typed!r}: the list is beside {wav}", bool(got[".cue"]) and f'FILE "{wav}" WAVE' in got[".cue"], drive_files("USB-A"))
+        wavs = written(before)
+        got = beside("USB-A", wavs[0]) if wavs else {}
+        check(f"typed {typed!r}: the list is beside {wavs}", len(wavs) == 1 and bool(got[".cue"]) and f'FILE "{wavs[0]}" WAVE' in got[".cue"], drive_files("USB-A"))
         back()
         record_view()
+    before = set(written(set()))
     js("probe.rec.setFileLengthLimit(5); 1")
     start_recording()
     until(7)
-    look("split")
     play(1, False)
     play(2)
     until(12)
-    stop_and_save("Long")
+    stop_and_save("twice")
     js("probe.rec.resetFileLengthLimit(); 1")
     time.sleep(1.5)
-    say("split into", drive_files("USB-A"))
-    parts = sorted(n[9:] for n in drive_files("USB-A") if "Long" in n and n.endswith(".wav"))
-    check("Engine split the recording", len(parts) > 1, parts)
-    for i, wav in enumerate(parts):
+    parts = written(before)
+    check(f"Engine split the recording into {parts}", len(parts) == 3, parts)
+    lists = []
+    for wav in parts:
         got = beside("USB-A", wav)
-        check(f"{wav} has its own list", bool(got[".cue"]) and f'FILE "{wav}" WAVE' in got[".cue"], got)
-        say((got[".mixcloud.txt"] or "nothing").strip().replace("\n", " | "))
+        lists.append(" | ".join((got[".mixcloud.txt"] or "nothing").split("\n")).strip(" |"))
+        check(f"{wav} has its own list: {lists[-1]}", bool(got[".cue"]) and f'FILE "{wav}" WAVE' in got[".cue"], got)
+    check("each list is the stretch in its file", [x.replace("00:00 ", "").count("alpha") for x in lists] == [1, 1, 0] and all("bravo" in x for x in lists[1:]), lists)
     back()
 
 
@@ -445,6 +477,7 @@ def restarts():
     stop_and_save("")
     time.sleep(1.5)
     check_set(newest_wav(), ["alpha", "bravo"])
+    decks("after stream-sync's restart")
     check("the Live Stream is still on", api("GET", "broadcast")["enabled"])
     back()
     record_view()
@@ -515,8 +548,6 @@ def main():
     start_sync()
     check("the switch is on", bool(api("POST", "ui?autoTracklist=1")) and api("GET", "ui")["autoTracklist"])
     start_engine(["USB-A", "USB-B"])
-    for d in (1, 2):
-        setp(f"/Engine/Mixer/Channel{d}/Volume/Level", "value", 1.0)
     for name in sys.argv[2:] or list(SCENARIOS):
         say("=====", name)
         try:
@@ -526,6 +557,7 @@ def main():
                 start_sync()
             load(1, "alpha.wav")
             load(2, "bravo.wav")
+            mixer()
             record_view()
             SCENARIOS[name]()
         except Exception as e:  # noqa: BLE001 - the next scenario still runs

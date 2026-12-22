@@ -2,8 +2,8 @@
 
 The pack's own property declarations, functions, timer and recorder connection run in Node, one simulated second per
 timer tick. Engine's recorder is a model of what the real PRIME 4 Engine 5.4.0 did in auto-tracklist-sandbox.sh: Recorder/Active
-stays true after a failed recording, FileName is empty until the DJ saves, and RecordTime reads 00:00:00 before the first
-recording, then MM:SS, and stands still while paused.
+stays true after a failed recording, FileName is Engine's own name until the DJ types one and is empty again by the time the
+recording is saved, and RecordTime reads 00:00:00 before the first recording, then MM:SS, and stands still while paused.
 """
 import importlib.util
 import json
@@ -17,7 +17,7 @@ spec = importlib.util.spec_from_file_location("build_packs_auto_tracklist", REPO
 bp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bp)
 
-FUNCTIONS = ("scDeckAudibleOnMaster", "scSetPost", "scSetSend", "scRecSeconds", "scRecEnd", "scRecorderStep", "scSyncBroadcastMeta")
+FUNCTIONS = ("scDeckAudibleOnMaster", "scSetPost", "scSetSend", "scRecSeconds", "scRecNamed", "scRecEnd", "scRecorderStep", "scSyncBroadcastMeta")
 PROPERTIES = ("scBroadcastOn", "scAutoTracklist", "scAudibleSince", "scReportedTracks", "scLastBroadcastTrack",
               "scRec", "scRecChecked", "scSetPosts", "scSetWaiting", "scSetBusy")
 
@@ -36,7 +36,8 @@ def pack():
             props[name] = m.group(1)
     timer = re.search(r"\n\tTimer \{\n\t\tinterval: 1000; repeat: true\n\t\trunning: ([^\n]*scAutoTracklist[^\n]*)\n\t\tonTriggered: ([^\n]*)\n\t\}", src)
     link = re.search(r"\n\tConnections \{\n\t\ttarget: ([^\n]*recordingViewController[^\n]*)\n\t\tfunction onStateChanged\(\) (\{[^\n]*\})\n\t\}", src)
-    return {"funcs": funcs, "props": props, "timer": timer.groups(), "link": link.groups() if link else None}
+    named = re.search(r"\n\tConnections \{\n\t\ttarget: ([^\n]*Recorder/FileName[^\n]*)\n\t\tfunction onStringChanged\(\) (\{[^\n]*\})\n\t\}", src)
+    return {"funcs": funcs, "props": props, "timer": timer.groups(), "link": link.groups() if link else None, "named": named.groups() if named else None}
 
 
 HARNESS = r"""
@@ -87,6 +88,14 @@ const running = inPack('(() => ' + pack.timer[0] + ')'), triggered = inPack('(fu
 const linked = pack.link ? inPack('(() => ' + pack.link[0] + ')') : () => null
 const changed = pack.link ? inPack('(function() ' + pack.link[1] + ')') : () => {}
 
+const nameLinked = pack.named ? inPack('(() => ' + pack.named[0] + ')') : () => null
+const nameChanged = pack.named ? inPack('(function() ' + pack.named[1] + ')') : () => {}
+function fileName(name) {
+    const f = props['/Engine/Mixer/Recorder/FileName']
+    f.string = name
+    if (nameLinked() === f) nameChanged()
+}
+
 let recorded = 0            // tenths of a second in the WAV
 function seconds(n) {
     for (let i = 0; i < n * 10; i++) {
@@ -104,8 +113,9 @@ function state(name) {
         recorded = 0
         props['/Engine/Mixer/Recorder/RecordTime'].string = '00:00:00'
         props['/Engine/Mixer/Recorder/Active'].state = true
-        props['/Engine/Mixer/Recorder/FileName'].string = ''
+        fileName('Session-0001.wav')
     }
+    if (name === 'Result') fileName('')
     recorder.state = S[name]
     if (linked() === recorder) { changed(); settle() }
 }
@@ -115,7 +125,7 @@ function play(deck, title) {
     props[`/Engine/Deck${deck}/PlayState`].state = true
 }
 const halt = deck => { props[`/Engine/Deck${deck}/PlayState`].state = false }
-function save(name) { state('FilenamePrompt'); seconds(3); props['/Engine/Mixer/Recorder/FileName'].string = name; state('Result'); seconds(1); state('Ready') }
+function save(name) { state('FilenamePrompt'); seconds(3); fileName(name); state('Normalising'); state('Result'); seconds(1); state('Ready') }
 const take = () => posts.splice(0).map(p => {
     const [path, query] = p.replace('POST ', '').split('?'), q = new URLSearchParams(query)
     return path === 'tracklist' ? {rec: q.get('recorderActive'), id: q.get('recording'), saved: q.get('saved'), name: q.get('name')}
@@ -165,7 +175,7 @@ state('Recording'); seconds(5); state('Result'); seconds(2); state('DriveSelect'
 const got = take().filter(p => p.rec || p.id)
 assert.deepEqual(got.map(p => (p.title || p.rec) + ':' + (p.saved || '')), ['1:', 'One:', '0:1', '1:', 'One:', '0:', '1:', 'One:', '0:1'])
 assert.equal(new Set(got.map(p => p.id)).size, 3)
-assert.deepEqual([got[2].name, got[8].name], ['A', ''])
+assert.deepEqual([got[2].name, got[8].name], ['A', 'Session-0001.wav'])
 assert.equal(root.scRec, null, 'Recorder/Active stays on after a full drive; the set must still end')
 """)
 

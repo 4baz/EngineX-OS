@@ -212,28 +212,63 @@ func TestRecorderSetOfASplitRecording(t *testing.T) {
 	dir := sessionsDir(t, media, "USB1")
 	s := recorderTestServer(t, media)
 	recorderPost(t, s, "/api/ui?autoTracklist=1")
-	d := startRecorderDeck(t, s, time.Now().Add(-time.Minute), filepath.Join(dir, "Session-0001.part1.wav"))
+	d := startRecorderDeck(t, s, time.Now().Add(-time.Minute), filepath.Join(dir, "Session-0001.wav"))
 	d.track("One", 1, 0, "")
 	d.track("Two", 2, 8, "")
 	d.track("Three", 1, 21.5, "")
-	for i, seconds := range []int{10, 10, 5} { // 1000 bytes a second, behind a chunk Engine may put before the sound
-		raw := []byte("RIFF\x00\x00\x00\x00WAVEJUNK\x03\x00\x00\x00abc\x00fmt \x10\x00\x00\x00\x01\x00\x02\x00\xfa\x00\x00\x00\xe8\x03\x00\x00\x04\x00\x10\x00data\x00\x00\x00\x00")
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("Long.part%d.wav", i+1)), append(raw, make([]byte, seconds*1000)...), 0o644); err != nil {
+	writeWAV(t, filepath.Join(dir, "Long.wav"), time.Now().Add(-24*time.Hour)) // the name is taken
+	names := []string{"Long_1", "Long.part2", "Long.part3"}
+	for i, seconds := range []int{10, 10, 5} { // 1000 bytes a second
+		raw := []byte("RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\xfa\x00\x00\x00\xe8\x03\x00\x00\x04\x00\x10\x00data\x00\x00\x00\x00")
+		if err := os.WriteFile(filepath.Join(dir, names[i]+".wav"), append(raw, make([]byte, seconds*1000)...), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	d.save("Long")
 	for i, want := range []string{"00:00 DJ - One\n00:08 DJ - Two\n", "00:00 DJ - Two\n", "00:00 DJ - Two\n00:02 DJ - Three\n"} {
-		name := fmt.Sprintf("Long.part%d", i+1)
-		if got := readText(t, filepath.Join(dir, name+".mixcloud.txt")); got != want {
-			t.Errorf("%s:\n%swant\n%s", name, got, want)
+		if got := readText(t, filepath.Join(dir, names[i]+".mixcloud.txt")); got != want {
+			t.Errorf("%s:\n%swant\n%s", names[i], got, want)
 		}
-		if cue := readText(t, filepath.Join(dir, name+".cue")); !strings.Contains(cue, `FILE "`+name+`.wav" WAVE`) {
-			t.Errorf("%s:\n%s", name, cue)
+		if cue := readText(t, filepath.Join(dir, names[i]+".cue")); !strings.Contains(cue, `FILE "`+names[i]+`.wav" WAVE`) {
+			t.Errorf("%s:\n%s", names[i], cue)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Long.cue")); err == nil {
+		t.Error("a list beside the older recording of that name")
 	}
 	if last, _ := s.TracklistManager().Latest(); len(last.Entries) != 3 || last.Entries[2].OffsetSec != 21.5 {
 		t.Fatalf("the console keeps the whole set: %+v", last.Entries)
+	}
+}
+
+// Engine never overwrites: the list goes beside the file it really wrote.
+func TestRecorderSetFollowsEnginesNames(t *testing.T) {
+	media := t.TempDir()
+	dir := sessionsDir(t, media, "USB1")
+	s := recorderTestServer(t, media)
+	recorderPost(t, s, "/api/ui?autoTracklist=1")
+	for i, c := range []struct{ typed, wav string }{
+		{"Session-0001.wav", "Session-0001_1.wav"}, // no name typed: Engine levels its own file into a new one
+		{"Friday (1).wav", "Friday (1).wav"},
+		{"Friday (1)", "Friday (1)_1.wav"},
+		{"Friday (1)", "Friday (1)_2.wav"},
+	} {
+		d := startRecorderDeck(t, s, time.Now().Add(time.Duration(i-60)*time.Second), filepath.Join(dir, "Session-0001.wav"))
+		d.track(c.wav, 1, 1, "")
+		for _, name := range listDir(t, dir) { // what is there already is older than this recording
+			old := time.Now().Add(time.Duration(i-100) * time.Second)
+			if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeWAV(t, filepath.Join(dir, c.wav), time.Time{})
+		d.save(c.typed)
+		if got := readText(t, filepath.Join(dir, strings.TrimSuffix(c.wav, ".wav")+".mixcloud.txt")); got != "00:01 DJ - "+c.wav+"\n" {
+			t.Fatalf("saved as %q, file %s: %s", c.typed, c.wav, got)
+		}
+	}
+	if n := len(listDir(t, dir)); n != 4*5 {
+		t.Fatalf("four recordings with four files each, got %v", listDir(t, dir))
 	}
 }
 
