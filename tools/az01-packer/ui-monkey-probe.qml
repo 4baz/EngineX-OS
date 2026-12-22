@@ -1029,11 +1029,23 @@ Item {
             snap(label)
         }
     }
+    // UIMONKEY_PAGES=preview: the preview button of three rows of a drive, pressed; it asks for its track with the pack's helper.
+    function soakPreview() {
+        const one = function (n) { let k = 0; return scan(probe.Window.window.contentItem, function (x) { return typeof x.pressed === "function" && x.scRead !== undefined && x.height > 0 && k++ === n }) }
+        add("drive", 300, function () { pickDrive("USB-A") }, function () { return drive() === "USB-A" })
+        add("list", 1500, function () { setState("/GUI/ShowBrowseView", true) }, function () { return rows() >= 5 }, 20000)
+        for (let i = 0; i < 3; i++) {
+            const n = i
+            add("tap", 2500, function () { const b = one(n); say("PREVIEW|" + n + "|" + (b ? "found" : "none")); if (b) b.pressed() })
+        }
+        add("said", 100, function () { const c = PlanckGUI.previewController || null; say("PREVIEW|done|" + (c ? c.currentPath : "")) })
+    }
     function soakMore() { // false: the evening is over
         if (!soakEnd) {
             soakEnd = Date.now() + seconds * 1000
             add("drives come", 1500, function () {}, function () { return hasDrive("USB-A") && hasDrive("RB-C") }, 30000)
             snap("start")
+            if (onlyPages === "preview") { soakPreview(); soakN = -1 }
             if (/^xhr/.test(onlyPages)) { soakRequests(); soakN = -1 }
             return true
         }
