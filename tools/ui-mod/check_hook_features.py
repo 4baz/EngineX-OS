@@ -276,7 +276,6 @@ AZ04_BATCH_ALLOWLIST = frozenset({
     'Batch 2: Stems rows in the rekordbox folders awaiting AZ04 RE (rb-bridge writes no marker on arm64)',
     'Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE',
     'Batch 2: rekordbox USB browse on-demand awaiting AZ04 RE',
-    'Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE',
     'Batch 3 / hardware N/A: AZ04 consoles have no battery',
     'Batch 3: streamed overview live replay awaiting AZ04 RE',
 })

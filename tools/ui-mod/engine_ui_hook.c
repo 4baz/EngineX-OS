@@ -7228,6 +7228,7 @@ static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static int install_overview_analyze_fix(uintptr_t base, size_t page);
 static int install_overview_paint_fix(uintptr_t base, size_t page);
 static void install_rekordbox_wave(uintptr_t base, size_t page);
+static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
 #if defined(__aarch64__)
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
@@ -7238,7 +7239,6 @@ static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 #if !defined(__aarch64__)
 static void install_rekordbox_rows(uintptr_t base, size_t page);
-static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_shadow_analysis(uintptr_t base, size_t page);
 static int stream_ov_replay_a32_impl(uintptr_t base, size_t page);
 static void install_shadow_browse(uintptr_t base, size_t page);
@@ -8178,7 +8178,6 @@ __attribute__((constructor)) static void edit_engine(void) {
 #if !defined(__aarch64__)
     install_sqlite_hooks(base, page);
     AZ04_EXEMPT("Batch 2: rekordbox BPM/Key row hooks awaiting AZ04 RE") if (hf_on(HF_GATEWAY)) install_rekordbox_rows(base, page);
-    AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
     install_rekordbox_analysis(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run peer shadow instant analysis either")
     install_shadow_analysis(base, page);
@@ -8193,6 +8192,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_stems_folder_row(base, page);
 #else
     if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK)) install_sqlite_hooks(base, page);
+    install_rekordbox_analysis(base, page);
 #endif
     install_uuid_overview_hook(base, page);
     install_overview_analyze_fix(base, page);
@@ -11886,6 +11886,54 @@ static int __attribute__((used)) tuned_sqlite_open(const char *filename, void **
     return rc;
 }
 
+// The row fill of a rekordbox stick's load (rekordbox_stage.h, feature rb-bridge), on every model: Engine binds a
+// track's id or path to its read, and just before that read the row gets what rekordbox stored.
+typedef int (*sqlite_bind_int64_fn)(void *, int, long long);
+typedef int (*sqlite_bind_text_fn)(void *, int, const char *, int, void (*)(void *));
+static sqlite_bind_int64_fn rbx_bind_original;
+static sqlite_bind_text_fn rbx_bind_text_original;
+static const char *(*rbx_statement_sql)(void *);
+static void *(*rbx_statement_db)(void *);
+static struct sc_rbx_sqlite rbx_sqlite;
+static int sc_rbs_enabled; // rb-bridge is on: a drive's load goes to the stage fill
+static __thread int analysis_filling;
+
+static void rbs_fill(void *db, const char *main, long long track, int allow_ondemand) {
+    analysis_filling = 1;
+    const char *result = allow_ondemand ? sc_rbs_fill_perf(&rbx_sqlite, db, main, track)
+                                        : sc_rbs_fill_track(&rbx_sqlite, db, main, track);
+    analysis_filling = 0;
+    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
+}
+
+static void rbs_fill_path(void *db, const char *main, const char *path, int n) {
+    long long track = 0;
+    analysis_filling = 1;
+    const char *result = sc_rbs_fill_path(&rbx_sqlite, db, main, path, n, &track);
+    analysis_filling = 0;
+    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
+}
+
+static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
+    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
+        const char *sql = rbx_statement_sql(stmt);
+        const char *s = sc_sql_skip_ws_and_comments(sql);
+        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
+            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
+            const char *after = sc_sql_skip_ws_and_comments(s + 6);
+            if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
+                const int max_i = sc_rbs_path_bound(s);
+                if (max_i && i <= max_i) {
+                    void *db = rbx_statement_db(stmt);
+                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
+                    if (drive) rbs_fill_path(db, drive, text, n);
+                }
+            }
+        }
+    }
+    return rbx_bind_text_original(stmt, i, text, n, dtor);
+}
+
 #if defined(__aarch64__)
 // Target of an unconditional B at "at", or 0.
 static uintptr_t a64_branch_target(uintptr_t at) {
@@ -11930,6 +11978,50 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
 
+static int rbs_bind(void *stmt, int i, long long value) {
+    int rc = rbx_bind_original(stmt, i, value);
+    if (rc || i != 1 || value <= 0 || analysis_filling || !stmt) return rc;
+    const char *sql = sc_sql_skip_ws_and_comments(rbx_statement_sql(stmt));
+    if (sql && sc_sql_istarts_with_n(sql, -1, "SELECT", 6) && (sc_shadow_analysis_bound(sql) || sc_rbx_analysis_bound(sql))) {
+        void *db = rbx_statement_db(stmt);
+        const char *drive = sc_rbs_drive(&rbx_sqlite, db);
+        if (drive) rbs_fill(db, drive, value, 1);
+    }
+    return rc;
+}
+
+// sqlite3_bind_text is "bti c; sxtw x3, w3; mov w5, #1; b bindText": its branch cannot move to a trampoline, so the
+// original is that call written out.
+static int (*rbs_bind_text_common)(void *, int, const char *, int64_t, void (*)(void *), unsigned char);
+static int rbs_bind_text_stock(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
+    return rbs_bind_text_common(stmt, i, text, n, dtor, 1);
+}
+
+// The drive half only: a streamed Pro DJ Link row and a streamed track's stored overview are filled on armhf alone.
+static void install_rekordbox_analysis(uintptr_t base, size_t page) {
+    static const uint32_t bind_code[] = {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29, x30, [sp, #-48]!; mov x29, sp; stp x19, x20, [sp, #16]
+    static const uint32_t text_code[] = {0xd503245f, 0x93407c63, 0x52800025};
+    static const uint32_t handle_code[] = {0xd503245f, 0xb4000060, 0xf9400000, 0xd65f03c0}, sql_code[] = {0xd503245f, 0xb4000060, 0xf9408000, 0xd65f03c0};
+    if (!hf_on(HF_RB_BRIDGE) || !build->sqlite_api) return;
+    const uint64_t *api = (const void *)(base + build->sqlite_api);
+    if (api[55] != base + build->sqlite_exec || memcmp((const void *)api[5], bind_code, sizeof bind_code) ||
+        memcmp((const void *)api[10], text_code, sizeof text_code) || memcmp((const void *)api[49], handle_code, sizeof handle_code) ||
+        memcmp((const void *)api[153], sql_code, sizeof sql_code) || !a64_branch_target(api[10] + 12)) return;
+    rbx_sqlite.exec = (sqlite_exec_fn)(base + build->sqlite_exec);
+    rbx_sqlite.filename = (const char *(*)(void *, const char *))api[180];
+    rbx_sqlite.db_readonly = (int (*)(void *, const char *))api[181];
+    rbx_statement_db = (void *(*)(void *))api[49];
+    rbx_statement_sql = (const char *(*)(void *))api[153];
+    rbs_bind_text_common = (int (*)(void *, int, const char *, int64_t, void (*)(void *), unsigned char))a64_branch_target(api[10] + 12);
+    rbx_bind_text_original = rbs_bind_text_stock;
+    rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(api[5], page);
+    if (!rbx_bind_original) return;
+    sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
+    redirect_function(HF_RB_BRIDGE, api[5], rbs_bind, page);
+    redirect_function(HF_RB_BRIDGE, api[10], rbx_bind_text, page);
+    sc_rbs_enabled = 1;
+    fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+}
 #else
 // Target of an unconditional ARM B at "at", or 0.
 static uintptr_t arm_branch_target(uintptr_t at) {
@@ -12057,18 +12149,9 @@ A32_ONLY static void install_rekordbox_rows(uintptr_t base, size_t page) {
 // Any other statement costs a compare and nothing else. A drive's load goes to the stage fill
 // (rekordbox_stage.h, feature rb-bridge): a rekordbox stick's row the bridge has staged data for.
 typedef int (*sqlite_prepare_fn)(void *, const char *, int, unsigned, void *, void **, const char **);
-typedef int (*sqlite_bind_int64_fn)(void *, int, long long);
-typedef int (*sqlite_bind_text_fn)(void *, int, const char *, int, void (*)(void *));
 static sqlite_prepare_fn rbx_prepare_original;
-static sqlite_bind_int64_fn rbx_bind_original;
-static sqlite_bind_text_fn rbx_bind_text_original;
-static const char *(*rbx_statement_sql)(void *);
-static void *(*rbx_statement_db)(void *);
-static struct sc_rbx_sqlite rbx_sqlite;
 static struct sc_stream_ov_sqlite stream_ov_sqlite;
 static int rbx_bind_installed;
-static int sc_rbs_enabled; // rb-bridge is on: a drive's load goes to the stage fill
-static __thread int analysis_filling;
 static int shadow_analysis_enabled;
 static void shadow_fill(void *db, long long id);
 
@@ -12141,22 +12224,6 @@ static void stream_ov_fill(void *db, long long track) {
         fprintf(stderr, "engine-ui-hook: stream overview for track %lld: %s\n", track, result);
 }
 
-static void rbs_fill(void *db, const char *main, long long track, int allow_ondemand) {
-    analysis_filling = 1;
-    const char *result = allow_ondemand ? sc_rbs_fill_perf(&rbx_sqlite, db, main, track)
-                                        : sc_rbs_fill_track(&rbx_sqlite, db, main, track);
-    analysis_filling = 0;
-    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
-}
-
-static void rbs_fill_path(void *db, const char *main, const char *path, int n) {
-    long long track = 0;
-    analysis_filling = 1;
-    const char *result = sc_rbs_fill_path(&rbx_sqlite, db, main, path, n, &track);
-    analysis_filling = 0;
-    if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
-}
-
 static int rbx_prepare(void *db, const char *sql, int n, unsigned flags, void *old, void **stmt, const char **tail) {
     sc_rbb_bump_prep_epoch();
     if (!analysis_filling && sql) {
@@ -12203,28 +12270,7 @@ static int rbx_bind(void *stmt, int i, long long value) {
     return rc;
 }
 
-static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
-    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
-        const char *sql = rbx_statement_sql(stmt);
-        const char *s = sc_sql_skip_ws_and_comments(sql);
-        if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
-            (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-')) {
-            const char *after = sc_sql_skip_ws_and_comments(s + 6);
-            if (after && sc_sql_istarts_with_n(after, -1, "t.", 2)) {
-                const int max_i = sc_rbs_path_bound(s);
-                if (max_i && i <= max_i) {
-                    void *db = rbx_statement_db(stmt);
-                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
-                    if (drive) rbs_fill_path(db, drive, text, n);
-                }
-            }
-        }
-    }
-    return rbx_bind_text_original(stmt, i, text, n, dtor);
-}
-
-AZ04_EXEMPT("Batch 2: rekordbox analysis and armhf-only stream overview stored-row fallback awaiting AZ04 RE")
-A32_ONLY static void install_rekordbox_analysis(uintptr_t base, size_t page) {
+static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     const int gateway = hf_on(HF_GATEWAY);
     const int shadow = hf_on(HF_FOUR_DECK) && !strcmp(build->name, "5.4.0") && player_board();
     const int stage = hf_on(HF_RB_BRIDGE);

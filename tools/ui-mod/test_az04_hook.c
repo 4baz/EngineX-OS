@@ -1674,6 +1674,98 @@ static void test_output_eq_az04(void) {
     puts("AZ04 Output EQ: Main pair only on JP24 and RMZ2, Booth never, off = bit-exact: PASS");
 }
 
+// The row fill of a rekordbox stick's load (install_rekordbox_analysis) on the real image: SQLite's bind functions are
+// found in Engine's own API table and redirected, only Engine's two track reads ask for the drive, and the original call
+// still gets every argument. A changed entry, or rb-bridge switched off, patches nothing.
+static const char *rbs_test_sql, *rbs_test_main;
+static int rbs_test_drives, rbs_test_binds;
+static void *rbs_test_args[4];
+static const char *rbs_test_statement(void *stmt) { return assert(stmt), rbs_test_sql; }
+static void *rbs_test_db(void *stmt) { return stmt; }
+static const char *rbs_test_file(void *db, const char *name) { return assert(db && !strcmp(name, "main")), rbs_test_drives++, rbs_test_main; }
+static int rbs_test_bind(void *stmt, int i, long long value) { return assert(stmt && i && value), rbs_test_binds++, 0; }
+static int rbs_test_text(void *stmt, int i, const char *text, int64_t n, void (*dtor)(void *), unsigned char enc) {
+    assert(enc == 1 && i == 1 && n == -1);
+    rbs_test_args[0] = stmt, rbs_test_args[1] = (void *)text, rbs_test_args[2] = (void *)dtor;
+    return 7;
+}
+
+static void test_rekordbox_analysis_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *image = map_image(filename, &len);
+    select_elf_build(image);
+    const uintptr_t base = (uintptr_t)image;
+    uint64_t *api = (uint64_t *)(image + build->sqlite_api);
+    // What the loader does to the table: its RELATIVE relocations.
+    const ElfW(Ehdr) *eh = (const void *)image;
+    const ElfW(Shdr) *sh = (const void *)(image + eh->e_shoff);
+    int slots = 0;
+    for (int i = 0; i < eh->e_shnum; i++) {
+        if (sh[i].sh_type != SHT_RELA) continue;
+        const ElfW(Rela) *r = (const void *)(image + sh[i].sh_offset);
+        for (size_t k = 0; k < sh[i].sh_size / sizeof *r; k++)
+            if (ELF64_R_TYPE(r[k].r_info) == R_AARCH64_RELATIVE && r[k].r_offset >= build->sqlite_api && r[k].r_offset < build->sqlite_api + 8 * 200)
+                api[(r[k].r_offset - build->sqlite_api) / 8] = base + (uint64_t)r[k].r_addend, slots++;
+    }
+    assert(slots > 150 && api[55] == base + build->sqlite_exec);
+    const uint64_t bind = api[5], text = api[10];
+    uchar was[2][16];
+    memcpy(was[0], (void *)bind, 16), memcpy(was[1], (void *)text, 16);
+
+    // Any of the four functions with other instructions: nothing is patched.
+    const uint64_t at[] = {bind, text, api[49], api[153], text + 12};
+    for (int k = 0; k < 5; k++) {
+        ((uchar *)at[k])[k == 4 ? 3 : 0] ^= k == 4 ? 0x80 : 1; // the last one: no branch to the common function
+        install_rekordbox_analysis(base, page);
+        assert(!sc_rbs_enabled && !rbx_bind_original);
+        ((uchar *)at[k])[k == 4 ? 3 : 0] ^= k == 4 ? 0x80 : 1;
+        assert(!memcmp(was[0], (void *)bind, 16) && !memcmp(was[1], (void *)text, 16));
+    }
+    char off[] = "/tmp/rbs-off-XXXXXX";
+    int fd = mkstemp(off);
+    assert(fd >= 0 && write(fd, "rb-bridge\n", 10) == 10 && !close(fd));
+    const char *saved_hf = hf_path;
+    hf_path = off, hf_reload();
+    install_rekordbox_analysis(base, page);
+    assert(!sc_rbs_enabled && !memcmp(was[0], (void *)bind, 16) && !memcmp(was[1], (void *)text, 16));
+    hf_path = saved_hf, hf_reload();
+    unlink(off);
+
+    install_rekordbox_analysis(base, page);
+    assert(sc_rbs_enabled && rbx_bind_original && rbx_bind_text_original == rbs_bind_text_stock);
+    const uint32_t *b = (const void *)bind, *t = (const void *)text, *tramp = (const void *)rbx_bind_original;
+    assert(b[0] == 0x58000050 && b[1] == 0xd61f0200 && quad(&b[2]) == (uintptr_t)rbs_bind);
+    assert(t[0] == 0x58000050 && t[1] == 0xd61f0200 && quad(&t[2]) == (uintptr_t)rbx_bind_text);
+    assert(!memcmp(tramp, was[0], 16) && quad(&tramp[6]) == bind + 16);
+    assert((uintptr_t)rbx_statement_db == api[49] && (uintptr_t)rbx_statement_sql == api[153]);
+    assert((uintptr_t)rbx_sqlite.filename == api[180] && (uintptr_t)rbx_sqlite.db_readonly == api[181]);
+
+    // Which statements look for a rekordbox drive.
+    rbx_bind_original = rbs_test_bind, rbs_bind_text_common = rbs_test_text;
+    rbx_statement_sql = rbs_test_statement, rbx_statement_db = rbs_test_db, rbx_sqlite.filename = rbs_test_file;
+    rbs_test_main = "/data/internal/m.db"; // not a drive: the row is left alone
+    static const struct { const char *sql; int asks; } reads[] = {
+        {SC_SHADOW_TRACK_READ "t.isAnalyzed FROM Track AS t WHERE t.id = ?", 1},
+        {SC_RBX_ANALYSIS_SELECT "?", 1},
+        {"SELECT t.id FROM Track AS t WHERE t.id = ?", 0},
+        {"UPDATE Track SET isAnalyzed = 1 WHERE id = ?", 0},
+        {SC_RBX_ANALYSIS_SELECT "? AND 1", 0},
+    };
+    for (size_t k = 0; k < sizeof reads / sizeof *reads; k++) {
+        rbs_test_sql = reads[k].sql, rbs_test_drives = rbs_test_binds = 0;
+        assert(!rbs_bind(image, 1, 42) && rbs_test_binds == 1 && rbs_test_drives == reads[k].asks);
+        assert(!rbs_bind(image, 2, 42) && rbs_test_drives == reads[k].asks); // another parameter
+    }
+    rbs_test_sql = reads[0].sql, rbs_test_drives = 0, analysis_filling = 1; // the fill's own statements
+    assert(!rbs_bind(image, 1, 42) && !rbs_test_drives);
+    analysis_filling = 0;
+    assert(rbx_bind_text(image, 1, "../Contents/a.mp3", -1, free) == 7);
+    assert(rbs_test_args[0] == image && !strcmp(rbs_test_args[1], "../Contents/a.mp3") && rbs_test_args[2] == (void *)free);
+    sc_rbs_enabled = 0, rbx_bind_original = NULL, rbx_bind_text_original = NULL;
+    munmap(image, len);
+    puts("AZ04 rekordbox row fill: bind hooks installed on the real Engine, changed code or rb-bridge off refused: PASS");
+}
+
 #include "test_rekordbox_file.h"
 #include "test_rekordbox_wave.h"
 
@@ -1692,7 +1784,7 @@ int main(int argc, char **argv) {
     rbw_setup();
     test_rekordbox_guard();
     test_rekordbox_wave();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_analysis_az04(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;
