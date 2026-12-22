@@ -415,17 +415,7 @@ def start_side_custom(side: str, src_dir: Path, extra_args: str = "", extra_env:
         raise RuntimeError(f"stream-sync on {side} failed to listen")
 
     eng_log = open(sdir / "logs/engine.log", "w")
-    eng_cmd = (
-        "exec /usr/bin/env "
-        "HOME=/tmp/home "
-        "LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib "
-        "LD_PRELOAD=/tmp/alsa-null-fixture.so:/etc/enginex/libengine-ui-hook.so "
-        "SBX_CARD=JP07 SBX_OUT=4 SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
-        "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms "
-        "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 "
-        "QML_DISABLE_DISK_CACHE=1 QML_XHR_ALLOW_FILE_READ=1 MALLOC_ARENA_MAX=1 "
-        f"{extra_env} /usr/Engine/Engine -d0 {extra_args}"
-    )
+    eng_cmd = twin.engine_command(sdir, extra_env, extra_args)
     proc_eng = subprocess.Popen(twin.ns_chroot_cmd(side, eng_cmd), stdout=eng_log, stderr=subprocess.STDOUT)
     (sdir / "engine.pid").write_text(str(proc_eng.pid))
 

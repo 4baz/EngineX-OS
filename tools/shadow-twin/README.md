@@ -103,3 +103,16 @@ tools/shadow-twin/shadow-twin.sh ping -c 50
 # 9. Stop sandbox and clean up all mounts, namespaces, worktrees, and scratch files
 tools/shadow-twin/shadow-twin.sh down --clean
 ```
+
+---
+
+## 4. A rekordbox track is never analysed again (`check_rb_no_reanalysis.py`)
+
+One player with rekordbox sticks it builds itself (`rb_stick.py`: audio, `export.pdb`, `.DAT` / `.EXT` / `.2EX` on FAT32, exFAT or HFS+), loads from the track list as a DJ does. It fails when Engine analyses a track rekordbox has analysed, cannot load one, or calculates a large waveform the stick has.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --groups why,styles --seconds 20   # as tools/dev/integrate.sh runs it
+SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --full                             # the whole matrix
+```
+
+`SHADOW_TWIN_BOARD` selects another model: `JP13`, `JP21` (SC LIVE 4), `JP24` (PRIME 4 G2, 64-bit) or `RMZ2` (SYSTEM ONE, 64-bit); `JP07` is the default. The second-generation models draw offscreen, so there are no screenshots of them.
