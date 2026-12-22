@@ -17759,6 +17759,59 @@ def edits(dev: bool):
         # Nothing here can repair a drive; one that does not mount stays off the list.
         ROOT + "Items/MessageBoxes/UnsupportedStorageDeviceDetectedMessageBox.qml": [(
             "function onUnsupportedStorageDeviceDetected(name) {\n", "function onUnsupportedStorageDeviceDetected(name) {\n			return\n")],
+        # A preview is opened on the screen thread, an MP3 read there to its last byte: a slow or busy stick froze the deck, and a
+        # second tap made meanwhile stopped the preview before its first sound. stream-sync reads the file first, the row's
+        # headphones light up at once, and stock's own start follows when the bytes are in memory. Without stream-sync (or for a
+        # streamed track) it is stock's start straight away. What stops a preview in stock also ends the waiting.
+        ROOT + "Items/PreviewButton/PreviewButton.qml": [
+            ("import QtQuick 2.0\n", "import QtQuick 2.12\n"),  # Connections.enabled; the row's other files import it too
+            (
+                "        if (row.isSelectedRow) {\n            previewController.togglePreview()\n        }\n    }\n",
+                "        if (row.isSelectedRow) scToggle()\n    }\n\n"
+                "    property var scRead: null // the request that brings the track into memory\n"
+                "    property real scDeafUntil: 0\n"
+                "    readonly property bool scWanted: visible && row.isCurrentRow && row.isSelectedRow && !trackList.songEditMode\n"
+                "    onScWantedChanged: if (!scWanted) scForget()\n"
+                "    Component.onDestruction: scForget()\n"
+                "    Connections {\n"
+                "        target: root\n"
+                "        enabled: trackList.stopPreviewingOnOverlayChanged\n"
+                "        function onCurrentOverlayChanged() { scForget() }\n"
+                "    }\n"
+                "    function scForget() {\n"
+                "        const x = scRead\n"
+                "        scRead = null\n"
+                "        if (x) x.abort()\n"
+                "    }\n"
+                "    function scFile() {\n"
+                "        const p = String(row.absolutePath || \"\")\n"
+                "        if (p.indexOf(\"file:///\") !== 0) return p.charAt(0) === \"/\" ? p : \"\"\n"
+                "        try { return decodeURIComponent(p.slice(7)) } catch (e) { return p.slice(7) }\n"
+                "    }\n"
+                "    function scToggle() {\n"
+                "        if (scRead) return // on its way: a second tap is an impatient one, not a stop\n"
+                "        const file = scFile(), asked = Date.now()\n"
+                "        if (asked < scDeafUntil) return // so is one that lands just as a long awaited sound begins\n"
+                "        if (!file || previewController.currentPath) {\n"
+                "            previewController.togglePreview()\n"
+                "            return\n"
+                "        }\n"
+                "        const x = new XMLHttpRequest()\n"
+                "        scRead = x\n"
+                "        x.onreadystatechange = function () {\n"
+                "            if (x.readyState !== XMLHttpRequest.DONE || scRead !== x) return\n"
+                "            scRead = null\n"
+                "            if (!scWanted || scFile() !== file || previewController.currentPath) return\n"
+                "            previewController.togglePreview()\n"
+                "            if (Date.now() - asked > 300) scDeafUntil = Date.now() + 300\n"
+                "        }\n"
+                "        x.open(\"POST\", \"http://127.0.0.1:8080/v1/enginex/preview/read\")\n"
+                "        x.setRequestHeader(\"Content-Type\", \"application/json\")\n"
+                "        x.send(JSON.stringify({ path: file }))\n"
+                "    }\n",
+            ),
+            ("        color: isListening ? Style.active01Color", "        color: isListening || scRead ? Style.active01Color"),
+        ],
         # Stock PerformanceViewNoLibraryState swapped right/left relative to the
         # other four PerformanceView*State files (BrowseEncoderJoystick buttons).
         ROOT + "StateNodes/States/PerformanceViewNoLibraryState.qml": [
