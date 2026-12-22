@@ -9370,8 +9370,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     }
     phono_read_initial_settings();
     dp_read_initial_setting();
+    (void)next_symbol(&dp_fdatasync_cache, "fdatasync");
     if (hf_on(HF_DRIVE_PROTECT)) {
-        (void)next_symbol(&dp_fdatasync_cache, "fdatasync");
         (void)next_symbol(&dp_statvfs_cache, "statvfs");
         (void)next_symbol(&dp_statvfs64_cache, "statvfs64");
     }
@@ -12751,6 +12751,19 @@ static int sqlite_path_has_internal_prefix(const char *resolved) {
     return 0;
 }
 
+// fsm.db, the folders of the Files view opened so far, in the internal memory. The known Engines delete it at every start (before a new one
+// goes into engine_builds: strace -e trace=unlink,unlinkat must still show it) and fill it again, two transactions a track: nothing in it
+// has to survive a power cut. Written out to the memory every time, a folder of 600 tracks stood empty for a minute at its first
+// opening (#508).
+static int folder_list_fd(int fd) {
+    char link[32], path[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    const ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n <= 0) return 0;
+    path[n] = 0;
+    return !strcmp(sqlite_basename_ptr(path), "fsm.db") && sqlite_path_has_internal_prefix(path);
+}
+
 static int sqlite_sysfs_leaf_is_fixed_internal(const char *disk_dir) {
     if (!disk_dir || !disk_dir[0] || strstr(disk_dir, "/usb") != NULL) return 0;
     const char *base = sqlite_basename_ptr(disk_dir);
@@ -15897,11 +15910,16 @@ OPEN_WRAPPER(hook_open64, O_LARGEFILE)
 OPENAT_WRAPPER(hook_openat, 0)
 OPENAT_WRAPPER(hook_openat64, O_LARGEFILE)
 
-// Drive Removal Protection (drive_protect.h). Off, or in any other process: the real call, untouched.
-// FileCachingThread's fdatasync every 2 MiB on its throw-away copy returns at once.
+// Two throw-away files of Engine are not written out to the memory at once: FileCachingThread's copy of a track, every 2 MiB (Drive
+// Removal Protection, drive_protect.h), and the folder list, every transaction (folder_list_fd). Any other file, feature off, or in
+// any other process: the real call, untouched. synchronous=OFF is no way to do this for a database: Engine's own file layer hands the
+// end of a write to the system only when SQLite asks for a sync, and Engine's other connection to the file then reads half a
+// transaction ("database disk image is malformed", and no folder lists until a restart).
 HF_INTERPOSE(HF_DRIVE_PROTECT)
+HF_INTERPOSE(HF_SQLITE_TUNING)
 int fdatasync(int fd) {
     if (dp_active() && sc_dp_is_temp_copy_fd(fd)) return 0;
+    if (build && is_engine() && hf_on(HF_SQLITE_TUNING) && folder_list_fd(fd)) return 0;
     int (*real)(int) = next_symbol(&dp_fdatasync_cache, "fdatasync");
     return real ? real(fd) : (int)syscall(SYS_fdatasync, fd);
 }

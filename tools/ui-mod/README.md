@@ -216,7 +216,10 @@ prologues contain no PC-relative instructions. The original functions still
 receive their filename/output pointer/flags/VFS arguments. Telemetry filenames
 containing `posthog.db` or `events.db` become `:memory:`. Successful ordinary
 opens receive `synchronous=NORMAL`, `temp_store=MEMORY`, `cache_size=-8000` through
-the internal exec function. Failed opens preserve their original result and do
+the internal exec function. `fsm.db`, the folders of the Files view opened so far, is a scratch file: Engine deletes it at every
+start and fills it with two transactions a track. The hook's `fdatasync` returns at once for it (#508), its settings are the same
+as of the others: with `synchronous=OFF` Engine's own file layer (its xWrite buffers, its xSync hands the rest over) leaves the end
+of a transaction behind, and Engine's second connection reports a malformed database. Failed opens preserve their original result and do
 not run PRAGMA. `:memory:` connections do not run the tuning SQL. `open16` is not
 intercepted.
 
