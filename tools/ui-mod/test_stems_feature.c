@@ -2425,7 +2425,11 @@ static void mock_qevent_dtor(void *ev) { (void)ev; }
 static int mock_qevent_reg(int hint) { (void)hint; return mock_aq_reg_type; }
 static void *mock_op_new(size_t n) { return malloc(n); }
 static const void *mock_aq_meta_orig(void *self) { (void)self; return NULL; }
-static void *mock_aq_dtor_orig(void *self) { mock_aq_orig_dtors++; return self; }
+static void *mock_aq_dtor_orig(void *self) {
+    shadow_analysis_queue_meta(self); // a disconnect or cast in there asks for the meta object: still ours, and too late to be kept
+    mock_aq_orig_dtors++;
+    return self;
+}
 static int mock_aq_event_orig(void *self, void *ev) { (void)self; (void)ev; mock_aq_orig_events++; return 0; }
 static void mock_aq_connect_orig(void *self, const void *sig) { (void)self; (void)sig; mock_aq_orig_connects++; }
 static void mock_aq_add_tracks(void *self, const struct sc_qlist_i64 *ids, int action) {
@@ -2556,6 +2560,10 @@ static void test_shadow_regrid_native(const char *build_name, const char *off, i
         assert(shadow_analysis_queue == NULL);
         assert(!shadow_regrid_handle_dgram(dgram, strlen(dgram)));
         assert(mock_aq_post_count == 1);
+        // A new queue at the same address is a new queue.
+        shadow_analysis_queue_connect(fake_aq, NULL);
+        assert(shadow_analysis_queue == fake_aq);
+        assert(shadow_analysis_queue_dtor_d0(fake_aq) == fake_aq && shadow_analysis_queue == NULL);
         assert(!unlink(marker) && !unlink(perf));
         if (shadow_regrid_sock_fd >= 0) { close(shadow_regrid_sock_fd); shadow_regrid_sock_fd = -1; }
         assert(!unlink(sock));

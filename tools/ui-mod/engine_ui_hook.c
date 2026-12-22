@@ -12974,6 +12974,7 @@ struct sc_qlist_i64 { void *d; const int64_t *ptr; int32_t size; };
 static const char *shadow_regrid_sock_path = SHADOW_REGRID_SOCK_PATH;
 static pthread_mutex_t shadow_regrid_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *shadow_analysis_queue;
+static void *shadow_analysis_queue_dying; // in its destructor, where its metaObject() must not make it the queue again
 static int64_t shadow_regrid_ids[16];
 static int shadow_regrid_count;
 static int shadow_regrid_posted;
@@ -13254,7 +13255,7 @@ static int64_t stream_ov_lookup_track_id(const char *canon, int64_t fallback) {
 static void shadow_analysis_queue_capture(void *self) {
     if (!self || __atomic_load_n(&shadow_analysis_queue, __ATOMIC_ACQUIRE) == self) return;
     pthread_mutex_lock(&shadow_regrid_mu);
-    if (!shadow_analysis_queue) {
+    if (!shadow_analysis_queue && self != shadow_analysis_queue_dying) {
         __atomic_store_n(&shadow_analysis_queue, self, __ATOMIC_RELEASE);
         fprintf(stderr, "engine-ui-hook: shadow regrid captured AnalysisQueue\n");
     }
@@ -13263,6 +13264,7 @@ static void shadow_analysis_queue_capture(void *self) {
 
 static void shadow_analysis_queue_clear(void *self) {
     pthread_mutex_lock(&shadow_regrid_mu);
+    shadow_analysis_queue_dying = self;
     if (shadow_analysis_queue == self) {
         __atomic_store_n(&shadow_analysis_queue, NULL, __ATOMIC_RELEASE);
         shadow_regrid_count = 0;
@@ -13281,14 +13283,25 @@ static void shadow_analysis_queue_connect(void *self, const void *sig) {
     shadow_queue_connect_original(self, sig);
 }
 
+// Its address may be given to the next object now.
+static void shadow_analysis_queue_gone(void) {
+    pthread_mutex_lock(&shadow_regrid_mu);
+    shadow_analysis_queue_dying = NULL;
+    pthread_mutex_unlock(&shadow_regrid_mu);
+}
+
 static void *shadow_analysis_queue_dtor_d1(void *self) {
     shadow_analysis_queue_clear(self);
-    return shadow_queue_dtor_d1_original(self);
+    void *ret = shadow_queue_dtor_d1_original(self);
+    shadow_analysis_queue_gone();
+    return ret;
 }
 
 static void *shadow_analysis_queue_dtor_d0(void *self) {
     shadow_analysis_queue_clear(self);
-    return shadow_queue_dtor_d0_original(self);
+    void *ret = shadow_queue_dtor_d0_original(self);
+    shadow_analysis_queue_gone();
+    return ret;
 }
 
 static int shadow_analysis_queue_event(void *self, void *ev) {
