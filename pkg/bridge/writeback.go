@@ -538,17 +538,34 @@ func (s *CueSession) add(rows map[string]noted) {
 	maps.Copy(s.rows, rows)
 }
 
-// take returns what the session kept, with rows over it, and forgets it.
+// take returns what the session kept, with rows over it, and forgets it. Only the rows that owe cues stay: the snapshot has no
+// edit time for them, and without one every pass would read rekordbox's library for them again.
 func (s *CueSession) take(rows map[string]noted) map[string]noted {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.rows
 	s.rows = nil
 	if out == nil {
-		return rows
+		out = rows
+	} else {
+		maps.Copy(out, rows)
 	}
-	maps.Copy(out, rows)
+	for key, n := range out {
+		if n.cuesOwed {
+			if s.rows == nil {
+				s.rows = map[string]noted{}
+			}
+			s.rows[key] = n
+		}
+	}
 	return out
+}
+
+// owes reports that the row was compared in this session and owes cues.
+func (s *CueSession) owes(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rows[key].cuesOwed
 }
 
 // State is the import stamp used by the write-back gate.
@@ -1305,6 +1322,11 @@ func (p *cuePlanner) base(ctx context.Context, row dbCandidate) (cueBase, error)
 	if t := row.track; len(t.FastCues) > 0 || len(t.FastLoops) > 0 {
 		if deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, t.FastCues, t.FastLoops, int64(t.FastActive)); err == nil {
 			b.fast = deck
+			for s, c := range b.fast.HotCues {
+				if c != nil && c.Samples < enginedb.EngineLoadShift {
+					b.fast.HotCues[s] = nil // Engine's correction moves it before the track's start: the pad was empty from the load on
+				}
+			}
 		}
 	}
 	return b, nil
@@ -1317,6 +1339,9 @@ func (p *cuePlanner) engineGrid(ctx context.Context, row dbCandidate) (bool, err
 		return false, nil
 	}
 	res, err := NewOnDemandBuilder().Build(ctx, OnDemandRequest{Mount: p.r.FullPath(""), EnginePath: "../" + row.track.Rel, EngineID: row.engineID, EngineKey: -1})
+	if errors.Is(err, ErrOnDemandDegraded) {
+		return true, nil // rekordbox has no grid for the track, now and at the next pass
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1360,7 +1385,8 @@ func (p *cuePlanner) missingCues(ctx context.Context, analysisPath string, one [
 				if c.Loop && c.EndMS > c.TimeMS {
 					loops++
 				}
-				if s := int(c.HotCue) - 1; s >= 0 && s < 8 && deck.HotCues[s] == nil && deck.Loops[s] == nil && fast.HotCues[s] == nil && fast.Loops[s] == nil {
+				// The loop slot of that number says nothing: a hot loop has its pad as well, and memory loops take the first free slots.
+				if s := int(c.HotCue) - 1; s >= 0 && s < 8 && deck.HotCues[s] == nil && fast.HotCues[s] == nil {
 					return true
 				}
 			}
@@ -1575,7 +1601,7 @@ func appendCandidateRow(c dbCandidate, filled map[string]filledStageRow, out *ca
 	c.metaDigest = enginedb.MetadataDigest(c.metadata.Genre, c.metadata.Comment, c.metadata.Label)
 	if c.cuesOwed && c.track.WriteBackPending == 0 && len(c.track.MetaDigest) > 0 && bytes.Equal(c.track.MetaDigest, c.metaDigest) {
 		if !c.track.CuesOwed {
-			out.insync[c.key], out.needSaveSynced = noted{cuesOwed: true}, true
+			out.insync[c.key], out.needSaveSynced = noted{edit: c.now.edit, cuesOwed: true}, true
 		}
 		if !hasDeckCues(c) {
 			return // nothing of it to compare
@@ -1763,7 +1789,7 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 		filtered := make([]int64, 0, len(unsettledIDs))
 		for _, id := range unsettledIDs {
 			tr := byID[id]
-			if tr == nil || tr.Native || tr.Synced != nil || dirtySet[id] || opts.Session.has(tr.Key, tr.Edit) {
+			if tr == nil || tr.Native || tr.Synced != nil || dirtySet[id] || opts.Session.has(tr.Key, tr.Edit) || opts.Session.owes(tr.Key) {
 				continue
 			}
 			filtered = append(filtered, id)
@@ -2157,7 +2183,7 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 		merge := mergeEngineCuesWithBaseline
 		if owed {
 			merge, needsCue, needsGrid = addDeckCues, hasDeckCues(row), false
-			rows[i].now = noted{cuesOwed: true, metaDigest: row.metaDigest}
+			rows[i].now = noted{edit: row.now.edit, cuesOwed: true, metaDigest: row.metaDigest}
 		} else if row.track.CuesKept {
 			merge, needsCue = addDeckCues, needsCueRead(row)
 		}
@@ -2180,6 +2206,11 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 			if needsCue {
 				if deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.quickCues, row.loops, row.activeLoops); err == nil {
 					parsedDeck, parsedDeckOK = deck, true
+					if owed || row.track.CuesKept {
+						dropInsertCues(&deck, row, change.refs[rbstate.OneLibrary])
+					} else {
+						placeInsertCues(&deck, row, offset)
+					}
 					var anlzExists [3]bool
 					hasANLZCues := false
 					if base, baseOK := anlzBase(primary.AnalysisPath); baseOK {
@@ -2190,6 +2221,8 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 								if len(cues) > 0 {
 									hasANLZCues = true
 								}
+							} else if _, there := resolveANLZVariant(resolver, base, ext); there && i < 2 && (owed || row.track.CuesKept) {
+								deck.QuickCuesUnknown, deck.LoopsUnknown = true, true // what rekordbox has in it is not known: nothing is added beside it
 							}
 						}
 						if missingCueSibling(base, row.track.Built.ANLZ, anlzExists) {
@@ -3509,9 +3542,10 @@ func buildCueColorEdits(row dbCandidate, deck enginedb.DeckCues, offset float64,
 	if !haveBase {
 		return out
 	}
+	noColour := [4]byte{255, 0, 0, 0} // what the import gives a named cue rekordbox has no colour for; no DJ can choose it
 	for s := 0; s < 8; s++ {
 		hc, lp := deck.HotCues[s], deck.Loops[s]
-		if !deck.QuickCuesUnknown && hc != nil && hc.Color != ([4]byte{}) && hasHot[s] && !sameDeckCueColor(baseHot[s], hc.Color) {
+		if !deck.QuickCuesUnknown && hc != nil && hc.Color != ([4]byte{}) && canonicalCueRGB(hc.Color) != noColour && hasHot[s] && !sameDeckCueColor(baseHot[s], hc.Color) {
 			out.hot[s] = true
 		}
 		if !deck.LoopsUnknown && lp != nil {
@@ -3523,7 +3557,7 @@ func buildCueColorEdits(row dbCandidate, deck enginedb.DeckCues, offset float64,
 			if !ok {
 				baseRGB, ok = baseHot[s], hasHot[s]
 			}
-			if rgb != ([4]byte{}) && ok && !sameDeckCueColor(baseRGB, rgb) {
+			if rgb != ([4]byte{}) && canonicalCueRGB(rgb) != noColour && ok && !sameDeckCueColor(baseRGB, rgb) {
 				out.loop[s] = true
 			}
 		}
@@ -3572,21 +3606,72 @@ func mergeEngineCues(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float6
 	return mergeEngineCuesWithBaseline(orig, deck, offset, legacy, cueColorEdits{})
 }
 
+// dropInsertCues takes out of deck what is not the DJ's: the cues and loops the row still has from the insert. They stand where
+// the insert put them, which knows no encoder delay and sometimes not the file's rate, or where Engine moved them when it
+// loaded the track: beside rekordbox's own they look like new ones. Only the samples say it, so nothing is converted here. one
+// is the track in the OneLibrary, the only library with cues: it gives the insert's cues where the snapshot has no note of them.
+func dropInsertCues(deck *enginedb.DeckCues, row dbCandidate, one rekordbox.Track) {
+	base := enginedb.FastBaseData{Cues: row.track.FastCues, Loops: row.track.FastLoops, Active: row.track.FastActive}
+	if !row.track.FastKnown {
+		base = enginedb.FastBaseForTrack(one)
+	}
+	fast, err := enginedb.ParseDeckCuesAndLoops(row.trackData, base.Cues, base.Loops, int64(base.Active))
+	if err != nil { // what the insert put there cannot be told: nothing of the row is taken for the DJ's
+		deck.QuickCuesUnknown, deck.LoopsUnknown = true, true
+		return
+	}
+	for s := range deck.HotCues {
+		if f, c := fast.HotCues[s], deck.HotCues[s]; f != nil && c != nil && enginedb.AtInsertPlace(f.Samples, c.Samples) {
+			deck.HotCues[s] = nil
+		}
+		if f, l := fast.Loops[s], deck.Loops[s]; f != nil && l != nil && enginedb.AtInsertPlace(f.StartSamples, l.StartSamples) && enginedb.AtInsertPlace(f.EndSamples, l.EndSamples) {
+			deck.Loops[s] = nil
+		}
+	}
+}
+
+// placeInsertCues puts the cues and loops a row still has from the insert where they belong in this file. They stand without
+// its encoder delay, or where Engine moved them: an edit of another cue would move them all by the difference.
+func placeInsertCues(deck *enginedb.DeckCues, row dbCandidate, offset float64) {
+	fast, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.track.FastCues, row.track.FastLoops, int64(row.track.FastActive))
+	if err != nil {
+		return
+	}
+	rate := 44100.0 // of the insert (mergeFastCues)
+	if sr := row.track.SampleRate; sr >= 8000 && sr <= 384000 {
+		rate = float64(sr)
+	}
+	place := func(samples float64) float64 { return max(samples*deck.SampleRate/rate-offset, 0) }
+	for s := range deck.HotCues {
+		if f, c := fast.HotCues[s], deck.HotCues[s]; f != nil && c != nil && enginedb.AtInsertPlace(f.Samples, c.Samples) {
+			c := *c
+			c.Samples = place(f.Samples)
+			deck.HotCues[s] = &c
+		}
+		if f, l := fast.Loops[s], deck.Loops[s]; f != nil && l != nil && enginedb.AtInsertPlace(f.StartSamples, l.StartSamples) && enginedb.AtInsertPlace(f.EndSamples, l.EndSamples) {
+			l := *l
+			l.StartSamples, l.EndSamples = place(f.StartSamples), place(f.EndSamples)
+			deck.Loops[s] = &l
+		}
+	}
+}
+
 // addDeckCues is orig with the deck's cues that go beside them: a hot cue on a pad rekordbox has nothing on, in none of its
 // files, and a loop it does not have. For a row that never held all of rekordbox's cues: what it lacks says nothing, and
-// where both have something, rekordbox's stays.
+// where both have something, rekordbox's stays. A loop that is not further from one of rekordbox's than an encoder delay
+// cannot be told from it: it is not added.
 func addDeckCues(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits, cueSources ...[]rekordbox.Cue) []rekordbox.Cue {
+	within := func(a, b, ms uint32) bool { return max(a, b)-min(a, b) <= ms }
 	taken := func(c rekordbox.Cue) bool {
-		for _, o := range orig {
-			if c.HotCue > 0 && o.HotCue == c.HotCue || c.Loop && o.Loop && near(o.TimeMS, c.TimeMS) && near(o.EndMS, c.EndMS) {
-				return true
-			}
+		same := func(o rekordbox.Cue) bool {
+			return c.HotCue > 0 && o.HotCue == c.HotCue || c.Loop && o.Loop && within(o.TimeMS, c.TimeMS, 60) && within(o.EndMS, c.EndMS, 60)
 		}
-		for _, cues := range cueSources {
-			for _, o := range cues {
-				if c.HotCue > 0 && o.HotCue == c.HotCue && !near(o.TimeMS, c.TimeMS) {
-					return true
-				}
+		if slices.ContainsFunc(orig, same) {
+			return true
+		}
+		for _, cues := range cueSources { // the DJ's own of an earlier pass that did not reach this file yet is still to be added
+			if slices.ContainsFunc(cues, func(o rekordbox.Cue) bool { return same(o) && !near(o.TimeMS, c.TimeMS) }) {
+				return true
 			}
 		}
 		return false
