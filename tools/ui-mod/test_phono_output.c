@@ -1207,7 +1207,9 @@ static void test_non_primary_waitfree_under_churn_tsan(void)
     assert(pthread_create(&t_prim, NULL, churn_prim_reader_fn, &ctx) == 0);
 
     const unsigned rates[4] = {96000u, 48000u, 32000u, 192000u};
-    for (int i = 0; i < 600; i++) {
+    // On a busy host 600 rounds can be over before both writers have begun: on until they have.
+    const time_t end = time(NULL) + 30;
+    for (int i = 0; i < 600 || ((!__atomic_load_n(&ctx.bt_writes, __ATOMIC_ACQUIRE) || !__atomic_load_n(&ctx.sec_writes, __ATOMIC_ACQUIRE)) && time(NULL) < end); i++) {
         alsa_pcm_record_dac(&p1, "hw:0", rates[i & 3], 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
         alsa_pcm_record_dac(&b_pcm, "bluealsa:DEV=11:22:33", 48000u, 2u, SC_PHONO_FMT_S16_LE, 16u, 3, 1);
         alsa_pcm_record_dac(&s_pcm, "hw:1,0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
