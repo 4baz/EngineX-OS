@@ -26333,6 +26333,8 @@ assert.equal(label(),"Queue full");
 """
                 if ui == bp.CRAYLIST_ANALYZE_UI:
                     script = script.replace('scStartAnalyze("/media/USB/Music")', 'scStartAnalyze(JSON.stringify(["Music"]))')
+                    script = script.replace("const root = {scT:s=>s}", 'const trackList = {objectName:"EmbeddedTracklistRowDelegate",modelData:{trackId:101}};\n' +
+                                            re.search(r"function scAnalyzeRowId\(.*?\n    \}", ui, re.S).group(0) + "\nconst root = {scT:s=>s}")
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
@@ -26343,41 +26345,11 @@ assert.equal(label(),"Queue full");
             edits = bp.edits(False)
         finally:
             bp.ROOT = old_root
-        key = "Skins/Embedded/Views/BrowseView/Components/Files.qml"
-        self.assertIn(key, edits)
-        # Apply the patch against stock-shaped Files.qml to verify every anchor matches once.
-        sample = (
-            'import QtQuick 2.0\n'
-            'import Planck 1.0\n'
-            'import StateMap 1.0\n'
-            'import "BreadcrumbView"\n\n'
-            'BreadcrumbView {\n'
-            '    objectName: "Files"\n'
-            '    readonly property QObjProperty pCurrentDevice: Planck.getProperty(\n'
-            '        "/Client/Librarian/DevicesController/CurrentDevice"\n'
-            '    )\n'
-            '    readonly property string currentDevice: pCurrentDevice && pCurrentDevice.translator\n'
-            '        ? pCurrentDevice.translator.string\n'
-            '        : ""\n'
-            '    onCurrentModelIndexChanged: {\n'
-            '        if (enabled && !songEditMode) {\n'
-            '            if (currentModelIndex) {\n'
-            '                Planck.librarianController.fileBrowserController.selectedFolder = Planck.resolvePath(\n'
-            '                    currentModelIndex.model.data(currentModelIndex, FolderModel.FullPath)\n'
-            '                )\n'
-            '            } else {\n'
-            '                Planck.librarianController.fileBrowserController.selectedFolder = currentDevice\n'
-            '            }\n'
-            '        }\n'
-            '    }\n'
-            '}\n'
-        )
-        patched = sample
-        for old, new in edits[key]:
-            patched = bp.patch(patched, old, new, key)
-        self.assertIn('objectName: "EngineX_FilesAnalyzeBtn"', patched)
-        self.assertIn('http://127.0.0.1:8080/v1/enginex/library/analyze', patched)
-        self.assertIn('import EngineOS.UI.Style 1.0', patched)
+        # The folder browser has no analyze button in any setting (2026-12-22): Engine can only be asked for tracks its
+        # library knows, and a folder's files are analyzed by the first load. The file is stock.
+        self.assertNotIn("Skins/Embedded/Views/BrowseView/Components/Files.qml", edits)
+        self.assertNotIn("EngineX_FilesAnalyzeBtn", str(edits))
+        self.assertIn("EngineX_CraylistAnalyzeBtn", str(edits))
 
         # Execute the real QML JS helper functions in Node to verify POST/poll/terminal/error/path guards.
         ui = bp.FILES_ANALYZE_UI
@@ -28134,7 +28106,10 @@ let scAnalyzeBusy=false, scAnalyzeReq=null, scAnalyzeState="", scAnalyzeStatus={
 let scAnalyzePct=0,scAnalyzeStallPolls=0,scAnalyzeTotalPolls=0,scAnalyzeLastSig="";
 let sent, currentModelIndex;
 const Qt={DisplayRole:0};
-""" + selector + """
+// Engine's id of a row on screen (drive 12, track 101); an empty pooled row comes first.
+const rows=[{objectName:"EmbeddedTracklistRowDelegate",modelData:{}},{objectName:"EmbeddedTracklistRowDelegate",modelData:{trackId:3377699720527973}}];
+let trackList={children:[{children:rows}]};
+""" + selector + "\n" + re.search(r"function scAnalyzeRowId\(.*?\n    \}", ui, re.S).group(0) + """
 class XMLHttpRequest { open(){} setRequestHeader(){} send(body){sent=JSON.parse(body)} abort(){} }
 function scAnalyzeIsEngineLib(p){return false}
 """ + js + """
@@ -28148,7 +28123,7 @@ for (const parent of ["Device Library","Merged Library","OneLibrary"]) {
     const branch=index(parent,top);
     const pick=name=>scPlaylistSelection(index(name,branch),top,scAnalyzeDevice);
     scStartAnalyze(pick("Shared / 128"));
-    assert.deepEqual(sent,{path:scAnalyzeDevice,playlist_path:[parent,"Shared / 128"]});
+    assert.deepEqual(sent,{path:scAnalyzeDevice,playlist_path:[parent,"Shared / 128"],track_id:"3377699720527973"});
     assert.deepEqual(JSON.parse(pick("128")),[parent,"128"]);
     assert.deepEqual(JSON.parse(pick("Stems")),[parent,"Stems"]);
     const shortcut={...index("Stems\u2060",branch),type:ListsModel.Stemslist};
@@ -28157,6 +28132,10 @@ for (const parent of ["Device Library","Merged Library","OneLibrary"]) {
     assert.equal(scPlaylistSelection(index("broken",null),top,scAnalyzeDevice),"");
 }
 assert.equal(scPlaylistSelection(top,top,scAnalyzeDevice),"");
+// No row yet: nothing is sent and the button stays ready.
+scAnalyzeBusy=false; sent=null; trackList={children:[]};
+scStartAnalyze('["Set"]');
+assert.equal(sent,null); assert.equal(scAnalyzeBusy,false);
 """
         p = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -28309,6 +28288,95 @@ for (const width of [403, 727, 1067]) {
         self.assertIn("property real scHeaderRightInset: 0", qml)  # other browsers
         self.assertRegex(qml, r"BreadcrumbViewHeader\s*\{\s*anchors.rightMargin: breadcrumbView\.scHeaderRightInset")
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_analyze_playlist_asks_once_per_list_and_polls_slowly(self):
+        ui = bp.CRAYLIST_ANALYZE_UI
+        self.assertIn("scAnalyzeCanStart && scAnalyzeCount > 0", ui)  # a list with nothing to do has no button
+        self.assertEqual(re.findall(r"interval: (\d+)[^\n]*\n\s+repeat: true", ui), ["2000", "2000"])
+        ask = re.search(r"function scAnalyzeAskCount\(.*?\n    \}", ui, re.S).group(0)
+        fire = re.search(r"id: scAnalyzeCountTimer\n.*?onTriggered: (\{.*?\n        \})", ui, re.S).group(1)
+        script = """
+const assert = require("node:assert/strict");
+const sent = [];
+class XMLHttpRequest { static DONE = 4; open(m, u) { this.url = u; sent.push(this) } send() {} abort() { this.aborted = true }
+    reply(status, v) { this.readyState = 4; this.status = status; this.responseText = JSON.stringify(v); this.onreadystatechange() } }
+let visible = true, scAnalyzeCanStart = true, scAnalyzeDevice = "/media/KDATA", scAnalyzePlaylist = '["Sets","A & B"]';
+let scAnalyzeCount = 9, scAnalyzeCountReq = null, armed = 0;
+const scAnalyzeCountTimer = {restart() { armed = 1 }, stop() { armed = 0 }};
+function scClearAnalyzeResult() {}
+""" + ask + """
+function fire() { armed = 0; """ + fire + """ }
+for (let i = 0; i < 20; i++) scAnalyzeAskCount(); // turning the encoder through the lists
+assert.equal(sent.length, 0); assert.equal(scAnalyzeCount, 0); assert.equal(armed, 1);
+fire();
+assert.equal(sent.length, 1);
+assert.equal(sent[0].url, "http://127.0.0.1:8080/v1/enginex/library/analyze?path=%2Fmedia%2FKDATA&list=Sets&list=A%20%26%20B");
+scAnalyzeAskCount(); // the next list: a late answer for the old one is not shown
+assert.equal(sent[0].aborted, true); sent[0].reply(200, {tracks: 5}); assert.equal(scAnalyzeCount, 0);
+fire(); sent[1].reply(200, {tracks: 4}); assert.equal(scAnalyzeCount, 4);
+scAnalyzeAskCount(); fire(); sent[2].reply(404, {error: "x"}); assert.equal(scAnalyzeCount, 0);
+scAnalyzeCanStart = false; scAnalyzeAskCount(); assert.equal(armed, 0); // off, or no list
+visible = false; scAnalyzeCanStart = true; fire(); assert.equal(sent.length, 3);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML bindings")
+    def test_analyze_buttons_are_off_by_default(self):
+        # The maintainer, 2026-12-22: no analyze button in the browser unless Settings > Library > Analyze Playlist is On.
+        main = bp.SERVICES_MAIN
+        self.assertIn("property bool scAnalyzeButtons: false", main)
+        self.assertIn("scAnalyzeButtons = !!v.analyzePlaylist", main)  # a reply without the key is Off
+        self.assertRegex(main, r"root\.scAnalyzeButtons = false[^\n]*\n")  # before the settings file is read
+        self.assertIn('else if (key === "analyze_playlist") root.scAnalyzeButtons = val === "1"', main)
+        entry = bp.ANALYZE_PLAYLIST_ENTRY
+        self.assertIn(entry, bp.LIBRARY_ENTRIES)
+        self.assertLess(bp.LIBRARY_ENTRIES.index("scAnalyzerEntry"), bp.LIBRARY_ENTRIES.index(entry))
+        self.assertIn("EntryBase.ListEntry", entry)  # a row of buttons, not a stepper
+        self.assertIn('values: ["Off", "On"]', entry)
+        self.assertIn('root.scCall("analyzePlaylist=" + index)', entry)
+        words = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
+        for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry) + ["Off", "On"]:
+            self.assertEqual(len([w for w in words[text] if w.strip()]), 3, text)
+        for ui, button in ((bp.CRAYLIST_ANALYZE_UI, "scCraylistAnalyzeBtn"), (bp.FILES_ANALYZE_UI, "scFilesAnalyzeBtn")):
+            with self.subTest(button=button):
+                loader = ui.split("    Loader {\n        id: " + button + "\n", 1)
+                self.assertEqual(len(loader), 2, "the button is made only while it is on")
+                self.assertNotIn("Rectangle {", loader[0])
+                self.assertNotIn("MouseArea {", loader[0])
+                def bind(name, text=ui):
+                    line = re.search(r"(?m)^ +(?:readonly property \w+ )?" + name + r": (?:.*(?:&&|\|\|)\n)*.*$", text).group(0)
+                    return line.split(": ", 1)[1]
+                on = bind("scAnalyzeOn")
+                target = "scAnalyzePlaylist" if ui == bp.CRAYLIST_ANALYZE_UI else "scAnalyzeTargetPath"
+                want = bind(target)
+                if want.startswith("{"):
+                    want = "(function() " + ui.split("readonly property string scAnalyzeTargetPath: ", 1)[1].split("\n    }\n", 1)[0] + "\n})()"
+                script = """
+const assert = require("node:assert/strict");
+let looked = 0;
+const look = () => { looked++; return "/media/USB/x" };
+const scPlaylistSelection = look, currentModelIndex = {}, rootModelIndex = {}, scAnalyzeSelectedPath = "", songEditMode = false;
+const currentSourceModel = {get rootPath() { return look() }}, Planck = {resolvePath: p => p}, currentDevice = "/media/USB", scAnalyzeDevice = "/media/USB";
+const scAnalyzeCount = 3, scAnalyzeNorm = p => p, scAnalyzeIsEngineLib = () => false, scAnalyzeBusy = false, scAnalyzeState = "", width = 403;
+for (const root of [undefined, null, {}, {scAnalyzeButtons: false}, {scAnalyzeButtons: true}]) {
+    looked = 0;
+    const scAnalyzeOn = """ + on + """;
+    const """ + target + """ = """ + want + """;
+    const scAnalyzeCanStart = """ + bind("scAnalyzeCanStart") + """;
+    const active = """ + re.search(r"(?m)^ +active: (.+)$", loader[1]).group(1) + """;
+    const """ + button + """ = {visible: """ + re.search(r"(?m)^ +visible: (.+)$", loader[1]).group(1) + """, x: 250};
+    const inset = """ + bind("scHeaderRightInset") + """;
+    const yes = !!(root && root.scAnalyzeButtons);
+    assert.equal(!!active, yes, "exists");
+    assert.equal(!!""" + button + """.visible, yes, "shown");
+    assert.equal(inset > 0, yes, "no gap in the header");
+    assert.equal(looked > 0, yes, "nothing is evaluated for a button that is off");
+}
+"""
+                res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_craylist_analyze_playlist_patch(self):
         old_root = bp.ROOT
         try:
@@ -28332,14 +28400,13 @@ for (const width of [403, 727, 1067]) {
         self.assertEqual(patched.count('objectName: "Craylist_Footer"'), 1)
         ui = bp.CRAYLIST_ANALYZE_UI
         # Post the selected branch and drive, never a bare display name or a folder job.
-        self.assertIn("x.send(JSON.stringify({ path: scAnalyzeDevice, playlist_path: JSON.parse(path) }))", ui)
+        self.assertIn("x.send(JSON.stringify({ path: scAnalyzeDevice, playlist_path: JSON.parse(path), track_id: rowId }))", ui)
         self.assertNotIn("force: true", ui)
         self.assertIn('scPlaylistSelection(currentModelIndex, rootModelIndex, scAnalyzeDevice)', ui)
         self.assertNotIn('Qt.DisplayRole', ui)
         self.assertIn('scAnalyzeT("Analyze Playlist")', ui)
         self.assertIn('st.unreachable + " " + scAnalyzeT("skipped")', ui)
         self.assertNotIn("scAnalyzeSelectedPath", ui)
-        # The folder button is unchanged.
         self.assertIn('x.send(JSON.stringify({ path: path, force: false }))', bp.FILES_ANALYZE_UI)
 
 

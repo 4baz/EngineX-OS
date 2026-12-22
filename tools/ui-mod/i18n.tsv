@@ -844,7 +844,9 @@ Analysis Engine	分析引擎	分析引擎	Motor de análisis
 BeatGridX	BeatGridX	BeatGridX	BeatGridX
 Applies to tracks without an analysis. Nothing is re-analyzed	适用于尚未分析的曲目，不会重新分析任何曲目	適用於尚未分析的曲目，不會重新分析任何曲目	Se aplica a pistas sin análisis. No se reanaliza nada
 skipped	已跳过	已略過	omitidas
+Waiting for the deck to stop	等待碟机停止播放	等待碟機停止播放	Esperando a que pare el deck
 Analyze Playlist	分析歌单	分析歌單	Analizar lista
+Adds an analyze button to playlists. Tracks are analyzed when loaded either way	在歌单上显示分析按钮。无论开关，曲目加载时都会自动分析	在歌單上顯示分析按鈕。無論開關，曲目載入時都會自動分析	Añade un botón de análisis a las listas. Las pistas se analizan al cargarlas en cualquier caso
 WebDAV Servers	WebDAV 服务器	WebDAV 伺服器	Servidores WebDAV
 Edit	编辑	編輯	Editar
 Tap again to remove	再点一次移除	再點一次移除	Toca otra vez para quitar

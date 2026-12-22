@@ -7434,6 +7434,8 @@ static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
 static void install_recorder_stop_guard(uintptr_t base, size_t page);
 static void install_dvs_scratch(uintptr_t base, size_t page);
 static void install_readonly_media_hooks(uintptr_t base, size_t page);
+static int install_library_analyze(uintptr_t base, size_t page, const char *path);
+static void *la_listener(void *arg);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 #if !defined(__aarch64__)
@@ -8419,7 +8421,9 @@ __attribute__((constructor)) static void edit_engine(void) {
         cfx_installed = install_cfx_scope(base, page, build->name);
     }
     install_live_stems_hooks(base, page);
+    int library_analyze = install_library_analyze(base, page, "/run/enginex/library-analyze.sock");
     start_feature_workers(dsp_ready);
+    if (library_analyze) start_thread(la_listener);
 }
 
 // Unknown or unsafe values fall back to the English pack.
@@ -13356,6 +13360,7 @@ A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
     }
 }
 #endif
+#include "library_analyze.h"
 
 // The sender's prologue: its first instructions do not depend on the PC, so the trampoline copies them.
 static void install_bt_send(uintptr_t base, size_t page) {

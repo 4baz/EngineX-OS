@@ -2171,6 +2171,11 @@ func (j *Jobs) analyzeFileFormats(path string, t *resourceguard.Throttle, useBGX
 	} else {
 		_, dspRes, derr := dsp(path, analyzer.Options{Ticker: t})
 		if derr == nil && dspRes != nil && len(dspRes.Beatgrid) >= 2 {
+			if anyFormat && !neutralGrid {
+				// A library track never gets the DSP analyzer's grid: it is neither BeatGridX's nor Engine's, and
+				// Engine never analyzes a track again that has one. The deck analyzes it at the next load.
+				return meta, nil, errNoGrid
+			}
 			res.BPM = dspRes.BPM
 			res.FirstBeat = dspRes.FirstBeat
 			res.Beatgrid = dspRes.Beatgrid

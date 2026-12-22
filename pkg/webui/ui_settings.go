@@ -517,7 +517,10 @@ type uiSettings struct {
 	// Analyzer is the same setting as AIBeatgrid under its user-facing name: "engine" (the
 	// default, also for a missing or unknown value) or "beatgridx". It is derived on every load and save, never stored on its own, so
 	// the deck and the Web Console cannot disagree.
-	Analyzer        string `json:"analyzer"`
+	Analyzer string `json:"analyzer"`
+	// AnalyzePlaylist shows the analyze button in the player's playlist browser (analyze_playlist=1).
+	// Off by default, also for a settings file from before the key.
+	AnalyzePlaylist bool   `json:"analyzePlaylist"`
 	PerformanceMode string `json:"performanceMode"`
 	// PhonoA / PhonoB configure native Line output level / inverse-RIAA PHONO per layer on Gen-1
 	// standalone players ("line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"). Default "line".
@@ -888,6 +891,8 @@ func (s *Server) loadUI() uiSettings {
 			v.AutoAnalyze = val == "1"
 		case "master_limiter":
 			v.MasterLimiter = val == "1"
+		case "analyze_playlist":
+			v.AnalyzePlaylist = val == "1"
 		case "auto_gain":
 			v.AutoGain = val == "1"
 		case "output_eq":
@@ -1386,6 +1391,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.MasterLimiter {
 		text += "master_limiter=1\n"
+	}
+	if v.AnalyzePlaylist {
+		text += "analyze_playlist=1\n"
 	}
 	if v.AutoGain {
 		text += "auto_gain=1\n"
@@ -2976,6 +2984,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.MasterLimiter = on == "1"
+	}
+	if q.Has("analyzePlaylist") {
+		on := q.Get("analyzePlaylist")
+		if on != "0" && on != "1" {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AnalyzePlaylist = on == "1"
 	}
 	if q.Has("autoGain") {
 		on := q.Get("autoGain")
