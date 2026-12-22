@@ -12,6 +12,8 @@ Cases (all by default, in this order; each can run alone):
   elsewhere  a playlist and the Prepare list holding a TIDAL track and a Deezer row: each gets its own song, whatever service is open
   player     the drive comes from another player: a row with that player's number plays its own song, found here by its name; one no service
              has, and one under an old number that is another song on this deck, say so, and nothing else loads
+  twins      (only when named) two drives hold rows of two players under the same old numbers: this deck's own rows on CARD, the other
+             player's on STICK. Own one first and other one first, on two decks: an own row plays its song, the other says where it is from
 --js runs one expression in the probe and prints its value.
 """
 import argparse
@@ -255,10 +257,10 @@ def seed_lists():
           ("Charted Track", "Deezer Artist", deezer["Charted Track"])))
 
 
-def seed(tracks, name="Local Set"):
+def seed(tracks, name="Local Set", drive="STICK", restart=True):
     """The DJ's drive gets a playlist of tracks, as Engine keeps them: all read streaming://TIDAL/Track/<number>. (Engine reads a drive
     once, so it starts again afterwards.)"""
-    db = sqlite3.connect(a.root + "/media/STICK/Engine Library/Database2/m.db", timeout=10)
+    db = sqlite3.connect(a.root + "/media/%s/Engine Library/Database2/m.db" % drive, timeout=10)
     if db.execute("SELECT 1 FROM Playlist WHERE title = ?", (name,)).fetchone():
         db.close()
         return
@@ -279,6 +281,11 @@ def seed(tracks, name="Local Set"):
                                (playlist, i, uuid, following)).lastrowid
     db.commit()
     db.close()
+    if restart:
+        restart_engine()
+
+
+def restart_engine():
     open(a.out + "/restart", "w").close()
     until(lambda: os.path.exists(a.out + "/restart"), lambda v: not v, 30)
     time.sleep(6)  # the old Engine's last question to the stand-in is over
@@ -429,7 +436,115 @@ def case_player():
         check(not stray, "%s open: TIDAL is not asked for the other player's numbers" % service, stray)
 
 
-CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player}
+def open_drive(drive, title, song):
+    """Chooses the drive in Source and opens a playlist of it, as the DJ does."""
+    for _ in range(3):
+        js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+        for text in ("Source", drive, "Playlists", title):
+            time.sleep(0.8)
+            tap(text, 5)
+        v = until(lambda: js("rows()"), lambda v: any(r["song"] == song for r in v["rows"]), 8)
+        if any(r["song"] == song for r in v["rows"]):
+            break
+        clear()
+    return {r["song"]: r["uri"] for r in v["rows"]}
+
+
+def drive_row(drive, title):
+    db = sqlite3.connect(a.root + "/media/%s/Engine Library/Database2/m.db" % drive, timeout=10)
+    row = db.execute("SELECT t.id, t.uri, t.title, t.artist FROM Track t JOIN PlaylistEntity e ON e.trackId = t.id WHERE t.title = ?", (title,)).fetchall()
+    db.close()
+    return row
+
+
+def load_to(n, name, how):
+    if how == "touch":  # the row's own buttons: a player's goes to the deck of the layer on show, a console has one for each deck
+        js("(() => { const p = Planck.getProperty('/GUI/Decks/Deck/Layer'); if (p && p.translator) p.translator.index = %d; return 1 })()" % (n - 1))
+        time.sleep(0.5)
+        for dx in (-96, 96):
+            labels = swipe(name, dx)
+            for text in labels:
+                if text in ("Deck %d" % n, "Layer " + "AB"[n - 1]):
+                    return js("tap(find(o => o.text === %s && 'font' in o && shown(o), row(%s))[0])" % (quote(text), quote(name))) == "tapped"
+            js("close(%s)" % quote(name))
+            time.sleep(1)
+        say("INFO", "the row's buttons", labels)
+        return False
+    js("(list().pCurrentIndex.translator.unnormalized = row(%s).index, 1)" % quote(name))
+    time.sleep(0.5)
+    js("(Planck.getProperty('/Client/Librarian/LoadToDeck%d').translator.state = true, 1)" % n)
+    return True
+
+
+def case_twins():
+    old = "streaming://TIDAL/Track/%d"
+    own = {58: "This Deck Song", 59: "Another Deck Song"}
+    theirs = {58: ("Plain Track", "Mock Artist"), 59: ("Second Plain Track", "Other Artist")}
+    # Before the other player's stick is there: the row plays under its old number, and the DJ sets a hot cue on it.
+    open_service("deezer")
+    seed([(own[n], "Bob", old % n) for n in own], "Own List", "CARD")
+    cue = "[1, 2].map(d => ['Exists', 'Position', 'Name'].map(k => { const t = prop('/Engine/Deck' + d + '/Track/QuickCue1' + k); return t ? (k === 'Exists' ? t.state : k === 'Name' ? t.string : Math.round(t.value)) : null }))[1]"
+    open_drive("CARD", "Own List", own[59])
+    load_to(2, own[59], "LOAD")
+    v = until(lambda: js("deck(2)"), lambda v: v["loaded"], 45)
+    check(v["loaded"] and v["uri"] == old % 59, "with no other song under its number, the own row keeps it", v)
+    js("(prop('/Engine/Deck2/Track/QuickCue1SetPosition').value = 123456, 1)")
+    time.sleep(1)
+    js("(prop('/Engine/Deck2/Track/QuickCue1Name').string = 'MY CUE', 1)")
+    time.sleep(3)
+    set_cue = js(cue)
+    check(set_cue[0] and set_cue[2] == "MY CUE", "a hot cue is set on it", set_cue)
+    seed([theirs[n] + (old % n,) for n in theirs], "Stick List")
+    before = {n: drive_row("CARD", own[n]) for n in own}
+
+    def load_own(n, d, how):
+        have, since = songs_on_the_deck(), len(asked())
+        uris = open_drive("CARD", "Own List", own[n])
+        check(load_to(d, own[n], how), "deck %d, %s: its own row %s (%s) is loaded" % (d, how, own[n], uris.get(own[n])))
+        v = until(lambda: js("deck(%d)" % d), lambda v: v["loaded"] and v["song"] == own[n], 45)
+        shot("%s-twins-own-%d-%d" % (a.board, n, d))
+        check(v["loaded"] and v["song"] == own[n], "deck %d, %s: the own row is on the deck" % (d, how), v)
+        number = int(str(v["uri"]).rsplit("/", 1)[-1] or 0)
+        check(number >= 1900000000, "deck %d, %s: under a number of its own, so Engine keeps no file under the old one" % (d, how), v["uri"])
+        got = [s for f, s in songs_on_the_deck().items() if f not in have]
+        check("deezer" in songs_on_the_deck().values() and "plain" not in got, "deck %d, %s: it plays this player's song" % (d, how), got)
+        check(not [r for r in asked(since) if "/tracks/" in r["path"]], "deck %d, %s: TIDAL is not asked for it" % (d, how))
+        return number
+
+    def load_theirs(n, d, how, held):
+        name, have = theirs[n][0], songs_on_the_deck()
+        open_drive("STICK", "Stick List", name)
+        check(load_to(d, name, how), "deck %d, %s: the other player's row %s is loaded" % (d, how, name))
+        said = until(on_screen, lambda t: any("added on another player" in s for s in t), 20)
+        shot("%s-twins-theirs-%d-%d" % (a.board, n, d))
+        check(any("added on another player" in s for s in said), "deck %d, %s: the deck says where %s is from" % (d, how, name), [s for s in said if len(s) > 25])
+        time.sleep(3)
+        clear()
+        check(js("deck(%d)" % d) == held, "deck %d, %s: nothing else loads" % (d, how), js("deck(%d)" % d))
+        check(songs_on_the_deck() == have, "deck %d, %s: no file came" % (d, how), songs_on_the_deck())
+        check(drive_row("STICK", name)[0][1:] == (old % n,) + theirs[n], "%s: the other player's row is as it was" % name, drive_row("STICK", name))
+
+    empty = js("deck(2)")
+    number = load_own(58, 1, "LOAD")
+    load_theirs(58, 2, "LOAD", empty)
+    held = js("deck(1)")
+    check(held["song"] == own[58], "deck 1 still has its song", held)
+    load_theirs(59, 2, "touch", empty)
+    second = load_own(59, 2, "touch")
+    check(js(cue) == set_cue, "the row has its hot cue under the new number", js(cue))
+    check(second != number, "the two songs have two numbers", [number, second])
+    check(load_own(58, 1, "LOAD") == number, "the row that has its new number loads again under it")
+    for n in own:
+        now = drive_row("CARD", own[n])
+        say("INFO", "the own row on the drive", [before[n], now])
+        check(len(now) == 1 and now[0][0] == before[n][0][0] and now[0][2:] == before[n][0][2:], "%s: still one row of its playlist, with its name" % own[n], now)
+    kept = songs_on_the_deck()
+    restart_engine()
+    say("INFO", "the files Engine keeps, before and after its restart", [kept, songs_on_the_deck()])
+    check(load_own(58, 1, "LOAD") == number, "after a restart of Engine the row loads under its new number")
+
+
+CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins}
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -444,7 +559,7 @@ try:
     if check(open_list("Mock Set", "Plain Track"), "TIDAL's playlist opens"):
         for r in js("rows()")["rows"]:
             say("INFO", "row", [r["song"], r["artist"], r["length"], r["uri"]])
-        for name in a.cases or CASES:
+        for name in a.cases or [n for n in CASES if n != "twins"]:
             CASES[name]()
     stray = [r for r in asked() if r["auth"] == "other"]
     check(not stray, "every request to TIDAL carried the DJ's own login or none", stray[:3])

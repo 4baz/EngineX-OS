@@ -111,6 +111,12 @@ func (g *tidalGateway) settleRow(ctx context.Context, id int64, tidalOpen, start
 		if id >= idFirst || ref.track.Provider == listNoticeProvider {
 			return id, true, nil
 		}
+		if listed && !start { // the load's first request looked the row up
+			if _, own := g.twinLoad(ctx, id, ref, listed, start); own {
+				return id, true, nil
+			}
+			return id, false, errAnotherPlayer
+		}
 		// A number of an earlier version: a row that says another song is another player's.
 		rows := g.libraryRows(ctx, id)
 		if !slices.ContainsFunc(rows, func(row providers.Track) bool { return !alike(ref.track, row) }) {

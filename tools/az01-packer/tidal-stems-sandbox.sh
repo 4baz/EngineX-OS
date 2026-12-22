@@ -8,6 +8,7 @@
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
 #   TIDAL_CASES='rows plain encrypted loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
+#                         'twins' runs only when it is named: it plugs in a second drive, CARD
 #   TIDAL_PREPARE=1       only prepare <work-dir> (needs no sandbox slot), so the runs themselves are short
 #   TIDAL_HOLD=1          no scenario: keep the sandbox up until <work-dir>/<board>/stop exists; creating
 #                         <work-dir>/<board>/restart starts Engine again (drive it from inside its network namespace with
@@ -181,6 +182,8 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
     "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/media"
 mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
+drives=(-extraDriveDir=/media/STICK)
+case " ${TIDAL_CASES:-} " in *" twins "*) mkdir "$R/media/CARD"; drives+=(-extraDriveDir=/media/CARD) ;; esac
 cg=
 if [ -n "${TIDAL_STICK:-}" ]; then
     cp --sparse=always "$TIDAL_STICK" "$O/stick.img"
@@ -219,11 +222,11 @@ if [ "${TIDAL_OLDER_LOGIN:-0}" = 1 ]; then
     chmod 600 "$R/data/enginex/state/tidal-auth.json" "$R/data/enginex/state/tidal-login-seen"
 fi
 # Another EngineX service signed in, with an invented login too: Deezer, whose public charts the stand-in has. Nothing leaves the sandbox.
-# The file of one of its songs is on the deck already, as after an earlier play.
-cp "$W/deezer.flac" "$R/data/enginex/Stream/7002.flac"
-printf '{"deezer:7002":"7002.flac"}' > "$R/data/enginex/Stream/.sources.json"
-# Numbers from before 1,900,000,000, as a deck keeps them after an update: a song of the Deezer list, and one that is on no list now.
-printf '{"next":60,"tracks":[{"id":57,"track":{"id":"7002","provider":"deezer","title":"Charted Track","artist":"Deezer Artist","durationMs":24000}},{"id":58,"track":{"id":"7003","provider":"deezer","title":"This Deck Song","artist":"Bob","durationMs":24000}}]}' > "$R/data/enginex/state/gateway-tracks.json"
+# The files of its songs are on the deck already, as after an earlier play.
+for n in 7002 7003 7004; do cp "$W/deezer.flac" "$R/data/enginex/Stream/$n.flac"; done
+printf '{"deezer:7002":"7002.flac","deezer:7003":"7003.flac","deezer:7004":"7004.flac"}' > "$R/data/enginex/Stream/.sources.json"
+# Numbers from before 1,900,000,000, as a deck keeps them after an update: a song of the Deezer list, and two that are on no list now.
+printf '{"next":60,"tracks":[{"id":57,"track":{"id":"7002","provider":"deezer","title":"Charted Track","artist":"Deezer Artist","durationMs":24000}},{"id":58,"track":{"id":"7003","provider":"deezer","title":"This Deck Song","artist":"Bob","durationMs":24000}},{"id":59,"track":{"id":"7004","provider":"deezer","title":"Another Deck Song","artist":"Bob","durationMs":24000}}]}' > "$R/data/enginex/state/gateway-tracks.json"
 printf '{"UserID":"513","ARL":"%s"}\n' "$(printf 'a5%.0s' $(seq 96))" > "$R/data/enginex/state/deezer-owner.json"
 
 python3 -I "$HERE/tidal-stems-mock.py" $PORT "$W/plain.flac" "$O/tidal.log" $SONG 2> "$O/mock.err" &
@@ -242,7 +245,7 @@ start_engine() {
     chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
         LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="${TIDAL_CARD:-$card}" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 SBX_TRACE="${SBX_TRACE:-}" SBX_NO_DRAW="${SBX_NO_DRAW:-}" \
         QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${TIDAL_LOG:-}" \
-        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
+        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen "${drives[@]}" -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
     engine=$!
     [ -z "$cg" ] || echo "$engine" > "$cg/cgroup.procs"
 }
