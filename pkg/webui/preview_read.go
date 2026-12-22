@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
@@ -73,7 +74,7 @@ func previewEjecting(mount string) bool {
 
 var errPreviewEject = errors.New("the drive is being ejected")
 
-// readForPreview reads them into memory. It ends early when ctx does (another row was tapped) and when the DJ ejects the drive:
+// readForPreview reads them into memory. It ends early when ctx does (a newer preview was asked for) and when the DJ ejects the drive:
 // an open file keeps it from being unmounted. The mark of an Eject that failed stays; the previews after it are read as ever.
 func readForPreview(ctx context.Context, path, mount string) error {
 	f, err := os.Open(path)
@@ -111,6 +112,22 @@ func readForPreview(ctx context.Context, path, mount string) error {
 	return nil
 }
 
+// newestPreview is a request's context until a newer preview is asked for. A button that lets go of its track cuts its request off, but Engine
+// 5.4.0's Qt keeps the connection until the answer comes (measured with cut-off polls), so the request never learns of it here. And there
+// are six connections for all requests of our screens: a few previews tapped in a row on a slow stick would hold up every other one.
+type newestPreview struct {
+	context.Context
+	newest *atomic.Uint64
+	mine   uint64
+}
+
+func (p newestPreview) Err() error {
+	if p.newest.Load() != p.mine {
+		return context.Canceled
+	}
+	return p.Context.Err()
+}
+
 // handlePreviewRead answers when the track's bytes are in memory. Every answer lets the button go on: Engine says itself what is
 // wrong with a file that cannot be read.
 func (s *Server) handlePreviewRead(w http.ResponseWriter, r *http.Request) {
@@ -130,10 +147,11 @@ func (s *Server) handlePreviewRead(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]any{"ok": false})
 		return
 	}
+	wanted := newestPreview{r.Context(), &s.previewNewest, s.previewNewest.Add(1)}
 	// The DJ waits for it: not at the idle priority of the background work, which a deck that loads would hold up.
 	mount, _, _ := fileOnStick(path, s.onDemandMediaRoot())
 	err := resourceguard.New(resourceguard.InteractiveAnalysisConfig()).Run(r.Context(), func(*resourceguard.Throttle) error {
-		return readForPreview(r.Context(), path, mount)
+		return readForPreview(wanted, path, mount)
 	})
 	respond(w, map[string]any{"ok": err == nil, "ejecting": errors.Is(err, errPreviewEject)})
 }

@@ -98,6 +98,52 @@ func TestPreviewReadAnswersAndStops(t *testing.T) {
 	}
 }
 
+// tapAnother taps the preview of another track while this one is being read.
+type tapAnother struct {
+	context.Context
+	asked int
+	tap   func()
+}
+
+func (c *tapAnother) Err() error {
+	if c.asked++; c.asked == 3 {
+		c.tap()
+	}
+	return c.Context.Err()
+}
+
+// Qt keeps the connection of a request that was cut off until the answer, and it has six: a preview nobody waits for has to end by itself.
+func TestANewerPreviewEndsTheReadBeforeIt(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.mp3"), filepath.Join(dir, "second.mp3")
+	for _, f := range []string{first, second} {
+		if err := os.WriteFile(f, make([]byte, 40<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{}
+	ask := func(ctx context.Context, path string) string {
+		r := httptest.NewRequest(http.MethodPost, "/v1/enginex/preview/read", strings.NewReader(`{"path":"`+path+`"}`)).WithContext(ctx)
+		r.RemoteAddr = "127.0.0.1:4000"
+		w := httptest.NewRecorder()
+		s.handlePreviewRead(w, r)
+		return strings.ReplaceAll(w.Body.String(), " ", "")
+	}
+	var newer string
+	ctx := &tapAnother{Context: context.Background()}
+	ctx.tap = func() { newer = ask(context.Background(), second) }
+	got := ask(ctx, first)
+	if !strings.Contains(newer, `"ok":true`) {
+		t.Errorf("the newer preview was not read: %s", newer)
+	}
+	if !strings.Contains(got, `"ok":false`) || ctx.asked > 4 {
+		t.Errorf("the preview before it was read on (asked %d times): %s", ctx.asked, got)
+	}
+	if again := ask(context.Background(), first); !strings.Contains(again, `"ok":true`) {
+		t.Errorf("the first track cannot be previewed again: %s", again)
+	}
+}
+
 // ejectWhileReading marks the stick as being ejected once the reader has asked at times whether it is still wanted.
 type ejectWhileReading struct {
 	context.Context
