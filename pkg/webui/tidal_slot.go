@@ -100,55 +100,68 @@ func (g *tidalGateway) noteLoad(id int64, tidals bool) {
 }
 
 // settleRow decides whose track a load gets: ownRow, with the libraries on this deck asked where a number alone does not say it. True is
-// the gateway's; false without an error goes to TIDAL, when the deck is signed in there.
-func (g *tidalGateway) settleRow(ctx context.Context, id int64, tidalOpen bool) (bool, error) {
+// the gateway's; false without an error goes to TIDAL, when the deck is signed in there. start: this request begins a load. The
+// number is the one the gateway has the track under from now on (twinLoad).
+func (g *tidalGateway) settleRow(ctx context.Context, id int64, tidalOpen, start bool) (int64, bool, error) {
 	ref, own := g.ownRow(id)
 	if own {
 		g.mu.Lock()
 		_, listed := g.listedNow[id]
 		g.mu.Unlock()
-		if id >= idFirst || listed || ref.track.Provider == listNoticeProvider {
-			return true, nil
+		if id >= idFirst || ref.track.Provider == listNoticeProvider {
+			return id, true, nil
 		}
-		// A number of an earlier version that this deck has not shown since its start: a row that says another song is another player's.
+		if listed && !start { // the load's first request looked the row up
+			if _, own := g.twinLoad(ctx, id, ref, listed, start); own {
+				return id, true, nil
+			}
+			return id, false, errAnotherPlayer
+		}
+		// A number of an earlier version: a row that says another song is another player's.
 		rows := g.libraryRows(ctx, id)
 		if !slices.ContainsFunc(rows, func(row providers.Track) bool { return !alike(ref.track, row) }) {
-			return true, nil
+			return id, true, nil
 		}
-		if anotherPlayers(ref.track) && g.adoptRow(id, rows) {
-			return true, nil
+		if anotherPlayers(ref.track) {
+			if g.adoptRow(id, rows) {
+				return id, true, nil
+			}
+			return id, false, errAnotherPlayer
 		}
-		return false, errAnotherPlayer
+		if n, own := g.twinLoad(ctx, id, ref, listed, start); own {
+			return n, true, nil
+		}
+		return id, false, errAnotherPlayer
 	}
 	g.mu.Lock()
 	_, shown := g.tidalRows[id] // TIDAL has listed it to Engine
 	g.mu.Unlock()
 	if shown {
-		return false, nil
+		return id, false, nil
 	}
 	if id >= idFirst {
 		if g.adoptRow(id, g.libraryRows(ctx, id)) {
-			return true, nil
+			return id, true, nil
 		}
 		g.mu.Lock()
 		dropped := id <= g.next && g.next-id < idNear // a row of ours that is gone: its server was removed, say
 		g.mu.Unlock()
 		if dropped {
-			return false, errTidalNoTrack
+			return id, false, errTidalNoTrack
 		}
-		return false, errAnotherPlayer
+		return id, false, errAnotherPlayer
 	}
 	if !g.hasRealAuth() {
-		return false, nil
+		return id, false, nil
 	}
 	err := g.tidalRow(ctx, id, tidalOpen)
 	if errors.Is(err, errOtherSong) || errors.Is(err, errTidalNoTrack) {
 		if g.adoptRow(id, g.libraryRows(ctx, id)) {
-			return true, nil
+			return id, true, nil
 		}
-		return false, errAnotherPlayer
+		return id, false, errAnotherPlayer
 	}
-	return false, err
+	return id, false, err
 }
 
 // playerRowID starts the ID of a row of another player's: "player-" and the song it names, so the same song under two numbers is one file.

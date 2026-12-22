@@ -13975,6 +13975,34 @@ SMART_SYNC_MAIN = """
 			onTrackFileNameChanged: scNotifyDeckState()
 		}
 	}
+	// Which row a deck loads, said at the press (#513). Engine asks stream-sync for a streaming row by its number alone, and a number of an
+	// earlier version can be two songs: this player's and one that another player put on a drive. Engine names the deck's track only once
+	// it has the file, so stream-sync waits for this when a library here has another song under the number (old_numbers.go). The LOAD
+	// button, the browse knob and a row's own buttons all go through LoadToDeck<n>. TIDAL has no numbers from 1900000000 up (idFirst).
+	property var scRowToldAt: ({})
+	function scTellLoadRow(deck) {
+		const now = Date.now(), c = Planck.librarianController && Planck.librarianController.collectionController
+		if (!c || !c.collectionModel || now - (scRowToldAt[deck] || 0) < 400) return // one press changes the property more than once
+		const i = scTr("/Client/Librarian/" + c.who() + "/CurrentIndex")
+		if (!i || !(i.unnormalized >= 0)) return
+		const m = c.collectionModel, at = m.index(i.unnormalized, 0), text = role => String(m.data(at, role) || "")
+		const uri = text(283), n = /^streaming:\\/\\/TIDAL\\/Track\\/(\\d+)$/.exec(uri) // roles of Engine 5.4.0's track list: uri, song, artist, length
+		if (!n || Number(n[1]) >= 1900000000 || !text(257)) return
+		scRowToldAt[deck] = now
+		const x = new XMLHttpRequest()
+		x.open("POST", "http://127.0.0.1:8080/v1/enginex/load-row?uri=" + encodeURIComponent(uri) + "&title=" + encodeURIComponent(text(257)) +
+			"&artist=" + encodeURIComponent(text(258)) + "&length=" + encodeURIComponent(text(260)))
+		x.send()
+	}
+	Instantiator {
+		model: root.scDeckList()
+		delegate: Connections {
+			readonly property int deckIdx: parseInt(modelData)
+			target: root.scTr("/Client/Librarian/LoadToDeck" + deckIdx)
+			ignoreUnknownSignals: true
+			function onStateChanged() { root.scTellLoadRow(deckIdx) }
+		}
+	}
 """
 
 # Control Center: Engine's own Sync Mode preference (Bar / Beat /
