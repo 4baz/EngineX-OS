@@ -502,6 +502,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/jobs/{id}/waveform", s.waveform)
 	s.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
 	s.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	s.mux.HandleFunc("GET /v1/enginex/library/analyze", s.handleLibraryAnalyzeCount)
 	s.mux.HandleFunc("POST /v1/enginex/analyzer/deck-state", s.serveAnalyzerDeckState)
 	s.mux.HandleFunc("POST /api/library/analyze", s.handleLibraryAnalyze)
 	s.mux.HandleFunc("GET /api/library/analyze/{id}", s.handleLibraryAnalyzeStatus)

@@ -15990,7 +15990,9 @@ def art_retry(ind, deck, path, image):
     return "".join(ind + line + "\n" for line in lines)
 
 
-# On-deck Folder Browsing Analyze button (#290), injected into BrowseView/Components/Files.qml.
+# The handlers of the on-deck analyze button. Only the playlist browser gets one (_craylist_analyze_ui): the job
+# asks Engine to analyze tracks its library knows, and a folder's files are not in the library before their first
+# load, which analyzes them anyway.
 FILES_ANALYZE_UI = r'''
     property string scAnalyzeSelectedPath: ""
     // Settings > Library > Analyze Playlist, off by default: no button, no request, nothing to evaluate.
@@ -16060,6 +16062,7 @@ FILES_ANALYZE_UI = r'''
             if (why === "open") return scAnalyzeT("Waiting to save")
             if (why === "busy") return scAnalyzeT("Library busy")
             if (why === "deck") return scAnalyzeT("Deck loading")
+            if (why === "playing") return scAnalyzeT("Waiting for the deck to stop")
             return scAnalyzeT("Waiting")
         }
         if (state === "running") {
@@ -16207,14 +16210,14 @@ FILES_ANALYZE_UI = r'''
     }
     Timer {
         id: scAnalyzePollTimer
-        interval: 500
+        interval: 2000 // one small loopback request; the job's count moves once per track
         repeat: true
         running: visible && scAnalyzeBusy && scAnalyzeJobId !== ""
         onTriggered: scPollAnalyze()
     }
     Timer {
         // Keep playback priority when the DJ returns to the player view.
-        interval: 500
+        interval: 2000
         repeat: true
         running: !visible && scAnalyzeBusy && scAnalyzeJobId !== ""
         onTriggered: scPollAnalyze(true)
@@ -16279,9 +16282,10 @@ FILES_ANALYZE_UI = r'''
     }
 '''
 
-# On-deck one-click Playlist Analyze button, injected into BrowseView/Components/Craylist.qml. It is the
-# folder button above, aimed at the selected playlist: the job analyzes every never-analyzed track in it
-# with the analyzer chosen in Settings > Library, in the background, and skips streaming rows.
+# On-deck one-click Playlist Analyze button, injected into BrowseView/Components/Craylist.qml, off by default
+# (Settings > Library > Analyze Playlist). The job names the selected playlist's never-analyzed tracks to Engine's own
+# analysis queue, one at a time and only while the decks and the DJ leave the player alone (library_engine_analysis.go,
+# library_analyze.h, AUTO_ANALYZE.md). Streaming rows are skipped.
 def _craylist_analyze_ui(files_ui):
     head = files_ui[:files_ui.index('    property string scAnalyzeSelectedPath: ""\n')]
     mid_start = files_ui.index('    // Settings > Library > Analyze Playlist, off by default')
@@ -16315,8 +16319,52 @@ def _craylist_analyze_ui(files_ui):
         scAnalyzePlaylist !== "" &&
         scAnalyzeDevice.indexOf("/") === 0 &&
         !scAnalyzeIsEngineLib(scAnalyzeDevice)
-    onScAnalyzePlaylistChanged: scClearAnalyzeResult()
-    onScAnalyzeDeviceChanged: scClearAnalyzeResult()
+    onScAnalyzePlaylistChanged: scAnalyzeAskCount()
+    onScAnalyzeDeviceChanged: scAnalyzeAskCount()
+    // How many tracks of this list Engine would still have to analyze. Asked once, when the DJ has stayed on a
+    // list for a moment: a list with nothing to do (a rekordbox stick, say) shows no button.
+    property int scAnalyzeCount: 0
+    property var scAnalyzeCountReq: null
+    function scAnalyzeAskCount() {
+        scClearAnalyzeResult()
+        scAnalyzeCount = 0
+        if (scAnalyzeCountReq) {
+            const old = scAnalyzeCountReq
+            scAnalyzeCountReq = null
+            try { old.abort() } catch (e) {}
+        }
+        if (scAnalyzeCanStart) scAnalyzeCountTimer.restart()
+        else scAnalyzeCountTimer.stop()
+    }
+    Timer {
+        id: scAnalyzeCountTimer
+        interval: 700
+        onTriggered: {
+            if (!visible || !scAnalyzeCanStart) return
+            const x = new XMLHttpRequest()
+            scAnalyzeCountReq = x
+            x.onreadystatechange = function() {
+                if (x.readyState !== XMLHttpRequest.DONE || scAnalyzeCountReq !== x) return
+                scAnalyzeCountReq = null
+                try { scAnalyzeCount = x.status === 200 ? JSON.parse(x.responseText).tracks || 0 : 0 } catch (e) {}
+            }
+            x.open("GET", "http://127.0.0.1:8080/v1/enginex/library/analyze?path=" + encodeURIComponent(scAnalyzeDevice) +
+                JSON.parse(scAnalyzePlaylist).map(n => "&list=" + encodeURIComponent(n)).join(""), true)
+            x.send()
+        }
+    }
+    // Engine's id of a track on screen: it names the drive's library to the job. Looked up at the tap only.
+    function scAnalyzeRowId(item, depth) {
+        if (!item || depth > 12) return ""
+        if (item.objectName === "EmbeddedTracklistRowDelegate" && item.modelData && item.modelData.trackId > 0)
+            return String(item.modelData.trackId)
+        const kids = item.children || []
+        for (let i = 0; i < kids.length; i++) {
+            const id = scAnalyzeRowId(kids[i], depth + 1)
+            if (id) return id
+        }
+        return ""
+    }
 """
     out = head + helpers + block.lstrip("\n") + tail
     for old, new in [
@@ -16324,8 +16372,15 @@ def _craylist_analyze_ui(files_ui):
         ('if (scAnalyzeBusy || !path || path.indexOf("/") !== 0 || scAnalyzeIsEngineLib(path)) return',
          'if (scAnalyzeBusy || !path || scAnalyzeDevice.indexOf("/") !== 0 || scAnalyzeIsEngineLib(scAnalyzeDevice)) return'),
         ('x.send(JSON.stringify({ path: path, force: false }))',
-         'x.send(JSON.stringify({ path: scAnalyzeDevice, playlist_path: JSON.parse(path) }))'),
+         'x.send(JSON.stringify({ path: scAnalyzeDevice, playlist_path: JSON.parse(path), track_id: rowId }))'),
+        ('        scAnalyzeResetTimer.stop()\n        scAnalyzeCancelReq()\n        scAnalyzeStatus = ({})\n        scAnalyzeBusy = true\n',
+         '        const rowId = typeof trackList !== "undefined" && trackList ? scAnalyzeRowId(trackList, 0) : ""\n'
+         '        if (!rowId) return // the list is still loading\n'
+         '        scAnalyzeResetTimer.stop()\n        scAnalyzeCancelReq()\n        scAnalyzeStatus = ({})\n        scAnalyzeBusy = true\n'),
+        # The result has been shown: ask again, so that the button goes away when nothing is left.
+        ('onTriggered: scClearAnalyzeResult()', 'onTriggered: scAnalyzeAskCount()'),
         ('onClicked: scStartAnalyze(scAnalyzeTargetPath)', 'onClicked: scStartAnalyze(scAnalyzePlaylist)'),
+        ('(scAnalyzeCanStart || scAnalyzeBusy', '((scAnalyzeCanStart && scAnalyzeCount > 0) || scAnalyzeBusy'),
         ('EngineX_FilesAnalyzeBtn', 'EngineX_CraylistAnalyzeBtn'),
         ('EngineX_FilesAnalyzeLabel', 'EngineX_CraylistAnalyzeLabel'),
         ('scFilesAnalyzeBtn', 'scCraylistAnalyzeBtn'),
@@ -18104,36 +18159,6 @@ def edits(dev: bool):
             ("text: breadcrumbViewHeader.title\n",
              'readonly property string scTitle: ["Collection", "History", "My Playlists", "My Collection"].indexOf(breadcrumbViewHeader.title) >= 0 ? root.scT(breadcrumbViewHeader.title) : breadcrumbViewHeader.title\n'
              "                text: scTitle\n"),
-        ],
-        v + "BrowseView/Components/Files.qml": [
-            ('import "BreadcrumbView"\n', 'import "BreadcrumbView"\nimport EngineOS.UI.Style 1.0\n'),
-            (
-                '    readonly property string currentDevice: pCurrentDevice && pCurrentDevice.translator\n'
-                '        ? pCurrentDevice.translator.string\n'
-                '        : ""\n',
-                '    readonly property string currentDevice: pCurrentDevice && pCurrentDevice.translator\n'
-                '        ? pCurrentDevice.translator.string\n'
-                '        : ""\n' + FILES_ANALYZE_UI,
-            ),
-            (
-                '            if (currentModelIndex) {\n'
-                '                Planck.librarianController.fileBrowserController.selectedFolder = Planck.resolvePath(\n'
-                '                    currentModelIndex.model.data(currentModelIndex, FolderModel.FullPath)\n'
-                '                )\n'
-                '            } else {\n'
-                '                Planck.librarianController.fileBrowserController.selectedFolder = currentDevice\n'
-                '            }\n',
-                '            if (currentModelIndex) {\n'
-                '                const scResolved = Planck.resolvePath(\n'
-                '                    currentModelIndex.model.data(currentModelIndex, FolderModel.FullPath)\n'
-                '                )\n'
-                '                scAnalyzeSelectedPath = scResolved\n'
-                '                Planck.librarianController.fileBrowserController.selectedFolder = scResolved\n'
-                '            } else {\n'
-                '                scAnalyzeSelectedPath = ""\n'
-                '                Planck.librarianController.fileBrowserController.selectedFolder = currentDevice\n'
-                '            }\n',
-            ),
         ],
         v + "BrowserSource/ConnectedSourceDelegate.qml": [(
             "	readonly property bool isSelected: ListView.isCurrentItem || pressed\n",
