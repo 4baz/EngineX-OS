@@ -38,6 +38,7 @@ static void seen(const char *name);
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
+#include "test_fx_memory.h"
 #include <assert.h>
 #include <math.h>
 #include <poll.h>
@@ -480,6 +481,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MAX_FRAMES; i++) rt_mic[c][i] = 0.3f * wave[(unsigned)(i + c) & (WAVE - 1)];
         rt_mic_io[0x2c + c] = rt_mic[c];
     }
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     static struct sc_tap4_shm rt_tap4;
     rt_tap4.armed = 1;
@@ -558,6 +560,7 @@ int main(int argc, char **argv) {
     ls_hook_decks[0].sas = ls_rt_sas;
     ls_hook_decks[0].slots[0].shm = (const struct ls_shm_region *)ls_rt_shm_bytes;
     ls_hook_decks[0].slots[0].bytes = sizeof ls_rt_shm_bytes;
+    assert(ls_deck_memory(&ls_hook_decks[0]));
     ls_hook_decks[0].published_slot = 1;
 #if !defined(__aarch64__)
     rt_sfx_init();
@@ -684,8 +687,8 @@ int main(int argc, char **argv) {
          * engine above, so this stage must keep its original classic-bank assertions. */
         __atomic_store_n(&cfx_engine_new, 0, __ATOMIC_RELEASE);
         for (int pass = 0; pass < RC_PASSES; pass++) {
-            memset(cfxn, 0, sizeof cfxn);
-            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            fresh_cfxn();
+            fresh_instance(&cfx_channels[0].dsp);
             __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
             __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
             __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
@@ -726,16 +729,16 @@ int main(int argc, char **argv) {
         __atomic_store_n(&cfx_engine_new, 1, __ATOMIC_RELEASE);
         rc_misses = 0;
         rc_worst = 0;
-        memset(cfxn, 0, sizeof cfxn);
-        memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+        fresh_cfxn();
+        fresh_instance(&cfx_channels[0].dsp);
         __atomic_store_n(&cfx_style, SC_PFX_SPACE, __ATOMIC_RELAXED);
         __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELAXED);
         cfx_control_type("Filter");
         hook_cfx_value(&cfx_control, 0.95f);
         for (int pass = 0; pass < RC_PASSES; pass++) {
-            memset(cfxn, 0, sizeof cfxn);
-            memset(&cfx_channels[0].dsp, 0, sizeof cfx_channels[0].dsp);
+            fresh_cfxn();
+            fresh_instance(&cfx_channels[0].dsp);
             hook_cfx_value(&cfx_control, 0.95f);
             for (unsigned block = 0; block < RC_BLOCKS; block++) {
                 const unsigned rate = block < 360 ? 0u : (block < 720 ? 48000u : (block < 1080 ? 96000u : 44100u));

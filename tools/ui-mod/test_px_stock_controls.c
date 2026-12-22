@@ -13,6 +13,7 @@
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
+#include "test_fx_memory.h"
 #include <math.h>
 
 #define RATE 44100 /* the all-in-ones' units */
@@ -73,7 +74,7 @@ static void setup(void) {
 static void choose(unsigned mode, float wet) {
     static unsigned serial;
     const unsigned unit = 2;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     route = &sc_pfx_routes[unit];
     fx_selector_supported = 1;
     ++serial;

@@ -71,8 +71,8 @@ LS_OFFSET(ls_shm_slot, channels_flags, 36);
 LS_OFFSET(ls_shm_slot, pcm, 40);
 #undef LS_OFFSET
 
-/* One zero-initialized instance per deck and single audio reader. Pre-touch
- * the scratch and mapping outside RT; never put this on the callback stack. */
+/* One zero-initialized instance per deck and single audio reader. The owner takes the scratch and
+ * pre-touches it and the mapping outside RT, before the reader can see either; without it nothing is mixed. */
 struct ls_deck_rt_state {
     uint32_t fade_frames; /* 0 => 128, range 1..256 */
     const struct ls_shm_region *bound;
@@ -82,7 +82,7 @@ struct ls_deck_rt_state {
     unsigned mode; /* 0 = original mix; otherwise slot index + 1 */
     unsigned remaining, fade_len, from_mix;
     float edge[2], source[2];
-    float scratch[LS_MAX_BLOCK][2]; /* do not commit before validation */
+    float (*scratch)[2]; /* LS_MAX_BLOCK of them; do not commit before validation */
 };
 
 /* Every load of a concurrently mutable field matches the Go store width.
@@ -246,7 +246,7 @@ static inline int ls_mix_block(const struct ls_shm_region *shm,
 {
     if (!frames || !in_l || !in_r || !out_l || !out_r)
         return 0;
-    if (!rt || !shm || shm != rt->bound || !stem_gains ||
+    if (!rt || !rt->scratch || !shm || shm != rt->bound || !stem_gains ||
         frames > LS_MAX_BLOCK || start_frame < 0 ||
         start_frame > INT64_MAX - frames)
         goto bypass;

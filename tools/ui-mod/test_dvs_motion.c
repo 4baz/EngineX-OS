@@ -44,7 +44,9 @@ static int away_skips;
 static size_t play(const int16_t *pcm, size_t n, unsigned pair, unsigned deck, uint32_t take, double *moved, int32_t carrier) {
     static int32_t block[BLOCK * 8];
     static double out[2048];
+    static struct dvs_rt_slot slots[DVS_RT_SLOTS]; /* the hook takes them when DVS is switched on */
     memset(&ring, 0, sizeof ring);
+    ring.slots = slots;
     ring.active_mask = 1u << deck;
     ring.pair[deck] = pair + 1u;
     ring.carrier[deck] = carrier;

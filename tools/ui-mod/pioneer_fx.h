@@ -977,7 +977,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
  * Legacy master DSP above deliberately keeps its original reset behavior. */
 enum { SC_PFX_DIRTY, SC_PFX_PREPARING, SC_PFX_READY, SC_PFX_LIVE };
 struct sc_pfx_instance {
-    struct sc_pioneer_fx bank[2];
+    struct sc_pioneer_fx *bank; /* two, 2 MB together; NULL until sc_pfx_instance_prepare. Read only through a bank that is LIVE */
     unsigned bank_state[2];
     int mode, current; /* current is bank index + 1; zero means no live bank */
     int beat_fx;       /* #518: set by the PX selector's caller, kept across resets; see struct sc_pioneer_fx */
@@ -1012,8 +1012,15 @@ static inline float sc_pfx_unit(float x) {
     return !(x >= 0.0f) ? 0.0f : (x > 1.0f ? 1.0f : x);
 }
 
-/* Ordinary polling worker only. This also faults in every delay-buffer page. */
-static inline void sc_pfx_instance_prepare(struct sc_pfx_instance *s) {
+/* Ordinary polling worker only. The first call takes the two banks; every page of them is faulted in here. The audio thread
+ * reads `bank` only after it took a READY bank (acquire), which is published below. 0: no memory, no bank becomes READY. */
+static inline int sc_pfx_instance_prepare(struct sc_pfx_instance *s) {
+    static int said;
+    if (!s->bank) {
+        struct sc_pioneer_fx *banks = sc_mem_take(2u * sizeof *banks, "a PX or Color FX effect", &said);
+        if (!banks) return 0;
+        s->bank = banks;
+    }
     for (unsigned i = 0; i < 2; ++i) {
         unsigned expected = SC_PFX_DIRTY;
         if (!__atomic_compare_exchange_n(&s->bank_state[i], &expected, SC_PFX_PREPARING,
@@ -1021,6 +1028,7 @@ static inline void sc_pfx_instance_prepare(struct sc_pfx_instance *s) {
         memset(&s->bank[i], 0, sizeof s->bank[i]);
         __atomic_store_n(&s->bank_state[i], SC_PFX_READY, __ATOMIC_RELEASE);
     }
+    return 1;
 }
 
 /* Audio owner only: invalidate live banks without touching their buffers. */

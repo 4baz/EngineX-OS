@@ -38,6 +38,7 @@ static unsigned long tm_slow_logs; /* a destruction reported waiting for a stall
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); ++failures; } } while (0)
+#include "test_fx_memory.h"
 static struct sc_pfx_instance fx[3];
 static float fixture(unsigned n) { return 0.2f * sinf((float)n * 0.027f); }
 
@@ -49,7 +50,7 @@ static int prepared_process(struct sc_pfx_instance *s, float *l, float *r, unsig
 }
 
 static double render(int mode, float time, float param, float wet) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     double signature = 0;
     for (unsigned n = 0; n < 96000; n += 128) {
         float l[128], r[128], dl[128], dr[128];
@@ -86,7 +87,7 @@ static void test_modes(void) {
         else CHECK(a == c);
     }
     /* Literal bypass includes signed zeros and invalid source samples. */
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     float l[] = {-0.0f, NAN, INFINITY, -INFINITY}, r[4], original[4];
     memcpy(r, l, sizeof l); memcpy(original, l, sizeof l);
     prepared_process(&fx[0], l, r, 4, 3, NAN, INFINITY, 0);
@@ -99,7 +100,7 @@ static void test_space_beat_fx(void) {
     for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
         double track = 0, dry2 = 0;
         int same = 1;
-        memset(&fx[0], 0, sizeof fx[0]); memset(&fx[1], 0, sizeof fx[1]);
+        fresh_instance(&fx[0]); fresh_instance(&fx[1]);
         fx[1].beat_fx = 1;
         for (unsigned n = 0; n < 96000; n += 128) {
             float l[2][128], r[2][128];
@@ -116,7 +117,7 @@ static void test_space_beat_fx(void) {
         sc_pfx_instance_reset(&fx[1]);
         CHECK(fx[1].beat_fx == 1);
     }
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     fx[0].beat_fx = 1;
     float previous = 0;
     for (unsigned block = 0; block < 1500; ++block) { /* into, out of and through Space, one switch every 60 blocks */
@@ -136,7 +137,7 @@ static void test_space_beat_fx(void) {
 }
 
 static void test_switch(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     float previous = 0;
     for (unsigned block = 0; block < 500; ++block) {
         float l[128], r[128];
@@ -149,7 +150,7 @@ static void test_switch(void) {
 }
 
 static void test_roll_time_increase(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     for (unsigned block = 0; block < 1000; ++block) {
         float l[128], r[128];
         for (unsigned i = 0; i < 128; ++i) l[i] = r[i] = 0.1f;
@@ -175,7 +176,7 @@ static void *independent(void *arg) {
 
 static void test_wet_zero_fade(void) {
     for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
-        memset(&fx[0], 0, sizeof fx[0]);
+        fresh_instance(&fx[0]);
         float previous = 0;
         for (unsigned n = 0; n < 120000; n += 128) {
             float l[128], r[128], dry[128];
@@ -196,7 +197,7 @@ static void test_wet_zero_fade(void) {
 }
 
 static void test_worker_banks(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     float l[512] = {0}, r[512] = {0};
     CHECK(!sc_pfx_process(&fx[0], l, r, 512, 1, 0.5f, 0.5f, 1));
     sc_pfx_instance_prepare(&fx[0]);
@@ -222,7 +223,7 @@ static void test_worker_banks(void) {
 }
 
 static void test_double_reset_no_prepare(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     sc_pfx_instance_prepare(&fx[0]);
     float l[128], r[128], dry[128];
     for (unsigned i = 0; i < 128; ++i) l[i] = r[i] = dry[i] = fixture(i);
@@ -238,7 +239,7 @@ static void test_double_reset_no_prepare(void) {
 }
 
 static void test_smoother_denormals(void) {
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     sc_pfx_instance_prepare(&fx[0]);
     fx[0].time = fx[0].parameter = fx[0].wet = 1.0e-25f;
     float l = 0, r = 0;
@@ -250,7 +251,7 @@ static void test_smoother_denormals(void) {
 static void test_arm_arm(void) {
     int owner, effect;
     struct sc_pfx_route *r = &sc_pfx_routes[0];
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     sc_pfx_arm(0, 1, 0x35800000, 0x36000000);
     CHECK(sc_pfx_bind(0, &owner, &effect)); sc_pfx_activate(r);
     sc_pfx_arm(0, 0, 0, 0); /* FX off: no process/restore between selections */
@@ -368,7 +369,7 @@ static void test_shared_carrier_aliases(void) {
     const unsigned *orders[] = {increasing, decreasing, reselect};
     const unsigned lengths[] = {6, 6, 7};
     for (unsigned pass = 0; pass < 3; ++pass) {
-        memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+        fresh_routes();
         for (unsigned n = 0; n < lengths[pass]; ++n) {
             unsigned unit = orders[pass][n], mode = (n % SC_PFX_FLANGER) + 1;
             if (n) {
@@ -387,7 +388,7 @@ static void test_shared_carrier_aliases(void) {
     /* A stock transition leaves native_owner/effect until the callback can
      * restore Mix.  A later alias on the same carrier must retire that stale
      * restoration before the MIX loop binds the new route. */
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     mix_challenge_loop(0, 1, &owner, &effect, &buffers[0], &buffers[1]);
     __atomic_store_n(&sc_pfx_routes[0].native_owner, &owner, __ATOMIC_RELEASE);
     __atomic_store_n(&sc_pfx_routes[0].native_override, 1, __ATOMIC_RELEASE);
@@ -1086,7 +1087,7 @@ static void test_null_owner(void) {
     int owner, effect;
     unsigned mode = 0;
     unsigned a = 0x35812340, b = 0x36045670;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     CHECK(!sc_pfx_arm(0, 1, a, b));
     CHECK(!sc_pfx_challenge(NULL, sc_pfx_float(a)));
     CHECK(!sc_pfx_challenge(NULL, sc_pfx_float(b)));
@@ -1153,7 +1154,7 @@ static void test_concurrent_routes(void) {
 static void test_dub_echo_ms_preserves_dry(void) {
     static const float wets[] = {0.0f, 0.5f, 1.0f};
     for (unsigned wi = 0; wi < 3; ++wi) {
-        memset(&fx[0], 0, sizeof fx[0]);
+        fresh_instance(&fx[0]);
         fx[0].time_ms = 500;
         sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x12345678u;
@@ -1178,7 +1179,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
     double tail_e[2] = {0.0, 0.0};
     static const float params[2] = {0.2f, 0.8f};
     for (unsigned pi = 0; pi < 2; ++pi) {
-        memset(&fx[0], 0, sizeof fx[0]);
+        fresh_instance(&fx[0]);
         fx[0].time_ms = 500;
         sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x9e3779b9u;
@@ -1202,7 +1203,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
     }
     CHECK(tail_e[1] > tail_e[0] + 0.001);
 
-    memset(&fx[0], 0, sizeof fx[0]);
+    fresh_instance(&fx[0]);
     fx[0].time_ms = 0;
     sc_ms_prepare(&fx[0].ms);
     unsigned rng = 0x55aa33ccu;

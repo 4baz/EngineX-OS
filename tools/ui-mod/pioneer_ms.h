@@ -6,11 +6,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "hook_mem.h"
 
 #define SC_MS_RING 393216u /* 4000 ms * 96 + pitch-window headroom */
 #define SC_MS_FADE 1920u  /* 20 ms */
 struct sc_pfx_ms {
-    float l[SC_MS_RING], r[SC_MS_RING];
+    float *l, *r; /* SC_MS_RING samples each, one block; NULL until sc_ms_prepare. Read only while `ready` is 2 */
     unsigned pos, valid, fade;
     int mode;
     float delay, next_delay, blend, head, head2, lp_l, lp_r, hp_l, hp_r;
@@ -64,12 +65,21 @@ static inline int sc_ms_setting(struct sc_ms_config *c, const char *line) {
     return 0;
 }
 
-/* Polling worker only: fault in the optional ring before publishing it. */
-static inline void sc_ms_prepare(struct sc_pfx_ms *s) {
+/* Polling worker only: take the optional ring (3 MB) and fault it in before publishing it. 0: no memory, the ring stays off. */
+static inline int sc_ms_prepare(struct sc_pfx_ms *s) {
+    static int said;
     unsigned zero = 0;
-    if (!__atomic_compare_exchange_n(&s->ready, &zero, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+    if (!__atomic_compare_exchange_n(&s->ready, &zero, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+    float *ring = sc_mem_take(2u * SC_MS_RING * sizeof *ring, "the echo time of a PX effect", &said);
+    if (!ring) {
+        __atomic_store_n(&s->ready, 0, __ATOMIC_RELEASE);
+        return 0;
+    }
     memset(s, 0, offsetof(struct sc_pfx_ms, ready));
+    s->l = ring;
+    s->r = ring + SC_MS_RING;
     __atomic_store_n(&s->ready, 2, __ATOMIC_RELEASE);
+    return 1;
 }
 
 static inline float sc_ms_clean(float x) {

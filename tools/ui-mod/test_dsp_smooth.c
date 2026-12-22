@@ -10,6 +10,7 @@
 #include "dsp_smooth.h"
 #include "master_limiter.h"
 #include "pioneer_fx.h"
+#include "test_fx_memory.h"
 #include "color_fx_route.h"
 
 static int failures;
@@ -1192,7 +1193,7 @@ static void test_color_fx_two_channels(void)
     int s1 = cfx_type_style(SC_PFX_SPIRAL, CFX_SLOT_PER_SWEEP, w, CFX_TYPE_FILTER);
     int s2 = cfx_type_style(SC_PFX_SPIRAL, CFX_SLOT_PER_SWEEP, w, CFX_TYPE_ECHO);
     CHECK(s1 == SC_PFX_FILTER && s2 == SC_PFX_DUB_ECHO);
-    for (unsigned k = 0; k < 3; k++) { memset(&cfx_ch[k], 0, sizeof cfx_ch[k]); sc_pfx_instance_prepare(&cfx_ch[k].dsp); }
+    for (unsigned k = 0; k < 3; k++) { fresh_instance(&cfx_ch[k].dsp); sc_pfx_instance_prepare(&cfx_ch[k].dsp); }
     enum { N = 64, BLOCKS = 600 };
     double diff12 = 0, energy2 = 0;
     int same_as_alone = 1;
@@ -1229,7 +1230,7 @@ static void test_color_fx_type_switch(void)
     w = cfx_override_line(w, "pioneer_fx_noise=off\n");
     static const int seq[] = {CFX_TYPE_FILTER, CFX_TYPE_ECHO, CFX_TYPE_WASH, CFX_TYPE_NOISE, CFX_TYPE_FILTER, CFX_TYPE_NONE};
     struct cfx_sim *c = &cfx_ch[0];
-    memset(c, 0, sizeof *c);
+    fresh_instance(&c->dsp);
     sc_pfx_instance_prepare(&c->dsp);
     enum { N = 64 };
     float prev = 0.0f, max_step = 0.0f, max_peak = 0.0f;
