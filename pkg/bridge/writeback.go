@@ -3479,6 +3479,34 @@ func mergeEngineCues(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float6
 	return mergeEngineCuesWithBaseline(orig, deck, offset, legacy, cueColorEdits{})
 }
 
+// moreLoopsThanSlots reports that rekordbox has more loops for the track than Engine has loop slots. The import leaves the
+// last ones out (enginedb.EncodePerformance), and nothing tells them from loops the DJ deleted: the track's memory loops
+// stay as rekordbox has them.
+func moreLoopsThanSlots(sources [][]rekordbox.Cue) bool {
+	var hot [9]bool
+	memory := 0
+	for _, cues := range sources {
+		n := 0
+		for _, c := range cues {
+			if !c.Loop || c.EndMS <= c.TimeMS {
+				continue
+			}
+			if c.HotCue == 0 {
+				n++
+			} else if c.HotCue <= 8 {
+				hot[c.HotCue] = true
+			}
+		}
+		memory = max(memory, n)
+	}
+	for _, used := range hot {
+		if used {
+			memory++
+		}
+	}
+	return memory > 8
+}
+
 func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits, cueSources ...[]rekordbox.Cue) []rekordbox.Cue {
 	if deck.QuickCuesUnknown && deck.LoopsUnknown {
 		return append([]rekordbox.Cue(nil), orig...)
@@ -3489,9 +3517,9 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 		switch {
 		case c.HotCue > 0:
 			origHot[c.HotCue] = c
-		case c.Loop:
+		case c.Loop && c.EndMS > c.TimeMS:
 			memLoops = append(memLoops, c)
-		default:
+		default: // a loop without a length too: the import gives Engine its point only
 			memPoints = append(memPoints, c)
 		}
 	}
@@ -3631,7 +3659,7 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 			out = append(out, rekordbox.Cue{HotCue: pad, TimeMS: start, Name: name, Color: rgb, ColorCode: code, Extended: true})
 		}
 	}
-	if deck.LoopsUnknown {
+	if deck.LoopsUnknown || moreLoopsThanSlots(cueSources) {
 		out = append(out, memLoops...)
 	} else {
 		for s, lp := range deck.Loops {

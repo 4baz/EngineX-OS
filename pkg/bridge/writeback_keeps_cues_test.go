@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
@@ -131,3 +132,33 @@ func TestWholeRowOfAnotherDeckIsStillTheBaseline(t *testing.T) {
 	}
 }
 
+// Engine has eight loop slots. A track with more loops in rekordbox keeps them all when the DJ sets a hot cue.
+func TestWriteBackKeepsLoopsEngineHasNoSlotFor(t *testing.T) {
+	cues := []rekordbox.Cue{rules8A}
+	for i := range uint32(10) {
+		cues = append(cues, rekordbox.Cue{Loop: true, TimeMS: 300 + 100*i, EndMS: 350 + 100*i, Name: "L"})
+	}
+	tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
+	mount := rules8Stick(t, tracks, cues, true)
+	passNow(t, mount)
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000)
+	passNow(t, mount)
+	loops := 0
+	for _, c := range readSingleANLZCues(t, mount, issue381ANLZRel(1, "EXT")) {
+		if c.Loop && c.HotCue == 0 {
+			loops++
+		}
+	}
+	if loops != 10 || !extHasPad(t, mount, 1, 2) {
+		t.Fatalf("%d of rekordbox's 10 loops left, the DJ's hot cue B written: %v", loops, extHasPad(t, mount, 1, 2))
+	}
+	// Eight are Engine's to keep in step: deleted on the deck, one goes from rekordbox's files too.
+	eight := cues[1:9]
+	deck := enginedb.DeckCues{SampleRate: 44100}
+	for i, c := range eight[1:] {
+		deck.Loops[i] = &enginedb.DeckLoop{StartSamples: float64(c.TimeMS) * 44.1, EndSamples: float64(c.EndMS) * 44.1}
+	}
+	if left := mergeEngineCues(eight, deck, 0, false); len(left) != 7 {
+		t.Fatalf("%d loops left of eight after one was deleted, want 7", len(left))
+	}
+}
