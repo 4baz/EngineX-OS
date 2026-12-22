@@ -125,6 +125,11 @@ def write_big(root: Path, n: int) -> None:
 class Browse(Bench):
     """The list side of the bench: what the drive's list, its sidebar and a deck show."""
 
+    def set_style(self, style: str) -> None:
+        """As the Control Center tile does it: Engine's own property only knows Denon and RGB, 3-Band is EngineX's."""
+        twin.ev(SIDE, f'root.scWave = "{style}"; root.scCall("waveform={style}"); "style"')
+        self.style = style
+
     def list_rows(self, first: int = 0, count: int = 40) -> dict:
         """The rows Engine's own list model gives out: every value the stock delegates draw (roles 257 and up)."""
         return twin.evj(SIDE, r"""
