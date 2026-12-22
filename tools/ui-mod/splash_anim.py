@@ -1422,8 +1422,11 @@ def build_splash_qml_snippet(
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
         # The stock hand-over (build_packs.py) runs only once this is true: no animation (stock acknowledgement screen,
-        # failed or inactive scene), or the boot view's finale is in (FINALE_PATH_QML finaleShown).
-        "\t\t\treadonly property bool handOverReady: !scBootAnimLoader.active || scBootAnimLoader.status === Loader.Error"
+        # failed or inactive scene), or the boot view's finale is in (FINALE_PATH_QML finaleShown), or the DJ touched the
+        # screen (#475). Engine's GUI thread is busy for the first seconds of the splash; a touch made then is delivered
+        # as soon as it is free, which is also the earliest moment the deck view can show.
+        "\t\t\tproperty bool skipped: false",
+        "\t\t\treadonly property bool handOverReady: skipped || !scBootAnimLoader.active || scBootAnimLoader.status === Loader.Error"
         " || (scBootAnimLoader.item !== null && (scBootAnimLoader.item.bgFailed || !scBootAnimLoader.item.animActive"
         " || scBootAnimLoader.item.finaleShown))",
         "\t\t\tLoader {",
@@ -1434,6 +1437,7 @@ def build_splash_qml_snippet(
         "\t\t\t}",
         *_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/", version_url=ver_url, shader_url=sh_url),
         *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url),
+        "\t\t\tMouseArea { objectName: \"EngineX_BootSkip\"; anchors.fill: parent; z: 100; onPressed: scBootAnim.skipped = true }",
         "\t\t}",
     ]
     return "\n".join(lines) + "\n"

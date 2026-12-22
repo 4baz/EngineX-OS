@@ -17526,6 +17526,11 @@ def edits(dev: bool):
              "            interval: 60000; running: true\n            onTriggered: expired = true\n        }\n\n"
              "        SequentialAnimation {\n            running: PlanckGUI.views.splashScreenController.viewModel.isUnlocked"
              " && (scBootAnim.handOverReady || scHandOverCap.expired)\n"),
+            # #475: a touched film goes at once, without the stock pause and its 2 s fade.
+            ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n",
+             "duration: scBootAnim.skipped || PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n"),
+            ("duration: PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n",
+             "duration: scBootAnim.skipped ? 400 : PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 1000 : 2000\n"),
         ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never

@@ -352,7 +352,7 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         ready_expr = self._js(ready.pop())
 
         def hand_over(item=True, **kw):
-            s = dict(loader_active=True, loader_status="Ready", loader_item=object() if item else None,
+            s = dict(skipped=False, loader_active=True, loader_status="Ready", loader_item=object() if item else None,
                      item_bgFailed=False, item_animActive=True, item_finaleShown=False)
             s.update(kw)
             return bool(eval(ready_expr, {"__builtins__": {}}, s))
@@ -389,6 +389,25 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         self.assertIsNotNone(cap, new)
         self.assertEqual(int(cap[1]), 60000)
         self.assertLess(new.index("Timer {"), new.index("SequentialAnimation {"))
+
+    def test_a_touch_anywhere_skips_the_film(self):
+        # #475: the site and the r2 notes said "hold the screen to skip it", but nothing in the film took a touch and stock's
+        # AIRMouseEventBlocker swallowed it. A press (so a tap and a hold alike) now releases the held hand-over.
+        qml = _load_mod("test_splash_anim_skip", SPLASH_ANIM).build_splash_qml_snippet()
+        area = re.findall(r"\n\t\t\tMouseArea \{ ([^\n]*) \}\n\t\t\}\n$", qml)
+        self.assertEqual(len(area), 1, "one touch area, the last child of the boot animation: above both layouts")
+        self.assertIn("anchors.fill: parent; z: 100; onPressed: scBootAnim.skipped = true", area[0])
+        self.assertEqual(qml.count("\t\t\tproperty bool skipped: false\n"), 1)
+        ready = self._js(re.search(r"readonly property bool handOverReady: ([^\n]*)", qml)[1])
+        playing = dict(loader_active=True, loader_status="Ready", loader_item=object(), item_bgFailed=False,
+                       item_animActive=True, item_finaleShown=False)
+        self.assertFalse(eval(ready, {"__builtins__": {}}, dict(playing, skipped=False)))
+        self.assertTrue(eval(ready, {"__builtins__": {}}, dict(playing, skipped=True)))
+        # Only the hold goes: the hand-over still needs Engine (isUnlocked), and a skipped film has no pause and a short fade.
+        new = "\n".join(n for _, n in dict(_load_mod("test_bp_splash_skip", BUILD_PACKS).edits(False))["Skins/Embedded/Items/SplashScreen.qml"])
+        self.assertIn("viewModel.isUnlocked && (scBootAnim.handOverReady || scHandOverCap.expired)\n", new)
+        self.assertIn("duration: scBootAnim.skipped || PlanckGUI.views.splashScreenController.viewModel.hasConfirmation ? 0 : 500\n", new)
+        self.assertIn("duration: scBootAnim.skipped ? 400 : ", new)
 
     @unittest.skipUnless(shutil.which("node"), "Node runs the gate probe's QML JavaScript")
     def test_gate_probe_reports_the_splash_once_the_film_hand_over_ran(self):
