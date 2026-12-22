@@ -22840,6 +22840,28 @@ assert.deepStrictEqual(scStemTurns, []);
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_a_slow_look_up_of_the_last_file_is_not_taken_for_the_next_one(self):
+        """The look-up runs every 250 ms and can take longer. Its second answer about the first file came when the second file was being
+        imported: Engine got the first track again and the second one's rows never got their Stems."""
+        self.run_node("""
+scStemImport.render = importRender;     // the look-up's own answer calls it
+assert.strictEqual(tap('u11'), true);
+assert.strictEqual(tap('u22'), true);
+answer(0, 200, {path: '/data/a.mp3', row: 100});
+answer(1, 200, {path: '/data/b.mp3', row: 200});
+importTick(); importTick();             // two look-ups of a.mp3 on their way
+answer(2, 200, {trackId: 5});
+flush();
+assert.strictEqual(loads.length, 2, 'the second file is being imported');
+answer(3, 200, {trackId: 5});           // the slow one, still about a.mp3
+assert.deepStrictEqual(handed, ['5'], 'the first track is not rendered for the second one');
+assert.deepStrictEqual([scStemImport.running, scStemImport.answer], [true, 0], 'the second import goes on as if nothing came');
+importTick();
+answer(4, 200, {trackId: 6});
+assert.deepStrictEqual(handed, ['5', '6']);
+""", decks="[1]")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_the_journal_tells_an_import_that_landed_from_one_that_did_not_451(self):
         """#451: a Beatport track on SYSTEM ONE went into the Stems list and was never rendered, and the row only stopped waiting. The
         journal now names the step: the import started, landed (with Engine's id) or did not (with the look-up's last HTTP status)."""

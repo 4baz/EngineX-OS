@@ -11116,10 +11116,10 @@ SERVICES_MAIN = """
 		onTriggered: {
 			if (tries <= 0) console.warn("EngineX stems step=import-failed id=" + rows[0] + " lookup=" + answer)
 			if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return } // Engine did not import the file
-			const x = new XMLHttpRequest()
+			const x = new XMLHttpRequest(), asked = path // several look-ups can be on their way: one about the last file must not count for the next
 			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/track-id?path=" + encodeURIComponent(path))
 			x.onreadystatechange = function() {
-				if (x.readyState !== 4) return
+				if (x.readyState !== 4 || path !== asked) return
 				answer = x.status
 				if (x.status === 200) {
 					const r = JSON.parse(x.responseText)
