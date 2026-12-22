@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -629,6 +629,16 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- lang: the four languages forty times over, for memory a language change does not give back -------------------------
+    function langSteps() {
+        for (let i = 1; i <= 40; i++) {
+            const n = i
+            add("lang", 3000, function () { say("PAGE|lang|" + n); setLang(languages[n % 4]) })
+        }
+        qHome("lang end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -666,6 +676,7 @@ Item {
         if (finished) return
         if (!prepared) { prepare(); return }
         if (!toured && mode === "text") { toured = true; textSteps(); return }
+        if (!toured && mode === "lang") { toured = true; langSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true

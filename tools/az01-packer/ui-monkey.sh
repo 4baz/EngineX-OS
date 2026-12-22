@@ -6,7 +6,8 @@
 #   bash tools/az01-packer/ui-monkey.sh <new-private-dir> <board> [arm ...]
 # Arms (default: stock-tour enginex-tour enginex-monkey), one after the other: <ui>-<mode>, ui = stock | enginex | ultra (the Ultra
 # mode pack), mode = tour | monkey. enginex-text takes the pages EngineX added or changed through en, zh-Hans, zh-Hant and es,
-# with their dialogs and choice lists: a picture of every screenful, and the report lists cut, overlapping and English text. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
+# with their dialogs: a picture of every screenful, and the report lists cut, overlapping and English text. enginex-lang
+# changes the language forty times, to see in memory.tsv whether it gives the memory back. Boards: JP07 JP08 JP13 JP14 JC11 JC16 JP11 NH08 (first generation), JP20 JP21 JC11S JP11S
 # NH08S NH10 (second generation), JP24 RMZ2 (64-bit).
 # UIMONKEY_SEED (1), UIMONKEY_SECONDS (240: random actions after the tour), UIMONKEY_BURST (25 actions per page),
 # UIMONKEY_PAGES=<name prefixes, comma-separated>, UIMONKEY_SHOTS=1 (a picture of every page of the tour),
@@ -51,7 +52,7 @@ if [ "${3:-}" != --inner ]; then
     arms=("${@:3}")
     [ ${#arms[@]} -gt 0 ] || arms=(stock-tour enginex-tour enginex-monkey)
     for arm in "${arms[@]}"; do
-        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | stock-monkey | enginex-monkey | ultra-monkey) ;;
+        case "$arm" in stock-tour | enginex-tour | ultra-tour | enginex-text | enginex-lang | stock-monkey | enginex-monkey | ultra-monkey) ;;
             *) echo "unknown arm $arm" >&2; exit 2 ;; esac
     done
     mkdir -p "$W"
