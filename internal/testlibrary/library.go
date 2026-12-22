@@ -78,7 +78,8 @@ func Create(t *testing.T) (path, root string, db *sql.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err = sql.Open("sqlite", path)
+	// The code under test reads and writes the library at the same time: wait for it, as Engine does, instead of "database is locked".
+	db, err = sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
