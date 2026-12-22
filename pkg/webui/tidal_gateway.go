@@ -679,6 +679,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/usb-audio", s.handleUSBAudio)
 	g.mux.HandleFunc("POST /v1/enginex/usb-audio", s.handleUSBAudio)
 	g.mux.HandleFunc("GET /v1/enginex/stems/source", g.stemsSource)
+	g.mux.HandleFunc("GET /v1/enginex/stems/official", g.stemsOfficial)
 	g.mux.HandleFunc("GET /v1/enginex/stems/local", g.stemsLocal)
 	g.mux.HandleFunc("GET /v1/enginex/stems/track-id", g.stemsTrackID)
 	g.mux.HandleFunc("GET /v1/enginex/stems/requests/next", s.stemsDeckNext)
