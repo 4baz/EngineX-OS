@@ -21,18 +21,22 @@ import (
 // and Engine's own start then finds them there.
 
 const (
-	previewHead  = 256 << 10 // what Engine opens every other format with (read calls of 5.4.0: WAV, AIFF, FLAC, M4A, AAC, OGG)
+	previewHead  = 256 << 10 // what Engine opens every other format with (read calls of 5.4.0: WAV, AIFF, FLAC, M4A, OGG)
+	previewPage  = 65307     // an OGG's length is in its last page, which is this long at most
 	previewIndex = 4 << 20   // the most of an M4A's index: that of a four-minute track is 42 KB
 	previewChunk = 1 << 20
 )
 
-// previewParts are the parts of a file Engine reads before a preview is heard: an MP3 whole, of the others the beginning and, of an
-// M4A that has it behind the sound, its index (the moov box).
+// previewParts are the parts of a file Engine reads before a preview is heard: an MP3 whole, of the others the beginning, and of an
+// OGG the last page and of an M4A that has it behind the sound its index (the moov box).
 func previewParts(f io.ReaderAt, size int64, ext string) [][2]int64 {
 	if ext == ".mp3" || size <= previewHead {
 		return [][2]int64{{0, size}}
 	}
 	parts := [][2]int64{{0, previewHead}}
+	if ext == ".ogg" {
+		return append(parts, [2]int64{max(previewHead, size-previewPage), size})
+	}
 	if ext != ".m4a" && ext != ".mp4" {
 		return parts
 	}

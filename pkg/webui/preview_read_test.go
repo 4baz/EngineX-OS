@@ -39,6 +39,8 @@ func TestPreviewPartsAreWhatEngineReadsBeforeTheFirstSound(t *testing.T) {
 		{"an MP3", ".mp3", make([]byte, 700*kb), [][2]int64{{0, 700 * kb}}},
 		{"nothing in it", ".mp3", nil, [][2]int64{{0, 0}}},
 		{"a WAV", ".wav", make([]byte, 700*kb), [][2]int64{head}},
+		{"an OGG, its last page tells the length", ".ogg", make([]byte, 700*kb), [][2]int64{head, {700*kb - 65307, 700 * kb}}},
+		{"a short OGG", ".ogg", make([]byte, 270*kb), [][2]int64{head, {256 * kb, 270 * kb}}},
 		{"a short FLAC", ".flac", make([]byte, 300), [][2]int64{{0, 300}}},
 		{"an M4A, its index at the end", ".m4a", join(box("ftyp", 32), box("mdat", 600*kb), box("moov", 42*kb), box("free", 8)), [][2]int64{head, {600*kb + 32, 642*kb + 32}}},
 		{"the same with a 64-bit size", ".mp4", join(box("ftyp", 32), long, box("moov", 42*kb), box("free", 8)), [][2]int64{head, {600*kb + 32, 642*kb + 32}}},

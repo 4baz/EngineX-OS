@@ -2,7 +2,8 @@
 """Sandbox only (preview-sound-sandbox.sh), never shipped: the DJ's stick for the "tap to sound" check.
 
 Writes <dir>/Engine Library/Database2/m.db (made from the Demo library of the stock image, so the schema and the performance data of the
-analysed rows are Engine's own) and <dir>/Music/*: one test tone per track, so the sound card's trace tells which track is heard.
+analysed rows are Engine's own) and <dir>/Music/*: one test tone per track, so the sound card's trace tells which track is heard. (No raw .aac:
+Engine 5.4.0 takes such a file neither for a preview nor on a deck.)
 Arguments: the Demo library's m.db, the directory to fill.
 """
 import array
@@ -22,9 +23,9 @@ TRACKS = [
     ("Wav One", 500, "wav", 60, True), ("Wav Two", 700, "wav", 60, True), ("Wav Three", 900, "wav", 60, False), ("Mp3 One", 1100, "mp3", 240, True),
     ("Mp3 Two", 1300, "mp3", 240, False), ("Flac Big", 1500, "flac", 240, True), ("Flac New", 1700, "flac", 240, False), ("M4a One", 1900, "m4a", 240, True),
     ("M4a New", 2100, "m4a", 240, False), ("Missing", 2300, "", 60, True), ("Deck Song", 2500, "wav", 240, True), ("Aif One", 2900, "aif", 60, True),
-    ("Ogg One", 3100, "ogg", 240, True), ("Aac One", 3300, "aac", 240, True), ("Wav Last", 2700, "wav", 60, True),
+    ("Ogg One", 3100, "ogg", 240, True), ("Wav Last", 2700, "wav", 60, True),
 ]
-CODEC = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "m4a": ["-c:a", "aac", "-b:a", "256k"], "aac": ["-c:a", "aac", "-b:a", "256k"], "ogg": ["-c:a", "libvorbis"],
+CODEC = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "m4a": ["-c:a", "aac", "-b:a", "256k"], "ogg": ["-c:a", "libvorbis"],
          "aif": ["-c:a", "pcm_s16be", "-f", "aiff"],
          # high resolution with a noise floor: about 40 MB, as a real 24-bit file, which does not shrink like a pure tone
          "flac": ["-af", "aresample=96000,aeval=val(0)+0.002*(random(0)-0.5)|val(1)+0.002*(random(1)-0.5)", "-ar", "96000", "-sample_fmt", "s32", "-c:a", "flac"]}

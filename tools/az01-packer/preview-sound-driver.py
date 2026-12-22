@@ -30,7 +30,7 @@ RING = 131072
 AUDIBLE = 1 << 18  # of 2^31: -78 dB. An all-in-one's headphones start at a low volume; silence is all but zero
 FRAME_MS = 40  # a pitch needs some length: a block is 5 to 9 ms
 HZ = {"Wav One": 500, "Wav Two": 700, "Wav Three": 900, "Mp3 One": 1100, "Mp3 Two": 1300, "Flac Big": 1500, "Flac New": 1700, "M4a One": 1900,
-      "M4a New": 2100, "Deck Song": 2500, "Wav Last": 2700, "Aif One": 2900, "Ogg One": 3100, "Aac One": 3300}
+      "M4a New": 2100, "Deck Song": 2500, "Wav Last": 2700, "Aif One": 2900, "Ogg One": 3100}
 
 
 def http(path, body=None):
@@ -166,7 +166,7 @@ def show(*titles):
             if js(WHOLE % json.dumps(t)):
                 break
             at = js("(row(%s) || { index: -1 }).index" % json.dumps(t))  # cut off by an edge, or not on screen
-            js("(list().positionViewAtIndex(%d), 1)" % (max(0, at - 2) if at >= 0 else i % 5 * 3))
+            js("(list().positionViewAtIndex(%d), 1)" % (max(0, at - 2) if at >= 0 else i % 6 * 3))
             time.sleep(0.3)
     return all(js(WHOLE % json.dumps(t)) for t in titles)
 
@@ -281,7 +281,7 @@ STALL_MS = 400  # the bench's own hiccups stay under it; stock stood still for 1
 
 def case_cold():
     """Each format from a stick that has not been read: heard after what the reading takes, and the screen never stands still."""
-    for title in ("Wav Three", "Mp3 Two", "Flac New", "M4a New", "Aif One", "Ogg One", "Aac One"):
+    for title in ("Wav Three", "Mp3 Two", "Flac New", "M4a New", "Aif One", "Ogg One"):
         show(title)
         cold(title)
         t = tap(title)
