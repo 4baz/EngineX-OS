@@ -10314,8 +10314,10 @@ static void oa_replay_strip(void *o, const struct oa_perf *p, const char *perf, 
 // A track of a rekordbox stick is never analysed again: what rekordbox stored is emitted as Engine's analysis would
 // emit its own. The row is normally filled before Engine reads it (rekordbox_stage.h) and no analysis is asked for;
 // this is for every load where it was not: a write-protected drive, a stick too slow for the load's deadline, a build
-// or thread without the row fill. rgb_only (prefs[12]): the row has its analysis and lacks the RGB overview.
-// 0: not such a track, rekordbox did not analyse it, or the DJ asked Engine to analyse it again.
+// or thread without the row fill. Whether the row is complete by now does not matter: Engine asks for a full analysis of
+// a drive's track only when its own read of the row found none (pkg/webui/rekordbox_file.go).
+// rgb_only (prefs[12]): the row has its analysis and lacks the RGB overview.
+// 0: not a rekordbox stick's track, or rekordbox did not analyse it.
 #ifndef OA_REKORDBOX_WAIT_MS
 #define OA_REKORDBOX_WAIT_MS 6000
 #endif

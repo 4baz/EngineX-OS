@@ -2,7 +2,6 @@ package webui
 
 import (
 	"context"
-	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -10,8 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -63,24 +60,31 @@ func (s *Server) decodeFileRequest(w http.ResponseWriter, r *http.Request) (req 
 }
 
 // serveRekordboxAnalysis answers "RBXP1", then the EXPF body and the RGB overview (empty when the stick has none), each
-// after its little-endian uint32 length. 409: the row has an analysis already, so the DJ asked Engine for its own.
+// after its little-endian uint32 length.
+//
+// What the row says by now does not matter. Engine makes an analysis job in one place (LoadedTrackData::analyze), and for
+// a drive's track only when that load read the row without an analysis: a loaded track that read a complete row is
+// skipped, and Engine's own "Re-analyze" is for streamed tracks alone and refuses others. A row that is complete at the
+// time of the question was filled after that read, by another read of the same track, and asking Engine to calculate it
+// again was what made some tracks of a slow stick wait.
 func (s *Server) serveRekordboxAnalysis(w http.ResponseWriter, r *http.Request) {
-	req, track, ok := s.decodeFileRequest(w, r)
+	_, track, ok := s.decodeFileRequest(w, r)
 	if !ok {
 		return
 	}
-	entry, analysed, err := s.buildOnDemandEntryChecked(r.Context(), track, false, !req.RGB)
+	entry, err := s.buildOnDemandEntry(r.Context(), track, false)
 	if errors.Is(err, bridge.ErrOnDemandNotFound) || errors.Is(err, bridge.ErrOnDemandUUIDMismatch) {
-		entry, analysed, err = s.rekordboxAnalysisOfFile(r.Context(), track, !req.RGB)
+		// The row is not the bridge's: Engine made it itself (the DJ opened the file before the export was read), or
+		// the drive has no library of the bridge's at all (it is read-only). Not cached: it is asked for once.
+		track.FromExport = true
+		var res *bridge.OnDemandResult
+		if res, err = s.rbOnDemandBuilder().Build(r.Context(), track); err == nil {
+			entry = &rbOnDemandCacheEntry{res: res}
+		}
 	}
 	logRekordboxGaps(track, entry, err)
 	if err != nil {
 		writeOnDemandError(w, err)
-		return
-	}
-	if entry == nil && analysed {
-		w.Header().Set("X-RB-Status", "analysed")
-		fail(w, http.StatusConflict, errors.New("the track has an analysis"))
 		return
 	}
 	_, expf, _, err := s.onDemandEncodings(entry)
@@ -95,37 +99,6 @@ func (s *Server) serveRekordboxAnalysis(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
-}
-
-// rekordboxAnalysisOfFile is the analysis of a file whose row is not the bridge's: Engine made the row itself (the DJ
-// opened the file before the export was read), or the drive has no library of the bridge's at all (it is read-only). Not
-// cached: such a track is asked for once.
-func (s *Server) rekordboxAnalysisOfFile(ctx context.Context, track bridge.OnDemandRequest, skipIfAnalysed bool) (*rbOnDemandCacheEntry, bool, error) {
-	if skipIfAnalysed && s.engineRowAnalysed(ctx, track) {
-		return nil, true, nil
-	}
-	track.FromExport = true
-	res, err := s.rbOnDemandBuilder().Build(ctx, track)
-	if err != nil {
-		return nil, false, err
-	}
-	return &rbOnDemandCacheEntry{res: res}, false, nil
-}
-
-// engineRowAnalysed reports that the drive's own library has an analysis of the file: the DJ asks Engine for a new one.
-func (s *Server) engineRowAnalysed(ctx context.Context, track bridge.OnDemandRequest) bool {
-	mdb := filepath.Join(track.Mount, "Engine Library", "Database2", "m.db")
-	if st, err := os.Stat(mdb); err != nil || st.Size() == 0 {
-		return false
-	}
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
-	if err != nil {
-		return false
-	}
-	defer db.Close()
-	var analysed int
-	err = db.QueryRowContext(ctx, `SELECT COALESCE(isAnalyzed, 0) FROM Track WHERE path = ? LIMIT 1`, track.EnginePath).Scan(&analysed)
-	return err == nil && analysed != 0
 }
 
 // logRekordboxGaps says in one line why Engine has to analyse a track of a rekordbox stick, or which of rekordbox's

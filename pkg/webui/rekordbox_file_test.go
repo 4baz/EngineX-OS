@@ -119,21 +119,47 @@ func TestRekordboxAnalysisRoute(t *testing.T) {
 	}
 	parts(t, body)
 
-	// A row that has an analysis: the DJ asks Engine for a new one, and gets it. Its overviews alone can be asked for.
+}
+
+// Engine's loader read the row empty, because the stick was slower than the load can wait or the read was one the hook
+// does not hold up. Before OfflineAnalyzer asks, another read of the same track fills the row. The question is still that
+// load's: rekordbox's analysis is the answer, for the bridge's row and for one of Engine's own.
+func TestRekordboxAnalysisOfARowFilledInBetween(t *testing.T) {
+	stick, ask := fileServer(t, 1, convert(t))
+	file := filepath.Join(stick, filepath.FromSlash(testfixture.LargeTrackPath(1)))
+	dir := filepath.Join(stick, "Engine Library", "Database2")
+	_, want := ask(RekordboxAnalysisRoute, rbFileRequest{File: file})
 	db, err := sql.Open("sqlite", filepath.Join(dir, "m.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(`UPDATE Track SET isAnalyzed = 1`); err != nil {
+	defer db.Close()
+	if _, err = db.Exec(`UPDATE Track SET isAnalyzed = 1; UPDATE PerformanceData SET trackData = X'01', beatData = X'01', overviewWaveFormData = X'01'`); err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
-	if status, body = ask(RekordboxAnalysisRoute, rbFileRequest{File: file}); status != http.StatusConflict {
-		t.Fatalf("an analysed row: status %d: %s", status, body)
+	check := func(what string) {
+		t.Helper()
+		status, body := ask(RekordboxAnalysisRoute, rbFileRequest{File: file})
+		if status != http.StatusOK {
+			t.Fatalf("%s: status %d (%s): Engine would calculate the track again", what, status, body)
+		}
+		got, _ := parts(t, body)
+		if w, _ := parts(t, want); !bytes.Equal(got, w) {
+			t.Fatalf("%s: another analysis than before the row was filled", what)
+		}
 	}
-	if status, body = ask(RekordboxAnalysisRoute, rbFileRequest{File: file, RGB: true}); status != http.StatusOK {
-		t.Fatalf("an analysed row, only the overviews: status %d: %s", status, body)
+	check("the bridge's row")
+	snap, err := rbstate.Load(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
+	for _, tr := range snap.Tracks {
+		tr.Native = true
+	}
+	if err = snap.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	check("Engine's own row")
 }
 
 func TestRekordboxFileRoutesRefuse(t *testing.T) {
