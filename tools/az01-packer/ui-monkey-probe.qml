@@ -177,7 +177,7 @@ Item {
         scan(o, function (x) { if (typeof x.text === "string" && x.text && t.length < 6) t.push(x.text.replace(/\s+/g, " ").slice(0, 40)) }, 2000)
         return String(o).replace(/_QML.*/, "") + "/" + (o.objectName || "-") + " \"" + t.join(" / ") + "\""
     }
-    function label(x) { // of a button, or of the text next to a MouseArea
+    function caption(x) { // of a button, or of the text next to a MouseArea
         if (x.text) return String(x.text)
         const t = x.parent ? kids(x.parent).find(function (k) { return typeof k.text === "string" && k.text }) : null
         return t ? t.text : ""
@@ -187,7 +187,7 @@ Item {
         if (!d.length) return null
         const b = [], first = /^(cancel|no|close|dismiss|later|not now|ok|取消|关闭|關閉|否|cerrar|cancelar|no)$/i
         scan(d[d.length - 1], function (x) { if (x !== d[d.length - 1] && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
-        b.sort(function (p, q) { return (first.test(label(q)) ? 1 : 0) - (first.test(label(p)) ? 1 : 0) })
+        b.sort(function (p, q) { return (first.test(caption(q)) ? 1 : 0) - (first.test(caption(p)) ? 1 : 0) })
         return b.length ? b[homeTry % b.length] : null
     }
     property int homeTry: 0
@@ -201,7 +201,7 @@ Item {
                 it = dialogButton()
                 homeTry++
                 const d = dialogs()
-                say("DIALOG|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen") + "|button=" + (it ? (label(it) || it.objectName || "?") : "none"))
+                say("DIALOG|" + label + "|" + (d.length ? describe(d[d.length - 1]) : "messageBoxOpen") + "|button=" + (it ? (caption(it) || it.objectName || "?") : "none"))
                 if (it) { const p = it.mapToItem(area, it.width / 2, it.height / 2); x = p.x; y = p.y; press(area, x, y); nextGap = 70 }
             })
             add("dialog up", 1, function () { if (it) { release(area, x, y); nextGap = 450 } })
@@ -405,7 +405,7 @@ Item {
             qTapItem(function () { return named("TrackInfo_Edit" + f) }, "TrackInfo_Edit" + f)
             let typed = "", track = ""
             const info = function () { return named("Browser_TrackList_TrackInfo") }
-            const songId = function () { const t = tr("/Engine/Deck1/Track/SongName"); return t ? String(t.string) : "" }
+            const songId = function () { return ["TrackUri", "TrackNetworkPath"].map(function (n) { const t = tr("/Engine/Deck1/Track/" + n); return t ? String(t.string || "") : "" }).join(" ").trim().split("/").pop() }
             add("keyboard", 700, function () {
                 track = songId()
                 const d = named("TrackInfo_MetadataDialog")
