@@ -253,6 +253,14 @@ class Fixes(unittest.TestCase):
         self.assertEqual(buttons, [[["t:Cancel", "reject"], ["t:OK", "accept"]], [["t:No", "reject"], ["t:Yes", "accept"]]])
         self.assertEqual(asked, ["allow", "deny"])
 
+    def test_every_button_label_we_write_has_its_translations(self):
+        # Fails before (real Engine, zh-Hans, zh-Hant, es): the "Undo" button of "Undo last copy" and "Undo copied logins" stayed
+        # English under its translated label.
+        rows = {r[0] for r in (l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()) if len(r) == 4}
+        labels = set(re.findall(r'\bbuttonText: "([A-Z][^"\\]*)"', (REPO / "tools/ui-mod/build_packs.py").read_text()))
+        self.assertIn("Undo", labels)
+        self.assertEqual(sorted(labels - rows), [])
+
     def test_track_info_labels_fit_their_column(self):
         # Fails before (real Engine, Spanish): "Tipo de archivo" ran into the value ("Tipo de archWAV") and "Lanzamiento" into its
         # "-". Stock's Track Info gives these labels a narrow fixed column; nine characters fit it.
