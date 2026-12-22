@@ -73,11 +73,14 @@ struct time_point _ZNSt6chrono3_V212steady_clock3nowEv(void) {
         for (int i = 0; i < 96 && !start; i++) start = sp[i] == start_stock ? 1 : sp[i] == start_hook ? 2 : 0;
         if (start) {
             char line[96];
+            struct timespec at;
+            clock_gettime(CLOCK_REALTIME, &at);
             if (__atomic_add_fetch(&starts, 1, __ATOMIC_RELAXED) == 1) {
                 struct sigaction sa = {.sa_sigaction = crashed, .sa_flags = SA_SIGINFO};
                 sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGABRT, &sa, NULL); sigaction(SIGILL, &sa, NULL);
             }
-            say(line, snprintf(line, sizeof line, "late-start: clock stream start %u (%s order)\n", starts, start == 1 ? "stock" : "hook"));
+            say(line, snprintf(line, sizeof line, "late-start: clock stream start %u (%s order) at %02ld:%02ld:%02ld.%03ld\n", starts, start == 1 ? "stock" : "hook",
+                               (long)at.tv_sec / 3600 % 24, (long)at.tv_sec / 60 % 60, (long)at.tv_sec % 60, at.tv_nsec / 1000000));
             if (late_ms) nanosleep(&(struct timespec){late_ms / 1000, late_ms % 1000 * 1000000}, NULL);
         }
     }
