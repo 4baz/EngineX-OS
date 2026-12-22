@@ -12871,15 +12871,7 @@ ANALYZER_ENTRY = """
 """
 
 # Off: neither the playlist header nor the folder browser has an analyze button, and nothing runs for one.
-ANALYZE_PLAYLIST_ENTRY = """
-			EntryBase.ListEntry {
-				objectName: "EngineX_AnalyzePlaylist"
-				text: "Analyze Playlist"
-				entryWidth: 176
-				values: ["Off", "On"]
-				currentValue: values[root.scAnalyzeButtons ? 1 : 0]
-				onSelected: function(index) { if (index !== (root.scAnalyzeButtons ? 1 : 0)) root.scCall("analyzePlaylist=" + index) }
-			},
+ANALYZE_PLAYLIST_ENTRY = switch_entry("Analyze Playlist", "scAnalyzeButtons", "analyzePlaylist", '\t\t\tobjectName: "EngineX_AnalyzePlaylist"\n') + """
 			Text {
 				Layout.fillWidth: true
 				Layout.preferredHeight: implicitHeight

@@ -3286,6 +3286,7 @@ assert.strictEqual(vfx.enabled, false);
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
             "Drive Removal Protection": ("scDriveProtect", "driveProtect", bp.DRIVE_PROTECT_ENTRY),
+            "Analyze Playlist": ("scAnalyzeButtons", "analyzePlaylist", bp.LIBRARY_ENTRIES),
         }
         for text, (flag, key, qml) in rows.items():
             block = re.search(r'EntryBase\.(\w+) \{\n\t\t\ttext: "' + re.escape(text) + r'"\n([\s\S]*?)\n\t\t\},', qml)
@@ -28568,9 +28569,9 @@ visible = false; scAnalyzeCanStart = true; fire(); assert.equal(sent.length, 3);
         entry = bp.ANALYZE_PLAYLIST_ENTRY
         self.assertIn(entry, bp.LIBRARY_ENTRIES)
         self.assertLess(bp.LIBRARY_ENTRIES.index("scAnalyzerEntry"), bp.LIBRARY_ENTRIES.index(entry))
-        self.assertIn("EntryBase.ListEntry", entry)  # a row of buttons, not a stepper
-        self.assertIn('values: ["Off", "On"]', entry)
-        self.assertIn('root.scCall("analyzePlaylist=" + index)', entry)
+        self.assertIn("EntryBase.SwitchEntry", entry)  # Engine's own two-state row, not a stepper
+        self.assertIn("checkedExternally: !!root.scAnalyzeButtons", entry)
+        self.assertIn('root.scCall("analyzePlaylist=" + (root.scAnalyzeButtons ? 0 : 1))', entry)
         words = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry) + ["Off", "On"]:
             self.assertEqual(len([w for w in words[text] if w.strip()]), 3, text)
