@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define SL_PORT 50198 // next to stream-sync's 50199
+#define SL_PORT 50196 // stream-sync has the next three: 50197 deck sharing, 50198 a console's ask, 50199 the players' beacon
 #define SL_MAGIC 0x314c5845u // "EXL1"
 #define SL_DECKS 4
 #define SL_PEERS 3

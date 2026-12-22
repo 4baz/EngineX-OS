@@ -4920,6 +4920,17 @@ scShadowApplyAll([Object.assign({}, e, {path:'/other.flac', id:'track-b'})], fal
 assert.deepEqual(feed, {deck: 2, active: false});
 """)
 
+    def test_the_hooks_line_has_a_udp_port_of_its_own(self):
+        # Engine's hook and stream-sync run on the same player: a port both want is lost for whichever comes second.
+        line = int(re.search(r"^#define SL_PORT (\d+)", (REPO / "tools/ui-mod/shadow_line.h").read_text(encoding="utf-8"), re.M).group(1))
+        used = {}
+        for f in sorted((REPO / "pkg/webui").glob("*.go")):
+            if not f.name.endswith("_test.go"):
+                for name, port in re.findall(r"\b(\w*(?:[Pp]ort|[Bb]eacon)\w*)\s*=\s*(\d{4,5})\b", f.read_text(encoding="utf-8")):
+                    used[int(port)] = name
+        self.assertTrue({50197, 50198, 50199} <= set(used), used)
+        self.assertNotIn(line, used, "stream-sync has this port: %s" % used.get(line))
+
     def test_a_scratch_is_left_to_the_source_line_once_the_hook_draws_by_it(self):
         # tools/ui-mod/shadow_line.h: the hook has the other deck's own line and says so in the answer to the feed. A
         # scratch then costs this GUI thread no 16 ms timer and no request a frame; without the line it does as before.
