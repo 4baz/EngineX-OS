@@ -603,7 +603,8 @@ func (s *Server) peerDecksHasLink(ctx context.Context, endpoint, peerUUID string
 }
 
 // probeLinkOwner checks whether candidate endpoint actually owns stick libUUID (and matches
-// peerUUID when advertised) via a zero-build GET on RekordboxPeerOnDemandRoute.
+// peerUUID when advertised) via a zero-build GET on RekordboxPeerOnDemandRoute. Without a libUUID only the
+// deck itself is looked for, on RekordboxPeerFileRoute.
 func (s *Server) probeLinkOwner(ctx context.Context, endpoint, peerUUID, libUUID, volHint string) rbLinkOwnerResult {
 	s.rbLinkPeerHTTPCount.Add(1)
 	q := url.Values{}
@@ -612,7 +613,11 @@ func (s *Server) probeLinkOwner(ctx context.Context, endpoint, peerUUID, libUUID
 	if volHint != "" {
 		q.Set("vol", volHint)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.linkPeerURL(endpoint, RekordboxPeerOnDemandRoute)+"?"+q.Encode(), nil)
+	route := RekordboxPeerOnDemandRoute
+	if libUUID == "" {
+		route = RekordboxPeerFileRoute
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.linkPeerURL(endpoint, route)+"?"+q.Encode(), nil)
 	if err != nil {
 		return rbLinkOwnerResult{}
 	}

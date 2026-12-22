@@ -19,9 +19,15 @@
 // A file on a drive that has a rekordbox export ("/media/<volume>/PIONEER/rekordbox", hidden on some Mac drives) or a
 // library the bridge made. Any other file costs a compare, or up to three looks at the drive. The export alone counts:
 // a drive that cannot be written, or that was not read yet, has no library of the bridge's.
+// "net://<deck>/<volume>/..." is a file on a drive in another deck (Engine Link). Only that deck can say what its drive is;
+// this one's stream-sync asks it. A deck's internal library, the volume "(Unknown)", has nothing of rekordbox's.
 static int sc_rbw_on_stick(const char *file) {
     static const char *const marks[] = {"Engine Library/Database2/" SC_RBS_SNAPSHOT, "PIONEER/rekordbox", ".PIONEER/rekordbox"};
     const size_t n = strlen(sc_rbx_drives);
+    if (file && !strncmp(file, "net://", 6)) {
+        const char *volume = strchr(file + 6, '/');
+        return volume && volume > file + 6 && strncmp(volume, "/(Unknown)/", 11) && strchr(volume + 1, '/') > volume + 1;
+    }
     if (!file || strncmp(file, sc_rbx_drives, n)) return 0;
     const char *slash = strchr(file + n, '/');
     if (!slash || slash == file + n) return 0;

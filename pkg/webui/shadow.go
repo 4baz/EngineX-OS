@@ -4600,6 +4600,8 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		pair.rgb = make(chan []byte, 1)
 		go func() { pair.rgb <- fetchShadowRGB(ctx, perfURL) }()
+		large := make(chan []byte, 1)
+		go func() { large <- s.fetchShadowWave(ctx, p.Net) }()
 		if err := <-audio; err != nil {
 			return "", err
 		}
@@ -4618,6 +4620,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		_ = os.Remove(local + ".perf.regrid")
 		_ = os.Remove(local + ".perf.regrid.run")
+		saveShadowWave(local, large)
 		if err := os.Rename(cp.staged, local); err != nil {
 			removeShadowSidecars(local)
 			return "", err
@@ -5021,6 +5024,7 @@ func (s *Server) shadowRefreshPeerPerf(key string, p peerDeck, old string) {
 				removeShadowSidecars(local)
 				return "", err
 			}
+			_ = os.Link(old+shadowWaveExt, local+shadowWaveExt)
 		}
 		s.shadowCopyGen(key, gen)
 		if local != old {

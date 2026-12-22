@@ -6,10 +6,12 @@ files can be compared with the one Engine builds from the audio. No rekordbox fi
 
 from __future__ import annotations
 
+import sqlite3
 import struct
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from contextlib import closing
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -214,8 +216,35 @@ def device_library(specs: list[Spec], playlist: str = "Matrix") -> bytes:
     return bytes(out)
 
 
-def write_stick(root: Path, specs: list[Spec]) -> None:
-    """Writes the tracks, their ANLZ files and export.pdb under root."""
+def one_library(path: Path, specs: list[Spec], playlist: str = "Matrix") -> None:
+    """exportLibrary.db (rekordbox 7) with the tracks in one list and their hot cue, as the reader takes it: not encrypted."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+CREATE TABLE content(content_id INTEGER PRIMARY KEY, title TEXT, bpmx100 INTEGER, length INTEGER, path TEXT, fileName TEXT, fileSize INTEGER,
+  samplingRate INTEGER, bitrate INTEGER, analysisDataFilePath TEXT, hasModified INTEGER, cueUpdateCount INTEGER, dateAdded TEXT);
+CREATE TABLE cue(cue_id INTEGER PRIMARY KEY, content_id INTEGER, kind INTEGER, colorTableIndex INTEGER, cueComment TEXT, isActiveLoop INTEGER,
+  inUsec INTEGER, outUsec INTEGER);
+CREATE TABLE playlist(playlist_id INTEGER PRIMARY KEY, sequenceNo INTEGER, name TEXT, attribute INTEGER, playlist_id_parent INTEGER);
+CREATE TABLE playlist_content(playlist_id INTEGER, content_id INTEGER, sequenceNo INTEGER);
+""")
+        db.executemany("INSERT INTO content VALUES(?, ?, ?, ?, ?, ?, ?, ?, 320, ?, 0, 0, '2026-12-01')",
+                       [(s.id, s.title or Path(s.rel).stem, round(s.bpm * 100) if s.anlz else 0, round(s.seconds), "/" + (s.export_rel or s.rel),
+                         Path(s.rel).name, s.size, RATE, s.anlz_path) for s in specs])
+        db.executemany("INSERT INTO cue VALUES(?, ?, 1, 0, '', 0, ?, -1)", [(s.id, s.id, s.cue_ms * 1000) for s in specs if s.anlz])
+        db.execute("INSERT INTO playlist VALUES(1, 1, ?, 0, 0)", (playlist,))
+        db.executemany("INSERT INTO playlist_content VALUES(1, ?, ?)", [(s.id, n) for n, s in enumerate(specs, 1)])
+
+
+def more_rows(specs: list[Spec], count: int) -> list[Spec]:
+    """Further tracks for the export of a stick that write_stick made, whose files are not there."""
+    rows = [replace(specs[0], id=len(specs) + n, title=f"more {n:05d}", rel=f"Contents/More/{n % 50:02d}/more-{n:05d}.mp3") for n in range(1, count + 1)]
+    for s in rows:
+        s.anlz_path = specs[0].anlz_path
+    return rows
+
+
+def write_stick(root: Path, specs: list[Spec], library: str = "device") -> None:
+    """Writes the tracks, their ANLZ files and the export under root: "device" (export.pdb) or "one" (only exportLibrary.db)."""
     for i, s in enumerate(specs, 1):
         s.id = s.id or i
         s.rel = s.rel or f"{s.folder}/{s.name}.{CODECS[s.codec][0]}"
@@ -235,6 +264,9 @@ def write_stick(root: Path, specs: list[Spec]) -> None:
 
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(write, specs))
-    library = root / "PIONEER/rekordbox"
-    library.mkdir(parents=True, exist_ok=True)
-    (library / "export.pdb").write_bytes(device_library(specs))
+    folder = root / "PIONEER/rekordbox"
+    folder.mkdir(parents=True, exist_ok=True)
+    if library == "one":
+        one_library(folder / "exportLibrary.db", specs)
+    else:
+        (folder / "export.pdb").write_bytes(device_library(specs))

@@ -52,6 +52,14 @@ static void rbw_new_builder_of(int frames, int blocks, int known, const char *re
 
 static void rbw_new_builder(int blocks, int known, const char *rel) { rbw_new_builder_of(RBW_FRAMES, blocks, known, rel); }
 
+static void rbw_job_file(const char *path) {
+    static uint16_t wide[PATH_MAX];
+    const int n = (int)strlen(path);
+    for (int i = 0; i < n; i++) wide[i] = (uchar)path[i];
+    struct oa_string s = {NULL, wide, n};
+    rbw_put(rbw_job, WF_JOB_PATH_OFF, &s, sizeof s);
+}
+
 // An answer as pkg/bridge/ondemand_wave.go encodes it: silence, but for one full low entry a second and a steady middle.
 static size_t rbw_wave_reply(unsigned char *out, uint32_t count, double start) {
     const double head[6] = {150, 44100, start, 0.7, 0.3, 0.2};
@@ -175,9 +183,77 @@ static void test_rekordbox_wave_job(void) {
     assert(rbw_stock_runs == 2 && !rbw_asked);
 }
 
+static char rbw_copy[PATH_MAX - 32];
+static unsigned char rbw_copy_reply[64 + 3 * 9000];
+static size_t rbw_copy_size;
+static void rbw_put_file(const char *ext, const void *b, size_t n) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s%s", rbw_copy, ext);
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(b, 1, n, f) == n && !fclose(f));
+}
+static void *rbw_late_copy(void *unused) {
+    char from[PATH_MAX], to[PATH_MAX];
+    snprintf(from, sizeof from, "%s" SC_RBW_COPY_COMES, rbw_copy), snprintf(to, sizeof to, "%s" SC_RBW_COPY, rbw_copy);
+    usleep(150000);
+    rbw_put_file(SC_RBW_COPY_COMES, rbw_copy_reply, rbw_copy_size);
+    assert(!rename(from, to));
+    return unused;
+}
+
+// A track of another deck's drive is asked for by Engine's address of it; a shadow deck's copy has the answer beside it.
+static void test_rekordbox_wave_elsewhere(void) {
+    static unsigned char reply[64 + 3 * 9000];
+    const int blocks = 6300;
+    const size_t n = rbw_wave_reply(reply, 9000, 0);
+    static const struct { const char *file; int asks; } net[] = {
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK/Contents/A B/a.mp3", 1},
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/(Unknown)/Music/a.mp3", 0},
+        {"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK", 0},
+        {"net:///STICK/a.mp3", 0},
+        {"streaming://TIDAL/Track/1", 0},
+    };
+    for (size_t k = 0; k < sizeof net / sizeof *net; k++) {
+        rbw_new_builder(blocks, 1, "LIBRARY/Contents/a.mp3");
+        rbw_job_file(net[k].file);
+        rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
+        waveform_job_run(rbw_job);
+        assert(rbw_asked == net[k].asks && rbw_marked == (net[k].asks ? blocks : 0) && rbw_stock_runs == 1);
+        assert(sc_rbw_on_stick(net[k].file) == net[k].asks);
+        if (!k) assert(strstr(rbw_request, "\"net://76ae0112-edaa-499d-8151-4c50f84a6f4e/STICK/Contents/A B/a.mp3\""));
+    }
+    char dir[PATH_MAX - 64], cmd[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/enginex/shadow-v3/peer-1f/Contents", rbw_dir);
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s'", dir);
+    assert(!system(cmd));
+    snprintf(rbw_copy, sizeof rbw_copy, "%s/a.mp3", dir);
+    rbw_copy_size = rbw_wave_reply(rbw_copy_reply, 9000, 0);
+    for (int k = 0; k < 4; k++) { // beside it; on its way; damaged; none
+        pthread_t late;
+        if (k == 0) rbw_put_file(SC_RBW_COPY, rbw_copy_reply, rbw_copy_size);
+        if (k == 1) {
+            rbw_put_file(SC_RBW_COPY_COMES, "", 0);
+            assert(!pthread_create(&late, NULL, rbw_late_copy, NULL));
+        }
+        if (k == 2) rbw_put_file(SC_RBW_COPY, rbw_copy_reply, rbw_copy_size / 2);
+        rbw_new_builder(blocks, 1, "LIBRARY/Contents/a.mp3");
+        rbw_job_file(rbw_copy);
+        rbw_expect(rbw_answers, 0);
+        waveform_job_run(rbw_job);
+        if (k == 1) assert(!pthread_join(late, NULL));
+        assert(rbw_marked == (k < 2 ? blocks : 0) && rbw_stock_runs == 1 && !rbw_asked);
+        char gone[PATH_MAX];
+        snprintf(gone, sizeof gone, "%s" SC_RBW_COPY, rbw_copy);
+        assert(unlink(gone) == 0 || k == 3);
+    }
+    snprintf(cmd, sizeof cmd, "rm -r '%s/enginex'", rbw_dir);
+    assert(!system(cmd));
+}
+
 static void test_rekordbox_wave(void) {
     test_rekordbox_wave_blocks();
     test_rekordbox_wave_job();
+    test_rekordbox_wave_elsewhere();
     puts("Engine's large waveform is whole at once from rekordbox's, or Engine's own as before: PASS");
 }
 

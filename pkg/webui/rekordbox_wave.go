@@ -1,9 +1,10 @@
 package webui
 
 import (
-	"fmt"
+	"context"
 	"net/http"
-	"strconv"
+
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 )
 
 // RekordboxWaveRoute serves rekordbox's own detail waveform of the file a deck loads, on the UI hook's local socket
@@ -11,18 +12,13 @@ import (
 const RekordboxWaveRoute = "/v1/enginex/rekordbox/track-wave"
 
 func (s *Server) serveRekordboxWave(w http.ResponseWriter, r *http.Request) {
-	_, track, ok := s.decodeFileRequest(w, r)
-	if !ok {
-		return
-	}
-	wave, err := s.rbOnDemandBuilder().Wave(r.Context(), track)
+	s.serveRekordboxFile(w, r, rbFileWave)
+}
+
+func (s *Server) rekordboxWave(ctx context.Context, track bridge.OnDemandRequest) ([]byte, error) {
+	wave, err := s.rbOnDemandBuilder().Wave(ctx, track)
 	if err != nil {
-		writeOnDemandError(w, err)
-		return
+		return nil, err
 	}
-	body := wave.Encode()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.Header().Set("X-RB-Timing-Ms", fmt.Sprintf("%.2f", wave.ReadMS))
-	_, _ = w.Write(body)
+	return wave.Encode(), nil
 }
