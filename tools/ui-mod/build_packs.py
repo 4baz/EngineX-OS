@@ -3369,8 +3369,9 @@ SERVICES_MAIN = """
 	}
 	property var scDeckClockNetCache: ({})
 	function scDeckClockTrackNet(d, loaded, trackLen) {
-		if (!loaded) { delete scDeckClockNetCache[d]; return "" }
 		let c = scDeckClockNetCache[d]
+		// Kept, not deleted, while the deck is empty: it knows that the path is watched, and a second watch per load never goes away.
+		if (!loaded) { if (c) c.dirty = true; return "" }
 		if (c && c.len === trackLen && !c.dirty) return c.net
 		const tr = root.scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
 		if (!c) {

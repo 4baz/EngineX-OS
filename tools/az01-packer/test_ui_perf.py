@@ -227,6 +227,26 @@ assert.equal(made, 1);
         result = subprocess.run(["node"], input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_deck_watches_its_track_path_once_however_many_tracks_it_plays(self):
+        source = packs.SERVICES_MAIN
+        start = source.index("\tfunction scDeckClockTrackNet(")
+        check = """'use strict';
+let scDeckClockNetCache = {};
+const path = {string: "", watchers: [], stateChanged: {connect: f => path.watchers.push(f)}};
+const root = {scTr: () => path};
+""" + source[start:source.index("\n\t}", start) + 3] + """
+for (let n = 1; n <= 150; n++) {
+    if (scDeckClockTrackNet(1, false, 0) !== "") throw Error("an empty deck has a path");
+    path.string = "track " + n; path.watchers.forEach(f => f());
+    if (scDeckClockTrackNet(1, true, 1000) !== "track " + n) throw Error("load " + n + " shows " + scDeckClockTrackNet(1, true, 1000));
+    path.string = "track " + n + " again"; path.watchers.forEach(f => f()); // another track of the same length, no empty deck between
+    if (scDeckClockTrackNet(1, true, 1000) !== "track " + n + " again") throw Error("load " + n + ": the change was missed");
+}
+if (path.watchers.length !== 1) throw Error(path.watchers.length + " watchers after 150 loads");
+"""
+        ran = subprocess.run(["node", "-e", check], capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
     def test_ui_poll_refreshes_active_provider_on_login_change(self):
         start = re.search(r"(?m)^\tfunction scUiPollReply\([^\n]*\) \{", packs.SERVICES_MAIN)
         self.assertIsNotNone(start)
