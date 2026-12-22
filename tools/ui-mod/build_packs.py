@@ -1365,6 +1365,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			}
 			if (wasTidal && Planck.librarianController.streamingPlaylistsController) Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
+			scEnterSeen = false
 			scEnterTimer.start()
 		})
 	}
@@ -1414,6 +1415,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			if (!scRbxShowing()) { scRbxPage = 0; return }
 			Planck.librarianController.streamingPlaylistsController.invalidateUI()
 			scEnterTries = 8
+			scEnterSeen = false
 			scEnterTimer.restart()
 		}
 		x.send(JSON.stringify({index: item.index, title: title, page: scRbxPage}))
@@ -9433,6 +9435,12 @@ SERVICES_MAIN = """
 	}
 	// The playlists are one level down; open them so a source never looks empty.
 	property int scEnterTries: 0
+	property bool scEnterSeen: false // the browser has been on streaming since the tap
+	property Item scStreamingLists: null // the browser's list of a service's playlists, as long as there is one (StreamingPlaylists.qml)
+	function scStreamingChosen() {
+		const p = Planck.getProperty("/Client/Librarian/CollectionCategories")
+		return !!p && !!p.translator && p.translator.string === "Streaming"
+	}
 	property bool scSelectPending: false
 	// #434: the latest rekordbox navigation request (see scRbxNavigate) and its sequence number.
 	property int scRbxNavSeq: 0
@@ -9530,14 +9538,18 @@ SERVICES_MAIN = """
 		interval: 300; repeat: true
 		onTriggered: {
 @TIDAL_PAIRING@
+			// The DJ has gone to a drive meanwhile: that drive can have a list of the same name.
+			const streaming = scStreamingChosen()
+			if (scEnterSeen && !streaming) { scSelectPending = false; stop(); return }
+			scEnterSeen = streaming
 			if (scSelectPending) scSelectPending = !scSelectTidal()
 			// #435: the old provider's delegates can remain enabled during selection.
 			const carrier = Planck.librarianController.streamingInterfaceController
-			if (scSelectPending || !carrier || String(carrier.selectedProviderName || "").toLowerCase() !== "tidal") {
+			if (scSelectPending || !streaming || !carrier || String(carrier.selectedProviderName || "").toLowerCase() !== "tidal") {
 				if (--scEnterTries <= 0) stop()
 				return
 			}
-			const row = scFindMyPlaylists(uiContainer)
+			const row = scStreamingLists ? scFindMyPlaylists(scStreamingLists) : null
 			if (row && row.enabled !== false) row.push()
 			if ((row && row.enabled !== false) || --scEnterTries <= 0) stop()
 		}
@@ -18033,6 +18045,11 @@ def edits(dev: bool):
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemAnyRow ? root.scStemAnyRow(trackInfo) : root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
         v + "BrowseView/Components/Historylist.qml": [REMOVE_LIST_GUARD],
+        # scEnterTimer looks for "My Playlists" in here and nowhere else.
+        v + "Streaming/StreamingPlaylists.qml": [
+            ('    objectName: "StreamingPlaylists"\n',
+             '    id: scLists\n    objectName: "StreamingPlaylists"\n'
+             '    Component.onCompleted: if (typeof root !== "undefined" && root) root.scStreamingLists = scLists\n')],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two

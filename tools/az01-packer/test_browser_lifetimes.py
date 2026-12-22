@@ -163,6 +163,50 @@ changed();
 assert.equal(saved.length, 1);
 """.replace("BODY", body))
 
+    def test_my_playlists_of_a_drive_is_not_opened_for_a_service(self):
+        """A service was tapped and the pack looks for its "My Playlists" for up to 2.4 s. The DJ goes to a USB drive that has such a list too."""
+        main = bp.SERVICES_MAIN
+        tick = block(main[main.index("id: scEnterTimer"):], "onTriggered:").replace("@TIDAL_PAIRING@", "")
+        name = "function scStreamingChosen()"
+        chosen = name + (block(main, name) if name in main else "{}")
+        self.node("""
+const assert = require('node:assert/strict');
+let category = 'Planck', opened = [], looked = 0, running = false, selected = 0;
+const row = where => ({objectName: 'Browser_Collection_StackView_ViewDelegate', visible: true, modelData: {display: 'My Playlists'}, push() { opened.push(where) }});
+const list = (name, child) => ({get objectName() { looked++; return name }, children: child ? [child] : []});
+const localRow = row('USB'), serviceRow = row('service');
+const local = list('Browser_Craylists', localRow), service = list('Browser_Streaming_Playlists', serviceRow);
+const uiContainer = list('uiContainer', null); uiContainer.children = [local, service];
+const show = () => { localRow.visible = category === 'Planck'; serviceRow.visible = category === 'Streaming' };
+const Planck = {getProperty: p => ({translator: {string: category}}), librarianController: {streamingInterfaceController: {selectedProviderName: 'TIDAL'}}};
+var scEnterTries, scEnterSeen, scSelectPending = false, scStreamingLists = service;
+const scSelectTidal = () => { selected++; return true };
+function scFindMyPlaylists(item) FIND
+CHOSEN
+function stop() { running = false }
+function tick() TICK
+const tap = from => { category = from; scEnterTries = 8; scEnterSeen = false; running = true; opened = []; looked = 0; show() };
+const run = (n, turn) => { for (let i = 0; i < n && running; i++) { if (turn) turn(i); show(); tick() } };
+// Engine shows the service a moment later: its list is opened, once, and nothing else is looked through.
+tap('Planck'); run(9, i => { if (i === 2) category = 'Streaming' });
+assert.deepEqual(opened, ['service']); assert.equal(running, false); assert.equal(looked, 1);
+// The DJ is on the drive again before the service's list was there: nothing is opened, the search ends at once.
+tap('Planck'); serviceRow.enabled = false; run(3, i => { category = i === 1 ? 'Streaming' : 'Planck' });
+assert.deepEqual(opened, []); assert.equal(running, false);
+// The service never comes up: the drive's list stays closed, and the search still ends by itself.
+tap('Planck'); run(20);
+assert.deepEqual(opened, []); assert.equal(running, false); assert.equal(looked, 0);
+// A choice that was still waiting is not made any more after the DJ has left.
+tap('Streaming'); serviceRow.enabled = false; run(1); selected = 0; scSelectPending = true; category = 'Planck'; run(5);
+assert.equal(selected, 0); assert.equal(scSelectPending, false);
+// No service's list is there (yet).
+scStreamingLists = null; tap('Streaming'); run(20);
+assert.deepEqual(opened, []); assert.equal(running, false);
+""".replace("FIND", block(main, "function scFindMyPlaylists(item)")).replace("CHOSEN", chosen).replace("TICK", tick))
+        signs_in = "\n".join(new for _old, new in bp.edits(False).get(VIEWS + "Streaming/StreamingPlaylists.qml", []))
+        self.assertIn("root.scStreamingLists = scLists", signs_in)
+        self.assertEqual(main.count("scEnterTries = 8"), main.count("scEnterSeen = false\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
