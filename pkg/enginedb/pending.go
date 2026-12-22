@@ -233,7 +233,8 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		r, err := tx.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=? WHERE id=?`, m.Genre, m.Comment, m.Label, m.TrackID)
+		// Sync Manager in Engine DJ Desktop skips a track whose flag is not set (#521). Same in webui.handleTrackMetadata.
+		r, err := tx.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=?, isMetadataOfPackedTrackChanged=1 WHERE id=?`, m.Genre, m.Comment, m.Label, m.TrackID)
 		if err != nil {
 			return 0, err
 		}
