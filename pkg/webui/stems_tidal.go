@@ -101,6 +101,9 @@ func (g *tidalGateway) tidalSave(ctx context.Context, d *deemixclient.Client, na
 		quality = "LOSSLESS"
 	}
 	q := url.Values{"playbackmode": {"STREAM"}, "assetpresentation": {"FULL"}, "audioquality": {quality}, "sessionid": {uuid.NewString()}}
+	if country := g.realAuth().CountryCode; country != "" {
+		q.Set("countryCode", country) // as TIDAL's own clients send it
+	}
 	g.mu.Lock()
 	for k, v := range g.tidalPlay {
 		q[k] = v

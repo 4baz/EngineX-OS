@@ -103,7 +103,7 @@ func TestOfficialTidalRowUsesTidalsOwnStream_513(t *testing.T) {
 		t.Fatalf("%d bytes saved of %d", len(got), len(f.flac))
 	}
 	if !strings.HasPrefix(f.calls[0], "/v1/tracks/77640617/playbackinfopostpaywall?") || !strings.HasSuffix(f.calls[0], " Bearer good") ||
-		!strings.Contains(f.calls[0], "playbackmode=STREAM") || !strings.Contains(f.calls[0], "audioquality=LOSSLESS") || !strings.Contains(f.calls[0], "sessionid=") {
+		!strings.Contains(f.calls[0], "playbackmode=STREAM") || !strings.Contains(f.calls[0], "audioquality=LOSSLESS") || !strings.Contains(f.calls[0], "sessionid=") || !strings.Contains(f.calls[0], "countryCode=DE") {
 		t.Fatalf("asked %q", f.calls[0])
 	}
 	for _, c := range f.calls[1:] {
