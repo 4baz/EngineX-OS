@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
@@ -44,6 +45,8 @@ type tdDeck struct {
 
 func newTdFix(t *testing.T, n int) *tdFix {
 	t.Helper()
+	// stream-sync's record of a deck that loads stands for 10 s: one of an earlier test must not hold these passes back.
+	t.Cleanup(bridge.SetPriorityDirForTest(t.TempDir()))
 	f := &tdFix{media: t.TempDir(), files: map[int64]string{}, clock: &tgClock{t: time.Unix(1_800_000_000, 0)}}
 	f.vol = filepath.Join(f.media, "CARD")
 	tdLibrary(t, f.vol, tdUUID, n, f.files)
@@ -673,6 +676,23 @@ func TestLoudnessDriveWaitsForTheDecks(t *testing.T) {
 	a.s.loudnessDrivePass(context.Background(), nil)
 	if got := f.driveCopy(t); got[1].LUFS != -9 {
 		t.Fatalf("after the decks stopped: %+v", got)
+	}
+}
+
+// The deck activity file outlives the test that wrote it (10 s): the passes of these tests must not see it. This was the
+// "drive copy: absent" of TestLoudnessDriveWaitsForTheDecks and ...CopyOfTheLibraryOnAnotherDrive in full runs.
+func TestLoudnessDriveFixtureIgnoresAnotherTestsDecks(t *testing.T) {
+	t.Cleanup(bridge.SetPriorityDirForTest(t.TempDir()))
+	bridge.NewPriorityQueue().UpdateDeckState(true, true, time.Now())
+	if _, loading, fresh := bridge.DeckActivityState(); !loading || !fresh {
+		t.Fatal("the other test's deck is not loading")
+	}
+	f := newTdFix(t, 1)
+	a := f.deck(t, "A")
+	f.measure(t, a, 1, -9)
+	a.s.loudnessDrivePass(context.Background(), nil)
+	if got := f.driveCopy(t); got[1].LUFS != -9 {
+		t.Fatalf("card: %+v", got)
 	}
 }
 

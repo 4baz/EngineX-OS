@@ -90,8 +90,12 @@ func (s *steps) done(name, format string, args ...any) {
 	s.last = now
 }
 
+// windowNow is the clock the window's plans are made with. Tests set it forward to have a window with little time left
+// by the plan, while the work it does start still has all the time a busy test machine needs.
+var windowNow = time.Now
+
 func before(limit time.Time, d time.Duration) bool {
-	return limit.IsZero() || !time.Now().Add(d).After(limit)
+	return limit.IsZero() || !windowNow().Add(d).After(limit)
 }
 
 func (s *steps) must(d time.Duration) bool { return before(s.owed, d) }
@@ -136,7 +140,7 @@ func (w work) cost() time.Duration {
 
 // fits reports that the work ends spare before the kill. A run by hand has no kill.
 func (s *steps) fits(w work) bool {
-	return s.kill.IsZero() || !time.Now().Add(w.cost()).After(s.kill.Add(-spare))
+	return s.kill.IsZero() || !windowNow().Add(w.cost()).After(s.kill.Add(-spare))
 }
 
 // exportWork is the reading of these export files, the view of their tracks and the reading of a

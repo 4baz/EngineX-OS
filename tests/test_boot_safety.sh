@@ -109,14 +109,17 @@ grep -q '^ui-ready$' "$ENGINEX_UI_DIR/boot-stage" || fail 'ready stage not recor
 echo 'PASS normal boot never falls back; the ready watch forks nothing'
 
 fixture progress
+# Work done every second against a limit of 5 s (2 s left a busy machine less than a second to come round in time).
+export ENGINEX_BOOT_TIMEOUT=5
 sh "$GUARD" pre; launch
 has_file "$ENGINEX_UI_DIR/boot-token"; watch
-for step in 1 2 3 4; do
+for step in 1 2 3 4 5 6 7 8; do
     sh "$GUARD" progress media-heal "$step"
     sleep 1
     [ ! -e "$ENGINEX_UI_DIR/safe-mode" ] || fail 'genuine completed progress triggered fallback'
 done
 has_file "$ENGINEX_UI_DIR/safe-mode"
+export ENGINEX_BOOT_TIMEOUT=2
 echo 'PASS completed work extends deadline; stalled progress times out'
 
 # ui-packs switched off in hook-disable.conf: the stock interface never acknowledges the

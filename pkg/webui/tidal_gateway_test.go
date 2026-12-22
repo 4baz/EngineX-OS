@@ -128,7 +128,8 @@ func TestTidalGatewayLoginAndHint(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("scope="+scope+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := titles(); len(got) != 1 || !strings.Contains(got[0], lanHost()+":8080") || strings.Contains(got[0], "enginex.lan") {
+		// A machine with a LAN address names it; one with none (a rented server) has only the name to give.
+		if got := titles(); len(got) != 1 || !strings.Contains(got[0], lanHost()+":8080") || pickLANHost(nil) != lanHost() && strings.Contains(got[0], "enginex.lan") {
 			t.Fatalf("%s titles=%q", scope, got)
 		}
 	}

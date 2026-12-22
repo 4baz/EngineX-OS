@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -193,7 +194,21 @@ func TestEngineWatchFollowsTheNextEngine_451(t *testing.T) {
 }
 
 // While Engine runs the watcher costs nothing: one look through /proc found it, and then no more.
+//
+// It measures the CPU time of a whole process, so that process must hold nothing but the watcher: the test runs itself
+// once more as a program of its own (in the package's process, earlier tests and their garbage counted as well).
 func TestEngineWatchIsQuietWhileEngineRuns_451(t *testing.T) {
+	const alone = "ENGINEX_TEST_WATCH_ALONE"
+	if os.Getenv(alone) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), alone+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "3 s of watching a running Engine") && !strings.Contains(string(out), "--- SKIP") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		t.Logf("%s", out)
+		return
+	}
 	start := standInEngine(t)
 	cmd := start()
 	time.Sleep(100 * time.Millisecond)
