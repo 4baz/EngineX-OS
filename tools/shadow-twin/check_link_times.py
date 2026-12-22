@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-os.environ.setdefault("SHADOW_TWIN_HEADLESS", "400x800")
+os.environ.setdefault("SHADOW_TWIN_NO_DRAW", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import twin  # noqa: E402
 import check_link_drop as cld  # noqa: E402

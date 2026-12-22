@@ -756,6 +756,7 @@ def start_engine(side: str) -> None:
         "LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib "
         "LD_PRELOAD=/tmp/alsa-null-fixture.so:/etc/enginex/libengine-ui-hook.so "
         "SBX_CARD=JP07 SBX_OUT=4 SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
+        f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
         "QT_QPA_PLATFORM=eglfs "
         "QT_QPA_EGLFS_INTEGRATION=eglfs_kms "
         "LIBGL_ALWAYS_SOFTWARE=1 "
