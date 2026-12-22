@@ -100,6 +100,24 @@
     }
     function chosen(list, r) { return list.length ? list[Math.min(list.length - 1, Math.floor(r * list.length))] : null }
 
+    function rowY(b, r) { return b.y + 84 + Math.min(b.h - 100, 67 * 6) * r }
+    function editList() {
+        add("edit mode", 450, function () {
+            PlanckGUI.views.browseViewController.showExtendedTrackList = false
+            if (!browsing() || collection() !== CollectionNameCraylist) browse(CollectionNameCraylist)
+            setState("/Client/Librarian/SongEditMode", true)
+        })
+    }
+    function editEnds() { add("edit mode off", 100, function () { setState("/Client/Librarian/SongEditMode", false) }) }
+    function driveGoes(pulled) { // the one the lists are of
+        add("drive goes", 1, function () {
+            const d = driveOf({ device: currentDevice() })
+            if (!d) return
+            if (pulled) ask(control + "/pull?d=" + d)
+            else Planck.librarianController.devicesController.ejectDevice("/media/" + d)
+        })
+    }
+
     // ---- what a DJ does: weight, how to draw it, how to do it -----------------------------------------------------------------
     readonly property var collections: [CollectionNameCraylist, CollectionNameCraylist, CollectionNameCraylist, CollectionNameCraylist, CollectionNameSearch, CollectionNameSearch,
         CollectionNameFiles, CollectionNamePreparelist, CollectionNameHistory]
@@ -173,6 +191,33 @@
         dialog: [6, function () { return [rand()] }, function (d) { tapAt(function () { const l = dialogs(); if (!l.length) return null; const b = []; scan(l[l.length - 1], function (x) { if (typeof x.clicked === "function" && x.width > 0 && x.enabled) b.push(x) }, 3000); return centre(chosen(b, d[0])) }) }],
         // A playlist is made, or the first one deleted: only a row that is there, as on the screen (Engine reads an empty index blindly).
         list: [2, function () { return [rand() < 0.6 ? 1 : 0] }, function (d) { add("list", 1, function () { const c = named("Browser_Craylists"); if (!c || !c.controller) return; if (d[0]) c.controller.createList(c.rootModelIndex, "Storm " + stormN); else if (c.model && c.model.rowCount(c.rootModelIndex) > 0) c.controller.removeList(c.model.index(0, 0, c.rootModelIndex)) })}],
+        // Two that ended stock's Engine (#336): the drive goes while "Removed" still slides over a playlist, and while a finger holds one.
+        remove: [4, function () { return [rand(), irand(600), rand() < 0.5 ? 1 : 0] }, function (d) {
+            editList()
+            swipeAt(function () { const b = treeBox(), y = rowY(b, d[0]); return [b.x + b.w * 0.85, y, b.x + b.w * 0.1, y] }, 8, 20)
+            add("asked", 500, function () {})
+            tapAt(function () {
+                const l = dialogs(), b = []
+                if (!l.length) return null
+                scan(l[l.length - 1], function (x) { if (typeof x.clicked === "function" && x.width > 0 && x.enabled) b.push(x) }, 3000)
+                const yes = b.find(function (x) { return /^(yes|s\u00ed|\u662f)$/i.test(caption(x)) })
+                say("REMOVE|" + (yes ? "yes" : "no question on the screen"))
+                return centre(yes)
+            })
+            add("sliding", d[1], function () {})
+            driveGoes(d[2])
+            editEnds()
+        }],
+        drag: [4, function () { return [rand(), irand(1200), rand() < 0.5 ? 1 : 0] }, function (d) {
+            let x = 0, y = 0
+            editList()
+            add("hold", 60, function () { const b = treeBox(); x = b.x + b.w * 0.5; y = rowY(b, d[0]); press(area, x, y) })
+            for (let i = 0; i < 5; i++) add("drag", 40, function () { y += 14; move(area, x, y) })
+            driveGoes(d[2])
+            add("still held", d[1], function () { const t = named("DragHandle"); say("DRAG|" + (t ? "dragged " + t.isDragged : "no handle on the screen")) })
+            add("lift", 60, function () { release(area, x, y) })
+            editEnds()
+        }],
         edit: [1, function () { return [] }, function () { add("edit mode", 1, function () { const t = tr("/Client/Librarian/SongEditMode"); if (t) t.state = !t.state }) }],
         eject: [5, function () { return [pick(stormDrives), rand() < 0.5 ? 1 : 0] }, function (d) {
             const at = function () { return sourceIndex(d[0]) }
