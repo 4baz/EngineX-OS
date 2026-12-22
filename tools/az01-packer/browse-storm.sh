@@ -12,7 +12,8 @@
 # UIMONKEY_PACKS, UIMONKEY_SUITE, UIMONKEY_HOOK as in ui-monkey.sh.
 # STORM_SOAK=<rounds>: no storm but an evening, the same for every pack: a fixed round of about 25 things a DJ does in the browser, again and
 # again in one Engine (browse-soak-probe.qml.inc), with the time of each, the collector's pauses and what is alive (ui-monkey-census.c).
-# STORM_SOAK_ALL=1 adds the rekordbox stick and a streaming service (EngineX only), STORM_SOAK_ONLY=<kind,kind> keeps only those.
+# STORM_SOAK_ALL=1 adds the rekordbox stick and a streaming service (EngineX only), STORM_SOAK_ONLY=<kind,kind> keeps only those,
+# STORM_SOAK_CLOSE=1 closes the filter before Search is left (released packs up to 5.4.0.4-r3 crash when it stays open).
 # Give [seconds] room for it: a round takes about 25 s. Its report: browse_soak.py. Its drives are others: a STORM_DRIVES of its own.
 # Output: <dir>/<ui>-storm/: runs.tsv, qt-N.tsv, crash-N.txt, replay-N.json, memory.tsv, shots/; the report on stdout, exit 1 on a finding.
 set -euo pipefail

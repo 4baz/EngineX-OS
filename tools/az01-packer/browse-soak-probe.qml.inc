@@ -6,6 +6,7 @@
     // and counts what is alive every few rounds, after a full pass of the collector. The lists say how long they are (" #150").
     readonly property int soakRounds: Number("@SOAK@") || 0
     readonly property bool soakAll: "@SOAKALL@" === "1" && hasPack
+    readonly property bool soakClose: "@SOAKCLOSE@" === "1" // the filter is closed again before Search is left (v5.4.0.4-r3 dies otherwise)
     readonly property var soakOnly: "@SOAKONLY@" ? "@SOAKONLY@".split(",") : null
     property int soakN: 0
     property int soakRound: -1
@@ -155,6 +156,7 @@
         does("filter", lift, function () { const s = stackIn("Browser_TrackList_Filters"); return s.depth > 1 && !s.busy })
         add("filter row", 60, function () { const s = stackIn("Browser_TrackList_Filters"); aim(s.currentItem, 1) })
         does("filter.pick", lift, function () { return !busyLists() })
+        if (soakClose) { goBack("Browser_TrackList_Filters"); add("slid out", 900, function () {}) }
         searchFor("", "search.clear")
         collectionTo(CollectionNameFiles, "to.files", function () { const s = stackIn("Browser_Files"); return s && s.currentItem && s.currentItem.rowCount > 0 })
         touchRow("Browser_Files", "Music", "files.folder")
