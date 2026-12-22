@@ -304,10 +304,13 @@ suite_args=(--state-dir /tmp/home/state)
 if [ "$mode" = storm ]; then . "$REPO/tools/az01-packer/browse-storm-guest.sh"; storm_services; fi
 if [ "$ui" != stock ]; then
     cp "$W/enginex-suite" "$R/tmp/enginex-suite"
+    # UIMONKEY_PAGES=wait: a stand-in before stream-sync lets the requests that can wait on a deck wait.
+    port=8080
+    [ "${UIMONKEY_PAGES:-}" != wait ] || { port=18080; python3 -I "$REPO/tools/az01-packer/ui-slow-service.py" 8080 $port "$O/requests.tsv" & slow=$!; }
     $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home /tmp/enginex-suite stream-sync \
-        --listen 127.0.0.1:8080 --disable-guard --embed-prolink=false "${suite_args[@]}" > "$O/stream-sync.log" 2>&1 &
+        --listen :$port --disable-guard --embed-prolink=false "${suite_args[@]}" > "$O/stream-sync.log" 2>&1 &
     suite=$!
-    for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.2; done
+    for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null && break; sleep 0.2; done
 fi
 # A stand-in Icecast server for the Live Stream of the air arm, on the sandbox's own loopback.
 if [ "$mode" = air ]; then
@@ -374,6 +377,7 @@ while :; do
 done
 [ -z "${suite:-}" ] || kill "$suite" 2>/dev/null || true
 [ -z "${fixture:-}" ] || kill "$fixture" 2>/dev/null || true
+[ -z "${slow:-}" ] || kill "$slow" 2>/dev/null || true
 cat "$R"/tmp/qt-*.tsv > "$O/qt.tsv" 2>/dev/null || true
 cp "$R"/tmp/uimk-shots/*.png "$O/shots/" 2>/dev/null || true
 cp "$R/tmp/uimk-crash.txt" "$O/crash.txt" 2>/dev/null || true

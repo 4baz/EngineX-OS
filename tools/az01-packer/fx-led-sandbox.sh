@@ -160,7 +160,7 @@ suite=
 if [ -n "${FXLED_SUITE:-}" ]; then
     cp "$FXLED_SUITE" "$R/tmp/enginex-suite"
     chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home /tmp/enginex-suite stream-sync \
-        --listen 127.0.0.1:8080 --disable-guard --embed-prolink=false --state-dir /tmp/home/state > "$W/$arm/stream-sync.log" 2>&1 &
+        --listen :8080 --disable-guard --embed-prolink=false --state-dir /tmp/home/state > "$W/$arm/stream-sync.log" 2>&1 &
     suite=$!
     for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.2; done
     [ -z "${FXLED_MEDIA:-}" ] || chroot "$R" /bin/ls -la /media "/media/$FXLED_MEDIA/music" > "$W/$arm/media-check.txt" 2>&1 || true

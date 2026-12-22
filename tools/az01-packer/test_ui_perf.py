@@ -307,6 +307,61 @@ x.answer(200); settle();
 if (heard !== 1 || alive.size) throw Error("the long poll's end: " + heard + ", alive " + alive.size);
 """)
 
+    def test_a_request_that_waits_never_stands_in_the_way_of_a_quick_one(self):
+        """Qt has six connections for one address. Eight Stems taps on streamed rows took all of them until the downloads ended, and the
+        shadow decks, the settings and the status poll waited behind them. Every kind says whether it can wait, and those that can have an
+        address of their own."""
+        ui_mod = Path(packs.__file__).parent
+        source = Path(packs.__file__).read_text() + "".join(f.read_text() for f in sorted(ui_mod.glob("*.qml")))
+        kinds = set(re.findall(re.escape(packs.SERVICE) + r"([a-z/-]+)(?=[\\\"?])", source))
+        self.assertGreater(len(kinds), 40)
+        waiting = [path for kind in packs.WAITING for path in kind]
+        self.assertEqual(len(waiting + list(packs.AT_ONCE)), len(set(waiting) | set(packs.AT_ONCE)), "a kind in both lists")
+        self.assertEqual(kinds - set(waiting) - set(packs.AT_ONCE), set(), "say in build_packs.py whether this request can wait")
+        self.assertEqual(set(waiting) | set(packs.AT_ONCE), kinds, "no request like this any more")
+        asks = "\n".join(f'x.open("GET", "{packs.SERVICE}{path}?a=")\nx.open("GET", "{packs.SERVICE}{path}")' for path in sorted(kinds))
+        at = {}
+        for address, path in re.findall(r"http://([0-9.]+):8080/v1/enginex/([a-z/-]+)", packs.share_requests(asks)):
+            at.setdefault(address, set()).add(path)
+        self.assertEqual(at.pop("127.0.0.1"), set(packs.AT_ONCE))
+        self.assertEqual(sorted(map(sorted, at.values())), sorted(map(sorted, packs.WAITING)))
+        for address in at:
+            self.assertRegex(address, r"^127\.0\.1\.[1-9][0-9]?$")  # the unit itself, whatever its network
+        cover = 'url = "' + packs.SERVICE + 'art?song="\nif (url.indexOf("' + packs.SERVICE + 'art?") !== 0)'
+        self.assertEqual(len(set(re.findall(r"http://[0-9.]+:8080/v1/enginex/art\?", packs.share_requests(cover)))), 1)
+
+    def test_stream_sync_answers_on_every_loopback_address(self):
+        """The service must listen on all of 127.0.0.0/8, on every model."""
+        repo = Path(packs.__file__).resolve().parents[2]
+        for f in ("rootfs-overlay/etc/systemd/system/stream-sync.service", "tools/az01-packer/build-data-bundle.py"):
+            lines = [line for line in (repo / f).read_text().splitlines() if "stream-sync\" --listen" in line or "stream-sync --listen" in line]
+            self.assertTrue(lines, f)
+            for line in lines:
+                self.assertIn("--listen :8080 ", line, f)
+
+    def test_a_stems_import_looks_up_its_track_once_at_a_time(self):
+        """Every 250 ms another look-up went out, whether the last one had its answer or not: a library that Engine holds took every
+        connection within two seconds."""
+        importer = packs.SERVICES_MAIN.split("id: scStemImport", 1)[1].split("\tInstantiator {", 1)[0]
+        body = importer[importer.index("onTriggered:") + len("onTriggered:"):]
+        end = body.index("\n\t\t}\n")
+        self.run_js("const sent = [];\nclass XMLHttpRequest { constructor() { this.readyState = 0 } open(m, u) { this.url = u; this.readyState = 1 } send() { sent.push(this) } }\n"
+                  "const console = {warn() {}}, root = {scStemMark() {}}, Planck = {};\n"
+                  "let tries = 40, path = '/data/a.mp3', rows = ['1'], answer = 0, looking = null, trackIds = null, imported = []; "
+                  "function stop() {} function render(id) { imported.push(id) }\n"
+                  "const tick = function() " + body[:end + 4].replace("\n\t\t}", "\n}") + """
+for (let i = 0; i < 8; i++) tick();
+if (sent.length !== 1) throw Error(sent.length + " look-ups at once");
+if (tries !== 32) throw Error("the import still ends after its forty ticks: " + tries);
+const reply = (x, id) => { x.readyState = 4; x.status = 200; x.responseText = JSON.stringify({trackId: id}); x.onreadystatechange() };
+reply(sent[0], 0); tick();
+if (sent.length !== 2) throw Error("answered: the next one goes out");
+path = '/data/b.mp3'; tick();
+if (sent.length !== 3) throw Error("another file does not wait for the last one's look-up");
+reply(sent[1], 5); reply(sent[2], 6);
+if (String(imported) !== '6') throw Error("imported " + imported);
+""")
+
     def test_no_request_stands_outside_the_helper(self):
         self.assertEqual(packs.share_requests("a = new XMLHttpRequest()\nb = new XMLHttpRequest() // kept: one object for good"),
                          "a = root.scRequest()\nb = new XMLHttpRequest() // kept: one object for good")
@@ -323,6 +378,8 @@ if (heard !== 1 || alive.size) throw Error("the long poll's end: " + heard + ", 
                 for f in (out / lang).rglob("*.qml"):
                     text = f.read_text()
                     calls += text.count("root.scRequest()")
+                    for path in packs.OWN_ADDRESS:
+                        self.assertNotRegex(text, re.escape(packs.SERVICE + path) + r"[\"?]", f"{f.name}: a request that waits, on the address of the quick ones")
                     for line in text.splitlines():
                         if "new XMLHttpRequest" in line and "// the helper itself" not in line:
                             self.assertIn("// kept: one object for good", line, f"{f.name}: a request outside scRequest()")

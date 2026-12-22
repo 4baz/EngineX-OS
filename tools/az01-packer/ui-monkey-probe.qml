@@ -1054,6 +1054,33 @@ Item {
             add("calm", 27000, function () {}) // longer than the service holds a poll
         }
     }
+    // UIMONKEY_PAGES=wait: ten requests that wait (eight Stems taps on streamed rows, the update check, a track's place in the queue), made by
+    // the pack's own functions, and how long the state of the services and the shadow decks then wait for their answer (ui-slow-service.py).
+    function soakWaits() {
+        const at = "http://127.0.0.1:8080"
+        const ask = function (label, method, url, most) {
+            let from = 0, took = -1
+            add("ask", 50, function () {
+                const x = new XMLHttpRequest(); from = Date.now()
+                x.onreadystatechange = function () { if (x.readyState === XMLHttpRequest.DONE) took = Date.now() - from }
+                x.open(method, at + url, true); x.send()
+            }, function () { return took >= 0 }, most)
+            add("said", 1, function () { say("WAIT|" + label + "|" + took + " ms") })
+        }
+        for (const wait of [0, 10, 60]) {
+            ask("service waits " + wait + " s", "GET", "/slow/" + wait, 90000)
+            add("ten", 400, function () {
+                let taken = 0
+                for (let i = 0; i < 8; i++) if (root.scStemStream("gid:" + (1900000001 + 10 * wait + i)) === true) taken++
+                root.scFetchUpdate(false)
+                root.scPrioritizeTrack("/media/RB-C/Contents/wait " + wait + ".mp3", "deck", 1, "")
+                say("WAIT|" + wait + " s|stems taps taken=" + taken + "|role=" + root.scFourDeckRole)
+            })
+            for (const n of [1, 2, 3]) ask(wait + " s|state of the services " + n, "GET", "/v1/enginex/ui", 90000)
+            ask(wait + " s|a setting", "POST", "/v1/enginex/ui?language=en", 90000)
+            add("calm", wait * 2000 + 3000, function () {})
+        }
+    }
     // UIMONKEY_PAGES=preview: the preview button of a drive's track asks for its track with the pack's helper.
     function soakPreview() {
         add("drive", 300, function () { pickDrive("USB-A") }, function () { return drive() === "USB-A" })
@@ -1071,6 +1098,7 @@ Item {
             snap("start")
             if (onlyPages === "preview") { soakPreview(); soakN = -1 }
             if (onlyPages === "cut") { soakCuts(); soakN = -1 }
+            if (onlyPages === "wait") { soakWaits(); soakN = -1 }
             if (/^xhr/.test(onlyPages)) { soakRequests(); soakN = -1 }
             return true
         }
