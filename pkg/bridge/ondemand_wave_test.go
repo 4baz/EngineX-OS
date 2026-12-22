@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
@@ -62,5 +63,50 @@ func TestOnDemandWave(t *testing.T) {
 	}
 	if _, err = b.Wave(ctx, req); !errors.Is(err, ErrOnDemandDegraded) {
 		t.Fatalf("without any detail waveform: %v", err)
+	}
+}
+
+// Two linked players with shadow decks ask one stick for many detail waveforms at a time. However slow they are, the row of a
+// load, which has the cues, does not wait behind them.
+func TestWaveformsDoNotHoldUpALoadsCues(t *testing.T) {
+	stick, tr, _ := piecesStick(t)
+	reading := make(chan struct{}, 8)
+	slow := make(chan struct{})
+	old := loadOnDemandBuildHook()
+	t.Cleanup(func() { storeOnDemandBuildHook(old) })
+	storeOnDemandBuildHook(func(ctx context.Context, stage, _ string) error {
+		if stage != "wave" {
+			return nil
+		}
+		reading <- struct{}{}
+		select {
+		case <-slow:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	b := NewOnDemandBuilder()
+	req := OnDemandRequest{Mount: stick, EnginePath: "../" + tr.Rel}
+	waves := make(chan error, 8)
+	for range cap(waves) {
+		go func() { _, err := b.Wave(context.Background(), req); waves <- err }()
+	}
+	for range onDemandVolumeConcurrency {
+		<-reading
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	if _, err := b.Build(ctx, req); err != nil {
+		t.Errorf("the row of a load waits behind the pictures: %v", err)
+	}
+	if n := len(reading); n != 0 {
+		t.Errorf("%d waveforms more than %d at a time are read from one stick", n, onDemandVolumeConcurrency)
+	}
+	close(slow)
+	for range cap(waves) {
+		if err := <-waves; err != nil {
+			t.Errorf("waveform: %v", err)
+		}
 	}
 }

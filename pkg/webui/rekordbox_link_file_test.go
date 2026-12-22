@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net"
@@ -223,5 +224,64 @@ func TestLinkedDeckThatHangs(t *testing.T) {
 		if status, _ := ask(route, rbFileRequest{File: netTrack(1)}); status != http.StatusGatewayTimeout {
 			t.Errorf("%s, a slow stick: status %d", route, status)
 		}
+	}
+}
+
+// A picture that takes long must not cost another load its cues: the questions for the rows have slots of their own.
+func TestSlowPicturesLeaveALinkedLoadItsCues(t *testing.T) {
+	_, b, stick, _ := linkedDecks(t, nil)
+	db, err := sql.Open("sqlite", filepath.Join(stick, "Engine Library", "Database2", "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	row := rbPeerOnDemandRequest{Owner: linkFileOwner, VolHint: "STICK"}
+	if err := db.QueryRow(`SELECT id, path, pdbImportKey, (SELECT uuid FROM Information) FROM Track LIMIT 1`).Scan(&row.ID, &row.Path, &row.ImportKey, &row.UUID); err != nil {
+		t.Fatal(err)
+	}
+	b.shadow.mu.Lock()
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(b.shadow.peerPort))
+	b.shadow.mu.Unlock()
+	for range rbLinkMaxConcurrentLAN { // each holds its slot until its time is up
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if _, err := io.WriteString(c, "POST "+RekordboxPeerFileRoute+" HTTP/1.1\r\nHost: deck\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	body, _ := json.Marshal(row)
+	resp, err := http.Post("http://"+addr+RekordboxPeerOnDemandRoute, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the row of a load, with its cues: status %d (%s)", resp.StatusCode, resp.Header.Get("X-RB-Status"))
+	}
+}
+
+// Deck A is there and still reads its stick when the time for one question is over: the hook asks again and gets
+// rekordbox's analysis, where "not there" had Engine read the whole track over the network and store its own grid.
+func TestSlowStickInALinkedDeckIsAskedAgain(t *testing.T) {
+	var asked atomic.Int32
+	_, _, _, ask := linkedDecks(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == RekordboxPeerFileRoute && r.Method == http.MethodPost && asked.Add(1) == 1 {
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: netTrack(1)}); status != http.StatusGatewayTimeout {
+		t.Fatalf("a slow stick: status %d, below 500 the hook does not ask again", status)
+	}
+	if status, _ := ask(RekordboxAnalysisRoute, rbFileRequest{File: netTrack(1)}); status != http.StatusOK {
+		t.Fatalf("asked again: status %d", status)
 	}
 }

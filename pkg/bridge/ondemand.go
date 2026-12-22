@@ -189,6 +189,7 @@ type OnDemandBuilderConfig struct {
 type OnDemandBuilder struct {
 	cfg        OnDemandBuilderConfig
 	globalSem  chan struct{}
+	waveSem    chan struct{} // as globalSem, for the detail waveforms
 	volSemMu   sync.Mutex
 	volSems    map[string]chan struct{}
 	snapMu     sync.Mutex
@@ -212,6 +213,7 @@ func NewOnDemandBuilderWithConfig(cfg OnDemandBuilderConfig) *OnDemandBuilder {
 	return &OnDemandBuilder{
 		cfg:        cfg,
 		globalSem:  make(chan struct{}, onDemandGlobalConcurrency),
+		waveSem:    make(chan struct{}, onDemandGlobalConcurrency),
 		volSems:    map[string]chan struct{}{},
 		snaps:      map[pinnedMountKey]*cachedOnDemandSnapshot{},
 		inflight:   map[string]*onDemandCall{},
@@ -511,20 +513,29 @@ func (b *OnDemandBuilder) volSemFor(mount string) chan struct{} {
 }
 
 func (b *OnDemandBuilder) acquireBuildSlots(ctx context.Context, mount string) (func(), error) {
-	vsem := b.volSemFor(mount)
+	return acquireSlots(ctx, b.volSemFor(mount), b.globalSem)
+}
+
+// acquireWaveSlots bounds the reads of detail waveforms, apart from Build: with two linked players and their shadow decks up
+// to eight of them are asked of one stick at a time, and a load's row, with the cues, has under a second.
+func (b *OnDemandBuilder) acquireWaveSlots(ctx context.Context, mount string) (func(), error) {
+	return acquireSlots(ctx, b.volSemFor(mount+"\x00wave"), b.waveSem)
+}
+
+func acquireSlots(ctx context.Context, vsem, global chan struct{}) (func(), error) {
 	select {
 	case vsem <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 	select {
-	case b.globalSem <- struct{}{}:
+	case global <- struct{}{}:
 	case <-ctx.Done():
 		<-vsem
 		return nil, ctx.Err()
 	}
 	return func() {
-		<-b.globalSem
+		<-global
 		<-vsem
 	}, nil
 }

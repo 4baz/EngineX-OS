@@ -182,6 +182,8 @@ type Server struct {
 	rbLinkJournalCap     int                            // test override; 0 uses rbLinkMaxDedupPerStick
 	rbLinkLANQueued      atomic.Int32                   // bounded queued+active LAN /peer/rekordbox/* admission
 	rbLinkLANSem         chan struct{}                  // bounded concurrent active LAN /peer/rekordbox/* slots
+	rbLinkFileQueued     atomic.Int32                   // as rbLinkLANQueued, for RekordboxPeerFileRoute
+	rbLinkFileSem        chan struct{}                  // as rbLinkLANSem, for RekordboxPeerFileRoute
 	rbLinkPeerHTTPCount  atomic.Int64                   // outbound LAN HTTP probes/fetches made by Link relay
 	rbLinkFilledCount    atomic.Int64                   // new remote filled.jsonl entries recorded on stick owner
 
