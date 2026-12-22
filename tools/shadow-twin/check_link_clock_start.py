@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import twin  # noqa: E402
 import check_link_drop as cld  # noqa: E402
 import check_link_ondemand as clo  # noqa: E402
+import check_instant_double_sticks as ids  # noqa: E402
 
 PORT = 50010  # Engine's Link server
 OTHER = {"A": "B", "B": "A"}
@@ -74,7 +75,7 @@ def start(s, tree, late_ms, perturb):
     shutil.copy2(twin.WORK / "bin/late-start-fixture.so", twin.WORK / s / "tmp/late-start-fixture.so")
     env = ("LD_PRELOAD=/tmp/late-start-fixture.so:/tmp/alsa-null-fixture.so:/etc/enginex/libengine-ui-hook.so "
            f"LATE_START_MS={late_ms}" + (" MALLOC_PERTURB_=90" if perturb else ""))
-    clo.start_side_custom(s, tree, extra_env=env)
+    clo.start_side_custom(s, tree, extra_args=cld.side_args(s), extra_env=env)
 
 
 def wait(cond, timeout, what):
@@ -127,7 +128,11 @@ def run(src, name, hook, how, late_ms, seconds, perturb):
     tree = variant_tree(src, name, hook)
     for s in twin.SIDES:
         start(s, tree, late_ms, perturb)
-    twin.both(clo.wait_ui_pack_ready)  # closes the first-start screens: the units link after that
+    twin.both(clo.wait_ui_pack_ready)
+    for s in twin.SIDES:  # a unit announces itself once a stick with an Engine library is in it
+        n = ids.OWN[s][0]
+        for track in ids.TRACKS[s]:
+            twin.ev(s, f"root.rtTr('/Client/Librarian/AddToDatabaseAndLoadToDeck{n}').url = {json.dumps('file:///media/' + ids.VOLS[s] + '/' + track)}; 'add'")
     opener = linked()
     far, n0 = OTHER[opener], starts(opener)
     cut(far, how, True)
@@ -167,6 +172,8 @@ def main():
         for s in twin.SIDES:
             twin.write_instance_configs(s, "auto", src, ver)
             twin.start_namespace_holder(s, src)
+        for s in twin.SIDES:
+            ids.make_stick(s)
     twin.sh(f'arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra "{twin.HERE}/late_start_fixture.c" -o "{twin.WORK}/bin/late-start-fixture.so"')
     bad = []
     try:
@@ -181,7 +188,7 @@ def main():
                     bad.append(r["variant"])
     finally:
         if not args.keep:
-            twin.cmd_down(argparse.Namespace(clean=True, purge=True), quiet=True)
+            ids.down()
     print("SUMMARY", "FAIL " + json.dumps(bad) if bad else "PASS", flush=True)
     sys.exit(1 if bad else 0)
 
