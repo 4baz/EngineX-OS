@@ -185,3 +185,23 @@ func TestTheJournalIsFoldedIntoTheTable(t *testing.T) {
 		t.Fatalf("a quiet deck did not fold its journal: %d bytes", len(journal))
 	}
 }
+
+// A journal that cannot be written costs nothing but time: the next change writes the file whole, with every row.
+func TestAFailedAppendWritesTheTableWholeNext(t *testing.T) {
+	floorLibrary(t)
+	dir := t.TempDir()
+	s := player(t, dir)
+	s.tidal.saveTracks()
+	path := filepath.Join(dir, "gateway-tracks.journal")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listed(s, "x", 2)
+	afterSave()
+	listed(s, "y", 1)
+	afterSave()
+	file, _ := tableFiles(t, s)
+	if !bytes.Contains(file, []byte(`"x 1"`)) || !bytes.Contains(file, []byte(`"y 0"`)) {
+		t.Fatalf("rows lost after a failed append: %s", file)
+	}
+}

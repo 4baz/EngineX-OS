@@ -228,10 +228,12 @@ func appendGatewayJournal(file string, gen, size int64, lines []gatewayLine) (in
 		err = errors.New("the gateway journal changed under us")
 	}
 	if err == nil {
-		_, err = f.WriteAt(buf.Bytes(), size)
-	}
-	if err == nil {
-		err = f.Sync()
+		if _, err = f.WriteAt(buf.Bytes(), size); err == nil {
+			err = f.Sync()
+		}
+		if err != nil {
+			_ = f.Truncate(size) // no half a line stays behind, also for retryAfterReap's second try
+		}
 	}
 	if err == nil {
 		err = f.Close()
