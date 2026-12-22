@@ -189,10 +189,25 @@ static uint32_t fake_master(void *host, void *context, int ic, const float *cons
 }
 
 /* Everything the hook runs on Engine's audio and render threads for one block. */
+/* #493 Mic FX: the Mixer::process wrapper, with a stand-in mixer that counts the blocks it got our effect buffers for. */
+static float rt_mic[4][MAX_FRAMES];
+static float *rt_mic_io[0x60];
+static unsigned rt_mic_wet;
+static void rt_mixer(void *mixer, void *buffers) {
+    float **io = buffers;
+    (void)mixer;
+    for (int i = 0; i < 4; i++) rt_mic_wet += io[0x2c + i] != rt_mic[i];
+}
+static void rt_mic_block(int frames) {
+    *(unsigned *)((char *)rt_mic_io + 0x140) = (unsigned)frames;
+    mic_fx_process(NULL, rt_mic_io);
+}
+
 static void audio_block(int channels, int frames) {
     rt_copy_bytes = 0;
     rt_copy_max = 0;
     in_audio = 1;
+    rt_mic_block(frames);
     assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)(four_deck_pad_on && channels == 4 ? 8 : channels));
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
@@ -321,6 +336,13 @@ int main(int argc, char **argv) {
     gain_enabled = lim_enabled = 1;
     oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */
     for (int b = 0; b < SC_OEQ_BANDS; b++) { float g = sc_oeq_db(b == 1 ? -6 : 9); memcpy(&oeq_gain_bits[b], &g, sizeof g); }
+    micfx_next = rt_mixer;
+    mfx_memory = calloc(2, sc_mfx_bytes());
+    assert(mfx_memory);
+    for (int c = 0; c < 4; c++) {
+        for (int i = 0; i < MAX_FRAMES; i++) rt_mic[c][i] = 0.3f * wave[(unsigned)(i + c) & (WAVE - 1)];
+        rt_mic_io[0x2c + c] = rt_mic[c];
+    }
     live_tap.on = 1;
     static struct sc_tap4_shm rt_tap4;
     rt_tap4.armed = 1;
@@ -448,6 +470,17 @@ int main(int argc, char **argv) {
                     __atomic_store_n(&cfx_render_rate, cfx_rates[block / 64 % (sizeof cfx_rates / sizeof *cfx_rates)], __ATOMIC_RELAXED);
                     sc_pfx_instance_prepare(&cfx_channels[0].dsp);
                     cfx_new_service(1, __atomic_load_n(&cfx_style, __ATOMIC_RELAXED), CFX_SLOT_ALL, 0);
+                    { /* Mic FX: Reverb, Echo and off in turn, Mic 2 over to AUX now and then */
+                        static const int types[] = {SC_MFX_REVERB, SC_MFX_ECHO, SC_MFX_OFF};
+                        const float amount = block / 32 % 2 ? 1.0f : 0.4f, seconds = block / 64 % 2 ? 0.5f : 0.25f;
+                        uint32_t bits;
+                        memcpy(&bits, &amount, sizeof bits);
+                        __atomic_store_n(&mfx_amount_bits, bits, __ATOMIC_RELAXED);
+                        memcpy(&bits, &seconds, sizeof bits);
+                        __atomic_store_n(&mfx_seconds_bits, bits, __ATOMIC_RELAXED);
+                        __atomic_store_n(&mfx_type, types[block / 160 % 3], __ATOMIC_RELAXED);
+                        __atomic_store_n(&aux_input_select, block / 256 % 2, __ATOMIC_RELEASE);
+                    }
                     unsigned long long start = now_ns();
                     audio_block(channels, frames);
                     unsigned long long elapsed = now_ns() - start, *least = &best[n][layout][block];
@@ -462,6 +495,7 @@ int main(int argc, char **argv) {
                 }
             }
     assert(bt_render == 48000 && bt_idle < BT_IDLE && bt_rates_seen == 7); /* all three Bluetooth paths ran */
+    assert(rt_mic_wet); /* and so did the Mic FX */
     assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 15));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */

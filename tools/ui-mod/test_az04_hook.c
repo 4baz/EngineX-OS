@@ -1632,6 +1632,46 @@ static void test_lane_c_az04_decisions(void) {
     puts("Lane C AZ04 parity decisions: player-only shadow features fail closed; stock A64 Reverb mapping recorded, measurement pending: PASS");
 }
 
+/* #511 on the 64-bit mixers: the settings reach the master hook, the EQ runs on the first pair (Main) only, whatever the file
+ * says about Booth, and a switched-off EQ leaves the block bit-exact. */
+static uint32_t az04_fake_master(void *h, void *c, int ni, const float *const *in, int no, float *const *out, int frames) {
+    (void)h; (void)c; (void)ni; (void)in;
+    for (int ch = 0; ch < no; ch++) for (int i = 0; i < frames; i++) out[ch][i] = 0.25f;
+    return (uint32_t)no;
+}
+static void test_output_eq_az04(void) {
+    char board_path[] = "/tmp/az04-eq-board-XXXXXX", conf_path[] = "/tmp/az04-eq-conf-XXXXXX";
+    int board_fd = mkstemp(board_path), conf_fd = mkstemp(conf_path);
+    assert(board_fd >= 0 && conf_fd >= 0);
+    const char *saved_board = product_code_path, *saved_conf = four_deck_settings;
+    void *saved_master = dsp_originals[DSP_MASTER];
+    product_code_path = board_path;
+    four_deck_settings = conf_path;
+    dsp_originals[DSP_MASTER] = (void *)az04_fake_master;
+    static float buf[8][512];
+    float *out[8];
+    for (int i = 0; i < 8; i++) out[i] = buf[i];
+    static const char *const boards[] = {"JP24\n", "RMZ2\n"};
+    for (unsigned b = 0; b < 2; b++) {
+        assert(!ftruncate(board_fd, 0) && pwrite(board_fd, boards[b], 5, 0) == 5);
+        static const char on[] = "output_eq=1\noutput_eq_low=6\noutput_eq_booth=1\n", off[] = "lang=en\n";
+        assert(!ftruncate(conf_fd, 0) && pwrite(conf_fd, on, sizeof on - 1, 0) == (ssize_t)sizeof on - 1);
+        lim_poll_once();
+        for (int n = 0; n < 400; n++) hook_master_output(NULL, NULL, 0, NULL, 8, out, 512);
+        assert(buf[0][511] > 0.49f && buf[0][511] < 0.51f && buf[1][511] == buf[0][511]); /* +6 dB on a constant: all Low band */
+        for (int ch = 2; ch < 8; ch++) assert(buf[ch][511] == 0.25f);
+        assert(!ftruncate(conf_fd, 0) && pwrite(conf_fd, off, sizeof off - 1, 0) == (ssize_t)sizeof off - 1);
+        lim_poll_once();
+        for (int n = 0; n < 400; n++) hook_master_output(NULL, NULL, 0, NULL, 8, out, 512);
+        for (int ch = 0; ch < 8; ch++) assert(buf[ch][511] == 0.25f);
+    }
+    dsp_originals[DSP_MASTER] = saved_master;
+    product_code_path = saved_board;
+    four_deck_settings = saved_conf;
+    close(board_fd); close(conf_fd); unlink(board_path); unlink(conf_path);
+    puts("AZ04 Output EQ: Main pair only on JP24 and RMZ2, Booth never, off = bit-exact: PASS");
+}
+
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
     assert(sizeof engine_builds / sizeof *engine_builds == 1 && !strcmp(engine_builds[0].name, "5.4.0-az04"));
@@ -1643,6 +1683,7 @@ int main(int argc, char **argv) {
     test_stems_processor_fallback();
     test_vendor_update_dns_az04();
     test_dsp_event_guards();
+    test_output_eq_az04();
     for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);

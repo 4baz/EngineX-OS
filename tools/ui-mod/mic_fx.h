@@ -28,6 +28,7 @@ struct sc_mfx {
     unsigned rate;
     int type;         /* what the memory holds now */
     float wet;        /* the glide of the wet level */
+    float feedback;   /* the glide of the feedback: a step in it would be written into the delay line and heard as a click */
     float send;       /* the glide of the input into the effect: 0 lets a switched-off effect ring out */
     unsigned pos;     /* echo write position */
     unsigned cpos[SC_MFX_COMBS], apos[SC_MFX_ALLPASS];
@@ -77,7 +78,7 @@ static inline void sc_mfx_restart(struct sc_mfx *s, int type)
     for (unsigned i = 0; i < SC_MFX_COMBS; i++) { s->cpos[i] = 0; s->damp[i] = 0.0f; }
     for (unsigned i = 0; i < SC_MFX_ALLPASS; i++) s->apos[i] = 0;
     s->tone = 0.0f;
-    s->wet = s->send = 0.0f;
+    s->wet = s->send = s->feedback = 0.0f;
     s->delay = s->next = 0;
     s->fade = 0.0f;
     s->silent = 0;
@@ -117,16 +118,17 @@ static inline int sc_mfx_block(struct sc_mfx *s, const struct sc_mfx_params *p, 
     float amount = p->amount < 0.0f ? 0.0f : p->amount > 1.0f ? 1.0f : p->amount;
     const float send_to = on ? 1.0f : 0.0f, wet_to = want != SC_MFX_OFF && !on ? 0.0f : s->type == SC_MFX_REVERB ? 0.9f * amount : 0.8f * amount;
     const float ag = s->a_glide, ad = s->a_damp;
-    float wet = s->wet, send = s->send, peak = 0.0f;
+    float wet = s->wet, send = s->send, fb = s->feedback, peak = 0.0f;
     if (s->type == SC_MFX_REVERB) {
         float *buf[SC_MFX_COMBS], *ap[SC_MFX_ALLPASS], *m = s->mem;
         unsigned len[SC_MFX_COMBS], alen[SC_MFX_ALLPASS], spread = (unsigned)sc_mfx_samples(SC_MFX_SPREAD_US, rate);
         for (unsigned i = 0; i < SC_MFX_COMBS; i++) { buf[i] = m; m += sc_mfx_comb_room(i); len[i] = (unsigned)sc_mfx_samples(sc_mfx_comb_us[i], rate); }
         for (unsigned i = 0; i < SC_MFX_ALLPASS; i++) { ap[i] = m; m += sc_mfx_allpass_room(i); alen[i] = (unsigned)sc_mfx_samples(sc_mfx_allpass_us[i], rate); }
-        const float feedback = 0.70f + 0.16f * amount; /* about 0.8 s to 2 s */
+        const float fb_to = 0.70f + 0.16f * amount; /* about 0.8 s to 2 s */
         for (unsigned n = 0; n < frames; n++) {
             wet += ag * (wet_to - wet);
             send += ag * (send_to - send);
+            fb += ag * (fb_to - fb);
             float x = (inl[n] + inr[n]) * 0.5f * send * 0.25f, l = 0.0f, r = 0.0f;
             for (unsigned i = 0; i < SC_MFX_COMBS; i++) {
                 unsigned q = s->cpos[i], q2 = q + spread >= len[i] ? q + spread - len[i] : q + spread;
@@ -134,7 +136,7 @@ static inline int sc_mfx_block(struct sc_mfx *s, const struct sc_mfx_params *p, 
                 l += v;
                 r += buf[i][q2];
                 s->damp[i] += ad * (v - s->damp[i]);
-                buf[i][q] = sc_mfx_flush(sc_mfx_soft(x + feedback * s->damp[i]));
+                buf[i][q] = sc_mfx_flush(sc_mfx_soft(x + fb * s->damp[i]));
                 s->cpos[i] = q + 1 >= len[i] ? 0 : q + 1;
             }
             for (unsigned i = 0; i < SC_MFX_ALLPASS; i++) { /* diffuses both sides' sum; the side difference stays */
@@ -162,11 +164,12 @@ static inline int sc_mfx_block(struct sc_mfx *s, const struct sc_mfx_params *p, 
             unsigned d = want_delay > s->next ? want_delay - s->next : s->next - want_delay;
             if (d > rate / 1000u) { s->next = want_delay; s->fade = 1e-6f; } /* 1 ms of tempo drift is left alone */
         }
-        const float feedback = 0.25f + 0.40f * amount, step = 1.0f / (0.060f * (float)rate);
+        const float fb_to = 0.25f + 0.40f * amount, step = 1.0f / (0.060f * (float)rate);
         float *b = s->mem;
         for (unsigned n = 0; n < frames; n++) {
             wet += ag * (wet_to - wet);
             send += ag * (send_to - send);
+            fb += ag * (fb_to - fb);
             float v = b[s->pos >= s->delay ? s->pos - s->delay : s->pos + size - s->delay];
             if (s->fade > 0.0f) {
                 float w = b[s->pos >= s->next ? s->pos - s->next : s->pos + size - s->next];
@@ -175,7 +178,7 @@ static inline int sc_mfx_block(struct sc_mfx *s, const struct sc_mfx_params *p, 
                 if (s->fade >= 1.0f) { s->delay = s->next; s->fade = 0.0f; }
             }
             s->tone += ad * (v - s->tone);
-            b[s->pos] = sc_mfx_flush(sc_mfx_soft((inl[n] + inr[n]) * 0.5f * send + feedback * s->tone));
+            b[s->pos] = sc_mfx_flush(sc_mfx_soft((inl[n] + inr[n]) * 0.5f * send + fb * s->tone));
             if (++s->pos >= size) s->pos = 0;
             float a = v < 0.0f ? -v : v;
             if (a > peak) peak = a;
@@ -185,6 +188,7 @@ static inline int sc_mfx_block(struct sc_mfx *s, const struct sc_mfx_params *p, 
     }
     s->wet = sc_mfx_flush(wet);
     s->send = sc_mfx_flush(send);
+    s->feedback = fb;
     /* Switched off or to the other type: over once the tail (or, for another type, the wet level) has gone. */
     if (!on) {
         s->silent = peak * wet < 1e-5f ? s->silent + frames : 0;

@@ -1874,8 +1874,9 @@ static int lim_enabled, gain_enabled; // gain_enabled: #64 auto_gain=1
 // #511 Output EQ: EngineX's own three-band tone control of Main (and Booth), output_eq*= in settings.conf. The settings thread stores
 // the gains, hook_master_output runs it before the limiter. Never on a player: it has no Main output, its mixer has the EQ.
 static uint32_t oeq_gain_bits[SC_OEQ_BANDS] = {0x3f800000u, 0x3f800000u, 0x3f800000u}; // 1.0
-static int oeq_pairs, oeq_boost; // output pairs it plays on (0 = off, 1 = Main, 2 = Main and Booth); a band above 0 dB
+static int oeq_pairs; // output pairs it plays on (0 = off, 1 = Main, 2 = Main and Booth)
 static struct sc_oeq master_oeq[2];
+static int oeq_limit[2]; // audio thread only: the limiter holds this pair for the EQ
 // #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
 static int mfx_type;
 static uint32_t mfx_amount_bits, mfx_seconds_bits;
@@ -3403,17 +3404,17 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
     __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
     {
-        int boost = 0;
+        char code[16] = "";
+        // Hardware reason: only the PRIME 4's second output pair is measured to be Booth; on others it can be the headphones.
+        if (eq_booth && !(alsa_read_trimmed_line(product_code_path, code, sizeof code) && !strcmp(code, "JC11"))) eq_booth = 0;
         if (player_bypass || !hf_on(HF_DSP_GUARDS)) eq_on = 0;
         for (int b = 0; b < SC_OEQ_BANDS; b++) {
             int d = eq_on ? eq_db[b] : 0;
             float g = sc_oeq_db(d);
             uint32_t bits;
             memcpy(&bits, &g, sizeof bits);
-            if (d > 0) boost = 1;
             __atomic_store_n(&oeq_gain_bits[b], bits, __ATOMIC_RELAXED);
         }
-        __atomic_store_n(&oeq_boost, boost, __ATOMIC_RELAXED);
         __atomic_store_n(&oeq_pairs, eq_on ? 1 + (eq_booth != 0) : 0, __ATOMIC_RELEASE);
         mic_fx_settings(mic_type, mic_amount, mic_beats);
     }
@@ -5332,17 +5333,23 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
                 uint32_t bits = __atomic_load_n(&oeq_gain_bits[b], __ATOMIC_RELAXED);
                 memcpy(&eq[b], &bits, sizeof bits);
             }
-            sc_oeq_planar(&master_oeq[p], out[p * 2], p * 2 + 1 < out_channels ? out[p * 2 + 1] : NULL, (unsigned)frames, eq, eq_rate ? eq_rate : rate);
+            // A measurement that is unsure for a moment keeps the last measured rate, not the sound card's.
+            const unsigned r = eq_rate ? eq_rate : master_oeq[p].rate ? master_oeq[p].rate : rate;
+            const int ran = master_oeq[p].running;
+            sc_oeq_planar(&master_oeq[p], out[p * 2], p * 2 + 1 < out_channels ? out[p * 2 + 1] : NULL, (unsigned)frames, eq, r);
+            // Any EQ that runs can raise peaks: a boost, a cut (the bands no longer add up to the input) and the glide back
+            // to flat. So the limiter holds the pair while the EQ runs, and until its envelope has let go.
+            oeq_limit[p] = ran || master_oeq[p].running || (oeq_limit[p] && master_lim[p].env > 0.0f);
         }
     }
-    if (!__atomic_load_n(&oeq_boost, __ATOMIC_RELAXED)) eq_pairs = 0;
     int tg_active = tg_inst && __atomic_load_n(&tg_level, __ATOMIC_RELAXED) != SC_TG_OFF;
     int gain = !tg_active && __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
-    // So does a boosted Output EQ band, on the pairs it plays on.
+    // So does the Output EQ, on the pairs it plays on.
     int lim_all = gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED);
-    if ((lim_all || eq_pairs) && out && frames > 0)
-        for (int ch = 0; ch < out_channels && ch < (lim_all ? 16 : eq_pairs * 2); ch += 2) {
+    if (out && frames > 0)
+        for (int ch = 0; ch < out_channels && ch < 16; ch += 2) {
+            if (!lim_all && !(ch < 4 && oeq_limit[ch / 2])) continue;
             float *r = ch + 1 < out_channels ? out[ch + 1] : NULL;
             if (gain) {
                 sc_gain_set_rate(&master_gain[ch / 2], rate);
@@ -6325,7 +6332,10 @@ static void mic_fx_process(void *mixer, void *buffers) {
     const unsigned frames = *(const unsigned *)((const char *)buffers + 0x140);
     float *mem = __atomic_load_n(&mfx_memory, __ATOMIC_ACQUIRE);
     struct sc_mfx_params p = {__atomic_load_n(&mfx_type, __ATOMIC_RELAXED), 0.0f, 0.0f};
-    const unsigned rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED); // measured; 0 until known: the microphones pass
+    // The measured rate; while a measurement is unsure, the last confirmed one (this thread's own, as for the Bluetooth capture), so
+    // a tail is not cut off and replayed seconds later. 0 until first measured: the microphones pass.
+    unsigned rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+    if (!rate) rate = bt_render;
     if (!mem || !rate || !frames || frames > MFX_FRAMES) {
         micfx_next(mixer, buffers);
         return;
@@ -6336,7 +6346,14 @@ static void mic_fx_process(void *mixer, void *buffers) {
     memcpy(&p.seconds, &bits, sizeof bits);
     for (unsigned i = 0; i < 4; i++) saved[i] = io[0x2c + i];
     for (unsigned m = 0; m < 2; m++) {
-        if (m && __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE) != 0) continue;
+        if (m && __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE) != 0) {
+            // What was said before the input went to AUX must not come back with it: forget it (cleared over the next blocks).
+            if (mfx[m].type != SC_MFX_OFF) {
+                sc_mfx_restart(&mfx[m], SC_MFX_OFF);
+                mfx_clear[m] = sc_mfx_bytes() / sizeof(float);
+            }
+            continue;
+        }
         mfx[m].mem = mem + m * (sc_mfx_bytes() / sizeof(float));
         if (sc_mfx_block(&mfx[m], &p, saved[m * 2], saved[m * 2 + 1], mfx_out[m][0], mfx_out[m][1], frames, rate, &mfx_clear[m])) {
             io[0x2c + m * 2] = mfx_out[m][0];

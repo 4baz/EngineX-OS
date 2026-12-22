@@ -45,6 +45,11 @@ static inline float sc_oeq_db(int db)
     return db < 0 ? 1.0f / g : g;
 }
 
+/* What the filters are fed, at most 36 dB over full scale: a runaway effect can reach values whose sums overflow, and a
+ * filter that once held an infinity would never play again. */
+#define SC_OEQ_MAX_IN 64.0f
+static inline float sc_oeq_bound(float v) { return v > SC_OEQ_MAX_IN ? SC_OEQ_MAX_IN : v < -SC_OEQ_MAX_IN ? -SC_OEQ_MAX_IN : v; }
+
 static inline float sc_oeq_flush(float v) { return v < 1e-18f && v > -1e-18f ? 0.0f : v; }
 
 /* One stereo pair in place (r may be NULL); target: the three linear gains. */
@@ -73,12 +78,12 @@ static inline void sc_oeq_planar(struct sc_oeq *s, float *l, float *r, unsigned 
         g0 += ag * (target[0] - g0);
         g1 += ag * (target[1] - g1);
         g2 += ag * (target[2] - g2);
-        float x = l[i], v = al * (x - ll), w = ah * (x - lh), lo = v + ll, hi = w + lh; /* lo, hi: the low-passed signals */
+        float x = sc_oeq_bound(l[i]), v = al * (x - ll), w = ah * (x - lh), lo = v + ll, hi = w + lh; /* lo, hi: the low-passed signals */
         ll = lo + v;
         lh = hi + w;
         l[i] = g0 * lo + g1 * (hi - lo) + g2 * (x - hi);
         if (r) {
-            x = r[i];
+            x = sc_oeq_bound(r[i]);
             v = al * (x - rl);
             w = ah * (x - rh);
             lo = v + rl;
