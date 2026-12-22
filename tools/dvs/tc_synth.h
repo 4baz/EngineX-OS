@@ -107,15 +107,16 @@ static inline void tc_turntable_sample(const struct tc_synth *s, struct tc_turnt
     for (int c = 0; c < 2; c++) out[c] = (int16_t)lrint(v[c] > 32767.0 ? 32767.0 : v[c] < -32768.0 ? -32768.0 : v[c]);
 }
 
-/* The speed of a turntable session, 31 s: steady, wow and flutter, slow and fast scratches, a hand stop with a release,
- * and a stop longer than the 2 s after which a deck goes back to the DJ. */
+/* The speed of a turntable session, 31 s: the platter starts with the needle on the record (0.7 s to full speed), steady,
+ * wow and flutter, slow and fast scratches, a hand stop with a release, and a stop longer than the 2 s after which a deck
+ * goes back to the DJ. */
 static inline double tc_feel_ramp(double t, double at, double len, double a, double b) {
     double x = (t - at) / len;
     return x <= 0.0 ? a : x >= 1.0 ? b : a + (b - a) * (0.5 - 0.5 * cos(M_PI * x));
 }
 #define TC_FEEL_SECONDS 31.0
 static inline double tc_feel_speed(double t) {
-    if (t < 5.0) return 1.0;
+    if (t < 5.0) return t < 0.3 ? 0.0 : t < 1.0 ? (t - 0.3) / 0.7 : 1.0;
     if (t < 11.0) return 1.0 + 0.001 * sin(2.0 * M_PI * 0.5556 * t) + 0.0006 * sin(2.0 * M_PI * 6.3 * t) + 0.0003 * sin(2.0 * M_PI * 22.0 * t);
     if (t < 16.0) return 2.5 * sin(2.0 * M_PI * 2.5 * (t - 11.0));
     if (t < 18.0) return 5.0 * sin(2.0 * M_PI * 5.0 * (t - 16.0));

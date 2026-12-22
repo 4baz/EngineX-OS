@@ -2,9 +2,10 @@
  * EngineX OS — DVS Timecode Decoder Wrapper (#333)
  *
  * Wraps the vendored GPL-3.0 Mixxx/xwax timecoder (third_party/xwax/) with:
- * - Zero-LUT-RAM chiral LFSR auto-detection across Serato, Traktor, Pioneer,
- *   VirtualDJ, MixVibes, and Algoriddim timecodes, including automatic
- *   swapped-L/R channel disambiguation in both forward and reverse directions;
+ * - Zero-LUT-RAM chiral LFSR auto-detection across Serato, Traktor (both generations),
+ *   Pioneer, VirtualDJ, MixVibes, and Algoriddim timecodes, including automatic
+ *   swapped-L/R channel disambiguation in both forward and reverse directions. It
+ *   listens whenever there is a signal and no position, not only at the start;
  * - Lazy single-profile LUT instantiation (0 LUT RAM when off or idle);
  * - Fast stop / silence detection (< 20 ms on silence, < 45 ms on standstill);
  * - Confirmed needle-drop detection (absolute jump > 150 ms).
