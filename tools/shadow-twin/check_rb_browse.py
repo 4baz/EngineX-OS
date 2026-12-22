@@ -15,6 +15,7 @@ Exit code 1 when something a rekordbox stick has is not there: see verdict(), or
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -215,14 +216,20 @@ def note(got: dict, name: str, value) -> None:
     print(name, json.dumps(value, ensure_ascii=False)[:1500], flush=True)
 
 
-def make_image(b: Browse, volume: str, content: Path, mb: int) -> Path:
+def drive_sum(image: Path) -> str:
+    subprocess.run(["sync", str(image)], check=True)
+    with image.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def make_image(b: Browse, volume: str, content: Path, mb: int, fs: str = "vfat") -> Path:
     image = twin.WORK / f"{volume}.img"
     image.unlink(missing_ok=True)
     subprocess.run(["truncate", "-s", f"{mb}M", str(image)], check=True)
-    subprocess.run(["mkfs.vfat", "-F", "32", "-n", volume, str(image)], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([*({"vfat": ["mkfs.vfat", "-F", "32", "-n"], "exfat": ["mkfs.exfat", "-L"]}[fs]), volume, str(image)], check=True, stdout=subprocess.DEVNULL)
     mnt = twin.WORK / f"fill-{volume}"
     mnt.mkdir(exist_ok=True)
-    subprocess.run(["mount", "-o", "loop,utf8=1,shortname=mixed", str(image), str(mnt)], check=True)
+    subprocess.run(["mount", "-o", "loop" + (",utf8=1,shortname=mixed" if fs == "vfat" else ""), str(image), str(mnt)], check=True)
     try:
         shutil.copytree(content, mnt, dirs_exist_ok=True, copy_function=shutil.copyfile)
     finally:
@@ -252,6 +259,10 @@ def verdict(got: dict, made_here: bool) -> list[str]:
     folders = [node[2] for node in got["tree again"] if node[1] != 5 and node[2] and node[0].startswith("rekordbox")] or [got["tree again"]]
     if any(not f or f[0][:2] != ["Stems", 5] for f in folders):
         bad.append("no Stems row on top")
+    if got.get("drive unchanged") is False:
+        bad.append("the write-protected drive was changed")
+    if "own cue" in got and not (got["own cue"]["set"] and got["own cue"].get("again") == got["own cue"]["set"]):
+        bad.append(f"the DJ's own hot cue is gone after the drive was put back: {got['own cue']}")
     for load in loads:
         name = load.get("file") or load["row"].get(FILE)
         if "error" in load:
@@ -288,7 +299,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--export", type=Path, help="the content of a rekordbox stick to use instead")
     ap.add_argument("--tracks", type=int, default=3000, help="tracks of the big stick")
-    ap.add_argument("--read-only", action="store_true", help="the stick was in the deck once and is write-protected since (one that never was shows no rekordbox tracks, on any model)")
+    ap.add_argument("--read-only", nargs="?", const="once", choices=("once", "never", "setting"),
+                    help="the drive is write-protected: since it was in the deck once (the default), before it ever was, or by \"Always read-only\" in EngineX")
+    ap.add_argument("--fs", default="vfat", choices=("vfat", "exfat"))
     ap.add_argument("--compare", type=Path, help="browse.json of another run: both have to say the same (each in a new SHADOW_TWIN_WORK: one that has seen the stick imports it another way)")
     ap.add_argument("--shots", action="store_true", help="screenshots into out/shots")
     ap.add_argument("--style", default="3band", choices=tuple(STYLES))
@@ -317,14 +330,16 @@ def main() -> int:
             shutil.rmtree(content, ignore_errors=True)
             write_big(content, args.tracks)
         size = sum(f.stat().st_size + 8192 for f in content.rglob("*") if f.is_file()) >> 20
-        image = make_image(b, volume, content, max(size * 5 // 4, 64) + 64)
-        if args.read_only:
-            b.mount(volume, image, "")
-            b.bridge(volume)
-            b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume))
-        b.mount(volume, image, "ro" if args.read_only else "")
+        image = make_image(b, volume, content, max(size * 5 // 4, 64) + 64, args.fs)
+        how = "setting" if args.read_only == "setting" else "locked"
+        if args.read_only == "once":
+            b.insert(volume, image, "writable")
+            b.eject_drive(volume)
+        untouched = drive_sum(image)
+        if not args.read_only:
+            b.mount(volume, image)
         t0 = time.monotonic()
-        said = b.bridge(volume)
+        said = b.insert(volume, image, how) if args.read_only else b.bridge(volume)
         note(got, "bridge", {"seconds": round(time.monotonic() - t0, 1), "said": said.strip().splitlines()[-1:]})
         b.start([volume])
         t0 = time.monotonic()
@@ -385,15 +400,24 @@ def main() -> int:
             print("load", json.dumps(loads[-1], ensure_ascii=False)[:700], flush=True)
             if args.shots and at < 3:
                 b.shot(f"deck-{at}")
+        if args.read_only and loads and "error" not in loads[-1]:
+            # The DJ sets hot cue E on the last track: it has to be there when the drive comes back.
+            twin.ev(SIDE, 'root.rtTr("/Engine/Deck1/Track/QuickCue5SetPosition").value = 220500; "cue"')
+            time.sleep(1.5)
+            got["own cue"] = {"file": loads[-1]["file"], "set": b.deck_state()["cues"][4][1]}
         got["loads"] = loads
         got["stored"] = b.stored(volume)
         note(got, "hook", sorted({ln.split("engine-ui-hook: ", 1)[1][:100] for ln in b.engine_log().splitlines() if "engine-ui-hook: " in ln and "rekordbox" in ln and ln.rstrip().endswith(("enabled", "installed"))}))
         # Pulled and put back, with Engine started again (the sandbox has no udev, so Engine sees a stick only at its start).
         b.stop()
-        wait_for(lambda: not b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume), check=False).returncode, timeout=10, interval=0.5, label="the stick let go")
-        b.mount(volume, image, "ro" if args.read_only else "")
+        if args.read_only:
+            b.eject_drive(volume)
+            note(got, "drive unchanged", drive_sum(image) == untouched)
+        else:
+            wait_for(lambda: not b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume), check=False).returncode, timeout=10, interval=0.5, label="the stick let go")
+            b.mount(volume, image)
         t0 = time.monotonic()
-        b.bridge(volume)
+        b.insert(volume, image, how) if args.read_only else b.bridge(volume)
         note(got, "bridge again", round(time.monotonic() - t0, 1))
         b.start([volume])
         b.select(volume, 1)
@@ -401,6 +425,15 @@ def main() -> int:
         note(got, "rows again", b.list_rows()["rows"])
         # A stick with both libraries has its three folders by now, each with Engine's own Stems list first.
         note(got, "tree again", b.tree())
+        if "own cue" in got:
+            rows = b.list_rows(0, args.tracks)
+            at = next(i for i, row in enumerate(rows["rows"]) if row.get(FILE) == got["own cue"]["file"])
+            twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{rows["who"]}/CurrentIndex").unnormalized = {at}; "row"')
+            time.sleep(0.3)
+            twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
+            wait_for(lambda: (s := deck_info(SIDE, 1))["loaded"] and s["analyzed"], timeout=20, interval=0.1, label="the track with the DJ's cue")
+            time.sleep(1.0)
+            note(got, "own cue", {**got["own cue"], "again": b.deck_state()["cues"][4][1]})
         note(got, "folder row", "a rekordbox folder shows Engine's Stems row" in b.engine_log())
         if args.shots:
             b.shot_list("list-again")
