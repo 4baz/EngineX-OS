@@ -19,7 +19,7 @@ jobs:
     # A pull request from a branch of this repository has had its run from the push already.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30 # a part takes six to ten; a slow package mirror has taken eight more
     strategy:
       fail-fast: false
       matrix:
