@@ -95,9 +95,9 @@ bt-out arm gcc -O2 tools/ui-mod/test_bt_out.c $LIBS -o $O && $O
 bt-out-armhf arm32 $A32 $NEON -O2 tools/ui-mod/test_bt_out.c $LIBS -o $O && $O
 mic-live arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_mic_live.c -ldl -lm -o $O && $O
 mic-live-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_mic_live.c -ldl -lm -o $O && $O
-live-tap any gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_live_tap.c -lm -o $O && $O
-live-tap-asan any gcc -std=c11 $ASAN -pthread tools/ui-mod/test_live_tap.c -lm -o $O && $O
-live-tap-tsan any gcc -std=c11 $TSAN -pthread tools/ui-mod/test_live_tap.c -lm -o $O && $O
+live-tap any,alone gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_live_tap.c -lm -o $O && $O
+live-tap-asan any,alone gcc -std=c11 $ASAN -pthread tools/ui-mod/test_live_tap.c -lm -o $O && $O
+live-tap-tsan any,alone gcc -std=c11 $TSAN -pthread tools/ui-mod/test_live_tap.c -lm -o $O && $O
 live-hook arm gcc -O2 tools/ui-mod/test_live_hook.c $LIBS -o $O && $O
 live-hook-armhf arm32 $A32 $NEON -O2 tools/ui-mod/test_live_hook.c $LIBS -o $O && $O
 autogate-claim any gcc -std=c11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_autogate_claim.c -o $O && $O
