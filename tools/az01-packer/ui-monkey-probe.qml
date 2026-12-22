@@ -654,7 +654,12 @@ Item {
             add("set", 120, function () { const t = tr("/Engine/Mixer/" + path); if (t) t.value = value })
         }
     }
-    function qPlay() { add("play", 1200, function () { const t = tr("/Engine/Deck1/PlayState"); if (t && !t.state) fire("/Engine/Deck1/PlayPause") }) }
+    function stopped() { const t = tr("/Engine/Deck1/PlayState"); return !!t && !t.state }
+    function qPlay() { // the Play property as at the start of the run, the button if that did not take
+        add("play off", 150, function () { if (stopped()) setState("/Engine/Deck1/Play", false) })
+        add("play on", 900, function () { if (stopped()) setState("/Engine/Deck1/Play", true) })
+        add("play button", 900, function () { if (stopped()) fire("/Engine/Deck1/PlayPause") })
+    }
     property string liveTitle: ""
     function broadcast(method, body, what) {
         const x = new XMLHttpRequest()
