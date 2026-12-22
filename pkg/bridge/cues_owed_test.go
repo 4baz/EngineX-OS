@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
@@ -117,13 +118,19 @@ func TestCuesOwedComeBackAndAreNeverDeleted(t *testing.T) {
 	}
 }
 
-// The DJ set a hot cue on the track while Engine had it without rekordbox's: the row stays the DJ's, and rekordbox's own
-// cue is not taken for deleted, at this insert or later.
+// The DJ set a hot cue on the track while Engine had it without rekordbox's: the row stays the DJ's, rekordbox's own cue is
+// not taken for deleted, at this insert or later, and the DJ's is put beside it.
 func TestCuesOwedRowTheDJWorkedOnStays(t *testing.T) {
 	for _, filled := range []bool{false, true} {
 		mount, tr, _ := owedStick(t, filled)
 		rules8Edit(t, mount, tr.id, 2, 1300, 1700001000)
-		writeBackKeeps(t, mount, "after the load")
+		rules8WriteBack(t, mount, 1)
+		for _, ext := range []string{"DAT", "EXT"} {
+			cues := readSingleANLZCues(t, mount, issue381ANLZRel(1, ext))
+			if len(cues) != 2 || cues[0].HotCue != 1 || !near(cues[0].TimeMS, rules8A.TimeMS) || cues[1].HotCue != 3 {
+				t.Fatalf(".%s has %+v, want rekordbox's A and the DJ's C", ext, cues)
+			}
+		}
 		want := readPerfRow(t, mount, tr.id)
 		mountNow(t, mount, MountOptions{OnDemand: true})
 		if got := readPerfRow(t, mount, tr.id); !bytes.Equal(got.cues, want.cues) || !bytes.Equal(got.beats, want.beats) {
@@ -133,5 +140,37 @@ func TestCuesOwedRowTheDJWorkedOnStays(t *testing.T) {
 		if res := mountNow(t, mount, MountOptions{OnDemand: true}); !res.Bypassed {
 			t.Fatalf("a kept row makes every insert a slow one: %+v", res)
 		}
+	}
+}
+
+// The insert that puts an owed row right reads the marked rows, not the exports: these are as they were.
+func TestCuesOwedInsertDoesNotReadTheExports(t *testing.T) {
+	mount, tr, _ := owedStick(t, false)
+	if _, err := WriteBackCues(t.Context(), mount, WriteBackOptions{DateDir: "2026-12-22", SkipPreparingCheck: true}); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, mount).Header
+	pdb := filepath.Join(mount, "PIONEER", "rekordbox", "export.pdb")
+	st, err := os.Stat(pdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unreadable now, by the same size and time: a window that reads it would leave the stick's library out.
+	if err = os.WriteFile(pdb, make([]byte, st.Size()), 0o600); err == nil {
+		err = os.Chtimes(pdb, st.ModTime(), st.ModTime())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := mountNow(t, mount, MountOptions{OnDemand: true})
+	after := snapshot(t, mount)
+	if res.Applied != 1 || !readPerfRow(t, mount, tr.id).untouched() || after.Header.CuesOwed {
+		t.Fatalf("the row was not put right: %+v, still owed %v", res, after.Header.CuesOwed)
+	}
+	if h := after.Header; h.Stamp != before.Stamp || h.Pending != before.Pending || !rbstate.BrowseIndexMatches(dbDir(mount), h) || trackOf(t, after, tr.rel).AnalysisPath == "" {
+		t.Fatalf("the insert changed more than the row: %+v, was %+v", h, before)
+	}
+	if res = mountNow(t, mount, MountOptions{OnDemand: true}); !res.Bypassed {
+		t.Fatalf("the insert after that is not the quick one: %+v", res)
 	}
 }

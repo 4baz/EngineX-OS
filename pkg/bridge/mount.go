@@ -406,7 +406,20 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		}()
 	}
 	unchanged := headErr == nil && head.Stamp == stamp && head.Rules == rbstate.Rules && errors.Is(nextErr, os.ErrNotExist) &&
-		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID && !head.CuesOwed && len(cuesOwedOn(dir, head.LibraryUUID)) == 0
+		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID
+	if unchanged && (head.CuesOwed || len(cuesOwedOn(dir, head.LibraryUUID)) > 0) {
+		unchanged = false
+		if head.Pending.None() && !swapped && st.fits(work{load: head.Tracks, commits: 1, tracks: head.Tracks}) {
+			if err = settleOwedAtMount(ctx, mount, dir, o, st, &res); err != nil {
+				if errors.Is(err, errWindowDeadline) || deadlineReached() {
+					return stopAtDeadline()
+				}
+				return res, err
+			}
+			head, headErr = rbstate.ReadHeader(dir)
+			unchanged = headErr == nil
+		}
+	}
 	st.done("stat", "%d export files, snapshot %v, unchanged %v", len(files), headErr == nil, unchanged)
 	onDemandPendingRepairOnly := o.OnDemand && !head.Pending.None() && head.Pending.Rows == 0 && !head.Pending.Lists && !head.Pending.Verify
 	if unchanged && (head.Pending.None() || onDemandPendingRepairOnly) {

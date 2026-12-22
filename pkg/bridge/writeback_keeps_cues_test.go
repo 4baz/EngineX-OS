@@ -365,3 +365,96 @@ func TestTagsOfARowWhoseCuesAreOwed(t *testing.T) {
 		}
 	}
 }
+
+// Hot cue pads above H, entries of another type and bytes behind the last entry are nothing the deck can show. The DJ sets a
+// cue on the deck: they are still in the .DAT and .EXT, byte for byte.
+func TestDeckEditKeepsEntriesNobodyUnderstands(t *testing.T) {
+	tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
+	mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+	be := binary.BigEndian
+	kept := map[string][]byte{}
+	for ext, list := range map[string]struct {
+		tag           string
+		head, countAt int
+	}{"DAT": {"PCOB", 24, 18}, "EXT": {"PCO2", 20, 16}} {
+		file := filepath.Join(mount, filepath.FromSlash(issue381ANLZRel(1, ext)))
+		raw := mustReadFile(t, file)
+		at := bytes.Index(raw, append([]byte(list.tag), 0, 0, 0, byte(list.head)))
+		size := int(be.Uint32(raw[at+8:]))
+		entry := bytes.Clone(raw[at+list.head : at+size]) // cue A
+		for number, cueType := range map[uint32]byte{9: 1, 3: 7} {
+			e := bytes.Clone(entry)
+			be.PutUint32(e[12:], number)
+			e[map[string]int{"PCOB": 28, "PCO2": 16}[list.tag]] = cueType
+			e[len(e)-1] = 0x5a
+			kept[ext] = append(kept[ext], e...)
+		}
+		kept[ext] = append(kept[ext], "tail"...)
+		out := append(bytes.Clone(raw[:at+size]), kept[ext]...)
+		out = append(out, raw[at+size:]...)
+		be.PutUint32(out[at+8:], uint32(size+len(kept[ext])))
+		be.PutUint16(out[at+list.countAt:], be.Uint16(raw[at+list.countAt:])+2)
+		be.PutUint32(out[8:], uint32(len(out)))
+		if err := os.WriteFile(file, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	passNow(t, mount)
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000)
+	if wb := passNow(t, mount); wb.FilesUpdated != 2 {
+		t.Fatalf("%d files written, want the .DAT and the .EXT (%s)", wb.FilesUpdated, wb.SkippedReason)
+	}
+	for ext, want := range kept {
+		raw := mustReadFile(t, filepath.Join(mount, filepath.FromSlash(issue381ANLZRel(1, ext))))
+		if !bytes.Contains(raw, want) {
+			t.Errorf(".%s: the entries are gone or changed", ext)
+		}
+		if cues := readSingleANLZCues(t, mount, issue381ANLZRel(1, ext)); len(cues) != 2 {
+			t.Errorf(".%s: cues %+v, want A and the DJ's B", ext, cues)
+		}
+	}
+}
+
+// What the DJ sets on a track that lacks rekordbox's cues reaches rekordbox's files beside them: a hot cue on a free pad.
+// Nothing of rekordbox's is replaced or taken away, at once and after the next insert, which leaves the row to the DJ.
+func TestDJsCuesAreAddedToRekordboxsWhenTheRowLacksThem(t *testing.T) {
+	mount, tracks := storedWithoutCues(t, 1, true, true)
+	at := func(pad uint32) (ms uint32) {
+		for _, c := range readSingleANLZCues(t, mount, issue381ANLZRel(1, "EXT")) {
+			if c.HotCue == pad {
+				ms = c.TimeMS
+			}
+		}
+		return ms
+	}
+	a := at(1)
+	passNow(t, mount)
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000) // B
+	rules8Edit(t, mount, tracks[0].id, 0, 3000, 1700001001) // a cue of the DJ's own on A
+	if passNow(t, mount); at(2) == 0 || at(1) != a {
+		t.Fatalf("B at %d ms, A at %d ms: want B written and A still at %d", at(2), at(1), a)
+	}
+	if wb := passNow(t, mount); wb.FilesUpdated != 0 {
+		t.Fatalf("%d files written again without an edit", wb.FilesUpdated)
+	}
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	if s := snapshot(t, mount); !trackOf(t, s, tracks[0].rel).CuesKept {
+		t.Fatal("the next insert did not leave the row to the DJ")
+	}
+	rules8Edit(t, mount, tracks[0].id, 2, 2000, 1700001002) // C
+	if passNow(t, mount); at(3) == 0 || at(2) == 0 || at(1) != a {
+		t.Fatalf("A %d, B %d, C %d ms: want A at %d and both of the DJ's", at(1), at(2), at(3), a)
+	}
+	// Taking one away again on the deck takes nothing out of rekordbox's files: this row's gaps say nothing.
+	db := openStickDB(t, mount)
+	if err := enginedb.SetQuickCue(t.Context(), db, tracks[0].id, 2, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE Track SET lastEditTime=1700001003"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if passNow(t, mount); at(3) == 0 || at(1) != a {
+		t.Fatalf("A %d, C %d ms after the deck lost C", at(1), at(3))
+	}
+}
