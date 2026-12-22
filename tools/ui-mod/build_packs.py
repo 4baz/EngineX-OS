@@ -1378,12 +1378,13 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 		}
 		return null
 	}
-	function scGatewayLogin(tp) {
+	// byDj: Engine then opens the service in the browser, as after its own login page (Streaming::EventOrigin::User).
+	function scGatewayLogin(tp, byDj) {
 		if (tp && !tp.loggedIn) {
 			scTidalLogoutPending = false
 			tp.loginToService(
 				JSON.stringify({provider: tp.name, accessToken: "enginex", refreshToken: "enginex"}),
-				1, "userInterfaceLogin")
+				byDj ? 1 : 0, "userInterfaceLogin")
 		}
 	}
 	// #451: a second-generation deck boots the stock Engine first. With the network up it sent the
@@ -1404,7 +1405,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 		if (!tp || tp.loggedIn || !id || id === "tidal" || scSources.indexOf(id) < 0 || scLoggedIn.indexOf(id) < 0) return false
 		if (scPerformanceMode !== "standard" || off.indexOf("gateway") >= 0 || off.indexOf("sso") >= 0 || scTidalLogoutPending) return false
 		console.warn("EngineX load step=carrier action=relogin scope=" + id)
-		scGatewayLogin(tp)
+		scGatewayLogin(tp, false) // the DJ stays where they are: a folder being opened was dropped for the service's page (#508)
 		return true
 	}
 	function scOpen(id) {
@@ -1447,7 +1448,7 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			const tp = scTidalProvider()
 			console.warn("EngineX load step=carrier action=open scope=" + id + " loggedIn=" + !!(tp && tp.loggedIn))
 			scTidalLoginPending = !!(id === "tidal" && scUiLoaded && !root.scTidalLoggedIn && (root.scTidalSynthetic || (tp && !tp.loggedIn)))
-			if (id !== "tidal" || root.scTidalLoggedIn) scGatewayLogin(tp)
+			if (id !== "tidal" || root.scTidalLoggedIn) scGatewayLogin(tp, true)
 			else if (scUiLoaded && root.scTidalSynthetic && tp && tp.loggedIn) {
 				scTidalLogoutPending = true
 				Planck.librarianController.streamingInterfaceController.logoutOfProvider(tp)
@@ -11442,7 +11443,7 @@ SERVICES_MAIN = """
 					console.warn("EngineX load step=carrier scope=" + root.scScope + " loggedIn=" + !!provider.loggedIn)
 					if (!provider.loggedIn && root.scTidalLogoutPending) {
 						root.scTidalLogoutPending = false
-						if (root.scScope !== "tidal") root.scGatewayLogin(tidalProvider)
+						if (root.scScope !== "tidal") root.scGatewayLogin(tidalProvider, true)
 					}
 				}
 			}

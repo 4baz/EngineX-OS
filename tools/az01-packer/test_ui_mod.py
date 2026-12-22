@@ -14061,7 +14061,7 @@ const base = {
 Object.assign(globalThis, base);
 """ + bp.TIDAL_OPEN_530 + """
 assert.equal(scCarrierRecover(), true, 'a signed-out carrier with Beatport selected is signed back in');
-assert.deepEqual(logins, [[{ provider: 'TIDAL', accessToken: 'enginex', refreshToken: 'enginex' }, 1, 'userInterfaceLogin']]);
+assert.deepEqual(logins, [[{ provider: 'TIDAL', accessToken: 'enginex', refreshToken: 'enginex' }, 0, 'userInterfaceLogin']]);
 for (const [name, change] of [
     ['already signed in', () => { tp.loggedIn = true; }],
     ['real TIDAL keeps its own login', () => { globalThis.scScope = 'tidal'; }],
@@ -14109,6 +14109,36 @@ globalThis.scLoggedIn = ['deezer'];
 assert.equal(scCarrierRecover(), true, 'the selected service is signed in: #451 recovery as before');
 assert.deepEqual(logins, ['userInterfaceLogin']);
 """)
+
+    def test_the_sign_in_after_a_start_leaves_the_browser_where_the_dj_is_508(self):
+        # Engine opens a service in the browser when it is signed in with the DJ as the origin (1, what its own login page
+        # passes). The #451 look passed 1 too: 12 s after a start a DJ in a folder of a card was taken to "My Playlists" of the
+        # service, and Engine dropped the folder it was reading. Only a tap on the service may do that.
+        self.run_js("""
+let page = 'a folder of the card';
+const origins = [];
+const tp = { name: 'TIDAL', loggedIn: false, loginToService(json, origin) { origins.push(origin); this.loggedIn = true; if (origin === 1) page = 'the service'; } };
+globalThis.root = globalThis;
+globalThis.Planck = { getProperty() { return null; }, librarianController: { streamingInterfaceController: { selectedProviderName: '' }, streamingPlaylistsController: { invalidateUI() {} } } };
+Object.assign(globalThis, {
+    scSources: ['beatport', 'tidal'], scLoggedIn: ['beatport'], scScope: 'beatport', scFeaturesOff: [], scPerformanceMode: 'standard',
+    scUiLoaded: true, scTidalLoggedIn: false, scTidalSynthetic: true, scScopePending: 0, scTidalLogoutPending: false,
+    scTidalLoginPending: false, scSelectPending: false, scEnterTries: 0, uiContainer: {},
+    scProviders: { count: 1, objectAt() { return { tidalProvider: tp }; } },
+    scEnsureTidal() {}, scCall(q, done) { done(); }, scSelectTidal() { return true; }, scEnterTimer: { start() {} },
+    scLoginBegin() { throw Error('unexpected login'); }
+});
+""" + bp.TIDAL_OPEN_530 + """
+assert.equal(scCarrierRecover(), true);
+assert.equal(tp.loggedIn, true, 'signed back in, as #451 needs it');
+assert.equal(page, 'a folder of the card', 'the browser went to the service by itself');
+tp.loggedIn = false;
+scOpen('beatport');
+assert.equal(page, 'the service', 'a tap on the service still opens it');
+assert.deepEqual(origins, [0, 1]);
+""")
+        # The sign-in after the DJ changed from their own TIDAL account to another service belongs to that tap.
+        self.assertIn('if (root.scScope !== "tidal") root.scGatewayLogin(tidalProvider, true)', bp.SERVICES_MAIN)
 
     def test_scopen_exits_offline_library_and_overlay_recovers_on_scuiloaded_451(self):
         self.run_js("""
