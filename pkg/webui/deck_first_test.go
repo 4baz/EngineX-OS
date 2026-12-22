@@ -22,6 +22,7 @@ import (
 func TestALoadGoesBeforeTheStemsDownloads(t *testing.T) {
 	dir := t.TempDir()
 	flac := append([]byte("fLaC\x80\x00\x00\x22"), make([]byte, 34)...)
+	copy(flac[18:], "\x0a\xc4\x42\xf0\x00\x86\x99\x80") // 44.1 kHz, stereo, 16 bit, 200 s
 	var mu sync.Mutex
 	jobs, done, asked := map[string]string{}, map[string]bool{}, []string{} // job -> track
 	queue := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
