@@ -323,7 +323,7 @@ Item {
         page("browse.trackinfo", function () { browse(CollectionNameCraylist); select(0); fire("/GUI/Scripted/ShowTrackInfo"); setState("/GUI/ShowTrackInfo", true) })
         page("deck.trackinfo", function () { PlanckGUI.views.trackInfoViewController.openTrackInfoForDeckId(1); setState("/GUI/ShowTrackInfo", true) })
         page("wifi", function () { setState("/GUI/ShowWifiView", true) })
-        page("bluetooth", function () { if (PlanckGUI.views.bluetoothSelect) PlanckGUI.views.bluetoothSelect.show(0) })
+        page("bluetooth", function () { if (PlanckGUI.views.bluetoothSelect) PlanckGUI.views.bluetoothSelect.show() })
         page("timezone", function () { setState("/GUI/ShowTimeZoneView", true) }, 1)
         page("mixermenu", function () { setState("/GUI/MixerMenuShown", true) })
         page("recording", function () { setState("/GUI/RecordingView", true) })
