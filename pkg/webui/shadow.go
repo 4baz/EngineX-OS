@@ -4012,12 +4012,14 @@ func (sh *shadowState) ownFilesOfPeers() map[string]string {
 	if sh.ownFiles == nil {
 		sh.ownFiles = map[string]*ownFile{}
 	}
-	for _, net := range nets {
+	files := make([]*ownFile, len(nets)) // another poll may drop an entry while this one waits
+	for i, net := range nets {
 		f := sh.ownFiles[net]
 		if f == nil {
 			f = &ownFile{}
 			sh.ownFiles[net] = f
 		}
+		files[i] = f
 		if f.look == nil { // else the last look still waits for its drive: one is enough
 			look := make(chan struct{})
 			f.look = look
@@ -4034,8 +4036,8 @@ func (sh *shadowState) ownFilesOfPeers() map[string]string {
 	most := time.NewTimer(ownFileWaitMost)
 	defer most.Stop()
 	late := false
-	for _, net := range nets {
-		f := sh.ownFiles[net]
+	for i, net := range nets {
+		f := files[i]
 		if look, known := f.look, f.known; look != nil && !(late && known) {
 			sh.ownFileMu.Unlock()
 			if known {

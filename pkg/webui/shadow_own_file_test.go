@@ -105,3 +105,73 @@ func TestAStickThatDoesNotAnswerDoesNotStopTheShadowDecks(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// Two polls at a time, and the linked player loads another track between them. The first poll waited for a drive, looked its next track up
+// in the table again, and found the entry gone: a nil pointer.
+func TestATrackThatGoesDuringAPollIsStillAnswered(t *testing.T) {
+	look := findOwnFile
+	defer func() { findOwnFile = look }()
+	var answer atomic.Pointer[chan struct{}]
+	findOwnFile = func(net, _, _ string, _ bool) string {
+		if strings.HasSuffix(net, "slow") {
+			<-*answer.Load()
+		}
+		return "/media/" + filepath.Base(net)
+	}
+	s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	decks := func(names ...string) {
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		clear(s.shadow.peerDecks)
+		for i, name := range names {
+			s.shadow.peerDecks[i+1] = peerDeck{deckState: deckState{Deck: i + 1, Net: "net://uuid/USB/" + name}, ip: "192.0.2.7", at: time.Now()}
+		}
+	}
+	until := func(what string, ok func(files map[string]*ownFile) bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			s.shadow.ownFileMu.Lock()
+			done := ok(s.shadow.ownFiles)
+			s.shadow.ownFileMu.Unlock()
+			if done {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	poll := func() chan map[string]string {
+		c := make(chan map[string]string, 1)
+		go func() { c <- s.shadow.ownFilesOfPeers() }()
+		return c
+	}
+	for range 6 { // the tracks come in any order: with the slow one last nothing shows
+		slow := make(chan struct{})
+		answer.Store(&slow)
+		decks("slow", "a", "b", "c")
+		first := poll()
+		until("the three quick looks", func(files map[string]*ownFile) bool {
+			n := 0
+			for net, f := range files {
+				if !strings.HasSuffix(net, "slow") && f.known && f.look == nil {
+					n++
+				}
+			}
+			return n == 3
+		})
+		decks("slow")
+		second := poll()
+		until("the entries of the tracks that went", func(files map[string]*ownFile) bool { return len(files) == 1 })
+		close(slow)
+		if got := <-first; len(got) != 4 || got["net://uuid/USB/a"] != "/media/a" || got["net://uuid/USB/slow"] != "/media/slow" {
+			t.Fatalf("the first poll: %v", got)
+		}
+		if got := <-second; len(got) != 1 || got["net://uuid/USB/slow"] != "/media/slow" {
+			t.Fatalf("the second poll: %v", got)
+		}
+		decks()
+		<-poll()
+	}
+}
