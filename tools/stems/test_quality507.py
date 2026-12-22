@@ -162,6 +162,47 @@ class OfflineProbeTests(unittest.TestCase):
             self.assertFalse(worker.offline_model_available('htdemucs_ft'))
         self.assertEqual(calls, [])
         self.assertIn('download refused', err.getvalue())
+        self.assertIn('htdemucs_ft is not installed on this computer', err.getvalue())
+
+    def test_a_refused_download_is_not_reported_as_a_broken_conversion(self):
+        # demucs-mlx 1.6.1 with torch and demucs installed and no cached weights: its hub download is off (HF_HUB_OFFLINE), so it
+        # converts, and the checkpoint loader wraps our refusal. The reporter read that as "couldn't convert htdemucs_ft".
+        restricted = 'Restricted Demucs checkpoint load failed for %r; no unrestricted fallback was attempted'
+
+        def probe(error):
+            torch, hub = fake_torch([])
+
+            class Sep:
+                def __init__(self, **kw):
+                    error()
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.dict(sys.modules, {'torch': torch, 'torch.hub': hub,
+                                                  'demucs_mlx.api': SimpleNamespace(Separator=Sep)}), \
+                    mock.patch.object(worker, 'available_engine', return_value='mlx'), \
+                    mock.patch.object(sys, 'stderr', io.StringIO()) as err:
+                self.assertFalse(worker.offline_model_available('htdemucs_ft'))
+            return err.getvalue()
+
+        def refused():
+            import torch.hub as h
+            try:
+                h.download_url_to_file('https://example.invalid/f7e0c4bc.th', '/tmp/x')
+            except OSError as exc:
+                raise RuntimeError(restricted % 'https://example.invalid/f7e0c4bc.th') from exc
+
+        def no_torch():  # demucs-mlx alone: its own words for a cache miss with downloads off
+            raise ImportError("No MLX weights for 'htdemucs_ft' in /x. Download failed or was skipped (downloading is disabled), and "
+                              "local conversion needs the conversion extra")
+
+        def broken():
+            raise RuntimeError(restricted % 'x') from ValueError('Demucs checkpoint is missing required keys')
+
+        for error in (refused, no_torch):
+            text = probe(error)
+            self.assertIn('htdemucs_ft is not installed on this computer', text)
+            self.assertIn('--high-quality', text)
+            self.assertNotIn('Restricted', text)
+        self.assertIn('missing required keys', probe(broken), 'a real failure names its cause')
 
     def test_qualities(self):
         with mock.patch.object(worker, 'available_engine', return_value=None):
