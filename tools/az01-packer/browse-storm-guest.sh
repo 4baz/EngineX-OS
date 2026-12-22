@@ -64,7 +64,7 @@ storm_probe() { # seed seconds [replay file]
     for p in "$R"/data/enginex/ui/packs/*; do
         [ -d "$p/Skins/Common/Items" ] || continue
         python3 -I "$storm_here/browse_storm.py" probe "$storm_here/ui-monkey-probe.qml" "$O/probe.inc" "$p/Skins/Common/Items/QmlWarnings.qml" \
-            "${3:-}" BOARD="$BOARD" UI="$ui" MODE=storm SEED="$1" SECONDS="$2" BURST=0 PAGES= SHOTS=0 LOADS=0 SOAK="${STORM_SOAK:-0}" SOAKALL="${STORM_SOAK_ALL:-0}" SOAKONLY="${STORM_SOAK_ONLY:-}" SOAKCLOSE="${STORM_SOAK_CLOSE:-0}"
+            "${3:-}" BOARD="$BOARD" UI="$ui" MODE=storm SEED="$1" SECONDS="$2" BURST=0 PAGES= SHOTS=0 LOADS=0 SOAK="${STORM_SOAK:-0}" SOAKALL="${STORM_SOAK_ALL:-0}" SOAKONLY="${STORM_SOAK_ONLY:-}" SOAKCLOSE="${STORM_SOAK_CLOSE:-0}" SOAKSKIP="${STORM_SOAK_SKIP:-}"
         rm -f "$p/.pack.bin" # the hook keeps the pack it read in here
     done
 }

@@ -8,6 +8,7 @@
     readonly property bool soakAll: "@SOAKALL@" === "1" && hasPack
     readonly property bool soakClose: "@SOAKCLOSE@" === "1" // the filter is closed again before Search is left (v5.4.0.4-r3 dies otherwise)
     readonly property var soakOnly: "@SOAKONLY@" ? "@SOAKONLY@".split(",") : null
+    readonly property var soakSkip: "@SOAKSKIP@".split(",") // things left out, to find which of them makes something grow
     property int soakN: 0
     property int soakRound: -1
     property bool soakFailed: false
@@ -17,6 +18,7 @@
     function mark(t) { console.warn("UIMK MARK|" + t) }
     function wanted(kind) { return !soakOnly || soakOnly.indexOf(kind) >= 0 }
     function does(kind, fn, until, settle) { // one measured thing; fn runs when its turn comes and may say false: nothing to do
+        if (soakSkip.indexOf(kind) >= 0) return
         if (!wanted(kind)) { add(kind, 20, fn, until); add("settle", settle || 150, function () {}); return }
         let n = 0, began = false
         add(kind, 1, function () {
@@ -137,7 +139,8 @@
             if (d.length) say("DIALOG|" + lastAct + "|" + describe(d[d.length - 1]))
             setState("/GUI/CloseDialogs", true)
             setState("/GUI/ShowBrowseView", true)
-        })
+        }, browsing) // a load closes the browser, a moment later on a busy host
+        add("still open", 150, function () { setState("/GUI/ShowBrowseView", true) })
         encoder("scroll.encoder", 30, FocusAreaTracklist)
         flings("scroll.touch")
         does("trackinfo", function () { PlanckGUI.views.trackInfoViewController.openTrackInfoFromTrackList() }, null, 700)
