@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -708,6 +708,23 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- repro: the gesture a monkey run of SC LIVE 2 died after, again and again, on either screen -----------------------------
+    function reproSteps() {
+        for (let i = 1; i <= 12; i++) {
+            const n = i
+            qHome("repro" + n)
+            add("playlists", 900, function () { say("PAGE|repro|" + n); selectDemo(); browse(CollectionNameCraylist) })
+            qSwipe(776, 171, 776, 600, 6)
+            add("after the pull", 550, function () {})
+            add("tap", 1, function () { say("ACT|repro|" + n + "|tap 215,651") })
+            qTap(215, 651)
+            add("settle", 2500, function () {})
+            add("picture", 200, function () { if (n <= 2) shot("repro-" + n) })
+        }
+        qHome("repro end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -747,6 +764,7 @@ Item {
         if (!toured && mode === "text") { toured = true; textSteps(); return }
         if (!toured && mode === "lang") { toured = true; langSteps(); return }
         if (!toured && mode === "air") { toured = true; airSteps(); return }
+        if (!toured && mode === "repro") { toured = true; reproSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
