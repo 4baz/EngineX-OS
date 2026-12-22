@@ -89,10 +89,6 @@ class Report(unittest.TestCase):
         self.assertEqual(rc, 0, text)
 
 
-def replaced(old_new, name):
-    """The new text of the one edit of a file."""
-    return [new for old, new in old_new if name in new]
-
 
 class Fixes(unittest.TestCase):
     """What the first runs of ui-monkey.sh found in the pack."""
@@ -102,6 +98,21 @@ class Fixes(unittest.TestCase):
         cls.bp = importlib.util.module_from_spec(s)
         s.loader.exec_module(cls.bp)
         cls.qrc = LAB / "5.4.0" / "qrc"
+        cls.built = None
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.built:
+            cls.built.cleanup()
+
+    @classmethod
+    def packs(cls):
+        """The shipped packs, built once for the tests that read them."""
+        if not cls.built:
+            cls.built = tempfile.TemporaryDirectory()
+            subprocess.run([sys.executable, str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(cls.qrc), "--out", cls.built.name + "/packs"],
+                           check=True, capture_output=True)
+        return Path(cls.built.name) / "packs"
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
     def test_breadcrumb_index_survives_the_detached_model(self):
@@ -149,19 +160,33 @@ class Fixes(unittest.TestCase):
             for m in modules(t):
                 known.setdefault(m, set()).update(names(t))
         self.assertGreater(len(known["EngineOS.UI.Style"]), 100)
-        with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run([sys.executable, str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(self.qrc), "--out", tmp + "/packs"],
-                           check=True, capture_output=True)
-            pack, bad = Path(tmp) / "packs" / "en", []
-            for f in sorted(pack.rglob("*.qml")):
-                t = f.read_text("utf-8", "replace")
-                rel = f.relative_to(pack)
-                stock = names((self.qrc / rel).read_text("utf-8", "replace")) if (self.qrc / rel).is_file() else set()
-                mine = names(t) - stock
-                have = set().union(*(known.get(m, set()) for m in modules(t))) if modules(t) else set()
-                if modules(t):
-                    bad += ["%s: Style.%s" % (rel, n) for n in sorted(mine - have)]
+        pack, bad = self.packs() / "en", []
+        for f in sorted(pack.rglob("*.qml")):
+            t = f.read_text("utf-8", "replace")
+            rel = f.relative_to(pack)
+            stock = names((self.qrc / rel).read_text("utf-8", "replace")) if (self.qrc / rel).is_file() else set()
+            mine = names(t) - stock
+            have = set().union(*(known.get(m, set()) for m in modules(t))) if modules(t) else set()
+            if modules(t):
+                bad += ["%s: Style.%s" % (rel, n) for n in sorted(mine - have)]
         self.assertEqual(bad, [], "names no stock file uses from the same Style module: check that they exist")
+
+    def test_every_view_controller_exists(self):
+        # Fails before: PlanckGUI.views.controlCenterView is in no Engine 5.4.0 build, so "poll faster while the Control Center is
+        # open" (the settings poll and the settings-copy poll) never held. Stock's own QML reads controlCenter.isOpen.
+        if not self.qrc.is_dir():
+            self.skipTest(f"{self.qrc} not found (run on the build host)")
+        view = re.compile(r"\bPlanckGUI\.views\.(\w+)")
+        known = set()
+        for f in self.qrc.rglob("*.qml"):
+            known.update(view.findall(f.read_text("utf-8", "replace")))
+        self.assertIn("controlCenter", known)
+        bad = set()
+        for f in (self.packs() / "en").rglob("*.qml"):
+            bad.update("%s: PlanckGUI.views.%s" % (f.name, n) for n in set(view.findall(f.read_text("utf-8", "replace"))) - known)
+        self.assertEqual(sorted(bad), [], "view controllers no stock file uses: check that Engine has them")
+        for text in ((REPO / "tools/ui-mod/settings_copy.qml").read_text(), self.bp.SERVICES_MAIN):
+            self.assertIn("PlanckGUI.views.controlCenter.isOpen", text)
 
 
 if __name__ == "__main__":
