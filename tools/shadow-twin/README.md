@@ -135,4 +135,15 @@ SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-t
 SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --full                             # the whole matrix
 ```
 
-`SHADOW_TWIN_BOARD` selects another model: `JP13`, `JP21` (SC LIVE 4), `JP24` (PRIME 4 G2, 64-bit) or `RMZ2` (SYSTEM ONE, 64-bit); `JP07` is the default. The second-generation models draw offscreen, so there are no screenshots of them.
+`SHADOW_TWIN_BOARD` selects another model: `JP13`, `JP21` (SC LIVE 4), `JP24` (PRIME 4 G2, 64-bit) or `RMZ2` (SYSTEM ONE, 64-bit); `JP07` is the default. The second-generation models draw offscreen, so there are no screenshots of them; `SHADOW_TWIN_CARD=card0` makes the two 64-bit ones draw on that card for screenshots (slow: their Mesa only has softpipe).
+
+---
+
+## 5. What a DJ sees of a rekordbox stick (`check_rb_browse.py`)
+
+The lists and their BPM and keys, sorting, a search, the Stems rows, cues, loops and the waveform of loaded tracks, a stick with thousands of tracks, the stick pulled and put back. The same steps on every board; `--compare` says where two runs differ.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py
+SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 SHADOW_TWIN_CARD=card0 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py --tracks 60 --shots
+```

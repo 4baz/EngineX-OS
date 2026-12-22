@@ -8,7 +8,8 @@ The same steps on every model, written to out/browse.json, so that two models (o
     ... check_rb_browse.py --compare /var/tmp/b07/out/browse.json          # exit 1 where this model shows something else
     ... check_rb_browse.py --export DIR [--groups list]                    # a real export: DIR/PIONEER and what is named there
 
-Without --export the stick is made here (rb_stick.py): keys, artists, hot cues, waveforms. No rekordbox file is used.
+Without --export the stick is made here (rb_stick.py): keys, artists, cues, loops, waveforms. No rekordbox file is used.
+Exit code 1 when something a rekordbox stick has is not there: see verdict(), or what --compare found.
 """
 
 from __future__ import annotations
@@ -72,12 +73,29 @@ def pages(tables: list[tuple[int, list[bytes]]], page: int = 4096) -> bytes:
     return bytes(out)
 
 
+def more_cues(dat: Path) -> None:
+    """The bench's file has hot cue A. A DJ's has more: here also a loop on B, a memory cue and a memory loop."""
+    old = dat.read_bytes()
+    at = old.index(b"PCOB")
+
+    def cue(slot: int, ms: int, end: int = 0) -> bytes:
+        return b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, slot, 1, 0x10000, 0xFFFF, 0xFFFF, 2 if end else 1, 0, 1000, ms, end or 0xFFFFFFFF) + b"\0" * 16
+
+    def cues(kind: int, entries: list[bytes]) -> bytes:
+        return b"PCOB" + struct.pack(">IIIHHI", 24, 24 + 56 * len(entries), kind, 0, len(entries), 0xFFFFFFFF) + b"".join(entries)
+
+    new = old[:at] + cues(1, [old[at + 24:at + 80], cue(2, 4000, 6000)]) + cues(0, [cue(0, 3000), cue(0, 8000, 9000)])
+    dat.write_bytes(new[:8] + struct.pack(">I", len(new)) + new[12:])
+
+
 def write_big(root: Path, n: int) -> None:
-    """A stick with n tracks: every BPM and key, 40 artists, eight sets of analysis files shared out among them."""
+    """A stick with n tracks: every BPM and key, 40 artists, hot and memory cues and loops, eight sets of analysis files shared out among them."""
     rb_stick.CODECS["mp3-small"] = ("mp3", ["-c:a", "libmp3lame", "-b:a", "64k"])
     rb_stick.DELAY["mp3-small"] = rb_stick.DELAY["mp3"]
     specs = [rb_stick.Spec(f"seed{i}", "mp3-small", bpm=90 + 10 * i, seconds=SECONDS) for i in range(8)]
     rb_stick.write_stick(root / "seed", specs)
+    for spec in specs:
+        more_cues(root / "seed" / spec.anlz_path.lstrip("/"))
     seeds = [((root / "seed" / s.rel).read_bytes(), (root / "seed" / s.anlz_path.lstrip("/")).parent) for s in specs]
     tracks = []
     for i in range(1, n + 1):
@@ -121,7 +139,7 @@ class Browse(Bench):
       let v; try { v = m.data(m.index(i, 0), r) } catch (e) { continue }
       if (v === undefined || v === null) continue;
       const s = String(v);
-      if (s !== '' && s.length < 90) row[r] = s;
+      if (s !== '' && s.length < 90 && !s.startsWith('QmlRefHolder')) row[r] = s;  // an object of Engine's says nothing
     }
     rows.push(row);
   }
@@ -152,11 +170,11 @@ class Browse(Bench):
         twin.ev(SIDE, f'Planck.getProperty("/Client/Librarian/Collection/Search").translator.string = {json.dumps(words)}; "search"')
 
     def shot_list(self, name: str) -> None:
-        """The screen with the browser open."""
+        """The screen with the browser open and the small waveforms in the list."""
         self.shots.mkdir(parents=True, exist_ok=True)
         target = twin.WORK / SIDE / f"tmp/{name}.png"
-        twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; 'open'")
-        time.sleep(1.0)
+        twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; PlanckGUI.views.browseViewController.showTrackOverview = true; 'open'")
+        time.sleep(2.0)
         twin.ev(SIDE, f"(root.parent || root).grabToImage(function(r){{ r.saveToFile('/tmp/{name}.png') }}); 'grab'")
         for _ in range(100):
             if target.is_file() and target.read_bytes()[-8:] == b"IEND\xaeB`\x82":
@@ -212,11 +230,65 @@ def make_image(b: Browse, volume: str, content: Path, mb: int) -> Path:
     return image
 
 
+TITLE, KEY, BPM, FILE = "257", "261", "264", "274"  # roles of Engine's list model
+# Nothing a DJ sees: whether the row has its analysis yet (no screen draws it), Engine's row number, the stick's path, dates.
+OF_THIS_RUN = ("265", "273", "275", "280", "281", "283", "289", "291")
+
+
+def seen(rows: list[dict]) -> list[dict]:
+    return [{k: v for k, v in row.items() if k not in OF_THIS_RUN} for row in rows]
+
+
+def verdict(got: dict, made_here: bool) -> list[str]:
+    """What a DJ would miss. made_here: every track of the stick has a key, a hot cue on A and a loop on B."""
+    bad = []
+    rows, loads = got.get("rows", []), got.get("loads", [])
+    if not rows or not loads:
+        return ["the stick's list is empty"]
+    if made_here and not all(row.get(BPM) and row.get(KEY) for row in rows):
+        bad.append("rows without a BPM or key")
+    if seen(got.get("rows again", [])) != seen(rows):
+        bad.append("another list after the stick was put back")
+    folders = [node[2] for node in got["tree again"] if node[1] != 5 and node[2] and node[0].startswith("rekordbox")] or [got["tree again"]]
+    if any(not f or f[0][:2] != ["Stems", 5] for f in folders):
+        bad.append("no Stems row on top")
+    for load in loads:
+        name = load.get("file") or load["row"].get(FILE)
+        if "error" in load:
+            bad.append(f"{name}: {load['error']}")
+            continue
+        cues = [at for _, at, _ in load["deck"]["cues"]]
+        for wrong, what in ((load["engine_analysed"], "analysed by Engine"), (not load["fills"], "not filled from the stick at its load"),
+                            (made_here and not (cues[0] and cues[1]), "its hot cue or loop is missing"),
+                            (made_here and "of" in load["wave"] and load["wave"].split()[0] != load["wave"].split()[2], "its large waveform is not rekordbox's")):
+            if wrong:
+                bad.append(f"{name}: {what}")
+    return bad
+
+
+def differences(a: dict, b: dict) -> list[str]:
+    """Two runs with the same stick on two models or builds: what a DJ would see differ."""
+    out = []
+    for what in ("count", "rows", "sorted bpm", "sorted bpm down", "sorted key", "sorted song", "search", "end", "tree", "tree again"):
+        x, y = (seen(run[what]) if isinstance(run.get(what), list) and run[what] and isinstance(run[what][0], dict) else run.get(what) for run in (a, b))
+        if what == "search" and x and y:
+            x, y = ({"n": v["n"], "rows": seen(v["rows"])} for v in (x, y))
+        if x != y:
+            out.append(what)
+    for x, y in zip(a.get("loads", []), b.get("loads", [])):
+        if x.get("file") != y.get("file") or x.get("deck") != y.get("deck"):
+            out.append(f"on the deck: {x.get('file')}")
+    for name, row in a.get("stored", {}).items():
+        if any(u != v for u, v in zip(row, b.get("stored", {}).get(name, []))):
+            out.append(f"stored: {name}")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--export", type=Path, help="the content of a rekordbox stick to use instead")
     ap.add_argument("--tracks", type=int, default=3000, help="tracks of the big stick")
-    ap.add_argument("--read-only", action="store_true", help="the stick is write-protected from the start")
+    ap.add_argument("--read-only", action="store_true", help="the stick was in the deck once and is write-protected since (one that never was shows no rekordbox tracks, on any model)")
     ap.add_argument("--compare", type=Path, help="browse.json of another run: both have to say the same")
     ap.add_argument("--shots", action="store_true", help="screenshots into out/shots")
     ap.add_argument("--style", default="3band", choices=tuple(STYLES))
@@ -246,6 +318,10 @@ def main() -> int:
             write_big(content, args.tracks)
         size = sum(f.stat().st_size + 8192 for f in content.rglob("*") if f.is_file()) >> 20
         image = make_image(b, volume, content, max(size * 5 // 4, 64) + 64)
+        if args.read_only:
+            b.mount(volume, image, "")
+            b.bridge(volume)
+            b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume))
         b.mount(volume, image, "ro" if args.read_only else "")
         t0 = time.monotonic()
         said = b.bridge(volume)
@@ -260,7 +336,9 @@ def main() -> int:
         note(got, "rows", b.list_rows()["rows"])
         note(got, "tree", b.tree())
         if args.shots:
-            b.shot_list("list")
+            for style in ("rgb", "denon", args.style):
+                b.set_style(style)
+                b.shot_list(f"list-{style}")
         for role, down in (("bpm", False), ("bpm", True), ("key", False), ("song", False)):
             b.sort(role, down)
             note(got, f"sorted {role}{' down' if down else ''}", b.list_rows(0, 25)["rows"])
@@ -295,6 +373,11 @@ def main() -> int:
                 loads.append({"row": row, "error": str(e)})
                 continue
             took = round(time.monotonic() - t0, 1)
+            # The file name is there before the rest: the waveform, or Engine's own analysis, says that the load is over.
+            for _ in range(30):
+                if any(x in b.engine_log()[log_at:] for x in ("rekordbox waveform: ", 'Analyzed "')):
+                    break
+                time.sleep(0.1)
             time.sleep(0.6)
             log = b.engine_log()[log_at:]
             loads.append({"file": deck_info(SIDE, 1)["fn"], "seconds": took, "deck": b.deck_state(), "engine_analysed": log.count("Analyzed \""),
@@ -304,11 +387,10 @@ def main() -> int:
                 b.shot(f"deck-{at}")
         got["loads"] = loads
         got["stored"] = b.stored(volume)
-        note(got, "hook", sorted({ln.split("engine-ui-hook: ", 1)[1][:100] for ln in b.engine_log().splitlines() if "engine-ui-hook: " in ln and "enabled" in ln + "installed" and "rekordbox" in ln}))
-        note(got, "folder row", "a rekordbox folder shows Engine's Stems row" in b.engine_log())
-        # Pulled and put back while Engine runs.
+        note(got, "hook", sorted({ln.split("engine-ui-hook: ", 1)[1][:100] for ln in b.engine_log().splitlines() if "engine-ui-hook: " in ln and "rekordbox" in ln and ln.rstrip().endswith(("enabled", "installed"))}))
+        # Pulled and put back, with Engine started again (the sandbox has no udev, so Engine sees a stick only at its start).
         b.stop()
-        b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume))
+        wait_for(lambda: not b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume), check=False).returncode, timeout=10, interval=0.5, label="the stick let go")
         b.mount(volume, image, "ro" if args.read_only else "")
         t0 = time.monotonic()
         b.bridge(volume)
@@ -317,6 +399,11 @@ def main() -> int:
         b.select(volume, 1)
         time.sleep(2)
         note(got, "rows again", b.list_rows()["rows"])
+        # A stick with both libraries has its three folders by now, each with Engine's own Stems list first.
+        note(got, "tree again", b.tree())
+        note(got, "folder row", "a rekordbox folder shows Engine's Stems row" in b.engine_log())
+        if args.shots:
+            b.shot_list("list-again")
         b.stop()
     finally:
         (out / "browse.json").write_text(json.dumps(got, indent=1, ensure_ascii=False))
@@ -327,7 +414,13 @@ def main() -> int:
             twin.cmd_down(argparse.Namespace(clean=False, purge=False))
             (twin.WORK / f"{volume}.img").unlink(missing_ok=True)
             shutil.rmtree(twin.WORK / "content", ignore_errors=True)
-    return 0
+    bad = verdict(got, not args.export)
+    if args.compare:
+        bad += [f"not as in {args.compare}: {d}" for d in differences(json.loads(args.compare.read_text()), got)]
+    for line in bad:
+        print("FAIL", line, flush=True)
+    print(f"{twin.BOARD}: {len(got.get('loads', []))} loads, {len(bad)} failure(s)", flush=True)
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
