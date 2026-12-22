@@ -8564,7 +8564,7 @@ SERVICES_MAIN = """
 		scAutoGain = !!v.autoGain
 		scOutputEq = !!v.outputEq
 		scOutputEqBooth = !!v.outputEqBooth
-		if (!Object.keys(scSlidePending).length) { // not under the DJ's finger
+		if (typeof scSlidePending === "undefined" || !Object.keys(scSlidePending).length) { // not under the DJ's finger
 			scOutputEqLow = v.outputEqLow || 0
 			scOutputEqMid = v.outputEqMid || 0
 			scOutputEqHigh = v.outputEqHigh || 0
