@@ -22,8 +22,10 @@
 #     image, checks the signed SHA-256 and installs the bundle itself (no stock updater is involved on Gen-2);
 #  2. new: the same /data, rebooted: activation, version, UI pack and user data kept, a stock Engine run that
 #     leaves a stale QML cache, then Engine + UI hook (patch / DSP counts, QML probe on AZ0x models that
-#     reach their UI), daemons and WebUI endpoints, the next online update offered, and the five refusals of #239
-#     plus a tampered image (the installer is never run), then an abrupt hard power cut;
+#     reach their UI), a file from the streamed-Stems folder under /data gets its row in the deck's own library
+#     (#451; "/" is read-only in every phase, as on a deck), daemons and WebUI endpoints, the next online update
+#     offered, and the five refusals of #239 plus a tampered image (the installer is never run), then an abrupt
+#     hard power cut;
 #  3. boot2: second boot after the power cut on the same /data (running-sentinel, dirty QML cache purge,
 #     settings and library persist, hooks, daemons, clean stop).
 # Exit 0 only when every check passed. Evidence: <work dir>/results.txt and the logs next to it.
@@ -36,6 +38,8 @@ REPO=$(cd "$(dirname "$SELF")/../.." && pwd)
 TOOL=$REPO/tools/az01-packer/gen2_gate_tool.py
 . "$REPO/rootfs-overlay/usr/libexec/enginex-migration"
 . "$REPO/tools/az01-packer/elf-loader-audit.sh"
+. "$REPO/tools/az01-packer/deck-root.sh"
+. "$REPO/tools/az01-packer/gate-own-import.sh"
 PATH_DECK=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass() { echo "PASS $*" | tee -a "$W/results.txt"; }
@@ -334,6 +338,7 @@ SH
     printf '0-3\n' > "$R/proc/irq/43/smp_affinity_list"
     mkdir -p "$R/run/dbus" "$R/tmp"
     local B=/data/enginex/bundle
+    check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"
 
     case $name in
     old)
@@ -433,6 +438,7 @@ SH
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
+        own_import_file "$W/datamnt"
     elif [ "$name" = boot2 ]; then
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
     fi
@@ -490,6 +496,7 @@ SH
     if [ "$name" != old ]; then
         engine_checks "$name" "$log" "$want"
     fi
+    if [ "$name" = new ]; then own_library_import "$log" "$W/datamnt"; fi
     if [ "$name" = new ]; then new_function_checks "$log"; fi
 
     if [ "$name" != old ]; then

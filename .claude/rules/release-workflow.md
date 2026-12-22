@@ -140,6 +140,8 @@ For 5.3.0.5, run all three build steps in that order: firmware, installer archiv
 
 教训（5.3.0.4 候选）：`f6b87f8` 新增 `0x16fbc38` hook 站点排除静音影子槽参与 `MASTER` 选举后，只验了「影子副本不抢 MASTER」，没验早已修好的「两台真碟机之间手动切换 MASTER」，结果双机同时显示 `LEAD` 且按 `MASTER` 键无效。任何对共享机制（`MASTER`/Sync 选举、hook 站点、header 布局、patch 字典）的修改必须同时回归相邻既有行为，不得只测本次单点目标。
 
+Lesson (`v5.4.0.3-r5` to `v5.4.0.4-r3`, #451): every deck mounts `/` read-only, but both gates and nearly every Engine sandbox had a writable root. A hook that judged `/` by its mount refused the deck's own library, so no streamed track got its Stems on any deck, and everything was green. Both gates now source `tools/az01-packer/deck-root.sh` and call `deck_root_readonly "$R"` as the last step before the deck's first program; only the paths a deck can write stay writable. Both also import a file from the streamed-Stems folder under `/data` and require its row in the deck's own `m.db`. A new script that runs Engine does the same: `test_deck_root.py` fails on one without it, and lists the older sandboxes that still have a writable root. If something breaks in a sandbox because of the read-only root, first find out whether it is broken on a deck too; do not make the root writable again.
+
 - 自定义 unit **不得对官方单元用硬依赖**（`Requires=` / `BindsTo=` / `Requisite=`），因为新底包可能删掉它。挂载用 `RequiresMountsFor=<路径>`（只对底包真有的挂载单元生效），其余用 `Wants=` + `After=`。`rootfs_audit.py` 把违反的写法记为 FAIL。
 - **适配新官方底包时，以及每次发版（含同版本重发）**，都在第 4 步之后跑门禁。三个镜像组各跑一次，旧镜像用同一机型的**上一个已发布版本**：
 
