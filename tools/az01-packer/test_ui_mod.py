@@ -12084,6 +12084,81 @@ setTimeout(()=>{
                         cmd_mode = (zf.getinfo("stems/run-home-worker.command").external_attr >> 16) & 0o777
                         self.assertEqual(cmd_mode & 0o111, 0o111)
 
+    def test_maestro_tab_reuses_control_center_and_enabled_mod_overlay(self):
+        root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            patches = bp.edits(False)
+            path = bp.ROOT + "Views/ControlCenter/"
+        finally:
+            bp.ROOT = root
+        drawer = "\n".join(new for _, new in patches[path + "ControlCenter.qml"])
+        tab_bar = "\n".join(new for _, new in patches[path + "ControlCenterTabView.qml"])
+        # The gateway names the enabled Mod in the settings poll. Opening the Control Center must not cost a
+        # request, let alone the scan of every drive behind /v1/enginex/mods, on a deck without the Mod.
+        self.assertIn("onScMaestroModChanged: scUpdateMaestroTab()", drawer)
+        self.assertNotIn("XMLHttpRequest", bp.MAESTRO_CONTROL_CENTER)
+        self.assertNotIn("onOpenedChanged", drawer)
+        self.assertIn('\t\tscMaestroMod = v.maestroMod || ""\n', bp.SERVICES_MAIN)
+        self.assertIn('\tproperty string scMaestroMod: ""', bp.SERVICES_MAIN)
+        self.assertIn('controlCenter.tabs.append({ display: "MaestroDMX" })', drawer)
+        self.assertIn("controlCenter.views.append(page)", drawer)
+        self.assertIn("controlCenter.selectTab(ControlCenterTabNameControlCenter)", drawer)
+        self.assertIn("active: parent.visible && drawer.opened", drawer)
+        self.assertIn('"file:///data/enginex/ui/mods-overlay/EngineXMods/" + parent.modId + "/Panel.qml"', drawer)
+        self.assertIn('modelData === "MaestroDMX" ? "settings"', tab_bar)
+        error = "MaestroDMX panel could not be loaded."
+        self.assertIn(f'text: "{error}"', drawer)
+        rows = [line.split("\t") for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()]
+        row = next(r for r in rows if r[0] == error)
+        self.assertEqual(len([cell for cell in row if cell.strip()]), 4)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the Maestro tab logic")
+    def test_maestro_tab_follows_the_enabled_maestro_mod_id(self):
+        block = bp.MAESTRO_CONTROL_CENTER
+        fn = "function scUpdateMaestroTab() {" + block.split("function scUpdateMaestroTab() {", 1)[1].split("\n    Component {", 1)[0]
+        script = r"""
+const assert = require('node:assert/strict');
+const ControlCenterTabNameControlCenter = "Control Center";
+let scMaestroMod = "", created = 0;
+const views = [], tabs = [];
+let selected = null, destroyed = 0;
+const controlCenter = {
+    tabIndex(name) { return tabs.findIndex(t => t.display === name); },
+    selectTab(name) { selected = name; },
+    tabs: { append(t) { tabs.push(t); }, remove(i) { tabs.splice(i, 1); } },
+    views: { contentItem: {}, append(p) { views.push(p); }, get(i) { return views[i]; }, remove(i) { views.splice(i, 1); } },
+};
+const scMaestroPage = { createObject(parent, props) { created++; return { modId: props.modId, destroy() { destroyed++; } }; } };
+""" + fn + r"""
+function show(id) { scMaestroMod = id; scUpdateMaestroTab(); }
+
+show("");
+assert.equal(tabs.length, 0);
+assert.equal(created, 0, "nothing is created without the Mod");
+assert.equal(selected, null, "the stock tabs are left alone");
+
+show("dmx-studio");
+assert.equal(tabs.length, 1);
+assert.equal(views[0].modId, "dmx-studio");
+
+show("maestro-dmx-studio");
+assert.equal(tabs.length, 1, "switching ids keeps one tab");
+assert.equal(views[0].modId, "maestro-dmx-studio");
+assert.equal(destroyed, 1);
+assert.equal(selected, "Control Center");
+
+show("maestro-dmx-studio");
+assert.equal(destroyed, 1, "an unchanged id keeps its page");
+
+show("");
+assert.equal(tabs.length, 0, "turning the Mod off removes the tab");
+assert.equal(views.length, 0);
+assert.equal(destroyed, 2);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_deck_clock_feed_for_dmx_without_panel(self):
         m = bp.SERVICES_MAIN
         self.assertIn("running: root.scDeckClock && root.scFourDeckRole === \"\"", m)
@@ -24860,6 +24935,38 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
             self.assertIn(key, rows, key)
             self.assertEqual(len(rows[key]), 3, key)
             self.assertTrue(all(v.strip() for v in rows[key]), key)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the row's measuring code")
+    def test_list_entry_is_measured_in_a_page_built_asynchronously(self):
+        # #361: in the MaestroDMX tab the Repeater has its count before its Texts. The row read a missing Text, threw
+        # (ListEntry.qml:29 TypeError on JC11) and stayed unmeasured, so its options fell back to the fixed width.
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            patches = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"]
+        finally:
+            bp.ROOT = old_root
+        row = next(new for _, new in patches if "id: scMeasure\n" in new)
+        body = row.split("readonly property var scNeed: {\n", 1)[1].split("\n    }\n", 1)[0]
+        script = """
+const assert = require('node:assert/strict');
+let scCount = 3, scBuilt = 0;
+const items = [null, null, null], scMeasure = { count: 3, itemAt: i => items[i] };
+const scNeed = () => { """ + body + """ };
+assert.deepEqual(scNeed(), [], "no Text built yet");
+items[2] = { implicitWidth: 100 }; items[0] = { implicitWidth: 10 };
+assert.deepEqual(scNeed(), [], "one Text is missing");
+items[1] = { implicitWidth: 60.2 };
+assert.deepEqual(scNeed(), [54, 87, 126]);
+scMeasure.count = 2;
+assert.deepEqual(scNeed(), [], "the list is changing");
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The Texts that arrive later are counted in, and only for such a row: a normal page pays nothing.
+        self.assertIn("Component.onCompleted: entry.scLate = count > 0 && !itemAt(count - 1)\n", row)
+        self.assertIn("onItemAdded: if (entry.scLate) entry.scBuilt++\n", row)
+        self.assertIn("built = scBuilt", body)
 
     def test_prefs_entry_and_list_entry_prevent_label_overlap_on_540_qrc(self):
         qrc = LAB / "5.4.0/qrc"

@@ -47,6 +47,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/lighting"
 	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
@@ -59,6 +60,8 @@ var shadowDataRoot, shadowMediaRoot, shadowBeaconOn = "/data", "/media", true
 
 // deckState is one deck as a shadow deck follows it.
 type deckState struct {
+	LightTag  string            `json:"lightTag,omitempty"`
+	LightCues []lighting.Marker `json:"lightCues,omitempty"`
 	// Receiver-only: this composed lane is an empty player layer, not an idle CDJ
 	// or a loaded player whose renderer stripped the source path/key.
 	emptyPeer    bool
@@ -417,6 +420,12 @@ func (c cdjSeen) exact(pitch float64) float64 {
 }
 
 type shadowState struct {
+	lightMu        sync.Mutex
+	lightOwnUntil  atomic.Int64   // lighting_tag.go: this player's Maestro helper asks for light tags
+	lightPeerUntil atomic.Int64   // and a paired player's does
+	lightPending   sync.WaitGroup // lookups in flight
+	lightCache     [5]*lightLookup
+	peerLightCache [5]*lightLookup
 	fetchCalls     atomic.Uint64
 	fetchCDJCalls  atomic.Uint64
 	mu             sync.Mutex
@@ -1051,6 +1060,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				d.GridGen = s.gridGen(r.Context(), d.Path)
 			}
 		}
+		d.LightTag, d.LightCues = s.shadow.lightTag(d.Deck, d.Path, d.Key)
 		own = append(own, d)
 	}
 	// Pro DJ Link players see these decks in our status: playing, tempo and
@@ -1305,21 +1315,25 @@ func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 }
 
 type clockDeck struct {
-	Deck          int     `json:"deck"`
-	Source        string  `json:"source"`
-	SourceID      string  `json:"sourceId,omitempty"`
-	Master        bool    `json:"master,omitempty"`
-	Lead          bool    `json:"lead,omitempty"`
-	Playing       bool    `json:"playing"`
-	Cue           bool    `json:"cue,omitempty"`
-	BPM           float64 `json:"bpm,omitempty"`
-	CurrentBPM    float64 `json:"currentBpm,omitempty"`
-	Pitch         float64 `json:"pitch,omitempty"`
-	Beat          float64 `json:"beat"`
-	PositionMS    float64 `json:"positionMs,omitempty"`
-	At            int64   `json:"at"`
-	ObservedAt    int64   `json:"observedAt,omitempty"`
-	ObservedAgeMs *int64  `json:"observedAgeMs,omitempty"`
+	TrackKey      string            `json:"trackKey,omitempty"`
+	Title         string            `json:"title,omitempty"`
+	LightTag      string            `json:"lightTag,omitempty"`
+	LightCues     []lighting.Marker `json:"lightCues,omitempty"`
+	Deck          int               `json:"deck"`
+	Source        string            `json:"source"`
+	SourceID      string            `json:"sourceId,omitempty"`
+	Master        bool              `json:"master,omitempty"`
+	Lead          bool              `json:"lead,omitempty"`
+	Playing       bool              `json:"playing"`
+	Cue           bool              `json:"cue,omitempty"`
+	BPM           float64           `json:"bpm,omitempty"`
+	CurrentBPM    float64           `json:"currentBpm,omitempty"`
+	Pitch         float64           `json:"pitch,omitempty"`
+	Beat          float64           `json:"beat"`
+	PositionMS    float64           `json:"positionMs,omitempty"`
+	At            int64             `json:"at"`
+	ObservedAt    int64             `json:"observedAt,omitempty"`
+	ObservedAgeMs *int64            `json:"observedAgeMs,omitempty"`
 }
 
 // deckClockPost takes lightweight local deck beat samples from Engine's UI pack
@@ -1351,6 +1365,16 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[d.Deck] = true
+		d.LightTag, d.LightCues = "", nil
+		if s.shadow.lightsWanted() {
+			local := netPathFile(d.Net, s.shadow.dataRoot, s.shadow.mediaRoot)
+			d.Key = ""
+			if local != "" {
+				d.Key = fmt.Sprintf("%x", fnvSum(d.Net))
+				d.Title = cmp.Or(d.Title, filepath.Base(local))
+			}
+			d.LightTag, d.LightCues = s.shadow.lightTag(d.Deck, local, d.Key)
+		}
 		if d.At > nowMS || d.At < nowMS-2000 {
 			d.At = nowMS
 		}
@@ -1397,6 +1421,7 @@ func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, 
 	lead := d.Lead != nil && *d.Lead
 	ageMS := max(int64(0), max(now.UnixMilli()-at, now.Sub(lastSeen).Milliseconds()))
 	return clockDeck{
+		TrackKey: d.Key, Title: d.Title, LightTag: d.LightTag, LightCues: d.LightCues,
 		Deck:          d.Deck,
 		Source:        source,
 		SourceID:      sourceID,
@@ -1416,25 +1441,41 @@ func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, 
 }
 
 // deckClockGet exposes the current local, peer, and Pro DJ Link deck beat state
-// over loopback for Mods such as dmx-studio (#209), without starting shadow beacons.
+// over loopback for Mods such as dmx-studio and maestro-dmx-studio (#209), without starting shadow beacons.
+//
+// ?lights=1 is the Maestro Mod's: it also wants each track's lighting tag and markers (lighting_tag.go).
 func (s *Server) deckClockGet(w http.ResponseWriter, r *http.Request) {
 	devices := s.mergedDevices()
 	now := time.Now()
 	nowMS := now.UnixMilli()
 	sh := s.shadow
+	lights := r.URL.Query().Get("lights") == "1"
+	if lights {
+		sh.askLights(true)
+	}
 	sh.mu.Lock()
 	sh.clockPolled = now
 	var out []clockDeck
+	var local []deckState
+	var localAt time.Time
 	switch {
 	case len(sh.own) > 0 && now.Sub(sh.ownAt) < 2*time.Second:
-		for _, d := range sh.own {
-			out = append(out, carriedClockDeck(d, "local", fmt.Sprintf("local:%d", d.Deck), sh.ownAt, now))
-		}
+		local, localAt = sh.own, sh.ownAt
 	case len(sh.clockDecks) > 0 && now.Sub(sh.clockAt) < 2*time.Second:
-		for _, d := range sh.clockDecks {
-			out = append(out, carriedClockDeck(d, "local", fmt.Sprintf("local:%d", d.Deck), sh.clockAt, now))
+		local, localAt = sh.clockDecks, sh.clockAt
+	}
+	var owner string
+	for _, d := range local {
+		out = append(out, carriedClockDeck(d, "local", fmt.Sprintf("local:%d", d.Deck), localAt, now))
+		if d.Link != "" {
+			owner = d.Link
 		}
 	}
+	type peerFile struct {
+		clockIndex int
+		netPath    string
+	}
+	var peerFiles []peerFile
 	var peerKeys []int
 	for slot := range sh.peerDecks {
 		peerKeys = append(peerKeys, slot)
@@ -1451,9 +1492,16 @@ func (s *Server) deckClockGet(w http.ResponseWriter, r *http.Request) {
 		}
 		d := p.deckState
 		d.At = p.at.UnixMilli()
+		if lights && owner != "" && d.Net != "" && (d.Key == "" || d.LightTag == "" || len(d.LightCues) == 0) {
+			peerFiles = append(peerFiles, peerFile{len(out), d.Net})
+		}
 		out = append(out, carriedClockDeck(d, "peer", fmt.Sprintf("peer:%s:%d", srcID, d.Deck), p.at, now))
 	}
 	sh.mu.Unlock()
+	// Reading a USB file or its library must never hold the deck-state lock.
+	for _, f := range peerFiles {
+		sh.peerClockLighting(&out[f.clockIndex], f.netPath, owner)
+	}
 
 	for _, dev := range devices {
 		if dev.Number < 1 || dev.Number > 4 || strings.HasPrefix(dev.Name, "EngineX") || now.Sub(dev.LastSeen) >= 2*time.Second {
@@ -2187,6 +2235,9 @@ func fnvSum(v string) uint64 { h := fnv.New64a(); h.Write([]byte(v)); return h.S
 func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
 	sh := s.shadow
 	now := time.Now()
+	if r.URL.Query().Get("light") == "1" { // the asking player runs the Maestro Mod: our decks carry their light tags for a while
+		sh.askLights(false)
+	}
 	sh.mu.Lock()
 	var out []deckState
 	switch {
@@ -5375,13 +5426,21 @@ func (s *Server) shadowPollPeers() {
 	if port == 0 {
 		port = 8080
 	}
-	ask := sh.askConsole.Load() // the row Show Console: this pull is also an ask, which an older unit ignores
+	ask := sh.askConsole.Load()    // the row Show Console: this pull is also an ask, which an older unit ignores
+	lights := sh.lightsAskedHere() // the Maestro Mod on this player reads the clock: the peers add their decks' light tags
 	for _, ip := range ips {
 		u := "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/peer/decks"
 		if ask {
 			u += "?console=1"
 		} else if line {
 			u += "?line=1"
+		}
+		if lights {
+			if ask || line {
+				u += "&light=1"
+			} else {
+				u += "?light=1"
+			}
 		}
 		resp, err := peerClient.Get(u)
 		if err != nil {

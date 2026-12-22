@@ -35,14 +35,15 @@ ELF_MACHINE = {"enginex-mod-helper-armv7": (1, 40), "enginex-mod-helper-arm64": 
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-12-16")
-        self.assertEqual(len(registry["mods"]), 16)
+        self.assertEqual(registry["updatedAt"], "2026-12-22")
+        self.assertEqual(len(registry["mods"]), 17)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
             self.assertEqual(len(blob), mod["size"])
             self.assertEqual(hashlib.sha256(blob).hexdigest(), mod["sha256"])
             with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
                 members = tar.getmembers()
+                self.assertLessEqual(sum(member.size for member in members), 16 << 20, mod["id"])
                 self.assertTrue(all(m.isfile() and not Path(m.name).is_absolute() and ".." not in Path(m.name).parts for m in members))
                 manifest = json.load(tar.extractfile("mod.json"))
                 self.assertEqual(manifest["id"], mod["id"])
@@ -110,6 +111,21 @@ class ModTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     builder.pinned_archive(other, dict(files))
 
+    def test_private_maestro_build_opens_its_own_tab(self):
+        # A private build for older firmware carries its own Control Center: that firmware's settings poll does not
+        # name the Mod, so the file names itself. The file is only on the deck while the Mod is on.
+        import sys
+        for folder in ("mods", "ui-mod"):
+            sys.path.insert(0, str(BASE.parents[1] / "tools" / folder))
+        import build_maestro_mod
+        from build_packs import MAESTRO_CONTROL_CENTER
+        text = build_maestro_mod.own_tab(MAESTRO_CONTROL_CENTER, "maestro-dmx-studio")
+        self.assertIn('readonly property string scMaestroMod: "maestro-dmx-studio"\n', text)
+        self.assertNotIn("root.scMaestroMod :", text)
+        self.assertIn("const modId = scMaestroMod\n", text)
+        with self.assertRaises(SystemExit):
+            build_maestro_mod.own_tab(text.replace("scMaestroMod:", "other:"), "maestro-dmx-studio")
+
     def test_no_package_ships_macos_metadata(self):
         # keyboard-russian / keyboard-hebrew 1.0.0 once shipped ._main.qml, ._numbers.qml and ._symbols.qml.
         for path in sorted((BASE / "packages").glob("*.tar.gz")):
@@ -133,8 +149,9 @@ class ModTests(unittest.TestCase):
         for mod in registry["mods"]:
             with tarfile.open(BASE / "packages" / Path(mod["downloadUrl"]).name) as tar:
                 for member in tar.getmembers():
-                    if member.name.startswith("src/"):
-                        self.assertEqual(tar.extractfile(member).read(), (BASE / member.name).read_bytes(), member.name)
+                    if member.name.startswith(("src/", "pkg/")):
+                        source = (BASE if member.name.startswith("src/") else BASE.parent.parent) / member.name
+                        self.assertEqual(tar.extractfile(member).read(), source.read_bytes(), member.name)
 
     def test_no_package_ships_or_calls_python(self):
         # #208: Engine OS (gen-1, gen-2 and AZ04) has no Python; 1.0.0 helpers could never start.

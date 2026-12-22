@@ -3306,6 +3306,7 @@ SERVICES_MAIN = """
 	// Timer runs only while stream-sync reports deckClock=true; edge signals on
 	// PlayState/SongLoading wake immediately so background imports never hit a 3 s blind spot.
 	property bool scDeckClock: false
+	property string scMaestroMod: "" // the enabled MaestroDMX Mod's id: the Control Center shows its tab (#361)
 	property bool scDeckClockWatched: false
 	property var scShadowLoadingWatched: ({})
 	property bool scDeckClockWasActive: false
@@ -8590,6 +8591,7 @@ SERVICES_MAIN = """
 		scProlinkShare = !!v.prolinkShare
 		scPlayer = !!v.player
 		scDeckClock = !!v.deckClock
+		scMaestroMod = v.maestroMod || ""
 		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
@@ -17312,6 +17314,52 @@ OFFLINE_LIBRARY_OVERLAY = r"""
 """
 
 
+MAESTRO_CONTROL_CENTER = r'''    // The MaestroDMX tab (#361) belongs to an opt-in Mod. The gateway names the enabled one in the
+    // settings poll (root.scMaestroMod); without it nothing below creates an item or sends a request.
+    readonly property string scMaestroMod: typeof root !== "undefined" && root && root.scMaestroMod ? root.scMaestroMod : ""
+    onScMaestroModChanged: scUpdateMaestroTab()
+
+    function scUpdateMaestroTab() {
+        const modId = scMaestroMod
+        let index = controlCenter.tabIndex("MaestroDMX")
+        if (index >= 0 && controlCenter.views.get(index).modId !== modId) {
+            controlCenter.selectTab(ControlCenterTabNameControlCenter)
+            const page = controlCenter.views.get(index)
+            controlCenter.views.remove(index)
+            controlCenter.tabs.remove(index)
+            page.destroy()
+            index = -1
+        }
+        if (modId && index < 0) {
+            const page = scMaestroPage.createObject(controlCenter.views.contentItem, { modId: modId })
+            if (!page) return
+            controlCenter.tabs.append({ display: "MaestroDMX" })
+            controlCenter.views.append(page)
+        }
+    }
+
+    Component {
+        id: scMaestroPage
+        Item {
+            property string modId: ""
+            Loader {
+                id: scMaestroPanel
+                anchors.fill: parent
+                active: parent.visible && drawer.opened && parent.modId !== ""
+                asynchronous: true
+                source: parent.modId ? "file:///data/enginex/ui/mods-overlay/EngineXMods/" + parent.modId + "/Panel.qml" : ""
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: scMaestroPanel.status === Loader.Error
+                text: "MaestroDMX panel could not be loaded."
+            }
+        }
+    }
+
+'''
+
+
 class PatchDict(dict):
     def __setitem__(self, k, v):
         if k in self:
@@ -17682,16 +17730,24 @@ def edits(dev: bool):
              # hidden Text per option gives its exact width (FontMetrics.advanceWidth came out 7-12 px short). scNeed reads each
              # Text's implicitWidth, so it follows a late translation by itself; a counter bumped from onImplicitWidthChanged while
              # scNeed reads it is a binding loop (5404: Engine logged 174 per language and left scNeed stale, which elided labels).
+             # In a page built by an asynchronous Loader (the MaestroDMX tab, #361) the Repeater has its count before its Texts:
+             # reading a missing one threw and left the row unmeasured for good. Only such a row (scLate) counts its Texts in.
+             "    property bool scLate: false\n"
+             "    property int scBuilt: 0\n"
              "    Repeater {\n"
              "        id: scMeasure\n"
              "        model: entry.values\n"
+             "        Component.onCompleted: entry.scLate = count > 0 && !itemAt(count - 1)\n"
+             "        onItemAdded: if (entry.scLate) entry.scBuilt++\n"
              "        Text { visible: false; font: Style.fontH2; text: (typeof root !== \"undefined\" && root && root.scT) ? root.scT(modelData) : modelData }\n"
              "    }\n"
              "    readonly property int scCount: entry.values ? entry.values.length : 0\n"
              "    readonly property var scNeed: {\n"
-             "        const out = []\n"
-             "        for (let i = 0; i < scCount && scMeasure.count === scCount; ++i)\n"
+             "        const out = [], built = scBuilt\n"
+             "        for (let i = 0; i < scCount && scMeasure.count === scCount; ++i) {\n"
+             "            if (!scMeasure.itemAt(i)) return []\n"
              "            out.push(Math.max(54, Math.ceil(scMeasure.itemAt(i).implicitWidth) + 26))\n"
+             "        }\n"
              "        return out\n"
              "    }\n"
              "    readonly property real scMaxNeed: scNeed.length ? Math.max.apply(null, scNeed) : 0\n"
@@ -19067,6 +19123,12 @@ def edits(dev: bool):
         ("    property alias fontSize: speedFont.pointSizeF\n", "    property alias fontSize: speedFont.pointSizeF\n    readonly property bool scLargePlayerReadout: Config.device.isPlayer && !(typeof PlanckGUI !== \"undefined\" && PlanckGUI.views && PlanckGUI.views.isPortrait)\n"),
         ("        pointSizeF: 33\n", "        pointSizeF: scLargePlayerReadout ? 38 : 33\n"),
     ]
+    scaled[v + "ControlCenter/ControlCenter.qml"].append(
+        ("    // Only to reset the GUI state", MAESTRO_CONTROL_CENTER + "    // Only to reset the GUI state"))
+    scaled[v + "ControlCenter/ControlCenterTabView.qml"].append((
+        'icon.source: Qt.resolvedUrl(`Base/img/${modelData.toLowerCase()}.png`)',
+        'icon.source: Qt.resolvedUrl(`Base/img/${modelData === "MaestroDMX" ? "settings" : modelData.toLowerCase()}.png`)',
+    ))
     scaled[v + "MainView/Fx/DJFxSelectCarousel.qml"] = size
     # Keep the stock carousel, entries, controls and native popup selection.
     # A touch tap latches it open; the hardware Selecting property is a

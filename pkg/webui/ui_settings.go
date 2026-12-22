@@ -686,6 +686,8 @@ type uiSettings struct {
 	FourDeckRoleActive string `json:"fourDeckRoleActive,omitempty"`
 	TimeZone           string `json:"timezone,omitempty"`
 	DeckClock          bool   `json:"deckClock,omitempty"`
+	// MaestroMod is the enabled MaestroDMX Mod (#361), whose panel the Control Center shows as a tab.
+	MaestroMod string `json:"maestroMod,omitempty"`
 	// Status only: the loudness backfill (Track Gain on Load) is running. The UI pack then sends the decks' play
 	// state (the Track Gain tick) even with the setting Off, so the backfill can wait while a deck plays.
 	TrackGainWatch bool `json:"trackGainWatch,omitempty"`
@@ -1715,7 +1717,22 @@ func (s *Server) deckClockWanted(now time.Time) bool {
 	if s.liveStemsReadyAndEnabled() {
 		return true
 	}
-	return s.modsManager().IsModEnabled("dmx-studio")
+	m := s.modsManager()
+	// The Maestro build runs under its own id; older installs still use the shared one.
+	return m.IsModEnabled("maestro-dmx-studio") || m.IsModEnabled("dmx-studio")
+}
+
+// maestroMod is the id of the enabled MaestroDMX Mod, "" without one. Its panel must be in the applied
+// overlay, so a Mod this firmware refused has no tab. Early Maestro builds ran under DMX Studio's own
+// id; the official DMX Studio has no MaestroNative.qml and never gets the tab.
+func (s *Server) maestroMod() string {
+	overlay := filepath.Join(s.uiDir(), "mods-overlay", "EngineXMods")
+	for _, mod := range [][2]string{{"maestro-dmx-studio", "Panel.qml"}, {"dmx-studio", "MaestroNative.qml"}} {
+		if _, err := os.Stat(filepath.Join(overlay, mod[0], mod[1])); err == nil && s.modsManager().IsModEnabled(mod[0]) {
+			return mod[0]
+		}
+	}
+	return ""
 }
 
 // scope is the service the deck's native browser currently shows.
@@ -1997,6 +2014,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	v.FourDeckRoleActive = s.activeRole(v)
 	now := time.Now()
 	v.DeckClock = s.deckClockWanted(now)
+	v.MaestroMod = s.maestroMod()
 	v.TrackGainWatch = s.trackGainBackfillActive()
 	v.TrackGainLive = trackGainHookLive()
 	if !v.Capabilities.TrackGain {
