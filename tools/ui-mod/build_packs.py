@@ -19161,6 +19161,9 @@ def edits(dev: bool):
         # ours went from "without Stems" to "with Stems" each time, and Engine made every button of both menus anew: five a row, half as
         # much time again for each row, and on a streamed row four library lookups. So our actions join the menu only once the row is
         # touched (scLive; the press comes before the swipe) and stay until it is filled again. (typeof: tests take single lines out of the file.)
+        # On a streamed row stock does the same to itself: the data comes in two steps and "Download" joins the menu with the second. So a menu
+        # that nobody touches is not asked for again when the row gets other data; the press asks for it, for the track the row has then. When Engine
+        # says that its actions changed it is asked for at once, as in stock: the old ones may be gone.
         idle = 'typeof scLive !== "undefined" && !scLive'
         swipe_edits = [
             # #513: stock offers its Stems action only on a row that is not streamed (5.4.0 DefaultActionGroup: on-deck rendering, not
@@ -19170,13 +19173,17 @@ def edits(dev: bool):
              f"    property list<SwipeActionInterface> {a}: actionProvider.{a}(row)\n"
              "    readonly property bool scWanted: row.pressed || swipeAction.visible\n"
              "    property bool scLive: false\n"
+             "    property bool scFilled: false\n"
              "    onScWantedChanged: if (scWanted && !scLive) swipeAction.refreshActions()\n"
              '    function scRowActions(list) {\n'
              '        const m = row.modelData\n'
              '        const streamed = (typeof trackList !== "undefined" && trackList && trackList.isStreamingCollection) || !!(m && (m.providerName || m.streamingFlags || /^streaming:\\/\\//i.test(String(m.uri || ""))))\n'
              '        return streamed ? Array.prototype.filter.call(list, action => !/stem/i.test(String(action.display && action.display.label || ""))) : list\n'
              '    }\n'),
-            (f"            {a} = actionProvider.{a}(row)\n", f"            scLive = scWanted\n            {a} = scLive ? scRowActions(actionProvider.{a}(row)) : actionProvider.{a}(row)\n"),
+            (f"            {a} = actionProvider.{a}(row)\n", f"            scFilled = true\n            scLive = scWanted\n            {a} = scLive ? scRowActions(actionProvider.{a}(row)) : actionProvider.{a}(row)\n"),
+            ("        function onModelDataChanged() {\n            swipeAction.refreshActions()\n        }\n",
+             "        function onModelDataChanged() {\n"
+             f"            if (!scFilled || scWanted || scLive || !{a}.length) swipeAction.refreshActions()\n        }}\n"),
             (f"    readonly property list<string> actionLabels: {a}.map(action => action.display.label)\n",
              '    property bool scStemBusy: false\n'
              # #451: a stock streaming row (Engine's own SoundCloud, Apple Music, Amazon Music...: a streamed row that is not a gateway row)
