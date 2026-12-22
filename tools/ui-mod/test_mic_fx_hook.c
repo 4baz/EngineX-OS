@@ -152,6 +152,96 @@ static void test_eq(void) {
     puts("Output EQ: Main or Main+Booth only, boost held by the limiter, off = bit-exact, never on a player: PASS");
 }
 
+/* Review of the r3 hook changes: what the checks above do not see. Each prints its own result, so one run shows all of them. */
+static int failed;
+#define CHECK(ok, what) do { int good_ = (ok); printf("%s: %s\n", good_ ? "ok" : "FAIL", what); failed += !good_; } while (0)
+
+static float square_level, peak_seen;
+static unsigned square_at;
+static uint32_t square_master(void *h, void *c, int ni, const float *const *in, int no, float *const *out, int frames) {
+    (void)h; (void)c; (void)ni; (void)in;
+    for (int i = 0; i < frames; i++, square_at++)
+        for (int ch = 0; ch < no; ch++) out[ch][i] = (square_at / 480) & 1 ? -square_level : square_level;
+    return (uint32_t)no;
+}
+static float loudest_master(int ch, int blocks) {
+    static float buf[8][N];
+    float *out[8], m = 0;
+    for (int i = 0; i < 8; i++) out[i] = buf[i];
+    for (int b = 0; b < blocks; b++) {
+        hook_master_output(NULL, NULL, 0, NULL, 8, out, N);
+        for (int i = 0; i < N; i++) m = fmaxf(m, fabsf(buf[ch][i]));
+    }
+    return m;
+}
+static void test_eq_headroom(void) {
+    dsp_originals[DSP_MASTER] = (void *)fake_master;
+    board("JC11\n");
+    master_in = 0.3f;
+    settings("output_eq=1\noutput_eq_low=12\n");
+    master_dc(8, 0, 900);
+    settings("output_eq=1\n"); /* the boosted band goes back to 0 dB */
+    peak_seen = loudest_master(0, 100);
+    CHECK(peak_seen <= SC_LIM_CEIL, "a boost taken back glides down inside the limiter");
+    settings("output_eq=1\noutput_eq_low=12\n");
+    master_dc(8, 0, 900);
+    settings("output_eq=0\noutput_eq_low=12\n"); /* and the whole EQ switched off */
+    peak_seen = loudest_master(0, 100);
+    CHECK(peak_seen <= SC_LIM_CEIL, "switching a boosted EQ off glides down inside the limiter");
+    master_dc(8, 0, 2000);
+    CHECK(master_dc(8, 0, 1) == 0.3f && !master_oeq[0].running, "then off again: bit-exact");
+
+    dsp_originals[DSP_MASTER] = (void *)square_master;
+    square_level = 0.9f;
+    settings("output_eq=1\noutput_eq_low=-12\n"); /* a room with too much bass: cut only, on a loud master */
+    peak_seen = loudest_master(0, 900);
+    CHECK(peak_seen <= SC_LIM_CEIL, "a cut raises peaks (the low band no longer cancels): the limiter holds them");
+    CHECK(loudest_master(4, 10) == 0.9f, "headphones stay exact under a cut");
+    settings("output_eq=0\n");
+    loudest_master(0, 2000);
+    CHECK(loudest_master(0, 3) == 0.9f, "off after a cut: bit-exact");
+
+    dsp_originals[DSP_MASTER] = (void *)fake_master;
+    master_in = 0.25f;
+    board("JC16\n"); /* PRIME 2: the second pair is the headphones, whatever a copied or hand-written file asks */
+    settings("output_eq=1\noutput_eq_low=6\noutput_eq_booth=1\n");
+    CHECK(master_dc(4, 2, 900) == master_in && master_dc(4, 0, 1) > 0.4f, "Booth is only the PRIME 4's second pair");
+    settings("output_eq=0\n");
+    master_dc(4, 0, 2000);
+
+    /* a rate that goes unknown for a moment keeps the last measured one, not the sound card's (twice it on a first-generation deck) */
+    board("JC11\n");
+    settings("output_eq=1\noutput_eq_low=6\n");
+    cfx_render_rate = 48000;
+    master_dc(8, 0, 1);
+    cfx_render_rate = 0;
+    master_dc(8, 0, 1);
+    CHECK(master_oeq[0].rate == 48000, "the EQ keeps its render rate while the measurement is unsure");
+    settings("output_eq=0\n");
+    master_dc(8, 0, 2000);
+}
+
+static void test_mic_input_return(void) {
+    micfx_next = native;
+    cfx_render_rate = 48000;
+    aux_input_select = 0;
+    settings("mic_fx=echo\nmic_fx_amount=100\nmic_fx_beats=0.5\n");
+    for (int b = 0; b < 3 * 48000 / N; b++) run(0, 0);
+    run(0, 0.5f); /* said into Mic 2, then its input goes to AUX for a while and comes back */
+    aux_input_select = 1;
+    for (int b = 0; b < 100; b++) run(0, 0.25f);
+    aux_input_select = 0;
+    float later = 0;
+    for (int b = 0; b < 200; b++) { run(0, 0); later = fmaxf(later, loudest(2)); }
+    CHECK(later == 0, "what was said before Mic 2 went to AUX does not come back with it");
+    for (int b = 0; b < 100; b++) run(0, 0);
+    run(0, 0.5f);
+    later = 0;
+    for (int b = 0; b < 60; b++) { run(0, 0); later = fmaxf(later, loudest(2)); }
+    CHECK(later > 0.2f, "Mic 2 has its echo again afterwards");
+    settings("mic_fx=off\n");
+}
+
 #if defined(__arm__)
 static void test_site(const char *engine) { /* the real SC LIVE Engine's mixer site */
     FILE *f = fopen(engine, "rb");
@@ -199,11 +289,14 @@ int main(int argc, char **argv) {
     hook_test_engine = 1;
     test_mic();
     test_eq();
+    test_mic_input_return();
+    test_eq_headroom();
 #if defined(__arm__)
     if (argc > 1) test_site(argv[1]);
     else puts("no Engine given: site test skipped");
 #else
     (void)argc; (void)argv;
 #endif
-    return 0;
+    if (failed) printf("%d review check(s) FAILED\n", failed);
+    return failed != 0;
 }
