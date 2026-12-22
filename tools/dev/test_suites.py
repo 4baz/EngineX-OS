@@ -245,7 +245,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_a_big_upload_goes_in_parts_and_a_broken_one_goes_on(self):
         # A line that carries 40 000 bytes at a time and drops every third upload; the commits here are bigger than that.
-        self.write("big.bin", "".join(random.Random(1).choice("0123456789abcdef") for _ in range(400000)))
+        self.write("big.bin", "".join(random.Random(1).choices("0123456789abcdef", k=400000)))
         self.commit("big")
         fake = self.tmp / "sshctl"
         fake.write_text(SSHCTL.replace('if [ "$1" = put ]; then', '''if [ "$1" = put ]; then
