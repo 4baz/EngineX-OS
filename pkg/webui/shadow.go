@@ -279,6 +279,13 @@ type peerLocalFile struct {
 	at        time.Time
 }
 
+// ownFileWait: a track of this unit's own drive that the peer has loaded and its Engine analyses. Under sh.mu.
+type ownFileWait struct {
+	net  string
+	done bool
+	told time.Time // when the peer said that its analysis is finished
+}
+
 type peerLink struct {
 	ip string
 	at time.Time
@@ -456,6 +463,7 @@ type shadowState struct {
 	peerLinks      map[string]peerLink      // Engine Link UUID to freshest peer address
 	ownLink        string                   // this unit's Engine Link UUID, learned from QML posts
 	peerLocal      map[string]peerLocalFile // by TrackNetworkPath
+	ownWaits       map[int]*ownFileWait     // by shadow deck
 	peerSeq        map[string]int64         // newest Seq per peer (Engine Link id, else address)
 	ver            uint64                   // bumped on every new peer update
 	notify         chan struct{}            // closed on the bump: wakes the long polls
@@ -632,6 +640,7 @@ func (s *Server) releaseShadowMemory() {
 	sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	clear(sh.peers)
 	clear(sh.peerLocal)
+	clear(sh.ownWaits)
 	clear(sh.peerSeq)
 	clear(sh.peerTaken)
 	clear(sh.peerClock)
@@ -1061,9 +1070,10 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 				log.Printf("stream-sync: shadow: deck %d track %q has no local file", d.Deck, np)
 			}
 		}
-		if d.Key == "" {
-			d.Analysed = nil
-		} else {
+		if d.Key == "" && !strings.HasPrefix(d.Net, "net://") {
+			d.Analysed = nil // no track. One on another unit's drive has no key here: that unit waits for this analysis too
+		}
+		if d.Key != "" {
 			d.PerfGen = s.perfGen(r.Context(), d)
 			if d.rbxAnalysis == "" && d.Path != "" {
 				d.GridGen = s.gridGen(r.Context(), d.Path)
@@ -4080,7 +4090,12 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		// A file of this player's own is named by its path. Not by the peer's key
 		// then: that appears once the peer's Engine has cached the file, mid-track.
 		d.ID = d.Net
-		if d.Path == "" && d.Key != "" {
+		own, held := d.Path, false
+		if own != "" {
+			if held = s.ownFileHeldLocked(deck, p, own); held {
+				d.Path, d.Error = "", shadowAnalysing
+			}
+		} else if d.Key != "" {
 			// Not by address (eth0+wlan0), and keyed by the source's file identity
 			// without the per-load session suffix so reloading the same track reuses
 			// the local copy and its Engine m.db analysis.
@@ -4115,13 +4130,21 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		}
 		// Audio still on its way: the QML shows the deck as loading. No track on
 		// the peer at all: nothing to hold, so the QML unloads the shadow deck.
-		d.Loading = d.Path == "" && d.Key != ""
+		d.Loading = d.Path == "" && (d.Key != "" || held)
 		if p.Net == "" && p.Key == "" {
 			d.Path, d.Loading = "", false
+			delete(sh.ownWaits, deck)
+		}
+		same := p // names the track the lane shows, whatever its key becomes
+		if own != "" {
+			same = sh.localPeerTrackLocked(p, own, now)
+			if p.Key == "" {
+				p = same // this unit's own library has its cover and waveform
+			}
 		}
 		// The key of the source's display data: the QML covers the deck with the
 		// source's cover and key until Engine holds the track.
-		d.Key, d.Ext, d.Net, d.DisplayTrack = displayTrackKey(p), "", "", displayTrack(p)
+		d.Key, d.Ext, d.Net, d.DisplayTrack = displayTrackKey(p), "", "", displayTrack(same)
 		if p.Key != "" { // the lane's cover: asked for with the track, not when the screen first misses it
 			p.head, p.few = displayHead(p), true
 			d.told(s.ensureShadowDisplay(p, now))
@@ -4408,6 +4431,64 @@ func (s *Server) shadowFetchCDJ(key string, host net.IP, slot byte, id uint32) {
 
 var shadowIsPlayerBoard = func() bool {
 	return playerBoards[imagePrefix(deviceCompatible())]
+}
+
+// ownFileHeldLocked is true while the peer's Engine analyses file, a track of this unit's own drive: loaded here at the
+// same time, this unit's Engine analysed it a second time beside the other. The result goes into this unit's library,
+// and the shadow deck takes it from there. Not when the library has the analysis already, not for an older peer that
+// does not say, and never again once the track was let go. The caller holds sh.mu.
+func (s *Server) ownFileHeldLocked(deck int, p peerDeck, file string) bool {
+	sh := s.shadow
+	w := sh.ownWaits[deck]
+	if w == nil || w.net != p.Net {
+		w = &ownFileWait{net: p.Net, done: p.Analysed == nil || *p.Analysed}
+		if sh.ownWaits == nil {
+			sh.ownWaits = map[int]*ownFileWait{}
+		}
+		sh.ownWaits[deck] = w
+		if !w.done {
+			go s.waitOwnAnalysis(deck, w, file)
+		}
+	}
+	if p.Analysed == nil || *p.Analysed {
+		if w.told.IsZero() {
+			w.told = time.Now()
+		}
+	} else {
+		w.told = time.Time{}
+	}
+	return !w.done
+}
+
+const (
+	ownAnalysisEvery = 300 * time.Millisecond
+	ownAnalysisGrace = 2 * time.Second // the finished analysis is on its way from the peer into this library
+)
+
+func (s *Server) waitOwnAnalysis(deck int, w *ownFileWait, file string) {
+	sh := s.shadow
+	for start := time.Now(); ; {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := libraryDisplay(ctx, file, sh.dataRoot, sh.mediaRoot)
+		cancel()
+		sh.mu.Lock()
+		if sh.ownWaits[deck] != w {
+			sh.mu.Unlock()
+			return
+		}
+		if err == nil || time.Since(start) > shadowStreamAnalysisWait || !w.told.IsZero() && time.Since(w.told) > ownAnalysisGrace {
+			w.done = true
+			sh.bump()
+			sh.mu.Unlock()
+			return
+		}
+		sh.mu.Unlock()
+		select {
+		case <-s.closed:
+			return
+		case <-time.After(ownAnalysisEvery):
+		}
+	}
 }
 
 type errPeerAudioTooBig int64

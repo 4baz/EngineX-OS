@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/testaudio"
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -285,6 +287,136 @@ func TestShadowSourceAnnouncesALateAnalysis(t *testing.T) {
 	s.shadow.mu.Unlock()
 	if len(out) != 1 || out[0].PerfGen == "" {
 		t.Fatalf("the peers do not hear of it: %+v", out)
+	}
+}
+
+// A track on this unit's own drive that the other unit loads and analyses: this unit's Engine loads it when that
+// analysis is in the library, never beside it. Until then the lane shows the track (maintainer, 2026-12-22).
+func TestShadowOwnFileWaitsForThePeersAnalysis(t *testing.T) {
+	const link = "11111111-2222-4333-8444-555555555555"
+	_, root, db := testlibrary.Create(t)
+	path := filepath.Join(root, "Contents/own.wav")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, testaudio.WAV(testaudio.Song(4)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := enginedb.EncodePerformance(rekordbox.Track{Duration: 4, SampleRate: testaudio.Rate}, &rekordbox.Analysis{
+		Beats:     []rekordbox.Beat{{TimeMS: 250, BPM: 120, Number: 1}, {TimeMS: 750, BPM: 120, Number: 2}},
+		Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: []byte{100, 50, 25}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	analysed := func(have bool) {
+		t.Helper()
+		if _, err := db.Exec(`DELETE FROM Track WHERE filename='own.wav'`); err != nil || !have {
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if _, err := db.Exec(`INSERT INTO Track(path,filename,bpmAnalyzed,isAnalyzed) VALUES('../Contents/own.wav','own.wav',120,1)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=? WHERE trackId=(SELECT id FROM Track WHERE filename='own.wav')`, p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
+			t.Fatal(err)
+		}
+	}
+	no, yes := false, true
+	unit := func(t *testing.T, state *bool) (*Server, func(*bool), func() deckState) {
+		t.Helper()
+		s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir(), LinkUUID: link}, nil)
+		t.Cleanup(func() { s.Close() })
+		s.shadow.dataRoot, s.shadow.mediaRoot = t.TempDir(), filepath.Dir(root)
+		say := func(state *bool) {
+			s.shadow.mu.Lock()
+			defer s.shadow.mu.Unlock()
+			s.shadow.peerDecks[1] = peerDeck{deckState: deckState{Deck: 1, Net: "net://" + link + "/" + filepath.Base(root) + "/Contents/own.wav", Title: "Own", Analysed: state,
+				SampleRate: testaudio.Rate, TotalFrames: 4 * testaudio.Rate}, ip: "127.0.0.1", at: time.Now()}
+		}
+		say(state)
+		return s, say, func() deckState { return timedDeck(t, s) }
+	}
+	t.Run("waits, then loads", func(t *testing.T) {
+		analysed(false)
+		s, _, deck := unit(t, &no)
+		for end := time.Now().Add(700 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if d := deck(); d.Path != "" || !d.Loading || d.Error != shadowAnalysing || d.Key == "" || d.DisplayTrack == "" {
+				t.Fatalf("while the other unit analyses: %+v", d)
+			}
+		}
+		until(t, deck, "the first picture of the lane", func(d deckState) bool { return d.DisplayTiles > 0 || d.DisplayDetail })
+		s.shadow.mu.Lock()
+		ver := s.shadow.ver
+		s.shadow.mu.Unlock()
+		analysed(true)
+		start := time.Now()
+		d := until(t, deck, "the load", func(d deckState) bool { return d.Path != "" })
+		if took := time.Since(start); took > time.Second || d.Path != path || d.Loading || d.Error != "" {
+			t.Fatalf("%v after the analysis: %+v", took, d)
+		}
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		if s.shadow.ver == ver {
+			t.Fatal("the screen is not told")
+		}
+	})
+	t.Run("an analysed track loads at once", func(t *testing.T) {
+		analysed(true)
+		_, say, deck := unit(t, &no) // the Engine says "analysed" when the track is loaded
+		start := time.Now()
+		until(t, deck, "the load", func(d deckState) bool { return d.Path == path })
+		if took := time.Since(start); took > 250*time.Millisecond {
+			t.Fatalf("held back for %v", took)
+		}
+		analysed(false)
+		say(&no) // analysed again on the other unit: a track that is on the deck stays
+		if d := deck(); d.Path != path {
+			t.Fatalf("taken off the deck: %+v", d)
+		}
+	})
+	t.Run("a finished analysis that never arrives", func(t *testing.T) {
+		analysed(false)
+		_, say, deck := unit(t, &no)
+		if d := deck(); d.Path != "" {
+			t.Fatalf("not held: %+v", d)
+		}
+		say(&yes)
+		start := time.Now()
+		until(t, deck, "the load", func(d deckState) bool { return d.Path == path })
+		if took := time.Since(start); took < ownAnalysisGrace-ownAnalysisEvery || took > ownAnalysisGrace+2*time.Second {
+			t.Fatalf("let go after %v", took)
+		}
+	})
+	t.Run("an older unit says nothing", func(t *testing.T) {
+		analysed(false)
+		_, _, deck := unit(t, nil)
+		if d := deck(); d.Path != path {
+			t.Fatalf("held: %+v", d)
+		}
+	})
+}
+
+// A track on another unit's drive has no key on the unit that loads it, but its state is told.
+func TestShadowPostTellsTheAnalysisOfALinkedTrack(t *testing.T) {
+	s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = t.TempDir(), t.TempDir()
+	r := httptest.NewRequest("POST", "/v1/enginex/decks", strings.NewReader(`[{"deck":1,"net":"net://11111111-2222-4333-8444-555555555555/USB/Contents/a.wav","analysed":false},{"deck":2,"net":"","analysed":false}]`))
+	r.RemoteAddr = "127.0.0.1:1"
+	w := httptest.NewRecorder()
+	s.decksPost(w, r)
+	s.shadow.mu.Lock()
+	defer s.shadow.mu.Unlock()
+	for _, d := range s.shadow.own {
+		if d.Deck == 1 && (d.Analysed == nil || *d.Analysed) || d.Deck == 2 && d.Analysed != nil {
+			t.Fatalf("deck %d after %d %s: %v", d.Deck, w.Code, w.Body, d.Analysed)
+		}
+	}
+	if len(s.shadow.own) == 0 {
+		t.Fatalf("not taken: %d %s", w.Code, w.Body)
 	}
 }
 

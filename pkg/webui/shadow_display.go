@@ -125,19 +125,29 @@ func (s *Server) localPeerTrack(p peerDeck, now time.Time) peerDeck {
 	sh.mu.Lock()
 	c, ok := sh.peerLocal[p.Net]
 	sh.mu.Unlock()
+	f := c.file
 	if !ok || (c.file == "" && now.Sub(c.at) > 2*time.Second) {
+		f = resolveNetPathFile(p.Net, sh.dataRoot, sh.mediaRoot, false)
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	return sh.localPeerTrackLocked(p, f, now)
+}
+
+// localPeerTrackLocked names p by file, the track on this unit's own drive ("": there is none). The caller holds sh.mu.
+func (sh *shadowState) localPeerTrackLocked(p peerDeck, file string, now time.Time) peerDeck {
+	c, ok := sh.peerLocal[p.Net]
+	if !ok || c.file != file || file == "" && now.Sub(c.at) > 2*time.Second {
 		c = peerLocalFile{at: now}
-		if f := resolveNetPathFile(p.Net, sh.dataRoot, sh.mediaRoot, false); f != "" {
-			if st, err := os.Stat(f); err == nil {
-				c.file, c.key = f, fmt.Sprintf("local-%x", fnvSum(fmt.Sprintf("%s %d %d", f, st.Size(), st.ModTime().UnixNano())))
+		if file != "" {
+			if st, err := os.Stat(file); err == nil {
+				c.file, c.key = file, fmt.Sprintf("local-%x", fnvSum(fmt.Sprintf("%s %d %d", file, st.Size(), st.ModTime().UnixNano())))
 			}
 		}
-		sh.mu.Lock()
 		if sh.peerLocal == nil || len(sh.peerLocal) >= 8 {
 			sh.peerLocal = map[string]peerLocalFile{}
 		}
 		sh.peerLocal[p.Net] = c
-		sh.mu.Unlock()
 	}
 	p.Key, p.local = c.key, c.file
 	return p
@@ -591,7 +601,9 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	var err error
 	if p.local != "" {
 		var own *shadowDisplayAsset
-		if own, err = s.sourceDisplayAssetFor(ctx, p.local, p.Key, p.GridGen, !p.head); err == nil {
+		d := p.deckState
+		d.Path = p.local
+		if own, err = s.sourceDisplayAssetForDeck(ctx, d, p.Key, p.GridGen, !p.head); err == nil {
 			copyAsset := *own // the source cache's asset stays immutable
 			a = &copyAsset
 		}
