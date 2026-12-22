@@ -184,6 +184,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **After r3: reading waveforms never holds up a load's hot cues** (they shared the slots of a stick and of the serving player; never released) | `pkg/bridge/ondemand.go`, `pkg/bridge/ondemand_wave.go`, `pkg/webui/rekordbox_link_file.go` | 948 | `main` after r3 | Go tests |
 | **After r3: a linked player with a slow stick is asked again, not taken for gone** (never released) | `pkg/webui/rekordbox_link_file.go` | 949 | `main` after r3 | Go test |
 | **After r3: a track preview never leaves its row silent for good, and lets go of a stick that is ejected** (never released) | `tools/ui-mod/build_packs.py`, `pkg/webui/preview_read.go` | 950, 951 | `main` after r3 | tests of the button and the reader |
+| **After r3: #290 Analyze Playlist is Engine's own switch row** | `tools/ui-mod/build_packs.py` | 952 | `main` after r3 | two UI tests |
+| **After r3: 17 tests that failed now and then wait for what they check, not for a length of time** (no fault in the product behind any of them) | `pkg/webui`, `pkg/bridge`, `internal/shadowmount`, `tools/az01-packer/test_ui_mod.py` | 953 | test only | repeated under load: 40 and 9 of 100, 3 of 30, 4 of 4 failures before, none now; the rest shown with forced delays |
 
 ## 1b. Deferred to the next update
 

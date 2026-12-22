@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (942 Rows)
+## Regression Table (944 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -952,6 +952,8 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 949 | **A linked player with a slow stick is asked again, not taken for gone** (the other player read the whole track over the network and stored its own grid) | `#381` | `pkg/webui::TestSlowStickInALinkedDeckIsAskedAgain` (fails before) | In the check above: no `analyse` line for these tracks in `/var/log/enginex-uimod-oa.log` on the player without the stick |
 | 950 | **A track preview never leaves its row silent for good** (stream-sync took the question and did not answer: every later tap counted as impatience; after 15 s a tap is stock's start) | public forum t/71837 | `tools/az01-packer/test_preview_button.py` (`test_a_reader_that_never_answers_does_not_silence_the_row`, fails before) | none, needs a hanging service |
 | 951 | **A stick can be ejected while a preview is being read from it** (the reader held the MP3 open to its end; now it lets go when the Eject starts, and the row does not open the file then) | public forum t/71837 | `pkg/webui::TestPreviewReadLetsGoOfAnEjectedStick`, `tools/az01-packer/test_preview_button.py` (`test_a_stick_that_is_ejected_meanwhile_is_not_opened`), both fail before | Slow stick, a long MP3 never opened since the insert: tap its cover, open the source screen at once and eject: no "could not be ejected" |
+| 952 | **Analyze Playlist is Engine's own switch row** (Settings > Library; it was an Off / On list, and every two-state EngineX setting uses Engine's `SwitchEntry`) | `#290` | `tools/az01-packer/test_ui_mod.py::test_on_off_settings_use_engines_switch_row`, `tools/az01-packer/test_ui_mod.py::test_analyze_buttons_are_off_by_default` | open Settings > Library: the row is a switch; On shows the analyze button in the browser, Off removes it |
+| 953 | **A test waits for what it asserts, not for a length of time** (tests that failed only on a busy host hid real faults; `waitFor` and `until` give up after two minutes, and a timing check names the slow path it rules out) | `none` | `pkg/webui`, `pkg/bridge`, `internal/shadowmount` under `-race`; `tools/az01-packer/test_ui_mod.py::test_web_console_relay_card_chromium_interleavings` | none of its own |
 
 ## Automated Test Gaps (`[NO AUTOMATED TEST]`)
 1. **Row 1 — Manual cross-unit `MASTER` handoff across all play/pause combinations (`L1 ↔ R2`) (`[NO AUTOMATED TEST]`)**: `test_shadow_master.c` and `ShadowMasterBackTest` verify that silent shadow slots are excluded from `MASTER` election and surrender `MASTER`, and `MasterLedStockTest` pins stock non-master dim level `1`, but no automated dual-Engine test currently exercises manual `MASTER` button presses between two real decks across all four play/pause combinations (`both playing`, `one paused`, `both paused`) to assert that the prior master's LED returns to stock dim level `1` and only one `LEAD` badge remains lit.
