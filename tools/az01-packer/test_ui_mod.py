@@ -603,6 +603,15 @@ assert.deepEqual(selections, ['/media/Denon DJ', '/media/Denon DJ']);
 assert.equal(selected, '/media/Denon DJ');
 assert.equal(timer, false);
 """,
+            "wifi_drop_folder_starts_nothing": r"""
+// #311: the upload folder on internal storage is a drive of its own on a deck that lists no
+// internal source. It does not turn one SD card into two drives, and alone it starts nothing.
+rows.splice(1, 0, ['/data/Wi-Fi Drop', 0]); accept = 1; startUp();
+assert.deepEqual(selections, ['/media/Denon DJ']);
+rows.shift(); startUp();
+for (let i = 0; i < 20; i++) tick();
+assert.deepEqual(selections, []);
+""",
             "internal_save_and_busy_guards": r"""
 // Engine remembered the internal save drive at start-up: it is not a browsable
 // source, so the deck still browses its only local drive.
