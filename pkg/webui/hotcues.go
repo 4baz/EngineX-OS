@@ -373,11 +373,12 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	driveDir, drive, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
+	driveDir, drive, rowID, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	trackID = rowID
 	if isDriveReadOnly(driveDir) {
 		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
 		return
