@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1438,6 +1439,15 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	if err := os.MkdirAll(m.uiDir, 0755); err != nil {
 		return err
 	}
+	slices.SortFunc(activeMods, func(a, b Mod) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	// Engine reads the overlay once, while it starts, and on a deck this service starts at the same
+	// moment (and pinned to the background CPU). An overlay that is already right stays untouched, so
+	// Engine never meets it half removed and an ordinary boot writes nothing (#514).
+	if activePackDir == "" && overlayCurrent(overlayDir, filepath.Join(m.uiDir, "mods-keyboard-overlay"), activeMods) {
+		return nil
+	}
 	stagingDir, err := os.MkdirTemp(m.uiDir, ".mods-overlay-stage-*")
 	if err != nil {
 		return err
@@ -1447,10 +1457,6 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	var appliedFiles []string
 	var appliedMods []string
 	sources := make(map[string]string)
-
-	slices.SortFunc(activeMods, func(a, b Mod) int {
-		return strings.Compare(a.ID, b.ID)
-	})
 
 	stateDirty := false
 	for _, mod := range activeMods {
@@ -1535,11 +1541,8 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 		return err
 	}
 
-	_ = os.RemoveAll(overlayDir)
-	if err := os.Rename(stagingDir, overlayDir); err != nil {
-		if err := copyDir(stagingDir, overlayDir); err != nil {
-			return err
-		}
+	if err := swapOverlay(stagingDir, overlayDir); err != nil {
+		return err
 	}
 	if err := m.syncKeyboardOverlay(overlayDir, appliedFiles); err != nil {
 		return err
@@ -1552,6 +1555,92 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 
 	return nil
+}
+
+// swapOverlay puts the staged overlay in place in one step: a reader finds the old set or the new
+// one, never a missing or half-deleted directory. After an exchange the old set is under staged,
+// which the caller removes. The fallback is for a file system without the exchange.
+func swapOverlay(staged, live string) error {
+	if exchangeDirs(staged, live) == nil {
+		return nil
+	}
+	_ = os.RemoveAll(live)
+	if err := os.Rename(staged, live); err != nil {
+		return copyDir(staged, live)
+	}
+	return nil
+}
+
+// overlayCurrent reports whether the overlays on disk already hold exactly the files of these mods
+// (sorted by ID, a later mod wins), byte for byte, and nothing else. Any doubt counts as no.
+func overlayCurrent(overlayDir, keyboardDir string, active []Mod) bool {
+	want := map[string]string{} // overlay file -> the mod's file
+	owner := map[string]string{}
+	var ids, keyboard []string
+	for _, mod := range active {
+		ids = append(ids, mod.ID)
+		for _, files := range []map[string]string{mod.QMLFiles, mod.Assets} {
+			for src, dst := range files {
+				want[filepath.Clean(dst)] = filepath.Join(mod.Dir, src)
+				owner[dst] = mod.ID
+			}
+		}
+	}
+	var have OverlayManifest
+	data, err := os.ReadFile(filepath.Join(overlayDir, "manifest.json"))
+	if err != nil || json.Unmarshal(data, &have) != nil || !slices.Equal(have.Mods, ids) || !maps.Equal(have.Sources, owner) {
+		return false
+	}
+	for dst := range want {
+		if f := filepath.ToSlash(dst); strings.HasPrefix(f, "keyboard_layouts/") {
+			keyboard = append(keyboard, f)
+		}
+	}
+	slices.Sort(keyboard)
+	list, err := os.ReadFile(filepath.Join(keyboardDir, "manifest"))
+	if len(keyboard) == 0 {
+		if fileExists(keyboardDir) {
+			return false
+		}
+	} else if err != nil || string(list) != strings.Join(keyboard, "\n")+"\n" {
+		return false
+	}
+	for _, f := range keyboard {
+		if !sameContent(want[filepath.FromSlash(f)], filepath.Join(keyboardDir, strings.TrimPrefix(f, "keyboard_layouts/"))) {
+			return false
+		}
+	}
+	found := 0
+	err = filepath.WalkDir(overlayDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(overlayDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "manifest.json" {
+			return nil
+		}
+		src, ok := want[rel]
+		if !ok || !entry.Type().IsRegular() || !sameContent(src, path) {
+			return errOverlayStale
+		}
+		found++
+		return nil
+	})
+	return err == nil && found == len(want)
+}
+
+var errOverlayStale = errors.New("overlay differs from the enabled mods")
+
+func sameContent(a, b string) bool {
+	x, err := os.ReadFile(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.ReadFile(b)
+	return err == nil && bytes.Equal(x, y)
 }
 
 // syncKeyboardOverlay keeps only validated Mod keyboard files in a small data
