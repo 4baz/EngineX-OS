@@ -182,6 +182,16 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.pair_peak[1] = 222u;
         hdr.pair_peak[2] = 333u;
         hdr.pair_peak[3] = 444u;
+        /* #333 DVS2 telemetry: per-channel peaks, routes and ring counters. */
+        for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) hdr.chan_peak[c] = (uint16_t)(10u + c);
+        for (unsigned d = 0u; d < 4u; d++) {
+            hdr.route_left[d] = (uint8_t)(d * 2u + 1u);
+            hdr.route_right[d] = (uint8_t)(d * 2u + 2u);
+        }
+        hdr.route_left[3] = 5u; /* Deck 4 re-routed to CH3 (capture channels 5,6) */
+        hdr.route_right[3] = 6u;
+        hdr.dropped = 7u;
+        hdr.dup_frames = 256u;
         if (write_all(fd, &hdr, sizeof hdr) != 0) return -1;
         if (write_all(fd, pcm + pos * 2, chunk * 2 * sizeof(int16_t)) != 0) return -1;
         int16_t zero[512] = {0};
@@ -329,6 +339,10 @@ int main(int argc, char **argv) {
     }
     if (!strstr(json, "\"locked\":true") || !strstr(json, "\"profile\":\"serato_cd\"") ||
         !strstr(json, "\"capturePairs\":[111,222,333,444]") ||
+        !strstr(json, "\"captureChannels\":[10,11,12,13,14,15,16,17]") ||
+        !strstr(json, "\"ringDropped\":7,\"mmapDupFrames\":256") ||
+        !strstr(json, "\"deck\":1,") || !strstr(json, "\"channels\":[1,2],\"pair\":1,\"pairPeak\":11") ||
+        !strstr(json, "\"channels\":[5,6],\"pair\":3,\"pairPeak\":15") ||
         fabs(parse_pitch(json) - 1.0) > 0.02) {
         fprintf(stderr, "FAIL: forward status unexpected: %s\n", json);
         return test_finish(1);
@@ -385,8 +399,11 @@ int main(int argc, char **argv) {
     }
 
     /* 4. Turn deck off -> active:false */
-    struct dvs_ipc_hdr off = { DVS_IPC_MAGIC, sr, 0, DVS_IPC_FLAG_CAPTURE_BOUND,
-                               {0, 0, 0, 0}, {0, 0, 0, 0} };
+    struct dvs_ipc_hdr off;
+    memset(&off, 0, sizeof off);
+    off.magic = DVS_IPC_MAGIC;
+    off.rate = sr;
+    off.flags = DVS_IPC_FLAG_CAPTURE_BOUND;
     if (write_all(fd, &off, sizeof off) != 0) return test_finish(1);
     sleep_us(50000);
     read_file(status, json, sizeof json);

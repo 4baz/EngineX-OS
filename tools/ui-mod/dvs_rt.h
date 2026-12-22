@@ -12,7 +12,10 @@
  *    upper-16b AUX L/R and lower-16b MIC1/MIC2. Extract upper 16 bits for DVS
  *    and mask (sample & 0x0000FFFFu) to mute AUX while preserving MIC1/MIC2.
  *  - PRIME 4 / PRIME 4+ (JC11 / JC11S): the internal "PRIME 4 Audio" PCM is
- *    eight-channel S32_LE; CH1..CH4 are contiguous stereo pairs 0..3. Other
+ *    eight-channel S32_LE; by default Deck N reads contiguous stereo pair N-1.
+ *    The r2 field test on a PRIME 4 showed CH4 timecode in pair 2, so each deck
+ *    can be routed to any two capture channels (ring->route) and every channel
+ *    reports its own peak. Other
  *    all-in-ones use their internal hw:<card>,0 stereo capture
  *    (S32_LE / S16_LE / S24_3LE). Extract every active pair and mute each one
  *    in place so timecode never reaches Engine's mixer or any output.
@@ -35,7 +38,8 @@ enum {
 enum {
     DVS_RT_SLOTS = 32u,
     DVS_RT_MAX_FRAMES = 512u,
-    DVS_RT_PAIR_INVALID = 0xffu
+    DVS_RT_PAIR_INVALID = 0xffu,
+    DVS_RT_MAX_CHANNELS = 8u
 };
 
 /* Mirror of ALSA snd_pcm_format_t values used in phono_output.h. */
@@ -52,6 +56,7 @@ struct dvs_rt_slot {
     uint32_t rate;
     int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u];
     uint16_t pair_peak[4]; /* max absolute sample per physical stereo pair in this block */
+    uint16_t chan_peak[DVS_RT_MAX_CHANNELS]; /* max absolute sample per physical capture channel */
 };
 
 struct dvs_rt_ring {
@@ -62,6 +67,12 @@ struct dvs_rt_ring {
     uint32_t active_mask;  /* bit i = deck i+1 active (0..3); published by poller */
     uint32_t sample_rate;  /* most recent capture sample rate */
     int packed_aux_mic;    /* 1 on JP21 (upper 16b AUX | lower 16b MIC), else 0 */
+    /* Per-deck capture channels (#333 r2 JC11 field test: CH4 timecode arrived
+     * in the stream that Deck 3 decodes). 0 = default contiguous pair
+     * (Deck N -> channels 2N-2, 2N-1); otherwise dvs_rt_route_encode(l, r).
+     * Published by the off-RT poller, read once per block by the RT tap. */
+    uint32_t route[4];
+    uint32_t dup_frames;   /* mmap frames already tapped by an earlier begin (relaxed) */
 };
 
 static inline int dvs_rt_ascii_eq_ci(const char *a, const char *b) {
@@ -141,6 +152,110 @@ static inline int dvs_rt_is_prime4_capture_name(const char *board_code, const ch
            dvs_rt_ascii_eq_ci(name, "plughw:PRIME 4 Audio");
 }
 
+/* Deck -> capture channel routing (#333). A route names the two physical
+ * capture channels (0-based) that carry a deck's timecode. The default route
+ * is the contiguous pair Deck N -> channels 2N-2, 2N-1. */
+static inline uint32_t dvs_rt_route_encode(unsigned left, unsigned right) {
+    if (left >= DVS_RT_MAX_CHANNELS || right >= DVS_RT_MAX_CHANNELS || left == right) return 0u;
+    return (uint32_t)(left + 1u) | ((uint32_t)(right + 1u) << 8);
+}
+
+/* Resolve a published route word for deck index 0..3 into channels. */
+static inline void dvs_rt_route_channels(uint32_t route, unsigned deck_index,
+                                         unsigned *left, unsigned *right) {
+    unsigned l = route & 0xffu, r = (route >> 8) & 0xffu;
+    if (l >= 1u && l <= DVS_RT_MAX_CHANNELS && r >= 1u && r <= DVS_RT_MAX_CHANNELS && l != r) {
+        *left = l - 1u;
+        *right = r - 1u;
+    } else {
+        *left = deck_index * 2u;
+        *right = deck_index * 2u + 1u;
+    }
+}
+
+/* Only the four-input PRIME 4 / PRIME 4+ capture can be re-routed; every other
+ * board keeps its fixed single stereo input. */
+static inline int dvs_rt_board_allows_route(const char *board_code) {
+    return dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S");
+}
+
+/* Parse one line of /data/enginex/dvs-channel-map: "deckN=L,R" with N 1..4 and
+ * L, R the 1-based capture channels 1..8 (L != R). Blank lines and '#'
+ * comments return 0. Returns 1 and fills 1-based deck and 0-based channels. */
+static inline int dvs_rt_parse_channel_map_line(const char *line, unsigned *deck,
+                                                unsigned *left, unsigned *right) {
+    if (!line || !deck || !left || !right) return 0;
+    while (*line == ' ' || *line == '\t') line++;
+    if (!((line[0] == 'd' || line[0] == 'D') && (line[1] == 'e' || line[1] == 'E') &&
+          (line[2] == 'c' || line[2] == 'C') && (line[3] == 'k' || line[3] == 'K')))
+        return 0;
+    line += 4;
+    if (*line < '1' || *line > '4') return 0;
+    unsigned d = (unsigned)(*line++ - '0');
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line++ != '=') return 0;
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line < '1' || *line > '8') return 0;
+    unsigned l = (unsigned)(*line++ - '0');
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line++ != ',') return 0;
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line < '1' || *line > '8') return 0;
+    unsigned r = (unsigned)(*line++ - '0');
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line && *line != '\n' && *line != '\r' && *line != '#') return 0;
+    if (l == r) return 0;
+    *deck = d;
+    *left = l - 1u;
+    *right = r - 1u;
+    return 1;
+}
+
+/* Engine's mmap capture can hand the same frames to snd_pcm_mmap_begin twice:
+ * when it commits fewer frames than begin offered, or calls begin again before
+ * committing. The tap runs at begin (it must mute before Engine reads), so
+ * without this cursor the decoder received those frames a second time, already
+ * muted to zero, and the timeline repeated (#333 lock loss hypothesis). The
+ * cursor remembers the begin window that was tapped and not yet committed.
+ * Audio-thread only; plain fields, no atomics needed. */
+struct dvs_rt_mmap_cursor {
+    uintptr_t pcm;
+    unsigned long offset;   /* ring offset of the first tapped, uncommitted frame */
+    unsigned long frames;   /* tapped frames not yet committed */
+};
+
+/* Returns how many leading frames of the begin window were already tapped. */
+static inline unsigned long dvs_rt_mmap_begin_skip(struct dvs_rt_mmap_cursor *c, uintptr_t pcm,
+                                                   unsigned long offset, unsigned long frames) {
+    if (!c) return 0u;
+    unsigned long skip = 0u;
+    if (c->pcm == pcm && c->frames && c->offset == offset)
+        skip = c->frames < frames ? c->frames : frames;
+    c->pcm = pcm;
+    c->offset = offset;
+    c->frames = frames > skip ? frames : skip;
+    return skip;
+}
+
+static inline void dvs_rt_mmap_commit(struct dvs_rt_mmap_cursor *c, uintptr_t pcm,
+                                      unsigned long offset, unsigned long committed) {
+    if (!c || c->pcm != pcm) return;
+    if (offset != c->offset || committed >= c->frames) {
+        c->frames = 0u;
+        c->offset = 0u;
+        return;
+    }
+    c->offset = offset + committed;
+    c->frames -= committed;
+}
+
+static inline void dvs_rt_mmap_forget(struct dvs_rt_mmap_cursor *c) {
+    if (!c) return;
+    c->pcm = 0u;
+    c->offset = 0u;
+    c->frames = 0u;
+}
+
 static inline int16_t dvs_rt_extract_sample(const uint8_t *p, int format, int packed_aux_mic) {
     if (format == DVS_ALSA_FMT_S16_LE) {
         uint16_t u = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
@@ -192,6 +307,7 @@ static inline uint16_t dvs_rt_abs_sample(int16_t v) {
 }
 
 /* Push stereo frames into the SPSC ring and mute the timecode input in place.
+ * Stream d of each slot carries deck d+1's routed channels (ring->route).
  * Returns 1 if DVS is active (and muted the capture buffer), 0 if DVS is off.
  * STRICT RT: no allocations, locks, waits, I/O, or libc calls. */
 static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
@@ -207,8 +323,12 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
 
     unsigned bps = dvs_rt_sample_bytes(format);
     int packed = __atomic_load_n(&ring->packed_aux_mic, __ATOMIC_RELAXED);
+    unsigned ch_l[4], ch_r[4];
+    for (unsigned d = 0u; d < 4u; d++)
+        dvs_rt_route_channels(__atomic_load_n(&ring->route[d], __ATOMIC_ACQUIRE), d, &ch_l[d], &ch_r[d]);
+    unsigned nch = channels < DVS_RT_MAX_CHANNELS ? channels : DVS_RT_MAX_CHANNELS;
 
-    if (bps > 0u && channels >= 2u && frame_bytes >= bps * 2u) {
+    if (bps > 0u && channels >= 2u && frame_bytes >= bps * channels) {
         if (rate) __atomic_store_n(&ring->sample_rate, rate, __ATOMIC_RELAXED);
         const uint8_t *src = (const uint8_t *)buffer;
         uint32_t done = 0u;
@@ -223,19 +343,27 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                 slot->frames = chunk;
                 slot->rate = rate;
                 for (unsigned p = 0u; p < 4u; p++) slot->pair_peak[p] = 0u;
-                unsigned pair_count = channels / 2u;
-                if (pair_count > 4u) pair_count = 4u;
+                for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) slot->chan_peak[c] = 0u;
                 for (uint32_t i = 0u; i < chunk; i++) {
                     const uint8_t *fp = src + (size_t)(done + i) * frame_bytes;
-                    for (unsigned p = 0u; p < pair_count; p++) {
-                        int16_t l = dvs_rt_extract_sample(fp + (size_t)(p * 2u) * bps, format, packed);
-                        int16_t r = dvs_rt_extract_sample(fp + (size_t)(p * 2u + 1u) * bps, format, packed);
-                        uint16_t lp = dvs_rt_abs_sample(l), rp = dvs_rt_abs_sample(r);
-                        if (lp > slot->pair_peak[p]) slot->pair_peak[p] = lp;
-                        if (rp > slot->pair_peak[p]) slot->pair_peak[p] = rp;
-                        slot->pcm[p][i * 2u + 0u] = l;
-                        slot->pcm[p][i * 2u + 1u] = r;
+                    for (unsigned c = 0u; c < nch; c++) {
+                        uint16_t pk = dvs_rt_abs_sample(dvs_rt_extract_sample(fp + (size_t)c * bps, format, packed));
+                        if (pk > slot->chan_peak[c]) slot->chan_peak[c] = pk;
                     }
+                    for (unsigned d = 0u; d < 4u; d++) {
+                        int16_t l = 0, r = 0;
+                        if (ch_l[d] < channels && ch_r[d] < channels) {
+                            l = dvs_rt_extract_sample(fp + (size_t)ch_l[d] * bps, format, packed);
+                            r = dvs_rt_extract_sample(fp + (size_t)ch_r[d] * bps, format, packed);
+                        }
+                        slot->pcm[d][i * 2u + 0u] = l;
+                        slot->pcm[d][i * 2u + 1u] = r;
+                    }
+                }
+                unsigned pair_count = nch / 2u;
+                for (unsigned p = 0u; p < pair_count && p < 4u; p++) {
+                    uint16_t a = slot->chan_peak[p * 2u], b = slot->chan_peak[p * 2u + 1u];
+                    slot->pair_peak[p] = a > b ? a : b;
                 }
                 __atomic_store_n(&ring->head, head + 1u, __ATOMIC_RELEASE);
             } else {
@@ -256,20 +384,18 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
             w[i] = w[i] & 0x0000FFFFu; /* silence upper-16b AUX, preserve lower-16b MIC */
         }
         zeroed = active & 1u;
-    } else if (frame_bytes > 0u) {
+    } else if (frame_bytes > 0u && bps > 0u && frame_bytes >= bps * channels) {
         volatile uint8_t *b = (volatile uint8_t *)buffer;
-        unsigned pair_count = channels / 2u;
-        if (pair_count > 4u) pair_count = 4u;
         for (uint32_t i = 0u; i < frames; i++) {
             volatile uint8_t *fp = b + (size_t)i * frame_bytes;
-            for (unsigned p = 0u; p < pair_count; p++) {
-                if ((active & (UINT32_C(1) << p)) == 0u)
-                    continue;
-                volatile uint8_t *ch = fp + (size_t)(p * 2u) * bps;
+            for (unsigned d = 0u; d < 4u; d++) {
+                if ((active & (UINT32_C(1) << d)) == 0u) continue;
+                if (ch_l[d] >= channels || ch_r[d] >= channels) continue;
+                volatile uint8_t *ch = fp + (size_t)ch_l[d] * bps;
                 for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
-                ch += bps;
+                ch = fp + (size_t)ch_r[d] * bps;
                 for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
-                zeroed |= UINT32_C(1) << p;
+                zeroed |= UINT32_C(1) << d;
             }
         }
     }
@@ -279,11 +405,12 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
 
 /* Consumer pop for the off-RT DVS decoder worker thread.
  * Returns 1 if a block was popped, 0 if the ring is empty. */
-static inline int dvs_rt_pop_with_streams(struct dvs_rt_ring *ring,
-                                        int16_t out_pcm[4][DVS_RT_MAX_FRAMES * 2u],
-                                        uint32_t *out_frames,
-                                        uint32_t *out_rate,
-                                        uint16_t out_peaks[4]) {
+static inline int dvs_rt_pop_with_channels(struct dvs_rt_ring *ring,
+                                           int16_t out_pcm[4][DVS_RT_MAX_FRAMES * 2u],
+                                           uint32_t *out_frames,
+                                           uint32_t *out_rate,
+                                           uint16_t out_peaks[4],
+                                           uint16_t out_chan_peaks[DVS_RT_MAX_CHANNELS]) {
     if (!ring || !out_pcm || !out_frames) return 0;
     uint32_t tail = __atomic_load_n(&ring->tail, __ATOMIC_RELAXED);
     uint32_t head = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE);
@@ -302,8 +429,19 @@ static inline int dvs_rt_pop_with_streams(struct dvs_rt_ring *ring,
     if (out_peaks) {
         for (unsigned p = 0u; p < 4u; p++) out_peaks[p] = slot->pair_peak[p];
     }
+    if (out_chan_peaks) {
+        for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) out_chan_peaks[c] = slot->chan_peak[c];
+    }
     __atomic_store_n(&ring->tail, tail + 1u, __ATOMIC_RELEASE);
     return 1;
+}
+
+static inline int dvs_rt_pop_with_streams(struct dvs_rt_ring *ring,
+                                        int16_t out_pcm[4][DVS_RT_MAX_FRAMES * 2u],
+                                        uint32_t *out_frames,
+                                        uint32_t *out_rate,
+                                        uint16_t out_peaks[4]) {
+    return dvs_rt_pop_with_channels(ring, out_pcm, out_frames, out_rate, out_peaks, NULL);
 }
 
 static inline int dvs_rt_pop(struct dvs_rt_ring *ring,
@@ -321,7 +459,9 @@ static inline int dvs_rt_pop(struct dvs_rt_ring *ring,
 
 /* Wire header for streaming captured stereo frames from libengine-ui-hook.so's
  * off-RT feeder thread to the standalone GPL-3.0 enginex-dvsd process (#333). */
-#define DVS_IPC_MAGIC              UINT32_C(0x44565331) /* "DVS1" */
+/* "DVS2": adds per-channel peaks, per-deck routes and ring counters (#333). The
+ * hook and enginex-dvsd ship in the same image; a reader drops other magics. */
+#define DVS_IPC_MAGIC              UINT32_C(0x44565332) /* "DVS2" */
 #define DVS_IPC_FLAG_CAPTURE_BOUND UINT16_C(1)
 #define DVS_IPC_SOCK_PATH          "/run/enginex-dvs.sock"
 #define DVS_IPC_MAX_FRAMES         512u
@@ -333,6 +473,11 @@ struct dvs_ipc_hdr {
     uint16_t flags;
     uint8_t  modes[4];
     uint16_t pair_peak[4];
+    uint16_t chan_peak[DVS_RT_MAX_CHANNELS];
+    uint8_t  route_left[4];   /* 1-based capture channel per deck, 0 = unknown */
+    uint8_t  route_right[4];
+    uint32_t dropped;         /* ring overruns since the hook loaded */
+    uint32_t dup_frames;      /* mmap frames skipped as already tapped */
 };
 
 #endif /* ENGINEX_DVS_RT_H */

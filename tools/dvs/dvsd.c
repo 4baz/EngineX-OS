@@ -99,11 +99,21 @@ static void read_capture_refusal(char *dst, size_t cap) {
     }
 }
 
+/* Capture-side telemetry carried in the DVS2 header (#333). */
+struct dvs_capture_tel {
+    uint16_t chan_peaks[DVS_RT_MAX_CHANNELS];
+    uint8_t route_left[4];  /* 1-based, 0 = not reported */
+    uint8_t route_right[4];
+    uint32_t dropped;
+    uint32_t dup_frames;
+};
+
 static void publish_status(const char *status_path,
                            uint64_t ts_ms,
                            uint32_t sample_rate,
                            int capture_bound,
                            const uint16_t pair_peaks[4],
+                           const struct dvs_capture_tel *tel,
                            const uint8_t modes[4],
                            const dvs_state_t states[4]) {
     char tmp[512];
@@ -122,11 +132,18 @@ static void publish_status(const char *status_path,
             capture_refused[0] ? ",\"captureRefused\":\"" : "",
             capture_refused[0] ? capture_refused : "");
     if (capture_refused[0]) fputc('"', fp);
-    fprintf(fp, ",\"capturePairs\":[%u,%u,%u,%u],\"decks\":[",
+    fprintf(fp, ",\"capturePairs\":[%u,%u,%u,%u]",
             pair_peaks ? pair_peaks[0] : 0u,
             pair_peaks ? pair_peaks[1] : 0u,
             pair_peaks ? pair_peaks[2] : 0u,
             pair_peaks ? pair_peaks[3] : 0u);
+    /* One peak per physical capture channel: shows which input a turntable
+     * actually reaches, even when its left and right land in different pairs. */
+    fputs(",\"captureChannels\":[", fp);
+    for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++)
+        fprintf(fp, "%s%u", c ? "," : "", tel ? (unsigned)tel->chan_peaks[c] : 0u);
+    fprintf(fp, "],\"ringDropped\":%u,\"mmapDupFrames\":%u,\"decks\":[",
+            tel ? (unsigned)tel->dropped : 0u, tel ? (unsigned)tel->dup_frames : 0u);
     for (int d = 0; d < 4; d++) {
         const dvs_state_t *st = &states[d];
         int active = modes[d] != 0 && st->active;
@@ -136,10 +153,21 @@ static void publish_status(const char *status_path,
         double pos = (active && isfinite(st->position_ms)) ? st->position_ms : -1.0;
         double db = (active && isfinite(st->signal_dbfs)) ? st->signal_dbfs : -120.0;
         double nms = (active && isfinite(st->needle_ms)) ? st->needle_ms : -1.0;
+        unsigned cl = tel ? tel->route_left[d] : 0u, cr = tel ? tel->route_right[d] : 0u;
+        int routed = cl >= 1u && cl <= DVS_RT_MAX_CHANNELS && cr >= 1u && cr <= DVS_RT_MAX_CHANNELS && cl != cr;
+        if (!routed) {
+            cl = (unsigned)d * 2u + 1u;
+            cr = cl + 1u;
+        }
+        /* "pair" names the physical stereo pair only when the route is one. */
+        int pair = (cl % 2u == 1u && cr == cl + 1u) ? (int)(cl + 1u) / 2 : 0;
+        unsigned peak = pair_peaks ? pair_peaks[d] : 0u;
+        if (routed) peak = tel->chan_peaks[cl - 1u] > tel->chan_peaks[cr - 1u] ? tel->chan_peaks[cl - 1u]
+                                                                           : tel->chan_peaks[cr - 1u];
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
                 "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,\"profile\":\"%s\","
-                "\"pair\":%d,\"pairPeak\":%u,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
+                "\"channels\":[%u,%u],\"pair\":%d,\"pairPeak\":%u,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f}",
                 d ? "," : "",
                 d + 1,
@@ -150,8 +178,8 @@ static void publish_status(const char *status_path,
                 (!active || st->stopped) ? "true" : "false",
                 (active && st->swapped_lr) ? "true" : "false",
                 prof,
-                d + 1,
-                pair_peaks ? pair_peaks[d] : 0u,
+                cl, cr, pair,
+                peak,
                 pitch, pos, db,
                 active ? (unsigned)st->needle_seq : 0u,
                 nms);
@@ -207,6 +235,7 @@ struct dvsd_ctx {
     uint32_t sample_rate;
     int capture_bound;
     uint16_t pair_peaks[4];
+    struct dvs_capture_tel tel;
     uint64_t last_pub_ms;
     int any_luts_used;
 };
@@ -232,7 +261,7 @@ static void ctx_reset_all(struct dvsd_ctx *ctx, const char *status_path, int fre
     ctx->capture_bound = 0;
     uint64_t now = mono_ms();
     publish_status(status_path, now, ctx->sample_rate ? ctx->sample_rate : 44100u,
-                   0, ctx->pair_peaks, ctx->cur_mode, ctx->states);
+                   0, ctx->pair_peaks, &ctx->tel, ctx->cur_mode, ctx->states);
     ctx->last_pub_ms = now;
 }
 
@@ -249,6 +278,19 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     if (memcmp(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks) != 0) {
         memcpy(ctx->pair_peaks, hdr->pair_peak, sizeof ctx->pair_peaks);
         urgent = 1;
+    }
+    struct dvs_capture_tel tel;
+    memcpy(tel.chan_peaks, hdr->chan_peak, sizeof tel.chan_peaks);
+    memcpy(tel.route_left, hdr->route_left, sizeof tel.route_left);
+    memcpy(tel.route_right, hdr->route_right, sizeof tel.route_right);
+    tel.dropped = hdr->dropped;
+    tel.dup_frames = hdr->dup_frames;
+    if (memcmp(&tel, &ctx->tel, sizeof tel) != 0) {
+        /* Routes and counters change rarely; peaks ride the regular publish. */
+        if (memcmp(tel.route_left, ctx->tel.route_left, sizeof tel.route_left) != 0 ||
+            memcmp(tel.route_right, ctx->tel.route_right, sizeof tel.route_right) != 0)
+            urgent = 1;
+        ctx->tel = tel;
     }
 
     int any_active = 0;
@@ -324,7 +366,7 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     uint64_t now = mono_ms();
     if (urgent || now - ctx->last_pub_ms >= 12u) {
         publish_status(status_path, now, rate, ctx->capture_bound, ctx->pair_peaks,
-                       ctx->cur_mode, ctx->states);
+                       &ctx->tel, ctx->cur_mode, ctx->states);
         ctx->last_pub_ms = now;
     }
 }
@@ -392,7 +434,7 @@ int main(int argc, char **argv) {
             uint64_t now = mono_ms();
             if (now - ctx.last_pub_ms >= 20u) {
                 publish_status(status_path, now, ctx.sample_rate ? ctx.sample_rate : 44100u,
-                               ctx.capture_bound, ctx.pair_peaks, ctx.cur_mode, ctx.states);
+                               ctx.capture_bound, ctx.pair_peaks, &ctx.tel, ctx.cur_mode, ctx.states);
                 ctx.last_pub_ms = now;
             }
             continue;
