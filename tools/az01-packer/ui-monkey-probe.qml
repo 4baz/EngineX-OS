@@ -431,6 +431,25 @@ Item {
         return out
     }
     function raw(list) { const out = []; for (let i = 0; i < (list ? list.length : 0); i++) out.push(String(list[i].display.label)); return out.join(",") }
+    // Every effect of both Beat FX units, the EngineX (PX) ones after stock's own (#518), with the unit's view open.
+    function fxUnits() { return (hasPack && root.scFxControllers ? root.scFxControllers : []).filter(function (c) { return c && c.scFxEnabled && c.scFxNames && c.scFxNames.length }) }
+    function fxSteps() {
+        for (let u = 1; u <= 2; u++) {
+            const p = pages.find(function (x) { return x.name === "djfx" + u }), unit = u - 1
+            if (!p || !hasPack) continue
+            qHome("fx" + u); qPage(p, "fx")
+            for (let i = 0; i < 40; i++) {
+                const n = i
+                add("fx", 1, function () { const c = fxUnits()[unit]; if (c && n < c.scFxNames.length) { c.scFxIndex = n; nextGap = 160 } })
+            }
+            add("fx done", 200, function () {
+                const c = fxUnits()[unit]
+                say("FX|" + (unit + 1) + "|" + (c ? c.scFxNames.length + " effects, last " + c.scFxNames[c.scFxNames.length - 1] + ", index " + c.scFxIndex : "no EngineX selector on this board"))
+                if (shots) shot("fx" + (unit + 1) + "-last")
+                if (c) c.scFxIndex = 0
+            })
+        }
+    }
     function swipeSteps() {
         const p = pages.find(function (x) { return x.name === "browse.demo" })
         if (!p) return
@@ -476,6 +495,7 @@ Item {
             }
         }
         trackInfoSteps()
+        fxSteps()
         swipeSteps()
         qHome("tour end")
         qAlive("tour end")
@@ -508,7 +528,8 @@ Item {
         else if (r < 81) { const up = rand() < 0.5; log("edge " + (up ? "up" : "down") + " " + x); qSwipe(x, up ? h - 3 : 3, x, up ? h * 0.3 : h * 0.7, 7) }
         else if (r < 89) { const n = (1 + irand(6)) * (rand() < 0.35 ? -1 : 1); log("turn " + n); for (let k = 0; k < Math.abs(n); k++) add("turn", 25, function () { turn(n > 0 ? 1 : -1) }) }
         else if (r < 98) { const b = pick(buttons); log("button " + b); add("button", 60, function () { fire(b) }) }
-        else if (r < 99) { const d = 1 + irand(decks), n = 1 + irand(4); log("load deck" + d + " uimk-" + n); add("load", 200, function () { load(d, n) }) }
+        else if (r < 98.5) { const u = irand(2), v = rand(); log("fx" + (u + 1) + " " + v.toFixed(2)); add("fx", 80, function () { const c = fxUnits()[u]; if (c) c.scFxIndex = Math.floor(v * c.scFxNames.length) }) }
+        else if (r < 99.3) { const d = 1 + irand(decks), n = 1 + irand(4); log("load deck" + d + " uimk-" + n); add("load", 200, function () { load(d, n) }) }
         else { const l = pick(languages); log("lang " + l); add("lang", 300, function () { setLang(l) }) }
     }
     function more() {

@@ -18,6 +18,7 @@ from pathlib import Path
 # Messages that only the sandbox or only the way the probe drives Engine causes. One line of reason each.
 KNOWN = [
     (r'^UIMK ', 'the probe itself'),
+    (r'^Cannot open /dev/rfkill for reading!$', 'no such device in the sandbox; EngineX starts Bluetooth on boards whose stock Engine does not'),
 ]
 KNOWN = [(re.compile(p), why) for p, why in KNOWN]
 SCRIPT = re.compile(r'qrc:/|file:///|TypeError|ReferenceError|SyntaxError|RangeError|Binding loop|is not (?:a function|defined|installed|a type)|'
