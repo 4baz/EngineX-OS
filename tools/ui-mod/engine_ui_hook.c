@@ -937,6 +937,8 @@ static int dvs_requested_modes[4];
 static uint32_t dvs_capture_pair_count;
 static char dvs_deck_refusal[4][96];
 static int dvs_worker_started;
+static struct dvs_rt_mmap_cursor dvs_mmap_cursor; /* Engine's capture thread only */
+static uint32_t dvs_mmap_epoch;
 
 #define DVS_CAPTURE_REFUSAL_PATH "/run/enginex-dvs-capture-refused"
 struct dvs_open_diag {
@@ -989,15 +991,48 @@ static void dvs_publish_deck_refusals(void) {
     dvs_diag_refusal_file(buf);
 }
 
+/* #333: which capture channels carry each deck's timecode on PRIME 4 / PRIME 4+.
+ * The r2 field test on a PRIME 4 showed CH4 timecode in the stream Deck 3 reads,
+ * so the contiguous Deck N -> pair N-1 layout is not confirmed on hardware. Until
+ * it is, this optional file lets a tester point a deck at the channels the Web
+ * Console's per-channel peaks show ("deck4=5,6", 1-based channels). */
+#define DVS_CHANNEL_MAP_PATH "/data/enginex/dvs-channel-map"
+static const char *dvs_channel_map_path = DVS_CHANNEL_MAP_PATH;
+
+static void dvs_load_channel_routes(const char *board_code, uint32_t routes[4]) {
+    for (unsigned d = 0u; d < 4u; d++) routes[d] = 0u;
+    if (!board_code || !dvs_rt_board_allows_route(board_code)) return;
+    FILE *f = fopen(dvs_channel_map_path, "r");
+    if (!f) return;
+    char line[96];
+    while (fgets(line, sizeof line, f)) {
+        unsigned deck = 0u, l = 0u, r = 0u;
+        if (dvs_rt_parse_channel_map_line(line, &deck, &l, &r)) routes[deck - 1u] = dvs_rt_route_encode(l, r);
+    }
+    fclose(f);
+}
+
 static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_pairs) {
     unsigned capacity = observed_pairs ? observed_pairs : dvs_board_pair_capacity(board_code);
     if (capacity > 4u) capacity = 4u;
+    uint32_t routes[4];
+    dvs_load_channel_routes(board_code, routes);
     uint32_t mask = 0u;
     for (unsigned d = 0u; d < 4u; d++) {
         dvs_deck_refusal[d][0] = '\0';
         int requested = dvs_requested_modes[d];
         unsigned pair = dvs_rt_capture_pair_for_board(board_code, d + 1u);
-        if (requested && (pair == DVS_RT_PAIR_INVALID || pair >= capacity)) {
+        unsigned ch_l = 0u, ch_r = 0u;
+        dvs_rt_route_channels(routes[d], d, &ch_l, &ch_r);
+        unsigned ch_hi = ch_l > ch_r ? ch_l : ch_r;
+        if (requested && routes[d] && pair != DVS_RT_PAIR_INVALID && ch_hi >= capacity * 2u) {
+            snprintf(dvs_deck_refusal[d], sizeof dvs_deck_refusal[d],
+                     "deck%u:channels%u,%u-unavailable(capture_channels=%u)", d + 1u,
+                     ch_l + 1u, ch_r + 1u, capacity * 2u);
+            __atomic_store_n(&dvs_deck_modes[d], 0, __ATOMIC_RELEASE);
+            continue;
+        }
+        if (requested && (pair == DVS_RT_PAIR_INVALID || (!routes[d] && pair >= capacity))) {
             snprintf(dvs_deck_refusal[d], sizeof dvs_deck_refusal[d],
                      "deck%u:pair%u-unavailable(capture_pairs=%u)", d + 1u,
                      pair == DVS_RT_PAIR_INVALID ? d + 1u : pair + 1u, capacity);
@@ -1007,6 +1042,8 @@ static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_
         __atomic_store_n(&dvs_deck_modes[d], requested, __ATOMIC_RELEASE);
         if (requested) mask |= UINT32_C(1) << d;
     }
+    /* Routes first: the RT tap reads them after it sees a deck's active bit. */
+    for (unsigned d = 0u; d < 4u; d++) __atomic_store_n(&dvs_ring.route[d], routes[d], __ATOMIC_RELEASE);
     __atomic_store_n(&dvs_ring.active_mask, mask, __ATOMIC_RELEASE);
     dvs_publish_deck_refusals();
 }
@@ -1044,15 +1081,16 @@ static void dvs_diag_close(void *pcm) {
 
 static unsigned dvs_required_capture_channels(void) {
     uint32_t mask = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_RELAXED);
-    unsigned max_pair = 0u;
-    int have = 0;
+    unsigned need = 2u;
     for (unsigned d = 0u; d < 4u; d++) {
-        if (mask & (UINT32_C(1) << d)) {
-            max_pair = d;
-            have = 1;
-        }
+        if (!(mask & (UINT32_C(1) << d))) continue;
+        unsigned l = 0u, r = 0u;
+        dvs_rt_route_channels(__atomic_load_n(&dvs_ring.route[d], __ATOMIC_RELAXED), d, &l, &r);
+        unsigned hi = (l > r ? l : r) + 1u;
+        hi = (hi + 1u) & ~1u; /* whole stereo frames */
+        if (hi > need) need = hi;
     }
-    return have ? (max_pair * 2u + 2u) : 2u;
+    return need;
 }
 
 static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsigned channels,
@@ -1085,7 +1123,16 @@ static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsig
             }
         }
         if (first) fprintf(stderr, "none");
-        fprintf(stderr, " need_channels=%u\n", need_channels);
+        fprintf(stderr, " need_channels=%u routes=", need_channels);
+        first = 1;
+        for (unsigned d = 0u; d < 4u; d++) {
+            if (!(mask & (UINT32_C(1) << d))) continue;
+            unsigned l = 0u, r = 0u;
+            dvs_rt_route_channels(__atomic_load_n(&dvs_ring.route[d], __ATOMIC_RELAXED), d, &l, &r);
+            fprintf(stderr, "%sdeck%u:%u,%u", first ? "" : ";", d + 1u, l + 1u, r + 1u);
+            first = 0;
+        }
+        fprintf(stderr, "%s\n", first ? "none" : "");
     } else {
         fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d refused reason=%s\n",
                 log_name, channels, format, rate, access, reason ? reason : "unknown");
@@ -1697,9 +1744,25 @@ int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsi
             (unsigned long)(uint32_t)*frames == *frames) {
             unsigned char *mbuf = (unsigned char *)(uintptr_t)da[0].addr + da[0].first / 8u +
                                   (size_t)*offset * dvs_info.frame_bytes;
-            int muted = dvs_rt_capture_tap_and_mute(&dvs_ring, mbuf, (uint32_t)*frames,
+            /* #333: tap each frame once. Frames a previous begin already tapped
+             * (and muted) are still uncommitted; feeding them again repeated the
+             * timeline and inserted silence into the decoder. */
+            uint32_t epoch = __atomic_load_n(&dvs_capture_epoch, __ATOMIC_ACQUIRE);
+            if (epoch != dvs_mmap_epoch) {
+                dvs_rt_mmap_forget(&dvs_mmap_cursor);
+                dvs_mmap_epoch = epoch;
+            }
+            unsigned long skip = dvs_rt_mmap_begin_skip(&dvs_mmap_cursor, (uintptr_t)pcm, *offset, *frames);
+            int muted;
+            if (skip) __atomic_fetch_add(&dvs_ring.dup_frames, (uint32_t)skip, __ATOMIC_RELAXED);
+            if (skip < *frames) {
+                muted = dvs_rt_capture_tap_and_mute(&dvs_ring, mbuf + (size_t)skip * dvs_info.frame_bytes,
+                                                    (uint32_t)(*frames - skip),
                                                     dvs_info.format, dvs_info.channels,
                                                     dvs_info.frame_bytes, dvs_info.rate);
+            } else {
+                muted = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) != 0u;
+            }
             dvs_pcm_leave_capture();
             if (muted) return rc;
         } else {
@@ -1732,6 +1795,10 @@ long snd_pcm_mmap_commit(void *pcm, unsigned long offset, unsigned long frames) 
     if (!real) real = (alsa_mmap_commit_fn)next_symbol(&alsa_mmap_commit_cache, "snd_pcm_mmap_commit");
     if (!real) return -ENOSYS;
     long rc = real(pcm, offset, frames);
+    if (dvs_mmap_cursor.pcm == (uintptr_t)pcm) {
+        if (rc < 0) dvs_rt_mmap_forget(&dvs_mmap_cursor);
+        else dvs_rt_mmap_commit(&dvs_mmap_cursor, (uintptr_t)pcm, offset, (unsigned long)rc);
+    }
     if (rc < 0) {
         if (pcm == alsa_mmap_pending.pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
         return rc;
@@ -3626,6 +3693,25 @@ static int dvs_ipc_send_all(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+/* Fill everything in a DVS2 header except frames (#333 telemetry). */
+static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, const uint8_t want[4],
+                             const uint16_t pair_peaks[4], const uint16_t chan_peaks[DVS_RT_MAX_CHANNELS]) {
+    h->magic = DVS_IPC_MAGIC;
+    h->rate = rate;
+    h->flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
+    memcpy(h->modes, want, 4);
+    memcpy(h->pair_peak, pair_peaks, sizeof h->pair_peak);
+    memcpy(h->chan_peak, chan_peaks, sizeof h->chan_peak);
+    for (unsigned d = 0u; d < 4u; d++) {
+        unsigned l = 0u, r = 0u;
+        dvs_rt_route_channels(__atomic_load_n(&dvs_ring.route[d], __ATOMIC_ACQUIRE), d, &l, &r);
+        h->route_left[d] = (uint8_t)(l + 1u);
+        h->route_right[d] = (uint8_t)(r + 1u);
+    }
+    h->dropped = __atomic_load_n(&dvs_ring.dropped, __ATOMIC_RELAXED);
+    h->dup_frames = __atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED);
+}
+
 static void *dvs_worker_thread(void *arg) {
     (void)arg;
     prctl(PR_SET_NAME, "enginex-dvs-tx", 0, 0, 0);
@@ -3640,6 +3726,7 @@ static void *dvs_worker_thread(void *arg) {
     int prev_bound = -1;
     unsigned int cur_rate = 44100u;
     uint16_t last_pair_peaks[4] = {0, 0, 0, 0};
+    uint16_t last_chan_peaks[DVS_RT_MAX_CHANNELS] = {0};
 
     struct {
         struct dvs_ipc_hdr hdr;
@@ -3665,12 +3752,8 @@ static void *dvs_worker_thread(void *arg) {
         if (!any_active) {
             if (mode_changed && sock_fd >= 0) {
                 memset(&pkt.hdr, 0, sizeof pkt.hdr);
-                pkt.hdr.magic = DVS_IPC_MAGIC;
-                pkt.hdr.rate = cur_rate;
+                dvs_fill_ipc_hdr(&pkt.hdr, cur_rate, bound, want, last_pair_peaks, last_chan_peaks);
                 pkt.hdr.frames = 0;
-                pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
-                memcpy(pkt.hdr.modes, want, 4);
-                memcpy(pkt.hdr.pair_peak, last_pair_peaks, sizeof pkt.hdr.pair_peak);
                 (void)dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr);
             }
             if (sock_fd >= 0) {
@@ -3680,7 +3763,7 @@ static void *dvs_worker_thread(void *arg) {
             memcpy(prev_modes, want, 4);
             prev_bound = bound;
             uint32_t nf = 0, r = 0;
-            while (dvs_rt_pop_with_streams(&dvs_ring, pkt.pcm, &nf, &r, last_pair_peaks)) {}
+            while (dvs_rt_pop_with_channels(&dvs_ring, pkt.pcm, &nf, &r, last_pair_peaks, last_chan_peaks)) {}
             usleep(50000);
             continue;
         }
@@ -3697,18 +3780,16 @@ static void *dvs_worker_thread(void *arg) {
         int got_any = 0;
         uint32_t nf = 0, blk_rate = 0;
         uint16_t pair_peaks[4] = {0, 0, 0, 0};
-        while (dvs_rt_pop_with_streams(&dvs_ring, pkt.pcm, &nf, &blk_rate, pair_peaks)) {
+        uint16_t chan_peaks[DVS_RT_MAX_CHANNELS] = {0};
+        while (dvs_rt_pop_with_channels(&dvs_ring, pkt.pcm, &nf, &blk_rate, pair_peaks, chan_peaks)) {
             got_any = 1;
             memcpy(last_pair_peaks, pair_peaks, sizeof last_pair_peaks);
+            memcpy(last_chan_peaks, chan_peaks, sizeof last_chan_peaks);
             if (blk_rate >= 8000u && blk_rate <= 192000u) cur_rate = blk_rate;
             if (nf > DVS_IPC_MAX_FRAMES) nf = DVS_IPC_MAX_FRAMES;
             if (sock_fd >= 0) {
-                pkt.hdr.magic = DVS_IPC_MAGIC;
-                pkt.hdr.rate = cur_rate;
+                dvs_fill_ipc_hdr(&pkt.hdr, cur_rate, bound, want, pair_peaks, chan_peaks);
                 pkt.hdr.frames = (uint16_t)nf;
-                pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
-                memcpy(pkt.hdr.modes, want, 4);
-                memcpy(pkt.hdr.pair_peak, pair_peaks, sizeof pkt.hdr.pair_peak);
                 int send_ok = dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr);
                 for (unsigned p = 0u; send_ok == 0 && p < 4u; p++) {
                     send_ok = dvs_ipc_send_all(sock_fd, pkt.pcm[p],
@@ -3728,12 +3809,8 @@ static void *dvs_worker_thread(void *arg) {
         }
 
         if (sock_fd >= 0 && (mode_changed || bound != prev_bound || now_ms - last_hb_ms >= 100ULL)) {
-            pkt.hdr.magic = DVS_IPC_MAGIC;
-            pkt.hdr.rate = cur_rate;
+            dvs_fill_ipc_hdr(&pkt.hdr, cur_rate, bound, want, last_pair_peaks, last_chan_peaks);
             pkt.hdr.frames = 0;
-            pkt.hdr.flags = bound ? DVS_IPC_FLAG_CAPTURE_BOUND : 0u;
-            memcpy(pkt.hdr.modes, want, 4);
-            memcpy(pkt.hdr.pair_peak, last_pair_peaks, sizeof pkt.hdr.pair_peak);
             if (dvs_ipc_send_all(sock_fd, &pkt.hdr, sizeof pkt.hdr) != 0) {
                 close(sock_fd);
                 sock_fd = -1;
