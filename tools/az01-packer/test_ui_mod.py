@@ -3397,7 +3397,7 @@ assert.strictEqual(vfx.enabled, false);
 
     def test_led_brightness_rgb_and_single_color_passthrough(self):
         self.assertIn('text: "Pad LED Brightness"', bp.LED_ENTRY)
-        self.assertIn('readonly property var ids: [100, 80, 60, 40, 20]', bp.LED_ENTRY)
+        self.assertIn('readonly property var ids: [20, 40, 60, 80, 100]', bp.LED_ENTRY)
         self.assertIn('root.scCall("ledBrightness=" + ids[index])', bp.LED_ENTRY)
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
         self.assertIn(["Pad LED Brightness", "打击垫亮度", "打擊墊亮度", "Brillo LED de pads"], rows)
@@ -28238,6 +28238,43 @@ class EngineXStepperSettingsTest(unittest.TestCase):
                 self.assertIn("scEngineXStepper: true", body, label)
                 self.assertIn(write, body, label)
                 self.assertRegex(body, r"values\s*:")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to press the stepper's buttons")
+    def test_pad_led_brightness_plus_brightens_minus_dims_and_both_stop(self):
+        # #475 (SC LIVE 4): "+" dimmed the pads, "-" brightened them, and both jumped to the other end at 100 % and 20 %. Runs the
+        # row's own expressions and the pack's own `wrap` rule through QtQuick.Controls SpinBox's step.
+        rel = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"
+        entry = "\n".join(new for _, new in bp.edits(False)[rel])
+        wrap = re.search(r"^ *wrap: (.+)$", entry, re.M).group(1)
+        row = {}
+        for name in ("ids", "values", "currentValue", "onSelected", "scStopAtEnds"):
+            found = re.search(rf"^\s*(?:readonly property var )?{name}: (.+)$", bp.LED_ENTRY, re.M)
+            row[name] = found.group(1) if found else "false"
+        script = r"""
+const assert = require('node:assert/strict');
+const row = %s, wrapRule = %s;
+const calls = [];
+const root = { scLedBrightness: 60, scCall(q) { calls.push(q); this.scLedBrightness = parseInt(q.split('=')[1]) } };
+const ids = eval(row.ids), values = eval(row.values);
+const wraps = new Function('entry', 'return ' + wrapRule)({ scStopAtEnds: eval(row.scStopAtEnds) });
+const shown = () => new Function('ids', 'values', 'root', 'return ' + row.currentValue)(ids, values, root);
+const selected = new Function('ids', 'root', 'return ' + row.onSelected)(ids, root);
+function press(step) {
+    const at = values.indexOf(shown()), last = values.length - 1;
+    let to = at + step;
+    if (to < 0 || to > last) to = wraps ? (to < 0 ? last : 0) : at;
+    if (to !== at) selected(to); // SpinBox emits valueModified only for a change
+    return shown();
+}
+const walk = (step, n) => Array.from({ length: n }, () => press(step));
+assert.deepEqual(walk(1, 4), ['80%%', '100%%', '100%%', '100%%'], '+ brightens and stops at 100 %%');
+assert.deepEqual(walk(-1, 6), ['80%%', '60%%', '40%%', '20%%', '20%%', '20%%'], '- dims and stops at 20 %%');
+assert.equal(calls.length, 6, 'a press at an end sends no setting: ' + calls);
+root.scLedBrightness = 50; // the setting accepts 20 to 100; one that is not a choice reads as before
+assert.equal(shown(), '100%%');
+""" % (json.dumps(row), json.dumps(wrap))
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_stepper_wraps_and_preserves_each_choice_index(self):
         # This is the same index rule used by the Color FX tile: every choice is
