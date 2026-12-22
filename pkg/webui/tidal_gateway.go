@@ -189,6 +189,7 @@ type tidalGateway struct {
 	slotLoads        map[int64]bool  // whose track a load got: true for TIDAL's
 	slotLoadSeen     map[int64]int64
 	listedNow        map[int64]struct{} // numbers below idFirst the gateway listed in this run
+	loadRows         loadRows           // which row a load is of (old_numbers.go)
 	lists            map[string]playlistRef
 	albums           map[int64]albumRef
 	albumIDs         map[string]int64
@@ -371,7 +372,10 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 			retiredWebDAV = true
 			continue
 		}
-		g.tracks[r.ID], g.ids[refKey(ref)] = ref, r.ID
+		g.tracks[r.ID] = ref
+		if r.ID >= idFirst || g.ids[refKey(ref)] < idFirst { // a song that has a new number keeps it (newNumber)
+			g.ids[refKey(ref)] = r.ID
+		}
 		g.seq++
 		g.trackSeen[r.ID] = g.seq
 	}
@@ -631,6 +635,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	s.registerAppleMusicHelper(g.mux, "/v1/enginex/applemusic")
 	g.mux.HandleFunc("GET /v1/enginex/ui", s.uiStatus)
 	g.mux.HandleFunc("POST /v1/enginex/ui-busy", s.handleUIBusy)
+	g.mux.HandleFunc("POST /v1/enginex/load-row", g.handleLoadRow)
 	g.mux.HandleFunc("POST /v1/enginex/mic-fx/tempo", s.micFXTempo)
 	g.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
 	g.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
@@ -1190,7 +1195,8 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// unpaired TIDAL browser (#269), and a paired one plays TIDAL's track under a number both have when TIDAL listed it.
 		toTidal := tidalOpen
 		if id, load := trackRequest(r.Method, clean); load {
-			if clean == "/v1/tracks/"+strconv.FormatInt(id, 10) {
+			start := clean == "/v1/tracks/"+strconv.FormatInt(id, 10)
+			if start {
 				w = &trackInfoWriter{ResponseWriter: w, row: func() any { return g.libraryTrack(r.Context(), id) }}
 			}
 			ref, own := g.ownRow(id)
@@ -1198,7 +1204,7 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fail(w, 404, errors.New("list notice is not audio"))
 				return
 			}
-			own, err := g.settleRow(r.Context(), id, tidalOpen)
+			number, own, err := g.settleRow(r.Context(), id, tidalOpen, start)
 			log.Printf("stream-sync: load track=%d scope=%s step=request local=%t", id, v.Scope, own)
 			toTidal = !own && (tidalOpen || g.hasRealAuth())
 			if a := g.realAuth(); err == nil && toTidal && !tidalOpen && isSyntheticTidalToken(a.AccessToken) {
@@ -1211,6 +1217,9 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if own || toTidal {
 				g.noteLoad(id, toTidal)
+			}
+			if start {
+				clean = "/v1/tracks/" + strconv.FormatInt(number, 10)
 			}
 		}
 		if toTidal {
@@ -1566,8 +1575,9 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 	g.seq++
 	g.trackSeen[id] = g.seq
 	evict(g.trackSeen, maxTracks, func(id int64) {
-		r := g.tracks[id]
-		delete(g.ids, refKey(r))
+		if k := refKey(g.tracks[id]); g.ids[k] == id {
+			delete(g.ids, k)
+		}
 		delete(g.tracks, id)
 	})
 	return id
@@ -3623,7 +3633,7 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 // playback keeps using stream.
 func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 	if id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64); err == nil && !g.tidalSignedIn() { // with a TIDAL login the row was told apart by its title (rowOfTidalSlot)
-		if _, err := g.settleRow(r.Context(), id, false); errors.Is(err, errAnotherPlayer) {
+		if _, _, err := g.settleRow(r.Context(), id, false, false); errors.Is(err, errAnotherPlayer) {
 			g.failTidalLoad(w, err)
 			return
 		}
