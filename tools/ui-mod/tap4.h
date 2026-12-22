@@ -119,10 +119,11 @@ static inline uint32_t sc_tap4_snap_rate(double measured) {
     return 0u;
 }
 
-/* Maps `bytes` of a RAM-disk file for reading and writing. The space is reserved first: ftruncate alone gives a file of
- * holes, and on a full RAM disk the first touch of a hole ends the process with SIGBUS. NULL: no space, nothing mapped. */
+/* Maps `bytes` of a RAM-disk file for reading and writing. The space is reserved, never only sized: ftruncate gives a file
+ * of holes, and on a full RAM disk the first touch of a hole ends the process with SIGBUS. NULL: no space, nothing mapped,
+ * and the file is as short as it was: another process that maps it by its size (the USB mixer Mod) leaves it alone. */
 static inline void *sc_shm_map(int fd, size_t bytes) {
-    int rc = ftruncate(fd, (off_t)bytes) != 0 ? errno : posix_fallocate(fd, 0, (off_t)bytes);
+    int rc = posix_fallocate(fd, 0, (off_t)bytes);
     if (rc) {
         errno = rc;
         return NULL;
