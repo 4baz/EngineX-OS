@@ -1319,7 +1319,11 @@ func spotifySearchRecording(ctx context.Context, search func(context.Context, st
 		}
 		found = unknown
 	}
-	return deemixclient.MatchNearby(source, found, neteaseMatchToleranceMS)
+	tolerance := int64(neteaseMatchToleranceMS)
+	if source.Provider == officialProvider {
+		tolerance = officialMatchToleranceMS
+	}
+	return deemixclient.MatchNearby(source, found, tolerance)
 }
 
 // soundCloudSearch is "artist title" as the other services' search wants it.

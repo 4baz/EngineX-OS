@@ -22,6 +22,9 @@ import (
 // The track's ID is "<service>-<id at that service>" ("tidal-77640617"), so it never meets a gateway row of the same number.
 const officialProvider = "official"
 
+// officialMatchToleranceMS is how far a match's length may be from the row's: the deck swaps the match in for the track it shows.
+const officialMatchToleranceMS = 2000
+
 var officialURI = regexp.MustCompile(`^(?i:streaming)://([A-Za-z0-9 ]{1,32})/(?i:Track)/([A-Za-z0-9._]{1,128})$`)
 
 // officialTrackID is the ID of the track Engine names by uri ("streaming://AppleMusic/Track/1440818588").

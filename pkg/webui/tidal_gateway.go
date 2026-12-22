@@ -3413,7 +3413,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	}
 	// These providers can deliver different codecs regardless of the quality setting.
 	switch ref.track.Provider {
-	case providers.GoogleDrive, providers.OneDrive, "soundcloud", "beatport", "webdav", "subsonic", "plex", "smb", peerWebDAVProvider, peerSMBProvider:
+	case providers.GoogleDrive, providers.OneDrive, officialProvider, "soundcloud", "beatport", "webdav", "subsonic", "plex", "smb", peerWebDAVProvider, peerSMBProvider:
 	default:
 		if !j.Lossy() {
 			return true
@@ -3607,8 +3607,8 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 	if v := g.sessionByID(ref.session); v != nil && v.Provider != "" {
 		stemsScope = v.Provider
 	}
-	if stemsScope == "" {
-		stemsScope = g.s.scope()
+	if stemsScope == "" || stemsScope == officialProvider {
+		stemsScope = g.s.scope() // an official track (#513) has no list of its own: the list the DJ sees
 	}
 	if err = g.s.addStemmedAt(stemsScope, stemmedTrack{Track: ref.track, Session: ref.session, Guest: ref.guest, Path: p}, ref.gen); err != nil {
 		status := http.StatusInternalServerError
