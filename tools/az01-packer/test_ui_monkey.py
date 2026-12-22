@@ -118,6 +118,11 @@ class Text(unittest.TestCase):
         self.assertEqual(got, ["ENGLISH zh-Hans.settings.0.0: Output Resampler", "CUT zh-Hans.settings.0.0: 很长的一行",
                                "CUT zh-Hans.settings.0.0: 切掉的一行", "OVERLAP zh-Hans.settings.0.0: 左边 <> 右边"])
 
+    def test_layers_over_the_deck_view_are_no_overlap(self):
+        for page in ("browse.search.0", "deck.trackinfo.0", "sources.0", "main.0"):
+            with self.subTest(page=page):
+                self.assertEqual(umr.text_review(self.rows("en.%s|10|10|100|20|100|0|Under" % page, "en.%s|10|10|100|20|100|0|Over" % page)), [])
+
     def test_lines_next_to_each_other_are_not_an_overlap(self):
         self.assertEqual(umr.text_review(self.rows("en.cc.0|10|10|100|20|100|0|One", "en.cc.0|10|30|100|20|100|0|Two",
                                                    "en.cc.0|112|10|100|20|100|0|Three")), [])

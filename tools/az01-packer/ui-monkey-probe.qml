@@ -578,50 +578,20 @@ Item {
         add("dump " + where, 30, function () { dumpText(where) })
         add("shot " + where, 400, function () { shot(where) })
     }
+    // Steps added by a running step go in front of the ones already queued, so a page takes only the steps it needs.
+    function next(fill) { const rest = queue; queue = []; fill(); queue = queue.concat(rest) }
+    function down(name, n) { // the next screenful, while there is one
+        const f = flick()
+        if (n >= 14 || !f || f.contentHeight <= f.height || f.contentY >= f.contentHeight - f.height - 2) return
+        next(function () {
+            add("down", 100, function () { f.contentY = Math.min(f.contentHeight - f.height, f.contentY + f.height * 0.85) })
+            qScreen(name + "." + n)
+            add("more", 10, function () { down(name, n + 1) })
+        })
+    }
     function qWholePage(name) { // screen by screen to the end
         qScreen(name + ".0")
-        let more = false
-        for (let i = 1; i < 14; i++) {
-            const n = i
-            add("down", 350, function () {
-                const f = flick()
-                more = !!f && f.contentY < f.contentHeight - f.height - 2 && f.contentHeight > f.height
-                if (more) f.contentY = Math.min(f.contentHeight - f.height, f.contentY + f.height * 0.85)
-            })
-            add("dump " + n, 30, function () { if (more) dumpText(name + "." + n) })
-            add("shot " + n, 100, function () { if (more) shot(name + "." + n) })
-        }
-    }
-    function choiceRows() { // EngineX's rows that open a list of choices
-        const out = []
-        const f = flick()
-        if (f) scan(f, function (x) { if (x.values !== undefined && x.currentValue !== undefined && typeof x.text === "string" && x.text && (x.ids !== undefined || /^EngineX_/.test(x.objectName))) out.push(x) })
-        out.sort(function (a, b) { return a.mapToItem(f.contentItem, 0, 0).y - b.mapToItem(f.contentItem, 0, 0).y })
-        return out
-    }
-    function qChoices(p, label) { // open each of them, as a finger does
-        for (let i = 0; i < 16; i++) {
-            const n = i
-            let row = null, x = 0, y = 0
-            add("choice " + n, 450, function () {
-                row = choiceRows()[n] || null
-                const f = flick()
-                if (row && f) f.contentY = Math.max(0, Math.min(f.contentHeight - f.height, row.mapToItem(f.contentItem, 0, 0).y - f.height / 3))
-            })
-            add("tap", 60, function () {
-                if (!row) return
-                const q = row.mapToItem(area, row.width * 0.85, row.height / 2)
-                x = q.x; y = q.y; press(area, x, y)
-            })
-            add("lift", 700, function () { if (row) release(area, x, y) })
-            add("choices", 30, function () {
-                if (!row) return
-                dumpText(label + "." + p.name + ".choice" + n)
-                shot(label + "." + p.name + ".choice" + n)
-            })
-            add("close", 500, function () { if (row) { setState("/GUI/CloseDialogs", true); ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0) } })
-            add("page again", 700, function () { if (row && !PlanckGUI.views.controlCenter.isOpen) p.open() })
-        }
+        add("more", 10, function () { down(name, 1) })
     }
     // The dialogs EngineX puts up itself, by the functions that put them up.
     readonly property var textDialogs: [
@@ -642,10 +612,10 @@ Item {
             for (const p of want) {
                 qHome(lang + "." + p.name)
                 qPage(p, lang)
-                if (/^(cc|layout|profile|settings)/.test(p.name)) {
-                    qWholePage(lang + "." + p.name)
-                    qChoices(p, lang)
-                } else qScreen(lang + "." + p.name + ".0")
+                // A row's choices are all on the row, so the page shows them; a finger on one would change the setting (the
+                // Language row switched the rest of the run to Spanish).
+                if (/^(cc|layout|profile|settings)/.test(p.name)) qWholePage(lang + "." + p.name)
+                else qScreen(lang + "." + p.name + ".0")
             }
             for (const d of textDialogs) {
                 const name = d[0], open = d[1]
