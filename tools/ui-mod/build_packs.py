@@ -7195,6 +7195,19 @@ SERVICES_MAIN = """
 		scArtMisses = misses
 		scArtMissGen = (scArtMissGen + 1) & 0xffffff
 		if (scArtGatewayGen < 0) scRowArtCheck()
+		scArtLate.left = 2
+		scArtLate.restart()
+	}
+	// A cover that took longer than the gateway lets a row wait (a second and a half) is there a little later: two looks at its count.
+	Timer {
+		id: scArtLate
+		property int left: 0
+		interval: 2500
+		onTriggered: {
+			scArtCheckedAt = 0
+			scRowArtCheck()
+			if (--left > 0) restart()
+		}
 	}
 	function scRowArtCheck() {
 		const now = Date.now()

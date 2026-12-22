@@ -224,6 +224,7 @@ type tidalGateway struct {
 	artGen        atomic.Int64
 	artMu         sync.Mutex
 	artCache      map[string][]byte
+	artUnderWay   map[string]*artFetch // covers on their way to a row, by address (artSoon)
 	artAge        []string
 	artCacheBytes int
 	warming       atomic.Bool // a prewarmArt run is going
@@ -1621,7 +1622,7 @@ func (g *tidalGateway) art(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g.mu.Unlock()
-	data := g.artBytes(r.Context(), address)
+	data := g.artSoon(r.Context(), address)
 	if data == nil {
 		http.NotFound(w, r)
 		return
@@ -1648,6 +1649,64 @@ var artClient = func() *http.Client {
 	t.MaxIdleConnsPerHost = 8
 	return &http.Client{Timeout: 6 * time.Second, Transport: t, CheckRedirect: providers.CheckRedirect(false, nil)}
 }()
+
+// artLate is how long a row waits for its cover. The screen loads eight pictures at a time, those of the shadow decks among them, and a slow
+// cover server held all eight places, six seconds each.
+var artLate = 1500 * time.Millisecond
+
+type artFetch struct {
+	done chan struct{}
+	data []byte
+	late bool // a row was told there is none (404)
+}
+
+// artSoon is artBytes for a row on screen: a cover that takes longer than artLate goes on being fetched, once however many rows ask, and
+// moves artGen when it has come, so the rows that were told there is none ask again.
+func (g *tidalGateway) artSoon(ctx context.Context, address string) []byte {
+	if address == "" {
+		return nil
+	}
+	g.artMu.Lock()
+	data, f := g.artCache[address], g.artUnderWay[address]
+	if data == nil && f == nil {
+		f = &artFetch{done: make(chan struct{})}
+		if g.artUnderWay == nil {
+			g.artUnderWay = map[string]*artFetch{}
+		}
+		g.artUnderWay[address] = f
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			data := g.artBytes(ctx, address)
+			g.artMu.Lock()
+			f.data = data
+			delete(g.artUnderWay, address)
+			late := f.late && data != nil
+			g.artMu.Unlock()
+			close(f.done)
+			if late {
+				g.artGen.Add(1)
+			}
+		}()
+	}
+	g.artMu.Unlock()
+	if data != nil {
+		return data
+	}
+	t := time.NewTimer(artLate)
+	defer t.Stop()
+	select {
+	case <-f.done:
+		return f.data
+	case <-ctx.Done():
+		return nil
+	case <-t.C:
+	}
+	g.artMu.Lock()
+	defer g.artMu.Unlock()
+	f.late = true
+	return f.data // it may have come in this moment
+}
 
 // artBytes is the cover at address (https, the configured NAS's own origin, or a
 // rekordbox computer's), from memory or fetched; nil on any failure.
