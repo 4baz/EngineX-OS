@@ -17,6 +17,13 @@ separate NetEase/Spotify/Deezer sources and removal of the improper-eject prompt
 > per-channel Color FX (Sweep FX knob), PRIME 4 Beat FX selection, and native
 > Transition FX. Legacy `hifi_output=1` entries in `settings.conf` are silently ignored.
 
+> **Memory of the hook**: Engine locks every mapping of its process, so a static table costs
+> its whole size on every deck from the start, used or not. A table that only a feature needs
+> is a pointer: a normal thread fills it with `sc_mem_take()` (`hook_mem.h`) when the feature is
+> first used and publishes it to the audio thread afterwards. `build.sh` refuses a hook with
+> more than 1 MiB of static memory and names the largest tables; threads of the hook start with
+> `start_thread()`, which gives them a 256 KiB stack.
+
     python3 build_packs.py --qrc <extracted qrc> --out out/ui-packs
     # unpack out/ui-packs.tar.gz into /data/enginex/ui on the deck
 

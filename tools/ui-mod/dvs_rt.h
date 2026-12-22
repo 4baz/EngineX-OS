@@ -60,7 +60,7 @@ struct dvs_rt_slot {
 };
 
 struct dvs_rt_ring {
-    struct dvs_rt_slot slots[DVS_RT_SLOTS];
+    struct dvs_rt_slot *slots; /* DVS_RT_SLOTS, the owner sets it before active_mask names a deck */
     uint32_t head;         /* producer advances (release) */
     uint32_t tail;         /* consumer advances (release) */
     uint32_t dropped;      /* overrun count (relaxed) */
@@ -318,7 +318,7 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
             uint32_t head = __atomic_load_n(&ring->head, __ATOMIC_RELAXED);
             uint32_t tail = __atomic_load_n(&ring->tail, __ATOMIC_ACQUIRE);
             struct dvs_rt_slot *slot = NULL;
-            if ((uint32_t)(head - tail) < DVS_RT_SLOTS) {
+            if (ring->slots && (uint32_t)(head - tail) < DVS_RT_SLOTS) {
                 slot = &ring->slots[head & (DVS_RT_SLOTS - 1u)];
                 slot->at = ring->captured;
                 slot->frames = chunk;

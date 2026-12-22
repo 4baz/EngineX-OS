@@ -33,6 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "sql_match.h"
+#include "hook_mem.h"
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
@@ -118,7 +119,7 @@ static pthread_mutex_t sc_rbb_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t sc_rbb_gen_seq;
 static uint64_t sc_rbb_lru_seq;
 static struct sc_rbb_drive sc_rbb_tbl[SC_RBB_MAX_DRIVES];
-static struct sc_rbb_cache_entry sc_rbb_cache[SC_RBB_CACHE_CAP];
+static struct sc_rbb_cache_entry *sc_rbb_cache; /* SC_RBB_CACHE_CAP (0.8 MB), taken for the first overview; under sc_rbb_mu */
 static __thread int sc_rbb_in_hook;
 
 __attribute__((unused)) static inline void sc_rbb_bump_thr_epoch(void) {
@@ -1041,7 +1042,7 @@ static int sc_rbb_fetch_overview(int slot, uint64_t expected_gen, int64_t track_
     uint64_t gen = d->gen;
     time_t now = sc_rbb_mono_sec();
     if (!now) now = 1;
-    for (int i = 0; i < SC_RBB_CACHE_CAP; i++) {
+    for (int i = 0; sc_rbb_cache && i < SC_RBB_CACHE_CAP; i++) {
         if (sc_rbb_cache[i].state != 0 && sc_rbb_cache[i].drive_gen == gen &&
             sc_rbb_cache[i].track_id == track_id) {
             if (sc_rbb_cache[i].state == 2 && now >= sc_rbb_cache[i].neg_until) {
@@ -1083,7 +1084,15 @@ static int sc_rbb_fetch_overview(int slot, uint64_t expected_gen, int64_t track_
 
     time_t ins_now = sc_rbb_mono_sec();
     if (!ins_now) ins_now = 1;
+    static int said;
     pthread_mutex_lock(&sc_rbb_mu);
+    if (!sc_rbb_cache) sc_rbb_cache = (struct sc_rbb_cache_entry *)sc_mem_take(SC_RBB_CACHE_CAP * sizeof *sc_rbb_cache, "the rekordbox overview cache", &said);
+    if (!sc_rbb_cache) { /* the row is drawn all the same, and built again the next time */
+        pthread_mutex_unlock(&sc_rbb_mu);
+        if (ok) memcpy(dst, built, SC_RBB_BLOB_LEN);
+        free(scratch);
+        return ok;
+    }
     int victim = 0, empty = -1, existing = -1;
     uint64_t min_tick = UINT64_MAX;
     for (int i = 0; i < SC_RBB_CACHE_CAP; i++) {

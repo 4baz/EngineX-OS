@@ -126,6 +126,7 @@ int main(void)
     resident(&phono_st, sizeof phono_st);
     resident(phono_in, sizeof phono_in);
     resident(phono_out, sizeof phono_out);
+    if (!sc_tap_memory(&tap)) return 1; /* the drain thread takes the ring before it switches the tap on */
     tap.on = 1;
     tap4.armed = 1;
     for (unsigned i = 0; i < MAX_FRAMES * 2u; i++) capture_samples[i] = (i & 1u) ? -100000000 : 100000000;
@@ -201,6 +202,8 @@ int main(void)
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {
+        static struct dvs_rt_slot dvs_budget_slots[DVS_RT_SLOTS]; /* the hook takes them when DVS is switched on */
+        dvs_budget_ring.slots = dvs_budget_slots;
         /* Every pair carries a turning record (1 kHz at 48 kHz): the motion tracker does its full work on each sample. */
         static uint32_t tone[48][2];
         static double speeds[4][512];

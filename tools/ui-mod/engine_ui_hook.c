@@ -112,7 +112,9 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #define A32_ONLY
 #endif
 
+#ifndef UI_ROOT
 #define UI_ROOT "/data/enginex/ui"
+#endif
 #ifndef SHADOW_POSITION_FEED_PATH
 #define SHADOW_POSITION_FEED_PATH "/run/enginex/shadow-position"
 #endif
@@ -943,7 +945,7 @@ static void alsa_pcm_record_capture(void *pcm, const char *name, unsigned rate, 
  * preserving live_capture_push's Master Recording invariants across all boards. */
 static void start_dvs_worker_once(void);
 
-static struct dvs_rt_ring dvs_ring; /* .bss (~66 KiB), zero-cost in .so file */
+static struct dvs_rt_ring dvs_ring; /* its blocks (260 KB) are taken when a deck is first set to DVS */
 static uintptr_t dvs_capture_pcm;
 static uint32_t dvs_capture_meta;
 static uint32_t dvs_capture_epoch = 1u;
@@ -1060,6 +1062,13 @@ static void dvs_pairs_publish(void) {
     for (unsigned d = 0u; d < 4u; d++) __atomic_store_n(&dvs_ring.pair[d], dvs_pair_now[d], __ATOMIC_RELEASE);
 }
 
+/* Settings and capture-open threads, under dvs_pair_mu, before a deck is published in active_mask. 0: no memory, DVS stays off. */
+static int dvs_ring_memory(void) {
+    static int said;
+    if (!dvs_ring.slots) dvs_ring.slots = sc_mem_take(DVS_RT_SLOTS * sizeof *dvs_ring.slots, "DVS", &said);
+    return dvs_ring.slots != NULL;
+}
+
 static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_pairs) {
     unsigned capacity = observed_pairs ? observed_pairs : dvs_board_pair_capacity(board_code);
     if (capacity > 4u) capacity = 4u;
@@ -1082,6 +1091,14 @@ static void dvs_refresh_deck_bindings(const char *board_code, uint32_t observed_
         if (requested) mask |= UINT32_C(1) << d;
     }
     pthread_mutex_lock(&dvs_pair_mu);
+    if (mask && !dvs_ring_memory()) { /* off, and the page says why */
+        for (unsigned d = 0u; d < 4u; d++) {
+            if (!(mask & (UINT32_C(1) << d))) continue;
+            __atomic_store_n(&dvs_deck_modes[d], 0, __ATOMIC_RELEASE);
+            snprintf(dvs_deck_refusal[d], sizeof dvs_deck_refusal[d], "deck%u:no-memory", d + 1u);
+        }
+        mask = 0u;
+    }
     int start = mask != dvs_pair_mask || memcmp(home, dvs_pair_home, sizeof home) || memcmp(order, dvs_pair_order, sizeof order);
     memcpy(dvs_pair_home, home, sizeof home);
     memcpy(dvs_pair_order, order, sizeof order);
@@ -2271,8 +2288,7 @@ static struct cfx_channel {
 } cfx_channels[CFX_CHANNELS];
 /* Each channel's knob (float bits), written by setValue's thread. It starts at centre (0.5f): hook_cfx_value claims
  * a channel with a CAS on node and stores the knob after it, so a node the audio thread sees claimed for the first
- * time must read centre, which is stock, never full wet. Kept out of cfx_channels on purpose: one non-zero
- * initialiser there would move that whole array, delay banks included, from .bss into the file (+16 MB per .so). */
+ * time must read centre, which is stock, never full wet. */
 static unsigned cfx_knobs[CFX_CHANNELS] = {[0 ... CFX_CHANNELS - 1] = 0x3f000000u};
 static unsigned cfx_types[CFX_CHANNELS]; /* per-channel active SweepFxControl type (CFX_TYPE_*) */
 static int cfx_classic_off; /* atomic: there was no memory for the classic banks: stock plays, and the next change of the settings tries again */
@@ -3530,7 +3546,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */
     if (cfx_installed && cfx_route_plays_engine(effective_engine, effective_cfx, slot, effective_overrides)) {
         cfx_ever_armed = 1;
-        __atomic_store_n(&cfx_classic_off, 0, __ATOMIC_RELAXED);
+        if (__atomic_exchange_n(&cfx_classic_off, 0, __ATOMIC_RELAXED)) cfxn_reset_failures(); /* there was no memory: try again */
         if (cfx_classic_wanted(effective_engine, effective_cfx, slot, effective_overrides)) cfx_classic_prepare();
         cfx_new_service(effective_engine, effective_cfx, slot, effective_overrides);
     }
@@ -5440,7 +5456,7 @@ static struct sc_gain master_gain[8];
 // render into scratch pairs (deck n into pair n-1); the deck's role (four_deck_role)
 // picks which deck each of the card's pairs (RCA A, RCA B) plays. The other decks
 // show and advance but stay silent here: another player or a CDJ plays them.
-#define FOUR_DECK_PAD_FRAMES 8192
+#define FOUR_DECK_PAD_FRAMES 2048 // a block is 225 frames; the Color FX planes have the same bound
 static float four_deck_pad[8][FOUR_DECK_PAD_FRAMES];
 static int four_deck_pad_on;
 static signed char four_deck_route[2] = {0, 1}; // deck (0-3) on RCA A and RCA B, -1 silent
@@ -6407,9 +6423,9 @@ static void *function_trampoline(uintptr_t entry, size_t page);
 static void redirect_function(int feature, uintptr_t entry, const void *handler, size_t page);
 #endif
 
-// #197: External-compute real-time stems hooks (EXLS v1 SHM). All RT state lives
-// zero-initialized in .bss so libengine-ui-hook.so stays small and the RT thread
-// never touches locks, allocations, syscalls, or the seqlock deck index file.
+// #197: External-compute real-time stems hooks (EXLS v1 SHM). The RT thread never touches
+// locks, allocations, syscalls, or the seqlock deck index file; the poll thread takes a deck's
+// scratch (96 KB) before it publishes the deck's first region.
 struct ls_map_slot {
     const struct ls_shm_region *shm;
     size_t bytes;
@@ -6424,7 +6440,7 @@ struct ls_hook_deck {
     int rt_busy_slot;   // Dekker hazard slot held by hook_ls_stem_read
     struct ls_map_slot slots[2];
     struct ls_deck_rt_state rt;
-    float mono_scratch[LS_MAX_BLOCK];
+    float *mono_scratch; // LS_MAX_BLOCK, behind rt.scratch in the same block
 };
 
 static struct ls_hook_deck ls_hook_decks[LS_INDEX_DECKS];
@@ -6574,6 +6590,16 @@ static void ls_retire_slot(struct ls_hook_deck *d, int slot_id) {
     }
 }
 
+static int ls_deck_memory(struct ls_hook_deck *d) {
+    static int said;
+    if (d->rt.scratch) return 1;
+    float *block = sc_mem_take(3u * LS_MAX_BLOCK * sizeof *block, "Live Stems", &said);
+    if (!block) return 0;
+    d->mono_scratch = block + 2u * LS_MAX_BLOCK;
+    d->rt.scratch = (float (*)[2])block; // read by the audio thread only after it saw published_slot
+    return 1;
+}
+
 static void ls_poll_once(const char *index_path) {
     struct ls_deck_index_entry entries[LS_INDEX_DECKS];
     int have[LS_INDEX_DECKS] = {0, 0, 0, 0};
@@ -6626,7 +6652,7 @@ static void ls_poll_once(const char *index_path) {
         if (d->slots[spare - 1].shm)
             continue;
 
-        int sfd = open(entries[i].shm_path, O_RDONLY | O_CLOEXEC);
+        int sfd = ls_deck_memory(d) ? open(entries[i].shm_path, O_RDONLY | O_CLOEXEC) : -1;
         if (sfd < 0) {
             __atomic_store_n(&d->live_active, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&d->published_slot, 0, __ATOMIC_SEQ_CST);

@@ -81,8 +81,10 @@ static void set_product(const char *path, const char *code) {
 }
 
 static void reset_tap(void) {
+    free(live_tap.l);
     memset(&live_tap, 0, sizeof live_tap);
     live_tap.fd = -1;
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     __atomic_store_n(&live_capture_active, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&live_capture_silent_blocks, 0u, __ATOMIC_RELEASE);

@@ -87,7 +87,11 @@ static void prepare(unsigned channels, unsigned capacity, unsigned max_frames)
         .active = 1, .total_frames = 5000000
     };
     assert(!memcmp(region, "EXLS", 4));
+    static float scratch[LS_MAX_BLOCK][2]; /* the hook takes it for the deck's first region */
     memset(&rt, 0, sizeof rt);
+    assert(ls_rt_bind(&rt, region, bytes) && !ls_mix_block(region, &rt, 0, 1, left, right, out_l, out_r, vocal)); /* without it: the mix */
+    memset(&rt, 0, sizeof rt);
+    rt.scratch = scratch;
     assert(ls_rt_bind(&rt, region, bytes));
     for (unsigned i = 0; i < N; i++) {
         left[i] = .75f;

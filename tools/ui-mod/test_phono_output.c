@@ -504,7 +504,9 @@ static void test_isolation_hermite_and_safety_guards(void)
     }
     const float *pin[4] = {m_in[0], m_in[1], m_in[2], m_in[3]};
     float *pout[4] = {m_out[0], m_out[1], m_out[2], m_out[3]};
+    free(live_tap.l);
     memset(&live_tap, 0, sizeof live_tap);
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     bt_send_orig = mock_bt_sender;
     stream_rate = 48000u;
@@ -544,7 +546,9 @@ static void test_isolation_hermite_and_safety_guards(void)
         fputs("phono_a=2mv\nphono_b=line\n", f); fclose(f);
     }
     lim_poll_once();
+    free(live_tap.l);
     memset(&live_tap, 0, sizeof live_tap);
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     for (int n = 0; n < 512; n++) {
         float x = 0.5f * sinf(2.0f * (float)M_PI * 1000.0f * (float)n / 48000.0f);

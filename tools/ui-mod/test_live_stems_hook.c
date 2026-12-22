@@ -141,6 +141,7 @@ static void reset_hook_state(void) {
     for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
         ls_retire_slot(&ls_hook_decks[i], 1);
         ls_retire_slot(&ls_hook_decks[i], 2);
+        free(ls_hook_decks[i].rt.scratch); // the hook itself keeps it
     }
     memset(ls_hook_decks, 0, sizeof ls_hook_decks);
     memset(fake_deck, 0, sizeof fake_deck);

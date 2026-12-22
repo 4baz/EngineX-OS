@@ -29,6 +29,8 @@ if [ -n "$(printf '%s' "$disable" | tr -d ' ')" ]; then
 fi
 "${cross}gcc" -O2 -Wall -Wextra -Werror=missing-field-initializers -shared -fPIC -funwind-tables -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$@" \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-z,now -Wl,-z,defs -Wl,-z,max-page-size=4096 -o "$out" engine_ui_hook.c -ldl -lpthread
+# Before strip, for the names. Engine locks all of it in memory on every deck; now 0.9 MB on 32 bits.
+python3 check_static_memory.py "$out" "${ENGINEX_HOOK_STATIC_LIMIT:-1048576}" || { rm -f "$out"; exit 1; }
 "${cross}strip" "$out"
 # One large initialised array turns a zero-filled .bss into file bytes (the Color FX delay banks once made the hook 16 MB, 116 KB before).
 size=$(wc -c < "$out")

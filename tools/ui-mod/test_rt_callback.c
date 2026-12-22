@@ -398,6 +398,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MAX_FRAMES; i++) rt_mic[c][i] = 0.3f * wave[(unsigned)(i + c) & (WAVE - 1)];
         rt_mic_io[0x2c + c] = rt_mic[c];
     }
+    assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
     static struct sc_tap4_shm rt_tap4;
     rt_tap4.armed = 1;
@@ -476,6 +477,7 @@ int main(int argc, char **argv) {
     ls_hook_decks[0].sas = ls_rt_sas;
     ls_hook_decks[0].slots[0].shm = (const struct ls_shm_region *)ls_rt_shm_bytes;
     ls_hook_decks[0].slots[0].bytes = sizeof ls_rt_shm_bytes;
+    assert(ls_deck_memory(&ls_hook_decks[0]));
     ls_hook_decks[0].published_slot = 1;
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
