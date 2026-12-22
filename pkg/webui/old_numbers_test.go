@@ -304,3 +304,53 @@ func TestARefusedTwinStaysRefusedWhileEngineAsks_513(t *testing.T) {
 		})
 	}
 }
+
+// A row of this player's own that the DJ renamed is still its own, as with r3: a file's title is its name and it has no artist, so changing
+// the title is enough to share neither. The length tells it, when both are known.
+func TestARenamedOldRowIsStillThisPlayers_513(t *testing.T) {
+	const old = 157
+	files := providers.Track{Provider: "deezer", ID: "7003", Title: "03 - bob - deck b (master)", DurationMS: 200400}
+	cloud := providers.Track{Provider: "deezer", ID: "7004", Title: "Bob - Deck B (Free DL)", Artist: "Some Label", DurationMS: 200400}
+	noLength := files
+	noLength.DurationMS = 0
+	mine, theirs := [4]any{old, "Deck B", "Bob", 200}, [4]any{old, "Deck A", "Alice", 180}
+	for name, v := range map[string]struct {
+		own    providers.Track
+		rows   [][4]any
+		load   int  // the row that is loaded
+		plays  bool // this player's song; if not, it is refused
+		number bool // under a number of its own
+	}{
+		"a file with a new title":              {files, [][4]any{{old, "Deck B", "", 200}}, 0, true, false},
+		"a file with a new title and artist":   {files, [][4]any{mine}, 0, true, false},
+		"a track with a new title and artist":  {cloud, [][4]any{mine}, 0, true, false},
+		"a second off":                         {files, [][4]any{{old, "Deck B", "Bob", 201}}, 0, true, false},
+		"beside another player's":              {files, [][4]any{mine, theirs}, 0, true, true},
+		"the other player's beside it":         {files, [][4]any{mine, theirs}, 1, false, false},
+		"another player's, two seconds longer": {files, [][4]any{{old, "Deck A", "Alice", 202}}, 0, false, false},
+		"a row without a length":               {files, [][4]any{{old, "Deck A", "Alice", 0}}, 0, false, false},
+		"a song without a length":              {noLength, [][4]any{{old, "Deck A", "Alice", 0}}, 0, false, false},
+	} {
+		for _, listed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, listed %t", name, listed), func(t *testing.T) {
+				state := t.TempDir()
+				writeGatewayFile(t, state, 160, []savedRef{{ID: old, Track: v.own}})
+				s := twinPlayer(t, state, "deezer")
+				uiReady(t, s)
+				if listed {
+					s.tidal.trackItems("", false, []providers.Track{v.own})
+				}
+				stick(t, s, v.rows...)
+				row := v.rows[v.load]
+				tellRow(t, s, old, providers.Track{Title: row[1].(string), Artist: row[2].(string), DurationMS: int64(row[3].(int)) * 1000})
+				want := "403"
+				if v.plays {
+					want = v.own.Title
+				}
+				if id, got := engineLoads(t, s, old); got != want || v.number != (id >= idFirst) {
+					t.Errorf("%d %q, want %q", id, got, want)
+				}
+			})
+		}
+	}
+}
