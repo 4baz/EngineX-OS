@@ -49,6 +49,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "master_limiter.h"
 #include "output_eq.h"
 #include "mic_fx.h"
+#include "stem_fx.h"
 #include "phono_output.h"
 #include "jog_nudge.h"
 #include "src_mode.h"
@@ -116,6 +117,14 @@ static void master_block(unsigned frames)
     observed = (float)sc_jog_nudge_speed(180.0, 1.0, SC_JOG_CURVE_CDJ, SC_JOG_MAX_150) +
                (float)sc_jog_nudge_motor_off_speed(1.10, SC_JOG_CURVE_CDJ, SC_JOG_MAX_150) +
                (float)sc_src_float_to_s32(sc_src_hermitian_clipped(0.1f, 0.2f, 0.3f, 0.4f, 0.5f)) * 1e-9f;
+}
+
+static unsigned stems_stand_in(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS])
+{
+    (void)from;
+    for (unsigned c = 0; c < 2 * SC_SFX_PARTS; ++c)
+        for (uint32_t i = 0; to[c] && i < n; ++i) to[c][i] = dry[c & 1][((uint32_t)at + i) % MAX_FRAMES];
+    return 15;
 }
 
 int main(void)
@@ -197,6 +206,49 @@ int main(void)
                 failures += misses;
             }
         }
+    }
+    {
+        /* #511 Stems FX: four decks put their parts on tape, then every part of each goes out at once and rings into the later repeats (whose seam
+         * falls into the timed blocks). The stand-in for Engine's Stems is a plain copy. */
+        static struct sc_sfx_part parts[4][SC_SFX_PARTS];
+        static struct sc_sfx_tape tape[4];
+        static float rings[4][2 * SC_SFX_PARTS][SC_SFX_RING];
+        const unsigned frames = 512;
+        const uint64_t budget = (uint64_t)frames * 1000000000u / 96000u;
+        uint64_t best[BLOCKS], maximum = 0;
+        unsigned misses = 0;
+        resident(rings, sizeof rings);
+        for (unsigned i = 0; i < MAX_FRAMES; ++i) dry[0][i] = dry[1][i] = 0.1f * sinf((float)i * 0.065f);
+        for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; ++pass) {
+            for (unsigned d = 0; d < 4; ++d) {
+                for (unsigned c = 0; c < 2 * SC_SFX_PARTS; ++c) tape[d].side[c] = rings[d][c];
+                for (unsigned k = 0; k < SC_SFX_PARTS; ++k) sc_sfx_drop(&parts[d][k]);
+                sc_sfx_hear(&tape[d], parts[d], 1000000 * (int64_t)d - 52000, 52000, stems_stand_in, NULL);
+            }
+            for (unsigned block = 0; block < BLOCKS; ++block) {
+                for (unsigned d = 0; d < 4; ++d) for (unsigned i = 0; i < frames; ++i) samples[d][0][i] = samples[d][1][i] = 0.0f;
+                uint64_t start = now_ns();
+                for (unsigned d = 0; d < 4; ++d) {
+                    sc_sfx_hear(&tape[d], parts[d], 1000000 * (int64_t)d + block * frames, frames, stems_stand_in, NULL);
+                    for (unsigned k = 0; k < SC_SFX_PARTS; ++k) {
+                        if (block == 8) sc_sfx_start(&parts[d][k], sc_sfx_beat(120.0 + d * 4 + k, 48000.0), 1.0f, tape[d].total - frames);
+                        sc_sfx_add(&parts[d][k], &tape[d], k, tape[d].total - frames, samples[d][0], samples[d][1], frames);
+                    }
+                }
+                uint64_t elapsed = now_ns() - start;
+                if (elapsed < best[block]) best[block] = elapsed;
+                for (unsigned i = 0; i < frames; ++i) assert(sc_dsp_finite_f32(samples[3][1][i]));
+                observed = samples[3][0][frames - 1];
+            }
+            assert(parts[0][3].beat && parts[0][3].next > 2 * (int64_t)parts[0][3].beat); /* still ringing, past the first repeat */
+        }
+        for (unsigned block = 0; block < BLOCKS; ++block) {
+            if (best[block] > maximum) maximum = best[block];
+            misses += best[block] > budget;
+        }
+        report("stem-fx-4-decks", frames, 0, budget, maximum, misses);
+        failures += misses;
     }
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;

@@ -67,6 +67,10 @@ output-eq-mic-fx-asan any gcc -std=gnu11 $ASAN tools/ui-mod/test_output_eq_mic_f
 output-eq-mic-fx-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_output_eq_mic_fx.c -lm -o $O && $O
 mic-fx-hook arm gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c $LIBS -o $O && $O
 mic-fx-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c $LIBS -o $O && $O $ENGINE_SCLIVE4
+stem-fx any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_fx.c -lm -o $O && $O
+stem-fx-asan any gcc -std=gnu11 $ASAN tools/ui-mod/test_stem_fx.c -lm -o $O && $O
+stem-fx-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_fx.c -lm -o $O && $O
+stem-fx-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 color-fx-guards any gcc -std=gnu11 $ASAN -Wall -Wextra -Werror tools/ui-mod/test_color_fx_guards.c -lm -o $O && $O
 color-fx-guards-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_guards.c -lm -o $O && $O
 color-fx-hook arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_hook.c $LIBS -o $O && $O

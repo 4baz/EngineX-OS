@@ -313,6 +313,34 @@ bypass:
     return 0;
 }
 
+static inline void ls_plane(const struct ls_span *p, unsigned channels, unsigned part, unsigned offset, unsigned n, float (*dst)[2])
+{
+    for (unsigned i = 0; i < n; i++) {
+        unsigned index = (p->count * part + offset + i) * channels;
+        uint32_t pair = LS_LOAD(p->slot->pcm[index >> 1]);
+        dst[i][0] = ls_s16(pair >> ((index & 1) * 16));
+        dst[i][1] = channels == 2 ? ls_s16(pair >> 16) : dst[i][0];
+    }
+}
+
+/* n <= LS_MAX_BLOCK frames of one part from `at` on, for the Stems FX (stem_fx.h). 0: not in memory, or replaced while it was read;
+ * also a part that is only what the others leave of the mix (three packed parts). */
+static inline int ls_read_part(const struct ls_shm_region *shm, size_t bytes, unsigned part, int64_t at, uint32_t n, float (*dst)[2])
+{
+    size_t stride = ls_stride(shm, bytes);
+    if (!stride || part > 3 || !n || n > LS_MAX_BLOCK || LS_LOAD(shm->header.active) != 1)
+        return 0;
+    struct ls_span p[2] = {{0}};
+    unsigned cut = n;
+    if (!ls_find(shm, stride, LS_LOAD(shm->header.generation), at, at + n, p, &cut) || p[0].planes <= part ||
+        (cut < n && p[1].planes <= part))
+        return 0;
+    ls_plane(&p[0], shm->header.channels, part, (unsigned)(at - p[0].start), cut, dst);
+    if (cut < n)
+        ls_plane(&p[1], shm->header.channels, part, 0, n - cut, dst + cut);
+    return LS_LOAD(p[0].slot->seq) == p[0].seq && (cut == n || LS_LOAD(p[1].slot->seq) == p[1].seq);
+}
+
 #ifndef LS_DECK_INDEX_PATH
 #define LS_DECK_INDEX_PATH "/dev/shm/enginex-live-stems-index"
 #endif
