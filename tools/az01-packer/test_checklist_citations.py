@@ -100,7 +100,7 @@ class Tree:
     def paths(self, cited):
         """Tracked files a cited path or file name stands for."""
         out = []
-        for one in braces(cited):
+        for one in braces(cited[2:] if cited.startswith("./") else cited):
             if "/" not in one and "*" not in one:
                 out.append(self.basenames.get(one, []))
             else:
