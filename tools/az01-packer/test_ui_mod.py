@@ -7025,6 +7025,14 @@ assert(urls.every(u => /[/]v1[/]enginex[/]decks([/]alive)?[?]share=42$/.test(u))
 
 
 class UiModBuildTest(unittest.TestCase):
+    def test_output_eq_is_offered_on_the_64_bit_mixers_511(self):
+        # The 64-bit Engine's Output Equalizer is licensed like the 32-bit one, so ours is offered there too, and still
+        # steps aside wherever Engine shows its own.
+        expr = re.search(r"readonly property bool scHasOutputEq: (.*)", BUILD_PACKS.read_text()).group(1)
+        self.assertNotIn("scIsAZ04", expr)
+        self.assertIn("!scIsPlayerBoard", expr)
+        self.assertIn("!PlanckGUI.views.getOutputEQ()", expr)
+
     def test_crossfader_reverse_uses_the_stock_switch_in_all_languages(self):
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():

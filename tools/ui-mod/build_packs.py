@@ -1692,7 +1692,7 @@ SERVICES_MAIN = """
 	property int scOutputEqLow: 0
 	property int scOutputEqMid: 0
 	property int scOutputEqHigh: 0
-	readonly property bool scHasOutputEq: !scIsPlayerBoard && !scIsAZ04 && scBoard !== "" && !scOff("dsp-guards") && !PlanckGUI.views.getOutputEQ()
+	readonly property bool scHasOutputEq: !scIsPlayerBoard && scBoard !== "" && !scOff("dsp-guards") && !PlanckGUI.views.getOutputEQ()
 	property string scMicFx: "off" // off | reverb | echo
 	property int scMicFxAmount: 50
 	property string scMicFxBeats: "0.5"

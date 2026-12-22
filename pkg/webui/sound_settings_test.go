@@ -44,9 +44,9 @@ func TestOutputEQAndMicFXSettings_511_493(t *testing.T) {
 	if code, v := uiPost(t, srv.URL, "outputEq=0&micFx=off"); code != 200 || v.OutputEQ || v.OutputEQLow != -3 || strings.Contains(conf(), "\noutput_eq=1") || strings.Contains(conf(), "mic_fx=") {
 		t.Fatalf("switching off keeps the values, not the effect: %d %+v", code, v)
 	}
-	// Which models offer them: ours never beside Engine's own (64-bit), never on a player.
+	// Which models offer them: the Output EQ on every mixer, 64-bit too (Engine's own is licensed there as well), never on a player.
 	for board, want := range map[string][3]bool{"PRIME4": {true, true, false}, "PRIME2": {true, false, false}, "SCLIVE4": {true, false, true}, "SCLIVE2": {true, false, true},
-		"MIXSTREAMPRO": {true, false, false}, "SC5000": {}, "SC6000M": {}, "PRIME4G2": {}, "SYSTEMONE": {}} {
+		"MIXSTREAMPRO": {true, false, false}, "SC5000": {}, "SC6000M": {}, "PRIME4G2": {true, false, false}, "SYSTEMONE": {true, false, false}} {
 		if c := boardCapabilities(board); [3]bool{c.OutputEQ, c.OutputEQBooth, c.MicFX} != want {
 			t.Errorf("%s: %v %v %v, want %v", board, c.OutputEQ, c.OutputEQBooth, c.MicFX, want)
 		}

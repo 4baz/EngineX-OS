@@ -98,7 +98,7 @@ type uiCapabilities struct {
 	TrackGain  bool `json:"trackGain"`
 	APFSShadow bool `json:"apfsShadow"`
 	DVS        bool `json:"dvs"`
-	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output; the 64-bit models have Engine's. OutputEQBooth: the models
+	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output. OutputEQBooth: the models
 	// whose second output pair is measured to be Booth (bluetoothLayers). MicFX: EngineX's own Mic FX (#493), SC LIVE 2 / SC LIVE 4.
 	OutputEQ      bool `json:"outputEq"`
 	OutputEQBooth bool `json:"outputEqBooth"`
@@ -142,7 +142,7 @@ func boardCapabilities(board string) uiCapabilities {
 		TrackGain:        trackGainBoardOn(board),
 		APFSShadow:       isAZ04,
 		DVS:              !isPlayer,
-		OutputEQ:         !isPlayer && !isAZ04,
+		OutputEQ:         !isPlayer,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 	}
