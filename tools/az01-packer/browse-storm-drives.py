@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -23,10 +24,12 @@ def library(demo, out, tracks, files, seed):
     folder.mkdir(parents=True)
     shutil.copyfile(demo, folder / "m.db")
     os.chmod(folder / "m.db", 0o644)
-    jobs = [subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=%d:duration=40" % (200 + 40 * n + seed), "-ac", "2",
-                              "-c:a", "libmp3lame", "-b:a", "128k", str(music / ("t%05d.mp3" % n))]) for n in range(files)]
-    if any([j.wait() for j in jobs]):
-        raise SystemExit("ffmpeg failed")
+    def tone(n):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=%d:duration=40" % (200 + 40 * n + seed), "-ac", "2",
+                        "-c:a", "libmp3lame", "-b:a", "128k", str(music / ("t%05d.mp3" % n))], check=True)
+
+    with ThreadPoolExecutor(3) as pool:  # the build host is shared
+        list(pool.map(tone, range(files)))
     db = sqlite3.connect(folder / "m.db")
     names = [r[1] for r in db.execute("PRAGMA table_info(PerformanceData)") if r[1] != "trackId"]
     perf = db.execute("SELECT %s FROM PerformanceData WHERE length(overviewWaveFormData) > 100 LIMIT 1" % ",".join(names)).fetchone()
