@@ -9,6 +9,29 @@
 #include "rekordbox_file.h"
 
 #define SC_RBW_WAVE "/v1/enginex/rekordbox/track-wave"
+#define SC_RBW_COPY ".rbwave"           // beside a shadow deck's copy: the same reply for its source (pkg/webui saveShadowWave)
+#define SC_RBW_COPY_COMES ".rbwave.part" // it is on its way
+
+// The waveform beside a shadow deck's copy of a track, or NULL. One that is on its way is waited for.
+static unsigned char *sc_rbw_read_copy(const char *file, int timeout_ms, size_t *len) {
+    char path[PATH_MAX], comes[PATH_MAX];
+    if (snprintf(path, sizeof path, "%s" SC_RBW_COPY, file) >= (int)sizeof path ||
+        snprintf(comes, sizeof comes, "%s" SC_RBW_COPY_COMES, file) >= (int)sizeof comes) return NULL;
+    const long long deadline = sc_rbs_mono_ns() + (long long)timeout_ms * 1000000LL;
+    while (access(path, F_OK) && !access(comes, F_OK) && sc_rbs_mono_ns() < deadline) nanosleep(&(struct timespec){0, 20000000}, NULL);
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    unsigned char *b = NULL;
+    if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= (off_t)SC_RBW_MAX_BODY && (b = malloc((size_t)st.st_size))) {
+        size_t have = 0;
+        ssize_t n;
+        while (have < (size_t)st.st_size && (n = read(fd, b + have, (size_t)st.st_size - have)) > 0) have += (size_t)n;
+        if (have != (size_t)st.st_size) free(b), b = NULL;
+        *len = have;
+    }
+    if (fd >= 0) close(fd);
+    return b;
+}
 
 struct sc_rbw_wave {
     const unsigned char *bands; // low, mid, high of each entry, each band's highest entry 255

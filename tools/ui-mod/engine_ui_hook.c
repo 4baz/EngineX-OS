@@ -11506,16 +11506,18 @@ static void waveform_job_run(void *job) {
     memcpy(&builder, (uchar *)job + WF_JOB_BUILDER_OFF, sizeof builder);
     const struct oa_string *file = (const void *)((uchar *)job + WF_JOB_PATH_OFF);
     char path[PATH_MAX];
+    int copy = 0;
     if (builder && file->ptr && file->size > 0 && file->size < PATH_MAX / 3 &&
-        utf16_to_utf8(file->ptr, (int)file->size, path, sizeof path) && sc_rbw_on_stick(path)) {
+        utf16_to_utf8(file->ptr, (int)file->size, path, sizeof path) && ((copy = oa_is_shadow_path(path)) || sc_rbw_on_stick(path))) {
         const long long started = sc_rbs_mono_ns();
         size_t size = 0;
         int status = 0, filled = 0;
-        unsigned char *reply = sc_rbw_ask(SC_RBW_WAVE, path, 0, WF_REKORDBOX_WAIT_MS, &size, &status);
+        unsigned char *reply = copy ? sc_rbw_read_copy(path, WF_REKORDBOX_WAIT_MS, &size)
+                                    : sc_rbw_ask(SC_RBW_WAVE, path, 0, WF_REKORDBOX_WAIT_MS, &size, &status);
         const long long read = sc_rbs_mono_ns();
         struct sc_rbw_wave wave;
         if (reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
-        const char *from = !strncmp(path, "net://", 6) ? " over Engine Link" : "";
+        const char *from = copy ? " of a shadow copy" : !strncmp(path, "net://", 6) ? " over Engine Link" : "";
         fprintf(stderr, "engine-ui-hook: rekordbox waveform%s: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", from, filled,
                 wf_i32(builder, WF_B_COUNT), status, (double)(read - started) / 1e6, (double)(sc_rbs_mono_ns() - read) / 1e6);
         free(reply);
