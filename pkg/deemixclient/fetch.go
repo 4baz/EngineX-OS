@@ -511,6 +511,7 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 // RemoveStaleParts clears unfinished downloads left by a previous run. Every writer of
 // the cache has its own temporary name: a NAS download, a cloud drive's and a tag
 // rewrite too. Trim counts them against the cache budget and never evicts them.
+// deemixd clears its own (.deemix-*.part) when it starts.
 func (c *Client) RemoveStaleParts() {
 	for _, pattern := range []string{".part-*", ".tmp-download-*", ".cloud-*.part", ".*.tag.tmp"} {
 		parts, _ := filepath.Glob(filepath.Join(c.DownloadDir, pattern))
