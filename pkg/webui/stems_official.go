@@ -15,9 +15,9 @@ import (
 )
 
 // Stems for a track of Engine's own streaming services (#513): TIDAL with the DJ's account, Apple Music, SoundCloud, Amazon Music.
-// Engine makes no Stems of a streamed track and gives nobody its audio, so EngineX looks the same recording up on a service the DJ
-// is signed in to, as it does for Spotify, and hands that file to the selected Stems target (this deck, a LAN Computer or a Server).
-// Nothing is read from the official service's own stream.
+// Engine makes no Stems of a streamed track, so EngineX gets the audio and hands it to the selected Stems target (this deck, a LAN
+// Computer or a Server): from the official service itself where that hands out a plain file (TIDAL with the deck's own login,
+// SoundCloud's public tracks), else the same recording from a service the DJ is signed in to, as for Spotify.
 //
 // The track's ID is "<service>-<id at that service>" ("tidal-77640617"), so it never meets a gateway row of the same number.
 const officialProvider = "official"
@@ -63,8 +63,8 @@ func (g *tidalGateway) stemsOfficial(w http.ResponseWriter, r *http.Request) {
 	}})})
 }
 
-// acquireOfficial fetches the recording: from the same service when the DJ's own EngineX sign-in there can play it (the ID is the
-// same), else by matching it on the other services they are signed in to. A match is the same song in the same version, within two
+// acquireOfficial fetches the recording: from the same service (the ID is the same) when it hands the file to the deck's login or the
+// DJ's EngineX sign-in there, else by matching it on TIDAL and the other services they are signed in to. A match is the same song in the same version, within two
 // seconds of the row's length.
 func (j *Jobs) acquireOfficial(ctx context.Context, session string, t providers.Track, guest bool, progress func(deemixclient.QueueStatus)) (*deemixclient.Download, error) {
 	name := officialProvider + "-" + t.ID
@@ -77,7 +77,10 @@ func (j *Jobs) acquireOfficial(ctx context.Context, session string, t providers.
 	} else if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	for _, source := range []string{"deezer", "netease", "beatport", "applemusic", "soundcloud"} {
+	for _, source := range []string{"tidal", "deezer", "netease", "beatport", "applemusic", "soundcloud"} {
+		if source == service && source == "tidal" {
+			continue // just asked by number
+		}
 		if dl, err := j.matchAudioSource(ctx, session, t, guest, name, source, progress); err == nil {
 			return dl, nil
 		}
@@ -90,13 +93,15 @@ func (j *Jobs) acquireOfficial(ctx context.Context, session string, t providers.
 
 func (j *Jobs) sameServiceDownload(ctx context.Context, service, id string, t providers.Track) (*deemixclient.Download, error) {
 	j.mu.Lock()
-	beatport, soundcloud, deezerReady := j.beatport, j.soundcloud, j.deezerReady
+	beatport, soundcloud, deezerReady, tidal := j.beatport, j.soundcloud, j.deezerReady, j.tidal
 	j.mu.Unlock()
 	if _, err := strconv.ParseUint(id, 10, 64); err != nil {
 		return nil, errNoOtherService // a library item, not the service's catalogue number
 	}
 	t.ID = id
 	switch service {
+	case "tidal":
+		return tidal.tidalSave(ctx, j.p.Deemix, officialProvider+"-tidal-"+id, id)
 	case "applemusic":
 		t.Provider = "applemusic"
 		return j.fromAppleMusic(ctx, t)
@@ -106,11 +111,9 @@ func (j *Jobs) sameServiceDownload(ctx context.Context, service, id string, t pr
 			return j.fromBeatport(ctx, t)
 		}
 	case "soundcloud":
-		if soundcloud != nil {
-			if sc := soundcloud(); sc != nil && (sc.UserID != 0 || sc.Username != "" || sc.Token != "" || sc.Auth != nil && sc.Auth.HasUser()) {
-				t.Provider = "soundcloud"
-				return j.fromSoundCloud(ctx, t)
-			}
+		if soundcloud != nil { // public tracks need no sign-in; one that does answers with an error
+			t.Provider = "soundcloud"
+			return j.fromSoundCloud(ctx, t)
 		}
 	case "deezer":
 		if deezerReady != nil && deezerReady() {

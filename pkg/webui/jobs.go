@@ -124,6 +124,7 @@ type Jobs struct {
 	beatport      func() *providers.Beatport
 	spotify       func() *providers.Spotify
 	applemusic    func() *providers.AppleMusic
+	tidal         *tidalGateway // the deck's own TIDAL login (stems_tidal.go)
 	selfHosted    func() *providers.SelfHostedProvider
 	server        func(k serverKind, id string) *providers.SelfHostedProvider // a server a row names
 	peerServer    func(ctx context.Context, provider, trackID, destDir string) (string, error)
@@ -1175,9 +1176,17 @@ func (j *Jobs) acquireSpotify(ctx context.Context, session string, t providers.T
 // matchAudioSource never falls back outside the selected service.
 func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers.Track, guest bool, name, source string, progress func(deemixclient.QueueStatus)) (*deemixclient.Download, error) {
 	j.mu.Lock()
-	deezerReady, netease, beatport, apple, soundcloud := j.deezerReady, j.netease, j.beatport, j.applemusic, j.soundcloud
+	deezerReady, netease, beatport, apple, soundcloud, tidal := j.deezerReady, j.netease, j.beatport, j.applemusic, j.soundcloud, j.tidal
 	j.mu.Unlock()
 	switch source {
+	case "tidal":
+		if tidal.tidalSignedIn() {
+			matched, err := spotifySearchRecording(ctx, tidal.tidalSearch, t)
+			if err != nil {
+				return nil, err
+			}
+			return tidal.tidalSave(ctx, j.p.Deemix, name, matched.ID)
+		}
 	case "deezer":
 		if deezerReady != nil && deezerReady() && j.p.Catalog != nil {
 			matched, err := deemixclient.Resolve(ctx, j.p.Catalog, t)

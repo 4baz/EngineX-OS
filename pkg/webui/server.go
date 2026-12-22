@@ -690,6 +690,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		jobs.beatport = s.ownerBeatport
 		jobs.spotify = s.ownerSpotify
 		jobs.applemusic = func() *providers.AppleMusic { return s.appleMusic }
+		jobs.tidal = s.tidal
 		jobs.selfHosted = s.ownerSelfHosted
 		jobs.server = s.serverLookup
 		jobs.peerServer = s.downloadPeerServerTrack

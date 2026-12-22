@@ -231,6 +231,8 @@ type tidalGateway struct {
 
 	proxyTransport     *http.Transport
 	proxyHeaderTimeout time.Duration
+
+	tidalPlay url.Values // guarded by mu: the query of Engine's last TIDAL stream request (notePlay)
 }
 
 // savedRef is a trackRef on disk. Engine keeps a listing's IDs while stream-sync
@@ -1154,6 +1156,7 @@ func (g *tidalGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r.Form = form
+			g.notePlay(r, clean)
 			g.proxyToTidal(w, r, clean)
 			return
 		}

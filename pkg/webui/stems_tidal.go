@@ -1,0 +1,177 @@
+package webui
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
+)
+
+// TIDAL's own audio for Stems (#513). Engine's TIDAL requests pass through this gateway, so with the DJ's TIDAL account signed in on
+// the deck EngineX can ask TIDAL for a track's stream the way Engine does when it loads one, with the same login. No other service is
+// needed. Only a stream TIDAL sends in the clear is used: an encrypted one is left alone, and EngineX neither has a key nor takes one
+// from Engine.
+
+var errTidalEncrypted = errors.New("TIDAL sends this track encrypted")
+
+// tidalSignedIn reports whether the deck holds a real TIDAL login; a nil gateway holds none.
+func (g *tidalGateway) tidalSignedIn() bool { return g != nil && g.hasRealAuth() }
+
+// notePlay remembers how Engine asks TIDAL for a stream (its quality and session), for tidalSave to ask the same way.
+func (g *tidalGateway) notePlay(r *http.Request, clean string) {
+	if q := r.URL.Query(); strings.HasSuffix(clean, "/playbackinfopostpaywall") && strings.EqualFold(q.Get("playbackmode"), "STREAM") {
+		g.mu.Lock()
+		g.tidalPlay = q
+		g.mu.Unlock()
+	}
+}
+
+// tidalGet reads one answer of TIDAL's API with the deck's login, which is renewed once when it has expired.
+func (g *tidalGateway) tidalGet(ctx context.Context, path string, q url.Values, dst any) error {
+	a, _ := g.loadRealAuth()
+	base := g.s.cfg.TidalAPIURL
+	if base == "" {
+		base = "https://api.tidal.com"
+	}
+	client := &http.Client{
+		Transport:     &tidalRetryTransport{base: g.tidalTransport(), backoff: tidalRetryBackoff},
+		Timeout:       tidalProxyTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	for renewed := false; ; renewed = true {
+		if isSyntheticTidalToken(a.AccessToken) {
+			var err error
+			if a, err = g.refreshRealAuth(ctx, a.AccessToken); err != nil {
+				return err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path+"?"+q.Encode(), nil)
+		if err != nil {
+			return errors.New("invalid TIDAL address")
+		}
+		req.Header.Set("Authorization", "Bearer "+a.AccessToken)
+		resp, err := client.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("could not reach TIDAL")
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
+		resp.Body.Close()
+		switch {
+		case err != nil || len(body) > 4<<20:
+			return errors.New("incomplete TIDAL answer")
+		case resp.StatusCode == http.StatusUnauthorized && !renewed && isTidalSessionLogout401(body):
+			if a, err = g.refreshRealAuth(ctx, a.AccessToken); err != nil {
+				return err
+			}
+		case resp.StatusCode != http.StatusOK:
+			return fmt.Errorf("TIDAL HTTP %d", resp.StatusCode)
+		case json.Unmarshal(body, dst) != nil:
+			return errors.New("unreadable TIDAL answer")
+		default:
+			return nil
+		}
+	}
+}
+
+// tidalSave stores the stream TIDAL gives this account for track id as name.flac or name.mp4.
+func (g *tidalGateway) tidalSave(ctx context.Context, d *deemixclient.Client, name, id string) (*deemixclient.Download, error) {
+	if !g.tidalSignedIn() {
+		return nil, errNoOtherService
+	}
+	quality := "HIGH"
+	if d.Lossless() {
+		quality = "LOSSLESS"
+	}
+	q := url.Values{"playbackmode": {"STREAM"}, "assetpresentation": {"FULL"}, "audioquality": {quality}, "sessionid": {uuid.NewString()}}
+	g.mu.Lock()
+	for k, v := range g.tidalPlay {
+		q[k] = v
+	}
+	g.mu.Unlock()
+	var info struct{ AssetPresentation, ManifestMimeType, Manifest string }
+	err := g.tidalGet(ctx, "/v1/tracks/"+url.PathEscape(id)+"/playbackinfopostpaywall", q, &info)
+	var m struct {
+		Codecs, EncryptionType string
+		URLs                   []string
+	}
+	if err == nil {
+		raw, _ := base64.StdEncoding.DecodeString(info.Manifest)
+		switch {
+		case info.AssetPresentation != "" && info.AssetPresentation != "FULL":
+			err = fmt.Errorf("TIDAL gives this account only a preview: %w", providers.ErrNoFullStream)
+		case info.ManifestMimeType != "application/vnd.tidal.bts" || json.Unmarshal(raw, &m) != nil || len(m.URLs) == 0:
+			err = fmt.Errorf("TIDAL's stream (%.40q) is not a plain file", info.ManifestMimeType)
+		case m.EncryptionType != "" && m.EncryptionType != "NONE":
+			err = errTidalEncrypted
+		}
+	}
+	var dl *deemixclient.Download
+	if err == nil {
+		if strings.HasPrefix(m.Codecs, "mp4a") {
+			dl, err = d.SaveParts(ctx, name, "mp4", m.URLs)
+		} else if len(m.URLs) == 1 {
+			dl, err = d.SaveSplit(ctx, name, m.URLs[0])
+		} else {
+			err = errors.New("TIDAL's stream comes in parts")
+		}
+	}
+	if err != nil {
+		log.Printf("stream-sync: stems source=tidal track=%s codec=%.12q encryption=%.12q: %v", id, m.Codecs, m.EncryptionType, err)
+		return nil, err
+	}
+	log.Printf("stream-sync: stems source=tidal track=%s codec=%.12q step=saved", id, m.Codecs)
+	return dl, nil
+}
+
+// tidalSearch finds tracks in TIDAL's catalogue, for official rows of a service that hands no audio over.
+func (g *tidalGateway) tidalSearch(ctx context.Context, query string) ([]providers.Track, error) {
+	country := g.realAuth().CountryCode
+	if country == "" {
+		var session struct{ CountryCode string }
+		if err := g.tidalGet(ctx, "/v1/sessions", nil, &session); err != nil {
+			return nil, err
+		}
+		country = session.CountryCode
+	}
+	var found struct {
+		Tracks struct {
+			Items []struct {
+				ID                   int64
+				Title, Version, ISRC string
+				Duration             int64
+				Artists              []struct{ Name string }
+			}
+		}
+	}
+	if err := g.tidalGet(ctx, "/v1/search", url.Values{"query": {query}, "types": {"TRACKS"}, "limit": {"25"}, "offset": {"0"}, "countryCode": {country}}, &found); err != nil {
+		return nil, err
+	}
+	var out []providers.Track
+	for _, v := range found.Tracks.Items {
+		t := providers.Track{Provider: "tidal", ID: strconv.FormatInt(v.ID, 10), Title: v.Title, ISRC: v.ISRC, DurationMS: v.Duration * 1000}
+		if v.Version != "" && !strings.Contains(strings.ToLower(v.Title), strings.ToLower(v.Version)) {
+			t.Title += " (" + v.Version + ")" // "Extended Mix" is another recording
+		}
+		for _, a := range v.Artists {
+			t.Artists = append(t.Artists, a.Name)
+		}
+		t.Artist = strings.Join(t.Artists, ", ")
+		out = append(out, t)
+	}
+	return out, nil
+}
