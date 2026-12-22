@@ -1696,6 +1696,7 @@ SERVICES_MAIN = """
 	property string scMicFx: "off" // off | reverb | echo
 	property int scMicFxAmount: 50
 	property string scMicFxBeats: "0.5"
+	// Hardware reason: where the microphone enters the mixer is measured in the SC LIVE Engine only (mic_fx.h).
 	readonly property bool scHasMicFx: ["JP20", "JP21"].indexOf(scBoard) >= 0 && !scOff("dsp-guards") && !PlanckGUI.views.micFx
 	function scDb(n) { return (n > 0 ? "+" : "") + n + " dB" }
 	// A dragged slider moves its value at once and saves it when it rests (every save writes settings.conf).
@@ -12210,7 +12211,7 @@ OUTPUT_EQ_ENTRIES = (switch_entry("Output EQ", "scOutputEq", "outputEq", "\t\t\t
     + slider_entry("Output EQ Low", "scOutputEqLow", "outputEqLow", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqLow)")
     + slider_entry("Output EQ Mid", "scOutputEqMid", "outputEqMid", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqMid)")
     + slider_entry("Output EQ High", "scOutputEqHigh", "outputEqHigh", -12, 12, _EQ_ON, "root.scDb(root.scOutputEqHigh)")
-    # Only the PRIME 4's second output pair is measured to be Booth (bluetoothLayers in pkg/webui/bluetooth.go).
+    # Hardware reason: only the PRIME 4's second output pair is measured to be Booth (bluetoothLayers in pkg/webui/bluetooth.go).
     + switch_entry("Output EQ on Booth", "scOutputEqBooth", "outputEqBooth", f'\t\t\tvisible: {_EQ_ON} && root.scBoard === "JC11"\n'))
 
 # #493: Settings -> Mic, where Engine shows its own Mic FX on the models that have it.

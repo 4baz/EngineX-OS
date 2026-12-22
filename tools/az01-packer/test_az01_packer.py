@@ -944,6 +944,8 @@ class FilesystemTests(unittest.TestCase):
         fetch = (Path(__file__).resolve().parents[2]/'pkg/deemixclient/fetch.go').read_text()
         go = re.search(r'var evictable = regexp\.MustCompile\(`([^`]+)`\)', fetch).group(1)
         self.assertIn(go.replace(r'\d', '[0-9]').replace(r'\.', '[.]'), az.PREPARE.decode())
+        # The second generation frees the same names (its own script): #513 added official-* to the Go list alone.
+        self.assertIn(go.replace(r'\d', '[0-9]').replace(r'\.', '[.]'), (pathlib.Path(__file__).parent / 'build-data-bundle.py').read_text())
         report = (Path(__file__).resolve().parents[2]/'pkg/webui/boot_report.go').read_text()
         go = re.search(r'var bootReportName = regexp\.MustCompile\(`([^`]+)`\)', report).group(1)
         self.assertIn(go.replace('(?:', '(').replace(r'\.', '[.]'), az.PREPARE.decode())
