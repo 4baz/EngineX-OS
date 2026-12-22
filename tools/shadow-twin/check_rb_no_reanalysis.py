@@ -37,6 +37,7 @@ from check_link_ondemand import browse_rows, deck_info, list_sources, start_side
 SIDE = "A"
 # Engine has two styles, Denon (0) and RGB (1). 3-Band is the UI pack's: Engine's Denon waveform in other colours.
 STYLES = {"denon": 0, "rgb": 1, "3band": 0}
+OVERVIEWS = ("half", "full")
 
 # What the deck shows of a track, every 50 ms, kept in Engine so that a slow eval costs no time in the figures.
 RECORDER = r"""
@@ -125,12 +126,12 @@ class Bench:
 
     # --- the stick ------------------------------------------------------------------------------------------------
 
-    def make_stick(self, volume: str, specs: list[rb_stick.Spec], fs: str = "vfat", mb: int = 256, alter=None) -> Path:
+    def make_stick(self, volume: str, specs: list[rb_stick.Spec], fs: str = "vfat", mb: int = 256, alter=None, library: str = "device") -> Path:
         """A stick image with the specs on it, not mounted yet."""
         image = twin.WORK / f"{volume}.img"
         content = twin.WORK / f"content-{volume}"
         shutil.rmtree(content, ignore_errors=True)
-        rb_stick.write_stick(content, specs)
+        rb_stick.write_stick(content, specs, library)
         if alter:
             alter(content)
         image.unlink(missing_ok=True)
@@ -253,6 +254,27 @@ class Bench:
         wait_for(lambda: twin.evj(SIDE, shown) == [style, STYLES[style]], timeout=20, interval=0.3, label=f"the {style} waveform")
         self.style = style
 
+    def set_overview(self, style: str) -> None:
+        """Preferences > Track Overview Style."""
+        prop = 'Planck.getProperty("/Client/Preferences/Profile/Application/TrackOverviewStyle").translator'
+        index = OVERVIEWS.index(style)
+        twin.ev(SIDE, f'{prop}.index = {index}; "overview"')
+        wait_for(lambda: twin.evj(SIDE, f"JSON.stringify({prop}.index)") == index, timeout=10, interval=0.3, label=f"the {style} overview")
+
+    @contextmanager
+    def background_import(self, volume: str):
+        """The import job, as the mount window starts it through systemd, while the block runs. Gives a test for "still at work"."""
+        log = twin.WORK / f"import-{volume}.log"
+        with log.open("w") as out:
+            p = subprocess.Popen(["nice", "-n", "19", *twin.ns_chroot_cmd(SIDE, f"exec env GOMAXPROCS=1 /tmp/rb-bridge --import-path /media/{volume}")],
+                                 stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        try:
+            yield lambda: p.poll() is None and "are in the next library" not in log.read_text()
+        finally:
+            subprocess.run(twin.ns_chroot_cmd(SIDE, f"pkill -TERM -f 'import-path /media/{volume}'; true"), check=False)
+            p.terminate()
+            p.wait()
+
     def select(self, volume: str, rows: int) -> None:
         sources = wait_for(lambda: (s := list_sources(SIDE)) and any(volume in json.dumps(x) for x in s) and s, timeout=40, interval=0.4, label=f"the drive {volume}")
         index = next(x["i"] for x in sources if volume in json.dumps(x))
@@ -369,10 +391,10 @@ class Cells:
     def __init__(self, b: Bench, seconds: float):
         self.b, self.seconds, self.specs = b, seconds, {}
 
-    def volume(self, name: str, specs: list[rb_stick.Spec], fs: str = "vfat", convert: bool = True, read_only: bool = False, alter=None) -> None:
+    def volume(self, name: str, specs: list[rb_stick.Spec], fs: str = "vfat", convert: bool = True, read_only: bool = False, alter=None, library: str = "device") -> None:
         """A stick; converted (inserted once, writable) and/or read-only when Engine sees it."""
         b, self.specs[name] = self.b, specs
-        image = b.make_stick(name, specs, fs, alter=alter)
+        image = b.make_stick(name, specs, fs, alter=alter, library=library)
         if convert and read_only:
             b.mount(name, image)
             b.bridge(name)
@@ -413,6 +435,50 @@ class Cells:
             self.b.set_style(style)
             self.b.load(f"changed-to-{style}", next(s for s in self.specs["RBSTYLE"] if s.name == name))
         self.b.set_style(self.b.args.style)
+
+    # rekordbox 7 can export a stick that has exportLibrary.db (OneLibrary) and no export.pdb.
+    def onelib_volumes(self): self.volume("RBONE", few("one", self.seconds), library="one")
+
+    def onelib(self):
+        self.b.select("RBONE", 3)
+        for cell in ("onelib", "onelib-again"):
+            for s in self.specs["RBONE"]:
+                self.b.load(cell, s, cues=True)
+
+    # Track Overview Style, with both of Engine's waveforms: each style's first loads are of tracks nothing has loaded yet.
+    def overview_volumes(self):
+        self.volume("RBOVER", [s for o in OVERVIEWS for w in ("denon", "rgb") for s in few(f"{o}-{w}", self.seconds)])
+
+    def overview(self):
+        for over in OVERVIEWS:
+            self.b.set_overview(over)
+            for style in ("denon", "rgb"):
+                self.b.set_style(style)
+                self.b.select("RBOVER", 12)
+                for cell in (f"overview-{over}", f"overview-{over}-again"):
+                    for s in self.specs["RBOVER"]:
+                        if s.name.startswith(f"{over}-{style}"):
+                            self.b.load(cell, s)
+        self.b.set_overview("half")
+        self.b.set_style(self.b.args.style)
+
+    # The DJ added thousands of tracks to a stick this deck knows: the rows come into a next library in the background, and he
+    # loads tracks from the one that is there meanwhile.
+    def import_volumes(self):
+        self.volume("RBIMP", few("import", self.seconds) + few("import2", self.seconds))
+
+    def importing(self):
+        self.b.select("RBIMP", 6)
+        larger = twin.WORK / "larger.pdb"
+        larger.write_bytes(rb_stick.device_library(self.specs["RBIMP"] + rb_stick.more_rows(self.specs["RBIMP"], 8000)))
+        self.b.in_ns("cp", str(larger), str(twin.WORK / SIDE / "root/media/RBIMP/PIONEER/rekordbox/export.pdb"))
+        during = 0
+        with self.b.background_import("RBIMP") as at_work:
+            for s in self.specs["RBIMP"]:
+                self.b.load("import", s)
+                during += at_work()
+        print(f"IMPORT: {during} of 6 loads were over before the import was", flush=True)
+        self.b.results.append({"cell": "import", "track": "loads during the import", "ok": during >= 3, "why": f"only {during} of 6"})
 
     def drives_volumes(self):
         self.volume("RBEXFAT", few("exfat", self.seconds), "exfat")
@@ -578,7 +644,8 @@ print(was)
         self.b.set_style(self.b.args.style)
 
 
-GROUPS = {"core": True, "styles": True, "why": True, "slow": True, "old": False, "drives": False, "readonly": False}  # True: part of the core
+# True: part of the core
+GROUPS = {"core": True, "styles": True, "why": True, "slow": True, "onelib": True, "overview": False, "import": False, "old": False, "drives": False, "readonly": False}
 
 
 def main() -> int:
@@ -609,7 +676,7 @@ def main() -> int:
             getattr(cells, f"{g}_volumes")()
         b.start(list(cells.specs))
         for g in groups:
-            getattr(cells, g)()
+            getattr(cells, "importing" if g == "import" else g)()
         again = [g for g in groups if hasattr(cells, f"{g}_again")]
         if again:
             b.stop()

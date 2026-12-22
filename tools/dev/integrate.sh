@@ -116,7 +116,16 @@ rb_reanalysis_check() {
     local host=$1 head work inner
     head=$(git -C "$worktree" rev-parse --short HEAD)
     work="/var/tmp/rb-integrate-${head}-${run_id}"
-    inner="set -eu; export SHADOW_TWIN_WORK='${work}'; trap 'python3 tools/shadow-twin/twin.py down --purge >/dev/null 2>&1 || true; rm -rf \"\$SHADOW_TWIN_WORK\"' EXIT; enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --groups why,styles --seconds 20"
+    inner="set -eu; export SHADOW_TWIN_WORK='${work}'; trap 'python3 tools/shadow-twin/twin.py down --purge >/dev/null 2>&1 || true; rm -rf \"\$SHADOW_TWIN_WORK\"' EXIT; enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --groups why,styles,onelib --seconds 20"
+    remote_run "$host" "$inner"
+}
+
+# The same for two players: a load over Engine Link, and the shadow deck of a rekordbox track.
+rb_linked_check() {
+    local host=$1 head work inner
+    head=$(git -C "$worktree" rev-parse --short HEAD)
+    work="/var/tmp/rl-integrate-${head}-${run_id}"
+    inner="set -eu; export SHADOW_TWIN_WORK='${work}'; trap 'python3 tools/shadow-twin/twin.py down --purge >/dev/null 2>&1 || true; rm -rf \"\$SHADOW_TWIN_WORK\"' EXIT; enginex-run sandbox -- sh -c 'set -eu; export SHADOW_TWIN_WORK=\"${work}\"; python3 tools/shadow-twin/twin.py up --local --mode auto && python3 tools/shadow-twin/check_load_times.py --groups sticks --waves-only'"
     remote_run "$host" "$inner"
 }
 
@@ -216,7 +225,7 @@ PY
 
 targeted_tests() {
     local host=$1; shift
-    local go_pkgs=() py_tests=() file dir test shadow_instant=0 rb_reanalysis=0
+    local go_pkgs=() py_tests=() file dir test shadow_instant=0 rb_reanalysis=0 rb_linked=0
     for file in "$@"; do
         case $file in
             go.mod|go.sum) go_pkgs+=(./...) ;;
@@ -235,6 +244,10 @@ targeted_tests() {
             pkg/webui/rekordbox_*.go|pkg/bridge/*.go|pkg/enginedb/performance.go|pkg/rekordbox/*.go|tools/ui-mod/rekordbox_*.h|tools/ui-mod/engine_ui_hook.c|tools/shadow-twin/check_rb_no_reanalysis.py|tools/shadow-twin/rb_stick.py|tools/shadow-twin/twin.py)
                 [[ $file == *_test.go ]] || rb_reanalysis=1 ;;
         esac
+        case $file in
+            pkg/webui/rekordbox_*.go|pkg/webui/shadow*.go|tools/ui-mod/rekordbox_*.h|tools/ui-mod/engine_ui_hook.c|tools/shadow-twin/check_load_times.py|tools/shadow-twin/check_link_ondemand.py|tools/shadow-twin/twin.py)
+                [[ $file == *_test.go ]] || rb_linked=1 ;;
+        esac
     done
     mapfile -t go_pkgs < <(printf '%s\n' "${go_pkgs[@]}" | sort -u | sed '/^$/d')
     mapfile -t py_tests < <(printf '%s\n' "${py_tests[@]}" | sort -u | sed '/^$/d')
@@ -244,11 +257,12 @@ targeted_tests() {
         for test in "${py_tests[@]}"; do inner+="; python3 '$test'"; done
         remote_run "$host" "$inner"
     fi
-    if ((shadow_instant || rb_reanalysis)); then
+    if ((shadow_instant || rb_reanalysis || rb_linked)); then
         local sbox_host
         sbox_host=$(pick_sandbox_host) || { echo "no ARM shadow-twin sandbox host available for the checks in the real Engine" >&2; return 1; }
         if ((shadow_instant)); then shadow_instant_check "$sbox_host"; fi
         if ((rb_reanalysis)); then rb_reanalysis_check "$sbox_host"; fi
+        if ((rb_linked)); then rb_linked_check "$sbox_host"; fi
     fi
 }
 
