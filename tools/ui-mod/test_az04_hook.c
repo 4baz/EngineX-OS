@@ -227,6 +227,9 @@ static uchar *map_image(const char *filename, size_t *len_out) {
     return image;
 }
 
+static uint64_t quad(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static uint32_t get32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
 // function_trampoline: every prologue the hook moves, and none it cannot move.
 static void test_a64_trampoline(void) {
     static const uint32_t shipped[][4] = {
@@ -282,8 +285,6 @@ static void test_a64_trampoline(void) {
     puts("AZ04 trampoline: the shipped prologues move, an adrp keeps its page, branches, literal loads and x16/x17 are refused: PASS");
 }
 
-static uint64_t quad(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
-static uint32_t get32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
 static void select_elf_build(uchar *image) {
     ElfW(Ehdr) *header = (void *)image;
@@ -1840,6 +1841,7 @@ static void test_rekordbox_analysis_az04(const char *filename) {
     rb_reset();
     munmap(image, len);
     puts("AZ04 rekordbox row fill: bind hooks installed on the real Engine, changed code or rb-bridge off refused: PASS");
+}
 
 // --- a rekordbox stick on the 64-bit models ------------------------------------------------------------------------
 
