@@ -65,6 +65,26 @@ class BrowserLifetimesTest(unittest.TestCase):
         r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_a_rekordbox_stick_is_answered_after_engine_took_it_in(self):
+        """Engine asks "import?" while it takes the stick in, often before the stick's playlists are there. Two sticks at once: both."""
+        text = patched(bp.ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml")
+        body = block(text, "function onRequestChanged(devicePath)")
+        self.node("""
+const assert = require('node:assert/strict');
+let inside = false, later = [], did = [];
+const call = what => { if (inside) throw new Error(what + ' from inside the signal'); did.push(what) };
+// Qt.callLater: a function that already waits is not queued again.
+const Qt = {callLater: f => { if (later.indexOf(f) < 0) later.push(f) }};
+const Prompt = {}, PlanckGUI = {views: {prompts: {post: () => { throw new Error('the import prompt') }}}};
+const Planck = {librarianController: {allowDeviceForNfs: p => call('allow ' + p), devicesController: {triggerDeviceAutoSelection: () => call('select')}}};
+function onRequestChanged(devicePath) BODY
+for (const p of ['/media/RB 1', '/media/RB 2']) { inside = true; onRequestChanged(p); inside = false }
+assert.deepEqual(did, []);
+for (const f of later.splice(0)) f();
+assert.deepEqual(did, ['allow /media/RB 1', 'select', 'allow /media/RB 2', 'select']);
+""".replace("BODY", body))
+        self.assertEqual((HERE.parent / "ui-mod/build_packs.py").read_text().count("triggerDeviceAutoSelection()"), 1, "one answer for every pack")
+
     def test_no_list_is_removed_when_its_drive_went(self):
         """"Yes" to "Remove Playlist?", and the drive goes while "Removed" still slides over the row: Engine dies on a list that is none."""
         for name in ("Craylist", "Historylist"):

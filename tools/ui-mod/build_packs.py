@@ -17674,6 +17674,19 @@ EQ_BADGES = """            Grid {
 """
 
 
+# The answer "Ignore" of the import prompt, as in stock, but not from inside Engine's own signal: Engine asks while it is still taking
+# the stick in (often before the stick's playlists are there), and stock answers only when the DJ has tapped. A function of its own for
+# each stick: callLater runs a function it already waits for only once.
+REKORDBOX_IGNORE_IMPORT = (
+    "		function onRequestChanged(devicePath) {\n"
+    "			Qt.callLater(function () {\n"
+    "				Planck.librarianController.allowDeviceForNfs(devicePath)\n"
+    "				Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
+    "			})\n"
+    "			return\n"
+)
+
+
 # "Remove", "Yes": the list is removed when "Removed" has slid over the row, half a second later. A drive pulled or ejected in that time
 # takes the row with it, and Engine dies on removeList() without a list. Stock's own mistake, in both lists that have the swipe.
 REMOVE_LIST_GUARD = ("        controller.removeList(index)\n", "        if (index && index.valid) controller.removeList(index)\n")
@@ -18501,10 +18514,7 @@ def edits(dev: bool):
         # large library corrupted m.db, so always take the prompt's "Ignore" branch.
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [(
             "		function onRequestChanged(devicePath) {\n",
-            "		function onRequestChanged(devicePath) {\n"
-            "			Planck.librarianController.allowDeviceForNfs(devicePath)\n"
-            "			Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-            "			return\n",
+            REKORDBOX_IGNORE_IMPORT,
         )],
         v + "BrowseView/Components/RetryingHint.qml": [
             (
@@ -24781,11 +24791,7 @@ def ultra_files(qrc: Path):
             ('source: row.modelData.albumArt ? row.modelData.albumArt : ""', 'source: ""'),
         ],
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [
-            ("\t\tfunction onRequestChanged(devicePath) {\n",
-             "\t\tfunction onRequestChanged(devicePath) {\n"
-             "\t\t\tPlanck.librarianController.allowDeviceForNfs(devicePath)\n"
-             "\t\t\tPlanck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-             "\t\t\treturn\n"),
+            ("\t\tfunction onRequestChanged(devicePath) {\n", REKORDBOX_IGNORE_IMPORT),
         ],
         ROOT + "Items/MessageBoxes/FirmwareUpdateAvailableMessageBox.qml": [
             ("\tonUpdateAvailableChanged: {\n", "\tonUpdateAvailableChanged: {\n\t\treturn\n"),
