@@ -4,6 +4,7 @@ storm_mock=9100 storm_control=9101 storm_here=$REPO/tools/az01-packer
 storm_build() { # outside the sandbox: the library that finds dead objects, the drives (kept in STORM_DRIVES when it is set) and a song
     $cc $flags -fno-omit-frame-pointer -o "$W/poison.so" "$storm_here/qobject-poison.c" -ldl -lpthread
     $cc $flags -o "$W/census.so" "$storm_here/ui-monkey-census.c" -ldl -lpthread
+    $cc $flags -funwind-tables -o "$W/heap.so" "$storm_here/ui-monkey-heap.c" -ldl -lpthread
     local d=${STORM_DRIVES:-$W/drives}
     if [ ! -f "$d/ready" ]; then # two runs may make them at the same time, each its own; the first one is kept
         local made=$d
@@ -51,7 +52,7 @@ storm_services() { # inside, before stream-sync starts: the services' stand-in, 
     fi
     python3 -I "$storm_here/fake-edisksd.py" "$R/run/dbus/system_bus_socket" "$R" "$O/drives" $storm_control "${prepare[@]}" \
         BIG="$W/drives/BIG.img" RB="$W/drives/RB.img" SMALL="$W/drives/SMALL.img" 2> "$O/edisksd.err" &
-    cp "$W/poison.so" "$W/census.so" "$R/tmp/lib/"
+    cp "$W/poison.so" "$W/census.so" "$W/heap.so" "$R/tmp/lib/"
     mkdir "$R/tmp/storm"; mount --bind "$O" "$R/tmp/storm" # the logs can be read from outside while it runs
 }
 
@@ -90,6 +91,7 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
             libs=${libs/poison.so/census.so}
             env+=(UIMONKEY_MARKS=/tmp/storm/marks-$n.tsv QT_LOGGING_RULES='qt.qml.gc.statistics.debug=true')
             libs=${libs/\/tmp\/lib\/gone.so:/} # its notes cost most where most objects end
+            [ -z "${STORM_SOAK_HEAP:-}" ] || { libs=/tmp/lib/heap.so:$libs; env+=("UIMONKEY_HEAP=$STORM_SOAK_HEAP"); }
             ulimit -l unlimited # Engine locks all its memory, what it will ask for later included
         elif [ "${STORM_PLAIN:-0}" != 1 ]; then env+=(UIMK_POISON=1 MALLOC_PERTURB_=165); fi
         # shellcheck disable=SC2086

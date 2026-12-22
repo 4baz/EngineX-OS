@@ -177,6 +177,7 @@ static uint64_t status_kb(const char *key) {
     if (f) fclose(f);
     return v;
 }
+extern void uimk_heap(FILE *to, const char *label) __attribute__((weak)); /* ui-monkey-heap.c, when it is preloaded too */
 static void census(const char *label) {
     static const void *(*thread_of)(const void *);
     static const void *(*current_thread)(void);
@@ -221,6 +222,7 @@ static void census(const char *label) {
     show(&kinds, 'k', label, 400);
     show(&senders, 's', label, 25);
     show(&handled, 'e', label, 25);
+    if (uimk_heap) uimk_heap(out, label);
 }
 
 /* Called by ui-monkey-log.c with the probe's text after "UIMK MARK|". */

@@ -41,7 +41,11 @@ def read(directory):
         elif f[0] == "g":
             pauses.append((int(f[1]), int(f[2]) / 1000))
         elif f[0] == "c":
-            counts.append((f[1], {k: int(v) for k, v in (x.split("=") for x in f[2:])}, {}, {}, {}))
+            counts.append((f[1], {k: int(v) for k, v in (x.split("=") for x in f[2:])}, {}, {}, {}, {}, {}))
+        elif f[0] in "bw" and counts:  # sizes of malloc's blocks, and who asked for them: {what: kB}
+            at = counts[-1][5 if f[0] == "b" else 6]
+            what = f[4] if f[0] == "w" else "%s bytes" % f[2]
+            at[what] = at.get(what, 0) + int(f[4] if f[0] == "b" else f[3])
         elif f[0] in "kse" and counts:
             at = counts[-1]["kse".index(f[0]) + 2]
             at[f[3]] = at.get(f[3], 0) + int(f[2])
@@ -98,6 +102,10 @@ def report(directories, out=print):
             grown = sorted(((last[i].get(k, 0) - middle[i].get(k, 0), k) for k in {*last[i], *middle[i]}), reverse=True)
             for by, k in [g for g in grown if g[0] >= max(4, steps // 2)][:14]:
                 out("grows: %s %s: %d > %d > %d (%.1f a round)" % (title, k, counts[1][i].get(k, 0), middle[i].get(k, 0), last[i].get(k, 0), by / steps))
+        for title, i in (("kB in blocks of", 5), ("kB asked for by", 6)):
+            grown = sorted(((last[i].get(k, 0) - middle[i].get(k, 0), k) for k in {*last[i], *middle[i]}), reverse=True)
+            for by, k in [g for g in grown if g[0] >= 32 * steps][:14]:
+                out("grows: %s %s: %d > %d > %d (%.0f a round)" % (title, k, counts[1][i].get(k, 0), middle[i].get(k, 0), last[i].get(k, 0), by / steps))
     return 0 if all(r[1] for r in runs) else 1
 
 
