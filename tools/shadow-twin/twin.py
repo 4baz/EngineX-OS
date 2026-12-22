@@ -32,8 +32,21 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 WORK = Path(os.environ.get("SHADOW_TWIN_WORK", "/var/tmp/shadow-twin"))
 LAB = Path(os.environ.get("SHADOW_TWIN_LAB", legacy.LAB))
+# SHADOW_TWIN_BOARD: the model both sides are (JP07 by default). A second-generation model runs the stock rootfs of its
+# image with this checkout's hook, suite and UI pack, and the sandbox-only identity fixture.
+BOARD = os.environ.get("SHADOW_TWIN_BOARD", "JP07")
+BOARDS = {  # image in the lab, 64-bit, audio outputs of its card
+    "JP07": ("fw-5.4.0/SC5000-5.4.0-Update.img", False, 4),
+    "JP13": ("fw-5.4.0/SC6000-5.4.0-Update.img", False, 4),
+    "JP21": ("fw-5.4.0/SCLIVE4-5.4.0-Update.img", False, 8),
+    "JP24": ("fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img", True, 8),
+    "RMZ2": ("fw-5.4.0-gen2/SYSTEMONE-5.4.0-Update.img", True, 8),
+}
+BOARD_IMG, ARM64, SBX_OUT = BOARDS[BOARD]
+GEN2 = BOARD in ("JP21", "JP24", "RMZ2")
+CC = "gcc" if ARM64 else "arm-linux-gnueabihf-gcc"
 # SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (image and qrc dir). The hook no longer knows 5.3.0.
-FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / "fw-5.4.0/SC5000-5.4.0-Update.img")))
+FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / BOARD_IMG)))
 QRC_DIR = Path(os.environ.get("SHADOW_TWIN_QRC", str(LAB / "5.4.0/qrc")))
 
 DEFAULT_REF = "origin/agent/sandbox-main-20261110"
@@ -154,6 +167,7 @@ QML_RT_HELPERS = """
 \tfunction rtTr(path) { const p = Planck.getProperty(path); return p ? p.translator : null }
 \tproperty var rtShadowItems: []
 \tproperty var rtLT: null
+\tproperty var rtBench: null
 \tproperty var rtPressQueue: []
 \tfunction rtPress(path) { rtPressQueue = rtPressQueue.concat([{path:path,step:0}]); rtPressTimer.restart() }
 \tTimer { id: rtPressTimer; interval:120; onTriggered: {
@@ -303,6 +317,28 @@ def prepare_build_source(
     return src_dir, info
 
 
+def unpack_az0x(image: Path, out: Path) -> None:
+    """The root file system of a second-generation model's official image."""
+    import gzip
+    import lzma
+
+    import az0x_packer
+
+    with image.open("rb") as f:
+        head = f.read(az0x_packer.HEADER_SIZE)
+        record = next(r for r in az0x_packer.parse_header(head)["records"] if r["name"] == "rootfs")
+        f.seek(record["offset"])
+        data = f.read(record["size"])
+    if data.startswith(b"\xfd7zXZ\0"):
+        data = lzma.decompress(data)
+    elif data.startswith(b"\x28\xb5\x2f\xfd"):
+        data = subprocess.run(["zstd", "-dc"], input=data, capture_output=True, check=True).stdout
+    elif data.startswith(b"\x1f\x8b"):
+        data = gzip.decompress(data)
+    out.mkdir(parents=True)
+    (out / "rootfs.ext2").write_bytes(data)
+
+
 def ensure_base_artifacts(
     src_dir: Path,
     ver_info: dict,
@@ -333,7 +369,10 @@ def ensure_base_artifacts(
         if not ext2.is_file():
             print(f"==> Unpacking rootfs.ext2 of {FW_IMG.name}...", flush=True)
             shutil.rmtree(WORK / "base/image", ignore_errors=True)
-            sh(f'python3 "{src_dir}/tools/az01-packer/az01_packer.py" unpack "{FW_IMG}" --output "{WORK}/base/image" > "{WORK}/base/unpack.json"')
+            if FW_IMG.open("rb").read(4) == b"AZ0x":
+                unpack_az0x(FW_IMG, WORK / "base/image")
+            else:
+                sh(f'python3 "{src_dir}/tools/az01-packer/az01_packer.py" unpack "{FW_IMG}" --output "{WORK}/base/image" > "{WORK}/base/unpack.json"')
             for p in (WORK / "base/image").glob("*.payload"):
                 p.unlink(missing_ok=True)
             (WORK / "base/firmware.txt").write_text(FW_IMG.name)
@@ -344,7 +383,7 @@ def ensure_base_artifacts(
 
     fixture_so = WORK / "bin/alsa-null-fixture.so"
     fixture_c = HERE / "alsa_null_fixture.c"
-    if not fixture_so.is_file():
+    if not fixture_so.is_file() and not ARM64:
         default_fixture = Path("/var/tmp/shadow-twin/bin/alsa-null-fixture.so")
         if default_fixture.is_file() and default_fixture.stat().st_mtime >= fixture_c.stat().st_mtime:
             try:
@@ -353,12 +392,14 @@ def ensure_base_artifacts(
                 pass
     if not fixture_so.is_file() or fixture_c.stat().st_mtime > fixture_so.stat().st_mtime:
         print("==> Compiling ALSA null + monotonic clock + vsync fixture...", flush=True)
-        sh(f'arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra "{fixture_c}" -o "{fixture_so}" -ldl')
+        sh(f'{CC} -O2 -shared -fPIC -Wall -Wextra "{fixture_c}" -o "{fixture_so}" -ldl')
+    if GEN2:
+        sh(f'{CC} -O2 -shared -fPIC -Wall -Wextra -o "{WORK}/bin/gen2-identity.so" "{src_dir}/tools/az01-packer/cc-fit-identity.c"')
 
-    hook_so = src_dir / "rootfs-overlay/etc/enginex/libengine-ui-hook.so"
+    hook_so = WORK / "bin/hook-arm64.so" if ARM64 else src_dir / "rootfs-overlay/etc/enginex/libengine-ui-hook.so"
     if build_hook or commit_changed or not hook_so.is_file():
         print(f"==> Building libengine-ui-hook.so ({ver_info['line']} @ {ver_info['commit']})...", flush=True)
-        sh(f'cd "{src_dir}" && sh tools/ui-mod/build.sh')
+        sh(f'cd "{src_dir}" && {f"CROSS= OUT={hook_so} " if ARM64 else ""}sh tools/ui-mod/build.sh')
 
     suite_bin = WORK / "bin/enginex-suite"
     if not suite_bin.is_file():
@@ -366,14 +407,14 @@ def ensure_base_artifacts(
         default_suite = Path("/var/tmp/shadow-twin/bin/enginex-suite")
         if not default_suite.is_file():
             default_suite = Path("/var/tmp/shadow-twin/bin/enginex-suite")
-        if default_suite.is_file() and not commit_changed:
+        if default_suite.is_file() and not commit_changed and not ARM64:
             try:
                 shutil.copy2(default_suite, suite_bin)
             except Exception:
                 pass
     if build_suite or commit_changed or not suite_bin.is_file():
         print(f"==> Building enginex-suite (armhf) ({ver_info['line']} @ {ver_info['commit']})...", flush=True)
-        sh(f'cd "{src_dir}" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "{suite_bin}" ./cmd/enginex-suite')
+        sh(f'cd "{src_dir}" && GOOS=linux GOARCH={"arm64" if ARM64 else "arm"} GOARM=7 CGO_ENABLED=0 go build -o "{suite_bin}" ./cmd/enginex-suite')
 
     packs_dir = WORK / "packs"
     if not (packs_dir / "en").is_dir():
@@ -525,7 +566,10 @@ def start_namespace_holder(side: str, src_dir: Path) -> int:
         "hwcursor": False,
     }
     (sdir / "ScreenConfiguration.json").write_text(json.dumps(screen_cfg, indent=2))
-    (sdir / "interrupts").write_text("           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n")
+    irqs = {41: "ttyS0", 42: "dwc3", 43: "fea10000.dma-controller"} if ARM64 else {41: "ttyS0"}
+    (sdir / "interrupts").write_text("           CPU0\n" + "".join(f" {n}:        100     GICv2  32 Level     {name}\n" for n, name in irqs.items()))
+    # A second-generation rootfs draws offscreen (engine_command): the host's Mesa stays out of it.
+    host_gl = "/none" if GEN2 else "/usr/lib/arm-linux-gnueabihf"
 
     holder_script = sdir / "ns-holder.sh"
     holder_script.write_text(f"""#!/bin/bash
@@ -559,7 +603,7 @@ for n in null zero full random urandom; do
 done
 mount --bind /dev/dri "$R/dev/dri"
 
-if [ -d /usr/lib/arm-linux-gnueabihf/dri ]; then
+if [ -d {host_gl}/dri ]; then
     mkdir -p "$R/usr/lib/arm-linux-gnueabihf" "$R/usr/share/glvnd" "$R/usr/share/drirc.d"
     mount --bind /usr/lib/arm-linux-gnueabihf "$R/usr/lib/arm-linux-gnueabihf"
     mount -o remount,bind,ro "$R/usr/lib/arm-linux-gnueabihf"
@@ -574,19 +618,21 @@ for d in class devices bus; do
     mount -o remount,bind,ro "$R/sys/$d"
 done
 mkdir -p "$R/sys/firmware/devicetree/base"
-printf JP07 > "$R/sys/firmware/devicetree/base/inmusic,product-code"
-printf 'inmusic,jp07\\0rockchip,rk3288\\0' > "$R/sys/firmware/devicetree/base/compatible"
+printf {BOARD} > "$R/sys/firmware/devicetree/base/inmusic,product-code"
+printf 'inmusic,{BOARD.lower()}\\0rockchip,{"rk3588" if ARM64 else "rk3288"}\\0' > "$R/sys/firmware/devicetree/base/compatible"
 
 mount -t proc proc "$R/proc"
 mount --bind "$SDIR/interrupts" "$R/proc/interrupts"
 mount -t tmpfs tmpfs "$R/proc/irq"
-mkdir -p "$R/proc/irq/41"
-printf 'f\\n' > "$R/proc/irq/41/smp_affinity"
-printf '0-3\\n' > "$R/proc/irq/41/smp_affinity_list"
+for n in {" ".join(map(str, irqs))}; do
+    mkdir -p "$R/proc/irq/$n"
+    printf 'f\\n' > "$R/proc/irq/$n/smp_affinity"
+    printf '0-3\\n' > "$R/proc/irq/$n/smp_affinity_list"
+done
 
 mount --bind "$SDIR/ScreenConfiguration.json" "$R/usr/Engine/ScreenConfiguration/Default/ScreenConfiguration.json"
-if [ -f "$R/usr/Engine/ScreenConfiguration/JP07/ScreenConfiguration.json" ]; then
-    mount --bind "$SDIR/ScreenConfiguration.json" "$R/usr/Engine/ScreenConfiguration/JP07/ScreenConfiguration.json"
+if [ -f "$R/usr/Engine/ScreenConfiguration/{BOARD}/ScreenConfiguration.json" ]; then
+    mount --bind "$SDIR/ScreenConfiguration.json" "$R/usr/Engine/ScreenConfiguration/{BOARD}/ScreenConfiguration.json"
 fi
 
 # Shim destructive commands inside sandbox
@@ -648,6 +694,35 @@ def ns_chroot_cmd(side: str, inner_cmd: str) -> list[str]:
         "HOME=/tmp/home",
         "sh", "-c", inner_cmd,
     ]
+
+
+def engine_command(sdir: Path, extra_env: str = "", extra_args: str = "") -> str:
+    """The command that runs Engine in a side's sandbox; stages what a second-generation rootfs lacks."""
+    hook, preload, libs = "/etc/enginex/libengine-ui-hook.so", "", "/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib"
+    if GEN2:
+        shutil.copy2(WORK / "bin/gen2-identity.so", sdir / "tmp/gen2-identity.so")
+        preload, libs = "/tmp/gen2-identity.so:", "/usr/lib:/usr/qt/lib"
+    if ARM64:
+        hook = "/tmp/hook/libengine-ui-hook.so"  # the hook starts only under this file name
+        (sdir / "tmp/hook").mkdir(exist_ok=True)
+        shutil.copy2(WORK / "bin/hook-arm64.so", sdir / hook.lstrip("/"))
+    return (
+        "exec /usr/bin/env "
+        "HOME=/tmp/home "
+        f"LD_LIBRARY_PATH={libs} "
+        f"LD_PRELOAD={preload}/tmp/alsa-null-fixture.so:{hook} "
+        f"SBX_CARD={BOARD} SBX_OUT={SBX_OUT} SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
+        f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
+        # A second-generation rootfs has no Mesa: it draws offscreen, as in release-gate-gen2.sh (no screenshots).
+        + ("QT_QPA_PLATFORM=offscreen " if GEN2 else "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms ") +
+        "LIBGL_ALWAYS_SOFTWARE=1 "
+        "GALLIUM_DRIVER=llvmpipe "
+        "LP_NUM_THREADS=2 "
+        "QML_DISABLE_DISK_CACHE=1 "
+        "QML_XHR_ALLOW_FILE_READ=1 "
+        "MALLOC_ARENA_MAX=1 "
+        f"{extra_env} /usr/Engine/Engine -d0 {extra_args}"
+    ).rstrip()
 
 
 def start_services(side: str, src_dir: Path | None = None, ask_ui: bool = True) -> None:
@@ -752,23 +827,7 @@ def start_engine(side: str) -> None:
     """Engine alone, beside a stream-sync that runs."""
     sdir = WORK / side
     eng_log = open(sdir / "logs/engine.log", "w")
-    eng_cmd = (
-        "exec /usr/bin/env "
-        "HOME=/tmp/home "
-        "LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib "
-        "LD_PRELOAD=/tmp/alsa-null-fixture.so:/etc/enginex/libengine-ui-hook.so "
-        "SBX_CARD=JP07 SBX_OUT=4 SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
-        f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
-        "QT_QPA_PLATFORM=eglfs "
-        "QT_QPA_EGLFS_INTEGRATION=eglfs_kms "
-        "LIBGL_ALWAYS_SOFTWARE=1 "
-        "GALLIUM_DRIVER=llvmpipe "
-        "LP_NUM_THREADS=2 "
-        "QML_DISABLE_DISK_CACHE=1 "
-        "QML_XHR_ALLOW_FILE_READ=1 "
-        "MALLOC_ARENA_MAX=1 "
-        "/usr/Engine/Engine -d0"
-    )
+    eng_cmd = engine_command(sdir)
     proc_eng = subprocess.Popen(
         ns_chroot_cmd(side, eng_cmd),
         stdout=eng_log,
@@ -780,9 +839,9 @@ def start_engine(side: str) -> None:
 def clean_log_rows(lines: list[str]) -> list[str]:
     rows = []
     for line in lines:
-        if "[EMain" in line or line.startswith("SCEVAL "):
+        if "[EMain" in line or "[SceneGraph" in line or line.startswith("SCEVAL "):  # SceneGraph: drawn offscreen
             s_line = re.sub(r"^.*?\[W\]\s*", "", line)
-            s_line = re.sub(r"\s+(?:\[\d{4}-[^\]]+\]\s+)?\[EMain.*$", "", s_line)
+            s_line = re.sub(r"\s+(?:\[\d{4}-[^\]]+\]\s+)?\[(?:EMain|SceneGraph).*$", "", s_line)
             rows.append(s_line.strip())
     return rows
 

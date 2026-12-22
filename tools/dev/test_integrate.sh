@@ -19,6 +19,7 @@ done
 printf '%s\n' "$cmd" >> "${FAKE_REMOTE_LOG:?}"
 if [[ ${FAKE_FAIL_TARGETED:-0} == 1 && $cmd == *"go test -race"* && $cmd == *pkg/webui* ]]; then exit 42; fi
 if [[ ${FAKE_FAIL_SHADOW:-0} == 1 && $cmd == *"check_instant_analysis.py"* ]]; then exit 43; fi
+if [[ ${FAKE_FAIL_RB:-0} == 1 && $cmd == *"check_rb_no_reanalysis.py"* ]]; then exit 44; fi
 MOCK
 cat > "$TMP/bin/sshctl" <<'MOCK'
 #!/bin/sh
@@ -121,4 +122,18 @@ grep -Fq "tools/shadow-twin/check_instant_analysis.py" "$TMP/remote.log"
 : > "$TMP/remote.log"
 run_integrate "$shadow_repo" feature-shadow
 grep -Fq "tools/shadow-twin/check_instant_analysis.py" "$TMP/remote.log"
-printf 'integrate.sh clean merge, refused conflict, refused targeted failure, and shadow instant check tests passed\n'
+
+rb_repo=$(new_repo rbwave)
+git -C "$rb_repo" switch -q -c feature-rbwave
+mkdir -p "$rb_repo/pkg/bridge"
+printf 'package bridge\n\nfunc OnDemandFixture() {}\n' > "$rb_repo/pkg/bridge/apply_fixture.go"
+git -C "$rb_repo" add pkg/bridge/apply_fixture.go && git -C "$rb_repo" commit -qm rbwave-fixture
+git -C "$rb_repo" push -qu origin feature-rbwave
+before=$(git -C "$rb_repo" ls-remote origin refs/heads/agent/5306-integration | cut -f1)
+if FAKE_FAIL_RB=1 run_integrate "$rb_repo" feature-rbwave; then echo 'rekordbox re-analysis check failure unexpectedly passed' >&2; exit 1; fi
+after=$(git -C "$rb_repo" ls-remote origin refs/heads/agent/5306-integration | cut -f1)
+[[ $before == "$after" ]]
+: > "$TMP/remote.log"
+run_integrate "$rb_repo" feature-rbwave
+grep -Fq "tools/shadow-twin/check_rb_no_reanalysis.py" "$TMP/remote.log"
+printf 'integrate.sh clean merge, refused conflict, refused targeted failure, and both real-Engine check tests passed\n'
