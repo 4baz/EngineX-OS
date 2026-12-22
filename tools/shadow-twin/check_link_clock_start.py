@@ -174,7 +174,7 @@ def main():
             twin.start_namespace_holder(s, src)
         for s in twin.SIDES:
             ids.make_stick(s)
-    twin.sh(f'arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra "{twin.HERE}/late_start_fixture.c" -o "{twin.WORK}/bin/late-start-fixture.so"')
+    twin.sh(f'arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra "{twin.HERE}/late_start_fixture.c" -o "{twin.WORK}/bin/late-start-fixture.so" -ldl')
     bad = []
     try:
         for how in args.how.split(","):

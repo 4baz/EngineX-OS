@@ -1,14 +1,17 @@
 /* Twin only, never shipped (#360): shows the start of Engine Link's clock stream and holds it for a moment.
  *
  * Engine opens the stream on its sync thread: StartCall(), first timestamp request, first StartRead(). The request asks
- * std::chrono::steady_clock for the time, so an own steady_clock::now() sees every start. LATE_START_MS=<n> keeps the
- * sync thread there for n ms, which is what a busy deck does when the audio threads take the core; it changes no other
- * behaviour. Without it the fixture only counts the starts.
+ * std::chrono::steady_clock for the time, so an own steady_clock::now() sees every start. When a call has failed, that
+ * request's write fails too and Engine lets go of the stream there: the gap that matters is between that write and the
+ * read. The request ends with protobuf's ArenaStringPtr::Destroy(), so LATE_START_MS=<n> keeps the sync thread in it for
+ * n ms, which is what a busy deck does when the audio threads take the core; it changes no other behaviour. Without it
+ * the fixture only counts the starts.
  * On a crash it logs where: offsets in Engine and the thread's name, then lets the process die as it would have.
  *
- * arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra tools/shadow-twin/late_start_fixture.c -o late-start-fixture.so
+ * arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra tools/shadow-twin/late_start_fixture.c -o late-start-fixture.so -ldl
  */
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <link.h>
 #include <signal.h>
 #include <stdint.h>
@@ -21,14 +24,16 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-/* The BL to the request function in the stream's start, and the address after its clock call. Stock and the hook's
+/* The BL to the request function in the stream's start, and the addresses after its clock call and after its last
+ * Destroy() call, behind the write. Stock and the hook's
  * order have the BL at different places of the same ten instructions. */
-static const struct { unsigned char id[4]; uint32_t start_stock, start_hook, clock_ret; } engines[] = {
-    {{0xcc, 0x22, 0x3c, 0x87}, 0x17e4ae4, 0x17e4ad4, 0x181f328}, /* 5.4.0 gen1 */
+static const struct { unsigned char id[4]; uint32_t start_stock, start_hook, clock_ret, sent_ret; } engines[] = {
+    {{0xcc, 0x22, 0x3c, 0x87}, 0x17e4ae4, 0x17e4ad4, 0x181f328, 0x181f3e4}, /* 5.4.0 gen1 */
 };
-static uintptr_t base, limit, clock_ret, start_stock, start_hook;
+static uintptr_t base, limit, clock_ret, sent_ret, start_stock, start_hook;
 static long late_ms;
 static unsigned starts;
+static __thread int starting;
 
 static int find_engine(struct dl_phdr_info *info, size_t size, void *arg) {
     (void)size; (void)arg;
@@ -40,6 +45,7 @@ static int find_engine(struct dl_phdr_info *info, size_t size, void *arg) {
             if (memmem((void *)(info->dlpi_addr + p->p_vaddr), p->p_memsz, engines[k].id, 4)) {
                 base = info->dlpi_addr;
                 clock_ret = base + engines[k].clock_ret;
+                sent_ret = base + engines[k].sent_ret;
                 start_stock = base + engines[k].start_stock;
                 start_hook = base + engines[k].start_hook;
             }
@@ -81,12 +87,23 @@ struct time_point _ZNSt6chrono3_V212steady_clock3nowEv(void) {
             }
             say(line, snprintf(line, sizeof line, "late-start: clock stream start %u (%s order) at %02ld:%02ld:%02ld.%03ld\n", starts, start == 1 ? "stock" : "hook",
                                (long)at.tv_sec / 3600 % 24, (long)at.tv_sec / 60 % 60, (long)at.tv_sec % 60, at.tv_nsec / 1000000));
-            if (late_ms) nanosleep(&(struct timespec){late_ms / 1000, late_ms % 1000 * 1000000}, NULL);
+            starting = 1;
         }
     }
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (struct time_point){t.tv_sec * 1000000000ll + t.tv_nsec};
+}
+
+void _ZN6google8protobuf8internal14ArenaStringPtr7DestroyEv(void *self);
+void _ZN6google8protobuf8internal14ArenaStringPtr7DestroyEv(void *self) {
+    static void (*real)(void *);
+    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "_ZN6google8protobuf8internal14ArenaStringPtr7DestroyEv");
+    real(self);
+    if (starting && (uintptr_t)__builtin_return_address(0) == sent_ret) {
+        starting = 0;
+        if (late_ms) nanosleep(&(struct timespec){late_ms / 1000, late_ms % 1000 * 1000000}, NULL);
+    }
 }
 
 __attribute__((constructor)) static void init(void) {
