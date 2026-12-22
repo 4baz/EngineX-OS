@@ -187,9 +187,10 @@ Item {
         const d = dialogs()
         if (!d.length) return null
         const b = [], first = /^(cancel|no|close|dismiss|later|not now|ok|取消|关闭|關閉|否|cerrar|cancelar|no)$/i
-        scan(d[d.length - 1], function (x) { if (x !== d[d.length - 1] && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
+        const at = d[(d.length - 1 + homeTry) % d.length] // two at once: which one lies in front does not show in their order
+        scan(at, function (x) { if (x !== at && typeof x.clicked === "function" && x.width > 0 && x.height > 0 && x.enabled) b.push(x) }, 3000)
         b.sort(function (p, q) { return (first.test(caption(q)) ? 1 : 0) - (first.test(caption(p)) ? 1 : 0) })
-        return b.length ? b[homeTry % b.length] : null
+        return b.length ? b[Math.floor(homeTry / d.length) % b.length] : null
     }
     property int homeTry: 0
     function qHome(label) {
