@@ -487,7 +487,7 @@ class Runner:
     def run_gotest(self, unit, tree, item, env, log, tmp, result):
         only = item.get("only")
         pkgs = sorted({t.split(" ")[0] for t in only}) if only else unit["pkgs"]
-        names = sorted({t.split(" ")[1] for t in only if not t.split(" ")[1].startswith("(")}) if only else []
+        names = sorted({t.split(" ")[1] for t in only or [] if " " in t and not t.split(" ")[1].startswith("(")})
         pkgs = [p for p in pkgs if list((tree / p).glob("*_test.go"))]
         if not pkgs:
             result["missing"] = True
@@ -963,7 +963,7 @@ class Drive:
         self.hosts, self.options = hosts, options
         self.units = {u["id"]: u for u in units}
         self.lock = threading.RLock()
-        self.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"]) for u in units]
+        self.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"], only=u.get("only")) for u in units]
         self.results, self.failures = {}, {}
         self.stop = False
         self.started = time.time()
@@ -1134,7 +1134,7 @@ def local_run(options):
         mine = {name for name in shards(est, sorted(est), size=total)[n - 1][1]} if of > 1 else set(est)
         units = [u for u in units if u["id"] in mine]
     pool = Pool(runner, options.jobs or os.cpu_count())
-    pool.add([dict(id=u["id"], key=u["id"]) for u in sorted(units, key=lambda u: (u["alone"], -u["est"]))])
+    pool.add([dict(id=u["id"], key=u["id"], only=u.get("only")) for u in sorted(units, key=lambda u: (u["alone"], -u["est"]))])
     pool.closed = True
     started, shown = time.time(), 0
     try:
@@ -1169,8 +1169,16 @@ def missing_text(unit, caps):
 def choose(units, options):
     if options.only:
         kinds = options.only.split(",")
-        units = [u for u in units if any(u["id"] == k or u["id"].split(":")[0] == k or (":" in k and k in u["id"])
-                                         for k in kinds)]
+        chosen = []
+        for u in units:
+            if any(u["id"] == k or u["id"].split(":")[0] == k or (":" in k and k in u["id"]) for k in kinds):
+                chosen.append(u)
+                continue
+            # Short Go packages run several to a unit: of those, only the packages asked for.
+            pkgs = [p for p in u.get("pkgs", ()) if any(k.startswith("go:") and k in "go:" + p for k in kinds)]
+            if pkgs:
+                chosen.append(dict(u, only=pkgs))
+        units = chosen
     return units
 
 
@@ -1292,7 +1300,7 @@ def remote_run(options):
                     units = choose(ready.catalog, options)
                     with drive.lock:
                         drive.units = {u["id"]: u for u in units}
-                        drive.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"]) for u in units]
+                        drive.todo = [dict(id=u["id"], tree="head", key="head/" + u["id"], only=u.get("only")) for u in units]
                     planned.set()
                 time.sleep(0.2)
         drive.finished_plain = drive.finished
@@ -1376,7 +1384,7 @@ def main(argv):
     if options.list:
         units = choose(catalog(git_out("rev-parse", "--show-toplevel")), options)
         for u in units:
-            print(f"{u['est']:7.1f}  {u['id']}  {' '.join(u['needs'])}")
+            print(f"{u['est']:7.1f}  {u['id']}  {' '.join(u.get('only', []) + u['needs'])}")
         print(f"{sum(u['est'] for u in units):7.1f}  seconds in {len(units)} units")
         return 0
     return local_run(options) if options.local else remote_run(options)

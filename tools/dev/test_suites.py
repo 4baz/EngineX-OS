@@ -99,6 +99,11 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(asked, skipped, name)   # the last part leaves out exactly what the others run
             self.assertEqual(len(asked), len(set(asked)), name)
 
+    def test_a_short_go_package_can_be_asked_for_by_name(self):
+        chosen = suites.choose(self.units, mock.Mock(only="go:internal/redirect,sh:tests/test_rkb_switch"))
+        self.assertEqual([(u["id"].split("#")[0], u.get("only")) for u in chosen],
+                         [("go:small", ["internal/redirect"]), ("sh:tests/test_rkb_switch.sh", None)])
+
     def test_every_host_cuts_the_work_the_same_way(self):
         self.assertEqual([u["id"] for u in self.units], [u["id"] for u in suites.catalog(REPO)])
         self.assertEqual(len({u["id"] for u in self.units}), len(self.units))
@@ -347,6 +352,8 @@ class GoUnitTest(unittest.TestCase):
             self.assertIn("DATA RACE", dict(r["failed"])["racy TestD"])
             again = runner.run(dict(id=unit["id"], key="k", again=True, only=["two/x TestB"]))
             self.assertEqual((again["ran"], [t for t, _ in again["failed"]]), (["two/x TestB"], ["two/x TestB"]))
+            one = runner.run(dict(id=unit["id"], key="k", only=["one/x"]))   # suites.py --only go:one/x
+            self.assertEqual((one["ran"], one["failed"]), (["one/x TestA"], []))
             self.assertEqual(list((Path(tmp) / "work/bin").iterdir()), [])
 
 
