@@ -216,5 +216,14 @@ class Fixes(unittest.TestCase):
             self.assertIn("PlanckGUI.views.controlCenter.isOpen", text)
 
 
+class Runner(unittest.TestCase):
+    def test_the_hook_comes_from_the_source_under_test(self):
+        # Fails before: the armhf boards took rootfs-overlay's binary, which is rebuilt only for a release, so a run tested
+        # yesterday's hook under today's pack.
+        runner = (HERE / "ui-monkey.sh").read_text()
+        self.assertNotIn("rootfs-overlay/etc/enginex/libengine-ui-hook.so", runner)
+        self.assertEqual(len(re.findall(r'OUT="\$W/libengine-ui-hook\.so" sh build\.sh', runner)), 2, "armhf and arm64")
+
+
 if __name__ == "__main__":
     unittest.main()

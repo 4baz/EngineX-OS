@@ -84,12 +84,13 @@ PY
     else
         (cd "$REPO" && GOOS=linux GOARCH=$goarch GOARM=7 CGO_ENABLED=0 go build -o "$W/enginex-suite" ./cmd/enginex-suite)
     fi
+    # The hook is built from the source under test: the binary in rootfs-overlay is only rebuilt for a release.
     if [ -n "${UIMONKEY_HOOK:-}" ]; then
         cp "$UIMONKEY_HOOK" "$W/libengine-ui-hook.so"
     elif [ "$KIND" = az04 ]; then
         (cd "$REPO/tools/ui-mod" && CROSS= OUT="$W/libengine-ui-hook.so" sh build.sh)
     else
-        cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/libengine-ui-hook.so"
+        (cd "$REPO/tools/ui-mod" && OUT="$W/libengine-ui-hook.so" sh build.sh)
     fi
     flags="-O2 -Wall -Wextra -Werror -shared -fPIC"
     $cc $flags -o "$W/identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
