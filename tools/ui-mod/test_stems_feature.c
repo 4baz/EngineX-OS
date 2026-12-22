@@ -1157,7 +1157,7 @@ static void test_patch_files(const char *filename) {
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
     if (!strcmp(build->name, "5.4.0")) {
-        assert(build->edit_count == 38); // + Filter Reverb site (NH08), -1 net #477 RO edits, +2 #391 jog nudge, +3 #464 SRC
+        assert(build->edit_count == 39); // + #360 Link clock order, + Filter Reverb site (NH08), -1 net #477 RO edits, +2 #391 jog nudge, +3 #464 SRC
         // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
         // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
         // the branch must still target Layer A / Layer B unconditionally.
@@ -1182,7 +1182,7 @@ static void test_patch_files(const char *filename) {
         }
         assert(sampler_patched);
     }
-    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 38); // + Filter Reverb site (NH08S / NH10), -1 net #477 RO edits
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 39); // + #360 Link clock order, + Filter Reverb site (NH08S / NH10), -1 net #477 RO edits
     // #477: verify read-only media hook prologues and Database::m_databaseRootPath (+0x54) offset in the real ELF.
     assert(build->is_readonly_fn && build->db_is_readonly_fn && build->get_or_create_db_fn);
     {
