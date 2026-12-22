@@ -9,9 +9,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -118,6 +121,8 @@ func (g *tidalGateway) tidalSave(ctx context.Context, d *deemixclient.Client, na
 			err = fmt.Errorf("TIDAL's stream (%.40q) is not a plain file", info.ManifestMimeType)
 		case m.EncryptionType != "" && m.EncryptionType != "NONE":
 			err = errTidalEncrypted
+		case g.s.cfg.TidalAPIURL == "" && slices.ContainsFunc(m.URLs, func(u string) bool { return !publicMediaAddress(u) }):
+			err = errors.New("TIDAL's stream has an address that is not on the internet")
 		}
 	}
 	var dl *deemixclient.Download
@@ -136,6 +141,21 @@ func (g *tidalGateway) tidalSave(ctx context.Context, d *deemixclient.Client, na
 	}
 	log.Printf("stream-sync: stems source=tidal track=%s codec=%.12q step=saved", id, m.Codecs)
 	return dl, nil
+}
+
+// publicMediaAddress reports whether a manifest's address is an https address on the internet: never the deck or the LAN.
+func publicMediaAddress(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsGlobalUnicast() && !ip.IsPrivate()
+	}
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	// A name has a domain, and its last part is no number ("127.1" is the deck to some resolvers).
+	return last != host && strings.IndexFunc(last, unicode.IsLetter) >= 0 && last != "local" && last != "localhost"
 }
 
 // tidalSearch finds tracks in TIDAL's catalogue, for official rows of a service that hands no audio over.
