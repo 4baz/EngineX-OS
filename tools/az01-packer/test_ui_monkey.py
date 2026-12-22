@@ -103,6 +103,25 @@ class Report(unittest.TestCase):
         self.assertEqual(rc, 0, text)
 
 
+class Text(unittest.TestCase):
+    def rows(self, *lines):
+        return [(0, "W", "t", "default", "UIMK TEXT|" + line) for line in lines]
+
+    def test_cut_overlapping_and_english_text_is_listed(self):
+        got = umr.text_review(self.rows(
+            "en.settings.0.0|10|10|100|20|300|0|Output Resampler", "zh-Hans.settings.0.0|10|10|100|20|300|0|Output Resampler",
+            "zh-Hans.settings.0.0|10|40|100|20|300|0|Pioneer", "zh-Hans.settings.0.0|10|70|300|20|200|0|很长的一行",
+            "zh-Hans.settings.0.0|10|100|200|20|200|1|切掉的一行", "zh-Hans.settings.0.0|10|130|200|20|200|0|左边",
+            "zh-Hans.settings.0.0|100|135|200|20|200|0|右边", "en.settings.0.0|10|200|60|20|300|0|Audio",
+            "es.settings.0.0|10|200|60|20|300|0|Audio"))
+        self.assertEqual(got, ["ENGLISH zh-Hans.settings.0.0: Output Resampler", "CUT zh-Hans.settings.0.0: 很长的一行",
+                               "CUT zh-Hans.settings.0.0: 切掉的一行", "OVERLAP zh-Hans.settings.0.0: 左边 <> 右边"])
+
+    def test_lines_next_to_each_other_are_not_an_overlap(self):
+        self.assertEqual(umr.text_review(self.rows("en.cc.0|10|10|100|20|100|0|One", "en.cc.0|10|30|100|20|100|0|Two",
+                                                   "en.cc.0|112|10|100|20|100|0|Three")), [])
+
+
 class Fixes(unittest.TestCase):
     """What the first runs of ui-monkey.sh found in the pack."""
     @classmethod

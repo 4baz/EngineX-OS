@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey
+    readonly property string mode: "@MODE@"         // tour | monkey | text
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -536,6 +536,130 @@ Item {
         }
     }
 
+    // ---- text: the pages EngineX added or changed, in every language -----------------------------------------------------------
+    // Each screenful is a picture and one TEXT line per visible text (where it is painted, whether Qt cut it); the report lists
+    // text that is cut, spills out, lies on other text or is still English in another language.
+    function flick() { return PlanckGUI.views.controlCenter.isOpen ? PlanckGUI.views.controlCenter.currentFlickable : null }
+    function painted(x) { // the rectangle the glyphs cover, in screen coordinates, or null when a finger cannot see them
+        let op = 1
+        for (let p = x; p; p = p.parent) op *= p.visible === false ? 0 : p.opacity
+        if (op < 0.2) return null
+        const w = x.paintedWidth, h = x.paintedHeight
+        const dx = x.effectiveHorizontalAlignment === Text.AlignHCenter ? (x.width - w) / 2 : x.effectiveHorizontalAlignment === Text.AlignRight ? x.width - w : (x.leftPadding || 0)
+        const dy = x.verticalAlignment === Text.AlignVCenter ? (x.height - h) / 2 : x.verticalAlignment === Text.AlignBottom ? x.height - h : (x.topPadding || 0)
+        const q = x.mapToItem(area, dx, dy)
+        const cx = x.mapToItem(area, dx + Math.min(w, x.width) / 2, dy + h / 2)
+        if (cx.x < 0 || cx.x > area.width || cx.y < 0 || cx.y > area.height) return null
+        for (let p = x.parent; p; p = p.parent) if (p.clip) {
+            const c = p.mapFromItem(area, cx.x, cx.y)
+            if (c.x < 0 || c.x > p.width || c.y < 0 || c.y > p.height) return null
+        }
+        return [Math.round(q.x), Math.round(q.y), Math.round(w), Math.round(h), Math.round(x.width)]
+    }
+    function topLayer() { // the open dialog, else the Control Center's page, else the whole window
+        const d = dialogs()
+        if (d.length) return d[d.length - 1]
+        let f = flick()
+        while (f && f.parent && f.width < area.width * 0.95) f = f.parent
+        return f || (probe.Window.window ? probe.Window.window.contentItem : area)
+    }
+    function dumpText(where) {
+        let n = 0
+        scan(topLayer(), function (x) {
+            if (typeof x.text !== "string" || !x.text || x.paintedWidth === undefined || !(x.width > 0) || !(x.paintedWidth > 0)) return
+            const r = painted(x)
+            if (!r) return
+            n++
+            say("TEXT|" + where + "|" + r.join("|") + "|" + (x.truncated ? 1 : 0) + "|" + x.text.replace(/<[^>]*>/g, " ").replace(/[|\s]+/g, " ").trim().slice(0, 240))
+        })
+        say("SCREEN|" + where + "|" + n)
+    }
+    function qScreen(where) {
+        add("settle", 250, function () {})
+        add("dump " + where, 30, function () { dumpText(where) })
+        add("shot " + where, 400, function () { shot(where) })
+    }
+    function qWholePage(name) { // screen by screen to the end
+        qScreen(name + ".0")
+        let more = false
+        for (let i = 1; i < 14; i++) {
+            const n = i
+            add("down", 350, function () {
+                const f = flick()
+                more = !!f && f.contentY < f.contentHeight - f.height - 2 && f.contentHeight > f.height
+                if (more) f.contentY = Math.min(f.contentHeight - f.height, f.contentY + f.height * 0.85)
+            })
+            add("dump " + n, 30, function () { if (more) dumpText(name + "." + n) })
+            add("shot " + n, 100, function () { if (more) shot(name + "." + n) })
+        }
+    }
+    function choiceRows() { // EngineX's rows that open a list of choices
+        const out = []
+        const f = flick()
+        if (f) scan(f, function (x) { if (x.values !== undefined && x.currentValue !== undefined && typeof x.text === "string" && x.text && (x.ids !== undefined || /^EngineX_/.test(x.objectName))) out.push(x) })
+        out.sort(function (a, b) { return a.mapToItem(f.contentItem, 0, 0).y - b.mapToItem(f.contentItem, 0, 0).y })
+        return out
+    }
+    function qChoices(p, label) { // open each of them, as a finger does
+        for (let i = 0; i < 16; i++) {
+            const n = i
+            let row = null, x = 0, y = 0
+            add("choice " + n, 450, function () {
+                row = choiceRows()[n] || null
+                const f = flick()
+                if (row && f) f.contentY = Math.max(0, Math.min(f.contentHeight - f.height, row.mapToItem(f.contentItem, 0, 0).y - f.height / 3))
+            })
+            add("tap", 60, function () {
+                if (!row) return
+                const q = row.mapToItem(area, row.width * 0.85, row.height / 2)
+                x = q.x; y = q.y; press(area, x, y)
+            })
+            add("lift", 700, function () { if (row) release(area, x, y) })
+            add("choices", 30, function () {
+                if (!row) return
+                dumpText(label + "." + p.name + ".choice" + n)
+                shot(label + "." + p.name + ".choice" + n)
+            })
+            add("close", 500, function () { if (row) { setState("/GUI/CloseDialogs", true); ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0) } })
+            add("page again", 700, function () { if (row && !PlanckGUI.views.controlCenter.isOpen) p.open() })
+        }
+    }
+    // The dialogs EngineX puts up itself, by the functions that put them up.
+    readonly property var textDialogs: [
+        ["modsoff", function () { root.scModsOffTold = false; root.scModsOffCheck({modsOff: true}) }],
+        ["copy-preview", function () { root.scCopyConfirm({native: ["a", "b"], ui: ["c"], skippedNative: ["TrackSpeed"], skippedUI: []}, false, false) }],
+        ["copy-undo", function () { root.scCopyConfirm(null, true, false) }],
+        ["copy-allow", function () { root.scCopySourcePrompt({token: "uimk", peer: "192.0.2.7"}) }],
+        ["copy-approve", function () { root.scCopyNotice(root.scT("Approve the request on the source deck")) }],
+        ["update-failed", function () { root.scUpdateFailed("Checking GitHub…") }]
+    ]
+    function textSteps() {
+        const want = pages.filter(function (p) { return /^(main$|cc$|cc\.|layout|profile|settings|browse\.(demo|playlists|history|search)|deck\.trackinfo|sources)/.test(p.name) })
+        add("extras", 800, function () { for (const q of ["analyzePlaylist=1", "outputEq=1", "micFx=echo", "dvsDeck1=auto", "autoTracklist=1"]) if (typeof root.scCall === "function") root.scCall(q) })
+        add("extras on", 1500, function () {})
+        for (const l of languages) {
+            const lang = l
+            add("lang", 4000, function () { setLang(lang) })
+            for (const p of want) {
+                qHome(lang + "." + p.name)
+                qPage(p, lang)
+                if (/^(cc|layout|profile|settings)/.test(p.name)) {
+                    qWholePage(lang + "." + p.name)
+                    qChoices(p, lang)
+                } else qScreen(lang + "." + p.name + ".0")
+            }
+            for (const d of textDialogs) {
+                const name = d[0], open = d[1]
+                qHome(lang + "." + name)
+                add("dialog " + name, 900, function () { say("PAGE|" + lang + "|" + name); open() })
+                qScreen(lang + "." + name + ".0")
+            }
+        }
+        add("lang end", 1500, function () { setLang("en") })
+        qHome("text end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -569,6 +693,7 @@ Item {
     function more() {
         if (finished) return
         if (!prepared) { prepare(); return }
+        if (!toured && mode === "text") { toured = true; textSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
