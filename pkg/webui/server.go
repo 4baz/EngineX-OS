@@ -150,6 +150,8 @@ type Server struct {
 	rbDeckLoaded [5]string // per deck: last prioritized file path
 	rbDeckCue    [5]bool   // per deck: last CUE preview state
 
+	previewNewest atomic.Uint64 // counts preview reads: only the newest one goes on
+
 	analyzerMu            sync.Mutex
 	analyzer              *analyzerService
 	analyzerDeckLoads     atomic.Int32 // deck loads holding the analysis slot; folder and playlist Analyze pause meanwhile

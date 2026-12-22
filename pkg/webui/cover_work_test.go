@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 // The computer can hand back a valid cover just as the requester moves on.
@@ -166,5 +168,67 @@ func TestNetworkCoverBoundedAndCancelable(t *testing.T) {
 	}
 	if b := fetchArt(t.Context(), srv.URL+"/valid"); !bytes.Equal(testPNG, b) {
 		t.Fatal("valid art changed during passthrough")
+	}
+}
+
+// The screen loads eight pictures at a time. A page of covers from a slow server held all eight places, six seconds each, and the covers
+// and waveforms of the shadow decks waited behind them. A row is answered within artLate now; its cover is fetched on, once, and the count
+// that rows without a cover look at says when it has come.
+func TestASlowCoverDoesNotHoldItsRow(t *testing.T) {
+	var asked atomic.Int32
+	free := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Add(1); r.URL.Path == "/slow.png" {
+			<-free
+		}
+		w.Write(testPNG)
+	}))
+	defer srv.Close()
+	client, late := artClient, artLate
+	artClient, artLate = srv.Client(), 100*time.Millisecond
+	defer func() { artClient, artLate = client, late }()
+	ui := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	g := ui.tidal
+	ui.tidal.addTrack(trackRef{track: providers.Track{ID: "1", Title: "Slow", Artist: "A", Provider: "deezer", CoverURL: srv.URL + "/slow.png"}})
+	ui.tidal.addTrack(trackRef{track: providers.Track{ID: "2", Title: "Quick", Artist: "A", Provider: "deezer", CoverURL: srv.URL + "/quick.png"}})
+	deck := httptest.NewServer(ui)
+	defer deck.Close()
+	get := func(song string) (int, []byte) {
+		t.Helper()
+		resp, err := http.Get(deck.URL + "/v1/enginex/art?song=" + song + "&artist=A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	before := g.artGen.Load()
+	began := time.Now()
+	for range 3 { // three rows of the same track
+		if code, _ := get("Slow"); code != http.StatusNotFound {
+			t.Fatalf("a cover that is not here yet: %d", code)
+		}
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Fatalf("three rows waited %v for a slow cover", took)
+	}
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("the slow cover was asked for %d times", n)
+	}
+	if code, b := get("Quick"); code != http.StatusOK || !bytes.Equal(b, testPNG) {
+		t.Fatalf("a cover that comes at once: %d, %d bytes", code, len(b))
+	}
+	if g.artGen.Load() != before {
+		t.Fatal("the count moved with no cover come")
+	}
+	close(free)
+	for deadline := time.Now().Add(10 * time.Second); g.artGen.Load() == before; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the count did not move when the cover had come")
+		}
+	}
+	if code, b := get("Slow"); code != http.StatusOK || !bytes.Equal(b, testPNG) || asked.Load() != 2 {
+		t.Fatalf("the cover that has come: %d, %d bytes, asked %d times", code, len(b), asked.Load())
 	}
 }

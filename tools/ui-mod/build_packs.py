@@ -40,9 +40,45 @@ REQUESTS = """
 """
 
 
+# Qt opens at most six connections to one address, for all requests of all screens together, and keeps the one of a request that was given
+# up until its answer comes. So a few requests that wait (Stems of eight streamed rows, a slow stick, a linked player that has gone) held up
+# every other one: the shadow decks, the settings, the state of the services. Every kind that can wait has an address of its own here, all of
+# them this unit's own stream-sync (127.0.0.0/8 is the unit itself): a kind can only ever hold up itself. 127.0.0.1 is for what stream-sync
+# answers from memory or its settings file. One line is one address; a new kind goes into one of the two lists (test_ui_perf.py asks for it).
+WAITING = (
+    ("shadow",),  # held until a linked player's decks change
+    ("media/prompt/wait",),  # held until a read-only drive comes
+    ("consolesend",),  # held until a player or console asks
+    ("stems/source",),  # the whole download of a track, up to eight at once
+    ("stems/official",),  # asks TIDAL
+    ("stems/local",),  # a deck's load: looks for the stemmed file
+    ("stems/track-id",),  # the library, which Engine may hold
+    ("stems/requests/next", "stems/requests/player", "stems/requests/verify", "stems/sources"),  # read the drives
+    ("decks", "clock"),  # look at the file on the deck
+    ("line-keep",),
+    ("rekordbox/priority",),
+    ("preview/read",),  # reads the track from its drive
+    ("trackgain",),  # a deck's load: the drive's library
+    ("update",),  # GitHub
+    ("servers/", "tunnel"),  # tries the server the DJ typed in
+    ("login",),  # a service's own sign-in server
+    ("offline", "offline/tracks", "offline/prepare", "offline/remove"),
+    ("library/analyze", "library/analyze/", "trackgain/backfill"),  # count tracks on the drives
+    ("track-metadata", "hotcues"),  # write to the drive's library
+    ("settings-copy", "deck-share"),  # another player, a USB stick
+    ("art",),  # covers, from the service's own server
+)
+AT_ONCE = ("analyzer/deck-state", "art/gen", "bluetooth", "boot", "boot/ready", "console-qr", "debug/shadow", "decks/alive", "dvs/status",
+           "load-row", "login/qr", "media/prompt/reply", "mic-fx/tempo", "rekordbox/nav", "remote-load", "shadow/display",
+           "shadow/position-feed", "stems/requests/result", "trackgain/status", "ui", "ui-busy", "views")
+SERVICE = "http://127.0.0.1:8080/v1/enginex/"
+OWN_ADDRESS = {path: f"http://127.0.1.{n}:8080/v1/enginex/" for n, kind in enumerate(WAITING, 1) for path in kind}
+
+
 def share_requests(text):
     """Every new XMLHttpRequest() of an EngineX file goes through root.scRequest(), but for the lines marked "// kept" (one object that is
-    opened again and again, whose handler is set once) and the helper's own."""
+    opened again and again, whose handler is set once) and the helper's own. Every request that can wait goes to its own address (WAITING)."""
+    text = re.sub(re.escape(SERVICE) + r"([a-z/-]+)(?=[\"?])", lambda m: OWN_ADDRESS.get(m[1], SERVICE) + m[1], text)
     return re.sub(r"new XMLHttpRequest\(\)(?! // (?:kept|the helper itself))", "root.scRequest()", text)
 
 
@@ -7159,6 +7195,19 @@ SERVICES_MAIN = """
 		scArtMisses = misses
 		scArtMissGen = (scArtMissGen + 1) & 0xffffff
 		if (scArtGatewayGen < 0) scRowArtCheck()
+		scArtLate.left = 2
+		scArtLate.restart()
+	}
+	// A cover that took longer than the gateway lets a row wait (a second and a half) is there a little later: two looks at its count.
+	Timer {
+		id: scArtLate
+		property int left: 0
+		interval: 2500
+		onTriggered: {
+			scArtCheckedAt = 0
+			scRowArtCheck()
+			if (--left > 0) restart()
+		}
 	}
 	function scRowArtCheck() {
 		const now = Date.now()
@@ -11223,6 +11272,7 @@ SERVICES_MAIN = """
 		property string path: ""
 		property int tries: 0
 		property int answer: 0 // HTTP status of the last look-up that answered, 0 for none
+		property var looking: null // {x: request, path: its file}
 		property var trackIds: null
 		property var rows: [] // the gateway ids of the rows this import is for (root.scStemRows)
 		interval: 250; repeat: true
@@ -11235,7 +11285,10 @@ SERVICES_MAIN = """
 		onTriggered: {
 			if (tries <= 0) console.warn("EngineX stems step=import-failed id=" + rows[0] + " lookup=" + answer)
 			if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return } // Engine did not import the file
-			const x = new XMLHttpRequest(), asked = path // several look-ups can be on their way: one about the last file must not count for the next
+			// One look-up at a time: the library can be busy for longer than a tick, and they would wait in a row for it.
+			if (looking && looking.path === path && looking.x.readyState > 0 && looking.x.readyState < 4) return
+			const x = new XMLHttpRequest(), asked = path // one about the last file must not count for the next
+			looking = {x: x, path: path}
 			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/track-id?path=" + encodeURIComponent(path))
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4 || path !== asked) return

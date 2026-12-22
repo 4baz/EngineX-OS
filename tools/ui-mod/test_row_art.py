@@ -104,6 +104,38 @@ function flush() {
     }
 }
 const root = {scScope: "deezer", scPlainTitle: s => s}
+const scArtLate = {left: 0, at: 0, restart() { this.at = now + 2500 }}
+"""
+
+# A page of ten slow covers: the gateway answers 404 after a second and a half, and each cover comes a little later. The list is not made again.
+LATE = """
+const rows = []
+for (let i = 0; i < 10; i++) rows.push({song: "Song " + i, artist: "A"})
+const urlOf = r => GATEWAY + "song=" + encodeURIComponent(r.song) + "&artist=" + encodeURIComponent(r.artist)
+const shown = new Set(), began = now
+let looks = -1
+function look() { // what the rows' bindings do when scArtMissGen moves
+    if (looks === root.scArtMissGen) return
+    looks = root.scArtMissGen
+    for (const r of rows) {
+        const row = {streamingProviderName: "Deezer", modelData: {albumArt: "", song: r.song, artist: r.artist}}, src = String(binding(row))
+        if (src.indexOf(GATEWAY) !== 0 || shown.has(src)) continue
+        count.art++
+        if (covers.has(src)) shown.add(src)
+        else { count.misses++; statusChanged(row, src, Image.Error) }
+    }
+    flush()
+}
+let last = -1
+for (let ms = 0; ms < 60000; ms += 250) {
+    now = began + ms
+    if (ms === 2000) for (const r of rows.slice(0, 5)) { covers.add(urlOf(r)); gen++ }
+    if (ms === 4500) for (const r of rows.slice(5, 9)) { covers.add(urlOf(r)); gen++ }
+    if (scArtLate.at && now >= scArtLate.at) { scArtLate.at = 0; late(); flush() }
+    look(); look()
+    if (last < 0 && shown.size === 9) last = ms
+}
+console.log(JSON.stringify({shown: shown.size, last, looksAtTheCount: count.gen, art: count.art}))
 """
 
 SCRIPT = """
@@ -157,7 +189,7 @@ console.log(JSON.stringify(out))
 """
 
 
-def run_rows() -> dict:
+def run_rows(script: str = SCRIPT) -> dict:
     text = patched()
     binding = handler(text, "source")
     status = handler(text, "onStatusChanged")
@@ -166,7 +198,9 @@ def run_rows() -> dict:
     js += f"function binding(row) {{ return {binding} }}\n"
     js += f"function statusChanged(row, source, status) {{ {status} }}\n"
     js += f"function completed(row) {{ {completed} }}\n"
-    r = subprocess.run(["node", "-e", js + SCRIPT], capture_output=True, text=True, timeout=30)
+    timer = bp.SERVICES_MAIN.split("id: scArtLate", 1)[1].split("onTriggered: {", 1)[1].split("\n\t\t}\n", 1)[0]
+    js += "with (root) { var late = function() { with (scArtLate) {" + timer.replace("restart()", "scArtLate.restart()") + "} } }\n"
+    r = subprocess.run(["node", "-e", js + script], capture_output=True, text=True, timeout=30)
     if r.returncode:
         raise AssertionError(r.stderr)
     return json.loads(r.stdout)
@@ -202,6 +236,14 @@ class RowArtTest(unittest.TestCase):
         self.assertLessEqual(got["shownAfterMs"], 24000, msg)
         self.assertEqual(got["missesSinceLearning"], 7, msg)
         self.assertEqual(got["afterLearning"]["art"], 0, msg)
+
+    def test_a_slow_cover_shows_without_the_list_being_made_again(self):
+        got = run_rows(LATE)
+        msg = json.dumps(got)
+        self.assertEqual(got["shown"], 9, msg)  # the tenth has none
+        self.assertLessEqual(got["last"], 7500, msg)
+        self.assertLessEqual(got["looksAtTheCount"], 8, msg)  # and then it is quiet
+        self.assertLessEqual(got["art"], 40, msg)
 
     def test_another_source_or_ten_minutes_ask_once_more(self):
         got = run_rows()
