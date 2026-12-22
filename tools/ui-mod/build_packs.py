@@ -9771,12 +9771,14 @@ SERVICES_MAIN = """
 			scStemFailed.interval = 10000
 		}
 	}
-	// A streamed track's Stems for Engine's queue, `rows` its marked rows.
+	// A streamed track's Stems for Engine's queue, `rows` its marked rows. Every way this can end without a render only takes the row's
+	// mark off, so each writes one journal line: without it a downloaded log cannot tell which step stopped (#451).
 	function scStemHand(id, rows) {
 		scStemNext = scStemNext.concat([{id: String(id), rows: rows}])
 		scStemSend()
 	}
 	function scStemSend() {
+		if (!scStemClaim && scStemNext.length && !scStemQueue) console.warn("EngineX stems step=no-queue track=" + scStemNext[0].id)
 		if (scStemClaim || !scStemNext.length || !scStemQueue) return
 		const next = scStemNext[0]
 		scStemNext = scStemNext.slice(1)
@@ -9784,6 +9786,7 @@ SERVICES_MAIN = """
 		const total = scStemQueue.totalRenderStemsQueueCount || 0, left = scStemQueue.renderStemsQueueCount || 0
 		scStemAsked[next.id] = next.rows
 		scStemClaim = {id: next.id, total: total, left: left, heard: scStemHeard}
+		console.warn("EngineX stems step=hand track=" + next.id + " queue=" + left + "/" + total)
 		scStemQueue.startRenderTracks(next.id)
 		scStemRefused.restart()
 		Qt.callLater(scStemSettle)
@@ -9800,7 +9803,16 @@ SERVICES_MAIN = """
 	function scStemQueued(track) {
 		const lib = "/data/AppDataUser/AIR Music Technology/Engine/Engine Library/"
 		const id = track.indexOf(lib) === 0 ? (/^\\d+/.exec(track.slice(lib.length)) || [""])[0] : ""
-		if (!(id in scStemAsked)) return
+		if (!(id in scStemAsked)) {
+			// Engine named another track while ours waits for its name. Reporters post these logs, so Engine's own text never goes in (it
+			// holds a folder, and could hold a file name): only the number it named, when the text has the known "<number> <uuid>" form,
+			// and whether the folder is the internal library's.
+			if (scStemClaim) {
+				const named = /\\/(\\d+)(?:[ \\x00-\\x1f\\x7f][0-9a-f-]*[ \\x00-\\x1f\\x7f]*)?$/i.exec(track)
+				console.warn("EngineX stems step=queued-other want=" + scStemClaim.id + " got=" + (named ? named[1] : "none") + " internal=" + (track.indexOf(lib) === 0 ? "yes" : "no"))
+			}
+			return
+		}
 		scStemMark(scStemAsked[id], scStemQueue.totalRenderStemsQueueCount || 1)
 		delete scStemAsked[id]
 		if (scStemClaim && scStemClaim.id === id) {
@@ -9829,6 +9841,7 @@ SERVICES_MAIN = """
 			scStemClaim = {id: c.id, total: total, left: left, heard: scStemHeard}
 			return
 		}
+		console.warn("EngineX stems step=refused track=" + c.id + " queue=" + left + "/" + total)
 		scStemMark(scStemAsked[c.id] || [], "")
 		scStemClaim = null
 		scStemSend()
@@ -9906,6 +9919,7 @@ SERVICES_MAIN = """
 		id: scStemRefused
 		interval: 30000
 		onTriggered: {
+			if (root.scStemClaim) console.warn("EngineX stems step=no-answer track=" + root.scStemClaim.id + " queue=" + root.scStemCount + "/" + root.scStemTotal)
 			if (root.scStemClaim) root.scStemMark(root.scStemAsked[root.scStemClaim.id] || [], "")
 			root.scStemClaim = null
 			root.scStemSend()
@@ -10002,6 +10016,10 @@ SERVICES_MAIN = """
 				scStemImport.url = url
 				scStemImport.path = reply.path
 				scStemImport.tries = 40
+				scStemImport.answer = 0
+				// The file's type from a fixed list, never a part of its name ("Mr.Title" has no type): the services save different ones
+				// (Beatport's AAC is .mp4, its lossless .flac).
+				console.warn("EngineX stems step=import id=" + gid + " type=" + (/\\.(mp4|m4a|aac|flac|mp3|ogg|wav|aiff?)$/i.exec(reply.path) || ["", "other"])[1].toLowerCase())
 				scStemImport.restart()
 			})
 		}
@@ -10913,20 +10931,24 @@ SERVICES_MAIN = """
 		property string url: ""
 		property string path: ""
 		property int tries: 0
+		property int answer: 0 // HTTP status of the last look-up that answered, 0 for none
 		property var trackIds: null
 		property var rows: [] // the gateway ids of the rows this import is for (root.scStemRows)
 		interval: 250; repeat: true
 		function render(id) {
 			if (!running) return // a slower reply after the render already started
+			console.warn("EngineX stems step=imported id=" + rows[0] + " track=" + id)
 			root.scStemHand(id, rows)
 			stop()
 		}
 		onTriggered: {
+			if (tries <= 0) console.warn("EngineX stems step=import-failed id=" + rows[0] + " lookup=" + answer)
 			if (tries-- <= 0) { root.scStemMark(rows, ""); stop(); return } // Engine did not import the file
 			const x = new XMLHttpRequest()
 			x.open("GET", "http://127.0.0.1:8080/v1/enginex/stems/track-id?path=" + encodeURIComponent(path))
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4) return
+				answer = x.status
 				if (x.status === 200) {
 					const r = JSON.parse(x.responseText)
 					if (r.trackId > 0) render(r.trackId)
