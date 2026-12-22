@@ -683,6 +683,7 @@ static void live_make(unsigned planes) {
 static void live_deck(unsigned d) {
     PUT(sas[d], build->ls_sas_active_src_off + 12, void *, NULL);
     ls_hook_decks[d].slots[0] = (struct ls_map_slot){.shm = live, .bytes = live_bytes};
+    assert(ls_deck_memory(&ls_hook_decks[d])); /* ls_poll_once takes the scratch before it publishes a region */
     ls_hook_decks[d].live_active = ls_hook_decks[d].published_slot = 1;
 }
 static void s_live(unsigned d, struct song *s) { live_deck(d); play(d, s, P, READ); if (hooked) fx_pad(d, VOCAL); else press(d, VOCAL, 0); play(d, s, 5 * BEAT, READ); press(d, VOCAL, 0); play(d, s, BEAT, READ); }
