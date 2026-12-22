@@ -161,10 +161,11 @@ func (g *tidalGateway) twinLoad(ctx context.Context, id int64, ref trackRef, lis
 	return n, true
 }
 
-// sameRow reports whether the row that the UI told is of the track: by its title, or, when the DJ edited that, by an artist and the length.
+// sameRow reports whether the row that the UI told is of the track: by its title, or, when the DJ edited that, by an artist and the length,
+// or by the very same length alone (sameLength).
 // alike is not enough here: another song of the same artist must not get this one's number.
 func sameRow(t, row providers.Track) bool {
-	if deemixclient.SearchTitle(t.Title) == deemixclient.SearchTitle(row.Title) {
+	if deemixclient.SearchTitle(t.Title) == deemixclient.SearchTitle(row.Title) || sameLength(t, row) {
 		return true
 	}
 	off := t.DurationMS - row.DurationMS
