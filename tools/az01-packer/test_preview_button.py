@@ -112,7 +112,7 @@ class PreviewButtonTest(unittest.TestCase):
     def test_the_screen_thread_does_not_wait_for_the_stick(self):
         self.run_js(self.ours, """
             tap(0); assert.equal(frozen, 0); assert.equal(starts, 0);
-            assert.equal(sent[0].url, 'POST http://127.0.0.1:8080/v1/enginex/preview/read');
+            assert.ok(/^POST http:..127[.]0[.]1[.][0-9]+:8080.v1.enginex.preview.read$/.test(sent[0].url), sent[0].url); // an address of its own
             assert.deepEqual(sent[0].body, { path: '/media/STICK/a.mp3' });
             read(); assert.equal(starts, 1); assert.equal(frozen, 0);
             now += 5000; tap(0); assert.equal(previewController.currentPath, '', 'a tap on the track that is heard stops it, as in stock');

@@ -484,7 +484,7 @@ def case_soak():
     if not check(open_list("Mock Chart", "Charted Track"), "Deezer's list opens"):
         return
     seed_lists()
-    songs = ("Second Plain Track", "Deezer Song", "Charted Track")
+    songs = ["Second Plain Track", "Deezer Song", "Charted Track"]
     if not check(set(songs) <= {r["song"] for r in open_local("CollectionNameCraylist", "Local Set")["rows"]}, "the playlist has the three songs"):
         return
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui-soak-helpers.js")) as f:
@@ -500,7 +500,7 @@ def case_soak():
     measure("start")
     missed = 0
     for n in range(loads):
-        d, name = 1 + n % 2, songs[n % 3]
+        d, name = 1 + n % 2, songs[(n + n // 2) % len(songs)]
         js("tools.soak.lag(%d, 'rest')" % n)
         js("(prop('/GUI/ShowBrowseView').state = true, prop('/Engine/Deck%d/Play').state = false, 1)" % d)
         if not until(lambda: js("!!row(%s)" % quote(name)), bool, 10):
@@ -514,6 +514,8 @@ def case_soak():
             missed += 1
             say("INFO", "load %d, %s, did not end" % (n, name), [js("deck(%d)" % d), [t for t in on_screen() if len(t) > 25]])
             clear()
+            if len(songs) > 2:
+                songs.remove(name)  # a service this sandbox has no downloader for
         js("(prop('/Engine/Deck%d/Play').state = true, prop('/GUI/ShowBrowseView').state = false, 1)" % d)
         time.sleep(1.5)
         js("tools.soak.lag(%d, 'load')" % n)

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,6 +178,7 @@ func TestNetworkCoverBoundedAndCancelable(t *testing.T) {
 func TestASlowCoverDoesNotHoldItsRow(t *testing.T) {
 	var asked atomic.Int32
 	free := make(chan struct{})
+	come := sync.OnceFunc(func() { close(free) })
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if asked.Add(1); r.URL.Path == "/slow.png" {
 			<-free
@@ -184,6 +186,7 @@ func TestASlowCoverDoesNotHoldItsRow(t *testing.T) {
 		w.Write(testPNG)
 	}))
 	defer srv.Close()
+	defer come()
 	client, late := artClient, artLate
 	artClient, artLate = srv.Client(), 100*time.Millisecond
 	defer func() { artClient, artLate = client, late }()
@@ -222,7 +225,7 @@ func TestASlowCoverDoesNotHoldItsRow(t *testing.T) {
 	if g.artGen.Load() != before {
 		t.Fatal("the count moved with no cover come")
 	}
-	close(free)
+	come()
 	for deadline := time.Now().Add(10 * time.Second); g.artGen.Load() == before; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the count did not move when the cover had come")
