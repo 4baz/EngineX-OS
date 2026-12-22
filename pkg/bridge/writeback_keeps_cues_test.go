@@ -365,3 +365,52 @@ func TestTagsOfARowWhoseCuesAreOwed(t *testing.T) {
 		}
 	}
 }
+
+// Hot cue pads above H, entries of another type and bytes behind the last entry are nothing the deck can show. The DJ sets a
+// cue on the deck: they are still in the .DAT and .EXT, byte for byte.
+func TestDeckEditKeepsEntriesNobodyUnderstands(t *testing.T) {
+	tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
+	mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+	be := binary.BigEndian
+	kept := map[string][]byte{}
+	for ext, list := range map[string]struct {
+		tag           string
+		head, countAt int
+	}{"DAT": {"PCOB", 24, 18}, "EXT": {"PCO2", 20, 16}} {
+		file := filepath.Join(mount, filepath.FromSlash(issue381ANLZRel(1, ext)))
+		raw := mustReadFile(t, file)
+		at := bytes.Index(raw, append([]byte(list.tag), 0, 0, 0, byte(list.head)))
+		size := int(be.Uint32(raw[at+8:]))
+		entry := bytes.Clone(raw[at+list.head : at+size]) // cue A
+		for number, cueType := range map[uint32]byte{9: 1, 3: 7} {
+			e := bytes.Clone(entry)
+			be.PutUint32(e[12:], number)
+			e[map[string]int{"PCOB": 28, "PCO2": 16}[list.tag]] = cueType
+			e[len(e)-1] = 0x5a
+			kept[ext] = append(kept[ext], e...)
+		}
+		kept[ext] = append(kept[ext], "tail"...)
+		out := append(bytes.Clone(raw[:at+size]), kept[ext]...)
+		out = append(out, raw[at+size:]...)
+		be.PutUint32(out[at+8:], uint32(size+len(kept[ext])))
+		be.PutUint16(out[at+list.countAt:], be.Uint16(raw[at+list.countAt:])+2)
+		be.PutUint32(out[8:], uint32(len(out)))
+		if err := os.WriteFile(file, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	passNow(t, mount)
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000)
+	if wb := passNow(t, mount); wb.FilesUpdated != 2 {
+		t.Fatalf("%d files written, want the .DAT and the .EXT (%s)", wb.FilesUpdated, wb.SkippedReason)
+	}
+	for ext, want := range kept {
+		raw := mustReadFile(t, filepath.Join(mount, filepath.FromSlash(issue381ANLZRel(1, ext))))
+		if !bytes.Contains(raw, want) {
+			t.Errorf(".%s: the entries are gone or changed", ext)
+		}
+		if cues := readSingleANLZCues(t, mount, issue381ANLZRel(1, ext)); len(cues) != 2 {
+			t.Errorf(".%s: cues %+v, want A and the DJ's B", ext, cues)
+		}
+	}
+}
