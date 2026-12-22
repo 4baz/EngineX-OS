@@ -21,9 +21,9 @@ enum { BEAT = 24000, READ = 558, LONG = 48000 * 16, AHEAD = 5643, BEFORE = 512, 
 static float loud[4] = {1, 1, 1, 1}; /* a part can be made silent */
 enum { TRACK = 48000 * 24 };
 static float wave[4][TRACK];
+static const double part_hz[4] = {1403.0, 97.0, 5011.0, 523.7};
 static void make_track(void) { /* a different steady wave each, no period that fits a beat */
-    static const double hz[4] = {1403.0, 97.0, 5011.0, 523.7};
-    for (unsigned k = 0; k < 4; k++) for (int t = 0; t < TRACK; t++) wave[k][t] = (float)sin(2 * M_PI * fmod(hz[k] * t / 48000.0, 1.0));
+    for (unsigned k = 0; k < 4; k++) for (int t = 0; t < TRACK; t++) wave[k][t] = (float)sin(2 * M_PI * fmod(part_hz[k] * t / 48000.0, 1.0));
 }
 static void make_noise(void) { /* the vocal, where it matters which moment of it is heard: it is like itself nowhere else */
     uint32_t r = 1;
@@ -167,6 +167,7 @@ static void load(unsigned d, int track) {
 }
 static void engine_starts(void) {
     memset(ls_hook_decks, 0, sizeof ls_hook_decks);
+    memset(ls_singles, 0, sizeof ls_singles);
     memset(licensed, 0, sizeof licensed);
     for (unsigned d = 0; d < 4; d++) {
         PUT(sas[d], build->ls_sas_playback_state_off, void *, playback[d]);
@@ -181,7 +182,7 @@ static void engine_starts(void) {
         load(d, 0);
     }
     ls_stem_read_original = engine_read;
-    sfx_single_original = engine_single;
+    ls_single_original = engine_single;
     static const sfx_pad_fn own[6] = {pad0, pad1, pad2, pad3, acapella, instrumental};
     memcpy(sfx_pad_original, own, sizeof own);
     sfx_state = pad_state;
@@ -220,7 +221,7 @@ static void play(unsigned d, struct song *s, uint32_t frames, uint32_t block) { 
             float out[2];
             if (single) {
                 if (at_now[d] >= (double)loop_out) at_now[d] -= (double)(loop_out - loop_in);
-                assert((hooked ? hook_sfx_single : engine_single)(at_now[d], sas[d], 2, out) == 1);
+                assert((hooked ? hook_ls_single : engine_single)(at_now[d], sas[d], 2, out) == 1);
                 head[d] = (int64_t)floor(at_now[d]);
                 s->at[s->n] = at_now[d];
                 at_now[d] += single;
@@ -255,6 +256,7 @@ static void both(session f) {
         sfx_ticks += 1000;
         memset(sfx_decks[1].tape.side[0], 0x40, sc_sfx_bytes()); /* what an earlier track left there, 3.0 in every frame, must never be heard */
         sfx_decks[1].again = 0; /* nothing learned on this deck yet */
+        memset(sfx_decks[1].ready, 0, sizeof sfx_decks[1].ready); /* the last session ended in the middle of a piece */
         loop_out = INT64_MAX;
         go(1, track_at + 3 * BEAT);
         f(1, hooked ? &heard : &stock);
@@ -288,7 +290,7 @@ static void s_stop(unsigned d, struct song *s) {
     play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ);
     if (single) { /* Engine asks for the same frame over and over */
         float out[2];
-        for (int i = 0; i < 9000; i++) (hooked ? hook_sfx_single : engine_single)(at_now[d], sas[d], 2, out);
+        for (int i = 0; i < 9000; i++) (hooked ? hook_ls_single : engine_single)(at_now[d], sas[d], 2, out);
     } else sfx_ticks += 90;
     play(d, s, 2 * BEAT, READ);
 }
@@ -688,6 +690,25 @@ static void live_deck(unsigned d) {
 static void s_live(unsigned d, struct song *s) { live_deck(d); play(d, s, P, READ); if (hooked) fx_pad(d, VOCAL); else press(d, VOCAL, 0); play(d, s, 5 * BEAT, READ); press(d, VOCAL, 0); play(d, s, BEAT, READ); }
 static void s_live_melody(unsigned d, struct song *s) { live_deck(d); play(d, s, P, READ); if (hooked) fx_pad(d, MELODY); else press(d, MELODY, 0); play(d, s, BEAT, READ); }
 static void s_live_and_file(unsigned d, struct song *s) { live_deck(d); PUT(sas[d], build->ls_sas_active_src_off + 12, void *, &stems_a); s_press(d, s); }
+static int with_echo;
+static void s_live_single(unsigned d, struct song *s) {
+    const uint32_t beat = (uint32_t)(BEAT / single);
+    live_deck(d);
+    play(d, s, P, READ);
+    if (with_echo) { fx_pad(d, VOCAL); play(d, s, 4 * beat, READ); return; }
+    press(d, VOCAL, 0); play(d, s, beat, READ);
+    press(d, VOCAL, 0); play(d, s, beat, READ);
+}
+/* how loud part k is in what is heard, `beats` beats of the track late */
+static float level(unsigned k, int beats, uint32_t from, uint32_t n) {
+    double a = 0, b = 0, c = 0, x = 0, y = 0;
+    for (uint32_t i = from; i < from + n; i++) { /* a sine: fitted with its own quarter turn, so that a wrong moment does not hide a level */
+        const double w = 2 * M_PI * part_hz[k] / 48000 * (heard.at[i] - (double)beats * BEAT), s = sin(w), q = cos(w);
+        a += s * s; b += s * q; c += q * q; x += s * heard.x[2 * i]; y += q * heard.x[2 * i];
+    }
+    const double det = a * c - b * b;
+    return (float)(hypot((x * c - y * b) / det, (y * a - x * b) / det) / 0.17);
+}
 static void test_live(void) {
     float rest;
     live_make(4);
@@ -705,7 +726,33 @@ static void test_live(void) {
     both(s_live); /* the other three are there */
     g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
     CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.005f, "Live Stems of three parts: first repeat of the vocal %.4f, %.4f left over", g, rest);
-    puts("Live Stems: the same echo, from shared memory");
+    /* a deck without key lock: the pad takes the part out of what is heard, its echo follows, and it comes back; the others stay */
+    const double speeds[] = {1.0, 48000.0 / 44100.0, 0.92, 1.5};
+    for (unsigned planes = 4; planes >= 3; planes--) {
+        live_make(planes);
+        for (unsigned i = 0; i < sizeof speeds / sizeof *speeds; i++) {
+            single = speeds[i];
+            const uint32_t beat = (uint32_t)(BEAT / single);
+            with_echo = 0;
+            both(s_live_single);
+            CHECK(same(0, P), "%u Live Stems without key lock, speed %.3f: something changed before the pad", planes, single);
+            for (unsigned k = 0; k < 4; k++) { /* 0.04: this stand-in draws a straight line between two frames, Engine and the hook a curve */
+                const float before = level(k, 0, 0, P), with = level(k, 0, P + 1000, beat - 2000), after = level(k, 0, P + beat + 1000, beat - 1000);
+                CHECK(fabsf(before - 1) < 0.04f && (k == VOCAL ? with < 0.01f : fabsf(with - 1) < 0.04f) && fabsf(after - before) < 0.005f,
+                      "%u Live Stems without key lock, speed %.3f: part %u is at %.3f, %.3f while the vocal is out, %.3f after", planes, single, k, before, with, after);
+            }
+            CHECK(same(P + beat + 300, heard.n), "%u Live Stems without key lock, speed %.3f: not Engine's own sound again after the part is back", planes, single);
+            with_echo = 1;
+            both(s_live_single);
+            float last = SC_SFX_FIRST;
+            for (int b = 1; b <= 3; b++, last *= SC_SFX_FEEDBACK) {
+                const float g = level(VOCAL, b, P + (uint32_t)(b - 1) * beat + 1500, beat - 3000);
+                CHECK(g > 0.93f * last && g < 1.02f * last, "%u Live Stems without key lock, speed %.3f: repeat %d is at %.3f, not %.3f", planes, single, b, g, last);
+            }
+        }
+        single = 0;
+    }
+    puts("Live Stems: the same echo, from shared memory, with key lock and without");
 }
 
 static void test_four_decks_and_blocks(void) {
@@ -803,13 +850,13 @@ static void test_site(const char *file) {
     for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
         const struct engine_build *b = &engine_builds[i];
         uintptr_t *slots = (uintptr_t *)(m + b->ls_stem_read_slot) - 2;
-        if (!b->sfx_single_fn || slots[2] != (uintptr_t)m + b->ls_stem_read_fn) continue;
+        if (!b->ls_single_fn || !b->sfx_pad_vtable || slots[2] != (uintptr_t)m + b->ls_stem_read_fn) continue;
         found++;
         build = b;
         /* The one-frame read asks its source for a frame through slot 4 too, and applies the four gains, as the block read does. */
         const char *of = *(const char **)((uintptr_t *)slots[-1] + 1);
         CHECK(strstr(of, "StemAccessSource"), "%s: that vtable belongs to %s", b->name, of);
-        CHECK(slots[4] == (uintptr_t)m + b->sfx_single_fn, "%s: slot 4 is another function", b->name);
+        CHECK(slots[4] == (uintptr_t)m + b->ls_single_fn, "%s: slot 4 is another function", b->name);
         uintptr_t *pad_slots = (uintptr_t *)(m + b->sfx_pad_vtable) + 12, before[7];
         memcpy(before, pad_slots, sizeof before);
         uintptr_t *reader = (uintptr_t *)(m + b->sfx_reader_vtable);
@@ -823,16 +870,18 @@ static void test_site(const char *file) {
         for (int bad = 0; bad < 7; bad++) { /* another Engine: hands off */
             uintptr_t *w = bad == 0 ? &pad_slots[3] : bad == 1 ? &slots[4] : bad < 4 ? (uintptr_t *)before[5] + (bad - 2) : bad == 4 ? &pad_slots[2] : &reader[bad == 5 ? 2 : 11];
             const uintptr_t change = bad == 4 ? before[2] ^ before[1] : 0x100000; /* 4: a pad function, but not this pad's */
-            sfx_sas_slots = NULL;
+            sfx_sas_slots = ls_single_slot = NULL;
             *w ^= change;
+            find_ls_single((uintptr_t)m);
             install_stem_fx((uintptr_t)m, (size_t)sysconf(_SC_PAGESIZE));
             CHECK(!sfx_sas_slots && !memcmp(words[0], (void *)before[0], sizeof words[0]), "%s: installed on code that is not the known one (%d)", b->name, bad);
             *w ^= change;
         }
-        sfx_single_original = NULL;
+        ls_single_original = NULL;
+        find_ls_single((uintptr_t)m);
         install_stem_fx((uintptr_t)m, (size_t)sysconf(_SC_PAGESIZE));
-        CHECK(sfx_sas_slots == slots && sfx_single_original == (sfx_single_fn)slots[4], "%s: not found", b->name);
-        CHECK(slots[2] == (uintptr_t)hook_ls_stem_read && slots[4] == (uintptr_t)m + b->sfx_single_fn && reader[11] == (uintptr_t)m + b->sfx_attach_fn, "%s: Engine's reads are changed before the setting is on", b->name);
+        CHECK(sfx_sas_slots == slots && ls_single_slot == &slots[4] && ls_single_original == (ls_single_fn)slots[4], "%s: not found", b->name);
+        CHECK(slots[2] == (uintptr_t)hook_ls_stem_read && slots[4] == (uintptr_t)m + b->ls_single_fn && reader[11] == (uintptr_t)m + b->sfx_attach_fn, "%s: Engine's reads are changed before the setting is on", b->name);
         for (int k = 0; k < 6; k++) { /* each function goes to its hook, and the hook on to the same function, with the two values it would have loaded */
             const uint32_t *now = (const uint32_t *)before[k], *stub = (const uint32_t *)(uintptr_t)sfx_pad_original[k];
             CHECK(now[0] == 0xe51ff004u && now[1] == (uint32_t)(uintptr_t)slots_of_pads[k], "%s: pad function %d does not go to its hook", b->name, k);
@@ -840,7 +889,7 @@ static void test_site(const char *file) {
         }
         sfx_ready = 0;
         stem_fx_settings(1);
-        CHECK(slots[2] == (uintptr_t)hook_sfx_read && slots[4] == (uintptr_t)hook_sfx_single && reader[11] == (uintptr_t)hook_sfx_attach && sfx_attach_original == (void *)(m + b->sfx_attach_fn), "%s: not switched on", b->name);
+        CHECK(slots[2] == (uintptr_t)hook_sfx_read && slots[4] == (uintptr_t)hook_ls_single && reader[11] == (uintptr_t)hook_sfx_attach && sfx_attach_original == (void *)(m + b->sfx_attach_fn), "%s: not switched on", b->name);
         printf("site of %s: PASS\n", b->name);
     }
     CHECK(found == 1, "%s: %d builds match", file, found);
@@ -866,13 +915,14 @@ int main(int argc, char **argv) {
     stem_fx_settings(1);
     CHECK(!sfx_ready && !sfx_enabled, "an Engine that was not recognized is touched");
     sfx_sas_slots = table;
+    ls_single_slot = table + 4;
     sfx_page = 4096;
     stem_fx_settings(0);
     CHECK(!sfx_ready && !table[2] && !table[4], "off: Engine's reads are touched");
     stem_fx_settings(1);
     assert(sfx_ready && sfx_enabled);
     CHECK(stems_vtable[11] == (void *)hook_sfx_attach, "the loads are not counted");
-    CHECK(table[2] == (uintptr_t)hook_sfx_read && table[4] == (uintptr_t)hook_sfx_single && !table[3] && !table[5], "not both ways of reading are taken");
+    CHECK(table[2] == (uintptr_t)hook_sfx_read && table[4] == (uintptr_t)hook_ls_single && !table[3] && !table[5], "not both ways of reading are taken");
     test_press();
     test_ends();
     test_place();

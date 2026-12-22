@@ -67,6 +67,27 @@ static int fake_stem_read(void *self, float *const *ch, uint32_t nc,
     return 1;
 }
 
+/* Without key lock Engine asks for one frame at a time, through the same table's slot 4. */
+static _Alignas(65536) uintptr_t fake_vtable[65536 / sizeof(uintptr_t)];
+static uint32_t fake_single(double at, void *self, uint32_t channels, float *out) {
+    (void)at; (void)self;
+    if (!stock_stem_read_ret) return 0;
+    for (uint32_t c = 0; c < channels; c++) out[c] = c ? -0.75f : 0.75f;
+    return 1;
+}
+static float single_after(double *at, double speed, unsigned frames, float *worst) { /* what the deck gives after so many frames, and the biggest step on the way */
+    static float last = 0.75f;
+    *worst = 0;
+    for (unsigned i = 0; i < frames; i++, *at += speed) {
+        float two[2];
+        assert(hook_ls_single(*at, fake_sas, 2u, two) == 1);
+        assert(two[1] == -two[0]);
+        *worst = fmaxf(*worst, fabsf(two[0] - last));
+        last = two[0];
+    }
+    return last;
+}
+
 static void write_index_slot(const char *path, int deck_idx, uint32_t seq, uint32_t active,
                              uint64_t gen, const char *shm_path) {
     struct ls_deck_index_entry e;
@@ -153,6 +174,11 @@ static void reset_hook_state(void) {
     ls_deck_ctor_original = fake_deck_ctor;
     ls_can_use_stems_original = fake_can_use_stems;
     ls_stem_read_original = fake_stem_read;
+    memset(ls_singles, 0, sizeof ls_singles);
+    assert(!mprotect(fake_vtable, sizeof fake_vtable, PROT_READ | PROT_WRITE));
+    fake_vtable[4] = (uintptr_t)fake_single;
+    ls_single_slot = &fake_vtable[4];
+    ls_single_original = fake_single;
     stock_can_use_ret = 0;
     stock_stem_read_ret = 1;
 }
@@ -188,8 +214,11 @@ static void test_functional(const char *tmp_dir) {
     static const int16_t vals2[4] = {8192, 0, 0, 0};              /* V=0.25 */
     write_shm_file(shm1, 7, 500, 512, vals1);
     write_shm_file(shm2, 8, 500, 512, vals2);
+    ls_poll_once(idx_path); /* no index yet */
+    assert(fake_vtable[4] == (uintptr_t)fake_single); /* no deck had Live Stems so far: Engine's way without key lock is not touched */
     write_index_slot(idx_path, 1, 2, 1, 7, shm1);
     ls_poll_once(idx_path);
+    assert(fake_vtable[4] == (uintptr_t)hook_ls_single);
     assert(ls_hook_decks[1].published_slot == 1);
     assert(ls_hook_decks[1].live_active == 1);
     assert(hook_ls_can_use_stems(fake_ctrl) == 1);
@@ -237,6 +266,40 @@ static void test_functional(const char *tmp_dir) {
     rev = 0u;
     memcpy(fake_pb + build->ls_sas_direction_off, &rev, sizeof rev);
 
+    /* 6b. Without key lock: the same parts, soft in and out, and everything that is not ours is left alone. */
+    const float soft = 2.f * 1.f / LS_RAMP;
+    float worst, two[2];
+    double at = 2501.5;
+    ls_hook_decks[1].rt.mode = 0;
+    set_sas_gains((const float[]){1.f, 1.f, 1.f, 1.f});
+    assert(single_after(&at, 1.08, 50, &worst) == 0.75f && worst == 0);
+    set_sas_gains((const float[]){1.f, 0.f, 0.f, 0.f});
+    assert(fabsf(single_after(&at, 1.08, 200, &worst) - 0.125f) < 1e-6f && worst > 0 && worst <= soft);
+    assert(hook_ls_single(at, fake_ctrl, 2u, two) == 1 && two[0] == 0.75f); /* no deck of ours */
+    assert(hook_ls_single(at, fake_sas, 1u, two) == 1 && two[0] == 0.75f);  /* and no stereo */
+    stock_stem_read_ret = 0;
+    two[0] = 9.f;
+    assert(hook_ls_single(at, fake_sas, 2u, two) == 0 && two[0] == 9.f);    /* Engine has nothing */
+    stock_stem_read_ret = 1;
+    at = 2600;
+    memcpy(fake_pb + build->ls_sas_direction_off, &(uint32_t){1u}, sizeof(uint32_t));
+    assert(single_after(&at, 1.08, 200, &worst) == 0.75f && worst <= soft);  /* reverse: the mix, as with key lock */
+    memcpy(fake_pb + build->ls_sas_direction_off, &(uint32_t){0u}, sizeof(uint32_t));
+    at = 2600;
+    assert(fabsf(single_after(&at, 1.08, 200, &worst) - 0.125f) < 1e-6f && worst <= soft);
+    memcpy(fake_sas + build->ls_sas_active_src_off, &(uintptr_t){1u}, sizeof(uintptr_t));
+    at = 2600;
+    assert(single_after(&at, 1.08, 200, &worst) == 0.75f && worst <= soft);  /* Engine plays Stems of its own */
+    memcpy(fake_sas + build->ls_sas_active_src_off, &(uintptr_t){0u}, sizeof(uintptr_t));
+    /* key lock off, on and off again while the other parts are out: they stay out */
+    at = 2600;
+    assert(fabsf(single_after(&at, 1.08, 200, &worst) - 0.125f) < 1e-6f);
+    ls_hook_decks[1].rt.fade_frames = 0;
+    assert(hook_ls_stem_read(fake_sas, ptrs, 2u, 2700, 256) == 1);
+    for (unsigned i = 0; i < 256; i++) assert(fabsf(lbuf[i] - 0.125f) < 1e-6f);
+    at = 2700;
+    assert(fabsf(single_after(&at, 1.08, 100, &worst) - 0.125f) < 1e-6f && worst < 1e-6f);
+
     /* 7. Hot swap to a 2nd SHM ring cleanly retires slot 1 and uses slot 2. */
     write_index_slot(idx_path, 1, 4, 1, 8, shm2);
     ls_poll_once(idx_path);
@@ -246,16 +309,20 @@ static void test_functional(const char *tmp_dir) {
     assert(fabsf(lbuf[255] - 0.25f) < 1e-6f);
 
     /* 8. Index removal drops live_active and unmaps cleanly. */
+    at = 2700;
+    assert(fabsf(single_after(&at, 1.08, 200, &worst) - 0.25f) < 1e-6f);
     assert(unlink(idx_path) == 0);
     ls_poll_once(idx_path);
     assert(ls_hook_decks[1].live_active == 0);
     assert(ls_hook_decks[1].published_slot == 0);
+    at = 2700;
+    assert(single_after(&at, 1.08, 200, &worst) == 0.75f && worst <= soft);
     assert(ls_hook_decks[1].slots[0].shm == NULL && ls_hook_decks[1].slots[1].shm == NULL);
     assert(hook_ls_can_use_stems(fake_ctrl) == 0);
 
     unlink(shm1);
     unlink(shm2);
-    puts("PASS live stems hook functional: ctor, index poll, alignment, +10dB boost, native/reverse bypass, hot swap, unload");
+    puts("PASS live stems hook functional: ctor, index poll, alignment, +10dB boost, native/reverse bypass, without key lock, hot swap, unload");
 }
 
 static char stress_idx[256], stress_shm_a[256], stress_shm_b[256];
@@ -307,6 +374,11 @@ static void test_tsan_stress(const char *tmp_dir) {
         for (unsigned j = 0; j < 128; j++) {
             assert(isfinite(lbuf[j]) && isfinite(rbuf[j]));
             assert(lbuf[j] >= -0.01f && lbuf[j] <= 0.76f);
+        }
+        for (unsigned j = 0; j < 40; j++) { /* the same thread, key lock off */
+            float two[2];
+            assert(hook_ls_single(1.0 + 1.3 * j, fake_sas, 2u, two) == 1);
+            assert(isfinite(two[0]) && two[0] >= -0.01f && two[0] <= 0.76f && two[1] == -two[0]);
         }
         reads++;
     }
@@ -371,6 +443,8 @@ static void verify_real_binary(const char *path) {
     uintptr_t slot_val = 0;
     memcpy(&slot_val, img + o_slot, sizeof slot_val);
     assert(slot_val == matched->ls_stem_read_fn);
+    memcpy(&slot_val, img + o_slot + 2 * sizeof slot_val, sizeof slot_val);
+    assert(slot_val && slot_val == matched->ls_single_fn); /* slot 4: one frame at a time */
 
 #if defined(__aarch64__)
     size_t o_ctor = elf_rva_to_off(img, len, matched->ls_deck_ctor_fn, NULL);
@@ -384,7 +458,7 @@ static void verify_real_binary(const char *path) {
     assert(page7 == 0x2e75000ull && page8 == 0x2f28000ull);
 #endif
     munmap((void *)(uintptr_t)img, len);
-    printf("PASS REAL_BINARY verified %s -> build %s (Deck ctor, StemsControl::canUseStems, StemAccessSource::read vtable)\n",
+    printf("PASS REAL_BINARY verified %s -> build %s (Deck ctor, StemsControl::canUseStems, StemAccessSource's two reads)\n",
            path, matched->name);
 }
 
