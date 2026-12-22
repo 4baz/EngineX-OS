@@ -3607,8 +3607,12 @@ static void tune_removable_bdi(const char *source) {
         write_sysfs_str(p,"15\n");
 }
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    // Copies: libmount may put new strings in their place while it mounts (as in unmount_dispatch_inner).
+    char vtb[PATH_MAX],srcb[PATH_MAX];
     const char *vt=mnt_context_get_target(ctx);
     const char *src=mnt_context_get_source(ctx);
+    if(vt&&snprintf(vtb,sizeof vtb,"%s",vt)<(int)sizeof vtb)vt=vtb;
+    if(src&&snprintf(srcb,sizeof srcb,"%s",src)<(int)sizeof srcb)src=srcb;
     // #466: decide read-only policy before taking view_lock or touching the stick
     // (no HFS repair, private mount, library import or conversion before the DJ answers).
     int want_ro=0;
@@ -4065,9 +4069,11 @@ static int flush_fat_eject(const char *target) {
 }
 
 static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int *pulled) {
-    const char *target=mnt_context_get_target(ctx);
-    if(!volume(target))return real(ctx);
-    char lib[PATH_MAX];
+    // Our own copy: for a mount with a line in utab (edisksd's all have one) libmount frees the string it gave here and takes
+    // a new one, also when the unmount is refused, and the marks below are taken back by this path (2.39.3, the decks').
+    const char *given=mnt_context_get_target(ctx);
+    char target[PATH_MAX],lib[PATH_MAX];
+    if(!volume(given)||snprintf(target,sizeof target,"%s",given)>=(int)sizeof target)return real(ctx);
     int target_err=safe_path(target,0)?errno:0;
     if(target_err&&target_err!=ENOTCONN){errno=target_err;return -target_err;}
     if(!target_err) {

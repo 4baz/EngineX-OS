@@ -2425,7 +2425,11 @@ static void mock_qevent_dtor(void *ev) { (void)ev; }
 static int mock_qevent_reg(int hint) { (void)hint; return mock_aq_reg_type; }
 static void *mock_op_new(size_t n) { return malloc(n); }
 static const void *mock_aq_meta_orig(void *self) { (void)self; return NULL; }
-static void *mock_aq_dtor_orig(void *self) { mock_aq_orig_dtors++; return self; }
+static void *mock_aq_dtor_orig(void *self) {
+    shadow_analysis_queue_meta(self); // a disconnect or cast in there asks for the meta object: still ours, and too late to be kept
+    mock_aq_orig_dtors++;
+    return self;
+}
 static int mock_aq_event_orig(void *self, void *ev) { (void)self; (void)ev; mock_aq_orig_events++; return 0; }
 static void mock_aq_connect_orig(void *self, const void *sig) { (void)self; (void)sig; mock_aq_orig_connects++; }
 static void mock_aq_add_tracks(void *self, const struct sc_qlist_i64 *ids, int action) {
@@ -2556,6 +2560,10 @@ static void test_shadow_regrid_native(const char *build_name, const char *off, i
         assert(shadow_analysis_queue == NULL);
         assert(!shadow_regrid_handle_dgram(dgram, strlen(dgram)));
         assert(mock_aq_post_count == 1);
+        // A new queue at the same address is a new queue.
+        shadow_analysis_queue_connect(fake_aq, NULL);
+        assert(shadow_analysis_queue == fake_aq);
+        assert(shadow_analysis_queue_dtor_d0(fake_aq) == fake_aq && shadow_analysis_queue == NULL);
         assert(!unlink(marker) && !unlink(perf));
         if (shadow_regrid_sock_fd >= 0) { close(shadow_regrid_sock_fd); shadow_regrid_sock_fd = -1; }
         assert(!unlink(sock));
@@ -2583,6 +2591,31 @@ static void mock_ov_orig(void *obj, const void *qba) {
     (void)qba;
     if (mock_ov_orig_calls < 8) mock_ov_orig_objs[mock_ov_orig_calls] = obj;
     mock_ov_orig_calls++;
+}
+// Qt's queued slot call: kept until the "event loop" of the object's own thread runs; Qt drops it when the object goes first.
+static struct { void *obj; char bytes[SC_STREAM_OV_RAW_LEN]; ssize_t size; } mock_ov_queue[8];
+static int mock_ov_queued, mock_ov_type;
+static _Bool mock_ov_invoke(void *obj, const char *member, int how, int count, const void *const *args,
+                            const char *const *names, const void *const *types) {
+    assert(!strcmp(member, "onNewOverviewWaveChunk") && how == 2 && count == 2);
+    assert(!args[0] && !names[0] && !types[0] && !strcmp(names[1], "QByteArray") && types[1] == &mock_ov_type);
+    const struct oa_bytes *b = args[1];
+    assert(mock_ov_queued < 8 && b->size <= (ssize_t)sizeof mock_ov_queue[0].bytes);
+    mock_ov_queue[mock_ov_queued].obj = obj;
+    memcpy(mock_ov_queue[mock_ov_queued].bytes, b->ptr, (size_t)b->size);
+    mock_ov_queue[mock_ov_queued++].size = b->size;
+    return 1;
+}
+static void mock_ov_gone(void *obj) { // what ~QObject does to the calls that still wait
+    for (int i = 0; i < mock_ov_queued; i++) if (mock_ov_queue[i].obj == obj) mock_ov_queue[i].obj = NULL;
+}
+static void mock_ov_loop(void) {
+    int n = mock_ov_queued;
+    mock_ov_queued = 0;
+    for (int i = 0; i < n; i++) {
+        struct oa_bytes qba = {NULL, mock_ov_queue[i].bytes, mock_ov_queue[i].size};
+        if (mock_ov_queue[i].obj) stream_ov_on_overview(mock_ov_queue[i].obj, &qba);
+    }
 }
 static int mock_ltd_dtor_calls;
 static void *mock_ltd_dtor_orig(void *obj) { mock_ltd_dtor_calls++; return obj; }
@@ -2812,11 +2845,44 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
         fake_ltd[0x80 + 0x1c] = 55;
         stream_ov_mark_reset(fake_aq_ltd);
         mock_ov_orig_calls = 0;
+        stream_ov_invoke = mock_ov_invoke;
+        stream_ov_bytes_type = &mock_ov_type;
+        // The analysis queue's object lives on the queue's thread, the deck's on EMain, which deletes it when the DJ
+        // loads something else: the queue's call leaves every byte of the deck's object alone and hands the call to Qt.
+        unsigned char deck_before[sizeof fake_ltd];
+        memcpy(deck_before, fake_ltd, sizeof fake_ltd);
         stream_ov_on_overview(fake_aq_ltd, &full_qba);
-        assert(mock_ov_orig_calls == 2);
-        assert(mock_ov_orig_objs[0] == fake_aq_ltd && mock_ov_orig_objs[1] == fake_ltd);
-        assert(aq_vec[1] == aq_vec[0] && vec[1] == vec[0] && fake_ltd[0x80 + 0x1c] == 0);
+        assert(mock_ov_orig_calls == 1 && mock_ov_orig_objs[0] == fake_aq_ltd && aq_vec[1] == aq_vec[0]);
+        assert(!memcmp(deck_before, fake_ltd, sizeof fake_ltd));
+        assert(mock_ov_queued == 1 && mock_ov_queue[0].obj == fake_ltd);
+        mock_ov_loop();
+        assert(mock_ov_orig_calls == 2 && mock_ov_orig_objs[1] == fake_ltd && mock_ov_queued == 0);
+        assert(vec[1] == vec[0] && fake_ltd[0x80 + 0x1c] == 0);
         assert(!memcmp(fake_ltd + 0x130, replay_peaks, sizeof replay_peaks));
+        // A deck that let go of the track, or RGB chosen, before the call arrives: nothing is drawn over.
+        for (int gone = 0; gone < 2; gone++) {
+            stream_ov_mark_reset(fake_aq_ltd);
+            stream_ov_on_overview(fake_aq_ltd, &full_qba);
+            assert(mock_ov_queued == 1);
+            vec[1] = (uintptr_t)(dummy_bins + 48);
+            mock_ov_orig_calls = 0;
+            if (gone) analysis_file(settings, "waveform=rgb\n", 13); else fake_ltd[0xc8] = 0;
+            mock_ov_loop();
+            assert(mock_ov_orig_calls == 0 && vec[1] == (uintptr_t)(dummy_bins + 48));
+            if (gone) assert(!unlink(settings)); else fake_ltd[0xc8] = 1;
+        }
+        // A deck's object deleted while the call waits: its mark goes with it, and an object made at the same address
+        // for the same track is not taken for the old one.
+        stream_ov_mark_reset(fake_aq_ltd);
+        stream_ov_on_overview(fake_aq_ltd, &full_qba);
+        stream_ov_ltd_dtor_d1_original = mock_ltd_dtor_orig;
+        stream_ov_ltd_dtor_d1(fake_ltd);
+        mock_ov_gone(fake_ltd);
+        mock_ov_orig_calls = 0;
+        mock_ov_loop();
+        assert(mock_ov_orig_calls == 0);
+        for (unsigned i = 0; i < STREAM_OV_RESET_CAP; i++) assert(stream_ov_reset_ring[i].obj != fake_ltd);
+        stream_ov_capture_track_id(fake_ltd);
         // After destructor runs on live_obj, replay must NOT touch it again.
         stream_ov_ltd_dtor_d1_original = mock_ltd_dtor_orig;
         mock_ltd_dtor_calls = 0;
@@ -2825,7 +2891,7 @@ static void test_stream_ov_live_replay_native(const char *build_name, const char
         stream_ov_mark_reset(fake_aq_ltd);
         mock_ov_orig_calls = 0;
         stream_ov_on_overview(fake_aq_ltd, &full_qba);
-        assert(mock_ov_orig_calls == 1 && mock_ov_orig_objs[0] == fake_aq_ltd);
+        assert(mock_ov_orig_calls == 1 && mock_ov_orig_objs[0] == fake_aq_ltd && mock_ov_queued == 0);
 
         // Verify WaveformOverviewItem metacall hook redirects 0x98bf5c, keeps overviewWaveUpdated
         // connected (skips slot 11 disconnectFromTrackData), and sets m_trackChanged (+0x14) when
