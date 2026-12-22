@@ -237,9 +237,10 @@ type tidalGateway struct {
 	listSeen  map[string]int64
 	albumSeen map[int64]int64
 
-	saveTimer   *time.Timer // guarded by mu
-	savesClosed bool        // guarded by mu
-	saveMu      sync.Mutex  // keeps saves in order
+	saveTimer   *time.Timer    // guarded by mu
+	savesClosed bool           // guarded by mu
+	saveMu      sync.Mutex     // keeps saves in order
+	journal     gatewayJournal // the changes since the last whole write (gateway_journal.go)
 
 	proxyTransport     *http.Transport
 	proxyHeaderTimeout time.Duration
@@ -280,6 +281,8 @@ type savedTracks struct {
 	Root string `json:"nasRoot,omitempty"`
 	// WebDAVGridFix records that pre-grid-fix WebDAV gateway IDs were retired.
 	WebDAVGridFix int `json:"webdavGridFix,omitempty"`
+	// Journal names the journal that belongs to this file (gateway_journal.go).
+	Journal int64 `json:"journal,omitempty"`
 }
 
 const trackSaveDelay = 3 * time.Second
@@ -319,9 +322,19 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 	if err == nil {
 		err = json.Unmarshal(b, &v)
 	}
+	journal := readGatewayJournal(gatewayJournalPath(path))
+	belongs := err == nil && v.Journal != 0 && journal.gen == v.Journal
+	if belongs {
+		mergeGatewayJournal(&v, journal.lines)
+	}
 	tableMax := int64(0)
+	for _, l := range journal.lines { // its numbers bound the counter also when it is not laid over the file
+		if l.Track != nil && !anotherPlayers(l.Track.Track) {
+			tableMax = countID(tableMax, l.Track.ID)
+		}
+	}
 	if err == nil {
-		tableMax = countID(0, v.Next)
+		tableMax = countID(tableMax, v.Next)
 		for _, r := range v.Tracks {
 			if !anotherPlayers(r.Track) {
 				tableMax = countID(tableMax, r.ID)
@@ -341,6 +354,15 @@ func (g *tidalGateway) loadTracks(root string, known bool) {
 		return
 	}
 	g.webdavGridFix = v.WebDAVGridFix
+	// What the file on disk says, before anything below changes it: the journal goes on only while it still holds.
+	g.journal.gen, g.journal.root, g.journal.gridFix, g.journal.fileSize = v.Journal, v.Root, v.WebDAVGridFix, int64(len(b))
+	switch {
+	case belongs && journal.size > 0:
+		g.journal.size = journal.size
+		g.journal.idle = time.AfterFunc(gatewayJournalIdle, g.tidyJournal)
+	case journal.gen == v.Journal: // torn: written whole before anything is appended
+		g.journal.gen = 0
+	}
 	// NAS rows of another root, or of a file from before the root was recorded, are
 	// not used (#335; maintainer, 2026-11-27: browse the NAS again once).
 	stale := v.Root == "" || v.Root != root
@@ -435,7 +457,14 @@ func (g *tidalGateway) scrubTracks(path string, raw []byte, secrets []string) {
 // scheduleSave must be called with g.mu held.
 func (g *tidalGateway) scheduleSave() {
 	if g.saveTimer == nil && !g.savesClosed && g.tracksPath() != "" {
-		g.saveTimer = time.AfterFunc(trackSaveDelay, g.saveTracks)
+		g.saveTimer = time.AfterFunc(trackSaveDelay, g.saveChanged)
+	}
+}
+
+// changed is scheduleSave when a row changed, or when the file cannot take a journal yet. Caller holds g.mu.
+func (g *tidalGateway) changed(row bool) {
+	if row || !g.inStep() {
+		g.scheduleSave()
 	}
 }
 
@@ -470,24 +499,34 @@ func (g *tidalGateway) flushTracks(final bool) error {
 		g.saveTimer.Stop()
 		g.saveTimer = nil
 	}
-	v := savedTracks{Next: g.next, Root: g.nasRoot, WebDAVGridFix: g.webdavGridFix, Tracks: make([]savedRef, 0, len(g.tracks))}
-	for id, ref := range g.tracks {
-		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive})
+	j := &g.journal
+	if j.idle != nil {
+		j.idle.Stop()
+		j.idle = nil
 	}
-	sort.Slice(v.Tracks, func(a, b int) bool { return g.trackSeen[v.Tracks[a].ID] < g.trackSeen[v.Tracks[b].ID] })
-	for id, ref := range g.lists {
-		v.Lists = append(v.Lists, savedList{id, ref.session, ref.provider, ref.list, ref.guest})
-	}
-	sort.Slice(v.Lists, func(a, b int) bool { return g.listSeen[v.Lists[a].ID] < g.listSeen[v.Lists[b].ID] })
-	for id, ref := range g.albums {
-		v.Albums = append(v.Albums, savedAlbum{id, ref.session, ref.provider, ref.listID, ref.guest})
-	}
-	sort.Slice(v.Albums, func(a, b int) bool { return g.albumSeen[v.Albums[a].ID] < g.albumSeen[v.Albums[b].ID] })
+	snapshot := g.snapshotLocked()
+	// The snapshot holds every change up to here. Until it is on disk there is no file for a journal to belong to.
+	clear(j.tracks)
+	clear(j.lists)
+	clear(j.albums)
+	j.gen, j.compact = 0, false
 	g.mu.Unlock()
 	if _, err := os.Stat(filepath.Dir(path)); err != nil {
 		return nil // the state dir is gone (a test that ended)
 	}
-	return saveState(path, v)
+	slices.SortFunc(snapshot.tracks, func(a, b seenRow) int { return cmp.Compare(a.seen, b.seen) })
+	size, err := writeTable(path, snapshot)
+	if err != nil {
+		return err
+	}
+	// The file names another journal than the one there is, so a cut before this removal changes nothing.
+	if err := os.Remove(gatewayJournalPath(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("stream-sync: the old gateway journal stays (%T)", err)
+	}
+	g.mu.Lock()
+	j.gen, j.root, j.gridFix, j.size, j.fileSize = snapshot.gen, snapshot.root, snapshot.gridFix, 0, size
+	g.mu.Unlock()
+	return nil
 }
 
 // resetNAS forgets the NAS rows (standalone NAS and OmniSource's [NAS] lists)
@@ -1451,11 +1490,15 @@ func (g *tidalGateway) addPlaylistAt(ref playlistRef, listing uint64) string {
 	if listing != 0 && g.s != nil && listing-1 != g.s.jobs.NASGen() {
 		return ""
 	}
-	g.scheduleSave()
+	old, had := g.lists[id]
 	g.lists[id] = ref
+	if !had || old != ref {
+		g.journal.list(id)
+	}
+	g.changed(!had || old != ref)
 	g.seq++
 	g.listSeen[id] = g.seq
-	evict(g.listSeen, maxLists, func(id string) { delete(g.lists, id) })
+	evict(g.listSeen, maxLists, func(id string) { delete(g.lists, id); g.journal.compact = true })
 	return id
 }
 func (g *tidalGateway) list(id string) (playlistRef, bool) {
@@ -1495,14 +1538,19 @@ func (g *tidalGateway) addAlbum(ref albumRef) int64 {
 		}
 		g.albumIDs[key] = id
 	}
-	g.scheduleSave()
+	old, had := g.albums[id]
 	g.albums[id] = ref
+	if !had || old != ref {
+		g.journal.album(id)
+	}
+	g.changed(!had || old != ref)
 	g.seq++
 	g.albumSeen[id] = g.seq
 	evict(g.albumSeen, maxLists, func(id int64) {
 		r := g.albums[id]
 		delete(g.albumIDs, albumKey(r))
 		delete(g.albums, id)
+		g.journal.compact = true
 	})
 	return id
 }
@@ -1557,8 +1605,13 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 			ref.track.DurationMS = prev.track.DurationMS
 		}
 	}
-	g.scheduleSave()
+	old, had := g.tracks[id]
 	g.tracks[id] = ref
+	row := !had || !sameSavedRow(old, ref)
+	if row {
+		g.journal.track(id)
+	}
+	g.changed(row)
 	if address := thumbURL(ref.track); address != "" {
 		if len(g.artURLs) > maxTracks {
 			g.artURLs = map[string]string{}
@@ -1580,6 +1633,7 @@ func (g *tidalGateway) addTrack(ref trackRef) int64 {
 			delete(g.ids, k)
 		}
 		delete(g.tracks, id)
+		g.journal.compact = true
 	})
 	return id
 }
@@ -3358,6 +3412,7 @@ func (g *tidalGateway) setWebDAVDuration(id int64, ref trackRef, durMS, fileSize
 	if cur, ok := g.tracks[id]; ok && refKey(cur) == key {
 		cur.track.DurationMS = durMS
 		g.tracks[id] = cur
+		g.journal.track(id)
 		g.scheduleSave()
 	}
 	g.mu.Unlock()

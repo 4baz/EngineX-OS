@@ -201,6 +201,7 @@ func (g *tidalGateway) adoptRow(id int64, rows []providers.Track) bool {
 	}
 	g.seq++
 	g.trackSeen[id] = g.seq
+	g.journal.track(id)
 	g.scheduleSave()
 	log.Printf("stream-sync: track=%d was added on another player; looking for it on the services here", id)
 	return true
