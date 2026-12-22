@@ -84,7 +84,13 @@ def linked(timeout=150):
         return next((s for s in twin.SIDES if starts(s)), None)
     for s in twin.SIDES:
         assert cld.alive(s), f"{s}: Engine did not start"
-    wait(opener, timeout, "no unit opened a clock stream")
+    try:
+        wait(opener, timeout, "no unit opened a clock stream")
+    except AssertionError:
+        for s in twin.SIDES:
+            print("NOT LINKED", s, json.dumps(cld.sample(s)), subprocess.run(
+                ["ip", "netns", "exec", twin.SIDE_CFG[s]["netns"], "ss", "-tunaH"], capture_output=True, text=True).stdout, flush=True)
+        raise
     s = opener()
     settled(s)
     return s
@@ -113,6 +119,7 @@ def run(src, name, hook, how, late_ms, seconds, perturb):
     tree = variant_tree(src, name, hook)
     for s in twin.SIDES:
         start(s, tree, late_ms, perturb)
+    twin.both(clo.wait_ui_pack_ready)  # closes the first-start screens: the units link after that
     opener = linked()
     far, n0 = OTHER[opener], starts(opener)
     cut(far, how, True)
@@ -144,11 +151,10 @@ def main():
     args = ap.parse_args()
     src = twin.REPO
     if not (twin.WORK / "A/init.pid").is_file():
-        (twin.WORK / "packs/en").mkdir(parents=True, exist_ok=True)  # the stock interface is enough here
         _, ver = twin.prepare_build_source(local=True)
         (twin.WORK / "bin").mkdir(parents=True, exist_ok=True)
         (twin.WORK / "bin/built-commit.txt").write_text(f"{ver['full_commit']}:{src}")
-        twin.ensure_base_artifacts(src, ver, build_suite=True, build_packs=False, build_hook=False)
+        twin.ensure_base_artifacts(src, ver, build_suite=True, build_packs=True, build_hook=False)
         twin.setup_network(delay_ms=2.0, jitter_ms=1.1)
         for s in twin.SIDES:
             twin.write_instance_configs(s, "auto", src, ver)
