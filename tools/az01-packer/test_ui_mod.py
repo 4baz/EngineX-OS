@@ -3350,6 +3350,45 @@ assert.strictEqual(vfx.enabled, false);
         self.assertEqual(nums, sorted(nums))
         self.assertEqual(nums, [75, 80, 85, 90, 95, 100, 105, 110])
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required to press the stepper's buttons")
+    def test_ui_scale_stepper_stops_at_both_ends(self):
+        # #519: "+" at 110 % jumped to 75 % and "-" at 75 % to 110 %. Runs the row's own expressions and the pack's own `wrap`
+        # rule through QtQuick.Controls SpinBox's step: one index up or down, past an end only when `wrap` is true.
+        rel = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"
+        entry = "\n".join(new for _, new in bp.edits(False)[rel])
+        wrap = re.search(r"^ *wrap: (.+)$", entry, re.M).group(1)
+        default = re.search(r"property bool scStopAtEnds: (\w+)", entry)
+        self.assertIsNotNone(default, "ListEntry has no way to stop a stepper at its ends")
+        row = {name: re.search(rf"^\s*(?:readonly property var )?{name}: (.+)$", bp.UI_SCALE_ENTRY, re.M).group(1)
+               for name in ("ids", "values", "currentValue", "onSelected", "scStopAtEnds")}
+        script = r"""
+const assert = require('node:assert/strict');
+const row = %s, wrapRule = %s, wrapDefault = %s;
+const calls = [];
+const root = { scUIScale: 100, scCall(q) { calls.push(q); this.scUIScale = parseInt(q.split('=')[1]) } };
+const ids = eval(row.ids), values = eval(row.values);
+const wraps = stop => new Function('entry', 'return ' + wrapRule)({ scStopAtEnds: stop });
+const shown = () => new Function('ids', 'values', 'root', 'return ' + row.currentValue)(ids, values, root);
+const selected = new Function('ids', 'root', 'return ' + row.onSelected)(ids, root);
+function press(step) {
+    const at = values.indexOf(shown()), last = values.length - 1;
+    let to = at + step;
+    if (to < 0 || to > last) to = wraps(eval(row.scStopAtEnds)) ? (to < 0 ? last : 0) : at;
+    if (to !== at) selected(to); // SpinBox emits valueModified only for a change
+    return shown();
+}
+const walk = (step, n) => Array.from({ length: n }, () => press(step));
+assert.deepEqual(walk(1, 4), ['105%%', '110%%', '110%%', '110%%']);
+assert.deepEqual(walk(-1, 9), ['105%%', '100%%', '95%%', '90%%', '85%%', '80%%', '75%%', '75%%', '75%%']);
+assert.equal(press(1), '80%%');
+assert.equal(calls.length, 10, 'a press at an end sends no setting: ' + calls);
+root.scUIScale = 93; // not one of the choices
+assert.equal(shown(), '100%%', 'an unknown value reads as the default, not as the smallest size');
+assert.equal(wraps(wrapDefault), true, 'every other stepper still wraps round');
+""" % (json.dumps(row), json.dumps(wrap), default.group(1))
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_tap_waveform_preview_is_opt_in_and_cover_stays_stock(self):
         self.assertIn('property bool scTapWaveformToPreview: false', bp.SERVICES_MAIN)
         self.assertIn('tap_waveform_preview', bp.SERVICES_MAIN)

@@ -12522,7 +12522,8 @@ UI_SCALE_ENTRY = """
 			entryWidth: narrow ? 104 : 88
 			readonly property var ids: ["75", "80", "85", "90", "95", "100", "105", "110"]
 			values: ["75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%"]
-			currentValue: values[Math.max(0, ids.indexOf(String(root.scUIScale)))]
+			currentValue: values[ids.indexOf(String(root.scUIScale))] || "100%"
+			scStopAtEnds: true
 			onSelected: function(index) { if (ids[index] !== String(root.scUIScale)) root.scCall("uiScale=" + ids[index]) }
 		},
 """
@@ -17483,6 +17484,8 @@ def edits(dev: bool):
              # the label keeps its line and the control takes the next with the whole width (a row of buttons again where one fits).
              "    readonly property real scSpinNeed: Math.max(220, scMaxNeed + 108)\n"
              "    property bool scEngineXStepper: false\n"
+             # #519: a stepper over a list of choices wraps round; one over a size stops at its smallest and largest value.
+             "    property bool scStopAtEnds: false\n"
              "    readonly property bool scForcedSpin: (typeof scEngineXStepper !== \"undefined\" && scEngineXStepper) || scCount > 8 || (narrow && scCount > 4)\n"
              "    readonly property bool scSpinBeside: scForcedSpin || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
              # A label that Engine would have to elide beside its control (a long translation) stacks too, and keeps its whole text.
@@ -17526,7 +17529,7 @@ def edits(dev: bool):
              "            onValueModified: entry.selected(value)\n"
              "            from: 0\n"
              "            to: Math.max(0, entry.values.length - 1)\n"
-             "            wrap: true\n"),
+             "            wrap: !entry.scStopAtEnds\n"),
             ("            valueFromText: function (text) {\n"
              "                for (let i = 0; i < entry.values.length; ++i) {\n"
              "                    if (entry.values[i].toLowerCase() === text.toLowerCase()) {\n"
