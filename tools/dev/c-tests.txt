@@ -53,6 +53,7 @@ px-off-golden-fpoff arm gcc -std=gnu11 -O2 -DGOLDEN_FP_OFF -ffp-contract=off too
 px-off-golden-armhf arm32 $A32 -std=gnu11 -O2 tools/ui-mod/test_px_off_golden.c $LIBS -o $O && $O
 px-off-golden-armhf-fpoff arm32 $A32 -std=gnu11 -O2 -DGOLDEN_FP_OFF -ffp-contract=off tools/ui-mod/test_px_off_golden.c $LIBS -o $O && $O
 px-phase-bands-armhf arm32 $A32 -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 tools/ui-mod/test_px_phase_bands.c $LIBS -o $O && $O
+px-stock-controls-armhf arm32 $A32 -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 tools/ui-mod/test_px_stock_controls.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 flanger-scope-armhf arm32 $A32 -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=4096 tools/ui-mod/test_flanger_scope.c $LIBS -o $O && $O
 jet-flanger any gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_jet_flanger.c -lm -o $O && $O
 jet-flanger-asan any gcc -std=c11 $ASAN -pthread tools/ui-mod/test_jet_flanger.c -lm -o $O && $O

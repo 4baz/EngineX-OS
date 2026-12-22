@@ -200,7 +200,8 @@ static void test_px_units(void) {
     asked();
     for (int n = 0; n < 5; ++n) fx_selector_poll();
     assert(!asked() && !px_any_active());
-    assert(px_request(2, SC_PFX_DUB_ECHO) && blocks == 1 && asked() == 2 * sizeof(struct sc_pioneer_fx));
+    const size_t unit = 2 * sizeof(struct sc_pioneer_fx) + 2u * SC_MS_RING * sizeof(float); /* the banks, and the ring for the beats */
+    assert(px_request(2, SC_PFX_DUB_ECHO) && blocks == 2 && asked() == unit);
     assert(px_request(2, SC_PFX_SPIRAL) && !asked()); /* once per unit */
     assert(px_request(2, 0));
     refuse = 1;
@@ -208,9 +209,9 @@ static void test_px_units(void) {
     assert(!(sc_pfx_routes[2].route & 7) && !px_unit_ever_armed[2] && !sc_pfx_routes[2].dsp.bank);
     refuse = 0;
     asked();
-    assert(px_request(3, SC_PFX_SPACE) && asked() == 2 * sizeof(struct sc_pioneer_fx) && (sc_pfx_routes[2].route & 7) == SC_PFX_SPACE);
-    settings("fx_time_mode=ms\nfx_time_ms=500\n"); /* the echo ring: only for the units that were used */
-    assert(blocks == 2 && asked() == 2 * 2u * SC_MS_RING * sizeof(float) && sc_pfx_routes[1].dsp.ms.ready == 2 && !sc_pfx_routes[0].dsp.ms.l);
+    assert(px_request(3, SC_PFX_SPACE) && asked() == unit && (sc_pfx_routes[2].route & 7) == SC_PFX_SPACE);
+    settings("fx_time_mode=ms\nfx_time_ms=500\n"); /* nothing more, and nothing for the units that were not used */
+    assert(!asked() && sc_pfx_routes[1].dsp.ms.ready == 2 && !sc_pfx_routes[0].dsp.ms.l);
     settings("");
     fx_selector_supported = 0;
 }

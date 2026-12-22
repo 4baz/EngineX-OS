@@ -3000,13 +3000,10 @@ static void fx_selector_poll_mode(int check_req) {
         if (n == 6 && millis < expires && expires - millis <= 1000 && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != last_request &&
             (a & 0x7f800007u) == (0x35800000u | (unit - 1)) &&
             (b & 0x7f800007u) == (0x36000000u | (unit - 1)) &&
-            /* no memory for the unit's banks: no answer, so the screen keeps the stock effect */
-            (mode == 0 || sc_pfx_instance_prepare(&sc_pfx_routes[unit - 1].dsp))) {
-            if (mode != 0) {
-                px_unit_ever_armed[unit - 1] = 1;
-                if (__atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE) != 0)
-                    sc_ms_prepare(&sc_pfx_routes[unit - 1].dsp.ms);
-            }
+            /* The banks, and the ring: echo times and Slip Roll follow the beats (#342). No memory for the unit: no answer, so
+             * the screen keeps the stock effect. */
+            (mode == 0 || (sc_pfx_instance_prepare(&sc_pfx_routes[unit - 1].dsp) && sc_ms_prepare(&sc_pfx_routes[unit - 1].dsp.ms)))) {
+            if (mode != 0) px_unit_ever_armed[unit - 1] = 1;
             int reused = sc_pfx_arm(unit - 1, mode, a, b);
             f = fopen(UI_ROOT "/fx-selector.ack.tmp", "w");
             if (f) {
@@ -5044,8 +5041,60 @@ static uintptr_t px_flanger_rva = 0xf1ab24;
 static void *px_destructor_original;
 static void *px_rate_original;
 static void *px_set_param_original;
-/* Rate can arrive before the Mix binding handshake. Keep the last value per
- * live owner, including while a stock effect is selected. */
+/* What the DJ sets for the borrowed Flanger, read from the Flanger itself (#342). Engine 5.4.0 builds no
+ * ChannelDJFxEvents::RateChange or ParameterChange any more (neither has a vtable in 5.4.0 or 5.4.0-sclive4): the
+ * parameters of an effect (Effects::Parameters) write straight into it, so hook_px_rate, hook_px_set_param and the
+ * Parameter dispatcher below never see Beats, Feedback or Frequency, and every PX effect stayed at Rate 0.5 and
+ * Parameter 0 on every board. Only the audio callback of the bound Flanger reads these words, on the thread that
+ * renders it; they are aligned floats and flags. px_layout_sites proves the offsets in Engine's own setters.
+ *   +0x1e4 sample rate, +0x204 BPM, +0x208 beats, +0x21c Feedback (the target of its smoother at +0x210), and the
+ *   effect's djfx::DualFilter at +0x68 (FX_COMMON), stock's FX Frequency: +0x70 off (ALL BANDS), +0x110 low-pass,
+ *   +0x11c its position 2 v, +0x13c the high-pass position 2 (v - 0.5). */
+enum { PX_FX_RATE = 0x1e4, PX_FX_BPM = 0x204, PX_FX_BEATS = 0x208, PX_FX_FEEDBACK = 0x21c,
+       PX_FX_ALL_BANDS = 0x70, PX_FX_LOW = 0x110, PX_FX_LOW_AT = 0x11c, PX_FX_HIGH_AT = 0x13c };
+struct px_controls { float time, parameter, bands, beat_ms, rate; };
+static int px_layout_known;
+static float px_word(const void *effect, unsigned offset) {
+    float v;
+    memcpy(&v, (const char *)effect + offset, sizeof v);
+    return v;
+}
+static int px_stock_controls(const void *effect, struct px_controls *c) {
+    static const float divisions[11] = {0.0625f, 0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f};
+    if (!px_layout_known) return 0;
+    float beats = px_word(effect, PX_FX_BEATS), bpm = px_word(effect, PX_FX_BPM), rate = px_word(effect, PX_FX_RATE);
+    if (!(beats >= 0.03f && beats <= 64.0f) || !(rate >= 8000.0f && rate <= 192000.0f)) return 0;
+    if (!(bpm >= 20.0f && bpm <= 999.0f)) bpm = 120.0f; /* no track: the tempo stock starts with */
+    unsigned index = 0;
+    while (index < 10 && beats > divisions[index] * 1.01f) ++index;
+    c->time = (float)index / 10.0f;
+    c->beat_ms = beats * 60000.0f / bpm;
+    c->rate = rate;
+    c->parameter = sc_pfx_unit(px_word(effect, PX_FX_FEEDBACK));
+    const unsigned char *flags = effect;
+    c->bands = flags[PX_FX_ALL_BANDS] ? 0.5f : flags[PX_FX_LOW] ? 0.5f * sc_pfx_unit(px_word(effect, PX_FX_LOW_AT))
+                                                               : 0.5f + 0.5f * sc_pfx_unit(px_word(effect, PX_FX_HIGH_AT));
+    return 1;
+}
+/* The stores of Engine's own setters that name those offsets: {5.4.0, 5.4.0-sclive4, instruction}. */
+static const uint32_t px_layout_sites[][3] = {
+    {0x00fd4d90, 0x00fe81f0, 0xed837a81}, /* BPM: vstr s14, [r3, #0x204] */
+    {0x00fd4e94, 0x00fe82f4, 0xed837a82}, /* beats: vstr s14, [r3, #0x208] */
+    {0x00fed2c4, 0x00fff1f8, 0xed830a79}, /* prepare: vstr s0, [r3, #0x1e4] */
+    {0x017d5ac0, 0x01860460, 0xed800a03}, /* the smoother's target: vstr s0, [r0, #12] */
+    {0x017d5ba8, 0x01823aa8, 0xe5c43008}, /* DualFilter low-pass: strb r3, [r4, #8] (off = 0) */
+    {0x017d5bc4, 0x01823ac4, 0xe5c430a8}, /* strb r3, [r4, #0xa8] (low-pass = 1) */
+    {0x017d5bf4, 0x01823af4, 0xed848a2d}, /* vstr s16, [r4, #0xb4] (2 v) */
+    {0x017d5c5c, 0x01823b5c, 0xe5c450a8}, /* high-pass: strb r5, [r4, #0xa8] (low-pass = 0) */
+    {0x017d5c88, 0x01823b88, 0xed840a35}, /* vstr s0, [r4, #0xd4] (2 (v - 0.5)) */
+};
+static int px_layout_verified(uintptr_t base, int second_generation) {
+    for (unsigned i = 0; i < sizeof px_layout_sites / sizeof *px_layout_sites; ++i)
+        if (memcmp((const void *)(base + px_layout_sites[i][second_generation ? 1 : 0]), &px_layout_sites[i][2], 4)) return 0;
+    return 1;
+}
+/* Rate as an event (no 5.4.0 Engine sends it, see above) can arrive before the Mix binding handshake. Keep the last
+ * value per live owner, including while a stock effect is selected. */
 static struct { void *owner; unsigned value; } px_rates[SC_PFX_UNITS];
 static float px_rate_value(void *owner) {
     if (!owner) return 0.5f;
@@ -5057,9 +5106,10 @@ static float px_rate_value(void *owner) {
 /* FX Bands of a PX route, in stock's FilterCutoff law (sc_pfx_band_update):
  * 0.5 is "ALL BANDS", below is "< f Hz", above is "> f Hz" (stock
  * DJFxFrequency.qml: round(v * 124) == 62 shows ALL BANDS, 60 Hz .. 18.2 kHz).
- * Only JC11 and JC11S assign that stock control, and it is not a ChannelDJFx
- * event or an Effect parameter there, so no native input reaches a PX route:
- * every route stays at stock's default, ALL BANDS.
+ * It is not a ChannelDJFx event, so a route starts at stock's default, ALL
+ * BANDS, and the audio callback reads the value where stock keeps it
+ * (px_stock_controls: the DualFilter of the borrowed Flanger, which only the
+ * deck's Frequency control moves).
  * #502: the two ChannelDJFx entries #342 took for FilterCutoff are the
  * PhaseHandler base's setPhase(double) (typeinfo 11ChannelDJFx, base
  * 12PhaseHandler at +0x1c; it calls Effect::setParameter(5, phase)). The beat
@@ -5185,8 +5235,8 @@ static void hook_px_rate(void *handler, const void *event) {
     memcpy(&index, (const char *)event + 0x24, 4);
     if (length != 7 || !name || memcmp(name, "Flanger", 7) || index > 10) return;
     void *owner = dsp_bound_owner(handler);
-    /* The stock Flanger has 11 ascending beat choices. PX uses their relative
-     * positions across its existing timing range, without tempo sync. */
+    /* The stock Flanger has 11 ascending beat choices: without the Flanger's own
+     * words (px_stock_controls) PX uses their relative positions. */
     float value = (float)index / 10.0f;
     px_rate_remember(owner, value);
     sc_pfx_control(owner, 2, value);
@@ -5425,6 +5475,12 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
             float time = sc_pfx_float(__atomic_load_n(&r->time, __ATOMIC_ACQUIRE));
             float bands = __atomic_load_n(&r->bands_set, __ATOMIC_ACQUIRE)
                 ? sc_pfx_float(__atomic_load_n(&r->bands, __ATOMIC_ACQUIRE)) : 0.5f;
+            struct px_controls stock;
+            r->dsp.beat_ms = r->dsp.unit_rate = 0.0f;
+            if (px_stock_controls(self, &stock)) { /* #342: Beats, Feedback and Frequency as the deck shows them */
+                time = stock.time; param = stock.parameter; bands = stock.bands;
+                r->dsp.beat_ms = stock.beat_ms; r->dsp.unit_rate = stock.rate;
+            }
             unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
             if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
             r->dsp.beat_fx = 1; /* the unit's Wet/Dry sets the balance (#518: Space plays its wash alone) */
@@ -6155,6 +6211,7 @@ static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     if (memcmp((void *)rate, dsp_event_prefix, 8)) return 0;
     uintptr_t setp = base + setp_rva;
     if (memcmp((void *)setp, setp_prefix, 8)) return 0;
+    if (!px_layout_verified(base, !strcmp(version, "5.4.0-sclive4"))) return 0;
     /* Fail back to legacy master/menu if the device cannot publish readiness. */
     if (!px_write_ready_product("/run/enginex-fx-selector.ready", product)) return 0;
     // Both displaced instructions are PC-relative loads. Preserve their values
@@ -6177,6 +6234,7 @@ static int install_px_scope(uintptr_t base, size_t page, const char *version) {
     uint32_t jump[] = {0xe51ff004, (uint32_t)(uintptr_t)hook_px_destroy};
     patch_bytes(HF_DSP_GUARDS, entry, jump, sizeof jump, page);
     px_engine_base = base;
+    px_layout_known = 1;
     fprintf(stderr, "engine-ui-hook: PX product=%s installed\n", product);
     unlink(UI_ROOT "/fx-selector.ready");
     unlink(UI_ROOT "/fx-selector.request");
