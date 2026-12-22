@@ -10064,7 +10064,7 @@ SERVICES_MAIN = """
 			let id = 0
 			try { id = x.status === 200 ? JSON.parse(x.responseText).id : 0 } catch (e) {}
 			console.warn("EngineX stems step=official status=" + x.status + " id=" + id)
-			if (!(id > 0)) { root.scReNotice(root.scT("Download failed"), false); return }
+			if (!(id > 0)) { root.scReNotice(root.scT(/TIDAL needs a new sign-in/.test(x.responseText) ? "TIDAL needs you to sign in again. Open TIDAL on this deck, then try again." : "Download failed"), false); return }
 			root.scStemOfficialIds = Object.assign({}, root.scStemOfficialIds, { any: true, [uri]: String(id) })
 			if (root.scStemStream("gid:" + id) === "busy" && root.scStemSay) root.scStemSay(root.scStemTooMany)
 		}
@@ -10104,6 +10104,7 @@ SERVICES_MAIN = """
 				if (!scStemFailed.running) { scStemFailed.interval = 10000; scStemFailed.restart() }
 				// An official row's file comes from a service the DJ signed in to: say what to check.
 				if (/^gid:/.test(String(uid)) && root.scStemSay) root.scStemSay(/TIDAL sends this track encrypted/.test(x.responseText) ? "TIDAL sends this track encrypted, so EngineX cannot make its Stems."
+					: /TIDAL needs a new sign-in/.test(x.responseText) ? "TIDAL needs you to sign in again. Open TIDAL on this deck, then try again."
 					: "No signed-in service could get this track. Check the network and Settings > Services.")
 				return
 			}

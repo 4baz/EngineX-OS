@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/google/uuid"
@@ -31,7 +32,11 @@ var (
 	errTidalEncrypted = errors.New("TIDAL sends this track encrypted")
 	errTidalNoTrack   = errors.New("TIDAL HTTP 404")
 	errOtherSong      = errors.New("TIDAL has another song by this row's number")
+	errTidalSignIn    = errors.New("TIDAL needs a new sign-in on this deck") // the notice on the deck looks for these words (scStemStream)
 )
+
+// tidalNewLoginWait is how long a Stems tap waits for Engine to bring the next token of a login that only Engine can renew.
+var tidalNewLoginWait = 5 * time.Second
 
 // officialRowToleranceMS is how far a row's length may be from the length TIDAL names for its number.
 const officialRowToleranceMS = 2000
@@ -45,6 +50,29 @@ func (g *tidalGateway) notePlay(r *http.Request, clean string) {
 		g.mu.Lock()
 		g.tidalPlay = q
 		g.mu.Unlock()
+	}
+}
+
+// stemsLogin renews the login after TIDAL refused the token failed. A login without a refresh grant (the Engine DJ profile's) is
+// renewed by Engine alone, when a request of its own is refused: this waits for that and leaves the stored login as it is, so a tap
+// never signs the DJ out.
+func (g *tidalGateway) stemsLogin(ctx context.Context, failed string) (tidalAuth, error) {
+	for end := time.Now().Add(tidalNewLoginWait); ; {
+		a, state := g.loadRealAuth()
+		switch {
+		case !isSyntheticTidalToken(a.AccessToken) && a.AccessToken != failed:
+			return a, nil
+		case state == authStoreError || !isSyntheticTidalToken(a.RefreshToken):
+			a, err := g.refreshRealAuth(ctx, failed)
+			if errors.Is(err, errTidalAuthInvalid) {
+				err = errTidalSignIn
+			}
+			return a, err
+		case time.Now().After(end):
+			return tidalAuth{}, errTidalSignIn
+		case !sleepContext(ctx, 100*time.Millisecond):
+			return tidalAuth{}, ctx.Err()
+		}
 	}
 }
 
@@ -63,7 +91,7 @@ func (g *tidalGateway) tidalGet(ctx context.Context, path string, q url.Values, 
 	for renewed := false; ; renewed = true {
 		if isSyntheticTidalToken(a.AccessToken) {
 			var err error
-			if a, err = g.refreshRealAuth(ctx, a.AccessToken); err != nil {
+			if a, err = g.stemsLogin(ctx, a.AccessToken); err != nil {
 				return err
 			}
 		}
@@ -85,7 +113,7 @@ func (g *tidalGateway) tidalGet(ctx context.Context, path string, q url.Values, 
 		case err != nil || len(body) > 4<<20:
 			return errors.New("incomplete TIDAL answer")
 		case resp.StatusCode == http.StatusUnauthorized && !renewed && isTidalSessionLogout401(body):
-			if a, err = g.refreshRealAuth(ctx, a.AccessToken); err != nil {
+			if a, err = g.stemsLogin(ctx, a.AccessToken); err != nil {
 				return err
 			}
 		case resp.StatusCode == http.StatusNotFound:
@@ -148,7 +176,11 @@ func (g *tidalGateway) tidalSave(ctx context.Context, d *deemixclient.Client, na
 		}
 	}
 	if err != nil {
-		log.Printf("stream-sync: stems source=tidal track=%s codec=%.12q encryption=%.12q: %v", id, m.Codecs, m.EncryptionType, err)
+		reason := err
+		if u := (*url.Error)(nil); errors.As(err, &u) {
+			reason = u.Err // the address is signed, and one in the line hides the whole line in the log download
+		}
+		log.Printf("stream-sync: stems source=tidal track=%s codec=%.12q encryption=%.12q: %v", id, m.Codecs, m.EncryptionType, reason)
 		return nil, err
 	}
 	log.Printf("stream-sync: stems source=tidal track=%s codec=%.12q step=saved", id, m.Codecs)

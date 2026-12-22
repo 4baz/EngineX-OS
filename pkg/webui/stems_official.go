@@ -110,7 +110,7 @@ func (j *Jobs) acquireOfficial(ctx context.Context, session string, t providers.
 			return nil, err
 		}
 	}
-	if errors.Is(own, errTidalEncrypted) { // the notice on the deck looks for these words (scStemStream)
+	if errors.Is(own, errTidalEncrypted) || errors.Is(own, errTidalSignIn) { // the notice on the deck looks for these words (scStemStream)
 		return nil, fmt.Errorf("%w, and no other service you are signed in to under Settings > Services has it", own)
 	}
 	return nil, errors.New("no service you are signed in to under Settings > Services has this track in full")

@@ -310,6 +310,23 @@ assert.deepEqual(notices, [""" + json.dumps(text) + r"""]);
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
         self.assertEqual(len([v for v in rows.get(text, []) if v]), 3)
 
+    def test_a_tidal_login_that_ended_says_so(self):
+        # The words are errTidalSignIn's (pkg/webui/stems_tidal.go). Without them the deck sent the DJ to the network or to Settings.
+        go = (REPO / "pkg/webui/stems_tidal.go").read_text(encoding="utf-8")
+        said = re.search(r'errTidalSignIn\s+= errors\.New\("([^"]+)"\)', go).group(1)
+        text = "TIDAL needs you to sign in again. Open TIDAL on this deck, then try again."
+        self.run_js(r"""
+globalThis.scStemFailed = {running: true};
+const said = """ + json.dumps(said) + r""";
+assert.equal(scStemStream('gid:700'), true); xhrs[0].answer(502, {error: said + ', and no other service has it'});
+assert.equal(scStemRows['700'], 'fail');
+assert.equal(scStemOfficial('streaming://TIDAL/Track/99', 'Song', 'A', '3:20'), true); xhrs[1].answer(502, {error: said});
+assert.equal(scStemOfficial('streaming://TIDAL/Track/98', 'Song', 'A', '3:20'), true); xhrs[2].answer(502, {error: 'x'});
+assert.deepEqual(notices, [""" + json.dumps(text) + ", " + json.dumps(text) + r""", 'Download failed']);
+""")
+        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        self.assertEqual(len([v for v in rows.get(text, []) if v]), 3)
+
     def test_the_rating_makes_room_for_the_rows_message(self):
         # Seen in the real Engine: "Download failed" was drawn over the stars. Stock hides them while it renders a row.
         fixes = bp.edits(False).get(bp.ROOT + "Views/BrowseView/Components/Components/BrowseViewRating.qml", [])

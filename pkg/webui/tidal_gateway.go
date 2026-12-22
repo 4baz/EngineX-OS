@@ -172,6 +172,9 @@ type tidalGateway struct {
 	persistUncertain func(path, digest string) error      // nil except in tests injecting marker write failures
 	persistAuth      func(path string, data []byte) error // optional writer for the login and spent history
 	refreshMu        sync.Mutex                           // serializes rotating-token grants, including Engine requests
+	takeover         tidalTakeover                        // the grant of a newer login Engine is renewing now, under refreshMu
+	loginSeen        []string                             // seenPath in memory, under authMu
+	loginSeenLoaded  bool
 	browse           *browseCache
 	searches         *searchCache
 	s                *Server
@@ -897,7 +900,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 	var refreshResponseReceived atomic.Bool
 	if isRefreshGrant {
 		if g.isRefreshUncertain(refreshTok) {
-			tidalTemporarilyUnavailable(w)
+			tidalTemporarilyUnavailable(w, "never-send")
 			return
 		}
 		// Durably persist the in-flight/uncertain marker BEFORE transmitting the
@@ -905,7 +908,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 		// grant on restart. Fail closed if persistence fails.
 		if err := g.markRefreshUncertain(refreshTok); err != nil {
 			log.Print("stream-sync: could not persist TIDAL refresh marker")
-			tidalTemporarilyUnavailable(w)
+			tidalTemporarilyUnavailable(w, "temporary")
 			return
 		}
 	}
@@ -957,6 +960,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 					// pre-request marker, and returns non-logout 503.
 					if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 						if oauthErr == "invalid_grant" {
+							logTidalSignOut("revoked")
 							resp.StatusCode = http.StatusUnauthorized
 							resp.Status = fmt.Sprintf("%d %s", http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
 							return nil
@@ -972,6 +976,10 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			// failures as 401: Engine's TidalAPI::handleErrors turns 401 + failed
 			// refresh into StreamingLogoutEvent -> onLoggedOut -> unloadFromProvider,
 			// ejecting all loaded TIDAL decks mid-playback (Forum #336 S10).
+			sent := strings.TrimSpace(strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
+			if resp.StatusCode < 300 {
+				g.takeEngineLogin(sent)
+			}
 			if resp.StatusCode == http.StatusUnauthorized {
 				b, readErr := io.ReadAll(io.LimitReader(resp.Body, 65537))
 				resp.Body.Close()
@@ -985,15 +993,20 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 						return errTidalTransient
 					}
 					if state == authStoreLoaded && (!isSyntheticTidalToken(cur.RefreshToken) || !isSyntheticTidalToken(cur.AccessToken)) {
-						failedToken := strings.TrimSpace(strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
-						a, err := g.refreshRealAuth(r.Context(), failedToken)
+						// Engine's own token was sent, not the stored one: it displaces nothing and is not tried again.
+						own := !isSyntheticTidalToken(cur.AccessToken) && sent != cur.AccessToken
+						if own {
+							g.noteEngineToken(sent)
+						}
+						a, err := g.refreshRealAuth(r.Context(), sent)
 						if err != nil {
 							if errors.Is(err, errTidalAuthInvalid) {
+								logTidalSignOut(tidalReason(err))
 								return nil // genuine invalid_grant / confirmed missing refresh -> let Engine see 401
 							}
-							return errTidalTransient
+							return err
 						}
-						if r.Method == http.MethodGet || r.Method == http.MethodHead {
+						for r.Method == http.MethodGet || r.Method == http.MethodHead {
 							retry := resp.Request.Clone(r.Context())
 							retry.Header.Set("Authorization", "Bearer "+a.AccessToken)
 							next, err := transport.RoundTrip(retry)
@@ -1008,6 +1021,17 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 								}
 								next.Body = io.NopCloser(bytes.NewReader(nb))
 								if isTidalSessionLogout401(nb) {
+									if own { // the stored token has expired too: renew it once
+										own = false
+										if a, err = g.refreshRealAuth(r.Context(), a.AccessToken); err == nil {
+											continue
+										}
+										if errors.Is(err, errTidalAuthInvalid) {
+											logTidalSignOut(tidalReason(err))
+											return nil
+										}
+										return err
+									}
 									// Replay after a fresh rotation still returned a session
 									// 401 (or a bodyless HEAD 401 per RFC 9110 §9.3.2 where
 									// track subStatus is unobservable): return non-logout 503
@@ -1022,6 +1046,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 						// fresh token; return 503 so Engine stays logged in and keeps decks.
 						return errTidalTransient
 					}
+					logTidalSignOut("no-grant") // no login is stored: TIDAL's own 401 goes to Engine
 				}
 			}
 			return nil
@@ -1037,7 +1062,7 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 				g.clearUncertainIfGrant(refreshTok)
 			}
 			if errors.Is(err, errTidalTransient) || isRefreshGrant {
-				tidalTemporarilyUnavailable(w)
+				tidalTemporarilyUnavailable(w, tidalReason(err))
 				return
 			}
 			log.Print("stream-sync: TIDAL upstream request failed")
