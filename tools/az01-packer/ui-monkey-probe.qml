@@ -662,7 +662,8 @@ Item {
             if (x.readyState !== 4 || !what) return
             let v = {}
             try { v = JSON.parse(x.responseText) } catch (e) {}
-            say("LIVE|" + what + "|status=" + x.status + "|enabled=" + v.enabled + "|currentTrack=" + (v.currentTrack || "") + "|song=" + state("/Engine/Deck1/Track/SongName"))
+            say("LIVE|" + what + "|status=" + x.status + "|enabled=" + v.enabled + "|currentTrack=" + (v.currentTrack || "") + "|song=" + state("/Engine/Deck1/Track/SongName")
+                + "|play=" + state("/Engine/Deck1/PlayState") + "|audible=" + (typeof root.scDeckAudibleOnMaster === "function" ? root.scDeckAudibleOnMaster(1) : "?") + "|deckSaid=" + root.scLastBroadcastTrack)
         }
         x.open(method, "http://127.0.0.1:8080/v1/enginex/broadcast")
         x.send(body ? JSON.stringify(body) : undefined)
