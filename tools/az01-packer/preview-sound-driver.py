@@ -5,7 +5,7 @@ It taps rows with real touches (tidal-stems-probe.qml) and reads what the sound 
 track of the stick is a tone of its own (preview-sound-stick.py), so a case knows not only that something is heard but which track.
 Each case prints one TAPSOUND line: `sound` = ms from the finger's lift to the first sample of that track, or "silent".
 
-Cases (all by default): cold, impatient, another, memory, missing, deck. `py <file>` runs a scenario of one's own with the same helpers.
+Cases (all by default): cold, impatient, another, wave, memory, missing, deck. `py <file>` runs a scenario of one's own with the same helpers.
 """
 import argparse
 import glob
@@ -330,6 +330,20 @@ def case_another():
     time.sleep(0.5)
 
 
+def case_wave():
+    """A tap in the row's waveform (Tap waveform to preview is on): the track is read first here too, and then plays from the tapped point."""
+    silence()
+    show("Mp3 One")
+    js("(PlanckGUI.views.browseViewController.showTrackOverview = true, 1)")
+    time.sleep(0.8)
+    cold("Mp3 One")
+    t = tap("Mp3 One", "wave", 0.6)
+    need = needed_ms("Mp3 One")
+    ms = case("waveform", "Mp3 One", t, need / 1000 * 2 + 3)
+    at = js("Number(prop('/Client/Librarian/Preview/Position').value)")
+    check(ms is not None and ms < need * 1.5 + 800 and abs(at - 0.6) < 0.05, "a tap in the waveform is heard from that point", "%s ms, at %.2f" % (ms, at))
+
+
 def case_memory():
     """A track that was heard before: at once, a tap stops it, another tap starts it again."""
     silence()
@@ -378,7 +392,7 @@ def case_deck():
     check(ms is not None and ms < 1500, "without stream-sync a tap starts the preview as in stock", "%s ms" % ms)
 
 
-CASES = {"cold": case_cold, "impatient": case_impatient, "another": case_another, "memory": case_memory, "missing": case_missing, "deck": case_deck}
+CASES = {"cold": case_cold, "impatient": case_impatient, "another": case_another, "wave": case_wave, "memory": case_memory, "missing": case_missing, "deck": case_deck}
 
 
 def main():

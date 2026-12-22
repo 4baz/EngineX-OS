@@ -153,6 +153,7 @@ static void trace_block(const int32_t *data, unsigned long frames) {
 struct sound_block { uint64_t us; uint32_t peak[TRACE_PAIRS], up[TRACE_PAIRS]; };
 static struct sound_block *sound;
 static snd_pcm_t *sound_pcm;
+static snd_pcm_t *usb_pcm[2]; /* the 64-bit models' USB audio towards a computer: not what the DJ hears */
 static unsigned sound_channels;
 static int32_t sound_last[TRACE_PAIRS];
 
@@ -204,12 +205,13 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     int (*get_ch)(const void *, unsigned *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_channels");
     int rc = real_hw(pcm, params), dir = 0;
     unsigned r = 0, ch = 0;
-    if (rc >= 0 && get_rate && get_rate(params, &r, &dir) >= 0 && r) {
+    int usb = pcm == usb_pcm[0] || pcm == usb_pcm[1];
+    if (rc >= 0 && !usb && get_rate && get_rate(params, &r, &dir) >= 0 && r) {
         hw_rate_hz = r;
     }
     clock_hz = env_uint("SBX_CLOCK_HZ", 48000);
     if (get_ch) get_ch(params, &ch);
-    if (rc >= 0 && ch >= 2 && get_stream && get_stream(pcm) == 0) sound_open(pcm, ch);
+    if (rc >= 0 && !usb && ch >= 2 && get_stream && get_stream(pcm) == 0) sound_open(pcm, ch);
 #ifdef LSW_PLAY
     int (*format)(const void *, int *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_format");
     int fmt = -1;
@@ -238,6 +240,7 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
 int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, int mode) {
     int (*real_open)(snd_pcm_t **, const char *, int, int) = dlsym(RTLD_NEXT, "snd_pcm_open");
     int rc = denied(name) ? -19 : real_open(pcm, "null", stream, mode);
+    if (rc >= 0 && strstr(name, "UAC2") && stream >= 0 && stream < 2) usb_pcm[stream] = *pcm;
     fprintf(stderr, "SBXA OPEN|name=%s|stream=%d|rc=%d|\n", name, stream, rc);
     fflush(stderr);
     return rc;
