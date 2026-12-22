@@ -83,3 +83,51 @@ func TestCuesOwedDoNotStopTheOtherTracks(t *testing.T) {
 	}
 }
 
+// another deck and the stick was pulled before a pass. It never becomes the baseline of the DJ's next edits.
+func TestRowWithoutCuesIsNeverTheBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		filled, moved, insert, now bool
+	}{
+		{name: "Engine analysed it"},
+		{name: "edited before the first pass", now: true},
+		{name: "another deck", moved: true},
+		{name: "another deck, row filled in between", filled: true, moved: true},
+		{name: "another deck, with an insert", filled: true, moved: true, insert: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mount, tracks := storedWithoutCues(t, 1, tc.filled, tc.moved)
+			if tc.moved {
+				t.Setenv(rbstate.StageEnv, t.TempDir())
+			}
+			if tc.insert {
+				mountNow(t, mount, MountOptions{OnDemand: true})
+			}
+			if !tc.now {
+				passNow(t, mount)
+			}
+			for i, slot := range []int{1, 2} {
+				rules8Edit(t, mount, tracks[0].id, slot, 1000+300*float64(i), 1700001000+int64(i))
+				if passNow(t, mount); !extHasPad(t, mount, 1, 1) {
+					t.Fatalf("rekordbox's hot cue A is gone after the DJ's cue %d", i+1)
+				}
+			}
+		})
+	}
+}
+
+// are written.
+func TestWholeRowOfAnotherDeckIsStillTheBaseline(t *testing.T) {
+	tracks := []rules8Track{{file: rules8File{"lame", 2257, 2257}}}
+	mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+	t.Setenv(rbstate.StageEnv, t.TempDir())
+	passNow(t, mount)
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001000)
+	if passNow(t, mount); !extHasPad(t, mount, 1, 1) || !extHasPad(t, mount, 1, 2) {
+		t.Fatal("A and the DJ's B are not both in rekordbox's file")
+	}
+	if snapshot(t, mount).Header.CuesOwed {
+		t.Fatal("a whole row is taken for one without cues")
+	}
+}
+

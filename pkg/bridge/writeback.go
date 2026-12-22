@@ -1274,6 +1274,43 @@ func normalizeMainCueForWrittenDigest(raw []byte) []byte {
 	return out
 }
 
+// lacksExportCues reports that the export has a hot cue on a pad the row has nothing on, or more loops than the row.
+func lacksExportCues(r *compat.Resolver, analysisPath string, one []rekordbox.Cue, row dbCandidate) bool {
+	sources := [][]rekordbox.Cue{one}
+	if base, ok := anlzBase(analysisPath); ok {
+		for i, ext := range anlzExts {
+			if cues, ok := readANLZVariantCues(r, base, ext, i == 2); ok {
+				sources = append(sources, cues)
+			}
+		}
+	}
+	deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.quickCues, row.loops, row.activeLoops)
+	if err != nil {
+		deck = enginedb.DeckCues{}
+	}
+	have := 0
+	for _, lp := range deck.Loops {
+		if lp != nil {
+			have++
+		}
+	}
+	for _, cues := range sources {
+		loops := 0
+		for _, c := range cues {
+			if c.Loop && c.EndMS > c.TimeMS {
+				loops++
+			}
+			if c.HotCue >= 1 && c.HotCue <= 8 && deck.HotCues[c.HotCue-1] == nil && deck.Loops[c.HotCue-1] == nil {
+				return true
+			}
+		}
+		if have < min(loops, len(deck.Loops)) {
+			return true
+		}
+	}
+	return false
+}
+
 func filledActiveLoopsDiffer(row dbCandidate) bool {
 	if row.hasFilledActiveLoops {
 		return row.activeLoops != row.filledActiveLoops
@@ -2024,6 +2061,13 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 		hasExplicitCueBase := len(row.track.Written) > 0 || len(row.filledCues) > 0 || len(row.filledWritten) > 0 || len(row.filledWrittenNoMain) > 0 || row.track.Perf == rbstate.PerfDeck
 		needsCue := needsCueRead(row) && !cueStateMatchesSynced(row, change.refs) && (hasExplicitCueBase || !syncedWasUnknownCues(row, change.refs))
 		needsGrid := needsGridRead(row)
+		// Nothing says what cues the row had before, and it lacks some of rekordbox's: Engine stored it without them (it
+		// analysed the track itself, or the mark for it is on another deck). Noted as it is, the row would become the
+		// baseline, and the next cue set on the deck would delete rekordbox's own.
+		if !needsCue && !hasExplicitCueBase && needsCueRead(row) && !cueStateMatchesSynced(row, change.refs) && lacksExportCues(resolver, primary.AnalysisPath, oneOrig, row) {
+			rows[i].now = noted{cuesOwed: true}
+			continue
+		}
 		// If the expected OneLibrary is unreadable, it might be a legacy
 		// djay export that we have not yet identified. DeviceLibrary metadata
 		// may proceed, but do not touch shared ANLZ or repair it in that pass.
