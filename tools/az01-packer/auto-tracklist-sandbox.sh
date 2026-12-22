@@ -83,6 +83,8 @@ cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 cp "$HERE/auto-tracklist-probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
+. "$REPO/tools/az01-packer/deck-root.sh"
+deck_root_readonly "$R" # as every deck mounts it (#451)
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/dbus.log" 2>&1 || true
 rc=0
 python3 -B "${ATL_DRIVER:-$HERE/auto_tracklist_driver.py}" "$W" "${@:2}" || rc=$?

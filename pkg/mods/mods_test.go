@@ -123,7 +123,7 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 16 {
+	if err != nil || len(paths) != 17 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	deck := testCompatibilityDeck(t)
@@ -180,7 +180,8 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		// Community Mods, including the XDJ-AZ theme (#457), are never official.
-		isCommunity := strings.HasPrefix(name, "settings-polish-") ||
+		isCommunity := strings.HasPrefix(name, "maestro-dmx-studio-") ||
+			strings.HasPrefix(name, "settings-polish-") ||
 			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
 			strings.HasPrefix(name, "prime4-steady-leds-") ||
 			strings.HasPrefix(name, "splash-manager-")
@@ -195,7 +196,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 15 {
+	if err != nil || len(list) != 16 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {
