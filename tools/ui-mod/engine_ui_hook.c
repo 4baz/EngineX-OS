@@ -61,6 +61,7 @@
 #include "rekordbox_analysis.h"
 #include "rekordbox_stage.h"
 #include "rekordbox_file.h"
+#include "rekordbox_wave.h"
 #include "shadow_analysis.h"
 #if defined(__aarch64__)
 #pragma GCC diagnostic pop
@@ -3938,6 +3939,9 @@ struct engine_build {
     uchar wf_start_prefix[8];
     uint32_t wf_pop_slot, wf_pop_fn;
     uchar wf_pop_prefix[8];
+    // The "Calculating track waveform" job (rekordbox_wave.h): run()'s vtable slot, its target and that code's start.
+    uint32_t wf_run_slot, wf_run_fn;
+    uchar wf_run_prefix[8];
     // Drive Removal Protection: "Eject anyway" per-deck check, the eject precondition check, cachedFileMap,
     // and the cache factory (airCachedFile set-up: its space check, then a copy in mode 0 or a Link fetch in mode 1).
     uint32_t eject_deck_cb, eject_blocker, cached_file_map_mutex, cached_file_map_header, cache_factory;
@@ -6881,6 +6885,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
      .wf_pop_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb7, 0xa9},
+     .wf_run_slot = 0x2edb878, .wf_run_fn = 0x1010f30,
+     .wf_run_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xb8, 0xa9},
      .eject_deck_cb = 0x8129b0, .eject_blocker = 0x7d2388, .cached_file_map_mutex = 0x30597b8, .cached_file_map_header = 0x30597f0,
      .cache_factory = 0x1942f44,
      .load_track_to_deck_fn = 0x85074c,
@@ -7074,6 +7080,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2c75fc4, .wf_pop_fn = 0xae9d2c,
      .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .wf_run_slot = 0x2ce4440, .wf_run_fn = 0xf60e24,
+     .wf_run_prefix = {0xec, 0x3f, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
      .eject_deck_cb = 0x684d84, .eject_blocker = 0x63a124, .cached_file_map_mutex = 0x2e0943c, .cached_file_map_header = 0x2e09458,
      .cache_factory = 0x18d798c,
      .load_track_to_deck_fn = 0x6cdcac,
@@ -7136,6 +7144,8 @@ static const struct engine_build engine_builds[] = {
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2cf7570, .wf_pop_fn = 0xae1390,
      .wf_pop_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf0, 0x81, 0xcd, 0xe1},
+     .wf_run_slot = 0x2d66224, .wf_run_fn = 0xf72938,
+     .wf_run_prefix = {0xf0, 0x3f, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1},
      .eject_deck_cb = 0x69721c, .eject_blocker = 0x64aff8, .cached_file_map_mutex = 0x2e8b990, .cached_file_map_header = 0x2e8b9ac,
      .cache_factory = 0x192b734,
      .load_track_to_deck_fn = 0x6bac2c,
@@ -7217,6 +7227,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page);
 static void install_uuid_overview_hook(uintptr_t base, size_t page);
 static int install_overview_analyze_fix(uintptr_t base, size_t page);
 static int install_overview_paint_fix(uintptr_t base, size_t page);
+static void install_rekordbox_wave(uintptr_t base, size_t page);
 static void install_drive_protect_hook(uintptr_t base, size_t page);
 #if defined(__aarch64__)
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
@@ -8186,6 +8197,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_uuid_overview_hook(base, page);
     install_overview_analyze_fix(base, page);
     install_overview_paint_fix(base, page);
+    install_rekordbox_wave(base, page);
     install_drive_protect_hook(base, page);
 #if defined(__aarch64__)
     install_jp24_lc6000_hook(base, page);
@@ -10862,6 +10874,141 @@ static void oa_install(void) {
         oa_stream_ov_slot = slot;
     }
     oa_log("installed", oa_stream_ov_slot ? "stream-ov" : "", 0);
+}
+
+// Engine's large waveform (rekordbox_wave.h). LibrarianTrackData::startWaveformBuilder makes a builder with one empty
+// block per 1/105 s (Denon, 3-Band) or 1/315 s (RGB) and a job that reads the whole track's audio to fill them. A
+// rekordbox stick has that waveform ready: on the job's own thread, before it reads any audio, the blocks are filled
+// with rekordbox's. The job then finds every block done and ends. Whatever does not fit (no detail waveform, another
+// length, an unknown builder, no answer in time) leaves the builder as it was, and Engine builds its own as before.
+//
+// The builder, the same for all three waveform styles: play position, channels, frames a block, blocks, last block
+// done, whether the band peaks are known, state (0 while it may run), the peaks, the blocks (three heights and three
+// colours of 16 bits; all ones: not done), and for each of those six the smoothing: rise, fall, value.
+#if defined(__aarch64__)
+#define WF_JOB_BUILDER_OFF 0x120u
+#define WF_JOB_PATH_OFF    0x130u
+#define WF_B_CHANNELS      0x0cu
+#define WF_B_FRAMES        0x10u
+#define WF_B_COUNT         0x14u
+#define WF_B_PEAKS_KNOWN   0x28u
+#define WF_B_PEAKS         0x30u
+#define WF_B_BLOCKS        0x40u
+#define WF_B_SMOOTH        0xe8u
+#else
+#define WF_JOB_BUILDER_OFF 0xa0u
+#define WF_JOB_PATH_OFF    0xa8u
+#define WF_B_CHANNELS      0x08u
+#define WF_B_FRAMES        0x0cu
+#define WF_B_COUNT         0x10u
+#define WF_B_PEAKS_KNOWN   0x24u
+#define WF_B_PEAKS         0x2cu
+#define WF_B_BLOCKS        0x38u
+#define WF_B_SMOOTH        0xbcu
+#endif
+#define WF_BLOCK_BYTES 12u
+#define WF_JOB_BLOCKS_DONE 1 // the job's signal (first block, blocks): redraw them
+#ifndef WF_REKORDBOX_WAIT_MS
+#define WF_REKORDBOX_WAIT_MS 1500
+#endif
+typedef void (*wf_run_fn_t)(void *job);
+typedef void (*wf_block_fn_t)(void *builder, int block, const float *samples, int count);
+typedef const void *(*wf_meta_fn_t)(const void *object);
+static wf_run_fn_t wf_run_orig;
+static void (*wf_activate)(void *, const void *, int, void **);
+
+static int wf_i32(const uchar *b, unsigned off) {
+    int v;
+    memcpy(&v, b + off, sizeof v);
+    return v;
+}
+
+// Fills the builder from w; emits the job's signal as it goes. Returns the blocks filled.
+static int wf_fill_from(void *job, uchar *b, const struct sc_rbw_wave *w) {
+    const int channels = wf_i32(b, WF_B_CHANNELS), frames = wf_i32(b, WF_B_FRAMES), count = wf_i32(b, WF_B_COUNT);
+    uchar *blocks, *end;
+    memcpy(&blocks, b + WF_B_BLOCKS, sizeof blocks);
+    memcpy(&end, b + WF_B_BLOCKS + sizeof blocks, sizeof end);
+    if (channels < 1 || channels > 16 || frames < 16 || frames > 8192 || count < 1 || !blocks || end < blocks ||
+        (size_t)(end - blocks) != ((size_t)count + 1) * WF_BLOCK_BYTES || !sc_rbw_fits(w, (long long)count * frames))
+        return 0;
+    float smooth[3][3], top[3] = {0, 0, 0}, silence[16] = {0};
+    memcpy(smooth, b + WF_B_SMOOTH + 36, sizeof smooth); // the colours'; the heights take rekordbox's own fall
+    for (int c = 0; c < 3; c++) smooth[c][2] = 0;
+    // The builder of 105 blocks a second stores heights within the track, by its peaks where it knows them. The one of
+    // 315, and either without known peaks, stores how loud the audio is. Peaks it does not know it learns from the audio
+    // it reads, which is none now: they are given to it.
+    const int known = b[WF_B_PEAKS_KNOWN], fine = w->rate / frames > 200, loud = !known || fine;
+    // The fine one also lifts a quiet track, by the sum of its peaks: at once when it knows them, else at the end.
+    float gain = 1.f;
+    if (known && fine) {
+        float peaks[3];
+        memcpy(peaks, b + WF_B_PEAKS, sizeof peaks);
+        const float sum = peaks[0] + peaks[1] + peaks[2];
+        if (sum > 0.05f && sum < 1.f) gain = 1.f / sum;
+    }
+    // Its own block function, given one silent frame, marks a block done, under its own lock, and on its first call
+    // makes the tables the drawing needs: nothing of Engine's is done in its place.
+    const wf_block_fn_t mark = (*(const wf_block_fn_t *const *)b)[4];
+    const void *meta = (*(const wf_meta_fn_t *const *)job)[0](job);
+    int first = 0;
+    for (int i = 0; i < count; i++) {
+        if (!(i & 1023) && __atomic_load_n((const int *)(b + WF_BUILDER_STATE_OFF), __ATOMIC_ACQUIRE)) return i;
+        float band[3];
+        uint16_t block[6];
+        sc_rbw_block(w, (double)i * frames, frames, band);
+        for (int c = 0; c < 3; c++) {
+            if (loud) band[c] *= w->peak[c] * gain;
+            if (band[c] > top[c]) top[c] = band[c];
+            const float apart = band[c] - smooth[c][2];
+            smooth[c][2] += apart * smooth[c][apart < 0];
+            block[c] = sc_rbw_u16(band[c]);
+            block[3 + c] = sc_rbw_u16(smooth[c][2]);
+        }
+        mark(b, i, silence, channels);
+        memcpy(blocks + (size_t)i * WF_BLOCK_BYTES, block, sizeof block);
+        if (i - first == 16383 || i == count - 1) {
+            int done = i + 1 - first;
+            void *args[] = {NULL, &first, &done};
+            if (!known) memcpy(b + WF_B_PEAKS, top, sizeof top);
+            wf_activate(job, meta, WF_JOB_BLOCKS_DONE, args);
+            first = i + 1;
+        }
+    }
+    return count;
+}
+
+static void waveform_job_run(void *job) {
+    uchar *builder;
+    memcpy(&builder, (uchar *)job + WF_JOB_BUILDER_OFF, sizeof builder);
+    const struct oa_string *file = (const void *)((uchar *)job + WF_JOB_PATH_OFF);
+    char path[PATH_MAX];
+    if (builder && file->ptr && file->size > 0 && file->size < PATH_MAX / 3 &&
+        utf16_to_utf8(file->ptr, (int)file->size, path, sizeof path) && sc_rbw_on_stick(path)) {
+        const long long started = sc_rbs_mono_ns();
+        size_t size = 0;
+        int status = 0, filled = 0;
+        unsigned char *reply = sc_rbw_ask(SC_RBW_WAVE, path, 0, WF_REKORDBOX_WAIT_MS, &size, &status);
+        const long long read = sc_rbs_mono_ns();
+        struct sc_rbw_wave wave;
+        if (reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
+        fprintf(stderr, "engine-ui-hook: rekordbox waveform: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", filled,
+                wf_i32(builder, WF_B_COUNT), status, (double)(read - started) / 1e6, (double)(sc_rbs_mono_ns() - read) / 1e6);
+        free(reply);
+    }
+    wf_run_orig(job);
+}
+
+static void install_rekordbox_wave(uintptr_t base, size_t page) {
+    if (!build || !hf_on(HF_RB_BRIDGE) || !build->wf_run_slot) return;
+    uintptr_t *slot = (uintptr_t *)(base + build->wf_run_slot);
+    const uintptr_t run = base + build->wf_run_fn;
+    if (*slot != run || memcmp((const void *)run, build->wf_run_prefix, sizeof build->wf_run_prefix)) return;
+    if (!wf_activate) wf_activate = dlsym(RTLD_DEFAULT, "_ZN11QMetaObject8activateEP7QObjectPKS_iPPv");
+    if (!wf_activate) return;
+    wf_run_orig = (wf_run_fn_t)run;
+    patch_pointer(HF_RB_BRIDGE, slot, (uintptr_t)waveform_job_run, page);
+    fprintf(stderr, "engine-ui-hook: rekordbox detail waveforms enabled\n");
 }
 
 // #55: Engine analyses in OfflineAnalyzer child processes, which inherit this

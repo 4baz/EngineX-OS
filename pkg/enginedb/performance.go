@@ -558,6 +558,20 @@ func EncodePerformance(t rekordbox.Track, a *rekordbox.Analysis) (Performance, e
 	return encodePerformance(t, a, false, true)
 }
 
+// BandPeaks is how loud the loudest entry (top) of each band of a rekordbox waveform is, as Engine's trackData has it.
+// PWV7 bytes share Engine's overview scale; the older waveforms only say how loud an entry is within its track.
+func BandPeaks(tag string, top [3]byte) [3]float64 {
+	peaks := defaultPeaks
+	if tag == "PWV7" {
+		for c := range peaks {
+			if top[c] > 0 {
+				peaks[c] = min(1, float64(top[c])*peakPerOverviewByte[c])
+			}
+		}
+	}
+	return peaks
+}
+
 // EncodePerformanceOnDemand emits the source beat positions without the Rules 9
 // reconversion. It is used by direct-read/UI paths, where the request may be
 // waiting for this one track. Rules 9 fitting belongs to the background bridge
@@ -757,12 +771,8 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 	}
 	if !cuesOnly {
 		peaks := defaultPeaks
-		if wave != nil && wave.Tag == "PWV7" { // PWV7 bytes share Engine's overview scale
-			for c := range peaks {
-				if top[c] > 0 {
-					peaks[c] = min(1, float64(top[c])*peakPerOverviewByte[c])
-				}
-			}
+		if wave != nil {
+			peaks = BandPeaks(wave.Tag, top)
 		}
 		var track bytes.Buffer
 		put(&track, big, float64(sr))

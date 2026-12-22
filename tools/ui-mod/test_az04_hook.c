@@ -1675,6 +1675,7 @@ static void test_output_eq_az04(void) {
 }
 
 #include "test_rekordbox_file.h"
+#include "test_rekordbox_wave.h"
 
 int main(int argc, char **argv) {
     // 5.4.0.1 targets the official 5.4.0 base only: the one AZ04 build is 5.4.0-az04.
@@ -1690,6 +1691,7 @@ int main(int argc, char **argv) {
     test_output_eq_az04();
     rbw_setup();
     test_rekordbox_guard();
+    test_rekordbox_wave();
     for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);

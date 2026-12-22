@@ -3157,6 +3157,7 @@ static void test_readonly_media_hooks(void) {
 }
 
 #include "test_rekordbox_file.h"
+#include "test_rekordbox_wave.h"
 
 int main(int argc, char **argv) {
     for (size_t b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
@@ -3186,6 +3187,7 @@ int main(int argc, char **argv) {
     test_shadow_rgb_request();
     rbw_setup();
     test_rekordbox_guard();
+    test_rekordbox_wave();
     test_stems_processor_fallback();
     test_stems_processor_prefers_enginex();
     test_alsa_boot_hook();
