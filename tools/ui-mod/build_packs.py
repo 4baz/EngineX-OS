@@ -9746,6 +9746,9 @@ SERVICES_MAIN = """
 	readonly property real scStemOwn: scStemRendering ? Math.max(0, Math.min(1, scStemProgress * scStemTotal - scStemDone)) : 0
 	// A streamed row's Stems are in Engine's queue: rendered now, or waiting in it.
 	readonly property bool scStemStreamed: Object.keys(scStemRows).some(id => scStemRows[id] >= 1 && scStemPlace(scStemRows[id], scStemTotal, scStemDone) !== "")
+	// Some row has a mark: the track list asks for each row's state only then, or while Engine renders. A download runs, and can fail,
+	// with Engine's queue empty.
+	readonly property bool scStemMarked: Object.keys(scStemRows).length > 0
 	property var scStemSeen: null // when and where the rendering track's progress was first seen
 	property string scStemLeft: ""
 	property var scStemFailAt: ({})
@@ -9949,11 +9952,22 @@ SERVICES_MAIN = """
 		const m = c && c.getTrackUrisFromUniversalIds ? /(?:^|[?&\\r\\n])uri=(streaming:\\/\\/[^#&\\r\\n]*)/i.exec(String(c.getTrackUrisFromUniversalIds([uid]) || "")) : null
 		try { return m ? decodeURIComponent(m[1]) : "" } catch (e) { return m[1] }
 	}
+	// Why a tap or a drop on Stems came to nothing: one prompt for a burst of rows that fail alike.
+	readonly property string scStemTooMany: "Too many tracks at once. Add the rest again when these are done."
+	property var scStemSaidAt: ({})
+	function scStemSay(text) {
+		const now = Date.now()
+		if (now - (scStemSaidAt[text] || 0) < 10000) return
+		scStemSaidAt[text] = now
+		scReNotice(text, false)
+	}
 	// Rows dropped on the Stems list: an official one goes the same way as its swipe; every other row keeps its path.
 	function scStemDropped(info) {
 		const uri = scOfficialUri(info.uniqueID)
 		if (!uri || (/^streaming:\\/\\/tidal\\//i.test(uri) && !(root.scScope === "tidal" && root.scTidalLoggedIn && !root.scTidalSynthetic))) return false
-		return !!root.scStemOfficial(uri, info.trackName, info.artist, info.trackLength)
+		const taken = root.scStemOfficial(uri, info.trackName, info.artist, info.trackLength)
+		if (taken === "busy" && root.scStemSay) root.scStemSay(root.scStemTooMany)
+		return !!taken
 	}
 	// Returns true when the tap is taken, "busy" when too many are on their way, false for a row that is no official streaming track.
 	function scStemOfficial(uri, title, artist, length) {
@@ -9971,7 +9985,7 @@ SERVICES_MAIN = """
 			console.warn("EngineX stems step=official status=" + x.status + " id=" + id)
 			if (!(id > 0)) { root.scReNotice(root.scT("Download failed"), false); return }
 			root.scStemOfficialIds = Object.assign({}, root.scStemOfficialIds, { any: true, [uri]: String(id) })
-			root.scStemStream("gid:" + id)
+			if (root.scStemStream("gid:" + id) === "busy" && root.scStemSay) root.scStemSay(root.scStemTooMany)
 		}
 		x.send()
 		return true
@@ -10007,6 +10021,8 @@ SERVICES_MAIN = """
 				console.warn("EngineX stems step=source-failed status=" + x.status)
 				root.scStemMark([gid], "fail")
 				if (!scStemFailed.running) { scStemFailed.interval = 10000; scStemFailed.restart() }
+				// An official row's file comes from a service the DJ signed in to: say what to check.
+				if (/^gid:/.test(String(uid)) && root.scStemSay) root.scStemSay("No signed-in service could get this track. Check the network and Settings > Services.")
 				return
 			}
 			const reply = JSON.parse(x.responseText)
@@ -17618,7 +17634,7 @@ def edits(dev: bool):
              f'({az04_official_stems} ? (' + "Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive" + ') : ' + "!isCurrentDeviceNetworkDrive" + ')'),
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
-                "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo) && !root.scStemStream(trackInfo.uniqueID)) tracks.push(trackInfo.uniqueID)\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
+                "				var trackInfo = info.payload[key]\n				if (!root.scStemDropped(trackInfo)) {\n					const taken = root.scStemStream(trackInfo.uniqueID)\n					if (!taken) tracks.push(trackInfo.uniqueID)\n					else if (taken === \"busy\" && root.scStemSay) root.scStemSay(root.scStemTooMany)\n				}\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
         v + "Common/WaveformOverview/WaveformOverview.qml": deck_overview,
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
@@ -22336,7 +22352,7 @@ def edits(dev: bool):
     out.setdefault(v + "BrowseView/Components/TrackList.qml", []).extend([(
         "\t\t\t\treadonly property int stemState: modelData.stems || 0\n"
         "\t\t\t\treadonly property real stemsRenderProgress: modelData.stemsRenderProgress || 0.0\n",
-        '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && (root.scStemTotal === undefined || root.scStemTotal > 0) && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
+        '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && (root.scStemTotal === undefined || root.scStemTotal > 0 || root.scStemMarked) && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
         '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0)\n'
         '\t\t\t\treadonly property real stemsRenderProgress: scStem === "render" ? Math.max(root.scStemOwn, 0.001) : (modelData.stemsRenderProgress || 0.0)\n',
     )])
@@ -22591,7 +22607,7 @@ def edits(dev: bool):
     function scOpenMetadata(field, value) {
         if (!scMetadataEditable) return
         scEditField = field
-        scMetadataDialogTitle = root.scT("Edit %1").arg(field)
+        scMetadataDialogTitle = root.scT("Edit %1").arg(root.scT(field))
         scMetadataDialogLabel = root.scT(field)
         scMetadataDialogText = String(value || "")
         scEditMetadataTrack = scMetadataTrack()
