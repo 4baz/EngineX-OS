@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 	at := func(parts ...string) string { return filepath.Join(append([]string{dir}, parts...)...) }
 	uiScaleEnvPath = at("data", migration.DataName, "ui-scale.env")
 	uiRevDefaultDir = at("data", migration.DataName, "ui")
+	copyMidiURL = "http://127.0.0.1:1/action" // never a Mapper helper of the host
 	sshPortDropInPath = at("etc", "systemd", "system", "sshd.service.d", "51-port.conf")
 	sshRunDropInPath = at("run", "systemd", "system", "sshd.service.d", "51-port.conf")
 	gen1SSHDropInPath = at("etc", "systemd", "system", "enginex-sshd.service.d", "51-port.conf")

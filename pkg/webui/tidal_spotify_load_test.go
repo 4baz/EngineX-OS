@@ -247,7 +247,11 @@ func TestSpotifyUnpairedTrackAvoidsTidalAuthFailure269(t *testing.T) {
 			if !realLogin {
 				spotifyManifest(t, data, "audio/mpeg")
 			}
-			tidalGet(t, srv.URL, strings.TrimSuffix(track, "/"), want, nil)
+			info := want
+			if realLogin {
+				info = http.StatusNotFound // Engine takes a 403 there for a track and loads a number that is none (trackInfoWriter, #513)
+			}
+			tidalGet(t, srv.URL, strings.TrimSuffix(track, "/"), info, nil)
 			tidalGet(t, srv.URL, track+"streamurl", want, nil)
 			wantCalls := int32(0)
 			if realLogin {

@@ -139,8 +139,8 @@ class HookFeatureCoverageTest(unittest.TestCase):
 
         # A32_ONLY installer without AZ04_EXEMPT fails.
         a32_only_unexempt = documented_def.replace(
-            '#include "library_analyze.h"\n\n// The sender\'s prologue',
-            '#include "library_analyze.h"\n\nA32_ONLY static void install_a32_only_future(uintptr_t b, size_t p) { (void)b; (void)p; }\n\n// The sender\'s prologue',
+            '#endif\n\n// The sender\'s prologue',
+            '#endif\n\nA32_ONLY static void install_a32_only_future(uintptr_t b, size_t p) { (void)b; (void)p; }\n\n// The sender\'s prologue',
             1,
         )
         self.assertNotEqual(a32_only_unexempt, documented_def, 'anchor missing for a32_only_unexempt')

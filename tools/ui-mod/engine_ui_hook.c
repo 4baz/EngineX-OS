@@ -7766,7 +7766,6 @@ static void *la_listener(void *arg);
 static void install_bt_send(uintptr_t base, size_t page);
 static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
 static void install_rekordbox_rows(uintptr_t base, size_t page);
-static void install_rekordbox_analysis(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
 static void install_stems_folder_row(uintptr_t base, size_t page);
 #if !defined(__aarch64__)
@@ -12669,6 +12668,7 @@ static void install_rekordbox_rows(uintptr_t base, size_t page) {
 #else
     static const struct { const char *name; uint32_t offset, prefix[4]; } sites[] = {
         {"5.4.0", 0x12a6a04, {0xe59f2d04, 0xe59f3d04, 0xe16d42f4, 0xe1cd81f0}},
+        {"5.4.0-sclive4", 0x12b78e8, {0xe59f2d04, 0xe59f3d04, 0xe16d42f4, 0xe1cd81f0}},
     };
     for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
         if (strcmp(build->name, sites[i].name)) continue;

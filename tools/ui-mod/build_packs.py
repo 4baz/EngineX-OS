@@ -17764,6 +17764,67 @@ def edits(dev: bool):
         # Nothing here can repair a drive; one that does not mount stays off the list.
         ROOT + "Items/MessageBoxes/UnsupportedStorageDeviceDetectedMessageBox.qml": [(
             "function onUnsupportedStorageDeviceDetected(name) {\n", "function onUnsupportedStorageDeviceDetected(name) {\n			return\n")],
+        # A preview is opened on the screen thread, an MP3 read there to its last byte: a slow or busy stick froze the deck, and a
+        # second tap made meanwhile stopped the preview before its first sound. stream-sync reads the file first, the row's
+        # headphones light up at once, and stock's own start follows when the bytes are in memory. Without stream-sync (or for a
+        # streamed track) it is stock's start straight away. What stops a preview in stock also ends the waiting.
+        ROOT + "Items/PreviewButton/PreviewButton.qml": [
+            ("import QtQuick 2.0\n", "import QtQuick 2.12\n"),  # Connections.enabled; the row's other files import it too
+            (
+                "        if (row.isSelectedRow) {\n            previewController.togglePreview()\n        }\n    }\n",
+                "        if (row.isSelectedRow) scToggle()\n    }\n\n"
+                "    property var scRead: null // the request that brings the track into memory\n"
+                "    property real scAsked: 0\n"
+                "    property real scDeafUntil: 0\n"
+                "    onIsListeningChanged: if (isListening && scAsked && Date.now() - scAsked > 300) scDeafUntil = Date.now() + 300\n"
+                "    readonly property bool scWanted: visible && row.isCurrentRow && row.isSelectedRow && !trackList.songEditMode\n"
+                "    onScWantedChanged: if (!scWanted) scForget()\n"
+                "    Component.onDestruction: scForget()\n"
+                "    Connections {\n"
+                "        target: root\n"
+                "        enabled: trackList.stopPreviewingOnOverlayChanged\n"
+                "        function onCurrentOverlayChanged() { scForget() }\n"
+                "    }\n"
+                "    function scForget() {\n"
+                "        const x = scRead\n"
+                "        scRead = null\n"
+                "        scAsked = 0\n"
+                "        if (x) x.abort()\n"
+                "    }\n"
+                "    function scFile() {\n"
+                "        const p = String(row.absolutePath || \"\")\n"
+                "        if (p.indexOf(\"file:///\") !== 0) return p.charAt(0) === \"/\" ? p : \"\"\n"
+                "        try { return decodeURIComponent(p.slice(7)) } catch (e) { return p.slice(7) }\n"
+                "    }\n"
+                "    function scToggle() {\n"
+                "        if (scRead) return // on its way: a second tap is an impatient one, not a stop\n"
+                "        const file = scFile(), now = Date.now()\n"
+                "        if (now < scDeafUntil) return // so is one that lands just as a long awaited sound begins\n"
+                "        if (previewController.currentPath) {\n"
+                "            // a track of a streaming service or another player: Engine names it at once and fetches it\n"
+                "            if (previewController.isPlaying || now - scAsked > 15000) previewController.togglePreview()\n"
+                "            return\n"
+                "        }\n"
+                "        scAsked = now\n"
+                "        if (!file) {\n"
+                "            previewController.togglePreview()\n"
+                "            return\n"
+                "        }\n"
+                "        const x = new XMLHttpRequest()\n"
+                "        scRead = x\n"
+                "        x.onreadystatechange = function () {\n"
+                "            if (x.readyState !== XMLHttpRequest.DONE || scRead !== x) return\n"
+                "            scRead = null\n"
+                "            if (!scWanted || scFile() !== file || previewController.currentPath) return\n"
+                "            previewController.togglePreview()\n"
+                "        }\n"
+                "        x.open(\"POST\", \"http://127.0.0.1:8080/v1/enginex/preview/read\")\n"
+                "        x.setRequestHeader(\"Content-Type\", \"application/json\")\n"
+                "        x.send(JSON.stringify({ path: file }))\n"
+                "    }\n",
+            ),
+            ("        color: isListening ? Style.active01Color", "        color: isListening || scRead || row.isCurrentRow && previewController.currentPath ? Style.active01Color"),
+        ],
         # Stock PerformanceViewNoLibraryState swapped right/left relative to the
         # other four PerformanceView*State files (BrowseEncoderJoystick buttons).
         ROOT + "StateNodes/States/PerformanceViewNoLibraryState.qml": [
@@ -23726,7 +23787,7 @@ def edits(dev: bool):
     ]
     # Close the nested stock Row before adding the optional companion switch.
     out[dialog].append(("        }\n    }\n\n    readonly property bool show:",
-        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                checked: loadPreferenceDialog.scCopyInclude\n                contentItem: Text {\n                    text: parent.text\n                    font: parent.font\n                    color: \"#f2f4f8\"\n                    verticalAlignment: Text.AlignVCenter\n                    leftPadding: parent.indicator.width + parent.spacing\n                }\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n        }\n    }\n\n    readonly property bool show:"))
+        "            }\n            CheckBox {\n                visible: loadPreferenceDialog.scCopyIncludeAvailable\n                text: root.scT(\"Include EngineX settings\")\n                indicator.width: 32\n                indicator.height: 32\n                checked: loadPreferenceDialog.scCopyInclude\n                contentItem: Text {\n                    text: parent.text\n                    font: parent.font\n                    color: \"#f2f4f8\"\n                    verticalAlignment: Text.AlignVCenter\n                    leftPadding: parent.indicator.width + parent.spacing\n                }\n                onToggled: loadPreferenceDialog.scCopyInclude = checked\n            }\n            Loader {\n                sourceComponent: typeof root !== \"undefined\" && root && root.scCopyExtrasBox ? root.scCopyExtrasBox : null\n            }\n        }\n    }\n\n    readonly property bool show:"))
     save = prefs + "Entries/PrefsSavePreferences.qml"
     out[save] = [
         ("    onClicked: pSavePreferences.translator.state = true\n", "    onClicked: { root.scCopySaveDrive = root.scCopyCurrentDrive(); pSavePreferences.translator.state = true }\n"),

@@ -15181,6 +15181,108 @@ assert.ok(bottom <= uber.y - spacing + 1e-9, `portrait grid ends at ${bottom}, u
         subprocess.run(["node", "-e", script], check=True)
 
 
+class SettingsCopyExtrasTest(unittest.TestCase):
+    """#205: "Copy settings from another deck" also takes saved views and MIDI mappings, one checkbox each in the
+    summary before the copy, off until ticked and shown only when the source has some."""
+
+    QML = (REPO / "tools/ui-mod/settings_copy.qml").read_text(encoding="utf-8")
+
+    STUBS = """
+const assert = require('node:assert/strict');
+let scCopyViews = true, scCopyMidi = true, scCopyViewsFound = 9, scCopyMidiFound = 9;
+let scCopyAutoUSB = false, scCopyUSBLoading = false, scCopyReturning = false, scCopyReturnUntil = 0, scCopyState = {operation: {}};
+const scCopyExtrasChecks = {name: 'checks'};
+const scT = s => s, scCopyEscape = s => s, scCopyPlaying = () => false, scCopyCurrentDrive = () => '/media/A';
+const scCopyCapture = () => ({});
+const Prompt = {Ok: 1, Cancel: 2, Yes: 4, No: 8, AcceptRole: 'ok'}, QuitReasons = {AnalyticsChange: 1};
+const Planck = {quit: () => {}};
+let posted = [], sent = [], answers = {};
+const PlanckGUI = {views: {prompts: {post: o => { const p = {o, extras: null, finished: {connect: f => p.answer = f}}; posted.push(p); return p }}}};
+const scCopyRequest = (action, body, done) => { sent.push([action, body]); if (done) done(answers[action] || {}, '') };
+const scCopyNotice = () => {};
+"""
+
+    def _run(self, body):
+        functions = "".join(_js_function(self.QML, name) + "\n" for name in
+                            ("scCopySummary", "scCopyOfferExtras", "scCopyConfirm", "scCopyUSBPrompt"))
+        res = subprocess.run(["node", "-e", self.STUBS + functions + body], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_summary_counts_offers_and_sends_only_what_is_ticked(self):
+        self._run("""
+const found = {native: ['a'], ui: ['b'], views: 3, midi: 1, skippedViews: ['albumArt'], skippedMidi: []};
+scCopyConfirm(found, false, false);
+let p = posted.pop();
+assert.match(p.o.message, /Saved views: 3\\nMIDI mappings: 1\\nSkipped settings: albumArt/);
+assert.equal(p.extras, scCopyExtrasChecks);
+assert.deepEqual([scCopyViewsFound, scCopyMidiFound, scCopyViews, scCopyMidi], [3, 1, false, false], 'off by default');
+p.answer('ok');
+assert.deepEqual(sent.pop(), ['apply', {bundleHash: undefined, confirmed: true, playing: false, previousDrive: '/media/A', includeViews: false, includeMidi: false}]);
+scCopyConfirm(found, false, false);
+scCopyViews = true;
+posted.pop().answer('ok');
+assert.deepEqual([sent.at(-1)[1].includeViews, sent.at(-1)[1].includeMidi], [true, false]);
+// Nothing saved on the source: no line, no checkbox, and an earlier tick does not carry over.
+scCopyConfirm({native: ['a'], ui: [], views: 0, midi: 0}, false, false);
+p = posted.pop();
+assert.doesNotMatch(p.o.message, /Saved views|MIDI/);
+assert.equal(p.extras, null);
+p.answer('ok');
+assert.deepEqual([sent.at(-1)[1].includeViews, sent.at(-1)[1].includeMidi], [false, false]);
+scCopyConfirm({native: [], ui: [], midi: 0, noMidiMapper: true}, false, false);
+assert.match(posted.pop().o.message, /MIDI mappings: MIDI Controller Mapper is not installed/);
+// Undo asks nothing about them.
+scCopyConfirm(null, true, false);
+assert.equal(posted.pop().extras, null);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_usb_stick_ticks_and_the_automatic_load_takes_neither(self):
+        self._run("""
+const dialog = {messageText: 'Load?'}, show = {translator: {}}, finished = {translator: {}};
+const answersFor = {'usb-preview': {native: [], ui: [], views: 2, midi: 1, profileHash: 'h', includeEngineXAvailable: true}};
+answers = answersFor;
+let root = {scProfileLoadMode: 'ask'};
+scCopyUSBPrompt(dialog, show, finished, () => {}, {});
+const p = posted.pop();
+assert.match(p.o.message, /Saved views: 2\\nMIDI mappings: 1/);
+assert.deepEqual([scCopyViews, scCopyMidi], [false, false]);
+scCopyMidi = true;
+p.answer('ok');
+let next = sent.find(s => s[0] === 'usb-prepare')[1];
+assert.deepEqual([next.includeViews, next.includeMidi, next.includeEngineX], [false, true, true]);
+sent = []; scCopyViews = true; scCopyMidi = true; root = {scProfileLoadMode: 'always_yes'};
+scCopyUSBPrompt(dialog, show, finished, () => {}, {});
+next = sent.find(s => s[0] === 'usb-prepare')[1];
+assert.deepEqual([next.includeViews, next.includeMidi], [false, false]);
+""")
+
+    def test_one_checkbox_each_shown_only_with_something_to_copy_in_both_prompts(self):
+        for name, found, ticked in (("EngineX_CopyViews", "scCopyViewsFound", "scCopyViews"),
+                                    ("EngineX_CopyMidi", "scCopyMidiFound", "scCopyMidi")):
+            box = self.QML[self.QML.index('objectName: "%s"' % name):]
+            box = box[:box.index("contentItem:")]
+            self.assertIn("visible: root.%s > 0" % found, box)
+            self.assertIn("checked: root.%s\n" % ticked, box)
+            self.assertIn("onToggled: root.%s = checked" % ticked, box)
+        old = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            dialog = bp.edits(False)[bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Entries/LoadPreferencesDialog.qml"]
+        finally:
+            bp.ROOT = old
+        self.assertIn("sourceComponent: typeof root !== \"undefined\" && root && root.scCopyExtrasBox ? root.scCopyExtrasBox : null",
+                      "".join(new for _, new in dialog))
+        rows = {l.split("\t")[0] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        self.assertLessEqual({"Saved views", "MIDI mappings", "MIDI Controller Mapper is not installed"}, rows)
+
+    def test_a_stick_copy_holds_the_autosave_and_reads_the_views_again(self):
+        tick = _js_function(self.QML, "scCopyLoadTick")
+        self.assertLess(tick.index("if (views) root.scViewQuiet = Date.now() + 15000"), tick.index('scCopyRequest("finish"'))
+        self.assertIn("root.scViewReady = false; root.scViewsRead = false", tick)
+
+
 class LayoutViewRowFitTest(unittest.TestCase):
     """#453: on the portrait SYSTEM ONE (RMZ2, 800x1280) the Layout page was wider than the screen and UI Scale could not be reached.
 

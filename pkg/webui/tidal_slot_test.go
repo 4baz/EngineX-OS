@@ -140,7 +140,7 @@ func asEngine(s *Server, path, encoding string) *httptest.ResponseRecorder {
 func slotOwner(t *testing.T, s *Server, id int64) string {
 	t.Helper()
 	base, got := "/v1/tracks/"+strconv.FormatInt(id, 10), ""
-	for _, endpoint := range []string{"", "/playbackinfopostpaywall?playbackmode=STREAM", "/playbackinfopostpaywall/v4?playbackmode=STREAM", "/streamurl"} {
+	for _, endpoint := range []string{"/playbackinfopostpaywall?playbackmode=STREAM", "/playbackinfopostpaywall/v4?playbackmode=STREAM", "/streamurl", ""} {
 		w := asEngine(s, base+endpoint, "")
 		var v struct{ Title, Manifest, URL string }
 		json.Unmarshal(w.Body.Bytes(), &v)
@@ -148,10 +148,17 @@ func slotOwner(t *testing.T, s *Server, id int64) string {
 		owner := strconv.Itoa(w.Code)
 		switch text := v.Title + string(raw) + v.URL; {
 		case w.Code != http.StatusOK:
-		case strings.Contains(text, "Deezer Song") || strings.Contains(text, "/v1/stream/"+strconv.FormatInt(id, 10)+"."):
+		case strings.Contains(text, "Deezer Song") || strings.Contains(text, "Deck B's Song") || strings.Contains(text, "/v1/stream/"+strconv.FormatInt(id, 10)+"."):
 			owner = "gateway"
 		case strings.Contains(text, "TIDAL Song") || strings.Contains(text, "media.tidal.example/"+strconv.FormatInt(id, 10)+"."):
 			owner = "tidal"
+		}
+		if refused, _ := strconv.Atoi(got); endpoint == "" && refused >= 400 && refused != http.StatusUnauthorized {
+			// The track info carries no refusal (trackInfoWriter): the row as the library has it, or nothing.
+			if owner == "tidal" || w.Code != http.StatusOK && w.Code != http.StatusNotFound && w.Code != http.StatusInternalServerError {
+				t.Errorf("a refused load (%s) answers its track info with %d %s", got, w.Code, w.Body)
+			}
+			continue
 		}
 		if got != "" && owner != got {
 			t.Errorf("one load, two owners: %s says %s, before it was %s", endpoint, owner, got)
@@ -259,7 +266,7 @@ func TestListOpenedAfterALoadLeavesTheDeckAlone_513(t *testing.T) {
 }
 
 // The numbers of the gateways of two players are not the same. A drive written on the other player has its rows under numbers this gateway
-// never gave out, and TIDAL has another song there: silence is better than that song.
+// never gave out, and TIDAL has another song there: the row's own song plays (gateway_range_test.go), never TIDAL's.
 func TestLoadOfAnotherPlayersRowIsNotTidalsSong_513(t *testing.T) {
 	for _, open := range []string{"deezer", "tidal"} {
 		t.Run(open, func(t *testing.T) { loadsAnotherPlayersRow(t, open) })
@@ -282,12 +289,16 @@ func loadsAnotherPlayersRow(t *testing.T, open string) {
 			('streaming://TIDAL/Track/400000001', 'Deezer Song', 'D', 200),
 			('streaming://TIDAL/Track/400000002', 'TIDAL Song', 'T', 201),
 			('streaming://TIDAL/Track/400000003', 'TIDAL Song', 'T', NULL),
-			('streaming://TIDAL/Track/400000005', 'TIDAL Song', 'T, under another name since', 300)`); err != nil {
+			('streaming://TIDAL/Track/400000005', 'TIDAL Song', 'T, under another name since', 300),
+			('streaming://TIDAL/Track/400000006', 'Another Deezer Song', 'D', 200)`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
-	// The last one TIDAL has changed since: with TIDAL open it still plays, as on a stock deck.
-	for id, want := range map[int64]string{400000001: "404", 400000002: "tidal", 400000003: "tidal", 400000004: "tidal", 400000005: map[string]string{"tidal": "tidal", "deezer": "404"}[open]} {
+	owners := map[int64]string{400000001: "gateway", 400000002: "tidal", 400000003: "tidal", 400000004: "tidal"}
+	if open == "tidal" {
+		owners[400000005] = "tidal" // TIDAL has changed it since: with TIDAL open it still plays, as on a stock deck
+	}
+	for id, want := range owners {
 		if got := slotOwner(t, s, id); got != want {
 			t.Errorf("%d: %s, want %s", id, got, want)
 		}
@@ -299,7 +310,7 @@ func loadsAnotherPlayersRow(t *testing.T, open string) {
 	f.mu.Lock()
 	f.down = true
 	f.mu.Unlock()
-	if got := slotOwner(t, s, 400000001); got != map[string]string{"deezer": "502", "tidal": "500"}[open] { // TIDAL's own answer with TIDAL open
+	if got := slotOwner(t, s, 400000006); got != map[string]string{"deezer": "502", "tidal": "500"}[open] { // TIDAL's own answer with TIDAL open
 		t.Errorf("without an answer from TIDAL: %s", got)
 	}
 }

@@ -44,6 +44,8 @@ BOARDS = {  # image in the lab, 64-bit, audio outputs of its card
 }
 BOARD_IMG, ARM64, SBX_OUT = BOARDS[BOARD]
 GEN2 = BOARD in ("JP21", "JP24", "RMZ2")
+# SHADOW_TWIN_CARD=card0: a 64-bit model draws on that DRM card, slowly, for screenshots. Without it, offscreen.
+SCREEN64 = BOARD in ("JP24", "RMZ2") and bool(os.environ.get("SHADOW_TWIN_CARD"))
 CC = "gcc" if ARM64 else "arm-linux-gnueabihf-gcc"
 # SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (image and qrc dir). The hook no longer knows 5.3.0.
 FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / BOARD_IMG)))
@@ -561,14 +563,14 @@ def start_namespace_holder(side: str, src_dir: Path) -> int:
         (sdir / d).mkdir(parents=True, exist_ok=True)
 
     screen_cfg = {
-        "device": "/dev/dri/card0",
+        "device": "/dev/dri/" + os.environ.get("SHADOW_TWIN_CARD", "card0"),
         "headless": os.environ.get("SHADOW_TWIN_HEADLESS", "1280x800"),
         "hwcursor": False,
     }
     (sdir / "ScreenConfiguration.json").write_text(json.dumps(screen_cfg, indent=2))
     irqs = {41: "ttyS0", 42: "dwc3", 43: "fea10000.dma-controller"} if ARM64 else {41: "ttyS0"}
     (sdir / "interrupts").write_text("           CPU0\n" + "".join(f" {n}:        100     GICv2  32 Level     {name}\n" for n, name in irqs.items()))
-    # A second-generation rootfs draws offscreen (engine_command): the host's Mesa stays out of it.
+    # A second-generation rootfs draws offscreen, or with its own Mesa (engine_command): the host's stays out of it.
     host_gl = "/none" if GEN2 else "/usr/lib/arm-linux-gnueabihf"
 
     holder_script = sdir / "ns-holder.sh"
@@ -619,7 +621,7 @@ for d in class devices bus; do
 done
 mkdir -p "$R/sys/firmware/devicetree/base"
 printf {BOARD} > "$R/sys/firmware/devicetree/base/inmusic,product-code"
-printf 'inmusic,{BOARD.lower()}\\0rockchip,{"rk3588" if ARM64 else "rk3288"}\\0' > "$R/sys/firmware/devicetree/base/compatible"
+printf 'inmusic,{BOARD.lower()}\\0rockchip,{"rk3588" if ARM64 and not SCREEN64 else "rk3288"}\\0' > "$R/sys/firmware/devicetree/base/compatible"
 
 mount -t proc proc "$R/proc"
 mount --bind "$SDIR/interrupts" "$R/proc/interrupts"
@@ -713,10 +715,10 @@ def engine_command(sdir: Path, extra_env: str = "", extra_args: str = "") -> str
         f"LD_PRELOAD={preload}/tmp/alsa-null-fixture.so:{hook} "
         f"SBX_CARD={BOARD} SBX_OUT={SBX_OUT} SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
         f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
-        # A second-generation rootfs has no Mesa: it draws offscreen, as in release-gate-gen2.sh (no screenshots).
-        + ("QT_QPA_PLATFORM=offscreen " if GEN2 else "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms ") +
+        # A second-generation rootfs draws offscreen, as in release-gate-gen2.sh (no screenshots, SCREEN64 aside).
+        + ("QT_QPA_PLATFORM=offscreen " if GEN2 and not SCREEN64 else "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms ") +
         "LIBGL_ALWAYS_SOFTWARE=1 "
-        "GALLIUM_DRIVER=llvmpipe "
+        + ("" if ARM64 else "GALLIUM_DRIVER=llvmpipe ") +  # the 64-bit rootfs's Mesa draws in software with softpipe only
         "LP_NUM_THREADS=2 "
         "QML_DISABLE_DISK_CACHE=1 "
         "QML_XHR_ALLOW_FILE_READ=1 "

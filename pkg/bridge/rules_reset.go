@@ -300,7 +300,14 @@ func trackNeedsExportRefresh(ctx context.Context, mount string, res **compat.Res
 		}
 		return true
 	}
-	return false
+	// Never filled: the row has the insert's cues alone, and a load takes what the analysis files lack from the note of them.
+	// Cues rekordbox has changed or deleted since would come back, and go into its files with the DJ's next one. t.Row does
+	// not say it: earlier versions brought it up to date and left the cues.
+	if !t.FastKnown {
+		return false
+	}
+	base := enginedb.FastBaseForTrack(vt.Track)
+	return !bytes.Equal(base.Cues, t.FastCues) || !bytes.Equal(base.Loops, t.FastLoops) || base.Active != t.FastActive
 }
 
 func (w *window) markExportRefresh() {

@@ -2023,6 +2023,61 @@ static void test_instant_double_track_length(const char *filename) {
     printf("#336 S17 InstantDouble remote TrackLength (%s): toInt(-1) and <=0 guard skip missing/zero, keep positive mismatch, switchable: PASS\n", build->name);
 }
 
+static uint32_t image_word(const char *image, uint32_t at) {
+    uint32_t w;
+    memcpy(&w, image + at, sizeof w);
+    return w;
+}
+
+static void rows_no_decode(void *json, void *track, uintptr_t r2, uintptr_t r3) { (void)json; (void)track; (void)r2; (void)r3; }
+
+// A Pro DJ Link row's BPM and key, on every 32-bit Engine: its TIDAL row decoder is wrapped, and what is written then
+// goes where the same Engine's Beatport decoder puts a track's BPM and key.
+static void test_rekordbox_rows_site(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    char *image = rec_stream_image(filename, &len);
+    const int sclive = !strcmp(build->name, "5.4.0-sclive4");
+    const uint32_t entry = sclive ? 0x12b78e8 : 0x12a6a04, beatport = sclive ? 0x12045d0 : 0x11f4838;
+    _Static_assert(TRACK_COPYRIGHT == 700 && TRACK_BPM == 840 && TRACK_KEY == 848, "the instructions below name these offsets");
+    assert(image_word(image, beatport) == 0xe2852fd2u && image_word(image, beatport + 0x508) == 0xe2852fd2u); // add r2, r5 (track), #840
+    assert(image_word(image, beatport + 0x484) == 0xe2850e35u);                                              // add r0, r5, #848
+    int copyright = 0;
+    for (uint32_t at = entry; at < entry + 0xd00; at += 4) copyright += image_word(image, at) == 0xe2852fafu; // add r2, r5, #700
+    assert(copyright == 1);
+
+    tidal_track_decode = NULL;
+    install_rekordbox_rows((uintptr_t)image, page);
+    assert(tidal_track_decode);
+    assert(image_word(image, entry + 8) == 0xe51ff004u && image_word(image, entry + 12) == (uint32_t)(uintptr_t)rekordbox_track_decode);
+    const uint32_t *moved = (const uint32_t *)(uintptr_t)tidal_track_decode;
+    assert(moved[0] == 0xe16d42f4u && moved[1] == 0xe1cd81f0u && moved[2] == 0xe51ff004u && moved[3] == (uint32_t)(uintptr_t)image + entry + 16);
+    munmap(image, len);
+
+    for (int k = 0; k < 4; k++) { // another Engine's code: left alone
+        image = rec_stream_image(filename, &len);
+        image[entry + 4 * k] ^= 1;
+        const uint32_t was[2] = {image_word(image, entry + 8), image_word(image, entry + 12)};
+        tidal_track_decode = NULL;
+        install_rekordbox_rows((uintptr_t)image, page);
+        assert(!tidal_track_decode && image_word(image, entry + 8) == was[0] && image_word(image, entry + 12) == was[1]);
+        munmap(image, len);
+    }
+
+    _Alignas(8) char track[0x400] = {0};
+    const char *label = "rekordbox [126.5 BPM 6A]";
+    char *letter = track + TRACK_KEY + KEY_LETTER, *inside = letter + 8;
+    memcpy(track + TRACK_COPYRIGHT, &label, sizeof label);
+    memcpy(letter, &inside, sizeof inside);
+    tidal_track_decode = rows_no_decode;
+    rekordbox_track_decode(NULL, track, 0, 0);
+    tidal_track_decode = NULL;
+    double bpm;
+    memcpy(&bpm, track + TRACK_BPM, sizeof bpm);
+    assert(bpm == 126.5 && image_word(track, TRACK_KEY + KEY_KIND) == 5 && track[TRACK_KEY + KEY_SET] == 1);
+    assert(image_word(track, TRACK_KEY + KEY_NUMBER) == 6 && image_word(letter, 4) == 1 && !strcmp(inside, "A"));
+    printf("rekordbox row metadata (%s): Pro DJ Link rows get their BPM and key, a changed decoder is left alone: PASS\n", build->name);
+}
+
 static const char *analysis_filename(void *db, const char *name) {
     return sqlite3_db_filename(db, name);
 }
@@ -3223,7 +3278,7 @@ int main(int argc, char **argv) {
     test_stems_processor_prefers_enginex();
     test_alsa_boot_hook();
     test_stems_rendered_log();
-    for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_rekordbox_rows_site(argv[i]); }
     // rb-bridge also owns the bind site (the stage fill for a drive's rows): with all three off
     // it is left as Engine has it.
     static const struct { const char *off; int gateway, shadow, stage; } cases[] = {
