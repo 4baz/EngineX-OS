@@ -243,6 +243,26 @@ FX_CONTROLLER = r'''
         target: scCtrl.scFxTimeParameter
         function onValueChanged() { root.scFxMsKnob(scCtrl.scFxTimeParameter) }
     }
+    // #342: stock gives every effect its own Beats when it is chosen. A PX effect borrows the Flanger, whose 16 beats would
+    // bring an echo in after eight seconds, so each PX effect starts at its own division (Spiral, Pitch Echo, Slip Roll,
+    // Dub Echo, Space, Jet Flanger), and the stock Flanger gets its 16 back when it follows a PX effect.
+    readonly property var scFxBeats: [16, 1, 1, 0.25, 0.25, 1, 4]
+    property bool scFxBeatsDue: false
+    onScFxSelectedChanged: scFxBeatsDue = true
+    onScFxBusyChanged: if (!scFxBusy && scFxBeatsDue && scFxQueued < 0) { scFxBeatsDue = false; scFxBeatsStep.left = 12; scFxBeatsStep.start() }
+    // One division per tick, read back each time: of several steps at once Engine can drop one.
+    Timer {
+        id: scFxBeatsStep
+        property int left: 0
+        interval: 20; repeat: true; triggeredOnStart: true
+        onTriggered: {
+            const mode = scCtrl.scFxSelected >= 0 ? scCtrl.scFxSelected - scCtrl.scFxStock.length + 1 : 0, p = scCtrl.scFxTimeParameter
+            const want = scCtrl.scFxBeats[mode]
+            if (scCtrl.scFxBusy || !p || !(p.value > 0) || p.value === want || --left < 0 || scCtrl.scFxTypeName !== "Flanger" ||
+                (root.scFxTimeMode === "ms" && (mode === 1 || mode === 2 || mode === 4))) { stop(); return }
+            if (p.value < want) p.incValue(); else p.decValue()
+        }
+    }
     property int scFxIndex: -1
     property int scFxSelected: -1
     property bool scFxNeedsUnmap: false // hook may still have a superseded PX mapping
