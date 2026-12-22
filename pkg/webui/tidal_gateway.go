@@ -3608,7 +3608,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 		}
 	}
 	timeout := manifestFetchTimeout
-	fetchCtx, cancel := context.WithTimeout(r.Context(), timeout)
+	fetchCtx, cancel := context.WithTimeout(forDeck(r.Context()), timeout)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
@@ -4067,7 +4067,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	p, err := g.s.jobs.FetchAt(r.Context(), ref.session, ref.track, ref.guest, ref.gen)
+	p, err := g.s.jobs.FetchAt(forDeck(r.Context()), ref.session, ref.track, ref.guest, ref.gen)
 	if err != nil {
 		log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
 		g.failFetch(w, err)

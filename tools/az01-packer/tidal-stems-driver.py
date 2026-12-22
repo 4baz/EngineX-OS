@@ -294,8 +294,9 @@ def restart_engine():
 
 
 def open_local(collection, title="", song="Second Plain Track"):
-    js("(() => { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.model(); for (let i = 0; i < m.rowCount(); i++)"
-       " if (/STICK/.test(String(m.data(m.index(i, 0), 257)))) { s.forceSelect(m.index(i, 0)); return 1 } return 0 })()")
+    # The stick comes a moment after Engine is up.
+    until(lambda: js("(() => { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.model(); for (let i = 0; i < m.rowCount(); i++)"
+       " if (/STICK/.test(String(m.data(m.index(i, 0), 257)))) { s.forceSelect(m.index(i, 0)); return 1 } return 0 })()"), bool, 15)
     time.sleep(1)
     js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryPlanck, 1)")
     js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = %s, 1)" % collection)
