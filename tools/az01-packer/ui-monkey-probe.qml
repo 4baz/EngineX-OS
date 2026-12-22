@@ -347,8 +347,17 @@ Item {
         for (let i = 0; i < 2; i++) page("view.orientation" + i, function () { step(pv().waveformController.waveformOrientationSetting) })
         page("view.swap", function () { step(pv().deckController.deckSwapSetting) })
         page("view.swap-back", function () { step(pv().deckController.deckSwapSetting) })
-        page("layerB", function () { setState("/GUI/ShowLayerB", true); for (const s of ["Deck", "DeckLeft", "DeckRight"]) { const t = tr("/GUI/Decks/" + s + "/Layer"); if (t) t.string = "B" } })
-        page("layerA", function () { setState("/GUI/ShowLayerB", false); for (const s of ["Deck", "DeckLeft", "DeckRight"]) { const t = tr("/GUI/Decks/" + s + "/Layer"); if (t) t.string = "A" } })
+        // Each write is a page of its own: SC LIVE 2's (JP20) Engine died in the old "layerA" page, with the stock UI too.
+        page("layer.on", function () { setState("/GUI/ShowLayerB", true) })
+        for (const s of ["Deck", "DeckLeft", "DeckRight"]) for (const v of ["B", "A"]) {
+            const path = "/GUI/Decks/" + s + "/Layer", want = v
+            page("layer." + s + "." + v, function () {
+                const l = tr(path)
+                say("LAYER|" + path + "|" + (l ? "entries=" + (l.entries ? Array.prototype.join.call(l.entries, ",") : "-") + "|index=" + l.index + "|string=" + l.string : "none"))
+                if (l) l.string = want
+            })
+        }
+        page("layer.off", function () { setState("/GUI/ShowLayerB", false) })
         const want = onlyPages ? onlyPages.split(",") : []
         if (want.length) pages = pages.filter(function (p) { return want.some(function (w) { return p.name.indexOf(w) === 0 }) })
     }
