@@ -201,6 +201,15 @@ int main(void)
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {
+        /* Every pair carries a turning record (1 kHz at 48 kHz): the motion tracker does its full work on each sample. */
+        static uint32_t tone[48][2];
+        static double speeds[4][512];
+        for (int i = 0; i < 48; i++) {
+            tone[i][0] = (uint32_t)(int32_t)(2.5e8 * sin(6.283185307179586 * i / 48.0)) & 0xffffff00u;
+            tone[i][1] = (uint32_t)(int32_t)(2.5e8 * cos(6.283185307179586 * i / 48.0)) & 0xffffff00u;
+        }
+        unsigned at = 0u;
+        for (unsigned d = 0u; d < 4u; d++) dvs_budget_ring.carrier[d] = 1000;
         const uint32_t masks[] = {UINT32_C(0x1), UINT32_C(0x3), UINT32_C(0xf)};
         for (unsigned mi = 0u; mi < sizeof masks / sizeof *masks; mi++) {
             uint64_t best_dvs = UINT64_MAX;
@@ -211,20 +220,25 @@ int main(void)
                 uint64_t peak = 0;
                 for (int b = 0; b < BLOCKS; b++) {
                     dvs_budget_ring.tail = dvs_budget_ring.head;
-                    for (unsigned i = 0; i < 512 * 8; i++) dvs_budget_buf[i] = 0x12340000u;
+                    for (unsigned i = 0; i < 512 * 8; i++) dvs_budget_buf[i] = tone[(at + i / 8u) % 48u][i & 1u];
                     uint64_t t0 = now_ns();
                     int muted = dvs_rt_capture_tap_and_mute(&dvs_budget_ring, dvs_budget_buf, 512,
                                                             DVS_ALSA_FMT_S32_LE, 8, 32, 48000);
+                    for (unsigned d = 0u; d < 4u; d++) /* and what the decks' scratch code takes from it */
+                        if (masks[mi] & (UINT32_C(1) << d))
+                            (void)dvs_motion_take(&dvs_budget_ring.queue[d], speeds[d], 512, 0.2f, 48000, 48000);
                     uint64_t dt = now_ns() - t0;
                     assert(muted == 1);
+                    if (b > 8) assert(fabs(speeds[0][511] / (0.2 / 48.0) - 1.0) < 0.01);
                     for (unsigned f = 0u; f < 512u; f++) {
                         for (unsigned p = 0u; p < 4u; p++) {
                             uint32_t v0 = dvs_budget_buf[f * 8u + p * 2u];
                             uint32_t v1 = dvs_budget_buf[f * 8u + p * 2u + 1u];
                             if (masks[mi] & (UINT32_C(1) << p)) assert(v0 == 0u && v1 == 0u);
-                            else assert(v0 == 0x12340000u && v1 == 0x12340000u);
+                            else assert(v0 == tone[(at + f) % 48u][0] && v1 == tone[(at + f) % 48u][1]);
                         }
                     }
+                    at += 512u;
                     if (dt > peak) peak = dt;
                 }
                 if (peak < best_dvs) best_dvs = peak;

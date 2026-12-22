@@ -28673,6 +28673,33 @@ assert.deepEqual(vinyl1.writes, []);
 assert.equal(move1.incs + move1.decs, 0);
 """)
 
+    def test_a_deck_the_hook_moves_gets_no_ticks(self):
+        """#506: jog ticks sent every 16 ms made the deck wobble (Engine stops a platter after 29.5 ms without one). Where
+        the hook moves the deck itself (drive), the follower only holds the platter, seeks on a needle drop and hands the
+        deck back; what counts as timecode is what the hook heard, not a level or a guessed pitch."""
+        self.run_node(r"""
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, needleSeq: 1, needleMs: 5000, drive: true}, s);
+status(1, on({heard: true, carrierHz: 0, locked: false}));
+run(300);
+assert.equal(touch1.state, false, 'the record is not recognised yet: the deck stays the jog\'s');
+status(1, on({drive: false, heard: false, carrierHz: 0, locked: false, pitch: 0.3}));
+run(300);
+assert.equal(touch1.state, false, 'music on the input: a level and a guessed pitch are no record');
+status(1, on({heard: true, carrierHz: 1000}));
+run(500);
+assert.equal(touch1.state, true, 'the record holds the deck');
+assert.equal(move1.incs + move1.decs, 0, 'and moves it without ticks');
+status(1, on({heard: true, carrierHz: 1000, needleSeq: 2, needleMs: 30000}));
+run(100);
+assert.ok(Math.abs(seek1.value - 0.5) < 1e-9, 'a needle drop seeks (' + seek1.value + ')');
+status(1, on({heard: false, carrierHz: 1000, needleSeq: 2, pitch: 0.4}));  // music on that input: a level and a random pitch
+run(1500);
+assert.equal(touch1.state, true, 'held through a short stop');
+run(700);
+assert.equal(touch1.state, false, 'no record turning for 2 s: the jog has the deck again');
+assert.equal(move1.incs + move1.decs, 0);
+""")
+
     def test_hand_back_time_is_the_follower_property(self):
         main = bp.SERVICES_MAIN
         self.assertIn("readonly property int scDvsHandBackMs: 2000", main)
