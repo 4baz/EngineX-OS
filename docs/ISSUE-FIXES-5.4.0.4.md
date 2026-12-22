@@ -164,6 +164,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **After r3: the second-generation gate asks for each rekordbox part of the hook by name** | `tools/az01-packer/release-gate-gen2.sh` | 928 | test only | the edit count alone cannot tell |
 | **After r3: test bench: what a DJ sees of a rekordbox stick, the same steps on every model** | `tools/shadow-twin/check_rb_browse.py` | 929 | test only | fails on 5.4.0.4 on PRIME 4 G2 |
 | **After r3: Pro DJ Link rows show BPM and key on SC LIVE 2 and 4, PRIME 4+, PRIME GO+, Mixstream Pro+ and Go too** (the hook knew the first-generation Engine's row decoder only) | `tools/ui-mod/engine_ui_hook.c` | 930 | `main` after r3 | SC LIVE 4 software: rows blank before, `11B` / `174` after; a real CDJ owed |
+| **After r3: #205 Copy settings also takes saved views and MIDI mappings** (one box each in the summary, off by default, shown only when the source has some; network and USB stick; Undo covers both) | `pkg/webui/settings_copy_extras.go`, `tools/ui-mod/settings_copy.qml`, `tools/ui-mod/build_packs.py` | 931 | `main` after r3 | two real 5.4.0 Engines: copy, restart, Undo, over the network and through a stick; two decks owed |
+| **After r3: #205 copied settings are not put back by the receiver's selected view** (that view is applied at every start and restored the old waveform style, UI Scale and more) | `pkg/webui/settings_copy_extras.go`, `pkg/webui/settings_copy_usb.go` | 932 | `main` after r3 | two real Engines: the receiver stayed on its old waveform style before |
 
 ## 1b. Deferred to the next update
 
