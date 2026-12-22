@@ -489,6 +489,7 @@ type shadowState struct {
 	echoPeers           atomic.Pointer[[]*udpEchoPeer]
 	pingSeq             atomic.Uint64
 	pausedFollow        atomic.Bool // running Engine hook has shadow-paused-follow enabled
+	aloneAt             time.Time   // since when no peer is known: the loop's start, or the last one lost
 	dbg                 shadowDebug
 	metaOnlyPoll        bool       // the newest compose had a CDJ deck, including cached display assets: 120 ms polls
 	resolveMu           sync.Mutex // cold file resolution, independent of the live position lock
@@ -2203,9 +2204,11 @@ func (sh *shadowState) pollWait(legacy bool, now time.Time) time.Duration {
 		return 120 * time.Millisecond
 	}
 	d := shadowQuietPoll
-	for _, p := range sh.peerDecks {
-		if left := p.at.Add(2 * time.Second).Sub(now); !p.Stale && left > 0 && left < d {
-			d = left
+	for _, p := range sh.peerDecks { // 2 s: the display says it is stale; shadowPeerDeckTimeout: its slot is free
+		for _, turn := range [...]time.Duration{2 * time.Second, shadowPeerDeckTimeout} {
+			if left := p.at.Add(turn).Sub(now); !p.Stale && left > 0 && left < d {
+				d = left
+			}
 		}
 	}
 	return d
@@ -3946,7 +3949,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			continue
 		}
 		shadowDecks = append(shadowDecks, deck)
-		if p, ok := sh.peerDecks[deck]; ok && !p.Stale && now.Sub(p.at) < 2*time.Second {
+		if p, ok := sh.peerDecks[deck]; ok && !p.Stale && now.Sub(p.at) < shadowPeerDeckTimeout {
 			placed[deck] = p
 			usedPeer[deck] = true
 		}
@@ -3962,7 +3965,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			if usedPeer[src] {
 				continue
 			}
-			if p, ok := sh.peerDecks[src]; ok && !p.Stale && now.Sub(p.at) < 2*time.Second {
+			if p, ok := sh.peerDecks[src]; ok && !p.Stale && now.Sub(p.at) < shadowPeerDeckTimeout {
 				placed[deck] = p
 				usedPeer[src] = true
 				break
@@ -3978,6 +3981,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			free = append(free, deck)
 			continue
 		}
+		silent := now.Sub(p.at) >= 2*time.Second // the deck is kept a while, its player is asked for nothing meanwhile
 		d := p.deckState
 		d.emptyPeer = p.emptyConsoleLane()
 		d.Player, d.Model = 0, "" // only a console's Line In lane uses them
@@ -4044,16 +4048,18 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			wanted[key] = now
 			d.Path = sh.files[key]
 			if d.Path == "" {
-				s.shadowFetchPeer(key, p)
+				if !silent {
+					s.shadowFetchPeer(key, p)
+				}
 				d.Progress, d.Error = sh.copyShown(key)
-			} else if p.GridGen != "" {
+			} else if p.GridGen != "" && !silent {
 				if p.GridGen != sh.copyGridGens[key] && now.Sub(p.gridSince) >= shadowGridSettle {
 					// The source edited this track's beat grid. Refresh sidecars
 					// in place without changing d.Path so Engine updates the loaded
 					// shadow deck without reloading it.
 					s.shadowRefreshPeerGrid(key, p, d.Path)
 				}
-			} else if p.PerfGen != "" && p.PerfGen != sh.copyGens[key] {
+			} else if p.PerfGen != "" && p.PerfGen != sh.copyGens[key] && !silent {
 				// The audio copy is reusable, but Engine keeps a path's analysis
 				// after load. Publish the edited source analysis on a new path.
 				s.shadowRefreshPeerPerf(key, p, d.Path)
@@ -5179,6 +5185,9 @@ func (s *Server) shadowLoop() {
 			}
 		}()
 	}
+	sh.mu.Lock()
+	sh.aloneAt = time.Now()
+	sh.mu.Unlock()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for i := 0; ; i++ {
@@ -5209,8 +5218,10 @@ func (s *Server) shadowLoop() {
 		askPlayers := sh.lineAsking(time.Now())
 		sh.mu.Unlock()
 		if conn != nil {
-			if i%8 == 0 {
+			if i%8 == 0 || i%2 == 0 && sh.searching(time.Now()) {
 				shadowSendBeacons(conn)
+			}
+			if i%8 == 0 {
 				if sh.askConsole.Load() {
 					shadowSendAsk(conn)
 				}
@@ -5239,6 +5250,15 @@ func (s *Server) shadowLoop() {
 		}
 		s.shadowPollPeers()
 	}
+}
+
+// searching: no player is known, and one was a moment ago or this one has just started. Its beacon then goes out twice
+// a second instead of every two, so a cable put back or a unit switched on is seen at once. Not for ever: a player
+// used alone stays quiet.
+func (sh *shadowState) searching(now time.Time) bool {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	return len(sh.peers) == 0 && now.Sub(sh.aloneAt) < 10*time.Minute
 }
 
 // shadowSendBeacons sends the discovery beacon on the default route and from
@@ -5351,7 +5371,10 @@ var (
 )
 
 const (
-	shadowPeerDeckTimeout = 4 * time.Second // drop peer decks after 4s without updates (HTTP polls every 250ms, UDP beacons every 2s)
+	// A silent peer's decks stay this long, on the line they were on: Engine plays on there when only the network
+	// drops, and a cable that was out for three seconds (a drive plugged in, a port that renegotiates) must not unload
+	// the copies here, which takes seconds and an analysis to undo. A goodbye or an eject still clears them at once.
+	shadowPeerDeckTimeout = 6 * time.Second
 	shadowPeerSeenTimeout = 6 * time.Second // drop peer IP from poll/push list after 6s without UDP or HTTP contact
 )
 
@@ -5387,6 +5410,9 @@ func (sh *shadowState) prunePeers(now time.Time) {
 			}
 			dropped[ip] = true
 		}
+	}
+	if len(dropped) > 0 && len(sh.peers) == 0 {
+		sh.aloneAt = now
 	}
 	for id, taken := range sh.peerTaken {
 		if now.Sub(taken) >= shadowPeerSeenTimeout {
