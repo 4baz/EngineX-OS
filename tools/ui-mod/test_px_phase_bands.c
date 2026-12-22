@@ -16,6 +16,7 @@
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
+#include "test_fx_memory.h"
 #include <assert.h>
 #include <math.h>
 
@@ -74,7 +75,7 @@ static float out_ref[KEEP], out_ramp[KEEP], dry_keep[KEEP];
 static void play(unsigned mode, int ramp, float *out, float *bands) {
     static unsigned serial;
     const unsigned unit = 5;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
     fx_selector_supported = 1;
     ++serial;
     unsigned a = 0x35800000u | (serial << 3) | unit, b = 0x36000000u | (serial << 3) | unit;
@@ -108,7 +109,7 @@ static void play(unsigned mode, int ramp, float *out, float *bands) {
     assert(stock_renders == renders); /* PX rendered every block, never the stock Flanger */
     *bands = sc_pfx_float(__atomic_load_n(&sc_pfx_routes[unit].bands, __ATOMIC_ACQUIRE));
     fx_selector_supported = 0;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
 }
 
 /* #518: Space selected from the list did nothing to the ear. Its mix was the Color FX one, which keeps the track in place
@@ -120,7 +121,7 @@ static void space_audible(void) {
     const unsigned unit = 2;
     float **buffers = (float **)(void *)(owner + 0x30 + 0xf8);
     for (int rate = 0; rate <= 10; ++rate) {
-        memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+        fresh_routes();
         fx_selector_supported = 1;
         ++serial;
         unsigned a = 0x35800000u | (serial << 3) | unit, b = 0x36000000u | (serial << 3) | unit;
@@ -154,7 +155,7 @@ static void space_audible(void) {
         assert(wash > -8.0 && wash < 3.0);
     }
     fx_selector_supported = 0;
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    fresh_routes();
 }
 
 int main(void) {

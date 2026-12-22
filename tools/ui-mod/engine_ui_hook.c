@@ -2275,6 +2275,7 @@ static struct cfx_channel {
  * initialiser there would move that whole array, delay banks included, from .bss into the file (+16 MB per .so). */
 static unsigned cfx_knobs[CFX_CHANNELS] = {[0 ... CFX_CHANNELS - 1] = 0x3f000000u};
 static unsigned cfx_types[CFX_CHANNELS]; /* per-channel active SweepFxControl type (CFX_TYPE_*) */
+static int cfx_classic_off; /* atomic: there was no memory for the classic banks: stock plays, and the next change of the settings tries again */
 /* The rate ChannelSweepFx::process runs at, measured on the wall clock by the master callback (bt_measure, snapped to
  * 44.1 / 48 / 88.2 / 96 kHz): 0 until the first answer, and Color FX then keeps its 48 kHz tuning. The ALSA rate says
  * nothing about it (a Gen-1 deck renders at 48 kHz into a 96 kHz device), so master_rate is not used here. */
@@ -2339,8 +2340,10 @@ static void cfx_ring_down(struct cfx_channel *c, float *l, float *r, int frames,
 }
 
 /* ---- The new Color FX engine (colorfx/): banks, worker, audio glue ----
- * Everything the audio thread touches of the processors is fixed storage: two `union cfx_any` slots per channel in zero-
- * initialised .bss (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it) and three scratch planes.
+ * What the audio thread touches of the processors is one block per channel (struct cfxn_memory, 2 MB): two `union cfx_any`
+ * slots (cfx_all.h sizes the union by its largest effect; nothing here hard-codes it), the input's history and three scratch
+ * planes. The worker takes it when the channel first has a style to play, and never on a player. The audio thread reads the
+ * pointers to it only once it took a READY bank.
  * Worker: cfx_new_service() runs cfx_create + cfx_prepare on a DIRTY bank and publishes it READY (release). Audio: takes a
  * READY bank to LIVE (acquire CAS), plays it, returns it to DIRTY (release) after its fade-out, and never clears it. */
 /* CFXN_PREPARE_MAX_MS: how long a knob that left the centre band with no READY bank stays on the dry input before stock gets it
@@ -2350,6 +2353,11 @@ enum { CFXN_MAXF = 2048, CFXN_HIST_LEN = CFX_MAX_LATENCY_SAMPLES + 1u, CFXN_FADE
        CFXN_PREPARE_MAX_MS = 100 };
 #define CFXN_POLL_ACTIVE_MS 8 /* Color FX must be ready within one or two 225-frame blocks (about 5--10 ms). */
 #define CFXN_IDLE_DIFF 3.1622777e-5f /* -90 dBFS */
+struct cfxn_memory {
+    union cfx_any bank[2];
+    float hist[2][CFXN_HIST_LEN];
+    float x[2][CFXN_MAXF], y[2][CFXN_MAXF], z[2][CFXN_MAXF];
+};
 struct cfxn_chan {
     /* state: (generation << 2) | SC_PFX_DIRTY.. (atomic; the generation counts READY publications, so a bank the worker prepared
      * again is never mistaken for the one the audio thread looked at); effect, rate: set before READY */
@@ -2365,11 +2373,11 @@ struct cfxn_chan {
     int stock_offcentre;/* stock ran an audible Sweep FX on the preceding block */
     unsigned prepare_wait; /* audio samples spent waiting for a READY bank after a centre-to-off-centre move */
     unsigned idle;      /* samples the processor's output has stayed within -90 dBFS of its input */
-    float hist[2][CFXN_HIST_LEN];
     unsigned hist_pos, hist_valid;
-    float x[2][CFXN_MAXF], y[2][CFXN_MAXF], z[2][CFXN_MAXF];
+    /* NULL until cfxn_memory_take; written by the worker before the channel's first READY bank, never again */
+    struct cfxn_memory *mem;
+    float (*hist)[CFXN_HIST_LEN], (*x)[CFXN_MAXF], (*y)[CFXN_MAXF], (*z)[CFXN_MAXF]; /* parts of *mem */
 };
-static union cfx_any cfxn_mem[CFX_CHANNELS][2];
 static struct cfxn_chan cfxn[CFX_CHANNELS];
 static unsigned cfxn_failed_any; /* atomic: a new bank could not be made (the classic twins are prepared as fallback) */
 
@@ -2402,10 +2410,24 @@ static unsigned cfxn_rate_want(void) {
 }
 static int cfxn_rate_ok(unsigned r) { return r >= CFX_MIN_RATE && r <= CFX_MAX_RATE; }
 static unsigned cfxn_fail_word(int effect, unsigned rate) { return ((unsigned)(effect + 1) << 20) | (rate & 0xfffffu); }
-static struct cfx_processor *cfxn_proc(unsigned ci, int bank) { return (struct cfx_processor *)&cfxn_mem[ci][bank]; }
+static struct cfx_processor *cfxn_proc(unsigned ci, int bank) { return (struct cfx_processor *)&cfxn[ci].mem->bank[bank]; }
 #define CFXN_STATE(w) ((w) & 3u)
 #define CFXN_GEN(w) ((w) >> 2)
 #define CFXN_WORD(gen, st) ((((gen) << 2) | (st)))
+
+/* Ordinary polling worker only. */
+static int cfxn_memory_take(struct cfxn_chan *n) {
+    static int said;
+    if (n->mem) return 1;
+    struct cfxn_memory *m = sc_mem_take(sizeof *m, "a Color FX style", &said);
+    if (!m) return 0;
+    n->hist = m->hist;
+    n->x = m->x;
+    n->y = m->y;
+    n->z = m->z;
+    n->mem = m;
+    return 1;
+}
 
 /* Ordinary polling worker only. Makes sure channel ci has a READY or LIVE bank of `effect` at `rate`. */
 static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
@@ -2429,7 +2451,7 @@ static void cfxn_service_channel(unsigned ci, int effect, unsigned rate) {
                 claimed = (int)b;
         }
     if (claimed < 0) return; /* both banks are playing: retry at the next poll */
-    struct cfx_processor *p = cfx_create(effect, &cfxn_mem[ci][claimed], sizeof cfxn_mem[ci][claimed]);
+    struct cfx_processor *p = cfxn_memory_take(n) ? cfx_create(effect, &n->mem->bank[claimed], sizeof n->mem->bank[claimed]) : NULL;
     if (!p || cfx_prepare(p, rate, 225u, 2u) != 0) {
         __atomic_store_n(&n->fail, cfxn_fail_word(effect, rate), __ATOMIC_RELEASE);
         __atomic_store_n(&cfxn_failed_any, 1u, __ATOMIC_RELEASE);
@@ -2752,6 +2774,7 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
             return;
         }
     }
+    if (__atomic_load_n(&cfx_classic_off, __ATOMIC_RELAXED)) style = 0; /* no memory for its banks: the knob is stock's */
     if (!style || amount == 0.0f) {
         if (stereo && c) {
             cfxn[ci].base_dry = 0; /* stock runs: what plays now includes its own effect */
@@ -2815,8 +2838,8 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
 }
 
 /* Ordinary worker only: clears the Color FX banks and publishes the marker the UI pack and
- * pkg/webui check before they show Color FX Style. Delay banks in .bss stay unfaulted until
- * a Color FX style is actually enabled. */
+ * pkg/webui check before they show Color FX Style. The delay banks are taken when a Color FX
+ * style is first enabled. */
 static int cfx_ever_armed;
 static int cfx_classic_armed; /* new engine: the classic banks are wanted too (set by the worker) */
 static struct { int written; uint64_t hb_ms; char path[PATH_MAX]; } cfx_ready_state;
@@ -2828,8 +2851,15 @@ static void cfxn_reset_failures(void) {
         __atomic_store_n(&cfxn[ci].fail, 0u, __ATOMIC_RELEASE);
 }
 
+static void cfx_classic_prepare(void) {
+    if (__atomic_load_n(&cfx_classic_off, __ATOMIC_RELAXED)) return;
+    int ok = 1;
+    for (unsigned i = 0; i < CFX_CHANNELS; ++i) ok &= sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+    if (!ok) __atomic_store_n(&cfx_classic_off, 1, __ATOMIC_RELEASE);
+}
+
 static int cfx_any_dirty(void) {
-    if (!cfx_installed || !cfx_ever_armed) return 0;
+    if (!cfx_installed || !cfx_ever_armed || __atomic_load_n(&cfx_classic_off, __ATOMIC_RELAXED)) return 0;
     if (__atomic_load_n(&cfx_engine_new, __ATOMIC_ACQUIRE) && !cfx_classic_armed) return 0; /* classic banks are not wanted */
     for (unsigned i = 0; i < CFX_CHANNELS; ++i)
         for (unsigned b = 0; b < 2; ++b)
@@ -2890,8 +2920,7 @@ static void cfx_poll(void) {
     unsigned overrides = __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE);
     if (cfx_ever_armed || cfx_any_style()) {
         cfx_ever_armed = 1;
-        if (cfx_classic_wanted(engine_new, style, slot, overrides))
-            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        if (cfx_classic_wanted(engine_new, style, slot, overrides)) cfx_classic_prepare();
         cfx_new_service(engine_new, style, slot, overrides);
     }
     uint64_t now_ms = mono_ms_now();
@@ -2954,10 +2983,11 @@ static void fx_selector_poll_mode(int check_req) {
         if (f) fclose(f);
         if (n == 6 && millis < expires && expires - millis <= 1000 && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != last_request &&
             (a & 0x7f800007u) == (0x35800000u | (unit - 1)) &&
-            (b & 0x7f800007u) == (0x36000000u | (unit - 1))) {
+            (b & 0x7f800007u) == (0x36000000u | (unit - 1)) &&
+            /* no memory for the unit's banks: no answer, so the screen keeps the stock effect */
+            (mode == 0 || sc_pfx_instance_prepare(&sc_pfx_routes[unit - 1].dsp))) {
             if (mode != 0) {
                 px_unit_ever_armed[unit - 1] = 1;
-                sc_pfx_instance_prepare(&sc_pfx_routes[unit - 1].dsp);
                 if (__atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE) != 0)
                     sc_ms_prepare(&sc_pfx_routes[unit - 1].dsp.ms);
             }
@@ -3500,8 +3530,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     /* Banks are prepared before a style is published: the global one, or with per_sweep the buttons' own. */
     if (cfx_installed && cfx_route_plays_engine(effective_engine, effective_cfx, slot, effective_overrides)) {
         cfx_ever_armed = 1;
-        if (cfx_classic_wanted(effective_engine, effective_cfx, slot, effective_overrides))
-            for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
+        __atomic_store_n(&cfx_classic_off, 0, __ATOMIC_RELAXED);
+        if (cfx_classic_wanted(effective_engine, effective_cfx, slot, effective_overrides)) cfx_classic_prepare();
         cfx_new_service(effective_engine, effective_cfx, slot, effective_overrides);
     }
     if (timing.enabled) {
@@ -3719,6 +3749,9 @@ static void *live_tap_drain(void *arg) {
     return NULL;
 }
 
+/* The stack of every thread the hook starts. Without a size it is glibc's 8 MB, and Engine locks all of it: seven threads took
+ * 56 MB from the deck. */
+enum { HOOK_THREAD_STACK = 256 * 1024 };
 static void start_thread(void *(*fn)(void *)) {
     pthread_attr_t attr;
     struct sched_param param = {.sched_priority = 0};
@@ -3729,6 +3762,7 @@ static void start_thread(void *(*fn)(void *)) {
     pthread_attr_setschedpolicy(&attr, SCHED_OTHER);
     pthread_attr_setschedparam(&attr, &param);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, HOOK_THREAD_STACK); /* the thread's TLS and the guard page are in it */
     pthread_create(&thread, &attr, fn, NULL);
     pthread_attr_destroy(&attr);
 }
