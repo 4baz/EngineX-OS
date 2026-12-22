@@ -4946,6 +4946,59 @@ scShadowApplyAll([Object.assign({}, e, {path:'/other.flac', id:'track-b'})], fal
 assert.deepEqual(feed, {deck: 2, active: false});
 """)
 
+    def test_the_hooks_line_has_a_udp_port_of_its_own(self):
+        # Engine's hook and stream-sync run on the same player: a port both want is lost for whichever comes second.
+        line = int(re.search(r"^#define SL_PORT (\d+)", (REPO / "tools/ui-mod/shadow_line.h").read_text(encoding="utf-8"), re.M).group(1))
+        used = {}
+        for f in sorted((REPO / "pkg/webui").glob("*.go")):
+            if not f.name.endswith("_test.go"):
+                for name, port in re.findall(r"\b(\w*(?:[Pp]ort|[Bb]eacon)\w*)\s*=\s*(\d{4,5})\b", f.read_text(encoding="utf-8")):
+                    used[int(port)] = name
+        self.assertTrue({50197, 50198, 50199} <= set(used), used)
+        self.assertNotIn(line, used, "stream-sync has this port: %s" % used.get(line))
+
+    def test_a_scratch_is_left_to_the_source_line_once_the_hook_draws_by_it(self):
+        # tools/ui-mod/shadow_line.h: the hook has the other deck's own line and says so in the answer to the feed. A
+        # scratch then costs this GUI thread no 16 ms timer and no request a frame; without the line it does as before.
+        self.js(r"""
+scPausedShadowFollow = true; scShadowEngineMask = 1 << 2; scFourDeckRole = '1'; scPlayer = true;
+let feed = null, posts = 0, line = true;
+const props = new Map();
+globalThis.scTr = path => {
+    if (props.has(path)) return props.get(path);
+    const p = { state: false, value: path.endsWith('/SampleRate') ? 48000 : 0, string: path.endsWith('/SyncMode') ? 'Off' : path.endsWith('/SpeedRange') ? '8' : '', index: 1,
+        get unnormalized() { return path.endsWith('/TrackLength') ? 48000 * 300 : 0; } };
+    props.set(path, p); return p;
+};
+globalThis.XMLHttpRequest = class { open() {} setRequestHeader() {} send(body) { feed = JSON.parse(body); posts++;
+    this.readyState = 4; this.status = 200; this.responseText = '{"line":' + line + ',"ok":true}'; if (this.onreadystatechange) this.onreadystatechange(); } };
+globalThis.scShadowHolds = () => true; globalThis.scShadowEnd = () => false;
+globalThis.scShadowMirror = () => {}; globalThis.scShadowMirrorOff = () => {};
+globalThis.scShadowCues = () => {}; globalThis.scShadowBeat = () => {};
+scShadowAt[2] = {path:'/copy.flac', id:'track-a', pendingLoad:false, ready:true, sampleRate:48000, seekAt:0, jumps:0};
+const e = {deck:2,path:'/copy.flac',id:'track-a',playing:true,scratch:false,stale:false,positionMs:1000,at:now,rate:1,jumps:0,pitch:0,bpm:120,currentBpm:120,range:8,cues:[]};
+const step = (ms, add) => { now += ms; Object.assign(e, add, {at: now}); scShadowApplyAll([e], false); };
+step(0, {}); assert.equal(posts, 1); assert(scShadowAt[2].tell === now, 'the answer was not read');
+assert.notEqual(scShadowFeedPlaying, 0);
+step(500, {scratch: true, positionMs: 1400});
+assert.notEqual(scShadowScratchTimer.running, true, 'the frame timer runs although the hook has the line');
+assert.equal(feed.rateSamplesPerSec, 0); assert.equal(feed.active, true); assert.equal(feed.positionSamples, 1400 * 48);
+assert.equal(scShadowFeedPlaying, 0, 'a held deck counts its cue down');
+assert.equal(scCueFeedLine(2), null, 'a held deck counts on a line it is not on');
+// The hook does not hear the other player any more: this thread feeds the scratch again.
+line = false; step(300, {positionMs: 1300}); step(25, {positionMs: 1250});
+assert.equal(scShadowScratchTimer.running, true);
+scShadowScratchTimer.tick(); assert.equal(feed.positionSamples, 1250 * 48);
+// And it is heard again in the middle of the scratch: the frames stop.
+line = true; now += 260; scShadowScratchTimer.tick(); step(25, {positionMs: 1200});
+assert.equal(scShadowScratchTimer.running, false);
+step(25, {scratch: false, positionMs: 1225});
+assert.equal(feed.rateSamplesPerSec, 48000); assert.notEqual(scShadowFeedPlaying, 0);
+// An answer from long ago is none.
+scShadowAt[2].tell = now - 5000; step(10, {scratch: true, positionMs: 1100});
+assert.equal(scShadowScratchTimer.running, true);
+""")
+
     def test_shadow_grid_edit_does_not_reload_or_submit_native_analysis_346(self):
         self.js(r"""
 scPausedShadowFollow = true; scShadowEngineMask = 1 << 2; scFourDeckRole = '13'; scPlayer = true;

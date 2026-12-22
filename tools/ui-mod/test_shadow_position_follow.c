@@ -302,7 +302,7 @@ static void test_install(void) {
     assert(jump[0] == 0xe51ff004 && jump[1] == (uintptr_t)shadow_capture_waveform_item_stub);
     assert(shadow_capture_return == (uintptr_t)site + 8);
     struct stat st;
-    assert(!stat(SHADOW_POSITION_FEED_PATH, &st) && st.st_size == 256);
+    assert(!stat(SHADOW_POSITION_FEED_PATH, &st) && st.st_size == 256 + 4 * 24); // four records, and when and where the hook drew each by its source's own line
     assert(shadow_position_original == (int (*)(const void *))fn);
 
     // The other process: one whole record for deck 2, written to the file.
@@ -336,7 +336,7 @@ static void test_install_by_pointer(void) {
     pointer.shadow_owner_slot = 0x2b00040;
     pointer.shadow_owner_fn = 0x9000;
     build = &pointer;
-    size_t size = 0x2c00000, page = 4096;
+    size_t size = 0x2e00000, page = 4096; // 5.4.0 has its two vtables at 0x2cbe560 and 0x2cbf740
     unsigned char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     memcpy(image + pointer.shadow_position_fn, pointer.shadow_position_prefix, pointer.shadow_position_prefix_size);

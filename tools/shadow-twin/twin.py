@@ -650,7 +650,9 @@ def ns_chroot_cmd(side: str, inner_cmd: str) -> list[str]:
     ]
 
 
-def start_services(side: str, src_dir: Path | None = None) -> None:
+def start_services(side: str, src_dir: Path | None = None, ask_ui: bool = True) -> None:
+    """ask_ui=False: only wait for stream-sync's port, ask it for nothing (a request to /v1/enginex/ui starts services
+    a deck starts only once its Engine's screen asks)."""
     sdir = WORK / side
     # Stop any existing Engine or stream-sync in this side first
     for pidfile in ("engine.pid", "sync.pid"):
@@ -734,7 +736,8 @@ def start_services(side: str, src_dir: Path | None = None) -> None:
     cfg = SIDE_CFG[side]
     for _ in range(50):
         r = subprocess.run(
-            ["ip", "netns", "exec", cfg["netns"], "curl", "-sf", "http://127.0.0.1:8080/v1/enginex/ui"],
+            ["ip", "netns", "exec", cfg["netns"]] + (["curl", "-sf", "http://127.0.0.1:8080/v1/enginex/ui"] if ask_ui else
+                                                    ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]),
             capture_output=True,
         )
         if r.returncode == 0:
@@ -742,7 +745,12 @@ def start_services(side: str, src_dir: Path | None = None) -> None:
         time.sleep(0.1)
     else:
         raise RuntimeError(f"stream-sync on {side} failed to listen on :8080")
+    start_engine(side)
 
+
+def start_engine(side: str) -> None:
+    """Engine alone, beside a stream-sync that runs."""
+    sdir = WORK / side
     eng_log = open(sdir / "logs/engine.log", "w")
     eng_cmd = (
         "exec /usr/bin/env "
@@ -750,6 +758,7 @@ def start_services(side: str, src_dir: Path | None = None) -> None:
         "LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib "
         "LD_PRELOAD=/tmp/alsa-null-fixture.so:/etc/enginex/libengine-ui-hook.so "
         "SBX_CARD=JP07 SBX_OUT=4 SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
+        f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
         "QT_QPA_PLATFORM=eglfs "
         "QT_QPA_EGLFS_INTEGRATION=eglfs_kms "
         "LIBGL_ALWAYS_SOFTWARE=1 "
@@ -832,7 +841,7 @@ def evj(side: str, js: str, name: str = "evalj", timeout: float = 12.0):
     raise TimeoutError(f"{side}: timed out waiting for JSON SCEVAL {ident}")
 
 
-def wait_engine_ready(side: str, timeout: float = float(os.environ.get("SHADOW_TWIN_READY_S", "55"))) -> dict:
+def wait_engine_ready(side: str, timeout: float = float(os.environ.get("SHADOW_TWIN_READY_S", "150"))) -> dict:
     sdir = WORK / side
     log_path = sdir / "logs/engine.log"
     deadline = time.time() + timeout

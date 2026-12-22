@@ -15,6 +15,7 @@
 #include <elf.h>
 #include <limits.h>
 #include <link.h>
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -30,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -64,6 +66,8 @@
 #include "shadow_analysis.h"
 #if defined(__aarch64__)
 #pragma GCC diagnostic pop
+#else
+#include "shadow_line.h" // the linked players are all 32-bit
 #endif
 #include "dsp_smooth.h"
 #include "master_limiter.h"
@@ -434,6 +438,7 @@ static void *alsa_state_cache, *alsa_prepare_cache, *alsa_close_cache;
 /* Rate after Engine's own pre-DAC render stage; Gen-1 renders at half its 96 kHz ALSA rate. */
 static unsigned master_rate = SC_DSP_DEFAULT_RATE;
 static int player_board(void);
+static int four_deck_layout(void);
 
 static int phono_mode[2];
 static uint32_t reverb_off_tail_mode; // #369, live-polled atomic (0=stock, 1=5-8s, 2=8-12s, 3=follow)
@@ -4017,6 +4022,7 @@ static int stream_ov_swap_enabled;
 static int shadow_regrid_sock_fd = -1;
 #ifndef ENGINE_UI_HOOK_TEST
 static void *shadow_regrid_listener(void *arg);
+static void start_shadow_line(void);
 #endif
 #endif
 
@@ -4032,6 +4038,7 @@ static void start_feature_workers(int dsp_ready) {
     if (ls_hooks_installed) start_thread(ls_poll_thread);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
+    start_shadow_line();
 #endif
 }
 
@@ -4116,6 +4123,10 @@ struct engine_build {
     // that holds its metaObject() and that function. QML asks an object for its meta
     // object before it can call anything on it, so the owner is known by then.
     uint32_t shadow_owner_slot, shadow_owner_fn;
+    // The item's per-frame update, in the same two vtables: it takes the newest audio block from the audio thread's
+    // queue into the item (shadow_block) and draws from that. 0: not verified, a deck's line is not sent (shadow_line.h).
+    uint32_t shadow_update_slot, shadow_update_fn;
+    uchar shadow_update_prefix[16];
     // S19: Database::resetUuid() updates Information.uuid and m_uuid without
     // updating OverviewData/<uuid> or m_overviewDataDir.
     uint32_t reset_uuid_fn;
@@ -4196,8 +4207,10 @@ static const struct engine_build *build;
 
 // One record of stream-sync's position feed (pkg/webui/shadow_position_feed.go) per deck
 // 1-4: 64 bytes, little-endian; seq is odd while a record is written, 0 before the first.
+// active: 1 in its low byte while the deck is followed; the next byte is the source's own deck number and
+// source_ip its player (network order), both 0 when the source is not another EngineX player.
 struct shadow_position_feed_record {
-    uint32_t seq, active, deck, reserved;
+    uint32_t seq, active, deck, source_ip;
     uint64_t track_hash;
     double position_samples;                  // below 0: a cue in the lead-in
     double rate_samples_per_sec;              // 0: the source stands; below 0: a scratch backwards
@@ -4211,8 +4224,16 @@ _Static_assert(sizeof(struct shadow_position_feed_record) == 64, "the feed recor
 // the deck shows its own line again: a deck that is no longer a shadow must not keep a dead
 // feed's position.
 #define SHADOW_FEED_MAX_AGE_NS UINT64_C(5000000000)
+#define SHADOW_LINE_AGREES 1500.0 // samples: 30 ms, more than the record is ever off on one line
 
 static const struct shadow_position_feed_record *shadow_feed;
+// Behind the four records, written by the hook: when it last drew each followed deck (CLOCK_MONOTONIC_RAW ns) and
+// where, and when it last did so by the source's own line (shadow_line.h). stream-sync tells the follower of the last,
+// which then need not feed a scratch frame by frame; tools/shadow-twin/check_follow.py compares the lane with the
+// source's screen.
+struct shadow_drawn { uint64_t mono_ns; double position; uint64_t line_ns; };
+static struct shadow_drawn *shadow_feed_drawn;
+#define SHADOW_FEED_BYTES (4 * sizeof(struct shadow_position_feed_record) + 4 * sizeof(struct shadow_drawn))
 static int (*shadow_position_original)(const void *);
 static uintptr_t shadow_planck_owner;
 
@@ -4275,7 +4296,202 @@ __attribute__((naked, noinline)) static void shadow_capture_waveform_item_stub(v
 }
 #endif
 
-// The source's position now for deck, from a whole record that is not too old.
+#if !defined(__aarch64__)
+// The lines of shadow_line.h: this player's decks for the other, and the other's for the copies here. The linked
+// players (JP07, JP08, JP13, JP14) all run the 32-bit first-generation Engine.
+static struct sl_own shadow_own;
+static struct sl_peer shadow_peers[SL_PEERS];
+static struct { uint32_t ip; uint64_t at; } shadow_want[4]; // per slot: whose line the lane drew last, and when
+static uint64_t shadow_watched_until;                        // another player shows our decks until then
+static int shadow_asking, shadow_line_ready, shadow_wake_fd = -1;
+
+// The network thread waits without a timeout: a line that changed, or a first lane to follow, wakes it.
+static void shadow_line_wake(void) {
+    uint64_t one = 1;
+    if (shadow_wake_fd >= 0 && write(shadow_wake_fd, &one, sizeof one) < 0) return; // full: it is awake already
+}
+
+// What the item was drawn from: the newest audio block (WaveFormPositionItem, 5.4.0 first generation).
+struct shadow_block {
+    double start_position, end_position, length; // samples; seconds
+    double slip_start, slip_end, other[3];       // the slip line's, and three this does not use
+    double start;                                // CLOCK_MONOTONIC_RAW, seconds
+};
+_Static_assert(offsetof(struct shadow_block, start) == 0x40, "the item's block");
+#define SHADOW_BLOCK_OFFSET 0x38
+
+// Stock takes a deck's position once a frame, here, and draws waveform, beat lines and markers from that one. A lane
+// does the same: read anew at each of the frame's calls, its parts were drawn some milliseconds apart, and later than
+// the decks beside it.
+static struct { double position; uint64_t at; } shadow_frame[4];
+#define SHADOW_FRAME_NS UINT64_C(100000000) // no frame begins for this long: each call reads for itself
+static int shadow_feed_read(int deck, double *position);
+
+static void (*shadow_update_original)(void *);
+// Four calls a frame. No lane here and nobody shows our decks: two loads and back.
+static void shadow_update_hook(void *self) {
+    shadow_update_original(self);
+    const struct shadow_position_feed_record *feed = shadow_feed;
+    uint64_t until = __atomic_load_n(&shadow_watched_until, __ATOMIC_ACQUIRE);
+    uint32_t followed = feed[0].active | feed[1].active | feed[2].active | feed[3].active;
+    if (!until && !followed) return;
+    int deck = shadow_item_deck(self);
+    uint64_t now = deck ? shadow_now_ns() : 0;
+    if (!now) return;
+    if (followed) {
+        double position = 0.0;
+        int read = feed[deck - 1].active && shadow_feed_read(deck, &position);
+        shadow_frame[deck - 1].position = position;
+        __atomic_store_n(&shadow_frame[deck - 1].at, read ? now : 0, __ATOMIC_RELEASE);
+        if (read) return;
+    }
+    if (!until || (int64_t)(until - now) < 0) return;
+    const struct shadow_block *b = (const void *)((const char *)self + SHADOW_BLOCK_OFFSET);
+    if (sl_own_block(&shadow_own, (unsigned)deck - 1, b->start_position, b->end_position, b->length, b->start, now)) shadow_line_wake();
+}
+
+static void shadow_line_want(int deck, uint32_t ip, uint64_t now) {
+    __atomic_store_n(&shadow_want[deck - 1].ip, ip, __ATOMIC_RELAXED);
+    __atomic_store_n(&shadow_want[deck - 1].at, now, __ATOMIC_RELEASE);
+    if (!__atomic_load_n(&shadow_asking, __ATOMIC_ACQUIRE)) shadow_line_wake();
+}
+
+struct shadow_watcher { struct sockaddr_in to; uint64_t until; };
+
+static void shadow_line_tell(int fd, const struct sockaddr_in *to, uint64_t echo, uint64_t got) {
+    struct sl_packet k = {.magic = SL_MAGIC, .type = SL_LINES, .size = sizeof k, .echo_ns = echo, .got_ns = got};
+    uint64_t now = shadow_now_ns();
+    sl_own_fill(&shadow_own, &k, now);
+    k.sent_ns = shadow_now_ns();
+    (void)sendto(fd, &k, sizeof k, MSG_DONTWAIT | MSG_NOSIGNAL, (const struct sockaddr *)to, sizeof *to);
+}
+
+// Asks the players of the lanes drawn here for their lines. The time until the next question, ns; 0: nobody to ask.
+static uint64_t shadow_line_ask(int fd, uint16_t port, uint64_t now) {
+    uint32_t keep = 0;
+    for (unsigned d = 0; d < 4; d++) {
+        uint64_t at = __atomic_load_n(&shadow_want[d].at, __ATOMIC_ACQUIRE);
+        uint32_t ip = __atomic_load_n(&shadow_want[d].ip, __ATOMIC_RELAXED);
+        if (!at || !ip || (int64_t)(now - at) > (int64_t)SL_WANT_NS) continue;
+        struct sl_peer *p = sl_peer_find(shadow_peers, ip);
+        for (unsigned i = 0; !p && i < SL_PEERS; i++)
+            if (!shadow_peers[i].ip) { p = &shadow_peers[i]; __atomic_store_n(&p->ip, ip, __ATOMIC_RELEASE); }
+        if (p) keep |= 1u << (p - shadow_peers);
+    }
+    uint64_t wait = 0;
+    for (unsigned i = 0; i < SL_PEERS; i++) {
+        struct sl_peer *p = &shadow_peers[i];
+        if (!p->ip) continue;
+        if (!(keep & 1u << i)) { sl_peer_clear(p); continue; }
+        if (!p->asked_ns || (int64_t)(now - p->asked_ns) >= (int64_t)SL_ASK_NS) {
+            struct sl_packet k = {.magic = SL_MAGIC, .type = SL_HELLO, .size = sizeof k};
+            struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = p->ip};
+            p->asked_ns = now;
+            k.sent_ns = p->asked[p->questions++ % 4] = shadow_now_ns();
+            (void)sendto(fd, &k, sizeof k, MSG_DONTWAIT | MSG_NOSIGNAL, (const struct sockaddr *)&to, sizeof to);
+        }
+        uint64_t left = p->asked_ns + SL_ASK_NS - now;
+        if (!wait || left < wait) wait = left;
+    }
+    return wait;
+}
+
+// One journal line when a player's own line starts to count here and one when it is not heard any more (its cable is
+// out, it is switched off, or it runs an older EngineX), ten seconds apart at least.
+static struct { uint32_t ip; int heard; uint64_t at; } shadow_line_said[SL_PEERS];
+static void shadow_line_log(uint64_t now) {
+    for (unsigned i = 0; i < SL_PEERS; i++) {
+        const struct sl_peer *p = &shadow_peers[i];
+        if (!p->ip || !p->questions) { if (!p->ip) shadow_line_said[i].ip = 0; continue; }
+        int heard = p->known && p->heard_ns && (int64_t)(now - p->heard_ns) <= (int64_t)SL_FRESH_NS;
+        int fresh = shadow_line_said[i].ip != p->ip;
+        if (fresh ? !heard && p->questions < 20 : heard == shadow_line_said[i].heard || now - shadow_line_said[i].at < UINT64_C(10000000000)) continue;
+        shadow_line_said[i].ip = p->ip, shadow_line_said[i].heard = heard, shadow_line_said[i].at = now;
+        char name[INET_ADDRSTRLEN] = "?";
+        inet_ntop(AF_INET, &p->ip, name, sizeof name);
+        uint64_t trip = UINT64_MAX;
+        for (unsigned c = 0; c < SL_CLOCKS && c < p->clocks; c++) if (p->clock[c].rtt < trip) trip = p->clock[c].rtt;
+        if (heard) fprintf(stderr, "engine-ui-hook: shadow lanes follow %s by its own line (round trip %u.%u ms)\n", name, (unsigned)(trip / 1000000), (unsigned)(trip / 100000 % 10));
+        else fprintf(stderr, "engine-ui-hook: shadow lanes: no line from %s, they follow stream-sync's feed\n", name);
+    }
+}
+
+// One turn of the network thread: what is due, then wait for the next question, answer or new line.
+struct shadow_line_state { int fd; uint16_t port; uint64_t repeat; struct shadow_watcher watcher[4]; };
+static void shadow_line_turn(struct shadow_line_state *s) {
+    uint64_t now = shadow_now_ns();
+    uint64_t wait = shadow_line_ask(s->fd, s->port, now);
+    __atomic_store_n(&shadow_asking, wait != 0, __ATOMIC_RELEASE);
+    if (s->repeat && (!wait || s->repeat <= now + wait)) wait = s->repeat > now ? s->repeat - now : 1;
+    struct pollfd p[2] = {{.fd = s->fd, .events = POLLIN}, {.fd = shadow_wake_fd, .events = POLLIN}};
+    if (poll(p, 2, wait ? (int)(wait / 1000000) + 1 : -1) < 0) return;
+    int tell = 0;
+    now = shadow_now_ns();
+    if (s->repeat && s->repeat <= now) tell = 1, s->repeat = 0;
+    if (p[1].revents & POLLIN) {
+        uint64_t n;
+        if (read(shadow_wake_fd, &n, sizeof n) == sizeof n) tell = 1, s->repeat = now + SL_REPEAT_NS;
+    }
+    if (tell) {
+        unsigned told = 0;
+        for (unsigned i = 0; i < 4; i++)
+            if (s->watcher[i].until && (int64_t)(s->watcher[i].until - now) > 0) shadow_line_tell(s->fd, &s->watcher[i].to, 0, 0), told++;
+        if (!told) s->repeat = 0;
+    }
+    for (unsigned n = 0; n < 16; n++) {
+        struct sl_packet k;
+        struct sockaddr_in from;
+        socklen_t len = sizeof from;
+        ssize_t got = recvfrom(s->fd, &k, sizeof k, MSG_DONTWAIT | MSG_TRUNC, (struct sockaddr *)&from, &len);
+        if (got < 0) break;
+        now = shadow_now_ns();
+        if (got != sizeof k || k.magic != SL_MAGIC || k.size != sizeof k || from.sin_family != AF_INET) continue;
+        if (k.type == SL_LINES) sl_take(shadow_peers, from.sin_addr.s_addr, &k, (size_t)got, now);
+        if (k.type != SL_HELLO) continue;
+        struct shadow_watcher *w = NULL;
+        for (unsigned i = 0; i < 4; i++) { // its own place, else a free or lapsed one
+            struct shadow_watcher *c = &s->watcher[i];
+            if (c->until && c->to.sin_addr.s_addr == from.sin_addr.s_addr) { w = c; break; }
+            if (!w && (!c->until || (int64_t)(c->until - now) < 0)) w = c;
+        }
+        if (!w) continue;
+        w->to = from, w->until = now + SL_WATCH_NS;
+        __atomic_store_n(&shadow_watched_until, w->until, __ATOMIC_RELEASE);
+        shadow_line_tell(s->fd, &from, k.sent_ns, now);
+    }
+    shadow_line_log(now);
+}
+
+static int shadow_line_open(uint16_t port) {
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0), on = 1;
+    if (fd < 0) return -1;
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(port)};
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    if (bind(fd, (struct sockaddr *)&at, sizeof at)) { close(fd); return -1; }
+    return fd;
+}
+
+__attribute__((unused)) static void *shadow_line_thread(void *arg) {
+    (void)arg;
+    prctl(PR_SET_NAME, "sc-sh-line", 0, 0, 0);
+    struct shadow_line_state s = {.port = SL_PORT, .fd = shadow_line_open(SL_PORT)};
+    if (s.fd < 0) {
+        fprintf(stderr, "engine-ui-hook: shadow lanes: UDP %d is taken (%s); they follow stream-sync's feed\n", SL_PORT, strerror(errno));
+        return NULL;
+    }
+    for (;;) shadow_line_turn(&s);
+    return NULL;
+}
+#endif
+
+static void shadow_note_drawn(int deck, double position, uint64_t now) {
+    if (!shadow_feed_drawn) return;
+    shadow_feed_drawn[deck - 1].position = position;
+    __atomic_store_n(&shadow_feed_drawn[deck - 1].mono_ns, now, __ATOMIC_RELEASE);
+}
+
+// The source's position now for deck, from a whole record that is not too old. An EngineX player's deck: from its own
+// line while that is heard, else from the record.
 static int shadow_feed_read(int deck, double *position) {
     const struct shadow_position_feed_record *r = &shadow_feed[deck - 1];
     for (unsigned tries = 0; tries < 3; tries++) {
@@ -4285,11 +4501,21 @@ static int shadow_feed_read(int deck, double *position) {
         struct shadow_position_feed_record copy;
         memcpy(&copy, r, sizeof copy);
         if (__atomic_load_n(&r->seq, __ATOMIC_ACQUIRE) != seq) continue;
-        if (!copy.active || copy.deck != (uint32_t)deck) return 0;
+        if ((copy.active & 0xff) != 1 || copy.deck != (uint32_t)deck) return 0;
         uint64_t now = shadow_now_ns();
         if (!now || !copy.mono_ns) return 0;
         uint64_t age = now > copy.mono_ns ? now - copy.mono_ns : 0;
         if (age > SHADOW_FEED_MAX_AGE_NS) return 0;
+        double line = 0.0;
+        int heard = 0;
+#if !defined(__aarch64__)
+        if (copy.source_ip && shadow_line_ready) {
+            shadow_line_want(deck, copy.source_ip, now);
+            heard = sl_follow(shadow_peers, copy.source_ip, copy.active >> 8 & 0xff, now, &line);
+            if (heard == 1 && shadow_feed_drawn) __atomic_store_n(&shadow_feed_drawn[deck - 1].line_ns, now, __ATOMIC_RELEASE);
+        }
+#endif
+        if (heard == 1) { *position = line; shadow_note_drawn(deck, line, now); return 1; }
         double at = copy.position_samples + copy.rate_samples_per_sec * ((double)age / 1e9);
         if (!isfinite(at)) return 0;
         // In the source's loop its line does not run on past the loop out. No libm here:
@@ -4300,7 +4526,9 @@ static int shadow_feed_read(int deck, double *position) {
             if (!(laps < 9e15)) return 0;
             at -= span * (double)(long long)laps;
         }
-        *position = at;
+        // The source's screen stands still for a moment: its line goes on as long as the record tells the same.
+        *position = heard && line - at < SHADOW_LINE_AGREES && at - line < SHADOW_LINE_AGREES ? line : at;
+        shadow_note_drawn(deck, *position, now);
         return 1;
     }
     return 0;
@@ -4318,7 +4546,13 @@ static int shadow_position_hook(const void *self) {
     if (!(feed[0].active | feed[1].active | feed[2].active | feed[3].active)) return stock;
     int deck = shadow_item_deck(self);
     double position;
-    if (!deck || !shadow_feed_read(deck, &position)) return stock;
+    if (!deck) return stock;
+#if !defined(__aarch64__)
+    uint64_t frame = __atomic_load_n(&shadow_frame[deck - 1].at, __ATOMIC_ACQUIRE);
+    if (frame && feed[deck - 1].active && shadow_now_ns() - frame < SHADOW_FRAME_NS) position = shadow_frame[deck - 1].position;
+    else
+#endif
+    if (!shadow_feed_read(deck, &position)) return stock;
     if (position >= 2147483647.0) return INT32_MAX;
     if (position <= -2147483648.0) return INT32_MIN;
     return (int)position;
@@ -4357,6 +4591,24 @@ static int try_patch_bytes(int feature, uintptr_t entry, const void *bytes, size
 // The paused shadow deck's waveform line (HF_SHADOW_PAUSED_FOLLOW). 1: installed. 0: off, or
 // this Engine has no verified site; then nothing was changed and the feature is reported
 // off, so the packs keep the shadow deck playing.
+#if !defined(__aarch64__)
+// The deck's own line for the other player (shadow_line.h), on a player in the 4-deck layout.
+AZ04_EXEMPT("hardware N/A: linked standalone players only (JP07, JP08, JP13, JP14), all 32-bit")
+static void install_shadow_line(uintptr_t base, size_t page) {
+    if (!build->shadow_update_fn || !player_board() || !four_deck_layout()) return;
+    if (memcmp((const void *)(base + build->shadow_update_fn), build->shadow_update_prefix, sizeof build->shadow_update_prefix)) return;
+    uintptr_t *a = (uintptr_t *)(base + build->shadow_vtable_a + build->shadow_update_slot);
+    uintptr_t *b = (uintptr_t *)(base + build->shadow_vtable_b + build->shadow_update_slot);
+    if (*a != base + build->shadow_update_fn || *b != base + build->shadow_update_fn) return;
+    if ((shadow_wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) return;
+    shadow_update_original = (void (*)(void *))(base + build->shadow_update_fn);
+    patch_pointer(HF_SHADOW_PAUSED_FOLLOW, a, (uintptr_t)shadow_update_hook, page);
+    patch_pointer(HF_SHADOW_PAUSED_FOLLOW, b, (uintptr_t)shadow_update_hook, page);
+    shadow_line_ready = 1;
+    fprintf(stderr, "engine-ui-hook: shadow lanes: each deck's line goes to the linked player as it is drawn\n");
+}
+#endif
+
 static int install_shadow_position_hooks(uintptr_t base, size_t page) {
     if (!hf_on(HF_SHADOW_PAUSED_FOLLOW) || !build->shadow_position_fn || (!build->shadow_capture_site && !build->shadow_owner_slot)) return 0;
     if (memcmp((const void *)(base + build->shadow_position_fn), build->shadow_position_prefix, build->shadow_position_prefix_size)) return 0;
@@ -4369,7 +4621,7 @@ static int install_shadow_position_hooks(uintptr_t base, size_t page) {
     if (*a != base + build->shadow_position_fn || *b != base + build->shadow_position_fn) return 0;
     // After a boot Engine can be the first to need the feed's directory. The file is
     // stream-sync's as much as the hook's: whoever comes first makes it, nobody replaces it.
-    size_t bytes = sizeof(struct shadow_position_feed_record) * 4;
+    size_t bytes = SHADOW_FEED_BYTES;
     char dir[] = SHADOW_POSITION_FEED_PATH;
     char *slash = strrchr(dir, '/');
     if (slash && slash != dir) {
@@ -4377,7 +4629,7 @@ static int install_shadow_position_hooks(uintptr_t base, size_t page) {
         mkdir(dir, 0755);
     }
     int fd = open(SHADOW_POSITION_FEED_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    void *map = fd < 0 || ftruncate(fd, (off_t)bytes) ? MAP_FAILED : mmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0);
+    void *map = fd < 0 || ftruncate(fd, (off_t)bytes) ? MAP_FAILED : mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (fd >= 0) close(fd);
     if (map == MAP_FAILED) {
         fprintf(stderr, "engine-ui-hook: paused shadow deck: no position feed at " SHADOW_POSITION_FEED_PATH " (%s); shadow decks play as before\n", strerror(errno));
@@ -4401,10 +4653,15 @@ static int install_shadow_position_hooks(uintptr_t base, size_t page) {
         patch_pointer(HF_SHADOW_PAUSED_FOLLOW, owner, (uintptr_t)shadow_owner_hook, page);
     }
     shadow_feed = map;
+    shadow_feed_drawn = (struct shadow_drawn *)((char *)map + 4 * sizeof(struct shadow_position_feed_record));
     shadow_position_original = (int (*)(const void *))(base + build->shadow_position_fn);
     patch_pointer(HF_SHADOW_PAUSED_FOLLOW, a, (uintptr_t)shadow_position_hook, page);
     patch_pointer(HF_SHADOW_PAUSED_FOLLOW, b, (uintptr_t)shadow_position_hook, page);
     fprintf(stderr, "engine-ui-hook: paused shadow deck: the waveform line follows the source's position feed\n");
+#if !defined(__aarch64__)
+    AZ04_EXEMPT("hardware N/A: linked standalone players only (JP07, JP08, JP13, JP14), all 32-bit")
+    install_shadow_line(base, page);
+#endif
     return 1;
 }
 
@@ -7325,6 +7582,8 @@ static const struct engine_build engine_builds[] = {
      .shadow_vtable_slot = 0xbc, .shadow_position_fn = 0x4f72dc,
      .shadow_array_offset = 0x248, .shadow_position_prefix_size = 8,
      .shadow_position_prefix = {0x0a, 0x7a, 0xd0, 0xed, 0x04, 0xb0, 0x2d, 0xe5},
+     .shadow_update_slot = 0xb8, .shadow_update_fn = 0x4fa244,
+     .shadow_update_prefix = {0x2c, 0x23, 0x9f, 0xe5, 0x2c, 0x33, 0x9f, 0xe5, 0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .shadow_capture_site = 0xab3574,
      .shadow_capture_prefix = {0x04, 0x30, 0x96, 0xe5, 0x00, 0x30, 0x93, 0xe5},
      .reset_uuid_fn = 0x13da5d0,
@@ -12842,6 +13101,12 @@ static void *shadow_regrid_listener(void *arg) {
         }
     }
     return NULL;
+}
+#endif
+
+#ifndef ENGINE_UI_HOOK_TEST
+static void start_shadow_line(void) {
+    if (shadow_line_ready) start_thread(shadow_line_thread);
 }
 #endif
 
