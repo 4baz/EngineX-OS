@@ -12879,9 +12879,10 @@ SETTINGS_COPY_ENTRIES = """
 LED_ENTRY = """
 		EntryBase.ListEntry {
 			text: "Pad LED Brightness"
-			readonly property var ids: [100, 80, 60, 40, 20]
-			values: ["100%", "80%", "60%", "40%", "20%"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scLedBrightness))]
+			readonly property var ids: [20, 40, 60, 80, 100]
+			values: ["20%", "40%", "60%", "80%", "100%"]
+			currentValue: values[ids.indexOf(root.scLedBrightness)] || "100%"
+			scStopAtEnds: true
 			onSelected: function(index) { root.scCall("ledBrightness=" + ids[index]) }
 		},
 """
