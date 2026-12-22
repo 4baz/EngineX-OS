@@ -83,29 +83,62 @@ console.log(JSON.stringify(out));
                     self.assertEqual(live["messages"], ["Deck 1!", "Prepare!", "Stems"])
                     self.assertEqual(live["colors"], ["c-Deck 1", "c-Prepare", "blue"])
 
+    # One menu with the file's own lines: when it is asked for, and what of it stands. Every change of the labels makes Engine build the
+    # buttons of the menu anew. offer: what Engine has for the row at that moment.
+    MENU = r"""
+const {wanted, change, refresh, refilled, a} = JSON.parse(require('node:fs').readFileSync(0, 'utf8')), menus = [], out = [];
+const row = {pressed: false}, swipeAction = {visible: false, commitAnimating: false, refreshActions};
+let offer = ['Deck 1', 'Prepare'], leftActions = [], rightActions = [], scLive = false, scWanted = false, scFilled = false;
+const actionProvider = {[a]: () => offer}, scRowActions = l => l.concat('Stems');   // ours, as far as these tests go
+const menu = () => String(a === 'leftActions' ? leftActions : rightActions);
+const fill = eval('(function () {' + refresh + '})'), anotherTrack = eval('(function () {' + refilled + '})');
+function refreshActions() { if (!swipeAction.commitAnimating) { const was = menu(); fill(); if (menu() !== was) menus.push(menu()) } }
+function now(name, f) { f(); const was = scWanted; scWanted = eval(wanted); if (was !== scWanted) eval(change); out.push([name, menus.length]) }
+"""
+
+    def menu(self, side, steps):
+        text, a = patched_text(f"Swipe{side}Item.qml"), side.lower() + "Actions"
+        pairs = dict(bp.edits(False)[PARTS + f"Swipe{side}Item.qml"])
+        stock = "        function onModelDataChanged() {\n            swipeAction.refreshActions()\n        }\n"
+        refilled = pairs.get(stock, stock).split("{\n", 1)[1].rsplit("}", 1)[0]
+        return node(self.MENU + steps + "\nconsole.log(JSON.stringify({menus, out, menu: menu()}));",
+                    {"wanted": binding(text, "scWanted"), "change": re.search(r"onScWantedChanged: (.*)", text).group(1),
+                     "refresh": pairs[f"            {a} = actionProvider.{a}(row)\n"], "refilled": refilled, "a": a})
+
     def test_the_press_brings_our_actions_and_they_stay_until_the_row_is_filled_again(self):
-        """Played with the file's own lines: every change of the labels makes Engine build the buttons of the menu anew."""
         for side in ("Left", "Right"):
             with self.subTest(side=side):
-                text, a = patched_text(f"Swipe{side}Item.qml"), side.lower() + "Actions"
-                refresh = next(new for old, new in bp.edits(False)[PARTS + f"Swipe{side}Item.qml"] if old == f"            {a} = actionProvider.{a}(row)\n")
-                got = node(r"""
-const {wanted, change, refresh, a} = JSON.parse(require('node:fs').readFileSync(0, 'utf8')), menus = [];
-const row = {pressed: false}, swipeAction = {visible: false, commitAnimating: false, refreshActions};
-const actionProvider = {[a]: () => ['Deck 1', 'Prepare']}, scRowActions = l => l.concat('Stems'); // ours, as far as this test goes
-let leftActions, rightActions, scLive = false, scWanted = false;
-function refreshActions() { if (!swipeAction.commitAnimating) { eval(refresh); const m = String(leftActions || rightActions); if (m !== menus[menus.length - 1]) menus.push(m) } }
-function now(name, f) { f(); const was = scWanted; scWanted = eval(wanted); if (was !== scWanted) eval(change); out.push([name, menus.length]) }
-const out = [], filled = refreshActions; // stock asks for the menu again when the row gets another track
-now('filled', filled); now('scrolled', () => { for (let i = 0; i < 50; i++) filled() });
-now('LOAD button', () => { swipeAction.commitAnimating = true }); now('its message ends', () => { swipeAction.commitAnimating = false; filled() });
+                got = self.menu(side, r"""
+now('filled', anotherTrack); now('scrolled', () => { for (let i = 0; i < 50; i++) anotherTrack() });
+now('LOAD button', () => { swipeAction.commitAnimating = true }); now('its message ends', () => { swipeAction.commitAnimating = false; refreshActions() });
 now('press', () => { row.pressed = true }); now('swipe', () => { row.pressed = false; swipeAction.visible = true }); now('shut', () => { swipeAction.visible = false });
-now('press again', () => { row.pressed = true }); now('lift', () => { row.pressed = false }); now('another track', filled); now('and another', filled);
-console.log(JSON.stringify({menus, out}));
-""", {"wanted": binding(text, "scWanted"), "change": re.search(r"onScWantedChanged: (.*)", text).group(1), "refresh": refresh, "a": a})
+now('press again', () => { row.pressed = true }); now('lift', () => { row.pressed = false }); now('another track', anotherTrack); now('and another', anotherTrack);
+""")
                 self.assertEqual(got["menus"], ["Deck 1,Prepare", "Deck 1,Prepare,Stems", "Deck 1,Prepare"])
                 self.assertEqual(got["out"], [["filled", 1], ["scrolled", 1], ["LOAD button", 1], ["its message ends", 1], ["press", 2], ["swipe", 2], ["shut", 2],
                                               ["press again", 2], ["lift", 2], ["another track", 3], ["and another", 3]])
+
+    def test_a_streamed_row_that_scrolls_by_keeps_its_menu_and_the_press_has_the_right_one(self):
+        """A streamed row's data comes in two steps, and stock's list of actions with it ("Download" joins with the second)."""
+        for side in ("Left", "Right"):
+            with self.subTest(side=side):
+                got = self.menu(side, r"""
+offer = []; now('nothing to offer yet', anotherTrack);
+now('scrolled', () => { for (let i = 0; i < 30; i++) { offer = ['Deck 1']; anotherTrack(); offer = ['Deck 1', 'Download']; anotherTrack() } });
+now('press', () => { row.pressed = true });
+""")
+                self.assertEqual(got["out"], [["nothing to offer yet", 0], ["scrolled", 1], ["press", 2]])
+                self.assertEqual(got["menu"], "Deck 1,Download,Stems")
+
+    def test_when_engine_changes_its_actions_no_row_keeps_the_old_ones(self):
+        """Engine may end the old actions with that signal: a row must not hold them, touched or not."""
+        for side in ("Left", "Right"):
+            with self.subTest(side=side):
+                got = self.menu(side, r"""
+anotherTrack(); anotherTrack(); offer = ['Deck 2', 'Prepare']; now('Engine says so', refreshActions);
+""")
+                self.assertEqual(got["menu"], "Deck 2,Prepare")
+                self.assertNotIn("return", dict(bp.edits(False)[PARTS + f"Swipe{side}Item.qml"])[f"            {side.lower()}Actions = actionProvider.{side.lower()}Actions(row)\n"])
 
 
 if __name__ == "__main__":
