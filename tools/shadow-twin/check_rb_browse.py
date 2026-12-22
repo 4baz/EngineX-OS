@@ -35,6 +35,9 @@ from check_rb_no_reanalysis import SIDE, Bench, STYLES
 KEYS = ["Am", "Em", "Bm", "F#m", "C#m", "G#m", "D#m", "Bbm", "Fm", "Cm", "Gm", "Dm", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "Bb", "F"]
 
 
+SECONDS = 15  # of every track of the big stick
+
+
 def text(s: str) -> bytes:
     u = s.encode("utf-16-le")
     return b"\x90" + struct.pack("<HB", 4 + len(u), 0) + u
@@ -71,7 +74,9 @@ def pages(tables: list[tuple[int, list[bytes]]], page: int = 4096) -> bytes:
 
 def write_big(root: Path, n: int) -> None:
     """A stick with n tracks: every BPM and key, 40 artists, eight sets of analysis files shared out among them."""
-    specs = [rb_stick.Spec(f"seed{i}", "mp3", bpm=90 + 10 * i, seconds=20) for i in range(8)]
+    rb_stick.CODECS["mp3-small"] = ("mp3", ["-c:a", "libmp3lame", "-b:a", "64k"])
+    rb_stick.DELAY["mp3-small"] = rb_stick.DELAY["mp3"]
+    specs = [rb_stick.Spec(f"seed{i}", "mp3-small", bpm=90 + 10 * i, seconds=SECONDS) for i in range(8)]
     rb_stick.write_stick(root / "seed", specs)
     seeds = [((root / "seed" / s.rel).read_bytes(), (root / "seed" / s.anlz_path.lstrip("/")).parent) for s in specs]
     tracks = []
@@ -82,9 +87,9 @@ def write_big(root: Path, n: int) -> None:
         (root / rel).write_bytes(seeds[seed][0])
         shutil.copytree(seeds[seed][1], root / anlz)
         row = bytearray(136)
-        for at, value in ((8, rb_stick.RATE), (16, len(seeds[seed][0])), (32, i % 24 + 1), (48, 320), (56, 9000 + 1000 * seed), (68, i % 40 + 1), (72, i)):
+        for at, value in ((8, rb_stick.RATE), (16, len(seeds[seed][0])), (32, i % 24 + 1), (48, 64), (56, 9000 + 1000 * seed), (68, i % 40 + 1), (72, i)):
             struct.pack_into("<I", row, at, value)
-        struct.pack_into("<H", row, 84, 20)
+        struct.pack_into("<H", row, 84, SECONDS)
         strings = {14: f"/{anlz}/ANLZ0000.DAT", 17: f"Track {i:05d}", 20: "/" + rel}
         for j in range(21):
             struct.pack_into("<H", row, 94 + 2 * j, len(row))
