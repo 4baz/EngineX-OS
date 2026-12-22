@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro | source | back | filter | usb | wait | drag
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -925,6 +925,32 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
+    // ---- drag: edit mode, a finger holds a history list or a playlist, its drive goes, the finger lifts ---------------------------
+    function dragSteps() {
+        const name = "USB-A", kinds = (onlyPages || "history,playlists").split(",")
+        add("drives come", 1500, function () {}, function () { return hasDrive(name) && hasDrive("USB-B") })
+        for (let i = 0; i < 6 * kinds.length; i++) {
+            const n = i, history = kinds[Math.floor(i / 6)] === "history", title = history ? "UIMK evening 2" : "UIMK Set", pulled = i % 3 !== 0
+            let x = 0, y = 0
+            const handle = function () { const c = craylist(); return c ? Array.prototype.find.call(c.children, function (k) { return k.objectName === "DragHandle" }) : null }
+            const report = function (when) { const h = handle(); say("DRAG|" + n + "|" + (history ? "history" : "playlists") + "|" + when + "|dragged=" + (h ? h.isDragged : "no handle") + "|payload=" + (h && h.payload ? "valid " + h.payload.valid : "none") + "|drive=" + drive()) }
+            add("drive", 1500, function () { listName = history ? "Browser_History" : "Browser_Craylists"; say("PAGE|drag|" + n); pickDrive(name) }, function () { return drive() === name })
+            add("list", 1300, function () { browse(history ? CollectionNameHistory : CollectionNameCraylist) })
+            add("edit", 700, function () { setState("/Client/Librarian/SongEditMode", true) })
+            add("hold", 60, function () { const t = textItem(title); if (!t) { say("MISS|" + title); y = 0; return } const p = t.mapToItem(area, t.width / 2, t.height / 2); x = p.x; y = p.y; press(area, x, y) })
+            for (let k = 0; k < 6; k++) add("move", 40, function () { if (y) { y += 14; move(area, x, y) } })
+            add("held", 1, function () { report("held"); if (shots && n % 6 < 2) shot("drag-" + n) })
+            if (pulled) add("pull", 700, function () { plugs("pull", name) })
+            add("before", 1, function () { report("before the finger lifts") })
+            add("lift", 1200, function () { say("ACT|drag|" + n + "|lift"); if (y) release(area, x, y) })
+            add("after", 300, function () { report("after"); setState("/Client/Librarian/SongEditMode", false) })
+            add("in", 300, function () { if (pulled) plugs("plug", name) }, function () { return hasDrive(name) })
+        }
+        qHome("drag end")
+        qAlive("drag end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -970,6 +996,7 @@ Item {
         if (!toured && mode === "filter") { toured = true; filterSteps(); return }
         if (!toured && mode === "usb") { toured = true; usbSteps(); return }
         if (!toured && mode === "wait") { toured = true; waitSteps(); return }
+        if (!toured && mode === "drag") { toured = true; dragSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
