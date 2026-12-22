@@ -95,14 +95,26 @@ struct time_point _ZNSt6chrono3_V212steady_clock3nowEv(void) {
     return (struct time_point){t.tv_sec * 1000000000ll + t.tv_nsec};
 }
 
+/* The request keeps Engine's stream handler in r5. */
 void _ZN6google8protobuf8internal14ArenaStringPtr7DestroyEv(void *self);
-void _ZN6google8protobuf8internal14ArenaStringPtr7DestroyEv(void *self) {
+__attribute__((naked)) void _ZN6google8protobuf8internal14ArenaStringPtr7DestroyEv(void *self) {
+    (void)self;
+    __asm__("mov r1, r5\n\tb late_start_destroy");
+}
+
+__attribute__((used)) void late_start_destroy(void *self, const unsigned char *handler);
+void late_start_destroy(void *self, const unsigned char *handler) {
     static void (*real)(void *);
     if (!real) *(void **)&real = dlsym(RTLD_NEXT, "_ZN6google8protobuf8internal14ArenaStringPtr7DestroyEv");
     real(self);
     if (starting && (uintptr_t)__builtin_return_address(0) == sent_ret) {
         starting = 0;
         if (late_ms) nanosleep(&(struct timespec){late_ms / 1000, late_ms % 1000 * 1000000}, NULL);
+        /* handler: write failed (+0x44), hold given up (+200); stream (+196): gRPC's count of what is outstanding */
+        const unsigned char *stream = *(unsigned char *const *)(handler + 196);
+        char line[128];
+        say(line, snprintf(line, sizeof line, "late-start: held %ld ms: write failed %d, let go %d, outstanding %d, call started %d\n",
+                           late_ms, handler[0x44], handler[200], *(const int *)(stream + 0x51c), stream[0x520]));
     }
 }
 
