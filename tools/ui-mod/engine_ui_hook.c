@@ -6332,7 +6332,10 @@ static void mic_fx_process(void *mixer, void *buffers) {
     const unsigned frames = *(const unsigned *)((const char *)buffers + 0x140);
     float *mem = __atomic_load_n(&mfx_memory, __ATOMIC_ACQUIRE);
     struct sc_mfx_params p = {__atomic_load_n(&mfx_type, __ATOMIC_RELAXED), 0.0f, 0.0f};
-    const unsigned rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED); // measured; 0 until known: the microphones pass
+    // The measured rate; while a measurement is unsure, the last confirmed one (this thread's own, as for the Bluetooth capture), so
+    // a tail is not cut off and replayed seconds later. 0 until first measured: the microphones pass.
+    unsigned rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+    if (!rate) rate = bt_render;
     if (!mem || !rate || !frames || frames > MFX_FRAMES) {
         micfx_next(mixer, buffers);
         return;

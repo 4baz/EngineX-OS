@@ -242,6 +242,72 @@ static void test_mic_input_return(void) {
     settings("mic_fx=off\n");
 }
 
+/* A rate that goes unsure for a moment (bt_render keeps the last confirmed one, cfx_render_rate reads 0) must not cut the tail off
+ * and bring it back later: the effect runs on at the last measured rate. Never measured stays as test_mic has it. */
+static void test_mic_rate_unsure(void) {
+    micfx_next = native;
+    aux_input_select = 0;
+    cfx_render_rate = 48000;
+    settings("mic_fx=echo\nmic_fx_amount=100\nmic_fx_beats=0.5\n"); /* 150 BPM file from test_mic: 0.2 s */
+    for (int b = 0; b < 8 * 48000 / N; b++) run(0, 0);
+    run(0.5f, 0);
+    bt_render = 48000;
+    cfx_render_rate = 0;
+    int first = -1;
+    for (int b = 1; b < 60; b++) { run(0, 0); if (first < 0 && loudest(0) > 0.2f) first = b; }
+    CHECK(first == 9600 / N, "the echo still comes back on time while the rate is unsure");
+    cfx_render_rate = 48000;
+    bt_render = 0;
+    settings("mic_fx=off\n");
+    for (int b = 0; b < 20 * 48000 / N; b++) run(0, 0);
+}
+
+/* 200 Hz into Mic 1; returns the largest step between two output samples over the blocks. */
+static float sine_steps(int blocks) {
+    static unsigned long at;
+    static float prev;
+    float worst = 0;
+    for (int b = 0; b < blocks; b++) {
+        float **io = block(0, 0);
+        for (int j = 0; j < N; j++, at++) samples[0x2c][j] = samples[0x2d][j] = 0.2f * sinf((float)(2 * M_PI * (double)(at % 240) / 240));
+        mic_fx_process(NULL, io);
+        for (int j = 0; j < N; j++) { worst = fmaxf(worst, fabsf(heard[0][j] - prev)); prev = heard[0][j]; }
+    }
+    return worst;
+}
+static void test_mic_amount_click(void) {
+    micfx_next = native;
+    cfx_render_rate = 48000;
+    settings("mic_fx=echo\nmic_fx_amount=50\nmic_fx_beats=0.5\n");
+    sine_steps(16 * 100);
+    float before = sine_steps(16 * 20 + 12); /* ends where the echo is at its peak at the next block's start */
+    settings("mic_fx=echo\nmic_fx_amount=100\nmic_fx_beats=0.5\n");
+    float turning = sine_steps(16 * 20), after = sine_steps(16 * 100);
+    printf("Mic FX Amount 50 -> 100: largest step %.4f while it turns, %.4f before, %.4f after\n", turning, before, after);
+    CHECK(turning < 1.3f * fmaxf(before, after), "turning Mic FX Amount adds no click to the echo");
+    settings("mic_fx=off\n");
+    for (int b = 0; b < 30 * 48000 / N; b++) run(0, 0);
+}
+
+/* A sample far over full scale (a runaway effect before it reaches infinity, which the sanitizer does catch) must not
+ * leave the EQ's filters broken: the Main output comes back. */
+static void test_eq_runaway(void) {
+    dsp_originals[DSP_MASTER] = (void *)fake_master;
+    master_rate = 96000;
+    master_in = 0.25f;
+    board("JC11\n");
+    settings("output_eq=1\noutput_eq_low=6\n");
+    master_dc(8, 0, 900);
+    master_in = 3e38f;
+    master_dc(8, 0, 2);
+    master_in = 0.25f;
+    float back = master_dc(8, 0, 900);
+    CHECK(fabsf(back / master_in - 1.9953f) < 0.01f, "Main plays again after a runaway block");
+    settings("output_eq=0\n");
+    master_dc(8, 0, 2000);
+    CHECK(master_dc(8, 0, 1) == master_in && !master_oeq[0].running, "and is bit-exact again with the EQ off");
+}
+
 #if defined(__arm__)
 static void test_site(const char *engine) { /* the real SC LIVE Engine's mixer site */
     FILE *f = fopen(engine, "rb");
@@ -291,6 +357,9 @@ int main(int argc, char **argv) {
     test_eq();
     test_mic_input_return();
     test_eq_headroom();
+    test_mic_rate_unsure();
+    test_mic_amount_click();
+    test_eq_runaway();
 #if defined(__arm__)
     if (argc > 1) test_site(argv[1]);
     else puts("no Engine given: site test skipped");
