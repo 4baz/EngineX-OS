@@ -15,7 +15,7 @@ mkdir -p "$W"
 trap 'rm -rf "$W/packs" "$W/packs.tar.gz" "$W/drives" "$W/suite" "$W/hook.so"' EXIT
 jobs=()
 python3 tools/ui-mod/build_packs.py --qrc "${ENGINEX_LAB:-$legacy_lab}/5.4.0/qrc" --out "$W/packs" > "$W/packs.log" 2>&1 & jobs+=($!)
-GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "$W/suite" ./cmd/enginex-suite > "$W/suite.log" 2>&1 & jobs+=($!)
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$W/suite" ./cmd/enginex-suite > "$W/suite.log" 2>&1 & jobs+=($!)
 (cd tools/ui-mod && OUT="$W/hook.so" sh build.sh) > "$W/hook.log" 2>&1 & jobs+=($!)
 for j in "${jobs[@]}"; do wait "$j" || { tail -n 20 "$W"/*.log; exit 1; }; done
 export UIMONKEY_PACKS=$W/packs UIMONKEY_SUITE=$W/suite UIMONKEY_HOOK=$W/hook.so STORM_DRIVES=$W/drives

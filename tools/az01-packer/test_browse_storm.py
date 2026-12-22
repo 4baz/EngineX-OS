@@ -103,6 +103,15 @@ class Reader(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         self.assertIn("2 x enginex " + late, text)
 
+    def test_a_freeze_on_an_overloaded_host_says_so(self):
+        for load, want in (("3.10", False), ("58.60", True)):
+            shutil.rmtree(self.arm)
+            self.arm.mkdir()
+            self.run_of(1, [self.BEGIN, act(1, ["back", 0]), "UIMK FREEZE|7000|x"])
+            (self.arm / "memory.tsv").write_text("seconds\trun\tkB\tload\n5\t1\t400000\t%s\n" % load)
+            rc, text = self.report()
+            self.assertEqual((rc, "load was up to" in text), (1, want), text)
+
     def test_memory_is_judged_on_long_runs_only(self):
         for rate, want in ((20000, 1), (500, 0)):
             shutil.rmtree(self.arm)

@@ -66,7 +66,7 @@ storm_probe() { # seed seconds [replay file]
 storm_run() { # Engine again and again until the time is up; after a crash its last actions alone, once for every kind of crash
     local end=$((SECONDS + ${UIMONKEY_SECONDS:-240})) begin=$SECONDS seed=${UIMONKEY_SEED:-1} n=0 kind=storm replay='' left engine rc why rss size old quiet now
     local -A seen=()
-    echo -e 'seconds\trun\tkB' > "$O/memory.tsv"
+    echo -e 'seconds\trun\tkB\tload' > "$O/memory.tsv"
     [ -z "${STORM_REPLAY:-}" ] || { kind=replay replay=$STORM_REPLAY; }
     while :; do
         left=$((end - SECONDS))
@@ -89,7 +89,7 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
         while kill -0 "$engine" 2> /dev/null; do
             sleep 1
             rss=$(awk '/^VmRSS/{print $2}' "$R/proc/$engine/status" 2> /dev/null || true)
-            [ -z "$rss" ] || printf '%s\t%s\t%s\n' "$((SECONDS - begin))" "$n" "$rss" >> "$O/memory.tsv"
+            [ -z "$rss" ] || printf '%s\t%s\t%s\t%s\n' "$((SECONDS - begin))" "$n" "$rss" "$(cut -d' ' -f1 /proc/loadavg)" >> "$O/memory.tsv"
             size=$(stat -c %s "$O/qt-$n.tsv" 2> /dev/null || echo 0)
             [ "$size" = "$old" ] || { old=$size quiet=$SECONDS; }
             if grep -aq 'UIMK DONE|' "$O/qt-$n.tsv" 2> /dev/null; then why=done

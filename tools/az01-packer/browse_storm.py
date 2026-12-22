@@ -128,11 +128,19 @@ def sign(arm, run):
     return ", ".join(parts)
 
 
+def busy(arm, run):
+    """How loaded the build host was during a run: on one that is far over its cores a frozen screen says little about Engine."""
+    p = Path(arm) / "memory.tsv"
+    rows = [r.split("\t") for r in p.read_text().splitlines()[1:]] if p.is_file() else []
+    load = max((float(r[3]) for r in rows if len(r) > 3 and r[1] == run["n"]), default=0)
+    return " (the host's load was up to %d: run it again on a quieter one)" % load if load > 16 else ""
+
+
 def growth(arm, run):
     """kB a minute over the second half of a long run, None when it is too short to tell."""
     p = Path(arm) / "memory.tsv"
     rows = [r.split("\t") for r in p.read_text().splitlines()[1:]] if p.is_file() else []
-    m = [(int(r[0]), int(r[2])) for r in rows if len(r) == 3 and r[1] == run["n"]]
+    m = [(int(r[0]), int(r[2])) for r in rows if len(r) >= 3 and r[1] == run["n"]]
     if len(m) < 2 or m[-1][0] - m[0][0] < 600:
         return None
     m = m[len(m) // 2:]
@@ -175,7 +183,7 @@ def report(roots, out=print):
                 for _, t in records:
                     f = t.split("|")
                     if f[0] == "FREEZE" and n:
-                        bad.append("the screen stood still for 5 s and more")
+                        bad.append("the screen stood still for 5 s and more" + busy(arm, r))
                     elif f[0] == "STUCK":
                         bad.append("a dialog that cannot be closed: " + "|".join(f[2:])[:160])
                     elif f[0] == "DEAD":
