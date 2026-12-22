@@ -486,6 +486,16 @@ class Cells:
             for s in self.specs["RBONE"]:
                 self.b.load(cell, s, cues=True)
 
+    # rekordbox 5 writes neither a OneLibrary nor a .2EX: every kind of file it takes, with the two older analysis files.
+    def rb5_volumes(self):
+        self.volume("RBFIVE", [rb_stick.Spec(f"rb5-{c}", c, bpm=120 + i, seconds=self.seconds, anlz=("DAT", "EXT")) for i, c in enumerate(rb_stick.CODECS)])
+
+    def rb5(self):
+        self.b.select("RBFIVE", len(rb_stick.CODECS))
+        for cell in ("rb5", "rb5-again"):
+            for s in self.specs["RBFIVE"]:
+                self.b.load(cell, s, cues=True)
+
     # Track Overview Style, with both of Engine's waveforms: each style's first loads are of tracks nothing has loaded yet.
     def overview_volumes(self):
         self.volume("RBOVER", [s for o in OVERVIEWS for w in ("denon", "rgb") for s in few(f"{o}-{w}", self.seconds)])
@@ -680,7 +690,7 @@ print(was)
 
 
 # True: part of the core
-GROUPS = {"core": True, "styles": True, "why": True, "slow": True, "onelib": True, "overview": False, "import": False, "old": False, "drives": False, "readonly": False}
+GROUPS = {"core": True, "styles": True, "why": True, "slow": True, "onelib": True, "rb5": False, "overview": False, "import": False, "old": False, "drives": False, "readonly": False}
 
 
 def main() -> int:
