@@ -44,9 +44,9 @@
     function aim(list, row) { // the finger is down on the row, 60 ms, not measured
         held = null
         if (!list || row < 0) return
-        const y = list.getRowYPosition(row)
-        if (!(y >= 0)) return
-        held = list.mapToItem(area, list.width * 0.4, y + list.rowHeight / 2)
+        const it = scan(list, function (o) { return o.objectName === "Browser_Collection_StackView_ViewDelegate" && o.rowIndex === row && o.height > 0 }, 4000)
+        if (!it) { say("NOITEM|" + lastAct + "|row " + row); return }
+        held = it.mapToItem(area, it.width * 0.4, it.height / 2)
         press(area, held.x, held.y)
     }
     function lift() { if (!held) { say("MISSED|" + lastAct); return false } release(area, held.x, held.y); return true }
@@ -71,6 +71,7 @@
             if (s.depth > depth) return !s.busy && s.currentItem.rowCount > 0
             return s.currentItem.currentRowIndex === row && (size < 0 || tracks().rowCount === size && !busyLists())
         })
+        add("chosen", 1, function () { const s = stackIn(view); if (s.depth === depth && s.currentItemTitle.indexOf(begins) !== 0) say("WRONGROW|" + begins + " is " + s.currentItemTitle) })
         if (!into) return
         add("down", 60, function () { const s = stackIn(view); if (s.depth === depth) aim(s.currentItem, row); else held = null })
         does(kind + ".in", function () { return stackIn(view).depth > depth ? false : lift() }, function () { const s = stackIn(view); return s.depth > depth && !s.busy && s.currentItem.rowCount > 0 })
@@ -128,9 +129,14 @@
         touchRow(cray, "Set " + crate + "-" + set, "folder", true)
         touchRow(cray, "Hour " + crate + "-" + set + "-" + hour, "playlist")
         let was = ""
-        add("focus", 200, function () { focusOn(FocusAreaTracklist); select(0) })
+        add("focus", 250, function () { focusOn(FocusAreaTracklist); select(0) })
         does("load", function () { was = song(2); setState("/Client/Librarian/LoadToDeck2", false); setState("/Client/Librarian/LoadToDeck2", true) }, function () { return song(2) !== was && loaded(2) })
-        add("browser again", 300, function () { setState("/GUI/ShowBrowseView", true) })
+        add("browser again", 300, function () {
+            const d = dialogs()
+            if (d.length) say("DIALOG|" + lastAct + "|" + describe(d[d.length - 1]))
+            setState("/GUI/CloseDialogs", true)
+            setState("/GUI/ShowBrowseView", true)
+        })
         encoder("scroll.encoder", 30, FocusAreaTracklist)
         flings("scroll.touch")
         does("trackinfo", function () { PlanckGUI.views.trackInfoViewController.openTrackInfoFromTrackList() }, null, 700)

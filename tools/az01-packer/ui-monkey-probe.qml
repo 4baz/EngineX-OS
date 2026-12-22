@@ -95,7 +95,7 @@ Item {
                 let ok = false
                 try { ok = !!probe.cond() } catch (e) { ok = false }
                 if (!ok && now < probe.condUntil) { probe.nextAt = now + probe.look; return }
-                if (!ok) probe.say("TIMEOUT|" + probe.condName)
+                if (!ok) probe.say("TIMEOUT|" + probe.condName + (probe.soakRounds ? "|" + probe.lastAct + "|" + JSON.stringify(probe.stormState()) : ""))
                 probe.cond = null
             }
             if (!probe.queue.length) { probe.more(); return }
