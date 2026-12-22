@@ -685,6 +685,26 @@ func cloneSession(s Session) Session {
 	return s
 }
 
+// Part is the list of one file of a recording split into several, from..to in seconds: times count from that file's own
+// 00:00, and the track already playing there comes first.
+func (s Session) Part(from, to float64) Session {
+	var playing, inside []Entry
+	for _, e := range s.Entries {
+		at := math.Round((e.OffsetSec-from)*10) / 10
+		switch {
+		case e.OffsetSec >= to:
+		case at < 0:
+			e.OffsetSec = 0
+			playing = []Entry{e}
+		default:
+			e.OffsetSec = at
+			inside = append(inside, e)
+		}
+	}
+	s.Entries = append(playing, inside...)
+	return s
+}
+
 func formatHMS(sec float64) string {
 	total := max(0, int(math.Round(sec)))
 	h := total / 3600

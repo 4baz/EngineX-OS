@@ -206,6 +206,37 @@ func TestRecorderSetSurvivesStreamSyncRestart(t *testing.T) {
 	}
 }
 
+// Engine splits a recording at its file limit (4 GB): each file gets the list of its own stretch.
+func TestRecorderSetOfASplitRecording(t *testing.T) {
+	media := t.TempDir()
+	dir := sessionsDir(t, media, "USB1")
+	s := recorderTestServer(t, media)
+	recorderPost(t, s, "/api/ui?autoTracklist=1")
+	d := startRecorderDeck(t, s, time.Now().Add(-time.Minute), filepath.Join(dir, "Session-0001.part1.wav"))
+	d.track("One", 1, 0, "")
+	d.track("Two", 2, 8, "")
+	d.track("Three", 1, 21.5, "")
+	for i, seconds := range []int{10, 10, 5} { // 1000 bytes a second, behind a chunk Engine may put before the sound
+		raw := []byte("RIFF\x00\x00\x00\x00WAVEJUNK\x03\x00\x00\x00abc\x00fmt \x10\x00\x00\x00\x01\x00\x02\x00\xfa\x00\x00\x00\xe8\x03\x00\x00\x04\x00\x10\x00data\x00\x00\x00\x00")
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("Long.part%d.wav", i+1)), append(raw, make([]byte, seconds*1000)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.save("Long")
+	for i, want := range []string{"00:00 DJ - One\n00:08 DJ - Two\n", "00:00 DJ - Two\n", "00:00 DJ - Two\n00:02 DJ - Three\n"} {
+		name := fmt.Sprintf("Long.part%d", i+1)
+		if got := readText(t, filepath.Join(dir, name+".mixcloud.txt")); got != want {
+			t.Errorf("%s:\n%swant\n%s", name, got, want)
+		}
+		if cue := readText(t, filepath.Join(dir, name+".cue")); !strings.Contains(cue, `FILE "`+name+`.wav" WAVE`) {
+			t.Errorf("%s:\n%s", name, cue)
+		}
+	}
+	if last, _ := s.TracklistManager().Latest(); len(last.Entries) != 3 || last.Entries[2].OffsetSec != 21.5 {
+		t.Fatalf("the console keeps the whole set: %+v", last.Entries)
+	}
+}
+
 // What ends without a saved WAV writes nothing on a drive, and the set stays in the console.
 func TestRecorderSetWithoutItsWAVStaysInTheConsole(t *testing.T) {
 	for _, c := range []struct {

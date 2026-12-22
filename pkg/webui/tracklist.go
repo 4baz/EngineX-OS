@@ -486,7 +486,10 @@ func (s *Server) handleTracklist(w http.ResponseWriter, r *http.Request) {
 				// The DJ's name for it, then the name Engine wrote it under. An Engine that went away (no recording named)
 				// leaves the latter.
 				if name := q.Get("name"); name != "" && filepath.Base(name) == name && done.AudioFile != "" {
-					wavs = append(wavs, filepath.Join(filepath.Dir(done.AudioFile), name+".wav"))
+					if !strings.HasSuffix(name, ".wav") { // as Engine does
+						name += ".wav"
+					}
+					wavs = append(wavs, filepath.Join(filepath.Dir(done.AudioFile), name))
 				}
 				wavs = append(wavs, done.AudioFile)
 			}
@@ -553,22 +556,19 @@ func (s *Server) writeMediaSessionSidecars(done tracklist.Session, wavs ...strin
 	if done.Mode != "recorder" || len(done.Entries) == 0 {
 		return
 	}
-	for _, p := range wavs {
-		wav, ok := stockRecordingPath(s.recordingRoot(), p)
-		if !ok {
+	for _, wav := range wavs {
+		parts := recordingParts(s.recordingRoot(), wav, done.StartedAt)
+		if len(parts) == 0 {
 			continue
 		}
-		// A WAV of the same name last written before this recording began is another one (FAT times are 2 s apart).
-		if info, err := os.Stat(wav); err != nil || info.ModTime().Before(done.StartedAt.Add(-5*time.Second)) {
-			continue
-		}
-		name := filepath.Base(wav)
-		if saved, ok := s.tracklistState().mgr.SetAudioFile(done.ID, name); ok {
+		if saved, ok := s.tracklistState().mgr.SetAudioFile(done.ID, filepath.Base(parts[0].path)); ok {
 			done = saved
-		} else {
-			done.AudioFile = name
 		}
-		_ = tracklist.WriteSidecars(done, filepath.Dir(wav), strings.TrimSuffix(name, filepath.Ext(name)), name)
+		for _, p := range parts {
+			part, name := done.Part(p.from, p.to), filepath.Base(p.path)
+			part.AudioFile = name
+			_ = tracklist.WriteSidecars(part, filepath.Dir(p.path), strings.TrimSuffix(name, filepath.Ext(name)), name)
+		}
 		return
 	}
 }
