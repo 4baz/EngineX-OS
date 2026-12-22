@@ -659,7 +659,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	if err != nil {
 		return "", redactURLError(err)
 	}
-	resp, err := p.httpClient().Do(req)
+	resp, err := mediaDo(p.httpClient(), req)
 	var dlErr error
 	if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
 		dlErr = checkNASMediaError(resp, "subsonic")
@@ -677,7 +677,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 		if err != nil {
 			return "", redactURLError(err)
 		}
-		resp, err = p.httpClient().Do(req)
+		resp, err = mediaDo(p.httpClient(), req)
 		if err != nil {
 			return "", fmt.Errorf("subsonic: stream failed: %w", redactURLError(err))
 		}
@@ -1233,7 +1233,7 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 	}
 	c := *p.httpClient()
 	c.Jar = nil
-	resp, err := c.Do(req)
+	resp, err := mediaDo(&c, req)
 	if err != nil {
 		return nil, redactURLError(err)
 	}
@@ -1256,7 +1256,7 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 	}
 	p.setWebDAVAuth(req)
 
-	resp, err := p.webdavHTTPClient(baseU).Do(req)
+	resp, err := mediaDo(p.webdavHTTPClient(baseU), req)
 	if errors.Is(err, ErrRedirectOffOrigin) && resp != nil {
 		resp, err = p.webdavSignedDownload(ctx, resp)
 	}
@@ -1572,7 +1572,7 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 	}
 	p.setPlexHeaders(req)
 
-	resp, err := p.httpClient().Do(req)
+	resp, err := mediaDo(p.httpClient(), req)
 	if err != nil {
 		return "", fmt.Errorf("plex: download %w", redactURLError(err))
 	}
