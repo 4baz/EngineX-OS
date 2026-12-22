@@ -136,6 +136,9 @@ type ScanOptions struct {
 	Receipts          []RenderReceipt
 	Now               time.Time
 	FallbackTrackMeta func(info StemFileInfo) (TrackMeta, bool)
+	// OnlyTracks, when set, limits the scan to the Stems files that can belong to these tracks of the library (#507):
+	// those named after their number or their origin number. Nil lists every file.
+	OnlyTracks []int64
 }
 
 // IsSafeStemFilename reports whether name is a single plain .stems filename
@@ -643,6 +646,23 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 	}
 
 	linked := LibraryDatabaseLinked(opts.LibraryRoot)
+	if len(opts.OnlyTracks) > 0 && !linked {
+		// A file resolves to a track only through the track's own number or its origin number. When the tracks' rows
+		// cannot be read, every file stays listed.
+		if l := loadTrackMetadataReadOnly(ctx, opts.LibraryRoot, opts.DriveRoot, opts.OnlyTracks); l != nil && !l.incomplete {
+			want := map[int64]bool{}
+			for _, id := range opts.OnlyTracks {
+				want[id] = true
+				if tm, ok := l.byID[id]; ok && tm.OriginTrackID > 0 {
+					want[tm.OriginTrackID] = true
+				}
+			}
+			onDisk = slices.DeleteFunc(onDisk, func(d diskStem) bool {
+				id, _, ok := ParseStemFilename(d.name)
+				return !ok || !want[id]
+			})
+		}
+	}
 	neededIDs := make([]int64, 0, len(onDisk))
 	for _, d := range onDisk {
 		if oid, _, ok := ParseStemFilename(d.name); ok && oid > 0 {

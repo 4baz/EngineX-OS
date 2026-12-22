@@ -322,6 +322,25 @@ func (s *Server) scanAllStemFiles(ctx context.Context) ([]stems.StemFileInfo, []
 // scanAllStemFilesStatus is scanAllStemFiles that also says whether a library could not be scanned at all (the third
 // result): its rows are then missing from the list, which a caller that caches the list must not take for "no Stems".
 func (s *Server) scanAllStemFilesStatus(ctx context.Context) ([]stems.StemFileInfo, []stemsLibrary, bool) {
+	return s.scanStemFiles(ctx, nil)
+}
+
+// stemsWanted names tracks to look up: lower-cased library UUID -> track numbers.
+type stemsWanted map[string][]int64
+
+func (w stemsWanted) add(uuid string, ids ...int64) {
+	uuid = strings.ToLower(strings.TrimSpace(uuid))
+	for _, id := range ids {
+		if uuid != "" && id > 0 && !slices.Contains(w[uuid], id) {
+			w[uuid] = append(w[uuid], id)
+		}
+	}
+}
+
+// scanStemFiles scans every listed library or, when want is not nil, only the wanted tracks of the libraries that hold
+// them (#507: with two large drives a full scan took 95 to 105 s for one track). The other libraries are still asked for
+// their database UUID, so that a copied stick is still recognized.
+func (s *Server) scanStemFiles(ctx context.Context, want stemsWanted) ([]stems.StemFileInfo, []stemsLibrary, bool) {
 	libs := s.stemsLibraries()
 	failed := false
 	receipts := stems.LoadRenderReceipts(s.stemsStateDir())
@@ -332,10 +351,15 @@ func (s *Server) scanAllStemFilesStatus(ctx context.Context) ([]stems.StemFileIn
 		libCopy := lib
 		// A twin without any Stems lists no row, yet the deck can resolve (UUID, track id) to it: count every mounted
 		// library by its own database UUID, not only those that listed a row.
-		if u := strings.ToLower(strings.TrimSpace(stems.ReadLibraryUUID(ctx, libCopy.LibRoot))); u != "" && !slices.Contains(libUUIDs[u], li) {
+		u := strings.ToLower(strings.TrimSpace(stems.ReadLibraryUUID(ctx, libCopy.LibRoot)))
+		if u != "" && !slices.Contains(libUUIDs[u], li) {
 			libUUIDs[u] = append(libUUIDs[u], li)
 		}
+		if want != nil && len(want[u]) == 0 {
+			continue
+		}
 		opts := stemsScanOptions(libCopy, fallbackMeta)
+		opts.OnlyTracks = want[u]
 		opts.Receipts = receipts
 		files, err := stems.ScanLibrary(ctx, opts)
 		if err != nil {
@@ -514,7 +538,11 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, fmt.Errorf("send 1 to %d items", maxStemsPostItems))
 		return
 	}
-	sc := s.stemsActionable(r.Context())
+	want := stemsWanted{}
+	for _, it := range body.Items {
+		want.add(it.LibraryUUID, it.TrackID)
+	}
+	sc := s.stemsActionable(r.Context(), want)
 	// Each item is judged and its audio file read before the list is locked: reading the files must not hold up the deck's polls.
 	type judged struct {
 		it     stemsPostItem
@@ -596,12 +624,12 @@ type stemsScan struct {
 	libs  []stemsLibrary
 }
 
-// stemsActionable scans every library and returns the tracks the Stems Manager may act on: one row per track, the same file the
+// stemsActionable looks the wanted tracks up and returns the ones the Stems Manager may act on: one row per track, the same file the
 // deck's labels and origins use (newestStemFiles), so with two Stems files of one track a request carries the newest file's
 // origin. Rows on a read-only drive, rows of a shared origin and rows whose audio file or drive cannot be checked are left out.
 // The POST, the hand-off to the deck and the deck's verify use it alike.
-func (s *Server) stemsActionable(ctx context.Context) stemsScan {
-	all, libs := s.scanAllStemFiles(ctx)
+func (s *Server) stemsActionable(ctx context.Context, want stemsWanted) stemsScan {
+	all, libs, _ := s.scanStemFiles(ctx, want)
 	blockReadOnlyStems(all, libs)
 	blockSharedOriginStems(all)
 	pins := s.stampStemRows(all, libs)
@@ -992,13 +1020,17 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st.deckPolled = now
 	st.expireRunning(now)
 	waiting := false
+	want := stemsWanted{}
 	for i := range st.reqs {
 		if st.reqs[i].Status == "running" {
 			st.mu.Unlock()
 			respond(w, map[string]any{"request": nil})
 			return
 		}
-		waiting = waiting || st.reqs[i].Status == "pending"
+		if q := st.reqs[i]; q.Status == "pending" {
+			waiting = true
+			want.add(q.LibraryUUID, q.TrackID, q.OriginTrackID)
+		}
 	}
 	scanned := st.seq
 	st.mu.Unlock()
@@ -1006,8 +1038,8 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]any{"request": nil})
 		return
 	}
-	// The scan reads every drive: it runs without the lock, and the list is looked at again afterwards.
-	sc := s.stemsActionable(r.Context())
+	// The scan reads the drives: it runs without the lock, and the list is looked at again afterwards.
+	sc := s.stemsActionable(r.Context(), want)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now = time.Now()
@@ -1055,7 +1087,9 @@ func (s *Server) stemsDeckPlayer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("invalid player request"))
 		return
 	}
-	sc := s.stemsActionable(r.Context())
+	want := stemsWanted{}
+	want.add(b.LibraryUUID, b.TrackID)
+	sc := s.stemsActionable(r.Context(), want)
 	key := stemsKey(b.LibraryUUID, b.TrackID)
 	pin, ok := sc.pins[key]
 	f := sc.known[key]
@@ -1100,8 +1134,10 @@ func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, require
 	if p == nil || !stems.IsSafeStemFilename(q.outputName) {
 		return stemsWhyChanged
 	}
+	want := stemsWanted{}
+	want.add(q.LibraryUUID, q.TrackID, q.OriginTrackID)
 	if !requireRemoved && q.Action != stemsActionRecalc {
-		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
+		return s.stemsHandOffProblem(q, s.stemsActionable(ctx, want))
 	}
 	libs := s.stemsLibraries()
 	lib, ok := stemsLibraryOf(libs, p.LibraryRoot)
@@ -1119,7 +1155,7 @@ func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, require
 		if requireRemoved {
 			return "still_present"
 		}
-		return s.stemsHandOffProblem(q, s.stemsActionable(ctx))
+		return s.stemsHandOffProblem(q, s.stemsActionable(ctx, want))
 	} else if !os.IsNotExist(err) {
 		return stemsWhyChanged
 	}
