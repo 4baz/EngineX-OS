@@ -22706,6 +22706,10 @@ def edits(dev: bool):
     # scLists is changed in place: the rows' childModel bindings read it, and a change must not run them again.
     # A model index is a bare pointer too (Files: currentModelIndex points into the list's model, and stock applies it 100 ms
     # late), so the models of a list that is given up live five seconds longer; only a row's replaced model goes at once.
+    # A row Engine asks for while a list slides waits for the end of the slide. Its plain index still says "valid" after its
+    # drive has gone, and Engine does not survive it. The breadcrumb's models keep theirs as a persistent index, which turns
+    # into "no row" then, so the request waits in one of those (scHold). An index that means "no row" from the start (the
+    # header) passes as in stock.
     def _breadcrumb_lifecycle_edits(i):
         clear_body = (
             f"{i*5}const prevModels = contentView.childModels\n"
@@ -22718,6 +22722,18 @@ def edits(dev: bool):
             (f"{i}function deepSelectRememberedLocation(",
              f"{i}property var scChildModelsSeq: ({{ n: 0 }})\n"
              f"{i}property var scLists: ({{ all: [] }})\n\n"
+             f"{i}Component {{\n"
+             f"{i*2}id: scWaitingRow\n"
+             f"{i*2}HierarchyFilterModel {{ readonly property bool scHeld: true }}\n"
+             f"{i}}}\n\n"
+             f"{i}function scHold(at) {{\n"
+             f"{i*2}return at && at.valid ? scWaitingRow.createObject(stackView, {{ sourceModel: at.model, sourceParentIndex: at }}) : at\n"
+             f"{i}}}\n\n"
+             f"{i}function scQueueRow(at) {{\n"
+             f"{i*2}const old = queuedSelectionInfo.index\n"
+             f"{i*2}queuedSelectionInfo.index = scHold(at)\n"
+             f"{i*2}if (old && old.scHeld) old.destroy()\n"
+             f"{i}}}\n\n"
              f"{i}function scNotifyChildModels(cv) {{\n"
              f"{i*2}if (!cv) return\n"
              f"{i*2}scChildModelsSeq.n = (scChildModelsSeq.n + 1) % 1000000000\n"
@@ -22755,6 +22771,18 @@ def edits(dev: bool):
              f"{i*2}for (const it of scLists.all.slice().reverse()) scDetachItem(it)\n"
              f"{i}}}\n\n"
              f"{i}function deepSelectRememberedLocation("),
+            (f"{i*3}queuedSelectionInfo.index = modelIndex\n",
+             f"{i*3}scQueueRow(modelIndex)\n"),
+            (f"{i*3}if (queuedSelectionInfo.index !== null) {{\n"
+             f"{i*4}selectIndexInDelegate(\n"
+             f"{i*5}queuedSelectionInfo.index,\n",
+             f"{i*3}if (queuedSelectionInfo.index !== null) {{\n"
+             f"{i*4}const scHeld = !!queuedSelectionInfo.index && !!queuedSelectionInfo.index.scHeld\n"
+             f"{i*4}const scRow = scHeld ? queuedSelectionInfo.index.sourceParentIndex : queuedSelectionInfo.index\n"
+             f"{i*4}if (!scHeld || scRow && scRow.valid) selectIndexInDelegate(\n"
+             f"{i*5}scRow,\n"),
+            (f"{i*4}queuedSelectionInfo.index = null\n",
+             f"{i*4}scQueueRow(null)\n"),
             (f"{i*4}let childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
              f"{i*4}let childModel = createChildModelComponent(stackView, currentItem.model, index.row)\n"),
             (f"{i*5}var childModel = createChildModelComponent(currentItem, currentItem.model, index.row)\n",
@@ -24260,7 +24288,7 @@ def legacy_qml_fixes():
             "						contentView.currentRowIndex = index\n					}\n					breadcrumbView.push()\n				}\n",
             "						contentView.currentRowIndex = index\n					}\n					breadcrumbView.push()\n"
             "					Qt.callLater(function() {\n"
-            "						if(!breadcrumbView.visible || !breadcrumbView.isCurrentFocusArea || root.dialogOpen || root.messageBoxOpen) return\n"
+            "						if(!breadcrumbView || !breadcrumbView.visible || !breadcrumbView.isCurrentFocusArea || root.dialogOpen || root.messageBoxOpen) return // the list may be gone by now\n"
             f"						const item = planckQuickView.activeFocusItem\n"
             "						if(item && item.inputMethodHints !== undefined) return\n"
             "						breadcrumbView.forceActiveFocus()\n"
