@@ -2,7 +2,7 @@
  * and who asked for it. For growth that ui-monkey-census.c cannot name, because it is no QObject.
  *
  * Preloaded, it counts every block of malloc's by its usable size. At each count of the census:
- *   b <label> <size> <live blocks> <live kB>                     sizes with 256 kB and more
+ *   b <label> <size, the step's lower end> <live blocks> <live kB>                     sizes with 256 kB and more
  * STORM_SOAK_HEAP=<from>-<to> also keeps the callers of live blocks of these sizes:
  *   w <label> <live blocks> <live kB> <module+offset < module+offset < ...>
  *   <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o heap.so ui-monkey-heap.c -ldl -lpthread */
@@ -29,6 +29,8 @@ static unsigned bucket(size_t n) {
     unsigned i = FINE + (top - 12) * STEPS + (unsigned)((n >> (top - 4)) & 15);
     return i < BUCKETS ? i : BUCKETS - 1;
 }
+
+static size_t floor_of(unsigned i) { return i < FINE ? i * 8u : (size_t)(16 + (i - FINE) % STEPS) << ((i - FINE) / STEPS + 8); }
 
 /* ---- the callers of one range of sizes ---- */
 enum { DEPTH = 22, STACKS = 1 << 15, LIVE = 1 << 19 };
@@ -148,7 +150,7 @@ void uimk_heap(FILE *out, const char *label);
 void uimk_heap(FILE *out, const char *label) {
     for (unsigned i = 0; i < BUCKETS; i++) {
         int64_t n = __atomic_load_n(&blocks[i], __ATOMIC_RELAXED), all = __atomic_load_n(&bytes[i], __ATOMIC_RELAXED);
-        if (all >= 256 * 1024 && n > 0) fprintf(out, "b\t%s\t%lld\t%lld\t%lld\n", label, (long long)(all / n), (long long)n, (long long)(all / 1024));
+        if (all >= 256 * 1024 && n > 0) fprintf(out, "b\t%s\t%lld\t%lld\t%lld\n", label, (long long)floor_of(i), (long long)n, (long long)(all / 1024));
     }
     if (!to || !stacks) return;
     pthread_mutex_lock(&mu);
