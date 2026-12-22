@@ -20,6 +20,7 @@
 #   TIDAL_DRIVER=<file>   another scenario in the same sandbox (preview-sound-sandbox.sh)
 #   TIDAL_STICK=<image>   a FAT32 image (Engine refuses an ext4 drive) to plug in as STICK (each board gets its own copy); TIDAL_STICK_BPS=<bytes/s> caps what Engine and stream-sync read from it together
 #   TIDAL_STOCK=1         stock's own screens: the pack holds nothing but the probe; TIDAL_SETTINGS=<lines> goes into settings.conf
+#   TIDAL_MEDIA_DELAY=<s> the stand-in's media host answers this late
 # On a 64-bit board the deck's signed Stems processor (on its /content partition) is not in any image: the suite's own stands in for it.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

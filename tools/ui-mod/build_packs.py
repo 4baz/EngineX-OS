@@ -17769,7 +17769,9 @@ def edits(dev: bool):
                 "        if (row.isSelectedRow) {\n            previewController.togglePreview()\n        }\n    }\n",
                 "        if (row.isSelectedRow) scToggle()\n    }\n\n"
                 "    property var scRead: null // the request that brings the track into memory\n"
+                "    property real scAsked: 0\n"
                 "    property real scDeafUntil: 0\n"
+                "    onIsListeningChanged: if (isListening && Date.now() - scAsked > 300) scDeafUntil = Date.now() + 300\n"
                 "    readonly property bool scWanted: visible && row.isCurrentRow && row.isSelectedRow && !trackList.songEditMode\n"
                 "    onScWantedChanged: if (!scWanted) scForget()\n"
                 "    Component.onDestruction: scForget()\n"
@@ -17790,9 +17792,15 @@ def edits(dev: bool):
                 "    }\n"
                 "    function scToggle() {\n"
                 "        if (scRead) return // on its way: a second tap is an impatient one, not a stop\n"
-                "        const file = scFile(), asked = Date.now()\n"
-                "        if (asked < scDeafUntil) return // so is one that lands just as a long awaited sound begins\n"
-                "        if (!file || previewController.currentPath) {\n"
+                "        const file = scFile(), now = Date.now()\n"
+                "        if (now < scDeafUntil) return // so is one that lands just as a long awaited sound begins\n"
+                "        if (previewController.currentPath) {\n"
+                "            // a track of a streaming service or another player: Engine names it at once and fetches it\n"
+                "            if (previewController.isPlaying || now - scAsked > 15000) previewController.togglePreview()\n"
+                "            return\n"
+                "        }\n"
+                "        scAsked = now\n"
+                "        if (!file) {\n"
                 "            previewController.togglePreview()\n"
                 "            return\n"
                 "        }\n"
@@ -17803,14 +17811,13 @@ def edits(dev: bool):
                 "            scRead = null\n"
                 "            if (!scWanted || scFile() !== file || previewController.currentPath) return\n"
                 "            previewController.togglePreview()\n"
-                "            if (Date.now() - asked > 300) scDeafUntil = Date.now() + 300\n"
                 "        }\n"
                 "        x.open(\"POST\", \"http://127.0.0.1:8080/v1/enginex/preview/read\")\n"
                 "        x.setRequestHeader(\"Content-Type\", \"application/json\")\n"
                 "        x.send(JSON.stringify({ path: file }))\n"
                 "    }\n",
             ),
-            ("        color: isListening ? Style.active01Color", "        color: isListening || scRead ? Style.active01Color"),
+            ("        color: isListening ? Style.active01Color", "        color: isListening || scRead || row.isCurrentRow && previewController.currentPath ? Style.active01Color"),
         ],
         # Stock PerformanceViewNoLibraryState swapped right/left relative to the
         # other four PerformanceView*State files (BrowseEncoderJoystick buttons).

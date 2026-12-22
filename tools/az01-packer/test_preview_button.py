@@ -34,15 +34,18 @@ const rows = ['a.mp3', 'b.mp3'].map((n, index) => ({ index, absolutePath: 'file:
 const trackList = { songEditMode: false, stopPreviewingOnOverlayChanged: true, visible: true };
 // Engine: stop clears the path at once; toggle stops the track that previews, or opens the selected one on this very thread.
 const previewController = {
-    currentPath: '', get isPlaying() { return this.currentPath !== '' },
-    stopPreview() { if (this.currentPath) heard.push(['stop', now]); this.currentPath = '' },
+    currentPath: '', coming: false, get isPlaying() { return this.currentPath !== '' && !this.coming },
+    stopPreview() { if (this.currentPath) heard.push(['stop', now]); this.currentPath = ''; this.coming = false },
     togglePreview() {
         const r = rows.find(r => r.isCurrentRow), p = r.absolutePath.replace('file://', '');
         if (this.currentPath === p) return this.stopPreview();
         starts++;
+        if (!p.startsWith('/')) { this.currentPath = p; this.coming = true; return } // fetched meanwhile, heard later
         if (!inMemory.has(p)) { now += slow; frozen += slow; inMemory.add(p) }
         this.currentPath = p; heard.push([p, now]);
+        for (const b of buttons) b.listening();
     },
+    arrives() { this.coming = false; heard.push([this.currentPath, now]); for (const b of buttons) b.listening() },
 };
 const trackListView = { set currentRowIndex(i) {
     if (rows[i].isCurrentRow) return;
@@ -51,11 +54,12 @@ const trackListView = { set currentRowIndex(i) {
     for (const b of buttons) b.changed();
 } };
 function button(row) {
-    let scRead = null, scDeafUntil = 0;
+    let scRead = null, scDeafUntil = 0, scAsked = 0;
+    const isListening = () => previewController.isPlaying && row.isCurrentRow;
     const visible = true;
     @FUNCTIONS@
     const scWanted = () => row.isCurrentRow && row.isSelectedRow && !trackList.songEditMode;
-    return { pressed, changed() { if (typeof scForget === 'function' && !scWanted()) scForget() }, forget() { if (typeof scForget === 'function') scForget() } };
+    return { pressed, listening() { @LISTENING@ }, changed() { if (typeof scForget === 'function' && !scWanted()) scForget() }, forget() { if (typeof scForget === 'function') scForget() } };
 }
 const buttons = rows.map(button);
 const tap = i => buttons[i].pressed();
@@ -86,7 +90,9 @@ class PreviewButtonTest(unittest.TestCase):
             cls.ours = ours.read_text(encoding="utf-8") if ours.is_file() else cls.stock
 
     def run_js(self, text, steps):
-        r = subprocess.run(["node", "-"], input=MODEL.replace("@FUNCTIONS@", functions(text)) + steps, capture_output=True, text=True)
+        on = re.search(r"^    onIsListeningChanged: (.*)$", text, re.M)
+        model = MODEL.replace("@FUNCTIONS@", functions(text)).replace("@LISTENING@", on.group(1).replace("isListening", "isListening()") if on else "")
+        r = subprocess.run(["node", "-"], input=model + steps, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-1500:])
 
     IMPATIENT = """
@@ -142,6 +148,21 @@ class PreviewButtonTest(unittest.TestCase):
             online = true; rows[1].absolutePath = 'streaming://TIDAL/Track/1'; tap(1); assert.equal(starts, 2); assert.equal(sent.length, 0);
         """)
 
+    FETCHED = """
+        rows[0].absolutePath = 'net://player/track.mp3'; tap(0); now += 900; tap(0); now += 600;
+        assert.equal(previewController.currentPath, 'net://player/track.mp3', 'given up while it is fetched');
+    """
+
+    def test_a_second_tap_while_a_service_or_another_player_sends_the_track_does_not_stop_it(self):
+        with self.assertRaisesRegex(AssertionError, "given up while it is fetched"):
+            self.run_js(self.stock, self.FETCHED)
+        self.run_js(self.ours, self.FETCHED + """
+            previewController.arrives(); now += 100; tap(0); assert.equal(previewController.isPlaying, true);
+            now += 1000; tap(0); assert.equal(previewController.currentPath, '', 'once it is heard a tap stops it');
+            tap(0); now += 16000; tap(0); assert.equal(previewController.currentPath, '', 'one that never comes can be given up');
+            tap(0); tap(1); assert.equal(previewController.currentPath, ''); read(); assert.equal(previewController.currentPath, '/media/STICK/b.mp3');
+        """)
+
     def test_names_with_signs_reach_the_reader(self):
         self.run_js(self.ours, """
             rows[0].absolutePath = 'file:///media/STICK/100%25%20%C3%A9.mp3'; tap(0); assert.equal(sent[0].body.path, '/media/STICK/100% \\u00e9.mp3');
@@ -149,7 +170,7 @@ class PreviewButtonTest(unittest.TestCase):
         """)
 
     def test_the_headphones_light_up_at_once(self):
-        self.assertIn("color: isListening || scRead ? Style.active01Color", self.ours)
+        self.assertIn("color: isListening || scRead || row.isCurrentRow && previewController.currentPath ? Style.active01Color", self.ours)
         self.assertTrue(self.ours.startswith("import QtQuick 2.12\n"), "with 2.0 Engine refuses Connections.enabled and starts without a screen")
         for line in ("onScWantedChanged: if (!scWanted) scForget()", "function onCurrentOverlayChanged() { scForget() }", "Component.onDestruction: scForget()",
                      "readonly property bool scWanted: visible && row.isCurrentRow && row.isSelectedRow && !trackList.songEditMode"):

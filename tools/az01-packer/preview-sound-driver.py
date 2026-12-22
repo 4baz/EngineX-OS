@@ -157,7 +157,8 @@ def show(*titles):
         for i in range(12):
             if js(WHOLE % json.dumps(t)):
                 break
-            js("(list().positionViewAtIndex(%d), 1)" % (i % 5 * 3))
+            at = js("(row(%s) || { index: -1 }).index" % json.dumps(t))  # cut off by an edge, or not on screen
+            js("(list().positionViewAtIndex(%d), 1)" % (max(0, at - 2) if at >= 0 else i % 5 * 3))
             time.sleep(0.3)
     return all(js(WHOLE % json.dumps(t)) for t in titles)
 
@@ -198,6 +199,18 @@ def impatient(title, way="cover"):
     time.sleep(max(0.0, t / 1000 + 0.7 - time.time()))
     tap(title, way)
     return t
+
+
+def open_tidal():
+    """The stand-in's playlist of tidal-stems-sandbox.sh."""
+    js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, 1)")
+    js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryStreaming, 1)")
+    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = CollectionNameStreamingPlaylists, 1)")
+    js("root.scOpen('tidal')")
+    until(lambda: js("pack()"), lambda v: v["scope"] == "tidal" and not v["pending"] and v["provider"].upper() == "TIDAL", 20)
+    clear()
+    until(lambda: js("tapText('Mock Set')"), lambda v: v == "tapped", 15)
+    return until(lambda: js("rows()"), lambda v: any(r["song"] == "Plain Track" for r in v["rows"]), 10)
 
 
 preview_pairs = None
@@ -367,7 +380,8 @@ def main():
         return 0
     until(lambda: http("/agent/state")["up"], bool, 120, 0.5)
     clear()
-    print([r["song"] for r in open_stick()["rows"]])
+    streamed = bool(os.environ.get("TIDAL_MEDIA_DELAY"))
+    print([r["song"] for r in (open_tidal() if streamed else open_stick())["rows"]])
     js(WATCH)
     sound = Sound(a.root + "/tmp/play.bin")
     if a.cases and a.cases[0] == "py":  # a scenario from a file, for looking around
