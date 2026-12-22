@@ -49,7 +49,7 @@ def established(s):
 
 def cut(s, how, on):
     """refuse: unit s answers its Link port with a reset. silent: nothing to or from it arrives, and nobody is told.
-    stopped: its Engine is frozen, so its listener still accepts and never answers."""
+    stopped: its Engine is frozen, so its listener still accepts and never answers (TCP does, so no call fails)."""
     if how == "stopped":
         pid = cld.engine_pid(s)
         if pid:
@@ -185,9 +185,10 @@ def main():
                 if not hook:
                     continue
                 r = run(src, name, hook, how, args.late_ms, args.seconds, not args.plain_heap)
-                if name == "after" and (r["died"] or r["order"] != ["hook"] or not r["starts"] or r["ended before its read"]):
+                fails = how != "stopped"  # calls fail and the stream is opened again and again
+                if name == "after" and (r["died"] or r["order"] != ["hook"] or r["ended before its read"] or (fails and not r["starts"])):
                     bad.append(r["variant"])
-                if name == "before" and args.late_ms and not (r["ended before its read"] if args.plain_heap else r["died"]):
+                if name == "before" and fails and args.late_ms and not (r["ended before its read"] if args.plain_heap else r["died"]):
                     bad.append(r["variant"])
     finally:
         if not args.keep:
