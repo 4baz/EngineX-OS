@@ -140,12 +140,12 @@ func (s *Server) prepareCopyUSB(in copyControl) error {
 	s.uiMu.Lock()
 	snap, err := s.copySnapshot(before, false)
 	if err == nil {
+		// What the selected view keeps of the copied settings changes too (the running Engine autosaves it), so
+		// Undo needs views.json even when no view is copied.
 		var planned []byte
-		if len(views) > 0 {
-			var next uiSettings
-			if next, _, err = copyUIMerge(s.loadUI(), bundle.UI, imagePrefix(deviceCompatible())); err == nil {
-				planned, err = s.planCopyViewsLocked(next, bundle.UI, views)
-			}
+		var next uiSettings
+		if next, _, err = copyUIMerge(s.loadUI(), bundle.UI, imagePrefix(deviceCompatible())); err == nil {
+			planned, err = s.planCopyViewsLocked(next, bundle.UI, views)
 		}
 		if err == nil {
 			err = s.snapshotCopyExtras(&snap, planned, midi)
