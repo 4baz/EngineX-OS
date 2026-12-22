@@ -24,13 +24,15 @@
     readonly property Component scCopyExtrasBox: scCopyExtrasChecks
     Component {
         id: scCopyExtrasChecks
-        Column {
-            spacing: 8
+        Row { // side by side: the summary above already takes most of the screen
+            spacing: 48
             visible: root.scCopyViewsFound > 0 || root.scCopyMidiFound > 0
             CheckBox {
                 objectName: "EngineX_CopyViews"
                 visible: root.scCopyViewsFound > 0
                 height: 56
+                indicator.width: 32
+                indicator.height: 32
                 text: root.scT("Saved views")
                 font: Style.fontH2
                 checked: root.scCopyViews
@@ -47,6 +49,8 @@
                 objectName: "EngineX_CopyMidi"
                 visible: root.scCopyMidiFound > 0
                 height: 56
+                indicator.width: 32
+                indicator.height: 32
                 text: root.scT("MIDI mappings")
                 font: Style.fontH2
                 checked: root.scCopyMidi
