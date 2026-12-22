@@ -2,7 +2,7 @@
  *
  * Preloaded, it notes every QObject from its constructor to its destructor, and answers two lines of the probe (ui-monkey-log.c
  * hands every "UIMK MARK|..." over on the thread that said it, which is the GUI thread):
- *   MARK|t|<text>   t <wall us> <CPU us of the GUI thread> <CPU us of Engine> <collector us so far> <text>
+ *   MARK|t|<text>   t <wall us> <CPU us of the GUI thread> <CPU us of Engine> <collector us so far> <objects made so far> <text>
  *   MARK|c|<text>   one line "c" with the address space, the locked and the resident memory, malloc's own figures, live objects and
  *                   connections; "k" lines: live objects by class and parent's class; "s" lines: the senders with the most
  *                   connections, "e" the objects with the most QML handlers and bindings on their signals.
@@ -22,13 +22,14 @@
 /* ---- the live objects: open addressing, linear probing, no tombstones ---- */
 #define SLOTS (1u << 20)
 static uintptr_t *live;
-static uint32_t live_n;
+static uint32_t live_n, made_n;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *out;
 
 static uint32_t home(uintptr_t a) { return (uint32_t)((a >> 3) * 2654435761u) & (SLOTS - 1); }
 static void born(uintptr_t a) {
     pthread_mutex_lock(&mu);
+    made_n++;
     if (!live) live = calloc(SLOTS, sizeof *live);
     if (live && live_n < SLOTS / 2) {
         uint32_t i = home(a);
@@ -193,7 +194,7 @@ void uimk_mark(const char *text) {
     if (!out || strlen(text) < 2) return;
     if (text[0] == 'c') census(text + 2);
     else
-        fprintf(out, "t\t%llu\t%llu\t%llu\t%llu\t%s\n", (unsigned long long)us(CLOCK_MONOTONIC), (unsigned long long)us(CLOCK_THREAD_CPUTIME_ID),
-                (unsigned long long)us(CLOCK_PROCESS_CPUTIME_ID), (unsigned long long)__atomic_load_n(&gc_us, __ATOMIC_RELAXED), text + 2);
+        fprintf(out, "t\t%llu\t%llu\t%llu\t%llu\t%u\t%s\n", (unsigned long long)us(CLOCK_MONOTONIC), (unsigned long long)us(CLOCK_THREAD_CPUTIME_ID),
+                (unsigned long long)us(CLOCK_PROCESS_CPUTIME_ID), (unsigned long long)__atomic_load_n(&gc_us, __ATOMIC_RELAXED), __atomic_load_n(&made_n, __ATOMIC_RELAXED), text + 2);
     fflush(out);
 }

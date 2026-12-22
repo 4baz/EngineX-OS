@@ -5,7 +5,9 @@ storm_build() { # outside the sandbox: the library that finds dead objects, the 
     $cc $flags -fno-omit-frame-pointer -o "$W/poison.so" "$storm_here/qobject-poison.c" -ldl -lpthread
     $cc $flags -o "$W/census.so" "$storm_here/ui-monkey-census.c" -ldl -lpthread
     local d=${STORM_DRIVES:-$W/drives}
-    if [ ! -f "$d/ready" ]; then
+    if [ ! -f "$d/ready" ]; then # two runs may make them at the same time, each its own; the first one is kept
+        local made=$d
+        d=$d.$$
         rm -rf "$d.part"
         mkdir -p "$d.part/BIG" "$d.part/RB" "$d.part/SMALL"
         # The stock Demo library gives the schema: Engine's own, whatever version the image is.
@@ -19,7 +21,8 @@ storm_build() { # outside the sandbox: the library that finds dead objects, the 
             rm -rf "${d:?}.part/$n"
         done
         : > "$d.part/ready"
-        [ -e "$d" ] && rm -rf "$d.part" || mv "$d.part" "$d"
+        if [ -e "$made/ready" ]; then rm -rf "$d.part"; else mv -T "$d.part" "$made"; fi
+        d=$made
     fi
     [ "$d" = "$W/drives" ] || ln -sfn "$d" "$W/drives"
 }

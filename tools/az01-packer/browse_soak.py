@@ -3,7 +3,7 @@
 
     browse_soak.py <run directory> ...    several next to each other: the same evening with different packs
 
-Per thing the DJ does: ms until the result stands, and ms of the GUI thread's CPU for all of it, at the start (rounds 2 to 5) and
+Per thing the DJ does: ms until the result stands, ms of the GUI thread's CPU for all of it, and objects made, at the start (rounds 2 to 5) and
 at the end (as many rounds), with the slope over the second half in ms per 100 rounds. Then the collector's pause, memory and what is alive.
 """
 import re
@@ -19,24 +19,24 @@ def slope(points):
 
 
 def read(directory):
-    """(things {kind: [(round, stands ms, cpu ms, collector ms)]}, counts [(label, {figure: n}, {class: n}, {sender: n}, {object: n})], pauses [(s, ms)])"""
+    """(things {kind: [(round, stands ms, cpu ms, collector ms, objects made)]}, counts [(label, {figure: n}, {class: n}, {sender: n}, {object: n})], pauses [(s, ms)])"""
     things, counts, pauses, began, stood, n = {}, [], [], {}, {}, 0
     marks = sorted(Path(directory).rglob("marks-*.tsv"))
     zero = None
     for line in marks[0].read_text(errors="replace").splitlines() if marks else []:
         f = line.split("\t")
-        if f[0] == "t" and len(f) == 6:
-            what, kind, _ = f[5].split("|", 2)
-            wall, cpu, gc = int(f[1]), int(f[2]), int(f[4])
+        if f[0] == "t" and len(f) == 7:
+            what, kind, _ = f[6].split("|", 2)
+            wall, cpu, gc, made = int(f[1]), int(f[2]), int(f[4]), int(f[5])
             zero = zero or wall
             if what == "b":
                 n += kind == "rest.closed"
-                began[kind] = (wall, cpu, gc)
+                began[kind] = (wall, cpu, gc, made)
             elif what == "s":
                 stood[kind] = wall
             elif kind in began and kind in stood:
                 b = began.pop(kind)
-                things.setdefault(kind, []).append((n, (stood[kind] - b[0]) / 1000, (cpu - b[1]) / 1000, (gc - b[2]) / 1000))
+                things.setdefault(kind, []).append((n, (stood[kind] - b[0]) / 1000, (cpu - b[1]) / 1000, (gc - b[2]) / 1000, made - b[3]))
         elif f[0] == "g":
             pauses.append((int(f[1]), int(f[2]) / 1000))
         elif f[0] == "c":
@@ -61,11 +61,10 @@ def report(directories, out=print):
     for d, things, counts, pauses in runs:
         rounds = max([r[0] for v in things.values() for r in v] or [0])
         out("== %s: %d rounds, %d things" % (d, rounds, sum(map(len, things.values()))))
-        out("%-16s %5s | %8s %8s %9s | %8s %8s %9s" % ("thing", "n", "ms start", "ms end", "/100", "cpu start", "cpu end", "/100"))
+        out("%-16s %5s | %8s %8s %9s | %8s %8s %9s | %8s %8s %9s" % ("thing", "n", "ms start", "ms end", "/100", "cpu start", "cpu end", "/100", "made", "end", "/100"))
         for kind, rows in things.items():
-            a, b = ends(rows, 1), ends(rows, 2)
-            out("%-16s %5d | %8.0f %8.0f %+9.0f | %8.1f %8.1f %+9.1f" % (kind, len(rows), *a, *b))
-        for name, c in (("all, a round", 2), ("collector", 3)):
+            out("%-16s %5d | %8.0f %8.0f %+9.0f | %8.1f %8.1f %+9.1f | %8.0f %8.0f %+9.0f" % (kind, len(rows), *ends(rows, 1), *ends(rows, 2), *ends(rows, 4)))
+        for name, c in (("all, a round", 2), ("collector", 3), ("objects made", 4)):
             total = {}
             for kind, rows in things.items():
                 if kind != "gc":
