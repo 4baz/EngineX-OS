@@ -10373,6 +10373,28 @@ for (let i = 0; i < 20; i++) { const r = requests[requests.length - 1]; if (r.fi
 assert.ok(requests.length <= 8, requests.length + ' requests');
 """)
 
+    def test_a_paused_copy_that_engine_moved_goes_back(self):
+        # Engine 5.4.0 on the bench: a SetSongPosition of the value it was given last is ignored; after a grid edit the
+        # paused copy stayed 4.7 s beside its source, with the same seek sent every second.
+        ShadowIdentityTest.js(self, ShadowIdentityTest.ENGINE + r"""
+root.scPausedShadowFollow = globalThis.scPausedShadowFollow = true;
+globalThis.scShadowFeed = root.scShadowFeed = () => {}; // the line for the hook
+let last = 0, moves = 0; const stock = scTr;
+const position = {get value() { return last }, set value(v) { const f = Math.fround(v); if (f === last) return; last = f; moves++; eng.pos = f * lib[A].lenMs }};
+globalThis.scTr = root.scTr = path => path === '/Engine/Deck2/Track/SetSongPosition' ? position : stock(path);
+const e = src(A, {positionMs: 64000});
+scShadowApply(e); settle(); run(3000, e);
+assert.ok(Math.abs(eng.pos - 64000) < 1, 'follows: ' + eng.pos);
+const before = moves; run(10000, e);
+assert.equal(moves, before, 'a copy at its place is left alone');
+eng.pos = 30000; run(2500, e); // a new grid moved the paused deck
+assert.ok(Math.abs(eng.pos - 64000) < 1, 'still at ' + eng.pos);
+eng.pos = 90000; run(2500, e); // and once more
+assert.ok(Math.abs(eng.pos - 64000) < 1, 'still at ' + eng.pos);
+const after = moves; run(10000, e); assert.equal(moves, after);
+eng.pos = 63950; run(3000, e); assert.equal(moves, after, 'a paused deck reads its position late: no seek for that');
+""")
+
     def test_a_complete_picture_of_the_last_grid_is_replaced(self):
         # Display mode, a grid edit on the source: the lane went black until the new picture was here.
         ShadowDisplayTest.js(self, r"""

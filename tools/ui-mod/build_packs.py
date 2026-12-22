@@ -5726,7 +5726,12 @@ SERVICES_MAIN = """
 		if (!(sr > 0 && len > 0)) return
 		const lenMs = len / sr * 1000
 		const target = Math.max(0, Math.min(ms, lenMs - root.scShadowEndGap()))
-		g("/Track/SetSongPosition").value = target / lenMs
+		// Engine takes no notice of a position it was given last, also when something else moved the deck since (a new grid,
+		// its own cue at a load): a paused copy then stayed there until the source moved. A hair beside it is a new one:
+		// a ten-millionth of the track. Only where the deck really is elsewhere (a paused one reads up to 93 ms late).
+		const p = g("/Track/SetSongPosition"), v = target / lenMs
+		const same = Math.abs(v - p.value) < 6e-8 && Math.abs(g("/Track/TrackPosition").unnormalized / sr * 1000 - target) > 120
+		p.value = same ? v + (v < 0.5 ? 1e-7 : -1e-7) : v
 		at.seekAt = Date.now()
 		at.env = undefined
 		return target
