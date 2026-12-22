@@ -11,7 +11,8 @@
  *  1. direction: the carrier sign enginex-dvsd reports makes the deck run with the record, also with exchanged channels;
  *  2. steady and with wow: speed error below 0.05 % rms, 0.2 % peak over 5 ms;
  *  3. scratches up to 5x: under 1.5 ms behind, under 2 ms position error;
- *  4. a held record holds the deck exactly still; a start is followed within 2 ms;
+ *  4. a held record holds the deck exactly still; a start is followed within 2 ms; a deck that was handed back to its
+ *     jog during a long stop, and is taken over 13 to 150 ms after the record started, is exactly on the record again;
  *  5. any mix of capture and deck block sizes keeps the movement whole and adds no lasting delay;
  *  6. inputs: a record is told from music, noise and a mono tone; a deck goes to its record and stays there.
  *
@@ -33,6 +34,11 @@ static int fails;
 
 #define CHECK(ok, ...) do { if (!(ok)) { fails++; printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+/* While the record rests the hook knows no carrier and the deck is the jog's: Engine asks for no speeds (or, held in
+ * another jog mode, the hook skips them). */
+static double away_from, away_to;
+static int away_skips;
+
 /* Plays n frames of 16-bit stereo on pair `pair` of an 8-channel capture into deck `deck`, taking deck blocks of
  * `take` frames; adds the deck's movement in seconds of record to moved[]. Returns the frames the deck rendered. */
 static size_t play(const int16_t *pcm, size_t n, unsigned pair, unsigned deck, uint32_t take, double *moved, int32_t carrier) {
@@ -50,9 +56,18 @@ static size_t play(const int16_t *pcm, size_t n, unsigned pair, unsigned deck, u
             for (unsigned c = 0; c < 8u; c++)
                 block[f * 8u + c] = c / 2u == pair ? (int32_t)((uint32_t)(uint16_t)pcm[(i + f) * 2u + (c & 1u)] << 16) : 0x00100000;
         ring.tail = ring.head;
+        double now = (double)i / SR;
+        int away = now >= away_from && now < away_to;
+        /* The worker knows the record again a little before the follower has the deck back. */
+        ring.carrier[deck] = now >= away_from && now < away_to - 0.010 ? 0 : carrier;
         assert(dvs_rt_capture_tap_and_mute(&ring, block, BLOCK, DVS_ALSA_FMT_S32_LE, 8, 32, SR) == 1);
         due += BLOCK;
         while (done + take <= due) {
+            if (away) {
+                if (away_skips) dvs_motion_skip(&ring.queue[deck]);
+                for (uint32_t k = 0; k < take; k++) moved[done++] = at;
+                continue;
+            }
             dvs_motion_take(&ring.queue[deck], out, take, DVS_DEGREES_PER_SECOND / (float)carrier, SR, SR);
             for (uint32_t k = 0; k < take; k++) moved[done++] = at += out[k] / 200.0;
         }
@@ -144,6 +159,53 @@ static void session(const char *profile, int swap, double *moved, double *pos, i
     tc_synth_close(&s);
 }
 
+/* #506: the record rests for over 2 s, the deck goes back to the jog, the record starts at 26.5 s and the follower has
+ * the deck back a little later. The movement in between must not be lost: every cue would drift from the sticker. */
+static void comes_back(const char *profile, double *moved, double *pos, int16_t *pcm) {
+    struct tc_synth s;
+    size_t n = 29u * SR;
+    assert(tc_synth_open(&s, profile, 90.0));
+    for (int landing = 0; landing < 2; landing++) {
+        struct tc_turntable t = {.level = 6500.0, .gain_r = 0.9, .azimuth_cyc = 3.0 / 360.0, .noise = 25.0, .rumble = 100.0, .hum = 8.0, .rng = 7u};
+        double at = 5.0;
+        for (size_t i = 0; i < n; i++) { /* landing: the needle is up from 23 s on and comes down on the turning record */
+            double x = (double)i / SR, v = landing ? 1.0 : tc_feel_speed(x);
+            pos[i] = at;
+            tc_turntable_sample(&s, &t, at * s.def->resolution, v, x, pcm + i * 2u);
+            if (landing && x >= 23.0 && x < 26.5) pcm[i * 2u] = pcm[i * 2u + 1u] = 0;
+            at += v / SR;
+        }
+        static const double late[] = {0.013, 0.035, 0.060, 0.094, 0.150, 0.300};
+        for (size_t k = 0; k < sizeof late / sizeof *late; k++) {
+            away_from = 25.2;
+            away_to = 26.5 + late[k];
+            away_skips = (int)(k & 1u);
+            size_t got = play(pcm, n, 2u, 3u, BLOCK, moved, s.def->resolution);
+            size_t a = (size_t)(25.0 * SR), b = (size_t)(27.5 * SR), back = (size_t)(away_to * SR);
+            assert(got > b);
+            double lost = 1000.0 * ((pos[b] - pos[a]) - (moved[b] - moved[a])), worst = 0.0;
+            for (size_t i = back; i + SR / 200u < b; i++) {
+                double v = (moved[i + SR / 200u] - moved[i]) * 200.0;
+                if (v > worst) worst = v;
+            }
+            if (landing) {
+                double seen = 1000.0 * ((pos[b] - pos[back]) - (moved[b] - moved[back]));
+                CHECK(fabs(seen) < 8.0, "%s: needle put down, deck back after %.0f ms: %.1f ms off the present", profile, 1000.0 * late[k], seen);
+                continue;
+            }
+            if (late[k] < 0.160) {
+                CHECK(fabs(lost) < 1.5, "%s: deck back %.0f ms after the start: %.1f ms lost", profile, 1000.0 * late[k], lost);
+                CHECK(worst < 5.3, "%s: catches up at %.1fx", profile, worst);
+            } else {
+                CHECK(lost > 200.0 && worst < 1.2, "%s: deck back after %.0f ms starts with the present: %.1f ms, %.1fx", profile, 1000.0 * late[k], lost, worst);
+            }
+            printf("%-15s back after %3.0f ms: %6.2f ms lost, at most %.2fx\n", profile, 1000.0 * late[k], lost, worst);
+        }
+    }
+    away_from = away_to = 0.0;
+    tc_synth_close(&s);
+}
+
 /* Capture 256, deck 32..1024, and a deck that stops asking for a while: the movement stays whole, no delay is kept. */
 static void blocks(const int16_t *pcm, const double *pos, double *moved) {
     static const uint32_t takes[] = {32, 64, 128, 256, 441, 512, 1024};
@@ -164,8 +226,10 @@ static void blocks(const int16_t *pcm, const double *pos, double *moved) {
     static struct dvs_motion_queue q;
     static double out[256];
     memset(&q, 0, sizeof q);
-    dvs_motion_skip(&q);
     uint32_t w = 0;
+    for (int i = 0; i < 256; i++) dvs_motion_push(&q, &w, 0.5f);
+    q.w = w;
+    dvs_motion_take(&q, out, 256, 1.0f, SR, SR); /* on the record */
     for (int i = 0; i < 3000; i++) dvs_motion_push(&q, &w, 0.5f);
     q.w = w; /* 68 ms piled up while the deck did not run */
     double sum = 0.0;
@@ -319,10 +383,12 @@ int main(void) {
     session("serato_2a", 1, moved, pos, pcm, n);
     session("serato_2a", 0, moved, pos, pcm, n);
     blocks(pcm, pos, moved);
+    comes_back("serato_2a", moved, pos, pcm);
+    comes_back("traktor_mk2_a", moved, pos, pcm);
     ears(pcm, pos);
     free(pcm); free(pos); free(moved);
     dvs_decoder_free_all_luts();
     if (fails) { printf("%d failed\n", fails); return 1; }
-    printf("PASS: test_dvs_motion (every record type: speed, direction, scratches, stop and start; block sizes; inputs)\n");
+    printf("PASS: test_dvs_motion (every record type: speed, direction, scratches, stop and start; coming back; block sizes; inputs)\n");
     return 0;
 }

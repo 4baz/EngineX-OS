@@ -303,7 +303,8 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
         for (unsigned d = 0u; d < 4u; d++) {
             turn[d] = __atomic_load_n(&ring->queue[d].w, __ATOMIC_RELAXED);
             int carrier = (int)__atomic_load_n(&ring->carrier[d], __ATOMIC_RELAXED);
-            if (ring->coef[d].box == 0u || ring->coef[d].carrier != carrier || (rate && ring->coef[d].rate != rate)) {
+            /* 0: the record rests, or is not known yet. The tracker runs on, so its start is whole when the deck comes back. */
+            if (ring->coef[d].box == 0u || (carrier && ring->coef[d].carrier != carrier) || (rate && ring->coef[d].rate != rate)) {
                 dvs_motion_coef_set(&ring->coef[d], rate, carrier);
                 dvs_motion_stand(&ring->motion[d]);
             }

@@ -224,12 +224,17 @@ int main(void)
                     uint64_t t0 = now_ns();
                     int muted = dvs_rt_capture_tap_and_mute(&dvs_budget_ring, dvs_budget_buf, 512,
                                                             DVS_ALSA_FMT_S32_LE, 8, 32, 48000);
-                    for (unsigned d = 0u; d < 4u; d++) /* and what the decks' scratch code takes from it */
-                        if (masks[mi] & (UINT32_C(1) << d))
-                            (void)dvs_motion_take(&dvs_budget_ring.queue[d], speeds[d], 512, 0.2f, 48000, 48000);
+                    int late = b & 1; /* every other block all decks catch up from as far back as they ever do */
+                    for (unsigned d = 0u; d < 4u; d++) { /* and what the decks' scratch code takes from it */
+                        struct dvs_motion_queue *q = &dvs_budget_ring.queue[d];
+                        if ((masks[mi] & (UINT32_C(1) << d)) == 0u) continue;
+                        q->r = q->w - (late ? DVS_MOTION_LATE : 512u);
+                        q->late = late;
+                        (void)dvs_motion_take(q, speeds[d], 512, 0.2f, 48000, 48000);
+                    }
                     uint64_t dt = now_ns() - t0;
                     assert(muted == 1);
-                    if (b > 8) assert(fabs(speeds[0][511] / (0.2 / 48.0) - 1.0) < 0.01);
+                    if (b > 24) assert(fabs(speeds[0][511] / (0.2 / 48.0 * (late ? DVS_MOTION_CATCH_UP : 1.0)) - 1.0) < 0.01);
                     for (unsigned f = 0u; f < 512u; f++) {
                         for (unsigned p = 0u; p < 4u; p++) {
                             uint32_t v0 = dvs_budget_buf[f * 8u + p * 2u];

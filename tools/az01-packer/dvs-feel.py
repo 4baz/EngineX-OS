@@ -73,6 +73,11 @@ def analyse(work):
         rec_on = truth_t[(truth_t > at - 0.3) & (np.abs(vr) >= 0.5)][0]
         m = np.flatnonzero((t_out > at - 0.3) & (t_out < at + 3.0) & (np.abs(vd) >= 0.5) & good)
         out[name] = {"latency ms": round(1000 * float(t_out[m[0]] - rec_on), 1) if len(m) else "never"}
+        # From rest to one second later: the record's way minus the deck's, less the usual 1 to 2 ms behind. What the deck
+        # misses here stays: the cue point drifts away from its sticker. (Whole milliseconds of silence are not seen.)
+        a, b = np.searchsorted(t_out, at - 0.2), np.searchsorted(t_out, at + 1.0)
+        way = np.interp(t_out[b], truth_t, pos) - np.interp(t_out[a], truth_t, pos)
+        out[name]["movement lost ms"] = round(1000 * float(way - (deck[b] - deck[a])), 1)
     m = np.flatnonzero((t_out > 18.2) & (t_out < 18.9))
     out["held still"] = {"drift ms": round(1000 * float(np.ptp(deck[m][good[m]])), 2) if good[m].any() else 0.0}
     return out

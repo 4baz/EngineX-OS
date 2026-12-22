@@ -14,7 +14,8 @@
  * steady record runs at its true speed; only quick changes are rounded off, by about DVS_MOTION_HZ.
  *
  * The capture tap pushes one value per captured sample into a queue and Engine's scratch code takes one per sample it
- * renders. Audio-thread safe: no allocation, lock, wait, I/O or libc call.
+ * renders. A deck that comes back to its record a moment after the record started plays what it missed five times as fast:
+ * the platter stands where the record stands again. Audio-thread safe: no allocation, lock, wait, I/O or libc call.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -24,7 +25,10 @@
 #include <stdint.h>
 
 #define DVS_MOTION_BOX 128u          /* longest mean: 96 kHz / 1000 Hz */
-#define DVS_MOTION_QUEUE 4096u       /* power of two */
+#define DVS_MOTION_QUEUE 8192u       /* power of two */
+#define DVS_MOTION_LATE (DVS_MOTION_QUEUE - 1024u) /* 160 ms: how late a deck may come back and still catch up */
+#define DVS_MOTION_REST 4096u        /* a record this long without a movement stood still */
+#define DVS_MOTION_CATCH_UP 5.0
 #ifndef DVS_MOTION_HZ
 #define DVS_MOTION_HZ 60.0f          /* tracker bandwidth */
 #endif
@@ -155,18 +159,37 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
 struct dvs_motion_queue {
     float v[DVS_MOTION_QUEUE];
     uint32_t w, r;
+    uint32_t still, begin;           /* writer: samples without a movement; where the record last started from rest, or 0 */
+    uint32_t first;                  /* writer: how many of the first samples of a start are still to come, */
+    float early;                     /* and the movement in them */
+    int fresh, late;                 /* reader: the deck was off the record; it is catching up */
     float hold;                      /* reader: the last speed, for a block the capture has not delivered yet */
     double part;                     /* reader: how much of `hold` is still to be played, 0..1 */
     uint32_t spare, span;            /* reader: movement that was never needed in this half second */
 };
 
 static inline void dvs_motion_push(struct dvs_motion_queue *q, uint32_t *w, float v) {
+    if (v == 0.0f) {
+        if (q->still < DVS_MOTION_REST) q->still++;
+    } else {
+        if (q->still == DVS_MOTION_REST) {
+            __atomic_store_n(&q->begin, *w ? *w : 1u, __ATOMIC_RELAXED);
+            q->first = 128u;
+            q->early = 0.0f;
+        }
+        q->still = 0u;
+    }
+    /* A whole carrier turn within 3 ms is no start but a needle put down on a turning record: the follower seeks there. */
+    if (q->first) {
+        q->early += v;
+        if (--q->first == 0u && (q->early > 1.0f || q->early < -1.0f)) __atomic_store_n(&q->begin, 0u, __ATOMIC_RELAXED);
+    }
     q->v[(*w)++ & (DVS_MOTION_QUEUE - 1u)] = v;
 }
 
-/* The deck is not on the record: forget what is waiting, so that taking over starts with the present. */
+/* The deck is not on the record. */
 static inline void dvs_motion_skip(struct dvs_motion_queue *q) {
-    __atomic_store_n(&q->r, __atomic_load_n(&q->w, __ATOMIC_ACQUIRE), __ATOMIC_RELAXED);
+    q->fresh = 1;
     q->hold = 0.0f;
     q->part = 0.0;
     q->spare = UINT32_MAX;
@@ -180,16 +203,24 @@ static inline double dvs_motion_take(struct dvs_motion_queue *q, double *out, ui
                                      unsigned deck_rate, unsigned capture_rate) {
     double step = deck_rate && capture_rate && deck_rate != capture_rate ? (double)capture_rate / (double)deck_rate : 1.0;
     uint32_t r = q->r, have = __atomic_load_n(&q->w, __ATOMIC_ACQUIRE) - r;
-    if (have > DVS_MOTION_QUEUE - 1024u) { /* Engine asks only while the deck is held: start with the present */
-        uint32_t now = (uint32_t)((double)n * step) + 1u;
-        if (now > 1024u) now = 1024u;
+    if (q->fresh || have > DVS_MOTION_LATE) { /* Engine asks only while the deck is held: it was off the record */
+        /* The record started from rest just now: from its first movement on. Else with the present. */
+        uint32_t begin = __atomic_load_n(&q->begin, __ATOMIC_RELAXED), since = r + have - begin;
+        q->late = begin && since <= DVS_MOTION_LATE && (int32_t)(begin - r) >= 0;
+        uint32_t now = q->late ? since : (uint32_t)((double)n * step) + 1u;
+        if (now > have) now = have;
         r += have - now;
         have = now;
         q->part = 0.0;
+        q->fresh = 0;
     }
     double sum = 0.0;
     for (uint32_t i = 0u; i < n; i++) {
         double left = step, turn = 0.0;
+        if (q->late) {
+            if ((double)have > (double)(n - i) * step + 1.0) left *= DVS_MOTION_CATCH_UP;
+            else q->late = 0;
+        }
         while (left > q->part) {
             turn += (double)q->hold * q->part;
             left -= q->part;
