@@ -93,6 +93,48 @@ static void test_modes(void) {
     CHECK(!memcmp(l, original, sizeof l) && !memcmp(r, original, sizeof r));
 }
 
+/* #518: on a Beat FX unit (beat_fx) Space plays its wash alone; every other mode, and Space on a Color FX knob, keeps
+ * its samples. Switching between modes stays free of steps with the flag on, and Wet 0 stays a literal bypass. */
+static void test_space_beat_fx(void) {
+    for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
+        double track = 0, dry2 = 0;
+        int same = 1;
+        memset(&fx[0], 0, sizeof fx[0]); memset(&fx[1], 0, sizeof fx[1]);
+        fx[1].beat_fx = 1;
+        for (unsigned n = 0; n < 96000; n += 128) {
+            float l[2][128], r[2][128];
+            for (unsigned i = 0; i < 128; ++i) { l[0][i] = l[1][i] = fixture(n + i); r[0][i] = r[1][i] = fixture(n + i + 12); }
+            for (unsigned k = 0; k < 2; ++k) prepared_process(&fx[k], l[k], r[k], 128, mode, 0.5f, 0.5f, 1);
+            same &= !memcmp(l[0], l[1], sizeof l[0]) && !memcmp(r[0], r[1], sizeof r[0]);
+            /* before the first tap (2160 samples) only the dry can be in the output */
+            if (n >= 512 && n < 2048)
+                for (unsigned i = 0; i < 128; ++i) { track += fabs(l[1][i]); dry2 += fabs(fixture(n + i)); }
+            for (unsigned i = 0; i < 128; ++i) CHECK(isfinite(l[1][i]) && fabsf(l[1][i]) <= 1.5f);
+        }
+        CHECK(same == (mode != SC_PFX_SPACE));
+        if (mode == SC_PFX_SPACE) CHECK(track < 0.12 * dry2); /* what is left is Wet's own 5 ms rise */
+        sc_pfx_instance_reset(&fx[1]);
+        CHECK(fx[1].beat_fx == 1);
+    }
+    memset(&fx[0], 0, sizeof fx[0]);
+    fx[0].beat_fx = 1;
+    float previous = 0;
+    for (unsigned block = 0; block < 1500; ++block) { /* into, out of and through Space, one switch every 60 blocks */
+        float l[128], r[128];
+        for (unsigned i = 0; i < 128; ++i) l[i] = r[i] = 0.1f;
+        prepared_process(&fx[0], l, r, 128, (block / 60) & 1 ? SC_PFX_SPACE : 1 + (int)((block / 120) % 4), 0.5f, 0.5f, 0.7f);
+        if (block > 10) CHECK(fabsf(l[0] - previous) < 0.02f);
+        for (unsigned i = 1; i < 128; ++i) if (block > 10) CHECK(fabsf(l[i] - l[i - 1]) < 0.02f);
+        previous = l[127];
+    }
+    float l[128], r[128], keep[128];
+    for (unsigned n = 0; n < 48000; n += 128) {
+        for (unsigned i = 0; i < 128; ++i) keep[i] = l[i] = r[i] = fixture(n + i);
+        prepared_process(&fx[0], l, r, 128, SC_PFX_SPACE, 0.5f, 0.5f, 0);
+    }
+    CHECK(!memcmp(l, keep, sizeof l) && !memcmp(r, keep, sizeof r));
+}
+
 static void test_switch(void) {
     memset(&fx[0], 0, sizeof fx[0]);
     float previous = 0;
@@ -1797,7 +1839,7 @@ static void test_route_interleavings(void) { puts("test_route_interleavings SKIP
 
 int main(void) {
     test_wet_zero_fade(); test_worker_banks(); test_double_reset_no_prepare(); test_smoother_denormals(); test_arm_arm();
-    test_modes(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_px_interleave(); test_busy_type_one_stock_call(); test_want_slots_bound(); test_null_owner(); test_concurrent_routes();
+    test_modes(); test_space_beat_fx(); test_switch(); test_roll_time_increase(); test_routes(); test_shared_carrier_aliases(); test_route_state_matrix(); test_route_interleavings(); test_route_handoff_stress(); test_px_interleave(); test_busy_type_one_stock_call(); test_want_slots_bound(); test_null_owner(); test_concurrent_routes();
     test_dub_echo_ms_preserves_dry();
     pthread_t a, b;
     CHECK(!pthread_create(&a, NULL, independent, &fx[1]));

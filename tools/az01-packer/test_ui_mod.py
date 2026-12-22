@@ -3550,6 +3550,79 @@ assert.strictEqual(sent, 1);
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_djfx_select_knob_and_select_rebind_late_px_properties_issue518(self):
+        # #518: the controller assignment engine can instantiate DJFxSelectKnob.qml and
+        # DJFxSelect.qml before EmbeddedMain creates /GUI/Scripted/EngineXFx<unit>{Ready,Index}
+        # and EngineXFxHide{Lo,Hi,N}. A lookup made then never gets a translator, so scFxCanUse()
+        # stayed false and the FX Select knob stepped Engine's own list, past every PX effect.
+        # Runs the knob's own functions and its stepped handler (SC LIVE 4: five delegates, one knob).
+        sel_rel = "ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"
+        knob_rel = "ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectKnob.qml"
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        sel_patch = "\n".join(new for _old, new in edits[sel_rel])
+        step = next(new for old, new in edits[knob_rel] if old.strip() == "if (fxConfig.channel[modelData].selecting) {")
+
+        # The delegate's properties and functions as JS (declarations keep their own initialisers).
+        body = re.sub(r"^\s*(?:readonly )?property \w+ (\w+):", r"let \1 =", bp.FX_KNOB, flags=re.M)
+        script = """
+const assert = require('assert');
+const live = {};
+// Engine's contract: a handle taken before the property exists never gets a translator.
+const Planck = { getProperty(path) { return live[path] ? { translator: live[path] } : { translator: null }; } };
+const Config = { audio: { fx: { hasDualFx: false } } };
+const pressed = [], stock = { unnormalized: 4 };
+const action = name => ({ set state(v) { if (v) pressed.push(name); } });
+function delegate(index, modelData) {
+  const ch = { djfxPath: '/Engine/Mixer/' + modelData + '/DJFx/', selecting: true,
+               pSelectionIndex: { translator: stock }, pSelecting: { translator: {} } };
+  const fxConfig = { hasSendStyleEffects: false, channel: { [modelData]: ch } };
+""" + body + """
+  return {
+    canUse: scFxCanUse, hideSteps: scFxHideSteps,
+    setValue(value) {
+""" + step + """
+            scFxHideStep(fxConfig.channel[modelData].pSelectionIndex.translator, value > 0.5 ? -1 : 1)
+        }
+    },
+  };
+}
+const knob = ['Channel1', 'Channel2', 'Channel3', 'Channel4', 'Main'].map((name, i) => delegate(i, name));
+const turn = value => knob.forEach(d => d.setValue(value));
+
+assert(!knob[0].canUse(), 'no PX selector before the GUI has created it');
+assert.strictEqual(knob[0].hideSteps(0, 1), 1);
+
+const bus = '/GUI/Scripted/EngineXFx3';
+for (const name of ['Plus', 'Minus', 'Accept']) live[bus + name] = action(name);
+live[bus + 'Ready'] = { state: false };
+assert(!knob[0].canUse(), 'created, but the GUI has not switched it on');
+live[bus + 'Ready'].state = true;
+live['/GUI/Scripted/EngineXFxHideLo'] = { value: 2 / 65536 }; // index 1 hidden
+live['/GUI/Scripted/EngineXFxHideHi'] = { value: 0 };
+live['/GUI/Scripted/EngineXFxHideN'] = { value: 4 / 64 };
+
+assert(knob[0].canUse(), 'the knob takes the PX selector once the GUI has created it');
+turn(1 / 127);
+turn(1);
+assert.deepStrictEqual(pressed, ['Plus', 'Minus'], 'one step per click for the whole list, PX included');
+assert.strictEqual(stock.unnormalized, 4, "Engine's own list is not stepped underneath");
+assert.strictEqual(knob[0].hideSteps(0, 1), 2, 'a late hide list counts too');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # The OLED name: a binding, so it needs a timer that looks again and then stops.
+        self.assertNotIn("readonly property var scPxProp:", sel_patch)
+        self.assertIn('property var scPxProp: Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")', sel_patch)
+        self.assertIn("readonly property Timer scPxBind: Timer {", sel_patch)
+        self.assertIn("running: !(scPxProp && scPxProp.translator)", sel_patch)
+        self.assertIn('onTriggered: scPxProp = Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")', sel_patch)
+
     def test_jp21_fx_led_replay_matches_real_engine_load_sequence_issue481(self):
         main = bp.SERVICES_MAIN
         clear = extract_qml_js_block(main, "function scClearLoadedFx(")

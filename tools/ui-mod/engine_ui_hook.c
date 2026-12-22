@@ -4833,6 +4833,7 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
                 ? sc_pfx_float(__atomic_load_n(&r->bands, __ATOMIC_ACQUIRE)) : 0.5f;
             unsigned ms = __atomic_load_n(&pfx_time_ms, __ATOMIC_ACQUIRE);
             if (ms || r->dsp.time_ms) r->dsp.time_ms = ms;
+            r->dsp.beat_fx = 1; /* the unit's Wet/Dry sets the balance (#518: Space plays its wash alone) */
             (void)sc_pfx_process_bands(&r->dsp, input[0], input[1], frames, (int)mode, time, param, bands, mix);
             sc_pfx_audio_end(&px_native);
             /* No READY bank after rapid resets: reset Wet is zero. The
