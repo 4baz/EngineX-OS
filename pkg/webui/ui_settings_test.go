@@ -3018,3 +3018,38 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 		t.Fatalf("expected keyboard_layout omitted for en_US, got %q", conf())
 	}
 }
+
+// The analyze button of the player's playlist browser is off unless it was switched on: for a new player, and for
+// one that updates with a settings file from before the key.
+func TestAnalyzePlaylistIsOffByDefault(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "settings.conf")
+	load := func() uiSettings {
+		return New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil).loadUI()
+	}
+	if load().AnalyzePlaylist {
+		t.Fatal("on without a settings file")
+	}
+	for _, old := range []string{"lang=en\nanalysis_engine=engine\n", "lang=en\nanalysis_engine=beatgridx\nauto_analyze=1\n", "analyze_playlist=\n", "analyze_playlist=0\n"} {
+		if err := os.WriteFile(conf, []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if load().AnalyzePlaylist {
+			t.Fatalf("on with %q", old)
+		}
+	}
+	srv := httptest.NewServer(New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil))
+	defer srv.Close()
+	if code, v := uiPost(t, srv.URL, "analyzePlaylist=1"); code != 200 || !v.AnalyzePlaylist || !load().AnalyzePlaylist {
+		t.Fatalf("switch on: %d %+v", code, v)
+	}
+	if b, _ := os.ReadFile(conf); !strings.Contains(string(b), "\nanalyze_playlist=1\n") {
+		t.Fatalf("not saved as the player reads it: %q", b)
+	}
+	if code, v := uiPost(t, srv.URL, "analyzePlaylist=0"); code != 200 || v.AnalyzePlaylist || load().AnalyzePlaylist {
+		t.Fatalf("switch off: %d %+v", code, v)
+	}
+	if code, _ := uiPost(t, srv.URL, "analyzePlaylist=yes"); code != 400 {
+		t.Fatalf("bad value: %d", code)
+	}
+}

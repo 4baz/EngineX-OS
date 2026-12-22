@@ -28247,6 +28247,62 @@ for (const width of [403, 727, 1067]) {
         self.assertIn("property real scHeaderRightInset: 0", qml)  # other browsers
         self.assertRegex(qml, r"BreadcrumbViewHeader\s*\{\s*anchors.rightMargin: breadcrumbView\.scHeaderRightInset")
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML bindings")
+    def test_analyze_buttons_are_off_by_default(self):
+        # The maintainer, 2026-12-22: no analyze button in the browser unless Settings > Library > Analyze Playlist is On.
+        main = bp.SERVICES_MAIN
+        self.assertIn("property bool scAnalyzeButtons: false", main)
+        self.assertIn("scAnalyzeButtons = !!v.analyzePlaylist", main)  # a reply without the key is Off
+        self.assertRegex(main, r"root\.scAnalyzeButtons = false[^\n]*\n")  # before the settings file is read
+        self.assertIn('else if (key === "analyze_playlist") root.scAnalyzeButtons = val === "1"', main)
+        entry = bp.ANALYZE_PLAYLIST_ENTRY
+        self.assertIn(entry, bp.LIBRARY_ENTRIES)
+        self.assertLess(bp.LIBRARY_ENTRIES.index("scAnalyzerEntry"), bp.LIBRARY_ENTRIES.index(entry))
+        self.assertIn("EntryBase.ListEntry", entry)  # a row of buttons, not a stepper
+        self.assertIn('values: ["Off", "On"]', entry)
+        self.assertIn('root.scCall("analyzePlaylist=" + index)', entry)
+        words = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
+        for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry) + ["Off", "On"]:
+            self.assertEqual(len([w for w in words[text] if w.strip()]), 3, text)
+        for ui, button in ((bp.CRAYLIST_ANALYZE_UI, "scCraylistAnalyzeBtn"), (bp.FILES_ANALYZE_UI, "scFilesAnalyzeBtn")):
+            with self.subTest(button=button):
+                loader = ui.split("    Loader {\n        id: " + button + "\n", 1)
+                self.assertEqual(len(loader), 2, "the button is made only while it is on")
+                self.assertNotIn("Rectangle {", loader[0])
+                self.assertNotIn("MouseArea {", loader[0])
+                def bind(name, text=ui):
+                    line = re.search(r"(?m)^ +(?:readonly property \w+ )?" + name + r": (?:.*(?:&&|\|\|)\n)*.*$", text).group(0)
+                    return line.split(": ", 1)[1]
+                on = bind("scAnalyzeOn")
+                target = "scAnalyzePlaylist" if ui == bp.CRAYLIST_ANALYZE_UI else "scAnalyzeTargetPath"
+                want = bind(target)
+                if want.startswith("{"):
+                    want = "(function() " + ui.split("readonly property string scAnalyzeTargetPath: ", 1)[1].split("\n    }\n", 1)[0] + "\n})()"
+                script = """
+const assert = require("node:assert/strict");
+let looked = 0;
+const look = () => { looked++; return "/media/USB/x" };
+const scPlaylistSelection = look, currentModelIndex = {}, rootModelIndex = {}, scAnalyzeSelectedPath = "", songEditMode = false;
+const currentSourceModel = {get rootPath() { return look() }}, Planck = {resolvePath: p => p}, currentDevice = "/media/USB", scAnalyzeDevice = "/media/USB";
+const scAnalyzeNorm = p => p, scAnalyzeIsEngineLib = () => false, scAnalyzeBusy = false, scAnalyzeState = "", width = 403;
+for (const root of [undefined, null, {}, {scAnalyzeButtons: false}, {scAnalyzeButtons: true}]) {
+    looked = 0;
+    const scAnalyzeOn = """ + on + """;
+    const """ + target + """ = """ + want + """;
+    const scAnalyzeCanStart = """ + bind("scAnalyzeCanStart") + """;
+    const active = """ + re.search(r"(?m)^ +active: (.+)$", loader[1]).group(1) + """;
+    const """ + button + """ = {visible: """ + re.search(r"(?m)^ +visible: (.+)$", loader[1]).group(1) + """, x: 250};
+    const inset = """ + bind("scHeaderRightInset") + """;
+    const yes = !!(root && root.scAnalyzeButtons);
+    assert.equal(!!active, yes, "exists");
+    assert.equal(!!""" + button + """.visible, yes, "shown");
+    assert.equal(inset > 0, yes, "no gap in the header");
+    assert.equal(looked > 0, yes, "nothing is evaluated for a button that is off");
+}
+"""
+                res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_craylist_analyze_playlist_patch(self):
         old_root = bp.ROOT
         try:
