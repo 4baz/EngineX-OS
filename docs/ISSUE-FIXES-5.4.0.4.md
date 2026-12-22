@@ -219,6 +219,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.4`. Row numbers
 | **After r3: #499 a track loaded on a deck goes before the Stems and offline downloads** (they all stood in one row, and a load gives up after 50 s; in r3 and earlier) | `internal/deemixd/deemixd.go`, `pkg/webui/jobs.go`, `pkg/deemixclient/client.go` | 1002 | `main` after r3 | Go tests of the row and of both ends; no deck has run it |
 | **After r3: #499 a deck gets its cover also when it is slow to come** (never released: since the gateway answers a row within a second and a half, a deck kept the empty square for the whole track) | `tools/ui-mod/build_packs.py`, `pkg/webui/tidal_gateway.go` | 1003 | `main` after r3 | Go test and QML test, both fail without it; the pack runs in the real Engine on JP07 |
 | **After r3: #499 the LOAD button does not make the row's swipe menus anew** (never released: two binding loops and both hidden menus at every load by button) | `tools/ui-mod/build_packs.py` | 1004 | `main` after r3 | QML test on the generated file; real Engine on JP07: no binding loop in the log |
+| **After r3: #511 Stems FX echoes in every session** (never released: the track's sample rate was read behind the end of an Engine object, and in 6 of 27 sessions of the real Engine on JP07 the pad was a plain mute until the next restart) | `tools/ui-mod/engine_ui_hook.c` | 1005 | `main` after r3 | hook test with wrong rates in the places it read before; real Engine: see the row; no deck has run it |
 
 ## 1b. Deferred to the next update
 

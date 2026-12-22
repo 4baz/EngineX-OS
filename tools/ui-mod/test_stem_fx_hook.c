@@ -175,7 +175,7 @@ static void engine_starts(void) {
         PUT(sas[d], build->ls_sas_playback_state_off, void *, playback[d]);
         PUT(playback[d], build->ls_sas_direction_off, uint32_t, 0);
         PUT(deck[d], build->sfx_deck_bpm_off - 8, double, 44100.0); /* the sound card's rate, and behind StemAccessSource another object of the heap: */
-        PUT(sas[d], 0x300, double, d & 1 ? 44100.0 : 0.0); /* neither is the track's (every third start on JP07 had no echo) */
+        PUT(sas[d], 0x300, double, d & 1 ? 44100.0 : 0.0); /* neither is the track's (6 of 27 starts on JP07 had no echo) */
         PUT(deck[d], build->sfx_deck_bpm_off, double, 120.0);
         PUT(pads[d], build->ls_can_use_stems_cb_off, void *, cb);
         PUT(pads[d], build->ls_can_use_stems_qobj_off, void *, qobj[d]);
