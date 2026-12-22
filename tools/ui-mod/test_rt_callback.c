@@ -490,7 +490,7 @@ int main(int argc, char **argv) {
                 }
             }
     assert(bt_render == 48000 && bt_idle < BT_IDLE && bt_rates_seen == 7); /* all three Bluetooth paths ran */
-    assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 15));
+    assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 17));
 #if !defined(__aarch64__)
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
     {
