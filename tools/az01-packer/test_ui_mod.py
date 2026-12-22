@@ -3282,6 +3282,7 @@ assert.strictEqual(vfx.enabled, false);
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
             "Tracklist Waveform": ("scTracklistWaveform", "tracklistWaveform", bp.LIBRARY_ENTRIES),
+            "Analyze Playlist": ("scAnalyzeButtons", "analyzePlaylist", bp.LIBRARY_ENTRIES),
             "OmniSource (Drives in Streaming)": ("scOmniSource", "omniSource", bp.LIBRARY_ENTRIES),
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
@@ -28649,11 +28650,11 @@ visible = false; scAnalyzeCanStart = true; fire(); assert.equal(sent.length, 3);
         entry = bp.ANALYZE_PLAYLIST_ENTRY
         self.assertIn(entry, bp.LIBRARY_ENTRIES)
         self.assertLess(bp.LIBRARY_ENTRIES.index("scAnalyzerEntry"), bp.LIBRARY_ENTRIES.index(entry))
-        self.assertIn("EntryBase.ListEntry", entry)  # a row of buttons, not a stepper
-        self.assertIn('values: ["Off", "On"]', entry)
-        self.assertIn('root.scCall("analyzePlaylist=" + index)', entry)
+        self.assertIn("EntryBase.SwitchEntry", entry)  # Engine's own switch, not a stepper or an Off / On list
+        self.assertIn("checkedExternally: !!root.scAnalyzeButtons", entry)
+        self.assertIn('root.scCall("analyzePlaylist=" + (root.scAnalyzeButtons ? 0 : 1))', entry)
         words = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry) + ["Off", "On"]:
+        for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry):
             self.assertEqual(len([w for w in words[text] if w.strip()]), 3, text)
         for ui, button in ((bp.CRAYLIST_ANALYZE_UI, "scCraylistAnalyzeBtn"), (bp.FILES_ANALYZE_UI, "scFilesAnalyzeBtn")):
             with self.subTest(button=button):
