@@ -5961,7 +5961,12 @@ SERVICES_MAIN = """
 	property bool scAutoTracklist: false
 	property var scAudibleSince: ({})
 	property var scReportedTracks: ({})
-	property bool scLastRecorderActive: false
+	// #199, Auto Tracklist on Record: the stock recording under way ({id, name, over, tracks}), and the posts to stream-sync in order.
+	property var scRec: null
+	property bool scRecChecked: false
+	property var scSetPosts: []
+	property int scSetWaiting: 0
+	property double scSetBusy: 0 // when the post now under way left
 	property bool scUpfaderEcho: false
 	readonly property bool scHasCrossfaderReverse: @STOCK_FADER_REVERSE@ && scHasMixer && scBoard !== "RMZ2"
 	readonly property var scCrossfaderReverse: scHasCrossfaderReverse ? scTr("/Engine/Mixer/CrossfaderReverse") : null
@@ -8938,31 +8943,92 @@ SERVICES_MAIN = """
 	}
 	function scDeckAudibleOnMaster(d) {
 		if (root.scDeckLocked(d) || root.scShadowHeldBy(d)) return false
-		const play = root.scTr("/Engine/Deck" + d + "/PlayState")
-		if (!(play && play.state)) return false
-		if (!root.scHasMixer) return true
-		const vol = root.scTr("/Engine/Mixer/Channel" + d + "/Volume/Level")
-		if (vol && typeof vol.unnormalized === "number" && vol.unnormalized <= 0.05) return false
-		const postXf = root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel")
-		if (postXf && typeof postXf.unnormalized === "number" && postXf.unnormalized <= 0.05) return false
-		return true
+		const play = root.scTr("/Engine/Deck" + d + "/PlayState"), line = root.scTr("/Engine/Mixer/Channel" + d + "/Line")
+		const level = root.scHasMixer ? root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel") : null
+		return root.scHintAudible(play && play.state, level ? Number(level.value) : 0, line && line.state, !!level)
+	}
+	// A set's posts go out one at a time and in order. While stream-sync restarts or hangs they wait, and the timer below sends them
+	// again; it takes a post it already has as the same one.
+	function scSetPost(path) {
+		scSetPosts.push(path)
+		scSetWaiting = scSetPosts.length
+		scSetSend()
+	}
+	function scSetSend() {
+		const at = Date.now()
+		if (at - scSetBusy < 15000 || !scSetPosts.length) return
+		scSetBusy = at
+		const x = new XMLHttpRequest()
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4 || scSetBusy !== at) return
+			scSetBusy = 0
+			if (x.status === 0 || x.status >= 500) return
+			scSetPosts.shift()
+			scSetWaiting = scSetPosts.length
+			scSetSend()
+		}
+		x.open("POST", "http://127.0.0.1:8080/v1/enginex/" + scSetPosts[0])
+		x.send()
+	}
+	// Where the WAV is now, in seconds. Engine's own record time (MM:SS, HH:MM:SS from an hour on) stands still while the recording
+	// is paused, as the WAV does.
+	function scRecSeconds() {
+		const t = root.scTr("/Engine/Mixer/Recorder/RecordTime"), f = root.scTr("/Engine/Mixer/Recorder/RecordTimeDecimals")
+		const dec = /\\d+/.exec(f ? f.string : "")
+		return String(t ? t.string : "").split(":").reduce((s, v) => s * 60 + (parseInt(v) || 0), 0) + (dec ? Number("0." + dec[0]) : 0)
+	}
+	// Engine's name for the file, then the one the DJ types. Engine empties it before it says the recording is saved.
+	function scRecNamed() {
+		const f = root.scTr("/Engine/Mixer/Recorder/FileName")
+		if (scRec && f && f.string) scRec.name = f.string
+	}
+	function scRecEnd(saved) {
+		scSetPost("tracklist?recorderActive=0&recording=" + scRec.id + (saved ? "&saved=1&name=" + encodeURIComponent(scRec.name) : ""))
+		scRec = null
+	}
+	// Engine keeps one recording from Start until the DJ saved it (Result) or cleared it (Ready). Its name is final only then.
+	function scRecorderStep() {
+		const c = root.scHasMixer ? Planck.recordingViewController : null
+		if (!c || !scUiLoaded) return
+		if (!scAutoTracklist) { if (scRec) scRecEnd(false); return }
+		const running = c.state === RecordingViewStateController.Recording || c.state === RecordingViewStateController.Paused
+		if (!scRecChecked) {
+			scRecChecked = true
+			if (!running) scSetPost("tracklist?recorderActive=0") // Engine went away in the middle of the last one
+		}
+		if (running && (!scRec || scRec.over)) {
+			if (scRec) scRecEnd(false)
+			const pos = scRecSeconds()
+			scRec = {id: Math.round(Date.now() - pos * 1000), name: "", over: false, tracks: {}}
+			scRecNamed()
+			for (const d in scAudibleSince) scAudibleSince[d].pos = pos
+			scSetPost("tracklist?recorderActive=1&recording=" + scRec.id)
+		} else if (scRec && !running) {
+			scRec.over = true
+			if (c.state === RecordingViewStateController.Result) scRecEnd(true)
+			else if (c.state === RecordingViewStateController.Ready || c.state === RecordingViewStateController.DriveSelect) scRecEnd(false)
+		}
 	}
 	function scSyncBroadcastMeta() {
 		if (!root.scHasMixer) return
 		if (!scBroadcastOn && !scAutoTracklist) { scAudibleSince = ({}); scReportedTracks = ({}); return }
-		const now = Date.now()
+		const now = Date.now(), c = Planck.recordingViewController
+		const rec = scRec && !scRec.over ? scRec : null, pos = rec ? scRecSeconds() : 0
+		const writing = !!rec && c.state === RecordingViewStateController.Recording
 		for (let d = 1; d <= 4; d++) {
-			if (!scDeckAudibleOnMaster(d)) { delete scAudibleSince[d]; delete scReportedTracks[d]; continue }
+			if (!scDeckAudibleOnMaster(d)) { delete scAudibleSince[d]; delete scReportedTracks[d]; if (rec) delete rec.tracks[d]; continue }
 			const pTitle = root.scTr("/Engine/Deck" + d + "/Track/SongName")
 			const pArtist = root.scTr("/Engine/Deck" + d + "/Track/ArtistName")
 			const title = scPlainTitle(pTitle ? pTitle.string : "")
 			const artist = pArtist ? pArtist.string : ""
 			if (!title && !artist) continue
 			const sig = artist + "\t" + title
-			if (!scAudibleSince[d] || scAudibleSince[d].sig !== sig) scAudibleSince[d] = {sig: sig, at: now}
-			if (now - scAudibleSince[d].at < 1500 || scReportedTracks[d] === sig) continue
+			if (!scAudibleSince[d] || scAudibleSince[d].sig !== sig) scAudibleSince[d] = {sig: sig, at: now, pos: pos}
+			const news = scReportedTracks[d] !== sig, recNews = writing && rec.tracks[d] !== sig
+			if (now - scAudibleSince[d].at < 1500 || !news && !recNews) continue
 			scReportedTracks[d] = sig
-			scLastBroadcastTrack = artist + " - " + title
+			if (recNews) rec.tracks[d] = sig
+			if (news) scLastBroadcastTrack = artist + " - " + title
 			const pBpm = root.scTr("/Engine/Deck" + d + "/CurrentBPM") || root.scTr("/Engine/Deck" + d + "/OriginalBPM")
 			const pKey = root.scTr("/Engine/Deck" + d + "/Track/CurrentKey")
 			const pUri = root.scTr("/Engine/Deck" + d + "/Track/TrackUri")
@@ -8970,17 +9036,24 @@ SERVICES_MAIN = """
 			const keyName = pKey ? pKey.string || "" : ""
 			const uri = pUri ? pUri.string || "" : ""
 			const isStream = /\\/stream\\/|tidal|deezer|soundcloud|netease|spotify|beatport/i.test(uri) ? "1" : "0"
-			const x = new XMLHttpRequest()
-			x.open("POST", "http://127.0.0.1:8080/v1/enginex/broadcast/metadata?artist=" + encodeURIComponent(artist) +
+			scSetPost("broadcast/metadata?artist=" + encodeURIComponent(artist) +
 				"&title=" + encodeURIComponent(title) + "&deck=" + d + "&bpm=" + encodeURIComponent(bpm ? bpm.toFixed(2) : "") +
-				"&key=" + encodeURIComponent(keyName) + "&streaming=" + isStream + "&onsetMs=" + scAudibleSince[d].at)
-			x.send()
+				"&key=" + encodeURIComponent(keyName) + "&streaming=" + isStream + "&onsetMs=" + scAudibleSince[d].at +
+				(recNews ? "&recording=" + rec.id + "&recPos=" + scAudibleSince[d].pos.toFixed(1) + (news ? "" : "&recOnly=1") : ""))
 		}
 	}
 	Timer {
 		interval: 1000; repeat: true
-		running: root.scHasMixer && (root.scBroadcastOn || root.scAutoTracklist)
-		onTriggered: root.scSyncBroadcastMeta()
+		running: root.scHasMixer && (root.scBroadcastOn || root.scAutoTracklist || !!root.scRec || root.scSetWaiting > 0)
+		onTriggered: { root.scRecorderStep(); root.scSyncBroadcastMeta(); root.scSetSend() }
+	}
+	Connections {
+		target: root.scHasMixer ? Planck.recordingViewController : null
+		function onStateChanged() { root.scRecorderStep() }
+	}
+	Connections {
+		target: root.scHasMixer ? root.scTr("/Engine/Mixer/Recorder/FileName") : null
+		function onStringChanged() { root.scRecNamed() }
 	}
 
 	// Settings and the Control Center selector both switch the palette here.

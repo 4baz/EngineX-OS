@@ -275,6 +275,8 @@ static int check_trigger(void) {
     return 0;
 }
 
+static void loop_read(int32_t *out, snd_pcm_sframes_t frames);
+
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t frames) {
     static snd_pcm_sframes_t (*real_readi)(snd_pcm_t *, void *, snd_pcm_uframes_t);
     if (!real_readi) real_readi = dlsym(RTLD_NEXT, "snd_pcm_readi");
@@ -313,8 +315,39 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
         }
     } else {
         memset(out, 0, (size_t)rc * in_channels * sizeof(int32_t));
+        loop_read(out, rc);
     }
     return rc;
+}
+
+/* SBX_LOOPBACK=1: every capture input hears the master (playback 1/2). PRIME 4's recorder takes its sound from the capture side,
+ * where the real unit hears its own analog master; without this a recording made here is silent. */
+enum { LOOP_FRAMES = 1 << 15 };
+static int32_t loop_pcm[LOOP_FRAMES][2];
+static unsigned loop_in, loop_out;
+
+static int loop_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_LOOPBACK", 0u) != 0u;
+    return on;
+}
+
+static void loop_write(const int32_t *data, unsigned long frames) {
+    if (!loop_on() || out_channels < 2u) return;
+    unsigned at = __atomic_load_n(&loop_in, __ATOMIC_RELAXED);
+    for (unsigned long i = 0; i < frames; i++, at++) {
+        loop_pcm[at % LOOP_FRAMES][0] = data[i * out_channels];
+        loop_pcm[at % LOOP_FRAMES][1] = data[i * out_channels + 1u];
+    }
+    __atomic_store_n(&loop_in, at, __ATOMIC_RELEASE);
+}
+
+static void loop_read(int32_t *out, snd_pcm_sframes_t frames) {
+    if (!loop_on()) return;
+    unsigned end = __atomic_load_n(&loop_in, __ATOMIC_ACQUIRE);
+    if (end - loop_out > LOOP_FRAMES / 2) loop_out = end - (unsigned)frames;
+    for (snd_pcm_sframes_t i = 0; i < frames && loop_out != end; i++, loop_out++)
+        for (unsigned c = 0u; c < in_channels; c++) out[i * in_channels + c] = loop_pcm[loop_out % LOOP_FRAMES][c & 1u];
 }
 
 /* 8-channel output leakage auditor (Goertzel at 440, 1000, 2000 Hz over 1024-sample blocks). */
@@ -435,6 +468,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     static snd_pcm_sframes_t (*real_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
     if (!real_writei) real_writei = dlsym(RTLD_NEXT, "snd_pcm_writei");
     if (buf && frames) audit_playback((const int32_t *)buf, frames);
+    if (buf && frames) loop_write((const int32_t *)buf, frames);
     snapshot_dvs_status();
     pace_stream(0, frames);
     return real_writei(pcm, buf, frames);
