@@ -135,3 +135,27 @@ func TestConsoleFieldsStayTidyOnAPhone(t *testing.T) {
 		}
 	}
 }
+
+// The sign-in page is the first screen: it carries the console's name, not the daemon's.
+func TestConsoleSignInPageCarriesTheConsoleName(t *testing.T) {
+	for _, want := range []string{"<title>EngineX OS</title>", "<h1>EngineX OS</h1>"} {
+		if !strings.Contains(consoleLoginPage, want) {
+			t.Errorf("sign-in page lacks %s", want)
+		}
+	}
+}
+
+// Seen with a signed-in deck: the account list said "netease", and play times followed the browser's language
+// instead of the one chosen on the page.
+func TestConsoleAccountsAndTimesFollowTheChosenLanguage(t *testing.T) {
+	page, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(page), "toLocaleString()") {
+		t.Error("a time is formatted in the browser's language, not the console's")
+	}
+	if !strings.Contains(string(page), "o.textContent=provName(s.provider)+' · '") {
+		t.Error("the account list shows the service's internal id")
+	}
+}
