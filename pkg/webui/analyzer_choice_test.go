@@ -758,6 +758,7 @@ func TestAnalysisEngineSocketServesNativeBlobsAndRefusesAnalyzedRows(t *testing.
 	bad(422, map[string]any{"path": "Music/new.wav"})
 	bad(422, map[string]any{"source": "boot"})
 	// 408: a deadline that passes before the analysis ends.
+	h.waitSlotFree()
 	bad(408, map[string]any{"timeout_ms": 1})
 }
 
