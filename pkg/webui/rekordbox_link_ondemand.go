@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -167,30 +168,34 @@ func isLANPeerRequest(r *http.Request) bool {
 var errLinkLANBusy = errors.New("too many concurrent peer requests")
 
 func (s *Server) acquireLANLinkSlot(ctx context.Context) (func(), error) {
+	return s.acquireLANSlot(ctx, &s.rbLinkLANQueued, &s.rbLinkLANSem)
+}
+
+func (s *Server) acquireLANSlot(ctx context.Context, queued *atomic.Int32, slots *chan struct{}) (func(), error) {
 	for {
-		cur := s.rbLinkLANQueued.Load()
+		cur := queued.Load()
 		if cur >= rbLinkMaxQueuedLAN {
 			return nil, errLinkLANBusy
 		}
-		if s.rbLinkLANQueued.CompareAndSwap(cur, cur+1) {
+		if queued.CompareAndSwap(cur, cur+1) {
 			break
 		}
 	}
 	s.rbLinkMu.Lock()
-	if s.rbLinkLANSem == nil {
-		s.rbLinkLANSem = make(chan struct{}, rbLinkMaxConcurrentLAN)
+	if *slots == nil {
+		*slots = make(chan struct{}, rbLinkMaxConcurrentLAN)
 	}
-	sem := s.rbLinkLANSem
+	sem := *slots
 	s.rbLinkMu.Unlock()
 
 	select {
 	case sem <- struct{}{}:
 		return func() {
 			<-sem
-			s.rbLinkLANQueued.Add(-1)
+			queued.Add(-1)
 		}, nil
 	case <-ctx.Done():
-		s.rbLinkLANQueued.Add(-1)
+		queued.Add(-1)
 		return nil, ctx.Err()
 	}
 }

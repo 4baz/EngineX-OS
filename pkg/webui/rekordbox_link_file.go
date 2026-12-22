@@ -72,7 +72,7 @@ func volumeNameOK(volume string) bool {
 func peerFileKey(owner string) string { return owner + " " + RekordboxPeerFileRoute }
 
 // linkFile asks the deck that has the file's drive. A nil body comes with the status to give the hook: below 500 Engine
-// does the work itself, at 500 and above, which only that deck can say, it is worth asking again.
+// does the work itself, at 500 and above, for a deck that is there, it is worth asking again.
 func (s *Server) linkFile(ctx context.Context, owner, volume, inside, what string, rgb bool) (body []byte, status int, err error) {
 	if s.isLinkPeerNegCached(peerFileKey(owner), time.Now()) {
 		return nil, http.StatusNotFound, errors.New("the other deck has no such answer (cached)")
@@ -92,6 +92,10 @@ func (s *Server) linkFile(ctx context.Context, owner, volume, inside, what strin
 		return nil, http.StatusNotFound, errors.New("the other deck does not answer")
 	}
 	body, status, err = s.fetchLinkFile(ctx, deck.endpoint, owner, payload)
+	if status == 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// It answered a moment ago, so its stick is slow. It goes on with the analysis: the next question finds it done.
+		return nil, http.StatusGatewayTimeout, err
+	}
 	if status == 0 { // it went away in the middle
 		s.clearCachedLinkPeer(owner, deck.endpoint)
 		status = http.StatusNotFound
@@ -227,7 +231,8 @@ func (s *Server) handlePeerRekordboxFile(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), rbLinkAnalysisWait-rbLinkAnswerMargin)
 	defer cancel()
-	release, err := s.acquireLANLinkSlot(ctx)
+	// Slots of their own: a picture of a slow stick must not hold up a load's row, which has the cues and rbLinkBudget.
+	release, err := s.acquireLANSlot(ctx, &s.rbLinkFileQueued, &s.rbLinkFileSem)
 	if err != nil {
 		if errors.Is(err, errLinkLANBusy) {
 			w.Header().Set("X-RB-Status", "busy")
