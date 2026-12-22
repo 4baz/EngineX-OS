@@ -22,6 +22,7 @@ Item {
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
     readonly property bool shots: "@SHOTS@" === "1"
     readonly property bool hasPack: ui !== "stock"
+    readonly property bool skipTour: false          // the runner turns it on when it starts Engine again after a crash
     property int rng: Number("@SEED@") || 1
     property int stuck: 0
     property int dead: 0
@@ -347,7 +348,8 @@ Item {
         for (let i = 0; i < 2; i++) page("view.orientation" + i, function () { step(pv().waveformController.waveformOrientationSetting) })
         page("view.swap", function () { step(pv().deckController.deckSwapSetting) })
         page("view.swap-back", function () { step(pv().deckController.deckSwapSetting) })
-        // Each write is a page of its own: SC LIVE 2's (JP20) Engine died in the old "layerA" page, with the stock UI too.
+        // Each write is a page of its own, last in the tour and never in the monkey: writing these died in Engine itself on SC LIVE 2
+        // (JP20, stock UI too) and Mixstream Pro (NH08).
         page("layer.on", function () { setState("/GUI/ShowLayerB", true) })
         for (const s of ["Deck", "DeckLeft", "DeckRight"]) for (const v of ["B", "A"]) {
             const path = "/GUI/Decks/" + s + "/Layer", want = v
@@ -508,8 +510,19 @@ Item {
     }
     function tour() {
         toured = true
-        for (let i = 0; i < pages.length; i++) {
-            const p = pages[i]
+        if (skipTour) { add("no tour", 1, function () { monkeyEnd = Date.now() + seconds * 1000 }); return }
+        tourPages(pages.filter(function (p) { return !/^layer/.test(p.name) }))
+        trackInfoSteps()
+        fxSteps()
+        swipeSteps()
+        tourPages(pages.filter(function (p) { return /^layer/.test(p.name) }))
+        qHome("tour end")
+        qAlive("tour end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors); monkeyEnd = Date.now() + seconds * 1000 })
+    }
+    function tourPages(list) {
+        for (let i = 0; i < list.length; i++) {
+            const p = list[i]
             qHome(p.name)
             qPage(p, "tour")
             if (shots) add("shot", 350, function () { shot(p.name) })
@@ -521,12 +534,6 @@ Item {
                 add("lang back", 1500, function () { setLang("en") })
             }
         }
-        trackInfoSteps()
-        fxSteps()
-        swipeSteps()
-        qHome("tour end")
-        qAlive("tour end")
-        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors); monkeyEnd = Date.now() + seconds * 1000 })
     }
 
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
@@ -571,7 +578,7 @@ Item {
         episode++
         qHome("ep" + episode)
         qAlive("ep" + episode)
-        qPage(pick(pages), "ep" + episode)
+        qPage(pick(pages.filter(function (p) { return !/^layer/.test(p.name) })), "ep" + episode)
         for (let i = 0; i < burst; i++) qRandom(i)
     }
     property bool finished: false

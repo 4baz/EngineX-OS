@@ -268,7 +268,9 @@ while :; do
     printf '%s\t%s\t%s\t%s\n' "$runs" "$why" "$rc" "$(tr '\n' ' ' < "$O/quit-reason-$runs")" >> "$O/runs.tsv"
     # A random tap can end Engine the regular way (Computer mode, Reboot): start it again, with another seed, for the time that is left.
     [ "$why" = exit ] && [ "$mode" = monkey ] && [ "$runs" -lt 6 ] && [ $((SECONDS - start)) -lt $((limit - 90)) ] || break
-    sed -i "s/Number(\"[0-9]*\") || 1$/Number(\"$((${UIMONKEY_SEED:-1} + 1000 * runs))\") || 1/" "$R"/data/enginex/ui/packs/*/Skins/Common/Items/QmlWarnings.qml
+    sed -i "s/Number(\"[0-9]*\") || 1$/Number(\"$((${UIMONKEY_SEED:-1} + 1000 * runs))\") || 1/; s/skipTour: false/skipTour: true/" "$R"/data/enginex/ui/packs/*/Skins/Common/Items/QmlWarnings.qml
+    # The hook keeps the pack it read in here; without this Engine would start with the first probe again.
+    rm -f "$R"/data/enginex/ui/packs/*/.pack.bin
 done
 [ -z "${suite:-}" ] || kill "$suite" 2>/dev/null || true
 cat "$R"/tmp/qt-*.tsv > "$O/qt.tsv" 2>/dev/null || true
