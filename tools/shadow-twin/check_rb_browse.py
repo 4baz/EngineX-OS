@@ -289,7 +289,7 @@ def main() -> int:
     ap.add_argument("--export", type=Path, help="the content of a rekordbox stick to use instead")
     ap.add_argument("--tracks", type=int, default=3000, help="tracks of the big stick")
     ap.add_argument("--read-only", action="store_true", help="the stick was in the deck once and is write-protected since (one that never was shows no rekordbox tracks, on any model)")
-    ap.add_argument("--compare", type=Path, help="browse.json of another run: both have to say the same")
+    ap.add_argument("--compare", type=Path, help="browse.json of another run: both have to say the same (each in a new SHADOW_TWIN_WORK: one that has seen the stick imports it another way)")
     ap.add_argument("--shots", action="store_true", help="screenshots into out/shots")
     ap.add_argument("--style", default="3band", choices=tuple(STYLES))
     ap.add_argument("--load", type=int, default=6, help="how many tracks to load")
