@@ -608,19 +608,22 @@ class PxBeats342(unittest.TestCase):
         busy = re.search(r"onScFxBusyChanged: (.*)", qml)
         self.assertTrue(table and busy, "no beats for the PX effects")
         self.assertIn("onScFxSelectedChanged: scFxBeatsDue = true", qml)
+        self.assertRegex(qml, r'readonly property bool scFxOneUnit: \["JP20", "JP21"\]\.indexOf\(Config\.device\.name\) >= 0')
         tick = qml[qml.index("onTriggered: {", qml.index("id: scFxBeatsStep")) + len("onTriggered: {"):]
         tick = tick[:tick.index("\n        }\n    }")]
         script = r"""
 const assert = require('assert');
 const divisions = [1/16, 1/8, 1/4, 1/2, 3/4, 1, 2, 4, 8, 16, 32];
-let at = 9, calls = 0, drop = 0, late = 0, clock = 0, shown = [];
+let at = 9, calls = 0, drop = 0, late = 0, clock = 0, shown = [], perView = 1;
 // `late`: Engine shows a step only that many ticks after it was made (a JP20 in the sandbox did).
 function step(d) { ++calls; if (drop && calls % drop === 0) return; at = Math.max(0, Math.min(10, at + d)); shown.push([clock + late, at]); }
 const beats = { get value() { let v = shown.length ? shown[0][2] : at; for (const s of shown) if (s[0] <= clock) v = s[1]; return divisions[v]; },
-    incValue() { step(1); }, decValue() { step(-1); } };
+    incValue() { for (let n = 0; n < perView; ++n) step(1); }, decValue() { for (let n = 0; n < perView; ++n) step(-1); } };
+const Planck = { getProperty(path) { return { translator: { set state(on) { if (on) step(path.endsWith('/IncrementBeats') ? 1 : -1); } } }; } };
 const root = { scFxTimeMode: 'beats' };
 const scCtrl = { scFxStock: Array.from({ length: 26 }, (_, i) => i === 4 ? 'Flanger' : 'FX' + i), scFxSelected: -1, scFxBusy: false,
-    scFxTypeName: 'Flanger', scFxTimeParameter: beats, scFxBeats: TABLE };
+    scFxTypeName: 'Flanger', scFxTimeParameter: beats, scFxBeats: TABLE,
+    scFxPath: '/Engine/Mixer/Channel1/DJFx/', scFxOneUnit: false };
 let running = false;
 const scFxBeatsStep = { left: 0, wait: 0, from: 0, start() { running = true; } };
 const stop = () => { running = false; };
@@ -648,6 +651,13 @@ at = 0; assert.equal(choose(31), 4, 'Jet Flanger');
 at = 7; assert.equal(choose(-1), 16, 'the stock Flanger after a PX effect: its own 16');
 late = 3; at = 9; assert.equal(choose(28), 1/4, 'steps that show late are not made twice');
 at = 9; assert.equal(choose(26), 1); late = 0;
+// SC LIVE 2 and SC LIVE 4: the view's step moves the one shared effect once per channel (real Engine: 16 -> 4, 16 -> 1).
+for (const channels of [2, 4]) {
+    scCtrl.scFxOneUnit = true; choose(-1); perView = channels;
+    const start = [9, 9, 9, 9, 0, 0], want = [1, 1, 1/4, 1/4, 1, 4];
+    want.forEach((beats, i) => { at = start[i]; assert.equal(choose(26 + i), beats, `effect ${i + 1} with ${channels} channels on one unit`); });
+}
+perView = 1; scCtrl.scFxOneUnit = false;
 choose(-1);
 drop = 3; at = 9; assert.equal(choose(28), 1/4, 'a step Engine drops is made again'); drop = 0;
 at = 2; calls = 0; choose(28); assert.equal(calls, 0, 'the same effect again keeps what the DJ set');

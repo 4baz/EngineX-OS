@@ -247,6 +247,9 @@ FX_CONTROLLER = r'''
     // bring an echo in after eight seconds, so each PX effect starts at its own division (Spiral, Pitch Echo, Slip Roll,
     // Dub Echo, Space, Jet Flanger), and the stock Flanger gets its 16 back when it follows a PX effect.
     readonly property var scFxBeats: [16, 1, 1, 0.25, 0.25, 1, 4]
+    // The view's own step, which the panel never uses, steps that one effect once for every channel: two or four divisions.
+    // One channel's beat button is one division there.
+    readonly property bool scFxOneUnit: ["JP20", "JP21"].indexOf(Config.device.name) >= 0 // hardware reason: SC LIVE 2 and SC LIVE 4 have one effect for all channels
     property bool scFxBeatsDue: false
     onScFxSelectedChanged: scFxBeatsDue = true
     onScFxBusyChanged: if (!scFxBusy && scFxBeatsDue && scFxQueued < 0) { scFxBeatsDue = false; scFxBeatsStep.left = 40; scFxBeatsStep.wait = 0; scFxBeatsStep.start() }
@@ -266,7 +269,9 @@ FX_CONTROLLER = r'''
             if (wait > 0 && p.value === from) { --wait; return }
             if (p.value === want) { stop(); return }
             from = p.value; wait = 8
-            if (from < want) p.incValue(); else p.decValue()
+            const one = scCtrl.scFxOneUnit ? Planck.getProperty(scCtrl.scFxPath + (from < want ? "IncrementBeats" : "DecrementBeats")) : null
+            if (one && one.translator) { one.translator.state = true; one.translator.state = false }
+            else if (from < want) p.incValue(); else p.decValue()
         }
     }
     property int scFxIndex: -1

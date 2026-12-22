@@ -119,6 +119,14 @@ Item {
     }
     property string track: "pxc-clicks"
     property int deck: 1
+    // One division, as the panel makes it: the Time knob where it is on Beats, else the beat buttons (PRIME 4).
+    function turn(up) {
+        const knob = param("Beats").ledOn
+        for (const p of paths) {
+            const t = tr(p + (knob ? "FxHwParamTwist" : up ? "IncrementBeats" : "DecrementBeats"))
+            if (!knob) { t.state = true; t.state = false } else if (up) t.incValue(1, 1); else t.decValue(1, 1)
+        }
+    }
     function beats(want) {
         let from = -1, wait = 0
         const step = () => { // the next step when the deck shows the last one
@@ -126,7 +134,7 @@ Item {
             if (wait > 0 && p.value === from) { --wait; return false }
             if (p.value === want) return true
             from = p.value; wait = 5
-            if (from < want) p.incValue(); else p.decValue()
+            turn(from < want)
             return false
         }
         add("beats:" + want, 200, step, step)
@@ -199,15 +207,35 @@ Item {
         add("on", 400, () => { setAll("Active", false) }); add("on", 300, () => setAll("Active", true))
         add("m:Slip_Roll:0.25:newtrack", 1500, () => {})
     }
-    // One Beats step at a time, touch and hardware knob, on the stock Flanger and on a PX effect: each moves one division.
+    // One step at a time on every path stock has: the view's own step (nothing calls it where the bar is not touchable), the Time
+    // knob on one channel and on all of them (one turn writes to every channel of FxAssignmentConfig), the beat buttons, the knob's
+    // push from Beats to Feedback to Frequency. The log has the time of every step and of every value it shows.
     Connections { target: probe.view ? probe.param("Beats") : null; function onValueChanged() { if (probe.plan === "steps") probe.log("BEATS " + target.value + " at " + Date.now()) } }
+    function shown() { return ["Beats", "Feedback", "Frequency"].map(l => { const p = param(l); return p ? l + "=" + p.valueText + (p.ledOn ? "*" : "") : l + "=-" }).join(" ") }
+    function step(kind, up, on) {
+        add(kind, 450, () => {
+            const from = shown()
+            for (const p of kind === "view" ? [""] : on) {
+                const t = kind === "view" ? param("Beats") : tr(p + (kind === "knob" ? "FxHwParamTwist" : kind === "push" ? "FxHwParamPush" : up ? "IncrementBeats" : "DecrementBeats"))
+                if (!t) { log("NOPROP " + kind + " " + p); continue }
+                if (kind === "knob") { if (up) t.incValue(1, 1); else t.decValue(1, 1) } else if (kind === "view") { if (up) t.incValue(); else t.decValue() } else { t.state = true; t.state = false }
+            }
+            log("STEPPING " + kind + (up ? "+ " : "- ") + (kind === "view" ? "" : on.map(p => p.split("/")[3]).join(",")) + " | " + from + " -> " + shown())
+        })
+    }
     function steps() {
+        const all = paths, one = [paths[0]], last = [paths[paths.length - 1]]
         start("pxc-noise")
         for (const name of ["Flanger", "Jet Flanger (PX)"]) {
             pick(name); add("settle", 1500, () => {})
-            for (const d of ["dec", "dec", "inc", "inc"]) add("touch-" + d, 800, () => { log("STEPPING " + d + " from " + param("Beats").value + " at " + Date.now()); if (d === "inc") param("Beats").incValue(); else param("Beats").decValue() })
-            for (const d of ["dec", "inc"]) add("knob-" + d, 800, () => { log("STEPPING knob " + d + " from " + param("Beats").value + " at " + Date.now()); const t = tr(fx + "FxHwParamTwist"); if (d === "inc") t.incValue(1, 1); else t.decValue(1, 1) })
+            step("view", false); step("view", true)
+            for (const on of [one, last, all]) { step("knob", false, on); step("knob", true, on); step("button", false, on); step("button", true, on) }
         }
+        step("push", true, all); step("knob", false, all); step("knob", false, all)
+        step("push", true, all); for (const k of [1, 2, 3, 4]) step("knob", false, all)
+        step("push", true, all); step("knob", false, all)
+        add("nowhere", 500, () => { for (const p of paths) set(p + "Assigned", false) })
+        step("knob", true, one); step("button", false, one); step("view", true)
     }
     // PXC_THEN=restart: what the unit comes back with, and that a PX effect chosen then follows its controls.
     function restart() {
