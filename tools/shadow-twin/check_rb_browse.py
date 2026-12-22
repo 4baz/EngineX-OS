@@ -152,11 +152,11 @@ class Browse(Bench):
         twin.ev(SIDE, f'Planck.getProperty("/Client/Librarian/Collection/Search").translator.string = {json.dumps(words)}; "search"')
 
     def shot_list(self, name: str) -> None:
-        """The screen with the browser open."""
+        """The screen with the browser open and the small waveforms in the list."""
         self.shots.mkdir(parents=True, exist_ok=True)
         target = twin.WORK / SIDE / f"tmp/{name}.png"
-        twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; 'open'")
-        time.sleep(1.0)
+        twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; PlanckGUI.views.browseViewController.showTrackOverview = true; 'open'")
+        time.sleep(2.0)
         twin.ev(SIDE, f"(root.parent || root).grabToImage(function(r){{ r.saveToFile('/tmp/{name}.png') }}); 'grab'")
         for _ in range(100):
             if target.is_file() and target.read_bytes()[-8:] == b"IEND\xaeB`\x82":
@@ -260,7 +260,9 @@ def main() -> int:
         note(got, "rows", b.list_rows()["rows"])
         note(got, "tree", b.tree())
         if args.shots:
-            b.shot_list("list")
+            for style in ("rgb", "denon", args.style):
+                b.set_style(style)
+                b.shot_list(f"list-{style}")
         for role, down in (("bpm", False), ("bpm", True), ("key", False), ("song", False)):
             b.sort(role, down)
             note(got, f"sorted {role}{' down' if down else ''}", b.list_rows(0, 25)["rows"])
@@ -295,6 +297,11 @@ def main() -> int:
                 loads.append({"row": row, "error": str(e)})
                 continue
             took = round(time.monotonic() - t0, 1)
+            # The file name is there before the rest: the row's fill or Engine's own analysis says that the load is over.
+            for _ in range(30):
+                if any(x in b.engine_log()[log_at:] for x in ("rekordbox stage for track", 'Analyzed "')):
+                    break
+                time.sleep(0.1)
             time.sleep(0.6)
             log = b.engine_log()[log_at:]
             loads.append({"file": deck_info(SIDE, 1)["fn"], "seconds": took, "deck": b.deck_state(), "engine_analysed": log.count("Analyzed \""),
@@ -304,11 +311,10 @@ def main() -> int:
                 b.shot(f"deck-{at}")
         got["loads"] = loads
         got["stored"] = b.stored(volume)
-        note(got, "hook", sorted({ln.split("engine-ui-hook: ", 1)[1][:100] for ln in b.engine_log().splitlines() if "engine-ui-hook: " in ln and "enabled" in ln + "installed" and "rekordbox" in ln}))
-        note(got, "folder row", "a rekordbox folder shows Engine's Stems row" in b.engine_log())
+        note(got, "hook", sorted({ln.split("engine-ui-hook: ", 1)[1][:100] for ln in b.engine_log().splitlines() if "engine-ui-hook: " in ln and "rekordbox" in ln and ln.rstrip().endswith(("enabled", "installed"))}))
         # Pulled and put back while Engine runs.
         b.stop()
-        b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume))
+        wait_for(lambda: not b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume), check=False).returncode, timeout=10, interval=0.5, label="the stick let go")
         b.mount(volume, image, "ro" if args.read_only else "")
         t0 = time.monotonic()
         b.bridge(volume)
@@ -317,6 +323,11 @@ def main() -> int:
         b.select(volume, 1)
         time.sleep(2)
         note(got, "rows again", b.list_rows()["rows"])
+        # A stick with both libraries has its three folders by now, each with Engine's own Stems list first.
+        note(got, "tree again", b.tree())
+        note(got, "folder row", "a rekordbox folder shows Engine's Stems row" in b.engine_log())
+        if args.shots:
+            b.shot_list("list-again")
         b.stop()
     finally:
         (out / "browse.json").write_text(json.dumps(got, indent=1, ensure_ascii=False))
