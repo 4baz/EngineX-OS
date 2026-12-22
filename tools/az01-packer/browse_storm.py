@@ -150,10 +150,11 @@ def report(roots, out=print):
             board, count, seconds, faults = start[1], 0, 0, 0
             replays = {}
             storm = None
+            alone = all(r["kind"] == "replay" for r in runs(arm))  # STORM_REPLAY=: the replays are the run
             for r in runs(arm):
                 log = arm / ("qt-%s.tsv" % r["n"])
                 what = sign(arm, r)
-                if r["kind"] == "replay":
+                if r["kind"] == "replay" and not alone:
                     if storm is not None:
                         replays[storm] = "again in the replay" if what == storm else "replay ended with: " + (what or "nothing")
                         findings[storm][-1]["replay"] = replays[storm]
@@ -200,7 +201,9 @@ def report(roots, out=print):
     out("board screen hours actions crashes-and-hangs")
     for row in table:
         out("%s %s %.2f %d %d" % row)
-    return 1 if findings else 0
+    if not table:
+        out("no storm ran: nothing is proven")
+    return 1 if findings or not table else 0
 
 
 def main(a):

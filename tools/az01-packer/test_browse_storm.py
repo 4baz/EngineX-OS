@@ -59,6 +59,16 @@ class Reader(unittest.TestCase):
         self.assertRegex(text, r"1 x crash libQt6Qml:QV4::QObjectWrapper::wrap, gone ProxyModel, BreadcrumbStackView.qml:79 scDetachItem")
         self.assertIn("again in the replay", text)
 
+    def test_a_crash_in_a_run_of_nothing_but_replays_is_a_finding(self):  # STORM_REPLAY=
+        self.run_of(1, [self.BEGIN, act(1, ["back", 30])], "done", "137", "replay")
+        self.run_of(2, [self.BEGIN, act(1, ["back", 30])], "exit", "139", "replay", crash=CRASH)
+        rc, text = self.report()
+        self.assertEqual(rc, 1, text)
+        self.assertIn("JP07 enginex 0.03 2 1", text)
+
+    def test_no_run_at_all_is_a_finding(self):
+        self.assertEqual(self.report()[0], 1)
+
     def test_an_abort_is_named_by_who_asked_for_it(self):
         text = "GONE CRASH signal 6 at address 0x6d, 9 ms after the start, pc libc.so.6+0x81934\nGONE   #11 libc.so.6+0x36138 gsignal+0x18\n" \
                "GONE   #63 libQt6Core.so.6.7.2+0x95ba8 _ZNK14QMessageLogger5fatalEPKcz+0x40\nGONE   #79 libQt6Test.so.6.7.2+0x116c0 _ZN5QTest10asciiToKeyEc+0x898\n"
