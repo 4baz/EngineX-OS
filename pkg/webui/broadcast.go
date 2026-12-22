@@ -342,7 +342,7 @@ func (s *Server) applyTracklistToggle(on bool, title, mode, audioFile string) {
 			base := strings.TrimSuffix(filepath.Base(audioFile), filepath.Ext(audioFile))
 			_ = tracklist.WriteSidecars(done, filepath.Dir(audioFile), base, filepath.Base(audioFile))
 		}
-		s.writeMediaSessionSidecars(done)
+		s.writeMediaSessionSidecars(done, done.AudioFile)
 		go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "stop", Session: done})
 	}
 }
