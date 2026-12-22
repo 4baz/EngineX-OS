@@ -22868,7 +22868,7 @@ function timer(onChanged, extra) {
     return t;
 }
 const changed = src => src ? (running => new Function('running', 'Qt', 'root', src)(running, Qt, root)) : null;
-const scStemImport = timer(changed(__IMPORTCHANGED__), {url: '', path: '', tries: 0, trackIds: null, rows: []});
+const scStemImport = timer(changed(__IMPORTCHANGED__), {url: '', path: '', tries: 0, trackIds: null, looking: null, rows: []});
 const compile = (t, src, ...names) => new Function('timer', ...names, 'with (timer) { return (' + src + ') }')(t, ...names.map(n => eval(n)));
 const importRender = compile(scStemImport, __RENDER__, 'root', 'Qt');
 const importTick = compile(scStemImport, __TRIGGER__, 'root', 'Planck', 'XMLHttpRequest');
