@@ -397,6 +397,48 @@ class GoEventsTest(unittest.TestCase):
         self.assertEqual(r["failed"][0][0], "(exit 2)")
 
 
+class SurroundingsTest(unittest.TestCase):
+    """A unit sees what a plain root shell has. Otherwise it can fail on the head and on the base alike, and a real
+    failure of it hides behind "old"."""
+
+    def runner(self, tmp):
+        tree = Path(tmp) / "tree"
+        for name, text in {"tools/dev/c-tests.txt": "",
+                           "tests/test_env.sh": 'umask > "$SEEN"; touch "$TMPDIR/file"; ls -ld "$TMPDIR" "$TMPDIR/file" >> "$SEEN"; '
+                                                'env >> "$SEEN"\n'}.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(text)
+        subprocess.run(["git", "init", "-q", str(tree)], check=True)
+        return suites.Runner({"head": tree}, Path(tmp) / "work")
+
+    def test_a_unit_does_not_know_it_runs_under_a_service(self):
+        service = dict(INVOCATION_ID="1", JOURNAL_STREAM="8:1", SYSTEMD_EXEC_PID="1", NOTIFY_SOCKET="/run/x", LISTEN_FDS="1",
+                       MANAGERPID="1", RUNTIME_DIRECTORY="/run/x", ENGINEX_BUILD_LOCK="/x")
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = Path(tmp) / "seen"
+            old = os.umask(0o077)
+            try:
+                with mock.patch.dict(os.environ, service, SEEN=str(seen), KEPT="yes"):
+                    result = self.runner(tmp).run(dict(id="sh:tests/test_env.sh", key="k"))
+            finally:
+                os.umask(old)
+            self.assertEqual((result["passed"], result["failed"]), (1, []))
+            umask, folder, file, *env = seen.read_text().split("\n")
+            names = {line.split("=")[0] for line in env}
+            self.assertEqual(int(umask, 8), 0o022)
+            self.assertTrue(folder.startswith("drwxrwxrwt"), folder)   # as /tmp
+            self.assertTrue(file.startswith("-rw-r--r--"), file)
+            self.assertEqual(names & set(service), set())
+            self.assertIn("KEPT", names)
+
+    def test_temporary_files_are_not_under_dev(self):
+        # A host whose /tmp is a disk and that has much free memory: the runner used /dev/shm there.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(suites, "out_of", lambda command: "ext2/ext3"), \
+                mock.patch.object(suites.os, "access", lambda *_: True), mock.patch.object(Path, "is_dir", lambda _: True), \
+                mock.patch.object(suites.shutil, "disk_usage", lambda _: mock.Mock(free=16 << 30)):
+            self.assertEqual(self.runner(tmp).scratch, "/tmp")
+
+
 class PoolTest(unittest.TestCase):
     def test_a_unit_that_measures_time_runs_by_itself(self):
         running, seen, lock = set(), [], threading.Lock()
