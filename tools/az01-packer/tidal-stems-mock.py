@@ -10,6 +10,7 @@ Its catalogue (numbers in the range of real ones):
   77640618  Versioned Track      version "Extended Mix", two artists, a plain FLAC
   77640619  Encrypted Track      the manifest says encrypted; its file must never be fetched
   77640620  Second Plain Track   a plain FLAC
+  90000003                       TIDAL is busy: every question about it gets a 503
   1-999999  Wrong Song           TIDAL has a song at nearly every number, also at those the gateway gives its own rows
 
 The probe (tidal-stems-probe.qml) reads /agent/next, does what it is told in the real UI and posts the answer to /agent/done;
@@ -183,6 +184,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         m = re.fullmatch(r"/v1/tracks/(\d+)(/.*)?", path)
         if m:
             number, rest = int(m[1]), m[2] or ""
+            if number == 90000003:
+                return self.answer({"status": 503, "userMessage": "Temporarily unavailable"}, 503)
             if not track(number):
                 return self.answer({"status": 404, "subStatus": 2001, "userMessage": "Track not found"}, 404)
             if rest == "":

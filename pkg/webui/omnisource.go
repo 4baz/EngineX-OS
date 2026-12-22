@@ -622,7 +622,7 @@ func (g *tidalGateway) omniSearch(ctx context.Context, query string, selected <-
 					seenFiles[ref.file] = true
 				}
 				if id := g.addTrack(ref); id != 0 { // 0: no ID may be handed out now (#335)
-					items = append(items, g.trackJSON(id, ref.track))
+					items = append(items, g.rowJSON(id, ref.track))
 				}
 			}
 		}
