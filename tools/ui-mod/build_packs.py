@@ -13938,10 +13938,12 @@ SMART_SYNC_MAIN = """
 					scDeckStateReq = x
 					x.onreadystatechange = function() {
 						if (x.readyState !== 4) return
-						// The Instantiator rebuilds this object when the deck list changes (4-deck consoles); an answer
-						// that arrives after that finds no deck state here to update (was a ReferenceError on JC11).
+						// The Instantiator rebuilds this object when the deck list changes; an answer that arrives after that
+						// finds no deck state here to update: the names are gone (a ReferenceError) or read undefined and
+						// refuse a write. Only the request this object still waits for counts.
 						try {
-							if (scDeckStateReq === x) scDeckStateReq = null
+							if (scDeckStateReq !== x) return
+							scDeckStateReq = null
 						} catch (e) {
 							return
 						}

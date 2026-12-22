@@ -28330,6 +28330,57 @@ console.log("OK_LATE_ANSWER");
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK_LATE_ANSWER", proc.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_late_answer_into_an_object_whose_names_read_undefined_is_ignored(self):
+        # The other end of a rebuilt deck object, logged at every start on JP07: "EmbeddedMain.qml: Error: Invalid write
+        # to global property "scAckKey"". Its names still resolve, but read undefined, and Qt refuses every write.
+        inst_m = re.search(
+            r"\t// BeatGridX loader-state bridge:[\s\S]*?"
+            r"\tInstantiator \{\s*model: root\.scDeckList\(\)\s*delegate: QtObject \{([\s\S]*?)\n\t\t\}\n\t\}",
+            bp.SMART_SYNC_MAIN,
+        )
+        self.assertIsNotNone(inst_m)
+        fn_flush = re.search(r"\t\t\tfunction scFlushDeckState\(\)\s*\{([\s\S]*?)\n\t\t\t\}", inst_m.group(1))
+        self.assertIsNotNone(fn_flush)
+        flush_js = "function scFlushDeckState() {" + fn_flush.group(1) + "\n}"
+        js = """
+const assert = require('node:assert/strict');
+const inFlight = [];
+globalThis.XMLHttpRequest = class {
+    open(m, url) { this.url = url; }
+    setRequestHeader() {}
+    send(body) { this.body = JSON.parse(body); inFlight.push(this); }
+    complete(status) { this.readyState = 4; this.status = status; this.onreadystatechange(); }
+};
+let restarts = 0;
+const timer = { restart() { restarts++; }, stop() {} };
+let alive = true;
+const vars = { scWantState: "loading", scWantFile: "", scAckKey: "", scDeckStateSeq: 0, scDeckStateReq: null,
+    deckIdx: 3, scDeckStateRetryTimer: timer };
+const scope = new Proxy(vars, {
+    has: (t, k) => k in t,
+    get: (t, k) => k === Symbol.unscopables || !alive ? undefined : t[k],
+    set: (t, k, v) => { if (!alive) throw new Error('Invalid write to global property "' + k + '"'); t[k] = v; return true; } });
+const flush = new Function("scope", "with (scope) { return " + %s + " }")(scope);
+for (const status of [204, 500]) { // taken, or refused: neither may touch the object that is gone
+    vars.scDeckStateReq = null; alive = true;
+    flush();
+    const x = inFlight.pop();
+    assert.ok(x, "no request out");
+    alive = false;
+    x.complete(status); // must not throw
+    assert.equal(vars.scAckKey, "", "a dropped late answer changes nothing");
+    assert.equal(restarts, 0);
+}
+// An object that is alive takes its own answer as before.
+vars.scDeckStateReq = null; alive = true; flush(); inFlight.pop().complete(204);
+assert.equal(vars.scAckKey, "loading|"); assert.equal(vars.scDeckStateReq, null);
+console.log("OK_LATE_UNDEFINED");
+""" % json.dumps(flush_js)
+        proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK_LATE_UNDEFINED", proc.stdout)
+
     def test_deck_state_notifier_in_built_packs(self):
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
