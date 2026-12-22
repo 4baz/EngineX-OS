@@ -3,13 +3,14 @@ storm_mock=9100 storm_control=9101 storm_here=$REPO/tools/az01-packer
 
 storm_build() { # outside the sandbox: the library that finds dead objects, the drives (kept in STORM_DRIVES when it is set) and a song
     $cc $flags -fno-omit-frame-pointer -o "$W/poison.so" "$storm_here/qobject-poison.c" -ldl -lpthread
+    $cc $flags -o "$W/census.so" "$storm_here/ui-monkey-census.c" -ldl -lpthread
     local d=${STORM_DRIVES:-$W/drives}
     if [ ! -f "$d/ready" ]; then
         rm -rf "$d.part"
         mkdir -p "$d.part/BIG" "$d.part/RB" "$d.part/SMALL"
         # The stock Demo library gives the schema: Engine's own, whatever version the image is.
         debugfs -R "dump \"/usr/Engine/Content/DemoDevice/Engine Library/Database2/m.db\" $d.part/demo.db" "$W/rootfs.ext2" 2> /dev/null
-        python3 -I "$storm_here/browse-storm-drives.py" "$d.part/demo.db" "$d.part" "$REPO/tools/shadow-twin"
+        python3 -I "$storm_here/browse-storm-drives.py" "$d.part/demo.db" "$d.part" "$REPO/tools/shadow-twin" ${STORM_SOAK:+soak}
         ffmpeg -loglevel error -y -f lavfi -i 'sine=frequency=330:duration=24' -ac 2 -ar 44100 -c:a flac "$d.part/song.flac"
         for n in BIG RB SMALL; do
             truncate -s $(($(du -sm "$d.part/$n" | cut -f1) + 40))M "$d.part/$n.img"
@@ -47,7 +48,7 @@ storm_services() { # inside, before stream-sync starts: the services' stand-in, 
     fi
     python3 -I "$storm_here/fake-edisksd.py" "$R/run/dbus/system_bus_socket" "$R" "$O/drives" $storm_control "${prepare[@]}" \
         BIG="$W/drives/BIG.img" RB="$W/drives/RB.img" SMALL="$W/drives/SMALL.img" 2> "$O/edisksd.err" &
-    cp "$W/poison.so" "$R/tmp/lib/"
+    cp "$W/poison.so" "$W/census.so" "$R/tmp/lib/"
     mkdir "$R/tmp/storm"; mount --bind "$O" "$R/tmp/storm" # the logs can be read from outside while it runs
 }
 
@@ -55,10 +56,11 @@ storm_ask() { python3 -I -c 'import sys, urllib.request; print(urllib.request.ur
 
 storm_probe() { # seed seconds [replay file]
     local p
+    cat "$storm_here/browse-storm-probe.qml.inc" "$storm_here/browse-soak-probe.qml.inc" > "$O/probe.inc"
     for p in "$R"/data/enginex/ui/packs/*; do
         [ -d "$p/Skins/Common/Items" ] || continue
-        python3 -I "$storm_here/browse_storm.py" probe "$storm_here/ui-monkey-probe.qml" "$storm_here/browse-storm-probe.qml.inc" "$p/Skins/Common/Items/QmlWarnings.qml" \
-            "${3:-}" BOARD="$BOARD" UI="$ui" MODE=storm SEED="$1" SECONDS="$2" BURST=0 PAGES= SHOTS=0 LOADS=0
+        python3 -I "$storm_here/browse_storm.py" probe "$storm_here/ui-monkey-probe.qml" "$O/probe.inc" "$p/Skins/Common/Items/QmlWarnings.qml" \
+            "${3:-}" BOARD="$BOARD" UI="$ui" MODE=storm SEED="$1" SECONDS="$2" BURST=0 PAGES= SHOTS=0 LOADS=0 SOAK="${STORM_SOAK:-0}" SOAKALL="${STORM_SOAK_ALL:-0}" SOAKONLY="${STORM_SOAK_ONLY:-}"
         rm -f "$p/.pack.bin" # the hook keeps the pack it read in here
     done
 }
@@ -78,10 +80,15 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
         storm_probe "$seed" "$left" "$replay"
         rm -f "$R/tmp/engine-quit-reason"
         local env=(UIMONKEY_LOG=/tmp/storm/qt-$n.tsv UIMONKEY_CRASH=/tmp/storm/crash-$n.txt MALLOC_ARENA_MAX=1)
-        [ "${STORM_PLAIN:-0}" = 1 ] || env+=(UIMK_POISON=1 MALLOC_PERTURB_=165)
-        local lib=${preload/\/tmp\/lib\/gone.so:/} # ui-monkey's own watcher of ended objects: one is enough
+        local libs=${preload/qtlog.so:/qtlog.so:/tmp/lib/poison.so:}
+        if [ -n "${STORM_SOAK:-}" ]; then # an evening: memory as on a deck, and what grows is counted
+            libs=${libs/poison.so/census.so}
+            env+=(UIMONKEY_MARKS=/tmp/storm/marks-$n.tsv QT_LOGGING_RULES='qt.qml.gc.statistics.debug=true')
+            libs=${libs/\/tmp\/lib\/gone.so:/} # its notes cost most where most objects end
+            ulimit -l unlimited # Engine locks all its memory, what it will ask for later included
+        elif [ "${STORM_PLAIN:-0}" != 1 ]; then env+=(UIMK_POISON=1 MALLOC_PERTURB_=165); fi
         # shellcheck disable=SC2086
-        $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="${lib/qtlog.so:/qtlog.so:/tmp/lib/poison.so:}" \
+        $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$libs" \
             QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 ENGINEX_BOOTVID=0 "${env[@]}" \
             SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=$ins SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
             /usr/Engine/Engine -d0 -noSplashScreen > "$O/engine-$n.log" 2>&1 &
@@ -107,6 +114,7 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
         wait "$engine" || rc=$?
         cp "$R"/tmp/uimk-shots/*.png "$O/shots/" 2> /dev/null || true
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$kind" "$seed" "$why" "$rc" "$((SECONDS - now))" "$(cat "$R/tmp/engine-quit-reason" 2> /dev/null | tr '\n' ' ' || true)" >> "$O/runs.tsv"
+        [ -z "${STORM_SOAK:-}" ] || break # one Engine for the whole evening
         # A crash or a hang: its kind, and its last actions again (once for each kind).
         local sign
         sign=$(python3 -I "$storm_here/browse_storm.py" sign "$O" "$n")

@@ -10,6 +10,10 @@
 # STORM_REPLAY=<replay-N.json> plays only that file, STORM_REPLAY_TIMES times. STORM_PLAIN=1 leaves the memory as it is on a deck (for
 # the rate a DJ meets, and for memory growth). STORM_DRIVES=<dir> keeps the drives for the next run. The builds: UIMONKEY_ROOTFS,
 # UIMONKEY_PACKS, UIMONKEY_SUITE, UIMONKEY_HOOK as in ui-monkey.sh.
+# STORM_SOAK=<rounds>: no storm but an evening, the same for every pack: a fixed round of about 25 things a DJ does in the browser, again and
+# again in one Engine (browse-soak-probe.qml.inc), with the time of each, the collector's pauses and what is alive (ui-monkey-census.c).
+# STORM_SOAK_ALL=1 adds the rekordbox stick and a streaming service (EngineX only), STORM_SOAK_ONLY=<kind,kind> keeps only those.
+# Give [seconds] room for it: a round takes about 25 s. Its report: browse_soak.py. Its drives are others: a STORM_DRIVES of its own.
 # Output: <dir>/<ui>-storm/: runs.tsv, qt-N.tsv, crash-N.txt, replay-N.json, memory.tsv, shots/; the report on stdout, exit 1 on a finding.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

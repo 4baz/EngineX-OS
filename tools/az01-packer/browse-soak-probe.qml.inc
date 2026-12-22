@@ -1,0 +1,189 @@
+    // ---- an evening (browse-storm.sh with STORM_SOAK; goes into ui-monkey-probe.qml after browse-storm-probe.qml.inc) ------------
+    // The same round of what a DJ does in the browser, again and again, one thing at a time. ui-monkey-census.c writes the clock down at
+    //   MARK|t|b|<kind>|<n>   the finger lifts, the encoder turns
+    //   MARK|t|s|<kind>|<n>   the result stands (the list has its rows, the page is there)
+    //   MARK|t|e|<kind>|<n>   250 ms later, when what follows by itself is done too; the CPU time from b to e is what it cost
+    // and counts what is alive every few rounds, after a full pass of the collector. The lists say how long they are (" #150").
+    readonly property int soakRounds: Number("@SOAK@") || 0
+    readonly property bool soakAll: "@SOAKALL@" === "1" && hasPack
+    readonly property var soakOnly: "@SOAKONLY@" ? "@SOAKONLY@".split(",") : null
+    property int soakN: 0
+    property int soakRound: -1
+    property bool soakFailed: false
+    property var stacks: ({})
+    property bool soakDue: false // the condition of the last step held
+
+    function mark(t) { console.warn("UIMK MARK|" + t) }
+    function wanted(kind) { return !soakOnly || soakOnly.indexOf(kind) >= 0 }
+    function does(kind, fn, until, settle) { // one measured thing; fn runs when its turn comes and may say false: nothing to do
+        if (!wanted(kind)) { add(kind, 20, fn, until); add("settle", settle || 150, function () {}); return }
+        let n = 0, began = false
+        add(kind, 1, function () {
+            n = ++soakN
+            soakFailed = false
+            mark("t|b|" + kind + "|" + n)
+            began = fn() !== false
+        }, until ? function () { return !began || until() } : null)
+        add("stands", settle || 250, function () { if (began) mark("t|s|" + kind + "|" + n) })
+        add("over", 30, function () { if (began) mark("t|e|" + kind + "|" + n) })
+    }
+    function stackIn(name) { // the list stack of a library view; they stay for good, but for the services'
+        const s = stacks[name]
+        try { if (s && s.depth !== undefined && s.objectName === "Browser_Collection_StackView") return s } catch (e) {}
+        const v = named(name)
+        return stacks[name] = v ? scan(v, function (o) { return o.objectName === "Browser_Collection_StackView" }, 3000) : null
+    }
+    function titles(list) {
+        const out = [], m = list ? list.model : null
+        for (let i = 0; m && i < list.rowCount; i++) { const r = m.roles ? m.roles() : null; out.push(String(m.data(m.index(i, 0), r && r.display !== undefined ? r.display : 0) || "")) }
+        return out
+    }
+    function rowNamed(list, begins) { return titles(list).findIndex(function (t) { return t.indexOf(begins) === 0 }) }
+    function sized(list, row) { const m = / #(\d+)$/.exec(titles(list)[row] || ""); return m ? Number(m[1]) : -1 }
+    property var held: null
+    function aim(list, row) { // the finger is down on the row, 60 ms, not measured
+        held = null
+        if (!list || row < 0) return
+        const y = list.getRowYPosition(row)
+        if (!(y >= 0)) return
+        held = list.mapToItem(area, list.width * 0.4, y + list.rowHeight / 2)
+        press(area, held.x, held.y)
+    }
+    function lift() { if (!held) { say("MISSED|" + lastAct); return false } release(area, held.x, held.y); return true }
+    function tracks() { return kept("Browser_TrackList") }
+    function busyLists() { const c = Planck.librarianController.currentCollectionController; return !!(c && c.isCollectionJobRunning) }
+    function focus(area) { const t = tr("/Qml/ControlFocus/FocusArea"); if (t && t.string !== area) t.string = area }
+    function trackRow() { const c = Planck.librarianController.currentCollectionController, t = c ? tr("/Client/Librarian/" + c.who() + "/CurrentIndex") : null; return t ? t.unnormalized : -1 }
+
+    // A row of the open list, by the start of its name: the first tap chooses it, and a list's songs must stand; "in" also opens it.
+    function touchRow(view, begins, kind, into) {
+        let row = -1, size = -1, depth = 0
+        add("look", 60, function () {
+            const s = stackIn(view), l = s ? s.currentItem : null
+            lastAct = kind + " " + begins
+            row = l ? rowNamed(l, begins) : -1
+            if (row >= 0) l.positionViewAtIndex(row)
+        })
+        add("down", 60, function () { const s = stackIn(view); size = sized(s.currentItem, row); depth = s.depth; aim(s.currentItem, row) })
+        does(kind, lift, function () {
+            const s = stackIn(view)
+            if (s.depth > depth) return !s.busy && s.currentItem.rowCount > 0
+            return s.currentItem.currentRowIndex === row && (size < 0 || tracks().rowCount === size && !busyLists())
+        })
+        if (!into) return
+        add("down", 60, function () { const s = stackIn(view); if (s.depth === depth) aim(s.currentItem, row); else held = null })
+        does(kind + ".in", function () { return stackIn(view).depth > depth ? false : lift() }, function () { const s = stackIn(view); return s.depth > depth && !s.busy && s.currentItem.rowCount > 0 })
+    }
+    function goBack(view) {
+        let depth = 0, b = null
+        add("down", 60, function () { const s = stackIn(view); depth = s.depth; b = box(named(view)); held = Qt.point(b.x + b.w * 0.25, b.y + 38); press(area, held.x, held.y) })
+        does("back", function () { return depth > 1 ? lift() : (release(area, held.x, held.y), false) }, function () { const s = stackIn(view); return s.depth === depth - 1 && !s.busy })
+    }
+    function encoder(kind, steps, where) { // in the songs or in the lists, a step every 30 ms, until the last one has arrived
+        let from = 0
+        add("focus", 150, function () { focus(where); lastAct = kind })
+        does(kind, function () {
+            from = where === FocusAreaTracklist ? trackRow() : 0
+            for (let i = steps - 1; i >= 0; i--) queue.unshift(["turn", 30, function () { turn(1) }, null])
+        })
+        add("moved", 1, function () { if (where === FocusAreaTracklist && trackRow() < from + steps / 2) say("MISSED|" + kind + " " + from + ">" + trackRow() + "|" + tr("/Qml/ControlFocus/FocusArea").string) })
+    }
+    function flings(kind) {
+        does(kind, function () {
+            const b = listBox(), x = b.x + b.w * 0.5, c = []
+            for (let k = 0; k < 3; k++) {
+                const y0 = b.y + b.h * 0.85, y1 = b.y + b.h * 0.2
+                c.push(["press", 16, function () { press(area, x, y0) }, null])
+                for (let i = 1; i <= 5; i++) c.push(["move", 14, function () { move(area, x, y0 + (y1 - y0) * i / 5) }, null])
+                c.push(["release", 260, function () { release(area, x, y1) }, null])
+            }
+            queue = c.concat(queue)
+        })
+    }
+    function source(name, kind) {
+        does(kind, function () { const n = sourceIndex(name); if (n < 0) { say("MISSED|no source " + name); return false } bsc().select(bsc().connectedSourceModel().index(n, 0)) },
+            function () { const s = stackIn("Browser_Craylists"); return currentDevice().toUpperCase().indexOf(name) >= 0 && s && s.depth === 1 && !s.busy && s.currentItem && s.currentItem.rowCount > 0 && (name !== "BIG" || s.currentItem.rowCount > 10) })
+    }
+    function collectionTo(name, kind, ready) {
+        does(kind, function () { tr("/Client/Librarian/CollectionCategories").string = CollectionCategoryPlanck; tr("/Client/Librarian/Collections").string = name }, ready)
+    }
+    function searchFor(text, kind) {
+        let was = 0
+        does(kind, function () { was = tracks().rowCount; tr("/Client/Librarian/Collection/Search").string = text },
+            function () { const t = tr("/Client/Librarian/Collection/Searching"); return !(t && t.state) && !busyLists() && tracks().rowCount > 0 && (text ? tracks().rowCount !== was : true) })
+    }
+    function song(deck) { return ["TrackUri", "TrackNetworkPath"].map(function (n) { const t = tr("/Engine/Deck" + deck + "/Track/" + n); return t ? String(t.string || "") : "" }).join(" ") }
+    function counts(label) {
+        add("collector", 400, function () { mark("t|b|gc|" + soakRound); gc(); mark("t|s|gc|" + soakRound); mark("t|e|gc|" + soakRound) })
+        add("count", 200, function () { mark("c|" + label) })
+    }
+    function soakStep(r) {
+        const crate = 1 + r % 6, set = 1 + r % 3, hour = 1 + (r >> 1) % 3, cray = "Browser_Craylists"
+        does("rest.closed", function () { setState("/GUI/ShowBrowseView", false) }, null, 1000)
+        does("browser", function () { setState("/GUI/ShowBrowseView", true) }, function () { return tracks() })
+        source("BIG", "source")
+        collectionTo(CollectionNameCraylist, "to.playlists", function () { const s = stackIn(cray); return s && s.currentItem && s.currentItem.rowCount > 0 })
+        touchRow(cray, "Crate " + crate, "folder", true)
+        touchRow(cray, "Set " + crate + "-" + set, "folder", true)
+        touchRow(cray, "Hour " + crate + "-" + set + "-" + hour, "playlist")
+        let was = ""
+        add("focus", 200, function () { focus(FocusAreaTracklist); select(0) })
+        does("load", function () { was = song(2); setState("/Client/Librarian/LoadToDeck2", false); setState("/Client/Librarian/LoadToDeck2", true) }, function () { return song(2) !== was && loaded(2) })
+        add("browser again", 300, function () { setState("/GUI/ShowBrowseView", true) })
+        encoder("scroll.encoder", 30, FocusAreaTracklist)
+        flings("scroll.touch")
+        does("trackinfo", function () { fire("/GUI/Scripted/ShowTrackInfo") }, function () { return named("Browser_TrackList_TrackInfo") }, 400)
+        does("trackinfo.close", function () { setState("/GUI/ShowTrackInfo", false) }, null)
+        goBack(cray)
+        goBack(cray)
+        encoder("lists.encoder", 8, FocusAreaCollections)
+        touchRow(cray, "Main " + (r % 2 ? "09" : "10"), "playlist.big")
+        encoder("scroll.big", 30, FocusAreaTracklist)
+        does("rest.open", function () {}, null, 1000)
+        collectionTo(CollectionNameSearch, "to.search", function () { return stackIn("Browser_TrackList_Filters") })
+        searchFor("0" + (10 + r % 80), "search")
+        add("filters", 60, function () { const s = stackIn("Browser_TrackList_Filters"); aim(s.currentItem, 1 + r % 3) })
+        does("filter", lift, function () { const s = stackIn("Browser_TrackList_Filters"); return s.depth > 1 && !s.busy })
+        add("filter row", 60, function () { const s = stackIn("Browser_TrackList_Filters"); aim(s.currentItem, 1) })
+        does("filter.pick", lift, function () { return !busyLists() })
+        searchFor("", "search.clear")
+        collectionTo(CollectionNameFiles, "to.files", function () { const s = stackIn("Browser_Files"); return s && s.currentItem && s.currentItem.rowCount > 0 })
+        touchRow("Browser_Files", "Music", "files.folder")
+        collectionTo(CollectionNameHistory, "to.history", function () { return named("Browser_History") })
+        collectionTo(CollectionNameCraylist, "to.playlists", function () { const s = stackIn(cray); return s && s.currentItem && s.currentItem.rowCount > 0 })
+        source("SMALL", "source.small")
+        touchRow(cray, r % 2 ? "Openers" : "All", "playlist.small")
+        if (!soakAll) return
+        source("RB", "source.rb")
+        touchRow(cray, "Matrix", "playlist.rb")
+        encoder("scroll.rb", 30, FocusAreaTracklist)
+        does("service", function () {
+            tr("/Client/Librarian/CollectionCategories").string = CollectionCategoryStreaming
+            tr("/Client/Librarian/Collections").string = CollectionNameStreamingPlaylists
+            root.scOpen("tidal")
+        }, function () { const s = stackIn("Browser_Streaming_Playlists"); return s && s.currentItem && s.currentItem.rowCount > 0 && !s.busy })
+        for (const n of ["Playlists", "Mock Set"]) touchRow("Browser_Streaming_Playlists", n, "service.row", n !== "Mock Set")
+        encoder("scroll.service", 30, FocusAreaTracklist)
+    }
+    function soakMore() {
+        if (finished) return
+        if (soakRound < 0) {
+            soakRound = 0
+            qHome("soak")
+            qDrives(soakAll ? ["BIG", "RB", "SMALL"] : ["BIG", "SMALL"])
+            add("first source", 1500, function () { ask(services + "/agent/slow?ms=300&fail=0"); setState("/GUI/ShowBrowseView", true); browse(CollectionNameCraylist) })
+            add("soak", 300, function () { tick = 5; look = 5; say("SOAK|rounds=" + soakRounds + "|sources=" + sourceRows().join(",")) })
+            return
+        }
+        const every = Math.max(1, Math.round(soakRounds / 20))
+        if (soakRound % every === 0 || soakRound === soakRounds) counts("r" + soakRound)
+        if (soakRound >= soakRounds) {
+            finished = true
+            add("done", 300, function () { shot("soak-end"); say("DONE|rounds=" + soakRound + "|things=" + soakN + "|errors=" + errors) })
+            return
+        }
+        if (soakRound % 20 === 1) add("picture", 200, function () { shot("soak-" + soakRound) })
+        const r = soakRound++
+        add("round", 1, function () { say("ROUND|" + r) })
+        soakStep(r)
+    }

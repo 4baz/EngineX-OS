@@ -297,6 +297,7 @@
         add("drives in", 100, function () { say("DRIVES|" + names.join(",") + "|" + sourceRows().join(",")) })
     }
     function stormMore() {
+        if (soakRounds) { soakMore(); return }
         if (!stormReady) {
             stormReady = true
             const start = replayList ? replayList.start : null

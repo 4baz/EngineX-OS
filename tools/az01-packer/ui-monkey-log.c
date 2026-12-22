@@ -112,9 +112,24 @@ static void watch_crashes(void) {
 /* ui-soak-trace.c, when it is preloaded too: takes its measure when the probe asks for one. */
 __attribute__((weak)) void uimk_message(const uint16_t *text, size_t length);
 
+/* ui-monkey-census.c, when it is preloaded too: "UIMK MARK|<text>" goes there instead, on the thread that said it. */
+extern void uimk_mark(const char *text) __attribute__((weak));
+static int marked(const struct qstring *s) {
+    static const char head[] = "UIMK MARK|";
+    char text[256];
+    ptrdiff_t n = 0;
+    if (!uimk_mark || !s || s->size < 10) return 0;
+    for (; n < 10; n++) if (s->ptr[n] != (unsigned char)head[n]) return 0;
+    for (; n < s->size && n - 10 < 255; n++) text[n - 10] = s->ptr[n] < 0x80 ? (char)s->ptr[n] : '?';
+    text[n - 10] = 0;
+    uimk_mark(text);
+    return 1;
+}
+
 static void tee(int type, const struct context *c, const struct qstring *s) {
     static uint64_t t0;
     char thread[17] = "";
+    if (marked(s)) return;
     prctl(PR_GET_NAME, thread);
     pthread_mutex_lock(&mu);
     static int watching;

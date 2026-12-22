@@ -82,15 +82,17 @@ Item {
     property var cond: null
     property string condName: ""
     function add(label, wait, fn, until, patience) { queue.push([label, wait, fn, until || null, patience || 8000]) }
+    property int tick: 15  // ms between two looks at the queue, and at a condition
+    property int look: 50
     Timer {
-        interval: 15; repeat: true; running: true
+        interval: probe.tick; repeat: true; running: true
         onTriggered: {
             const now = Date.now()
             if (now < probe.nextAt) return
             if (probe.cond) {
                 let ok = false
                 try { ok = !!probe.cond() } catch (e) { ok = false }
-                if (!ok && now < probe.condUntil) { probe.nextAt = now + 50; return }
+                if (!ok && now < probe.condUntil) { probe.nextAt = now + probe.look; return }
                 if (!ok) probe.say("TIMEOUT|" + probe.condName)
                 probe.cond = null
             }
