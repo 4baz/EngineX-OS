@@ -2063,8 +2063,9 @@ static void *fq_roles_at(void *roles, const int *role) {
 }
 static struct fq_item *fq_made;
 static void fq_ctor(void *item, void *roles, void *parent) { (void)parent; memcpy(item, roles, sizeof(struct fq_item)); fq_made = item; }
+struct fq_model { uchar before[0x10]; void *root; }; // Engine's list model keeps its root item at +0x10
 static int fq_set_data(void *model, const void *index, const sfr_variant *value, int role) {
-    (void)model;
+    if (!((const struct fq_model *)model)->root) return 0; // as itemFromIndex: an emptied list has no items
     struct fq_item *it = *(struct fq_item *const *)((const char *)index + 8);
     if (!it) return 0;
     *(sfr_variant *)fq_roles_at((char *)it + 0x40, &role) = *value;
@@ -2094,20 +2095,28 @@ static void test_stems_row_az04(const char *filename) {
     from.have = 1u << SFR_NAME_ROLE | 1u << SFR_TITLE_ROLE | 1u << SFR_TYPE_ROLE | 1u << 10;
     // The bridge's marker becomes Engine's Stems list as it is made, and stays it when Engine writes the row back.
     sfr_ctor_hook64(&made, &from, NULL);
-    const struct { int row, column; void *item; const void *model; } index = {0, 0, &made, &made}, nowhere = {-1, -1, NULL, NULL};
+    struct fq_model list = {.root = &made};
+    const struct { int row, column; void *item; const void *model; } index = {0, 0, &made, &list}, nowhere = {-1, -1, NULL, NULL};
     for (int pass = 0; pass < 2; pass++) {
         const struct sfr_qstring *s = (const void *)made.role[SFR_TITLE_ROLE].b;
         assert(get32(made.role[SFR_TYPE_ROLE].b) == SFR_STEMS_TYPE && s->size == SFR_TITLE_LEN && !memcmp(s->ptr, sfr_title, 2 * SFR_TITLE_LEN));
         assert(quad(made.role[SFR_TITLE_HASH_ROLE].b) == fq_hash(SFR_TITLE_LEN, sfr_title, 0) && fq_type(&made.role[SFR_TITLE_HASH_ROLE]) == &fq_types[FQ_ULONG]);
         assert(get32(made.role[10].b) == 13 && ((const struct sfr_qstring *)(const void *)made.role[SFR_NAME_ROLE].b)->size == SFR_MARKER_LEN);
-        assert(sfr_set_data_hook(&made, &index, &from.role[SFR_TITLE_ROLE], SFR_TITLE_ROLE) == 1 && sfr_set_data_hook(&made, &index, &from.role[SFR_TYPE_ROLE], SFR_TYPE_ROLE) == 1);
-        assert(sfr_set_data_hook(&made, &index, &from.role[10], 10) == 1 && !sfr_set_data_hook(&made, &nowhere, &from.role[10], 10));
+        assert(sfr_set_data_hook(&list, &index, &from.role[SFR_TITLE_ROLE], SFR_TITLE_ROLE) == 1 && sfr_set_data_hook(&list, &index, &from.role[SFR_TYPE_ROLE], SFR_TYPE_ROLE) == 1);
+        assert(sfr_set_data_hook(&list, &index, &from.role[10], 10) == 1 && !sfr_set_data_hook(&list, &nowhere, &from.role[10], 10));
     }
     // A DJ's own list keeps its name and type.
     fq_string(&from.role[SFR_NAME_ROLE], &other), fq_string(&from.role[SFR_TITLE_ROLE], &other);
     sfr_ctor_hook64(&made, &from, NULL);
     assert(get32(made.role[SFR_TYPE_ROLE].b) == 3 && !(made.have >> SFR_TITLE_HASH_ROLE & 1));
-    assert(sfr_set_data_hook(&made, &index, &from.role[SFR_TYPE_ROLE], SFR_TYPE_ROLE) == 1 && get32(made.role[SFR_TYPE_ROLE].b) == 3);
+    assert(sfr_set_data_hook(&list, &index, &from.role[SFR_TYPE_ROLE], SFR_TYPE_ROLE) == 1 && get32(made.role[SFR_TYPE_ROLE].b) == 3);
+    // The drive is pulled while a row of it is being edited: the list is emptied, the index still holds the freed item.
+    void *freed = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const struct { int row, column; void *item; const void *model; } old = {0, 0, freed, &list};
+    list.root = NULL;
+    assert(freed != MAP_FAILED && !sfr_set_data_hook(&list, &old, &from.role[SFR_TITLE_ROLE], SFR_TITLE_ROLE));
+    munmap(freed, 4096);
+    puts("AZ04 rekordbox: an index of an emptied list is not followed: PASS");
     rb_reset();
     puts("AZ04 rekordbox: the folders' marker row is Engine's Stems list, any other list is left alone: PASS");
 }

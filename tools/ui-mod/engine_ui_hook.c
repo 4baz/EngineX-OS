@@ -13929,9 +13929,12 @@ static void sfr_ctor_hook64(void *item, void *roles, void *parent) {
     sfr_made(item);
 }
 
+#define SFR_MODEL_ROOT 0x10
+// The index is the caller's and may be older than the model: Engine's own itemFromIndex (0xc16da0) takes an item from it
+// only while the model has its root item. A list that was emptied (its drive is gone) has none, and its items are freed.
 static int sfr_set_data_hook(void *model, const void *index, const sfr_variant *value, int role) {
     const struct { int row, column; void *item; const void *model; } *at = index; // QModelIndex
-    if (at->row >= 0 && at->column >= 0 && at->model && at->item) value = sfr_before_set(&sfr_qt, at->item, role, value);
+    if (*(void *const *)((const char *)model + SFR_MODEL_ROOT) && at->row >= 0 && at->column >= 0 && at->model && at->item) value = sfr_before_set(&sfr_qt, at->item, role, value);
     return sfr_set_data_original(model, index, value, role);
 }
 #else
