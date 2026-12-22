@@ -52,7 +52,7 @@
     function lift() { if (!held) { say("MISSED|" + lastAct); return false } release(area, held.x, held.y); return true }
     function tracks() { return kept("Browser_TrackList") }
     function busyLists() { const c = Planck.librarianController.currentCollectionController; return !!(c && c.isCollectionJobRunning) }
-    function focus(area) { const t = tr("/Qml/ControlFocus/FocusArea"); if (t && t.string !== area) t.string = area }
+    function focusOn(area) { const t = tr("/Qml/ControlFocus/FocusArea"); if (t && t.string !== area) t.string = area }
     function trackRow() { const c = Planck.librarianController.currentCollectionController, t = c ? tr("/Client/Librarian/" + c.who() + "/CurrentIndex") : null; return t ? t.unnormalized : -1 }
 
     // A row of the open list, by the start of its name: the first tap chooses it, and a list's songs must stand; "in" also opens it.
@@ -63,6 +63,7 @@
             lastAct = kind + " " + begins
             row = l ? rowNamed(l, begins) : -1
             if (row >= 0) l.positionViewAtIndex(row)
+            else say("NOROW|" + begins + "|depth " + (s ? s.depth : "-") + "|" + titles(l).slice(0, 5).join(","))
         })
         add("down", 60, function () { const s = stackIn(view); size = sized(s.currentItem, row); depth = s.depth; aim(s.currentItem, row) })
         does(kind, lift, function () {
@@ -81,7 +82,7 @@
     }
     function encoder(kind, steps, where) { // in the songs or in the lists, a step every 30 ms, until the last one has arrived
         let from = 0
-        add("focus", 150, function () { focus(where); lastAct = kind })
+        add("focus", 150, function () { focusOn(where); lastAct = kind })
         does(kind, function () {
             from = where === FocusAreaTracklist ? trackRow() : 0
             for (let i = steps - 1; i >= 0; i--) queue.unshift(["turn", 30, function () { turn(1) }, null])
@@ -127,13 +128,15 @@
         touchRow(cray, "Set " + crate + "-" + set, "folder", true)
         touchRow(cray, "Hour " + crate + "-" + set + "-" + hour, "playlist")
         let was = ""
-        add("focus", 200, function () { focus(FocusAreaTracklist); select(0) })
+        add("focus", 200, function () { focusOn(FocusAreaTracklist); select(0) })
         does("load", function () { was = song(2); setState("/Client/Librarian/LoadToDeck2", false); setState("/Client/Librarian/LoadToDeck2", true) }, function () { return song(2) !== was && loaded(2) })
         add("browser again", 300, function () { setState("/GUI/ShowBrowseView", true) })
         encoder("scroll.encoder", 30, FocusAreaTracklist)
         flings("scroll.touch")
-        does("trackinfo", function () { fire("/GUI/Scripted/ShowTrackInfo") }, function () { return named("Browser_TrackList_TrackInfo") }, 400)
-        does("trackinfo.close", function () { setState("/GUI/ShowTrackInfo", false) }, null)
+        does("trackinfo", function () { PlanckGUI.views.trackInfoViewController.openTrackInfoFromTrackList() }, null, 700)
+        if (r === 0) add("shown", 1, function () { say("TRACKINFO|" + !!named("Browser_TrackList_TrackInfo")) })
+        does("trackinfo.close", function () { setState("/GUI/ShowTrackInfo", false); fire("/GUI/CloseTrackInfo") }, null)
+        if (r === 0) add("closed", 1, function () { say("TRACKINFO|" + !!named("Browser_TrackList_TrackInfo")) })
         goBack(cray)
         goBack(cray)
         encoder("lists.encoder", 8, FocusAreaCollections)
