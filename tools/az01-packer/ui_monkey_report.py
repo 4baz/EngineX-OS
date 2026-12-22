@@ -6,7 +6,7 @@
 - Warnings: every QML / script message (a qrc: or file: location, TypeError, ReferenceError, binding loop, a file that cannot be
   opened) of the EngineX runs that no stock run of the same directory has, compared by file and text without line numbers.
 - Runs: a crash or a hang of Engine, a start that never reached the pages, a dialog that no button closes (STUCK), a screen
-  that no longer answers a swipe (DEAD), memory that keeps growing.
+  that no longer answers a swipe (DEAD), a page step that did not do its work (FAIL), a stock swipe action the pack lost (SWIPE), memory that keeps growing.
 Each finding names the page and the last actions before it; the seed in runs.tsv and the START line plays them again.
 --all also lists the messages both UIs print.
 """
@@ -109,7 +109,7 @@ def arm_findings(arm, rows):
     elif not kinds['TOUR-DONE']:
         out.append('the page tour never ended (last record: %s)' % '|'.join(records[-1])[:120])
     for r in records:
-        if r[0] in ('STUCK', 'DEAD', 'PROBE-ERROR'):
+        if r[0] in ('STUCK', 'DEAD', 'FAIL', 'PROBE-ERROR'):
             out.append('%s: %s' % (r[0], '|'.join(r[1:])[:300]))
     runs = arm / 'runs.tsv'
     for line in runs.read_text().splitlines() if runs.exists() else []:
@@ -121,18 +121,41 @@ def arm_findings(arm, rows):
     return out
 
 
+def swipes(rows):
+    """{(row title, streamed or local, side): set of the actions Engine holds for it}"""
+    out = {}
+    for row in rows:
+        f = row[4].split('|')
+        if f[0] == 'UIMK SWIPE' and len(f) >= 5:
+            out[tuple(f[1:4])] = {a for a in f[4].split(',') if a}
+    return out
+
+
+def swipe_findings(mine, stock):
+    """Stock swipe actions the pack loses. Its own Stems action replaces stock's (#513)."""
+    out = []
+    for key, actions in stock.items():
+        lost = sorted(a for a in actions - mine.get(key, set()) if 'stem' not in a.lower())
+        if key in mine and lost:
+            out.append('SWIPE: the %s row "%s" lost stock\'s %s action: %s' % (key[1], key[0], key[2], ', '.join(lost)))
+    return out
+
+
 def report(root, show_all=False, out=print):
     root = Path(root)
     arms = sorted(p.parent for p in root.glob('*/qt.tsv'))
     logs = {a.name: read_log(a / 'qt.tsv') for a in arms}
-    stock = collections.OrderedDict()
+    stock, stock_swipes = collections.OrderedDict(), {}
     for name, rows in logs.items():
         if name.startswith('stock'):
             stock.update(messages(rows))
+            stock_swipes.update(swipes(rows))
     bad = 0
     for arm in arms:
         rows = logs[arm.name]
         found = arm_findings(arm, rows)
+        if not arm.name.startswith('stock'):
+            found += swipe_findings(swipes(rows), stock_swipes)
         mine = messages(rows)
         new = {} if arm.name.startswith('stock') else {k: v for k, v in mine.items() if k not in stock}
         start = next((r[4][5:] for r in rows if r[4].startswith('UIMK START')), 'no START')

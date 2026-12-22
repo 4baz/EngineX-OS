@@ -110,6 +110,28 @@ for n in range(1, 5):
     with wave.open(str(d / ("uimk-%d.wav" % n)), "wb") as w:
         w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100); w.writeframes(a.tobytes())
 PY
+    # The Demo library with two streamed rows, for the swipe actions (#513).
+    debugfs -R "dump \"/usr/Engine/Content/DemoDevice/Engine Library/Database2/m.db\" $W/demo.db" "$W/rootfs.ext2" 2>/dev/null
+    python3 -I - "$W/demo.db" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+uuid, = db.execute('SELECT uuid FROM Information').fetchone()
+lists, = db.execute('SELECT id FROM Playlist').fetchall()
+order = [i for i, in db.execute('SELECT trackId FROM PlaylistEntity')]
+top, = db.execute("SELECT max(id) FROM Track").fetchone()
+for n, service in enumerate(('Beatport', 'TIDAL')):
+    uri = 'streaming://%s/Track/%d' % (service, 1000 + n)
+    db.execute('INSERT INTO Track(id,length,bpm,bpmAnalyzed,path,filename,title,artist,fileType,isAnalyzed,isAvailable,streamingSource,uri,streamingFlags) '
+               "VALUES(?,200,120,120.0,?,?,?,'EngineX','m4a',1,1,?,?,1)", (top + 1 + n, uri, uri, 'Streamed ' + service, service, uri))
+    order.insert(2 * n, top + 1 + n)
+db.execute('DELETE FROM PlaylistEntity')
+first, = db.execute("SELECT seq + 1 FROM sqlite_sequence WHERE name='PlaylistEntity'").fetchone()
+for n, track in enumerate(order):
+    db.execute('INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId,membershipReference) VALUES(?,?,?,?,?,0)',
+               (first + n, lists[0], track, uuid, first + n + 1 if n + 1 < len(order) else 0))
+db.commit()
+db.execute('VACUUM')
+PY
     for arm in "${arms[@]}"; do
         unshare -m -n -p -f --kill-child bash "$0" "$W" "$BOARD" --inner "$arm"
     done
@@ -156,6 +178,8 @@ for spec in $irqs; do
     echo f > "$R/proc/irq/${spec%%:*}/smp_affinity"; echo 0-3 > "$R/proc/irq/${spec%%:*}/smp_affinity_list"
 done
 mount --bind "$O/interrupts" "$R/proc/interrupts"
+mount --bind "$W/demo.db" "$R/usr/Engine/Content/DemoDevice/Engine Library/Database2/m.db"
+mount -o remount,bind,ro "$R/usr/Engine/Content/DemoDevice/Engine Library/Database2/m.db"
 # Random taps reach every button: whatever would touch the machine is a recording stand-in (as in the release gate).
 mkdir -p "$R/run/uimk"
 printf '#!/bin/sh\necho "$0 $*" >> /tmp/blocked.log\nexit 0\n' > "$R/run/uimk/blocked"

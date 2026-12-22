@@ -83,11 +83,24 @@ class Report(unittest.TestCase):
                 self.assertEqual(rc, 1, text)
                 self.assertIn(want, text)
 
+    def test_a_lost_swipe_action_is_a_finding(self):
+        def arm(*left):
+            return [START, ("W", "UIMK SWIPE|Streamed TIDAL|streamed|left|" + ",".join(left) + "|shown=x"), END]
+        rc, text = self.run_report(("stock-tour", arm("Deck 1", "Prepare", "Stem")), ("enginex-tour", arm("Deck 1", "Prepare")))
+        self.assertEqual(rc, 0, text)
+        rc, text = self.run_report(("stock-tour", arm("Deck 1", "Prepare")), ("enginex-tour", arm()))
+        self.assertEqual(rc, 1, text)
+        self.assertIn('the streamed row "Streamed TIDAL" lost stock\'s left action: Deck 1, Prepare', text)
+
+    def test_a_failed_page_step_is_a_finding(self):
+        rc, text = self.run_report(("stock-tour", [START, END]), ("enginex-tour", [START, ("W", "UIMK FAIL|Track Info Label: x"), END]))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("FAIL: Track Info Label: x", text)
+
     def test_a_regular_quit_is_no_crash(self):
         rc, text = self.run_report(("stock-tour", [START, END]),
                                    ("enginex-monkey", [START, END], {"runs": "1\texit\t0\tREBOOT\n2\tdone\t143\t\n"}))
         self.assertEqual(rc, 0, text)
-
 
 
 class Fixes(unittest.TestCase):
@@ -170,6 +183,14 @@ class Fixes(unittest.TestCase):
             if modules(t):
                 bad += ["%s: Style.%s" % (rel, n) for n in sorted(mine - have)]
         self.assertEqual(bad, [], "names no stock file uses from the same Style module: check that they exist")
+
+    def test_our_button_icons_take_the_colour_stock_writes(self):
+        # Fails before: stock's BasicButtonBase sets item.color on every iconItem; the SoundSwitch button's plain Image has none, so
+        # Engine logged "Cannot assign to non-existent property "color"" each time a status bar was built.
+        icons = re.findall(r"\n( *)iconItem: (?:Image|Item) \{\n([\s\S]*?)\n\1\}", self.bp.SOUNDSWITCH_BUTTON)
+        self.assertEqual(len(icons), 1)
+        for _, body in icons:
+            self.assertRegex(body, r"(?m)^ *property color color$")
 
     def test_every_view_controller_exists(self):
         # Fails before: PlanckGUI.views.controlCenterView is in no Engine 5.4.0 build, so "poll faster while the Control Center is

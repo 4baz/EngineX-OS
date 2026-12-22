@@ -30,6 +30,7 @@ Item {
 
     TestEvent { id: ev }
 
+    function expect(ok, what) { if (!ok) say("FAIL|" + what) } // a finding
     function say(t) { console.warn("UIMK " + t) }
     function tr(path) { const p = Planck.getProperty(path); return p && p.translator ? p.translator : null }
     function setState(path, v) { const t = tr(path); if (t && t.state !== undefined && t.state !== v) t.state = v }
@@ -70,7 +71,8 @@ Item {
         }
         return null
     }
-    function named(name, from) { return scan(from || area, function (o) { return o.objectName === name && o.width > 0 }) }
+    // The whole window: the overlay (area) holds only popups and drawers, not the pages.
+    function named(name, from) { return scan(from || (probe.Window.window ? probe.Window.window.contentItem : area), function (o) { return o.objectName === name && o.width > 0 }) }
 
     // ---- a queue of [label, ms before the next one, function, condition to wait for (up to 8 s)] ----------------------------------
     property var queue: []
@@ -392,10 +394,70 @@ Item {
             qPage(p, "tour")
             if (!hasPack) continue
             qTapItem(function () { return named("TrackInfo_Edit" + f) }, "TrackInfo_Edit" + f)
-            add("keyboard", 700, function () { say("KEYBOARD|" + f + "|" + Qt.inputMethod.visible) })
+            let typed = "", track = 0
+            const info = function () { return named("Browser_TrackList_TrackInfo") }
+            const songId = function () { const t = tr("/Engine/Deck1/Track/TrackId"); return t ? Number(t.value || t.unnormalized || 0) : 0 }
+            add("keyboard", 700, function () {
+                track = songId()
+                const d = named("TrackInfo_MetadataDialog")
+                if (d) d.field.text = ""
+                expect(!!d && Qt.inputMethod.visible, "Track Info " + f + ": the keyboard did not open (dialog " + !!d + ")")
+            })
             for (let i = 0; i < 4; i++) qTap(area.width * (0.12 + 0.2 * i), area.height * 0.72)
-            if (f === "Genre") add("song changes", 1200, function () { load(1, 2) }, function () { return loaded(1) })
-            add("done key", 300, function () { Qt.inputMethod.commit(); Qt.inputMethod.hide() })
+            add("typed", 100, function () {
+                const d = named("TrackInfo_MetadataDialog")
+                Qt.inputMethod.commit()
+                typed = d ? String(d.field.text) : ""
+                expect(typed.length > 0, "Track Info " + f + ": the keys typed nothing")
+                if (shots) shot("trackinfo-" + f)
+            })
+            if (f === "Genre") add("song changes", 1200, function () { load(1, 2) }, function () { return loaded(1) && songId() !== track })
+            qTapItem(function () { return named("TextInputLayoutAcceptButton") }, "Done")
+            add("saved", 900, function () {})
+            add("saved?", 100, function () {
+                const i = info()
+                say("TRACKINFO|" + f + "|typed=" + typed + "|open=" + !!i + "|value=" + (i ? i["sc" + f] : "") + "|status=" + (i ? i.scMetadataStatus : "") + "|song " + track + ">" + songId())
+                expect(!named("TrackInfo_MetadataDialog"), "Track Info " + f + ": Done did not close the keyboard page")
+                if (f !== "Genre") expect(i && i["sc" + f] === typed, "Track Info " + f + ": the typed text is not shown")
+                else expect(!i || i.scGenre !== typed, "Track Info Genre: text typed for the last song landed on the new one")
+            })
+        }
+    }
+    // The swipe actions of every row in the list on screen: the runner gives the Demo list two streamed rows. ui_monkey_report.py
+    // compares them, so an action stock offers and the pack loses is a finding (#513: the pack hands Engine a filtered list there).
+    function swipeRows() {
+        const out = []
+        scan(null || named("Browser_TrackList") || probe.Window.window.contentItem, function (x) { if (x.swipeLeftAction && x.swipeRightAction && x.modelData) out.push(x) })
+        return out
+    }
+    function raw(list) { const out = []; for (let i = 0; i < (list ? list.length : 0); i++) out.push(String(list[i].display.label)); return out.join(",") }
+    function swipeSteps() {
+        const p = pages.find(function (x) { return x.name === "browse.demo" })
+        if (!p) return
+        qHome("swipe"); qPage(p, "swipe")
+        add("rows", 200, function () {}, function () { return swipeRows().length > 1 })
+        add("swipe actions", 200, function () {
+            const rows = swipeRows()
+            expect(rows.length > 1, "the Demo list has no rows to swipe")
+            for (const r of rows) {
+                const m = r.modelData, l = r.swipeLeftAction, q = r.swipeRightAction
+                const what = "SWIPE|" + String(m.title || m.song || "?") + "|" + (r.isStreamingTrack || r.streamingProviderName ? "streamed" : "local")
+                say(what + "|left|" + raw(l.leftActions) + "|shown=" + l.actionLabels.join(","))
+                say(what + "|right|" + raw(q.rightActions) + "|shown=" + q.actionLabels.join(","))
+            }
+        })
+        for (const dir of [1, -1]) { // a finger holds the streamed row half open, for the picture
+            let x = 0, y = 0
+            add("row", 60, function () {
+                const r = swipeRows().find(function (r) { return r.isStreamingTrack || r.streamingProviderName })
+                if (!r) { say("MISS|streamed row"); return }
+                const q = r.mapToItem(area, r.width * (dir > 0 ? 0.2 : 0.8), r.height / 2)
+                x = q.x; y = q.y; press(area, x, y)
+            })
+            for (let i = 1; i <= 10; i++) add("move", 30, function () { if (y) move(area, x + dir * i * area.width * 0.045, y) })
+            add("held", 500, function () { if (y && shots) shot("swipe-streamed-" + (dir > 0 ? "right" : "left")) })
+            add("release", 900, function () { if (y) release(area, x + dir * area.width * 0.45, y) })
+            qHome("swiped"); qPage(p, "swipe")
         }
     }
     function tour() {
@@ -414,6 +476,7 @@ Item {
             }
         }
         trackInfoSteps()
+        swipeSteps()
         qHome("tour end")
         qAlive("tour end")
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors); monkeyEnd = Date.now() + seconds * 1000 })

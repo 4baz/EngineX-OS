@@ -17323,6 +17323,8 @@ SOUNDSWITCH_BUTTON = """            Compounds.StatusBarButton {
                 dividerVisible: statusBar.dividersVisible
                 iconSize: 48
                 iconItem: Image {
+                    // Stock's button writes its text colour to the icon item (#499); the green logo keeps its own.
+                    property color color
                     source: Qt.resolvedUrl("Indicators/img/icon_soundswitch.png")
                     fillMode: Image.PreserveAspectFit
                     smooth: true
