@@ -1176,7 +1176,8 @@ static volatile int az04_goc_orig_calls;
 static int az04_ro_statvfs(const char *path, struct statvfs *sv) {
     memset(sv, 0, sizeof *sv);
     if (!strcmp(path, "/media/RO_V34") || !strcmp(path, "/media/RO_V34/Engine Library") ||
-        !strcmp(path, "/media/RO_NOEL") || !strcmp(path, "/media/HFS_VIEW")) {
+        !strcmp(path, "/media/RO_NOEL") || !strcmp(path, "/media/HFS_VIEW") ||
+        !strcmp(path, "/")) { // "/" is mounted read-only on every deck (stock fstab)
         sv->f_flag = ST_RDONLY;
         return 0;
     }
@@ -1295,10 +1296,17 @@ static void test_readonly_media_az04(const char *filename) {
            out_sp[0] == (void *)(uintptr_t)0x1111222233334444ULL &&
            out_sp[1] == (void *)(uintptr_t)0x5555666677778888ULL);
 
+    // #451: "/" is the root of the deck's own library, which is kept under /data. It is no drive: Engine finds that library itself, or an
+    // import of a file under /data (a streamed track's Stems) adds nothing.
+    const char *p_root = "/";
+    out_sp[0] = out_sp[1] = NULL;
+    call_a64_sret_stub(stub, out_sp, sentinel_self, &p_root);
+    assert(az04_goc_orig_calls == 2 && az04_goc_seen_x1 == &p_root && out_sp[0] == (void *)(uintptr_t)0x1111222233334444ULL);
+
     ro_statvfs_override = NULL;
     is_readonly_orig = NULL;
     db_is_readonly_orig = NULL;
-    printf("#477 AZ04 read-only media hooks (%s): trampolines, +0x88 root path, live x8 sret stub: PASS\n", build->name);
+    printf("#477 AZ04 read-only media hooks (%s): trampolines, +0x88 root path, live x8 sret stub, #451 the deck's own library: PASS\n", build->name);
 }
 
 static int mock_jp24_ctor_calls, mock_jp24_assign_calls, mock_jp24_dtor_calls;
