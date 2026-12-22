@@ -32,9 +32,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 WORK = Path(os.environ.get("SHADOW_TWIN_WORK", "/var/tmp/shadow-twin"))
 LAB = Path(os.environ.get("SHADOW_TWIN_LAB", legacy.LAB))
-# SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (the 5.4.0 image and qrc dir); 5.3.0 stays the default.
-FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / "fw-5.3.0/SC5000-5.3.0-Update.img")))
-QRC_DIR = Path(os.environ.get("SHADOW_TWIN_QRC", str(LAB / "5.3.0/qrc")))
+# SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (image and qrc dir). The hook no longer knows 5.3.0.
+FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / "fw-5.4.0/SC5000-5.4.0-Update.img")))
+QRC_DIR = Path(os.environ.get("SHADOW_TWIN_QRC", str(LAB / "5.4.0/qrc")))
 
 DEFAULT_REF = "origin/agent/sandbox-main-20261110"
 HW_REF = "origin/agent/shadow-grid-halfwave-20261110"
@@ -322,18 +322,20 @@ def ensure_base_artifacts(
     ext2 = WORK / "base/image/rootfs.ext2"
     if not ext2.is_file():
         default_ext2 = Path("/var/tmp/shadow-twin/base/image/rootfs.ext2")
-        if default_ext2.is_file():
+        fw_note = Path("/var/tmp/shadow-twin/base/firmware.txt")
+        if default_ext2.is_file() and fw_note.is_file() and fw_note.read_text() == FW_IMG.name:
             (WORK / "base/image").mkdir(parents=True, exist_ok=True)
             try:
                 os.link(default_ext2, ext2)
             except OSError:
                 pass
         if not ext2.is_file():
-            print("==> Unpacking official SC5000 5.3.0 rootfs.ext2...", flush=True)
+            print(f"==> Unpacking rootfs.ext2 of {FW_IMG.name}...", flush=True)
             shutil.rmtree(WORK / "base/image", ignore_errors=True)
             sh(f'python3 "{src_dir}/tools/az01-packer/az01_packer.py" unpack "{FW_IMG}" --output "{WORK}/base/image" > "{WORK}/base/unpack.json"')
             for p in (WORK / "base/image").glob("*.payload"):
                 p.unlink(missing_ok=True)
+            (WORK / "base/firmware.txt").write_text(FW_IMG.name)
 
     ro_mnt = WORK / "base/ro"
     if subprocess.run(["mountpoint", "-q", str(ro_mnt)]).returncode != 0:

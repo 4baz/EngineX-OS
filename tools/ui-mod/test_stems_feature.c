@@ -1877,8 +1877,8 @@ static void test_rec_stream(const char *filename) {
             unsigned applied = 0;
             for (size_t i = 0; i < build->edit_count; i++)
                 applied += edit_state((uintptr_t)image, &build->edits[i]) == 2;
-            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 35 : 34) :
-                            (!strcmp(board, "NH08") ? 32 : (!strcmp(board, "JC11") ? 30 : 21));
+            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 36 : 35) :
+                            (!strcmp(board, "NH08") ? 33 : (!strcmp(board, "JC11") ? 31 : 22));
             assert(applied == want);
             assert(DSP_HOOK_COUNT == 21);
             printf("Default gate compatibility (%s): %u edits, %u DSP sites: PASS\n", board, applied, (unsigned)DSP_HOOK_COUNT);
