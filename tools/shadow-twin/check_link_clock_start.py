@@ -10,7 +10,9 @@ list, counts the starts and watches both Engines.
   python3 tools/shadow-twin/check_link_clock_start.py --before <hook without the fix> --after <hook with it>
 
 late_start_fixture.c keeps the sync thread in that gap for --late-ms, the schedule a busy deck gets from its audio
-threads (0: only what the host does by itself). "--before" must crash with it and "--after" must not.
+threads (0: only what the host does by itself), and logs the stream's state there. glibc fills freed memory, so a use of
+it shows at once: "--before" must crash (as the deck did, on gRPC's nexting_thread in CallbackWithSuccessTag::Run) and
+"--after" must not. With --plain-heap freed memory often still holds the old stream and stock can get away with it.
 Run it under the host's sandbox lock (enginex-run sandbox -- ...).
 """
 
@@ -143,6 +145,7 @@ def run(src, name, hook, how, late_ms, seconds, perturb):
     log = cld.log_text(opener)
     res = {"variant": label, "opener": opener, "seconds": round(time.time() - t0, 1), "starts": starts(opener) - n0,
            "order": sorted(set(re.findall(r"clock stream start \d+ \((\w+) order\)", log))), "died": died}
+    res["ended before its read"] = len(re.findall(r"let go 1, outstanding 0", log))
     cut(far, how, False)
     if died:
         res["crash"] = [ln.strip()[:200] for s in died for ln in cld.log_text(s).splitlines() if "late-start: signal" in ln or "late-start:   stack" in ln]
@@ -159,7 +162,7 @@ def main():
     ap.add_argument("--late-ms", type=int, default=100)
     ap.add_argument("--how", default="refuse", help="comma list of refuse, silent, stopped")
     ap.add_argument("--seconds", type=float, default=20.0, help="how long the port stays cut")
-    ap.add_argument("--perturb", action="store_true", help="glibc fills freed memory (the crash then comes at the first use)")
+    ap.add_argument("--plain-heap", action="store_true", help="freed memory keeps its content, as on a deck")
     ap.add_argument("--keep", action="store_true", help="leave the twin up")
     args = ap.parse_args()
     src = twin.REPO
@@ -181,10 +184,10 @@ def main():
             for name, hook in (("before", args.before), ("after", args.after)):
                 if not hook:
                     continue
-                r = run(src, name, hook, how, args.late_ms, args.seconds, args.perturb)
-                if name == "after" and (r["died"] or r["order"] != ["hook"] or not r["starts"]):
+                r = run(src, name, hook, how, args.late_ms, args.seconds, not args.plain_heap)
+                if name == "after" and (r["died"] or r["order"] != ["hook"] or not r["starts"] or r["ended before its read"]):
                     bad.append(r["variant"])
-                if name == "before" and args.late_ms and not r["died"]:
+                if name == "before" and args.late_ms and not (r["ended before its read"] if args.plain_heap else r["died"]):
                     bad.append(r["variant"])
     finally:
         if not args.keep:
