@@ -22299,6 +22299,12 @@ def edits(dev: bool):
             '                        )\n',
         ),
     ]
+    # A mixer can leave its channel count at 0 (an SC6000 with an X1800), and stock then draws no
+    # channel button to assign the layer with. Engine Connect mixers have four.
+    scaled[v + "EngineConnect/Layer.qml"] = [(
+        "                model: Planck.engineConnect.numberOfMixerChannels\n",
+        "                model: Planck.engineConnect.numberOfMixerChannels || 4\n",
+    )]
     scaled[v + "TouchFx/TouchFxViewLowerBar.qml"] = [(
         "            visible: Config.device.isPlayer && PlanckGUI.views.touchFxView.hasMute\n",
         f"            visible: {is_player} && PlanckGUI.views.touchFxView.hasMute\n",
