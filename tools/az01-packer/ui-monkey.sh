@@ -241,7 +241,7 @@ mkdir -p "$R/tmp/lib"
 cp "$W/libengine-ui-hook.so" "$W/ctlseq.so" "$W/alsa-null.so" "$W/qtlog.so" "$W/gone.so" "$R/tmp/lib/"
 preload=/tmp/lib/qtlog.so:/tmp/lib/gone.so:/tmp/lib/alsa-null.so:/tmp/lib/libengine-ui-hook.so:/tmp/lib/ctlseq.so
 # The soak arms count what lives and grows; nothing may be kept back there.
-[ "$mode" != soak ] || { cp "$W/soaktrace.so" "$R/tmp/lib/"; preload=/tmp/lib/soaktrace.so:${preload/\/tmp\/lib\/gone.so:/}; export UIMONKEY_RULES="${UIMONKEY_RULES-qt.qml.gc.statistics.debug=true}"; }
+[ "$mode" != soak ] || { cp "$W/soaktrace.so" "$R/tmp/lib/"; preload=/tmp/lib/soaktrace.so:${preload/\/tmp\/lib\/gone.so:/}; }
 [ "$KIND" = gen1 ] || { cp "$W/identity.so" "$R/tmp/lib/"; preload=/tmp/lib/identity.so:$preload; }
 pack=$R/data/enginex/ui/packs/en
 case "$ui" in
@@ -339,7 +339,7 @@ echo -e 'seconds\tkind\tkB' > "$O/memory.tsv"
 while :; do
     runs=$((runs + 1))
     $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" \
-        QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv UIMONKEY_SNAP=/tmp/soak.tsv ${UIMONKEY_RULES:+"QT_LOGGING_RULES=$UIMONKEY_RULES"} ${UIMONKEY_POISON:+UIMONKEY_POISON=1} \
+        QT_QPA_PLATFORM=offscreen:configfile=/tmp/lib/screen.json QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 UIMONKEY_LOG=/tmp/qt-$runs.tsv UIMONKEY_SNAP=/tmp/soak.tsv ${UIMONKEY_POISON:+UIMONKEY_POISON=1} \
         SBX_CARD="${UIMONKEY_CARD:-$card}" SBX_OUT="${UIMONKEY_OUT:-$outs}" SBX_IN=$ins SBX_CLOCK_HZ=48000 CTLSEQ_TRACE=/dev/null CTLSEQ_IDENTITY="${CTLSEQ_IDENTITY:-}" \
         /usr/Engine/Engine -d0 -noSplashScreen > "$O/engine-$runs.log" 2>&1 &
     engine=$!

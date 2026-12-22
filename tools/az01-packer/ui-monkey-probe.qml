@@ -959,12 +959,13 @@ Item {
     function part(name) { return !onlyPages || ("," + onlyPages + ",").indexOf("," + name + ",") >= 0 }
     function snap(label) {
         add("tidy", 1500, function () { closeAll() })
-        add("collect", 700, function () { if (typeof gc === "function") gc() })
+        // The second collection finds nothing to free: its time is what the collector needs for the live objects alone, each time it stops the screen.
+        for (const k of ["first", "again"]) add("collect", 700, function () { const t = Date.now(); gc(); say("GC|" + soakN + "|" + k + "|" + (Date.now() - t)) })
         add("snap", 100, function () { say("SNAP|" + label) })
     }
     function soakLoad(n) {
         const deck = 1 + n % 2, from = ["USB-A", "RB-C"][Math.floor(n / 5) % 2], T = "/Engine/Deck" + deck
-        add("rest", 1000, function () { soakN = n; lagTimer.gaps = [] })
+        add("rest", 600, function () { soakN = n; lagTimer.gaps = [] })
         add("rested", 1, function () { lag("rest") })
         if (n % 5 === 0) {
             add("drive", 300, function () { timed("drive " + from, function () { pickDrive(from) }) }, function () { return drive() === from })
@@ -981,14 +982,14 @@ Item {
         add("analysed", 800, function () { say("SOAK|" + n + "|analysed=" + (Date.now() - soakT)) })
         add("lag", 1, function () { lag("load") })
         if (part("play")) {
-            add("play", 500, function () { setState(T + "/Play", true) })
+            add("play", 300, function () { setState(T + "/Play", true) })
             for (let k = 1; k <= 3; k++) {
                 const pad = k
-                add("cue", 200, function () { fire(T + "/Pads/Pad" + pad + "Action") })
-                add("jump", 200, function () { fire(T + "/Track/BeatJump/JumpForward") })
+                add("cue", 90, function () { fire(T + "/Track/QuickCue" + pad) })
+                add("jump", 90, function () { fire(T + "/Track/BeatJump/JumpForward") })
             }
-            add("loop", 600, function () { fire(T + "/Track/AutoLoopEnable") })
-            add("loop off", 200, function () { fire(T + "/Track/AutoLoopEnable") })
+            add("loop", 300, function () { fire(T + "/Track/AutoLoopEnable") })
+            add("loop off", 100, function () { fire(T + "/Track/AutoLoopEnable") })
             add("played", 1, function () { lag("play"); say("PLAY|" + n + "|deck" + deck + "|play=" + on(T + "/Play") + "|cue1=" + on(T + "/Track/QuickCue1Exists")) })
         }
         if (n % 10 !== 9) return

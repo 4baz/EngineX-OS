@@ -476,6 +476,56 @@ def load_to(n, name, how):
     return True
 
 
+def case_soak():
+    """An evening of streamed tracks (TIDAL_LOADS, 60): three songs in turn on two playing decks; what Engine holds is measured every ten
+    loads (ui-soak-trace.c, <board>/soak.tsv; ui_soak_report.py prints the slopes). Needs TIDAL_TRACE=1."""
+    loads = int(os.environ.get("TIDAL_LOADS", 60))
+    open_service("deezer")
+    if not check(open_list("Mock Chart", "Charted Track"), "Deezer's list opens"):
+        return
+    seed_lists()
+    songs = ("Second Plain Track", "Deezer Song", "Charted Track")
+    if not check(set(songs) <= {r["song"] for r in open_local("CollectionNameCraylist", "Local Set")["rows"]}, "the playlist has the three songs"):
+        return
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui-soak-helpers.js")) as f:
+        js("(tools.soak = " + f.read().split("*/")[-1] + ", 1)")
+
+    def measure(label):
+        js("(prop('/GUI/ShowBrowseView').state = false, dismiss(), 1)")
+        time.sleep(1.5)
+        js("tools.soak.gc(%s)" % (label if label.isdigit() else 0))
+        time.sleep(0.7)
+        js("tools.soak.snap('%s')" % label)
+
+    measure("start")
+    missed = 0
+    for n in range(loads):
+        d, name = 1 + n % 2, songs[n % 3]
+        js("tools.soak.lag(%d, 'rest')" % n)
+        js("(prop('/GUI/ShowBrowseView').state = true, prop('/Engine/Deck%d/Play').state = false, 1)" % d)
+        if not until(lambda: js("!!row(%s)" % quote(name)), bool, 10):
+            clear()
+            open_local("CollectionNameCraylist", "Local Set")
+        js("(list().pCurrentIndex.translator.unnormalized = row(%s).index, 1)" % quote(name))
+        time.sleep(0.4)
+        js("tools.soak.watch(%d, %d, %s)" % (n, d, quote("streamed")))
+        js("(prop('/Client/Librarian/LoadToDeck%d').state = true, 1)" % d)
+        if until(lambda: js("tools.soak.busy()"), lambda v: not v, 40):
+            missed += 1
+            say("INFO", "load %d, %s, did not end" % (n, name), [js("deck(%d)" % d), [t for t in on_screen() if len(t) > 25]])
+            clear()
+        js("(prop('/Engine/Deck%d/Play').state = true, prop('/GUI/ShowBrowseView').state = false, 1)" % d)
+        time.sleep(1.5)
+        js("tools.soak.lag(%d, 'load')" % n)
+        if n % 10 == 9:
+            measure(str(n + 1))
+    check(missed <= loads // 10, "the loads end", "%d of %d did not" % (missed, loads))
+    js("([1, 2].forEach(d => prop('/Engine/Deck' + d + '/Play').state = false), 1)")
+    time.sleep(20)
+    measure("end")
+    js("tools.soak.trim()")
+
+
 def case_twins():
     old = "streaming://TIDAL/Track/%d"
     own = {58: "This Deck Song", 59: "Another Deck Song"}
@@ -544,7 +594,7 @@ def case_twins():
     check(load_own(58, 1, "LOAD") == number, "after a restart of Engine the row loads under its new number")
 
 
-CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins}
+CASES = {"rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins, "soak": case_soak}
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -559,7 +609,7 @@ try:
     if check(open_list("Mock Set", "Plain Track"), "TIDAL's playlist opens"):
         for r in js("rows()")["rows"]:
             say("INFO", "row", [r["song"], r["artist"], r["length"], r["uri"]])
-        for name in a.cases or [n for n in CASES if n != "twins"]:
+        for name in a.cases or [n for n in CASES if n not in ("twins", "soak")]:
             CASES[name]()
     stray = [r for r in asked() if r["auth"] == "other"]
     check(not stray, "every request to TIDAL carried the DJ's own login or none", stray[:3])

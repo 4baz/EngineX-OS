@@ -107,7 +107,7 @@ def arm_findings(arm, rows):
     kinds = collections.Counter(r[0] for r in records)
     if not kinds['START']:
         out.append('Engine never reached the pages')
-    elif not kinds['TOUR-DONE']:
+    elif not kinds['TOUR-DONE'] and not (kinds['SOAK'] and kinds['DONE']):  # a soak arm has no tour
         out.append('the page tour never ended (last record: %s)' % '|'.join(records[-1])[:120])
     for r in records:
         if r[0] in ('STUCK', 'DEAD', 'FAIL', 'PROBE-ERROR', 'CRASH'):

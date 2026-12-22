@@ -207,6 +207,7 @@ Item {
         return "asked"
     }
     property var shots: []
+    property var tools: ({}) // what a scenario keeps in here (soak)
 
     // --- the driver's commands ---
     function reply(id, value, error) {

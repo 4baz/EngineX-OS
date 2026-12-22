@@ -4,6 +4,7 @@
  *   M  <label> <kind of mapping> <count> <kB>          (Engine locks every mapping it makes: address space is memory on a deck)
  *   O  <label> <class> <live objects> <connections from them>
  *   C  <label> <thread name> <threads> <CPU ms since the start>
+ *   G  <ms since the start> <thread name> <wall us> <CPU us> <JavaScript heap before, kB> <after>    (each run of the collector: the thread stands still)
  * At "UIMK TRIM|<label>" it also calls malloc_trim(0) and writes a P line before and after.
  * Objects are counted through Qt's own debugger hooks (qtHookData), nothing is replaced and nothing is slowed down but for one lock.
  *   <cc> -O2 -Wall -Wextra -Werror -shared -fPIC -o ui-soak-trace.so ui-soak-trace.c -ldl -lpthread */
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -187,6 +189,8 @@ static void maps(const char *label) {
             else snprintf(kind, sizeof kind, "anonymous %s", kb >= 65536 ? "64 MB and more" : kb >= 16384 ? "16-64 MB" : kb >= 4096 ? "4-16 MB" : kb >= 1024 ? "1-4 MB" : "under 1 MB");
         } else if (strstr(path, ".so") || strstr(path, "/Engine/Engine")) snprintf(kind, sizeof kind, "programs and libraries");
         else if (path[0] == '[') snprintf(kind, sizeof kind, "%s", path);
+        else if (strstr(path, ".qmlc")) snprintf(kind, sizeof kind, "QML cache files");
+        else if (strstr(path, ".ttf") || strstr(path, ".otf")) snprintf(kind, sizeof kind, "fonts");
         else snprintf(kind, sizeof kind, "file %s", base ? base + 1 : path);
         guard = !path[0] && perm[0] == '-' && kb <= 64;
         add(kind, 1, kb);
@@ -234,6 +238,34 @@ static void process(const char *label) {
     if (info) m = info();
     fprintf(out, "P\t%s\t%ld\t%ld\t%ld\t%ld\t%ld\t%zu\t%zu\t%zu\t%zu\t%u\t%ld\t%llu\n", label, size, locked, rss, n, fds - 3, (m.uordblks + m.hblkhd) / 1024, m.fordblks / 1024, m.arena / 1024,
             m.hblkhd / 1024, live, total_connections, (unsigned long long)(now_ms() - t0));
+}
+
+/* The collector of Qt's JavaScript engine (QV4::MemoryManager::runGC): Qt calls it through its jump table. */
+static uint64_t us_of(clockid_t clock) {
+    struct timespec t;
+    clock_gettime(clock, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+void run_gc(void *manager) __asm__("_ZN3QV413MemoryManager5runGCEv");
+void run_gc(void *manager) {
+    static void (*real)(void *);
+    static size_t (*used)(const void *);
+    if (!real) {
+        *(void **)&used = dlsym(RTLD_DEFAULT, "_ZNK3QV413MemoryManager10getUsedMemEv");
+        *(void **)&real = dlsym(RTLD_NEXT, "_ZN3QV413MemoryManager5runGCEv");
+    }
+    size_t before = used ? used(manager) : 0;
+    uint64_t wall = us_of(CLOCK_MONOTONIC), cpu = us_of(CLOCK_THREAD_CPUTIME_ID);
+    real(manager);
+    wall = us_of(CLOCK_MONOTONIC) - wall;
+    cpu = us_of(CLOCK_THREAD_CPUTIME_ID) - cpu;
+    char name[17] = "";
+    prctl(PR_GET_NAME, name);
+    if (out) {
+        fprintf(out, "G\t%llu\t%s\t%llu\t%llu\t%zu\t%zu\n", (unsigned long long)(now_ms() - t0), name, (unsigned long long)wall, (unsigned long long)cpu, before / 1024,
+                (used ? used(manager) : 0) / 1024);
+        fflush(out);
+    }
 }
 
 /* On the thread that wrote the message (the GUI thread, for the probe). */

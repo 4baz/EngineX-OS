@@ -708,6 +708,11 @@ def engine_command(sdir: Path, extra_env: str = "", extra_args: str = "") -> str
         hook = "/tmp/hook/libengine-ui-hook.so"  # the hook starts only under this file name
         (sdir / "tmp/hook").mkdir(exist_ok=True)
         shutil.copy2(WORK / "bin/hook-arm64.so", sdir / hook.lstrip("/"))
+    # SHADOW_TWIN_PRELOAD=<file>:<file>: sandbox tools to load in front (check_soak.py), SHADOW_TWIN_ENV=<NAME=value ...> for them.
+    for tool in filter(None, os.environ.get("SHADOW_TWIN_PRELOAD", "").split(":")):
+        shutil.copy2(tool, sdir / "tmp" / Path(tool).name)
+        preload += f"/tmp/{Path(tool).name}:"
+    extra_env = f"{os.environ.get('SHADOW_TWIN_ENV', '')} {extra_env}"
     return (
         "exec /usr/bin/env "
         "HOME=/tmp/home "

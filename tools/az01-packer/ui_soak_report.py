@@ -26,11 +26,13 @@ def series(rows, warm=20):  # rows: {loads: value}
 def read(folder):
     p = {}
     kinds = {k: defaultdict(dict) for k in "OMC"}
-    trim = {}
-    end = {}
+    trim, end, collector = {}, {}, []
     for line in (folder / "soak.tsv").read_text(errors="replace").splitlines():
         f = line.split("\t")
         label = f[1]
+        if f[0] == "G":
+            collector.append((int(label), f[2], int(f[3]), int(f[4]), int(f[5]), int(f[6])))
+            continue
         n = 0 if label == "start" else int(label) if label.isdigit() else int(label[4:]) if re.fullmatch(r"rest\d+", label) else None
         if f[0] == "P":
             v = list(map(int, f[2:]))
@@ -40,7 +42,7 @@ def read(folder):
                 p[n] = v
         elif n is not None:
             kinds[f[0]][f[2]][n] = (int(f[3]), int(f[4]))
-    return p, kinds, trim, end
+    return p, kinds, trim, end, collector
 
 
 NAMES = ["VmSize kB", "VmLck kB", "VmRSS kB", "threads", "open files", "malloc in use kB", "malloc free kB", "malloc arena kB", "malloc mmapped kB", "QObjects", "connections", "uptime ms"]
@@ -54,7 +56,7 @@ def main(args):
         del args[i:i + 2]
     for a in args:
         folder = Path(a)
-        p, kinds, trim, end = read(folder)
+        p, kinds, trim, end, collector = read(folder)
         if not p:
             print(f"== {folder}: nothing measured")
             continue
@@ -104,8 +106,9 @@ def main(args):
                 loads.append(m[10:].split("|"))
             elif m.startswith("UIMK TIMEOUT|"):
                 timeouts[m[13:]] += 1
-            elif "qml.gc" in f[3]:
-                gc.append((int(f[0]), m))
+            elif m.startswith("UIMK GC|"):
+                q = m.split("|")
+                gc.append((int(q[1]), q[2], int(q[3])))
         n = max(p)
 
         def parts(points):  # medians of three thirds
@@ -122,10 +125,20 @@ def main(args):
         print("  -- actions, GUI thread busy (ms), median of each third")
         for what, rows in acts.items():
             print(f"  {what:28} {parts(rows)}")
+        begun = p[min(p)][-1]
+        span = max(v[-1] for v in p.values()) - begun
+        for thread in sorted({c[1] for c in collector}):
+            runs = [c for c in collector if c[1] == thread and c[0] >= begun]
+            cells = []
+            for i in range(3):
+                part = [c for c in runs if i * span / 3 <= c[0] - begun < (i + 1) * span / 3]
+                cells.append(f"{len(part) / (span / 3 / 60000):5.1f} a minute, median {median(c[2] for c in part) / 1000:6.1f} ms (CPU {median(c[3] for c in part) / 1000:.1f}), "
+                             f"heap after {median(c[5] for c in part) / 1024:.1f} MB" if part else "-")
+            print(f"  collector on {thread:12} " + " | ".join(cells))
         if timeouts:
             print("  timeouts:", dict(timeouts))
-        for t, m in gc[-8:]:
-            print("  gc", t, m[:150])
+        for which in ("first", "again"):
+            print(f"  collector, {which:5} (ms)        {parts([(x, y) for x, w, y in gc if w == which])}")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
 #   TIDAL_CASES='rows plain encrypted loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
-#                         'twins' runs only when it is named: it plugs in a second drive, CARD
+#                         'twins' runs only when it is named: it plugs in a second drive, CARD. So does 'soak': TIDAL_LOADS streamed
+#                         loads in a row, measured by ui-soak-trace.c, which TIDAL_TRACE=1 puts in (<board>/soak.tsv and qt.tsv)
 #   TIDAL_PREPARE=1       only prepare <work-dir> (needs no sandbox slot), so the runs themselves are short
 #   TIDAL_HOLD=1          no scenario: keep the sandbox up until <work-dir>/<board>/stop exists; creating
 #                         <work-dir>/<board>/restart starts Engine again (drive it from inside its network namespace with
@@ -71,6 +72,8 @@ if [ "${2:-}" != --inner ]; then
         [ "$1" = arm64 ] || { cc=arm-linux-gnueabihf-gcc; goarch=arm; }
         "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/alsa.so" "$HERE/../shadow-twin/alsa_null_fixture.c" -ldl -lpthread
         "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/identity.so" "$HERE/cc-fit-identity.c"
+        "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/qtlog.so" "$HERE/ui-monkey-log.c" -ldl -lpthread
+        "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/soaktrace.so" "$HERE/ui-soak-trace.c" -ldl -lpthread
         # The hook only starts when LD_PRELOAD names libengine-ui-hook.so.
         CROSS=${cc%gcc} OUT=$B/libengine-ui-hook.so sh "$REPO/tools/ui-mod/build.sh" > "$B-hook.log" 2>&1
         (cd "$REPO"; [ ! -f /etc/profile.d/buildtools.sh ] || . /etc/profile.d/buildtools.sh
@@ -201,6 +204,11 @@ for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the s
 done
 preload=/mnt/ex/alsa.so:/mnt/ex/libengine-ui-hook.so
 [ "$kind" = gen1 ] || preload=/mnt/ex/identity.so:$preload
+trace=()
+if [ "${TIDAL_TRACE:-0}" = 1 ]; then
+    cp "$B/qtlog.so" "$B/soaktrace.so" "$R/mnt/ex/"; preload=/mnt/ex/soaktrace.so:/mnt/ex/qtlog.so:$preload
+    trace=(UIMONKEY_LOG=/tmp/qt.tsv UIMONKEY_SNAP=/tmp/soak.tsv)
+fi
 if [ "$kind" != gen1 ]; then
     mkdir -p "$R/content" "$R/secure-media"; mount -t tmpfs tmpfs "$R/content"; mount -t tmpfs tmpfs "$R/secure-media"
     mkdir -p "$R/secure-media/stems-child-process.sqsh"; : > "$R/content/stems-child-process.sqsh.signed"
@@ -245,7 +253,7 @@ start_engine() {
     chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
         LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" SBX_CARD="${TIDAL_CARD:-$card}" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 SBX_TRACE="${SBX_TRACE:-}" SBX_NO_DRAW="${SBX_NO_DRAW:-}" \
         QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${TIDAL_LOG:-}" \
-        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen "${drives[@]}" -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
+        QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 "${trace[@]}" /usr/Engine/Engine -d0 -noSplashScreen "${drives[@]}" -extraDriveDir=/data/enginex/stream-save > "$O/engine.log" 2>&1 &
     engine=$!
     [ -z "$cg" ] || echo "$engine" > "$cg/cgroup.procs"
 }
@@ -282,6 +290,7 @@ if [ "${TIDAL_OLDER_LOGIN:-0}" = 1 ]; then # Engine asks again after a refusal a
 fi
 kill -0 "$engine" 2>/dev/null || { echo "FAIL $b Engine is gone" >> "$O/results.txt"; rc=1; }
 if [ "${TIDAL_HOLD:-0}" = 1 ] || { [ "${TIDAL_HOLD:-0}" = fail ] && [ $rc = 1 ]; }; then attend held; fi
+cp "$R/tmp/soak.tsv" "$R/tmp/qt.tsv" "$O/" 2>/dev/null || true
 cp "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
 cp "$R/data/AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db" "$O/m.db" 2>/dev/null || true
 (cd "$R/data" && find enginex/Stream enginex/state "AppDataUser/AIR Music Technology/Engine/Engine Library/Stems" -type f -printf '%s %p\n' 2>/dev/null) > "$O/files.txt" || true
