@@ -302,3 +302,35 @@ func TestSettingsCopyViewsAndMappingsThroughAUSBStick(t *testing.T) {
 		}
 	}
 }
+
+// A stick copy of settings alone: the running Engine autosaves the copied values into its selected view, so Undo
+// has to bring the views back too, or the next start applies that view over the restored settings.
+func TestSettingsCopyUndoOfAStickCopyRestoresTheSelectedView(t *testing.T) {
+	source, sourceRoot := copyFlowDeck(t, false)
+	receiver, root := copyFlowDeck(t, false)
+	copyFlowWrite(t, filepath.Join(sourceRoot, "ui", "settings.conf"), "waveform=rgb\n")
+	copyFlowWrite(t, filepath.Join(root, "ui", "settings.conf"), "waveform=denon\n")
+	path := filepath.Join(root, "ui", "views.json")
+	original := `{"active":1,"views":{"1":{"scWave":"denon"}}}`
+	copyFlowWrite(t, path, original)
+	profile := `{"data":{"User":{"childorder":["DisplayFileName"],"children":{"DisplayFileName":{"type":1,"state":true}}}}}`
+	drive := filepath.Join(sourceRoot, "media", "STICK")
+	copyFlowWrite(t, filepath.Join(drive, "Engine Library", "user.profile"), profile)
+	copyFlowPost(t, source, `{"action":"usb-export","drive":"`+drive+`"}`)
+	there := filepath.Join(root, "media", "STICK")
+	copyFlowWrite(t, filepath.Join(there, "Engine Library", "user.profile"), profile)
+	copyFlowWrite(t, filepath.Join(there, "Engine Library", "enginex.profile"), copyFlowRead(filepath.Join(drive, "Engine Library", "enginex.profile")))
+	in := `"drive":"` + there + `","entries":{"DisplayFileName":[]},` + copyFlowNative
+	var preview map[string]any
+	if err := json.Unmarshal([]byte(copyFlowPost(t, receiver, `{"action":"usb-preview",`+in+`}`)), &preview); err != nil {
+		t.Fatal(err)
+	}
+	copyFlowPost(t, receiver, `{"action":"usb-prepare","confirmed":true,"includeEngineX":true,"profileHash":"`+preview["profileHash"].(string)+`",`+in+`}`)
+	copyFlowPost(t, receiver, `{"action":"finish","id":"`+copyTestOpID(t, receiver)+`","native":{"DisplayFileName":{"type":1,"state":true}}}`)
+	copyFlowWrite(t, path, `{"active":1,"views":{"1":{"scWave":"rgb"}}}`) // the deck's autosave
+	copyFlowPost(t, receiver, `{"action":"undo","confirmed":true,"playing":false}`)
+	copyFlowRestart(t, receiver)
+	if got := copyFlowRead(path); got != original {
+		t.Fatalf("the selected view would put the copied waveform back after Undo: %s", got)
+	}
+}
