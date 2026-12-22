@@ -635,6 +635,7 @@ class FilesystemTests(unittest.TestCase):
         e.mkdir(parents=True)
         (e/'ssh_host_ed25519_key').write_bytes(b'')
         (e/'ssh_host_ed25519_key.pub').write_bytes(b'')
+        (e/'ssh_host_ed25519_key').chmod(0o600)
         self._ui_archive(seed, b'new\n')
         p = subprocess.run(['sh', '-s'], input=script, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -649,6 +650,7 @@ class FilesystemTests(unittest.TestCase):
         e = data/'enginex'
         e.mkdir(parents=True)
         (e/'ssh_host_ed25519_key').write_text('not a key\n')
+        (e/'ssh_host_ed25519_key').chmod(0o600)
         self._ui_archive(seed, b'new\n')
         p = subprocess.run(['sh', '-s'], input=script, capture_output=True)
         self.assertNotEqual(p.returncode, 0)
