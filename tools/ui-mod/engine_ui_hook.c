@@ -13680,6 +13680,10 @@ static int has_writable_engine_library_view(const char *path_in) {
 
 static int path_on_ro_mount_no_view_cstr(const char *path_in) {
     if (!path_in || path_in[0] != '/') return 0;
+    // #451: "/" is no drive. It is Engine's root for the deck's own library: every file that is on no drive, /data included, maps to it, and
+    // that library is kept under /data. Every deck mounts "/" itself read-only, so judged by its mount the deck had no library of its own:
+    // Engine then drops an imported file without a word (the Stems of a streamed track were never rendered).
+    if (!path_in[strspn(path_in, "/")]) return 0;
     struct statvfs sv;
     if (ro_statvfs_call(path_in, &sv) == 0) {
         if (!(sv.f_flag & ST_RDONLY)) return 0;

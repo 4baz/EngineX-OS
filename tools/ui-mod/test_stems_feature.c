@@ -3052,7 +3052,7 @@ static int ro_test_statvfs(const char *path, struct statvfs *sv) {
         sv->f_flag = ST_RDONLY;
         return 0;
     }
-    if (!strcmp(path, "/media/RO_NOEL")) {
+    if (!strcmp(path, "/media/RO_NOEL") || !strcmp(path, "/")) { // "/" is mounted read-only on every deck (stock fstab)
         sv->f_flag = ST_RDONLY;
         return 0;
     }
@@ -3142,11 +3142,18 @@ static void test_readonly_media_hooks(void) {
     get_or_create_db_hook(out_sp, NULL, &p_rw);
     assert(out_sp[0] == 0x11111111u && out_sp[1] == 0x22222222u && ro_test_get_or_create_calls == 2);
 
+    // #451: "/" is the root of the deck's own library, which is kept under /data. It is no drive: Engine finds that library itself, or an
+    // import of a file under /data (a streamed track's Stems) adds nothing.
+    const char *p_root = "/";
+    out_sp[0] = out_sp[1] = 0;
+    get_or_create_db_hook(out_sp, NULL, &p_root);
+    assert(out_sp[0] == 0x11111111u && out_sp[1] == 0x22222222u && ro_test_get_or_create_calls == 3);
+
     ro_statvfs_override = NULL;
     is_readonly_orig = NULL;
     db_is_readonly_orig = NULL;
     get_or_create_db_orig = NULL;
-    puts("#477 read-only media hooks (isReadOnly, Database::isReadOnly, getOrCreateDatabase, HFS+ view, net://): PASS");
+    puts("#477 read-only media hooks (isReadOnly, Database::isReadOnly, getOrCreateDatabase, HFS+ view, net://, #451 the deck's own library): PASS");
 }
 
 int main(int argc, char **argv) {
