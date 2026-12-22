@@ -368,6 +368,12 @@ func TestStreamOverviewWaitCancelLogsExit(t *testing.T) {
 	var busy atomic.Bool
 	busy.Store(true)
 	fakeEngineAnalysers(t, 0, time.Second, time.Second, &busy)
+	var looked atomic.Int32 // the worker reads Engine's CPU time once it waits for Engine
+	cpu := analyserCPU
+	analyserCPU = func(pids []int) int64 {
+		looked.Add(1)
+		return cpu(pids)
+	}
 	logs := captureStreamOverviewLogs(t)
 
 	wav := filepath.Join(tmp, "cancel.wav")
@@ -376,7 +382,7 @@ func TestStreamOverviewWaitCancelLogsExit(t *testing.T) {
 	var wg sync.WaitGroup
 	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), ovDir, &wg)
 	q.enqueue(streamOverviewJob{id: 55, provider: "webdav", path: wav})
-	time.Sleep(150 * time.Millisecond)
+	waitFor(t, "the job to wait for Engine", func() bool { return looked.Load() > 0 })
 	q.close()
 	wg.Wait()
 
