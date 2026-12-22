@@ -567,10 +567,10 @@ engine_checks() { # <phase> <engine log> <want pack files>
     # The rekordbox half of the hook redirects functions, so its parts are not among the edits counted above.
     local part
     for part in 'rekordbox analysis for streamed tracks enabled' 'rekordbox stage fill for drive tracks enabled' \
-                'rekordbox browse SQLite hooks installed' 'Stems rows in the rekordbox folders enabled'; do
+                'rekordbox browse SQLite hooks installed' 'rekordbox native row metadata enabled' \
+                'Stems rows in the rekordbox folders enabled'; do
         check "$name: $part" grep -aqF "engine-ui-hook: $part" "$log"
     done
-    [ "$AZ04" = 0 ] || check "$name: rekordbox native row metadata enabled" grep -aqF 'engine-ui-hook: rekordbox native row metadata enabled' "$log"
     check "$name: Color FX channel knobs installed (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log"
     check "$name: no Engine crash" bash -c "! grep -aE 'Crash with|Unknown exit code' '$log'"
     check "$name: real Engine screenshot captured" test -s "$W/$name-engine.png"
