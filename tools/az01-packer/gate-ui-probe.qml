@@ -2,7 +2,8 @@
 // qrc:/Skins/Common/Items/QmlWarnings.qml (EmbeddedMain always creates it) in its
 // sandbox /data, so Engine's own item tree reports what the shipped pack rendered:
 // boot splash unlock/dismissal (#140), Settings -> Services -> Streaming rows,
-// the About version line, the Upfader Echo tile, and Control Center's size at UI Scale 75 %.
+// the About version line, the Upfader Echo tile, and Control Center's size at UI Scale 75 %; and asks Engine to import a streamed track's
+// file (#451).
 // Lines are short "SCPROBE kind|field|...|" records: Engine splits long log lines.
 import QtQuick 2.12
 import QtQuick.Window 2.2
@@ -162,6 +163,15 @@ Item {
         }
     }
 
+    // #451: what a Stems tap on a streamed row asks of Engine (scStemStream): import the file the gateway saved under /data into the deck's
+    // own library, without loading a deck. The gate puts the file there (own_import_file) and looks for its row (own_import_row).
+    function importStreamedFile() {
+        const load = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck1")
+        const ok = !!(load && load.translator)
+        if (ok) load.translator.url = "file:///data/enginex/Stream/Stems/gate-451/Gate%20Artist%20-%20Gate%20Import.wav#enginex-import-only=1"
+        console.warn("SCPROBE ownimport|" + (ok ? 1 : 0) + "|")
+    }
+
     // A whole-tree walk takes 20-35 s under qemu: find the section once, then only poll it.
     property var section: null
     property var tabNames: []
@@ -308,6 +318,7 @@ Item {
                     if (PlanckGUI.views.sourceScreenView.visible)
                         PlanckGUI.views.sourceScreenView.close()
                     console.warn("SCPROBE demosource|" + (probe.demoConnected ? 1 : 0) + "|" + (probe.samplerConnected ? 1 : 0) + "|")
+                    importStreamedFile()
                     console.warn("SCPROBE done|")
                     running = false
                     return

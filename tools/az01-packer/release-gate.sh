@@ -30,6 +30,8 @@
 #     and refuses (in boot2, the phase that runs the new image's online update) an unsigned one, one signed by another key, one whose list was edited
 #     after signing, one whose image differs from the signed SHA-256, and a genuine signed
 #     list of one revision shown under the tag of another (the list names its release tag);
+#     Engine runs on a read-only root, as on a deck (deck-root.sh), and a streamed track's
+#     file under /data must get its row in the deck's own library (#451);
 #  4. second boot after power cut on the same /data and internal Engine library
 #     (boot 2, #140): verifies running-sentinel dirty QML cache purge without false
 #     safe-mode, persisted settings/SSH key/library, full boot splash dismissal +
@@ -46,6 +48,8 @@ SELF=$(realpath "$0")
 REPO=$(cd "$(dirname "$SELF")/../.." && pwd)
 . "$REPO/rootfs-overlay/usr/libexec/enginex-migration"
 . "$REPO/tools/az01-packer/elf-loader-audit.sh"
+. "$REPO/tools/az01-packer/deck-root.sh"
+. "$REPO/tools/az01-packer/gate-own-import.sh"
 PATH_DECK=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass() { echo "PASS $*" | tee -a "$W/results.txt"; }
@@ -184,11 +188,14 @@ data_dir() {
 
 # --- phase: one boot of one rootfs, PID 1 of its own pid + mount namespace ---
 phase() {
-    local name=$1 R=$W/$1 v
-    [ "$name" != boot2 ] || R=$W/new
+    local name=$1 image=$W/$1 R=$W/root v
+    [ "$name" != boot2 ] || image=$W/new
     local legacy_ota=0
-    names "$R"
     mount --make-rprivate /
+    # Engine runs on a bind of the image that deck_root_readonly makes read-only, as a deck's root is.
+    mkdir -p "$R"
+    mount --bind "$image" "$R"
+    names "$R"
     for d in tmp run dev sys media; do mount -t tmpfs tmpfs "$R/$d"; done
     if [ -d "$R/var/volatile" ]; then
         mount -t tmpfs tmpfs "$R/var/volatile"
@@ -251,6 +258,7 @@ SH
         echo 0 > "$R/proc/sys/$k"
     done
     printf '           CPU0\n' > "$R/proc/interrupts"
+    check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"
     in_root $N_LIBEXEC-etc-reset > "$W/$name-boot.log" 2>&1 || fail "$name: etc-reset"
     if in_root $N_LIBEXEC-prepare >> "$W/$name-boot.log" 2>&1; then pass "$name: prepare"
     else fail "$name: prepare"; fi
@@ -347,6 +355,7 @@ SH
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
+        own_import_file "$W/data"
     elif [ "$name" = boot2 ]; then
         want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
     fi
@@ -428,6 +437,7 @@ SH
         JP07|JP08|JP13|JP14) check "new: player $PRODUCT has no Color FX channel knobs (no Sweep FX)" bash -c "! grep -aqF 'engine-ui-hook: Color FX channel knobs installed' '$log'" ;;
         *) check "new: Color FX channel knobs installed on console $PRODUCT (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log" ;;
         esac
+        own_library_import "$log" "$W/data"
         note "new: render probe: $(grep -ao 'SCPROBE [a-z]*|.*|' "$log" | grep -v 'SCPROBE done' | tr '\n' ' ')"
         check "new: Engine build matched (Engine $BASE)" grep -aq "engine-ui-hook: Engine $BASE" "$log"
         check "new: $EXPECT_APPLIED Engine patches applied (TidalAPI gateway, Stems, getConfig...)" \
