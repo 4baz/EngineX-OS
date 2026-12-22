@@ -22205,6 +22205,23 @@ assert.ok(!lines.join().includes('Secret'), 'no title or path');
 """, decks="[1]")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_the_journal_names_a_known_file_type_and_never_a_part_of_the_name_451(self):
+        """#451, review of PR 526: a name without a type ("Mr.Secret") must not put its last word in a log that reporters post."""
+        self.run_node("""
+const lines = [];
+console.warn = s => lines.push(s);
+const files = [['a.mp4', 'mp4'], ['b.FLAC', 'flac'], ['c.aif', 'aif'], ['Secret Artist - Mr.Secret', 'other'], ['Secret', 'other'], ['d.mp4.Secret', 'other']];
+files.forEach(([name, type], i) => {
+    assert.strictEqual(tap('u' + (i + 1)), true);
+    answer(i, 200, {path: '/data/Secret Folder/' + name, row: 100 + i});
+    assert.deepStrictEqual(lines.splice(0), ['EngineX stems step=import id=' + (i + 1) + ' type=' + type]);
+    importRender(String(50 + i));
+    flush();
+    lines.length = 0;
+});
+""", decks="[1]")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_the_journal_tells_how_engine_answered_the_hand_over_451(self):
         """#451: handed over, refused, another track named and no answer at all end the same on screen; each writes its own line."""
         main = bp.SERVICES_MAIN
@@ -22234,7 +22251,22 @@ assert.deepStrictEqual(take(), ['refused track=5 queue=0/0']);
 assert.strictEqual(scStemClaim, null);
 scStemHand(6, ['22']); flush(); take();
 scStemQueued('/data/Other Library/6 abc'); flush();   // a name the pack does not take as its own
-assert.deepStrictEqual(take(), ['queued-other want=6 name="/data/Other Library/6 abc"']);
+assert.deepStrictEqual(take(), ['queued-other want=6 got=6 internal=no']);
+// Reporters post these logs: whatever Engine's text holds, only a number and yes / no come out of it.
+const LIB = '/data/AppDataUser/AIR Music Technology/Engine/Engine Library/';
+for (const [raw, line] of [
+    [LIB + '9 49870d09-176c-405c-93e8-cb253c5ebaa9', 'got=9 internal=yes'],
+    [LIB + '9\\u0001', 'got=9 internal=yes'],
+    ['/media/Secret Drive/Engine Library/12 49870d09-176c-405c-93e8-cb253c5ebaa9', 'got=12 internal=no'],
+    ['/media/Secret Drive/Secret Artist - Secret Title.mp3', 'got=none internal=no'],
+    ['/media/Secret Drive/1999 - Secret Title.mp3', 'got=none internal=no'],
+    [LIB + '1999 Secret', 'got=none internal=yes'],
+    ['secret@example.com token=Secret\\nEngineX stems step=fake', 'got=none internal=no'],
+    ['', 'got=none internal=no'],
+]) {
+    scStemQueued(raw); flush();
+    assert.deepStrictEqual(take(), ['queued-other want=6 ' + line], raw);
+}
 """ + "(() => {" + no_answer + "})();" + """
 assert.deepStrictEqual(take(), ['no-answer track=6 queue=0/0']);
 assert.strictEqual(scStemClaim, null);

@@ -9736,8 +9736,13 @@ SERVICES_MAIN = """
 		const lib = "/data/AppDataUser/AIR Music Technology/Engine/Engine Library/"
 		const id = track.indexOf(lib) === 0 ? (/^\\d+/.exec(track.slice(lib.length)) || [""])[0] : ""
 		if (!(id in scStemAsked)) {
-			// Engine named another track while ours waits for its name: the journal keeps what Engine said.
-			if (scStemClaim) console.warn("EngineX stems step=queued-other want=" + scStemClaim.id + " name=" + JSON.stringify(track))
+			// Engine named another track while ours waits for its name. Reporters post these logs, so Engine's own text never goes in (it
+			// holds a folder, and could hold a file name): only the number it named, when the text has the known "<number> <uuid>" form,
+			// and whether the folder is the internal library's.
+			if (scStemClaim) {
+				const named = /\\/(\\d+)(?:[ \\x00-\\x1f\\x7f][0-9a-f-]*[ \\x00-\\x1f\\x7f]*)?$/i.exec(track)
+				console.warn("EngineX stems step=queued-other want=" + scStemClaim.id + " got=" + (named ? named[1] : "none") + " internal=" + (track.indexOf(lib) === 0 ? "yes" : "no"))
+			}
 			return
 		}
 		scStemMark(scStemAsked[id], scStemQueue.totalRenderStemsQueueCount || 1)
@@ -9901,8 +9906,9 @@ SERVICES_MAIN = """
 				scStemImport.path = reply.path
 				scStemImport.tries = 40
 				scStemImport.answer = 0
-				// The file's type, never its name: the services save different ones (Beatport's AAC is .mp4, its lossless .flac).
-				console.warn("EngineX stems step=import id=" + gid + " type=" + (/\\.([A-Za-z0-9]+)$/.exec(reply.path) || ["", "none"])[1])
+				// The file's type from a fixed list, never a part of its name ("Mr.Title" has no type): the services save different ones
+				// (Beatport's AAC is .mp4, its lossless .flac).
+				console.warn("EngineX stems step=import id=" + gid + " type=" + (/\\.(mp4|m4a|aac|flac|mp3|ogg|wav|aiff?)$/i.exec(reply.path) || ["", "other"])[1].toLowerCase())
 				scStemImport.restart()
 			})
 		}
