@@ -4480,10 +4480,10 @@ func (s *Server) ownFileHeldLocked(deck int, p peerDeck, file string) bool {
 	return !w.done
 }
 
-const (
-	ownAnalysisEvery = 300 * time.Millisecond
-	ownAnalysisGrace = 2 * time.Second // the finished analysis is on its way from the peer into this library
-)
+const ownAnalysisGrace = 2 * time.Second // the finished analysis is on its way from the peer into this library
+
+// A variable only so a test can show that the first look waits for no tick; production never changes it.
+var ownAnalysisEvery = 300 * time.Millisecond
 
 func (s *Server) waitOwnAnalysis(deck int, w *ownFileWait, file string) {
 	sh := s.shadow
