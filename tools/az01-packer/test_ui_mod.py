@@ -12102,7 +12102,11 @@ const UI_DELAY = __UI_DELAY__, SECOND_DELAY = __SECOND_DELAY__;
 const UI_LANG = '__UI_LANG__', STALE_SECOND = __STALE_SECOND__, CLICK_LANG = '__CLICK_LANG__';
 let stored = original, pwSet = false, gets = 0, pending = 0, peak = 0, posts = 0;
 let submittedOriginal = false, submittedEmpty = false, submittedPassword = false, initialHydrated = false;
+let acted = false, answered = 0, secondSettling = false, resynced = false, saveAnswered;
+const afterSave = new Promise(resolve => saveAnswered = resolve);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+// The probe acts on what has happened, not at a set time: a browser on a busy host gets there later.
+const when = (ready, act) => { const look = () => ready() ? act() : setTimeout(look, 50); setTimeout(look, 50); };
 const field = id => document.getElementById(id);
 const card = () => field('relayState').closest('details');
 function type(id, value) {
@@ -12123,11 +12127,16 @@ window.fetch = async (input, opts={}) => {
       stored = sent.relayUrl;
       if (sent.deemixPassword) pwSet = true;
       body = {relayUrl:stored, deemixPasswordSet:pwSet, lanStems:null};
+      answered++;
+      setTimeout(saveAnswered, 100); // the page has the save's answer before an older read's
     } else {
       const thisGet = ++gets; pending++; peak = Math.max(peak, pending);
+      if (thisGet === 3 && secondSettling) resynced = true; // asked as the second settled, not by the 5 s poll
       if ((scenario === 'open' || scenario === 'open_dirty') && thisGet === 1) await wait(FIRST_DELAY);
-      if (scenario === 'open' && thisGet === 2 && SECOND_DELAY > 0) await wait(SECOND_DELAY);
+      if (scenario === 'open' && thisGet === 2 && STALE_SECOND) await afterSave;
+      else if (scenario === 'open' && thisGet === 2 && SECOND_DELAY > 0) await wait(SECOND_DELAY);
       pending--;
+      if (thisGet === 2) { secondSettling = true; setTimeout(()=>{ secondSettling = false; }, 0); }
       if (STALE_SECOND && thisGet === 2) {
         body = {relayUrl:'https://stale.invalid/prewrite', deemixPasswordSet:false, lanStems:null};
       } else if (STALE_SECOND && thisGet >= 3) {
@@ -12150,23 +12159,29 @@ if (CLICK_LANG) {
     if (btn) btn.click();
   }, 1500);
 }
+const hydrated = () => field('relayUrl').value === original;
+// With a slow second read and a quick first, the save happens while the startup's second read is in flight.
+const secondOut = () => !(SECOND_DELAY > 0 && FIRST_DELAY < 5000) || gets >= 2;
 if (scenario === 'open') {
-  setTimeout(()=>{
-    initialHydrated = field('relayUrl').value === original;
+  when(()=>hydrated() && secondOut(), ()=>{
+    initialHydrated = true; acted = true;
     type('relayPassword','1'); card().querySelector('button').click();
-  }, 7200);
+  });
 } else if (scenario === 'open_dirty') {
-  setTimeout(()=>{ type('relayUrl', draftB); }, 500);
+  when(()=>gets === 1, ()=>setTimeout(()=>{ type('relayUrl', draftB); acted = true; }, 200));
 } else {
-  setTimeout(()=>{
-    initialHydrated = field('relayUrl').value === original;
+  when(hydrated, ()=>{
+    initialHydrated = true;
     type('relayUrl',draftA); type('relayPassword','1');
     card().querySelector('button').click();
-  }, 1100);
-  setTimeout(()=>{ type('relayUrl',draftB); type('relayPassword','2'); }, 1400);
+    setTimeout(()=>{ type('relayUrl',draftB); type('relayPassword','2'); acted = true; }, 300);
+  });
 }
-setTimeout(()=>{
-  const result = {gets,peak,posts,initialHydrated,submittedOriginal,submittedEmpty,submittedPassword,
+let dumped = false;
+function dump() {
+  if (dumped) return;
+  dumped = true;
+  const result = {gets,peak,posts,resynced,initialHydrated,submittedOriginal,submittedEmpty,submittedPassword,
     savedUrlRetained:field('relayUrl').value===original,
     passwordCleared:field('relayPassword').value==='',
     stateText:field('relayState').textContent,
@@ -12174,7 +12189,11 @@ setTimeout(()=>{
     keptURL:field('relayUrl').value===draftB, keptPassword:field('relayPassword').value==='2'};
   const el=document.createElement('pre'); el.id='e3-interleaving';
   el.textContent=JSON.stringify(result); document.body.appendChild(el);
-}, 8500);
+}
+// Settled: the action is done, its save answered and no read in flight. What never settles is dumped late,
+// for the assertions to say what is missing.
+when(()=>acted && pending === 0 && (scenario === 'open_dirty' || answered >= 1) && gets >= (STALE_SECOND ? 3 : 2), ()=>setTimeout(dump, 100));
+setTimeout(dump, 25000);
 </script>"""
         cases = (
             # (scenario, first_delay, ui_delay, second_delay, use_query_lang, ui_lang, stale_second, click_lang)
@@ -12224,7 +12243,7 @@ setTimeout(()=>{
                             browser, "--headless", "--no-sandbox", "--disable-gpu",
                             "--disable-background-networking", "--disable-dev-shm-usage",
                             "--user-data-dir=" + str(root / "browser"),
-                            "--virtual-time-budget=9500", "--dump-dom",
+                            "--virtual-time-budget=30000", "--dump-dom",
                             url,
                         ],
                         stderr=subprocess.DEVNULL,
@@ -12248,6 +12267,7 @@ setTimeout(()=>{
                     want_pw = "Contraseña configurada" if want_lang == "es" else "Password set"
                     self.assertIn(want_pw, obs["stateText"], obs)
                     if stale_second:
+                        self.assertTrue(obs["resynced"], f"the read from before the save was not followed by a fresh one: {obs}")
                         want_fresh = (
                             "Stems de alta calidad: FRESH (htdemucs)"
                             if want_lang == "es"
