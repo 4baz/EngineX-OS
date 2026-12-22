@@ -892,6 +892,12 @@ def instance_version(side: str) -> dict:
     }
 
 
+def cmd_build(args) -> None:
+    """Everything `up` compiles or renders, without starting a unit: needs no slot of the shared build host."""
+    src_dir, ver_info = prepare_build_source(ref=args.ref, fetch=False, local=args.local)
+    ensure_base_artifacts(src_dir=src_dir, ver_info=ver_info, build_suite=True, build_packs=True, build_hook=True)
+
+
 def cmd_up(args) -> None:
     t0 = time.time()
     cmd_down(argparse.Namespace(clean=False), quiet=True)
@@ -900,12 +906,13 @@ def cmd_up(args) -> None:
         fetch=args.fetch,
         local=args.local,
     )
+    # --prebuilt: `build` made the artifacts of this commit (ensure_base_artifacts still builds them when it did not).
     ensure_base_artifacts(
         src_dir=src_dir,
         ver_info=ver_info,
-        build_suite=True,
-        build_packs=True,
-        build_hook=args.build_hook,
+        build_suite=not args.prebuilt,
+        build_packs=not args.prebuilt,
+        build_hook=args.build_hook and not args.prebuilt,
     )
     print(f"==> Configuring veth pair + tc netem between {SIDE_CFG['A']['netns']} and {SIDE_CFG['B']['netns']}...", flush=True)
     setup_network(delay_ms=args.delay_ms, jitter_ms=args.jitter_ms)
@@ -1737,8 +1744,14 @@ def main() -> None:
     p_up.add_argument("--delay-ms", type=float, default=2.0, help="One-way veth netem delay in ms (default 2.0 -> ~4.2 ms RTT)")
     p_up.add_argument("--jitter-ms", type=float, default=1.1, help="One-way veth netem jitter in ms (default 1.1)")
     p_up.add_argument("--build-hook", action="store_true", help="Also force recompile libengine-ui-hook.so")
+    p_up.add_argument("--prebuilt", action="store_true", help="Use what `build` made for this commit: the host is held for the run only")
     p_up.add_argument("--minimal", action="store_true", help="Start holders and services without waiting for full QML bootstrap")
     p_up.set_defaults(func=cmd_up)
+
+    p_build = sub.add_parser("build", help="Build suite, hook, UI packs and tracks for a later `up --prebuilt`; starts nothing")
+    p_build.add_argument("--ref", default=None, help=f"Git branch or commit to build (default: {DEFAULT_REF})")
+    p_build.add_argument("--local", action="store_true", help="Build from current working tree instead of git ref worktree")
+    p_build.set_defaults(func=cmd_build)
 
     p_down = sub.add_parser("down", help="Stop sandbox and unmount namespaces")
     p_down.add_argument("--clean", action="store_true", help="Remove unpacked rootfs, worktree, and instance dirs (keeps out/)")
