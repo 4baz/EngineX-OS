@@ -406,7 +406,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		}()
 	}
 	unchanged := headErr == nil && head.Stamp == stamp && head.Rules == rbstate.Rules && errors.Is(nextErr, os.ErrNotExist) &&
-		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID
+		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID && len(cuesOwed(head.LibraryUUID)) == 0
 	st.done("stat", "%d export files, snapshot %v, unchanged %v", len(files), headErr == nil, unchanged)
 	onDemandPendingRepairOnly := o.OnDemand && !head.Pending.None() && head.Pending.Rows == 0 && !head.Pending.Lists && !head.Pending.Verify
 	if unchanged && (head.Pending.None() || onDemandPendingRepairOnly) {
@@ -430,7 +430,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		if unchanged && o.OnDemand && head.Pending.Perf > 0 && !deadlineReached() {
 			// Rows filled under other rules that a window had no time for (#318): the stock
 			// repair below would count them settled; a window gives them their stub back.
-			if snap, lerr := rbstate.Load(dir); lerr == nil && snap.LibraryUUID == head.LibraryUUID && staleRulesWork(snap) > 0 {
+			if snap, lerr := rbstate.Load(dir); lerr == nil && snap.LibraryUUID == head.LibraryUUID && (staleRulesWork(snap) > 0 || snapshotOwesCues(snap)) {
 				unchanged = false
 			}
 		}

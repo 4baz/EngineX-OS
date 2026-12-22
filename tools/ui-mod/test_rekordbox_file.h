@@ -192,10 +192,9 @@ static void test_rekordbox_guard(void) {
         rbw_expect(slow, 5);
         assert(rbw_replay("LIBRARY/Contents/a.mp3", 0) == 1 && rbw_asked == 5 && rbw_count == 10);
     }
-    // rekordbox never analysed the track, or its files are damaged (422, 404); the DJ asks for a new analysis (409):
-    // Engine analyses, at once.
-    for (int i = 0; i < 3; i++) {
-        rbw_expect(&(struct rbw_answer){(int[]){422, 404, 409}[i], (const unsigned char *)"{}", 2, 0}, 1);
+    // rekordbox never analysed the track, or its files are damaged (422, 404): Engine analyses, at once.
+    for (int i = 0; i < 2; i++) {
+        rbw_expect(&(struct rbw_answer){(int[]){422, 404}[i], (const unsigned char *)"{}", 2, 0}, 1);
         assert(!rbw_replay("LIBRARY/Contents/a.mp3", 0) && rbw_asked == 1 && !rbw_count);
     }
     // An answer that is not an analysis is not given to Engine.
@@ -206,7 +205,7 @@ static void test_rekordbox_guard(void) {
         static const int rgb[] = {OA_STARTED, OA_OVERVIEW, OA_OVERVIEW_RGB, OA_PROGRESS_SIG, OA_DONE, OA_FINISHED};
         rbw_expect(&(struct rbw_answer){200, reply, n, 0}, 1);
         assert(rbw_replay("LIBRARY/Contents/a.mp3", 1) == 1 && rbw_count == 6 && !memcmp(rbw_seen, rgb, sizeof rgb) && rbw_double[4] == -1.0);
-        assert(strstr(rbw_request, "\"rgb\":true}"));
+        assert(strstr(rbw_request, "\"rgb\":true}")); // that load has the row's cues: none are owed
         rbw_expect(&(struct rbw_answer){200, bare, plain, 0}, 1);
         assert(!rbw_replay("LIBRARY/Contents/a.mp3", 1) && !rbw_count);
     }

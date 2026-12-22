@@ -201,6 +201,10 @@ type Track struct {
 	SyncedHotColors  []byte `json:"shc,omitempty"`
 	SyncedLoopColors []byte `json:"slc,omitempty"`
 	ExportRefresh    bool   `json:"er,omitempty"`
+	// CuesOwed: Engine stored the row without rekordbox's cues, which it never had (pkg/bridge/cues_owed.go). CuesKept:
+	// a window has looked at the row and left it, since the DJ worked on it.
+	CuesOwed bool `json:"co,omitempty"`
+	CuesKept bool `json:"ck,omitempty"`
 
 	ANLZDeckOwned    bool  `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
 	WriteBackPending uint8 `json:"wbp,omitempty"`           // bit per outstanding Device/OneLibrary source kind

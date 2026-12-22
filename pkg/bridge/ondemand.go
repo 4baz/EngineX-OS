@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -111,6 +112,7 @@ type OnDemandResult struct {
 	RowHash       string         // rbstate.Track.Row
 	ActiveLoops   uint32         // activeOnLoadLoops bitmask
 	Rules         int            // rbstate.Rules
+	CuesToOwe     bool           // rekordbox has cues or loops that the row does not have from the insert (cues_owed.go)
 	Missing       error          // the files that could not be read and were done without, nil when none
 	Timing        OnDemandTiming // per-stage latency breakdown
 }
@@ -1370,6 +1372,8 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 			rgb = rawRGB
 		}
 	}
+	stub, has := enginedb.SyncedDigest(nil, tr.FastCues, tr.FastLoops, int64(tr.FastActive), "", "", ""), enginedb.SyncedDigest(nil, perf.QuickCues, perf.Loops, int64(perf.ActiveLoops), "", "", "")
+	cuesToOwe := !bytes.Equal(stub, has) && !enginedb.ImportRow{QuickCues: perf.QuickCues, Loops: perf.Loops, ActiveLoops: int64(perf.ActiveLoops)}.LeftWithoutCues()
 	written := enginedb.WrittenDigest(perf.Beats, perf.QuickCues, perf.Loops)
 	writtenNoMain := writtenDigestIgnoringMainCueTail(perf.Beats, perf.QuickCues, perf.Loops)
 	rbxa1 := rbstate.EncodePerf(rbstate.Perf{
@@ -1399,6 +1403,7 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		RowHash:       tr.Row,
 		ActiveLoops:   perf.ActiveLoops,
 		Rules:         rbstate.Rules,
+		CuesToOwe:     cuesToOwe,
 		Missing:       errors.Join(missing...),
 		Timing:        timing,
 	}, nil
