@@ -50,6 +50,9 @@ def read(directory):
 def ends(rows, column):
     """Median of the first rounds without the very first one, of the last rounds, and the slope of the second half per 100 rounds."""
     last = max(r[0] for r in rows)
+    if len({r[0] for r in rows}) == 2:  # done only at the start and at the end
+        a, b = (statistics.median(r[column] for r in rows if r[0] == n) for n in sorted({r[0] for r in rows}))
+        return a, b, 100 * (b - a) / (last - min(r[0] for r in rows))
     k = max(2, min(8, last // 5))
     first, end = [r[column] for r in rows if 1 < r[0] <= 1 + k], [r[column] for r in rows if r[0] > last - k]
     half = [(r[0], r[column]) for r in rows if r[0] > last / 2]

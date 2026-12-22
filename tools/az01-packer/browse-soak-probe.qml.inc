@@ -174,6 +174,21 @@
         for (const n of ["Playlists", "Mock Set"]) touchRow("Browser_Streaming_Playlists", n, "service.row", n !== "Mock Set")
         encoder("scroll.service", 30, FocusAreaTracklist)
     }
+    // The library changes: every list model that is alive hears of it, also those that nobody shows any more. At the start and at the end.
+    function changes() {
+        const cray = "Browser_Craylists", rows = function () { const s = stackIn(cray); return s && s.depth === 1 && s.currentItem ? titles(s.currentItem) : [] }
+        source("BIG", "source")
+        collectionTo(CollectionNameCraylist, "to.playlists", function () { return rows().length > 0 })
+        for (let k = 0; k < 4; k++) {
+            const name = "Soak " + k
+            does("list.make", function () { const c = named(cray); c.controller.createList(c.rootModelIndex, name) }, function () { return rows().indexOf(name) >= 0 })
+            does("list.remove", function () {
+                const c = named(cray), n = rows().indexOf(name)
+                if (n < 0) { say("MISSED|" + name); return false }
+                c.controller.removeList(c.model.index(n, 0, c.rootModelIndex))
+            }, function () { return rows().indexOf(name) < 0 })
+        }
+    }
     function soakMore() {
         if (finished) return
         if (soakRound < 0) {
@@ -188,6 +203,7 @@
         if (soakRound % every === 0 || soakRound === soakRounds) counts("r" + soakRound)
         if (soakRound >= soakRounds) {
             finished = true
+            changes()
             add("done", 300, function () { shot("soak-end"); say("DONE|rounds=" + soakRound + "|things=" + soakN + "|errors=" + errors) })
             return
         }
@@ -195,4 +211,5 @@
         const r = soakRound++
         add("round", 1, function () { say("ROUND|" + r) })
         soakStep(r)
+        if (r === 1) changes()
     }
