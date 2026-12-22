@@ -1056,3 +1056,4 @@ Switch	切换	切換	Cambiar
 Paused by Performance Mode (Club)	已被性能模式（俱乐部）暂停	已被效能模式（俱樂部）暫停	Pausado por el Modo de rendimiento (Club)
 Paused by Performance Mode (Minimal)	已被性能模式（精简）暂停	已被效能模式（精簡）暫停	Pausado por el Modo de rendimiento (Mínimo)
 Paused by Performance Mode (Ultra)	已被性能模式（极速）暂停	已被效能模式（極速）暫停	Pausado por el Modo de rendimiento (Ultra)
+EngineX started without your Mods because the screen did not start with them. See Mod Hub in the Web Console.	EngineX 启动时停用了 Mod，因为启用 Mod 时界面无法启动。请在网页控制台的 Mod 插件中心查看。	EngineX 啟動時停用了 Mod，因為啟用 Mod 時介面無法啟動。請在網頁控制台的 Mod 外掛中心查看。	EngineX arrancó sin tus Mods porque la pantalla no se iniciaba con ellos. Consulta Mod Hub en la Consola web.

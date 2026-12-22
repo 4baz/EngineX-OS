@@ -6617,6 +6617,18 @@ SERVICES_MAIN = """
 			})
 		} catch (e) {}
 	}
+	// #514: engine-ui-guard switched the Mods off because the interface did not start with them. The status poll says so (modsOff);
+	// the deck tells the DJ once per start, with the same notice as every other EngineX message.
+	property bool scModsOffTold: false
+	function scModsOffCheck(v) {
+		if (!v || !v.modsOff || scModsOffTold) return
+		scModsOffTold = true
+		try {
+			PlanckGUI.views.prompts.post({type: Prompt.Info, title: "EngineX", message: scT("EngineX started without your Mods because the screen did not start with them. See Mod Hub in the Web Console."), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
+		} catch (e) {
+			console.warn("EngineX: started without the Mods")
+		}
+	}
 	// EngineX checks its own GitHub repository, not Denon's firmware server.
 	function scCheckUpdate() {
 		if (scUpdating) return
@@ -8536,6 +8548,7 @@ SERVICES_MAIN = """
 		if (v.version) scVersion = v.version
 		if (v.buildTag !== undefined) scBuildTag = String(v.buildTag || "")
 		if (v.language) scLang = v.language
+		if (typeof scModsOffCheck === "function") scModsOffCheck(v)
 		const incomingKeyboardLayouts = v && Array.isArray(v.keyboardLayouts) ? v.keyboardLayouts : null
 		if (incomingKeyboardLayouts) {
 			let ids = []
