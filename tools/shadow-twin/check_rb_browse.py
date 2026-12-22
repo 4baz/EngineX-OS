@@ -139,7 +139,7 @@ class Browse(Bench):
       let v; try { v = m.data(m.index(i, 0), r) } catch (e) { continue }
       if (v === undefined || v === null) continue;
       const s = String(v);
-      if (s !== '' && s.length < 90) row[r] = s;
+      if (s !== '' && s.length < 90 && !s.startsWith('QmlRefHolder')) row[r] = s;  // an object of Engine's says nothing
     }
     rows.push(row);
   }
