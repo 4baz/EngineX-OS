@@ -163,7 +163,7 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     }
     int rc = real_hw(pcm, params), dir = 0;
     unsigned r = 0, ch = 0;
-    if (rc >= 0 && get_rate && get_rate(params, &r, &dir) >= 0 && r) hw_rate_hz = r;
+    if (rc >= 0 && get_rate && get_rate(params, &r, &dir) >= 0 && r >= 8000u) hw_rate_hz = r; /* the USB gadget opens at 1 */
     clock_hz = env_uint("SBX_CLOCK_HZ", hw_rate_hz);
     if (get_ch) get_ch(params, &ch);
     if (st == 0 && ch > 0 && ch <= 8) out_channels = ch;
@@ -275,6 +275,104 @@ static int check_trigger(void) {
     return 0;
 }
 
+/* SBX_TONES=1: capture channel c (0-based) carries its own steady tone, 311 + 137 * c Hz at -12 dBFS, so the output
+ * shows which capture channels Engine really uses. */
+static int tones_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_TONES", 0u) != 0u;
+    return on;
+}
+
+static void fill_tones(int32_t *out, unsigned long frames) {
+    static uint64_t n;
+    for (unsigned long i = 0; i < frames; i++, n++)
+        for (unsigned c = 0u; c < in_channels; c++)
+            out[i * in_channels + c] = (int32_t)(536870912.0 * sin(2.0 * M_PI * (311.0 + 137.0 * c) * (double)n / (double)hw_rate_hz));
+}
+
+/* SBX_REC=<file>: what one output pair (SBX_REC_CH, default 0) plays while the scenario runs, kept in memory and written
+ * once it is over: int32 L, R per frame. SBX_REC.idx gets one "capture frame, output frame" pair of uint64 per period,
+ * so an output frame can be placed on the capture clock. Off-line analysis: dvs-feel.py. */
+static int32_t *rec_pcm;
+static uint64_t *rec_idx, rec_frames, rec_blocks, rec_cap;
+static int rec_done;
+
+static void record_playback(const int32_t *data, unsigned long frames) {
+    const char *path = getenv("SBX_REC");
+    if (!path || !*path || rec_done || !__atomic_load_n(&trigger_active, __ATOMIC_ACQUIRE)) return;
+    unsigned c0 = env_uint("SBX_REC_CH", 0u);
+    if (c0 + 1u >= out_channels) return;
+    if (!rec_pcm) {
+        rec_cap = (uint64_t)hw_rate_hz * 60u;
+        rec_pcm = malloc(rec_cap * 8u);
+        rec_idx = malloc(rec_cap); /* room for periods down to 16 frames */
+        if (!rec_pcm || !rec_idx) { rec_done = 1; return; }
+    }
+    if (rec_frames + frames <= rec_cap && scen_pos < scen_frames) {
+        rec_idx[rec_blocks * 2u] = scen_pos;
+        rec_idx[rec_blocks * 2u + 1u] = rec_frames + frames;
+        rec_blocks++;
+        for (unsigned long i = 0; i < frames; i++, rec_frames++) {
+            rec_pcm[rec_frames * 2u] = data[i * out_channels + c0];
+            rec_pcm[rec_frames * 2u + 1u] = data[i * out_channels + c0 + 1u];
+        }
+        return;
+    }
+    rec_done = 1;
+    char idx[256];
+    snprintf(idx, sizeof idx, "%s.idx", path);
+    FILE *fp = fopen(idx, "wb");
+    if (fp) { fwrite(rec_idx, 16, rec_blocks, fp); fclose(fp); }
+    fp = fopen(path, "wb");
+    if (fp) { fwrite(rec_pcm, 8, rec_frames, fp); fclose(fp); }
+    fprintf(stderr, "DVSSBX REC|frames=%llu|blocks=%llu|rate=%u|\n", (unsigned long long)rec_frames, (unsigned long long)rec_blocks, hw_rate_hz);
+    fflush(stderr);
+}
+
+/* SBX_TONES: the level of every capture tone on every output pair, once a second, on stderr. */
+static double goertzel_db(const float *x, unsigned n, double freq_hz, double sr);
+static void audit_tones(const int32_t *data, unsigned long frames) {
+    static float win[4][4096];
+    static unsigned fill, windows;
+    if (!tones_on()) return;
+    for (unsigned long i = 0; i < frames; i++) {
+        for (unsigned p = 0u; p < 4u && p * 2u + 1u < out_channels; p++)
+            win[p][fill] = (float)data[i * out_channels + p * 2u] / 2147483648.0f;
+        if (++fill < 4096u) continue;
+        fill = 0u;
+        if (++windows % 10u) continue;
+        for (unsigned p = 0u; p < 4u && p * 2u + 1u < out_channels; p++) {
+            fprintf(stderr, "DVSSBX TONES|t=%llu|out=%u/%u|", (unsigned long long)(mono_ns() / 1000000ull), p * 2u + 1u, p * 2u + 2u);
+            for (unsigned c = 0u; c < in_channels; c++)
+                fprintf(stderr, " C%u=%.0f", c + 1u, goertzel_db(win[p], 4096u, 311.0 + 137.0 * c, (double)hw_rate_hz));
+            fprintf(stderr, "|\n");
+        }
+        fflush(stderr);
+    }
+}
+
+/* SBX_RECMIX=1: capture pair 1 carries what output pair 1 played last, as the field logs of a PRIME 4 show (#506): the
+ * unit sends its own mix back on USB channels 1/2. */
+static int32_t recmix[4096][2];
+static uint64_t recmix_w, recmix_r;
+static int recmix_on(void) {
+    static int on = -1;
+    if (on < 0) on = env_uint("SBX_RECMIX", 0u) != 0u;
+    return on;
+}
+static void recmix_push(const int32_t *data, unsigned long frames) {
+    uint64_t w = __atomic_load_n(&recmix_w, __ATOMIC_RELAXED);
+    for (unsigned long i = 0; i < frames; i++, w++)
+        for (unsigned c = 0u; c < 2u; c++) recmix[w & 4095u][c] = data[i * out_channels + c];
+    __atomic_store_n(&recmix_w, w, __ATOMIC_RELEASE);
+}
+static void recmix_fill(int32_t *out, unsigned long frames) {
+    uint64_t w = __atomic_load_n(&recmix_w, __ATOMIC_ACQUIRE);
+    if (w - recmix_r > 2048u) recmix_r = w - (w < 512u ? w : 512u);
+    for (unsigned long i = 0; i < frames && recmix_r < w; i++, recmix_r++)
+        for (unsigned c = 0u; c < 2u; c++) out[i * in_channels + c] = recmix[recmix_r & 4095u][c];
+}
+
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t frames) {
     static snd_pcm_sframes_t (*real_readi)(snd_pcm_t *, void *, snd_pcm_uframes_t);
     if (!real_readi) real_readi = dlsym(RTLD_NEXT, "snd_pcm_readi");
@@ -284,6 +382,7 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     if (rc <= 0 || !buf) return rc;
 
     int32_t *out = (int32_t *)buf;
+    if (tones_on()) { fill_tones(out, (unsigned long)rc); return rc; }
     unsigned pair = env_uint("SBX_DVS_PAIR", 0u);
     if (in_channels < 2u) in_channels = 2u;
     if (pair * 2u + 1u >= in_channels) pair = 0u;
@@ -296,13 +395,13 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
             for (unsigned p = 0u; p < 4u && p * 2u + 1u < in_channels; p++) {
                 int16_t *src = NULL;
                 size_t *pos = NULL, limit = 0;
-                if (multi && p == 2u) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
-                else if (multi && p == 3u) { src = scen_pair3_pcm; pos = &scen_pair3_pos; limit = scen_pair3_frames; }
+                if (multi && p == 1u) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
+                else if (multi && p == 2u) { src = scen_pair3_pcm; pos = &scen_pair3_pos; limit = scen_pair3_frames; }
                 else if (!multi && p == pair) { src = scen_pcm; pos = &scen_pos; limit = scen_frames; }
                 if (!src || !pos || *pos >= limit) continue;
                 int16_t l = src[*pos * 2 + 0], r = src[*pos * 2 + 1];
                 (*pos)++;
-                if (p == 2u || (!multi && p == pair)) cap_frames_fed++;
+                if (p == 1u || (!multi && p == pair)) cap_frames_fed++;
                 int32_t al = l < 0 ? -(int32_t)l : (int32_t)l;
                 int32_t ar = r < 0 ? -(int32_t)r : (int32_t)r;
                 if (al > cap_peak_in) cap_peak_in = al;
@@ -314,6 +413,7 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     } else {
         memset(out, 0, (size_t)rc * in_channels * sizeof(int32_t));
     }
+    if (recmix_on()) recmix_fill(out, (unsigned long)rc);
     return rc;
 }
 
@@ -435,6 +535,8 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     static snd_pcm_sframes_t (*real_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
     if (!real_writei) real_writei = dlsym(RTLD_NEXT, "snd_pcm_writei");
     if (buf && frames) audit_playback((const int32_t *)buf, frames);
+    if (buf && frames && recmix_on()) recmix_push((const int32_t *)buf, frames);
+    if (buf && frames) { record_playback((const int32_t *)buf, frames); audit_tones((const int32_t *)buf, frames); }
     snapshot_dvs_status();
     pace_stream(0, frames);
     return real_writei(pcm, buf, frames);

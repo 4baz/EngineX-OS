@@ -13,9 +13,18 @@
 #   6. ZERO timecode audio reaches ANY of the 8 output channels (Master, Booth,
 #      Headphones, Zone) while the loaded 80 Hz musical track plays cleanly.
 #
-# Usage (on an ARM build host under flock /var/lock/enginex-heavy.lock):
+# Usage (on an ARM build host, "sandbox" class of the host's run queue; SBX_FEEL is a timing run: "exclusive"):
 #   bash tools/az01-packer/dvs-sandbox.sh <work-dir> [pioneer_cd|virtualdj_cd|serato_cd|traktor_a]
-#   SBX_MULTI=1 ... traktor_a on pair 2 + serato_2a on pair 3 (decks 3/4)
+#   SBX_MULTI=1 ... traktor_a on CH3's pair + serato_2a on CH4's pair (decks 3/4)
+#   SBX_FEEL=1 ... [any profile]: a 31 s turntable session (steady, wow, scratches, stops) with known record position;
+#       dvs-feel.py prints the deck's latency and speed ripple against it.
+#   SBX_TONES=1 ...: a different tone on every capture channel; prints which of them each mixer channel's LINE plays.
+# Options: SBX_DECK=1..4 (deck under test), SBX_DVS_PAIR=0..3 (capture pair that carries the timecode;
+#   default 2 = CH4, where Deck 1 has to find it),
+#   SBX_BOARD=JC11|JC11S|JP24 (JP24: the 64-bit Engine, one stereo input, Deck 1), SBX_IMG=<firmware image>, SBX_HOOK=<libengine-ui-hook.so> (default: built from this tree,
+#   because the hook and enginex-dvsd speak one private protocol), SBX_BG=1 (stream-sync on CPU 3 at idle priority, as
+#   the deck runs it), SBX_REUSE=<earlier work dir> (take its unpacked firmware and builds), SBX_PREP=1 (build everything
+#   and stop: needs no place in the run queue; run it again with SBX_REUSE).
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -26,12 +35,20 @@ SCENARIO="${2:-pioneer_cd}"
 INNER="${3:-}"
 LAB="${ENGINEX_LAB:-$legacy_lab}"
 FIXTURES="${DVS_FIXTURE_CACHE:-/var/cache/enginex-dvs-fixtures}"
+BOARD="${SBX_BOARD:-JC11}"
+DECK="${SBX_DECK:-1}"
+KIND=armhf CC32=arm-linux-gnueabihf-gcc CROSS32=arm-linux-gnueabihf- GOARCH32=arm CARD="PRIME 4 Audio" INS=8 PAIR=2
+[ "$BOARD" != JP24 ] || { KIND=az04 CC32=gcc CROSS32= GOARCH32=arm64 CARD=JP24 INS=2 PAIR=0; }
+FEEL="${SBX_FEEL:-0}"
+TONES="${SBX_TONES:-0}"
 
 case "$SCENARIO" in
     pioneer_cd)   DVS_MODE="pioneer" ;;
     virtualdj_cd) DVS_MODE="auto" ;;
     serato_cd)    DVS_MODE="serato" ;;
     traktor_a|traktor_mk2_a) DVS_MODE="traktor" ;;
+    serato_*) [ "$FEEL" = 1 ] || { echo "$SCENARIO needs SBX_FEEL=1" >&2; exit 2; }; DVS_MODE="serato" ;;
+    traktor_*) [ "$FEEL" = 1 ] || { echo "$SCENARIO needs SBX_FEEL=1" >&2; exit 2; }; DVS_MODE="traktor" ;;
     *) echo "Unknown scenario: $SCENARIO (use pioneer_cd|virtualdj_cd|serato_cd|traktor_a|traktor_mk2_a)" >&2; exit 2 ;;
 esac
 
@@ -40,31 +57,79 @@ if [ "$INNER" != "--inner" ]; then
     [ ! -e "$W" ] || { echo "refusing existing sandbox $W" >&2; exit 1; }
     mkdir -p "$W"
 
-    IMG="$LAB/release-5.4.0.3/PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img"
-    [ -f "$IMG" ] || { echo "missing JC11 firmware image: $IMG" >&2; exit 1; }
+    case "$BOARD" in
+        JC11) IMG="${SBX_IMG:-$(ls "$LAB"/release-5.4.0.*/PRIME4-*-JC11-Update.img "$LAB/fw-5.4.0/PRIME4-5.4.0-Update.img" 2>/dev/null | head -1)}" ;;
+        JC11S) IMG="${SBX_IMG:-$LAB/fw-5.4.0-gen2/PRIME4PLUS-5.4.0-Update.img}" ;;
+        JP24) IMG="${SBX_IMG:-$LAB/fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img}" ;;
+        *) echo "SBX_BOARD: JC11, JC11S or JP24" >&2; exit 2 ;;
+    esac
 
-    echo "=== Unpacking JC11 firmware & building UI pack ($SCENARIO, mode=$DVS_MODE) ==="
-    python3 "$HERE/az01_packer.py" unpack "$IMG" --output "$W/JC11" > "$W/unpack.json"
-    python3 "$REPO/tools/ui-mod/build_packs.py" --qrc "$LAB/5.4.0/qrc" --out "$W/packs" > "$W/packs.log"
+    # Independent builds, all at once; a failed one prints its log and stops the run.
+    PARTS=""
+    part() { local n=$1; shift; PARTS="$PARTS $n"; ( rc=0; "$@" > "$W/build-$n.log" 2>&1 || rc=$?; echo "$rc" > "$W/build-$n.rc" ) & }
+    build_firmware() {
+        mkdir -p "$W/$BOARD"
+        [ -f "$IMG" ] || { echo "missing $BOARD firmware image: $IMG"; return 1; }
+        if [ "$BOARD" = JC11 ]; then
+            rmdir "$W/$BOARD"
+            python3 "$HERE/az01_packer.py" unpack "$IMG" --output "$W/$BOARD"
+        else
+            python3 -I - "$HERE/az0x_packer.py" "$IMG" "$W/$BOARD/rootfs.ext2" <<'PY'
+import gzip, importlib.util, lzma, sys
+from pathlib import Path
+packer, image, out = map(Path, sys.argv[1:])
+spec = importlib.util.spec_from_file_location("az0x", packer)
+az0x = importlib.util.module_from_spec(spec); spec.loader.exec_module(az0x)
+b = image.read_bytes(); r = next(r for r in az0x.parse_header(b)["records"] if r["name"] == "rootfs")
+payload = b[r["offset"]:r["offset"] + r["size"]]
+out.write_bytes((lzma.decompress if payload.startswith(b"\xfd7zXZ\0") else gzip.decompress)(payload))
+PY
+        fi
+    }
+    build_packs() { python3 "$REPO/tools/ui-mod/build_packs.py" --qrc "$LAB/5.4.0/qrc" --out "$W/packs"; }
+    build_suite() { . /etc/profile.d/buildtools.sh; cd "$REPO" && GOFLAGS=-buildvcs=false GOOS=linux GOARCH=$GOARCH32 GOARM=7 CGO_ENABLED=0 go build -o "$W/suite" ./cmd/enginex-suite; }
+    build_dvsd() { CROSS="$CROSS32" OUT="$W/enginex-dvsd" sh "$REPO/tools/dvs/build.sh"; }
+    build_hook() { if [ -n "${SBX_HOOK:-}" ]; then cp "$SBX_HOOK" "$W/hook.so"; else CROSS="$CROSS32" OUT="$W/hook.so" sh "$REPO/tools/ui-mod/build.sh"; fi; }
+    build_fixture() {
+        $CC32 -O2 -shared -fPIC -Wall -Wextra -o "$W/dvs-sandbox-fixture.so" "$HERE/dvs-sandbox-fixture.c" -ldl -lm &&
+        $CC32 -shared -fPIC -Os -Wall -Wextra -Werror -o "$W/identity.so" "$HERE/cc-fit-identity.c" -ldl
+    }
+    build_feel() {
+        gcc -std=c11 -O2 -I"$REPO/third_party/xwax" "$REPO/tools/dvs/gen_feel.c" "$REPO/third_party/xwax/"[a-z]*.c -lm -o "$W/gen_feel" &&
+        "$W/gen_feel" "$SCENARIO" "$W/dvs-scenario.wav" "$W/feel.pos"
+    }
+    echo "=== Building firmware, UI pack, stream-sync, enginex-dvsd, hook, fixture ($SCENARIO, mode=$DVS_MODE) ==="
+    for p in firmware packs suite dvsd hook; do
+        case $p in firmware) f="$BOARD/rootfs.ext2" ;; packs) f=packs ;; suite) f=suite ;; dvsd) f=enginex-dvsd ;; hook) f=hook.so ;; esac
+        if [ -n "${SBX_REUSE:-}" ] && [ -e "$SBX_REUSE/$f" ] && ! { [ $p = hook ] && [ -n "${SBX_HOOK:-}" ]; }; then
+            mkdir -p "$(dirname "$W/$f")"; cp -a --reflink=auto "$SBX_REUSE/$f" "$W/$f"
+        else
+            part $p build_$p
+        fi
+    done
+    part fixture build_fixture
+    [ "$FEEL" = 1 ] && part feel build_feel
+    wait
+    for p in $PARTS; do
+        [ "$(cat "$W/build-$p.rc")" = 0 ] || { echo "build $p failed:" >&2; tail -20 "$W/build-$p.log" >&2; exit 1; }
+    done
 
-    echo "=== Building stream-sync (armhf) ==="
-    ( . /etc/profile.d/buildtools.sh
-      cd "$REPO" && GOCACHE="$W/gocache" GOFLAGS=-buildvcs=false GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "$W/suite" ./cmd/enginex-suite )
-
-    echo "=== Building standalone GPL-3.0 enginex-dvsd (armhf) ==="
-    OUT="$W/enginex-dvsd" sh "$REPO/tools/dvs/build.sh"
-
-    echo "=== Building sandbox ALSA fixture (armhf) ==="
-    arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra -o "$W/dvs-sandbox-fixture.so" \
-        "$HERE/dvs-sandbox-fixture.c" -ldl -lm
+    if [ "${SBX_PREP:-0}" = 1 ]; then echo "prepared: $W"; exit 0; fi
 
     echo "=== Generating 90s pure 80 Hz musical test track ==="
-    python3 -I - "$W/dvs-track.wav" <<'PY'
+    python3 -I - "$W/dvs-track.wav" "$FEEL" <<'PY'
 import array, math, sys, wave
 sr, dur = 44100, 90
 n = sr * dur
 buf = array.array('h', [0] * (n * 2))
-for i in range(n):
+if sys.argv[2] == "1":  # the angle of (left, right) is the deck's position: cosine and sine of one 1 kHz tone
+    one = array.array('h')
+    for i in range(441):
+        a = 2.0 * math.pi * i / 44.1
+        one.append(round(14000 * math.cos(a))); one.append(round(14000 * math.sin(a)))
+    buf = one * (n // 441)
+else:
+  for i in range(n):
     v = int(14000 * math.sin(2.0 * math.pi * 80.0 * i / sr))
     buf[i * 2] = v
     buf[i * 2 + 1] = v
@@ -72,8 +137,10 @@ with wave.open(sys.argv[1], 'wb') as w:
     w.setnchannels(2); w.setsampwidth(2); w.setframerate(sr); w.writeframes(buf.tobytes())
 PY
 
-    echo "=== Building 20s DVS timecode scenario WAV ($SCENARIO) ==="
-    if [ "$SCENARIO" = "serato_cd" ] || [ "$SCENARIO" = "traktor_a" ] || [ "$SCENARIO" = "traktor_mk2_a" ]; then
+    echo "=== Building DVS timecode scenario WAV ($SCENARIO) ==="
+    if [ "$FEEL" = 1 ] || [ "$TONES" = 1 ]; then
+        :
+    elif [ "$SCENARIO" = "serato_cd" ] || [ "$SCENARIO" = "traktor_a" ] || [ "$SCENARIO" = "traktor_mk2_a" ]; then
         gcc -std=c11 -O2 -I"$REPO/third_party/xwax" -x c - "$REPO/third_party/xwax/"*.c -lm -o "$W/gen_tc" <<'CEOF'
 #include "timecoder.h"
 #include <math.h>
@@ -203,7 +270,7 @@ CEOF
     #   8.0-12.0s: rev -1.00x from tc 13.32s -> 9.32s
     #   12.0-15.0s: stop (digital silence)
     #   15.0-20.0s: needle drop to tc 40.0s, fwd 1.00x -> 45.0s
-    python3 -I - "$W/src-tc.wav" "$W/dvs-scenario.wav" <<'PY'
+    [ "$FEEL" = 1 ] || [ "$TONES" = 1 ] || python3 -I - "$W/src-tc.wav" "$W/dvs-scenario.wav" <<'PY'
 import array, sys, wave
 
 src_path, out_path = sys.argv[1], sys.argv[2]
@@ -255,6 +322,17 @@ PY
     unshare -m -n -p -f --kill-child --propagation private bash "$0" "$W" "$SCENARIO" --inner || rc=$?
     echo "sandbox inner rc=$rc"
 
+    if [ "$TONES" = 1 ]; then
+        grep -E 'DVSSBX\|TONES|DVSSBX TONES' "$W/engine.log" > "$W/tones.txt" || true
+        python3 -I "$HERE/dvs-tones.py" "$W/tones.txt"
+        exit
+    fi
+    if [ "$FEEL" = 1 ]; then
+        echo "=== How closely deck $DECK followed the record ($SCENARIO) ==="
+        python3 -I "$HERE/dvs-feel.py" "$W" | tee "$W/feel.json"
+        exit "${PIPESTATUS[0]}"
+    fi
+
     echo "=== Verifying DVS sandbox results ($SCENARIO) ==="
 python3 -I - "$W" "$SCENARIO" <<'PY'
 import re, sys
@@ -274,7 +352,7 @@ if __import__("os").environ.get("SBX_MULTI") == "1":
     assert '"deck":4,"mode":"serato","active":true' in status, status
     assert '"profile":"traktor_a"' in status and '"profile":"serato_2a"' in status, status
     assert status.count('"locked":true') >= 2, status
-    assert '"pair":3' in status and '"pair":4' in status, status
+    assert '"deck":3' in status and re.search(r'"deck":3,[^}]*"pair":2,', status) and re.search(r'"deck":4,[^}]*"pair":3,', status), status
     kv = dict(re.findall(r"(\w+)=([-\d.]+)", leak_txt))
     assert int(float(kv.get("capture_peak_in", "0"))) > 5000, leak_txt
     for c in range(8):
@@ -338,6 +416,8 @@ max_2k = max(float(kv[f"ch{c}_2000_db"]) for c in range(8) if f"ch{c}_2000_db" i
 print(f"Max timecode carrier across all 8 output ch: 1000Hz={max_1k:.2f} dBFS, 2000Hz={max_2k:.2f} dBFS")
 
 errs = []
+music = max(float(kv.get(f"ch{c}_80_db", "-120")) for c in range(8))
+if music < -40.0: errs.append(f"the track itself is not heard ({music:.1f} dBFS)")
 if not any_locked: errs.append("decoder never locked")
 if scenario not in profs: errs.append(f"expected profile {scenario}, got {profs}")
 if not (0.85 <= r_fwd <= 1.15): errs.append(f"fwd rate {r_fwd:.3f} out of [0.85, 1.15]")
@@ -369,15 +449,21 @@ mount --make-rprivate /
 mount -t proc proc /proc
 ip link set lo up
 mkdir -p "$R"
-mount -o loop "$W/JC11/rootfs.ext2" "$R"
+mount -o loop "$W/$BOARD/rootfs.ext2" "$R"
 for d in tmp run dev data sys; do mount -t tmpfs tmpfs "$R/$d"; done
+if [ "$KIND" = az04 ]; then
+    mount -t tmpfs tmpfs "$R/var"
+    mkdir -p "$R/var/volatile/tmp" "$R/var/volatile/log" "$R/var/volatile/cache" "$R/var/lib/dbus"
+    ln -sf volatile/tmp "$R/var/tmp"; ln -sf volatile/log "$R/var/log"; ln -sf ../run "$R/var/run"
+    printf '1234567890abcdef1234567890abcdef\n' > "$R/var/lib/dbus/machine-id"
+fi
 mkdir -p "$R/dev/shm" "$R/dev/pts" "$R/sys/firmware/devicetree/base" "$R/sys/devices/system/cpu" \
     "$R/run/dbus" "$R/run/enginex" "$R/tmp/home" "$R/data/enginex/ui/packs" "$R/data/music"
-chroot "$R" /bin/mkdir -p /var/volatile/tmp /var/volatile/log /var/volatile/cache
+[ "$KIND" = az04 ] || chroot "$R" /bin/mkdir -p /var/volatile/tmp /var/volatile/log /var/volatile/cache
 for f in online possible present; do echo 0-3 > "$R/sys/devices/system/cpu/$f"; done
 
 mkdir -p "$R/dev/dri"
-mount --bind /dev/dri "$R/dev/dri"
+[ "$KIND" = az04 ] || mount --bind /dev/dri "$R/dev/dri"
 for d in class devices bus; do
     mkdir -p "$R/sys/$d"
     mount --bind "/sys/$d" "$R/sys/$d"
@@ -388,8 +474,9 @@ mkdir -p "$R/sys/class"
 mount -t tmpfs tmpfs "$R/sys/class"
 mkdir -p "$R/sys/class/sound"
 mkdir -p "$R/sys/class/sound/card0"
-printf 'PRIME 4 Audio\n' > "$R/sys/class/sound/card0/id"
+printf '%s\n' "$CARD" > "$R/sys/class/sound/card0/id"
 
+if [ "$KIND" = armhf ]; then
 mkdir -p "$R/usr/lib/arm-linux-gnueabihf"
 mount --bind /usr/lib/arm-linux-gnueabihf "$R/usr/lib/arm-linux-gnueabihf"
 mount -o remount,bind,ro "$R/usr/lib/arm-linux-gnueabihf"
@@ -400,46 +487,60 @@ done
 mount --bind /usr/lib/arm-linux-gnueabihf/ld-linux-armhf.so.3 "$R/lib/ld-linux-armhf.so.3"
 
 printf '{"device": "/dev/dri/card0", "headless": "1280x800", "hwcursor": false}\n' > "$W/screen.json"
-for c in Default JC11; do
+for c in Default "$BOARD"; do
     [ -f "$R/usr/Engine/ScreenConfiguration/$c/ScreenConfiguration.json" ] &&
         mount --bind "$W/screen.json" "$R/usr/Engine/ScreenConfiguration/$c/ScreenConfiguration.json"
 done
+fi
 for n in null zero full random urandom; do touch "$R/dev/$n"; mount --bind "/dev/$n" "$R/dev/$n"; done
 
-printf 'JC11\0' > "$R/sys/firmware/devicetree/base/inmusic,product-code"
-printf 'inmusic,jc11\0rockchip,rk3288\0' > "$R/sys/firmware/devicetree/base/compatible"
+printf '%s\0' "$BOARD" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
+if [ "$BOARD" = JC11S ]; then
+    printf 'inmusic,jc11s\0inmusic,az01\0rockchip,rk3288\0' > "$R/sys/firmware/devicetree/base/compatible"
+elif [ "$BOARD" = JP24 ]; then
+    printf 'inmusic,jp24\0rockchip,rk3588\0' > "$R/sys/firmware/devicetree/base/compatible"
+else
+    printf 'inmusic,jc11\0rockchip,rk3288\0' > "$R/sys/firmware/devicetree/base/compatible"
+fi
 mount -t proc -o ro proc "$R/proc"
 printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n' > "$W/interrupts"
+[ "$KIND" != az04 ] || printf ' 42:        100     GICv2  32 Level     dwc3\n 43:        100     GICv2  32 Level     fea10000.dma-controller\n' >> "$W/interrupts"
 mount --bind "$W/interrupts" "$R/proc/interrupts"
 mount -t tmpfs tmpfs "$R/proc/irq"
-mkdir -p "$R/proc/irq/41"
-printf 'f\n' > "$R/proc/irq/41/smp_affinity"
-printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
+for n in 41 42 43; do
+    mkdir -p "$R/proc/irq/$n"
+    printf 'f\n' > "$R/proc/irq/$n/smp_affinity"
+    printf '0-3\n' > "$R/proc/irq/$n/smp_affinity_list"
+done
 
-cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$R/tmp/libengine-ui-hook.so"
+cp "$W/hook.so" "$R/tmp/libengine-ui-hook.so"
 cp "$W/dvs-sandbox-fixture.so" "$R/tmp/dvs-sandbox-fixture.so"
 cp "$W/suite" "$R/tmp/dvs-suite"; ln -sf dvs-suite "$R/tmp/stream-sync"
 cp "$W/enginex-dvsd" "$R/tmp/enginex-dvsd"
 cp "$W/dvs-track.wav" "$R/data/music/dvs-track.wav"
-cp "$W/dvs-scenario.wav" "$R/tmp/dvs-scenario.wav"
+[ "$TONES" = 1 ] || cp "$W/dvs-scenario.wav" "$R/tmp/dvs-scenario.wav"
 [ "${SBX_MULTI:-0}" = 1 ] && cp "$W/dvs-pair3.wav" "$R/tmp/dvs-pair3.wav"
 cp -a "$W/packs/en" "$R/data/enginex/ui/packs/"
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
-if [ "${SBX_MULTI:-0}" = 1 ]; then
-    cp "$HERE/dvs-sandbox-multi-probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
-else
-    cp "$HERE/dvs-sandbox-probe.qml" "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
-fi
+PROBE="$HERE/dvs-sandbox-probe.qml"
+[ "${SBX_MULTI:-0}" = 1 ] && PROBE="$HERE/dvs-sandbox-multi-probe.qml"
+[ "$FEEL" = 1 ] && PROBE="$HERE/dvs-feel-probe.qml"
+[ "$TONES" = 1 ] && PROBE="$HERE/dvs-tones-probe.qml"
+sed "s/@DECK@/$DECK/g" "$PROBE" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 if [ "${SBX_MULTI:-0}" = 1 ]; then
     printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
+elif [ "$TONES" = 1 ]; then
+    printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
 else
-    printf 'lang=en\ndvs_deck1=%s\n' "$DVS_MODE" > "$R/data/enginex/ui/settings.conf"
+    printf 'lang=en\ndvs_deck%s=%s\n' "$DECK" "$DVS_MODE" > "$R/data/enginex/ui/settings.conf"
 fi
 
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/dbus.log" 2>&1 || true
 
 # Start real stream-sync so Engine's EmbeddedMain.qml receives /v1/enginex/ui and /v1/enginex/dvs/status.
-chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
+BG=""
+[ "${SBX_BG:-0}" = 1 ] && BG="taskset -c 3 nice -n 19 chrt --idle 0"
+$BG chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib ENGINEX_DVSD_BIN=/tmp/enginex-dvsd /tmp/stream-sync --deemixd= --disable-guard --listen :8080 > "$W/stream-sync.log" 2>&1 &
 SYNC_PID=$!
 
@@ -467,18 +568,31 @@ CTRL_PID=$!
 trap 'kill "$CTRL_PID" "$SYNC_PID" 2>/dev/null || true' EXIT
 
 engine_rc=0
+PRELOAD=/tmp/libengine-ui-hook.so:/tmp/dvs-sandbox-fixture.so
+# The Gen-2 Engine stops before its UI on a board that is not its own; the gate's sandbox-only identity fixture answers for it.
+[ "$BOARD" != JC11 ] && { cp "$W/identity.so" "$R/tmp/identity.so"; PRELOAD=/tmp/identity.so:$PRELOAD; }
+PLATFORM=eglfs
+if [ "$KIND" = az04 ]; then
+    printf '{"screens":[{"name":"panel","x":0,"y":0,"width":1280,"height":800,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' > "$R/tmp/screen.json"
+    PLATFORM=offscreen:configfile=/tmp/screen.json
+fi
 timeout --kill-after=5s 150s chroot "$R" /usr/bin/env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib \
-    LD_PRELOAD=/tmp/libengine-ui-hook.so:/tmp/dvs-sandbox-fixture.so \
-    SBX_CARD="${SBX_CARD:-PRIME 4 Audio}" SBX_OUT=8 SBX_IN="${SBX_IN:-8}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-0}" SBX_CLOCK_HZ=44100 SBX_HEADLESS_VSYNC=1 \
+    LD_PRELOAD=$PRELOAD \
+    SBX_CARD="${SBX_CARD:-$CARD}" SBX_OUT=8 SBX_IN="${SBX_IN:-$INS}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-$PAIR}" SBX_CLOCK_HZ=44100 SBX_HEADLESS_VSYNC=1 \
     SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_SCENARIO_PAIR3_WAV="${SBX_MULTI:+/tmp/dvs-pair3.wav}" SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
-    QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms \
+    SBX_TONES="$TONES" SBX_REC="$([ "$FEEL" = 1 ] && echo /tmp/feel.rec)" SBX_RECMIX="${SBX_RECMIX:-0}" \
+    QT_QPA_PLATFORM="$PLATFORM" QT_QPA_EGLFS_INTEGRATION=eglfs_kms ENGINEX_BOOTVID=0 \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 \
     QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
     /usr/Engine/Engine -d0 > "$W/engine.log" 2>&1 || engine_rc=$?
 
+# The 64-bit Engine wants its splash service back when it quits and aborts without it; the session is over by then.
+if [ "$KIND" = az04 ] && [ "$engine_rc" = 134 ] && grep -aq 'DVSSBX|DONE' "$W/engine.log"; then engine_rc=0; fi
+
 cp "$R/tmp/dvs-leakage.txt" "$W/dvs-leakage.txt" 2>/dev/null || true
+cp "$R/tmp/feel.rec" "$R/tmp/feel.rec.idx" "$W/" 2>/dev/null || true
 cp "$R/run/enginex-dvs.json" "$W/enginex-dvs.json" 2>/dev/null || true
 cp "$R/tmp/dvs-status-snapshot.json" "$W/dvs-status-snapshot.json" 2>/dev/null || true
 echo "$engine_rc" > "$W/engine.rc"
