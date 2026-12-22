@@ -23,6 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import legacy_names as legacy
+import packs_once
 
 LAB = Path(legacy.LAB)
 SPEC = importlib.util.spec_from_file_location("ui_mod_build_packs_layout_notes", REPO / "tools/ui-mod/build_packs.py")
@@ -96,7 +97,7 @@ class LayoutNotesTest(unittest.TestCase):
                     self.skipTest(f"{qrc} not found (run on the build host)")
                 with tempfile.TemporaryDirectory(prefix="layout-notes-test-") as tmp:
                     out = Path(tmp) / "packs"
-                    r = subprocess.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(qrc), "--out", str(out)],
+                    r = packs_once.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(qrc), "--out", str(out)],
                                        capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stderr)
                     with tarfile.open(out.with_suffix(".tar.gz")) as archive:

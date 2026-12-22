@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import platform
 import shlex
 import shutil
 import subprocess
@@ -1625,6 +1626,7 @@ exec REAL "$@"
         self.assert_generation_a(dest, alsa)
         self.assertEqual(mark.read_text().strip(), str(dest / 'bundle/boot-activate.sh'))
 
+    @unittest.skipUnless(platform.machine() in ("aarch64", "armv7l"), "the UI hook has ARM assembly: an ARM machine builds it")
     def test_boot_undoes_an_install_cut_off_mid_bundle_swap(self):
         """#397: a power cut after moving the old bundle to .install-old and before moving the new
         bundle into place must still leave the ALSA boot loader able to roll back to generation A."""

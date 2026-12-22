@@ -101,13 +101,17 @@ func TestAllInOneStreamRecordAndAutoTracklist(t *testing.T) {
 		t.Fatalf("start broadcast: %d", resp.StatusCode)
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&st)
+	// The capture loop opens the recording and writes its first frames a moment after the answer.
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if fi, err := os.Stat(st.RecordPath); st.RecordPath != "" && err == nil && fi.Size() > 44 {
+			break
+		}
+		_ = json.NewDecoder(authed("GET", "/api/broadcast", nil).Body).Decode(&st)
+	}
 	if !st.Enabled || !st.RecordMix || st.RecordPath == "" {
 		t.Fatalf("expected active broadcast with RecordPath, got %+v", st)
 	}
 	recWAV := st.RecordPath
-
-	// Give the PCM capture loop a moment to write frames to the local WAV file.
-	time.Sleep(80 * time.Millisecond)
 
 	// 3. Post audible deck metadata (including a streaming track) and verify OBS nowplaying.txt.
 	sess, ok := s.TracklistManager().Active()

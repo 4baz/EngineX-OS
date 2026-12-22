@@ -22,6 +22,7 @@ SPEC.loader.exec_module(bp)
 
 sys.path.insert(0, str(ROOT / "tools/az01-packer"))
 import legacy_names as legacy
+import packs_once
 
 LAB = Path(legacy.LAB) / "5.4.0/qrc"
 LAB = LAB if LAB.is_dir() else None
@@ -409,6 +410,7 @@ console.log(JSON.stringify({{ ok: true }}));
         )
         self.assertIn("id: bottomPads\n                persistent: true\n", mw)
 
+    @unittest.skipIf(LAB is None, "needs the stock 5.4.0 QML of the firmware lab")
     def test_decks_split_mini_pads_stay_active_without_persistent_multiplication(self):
         dk = patched("Skins/EngineOS/UI/CompositeControls/Decks/Decks.qml")
         loader = dk.split("sourceComponent: DeckPads", 1)[0].rsplit("Loader {", 1)[1]
@@ -430,6 +432,7 @@ console.log(JSON.stringify({{ ok: true }}));
         self.assertIn("active: pads.scMixstream", ps)
         self.assertIn("model: pads.scBeatJumpBank ? [", ps)
 
+    @unittest.skipIf(LAB is None, "needs the stock 5.4.0 QML of the firmware lab")
     def test_pad_gates_flash_animations_colors_and_mask_when_hidden(self):
         pd = patched("Skins/EngineOS/UI/Controls/Pad.qml")
         self.assertIn(
@@ -524,7 +527,7 @@ console.log(JSON.stringify({{ ok: true }}));
     def test_full_pack_build_and_translations(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            subprocess.run(
+            packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(LAB), "--out", str(out)],
                 check=True,
                 capture_output=True,

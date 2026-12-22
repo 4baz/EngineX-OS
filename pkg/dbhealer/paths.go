@@ -79,13 +79,13 @@ func statNlink(info os.FileInfo) uint64 {
 	return uint64(st.Nlink)
 }
 
-const (
-	// cleanPathProbeCap bounds how long mount-time path healing spends probing
-	// healthy/clean Track.path rows when the caller provided a deadline (e.g.
-	// the 20 s edisksd mount hook), so healthy large libraries never stall
-	// insert or starve base heal.
-	cleanPathProbeCap = 500 * time.Millisecond
+// cleanPathProbeCap bounds how long mount-time path healing spends probing
+// healthy/clean Track.path rows when the caller provided a deadline (e.g.
+// the 20 s edisksd mount hook), so healthy large libraries never stall
+// insert or starve base heal. A var only for the tests with a smaller library.
+var cleanPathProbeCap = 500 * time.Millisecond
 
+const (
 	pathScanPageSize       = 2048
 	ownerScanPageSize      = 2048
 	ownerFullIndexMaxRows  = 50000

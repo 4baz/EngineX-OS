@@ -2,9 +2,11 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/az01-packer'))
 import legacy_names as legacy
+import packs_once
 import importlib.util
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -22,6 +24,8 @@ spec = importlib.util.spec_from_file_location("build_packs", BUILD_PACKS)
 bp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bp)
 SRC = BUILD_PACKS.read_text()
+needs_arm = unittest.skipUnless(platform.machine() in ("aarch64", "armv7l"), "the UI hook has ARM assembly: an ARM machine builds it")
+needs_stock_qml = unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "needs the stock 5.4.0 QML of the firmware lab")
 
 
 def extract_qml_js_block(text, marker, start=0):
@@ -104,6 +108,7 @@ class InternalStreamingStorageTest(unittest.TestCase):
                     self.assertEqual(internal.read_text(), "leave existing files alone")
                 self.assertEqual(args.read_text().splitlines(), expected)
 
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required for source selection handlers")
     def test_missing_save_drive_uses_internal_storage_then_restores_the_carrier(self):
         rel = "Skins/Embedded/Views/Streaming/StreamingNoSourceAvailableDialog.qml"
@@ -351,6 +356,7 @@ assert.deepEqual(selected, [2]);
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required for source selection handlers")
     def test_browser_never_stays_on_the_internal_save_drive(self):
         rel = "Skins/Embedded/Views/Streaming/StreamingNoSourceAvailableDialog.qml"
@@ -441,6 +447,7 @@ assert.equal(opened, 0);
         self.assertIn("checkSourceDriveAvailability()", completed)
         self.assertIn("Qt.callLater(scLeaveInternal)", completed)
 
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required for source selection handlers")
     def test_start_up_browses_the_only_drive_like_a_stock_deck(self):
         rel = "Skins/Embedded/Views/Streaming/StreamingNoSourceAvailableDialog.qml"
@@ -1163,6 +1170,7 @@ console.log("OK");
 
 
 class OnOffSwitchCompatibilityTest(unittest.TestCase):
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required for switch handlers")
     def test_both_bases_follow_external_state_after_clicks_in_all_languages(self):
         expected = {
@@ -1193,7 +1201,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             self.assertIn("property alias checkedExternally: control.checkedExternally", stock.read_text())
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+                built = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 for lang in ("en", "zh-Hans", "zh-Hant"):
                     with self.subTest(version=version, lang=lang):
@@ -1229,6 +1237,7 @@ for (const state of [0, 1, 1, 0]) {
 
 class QMLCacheCompatibilityTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "A C compiler is required for the cache ABI test")
+    @needs_arm
     def test_engine_cache_isolated_from_stock_and_other_processes(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "test-qml-cache"
@@ -1244,6 +1253,7 @@ class QMLCacheCompatibilityTest(unittest.TestCase):
 
 class OverviewMaximaHookTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "A C compiler is required for the overview maxima hook test")
+    @needs_arm
     def test_zero_band_maxima_are_filled_where_engine_decompresses(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "test-overview-maxima"
@@ -1296,7 +1306,7 @@ class USBProfileCompatibilityTest(unittest.TestCase):
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            built = subprocess.run(
+            built = packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                 capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
@@ -1595,7 +1605,7 @@ console.log(JSON.stringify(calls));
                 self.skipTest(f"{qrc} not found (run on the build host)")
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc),
                      "--out", str(out)], capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
@@ -1888,7 +1898,7 @@ class TrackListArtworkPlaceholderAndReaderPriorityTest(unittest.TestCase):
                     self.skipTest(f"{qrc} not found (run on the build host)")
                 with tempfile.TemporaryDirectory(prefix="track-art-test-") as tmp:
                     out = Path(tmp) / "packs"
-                    result = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+                    result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     with tarfile.open(out.with_suffix(".tar.gz")) as archive:
@@ -3196,7 +3206,7 @@ assert.strictEqual(vfx.enabled, false);
         if qrc.is_dir():
             with tempfile.TemporaryDirectory(prefix="ui-tag-test-") as tmp:
                 dev_out = Path(tmp) / "dev"
-                r1 = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(dev_out), "--build-tag", "sbx 085a437"],
+                r1 = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(dev_out), "--build-tag", "sbx 085a437"],
                                     capture_output=True, text=True)
                 self.assertEqual(r1.returncode, 0, r1.stderr)
                 em_dev = (dev_out / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
@@ -3221,7 +3231,7 @@ assert.strictEqual(vfx.enabled, false);
                 self.assertIn("WaveformStyle {}", (qrc / "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DisplayTabContent.qml").read_text())
 
                 rel_out = Path(tmp) / "rel"
-                r2 = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(rel_out), "--release"],
+                r2 = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(rel_out), "--release"],
                                     capture_output=True, text=True)
                 self.assertEqual(r2.returncode, 0, r2.stderr)
                 em_rel = (rel_out / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
@@ -3393,6 +3403,7 @@ assert.equal(wraps(undefined), true, 'every other stepper still wraps round');
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @needs_stock_qml
     def test_tap_waveform_preview_is_opt_in_and_cover_stays_stock(self):
         self.assertIn('property bool scTapWaveformToPreview: false', bp.SERVICES_MAIN)
         self.assertIn('tap_waveform_preview', bp.SERVICES_MAIN)
@@ -3404,7 +3415,7 @@ assert.equal(wraps(undefined), true, 'every other stepper still wraps round');
             self.assertTrue(qrc.is_dir(), str(qrc))
             with self.subTest(version=version), tempfile.TemporaryDirectory(prefix=f"tap-preview-{version}-") as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True,
                     text=True,
@@ -4382,6 +4393,7 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
                 self.assertIn(en, rows)
                 self.assertLessEqual(len(rows[en][2]), 31, rows[en][2])
 
+    @needs_stock_qml
     def test_sd_high_speed_switch_rk3288_only_and_four_languages(self):
         self.assertIn("property bool scSdHighSpeed: false", bp.SERVICES_MAIN)
         self.assertIn("property bool scSdHighSpeedPending: false", bp.SERVICES_MAIN)
@@ -4409,7 +4421,7 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
             qrc = LAB / version / "qrc"
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True, text=True,
                 )
@@ -4473,6 +4485,7 @@ for (lang of Object.keys(labels)) {
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @needs_stock_qml
     def test_remote_access_toggle_and_about_console_qr_four_languages(self):
         self.assertIn("property bool scRemoteAccess: false", bp.SERVICES_MAIN)
         self.assertIn("function scTunnelToggle(next)", bp.SERVICES_MAIN)
@@ -4510,7 +4523,7 @@ for (lang of Object.keys(labels)) {
             qrc = LAB / version / "qrc"
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True, text=True,
                 )
@@ -4724,7 +4737,7 @@ assert.deepEqual(state(), [false, false, false]); // the Control Center closed
         rows = bp.load_dict()
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            built = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+            built = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             for lang in ("en", "zh-Hans", "zh-Hant", "es"):
                 with self.subTest(lang=lang):
@@ -6769,7 +6782,7 @@ assert.equal(JSON.stringify([{deck: 1, player: 3 || undefined}]), '[{"deck":1,"p
             self.skipTest(f"{qrc} not found")
         rows = bp.load_dict()
         with tempfile.TemporaryDirectory(prefix="ui-prolink-off-") as tmp:
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")], capture_output=True, text=True)
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             for lang in ("en", "zh-Hans", "zh-Hant", "es"):
                 lane = (Path(tmp) / "packs" / lang / "Skins/Embedded/Views/Common/Waveform/Waveform.qml").read_text(encoding="utf-8")
@@ -7042,7 +7055,7 @@ class UiModBuildTest(unittest.TestCase):
             self.skipTest("requires the stock 5.3.0 QML")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+            packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                            check=True, stdout=subprocess.DEVNULL)
             for lang, label in zip(("en", "zh-Hans", "zh-Hant", "es"),
                                    ("Crossfader Reverse", "反转交叉推子", "反轉交叉推桿", "Invertir crossfader")):
@@ -7095,7 +7108,7 @@ class UiModBuildTest(unittest.TestCase):
             for board in ("JC11", "JC11S", "JP21", "JP24"):
                 with self.subTest(board=board):
                     out = Path(tmp) / board / "packs"
-                    res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+                    res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                                          capture_output=True, text=True)
                     self.assertEqual(res.returncode, 0, f"{board}: {res.stderr}")
                     with tarfile.open(out.with_suffix(".tar.gz")) as pack:
@@ -7152,7 +7165,7 @@ console.log("PASS");
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-bt-test-") as tmp:
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             for lang, title in (("en", "Output Source"), ("zh-Hans", "输出来源"), ("zh-Hant", "輸出來源")):
@@ -7190,7 +7203,7 @@ console.log("PASS");
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-vol-step-test-") as tmp:
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             for lang, sampler_t, bt_t in (
@@ -7253,7 +7266,7 @@ console.log("PASS");
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-mod-test-") as tmp:
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             tl = Path(tmp) / "packs" / "en" / "Skins" / "Embedded" / "Views" / "BrowseView" / "Components" / "TrackList.qml"
@@ -7934,7 +7947,7 @@ console.log(JSON.stringify([check(101), check(0)]))
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-header-test-") as tmp:
             packs = Path(tmp) / "packs"
-            result = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
+            result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             composite = "Skins/EngineOS/UI/CompositeControls/"
@@ -8062,7 +8075,7 @@ assert.equal(value().toFixed(2),'130.18');
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-header-bpm-test-") as tmp:
             packs = Path(tmp) / "packs"
-            result = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
+            result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             composite = "Skins/EngineOS/UI/CompositeControls/"
@@ -8250,7 +8263,7 @@ assert.equal(value().toFixed(2),'130.18');
             self.skipTest(f"{qrc530} not found")
         with tempfile.TemporaryDirectory(prefix="ui-bpm-decimals-") as tmp:
             packs = Path(tmp) / "packs530"
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc530), "--out", str(packs)],
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc530), "--out", str(packs)],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
 
@@ -9860,6 +9873,7 @@ class StockJogControlsTest(unittest.TestCase):
         finally:
             bp.ROOT = old_root
 
+    @needs_stock_qml
     def test_bluetooth_deck_info_on_close_clears_deck_number(self):
         # #339: the touchscreen X runs stock closeClicked() first; if /Engine/Bluetooth/DeckNumber still names
         # this deck afterwards (its jog stays off while it does), it is set to stock's "-1". Engine ignores ""
@@ -10621,7 +10635,7 @@ class PatchTableIntegrityTest(unittest.TestCase):
                 self.skipTest(f"{qrc} not found")
             with tempfile.TemporaryDirectory(prefix=f"ui-dedup-{ver}-") as tmp:
                 for extra in ([], ["--dev"]):
-                    res = subprocess.run(
+                    res = packs_once.run(
                         ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs"), *extra],
                         capture_output=True, text=True,
                     )
@@ -10633,7 +10647,7 @@ class PatchTableIntegrityTest(unittest.TestCase):
             self.skipTest(f"{qrc} not found (run on the build host)")
         with tempfile.TemporaryDirectory(prefix="ui-artistsong-") as tmp:
             out = Path(tmp) / "packs"
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             for lang in bp.LANGUAGES:
@@ -12612,13 +12626,14 @@ class EngineLightingDefaultOffAndPersistTest(unittest.TestCase):
                     self.assertEqual(updated["data"]["Decks"]["SoundSwitchViewEnabled"], {"state": True, "type": 1})
                     self.assertEqual(updated["data"]["GUI"]["children"]["Pads"]["string"], 'x\\"y\\\\"z')
 
+    @needs_stock_qml
     def test_stock_switch_and_non_toggleable_startup_in_all_packs(self):
         for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             self.assertTrue(qrc.is_dir(), str(qrc))
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
-                result = subprocess.run(["python3", "-I", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+                result = packs_once.run(["python3", "-I", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 for lang in bp.LANGUAGES:
                     with self.subTest(version=version, lang=lang):
@@ -12694,7 +12709,7 @@ class OverviewFullButterflyScaleTest(unittest.TestCase):
                 built += 1
                 with self.subTest(version=version), tempfile.TemporaryDirectory(prefix="ui-full-overview-") as tmp:
                     packs = Path(tmp) / "packs"
-                    result = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
+                    result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     for language in ("en", "zh-Hans", "zh-Hant"):
@@ -12789,7 +12804,7 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
             built += 1
             with self.subTest(version=version), tempfile.TemporaryDirectory(prefix="usb-feedback-") as tmp:
                 packs = Path(tmp) / "packs"
-                res = subprocess.run(["python3", str(BUILD_PACKS), "--release", "--qrc", str(qrc), "--out", str(packs)], capture_output=True, text=True)
+                res = packs_once.run(["python3", str(BUILD_PACKS), "--release", "--qrc", str(qrc), "--out", str(packs)], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 for lang in bp.LANGUAGES:
                     base = packs / lang / root
@@ -13178,6 +13193,7 @@ assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 ST']);
 """
         subprocess.run(["node", "-e", js], check=True)
 
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_badges_show_only_with_their_switch_463(self):
         # #463 (maintainer, 2026-12-19): the "1 EQ 2 EQ" grid is off by default and shows only with
@@ -13214,7 +13230,7 @@ assert.equal(shown(Object.assign({}, base, {scEqModeBadges: true, scOff: k => k 
         self.assertTrue(qrc.is_dir(), str(qrc))
         with tempfile.TemporaryDirectory(prefix="eq-badges-463-") as tmp:
             out = Path(tmp) / "packs"
-            built = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+            built = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             for bar in ("LegacyStatusBar.qml", "SideScreenStatusBar.qml"):
                 text = (out / "en/Skins/Embedded/Views/StatusBar" / bar).read_text(encoding="utf-8")
@@ -13268,6 +13284,7 @@ function action(fn) { return fn(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """], check=True)
 
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required for QML handler tests")
     def test_read_only_streaming_notice_shown_instead_of_internal_save_477(self):
         rel = "Skins/Embedded/Views/Streaming/StreamingNoSourceAvailableDialog.qml"
@@ -13504,11 +13521,12 @@ class PrimeGoTidalQRTest(unittest.TestCase):
         result = subprocess.run(["node", "-e", "const assert=require('node:assert/strict');\n" + script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @needs_stock_qml
     def test_scopen_only_logs_out_confirmed_synthetic_530_sessions(self):
         with tempfile.TemporaryDirectory(prefix="issue224-open-") as tmp:
             for version, skin in (("5.4.0", "Embedded"),):
                 out = Path(tmp) / version
-                result = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / version / "qrc"), "--out", str(out)], capture_output=True, text=True)
+                result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / version / "qrc"), "--out", str(out)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 for lang in bp.LANGUAGES:
                     with self.subTest(version=version, lang=lang):
@@ -14153,10 +14171,11 @@ onStateChanged();
 assert.deepEqual(opened, ['deezer']);
 """)
 
+    @needs_stock_qml
     def test_generated_530_packs_guard_profile_pairing_and_encoder(self):
         with tempfile.TemporaryDirectory(prefix="issue224-") as tmp:
             out = Path(tmp) / "packs"
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0/qrc"), "--out", str(out)], capture_output=True, text=True)
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0/qrc"), "--out", str(out)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             for lang in bp.LANGUAGES:
                 with self.subTest(lang=lang):
@@ -16559,7 +16578,7 @@ class ReverseJogWheelTest(unittest.TestCase):
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-reverse-jog-") as tmp:
             out = Path(tmp) / "packs"
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out), "--release"],
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out), "--release"],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             for lang, expected_left, expected_right in (
@@ -16704,7 +16723,7 @@ assert.equal(effective(false, false, ""), false);
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-reverse-jog-ctrl-") as tmp:
             out = Path(tmp) / "packs"
-            res = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out), "--release"],
+            res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out), "--release"],
                                  capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             gcfg = (out / "en" / "ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml").read_text(encoding="utf-8")
@@ -17307,7 +17326,7 @@ class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
             raise unittest.SkipTest(f"{qrc} not found")
         cls.tmp = tempfile.TemporaryDirectory()
         cls.packs = Path(cls.tmp.name) / "packs"
-        proc = subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(cls.packs)], capture_output=True, text=True)
+        proc = packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(cls.packs)], capture_output=True, text=True)
         if proc.returncode != 0:
             raise AssertionError(proc.stdout + proc.stderr)
         cls.rows = bp.load_dict()
@@ -17455,10 +17474,11 @@ class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
         self.assertEqual(bp.live_literal("计算中"), '(Math.scI18n ? Math.scI18n.t("计算中") : "计算中")')
 
 class Prime4ViewsTests(unittest.TestCase):
+    @needs_stock_qml
     def test_all_in_one_unsaved_views_keep_stock_and_shift_view_cycles(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            subprocess.run(
+            packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0" / "qrc"), "--out", str(out)],
                 check=True,
                 capture_output=True,
@@ -17547,10 +17567,11 @@ assert.deepEqual(applied, [{{ pads: false, deckCount: "4 Decks", waveformCount: 
             res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
 
+    @needs_stock_qml
     def test_load_enabled_with_horizontal_library_in_global_assignment_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            subprocess.run(
+            packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0" / "qrc"), "--out", str(out)],
                 check=True,
                 capture_output=True,
@@ -17645,7 +17666,7 @@ assert.deepEqual(
             if not qrc.is_dir():
                 self.skipTest(f"{qrc} not found")
             with tempfile.TemporaryDirectory(prefix=f"preview-seek-{ver}-") as tmp:
-                res = subprocess.run(
+                res = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(Path(tmp) / "packs")],
                     capture_output=True,
                     text=True,
@@ -17756,6 +17777,7 @@ assert.equal(previewItem.scPendingSeek, -1);
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
+    @needs_stock_qml
     def test_preview_idle_tap_only_starts_on_drawn_waveform_337(self):
         """#337: execute the generated row handler on both QML base variants."""
         for version, skin in (("5.4.0", "Embedded"),):
@@ -17763,7 +17785,7 @@ assert.equal(previewItem.scPendingSeek, -1);
             self.assertTrue(qrc.is_dir(), str(qrc))
             with self.subTest(version=version), tempfile.TemporaryDirectory(prefix=f"preview-waveform-{version}-") as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True,
                     text=True,
@@ -17971,6 +17993,7 @@ assert.deepEqual(positions, [0.5]);
                 result = subprocess.run(["node", "-e", js], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_tap_that_selects_a_row_only_selects_it_with_tap_waveform_to_preview_off_503(self):
         """#503: the setting made no difference on a deck. Stock selects a row when the finger lifts, just before
@@ -17981,7 +18004,7 @@ assert.deepEqual(positions, [0.5]);
         self.assertTrue(qrc.is_dir(), str(qrc))
         with tempfile.TemporaryDirectory(prefix="tap-preview-503-") as tmp:
             out = Path(tmp) / "packs"
-            built = subprocess.run(
+            built = packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             track_list = (out / "en/Skins/Embedded/Views/BrowseView/Components/TrackList.qml").read_text(encoding="utf-8")
@@ -18572,7 +18595,7 @@ assert.deepStrictEqual(commit('busy'), ['T:Please wait...', [['stream', 99]]]);
                 self.skipTest(f"{qrc} not found (run on the build host)")
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
+                built = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 for lang in bp.LANGUAGES:
                     with self.subTest(version=version, lang=lang):
@@ -18907,6 +18930,7 @@ assert.equal(scStemText('fail', 0, ''), 'Download failed');
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_remote_library_sort_menu_includes_date_imported(self):
         """Engine Remote Library gets dateImported in SortMenu menuRoles; other streaming providers do not."""
@@ -19057,7 +19081,7 @@ class WholeBpmTest(unittest.TestCase):
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-whole-bpm-") as tmp:
             out = Path(tmp) / "packs"
-            res = subprocess.run(
+            res = packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out), "--release"],
                 capture_output=True, text=True,
             )
@@ -19288,7 +19312,7 @@ for (const inv of [false, true]) {{
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory(prefix="ui-pitch-cont-") as tmp:
             out = Path(tmp) / "packs"
-            res = subprocess.run(
+            res = packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out), "--release"],
                 capture_output=True, text=True,
             )
@@ -20001,6 +20025,7 @@ class PadModeSelectStemsPageTest(unittest.TestCase):
                 return text[i:k + 1], text[j + 1:k]
         raise AssertionError(start)
 
+    @needs_stock_qml
     def test_four_pad_stems_stays_on_page_one_and_preserves_eight_pad_exit(self):
         stock_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"
         if stock_path.is_file():
@@ -20573,7 +20598,7 @@ class PlayerBeatJumpPadModeTest(unittest.TestCase):
             raise unittest.SkipTest("requires the stock 5.3.0 QML (build host)")
         cls._tmp = tempfile.mkdtemp(prefix="beatjump-v2-pack-")
         out = Path(cls._tmp) / "packs"
-        subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(out)], check=True,
+        packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(out)], check=True,
                        stdout=subprocess.DEVNULL)
         cls.gen = {name: (out / "en" / cls.CS / name).read_text(encoding="utf-8")
                    for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml", "MixerChannelCore.qml",
@@ -22877,7 +22902,7 @@ class TrackListRekordboxPriorityWiringTest(unittest.TestCase):
                 self.skipTest(f"{qrc} not found (run on the build host)")
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True, text=True,
                 )
@@ -24087,7 +24112,7 @@ class Issue381QmlAndControllerTest(unittest.TestCase):
             raise unittest.SkipTest("requires 5.4.0 QRC lab on build host")
         cls._tmp = tempfile.mkdtemp(prefix="issue381-pack-")
         cls.out = Path(cls._tmp) / "packs"
-        subprocess.run(
+        packs_once.run(
             [sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(cls.out)],
             check=True, stdout=subprocess.DEVNULL,
         )
@@ -25821,7 +25846,7 @@ class Issue432Az04StemsUiGatesTest(unittest.TestCase):
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            built = subprocess.run(
+            built = packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                 capture_output=True,
                 text=True,
@@ -25910,7 +25935,7 @@ class Issue358BeatGridOverdrawTest(unittest.TestCase):
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            built = subprocess.run(
+            built = packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                 capture_output=True,
                 text=True,
@@ -27387,7 +27412,7 @@ class SyncGuardToleranceTest(unittest.TestCase):
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
-            proc = subprocess.run(
+            proc = packs_once.run(
                 [sys.executable, str(BUILD_PACKS),
                  "--qrc", str(qrc), "--out", tmp],
                 capture_output=True, text=True,
@@ -27617,7 +27642,7 @@ console.log("OK");
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
-            proc = subprocess.run(
+            proc = packs_once.run(
                 [sys.executable, str(BUILD_PACKS),
                  "--qrc", str(qrc), "--out", tmp],
                 capture_output=True, text=True,
@@ -28071,7 +28096,7 @@ console.log("OK_LATE_ANSWER");
         if not qrc.is_dir():
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
-            proc = subprocess.run(
+            proc = packs_once.run(
                 [sys.executable, str(BUILD_PACKS),
                  "--qrc", str(qrc), "--out", tmp],
                 capture_output=True, text=True,
@@ -28444,7 +28469,7 @@ class PendingBpm460Test(unittest.TestCase):
             self.skipTest(f"{qrc} not found")
         with tempfile.TemporaryDirectory() as tmp:
             packs = Path(tmp) / "packs"
-            proc = subprocess.run(
+            proc = packs_once.run(
                 [sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(packs)],
                 capture_output=True, text=True,
             )
