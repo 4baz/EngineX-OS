@@ -194,6 +194,20 @@ def stemmed_deck():
     return check(v["stemmed"] and abs(v["bpm"] - 126.85) < 0.1, "deck 1 has the track with its Stems", v)
 
 
+def analysed_deck():
+    """The test track, analysed, on deck 1: all that Live Stems need. (No Stems are stored on the 64-bit boards here: their processor is on a partition
+    that no image has.)"""
+    until(lambda: os.path.exists(a.root + "/media/STICK/Engine Library/Database2/m.db"), bool, 60, 1)
+    time.sleep(2)
+    browse()
+    for n in range(1, 9):
+        js("load('/media/STICK/music/parts-%d.wav', 1)" % n)
+        v = until(lambda: js("deck(1)"), lambda v: v["loaded"] and abs((v["bpm"] or 0) - 126.85) < 0.1, 20, 0.5)
+        if v["loaded"] and abs((v["bpm"] or 0) - 126.85) < 0.1:
+            break
+    return check(v["loaded"] and abs((v["bpm"] or 0) - 126.85) < 0.1, "deck 1 has the test track", v)
+
+
 def play(on=True):
     for _ in range(3):
         if js("deck(1)")["playing"] == on:
@@ -765,7 +779,7 @@ if not until(lambda: seen[0], bool, 150, 1):
 try:
     time.sleep(2)
     js("dismiss()")
-    if stemmed_deck():
+    if analysed_deck() if a.cases == ["live"] else stemmed_deck():
         play()
         time.sleep(1)
         time.sleep(2)

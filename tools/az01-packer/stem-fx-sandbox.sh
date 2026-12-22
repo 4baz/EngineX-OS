@@ -4,7 +4,8 @@
 # processor that answers with exactly those parts (stem-fx-parts.go), and plays it on a sound card that records every sample
 # (../shadow-twin/alsa_null_fixture.c, SBX_PCM). stem-fx-driver.py presses the pads and measures each part in the recording.
 #   bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
-# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S (32-bit second generation).
+# Boards: JP07 JP11 JC11 NH08 (first generation), JP21 JC11S (32-bit second generation), JP24 (64-bit: only the case `live`, the FX pads
+# there are Engine's own). The SYSTEM ONE runs the same Engine file as JP24, but gives no sound in this sandbox.
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, *.wav (what the deck played), engine.log.
 # The work directory keeps the unpacked rootfs images, the programs, the pack and the rendered Stems, so a second run starts at once.
 #   SFX_CASES='...'      cases to run (default: all, see stem-fx-driver.py)
@@ -32,6 +33,7 @@ board_spec() {
         NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|8|2|1280x800' ;;
         JP21) echo 'gen2|fw-5.4.0/SCLIVE4|JP21|8|2|1280x800' ;;
         JC11S) echo 'gen2|fw-5.4.0-gen2/PRIME4PLUS|JC11S|8|2|1280x800' ;;
+        JP24) echo 'az04|fw-5.4.0-gen2/PRIME4G2|JP24|8|8|1280x800' ;;
         *) echo "unsupported board $1" >&2; return 1 ;;
     esac
 }
@@ -41,18 +43,22 @@ if [ "${2:-}" != --inner ]; then
     [ $# -gt 0 ] || { echo "a board is required" >&2; exit 2; }
     [ "$(uname -m)" = aarch64 ] || { echo 'native ARM build host (aarch64) required' >&2; exit 1; }
     for b in "$@"; do board_spec "$b" > /dev/null; done
-    mkdir -p "$W/bin"
-    once() { [ -f "$W/$1.ok" ] || { "$1" && : > "$W/$1.ok"; }; }
-    go_env() { [ ! -f /etc/profile.d/buildtools.sh ] || . /etc/profile.d/buildtools.sh; export GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0; }
+    mkdir -p "$W/bin" "$W/bin64"
+    once() { [ -f "$W/$1.ok" ] || { "$@" && : > "$W/$1.ok"; }; }
+    go_env() { [ ! -f /etc/profile.d/buildtools.sh ] || . /etc/profile.d/buildtools.sh; export GOOS=linux CGO_ENABLED=0 GOARCH=$1 GOARM=7; }
     pack() { rm -rf "$W/packs"; python3 "$REPO/tools/ui-mod/build_packs.py" --release --qrc "$LAB/5.4.0/qrc" --out "$W/packs" > "$W/packs.log" 2>&1; }
-    fixtures() {
-        arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/bin/alsa.so" "$HERE/../shadow-twin/alsa_null_fixture.c" -ldl -lpthread
-        arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/bin/identity.so" "$HERE/cc-fit-identity.c"
-        arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/bin/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
+    fixtures() { # the programs that stand around Engine: <directory> <compiler>
+        "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/alsa.so" "$HERE/../shadow-twin/alsa_null_fixture.c" -ldl -lpthread
+        "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/identity.so" "$HERE/cc-fit-identity.c"
+        [ "$1" = bin64 ] || "$2" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/$1/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
     }
-    hook() { CROSS=arm-linux-gnueabihf- OUT=$W/bin/libengine-ui-hook.so sh "$REPO/tools/ui-mod/build.sh" > "$W/hook.log" 2>&1; }
-    suite() { (go_env; cd "$REPO"; go build -trimpath -ldflags="-s -w" -o "$W/bin/enginex-suite" ./cmd/enginex-suite); }
-    parts() { (go_env; go build -trimpath -o "$W/bin/stem-fx-parts" "$HERE/stem-fx-parts.go"; "$W/bin/stem-fx-parts" wav "$W/parts.wav" 120; "$W/bin/stem-fx-parts" other "$W/other.wav" 60); }
+    hook() { CROSS=$2 OUT=$W/$1/libengine-ui-hook.so sh "$REPO/tools/ui-mod/build.sh" > "$W/$1-hook.log" 2>&1; }
+    suite() { (go_env "$2"; cd "$REPO"; go build -trimpath -ldflags="-s -w" -o "$W/$1/enginex-suite" ./cmd/enginex-suite); }
+    parts() { (go_env "$2"; go build -trimpath -o "$W/$1/stem-fx-parts" "$HERE/stem-fx-parts.go"; "$W/$1/stem-fx-parts" wav "$W/parts.wav" 120; "$W/$1/stem-fx-parts" other "$W/other.wav" 60); }
+    fixtures64() { fixtures bin64 gcc; }
+    hook64() { hook bin64 ''; }
+    suite64() { suite bin64 arm64; }
+    parts64() { parts bin64 arm64; }
     rootfs() { # board
         local kind image
         [ ! -f "$W/$1.ext2" ] || return 0
@@ -65,7 +71,7 @@ if [ "${2:-}" != --inner ]; then
             return 0
         fi
         python3 - "$HERE" "$LAB/$image-5.4.0-Update.img" "$W/$1.part" <<'PY'
-import gzip, importlib.util, lzma, sys
+import gzip, importlib.util, lzma, subprocess, sys
 from pathlib import Path
 here, image, out = map(Path, sys.argv[1:])
 spec = importlib.util.spec_from_file_location('az0x', here/'az0x_packer.py')
@@ -73,12 +79,22 @@ az0x = importlib.util.module_from_spec(spec); spec.loader.exec_module(az0x)
 with open(image, 'rb') as f:
     r = next(r for r in az0x.parse_header(f.read(az0x.HEADER_SIZE))['records'] if r['name'] == 'rootfs')
     f.seek(r['offset']); payload = f.read(r['size'])
-out.write_bytes((lzma.decompress if payload.startswith(b'\xfd7zXZ\0') else gzip.decompress)(payload))
+if payload.startswith(b'\xfd7zXZ\0'): data = lzma.decompress(payload)
+elif payload.startswith(b'\x28\xb5\x2f\xfd'): data = subprocess.run(['zstd', '-dc'], input=payload, capture_output=True, check=True).stdout
+else: data = gzip.decompress(payload)
+out.write_bytes(data)
 PY
         mv "$W/$1.part" "$W/$1.ext2"
     }
     jobs=()
-    for f in pack fixtures hook suite parts; do (set -e; once $f) & jobs+=($!); done
+    kinds=$(for b in "$@"; do board_spec "$b" | cut -d'|' -f1; done)
+    (set -e; once pack) & jobs+=($!)
+    # A song is written by whichever of the two builds its generator first, then by the other: the same bytes.
+    if [[ $kinds == *gen* ]]; then
+        (set -e; once fixtures bin arm-linux-gnueabihf-gcc) & jobs+=($!); (set -e; once hook bin arm-linux-gnueabihf-) & jobs+=($!)
+        (set -e; once suite bin arm) & jobs+=($!); (set -e; once parts bin arm) & jobs+=($!)
+    fi
+    if [[ $kinds == *az04* ]]; then for f in fixtures64 hook64 suite64 parts64; do (set -e; once $f) & jobs+=($!); done; fi
     for b in "$@"; do (set -e; rootfs "$b") & jobs+=($!); done
     for j in "${jobs[@]}"; do wait "$j" || { echo "FAIL preparing the sandbox (see $W/*.log)" >&2; exit 1; }; done
     [ "${SFX_PREPARE:-0}" != 1 ] || { echo "prepared $W"; exit 0; }
@@ -99,6 +115,7 @@ b=${3:?board required}
 IFS='|' read -r kind _ card outs ins screen < <(board_spec "$b")
 clock=44100; [ "$b" != JP07 ] || clock=48000 # the rate Engine opens the board's sound card with
 O=$W/$b L=$W/$b/lower R=$W/$b/root B=$W/bin
+[ "$kind" != az04 ] || { B=$W/bin64; clock=48000; }
 mount --make-rprivate /
 ip link set lo up
 mkdir -p "$L" "$R" "$O/upper" "$O/work"
@@ -120,12 +137,18 @@ echo 100 > "$R/sys/class/power_supply/sbs-3-000b/capacity"
 lower=$(echo "$b" | tr A-Z a-z)
 printf '%s\0' "$b" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
 second=; case "$b" in JP21) second='inmusic,az05\0' ;; JC11S) second='inmusic,az01\0' ;; esac
-printf "inmusic,$lower\0${second}rockchip,rk3288\0" > "$R/sys/firmware/devicetree/base/compatible"
+soc=rk3288; [ "$kind" != az04 ] || soc=rk3588
+printf "inmusic,$lower\0${second}rockchip,$soc\0" > "$R/sys/firmware/devicetree/base/compatible"
 mount -t proc proc "$R/proc"
+irqs=41
 printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n' > "$O/interrupts"
+if [ "$kind" = az04 ]; then
+    irqs='41 42 43'
+    printf ' 42:        100     GICv2  32 Level     dwc3\n 43:        100     GICv2  32 Level     fea10000.dma-controller\n' >> "$O/interrupts"
+fi
 mount --bind "$O/interrupts" "$R/proc/interrupts"
 mount -t tmpfs tmpfs "$R/proc/irq" # Engine writes affinities: never the host's
-mkdir -p "$R/proc/irq/41"; printf 'f\n' > "$R/proc/irq/41/smp_affinity"; printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
+for n in $irqs; do mkdir -p "$R/proc/irq/$n"; printf 'f\n' > "$R/proc/irq/$n/smp_affinity"; printf '0-3\n' > "$R/proc/irq/$n/smp_affinity_list"; done
 printf '{"device": "/dev/dri/%s", "headless": "%s", "hwcursor": false}\n' "${SFX_DRM_CARD:-card0}" "$screen" > "$O/screen.json"
 for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.json; do [ ! -f "$c" ] || mount --bind "$O/screen.json" "$c"; done
 
@@ -175,6 +198,7 @@ rc=0
 if [ "${SFX_HOLD:-0}" = 1 ]; then
     "${driver[@]}" --serve &
 else
+    [ "$kind" != az04 ] || SFX_CASES=${SFX_CASES:-live}
     "${driver[@]}" ${SFX_CASES:-} || rc=1
 fi
 kill -0 "$engine" 2>/dev/null || { echo "FAIL $b Engine is gone" >> "$O/results.txt"; rc=1; }
