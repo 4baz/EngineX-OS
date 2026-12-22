@@ -1188,6 +1188,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scOutputEq": "outputEq", "scOutputEqBooth": "outputEqBooth",  # #511
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scFxOffOnLoad": "fxOffOnLoad",
+            "scAnalyzeButtons": "analyzePlaylist",  # #290
             "scStemsEqMode": "stemsEqMode", "scEqModeBadges": "eqModeBadges", "scHotCueParameterStems": "hotCueParameterStems", "scBeatJumpPads": "beatJumpPads",
             "scPitchBendBeatJump": "pitchBendBeatJump",
             "scFineTempoMode": "fineTempoMode",
