@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 )
 
 // An MP3 is brought into memory whole, because Engine reads it whole before the first sound; of the other formats only what they
@@ -91,7 +93,56 @@ func TestPreviewReadAnswersAndStops(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := readForPreview(ctx, song); !errors.Is(err, context.Canceled) {
+	if err := readForPreview(ctx, song, ""); !errors.Is(err, context.Canceled) {
 		t.Errorf("a preview nobody waits for any more was read on: %v", err)
+	}
+}
+
+// ejectWhileReading marks the stick as being ejected once the reader has asked at times whether it is still wanted.
+type ejectWhileReading struct {
+	context.Context
+	asked, at int
+	mark      string
+}
+
+func (c *ejectWhileReading) Err() error {
+	if c.asked++; c.asked == c.at {
+		if err := os.WriteFile(c.mark, nil, 0o600); err != nil {
+			return err
+		}
+	}
+	return c.Context.Err()
+}
+
+// The Eject dialog lies over the track list, so the row stays and goes on waiting: the reader itself has to let go of the file,
+// or the stick "could not be ejected".
+func TestPreviewReadLetsGoOfAnEjectedStick(t *testing.T) {
+	old := prolink.EjectingDir
+	prolink.EjectingDir = t.TempDir()
+	defer func() { prolink.EjectingDir = old }()
+	media := t.TempDir()
+	stick := filepath.Join(media, "STICK")
+	song := filepath.Join(stick, "Contents", "mix.mp3")
+	if err := os.MkdirAll(filepath.Dir(song), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(song, make([]byte, 40<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cfg: Config{MediaRoot: media}}
+	ctx := &ejectWhileReading{Context: context.Background(), at: 10, mark: prolink.EjectingMark(stick)}
+	ask := func(ctx context.Context) string {
+		r := httptest.NewRequest(http.MethodPost, "/v1/enginex/preview/read", strings.NewReader(`{"path":"`+song+`"}`)).WithContext(ctx)
+		r.RemoteAddr = "127.0.0.1:4000"
+		w := httptest.NewRecorder()
+		s.handlePreviewRead(w, r)
+		return strings.ReplaceAll(w.Body.String(), " ", "")
+	}
+	if got := ask(ctx); !strings.Contains(got, `"ejecting":true`) || ctx.asked > 12 {
+		t.Errorf("the stick was ejected and the reader went on (asked %d times): %s", ctx.asked, got)
+	}
+	// The Eject failed (another program held the stick): the mark stays until it is mounted again, previews go on.
+	if got := ask(context.Background()); !strings.Contains(got, `"ok":true`) || strings.Contains(got, `"ejecting":true`) {
+		t.Errorf("no preview after an Eject that failed: %s", got)
 	}
 }

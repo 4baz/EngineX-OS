@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
@@ -65,8 +66,16 @@ func previewParts(f io.ReaderAt, size int64, ext string) [][2]int64 {
 	return parts
 }
 
-// readForPreview reads them into memory. It ends early when ctx does (another row was tapped).
-func readForPreview(ctx context.Context, path string) error {
+func previewEjecting(mount string) bool {
+	_, err := os.Lstat(prolink.EjectingMark(mount))
+	return mount != "" && err == nil
+}
+
+var errPreviewEject = errors.New("the drive is being ejected")
+
+// readForPreview reads them into memory. It ends early when ctx does (another row was tapped) and when the DJ ejects the drive:
+// an open file keeps it from being unmounted. The mark of an Eject that failed stays; the previews after it are read as ever.
+func readForPreview(ctx context.Context, path, mount string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -79,11 +88,15 @@ func readForPreview(ctx context.Context, path string) error {
 	if !st.Mode().IsRegular() {
 		return errors.New("not a file")
 	}
+	marked := previewEjecting(mount)
 	buf := make([]byte, previewChunk)
 	for _, p := range previewParts(f, st.Size(), strings.ToLower(filepath.Ext(path))) {
 		for at := p[0]; at < p[1]; {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if !marked && previewEjecting(mount) {
+				return errPreviewEject
 			}
 			n, err := f.ReadAt(buf[:min(int64(len(buf)), p[1]-at)], at)
 			at += int64(n)
@@ -118,8 +131,9 @@ func (s *Server) handlePreviewRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The DJ waits for it: not at the idle priority of the background work, which a deck that loads would hold up.
+	mount, _, _ := fileOnStick(path, s.onDemandMediaRoot())
 	err := resourceguard.New(resourceguard.InteractiveAnalysisConfig()).Run(r.Context(), func(*resourceguard.Throttle) error {
-		return readForPreview(r.Context(), path)
+		return readForPreview(r.Context(), path, mount)
 	})
-	respond(w, map[string]any{"ok": err == nil})
+	respond(w, map[string]any{"ok": err == nil, "ejecting": errors.Is(err, errPreviewEject)})
 }
