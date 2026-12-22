@@ -4472,11 +4472,14 @@ SERVICES_MAIN = """
 			const d = mine[n], s = scShadowPrev[d], g = scShadowProperties(d)
 			let cc = scShadowCueCache[d]
 			if (!cc) cc = scShadowCueCache[d] = {net: "?", at: 0, textAt: 0, rev: 0, cues: [], pool: []}
-			if (cc.net !== s.net || now - cc.at >= 500) {
+			// Engine names a new track when its load begins, but its cue properties are the last track's until the load
+			// ends: no cues are sent meanwhile (null: the other unit takes the library's), and all are read again then.
+			const cueNet = s.songLoading ? "" : s.net
+			if (cc.net !== cueNet || now - cc.at >= 500) {
 				// Names and colours are strings: re-read them with a new or moved cue, else every 2 s.
-				const text = cc.net !== s.net || now - cc.textAt >= 2000
-				let count = 0, changed = cc.net !== s.net
-				for (let i = 0; s.net && i < 8; i++) {
+				const text = cc.net !== cueNet || now - cc.textAt >= 2000
+				let count = 0, changed = cc.net !== cueNet
+				for (let i = 0; cueNet && i < 8; i++) {
 					const q = g.cues[i]
 					if (!q.exists.state) continue
 					const c = cc.pool[i] || (cc.pool[i] = {})
@@ -4491,7 +4494,7 @@ SERVICES_MAIN = """
 					cc.cues[count++] = c
 				}
 				if (count !== cc.cues.length) changed = true
-				cc.cues.length = count; cc.net = s.net; cc.at = now
+				cc.cues.length = count; cc.net = cueNet; cc.at = now
 				if (text) cc.textAt = now
 				if (changed) cc.rev++
 			}
@@ -4501,7 +4504,7 @@ SERVICES_MAIN = """
 			if (o.net && s.net && o.net !== s.net) { cc.was = o.title; cc.wasBy = o.artist; cc.wasAt = now }
 			const shift = g.keyOffset.unnormalized || 0 // a key shift: the key's name with it
 			const fresh = o.net !== s.net || !(now - (scShadowTextAt[d] || 0) < 2000) || o.keyOffset !== shift
-			o.deck = d; o.net = s.net; o.cues = s.net ? cc.cues : null; o.cuePos = s.net ? g.cuePosition.value : undefined
+			o.deck = d; o.net = s.net; o.cues = cueNet ? cc.cues : null; o.cuePos = cueNet ? g.cuePosition.value : undefined
 			o.masterPress = scMasterPresses(d, g.requestMaster)
 			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.analysed = !!s.analysed; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
 			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0

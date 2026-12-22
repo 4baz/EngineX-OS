@@ -5900,6 +5900,36 @@ title='Late Name'; now+=520; scShadowTick();
 assert.equal(bodies.length,2); assert.equal(bodies[1][0].title,'Late Name'); // next heartbeat, not 2 s later
 """)
 
+    def test_a_loading_deck_never_sends_the_last_tracks_cues_under_the_new_tracks_name(self):
+        # Two real 5.4.0 Engines: TrackUri is the new track's when the load begins, the QuickCue and CUE properties are
+        # the last track's until it ends (0.3 to 0.7 s, a slow drive longer). The other unit drew them on the new track,
+        # and with a cue at the same place it kept the old name and colour for up to 2 s after the load.
+        self.js(r"""
+let bodies=[], uri='file:///one.mp3', loading=false, name='One', color='#ff0000', pos=44100, cue=11025;
+globalThis.XMLHttpRequest=class {
+    constructor(){this.readyState=0;}
+    open(m,url){this.url=url;this.readyState=1;}
+    send(body){if(!this.url.endsWith('/alive'))bodies.push(JSON.parse(body)[0]);this.readyState=4;this.status=200;}
+};
+globalThis.scShadowPoll=()=>{};
+scFourDeckRole='1';
+globalThis.scTr=path=>({
+    get value(){return path.endsWith('/SampleRate')?44100:path.endsWith('/QuickCue1Position')?pos:path.endsWith('/CuePosition')?cue:0},
+    unnormalized:0,
+    get state(){return path.endsWith('/SongLoaded')||path.endsWith('/QuickCue1Exists')||(path.endsWith('/SongLoading')&&loading)},
+    get string(){return path.endsWith('/TrackUri')?uri:path.endsWith('/QuickCue1Name')?name:''},
+    get color(){return color}});
+const tick=ms=>{for(let t=0;t<ms;t+=40){now+=40;scShadowTick();}}, last=()=>bodies[bodies.length-1];
+tick(600);
+assert.deepEqual(last().cues,[{i:1,p:44100,n:'One',c:'#ff0000'}]); assert.equal(last().cuePos,11025);
+uri='file:///two.mp3'; loading=true; tick(700);
+const named=bodies.filter(b=>b.net===uri);
+assert(named.length>0, 'the new track is not named while it loads');
+for(const b of named){assert.equal(b.cues,null,'the last track\'s cues went out under the new name: '+JSON.stringify(b.cues));assert.equal(b.cuePos,undefined);}
+loading=false; name='Two'; color='#00ff00'; cue=22050; tick(40); // the same place, another name: at once
+assert.deepEqual(last().cues,[{i:1,p:44100,n:'Two',c:'#00ff00'}]); assert.equal(last().cuePos,22050); assert.equal(last().net,uri);
+""")
+
     def test_unchanged_version_keeps_samples_alive_without_parsing(self):
         self.js(r"""
 let header='5:true:13:false:false:ab', parsed=0;
