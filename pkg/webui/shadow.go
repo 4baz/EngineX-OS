@@ -488,8 +488,9 @@ type shadowState struct {
 	boot                time.Time            // monotonic time base for lock-free UDP echo timestamps
 	echoPeers           atomic.Pointer[[]*udpEchoPeer]
 	pingSeq             atomic.Uint64
-	pausedFollow        atomic.Bool // running Engine hook has shadow-paused-follow enabled
-	aloneAt             time.Time   // since when no peer is known: the loop's start, or the last one lost
+	pausedFollow        atomic.Bool    // running Engine hook has shadow-paused-follow enabled
+	places              [5]shadowPlace // per shadow slot: the peer deck the newest compose put there (placeOf)
+	aloneAt             time.Time      // since when no peer is known: the loop's start, or the last one lost
 	dbg                 shadowDebug
 	metaOnlyPoll        bool       // the newest compose had a CDJ deck, including cached display assets: 120 ms polls
 	resolveMu           sync.Mutex // cold file resolution, independent of the live position lock
@@ -3975,11 +3976,15 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 	if len(consoleLines) == 0 {
 		yieldEmptyPeersForCDJs(placed, shadowDecks, devices, now)
 	}
+	sh.places = [5]shadowPlace{}
 	for _, deck := range shadowDecks {
 		p, ok := placed[deck]
 		if !ok {
 			free = append(free, deck)
 			continue
+		}
+		if ip4 := net.ParseIP(p.ip).To4(); ip4 != nil {
+			sh.places[deck] = shadowPlace{ip: [4]byte(ip4), src: byte(p.Deck)}
 		}
 		silent := now.Sub(p.at) >= 2*time.Second // the deck is kept a while, its player is asked for nothing meanwhile
 		d := p.deckState

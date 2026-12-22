@@ -2162,7 +2162,7 @@ SERVICES_MAIN = """
 	// The source's line on a paused copy: samples now and samples per ms, or null (Engine's own playhead counts).
 	function scCueFeedLine(d) {
 		const at = scPausedShadowFollow && ((scShadowEngineMask >> d) & 1) ? scShadowAt[d] : null
-		if (!at || !at.ready || !at.sourcePlaying || at.scratch || !(at.sampleRate > 0) || !(at.rate > 0) || !isFinite(at.sourceTarget)) return null
+		if (!at || !at.ready || !at.sourcePlaying || at.scratch || at.hand || !(at.sampleRate > 0) || !(at.rate > 0) || !isFinite(at.sourceTarget)) return null
 		const el = Date.now() - at.sourceAt
 		if (!(el >= 0 && el <= 3000)) return null
 		let ms = at.sourceTarget + el * at.rate
@@ -2184,6 +2184,8 @@ SERVICES_MAIN = """
 		if (scShadowFeedSent[d] === sent || (!on && scShadowFeedSent[d] === undefined)) return
 		scShadowFeedSent[d] = sent
 		const req = new XMLHttpRequest()
+		// "line": the hook draws this deck by the source's own line, told from Engine to Engine; a scratch then needs no frames from here.
+		if (on) req.onreadystatechange = function() { if (req.readyState === 4 && req.status === 200) at.tell = req.responseText.indexOf('"line":true') >= 0 ? Date.now() : 0 }
 		req.open("POST", "http://127.0.0.1:8080/v1/enginex/shadow/position-feed")
 		req.setRequestHeader("Content-Type", "application/json")
 		req.send(JSON.stringify(on ? {deck: Number(d), key: key, active: true, at: at.feedAt,
@@ -4801,8 +4803,11 @@ SERVICES_MAIN = """
 			root.scShadowLoad(d, at, e, now)
 			return
 		}
+		at.hand = !!e.scratch && !e.stale
+		// Paused follow with the source's own line on the screen: nothing of the scratch goes through this thread.
+		const lined = root.scPausedShadowFollow && now - (at.tell || 0) < 1500 // a feed goes out at least once a second
 		const wasScratch = !!at.scratch
-		if (!e.scratch || e.stale) scShadowScratchRelease(d, at)
+		if (!e.scratch || e.stale || lined) scShadowScratchRelease(d, at)
 		if (!root.scShadowHolds(d, at, e, now)) return
 		at.ready = true
 		if (root.scShadowEnd(d, at, e, now)) return
@@ -4926,7 +4931,7 @@ SERVICES_MAIN = """
 			}
 			at.pausedFollowJumps = e.jumps
 			at.cmd = false
-			if (e.scratch && !e.stale) {
+			if (e.scratch && !e.stale && !lined) {
 				// The source's hand: its line (scShadowScratchTimer) goes into the feed with its
 				// speed, backwards too. Nothing is written to this deck's scratch wheel.
 				if (!at.scratch) {

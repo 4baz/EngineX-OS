@@ -1255,6 +1255,31 @@ static void test_patch_files(const char *filename) {
             assert(held == build->shadow_position_fn);
         }
     }
+    // shadow_line.h: the item's per-frame update, one slot before currentPosition in both vtables. Its stores and loads
+    // are where the hook reads the audio block: the drawn position at +0x28, from the block's fields at +0x38.. +0x78.
+    if (build->shadow_update_fn) {
+        assert(build->shadow_update_slot == build->shadow_vtable_slot - 4);
+        assert(!memcmp(image + build->shadow_update_fn, build->shadow_update_prefix, sizeof build->shadow_update_prefix));
+        const uint32_t vtables[] = {build->shadow_vtable_a, build->shadow_vtable_b};
+        for (unsigned v = 0; v < 2; v++) {
+            uint32_t slot = vtables[v] + build->shadow_update_slot, held = 0;
+            for (unsigned i = 0; i < info.dlpi_phnum; i++) {
+                const ElfW(Phdr) *p = &info.dlpi_phdr[i];
+                if (p->p_type == PT_LOAD && slot >= p->p_vaddr && slot + 4 <= p->p_vaddr + p->p_filesz)
+                    memcpy(&held, image + p->p_offset + slot - p->p_vaddr, 4);
+            }
+            assert(held == build->shadow_update_fn);
+        }
+        // vldr d16, [r5, #72] and vldr d17, [r5, #120] (length, start), vldr d18, [r5, #64] (end position),
+        // vldr d20, [r5, #56] (start position), vstr s14, [r5, #40] (drawn)
+        const uint32_t reads[] = {0xedd50b12, 0xedd51b1e, 0xedd52b10, 0xedd54b0e, 0xed857a0a};
+        const uint32_t *code = (const void *)(image + build->shadow_update_fn);
+        for (unsigned r = 0; r < sizeof reads / sizeof *reads; r++) {
+            unsigned found = 0;
+            for (unsigned i = 0; i < 0x350 / 4; i++) found += code[i] == reads[r];
+            assert(found);
+        }
+    }
     if (build->shadow_capture_site) {
         uint32_t site[6];
         memcpy(site, image + build->shadow_capture_site, sizeof site);
