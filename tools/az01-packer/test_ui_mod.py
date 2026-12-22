@@ -3287,6 +3287,7 @@ assert.strictEqual(vfx.enabled, false);
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
             "Drive Removal Protection": ("scDriveProtect", "driveProtect", bp.DRIVE_PROTECT_ENTRY),
+            "Analyze Playlist": ("scAnalyzeButtons", "analyzePlaylist", bp.LIBRARY_ENTRIES),
         }
         for text, (flag, key, qml) in rows.items():
             block = re.search(r'EntryBase\.(\w+) \{\n\t\t\ttext: "' + re.escape(text) + r'"\n([\s\S]*?)\n\t\t\},', qml)

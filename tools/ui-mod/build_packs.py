@@ -6661,7 +6661,7 @@ SERVICES_MAIN = """
 				type: Prompt.Warning,
 				title: scT("Update Failed"),
 				message: scT(err),
-				options: Prompt.Ok
+				options: [{text: scT("OK"), role: Prompt.AcceptRole}]
 			})
 		} catch (e) {}
 	}
@@ -9122,7 +9122,7 @@ SERVICES_MAIN = """
 				type: Prompt.Default,
 				title: "RGB Waveform Creation",
 				message: "RGB Waveforms and Track Overviews will be built when loading to deck.",
-				options: Prompt.Ok
+				options: [{text: scT("OK"), role: Prompt.AcceptRole}]
 			})
 		}
 		scWave = id

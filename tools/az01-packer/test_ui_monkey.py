@@ -75,6 +75,7 @@ class Report(unittest.TestCase):
             ({}, [START], "the page tour never ended"),
             ({}, [START, END, ("W", "UIMK STUCK|ep3|MessageBox")], "STUCK: ep3|MessageBox"),
             ({}, [START, END, ("W", "UIMK DEAD|ep4|no swipe")], "DEAD: ep4|no swipe"),
+            ({}, [START, END, ("F", "UIMK CRASH|11|pc=libqml.so+0x10|lr=Engine+0x20|Main")], "CRASH: 11|pc=libqml.so+0x10|lr=Engine+0x20|Main"),
             ({"memory": grow}, [START, END], "memory grows by 12000 kB per minute"),
         ]
         for kw, texts, want in cases:
@@ -101,6 +102,30 @@ class Report(unittest.TestCase):
         rc, text = self.run_report(("stock-tour", [START, END]),
                                    ("enginex-monkey", [START, END], {"runs": "1\texit\t0\tREBOOT\n2\tdone\t143\t\n"}))
         self.assertEqual(rc, 0, text)
+
+
+class Text(unittest.TestCase):
+    def rows(self, *lines):
+        return [(0, "W", "t", "default", "UIMK TEXT|" + line) for line in lines]
+
+    def test_cut_overlapping_and_english_text_is_listed(self):
+        got = umr.text_review(self.rows(
+            "en.settings.0.0|10|10|100|20|300|0|Output Resampler", "zh-Hans.settings.0.0|10|10|100|20|300|0|Output Resampler",
+            "zh-Hans.settings.0.0|10|40|100|20|300|0|Pioneer", "zh-Hans.settings.0.0|10|70|300|20|200|0|很长的一行",
+            "zh-Hans.settings.0.0|10|100|200|20|200|1|切掉的一行", "zh-Hans.settings.0.0|10|130|200|20|200|0|左边",
+            "zh-Hans.settings.0.0|100|135|200|20|200|0|右边", "en.settings.0.0|10|200|60|20|300|0|Audio",
+            "es.settings.0.0|10|200|60|20|300|0|Audio"))
+        self.assertEqual(got, ["ENGLISH zh-Hans.settings.0.0: Output Resampler", "CUT zh-Hans.settings.0.0: 很长的一行",
+                               "CUT zh-Hans.settings.0.0: 切掉的一行", "OVERLAP zh-Hans.settings.0.0: 左边 <> 右边"])
+
+    def test_layers_over_the_deck_view_are_no_overlap(self):
+        for page in ("browse.search.0", "deck.trackinfo.0", "sources.0", "main.0"):
+            with self.subTest(page=page):
+                self.assertEqual(umr.text_review(self.rows("en.%s|10|10|100|20|100|0|Under" % page, "en.%s|10|10|100|20|100|0|Over" % page)), [])
+
+    def test_lines_next_to_each_other_are_not_an_overlap(self):
+        self.assertEqual(umr.text_review(self.rows("en.cc.0|10|10|100|20|100|0|One", "en.cc.0|10|30|100|20|100|0|Two",
+                                                   "en.cc.0|112|10|100|20|100|0|Three")), [])
 
 
 class Fixes(unittest.TestCase):
@@ -198,6 +223,52 @@ class Fixes(unittest.TestCase):
             written = set(re.findall(r"\bitem\.(\w+) = ", (self.qrc / "Skins/UIKit/Elements/private/BasicButtonBase.qml").read_text()))
             self.assertEqual(written, {"color", "implicitWidth", "implicitHeight"}, "stock's button writes other icon properties now")
 
+    def test_our_prompts_buttons_follow_the_language(self):
+        # Fails before: these passed Prompt.Cancel | Prompt.Ok and the like, whose button texts Engine only has in English, under
+        # a translated title and message. The one left is the drive-profile prompt that stands in for stock's own.
+        flags = []
+        for f in ("settings_copy.qml", "build_packs.py"):
+            for line in (REPO / "tools/ui-mod" / f).read_text().splitlines():
+                if re.search(r"\boptions: Prompt\.", line):
+                    flags.append(line.strip())
+        self.assertEqual(len(flags), 1, flags)
+        self.assertIn("scCopySummary(preview)", flags[0])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_copy_settings_asks_in_the_deck_language_and_the_accept_button_accepts(self):
+        source = (REPO / "tools/ui-mod/settings_copy.qml").read_text()
+        functions = "".join(re.search(r"\n    function %s\([\s\S]*?\n    }\n" % n, source).group(0) for n in ("scCopyConfirm", "scCopySourcePrompt"))
+        script = ("const Prompt = {Cancel: 1, Ok: 2, No: 4, Yes: 8, AcceptRole: 'accept', RejectRole: 'reject'}, posted = [], asked = []\n"
+                  "const PlanckGUI = {views: {prompts: {post: p => { posted.push(p); return {finished: {connect: f => { p.answer = f }}} }}}}\n"
+                  "const scT = s => 't:' + s, scCopyEscape = s => s, scCopyPlaying = () => false, scCopyNotice = () => {}, scCopySummary = () => ''\n"
+                  "const scCopyCapture = () => ({}), scCopyCurrentDrive = () => '', scCopyRequest = action => asked.push(action)\n"
+                  "const Planck = {quit: () => {}}, QuitReasons = {}\nlet scCopySeenIncoming = ''\n" + functions +
+                  "scCopyConfirm(null, false, false)\nscCopySourcePrompt({token: 'x', peer: 'p'})\n"
+                  "const out = posted.map(p => p.options.map(o => [o.text, o.role]))\n"
+                  "posted[1].answer(posted[1].options[1].role); posted[1].answer(posted[1].options[0].role)\n"
+                  "console.log(JSON.stringify([out, asked]))\n")
+        r = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        buttons, asked = json.loads(r.stdout)
+        self.assertEqual(buttons, [[["t:Cancel", "reject"], ["t:OK", "accept"]], [["t:No", "reject"], ["t:Yes", "accept"]]])
+        self.assertEqual(asked, ["allow", "deny"])
+
+    def test_every_button_label_we_write_has_its_translations(self):
+        # Fails before (real Engine, zh-Hans, zh-Hant, es): the "Undo" button of "Undo last copy" and "Undo copied logins" stayed
+        # English under its translated label.
+        rows = {r[0] for r in (l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()) if len(r) == 4}
+        labels = set(re.findall(r'\bbuttonText: "([A-Z][^"\\]*)"', (REPO / "tools/ui-mod/build_packs.py").read_text()))
+        self.assertIn("Undo", labels)
+        self.assertEqual(sorted(labels - rows), [])
+
+    def test_track_info_labels_fit_their_column(self):
+        # Fails before (real Engine, Spanish): "Tipo de archivo" ran into the value ("Tipo de archWAV") and "Lanzamiento" into its
+        # "-". Stock's Track Info gives these labels a narrow fixed column; nine characters fit it.
+        rows = {r[0]: r[1:] for r in (l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()) if len(r) == 4}
+        for label in ("Album", "Genre", "Label", "Source", "Release", "File Type"):
+            with self.subTest(label=label):
+                self.assertLessEqual(len(rows[label][2]), 9, rows[label][2])
+
     def test_every_view_controller_exists(self):
         # Fails before: PlanckGUI.views.controlCenterView is in no Engine 5.4.0 build, so "poll faster while the Control Center is
         # open" (the settings poll and the settings-copy poll) never held. Stock's own QML reads controlCenter.isOpen.
@@ -214,6 +285,66 @@ class Fixes(unittest.TestCase):
         self.assertEqual(sorted(bad), [], "view controllers no stock file uses: check that Engine has them")
         for text in ((REPO / "tools/ui-mod/settings_copy.qml").read_text(), self.bp.SERVICES_MAIN):
             self.assertIn("PlanckGUI.views.controlCenter.isOpen", text)
+
+
+class Runner(unittest.TestCase):
+    def test_the_hook_comes_from_the_source_under_test(self):
+        # Fails before: the armhf boards took rootfs-overlay's binary, which is rebuilt only for a release, so a run tested
+        # yesterday's hook under today's pack.
+        runner = (HERE / "ui-monkey.sh").read_text()
+        self.assertNotIn("rootfs-overlay/etc/enginex/libengine-ui-hook.so", runner)
+        self.assertEqual(len(re.findall(r'OUT="\$W/libengine-ui-hook\.so" sh build\.sh', runner)), 2, "armhf and arm64")
+
+    def test_a_finished_run_keeps_its_evidence_and_drops_its_weight(self):
+        # Fails before: every run left its unpacked image and stand-ins behind (11 GB after a day of runs on one build host).
+        runner = (HERE / "ui-monkey.sh").read_text()
+        block = re.search(r'    if \[ "\$\{UIMONKEY_KEEP:-0\}" != 1 \]; then\n.*?\n    fi\n', runner, re.S).group(0)
+        heavy = ["rootfs.ext2", "music/a.wav", "enginex-suite", "demo.db", "packs/en/x", "qtlog.so", "stock-tour/root/x"]
+        evidence = ["unpack.log", "stock-tour/qt.tsv", "stock-tour/memory.tsv", "stock-tour/shots/000.png"]
+        for keep in ("0", "1"):
+            with self.subTest(keep=keep), tempfile.TemporaryDirectory() as tmp:
+                for name in heavy + evidence:
+                    (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / name).write_text("x")
+                subprocess.run(["bash", "-eu", "-c", block], check=True, env={"W": tmp, "UIMONKEY_KEEP": keep, "PATH": "/usr/bin:/bin"})
+                self.assertEqual([n for n in evidence if not (Path(tmp) / n).is_file()], [])
+                self.assertEqual([(Path(tmp) / n).exists() for n in heavy], [keep == "1"] * len(heavy))
+
+    def test_the_battery_models_have_mains_power(self):
+        # Fails before: PRIME GO's Engine found no power_supply files and powered off before any page (both UIs).
+        runner = (HERE / "ui-monkey.sh").read_text()
+        block = runner[runner.index('case "$BOARD" in\n    JP11 | JP11S | NH10)'):]
+        block = block[:block.index("esac") + 4]
+        with tempfile.TemporaryDirectory() as tmp:
+            for board, want in (("JP11", True), ("JP11S", True), ("NH10", True), ("JP07", False)):
+                with self.subTest(board=board):
+                    r = Path(tmp) / board
+                    subprocess.run(["bash", "-eu", "-c", block], check=True, env={"BOARD": board, "R": str(r), "PATH": "/usr/bin:/bin"})
+                    online = r / "sys/class/power_supply/az01-ac-power/online"
+                    self.assertEqual(online.is_file() and online.read_text() == "1\n", want)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gcc"), "needs gcc on Linux (run on the build host)")
+    def test_a_crash_names_its_module(self):
+        # The shim's handler: a fault after the probe's first line leaves where it happened, and the process still dies of it.
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "main.c").write_text(
+                '#include <stddef.h>\n#include <stdint.h>\n#include <signal.h>\n'
+                'struct context { int version, line; const char *file, *function, *category; };\n'
+                'struct qstring { void *d; const uint16_t *ptr; ptrdiff_t size; };\n'
+                'typedef void (*handler)(int, const struct context *, const struct qstring *);\n'
+                'extern handler install(handler h) __asm__("_Z22qInstallMessageHandlerPFv9QtMsgTypeRK18QMessageLogContextRK7QStringE");\n'
+                'static handler got;\n'
+                'static void keep(int type, const struct context *c, const struct qstring *s) { (void)type; (void)c; (void)s; }\n'
+                'int main(void) { static const uint16_t text[] = {\'U\',\'I\',\'M\',\'K\',\' \',\'X\'};\n'
+                '  struct qstring s = {0, text, 6}; install(keep); got = install(keep); (void)got;\n'
+                '  extern void tee_probe(const struct qstring *); tee_probe(&s); raise(SIGSEGV); return 0; }\n')
+            (t / "shim_test.c").write_text('#include "%s"\nvoid tee_probe(const struct qstring *s) { tee(1, NULL, s); }\n' % (HERE / "ui-monkey-log.c"))
+            subprocess.run(["gcc", "-O0", "-Wall", "-o", str(t / "a"), str(t / "shim_test.c"), str(t / "main.c"), "-ldl", "-lpthread"], check=True, capture_output=True)
+            r = subprocess.run([str(t / "a")], env={"UIMONKEY_LOG": str(t / "log"), "PATH": "/usr/bin:/bin"}, capture_output=True)
+            log = (t / "log").read_text()
+        self.assertEqual(r.returncode, -11, r.stderr)
+        self.assertRegex(log, r"UIMK CRASH\|11\|pc=[^|]+\+0x[0-9a-f]+\|lr=")
 
 
 if __name__ == "__main__":

@@ -110,7 +110,7 @@ def arm_findings(arm, rows):
     elif not kinds['TOUR-DONE']:
         out.append('the page tour never ended (last record: %s)' % '|'.join(records[-1])[:120])
     for r in records:
-        if r[0] in ('STUCK', 'DEAD', 'FAIL', 'PROBE-ERROR'):
+        if r[0] in ('STUCK', 'DEAD', 'FAIL', 'PROBE-ERROR', 'CRASH'):
             out.append('%s: %s' % (r[0], '|'.join(r[1:])[:300]))
     runs = arm / 'runs.tsv'
     for line in runs.read_text().splitlines() if runs.exists() else []:
@@ -119,6 +119,49 @@ def arm_findings(arm, rows):
             out.append('run %s: Engine stopped by the harness (%s)' % (run, why))
         elif why == 'exit' and (int(rc or 0) >= 128 or not reason.strip()):
             out.append('run %s: Engine died with status %s, quit reason "%s"' % (run, rc, reason.strip()))
+    return out
+
+
+# Words that are the same in every language: product and format names.
+NAMES = re.compile(r'^(?:EngineX|Engine(?: DJ| OS)?|Serato|Traktor|Pioneer|rekordbox|TIDAL|Beatport|Beatsource|SoundCloud|Deezer|Spotify|'
+                   r'StageLinQ|SoundSwitch|Pro DJ Link|Wi-Fi|Bluetooth|WebDAV|NAS|BPM|MIDI|USB|SD|LED|HID|EQ|FX|DVS|Stems|Mic|OK|Auto|Line|Phono)$', re.I)
+
+
+def text_review(rows):
+    """What a person has to look at in a text arm, each once: CUT (Qt elided it or it is wider than its item), OVERLAP (two texts
+    painted over each other) and ENGLISH (the same Latin words the English screen shows). Pictures decide; nothing here fails a run."""
+    screens = collections.OrderedDict()
+    for row in rows:
+        if row[4].startswith('UIMK TEXT|'):
+            f = row[4].split('|', 8)
+            if len(f) == 9:
+                screens.setdefault(f[1], []).append((*map(int, f[2:7]), f[7] == '1', f[8]))
+    english = collections.defaultdict(set)
+    for where, items in screens.items():
+        lang, page = where.split('.', 1)
+        if lang == 'en':
+            english[page.rsplit('.', 1)[0]].update(i[6] for i in items)
+    out, seen = [], set()
+
+    def add(kind, where, text):
+        lang = where.split('.', 1)[0]
+        if (kind, lang, text) not in seen:
+            seen.add((kind, lang, text))
+            out.append('%s %s: %s' % (kind, where, text))
+    for where, items in screens.items():
+        lang, page = where.split('.', 1)
+        for i, (x, y, w, h, item, cut, text) in enumerate(items):
+            if cut or w > item + 2:
+                add('CUT', where, text[:160])
+            # The browser, Track Info and the source list lie over the deck view: texts of two layers share places there.
+            for x2, y2, w2, h2, _, _, other in [] if re.match(r'main|browse|deck|sources', page) else items[i + 1:]:
+                if other != text and min(x + w, x2 + w2) - max(x, x2) > 3 and min(y + h, y2 + h2) - max(y, y2) > min(h, h2) * 0.3:
+                    add('OVERLAP', where, '%s <> %s' % (text[:70], other[:70]))
+            if lang == 'en' or not re.search(r'[A-Za-z]{3}', text) or re.search(r'[\u3400-\u9fff]', text) or NAMES.match(text):
+                continue
+            # Spanish shares many single words with English: only a phrase left as it was counts there.
+            if text in english[page.rsplit('.', 1)[0]] and (lang.startswith('zh') or len(text.split()) >= 3):
+                add('ENGLISH', where, text[:160])
     return out
 
 
@@ -169,6 +212,8 @@ def report(root, show_all=False, out=print):
                 found.append('memory grows by %.0f kB per minute' % g[0])
         for f in found:
             out('   FINDING ' + f)
+        for line in text_review(rows):
+            out('   REVIEW ' + line)
         for key, (count, text, page, acts) in new.items():
             out('   NEW x%d on %s: %s' % (count, page, text[:400]))
             for a in acts[-3:]:

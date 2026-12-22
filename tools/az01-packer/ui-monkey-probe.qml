@@ -16,7 +16,7 @@ Item {
     visible: false
     readonly property string board: "@BOARD@"
     readonly property string ui: "@UI@"             // stock | enginex | ultra
-    readonly property string mode: "@MODE@"         // tour | monkey
+    readonly property string mode: "@MODE@"         // tour | monkey | text | lang | air | repro
     readonly property int seconds: Number("@SECONDS@") || 180 // monkey time after the tour
     readonly property int burst: Number("@BURST@") || 25
     readonly property string onlyPages: "@PAGES@"   // comma-separated name prefixes; empty: all
@@ -348,10 +348,9 @@ Item {
         for (let i = 0; i < 2; i++) page("view.orientation" + i, function () { step(pv().waveformController.waveformOrientationSetting) })
         page("view.swap", function () { step(pv().deckController.deckSwapSetting) })
         page("view.swap-back", function () { step(pv().deckController.deckSwapSetting) })
-        // Each write is a page of its own, last in the tour and never in the monkey: writing these died in Engine itself on SC LIVE 2
-        // (JP20, stock UI too) and Mixstream Pro (NH08).
-        page("layer.on", function () { setState("/GUI/ShowLayerB", true) })
-        for (const s of ["Deck", "DeckLeft", "DeckRight"]) for (const v of ["B", "A"]) {
+        // Each write is a page of its own, last in the tour and never in the monkey, and only where the board has a layer control.
+        if (layerControls) page("layer.on", function () { setState("/GUI/ShowLayerB", true) })
+        for (const s of layerControls ? ["Deck", "DeckLeft", "DeckRight"] : []) for (const v of ["B", "A"]) {
             const path = "/GUI/Decks/" + s + "/Layer", want = v
             page("layer." + s + "." + v, function () {
                 const l = tr(path)
@@ -359,7 +358,7 @@ Item {
                 if (l) l.string = want
             })
         }
-        page("layer.off", function () { setState("/GUI/ShowLayerB", false) })
+        if (layerControls) page("layer.off", function () { setState("/GUI/ShowLayerB", false) })
         const want = onlyPages ? onlyPages.split(",") : []
         if (want.length) pages = pages.filter(function (p) { return want.some(function (w) { return p.name.indexOf(w) === 0 }) })
     }
@@ -536,6 +535,198 @@ Item {
         }
     }
 
+    // ---- text: the pages EngineX added or changed, in every language -----------------------------------------------------------
+    // Each screenful is a picture and one TEXT line per visible text (where it is painted, whether Qt cut it); the report lists
+    // text that is cut, spills out, lies on other text or is still English in another language.
+    function flick() { return PlanckGUI.views.controlCenter.isOpen ? PlanckGUI.views.controlCenter.currentFlickable : null }
+    function painted(x) { // the rectangle the glyphs cover, in screen coordinates, or null when a finger cannot see them
+        let op = 1
+        for (let p = x; p; p = p.parent) op *= p.visible === false ? 0 : p.opacity
+        if (op < 0.2) return null
+        const w = x.paintedWidth, h = x.paintedHeight
+        const dx = x.effectiveHorizontalAlignment === Text.AlignHCenter ? (x.width - w) / 2 : x.effectiveHorizontalAlignment === Text.AlignRight ? x.width - w : (x.leftPadding || 0)
+        const dy = x.verticalAlignment === Text.AlignVCenter ? (x.height - h) / 2 : x.verticalAlignment === Text.AlignBottom ? x.height - h : (x.topPadding || 0)
+        const q = x.mapToItem(area, dx, dy)
+        const cx = x.mapToItem(area, dx + Math.min(w, x.width) / 2, dy + h / 2)
+        if (cx.x < 0 || cx.x > area.width || cx.y < 0 || cx.y > area.height) return null
+        for (let p = x.parent; p; p = p.parent) if (p.clip) {
+            const c = p.mapFromItem(area, cx.x, cx.y)
+            if (c.x < 0 || c.x > p.width || c.y < 0 || c.y > p.height) return null
+        }
+        return [Math.round(q.x), Math.round(q.y), Math.round(w), Math.round(h), Math.round(x.width)]
+    }
+    function topLayer() { // the open dialog, else the Control Center's page, else the whole window
+        const d = dialogs()
+        if (d.length) return d[d.length - 1]
+        let f = flick()
+        while (f && f.parent && f.width < area.width * 0.95) f = f.parent
+        return f || (probe.Window.window ? probe.Window.window.contentItem : area)
+    }
+    function dumpText(where) {
+        let n = 0
+        scan(topLayer(), function (x) {
+            if (typeof x.text !== "string" || !x.text || x.paintedWidth === undefined || !(x.width > 0) || !(x.paintedWidth > 0)) return
+            const r = painted(x)
+            if (!r) return
+            n++
+            say("TEXT|" + where + "|" + r.join("|") + "|" + (x.truncated ? 1 : 0) + "|" + x.text.replace(/<[^>]*>/g, " ").replace(/[|\s]+/g, " ").trim().slice(0, 240))
+        })
+        say("SCREEN|" + where + "|" + n)
+    }
+    function qScreen(where) {
+        add("settle", 250, function () {})
+        add("dump " + where, 30, function () { dumpText(where) })
+        add("shot " + where, 400, function () { shot(where) })
+    }
+    // Steps added by a running step go in front of the ones already queued, so a page takes only the steps it needs.
+    function next(fill) { const rest = queue; queue = []; fill(); queue = queue.concat(rest) }
+    function down(name, n) { // the next screenful, while there is one
+        const f = flick()
+        if (n >= 14 || !f || f.contentHeight <= f.height || f.contentY >= f.contentHeight - f.height - 2) return
+        next(function () {
+            add("down", 100, function () { f.contentY = Math.min(f.contentHeight - f.height, f.contentY + f.height * 0.85) })
+            qScreen(name + "." + n)
+            add("more", 10, function () { down(name, n + 1) })
+        })
+    }
+    function qWholePage(name) { // screen by screen to the end
+        // A page comes back where it was left: without this the later languages only saw the last screenful.
+        add("top", 150, function () { const f = flick(); if (f) f.contentY = f.originY })
+        qScreen(name + ".0")
+        add("more", 10, function () { down(name, 1) })
+    }
+    // The dialogs EngineX puts up itself, by the functions that put them up.
+    readonly property var textDialogs: [
+        ["modsoff", function () { root.scModsOffTold = false; root.scModsOffCheck({modsOff: true}) }],
+        ["copy-preview", function () { root.scCopyConfirm({native: ["a", "b"], ui: ["c"], skippedNative: ["TrackSpeed"], skippedUI: []}, false, false) }],
+        ["copy-undo", function () { root.scCopyConfirm(null, true, false) }],
+        ["copy-allow", function () { root.scCopySourcePrompt({token: "uimk", peer: "192.0.2.7"}) }],
+        ["copy-approve", function () { root.scCopyNotice(root.scT("Approve the request on the source deck")) }],
+        ["update-failed", function () { root.scUpdateFailed("Checking GitHub…") }]
+    ]
+    function textSteps() {
+        const want = pages.filter(function (p) { return /^(main$|cc$|cc\.|layout|profile|settings|browse\.(demo|playlists|history|search)|deck\.trackinfo|sources)/.test(p.name) })
+        add("extras", 800, function () { for (const q of ["analyzePlaylist=1", "outputEq=1", "micFx=echo", "dvsDeck1=auto", "autoTracklist=1"]) if (typeof root.scCall === "function") root.scCall(q) })
+        add("extras on", 1500, function () {})
+        for (const l of languages) {
+            const lang = l
+            add("lang", 4000, function () { setLang(lang) })
+            for (const p of want) {
+                qHome(lang + "." + p.name)
+                qPage(p, lang)
+                // A row's choices are all on the row, so the page shows them; a finger on one would change the setting (the
+                // Language row switched the rest of the run to Spanish).
+                if (/^(cc|layout|profile|settings)/.test(p.name)) qWholePage(lang + "." + p.name)
+                else qScreen(lang + "." + p.name + ".0")
+            }
+            for (const d of textDialogs) {
+                const name = d[0], open = d[1]
+                qHome(lang + "." + name)
+                add("dialog " + name, 900, function () { say("PAGE|" + lang + "|" + name); open() })
+                qScreen(lang + "." + name + ".0")
+            }
+        }
+        add("lang end", 1500, function () { setLang("en") })
+        qHome("text end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
+    // ---- lang: the four languages forty times over, for memory a language change does not give back -------------------------
+    function langSteps() {
+        for (let i = 1; i <= 40; i++) {
+            const n = i
+            add("lang", 3000, function () { say("PAGE|lang|" + n); setLang(languages[n % 4]) })
+        }
+        qHome("lang end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
+    // ---- air: is a playing deck heard on the master, and does the Live Stream take its title (#531) ------------------------
+    function readings(path) { const t = tr(path); return t ? t.value + "/" + t.unnormalized : "missing" }
+    function state(path) { const t = tr(path); return t ? (t.state !== undefined ? t.state : t.string) : "missing" }
+    function air(what) {
+        say("AIR|" + what + "|play=" + state("/Engine/Deck1/PlayState") + "|line=" + state("/Engine/Mixer/Channel1/Line")
+            + "|fader=" + readings("/Engine/Mixer/Channel1/Volume/Level") + "|xfader=" + readings("/Engine/Mixer/CrossfaderPosition")
+            + "|post=" + readings("/Engine/Mixer/Channel1/Crossfader/PostCrossfadeLevel")
+            + "|audible=" + (typeof root.scDeckAudibleOnMaster === "function" ? root.scDeckAudibleOnMaster(1) : "no function"))
+    }
+    function qSet(path, values) { // as the panel reports a moved control; Engine works out the gains when it moves
+        for (const v of values) {
+            const value = v
+            add("set", 120, function () { const t = tr("/Engine/Mixer/" + path); if (t) t.value = value })
+        }
+    }
+    function stopped() { const t = tr("/Engine/Deck1/PlayState"); return !!t && !t.state }
+    function qPlay() { // the Play property as at the start of the run, the button if that did not take
+        add("play off", 150, function () { if (stopped()) setState("/Engine/Deck1/Play", false) })
+        add("play on", 900, function () { if (stopped()) setState("/Engine/Deck1/Play", true) })
+        add("play button", 900, function () { if (stopped()) fire("/Engine/Deck1/PlayPause") })
+    }
+    property string liveTitle: ""
+    function broadcast(method, body, what) {
+        const x = new XMLHttpRequest()
+        x.onreadystatechange = function () {
+            if (x.readyState !== 4 || !what) return
+            let v = {}
+            try { v = JSON.parse(x.responseText) } catch (e) {}
+            say("LIVE|" + what + "|status=" + x.status + "|enabled=" + v.enabled + "|currentTrack=" + (v.currentTrack || "") + "|song=" + state("/Engine/Deck1/Track/SongName")
+                + "|play=" + state("/Engine/Deck1/PlayState") + "|audible=" + (typeof root.scDeckAudibleOnMaster === "function" ? root.scDeckAudibleOnMaster(1) : "?") + "|deckSaid=" + root.scLastBroadcastTrack)
+        }
+        x.open(method, "http://127.0.0.1:8080/v1/enginex/broadcast")
+        x.send(body ? JSON.stringify(body) : undefined)
+    }
+    function qLive(what) {
+        add("live " + what, 7000, function () {})
+        add("read " + what, 600, function () { broadcast("GET", null, what) })
+    }
+    function airSteps() {
+        qPlay()
+        add("as booted", 100, function () { air("as booted") })
+        qSet("Channel1/Volume/Level", [0, 1])
+        qSet("CrossfaderPosition", [0, 1, 0.5])
+        add("a", 500, function () { air("fader up, crossfader middle") })
+        qSet("Channel1/Volume/Level", [0])
+        add("b", 500, function () { air("fader down") })
+        qSet("Channel1/Volume/Level", [1])
+        qSet("CrossfaderPosition", [0])
+        add("c0", 500, function () { air("crossfader at 0") })
+        qSet("CrossfaderPosition", [1])
+        add("c1", 500, function () { air("crossfader at 1") })
+        qSet("CrossfaderPosition", [0.5])
+        add("live on", 1500, function () {
+            broadcast("POST", {enabled: true, protocol: "icecast", serverUrl: "http://127.0.0.1:18000", mountpoint: "/live", username: "source", password: "uimk"}, "")
+            root.scCall("broadcast=1")
+        })
+        qLive("first title")
+        add("next track", 2500, function () { load(1, 3) })
+        qPlay()
+        qLive("next title")
+        qSet("Channel1/Volume/Level", [0])
+        add("track with the fader down", 2500, function () { load(1, 4) })
+        qPlay()
+        qLive("fader down, title stays")
+        qSet("Channel1/Volume/Level", [1])
+        add("live off", 800, function () { broadcast("POST", {enabled: false}, ""); root.scCall("broadcast=0") })
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
+    // ---- repro: the gesture a monkey run of SC LIVE 2 died after, again and again, on either screen -----------------------------
+    function reproSteps() {
+        for (let i = 1; i <= 12; i++) {
+            const n = i
+            qHome("repro" + n)
+            add("playlists", 900, function () { say("PAGE|repro|" + n); selectDemo(); browse(CollectionNameCraylist) })
+            qSwipe(776, 171, 776, 600, 6)
+            add("after the pull", 550, function () {})
+            add("tap", 1, function () { say("ACT|repro|" + n + "|tap 215,651") })
+            qTap(215, 651)
+            add("settle", 2500, function () {})
+            add("picture", 200, function () { if (n <= 2) shot("repro-" + n) })
+        }
+        qHome("repro end")
+        add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
+    }
+
     // ---- monkey -------------------------------------------------------------------------------------------------------------------------
     readonly property var buttons: [
         "/Qml/ControlFocus/Action", "/Qml/ControlFocus/Back", "/Qml/ControlFocus/Forward", "/Qml/ControlFocus/ShiftAction", "/Engine/ShiftViewBehaviour/SinglePress",
@@ -543,7 +734,10 @@ Item {
         "/GUI/Views/ToggleQuickBrowserSource", "/GUI/ShowControlCenterTabOrClose", "/GUI/Scripted/ShowTrackInfo", "/GUI/CycleLayerCount",
         "/Engine/Deck1/PlayPause", "/Engine/Deck2/PlayPause", "/Engine/Deck1/Track/CueAction", "/Engine/Deck1/PadModeButton0Pressed", "/Engine/Deck1/PadModeButton1Pressed",
         "/Engine/Deck2/PadModeButton2Pressed", "/Engine/Deck2/PadModeButton3Pressed", "/Engine/Deck1/Pads/Pad1Action", "/Engine/Deck1/TryUnload",
-        "/GUI/Views/DJFxView1/Select", "/GUI/Views/DJFxView2/Select", "/Engine/Mixer/DJFxEnabled", "/GUI/ShowLayerB"]
+        "/GUI/Views/DJFxView1/Select", "/GUI/Views/DJFxView2/Select", "/Engine/Mixer/DJFxEnabled"].concat(layerControls ? ["/GUI/ShowLayerB"] : [])
+    // Boards whose stock controller assignments hold a layer control. On the others a DJ cannot reach the layer states, and
+    // writing them ends Engine by itself (SC LIVE 2, stock UI too: switching /GUI/ShowLayerB off segfaults).
+    readonly property bool layerControls: ["JP07", "JP08", "JP13", "JP14", "JC11", "JC11S", "JP21", "JP24"].indexOf(board) >= 0
     function turn(n) {
         const t = tr("/Qml/ControlFocus/Index")
         if (t && typeof t.incValue === "function") t.incValue(n, 1, 0, false, false)
@@ -569,6 +763,10 @@ Item {
     function more() {
         if (finished) return
         if (!prepared) { prepare(); return }
+        if (!toured && mode === "text") { toured = true; textSteps(); return }
+        if (!toured && mode === "lang") { toured = true; langSteps(); return }
+        if (!toured && mode === "air") { toured = true; airSteps(); return }
+        if (!toured && mode === "repro") { toured = true; reproSteps(); return }
         if (!toured) { tour(); return }
         if (mode !== "monkey" || Date.now() >= monkeyEnd) {
             finished = true
