@@ -35,7 +35,7 @@ def script_errors(path):
     p = Path(path)
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines() if p.is_file() else []:
         f = line.split("\t", 4)
-        if len(f) == 5 and not f[4].startswith("UIMK ") and re.search(r"\b(Type|Reference|Range)Error: |^qrc:\S+ Error: ", f[4]):
+        if len(f) == 5 and not f[4].startswith(("UIMK ", "qrc:/ControlSurfaceModules/")) and re.search(r"\b(Type|Reference|Range)Error: |^qrc:\S+ Error: ", f[4]):
             text = re.sub(r"0x[0-9a-f]+", "0x", f[4])[:200]
             out[text] = out.get(text, 0) + 1
     return out
@@ -142,7 +142,7 @@ def growth(arm, run):
 
 
 def report(roots, out=print):
-    table, findings, errors, deep = [], {}, {}, {}
+    table, findings, errors, deep, boxed = [], {}, {}, {}, 0
     for root in roots:
         for arm in sorted(p.parent for p in Path(root).rglob("runs.tsv")):
             ui = arm.name.rsplit("-", 1)[0]
@@ -161,6 +161,7 @@ def report(roots, out=print):
                     continue
                 records = lines(log)
                 for _, _, state in actions(log):
+                    boxed += bool(state.get("box"))
                     deep[state.get("depth", "?")] = deep.get(state.get("depth", "?"), 0) + 1
                 for text, k in script_errors(log).items():
                     errors[(ui, text)] = errors.get((ui, text), 0) + k
@@ -196,6 +197,8 @@ def report(roots, out=print):
         out("script errors (for the reader, not findings)")
         for (ui, text), k in sorted(errors.items(), key=lambda e: -e[1])[:25]:
             out("    %d x %s %s" % (k, ui, text))
+    if boxed:
+        out("a message box was in front of %d of %d actions" % (boxed, sum(deep.values())))
     if deep:
         out("lists open at an action: " + ", ".join("%d x depth %s" % (k, d) for d, k in sorted(deep.items(), key=lambda e: str(e[0]))))
     out("board screen hours actions crashes-and-hangs")

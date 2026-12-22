@@ -14,6 +14,7 @@
     property double lastSaid: 0
     property string lastAct: "none"
     property string lastKind: ""
+    property int pictures: 0
     property int replayRound: 0
     property var items: ({})
     readonly property int episodeActions: 40
@@ -70,7 +71,7 @@
         return v ? v.depth : 0
     }
     function rowsNow() { const l = kept("Browser_TrackList"); return l && l.rowCount !== undefined ? l.rowCount : -1 }
-    function stormState() { return { depth: depthNow(), rows: rowsNow(), in: inDrives, device: currentDevice().slice(-28), collection: collection(), browsing: browsing(), wide: PlanckGUI.views.browseViewController.showExtendedTrackList } }
+    function stormState() { return { box: dialogs().length, depth: depthNow(), rows: rowsNow(), in: inDrives, device: currentDevice().slice(-28), collection: collection(), browsing: browsing(), wide: PlanckGUI.views.browseViewController.showExtendedTrackList } }
     // Touches at a place worked out when their turn comes.
     function tapAt(where, hold) {
         let p = null
@@ -100,13 +101,30 @@
     }
     function chosen(list, r) { return list.length ? list[Math.min(list.length - 1, Math.floor(r * list.length))] : null }
 
-    function rowY(b, r) { return b.y + 84 + Math.min(b.h - 100, 67 * 6) * r }
-    function editList() {
-        add("edit mode", 450, function () {
+    function listRow(n) { // [left, middle, width] of the n-th playlist on the screen, the Stems row left out
+        const t = treeBox(), rows = all("Browser_Collection_StackView_ViewDelegate").filter(function (x) { return !x.isStemslist && box(x).y >= t.y + 60 })
+        rows.sort(function (a, b) { return box(a).y - box(b).y })
+        if (!rows.length) return null
+        const b = box(rows[n % rows.length])
+        return [b.x, b.y + b.h / 2, b.w]
+    }
+    function clearTheWay() { // message boxes answered with their harmless button, pages closed
+        add("close", 150, function () { homeTry = 0; homeSeen = ""; closeAll() })
+        for (let i = 0; i < 4; i++) tapAt(function () { const b = dialogs().length ? dialogButton() : null; homeTry++; return centre(b) })
+        add("cleared", 250, function () {})
+    }
+    function editList(drive) { // the playlists of a drive that has some, in edit mode
+        clearTheWay()
+        add("drive", 1, function () {
+            const n = sourceIndex(drive)
+            if (n >= 0 && currentDevice().indexOf(drive) < 0) { bsc().select(bsc().connectedSourceModel().index(n, 0)); nextGap = 900 }
+        })
+        add("top", 450, function () {
             PlanckGUI.views.browseViewController.showExtendedTrackList = false
             if (!browsing() || collection() !== CollectionNameCraylist) browse(CollectionNameCraylist)
-            setState("/Client/Librarian/SongEditMode", true)
+            for (let i = depthNow(); i > 1; i--) fire("/Qml/ControlFocus/Back")
         })
+        add("edit mode", 450, function () { setState("/Client/Librarian/SongEditMode", true) })
     }
     function editEnds() { add("edit mode off", 100, function () { setState("/Client/Librarian/SongEditMode", false) }) }
     function driveGoes(pulled) { // the one the lists are of
@@ -192,14 +210,14 @@
         // A playlist is made, or the first one deleted: only a row that is there, as on the screen (Engine reads an empty index blindly).
         list: [2, function () { return [rand() < 0.6 ? 1 : 0] }, function (d) { add("list", 1, function () { const c = named("Browser_Craylists"); if (!c || !c.controller) return; if (d[0]) c.controller.createList(c.rootModelIndex, "Storm " + stormN); else if (c.model && c.model.rowCount(c.rootModelIndex) > 0) c.controller.removeList(c.model.index(0, 0, c.rootModelIndex)) })}],
         // Two that ended stock's Engine (#336): the drive goes while "Removed" still slides over a playlist, and while a finger holds one.
-        remove: [4, function () { return [rand(), irand(600), rand() < 0.5 ? 1 : 0] }, function (d) {
-            editList()
-            swipeAt(function () { const b = treeBox(), y = rowY(b, d[0]); return [b.x + b.w * 0.85, y, b.x + b.w * 0.1, y] }, 8, 20)
-            add("asked", 500, function () {})
+        remove: [4, function () { return [1 + irand(2), irand(600), rand() < 0.5 ? 1 : 0, rand() < 0.5 ? "BIG" : "SMALL"] }, function (d) {
+            editList(d[3])
+            swipeAt(function () { const q = listRow(d[0]); return q ? [q[0] + q[2] * 0.85, q[1], q[0] + q[2] * 0.1, q[1]] : null }, 8, 20)
+            add("asked", 550, function () {})
+            add("picture", 1, function () { if (pictures++ < 3) shot("remove") })
             tapAt(function () {
                 const l = dialogs(), b = []
-                if (!l.length) return null
-                scan(l[l.length - 1], function (x) { if (typeof x.clicked === "function" && x.width > 0 && x.enabled) b.push(x) }, 3000)
+                for (const q of l) scan(q, function (x) { if (typeof x.clicked === "function" && x.width > 0 && x.enabled) b.push(x) }, 3000)
                 const yes = b.find(function (x) { return /^(yes|s\u00ed|\u662f)$/i.test(caption(x)) })
                 say("REMOVE|" + (yes ? "yes" : "no question on the screen"))
                 return centre(yes)
@@ -208,14 +226,15 @@
             driveGoes(d[2])
             editEnds()
         }],
-        drag: [4, function () { return [rand(), irand(1200), rand() < 0.5 ? 1 : 0] }, function (d) {
-            let x = 0, y = 0
-            editList()
-            add("hold", 60, function () { const b = treeBox(); x = b.x + b.w * 0.5; y = rowY(b, d[0]); press(area, x, y) })
-            for (let i = 0; i < 5; i++) add("drag", 40, function () { y += 14; move(area, x, y) })
+        drag: [4, function () { return [1 + irand(2), irand(1200), rand() < 0.5 ? 1 : 0, rand() < 0.5 ? "BIG" : "SMALL"] }, function (d) {
+            let q = null
+            editList(d[3])
+            add("hold", 700, function () { q = listRow(d[0]); if (q) press(area, q[0] + q[2] / 2, q[1]) })
+            for (let i = 1; i <= 5; i++) add("drag", 40, function () { if (q) move(area, q[0] + q[2] / 2, q[1] + 14 * i) })
+            add("picture", 1, function () { if (pictures++ < 3) shot("drag"); const t = named("DragHandle"); say("DRAG|" + (t && t.isDragged ? "held" : "no playlist under the finger")) })
             driveGoes(d[2])
-            add("still held", d[1], function () { const t = named("DragHandle"); say("DRAG|" + (t ? "dragged " + t.isDragged : "no handle on the screen")) })
-            add("lift", 60, function () { release(area, x, y) })
+            add("still held", d[1], function () {})
+            add("lift", 60, function () { if (q) release(area, q[0] + q[2] / 2, q[1] + 70) })
             editEnds()
         }],
         edit: [1, function () { return [] }, function () { add("edit mode", 1, function () { const t = tr("/Client/Librarian/SongEditMode"); if (t) t.state = !t.state }) }],
@@ -238,6 +257,7 @@
         const out = stormDrives.filter(function (n) { return mountedDrives.indexOf(n) < 0 })
         let name = ""
         if (out.length && rand() < 0.07 * out.length) { lastKind = "plug"; return ["plug", pick(out), pause()] }
+        if (rand() < 0.6 && dialogs().length) return ["dialog", Math.round(rand() * 1000) / 1000, pause()] // it takes every touch until it is answered
         if (!browsing() && rand() < 0.3) return ["browser", pause()] // closed: open again before long
         if (PlanckGUI.views.browseViewController.showExtendedTrackList && rand() < 0.3) return ["wide", pause()] // so the folders are back
         // The next thing while the last list still slides (about 0.4 s): where the faults are.
