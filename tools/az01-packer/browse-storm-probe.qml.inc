@@ -80,6 +80,11 @@
         }
         add("release", 20, function () { if (p) release(area, c(p[2], area.width), c(p[3], area.height)) })
     }
+    function key(c) { // QtTest knows ASCII keys only and ends the program at any other
+        if (c.charCodeAt(0) < 128) { ev.keyClickChar(c, Qt.NoModifier, -1); return }
+        const f = kept("SearchField")
+        if (f && typeof f.text === "string") f.text += c
+    }
     function centre(o) { if (!o) return null; const b = box(o); return [b.x + b.w / 2, b.y + b.h / 2] }
     function all(name, limit) {
         const out = []
@@ -112,7 +117,7 @@
             tapAt(function () { return centre(kept("SearchField")) })
             add("keyboard", 150, function () {})
             for (let i = 0; i < d[1]; i++) add("delete", 30, function () { ev.keyClick(Qt.Key_Backspace, Qt.NoModifier, -1) })
-            for (const c of d[0]) add("key", 45, function () { ev.keyClickChar(c, Qt.NoModifier, -1) })
+            for (const c of d[0]) add("key", 45, function () { key(c) })
         }],
         filter: [5, function () { return [rand(), rand()] }, function (d) {
             for (const r of d.slice(0, 2)) { tapAt(function () { const p = named("Browser_TrackList_Filters"); if (!p) return null; const b = box(p); return [b.x + b.w * 0.4, b.y + 40 + (b.h - 60) * r] }); add("filter", 250, function () {}) }
@@ -124,7 +129,7 @@
         load: [6, function () { return [1 + irand(decks)] }, function (d) { add("load", 1, function () { setState("/Client/Librarian/LoadToDeck" + d[0], false); setState("/Client/Librarian/LoadToDeck" + d[0], true) }) }],
         trackinfo: [3, function () { return [rand() < 0.4 ? 1 : 0] }, function (d) {
             add("track info", 500, function () { fire("/GUI/Scripted/ShowTrackInfo") })
-            if (d[0]) { tapAt(function () { return centre(chosen(all("TrackInfo_Edit", 4), 0.3)) }); add("keyboard", 200, function () {}); for (const c of "ab") add("key", 40, function () { ev.keyClickChar(c, Qt.NoModifier, -1) }) }
+            if (d[0]) { tapAt(function () { return centre(chosen(all("TrackInfo_Edit", 4), 0.3)) }); add("keyboard", 200, function () {}); for (const c of "ab") add("key", 40, function () { key(c) }) }
         }],
         browser: [6, function () { return [] }, function () { add("browser", 1, function () { setState("/GUI/ShowBrowseView", !browsing()) }) }],
         wide: [3, function () { return [] }, function () { add("wide", 1, function () { const v = PlanckGUI.views.browseViewController; v.showExtendedTrackList = !v.showExtendedTrackList }) }],

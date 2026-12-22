@@ -102,8 +102,12 @@ def sign(arm, run):
     if not pc:
         log = [t for _, t in lines(Path(arm) / ("qt-%s.tsv" % run["n"])) if t.startswith("CRASH|")]
         return "crash " + (log[-1].split("|")[2] if log else "without a trace, status %s" % run["rc"])
-    parts = ["crash " + short(pc[1])]
-    if gone:
+    place = pc[1]
+    if place.startswith(("libc.so", "libstdc++")):  # an abort: who asked for it
+        frames = re.findall(r"^GONE   #\d+ (\S+ \S+)$", text, re.M)
+        place = next((f for f in frames if not re.match(r"lib(c|stdc\+\+|gcc_s)\.so", f) and not re.search("QMessageLogger|qt_assert|vasprintf", f)), place)
+    parts = ["crash " + short(place)]
+    if gone and " signal 6 " not in text:
         parts.append("gone " + re.sub(r"^\d+", "", gone[1]))
     if where:
         parts.append("%s:%s %s" % (where[2].rsplit("/", 1)[-1], where[3], where[1]))

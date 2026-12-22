@@ -20,6 +20,7 @@ printf '%s\n' "$cmd" >> "${FAKE_REMOTE_LOG:?}"
 if [[ ${FAKE_FAIL_TARGETED:-0} == 1 && $cmd == *"go test -race"* && $cmd == *pkg/webui* ]]; then exit 42; fi
 if [[ ${FAKE_FAIL_SHADOW:-0} == 1 && $cmd == *"check_instant_analysis.py"* ]]; then exit 43; fi
 if [[ ${FAKE_FAIL_RB:-0} == 1 && $cmd == *"check_rb_no_reanalysis.py"* ]]; then exit 44; fi
+if [[ ${FAKE_FAIL_STORM:-0} == 1 && $cmd == *"browse-storm.sh"* ]]; then exit 46; fi
 if [[ ${FAKE_FAIL_LINKED:-0} == 1 && $cmd == *"check_load_times.py"* ]]; then exit 45; fi
 MOCK
 cat > "$TMP/bin/sshctl" <<'MOCK'
@@ -151,4 +152,19 @@ after=$(git -C "$linked_repo" ls-remote origin refs/heads/agent/5306-integration
 : > "$TMP/remote.log"
 run_integrate "$linked_repo" feature-rblinked
 grep -Fq "tools/shadow-twin/check_load_times.py --groups sticks --waves-only" "$TMP/remote.log"
-printf 'integrate.sh clean merge, refused conflict, refused targeted failure, and the three real-Engine check tests passed\n'
+if grep -Fq "browse-storm.sh" "$TMP/remote.log"; then echo 'the storm ran for a change of the web side alone' >&2; exit 1; fi
+
+storm_repo=$(new_repo storm)
+git -C "$storm_repo" switch -q -c feature-storm
+mkdir -p "$storm_repo/tools/ui-mod"
+printf '// fixture\n' > "$storm_repo/tools/ui-mod/storm_fixture.qml"
+git -C "$storm_repo" add tools/ui-mod/storm_fixture.qml && git -C "$storm_repo" commit -qm storm-fixture
+git -C "$storm_repo" push -qu origin feature-storm
+before=$(git -C "$storm_repo" ls-remote origin refs/heads/agent/5306-integration | cut -f1)
+if FAKE_FAIL_STORM=1 run_integrate "$storm_repo" feature-storm; then echo 'a storm that crashed Engine unexpectedly passed' >&2; exit 1; fi
+after=$(git -C "$storm_repo" ls-remote origin refs/heads/agent/5306-integration | cut -f1)
+[[ $before == "$after" ]]
+: > "$TMP/remote.log"
+run_integrate "$storm_repo" feature-storm
+grep -Fq "tools/az01-packer/browse-storm.sh" "$TMP/remote.log"
+printf 'integrate.sh clean merge, refused conflict, refused targeted failure, and the four real-Engine check tests passed\n'

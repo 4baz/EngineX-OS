@@ -48,6 +48,7 @@ storm_services() { # inside, before stream-sync starts: the services' stand-in, 
     python3 -I "$storm_here/fake-edisksd.py" "$R/run/dbus/system_bus_socket" "$R" "$O/drives" $storm_control "${prepare[@]}" \
         BIG="$W/drives/BIG.img" RB="$W/drives/RB.img" SMALL="$W/drives/SMALL.img" 2> "$O/edisksd.err" &
     cp "$W/poison.so" "$R/tmp/lib/"
+    mkdir "$R/tmp/storm"; mount --bind "$O" "$R/tmp/storm" # the logs can be read from outside while it runs
 }
 
 storm_ask() { python3 -I -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=40).read().decode())' "http://127.0.0.1:$storm_control$1" >> "$O/control.log" 2>&1 || true; }
@@ -76,7 +77,7 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
         storm_ask "/plug?d=BIG"
         storm_probe "$seed" "$left" "$replay"
         rm -f "$R/tmp/engine-quit-reason"
-        local env=(UIMONKEY_LOG=/tmp/qt-$n.tsv UIMONKEY_CRASH=/tmp/crash-$n.txt MALLOC_ARENA_MAX=1)
+        local env=(UIMONKEY_LOG=/tmp/storm/qt-$n.tsv UIMONKEY_CRASH=/tmp/storm/crash-$n.txt MALLOC_ARENA_MAX=1)
         [ "${STORM_PLAIN:-0}" = 1 ] || env+=(UIMK_POISON=1 MALLOC_PERTURB_=165)
         # shellcheck disable=SC2086
         $drop chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="${preload/qtlog.so:/qtlog.so:/tmp/lib/poison.so:}" \
@@ -89,9 +90,9 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
             sleep 1
             rss=$(awk '/^VmRSS/{print $2}' "$R/proc/$engine/status" 2> /dev/null || true)
             [ -z "$rss" ] || printf '%s\t%s\t%s\n' "$((SECONDS - begin))" "$n" "$rss" >> "$O/memory.tsv"
-            size=$(stat -c %s "$R/tmp/qt-$n.tsv" 2> /dev/null || echo 0)
+            size=$(stat -c %s "$O/qt-$n.tsv" 2> /dev/null || echo 0)
             [ "$size" = "$old" ] || { old=$size quiet=$SECONDS; }
-            if grep -aq 'UIMK DONE|' "$R/tmp/qt-$n.tsv" 2> /dev/null; then why=done
+            if grep -aq 'UIMK DONE|' "$O/qt-$n.tsv" 2> /dev/null; then why=done
             elif [ $((SECONDS - quiet)) -gt 60 ]; then why=hang
             elif [ $((SECONDS - now)) -gt $((${left#-} + 240)) ]; then why=timeout
             elif [ -n "$rss" ] && [ "$rss" -gt 3000000 ]; then why=memory
@@ -103,10 +104,8 @@ storm_run() { # Engine again and again until the time is up; after a crash its l
             break
         done
         wait "$engine" || rc=$?
-        cp "$R/tmp/qt-$n.tsv" "$O/" 2> /dev/null || true
-        cp "$R/tmp/crash-$n.txt" "$O/" 2> /dev/null || true
         cp "$R"/tmp/uimk-shots/*.png "$O/shots/" 2> /dev/null || true
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$kind" "$seed" "$why" "$rc" "$((SECONDS - now))" "$(tr '\n' ' ' < "$R/tmp/engine-quit-reason" 2> /dev/null || true)" >> "$O/runs.tsv"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$kind" "$seed" "$why" "$rc" "$((SECONDS - now))" "$(cat "$R/tmp/engine-quit-reason" 2> /dev/null | tr '\n' ' ' || true)" >> "$O/runs.tsv"
         # A crash or a hang: its kind, and its last actions again (once for each kind).
         local sign
         sign=$(python3 -I "$storm_here/browse_storm.py" sign "$O" "$n")
